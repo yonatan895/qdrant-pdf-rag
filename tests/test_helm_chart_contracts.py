@@ -3347,3 +3347,475 @@ def test_splunk_gateway_schema_refuses_invalid_values(owui_chart, path, bad):
     values = set_path(_splunk_values(), path, bad)
     r = _splunk_render(owui_chart, values)
     assert r.returncode != 0
+
+
+# --- z/OS dataset-read pilot (ADR-0012, #1294 PR 3): default off ---
+
+# A docs Pipe stand-in that carries the #1397 audit-tag marker (the string
+# literal "RAG_ZOS_AUDIT_TAG"): the chart refuses reads unless its shipped Pipe
+# does (ADR-0012 D3(d), review B1).
+ZOS_PIPE = 'class Pipe:\n    pass\n\nZOS_AUDIT_ENV = "RAG_ZOS_AUDIT_TAG"\n'
+ZOS_PIPE_REFUSAL = ("zosRead.enabled=true refused: the docs Pipe this chart ships has no z/OS audit tag "
+                    "(ADR-0012 D3(d)), so reads would be unattributed")
+
+
+@pytest.fixture(scope="module")
+def zos_chart(tmp_path_factory):
+    import shutil
+
+    root = tmp_path_factory.mktemp("zos") / "mainframe-rag"
+    shutil.copytree(CHART, root)
+    (root / "files" / "openwebui" / "docs_pipe.py").write_text(ZOS_PIPE, encoding="utf-8")
+    return root
+
+
+ZOS_OBJECTS = {("Deployment", "rag-mcp-ftp"), ("Service", "rag-mcp-ftp"), ("NetworkPolicy", "rag-mcp-ftp")}
+ZOS_CA = "-----BEGIN CERTIFICATE-----\nWk9TLVRFU1QtQ0E=\n-----END CERTIFICATE-----\n"
+ZOS_ALLOWLIST = ["SYS1.PARMLIB(IEASYS00)", "TEAM.A$B.JCL(#RUN@1)", "TEAM.NOTES"]
+ZOS_REFUSED_ROLES = ("zosRead.enabled=true refused: every role in openwebui.oidc.allowedRoles and "
+                     "openwebui.oidc.adminRoles must be listed in zosRead.approvedRoles (ADR-0012 D3 guard (b)); "
+                     "role names are not shown")
+
+
+def _zos_values(zos: dict | None = None, ftp: dict | None = None, **top) -> dict:
+    values = json.loads(json.dumps(OWUI_ON))
+    values["zosRead"] = {
+        "enabled": True, "secretName": "zos-read", "auditKey": {"secretName": "zos-audit"},
+        "bridgeToken": {"secretName": "zos-bridge"},
+        "approvedRoles": ["staff", "docs-admins", "docs-owners"],
+        "datasetAllowlist": list(ZOS_ALLOWLIST),
+        "ftp": {"host": "192.0.2.44", "hostIp": "192.0.2.44", "passivePorts": {"first": 50000, "last": 50100},
+                "transportMode": "plain", "plainAccepted": True, **(ftp or {})},
+        **(zos or {}),
+    }
+    for key, val in top.items():
+        if isinstance(val, dict) and isinstance(values.get(key), dict):
+            values[key] = merge_values(values[key], val)
+        else:
+            values[key] = val
+    return values
+
+
+def _zos(chart, zos=None, ftp=None, **top):
+    return run_new_template(_zos_values(zos, ftp, **top), chart=chart)
+
+
+def _zos_fail(chart, zos=None, ftp=None, **top):
+    r = _helm_template_with_values(merge_values(base_values(), _zos_values(zos, ftp, **top)), chart=chart)
+    assert r.returncode != 0, "render was accepted"
+    return r.stderr
+
+
+def test_zos_reads_off_by_default_change_nothing(zos_chart):
+    """Default off: an explicit off equals the default, the inputs alone render
+    nothing, and no object or agent variable names the bridge."""
+    default = _owui(zos_chart)
+    assert _owui(zos_chart, {"zosRead": {"enabled": False}}) == default
+    assert not ZOS_OBJECTS & set(default)
+    assert not [n for n in env_map(default["Deployment", "rag-agent"]) if n.startswith("ZOWE_MCP_")]
+    assert not [n for n in env_map(default["Deployment", "rag-openwebui"], "openwebui") if n.startswith("RAG_ZOS_")]
+    inputs = _zos_values({"enabled": False})
+    plain = json.loads(json.dumps(OWUI_ON))
+    assert (_helm_template_with_values(merge_values(base_values(), inputs), chart=zos_chart).stdout
+            == _helm_template_with_values(merge_values(base_values(), plain), chart=zos_chart).stdout)
+    assert "rag-mcp-ftp" not in yaml.safe_dump(run_new_template({}))
+
+
+def test_zos_reads_enabled_adds_the_bridge_and_only_touches_the_agent(zos_chart):
+    on = _zos(zos_chart)
+    off = run_new_template(_zos_values({"enabled": False}), chart=zos_chart)
+    assert set(on) - set(off) == ZOS_OBJECTS and set(off) <= set(on)
+    assert {key for key in off if on[key] != off[key]} == {("Deployment", "rag-agent"), ("Deployment", "rag-openwebui")}
+    # Open WebUI changes by exactly the docs Pipe's audit-tag pair (#1397).
+    on_owui = env_map(on["Deployment", "rag-openwebui"], "openwebui")
+    off_owui = env_map(off["Deployment", "rag-openwebui"], "openwebui")
+    assert set(on_owui) - set(off_owui) == {"RAG_ZOS_AUDIT_TAG", "RAG_ZOS_AUDIT_KEY"}
+    assert {n: e for n, e in on_owui.items() if n in off_owui} == off_owui
+    # G5: the cluster-admin EgressIP is never a chart object, and nothing is a Route to the bridge.
+    assert not [key for key in on if key[0] in ("EgressIP", "Route") and "mcp" in key[1]]
+    assert "k8s.ovn.org" not in yaml.safe_dump(list(on.values()))
+
+
+def test_zos_bridge_workload_contract(zos_chart):
+    docs = _zos(zos_chart, images={"agent": {"repository": "reg.internal/agent", "tag": IMAGE_SHA}})
+    dep = docs["Deployment", "rag-mcp-ftp"]
+    assert dep["spec"]["replicas"] == 1 and dep["spec"]["strategy"] == {"type": "Recreate"}
+    # ADR-0012 D4: the cluster-admin EgressIP selects exactly this label.
+    assert dep["spec"]["selector"] == {"matchLabels": {"app": "rag-mcp-ftp"}}
+    assert dep["spec"]["template"]["metadata"]["labels"] == {"app": "rag-mcp-ftp"}
+    pod = dep["spec"]["template"]["spec"]
+    assert _hardening_violations(pod) == []
+    assert pod["automountServiceAccountToken"] is False and pod["enableServiceLinks"] is False
+    (c,) = pod["containers"]
+    assert c["name"] == "bridge"
+    assert c["image"] == container_map(docs["Deployment", "rag-agent"])["agent"]["image"]
+    assert c["securityContext"]["readOnlyRootFilesystem"] is True
+    assert c["command"] == ["python3", "-m", "mainframe_rag.mcp", "--transport", "http",
+                            "--host", "0.0.0.0", "--port", "8081"]
+    assert "--mock" not in yaml.safe_dump(dep) and "MCP_MOCK_DIR" not in yaml.safe_dump(dep)
+    assert c["ports"] == [{"containerPort": 8081, "name": "http"}]
+    for probe in ("readinessProbe", "livenessProbe"):
+        assert c[probe]["httpGet"] == {"path": "/healthz", "port": "http"}
+    assert c["resources"] == {"requests": {"cpu": "50m", "memory": "128Mi"},
+                              "limits": {"cpu": "500m", "memory": "512Mi"}}
+    env = env_map(dep, "bridge")
+    assert {n: e["value"] for n, e in env.items() if "value" in e} == {
+        "MCP_FTP_HOST": "192.0.2.44", "MCP_FTP_PORT": "21", "MCP_FTP_TRANSPORT_MODE": "plain",
+        "MCP_FTP_PLAIN_ACCEPTED": "true", "MCP_FTP_ENCODING": "latin-1",
+        "MCP_DATASET_ALLOWLIST": "SYS1.PARMLIB(IEASYS00),TEAM.A$$B.JCL(#RUN@1),TEAM.NOTES",
+        "MCP_ENABLED_TOOLS": "dataset_read",
+    }
+    # Credentials are references only: the READ-only ID and the caller bearer.
+    assert {n: e["valueFrom"] for n, e in env.items() if "valueFrom" in e} == {
+        "MCP_FTP_USER": {"secretKeyRef": {"name": "zos-read", "key": "ftp-user"}},
+        "MCP_FTP_PASSWORD": {"secretKeyRef": {"name": "zos-read", "key": "ftp-password"}},
+        "MCP_BRIDGE_AUTH_TOKEN": {"secretKeyRef": {"name": "zos-bridge", "key": "bridge-token"}},
+    }
+    svc = docs["Service", "rag-mcp-ftp"]
+    assert svc["spec"]["type"] == "ClusterIP" and svc["spec"]["selector"] == {"app": "rag-mcp-ftp"}
+    assert svc["spec"]["ports"] == [{"name": "http", "port": 8081, "targetPort": "http", "protocol": "TCP"}]
+
+
+def test_zos_allowlist_reaches_the_bridge_parser_exactly_through_kubelet_expansion(zos_chart):
+    """Names carry $ # @ ( ): the rendered value, after kubelet $(VAR)/$$ expansion
+    with every earlier variable defined, parses to exactly the operator's list."""
+    from mainframe_rag.mcp.bridge import parse_dataset_allowlist
+
+    tricky = ["A$.B(C)", "X.$(MCP)", "TEAM.A$$B", "#A.@B($C)"]
+    docs = _zos(zos_chart, {"datasetAllowlist": tricky})
+    container = container_map(docs["Deployment", "rag-mcp-ftp"])["bridge"]
+    earlier = {e["name"]: e.get("value", "secret") for e in container["env"]}
+    earlier["MCP"] = "EXPANDED"  # a hostile earlier variable must not be substituted
+    raw = env_map(docs["Deployment", "rag-mcp-ftp"], "bridge")["MCP_DATASET_ALLOWLIST"]["value"]
+    assert parse_dataset_allowlist(_expand_k8s_env(raw, earlier)) == tuple(tricky)
+
+
+def test_zos_agent_wiring_references_only_the_bearer(zos_chart):
+    docs = _zos(zos_chart)
+    env = env_map(docs["Deployment", "rag-agent"])
+    assert env["ZOWE_MCP_ENABLED"]["value"] == "true"
+    assert env["ZOWE_MCP_BASE_URL"]["value"] == "http://rag-mcp-ftp:8081"
+    assert env["ZOWE_MCP_DRY_RUN"]["value"] == "false"
+    bridge = env_map(docs["Deployment", "rag-mcp-ftp"], "bridge")
+    assert env["ZOWE_MCP_AUTH_TOKEN"]["valueFrom"] == bridge["MCP_BRIDGE_AUTH_TOKEN"]["valueFrom"]
+    agent_yaml = yaml.safe_dump(docs["Deployment", "rag-agent"])
+    assert "ftp-user" not in agent_yaml and "ftp-password" not in agent_yaml
+    # Hash mode and every other agent variable stay as they were.
+    off = env_map(run_new_template(_zos_values({"enabled": False}), chart=zos_chart)["Deployment", "rag-agent"])
+    assert {n: e for n, e in env.items() if not n.startswith("ZOWE_MCP_")} == off
+    assert "EMBED_MODE" not in env and "ALLOW_HASH_MODE" not in env
+    dry = env_map(_zos(zos_chart, {"dryRun": True})["Deployment", "rag-agent"])
+    assert dry["ZOWE_MCP_DRY_RUN"]["value"] == "true"
+
+
+def test_zos_bridge_network_policy_admits_agent_pods_and_reaches_one_host(zos_chart):
+    policy = _zos(zos_chart, ftp={"port": 2121})["NetworkPolicy", "rag-mcp-ftp"]["spec"]
+    assert policy["podSelector"] == {"matchLabels": {"app": "rag-mcp-ftp"}}
+    assert sorted(policy["policyTypes"]) == ["Egress", "Ingress"]
+    assert policy["ingress"] == [{"from": [{"podSelector": {"matchLabels": {"app": "rag-agent"}}}],
+                                  "ports": [{"protocol": "TCP", "port": 8081}]}]
+    dns, zos = policy["egress"]
+    assert dns["to"] == [{"namespaceSelector": {"matchExpressions": [
+        {"key": "kubernetes.io/metadata.name", "operator": "In", "values": ["openshift-dns", "kube-system"]}]}}]
+    assert {(p["protocol"], p["port"]) for p in dns["ports"]} == {("UDP", 53), ("TCP", 53), ("UDP", 5353), ("TCP", 5353)}
+    assert zos == {"to": [{"ipBlock": {"cidr": "192.0.2.44/32"}}],
+                   "ports": [{"protocol": "TCP", "port": 2121},
+                             {"protocol": "TCP", "port": 50000, "endPort": 50100}]}
+
+
+def test_zos_ftps_mode_mounts_the_site_ca_and_never_marks_plain_accepted(zos_chart):
+    docs = _zos(zos_chart, ftp={"transportMode": "ftps", "plainAccepted": False, "caBundle": ZOS_CA,
+                                 "host": "zos.example.invalid"})
+    assert docs["ConfigMap", "rag-mcp-ftp"]["data"] == {"ca-bundle.crt": ZOS_CA}
+    dep = docs["Deployment", "rag-mcp-ftp"]
+    env = env_map(dep, "bridge")
+    assert env["MCP_FTP_TRANSPORT_MODE"]["value"] == "ftps"
+    assert env["MCP_FTP_CA_FILE"]["value"] == "/etc/mainframe-rag/mcp-ftp/ca-bundle.crt"
+    assert "MCP_FTP_PLAIN_ACCEPTED" not in env
+    mounts = {m["name"]: m for m in container_map(dep)["bridge"]["volumeMounts"]}
+    assert mounts["ca"] == {"name": "ca", "mountPath": "/etc/mainframe-rag/mcp-ftp", "readOnly": True}
+    # Plain mode renders no CA object and no CA variable.
+    plain = _zos(zos_chart)
+    assert ("ConfigMap", "rag-mcp-ftp") not in plain
+    assert "MCP_FTP_CA_FILE" not in env_map(plain["Deployment", "rag-mcp-ftp"], "bridge")
+
+
+def test_zos_opt_in_jes_tools_carry_their_prefixes(zos_chart):
+    docs = _zos(zos_chart, {"enabledTools": ["dataset_read", "job_status", "jes_spool_read"],
+                             "jesJobnamePrefixes": ["TEAM", "$OPS"], "jesOwnerPrefixes": ["OPSUSR"]})
+    env = env_map(docs["Deployment", "rag-mcp-ftp"], "bridge")
+    assert env["MCP_ENABLED_TOOLS"]["value"] == "dataset_read,job_status,jes_spool_read"
+    assert env["MCP_JES_JOBNAME_PREFIXES"]["value"] == "TEAM,$$OPS"
+    assert env["MCP_JES_OWNER_PREFIXES"]["value"] == "OPSUSR"
+
+
+def test_zos_reads_turn_on_the_docs_pipe_audit_tag_with_its_key_reference(zos_chart):
+    """ADR-0012 D3(d), #1397: the docs Pipe tags every agent call exactly when
+    the agent's dataset reads are on (dry run included), with its key only by
+    Secret reference; never a value in the render."""
+    for dry in (False, True):
+        owui = env_map(_zos(zos_chart, {"dryRun": dry})["Deployment", "rag-openwebui"], "openwebui")
+        assert owui["RAG_ZOS_AUDIT_TAG"] == {"name": "RAG_ZOS_AUDIT_TAG", "value": "true"}
+        assert owui["RAG_ZOS_AUDIT_KEY"] == {"name": "RAG_ZOS_AUDIT_KEY", "valueFrom": {
+            "secretKeyRef": {"name": "zos-audit", "key": "audit-key"}}}
+    custom = _zos(zos_chart, {"auditKey": {"secretName": "site-audit", "key": "hmac"}})
+    custom_env = env_map(custom["Deployment", "rag-openwebui"], "openwebui")
+    assert custom_env["RAG_ZOS_AUDIT_KEY"]["valueFrom"] == {"secretKeyRef": {"name": "site-audit", "key": "hmac"}}
+    # Off (the default, or with every other input set): no audit variable at all.
+    off_docs = run_new_template(_zos_values({"enabled": False}), chart=zos_chart)
+    off = env_map(off_docs["Deployment", "rag-openwebui"], "openwebui")
+    assert not [n for n in off if n.startswith("RAG_ZOS_")]
+
+
+@pytest.mark.parametrize("audit,want", [
+    ({}, ("zosRead.enabled=true refused without zosRead.auditKey.secretName: the docs Pipe tags every agent call "
+          "with a keyed audit tag (ADR-0012 D3(d)) and answers nothing without its key")),
+    ({"secretName": "zos-read"}, ("zosRead.auditKey.secretName must not be zosRead.secretName: the Open WebUI pod "
+                                  "must not reference the Secret that holds the z/OS ID")),
+    ({"secretName": "zos-audit", "key": ""}, "zosRead.auditKey.key must not be empty"),
+], ids=["no-audit-secret", "audit-secret-is-the-zos-secret", "empty-key"])
+def test_zos_reads_refuse_a_missing_or_shared_audit_key_reference(zos_chart, audit, want):
+    assert want in _zos_fail(zos_chart, {"auditKey": audit})
+
+
+def test_zos_reads_without_open_webui_need_no_audit_key():
+    """No Open WebUI, no docs Pipe: nothing to tag and no key to reference."""
+    values = _zos_values({"approvedRoles": [], "auditKey": {}, "dryRun": True})
+    values["openwebui"] = {"enabled": False}
+    docs = run_new_template(values)
+    assert set(docs) >= ZOS_OBJECTS and ("Deployment", "rag-openwebui") not in docs
+
+
+def test_zos_reads_need_the_shipped_pipe_to_carry_the_audit_tag(owui_chart, zos_chart):
+    """Review B1 (ADR-0012 D3(d)): RAG_ZOS_AUDIT_* do nothing unless the Pipe the
+    chart mounts has the #1397 code; without its marker the render refuses, with
+    it the same values render."""
+    assert ZOS_PIPE_REFUSAL in _zos_fail(owui_chart)  # a Pipe without the marker
+    assert set(_zos(zos_chart)) >= ZOS_OBJECTS  # the same values, a Pipe with it
+    # The chart as shipped: refused exactly while its Pipe lacks the marker.
+    shipped = (CHART / "files" / "openwebui" / "docs_pipe.py").read_text(encoding="utf-8")
+    r = _helm_template_with_values(merge_values(base_values(), _zos_values()), chart=CHART)
+    if '"RAG_ZOS_AUDIT_TAG"' in shipped:
+        assert r.returncode == 0, r.stderr
+    else:
+        assert r.returncode != 0 and ZOS_PIPE_REFUSAL in r.stderr
+
+
+def test_zos_reads_without_open_webui_are_dry_run_only():
+    """Review decision: without Open WebUI there is no role list and no audit
+    tag, so only a dry run is accepted."""
+    values = _zos_values({"approvedRoles": [], "auditKey": {}})
+    values["openwebui"] = {"enabled": False}
+    r = _helm_template_with_values(merge_values(base_values(), values))
+    assert r.returncode != 0
+    assert ("zosRead.enabled=true with openwebui.enabled=false is accepted only with zosRead.dryRun=true"
+            in r.stderr)
+
+
+ZOS_TOKEN_SHARED = "zosRead.bridgeToken.secretName must differ from zosRead.secretName and zosRead.auditKey.secretName"
+
+
+@pytest.mark.parametrize("token,want", [
+    ({}, "zosRead.enabled=true refused without zosRead.bridgeToken.secretName"),
+    ({"secretName": "zos-read"}, ZOS_TOKEN_SHARED),
+    ({"secretName": "zos-audit"}, ZOS_TOKEN_SHARED),
+], ids=["no-token-secret", "token-in-the-zos-id-secret", "token-in-the-audit-secret"])
+def test_zos_reads_need_the_bearer_in_its_own_secret(zos_chart, token, want):
+    assert want in _zos_fail(zos_chart, {"bridgeToken": token})
+
+
+# --- ADR-0012 D3(c) amendment (maintainer decision 2026-11-28 on PR #1399):
+# with reads on, no monitoring namespace reaches the agent port, and no agent
+# ServiceMonitor points at it; metrics themselves stay on (no refusal).
+
+def _agent_ingress_policies(docs):
+    """Every rendered NetworkPolicy that selects the agent pods, with its ingress rules."""
+    labels = docs["Deployment", "rag-agent"]["spec"]["template"]["metadata"]["labels"]
+    return {name: doc["spec"].get("ingress") or [] for (kind, name), doc in docs.items()
+            if kind == "NetworkPolicy" and "Ingress" in doc["spec"].get("policyTypes", ["Ingress"])
+            and doc["spec"]["podSelector"].get("matchLabels", {}).items() <= labels.items()}
+
+
+def _cross_namespace_peers(docs):
+    return [(name, peer) for name, rules in _agent_ingress_policies(docs).items()
+            for rule in rules for peer in rule.get("from", [{}]) if set(peer) != {"podSelector"}]
+
+
+@pytest.mark.parametrize("metrics", [False, True], ids=["metrics-off", "metrics-on"])
+def test_zos_reads_on_admit_no_monitoring_namespace_and_keep_metrics(zos_chart, metrics):
+    docs = _zos(zos_chart, metrics={"enabled": metrics})
+    assert _cross_namespace_peers(docs) == []
+    assert docs[POLICY_KEY]["spec"]["ingress"] == [
+        {"from": [{"podSelector": {}}], "ports": [{"protocol": "TCP", "port": 8080}]}]
+    assert ("ServiceMonitor", "rag-agent") not in docs  # nothing points at a blocked port
+    # Not a refusal: exposition follows METRICS_ENABLED for in-namespace scrapes.
+    assert env_map(docs["Deployment", "rag-agent"])["METRICS_ENABLED"]["value"] == str(metrics).lower()
+
+
+@pytest.mark.parametrize("metrics", [False, True], ids=["metrics-off", "metrics-on"])
+def test_zos_reads_off_keep_the_platform_scrape_exactly(zos_chart, metrics):
+    """Reads off: a populated, disabled zosRead block changes nothing, metrics on or off."""
+    values = _zos_values(metrics={"enabled": metrics})
+    values["zosRead"]["enabled"] = False
+    off = run_new_template(values, chart=zos_chart)
+    plain = run_new_template({k: v for k, v in values.items() if k != "zosRead"}, chart=zos_chart)
+    assert off == plain
+    peers = _cross_namespace_peers(off)
+    if metrics:
+        assert peers == [("rag-agent-ingress", {"namespaceSelector": {"matchLabels": MONITORING_LABEL}}),
+                         ("rag-agent-ingress", {"namespaceSelector": {"matchLabels": UWM_NAME}})]
+        assert ("ServiceMonitor", "rag-agent") in off
+    else:
+        assert peers == [] and ("ServiceMonitor", "rag-agent") not in off
+
+
+def test_agent_ingress_rule_sources_are_the_four_known_ones():
+    """Enumerates every ingress rule source in the agent policy template, so a new
+    one must be classified against the z/OS guard below before it can land."""
+    text = (CHART / "templates" / "networkpolicy.yaml").read_text(encoding="utf-8")
+    assert text.count("- from:") == 4
+    guards = re.findall(r"\{\{-\s*(?:if|with)\s+([^}]*?)\s*\}\}", text)
+    assert guards == [".Values.networkPolicy.enabled",  # the policy itself (refused off with reads on)
+                      ".Values.route.enabled",  # OAuth port in the same-namespace rule
+                      ".Values.route.enabled",  # the router (refused with reads on)
+                      'include "mainframe-rag.agentPlatformScrape" .',  # monitoring (off with reads on)
+                      ".Values.networkPolicy.allowedNamespaces"]  # extra namespaces (refused with reads on)
+
+
+@pytest.mark.parametrize("top,refusal", [
+    ({}, None),
+    ({"metrics": {"enabled": True}}, None),
+    ({"metrics": {"enabled": True, "serviceMonitor": {"enabled": True}}}, None),
+    ({"metrics": {"enabled": True, "serviceMonitor": {"enabled": False}}}, None),
+    ({"metrics": {"enabled": True}, "feedback": {"enabled": True, "secretName": "fb"}}, None),
+    ({"route": {"enabled": True}}, "refused with route.enabled=true"),
+    ({"networkPolicy": {"allowedNamespaces": ["zq-tools"]}}, "refused with networkPolicy.allowedNamespaces set"),
+    ({"networkPolicy": {"enabled": False}}, "refused with networkPolicy.enabled=false"),
+], ids=["defaults", "metrics", "metrics-monitor-on", "metrics-monitor-off", "metrics-feedback", "route",
+        "namespaces", "policy-off"])
+def test_no_knob_readds_a_cross_namespace_ingress_to_the_agent_with_reads_on(zos_chart, top, refusal):
+    values = merge_values(base_values(), _zos_values(**top))
+    r = _helm_template_with_values(values, chart=zos_chart)
+    if refusal:
+        assert r.returncode != 0 and refusal in r.stderr
+        return
+    assert r.returncode == 0, r.stderr
+    docs = {(d["kind"], d["metadata"]["name"]): d for d in yaml.safe_load_all(r.stdout) if d}
+    assert _cross_namespace_peers(docs) == []
+    assert ("ServiceMonitor", "rag-agent") not in docs
+
+
+def test_zos_reads_accept_feedback_and_ratings_on(zos_chart):
+    """ADR-0012 D6 (Option 7A): render does not refuse FEEDBACK_ENABLED=true;
+    observation turns are suppressed in the agent instead."""
+    docs = _zos(zos_chart, **FEEDBACK_ON)
+    assert set(docs) >= ZOS_OBJECTS and ("StatefulSet", "rag-feedback") in docs
+
+
+def test_zos_reads_without_open_webui_have_no_role_list_to_check():
+    """The role guard reads the rendered sign-in lists; with the front end off
+    there is none (recorded as a maintainer decision in the PR)."""
+    values = _zos_values({"approvedRoles": [], "dryRun": True})
+    values["openwebui"] = {"enabled": False}
+    docs = run_new_template(values)
+    assert set(docs) >= ZOS_OBJECTS
+
+
+@pytest.mark.parametrize("allowed,admins,approved", [
+    ("staff,contractors", "docs-admins", ["staff", "docs-admins"]),
+    ("staff", "docs-admins,site-admins", ["staff", "docs-admins"]),
+    ("staff", "docs-admins", ["staff"]),
+    ("staff", "docs-admins", []),
+    ("staff", "docs-admins", ["STAFF", "docs-admins"]),
+], ids=["extra-sign-in-role", "extra-admin-role", "admin-role-not-approved", "nothing-approved", "case"])
+def test_zos_reads_refuse_a_sign_in_or_admin_role_outside_the_approved_roles(zos_chart, allowed, admins, approved):
+    err = _zos_fail(zos_chart, {"approvedRoles": approved},
+                    openwebui={"oidc": {"allowedRoles": allowed, "adminRoles": admins}})
+    assert ZOS_REFUSED_ROLES in err
+    for name in ("contractors", "site-admins"):
+        assert name not in err
+
+
+def test_zos_reads_accept_approved_roles_that_cover_both_lists(zos_chart):
+    docs = _zos(zos_chart, {"approvedRoles": ["docs-owners", "extra-approved", "staff", "docs-admins"]})
+    assert set(docs) >= ZOS_OBJECTS
+
+
+@pytest.mark.parametrize("top,want", [
+    ({"route": {"enabled": True}},
+     ("zosRead.enabled=true refused with route.enabled=true (AGENT_ROUTE): z/OS reads are limited to signed-in "
+     "team members (ADR-0012 D3 guard (c))")),
+    ({"networkPolicy": {"enabled": False}},
+     ("zosRead.enabled=true refused with networkPolicy.enabled=false (AGENT_NETWORK_POLICY): z/OS reads are limited "
+     "to signed-in team members (ADR-0012 D3 guard (c))")),
+    ({"networkPolicy": {"enabled": True, "allowedNamespaces": ["tools"]}},
+     ("zosRead.enabled=true refused with networkPolicy.allowedNamespaces set (AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES): "
+     "z/OS reads are limited to signed-in team members (ADR-0012 D3 guard (c))")),
+], ids=["agent-route", "network-policy-off", "extra-namespaces"])
+def test_zos_reads_refuse_readers_outside_signed_in_team_members(zos_chart, top, want):
+    assert want in _zos_fail(zos_chart, **top)
+
+
+ZOS_REFUSED = [
+    ("no-secret", {"secretName": ""}, {}, "required inputs are missing: zosRead.secretName."),
+    ("no-allowlist", {"datasetAllowlist": []}, {}, "required inputs are missing: zosRead.datasetAllowlist."),
+    ("no-host-ip-ports", {}, {"host": "", "hostIp": "", "passivePorts": {"first": 0, "last": 0}},
+     "required inputs are missing: zosRead.ftp.host, zosRead.ftp.hostIp, zosRead.ftp.passivePorts."),
+    ("mode-unset", {}, {"transportMode": ""},
+     "zosRead.ftp.transportMode must be ftps or plain: the operator pins the transport, with no fallback (ADR-0012 D5)"),
+    ("plain-not-accepted", {}, {"plainAccepted": False},
+     ("zosRead.ftp.transportMode=plain requires zosRead.ftp.plainAccepted=true: the site security owner's written "
+     "acceptance of plain FTP (ADR-0012 D5)")),
+    ("ftps-no-ca", {}, {"transportMode": "ftps"}, "required inputs are missing: zosRead.ftp.caBundle."),
+    ("ftps-ca-not-pem", {}, {"transportMode": "ftps", "caBundle": "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n"},
+     "zosRead.ftp.caBundle must hold only PEM certificates"),
+    ("passive-reversed", {}, {"passivePorts": {"first": 50100, "last": 50000}},
+     "zosRead.ftp.passivePorts.first must not be above zosRead.ftp.passivePorts.last"),
+    ("ip-host-differs", {}, {"host": "192.0.2.45"},
+     "zosRead.ftp.host is an IPv4 address that differs from zosRead.ftp.hostIp: the bridge reaches one z/OS host"),
+    ("uss-read", {"enabledTools": ["dataset_read", "uss_read"]}, {}, "at '/zosRead/enabledTools/1'"),
+    ("no-tools", {"enabledTools": []}, {}, "zosRead.enabledTools must name at least one approved tool (ADR-0012 D7)"),
+    ("jes-without-prefix", {"enabledTools": ["dataset_read", "job_status"]}, {},
+     ("zosRead.enabledTools names a JES tool but zosRead.jesJobnamePrefixes and zosRead.jesOwnerPrefixes are both "
+     "empty: the bridge would deny every job")),
+]
+
+
+@pytest.mark.parametrize("zos,ftp,want", [(z, f, w) for _, z, f, w in ZOS_REFUSED], ids=[i for i, _, _, _ in ZOS_REFUSED])
+def test_zos_reads_refuse_inputs_that_do_not_fit_the_render(zos_chart, zos, ftp, want):
+    err = _zos_fail(zos_chart, zos, ftp)
+    assert want in err
+    assert "AAAA" not in err
+
+
+@pytest.mark.parametrize("path,bad", [
+    ("zosRead.datasetAllowlist", ["sys1.parmlib"]),
+    ("zosRead.datasetAllowlist", ["SYS1.*"]),
+    ("zosRead.datasetAllowlist", ["SYS1.GDG(-1)"]),
+    ("zosRead.datasetAllowlist", ["'SYS1.PARMLIB'"]),
+    ("zosRead.datasetAllowlist", ["SYS1.PARMLIB,SYS1.PROCLIB"]),
+    ("zosRead.enabledTools", ["write_dataset"]),
+    ("zosRead.jesJobnamePrefixes", ["PAY*"]),
+    ("zosRead.ftp.hostIp", "192.0.2.0/24"),
+    ("zosRead.ftp.hostIp", "zos.example.invalid"),
+    ("zosRead.ftp.transportMode", "auto"),
+    ("zosRead.ftp.port", 0),
+    ("zosRead.ftp.host", "ftp://192.0.2.44"),
+    ("zosRead.secretName", "Bad_Name"),
+    ("zosRead.approvedRoles", "staff"),
+    ("zosRead.approvedRoles", ["staff ", "docs-admins", "docs-owners"]),
+    ("zosRead.mock", "/fixtures"),
+    ("zosRead.auditKey.secretName", "Bad_Name"),
+    ("zosRead.bridgeToken.secretName", "Bad_Name"),
+    ("zosRead.auditKey.key", "bad key"),
+])
+def test_zos_reads_schema_refuses_invalid_values(zos_chart, path, bad):
+    values = set_path(_zos_values(), path, bad)
+    r = _helm_template_with_values(merge_values(base_values(), values), chart=zos_chart)
+    assert r.returncode != 0
+    # The schema names the offending path (a chart without zosRead would refuse
+    # the whole block instead, so this cannot pass for the wrong reason).
+    parent, _, leaf = path.rpartition(".")
+    where = f"at '/{path.replace('.', '/')}" if leaf != "mock" else f"at '/{parent.replace('.', '/')}'"
+    assert where in r.stderr, r.stderr
+    assert leaf != "mock" or "'mock'" in r.stderr

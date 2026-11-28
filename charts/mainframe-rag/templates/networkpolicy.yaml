@@ -39,9 +39,10 @@ spec:
         - protocol: TCP
           port: 8443
     {{- end }}
-    {{- if .Values.metrics.enabled }}
+    {{- if include "mainframe-rag.agentPlatformScrape" . }}
     # Monitoring scrapes /metrics on 8080 (ServiceMonitor or a platform-owned
     # scrape): the policy-group label OR the user-workload namespace by name.
+    {{- /* Not rendered while z/OS dataset reads are on (ADR-0012 D3(c), 2026-11-28). */}}
     - from:
         - namespaceSelector:
             matchLabels:
