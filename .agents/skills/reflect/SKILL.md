@@ -16,5 +16,5 @@ Apply these repository-specific interpretations where it differs:
 - Structural lessons (a lint, test or script could enforce them) go to
   [correct](../correct/SKILL.md), not into prose. Backlog items go to an issue.
 - Apply nothing before approval. Approved edits are instruction changes under the
-  [process budget](../../../docs/agent-workflow.md#process-budget): no push or PR
-  unless the task authorizes one, and then a draft.
+  [process budget](../../../docs/agent-workflow.md#process-budget). As upstream says,
+  never open a PR or push.

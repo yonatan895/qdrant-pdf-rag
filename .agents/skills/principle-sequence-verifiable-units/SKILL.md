@@ -12,6 +12,7 @@ Apply these repository-specific interpretations where it differs:
   the full suite.
 - Failing test before fix follows [tdd](../tdd/SKILL.md); record the baseline
   before the treatment, as AGENTS.md requires.
-- Stacked PRs stay drafts and are batched as merge trains under the
-  [branch workflow](../../../docs/agent-workflow.md#git-workflow); only the maintainer
-  merges.
+- Every PR is a draft under the
+  [branch workflow](../../../docs/agent-workflow.md#git-workflow); stacked PRs are
+  batched as merge trains per [parallel work](../../../docs/agent-workflow.md#parallel-work),
+  and only the maintainer merges.
