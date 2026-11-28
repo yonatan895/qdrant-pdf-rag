@@ -2425,6 +2425,13 @@ def test_validate_refuses_an_invalid_or_unsafe_zos_read_selection(tree, env, mes
     assert "zq-tools" not in r.stderr and "zq-site-ca" not in r.stderr
 
 
+def test_validate_says_the_platform_scrape_is_off_with_reads_and_metrics(tree):
+    r = _zos_validate(tree, METRICS_ENABLED="true")
+    assert r.returncode == 0, r.stderr
+    assert "ServiceMonitor:    not rendered" in r.stdout
+    assert "Notice: the platform (UWM) scrape of the agent is disabled while z/OS reads are on" in r.stdout
+
+
 def test_validate_refuses_a_misspelt_zos_key_in_airgap_env(tree):
     """The env-file form: the config check only warns (#1284), the z/OS check refuses."""
     env_file = tree / "airgap.env"

@@ -101,6 +101,16 @@
      WebUI admins are bound by E3's premise and a pilot runbook rule against
      sharing observation-bearing chats (bounded by the admin role limit,
      ADR-0007 S3).
+     *Amendment (maintainer decision 2026-11-28 on PR #1399):* a fourth
+     cross-namespace path, `METRICS_ENABLED=true` admitting the monitoring
+     namespaces (`network.openshift.io/policy-group: monitoring` and
+     `openshift-user-workload-monitoring`) to the agent port that also serves
+     `/v1/chat` and `/v1/answer`, is closed while reads are on: the agent
+     NetworkPolicy then renders no monitoring rule and the chart renders no
+     agent ServiceMonitor (validate and deploy print a fixed notice). Metrics are
+     not refused: `/metrics` stays on for in-namespace scrapes, such as the
+     bundled collector, through the same-namespace rule. Serving metrics on a
+     separate port (so the platform scrape could return) is its own follow-up.
    - (d) **Audit attribution on the Docs path (decided 2026-11-21, point 1):**
      because a shared RACF ID behind a single `EgressIP` cannot distinguish
      individual users in z/OS SMF logs, the docs Pipe sends a keyed HMAC (with

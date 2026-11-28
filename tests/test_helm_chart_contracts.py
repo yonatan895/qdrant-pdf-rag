@@ -3624,6 +3624,87 @@ def test_zos_reads_need_the_bearer_in_its_own_secret(zos_chart, token, want):
     assert want in _zos_fail(zos_chart, {"bridgeToken": token})
 
 
+# --- ADR-0012 D3(c) amendment (maintainer decision 2026-11-28 on PR #1399):
+# with reads on, no monitoring namespace reaches the agent port, and no agent
+# ServiceMonitor points at it; metrics themselves stay on (no refusal).
+
+def _agent_ingress_policies(docs):
+    """Every rendered NetworkPolicy that selects the agent pods, with its ingress rules."""
+    labels = docs["Deployment", "rag-agent"]["spec"]["template"]["metadata"]["labels"]
+    return {name: doc["spec"].get("ingress") or [] for (kind, name), doc in docs.items()
+            if kind == "NetworkPolicy" and "Ingress" in doc["spec"].get("policyTypes", ["Ingress"])
+            and doc["spec"]["podSelector"].get("matchLabels", {}).items() <= labels.items()}
+
+
+def _cross_namespace_peers(docs):
+    return [(name, peer) for name, rules in _agent_ingress_policies(docs).items()
+            for rule in rules for peer in rule.get("from", [{}]) if set(peer) != {"podSelector"}]
+
+
+@pytest.mark.parametrize("metrics", [False, True], ids=["metrics-off", "metrics-on"])
+def test_zos_reads_on_admit_no_monitoring_namespace_and_keep_metrics(zos_chart, metrics):
+    docs = _zos(zos_chart, metrics={"enabled": metrics})
+    assert _cross_namespace_peers(docs) == []
+    assert docs[POLICY_KEY]["spec"]["ingress"] == [
+        {"from": [{"podSelector": {}}], "ports": [{"protocol": "TCP", "port": 8080}]}]
+    assert ("ServiceMonitor", "rag-agent") not in docs  # nothing points at a blocked port
+    # Not a refusal: exposition follows METRICS_ENABLED for in-namespace scrapes.
+    assert env_map(docs["Deployment", "rag-agent"])["METRICS_ENABLED"]["value"] == str(metrics).lower()
+
+
+@pytest.mark.parametrize("metrics", [False, True], ids=["metrics-off", "metrics-on"])
+def test_zos_reads_off_keep_the_platform_scrape_exactly(zos_chart, metrics):
+    """Reads off: a populated, disabled zosRead block changes nothing, metrics on or off."""
+    values = _zos_values(metrics={"enabled": metrics})
+    values["zosRead"]["enabled"] = False
+    off = run_new_template(values, chart=zos_chart)
+    plain = run_new_template({k: v for k, v in values.items() if k != "zosRead"}, chart=zos_chart)
+    assert off == plain
+    peers = _cross_namespace_peers(off)
+    if metrics:
+        assert peers == [("rag-agent-ingress", {"namespaceSelector": {"matchLabels": MONITORING_LABEL}}),
+                         ("rag-agent-ingress", {"namespaceSelector": {"matchLabels": UWM_NAME}})]
+        assert ("ServiceMonitor", "rag-agent") in off
+    else:
+        assert peers == [] and ("ServiceMonitor", "rag-agent") not in off
+
+
+def test_agent_ingress_rule_sources_are_the_four_known_ones():
+    """Enumerates every ingress rule source in the agent policy template, so a new
+    one must be classified against the z/OS guard below before it can land."""
+    text = (CHART / "templates" / "networkpolicy.yaml").read_text(encoding="utf-8")
+    assert text.count("- from:") == 4
+    guards = re.findall(r"\{\{-\s*(?:if|with)\s+([^}]*?)\s*\}\}", text)
+    assert guards == [".Values.networkPolicy.enabled",  # the policy itself (refused off with reads on)
+                      ".Values.route.enabled",  # OAuth port in the same-namespace rule
+                      ".Values.route.enabled",  # the router (refused with reads on)
+                      'include "mainframe-rag.agentPlatformScrape" .',  # monitoring (off with reads on)
+                      ".Values.networkPolicy.allowedNamespaces"]  # extra namespaces (refused with reads on)
+
+
+@pytest.mark.parametrize("top,refusal", [
+    ({}, None),
+    ({"metrics": {"enabled": True}}, None),
+    ({"metrics": {"enabled": True, "serviceMonitor": {"enabled": True}}}, None),
+    ({"metrics": {"enabled": True, "serviceMonitor": {"enabled": False}}}, None),
+    ({"metrics": {"enabled": True}, "feedback": {"enabled": True, "secretName": "fb"}}, None),
+    ({"route": {"enabled": True}}, "refused with route.enabled=true"),
+    ({"networkPolicy": {"allowedNamespaces": ["zq-tools"]}}, "refused with networkPolicy.allowedNamespaces set"),
+    ({"networkPolicy": {"enabled": False}}, "refused with networkPolicy.enabled=false"),
+], ids=["defaults", "metrics", "metrics-monitor-on", "metrics-monitor-off", "metrics-feedback", "route",
+        "namespaces", "policy-off"])
+def test_no_knob_readds_a_cross_namespace_ingress_to_the_agent_with_reads_on(zos_chart, top, refusal):
+    values = merge_values(base_values(), _zos_values(**top))
+    r = _helm_template_with_values(values, chart=zos_chart)
+    if refusal:
+        assert r.returncode != 0 and refusal in r.stderr
+        return
+    assert r.returncode == 0, r.stderr
+    docs = {(d["kind"], d["metadata"]["name"]): d for d in yaml.safe_load_all(r.stdout) if d}
+    assert _cross_namespace_peers(docs) == []
+    assert ("ServiceMonitor", "rag-agent") not in docs
+
+
 def test_zos_reads_accept_feedback_and_ratings_on(zos_chart):
     """ADR-0012 D6 (Option 7A): render does not refuse FEEDBACK_ENABLED=true;
     observation turns are suppressed in the agent instead."""

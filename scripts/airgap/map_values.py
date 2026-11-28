@@ -152,10 +152,15 @@ def observability() -> tuple[bool, str, bool]:
             "SERVICEMONITOR_ENABLED=true requires METRICS_ENABLED=true: refusing to "
             "monitor a disabled endpoint"
         )
+    # ADR-0012 D3(c) amendment (maintainer decision 2026-11-28 on PR #1399):
+    # while z/OS dataset reads are on the chart admits no monitoring namespace
+    # to the agent port, so no ServiceMonitor is deployed (a leftover one is
+    # cleaned up like any disabled monitor). Metrics themselves stay on.
+    zos_reads = strict_bool("ZOS_READ_ENABLED", env("ZOS_READ_ENABLED"), False)
     return (
         tracing,
         endpoint,
-        metrics if monitor is None else monitor,
+        (metrics if monitor is None else monitor) and not zos_reads,
     )
 
 

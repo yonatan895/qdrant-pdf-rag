@@ -2333,6 +2333,25 @@ def test_zos_reads_shapes_are_checked_while_off(monkeypatch, mapper_env, tmp_pat
     assert "ZOS_READ_DATASET_ALLOWLIST must hold exact dataset or PDS(MEMBER) names" in r.stderr
 
 
+@pytest.mark.parametrize("monitor", [None, "true"], ids=["monitor-follows-metrics", "monitor-explicit"])
+def test_zos_reads_keep_metrics_but_deploy_no_agent_servicemonitor(monkeypatch, mapper_env, tmp_path, monitor):
+    """ADR-0012 D3(c) amendment (maintainer decision 2026-11-28 on PR #1399):
+    metrics stay on, the platform scrape is off while reads are on, and the
+    stages' decision (SERVICEMONITOR_DEPLOY) and the release values agree."""
+    _zos_env(monkeypatch, tmp_path, METRICS_ENABLED="true", SERVICEMONITOR_ENABLED=monitor)
+    values = mapped(mapper_env)
+    assert values["metrics"]["enabled"] is True
+    assert values["metrics"]["serviceMonitor"]["enabled"] is False
+    r = subprocess.run(["python3", str(MAPPER), "--bundle-decisions"], capture_output=True,
+                       text=True, cwd=REPO, check=False)
+    assert r.returncode == 0, r.stderr
+    assert "SERVICEMONITOR_DEPLOY=0" in r.stdout.splitlines()
+    monkeypatch.setenv("ZOS_READ_ENABLED", "false")
+    r = subprocess.run(["python3", str(MAPPER), "--bundle-decisions"], capture_output=True,
+                       text=True, cwd=REPO, check=False)
+    assert "SERVICEMONITOR_DEPLOY=1" in r.stdout.splitlines()
+
+
 def test_zos_reads_without_open_webui_have_no_role_list_to_check(monkeypatch, mapper_env, tmp_path):
     """Mirrors the chart: the guard reads the sign-in lists the front end renders."""
     _zos_env(monkeypatch, tmp_path, OPENWEBUI_ENABLED="false", ZOS_READ_APPROVED_ROLES=None,

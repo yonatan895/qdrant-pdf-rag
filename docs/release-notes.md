@@ -241,6 +241,8 @@ WebUI on, unless the docs Pipe's audit-tag key Secret is set. They also
 refuse with the console Route on, the agent NetworkPolicy off, or extra agent
 namespaces, with Open WebUI off unless it is a dry run, with a `ZOS_*` name
 that is not a key, and, with Open WebUI on, until the shipped docs Pipe carries
-the audit tag (a release that contains #1397).
+the audit tag (a release that contains #1397). With reads on and
+`METRICS_ENABLED=true`, the agent admits no monitoring namespace and no agent
+ServiceMonitor renders (ADR-0012 D3(c) amendment); in-namespace metrics stay.
 
 Nothing is removed from the extension surface.

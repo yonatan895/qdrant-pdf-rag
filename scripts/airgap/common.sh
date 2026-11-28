@@ -1391,6 +1391,9 @@ describe_zos_read() {
         _zr_dry=""
         [ "$(bool_flag ZOS_READ_DRY_RUN false)" != "true" ] || _zr_dry=", DRY RUN (the agent plans reads, never calls)"
         printf '%s' "on: Deployment rag-mcp-ftp (1 replica, agent image), ${ZOS_FTP_TRANSPORT_MODE:-?} transport, tools ${ZOS_READ_ENABLED_TOOLS:-dataset_read}, Secret ${ZOS_READ_SECRET:-?}$_zr_dry; reached only from agent pods; egress only to DNS and ZOS_FTP_HOST_IP on ZOS_FTP_PORT and ZOS_FTP_PASSIVE_PORTS"
+        # ADR-0012 D3(c) amendment (maintainer decision 2026-11-28, PR #1399).
+        [ "${METRICS_ENABLED:-false}" != "true" ] ||
+            printf '%s' ". Notice: the platform (UWM) scrape of the agent is disabled while z/OS reads are on: no ServiceMonitor rag-agent and no monitoring-namespace ingress to the agent port; /metrics stays on for in-namespace scrapes (the bundled collector)"
         unset _zr_dry
     else
         printf '%s' "off (ZOS_READ_ENABLED=false)"

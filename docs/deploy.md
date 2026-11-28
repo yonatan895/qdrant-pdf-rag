@@ -330,7 +330,8 @@ Compatibility and lifecycle decisions under #448:
   with `METRICS_ENABLED=true` the monitoring namespaces
   (`policy-group: monitoring` or namespace
   `openshift-user-workload-monitoring`) reach 8080, whether or not the chart
-  ServiceMonitor is deployed; each namespace in
+  ServiceMonitor is deployed, except while z/OS dataset reads are on
+  ([D3(c) amendment](#zos-read-deploy)); each namespace in
   `AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES` (comma-separated DNS-1123 labels,
   no spaces or repeats, empty by default, matched by
   `kubernetes.io/metadata.name`) reaches 8080 only. Anything else, including
@@ -1480,7 +1481,8 @@ bytes. Combined tag+digest refs are invalid — digest-only form is the pin.
   ([licensing](licensing.md)).
 - `METRICS_ENABLED=true` additionally renders/applies
   the first-party chart ServiceMonitor so the OpenShift UWM stack scrapes
-  `/metrics` (prerequisite and sizing in `docs/install_and_ops.md`).
+  `/metrics` (prerequisite and sizing in `docs/install_and_ops.md`), except
+  while z/OS dataset reads are on ([D3(c) amendment](#zos-read-deploy)).
 - Application transfer uses the signed bundle and verified `skopeo` loading
   path above; this repository ships no alternate mirroring configuration.
 
@@ -3004,6 +3006,14 @@ addresses and paths are never shown):
   and no audit tag, so live reads would have neither.
 - D3 guard (c): `AGENT_ROUTE=true`, `AGENT_NETWORK_POLICY=false` or any
   `AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES`.
+- D3(c) amendment (maintainer decision 2026-11-28 on PR #1399), not a refusal:
+  with `METRICS_ENABLED=true` and reads on, `rag-agent-ingress` admits no
+  monitoring namespace to the agent port and the agent `ServiceMonitor` is not
+  rendered (a leftover one is cleaned up like any disabled monitor), so no
+  object points at a port it cannot reach. validate and deploy print the
+  notice "the platform (UWM) scrape of the agent is disabled while z/OS reads
+  are on". `/metrics` stays on for in-namespace scrapes: the bundled
+  collector keeps working. With reads off, both renders are unchanged.
 - D3(d): no `ZOS_READ_AUDIT_SECRET` while Open WebUI is on, because the Pipe
   would fail closed for every Docs answer. The chart (so `airgap:deploy` too)
   also refuses while its shipped Pipe lacks the audit-tag code (above). `ZOS_READ_AUDIT_SECRET` equal to

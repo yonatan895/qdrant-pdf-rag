@@ -74,6 +74,17 @@ or nothing receives).
 {{- end -}}
 
 {{/*
+Platform (cross-namespace) scrape of the agent: the UWM ServiceMonitor and the
+monitoring namespaces' ingress to the agent port. Off while z/OS dataset reads
+are on (maintainer decision 2026-11-28 on PR #1399, ADR-0012 D3(c) amendment):
+that port also serves /v1/chat and /v1/answer, which plan reads. /metrics stays
+on for in-namespace scrapes (the bundled collector). "true" or nothing.
+*/}}
+{{- define "mainframe-rag.agentPlatformScrape" -}}
+{{- if and .Values.metrics.enabled (not (include "mainframe-rag.zosReadEnabled" .)) -}}true{{- end -}}
+{{- end -}}
+
+{{/*
 Feedback service (issue #804, ADR-0005). Default off; "true" or nothing, like
 the helpers above. The content store's ingress limit is the agent-only
 NetworkPolicy, so enabling the service without that policy would leave the

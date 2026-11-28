@@ -3894,6 +3894,18 @@ def test_zos_reads_deploy_checks_the_secret_renders_and_waits(tree):
     _assert_token_never_shown(tree, r)
 
 
+def test_zos_reads_with_metrics_deploy_no_platform_scrape_and_say_so(tree):
+    """ADR-0012 D3(c) amendment (maintainer decision 2026-11-28 on PR #1399)."""
+    r = _zos_deploy(tree, ("METRICS_ENABLED", "true"))
+    assert r.returncode == 0, r.stderr
+    assert ("Notice: the platform (UWM) scrape of the agent is disabled while z/OS reads are on: no "
+            "ServiceMonitor rag-agent and no monitoring-namespace ingress to the agent port") in r.stdout
+    assert not (tree[0] / "dist" / "servicemonitor-rendered.yaml").exists()
+    rendered = (tree[0] / "dist" / "agent-rendered.yaml").read_text()
+    assert "openshift-user-workload-monitoring" not in rendered and "policy-group: monitoring" not in rendered
+    assert re.search(r'METRICS_ENABLED\n\s+value: "true"', rendered, re.MULTILINE)
+
+
 def test_a_bridge_that_is_not_ready_fails_with_the_off_switch_named(tree):
     r = _zos_deploy(tree, ("ROLLOUT_FAIL_TARGET", "deploy/rag-mcp-ftp"))
     assert r.returncode != 0

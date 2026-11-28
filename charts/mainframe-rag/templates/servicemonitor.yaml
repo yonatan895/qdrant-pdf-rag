@@ -2,7 +2,10 @@
 # Rendered only when the serviceMonitorEnabled helper resolves true
 # (metrics.serviceMonitor.enabled, defaulting to metrics.enabled). Selector + port name must track
 # the agent Service (rag-agent, port http). ClusterIP only; no Route, ever.
-{{- if include "mainframe-rag.serviceMonitorEnabled" . }}
+{{- /* Not rendered while z/OS dataset reads are on: the agent NetworkPolicy
+then admits no monitoring namespace, so the scrape could only fail
+(agentPlatformScrape, ADR-0012 D3(c) amendment 2026-11-28). */}}
+{{- if and (include "mainframe-rag.serviceMonitorEnabled" .) (include "mainframe-rag.agentPlatformScrape" .) }}
 apiVersion: monitoring.coreos.com/v1
 kind: ServiceMonitor
 metadata:
