@@ -596,6 +596,14 @@
           "pattern": "^$|^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$",
           "description": "Operator-created Secret with ftp-user, ftp-password and bridge-token; never key material."
         },
+        "bridgeToken": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Operator-created Secret holding the bridge bearer (key bridge-token), separate from the z/OS ID Secret.",
+          "properties": {
+            "secretName": { "type": "string", "maxLength": 253, "pattern": "^$|^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$" }
+          }
+        },
         "auditKey": {
           "type": "object",
           "additionalProperties": false,

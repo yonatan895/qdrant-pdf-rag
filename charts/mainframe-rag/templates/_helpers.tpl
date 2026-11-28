@@ -410,6 +410,12 @@ FEEDBACK_ENABLED=true is not refused (D6, Option 7A).
 {{- fail (printf "zosRead.enabled=true refused with networkPolicy.allowedNamespaces set (AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES): %s" $guard) -}}
 {{- end -}}
 {{- if .Values.openwebui.enabled -}}
+{{- /* ADR-0012 D3(d): the shipped docs Pipe must carry the audit-tag code
+(#1397): its "RAG_ZOS_AUDIT_TAG" string literal is the marker. Without it the
+Pipe ignores the two variables below and reads would be unattributed. */ -}}
+{{- if not (contains "\"RAG_ZOS_AUDIT_TAG\"" (.Files.Get "files/openwebui/docs_pipe.py")) -}}
+{{- fail "zosRead.enabled=true refused: the docs Pipe this chart ships has no z/OS audit tag (ADR-0012 D3(d)), so reads would be unattributed. z/OS reads need a release whose Pipe carries it (#1397); until then keep z/OS reads off (ZOS_READ_ENABLED=false in airgap.env)" -}}
+{{- end -}}
 {{- $audit := $z.auditKey | default dict -}}
 {{- if not $audit.secretName -}}
 {{- fail "zosRead.enabled=true refused without zosRead.auditKey.secretName: the docs Pipe tags every agent call with a keyed audit tag (ADR-0012 D3(d)) and answers nothing without its key. Create the Secret and set it, or keep z/OS reads off (ZOS_READ_ENABLED=false in airgap.env)" -}}
@@ -428,6 +434,15 @@ FEEDBACK_ENABLED=true is not refused (D6, Option 7A).
 {{- fail "zosRead.enabled=true refused: every role in openwebui.oidc.allowedRoles and openwebui.oidc.adminRoles must be listed in zosRead.approvedRoles (ADR-0012 D3 guard (b)); role names are not shown. Approve the role after the premise review, or keep z/OS reads off (ZOS_READ_ENABLED=false in airgap.env)" -}}
 {{- end -}}
 {{- end -}}
+{{- else if not $z.dryRun -}}
+{{- fail "zosRead.enabled=true with openwebui.enabled=false is accepted only with zosRead.dryRun=true: live reads need the docs Pipe's sign-in role list and audit tag (ADR-0012 D3). Set ZOS_READ_DRY_RUN=true, or turn Open WebUI on" -}}
+{{- end -}}
+{{- $token := $z.bridgeToken | default dict -}}
+{{- if not $token.secretName -}}
+{{- fail "zosRead.enabled=true refused without zosRead.bridgeToken.secretName: the bridge admits only callers with its bearer (ADR-0012 D4). Create the Secret (key bridge-token) and set it, or keep z/OS reads off (ZOS_READ_ENABLED=false in airgap.env)" -}}
+{{- end -}}
+{{- if or (eq (toString $token.secretName) (toString $z.secretName)) (eq (toString $token.secretName) (toString (($z.auditKey | default dict).secretName))) -}}
+{{- fail "zosRead.bridgeToken.secretName must differ from zosRead.secretName and zosRead.auditKey.secretName: the bearer has its own Secret, rotation and readers" -}}
 {{- end -}}
 {{- $f := $z.ftp | default dict -}}
 {{- $pp := $f.passivePorts | default dict -}}

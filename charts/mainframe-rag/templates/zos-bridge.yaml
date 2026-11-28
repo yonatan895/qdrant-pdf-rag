@@ -10,7 +10,8 @@ app: rag-mcp-ftp (ADR-0012 D4), so the label is part of the site contract.
 One replica, Recreate: the logon-failure breaker (D9) is per process and the
 RACF ID is bound to one egress address; a rollout never runs two pods.
 Hardening as the agent (restricted-v2: no fixed IDs). Credentials are Secret
-references only: the READ-only ID and the bearer the agent presents.
+references only: the READ-only ID (zosRead.secretName) and, in a Secret of its
+own (zosRead.bridgeToken.secretName), the bearer the agent presents.
 
 The NetworkPolicy is rendered whenever the bridge is: ingress only from agent
 pods; egress only to cluster DNS and the one z/OS address on the control port
@@ -126,7 +127,7 @@ spec:
             - name: MCP_BRIDGE_AUTH_TOKEN
               valueFrom:
                 secretKeyRef:
-                  name: {{ $z.secretName }}
+                  name: {{ $z.bridgeToken.secretName }}
                   key: bridge-token
           readinessProbe:
             httpGet:

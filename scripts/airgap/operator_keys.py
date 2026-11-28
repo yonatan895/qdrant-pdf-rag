@@ -857,8 +857,13 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
     ),
     OperatorKey(
         "ZOS_READ_SECRET", _SEC_ZOS, "secret-ref", "",
-        "Operator-created Secret name: ftp-user, ftp-password (the READ-only ID), bridge-token (the agent's bearer).",
+        "Operator-created Secret name: ftp-user and ftp-password (the dedicated READ-only ID).",
         "#1294", _EX_MAP, helm_path="zosRead.secretName",
+    ),
+    OperatorKey(
+        "ZOS_BRIDGE_TOKEN_SECRET", _SEC_ZOS, "secret-ref", "",
+        "Operator-created Secret with data key bridge-token (the bearer the agent presents to the bridge), separate from ZOS_READ_SECRET.",
+        "#1294", _EX_MAP, helm_path="zosRead.bridgeToken.secretName",
     ),
     OperatorKey(
         "ZOS_READ_AUDIT_SECRET", _SEC_ZOS, "secret-ref", "",

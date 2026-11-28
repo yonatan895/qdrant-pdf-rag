@@ -2359,7 +2359,7 @@ case "$*" in
   *'get secret '*'go-template='*)
     case "$*" in *"\"${MISSING_KEY:-none}\""*) exit 0 ;; esac
     echo present ;;
-  *'get secret zos-read '*'jsonpath='*) printf '%s' "${TOKEN_B64:-}" ;;
+  *'get secret zos-bridge '*'jsonpath='*) printf '%s' "${TOKEN_B64:-}" ;;
   *'get secret zos-read'*)
     case "${ZR_SECRET:-ok}" in
       notfound) echo 'Error from server (NotFound): secrets "zos-read" not found' >&2; exit 1 ;;
@@ -2376,7 +2376,7 @@ def _zos_validate(tree, **env):
     selected = {
         **OWUI_OPERATOR_ENV, "ZOS_READ_ENABLED": "true", "ZOS_READ_SECRET": "zos-read",
         "ZOS_READ_APPROVED_ROLES": "staff,docs-admins", "ZOS_READ_AUDIT_SECRET": "zos-audit",
-        "ZOS_READ_DATASET_ALLOWLIST": "SYS1.PARMLIB(IEASYS00)",
+        "ZOS_BRIDGE_TOKEN_SECRET": "zos-bridge", "ZOS_READ_DATASET_ALLOWLIST": "SYS1.PARMLIB(IEASYS00)",
         "ZOS_FTP_HOST": "192.0.2.44", "ZOS_FTP_PASSIVE_PORTS": "50000-50100", "ZOS_FTP_TRANSPORT_MODE": "plain",
         "ZOS_FTP_PLAIN_ACCEPTED": "true", "TOKEN_B64": _b64(ZOS_GOOD_TOKEN.encode()), **env,
     }
@@ -2410,6 +2410,11 @@ def test_validate_reports_the_zos_read_selection(tree):
     ({"ZOS_FTP_TRANSPORT_MODE": "ftps", "ZOS_FTP_CA_FILE": "/nonexistent/zq-site-ca.pem"},
      "ZOS_FTP_CA_FILE is unreadable"),
     ({"ZOS_READ_ENABLED_TOOLS": "dataset_read,uss_read"}, "ZOS_READ_ENABLED_TOOLS must be a subset"),
+    ({"ZOS_BRIDGE_TOKEN_SECRET": "zos-read"}, "ZOS_BRIDGE_TOKEN_SECRET must differ from ZOS_READ_SECRET"),
+    ({"OPENWEBUI_ENABLED": "false"},
+     "ZOS_READ_ENABLED=true with OPENWEBUI_ENABLED=false is accepted only with ZOS_READ_DRY_RUN=true"),
+    # Review of #1399 (N1): a misspelt key refuses, it does not warn.
+    ({"ZOS_READ_DRYRUN": "true"}, "E_ZOS_UNKNOWN_KEY: unknown key ZOS_READ_DRYRUN (did you mean ZOS_READ_DRY_RUN?)"),
 ])
 def test_validate_refuses_an_invalid_or_unsafe_zos_read_selection(tree, env, message):
     """validate.sh runs the mapper's owner (model_config.zos_read_config): the
@@ -2418,6 +2423,21 @@ def test_validate_refuses_an_invalid_or_unsafe_zos_read_selection(tree, env, mes
     assert r.returncode != 0
     assert message in r.stderr
     assert "zq-tools" not in r.stderr and "zq-site-ca" not in r.stderr
+
+
+def test_validate_refuses_a_misspelt_zos_key_in_airgap_env(tree):
+    """The env-file form: the config check only warns (#1284), the z/OS check refuses."""
+    env_file = tree / "airgap.env"
+    env_file.write_text("ZOS_READ_DRYRUN=true\n")
+    r = _zos_validate(tree, AIRGAP_ENV=str(env_file))
+    assert r.returncode != 0
+    assert "E_ZOS_UNKNOWN_KEY: unknown key ZOS_READ_DRYRUN (did you mean ZOS_READ_DRY_RUN?)" in r.stderr
+
+
+def test_validate_accepts_zos_reads_without_open_webui_only_as_a_dry_run(tree):
+    r = _zos_validate(tree, OPENWEBUI_ENABLED="false", ZOS_READ_DRY_RUN="true", ZOS_READ_AUDIT_SECRET="")
+    assert r.returncode == 0, r.stderr
+    assert "DRY RUN (the agent plans reads, never calls)" in r.stdout
 
 
 def test_validate_live_verifies_the_zos_read_secret(tree):

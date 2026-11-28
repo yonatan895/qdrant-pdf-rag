@@ -27,6 +27,7 @@ resolve_feedback
 resolve_openwebui
 resolve_splunk_gateway
 resolve_zos_read
+refuse_unknown_zos_keys
 case "$IMAGE_SHA" in
     ""|HEAD) die "IMAGE_SHA must be the packed git SHA (see dist/MANIFEST.txt)" ;;
 esac

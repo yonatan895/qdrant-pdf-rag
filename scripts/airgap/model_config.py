@@ -676,6 +676,9 @@ def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
     audit_secret = values.get("ZOS_READ_AUDIT_SECRET", "")
     if audit_secret and (len(audit_secret) > 253 or _DNS_SUBDOMAIN.fullmatch(audit_secret) is None):
         raise ValueError("ZOS_READ_AUDIT_SECRET must be a DNS-subdomain Secret name")
+    token_secret = values.get("ZOS_BRIDGE_TOKEN_SECRET", "")
+    if token_secret and (len(token_secret) > 253 or _DNS_SUBDOMAIN.fullmatch(token_secret) is None):
+        raise ValueError("ZOS_BRIDGE_TOKEN_SECRET must be a DNS-subdomain Secret name")
     audit_key = values.get("ZOS_READ_AUDIT_SECRET_KEY", "") or ZOS_DEFAULT_AUDIT_KEY
     if len(audit_key) > 253 or re.fullmatch(r"[-._a-zA-Z0-9]+", audit_key) is None:
         raise ValueError("ZOS_READ_AUDIT_SECRET_KEY must be a Secret data key (letters, digits, '-', '_', '.')")
@@ -753,6 +756,17 @@ def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
                              "OPENWEBUI_OIDC_ADMIN_ROLES must be listed in ZOS_READ_APPROVED_ROLES (ADR-0012 D3 "
                              "guard (b)); role names are not shown. Approve the role after the premise review, "
                              "or keep ZOS_READ_ENABLED=false")
+    elif not dry_run:
+        raise ValueError("ZOS_READ_ENABLED=true with OPENWEBUI_ENABLED=false is accepted only with "
+                         "ZOS_READ_DRY_RUN=true: live reads need the docs Pipe's sign-in role list and audit tag "
+                         "(ADR-0012 D3). Set ZOS_READ_DRY_RUN=true, or turn Open WebUI on")
+    if not token_secret:
+        raise ValueError("ZOS_READ_ENABLED=true refused without ZOS_BRIDGE_TOKEN_SECRET: the bridge admits only "
+                         "callers with its bearer (ADR-0012 D4). Create the Secret (key bridge-token) and set it, "
+                         "or keep ZOS_READ_ENABLED=false")
+    if token_secret in (secret, audit_secret):
+        raise ValueError("ZOS_BRIDGE_TOKEN_SECRET must differ from ZOS_READ_SECRET and ZOS_READ_AUDIT_SECRET: the "
+                         "bearer has its own Secret, rotation and readers")
     if not mode:
         raise ValueError(mode_message)
     ca_file = values.get("ZOS_FTP_CA_FILE", "")
@@ -786,6 +800,7 @@ def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
         "dryRun": dry_run,
         "secretName": secret,
         "auditKey": {"secretName": audit_secret, "key": audit_key},
+        "bridgeToken": {"secretName": token_secret},
         "approvedRoles": approved,
         "datasetAllowlist": allowlist,
         "enabledTools": tools,

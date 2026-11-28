@@ -188,7 +188,7 @@ spec:
               valueFrom:
                 secretKeyRef:
                   key: bridge-token
-                  name: {{ .Values.zosRead.secretName }}
+                  name: {{ .Values.zosRead.bridgeToken.secretName }}
             - name: ZOWE_MCP_DRY_RUN
               value: {{ .Values.zosRead.dryRun | default false | toString | quote }}
             {{- end }}

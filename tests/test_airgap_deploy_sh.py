@@ -127,7 +127,7 @@ case "$*" in
   *'get secret '*"jsonpath={{.data['bearer-secret']}}"*)
     printf '%s' "${{SPLUNK_BEARER_B64:-}}" ;;
   *'get secret '*"jsonpath={{.data['bridge-token']}}"*)
-    printf '%s' "${{ZOS_BRIDGE_TOKEN_B64:-}}" ;;
+    printf '%s' "${{FAKE_BRIDGE_TOKEN_B64:-}}" ;;
   *'exec deploy/rag-openwebui '*)
     # The mount check (#1252): runs the deploy's own hash code against a stand-in
     # mount. The first $OWUI_MOUNT_STALE reads see $OWUI_MOUNT_STALE_DIR (the old
@@ -1576,11 +1576,11 @@ def _owui_route(*, host=OWUI_HOST, **kw):
     return route
 
 
-def _owui_deploy(tree, *extra, live=None, admin_key=True):
+def _owui_deploy(tree, *extra, live=None, admin_key=True, pipe_text=OWUI_PIPE):
     root = tree[0]
     set_openwebui_pin(root, GOOD_PIN)
     pipe = root / "charts" / "mainframe-rag" / "files" / "openwebui" / "docs_pipe.py"
-    pipe.write_text(OWUI_PIPE)
+    pipe.write_text(pipe_text)
     env = [*OWUI_ENV, ("OWUI_ROUTE_LIVE_FILE", live or _write_json(tree, "owui-route.json", _owui_route())),
            ("OWUI_EXEC_STDIN", str(root / "exec-stdin.txt"))]
     if admin_key:
@@ -3828,16 +3828,21 @@ ZOS_OBJECTS = [
 ]
 
 
-def _zos_deploy(tree, *extra, **env):
+# A Pipe stand-in carrying the #1397 audit-tag marker: the chart refuses reads
+# unless its shipped Pipe does (review B1).
+ZOS_PIPE = OWUI_PIPE + 'ZOS_AUDIT_ENV = "RAG_ZOS_AUDIT_TAG"\n'
+
+
+def _zos_deploy(tree, *extra, pipe_text=ZOS_PIPE, **env):
     """Open WebUI on (roles staff, docs-admins) plus accepted z/OS reads (plain FTP, owner-accepted)."""
     selected = {
         "ZOS_READ_ENABLED": "true", "ZOS_READ_SECRET": "zos-read", "ZOS_READ_APPROVED_ROLES": "staff,docs-admins",
-        "ZOS_READ_AUDIT_SECRET": "zos-audit",
+        "ZOS_READ_AUDIT_SECRET": "zos-audit", "ZOS_BRIDGE_TOKEN_SECRET": "zos-bridge",
         "ZOS_READ_DATASET_ALLOWLIST": "SYS1.PARMLIB(IEASYS00)", "ZOS_FTP_HOST": "192.0.2.44",
         "ZOS_FTP_PASSIVE_PORTS": "50000-50100", "ZOS_FTP_TRANSPORT_MODE": "plain", "ZOS_FTP_PLAIN_ACCEPTED": "true",
-        "ZOS_BRIDGE_TOKEN_B64": b64(ZOS_TOKEN), **env,
+        "FAKE_BRIDGE_TOKEN_B64": b64(ZOS_TOKEN), **env,
     }
-    return _owui_deploy(tree, *selected.items(), *extra)
+    return _owui_deploy(tree, *selected.items(), *extra, pipe_text=pipe_text)
 
 
 def _assert_token_never_shown(tree, r, value=ZOS_TOKEN):
@@ -3865,10 +3870,16 @@ def test_zos_reads_deploy_checks_the_secret_renders_and_waits(tree):
         assert re.search(rf"kind: {kind}\nmetadata:\n  name: {name}\n", rendered), kind
     log = _helm_log(tree)
     flat = log.replace("\n", " ")
-    # Key presence for the three keys, then the bearer's shape, all before the release.
-    for key in ("ftp-user", "ftp-password", "bridge-token"):
-        assert f'get secret zos-read -o go-template={{{{if index .data "{key}"}}}}' in flat
+    # Key presence: the ID in its Secret, the bearer in its own; then the bearer's shape, all before the release.
+    for secret, key in (("zos-read", "ftp-user"), ("zos-read", "ftp-password"), ("zos-bridge", "bridge-token")):
+        assert f'get secret {secret} -o go-template={{{{if index .data "{key}"}}}}' in flat
         assert flat.index(f'"{key}"') < flat.index("upgrade")
+    assert 'get secret zos-read -o go-template={{if index .data "bridge-token"}}' not in flat
+    agent = next(d for d in yaml.safe_load_all(rendered)
+                 if d and d["kind"] == "Deployment" and d["metadata"]["name"] == "rag-agent")
+    agent_env = {e["name"]: e for e in agent["spec"]["template"]["spec"]["containers"][0]["env"]}
+    assert agent_env["ZOWE_MCP_AUTH_TOKEN"]["valueFrom"]["secretKeyRef"] == {"name": "zos-bridge",
+                                                                              "key": "bridge-token"}
     # The docs Pipe's audit key (#1397), in its own Secret, also before the release.
     assert 'get secret zos-audit -o go-template={{if index .data "audit-key"}}' in flat
     assert flat.index('"audit-key"') < flat.index("upgrade")
@@ -3906,13 +3917,51 @@ def test_missing_zos_read_secret_key_blocks_before_mutation(tree, key):
     b"",
 ], ids=["short", "trailing-newline", "blank-inside", "unreadable"])
 def test_invalid_bridge_token_refuses_before_mutation_without_showing_it(tree, raw):
-    r = _zos_deploy(tree, ZOS_BRIDGE_TOKEN_B64=b64(raw.decode()) if raw else "")
+    r = _zos_deploy(tree, FAKE_BRIDGE_TOKEN_B64=b64(raw.decode()) if raw else "")
     assert r.returncode != 0
-    assert ("E_ZOS_BRIDGE_TOKEN: Secret zos-read key bridge-token must be at least 32 characters, each A-Z, "
+    assert ("E_ZOS_BRIDGE_TOKEN: Secret zos-bridge key bridge-token must be at least 32 characters, each A-Z, "
             "a-z, 0-9, '_' or '-' (no newline); the value is not shown") in r.stderr
     assert "upgrade" not in _helm_log(tree)
     _assert_token_never_shown(tree, r)
     assert "short-token-7731" not in r.stdout + r.stderr + _helm_log(tree)
+
+
+def test_zos_reads_refuse_a_release_whose_pipe_has_no_audit_tag(tree):
+    """Review B1 (ADR-0012 D3(d)): until the shipped docs Pipe carries the #1397
+    audit tag, the chart refuses reads and the deploy stops before the release."""
+    r = _zos_deploy(tree, pipe_text=OWUI_PIPE)
+    assert r.returncode != 0
+    assert ("zosRead.enabled=true refused: the docs Pipe this chart ships has no z/OS audit tag "
+            "(ADR-0012 D3(d)), so reads would be unattributed") in r.stderr
+    assert "upgrade" not in _helm_log(tree)
+    _assert_token_never_shown(tree, r)
+
+
+def test_zos_key_check_with_reads_off(tree):
+    """Reads off: another tool's ZOS_* variable in the shell is not ours and
+    passes; a misspelt key family name, or any unknown ZOS_* in airgap.env, refuses."""
+    r = _owui_deploy(tree, ("ZOS_HOME", "/opt/zq"))
+    assert r.returncode == 0, r.stderr
+    upgrades = _helm_log(tree).count("upgrade")
+    r = _owui_deploy(tree, ("ZOS_FTP_HOSTIP", "192.0.2.44"))
+    assert r.returncode != 0
+    assert "E_ZOS_UNKNOWN_KEY: unknown key ZOS_FTP_HOSTIP (did you mean ZOS_FTP_HOST_IP?)" in r.stderr
+    assert _helm_log(tree).count("upgrade") == upgrades  # refused before any release
+
+
+@pytest.mark.parametrize("source", ["file", "environment"])
+def test_a_misspelt_zos_key_refuses_the_deploy(tree, source):
+    """Review of #1399 (N1): ZOS_READ_DRYRUN=true must not deploy live reads."""
+    if source == "file":
+        env_file = tree[0] / "airgap.env"
+        env_file.write_text("ZOS_READ_DRYRUN=true\n")
+        r = _zos_deploy(tree, ("AIRGAP_ENV", str(env_file)))
+    else:
+        r = _zos_deploy(tree, ZOS_READ_DRYRUN="true")
+    assert r.returncode != 0
+    assert ("E_ZOS_UNKNOWN_KEY: unknown key ZOS_READ_DRYRUN (did you mean ZOS_READ_DRY_RUN?): z/OS read keys "
+            "must be exact") in r.stderr
+    assert "upgrade" not in _helm_log(tree)
 
 
 _ZOS_GUARD_C = "z/OS reads are limited to signed-in team members (ADR-0012 D3 guard (c))"

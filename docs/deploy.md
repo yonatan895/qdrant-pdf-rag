@@ -539,7 +539,13 @@ Compatibility and lifecycle decisions under #448:
   `SPLUNK_GATEWAY_CPU_LIMIT`, `SPLUNK_GATEWAY_MEMORY_LIMIT`, validated like the
   agent keys. The defaults (requests 50m/128Mi, limits 500m/512Mi) are not
   measured yet. Enabling the gateway adds one such pod to the namespace quota,
-  with no surge pod: its Deployment uses `Recreate`.
+  with no surge pod: its Deployment uses `Recreate`. z/OS FTP bridge
+  (`zosRead.resources`, [#1294](#zos-read-deploy)): `ZOS_BRIDGE_CPU_REQUEST`,
+  `ZOS_BRIDGE_MEMORY_REQUEST`, `ZOS_BRIDGE_CPU_LIMIT`,
+  `ZOS_BRIDGE_MEMORY_LIMIT`, validated like the agent keys; the defaults
+  (requests 50m/128Mi, limits 500m/512Mi) are not measured yet.
+  `ZOS_READ_ENABLED=true` adds one such pod (`rag-mcp-ftp`, 1 replica) to
+  the namespace quota, with no surge pod: its Deployment uses `Recreate`.
   The ingest Job adds one pod (`INGEST_*` keys above; defaults requests
   4 CPU/8Gi, limits 16 CPU/32Gi) while `airgap:ingest` runs: corpus
   additions and maintenance runs (re-ingest, retirement), never during the
@@ -2951,7 +2957,8 @@ repeats the refusals for a direct `helm` render in
   `MCP_DATASET_ALLOWLIST`, `MCP_ENABLED_TOOLS` and the optional JES prefix
   lists. The credentials are Secret references only: `MCP_FTP_USER` and
   `MCP_FTP_PASSWORD` (keys `ftp-user` and `ftp-password`, the dedicated
-  READ-only ID) and `MCP_BRIDGE_AUTH_TOKEN` (key `bridge-token`). The chart
+  READ-only ID, Secret `ZOS_READ_SECRET`) and `MCP_BRIDGE_AUTH_TOKEN` (key
+  `bridge-token` of its own Secret, `ZOS_BRIDGE_TOKEN_SECRET`). The chart
   never renders `--mock` or `MCP_MOCK_DIR`.
 - `ConfigMap/rag-mcp-ftp` (ftps only): the site CA (`ZOS_FTP_CA_FILE`'s
   content), mounted read-only at `/etc/mainframe-rag/mcp-ftp`. A change rolls the pod.
@@ -2971,10 +2978,15 @@ repeats the refusals for a direct `helm` render in
   procedure, step 2). The Pipe refuses a shorter key and then answers nothing;
   so do raw binary bytes. `RAG_ZOS_AUDIT_TAG` is always the exact string `true`;
   no value or setting renders it otherwise.
+  **Reads need a release whose docs Pipe carries the audit tag (#1397).** With
+  Open WebUI on, the chart refuses reads unless the Pipe it ships
+  (`files/openwebui/docs_pipe.py`) contains the string literal
+  `"RAG_ZOS_AUDIT_TAG"` that #1397 defines; without that code the Pipe would
+  ignore both variables and the reads would be unattributed.
 - The agent gets `ZOWE_MCP_ENABLED=true`,
   `ZOWE_MCP_BASE_URL=http://rag-mcp-ftp:8081`, `ZOWE_MCP_AUTH_TOKEN` (the same
-  `bridge-token` reference) and `ZOWE_MCP_DRY_RUN` (`ZOS_READ_DRY_RUN`). It
-  never holds the z/OS ID.
+  `bridge-token` reference, from `ZOS_BRIDGE_TOKEN_SECRET`) and `ZOWE_MCP_DRY_RUN` (`ZOS_READ_DRY_RUN`). It
+  never references the Secret that holds the z/OS ID.
 - The chart does **not** render the `EgressIP` (`k8s.ovn.org/v1`, cluster
   scoped). Cluster-admin creates exactly one, with its `podSelector` scoped to
   `app: rag-mcp-ftp`, and the site binds the RACF ID to its terminal alias
@@ -2986,19 +2998,28 @@ addresses and paths are never shown):
 - D3 guard (b): a value of `OPENWEBUI_OIDC_ALLOWED_ROLES` or
   `OPENWEBUI_OIDC_ADMIN_ROLES` that is missing from `ZOS_READ_APPROVED_ROLES`.
   Matching is exact and case-sensitive. An admin role alone signs a user in, so
-  admin roles are checked too. With `OPENWEBUI_ENABLED=false` there is no sign-in
-  list to check.
+  admin roles are checked too.
+- Open WebUI off: `OPENWEBUI_ENABLED=false` with reads on is accepted only
+  with `ZOS_READ_DRY_RUN=true`. Without the Pipe there is no sign-in role list
+  and no audit tag, so live reads would have neither.
 - D3 guard (c): `AGENT_ROUTE=true`, `AGENT_NETWORK_POLICY=false` or any
   `AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES`.
 - D3(d): no `ZOS_READ_AUDIT_SECRET` while Open WebUI is on, because the Pipe
-  would fail closed for every Docs answer. `ZOS_READ_AUDIT_SECRET` equal to
+  would fail closed for every Docs answer. The chart (so `airgap:deploy` too)
+  also refuses while its shipped Pipe lacks the audit-tag code (above). `ZOS_READ_AUDIT_SECRET` equal to
   `ZOS_READ_SECRET` is also refused: the Open WebUI pod never references the
   Secret that holds the z/OS ID. validate and deploy check that the key is
   present; the Pipe checks its length.
-- D4: no `ZOS_READ_SECRET`. The bridge's NetworkPolicy has no off switch.
-  `validate.sh` and `deploy.sh` also check that the Secret has `ftp-user`,
-  `ftp-password` and `bridge-token`, and that `bridge-token` is at least 32
-  characters of `A-Z a-z 0-9 _ -` (`E_ZOS_BRIDGE_TOKEN`).
+- D4: no `ZOS_READ_SECRET` or no `ZOS_BRIDGE_TOKEN_SECRET`, or a bearer
+  Secret equal to `ZOS_READ_SECRET` or `ZOS_READ_AUDIT_SECRET` (the bearer
+  has its own Secret, rotation and readers). The bridge's NetworkPolicy has no
+  off switch. `validate.sh` and `deploy.sh` also check that
+  `ZOS_READ_SECRET` has `ftp-user` and `ftp-password`, that
+  `ZOS_BRIDGE_TOKEN_SECRET` has `bridge-token`, and that `bridge-token` is
+  at least 32 characters of `A-Z a-z 0-9 _ -` (`E_ZOS_BRIDGE_TOKEN`).
+- A `ZOS_*` name in `airgap.env` or the environment that is not one of the
+  keys in `airgap.env.example` (`E_ZOS_UNKNOWN_KEY`, validate and deploy):
+  a misspelt `ZOS_READ_DRY_RUN` must not leave a planned dry run live.
 - D5: `ZOS_FTP_TRANSPORT_MODE` unset or other than `ftps`/`plain`, so there is
   no default and no fallback. `plain` without `ZOS_FTP_PLAIN_ACCEPTED=true`
   (the site security owner's written acceptance) is refused, and so is `ftps`
@@ -3018,14 +3039,21 @@ Shapes are checked even while the switch is off, so a typo does not wait for
 the day reads are enabled. The ingest and generations renders force
 `ZOS_READ_ENABLED=false`, as they do for Open WebUI and the Splunk gateway.
 
-**Site procedure** (ADR-0012 D8; nothing here contacts z/OS before step 5).
+**Site procedure** (ADR-0012 D8). Steps 1 to 3 do not contact z/OS. Step 4's
+probes do: `--probe` connects without a logon, `--site-probe` logs on once.
 1. Get the written approvals from the source owner and the security owner,
-   and record which transport is accepted. Cluster-admin creates the
+   and record which transport is accepted. Record the premise review (D3(a)):
+   every sign-in and admin role holder is on the mainframe team and can read
+   every allowlisted dataset with their own ID. Repeat it whenever the sign-in
+   groups, the allowlists or the team change. JES tools stay out of
+   `ZOS_READ_ENABLED_TOOLS` until the site has recorded D4's JES guardrails. Cluster-admin creates the
    `EgressIP` scoped to `app: rag-mcp-ftp`. The site registers its terminal
    alias, binds the READ-only RACF ID to it, and opens the firewall to the LPAR
    on TCP 21 and `PASSIVEPORTRANGE`.
 2. Create the Secrets (never in `airgap.env` or git):
-   `oc -n <ns> create secret generic zos-read --from-literal=ftp-user=... --from-literal=ftp-password=... --from-literal=bridge-token="$(openssl rand -hex 32)"`
+   `oc -n <ns> create secret generic zos-read --from-literal=ftp-user=... --from-literal=ftp-password=...`;
+   the bridge bearer in its own Secret:
+   `openssl rand -hex 32 | oc -n <ns> create secret generic zos-bridge --from-file=bridge-token=/dev/stdin`;
    and, for the docs Pipe's audit tag, a key of printable ASCII only (hex or base64 of at least
    32 random bytes; raw random bytes make the Pipe fail closed for every Docs answer), created so
    the value never appears in git, argv or shell history:
@@ -3042,10 +3070,13 @@ the day reads are enabled. The ingest and generations renders force
    counts only) and set `ZOS_FTP_ENCODING` from `zos.stat_sbdataconn`.
 5. With the dry run still on, ask one Docs question that names the member, and
    check that the agent logs a planned read. Then set `ZOS_READ_DRY_RUN=false`,
-   redeploy, and make one live read. Record ids, the outcome and bytes only.
+   redeploy, and make the first live read of an allowlisted member **on a test
+   LPAR** (D8(c)). Record ids, the outcome and bytes only.
+6. Runbook rule (D3(c)): Open WebUI admins do not share chats that carry z/OS
+   observations. Reads stay with signed-in team members.
 
 **Rollback.** `ZOS_READ_ENABLED=false` and `airgap:deploy`: the release
-prunes the four objects (none holds data), the agent's `ZOWE_MCP_*`
+prunes the bridge objects (four with ftps, three with plain; none holds data), the agent's `ZOWE_MCP_*`
 settings and Open WebUI's `RAG_ZOS_AUDIT_*` settings. `ZOS_READ_DRY_RUN=true` stops live calls but keeps the bridge running
 for the probes.
 

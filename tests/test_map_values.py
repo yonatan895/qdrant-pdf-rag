@@ -2151,7 +2151,7 @@ def _zos_env(monkeypatch, tmp_path, **env) -> None:
     roles = ",".join([OWUI_ON["OPENWEBUI_OIDC_ALLOWED_ROLES"], OWUI_ON["OPENWEBUI_OIDC_ADMIN_ROLES"]])
     selected = {
         "ZOS_READ_ENABLED": "true", "ZOS_READ_SECRET": "zos-read", "ZOS_READ_AUDIT_SECRET": "zos-audit",
-        "ZOS_READ_APPROVED_ROLES": roles,
+        "ZOS_BRIDGE_TOKEN_SECRET": "zos-bridge", "ZOS_READ_APPROVED_ROLES": roles,
         "ZOS_READ_DATASET_ALLOWLIST": ZOS_TRICKY_ALLOWLIST, "ZOS_FTP_HOST": "192.0.2.44",
         "ZOS_FTP_PASSIVE_PORTS": "50000-50100", "ZOS_FTP_TRANSPORT_MODE": "plain", "ZOS_FTP_PLAIN_ACCEPTED": "true",
         **env,
@@ -2192,6 +2192,7 @@ def test_zos_reads_plain_selection_emits_the_exact_block(monkeypatch, mapper_env
     assert values["zosRead"] == {
         "enabled": True, "dryRun": False, "secretName": "zos-read",
         "auditKey": {"secretName": "zos-audit", "key": "audit-key"},
+        "bridgeToken": {"secretName": "zos-bridge"},
         "approvedRoles": [*OWUI_ON["OPENWEBUI_OIDC_ALLOWED_ROLES"].split(","),
                           *OWUI_ON["OPENWEBUI_OIDC_ADMIN_ROLES"].split(",")],
         "datasetAllowlist": ZOS_CANONICAL_ALLOWLIST,
@@ -2231,6 +2232,7 @@ def test_zos_reads_accept_feedback_on(monkeypatch, mapper_env, tmp_path):
     assert values["zosRead"]["enabled"] is True and values["feedback"]["enabled"] is True
 
 
+ZOS_TOKEN_SECRET_SHARED = "ZOS_BRIDGE_TOKEN_SECRET must differ from ZOS_READ_SECRET and ZOS_READ_AUDIT_SECRET"
 _ZOS_REFUSALS = [
     ({"ZOS_READ_APPROVED_ROLES": None}, _ZOS_ROLES),
     ({"ZOS_READ_APPROVED_ROLES": OWUI_ON["OPENWEBUI_OIDC_ALLOWED_ROLES"]}, _ZOS_ROLES),
@@ -2285,6 +2287,16 @@ _ZOS_REFUSALS = [
       "holds the z/OS ID")),
     ({"ZOS_READ_AUDIT_SECRET": "Bad_Name"}, "ZOS_READ_AUDIT_SECRET must be a DNS-subdomain Secret name"),
     ({"ZOS_READ_AUDIT_SECRET_KEY": "zq key"}, "ZOS_READ_AUDIT_SECRET_KEY must be a Secret data key"),
+    # Review of #1399: the bearer has a Secret of its own.
+    ({"ZOS_BRIDGE_TOKEN_SECRET": None},
+     ("ZOS_READ_ENABLED=true refused without ZOS_BRIDGE_TOKEN_SECRET: the bridge admits only callers with its "
+      "bearer (ADR-0012 D4)")),
+    ({"ZOS_BRIDGE_TOKEN_SECRET": "zos-read"}, ZOS_TOKEN_SECRET_SHARED),
+    ({"ZOS_BRIDGE_TOKEN_SECRET": "zos-audit"}, ZOS_TOKEN_SECRET_SHARED),
+    ({"ZOS_BRIDGE_TOKEN_SECRET": "Bad_Name"}, "ZOS_BRIDGE_TOKEN_SECRET must be a DNS-subdomain Secret name"),
+    # Review decision: without Open WebUI (no role list, no audit tag) only a dry run is accepted.
+    ({"OPENWEBUI_ENABLED": "false", "ZOS_READ_AUDIT_SECRET": None},
+     "ZOS_READ_ENABLED=true with OPENWEBUI_ENABLED=false is accepted only with ZOS_READ_DRY_RUN=true"),
 ]
 
 
@@ -2324,9 +2336,9 @@ def test_zos_reads_shapes_are_checked_while_off(monkeypatch, mapper_env, tmp_pat
 def test_zos_reads_without_open_webui_have_no_role_list_to_check(monkeypatch, mapper_env, tmp_path):
     """Mirrors the chart: the guard reads the sign-in lists the front end renders."""
     _zos_env(monkeypatch, tmp_path, OPENWEBUI_ENABLED="false", ZOS_READ_APPROVED_ROLES=None,
-             ZOS_READ_AUDIT_SECRET=None)
+             ZOS_READ_AUDIT_SECRET=None, ZOS_READ_DRY_RUN="true")  # accepted only as a dry run
     zos = mapped(mapper_env)["zosRead"]
-    assert zos["approvedRoles"] == []
+    assert zos["approvedRoles"] == [] and zos["dryRun"] is True
     # No docs Pipe, no audit tag: the key is not required without Open WebUI.
     assert zos["auditKey"] == {"secretName": "", "key": "audit-key"}
 
@@ -2341,7 +2353,12 @@ def test_zos_reads_mapper_to_helm_to_bridge_round_trip(monkeypatch, mapper_env, 
     _zos_env(monkeypatch, tmp_path)
     r, out = mapper_env()
     assert r.returncode == 0, r.stderr
-    rendered = subprocess.run(["helm", "template", "app", str(CHART), "-f", str(out), "--namespace", "ns"],
+    # A chart copy whose docs Pipe carries the #1397 audit-tag marker (review B1).
+    chart = tmp_path / "chart" / "mainframe-rag"
+    shutil.copytree(CHART, chart)
+    pipe = chart / "files" / "openwebui" / "docs_pipe.py"
+    pipe.write_text(pipe.read_text(encoding="utf-8") + '\nZOS_AUDIT_ENV = "RAG_ZOS_AUDIT_TAG"\n', encoding="utf-8")
+    rendered = subprocess.run(["helm", "template", "app", str(chart), "-f", str(out), "--namespace", "ns"],
                               capture_output=True, text=True, cwd=REPO, check=False)
     assert rendered.returncode == 0, rendered.stderr
     docs = {(d["kind"], d["metadata"]["name"]): d for d in yaml.safe_load_all(rendered.stdout) if d}
@@ -2353,7 +2370,8 @@ def test_zos_reads_mapper_to_helm_to_bridge_round_trip(monkeypatch, mapper_env, 
     assert parse_enabled_tools(env["MCP_ENABLED_TOOLS"]["value"]) == ("dataset_read",)
     assert env["MCP_FTP_PASSWORD"]["valueFrom"]["secretKeyRef"] == {"name": "zos-read", "key": "ftp-password"}
     agent = {e["name"]: e for e in docs["Deployment", "rag-agent"]["spec"]["template"]["spec"]["containers"][0]["env"]}
-    assert agent["ZOWE_MCP_AUTH_TOKEN"]["valueFrom"] == env["MCP_BRIDGE_AUTH_TOKEN"]["valueFrom"]
+    assert agent["ZOWE_MCP_AUTH_TOKEN"]["valueFrom"] == env["MCP_BRIDGE_AUTH_TOKEN"]["valueFrom"] == {
+        "secretKeyRef": {"name": "zos-bridge", "key": "bridge-token"}}
     egress = docs["NetworkPolicy", "rag-mcp-ftp"]["spec"]["egress"][1]
     assert egress["to"] == [{"ipBlock": {"cidr": "192.0.2.44/32"}}]
 

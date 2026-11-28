@@ -332,6 +332,8 @@ print(json.dumps({
         "enabled": True, "dryRun": False, "secretName": "rag-mcp-ftp",
         # The docs Pipe's audit-tag key (a Secret of its own; this phase calls the agent directly).
         "auditKey": {"secretName": "rag-zos-audit", "key": "audit-key"},
+        # The bridge bearer, in its own Secret (separate from the z/OS ID Secret rag-mcp-ftp).
+        "bridgeToken": {"secretName": "rag-zos-bridge"},
         # values.yaml's openwebui.oidc allowedRoles and adminRoles, approved (ADR-0012 D3 guard (b)).
         "approvedRoles": ["internal-team", "docs-readers", "owui-admins"],
         "datasetAllowlist": allowlist, "enabledTools": ["dataset_read"],
@@ -417,7 +419,9 @@ zos_read() {
         -e "s#@CLIENT_UID@#$(uid_for zos-client)#g" "$HERE/kind-zos.yaml" > "$STATE/render/zos.yaml"
     k apply -f "$STATE/render/zos.yaml" > "$STATE/logs/apply-zos.log"
     k -n "$APP_NS" create secret generic rag-mcp-ftp --from-file="$zos_dir/ftp-user" \
-        --from-file="$zos_dir/ftp-password" --from-file="$zos_dir/bridge-token" --dry-run=client -o yaml | k apply -f - >/dev/null
+        --from-file="$zos_dir/ftp-password" --dry-run=client -o yaml | k apply -f - >/dev/null
+    k -n "$APP_NS" create secret generic rag-zos-bridge --from-file="$zos_dir/bridge-token" \
+        --dry-run=client -o yaml | k apply -f - >/dev/null
     k -n "$APP_NS" create secret generic rag-zos-audit --from-file="$zos_dir/audit-key" \
         --dry-run=client -o yaml | k apply -f - >/dev/null
     k apply -f "$STATE/render-zos/bridge.yaml" > "$STATE/logs/apply-zos-bridge.log"

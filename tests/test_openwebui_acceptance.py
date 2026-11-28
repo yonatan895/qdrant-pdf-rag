@@ -1604,7 +1604,7 @@ def test_the_running_bridge_is_the_charts_with_only_the_lanes_mock_args_and_fixt
 def test_the_agent_carries_the_charts_zowe_entries_and_reached_the_bridge_at_start():
     rendered = [{"name": "QDRANT_URL", "value": "http://q:6333"}, {"name": "ZOWE_MCP_ENABLED", "value": "true"},
                 {"name": "ZOWE_MCP_BASE_URL", "value": "http://rag-mcp-ftp:8081"},
-                {"name": "ZOWE_MCP_AUTH_TOKEN", "valueFrom": {"secretKeyRef": {"name": "rag-mcp-ftp",
+                {"name": "ZOWE_MCP_AUTH_TOKEN", "valueFrom": {"secretKeyRef": {"name": "rag-zos-bridge",
                                                                               "key": "bridge-token"}}},
                 {"name": "ZOWE_MCP_DRY_RUN", "value": "false"}]
     live = [{"name": "QDRANT_URL", "value": "http://other:6333"}, *rendered[1:]]
@@ -1699,9 +1699,16 @@ def test_zos_read_reaches_its_phase_with_the_charts_objects_and_the_lane_patches
     stub = tmp_path / "kubectl"
     stub.write_text("#!/bin/sh\nexit 0\n")
     stub.chmod(0o755)
+    # The chart refuses reads unless its docs Pipe carries the #1397 audit tag (review B1): drive the
+    # phase with a chart copy whose Pipe has the marker; the shipped chart is covered in the next test.
+    repo = tmp_path / "repo"
+    shutil.copytree(ROOT / "charts" / "mainframe-rag", repo / "charts" / "mainframe-rag")
+    pipe = repo / "charts" / "mainframe-rag" / "files" / "openwebui" / "docs_pipe.py"
+    if '"RAG_ZOS_AUDIT_TAG"' not in pipe.read_text(encoding="utf-8"):
+        pipe.write_text('class Pipe:\n    pass\n\nZOS_AUDIT_ENV = "RAG_ZOS_AUDIT_TAG"\n', encoding="utf-8")
     image = "kind-registry:5000/qdrant-pdf-rag-agent:0123456789abcdef0123456789abcdef01234567"
     script = f"""set -eu
-HERE={DIR}; REPO={ROOT}; STATE={tmp_path}/state; APP_NS=rag-kind-x; POD_CIDR=10.244.0.0/16
+HERE={DIR}; REPO={repo}; STATE={tmp_path}/state; APP_NS=rag-kind-x; POD_CIDR=10.244.0.0/16
 OWUI_HOST=owui.localhost DEX_HOST=dex.localhost OWUI_PORT=8443 DEX_PORT=5556
 OWUI_URL=https://owui.localhost:8443 DEX_ISSUER=https://dex.localhost:5556/dex
 OWUI_IMAGE=example.invalid/owui:v1 NGINX_IMAGE=example.invalid/nginx:v1 HELM=helm PY={sys.executable} KUBECTL={stub}

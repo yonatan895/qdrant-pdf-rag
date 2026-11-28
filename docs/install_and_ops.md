@@ -927,7 +927,8 @@ runs on the agent image (no new image or pin), and points the agent's Docs-path
 reads at it. Before turning it on, the site needs written approvals, an
 `EgressIP` that cluster-admin scopes to `app: rag-mcp-ftp`, a RACF terminal
 binding and firewall rules. Then create the Secret `zos-read` (keys
-`ftp-user`, `ftp-password` and `bridge-token`) and set the `ZOS_*` keys of
+`ftp-user` and `ftp-password`) and the bearer Secret `zos-bridge` (key
+`bridge-token`, `ZOS_BRIDGE_TOKEN_SECRET`) and set the `ZOS_*` keys of
 `airgap.env.example`, starting with `ZOS_READ_DRY_RUN=true`. A second Secret
 (`ZOS_READ_AUDIT_SECRET`, key `audit-key`: printable ASCII only, e.g.
 `openssl rand -hex 32 | oc -n "$NAMESPACE" create secret generic zos-audit --from-file=audit-key=/dev/stdin`) holds the docs
@@ -935,7 +936,8 @@ Pipe's audit-tag key, which validate and deploy require while Open WebUI is on. 
 refuse unless every Open WebUI sign-in and admin role is in
 `ZOS_READ_APPROVED_ROLES`. They also refuse with `AGENT_ROUTE=true`,
 `AGENT_NETWORK_POLICY=false` or extra agent namespaces, and when the transport is
-not pinned. The procedure, the probes, the refusals and the rollback
+not pinned; with Open WebUI off they accept only a dry run, and with it on
+they need a release whose docs Pipe carries the audit tag (#1397). The procedure, the probes, the refusals and the rollback
 (`ZOS_READ_ENABLED=false`) are in [deploy: z/OS reads](deploy.md#zos-read-deploy).
 
 ### 4.5 Corpus Ingestion
