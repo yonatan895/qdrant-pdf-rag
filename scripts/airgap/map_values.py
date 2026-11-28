@@ -48,6 +48,7 @@ try:
         team_tools_config,
         validate_model_config,
         yaml_json_string,
+        zos_read_config,
     )
 except ModuleNotFoundError:
     # Run as a file (python3 -I): the sibling, searched after the standard library.
@@ -71,6 +72,7 @@ except ModuleNotFoundError:
         team_tools_config,
         validate_model_config,
         yaml_json_string,
+        zos_read_config,
     )
 
 DEFAULT_OUT = "dist/mainframe-rag-release-values.yaml"
@@ -150,10 +152,15 @@ def observability() -> tuple[bool, str, bool]:
             "SERVICEMONITOR_ENABLED=true requires METRICS_ENABLED=true: refusing to "
             "monitor a disabled endpoint"
         )
+    # ADR-0012 D3(c) amendment (maintainer decision 2026-11-28 on PR #1399):
+    # while z/OS dataset reads are on the chart admits no monitoring namespace
+    # to the agent port, so no ServiceMonitor is deployed (a leftover one is
+    # cleaned up like any disabled monitor). Metrics themselves stay on.
+    zos_reads = strict_bool("ZOS_READ_ENABLED", env("ZOS_READ_ENABLED"), False)
     return (
         tracing,
         endpoint,
-        metrics if monitor is None else monitor,
+        (metrics if monitor is None else monitor) and not zos_reads,
     )
 
 
@@ -305,6 +312,15 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
     # that never sets SPLUNK_GATEWAY_ENABLED renders exactly what it did.
     try:
         team_tools = team_tools_config(os.environ)
+    except ValueError as exc:
+        die(str(exc))
+
+    # Issue #1294 (ADR-0012): read-only z/OS dataset reads, default off.
+    # Validated by its one owner, which also owns the ADR's deploy refusals
+    # (roles, console Route, agent policy, extra namespaces) and reads the site
+    # CA in ftps mode; nothing is emitted while it is off.
+    try:
+        zos_read = zos_read_config(os.environ)
     except ValueError as exc:
         die(str(exc))
 
@@ -543,6 +559,7 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
         # Default on in the chart: an explicit opt-out must reach the render.
         "openwebui": openwebui if openwebui else {"enabled": False},
         **({"teamTools": team_tools} if team_tools else {}),
+        **({"zosRead": zos_read} if zos_read else {}),
         "route": {
             "enabled": agent_route,
             "timeoutSeconds": 300,
