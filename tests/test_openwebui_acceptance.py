@@ -1307,7 +1307,21 @@ def test_the_openwebui_lane_runs_team_tools_after_the_acceptance_behind_the_gate
     # Only the chart's policies govern the gateway's egress, as for Open WebUI (a namespace-wide allow
     # would be unioned into them and the gateway's blocked probes would prove nothing).
     boundary = steps[_team_step(steps, "Close the network boundary")]["run"]
-    assert "values: [rag-openwebui, rag-splunk-gateway]" in boundary
+    assert "values: [rag-openwebui, rag-splunk-gateway, rag-mcp-ftp]" in boundary
+
+
+def test_the_openwebui_lane_runs_zos_read_after_team_tools_behind_the_gate_and_keeps_evidence():
+    steps = _kind_job()["steps"]
+    team = _team_step(steps, "Team tools acceptance")
+    zos = _team_step(steps, "z/OS dataset reads acceptance")
+    assert zos == team + 1
+    step = steps[zos]
+    assert step["if"] == "matrix.lane == 'openwebui'" and step["shell"] == GATED
+    assert step["run"].strip().endswith("sh rehearsal-infra/scripts/openwebui/acceptance.sh zos-read")
+    evidence = steps[_team_step(steps, "Open WebUI acceptance evidence")]["run"]
+    for item in ("logs/zos-read.json", "logs/apply-zos-bridge.log", "zos-bridge.log"):
+        assert item in evidence
+    assert "/zos/" not in evidence and "render-zos" not in evidence  # the state directory holds the bridge token
 
 
 def test_the_kind_splunk_stand_ins_render_every_placeholder_and_are_restricted():

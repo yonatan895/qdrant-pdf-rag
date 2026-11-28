@@ -858,12 +858,13 @@ jobs:
           kind: NetworkPolicy
           metadata: {name: rehearsal-default-deny-egress}
           spec:
-            # Every pod except the Open WebUI front end and the Splunk gateway (openwebui lane; the
-            # gateway from its team-tools step, #1077): their egress is governed by the chart's own
-            # NetworkPolicies alone, the policies production ships; a namespace-wide allow here would
-            # be unioned into them. acceptance.py fails if any other policy selects Open WebUI.
+            # Every pod except the Open WebUI front end, the Splunk gateway and the z/OS bridge
+            # (openwebui lane; the gateway from its team-tools step, #1077; the bridge from its zos-read
+            # step, #1294): their egress is governed by the chart's own NetworkPolicies alone, the
+            # policies production ships; a namespace-wide allow here would be unioned into them.
+            # acceptance.py fails if any other policy selects Open WebUI or the bridge for egress.
             podSelector:
-              matchExpressions: [{key: app, operator: NotIn, values: [rag-openwebui, rag-splunk-gateway]}]
+              matchExpressions: [{key: app, operator: NotIn, values: [rag-openwebui, rag-splunk-gateway, rag-mcp-ftp]}]
             policyTypes: [Egress]
             egress:
               - to:
@@ -1487,6 +1488,24 @@ jobs:
           export PATH="/usr/local/bin:$PATH"
           sh rehearsal-infra/scripts/openwebui/acceptance.sh team-tools
 
+      # z/OS dataset reads (#1294, ADR-0012): the chart's read-only FTP bridge rendered with zosRead on,
+      # in mock mode lane-side (kind-zos.yaml fixtures; the chart never renders mock mode), the agent's
+      # ZOWE_MCP_* as rendered; an allowlisted read, a denied read and the next ordinary request on the
+      # Docs path, the bridge's bearer and both NetworkPolicy directions. Last: it rolls the agent.
+      - name: z/OS dataset reads acceptance (FTP bridge, ADR-0012, by execution)
+        if: matrix.lane == 'openwebui'
+        env:
+          KIND_NAME: gapbox
+          APP_NS: ${{ env.NS }}
+          OWUI_STATE: ${{ runner.temp }}/owui-acceptance
+          KIND_BIN: /usr/local/bin/kind
+          KUBECTL: /usr/local/bin/kubectl
+          HELM: /usr/local/bin/helm
+        shell: sh rehearsal-infra/scripts/ci/egress_gate.sh run bash -e {0}
+        run: |
+          export PATH="/usr/local/bin:$PATH"
+          sh rehearsal-infra/scripts/openwebui/acceptance.sh zos-read
+
       - name: Gateway fault contracts
         if: startsWith(matrix.lane, 'gateway-')
         env:
@@ -1590,6 +1609,12 @@ jobs:
           /usr/local/bin/kubectl -n "$NS" logs deploy/rag-splunk-gateway --all-containers --tail=200 > diagnostics/openwebui/splunk-gateway.log 2>&1 || true
           /usr/local/bin/kubectl -n owui-splunk logs deploy/fake-splunk --tail=200 > diagnostics/openwebui/fake-splunk.log 2>&1 || true
           /usr/local/bin/kubectl -n owui-splunk get pods,svc -o wide > diagnostics/openwebui/owui-splunk.txt 2>&1 || true
+          # z/OS read phase (#1294): its verdicts and the bridge's log (ids, outcomes and status codes only).
+          # Not the zos state directory: it holds the bridge token.
+          for f in logs/zos-read.json logs/apply-zos.log logs/apply-zos-bridge.log; do
+            test ! -f "$OWUI_STATE/$f" || cp "$OWUI_STATE/$f" "diagnostics/openwebui/$(basename "$f")"
+          done
+          /usr/local/bin/kubectl -n "$NS" logs deploy/rag-mcp-ftp --all-containers --tail=200 > diagnostics/openwebui/zos-bridge.log 2>&1 || true
 
       - name: Retain sanitized cluster diagnostics
         if: always()
