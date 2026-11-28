@@ -85,6 +85,9 @@ def test_pymupdf_election_is_recorded_as_an_owner_decision_exception_to_legal_co
     assert entry["decision"]["scope"] == "ingest and operator-run offline tools"
     assert entry["elected"] == "AGPL-3.0-only"
     assert "scope restated 2026-11-27" in entry["approval_ref"]
+    # The restatement is final: the maintainer's confirmation comment is the reference.
+    assert "https://github.com/yonatan895/qdrant-pdf-rag/pull/1394#issuecomment-7242198412" in entry["approval_ref"]
+    assert "pending" not in entry["approval_ref"]
     assert entry["decision"]["legal_confirmation"] == "waived-by-owner-decision"
     assert entry["status"] == "approved"
     assert "issuecomment-6427197208" in entry["approval_ref"]

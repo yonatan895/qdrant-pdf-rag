@@ -4370,7 +4370,7 @@
       "wheel": "pyjwt-2.15.1-py3-none-any.whl"
     },
     {
-      "approval_ref": "gh:yonatan895/qdrant-pdf-rag#376 issuecomment-6427197208; owner decision, explicit exception to legal confirmation; withdrawn if legal confirmation is refused or the use changes; scope restated 2026-11-27: gh:yonatan895/qdrant-pdf-rag#1394 (maintainer's written confirmation pending on that PR)",
+      "approval_ref": "gh:yonatan895/qdrant-pdf-rag#376 issuecomment-6427197208; owner decision, explicit exception to legal confirmation; withdrawn if legal confirmation is refused or the use changes; scope restated 2026-11-27, confirmed by the maintainer 2026-11-28: https://github.com/yonatan895/qdrant-pdf-rag/pull/1394#issuecomment-7242198412",
       "binary_wheel": true,
       "class": "network-copyleft",
       "decision": {

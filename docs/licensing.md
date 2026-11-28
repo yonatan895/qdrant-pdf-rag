@@ -355,9 +355,9 @@ decision or option B. Not a legal approval.
 
 **Scope restated (2026-11-27, #1318): ingest and operator-run offline tools.** The
 maintainer's owner decision, stated to the coordinating agent on 2026-11-27 and
-to be confirmed by his comment on PR #1394 (the approval reference becomes that
-comment's URL; until then this restatement is not final), extends the scope from the ingest Job to tools
-an operator runs offline from a shell (`tools/text_to_pdf.py`,
+confirmed in his comment on PR #1394 on 2026-11-28 (the approval reference:
+https://github.com/yonatan895/qdrant-pdf-rag/pull/1394#issuecomment-7242198412),
+extends the scope from the ingest Job to tools an operator runs offline from a shell (`tools/text_to_pdf.py`,
 `eval/page_image_arm.py`). Nothing else in the election changes: `AGPL-3.0-only`,
 the basis (unmodified, internal, not offered to users over a network), the
 legal-confirmation exception and the withdrawal conditions stand. A serving process
