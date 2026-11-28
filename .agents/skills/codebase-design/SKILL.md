@@ -7,8 +7,8 @@ Read the [pinned module-design reference](../../vendor/mattpocock-skills/codebas
 Use its deep-module principles with these repository-specific interpretations:
 
 - Start from the [module and state map](../../../docs/architecture.md#boundary-map)
-  and existing owner contracts. Use CodeGraph first when indexed, and trace the
-  affected unchanged producers, persistence, callers and consumers.
+  and existing owner contracts, and trace the affected unchanged producers,
+  persistence, callers and consumers.
 - Preserve established domain terms and precise technical names such as API,
   service and security boundary; upstream vocabulary is design guidance, not a
   requirement to rename repository concepts or create a glossary.
