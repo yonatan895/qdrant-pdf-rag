@@ -306,12 +306,14 @@ Observed facts (source inspection and package metadata, 2 October 2026):
   License". The wheel's only license file is that one line; it contains no AGPL or
   commercial text and does not say AGPL "only" or "or later". Artifex's own terms
   were not fetched (no network) and are the authority to read.
-- Import sites (re-inspected 27 November 2026): the ingest path
+- Import sites (re-inspected 28 November 2026): the ingest path
   (`mainframe_rag/ingest/ibm_pdf.py`, `ingest/run_ingest.py`), two scripts
   (`scripts/gate_l1.py`, `scripts/make_synthetic_pdf.py`) and two operator-run
   offline tools: `mainframe_rag/tools/text_to_pdf.py` (#1277) and
-  `render_page_png` in `mainframe_rag/eval/page_image_arm.py` (#1318), the only
-  PyMuPDF use in that module.
+  `mainframe_rag/eval/page_image_arm.py` (#1318). That module imports PyMuPDF only
+  inside its `_pymupdf` helper, which two functions call: `render_page_png`
+  (page rendering) and `renderer_available`, an importability check that runs
+  before a run's first model call. Nothing else in the module uses PyMuPDF.
 - Serving processes (28 November 2026, #1396): the long-running serving processes
   the chart starts from the agent image (the agent app `mainframe_rag.agent.app`,
   including the console and Open WebUI-facing routes; the feedback service; the
