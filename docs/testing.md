@@ -562,6 +562,30 @@ follows [review and handoff](agent-workflow.md#review-handoff); historical
 green runs are not current evidence.
 
 <a id="helm-coverage"></a>
+<a id="executable-specs"></a>
+### E. Executable specs (#1211 pilot)
+
+A hidden state machine whose failures come from interleavings, crashes or
+retries can carry an executable spec: an explicit-state model of the code,
+checked exhaustively within small bounds by `tests/specs/checker.py` (stdlib
+only, breadth first: named invariants, step invariants, deadlock, and
+recoverability as "from every reachable state a goal stays reachable through
+ordinary steps", each with a shortest counterexample trace). Witness
+predicates guard against a vacuous model. Specs run in the ordinary unit
+shards.
+
+| Machine | Model | Test | Broken flags |
+|---|---|---|---|
+| Publication lifecycle: publish, seal, swap, sidecar, data and snapshot disposal, exact reader | `tests/specs/publication.py` | `tests/test_specs_publication.py` | escaped to main: #1019, #1408; pre-merge review findings: #409 B1, #1393 N3, #1398 N1 and N3 |
+
+The model header maps each step to the functions it stands for and lists what
+the model cannot express. A Broken flag re-introduces one real defect, escaped
+or found in review (cited with its fix), and must be caught by the property
+named for it; never invent one. A change to a modelled machine updates its model, Broken flags and
+tests in the same PR; a model that finds a violation on main is reported,
+not fixed in the model. Trace conformance of the code against a model is
+phase 2 of #1211.
+
 ## Helm deployment coverage
 
 `tests/test_helm_chart_contracts.py` uses real Helm and independent expected
