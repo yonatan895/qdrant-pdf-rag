@@ -1080,8 +1080,10 @@ cannot schedule on one node — proven).
   prints every publication generation with each peer's snapshots and sizes;
   `sh scripts/airgap/generations.sh dispose-snapshots --build-id <uuid>...
   [--keep N] [--allow-below-keep] [--execute] [--recovery-ref <ticket>]`
-  deletes the snapshots of named retained builds (a dry-run plan unless
-  `--execute`; rules in [retained generations](ingest.md#retained-generations)).
+  deletes the data-collection snapshots of named retained builds (a
+  dry-run plan unless `--execute`; control-collection snapshots are
+  listed as retained and never deleted; rules in
+  [retained generations](ingest.md#retained-generations)).
   It runs the ingest Job's template as Job `generations` (chart value
   `ingest.generations.args`, rendered by `map_values.py --generations-arg`):
   the same packed image by digest, Qdrant writer key by Secret reference,

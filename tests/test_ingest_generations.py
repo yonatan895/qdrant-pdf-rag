@@ -50,6 +50,7 @@ class Store:
         self.unreachable: set[int] = set()
         self.on_delete = None
         self.on_aliases = None
+        self.on_list = None
 
 
 class Peer:
@@ -115,6 +116,8 @@ class Peer:
     # snapshots --------------------------------------------------------------
     def list_snapshots(self, collection_name):
         self._up()
+        if self.store.on_list:
+            self.store.on_list(self.index, collection_name)
         if collection_name not in self.store.collections:
             raise _not_found()
         return list(self.store.snapshots[self.index].get(collection_name, []))
@@ -296,6 +299,90 @@ def test_execute_deletes_only_the_named_retained_snapshots_on_every_peer(tmp_pat
     events = [json.loads(line) for line in gen.disposal_record_path(progress(tmp_path), ALIAS).read_text().splitlines()]
     assert [e["event"] for e in events] == ["planned", *["deleting", "deleted"] * 4, "done"]
     assert events[0]["recovery_ref"] == "CHG-1373"
+    # #1408: the output names what is deleted and what stays. Four data snapshots of
+    # 1000 + 2000 (peer 0), 1001 (peer 1) and 1002 (peer 2) bytes go; the 7-byte
+    # control-collection snapshot on peer 1 is never planned, never deleted, and reported.
+    control = P1 + "__completions"
+    assert (f"PLAN build {G1} physical {P1} finished 1970-01-01T00:01:40Z rank 2: delete 4 data snapshot(s), "
+            f"5003 bytes; retain 1 control snapshot(s) of {control}, 7 bytes; collections and aliases are kept"
+            ) in lines
+    assert (f"  RETAIN peer 1 (q1:6333) {control} control-snap 7 bytes created 2026-11-26T00:00:00 "
+            "(control collection, never disposed)") in lines
+    assert not any(line.strip().startswith("DELETE") and control in line for line in lines)
+    assert "PLAN total 4 data snapshot(s), 5003 bytes to delete; 1 control snapshot(s), 7 bytes, retained; keep 1" in lines
+    assert lines[-1] == (
+        "DONE deleted 4 data snapshot(s), 5003 bytes; verified on all 3 peer(s): 0 data snapshots of the "
+        "named builds remain; 1 control snapshot(s), 7 bytes, of the named builds remain (control "
+        "collections are never disposed). Record: snapshot-disposal-corp.jsonl beside the publish lock")
+    assert not any("no snapshot of the named builds remains" in line for line in lines)
+    assert {k: events[-1][k] for k in ("deleted", "deleted_bytes", "data_snapshots_remaining",
+                                       "control_snapshots_remaining", "control_snapshot_bytes_remaining")} == {
+        "deleted": 4, "deleted_bytes": 5003, "data_snapshots_remaining": 0,
+        "control_snapshots_remaining": 1, "control_snapshot_bytes_remaining": 7}
+    assert [s["name"] for s in events[0]["builds"][0]["retained_control_snapshots"]] == ["control-snap"]
+
+
+def test_text_listing_shows_control_snapshots_separately_as_retained(tmp_path):
+    """#1408: control-collection snapshots are listed apart from the data
+    snapshots, with their own count and bytes, and never in the data totals."""
+    store = three_generations()
+    control = P1 + "__completions"
+    snap(store, 0, control, "control-a", 7)
+    snap(store, 0, control, "control-b", 9)
+    rc, lines = run(store, tmp_path, "list", "--progress", str(progress(tmp_path)))
+    assert rc == 0
+    g1 = next(line for line in lines if line.startswith(f"RETAINED build {G1}"))
+    assert "snapshots 2 (3000 bytes) control snapshots 2 (16 bytes, retained) data bytes not reported" in g1
+    snapshot_lines = [line for line in lines if line.startswith("  SNAPSHOT ")]
+    assert snapshot_lines and not any(control in line for line in snapshot_lines)
+    assert [line for line in lines if line.startswith("  CONTROL_SNAPSHOT ")] == [
+        f"  CONTROL_SNAPSHOT peer 0 (qdrant:6333) {control} control-{n} {size} bytes created "
+        "2026-11-26T00:00:00; retained (control collection, never disposed)" for n, size in (("a", 7), ("b", 9))]
+    # Data: 3000 (G1) + 1000 (G2) + 1000 (G3); control: 7 + 9.
+    assert any(line.startswith("TOTAL data snapshot bytes of listed generations: 5000; control snapshots "
+                               "retained: 2 (16 bytes), never disposed by this tool.") for line in lines)
+    gens, rows = listing(store, tmp_path)
+    assert (rows[-1]["summary"]["snapshot_bytes"], rows[-1]["summary"]["control_snapshots"],
+            rows[-1]["summary"]["control_snapshot_bytes"]) == (5000, 2, 16)
+    assert [s["name"] for s in gens[G1]["control_snapshots"]] == ["control-a", "control-b"]
+
+
+def test_done_reports_control_snapshots_from_a_fresh_listing_on_every_peer(tmp_path):
+    """The retained-control figure comes from listing each peer after the
+    deletes, not from the plan: one that appears meanwhile is reported."""
+    store = three_generations(peers=2)
+    control = P1 + "__completions"
+
+    def appear(peer, collection, name):
+        snap(store, 1, control, f"late-{name}", 11)
+
+    store.on_delete = appear
+    rc, lines = _execute(store, tmp_path, G1)
+    assert rc == 0, lines
+    assert any(line.startswith("PLAN total 3 data snapshot(s), 4001 bytes to delete; 0 control snapshot(s), 0 bytes")
+               for line in lines)
+    assert lines[-1].startswith("DONE deleted 3 data snapshot(s), 4001 bytes; verified on all 2 peer(s): 0 data "
+                                "snapshots of the named builds remain; 3 control snapshot(s), 33 bytes, of the "
+                                "named builds remain")
+    assert len(store.snapshots[1][control]) == 3 and all(c[2] == P1 for c in deletes(store))
+
+
+def test_an_unreadable_control_listing_after_the_deletes_prints_no_done(tmp_path, capsys):
+    """No DONE line claims what every peer did not confirm."""
+    store = three_generations(peers=2)
+    control = P1 + "__completions"
+
+    def down_after_deletes(peer, collection):
+        if collection == control and peer == 1 and len(deletes(store)) == 3:
+            raise ConnectionError("peer down")
+
+    store.on_list = down_after_deletes
+    rc, lines = _execute(store, tmp_path, G1)
+    err = capsys.readouterr().err
+    assert rc == gen.EXIT_UNREADABLE and "E_PEER_UNREADABLE" in err and control in err
+    assert not any(line.startswith("DONE") for line in lines)
+    events = [json.loads(line) for line in gen.disposal_record_path(progress(tmp_path), ALIAS).read_text().splitlines()]
+    assert events[-1]["event"] == "deleted"
 
 
 def test_rerun_after_success_and_after_a_crash_converges(tmp_path):

@@ -1194,7 +1194,10 @@ thread pool.
   alias-derived phase, `retiring`, `retired` or `tombstone-invalid`), the newest completion-marker `finished_at` and the rank
   among retained builds, point counts, whether the publish sidecar names it,
   and every snapshot of the pair on every direct peer (`QDRANT_PEER_URLS`)
-  with its exact size. Qdrant reports no collection disk bytes (v1.19.2
+  with its exact size: data-collection snapshots as `SNAPSHOT` lines,
+  control-collection (`__completions`) snapshots apart as
+  `CONTROL_SNAPSHOT` lines marked retained, each with its own count and
+  bytes on the build line and in the `TOTAL` line (issue #1408). Qdrant reports no collection disk bytes (v1.19.2
   telemetry returns `disk_usage_bytes` 0 for populated segments), so data
   size is printed as not reported. Collections with the alias prefix but no
   build binding are listed as not managed. Without `--progress` the sidecar
@@ -1205,14 +1208,25 @@ thread pool.
   sidecar; a missing file refuses) is a dry run by default; `--execute` deletes, on each peer,
   the snapshots that peer lists under the named builds' data collections,
   including operator pre-change snapshots of them (maintainer decision
-  2026-11-26). It takes the publish lock for the whole run (a held lock
+  2026-11-26). Snapshots of the build's control collection, operator
+  pre-change ones included, are never planned or deleted: the control
+  collection is kept with the build (#1373 unit of disposal), so the plan
+  shows them as `RETAIN` lines and `PLAN total` states the data
+  snapshots and bytes to delete and the control snapshots and bytes
+  retained. After `--execute` the `DONE` line states the data snapshots
+  and bytes deleted, that every peer lists no data snapshot of the named
+  builds, and the control snapshots and bytes that remain, all read again
+  from every peer; a peer whose listing cannot be read stops the run
+  (exit 3) with no `DONE` line (issue #1408). It takes the publish lock for the whole run (a held lock
   refuses, never waits), recomputes the plan under it, re-reads the aliases
   before each delete, decides each delete by listing that peer again (a 404
   also means "not on this peer"), and appends an audit record
   `snapshot-disposal-<alias>.jsonl` beside the lock: who ran it
   (`--operator`, else the login name, else the uid) and when, plus
   `--recovery-ref <ticket>` when given (optional, maintainer decision
-  2026-11-26). A rerun converges from
+  2026-11-26), the planned data snapshots and the retained control
+  snapshots, each deletion, and on `done` the data snapshots and bytes
+  deleted and the snapshots that remain. A rerun converges from
   the stored state: deleted snapshots are no longer listed. A named build is
   refused, and nothing is deleted, unless it is `retained` (both immutable
   aliases consistent, serving alias elsewhere), no other alias names its
