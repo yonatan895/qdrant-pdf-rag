@@ -1176,9 +1176,11 @@ cannot schedule on one node — proven).
   Secret there, since deploy reads those Secrets before it creates anything. The preflight writes only to a
   temporary directory removed on exit, never `dist/`. Dry-run runs the static
   part and renders a selected Route with `ROUTE_DESTINATION_CA_FILE` or the
-  dry-run stand-in `charts/mainframe-rag/ci/openwebui-route-ca.pem`. Validate
-  does not read registry images back (`airgap:load` runs after it) or run the
-  gap release stage guard (writing stages only). It probes no inference
+  dry-run stand-in `charts/mainframe-rag/ci/openwebui-route-ca.pem`.
+  Deploy-only checks, which validate does not run: the registry image read-back
+  (`airgap:load` runs after validate), the gap release stage guard (writing
+  stages only), and deploy's `IMAGE_SHA`/MANIFEST check (validate runs its own,
+  stricter comparison, in dry-run too). It probes no inference
   endpoint — a bad vLLM URL passes validation and fails later.
   The current validator still contains legacy `anyuid` advice in its
   no-extra-values branch. Do not follow that advice: the owning production
