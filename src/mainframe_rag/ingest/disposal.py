@@ -9,10 +9,10 @@ pair, the publish sidecar, the lock and the inventory are never touched.
 `--execute` runs only while `build.READERS_REFUSE_TOMBSTONED_BUILDS` is True
 (set only in code, together with the agent check that refuses a tombstoned
 build), and needs the plan digest, the reader-stop attestation and a
-recovery reference. There is no site path: the site launcher, the chart and
-the values mapper refuse the subcommand by name, so it runs only as this
-module's CLI on a host that mounts the ingest work volume. The deployed
-agent must be a reader-aware release first (docs/ingest.md, data disposal).
+recovery reference. At the site it runs as Job "generations" through
+scripts/airgap/generations.sh, which proves the deployed agent is this
+release's reader-aware agent, holds it at 0 replicas around the Job, sets
+the attestation and restores the agent (docs/deploy.md, generations Job).
 
 Steps, all under the publish lock; the only resume evidence is the tombstone:
 

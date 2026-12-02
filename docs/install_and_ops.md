@@ -1542,9 +1542,11 @@ on three distinct peers again.
   a superseded data collection or a build alias is the guarded
   [data disposal](ingest.md#data-disposal) command (one named build, publish
   lock, readers stopped, tombstone first, control collection kept, recovery
-  reference required); it has no site launcher and runs only as the module
-  CLI on a host with the ingest work volume, after the agent release that
-  refuses tombstoned builds is deployed on every replica. Nothing else,
+  reference required); at the site it runs through
+  `sh scripts/airgap/generations.sh dispose`, which refuses unless the
+  deployed agent is this release's agent (the release that refuses
+  tombstoned builds) on every replica, then holds the agent at 0 around the
+  Job and restores it ([deploy](deploy.md#generations-job)). Nothing else,
   and no manual recipe, deletes a generation or any control collection.
 - **Existing-collection topology changes** are snapshot-gated and explicit:
   same-shard-count replication repair establishes actual copies and waits
@@ -1793,7 +1795,8 @@ WebUI cannot start on B's database.
   ([data disposal](ingest.md#data-disposal)) rather than moving the alias,
   and when no `retained` build is left, rebuild from the protected originals
   (next item). The agent's serving gate does not check tombstones yet
-  (#1373 PR 4/5).
+  (#1373 PR 5, administrative rollback); no disposal step moves the
+  serving alias, so only a manual re-point can reach that case.
 - Lost/corrupt storage on one peer: no improvised stop/wipe/start (see above).
   The supported path today is a fresh rebuild from protected originals with
   accepted downtime: provision clean claims, `airgap:pipeline` with

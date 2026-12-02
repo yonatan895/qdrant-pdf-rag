@@ -9,7 +9,10 @@ one_shot_job.sh), whose own suite stays the oracle for it.
 from __future__ import annotations
 
 import contextlib
+import hashlib
+import json
 import os
+import re
 import signal
 import subprocess
 import time
@@ -25,6 +28,8 @@ from tests.helpers_airgap import (
     rendered_container,
     rendered_env,
     system_path,
+    write_git_identity_stub,
+    write_signed_manifest,
     write_stub,
 )
 
@@ -247,11 +252,8 @@ def test_dispose_without_execute_is_the_module_dry_run(gen_tree):
 @pytest.mark.parametrize(("args", "needle"), [
     ((), "usage"),
     (("purge",), "usage"),
-    # Data disposal is refused by name with a fixed message, whatever follows (#1373 PR 2).
-    (("dispose",), "data disposal (dispose) is not available from this launcher"),
-    (("dispose", "--build-id", BUILD), "data disposal (dispose) is not available from this launcher"),
-    (("dispose", "--build-id", BUILD, "--execute", "--plan-digest", "0" * 64,
-      "--readers-stopped", "2026-11-28T10:00:00Z"), "data disposal (dispose) is not available from this launcher"),
+    (("dispose-data",), "usage"),
+    (("--execute", "dispose"), "usage"),
     (("dispose-snapshots",), "at least one --build-id"),
     (("dispose-snapshots", "--build-id", BUILD.upper()), "full lowercase build UUID"),
     (("dispose-snapshots", "--build-id", "mainframe_manuals__genabc"), "full lowercase build UUID"),
@@ -510,3 +512,494 @@ def test_no_probe_outlives_a_cancelled_launcher_whose_output_is_read_slowly(gen_
         with contextlib.suppress(ProcessLookupError):
             os.killpg(proc.pid, signal.SIGKILL)
         proc.wait(timeout=5)
+
+
+# ----------------------------------------------- data disposal (#1373 PR 4)
+# The reader-stop launcher: dispose --execute proves the deployed agent is
+# this release's verified agent, records its replica count on the Deployment,
+# scales it to 0, runs the Job with --readers-stopped set by the launcher and
+# always restores the recorded count afterwards.
+
+DIGEST = "ab" * 32
+AGENT_REF = f"reg.internal:5000/qdrant-pdf-rag-agent:{IMAGE_SHA}"
+INGEST_REF = f"reg.internal:5000/qdrant-pdf-rag-ingest:{IMAGE_SHA}"
+AGENT_CONFIG = "sha256:" + "a" * 64
+INGEST_CONFIG = "sha256:" + "c" * 64
+PRIOR = "mainframe-rag/disposal-prior-replicas"
+RECORDED = "mainframe-rag/disposal-agent-image"
+_EXECUTE = ("dispose", "--build-id", BUILD, "--execute", "--plan-digest", DIGEST, "--recovery-ref", "CHG-1373")
+
+SKOPEO_REGISTRY = r"""#!/bin/sh
+for a in "$@"; do case "$a" in docker://*) ref="${a#docker://}" ;; esac; done
+f="$SKOPEO_REGISTRY/$(printf '%s' "$ref" | tr '/:@' '___').raw"
+[ -f "$f" ] || { echo "manifest unknown" >&2; exit 1; }
+cat "$f"
+"""
+
+# A stateful fake cluster (cluster.json in the run directory): the agent
+# Deployment, its pods, the Jobs and their pods. Every call is recorded.
+FAKE_CLUSTER = r"""#!/usr/bin/env python3
+import json, os, sys, time
+from pathlib import Path
+a = sys.argv[1:]
+line = ' '.join(a)
+with open('operations', 'a') as f:
+    f.write(line + '\n')
+env = os.environ.get
+state_file = Path('cluster.json')
+s = json.loads(state_file.read_text())
+def save():
+    tmp = Path('cluster.json.%d' % os.getpid())
+    tmp.write_text(json.dumps(s))
+    os.replace(tmp, state_file)
+def pid(name):
+    Path(name + '.tmp').write_text(str(os.getpid()))
+    os.replace(name + '.tmp', name)
+def flag(i):
+    return a[a.index(i) + 1]
+dep = s['deployment']
+if 'pvc' in a:
+    print('persistentvolumeclaim/ingest-work')
+elif a[:3] == ['-n', 'test-ns', 'get'] and 'deployment' in a and 'rag-agent' in a:
+    if dep is None:
+        sys.exit(1)
+    ann = dep['annotations']
+    print('|'.join([str(dep['rv']), str(dep['replicas']), 'true' if dep['paused'] else '',
+                    ann.get('mainframe-rag/disposal-prior-replicas', ''),
+                    ann.get('mainframe-rag/disposal-agent-image', ''), dep['image']]), end='')
+elif 'patch' in a and 'deployment' in a:
+    body = json.loads(flag('-p'))
+    restore = body['spec']['replicas'] != 0
+    if env('PATCH_FAILS') == ('restore' if restore else 'stop'):
+        sys.exit(1)
+    rv = body.get('metadata', {}).get('resourceVersion')
+    if rv is not None and rv != str(dep['rv']):
+        print('Error from server (Conflict)', file=sys.stderr)
+        sys.exit(1)
+    for k, v in body.get('metadata', {}).get('annotations', {}).items():
+        if v is None:
+            dep['annotations'].pop(k, None)
+        else:
+            dep['annotations'][k] = v
+    dep['replicas'] = body['spec']['replicas']
+    dep['rv'] += 1
+    save()
+elif 'get' in a and 'pods' in a and 'app=rag-agent' in a:
+    print(''.join(f'pod/rag-agent-{i}\n' for i in range(dep['pods'])), end='')
+elif 'wait' in a and '--for=delete' in a:
+    if env('STOP_STUCK') != 'true' and dep['replicas'] == 0:
+        dep['pods'] = 0
+        save()
+    sys.exit(0 if dep['pods'] == 0 else 1)
+elif 'rollout' in a and 'status' in a:
+    dep['pods'] = dep['replicas']
+    save()
+elif a[:3] == ['-n', 'test-ns', 'get'] and 'deployments,statefulsets,replicasets,pods' in a:
+    image = dep['image']
+    repo = image.split('@', 1)[0]
+    items = [{'kind': 'Deployment', 'metadata': {'name': 'rag-agent', 'namespace': 'test-ns', 'uid': 'd1',
+                                                  'annotations': {'deployment.kubernetes.io/revision': '1'}},
+              'spec': {'replicas': dep['replicas'], 'selector': {'matchLabels': {'app': 'rag-agent'}},
+                       'template': {'spec': {'containers': [{'name': 'agent', 'image': image}]}}}},
+             {'kind': 'ReplicaSet', 'metadata': {'name': 'rag-agent-1', 'namespace': 'test-ns', 'uid': 'r1',
+                                                  'annotations': {'deployment.kubernetes.io/revision': '1'},
+                                                  'ownerReferences': [{'controller': True, 'kind': 'Deployment',
+                                                                       'uid': 'd1'}]}}]
+    for i in range(dep['pods']):
+        items.append({'kind': 'Pod', 'metadata': {'name': f'rag-agent-{i}', 'namespace': 'test-ns',
+                                                   'labels': {'app': 'rag-agent'},
+                                                   'ownerReferences': [{'controller': True, 'kind': 'ReplicaSet',
+                                                                        'uid': 'r1'}]},
+                      'spec': {'containers': [{'name': 'agent', 'image': image}]},
+                      'status': {'phase': 'Running', 'containerStatuses': [
+                          {'name': 'agent', 'imageID': repo + '@' + s['running_digest']}]}})
+    print(json.dumps({'items': items}))
+elif a[:3] == ['-n', 'test-ns', 'get'] and 'job' in a and '--ignore-not-found' in a:
+    name = a[a.index('job') + 1]
+    print(s['jobs'].get(name, ''), end='')
+elif 'pods' in a and any(x.startswith('job-name=') for x in a):
+    name = [x for x in a if x.startswith('job-name=')][0].split('=', 1)[1]
+    pods = s['job_pods'].get(name, '')
+    if '-o' in a and flag('-o') == 'name':
+        print('pod/generations-x\n' if pods else '', end='')
+    else:
+        print(pods, end='')
+elif 'job' in a and any('metadata.uid' in x for x in a):
+    pass
+elif 'apply' in a:
+    Path('applied').touch()
+    s['jobs']['generations'] = 'generations|'
+    s['job_pods']['generations'] = 'Running|\n'
+    s['agent_at_apply'] = [dep['replicas'], dep['pods']]
+    save()
+elif 'delete' in a and 'job' in a:
+    name = a[a.index('job') + 1]
+    s['jobs'].pop(name, None)
+    s['job_pods'].pop(name, None)
+    save()
+elif 'wait' in a and '--for=condition=complete' in a:
+    pid('wait-pid')
+    outcome = env('JOB_OUTCOME', 'complete')
+    time.sleep(0.3)
+    if outcome == 'complete':
+        s['jobs']['generations'] = 'generations|Complete=True,'
+        s['job_pods']['generations'] = 'Succeeded|\n'
+        save()
+        sys.exit(0)
+    time.sleep(float(env('WAIT_LIMIT', '60')))
+    sys.exit(1)
+elif 'wait' in a and '--for=condition=failed' in a:
+    pid('failed-pid')
+    if env('JOB_OUTCOME') == 'fail':
+        time.sleep(0.3)
+        s['jobs']['generations'] = 'generations|Failed=True,'
+        s['job_pods']['generations'] = 'Failed|\n'
+        save()
+        sys.exit(0)
+    time.sleep(60)
+    sys.exit(1)
+elif 'logs' in a:
+    print(env('JOB_LOG', ''), end='')
+"""
+
+
+def _cluster(tree, replicas=2, image=None, annotations=None, pods=None, running=None, paused=False,
+             jobs=None):
+    state = {"deployment": {"rv": 7, "replicas": replicas, "paused": paused, "annotations": annotations or {},
+                            "image": image, "pods": replicas if pods is None else pods},
+             "running_digest": running, "jobs": jobs or {"ingest": "ingest|Complete=True,"},
+             "job_pods": {"ingest": "Succeeded|\n"}}
+    (tree / "cluster.json").write_text(json.dumps(state))
+
+
+def _state(tree):
+    return json.loads((tree / "cluster.json").read_text())
+
+
+def _set_state(tree, state):
+    (tree / "cluster.json").write_text(json.dumps(state))
+
+
+def _release(tree):
+    """Signed MANIFEST, resolvable checkout and a registry serving this
+    release's ingest and agent images. Returns the agent by registry digest."""
+    write_stub(tree / "bin" / "skopeo", SKOPEO_REGISTRY)
+    write_signed_manifest(tree / "dist", f"sha: {IMAGE_SHA}\ningest_config_digest: {INGEST_CONFIG}\n"
+                                         f"agent_config_digest: {AGENT_CONFIG}\n")
+    write_git_identity_stub(tree, IMAGE_SHA)
+    reg = tree / "registry"
+    reg.mkdir(exist_ok=True)
+    digests = {}
+    for ref, config in ((INGEST_REF, INGEST_CONFIG), (AGENT_REF, AGENT_CONFIG)):
+        raw = json.dumps({"config": {"digest": config}, "layers": [{"digest": "sha256:" + "e" * 64}]}).encode()
+        raw += b"\n"
+        (reg / (ref.replace("/", "_").replace(":", "_") + ".raw")).write_bytes(raw)
+        digests[ref] = "sha256:" + hashlib.sha256(raw).hexdigest()
+    return AGENT_REF.rsplit(":", 1)[0] + "@" + digests[AGENT_REF], digests[AGENT_REF]
+
+
+@pytest.fixture
+def site(gen_tree):
+    """A release tree against a fake cluster where this release's agent runs 2 replicas."""
+    write_stub(gen_tree / "bin" / "kubectl", FAKE_CLUSTER)
+    agent, digest = _release(gen_tree)
+    _cluster(gen_tree, replicas=2, image=agent, running=digest)
+    return gen_tree, agent, digest
+
+
+def _dispose(tree, *args, runner=None, **env):
+    base = {"AIRGAP_DRYRUN": "0", "SKOPEO_REGISTRY": str(tree / "registry")}
+    base.update(env)
+    return _run(tree, *(args or _EXECUTE), extra=tuple(base.items()), runner=runner)
+
+
+def _module_args(tree):
+    return rendered_container(_rendered(tree), "ingest")["args"]
+
+
+def _patches(tree):
+    return [json.loads(line.split(" -p ", 1)[1]) for line in _operations(tree).splitlines()
+            if " patch deployment " in f" {line} "]
+
+
+def _index(ops, needle, last=False):
+    found = [i for i, op in enumerate(ops) if needle in op]
+    assert found, needle
+    return found[-1] if last else found[0]
+
+
+def _start(shell=("sh",)):
+    def start(script, env, cwd, args):
+        return subprocess.Popen([*shell, str(script), *args], env=env, cwd=cwd, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True, start_new_session=True)
+    return start
+
+
+def _await_watch(tree, proc):
+    deadline = time.monotonic() + 30
+    while not all((tree / n).exists() for n in ("wait-pid", "failed-pid")):
+        if proc.poll() is not None:
+            pytest.fail(f"launcher exited early: {proc.communicate()}")
+        assert time.monotonic() < deadline, "the Job watch did not start"
+        time.sleep(.02)
+    return [int((tree / n).read_text()) for n in ("wait-pid", "failed-pid")]
+
+
+def test_dryrun_data_disposal_renders_the_module_dry_run(gen_tree):
+    result = _run(gen_tree, "dispose", "--build-id", BUILD, "--keep", "2", "--allow-below-keep")
+    assert result.returncode == 0, result.stderr
+    assert _module_args(gen_tree) == ["dispose", "--progress", "/work/inventory.jsonl", "--build-id", BUILD,
+                                      "--keep", "2", "--allow-below-keep"]
+    assert "scale it to 0" not in result.stdout
+
+
+def test_dryrun_execute_previews_the_reader_stop_and_renders_the_attestation(gen_tree):
+    result = _run(gen_tree, *_EXECUTE)
+    assert result.returncode == 0, result.stderr
+    args = _module_args(gen_tree)
+    assert args[:-2] == ["dispose", "--progress", "/work/inventory.jsonl", "--build-id", BUILD, "--execute",
+                         "--plan-digest", DIGEST, "--recovery-ref", "CHG-1373", "--operator", "site-op"]
+    assert args[-2] == "--readers-stopped"
+    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", args[-1])
+    for needle in ("this release's verified agent image", "scale it to 0", "always afterwards"):
+        assert needle in result.stdout
+    assert _cluster_calls(gen_tree) == ""
+
+
+@pytest.mark.parametrize(("args", "needle"), [
+    pytest.param(("dispose",), "exactly one --build-id", id="no-build"),
+    pytest.param(("dispose", "--build-id", BUILD, "--build-id", "bbbbbbbb-1111-4222-8333-0123456789ab"),
+                 "exactly one --build-id", id="two-builds"),
+    pytest.param(("dispose", "--build-id", BUILD, "--execute", "--recovery-ref", "CHG-1"), "needs --plan-digest",
+                 id="execute-without-digest"),
+    pytest.param(("dispose", "--build-id", BUILD, "--execute", "--plan-digest", DIGEST), "needs --recovery-ref",
+                 id="execute-without-ref"),
+    pytest.param((*_EXECUTE, "--plan-digest", DIGEST), "needs --plan-digest once", id="digest-twice"),
+    pytest.param((*_EXECUTE, "--recovery-ref", "CHG-2"), "needs --recovery-ref once", id="ref-twice"),
+    pytest.param(("dispose", "--build-id", BUILD, "--plan-digest", DIGEST), "go with dispose --execute",
+                 id="digest-on-dry-run"),
+    pytest.param(("dispose", "--build-id", BUILD, "--recovery-ref", "CHG-1"), "go with dispose --execute",
+                 id="ref-on-dry-run"),
+    pytest.param((*_EXECUTE[:5], DIGEST.upper(), *_EXECUTE[6:]), "--plan-digest takes", id="digest-uppercase"),
+    pytest.param((*_EXECUTE[:5], DIGEST[:-1], *_EXECUTE[6:]), "--plan-digest takes", id="digest-63"),
+    pytest.param((*_EXECUTE[:5], DIGEST + "0", *_EXECUTE[6:]), "--plan-digest takes", id="digest-65"),
+    pytest.param((*_EXECUTE[:5], DIGEST[:-1] + "\n", *_EXECUTE[6:]), "--plan-digest takes", id="digest-newline"),
+    pytest.param((*_EXECUTE[:5], "--execute", *_EXECUTE[6:]), "--plan-digest takes", id="digest-is-a-flag"),
+    # The attestation and the inventory path are the launcher's, never the operator's.
+    pytest.param((*_EXECUTE, "--readers-stopped", "2026-12-01T00:00:00Z"), "unknown or misplaced argument",
+                 id="operator-attestation"),
+    pytest.param((*_EXECUTE, "--progress", "/elsewhere/inventory.jsonl"), "unknown or misplaced argument",
+                 id="operator-progress"),
+    pytest.param(("dispose", "--build-id", BUILD, "--progress", "/work/inventory.jsonl"),
+                 "unknown or misplaced argument", id="operator-progress-dry-run"),
+    pytest.param((*_EXECUTE, "--operator", "someone"), "unknown or misplaced argument", id="operator-flag"),
+    pytest.param((*_EXECUTE, "--format", "json"), "unknown or misplaced argument", id="format"),
+    pytest.param((*_EXECUTE[:7], "CHG-1\n--allow-below-keep"), "--recovery-ref takes", id="ref-newline"),
+])
+def test_data_disposal_arguments_refuse_before_any_render_or_cluster_call(gen_tree, args, needle):
+    result = _run(gen_tree, *args, extra=(("AIRGAP_DRYRUN", "0"),))
+    assert result.returncode == 1, result.stdout
+    assert needle in result.stderr
+    assert not (gen_tree / "dist" / "generations-rendered.yaml").exists()
+    assert _cluster_calls(gen_tree) == ""
+
+
+def test_execute_without_a_packed_manifest_refuses_before_any_change(gen_tree):
+    write_stub(gen_tree / "bin" / "kubectl", FAKE_CLUSTER)
+    _cluster(gen_tree, image="x")
+    result = _run(gen_tree, *_EXECUTE, extra=(("AIRGAP_DRYRUN", "0"),))
+    assert result.returncode == 1
+    assert "needs this release's packed MANIFEST" in result.stderr
+    assert "patch" not in _operations(gen_tree) and "apply" not in _operations(gen_tree)
+    assert _state(gen_tree)["deployment"]["replicas"] == 2
+
+
+def test_execute_stops_readers_runs_the_job_and_restores_the_recorded_count(site):
+    tree, agent, _ = site
+    before = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    result = _dispose(tree, JOB_LOG="DONE build aaaaaaaa is retired\n")
+    after = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    assert result.returncode == 0, result.stderr
+    assert "DONE build aaaaaaaa is retired" in result.stdout
+    args = _module_args(tree)
+    assert args[:-2] == ["dispose", "--progress", "/work/inventory.jsonl", "--build-id", BUILD, "--execute",
+                         "--plan-digest", DIGEST, "--recovery-ref", "CHG-1373", "--operator", "site-op"]
+    assert args[-2] == "--readers-stopped" and before <= args[-1] <= after
+    stop, restore = _patches(tree)
+    assert stop == {"metadata": {"resourceVersion": "7", "annotations": {PRIOR: "2", RECORDED: agent}},
+                    "spec": {"replicas": 0}}
+    assert restore == {"metadata": {"annotations": {PRIOR: None, RECORDED: None}}, "spec": {"replicas": 2}}
+    state = _state(tree)
+    assert state["agent_at_apply"] == [0, 0]  # the Job started with no reader left
+    dep = state["deployment"]
+    assert (dep["replicas"], dep["pods"], dep["annotations"]) == (2, 2, {})
+    ops = _operations(tree).splitlines()
+    order = [_index(ops, needle) for needle in (
+        "deployments,statefulsets,replicasets,pods", "patch deployment", "--for=delete", "apply -f",
+        "--for=condition=complete")]
+    assert order == sorted(order)
+    assert _index(ops, "patch deployment", last=True) > order[-1]
+    assert "agent restored" in result.stdout and "agent ready" in result.stdout
+
+
+@pytest.mark.parametrize("env", [
+    pytest.param({"JOB_OUTCOME": "fail", "JOB_LOG": "FAIL: E_PLAN_CHANGED: nothing changed\n"}, id="module-refusal"),
+    pytest.param({"JOB_OUTCOME": "hang", "WAIT_LIMIT": "0.5"}, id="job-timeout"),
+])
+def test_the_agent_is_restored_whatever_the_job_outcome(site, env):
+    tree, _, _ = site
+    result = _dispose(tree, **env)
+    assert result.returncode == 1, result.stdout + result.stderr
+    state = _state(tree)
+    assert (state["deployment"]["replicas"], state["deployment"]["annotations"]) == (2, {})
+    ops = _operations(tree).splitlines()
+    if env["JOB_OUTCOME"] == "hang":
+        # The unfinished Job is deleted before any reader comes back.
+        assert _index(ops, "delete job generations", last=True) > _index(ops, "apply -f")
+        assert _index(ops, "delete job generations", last=True) < _index(ops, "patch deployment", last=True)
+        assert "generations" not in state["jobs"]
+    else:
+        assert "E_PLAN_CHANGED" in result.stdout
+
+
+@pytest.mark.parametrize("shell", [("sh",), ("bash", "--posix")], ids=["sh", "bash-posix"])
+@pytest.mark.parametrize(("cancel_signal", "code"), [("SIGINT", 130), ("SIGTERM", 143), ("SIGHUP", 129)])
+def test_a_stopped_launcher_deletes_its_job_and_restores_the_agent(site, shell, cancel_signal, code):
+    tree, _, _ = site
+    proc = _dispose(tree, runner=_start(shell), JOB_OUTCOME="hang")
+    try:
+        children = _await_watch(tree, proc)
+        proc.send_signal(getattr(signal, cancel_signal))
+        stdout, stderr = proc.communicate(timeout=30)
+        assert proc.returncode == code, stdout + stderr
+        state = _state(tree)
+        assert "generations" not in state["jobs"]
+        assert (state["deployment"]["replicas"], state["deployment"]["annotations"]) == (2, {})
+        ops = _operations(tree).splitlines()
+        assert _index(ops, "delete job generations", last=True) < _index(ops, "patch deployment", last=True)
+        for child in children:
+            stat = Path(f"/proc/{child}/stat")
+            state_char = stat.read_text().rsplit(")", 1)[-1].split()[0] if stat.exists() else "gone"
+            assert state_char == "gone", f"observer {child} survived (state {state_char})"
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        proc.communicate(timeout=5)
+
+
+def test_a_killed_launcher_leaves_the_record_and_a_rerun_restores_it(site):
+    """SIGKILL runs no trap: the agent stays at 0 with its record while the
+    Job may still delete. A rerun refuses while that Job is unfinished and
+    keeps the agent down; once it has ended, a rerun finishes and restores
+    the recorded count, never re-recording the 0 it finds."""
+    tree, agent, _ = site
+    proc = _dispose(tree, runner=_start(), JOB_OUTCOME="hang")
+    try:
+        _await_watch(tree, proc)
+    finally:
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.communicate(timeout=5)
+    dep = _state(tree)["deployment"]
+    assert (dep["replicas"], dep["annotations"]) == (0, {PRIOR: "2", RECORDED: agent})
+    (tree / "operations").unlink()
+
+    held = _dispose(tree)
+    assert held.returncode == 1
+    assert "earlier job/generations" in held.stderr and "has not finished" in held.stderr
+    assert "agent stays as it is" in held.stderr
+    assert _state(tree)["deployment"]["replicas"] == 0
+    assert "patch" not in _operations(tree) and "apply" not in _operations(tree)
+
+    state = _state(tree)
+    state["jobs"]["generations"] = "generations|Failed=True,"
+    state["job_pods"]["generations"] = "Failed|\n"
+    _set_state(tree, state)
+    (tree / "operations").unlink()
+    rerun = _dispose(tree)
+    assert rerun.returncode == 0, rerun.stderr
+    assert "keeping that record" in rerun.stdout
+    stop, restore = _patches(tree)
+    assert stop["metadata"]["annotations"] == {PRIOR: "2", RECORDED: agent}
+    assert restore["spec"] == {"replicas": 2}
+    dep = _state(tree)["deployment"]
+    assert (dep["replicas"], dep["pods"], dep["annotations"]) == (2, 2, {})
+
+
+def test_a_rerun_that_refuses_after_a_kill_still_restores_the_agent(site):
+    tree, agent, digest = site
+    _cluster(tree, replicas=0, image=agent, annotations={PRIOR: "3", RECORDED: agent}, running=digest,
+             jobs={"ingest": "ingest|"})
+    result = _dispose(tree)
+    assert result.returncode == 1
+    assert "job/ingest exists" in result.stderr
+    dep = _state(tree)["deployment"]
+    assert (dep["replicas"], dep["annotations"]) == (3, {})
+    assert "apply" not in _operations(tree)
+
+
+def test_a_record_whose_image_no_longer_matches_is_not_restored(site):
+    tree, agent, digest = site
+    other = agent.rsplit("@", 1)[0] + "@sha256:" + "9" * 64
+    _cluster(tree, replicas=0, image=other, annotations={PRIOR: "3", RECORDED: agent}, running=digest,
+             jobs={"ingest": "ingest|"})
+    result = _dispose(tree)
+    assert result.returncode == 1
+    assert "agent image changed after the agent was stopped" in result.stderr
+    assert _state(tree)["deployment"]["replicas"] == 0
+
+
+@pytest.mark.parametrize(("setup", "needle"), [
+    pytest.param({"image": "reg.internal:5000/qdrant-pdf-rag-agent@sha256:" + "9" * 64},
+                 "not this release's agent", id="another-agent-in-the-template"),
+    pytest.param({"image": f"reg.internal:5000/qdrant-pdf-rag-agent:{IMAGE_SHA}"}, "not this release's agent",
+                 id="tag-not-digest"),
+    pytest.param({"image": ""}, "no agent container", id="no-agent-container"),
+    pytest.param({"running": "sha256:" + "9" * 64}, "running pods do not use the verified registry images",
+                 id="a-replica-runs-another-digest"),
+    pytest.param({"pods": 1}, "running pods do not use the verified registry images", id="rollout-incomplete"),
+    pytest.param({"paused": True}, "is paused", id="paused"),
+    pytest.param({"missing": True}, "cannot read deployment/rag-agent", id="no-deployment"),
+])
+def test_an_agent_not_proven_reader_aware_refuses_before_the_stop(site, setup, needle):
+    tree, agent, digest = site
+    _cluster(tree, replicas=2, image=setup.get("image", agent), running=setup.get("running", digest),
+             pods=setup.get("pods"), paused=setup.get("paused", False))
+    if setup.get("missing"):
+        state = _state(tree)
+        state["deployment"] = None
+        _set_state(tree, state)
+    result = _dispose(tree)
+    assert result.returncode == 1
+    assert needle in result.stderr
+    ops = _operations(tree)
+    assert "patch" not in ops and "apply" not in ops
+
+
+def test_agent_pods_that_do_not_stop_refuse_the_job_and_restore(site):
+    tree, _, _ = site
+    result = _dispose(tree, STOP_STUCK="true")
+    assert result.returncode == 1
+    assert "agent pods are still present" in result.stderr
+    assert "apply" not in _operations(tree)
+    dep = _state(tree)["deployment"]
+    assert (dep["replicas"], dep["annotations"]) == (2, {})
+
+
+def test_a_failed_restore_exits_non_zero_with_the_exact_command_and_keeps_the_record(site):
+    tree, agent, _ = site
+    result = _dispose(tree, PATCH_FAILS="restore")
+    assert result.returncode == 1
+    assert "the agent was not restored" in result.stderr
+    assert '"spec":{"replicas":2}' in result.stderr
+    dep = _state(tree)["deployment"]
+    assert (dep["replicas"], dep["annotations"]) == (0, {PRIOR: "2", RECORDED: agent})
+
+
+def test_a_dry_run_reports_an_agent_held_by_an_interrupted_disposal(site):
+    tree, agent, digest = site
+    _cluster(tree, replicas=0, image=agent, annotations={PRIOR: "2", RECORDED: agent}, running=digest)
+    result = _dispose(tree, "dispose", "--build-id", BUILD)
+    assert result.returncode == 0, result.stderr
+    assert "held at 0 by an interrupted data disposal" in result.stderr
+    assert "patch" not in _operations(tree)
+    assert _module_args(tree) == ["dispose", "--progress", "/work/inventory.jsonl", "--build-id", BUILD]
