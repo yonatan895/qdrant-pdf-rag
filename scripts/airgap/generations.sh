@@ -25,9 +25,14 @@
 # agent's replica count on deployment/rag-agent, scales it to 0, waits until
 # no agent pod is left, runs the Job with --readers-stopped set here, and
 # always puts the recorded count back afterwards: on success, refusal, Job
-# timeout, a stop of this script (INT, TERM, HUP) and on any later failure.
-# An unfinished Job is stopped before the agent comes back. A rerun after
-# this script was killed restores from the record in the cluster.
+# timeout, a stop of this script (INT, TERM, HUP), a vanished stdout reader
+# (PIPE) and on any later failure. An unfinished Job is deleted before the
+# agent comes back; when that delete request itself fails, the agent stays at
+# 0 with its record (the Job may still delete) and a rerun restores it once
+# the Job has ended. A rerun after this script was killed restores from the
+# record in the cluster. The record is honoured only while the agent is held
+# at 0: next to a live replica count it is stale and never applied.
+# The launcher must come from the release the deployed agent runs.
 #
 # AIRGAP_DRYRUN=1 only renders and prints the cluster calls; it starts no
 # Job. Without it, even the module's own dry run runs as a Job.
@@ -277,6 +282,12 @@ restore_agent() {
         return 1
     fi
     [ -n "$AGENT_PRIOR" ] || return 0
+    if [ "$AGENT_REPLICAS" != 0 ]; then
+        # Not held: the agent was brought back by other means, so the record
+        # is stale and the live count stands (the next stop overwrites it).
+        echo "::warning::deployment/$AGENT_DEPLOYMENT runs $AGENT_REPLICAS replica(s) next to a disposal record ($PRIOR_KEY=$AGENT_PRIOR); the record is stale and was not applied. Remove it with: $KC -n $NAMESPACE annotate deployment $AGENT_DEPLOYMENT $PRIOR_KEY- $IMAGE_KEY-" >&2
+        return 0
+    fi
     if ! replicas_ok "$AGENT_PRIOR"; then
         echo "::error::the $PRIOR_KEY record on deployment/$AGENT_DEPLOYMENT is not a replica count; the agent was not restored. Check the count the site runs and put it back with: $(restore_command '<count>')" >&2
         return 1
@@ -285,7 +296,7 @@ restore_agent() {
     if [ "$AGENT_IMAGE" != "$AGENT_RECORDED_IMAGE" ]; then
         # The template changed after the reader stop (a deploy): the image
         # that would come back is not the one proven to refuse a retiring build.
-        echo "::error::deployment/$AGENT_DEPLOYMENT's agent image changed after the agent was stopped for the disposal; it was not restored. Rerun this command (it proves the image again and restores), or check the image and put $_ra_prior replica(s) back with: $(restore_command "$_ra_prior")" >&2
+        echo "::error::deployment/$AGENT_DEPLOYMENT's agent image changed after the agent was stopped for the disposal; it was not restored. Rerun the disposal with the launcher of the release now deployed (it proves the image again and restores), or check the image and put $_ra_prior replica(s) back with: $(restore_command "$_ra_prior")" >&2
         return 1
     fi
     if ! $KC -n "$NAMESPACE" patch deployment "$AGENT_DEPLOYMENT" --type=merge --request-timeout=30s -p \
@@ -312,11 +323,29 @@ restore_agent() {
 # Stops this run's Job when it has not finished (timeout, a stop of this
 # script, a failure while waiting) so no deletion runs once readers return.
 # The module resumes from its tombstone on the next run.
+# Returns 1 when the delete request itself failed (the Job is present and
+# not marked for deletion, or unreadable): the Job may still delete, so the
+# agent stays at 0 with its record, as on the rerun path (decision (a) of
+# the #1411 review). An accepted delete whose pod outlives the bounded wait
+# restores with a warning.
 stop_own_job() {
     [ "$(job_state generations)" != finished ] || return 0
     echo "==> job/generations has not finished; deleting it before the agent comes back (a rerun of the same command resumes the disposal)" >&2
-    $KC -n "$NAMESPACE" delete job generations --ignore-not-found --cascade=foreground --wait=true \
-        --timeout=300s --request-timeout=30s >/dev/null 2>&1 || true
+    if ! $KC -n "$NAMESPACE" delete job generations --ignore-not-found --cascade=foreground --wait=true \
+        --timeout=300s --request-timeout=30s >/dev/null 2>&1; then
+        # The exit status does not tell a refused request from a wait that
+        # timed out: the Job's own state does (gone, or marked for deletion).
+        _so_job=$($KC -n "$NAMESPACE" get job generations --ignore-not-found --request-timeout=30s \
+            -o jsonpath='{.metadata.name}{"|"}{.metadata.deletionTimestamp}' 2>/dev/null) || _so_job=unreadable
+        case "$_so_job" in
+            ""|generations\|?*) ;;
+            *)
+                echo "::error::job/generations could not be deleted (the delete request failed), so it may still delete: the agent stays at 0 and the recorded count stays on deployment/$AGENT_DEPLOYMENT. Delete it with: $KC -n $NAMESPACE delete job generations; once it has ended, rerun this command, which finishes the disposal and restores the agent" >&2
+                unset _so_job
+                return 1 ;;
+        esac
+        unset _so_job
+    fi
     _so_pods=$($KC -n "$NAMESPACE" get pods -l job-name=generations -o name --request-timeout=30s 2>/dev/null) ||
         _so_pods=unreadable
     if [ -n "$_so_pods" ]; then
@@ -340,7 +369,7 @@ dispose_finish() {
         WATCH_PID=""
     fi
     if [ "$JOB_APPLIED" = true ]; then
-        stop_own_job
+        stop_own_job || exit 1
     else
         case "$(job_state generations)" in
             finished) ;;
@@ -361,6 +390,10 @@ if [ "$DISPOSE_EXECUTE" = true ] && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
     trap 'exit 130' INT
     trap 'exit 143' TERM
     trap 'exit 129' HUP
+    # A vanished stdout reader (a tee that dies, head, a wrapper) makes the
+    # next message raise SIGPIPE: take the restore path, as for HUP. Handled,
+    # not ignored, so the children keep the default disposition.
+    trap 'exit 141' PIPE
 fi
 
 check_secret_name "${GATEWAY_API_KEY_SECRET:-}" GATEWAY_API_KEY_SECRET
@@ -461,7 +494,8 @@ if job_unfinished generations; then
     die "an earlier job/generations in namespace $NAMESPACE has not finished; wait for it or reconcile it explicitly"
 fi
 
-if [ "$GEN_COMMAND" = dispose ] && [ "$DISPOSE_EXECUTE" = false ] && read_agent_state && [ -n "$AGENT_PRIOR" ]; then
+if [ "$GEN_COMMAND" = dispose ] && [ "$DISPOSE_EXECUTE" = false ] && read_agent_state && [ -n "$AGENT_PRIOR" ] &&
+    [ "$AGENT_REPLICAS" = 0 ]; then
     echo "::warning::deployment/$AGENT_DEPLOYMENT is held at 0 by an interrupted data disposal (recorded count $AGENT_PRIOR); rerun the disposal with --execute to finish it and restore the agent" >&2
 fi
 
@@ -475,17 +509,21 @@ if [ "$DISPOSE_EXECUTE" = true ]; then
     # --- the deployed agent must be this release's reader-aware agent -----
     _read=0
     read_agent_state || _read=$?
-    [ "$_read" -ne 2 ] || die "deployment/$AGENT_DEPLOYMENT does not exist in namespace $NAMESPACE: deploy this release first; nothing changed"
+    [ "$_read" -ne 2 ] || die "deployment/$AGENT_DEPLOYMENT does not exist in namespace $NAMESPACE: there is no agent to prove; deploy the agent, then run the disposal with the launcher of the release it runs; nothing changed"
     [ "$_read" -eq 0 ] || die "cannot read deployment/$AGENT_DEPLOYMENT in namespace $NAMESPACE; nothing changed"
     unset _read
     _expected_agent=$(image_role_ref agent)
     _expected_agent="${_expected_agent%:*}@$IMAGE_DIGEST_AGENT"
     [ "$AGENT_PAUSED" != true ] || die "deployment/$AGENT_DEPLOYMENT is paused; resume or finish its rollout first; nothing changed"
     [ "$AGENT_IMAGE" = "$_expected_agent" ] ||
-        die "deployment/$AGENT_DEPLOYMENT runs ${AGENT_IMAGE:-no agent container}, not this release's agent $_expected_agent: deploy this release (the agent that refuses a build being retired) and confirm the rollout first; nothing changed"
+        die "deployment/$AGENT_DEPLOYMENT runs ${AGENT_IMAGE:-no agent container}, not this release's agent $_expected_agent: the launcher must come from the release the agent runs (that release proves its agent refuses a build being retired); run the disposal with the launcher of the deployed release once its rollout is complete; nothing changed"
     if [ "$AGENT_REPLICAS" -gt 0 ]; then
         # Every current replica runs the verified digest (rollout complete).
         verify_running_images agent
+    fi
+    if [ -n "$AGENT_PRIOR" ] && [ "$AGENT_REPLICAS" != 0 ]; then
+        echo "==> agent: the disposal record ($PRIOR_KEY=$AGENT_PRIOR) on deployment/$AGENT_DEPLOYMENT is stale (it runs $AGENT_REPLICAS replica(s)); recording the live count instead"
+        AGENT_PRIOR=""
     fi
     if [ -n "$AGENT_PRIOR" ]; then
         replicas_ok "$AGENT_PRIOR" ||

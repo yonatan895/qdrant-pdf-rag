@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import time
@@ -557,6 +558,10 @@ def pid(name):
     os.replace(name + '.tmp', name)
 def flag(i):
     return a[a.index(i) + 1]
+def pause():
+    Path('at-pause').touch()
+    while not Path('go').exists():
+        time.sleep(.02)
 dep = s['deployment']
 if 'pvc' in a:
     print('persistentvolumeclaim/ingest-work')
@@ -586,11 +591,26 @@ elif 'patch' in a and 'deployment' in a:
     dep['replicas'] = body['spec']['replicas']
     dep['rv'] += 1
     save()
+    if not restore and env('PAUSE_AT') == 'stop':
+        pause()
 elif 'get' in a and 'pods' in a and 'app=rag-agent' in a:
+    if s.get('pod_appears') is not None:
+        # An agent pod shows up on the listing after the next one.
+        if s['pod_appears'] == 0:
+            dep['pods'] = 1
+            s['pod_appears'] = None
+        else:
+            s['pod_appears'] -= 1
+        save()
     print(''.join(f'pod/rag-agent-{i}\n' for i in range(dep['pods'])), end='')
 elif 'wait' in a and '--for=delete' in a:
     if env('STOP_STUCK') != 'true' and dep['replicas'] == 0:
         dep['pods'] = 0
+        if env('AFTER_STOP') == 'scaled':
+            dep['replicas'] = 2  # something scales the agent back; no pod yet
+            dep['rv'] += 1
+        elif env('AFTER_STOP') == 'pod':
+            s['pod_appears'] = 1
         save()
     sys.exit(0 if dep['pods'] == 0 else 1)
 elif 'rollout' in a and 'status' in a:
@@ -616,6 +636,10 @@ elif a[:3] == ['-n', 'test-ns', 'get'] and 'deployments,statefulsets,replicasets
                       'status': {'phase': 'Running', 'containerStatuses': [
                           {'name': 'agent', 'imageID': repo + '@' + s['running_digest']}]}})
     print(json.dumps({'items': items}))
+elif a[:3] == ['-n', 'test-ns', 'get'] and 'job' in a and any('.metadata.deletionTimestamp' in x for x in a):
+    name = a[a.index('job') + 1]
+    if name in s['jobs']:
+        print(name + '|' + ('2026-12-03T00:00:00Z' if s.get('job_deleting') else ''), end='')
 elif a[:3] == ['-n', 'test-ns', 'get'] and 'job' in a and '--ignore-not-found' in a:
     name = a[a.index('job') + 1]
     print(s['jobs'].get(name, ''), end='')
@@ -636,6 +660,14 @@ elif 'apply' in a:
     save()
 elif 'delete' in a and 'job' in a:
     name = a[a.index('job') + 1]
+    mode = env('DELETE_JOB') if Path('applied').exists() else None
+    if mode == 'fails':  # the delete request itself is refused: the Job is untouched
+        print('Error from server (InternalError)', file=sys.stderr)
+        sys.exit(1)
+    if mode == 'accepted':  # marked for deletion; its pod outlives the bounded wait
+        s['job_deleting'] = True
+        save()
+        sys.exit(1)
     s['jobs'].pop(name, None)
     s['job_pods'].pop(name, None)
     save()
@@ -977,6 +1009,9 @@ def test_an_agent_not_proven_reader_aware_refuses_before_the_stop(site, setup, n
     result = _dispose(tree, **({"AGENT_READ_FAILS": "true"} if setup.get("unreadable") else {}))
     assert result.returncode == 1
     assert needle in result.stderr
+    # Same-release rule (decision b of #1411): never advice to deploy this
+    # release over another, which may be newer.
+    assert "deploy this release" not in result.stderr
     ops = _operations(tree)
     assert "patch" not in ops and "apply" not in ops
 
@@ -1041,3 +1076,136 @@ def test_a_dry_run_reports_an_agent_held_by_an_interrupted_disposal(site):
     assert "held at 0 by an interrupted data disposal" in result.stderr
     assert "patch" not in _operations(tree)
     assert _module_args(tree) == ["dispose", "--progress", "/work/inventory.jsonl", "--build-id", BUILD]
+
+
+def _posix_shell(name):
+    if name == "dash":
+        if shutil.which("dash") is None:
+            pytest.skip("dash is not installed on this host")
+        return ("dash",)
+    return ("bash", "--posix")
+
+
+@pytest.mark.parametrize("shell", ["dash", "bash-posix"])
+def test_a_vanished_stdout_reader_after_the_stop_still_restores_the_agent(site, shell):
+    """Review B1 of #1411: no signal reaches the launcher, but the reader of
+    its stdout (a tee that dies, head, a wrapper) goes away right after the
+    stop patch. The next message raises SIGPIPE, which must take the exit
+    trap's restore like INT, TERM and HUP."""
+    tree, _, _ = site
+    proc = _dispose(tree, runner=_start(_posix_shell(shell)), PAUSE_AT="stop")
+    try:
+        deadline = time.monotonic() + 30
+        while not (tree / "at-pause").exists():
+            if proc.poll() is not None:
+                pytest.fail(f"launcher exited before the stop: {proc.communicate()}")
+            assert time.monotonic() < deadline, "the stop patch was not reached"
+            time.sleep(.02)
+        proc.stdout.close()
+        (tree / "go").touch()
+        assert proc.wait(timeout=60) != 0
+        state = _state(tree)
+        assert (state["deployment"]["replicas"], state["deployment"]["annotations"]) == (2, {})
+        assert "apply" not in _operations(tree)
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait(timeout=5)
+
+
+@pytest.mark.parametrize(("after_stop", "needle"), [
+    pytest.param("scaled", "is no longer held at 0", id="scaled-back"),
+    pytest.param("pod", "an agent pod appeared after the stop", id="pod-appeared"),
+])
+def test_an_agent_back_between_the_stop_and_the_apply_refuses_the_job(site, after_stop, needle):
+    """Review N1 of #1411: the held-at-0 recheck after the final render is the
+    last guard before the deleting Job; each of its two halves is pinned."""
+    tree, _, _ = site
+    result = _dispose(tree, AFTER_STOP=after_stop)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert needle in result.stderr
+    state = _state(tree)
+    assert "apply" not in _operations(tree) and "generations" not in state["jobs"]
+    assert state["deployment"]["replicas"] == 2
+
+
+def test_a_stale_record_beside_a_live_count_is_not_applied_by_a_refused_run(site):
+    """Review N2 of #1411: a record is honoured only while the agent is held
+    at 0. A leftover record next to a serving agent (a killed run, the agent
+    brought back by other means) never scales the live count, here on a run
+    that refuses in preflight."""
+    tree, agent, digest = site
+    _cluster(tree, replicas=3, image=agent, annotations={PRIOR: "1", RECORDED: agent}, running=digest,
+             jobs={"ingest": "ingest|"})
+    result = _dispose(tree)
+    assert result.returncode == 1
+    assert "job/ingest exists" in result.stderr
+    assert _state(tree)["deployment"]["replicas"] == 3
+    assert "patch" not in _operations(tree)
+    assert "agent restored" not in result.stdout
+
+
+def test_a_stale_record_is_replaced_by_the_live_count_on_a_disposal(site):
+    tree, agent, digest = site
+    _cluster(tree, replicas=3, image=agent, annotations={PRIOR: "1", RECORDED: agent}, running=digest)
+    result = _dispose(tree)
+    assert result.returncode == 0, result.stderr
+    assert "keeping that record" not in result.stdout
+    stop, restore = _patches(tree)
+    assert stop["metadata"]["annotations"] == {PRIOR: "3", RECORDED: agent}
+    assert restore["spec"] == {"replicas": 3}
+    dep = _state(tree)["deployment"]
+    assert (dep["replicas"], dep["pods"], dep["annotations"]) == (3, 3, {})
+
+
+def test_a_dry_run_does_not_report_a_stale_record_as_a_held_agent(site):
+    tree, agent, digest = site
+    _cluster(tree, replicas=2, image=agent, annotations={PRIOR: "1", RECORDED: agent}, running=digest)
+    result = _dispose(tree, "dispose", "--build-id", BUILD)
+    assert result.returncode == 0, result.stderr
+    assert "held at 0" not in result.stderr
+    assert "patch" not in _operations(tree)
+
+
+def test_an_accepted_but_unconfirmed_job_delete_restores_the_agent_with_a_warning(site):
+    """Decision (a) of #1411, first half: the delete of the unfinished Job was
+    accepted (the Job is marked for deletion) but its pod outlived the bounded
+    wait: the proven reader-aware agent comes back, with a warning."""
+    tree, _, _ = site
+    result = _dispose(tree, JOB_OUTCOME="hang", WAIT_LIMIT="0.5", DELETE_JOB="accepted")
+    assert result.returncode == 1
+    assert "could not confirm that the disposal Job's pod has stopped" in result.stderr
+    dep = _state(tree)["deployment"]
+    assert (dep["replicas"], dep["annotations"]) == (2, {})
+
+
+def test_a_failed_job_delete_keeps_the_agent_at_0_until_the_job_has_ended(site):
+    """Decision (a) of #1411, second half: the delete request itself failed,
+    so the Job may still delete. The agent stays at 0 with its record, as on
+    the rerun path; a rerun refuses while the Job runs and restores once it
+    has ended."""
+    tree, agent, _ = site
+    result = _dispose(tree, JOB_OUTCOME="hang", WAIT_LIMIT="0.5", DELETE_JOB="fails")
+    assert result.returncode == 1
+    assert "could not be deleted" in result.stderr
+    assert "agent restored" not in result.stdout
+    state = _state(tree)
+    assert "generations" in state["jobs"]
+    assert (state["deployment"]["replicas"], state["deployment"]["annotations"]) == (0, {PRIOR: "2", RECORDED: agent})
+    assert len(_patches(tree)) == 1  # the stop only
+
+    (tree / "operations").unlink()
+    held = _dispose(tree)
+    assert held.returncode == 1
+    assert "has not finished" in held.stderr
+    assert _state(tree)["deployment"]["replicas"] == 0
+    assert "patch" not in _operations(tree)
+
+    state = _state(tree)
+    state["jobs"]["generations"] = "generations|Failed=True,"
+    state["job_pods"]["generations"] = "Failed|\n"
+    _set_state(tree, state)
+    rerun = _dispose(tree)
+    assert rerun.returncode == 0, rerun.stderr
+    dep = _state(tree)["deployment"]
+    assert (dep["replicas"], dep["pods"], dep["annotations"]) == (2, 2, {})

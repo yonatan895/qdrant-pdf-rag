@@ -1292,7 +1292,12 @@ thread pool.
   the agent container of `deployment/rag-agent` is this release's agent image
   by the registry digest it verified against the signed MANIFEST and every
   running replica runs that digest, and does (2) to (4) itself
-  ([deploy](deploy.md#generations-job)). An agent older than this release does not read tombstones
+  ([deploy](deploy.md#generations-job)); the launcher must therefore come
+  from the release the deployed agent runs. If the Job has not finished when
+  the launcher ends, it deletes the Job before (4): when the delete is
+  accepted but the Job's pod is not seen to stop within the bound, (4) runs
+  with a warning; when the delete request itself fails, the agent stays at 0
+  with its replica record and a rerun does (4) once the Job has ended. An agent older than this release does not read tombstones
   (observed 2026-11-28 on the pinned server with the cc6c5aaf agent): it
   still serves a `retiring` build whose two aliases are present, and answers
   503 instead of 404 for a `retired` one; search and answers on the live

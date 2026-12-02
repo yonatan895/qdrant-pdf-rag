@@ -1137,7 +1137,10 @@ cannot schedule on one node — proven).
     digest (`check_pod_images.py`). That digest is the agent of the same
     signed release as the Job's image, whose module refuses `--execute`
     unless its readers refuse a tombstoned build, so the agent that comes
-    back refuses a `retiring` build if the disposal stops half-way. Then,
+    back refuses a `retiring` build if the disposal stops half-way. The
+    launcher must therefore come from the release the agent runs: an agent of
+    any other release, older or newer, refuses (run the disposal with the
+    deployed release's launcher; never downgrade the agent for it). Then,
     in one patch conditional on the version it read, it records the replica
     count and the proven image as the annotations
     `mainframe-rag/disposal-prior-replicas` and
@@ -1150,8 +1153,14 @@ cannot schedule on one node — proven).
     tombstone) and then puts the recorded count back and removes the record
     in one patch, waits for the rollout and checks the running digest. This
     runs on success, on a refusal, on the 3600 s wait timing out, on any
-    failure after the trap is armed and on INT, TERM or HUP of the script; a
-    second Ctrl-C does not cut the restore short. A failed restore exits
+    failure after the trap is armed and on INT, TERM, HUP or PIPE (a stdout
+    reader that went away) of the script; a second Ctrl-C does not cut the
+    restore short. When that delete is accepted (the Job is gone or marked
+    for deletion) but its pod is not seen to stop within the bound, the agent
+    is restored with a warning: it is the proven reader-aware image. When the
+    delete request itself fails (the Job is still present and unmarked, or
+    unreadable), the agent stays at 0 with its record and the script exits 1
+    with the delete command, as a rerun does while that Job is unfinished. A failed restore exits
     non-zero with the exact patch to run and keeps the record. A killed
     script (`kill -9`, a lost bastion) leaves the agent at 0 and the record
     in the cluster: a rerun of the same command refuses while that
@@ -1161,12 +1170,17 @@ cannot schedule on one node — proven).
     finds. A rerun that refuses for another reason (an ingest running, a
     registry read failing) restores the agent when its template is still
     the recorded image; a changed template is not restored by the script
-    (rerun to prove it again). The dry run warns when the agent is held by
-    an interrupted disposal. Known limits: something else that scales the
-    agent during the Job (a deploy, a GitOps controller with self-heal) is
-    not prevented, only detected before the Job starts; the agent that comes
-    back is still reader-aware. When the Job's deletion cannot be confirmed,
-    the agent is restored anyway with a warning. An older agent (before the
+    (rerun the disposal with the launcher of the release now deployed, which
+    proves it again). The record is honoured only while the agent is held at
+    0: next to a live replica count it is stale and never applied (a run
+    that refuses leaves the live count; the next stop records the live count
+    over it). The dry run warns when the agent is held by an interrupted
+    disposal. Known limits: something else that scales the agent during the
+    Job (a deploy, a GitOps controller with self-heal) is not prevented,
+    only detected before the Job starts. Only the launcher's own restore is
+    bound to the proven image: `deploy.sh` does not check the record or an
+    unfinished `job/generations`, so a deploy of another release during the
+    Job brings back whatever agent it deploys, at its own replica count. An older agent (before the
     reader-aware release) keeps serving a build that is being retired and
     reports a retired one as 503, which is why the launcher refuses it.
 - First-party pods (agent, the oauth-proxy sidecar, the ingest Job, OpenObserve, otelcol)
