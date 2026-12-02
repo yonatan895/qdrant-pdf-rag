@@ -58,9 +58,10 @@ separate runtime and dev directories. Missing/corrupt/incompatible/unselected
 wheels fail verification before installation. The one exception is the
 explicit `--allow-extra-wheels` opt-in that only `dev:setup` passes (#1388):
 with `--venv` and `--wheelhouse` it names the unselected wheels, links the
-selected members into a staging directory inside the venv, verifies (or, when
-connected, acquires into) that directory with the same strict owner, installs
-from it and removes it. The extras are never read and the mixed wheelhouse is
+selected members into a staging directory inside the venv directory (created
+empty if absent, and removed again on refusal), verifies (or, when connected,
+acquires into) that directory with the same strict owner before creating the
+environment in it, installs from it and removes it. The extras are never read and the mixed wheelhouse is
 never modified; a missing, corrupt or symlinked selected wheel still fails
 offline. Release, pack, refresh, kit, internal-index and CI preparation keep
 the exact-set rule. Connected acquisition is an

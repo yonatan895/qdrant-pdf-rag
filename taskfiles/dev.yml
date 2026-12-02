@@ -14,9 +14,10 @@ tasks:
       profile. PY defaults to python3; empty fails. Approved wheel bytes are
       cached in .tools/python-wheels/dev and verified before changing .venv.
       Wheels the dev lock does not select (a cache shared with an older lock)
-      are named and ignored; only the selected wheels are installed, and such
-      a mixed cache is never modified, so a selected wheel it lacks is
-      downloaded for that run only (#1388).
+      are named and ignored; the selected ones are staged inside .venv and
+      verified there before the environment is created, and such a mixed
+      cache is never modified, so a selected wheel it lacks is downloaded
+      for that run only (#1388).
       Status rechecks the complete installed inventory and editable source.
       Never invoked implicitly by verification. For offline setup invoke
       scripts/prepare_python.py --venv .venv --wheelhouse /approved/dev-wheels.

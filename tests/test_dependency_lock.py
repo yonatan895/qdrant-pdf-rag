@@ -1249,6 +1249,23 @@ def test_dev_setup_with_extras_still_refuses_an_unusable_selected_wheel_offline(
     assert _listing(wheels) == before
 
 
+def test_dev_setup_with_extras_refuses_when_a_missing_selected_wheel_cannot_be_acquired(locked, monkeypatch):
+    """dev:setup is connected: a missing selected wheel is fetched, and a failed or wrong
+    download refuses before any process, leaving no environment, staging or cache change."""
+    root, _, wheels = locked
+    (wheels / EXTRA_WHEEL).write_bytes(b'wheel bytes an older lock selected')
+    (wheels / 'example-1.0-py3-none-any.whl').unlink()
+    before = _listing(wheels)
+    monkeypatch.setattr(locks.time, 'sleep', lambda _: None)
+    monkeypatch.setattr(locks.urllib.request, 'urlopen', lambda *a, **kw: io.BytesIO(b'incorrect bytes'))
+    monkeypatch.setattr(prepare_python.subprocess, 'run', lambda *a, **kw: pytest.fail('process started'))
+    venv = root / 'worktree-venv'
+    assert prepare_python.main(['--root', str(root), '--wheelhouse', str(wheels), '--venv', str(venv),
+                                '--connected', '--allow-extra-wheels']) == 2
+    assert not venv.exists()
+    assert _listing(wheels) == before
+
+
 @pytest.mark.parametrize('connected', [False, True])
 def test_without_the_dev_setup_opt_in_an_extra_wheel_still_refuses(locked, monkeypatch, connected):
     root, _, wheels = locked
