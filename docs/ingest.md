@@ -550,6 +550,11 @@ encode documents; retrieval encodes queries only with `dense_query` and
   workers. Independent of `batch_size` (the upsert loop below); vectors,
   identity and `rules_version` are unchanged. Operator keys
   `EMBED_REQUEST_MAX_CHARS` / `EMBED_REQUEST_MAX_INPUTS` reach the ingest Job.
+  Diagnostics (logger `embed`, counts and timings only, never text): a
+  failed request logs `embed_request` / `error` at WARNING with its
+  `inputs`, `chars`, HTTP `status` and `elapsed_ms`; one slower than half
+  of `embed_timeout_s` logs `slow`; a call split into several requests logs
+  one INFO `embed_requests` summary (`requests`, `max_request_ms`).
 - `dense_query` prepends `Settings.dense_query_prefix` when set — query
   vectors only, never document chunks.
 - **Input bound** (issue #374): `embed_max_input_chars` (default 0 =

@@ -272,3 +272,66 @@ def test_default_request_bounds_split_a_full_ingest_batch():
     small, small_posts = _recording_vllm_embedder()
     small.dense(["y" * 100] * 40)
     assert [len(p) for p in small_posts] == [16, 16, 8]
+
+
+def _log_events(caplog, level):
+    import json as _json
+
+    return [_json.loads(r.getMessage()) for r in caplog.records
+            if r.name == "embed" and r.levelno == level]
+
+
+def test_embed_request_diagnostics_log_counts_never_text(caplog):
+    """Issue #1406: a call split into several requests logs one INFO summary
+    of counts and timings; a single-request call (an agent query) logs none;
+    no log line carries input text."""
+    import logging
+
+    caplog.set_level(logging.INFO, logger="embed")
+    embedder, _posts = _recording_vllm_embedder(
+        embed_request_max_chars=1000, embed_request_max_inputs=2
+    )
+    embedder.dense(["q" * 300, "r" * 300, "s" * 300])
+    [summary] = _log_events(caplog, logging.INFO)
+    assert {k: summary[k] for k in ("action", "requests", "inputs", "chars")} == {
+        "action": "embed_requests", "requests": 2, "inputs": 3, "chars": 900}
+    assert summary["max_request_ms"] >= 0 and summary["elapsed_ms"] >= summary["max_request_ms"]
+    caplog.clear()
+    embedder.dense(["one query"])
+    assert _log_events(caplog, logging.INFO) == []
+    assert "qqq" not in caplog.text and "one query" not in caplog.text
+
+
+def test_failed_and_slow_embed_requests_warn_with_shape_and_status(caplog):
+    """Issue #1406: a request the gateway cuts (504) logs a WARNING with its
+    shape, status and error type, then the error propagates unchanged (no
+    retry); a request slower than half the client timeout warns as slow."""
+    import logging
+
+    import httpx2
+    import pytest
+
+    from mainframe_rag.ingest.embed import VllmEmbedder
+
+    caplog.set_level(logging.INFO, logger="embed")
+
+    class GatewayCut:
+        def post(self, url, json, **kwargs):
+            return httpx2.Response(504, request=httpx2.Request("POST", url))
+
+    settings = Settings(embed_mode="vllm", embed_base_url="http://mock:8000/v1",
+                        embed_model="mock-model", dense_dim=2, _env_file=None)
+    with pytest.raises(httpx2.HTTPStatusError):
+        VllmEmbedder(settings, client=GatewayCut()).dense(["c" * 40, "d" * 60])
+    [event] = _log_events(caplog, logging.WARNING)
+    assert {k: event[k] for k in ("action", "result", "error_type", "status", "inputs", "chars")} == {
+        "action": "embed_request", "result": "error", "error_type": "HTTPStatusError",
+        "status": 504, "inputs": 2, "chars": 100}
+    assert "ccc" not in caplog.text
+
+    caplog.clear()
+    slow, _posts = _recording_vllm_embedder(embed_timeout_s=0.0)
+    slow.dense(["e" * 5])
+    [event] = _log_events(caplog, logging.WARNING)
+    assert {k: event[k] for k in ("action", "result", "inputs", "chars")} == {
+        "action": "embed_request", "result": "slow", "inputs": 1, "chars": 5}
