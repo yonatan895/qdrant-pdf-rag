@@ -7,6 +7,7 @@ tests/test_gap_image_layers.py::test_header_writers_match_factory_bytes.
 """
 from __future__ import annotations
 
+import copy
 import gzip
 import hashlib
 import io
@@ -146,11 +147,13 @@ def make_app_image(
     corrupt_diff_id: int | None = None,
     extra_history: bool = False,
     workdir: str = "/app",
+    extra_steps: tuple[str, ...] = (),
 ) -> tuple[str, str]:
     """Write a factory-shaped single-image oci-archive; return (manifest digest, config digest).
 
     Layers: base OS, a COPY of the lock, the src/ layer, the scripts/ layer, the
-    useradd RUN step and an empty WORKDIR layer, all gzip as the factory pushes them.
+    useradd RUN step and an empty WORKDIR layer, all gzip as the factory pushes them;
+    extra_steps appends one empty layer per step.
     The config is written compactly with Go's escaping of "&"."""
     run_members: list[tuple[str, bytes | None]] = [("etc", None), ("etc/passwd", b"rag:x:1000:0::/:/sbin/nologin\n")]
     layers_plain = [
@@ -160,6 +163,7 @@ def make_app_image(
         scripts_layer,
         _plain_tar(run_members + list(run_extra or [])),
         b"\0" * 1024,
+        *(b"\0" * 1024 for _ in extra_steps),
     ]
     layer_steps = [
         "/bin/sh -c #(nop) ADD file:base in / ",
@@ -168,6 +172,7 @@ def make_app_image(
         steps[1],
         RUN_STEP,
         f"WORKDIR {workdir}",
+        *extra_steps,
     ]
     history: list[dict[str, object]] = [
         {"created": "2026-11-12T07:09:34Z", "created_by": layer_steps[0]},
@@ -232,3 +237,36 @@ def read_image(path: Path) -> tuple[dict, bytes, bytes, dict[str, bytes]]:
     config_raw = files["blobs/sha256/" + manifest["config"]["digest"][7:]]
     blobs = {"sha256:" + n.rsplit("/", 1)[1]: b for n, b in files.items() if n.startswith("blobs/sha256/")}
     return manifest, manifest_raw, config_raw, blobs
+
+
+def archive_variants(good: Path, dest: Path) -> dict[str, Path]:
+    """Archives that hold the same image as good (same manifest, config and blob names)
+    yet differ from it as bytes (#1418 review N1). Each passes the OCI consistency check."""
+    with tarfile.open(good, "r:") as tf:
+        members = [(m, tf.extractfile(m).read() if m.isfile() else None) for m in tf.getmembers()]  # type: ignore[union-attr]
+
+    def rewrite(name: str, items: list[tuple[tarfile.TarInfo, bytes | None]]) -> Path:
+        path = dest / f"{name}.tar"
+        with tarfile.open(path, "w", format=tarfile.USTAR_FORMAT) as out:
+            for info, data in items:
+                info = copy.copy(info)
+                if data is not None:
+                    info.size = len(data)
+                out.addfile(info, None if data is None else io.BytesIO(data))
+        return path
+
+    def replaced(member: str, change: dict) -> list[tuple[tarfile.TarInfo, bytes | None]]:
+        return [(info, json.dumps({**json.loads(data), **change}).encode() if info.name == member and data else data)
+                for info, data in members]
+
+    extra_dir = tarfile.TarInfo("blobs/extra")
+    extra_dir.type, extra_dir.mode = tarfile.DIRTYPE, 0o755
+    trailing = dest / "trailing-bytes.tar"
+    trailing.write_bytes(good.read_bytes() + b"trailing bytes after the end of the archive")
+    return {
+        "index-annotation": rewrite("index-annotation", replaced("index.json", {"annotations": {"org.example": "x"}})),
+        "oci-layout-key": rewrite("oci-layout-key", replaced("oci-layout", {"extra": True})),
+        "reversed-order": rewrite("reversed-order", members[::-1]),
+        "extra-directory": rewrite("extra-directory", [*members, (extra_dir, None)]),
+        "trailing-bytes": trailing,
+    }

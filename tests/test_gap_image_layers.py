@@ -366,6 +366,9 @@ def test_inconsistent_base_archive_is_refused(tmp_path: Path, repo: tuple[Path, 
 @pytest.mark.parametrize(("kwargs", "match"), [
     ({"steps": (gi.SRC_STEP, gi.SRC_STEP)}, "exactly one layer"),
     ({"steps": ("COPY src/ /srv/src/ # buildkit", gi.SCRIPTS_STEP)}, "exactly one layer"),
+    # Both steps present, one of them twice: refused by the count itself, not by a missing step.
+    ({"extra_steps": (gi.SRC_STEP,)}, "exactly one layer"),
+    ({"extra_steps": (gi.SCRIPTS_STEP,)}, "exactly one layer"),
     ({"run_extra": [("app/src/late.py", b"X = 9\n")]}, "touches /app/src"),
     ({"run_extra": [("app/scripts", None)]}, "touches /app/src"),
     ({"run_extra": [("app/.wh.scripts", b"")]}, "touches /app/src"),
@@ -454,7 +457,16 @@ def test_check_candidate_refuses_anything_but_the_planned_image(tmp_path: Path, 
         tf.addfile(info, io.BytesIO(b"x"))
     with pytest.raises(il.LayerStop, match="does not hold the layers rebuilt"):
         il.check_candidate(extra, plan)
+    # The same image in other archive bytes is refused too: the archive is bound byte for
+    # byte, not only its manifest, config and blob names (#1418 review N1).
+    variants_dir = tmp_path / "variants"
+    variants_dir.mkdir()
+    for name, variant in gi.archive_variants(good, variants_dir).items():
+        assert gi.read_image(variant)[1:3] == (plan.manifest_raw, plan.config_raw), name
+        with pytest.raises(il.LayerStop, match="does not hold the layers rebuilt"):
+            il.check_candidate(variant, plan)
     il.check_candidate(good, plan)
+    assert il.archive_sha256(plan) == hashlib.sha256(good.read_bytes()).hexdigest()
 
 
 def test_cli_plans_and_writes_under_python_dash_i(tmp_path: Path, repo: tuple[Path, str]) -> None:

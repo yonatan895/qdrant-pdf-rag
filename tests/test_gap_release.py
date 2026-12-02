@@ -1465,3 +1465,90 @@ def test_layer_replacement_rerun_converges_and_foreign_archives_are_refused(
         release.cmd_pack(**{**kwargs, "work_dir": tmp_path / "w-model"})
     assert str(exc.value) == release.LAYER_MODEL_DISAGREES
     assert not (tmp_path / "w-model" / "out").exists()
+
+
+def test_pack_and_verify_refuse_the_same_image_in_other_archive_bytes(tmp_path: Path, keypairs: dict[str, Path]):
+    """A replaced app archive is bound byte for byte (#1418 review N1): an archive that
+    holds the same image (manifest, config, blobs) but differs as bytes is neither kept
+    by pack when pre-planted in out/ nor accepted by verify after re-signing."""
+    fx = _build_fixture(tmp_path, keypairs, factory_images=True)
+    remote = Path(fx["remote"])
+    sha = _tag_src_change(remote)
+    work_dir = tmp_path / "work"
+    kwargs = {
+        "tag": "gap-src-1", "remote": str(remote), "base_bundle": Path(fx["base_tar"]), "work_dir": work_dir,
+        "upstream_pub": keypairs["up_pub"], "gap_pub": keypairs["gap_pub"], "repo_root": REPO,
+        "session_dir": Path(fx["session_dir"]),
+    }
+    first = release.cmd_pack(**kwargs)
+    out = work_dir / "out"
+    member = out / f"app-agent-{sha}.tar"
+    kept = member.read_bytes()
+    variants_dir = tmp_path / "variants"
+    variants_dir.mkdir()
+    variants = gi.archive_variants(member, variants_dir)
+    verify_kwargs = {"base_bundle": Path(fx["base_tar"]), "upstream_pub": keypairs["up_pub"],
+                     "gap_pub": keypairs["gap_pub"], "repo_root": REPO}
+    refused = {}
+    for name, variant in variants.items():
+        assert release.verify_oci_archive_consistency(variant)[:2] == release.verify_oci_archive_consistency(member)[:2]
+        # Pack: a variant pre-planted in a fresh out/ is refused and left as it is, never kept.
+        planted = tmp_path / f"work-{name}"
+        (planted / "out").mkdir(parents=True)
+        shutil.copy(variant, planted / "out" / member.name)
+        try:
+            release.cmd_pack(**{**kwargs, "work_dir": planted})
+            pack_outcome = "kept"
+        except release.ReleaseStop as exc:
+            pack_outcome = str(exc)
+        assert (planted / "out" / member.name).read_bytes() == variant.read_bytes(), name
+        # Verify: the variant in a re-signed bundle is refused.
+        bundle = tmp_path / f"bundle-{name}"
+        shutil.copytree(out, bundle)
+        shutil.copy(variant, bundle / member.name)
+        _resign(bundle, sha, keypairs["gap_priv"])
+        try:
+            release.cmd_verify(bundle=bundle, **verify_kwargs)
+            verify_outcome = "accepted"
+        except release.ReleaseStop as exc:
+            verify_outcome = str(exc)
+        refused[name] = ("already exists with different content" in pack_outcome,
+                         "does not hold the layers rebuilt from the tagged commit" in verify_outcome)
+    assert refused == dict.fromkeys(variants, (True, True))
+    assert member.read_bytes() == kept
+    assert release.cmd_pack(**kwargs)["release_identity"] == first["release_identity"]
+
+
+def test_verify_refuses_a_class_a_release_whose_app_archive_is_not_the_base_bytes(
+    tmp_path: Path, keypairs: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+):
+    """Class A (no layer replaced): verify requires the signed base bytes for each app
+    archive. The bundle here is otherwise self-consistent (MANIFEST, sbom and packing
+    record were derived from the foreign member by pack itself and re-signed), so this
+    guard is the only check that refuses it (#1418 review N3)."""
+    fx = _build_fixture(tmp_path, keypairs, factory_images=True)
+    base_dir, base_sha = Path(fx["base_dir"]), str(fx["base_sha"])
+    rc, payload = release.cmd_classify(repo=str(fx["remote"]), tag="gap-release-1", sha=None, base_sha=base_sha)
+    assert rc == 0 and payload["needs_layer_replacement"] is False
+    foreign = base_dir / f"app-ingest-{base_sha}.tar"
+    real_copy = release._write_once_copy
+
+    def copy_foreign_agent(out_dir: Path, name: str, src: Path, expected_sha256: str) -> None:
+        if name.startswith("app-agent-"):
+            src, expected_sha256 = foreign, sha256_bytes(foreign.read_bytes())
+        real_copy(out_dir, name, src, expected_sha256)
+
+    monkeypatch.setattr(release, "_write_once_copy", copy_foreign_agent)
+    work_dir = tmp_path / "work"
+    release.cmd_pack(tag="gap-release-1", remote=str(fx["remote"]), base_bundle=Path(fx["base_tar"]),
+                     work_dir=work_dir, upstream_pub=keypairs["up_pub"], gap_pub=keypairs["gap_pub"],
+                     repo_root=REPO, session_dir=Path(fx["session_dir"]))
+    monkeypatch.undo()
+    out = work_dir / "out"
+    sha = str(fx["merge_sha"])
+    assert (out / f"app-agent-{sha}.tar").read_bytes() == foreign.read_bytes()
+    _resign(out, sha, keypairs["gap_priv"])
+    with pytest.raises(release.ReleaseStop) as exc:
+        release.cmd_verify(bundle=out, base_bundle=Path(fx["base_tar"]), upstream_pub=keypairs["up_pub"],
+                           gap_pub=keypairs["gap_pub"], repo_root=REPO)
+    assert str(exc.value) == "STOP: app-agent archive differs from base bundle although the tagged tree replaces no layer"

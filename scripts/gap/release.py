@@ -254,8 +254,8 @@ def _write_once_copy(out_dir: Path, name: str, src: Path, expected_sha256: str) 
 
 
 def _write_once_image(out_dir: Path, name: str, base_archive: Path, plan: image_layers.ImagePlan) -> None:
-    """Write an app archive with replaced layers write-once. An existing member is
-    re-checked by its rule (it holds exactly the planned image) and kept."""
+    """Write an app archive with replaced layers write-once. An existing member is kept
+    only when it is byte for byte the archive the plan rebuilds; anything else is refused."""
     target = out_dir / name
     if target.is_symlink():
         raise ReleaseStop(f"output member {name} is a link; refusing to overwrite or trust it")

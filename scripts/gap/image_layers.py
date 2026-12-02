@@ -52,7 +52,7 @@ import tarfile
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import IO
+from typing import IO, cast
 
 try:
     from scripts.airgap import image_manifest as oci
@@ -127,8 +127,11 @@ class ReplacedLayer:
 
 @dataclass(frozen=True)
 class ImagePlan:
-    """The replaced image: its new manifest, config and index, and the replaced layers."""
+    """The replaced image: its new manifest, config and index, and the replaced layers.
+    base_archive is the signed base archive the plan was made from; the packed archive is
+    a deterministic function of it and the plan (write_archive, archive_sha256)."""
 
+    base_archive: Path
     base_manifest_digest: str
     base_config_digest: str
     manifest_raw: bytes
@@ -590,10 +593,10 @@ def plan_image(
         ))
     if not replaced:
         return None
-    return _assemble(base, tuple(replaced))
+    return _assemble(base_archive, base, tuple(replaced))
 
 
-def _assemble(base: _BaseImage, replaced: tuple[ReplacedLayer, ...]) -> ImagePlan:
+def _assemble(base_archive: Path, base: _BaseImage, replaced: tuple[ReplacedLayer, ...]) -> ImagePlan:
     # Config: substitute each replaced diff_id in place, so every other byte (Go's
     # escaping, key order, timestamps) stays the base build's.
     config_raw = base.config_raw
@@ -629,6 +632,7 @@ def _assemble(base: _BaseImage, replaced: tuple[ReplacedLayer, ...]) -> ImagePla
         h = base.config["history"][base.history_index[layer.index]]
         stale.append(f"layer {layer.index} history created {h.get('created', 'unset')}")
     return ImagePlan(
+        base_archive=base_archive,
         base_manifest_digest=_sha256(base.manifest_raw),
         base_config_digest=_sha256(base.config_raw),
         manifest_raw=manifest_raw,
@@ -641,8 +645,48 @@ def _assemble(base: _BaseImage, replaced: tuple[ReplacedLayer, ...]) -> ImagePla
     )
 
 
+class _HashSink:
+    """A write-only file object that keeps only the sha256 of what is written to it."""
+
+    def __init__(self) -> None:
+        self.sha = hashlib.sha256()
+        self.offset = 0
+
+    def write(self, data: bytes) -> int:
+        self.sha.update(data)
+        self.offset += len(data)
+        return len(data)
+
+    def tell(self) -> int:
+        return self.offset
+
+
+def _sha256_path(path: Path) -> str:
+    sha = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            sha.update(chunk)
+    return sha.hexdigest()
+
+
 def write_archive(base_archive: Path, plan: ImagePlan, out_path: Path) -> None:
     """Write the planned image as a deterministic oci-archive (sorted members, owner 0, mtime 0)."""
+    try:
+        with out_path.open("wb") as fh:
+            _emit_archive(base_archive, plan, fh)
+    except OSError:
+        raise _inconsistent() from None
+
+
+def archive_sha256(plan: ImagePlan) -> str:
+    """The sha256 (hex) of the archive write_archive produces for this plan, computed by
+    streaming the same bytes into a hash instead of a file."""
+    sink = _HashSink()
+    _emit_archive(plan.base_archive, plan, cast(IO[bytes], sink))
+    return sink.sha.hexdigest()
+
+
+def _emit_archive(base_archive: Path, plan: ImagePlan, fileobj: IO[bytes]) -> None:
     new_blobs = {plan.manifest_digest: plan.manifest_raw, plan.config_digest: plan.config_raw}
     new_blobs.update({layer.digest: layer.blob for layer in plan.replaced})
     digests = sorted({plan.manifest_digest, plan.config_digest, *plan.layers})
@@ -662,7 +706,7 @@ def write_archive(base_archive: Path, plan: ImagePlan, out_path: Path) -> None:
 
     try:
         with tarfile.open(base_archive, "r:") as base, \
-                tarfile.open(out_path, "w", format=tarfile.USTAR_FORMAT) as out:
+                tarfile.open(fileobj=fileobj, mode="w", format=tarfile.USTAR_FORMAT) as out:
             image = oci.read_archive(base)
             out.addfile(info("blobs", None))
             out.addfile(info("blobs/sha256", None))
@@ -682,16 +726,16 @@ def write_archive(base_archive: Path, plan: ImagePlan, out_path: Path) -> None:
 
 
 def check_candidate(archive_path: Path, plan: ImagePlan) -> None:
-    """A packed app archive holds exactly the planned image: its manifest bytes (so config,
-    diff_ids and every layer digest) and no other member; every blob matches its descriptor."""
+    """A packed app archive is byte for byte the archive write_archive produces for the plan:
+    its blobs, index.json, oci-layout, member order, tar headers and end padding, and
+    nothing after it. The rebuild streams from plan.base_archive."""
+    refused = LayerStop("gap release refused: an app image archive does not hold the layers rebuilt from the tagged commit")
     try:
-        with tarfile.open(archive_path, "r:") as tf:
-            image = oci.read_archive(tf)
-            names = frozenset(m.name for m in tf.getmembers() if not m.isdir())
-    except (oci.ArchiveError, tarfile.TarError, ValueError, KeyError, OSError):
-        raise LayerStop("gap release refused: an app image archive does not hold the layers rebuilt from the tagged commit") from None
-    if image.manifest_raw != plan.manifest_raw or image.config_raw != plan.config_raw or names != plan.member_names():
-        raise LayerStop("gap release refused: an app image archive does not hold the layers rebuilt from the tagged commit")
+        actual = _sha256_path(archive_path)
+    except OSError:
+        raise refused from None
+    if actual != archive_sha256(plan):
+        raise refused
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -720,7 +764,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 raise LayerStop("refusing to overwrite an existing --out file")
             write_archive(args.base_archive, plan, args.out)
             check_candidate(args.out, plan)
-            print(f"archive_sha256 {hashlib.sha256(args.out.read_bytes()).hexdigest()}")
+            print(f"archive_sha256 {_sha256_path(args.out)}")
     except LayerStop as exc:
         print(str(exc), file=sys.stderr)
         return 1

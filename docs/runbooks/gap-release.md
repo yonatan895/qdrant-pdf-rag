@@ -40,7 +40,9 @@ pack and again by verify (D1):
 
 - **Unchanged trees.** When the tagged commit's `src` and `scripts` trees
   and `.dockerignore` equal the base commit's, each base app archive is
-  reused byte for byte and no layer is read.
+  reused byte for byte and no layer is read: the self-check below does not
+  run, because no new bytes are written
+  ([maintainer decision, 2026-12-03](https://github.com/yonatan895/qdrant-pdf-rag/issues/1207#issuecomment-7361072467)).
 - **Self-check.** Otherwise the tool first rebuilds both tree layers of both
   base archives from the *base* commit's git objects, under the base's
   `.dockerignore` and with each entry's time read from the base layer, and
@@ -58,6 +60,18 @@ pack and again by verify (D1):
   `agent`/`ingest` digests reach `MANIFEST.txt`, `sbom.json` (image
   digests and `installed_python` archive and config hashes) and the
   packing record (replaced indexes and `diff_id`s).
+- **Archive binding.** A replaced app archive is a deterministic function
+  of the signed base archive and the tagged commit. Pack keeps an existing
+  `out/` member, and verify accepts a signed one, only when it equals that
+  archive byte for byte (`index.json`, `oci-layout`, member order, tar
+  headers and end padding included); anything else is refused, never
+  overwritten.
+- **Registry digests.** `load.sh` pushes without `--preserve-digests`, so
+  the push recompresses a replaced layer: the registry's manifest digest
+  then differs from the `MANIFEST.txt` `*_digest` line, while the config
+  digest, the image identity [deploy](../deploy.md) checks, is unchanged
+  (observed with skopeo 1.22.2 and `registry:2` in the
+  [#1418 review](https://github.com/yonatan895/qdrant-pdf-rag/pull/1418#issuecomment-7360965613)).
 - **Refusals** (one fixed `STOP:` line each; release the change upstream):
   a base archive whose config and layers disagree, or without exactly one
   layer per COPY step; any other base layer that touches `/app/src` or
@@ -66,9 +80,13 @@ pack and again by verify (D1):
   or other non-regular entry the build would copy; a non-ASCII path or one
   over 100 bytes in the image; and a replaced layer the allow-list did not
   flag (the allow-list's `.dockerignore` model and the tree disagree).
-- **Cost.** About 3 s and 330 MB peak memory per image on an upstream
-  release archive (observed 2026-12-02 on the 1335a9f7 bundle); the
-  scratch and `out/` directories stay on `/work`.
+- **Cost.** On the 1335a9f7 bundle with a one-line change in each tree,
+  pack took 28.6 s and the Python process that ran classify, pack,
+  assemble and verify peaked at 78 MB resident (`ru_maxrss`; its git
+  children at 105 MB), measured by the [#1418 review](https://github.com/yonatan895/qdrant-pdf-rag/pull/1418#issuecomment-7360965613) on
+  2026-12-02; again 28 s and 77 MB after pack and verify began to rebuild
+  each replaced archive's hash. The scratch and `out/` directories stay on
+  `/work`.
 
 ## Before the first release
 
@@ -391,11 +409,13 @@ guard refuses gap fields on an `origin: upstream` MANIFEST.
 
 ## Not yet in the pipeline
 
-- For layer replacement, not yet run anywhere: a registry round trip of an
-  uncompressed layer through `load.sh` (the config-digest identity holds
-  whether or not the push recompresses), a differential test against a
-  factory build of the same tree, and a Kind lane that rehearses a gap
-  bundle with a visible `src/` change.
+- For layer replacement: the registry round trip ran in the
+  [#1418 review](https://github.com/yonatan895/qdrant-pdf-rag/pull/1418#issuecomment-7360965613) with `load.sh`'s skopeo commands, not through
+  `load.sh`. A differential test against a factory build of the same tree
+  and a Kind lane that rehearses a gap bundle with a visible `src/` change
+  are deferred until the first gap release that replaces a layer and are
+  **required before that release is promoted**
+  ([maintainer decision, 2026-12-03](https://github.com/yonatan895/qdrant-pdf-rag/issues/1207#issuecomment-7361072467)).
 - The generated gate table, the upstream-after-gap check (D8: record-only
   until the first upstream import after a gap release), the promotion
   attestation (D9) and a Kind lane that rehearses a gap bundle.
