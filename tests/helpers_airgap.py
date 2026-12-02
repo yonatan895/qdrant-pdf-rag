@@ -802,7 +802,7 @@ def retired_keys_listed(stderr: str) -> list[str]:
 
 # --- #1338: gap release stage fixtures (rehearsal / promotion) -----------------
 
-GAP_TOOLS = ("release.py", "allowlist.py", "sign_vault.py")
+GAP_TOOLS = ("release.py", "allowlist.py", "sign_vault.py", "image_layers.py")
 
 
 def copy_gap_tools(tree: Path) -> None:

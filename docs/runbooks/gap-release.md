@@ -1,4 +1,4 @@
-# Gap release runbook (ADR-0009 §5, F6 increment 1)
+# Gap release runbook (ADR-0009 §5, F6 increments 1 and 2)
 
 How a commit on the fork's protected `main` becomes a signed gap release
 that the installed release verifies before anyone deploys it. Owner:
@@ -7,7 +7,7 @@ D1–D12: [#1207](https://github.com/yonatan895/qdrant-pdf-rag/issues/1207).
 The record each release fills in is the
 [gap release record template](../gap-release-record.md).
 
-## What this increment can release
+## What a gap release can carry
 
 - The cumulative delta from the base upstream release (`git diff
   --no-renames gap_base <tag>`) may touch only paths on the allow-list in
@@ -15,10 +15,16 @@ The record each release fills in is the
   layer (`gap/`, `.gitlab/`), `charts/mainframe-rag/`, `deploy/`,
   `Taskfile.yml`, `taskfiles/`, `.gitlab-ci.yml`, `airgap.env.example`,
   docs, tests and evals, and `.agents/`/`.claude/` except what feeds a
-  copied member. The image archives are the base release's bytes under the
-  new commit's member names; no step is built or executed (D1).
-- A change under `src/`, or under `scripts/` where it enters the image,
-  needs layer replacement (increment 2) and is refused. A change to a lock,
+  copied member. No step is built or executed (D1).
+- A change under `src/`, or under `scripts/` where `.dockerignore` lets it
+  into the images, replaces the app images' `COPY src/` or `COPY scripts/`
+  layer ([layer replacement](#layer-replacement)). Refused inside them:
+  `scripts/dependency_lock.py`, the `scripts/tools/*-pin.txt` pins, the
+  reference-docs definitions, and the licence-tracked vendored assets under
+  `src/mainframe_rag/webui/static/vendor/` (their licence record and
+  notices are copied from the base, so a changed asset would ship
+  unchecked). Without such a change, each app archive is the base
+  release's bytes under the new commit's member name. A change to a lock,
   pin, Containerfile, licence input or any other refused path is never
   released from the gap: report it upstream (D2). Inside
   `charts/mainframe-rag/`, a nested `charts/` subtree (vendored subchart)
@@ -26,6 +32,43 @@ The record each release fills in is the
   the deployment with no licence or provenance record. The allow-list sees
   paths only, so it cannot see a `dependencies:` edit in `Chart.yaml`.
 - `release.sh classify` lists every changed path with its verdict.
+
+## Layer replacement
+
+[`scripts/gap/image_layers.py`](../../scripts/gap/image_layers.py), run by
+pack and again by verify (D1):
+
+- **Unchanged trees.** When the tagged commit's `src` and `scripts` trees
+  and `.dockerignore` equal the base commit's, each base app archive is
+  reused byte for byte and no layer is read.
+- **Self-check.** Otherwise the tool first rebuilds both tree layers of both
+  base archives from the *base* commit's git objects, under the base's
+  `.dockerignore` and with each entry's time read from the base layer, and
+  requires each to equal the base layer byte for byte (its `diff_id`). A
+  failure means the Containerfile, `.dockerignore` or the factory's builder
+  changed and the tool no longer models the build: nothing is packed, and
+  the change goes upstream.
+- **Replacement.** A layer whose content (names, types, modes, bytes)
+  differs is rebuilt from the tagged commit and written **uncompressed**,
+  every entry dated with the commit's committer time, so its blob digest is
+  its `diff_id`. Only that layer's descriptor, its `rootfs.diff_ids` entry
+  and the config and index descriptors change; the config's other bytes are
+  the base build's, so its `created` and history times are stale (the
+  packing record lists them). Both images get the same new layer. The new
+  `agent`/`ingest` digests reach `MANIFEST.txt`, `sbom.json` (image
+  digests and `installed_python` archive and config hashes) and the
+  packing record (replaced indexes and `diff_id`s).
+- **Refusals** (one fixed `STOP:` line each; release the change upstream):
+  a base archive whose config and layers disagree, or without exactly one
+  layer per COPY step; any other base layer that touches `/app/src` or
+  `/app/scripts`; a `.dockerignore` that differs from the base's or uses a
+  form the tool does not model (`!` exceptions); a symbolic link, submodule
+  or other non-regular entry the build would copy; a non-ASCII path or one
+  over 100 bytes in the image; and a replaced layer the allow-list did not
+  flag (the allow-list's `.dockerignore` model and the tree disagree).
+- **Cost.** About 3 s and 330 MB peak memory per image on an upstream
+  release archive (observed 2026-12-02 on the 1335a9f7 bundle); the
+  scratch and `out/` directories stay on `/work`.
 
 ## Before the first release
 
@@ -144,7 +187,9 @@ line; rerun the same command after fixing the cause.
    anchor, fetches only the tag and `main` into a bare repository, checks
    the tag, the allow-list and the ledger (outside `gap/` and `.gitlab/`,
    the tree equals the base except the paths `gap/patches.md` lists), and
-   writes `out/`, `out/SHA256SUMS` and `request.txt` (it unpacks the base
+   plans both app images ([layer replacement](#layer-replacement)) before
+   it writes anything, then writes `out/`, `out/SHA256SUMS` and
+   `request.txt` (it unpacks the base
    into `<work-dir>/scratch/`, which it removes on entry and exit). It prints both anchor
    fingerprints, the release identity (the sha256 of `SHA256SUMS`) and
    `PACKED <sha> <identity>`. Compare the fingerprints with the recorded ones.
@@ -204,7 +249,10 @@ line; rerun the same command after fixing the cause.
    history, `fsck --strict`); the base bundle against the upstream anchor; the
    allow-list and the ledger; then every member by its rule (copied members
    equal the base's signed checksums, `bootstrap.sh` equals the commit's
-   blob, the app archives equal the base's, and `MANIFEST.txt`,
+   blob, each app archive equals the base's or, when a tree layer changed,
+   holds exactly the image rebuilt from the base archive and `repo.bundle`
+   (manifest and config bytes, so every `diff_id` and layer digest, and no
+   other member), and `MANIFEST.txt`,
    `PACKING_RECORD.txt` and `sbom.json` equal their regeneration). It prints
    the upstream-owned paths the release changes and `VERIFIED <sha>
    <identity>`. With `--remote` it also requires the tag to still name `sha:`.
@@ -341,14 +389,13 @@ Bootstrap refuses a bundle that declares `origin: gap` unless
 `SNEAKERNET_GAP_TRUSTED_PUB` is set (never trust on first use), and every
 guard refuses gap fields on an `origin: upstream` MANIFEST.
 
-## Not in this increment
+## Not yet in the pipeline
 
-- Layer replacement for `src/` and image-bound `scripts/` changes, with the
-  base-layer self-check at `diff_id` level (increment 2). Prerequisite: the
-  ten licence-tracked paths under `src/mainframe_rag/webui/static/vendor/`
-  (htmx, IBM Plex and their licence and SHA256SUMS files) are refused, or
-  run through the licence check on the tagged tree, before replacement is
-  enabled. Today `src/` is wholly refused, so they cannot ship unchecked.
+- For layer replacement, not yet run anywhere: a registry round trip of an
+  uncompressed layer through `load.sh` (the config-digest identity holds
+  whether or not the push recompresses), a differential test against a
+  factory build of the same tree, and a Kind lane that rehearses a gap
+  bundle with a visible `src/` change.
 - The generated gate table, the upstream-after-gap check (D8: record-only
   until the first upstream import after a gap release), the promotion
   attestation (D9) and a Kind lane that rehearses a gap bundle.

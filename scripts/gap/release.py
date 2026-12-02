@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Gap release pipeline Increment 1: classify, pack, assemble, verify, rehearse-check, render-role
-(GH#1207 Rev 2 D1–D12, ADR-0009 §5).
+"""Gap release pipeline: classify, pack, assemble, verify, rehearse-check, render-role
+(GH#1207 Rev 2 D1–D12, ADR-0009 §5; increments 1 and 2).
 
-Trust path with zero replaced layers (Increment 1):
+Trust path (Increment 1) and image layer replacement (Increment 2, ``image_layers.py``):
   - ``classify``: classify every path in ``gap_base..sha`` against the D2 allow-list.
   - ``pack``: pack an unsigned ``origin: gap`` bundle in the bastion (refuses cluster
     token, registry auth, or signing key in the session; fetches only the tag and
@@ -10,7 +10,11 @@ Trust path with zero replaced layers (Increment 1):
     ``Gap-Release: GL#<n>``, first-parent merge commit on ``origin/main`` (D4),
     ``Upstream-Release:`` ancestry, ledger proof, D2 allow-list, OCI archive
     consistency, and write-once member generation; copies ``reference-docs.tar.gz``
-    unchanged per D7; prints release identity = ``sha256(SHA256SUMS)`` per D10).
+    unchanged per D7; reuses each base app archive byte for byte when the tagged
+    tree does not change what its ``COPY src/`` and ``COPY scripts/`` steps copy, and
+    otherwise replaces exactly those layers with uncompressed ones rebuilt from the
+    tagged commit, after rebuilding the base layers from the base commit at
+    ``diff_id`` level (D1); prints release identity = ``sha256(SHA256SUMS)`` per D10).
   - ``assemble``: after external signing (Vault transit on workstation or ephemeral
     ``sign`` pod, D3), verify ``SHA256SUMS.sig`` against ``SNEAKERNET_GAP_TRUSTED_PUB``,
     enforce write-once ``signed.sha256`` (one release identity per tag), and write a
@@ -19,7 +23,8 @@ Trust path with zero replaced layers (Increment 1):
     installed signed release's code: inventory, gap anchor signature, ``repo.bundle``
     content identity (single ``HEAD`` ref, no unreachable objects, exact ``gap_tree``),
     base upstream bundle verification, allow-list & ledger proof, and per-member
-    reproduction/equality checks.
+    reproduction/equality checks (app archives: the manifest, config and blob set
+    rebuilt from the verified base archive and ``repo.bundle``).
   - ``rehearse-check``: enforce D6 rehearsal-namespace guards on the target the deploy
     resolves from the rehearsal workspace (separate namespace from the installed release,
     no changed fixed-tag third-party image on a shared registry path, empty namespace).
@@ -52,17 +57,19 @@ from typing import IO
 
 try:
     from scripts.airgap import image_manifest as oci
-    from scripts.gap import allowlist, sign_vault
+    from scripts.gap import allowlist, image_layers, sign_vault
 except ModuleNotFoundError:
     _GAP_DIR = Path(__file__).resolve().parent
     _SCRIPTS_DIR = _GAP_DIR.parent
     sys.path.append(str(_GAP_DIR))
     sys.path.append(str(_SCRIPTS_DIR / "airgap"))
     import allowlist as _local_allowlist
+    import image_layers as _local_image_layers
     import image_manifest as _local_oci
     import sign_vault as _local_sign_vault
 
     allowlist = _local_allowlist
+    image_layers = _local_image_layers
     oci = _local_oci
     sign_vault = _local_sign_vault
 
@@ -241,6 +248,37 @@ def _write_once_copy(out_dir: Path, name: str, src: Path, expected_sha256: str) 
         if _sha256_file(tmp) != expected_sha256:
             raise ReleaseStop(f"copied member {name} failed post-copy checksum check")
         tmp.replace(target)
+    finally:
+        if tmp.exists():
+            tmp.unlink(missing_ok=True)
+
+
+def _write_once_image(out_dir: Path, name: str, base_archive: Path, plan: image_layers.ImagePlan) -> None:
+    """Write an app archive with replaced layers write-once. An existing member is
+    re-checked by its rule (it holds exactly the planned image) and kept."""
+    target = out_dir / name
+    if target.is_symlink():
+        raise ReleaseStop(f"output member {name} is a link; refusing to overwrite or trust it")
+    if target.exists():
+        try:
+            if not target.is_file():
+                raise image_layers.LayerStop("not a regular file")
+            image_layers.check_candidate(target, plan)
+        except image_layers.LayerStop:
+            raise ReleaseStop(
+                f"output member {name} already exists with different content; refuse to overwrite"
+            ) from None
+        return
+    partial = out_dir.parent / "out.partial"
+    partial.mkdir(parents=True, exist_ok=True)
+    tmp = partial / f"{name}.tmp.{os.getpid()}"
+    try:
+        image_layers.write_archive(base_archive, plan, tmp)
+        image_layers.check_candidate(tmp, plan)
+        tmp.chmod(0o644)
+        tmp.replace(target)
+    except image_layers.LayerStop as exc:
+        raise ReleaseStop(str(exc)) from None
     finally:
         if tmp.exists():
             tmp.unlink(missing_ok=True)
@@ -510,6 +548,48 @@ def verify_oci_archive_consistency(archive_path: Path) -> tuple[str, str, int]:
         raise
     except (oci.ArchiveError, oci.BlobMismatch, tarfile.TarError, ValueError, KeyError, OSError):
         raise ReleaseStop(f"OCI image archive {archive_path.name} failed structural or digest verification") from None
+
+
+APP_ROLES: tuple[str, ...] = ("ingest", "agent")
+
+LAYER_MODEL_DISAGREES = (
+    "STOP: gap release refused: the image layer tool would replace an app image layer that "
+    "no changed path on the allow-list enters (the allow-list's .dockerignore model and the "
+    "tree disagree). Nothing was packed. Report it upstream."
+)
+
+
+def plan_app_layers(
+    repo: Path,
+    base_dir: Path,
+    base_sha: str,
+    sha: str,
+    commit_ts: int,
+    report: allowlist.ClassificationReport,
+) -> dict[str, image_layers.ImagePlan | None]:
+    """Plan both app images for sha from the base archives (Rev 2 §3a, D1).
+
+    None for a role means its base archive is reused byte for byte. A replaced
+    layer must be one the allow-list flagged: a layer the tool would change while
+    the allow-list says no changed path enters it is a model disagreement."""
+    flagged = {item.path.split("/", 1)[0] for item in report.layer_replacement}
+    plans: dict[str, image_layers.ImagePlan | None] = {}
+    for role in APP_ROLES:
+        try:
+            plan = image_layers.plan_image(
+                base_dir / f"app-{role}-{base_sha}.tar",
+                repo=repo,
+                base_sha=base_sha,
+                target_sha=sha,
+                mtime=commit_ts,
+                env=_clean_git_env(),
+            )
+        except image_layers.LayerStop as exc:
+            raise ReleaseStop(str(exc)) from None
+        if plan is not None and any(layer.source not in flagged for layer in plan.replaced):
+            raise ReleaseStop(LAYER_MODEL_DISAGREES)
+        plans[role] = plan
+    return plans
 
 
 def _verify_bundle_dir_common(
@@ -812,9 +892,23 @@ def render_gap_packing_record(
     upstream_anchor_fp: str,
     base_manifest: Mapping[str, str],
     optional_images: Sequence[str],
-    replaced_layers: int = 0,
+    layer_plans: Mapping[str, image_layers.ImagePlan | None] | None = None,
 ) -> str:
-    """Deterministic PACKING_RECORD.txt (no wall clock, D7 reference-docs note)."""
+    """Deterministic PACKING_RECORD.txt (no wall clock, D7 reference-docs note).
+
+    A release that replaces no layer gets the increment-1 record unchanged; one that
+    does lists each replaced layer's diff_id and the image timestamps left stale."""
+    plans = {role: plan for role, plan in (layer_plans or {}).items() if plan is not None}
+    replaced_layers = sum(len(plan.replaced) for plan in plans.values())
+
+    def image_line(role: str, label: str) -> str:
+        ref = f"  - {label}gap/qdrant-pdf-rag-{role}:{sha}"
+        plan = plans.get(role)
+        if plan is None:
+            return f"{ref} (base archive reused, 0 layers replaced)"
+        indexes = ", ".join(str(layer.index) for layer in plan.replaced)
+        return f"{ref} (layer {indexes} rebuilt from the tagged commit, uncompressed; other layers copied from base)"
+
     lines = [
         "=" * 80,
         "                   MAINFRAME RAG — GAP RELEASE PACKING RECORD",
@@ -846,14 +940,29 @@ def render_gap_packing_record(
     if "openwebui-proxy-image.tar" in optional_images:
         lines.append(f"  - Open WebUI proxy:    {base_manifest.get('openwebui_proxy', '')} (copied from base)")
     lines.extend([
-        f"  - Ingest Image:        gap/qdrant-pdf-rag-ingest:{sha} (base archive reused, 0 layers replaced)",
-        f"  - Agent Image:         gap/qdrant-pdf-rag-agent:{sha} (base archive reused, 0 layers replaced)",
+        image_line("ingest", "Ingest Image:        "),
+        image_line("agent", "Agent Image:         "),
         f"  - Helm Chart:          {base_manifest.get('chart', '')}",
         f"  - Reference docs:      reference-docs.tar.gz (copied unchanged from base upstream release {gap_base}; D7)",
         "  - Third-party notices: THIRD-PARTY-NOTICES.txt (copied unchanged from base upstream release)",
         "  - Bundle signature:    SHA256SUMS.sig (signed outside the bastion; pubkey sneakernet-signing.pub)",
-        "=" * 80,
     ])
+    if plans:
+        lines.extend([
+            "",
+            "REPLACED IMAGE LAYERS (rebuilt from the tagged commit's git objects, written uncompressed;",
+            "the base layers were first rebuilt from the base commit and matched at diff_id level):",
+        ])
+        for role in APP_ROLES:
+            for layer in plans[role].replaced if role in plans else ():
+                lines.append(
+                    f"  - {role} layer {layer.index} ({layer.created_by}): {layer.diff_id} (base {layer.base_diff_id})"
+                )
+        lines.append("STALE IMAGE TIMESTAMPS (kept from the base build; replaced files carry the commit time):")
+        for role in APP_ROLES:
+            if role in plans:
+                lines.append(f"  - {role}: {'; '.join(plans[role].stale_timestamps)}")
+    lines.append("=" * 80)
     return "\n".join(lines) + "\n"
 
 
@@ -867,8 +976,13 @@ def render_gap_sbom(
     gap_tag: str,
     ingest_digest: str,
     agent_digest: str,
+    installed: Mapping[str, tuple[str, str]] | None = None,
 ) -> bytes:
-    """Deterministic sbom.json derived from verified base sbom.json with committer date."""
+    """Deterministic sbom.json derived from verified base sbom.json with committer date.
+
+    installed maps a role to the (archive sha256, config sha256) of its packed app
+    archive; they replace the base's ``installed_python.<role>`` identity fields (the
+    package inventory itself is unchanged: the allow-list refuses every lock input)."""
     try:
         sbom = json.loads(base_sbom_bytes.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError):
@@ -892,6 +1006,13 @@ def render_gap_sbom(
             elif entry.get("name") == "app-agent":
                 entry["ref"] = f"gap/qdrant-pdf-rag-agent:{sha}"
                 entry["digest"] = agent_digest
+    inventory = sbom.get("installed_python")
+    if isinstance(inventory, dict):
+        for role, (archive_sha256, config_sha256) in (installed or {}).items():
+            entry = inventory.get(role)
+            if isinstance(entry, dict):
+                entry["archive_sha256"] = archive_sha256
+                entry["config_sha256"] = config_sha256
     return (json.dumps(sbom, indent=2, sort_keys=True) + "\n").encode("utf-8")
 
 
@@ -1034,9 +1155,7 @@ def cmd_classify(
                 print(f"{item.verdict}\t{item.path}\t{item.reason}")
             if not report.all_allowed:
                 print(allowlist.REFUSAL_MESSAGE, file=sys.stderr)
-            elif report.needs_layer_replacement:
-                print(allowlist.LAYER_REPLACEMENT_REFUSAL, file=sys.stderr)
-        return (0 if report.all_allowed and not report.needs_layer_replacement else 1), payload
+        return (0 if report.all_allowed else 1), payload
 
 
 def cmd_pack(
@@ -1052,7 +1171,7 @@ def cmd_pack(
     signed_label: str = "true",
     require_gap_rsa3072: bool = False,
 ) -> dict[str, str]:
-    """Pack an unsigned origin: gap bundle into work_dir/out/ (Increment 1, zero replaced layers)."""
+    """Pack an unsigned origin: gap bundle into work_dir/out/ (app tree layers replaced when changed)."""
     if not _TAG_NAME.fullmatch(tag):
         raise ReleaseStop("invalid --tag name")
     if signed_label not in ("true", "ephemeral"):
@@ -1121,8 +1240,6 @@ def _pack_into(
     report = allowlist.classify_paths(delta_paths)
     if not report.all_allowed:
         raise ReleaseStop(allowlist.REFUSAL_MESSAGE)
-    if report.needs_layer_replacement:
-        raise ReleaseStop(allowlist.LAYER_REPLACEMENT_REFUSAL)
 
     # 7. Ledger proof (upstream-owned paths differing from base.sha == gap/patches.md).
     changed_upstream = verify_ledger_proof(bare, base.sha, sha)
@@ -1136,6 +1253,11 @@ def _pack_into(
         raise ReleaseStop("base app-agent archive digest differs from base MANIFEST")
     if ingest_digest != base.manifest.get("ingest_digest") or ingest_cfg_digest != base.manifest.get("ingest_config_digest"):
         raise ReleaseStop("base app-ingest archive digest differs from base MANIFEST")
+
+    # 8b. Plan the app images (D1): self-check the base layers, then replace the
+    # tree layers the tagged commit changes. Nothing is written before this.
+    commit_ts, commit_date = _commit_timestamp(bare, sha)
+    plans = plan_app_layers(bare, base.directory, base.sha, sha, commit_ts, report)
 
     # Verify task-pin.txt in tagged commit equals base bundle's task-pin.txt.
     tree_task_pin = _git(bare, "show", f"{sha}:scripts/tools/task-pin.txt").stdout
@@ -1163,8 +1285,21 @@ def _pack_into(
     ]
     for name in copied_same_name:
         _write_once_copy(out_dir, name, base.directory / name, base.sums[name])
-    _write_once_copy(out_dir, f"app-ingest-{sha}.tar", base_ingest, base.sums[f"app-ingest-{base.sha}.tar"])
-    _write_once_copy(out_dir, f"app-agent-{sha}.tar", base_agent, base.sums[f"app-agent-{base.sha}.tar"])
+    for role in APP_ROLES:
+        name = f"app-{role}-{sha}.tar"
+        base_archive = base.directory / f"app-{role}-{base.sha}.tar"
+        plan = plans[role]
+        if plan is None:
+            _write_once_copy(out_dir, name, base_archive, base.sums[f"app-{role}-{base.sha}.tar"])
+        else:
+            _write_once_image(out_dir, name, base_archive, plan)
+    # Rev 2 §3a condition 3 on the members as packed.
+    ingest_digest, ingest_cfg_digest, _ = verify_oci_archive_consistency(out_dir / f"app-ingest-{sha}.tar")
+    agent_digest, agent_cfg_digest, _ = verify_oci_archive_consistency(out_dir / f"app-agent-{sha}.tar")
+    installed = {
+        role: (_sha256_file(out_dir / f"app-{role}-{sha}.tar"), cfg[len("sha256:"):])
+        for role, cfg in (("ingest", ingest_cfg_digest), ("agent", agent_cfg_digest))
+    }
 
     # 10. Write-once derived members.
     _write_once_bytes(out_dir, "sneakernet-signing.pub", anchors.gap_path.read_bytes(), mode=0o644)
@@ -1184,7 +1319,6 @@ def _pack_into(
         verify_repo_bundle_content(tmp_bundle, sha, tree, scratch)
         tmp_bundle.replace(repo_bundle_target)
 
-    commit_ts, commit_date = _commit_timestamp(bare, sha)
     manifest_text = render_gap_manifest(
         base.manifest_text,
         sha=sha,
@@ -1212,7 +1346,7 @@ def _pack_into(
         upstream_anchor_fp=anchors.upstream_fp,
         base_manifest=base.manifest,
         optional_images=base.optional_images,
-        replaced_layers=0,
+        layer_plans=plans,
     )
     _write_once_bytes(out_dir, "PACKING_RECORD.txt", packing_record.encode("utf-8"), mode=0o644)
 
@@ -1225,6 +1359,7 @@ def _pack_into(
         gap_tag=tag,
         ingest_digest=ingest_digest,
         agent_digest=agent_digest,
+        installed=installed,
     )
     _write_once_bytes(out_dir, "sbom.json", sbom_bytes, mode=0o644)
 
@@ -1454,8 +1589,6 @@ def cmd_verify(
         report = allowlist.classify_paths(delta_paths)
         if not report.all_allowed:
             raise ReleaseStop(allowlist.REFUSAL_MESSAGE)
-        if report.needs_layer_replacement:
-            raise ReleaseStop(allowlist.LAYER_REPLACEMENT_REFUSAL)
 
         changed_upstream = verify_ledger_proof(bare, gap_base, sha)
 
@@ -1482,18 +1615,31 @@ def cmd_verify(
         if (bundle_dir / "bootstrap.sh").read_bytes() != _git(bare, "show", f"{sha}:scripts/airgap/bootstrap.sh").stdout:
             raise ReleaseStop("bootstrap.sh does not match tagged commit scripts/airgap/bootstrap.sh")
 
-        # App archives: OCI consistency + byte equality to base in Increment 1.
-        cand_agent = bundle_dir / f"app-agent-{sha}.tar"
-        cand_ingest = bundle_dir / f"app-ingest-{sha}.tar"
-        agent_digest, agent_cfg_digest, _ = verify_oci_archive_consistency(cand_agent)
-        ingest_digest, ingest_cfg_digest, _ = verify_oci_archive_consistency(cand_ingest)
-        if sums[f"app-agent-{sha}.tar"] != base.sums[f"app-agent-{base.sha}.tar"]:
-            raise ReleaseStop("app-agent archive differs from base bundle (layer replacement is Increment 2)")
-        if sums[f"app-ingest-{sha}.tar"] != base.sums[f"app-ingest-{base.sha}.tar"]:
-            raise ReleaseStop("app-ingest archive differs from base bundle (layer replacement is Increment 2)")
+        # App archives (§3e): OCI consistency; then either byte equality with the base
+        # (no tree layer changed) or exactly the image rebuilt here from the verified
+        # base archive and repo.bundle at sha (manifest and config bytes, blob set).
+        commit_ts, commit_date = _commit_timestamp(bare, sha)
+        plans = plan_app_layers(bare, base.directory, gap_base, sha, commit_ts, report)
+        app_digests: dict[str, tuple[str, str]] = {}
+        for role in APP_ROLES:
+            candidate = bundle_dir / f"app-{role}-{sha}.tar"
+            digest, cfg_digest, _ = verify_oci_archive_consistency(candidate)
+            plan = plans[role]
+            if plan is None:
+                if sums[f"app-{role}-{sha}.tar"] != base.sums[f"app-{role}-{base.sha}.tar"]:
+                    raise ReleaseStop(
+                        f"app-{role} archive differs from base bundle although the tagged tree replaces no layer"
+                    )
+            else:
+                try:
+                    image_layers.check_candidate(candidate, plan)
+                except image_layers.LayerStop as exc:
+                    raise ReleaseStop(str(exc)) from None
+            app_digests[role] = (digest, cfg_digest)
+        ingest_digest, ingest_cfg_digest = app_digests["ingest"]
+        agent_digest, agent_cfg_digest = app_digests["agent"]
 
         # Regenerate MANIFEST.txt, PACKING_RECORD.txt, sbom.json and compare byte-for-byte.
-        _, commit_date = _commit_timestamp(bare, sha)
         want_manifest = render_gap_manifest(
             base.manifest_text,
             sha=sha,
@@ -1522,7 +1668,7 @@ def cmd_verify(
             upstream_anchor_fp=anchors.upstream_fp,
             base_manifest=base.manifest,
             optional_images=optional_present,
-            replaced_layers=0,
+            layer_plans=plans,
         )
         if (bundle_dir / "PACKING_RECORD.txt").read_text(encoding="utf-8") != want_record:
             raise ReleaseStop("PACKING_RECORD.txt does not match the deterministic regeneration from trusted inputs")
@@ -1536,6 +1682,9 @@ def cmd_verify(
             gap_tag=gap_tag,
             ingest_digest=ingest_digest,
             agent_digest=agent_digest,
+            installed={
+                role: (sums[f"app-{role}-{sha}.tar"], app_digests[role][1][len("sha256:"):]) for role in APP_ROLES
+            },
         )
         if (bundle_dir / "sbom.json").read_bytes() != want_sbom:
             raise ReleaseStop("sbom.json does not match the deterministic regeneration from trusted inputs")

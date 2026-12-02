@@ -110,7 +110,7 @@ SIGNING_ENTRY_POINTS = (
 # tests/helpers_signing_closure.py and pinned equal to it upstream. To
 # regenerate: python3 -m tests.helpers_signing_closure (upstream checkout).
 SIGNING_CLOSURE = (
-    'LICENSE', 'airgap.env.example', 'charts/mainframe-rag/files/openwebui/docs_pipe.py',
+    '.dockerignore', 'LICENSE', 'airgap.env.example', 'charts/mainframe-rag/files/openwebui/docs_pipe.py',
     'charts/mainframe-rag/files/openwebui/prompts.json',
     'charts/mainframe-rag/files/openwebui/provision_pipe.py',
     'charts/mainframe-rag/files/openwebui/provision_prompts.py',
@@ -128,7 +128,7 @@ SIGNING_CLOSURE = (
     'scripts/airgap/reference-docs.json', 'scripts/airgap/reference_docs.py', 'scripts/dependency_lock.py',
     'scripts/devkit/install.sh', 'scripts/devkit/issue_snapshot.py', 'scripts/devkit/pack.sh',
     'scripts/devkit/snapshot-issues.txt', 'scripts/devkit_key.py', 'scripts/gap/allowlist.py',
-    'scripts/gap/import_release.sh', 'scripts/gap/release.py', 'scripts/gap/release.sh',
+    'scripts/gap/image_layers.py', 'scripts/gap/import_release.sh', 'scripts/gap/release.py', 'scripts/gap/release.sh',
     'scripts/gap/sign_vault.py', 'scripts/image_inventory.py', 'scripts/license_inventory.py', 'scripts/tools/devkit-pin.txt',
     'scripts/tools/helm-pin.txt', 'scripts/tools/install-helm.sh', 'scripts/tools/install-task.sh',
     'scripts/tools/oc-pin.txt', 'scripts/tools/oras-pin.txt', 'scripts/tools/oras-windows-pin.txt',
@@ -145,7 +145,8 @@ SIGNING_CLOSURE = (
 # refused outright: see COMPILED.
 SIGNING_IMPORT_DIRS = ('scripts', 'scripts/airgap', 'scripts/gap')
 SIGNING_IMPORT_NAMES = (
-    'allowlist', 'check_app_ownership', 'dependency_lock', 'devkit_key', 'image_inventory', 'image_manifest',
+    'allowlist', 'check_app_ownership', 'dependency_lock', 'devkit_key', 'image_inventory', 'image_layers',
+    'image_manifest',
     'license_inventory', 'model_config', 'scripts', 'sign_vault',
 )
 # Compiled Python loads without its source: an extension module or bytecode

@@ -13,10 +13,10 @@ checkout.
 
 Verdicts per path:
   - ``allowed-no-layer``: safe for gap release and does not enter the app
-    images' ``src/`` or ``scripts/`` layers (Increment 1 packs these directly).
+    images' ``src/`` or ``scripts/`` layers (packed from the checkout or the base).
   - ``requires-layer-replacement``: allowed by D2 (``src/**`` or non-ignored
-    ``scripts/**``), requires deterministic layer replacement (Increment 2;
-    refused by Increment 1 pack).
+    ``scripts/**``); pack replaces the app images' tree layers with ones rebuilt
+    from the tagged commit (``image_layers.py``).
   - ``refused``: feeds an image build step, a member copied from the base, or
     is not shown to be safe for gap release; goes upstream instead.
 
@@ -40,13 +40,6 @@ REFUSAL_MESSAGE = (
     "not shown to be safe). Nothing was packed. List them with "
     '"release.sh classify --tag <tag>"; revert them on main through a merge '
     "request, or report the change upstream and release it from there."
-)
-
-LAYER_REPLACEMENT_REFUSAL = (
-    "STOP: gap release refused: the tagged commit changes src/ or scripts/ "
-    "paths that require image layer replacement (Increment 2), which is not "
-    "enabled in Increment 1. Nothing was packed. List them with "
-    '"release.sh classify --tag <tag>".'
 )
 
 # Exact top-level files allowed (root-anchored patterns, no image layer impact).
@@ -104,6 +97,14 @@ AGENTS_EXCLUSIONS: tuple[tuple[str, str], ...] = (
 # (COPY src/ /app/src/ and COPY scripts/ /app/scripts/).
 LAYER_DIRS: frozenset[str] = frozenset({"/src", "/scripts"})
 
+# Exclusions inside /src/** that MUST be refused: the vendored third-party
+# assets are licence-tracked (licenses/inventory.json); their licence record
+# and THIRD-PARTY-NOTICES.txt are copied from the base, so a changed asset would
+# ship without its licence check (runbook prerequisite of layer replacement).
+SRC_EXCLUSIONS: tuple[tuple[str, str], ...] = (
+    ("/src/mainframe_rag/webui/static/vendor/*", "vendored third-party asset: its licence record and notices are copied from the base"),
+)
+
 # Explicit exclusions inside /scripts/** that MUST be refused (Rev 2 §3a):
 # each feeds an earlier Containerfile step or a copied bundle member.
 SCRIPT_EXCLUSIONS: tuple[tuple[str, str], ...] = (
@@ -159,8 +160,8 @@ REFUSED_TOP_LEVEL: dict[str, str] = {
 # Declared exceptions where a Containerfile COPY source or pack.sh input is
 # intentionally allowed (with its mechanism/guard) rather than refused.
 DECLARED_EXCEPTIONS: dict[str, str] = {
-    "/src": "replaced deterministically by image_layers.py (Increment 2; refused in Increment 1)",
-    "/scripts": "replaced deterministically by image_layers.py (Increment 2; refused in Increment 1), with SCRIPT_EXCLUSIONS refused",
+    "/src": "COPY src/ layer replaced deterministically by image_layers.py, with SRC_EXCLUSIONS refused",
+    "/scripts": "COPY scripts/ layer replaced deterministically by image_layers.py, with SCRIPT_EXCLUSIONS refused",
     "/README.md": "copied reference-docs.tar.gz keeps base project docs unchanged per D7",
     "/AGENTS.md": "copied reference-docs.tar.gz keeps base project docs unchanged per D7",
     "/docs": "copied reference-docs.tar.gz keeps base project docs unchanged per D7",
@@ -248,7 +249,10 @@ def classify_path(raw_path: str) -> PathClassification:
             return PathClassification(path, "allowed-no-layer", f"allowed subtree {prefix.lstrip('/')} (rendered from checkout)")
 
     if top == "src":
-        return PathClassification(path, "requires-layer-replacement", "enters app image COPY src/ layer (Increment 2)")
+        for pattern, reason in SRC_EXCLUSIONS:
+            if fnmatch.fnmatchcase(anchored, pattern):
+                return PathClassification(path, "refused", f"excluded src/ path: {reason}")
+        return PathClassification(path, "requires-layer-replacement", "enters app image COPY src/ layer (replaced)")
 
     if top == "scripts":
         for pattern, reason in SCRIPT_EXCLUSIONS:
@@ -259,7 +263,7 @@ def classify_path(raw_path: str) -> PathClassification:
         return PathClassification(
             path,
             "requires-layer-replacement",
-            "enters app image COPY scripts/ layer (Increment 2)",
+            "enters app image COPY scripts/ layer (replaced)",
         )
 
     reason = REFUSED_TOP_LEVEL.get(anchored_top, f"top-level directory {top}/ is not on the gap release allow-list")
