@@ -2312,6 +2312,13 @@ def test_retained_snapshot_disposal_on_real_server(qdrant_url, tmp_path, monkeyp
         client.create_snapshot(p1, wait=True)
         before = {p: snapshots(p) for p in physicals}
         assert [len(before[p]) for p in physicals] == [2, 1, 1]
+        # #1408: an operator's pre-change snapshot of G1's control collection
+        # (runbook step 1 takes one per collection). It is never disposed.
+        control1 = p1 + "__completions"
+        client.create_snapshot(control1, wait=True)
+        control_before = client.list_snapshots(control1)
+        assert len(control_before) == 1 and control_before[0].size > 0
+        control_name, control_bytes = control_before[0].name, control_before[0].size
 
         rc, lines = cli("list", "--progress", str(progress), "--format", "json")
         assert rc == 0
@@ -2327,6 +2334,15 @@ def test_retained_snapshot_disposal_on_real_server(qdrant_url, tmp_path, monkeyp
         assert listed[p1]["size"]["data_bytes"] is None
         assert listed[p1]["size"]["snapshot_bytes"] == sum(s["size_bytes"] for s in listed[p1]["snapshots"])
         assert rows[-1]["summary"]["peers_complete"] is True
+        assert [s["name"] for s in listed[p1]["control_snapshots"]] == [control_name]
+        assert control_name not in {s["name"] for s in listed[p1]["snapshots"]}
+        assert listed[p1]["size"]["control_snapshot_bytes"] == control_bytes
+        rc, text = cli("list", "--progress", str(progress))
+        assert rc == 0
+        assert [line for line in text if control_name in line] == [(
+            f"  CONTROL_SNAPSHOT peer 0 ({generations.endpoint_label(qdrant_url)}) {control1} {control_name} "
+            f"{control_bytes} bytes created {control_before[0].creation_time}; "
+            "retained (control collection, never disposed)")]
 
         kept = {p: (_records(client, p), _records(client, p + "__completions")) for p in physicals}
         aliases = {a.alias_name: a.collection_name for a in client.get_aliases().aliases}
@@ -2338,6 +2354,8 @@ def test_retained_snapshot_disposal_on_real_server(qdrant_url, tmp_path, monkeyp
         rc, lines = cli("dispose-snapshots", "--progress", str(progress), "--build-id", g1)
         assert rc == 0 and any(line.startswith("DRY RUN") for line in lines)
         assert snapshots(p1) == before[p1]
+        assert any(line.startswith("  RETAIN ") and control_name in line for line in lines)
+        assert not any(line.startswith("  DELETE ") and control_name in line for line in lines)
 
         receipt = tmp_path / "crash.txt"
         log = tmp_path / "crash.log"
@@ -2357,6 +2375,10 @@ def test_retained_snapshot_disposal_on_real_server(qdrant_url, tmp_path, monkeyp
                         "--execute", "--recovery-ref", "CHG-SIM")
         assert rc == 0, lines
         assert snapshots(p1) == []
+        assert snapshots(control1) == [control_name]
+        assert lines[-1].startswith("DONE deleted 1 data snapshot(s), ")
+        assert (f"verified on all 1 peer(s): 0 data snapshots of the named builds remain; 1 control "
+                f"snapshot(s), {control_bytes} bytes, of the named builds remain") in lines[-1]
         assert snapshots(p2) == before[p2] and snapshots(p3) == before[p3]
         assert collections() == all_collections
         assert {a.alias_name: a.collection_name for a in client.get_aliases().aliases} == aliases
@@ -2384,8 +2406,15 @@ def test_retained_snapshot_disposal_on_real_server(qdrant_url, tmp_path, monkeyp
         rc, lines = cli("list", "--progress", str(progress), "--format", "json")
         after = {r["generation"]["physical"]: r["generation"] for r in map(json.loads, lines) if "generation" in r}
         assert after[p1]["snapshots"] == [] and after[p1]["phase"] == "retained"
+        assert [s["name"] for s in after[p1]["control_snapshots"]] == [control_name]
         assert after[p3]["phase"] == "retained" and after[p4]["live"]
     finally:
+        # A collection delete orphans its snapshot files (v1.19.2): remove them first.
+        with suppress(Exception):
+            for desc in client.get_collections().collections:
+                if desc.name.startswith(PUBLISH_ALIAS):
+                    for s in client.list_snapshots(desc.name):
+                        client.delete_snapshot(desc.name, s.name, wait=True)
         client.close()
         _drop_publish_fixture(qdrant_url)
 
