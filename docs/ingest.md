@@ -1224,7 +1224,9 @@ thread pool.
   `snapshot-disposal-<alias>.jsonl` beside the lock: who ran it
   (`--operator`, else the login name, else the uid) and when, plus
   `--recovery-ref <ticket>` when given (optional, maintainer decision
-  2026-11-26). A rerun converges from
+  2026-11-26), the planned data snapshots and the retained control
+  snapshots, each deletion, and on `done` the data snapshots and bytes
+  deleted and the snapshots that remain. A rerun converges from
   the stored state: deleted snapshots are no longer listed. A named build is
   refused, and nothing is deleted, unless it is `retained` (both immutable
   aliases consistent, serving alias elsewhere), no other alias names its
