@@ -637,6 +637,8 @@ elif a[:3] == ['-n', 'test-ns', 'get'] and 'deployments,statefulsets,replicasets
                           {'name': 'agent', 'imageID': repo + '@' + s['running_digest']}]}})
     print(json.dumps({'items': items}))
 elif a[:3] == ['-n', 'test-ns', 'get'] and 'job' in a and any('.metadata.deletionTimestamp' in x for x in a):
+    if env('DELETE_JOB') == 'unreadable':
+        sys.exit(1)
     name = a[a.index('job') + 1]
     if name in s['jobs']:
         print(name + '|' + ('2026-12-03T00:00:00Z' if s.get('job_deleting') else ''), end='')
@@ -661,8 +663,13 @@ elif 'apply' in a:
 elif 'delete' in a and 'job' in a:
     name = a[a.index('job') + 1]
     mode = env('DELETE_JOB') if Path('applied').exists() else None
-    if mode == 'fails':  # the delete request itself is refused: the Job is untouched
+    if mode in ('fails', 'unreadable'):  # the delete request itself is refused: the Job is untouched
         print('Error from server (InternalError)', file=sys.stderr)
+        sys.exit(1)
+    if mode == 'gone-late':  # the Job is gone, but only after the bounded wait gave up
+        s['jobs'].pop(name, None)
+        s['job_pods'].pop(name, None)
+        save()
         sys.exit(1)
     if mode == 'accepted':  # marked for deletion; its pod outlives the bounded wait
         s['job_deleting'] = True
@@ -1119,14 +1126,17 @@ def test_a_vanished_stdout_reader_after_the_stop_still_restores_the_agent(site, 
 ])
 def test_an_agent_back_between_the_stop_and_the_apply_refuses_the_job(site, after_stop, needle):
     """Review N1 of #1411: the held-at-0 recheck after the final render is the
-    last guard before the deleting Job; each of its two halves is pinned."""
-    tree, _, _ = site
+    last guard before the deleting Job; each of its two halves is pinned. An
+    agent scaled back by something else keeps its live count, and the record
+    this run wrote stays beside it as a stale one (never applied)."""
+    tree, agent, _ = site
     result = _dispose(tree, AFTER_STOP=after_stop)
     assert result.returncode == 1, result.stdout + result.stderr
     assert needle in result.stderr
     state = _state(tree)
     assert "apply" not in _operations(tree) and "generations" not in state["jobs"]
-    assert state["deployment"]["replicas"] == 2
+    record = {PRIOR: "2", RECORDED: agent} if after_stop == "scaled" else {}
+    assert (state["deployment"]["replicas"], state["deployment"]["annotations"]) == (2, record)
 
 
 def test_a_stale_record_beside_a_live_count_is_not_applied_by_a_refused_run(site):
@@ -1167,25 +1177,30 @@ def test_a_dry_run_does_not_report_a_stale_record_as_a_held_agent(site):
     assert "patch" not in _operations(tree)
 
 
-def test_an_accepted_but_unconfirmed_job_delete_restores_the_agent_with_a_warning(site):
+@pytest.mark.parametrize("delete", ["accepted", "gone-late"])
+def test_an_accepted_but_unconfirmed_job_delete_restores_the_agent(site, delete):
     """Decision (a) of #1411, first half: the delete of the unfinished Job was
-    accepted (the Job is marked for deletion) but its pod outlived the bounded
-    wait: the proven reader-aware agent comes back, with a warning."""
+    accepted (marked for deletion, its pod outliving the bounded wait; or
+    gone only after the wait gave up): the proven reader-aware agent comes
+    back, with a warning while the pod may still be there."""
     tree, _, _ = site
-    result = _dispose(tree, JOB_OUTCOME="hang", WAIT_LIMIT="0.5", DELETE_JOB="accepted")
+    result = _dispose(tree, JOB_OUTCOME="hang", WAIT_LIMIT="0.5", DELETE_JOB=delete)
     assert result.returncode == 1
-    assert "could not confirm that the disposal Job's pod has stopped" in result.stderr
+    warned = "could not confirm that the disposal Job's pod has stopped" in result.stderr
+    assert warned == (delete == "accepted")
+    assert "could not be deleted" not in result.stderr
     dep = _state(tree)["deployment"]
     assert (dep["replicas"], dep["annotations"]) == (2, {})
 
 
-def test_a_failed_job_delete_keeps_the_agent_at_0_until_the_job_has_ended(site):
-    """Decision (a) of #1411, second half: the delete request itself failed,
-    so the Job may still delete. The agent stays at 0 with its record, as on
-    the rerun path; a rerun refuses while the Job runs and restores once it
-    has ended."""
+@pytest.mark.parametrize("delete", ["fails", "unreadable"])
+def test_a_failed_job_delete_keeps_the_agent_at_0_until_the_job_has_ended(site, delete):
+    """Decision (a) of #1411, second half: the delete request itself failed
+    (or the Job cannot be read back after it), so the Job may still delete.
+    The agent stays at 0 with its record, as on the rerun path; a rerun
+    refuses while the Job runs and restores once it has ended."""
     tree, agent, _ = site
-    result = _dispose(tree, JOB_OUTCOME="hang", WAIT_LIMIT="0.5", DELETE_JOB="fails")
+    result = _dispose(tree, JOB_OUTCOME="hang", WAIT_LIMIT="0.5", DELETE_JOB=delete)
     assert result.returncode == 1
     assert "could not be deleted" in result.stderr
     assert "agent restored" not in result.stdout
