@@ -13,6 +13,10 @@ tasks:
       Explicit connected preparation of the complete dev/build/runtime wheel
       profile. PY defaults to python3; empty fails. Approved wheel bytes are
       cached in .tools/python-wheels/dev and verified before changing .venv.
+      Wheels the dev lock does not select (a cache shared with an older lock)
+      are named and ignored; only the selected wheels are installed, and such
+      a mixed cache is never modified, so a selected wheel it lacks is
+      downloaded for that run only (#1388).
       Status rechecks the complete installed inventory and editable source.
       Never invoked implicitly by verification. For offline setup invoke
       scripts/prepare_python.py --venv .venv --wheelhouse /approved/dev-wheels.
@@ -26,7 +30,7 @@ tasks:
     cmds:
       - 'test ! -L .venv || { echo "refusing to prepare a symlink environment" >&2; exit 1; }'
       - 'rm -f .venv/.setup-complete'
-      - '"$TASK_PY" scripts/prepare_python.py --venv .venv --wheelhouse .tools/python-wheels/dev --connected'
+      - '"$TASK_PY" scripts/prepare_python.py --venv .venv --wheelhouse .tools/python-wheels/dev --connected --allow-extra-wheels'
       - 'touch .venv/.setup-complete'
 
   doctor:

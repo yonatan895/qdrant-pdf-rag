@@ -55,7 +55,15 @@ installation. It refuses local symlink environment destinations; use an owned
 venv, or explicitly select an owned CI interpreter with `--python`.
 The wheelhouse must contain exactly the selected profile's wheels; maintain
 separate runtime and dev directories. Missing/corrupt/incompatible/unselected
-wheels fail verification before installation. Connected acquisition is an
+wheels fail verification before installation. The one exception is the
+explicit `--allow-extra-wheels` opt-in that only `dev:setup` passes (#1388):
+with `--venv` and `--wheelhouse` it names the unselected wheels, links the
+selected members into a staging directory inside the venv, verifies (or, when
+connected, acquires into) that directory with the same strict owner, installs
+from it and removes it. The extras are never read and the mixed wheelhouse is
+never modified; a missing, corrupt or symlinked selected wheel still fails
+offline. Release, pack, refresh, kit, internal-index and CI preparation keep
+the exact-set rule. Connected acquisition is an
 explicit `--connected` operation and verifies downloads before replacement.
 
 In the air gap the dev wheels ship once, as the dev kit image's installed

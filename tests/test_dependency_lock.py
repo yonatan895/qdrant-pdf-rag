@@ -1169,3 +1169,130 @@ def test_containerfile_check_admits_the_devkit_tool_context_and_no_lookalike(tmp
     devkit.write_text(recipe.replace(locks.BASE_IMAGE.rpartition("@")[2], "sha256:" + "0" * 64, 1))
     with pytest.raises(locks.LockError, match="base digest differs"):
         check_containerfile_bases(root)
+
+
+# #1388 part 2: dev:setup alone accepts a wheelhouse that also holds unselected wheels.
+EXTRA_WHEEL = 'stale-0.9-py3-none-any.whl'
+
+
+def _listing(directory):
+    return {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in sorted(directory.iterdir())}
+
+
+class _SetupRecorder:
+    """Fake process boundary for prepare_python: the venv step creates bin/python;
+    a pip install snapshots the exact set it could read through --find-links."""
+
+    def __init__(self):
+        self.calls, self.install_sources = [], []
+
+    def __call__(self, command, **kwargs):
+        self.calls.append(command)
+        if command[1:3] == ['-m', 'venv']:
+            (Path(command[-1]) / 'bin').mkdir(parents=True, exist_ok=True)
+            (Path(command[-1]) / 'bin/python').touch()
+        if '--find-links' in command:
+            source = Path(command[command.index('--find-links') + 1])
+            self.install_sources.append((source, _listing(source)))
+
+
+@pytest.mark.parametrize('connected', [False, True])
+def test_dev_setup_installs_only_selected_wheels_beside_extras(locked, monkeypatch, capsys, connected):
+    root, _, wheels = locked
+    (wheels / EXTRA_WHEEL).write_bytes(b'wheel bytes an older lock selected')
+    _, packages = locks.load(root, 'dev')
+    selected = {entry['wheel']: entry['sha256'] for entry in packages.values()}
+    served = {}
+    if connected:  # a selected wheel the shared cache lacks is downloaded for this run only
+        example = wheels / 'example-1.0-py3-none-any.whl'
+        served[packages['example']['url']] = example.read_bytes()
+        example.unlink()
+    before = _listing(wheels)
+    monkeypatch.setattr(locks.urllib.request, 'urlopen',
+                        lambda url, **kw: io.BytesIO(served[url]) if connected else pytest.fail('network used'))
+    recorder = _SetupRecorder()
+    monkeypatch.setattr(prepare_python.subprocess, 'run', recorder)
+    venv = root / 'worktree-venv'
+    argv = ['--root', str(root), '--wheelhouse', str(wheels), '--venv', str(venv), '--allow-extra-wheels']
+    assert prepare_python.main(argv + (['--connected'] if connected else [])) == 0
+    err = capsys.readouterr().err
+    assert 'ignoring 1 wheel(s) the dev lock does not select' in err and EXTRA_WHEEL in err
+    # pip saw exactly the selected, hash-verified set, staged inside the owned venv, never the extra.
+    (source, listing), = recorder.install_sources
+    assert source.parent == venv.absolute() and listing == selected
+    install = next(call for call in recorder.calls if '--find-links' in call)
+    assert {'--no-index', '--require-hashes'} <= set(install) and str(source / 'pip-26.2.2-py3-none-any.whl') in install
+    assert not source.exists(), 'the staging directory is removed'
+    assert _listing(wheels) == before, 'the mixed wheelhouse is never modified'
+
+
+@pytest.mark.parametrize('damage', ['missing', 'corrupt', 'symlink'])
+def test_dev_setup_with_extras_still_refuses_an_unusable_selected_wheel_offline(locked, monkeypatch, damage):
+    root, _, wheels = locked
+    (wheels / EXTRA_WHEEL).write_bytes(b'wheel bytes an older lock selected')
+    target = wheels / 'example-1.0-py3-none-any.whl'
+    if damage == 'missing':
+        target.unlink()
+    elif damage == 'corrupt':
+        target.write_bytes(b'poisoned cache entry')
+    else:
+        saved = root / 'outside.whl'
+        target.rename(saved)
+        target.symlink_to(saved)
+    before = _listing(wheels)
+    monkeypatch.setattr(locks.urllib.request, 'urlopen', lambda *a, **kw: pytest.fail('network used'))
+    monkeypatch.setattr(prepare_python.subprocess, 'run', lambda *a, **kw: pytest.fail('process started'))
+    venv = root / 'worktree-venv'
+    assert prepare_python.main(['--root', str(root), '--wheelhouse', str(wheels), '--venv', str(venv),
+                                '--allow-extra-wheels']) == 2
+    assert not venv.exists(), 'a refusal leaves no environment directory behind'
+    assert _listing(wheels) == before
+
+
+@pytest.mark.parametrize('connected', [False, True])
+def test_without_the_dev_setup_opt_in_an_extra_wheel_still_refuses(locked, monkeypatch, connected):
+    root, _, wheels = locked
+    (wheels / EXTRA_WHEEL).write_bytes(b'wheel bytes an older lock selected')
+    monkeypatch.setattr(locks.urllib.request, 'urlopen', lambda *a, **kw: pytest.fail('network used'))
+    monkeypatch.setattr(prepare_python.subprocess, 'run', lambda *a, **kw: pytest.fail('process started'))
+    argv = ['--root', str(root), '--wheelhouse', str(wheels), '--venv', str(root / 'env')]
+    assert prepare_python.main(argv + (['--connected'] if connected else [])) == 2
+    # The release, pack and image owners keep the exact-set rule.
+    with pytest.raises(locks.LockError, match='unselected'):
+        locks.verify_wheelhouse(root, 'dev', wheels)
+    with pytest.raises(locks.LockError, match='unselected'):
+        locks.acquire(root, 'dev', wheels)
+    with pytest.raises(locks.LockError, match='unowned'):
+        locks.prepare(root, 'dev', wheels)
+    assert locks.main(['--root', str(root), 'wheelhouse', '--profile', 'dev', '--directory', str(wheels)]) != 0
+
+
+@pytest.mark.parametrize('argv', [
+    ['--python', 'PYTHON', '--wheelhouse', 'WHEELS'],
+    ['--venv', 'ENV', '--wheelhouse', 'WHEELS', '--internal-index'],
+    ['--venv', 'ENV', '--kit', 'KIT'],
+])
+def test_the_extra_wheel_opt_in_is_refused_outside_owned_wheelhouse_setup(locked, monkeypatch, argv):
+    root, _, wheels = locked
+    (root / 'python').touch()
+    names = {'PYTHON': str(root / 'python'), 'WHEELS': str(wheels), 'ENV': str(root / 'env'), 'KIT': str(root / 'kit')}
+    monkeypatch.setenv('PIP_INDEX_URL', 'https://mirror.invalid/simple')
+    monkeypatch.setattr(prepare_python.subprocess, 'run', lambda *a, **kw: pytest.fail('process started'))
+    assert prepare_python.main(['--root', str(root), *[names.get(a, a) for a in argv], '--allow-extra-wheels']) == 2
+    assert not (root / 'env').exists()
+
+
+def test_only_dev_setup_passes_the_extra_wheel_opt_in():
+    """CI, release, kit and image paths never relax the exact wheelhouse rule (#1388)."""
+    repo = Path(__file__).resolve().parents[1]
+    flag = '--allow-extra-wheels'
+    surfaces = [repo / 'Taskfile.yml', repo / '.gitlab-ci.yml', *sorted((repo / 'taskfiles').glob('*.yml')),
+                *sorted((repo / '.github/workflows').glob('*.yml')), *sorted((repo / 'images').rglob('*')),
+                *sorted((repo / 'scripts').rglob('*.sh'))]
+    users = sorted(path.relative_to(repo).as_posix() for path in surfaces
+                   if path.is_file() and flag in path.read_text(encoding='utf-8', errors='replace'))
+    assert users == ['taskfiles/dev.yml']
+    setup = [line for line in (repo / 'taskfiles/dev.yml').read_text(encoding='utf-8').splitlines()
+             if 'scripts/prepare_python.py' in line and line.lstrip().startswith('- ')]
+    assert setup == [("      - '\"$TASK_PY\" scripts/prepare_python.py --venv .venv --wheelhouse "
+                      ".tools/python-wheels/dev --connected --allow-extra-wheels'")]
