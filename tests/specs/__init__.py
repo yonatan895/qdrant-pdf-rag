@@ -13,6 +13,16 @@ swap, sidecar, data and snapshot disposal, the exact reader) with 22 named
 properties (14 invariants, 5 step invariants, 3 recoverability goals) plus
 deadlock; `tests/test_specs_publication.py` checks it.
 
+Trace conformance: `conformance.py` records the real publish and dispose code
+(a test-side recorder around the storage client's writes, the sidecar and the
+audit line; no product change), projects the stored state after every event
+onto the model and requires a model step for every change.
+`tests/test_specs_conformance.py` runs it on the unit lane (the bounded
+publication traces with the storage double, data disposal stopped after each
+step) and `tests/test_integration_sim.py` on the pinned Qdrant. Each lane has
+teeth: the real code with one step skipped or moved in that test must fail on
+a named event.
+
 Rules:
 - The model header maps each step to the functions it stands for and lists
   what the model cannot express.
@@ -24,5 +34,7 @@ Rules:
   issue, never fixed in the model; fixing the code flips the test.
 - A change to a modelled machine updates its model, Broken flags and tests in
   the same PR.
-- Trace conformance of the real code against the model is phase 2 of #1211.
+- A model and code disagreement found by conformance is reported, not hidden
+  by bending the model or the recorder; an environment move the code really
+  makes (e.g. the rollback's safety snapshot) is modelled behind a Config flag.
 """

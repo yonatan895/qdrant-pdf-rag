@@ -9,7 +9,7 @@ projection unchanged (lock, rechecks, refusals) followed by at most one step
 that produces exactly the observation. An event that changes nothing stored
 stutters. Every model state on a matched path must satisfy the invariants,
 and every step the step invariants. A run that returns must reach idle
-silently; a run that raises takes a crash step. No product code changes and
+silently; a run that raises or exits non-zero may take a crash step. No product code changes and
 no product logging is added: the recorder only wraps real functions.
 
 Projected per build (numbered by first observation, the model's allocation
@@ -168,6 +168,7 @@ class Conformance:
     last: Proj | None = None
     trace: list[str] = field(default_factory=list)  # matched model steps, for the report
     events: int = 0
+    closed: bool = False  # after the recording block: wrappers pass calls through unchecked
 
     def start(self) -> None:
         self.last = self.storage.read()
@@ -224,18 +225,18 @@ class Conformance:
         self.candidates, self.last = matched, obs
         self.trace.append(f"{self.actor} {what} ~ {min(matched.values(), key=len)[-1]}")
 
-    def end(self, raised: bool) -> None:
+    def end(self, stopped: bool) -> None:
         reach = self._silent()
         done = {s: p for s, p in reach.items() if _idle(self.actor, s)}
-        if raised:
+        if stopped:
             for s, path in reach.items():
                 for step in _actor_steps(self.cfg, self.actor, s):
                     if step.kind == CRASH:
                         done.setdefault(step.target, (*path, step.label))
         if not done:
-            self._fail("run ended where the model cannot " + ("stop" if raised else "finish silently"), [])
+            self._fail("run ended where the model cannot " + ("stop" if stopped else "finish silently"), [])
         self.candidates = done
-        self.trace.append(f"{self.actor} {'crashed' if raised else 'ended'}")
+        self.trace.append(f"{self.actor} {'stopped' if stopped else 'ended'}")
 
 
 class Recorder:
@@ -251,12 +252,15 @@ class Recorder:
             try:
                 return fn(*args, **kwargs)
             finally:
-                with self.lock:
-                    self.c.event(what)
+                if not self.c.closed:
+                    with self.lock:
+                        self.c.event(what)
         return wrapped
 
     def _run(self, actor: str, fn: Callable[..., Any]) -> Callable[..., Any]:
         def wrapped(*args: Any, **kwargs: Any) -> Any:
+            if self.c.closed:
+                return fn(*args, **kwargs)
             with self.lock:
                 outer, self.c.actor = self.c.actor, actor
             try:
@@ -265,15 +269,17 @@ class Recorder:
                 except Disagreement:
                     raise
                 except BaseException:
-                    self.c.end(raised=True)
+                    self.c.end(stopped=True)
                     raise
-                self.c.end(raised=False)
+                # A failed run (non-zero exit) stops like a crash: nothing more is written.
+                self.c.end(stopped=result != 0)
             finally:
                 self.c.actor = outer
             return result
         return wrapped
 
     def wrap_client(self, monkeypatch: pytest.MonkeyPatch, client: Any, methods: Iterable[str] = MUTATING) -> None:
+        """`client` is a client instance or the class of the clients a CLI connects."""
         for name in methods:
             if hasattr(client, name):
                 monkeypatch.setattr(client, name, self._after(name, getattr(client, name)))
@@ -290,11 +296,17 @@ class Recorder:
 
 
 @contextmanager
-def recording(monkeypatch: pytest.MonkeyPatch, client: Any, alias: str, progress: Path) -> Iterator[Conformance]:
-    """Record every publication and disposal run against `client`."""
-    conformance = Conformance(Storage(client, alias, progress))
+def recording(monkeypatch: pytest.MonkeyPatch, client: Any, alias: str, progress: Path, *,
+              writers: Any = None, names: Iterable[str] = ()) -> Iterator[Conformance]:
+    """Record every publication and disposal run against the storage `client`
+    reads (`writers`: the instance or class whose calls write it, default the
+    client). `names`: the builds already stored, oldest first."""
+    conformance = Conformance(Storage(client, alias, progress, list(names)))
     recorder = Recorder(conformance)
-    recorder.wrap_client(monkeypatch, client)
+    recorder.wrap_client(monkeypatch, client if writers is None else writers)
     recorder.install(monkeypatch)
     conformance.start()
-    yield conformance
+    try:
+        yield conformance
+    finally:
+        conformance.closed = True

@@ -11,6 +11,8 @@ import pytest
 from tests.specs.conformance import Disagreement, recording
 from tests.test_ingest_publish import ALIAS, PublishFake, _parse_in_threads  # noqa: F401  (autouse)
 
+STEPS = ("step_tombstone", "step_alias", "step_snapshots", "step_collection", "step_retired")
+
 
 @pytest.mark.parametrize("fault", ["before", "after"])
 @pytest.mark.parametrize("operations", tuple(permutations(("change", "repair", "retire"))))
@@ -66,3 +68,60 @@ def test_a_cutover_without_the_safety_snapshot_does_not_conform(tmp_path, monkey
         monkeypatch.setattr(qdrant_io, "snapshot_collection", lambda c, name: "skipped.snapshot")
         with pytest.raises(Disagreement, match=r"^update_collection_aliases: the model has no step"):
             _first_publication(tmp_path, monkeypatch, client)
+
+
+# Data disposal through the generations CLI against the disposal double.
+
+
+def _disposal_world(tmp_path, monkeypatch):
+    from tests import test_ingest_disposal as td
+
+    store = td.world()
+    return td, store, recording(monkeypatch, td.AdminPeer(store, 0), td.ALIAS, td.progress(tmp_path),
+                                writers=td.AdminPeer, names=(td.P1, td.P2, td.P3))
+
+
+@pytest.mark.parametrize("stop", [None, *STEPS])
+def test_data_disposal_conforms_to_the_model(tmp_path, monkeypatch, stop):
+    from mainframe_rag.ingest import disposal
+
+    td, store, recorded = _disposal_world(tmp_path, monkeypatch)
+    with recorded as conformance:
+        digest = td.digest_of(td.dry(store, tmp_path, td.G1)[1])
+        if stop is not None:
+            real = getattr(disposal, stop)
+
+            def stopped(run, _real=real):
+                _real(run)
+                raise KeyboardInterrupt  # the process dies right after this step
+
+            with monkeypatch.context() as patched:
+                patched.setattr(disposal, stop, stopped)
+                with pytest.raises(KeyboardInterrupt):
+                    td.execute(store, tmp_path, td.G1, digest)
+        for _ in range(2):  # the run (or the rerun that finishes it), then a rerun of a retired build
+            rc, lines = td.execute(store, tmp_path, td.G1, digest)
+            assert rc == 0, lines
+    print("\n".join(conformance.trace))
+    (final,) = {(s.builds[0].tomb, s.builds[0].data, s.builds[0].audit) for s in conformance.candidates}
+    assert final == ("retired", False, 1)
+
+
+def test_a_disposal_that_audits_before_the_retired_tombstone_does_not_conform(tmp_path, monkeypatch):
+    # A reorder no product guard refuses (swapping S1 and S2 is refused by
+    # delete_safe, a path the model allows): the retired audit line first.
+    from mainframe_rag.ingest import disposal
+
+    td, store, recorded = _disposal_world(tmp_path, monkeypatch)
+    with recorded:
+        digest = td.digest_of(td.dry(store, tmp_path, td.G1)[1])
+        retired = disposal.step_retired
+
+        def audit_first(run):
+            disposal._record_retired_once(disposal.data_disposal_record_path(run.progress, run.alias),
+                                          run.target.build_id, run.target.physical)
+            retired(run)
+
+        monkeypatch.setattr(disposal, "step_retired", audit_first)
+        with pytest.raises(Disagreement, match=r"^audit: the model has no step"):
+            td.execute(store, tmp_path, td.G1, digest)

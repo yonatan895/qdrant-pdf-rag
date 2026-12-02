@@ -1826,6 +1826,60 @@ def test_bounded_publication_trace_on_real_server(
         _drop_publish_fixture(qdrant_url)
 
 
+def test_publication_and_disposal_conform_to_the_model_on_real_server(qdrant_url, tmp_path, monkeypatch):
+    """#1211 phase 2 on the pinned server: the bounded publication trace (an
+    interrupted cutover, the operator's rollback and roll-forward), then the
+    disposal of the oldest build stopped after S2 and rerun twice, recorded
+    by tests/specs/conformance.py: every stored state is one the model allows."""
+    from qdrant_client import QdrantClient
+
+    from mainframe_rag.ingest import disposal, generations
+    from mainframe_rag.ingest.publish import publication_metadata_point_id
+    from tests.helpers_publication_lifecycle import exercise_publication_trace
+    from tests.specs.conformance import recording
+
+    _drop_publish_fixture(qdrant_url)
+    monkeypatch.setenv("QDRANT_URL", qdrant_url)
+    client = QdrantClient(url=qdrant_url, timeout=30)
+    progress = tmp_path / "trace.jsonl"
+
+    def cli(*argv):
+        lines: list[str] = []
+        return generations.main(list(argv), out=lines.append), lines
+
+    try:
+        with recording(monkeypatch, client, PUBLISH_ALIAS, progress, writers=QdrantClient) as conformance:
+            exercise_publication_trace(tmp_path, monkeypatch, client, ("change", "repair", "retire"), "after",
+                                       PUBLISH_ALIAS)
+            oldest = conformance.storage.names[0] + "__completions"
+            (receipt,) = client.retrieve(oldest, [publication_metadata_point_id(oldest)], with_payload=True)
+            dispose = ("dispose", "--progress", str(progress), "--build-id", receipt.payload["build_id"])
+            rc, lines = cli(*dispose)
+            assert rc == 0, lines
+            digest = next(line.split()[-1] for line in lines if line.startswith("PLAN DIGEST "))
+            execute = (*dispose, "--execute", "--plan-digest", digest, "--readers-stopped",
+                       "2026-11-28T10:00:00Z", "--recovery-ref", "CHG-SIM", "--operator", "sim-op")
+            real = disposal.step_alias
+
+            def stopped(run):
+                real(run)
+                raise KeyboardInterrupt  # the process dies after S2
+
+            with monkeypatch.context() as patched:
+                patched.setattr(disposal, "step_alias", stopped)
+                with pytest.raises(KeyboardInterrupt):
+                    cli(*execute)
+            for _ in range(2):
+                rc, lines = cli(*execute)
+                assert rc == 0, lines
+        print("\n".join(conformance.trace))
+        assert {(s.builds[0].tomb, s.builds[0].data, s.builds[0].audit) for s in conformance.candidates} == {
+            ("retired", False, 1)}
+    finally:
+        client.close()
+        _drop_publish_fixture(qdrant_url)
+
+
 def test_post_cutover_missing_control_preserves_retry_on_real_server(
     qdrant_url, tmp_path, monkeypatch
 ):

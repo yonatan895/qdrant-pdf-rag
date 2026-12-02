@@ -53,7 +53,9 @@ Reader `R` (`agent.evidence` `_pinned_build` -> `_refuse_tombstoned`):
   purpose: the contract stops readers (reader-stop attestation), and the
   tombstone check is the defence in depth this models.
 Environment (not code): an operator snapshot of a control collection, an
-operator re-pointing the serving alias by hand, a lookup fault.
+operator re-pointing the serving alias by hand, a lookup fault, and (trace
+conformance only) an operator snapshot of a data collection, which the
+documented rollback through `swap_alias_to` takes.
 
 Abstractions (what the model cannot express; see the PR record of #1211)
 - one node: no per-peer snapshot listing, consensus delay or unreachable peer;

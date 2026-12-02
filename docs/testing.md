@@ -557,7 +557,7 @@ green runs are not current evidence.
 ### E. Executable specs (#1211)
 
 `tests/specs/` holds explicit-state models of hidden state machines, checked
-exhaustively in the unit shards; its `__init__.py` owns the practice. A change
+exhaustively and against real-code traces; its `__init__.py` owns the practice. A change
 to a modelled machine updates its model, Broken flags and tests in the same PR;
 a violation the model finds on main is reported, not fixed in the model.
 
