@@ -4692,8 +4692,8 @@
     }
   ],
   "release_approval": {
-    "approval_ref": "https://github.com/yonatan895/qdrant-pdf-rag/pull/1359#issuecomment-7082490403",
-    "approved_digest": "afd1b32fedbbab93ceaa9a6ccda22ed64ea25dc4f6c980570049a55823c81d7d"
+    "approval_ref": "https://github.com/yonatan895/qdrant-pdf-rag/pull/1404#issuecomment-7358239726",
+    "approved_digest": "ff6433745a159428ed0f4f1c374e637c2e9791c30eb6da854f36d0427b149975"
   },
   "schema_version": 1
 }
