@@ -157,7 +157,7 @@ unset _ingest_block
 echo "    Qdrant key separation verified (agent read-only, ingest write)"
 
 # Issue #1301: airgap:deploy's read-only preflight, run with deploy's own
-# functions (common.sh) so validate refuses what deploy would refuse before
+# functions (preflight.sh) so validate refuses what deploy would refuse before
 # its first change. Their files go to a temporary directory removed on exit,
 # never to dist/.
 PREFLIGHT_DIR=$(mktemp -d) || die "cannot create a temporary directory"

@@ -4044,7 +4044,7 @@ def test_disabling_zos_reads_leaves_removal_to_the_release(tree):
 
 
 # --- #1301: airgap:validate refuses what deploy's preflight refuses ----------
-# validate.sh runs deploy's read-only preflight through the same common.sh
+# validate.sh runs deploy's read-only preflight through the same preflight.sh
 # functions. Each case runs both scripts against this suite's fake cluster with
 # the same operator input: validate refuses first, with deploy's refusal, and
 # leaves no trace (no dist/, no temporary file, no cluster or Helm write).

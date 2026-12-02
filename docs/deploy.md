@@ -1162,7 +1162,7 @@ cannot schedule on one node — proven).
   (even for dry-run), manifest cross-check (missing manifest is a notice,
   not a failure), storage-class existence, gateway key Secret existence,
   and OpenShift-detected SCC advice. It then runs `airgap:deploy`'s read-only
-  preflight through deploy's own `common.sh` functions (#1301), so it refuses
+  preflight through deploy's own `preflight.sh` functions (#1301), so it refuses
   what deploy would refuse before its first change, with the same message:
   exactly one vendored chart (and its packed `chart_sha256`), Helm input
   syntax, the release values (`map_values.py`: full 40-hex `IMAGE_SHA`,

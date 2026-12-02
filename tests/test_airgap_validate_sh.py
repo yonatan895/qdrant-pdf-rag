@@ -2530,6 +2530,7 @@ DEPLOY_ONLY_PREFLIGHT = {
     "check_gap_release_stage": "the gap release stage guard of the stages that write (#1338); deploy refuses "
                                "an undeclared stage before any client call, with nothing changed",
     "check_manifest_sha": "validate.sh compares IMAGE_SHA with the packed MANIFEST itself, in dry-run too",
+    "describe_openwebui": "a report line, not a check",
 }
 DEPLOY_FIRST_CHANGE = 'echo "==> Namespace: $NAMESPACE"\n'
 
@@ -2570,13 +2571,21 @@ def test_validate_reaches_every_check_of_the_deploy_preflight():
     for change in ("new-project", "create namespace", "helm upgrade", " delete ", " apply ", "run "):
         assert change not in _shell_code(preflight), change
     assert "new-project" in after
-    checks = _called(preflight, _refusing(shared))
+    # Every check runs through a shared function or an inline die: a bare client
+    # or Python call there would refuse under set -e without this test seeing it.
+    for line in _shell_code(preflight).splitlines():
+        words = line.split()
+        assert not words or words[0] not in ("python3", "$KC", "helm", "oc", "kubectl", "skopeo"), line
+    checks = _called(preflight, shared)
     assert {"preflight_cluster_inputs", "preflight_render", "preflight_cluster_state"} <= checks
+    assert _refusing(shared) & checks >= {"preflight_cluster_inputs", "preflight_render", "preflight_cluster_state"}
     assert set(DEPLOY_ONLY_PREFLIGHT) <= checks, "an exclusion is no longer part of deploy's preflight: drop it"
     reached = _called(validate, shared)
     missing = sorted(checks - set(DEPLOY_ONLY_PREFLIGHT) - reached)
     assert not missing, f"deploy's preflight runs checks validate.sh never reaches: {missing}"
     assert not set(DEPLOY_ONLY_PREFLIGHT) & reached, "an exclusion validate now runs: drop it"
+    # The reason check_manifest_sha is excluded holds: validate's own comparison.
+    assert 'die "IMAGE_SHA=$IMAGE_SHA does not match packed MANIFEST sha ($packed_sha)"' in validate
     # A refusal written inline in deploy's preflight is validate's too.
     for message in re.findall(r'\bdie "([^"]*)"', _shell_code(preflight)):
         assert message in validate, message

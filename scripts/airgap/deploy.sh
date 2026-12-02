@@ -98,7 +98,7 @@ RUNNING_IMAGES=$DEPLOY_IMAGES
 [ "$FEEDBACK_ENABLED" != "true" ] || RUNNING_IMAGES="$RUNNING_IMAGES feedback"
 
 KC=${KC:-$(kc)}
-# Issue #1301: the read-only preflight, shared with airgap:validate (common.sh).
+# Issue #1301: the read-only preflight, shared with airgap:validate (preflight.sh).
 # dist keeps the release values, the render and the inventories the steps
 # below use.
 preflight_cluster_inputs dist
