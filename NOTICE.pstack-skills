@@ -5,7 +5,12 @@ Copyright (c) 2026 Lauren Tan
 License: MIT; the full upstream text (pstack/LICENSE) is in LICENSE.pstack-skills.
 
 The benchmark-checklist, blast-radius, principle-explain-the-number,
-principle-attack-the-premise and principle-make-operations-idempotent subtrees
+principle-attack-the-premise, principle-make-operations-idempotent,
+create-verification-skill, maintain-verification-skill, correct, reflect,
+show-me-your-work, principle-prove-it-works,
+principle-encode-lessons-in-structure, principle-build-the-lever,
+principle-sequence-verifiable-units and
+principle-separate-before-serializing-shared-state subtrees
 under .agents/vendor/pstack-skills/ are verbatim copies of upstream
 pstack/skills/<name>/ at that commit. Repository-owned entry points under
 .agents/skills/ state local compatibility rules and link those copies.

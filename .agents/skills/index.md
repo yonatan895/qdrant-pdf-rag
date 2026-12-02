@@ -29,6 +29,23 @@ owns their source pin, license and allowlist.
 - [principle-attack-the-premise](principle-attack-the-premise/SKILL.md): test the shared premise after repeated failed fixes.
 - [principle-make-operations-idempotent](principle-make-operations-idempotent/SKILL.md): converge after repeats, crashes and retries.
 
+## Verification loop
+
+Repository-owned entry points for pinned `pstack` copies, selected in #1403 for a
+self-sustaining test, iterate and verify loop; the same
+[provenance](../pstack-skills-provenance.md) record owns them.
+
+- [principle-prove-it-works](principle-prove-it-works/SKILL.md): verify the real artifact, not a proxy.
+- [create-verification-skill](create-verification-skill/SKILL.md): generate and prove a skill that drives the stack.
+- [maintain-verification-skill](maintain-verification-skill/SKILL.md): re-drive every feature; triage drift and gaps.
+- [principle-sequence-verifiable-units](principle-sequence-verifiable-units/SKILL.md): small units, each checked before the next.
+- [principle-build-the-lever](principle-build-the-lever/SKILL.md): a rerunnable script or check instead of hand-work.
+- [show-me-your-work](show-me-your-work/SKILL.md): append-only decision log audited before handback.
+- [reflect](reflect/SKILL.md): per-session learnings routed to existing skills after approval.
+- [correct](correct/SKILL.md): remove repeated mistake classes at the highest level that works.
+- [principle-encode-lessons-in-structure](principle-encode-lessons-in-structure/SKILL.md): a recurring correction becomes a check.
+- [principle-separate-before-serializing-shared-state](principle-separate-before-serializing-shared-state/SKILL.md): own state per actor; serialize only real invariants.
+
 ## Qdrant operations
 
 These directories are verbatim upstream content from `qdrant/skills`, pinned in
