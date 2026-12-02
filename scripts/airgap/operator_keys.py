@@ -980,6 +980,18 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "#15", _EX_CHART, helm_path="ingest.workers", chart_env=("INGEST_WORKERS",), min_value=1,
     ),
     OperatorKey(
+        "EMBED_REQUEST_MAX_CHARS", _SEC_INGEST, "int", 48000,
+        "Total input characters per dense embed request during ingest (1000..1000000).",
+        "#1406", _EX_CHART, helm_path="ingest.embedRequestMaxChars",
+        chart_env=("EMBED_REQUEST_MAX_CHARS",), min_value=1000, max_value=1000000,
+    ),
+    OperatorKey(
+        "EMBED_REQUEST_MAX_INPUTS", _SEC_INGEST, "int", 16,
+        "Inputs per dense embed request during ingest (1..256).",
+        "#1406", _EX_CHART, helm_path="ingest.embedRequestMaxInputs",
+        chart_env=("EMBED_REQUEST_MAX_INPUTS",), min_value=1, max_value=256,
+    ),
+    OperatorKey(
         "INGEST_TIMEOUT", _SEC_INGEST, "int", 3600,
         "Seconds ingest.sh waits for job/ingest completion.",
         "#15", _EX_PRE, min_value=1,

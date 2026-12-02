@@ -231,6 +231,14 @@ class Settings(BaseSettings):
     # size vectors and the representation manifest records the dimension.
     dense_dim: int | None = 4096
     embed_timeout_s: float = 60.0
+    # Per-request bound on the dense embed POST (issue #1406), separate from
+    # batch_size, which still sizes the Qdrant upserts. Request time grows
+    # with total input, faster than linearly at the site: 128 chunks (~396k
+    # chars) outlived the gateway's 95 s backend cut while 16 (~50k) took
+    # ~5 s. Inputs are packed in order; a single input over the character
+    # bound is sent alone, never truncated or skipped.
+    embed_request_max_chars: int = Field(default=48_000, ge=1_000, le=1_000_000)
+    embed_request_max_inputs: int = Field(default=16, ge=1, le=256)
     # Operator-declared immutable revision of the dense embedding model
     # (issue #362): the gateway exposes only mutable aliases, so the
     # application cannot infer weights it cannot inspect. Empty means

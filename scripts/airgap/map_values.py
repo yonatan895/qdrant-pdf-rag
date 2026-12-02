@@ -35,6 +35,7 @@ try:
         JsonObject,
         agent_resources,
         feedback_config,
+        ingest_overrides,
         ingest_resources,
         network_policy,
         openwebui_config,
@@ -59,6 +60,7 @@ except ModuleNotFoundError:
         JsonObject,
         agent_resources,
         feedback_config,
+        ingest_overrides,
         ingest_resources,
         network_policy,
         openwebui_config,
@@ -409,6 +411,8 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
             "collectionPolicy": qdrant_policy,
             "peerUrls": env("QDRANT_PEER_URLS"),
             "resources": sizing,
+            # Dense embed request bounds (#1406); unset keeps the Settings defaults.
+            **ingest_overrides(model_config),
         }
 
     if generations_args:

@@ -80,6 +80,7 @@ MAPPER_KEYS = [
     "FEEDBACK_ENABLED", "FEEDBACK_SECRET", "FEEDBACK_STORAGE_SIZE", "FEEDBACK_RETENTION_DAYS",
     "IMAGE_DIGEST_AGENT", "IMAGE_DIGEST_INGEST", "IMAGE_DIGEST_OPENOBSERVE", "IMAGE_DIGEST_OTELCOL", "IMAGE_DIGEST_OAUTH_PROXY",
     "STORAGE_CLASS", "CORPUS_PVC", "INGEST_WORKERS", "INGEST_WORK_SIZE",
+    "EMBED_REQUEST_MAX_CHARS", "EMBED_REQUEST_MAX_INPUTS",
     "INGEST_CPU_REQUEST", "INGEST_MEMORY_REQUEST", "INGEST_CPU_LIMIT", "INGEST_MEMORY_LIMIT",
     "AGENT_CPU_REQUEST", "AGENT_MEMORY_REQUEST", "AGENT_CPU_LIMIT", "AGENT_MEMORY_LIMIT",
     "QDRANT_DATA_SIZE", "QDRANT_SNAPSHOT_SIZE", "QDRANT_CPU_REQUEST", "QDRANT_MEMORY_REQUEST",
@@ -402,6 +403,50 @@ def test_ingest_enabled_block_and_tricky_retire(monkeypatch, mapper_env):
     assert ing["retireDocs"] == ["SA22-0000-00", tricky]
     assert ing['collectionPolicy'] == {'shardNumber': 6, 'replicationFactor': 3, 'writeConsistencyFactor': 2}
     assert ing["authorizeFromCatalog"] is False, "the catalog authority is off by default"
+
+
+def _rendered_ingest_env(values_path: Path) -> dict:
+    rendered = subprocess.run(
+        [str(REPO / ".tools/bin/helm"), "template", "app", str(CHART), "-f", str(values_path),
+         "--namespace", "ns", "--show-only", "templates/ingest-job.yaml"],
+        capture_output=True, text=True, check=False,
+    )
+    assert rendered.returncode == 0, rendered.stderr
+    containers = yaml.safe_load(rendered.stdout)["spec"]["template"]["spec"]["containers"]
+    ingest = next(c for c in containers if c["name"] == "ingest")
+    return {entry["name"]: entry.get("value") for entry in ingest["env"]}
+
+
+def test_embed_request_bounds_reach_rendered_ingest_job(monkeypatch, mapper_env):
+    """Issue #1406: the dense embed request bounds cross the mapper into the
+    ingest Job exactly; unset keeps them out of values and env so the
+    Settings defaults apply; the mapper's limits are the Settings limits."""
+    from scripts.airgap import model_config
+
+    from mainframe_rag.config import Settings
+
+    monkeypatch.setenv("CORPUS_PVC", "corpus-pvc")
+    monkeypatch.setenv("GATEWAY_API_KEY_SECRET", "gw-keys")
+    result, output = mapper_env()
+    assert result.returncode == 0, result.stderr
+    assert not {"embedRequestMaxChars", "embedRequestMaxInputs"} & set(load_values(output)["ingest"])
+    env = _rendered_ingest_env(output)
+    assert not {"EMBED_REQUEST_MAX_CHARS", "EMBED_REQUEST_MAX_INPUTS"} & set(env)
+
+    selected = {"EMBED_REQUEST_MAX_CHARS": "32000", "EMBED_REQUEST_MAX_INPUTS": "8"}
+    for name, value in selected.items():
+        monkeypatch.setenv(name, value)
+    result, output = mapper_env()
+    assert result.returncode == 0, result.stderr
+    ingest = load_values(output)["ingest"]
+    assert (ingest["embedRequestMaxChars"], ingest["embedRequestMaxInputs"]) == (32000, 8)
+    env = _rendered_ingest_env(output)
+    assert {name: env.get(name) for name in selected} == selected
+    for name, setting in (("EMBED_REQUEST_MAX_CHARS", "embed_request_max_chars"),
+                          ("EMBED_REQUEST_MAX_INPUTS", "embed_request_max_inputs")):
+        bounds = {type(m).__name__: m for m in Settings.model_fields[setting].metadata}
+        _field, low, high = model_config.INGEST_INTEGER_FIELDS[name]
+        assert (low, high) == (bounds["Ge"].ge, bounds["Le"].le)
 
 
 @pytest.mark.parametrize("retire", ["SA22-0000-00@ibm|zos|2.5|abc", ""])
@@ -802,6 +847,9 @@ def test_selected_model_budgets_reach_rendered_agent(monkeypatch, mapper_env, st
     ("CHAT_IMAGE_MAX_BYTES", "1023"), ("CHAT_IMAGE_MAX_BYTES", "20971521"),
     ("CHAT_IMAGE_MAX_BYTES", "5MiB"), ("CHAT_IMAGE_MAX_COUNT", "0"), ("CHAT_IMAGE_MAX_COUNT", "9"),
     ("CHAT_IMAGE_MAX_PIXELS", "4095"), ("CHAT_IMAGE_MAX_PIXELS", "33554433"),
+    ("EMBED_REQUEST_MAX_CHARS", "999"), ("EMBED_REQUEST_MAX_CHARS", "1000001"),
+    ("EMBED_REQUEST_MAX_CHARS", "48000.0"), ("EMBED_REQUEST_MAX_INPUTS", "0"),
+    ("EMBED_REQUEST_MAX_INPUTS", "257"),
 ])
 def test_model_budget_invalid_selection_fails_without_artifact(monkeypatch, mapper_env, name, bad):
     monkeypatch.setenv(name, bad)

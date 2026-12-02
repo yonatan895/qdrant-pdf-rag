@@ -549,6 +549,11 @@ ingest:
   contextualEnabled: false
   contextLlmBaseUrl: ""
   contextLlmModel: ""
+  # Dense embed request bounds (#1406); absent keys keep the Settings
+  # defaults (shown). Each embed POST carries at most this many characters
+  # and inputs; one longer input is sent alone, never truncated.
+  # embedRequestMaxChars: 48000
+  # embedRequestMaxInputs: 16
   # Collection distribution policy (issue #360). Rendered as bare ints into
   # the Job; the complete-tuple W<=RF validation stays owned by
   # validate_collection_policy in shell (D6).
