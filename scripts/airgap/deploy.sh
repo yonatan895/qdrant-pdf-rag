@@ -9,6 +9,7 @@
 
 . "$(dirname -- "$0")/common.sh"
 . "$(dirname -- "$0")/image_identity.sh"
+. "$(dirname -- "$0")/preflight.sh"
 
 require_qdrant_values_file
 

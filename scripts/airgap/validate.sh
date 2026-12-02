@@ -7,6 +7,7 @@
 # Safe, read-only pre-flight inspection before modifying any cluster state.
 
 . "$(dirname -- "$0")/common.sh"
+. "$(dirname -- "$0")/preflight.sh"
 
 enforce_product_rules
 resolve_aliases

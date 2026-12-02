@@ -32,6 +32,7 @@ from tests.helpers_airgap import (
     STUB_TOOL,
     connected_checkout,
     copy_chart,
+    install_rendering_helm,
     make_bin_tree,
     run_sh,
     system_path,
@@ -403,14 +404,22 @@ def test_config_check_reports_deprecated_and_retired_keys(tmp_path):
     assert "secret-old-reg" not in r2.stdout + r2.stderr
 
 
+def _validate_tree(tmp_path):
+    make_bin_tree(tmp_path, ["common.sh", "validate.sh"])
+    copy_chart(tmp_path)
+    # validate renders the release with deploy's preflight (#1301): the Qdrant
+    # values file and the pinned Helm.
+    shutil.copy(REPO / "charts" / "qdrant-openshift.values.yaml", tmp_path / "charts")
+    for name in ("skopeo", "helm", "kubectl", "oc"):
+        write_stub(tmp_path / "bin" / name, STUB_TOOL)
+    install_rendering_helm(tmp_path)
+
+
 def test_validate_runs_config_check_as_non_fatal_warning(tmp_path):
     """Issue #1284: `airgap:validate` runs `config check` as a warning first —
     an unknown key typo in `airgap.env` emits a WARNING naming the typo and its
     suggestion, without failing `validate.sh`."""
-    make_bin_tree(tmp_path, ["common.sh", "validate.sh"])
-    copy_chart(tmp_path)
-    for name in ("skopeo", "helm", "kubectl", "oc"):
-        write_stub(tmp_path / "bin" / name, STUB_TOOL)
+    _validate_tree(tmp_path)
     env_file = tmp_path / "typo.env"
     env_file.write_text("EMBED_MODLE=typo-value\n", encoding="utf-8")
     env = {
@@ -442,10 +451,7 @@ def test_validate_runs_config_check_as_non_fatal_warning(tmp_path):
 
 def test_validate_clean_env_emits_no_config_check_warning(tmp_path):
     """A clean airgap.env emits zero `config check` warnings from validate.sh."""
-    make_bin_tree(tmp_path, ["common.sh", "validate.sh"])
-    copy_chart(tmp_path)
-    for name in ("skopeo", "helm", "kubectl", "oc"):
-        write_stub(tmp_path / "bin" / name, STUB_TOOL)
+    _validate_tree(tmp_path)
     env_file = tmp_path / "clean.env"
     env_file.write_text(
         "INTERNAL_REGISTRY=reg.internal:5000\n"

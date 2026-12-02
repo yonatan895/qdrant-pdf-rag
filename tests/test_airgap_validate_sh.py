@@ -2523,7 +2523,7 @@ def test_validate_live_zos_read_secret_problems_fail(tree, env, message):
 # The checks deploy.sh runs before its first cluster change that validate.sh does
 # not, each with its reason. Every other check deploy runs there must be reached
 # by validate.sh too, so a check added to deploy's preflight alone fails here
-# (put it in a common.sh function both call, or list it with a reason).
+# (put it in a preflight.sh function both call, or list it with a reason).
 DEPLOY_ONLY_PREFLIGHT = {
     "verify_registry_images": "reads the images back from the registry, which holds them only after "
                               "airgap:load; the pipeline runs validate before load",
@@ -2562,7 +2562,8 @@ def test_validate_reaches_every_check_of_the_deploy_preflight():
     deploy = (airgap / "deploy.sh").read_text()
     validate = (airgap / "validate.sh").read_text()
     shared = {**_shell_functions((airgap / "common.sh").read_text()),
-              **_shell_functions((airgap / "image_identity.sh").read_text())}
+              **_shell_functions((airgap / "image_identity.sh").read_text()),
+              **_shell_functions((airgap / "preflight.sh").read_text())}
     assert deploy.count(DEPLOY_FIRST_CHANGE) == 1
     preflight, after = deploy.split(DEPLOY_FIRST_CHANGE)
     # The boundary holds: nothing before it changes the cluster.
