@@ -565,7 +565,9 @@ encode documents; retrieval encodes queries only with `dense_query` and
   context-LLM or embed call (allowing `context_max_chars` for a contextual
   prefix), so the refusal is the explicit per-document error of §9, never a
   partial or falsely complete ingest. Not an extraction rule; outside
-  `rules_version` and the manifest.
+  `rules_version` and the manifest. The operator key `EMBED_MAX_INPUT_CHARS`
+  (0..1000000, #1413) renders the same value into the ingest Job and the
+  agent; unset keeps 0.
 - The sparse BM25 model is a process-wide single (one-entry cache) loaded
   from `BM25_MODEL` (`Qdrant/bm25`); `BM25_CACHE_DIR` overrides the weight
   location (images set it to the baked `/opt/bm25`, unset = library

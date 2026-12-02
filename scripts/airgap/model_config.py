@@ -36,6 +36,11 @@ INGEST_INTEGER_FIELDS = {
     "EMBED_REQUEST_MAX_CHARS": ("embedRequestMaxChars", 1000, 1000000),
     "EMBED_REQUEST_MAX_INPUTS": ("embedRequestMaxInputs", 1, 256),
 }
+# Embedding-model input bound (#1413): config.Settings bounds. It decides
+# refusal, so one value renders into every pod that reads it (agent + ingest).
+EMBEDDING_INTEGER_FIELDS = {
+    "EMBED_MAX_INPUT_CHARS": ("maxInputChars", 0, 1000000),
+}
 REASONING_EFFORT_FIELDS = {
     "LLM_REASONING_EFFORT_SIMPLE": "reasoningEffortSimple",
     "LLM_REASONING_EFFORT_COMPLEX": "reasoningEffortComplex",
@@ -109,6 +114,7 @@ MODEL_CONFIG_KEYS = (
     *REASONING_ENV_KEYS,
     *REQUEST_ENV_KEYS,
     *INGEST_INTEGER_FIELDS,
+    *EMBEDDING_INTEGER_FIELDS,
 )
 
 # Operator booleans that fail closed on any non-boolean spelling. One parser
@@ -980,6 +986,12 @@ def ingest_overrides(values: Mapping[str, str]) -> dict[str, object]:
     return _bounded_integers(values, INGEST_INTEGER_FIELDS)
 
 
+def embedding_overrides(values: Mapping[str, str]) -> dict[str, object]:
+    """Explicit models.embedding selections (#1413), read by the agent and the
+    ingest Job alike; unset keeps the Settings default (0 = unbounded)."""
+    return _bounded_integers(values, EMBEDDING_INTEGER_FIELDS)
+
+
 def reasoning_overrides(values: Mapping[str, str]) -> dict[str, object]:
     """Bound explicit app settings without inventing deployment defaults.
 
@@ -1156,6 +1168,7 @@ def validate_model_config(values: Mapping[str, str]) -> None:
     reasoning_overrides(values)
     request_overrides(values)
     ingest_overrides(values)
+    embedding_overrides(values)
     for name in MODEL_CONFIG_KEYS:
         if name.endswith("BASE_URL"):
             value = values.get(name, "")

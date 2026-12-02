@@ -120,6 +120,11 @@ spec:
               value: {{ .Values.models.embedding.dimension | quote }}
             - name: EMBED_MODEL_REVISION
               value: {{ .Values.models.embedding.revision | quote }}
+            {{- /* Embed-input bound (#1413): the same value as the agent; absent keeps the Settings default. */}}
+            {{- if hasKey .Values.models.embedding "maxInputChars" }}
+            - name: EMBED_MAX_INPUT_CHARS
+              value: {{ .Values.models.embedding.maxInputChars | int64 | toString | quote }}
+            {{- end }}
             - name: IMAGE_SHA
               value: {{ .Values.images.ingest.tag | quote }}
             - name: OTEL_EXPORTER_OTLP_ENDPOINT

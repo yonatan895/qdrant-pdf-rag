@@ -1227,8 +1227,8 @@ immediate 503 (row in `docs/eval.md` section 10).
 - **Propagation:** these are `Settings` fields read from the environment
   (`REQUEST_MAX_CONCURRENT`, `REQUEST_QUEUE_MAX`, `REQUEST_QUEUE_WAIT_S`,
   `REQUEST_DEADLINE_S`, `EMBED_MAX_INPUT_CHARS`, `INGEST_MAX_PDF_BYTES`,
-  `INGEST_MAX_DOC_PAGES`, `INGEST_MAX_DOC_CHUNKS`). Only the four
-  request-bound names have a typed handoff (#374): operator keys
+  `INGEST_MAX_DOC_PAGES`, `INGEST_MAX_DOC_CHUNKS`). The request-bound names
+  have a typed handoff (#374): operator keys
   `REQUEST_DEADLINE_S`, `REQUEST_MAX_CONCURRENT`, `REQUEST_QUEUE_MAX`,
   `REQUEST_QUEUE_WAIT_S` -> chart values `requestDeadlineSeconds` (default 270),
   `requestMaxConcurrent`, `requestQueueMax`, `requestQueueWaitSeconds` -> pod env.
@@ -1239,9 +1239,11 @@ immediate 503 (row in `docs/eval.md` section 10).
   integer pattern for every `REQUEST_*` integer key accepts up to 10 digits
   (it was 5); each key's own range check is unchanged.
   Empty keeps the chart state: deadline 270, admission names not rendered (no limit)
-  until the D4 run approves values; `0` is an explicit selection. The other
-  names (`EMBED_MAX_INPUT_CHARS`, `INGEST_MAX_*`) stay a local/CI experiment, not a
-  deployment change.
+  until the D4 run approves values; `0` is an explicit selection.
+  `EMBED_MAX_INPUT_CHARS` (#1413) -> `models.embedding.maxInputChars`
+  (0..1000000) renders one value into the agent Deployment and the ingest Job;
+  unset renders nothing, and the Settings default 0 (unbounded) applies.
+  `INGEST_MAX_*` stay a local/CI experiment, not a deployment change.
 
 **Local evidence (labelled by scope):** full re-ingest on 2026-10-02 —
 452 documents / 209,501 pages / 190,440 chunks in 98 minutes at 4 workers,
@@ -1307,7 +1309,7 @@ readers:
 | `llm_stream` | `false` | TTFT measurement and streaming recovery policy for server-side reasoning calls (the wire is a stream either way, #868) |
 | `request_max_body_bytes` / `request_body_budget_bytes` | 25165824 (24 MiB, 1 MiB..256 MiB) / 134217728 (128 MiB, 1 MiB..4 GiB, at least the cap); the chart ships the same (#1352) | request-body cap and per-replica body budget (§6a); operator keys `REQUEST_MAX_BODY_BYTES`, `REQUEST_BODY_BUDGET_BYTES` |
 | `request_max_concurrent` / `request_queue_max` / `request_queue_wait_s` / `request_deadline_s` | 0 (unlimited) / 0 / 5.0 (used only with a queue) / 0.0 (no deadline); the chart ships 4 / 4 / 30 / 270 (#843) | request admission and total deadline (§6a); issue #374; the library default is off, the supported deployment ships admission on and the site overrides by the sizing rule |
-| `embed_max_input_chars` | 0 (unbounded) | refuse an over-bound dense embed input before the call, query path and ingest (§6a, `docs/ingest.md` §7) |
+| `embed_max_input_chars` | 0 (unbounded; 0..1000000) | refuse an over-bound dense embed input before the call, query path and ingest (§6a, `docs/ingest.md` §7); operator key `EMBED_MAX_INPUT_CHARS` renders one value into the agent and the ingest Job (#1413) |
 | `http_connect_retries` / `http_max_connections` / `http_max_keepalive_connections` | 2 (connect-only) / 200 / 100 | both pools, embed/context clients; the Qdrant pool's counts |
 | `health_qdrant_timeout_s` / `health_embed_timeout_s` | 5.0 / 10.0 | healthz only |
 | `health_rerank_timeout_s` / `health_rerank_ttl_s` | 5.0 / 15.0 (ttl 0 = probe every scrape) | healthz rerank probe bound and outcome cache; only when `rerank_enabled` |

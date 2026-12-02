@@ -80,7 +80,7 @@ MAPPER_KEYS = [
     "FEEDBACK_ENABLED", "FEEDBACK_SECRET", "FEEDBACK_STORAGE_SIZE", "FEEDBACK_RETENTION_DAYS",
     "IMAGE_DIGEST_AGENT", "IMAGE_DIGEST_INGEST", "IMAGE_DIGEST_OPENOBSERVE", "IMAGE_DIGEST_OTELCOL", "IMAGE_DIGEST_OAUTH_PROXY",
     "STORAGE_CLASS", "CORPUS_PVC", "INGEST_WORKERS", "INGEST_WORK_SIZE",
-    "EMBED_REQUEST_MAX_CHARS", "EMBED_REQUEST_MAX_INPUTS",
+    "EMBED_REQUEST_MAX_CHARS", "EMBED_REQUEST_MAX_INPUTS", "EMBED_MAX_INPUT_CHARS",
     "INGEST_CPU_REQUEST", "INGEST_MEMORY_REQUEST", "INGEST_CPU_LIMIT", "INGEST_MEMORY_LIMIT",
     "AGENT_CPU_REQUEST", "AGENT_MEMORY_REQUEST", "AGENT_CPU_LIMIT", "AGENT_MEMORY_LIMIT",
     "QDRANT_DATA_SIZE", "QDRANT_SNAPSHOT_SIZE", "QDRANT_CPU_REQUEST", "QDRANT_MEMORY_REQUEST",
@@ -447,6 +447,91 @@ def test_embed_request_bounds_reach_rendered_ingest_job(monkeypatch, mapper_env)
         bounds = {type(m).__name__: m for m in Settings.model_fields[setting].metadata}
         _field, low, high = model_config.INGEST_INTEGER_FIELDS[name]
         assert (low, high) == (bounds["Ge"].ge, bounds["Le"].le)
+
+
+@pytest.mark.parametrize("selected", ["", "0", "8000", "1000000"])
+def test_embed_max_input_chars_reaches_agent_and_ingest_alike(monkeypatch, mapper_env, selected):
+    """Issue #1413: EMBED_MAX_INPUT_CHARS decides refusal in the agent (query
+    path) and the ingest Job (before embedding), so one value renders into
+    both pods exactly (no exponent form, 0 kept); unset renders in neither."""
+    from mainframe_rag.config import Settings
+
+    monkeypatch.setenv("CORPUS_PVC", "corpus-pvc")
+    monkeypatch.setenv("GATEWAY_API_KEY_SECRET", "gw-keys")
+    monkeypatch.setenv("EMBED_MAX_INPUT_CHARS", selected)
+    result, output = mapper_env()
+    assert result.returncode == 0, result.stderr
+    embedding = load_values(output)["models"]["embedding"]
+    agent, ingest = _rendered_agent_env(output), _rendered_ingest_env(output)
+    if selected == "":
+        assert "maxInputChars" not in embedding
+        assert "EMBED_MAX_INPUT_CHARS" not in agent and "EMBED_MAX_INPUT_CHARS" not in ingest
+        return
+    assert embedding["maxInputChars"] == int(selected)
+    assert agent["EMBED_MAX_INPUT_CHARS"] == ingest["EMBED_MAX_INPUT_CHARS"] == selected
+    rendered = Settings(_env_file=None, embed_max_input_chars=agent["EMBED_MAX_INPUT_CHARS"])
+    assert rendered.embed_max_input_chars == int(selected)
+
+
+@pytest.mark.parametrize("bad", [-1, 1000001, 1.5, "8000"])
+def test_chart_schema_refuses_invalid_embed_max_input_chars(mapper_env, bad):
+    """Issue #1413: the chart refuses what preflight refuses, before any render."""
+    result, output = mapper_env()
+    assert result.returncode == 0, result.stderr
+    values = load_values(output)
+    values["models"]["embedding"]["maxInputChars"] = bad
+    output.write_text(yaml.safe_dump(values))
+    rendered = subprocess.run(
+        [str(REPO / ".tools/bin/helm"), "template", "app", str(CHART), "-f", str(output),
+         "--namespace", "ns", "--show-only", "templates/agent-deployment.yaml"],
+        capture_output=True, text=True, check=False,
+    )
+    assert rendered.returncode != 0
+    assert "maxInputChars" in rendered.stderr
+
+
+@pytest.mark.parametrize("raw,accepted", [
+    ("", True), ("0", True), ("1000000", True),
+    ("-1", False), ("1000001", False), ("8000.0", False), ("8k", False),
+])
+def test_preflight_bounds_embed_max_input_chars(raw, accepted):
+    """Issue #1413: validate.sh's model check (validate_model_config) applies
+    the Settings range and never echoes the supplied text."""
+    from scripts.airgap import model_config
+
+    if accepted:
+        expected = {"maxInputChars": int(raw)} if raw else {}
+        assert model_config.embedding_overrides({"EMBED_MAX_INPUT_CHARS": raw}) == expected
+        return
+    with pytest.raises(ValueError, match="EMBED_MAX_INPUT_CHARS must be an integer from 0 to 1000000") as caught:
+        model_config.validate_model_config({"EMBED_MAX_INPUT_CHARS": raw})
+    assert raw not in str(caught.value).replace("1000000", "")
+
+
+def test_bounded_operator_keys_share_one_range():
+    """Issue #1413: each Settings-backed bounded operator key carries one range
+    and default in the registry, the preflight table, the chart schema and
+    Settings."""
+    from scripts.airgap import model_config
+    from scripts.airgap.operator_keys import OPERATOR_KEYS_BY_NAME
+
+    from mainframe_rag.config import Settings
+
+    schema = json.loads((CHART / "values.schema.json").read_text())
+    tables = {**model_config.INGEST_INTEGER_FIELDS, **model_config.EMBEDDING_INTEGER_FIELDS}
+    assert "EMBED_MAX_INPUT_CHARS" in tables
+    for name, (field, low, high) in tables.items():
+        key = OPERATOR_KEYS_BY_NAME[name]
+        assert key.helm_path is not None and key.helm_path.rsplit(".", 1)[-1] == field, name
+        node = schema
+        for part in key.helm_path.split("."):
+            node = node["properties"][part]
+        setting = Settings.model_fields[name.lower()]
+        bounds = {type(m).__name__: m for m in setting.metadata}
+        assert node["type"] == "integer" and key.key_type == "int", name
+        assert ((key.min_value, key.max_value) == (low, high) == (node["minimum"], node["maximum"])
+                == (bounds["Ge"].ge, bounds["Le"].le)), name
+        assert key.default == setting.default, name
 
 
 @pytest.mark.parametrize("retire", ["SA22-0000-00@ibm|zos|2.5|abc", ""])
@@ -850,6 +935,8 @@ def test_selected_model_budgets_reach_rendered_agent(monkeypatch, mapper_env, st
     ("EMBED_REQUEST_MAX_CHARS", "999"), ("EMBED_REQUEST_MAX_CHARS", "1000001"),
     ("EMBED_REQUEST_MAX_CHARS", "48000.0"), ("EMBED_REQUEST_MAX_INPUTS", "0"),
     ("EMBED_REQUEST_MAX_INPUTS", "257"),
+    ("EMBED_MAX_INPUT_CHARS", "-1"), ("EMBED_MAX_INPUT_CHARS", "1000001"),
+    ("EMBED_MAX_INPUT_CHARS", "8000.0"),
 ])
 def test_model_budget_invalid_selection_fails_without_artifact(monkeypatch, mapper_env, name, bad):
     monkeypatch.setenv(name, bad)

@@ -334,6 +334,12 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "#362", _EX_CHART, helm_path="models.embedding.revision", chart_env=("EMBED_MODEL_REVISION",), required=True,
     ),
     OperatorKey(
+        "EMBED_MAX_INPUT_CHARS", _SEC_INFERENCE, "int", 0,
+        "Largest dense embed input in characters, refused before the call by the agent and ingest (0 = unbounded).",
+        "#1413", _EX_CHART, helm_path="models.embedding.maxInputChars",
+        chart_env=("EMBED_MAX_INPUT_CHARS",), min_value=0, max_value=1000000,
+    ),
+    OperatorKey(
         "LLM_BASE_URL", _SEC_INFERENCE, "str", "",
         "Reasoning LLM endpoint base URL (defaults to GATEWAY_BASE_URL).",
         "#245", _EX_CHART, helm_path="models.reasoning.baseUrl", chart_env=("LLM_BASE_URL",),

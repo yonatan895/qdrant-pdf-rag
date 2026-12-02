@@ -183,6 +183,13 @@ restores the snapshot over whatever the file assigned; empty stays unset
   1024..20971520, `CHAT_IMAGE_MAX_COUNT` 1..8, `CHAT_IMAGE_MAX_PIXELS`
   4096..33554432, #1368) follow that same precedence/export path into
   `models.reasoning` and the rendered agent pod.
+  The embed-input bound `EMBED_MAX_INPUT_CHARS` (0..1000000, 0 = unbounded,
+  #1413) takes the same path through `model_config.embedding_overrides` into
+  `models.embedding.maxInputChars`. That one value renders into the agent
+  Deployment and the ingest Job alike, because it decides which inputs are
+  refused, and it is never scoped to one pod. After changing it, run
+  `airgap:deploy` and then `airgap:ingest`: an ingest run alone leaves the
+  deployed agent on its previous value.
   `model_config.reasoning_overrides` enforces the existing Settings integer bounds,
   the `low/medium/high/xhigh` effort domain, `LLM_REASONING_EFFORTS` membership
   of both efforts (explicit or default, #748) and strict streaming booleans; chart
