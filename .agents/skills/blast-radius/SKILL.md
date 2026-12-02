@@ -11,10 +11,9 @@ Apply these repository-specific interpretations where it differs:
   "what forbids the counterexample?". Start at the decision owner in the
   [context map](../../../docs/agent-workflow.md#context-map), then inspect callers,
   consumers, persistence, configuration and launch paths.
-- The upstream `how` and `why` skills are not installed. Use CodeGraph before
-  reading indexed code when `.codegraph/` exists, then git history and `gh` for the
-  PRs and issues behind the code. Do not query external chat, tracker or
-  observability services.
+- The upstream `how` and `why` skills are not installed. Use git history and
+  `gh` for the PRs and issues behind the code. Do not query external chat,
+  tracker or observability services.
 - The upstream `arena` multi-model fan-out is not installed. Delegate only bounded
   investigations under the [agent workflow](../../../docs/agent-workflow.md)'s
   parallel-work rule.

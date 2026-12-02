@@ -475,11 +475,11 @@
           {
             "notice": true,
             "path": "NOTICE.pstack-skills",
-            "sha256": "b6daa22fac8deaf831de4098855ae045996482c80fd96e32cf30708d587edef6"
+            "sha256": "68b0ed7613030fa973e8358c6791ed8716ca147883d498e5c01f3fc99bb26268"
           },
           {
             "path": ".agents/pstack-skills.sha256",
-            "sha256": "64c69a361d56148f10853777432205789f8cd0c77b63ea5e23d216c630605621"
+            "sha256": "1b5918b029709d4240928d1d82c7350abdaaecd8ad38bbf11e3b3f700b960677"
           }
         ]
       },
@@ -489,7 +489,7 @@
       "kind": "vendored-docs",
       "license_declared": "MIT (LICENSE.pstack-skills, attribution in NOTICE.pstack-skills)",
       "license_spdx": "MIT",
-      "name": "pstack skills (five pinned upstream subtrees)",
+      "name": "pstack skills (fifteen pinned upstream subtrees)",
       "ships_in": [
         "repo.bundle"
       ],
@@ -4692,8 +4692,8 @@
     }
   ],
   "release_approval": {
-    "approval_ref": "https://github.com/yonatan895/qdrant-pdf-rag/pull/1359#issuecomment-7082490403",
-    "approved_digest": "afd1b32fedbbab93ceaa9a6ccda22ed64ea25dc4f6c980570049a55823c81d7d"
+    "approval_ref": "https://github.com/yonatan895/qdrant-pdf-rag/pull/1404#issuecomment-7358239726",
+    "approved_digest": "ff6433745a159428ed0f4f1c374e637c2e9791c30eb6da854f36d0427b149975"
   },
   "schema_version": 1
 }

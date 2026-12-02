@@ -305,6 +305,8 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "embed_api_key": None,
     "dense_dim": 4096,
     "embed_timeout_s": 60.0,
+    "embed_request_max_chars": 48_000,
+    "embed_request_max_inputs": 16,
     "embed_model_revision": "",
     "llm_base_url": None,
     "llm_model_reasoning": None,

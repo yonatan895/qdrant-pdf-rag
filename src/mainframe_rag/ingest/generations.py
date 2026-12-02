@@ -22,6 +22,11 @@ listed phase (`retiring`, `retired`) whatever the aliases say.
                      exactly the snapshots that peer lists under the named
                      builds' data collections. A rerun recomputes and
                      converges: a deleted snapshot is no longer listed.
+                     Snapshots of a build's control collection are
+                     listed apart as retained and never planned or
+                     deleted (the control collection is kept, #1373);
+                     PLAN and DONE count both, DONE from a fresh
+                     listing of every peer (#1408).
 
 Targets are named by full build UUID only, never by collection name, pattern,
 count, size or age. A named build is refused unless it is retained (both
@@ -176,6 +181,10 @@ class Generation:
     @property
     def snapshot_bytes(self) -> int:
         return sum(s.size_bytes or 0 for s in self.snapshots)
+
+    @property
+    def control_snapshot_bytes(self) -> int:
+        return sum(s.size_bytes or 0 for s in self.control_snapshots)
 
     @property
     def disposable(self) -> bool:
@@ -474,7 +483,7 @@ def generation_json(g: Generation, labels: dict[int, str]) -> dict[str, Any]:
         "size": {
             "data_bytes": None, "data_source": DATA_SIZE_SOURCE,
             "snapshot_bytes": g.snapshot_bytes,
-            "control_snapshot_bytes": sum(s.size_bytes or 0 for s in g.control_snapshots),
+            "control_snapshot_bytes": g.control_snapshot_bytes,
         },
         "disposable": g.disposable, "reasons": list(g.reasons),
         "tombstone": None if g.tombstone is None else {
@@ -497,6 +506,8 @@ def summary_json(registry: Registry, keep: int) -> dict[str, Any]:
         "peers_problem": registry.peers.problem or ("LISTING_UNREADABLE" if registry.unreadable_listings else None),
         "sidecar": registry.sidecar_state, "keep": keep,
         "snapshot_bytes": sum(g.snapshot_bytes for g in registry.generations),
+        "control_snapshots": sum(len(g.control_snapshots) for g in registry.generations),
+        "control_snapshot_bytes": sum(g.control_snapshot_bytes for g in registry.generations),
         "data_size": "Qdrant does not report collection disk bytes; snapshot sizes are exact",
         "view": "point-in-time; dispose-snapshots --execute recomputes under the publish lock",
     }
@@ -523,17 +534,23 @@ def emit_listing(registry: Registry, keep: int, fmt: str, out: Callable[[str], N
         verdict = "disposable" if g.disposable else "protected " + ",".join(g.reasons)
         out(f"{g.phase.upper()} build {g.build_id} physical {g.physical} finished {_iso(g.finished_at)} "
             f"rank {g.rank} points {g.points} control_points {g.control_points} "
-            f"snapshots {len(g.snapshots)} ({g.snapshot_bytes} bytes) data bytes not reported; {verdict}")
+            f"snapshots {len(g.snapshots)} ({g.snapshot_bytes} bytes) control snapshots "
+            f"{len(g.control_snapshots)} ({g.control_snapshot_bytes} bytes, retained) "
+            f"data bytes not reported; {verdict}")
         if g.tombstone is not None:
             out(f"  TOMBSTONE {g.tombstone['state']} created {g.tombstone['created_at']} "
                 f"retired {g.tombstone['retired_at']} plan {g.tombstone['plan_digest']}")
-        for s in g.snapshots + g.control_snapshots:
+        for s in g.snapshots:
             out(f"  SNAPSHOT peer {s.peer} ({labels.get(s.peer)}) {s.collection} {s.name} "
                 f"{s.size_bytes} bytes created {s.creation_time}")
+        for s in g.control_snapshots:
+            out(f"  CONTROL_SNAPSHOT peer {s.peer} ({labels.get(s.peer)}) {s.collection} {s.name} "
+                f"{s.size_bytes} bytes created {s.creation_time}; retained (control collection, never disposed)")
     for u in registry.unmanaged:
         out(f"NOT_MANAGED {u.collection} {u.reason} points {u.points} (never disposed by this tool)")
-    out(f"TOTAL snapshot bytes of listed generations: {summary['snapshot_bytes']}. "
-        "Collection disk bytes are not reported by Qdrant. Point-in-time view.")
+    out(f"TOTAL data snapshot bytes of listed generations: {summary['snapshot_bytes']}; control snapshots "
+        f"retained: {summary['control_snapshots']} ({summary['control_snapshot_bytes']} bytes), never disposed "
+        "by this tool. Collection disk bytes are not reported by Qdrant. Point-in-time view.")
 
 
 # --- snapshot-only disposal --------------------------------------------------
@@ -559,12 +576,16 @@ def _record(path: Path, event: dict[str, Any]) -> None:
                          "written; nothing more deleted") from None
 
 
-def _listed_names(peer: Peer, collection: str) -> set[str]:
+def _listed(peer: Peer, collection: str) -> list[Any]:
     try:
-        return {s.name for s in peer.client.list_snapshots(collection)}
+        return list(peer.client.list_snapshots(collection))
     except Exception:  # noqa: BLE001 - fixed text
         raise Unreadable(f"E_PEER_UNREADABLE: peer {peer.index} ({peer.label}) snapshot listing of "
                          f"{collection} could not be read; rerun when every peer answers") from None
+
+
+def _listed_names(peer: Peer, collection: str) -> set[str]:
+    return {s.name for s in _listed(peer, collection)}
 
 
 def _recheck(entry: QdrantSnapshotReader, alias: str, g: Generation) -> None:
@@ -679,30 +700,39 @@ def dispose_snapshots(
         targets = _targets(registry, build_ids)
         peers = {p.index: p for p in registry.peers.peers}
         labels = _labels(registry)
-        total = 0
+        # #1408: control-collection snapshots belong to the kept control
+        # collection (#1373 unit of disposal): shown as retained, never planned.
         for g in targets:
             out(f"PLAN build {g.build_id} physical {g.physical} finished {_iso(g.finished_at)} "
-                f"rank {g.rank}: {len(g.snapshots)} snapshot(s), {g.snapshot_bytes} bytes; "
-                "collections and aliases are kept")
+                f"rank {g.rank}: delete {len(g.snapshots)} data snapshot(s), {g.snapshot_bytes} bytes; "
+                f"retain {len(g.control_snapshots)} control snapshot(s) of {g.control}, "
+                f"{g.control_snapshot_bytes} bytes; collections and aliases are kept")
             for s in g.snapshots:
                 out(f"  DELETE peer {s.peer} ({labels.get(s.peer)}) {s.collection} {s.name} "
                     f"{s.size_bytes} bytes created {s.creation_time}")
-            total += g.snapshot_bytes
-        out(f"PLAN total {sum(len(g.snapshots) for g in targets)} snapshot(s), {total} bytes, keep {keep}")
+            for s in g.control_snapshots:
+                out(f"  RETAIN peer {s.peer} ({labels.get(s.peer)}) {s.collection} {s.name} "
+                    f"{s.size_bytes} bytes created {s.creation_time} (control collection, never disposed)")
+        out(f"PLAN total {sum(len(g.snapshots) for g in targets)} data snapshot(s), "
+            f"{sum(g.snapshot_bytes for g in targets)} bytes to delete; "
+            f"{sum(len(g.control_snapshots) for g in targets)} control snapshot(s), "
+            f"{sum(g.control_snapshot_bytes for g in targets)} bytes, retained; keep {keep}")
         if not execute:
             out("DRY RUN: nothing deleted. Rerun with --execute (optionally --recovery-ref <ticket>) to "
-                "delete exactly what each peer lists then.")
+                "delete exactly the data snapshots each peer lists then.")
             return
         record = disposal_record_path(progress, alias)
         planned: dict[str, Any] = {
             "event": "planned", "alias": alias, "keep": keep, "operator": operator or default_operator(),
             "builds": [{"build_id": g.build_id, "physical": g.physical,
-                        "snapshots": [s.as_json(labels) for s in g.snapshots]} for g in targets],
+                        "snapshots": [s.as_json(labels) for s in g.snapshots],
+                        "retained_control_snapshots": [s.as_json(labels) for s in g.control_snapshots]}
+                       for g in targets],
         }
         if recovery_ref is not None:
             planned["recovery_ref"] = recovery_ref
         _record(record, planned)
-        deleted = 0
+        deleted = deleted_bytes = 0
         for g in targets:
             for s in g.snapshots:
                 _recheck(entry, alias, g)
@@ -710,18 +740,28 @@ def dispose_snapshots(
                                  "collection": s.collection, "snapshot": s.name})
                 delete_snapshot_on_peer(peers[s.peer], s.collection, s.name)
                 deleted += 1
+                deleted_bytes += s.size_bytes or 0
                 _record(record, {"event": "deleted", "build_id": g.build_id, "peer": s.peer,
                                  "collection": s.collection, "snapshot": s.name, "size_bytes": s.size_bytes})
                 out(f"DELETED peer {s.peer} ({labels.get(s.peer)}) {s.collection} {s.name}")
+        # What remains is read again from every peer: nothing is claimed from the plan.
+        kept_count = kept_bytes = 0
         for g in targets:
             for peer in registry.peers.peers:
                 left = _listed_names(peer, g.physical)
                 if left:
                     raise Refused(f"E_NOT_CONVERGED: peer {peer.index} ({peer.label}) still lists "
                                   f"{len(left)} snapshot(s) of {g.physical}; list again and rerun")
-        _record(record, {"event": "done", "deleted": deleted})
-        out(f"DONE deleted {deleted} snapshot(s); no snapshot of the named builds remains on any peer. "
-            f"Record: {record.name} beside the publish lock")
+                control = _listed(peer, g.control)
+                kept_count += len(control)
+                kept_bytes += sum(s.size or 0 for s in control)
+        _record(record, {"event": "done", "deleted": deleted, "deleted_bytes": deleted_bytes,
+                         "data_snapshots_remaining": 0, "control_snapshots_remaining": kept_count,
+                         "control_snapshot_bytes_remaining": kept_bytes})
+        out(f"DONE deleted {deleted} data snapshot(s), {deleted_bytes} bytes; verified on all "
+            f"{len(registry.peers.peers)} peer(s): 0 data snapshots of the named builds remain; "
+            f"{kept_count} control snapshot(s), {kept_bytes} bytes, of the named builds remain "
+            f"(control collections are never disposed). Record: {record.name} beside the publish lock")
 
 
 # --- entry -------------------------------------------------------------------

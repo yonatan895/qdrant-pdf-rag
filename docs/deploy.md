@@ -561,7 +561,10 @@ Compatibility and lifecycle decisions under #448:
   Job stops `airgap:ingest` early with a fixed message
   (see [ingest wait](#ingest-quota-refusal)).
   Worker count and scratch size are
-  `INGEST_WORKERS` and `INGEST_WORK_SIZE`. CPU is whole/decimal cores or
+  `INGEST_WORKERS` and `INGEST_WORK_SIZE`. `EMBED_REQUEST_MAX_CHARS` (48000)
+  and `EMBED_REQUEST_MAX_INPUTS` (16) bound each dense embed request the Job
+  sends (#1406): lower them when the gateway's backend timeout cuts embed
+  requests (a 504), since more workers share the same embedder. CPU is whole/decimal cores or
   millicores (`500m`); memory and sizes need a Ki/Mi/Gi/Ti unit. Each value is
   validated before any change; a limit below its request (or below the default
   request when only the limit is set) is refused, and diagnostics never echo the
@@ -1080,8 +1083,10 @@ cannot schedule on one node — proven).
   prints every publication generation with each peer's snapshots and sizes;
   `sh scripts/airgap/generations.sh dispose-snapshots --build-id <uuid>...
   [--keep N] [--allow-below-keep] [--execute] [--recovery-ref <ticket>]`
-  deletes the snapshots of named retained builds (a dry-run plan unless
-  `--execute`; rules in [retained generations](ingest.md#retained-generations));
+  deletes the data-collection snapshots of named retained builds (a
+  dry-run plan unless `--execute`; control-collection snapshots are
+  listed as retained and never deleted; rules in
+  [retained generations](ingest.md#retained-generations));
   `sh scripts/airgap/generations.sh dispose --build-id <uuid> [--keep N]
   [--allow-below-keep] [--execute --plan-digest <digest> --recovery-ref <ticket>]`
   disposes of one superseded build's data ([data disposal](ingest.md#data-disposal);

@@ -31,6 +31,11 @@ REASONING_INTEGER_FIELDS = {
     "CHAT_IMAGE_MAX_COUNT": ("chatImageMaxCount", 1, 8),
     "CHAT_IMAGE_MAX_PIXELS": ("chatImageMaxPixels", 4096, 33554432),
 }
+# Dense embed request bounds for the ingest Job (#1406): config.Settings bounds.
+INGEST_INTEGER_FIELDS = {
+    "EMBED_REQUEST_MAX_CHARS": ("embedRequestMaxChars", 1000, 1000000),
+    "EMBED_REQUEST_MAX_INPUTS": ("embedRequestMaxInputs", 1, 256),
+}
 REASONING_EFFORT_FIELDS = {
     "LLM_REASONING_EFFORT_SIMPLE": "reasoningEffortSimple",
     "LLM_REASONING_EFFORT_COMPLEX": "reasoningEffortComplex",
@@ -103,6 +108,7 @@ MODEL_CONFIG_KEYS = (
     "CONTEXT_LLM_BASE_URL", "CONTEXT_LLM_MODEL", "CONTEXTUAL_EMBED_ENABLED",
     *REASONING_ENV_KEYS,
     *REQUEST_ENV_KEYS,
+    *INGEST_INTEGER_FIELDS,
 )
 
 # Operator booleans that fail closed on any non-boolean spelling. One parser
@@ -946,14 +952,13 @@ def model_argument_overrides(values: Mapping[str, str]) -> dict[str, object]:
     return result
 
 
-def reasoning_overrides(values: Mapping[str, str]) -> dict[str, object]:
-    """Bound explicit app settings without inventing deployment defaults.
-
-    Limits match config.Settings. Empty/unset values stay omitted; zero and
-    false are explicit selections. Field-only errors never echo supplied text.
-    """
-    result: dict[str, object] = model_argument_overrides(values)
-    for name, (field, minimum, maximum) in REASONING_INTEGER_FIELDS.items():
+def _bounded_integers(
+    values: Mapping[str, str], fields: Mapping[str, tuple[str, int, int]]
+) -> dict[str, object]:
+    """Explicit integer selections as chart fields; empty/unset stays omitted.
+    Field-only errors never echo supplied text."""
+    result: dict[str, object] = {}
+    for name, (field, minimum, maximum) in fields.items():
         raw = values.get(name, "")
         if raw == "":
             continue
@@ -967,6 +972,22 @@ def reasoning_overrides(values: Mapping[str, str]) -> dict[str, object]:
         if not minimum <= number <= maximum:
             raise ValueError(message)
         result[field] = number
+    return result
+
+
+def ingest_overrides(values: Mapping[str, str]) -> dict[str, object]:
+    """Explicit ingest Job selections (#1406); unset keeps the Settings defaults."""
+    return _bounded_integers(values, INGEST_INTEGER_FIELDS)
+
+
+def reasoning_overrides(values: Mapping[str, str]) -> dict[str, object]:
+    """Bound explicit app settings without inventing deployment defaults.
+
+    Limits match config.Settings. Empty/unset values stay omitted; zero and
+    false are explicit selections. Field-only errors never echo supplied text.
+    """
+    result: dict[str, object] = model_argument_overrides(values)
+    result.update(_bounded_integers(values, REASONING_INTEGER_FIELDS))
     for name, field in REASONING_EFFORT_FIELDS.items():
         raw = values.get(name, "")
         if raw == "":
@@ -1134,6 +1155,7 @@ def agent_resources(values: Mapping[str, str]) -> dict[str, dict[str, str]]:
 def validate_model_config(values: Mapping[str, str]) -> None:
     reasoning_overrides(values)
     request_overrides(values)
+    ingest_overrides(values)
     for name in MODEL_CONFIG_KEYS:
         if name.endswith("BASE_URL"):
             value = values.get(name, "")
