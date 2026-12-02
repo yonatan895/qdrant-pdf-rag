@@ -54,8 +54,8 @@ Reader `R` (`agent.evidence` `_pinned_build` -> `_refuse_tombstoned`):
   tombstone check is the defence in depth this models.
 Environment (not code): an operator snapshot of a control collection, an
 operator re-pointing the serving alias by hand, a lookup fault, and (trace
-conformance only) an operator snapshot of a data collection, which the
-documented rollback through `swap_alias_to` takes.
+conformance only) an operator snapshot of a data collection, which a direct
+`swap_alias_to` re-point takes (the lifecycle oracle's rollback).
 
 Abstractions (what the model cannot express; see the PR record of #1211)
 - one node: no per-peer snapshot listing, consensus delay or unreachable peer;
@@ -83,8 +83,9 @@ Abstractions (what the model cannot express; see the PR record of #1211)
   "others" (refused until the operator removes the sidecar,
   `resolve_publish_staging`). NextPublishSucceeds is the same-input rerun;
   abandoning a recorded build by removing its sidecar is not modelled;
-- the S3 snapshot deletes are planned ones; no operator data snapshot is made
-  after a plan, so S4's E_NOT_CONVERGED refusal is not exercised.
+- the S3 snapshot deletes are planned ones; in the exhaustive configurations
+  no operator data snapshot is made after a plan, so S4's E_NOT_CONVERGED
+  refusal is not exercised there.
 
 A change to a modelled function updates this model, its Broken flags and
 their tests in the same PR (docs/testing.md, executable specs).

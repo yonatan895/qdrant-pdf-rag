@@ -19,9 +19,10 @@ audit line; no product change), projects the stored state after every event
 onto the model and requires a model step for every change.
 `tests/test_specs_conformance.py` runs it on the unit lane (the bounded
 publication traces with the storage double, data disposal stopped after each
-step) and `tests/test_integration_sim.py` on the pinned Qdrant. Each lane has
-teeth: the real code with one step skipped or moved in that test must fail on
-a named event.
+step) and `tests/test_integration_sim.py` on the pinned Qdrant. The unit lanes
+have teeth: the real code with one step skipped or moved in that test must
+fail on a named event. A step that changes nothing stored (a read-only
+recheck, a guard, the lock) can be skipped and still conform.
 
 Rules:
 - The model header maps each step to the functions it stands for and lists
@@ -36,5 +37,6 @@ Rules:
   the same PR.
 - A model and code disagreement found by conformance is reported, not hidden
   by bending the model or the recorder; an environment move the code really
-  makes (e.g. the rollback's safety snapshot) is modelled behind a Config flag.
+  makes (e.g. the safety snapshot of a direct `swap_alias_to`) is modelled
+  behind a Config flag.
 """
