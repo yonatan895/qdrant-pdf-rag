@@ -498,6 +498,7 @@ def test_operator_keys_check_detects_surface_drift(tmp_path):
         "taskfiles/airgap.yml",
         "airgap.env.example",
         "tests/fixtures/extension-surface.json",
+        "charts/mainframe-rag/values.schema.json",
     ):
         dst = tmp_path / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
@@ -521,6 +522,31 @@ def test_operator_keys_check_detects_surface_drift(tmp_path):
     )
     findings = check_sync(tmp_path)
     assert any("_RETIRED_ENV_KEYS" in f and "VLLM_BASE_URL" in f for f in findings)
+
+
+def test_check_sync_compares_schema_and_preflight_bounds(tmp_path, monkeypatch):
+    """#1413: `operator_keys.py --check` (not only pytest) fails when the chart
+    schema or a preflight bounds table drifts from the registry range."""
+    from scripts.airgap import model_config
+    from scripts.airgap.operator_keys import check_sync
+
+    for rel in ("scripts/airgap/common.sh", "taskfiles/airgap.yml", "airgap.env.example",
+                "tests/fixtures/extension-surface.json"):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(REPO / rel, tmp_path / rel)
+    schema_rel = "charts/mainframe-rag/values.schema.json"
+    (tmp_path / schema_rel).parent.mkdir(parents=True)
+    schema = (REPO / schema_rel).read_text(encoding="utf-8")
+    drifted = '"maxInputChars": { "type": "integer", "minimum": 999, "maximum": 1000000 }'
+    assert schema.count('"maxInputChars": { "type": "integer", "minimum": 1000, "maximum": 1000000 }') == 1
+    original = '"maxInputChars": { "type": "integer", "minimum": 1000, "maximum": 1000000 }'
+    (tmp_path / schema_rel).write_text(schema.replace(original, drifted), encoding="utf-8")
+    assert any("models.embedding.maxInputChars" in f and "EMBED_MAX_INPUT_CHARS" in f for f in check_sync(tmp_path))
+
+    (tmp_path / schema_rel).write_text(schema, encoding="utf-8")
+    assert check_sync(tmp_path) == []
+    monkeypatch.setitem(model_config.INGEST_SECONDS_FIELDS, "EMBED_TIMEOUT_S", ("embedTimeoutSeconds", 9, 600))
+    assert any("INGEST_SECONDS_FIELDS" in f and "EMBED_TIMEOUT_S" in f for f in check_sync(tmp_path))
 
 
 def test_config_check_catches_remaining_cross_key_and_plaintext_rules(tmp_path):

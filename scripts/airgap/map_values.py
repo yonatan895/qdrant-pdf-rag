@@ -431,6 +431,11 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
         }
         ingest_block["peerUrls"] = env("QDRANT_PEER_URLS")
         ingest_block["generations"] = {"args": list(generations_args)}
+        # The generations module opens its Qdrant client with the ingest
+        # timeout (#1413); it never embeds, so the EMBED_* ingest keys stay out.
+        timeout = ingest_overrides(model_config).get("qdrantIngestTimeoutSeconds")
+        if timeout is not None:
+            ingest_block["qdrantIngestTimeoutSeconds"] = timeout
 
     reasoning_model = env("LLM_MODEL_REASONING")
     reasoning_base = env("LLM_BASE_URL") if reasoning_model else ""

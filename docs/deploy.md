@@ -190,6 +190,10 @@ restores the snapshot over whatever the file assigned; empty stays unset
   refused, and it is never scoped to one pod. After changing it, run
   `airgap:deploy` and then `airgap:ingest`: an ingest run alone leaves the
   deployed agent on its previous value.
+  The agent checks the dense query text, which is the default 92-character
+  `dense_query_prefix` plus the query. At 1000, a query of 909 to 2000
+  characters (`query_max_chars`) therefore gets the explicit embed-bound
+  refusal instead of being embedded.
   `model_config.reasoning_overrides` enforces the existing Settings integer bounds,
   the `low/medium/high/xhigh` effort domain, `LLM_REASONING_EFFORTS` membership
   of both efforts (explicit or default, #748) and strict streaming booleans; chart
@@ -575,6 +579,9 @@ Compatibility and lifecycle decisions under #448:
   `EMBED_TIMEOUT_S` (60, 10..600 s, up to three decimals) and
   `QDRANT_INGEST_TIMEOUT_S` (120, 30..600 s) set the Job's embed read timeout
   and Qdrant client timeout (#1413); the agent's embed timeout is not keyed.
+  The generations Job (list, dispose-snapshots) also takes
+  `QDRANT_INGEST_TIMEOUT_S`. It never embeds, so the `EMBED_*` ingest keys
+  do not render there.
   These are operator bounds inside the unbounded Settings fields, enforced by
   preflight, the mapper and the chart schema; unset renders nothing. CPU is whole/decimal cores or
   millicores (`500m`); memory and sizes need a Ki/Mi/Gi/Ti unit. Each value is
