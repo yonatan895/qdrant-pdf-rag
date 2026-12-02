@@ -76,7 +76,7 @@ def _clean_sim_collections(qdrant_url):
     earlier run (fresh PDF timestamps change every sha) would otherwise be
     deleted-and-reupserted mid-tier, perturbing score ordering."""
     httpx2.delete(f"{qdrant_url}/collections/sim-hash", timeout=10.0)
-    for alias in (PUBLISH_ALIAS, SERVED_ALIAS, VLLM_ALIAS):
+    for alias in (PUBLISH_ALIAS, SERVED_ALIAS, VLLM_ALIAS, CAPPED_ALIAS, CAPPED_REF_ALIAS):
         _drop_publish_fixture(qdrant_url, alias)
     yield
 
@@ -87,6 +87,8 @@ PUBLISH_ALIAS = "sim-publish"
 # seam (tests/helpers_builder.py).
 SERVED_ALIAS = "sim-served"
 VLLM_ALIAS = "sim-vllm"
+CAPPED_ALIAS = "sim-capped"
+CAPPED_REF_ALIAS = "sim-uncut-ref"  # not a "sim-capped" prefix: the fixture drop is by prefix
 
 
 def _drop_publish_fixture(qdrant_url: str, alias: str = PUBLISH_ALIAS) -> None:
@@ -112,25 +114,45 @@ def _drop_publish_fixture(qdrant_url: str, alias: str = PUBLISH_ALIAS) -> None:
         client.close()
 
 
-@pytest.fixture(scope="session")
-def mock_url():
-    """The model stand-in: deterministic embeddings + chat over real HTTP."""
-    old = os.environ.get("MOCK_DIM")
-    os.environ["MOCK_DIM"] = str(MOCK_DIM)
+@contextmanager
+def _serve_mock(**knobs: str):
+    """Serve a fresh mock_vllm module instance; knobs are its MOCK_* settings,
+    read at import, so each instance keeps its own."""
+    selected = {"MOCK_DIM": str(MOCK_DIM), **knobs}
+    old = {name: os.environ.get(name) for name in selected}
+    os.environ.update(selected)
     try:
         mod = importlib.util.module_from_spec(MOCK_SPEC)
         MOCK_SPEC.loader.exec_module(mod)
     finally:
-        if old is None:
-            os.environ.pop("MOCK_DIM", None)
-        else:
-            os.environ["MOCK_DIM"] = old
+        for name, value in old.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
     server = mod.ThreadingHTTPServer(("127.0.0.1", 0), mod.Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    yield f"http://127.0.0.1:{server.server_address[1]}"
-    server.shutdown()
-    server.server_close()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.fixture(scope="session")
+def mock_url():
+    """The model stand-in: deterministic embeddings + chat over real HTTP."""
+    with _serve_mock() as url:
+        yield url
+
+
+@pytest.fixture(scope="session")
+def capped_mock_url():
+    """The model stand-in behind a stand-in for the site gateway's backend
+    cut (issue #1406): an embed request with more than 2 inputs answers 504."""
+    with _serve_mock(MOCK_EMBED_MAX_INPUTS="2") as url:
+        yield url
 
 
 @pytest.fixture(scope="session")
@@ -170,6 +192,7 @@ def _ingest(
     extra: tuple[str, ...] = (),
     *,
     publish: bool = False,
+    expect_ok: bool = True,
 ) -> list[dict]:
     from mainframe_rag.ingest import run_ingest
 
@@ -209,7 +232,12 @@ def _ingest(
     rc = run_ingest.main(
         ["--src", str(corpus), "--progress", str(progress), "--workers", "1", *extra]
     )
-    assert rc == 0, f"ingest into {collection} failed"
+    if expect_ok:
+        assert rc == 0, f"ingest into {collection} failed"
+    else:
+        assert rc != 0, f"ingest into {collection} was expected to fail"
+    if not progress.exists():
+        return []
     return [json.loads(line) for line in progress.read_text().splitlines() if line.strip()]
 
 
@@ -419,11 +447,12 @@ def test_alias_publish_rekeys_manifest_across_clone(qdrant_url, corpus, tmp_path
     second = _ingest(monkeypatch, qdrant_url, PUBLISH_ALIAS, local, progress)
     # The progress file is append-only: the second run's records are the tail.
     second_records = second[len(first) :]
-    # Completion markers certify their own target_collection, so the cloned
-    # staging re-embeds the walked corpus (never a cross-generation skip):
-    # all four docs upsert. Before the F5 fix this run aborted instead —
-    # the un-rekeyed manifest read as legacy during the inner preflight.
-    assert sorted(r["status"] for r in second_records) == ["upserted"] * 4
+    # Issue #1372 contract change: the three unchanged documents are
+    # carried from live into the cloned staging, with no parse and no
+    # inventory record, so only the new document upserts. Before the F5 fix
+    # this run aborted instead — the un-rekeyed manifest read as legacy
+    # during the inner preflight.
+    assert [(r["doc_id"], r["status"]) for r in second_records] == [("SA22-8888-02", "upserted")]
 
     settings = Settings(
         _env_file=None,
@@ -450,6 +479,222 @@ def test_alias_publish_rekeys_manifest_across_clone(qdrant_url, corpus, tmp_path
             "widget-guide",
         }
     finally:
+        client.close()
+
+
+CARRY_ALIAS = "sim-carry"
+
+
+def test_alias_publish_carries_unchanged_documents_on_real_server(
+    qdrant_url, mock_url, corpus, tmp_path, monkeypatch
+):
+    """Issue #1372 on the real server with the vLLM-shaped embed path: after
+    a corpus addition, only the new document is embedded. The second run's
+    endpoint returns different vectors under the same declared model and
+    revision (the URL is outside the contract), so a re-embedded old document
+    would show. Old documents keep the retained old physical's exact ids,
+    payloads and vectors; the catalog lists every revision; the seal
+    verifies; the next run is already live; a further addition carries from a
+    carried generation; --reingest re-embeds everything."""
+    from qdrant_client import QdrantClient
+    from scripts.make_synthetic_pdf import build
+
+    from mainframe_rag.config import Settings
+    from mainframe_rag.ingest.catalog import read_source_catalog
+    from mainframe_rag.ingest.publish import verify_publication_seal
+    from mainframe_rag.ingest.qdrant_io import resolve_live_collection
+
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    monkeypatch.setenv("INGEST_ALIAS_PUBLISH", "true")
+    cache = _bm25_cache_dir()
+    _drop_publish_fixture(qdrant_url, CARRY_ALIAS)
+    local = tmp_path / "carry-corpus"
+    local.mkdir()
+    for pdf in corpus.iterdir():
+        shutil.copy(pdf, local / pdf.name)
+    progress = tmp_path / "inv.jsonl"
+
+    # A second endpoint: same API and model name, different (negated) vectors.
+    with monkeypatch.context() as patch:
+        patch.setenv("MOCK_DIM", str(MOCK_DIM))
+        other = importlib.util.module_from_spec(MOCK_SPEC)
+        MOCK_SPEC.loader.exec_module(other)
+    original_embed = other._embed
+    other_calls: list[str] = []
+
+    def other_embed(text):
+        other_calls.append(text)
+        return [-x for x in original_embed(text)]
+
+    other._embed = other_embed
+    server = other.ThreadingHTTPServer(("127.0.0.1", 0), other.Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    other_url = f"http://127.0.0.1:{server.server_address[1]}"
+    settings = Settings(_env_file=None, qdrant_url=qdrant_url, qdrant_collection=CARRY_ALIAS,
+                        embed_mode="hash", allow_hash_mode=True)
+    client = QdrantClient(url=qdrant_url, timeout=30)
+
+    def run(url, *extra):
+        return _ingest(monkeypatch, qdrant_url, CARRY_ALIAS, local, progress, embed="vllm",
+                       mock_url=url, bm25_cache=cache, extra=extra)
+
+    def live():
+        physical, _ = resolve_live_collection(client, settings)
+        return physical
+
+    def stored(physical):
+        out = {}
+        offset = None
+        while True:
+            page, offset = client.scroll(physical, limit=256, offset=offset,
+                                         with_payload=True, with_vectors=True)
+            for p in page:
+                out[p.id] = (p.payload, p.vector)
+            if offset is None or not page:
+                return out
+
+    def by_doc(points, doc_ids):
+        return {pid: v for pid, v in points.items() if v[0]["doc_id"] in doc_ids}
+
+    def carried_from(physical):
+        markers = {}
+        offset = None
+        while True:
+            page, offset = client.scroll(physical + "__completions", limit=256, offset=offset,
+                                         with_payload=True)
+            for p in page:
+                if (p.payload or {}).get("doc_id"):
+                    markers.setdefault(p.payload["doc_id"], []).append(
+                        (p.payload["target_collection"], p.payload.get("carried_from")))
+            if offset is None or not page:
+                return markers
+
+    try:
+        first = run(mock_url)
+        assert sorted(r["status"] for r in first) == ["upserted"] * 3
+        gen1 = live()
+        old_docs = {"SA22-0000-00", "SA22-7777-01", "widget-guide"}
+        gen1_points = stored(gen1)
+        assert other_calls == []
+
+        build(local / "SA22-8888-02.pdf", doc_id="SA22-8888-02",
+              title="Synthetic Data Set Utility Reference", message_id="IEC900I")
+        second = run(other_url)[len(first):]
+        assert [(r["doc_id"], r["status"]) for r in second] == [("SA22-8888-02", "upserted")]
+        gen2 = live()
+        assert gen2 != gen1
+        gen2_points = stored(gen2)
+        assert by_doc(gen2_points, old_docs) == by_doc(gen1_points, old_docs)
+        new_points = by_doc(gen2_points, {"SA22-8888-02"})
+        assert new_points and len(other_calls) == second[0]["chunks"] == len(new_points)
+        assert stored(gen1) == gen1_points  # the retained old physical is untouched
+        markers = carried_from(gen2)
+        assert {d: markers[d] for d in old_docs} == {d: [(gen2, gen1)] for d in old_docs}
+        assert markers["SA22-8888-02"] == [(gen2, None)]
+        assert len(read_source_catalog(client, gen2 + "__completions")) == 4
+        assert verify_publication_seal(client, gen2 + "__completions")
+
+        before = len(progress.read_text().splitlines())
+        run(other_url)
+        assert live() == gen2 and len(progress.read_text().splitlines()) == before
+
+        build(local / "SA22-9999-03.pdf", doc_id="SA22-9999-03",
+              title="Synthetic Access Method Reference", message_id="IEC901I")
+        calls_before = len(other_calls)
+        third = run(other_url)[before:]
+        assert [(r["doc_id"], r["status"]) for r in third] == [("SA22-9999-03", "upserted")]
+        gen3 = live()
+        carried = old_docs | {"SA22-8888-02"}
+        assert by_doc(stored(gen3), carried) == by_doc(gen2_points, carried)
+        markers = carried_from(gen3)
+        assert {d: markers[d] for d in carried} == {d: [(gen3, gen2)] for d in carried}
+        assert len(other_calls) - calls_before == third[0]["chunks"]
+        assert verify_publication_seal(client, gen3 + "__completions")
+
+        lines = len(progress.read_text().splitlines())
+        forced = run(other_url, "--reingest")[lines:]
+        assert sorted(r["status"] for r in forced) == ["upserted"] * 5
+        gen4 = live()
+        gen4_points = stored(gen4)
+        assert all(v[1]["dense"] != gen1_points[pid][1]["dense"]
+                   for pid, v in by_doc(gen4_points, old_docs).items())
+        assert all(m[1] is None for ms in carried_from(gen4).values() for m in ms)
+    finally:
+        server.shutdown()
+        server.server_close()
+        client.close()
+        _drop_publish_fixture(qdrant_url, CARRY_ALIAS)
+
+
+@pytest.mark.parametrize("dim", [32, 1024, 4096])
+def test_points_api_clone_reads_vectors_back_bit_identical(qdrant_url, dim):
+    """Issue #1372 premise for the carry seal guard: a COSINE vector that the
+    points API reads back and re-upserts (`clone_collection`) must read back
+    bit-identical, chained over two clones, so a clone's content seal under
+    the source build's binding equals the source's own. Proven for the pinned
+    image on this host's CPU; Qdrant normalises on insert, so a last-bit
+    difference would show here as a digest mismatch."""
+    import random
+
+    from qdrant_client import QdrantClient, models
+
+    from mainframe_rag.config import Settings
+    from mainframe_rag.ingest.qdrant_io import clone_collection, collection_vector_configs
+    from mainframe_rag.ingest.seal import data_seal
+
+    rng = random.Random(1372 + dim)
+    names = [f"sim-bitstab-{dim}-{tag}-{uuid.uuid4().hex[:8]}" for tag in ("a", "b", "c")]
+    settings = Settings(_env_file=None, qdrant_url=qdrant_url, qdrant_collection=names[0],
+                        embed_mode="hash", allow_hash_mode=True)
+    client = QdrantClient(url=qdrant_url, timeout=60)
+    count = 3000 if dim < 4096 else 1500
+    try:
+        vectors_config, sparse_config = collection_vector_configs(dim)
+        client.create_collection(names[0], vectors_config=vectors_config,
+                                 sparse_vectors_config=sparse_config, on_disk_payload=True)
+        points = []
+        for i in range(count):
+            dense = [rng.gauss(0.0, 1.0) for _ in range(dim)]
+            if i % 2 == 0:  # half pre-normalised (the embedder's output), half raw
+                norm = sum(x * x for x in dense) ** 0.5
+                dense = [x / norm for x in dense]
+            indices = sorted(rng.sample(range(1, 2**31 - 1), rng.randint(1, 40)))
+            points.append(models.PointStruct(
+                id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"bitstab|{dim}|{i}")),
+                vector={"dense": dense, "bm25": models.SparseVector(
+                    indices=indices, values=[rng.uniform(0.01, 9.0) for _ in indices])},
+                payload={"doc_id": f"d{i % 7}", "text": f"chunk {i}"},
+            ))
+        for start in range(0, count, 250):
+            client.upsert(names[0], points=points[start:start + 250], wait=True)
+        clone_collection(client, settings, names[0], names[1])
+        clone_collection(client, settings, names[1], names[2])
+
+        def stored(name):
+            out = {}
+            offset = None
+            while True:
+                page, offset = client.scroll(name, limit=500, offset=offset,
+                                             with_payload=False, with_vectors=True)
+                for p in page:
+                    out[p.id] = (tuple(p.vector["dense"]), tuple(p.vector["bm25"].indices),
+                                 tuple(p.vector["bm25"].values))
+                if offset is None or not page:
+                    return out
+
+        first, second, third = (stored(n) for n in names)
+        assert len(first) == count
+        differing = sum(1 for pid, vec in first.items() if second[pid] != vec or third[pid] != vec)
+        assert differing == 0, f"{differing} of {count} points changed bits across the clone"
+        # The carry guard's own computation: each copy under the source's binding.
+        digests = {data_seal(client, n, build_id="b" * 32, alias="alias", physical=names[0],
+                             gen_fp="g" * 16, corpus_fp="c" * 12)["sha256"] for n in names}
+        assert len(digests) == 1
+    finally:
+        for name in names:
+            with suppress(Exception):
+                client.delete_collection(name)
         client.close()
 
 
@@ -1091,6 +1336,127 @@ def test_vllm_shaped_embed_variant(qdrant_url, mock_url, corpus, tmp_path, monke
             # The sim agent leaves RERANK_ENABLED at its default (off).
             "rerank": None,
         }
+
+
+def _dense_by_text(qdrant_url: str, alias: str) -> dict[str, list[float]]:
+    """Every stored point of the alias's live generation: chunk text -> dense vector."""
+    from qdrant_client import QdrantClient
+
+    client = QdrantClient(url=qdrant_url, timeout=30)
+    try:
+        aliases = {a.alias_name: a.collection_name for a in client.get_aliases().aliases}
+        assert alias in aliases, f"{alias} is not published: {sorted(aliases)}"
+        live = aliases[alias]
+        stored: dict[str, list[float]] = {}
+        offset = None
+        while True:
+            page, offset = client.scroll(live, limit=256, offset=offset,
+                                         with_payload=True, with_vectors=True)
+            for point in page:
+                stored[point.payload["text"]] = point.vector["dense"]
+            if offset is None or not page:
+                return stored
+    finally:
+        client.close()
+
+
+def test_bounded_embed_requests_ingest_through_the_gateway_cut(
+    qdrant_url, mock_url, capped_mock_url, corpus, tmp_path, monkeypatch
+):
+    """Issue #1406: behind a gateway that cuts any embed request over 2
+    inputs, one request per document (the pre-#1406 shape) fails ingest,
+    while EMBED_REQUEST_MAX_INPUTS=2 ingests every document. The stored
+    chunks and dense vectors equal an unbounded run's against the uncut
+    endpoint: request splitting changes nothing that is stored."""
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    cache = _bm25_cache_dir()
+    unbounded = {"EMBED_REQUEST_MAX_INPUTS": "256", "EMBED_REQUEST_MAX_CHARS": "1000000"}
+
+    for name, value in unbounded.items():
+        monkeypatch.setenv(name, value)
+    _ingest(monkeypatch, qdrant_url, CAPPED_ALIAS, corpus, tmp_path / "cut.jsonl",
+            embed="vllm", mock_url=capped_mock_url, bm25_cache=cache, publish=True,
+            expect_ok=False)
+
+    reference = _ingest(monkeypatch, qdrant_url, CAPPED_REF_ALIAS, corpus, tmp_path / "ref.jsonl",
+                        embed="vllm", mock_url=mock_url, bm25_cache=cache, publish=True)
+    assert [r["status"] for r in reference] == ["upserted"] * 3
+
+    monkeypatch.setenv("EMBED_REQUEST_MAX_INPUTS", "2")
+    bounded = _ingest(monkeypatch, qdrant_url, CAPPED_ALIAS, corpus, tmp_path / "bounded.jsonl",
+                      embed="vllm", mock_url=capped_mock_url, bm25_cache=cache, publish=True)
+    assert [r["status"] for r in bounded] == ["upserted"] * 3
+
+    expected = _dense_by_text(qdrant_url, CAPPED_REF_ALIAS)
+    assert len(expected) > 2 * len(bounded), "the corpus must need more than one request per document"
+    assert _dense_by_text(qdrant_url, CAPPED_ALIAS) == expected
+
+
+@pytest.mark.parametrize("policy", [{}, {"qdrant_shard_number": 1, "qdrant_replication_factor": 1,
+                                         "qdrant_write_consistency_factor": 1}], ids=["unset", "1/1/1"])
+def test_clone_of_4096_dim_points_fits_the_default_request_limit(qdrant_url, policy):
+    """Issue #1379: at the production 4096 dimensions one 1000-point scan page
+    is about 52 MB of upsert JSON, over the pinned server's default 32 MiB
+    request limit, so the staging clone was rejected. With default settings
+    (scan page 1000, default copy request budget) the clone of more than one
+    page completes, and the copy holds exactly the source's ids, vectors and
+    payloads."""
+    import random
+
+    from qdrant_client import QdrantClient, models
+
+    from mainframe_rag.config import Settings
+    from mainframe_rag.ingest.qdrant_io import clone_collection, collection_vector_configs
+
+    dim, count = 4096, 1200
+    rng = random.Random(1379)
+    src, dst = (f"sim-clone-bytes-{tag}-{uuid.uuid4().hex[:8]}" for tag in ("src", "dst"))
+    settings = Settings(_env_file=None, qdrant_url=qdrant_url, qdrant_collection=src,
+                        embed_mode="hash", allow_hash_mode=True, **policy)
+    assert settings.ingest_scan_page_size == 1000  # the default page, not a workaround
+    client = QdrantClient(url=qdrant_url, timeout=120)
+    try:
+        vectors_config, sparse_config = collection_vector_configs(dim)
+        client.create_collection(src, vectors_config=vectors_config,
+                                 sparse_vectors_config=sparse_config, on_disk_payload=True)
+        for start in range(0, count, 100):
+            batch = []
+            for i in range(start, min(start + 100, count)):
+                dense = [rng.gauss(0.0, 1.0) for _ in range(dim)]
+                norm = sum(x * x for x in dense) ** 0.5
+                indices = sorted(rng.sample(range(1, 2**31 - 1), rng.randint(20, 120)))
+                batch.append(models.PointStruct(
+                    id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"clone-bytes|{i}")),
+                    vector={"dense": [x / norm for x in dense], "bm25": models.SparseVector(
+                        indices=indices, values=[rng.uniform(0.01, 9.0) for _ in indices])},
+                    payload={"doc_id": f"d{i % 7}", "text": f"chunk {i} " + "x" * 1500},
+                ))
+            client.upsert(src, points=batch, wait=True)
+
+        clone_collection(client, settings, src, dst)
+
+        assert client.count(dst, exact=True).count == count
+        offset, seen = None, 0
+        while True:
+            page, offset = client.scroll(src, limit=200, offset=offset,
+                                         with_payload=True, with_vectors=True)
+            copies = {p.id: p for p in client.retrieve(dst, [p.id for p in page],
+                                                       with_payload=True, with_vectors=True)}
+            for point in page:
+                copy = copies[point.id]
+                assert copy.vector["dense"] == point.vector["dense"]
+                assert copy.vector["bm25"].indices == point.vector["bm25"].indices
+                assert copy.vector["bm25"].values == point.vector["bm25"].values
+                assert copy.payload == point.payload
+            seen += len(page)
+            if offset is None or not page:
+                break
+        assert seen == count
+    finally:
+        for name in (src, dst):
+            with suppress(Exception):
+                client.delete_collection(name)
+        client.close()
 
 
 def test_361_inplace_snapshot_restore_keeps_coexisting_revisions(qdrant_url, tmp_path, monkeypatch):
@@ -1966,6 +2332,561 @@ def test_retained_content_seal_detects_real_stored_content_loss(qdrant_url, tmp_
     client = QdrantClient(url=qdrant_url, timeout=30)
     try:
         _exercise_retained_content_seal(tmp_path, monkeypatch, client, PUBLISH_ALIAS, damage)
+    finally:
+        client.close()
+        _drop_publish_fixture(qdrant_url)
+
+
+def test_retained_snapshot_disposal_on_real_server(qdrant_url, tmp_path, monkeypatch):
+    """#1373 PR 1 on the pinned server: three published generations, list them
+    with snapshot sizes, delete the oldest retained generation's snapshots,
+    kill the process after the first delete, rerun, then prove that live and
+    kept snapshots, every collection and control record are unchanged and
+    that an ordinary ingest and publication still succeed."""
+    import time
+
+    from qdrant_client import QdrantClient
+
+    from mainframe_rag.ingest import generations
+    from mainframe_rag.ingest.publish import verify_publication_seal
+    from tests.helpers_publication_lifecycle import TEXTS, _records, _write_source
+
+    _drop_publish_fixture(qdrant_url)
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    for name, text in TEXTS.items():
+        _write_source(corpus, name, text)
+    progress = tmp_path / "progress.jsonl"
+    monkeypatch.setenv("ALLOW_HASH_MODE", "true")
+    monkeypatch.setenv("EMBED_MODE", "hash")
+    monkeypatch.setenv("DENSE_DIM", "256")
+    monkeypatch.setenv("EMBED_MODEL_REVISION", "")
+    monkeypatch.setenv("INGEST_ALIAS_PUBLISH", "true")
+    client = QdrantClient(url=qdrant_url, timeout=30)
+
+    def target():
+        return next(a.collection_name for a in client.get_aliases().aliases if a.alias_name == PUBLISH_ALIAS)
+
+    def snapshots(physical):
+        return sorted(s.name for s in client.list_snapshots(physical))
+
+    def collections():
+        return {c.name for c in client.get_collections().collections if c.name.startswith(PUBLISH_ALIAS)}
+
+    def cli(*argv):
+        lines: list[str] = []
+        rc = generations.main(list(argv), out=lines.append)
+        return rc, lines
+
+    try:
+        physicals = []
+        for extra in ("gamma", "delta", None):
+            _ingest(monkeypatch, qdrant_url, PUBLISH_ALIAS, corpus, progress)
+            physicals.append(target())
+            if extra:
+                _write_source(corpus, extra, f"The {extra} reactor uses the {extra} cooling channel.")
+        p1, p2, p3 = physicals
+        assert len(set(physicals)) == 3
+        # The swap snapshots only the superseded physical: give live one too, and G1 a
+        # second (a distinct name needs a later second) so a mid-run crash is not vacuous.
+        client.create_snapshot(p3, wait=True)
+        time.sleep(1.2)
+        client.create_snapshot(p1, wait=True)
+        before = {p: snapshots(p) for p in physicals}
+        assert [len(before[p]) for p in physicals] == [2, 1, 1]
+        # #1408: an operator's pre-change snapshot of G1's control collection
+        # (runbook step 1 takes one per collection). It is never disposed.
+        control1 = p1 + "__completions"
+        client.create_snapshot(control1, wait=True)
+        control_before = client.list_snapshots(control1)
+        assert len(control_before) == 1 and control_before[0].size > 0
+        control_name, control_bytes = control_before[0].name, control_before[0].size
+
+        rc, lines = cli("list", "--progress", str(progress), "--format", "json")
+        assert rc == 0
+        rows = [json.loads(line) for line in lines]
+        listed = {r["generation"]["physical"]: r["generation"] for r in rows if "generation" in r}
+        assert set(listed) == set(physicals)
+        assert [listed[p]["phase"] for p in physicals] == ["retained", "retained", "live"]
+        assert listed[p2]["reasons"] == ["KEEP_N"] and listed[p1]["disposable"]
+        assert (listed[p2]["rank"], listed[p1]["rank"]) == (1, 2)
+        g1 = listed[p1]["build_id"]
+        assert sorted(s["name"] for s in listed[p1]["snapshots"]) == before[p1]
+        assert all(s["size_bytes"] > 0 and len(s["checksum"]) == 64 for s in listed[p1]["snapshots"])
+        assert listed[p1]["size"]["data_bytes"] is None
+        assert listed[p1]["size"]["snapshot_bytes"] == sum(s["size_bytes"] for s in listed[p1]["snapshots"])
+        assert rows[-1]["summary"]["peers_complete"] is True
+        assert [s["name"] for s in listed[p1]["control_snapshots"]] == [control_name]
+        assert control_name not in {s["name"] for s in listed[p1]["snapshots"]}
+        assert listed[p1]["size"]["control_snapshot_bytes"] == control_bytes
+        rc, text = cli("list", "--progress", str(progress))
+        assert rc == 0
+        assert [line for line in text if control_name in line] == [(
+            f"  CONTROL_SNAPSHOT peer 0 ({generations.endpoint_label(qdrant_url)}) {control1} {control_name} "
+            f"{control_bytes} bytes created {control_before[0].creation_time}; "
+            "retained (control collection, never disposed)")]
+
+        kept = {p: (_records(client, p), _records(client, p + "__completions")) for p in physicals}
+        aliases = {a.alias_name: a.collection_name for a in client.get_aliases().aliases}
+        all_collections = collections()
+
+        rc, lines = cli("dispose-snapshots", "--progress", str(progress), "--build-id", listed[p2]["build_id"],
+                        "--execute", "--recovery-ref", "CHG-SIM")
+        assert rc == generations.EXIT_REFUSED
+        rc, lines = cli("dispose-snapshots", "--progress", str(progress), "--build-id", g1)
+        assert rc == 0 and any(line.startswith("DRY RUN") for line in lines)
+        assert snapshots(p1) == before[p1]
+        assert any(line.startswith("  RETAIN ") and control_name in line for line in lines)
+        assert not any(line.startswith("  DELETE ") and control_name in line for line in lines)
+
+        receipt = tmp_path / "crash.txt"
+        log = tmp_path / "crash.log"
+        with log.open("w") as output:
+            process = subprocess.Popen(
+                [sys.executable, "-m", "tests.helpers_ingest_crash_worker", "generations-crash",
+                 "--receipt", str(receipt), "--", "dispose-snapshots", "--progress", str(progress),
+                 "--build-id", g1, "--execute", "--recovery-ref", "CHG-SIM"],
+                cwd=REPO_ROOT, env=_checkout_env(), stdout=output, stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+            assert process.wait(timeout=120) == 86, log.read_text()
+        assert receipt.read_text() == "snapshot-delete"
+        assert len(snapshots(p1)) == 1  # one deleted, the run died before the next
+
+        rc, lines = cli("dispose-snapshots", "--progress", str(progress), "--build-id", g1,
+                        "--execute", "--recovery-ref", "CHG-SIM")
+        assert rc == 0, lines
+        assert snapshots(p1) == []
+        assert snapshots(control1) == [control_name]
+        assert lines[-1].startswith("DONE deleted 1 data snapshot(s), ")
+        assert (f"verified on all 1 peer(s): 0 data snapshots of the named builds remain; 1 control "
+                f"snapshot(s), {control_bytes} bytes, of the named builds remain") in lines[-1]
+        assert snapshots(p2) == before[p2] and snapshots(p3) == before[p3]
+        assert collections() == all_collections
+        assert {a.alias_name: a.collection_name for a in client.get_aliases().aliases} == aliases
+        assert {p: (_records(client, p), _records(client, p + "__completions")) for p in physicals} == kept
+        assert verify_publication_seal(client, p1 + "__completions")
+        assert verify_publication_seal(client, p2 + "__completions")
+        rc, lines = cli("dispose-snapshots", "--progress", str(progress), "--build-id", g1,
+                        "--execute", "--recovery-ref", "CHG-SIM")
+        assert rc == 0 and any("DONE deleted 0" in line for line in lines)
+        record = generations.disposal_record_path(progress, PUBLISH_ALIAS).read_text().splitlines()
+        # Audit only: the killed run recorded its intent but not the outcome.
+        assert [json.loads(line)["event"] for line in record] == [
+            "planned", "deleting", "planned", "deleting", "deleted", "done", "planned", "done"]
+
+        # The next ordinary operations: a corpus addition publishes, a steady rerun writes nothing.
+        _write_source(corpus, "epsilon", "The epsilon reactor uses the upper cooling channel.")
+        _ingest(monkeypatch, qdrant_url, PUBLISH_ALIAS, corpus, progress)
+        p4 = target()
+        assert p4 not in physicals
+        published = (_records(client, p4), _records(client, p4 + "__completions"))
+        steady = collections()
+        _ingest(monkeypatch, qdrant_url, PUBLISH_ALIAS, corpus, progress)
+        assert target() == p4 and collections() == steady
+        assert (_records(client, p4), _records(client, p4 + "__completions")) == published
+        rc, lines = cli("list", "--progress", str(progress), "--format", "json")
+        after = {r["generation"]["physical"]: r["generation"] for r in map(json.loads, lines) if "generation" in r}
+        assert after[p1]["snapshots"] == [] and after[p1]["phase"] == "retained"
+        assert [s["name"] for s in after[p1]["control_snapshots"]] == [control_name]
+        assert after[p3]["phase"] == "retained" and after[p4]["live"]
+    finally:
+        # A collection delete orphans its snapshot files (v1.19.2): remove them first.
+        with suppress(Exception):
+            for desc in client.get_collections().collections:
+                if desc.name.startswith(PUBLISH_ALIAS):
+                    for s in client.list_snapshots(desc.name):
+                        client.delete_snapshot(desc.name, s.name, wait=True)
+        client.close()
+        _drop_publish_fixture(qdrant_url)
+
+
+def _publish_env(monkeypatch):
+    monkeypatch.setenv("ALLOW_HASH_MODE", "true")
+    monkeypatch.setenv("EMBED_MODE", "hash")
+    monkeypatch.setenv("DENSE_DIM", "256")
+    monkeypatch.setenv("EMBED_MODEL_REVISION", "")
+    monkeypatch.setenv("INGEST_ALIAS_PUBLISH", "true")
+
+
+@pytest.mark.parametrize("retired", ["newest-marker", "oldest-marker"])
+def test_a_retire_only_publication_ranks_after_its_predecessor(qdrant_url, tmp_path, monkeypatch, retired):
+    """#1373 review N7 on the pinned server. The keep guard orders retained
+    generations by their newest completion-marker time. A staging clone
+    copies live's markers verbatim and a retire-only publication embeds
+    nothing, so it must be shown that such a publication still ranks after
+    its predecessor: also when the retired document held the predecessor's
+    newest marker (an inversion, not only a tie, would otherwise follow)."""
+    from qdrant_client import QdrantClient
+
+    from mainframe_rag.ingest import generations
+    from tests.helpers_publication_lifecycle import TEXTS, _write_source
+
+    _drop_publish_fixture(qdrant_url)
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    for name, text in {**TEXTS, "gamma": "The green reactor uses the eastern cooling channel."}.items():
+        _write_source(corpus, name, text)
+    progress = tmp_path / "progress.jsonl"
+    _publish_env(monkeypatch)
+    client = QdrantClient(url=qdrant_url, timeout=30)
+
+    def target():
+        return next(a.collection_name for a in client.get_aliases().aliases if a.alias_name == PUBLISH_ALIAS)
+
+    def markers(physical):
+        points, _ = client.scroll(physical + "__completions", limit=100, with_payload=True)
+        return [p.payload for p in points if "expected_chunks" in (p.payload or {})]
+
+    try:
+        _ingest(monkeypatch, qdrant_url, PUBLISH_ALIAS, corpus, progress)
+        first = target()
+        before = markers(first)
+        assert len(before) == 3 and len({m["finished_at"] for m in before}) == 3
+        ordered = sorted(before, key=lambda m: m["finished_at"])
+        doc = (ordered[-1] if retired == "newest-marker" else ordered[0])["doc_id"]
+        (corpus / f"{doc}.pdf").unlink()
+        _ingest(monkeypatch, qdrant_url, PUBLISH_ALIAS, corpus, progress, extra=("--retire-doc", doc))
+        second = target()
+        assert second != first
+        after = markers(second)
+        assert {m["doc_id"] for m in after} == {m["doc_id"] for m in before} - {doc}
+        # Every marker of the retire-only generation is its own, written by this publication.
+        assert all(m["target_collection"] == second for m in after)
+        assert min(m["finished_at"] for m in after) > max(m["finished_at"] for m in before)
+        newest_first, _ = generations._marker_summary(client, first + "__completions", 100)
+        newest_second, _ = generations._marker_summary(client, second + "__completions", 100)
+        assert newest_first == ordered[-1]["finished_at"] and newest_second > newest_first
+    finally:
+        client.close()
+        _drop_publish_fixture(qdrant_url)
+
+
+def test_data_disposal_lifecycle_on_real_server(qdrant_url, mock_url, tmp_path, monkeypatch, capsys):
+    """#1373 on the pinned server, disposal (PR 2) and the reader (PR 3),
+    with nothing patched in the product: the release's own constant lets the
+    module CLI execute. Exact reads go through the real agent app at every
+    stop: a build that is `retiring` (both immutable aliases and its stored
+    text still present) or `retired` is the fixed 404, the kept and live
+    builds read back their stored text, and search and answers on the live
+    alias keep working. Three published generations; the
+    oldest is disposed of with the process killed after each of the first
+    four steps and rerun. Then stored content is inspected, not metadata:
+    the data collection, its alias and snapshots are gone and stay gone if
+    the name is recreated; the control collection is byte-equal plus a
+    retired tombstone; the kept and live generations are byte-equal and
+    verify against their seals; and the next ordinary operations succeed
+    (a corpus addition, a steady rerun, a republication of the disposed
+    build's corpus, which gets a suffixed name)."""
+    import time
+
+    from qdrant_client import QdrantClient, models
+
+    from mainframe_rag.ingest import build, generations
+    from mainframe_rag.ingest.build import build_aliases
+    from mainframe_rag.ingest.disposal import data_disposal_record_path as disposal_record
+    from mainframe_rag.ingest.publish import (
+        publication_metadata_point_id,
+        verify_build_catalog,
+        verify_publication_seal,
+    )
+    from mainframe_rag.ingest.retirement import decode_tombstone, tombstone_point_id
+    from tests.helpers_publication_lifecycle import TEXTS, _records, _write_source
+
+    _drop_publish_fixture(qdrant_url)
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    for name, text in TEXTS.items():
+        _write_source(corpus, name, text)
+    progress = tmp_path / "progress.jsonl"
+    _publish_env(monkeypatch)
+    client = QdrantClient(url=qdrant_url, timeout=30)
+    stopped = "2026-11-28T10:00:00Z"
+
+    def aliases():
+        return {a.alias_name: a.collection_name for a in client.get_aliases().aliases
+                if a.alias_name.startswith(PUBLISH_ALIAS)}
+
+    def target():
+        return aliases()[PUBLISH_ALIAS]
+
+    def snapshots(physical):
+        return sorted(s.name for s in client.list_snapshots(physical))
+
+    def collections():
+        return {c.name for c in client.get_collections().collections if c.name.startswith(PUBLISH_ALIAS)}
+
+    def cli(*argv):
+        lines: list[str] = []
+        rc = generations.main(list(argv), out=lines.append)
+        return rc, lines
+
+    def listed():
+        rc, lines = cli("list", "--progress", str(progress), "--format", "json")
+        assert rc == 0
+        return {r["generation"]["physical"]: r["generation"] for r in map(json.loads, lines) if "generation" in r}
+
+    def stored_tombstone(control):
+        points = client.retrieve(control, ids=[tombstone_point_id(control)], with_payload=True)
+        return points[0].payload if points else None
+
+    unavailable = b'{"code":"evidence_unavailable","message":"the requested evidence is not available"}'
+    question = {"query": "amber reactor northern cooling channel"}
+
+    def minted():
+        """A search on the live alias through a fresh agent: the reference,
+        chunk id and text of its amber-reactor hit, from the wire."""
+        with _agent(monkeypatch, qdrant_url, mock_url, PUBLISH_ALIAS) as http:
+            response = http.post("/v1/search", json=question)
+            assert response.status_code == 200, response.text
+            hit = next(h for h in response.json()["hits"] if "amber" in h["text"])
+        assert hit["reference"]
+        return hit["reference"], hit["chunk_id"], hit["text"]
+
+    def exact(*references):
+        """Exact reads through a fresh agent (a new process would see the same)."""
+        with _agent(monkeypatch, qdrant_url, mock_url, PUBLISH_ALIAS) as http:
+            return [http.get(f"/v1/evidence/{reference}") for reference in references]
+
+    def stored_text(physical, chunk_id):
+        return client.retrieve(physical, [chunk_id], with_payload=True)[0].payload["text"]
+
+    def killed_after(step, *argv):
+        receipt = tmp_path / f"{step}.txt"
+        log = tmp_path / f"{step}.log"
+        with log.open("w") as output:
+            process = subprocess.Popen(
+                [sys.executable, "-m", "tests.helpers_ingest_crash_worker", "disposal-crash", "--step", step,
+                 "--receipt", str(receipt), "--", *argv],
+                cwd=REPO_ROOT, env=_checkout_env(), stdout=output, stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+            code = process.wait(timeout=180)
+        return code, (receipt.read_text() if receipt.exists() else None), log.read_text()
+
+    try:
+        physicals = []
+        refs = []
+        for extra in ("gamma", "delta", None):
+            _ingest(monkeypatch, qdrant_url, PUBLISH_ALIAS, corpus, progress)
+            physicals.append(target())
+            refs.append(minted())
+            if extra:
+                _write_source(corpus, extra, f"The {extra} reactor uses the {extra} cooling channel.")
+        p1, p2, p3 = physicals
+        c1, c2, c3 = (p + "__completions" for p in physicals)
+        client.create_snapshot(p3, wait=True)
+        time.sleep(1.2)
+        client.create_snapshot(p1, wait=True)  # an operator's second snapshot of the old generation
+        assert [len(snapshots(p)) for p in physicals] == [2, 1, 1]
+        gens = listed()
+        g1, g2 = gens[p1]["build_id"], gens[p2]["build_id"]
+        data_alias, control_alias = build_aliases(PUBLISH_ALIAS, g1)
+        # One reference per build, each naming its own build id; all three read back
+        # the text stored in their own generation while G1 and G2 are retained.
+        (ref1, chunk1, text1), (ref2, chunk2, text2), (ref3, chunk3, text3) = refs
+        assert len({ref1, ref2, ref3}) == 3 and "amber reactor" in text1
+        for physical, chunk, text in zip(physicals, (chunk1, chunk2, chunk3), (text1, text2, text3), strict=True):
+            assert stored_text(physical, chunk) == text
+        assert [(r.status_code, r.json().get("build_id"), r.json().get("text")) for r in exact(ref1, ref2, ref3)] == [
+            (200, g1, text1), (200, g2, text2), (200, gens[p3]["build_id"], text3)]
+
+        def others_still_read():
+            return [(r.status_code, r.json().get("text")) for r in exact(ref2, ref3)] == [(200, text2), (200, text3)]
+
+        def g1_refused():
+            (response,) = exact(ref1)
+            return response.status_code == 404 and response.content == unavailable
+        # The kept generation's unchanged documents were carried from the build being disposed of.
+        carried = [p for p, _ in _records(client, c2).values() if p.get("carried_from")]
+        assert carried and {p["carried_from"] for p in carried} == {p1}
+
+        control_before = _records(client, c1)
+        kept_before = {n: _records(client, n) for n in (p2, c2, p3, c3)}
+        aliases_before = aliases()
+        everything = collections()
+        untouched = (aliases_before, everything, {p: snapshots(p) for p in physicals})
+
+        def nothing_changed():
+            return (aliases(), collections(), {p: snapshots(p) for p in physicals}) == untouched and \
+                _records(client, c1) == control_before
+
+        # Dry run: the plan and its digest; nothing changes. The kept build is refused (keep-N).
+        dispose = ("dispose", "--progress", str(progress), "--build-id", g1)
+        rc, lines = cli(*dispose)
+        assert rc == 0 and any(f"kept and verified: {g2}" in line for line in lines), lines
+        digest = next(line.split()[-1] for line in lines if line.startswith("PLAN DIGEST "))
+        assert sum(line.strip().startswith("DELETE snapshot") for line in lines) == 2
+        rc, _ = cli("dispose", "--progress", str(progress), "--build-id", g2)
+        assert rc == generations.EXIT_REFUSED and "KEEP_N" in capsys.readouterr().err
+
+        # The documented command, `python -m`: each refusal keeps its own code and exit 4
+        # (review B1 of #1393), for the data disposal and for the two earlier commands.
+        def module(*argv):
+            return subprocess.run([sys.executable, "-m", "mainframe_rag.ingest.generations", *argv],
+                                  cwd=REPO_ROOT, env=_checkout_env(), capture_output=True, text=True,
+                                  stdin=subprocess.DEVNULL, timeout=180, check=False)
+
+        g3 = gens[p3]["build_id"]
+        for argv, code in (
+            (("dispose", "--progress", str(progress), "--build-id", g2), "E_NOT_DISPOSABLE: " + g2 + " (KEEP_N)"),
+            (("dispose", "--progress", str(progress), "--build-id", g3), "E_NOT_DISPOSABLE: " + g3 + " (LIVE)"),
+            (("dispose", "--progress", str(progress), "--build-id", g1, "--execute", "--plan-digest", digest,
+              "--readers-stopped", stopped), "E_RECOVERY_REF_REQUIRED"),
+            (("dispose", "--progress", str(progress), "--build-id", g1, "--plan-digest", "xyz"), "E_PLAN_DIGEST"),
+            (("dispose-snapshots", "--progress", str(progress), "--build-id", g2), "E_NOT_DISPOSABLE: " + g2 + " (KEEP_N)"),
+            (("dispose-snapshots", "--progress", str(progress), "--build-id", g3), "E_NOT_DISPOSABLE: " + g3 + " (LIVE)"),
+        ):
+            refused = module(*argv)
+            assert refused.returncode == generations.EXIT_REFUSED, (argv, refused.stderr[-400:])
+            assert f"FAIL: {code}" in refused.stderr, (argv, refused.stderr[-400:])
+        via_module = module("dispose", "--progress", str(progress), "--build-id", g1)
+        assert via_module.returncode == 0 and f"PLAN DIGEST {digest}" in via_module.stdout
+        assert module("list", "--progress", str(progress)).returncode == 0
+        # Another existing inventory elsewhere is not the alias's own (review N3).
+        foreign = tmp_path / "elsewhere" / "inventory.jsonl"
+        foreign.parent.mkdir()
+        foreign.write_text(progress.read_text())
+        unbound = module("dispose", "--progress", str(foreign), "--build-id", g1)
+        assert unbound.returncode == generations.EXIT_REFUSED and "E_PROGRESS_UNBOUND" in unbound.stderr
+        assert [p.name for p in foreign.parent.iterdir()] == ["inventory.jsonl"]
+        execute = (*dispose, "--execute", "--plan-digest", digest, "--readers-stopped", stopped,
+                   "--recovery-ref", "CHG-SIM", "--operator", "sim-op")
+        # The release's own constant allows the execution (the reader refuses tombstoned
+        # builds); the refusals above changed nothing.
+        assert build.READERS_REFUSE_TOMBSTONED_BUILDS is True
+        assert nothing_changed() and stored_tombstone(c1) is None
+
+        # S1, then death: the tombstone is stored, nothing is deleted yet.
+        code, at, log = killed_after("step_tombstone", *execute)
+        assert (code, at) == (86, "step_tombstone"), log
+        assert stored_tombstone(c1)["state"] == "retiring"
+        assert aliases() == aliases_before and collections() == everything and len(snapshots(p1)) == 2
+        # The window that was fail-open: both immutable aliases resolve and the old text is
+        # still stored, yet the agent refuses the retiring build; the others read on.
+        assert aliases()[data_alias] == p1 and stored_text(p1, chunk1) == text1
+        assert g1_refused() and others_still_read()
+        assert listed()[p1]["phase"] == "retiring" and listed()[p2]["rank"] == 1
+        with pytest.raises(RuntimeError, match="does not match its seal"):
+            verify_publication_seal(client, c1)  # the tombstone is inside the control seal: no rollback point
+        # S2, then death: only the data build alias is gone.
+        code, at, log = killed_after("step_alias", *execute)
+        assert (code, at) == (86, "step_alias"), log
+        assert aliases() == {k: v for k, v in aliases_before.items() if k != data_alias}
+        assert collections() == everything and len(snapshots(p1)) == 2
+        assert stored_text(p1, chunk1) == text1 and g1_refused() and others_still_read()
+        # S3, then death: the snapshots are gone, the collection is still there.
+        code, at, log = killed_after("step_snapshots", *execute)
+        assert (code, at) == (86, "step_snapshots"), log
+        assert snapshots(p1) == [] and collections() == everything
+        # S4, then death: the collection is gone, the tombstone still says retiring.
+        code, at, log = killed_after("step_collection", *execute)
+        assert (code, at) == (86, "step_collection"), log
+        assert collections() == everything - {p1} and stored_tombstone(c1)["state"] == "retiring"
+        assert listed()[p1]["phase"] == "retiring"
+        assert g1_refused() and others_still_read()
+        # The same command again, as documented (`python -m`, nothing patched), finishes;
+        # once more it reports and writes nothing.
+        finished = module(*execute)
+        assert finished.returncode == 0 and "DONE build" in finished.stdout, finished.stderr[-600:]
+        done = _records(client, c1)
+        again = module(*execute)
+        assert again.returncode == 0 and "ALREADY RETIRED" in again.stdout and _records(client, c1) == done
+        # The decided outcome for the disposed build; the kept and the live build read their
+        # stored text; search and an answer on the live alias work.
+        assert g1_refused() and others_still_read()
+        assert minted() == (ref3, chunk3, text3)
+        with _agent(monkeypatch, qdrant_url, mock_url, PUBLISH_ALIAS) as http:
+            answer = http.post("/v1/answer", json=question)
+            assert answer.status_code == 200 and answer.json()["answer"], answer.text
+
+        # Stored content after the disposal.
+        assert collections() == everything - {p1}
+        assert aliases() == {k: v for k, v in aliases_before.items() if k != data_alias}
+        assert aliases()[control_alias] == c1 and target() == p3
+        after = dict(done)
+        payload, _vector = after.pop(tombstone_point_id(c1))
+        assert after == control_before  # markers, manifest, receipt, catalog entries: payloads and vectors
+        assert decode_tombstone(payload, c1)["state"] == "retired"
+        assert (payload["build_id"], payload["data_collection"], payload["plan_digest"]) == (g1, p1, digest)
+        assert payload["keep"] == {"n": 1, "kept_build_ids": [g2], "below_keep_override": False}
+        assert (payload["readers_stopped_at"], payload["recovery_ref"], payload["operator"]) == (
+            stopped, "CHG-SIM", "sim-op")
+        assert len(payload["snapshots"]) == 2 and payload["data_points"] == 2
+        assert payload["completion"] == {"resumed": True, "readers_stopped_at": stopped, "operator": "sim-op",
+                                         "recovery_ref": "CHG-SIM", "kept_unverified": []}
+        audit = [json.loads(line)["event"] for line in
+                 disposal_record(progress, PUBLISH_ALIAS).read_text().splitlines()]
+        assert audit == ["started", "resumed", "resumed", "resumed", "resumed", "retired"]
+        assert payload["content_seal"] == control_before[publication_metadata_point_id(c1)][0]["content_seal"]
+        assert {n: _records(client, n) for n in (p2, c2, p3, c3)} == kept_before
+        assert snapshots(p2) == untouched[2][p2] and snapshots(p3) == untouched[2][p3]
+        for control in (c2, c3):  # the kept (carried from the disposed build) and the live generation
+            assert verify_publication_seal(client, control) and verify_build_catalog(client, control)
+        with pytest.raises(Exception, match="Not found"):
+            verify_publication_seal(client, c1)  # a retired build can never pass a seal check: its data is gone
+        gens = listed()
+        assert gens[p1]["phase"] == "retired" and gens[p1]["tombstone"]["state"] == "retired"
+        assert gens[p1]["points"] is None and gens[p1]["snapshots"] == []
+        assert gens[p2]["phase"] == "retained" and gens[p3]["live"]
+        # The layout preflight and the placement verifier read the stored state and pass.
+        env = {**_checkout_env(), "QDRANT_URL": qdrant_url, "QDRANT_COLLECTION": PUBLISH_ALIAS}
+        layout = subprocess.run(
+            [sys.executable, str(REPO_ROOT / "scripts/airgap/legacy_layout.py"), "check", "--collection", PUBLISH_ALIAS],
+            env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60, check=False)
+        assert layout.returncode == 0 and "LAYOUT ok" in layout.stdout, layout.stderr
+        placement = subprocess.run(
+            [sys.executable, str(REPO_ROOT / "scripts/verify_placement.py"), "--expect-single-node",
+             "--peer-url", qdrant_url],
+            env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=120, check=False)
+        assert placement.returncode == 0, placement.stdout + placement.stderr
+
+        # The next ordinary operations: a corpus addition publishes, a steady rerun writes nothing.
+        _write_source(corpus, "epsilon", "The epsilon reactor uses the upper cooling channel.")
+        _ingest(monkeypatch, qdrant_url, PUBLISH_ALIAS, corpus, progress)
+        p4 = target()
+        assert p4 not in physicals
+        published = (_records(client, p4), _records(client, p4 + "__completions"))
+        steady = collections()
+        _ingest(monkeypatch, qdrant_url, PUBLISH_ALIAS, corpus, progress)
+        assert target() == p4 and collections() == steady
+        assert (_records(client, p4), _records(client, p4 + "__completions")) == published
+        assert _records(client, c1) == done
+        assert g1_refused() and others_still_read()  # G3 is retained now, G2 still kept
+        # Republishing the disposed build's corpus derives its old name: the retired control
+        # reserves it, so the build gets a suffixed name and the tombstone is untouched.
+        for name in ("gamma", "delta", "epsilon"):
+            (corpus / f"{name}.pdf").unlink()
+        _ingest(monkeypatch, qdrant_url, PUBLISH_ALIAS, corpus, progress,
+                extra=("--retire-doc", "gamma", "--retire-doc", "delta", "--retire-doc", "epsilon"))
+        p5 = target()
+        assert p5 == p1 + "_1" and p1 not in collections()
+        assert _records(client, c1) == done
+        assert {p["doc_id"] for p, _ in _records(client, p5).values()} == set(TEXTS)
+        gens = listed()
+        assert gens[p5]["live"] and gens[p1]["phase"] == "retired" and gens[p4]["phase"] == "retained"
+        assert gens[p4]["rank"] == 1 and gens[p3]["rank"] == 2 and gens[p2]["rank"] == 3
+        # The republished corpus is a new build under a new name: its own reference reads its
+        # own stored text, and the old build id still resolves to nothing.
+        ref5, chunk5, text5 = minted()
+        assert ref5 != ref1 and chunk5 == chunk1 and text5 == text1 == stored_text(p5, chunk5)
+        (republished,) = exact(ref5)
+        assert (republished.status_code, republished.json()["build_id"]) == (200, gens[p5]["build_id"])
+        assert gens[p5]["build_id"] != g1 and g1_refused()
+
+        # Q2, directly: were the disposed name recreated, the server would list no snapshot of it.
+        client.create_collection(p1, vectors_config={"dense": models.VectorParams(size=4, distance=models.Distance.COSINE)})
+        try:
+            assert client.list_snapshots(p1) == []
+            # The old name recreated and its data build alias put back by hand: the tombstone
+            # in the kept control still decides, the old reference is never read from it.
+            client.update_collection_aliases([models.CreateAliasOperation(
+                create_alias=models.CreateAlias(collection_name=p1, alias_name=data_alias))])
+            assert aliases()[data_alias] == p1 and g1_refused()
+        finally:
+            client.update_collection_aliases([models.DeleteAliasOperation(
+                delete_alias=models.DeleteAlias(alias_name=data_alias))])
+            client.delete_collection(p1)
     finally:
         client.close()
         _drop_publish_fixture(qdrant_url)

@@ -120,6 +120,10 @@ models:
     # limit) and chunks kept per manual (1..10; applies to /v1/search too).
     # answerHitLimit: 16          # 8 before #1274
     # retrieveMaxChunksPerDoc: 5  # 3 before #1274
+    # Candidate selection (#1309) and neighbour expansion (#1314); absent
+    # keeps the Settings defaults (on since #1368). false switches one off.
+    # answerSelectEnabled: true
+    # answerExpandEnabled: true
     # Coding mode (#1276); absent keeps the Settings default (on). false
     # restores the pre-#1276 prompts and complexity for every request (the
     # c/hlasm/asm/metalc/clist fence handling is not part of the setting).
@@ -138,6 +142,12 @@ models:
     # the Settings default (shown, an estimate). Set the image_tokens the
     # site's `probe_gateway.py --probe-image` measured, rounded up.
     # imageTokenReserve: 6144
+    # Pasted-image limits at the agent (#1368); absent keeps the Settings
+    # defaults (shown). The Open WebUI caps and the docs Pipe valves stay at
+    # the defaults, so in Open WebUI only a lower value takes effect.
+    # chatImageMaxBytes: 5242880   # 1024..20971520
+    # chatImageMaxCount: 3         # 1..8
+    # chatImageMaxPixels: 4194304  # 4096..33554432
     # Empty model disables /v1/answer; when set, baseUrl is required.
     baseUrl: ""
     model: ""
@@ -376,6 +386,131 @@ openwebui:
     cidrs: []
     port: 443
 
+# Team tools (ADR-0010, #1075): read-only gateways offered only through Team
+# models on the Open WebUI instance; the Docs model stays tool-free (TD1).
+# Every gateway is default OFF; with all of them off nothing below renders
+# and every other object is byte-identical to a render without this block.
+# Enabling one also gives Open WebUI one OpenAI-compatible connection to
+# LiteLLM, limited to models.reasoning.model (TD3; id "team.<model>", visible
+# to admins only until an admin grants the Team model, docs/deploy.md), its
+# own per-leg key from gateway.apiKeySecretName (data key model.apiKeySecretKey,
+# always, even when the shared gateway.apiKeySecretKey is set) and the gateway as
+# an MCP tool server (TOOL_SERVER_CONNECTIONS). Task calls stay off (TD8).
+teamTools:
+  # Open WebUI group id (the UUID shown in the admin UI, not the name: v0.13.4
+  # matches tool-server grants by id) granted read on every team tool server.
+  # Empty: the tool servers are admin-only.
+  groupId: ""
+  model:
+    apiKeySecretKey: openwebui-llm-api-key
+    # LiteLLM endpoint for Open WebUI's egress policy. NetworkPolicy cannot
+    # match DNS names: list its CIDRs. Required when a team tool is enabled.
+    egress:
+      cidrs: []
+      port: 443
+  # Splunk gateway (ADR-0015, #1077): python -m mainframe_rag.gateways.splunk on
+  # the agent image, one replica (its D10 caps and per-caller limits are per
+  # pod), ClusterIP Service, NetworkPolicy (ingress from Open WebUI only;
+  # egress DNS, splunkEgress and, in oidc mode, idpEgress). Inputs are site
+  # files and Secret names, never chart defaults:
+  # - config: the gateway config JSON (templates, allowed_indexes, macros);
+  #   its backend.ca_file must be /etc/mainframe-rag/splunk-gateway/ca-bundle.crt;
+  # - caBundle: PEM of the CA behind the Splunk management port;
+  # - secretName: operator Secret with splunk-mcp-token, bearer-secret
+  #   (bearer mode) and optionally token-exchange-client-secret (oidc mode).
+  splunk:
+    enabled: false
+    # oidc (ADR-0010 caller verification) or bearer (named exception B2).
+    authMode: oidc
+    secretName: ""
+    config: ""
+    caBundle: ""
+    # Splunk management port (MCP Server app at /services/mcp).
+    splunkEgress:
+      cidrs: []
+      port: 8089
+    # IdP JWKS and token endpoints; oidc mode only, required there.
+    idpEgress:
+      cidrs: []
+      port: 443
+    resources:
+      requests:
+        cpu: 50m
+        memory: 128Mi
+      limits:
+        cpu: 500m
+        memory: 512Mi
+
+# Read-only z/OS dataset reads for the Docs chat (pilot; ADR-0012, #1294).
+# Default OFF; while off nothing below renders and every other object is
+# byte-identical to a render without this block. true deploys the FTP bridge
+# rag-mcp-ftp (the agent image, python -m mainframe_rag.mcp --transport http,
+# one replica: its logon breaker is per process and the site binds one
+# EgressIP to the label app: rag-mcp-ftp, which cluster-admin creates; the
+# chart never renders an EgressIP), a ClusterIP Service and a NetworkPolicy
+# (ingress from agent pods only; egress DNS plus ftp.hostIp on ftp.port and
+# ftp.passivePorts only), and sets ZOWE_MCP_* on the agent.
+# Refused at render (ADR-0012 D3): a role in openwebui.oidc.allowedRoles or
+# adminRoles that is not in approvedRoles; route.enabled=true;
+# networkPolicy.enabled=false; any networkPolicy.allowedNamespaces.
+# secretName: operator-created Secret, never values here: data keys ftp-user
+# and ftp-password (the dedicated READ-only ID). bridgeToken.secretName: a
+# separate Secret with data key bridge-token (the bearer the agent presents to
+# the bridge; its own rotation and readers).
+# Open WebUI off: accepted only with dryRun=true (no role list, no audit tag).
+# Open WebUI on: refused unless the shipped docs Pipe carries the audit tag (#1397).
+zosRead:
+  enabled: false
+  # true: the agent plans reads and logs them but never calls the bridge
+  # (ADR-0012 D8 dry run). The bridge still deploys, for the site probe.
+  dryRun: false
+  secretName: ""
+  bridgeToken:
+    secretName: ""
+  # The docs Pipe's keyed audit tag (ADR-0012 D3(d)): with reads on, Open
+  # WebUI gets RAG_ZOS_AUDIT_TAG=true (always that exact string, no knob) and
+  # RAG_ZOS_AUDIT_KEY from this operator-created Secret (printable ASCII, hex
+  # or base64 of at least 32 random bytes; the Pipe refuses a shorter or
+  # binary key and then answers nothing). Required while Open WebUI is on;
+  # never the Secret above, so the Open WebUI pod never names the z/OS ID's.
+  auditKey:
+    secretName: ""
+    key: audit-key
+  # Every Open WebUI sign-in and admin role must be listed (exact names).
+  approvedRoles: []
+  # Exact dataset or PDS(MEMBER) names, upper case; nothing else is read.
+  datasetAllowlist: []
+  # Subset of dataset_read, job_status, jes_spool_read (ADR-0012 D7); the JES
+  # tools need a prefix list and the site's JESSPOOL/JESJOBS verification.
+  enabledTools: [dataset_read]
+  jesJobnamePrefixes: []
+  jesOwnerPrefixes: []
+  ftp:
+    # Host name or IPv4 address the bridge connects to, and the one IPv4
+    # address behind it for the egress rule (a policy cannot match a name).
+    host: ""
+    port: 21
+    hostIp: ""
+    # The server's FTP.DATA PASSIVEPORTRANGE (inclusive); required.
+    passivePorts:
+      first: 0
+      last: 0
+    # ftps (server verified against caBundle, fail closed) or plain (needs
+    # plainAccepted: the site security owner's written acceptance). Pinned by
+    # the operator: no default and no fallback (ADR-0012 D5).
+    transportMode: ""
+    plainAccepted: false
+    # PEM certificates of the site CA; required in ftps mode.
+    caBundle: ""
+    encoding: latin-1
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+
 # RWO block storage class for OpenObserve, ingest-work scratch and the
 # feedback store.
 # NFS refusal stays owned by shell preflight; schema additionally rejects
@@ -406,9 +541,19 @@ ingest:
   # published and committed when the inventory lost them. Renders
   # --authorize-from-catalog; refused without retireDocs.
   authorizeFromCatalog: false
+  # Set only by scripts/airgap/generations.sh (issue #1373): a non-empty
+  # args list renders Job "generations" (retained-generation listing or
+  # snapshot-only disposal) from this template instead of the ingest Job.
+  generations:
+    args: []
   contextualEnabled: false
   contextLlmBaseUrl: ""
   contextLlmModel: ""
+  # Dense embed request bounds (#1406); absent keys keep the Settings
+  # defaults (shown). Each embed POST carries at most this many characters
+  # and inputs; one longer input is sent alone, never truncated.
+  # embedRequestMaxChars: 48000
+  # embedRequestMaxInputs: 16
   # Collection distribution policy (issue #360). Rendered as bare ints into
   # the Job; the complete-tuple W<=RF validation stays owned by
   # validate_collection_policy in shell (D6).

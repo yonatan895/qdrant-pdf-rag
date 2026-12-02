@@ -305,6 +305,8 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "embed_api_key": None,
     "dense_dim": 4096,
     "embed_timeout_s": 60.0,
+    "embed_request_max_chars": 48_000,
+    "embed_request_max_inputs": 16,
     "embed_model_revision": "",
     "llm_base_url": None,
     "llm_model_reasoning": None,
@@ -340,9 +342,9 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "answer_hit_limit": 16,  # #1274, was 8 (#1191: the former RETRIEVAL_HIT_LIMIT constant)
     "llm_reasoning_effort_simple": "medium",  # #917, was xhigh (#777)
     "llm_reasoning_effort_complex": "medium",
-    "answer_select_enabled": False,  # #1309: off until a measured A/B
+    "answer_select_enabled": True,  # #1309; on since #1368 (maintainer 2026-11-22/24)
     "answer_select_candidates": 40,
-    "answer_expand_enabled": False,  # #1314: off, no operator key
+    "answer_expand_enabled": True,  # #1314; on since #1368 (maintainer 2026-11-22/24)
     "answer_expand_budget": 16,
     "answer_expand_per_hit": 4,
     "research_mode_enabled": False,  # #1325 / ADR-0013: default off
@@ -421,6 +423,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "batch_size": 128,
     "ingest_upsert_streams": 4,
     "ingest_scan_page_size": 1000,
+    "ingest_copy_request_bytes": 25165824,  # #1379, 24 MiB under the 32 MiB server limit
     "ingest_bulk_load": False,
     "ingest_alias_publish": True,
     "bm25_model": "Qdrant/bm25",

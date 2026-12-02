@@ -9,6 +9,7 @@
 
 . "$(dirname -- "$0")/common.sh"
 . "$(dirname -- "$0")/image_identity.sh"
+. "$(dirname -- "$0")/one_shot_job.sh"
 
 enforce_product_rules
 resolve_aliases
@@ -89,8 +90,10 @@ fi
 echo "==> Helm: explicit ingest Job (corpus PVC: $CORPUS_PVC)"
 # Route configuration belongs to deployment, not this one-shot operation; so
 # does the Open WebUI front end (its Route needs the service CA that only
-# deploy fetches), so the Job render opts out of it explicitly.
-AGENT_ROUTE=false OPENWEBUI_ENABLED=false map_app_values --out dist/mainframe-rag-ingest-values.yaml
+# deploy fetches) and its team tools (#1077: the Splunk gateway needs Open
+# WebUI), so the Job render opts out of them explicitly; so does the z/OS
+# bridge (#1294: with Open WebUI off its role guard would read no role list).
+AGENT_ROUTE=false OPENWEBUI_ENABLED=false SPLUNK_GATEWAY_ENABLED=false ZOS_READ_ENABLED=false map_app_values --out dist/mainframe-rag-ingest-values.yaml
 helm template mainframe-rag charts/mainframe-rag -f dist/mainframe-rag-ingest-values.yaml \
     --namespace "$NAMESPACE" --show-only templates/ingest-job.yaml > dist/ingest-rendered.yaml
 helm template mainframe-rag charts/mainframe-rag -f dist/mainframe-rag-ingest-values.yaml \
@@ -136,104 +139,7 @@ if [ "${AIRGAP_DRYRUN:-0}" = "1" ]; then
     echo "[dryrun] $KC -n $NAMESPACE wait --for=condition=complete job/ingest --timeout=${INGEST_TIMEOUT}s"
     echo "[dryrun] rendered manifest kept at dist/ingest-rendered.yaml"
 else
-    echo "==> Waiting for ingest Job (timeout: ${INGEST_TIMEOUT}s)..."
-    LOGS_PID=""
-    WAIT_PID=""
-    cancelled=0
-    stop_ingest_observers() {
-        # Cleanup owns only these local processes, never the cluster Job.
-        trap '' TERM INT
-        for observer_pid in "$WAIT_PID" "$LOGS_PID"; do
-            [ -n "$observer_pid" ] || continue
-            kill "$observer_pid" 2>/dev/null || true
-        done
-        for observer_pid in "$WAIT_PID" "$LOGS_PID"; do
-            [ -n "$observer_pid" ] || continue
-            wait "$observer_pid" 2>/dev/null || true
-        done
-        WAIT_PID=""
-        LOGS_PID=""
-    }
-    exit_if_cancelled() {
-        [ "$cancelled" -ne 0 ] || return 0
-        echo "::warning::observer cancelled; job/ingest in namespace $NAMESPACE may still be running. Reconcile it explicitly before replacing the writer." >&2
-        exit "$cancelled"
-    }
-    # Flag first, then check after assigning each $!: cancellation during
-    # child setup must not lose ownership of a just-created process.
-    # The handler also stops the owned observers: a signal whose trap runs
-    # after the last check but before `wait` would otherwise block until the
-    # Job wait ends (up to INGEST_TIMEOUT), losing the operator's Ctrl-C.
-    interrupt_ingest_observers() {
-        for observer_pid in "$WAIT_PID" "$LOGS_PID"; do
-            [ -n "$observer_pid" ] || continue
-            kill "$observer_pid" 2>/dev/null || true
-        done
-    }
-    trap 'cancelled=143; interrupt_ingest_observers' TERM
-    trap 'cancelled=130; interrupt_ingest_observers' INT
-    trap stop_ingest_observers 0
-    # Follow each pod once, including a replacement after a Job retry. The
-    # Job wait remains authoritative; this is only a log overlay.
-    (
-        # A signal sets a flag rather than exiting between fork and assigning
-        # $!: the exit handler can then always reap the owned stream.
-        stopping=false
-        stream_pid=""
-        pod_rows_file=""
-        # Same lost-wakeup guard as the parent: a stop that lands between a
-        # check and `wait` also ends the blocking stream.
-        trap 'stopping=true; if [ -n "$stream_pid" ]; then kill "$stream_pid" 2>/dev/null || true; fi' TERM INT
-        trap 'trap "" TERM INT; if [ -n "$stream_pid" ]; then kill "$stream_pid" 2>/dev/null || true; wait "$stream_pid" 2>/dev/null || true; fi; if [ -n "$pod_rows_file" ]; then rm -f "$pod_rows_file"; fi' 0
-        pod_rows_file=$(mktemp)
-        followed_pods=" "
-        while [ "$stopping" = false ]; do
-            $KC -n "$NAMESPACE" get pods -l job-name=ingest \
-                --sort-by=.metadata.creationTimestamp \
-                -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.phase}{"\n"}{end}' > "$pod_rows_file" 2>/dev/null &
-            stream_pid=$!
-            [ "$stopping" = false ] || break
-            wait "$stream_pid" || true
-            [ "$stopping" = false ] || break
-            stream_pid=""
-            while read -r pod_name pod_phase; do
-                [ "$stopping" = false ] || break
-                [ -n "$pod_name" ] || continue
-                case "$followed_pods" in *" $pod_name "*) continue ;; esac
-                case "$pod_phase" in Running|Succeeded|Failed) ;; *) continue ;; esac
-                $KC -n "$NAMESPACE" logs -f "$pod_name" 2>/dev/null &
-                stream_pid=$!
-                [ "$stopping" = false ] || break
-                wait "$stream_pid" || true
-                [ "$stopping" = false ] || break
-                stream_pid=""
-                followed_pods="$followed_pods$pod_name "
-            done < "$pod_rows_file"
-            [ "$stopping" = false ] || break
-            sleep 2 &
-            stream_pid=$!
-            [ "$stopping" = false ] || break
-            wait "$stream_pid" || true
-            [ "$stopping" = false ] || break
-            stream_pid=""
-        done
-    ) &
-    LOGS_PID=$!
-    exit_if_cancelled
-    $KC -n "$NAMESPACE" wait --for=condition=complete job/ingest --timeout="${INGEST_TIMEOUT}s" &
-    WAIT_PID=$!
-    exit_if_cancelled
-    wait_result=0
-    wait "$WAIT_PID" || wait_result=$?
-    exit_if_cancelled
-    WAIT_PID=""
-    stop_ingest_observers
-    if [ "$wait_result" -ne 0 ]; then
-        echo "::error::ingest Job did not complete successfully" >&2
-        $KC -n "$NAMESPACE" logs job/ingest --tail=200 || true
-        $KC -n "$NAMESPACE" get events --sort-by=.lastTimestamp | tail -30 || true
-        exit 1
-    fi
+    watch_one_shot_job ingest "$INGEST_TIMEOUT" airgap:ingest follow
 fi
 
 next_step "sh scripts/tools/run-task.sh airgap:smoke"

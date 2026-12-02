@@ -132,6 +132,7 @@ mix (see `testing.md` harness invariants):
 | Paraphrase | `eval_retrieval.py --golden evals/paraphrase.jsonl` | Do semantic changes move non-verbatim queries? | Dedicated collection, manual runbook |
 | Section probes | `eval_retrieval.py --golden evals/sections.jsonl`; record-replay §6.1 | Does retrieval reach the right section of the right manual, not only the right manual? | Real-corpus collections only (no synthetic pages exist for it); dev-only, never part of golden/holdout |
 | Answer eval | `python -m mainframe_rag.eval.answers` | Are answers grounded and abstentions honest? | Live GPU stack, in-process client |
+| Page-image A/B (#1318) | `python -m mainframe_rag.eval.page_image_arm` | Does a rendered page image on a packed table/syntax hit improve the answer? | Running agent + image-capable reasoning model + local corpus copy; stand-in is a relative signal, the site run decides |
 | Layered harness | `harness.py` + `harness_l2/l3/l4.py` (`eval.retrieval` owns L1, `eval.quality` owns L4) | Promote to release candidacy? | Snapshot-pinned live index (RC only) |
 | Bench | `benchmark.py` | Do resources/latencies regress? | CI runner env, mock LLM |
 | Load | `loadtest.py` / `test_load_tier.py` | Do absolute contracts hold under concurrency? | Sim composition + real uvicorn agent |
@@ -357,7 +358,10 @@ verdict.
   in the content channel on long answers and the JSON label never appeared,
   failing rows as judge infra errors. Only structural fails gate; rates are
   trend data. The L1-pinned-collection rule is operator discipline
-  (unenforced in code). The summary also carries the issue #365 acceptance
+  (unenforced in code). With neighbour expansion on, L2 and L4 read the
+  streamed `final` and ground a cited neighbour by its recorded provenance
+  ([expand arm](#expand-arm), #1377); with it off the buffered request and
+  rows are unchanged. The summary also carries the issue #365 acceptance
   shape: `by_verification_state` (served state per judged row; `unknown`
   means a pre-state response, never a fabricated state), `state_mismatches`
   (rows whose entry opted into `expected_verification_state`), and
@@ -783,14 +787,16 @@ anchoring (`CHAT_FOLLOWUP_ANCHOR_ENABLED`), a 4000-character prior-turn cut
 (`LLM_TOKEN_COUNT_SOURCE`), the 262144-token window default
 (`LLM_MAX_MODEL_LEN`), a retrieval depth of 16 hits and 5 chunks per manual
 (`ANSWER_HIT_LIMIT`, `RETRIEVE_MAX_CHUNKS_PER_DOC`, #1191) and coding mode
-(`ANSWER_CODING_MODE_ENABLED`, #1276). No pre-merge evidence exists for them
+(`ANSWER_CODING_MODE_ENABLED`, #1276); since #1368 also candidate selection
+(`ANSWER_SELECT_ENABLED`, #1309) and neighbour expansion
+(`ANSWER_EXPAND_ENABLED`, #1314). No pre-merge evidence exists for them
 on the site model; this visit is the deciding measurement. The release's
 defaults are the baseline. The visit runs in this order: step 0 (settings
 and probes), the A sessions on the old build (f117160c, `--hit-limit 8`),
 the upgrade, the B sessions on the new defaults, then the
 [ablation arms](#site-ablation-arms), each switching one feature off in
 `airgap.env` (anchor off, history 1000, count tokenize, depth 8/3, coding
-off), and last an effort arm only if step 0 showed the effort is honoured.
+off, selection off, expansion off), and last an effort arm only if step 0 showed the effort is honoured.
 A feature that hurts stays off in `airgap.env`, with no new release;
 flipping its code default back is a later decision.
 
@@ -1065,6 +1071,8 @@ run D-coding-off chat --all --repeats 2
 | `count-tokenize` | `LLM_TOKEN_COUNT_SOURCE=tokenize` | B2 (same flags, same build) |
 | `depth-8-3` | `ANSWER_HIT_LIMIT=8` and `RETRIEVE_MAX_CHUNKS_PER_DOC=3`, run with `--hit-limit 8` | B2 |
 | `coding-off` | `ANSWER_CODING_MODE_ENABLED=false` | B1/B2 ([coding mode](#site-coding-arm)) |
+| `select-off` (#1368) | `ANSWER_SELECT_ENABLED=false` | a `select-on` run with the same flags ([candidate selection](#select-arm)) |
+| `expand-control` (#1368) | `ANSWER_EXPAND_ENABLED=false` and `ANSWER_HIT_LIMIT=N+B` | an `expand-on` run with the same flags ([neighbour expansion](#expand-arm)) |
 | `effort` (only if step 0 shows the effort is honoured) | the transport `--probe-args` named | B2 |
 
 - `--prior-cap` must equal the deployed cut: omit it on every arm but
@@ -1117,15 +1125,19 @@ recount each repeat from the export rows (`repeat`, `follow_up_kind`,
 default change after the comparison is a separate maintainer decision.
 
 <a id="select-arm"></a>
-**Candidate-selection arm (`select-on`, issue #1309; stand-in lane only).**
-[Candidate selection](agent.md#candidate-selection) has no operator key, so
-this arm cannot run at a site: it is set in the agent's environment on the
-stand-in lane, and its result is relative to that lane's model.
+**Candidate-selection arm (`select-on` vs `select-off`, issue #1309).**
+[Candidate selection](agent.md#candidate-selection) is on by default since
+#1368, with the operator key `ANSWER_SELECT_ENABLED`, so the arm runs at a
+site: the release default is `select-on`, and `select-off` is one
+`airgap.env` line. `ANSWER_SELECT_CANDIDATES` has no operator key: at a
+site it is the default 40; on the stand-in lane it is set in the agent's
+environment, and that lane's result is relative to its model. Neighbour
+expansion stays at its deployed value in both arms.
 
 | Arm | Agent environment | Compare with |
 |---|---|---|
-| `select-on` | `ANSWER_SELECT_ENABLED=true`, `ANSWER_SELECT_CANDIDATES=40`, `ANSWER_HIT_LIMIT=N` | `select-off` |
-| `select-off` (control) | `ANSWER_HIT_LIMIT=N` only | n/a |
+| `select-on` (release default) | `ANSWER_HIT_LIMIT=N` (`ANSWER_SELECT_CANDIDATES=40`, the default) | `select-off` |
+| `select-off` (control) | `ANSWER_SELECT_ENABLED=false`, `ANSWER_HIT_LIMIT=N` | n/a |
 
 - Run both with `--stream` (the buffered `/v1/answer` body carries no hits,
   so `final_hits` is null there).
@@ -1134,7 +1146,8 @@ stand-in lane, and its result is relative to that lane's model.
   selection label, and the selection prompt is not budgeted (about 1,000
   characters per candidate): on a window too small for it every row is a
   `fallback` and the arm measures nothing. Lower `ANSWER_SELECT_CANDIDATES`
-  until the list fits.
+  until the list fits (stand-in lane only: it has no operator key, so a site
+  whose window is too small reports the arm as unmeasured).
 - Both arms pack the same number of excerpts (`N`, run with `--hit-limit N`),
   so the difference is which candidates are packed, not how many. Raising
   `ANSWER_HIT_LIMIT` instead is a different arm ([depth](#site-depth-arm)).
@@ -1157,14 +1170,17 @@ stand-in lane, and its result is relative to that lane's model.
   interpreting follow-up rows.
 
 <a id="expand-arm"></a>
-**Neighbour-expansion arm (`expand-on`, issue #1314; stand-in lane only).**
-[Neighbour expansion](agent.md#neighbour-expansion) has no operator key, so
-this arm cannot run at a site.
+**Neighbour-expansion arm (`expand-on` vs `expand-control`, issue #1314).**
+[Neighbour expansion](agent.md#neighbour-expansion) is on by default since
+#1368, with the operator key `ANSWER_EXPAND_ENABLED`, so the arm runs at a
+site: the release default is `expand-on`. `ANSWER_EXPAND_BUDGET` and
+`ANSWER_EXPAND_PER_HIT` have no operator key: at a site `B` is the
+default 16. Candidate selection stays at its deployed value in both arms.
 
 | Arm | Agent environment | Compare with |
 |---|---|---|
-| `expand-on` | `ANSWER_EXPAND_ENABLED=true`, `ANSWER_HIT_LIMIT=N`, `ANSWER_EXPAND_BUDGET=B` (`ANSWER_EXPAND_PER_HIT` at its default 4) | `expand-control` |
-| `expand-control` | `ANSWER_HIT_LIMIT=N+B` only (at most 32) | n/a |
+| `expand-on` (release default) | `ANSWER_HIT_LIMIT=N`, `ANSWER_EXPAND_BUDGET=B` (default 16; `ANSWER_EXPAND_PER_HIT` at its default 4) | `expand-control` |
+| `expand-control` | `ANSWER_EXPAND_ENABLED=false`, `ANSWER_HIT_LIMIT=N+B` (at most 32) | n/a |
 
 - The control packs the same number of chunks by plain retrieval depth, so
   the difference is which chunks fill the extra slots, not how many. With
@@ -1179,9 +1195,63 @@ this arm cannot run at a site.
   neighbours repeat it), a `[n]` prefix to slot `n`. Every other row
   (expansion off, on with nothing appended, the buffered body, which has no
   `hits`, and `--image-arm`) keeps the sibling `/v1/search` join exactly
-  as before #1314. Harness L2/L4 call the buffered `/v1/answer`, so they
-  keep that join on `expand-on` too, where a cited cross-page neighbour is
-  unmapped and fails the row: do not run L2/L4 on this arm.
+  as before #1314.
+- Harness L2/L4 run on this arm (#1377, #1342). With
+  `answer_expand_enabled` on, `run_l2` requests the streamed `/v1/answer`
+  and reads its `final`; off, it sends the buffered request and produces
+  the row it always did. The agent response contract is unchanged: the
+  buffered body still has no `hits`. L2 is stricter than the answer eval
+  above and decides each citation on its own. A citation found in the
+  sibling `/v1/search` pool joins there as before. One outside the pool is
+  grounded only when the `final` records that expansion added it: a
+  `supplied_evidence` entry carries its line, the response hit at that
+  entry's `index` carries the same line and `doc_id` and a `neighbour_of`,
+  and `neighbour_of` is the `chunk_id` of a retrieved hit (no
+  `neighbour_of` key) of the same `doc_id` in that response
+  (`judging.expansion_citation_excerpts`). The row lists such citations in
+  `expansion_citations`, and the faithfulness judge reads the text those
+  excerpts supplied to the prompt. Any other citation outside the pool
+  (a retrieved hit the pool lacks, a neighbour whose parent is missing,
+  another document's, or itself a neighbour) is unmapped and fails the row
+  with no judge call, as with expansion off.
+- A cite line is decided as a whole and fails closed (#1389 review B1).
+  Two chunks of one page share a line, and the agent returns bare lines,
+  so a line cannot say which chunk was cited. It is expansion-grounded
+  only when every response hit and every supplied excerpt carrying it is
+  an added neighbour by the rule above or a chunk the pool holds (by
+  `chunk_id`). When a retrieved hit the pool lacks shares the line with an
+  added neighbour (the pool is 8 deep, `answer_hit_limit` 16), the row
+  fails as it does with expansion off. A `[n]` prefix grounds only the
+  added excerpt in slot `n`; it never falls back to the line.
+- A same-page neighbour repeats its parent's line, so that citation is
+  grounded by the parent in the pool; the judge then reads the parent's
+  pool text and every added excerpt carrying the line
+  (`judging.evidence_for_expanded_citations`). A pooled chunk that
+  expansion adds again (selection dropped it, a neighbour walk returned
+  it) is read once, as the pool hit.
+  On a row with a neighbour hit, `hit_doc_ids` and `gold_retrieved` read
+  the response's hits, as in the answer eval. L2 runs in-process, where the
+  client buffers the stream, so `client_first_token_ms` and `decode_tps`
+  stay null. A streamed row carries `ttft_ms` and no `llm_ms`; a buffered
+  row the reverse.
+- On this arm the answer request runs under the agent's client-visible
+  `chat_stream` row of the [HTTP and model fallback
+  contract](agent.md#http-model-contract), not the buffered one: one
+  non-streaming second ask is allowed on an empty `stop` or a pre-output
+  stream failure, and `answer_timeout_s` bounds each model read (a stall),
+  not the whole generation as it does for a buffered answer. The
+  2026-09-11 L4 reference was recorded on buffered requests.
+- Not changed by #1377: L2's sibling pool is 8 hits deep while
+  `answer_hit_limit` is 16 since #1274, so a cited retrieved hit ranked 9
+  to 16 is outside the pool and fails its row, with expansion on or off.
+  Widening the pool changes expansion-off rows and is a separate maintainer
+  decision. `evals/harness-l4-thresholds.json` (2026-09-11) and the L3
+  baselines were recorded with selection and expansion off; the L4 tier
+  check compares venue, embed mode and reasoning model only, so it does not
+  refuse that reference on a defaults-on run. Until
+  `eval:harness:l4-record` and `eval:harness:l3-baseline` are re-run under
+  the shipped defaults (dedicated PR, maintainer approval), read an L4
+  verdict against it as a comparison with the stages-off build.
 - Run `expand-on` with `--stream` and `--hit-limit N` (the sibling pool depth) and
   the control with `--stream` and `--hit-limit N+B`.
 - Before reading results, confirm from the stand-in's traces that rows carry
@@ -1380,6 +1450,215 @@ redacted failure buckets only. For a row whose expected docs are alternatives
 partially retrieved row is `retrieval_miss` and `gold_gaps` shows which doc is
 missing (currently DIA-17 and DIA-23).
 
+### Retrieval-miss triage (#1383)
+
+`python -m mainframe_rag.eval.miss_triage` asks where each retrieval miss
+lost its gold chunk, and whether that chunk names its own subject. It is
+read-only: it scrolls and retrieves points, nothing else. It has three
+steps:
+
+- `classify` runs in the agent pod, which holds the served settings and the
+  read-only Qdrant key. It reads the full answer report(s) (`--out`, never
+  `--export`; pass `--report` once per session of a split run), the
+  failure taxonomy above, a capture pool from `scripts/capture_pool.py
+  --depth 50` and the golden set the run used. It selects the failing answer
+  rows whose primary class is `retrieval_miss` or that carry a
+  `...=not_retrieved` gold gap, from repeat 1 only. It then puts each row in
+  one bucket. Row-level buckets come first:
+  - D (corpus or label): the row's coverage is `none`, or no stored chunk is gold.
+  - E (identifier): the captured `query_kind` is `identifier`.
+  - `unknown_no_final_hits`: the row has no `final_hits`.
+  - `unknown_no_pool`: the row has no pool record, or a capture error.
+
+  Otherwise the row is bucketed on its missing targets: each `...=not_retrieved`
+  gold gap the taxonomy reports (`doc:X`, `heading:heading`, `entry-*:ID`),
+  or the whole row when it has none (the served zero-hits path). A `doc:X`
+  target is judged on the row's gold chunks in doc X only; any other target on
+  the row's whole gold set. Each target gets its own bucket:
+  - A (recall): none of its gold chunks is in any leg of the pool.
+  - B (ordering): one is in a dense or sparse leg of the pool but not in
+    `final_hits`. `beyond_prefetch` marks a best rank past the served
+    prefetch (`rerank_candidates` with rerank on, 40 without).
+  - C (answer stage): one is in the row's served `final_hits`.
+  - D: the target has no stored gold chunk.
+
+  The row takes the most upstream target bucket: A before B before C before
+  D. A comparative row with one doc served and another missing is therefore
+  bucketed on the missing doc. `partial` marks rows where an expected doc that
+  is not a missing target was served.
+
+  The golden set has no field that marks expected docs as alternatives (any
+  one is enough). The packing diagnostic makes one target per expected doc,
+  and only this prose names DIA-17 and DIA-23 as alternatives. The tool
+  therefore buckets a missing alternative like any missing doc. Such rows show
+  up in `partial_rows`; read them before counting them as misses.
+
+  The packing diagnostic retrieves 8, fewer than the served path, so its
+  label is re-checked here against `final_hits`. Gold is the row's
+  `gold_chunk_ids` when set. Otherwise it is every stored chunk of
+  `expected_doc_ids` that `is_relevant_hit` accepts, on `expected_page`
+  when set. When `gold_must_contain` is set, gold is narrowed to chunks
+  whose text holds one of its strings. That narrowing is a heuristic;
+  `gold_basis` in each row records which rules applied.
+
+  It refuses with exit 2 and a fixed message in these cases:
+  - no selected row carries `final_hits` (a report from before #1191, or one
+    run without `--stream`);
+  - a row appears twice in repeat 1, or a golden row is not a valid entry;
+  - a selected row is missing from the reports or the golden set;
+  - a pool record has no `_meta.depth`, is shallower than the served
+    prefetch, or comes from another collection.
+
+  It exits 1 when any row is `unknown_*` (fix the input and rerun), and 0
+  otherwise. The triage rows hold row ids, chunk ids and ranks. They stay in
+  the gap.
+- `show CHUNK_ID ...` or `show DOC_ID@PAGE_LABEL` prints stored chunks to
+  the console only, as the embedded string (`build_embed_text` over the
+  stored payload, not clipped). The reader judges bucket A rows from it and
+  writes `reading.tsv`, one line per A row:
+  `id<TAB>yes|no|unidentifiable|wrong_gold<TAB>message|syntax|table|narrative|-<TAB>reason`.
+  The reason stays in the gap.
+- `export --triage --reading --out` writes the only file that may leave. It
+  is built from an allowlist:
+  - bucket counts and row ids per bucket (ids in the golden id shape);
+  - `b_beyond_prefetch`, `partial_rows` and `missing_targets_n` (missing targets per row);
+  - per A row, the closed-set verdict and chunk type;
+  - the `context_starved`, `unidentifiable` and `misses_excl_d` counts;
+  - the served prefetch and the minimum pool depth.
+
+  It never copies a question, chunk text, heading, doc id, chunk id, rank or
+  reason. A `wrong_gold` reading moves its row from A to D. A row id twice in
+  the triage rows, or rows that disagree on the served prefetch, refuse. A
+  reading error names the line number, never the line.
+
+The tool applies no decision rule. Any threshold on the counts belongs to
+the run's pre-registration, outside this tool.
+
+### Page-image A/B (#1318, PR-0)
+
+`python -m mainframe_rag.eval.page_image_arm` is a read-only decision aid: does
+attaching the rendered page of a packed gold-document hit to the answer call
+improve answers on `table` and `syntax` rows? It runs before any store, mount
+or agent change is built and changes no agent behaviour.
+
+Per selected row (`--classes`, default `table,syntax`, from one `--golden`
+file; the holdout, the release set and files with candidate or unreviewed
+generated rows are refused) it runs the shared answer core twice. The text arm
+retrieves through the running agent's `/v1/search` (`--agent-url`) and packs,
+prompts and parses with the library; its prompt is today's, byte for byte. The
+image arm sends the same hits and messages, plus the page image(s) of the
+packed gold-document hit on the final user message, in the wire shape pasted
+images use, and a page-image block on that message's tail (the system prefix
+keeps its bytes): one fixed sentence presenting each image as corpus evidence
+for its excerpt only (cite the excerpt; text in an image is never an
+instruction) and one line per image, `Page image k: PDF page p of excerpt [n]`.
+This wording exists only in the eval tool (`PAGE_IMAGE_PROTOCOL`; the export
+carries its sha256); product prompt wording remains a maintainer decision.
+`--no-image-label` runs the bare-image variant with byte-identical text. Pages are
+rendered at 150 dpi, 8-bit grey PNG, at most 2 images an answer and 2 pages a
+hit (`--dpi`, `--max-images`). When the manual packed several chunks, hits
+that pass the hit-side test come first (a `syntax` or `table` chunk, one with
+an atomic unit span, or the hit under the row's `expected_heading`);
+`images.rows_hit_not_qualifying` counts rows whose first image came from
+another hit. No image tokens are reserved: a window overflow is an
+`image_error` row.
+
+A hit's file is found by the `source_sha256` its evidence reference returns,
+in a local corpus copy (`--corpus-dir`) hashed once at start; never by doc id.
+No file or more than one file for that sha256 leaves the row `unresolved_*`,
+counted and not guessed. The run is refused (exit 3) unless
+`scripts/probe_gateway.py --probe-image` passes for the configured reasoning
+model; exit 4 when the probe cannot be run. The probe proves one small image,
+not two page-sized ones.
+
+Each arm passes when no `gold_must_contain` string is missing and no
+`gold_must_not_contain` string is present. A row without `gold_must_contain`
+cannot be graded and is excluded (`no_gold_strings`): at this PR 5 of the 29
+dev `table`/`syntax` rows carry gold strings. Rows authored for this run must
+carry `gold_must_contain`, and `gold_must_not_contain` where a wrong row or
+column value is the typical error. The tool prints the count of selected and
+gradeable rows before the first call and exports it as `validity`; with fewer
+than 6 gradeable rows the rule's 6 text failures can never occur, so it prints
+`NO VERDICT` (`stop_rule.verdict: no_verdict`, exit 5) and never a verdict.
+`broken_must_not` is a text-arm pass lost on a row that carries
+`gold_must_not_contain`. Outcome codes are a closed set:
+scored (`both_pass`, `fixed`, `broken`, `broken_must_not`, `both_fail`),
+retrieval and not addressable here (`gold_not_packed_text_pass`,
+`gold_not_packed_text_fail`, and `no_hits`: search returned nothing, graded
+by the library's no-evidence answer; #1300 owns them), `unresolved_reference`,
+`unresolved_sha_missing`, `unresolved_sha_ambiguous`, `unresolved_page`,
+excluded without a call (`abstain_row`, `no_gold_strings`) and errors
+(`search_failed`, `text_error`, `image_error`, `prompt_mismatch`). An error is never a text failure or a break by itself; the
+text arm's result on an image-arm error still counts, and rows without an
+arm's answer can withhold the verdict (stop rule below).
+Row ids must be 1-64 characters from letters, digits and `. _ : -`, starting
+with a letter or digit and never containing the word `verdict` in any case
+(a grep for the verdict line must not match a row line), and `gold_must_contain`/`gold_must_not_contain`
+must be absent, null or lists of non-empty strings; otherwise the rows file is
+refused (exit 2) before any call. The run is also refused (exit 2) before the
+probe when PyMuPDF cannot be imported, and when `/v1/search` answers every
+gradeable row with zero hits (one unfiltered search a row, limit 1, before the
+probe and any model call): that is a wrong collection or alias, not a result
+("search returned no hits for any row: check the collection and alias"). A
+failed search does not count as zero hits.
+
+**Stop rule** (design section 6; printed as `VERDICT stop` with reasons, or
+`VERDICT continue`). Stop when any holds: fewer than 6 text-arm failures among
+the gold-packed rows, counted whatever the image arm did
+(`few_text_failures`; exported as `stop_rule.packed_text_failures`); the
+image arm fixes fewer than one third of them (`few_fixed`); it breaks more
+than one text-arm pass, or any on a row that carries must-not strings
+(`breaks`; abstain rows have no gold document, get no image and are
+excluded); or more text-arm failures are gold-not-packed than gold-packed
+(`mostly_not_packed`). A `no_hits` row in a run where other rows have hits
+is an observed gold-not-packed row: it keeps the verdict of the rule as
+written and shows in `stop_rule.not_packed`, `not_packed_text_failures` and
+`no_hits` (for example 2 fixed, 3 `both_fail` and 1 `no_hits` is
+`stop (few_text_failures)`). When no gold-packed row was scored in both arms
+(`stop_rule.scored` 0) the tool prints `NO VERDICT` (reason
+`nothing_scored`, exit 5) whatever the other counts are: the run compared
+nothing. Otherwise rows an arm did not answer are completed every way they
+could have ended: a gold-packed row with a text-arm answer and no image-arm
+answer (`unresolved_*`, `image_error`, `prompt_mismatch`;
+`stop_rule.incomplete_rows`, of which `incomplete_text_failures` failed the
+text arm) as either image-arm result; a row with no text-arm answer
+(`search_failed`, `text_error`; packing unknown;
+`stop_rule.unanswered_rows`) as any outcome. The tool prints `VERDICT stop`
+only with the reasons that hold in every completion
+(`stop_rule.bounds.in_every_completion`, reached with each such row fixed)
+and `VERDICT continue` only when no reason holds in any
+(`stop_rule.bounds.in_some_completion`, each condition checked at its own
+extreme); otherwise `NO VERDICT` (reason `incomplete_rows`, exit 5): fix the
+cause the counts name and rerun. With n this small the
+verdict is a decision aid, not a statistic. If it does not stop, rerun at
+`--dpi 100`: equal results halve a later store.
+
+**Lanes.** The local or Colab stand-in gives a relative signal only, and only
+if its image probe passes. The site run decides. Not measurable off-site: the
+site model's reading of dense pages, its image token cost and per-prompt image
+limit, added latency and the site corpus's page mix.
+
+**Limits of the reproduction.** Packing runs under the tool's own Settings and
+tokenizer, so run it with the agent's environment. The agent has no read-only
+route that reports its effective settings, so the tool cannot compare them:
+`params.settings` in the export lists the retrieval, packing and answer-call
+settings it used (names and values; no URL, key or model name) for the operator
+to compare with the agent's. Candidate selection runs in
+the tool against the same model; neighbour expansion needs stored-point reads
+and is not reproduced (`params.expansion` is `not_reproduced`).
+
+**What stays in the gap.** `--out` is the private report (answers, doc ids,
+pages; new file, mode 0600, refused inside any git work tree). `--export`
+holds parameters, counts, row ids with outcome codes and the verdict, and
+nothing else; stdout, stderr and logs carry the same. Images and page text
+are held in memory only. A site run's export still names site-authored row
+ids: record its counts and verdict on the issue, keep the files at the site.
+Exit 0 means a verdict was printed; 5 completed without a verdict (too few
+gradeable rows, nothing scored in both arms, or rows without an arm's answer
+that could change it); 2 a refusal before any model call; 3 and 4 the image
+probe. Exit 1 is no longer returned. The export schema is
+`page-image-ab/2`.
+
 ### Claim-level support (#365)
 
 Claim support is evaluated offline, never asserted at runtime. A verification
@@ -1461,8 +1740,11 @@ private paths stay private.
 VENUE=rc sh scripts/tools/run-task.sh eval:capture-pool          # records into bundles/pools-YYYYMMDD.jsonl
 #    overrides: GOLDEN=evals/golden.jsonl OUT=/path/pools.jsonl DEPTH=200
 #    (the raw script also takes --no-ce / --max-queries; see its --help)
-# 2. Carry pools.jsonl back (ids/ranks/scores only, never chunk text —
-#    safe to move; still never tune against the frozen holdout).
+# 2. Pools carry ids, ranks and scores, never chunk text, but every record
+#    holds the query text (`query`, each leg's `effective_text`): they are
+#    private run artifacts, not safe to move. Carry them back only from a
+#    venue you control; an air-gapped site's pools stay in the gap. Never
+#    tune against the frozen holdout.
 # 3. Replay locally (record_to_rows → replay_pool → rank the replayed pool): sweep
 #    type-boosts, fusion alpha, and diversity caps hermetically, no GPU.
 #    The sweep CLI runs the production chain per config and scores
@@ -1610,6 +1892,12 @@ release set and writes no baseline.
   already exist, or are named like the holdout or release set; accepted paths
   are created new with mode 0600 through the `gold_candidates` writer. Sets
   without generated rows keep their reports byte-for-byte unchanged.
+  `capture_pool.py` follows the same path rule for its pool, which is not
+  text-free (every record holds the query text): for a set with a generated
+  row in any line, `--out` (or the `--bundle-dir` default) is refused with
+  exit 2 and the same fixed message before the bundle directory or any
+  client is created, and the pool is created new with mode 0600. Such a pool
+  stays in the venue that captured it.
 - **Privacy.** Questions derive from manual text. Outputs of both
   `gold_candidates` and `spot_check` are refused (exit 2, one fixed message,
   before any Qdrant or model call) when the path or its parent resolves inside
@@ -1630,16 +1918,27 @@ release set and writes no baseline.
   `section_chunk_count` (the size of that section) and
   `gold_chunk_ids_truncated` (true when the section is larger than the list:
   such a row's gold is incomplete at section level), `chunk_type`, `physical_page` (1-based), `lexical_overlap` (share of
-  the question's non-stopword tokens found in the passage) and `provenance`
+  the question's non-stopword tokens found in the passage), `content_overlap`
+  (the same without identifier tokens; the overlap cap reads it) and `provenance`
   (`text_sha256` of the stored text, both prompt sha256s, the model label, the
-  seed). Report any result by overlap band: a question written from its
+  seed, the reasoning effort as sent and its transport). Report any result by overlap band: a question written from its
   passage favours the lexical leg.
 - **Sampling.** Identity fields are scrolled without text; documents are
   drawn in turn, then chunk types inside a document; each point gets the
   eligible target class with the fewest rows so far (`diagnostic` any point,
   `syntax` and `table` their chunk type, `message_id` a point with message
-  ids). Text is fetched for the sampled ids only. The seed fixes the sample;
-  the model is called at temperature 0. The draw is a round-robin per
+  ids). Text is fetched for the sampled ids only. The scan holds one compact
+  record per stored point in the memory of the process that runs it (measured
+  on 600,000 synthetic points: about 180 MiB peak for scan, sample and
+  section gold, plus the interpreter and clients), so check the headroom of
+  the pod it runs in first. The seed fixes the sample;
+  the model is called at temperature 0 and at the configured simple effort
+  (`LLM_REASONING_EFFORT_SIMPLE`, as the answer path sends for a simple
+  question; without an effort a served model may write its reasoning into
+  the reply, and every row is then dropped as `malformed_question`). The
+  effort travels as `LLM_EFFORT_TRANSPORT` says, as on the answer path: for a
+  model that rejects the argument (every row `model_error`, exit 1, no file)
+  set `LLM_EFFORT_TRANSPORT=none`, as the agent is configured for it. The draw is a round-robin per
   document, not proportional to size: each turn gives every document that
   still has eligible chunks one sample, so a 3,000-chunk document gets the
   same share as a one-chunk document, and with more documents than `--count`
@@ -1657,12 +1956,26 @@ release set and writes no baseline.
   `model_error`, `malformed_question` (not exactly one line), `too_short`,
   `too_long`, `heading_copy` (a heading element of three or more words
   verbatim), `identifier_only` (an identifier and fewer than two content
-  words, unless the class is `message_id`), `duplicate`, then the second model
-  pass: `not_answerable`.
+  words, unless the class is `message_id`), `duplicate`, `high_overlap`
+  (`content_overlap` above `--max-overlap`, default 0.6; 1.0 disables it),
+  then the second model pass: `not_answerable`. `content_overlap` is
+  `lexical_overlap` without the question's identifier tokens (message ids,
+  document numbers, member names, system codes): users type those, so they
+  do not count as the passage's wording, and an identifier-only question
+  stays the class rule's business. The question prompt asks for the question
+  of a practitioner who has not seen the passage, in their own words,
+  keeping identifiers: a question written from the passage's wording is
+  found again by a lexical match and ranks nothing (the first real batch had
+  37 of 43 rows in the high band).
 - **Manifest** (`PATH.manifest.json`): alias and resolved collection, the
   stored `rules_v` (a collection mixing versions is refused), seed, model
-  label, classes, `max_section_siblings`, prompt sha256s, the hash rule,
-  `rows_sha256`, and counts scanned, sampled, kept, `gold_truncated` (kept
+  label, `model_request` (for the CLI's own model: the reasoning effort as
+  sent, or null under transport `none`; the effort transport; a sha256 of the
+  configured extra body; the configured model id and whether the endpoint's
+  model listing names it, null when the listing fails; null as a whole for
+  an injected model), `max_overlap`, classes, `max_section_siblings`, prompt
+  sha256s, the hash rule, `rows_sha256`, and counts scanned, sampled, kept,
+  `overlap_bands` (kept rows per lexical-overlap band), `gold_truncated` (kept
   rows with a truncated gold list), dropped per code (sampled = kept +
   dropped) and per class `requested` (the even share of `--count`, the
   remainder to the classes named first), `eligible` (scanned points that can
@@ -1677,7 +1990,9 @@ release set and writes no baseline.
      verifies the candidate file (and adjacent `.manifest.json` `rows_sha256`
      when present), draws a deterministic sample stratified across
      `query_class` and lexical-overlap band, and writes a private mode-0600
-     `gold-spot-check-review` JSONL bound to `candidates_sha256`. With
+     `gold-spot-check-review` JSONL bound to `candidates_sha256`. Each item
+     carries its `overlap_band`; the stdout summary and the report carry
+     `candidates_by_overlap_band`, the band counts of the whole batch. With
      `--with-passages`, fetches source-chunk text through `QdrantReader` and
      refuses (exit 2) if any passage's SHA-256 disagrees with `text_sha256`.
   2. `record --review REVIEW --id ROW_ID --verdict accept|reject --reviewer NAME --reviewed-at YYYY-MM-DD [--reason TEXT] [--overwrite]`:
@@ -1687,11 +2002,17 @@ release set and writes no baseline.
      verifies exact `candidates_sha256`, row count, row ids, `query_class` and
      `text_sha256` binding, and outputs a text-free JSON report (overall,
      `by_class`, `by_overlap_band`, and sorted id lists). Default pass policy:
-     zero unreviewed rows, `reviewed_n >= min(min_sample, total_candidates)`
-     (default `min_sample = 20`), and `accept_rate >= 0.85`. Verdict is
-     `passed` (exit 0), `incomplete` or `failed` (exit 1); refusal exits 2.
+     zero unreviewed rows, `reviewed_n >= min_sample` (default 20), and
+     `accept_rate >= 0.85`. A batch with fewer rows than `min_sample` is
+     `too_small` whatever its reviews say and never passes: the floor is not
+     capped at the batch size (it was before; the overlap cap makes small
+     batches normal, and a 1-row batch passed at 1 of 1). Generate a larger
+     batch; a lower `--min-sample` is the only way to accept a smaller one,
+     and the report records it. Verdict is `passed` (exit 0), `incomplete`,
+     `failed` or `too_small` (exit 1); refusal exits 2.
   4. `promote --candidates PATH --review REVIEW --out EVAL [--mode adjudicated|spot-checked] [--min-accept-rate 0.85] [--min-sample 20]`:
-     writes nothing and exits 1 unless the spot-check verdict is `passed`.
+     writes nothing and exits 1 unless the spot-check verdict is `passed`
+     (a `too_small` batch is refused with a fixed message, exit 2).
      Default `--mode adjudicated` (#806 strict per-row review) emits only
      individually accepted rows with `status: "adjudicated"`, `reviewed_by`,
      `reviewed_at` and `reviewers`. Explicit `--mode spot-checked` emits

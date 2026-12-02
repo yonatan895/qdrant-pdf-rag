@@ -19,4 +19,3 @@ Apply these repository-specific interpretations where they differ:
   dedicated approved concern.
 - The glossary is `docs/glossary.md`, created only when the first term is
   resolved with the maintainer; no root `GLOSSARY.md` or multi-context map.
-- Cross-reference code with CodeGraph when `.codegraph/` exists.

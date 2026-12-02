@@ -541,6 +541,20 @@ encode documents; retrieval encodes queries only with `dense_query` and
 - vLLM leg: lazy endpoint validation; 60s client timeout with connect
   retries only (no POST retry); `POST {base}/embeddings` with `{model,
   input}`, results resorted by `index`.
+- **Request bound** (issue #1406): `VllmEmbedder.dense` packs its inputs,
+  in order, into POSTs of at most `embed_request_max_inputs` (16) inputs and
+  `embed_request_max_chars` (48,000) total characters; an input longer than
+  the character bound goes alone and whole. Request time grows faster than
+  linearly with size at the site: a 128-chunk request (~396k chars)
+  outlived the gateway's 95 s backend cut while 16 chunks took ~5 s with 4
+  workers. Independent of `batch_size` (the upsert loop below); vectors,
+  identity and `rules_version` are unchanged. Operator keys
+  `EMBED_REQUEST_MAX_CHARS` / `EMBED_REQUEST_MAX_INPUTS` reach the ingest Job.
+  Diagnostics (logger `embed`, counts and timings only, never text): a
+  failed request logs `embed_request` / `error` at WARNING with its
+  `inputs`, `chars`, HTTP `status` and `elapsed_ms`; one slower than half
+  of `embed_timeout_s` logs `slow`; a call split into several requests logs
+  one INFO `embed_requests` summary (`requests`, `max_request_ms`).
 - `dense_query` prepends `Settings.dense_query_prefix` when set — query
   vectors only, never document chunks.
 - **Input bound** (issue #374): `embed_max_input_chars` (default 0 =
@@ -599,6 +613,17 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
   timeouts bound the calls.
 - Pair-length contract (issue #359): `chunks` and `vectors` must align
   exactly — a mismatch raises instead of zip-truncating.
+- Bulk point copies (`clone_collection`: the staging data clone and the
+  completions transfer, including its repair) read pages of
+  `ingest_scan_page_size` but size each upsert request by bytes (issue
+  #1379): 1000 points at 4096 dimensions are about 52 MB of JSON, over
+  Qdrant's default 32 MiB request limit. `estimate_point_bytes` bounds a
+  point from its dense dimensions and sparse entry counts at worst-case
+  number formatting plus its payload's bytes from the client's serializer; `byte_bounded_batches`
+  packs a page, in order, under `ingest_copy_request_bytes` (default
+  24 MiB, bounds 1–32 MiB). A point that cannot fit one request raises
+  `PointTooLargeError` before that page is written, never a skip. The
+  pipelining (#1298) and the exact id-set check are unchanged.
 - Completion records (issues #359 + #361, `ingest/completion.py`): one point
   per published document generation in `<collection>__completions`
   (same dim, dummy vectors, keyword indexes on
@@ -687,7 +712,10 @@ thread pool.
    collections re-ingest, never skip. Inventory `upserted`/`skipped` lines
    carry the generation binding (`generation_id`, `chunk_ids_digest`,
    `content_digest`) and `source_rev`; lines without them never skip on their
-   own and re-verify in Qdrant.
+   own and re-verify in Qdrant. A cloned publication staging adds a third
+   outcome, **carry** (issue #1372; see the alias-publication item below):
+   the document is neither parsed nor embedded, and its marker is copied
+   to the staging only after the cloned points verify.
   Extraction rules version (`rules_v`) is a 16-hex SHA-256 over the 8 payload-producing
   modules (`regexes.py`, `ingest/ibm_pdf.py`, `ingest/chrome.py`, `ingest/chunk.py`,
   `ingest/classify.py`, `ingest/walk.py` (source labels), `ingest/identity.py`
@@ -750,7 +778,8 @@ thread pool.
   checkpoints: the staging contract must exactly match the requested contract,
   and each skip verifies a revision-scoped completion targeting that staging,
   its exact manifest digest, and the actual stored point count/ID/content
-  digests. Inventory alone and inherited live completions never qualify.
+  digests. Inventory alone, inherited live completions and carried markers
+  (`carried_from` set, issue #1372) never qualify as forced checkpoints.
   Incomplete, missing or corrupt checkpoints are reprocessed. Recovery is at
   document granularity; a document interrupted before its durable checkpoint
   may be replayed. Full-corpus commit and alias-swap verification still run.
@@ -827,7 +856,8 @@ thread pool.
   markers bound to this collection, or to the live generation the staging
   was cloned from, verifies against the stored points (issue #1004). A marker
   bound to any other collection never certifies (#1039). The staging clone
-  carries live's markers, so a
+  carries live's markers (a carry, issue #1372, replaces only the walked
+  revision's own markers), so a
   published sibling that this walk no longer ingests (for example, a
   byte-identical copy elsewhere won the duplicate election) stays in staging
   and the residue audit refuses cutover until an explicit `--retire-doc`
@@ -890,10 +920,50 @@ thread pool.
   collections created with the selected policy and verified by exact id
   set; no node-local snapshot, so distributed generations copy
   shard-complete, issue #360); a
-  marker certifies its own `target_collection`, so the walked corpus
-  re-embeds into the new generation rather than skipping across physicals
-  — the clone preserves the old physical during ordinary distinct-staging
-  preparation; it does not prove full coverage or incremental re-embedding. The manifest is
+  marker certifies its own `target_collection`, and an inherited marker
+  never certifies a skip. **Carry (issue #1372; default on, no setting;
+  maintainer decision 2026-11-25):** an unchanged walked document is carried into
+  the cloned staging instead of re-parsed and re-embedded when every
+  condition holds. Run level, decided once under the publish lock: no
+  attempt of this sidecar-bound build ran `--reingest` (the sidecar's sticky
+  `forced` flag; a sidecar without it reads as forced; a forced attempt
+  first removes the markers an earlier attempt carried, logging
+  `action: carry_revoked`); a live generation
+  exists and the staging is cloned, reused or repaired; the staging's data
+  collection still equals live's sealed content, vectors included
+  (`publish.clone_matches_live_seal`, one full scan with vectors; a live
+  build without a content seal never carries); and the staging contract,
+  read before the build opens, is exactly this run's contract and committed
+  (record-only drift such as a query-prefix change carries nothing).
+  Per document: the inventory skip candidate has no staging-bound marker;
+  exactly one live-bound marker exists for its revision and this run's
+  generation id; that marker equals the record this run would write in
+  every field except target, timestamp and `carried_from` (embed mode,
+  model, dimension and manifest digest included); the inventory binding
+  (generation id and both digests) equals the marker's; and the cloned points
+  verify against it in the staging (count, ids, text digests). The planner
+  stays read-only; after the contract opens (it must still be current) and
+  before any worker starts, each carried document gets a staging-bound marker
+  with the ancestor's count and digests and `carried_from` naming live, then
+  its revision's other markers in the staging controls are removed by id.
+  No inventory record is appended. The run logs `action: carry` per
+  document (path, sha256, ancestor), `carried` in the `start` and `done`
+  lines, and `action: carry, result: disabled` with a reason when a run-level
+  condition fails. Coverage, catalog, seal and swap gates are unchanged.
+  What carry inherits: vectors and non-text payload of carried documents
+  come from live; the seal guard proves they equal what live's publication
+  sealed. A points-API clone reads vectors back bit-identical on the pinned
+  Qdrant (sim lane `test_points_api_clone_reads_vectors_back_bit_identical`,
+  dimensions 32/1024/4096); that is proven for the pin and CPU it ran on, so
+  a different server or host that re-normalises differently disables carry
+  (every document re-embeds) rather than inheriting unequal vectors.
+  `--reingest` remains the full rebuild. Rollback note: the previous
+  release reads a carried marker as an ordinary marker (it ignores
+  `carried_from`), so a forced checkpoint resume run by that release over a
+  staging this release carried into would keep the carried documents; their
+  points still verify against the marker, but their vectors are the
+  inherited ones. Finish or abandon such a build with this release before
+  rolling back. The manifest is
   re-keyed onto the staging id verbatim (`rekey_manifest` — the fixed
   point id embeds the collection name, so a byte copy is unreadable; the
   contract AND its pending/committed state are carried, never recomputed,
@@ -901,7 +971,7 @@ thread pool.
   preflight; the transfer is verified and repaired on reuse, issue #391
   F5); the inner run then enforces the same preflight, so a cloned staging
   under a changed representation fails closed until `--reingest`. With
-  `--reingest` a new build re-embeds every walked document; a changed contract
+  `--reingest` a new build re-embeds every walked document (never carries); a changed contract
   opens `pending` on staging. A retry of that same bound build retains only
   its verified completed documents. The residue proof commits a pending
   contract, and only then does the
@@ -1112,16 +1182,187 @@ thread pool.
   metadata** (`<old>__completions`), so an alias rollback selects matching
   metadata, not the new contract.
 - **Rollback / disposal (operator actions, never automatic):** superseded
-  data/control pairs, immutable build aliases and safety snapshots remain
-  retained. Direct alias repointing is not a verified administrative rollback:
+  data/control pairs and immutable build aliases remain retained; safety
+  snapshots remain until an operator deletes them with the guarded
+  snapshot-only command below. Direct alias repointing is not a verified administrative rollback:
   the accepted [lifecycle contract](evidence-contract.md) requires target schema,
   content, executable/config compatibility and policy checks under writer
   serialization. Retained disposal additionally requires maintenance-wide
   admission stop and drain, explicit platform retention/recovery inputs, and
   persistent tombstones before data deletion while retaining required controls.
   Counts, dimensions or elapsed cache TTL alone authorize neither operation.
-  Guarded administrative rollback/disposal remain separate L1 work; do not
-  delete retained pairs or their controls using the old manual GC recipe.
+  Data disposal of a named superseded build is the guarded command under
+  [data disposal](#data-disposal); it runs only as the module CLI on a host
+  with the ingest work volume (no site launcher yet), after the reader-aware
+  agent is deployed.
+  Guarded administrative rollback remains separate L1 work. Do not delete
+  retained pairs or their controls using the old manual GC recipe: a
+  retained control collection, and every control collection that holds a
+  retirement tombstone, is never deleted.
+- <a id="retained-generations"></a>**Retained generations and their snapshots (issue #1373):**
+  `python -m mainframe_rag.ingest.generations list [--progress <inventory>]
+  [--format json]` is read-only and lock-free, a point-in-time view. Per
+  build of the configured alias it prints the data/control pair, build id,
+  aliases, phase (`live`, `retained`, `sealed`, `inconsistent`,
+  `data-missing`, and from a retirement tombstone, which overrides the
+  alias-derived phase, `retiring`, `retired` or `tombstone-invalid`), the newest completion-marker `finished_at` and the rank
+  among retained builds, point counts, whether the publish sidecar names it,
+  and every snapshot of the pair on every direct peer (`QDRANT_PEER_URLS`)
+  with its exact size: data-collection snapshots as `SNAPSHOT` lines,
+  control-collection (`__completions`) snapshots apart as
+  `CONTROL_SNAPSHOT` lines marked retained, each with its own count and
+  bytes on the build line and in the `TOTAL` line (issue #1408). Qdrant reports no collection disk bytes (v1.19.2
+  telemetry returns `disk_usage_bytes` 0 for populated segments), so data
+  size is printed as not reported. Collections with the alias prefix but no
+  build binding are listed as not managed. Without `--progress` the sidecar
+  is not read and nothing is reported disposable; with a single entry
+  endpoint on a multi-peer cluster the snapshot view is marked incomplete.
+  `dispose-snapshots --progress <inventory> --build-id <uuid>...` (the
+  existing ingest inventory file, whose directory holds the publish lock and
+  sidecar; a missing file refuses) is a dry run by default; `--execute` deletes, on each peer,
+  the snapshots that peer lists under the named builds' data collections,
+  including operator pre-change snapshots of them (maintainer decision
+  2026-11-26). Snapshots of the build's control collection, operator
+  pre-change ones included, are never planned or deleted: the control
+  collection is kept with the build (#1373 unit of disposal), so the plan
+  shows them as `RETAIN` lines and `PLAN total` states the data
+  snapshots and bytes to delete and the control snapshots and bytes
+  retained. After `--execute` the `DONE` line states the data snapshots
+  and bytes deleted, that every peer lists no data snapshot of the named
+  builds, and the control snapshots and bytes that remain, all read again
+  from every peer; a peer whose listing cannot be read stops the run
+  (exit 3) with no `DONE` line (issue #1408). It takes the publish lock for the whole run (a held lock
+  refuses, never waits), recomputes the plan under it, re-reads the aliases
+  before each delete, decides each delete by listing that peer again (a 404
+  also means "not on this peer"), and appends an audit record
+  `snapshot-disposal-<alias>.jsonl` beside the lock: who ran it
+  (`--operator`, else the login name, else the uid) and when, plus
+  `--recovery-ref <ticket>` when given (optional, maintainer decision
+  2026-11-26), the planned data snapshots and the retained control
+  snapshots, each deletion, and on `done` the data snapshots and bytes
+  deleted and the snapshots that remain. A rerun converges from
+  the stored state: deleted snapshots are no longer listed. A named build is
+  refused, and nothing is deleted, unless it is `retained` (both immutable
+  aliases consistent, serving alias elsewhere), no other alias names its
+  pair, the sidecar is readable and does not name it as staging or
+  previous, every peer listing was read, and it is outside the newest
+  `--keep` retained builds ordered by newest marker `finished_at` (default
+  1; `--allow-below-keep` lowers a larger site value to the floor 1, never
+  0; a missing time or a tie at the boundary is protected). Targets are
+  named by full build UUID only. Snapshots are never served, so no reader
+  stop is needed; what is given up is the second on-cluster copy of that
+  generation (on a distributed source the safety snapshot is node-local and
+  was never a restore point, [deploy](deploy.md#distributed-recovery)); the
+  retained collection stays the rollback point. Still forbidden: deleting a
+  data or control collection or any alias, and selecting by name, pattern,
+  count, size or age. Deleting a collection orphans its snapshot files on
+  v1.19.2 (no longer listed, still on disk, listed again if the name is
+  recreated), so later data disposal must delete snapshots first.
+  At the site both commands run through `sh scripts/airgap/generations.sh`
+  ([deploy](deploy.md#generations-job)), which fixes `--progress` to the
+  ingest inventory on the ingest work volume. The Job is the ingest Job's
+  shape, so `list` also runs with the writer key although it only reads.
+- <a id="data-disposal"></a>**Data disposal of a superseded build (issue #1373):**
+  `python -m mainframe_rag.ingest.generations dispose --progress <inventory>
+  --build-id <uuid>` removes one build's data unit: its data collection, its
+  data build alias and every snapshot of that collection on every peer. Its
+  `__completions` control collection (markers, manifest, receipt, catalog
+  entries), its control build alias and a retirement tombstone stay, with no
+  purge; the serving alias, the live pair, the sidecar and the inventory are
+  never touched. **Where it runs:** only as this module CLI, on a host that
+  mounts the ingest work volume (the inventory, the publish lock and the
+  sidecar) and holds the Qdrant writer key and every peer URL. There is no
+  site launcher: `scripts/airgap/generations.sh`, the chart and
+  `map_values.py` refuse the subcommand by name, and the launcher that stops
+  the agent, checks its image and runs the Job is separate work (#1373 PR 4).
+  **Reader awareness and deploy order:** the agent refuses a build with a
+  `retiring` or `retired` tombstone (exact reads and source-listing cursors
+  answer 404 unavailable, [error contract](agent.md#2-error-contract)), also
+  while both immutable aliases still resolve. `--execute` runs only in a
+  release whose code says so (`build.READERS_REFUSE_TOMBSTONED_BUILDS`, a
+  code constant set together with that reader, never a flag, the environment
+  or a file; `E_READERS_UNAWARE` otherwise). The constant describes the
+  release that runs the command, not the agent that is deployed, so the
+  order is the operator's: (1) deploy this release's agent on every replica
+  and confirm the rollout is complete, (2) scale the agent to 0 and confirm
+  no pod is left, (3) run the dry run and then `--execute`, (4) scale the
+  agent back. An agent older than this release does not read tombstones
+  (observed 2026-11-28 on the pinned server with the cc6c5aaf agent): it
+  still serves a `retiring` build whose two aliases are present, and answers
+  503 instead of 404 for a `retired` one; search and answers on the live
+  alias are the same in both releases. Older ingest tooling lists a retired
+  build as `data-missing` and publishes normally (review of #1393).
+  Contract of the command:
+  - `--progress` must be the inventory the alias was published from, for
+    `dispose` and `dispose-snapshots` alike: the publish lock of the alias
+    (`publish-<alias>.lock`) must already exist beside it and the path must
+    be the regular file itself, not a symlink; otherwise `E_PROGRESS_UNBOUND`
+    before anything is read. The lock and the sidecar are whatever sits
+    beside the given file, so another existing file, a copy in another
+    directory or a symlink would exclude no publisher. A whole work
+    directory copied with its lock file is not detected; the site launcher
+    fixes the path.
+  - One build per run, named by full build UUID. Refused unless the build is
+    `retained`, is not the serving target, has no foreign alias, is not named
+    by a readable sidecar, every peer answered, and it is older than the kept
+    set. The kept set is computed without the target: the newest `--keep`
+    retained builds that carry a content seal (default 1, floor 1,
+    `--allow-below-keep` lowers a larger value to 1); an unsealed schema-1
+    build inside that range is protected but does not count; a missing time
+    or a tie with the oldest protected build refuses. Each kept build must
+    pass `verify_publication_seal`, and a schema-3 build
+    `verify_build_catalog`, in the dry run and again under the lock (one full
+    scan with vectors per kept build).
+  - The dry run prints the plan and `PLAN DIGEST <sha256>` over the alias,
+    the live target, the build, its data point count, each peer's snapshots
+    (name, size, checksum, time), the kept builds, N and the override.
+    `--execute` needs `--plan-digest` (recomputed under the publish lock; a
+    difference refuses) and `--readers-stopped <UTC time>`, the attestation
+    that every reader (the agent, scaled to 0) was confirmed stopped; the
+    tool cannot observe pods and records the attestation, `--recovery-ref`
+    and the operator in the tombstone. `--recovery-ref <ticket>` is required
+    with `--execute` (maintainer decision 2026-11-28: the delete cannot be
+    undone from the cluster), also on a resume, which records its own;
+    without it the run refuses with `E_RECOVERY_REF_REQUIRED` before
+    anything is read. It stays optional for `dispose-snapshots`. Online
+    disposal is not supported.
+  - Steps under the publish lock, each reading the stored state it would
+    produce before acting: (S1) tombstone `retiring` written into the control
+    collection and read back; (S2) aliases re-read, data build alias deleted;
+    (S3) every snapshot deleted through the peer that stores it, then every
+    peer must list none; (S4) the data collection deleted and confirmed
+    absent through every peer; (S5) tombstone `retired`. Snapshots go before
+    the collection because a collection delete orphans its snapshot files
+    (they are listed again if the name is recreated). Serving target,
+    aliases, sidecar and the stored tombstone are re-read before each delete.
+  - The tombstone (`record_type: retirement-tombstone`, one point at a
+    deterministic id in the control collection) is the only resume evidence.
+    A rerun of the same command after a stop at any point continues and
+    converges; once a `retiring` tombstone exists the rerun is gated only by
+    delete-safety (serving target, foreign alias, sidecar, every peer
+    answering, the lock), never by keep-N or the kept set's seal, so a
+    started disposal can always finish. A resume does check the kept builds
+    the tombstone recorded: when one is no longer a retained build that
+    verifies, the dry run and the run print `WARNING: W_KEPT_UNVERIFIED`
+    and still finish. The `retired` update records the finishing run in
+    the tombstone's `completion` (whether it was a resume, its own
+    `--readers-stopped`, operator and recovery ref, and those unverified
+    kept builds); every executing run also appends a line to the audit
+    record `data-disposal-<alias>.jsonl` beside the lock when it starts or
+    resumes, and the file gets exactly one `retired` line per disposed
+    build (a run stopped after storing the `retired` tombstone leaves it to
+    the next `--execute` rerun, which writes nothing else). While one build is `retiring` no
+    other build is disposed of. A snapshot made after the plan is not in the
+    tombstone's record: the recorded digest then refuses and the dry run
+    prints a resume digest that names it. A retired build's rerun reports it
+    and writes nothing to Qdrant. The tombstone is inside the build's control seal on
+    purpose: a tombstoned build never passes a seal check and is never a
+    rollback point. It carries ids, names, counts, sizes, times and digests,
+    no per-chunk index (maintainer decision 2026-11-26).
+  - Publication afterwards: a retired control collection reserves its name
+    (a build whose derived name collides is allocated a suffix), and staging
+    preparation refuses to remove a control collection that holds its own
+    receipt or a tombstone. The next ordinary ingest needs no cleanup step.
 - `should_skip`: exact-sha plus (`upserted` or `skipped` always — `skipped`
   records an earlier already-complete check, issue #1215 — or `dry` only when
   the current run is also dry; a real run never skips prior `dry`).

@@ -2212,3 +2212,261 @@ def test_validate_refuses_invalid_sizing_from_env_and_airgap_env(tree, name, val
     assert r.returncode != 0, r.stdout
     assert name in r.stderr
     assert value not in r.stderr
+
+
+
+# ------------------------------------------- Splunk gateway (#1077, ADR-0015)
+
+SPLUNK_GOOD_BEARER = "Ab0_-" * 7  # 35 characters of the allowed set
+SPLUNK_KUBECTL = """#!/bin/sh
+case "$*" in
+  'api-resources -o name') echo routes.route.openshift.io ;;
+  *'get routes.route.openshift.io '*) echo '{"kind":"List","items":[]}' ;;
+  *'get secret '*'go-template='*)
+    case "$*" in *"\"${MISSING_KEY:-none}\""*) exit 0 ;; esac
+    echo present ;;
+  *'get secret splunk-gw '*'jsonpath='*) printf '%s' "${BEARER_B64:-}" ;;
+  *'get secret splunk-gw'*)
+    case "${SG_SECRET:-ok}" in
+      notfound) echo 'Error from server (NotFound): secrets "splunk-gw" not found' >&2; exit 1 ;;
+      forbidden) echo 'Error from server (Forbidden): secrets is forbidden' >&2; exit 1 ;;
+    esac ;;
+esac
+exit 0
+"""
+
+
+def _splunk_validate(tree, **env):
+    import base64
+    import json
+
+    _openwebui_tree(tree)
+    config = tree / "site-splunk-gateway.json"
+    config.write_text(json.dumps({"gateway": "splunk", "backend": {
+        "ca_file": "/etc/mainframe-rag/splunk-gateway/ca-bundle.crt", "base_url": "https://splunk.example.test"}}))
+    ca = tree / "site-splunk-ca.pem"
+    ca.write_text((REPO / "tests" / "fixtures" / "extension-surface-idp-ca.pem").read_text())
+    write_stub(tree / "bin" / "kubectl", SPLUNK_KUBECTL)
+    selected = {
+        **OWUI_OPERATOR_ENV, "SPLUNK_GATEWAY_ENABLED": "true", "SPLUNK_GATEWAY_AUTH_MODE": "bearer",
+        "SPLUNK_GATEWAY_SECRET": "splunk-gw", "SPLUNK_GATEWAY_CONFIG_FILE": str(config),
+        "SPLUNK_GATEWAY_CA_FILE": str(ca), "SPLUNK_EGRESS_CIDRS": "192.0.2.10/32",
+        "TEAM_MODEL_EGRESS_CIDRS": "198.51.100.0/24", "LLM_MODEL_REASONING": "reasoner",
+        "LLM_BASE_URL": "https://llm.example.test/v1", "GATEWAY_API_KEY_SECRET": "gw-keys",
+        "BEARER_B64": base64.b64encode(SPLUNK_GOOD_BEARER.encode()).decode(), **env,
+    }
+    return _run(tree, selected)
+
+
+def test_validate_reports_the_splunk_gateway_selection(tree):
+    off = _run(tree, {})
+    assert off.returncode == 0, off.stderr
+    assert "Splunk gateway:    off (SPLUNK_GATEWAY_ENABLED=false)" in off.stdout
+    on = _splunk_validate(tree)
+    assert on.returncode == 0, on.stderr
+    assert ("Splunk gateway:    on: Deployment rag-splunk-gateway (1 replica, agent image), bearer mode, "
+            "Secret splunk-gw; reached only from Open WebUI") in on.stdout
+    assert "IDP_EGRESS" not in on.stdout  # bearer mode has no IdP egress
+
+
+@pytest.mark.parametrize(("env", "message"), [
+    ({"OPENWEBUI_ENABLED": "false"}, "SPLUNK_GATEWAY_ENABLED=true requires OPENWEBUI_ENABLED=true"),
+    ({"SPLUNK_GATEWAY_ENABLED": "maybe"}, "SPLUNK_GATEWAY_ENABLED must be true/false"),
+    ({"SPLUNK_GATEWAY_AUTH_MODE": "mtls"}, "SPLUNK_GATEWAY_AUTH_MODE must be oidc or bearer"),
+    ({"SPLUNK_GATEWAY_SECRET": ""}, "required inputs are missing: SPLUNK_GATEWAY_SECRET."),
+    # The Team model's own key lives in this Secret (ADR-0010 TD3): no Secret, no enable.
+    ({"GATEWAY_API_KEY_SECRET": ""}, "required inputs are missing: GATEWAY_API_KEY_SECRET."),
+    ({"SPLUNK_GATEWAY_AUTH_MODE": "oidc"}, "required inputs are missing: SPLUNK_GATEWAY_IDP_EGRESS_CIDRS."),
+    ({"SPLUNK_GATEWAY_CA_FILE": "/nonexistent/site-ca.pem"}, "SPLUNK_GATEWAY_CA_FILE is unreadable"),
+    ({"TEAM_TOOLS_GROUP_ID": "splunk-team"}, "TEAM_TOOLS_GROUP_ID must be an Open WebUI group id"),
+])
+def test_validate_refuses_an_invalid_splunk_gateway_selection(tree, env, message):
+    """validate.sh runs the mapper's owner (model_config.team_tools_config):
+    the same refusals, fixed text, before any tool or cluster read."""
+    r = _splunk_validate(tree, **env)
+    assert r.returncode != 0
+    assert message in r.stderr
+    for value in env.values():
+        if value not in ("", "oidc", "false"):
+            assert value not in r.stderr
+
+
+def test_validate_live_verifies_the_splunk_gateway_secret(tree):
+    r = _splunk_validate(tree, AIRGAP_DRYRUN="0")
+    assert r.returncode == 0, r.stderr
+    assert "Splunk gateway Secret 'splunk-gw' has the keys bearer mode reads" in r.stdout
+    assert SPLUNK_GOOD_BEARER not in r.stdout + r.stderr
+
+
+def _b64(raw: bytes) -> str:
+    import base64
+
+    return base64.b64encode(raw).decode()
+
+
+@pytest.mark.parametrize(("env", "message"), [
+    ({"SG_SECRET": "notfound"}, "Secret 'splunk-gw' not found"),
+    ({"SG_SECRET": "forbidden"}, "may not read Secret 'splunk-gw'"),
+    ({"MISSING_KEY": "splunk-mcp-token"}, "required Secret key is missing or empty: splunk-mcp-token"),
+    ({"MISSING_KEY": "bearer-secret"}, "required Secret key is missing or empty: bearer-secret"),
+    ({"MISSING_KEY": "openwebui-llm-api-key"}, "E_TEAM_MODEL_KEY"),
+    ({"BEARER_B64": _b64(b"short-secret-7731")}, "E_SPLUNK_GATEWAY_BEARER_SECRET"),
+    ({"BEARER_B64": _b64(SPLUNK_GOOD_BEARER.encode() + b"\n")}, "E_SPLUNK_GATEWAY_BEARER_SECRET"),
+    ({"BEARER_B64": _b64(SPLUNK_GOOD_BEARER.encode() + b'"}')}, "E_SPLUNK_GATEWAY_BEARER_SECRET"),
+])
+def test_validate_live_splunk_gateway_secret_problems_fail(tree, env, message):
+    r = _splunk_validate(tree, AIRGAP_DRYRUN="0", **env)
+    assert r.returncode != 0
+    assert message in r.stderr
+    out = r.stdout + r.stderr
+    assert SPLUNK_GOOD_BEARER not in out and "short-secret-7731" not in out
+
+
+TEAM_MODEL_KEY_REFUSAL = (
+    "E_TEAM_MODEL_KEY: SPLUNK_GATEWAY_ENABLED=true needs Open WebUI's own LiteLLM key, data key "
+    "openwebui-llm-api-key in Secret gw-keys (ADR-0010 TD3); the shared GATEWAY_API_KEY_SECRET_KEY is never "
+    "used for the Team model. Add it, or keep SPLUNK_GATEWAY_ENABLED=false")
+
+
+def test_validate_live_needs_open_webuis_own_key_even_with_a_shared_key(tree):
+    """ADR-0010 TD3, maintainer decision on #1374: a shared GATEWAY_API_KEY_SECRET_KEY
+    present in the Secret does not stand in for openwebui-llm-api-key."""
+    r = _splunk_validate(tree, AIRGAP_DRYRUN="0", GATEWAY_API_KEY_SECRET_KEY="shared-key",
+                         MISSING_KEY="openwebui-llm-api-key")
+    assert r.returncode != 0
+    assert TEAM_MODEL_KEY_REFUSAL in r.stderr
+    r = _splunk_validate(tree, AIRGAP_DRYRUN="0", MISSING_KEY="openwebui-llm-api-key")
+    assert r.returncode != 0 and TEAM_MODEL_KEY_REFUSAL in r.stderr
+    r = _splunk_validate(tree, AIRGAP_DRYRUN="0", GATEWAY_API_KEY_SECRET_KEY="shared-key")
+    assert r.returncode == 0, r.stderr
+
+
+def test_validate_live_splunk_gateway_off_reads_no_gateway_secret(tree):
+    write_stub(tree / "bin" / "kubectl", _kubectl_stub("splunk-gw", NOT_FOUND))
+    r = _live(tree, SPLUNK_GATEWAY_SECRET="splunk-gw")
+    assert r.returncode == 0, r.stderr
+    assert "Splunk gateway Secret" not in r.stdout
+
+
+
+# ------------------------------------------- read-only z/OS bridge (#1294, ADR-0012)
+
+ZOS_GOOD_TOKEN = "Zq7_-" * 7  # 35 characters of the allowed set
+ZOS_KUBECTL = """#!/bin/sh
+case "$*" in
+  'api-resources -o name') echo routes.route.openshift.io ;;
+  *'get routes.route.openshift.io '*) echo '{"kind":"List","items":[]}' ;;
+  *'get secret '*'go-template='*)
+    case "$*" in *"\"${MISSING_KEY:-none}\""*) exit 0 ;; esac
+    echo present ;;
+  *'get secret zos-bridge '*'jsonpath='*) printf '%s' "${TOKEN_B64:-}" ;;
+  *'get secret zos-read'*)
+    case "${ZR_SECRET:-ok}" in
+      notfound) echo 'Error from server (NotFound): secrets "zos-read" not found' >&2; exit 1 ;;
+      forbidden) echo 'Error from server (Forbidden): secrets is forbidden' >&2; exit 1 ;;
+    esac ;;
+esac
+exit 0
+"""
+
+
+def _zos_validate(tree, **env):
+    _openwebui_tree(tree)
+    write_stub(tree / "bin" / "kubectl", ZOS_KUBECTL)
+    selected = {
+        **OWUI_OPERATOR_ENV, "ZOS_READ_ENABLED": "true", "ZOS_READ_SECRET": "zos-read",
+        "ZOS_READ_APPROVED_ROLES": "staff,docs-admins", "ZOS_READ_AUDIT_SECRET": "zos-audit",
+        "ZOS_BRIDGE_TOKEN_SECRET": "zos-bridge", "ZOS_READ_DATASET_ALLOWLIST": "SYS1.PARMLIB(IEASYS00)",
+        "ZOS_FTP_HOST": "192.0.2.44", "ZOS_FTP_PASSIVE_PORTS": "50000-50100", "ZOS_FTP_TRANSPORT_MODE": "plain",
+        "ZOS_FTP_PLAIN_ACCEPTED": "true", "TOKEN_B64": _b64(ZOS_GOOD_TOKEN.encode()), **env,
+    }
+    return _run(tree, selected)
+
+
+def test_validate_reports_the_zos_read_selection(tree):
+    off = _run(tree, {})
+    assert off.returncode == 0, off.stderr
+    assert "z/OS reads:        off (ZOS_READ_ENABLED=false)" in off.stdout
+    on = _zos_validate(tree)
+    assert on.returncode == 0, on.stderr
+    assert ("z/OS reads:        on: Deployment rag-mcp-ftp (1 replica, agent image), plain transport, tools "
+            "dataset_read, Secret zos-read; reached only from agent pods") in on.stdout
+    dry = _zos_validate(tree, ZOS_READ_DRY_RUN="true")
+    assert dry.returncode == 0, dry.stderr
+    assert "DRY RUN (the agent plans reads, never calls)" in dry.stdout
+
+
+@pytest.mark.parametrize(("env", "message"), [
+    ({"ZOS_READ_APPROVED_ROLES": "staff"}, "must be listed in ZOS_READ_APPROVED_ROLES (ADR-0012 D3 guard (b))"),
+    ({"AGENT_ROUTE": "true"}, "ZOS_READ_ENABLED=true refused with AGENT_ROUTE=true"),
+    ({"AGENT_NETWORK_POLICY": "false"}, "ZOS_READ_ENABLED=true refused with AGENT_NETWORK_POLICY=false"),
+    ({"AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES": "zq-tools"},
+     "ZOS_READ_ENABLED=true refused with AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES set"),
+    ({"ZOS_READ_ENABLED": "maybe"}, "ZOS_READ_ENABLED must be true/false"),
+    ({"ZOS_FTP_TRANSPORT_MODE": ""}, "ZOS_FTP_TRANSPORT_MODE must be ftps or plain"),
+    ({"ZOS_FTP_PLAIN_ACCEPTED": "false"}, "ZOS_FTP_TRANSPORT_MODE=plain requires ZOS_FTP_PLAIN_ACCEPTED=true"),
+    ({"ZOS_READ_SECRET": ""}, "required inputs are missing: ZOS_READ_SECRET."),
+    ({"ZOS_READ_AUDIT_SECRET": ""}, "ZOS_READ_ENABLED=true refused without ZOS_READ_AUDIT_SECRET"),
+    ({"ZOS_FTP_TRANSPORT_MODE": "ftps", "ZOS_FTP_CA_FILE": "/nonexistent/zq-site-ca.pem"},
+     "ZOS_FTP_CA_FILE is unreadable"),
+    ({"ZOS_READ_ENABLED_TOOLS": "dataset_read,uss_read"}, "ZOS_READ_ENABLED_TOOLS must be a subset"),
+    ({"ZOS_BRIDGE_TOKEN_SECRET": "zos-read"}, "ZOS_BRIDGE_TOKEN_SECRET must differ from ZOS_READ_SECRET"),
+    ({"OPENWEBUI_ENABLED": "false"},
+     "ZOS_READ_ENABLED=true with OPENWEBUI_ENABLED=false is accepted only with ZOS_READ_DRY_RUN=true"),
+    # Review of #1399 (N1): a misspelt key refuses, it does not warn.
+    ({"ZOS_READ_DRYRUN": "true"}, "E_ZOS_UNKNOWN_KEY: unknown key ZOS_READ_DRYRUN (did you mean ZOS_READ_DRY_RUN?)"),
+])
+def test_validate_refuses_an_invalid_or_unsafe_zos_read_selection(tree, env, message):
+    """validate.sh runs the mapper's owner (model_config.zos_read_config): the
+    same refusals, fixed text, before any tool or cluster read."""
+    r = _zos_validate(tree, **env)
+    assert r.returncode != 0
+    assert message in r.stderr
+    assert "zq-tools" not in r.stderr and "zq-site-ca" not in r.stderr
+
+
+def test_validate_says_the_platform_scrape_is_off_with_reads_and_metrics(tree):
+    r = _zos_validate(tree, METRICS_ENABLED="true")
+    assert r.returncode == 0, r.stderr
+    assert "ServiceMonitor:    not rendered" in r.stdout
+    assert "Notice: the platform (UWM) scrape of the agent is disabled while z/OS reads are on" in r.stdout
+
+
+def test_validate_refuses_a_misspelt_zos_key_in_airgap_env(tree):
+    """The env-file form: the config check only warns (#1284), the z/OS check refuses."""
+    env_file = tree / "airgap.env"
+    env_file.write_text("ZOS_READ_DRYRUN=true\n")
+    r = _zos_validate(tree, AIRGAP_ENV=str(env_file))
+    assert r.returncode != 0
+    assert "E_ZOS_UNKNOWN_KEY: unknown key ZOS_READ_DRYRUN (did you mean ZOS_READ_DRY_RUN?)" in r.stderr
+
+
+def test_validate_accepts_zos_reads_without_open_webui_only_as_a_dry_run(tree):
+    r = _zos_validate(tree, OPENWEBUI_ENABLED="false", ZOS_READ_DRY_RUN="true", ZOS_READ_AUDIT_SECRET="")
+    assert r.returncode == 0, r.stderr
+    assert "DRY RUN (the agent plans reads, never calls)" in r.stdout
+
+
+def test_validate_live_verifies_the_zos_read_secret(tree):
+    r = _zos_validate(tree, AIRGAP_DRYRUN="0")
+    assert r.returncode == 0, r.stderr
+    assert "z/OS read Secret 'zos-read' has the keys the bridge and the agent read" in r.stdout
+    assert ZOS_GOOD_TOKEN not in r.stdout + r.stderr
+
+
+@pytest.mark.parametrize(("env", "message"), [
+    ({"ZR_SECRET": "notfound"}, "Secret 'zos-read' not found"),
+    ({"ZR_SECRET": "forbidden"}, "may not read Secret 'zos-read'"),
+    ({"MISSING_KEY": "ftp-user"}, "required Secret key is missing or empty: ftp-user"),
+    ({"MISSING_KEY": "ftp-password"}, "required Secret key is missing or empty: ftp-password"),
+    ({"MISSING_KEY": "bridge-token"}, "required Secret key is missing or empty: bridge-token"),
+    ({"MISSING_KEY": "audit-key"}, "required Secret key is missing or empty: audit-key"),
+    ({"TOKEN_B64": _b64(b"short-token-7731")}, "E_ZOS_BRIDGE_TOKEN"),
+    ({"TOKEN_B64": _b64(ZOS_GOOD_TOKEN.encode() + b"\n")}, "E_ZOS_BRIDGE_TOKEN"),
+])
+def test_validate_live_zos_read_secret_problems_fail(tree, env, message):
+    r = _zos_validate(tree, AIRGAP_DRYRUN="0", **env)
+    assert r.returncode != 0
+    assert message in r.stderr
+    out = r.stdout + r.stderr
+    assert ZOS_GOOD_TOKEN not in out and "short-token-7731" not in out

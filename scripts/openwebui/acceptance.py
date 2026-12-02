@@ -2,7 +2,9 @@
 
     python3 -I acceptance.py STATE_DIR [PHASE]   (via acceptance.sh run, or acceptance.sh operator ...)
 
-PHASE is `checks` (default: the full check list) or, in the operator-deploy lane (#1118 B3),
+PHASE is `checks` (default: the full check list), `team-tools` (after acceptance.sh team-tools,
+#1077: the Splunk gateway and ADR-0010 T4), `zos-read` (after acceptance.sh zos-read, #1294: the
+z/OS bridge and ADR-0012 reads on the Docs path) or, in the operator-deploy lane (#1118 B3),
 `first-pass` (before the admin API key), `record`, `rollback-off` and `rollback-on` (K1), and
 `paced`: one question on the three Open WebUI paths at once against the slow-model stand-in
 (scripts/mock_vllm.py MOCK_PACED_*; CI stand-in models only).
@@ -45,6 +47,55 @@ EDIT_KEY = "JWT_EXPIRES_IN"
 EDIT_VALUE = "4w"
 PROBE = os.path.join(HERE, "..", "ci", "egress_probe.py")
 INSPECT = os.path.join(HERE, "inspect_data.py")
+# Team tools (#1077): acceptance.sh team-tools renders these (deploy/gateways/splunk-gateway.example.json).
+TOOL_CALL = os.path.join(HERE, "team_tool_call.py")
+TEAM_GROUP = "internal-team"
+TEAM_REASONING_MODEL = "mock-reasoning"
+TEAM_TEMPLATES = ["errors_by_host", "job_runs"]
+# ADR-0010 T4: registration comes from the environment, so these stay behind the proxy's 403.
+TEAM_PROXY_CLOSED = ("/api/v1/configs/tool_servers", "/api/v1/configs/tool_servers/verify", "/openai/config/update",
+                     "/api/v1/tasks/config/update", "/api/v1/tools/id/server:mcp:splunk/specs",
+                     "/api/v1/tools/id/server:mcp:splunk/mcp/app/rpc", "/api/v1/tools/create")
+# z/OS dataset reads (#1294, ADR-0012): acceptance.sh zos-read renders the bridge with this allowlist
+# (ZOS_ALLOWLIST) and mounts kind-zos.yaml's fixtures; ZOS_DENIED is in the tree but not on the list.
+ZOS_TARGET = "LANEZOS.NOTES(OPSNOTE)"
+ZOS_DENIED = "LANEZOS.NOTES(HIDDEN)"
+ZOS_FIXTURE_KEYS = {ZOS_TARGET: "opsnote", ZOS_DENIED: "hidden"}
+ZOS_CHAT = os.path.join(HERE, "zos_chat.py")
+ZOS_CLIENT = "pod/zos-read-client"
+# Inside the agent pod (the one pod the bridge admits): the bearer is read from the agent's own env.
+ZOS_AUTH_CODE = (
+    "import json, os, urllib.error, urllib.request\n"
+    "base = os.environ['ZOWE_MCP_BASE_URL'].rstrip('/')\n"
+    "token = os.environ['ZOWE_MCP_AUTH_TOKEN']\n"
+    "body = json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list', 'params': {}}).encode()\n"
+    "def call(path, auth=None, data=None):\n"
+    "    headers = {'Content-Type': 'application/json'}\n"
+    "    if auth is not None:\n"
+    "        headers['Authorization'] = auth\n"
+    "    req = urllib.request.Request(base + path, data=data, headers=headers, method='POST' if data else 'GET')\n"
+    "    try:\n"
+    "        with urllib.request.urlopen(req, timeout=15) as r:\n"
+    "            return r.status\n"
+    "    except urllib.error.HTTPError as e:\n"
+    "        return e.code\n"
+    "    except OSError:\n"
+    "        return 0\n"
+    "print(json.dumps({'healthz': call('/healthz'), 'no-bearer': call('/mcp', None, body),\n"
+    "                  'wrong-bearer': call('/mcp', 'Bearer ' + 'x' * 43, body),\n"
+    "                  'agent-bearer': call('/mcp', 'Bearer ' + token, body)}))\n")
+SPECS_CODE = (
+    "import json, sys, urllib.error, urllib.request\n"
+    "token = sys.stdin.read().strip()\n"
+    "req = urllib.request.Request('http://127.0.0.1:8080/api/v1/tools/id/server:mcp:splunk/specs',\n"
+    "                             headers={'Authorization': 'Bearer ' + token})\n"
+    "try:\n"
+    "    with urllib.request.urlopen(req, timeout=60) as r:\n"
+    "        status, body = r.status, json.load(r)\n"
+    "except urllib.error.HTTPError as e:\n"
+    "    status, body = e.code, None\n"
+    "specs = body.get('specs') if isinstance(body, dict) else None\n"
+    "print(json.dumps({'status': status, 'names': sorted(s.get('name') for s in specs or [])}))\n")
 
 
 # ------------------------------------------------------------------ cluster access
@@ -127,6 +178,21 @@ def agent_deadline_s() -> float:
     return 0.0
 
 
+def current_pods(deploy: str, label: str, timeout_s: float = 180) -> list[str]:
+    """The pods of DEPLOY once its rollout's older pods have gone (as many as its replicas, none
+    terminating): logs and exec on a Deployment may otherwise pick a pod a rollout is still ending.
+    The lane's agent runs the chart's replica count (map_values: 3), so callers read every pod."""
+    deadline = time.monotonic() + timeout_s
+    while True:
+        want = int(json.loads(kc_out("get", "deploy", deploy, "-o", "json"))["spec"].get("replicas", 1))
+        items = json.loads(kc_out("get", "pod", "-l", label, "-o", "json"))["items"]
+        if len(items) == want and not any(p["metadata"].get("deletionTimestamp") for p in items):
+            return sorted("pod/" + p["metadata"]["name"] for p in items)
+        if time.monotonic() > deadline:
+            raise RuntimeError(f"expected {want} {label} pods, found {len(items)}")
+        time.sleep(3)
+
+
 def logs_of(*target: str, ns: str | None = NS) -> str:
     proc = kc("logs", *target, "--all-containers", "--tail=-1", ns=ns)
     return proc.stdout.decode("utf-8", "replace") + proc.stderr.decode("utf-8", "replace")
@@ -136,13 +202,21 @@ def logs_of(*target: str, ns: str | None = NS) -> str:
 class Acceptance:
     def __init__(self, state: str) -> None:
         self.state = state
-        self.s = client.Session(state)
+        self._session: client.Session | None = None
+        self.zos_pods: dict[str, str] = {}
         self.verdicts: list[checks.Verdict] = []
         self.canary1 = "ZQ" + secrets.token_hex(6)
         self.canary2 = "ZQ" + secrets.token_hex(6)
         self.logs: dict[str, str] = {}
         self.dns_names: set[str] = set()
         self.dns_queries = 0
+
+    @property
+    def s(self) -> client.Session:
+        """The Open WebUI session, opened on first use (the zos-read phase never signs in)."""
+        if self._session is None:
+            self._session = client.Session(self.state)
+        return self._session
 
     def add(self, verdict: checks.Verdict) -> None:
         self.verdicts.append(verdict)
@@ -401,6 +475,234 @@ class Acceptance:
                            chat_models=[client.DOCS_FUNCTION])
         return checks.check_legacy_chat(listed, default, turn)
 
+    # -------------------------------------------------------------- team tools (#1077, ADR-0010 T4)
+    def team_tools(self) -> bool:
+        """After acceptance.sh team-tools re-rendered Open WebUI with the Splunk gateway (bearer mode)
+        against the fake Splunk. The admin step of docs/deploy.md step 9 is done through the admin API
+        here; at a site it is the admin UI (a site check)."""
+        team_model = checks.TEAM_MODEL_PREFIX + TEAM_REASONING_MODEL
+        gateway_ready = kc("rollout", "status", "deploy/rag-splunk-gateway", "--timeout=60s").returncode == 0
+        self.add(checks.check_gateway_start(logs_of("deploy/rag-splunk-gateway"), gateway_ready, len(TEAM_TEMPLATES)))
+        logins = {user: self.s.login(user) for user in ("team-user", "docs-user", client.ADMIN)}
+        self.add(checks.check_relogin(logins))
+        self.add(checks.check_team_model_admin_only(self.models("team-user"), self.models(client.ADMIN), team_model))
+        group_id = self.s.group_ids().get(TEAM_GROUP, "")
+        self.add(self.team_model_row(team_model, group_id))
+        self.add(checks.check_t4_models(self.models("team-user"), self.models("docs-user"), team_model,
+                                        sorted(m for m, _name in client.DOCS_MODELS)))
+        team_status, team_tools = self.s.api("team-user", "GET", "/api/v1/tools/")
+        docs_status, docs_tools = self.s.api("docs-user", "GET", "/api/v1/tools/")
+        self.add(checks.check_t4_tools(team_status, team_tools if isinstance(team_tools, list) else [],
+                                       docs_status, docs_tools if isinstance(docs_tools, list) else []))
+        self.add(checks.check_mcp_handshake(self.specs("team-user"), self.specs("docs-user"), TEAM_TEMPLATES))
+        self.add(checks.check_tool_call(self.tool_call(), TEAM_TEMPLATES))
+        team_chat = self.s.stream_completion("team-user", team_model, "Say hello.")
+        docs_chat = self.s.stream_completion("docs-user", team_model, "Say hello.")
+        self.add(checks.check_team_chat(team_chat, int(docs_chat.get("completion_status") or 0)))
+        self.add(self.t4_closed(team_model))
+        self.add(checks.check_team_network(self.team_probes()))
+        self.add(self.team_log_scan())
+        return checks.overall(self.verdicts)
+
+    def t4_closed(self, team_model: str) -> checks.Verdict:
+        proxy = {}
+        for path in TEAM_PROXY_CLOSED:
+            status, body = self.s.raw(client.ADMIN, "POST", path)
+            proxy[path] = "proxy-403" if status == 403 and body == b"denied\n" else f"HTTP {status}"
+        status, functions = self.s.api(client.ADMIN, "GET", "/api/v1/functions/")
+        ids = sorted(f.get("id") for f in functions) if status == 200 and isinstance(functions, list) else []
+        create, _ = self.s.api("team-user", "POST", "/api/v1/models/create", {
+            "id": "team-user-model", "base_model_id": team_model, "name": "user model",
+            "meta": {"toolIds": [checks.TEAM_TOOL_ID]}, "params": {}})
+        return checks.check_t4_closed(proxy, ids, create)
+
+    def models(self, user: str) -> list[dict]:
+        status, body = self.s.api(user, "GET", "/api/models")
+        return list((body or {}).get("data") or []) if status == 200 and isinstance(body, dict) else []
+
+    def team_model_row(self, team_model: str, group_id: str) -> checks.Verdict:
+        """docs/deploy.md step 9: edit the connection model itself (an override row, no base model)."""
+        status, _created = self.s.api(client.ADMIN, "POST", "/api/v1/models/create", {
+            "id": team_model, "base_model_id": None, "name": "Team \N{EN DASH} Splunk",
+            "meta": {"description": "Team model with the Splunk tool (Kind acceptance)",
+                     "toolIds": [checks.TEAM_TOOL_ID]},
+            "params": {"function_calling": "native"},
+            "access_grants": [{"principal_type": "group", "principal_id": group_id, "permission": "read"}]})
+        if status != 200:
+            return checks.Verdict("team-model-row", False, {"create_status": status})
+        status, row = self.s.api(client.ADMIN, "GET", f"/api/v1/models/model?id={team_model}")
+        return checks.check_team_model_row(status, row if isinstance(row, dict) else None, group_id)
+
+    def specs(self, user: str) -> dict:
+        """GET .../server:mcp:splunk/specs on the container port from inside the pod (the allow-list proxy
+        admits only /api/v1/tools/), as the user (the token on stdin, never argv)."""
+        with open(os.path.join(self.state, "sessions", f"{user}.token"), "rb") as fh:
+            token = fh.read()
+        proc = owui_exec("openwebui", ["python3", "-c", SPECS_CODE], stdin=token)
+        try:
+            return json.loads(proc.stdout.decode().strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            return {"status": None, "rc": proc.returncode}
+
+    def tool_call(self) -> dict:
+        proc = owui_exec("openwebui", ["python3", "-", "errors_by_host"], stdin=read_bytes(TOOL_CALL))
+        for line in proc.stdout.decode("utf-8", "replace").splitlines():
+            if line.startswith("TEAM_TOOL_CALL "):
+                try:
+                    return json.loads(line.removeprefix("TEAM_TOOL_CALL "))
+                except ValueError:
+                    break
+        return {"error": f"no result line (rc {proc.returncode})"}
+
+    def team_probes(self) -> dict[str, int]:
+        """egress_probe.py from the intruder, Open WebUI and the gateway pods; one target per probe."""
+        probe = read_bytes(PROBE)
+        gateway_ip = kc_out("get", "pod", "-l", "app=rag-splunk-gateway",
+                            "-o", "jsonpath={.items[0].status.podIP}").strip()
+        splunk = "fake-splunk.owui-splunk.svc:8089"
+
+        def run(target: list[str], mode: str, dest: str) -> int:
+            return kc("exec", "-i", *target, "--", "python3", "-", mode, dest, stdin=probe).returncode
+
+        intruder = ["pod/team-tools-intruder"]
+        owui = [pod_info()["name"], "-c", "openwebui"]
+        gateway = ["deploy/rag-splunk-gateway", "-c", "gateway"]
+        return {
+            "intruder->gateway-pod-ip:blocked": run(intruder, "blocked", f"{gateway_ip}:8080") if gateway_ip else 1,
+            "intruder->gateway-service:blocked": run(intruder, "blocked", "rag-splunk-gateway:8080"),
+            # Control: the lane's default-deny egress lets the intruder reach this namespace's pods,
+            # the gateway's among them, so only the gateway's own ingress policy refuses it.
+            "intruder->litellm:reachable (control)": run(intruder, "reachable", "test-gateway:4000"),
+            "openwebui->gateway:reachable": run(owui, "reachable", "rag-splunk-gateway:8080"),
+            "openwebui->litellm:reachable": run(owui, "reachable", "test-gateway:4000"),
+            "openwebui->fake-splunk:blocked": run(owui, "blocked", splunk),
+            "gateway->fake-splunk:reachable": run(gateway, "reachable", splunk),
+            "gateway->litellm:blocked": run(gateway, "blocked", "test-gateway:4000"),
+            "gateway->agent:blocked": run(gateway, "blocked", "rag-agent:8080"),
+            # The lane's default-deny egress no longer selects the gateway: its own policy must hold
+            # in the cluster (a public address is also refused by the runner's gate, so it proves nothing).
+            "gateway->kubernetes-api:blocked": run(gateway, "blocked", "kubernetes.default.svc:443"),
+        }
+
+    def team_log_scan(self) -> checks.Verdict:
+        """No team-tools secret value in the gateway, fake Splunk or Open WebUI logs."""
+        team = os.path.join(self.state, "team")
+        canaries = {name: read_text(os.path.join(team, name)).strip()
+                    for name in ("splunk-mcp-token", "bearer-secret", "openwebui-llm-api-key")}
+        logs, unread = {}, []
+        for label, target, ns in (("gateway", "deploy/rag-splunk-gateway", NS),
+                                  ("fake-splunk", "deploy/fake-splunk", "owui-splunk"),
+                                  ("openwebui-pod", pod_info()["name"], NS)):
+            proc = kc("logs", target, "--all-containers", "--tail=-1", ns=ns)
+            if proc.returncode != 0:
+                unread.append(label)  # an error message is not a scanned log
+            logs[label] = proc.stdout.decode("utf-8", "replace")
+        verdict = checks.scan_logs(logs, canaries)
+        if unread:
+            verdict.ok = False
+            verdict.detail["unreadable"] = unread
+        verdict.name = "team-log-canary"
+        return verdict
+
+    # -------------------------------------------------------------- z/OS dataset reads (#1294, ADR-0012)
+    def zos_read(self) -> bool:
+        """After acceptance.sh zos-read: the chart's bridge in mock mode and the agent with the chart's
+        ZOWE_MCP_*. Three Docs-path turns through the deployed agent from a pod outside it (an allowlisted
+        read, a denied read, the next ordinary request), the agent's audit lines, the bridge's bearer and
+        both NetworkPolicy directions, and no secret or fixture text in any log."""
+        render = os.path.join(self.state, "render-zos")
+        rendered = json.loads(read_text(os.path.join(render, "bridge-deployment.json")))
+        ready = kc("rollout", "status", "deploy/rag-mcp-ftp", "--timeout=60s").returncode == 0
+        live = json.loads(kc_out("get", "deploy", "rag-mcp-ftp", "-o", "json"))
+        agents = current_pods("rag-agent", "app=rag-agent")
+        self.zos_pods = {"agent": agents[0], "bridge": current_pods("rag-mcp-ftp", "app=rag-mcp-ftp")[0]}
+
+        def agent_logs() -> str:  # every agent replica: a Docs turn may land on any of them
+            return "\n".join(logs_of(pod) for pod in agents)
+        self.add(checks.check_zos_bridge_mock(live, rendered, ready))
+        agent = json.loads(kc_out("get", "deploy", "rag-agent", "-o", "json"))
+        env = next(c for c in agent["spec"]["template"]["spec"]["containers"] if c["name"] == "agent").get("env") or []
+        unreachable = sum('"zowe_mcp_unreachable"' in line for line in agent_logs().splitlines())
+        self.add(checks.check_zos_agent_env(env, json.loads(read_text(os.path.join(render, "agent-env.json"))),
+                                            unreachable))
+        fixtures = json.loads(kc_out("get", "configmap", "zos-mock-fixtures", "-o", "json"))["data"]
+        markers = [fixtures[key].strip().splitlines()[-1] for key in sorted(fixtures)]
+        fixture_bytes = len(fixtures[ZOS_FIXTURE_KEYS[ZOS_TARGET]].encode("utf-8"))
+        tag = secrets.token_hex(32)
+        ask = f"{QUESTION[:-1]} and compare it with {{}}."
+        self.add(checks.check_zos_read(self.zos_chat(ask.format(ZOS_TARGET), tag, markers), ZOS_TARGET, fixture_bytes))
+        self.add(checks.check_zos_denied(self.zos_chat(ask.format(ZOS_DENIED), tag, markers), ZOS_DENIED))
+        self.add(checks.check_zos_ordinary(self.zos_chat(QUESTION, tag, markers)))
+        self.add(checks.check_zos_audit(agent_logs(), tag, ZOS_TARGET, ZOS_DENIED, fixture_bytes))
+        self.add(checks.check_zos_bridge_auth(self.zos_auth()))
+        self.add(checks.check_zos_network(self.zos_probes()))
+        labels = live["spec"]["template"]["metadata"].get("labels", {})
+        policy = checks.check_policies_selecting(labels, json.loads(kc_out("get", "networkpolicy", "-o", "json"))["items"],
+                                                 chart_policy="rag-mcp-ftp")
+        policy.name = "zos-bridge-egress-policy-owner"
+        self.add(policy)
+        self.add(self.zos_log_scan(markers))
+        return checks.overall(self.verdicts)
+
+    def zos_chat(self, question: str, tag: str, markers: list[str]) -> dict:
+        args = json.dumps({"question": question, "tag": tag, "markers": markers})
+        proc = kc("exec", "-i", ZOS_CLIENT, "--", "python3", "-", args, stdin=read_bytes(ZOS_CHAT))
+        for line in proc.stdout.decode("utf-8", "replace").splitlines():
+            if line.startswith("ZOS_CHAT "):
+                try:
+                    return json.loads(line.removeprefix("ZOS_CHAT "))
+                except ValueError:
+                    break
+        return {"error": f"no result line (rc {proc.returncode})"}
+
+    def zos_auth(self) -> dict:
+        proc = kc("exec", "-i", self.zos_pods["agent"], "-c", "agent", "--", "python3", "-", stdin=ZOS_AUTH_CODE.encode())
+        try:
+            return json.loads(proc.stdout.decode().strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            return {"rc": proc.returncode}
+
+    def zos_probes(self) -> dict[str, int]:
+        """egress_probe.py from the client pod, the agent and the bridge; one target per probe."""
+        probe = read_bytes(PROBE)
+        bridge_ip = kc_out("get", "pod", "-l", "app=rag-mcp-ftp", "-o", "jsonpath={.items[0].status.podIP}").strip()
+
+        def run(target: list[str], mode: str, dest: str) -> int:
+            return kc("exec", "-i", *target, "--", "python3", "-", mode, dest, stdin=probe).returncode
+
+        client_pod = [ZOS_CLIENT]
+        agent, bridge = [self.zos_pods["agent"], "-c", "agent"], [self.zos_pods["bridge"], "-c", "bridge"]
+        return {
+            # Control: the agent admits this namespace's pods, so the client is a real Docs-path caller.
+            "client->agent:reachable (control)": run(client_pod, "reachable", "rag-agent:8080"),
+            "client->bridge-pod-ip:blocked": run(client_pod, "blocked", f"{bridge_ip}:8081") if bridge_ip else 1,
+            "client->bridge-service:blocked": run(client_pod, "blocked", "rag-mcp-ftp:8081"),
+            "agent->bridge:reachable": run(agent, "reachable", "rag-mcp-ftp:8081"),
+            # The lane's default-deny egress does not select the bridge: its own policy must hold.
+            "bridge->agent:blocked": run(bridge, "blocked", "rag-agent:8080"),
+            "bridge->kubernetes-api:blocked": run(bridge, "blocked", "kubernetes.default.svc:443"),
+        }
+
+    def zos_log_scan(self, markers: list[str]) -> checks.Verdict:
+        """No bridge token, FTP password or audit key, and no fixture text, in the agent, bridge or client logs."""
+        zos = os.path.join(self.state, "zos")
+        canaries = {name: read_text(os.path.join(zos, name)).strip()
+                    for name in ("bridge-token", "ftp-password", "audit-key")}
+        canaries.update({f"fixture-{i}": marker for i, marker in enumerate(markers)})
+        logs, unread = {}, []
+        targets = [(f"agent-{i}", pod) for i, pod in enumerate(current_pods("rag-agent", "app=rag-agent"))]
+        for label, target in (*targets, ("bridge", self.zos_pods["bridge"]), ("client", ZOS_CLIENT)):
+            proc = kc("logs", target, "--all-containers", "--tail=-1")
+            if proc.returncode != 0:
+                unread.append(label)
+            logs[label] = proc.stdout.decode("utf-8", "replace")
+        verdict = checks.scan_logs(logs, canaries)
+        if unread:
+            verdict.ok = False
+            verdict.detail["unreadable"] = unread
+        verdict.name = "zos-log-canary"
+        return verdict
+
     # -------------------------------------------------------------- operator lane (#1118 B3)
     def repo_sha(self) -> str:
         return read_text(os.path.join(self.state, "render", "pipe.sha256")).strip()
@@ -451,6 +753,28 @@ class Acceptance:
         self.add(checks.check_rollback_on(before, after, self.repo_sha(), next_chat.ok))
         return checks.overall(self.verdicts)
 
+    # -------------------------------------------------------------- copy-out and restore (#1376)
+    def copy_later(self) -> bool:
+        """After the copy-out and the next airgap:deploy (B's stand-in): an answered chat the copy
+        does not hold, kept for restored."""
+        before = json.loads(read_text(os.path.join(self.state, "rollback-before.json")))
+        self.wait_ready()
+        self.s.login("docs-user")
+        chat = checks.check_answer(self.ask(self.canary1 + "w"), name="copy-later-chat")
+        later = sorted(set(self.s.chat_ids("docs-user")) - set(before["chat_ids"]))
+        client._private_write(os.path.join(self.state, "copy-later.json"), json.dumps({"chat_ids": later}))
+        self.add(chat)
+        self.add(checks.check_copy_later(later, chat.ok))
+        return checks.overall(self.verdicts)
+
+    def restored(self) -> bool:
+        """After the restore and A's airgap:deploy: what rollback-on proves after K1, and the chat
+        written after the copy-out is gone."""
+        later = json.loads(read_text(os.path.join(self.state, "copy-later.json")))["chat_ids"]
+        self.rollback_on()
+        self.add(checks.check_restored(later, self.s.chat_ids("docs-user")))
+        return checks.overall(self.verdicts)
+
     # -------------------------------------------------------------- slow model (#1118)
     def paced(self) -> bool:
         """The slow-model stand-in: a first token after a long silence, then a long stream.
@@ -486,7 +810,9 @@ class Acceptance:
 def main(argv: list[str]) -> int:
     run = Acceptance(argv[0])
     phases = {"checks": run.run, "first-pass": run.first_pass, "record": run.record,
-              "rollback-off": run.rollback_off, "rollback-on": run.rollback_on, "paced": run.paced}
+              "rollback-off": run.rollback_off, "rollback-on": run.rollback_on, "paced": run.paced,
+              "copy-later": run.copy_later, "restored": run.restored,
+              "team-tools": run.team_tools, "zos-read": run.zos_read}
     phase = argv[1] if len(argv) > 1 else "checks"
     if phase not in phases:
         print(f"unknown phase {phase!r}; one of {', '.join(phases)}", file=sys.stderr)

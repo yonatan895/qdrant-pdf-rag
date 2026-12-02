@@ -526,6 +526,13 @@ def test_chart_preserves_positive_operator_dimension_and_worker_range():
     ("chatImagesEnabled", True, "CHAT_IMAGES_ENABLED"),
     ("chatImagesEnabled", False, "CHAT_IMAGES_ENABLED"),
     ("imageTokenReserve", 8192, "LLM_IMAGE_TOKEN_RESERVE"),
+    ("answerSelectEnabled", False, "ANSWER_SELECT_ENABLED"),  # #1368
+    ("answerSelectEnabled", True, "ANSWER_SELECT_ENABLED"),
+    ("answerExpandEnabled", False, "ANSWER_EXPAND_ENABLED"),
+    ("answerExpandEnabled", True, "ANSWER_EXPAND_ENABLED"),
+    ("chatImageMaxBytes", 2097152, "CHAT_IMAGE_MAX_BYTES"),
+    ("chatImageMaxCount", 2, "CHAT_IMAGE_MAX_COUNT"),
+    ("chatImageMaxPixels", 1048576, "CHAT_IMAGE_MAX_PIXELS"),
 ])
 def test_direct_chart_optional_budget_limits_reach_pod(field, value, environment):
     rendered = run_new_template({"models": {"reasoning": {field: value}}})
@@ -579,6 +586,26 @@ def test_chat_images_on_reaches_the_pod_settings_and_unset_renders_nothing(monke
     assert Settings(_env_file=None).chat_images_enabled is True
 
 
+@pytest.mark.parametrize("field,environment,setting", [
+    ("answerSelectEnabled", "ANSWER_SELECT_ENABLED", "answer_select_enabled"),
+    ("answerExpandEnabled", "ANSWER_EXPAND_ENABLED", "answer_expand_enabled"),
+])
+def test_selection_and_expansion_off_reach_the_pod_settings_and_unset_renders_nothing(
+    monkeypatch, field, environment, setting
+):
+    """Issue #1368: both stages are on by default and unset renders no
+    variable (the pod keeps the on default); the one-line switch-off of an
+    ablation arm crosses the chart into Settings as false."""
+    from mainframe_rag.config import Settings
+
+    default = env_map(run_new_template({})["Deployment", "rag-agent"])
+    assert environment not in default
+    assert getattr(Settings(_env_file=None), setting) is True
+    pod = env_map(run_new_template({"models": {"reasoning": {field: False}}})["Deployment", "rag-agent"])
+    monkeypatch.setenv(environment, pod[environment]["value"])
+    assert getattr(Settings(_env_file=None), setting) is False
+
+
 def test_chat_history_limits_are_optional_pod_inputs_bounded_like_settings():
     """Issue #1268: the chat history caps are operator inputs. Unset renders
     neither variable (the default pod keeps the Settings defaults); the schema
@@ -588,7 +615,8 @@ def test_chat_history_limits_are_optional_pod_inputs_bounded_like_settings():
 
     default = env_map(run_new_template({})["Deployment", "rag-agent"])
     assert not {"CHAT_MAX_PRIOR_TURN_CHARS", "CHAT_MAX_TURNS", "CHAT_FOLLOWUP_ANCHOR_ENABLED",
-                "ANSWER_HIT_LIMIT", "RETRIEVE_MAX_CHUNKS_PER_DOC", "LLM_IMAGE_TOKEN_RESERVE"} & set(default)
+                "ANSWER_HIT_LIMIT", "RETRIEVE_MAX_CHUNKS_PER_DOC", "LLM_IMAGE_TOKEN_RESERVE",
+                "CHAT_IMAGE_MAX_BYTES", "CHAT_IMAGE_MAX_COUNT", "CHAT_IMAGE_MAX_PIXELS"} & set(default)
     schema = json.loads((CHART / "values.schema.json").read_text())
     reasoning = schema["properties"]["models"]["properties"]["reasoning"]["properties"]
     # The retrieval depth inputs (#1191) follow the same rule.
@@ -596,7 +624,10 @@ def test_chat_history_limits_are_optional_pod_inputs_bounded_like_settings():
                            ("chatMaxTurns", "chat_max_turns"),
                            ("answerHitLimit", "answer_hit_limit"),
                            ("retrieveMaxChunksPerDoc", "retrieve_max_chunks_per_doc"),
-                           ("imageTokenReserve", "llm_image_token_reserve")):
+                           ("imageTokenReserve", "llm_image_token_reserve"),
+                           ("chatImageMaxBytes", "chat_image_max_bytes"),  # #1368
+                           ("chatImageMaxCount", "chat_image_max_count"),
+                           ("chatImageMaxPixels", "chat_image_max_pixels")):
         bounds = {type(m).__name__: m for m in Settings.model_fields[setting].metadata}
         assert (reasoning[field]["minimum"], reasoning[field]["maximum"]) == (bounds["Ge"].ge, bounds["Le"].le)
 
@@ -749,6 +780,10 @@ def test_token_count_source_reaches_the_pod_as_settings_accept_it():
     ("models.reasoning.retrieveMaxChunksPerDoc", 0), ("models.reasoning.retrieveMaxChunksPerDoc", 11),
     ("models.reasoning.imageTokenReserve", 255), ("models.reasoning.imageTokenReserve", 65537),
     ("models.reasoning.imageTokenReserve", "6144"),
+    ("models.reasoning.answerSelectEnabled", "false"), ("models.reasoning.answerExpandEnabled", "true"),
+    ("models.reasoning.chatImageMaxBytes", 1023), ("models.reasoning.chatImageMaxBytes", 20971521),
+    ("models.reasoning.chatImageMaxCount", 0), ("models.reasoning.chatImageMaxCount", 9),
+    ("models.reasoning.chatImageMaxPixels", 4095), ("models.reasoning.chatImageMaxPixels", "4194304"),
     ("models.reasoning.followupAnchorEnabled", "true"),
     ("models.reasoning.tokenCountSource", "usage"), ("models.reasoning.tokenCountSource", ""),
     ("models.reasoning.tokenCountSource", "Tokenize"),
@@ -1112,6 +1147,27 @@ def test_networkpolicy_schema_refuses_invalid_selection(mutate):
     r = _helm_template_with_values(values)
     assert r.returncode != 0
     assert "networkPolicy" in r.stderr
+
+
+@pytest.mark.parametrize(("mutate", "needle"), [
+    pytest.param({"enabled": True, "corpusPVC": "pvc", "generations": {"args": ["list"]}}, "exclusive",
+                 id="ingest-and-generations"),
+    pytest.param({"generations": {"args": ["list", "a b"]}}, "generations", id="whitespace-arg"),
+    pytest.param({"generations": {"args": ["list", "$(id)"]}}, "generations", id="shell-arg"),
+    pytest.param({"generations": {"args": "list"}}, "generations", id="not-a-list"),
+    pytest.param({"generations": {"args": ["list"], "extra": 1}}, "generations", id="extra-key"),
+    pytest.param({"generations": {"args": ["dispose", "--progress", "/work/inventory.jsonl"]}},
+                 "data disposal is not available from the chart", id="data-disposal"),
+    pytest.param({"generations": {"args": ["--execute", "dispose"]}},
+                 "must start with list or dispose-snapshots", id="flag-first"),
+])
+def test_generations_mode_refuses_invalid_selection(mutate, needle):
+    """Issue #1373: Job "generations" renders only alone and from checked args."""
+    values = base_values()
+    values["ingest"].update(mutate)
+    r = _helm_template_with_values(values)
+    assert r.returncode != 0
+    assert needle in r.stderr
 
 
 # ------------------------------------------------ feedback service (#804)
@@ -2898,3 +2954,868 @@ def test_openwebui_group_roles_still_refuse_the_wildcard(owui_chart, key, bad):
     values["openwebui"]["oidc"].update({"groupClaim": "groups", "rolesClaim": "groups", key: bad})
     r = _helm_template_with_values(values, chart=owui_chart)
     assert r.returncode != 0 and ROLE_BASELINE_REFUSAL in r.stderr
+
+
+
+# --- Team-tool gateways: the Splunk gateway (#1077, ADR-0015) and its Open WebUI
+# registration (ADR-0010 TD1/TD3/TD8). Synthetic inputs only.
+
+SPLUNK_KEYS = {
+    ("ConfigMap", "rag-splunk-gateway"), ("Deployment", "rag-splunk-gateway"),
+    ("Service", "rag-splunk-gateway"), ("NetworkPolicy", "rag-splunk-gateway"),
+}
+SPLUNK_CA = "-----BEGIN CERTIFICATE-----\nU1BMVU5LLVRFU1QtQ0E=\n-----END CERTIFICATE-----\n"
+SPLUNK_GROUP = "0b6f3c1e-1d2a-4c5b-9e8f-112233445566"
+SPLUNK_MOUNT = "/etc/mainframe-rag/splunk-gateway"
+
+
+def _splunk_config(mode: str = "bearer", **backend) -> str:
+    """A gateway configuration in the documented shape (team-tools.md), synthetic names."""
+    cfg = {
+        "gateway": "splunk",
+        "limits": {"tool_timeout_s": 60},
+        "backend": {
+            "base_url": "https://splunk.example.test:8089",
+            "ca_file": f"{SPLUNK_MOUNT}/ca-bundle.crt",
+            "allowed_indexes": ["app_test"],
+            "templates": [{
+                "name": "errors_by_host", "description": "Errors per host.", "indexes": ["app_test"],
+                "search": 'host="{host}" | stats count by host',
+                "params": {"host": {"type": "identifier"}},
+            }],
+            **backend,
+        },
+    }
+    if mode == "oidc":
+        cfg["auth"] = {
+            "issuer": "https://idp.example.test/adfs", "audience": "urn:team-tools:splunk",
+            "jwks_url": "https://idp.example.test/adfs/keys", "allowed_groups": ["team-example"],
+        }
+    return json.dumps(cfg, indent=2)
+
+
+def _splunk_values(mode: str = "bearer", splunk: dict | None = None, **top) -> dict:
+    values = json.loads(json.dumps(OWUI_ON))
+    values["models"] = {"reasoning": {"baseUrl": "https://litellm.example.invalid/v1", "model": "reasoning-test"}}
+    values["gateway"] = {"apiKeySecretName": "gw-keys"}
+    values["teamTools"] = {
+        "groupId": SPLUNK_GROUP,
+        "model": {"egress": {"cidrs": ["198.51.100.0/24"], "port": 4443}},
+        "splunk": {
+            "enabled": True, "authMode": mode, "secretName": "splunk-gw",
+            "config": _splunk_config(mode), "caBundle": SPLUNK_CA,
+            "splunkEgress": {"cidrs": ["203.0.113.10/32"], "port": 8089},
+            "idpEgress": {"cidrs": ["192.0.2.64/26"], "port": 443},
+            **(splunk or {}),
+        },
+    }
+    for key, val in top.items():
+        values[key] = val
+    return values
+
+
+def _splunk(chart, mode="bearer", splunk=None, **top):
+    return run_new_template(_splunk_values(mode, splunk, **top), chart=chart)
+
+
+def _splunk_render(chart, values):
+    merged = merge_values(base_values(), values)
+    return _helm_template_with_values(merged, chart=chart)
+
+
+def _expand_k8s_env(value: str, env: dict) -> str:
+    """Independent model of kubelet dependent-variable expansion: $(NAME) of a
+    variable defined earlier becomes its value; $$ escapes; unknown stays."""
+    return re.sub(r"\$\$|\$\(([A-Za-z_][A-Za-z0-9_]*)\)",
+                  lambda m: "$" if m.group(0) == "$$" else env.get(m.group(1), m.group(0)), value)
+
+
+def test_team_tools_off_by_default_change_nothing(owui_chart):
+    """Default off: an explicit off render equals the default, Open WebUI keeps its
+    tool servers and model connections off, and nothing names a gateway."""
+    default = _owui(owui_chart)
+    off = _owui(owui_chart, {"teamTools": {"splunk": {"enabled": False}}})
+    assert off == default
+    env = env_map(default["Deployment", "rag-openwebui"], "openwebui")
+    assert env["ENABLE_OPENAI_API"]["value"] == "false"
+    assert env["ENABLE_TOOL_SERVERS"]["value"] == "false"
+    assert env["ENABLE_TOOLS"]["value"] == "false"
+    for name in ("TOOL_SERVER_CONNECTIONS", "OPENAI_API_KEYS", "OPENAI_API_BASE_URLS", "OPENAI_API_CONFIGS"):
+        assert name not in env
+    assert not any("splunk" in name for _, name in default)
+    # The gateway's inputs alone, while it is off, render nothing either.
+    inputs = _splunk_values(splunk={"enabled": False})
+    assert _splunk_render(owui_chart, inputs).stdout == _splunk_render(owui_chart, json.loads(json.dumps({**OWUI_ON, "models": inputs["models"], "gateway": inputs["gateway"]}))).stdout
+
+
+def test_splunk_gateway_enabled_adds_its_objects_and_only_touches_open_webui(owui_chart):
+    on = _splunk(owui_chart)
+    off = run_new_template(merge_values(_splunk_values(splunk={"enabled": False}), {}), chart=owui_chart)
+    assert set(on) - set(off) == SPLUNK_KEYS
+    changed = {key for key, doc in off.items() if on[key] != doc}
+    assert changed == {("Deployment", "rag-openwebui"), ("NetworkPolicy", "rag-openwebui")}
+
+
+def test_splunk_gateway_workload_contract(owui_chart):
+    docs = _splunk(owui_chart)
+    dep = docs["Deployment", "rag-splunk-gateway"]
+    spec = dep["spec"]
+    assert spec["replicas"] == 1 and spec["strategy"] == {"type": "Recreate"}
+    pod = spec["template"]["spec"]
+    assert _hardening_violations(pod) == []
+    assert pod["automountServiceAccountToken"] is False
+    (c,) = pod["containers"]
+    assert c["image"] == docs["Deployment", "rag-agent"]["spec"]["template"]["spec"]["containers"][0]["image"]
+    assert c["command"] == ["python3", "-m", "mainframe_rag.gateways.splunk"]
+    assert c["securityContext"]["readOnlyRootFilesystem"] is True
+    assert c["resources"] == {"requests": {"cpu": "50m", "memory": "128Mi"},
+                              "limits": {"cpu": "500m", "memory": "512Mi"}}
+    for probe in ("readinessProbe", "livenessProbe", "startupProbe"):
+        assert c[probe]["httpGet"] == {"path": "/healthz", "port": "http"}
+    env = env_map(dep, "gateway")
+    assert env["GATEWAY_CONFIG_FILE"]["value"] == f"{SPLUNK_MOUNT}/config.json"
+    assert env["SPLUNK_AUTH_MODE"]["value"] == "bearer"
+    # Secret references only, never values.
+    assert env["SPLUNK_MCP_TOKEN"]["valueFrom"] == {"secretKeyRef": {"name": "splunk-gw", "key": "splunk-mcp-token"}}
+    assert env["SPLUNK_GATEWAY_BEARER_SECRET"]["valueFrom"] == {"secretKeyRef": {"name": "splunk-gw", "key": "bearer-secret"}}
+    assert "SPLUNK_GATEWAY_TOKEN_EXCHANGE_SECRET" not in env
+    assert {k for k, v in env.items() if "value" in v} == {"GATEWAY_CONFIG_FILE", "SPLUNK_AUTH_MODE"}
+    mounts = {m["name"]: m for m in c["volumeMounts"]}
+    assert mounts["config"] == {"name": "config", "mountPath": SPLUNK_MOUNT, "readOnly": True}
+    assert mounts["tmp"]["mountPath"] == "/tmp"
+    _assert_app_read_only_paths(pod, "gateway", {"/tmp"})
+    cm = docs["ConfigMap", "rag-splunk-gateway"]
+    # The site's files reach the pod byte for byte.
+    assert cm["data"] == {"config.json": _splunk_config(), "ca-bundle.crt": SPLUNK_CA}
+    assert json.loads(cm["data"]["config.json"])["backend"]["ca_file"] == f"{SPLUNK_MOUNT}/ca-bundle.crt"
+    svc = docs["Service", "rag-splunk-gateway"]["spec"]
+    assert svc["type"] == "ClusterIP" and svc["selector"] == {"app": "rag-splunk-gateway"}
+    assert [(p["port"], p["targetPort"]) for p in svc["ports"]] == [(8080, "http")]
+
+
+def test_splunk_gateway_config_change_rolls_the_pod(owui_chart):
+    a = _splunk(owui_chart)["Deployment", "rag-splunk-gateway"]
+    b = _splunk(owui_chart, splunk={"config": _splunk_config(timeout_s=40)})["Deployment", "rag-splunk-gateway"]
+    c = _splunk(owui_chart, splunk={"caBundle": SPLUNK_CA + SPLUNK_CA})["Deployment", "rag-splunk-gateway"]
+    sums = {d["spec"]["template"]["metadata"]["annotations"]["checksum/config"] for d in (a, b, c)}
+    assert len(sums) == 3
+
+
+def test_open_webui_registers_the_gateway_for_the_team_model_bearer(owui_chart):
+    """TD1/TD3/TD8 environment: one LiteLLM connection limited to the reasoning
+    model with Open WebUI's own key (ADR-0014 D6), the gateway as an MCP tool
+    server whose bearer key comes from the Secret through kubelet expansion,
+    granted to the team group by id, task model empty, tools off."""
+    docs = _splunk(owui_chart)
+    dep = docs["Deployment", "rag-openwebui"]
+    env = env_map(dep, "openwebui")
+    assert env["ENABLE_OPENAI_API"]["value"] == "true"
+    assert env["ENABLE_TOOL_SERVERS"]["value"] == "true"
+    assert env["ENABLE_TOOLS"]["value"] == "false"
+    assert env["ENABLE_OLLAMA_API"]["value"] == "false"
+    assert env["OPENAI_API_BASE_URLS"]["value"] == "https://litellm.example.invalid/v1"
+    assert env["OPENAI_API_KEYS"]["valueFrom"] == {"secretKeyRef": {"name": "gw-keys", "key": "openwebui-llm-api-key"}}
+    assert json.loads(env["OPENAI_API_CONFIGS"]["value"]) == {
+        "0": {"enable": True, "model_ids": ["reasoning-test"], "prefix_id": "team"}}
+    for name in ("TASK_MODEL", "TASK_MODEL_EXTERNAL"):
+        assert env[name]["value"] == ""
+    for name in ("ENABLE_TITLE_GENERATION", "ENABLE_TAGS_GENERATION", "ENABLE_FOLLOW_UP_GENERATION",
+                 "ENABLE_AUTOCOMPLETE_GENERATION", "ENABLE_SEARCH_QUERY_GENERATION",
+                 "ENABLE_RETRIEVAL_QUERY_GENERATION"):
+        assert env[name]["value"] == "false", name
+    assert env["MFR_SPLUNK_GATEWAY_KEY"]["valueFrom"] == {"secretKeyRef": {"name": "splunk-gw", "key": "bearer-secret"}}
+    order = [e["name"] for e in container_map(dep)["openwebui"]["env"]]
+    # Kubelet expands $(NAME) only for a variable defined earlier in the list.
+    assert order.index("MFR_SPLUNK_GATEWAY_KEY") < order.index("TOOL_SERVER_CONNECTIONS")
+    raw = env["TOOL_SERVER_CONNECTIONS"]["value"]
+    secret = "0123456789abcdef" * 4
+    (conn,) = json.loads(_expand_k8s_env(raw, {"MFR_SPLUNK_GATEWAY_KEY": secret}))
+    assert conn == {
+        "type": "mcp", "url": "http://rag-splunk-gateway:8080/mcp", "path": "",
+        "auth_type": "bearer", "key": secret,
+        "config": {"enable": True, "access_grants": [
+            {"principal_type": "group", "principal_id": SPLUNK_GROUP, "permission": "read"}]},
+        "info": {"id": "splunk", "name": "Splunk",
+                 "description": "Read-only Splunk searches from site templates (team gateway)"},
+    }
+    assert secret not in raw
+    # Only the Open WebUI container gets the credentials; the purge sidecar none.
+    purge = {e["name"] for e in container_map(dep)["chat-purge"].get("env", [])}
+    assert not purge & {"MFR_SPLUNK_GATEWAY_KEY", "OPENAI_API_KEYS", "TOOL_SERVER_CONNECTIONS"}
+
+
+def test_the_team_model_reads_open_webuis_own_key_even_with_a_shared_key(owui_chart):
+    """ADR-0010 TD3, maintainer decision on #1374: the shared key never reaches Open WebUI."""
+    docs = _splunk(owui_chart, gateway={"apiKeySecretName": "gw-keys", "apiKeySecretKey": "api-key"})
+    env = env_map(docs["Deployment", "rag-openwebui"], "openwebui")
+    assert env["OPENAI_API_KEYS"]["valueFrom"] == {"secretKeyRef": {"name": "gw-keys", "key": "openwebui-llm-api-key"}}
+    agent = env_map(docs["Deployment", "rag-agent"], "agent")
+    assert agent["LLM_API_KEY"]["valueFrom"]["secretKeyRef"] == {"name": "gw-keys", "key": "api-key"}
+
+
+@pytest.mark.parametrize(("shared", "own"), [
+    ("api-key", "api-key"),
+    ("", "llm-api-key"),
+    ("", "embed-api-key"),
+    ("", "rerank-api-key"),
+    ("", "context-llm-api-key"),
+])
+def test_the_team_model_key_cannot_name_the_shared_or_another_legs_key(owui_chart, shared, own):
+    values = _splunk_values(gateway={"apiKeySecretName": "gw-keys", "apiKeySecretKey": shared})
+    values["teamTools"]["model"]["apiKeySecretKey"] = own
+    r = _splunk_render(owui_chart, values)
+    assert r.returncode != 0
+    assert ("teamTools.model.apiKeySecretKey must name Open WebUI's own LiteLLM key (ADR-0010 TD3), not the shared "
+            "gateway.apiKeySecretKey or another model leg's key") in r.stderr
+
+
+def test_oidc_mode_forwards_the_user_token_and_reaches_the_idp(owui_chart):
+    docs = _splunk(owui_chart, mode="oidc")
+    owui = env_map(docs["Deployment", "rag-openwebui"], "openwebui")
+    (conn,) = json.loads(owui["TOOL_SERVER_CONNECTIONS"]["value"])
+    assert conn["auth_type"] == "system_oauth" and conn["key"] == ""
+    assert "MFR_SPLUNK_GATEWAY_KEY" not in owui
+    gw = env_map(docs["Deployment", "rag-splunk-gateway"], "gateway")
+    assert gw["SPLUNK_AUTH_MODE"]["value"] == "oidc"
+    assert "SPLUNK_GATEWAY_BEARER_SECRET" not in gw
+    assert gw["SPLUNK_GATEWAY_TOKEN_EXCHANGE_SECRET"]["valueFrom"] == {"secretKeyRef": {
+        "name": "splunk-gw", "key": "token-exchange-client-secret", "optional": True}}
+    policy = docs["NetworkPolicy", "rag-splunk-gateway"]
+    assert _owui_egress_allows(policy, "ns", {}, "192.0.2.70", "TCP", 443)
+    bearer = _splunk(owui_chart)["NetworkPolicy", "rag-splunk-gateway"]
+    assert not _owui_egress_allows(bearer, "ns", {}, "192.0.2.70", "TCP", 443)
+
+
+def test_tool_server_without_a_group_is_admin_only(owui_chart):
+    values = _splunk_values()
+    values["teamTools"]["groupId"] = ""
+    docs = run_new_template(values, chart=owui_chart)
+    env = env_map(docs["Deployment", "rag-openwebui"], "openwebui")
+    (conn,) = json.loads(env["TOOL_SERVER_CONNECTIONS"]["value"])
+    assert conn["config"] == {"enable": True, "access_grants": []}
+
+
+def test_splunk_gateway_policies_admit_open_webui_only_and_reach_splunk_only(owui_chart):
+    docs = _splunk(owui_chart)
+    gw = docs["NetworkPolicy", "rag-splunk-gateway"]
+    assert gw["spec"]["podSelector"] == {"matchLabels": {"app": "rag-splunk-gateway"}}
+    assert set(gw["spec"]["policyTypes"]) == {"Ingress", "Egress"}
+    assert policy_allows(gw, "ns", {}, 8080, {"app": "rag-openwebui"})
+    for labels in ({"app": "rag-agent"}, {"app": "rag-feedback"}, {}):
+        assert not policy_allows(gw, "ns", {}, 8080, labels)
+    assert not policy_allows(gw, "other", {"kubernetes.io/metadata.name": "other"}, 8080, {"app": "rag-openwebui"})
+    assert _owui_egress_allows(gw, "ns", {}, "203.0.113.10", "TCP", 8089)
+    assert not _owui_egress_allows(gw, "ns", {}, "203.0.113.11", "TCP", 8089)
+    assert not _owui_egress_allows(gw, "ns", {}, "203.0.113.10", "TCP", 443)
+    assert not _owui_egress_allows(gw, "ns", {}, "198.51.100.1", "TCP", 4443)
+    owui = docs["NetworkPolicy", "rag-openwebui"]
+    assert _owui_egress_allows(owui, "ns", {"app": "rag-splunk-gateway"}, "10.0.0.9", "TCP", 8080)
+    assert _owui_egress_allows(owui, "ns", {}, "198.51.100.1", "TCP", 4443)
+    assert not _owui_egress_allows(owui, "ns", {}, "203.0.113.10", "TCP", 8089)
+    # Rendered whatever networkPolicy.enabled says: it is the gateway's ingress control.
+    off = _splunk(owui_chart, networkPolicy={"enabled": False, "allowedNamespaces": []})
+    assert ("NetworkPolicy", "rag-splunk-gateway") in off
+
+
+SPLUNK_REQUIRED = [
+    ("teamTools.splunk.secretName", lambda v: v["teamTools"]["splunk"].update(secretName="")),
+    ("teamTools.splunk.config", lambda v: v["teamTools"]["splunk"].update(config="")),
+    ("teamTools.splunk.caBundle", lambda v: v["teamTools"]["splunk"].update(caBundle="")),
+    ("teamTools.splunk.splunkEgress.cidrs", lambda v: v["teamTools"]["splunk"]["splunkEgress"].update(cidrs=[])),
+    ("teamTools.model.egress.cidrs", lambda v: v["teamTools"]["model"]["egress"].update(cidrs=[])),
+    # The schema requires both reasoning fields or neither, so both go together.
+    ("models.reasoning.baseUrl, models.reasoning.model",
+     lambda v: v["models"]["reasoning"].update(baseUrl="", model="")),
+    ("gateway.apiKeySecretName", lambda v: v["gateway"].update(apiKeySecretName="")),
+]
+
+
+@pytest.mark.parametrize("key,mutate", SPLUNK_REQUIRED, ids=[k for k, _ in SPLUNK_REQUIRED])
+def test_splunk_gateway_refuses_missing_inputs_naming_the_key(owui_chart, key, mutate):
+    values = _splunk_values()
+    mutate(values)
+    r = _splunk_render(owui_chart, values)
+    assert r.returncode != 0
+    assert f"required inputs are missing: {key}. Set them, or leave the gateway off" in r.stderr
+    for leaked in ("U1BMVU5LLVRFU1QtQ0E", "splunk.example.test", "app_test", "litellm.example.invalid"):
+        assert leaked not in r.stderr
+
+
+@pytest.mark.parametrize("path,key", [
+    ("teamTools.splunk.splunkEgress.port", "teamTools.splunk.splunkEgress.port"),
+    ("teamTools.model.egress.port", "teamTools.model.egress.port"),
+    ("teamTools.model.apiKeySecretKey", "teamTools.model.apiKeySecretKey"),
+])
+def test_splunk_gateway_refuses_null_ports_and_key_names(owui_chart, path, key):
+    """A null port would open the egress rule to every TCP port."""
+    r = _splunk_render(owui_chart, set_path(_splunk_values(), path, None))
+    assert r.returncode != 0
+    assert "Team-tool settings must not be empty or null" in r.stderr and key in r.stderr
+
+
+def test_splunk_gateway_dns_egress_reaches_cluster_dns_only(owui_chart):
+    gw = _splunk(owui_chart)["NetworkPolicy", "rag-splunk-gateway"]
+    for ns in ("openshift-dns", "kube-system"):
+        assert _owui_egress_allows(gw, ns, {}, "10.0.0.10", "UDP", 53)
+    assert not _owui_egress_allows(gw, "ns", {}, "10.0.0.10", "UDP", 53)
+    assert not _owui_egress_allows(gw, "other", {}, "10.0.0.10", "UDP", 53)
+    assert not _owui_egress_allows(gw, "openshift-dns", {}, "10.0.0.10", "TCP", 8089)
+
+
+def test_open_webui_trusts_the_site_ca_bundle_to_reach_litellm(owui_chart):
+    values = _splunk_values()
+    values["gateway"]["caConfigMapName"] = "site-ca"
+    docs = run_new_template(values, chart=owui_chart)
+    dep = docs["Deployment", "rag-openwebui"]
+    env = env_map(dep, "openwebui")
+    assert env["SSL_CERT_FILE"]["value"] == env["REQUESTS_CA_BUNDLE"]["value"] == "/etc/gateway-ca/ca-bundle.crt"
+    mounts = {m["name"]: m for m in container_map(dep)["openwebui"]["volumeMounts"]}
+    assert mounts["gateway-ca"] == {"name": "gateway-ca", "mountPath": "/etc/gateway-ca", "readOnly": True}
+    vols = {v["name"]: v for v in dep["spec"]["template"]["spec"]["volumes"]}
+    assert vols["gateway-ca"]["configMap"] == {"name": "site-ca", "items": [{"key": "ca-bundle.crt", "path": "ca-bundle.crt"}]}
+    # Off: the docs front end never mounts the gateway CA (unchanged).
+    off = _splunk_values(splunk={"enabled": False})
+    off["gateway"]["caConfigMapName"] = "site-ca"
+    owui = run_new_template(off, chart=owui_chart)["Deployment", "rag-openwebui"]
+    assert "SSL_CERT_FILE" not in env_map(owui, "openwebui")
+    # With the IdP CA too, the render refuses (one trust file per container).
+    values["openwebui"]["oidc"] = {**values["openwebui"]["oidc"], "caBundle": FAKE_CA}
+    r = _splunk_render(owui_chart, values)
+    assert r.returncode != 0 and "put the IdP CA into it and leave openwebui.oidc.caBundle unset" in r.stderr
+
+
+def test_splunk_gateway_oidc_needs_the_idp_egress(owui_chart):
+    values = _splunk_values("oidc")
+    values["teamTools"]["splunk"]["idpEgress"]["cidrs"] = []
+    r = _splunk_render(owui_chart, values)
+    assert r.returncode != 0 and "missing: teamTools.splunk.idpEgress.cidrs" in r.stderr
+
+
+def test_splunk_gateway_needs_open_webui(owui_chart):
+    values = _splunk_values()
+    values["openwebui"] = {"enabled": False}
+    r = _splunk_render(owui_chart, values)
+    assert r.returncode != 0
+    assert "teamTools.splunk.enabled=true requires openwebui.enabled=true" in r.stderr
+
+
+SPLUNK_REFUSED = [
+    ("not-json", {"config": "{not json"}, "teamTools.splunk.config must be one JSON object"),
+    ("a-list", {"config": "[]"}, "teamTools.splunk.config must be one JSON object"),
+    ("other-gateway", {"config": _splunk_config().replace('"splunk"', '"gitlab"', 1)}, "key gateway must be"),
+    ("ca-elsewhere", {"config": _splunk_config(ca_file="/etc/pki/site-ca/ca.pem")}, "backend.ca_file must be /etc/mainframe-rag/splunk-gateway/ca-bundle.crt"),
+    ("ca-not-pem", {"caBundle": "-----BEGIN PRIVATE KEY-----\nU1BMVU5L\n-----END PRIVATE KEY-----\n"}, "caBundle must hold only PEM certificates"),
+]
+
+
+@pytest.mark.parametrize("patch,want", [(p, w) for _, p, w in SPLUNK_REFUSED], ids=[i for i, _, _ in SPLUNK_REFUSED])
+def test_splunk_gateway_refuses_inputs_that_do_not_fit_the_render(owui_chart, patch, want):
+    r = _splunk_render(owui_chart, _splunk_values(splunk=patch))
+    assert r.returncode != 0 and want in r.stderr
+    assert "U1BMVU5L" not in r.stderr and "app_test" not in r.stderr
+
+
+def test_the_shipped_example_configuration_fits_the_chart(owui_chart):
+    """deploy/gateways/splunk-gateway.example.json (the site's starting point,
+    loaded by the gateway in tests/test_gateway_splunk.py) passes the chart's
+    checks unchanged and reaches the ConfigMap byte for byte."""
+    text = (REPO / "deploy" / "gateways" / "splunk-gateway.example.json").read_text(encoding="utf-8")
+    docs = _splunk(owui_chart, "oidc", {"config": text})
+    assert docs["ConfigMap", "rag-splunk-gateway"]["data"]["config.json"] == text
+
+
+def test_splunk_gateway_oidc_config_needs_auth_and_the_fixed_exchange_variable(owui_chart):
+    r = _splunk_render(owui_chart, _splunk_values("oidc", {"config": _splunk_config("bearer")}))
+    assert r.returncode != 0 and "key auth is required in oidc mode" in r.stderr
+    cfg = json.loads(_splunk_config("oidc"))
+    cfg["token_exchange"] = {"token_endpoint": "https://idp.example.test/token", "client_id": "c",
+                             "client_secret_env": "OTHER_ENV", "audience": "urn:team-tools:splunk"}
+    r = _splunk_render(owui_chart, _splunk_values("oidc", {"config": json.dumps(cfg)}))
+    assert r.returncode != 0 and "client_secret_env must be SPLUNK_GATEWAY_TOKEN_EXCHANGE_SECRET" in r.stderr
+    cfg["token_exchange"]["client_secret_env"] = "SPLUNK_GATEWAY_TOKEN_EXCHANGE_SECRET"
+    assert _splunk_render(owui_chart, _splunk_values("oidc", {"config": json.dumps(cfg)})).returncode == 0
+
+
+@pytest.mark.parametrize("path,bad", [
+    ("teamTools.splunk.authMode", "basic"),
+    ("teamTools.groupId", "team-example"),
+    ("teamTools.splunk.splunkEgress.port", 0),
+    ("teamTools.splunk.splunkEgress.cidrs", ["splunk.example.test"]),
+    ("teamTools.splunk.secretName", "Bad_Name"),
+])
+def test_splunk_gateway_schema_refuses_invalid_values(owui_chart, path, bad):
+    values = set_path(_splunk_values(), path, bad)
+    r = _splunk_render(owui_chart, values)
+    assert r.returncode != 0
+
+
+# --- z/OS dataset-read pilot (ADR-0012, #1294 PR 3): default off ---
+
+# A docs Pipe stand-in that carries the #1397 audit-tag marker (the string
+# literal "RAG_ZOS_AUDIT_TAG"): the chart refuses reads unless its shipped Pipe
+# does (ADR-0012 D3(d), review B1).
+ZOS_PIPE = 'class Pipe:\n    pass\n\nZOS_AUDIT_ENV = "RAG_ZOS_AUDIT_TAG"\n'
+ZOS_PIPE_REFUSAL = ("zosRead.enabled=true refused: the docs Pipe this chart ships has no z/OS audit tag "
+                    "(ADR-0012 D3(d)), so reads would be unattributed")
+
+
+@pytest.fixture(scope="module")
+def zos_chart(tmp_path_factory):
+    import shutil
+
+    root = tmp_path_factory.mktemp("zos") / "mainframe-rag"
+    shutil.copytree(CHART, root)
+    (root / "files" / "openwebui" / "docs_pipe.py").write_text(ZOS_PIPE, encoding="utf-8")
+    return root
+
+
+ZOS_OBJECTS = {("Deployment", "rag-mcp-ftp"), ("Service", "rag-mcp-ftp"), ("NetworkPolicy", "rag-mcp-ftp")}
+ZOS_CA = "-----BEGIN CERTIFICATE-----\nWk9TLVRFU1QtQ0E=\n-----END CERTIFICATE-----\n"
+ZOS_ALLOWLIST = ["SYS1.PARMLIB(IEASYS00)", "TEAM.A$B.JCL(#RUN@1)", "TEAM.NOTES"]
+ZOS_REFUSED_ROLES = ("zosRead.enabled=true refused: every role in openwebui.oidc.allowedRoles and "
+                     "openwebui.oidc.adminRoles must be listed in zosRead.approvedRoles (ADR-0012 D3 guard (b)); "
+                     "role names are not shown")
+
+
+def _zos_values(zos: dict | None = None, ftp: dict | None = None, **top) -> dict:
+    values = json.loads(json.dumps(OWUI_ON))
+    values["zosRead"] = {
+        "enabled": True, "secretName": "zos-read", "auditKey": {"secretName": "zos-audit"},
+        "bridgeToken": {"secretName": "zos-bridge"},
+        "approvedRoles": ["staff", "docs-admins", "docs-owners"],
+        "datasetAllowlist": list(ZOS_ALLOWLIST),
+        "ftp": {"host": "192.0.2.44", "hostIp": "192.0.2.44", "passivePorts": {"first": 50000, "last": 50100},
+                "transportMode": "plain", "plainAccepted": True, **(ftp or {})},
+        **(zos or {}),
+    }
+    for key, val in top.items():
+        if isinstance(val, dict) and isinstance(values.get(key), dict):
+            values[key] = merge_values(values[key], val)
+        else:
+            values[key] = val
+    return values
+
+
+def _zos(chart, zos=None, ftp=None, **top):
+    return run_new_template(_zos_values(zos, ftp, **top), chart=chart)
+
+
+def _zos_fail(chart, zos=None, ftp=None, **top):
+    r = _helm_template_with_values(merge_values(base_values(), _zos_values(zos, ftp, **top)), chart=chart)
+    assert r.returncode != 0, "render was accepted"
+    return r.stderr
+
+
+def test_zos_reads_off_by_default_change_nothing(zos_chart):
+    """Default off: an explicit off equals the default, the inputs alone render
+    nothing, and no object or agent variable names the bridge."""
+    default = _owui(zos_chart)
+    assert _owui(zos_chart, {"zosRead": {"enabled": False}}) == default
+    assert not ZOS_OBJECTS & set(default)
+    assert not [n for n in env_map(default["Deployment", "rag-agent"]) if n.startswith("ZOWE_MCP_")]
+    assert not [n for n in env_map(default["Deployment", "rag-openwebui"], "openwebui") if n.startswith("RAG_ZOS_")]
+    inputs = _zos_values({"enabled": False})
+    plain = json.loads(json.dumps(OWUI_ON))
+    assert (_helm_template_with_values(merge_values(base_values(), inputs), chart=zos_chart).stdout
+            == _helm_template_with_values(merge_values(base_values(), plain), chart=zos_chart).stdout)
+    assert "rag-mcp-ftp" not in yaml.safe_dump(run_new_template({}))
+
+
+def test_zos_reads_enabled_adds_the_bridge_and_only_touches_the_agent(zos_chart):
+    on = _zos(zos_chart)
+    off = run_new_template(_zos_values({"enabled": False}), chart=zos_chart)
+    assert set(on) - set(off) == ZOS_OBJECTS and set(off) <= set(on)
+    assert {key for key in off if on[key] != off[key]} == {("Deployment", "rag-agent"), ("Deployment", "rag-openwebui")}
+    # Open WebUI changes by exactly the docs Pipe's audit-tag pair (#1397).
+    on_owui = env_map(on["Deployment", "rag-openwebui"], "openwebui")
+    off_owui = env_map(off["Deployment", "rag-openwebui"], "openwebui")
+    assert set(on_owui) - set(off_owui) == {"RAG_ZOS_AUDIT_TAG", "RAG_ZOS_AUDIT_KEY"}
+    assert {n: e for n, e in on_owui.items() if n in off_owui} == off_owui
+    # G5: the cluster-admin EgressIP is never a chart object, and nothing is a Route to the bridge.
+    assert not [key for key in on if key[0] in ("EgressIP", "Route") and "mcp" in key[1]]
+    assert "k8s.ovn.org" not in yaml.safe_dump(list(on.values()))
+
+
+def test_zos_bridge_workload_contract(zos_chart):
+    docs = _zos(zos_chart, images={"agent": {"repository": "reg.internal/agent", "tag": IMAGE_SHA}})
+    dep = docs["Deployment", "rag-mcp-ftp"]
+    assert dep["spec"]["replicas"] == 1 and dep["spec"]["strategy"] == {"type": "Recreate"}
+    # ADR-0012 D4: the cluster-admin EgressIP selects exactly this label.
+    assert dep["spec"]["selector"] == {"matchLabels": {"app": "rag-mcp-ftp"}}
+    assert dep["spec"]["template"]["metadata"]["labels"] == {"app": "rag-mcp-ftp"}
+    pod = dep["spec"]["template"]["spec"]
+    assert _hardening_violations(pod) == []
+    assert pod["automountServiceAccountToken"] is False and pod["enableServiceLinks"] is False
+    (c,) = pod["containers"]
+    assert c["name"] == "bridge"
+    assert c["image"] == container_map(docs["Deployment", "rag-agent"])["agent"]["image"]
+    assert c["securityContext"]["readOnlyRootFilesystem"] is True
+    assert c["command"] == ["python3", "-m", "mainframe_rag.mcp", "--transport", "http",
+                            "--host", "0.0.0.0", "--port", "8081"]
+    assert "--mock" not in yaml.safe_dump(dep) and "MCP_MOCK_DIR" not in yaml.safe_dump(dep)
+    assert c["ports"] == [{"containerPort": 8081, "name": "http"}]
+    for probe in ("readinessProbe", "livenessProbe"):
+        assert c[probe]["httpGet"] == {"path": "/healthz", "port": "http"}
+    assert c["resources"] == {"requests": {"cpu": "50m", "memory": "128Mi"},
+                              "limits": {"cpu": "500m", "memory": "512Mi"}}
+    env = env_map(dep, "bridge")
+    assert {n: e["value"] for n, e in env.items() if "value" in e} == {
+        "MCP_FTP_HOST": "192.0.2.44", "MCP_FTP_PORT": "21", "MCP_FTP_TRANSPORT_MODE": "plain",
+        "MCP_FTP_PLAIN_ACCEPTED": "true", "MCP_FTP_ENCODING": "latin-1",
+        "MCP_DATASET_ALLOWLIST": "SYS1.PARMLIB(IEASYS00),TEAM.A$$B.JCL(#RUN@1),TEAM.NOTES",
+        "MCP_ENABLED_TOOLS": "dataset_read",
+    }
+    # Credentials are references only: the READ-only ID and the caller bearer.
+    assert {n: e["valueFrom"] for n, e in env.items() if "valueFrom" in e} == {
+        "MCP_FTP_USER": {"secretKeyRef": {"name": "zos-read", "key": "ftp-user"}},
+        "MCP_FTP_PASSWORD": {"secretKeyRef": {"name": "zos-read", "key": "ftp-password"}},
+        "MCP_BRIDGE_AUTH_TOKEN": {"secretKeyRef": {"name": "zos-bridge", "key": "bridge-token"}},
+    }
+    svc = docs["Service", "rag-mcp-ftp"]
+    assert svc["spec"]["type"] == "ClusterIP" and svc["spec"]["selector"] == {"app": "rag-mcp-ftp"}
+    assert svc["spec"]["ports"] == [{"name": "http", "port": 8081, "targetPort": "http", "protocol": "TCP"}]
+
+
+def test_zos_allowlist_reaches_the_bridge_parser_exactly_through_kubelet_expansion(zos_chart):
+    """Names carry $ # @ ( ): the rendered value, after kubelet $(VAR)/$$ expansion
+    with every earlier variable defined, parses to exactly the operator's list."""
+    from mainframe_rag.mcp.bridge import parse_dataset_allowlist
+
+    tricky = ["A$.B(C)", "X.$(MCP)", "TEAM.A$$B", "#A.@B($C)"]
+    docs = _zos(zos_chart, {"datasetAllowlist": tricky})
+    container = container_map(docs["Deployment", "rag-mcp-ftp"])["bridge"]
+    earlier = {e["name"]: e.get("value", "secret") for e in container["env"]}
+    earlier["MCP"] = "EXPANDED"  # a hostile earlier variable must not be substituted
+    raw = env_map(docs["Deployment", "rag-mcp-ftp"], "bridge")["MCP_DATASET_ALLOWLIST"]["value"]
+    assert parse_dataset_allowlist(_expand_k8s_env(raw, earlier)) == tuple(tricky)
+
+
+def test_zos_agent_wiring_references_only_the_bearer(zos_chart):
+    docs = _zos(zos_chart)
+    env = env_map(docs["Deployment", "rag-agent"])
+    assert env["ZOWE_MCP_ENABLED"]["value"] == "true"
+    assert env["ZOWE_MCP_BASE_URL"]["value"] == "http://rag-mcp-ftp:8081"
+    assert env["ZOWE_MCP_DRY_RUN"]["value"] == "false"
+    bridge = env_map(docs["Deployment", "rag-mcp-ftp"], "bridge")
+    assert env["ZOWE_MCP_AUTH_TOKEN"]["valueFrom"] == bridge["MCP_BRIDGE_AUTH_TOKEN"]["valueFrom"]
+    agent_yaml = yaml.safe_dump(docs["Deployment", "rag-agent"])
+    assert "ftp-user" not in agent_yaml and "ftp-password" not in agent_yaml
+    # Hash mode and every other agent variable stay as they were.
+    off = env_map(run_new_template(_zos_values({"enabled": False}), chart=zos_chart)["Deployment", "rag-agent"])
+    assert {n: e for n, e in env.items() if not n.startswith("ZOWE_MCP_")} == off
+    assert "EMBED_MODE" not in env and "ALLOW_HASH_MODE" not in env
+    dry = env_map(_zos(zos_chart, {"dryRun": True})["Deployment", "rag-agent"])
+    assert dry["ZOWE_MCP_DRY_RUN"]["value"] == "true"
+
+
+def test_zos_bridge_network_policy_admits_agent_pods_and_reaches_one_host(zos_chart):
+    policy = _zos(zos_chart, ftp={"port": 2121})["NetworkPolicy", "rag-mcp-ftp"]["spec"]
+    assert policy["podSelector"] == {"matchLabels": {"app": "rag-mcp-ftp"}}
+    assert sorted(policy["policyTypes"]) == ["Egress", "Ingress"]
+    assert policy["ingress"] == [{"from": [{"podSelector": {"matchLabels": {"app": "rag-agent"}}}],
+                                  "ports": [{"protocol": "TCP", "port": 8081}]}]
+    dns, zos = policy["egress"]
+    assert dns["to"] == [{"namespaceSelector": {"matchExpressions": [
+        {"key": "kubernetes.io/metadata.name", "operator": "In", "values": ["openshift-dns", "kube-system"]}]}}]
+    assert {(p["protocol"], p["port"]) for p in dns["ports"]} == {("UDP", 53), ("TCP", 53), ("UDP", 5353), ("TCP", 5353)}
+    assert zos == {"to": [{"ipBlock": {"cidr": "192.0.2.44/32"}}],
+                   "ports": [{"protocol": "TCP", "port": 2121},
+                             {"protocol": "TCP", "port": 50000, "endPort": 50100}]}
+
+
+def test_zos_ftps_mode_mounts_the_site_ca_and_never_marks_plain_accepted(zos_chart):
+    docs = _zos(zos_chart, ftp={"transportMode": "ftps", "plainAccepted": False, "caBundle": ZOS_CA,
+                                 "host": "zos.example.invalid"})
+    assert docs["ConfigMap", "rag-mcp-ftp"]["data"] == {"ca-bundle.crt": ZOS_CA}
+    dep = docs["Deployment", "rag-mcp-ftp"]
+    env = env_map(dep, "bridge")
+    assert env["MCP_FTP_TRANSPORT_MODE"]["value"] == "ftps"
+    assert env["MCP_FTP_CA_FILE"]["value"] == "/etc/mainframe-rag/mcp-ftp/ca-bundle.crt"
+    assert "MCP_FTP_PLAIN_ACCEPTED" not in env
+    mounts = {m["name"]: m for m in container_map(dep)["bridge"]["volumeMounts"]}
+    assert mounts["ca"] == {"name": "ca", "mountPath": "/etc/mainframe-rag/mcp-ftp", "readOnly": True}
+    # Plain mode renders no CA object and no CA variable.
+    plain = _zos(zos_chart)
+    assert ("ConfigMap", "rag-mcp-ftp") not in plain
+    assert "MCP_FTP_CA_FILE" not in env_map(plain["Deployment", "rag-mcp-ftp"], "bridge")
+
+
+def test_zos_opt_in_jes_tools_carry_their_prefixes(zos_chart):
+    docs = _zos(zos_chart, {"enabledTools": ["dataset_read", "job_status", "jes_spool_read"],
+                             "jesJobnamePrefixes": ["TEAM", "$OPS"], "jesOwnerPrefixes": ["OPSUSR"]})
+    env = env_map(docs["Deployment", "rag-mcp-ftp"], "bridge")
+    assert env["MCP_ENABLED_TOOLS"]["value"] == "dataset_read,job_status,jes_spool_read"
+    assert env["MCP_JES_JOBNAME_PREFIXES"]["value"] == "TEAM,$$OPS"
+    assert env["MCP_JES_OWNER_PREFIXES"]["value"] == "OPSUSR"
+
+
+def test_zos_reads_turn_on_the_docs_pipe_audit_tag_with_its_key_reference(zos_chart):
+    """ADR-0012 D3(d), #1397: the docs Pipe tags every agent call exactly when
+    the agent's dataset reads are on (dry run included), with its key only by
+    Secret reference; never a value in the render."""
+    for dry in (False, True):
+        owui = env_map(_zos(zos_chart, {"dryRun": dry})["Deployment", "rag-openwebui"], "openwebui")
+        assert owui["RAG_ZOS_AUDIT_TAG"] == {"name": "RAG_ZOS_AUDIT_TAG", "value": "true"}
+        assert owui["RAG_ZOS_AUDIT_KEY"] == {"name": "RAG_ZOS_AUDIT_KEY", "valueFrom": {
+            "secretKeyRef": {"name": "zos-audit", "key": "audit-key"}}}
+    custom = _zos(zos_chart, {"auditKey": {"secretName": "site-audit", "key": "hmac"}})
+    custom_env = env_map(custom["Deployment", "rag-openwebui"], "openwebui")
+    assert custom_env["RAG_ZOS_AUDIT_KEY"]["valueFrom"] == {"secretKeyRef": {"name": "site-audit", "key": "hmac"}}
+    # Off (the default, or with every other input set): no audit variable at all.
+    off_docs = run_new_template(_zos_values({"enabled": False}), chart=zos_chart)
+    off = env_map(off_docs["Deployment", "rag-openwebui"], "openwebui")
+    assert not [n for n in off if n.startswith("RAG_ZOS_")]
+
+
+@pytest.mark.parametrize("audit,want", [
+    ({}, ("zosRead.enabled=true refused without zosRead.auditKey.secretName: the docs Pipe tags every agent call "
+          "with a keyed audit tag (ADR-0012 D3(d)) and answers nothing without its key")),
+    ({"secretName": "zos-read"}, ("zosRead.auditKey.secretName must not be zosRead.secretName: the Open WebUI pod "
+                                  "must not reference the Secret that holds the z/OS ID")),
+    ({"secretName": "zos-audit", "key": ""}, "zosRead.auditKey.key must not be empty"),
+], ids=["no-audit-secret", "audit-secret-is-the-zos-secret", "empty-key"])
+def test_zos_reads_refuse_a_missing_or_shared_audit_key_reference(zos_chart, audit, want):
+    assert want in _zos_fail(zos_chart, {"auditKey": audit})
+
+
+def test_zos_reads_without_open_webui_need_no_audit_key():
+    """No Open WebUI, no docs Pipe: nothing to tag and no key to reference."""
+    values = _zos_values({"approvedRoles": [], "auditKey": {}, "dryRun": True})
+    values["openwebui"] = {"enabled": False}
+    docs = run_new_template(values)
+    assert set(docs) >= ZOS_OBJECTS and ("Deployment", "rag-openwebui") not in docs
+
+
+def test_zos_reads_need_the_shipped_pipe_to_carry_the_audit_tag(owui_chart, zos_chart):
+    """Review B1 (ADR-0012 D3(d)): RAG_ZOS_AUDIT_* do nothing unless the Pipe the
+    chart mounts has the #1397 code; without its marker the render refuses, with
+    it the same values render."""
+    assert ZOS_PIPE_REFUSAL in _zos_fail(owui_chart)  # a Pipe without the marker
+    assert set(_zos(zos_chart)) >= ZOS_OBJECTS  # the same values, a Pipe with it
+    # The chart as shipped: refused exactly while its Pipe lacks the marker.
+    shipped = (CHART / "files" / "openwebui" / "docs_pipe.py").read_text(encoding="utf-8")
+    r = _helm_template_with_values(merge_values(base_values(), _zos_values()), chart=CHART)
+    if '"RAG_ZOS_AUDIT_TAG"' in shipped:
+        assert r.returncode == 0, r.stderr
+    else:
+        assert r.returncode != 0 and ZOS_PIPE_REFUSAL in r.stderr
+
+
+def test_zos_reads_without_open_webui_are_dry_run_only():
+    """Review decision: without Open WebUI there is no role list and no audit
+    tag, so only a dry run is accepted."""
+    values = _zos_values({"approvedRoles": [], "auditKey": {}})
+    values["openwebui"] = {"enabled": False}
+    r = _helm_template_with_values(merge_values(base_values(), values))
+    assert r.returncode != 0
+    assert ("zosRead.enabled=true with openwebui.enabled=false is accepted only with zosRead.dryRun=true"
+            in r.stderr)
+
+
+ZOS_TOKEN_SHARED = "zosRead.bridgeToken.secretName must differ from zosRead.secretName and zosRead.auditKey.secretName"
+
+
+@pytest.mark.parametrize("token,want", [
+    ({}, "zosRead.enabled=true refused without zosRead.bridgeToken.secretName"),
+    ({"secretName": "zos-read"}, ZOS_TOKEN_SHARED),
+    ({"secretName": "zos-audit"}, ZOS_TOKEN_SHARED),
+], ids=["no-token-secret", "token-in-the-zos-id-secret", "token-in-the-audit-secret"])
+def test_zos_reads_need_the_bearer_in_its_own_secret(zos_chart, token, want):
+    assert want in _zos_fail(zos_chart, {"bridgeToken": token})
+
+
+# --- ADR-0012 D3(c) amendment (maintainer decision 2026-11-28 on PR #1399):
+# with reads on, no monitoring namespace reaches the agent port, and no agent
+# ServiceMonitor points at it; metrics themselves stay on (no refusal).
+
+def _agent_ingress_policies(docs):
+    """Every rendered NetworkPolicy that selects the agent pods, with its ingress rules."""
+    labels = docs["Deployment", "rag-agent"]["spec"]["template"]["metadata"]["labels"]
+    return {name: doc["spec"].get("ingress") or [] for (kind, name), doc in docs.items()
+            if kind == "NetworkPolicy" and "Ingress" in doc["spec"].get("policyTypes", ["Ingress"])
+            and doc["spec"]["podSelector"].get("matchLabels", {}).items() <= labels.items()}
+
+
+def _cross_namespace_peers(docs):
+    return [(name, peer) for name, rules in _agent_ingress_policies(docs).items()
+            for rule in rules for peer in rule.get("from", [{}]) if set(peer) != {"podSelector"}]
+
+
+@pytest.mark.parametrize("metrics", [False, True], ids=["metrics-off", "metrics-on"])
+def test_zos_reads_on_admit_no_monitoring_namespace_and_keep_metrics(zos_chart, metrics):
+    docs = _zos(zos_chart, metrics={"enabled": metrics})
+    assert _cross_namespace_peers(docs) == []
+    assert docs[POLICY_KEY]["spec"]["ingress"] == [
+        {"from": [{"podSelector": {}}], "ports": [{"protocol": "TCP", "port": 8080}]}]
+    assert ("ServiceMonitor", "rag-agent") not in docs  # nothing points at a blocked port
+    # Not a refusal: exposition follows METRICS_ENABLED for in-namespace scrapes.
+    assert env_map(docs["Deployment", "rag-agent"])["METRICS_ENABLED"]["value"] == str(metrics).lower()
+
+
+@pytest.mark.parametrize("metrics", [False, True], ids=["metrics-off", "metrics-on"])
+def test_zos_reads_off_keep_the_platform_scrape_exactly(zos_chart, metrics):
+    """Reads off: a populated, disabled zosRead block changes nothing, metrics on or off."""
+    values = _zos_values(metrics={"enabled": metrics})
+    values["zosRead"]["enabled"] = False
+    off = run_new_template(values, chart=zos_chart)
+    plain = run_new_template({k: v for k, v in values.items() if k != "zosRead"}, chart=zos_chart)
+    assert off == plain
+    peers = _cross_namespace_peers(off)
+    if metrics:
+        assert peers == [("rag-agent-ingress", {"namespaceSelector": {"matchLabels": MONITORING_LABEL}}),
+                         ("rag-agent-ingress", {"namespaceSelector": {"matchLabels": UWM_NAME}})]
+        assert ("ServiceMonitor", "rag-agent") in off
+    else:
+        assert peers == [] and ("ServiceMonitor", "rag-agent") not in off
+
+
+def test_agent_ingress_rule_sources_are_the_four_known_ones():
+    """Enumerates every ingress rule source in the agent policy template, so a new
+    one must be classified against the z/OS guard below before it can land."""
+    text = (CHART / "templates" / "networkpolicy.yaml").read_text(encoding="utf-8")
+    assert text.count("- from:") == 4
+    guards = re.findall(r"\{\{-\s*(?:if|with)\s+([^}]*?)\s*\}\}", text)
+    assert guards == [".Values.networkPolicy.enabled",  # the policy itself (refused off with reads on)
+                      ".Values.route.enabled",  # OAuth port in the same-namespace rule
+                      ".Values.route.enabled",  # the router (refused with reads on)
+                      'include "mainframe-rag.agentPlatformScrape" .',  # monitoring (off with reads on)
+                      ".Values.networkPolicy.allowedNamespaces"]  # extra namespaces (refused with reads on)
+
+
+@pytest.mark.parametrize("top,refusal", [
+    ({}, None),
+    ({"metrics": {"enabled": True}}, None),
+    ({"metrics": {"enabled": True, "serviceMonitor": {"enabled": True}}}, None),
+    ({"metrics": {"enabled": True, "serviceMonitor": {"enabled": False}}}, None),
+    ({"metrics": {"enabled": True}, "feedback": {"enabled": True, "secretName": "fb"}}, None),
+    ({"route": {"enabled": True}}, "refused with route.enabled=true"),
+    ({"networkPolicy": {"allowedNamespaces": ["zq-tools"]}}, "refused with networkPolicy.allowedNamespaces set"),
+    ({"networkPolicy": {"enabled": False}}, "refused with networkPolicy.enabled=false"),
+], ids=["defaults", "metrics", "metrics-monitor-on", "metrics-monitor-off", "metrics-feedback", "route",
+        "namespaces", "policy-off"])
+def test_no_knob_readds_a_cross_namespace_ingress_to_the_agent_with_reads_on(zos_chart, top, refusal):
+    values = merge_values(base_values(), _zos_values(**top))
+    r = _helm_template_with_values(values, chart=zos_chart)
+    if refusal:
+        assert r.returncode != 0 and refusal in r.stderr
+        return
+    assert r.returncode == 0, r.stderr
+    docs = {(d["kind"], d["metadata"]["name"]): d for d in yaml.safe_load_all(r.stdout) if d}
+    assert _cross_namespace_peers(docs) == []
+    assert ("ServiceMonitor", "rag-agent") not in docs
+
+
+def test_zos_reads_accept_feedback_and_ratings_on(zos_chart):
+    """ADR-0012 D6 (Option 7A): render does not refuse FEEDBACK_ENABLED=true;
+    observation turns are suppressed in the agent instead."""
+    docs = _zos(zos_chart, **FEEDBACK_ON)
+    assert set(docs) >= ZOS_OBJECTS and ("StatefulSet", "rag-feedback") in docs
+
+
+def test_zos_reads_without_open_webui_have_no_role_list_to_check():
+    """The role guard reads the rendered sign-in lists; with the front end off
+    there is none (recorded as a maintainer decision in the PR)."""
+    values = _zos_values({"approvedRoles": [], "dryRun": True})
+    values["openwebui"] = {"enabled": False}
+    docs = run_new_template(values)
+    assert set(docs) >= ZOS_OBJECTS
+
+
+@pytest.mark.parametrize("allowed,admins,approved", [
+    ("staff,contractors", "docs-admins", ["staff", "docs-admins"]),
+    ("staff", "docs-admins,site-admins", ["staff", "docs-admins"]),
+    ("staff", "docs-admins", ["staff"]),
+    ("staff", "docs-admins", []),
+    ("staff", "docs-admins", ["STAFF", "docs-admins"]),
+], ids=["extra-sign-in-role", "extra-admin-role", "admin-role-not-approved", "nothing-approved", "case"])
+def test_zos_reads_refuse_a_sign_in_or_admin_role_outside_the_approved_roles(zos_chart, allowed, admins, approved):
+    err = _zos_fail(zos_chart, {"approvedRoles": approved},
+                    openwebui={"oidc": {"allowedRoles": allowed, "adminRoles": admins}})
+    assert ZOS_REFUSED_ROLES in err
+    for name in ("contractors", "site-admins"):
+        assert name not in err
+
+
+def test_zos_reads_accept_approved_roles_that_cover_both_lists(zos_chart):
+    docs = _zos(zos_chart, {"approvedRoles": ["docs-owners", "extra-approved", "staff", "docs-admins"]})
+    assert set(docs) >= ZOS_OBJECTS
+
+
+@pytest.mark.parametrize("top,want", [
+    ({"route": {"enabled": True}},
+     ("zosRead.enabled=true refused with route.enabled=true (AGENT_ROUTE): z/OS reads are limited to signed-in "
+     "team members (ADR-0012 D3 guard (c))")),
+    ({"networkPolicy": {"enabled": False}},
+     ("zosRead.enabled=true refused with networkPolicy.enabled=false (AGENT_NETWORK_POLICY): z/OS reads are limited "
+     "to signed-in team members (ADR-0012 D3 guard (c))")),
+    ({"networkPolicy": {"enabled": True, "allowedNamespaces": ["tools"]}},
+     ("zosRead.enabled=true refused with networkPolicy.allowedNamespaces set (AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES): "
+     "z/OS reads are limited to signed-in team members (ADR-0012 D3 guard (c))")),
+], ids=["agent-route", "network-policy-off", "extra-namespaces"])
+def test_zos_reads_refuse_readers_outside_signed_in_team_members(zos_chart, top, want):
+    assert want in _zos_fail(zos_chart, **top)
+
+
+ZOS_REFUSED = [
+    ("no-secret", {"secretName": ""}, {}, "required inputs are missing: zosRead.secretName."),
+    ("no-allowlist", {"datasetAllowlist": []}, {}, "required inputs are missing: zosRead.datasetAllowlist."),
+    ("no-host-ip-ports", {}, {"host": "", "hostIp": "", "passivePorts": {"first": 0, "last": 0}},
+     "required inputs are missing: zosRead.ftp.host, zosRead.ftp.hostIp, zosRead.ftp.passivePorts."),
+    ("mode-unset", {}, {"transportMode": ""},
+     "zosRead.ftp.transportMode must be ftps or plain: the operator pins the transport, with no fallback (ADR-0012 D5)"),
+    ("plain-not-accepted", {}, {"plainAccepted": False},
+     ("zosRead.ftp.transportMode=plain requires zosRead.ftp.plainAccepted=true: the site security owner's written "
+     "acceptance of plain FTP (ADR-0012 D5)")),
+    ("ftps-no-ca", {}, {"transportMode": "ftps"}, "required inputs are missing: zosRead.ftp.caBundle."),
+    ("ftps-ca-not-pem", {}, {"transportMode": "ftps", "caBundle": "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n"},
+     "zosRead.ftp.caBundle must hold only PEM certificates"),
+    ("passive-reversed", {}, {"passivePorts": {"first": 50100, "last": 50000}},
+     "zosRead.ftp.passivePorts.first must not be above zosRead.ftp.passivePorts.last"),
+    ("ip-host-differs", {}, {"host": "192.0.2.45"},
+     "zosRead.ftp.host is an IPv4 address that differs from zosRead.ftp.hostIp: the bridge reaches one z/OS host"),
+    ("uss-read", {"enabledTools": ["dataset_read", "uss_read"]}, {}, "at '/zosRead/enabledTools/1'"),
+    ("no-tools", {"enabledTools": []}, {}, "zosRead.enabledTools must name at least one approved tool (ADR-0012 D7)"),
+    ("jes-without-prefix", {"enabledTools": ["dataset_read", "job_status"]}, {},
+     ("zosRead.enabledTools names a JES tool but zosRead.jesJobnamePrefixes and zosRead.jesOwnerPrefixes are both "
+     "empty: the bridge would deny every job")),
+]
+
+
+@pytest.mark.parametrize("zos,ftp,want", [(z, f, w) for _, z, f, w in ZOS_REFUSED], ids=[i for i, _, _, _ in ZOS_REFUSED])
+def test_zos_reads_refuse_inputs_that_do_not_fit_the_render(zos_chart, zos, ftp, want):
+    err = _zos_fail(zos_chart, zos, ftp)
+    assert want in err
+    assert "AAAA" not in err
+
+
+@pytest.mark.parametrize("path,bad", [
+    ("zosRead.datasetAllowlist", ["sys1.parmlib"]),
+    ("zosRead.datasetAllowlist", ["SYS1.*"]),
+    ("zosRead.datasetAllowlist", ["SYS1.GDG(-1)"]),
+    ("zosRead.datasetAllowlist", ["'SYS1.PARMLIB'"]),
+    ("zosRead.datasetAllowlist", ["SYS1.PARMLIB,SYS1.PROCLIB"]),
+    ("zosRead.enabledTools", ["write_dataset"]),
+    ("zosRead.jesJobnamePrefixes", ["PAY*"]),
+    ("zosRead.ftp.hostIp", "192.0.2.0/24"),
+    ("zosRead.ftp.hostIp", "zos.example.invalid"),
+    ("zosRead.ftp.transportMode", "auto"),
+    ("zosRead.ftp.port", 0),
+    ("zosRead.ftp.host", "ftp://192.0.2.44"),
+    ("zosRead.secretName", "Bad_Name"),
+    ("zosRead.approvedRoles", "staff"),
+    ("zosRead.approvedRoles", ["staff ", "docs-admins", "docs-owners"]),
+    ("zosRead.mock", "/fixtures"),
+    ("zosRead.auditKey.secretName", "Bad_Name"),
+    ("zosRead.bridgeToken.secretName", "Bad_Name"),
+    ("zosRead.auditKey.key", "bad key"),
+])
+def test_zos_reads_schema_refuses_invalid_values(zos_chart, path, bad):
+    values = set_path(_zos_values(), path, bad)
+    r = _helm_template_with_values(merge_values(base_values(), values), chart=zos_chart)
+    assert r.returncode != 0
+    # The schema names the offending path (a chart without zosRead would refuse
+    # the whole block instead, so this cannot pass for the wrong reason).
+    parent, _, leaf = path.rpartition(".")
+    where = f"at '/{path.replace('.', '/')}" if leaf != "mock" else f"at '/{parent.replace('.', '/')}'"
+    assert where in r.stderr, r.stderr
+    assert leaf != "mock" or "'mock'" in r.stderr

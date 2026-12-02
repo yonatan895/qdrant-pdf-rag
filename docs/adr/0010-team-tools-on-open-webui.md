@@ -18,7 +18,24 @@
   and that PR stays default-off. Amended by
   [ADR-0014](0014-gitlab-team-token-gateway.md) (proposed): the GitLab gateway
   reads with one read-only team token instead of TD4's per-user tokens (named
-  exception E4) and may run in a bearer-secret caller mode (B1).
+  exception E4) and may run in a bearer-secret caller mode (B1). Amended by
+  [ADR-0015](0015-splunk-gateway-over-splunk-mcp.md) (approved by the
+  maintainer 2026-11-25 in session; accepted by merging): the Splunk gateway
+  searches through the site's Splunk MCP Server with an MCP-only token (TD7's
+  credential and go-live input 3), with an off switch for TD5's comment and
+  a bearer mode (B2, approved as a named exception).
+  Status note 2026-11-25: the deployment pull request for #1077 (part 2)
+  does T4 registration for the Splunk gateway only, default off
+  ([deploy](../deploy.md#splunk-gateway-deploy)); GitLab registration is
+  pending. Open WebUI v0.13.4 cannot create a model from the environment,
+  so creating the Team model and setting `function_calling: native` is an
+  admin step. Tool-server and model grants name the team group by its Open
+  WebUI group id. The Kind `openwebui` lane's team-tools step runs T4's
+  acceptance checks as far as Kind can, in bearer mode against a fake Splunk
+  (first green: e2e run 45617269274, 2026-11-25;
+  [team tools](../openwebui-dev.md#team-tools-lane)); the multi-turn TD8 trace
+  with a model-driven tool call, TD6 and oidc mode are not run. The decisions
+  below are unchanged.
 - **Context:**
   - ADR-0007 deferred team tools (Splunk, GitLab, mail) to their own ADR,
     "likely on a separate instance", and fixed the rule "this instance holds

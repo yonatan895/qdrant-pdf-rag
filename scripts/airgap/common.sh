@@ -13,7 +13,7 @@ cd "$REPO_ROOT"
 # the snapshot over whatever the file assigned — so `VAR=x sh scripts/tools/run-task.sh airgap:load`
 # beats a stale key in airgap.env instead of being silently overridden by it.
 # Empty stays unset, matching the ${VAR:-default} idiom used everywhere below.
-OPERATOR_ENV_KEYS="AGENT_CPU_LIMIT AGENT_CPU_REQUEST AGENT_MEMORY_LIMIT AGENT_MEMORY_REQUEST AGENT_NETWORK_POLICY AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES AGENT_ROUTE AIRGAP_APP_REGISTRY AIRGAP_BUNDLE_DIR AIRGAP_DRYRUN AIRGAP_ENV AIRGAP_TASK_ARCHIVE AIRGAP_WORKSPACE ANSWER_CODING_MODE_ENABLED ANSWER_HIT_LIMIT ANSWER_SPL_MODE_ENABLED CHAT_CONDENSE_ENABLED CHAT_FOLLOWUP_ANCHOR_ENABLED CHAT_IMAGES_ENABLED CHAT_MAX_PRIOR_TURN_CHARS CHAT_MAX_TURNS CONTEXTUAL_EMBED_ENABLED CONTEXT_LLM_BASE_URL CONTEXT_LLM_MODEL CORPUS_PVC DENSE_DIM EMBED_BASE_URL EMBED_MODE EMBED_MODEL EMBED_MODEL_REVISION FEEDBACK_ENABLED FEEDBACK_RETENTION_DAYS FEEDBACK_SECRET FEEDBACK_STORAGE_SIZE GATEWAY_API_KEY_SECRET GATEWAY_API_KEY_SECRET_KEY GATEWAY_BASE_URL GATEWAY_CA_CONFIGMAP GATEWAY_PROBE_MAX_TOKENS GHCR_OWNER IMAGE_SHA INGEST_ALIAS_PUBLISH INGEST_AUTHORIZE_FROM_CATALOG INGEST_CPU_LIMIT INGEST_CPU_REQUEST INGEST_EXTRA_PATCH INGEST_MEMORY_LIMIT INGEST_MEMORY_REQUEST INGEST_REINGEST INGEST_RETIRE_DOCS INGEST_TIMEOUT INGEST_WORKERS INGEST_WORK_SIZE INSECURE_REGISTRY INTERNAL_REGISTRY KC LLM_BASE_URL LLM_EFFORT_TRANSPORT LLM_EXTRA_BODY LLM_IMAGE_TOKEN_RESERVE LLM_MAX_MODEL_LEN LLM_MODEL_REASONING LLM_REASONING_EFFORTS LLM_REASONING_EFFORT_COMPLEX LLM_REASONING_EFFORT_SIMPLE LLM_RESERVED_OUTPUT_TOKENS LLM_STREAM LLM_THINKING_RESERVE_TOKENS_COMPLEX LLM_THINKING_RESERVE_TOKENS_SIMPLE LLM_TOKEN_COUNT_SOURCE METRICS_ENABLED NAMESPACE OPENOBSERVE_RUN_AS_ID OPENWEBUI_ENABLED OPENWEBUI_HOST OPENWEBUI_IDP_CA_FILE OPENWEBUI_IDP_EGRESS_CIDRS OPENWEBUI_IDP_EGRESS_PORT OPENWEBUI_OIDC_ADMIN_ROLES OPENWEBUI_OIDC_ALLOWED_ROLES OPENWEBUI_OIDC_CLIENT_ID OPENWEBUI_OIDC_EMAIL_CLAIM OPENWEBUI_OIDC_GROUP_CLAIM OPENWEBUI_OIDC_PROVIDER_URL OPENWEBUI_OIDC_ROLES_CLAIM OPENWEBUI_OIDC_SCOPES OPENWEBUI_OIDC_USERNAME_CLAIM OPENWEBUI_RATINGS_ENABLED OPENWEBUI_RETENTION_DAYS OPENWEBUI_SECRET OPENWEBUI_STORAGE_SIZE OTEL_DEPLOYMENT_ENVIRONMENT OTEL_EXPORTER_OTLP_ENDPOINT OTEL_SERVICE_NAME PULL_SECRET QDRANT_CPU_LIMIT QDRANT_CPU_REQUEST QDRANT_DATA_SIZE QDRANT_EXTRA_VALUES QDRANT_IMAGE QDRANT_MEMORY_LIMIT QDRANT_MEMORY_REQUEST QDRANT_PEER_URLS QDRANT_RELEASE QDRANT_REPLICATION_FACTOR QDRANT_SHARD_NUMBER QDRANT_SNAPSHOT_SIZE QDRANT_STORAGE_SIZE QDRANT_TAG QDRANT_WRITE_CONSISTENCY_FACTOR QUERY REQUEST_BODY_BUDGET_BYTES REQUEST_DEADLINE_S REQUEST_MAX_BODY_BYTES REQUEST_MAX_CONCURRENT REQUEST_QUEUE_MAX REQUEST_QUEUE_WAIT_S RERANK_BASE_URL RERANK_ENABLED RERANK_ENDPOINT_ORDER RERANK_MODEL RETRIEVE_MAX_CHUNKS_PER_DOC SERVICEMONITOR_ENABLED SKOPEO_ARGS SNAPSHOT_STORAGE_CLASS SNEAKERNET_GAP_TRUSTED_PUB SNEAKERNET_KEY_TRUSTED SNEAKERNET_SIGNING_KEY SNEAKERNET_TRUSTED_PUB STORAGE_CLASS TRACE_QUERY_PASSWORD TRACE_QUERY_URL TRACE_QUERY_USER TRACE_TIMEOUT UI_ENABLED"
+OPERATOR_ENV_KEYS="AGENT_CPU_LIMIT AGENT_CPU_REQUEST AGENT_MEMORY_LIMIT AGENT_MEMORY_REQUEST AGENT_NETWORK_POLICY AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES AGENT_ROUTE AIRGAP_APP_REGISTRY AIRGAP_BUNDLE_DIR AIRGAP_DRYRUN AIRGAP_ENV AIRGAP_TASK_ARCHIVE AIRGAP_WORKSPACE ANSWER_CODING_MODE_ENABLED ANSWER_EXPAND_ENABLED ANSWER_HIT_LIMIT ANSWER_SELECT_ENABLED ANSWER_SPL_MODE_ENABLED CHAT_CONDENSE_ENABLED CHAT_FOLLOWUP_ANCHOR_ENABLED CHAT_IMAGES_ENABLED CHAT_IMAGE_MAX_BYTES CHAT_IMAGE_MAX_COUNT CHAT_IMAGE_MAX_PIXELS CHAT_MAX_PRIOR_TURN_CHARS CHAT_MAX_TURNS CONTEXTUAL_EMBED_ENABLED CONTEXT_LLM_BASE_URL CONTEXT_LLM_MODEL CORPUS_PVC DENSE_DIM EMBED_BASE_URL EMBED_MODE EMBED_MODEL EMBED_MODEL_REVISION EMBED_REQUEST_MAX_CHARS EMBED_REQUEST_MAX_INPUTS FEEDBACK_ENABLED FEEDBACK_RETENTION_DAYS FEEDBACK_SECRET FEEDBACK_STORAGE_SIZE GATEWAY_API_KEY_SECRET GATEWAY_API_KEY_SECRET_KEY GATEWAY_BASE_URL GATEWAY_CA_CONFIGMAP GATEWAY_PROBE_MAX_TOKENS GHCR_OWNER IMAGE_SHA INGEST_ALIAS_PUBLISH INGEST_AUTHORIZE_FROM_CATALOG INGEST_CPU_LIMIT INGEST_CPU_REQUEST INGEST_EXTRA_PATCH INGEST_MEMORY_LIMIT INGEST_MEMORY_REQUEST INGEST_REINGEST INGEST_RETIRE_DOCS INGEST_TIMEOUT INGEST_WORKERS INGEST_WORK_SIZE INSECURE_REGISTRY INTERNAL_REGISTRY KC LLM_BASE_URL LLM_EFFORT_TRANSPORT LLM_EXTRA_BODY LLM_IMAGE_TOKEN_RESERVE LLM_MAX_MODEL_LEN LLM_MODEL_REASONING LLM_REASONING_EFFORTS LLM_REASONING_EFFORT_COMPLEX LLM_REASONING_EFFORT_SIMPLE LLM_RESERVED_OUTPUT_TOKENS LLM_STREAM LLM_THINKING_RESERVE_TOKENS_COMPLEX LLM_THINKING_RESERVE_TOKENS_SIMPLE LLM_TOKEN_COUNT_SOURCE METRICS_ENABLED NAMESPACE OPENOBSERVE_RUN_AS_ID OPENWEBUI_ENABLED OPENWEBUI_HOST OPENWEBUI_IDP_CA_FILE OPENWEBUI_IDP_EGRESS_CIDRS OPENWEBUI_IDP_EGRESS_PORT OPENWEBUI_OIDC_ADMIN_ROLES OPENWEBUI_OIDC_ALLOWED_ROLES OPENWEBUI_OIDC_CLIENT_ID OPENWEBUI_OIDC_EMAIL_CLAIM OPENWEBUI_OIDC_GROUP_CLAIM OPENWEBUI_OIDC_PROVIDER_URL OPENWEBUI_OIDC_ROLES_CLAIM OPENWEBUI_OIDC_SCOPES OPENWEBUI_OIDC_USERNAME_CLAIM OPENWEBUI_RATINGS_ENABLED OPENWEBUI_RETENTION_DAYS OPENWEBUI_SECRET OPENWEBUI_STORAGE_SIZE OTEL_DEPLOYMENT_ENVIRONMENT OTEL_EXPORTER_OTLP_ENDPOINT OTEL_SERVICE_NAME PULL_SECRET QDRANT_CPU_LIMIT QDRANT_CPU_REQUEST QDRANT_DATA_SIZE QDRANT_EXTRA_VALUES QDRANT_IMAGE QDRANT_MEMORY_LIMIT QDRANT_MEMORY_REQUEST QDRANT_PEER_URLS QDRANT_RELEASE QDRANT_REPLICATION_FACTOR QDRANT_SHARD_NUMBER QDRANT_SNAPSHOT_SIZE QDRANT_STORAGE_SIZE QDRANT_TAG QDRANT_WRITE_CONSISTENCY_FACTOR QUERY REQUEST_BODY_BUDGET_BYTES REQUEST_DEADLINE_S REQUEST_MAX_BODY_BYTES REQUEST_MAX_CONCURRENT REQUEST_QUEUE_MAX REQUEST_QUEUE_WAIT_S RERANK_BASE_URL RERANK_ENABLED RERANK_ENDPOINT_ORDER RERANK_MODEL RETRIEVE_MAX_CHUNKS_PER_DOC SERVICEMONITOR_ENABLED SKOPEO_ARGS SNAPSHOT_STORAGE_CLASS SNEAKERNET_GAP_TRUSTED_PUB SNEAKERNET_KEY_TRUSTED SNEAKERNET_SIGNING_KEY SNEAKERNET_TRUSTED_PUB SPLUNK_EGRESS_CIDRS SPLUNK_EGRESS_PORT SPLUNK_GATEWAY_AUTH_MODE SPLUNK_GATEWAY_CA_FILE SPLUNK_GATEWAY_CONFIG_FILE SPLUNK_GATEWAY_CPU_LIMIT SPLUNK_GATEWAY_CPU_REQUEST SPLUNK_GATEWAY_ENABLED SPLUNK_GATEWAY_IDP_EGRESS_CIDRS SPLUNK_GATEWAY_IDP_EGRESS_PORT SPLUNK_GATEWAY_MEMORY_LIMIT SPLUNK_GATEWAY_MEMORY_REQUEST SPLUNK_GATEWAY_SECRET STORAGE_CLASS TEAM_MODEL_EGRESS_CIDRS TEAM_MODEL_EGRESS_PORT TEAM_TOOLS_GROUP_ID TRACE_QUERY_PASSWORD TRACE_QUERY_URL TRACE_QUERY_USER TRACE_TIMEOUT UI_ENABLED ZOS_BRIDGE_CPU_LIMIT ZOS_BRIDGE_CPU_REQUEST ZOS_BRIDGE_MEMORY_LIMIT ZOS_BRIDGE_MEMORY_REQUEST ZOS_BRIDGE_TOKEN_SECRET ZOS_FTP_CA_FILE ZOS_FTP_ENCODING ZOS_FTP_HOST ZOS_FTP_HOST_IP ZOS_FTP_PASSIVE_PORTS ZOS_FTP_PLAIN_ACCEPTED ZOS_FTP_PORT ZOS_FTP_TRANSPORT_MODE ZOS_READ_APPROVED_ROLES ZOS_READ_AUDIT_SECRET ZOS_READ_AUDIT_SECRET_KEY ZOS_READ_DATASET_ALLOWLIST ZOS_READ_DRY_RUN ZOS_READ_ENABLED ZOS_READ_ENABLED_TOOLS ZOS_READ_JES_JOBNAME_PREFIXES ZOS_READ_JES_OWNER_PREFIXES ZOS_READ_SECRET"
 _OPERATOR_ENV_KEYS="$OPERATOR_ENV_KEYS"
 _RETIRED_ENV_KEYS="JAEGER_ENABLED JAEGER_QUERY_URL OPENSHIFT_NAMESPACE REGISTRY_INTERNAL VLLM_BASE_URL"
 # CI_REHEARSAL (#1014) is honored from the process environment only: the
@@ -1278,6 +1278,147 @@ describe_openwebui() {
         printf '%s' "on: Deployment rag-openwebui (1 replica), Route rag-openwebui on ${OPENWEBUI_HOST:-?} (OIDC sign-in, reencrypt), kept RWO claim rag-openwebui-data, chat retention ${OPENWEBUI_RETENTION_DAYS:-30} days (chat-purge sidecar), Secret ${OPENWEBUI_SECRET}; egress only to the agent, DNS and OPENWEBUI_IDP_EGRESS_CIDRS"
     else
         printf '%s' "off (OPENWEBUI_ENABLED=false); a retained rag-openwebui-data claim keeps its chats and is not purged while off"
+    fi
+}
+
+# Issue #1077 (ADR-0015): team tools, the Splunk gateway behind Open WebUI,
+# default OFF. Shapes, required keys and the site's gateway config and Splunk
+# CA files are validated by model_config.team_tools_config (one owner), run by
+# validate_model_config (validate.sh) and map_values.py (deploy.sh) before any
+# mutation; this only selects the stages, the auth mode and the Secret name.
+# SPLUNK_GATEWAY_ENABLED=false is the rollback: the release prunes the
+# gateway's Deployment, Service, ConfigMap and NetworkPolicy (none holds data).
+resolve_splunk_gateway() {
+    SPLUNK_GATEWAY_ENABLED=$(bool_flag SPLUNK_GATEWAY_ENABLED false)
+    export SPLUNK_GATEWAY_ENABLED
+    [ "$SPLUNK_GATEWAY_ENABLED" = "true" ] || return 0
+    case "${SPLUNK_GATEWAY_AUTH_MODE:-oidc}" in
+        oidc|bearer) ;;
+        *) die "SPLUNK_GATEWAY_AUTH_MODE must be oidc or bearer" ;;
+    esac
+    check_secret_name "${SPLUNK_GATEWAY_SECRET:-}" SPLUNK_GATEWAY_SECRET
+}
+
+describe_splunk_gateway() {
+    if [ "$SPLUNK_GATEWAY_ENABLED" = "true" ]; then
+        _sg_idp=""
+        [ "${SPLUNK_GATEWAY_AUTH_MODE:-oidc}" != "oidc" ] || _sg_idp=" and SPLUNK_GATEWAY_IDP_EGRESS_CIDRS"
+        printf '%s' "on: Deployment rag-splunk-gateway (1 replica, agent image), ${SPLUNK_GATEWAY_AUTH_MODE:-oidc} mode, Secret ${SPLUNK_GATEWAY_SECRET:-?}; reached only from Open WebUI (tool server for TEAM_TOOLS_GROUP_ID ${TEAM_TOOLS_GROUP_ID:-unset: admins only}); egress only to DNS, SPLUNK_EGRESS_CIDRS$_sg_idp"
+        unset _sg_idp
+    else
+        printf '%s' "off (SPLUNK_GATEWAY_ENABLED=false)"
+    fi
+}
+
+# The operator-created Secrets the gateway and Open WebUI's team model
+# connection read, checked before any mutation. Key presence only, except the
+# bearer secret's shape: Open WebUI places it in a JSON string (its tool-server
+# connection), so it must be at least 32 characters of A-Z a-z 0-9 _ -. Its
+# bytes go from the client to the check on a pipe, never into argv, a file or
+# output; a trailing newline or any other byte refuses.
+require_splunk_gateway_secrets() {
+    [ "${SPLUNK_GATEWAY_ENABLED:-false}" = "true" ] || return 0
+    if [ "${SPLUNK_GATEWAY_AUTH_MODE:-oidc}" = "bearer" ]; then
+        require_secret_keys "${SPLUNK_GATEWAY_SECRET:-}" splunk-mcp-token bearer-secret
+    else
+        require_secret_keys "${SPLUNK_GATEWAY_SECRET:-}" splunk-mcp-token
+    fi
+    # Open WebUI's own LiteLLM key for the team model (teamTools.model.apiKeySecretKey),
+    # always, never the shared GATEWAY_API_KEY_SECRET_KEY (ADR-0010 TD3; #1374 decision).
+    if [ "${AIRGAP_DRYRUN:-0}" != "1" ] && [ -n "${GATEWAY_API_KEY_SECRET:-}" ]; then
+        _own_key=$($KC -n "$NAMESPACE" get secret "$GATEWAY_API_KEY_SECRET" \
+            -o "go-template={{if index .data \"openwebui-llm-api-key\"}}present{{end}}") || die "required Secret cannot be read"
+        [ "$_own_key" = present ] || die "E_TEAM_MODEL_KEY: SPLUNK_GATEWAY_ENABLED=true needs Open WebUI's own LiteLLM key, data key openwebui-llm-api-key in Secret $GATEWAY_API_KEY_SECRET (ADR-0010 TD3); the shared GATEWAY_API_KEY_SECRET_KEY is never used for the Team model. Add it, or keep SPLUNK_GATEWAY_ENABLED=false (docs/deploy.md#splunk-gateway-deploy, step 4)"
+        unset _own_key
+    fi
+    [ "${SPLUNK_GATEWAY_AUTH_MODE:-oidc}" = "bearer" ] || return 0
+    [ "${AIRGAP_DRYRUN:-0}" != "1" ] || return 0
+    [ -n "${SPLUNK_GATEWAY_SECRET:-}" ] || return 0
+    if ! $KC -n "$NAMESPACE" get secret "$SPLUNK_GATEWAY_SECRET" -o "jsonpath={.data['bearer-secret']}" 2>/dev/null |
+        base64 -d 2>/dev/null |
+        python3 -I -c 'import re, sys; sys.exit(re.fullmatch(rb"[A-Za-z0-9_-]{32,}", sys.stdin.buffer.read()) is None)'; then
+        die "E_SPLUNK_GATEWAY_BEARER_SECRET: Secret $SPLUNK_GATEWAY_SECRET key bearer-secret must be at least 32 characters, each A-Z, a-z, 0-9, '_' or '-' (no newline); the value is not shown"
+    fi
+}
+
+# Issue #1294 (ADR-0012): read-only z/OS dataset reads, the FTP bridge
+# rag-mcp-ftp, default OFF. Shapes, required keys, the site CA file and the
+# deploy refusals (approved roles, AGENT_ROUTE, AGENT_NETWORK_POLICY, extra
+# namespaces, pinned transport) are owned by model_config.zos_read_config, run
+# by validate_model_config (validate.sh) and map_values.py (deploy.sh) before
+# any mutation; this only selects the stages and the Secret name.
+# ZOS_READ_ENABLED=false is the rollback: the release prunes the bridge's
+# Deployment, Service, NetworkPolicy and CA ConfigMap (none holds data).
+resolve_zos_read() {
+    ZOS_READ_ENABLED=$(bool_flag ZOS_READ_ENABLED false)
+    export ZOS_READ_ENABLED
+    [ "$ZOS_READ_ENABLED" = "true" ] || return 0
+    check_secret_name "${ZOS_READ_SECRET:-}" ZOS_READ_SECRET
+    check_secret_name "${ZOS_READ_AUDIT_SECRET:-}" ZOS_READ_AUDIT_SECRET
+    check_secret_name "${ZOS_BRIDGE_TOKEN_SECRET:-}" ZOS_BRIDGE_TOKEN_SECRET
+}
+
+# Review of #1399 (N1): a misspelt z/OS key (ZOS_READ_DRYRUN for
+# ZOS_READ_DRY_RUN) would silently leave its default, which can turn a planned
+# dry run into live reads. Any ZOS_* name assigned in airgap.env, or any
+# ZOS_READ_*, ZOS_FTP_* or ZOS_BRIDGE_* name in the environment (the key
+# families; other ZOS_* variables of the shell are not ours), that is not an
+# operator key refuses, before any mutation, whether reads are on or off. Key
+# names only; values are never read or shown.
+refuse_unknown_zos_keys() {
+    _uz_out=$(python3 -I - "${_AIRGAP_ENV_FILE:-}" "$_OPERATOR_ENV_KEYS" <<'PY'
+import difflib, os, re, sys
+path, known = sys.argv[1], set(sys.argv[2].split())
+names = {k for k in os.environ if k.startswith(("ZOS_READ_", "ZOS_FTP_", "ZOS_BRIDGE_"))}
+if path and os.path.isfile(path):
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            m = re.match(r"\s*(?:export\s+)?(ZOS_[A-Za-z0-9_]*)\s*=", line)
+            if m:
+                names.add(m.group(1))
+bad = sorted(names - known)
+for name in bad:
+    hint = difflib.get_close_matches(name, sorted(k for k in known if k.startswith("ZOS_")), n=1, cutoff=0.6)
+    print(f"unknown key {name}" + (f" (did you mean {hint[0]}?)" if hint else ""))
+sys.exit(1 if bad else 0)
+PY
+) || die "E_ZOS_UNKNOWN_KEY: $(printf '%s' "$_uz_out" | tr '\n' ';' | sed 's/;$//'): z/OS read keys must be exact, so a typo never leaves a dry run or a guard at its default (see airgap.env.example)"
+    unset _uz_out
+}
+
+describe_zos_read() {
+    if [ "$ZOS_READ_ENABLED" = "true" ]; then
+        _zr_dry=""
+        [ "$(bool_flag ZOS_READ_DRY_RUN false)" != "true" ] || _zr_dry=", DRY RUN (the agent plans reads, never calls)"
+        printf '%s' "on: Deployment rag-mcp-ftp (1 replica, agent image), ${ZOS_FTP_TRANSPORT_MODE:-?} transport, tools ${ZOS_READ_ENABLED_TOOLS:-dataset_read}, Secret ${ZOS_READ_SECRET:-?}$_zr_dry; reached only from agent pods; egress only to DNS and ZOS_FTP_HOST_IP on ZOS_FTP_PORT and ZOS_FTP_PASSIVE_PORTS"
+        # ADR-0012 D3(c) amendment (maintainer decision 2026-11-28, PR #1399).
+        [ "${METRICS_ENABLED:-false}" != "true" ] ||
+            printf '%s' ". Notice: the platform (UWM) scrape of the agent is disabled while z/OS reads are on: no ServiceMonitor rag-agent and no monitoring-namespace ingress to the agent port; /metrics stays on for in-namespace scrapes (the bundled collector)"
+        unset _zr_dry
+    else
+        printf '%s' "off (ZOS_READ_ENABLED=false)"
+    fi
+}
+
+# The operator-created Secret the bridge and the agent read, checked before
+# any mutation: key presence only, except the bearer's shape (at least 32
+# characters of A-Z a-z 0-9 _ -, so a short or multi-line value never becomes
+# the bridge's only caller check). Its bytes go from the client to the check
+# on a pipe, never into argv, a file or output.
+require_zos_read_secrets() {
+    [ "${ZOS_READ_ENABLED:-false}" = "true" ] || return 0
+    require_secret_keys "${ZOS_READ_SECRET:-}" ftp-user ftp-password
+    require_secret_keys "${ZOS_BRIDGE_TOKEN_SECRET:-}" bridge-token
+    # The docs Pipe's audit-tag key (ADR-0012 D3(d)), in its own Secret, while
+    # Open WebUI runs the Pipe: presence only (the Pipe enforces 32 bytes).
+    [ "${OPENWEBUI_ENABLED:-true}" != "true" ] ||
+        require_secret_keys "${ZOS_READ_AUDIT_SECRET:-}" "${ZOS_READ_AUDIT_SECRET_KEY:-audit-key}"
+    [ "${AIRGAP_DRYRUN:-0}" != "1" ] || return 0
+    [ -n "${ZOS_BRIDGE_TOKEN_SECRET:-}" ] || return 0
+    if ! $KC -n "$NAMESPACE" get secret "$ZOS_BRIDGE_TOKEN_SECRET" -o "jsonpath={.data['bridge-token']}" 2>/dev/null |
+        base64 -d 2>/dev/null |
+        python3 -I -c 'import re, sys; sys.exit(re.fullmatch(rb"[A-Za-z0-9_-]{32,}", sys.stdin.buffer.read()) is None)'; then
+        die "E_ZOS_BRIDGE_TOKEN: Secret $ZOS_BRIDGE_TOKEN_SECRET key bridge-token must be at least 32 characters, each A-Z, a-z, 0-9, '_' or '-' (no newline); the value is not shown"
     fi
 }
 

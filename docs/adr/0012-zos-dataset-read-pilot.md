@@ -101,6 +101,16 @@
      WebUI admins are bound by E3's premise and a pilot runbook rule against
      sharing observation-bearing chats (bounded by the admin role limit,
      ADR-0007 S3).
+     *Amendment (maintainer decision 2026-11-28 on PR #1399):* a fourth
+     cross-namespace path, `METRICS_ENABLED=true` admitting the monitoring
+     namespaces (`network.openshift.io/policy-group: monitoring` and
+     `openshift-user-workload-monitoring`) to the agent port that also serves
+     `/v1/chat` and `/v1/answer`, is closed while reads are on: the agent
+     NetworkPolicy then renders no monitoring rule and the chart renders no
+     agent ServiceMonitor (validate and deploy print a fixed notice). Metrics are
+     not refused: `/metrics` stays on for in-namespace scrapes, such as the
+     bundled collector, through the same-namespace rule. Serving metrics on a
+     separate port (so the platform scrape could return) is its own follow-up.
    - (d) **Audit attribution on the Docs path (decided 2026-11-21, point 1):**
      because a shared RACF ID behind a single `EgressIP` cannot distinguish
      individual users in z/OS SMF logs, the docs Pipe sends a keyed HMAC (with
@@ -111,6 +121,14 @@
      that to the namespace) and leaves "the Pipe declares no
      `__oauth_token__`" intact. This amends ADR-0003's audit-record clause,
      ADR-0007 V2's Pipe parameter rule (`__user__`) and ADR-0007 R3.
+     *(Built, #1294 Pipe slice; the [Pipe contract](../agent.md#openwebui-docs-pipe)
+     owns the construction.)* Four choices of that slice are pending the maintainer's decision on PR #1397, not
+     decided here: (a) a separate Pipe switch, `RAG_ZOS_AUDIT_TAG`, rather
+     than a tag derived from reads being on (the chart is to couple the two
+     and refuse a mismatch; until then agent reads with the switch off are
+     logged without a tag); (b) fail closed (no agent call) with the switch on
+     and no usable key; (c) fail closed with no user id; (d) the header name
+     `X-Zos-Audit-Tag` and its untruncated 64 lower-case hex HMAC-SHA256 form.
 4. **D4, z/OS-enforced read-only, standalone bridge topology, stable egress
    identity and bridge caller auth (decided 2026-11-21, Option A, point 2 and
    Option 4A).**

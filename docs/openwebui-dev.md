@@ -80,6 +80,53 @@ Every rule in `checks.py` has a counterexample in
 | blocked paths | the allow-list paths answer the proxy's 403 `denied`; an allowed path still answers 200 |
 | console alongside | `/ui` and `/healthz` of the agent answer before and after the Open WebUI restart |
 
+<a id="team-tools-lane"></a>
+**Team tools** (#1077, ADR-0010 T4, same lane, after the checks above:
+`acceptance.sh team-tools`, `acceptance.py team-tools`). The fake Splunk MCP Server the gateway's
+unit tests use (`tests/fake_splunk_mcp.py`) runs in a pod on the lane's agent image, served over
+HTTPS with the run's CA (`scripts/ci/fake_splunk_mcp_server.py`, `kind-splunk.yaml`; synthetic
+templates, indexes and rows). Open WebUI is re-rendered from the chart with `teamTools` on in
+bearer mode: the shipped example configuration pointed at the fake, the team group's id read from
+Open WebUI, the IdP CA inside the complete bundle (`gateway.caConfigMapName`, no
+`openwebui.oidc.caBundle`), and a shared `gateway.apiKeySecretKey` (`api-key`, not a LiteLLM key)
+beside Open WebUI's own `openwebui-llm-api-key`. The lane's default-deny egress policy excludes the
+gateway pod as it excludes Open WebUI. Step 9's admin step is done through the admin API here.
+
+| Check | Executed as |
+|---|---|
+| gateway start | the gateway's `splunk_gateway_start` line says `ok`, `bearer`, two templates, and the pod is Ready |
+| sign-in again | both users sign in after the re-render (the IdP CA only inside the complete bundle) |
+| admin-only, then the row | the connection model `team.mock-reasoning` is listed for the admin, not the team user; the override row stores the tool, `function_calling: native`, no base model and one read grant for the team group |
+| T4 models and tools | the team user lists the Docs models and the Team model with `server:mcp:splunk`; the docs user lists the Docs models only; no Docs model has a tool; `/api/v1/tools/` lists the tool server for the team user only |
+| MCP handshake | `/api/v1/tools/id/server:mcp:splunk/specs` from inside the pod (Open WebUI's own `connect_mcp_server`): the two templates for the team user, 404 for the docs user |
+| tool call | Open WebUI's `MCPClient` in its container, url and expanded key from its own `TOOL_SERVER_CONNECTIONS`: rows, framed as untrusted, redacted |
+| Team model chat | the team user's completion answers (the own key, the CA bundle and the model egress rule reach LiteLLM; with `model_ids` set, the listing above never asks LiteLLM); the docs user's is refused (v0.13.4: 400 "Model not found") |
+| closed surfaces | the proxy's own 403 for the tool-server, connection and task APIs and the tool routes beyond the listing; only the repository's Functions; a user cannot create a model |
+| network | a pod outside Open WebUI cannot reach the gateway (pod IP and Service) but reaches LiteLLM (control); Open WebUI reaches the gateway and LiteLLM, not Splunk; the gateway reaches Splunk, not LiteLLM, the agent or the API server (a public address is the runner gate's) |
+| log canary | no MCP token, bearer secret or own key value in the gateway, fake Splunk or Open WebUI logs |
+
+<a id="zos-read-lane"></a>
+**z/OS dataset reads** (#1294, ADR-0012, same lane, after team tools:
+`acceptance.sh zos-read`, `acceptance.py zos-read`). The chart's bridge is rendered from the
+working tree with `zosRead` on (plain FTP accepted, a documentation-range z/OS address). The lane
+patches the deployed Deployment into `--mock` mode with the synthetic fixtures in
+`kind-zos.yaml`, keeping its label, so the chart's own Service and NetworkPolicy are what the
+lane proves; the chart never renders mock mode. The agent gets its `ZOWE_MCP_*` entries exactly as
+rendered. A client pod calls the agent's `/v1/chat` in the Pipe's request shape, so the docs
+Pipe and its audit tag are not exercised here (#1397). The lane's default-deny egress policy
+excludes the bridge pod. Limit: the bridge's two "blocked" egress probes (to the agent and the
+API server) use Service names, count a name-resolution failure as blocked, and have no positive
+control from the bridge, so on their own they do not prove the bridge's egress rule (parked on
+#588: probe by IP with a DNS control). Since the chart refuses reads while its docs Pipe lacks the
+#1397 audit tag, this phase renders only on a tree that contains #1397. Checks: an allowlisted read (outcome `complete`, byte count equal to the
+fixture), an off-list read (`denied`, no fixture text), the next ordinary request (a cited answer
+with no z/OS fields), the bridge's 401 without the bearer or with a wrong one, and both
+NetworkPolicy directions.
+
+Not automated (site checks, [deploy.md step 9](deploy.md#splunk-gateway-deploy)): the admin UI
+path of the admin step, a tool call the model itself makes in a chat (the stand-in model emits
+no tool calls), whether the chat preselects the tool, and oidc mode.
+
 <a id="operator-lane"></a>
 **Operator-deploy lane** (`openwebui-operator`, #1118 B3, same job and triggers). The lane above
 adds the chart's Open WebUI objects itself (`helm template --show-only` plus `kubectl apply`).
@@ -106,6 +153,16 @@ proxy images come from the bundle through `airgap:load`. It follows the
   claim is the same object, and the console answers. Then `OPENWEBUI_ENABLED=true` plus
   `airgap:deploy` (the Pipe is reinstalled from the kept key) is followed by `operator on`: the
   same claim, every recorded chat, the grant, the repository Pipe, and an answered next chat.
+- **Copy-out and restore** (#1376, after K1): `operator record`, then `operator copy-out` runs
+  the [copy-out block](deploy.md#owui-copy-out) of the workspace's `deploy.md` as written
+  (kubectl for `oc`, a private directory under `OWUI_STATE` for A's workspace). The tar's
+  `webui.db` must match the pod's sha256, the copy is mode 0600, and no Open WebUI or helper
+  pod is left. `airgap:deploy` stands in for B's deploy (the same release, so no migration);
+  `operator copy-later` writes an answered chat the copy lacks. `operator restore` runs the
+  [restore block](deploy.md#owui-restore) and requires the restored `webui.db` sha256 to equal
+  the copy's. After A's `airgap:deploy`, `operator restored` proves what `on` proves, and
+  that the copy-later chat is gone. The restricted-v2 UID stand-in also assigns the helper pod
+  (`rag-openwebui-copy`) its UID, as the SCC does on OpenShift.
 - <a id="slow-model"></a>**Slow model** (`acceptance.sh operator paced`, #1118, CI stand-ins only;
   it runs between `run` and `record`): the mock model paces only a question that carries the
   lane's marker (`MOCK_PACED_*` in `scripts/mock_vllm.py`, set on the lane's mock Deployment). It

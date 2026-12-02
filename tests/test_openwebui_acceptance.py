@@ -15,6 +15,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -513,7 +514,7 @@ def _platform(ns="ns1"):
     return [d for d in yaml.safe_load_all(text) if d]
 
 
-def test_platform_stand_ins_are_the_route_api_and_the_uid_assignment_for_the_front_end_only():
+def test_platform_stand_ins_are_the_route_api_and_the_uid_assignment_for_the_front_end_and_its_copy_pod():
     docs = {d["kind"]: d for d in _platform()}
     assert sorted(docs) == ["CustomResourceDefinition", "MutatingAdmissionPolicy", "MutatingAdmissionPolicyBinding"]
     crd = docs["CustomResourceDefinition"]["spec"]
@@ -526,8 +527,9 @@ def test_platform_stand_ins_are_the_route_api_and_the_uid_assignment_for_the_fro
     assert policy["matchConstraints"]["resourceRules"] == [
         {"apiGroups": [""], "apiVersions": ["v1"], "operations": ["CREATE"], "resources": ["pods"]}]
     assert [c["expression"] for c in policy["matchConditions"]] == [(
-        "has(object.metadata.labels) && 'app' in object.metadata.labels"
-        " && object.metadata.labels['app'] == 'rag-openwebui'")]
+        "(has(object.metadata.labels) && 'app' in object.metadata.labels"
+        " && object.metadata.labels['app'] == 'rag-openwebui')"
+        " || (has(object.metadata.name) && object.metadata.name == 'rag-openwebui-copy')")]
     expr = policy["mutations"][0]["applyConfiguration"]["expression"]
     assert f"runAsUser: {UID}" in expr and "runAsGroup: 0" in expr and f"fsGroup: {UID}" in expr
     assert UID >= checks.UID_RANGE_START
@@ -688,7 +690,7 @@ def test_operator_lane_runs_the_site_commands_behind_the_gate_and_never_applies_
     text = "\n".join(s["run"] for _, s in own)
     assert "acceptance.sh deploy" not in text and "helm " not in text and "kubectl apply" not in text
     assert text.count("sh scripts/tools/run-task.sh airgap:pipeline") == 1
-    assert text.count("sh scripts/tools/run-task.sh airgap:deploy") == 3
+    assert text.count("sh scripts/tools/run-task.sh airgap:deploy") == 5
     order = []
     for i, step in own:
         order += re.findall(r"(?:acceptance\.sh operator|\$OWUI) ([a-z-]+)", step["run"])
@@ -696,7 +698,8 @@ def test_operator_lane_runs_the_site_commands_behind_the_gate_and_never_applies_
             assert i < boundary and "shell" not in step
         else:
             assert i > boundary and step["shell"] == GATED, step["name"]
-    assert order == ["images", "site-env", "prepare", "admin", "run", "paced", "record", "off", "on"]
+    assert order == ["images", "site-env", "prepare", "admin", "run", "paced", "record", "off", "on",
+                     "record", "copy-out", "copy-later", "restore", "restored"]
     pipeline = next(s for _, s in own if "airgap:pipeline" in s["run"])
     assert names.index(pipeline["name"]) > names.index(next(s["name"] for _, s in own if "operator prepare" in s["run"]))
     # The chart-objects lane's deploy never runs in the operator lane, nor does the --skip-load pipeline.
@@ -835,6 +838,63 @@ def test_slow_model_stand_in_paces_only_the_marked_question_and_keeps_the_reply_
             server.server_close()
 
 
+def _post(url, messages, stream):
+    import http.client
+    import time
+    host, port = url.removeprefix("http://").split(":")
+    body = json.dumps({"model": "mock-reasoning", "stream": stream, "messages": messages})
+    t0 = time.monotonic()
+    conn = http.client.HTTPConnection(host, int(port), timeout=10)
+    conn.request("POST", "/v1/chat/completions", body=body, headers={"Content-Type": "application/json"})
+    data = conn.getresponse().read()
+    return time.monotonic() - t0, data
+
+
+def _content(data, stream):
+    if not stream:
+        return json.loads(data)["choices"][0]["message"]["content"]
+    frames = [json.loads(line[6:]) for line in data.decode().splitlines()
+              if line.startswith("data: {")]
+    return "".join(frame["choices"][0]["delta"].get("content", "") for frame in frames)
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_slow_model_stand_in_answers_the_selection_call_at_once_in_retrieval_order(stream):
+    """#1368: candidate selection is on by default, so a non-identifier answer
+    first sends the agent's selection prompt (built here by answer_select
+    itself). The stand-in answers it at once, even when the question carries
+    the paced marker, with the first candidates in the order listed: the
+    packed hits are the retrieval order (what a fallback packs), so no lane
+    answer moves. The answer call that follows is still paced."""
+    from mainframe_rag.agent.answer_select import (
+        build_select_messages,
+        order_selection,
+        parse_selection,
+    )
+    from tests.helpers_agent_local import agent_hit
+
+    candidates = [agent_hit(f"Step {n} text.", chunk_id=f"c{n}", page_label=str(n)) for n in range(1, 7)]
+    question = "What does the operator do next? ZQTESTMARK1"
+    messages = [{"role": m.role, "content": m.content}
+                for m in build_select_messages(question, None, candidates, 4)]
+    paced, paced_url = _mock("select", {"MOCK_PACED_MARKER": "ZQTESTMARK1", "MOCK_PACED_TTFT_MS": "1500",
+                                        "MOCK_PACED_STREAM_MS": "0"})
+    try:
+        elapsed, data = _post(paced_url, messages, stream)
+        reply = _content(data, stream)
+        assert elapsed < 1.0, elapsed
+        assert reply == "[1, 2, 3, 4]"
+        picked = parse_selection(reply, len(candidates))
+        assert order_selection(candidates, picked, 4) == candidates[:4]
+        answer = [{"role": "system", "content": "x"},
+                  {"role": "user", "content": f"{question}\n[1] SA22-0000-00 outline, p. 3\nIEA500I means a test."}]
+        slow, _ = _post(paced_url, answer, stream)
+        assert slow >= 1.5, slow
+    finally:
+        paced.shutdown()
+        paced.server_close()
+
+
 @pytest.mark.parametrize("env", [{"MOCK_PACED_MARKER": "short"}, {"MOCK_PACED_MARKER": "has space 12"},
                                  {"MOCK_PACED_TTFT_MS": "-1"}, {"MOCK_PACED_STREAM_MS": "inf"}])
 def test_slow_model_stand_in_refuses_a_bad_setting(env):
@@ -956,3 +1016,768 @@ def test_stopping_the_forwards_ends_kubectl_itself_so_the_next_phase_can_bind(tm
 def test_a_forward_that_exits_is_reported_at_once(tmp_path):
     proc = _forward_shell(tmp_path, "exit 1\n", "forward ns a 1 2; sleep 0.5; forwards_alive; echo unreachable")
     assert proc.returncode != 0 and "a port-forward exited" in proc.stderr and "unreachable" not in proc.stdout
+
+
+
+# ------------------------------------------------------------------ copy-out and restore (#1376)
+def test_copy_later_needs_an_answered_chat_the_copy_lacks():
+    assert checks.check_copy_later(["c9"], True).ok
+    assert not checks.check_copy_later([], True).ok  # nothing written after the copy: restored could not fail
+    assert not checks.check_copy_later(["c9"], False).ok
+
+
+def test_restored_needs_the_later_chat_gone():
+    assert checks.check_restored(["c9"], ["a", "b", "n"]).ok
+    assert not checks.check_restored(["c9"], ["a", "b", "c9"]).ok  # the restore left B's data
+    assert not checks.check_restored([], ["a"]).ok
+
+
+_COPY_KUBECTL = r"""#!/bin/sh
+# Fake kubectl for the deploy.md copy-out and restore blocks: /data is the directory $VOL.
+echo "$*" >> "$STUB_LOG"
+[ "$1" = --context ] && shift 2
+[ "$1" = -n ] && shift 2
+verb=$1; shift
+case "$verb" in
+    get)
+        case "$*" in
+            *imagePullSecrets*) printf '%s' "$STUB_PULL" ;;
+            *jsonpath*) printf '%s' example.invalid/owui:v1 ;;
+            *rag-openwebui-copy*) [ -z "${STUB_LEFT:-}" ] || echo pod/rag-openwebui-copy ;;
+            *) [ -z "${STUB_GET_FAIL:-}" ] || exit 1 ;;
+        esac ;;
+    scale|wait|delete) ;;
+    apply) cp "$2" "$STUB_APPLIED" ;;
+    exec)
+        [ "$1" = -i ] && shift
+        shift 2  # the pod and --
+        case "$*" in *sha256sum*) [ -z "${STUB_BAD_SHA:-}" ] || { echo "$(printf '0%.0s' $(seq 64))  webui.db"; exit 0; } ;; esac
+        n=$#
+        for a; do set -- "$@" "$(printf '%s' "$a" | sed "s|/data|$VOL|g")"; done
+        shift "$n"
+        exec "$@" ;;
+    *) echo "unexpected kubectl $verb" >&2; exit 9 ;;
+esac
+"""
+
+
+def _copy_lane(tmp_path):
+    ws = tmp_path / "ws"
+    (ws / "docs").mkdir(parents=True)
+    shutil.copy(ROOT / "docs" / "deploy.md", ws / "docs" / "deploy.md")
+    pipe = ws / "charts" / "mainframe-rag" / "files" / "openwebui" / "docs_pipe.py"
+    pipe.parent.mkdir(parents=True)
+    pipe.write_text("")
+    vol = tmp_path / "vol"
+    (vol / "uploads").mkdir(parents=True)
+    (vol / "webui.db").write_bytes(os.urandom(4096))
+    (vol / "uploads" / "a.txt").write_text("a")
+    (vol / "lost+found").mkdir()
+    (vol / "lost+found").chmod(0o000)  # root-only on a block volume: unreadable to the pod
+    stub = tmp_path / "kubectl"
+    stub.write_text(_COPY_KUBECTL)
+    stub.chmod(0o755)
+    env = {"KUBECTL": str(stub), "OWUI_WORKSPACE": str(ws), "VOL": str(vol), "STUB_LOG": str(tmp_path / "kubectl.log"),
+           "STUB_APPLIED": str(tmp_path / "applied.yaml"), "STUB_PULL": ""}
+    return vol, env
+
+
+@pytest.mark.parametrize("pull", ["", "internal-registry-pull-secret"])
+def test_deploy_md_copy_out_and_restore_blocks_run_as_written_and_round_trip_the_volume(tmp_path, pull):
+    """The operator's blocks, run by acceptance.sh as the lane runs them, against a fake kubectl whose
+    exec runs the pod's command on a local directory: the helper pod YAML parses with and without a
+    pull secret, the copy skips the unreadable lost+found and is mode 0600, and the restore empties
+    what B wrote and brings back A's exact bytes."""
+    vol, env = _copy_lane(tmp_path)
+    env["STUB_PULL"] = pull
+    original = (vol / "webui.db").read_bytes()
+    try:
+        out = _acceptance(tmp_path, "operator", "copy-out", env=env)
+        assert out.returncode == 0, out.stdout + out.stderr
+        pod = yaml.safe_load((tmp_path / "applied.yaml").read_text())
+        spec = pod["spec"]
+        assert pod["metadata"]["name"] == "rag-openwebui-copy"
+        assert spec["imagePullSecrets"] == ([{"name": pull}] if pull else [])
+        assert spec["containers"][0]["image"] == "example.invalid/owui:v1"
+        assert spec["automountServiceAccountToken"] is False
+        assert spec["containers"][0]["securityContext"]["readOnlyRootFilesystem"] is True
+        assert spec["volumes"] == [{"name": "data", "persistentVolumeClaim": {"claimName": "rag-openwebui-data"}}]
+        copy = tmp_path / "state" / "owui-copy" / "owui-data-A.tar"
+        assert copy.stat().st_mode & 0o777 == 0o600
+        assert "./lost+found" not in subprocess.run(["tar", "-tf", str(copy)], capture_output=True, text=True,
+                                                     check=True).stdout.split()
+        # B starts: it migrates the database and writes files A never had.
+        (vol / "webui.db").write_bytes(b"migrated by B")
+        (vol / "b-only").mkdir()
+        (vol / "b-only" / "x").write_text("x")
+        out = _acceptance(tmp_path, "operator", "restore", env=env)
+        assert out.returncode == 0, out.stdout + out.stderr
+        assert (vol / "webui.db").read_bytes() == original
+        assert not (vol / "b-only").exists()
+        assert (vol / "uploads" / "a.txt").read_text() == "a"
+        assert (vol / "lost+found").is_dir()
+    finally:
+        (vol / "lost+found").chmod(0o700)
+
+
+def test_copy_out_and_restore_refuse_a_hash_that_does_not_match(tmp_path):
+    vol, env = _copy_lane(tmp_path)
+    try:
+        bad = _acceptance(tmp_path, "operator", "copy-out", env={**env, "STUB_BAD_SHA": "1"})
+        assert bad.returncode != 0 and "differs from the pod's" in bad.stderr
+        assert _acceptance(tmp_path, "operator", "copy-out", env=env).returncode == 0
+        (tmp_path / "state" / "owui-copy" / "owui-db-A.sha256.pod").write_text("1" * 64 + "  webui.db\n")
+        bad = _acceptance(tmp_path, "operator", "restore", env=env)
+        assert bad.returncode != 0 and "restored webui.db differs from the copy" in bad.stderr
+        # No copy: refuse before any change to the volume or the cluster.
+        none = tmp_path / "fresh"
+        (tmp_path / "kubectl.log").write_text("")
+        before = (vol / "webui.db").read_bytes()
+        bad = _acceptance(none, "operator", "restore", env=env)
+        assert bad.returncode != 0 and "no copy in" in bad.stderr
+        assert (vol / "webui.db").read_bytes() == before
+        assert (tmp_path / "kubectl.log").read_text() == ""
+    finally:
+        (vol / "lost+found").chmod(0o700)
+
+
+def test_a_missing_sh_fence_never_runs_the_next_anchors_block(tmp_path):
+    vol, env = _copy_lane(tmp_path)
+    doc = Path(env["OWUI_WORKSPACE"]) / "docs" / "deploy.md"
+    text = doc.read_text()
+    anchor = text.index('<a id="owui-copy-out"></a>')
+    fence = text.index("```sh\n", anchor)
+    doc.write_text(text[:fence] + "```bash\n" + text[fence + len("```sh\n"):])
+    try:
+        bad = _acceptance(tmp_path, "operator", "copy-out", env=env)
+        assert bad.returncode != 0 and "no sh block after #owui-copy-out" in bad.stderr
+        assert not (tmp_path / "kubectl.log").exists()  # the restore block below it did not run
+    finally:
+        (vol / "lost+found").chmod(0o700)
+
+
+@pytest.mark.parametrize("stub", [{"STUB_LEFT": "1"}, {"STUB_GET_FAIL": "1"}])
+def test_copy_out_fails_when_a_pod_is_left_or_the_pod_list_is_unreadable(tmp_path, stub):
+    vol, env = _copy_lane(tmp_path)
+    try:
+        bad = _acceptance(tmp_path, "operator", "copy-out", env={**env, **stub})
+        assert bad.returncode != 0 and ("the helper pod is left" in bad.stderr or "cannot list" in bad.stderr)
+    finally:
+        (vol / "lost+found").chmod(0o700)
+
+
+# ------------------------------------------------------------------ team tools (#1077, ADR-0010 T4)
+TEAM_MODEL = "team.mock-reasoning"
+TEAM_TEMPLATES = ["errors_by_host", "job_runs"]
+TEAM_GROUP_ID = "0b6f2c1e-1d2a-4c3b-9e8f-1234567890ab"
+DOCS = sorted(m for m, _name in client.DOCS_MODELS)
+
+
+def _start_line(**over):
+    line = {"action": "splunk_gateway_start", "decision": "ok", "mode": "bearer", "protocol": "2025-06-18",
+            "session_issued": True, "templates": 2, "macros": None}
+    return json.dumps({**line, **over})
+
+
+def test_the_gateway_start_verdict_needs_its_own_ok_line_in_bearer_mode_and_readiness():
+    log = "\n".join(["not json", _start_line(decision="backend_refused"), _start_line()])
+    assert checks.check_gateway_start(log, True, 2).ok  # the last start line decides (a restart that recovered)
+    assert not checks.check_gateway_start(log, False, 2).ok
+    assert not checks.check_gateway_start(_start_line(), True, 3).ok
+    assert not checks.check_gateway_start(_start_line(mode="oidc"), True, 2).ok
+    assert not checks.check_gateway_start(_start_line() + "\n" + _start_line(decision="config_error"), True, 2).ok
+    assert not checks.check_gateway_start("", True, 2).ok
+
+
+def test_both_users_must_sign_in_again_after_the_team_render():
+    assert checks.check_relogin({"team-user": {"signed_in": True}, "docs-user": {"signed_in": True}}).ok
+    assert not checks.check_relogin({"team-user": {"signed_in": True}, "docs-user": {"signed_in": False}}).ok
+    assert not checks.check_relogin({}).ok
+
+
+def _model(mid, tools=None):
+    return {"id": mid, "info": {"meta": {"toolIds": tools}} if tools is not None else {}}
+
+
+def test_the_connection_model_is_listed_for_admins_only_before_the_grant():
+    admin = [_model(m) for m in DOCS] + [_model(TEAM_MODEL)]
+    assert checks.check_team_model_admin_only([_model(m) for m in DOCS], admin, TEAM_MODEL).ok
+    assert not checks.check_team_model_admin_only(admin, admin, TEAM_MODEL).ok  # a user saw the bare model
+    assert not checks.check_team_model_admin_only([], [_model(m) for m in DOCS], TEAM_MODEL).ok  # no connection
+
+
+def _row(**over):
+    row = {"id": TEAM_MODEL, "base_model_id": None, "meta": {"toolIds": ["server:mcp:splunk"]},
+           "params": {"function_calling": "native"},
+           "access_grants": [{"principal_type": "group", "principal_id": TEAM_GROUP_ID, "permission": "read"}]}
+    return {**row, **over}
+
+
+def test_the_team_model_row_is_an_override_with_the_tool_native_calls_and_the_group_only():
+    assert checks.check_team_model_row(200, _row(), TEAM_GROUP_ID).ok
+    assert not checks.check_team_model_row(403, _row(), TEAM_GROUP_ID).ok
+    assert not checks.check_team_model_row(200, _row(base_model_id="mock-reasoning"), TEAM_GROUP_ID).ok
+    assert not checks.check_team_model_row(200, _row(params={"function_calling": "legacy"}), TEAM_GROUP_ID).ok
+    assert not checks.check_team_model_row(200, _row(meta={}), TEAM_GROUP_ID).ok
+    wider = _row(access_grants=[*_row()["access_grants"],
+                                {"principal_type": "user", "principal_id": "*", "permission": "read"}])
+    assert not checks.check_team_model_row(200, wider, TEAM_GROUP_ID).ok
+    assert not checks.check_team_model_row(200, None, TEAM_GROUP_ID).ok
+    assert not checks.check_team_model_row(200, _row(access_grants=[]), TEAM_GROUP_ID).ok
+    other = _row(access_grants=[{"principal_type": "group", "principal_id": "other", "permission": "read"}])
+    assert not checks.check_team_model_row(200, other, TEAM_GROUP_ID).ok
+    write = _row(access_grants=[{"principal_type": "group", "principal_id": TEAM_GROUP_ID, "permission": "write"}])
+    assert not checks.check_team_model_row(200, write, TEAM_GROUP_ID).ok
+    empty = _row(access_grants=[{"principal_type": "group", "principal_id": "", "permission": "read"}])
+    assert not checks.check_team_model_row(200, empty, "").ok  # a failed group lookup
+
+
+def test_t4_the_team_model_and_its_tool_reach_the_team_user_only_and_docs_models_stay_tool_free():
+    team = [_model(m) for m in DOCS] + [_model(TEAM_MODEL, ["server:mcp:splunk"])]
+    docs = [_model(m) for m in DOCS]
+    assert checks.check_t4_models(team, docs, TEAM_MODEL, DOCS).ok
+    assert not checks.check_t4_models(team, team, TEAM_MODEL, DOCS).ok  # the docs user sees the Team model
+    assert not checks.check_t4_models(docs, docs, TEAM_MODEL, DOCS).ok  # the team user does not
+    no_tool = [_model(m) for m in DOCS] + [_model(TEAM_MODEL, [])]
+    assert not checks.check_t4_models(no_tool, docs, TEAM_MODEL, DOCS).ok
+    docs_tool = [_model(DOCS[0], ["server:mcp:splunk"])] + [_model(m) for m in DOCS[1:]]
+    assert not checks.check_t4_models(team, docs_tool, TEAM_MODEL, DOCS).ok  # a Docs model with a tool
+
+
+def test_t4_the_tool_server_is_listed_for_the_team_group_only():
+    tool = [{"id": "server:mcp:splunk"}]
+    assert checks.check_t4_tools(200, tool, 200, []).ok
+    assert not checks.check_t4_tools(200, tool, 200, tool).ok
+    assert not checks.check_t4_tools(200, [], 200, []).ok
+    assert not checks.check_t4_tools(200, tool, 403, []).ok  # a refused listing proves nothing
+    assert not checks.check_t4_tools(500, tool, 200, []).ok
+
+
+def test_open_webuis_handshake_lists_the_templates_for_the_team_user_and_refuses_the_docs_user():
+    team = {"status": 200, "names": TEAM_TEMPLATES}
+    assert checks.check_mcp_handshake(team, {"status": 404, "names": []}, TEAM_TEMPLATES).ok
+    assert not checks.check_mcp_handshake(team, {"status": 200, "names": TEAM_TEMPLATES}, TEAM_TEMPLATES).ok
+    assert not checks.check_mcp_handshake({"status": 502, "names": []}, {"status": 404}, TEAM_TEMPLATES).ok
+    assert not checks.check_mcp_handshake({"status": 200, "names": ["splunk_run_query"]}, {"status": 404},
+                                          TEAM_TEMPLATES).ok
+
+
+def test_the_tool_call_needs_the_expanded_key_framed_redacted_rows():
+    good = {"auth_type": "bearer", "key_expanded": True, "tools": TEAM_TEMPLATES, "rows": 2, "framed": True,
+            "redacted": True, "raw_secret_seen": False}
+    assert checks.check_tool_call(good, TEAM_TEMPLATES).ok
+    for change in ({"key_expanded": False}, {"rows": 0}, {"rows": None}, {"framed": False}, {"redacted": False},
+                   {"raw_secret_seen": True}, {"tools": ["errors_by_host"]}):
+        assert not checks.check_tool_call({**good, **change}, TEAM_TEMPLATES).ok, change
+    assert not checks.check_tool_call({"error": "ExceptionGroup"}, TEAM_TEMPLATES).ok
+
+
+def test_the_team_model_answers_the_team_user_and_refuses_the_docs_user():
+    team = {"completion_status": 200, "content_chars": 12, "done_frame": True}
+    assert checks.check_team_chat(team, 400).ok  # v0.13.4: a failed model-access check is 400 "Model not found"
+    assert checks.check_team_chat(team, 403).ok
+    assert not checks.check_team_chat(team, 200).ok
+    assert not checks.check_team_chat({**team, "completion_status": 401}, 403).ok  # a key LiteLLM refused
+    assert not checks.check_team_chat({**team, "content_chars": 0}, 403).ok
+    assert not checks.check_team_chat({**team, "done_frame": False}, 403).ok
+
+
+def test_t4_surfaces_stay_closed_with_team_tools_on():
+    closed = {"/api/v1/configs/tool_servers": "proxy-403", "/api/v1/tasks/config/update": "proxy-403"}
+    assert checks.check_t4_closed(closed, [checks.DOCS_FUNCTION], 401).ok
+    assert checks.check_t4_closed(closed, [checks.DOCS_FUNCTION, checks.RATING_ACTION], 401).ok
+    assert not checks.check_t4_closed(closed, [checks.RATING_ACTION], 401).ok
+    assert not checks.check_t4_closed({**closed, "/openai/config/update": "HTTP 200"}, [checks.DOCS_FUNCTION], 401).ok
+    assert not checks.check_t4_closed(closed, [checks.DOCS_FUNCTION, "community_tool"], 401).ok
+    assert not checks.check_t4_closed(closed, [checks.DOCS_FUNCTION], 200).ok  # a user created a model
+    assert not checks.check_t4_closed({}, [checks.DOCS_FUNCTION], 401).ok
+
+
+def test_every_team_network_probe_must_meet_its_expectation():
+    assert checks.check_team_network({"intruder->gateway-pod-ip:blocked": 0, "openwebui->gateway:reachable": 0}).ok
+    assert not checks.check_team_network({"intruder->gateway-pod-ip:blocked": 1}).ok
+    assert not checks.check_team_network({}).ok
+
+
+def _team_step(steps, name):
+    return next(i for i, s in enumerate(steps) if s.get("name", "").startswith(name))
+
+
+def test_the_openwebui_lane_runs_team_tools_after_the_acceptance_behind_the_gate_and_keeps_evidence():
+    job = _kind_job()
+    steps = job["steps"]
+    acceptance = _team_step(steps, "Open WebUI acceptance (ADR-0007")
+    team = _team_step(steps, "Team tools acceptance")
+    assert team == acceptance + 1
+    step = steps[team]
+    assert step["if"] == "matrix.lane == 'openwebui'" and step["shell"] == GATED
+    assert step["run"].strip().endswith("sh rehearsal-infra/scripts/openwebui/acceptance.sh team-tools")
+    evidence = steps[_team_step(steps, "Open WebUI acceptance evidence")]["run"]
+    for item in ("logs/team-tools.json", "splunk-gateway.log", "fake-splunk.log"):
+        assert item in evidence
+    assert "render-team" not in evidence  # the re-render carries the run's CA certificate
+    # Only the chart's policies govern the gateway's egress, as for Open WebUI (a namespace-wide allow
+    # would be unioned into them and the gateway's blocked probes would prove nothing).
+    boundary = steps[_team_step(steps, "Close the network boundary")]["run"]
+    assert "values: [rag-openwebui, rag-splunk-gateway, rag-mcp-ftp]" in boundary
+
+
+def test_the_openwebui_lane_runs_zos_read_after_team_tools_behind_the_gate_and_keeps_evidence():
+    steps = _kind_job()["steps"]
+    team = _team_step(steps, "Team tools acceptance")
+    zos = _team_step(steps, "z/OS dataset reads acceptance")
+    assert zos == team + 1
+    step = steps[zos]
+    assert step["if"] == "matrix.lane == 'openwebui'" and step["shell"] == GATED
+    assert step["run"].strip().endswith("sh rehearsal-infra/scripts/openwebui/acceptance.sh zos-read")
+    evidence = steps[_team_step(steps, "Open WebUI acceptance evidence")]["run"]
+    for item in ("logs/zos-read.json", "logs/apply-zos-bridge.log", "zos-bridge.log"):
+        assert item in evidence
+    assert "/zos/" not in evidence and "render-zos" not in evidence  # the state directory holds the bridge token
+
+
+def test_the_kind_splunk_stand_ins_render_every_placeholder_and_are_restricted():
+    text = (DIR / "kind-splunk.yaml").read_text()
+    script = (DIR / "acceptance.sh").read_text()
+    team = script[script.index("team_tools() {"):]
+    team = team[:team.index("\n}\n")]
+    used = {p for line in text.splitlines() if not line.lstrip().startswith("#") for p in re.findall(r"@[A-Z_]+@", line)}
+    assert sorted(used) == sorted(set(re.findall(r's#(@[A-Z_]+@)#', team)))
+    for name, value in {"@APP_NS@": "rag-kind-x", "@NODE_IP@": "172.18.0.2", "@AGENT_IMAGE@": "r/agent:1",
+                        "@FAKE_UID@": "1000712345", "@INTRUDER_UID@": "1000712346"}.items():
+        text = text.replace(name, value)
+    docs = [d for d in yaml.safe_load_all(text) if d]
+    pods = {d["metadata"]["name"]: (d["spec"]["template"] if d["kind"] == "Deployment" else d)
+            for d in docs if d["kind"] in ("Deployment", "Pod")}
+    assert sorted(pods) == ["fake-splunk", "team-tools-intruder"]
+    for name, pod in pods.items():
+        verdict = checks.check_pod_security(pod)
+        assert verdict.ok, (name, verdict.detail)
+    probe = next(d for d in docs if d["kind"] == "NetworkPolicy")
+    assert probe["spec"]["podSelector"] == {"matchLabels": {"app": "rag-splunk-gateway"}}
+    assert probe["spec"]["ingress"] == [{"from": [{"ipBlock": {"cidr": "172.18.0.2/32"}}],
+                                         "ports": [{"protocol": "TCP", "port": 8080}]}]
+    intruder = pods["team-tools-intruder"]["metadata"]["labels"]
+    assert intruder["app"] not in ("rag-openwebui", "rag-splunk-gateway")
+
+
+def test_the_lane_fake_splunk_served_over_https_passes_the_gateways_start_up_check(tmp_path):
+    """The pod's server (scripts/ci/fake_splunk_mcp_server.py) is the shared unit-test fake behind real
+    HTTPS; the real gateway's start-up check (initialize, initialized, tools/list) passes through it."""
+    import asyncio
+    import socket
+
+    from mainframe_rag.gateways import splunk
+
+    pki = tmp_path / "pki"
+    pki.mkdir()
+    ext = pki / "ext"
+    ext.write_text("subjectAltName=DNS:localhost\nbasicConstraints=critical,CA:FALSE\n"
+                   "keyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\n")
+    for cmd in (
+        ["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-days", "1",
+         "-subj", "/CN=lane test CA", "-keyout", str(pki / "ca.key"), "-out", str(pki / "ca.crt"),
+         "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign,cRLSign"],
+        ["openssl", "req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+         "-subj", "/CN=localhost", "-keyout", str(pki / "tls.key"), "-out", str(pki / "tls.csr")],
+        ["openssl", "x509", "-req", "-in", str(pki / "tls.csr"), "-CA", str(pki / "ca.crt"), "-CAkey",
+         str(pki / "ca.key"), "-CAcreateserial", "-days", "1", "-extfile", str(ext), "-out", str(pki / "tls.crt")],
+    ):
+        subprocess.run(cmd, check=True, capture_output=True)
+    token = "lane-token-" + "7" * 30
+    (pki / "token").write_text(token)
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    server = subprocess.Popen(
+        [sys.executable, str(ROOT / "scripts" / "ci" / "fake_splunk_mcp_server.py"), "--port", str(port),
+         "--cert", str(pki / "tls.crt"), "--key", str(pki / "tls.key"), "--module-dir", str(ROOT / "tests")],
+        env={**os.environ, "FAKE_SPLUNK_TOKEN_FILE": str(pki / "token")},
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    try:
+        for _ in range(100):
+            with socket.socket() as s:
+                if s.connect_ex(("127.0.0.1", port)) == 0:
+                    break
+            time.sleep(0.1)
+        config = json.loads((ROOT / "deploy" / "gateways" / "splunk-gateway.example.json").read_text())
+        config.pop("auth")
+        config["backend"].update(base_url=f"https://localhost:{port}", ca_file=str(pki / "ca.crt"))
+        path = tmp_path / "gateway.json"
+        path.write_text(json.dumps(config))
+        env = {"GATEWAY_CONFIG_FILE": str(path), "SPLUNK_AUTH_MODE": "bearer", "SPLUNK_MCP_TOKEN": token,
+               "SPLUNK_GATEWAY_BEARER_SECRET": "b" * 40}
+        with pytest.MonkeyPatch.context() as mp:
+            for key, value in env.items():
+                mp.setenv(key, value)
+            report = asyncio.run(splunk._checked(splunk.build_gateway()))
+        assert report.protocol == "2025-06-18" and report.session_issued is True
+    finally:
+        server.terminate()
+        out, _ = server.communicate(timeout=10)
+    lines = [json.loads(line) for line in out.decode().splitlines() if line.startswith("{")]
+    assert [line["rpc"] for line in lines][:3] == ["initialize", "notifications/initialized", "tools/list"]
+    assert all(line["status"] in (200, 202) for line in lines)
+    assert token not in out.decode()
+
+
+def test_team_tools_reaches_its_phase_with_its_own_paths_intact(tmp_path):
+    """Drive the real team_tools with real render_chart, team_values and check_team_render (helm) and the
+    cluster calls stubbed, up to the acceptance phase. Regression: sh has no local variables, and
+    render_chart's template loop once overwrote team_tools' directory variable, so check_team_render read
+    the wrong files and the lane's team-tools step ended before any check ran."""
+    stub = tmp_path / "kubectl"
+    stub.write_text('#!/bin/sh\n[ "$1" = kustomize ] && cat "$2/chart.yaml"\nexit 0\n')
+    stub.chmod(0o755)
+    pyh = tmp_path / "pyh"
+    pyh.write_text("echo 0b6f2c1e-1d2a-4c3b-9e8f-1234567890ab\n")
+    own_key = "c2stMDEyMzQ1Njc4OWFiY2RlZjAxMjM="  # base64 of a synthetic sk-... value
+    script = f"""set -eu
+HERE={DIR}; REPO={ROOT}; STATE={tmp_path}/state; APP_NS=rag-kind-x; POD_CIDR=10.244.0.0/16
+OWUI_HOST=owui.localhost DEX_HOST=dex.localhost OWUI_PORT=8443 DEX_PORT=5556
+OWUI_URL=https://owui.localhost:8443 DEX_ISSUER=https://dex.localhost:5556/dex
+OWUI_IMAGE=example.invalid/owui:v1 NGINX_IMAGE=example.invalid/nginx:v1 HELM=helm PY={sys.executable} KUBECTL={stub}
+PYH="sh {pyh}"
+say() {{ echo "==> $*"; }}; die() {{ echo "ERROR: $*" >&2; exit 1; }}
+. "$HERE/lib.sh"
+eval "$(sed -n '/^team_[a-z_]*() {{/,/^}}$/p; /^check_team_render() {{/,/^}}$/p' "$HERE/acceptance.sh")"
+TEAM_GROUP=internal-team
+prepare_state() {{ mkdir -p "$STATE/logs" "$STATE/render"; }}
+k() {{
+    case "$*" in
+        *'containers[0].image'*) echo kind-registry:5000/qdrant-pdf-rag-agent:0123456789abcdef0123456789abcdef01234567 ;;
+        *'get secret test-gateway-keys'*) printf %s {own_key} ;;
+        *'get configmap test-gateway-ca'*) cat "$STATE/pki/ca.crt" ;;
+    esac
+    return 0
+}}
+kind_net() {{ echo "172.18.0.1 172.18.0.2"; }}
+start_forwards() {{ :; }}; wait_health() {{ :; }}; phase() {{ echo "PHASE $1"; }}
+prepare_state; pki; team_tools
+"""
+    proc = subprocess.run(["sh", "-c", script], capture_output=True, text=True, check=False, cwd=tmp_path)
+    assert proc.returncode == 0, proc.stderr
+    assert "team render: 10 objects" in proc.stdout
+    assert proc.stdout.rstrip().endswith("PHASE team-tools")
+    rendered = (tmp_path / "state" / "render" / "splunk.yaml").read_text()
+    assert "@" not in "".join(line for line in rendered.splitlines() if not line.lstrip().startswith("#"))
+
+
+# ------------------------------------------------------------------ z/OS dataset reads (#1294, ADR-0012)
+ZOS_TARGET = "LANEZOS.NOTES(OPSNOTE)"
+ZOS_DENIED = "LANEZOS.NOTES(HIDDEN)"
+ZOS_TAG = "ab" * 32
+
+
+def _zos_notice(target, outcome, code=None, body=""):
+    """The agent's own first line for an observation (the real ZosObservation, not a copy of its wording)."""
+    from mainframe_rag.agent.live_state import ZosObservation
+
+    return ZosObservation(target=target, outcome=outcome, code=code, acquired_at="2026-11-28T10:00:00Z",
+                          body=body, byte_count=len(body.encode())).notice()
+
+
+def _zos_turn(**over):
+    turn = {"status": 200, "done": True, "finish_reason": "stop", "first_line": _zos_notice(ZOS_TARGET, "complete",
+            body="x" * 149), "marker_in_content": True, "fixture_seen": [], "content_chars": 300, "citations": 1,
+            "zos_observation": {"target": ZOS_TARGET, "acquired_at": "2026-11-28T10:00:00Z", "observed_at": None,
+                                "outcome": "complete", "code": None, "truncated": False, "bytes": 149},
+            "feedback_suppressed": True}
+    return {**turn, **over}
+
+
+def _zos_obs(**over):
+    return {**_zos_turn()["zos_observation"], **over}
+
+
+def test_lane_marker_is_the_agents_citation_marker():
+    from mainframe_rag.agent.live_state import ZOS_OBSERVATION_MARKER
+
+    assert checks.ZOS_MARKER == ZOS_OBSERVATION_MARKER
+    assert (DIR / "zos_chat.py").read_text().count(repr(checks.ZOS_MARKER)) == 1
+
+
+def test_an_allowlisted_read_is_complete_cited_and_carries_the_fixtures_bytes():
+    assert checks.check_zos_read(_zos_turn(), ZOS_TARGET, 149).ok
+    for bad in ({"status": 502}, {"done": False}, {"finish_reason": None}, {"citations": 0},
+                {"feedback_suppressed": None},  # the turn would reach the feedback store
+                {"first_line": ""}, {"first_line": _zos_notice(ZOS_DENIED, "complete", body="x")},
+                {"first_line": _zos_notice(ZOS_TARGET, "truncated", "byte_cap", body="x")},
+                {"zos_observation": None}, {"zos_observation": _zos_obs(outcome="truncated", truncated=True)},
+                {"zos_observation": _zos_obs(bytes=0)}, {"zos_observation": _zos_obs(bytes=148)},
+                {"zos_observation": _zos_obs(target=ZOS_DENIED)}, {"zos_observation": _zos_obs(acquired_at=None)},
+                {"zos_observation": _zos_obs(code="byte_cap")}):
+        assert not checks.check_zos_read(_zos_turn(**bad), ZOS_TARGET, 149).ok, bad
+    verdict = checks.check_zos_read(_zos_turn(), ZOS_TARGET, 149)
+    assert verdict.name == "zos-read-complete" and "first_line" not in verdict.detail
+
+
+def _denied(**over):
+    turn = _zos_turn(first_line=_zos_notice(ZOS_DENIED, "denied", "denied"), marker_in_content=False,
+                     zos_observation=_zos_obs(target=ZOS_DENIED, outcome="denied", code="denied", bytes=0))
+    return {**turn, **over}
+
+
+def test_a_target_off_the_allowlist_is_denied_with_no_content_and_says_so():
+    assert checks.check_zos_denied(_denied(), ZOS_DENIED).ok
+    for bad in ({"marker_in_content": True},  # an observation citation on a denied read
+                {"fixture_seen": ["MARKER ZOSLANE9X1"]},  # the member's text reached the answer
+                {"zos_observation": _zos_obs(target=ZOS_DENIED, outcome="complete", bytes=40)},
+                {"zos_observation": _zos_obs(target=ZOS_DENIED, outcome="denied", code="denied", bytes=3)},
+                {"zos_observation": _zos_obs(target=ZOS_DENIED, outcome="unavailable", code="unauthorized", bytes=0)},
+                {"first_line": _zos_notice(ZOS_DENIED, "unavailable", "unauthorized")},
+                {"first_line": _zos_notice(ZOS_DENIED, "not_found", "not_found")},
+                {"first_line": ""}, {"feedback_suppressed": None}, {"status": 500}, {"done": False},
+                {"citations": 0}):
+        assert not checks.check_zos_denied(_denied(**bad), ZOS_DENIED).ok, bad
+
+
+def _ordinary(**over):
+    turn = _zos_turn(first_line="", marker_in_content=False, zos_observation=None, feedback_suppressed=None)
+    return {**turn, **over}
+
+
+def test_the_next_ordinary_request_is_a_plain_cited_manuals_answer():
+    assert checks.check_zos_ordinary(_ordinary()).ok
+    for bad in ({"zos_observation": _zos_obs()}, {"feedback_suppressed": True}, {"marker_in_content": True},
+                {"first_line": _zos_notice(ZOS_DENIED, "denied", "denied")}, {"status": 503}, {"done": False},
+                {"citations": 0}, {"content_chars": 0}, {"finish_reason": None}):
+        assert not checks.check_zos_ordinary(_ordinary(**bad)).ok, bad
+
+
+def _audit_line(**over):
+    record = {"ts": "t", "level": "INFO", "logger": "agent", "request_id": "r1", "action": "live_fetch",
+              "route": "hybrid", "tools": ["dataset_read"], "targets": [ZOS_TARGET], "bytes": 278, "degraded": None,
+              "audit_tag": ZOS_TAG}
+    return json.dumps({**record, **over})
+
+
+def _audit_log(*extra):
+    return "\n".join(["not json", _audit_line(),
+                      _audit_line(tools=[], targets=[ZOS_DENIED], bytes=0, degraded="denied"), *extra])
+
+
+def test_the_agents_audit_lines_name_both_reads_with_their_bytes_and_nothing_else():
+    # The audit counts the bridge's framed reply (278 for a 149-byte member), never less than the member.
+    assert checks.check_zos_audit(_audit_log(), ZOS_TAG, ZOS_TARGET, ZOS_DENIED, 149).ok
+    assert checks.check_zos_audit(_audit_log(), ZOS_TAG, ZOS_TARGET, ZOS_DENIED, 278).ok
+    assert not checks.check_zos_audit(_audit_log(), ZOS_TAG, ZOS_TARGET, ZOS_DENIED, 279).ok
+    other_run = _audit_line(audit_tag="cd" * 32, bytes=7)
+    assert checks.check_zos_audit(_audit_log(other_run), ZOS_TAG, ZOS_TARGET, ZOS_DENIED, 149).ok
+    for log in (_audit_log(_audit_line()),  # a third read in this run (the ordinary request read z/OS)
+                "\n".join([_audit_line(bytes=12), _audit_line(tools=[], targets=[ZOS_DENIED], bytes=0,
+                                                              degraded="denied")]),
+                "\n".join([_audit_line(), _audit_line(tools=["dataset_read"], targets=[ZOS_DENIED], bytes=40,
+                                                       degraded=None)]),
+                _audit_line(), ""):
+        assert not checks.check_zos_audit(log, ZOS_TAG, ZOS_TARGET, ZOS_DENIED, 149).ok
+
+
+def test_the_bridge_answers_the_agents_bearer_only():
+    good = {"healthz": 200, "no-bearer": 401, "wrong-bearer": 401, "agent-bearer": 200}
+    assert checks.check_zos_bridge_auth(good).ok
+    for bad in ({"no-bearer": 200}, {"wrong-bearer": 200}, {"agent-bearer": 401}, {"no-bearer": 0},
+                {"healthz": 0}):
+        assert not checks.check_zos_bridge_auth({**good, **bad}).ok, bad
+    assert not checks.check_zos_bridge_auth({}).ok
+
+
+def _bridge(**over):
+    spec = {"metadata": {"name": "rag-mcp-ftp", "labels": {"app": "rag-mcp-ftp"}},
+            "spec": {"template": {"metadata": {"labels": {"app": "rag-mcp-ftp"}}, "spec": {
+                "containers": [{"name": "bridge", "image": "r/agent:1",
+                                "command": ["python3", "-m", "mainframe_rag.mcp", "--transport", "http"],
+                                "env": [{"name": "MCP_FTP_HOST", "value": "zos.lane.invalid"}],
+                                "volumeMounts": [{"name": "tmp", "mountPath": "/tmp"}]}],
+                "volumes": [{"name": "tmp", "emptyDir": {}}]}}}}
+    for path, value in over.items():
+        node = spec
+        keys = path.split(".")
+        for key in keys[:-1]:
+            node = node[int(key)] if key.isdigit() else node[key]
+        node[keys[-1]] = value
+    return spec
+
+
+def _mocked():
+    live = _bridge()
+    pod = live["spec"]["template"]["spec"]
+    pod["containers"][0]["args"] = ["--mock", checks.ZOS_MOCK_DIR]
+    pod["containers"][0]["volumeMounts"].append({"name": "zos-mock", "mountPath": checks.ZOS_MOCK_DIR,
+                                                 "readOnly": True})
+    pod["volumes"].append({"name": "zos-mock", "configMap": {"name": "zos-mock-fixtures"}})
+    return live
+
+
+def test_the_running_bridge_is_the_charts_with_only_the_lanes_mock_args_and_fixtures():
+    assert checks.check_zos_bridge_mock(_mocked(), _bridge(), True).ok
+    assert not checks.check_zos_bridge_mock(_mocked(), _bridge(), False).ok
+    assert not checks.check_zos_bridge_mock(_bridge(), _bridge(), True).ok  # live mode: no fixture tree
+    for path, value in (("spec.template.spec.containers.0.command", ["python3", "-m", "other"]),
+                        ("spec.template.spec.containers.0.env", [])):
+        live = _mocked()
+        node = live["spec"]["template"]["spec"]["containers"][0]
+        node[path.rsplit(".", 1)[1]] = value
+        assert not checks.check_zos_bridge_mock(live, _bridge(), True).ok, path
+    relabeled = _mocked()
+    relabeled["spec"]["template"]["metadata"]["labels"] = {"app": "rag-mcp-ftp-lane"}  # not the chart's policy
+    assert not checks.check_zos_bridge_mock(relabeled, _bridge(), True).ok
+    extra = _mocked()
+    extra["spec"]["template"]["spec"]["volumes"].append({"name": "more", "emptyDir": {}})
+    assert not checks.check_zos_bridge_mock(extra, _bridge(), True).ok
+
+
+def test_the_agent_carries_the_charts_zowe_entries_and_reached_the_bridge_at_start():
+    rendered = [{"name": "QDRANT_URL", "value": "http://q:6333"}, {"name": "ZOWE_MCP_ENABLED", "value": "true"},
+                {"name": "ZOWE_MCP_BASE_URL", "value": "http://rag-mcp-ftp:8081"},
+                {"name": "ZOWE_MCP_AUTH_TOKEN", "valueFrom": {"secretKeyRef": {"name": "rag-zos-bridge",
+                                                                              "key": "bridge-token"}}},
+                {"name": "ZOWE_MCP_DRY_RUN", "value": "false"}]
+    live = [{"name": "QDRANT_URL", "value": "http://other:6333"}, *rendered[1:]]
+    assert checks.check_zos_agent_env(live, rendered, 0).ok
+    assert not checks.check_zos_agent_env(live, rendered, 1).ok  # zowe_mcp_unreachable at start-up
+    assert not checks.check_zos_agent_env(live[:-1], rendered, 0).ok
+    dry = [*live[:-1], {"name": "ZOWE_MCP_DRY_RUN", "value": "true"}]
+    assert not checks.check_zos_agent_env(dry, rendered, 0).ok
+    assert not checks.check_zos_agent_env([], [], 0).ok
+
+
+def test_every_zos_network_probe_must_meet_its_expectation():
+    assert checks.check_zos_network({"client->bridge-service:blocked": 0, "agent->bridge:reachable": 0}).ok
+    assert not checks.check_zos_network({"client->bridge-service:blocked": 1}).ok
+    assert not checks.check_zos_network({}).ok
+
+
+def _kind_zos(text=None):
+    text = text or (DIR / "kind-zos.yaml").read_text()
+    for name, value in {"@APP_NS@": "rag-kind-x", "@NODE_IP@": "172.18.0.2", "@AGENT_IMAGE@": "r/agent:1",
+                        "@CLIENT_UID@": "1000712347"}.items():
+        text = text.replace(name, value)
+    return [d for d in yaml.safe_load_all(text) if d]
+
+
+def test_the_kind_zos_stand_ins_render_every_placeholder_and_are_restricted():
+    text = (DIR / "kind-zos.yaml").read_text()
+    script = (DIR / "acceptance.sh").read_text()
+    body = script[script.index("zos_read() {"):]
+    body = body[:body.index("\n}\n")]
+    used = {p for line in text.splitlines() if not line.lstrip().startswith("#") for p in re.findall(r"@[A-Z_]+@", line)}
+    assert sorted(used) == sorted(set(re.findall(r's#(@[A-Z_]+@)#', body)))
+    docs = _kind_zos()
+    kinds = sorted(f"{d['kind']}/{d['metadata']['name']}" for d in docs)
+    assert kinds == ["ConfigMap/zos-mock-fixtures", "NetworkPolicy/kind-kubelet-probes-mcp-ftp", "Pod/zos-read-client"]
+    pod = next(d for d in docs if d["kind"] == "Pod")
+    verdict = checks.check_pod_security(pod)
+    assert verdict.ok, verdict.detail
+    # The Docs-path caller is outside the agent and the bridge: the agent admits it, the bridge must not.
+    assert pod["metadata"]["labels"]["app"] not in ("rag-agent", "rag-mcp-ftp")
+    probe = next(d for d in docs if d["kind"] == "NetworkPolicy")
+    assert probe["spec"]["podSelector"] == {"matchLabels": {"app": "rag-mcp-ftp"}}
+    assert probe["spec"]["policyTypes"] == ["Ingress"]
+    assert probe["spec"]["ingress"] == [{"from": [{"ipBlock": {"cidr": "172.18.0.2/32"}}],
+                                         "ports": [{"protocol": "TCP", "port": 8081}]}]
+
+
+def test_the_lane_fixture_through_the_real_bridge_and_agent_reads_whole_and_denies_the_other_member(tmp_path):
+    """The lane's expected values come from the real code path: the bridge (mock backend, the render's
+    allowlist) frames the allowlisted member, the agent's observation keeps exactly its bytes, and the other
+    member, present in the same tree, is refused before any read."""
+    from mainframe_rag.agent import live_state
+    from mainframe_rag.mcp import bridge, server
+    from mainframe_rag.mcp.mock import mock_session_factory
+
+    fixtures = next(d for d in _kind_zos() if d["kind"] == "ConfigMap")["data"]
+    script = (DIR / "acceptance.sh").read_text()
+    items = json.loads(re.search(r"^ZOS_FIXTURES='(.*)'$", script, re.MULTILINE).group(1))
+    assert sorted(items) == sorted(fixtures)
+    for key, path in items.items():
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text(fixtures[key], encoding="utf-8")
+    allow = json.loads(re.search(r"^ZOS_ALLOWLIST='(.*)'$", script, re.MULTILINE).group(1))
+    assert allow == [ZOS_TARGET]
+    config = bridge.FTPConfig(host="zos.lane.invalid", user="u", password="p", transport_mode="plain",
+                              plain_ftp_accepted=True, dataset_allowlist=bridge.parse_dataset_allowlist(allow),
+                              enabled_tools=bridge.parse_enabled_tools("dataset_read"))
+    connect = mock_session_factory(tmp_path)
+    read = server._run_tool("dataset_read", {"dataset": ZOS_TARGET}, config, connect)
+    assert read["isError"] is False
+    result = live_state.LiveResult(route="live", texts=(read["content"][0]["text"],), tools_used=("dataset_read",),
+                                   targets=(ZOS_TARGET,), acquired_at="t")
+    observation = live_state._observation(ZOS_TARGET, result)
+    assert observation.outcome == "complete"
+    assert observation.byte_count == len(fixtures[checks.zos_fixture_key(items, ZOS_TARGET)].encode())
+    denied = server._run_tool("dataset_read", {"dataset": ZOS_DENIED}, config, connect)
+    assert denied["isError"] is True and denied["content"][0]["text"].startswith("denied:")
+    assert (tmp_path / items[checks.zos_fixture_key(items, ZOS_DENIED)]).is_file()  # the deny is the allowlist
+    # Both questions name their target the way the agent's Docs grammar takes it.
+    acceptance_py = (DIR / "acceptance.py").read_text()
+    for target in (ZOS_TARGET, ZOS_DENIED):
+        assert live_state._docs_target(f"Explain the IEA500I operator message and compare it with {target}.") == (
+            target, None)
+    assert f'ZOS_TARGET = "{ZOS_TARGET}"' in acceptance_py and f'ZOS_DENIED = "{ZOS_DENIED}"' in acceptance_py
+
+
+def test_zos_read_reaches_its_phase_with_the_charts_objects_and_the_lane_patches(tmp_path):
+    """Drive the real zos_read with real render_zos, zos_values and check_zos_render (helm) and the cluster
+    calls stubbed, up to the acceptance phase: the applied bridge objects are the chart's render without mock
+    mode or any secret value, mock mode comes only from the lane's patch, and the agent patch carries the
+    render's ZOWE_MCP_* entries and nothing else."""
+    stub = tmp_path / "kubectl"
+    stub.write_text("#!/bin/sh\nexit 0\n")
+    stub.chmod(0o755)
+    # The chart refuses reads unless its docs Pipe carries the #1397 audit tag (review B1): drive the
+    # phase with a chart copy whose Pipe has the marker; the shipped chart is covered in the next test.
+    repo = tmp_path / "repo"
+    shutil.copytree(ROOT / "charts" / "mainframe-rag", repo / "charts" / "mainframe-rag")
+    pipe = repo / "charts" / "mainframe-rag" / "files" / "openwebui" / "docs_pipe.py"
+    if '"RAG_ZOS_AUDIT_TAG"' not in pipe.read_text(encoding="utf-8"):
+        pipe.write_text('class Pipe:\n    pass\n\nZOS_AUDIT_ENV = "RAG_ZOS_AUDIT_TAG"\n', encoding="utf-8")
+    image = "kind-registry:5000/qdrant-pdf-rag-agent:0123456789abcdef0123456789abcdef01234567"
+    script = f"""set -eu
+HERE={DIR}; REPO={repo}; STATE={tmp_path}/state; APP_NS=rag-kind-x; POD_CIDR=10.244.0.0/16
+OWUI_HOST=owui.localhost DEX_HOST=dex.localhost OWUI_PORT=8443 DEX_PORT=5556
+OWUI_URL=https://owui.localhost:8443 DEX_ISSUER=https://dex.localhost:5556/dex
+OWUI_IMAGE=example.invalid/owui:v1 NGINX_IMAGE=example.invalid/nginx:v1 HELM=helm PY={sys.executable} KUBECTL={stub}
+say() {{ echo "==> $*"; }}; die() {{ echo "ERROR: $*" >&2; exit 1; }}
+. "$HERE/lib.sh"
+eval "$(sed -n '/^ZOS_[A-Z_]*=/p; /^zos_[a-z_]*() {{/,/^}}$/p; /^render_zos() {{/,/^}}$/p; /^check_zos_render() {{/,/^}}$/p' "$HERE/acceptance.sh")"
+prepare_state() {{ mkdir -p "$STATE/logs" "$STATE/render"; }}
+k() {{
+    case "$*" in
+        *'containers[0].image'*) echo {image} ;;
+        *' patch '*) echo "PATCH $*" >> "$STATE/patches.log"
+                     for a in "$@"; do case "$a" in deploy/*) d=${{a#deploy/}} ;; esac; last=$a; done
+                     cp "$last" "$STATE/patched-$d.json" ;;
+        *'apply -f -'*) cat >> "$STATE/applied-secrets.yaml" ;;
+    esac
+    return 0
+}}
+kind_net() {{ echo "172.18.0.1 172.18.0.2"; }}
+phase() {{ echo "PHASE $1"; }}
+prepare_state; zos_read
+"""
+    proc = subprocess.run(["sh", "-c", script], capture_output=True, text=True, check=False, cwd=tmp_path)
+    assert proc.returncode == 0, proc.stderr
+    assert "zos render: 4 objects" in proc.stdout
+    assert proc.stdout.rstrip().endswith("PHASE zos-read")
+    state = tmp_path / "state"
+    bridge_objs = [d for d in yaml.safe_load_all((state / "render-zos" / "bridge.yaml").read_text()) if d]
+    assert sorted(f"{d['kind']}/{d['metadata']['name']}" for d in bridge_objs) == [
+        "Deployment/rag-mcp-ftp", "NetworkPolicy/rag-mcp-ftp", "Service/rag-mcp-ftp"]
+    text = (state / "render-zos" / "bridge.yaml").read_text()
+    assert "--mock" not in text and "MCP_MOCK_DIR" not in text
+    for name in ("bridge-token", "ftp-password", "audit-key"):
+        value = (state / "zos" / name).read_text()
+        assert len(value) >= 32 and value not in text and value not in proc.stdout + proc.stderr
+    mock = json.loads((state / "patched-rag-mcp-ftp.json").read_text())
+    (container,) = mock["spec"]["template"]["spec"]["containers"]
+    assert container["name"] == "bridge" and container["args"] == ["--mock", checks.ZOS_MOCK_DIR]
+    agent = json.loads((state / "patched-rag-agent.json").read_text())
+    (container,) = agent["spec"]["template"]["spec"]["containers"]
+    assert container["name"] == "agent"
+    assert sorted(e["name"] for e in container["env"]) == sorted(checks.ZOS_AGENT_ENV)
+    rendered = json.loads((state / "render-zos" / "agent-env.json").read_text())
+    assert container["env"] == rendered
+    assert "--patch-file" in (state / "patches.log").read_text()
+    rendered_kind = (state / "render" / "zos.yaml").read_text()
+    assert "@" not in "".join(line for line in rendered_kind.splitlines() if not line.lstrip().startswith("#"))

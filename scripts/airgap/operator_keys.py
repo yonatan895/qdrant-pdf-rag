@@ -111,6 +111,8 @@ _SEC_CONSOLE = "Operator console selection (issue #479, default on)"
 _SEC_NETPOL = "Agent ingress NetworkPolicy (issue #373, default ON)"
 _SEC_FEEDBACK = "Answer-feedback service (issue #804, ADR-0005, default OFF)"
 _SEC_OWUI = "Open WebUI docs front end (issue #1074, ADR-0007, default ON)"
+_SEC_TEAM = "Team tools: Splunk gateway (#1077, ADR-0015)"
+_SEC_ZOS = "Read-only z/OS dataset reads for the Docs chat (pilot; #1294, ADR-0012, default OFF)"
 _SEC_AGENT_EXTRAS = "Prod agent extras"
 _SEC_INGEST = "Optional ingest (sh scripts/tools/run-task.sh airgap:ingest)"
 _SEC_POLICY = "Collection distribution policy (issue #360)"
@@ -136,6 +138,8 @@ SECTIONS: tuple[str, ...] = (
     _SEC_NETPOL,
     _SEC_FEEDBACK,
     _SEC_OWUI,
+    _SEC_TEAM,
+    _SEC_ZOS,
     _SEC_AGENT_EXTRAS,
     _SEC_INGEST,
     _SEC_POLICY,
@@ -552,6 +556,18 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         chart_env=("RETRIEVE_MAX_CHUNKS_PER_DOC",), min_value=1, max_value=10,
     ),
     OperatorKey(
+        "ANSWER_SELECT_ENABLED", _SEC_CHAT, "bool", True,
+        "Candidate selection: one lowest-effort reasoning call picks the packed hits from a wider retrieval.",
+        "#1368", _EX_CHART, helm_path="models.reasoning.answerSelectEnabled",
+        chart_env=("ANSWER_SELECT_ENABLED",),
+    ),
+    OperatorKey(
+        "ANSWER_EXPAND_ENABLED", _SEC_CHAT, "bool", True,
+        "Neighbour expansion: append reading-order neighbours of packed hits (within two pages).",
+        "#1368", _EX_CHART, helm_path="models.reasoning.answerExpandEnabled",
+        chart_env=("ANSWER_EXPAND_ENABLED",),
+    ),
+    OperatorKey(
         "CHAT_FOLLOWUP_ANCHOR_ENABLED", _SEC_CHAT, "bool", True,
         "Anchor identifier-free follow-ups with previous user message (mutually exclusive with CHAT_CONDENSE_ENABLED).",
         "#1268", _EX_CHART, helm_path="models.reasoning.followupAnchorEnabled",
@@ -580,6 +596,24 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "Prompt tokens reserved per pasted chat image (256..65536).",
         "#1287", _EX_CHART, helm_path="models.reasoning.imageTokenReserve",
         chart_env=("LLM_IMAGE_TOKEN_RESERVE",), min_value=256, max_value=65536,
+    ),
+    OperatorKey(
+        "CHAT_IMAGE_MAX_BYTES", _SEC_CHAT, "int", 5242880,
+        "Decoded bytes per pasted image at the agent (1024..20971520; browser and Pipe caps stay 5 MiB).",
+        "#1368", _EX_CHART, helm_path="models.reasoning.chatImageMaxBytes",
+        chart_env=("CHAT_IMAGE_MAX_BYTES",), min_value=1024, max_value=20971520,
+    ),
+    OperatorKey(
+        "CHAT_IMAGE_MAX_COUNT", _SEC_CHAT, "int", 3,
+        "Pasted images per message at the agent (1..8; browser and Pipe caps stay 3).",
+        "#1368", _EX_CHART, helm_path="models.reasoning.chatImageMaxCount",
+        chart_env=("CHAT_IMAGE_MAX_COUNT",), min_value=1, max_value=8,
+    ),
+    OperatorKey(
+        "CHAT_IMAGE_MAX_PIXELS", _SEC_CHAT, "int", 4194304,
+        "Pixels per pasted image at the agent (4096..33554432; the browser downscales to 2048 px).",
+        "#1368", _EX_CHART, helm_path="models.reasoning.chatImageMaxPixels",
+        chart_env=("CHAT_IMAGE_MAX_PIXELS",), min_value=4096, max_value=33554432,
     ),
 
     # --- Optional metrics ---
@@ -728,6 +762,205 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "#1074", _EX_MAP, helm_path="openwebui.storageSize",
     ),
 
+    # --- Team tools: Splunk gateway (default OFF) ---
+    OperatorKey(
+        "TEAM_TOOLS_GROUP_ID", _SEC_TEAM, "str", "",
+        "Open WebUI group id (lowercase UUID) granted read on every team tool server (empty: admins only).",
+        "#1077", _EX_MAP, helm_path="teamTools.groupId",
+    ),
+    OperatorKey(
+        "TEAM_MODEL_EGRESS_CIDRS", _SEC_TEAM, "str", "",
+        "Comma-separated IPv4 CIDRs of the LiteLLM endpoint for Open WebUI's team model egress (required when enabled).",
+        "#1077", _EX_MAP, helm_path="teamTools.model.egress.cidrs",
+    ),
+    OperatorKey(
+        "TEAM_MODEL_EGRESS_PORT", _SEC_TEAM, "int", 443,
+        "TCP port of the LiteLLM endpoint for Open WebUI's team model egress (1..65535).",
+        "#1077", _EX_MAP, helm_path="teamTools.model.egress.port", min_value=1, max_value=65535,
+    ),
+    OperatorKey(
+        "SPLUNK_GATEWAY_ENABLED", _SEC_TEAM, "bool", False,
+        "Deploy the Splunk gateway as an Open WebUI team tool (requires OPENWEBUI_ENABLED=true).",
+        "#1077", _EX_MAP, helm_path="teamTools.splunk.enabled",
+    ),
+    OperatorKey(
+        "SPLUNK_GATEWAY_AUTH_MODE", _SEC_TEAM, "enum", "oidc",
+        "How Open WebUI callers authenticate to the gateway: oidc (user tokens) or bearer (ADR-0015 B2).",
+        "#1077", _EX_MAP, helm_path="teamTools.splunk.authMode", allowed_values=("oidc", "bearer"),
+    ),
+    OperatorKey(
+        "SPLUNK_GATEWAY_SECRET", _SEC_TEAM, "secret-ref", "",
+        "Operator-created Secret name: splunk-mcp-token, bearer-secret (bearer), token-exchange-client-secret (optional).",
+        "#1077", _EX_MAP, helm_path="teamTools.splunk.secretName",
+    ),
+    OperatorKey(
+        "SPLUNK_GATEWAY_CONFIG_FILE", _SEC_TEAM, "path", "",
+        "Site gateway configuration JSON file (never committed); its content becomes the gateway ConfigMap.",
+        "#1077", _EX_MAP, helm_path="teamTools.splunk.config",
+    ),
+    OperatorKey(
+        "SPLUNK_GATEWAY_CA_FILE", _SEC_TEAM, "path", "",
+        "PEM file of the CA that issued the Splunk management-port certificate (never committed).",
+        "#1077", _EX_MAP, helm_path="teamTools.splunk.caBundle",
+    ),
+    OperatorKey(
+        "SPLUNK_EGRESS_CIDRS", _SEC_TEAM, "str", "",
+        "Comma-separated IPv4 CIDRs of the Splunk management port for the gateway egress (required when enabled).",
+        "#1077", _EX_MAP, helm_path="teamTools.splunk.splunkEgress.cidrs",
+    ),
+    OperatorKey(
+        "SPLUNK_EGRESS_PORT", _SEC_TEAM, "int", 8089,
+        "TCP port of the Splunk management port for the gateway egress (1..65535).",
+        "#1077", _EX_MAP, helm_path="teamTools.splunk.splunkEgress.port", min_value=1, max_value=65535,
+    ),
+    OperatorKey(
+        "SPLUNK_GATEWAY_IDP_EGRESS_CIDRS", _SEC_TEAM, "str", "",
+        "Comma-separated IPv4 CIDRs of the IdP (JWKS, token exchange) for the gateway egress (required in oidc mode).",
+        "#1077", _EX_MAP, helm_path="teamTools.splunk.idpEgress.cidrs",
+    ),
+    OperatorKey(
+        "SPLUNK_GATEWAY_IDP_EGRESS_PORT", _SEC_TEAM, "int", 443,
+        "TCP port of the IdP for the gateway egress in oidc mode (1..65535).",
+        "#1077", _EX_MAP, helm_path="teamTools.splunk.idpEgress.port", min_value=1, max_value=65535,
+    ),
+    OperatorKey(
+        "SPLUNK_GATEWAY_CPU_REQUEST", _SEC_TEAM, "str", "50m",
+        "Site sizing override for the gateway container CPU request.",
+        "#1077", _EX_MAP, helm_path="teamTools.splunk.resources.requests.cpu",
+    ),
+    OperatorKey(
+        "SPLUNK_GATEWAY_MEMORY_REQUEST", _SEC_TEAM, "str", "128Mi",
+        "Site sizing override for the gateway container memory request.",
+        "#1077", _EX_MAP, helm_path="teamTools.splunk.resources.requests.memory",
+    ),
+    OperatorKey(
+        "SPLUNK_GATEWAY_CPU_LIMIT", _SEC_TEAM, "str", "500m",
+        "Site sizing override for the gateway container CPU limit (must be >= request).",
+        "#1077", _EX_MAP, helm_path="teamTools.splunk.resources.limits.cpu",
+    ),
+    OperatorKey(
+        "SPLUNK_GATEWAY_MEMORY_LIMIT", _SEC_TEAM, "str", "512Mi",
+        "Site sizing override for the gateway container memory limit (must be >= request).",
+        "#1077", _EX_MAP, helm_path="teamTools.splunk.resources.limits.memory",
+    ),
+
+    # --- Read-only z/OS dataset reads (pilot, default OFF) ---
+    OperatorKey(
+        "ZOS_READ_ENABLED", _SEC_ZOS, "bool", False,
+        "Deploy the read-only z/OS FTP bridge rag-mcp-ftp and wire the agent's Docs-path reads (ADR-0012).",
+        "#1294", _EX_MAP, helm_path="zosRead.enabled",
+    ),
+    OperatorKey(
+        "ZOS_READ_DRY_RUN", _SEC_ZOS, "bool", False,
+        "The agent plans z/OS reads and logs them but never calls the bridge (ADR-0012 D8 dry run).",
+        "#1294", _EX_MAP, helm_path="zosRead.dryRun",
+    ),
+    OperatorKey(
+        "ZOS_READ_SECRET", _SEC_ZOS, "secret-ref", "",
+        "Operator-created Secret name: ftp-user and ftp-password (the dedicated READ-only ID).",
+        "#1294", _EX_MAP, helm_path="zosRead.secretName",
+    ),
+    OperatorKey(
+        "ZOS_BRIDGE_TOKEN_SECRET", _SEC_ZOS, "secret-ref", "",
+        "Operator-created Secret with data key bridge-token (the bearer the agent presents to the bridge), separate from ZOS_READ_SECRET.",
+        "#1294", _EX_MAP, helm_path="zosRead.bridgeToken.secretName",
+    ),
+    OperatorKey(
+        "ZOS_READ_AUDIT_SECRET", _SEC_ZOS, "secret-ref", "",
+        "Operator-created Secret holding the docs Pipe's z/OS audit-tag key (required with Open WebUI on).",
+        "#1294", _EX_MAP, helm_path="zosRead.auditKey.secretName",
+    ),
+    OperatorKey(
+        "ZOS_READ_AUDIT_SECRET_KEY", _SEC_ZOS, "str", "audit-key",
+        "Data key of the audit-tag key in ZOS_READ_AUDIT_SECRET (at least 32 random bytes).",
+        "#1294", _EX_MAP, helm_path="zosRead.auditKey.key",
+    ),
+    OperatorKey(
+        "ZOS_READ_APPROVED_ROLES", _SEC_ZOS, "str", "",
+        "Comma-separated roles approved for z/OS reads; every Open WebUI sign-in and admin role must be listed.",
+        "#1294", _EX_MAP, helm_path="zosRead.approvedRoles",
+    ),
+    OperatorKey(
+        "ZOS_READ_DATASET_ALLOWLIST", _SEC_ZOS, "str", "",
+        "Comma-separated exact dataset or PDS(MEMBER) names the bridge may read (required when enabled).",
+        "#1294", _EX_MAP, helm_path="zosRead.datasetAllowlist",
+    ),
+    OperatorKey(
+        "ZOS_READ_ENABLED_TOOLS", _SEC_ZOS, "str", "dataset_read",
+        "Bridge tools, a subset of dataset_read, job_status, jes_spool_read (ADR-0012 D7).",
+        "#1294", _EX_MAP, helm_path="zosRead.enabledTools",
+    ),
+    OperatorKey(
+        "ZOS_READ_JES_JOBNAME_PREFIXES", _SEC_ZOS, "str", "",
+        "Comma-separated JES jobname prefixes for the opt-in JES tools.",
+        "#1294", _EX_MAP, helm_path="zosRead.jesJobnamePrefixes",
+    ),
+    OperatorKey(
+        "ZOS_READ_JES_OWNER_PREFIXES", _SEC_ZOS, "str", "",
+        "Comma-separated JES owner prefixes for the opt-in JES tools.",
+        "#1294", _EX_MAP, helm_path="zosRead.jesOwnerPrefixes",
+    ),
+    OperatorKey(
+        "ZOS_FTP_HOST", _SEC_ZOS, "str", "",
+        "z/OS FTP host name or IPv4 address the bridge connects to (required when enabled).",
+        "#1294", _EX_MAP, helm_path="zosRead.ftp.host",
+    ),
+    OperatorKey(
+        "ZOS_FTP_HOST_IP", _SEC_ZOS, "str", "",
+        "The one IPv4 address of the z/OS host for the bridge egress rule (defaults to an IPv4 ZOS_FTP_HOST).",
+        "#1294", _EX_MAP, helm_path="zosRead.ftp.hostIp",
+    ),
+    OperatorKey(
+        "ZOS_FTP_PORT", _SEC_ZOS, "int", 21,
+        "z/OS FTP control port (1..65535).",
+        "#1294", _EX_MAP, helm_path="zosRead.ftp.port", min_value=1, max_value=65535,
+    ),
+    OperatorKey(
+        "ZOS_FTP_PASSIVE_PORTS", _SEC_ZOS, "str", "",
+        "FIRST-LAST, the server's FTP.DATA PASSIVEPORTRANGE for the bridge egress (required when enabled).",
+        "#1294", _EX_MAP, helm_path="zosRead.ftp.passivePorts",
+    ),
+    OperatorKey(
+        "ZOS_FTP_TRANSPORT_MODE", _SEC_ZOS, "enum", "",
+        "Pinned transport, ftps (verified, fail closed) or plain (owner-accepted); no default, no fallback.",
+        "#1294", _EX_MAP, helm_path="zosRead.ftp.transportMode", allowed_values=("ftps", "plain"),
+    ),
+    OperatorKey(
+        "ZOS_FTP_PLAIN_ACCEPTED", _SEC_ZOS, "bool", False,
+        "true records the site security owner's written acceptance of plain FTP (required for plain).",
+        "#1294", _EX_MAP, helm_path="zosRead.ftp.plainAccepted",
+    ),
+    OperatorKey(
+        "ZOS_FTP_CA_FILE", _SEC_ZOS, "path", "",
+        "PEM file of the site CA that verifies the z/OS FTPS server (ftps mode; never committed).",
+        "#1294", _EX_MAP, helm_path="zosRead.ftp.caBundle",
+    ),
+    OperatorKey(
+        "ZOS_FTP_ENCODING", _SEC_ZOS, "str", "latin-1",
+        "Python codec for text-mode FTP output (the server's SBDATACONN network page).",
+        "#1294", _EX_MAP, helm_path="zosRead.ftp.encoding",
+    ),
+    OperatorKey(
+        "ZOS_BRIDGE_CPU_REQUEST", _SEC_ZOS, "str", "50m",
+        "Site sizing override for the bridge container CPU request.",
+        "#1294", _EX_MAP, helm_path="zosRead.resources.requests.cpu",
+    ),
+    OperatorKey(
+        "ZOS_BRIDGE_MEMORY_REQUEST", _SEC_ZOS, "str", "128Mi",
+        "Site sizing override for the bridge container memory request.",
+        "#1294", _EX_MAP, helm_path="zosRead.resources.requests.memory",
+    ),
+    OperatorKey(
+        "ZOS_BRIDGE_CPU_LIMIT", _SEC_ZOS, "str", "500m",
+        "Site sizing override for the bridge container CPU limit (must be >= request).",
+        "#1294", _EX_MAP, helm_path="zosRead.resources.limits.cpu",
+    ),
+    OperatorKey(
+        "ZOS_BRIDGE_MEMORY_LIMIT", _SEC_ZOS, "str", "512Mi",
+        "Site sizing override for the bridge container memory limit (must be >= request).",
+        "#1294", _EX_MAP, helm_path="zosRead.resources.limits.memory",
+    ),
+
     # --- Prod agent extras ---
     OperatorKey(
         "AGENT_ROUTE", _SEC_AGENT_EXTRAS, "bool", False,
@@ -745,6 +978,18 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "INGEST_WORKERS", _SEC_INGEST, "int", 4,
         "CPU worker count for parallel PDF ingest.",
         "#15", _EX_CHART, helm_path="ingest.workers", chart_env=("INGEST_WORKERS",), min_value=1,
+    ),
+    OperatorKey(
+        "EMBED_REQUEST_MAX_CHARS", _SEC_INGEST, "int", 48000,
+        "Total input characters per dense embed request during ingest (1000..1000000).",
+        "#1406", _EX_CHART, helm_path="ingest.embedRequestMaxChars",
+        chart_env=("EMBED_REQUEST_MAX_CHARS",), min_value=1000, max_value=1000000,
+    ),
+    OperatorKey(
+        "EMBED_REQUEST_MAX_INPUTS", _SEC_INGEST, "int", 16,
+        "Inputs per dense embed request during ingest (1..256).",
+        "#1406", _EX_CHART, helm_path="ingest.embedRequestMaxInputs",
+        chart_env=("EMBED_REQUEST_MAX_INPUTS",), min_value=1, max_value=256,
     ),
     OperatorKey(
         "INGEST_TIMEOUT", _SEC_INGEST, "int", 3600,

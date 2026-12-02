@@ -54,9 +54,10 @@ AIRGAP_TASKS = Path("taskfiles/airgap.yml")
 MAP_VALUES = Path("scripts/airgap/map_values.py")
 ROUTE_CA = Path("charts/mainframe-rag/ci/openwebui-route-ca.pem")
 IDP_CA = Path("tests/fixtures/extension-surface-idp-ca.pem")  # A loadable certificate; no key exists.
+SPLUNK_CONFIG = Path("tests/fixtures/extension-surface-splunk-gateway.json")  # Synthetic gateway config (#1077).
 # The files the derivation reads (tests copy exactly these).
 INPUTS = (EXAMPLE, Path("scripts/__init__.py"), Path("scripts/airgap"), Path("Taskfile.yml"),
-          Path("taskfiles"), ADR, IMPORT_SCRIPT, GAP_RELEASE, ROUTE_CA, IDP_CA, RELEASE_NOTES, SNAPSHOT)
+          Path("taskfiles"), ADR, IMPORT_SCRIPT, GAP_RELEASE, ROUTE_CA, IDP_CA, SPLUNK_CONFIG, RELEASE_NOTES, SNAPSHOT)
 CATEGORIES = ("airgap_env_keys", "retired_env_keys", "task_names", "chart_values",
               "script_flags", "gap_paths", "bundle_layout")
 REFRESH = ".venv/bin/python scripts/extension_surface.py --write"
@@ -91,10 +92,17 @@ MAXIMAL_INPUT = {
     "OPENWEBUI_OIDC_CLIENT_ID": "client", "OPENWEBUI_OIDC_ALLOWED_ROLES": "users",
     "OPENWEBUI_OIDC_ADMIN_ROLES": "admins", "OPENWEBUI_IDP_EGRESS_CIDRS": "192.0.2.0/24",
     "OPENWEBUI_RATINGS_ENABLED": "true",
+    "SPLUNK_GATEWAY_ENABLED": "true", "SPLUNK_GATEWAY_AUTH_MODE": "oidc", "SPLUNK_GATEWAY_SECRET": "splunk",
+    "SPLUNK_EGRESS_CIDRS": "192.0.2.10/32", "SPLUNK_EGRESS_PORT": "8089",
+    "SPLUNK_GATEWAY_IDP_EGRESS_CIDRS": "192.0.2.20/32", "SPLUNK_GATEWAY_IDP_EGRESS_PORT": "443",
+    "TEAM_MODEL_EGRESS_CIDRS": "198.51.100.0/24", "TEAM_MODEL_EGRESS_PORT": "443",
+    "TEAM_TOOLS_GROUP_ID": "00000000-0000-4000-8000-000000000000",
     "LLM_BASE_URL": "http://llm.example.invalid/v1", "LLM_MODEL_REASONING": "reasoner",
     "CHAT_CONDENSE_ENABLED": "true", "CHAT_MAX_TURNS": "10", "CHAT_MAX_PRIOR_TURN_CHARS": "1000",
     "CHAT_FOLLOWUP_ANCHOR_ENABLED": "false", "ANSWER_HIT_LIMIT": "8", "RETRIEVE_MAX_CHUNKS_PER_DOC": "3",
     "ANSWER_CODING_MODE_ENABLED": "true", "ANSWER_SPL_MODE_ENABLED": "true", "CHAT_IMAGES_ENABLED": "true", "LLM_IMAGE_TOKEN_RESERVE": "6144",
+    "ANSWER_SELECT_ENABLED": "true", "ANSWER_EXPAND_ENABLED": "true", "CHAT_IMAGE_MAX_BYTES": "5242880",
+    "CHAT_IMAGE_MAX_COUNT": "3", "CHAT_IMAGE_MAX_PIXELS": "4194304",
     "LLM_MAX_MODEL_LEN": "4096", "LLM_RESERVED_OUTPUT_TOKENS": "256",
     "LLM_THINKING_RESERVE_TOKENS_SIMPLE": "0", "LLM_THINKING_RESERVE_TOKENS_COMPLEX": "0",
     "LLM_REASONING_EFFORT_SIMPLE": "medium", "LLM_REASONING_EFFORT_COMPLEX": "medium",
@@ -105,16 +113,33 @@ MAXIMAL_INPUT = {
     "REQUEST_QUEUE_WAIT_S": "30", "REQUEST_MAX_BODY_BYTES": "25165824", "REQUEST_BODY_BUDGET_BYTES": "134217728",
     "RERANK_ENABLED": "true", "RERANK_BASE_URL": "http://rerank.example.invalid/v1",
     "GATEWAY_API_KEY_SECRET": "gw", "GATEWAY_API_KEY_SECRET_KEY": "key", "GATEWAY_CA_CONFIGMAP": "ca",
-    "CORPUS_PVC": "corpus", "INGEST_WORKERS": "2", "INGEST_WORK_SIZE": "10Gi", "INGEST_REINGEST": "true",
+    "CORPUS_PVC": "corpus", "INGEST_WORKERS": "2", "EMBED_REQUEST_MAX_CHARS": "32000", "EMBED_REQUEST_MAX_INPUTS": "8", "INGEST_WORK_SIZE": "10Gi", "INGEST_REINGEST": "true",
     "INGEST_RETIRE_DOCS": "doc", "INGEST_AUTHORIZE_FROM_CATALOG": "true", "CONTEXTUAL_EMBED_ENABLED": "true",
     "CONTEXT_LLM_BASE_URL": "http://context.example.invalid/v1", "CONTEXT_LLM_MODEL": "context",
     "QDRANT_PEER_URLS": "http://peer.example.invalid:6333", "QDRANT_SHARD_NUMBER": "1",
     "QDRANT_REPLICATION_FACTOR": "1", "QDRANT_WRITE_CONSISTENCY_FACTOR": "1",
     "QDRANT_DATA_SIZE": "1Gi", "QDRANT_SNAPSHOT_SIZE": "1Gi",
     **{f"{prefix}_{res}_{kind}": ("1" if res == "CPU" else "1Gi")
-       for prefix in ("QDRANT", "INGEST", "AGENT") for res in ("CPU", "MEMORY") for kind in ("REQUEST", "LIMIT")},
+       for prefix in ("QDRANT", "INGEST", "AGENT", "SPLUNK_GATEWAY") for res in ("CPU", "MEMORY") for kind in ("REQUEST", "LIMIT")},
     **{f"IMAGE_DIGEST_{role}": _DIGEST
        for role in ("AGENT", "INGEST", "OAUTH_PROXY", "OPENWEBUI", "OPENWEBUI_PROXY")},
+}
+
+
+# z/OS dataset reads (#1294, ADR-0012) refuse AGENT_ROUTE=true and extra agent
+# namespaces, which MAXIMAL_INPUT selects: a second input, the maximal one with
+# those two turned off and every z/OS block selected, adds the zosRead paths.
+ZOS_INPUT = {
+    "AGENT_ROUTE": "false", "AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES": "",
+    "ZOS_READ_ENABLED": "true", "ZOS_READ_DRY_RUN": "true", "ZOS_READ_SECRET": "zos",
+    "ZOS_BRIDGE_TOKEN_SECRET": "zos-bridge",
+    "ZOS_READ_AUDIT_SECRET": "zos-audit", "ZOS_READ_AUDIT_SECRET_KEY": "audit-key",
+    "ZOS_READ_APPROVED_ROLES": "users,admins", "ZOS_READ_DATASET_ALLOWLIST": "SYS1.PARMLIB(IEASYS00)",
+    "ZOS_READ_ENABLED_TOOLS": "dataset_read,job_status,jes_spool_read", "ZOS_READ_JES_JOBNAME_PREFIXES": "TEAM",
+    "ZOS_READ_JES_OWNER_PREFIXES": "TEAM", "ZOS_FTP_HOST": "zos.example.invalid", "ZOS_FTP_HOST_IP": "192.0.2.30",
+    "ZOS_FTP_PORT": "21", "ZOS_FTP_PASSIVE_PORTS": "50000-50100", "ZOS_FTP_TRANSPORT_MODE": "ftps",
+    "ZOS_FTP_ENCODING": "latin-1",
+    **{f"ZOS_BRIDGE_{res}_{kind}": ("1" if res == "CPU" else "1Gi") for res in ("CPU", "MEMORY") for kind in ("REQUEST", "LIMIT")},
 }
 
 
@@ -254,21 +279,27 @@ def chart_values(root: Path) -> list[str]:
     with tempfile.TemporaryDirectory() as scratch:
         environment = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "PYTHONPATH": str(root),
                        "ROUTE_DESTINATION_CA_FILE": str(root / ROUTE_CA),
-                       "OPENWEBUI_IDP_CA_FILE": str(root / IDP_CA)}
+                       "OPENWEBUI_IDP_CA_FILE": str(root / IDP_CA),
+                       # The Splunk gateway's site files (#1077): a synthetic config and a loadable CA.
+                       "SPLUNK_GATEWAY_CONFIG_FILE": str(root / SPLUNK_CONFIG),
+                       "SPLUNK_GATEWAY_CA_FILE": str(root / IDP_CA),
+                       # The z/OS bridge's site CA (#1294): the same loadable certificate.
+                       "ZOS_FTP_CA_FILE": str(root / IDP_CA)}
         # A key the tree retires refuses: leave it out, as an operator would.
         retired = retired_keys(root)
         environment.update({key: value for key, value in MAXIMAL_INPUT.items() if key not in retired})
-        out = Path(scratch) / "values.yaml"
-        mapped = subprocess.run([sys.executable, "-m", "scripts.airgap.map_values", "--out", str(out)],
-                                cwd=root, env=environment, capture_output=True, text=True, check=False)
-        if mapped.returncode != 0:
-            raise ValueError("map_values.py refused the maximal input: " + mapped.stderr.strip()[-400:])
-        values = yaml.safe_load(out.read_text(encoding="utf-8"))
+        app: set[str] = set()
+        for label, selected in (("maximal", environment), ("z/OS", {**environment, **ZOS_INPUT})):
+            out = Path(scratch) / "values.yaml"
+            mapped = subprocess.run([sys.executable, "-m", "scripts.airgap.map_values", "--out", str(out)],
+                                    cwd=root, env=selected, capture_output=True, text=True, check=False)
+            if mapped.returncode != 0:
+                raise ValueError(f"map_values.py refused the {label} input: " + mapped.stderr.strip()[-400:])
+            app |= {path[1:] for path in _leaf_paths(yaml.safe_load(out.read_text(encoding="utf-8")), "")}
         sizing = subprocess.run([sys.executable, "-m", "scripts.airgap.model_config", "--qdrant-sizing"],
                                 cwd=root, env=environment, capture_output=True, text=True, check=False)
         if sizing.returncode != 0:
             raise ValueError("model_config.py --qdrant-sizing refused the maximal input")
-    app = [path[1:] for path in _leaf_paths(values, "")]
     deploy = (root / DEPLOY).read_text(encoding="utf-8")
     # --set and --set-string, with list indices (imagePullSecrets[0].name) and null forms.
     qdrant = set(re.findall(r'--set(?:-string)? "?([A-Za-z][A-Za-z0-9_.\[\]]*)=', deploy))

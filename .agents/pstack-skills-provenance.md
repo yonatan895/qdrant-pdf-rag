@@ -8,6 +8,11 @@
 - Authority: the maintainer's 2026-10-16 request to review `pstack/skills` and
   integrate the fitting ones; selection and exclusions recorded in
   [issue #765](https://github.com/yonatan895/qdrant-pdf-rag/issues/765).
+  The maintainer's 2026-11-28 request for a self-sustaining testing,
+  iteration and verification loop added ten skills at the same pin and
+  reversed the #765 exclusions of `correct`, `reflect` and the
+  verification pair; selection, exclusions and compatibility rules are in
+  [issue #1403](https://github.com/yonatan895/qdrant-pdf-rag/issues/1403).
 
 ## Selected paths
 
@@ -26,14 +31,27 @@ The context checker validates the union of this allowlist and the independent
 - principle-explain-the-number
 - principle-attack-the-premise
 - principle-make-operations-idempotent
+- create-verification-skill
+- maintain-verification-skill
+- correct
+- reflect
+- show-me-your-work
+- principle-prove-it-works
+- principle-encode-lessons-in-structure
+- principle-build-the-lever
+- principle-sequence-verifiable-units
+- principle-separate-before-serializing-shared-state
 <!-- skills-allowlist:end -->
 
 Read skills on demand. Upstream links and names for pstack skills, playbooks,
 models or subagent rules that are not vendored here (`how`, `why`, `arena`,
-`unslop`, `poteto-mode` playbooks, other `principle-*` skills) do not resolve
-to installed content; each entry point names the local owner that replaces them.
-The upstream `disable-model-invocation` field is Cursor-specific and has no
-effect here. Root instructions and runtime/deployment behavior are unchanged.
+`unslop`, `poteto-mode` and its playbooks, `principle-*` skills absent from
+the allowlist) do not resolve to installed content; each entry point names the
+local owner that replaces them. Upstream `.cursor/` and `~/.cursor/` paths,
+`plugins/cache/` and `agent-transcripts/` do not apply either. The upstream
+`disable-model-invocation` field is Cursor-specific and has no effect here.
+The vendored `show-me-your-work/scripts/log.sh` helper is run only on explicit
+invocation; no lane installs or executes it. Root instructions and runtime/deployment behavior are unchanged.
 
 ## Updating
 

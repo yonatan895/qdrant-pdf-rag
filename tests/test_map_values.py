@@ -39,8 +39,25 @@ OPENWEBUI_KEYS = [
     "OPENWEBUI_IDP_CA_FILE", "OPENWEBUI_OIDC_SCOPES", "OPENWEBUI_OIDC_EMAIL_CLAIM",
     "OPENWEBUI_OIDC_USERNAME_CLAIM", "OPENWEBUI_RATINGS_ENABLED",
 ]
+TEAM_TOOLS_KEYS = [
+    "TEAM_TOOLS_GROUP_ID", "TEAM_MODEL_EGRESS_CIDRS", "TEAM_MODEL_EGRESS_PORT", "SPLUNK_GATEWAY_ENABLED",
+    "SPLUNK_GATEWAY_AUTH_MODE", "SPLUNK_GATEWAY_SECRET", "SPLUNK_GATEWAY_CONFIG_FILE", "SPLUNK_GATEWAY_CA_FILE",
+    "SPLUNK_EGRESS_CIDRS", "SPLUNK_EGRESS_PORT", "SPLUNK_GATEWAY_IDP_EGRESS_CIDRS", "SPLUNK_GATEWAY_IDP_EGRESS_PORT",
+    "SPLUNK_GATEWAY_CPU_REQUEST", "SPLUNK_GATEWAY_MEMORY_REQUEST", "SPLUNK_GATEWAY_CPU_LIMIT",
+    "SPLUNK_GATEWAY_MEMORY_LIMIT", "GATEWAY_BASE_URL",
+]
+ZOS_KEYS = (
+    "ZOS_READ_ENABLED", "ZOS_READ_DRY_RUN", "ZOS_READ_SECRET", "ZOS_READ_AUDIT_SECRET", "ZOS_READ_AUDIT_SECRET_KEY",
+    "ZOS_READ_APPROVED_ROLES",
+    "ZOS_READ_DATASET_ALLOWLIST", "ZOS_READ_ENABLED_TOOLS", "ZOS_READ_JES_JOBNAME_PREFIXES",
+    "ZOS_READ_JES_OWNER_PREFIXES", "ZOS_FTP_HOST", "ZOS_FTP_PORT", "ZOS_FTP_HOST_IP", "ZOS_FTP_PASSIVE_PORTS",
+    "ZOS_FTP_TRANSPORT_MODE", "ZOS_FTP_PLAIN_ACCEPTED", "ZOS_FTP_CA_FILE", "ZOS_FTP_ENCODING",
+    "ZOS_BRIDGE_CPU_REQUEST", "ZOS_BRIDGE_MEMORY_REQUEST", "ZOS_BRIDGE_CPU_LIMIT", "ZOS_BRIDGE_MEMORY_LIMIT",
+)
 MAPPER_KEYS = [
     *OPENWEBUI_KEYS,
+    *TEAM_TOOLS_KEYS,
+    *ZOS_KEYS,
     "INTERNAL_REGISTRY", "REGISTRY_INTERNAL", "NAMESPACE", "OPENSHIFT_NAMESPACE",
     "QDRANT_RELEASE", "IMAGE_SHA", "EMBED_BASE_URL", "VLLM_BASE_URL",
     "EMBED_MODEL", "DENSE_DIM", "EMBED_MODEL_REVISION",
@@ -50,7 +67,9 @@ MAPPER_KEYS = [
     "LLM_REASONING_EFFORT_SIMPLE", "LLM_REASONING_EFFORT_COMPLEX", "LLM_REASONING_EFFORTS", "LLM_STREAM",
     "LLM_EXTRA_BODY", "LLM_EFFORT_TRANSPORT", "LLM_TOKEN_COUNT_SOURCE", "CHAT_MAX_PRIOR_TURN_CHARS", "CHAT_MAX_TURNS",
     "CHAT_FOLLOWUP_ANCHOR_ENABLED", "ANSWER_HIT_LIMIT", "RETRIEVE_MAX_CHUNKS_PER_DOC", "ANSWER_CODING_MODE_ENABLED", "CHAT_IMAGES_ENABLED",
-    "LLM_IMAGE_TOKEN_RESERVE", "REQUEST_DEADLINE_S", "REQUEST_MAX_CONCURRENT", "REQUEST_QUEUE_MAX", "REQUEST_QUEUE_WAIT_S",
+    "LLM_IMAGE_TOKEN_RESERVE", "ANSWER_SELECT_ENABLED", "ANSWER_EXPAND_ENABLED", "CHAT_IMAGE_MAX_BYTES",
+    "CHAT_IMAGE_MAX_COUNT", "CHAT_IMAGE_MAX_PIXELS",
+    "REQUEST_DEADLINE_S", "REQUEST_MAX_CONCURRENT", "REQUEST_QUEUE_MAX", "REQUEST_QUEUE_WAIT_S",
     "REQUEST_MAX_BODY_BYTES", "REQUEST_BODY_BUDGET_BYTES",
     "RERANK_ENABLED", "RERANK_BASE_URL", "RERANK_MODEL", "RERANK_ENDPOINT_ORDER",
     "GATEWAY_API_KEY_SECRET", "GATEWAY_API_KEY_SECRET_KEY", "GATEWAY_CA_CONFIGMAP", "PULL_SECRET",
@@ -61,6 +80,7 @@ MAPPER_KEYS = [
     "FEEDBACK_ENABLED", "FEEDBACK_SECRET", "FEEDBACK_STORAGE_SIZE", "FEEDBACK_RETENTION_DAYS",
     "IMAGE_DIGEST_AGENT", "IMAGE_DIGEST_INGEST", "IMAGE_DIGEST_OPENOBSERVE", "IMAGE_DIGEST_OTELCOL", "IMAGE_DIGEST_OAUTH_PROXY",
     "STORAGE_CLASS", "CORPUS_PVC", "INGEST_WORKERS", "INGEST_WORK_SIZE",
+    "EMBED_REQUEST_MAX_CHARS", "EMBED_REQUEST_MAX_INPUTS",
     "INGEST_CPU_REQUEST", "INGEST_MEMORY_REQUEST", "INGEST_CPU_LIMIT", "INGEST_MEMORY_LIMIT",
     "AGENT_CPU_REQUEST", "AGENT_MEMORY_REQUEST", "AGENT_CPU_LIMIT", "AGENT_MEMORY_LIMIT",
     "QDRANT_DATA_SIZE", "QDRANT_SNAPSHOT_SIZE", "QDRANT_CPU_REQUEST", "QDRANT_MEMORY_REQUEST",
@@ -385,6 +405,50 @@ def test_ingest_enabled_block_and_tricky_retire(monkeypatch, mapper_env):
     assert ing["authorizeFromCatalog"] is False, "the catalog authority is off by default"
 
 
+def _rendered_ingest_env(values_path: Path) -> dict:
+    rendered = subprocess.run(
+        [str(REPO / ".tools/bin/helm"), "template", "app", str(CHART), "-f", str(values_path),
+         "--namespace", "ns", "--show-only", "templates/ingest-job.yaml"],
+        capture_output=True, text=True, check=False,
+    )
+    assert rendered.returncode == 0, rendered.stderr
+    containers = yaml.safe_load(rendered.stdout)["spec"]["template"]["spec"]["containers"]
+    ingest = next(c for c in containers if c["name"] == "ingest")
+    return {entry["name"]: entry.get("value") for entry in ingest["env"]}
+
+
+def test_embed_request_bounds_reach_rendered_ingest_job(monkeypatch, mapper_env):
+    """Issue #1406: the dense embed request bounds cross the mapper into the
+    ingest Job exactly; unset keeps them out of values and env so the
+    Settings defaults apply; the mapper's limits are the Settings limits."""
+    from scripts.airgap import model_config
+
+    from mainframe_rag.config import Settings
+
+    monkeypatch.setenv("CORPUS_PVC", "corpus-pvc")
+    monkeypatch.setenv("GATEWAY_API_KEY_SECRET", "gw-keys")
+    result, output = mapper_env()
+    assert result.returncode == 0, result.stderr
+    assert not {"embedRequestMaxChars", "embedRequestMaxInputs"} & set(load_values(output)["ingest"])
+    env = _rendered_ingest_env(output)
+    assert not {"EMBED_REQUEST_MAX_CHARS", "EMBED_REQUEST_MAX_INPUTS"} & set(env)
+
+    selected = {"EMBED_REQUEST_MAX_CHARS": "32000", "EMBED_REQUEST_MAX_INPUTS": "8"}
+    for name, value in selected.items():
+        monkeypatch.setenv(name, value)
+    result, output = mapper_env()
+    assert result.returncode == 0, result.stderr
+    ingest = load_values(output)["ingest"]
+    assert (ingest["embedRequestMaxChars"], ingest["embedRequestMaxInputs"]) == (32000, 8)
+    env = _rendered_ingest_env(output)
+    assert {name: env.get(name) for name in selected} == selected
+    for name, setting in (("EMBED_REQUEST_MAX_CHARS", "embed_request_max_chars"),
+                          ("EMBED_REQUEST_MAX_INPUTS", "embed_request_max_inputs")):
+        bounds = {type(m).__name__: m for m in Settings.model_fields[setting].metadata}
+        _field, low, high = model_config.INGEST_INTEGER_FIELDS[name]
+        assert (low, high) == (bounds["Ge"].ge, bounds["Le"].le)
+
+
 @pytest.mark.parametrize("retire", ["SA22-0000-00@ibm|zos|2.5|abc", ""])
 def test_authorize_from_catalog_maps_only_with_retire_docs(monkeypatch, mapper_env, retire):
     """Issue #1005 (option B): INGEST_AUTHORIZE_FROM_CATALOG maps to
@@ -446,6 +510,23 @@ def test_without_ingest_job_mode(monkeypatch, mapper_env):
     r, out = mapper_env("--without-ingest-job")
     assert r.returncode == 0, r.stderr
     assert load_values(out)["ingest"]["enabled"] is False
+
+
+def test_generations_mode_never_enables_the_ingest_job(monkeypatch, mapper_env):
+    """Issue #1373: --generations-arg renders Job generations, never ingest."""
+    monkeypatch.setenv("CORPUS_PVC", "corpus-pvc")
+    monkeypatch.setenv("QDRANT_PEER_URLS", "http://p0:6333,http://p1:6333")
+    r, out = mapper_env("--generations-arg", "list", "--generations-arg", "--keep", "--generations-arg", "2")
+    assert r.returncode == 0, r.stderr
+    ingest = load_values(out)["ingest"]
+    assert ingest["enabled"] is False and ingest["corpusPVC"] == ""
+    assert ingest["generations"] == {"args": ["list", "--keep", "2"]}
+    assert ingest["peerUrls"] == "http://p0:6333,http://p1:6333"
+    r, _ = mapper_env("--without-ingest-job", "--generations-arg", "list")
+    assert r.returncode == 1 and "exclusive" in r.stderr
+    # Data disposal has no site path in this release (#1373 PR 2).
+    r, out = mapper_env("--generations-arg", "dispose", "--generations-arg", "--execute")
+    assert r.returncode == 1 and "only list or dispose-snapshots" in r.stderr
 
 
 def test_no_secret_material_leaks(monkeypatch, mapper_env):
@@ -602,6 +683,17 @@ def test_chat_images_operator_mapping(monkeypatch, mapper_env, raw, want):
     assert mapped(mapper_env)["models"]["reasoning"].get("chatImagesEnabled") is want
 
 
+@pytest.mark.parametrize("name,field", [("ANSWER_SELECT_ENABLED", "answerSelectEnabled"),
+                                        ("ANSWER_EXPAND_ENABLED", "answerExpandEnabled")])
+@pytest.mark.parametrize("raw,want", [("", None), ("false", False), ("0", False), ("true", True)])
+def test_answer_select_and_expand_operator_mapping(monkeypatch, mapper_env, name, field, raw, want):
+    """Issue #1368: unset writes no key (the pod keeps the on default); an
+    explicit boolean, the one-line `false` of an ablation arm included, is
+    carried to its models.reasoning value."""
+    monkeypatch.setenv(name, raw)
+    assert mapped(mapper_env)["models"]["reasoning"].get(field) is want
+
+
 @pytest.mark.parametrize("anchor,condense", [("true", "true"), ("1", "yes")])
 def test_condense_and_anchor_together_fail_without_artifact(monkeypatch, mapper_env, anchor, condense):
     """Issue #1268: the follow-up modes are exclusive; the mapper refuses the
@@ -655,13 +747,16 @@ def test_chat_history_limits_reach_rendered_agent(monkeypatch, mapper_env):
 
 def test_answer_depth_reaches_rendered_agent(monkeypatch, mapper_env):
     """Issue #1191: the retrieval depth inputs cross the mapper into the pod
-    exactly; the limits the mapper enforces are the Settings limits."""
+    exactly; the limits the mapper enforces are the Settings limits. #1368:
+    so do the selection and expansion switches and the agent's image limits."""
     from scripts.airgap import model_config
 
     from mainframe_rag.config import Settings
 
     selected = {"ANSWER_HIT_LIMIT": "16", "RETRIEVE_MAX_CHUNKS_PER_DOC": "5",
-                "LLM_IMAGE_TOKEN_RESERVE": "8192"}
+                "LLM_IMAGE_TOKEN_RESERVE": "8192", "ANSWER_SELECT_ENABLED": "false",
+                "ANSWER_EXPAND_ENABLED": "false", "CHAT_IMAGE_MAX_BYTES": "2097152",
+                "CHAT_IMAGE_MAX_COUNT": "2", "CHAT_IMAGE_MAX_PIXELS": "1048576"}
     for name, value in selected.items():
         monkeypatch.setenv(name, value)
     result, output = mapper_env()
@@ -669,6 +764,9 @@ def test_answer_depth_reaches_rendered_agent(monkeypatch, mapper_env):
     reasoning = load_values(output)["models"]["reasoning"]
     assert (reasoning["answerHitLimit"], reasoning["retrieveMaxChunksPerDoc"],
             reasoning["imageTokenReserve"]) == (16, 5, 8192)
+    assert (reasoning["answerSelectEnabled"], reasoning["answerExpandEnabled"],
+            reasoning["chatImageMaxBytes"], reasoning["chatImageMaxCount"],
+            reasoning["chatImageMaxPixels"]) == (False, False, 2097152, 2, 1048576)
     rendered = subprocess.run(
         [str(REPO / ".tools/bin/helm"), "template", "app", str(CHART), "-f", str(output),
          "--namespace", "ns", "--show-only", "templates/agent-deployment.yaml"],
@@ -680,7 +778,10 @@ def test_answer_depth_reaches_rendered_agent(monkeypatch, mapper_env):
     assert {name: actual.get(name) for name in selected} == selected
     for name, setting in (("ANSWER_HIT_LIMIT", "answer_hit_limit"),
                           ("RETRIEVE_MAX_CHUNKS_PER_DOC", "retrieve_max_chunks_per_doc"),
-                          ("LLM_IMAGE_TOKEN_RESERVE", "llm_image_token_reserve")):
+                          ("LLM_IMAGE_TOKEN_RESERVE", "llm_image_token_reserve"),
+                          ("CHAT_IMAGE_MAX_BYTES", "chat_image_max_bytes"),
+                          ("CHAT_IMAGE_MAX_COUNT", "chat_image_max_count"),
+                          ("CHAT_IMAGE_MAX_PIXELS", "chat_image_max_pixels")):
         bounds = {type(m).__name__: m for m in Settings.model_fields[setting].metadata}
         _field, low, high = model_config.REASONING_INTEGER_FIELDS[name]
         assert (low, high) == (bounds["Ge"].ge, bounds["Le"].le)
@@ -741,6 +842,14 @@ def test_selected_model_budgets_reach_rendered_agent(monkeypatch, mapper_env, st
     ("CHAT_FOLLOWUP_ANCHOR_ENABLED", "unsupported-private-value"),
     ("ANSWER_CODING_MODE_ENABLED", "unsupported-private-value"),
     ("CHAT_IMAGES_ENABLED", "unsupported-private-value"),
+    ("ANSWER_SELECT_ENABLED", "unsupported-private-value"),
+    ("ANSWER_EXPAND_ENABLED", "unsupported-private-value"),
+    ("CHAT_IMAGE_MAX_BYTES", "1023"), ("CHAT_IMAGE_MAX_BYTES", "20971521"),
+    ("CHAT_IMAGE_MAX_BYTES", "5MiB"), ("CHAT_IMAGE_MAX_COUNT", "0"), ("CHAT_IMAGE_MAX_COUNT", "9"),
+    ("CHAT_IMAGE_MAX_PIXELS", "4095"), ("CHAT_IMAGE_MAX_PIXELS", "33554433"),
+    ("EMBED_REQUEST_MAX_CHARS", "999"), ("EMBED_REQUEST_MAX_CHARS", "1000001"),
+    ("EMBED_REQUEST_MAX_CHARS", "48000.0"), ("EMBED_REQUEST_MAX_INPUTS", "0"),
+    ("EMBED_REQUEST_MAX_INPUTS", "257"),
 ])
 def test_model_budget_invalid_selection_fails_without_artifact(monkeypatch, mapper_env, name, bad):
     monkeypatch.setenv(name, bad)
@@ -941,7 +1050,9 @@ def test_empty_model_budget_inputs_preserve_application_defaults(monkeypatch, ma
                  "LLM_REASONING_EFFORT_SIMPLE", "LLM_REASONING_EFFORT_COMPLEX", "LLM_REASONING_EFFORTS",
                  "LLM_STREAM", "LLM_TOKEN_COUNT_SOURCE", "CHAT_MAX_PRIOR_TURN_CHARS", "CHAT_MAX_TURNS",
                  "CHAT_FOLLOWUP_ANCHOR_ENABLED", "ANSWER_HIT_LIMIT", "RETRIEVE_MAX_CHUNKS_PER_DOC", "ANSWER_CODING_MODE_ENABLED",
-                 "CHAT_IMAGES_ENABLED", "LLM_IMAGE_TOKEN_RESERVE"):
+                 "CHAT_IMAGES_ENABLED", "LLM_IMAGE_TOKEN_RESERVE", "ANSWER_SELECT_ENABLED",
+                 "ANSWER_EXPAND_ENABLED", "CHAT_IMAGE_MAX_BYTES", "CHAT_IMAGE_MAX_COUNT",
+                 "CHAT_IMAGE_MAX_PIXELS"):
         monkeypatch.setenv(name, "")
     result, output = mapper_env()
     assert result.returncode == 0, result.stderr
@@ -1806,3 +1917,582 @@ def test_vllm_base_url_migration_names_the_v1_suffix():
         "then remove it"
     ) in str(caught.value)
     assert "http://vllm:8000" not in str(caught.value)
+
+
+
+# --------------------------------------- Team tools: Splunk gateway (#1077)
+
+SPLUNK_CA_MOUNT = "/etc/mainframe-rag/splunk-gateway/ca-bundle.crt"
+TEAM_GROUP = "0f8fad5b-d9cb-469f-a165-70867728950e"
+# A marker only the site files carry: no refusal may echo file content.
+PRIVATE_MARKER = "private-site-text-7731"
+
+
+def _gateway_doc(**top) -> dict:
+    doc = {"gateway": "splunk",
+           "backend": {"base_url": "https://splunk.example.test:8089", "ca_file": SPLUNK_CA_MOUNT,
+                       "allowed_indexes": ["main"], "templates": [], "tool_name": PRIVATE_MARKER}}
+    doc.update(top)
+    return doc
+
+
+def _splunk_env(monkeypatch, tmp_path, *, config: dict | bytes | None = None, ca: str | bytes | None = None,
+                **env) -> tuple[Path, Path]:
+    """Open WebUI on plus an enabled bearer-mode gateway; env overrides (None unsets)."""
+    _owui_env(monkeypatch, tmp_path)
+    config_file, ca_file = tmp_path / "splunk-gateway.json", tmp_path / "splunk-ca.pem"
+    raw = config if isinstance(config, bytes) else json.dumps(_gateway_doc() if config is None else config).encode()
+    config_file.write_bytes(raw)
+    if ca is None:
+        ca = _real_ca(tmp_path, "splunk-ca")[0]
+    ca_file.write_bytes(ca if isinstance(ca, bytes) else ca.encode())
+    selected = {
+        "SPLUNK_GATEWAY_ENABLED": "true", "SPLUNK_GATEWAY_AUTH_MODE": "bearer",
+        "SPLUNK_GATEWAY_SECRET": "splunk-gw", "SPLUNK_GATEWAY_CONFIG_FILE": str(config_file),
+        "SPLUNK_GATEWAY_CA_FILE": str(ca_file), "SPLUNK_EGRESS_CIDRS": "192.0.2.10/32",
+        "TEAM_MODEL_EGRESS_CIDRS": "198.51.100.0/24", "LLM_MODEL_REASONING": "reasoner",
+        "LLM_BASE_URL": "https://llm.example.test/v1", "GATEWAY_API_KEY_SECRET": "gw-keys", **env,
+    }
+    for key, value in selected.items():
+        if value is None:
+            monkeypatch.delenv(key, raising=False)
+        else:
+            monkeypatch.setenv(key, value)
+    return config_file, ca_file
+
+
+def test_team_tools_off_emits_nothing_and_writes_byte_identical_values(monkeypatch, mapper_env, tmp_path):
+    """Default off: no teamTools block. An explicit false with every other team
+    key set (files that do not even exist) writes the same bytes as unset."""
+    r, out = mapper_env()
+    assert r.returncode == 0, r.stderr
+    unset = out.read_bytes()
+    assert b"teamTools" not in unset
+    for key, value in {
+        "SPLUNK_GATEWAY_ENABLED": "false", "SPLUNK_GATEWAY_AUTH_MODE": "bearer", "SPLUNK_GATEWAY_SECRET": "splunk-gw",
+        "SPLUNK_GATEWAY_CONFIG_FILE": str(tmp_path / "absent.json"), "SPLUNK_GATEWAY_CA_FILE": str(tmp_path / "absent.pem"),
+        "SPLUNK_EGRESS_CIDRS": "192.0.2.10/32", "SPLUNK_EGRESS_PORT": "8089", "TEAM_MODEL_EGRESS_CIDRS": "198.51.100.0/24",
+        "TEAM_MODEL_EGRESS_PORT": "443", "SPLUNK_GATEWAY_IDP_EGRESS_CIDRS": "203.0.113.0/28", "TEAM_TOOLS_GROUP_ID": TEAM_GROUP,
+        "SPLUNK_GATEWAY_CPU_REQUEST": "100m", "SPLUNK_GATEWAY_MEMORY_LIMIT": "1Gi",
+    }.items():
+        monkeypatch.setenv(key, value)
+    r, out = mapper_env()
+    assert r.returncode == 0, r.stderr
+    assert out.read_bytes() == unset
+
+
+def test_team_tools_bearer_selection_emits_the_exact_block(monkeypatch, mapper_env, tmp_path):
+    config_file, ca_file = _splunk_env(monkeypatch, tmp_path, TEAM_TOOLS_GROUP_ID=TEAM_GROUP)
+    values = mapped(mapper_env)
+    assert values["teamTools"] == {
+        "groupId": TEAM_GROUP,
+        "model": {"egress": {"cidrs": ["198.51.100.0/24"], "port": 443}},
+        "splunk": {
+            "enabled": True, "authMode": "bearer", "secretName": "splunk-gw",
+            "config": config_file.read_text(), "caBundle": ca_file.read_text(),
+            "splunkEgress": {"cidrs": ["192.0.2.10/32"], "port": 8089},
+            "idpEgress": {"cidrs": [], "port": 443},
+            "resources": {"requests": {"cpu": "50m", "memory": "128Mi"}, "limits": {"cpu": "500m", "memory": "512Mi"}},
+        },
+    }
+    # The team model connection reuses the reasoning leg and the gateway key Secret.
+    assert values["models"]["reasoning"]["baseUrl"] == "https://llm.example.test/v1"
+    assert values["models"]["reasoning"]["model"] == "reasoner"
+    assert values["gateway"]["apiKeySecretName"] == "gw-keys"
+
+
+def test_team_tools_oidc_selection_carries_the_idp_egress_ports_and_sizing(monkeypatch, mapper_env, tmp_path):
+    doc = _gateway_doc(auth={"allowed_groups": ["splunk-users"]},
+                       token_exchange={"client_secret_env": "SPLUNK_GATEWAY_TOKEN_EXCHANGE_SECRET"},
+                       limits={"tool_timeout_s": 45}, backend={**_gateway_doc()["backend"], "timeout_s": 40})
+    _splunk_env(monkeypatch, tmp_path, config=doc, SPLUNK_GATEWAY_AUTH_MODE="oidc",
+                SPLUNK_GATEWAY_IDP_EGRESS_CIDRS="203.0.113.0/28, 203.0.113.64/28", SPLUNK_GATEWAY_IDP_EGRESS_PORT="8443",
+                SPLUNK_EGRESS_PORT="18089", TEAM_MODEL_EGRESS_PORT="4443", SPLUNK_GATEWAY_CPU_LIMIT="1",
+                SPLUNK_GATEWAY_MEMORY_REQUEST="256Mi")
+    splunk = mapped(mapper_env)["teamTools"]["splunk"]
+    assert splunk["authMode"] == "oidc" and splunk["idpEgress"] == {
+        "cidrs": ["203.0.113.0/28", "203.0.113.64/28"], "port": 8443}
+    assert splunk["splunkEgress"]["port"] == 18089
+    assert splunk["resources"] == {"requests": {"cpu": "50m", "memory": "256Mi"},
+                                   "limits": {"cpu": "1", "memory": "512Mi"}}
+    # An empty auth mode is the default (oidc), like the chart.
+    monkeypatch.setenv("SPLUNK_GATEWAY_AUTH_MODE", "")
+    assert mapped(mapper_env)["teamTools"]["splunk"]["authMode"] == "oidc"
+
+
+_BACKEND = _gateway_doc()["backend"]
+_MISSING = "SPLUNK_GATEWAY_ENABLED=true (bearer mode) but required inputs are missing: {}. " \
+           "Set them, or keep SPLUNK_GATEWAY_ENABLED=false"
+_TIMEOUT = ("SPLUNK_GATEWAY_CONFIG_FILE backend.timeout_s must be above 0, below 60 and below "
+            "limits.tool_timeout_s (defaults 50 and 60)")
+_CONFIG_SHAPE = "SPLUNK_GATEWAY_CONFIG_FILE must hold one JSON object with unique, nonempty keys"
+_CA_SHAPE = ("SPLUNK_GATEWAY_CA_FILE must hold only PEM certificates that load "
+             "(-----BEGIN CERTIFICATE----- blocks, no key or other text)")
+
+
+@pytest.mark.parametrize(("env", "config", "ca", "message"), [
+    ({"OPENWEBUI_ENABLED": "false"}, None, None,
+     "SPLUNK_GATEWAY_ENABLED=true requires OPENWEBUI_ENABLED=true: team tools are reached only through Open WebUI"),
+    ({"SPLUNK_GATEWAY_SECRET": None}, None, None, _MISSING.format("SPLUNK_GATEWAY_SECRET")),
+    ({"SPLUNK_GATEWAY_CONFIG_FILE": None, "SPLUNK_GATEWAY_CA_FILE": None}, None, None,
+     _MISSING.format("SPLUNK_GATEWAY_CONFIG_FILE, SPLUNK_GATEWAY_CA_FILE")),
+    ({"SPLUNK_EGRESS_CIDRS": None, "TEAM_MODEL_EGRESS_CIDRS": None}, None, None,
+     _MISSING.format("SPLUNK_EGRESS_CIDRS, TEAM_MODEL_EGRESS_CIDRS")),
+    ({"LLM_MODEL_REASONING": None, "LLM_BASE_URL": None, "GATEWAY_API_KEY_SECRET": None}, None, None,
+     _MISSING.format("LLM_MODEL_REASONING, LLM_BASE_URL (or GATEWAY_BASE_URL), GATEWAY_API_KEY_SECRET")),
+    ({"SPLUNK_GATEWAY_AUTH_MODE": "oidc"}, _gateway_doc(auth={"allowed_groups": ["g"]}), None,
+     ("SPLUNK_GATEWAY_ENABLED=true (oidc mode) but required inputs are missing: SPLUNK_GATEWAY_IDP_EGRESS_CIDRS. "
+      "Set them, or keep SPLUNK_GATEWAY_ENABLED=false")),
+    ({"SPLUNK_GATEWAY_AUTH_MODE": "Bearer"}, None, None, "SPLUNK_GATEWAY_AUTH_MODE must be oidc or bearer"),
+    ({"SPLUNK_GATEWAY_AUTH_MODE": "mtls"}, None, None, "SPLUNK_GATEWAY_AUTH_MODE must be oidc or bearer"),
+    ({"TEAM_TOOLS_GROUP_ID": "team-splunk-users"}, None, None,
+     "TEAM_TOOLS_GROUP_ID must be an Open WebUI group id (a lowercase UUID)"),
+    ({"TEAM_TOOLS_GROUP_ID": TEAM_GROUP.upper()}, None, None,
+     "TEAM_TOOLS_GROUP_ID must be an Open WebUI group id (a lowercase UUID)"),
+    ({"SPLUNK_GATEWAY_SECRET": "Splunk_GW"}, None, None, "SPLUNK_GATEWAY_SECRET must be a DNS-subdomain Secret name"),
+    ({"SPLUNK_EGRESS_CIDRS": "192.0.2.300/32"}, None, None, "SPLUNK_EGRESS_CIDRS must be comma-separated IPv4 CIDRs"),
+    ({"TEAM_MODEL_EGRESS_CIDRS": "198.51.100.0/24,198.51.100.0/24"}, None, None,
+     "TEAM_MODEL_EGRESS_CIDRS must not repeat a CIDR"),
+    ({"SPLUNK_GATEWAY_IDP_EGRESS_CIDRS": "idp.example.test"}, None, None,
+     "SPLUNK_GATEWAY_IDP_EGRESS_CIDRS must be comma-separated IPv4 CIDRs"),
+    ({"SPLUNK_EGRESS_PORT": "70000"}, None, None, "SPLUNK_EGRESS_PORT must be a TCP port from 1 to 65535"),
+    ({"TEAM_MODEL_EGRESS_PORT": "https"}, None, None, "TEAM_MODEL_EGRESS_PORT must be a TCP port from 1 to 65535"),
+    ({"SPLUNK_GATEWAY_CPU_REQUEST": "600m"}, None, None,
+     "SPLUNK_GATEWAY_CPU_LIMIT must not be below SPLUNK_GATEWAY_CPU_REQUEST"),
+    ({"SPLUNK_GATEWAY_MEMORY_LIMIT": "lots"}, None, None,
+     "SPLUNK_GATEWAY_MEMORY_LIMIT must be a positive quantity with a unit (Ki, Mi, Gi or Ti)"),
+    # Shapes are checked while the gateway is off too: a typo fails today.
+    ({"SPLUNK_GATEWAY_ENABLED": "false", "TEAM_TOOLS_GROUP_ID": "team-splunk-users"}, None, None,
+     "TEAM_TOOLS_GROUP_ID must be an Open WebUI group id (a lowercase UUID)"),
+    ({"SPLUNK_GATEWAY_ENABLED": "maybe"}, None, None, "SPLUNK_GATEWAY_ENABLED must be true/false"),
+    ({"SPLUNK_GATEWAY_CONFIG_FILE": "/nonexistent/private-site-text-7731.json"}, None, None,
+     "SPLUNK_GATEWAY_CONFIG_FILE is unreadable (a UTF-8 text file is required)"),
+    ({}, b"\xff\xfe" + PRIVATE_MARKER.encode(), None,
+     "SPLUNK_GATEWAY_CONFIG_FILE is unreadable (a UTF-8 text file is required)"),
+    ({}, b"  \n", None, "SPLUNK_GATEWAY_CONFIG_FILE is blank"),
+    ({}, PRIVATE_MARKER.encode(), None, _CONFIG_SHAPE),
+    ({}, json.dumps([_gateway_doc()]).encode(), None, _CONFIG_SHAPE),
+    ({}, ('{"gateway": "splunk", "gateway": "' + PRIVATE_MARKER + '"}').encode(), None, _CONFIG_SHAPE),
+    ({}, _gateway_doc(gateway="gitlab"), None, 'SPLUNK_GATEWAY_CONFIG_FILE must set "gateway" to "splunk"'),
+    ({}, _gateway_doc(backend={**_BACKEND, "ca_file": "/etc/" + PRIVATE_MARKER}), None,
+     ("SPLUNK_GATEWAY_CONFIG_FILE backend.ca_file must be /etc/mainframe-rag/splunk-gateway/ca-bundle.crt "
+      "(where the chart mounts SPLUNK_GATEWAY_CA_FILE)")),
+    ({}, {k: v for k, v in _gateway_doc().items() if k != "backend"}, None,
+     "SPLUNK_GATEWAY_CONFIG_FILE backend.ca_file must be"),
+    ({}, _gateway_doc(backend={**_BACKEND, "timeout_s": 60}), None, _TIMEOUT),
+    ({}, _gateway_doc(backend={**_BACKEND, "timeout_s": 0}), None, _TIMEOUT),
+    ({}, _gateway_doc(backend={**_BACKEND, "timeout_s": "50"}), None, _TIMEOUT),
+    ({}, _gateway_doc(backend={**_BACKEND, "timeout_s": True}), None, _TIMEOUT),
+    # The default 50 s backend timeout must stay below a lowered tool deadline.
+    ({}, _gateway_doc(limits={"tool_timeout_s": 50}), None, _TIMEOUT),
+    ({}, _gateway_doc(limits={"tool_timeout_s": -1}), None,
+     "SPLUNK_GATEWAY_CONFIG_FILE limits.tool_timeout_s must be a positive number"),
+    ({}, _gateway_doc(limits=[PRIVATE_MARKER]), None, "SPLUNK_GATEWAY_CONFIG_FILE limits must be an object"),
+    ({"SPLUNK_GATEWAY_AUTH_MODE": "oidc", "SPLUNK_GATEWAY_IDP_EGRESS_CIDRS": "203.0.113.0/28"}, None, None,
+     'SPLUNK_GATEWAY_CONFIG_FILE must have an "auth" object in oidc mode (SPLUNK_GATEWAY_AUTH_MODE)'),
+    ({}, _gateway_doc(token_exchange={"client_secret_env": PRIVATE_MARKER}), None,
+     "SPLUNK_GATEWAY_CONFIG_FILE token_exchange.client_secret_env must be SPLUNK_GATEWAY_TOKEN_EXCHANGE_SECRET"),
+    ({}, None, "  \n", "SPLUNK_GATEWAY_CA_FILE is blank"),
+    ({}, None, PRIVATE_MARKER + "\n", _CA_SHAPE),
+    ({}, None, "-----BEGIN CERTIFICATE-----\nQUJDREVGR0g=\n-----END CERTIFICATE-----\n", _CA_SHAPE),
+])
+def test_team_tools_refusals_are_fixed_and_write_nothing(monkeypatch, mapper_env, tmp_path, env, config, ca, message):
+    config_file, ca_file = _splunk_env(monkeypatch, tmp_path, config=config, ca=ca, **env)
+    r, out = mapper_env()
+    assert r.returncode != 0 and not out.exists()
+    assert message in r.stderr
+    # Fixed text: never a supplied value, a path or file content.
+    assert PRIVATE_MARKER not in r.stderr
+    assert str(config_file) not in r.stderr and str(ca_file) not in r.stderr
+    for value in env.values():
+        if value and value not in ("oidc", "false", "true"):
+            assert value not in r.stderr, value
+
+
+def test_team_tools_private_key_as_ca_is_refused_without_echo(monkeypatch, mapper_env, tmp_path):
+    good, key = _real_ca(tmp_path, "splunk-ca")
+    _splunk_env(monkeypatch, tmp_path, ca=good + key)
+    r, out = mapper_env()
+    assert r.returncode != 0 and not out.exists()
+    assert _CA_SHAPE in r.stderr
+    assert "PRIVATE" not in r.stderr and key.splitlines()[1] not in r.stderr
+
+
+# CRLF line endings, a non-ASCII letter, a character outside the BMP (JSON
+# would write a surrogate pair the chart's YAML reader refuses), a DEL and a
+# tab (as JSON whitespace: JSON strings may not hold one raw).
+_EXOTIC_CONFIG = ('{\r\n  "gateway": "splunk",\r\n  "backend": {"ca_file": "' + SPLUNK_CA_MOUNT + '",\r\n'
+                  '\t"base_url": "https://splunk.example.test:8089",\r\n'
+                  '    "description": "café \U0001F600 del\x7f end"}\r\n}\r\n')
+
+
+def test_team_tools_config_and_ca_round_trip_byte_exact(monkeypatch, mapper_env, tmp_path):
+    """The site files reach the values byte-for-byte: no line-ending
+    translation, no lost or rewritten characters; a two-certificate CA keeps
+    its order."""
+    ca_text = _real_ca(tmp_path, "splunk-root")[0] + _real_ca(tmp_path, "splunk-issuing")[0]
+    _splunk_env(monkeypatch, tmp_path, config=_EXOTIC_CONFIG.encode(), ca=ca_text)
+    r, out = mapper_env()
+    assert r.returncode == 0, r.stderr
+    raw = out.read_text(encoding="utf-8")
+    assert raw.isascii(), "the values file is ASCII (JSON-quoted strings)"
+    splunk = load_values(out)["teamTools"]["splunk"]
+    assert splunk["config"] == _EXOTIC_CONFIG
+    assert splunk["caBundle"] == ca_text
+
+
+@pytest.mark.skipif(shutil.which("helm") is None, reason="helm is required for the round-trip")
+def test_team_tools_mapper_to_helm_round_trip(monkeypatch, mapper_env, tmp_path):
+    """Producer to consumer: the files reach the gateway ConfigMap byte-exact
+    and the selection reaches the Deployment's Secret references."""
+    ca_text = _real_ca(tmp_path, "splunk-root")[0]
+    _splunk_env(monkeypatch, tmp_path, config=_EXOTIC_CONFIG.encode(), ca=ca_text, TEAM_TOOLS_GROUP_ID=TEAM_GROUP)
+    r, out = mapper_env()
+    assert r.returncode == 0, r.stderr
+    rendered = subprocess.run(["helm", "template", "app", str(CHART), "-f", str(out), "--namespace", "ns"],
+                              capture_output=True, text=True, cwd=REPO, check=False)
+    assert rendered.returncode == 0, rendered.stderr
+    docs = {(d["kind"], d["metadata"]["name"]): d for d in yaml.safe_load_all(rendered.stdout) if d}
+    data = docs["ConfigMap", "rag-splunk-gateway"]["data"]
+    assert data["config.json"] == _EXOTIC_CONFIG and data["ca-bundle.crt"] == ca_text
+    pod = docs["Deployment", "rag-splunk-gateway"]["spec"]["template"]["spec"]
+    env = {e["name"]: e for e in pod["containers"][0]["env"]}
+    assert env["SPLUNK_MCP_TOKEN"]["valueFrom"]["secretKeyRef"] == {"name": "splunk-gw", "key": "splunk-mcp-token"}
+    assert env["SPLUNK_GATEWAY_BEARER_SECRET"]["valueFrom"]["secretKeyRef"] == {
+        "name": "splunk-gw", "key": "bearer-secret"}
+    assert ("Service", "rag-splunk-gateway") in docs and ("NetworkPolicy", "rag-splunk-gateway") in docs
+
+
+def test_team_tools_sizing_defaults_mirror_the_chart_values():
+    from scripts.airgap.model_config import SIZING_DEFAULTS
+
+    assert SIZING_DEFAULTS["SPLUNK_GATEWAY"] == CHART_VALUES["teamTools"]["splunk"]["resources"]
+
+
+
+def test_team_tools_timeout_defaults_are_the_gateways_own():
+    """The mapper's timeout rule uses the gateway's defaults; a changed default
+    in the gateway must fail here, not drift."""
+    from scripts.airgap import model_config
+
+    from mainframe_rag.gateways import splunk
+
+    assert splunk.SplunkBackend.__dataclass_fields__["timeout_s"].default == model_config.SPLUNK_BACKEND_TIMEOUT_DEFAULT
+    assert splunk.LIMIT_DEFAULTS["tool_timeout_s"] == model_config.SPLUNK_TOOL_TIMEOUT_DEFAULT
+
+
+# --- z/OS dataset-read pilot (ADR-0012, #1294 PR 3): default off ---
+
+ZOS_TRICKY_ALLOWLIST = "SYS1.PARMLIB(IEASYS00), team.a$b.jcl(#run@1),TEAM.NOTES,X.$(MCP)"
+ZOS_CANONICAL_ALLOWLIST = ["SYS1.PARMLIB(IEASYS00)", "TEAM.A$B.JCL(#RUN@1)", "TEAM.NOTES", "X.$(MCP)"]
+_ZOS_GUARD_C = "z/OS reads are limited to signed-in team members (ADR-0012 D3 guard (c))"
+_ZOS_ROLES = ("ZOS_READ_ENABLED=true refused: every role in OPENWEBUI_OIDC_ALLOWED_ROLES and "
+              "OPENWEBUI_OIDC_ADMIN_ROLES must be listed in ZOS_READ_APPROVED_ROLES (ADR-0012 D3 guard (b)); "
+              "role names are not shown")
+
+
+def _zos_env(monkeypatch, tmp_path, **env) -> None:
+    """Open WebUI on plus accepted z/OS reads (plain FTP, owner-accepted); env overrides (None unsets)."""
+    for key in ZOS_KEYS:
+        monkeypatch.delenv(key, raising=False)
+    _owui_env(monkeypatch, tmp_path)
+    roles = ",".join([OWUI_ON["OPENWEBUI_OIDC_ALLOWED_ROLES"], OWUI_ON["OPENWEBUI_OIDC_ADMIN_ROLES"]])
+    selected = {
+        "ZOS_READ_ENABLED": "true", "ZOS_READ_SECRET": "zos-read", "ZOS_READ_AUDIT_SECRET": "zos-audit",
+        "ZOS_BRIDGE_TOKEN_SECRET": "zos-bridge", "ZOS_READ_APPROVED_ROLES": roles,
+        "ZOS_READ_DATASET_ALLOWLIST": ZOS_TRICKY_ALLOWLIST, "ZOS_FTP_HOST": "192.0.2.44",
+        "ZOS_FTP_PASSIVE_PORTS": "50000-50100", "ZOS_FTP_TRANSPORT_MODE": "plain", "ZOS_FTP_PLAIN_ACCEPTED": "true",
+        **env,
+    }
+    for key, value in selected.items():
+        if value is None:
+            monkeypatch.delenv(key, raising=False)
+        else:
+            monkeypatch.setenv(key, value)
+
+
+def test_zos_reads_off_emit_nothing_and_write_byte_identical_values(monkeypatch, mapper_env, tmp_path):
+    """Default off: no zosRead block. An explicit false with every other key set
+    (a CA file that does not exist, roles that are not approved) writes the same bytes."""
+    for key in ZOS_KEYS:
+        monkeypatch.delenv(key, raising=False)
+    r, out = mapper_env()
+    assert r.returncode == 0, r.stderr
+    unset = out.read_bytes()
+    assert b"zosRead" not in unset
+    for key, value in {
+        "ZOS_READ_ENABLED": "false", "ZOS_READ_DRY_RUN": "true", "ZOS_READ_SECRET": "zos-read",
+        "ZOS_READ_APPROVED_ROLES": "nobody", "ZOS_READ_DATASET_ALLOWLIST": ZOS_TRICKY_ALLOWLIST,
+        "ZOS_READ_ENABLED_TOOLS": "dataset_read,job_status", "ZOS_READ_JES_JOBNAME_PREFIXES": "TEAM",
+        "ZOS_FTP_HOST": "zos.example.invalid", "ZOS_FTP_HOST_IP": "192.0.2.44", "ZOS_FTP_PORT": "2121",
+        "ZOS_FTP_PASSIVE_PORTS": "50000-50100", "ZOS_FTP_TRANSPORT_MODE": "ftps",
+        "ZOS_FTP_CA_FILE": str(tmp_path / "absent.pem"), "ZOS_FTP_ENCODING": "utf-8", "ZOS_BRIDGE_CPU_LIMIT": "1",
+    }.items():
+        monkeypatch.setenv(key, value)
+    r, out = mapper_env()
+    assert r.returncode == 0, r.stderr
+    assert out.read_bytes() == unset
+
+
+def test_zos_reads_plain_selection_emits_the_exact_block(monkeypatch, mapper_env, tmp_path):
+    _zos_env(monkeypatch, tmp_path)
+    values = mapped(mapper_env)
+    assert values["zosRead"] == {
+        "enabled": True, "dryRun": False, "secretName": "zos-read",
+        "auditKey": {"secretName": "zos-audit", "key": "audit-key"},
+        "bridgeToken": {"secretName": "zos-bridge"},
+        "approvedRoles": [*OWUI_ON["OPENWEBUI_OIDC_ALLOWED_ROLES"].split(","),
+                          *OWUI_ON["OPENWEBUI_OIDC_ADMIN_ROLES"].split(",")],
+        "datasetAllowlist": ZOS_CANONICAL_ALLOWLIST,
+        "enabledTools": ["dataset_read"], "jesJobnamePrefixes": [], "jesOwnerPrefixes": [],
+        "ftp": {"host": "192.0.2.44", "port": 21, "hostIp": "192.0.2.44",
+                "passivePorts": {"first": 50000, "last": 50100},
+                "transportMode": "plain", "plainAccepted": True, "caBundle": "", "encoding": "latin-1"},
+        "resources": {"requests": {"cpu": "50m", "memory": "128Mi"}, "limits": {"cpu": "500m", "memory": "512Mi"}},
+    }
+
+
+def test_zos_reads_ftps_dry_run_jes_and_sizing_selection(monkeypatch, mapper_env, tmp_path):
+    ca_text = _real_ca(tmp_path, "zos-ca")[0]
+    ca_file = tmp_path / "zos-ca-site.pem"
+    ca_file.write_text(ca_text)
+    _zos_env(monkeypatch, tmp_path, ZOS_FTP_TRANSPORT_MODE="ftps", ZOS_FTP_PLAIN_ACCEPTED=None,
+             ZOS_FTP_CA_FILE=str(ca_file), ZOS_FTP_HOST="zos.example.invalid", ZOS_FTP_HOST_IP="192.0.2.44",
+             ZOS_FTP_PORT="2121", ZOS_FTP_ENCODING="utf-8", ZOS_READ_DRY_RUN="true",
+             ZOS_READ_ENABLED_TOOLS="dataset_read, job_status,jes_spool_read",
+             ZOS_READ_JES_JOBNAME_PREFIXES="team,$ops", ZOS_READ_JES_OWNER_PREFIXES="opsusr",
+             ZOS_BRIDGE_CPU_LIMIT="1", ZOS_BRIDGE_MEMORY_REQUEST="256Mi")
+    zos = mapped(mapper_env)["zosRead"]
+    assert zos["dryRun"] is True
+    assert zos["enabledTools"] == ["dataset_read", "job_status", "jes_spool_read"]
+    assert zos["jesJobnamePrefixes"] == ["TEAM", "$OPS"] and zos["jesOwnerPrefixes"] == ["OPSUSR"]
+    assert zos["ftp"] == {"host": "zos.example.invalid", "port": 2121, "hostIp": "192.0.2.44",
+                          "passivePorts": {"first": 50000, "last": 50100},
+                          "transportMode": "ftps", "plainAccepted": False, "caBundle": ca_text, "encoding": "utf-8"}
+    assert zos["resources"] == {"requests": {"cpu": "50m", "memory": "256Mi"},
+                                "limits": {"cpu": "1", "memory": "512Mi"}}
+
+
+def test_zos_reads_accept_feedback_on(monkeypatch, mapper_env, tmp_path):
+    """ADR-0012 D6 (Option 7A): FEEDBACK_ENABLED=true is not a refusal."""
+    _zos_env(monkeypatch, tmp_path, FEEDBACK_ENABLED="true", FEEDBACK_SECRET="fb-secret")
+    values = mapped(mapper_env)
+    assert values["zosRead"]["enabled"] is True and values["feedback"]["enabled"] is True
+
+
+ZOS_TOKEN_SECRET_SHARED = "ZOS_BRIDGE_TOKEN_SECRET must differ from ZOS_READ_SECRET and ZOS_READ_AUDIT_SECRET"
+_ZOS_REFUSALS = [
+    ({"ZOS_READ_APPROVED_ROLES": None}, _ZOS_ROLES),
+    ({"ZOS_READ_APPROVED_ROLES": OWUI_ON["OPENWEBUI_OIDC_ALLOWED_ROLES"]}, _ZOS_ROLES),
+    ({"ZOS_READ_APPROVED_ROLES": OWUI_ON["OPENWEBUI_OIDC_ADMIN_ROLES"]}, _ZOS_ROLES),
+    ({"OPENWEBUI_OIDC_ALLOWED_ROLES": OWUI_ON["OPENWEBUI_OIDC_ALLOWED_ROLES"] + ",zq-contractors"}, _ZOS_ROLES),
+    ({"OPENWEBUI_OIDC_ADMIN_ROLES": OWUI_ON["OPENWEBUI_OIDC_ADMIN_ROLES"] + ",zq-site-admins"}, _ZOS_ROLES),
+    ({"AGENT_ROUTE": "true"}, "ZOS_READ_ENABLED=true refused with AGENT_ROUTE=true: " + _ZOS_GUARD_C),
+    ({"AGENT_NETWORK_POLICY": "false"}, "ZOS_READ_ENABLED=true refused with AGENT_NETWORK_POLICY=false: " + _ZOS_GUARD_C),
+    ({"AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES": "zq-tools"},
+     "ZOS_READ_ENABLED=true refused with AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES set: " + _ZOS_GUARD_C),
+    ({"ZOS_READ_SECRET": None, "ZOS_READ_DATASET_ALLOWLIST": None, "ZOS_FTP_HOST": None, "ZOS_FTP_PASSIVE_PORTS": None},
+     ("ZOS_READ_ENABLED=true but required inputs are missing: ZOS_READ_SECRET, ZOS_READ_DATASET_ALLOWLIST, "
+     "ZOS_FTP_HOST, ZOS_FTP_HOST_IP, ZOS_FTP_PASSIVE_PORTS. Set them, or keep ZOS_READ_ENABLED=false")),
+    ({"ZOS_FTP_HOST": "zos.example.invalid"}, "required inputs are missing: ZOS_FTP_HOST_IP."),
+    ({"ZOS_FTP_TRANSPORT_MODE": None},
+     "ZOS_FTP_TRANSPORT_MODE must be ftps or plain: the operator pins the transport, with no fallback (ADR-0012 D5)"),
+    ({"ZOS_FTP_TRANSPORT_MODE": "auto"}, "ZOS_FTP_TRANSPORT_MODE must be ftps or plain"),
+    ({"ZOS_FTP_PLAIN_ACCEPTED": None},
+     ("ZOS_FTP_TRANSPORT_MODE=plain requires ZOS_FTP_PLAIN_ACCEPTED=true: the site security owner's written "
+     "acceptance of plain FTP (ADR-0012 D5)")),
+    ({"ZOS_FTP_TRANSPORT_MODE": "ftps"}, "required inputs are missing: ZOS_FTP_CA_FILE."),
+    ({"ZOS_FTP_HOST_IP": "192.0.2.45"},
+     "ZOS_FTP_HOST is an IPv4 address that differs from ZOS_FTP_HOST_IP: the bridge reaches one z/OS host"),
+    ({"ZOS_FTP_HOST_IP": "192.0.2.0/24"}, "ZOS_FTP_HOST_IP must be one IPv4 address (no prefix length)"),
+    ({"ZOS_FTP_HOST_IP": "192.0.2.300"}, "ZOS_FTP_HOST_IP must be one IPv4 address (no prefix length)"),
+    ({"ZOS_FTP_HOST": "ftp://192.0.2.44"}, "ZOS_FTP_HOST must be a host name or an IPv4 address (no scheme, port or path)"),
+    ({"ZOS_FTP_PORT": "0"}, "ZOS_FTP_PORT must be a TCP port from 1 to 65535"),
+    ({"ZOS_FTP_PASSIVE_PORTS": "50100-50000"}, "ZOS_FTP_PASSIVE_PORTS must be FIRST-LAST, two TCP ports with FIRST not above LAST"),
+    ({"ZOS_FTP_PASSIVE_PORTS": "50000"}, "ZOS_FTP_PASSIVE_PORTS must be FIRST-LAST"),
+    ({"ZOS_FTP_PASSIVE_PORTS": "0-70000"}, "ZOS_FTP_PASSIVE_PORTS must be FIRST-LAST"),
+    ({"ZOS_FTP_ENCODING": "zq-no-such-codec"}, "ZOS_FTP_ENCODING must be a Python text codec name such as latin-1 or utf-8"),
+    ({"ZOS_READ_SECRET": "Bad_Name"}, "ZOS_READ_SECRET must be a DNS-subdomain Secret name"),
+    ({"ZOS_READ_DATASET_ALLOWLIST": "ZQ1.*"}, "ZOS_READ_DATASET_ALLOWLIST must hold exact dataset or PDS(MEMBER) names"),
+    ({"ZOS_READ_DATASET_ALLOWLIST": "ZQ1.GDG(-1)"}, "ZOS_READ_DATASET_ALLOWLIST must hold exact dataset or PDS(MEMBER) names"),
+    ({"ZOS_READ_DATASET_ALLOWLIST": "'ZQ1.PARMLIB'"}, "ZOS_READ_DATASET_ALLOWLIST must hold exact dataset or PDS(MEMBER) names"),
+    ({"ZOS_READ_ENABLED_TOOLS": "dataset_read,uss_read"},
+     "ZOS_READ_ENABLED_TOOLS must be a subset of dataset_read, job_status, jes_spool_read (ADR-0012 D7)"),
+    ({"ZOS_READ_ENABLED_TOOLS": "zq_write"},
+     "ZOS_READ_ENABLED_TOOLS must be a subset of dataset_read, job_status, jes_spool_read (ADR-0012 D7)"),
+    ({"ZOS_READ_ENABLED_TOOLS": "dataset_read,job_status"},
+     ("ZOS_READ_ENABLED_TOOLS names a JES tool but ZOS_READ_JES_JOBNAME_PREFIXES and ZOS_READ_JES_OWNER_PREFIXES "
+     "are both empty: the bridge would deny every job")),
+    ({"ZOS_READ_JES_JOBNAME_PREFIXES": "ZQPAY*"}, "ZOS_READ_JES_JOBNAME_PREFIXES must hold exact prefixes"),
+    ({"ZOS_READ_DRY_RUN": "maybe"}, "ZOS_READ_DRY_RUN"),
+    ({"ZOS_BRIDGE_CPU_REQUEST": "2", "ZOS_BRIDGE_CPU_LIMIT": "1"}, "ZOS_BRIDGE_CPU_LIMIT"),
+    # ADR-0012 D3(d), #1397: the docs Pipe answers nothing without its audit key.
+    ({"ZOS_READ_AUDIT_SECRET": None},
+     ("ZOS_READ_ENABLED=true refused without ZOS_READ_AUDIT_SECRET: the docs Pipe tags every agent call with a "
+      "keyed audit tag (ADR-0012 D3(d)) and answers nothing without its key")),
+    ({"ZOS_READ_AUDIT_SECRET": "zos-read"},
+     ("ZOS_READ_AUDIT_SECRET must not be ZOS_READ_SECRET: the Open WebUI pod must not reference the Secret that "
+      "holds the z/OS ID")),
+    ({"ZOS_READ_AUDIT_SECRET": "Bad_Name"}, "ZOS_READ_AUDIT_SECRET must be a DNS-subdomain Secret name"),
+    ({"ZOS_READ_AUDIT_SECRET_KEY": "zq key"}, "ZOS_READ_AUDIT_SECRET_KEY must be a Secret data key"),
+    # Review of #1399: the bearer has a Secret of its own.
+    ({"ZOS_BRIDGE_TOKEN_SECRET": None},
+     ("ZOS_READ_ENABLED=true refused without ZOS_BRIDGE_TOKEN_SECRET: the bridge admits only callers with its "
+      "bearer (ADR-0012 D4)")),
+    ({"ZOS_BRIDGE_TOKEN_SECRET": "zos-read"}, ZOS_TOKEN_SECRET_SHARED),
+    ({"ZOS_BRIDGE_TOKEN_SECRET": "zos-audit"}, ZOS_TOKEN_SECRET_SHARED),
+    ({"ZOS_BRIDGE_TOKEN_SECRET": "Bad_Name"}, "ZOS_BRIDGE_TOKEN_SECRET must be a DNS-subdomain Secret name"),
+    # Review decision: without Open WebUI (no role list, no audit tag) only a dry run is accepted.
+    ({"OPENWEBUI_ENABLED": "false", "ZOS_READ_AUDIT_SECRET": None},
+     "ZOS_READ_ENABLED=true with OPENWEBUI_ENABLED=false is accepted only with ZOS_READ_DRY_RUN=true"),
+]
+
+
+@pytest.mark.parametrize("env,message", _ZOS_REFUSALS, ids=[str(i) for i in range(len(_ZOS_REFUSALS))])
+def test_zos_reads_refusals_are_fixed_and_write_nothing(monkeypatch, mapper_env, tmp_path, env, message):
+    _zos_env(monkeypatch, tmp_path, **env)
+    r, out = mapper_env()
+    assert r.returncode != 0 and not out.exists()
+    assert message in r.stderr
+    # Fixed text: never a supplied role, name, address or path.
+    for value in ("zq-contractors", "zq-site-admins", "zq-tools", "ZQ1", "ZQPAY", "zq_write", "zq-no-such-codec", "zq key",
+                  "192.0.2.300", "Bad_Name", OWUI_ON["OPENWEBUI_OIDC_ALLOWED_ROLES"]):
+        assert value not in r.stderr, value
+
+
+def test_zos_reads_ca_refusals_never_echo_the_file(monkeypatch, mapper_env, tmp_path):
+    good, key = _real_ca(tmp_path, "zos-ca")
+    ca_file = tmp_path / "zos-site.pem"
+    for content, message in ((good + key, "ZOS_FTP_CA_FILE must hold only PEM certificates that load"),
+                             ("  \n", "ZOS_FTP_CA_FILE is blank")):
+        ca_file.write_text(content)
+        _zos_env(monkeypatch, tmp_path, ZOS_FTP_TRANSPORT_MODE="ftps", ZOS_FTP_CA_FILE=str(ca_file))
+        r, out = mapper_env()
+        assert r.returncode != 0 and not out.exists()
+        assert message in r.stderr
+        assert "PRIVATE" not in r.stderr and str(ca_file) not in r.stderr
+
+
+def test_zos_reads_shapes_are_checked_while_off(monkeypatch, mapper_env, tmp_path):
+    """A typo must not wait for the day reads are enabled."""
+    _zos_env(monkeypatch, tmp_path, ZOS_READ_ENABLED="false", ZOS_READ_DATASET_ALLOWLIST="ZQ1.*")
+    r, out = mapper_env()
+    assert r.returncode != 0 and not out.exists()
+    assert "ZOS_READ_DATASET_ALLOWLIST must hold exact dataset or PDS(MEMBER) names" in r.stderr
+
+
+@pytest.mark.parametrize("monitor", [None, "true"], ids=["monitor-follows-metrics", "monitor-explicit"])
+def test_zos_reads_keep_metrics_but_deploy_no_agent_servicemonitor(monkeypatch, mapper_env, tmp_path, monitor):
+    """ADR-0012 D3(c) amendment (maintainer decision 2026-11-28 on PR #1399):
+    metrics stay on, the platform scrape is off while reads are on, and the
+    stages' decision (SERVICEMONITOR_DEPLOY) and the release values agree."""
+    _zos_env(monkeypatch, tmp_path, METRICS_ENABLED="true", SERVICEMONITOR_ENABLED=monitor)
+    values = mapped(mapper_env)
+    assert values["metrics"]["enabled"] is True
+    assert values["metrics"]["serviceMonitor"]["enabled"] is False
+    r = subprocess.run(["python3", str(MAPPER), "--bundle-decisions"], capture_output=True,
+                       text=True, cwd=REPO, check=False)
+    assert r.returncode == 0, r.stderr
+    assert "SERVICEMONITOR_DEPLOY=0" in r.stdout.splitlines()
+    monkeypatch.setenv("ZOS_READ_ENABLED", "false")
+    r = subprocess.run(["python3", str(MAPPER), "--bundle-decisions"], capture_output=True,
+                       text=True, cwd=REPO, check=False)
+    assert "SERVICEMONITOR_DEPLOY=1" in r.stdout.splitlines()
+
+
+def test_zos_reads_without_open_webui_have_no_role_list_to_check(monkeypatch, mapper_env, tmp_path):
+    """Mirrors the chart: the guard reads the sign-in lists the front end renders."""
+    _zos_env(monkeypatch, tmp_path, OPENWEBUI_ENABLED="false", ZOS_READ_APPROVED_ROLES=None,
+             ZOS_READ_AUDIT_SECRET=None, ZOS_READ_DRY_RUN="true")  # accepted only as a dry run
+    zos = mapped(mapper_env)["zosRead"]
+    assert zos["approvedRoles"] == [] and zos["dryRun"] is True
+    # No docs Pipe, no audit tag: the key is not required without Open WebUI.
+    assert zos["auditKey"] == {"secretName": "", "key": "audit-key"}
+
+
+@pytest.mark.skipif(shutil.which("helm") is None, reason="helm is required for the round-trip")
+def test_zos_reads_mapper_to_helm_to_bridge_round_trip(monkeypatch, mapper_env, tmp_path):
+    """Producer to consumer: the operator's allowlist reaches the bridge's own
+    parser exactly (after kubelet $$ unescaping), and the selection reaches the
+    Secret references, the agent wiring and the egress rule."""
+    from mainframe_rag.mcp.bridge import parse_dataset_allowlist, parse_enabled_tools
+
+    _zos_env(monkeypatch, tmp_path)
+    r, out = mapper_env()
+    assert r.returncode == 0, r.stderr
+    # A chart copy whose docs Pipe carries the #1397 audit-tag marker (review B1).
+    chart = tmp_path / "chart" / "mainframe-rag"
+    shutil.copytree(CHART, chart)
+    pipe = chart / "files" / "openwebui" / "docs_pipe.py"
+    pipe.write_text(pipe.read_text(encoding="utf-8") + '\nZOS_AUDIT_ENV = "RAG_ZOS_AUDIT_TAG"\n', encoding="utf-8")
+    rendered = subprocess.run(["helm", "template", "app", str(chart), "-f", str(out), "--namespace", "ns"],
+                              capture_output=True, text=True, cwd=REPO, check=False)
+    assert rendered.returncode == 0, rendered.stderr
+    docs = {(d["kind"], d["metadata"]["name"]): d for d in yaml.safe_load_all(rendered.stdout) if d}
+    env = {e["name"]: e for e in docs["Deployment", "rag-mcp-ftp"]["spec"]["template"]["spec"]["containers"][0]["env"]}
+    raw = env["MCP_DATASET_ALLOWLIST"]["value"]
+    kubelet = re.sub(r"\$\$|\$\(([A-Za-z_][A-Za-z0-9_]*)\)",
+                     lambda m: "$" if m.group(0) == "$$" else {"MCP": "EXPANDED"}.get(m.group(1), m.group(0)), raw)
+    assert list(parse_dataset_allowlist(kubelet)) == ZOS_CANONICAL_ALLOWLIST
+    assert parse_enabled_tools(env["MCP_ENABLED_TOOLS"]["value"]) == ("dataset_read",)
+    assert env["MCP_FTP_PASSWORD"]["valueFrom"]["secretKeyRef"] == {"name": "zos-read", "key": "ftp-password"}
+    agent = {e["name"]: e for e in docs["Deployment", "rag-agent"]["spec"]["template"]["spec"]["containers"][0]["env"]}
+    assert agent["ZOWE_MCP_AUTH_TOKEN"]["valueFrom"] == env["MCP_BRIDGE_AUTH_TOKEN"]["valueFrom"] == {
+        "secretKeyRef": {"name": "zos-bridge", "key": "bridge-token"}}
+    egress = docs["NetworkPolicy", "rag-mcp-ftp"]["spec"]["egress"][1]
+    assert egress["to"] == [{"ipBlock": {"cidr": "192.0.2.44/32"}}]
+
+
+def test_zos_reads_sizing_defaults_mirror_the_chart_values():
+    from scripts.airgap.model_config import SIZING_DEFAULTS
+
+    assert SIZING_DEFAULTS["ZOS_BRIDGE"] == CHART_VALUES["zosRead"]["resources"]
+    assert CHART_VALUES["zosRead"]["enabled"] is False and CHART_VALUES["zosRead"]["enabledTools"] == ["dataset_read"]
+
+
+_ZOS_NAME_CASES = [
+    "SYS1.PARMLIB", "sys1.parmlib(ieasys00)", "A$.B(C)", "X.$(MCP)", "#A.@B($C)", " TEAM.NOTES ", "A-B.C",
+    "A." + ".".join(["B"] * 21), "A2345678.B2345678.C2345678.D2345678.E2345678",
+    "SYS1.*", "SYS1.GDG(-1)", "SYS1.GDG(0)", "SYS1.GDG(+1)", "'SYS1.PARMLIB'", "SYS1..PARMLIB", ".SYS1", "SYS1.",
+    "SYS1.PARMLIB(A)(B)", "SYS1.PARMLIB()", "SYS1.PARM LIB", "1SYS.PARMLIB", "SYS1.PARMLIB(1A)", "SYS1/PARMLIB",
+    "SYS1.PARMLIB(TOOLONGXX)", "A23456789.B", "A." + ".".join(["B"] * 22), "SYS1.PARM%", "SYS1.PÄRMLIB", "SYS1.A?",
+    "A2345678.B2345678.C2345678.D2345678.E2345678.F", "SYS1.PARMLIB(A-B)", "SYS1\tPARMLIB", "A\\B", 'A"B',
+]
+
+
+@pytest.mark.parametrize("name", _ZOS_NAME_CASES)
+def test_zos_allowlist_rule_is_the_bridges_own(name):
+    """The bastion cannot import the bridge, so model_config repeats its name
+    rule; a difference in either direction must fail here, not drift."""
+    from scripts.airgap import model_config
+
+    from mainframe_rag.mcp import bridge
+
+    try:
+        want = list(bridge.parse_dataset_allowlist(name))
+    except ValueError:
+        want = None
+    try:
+        got = model_config.zos_dataset_allowlist("ZOS_READ_DATASET_ALLOWLIST", name)
+    except ValueError:
+        got = None
+    assert got == want
+
+
+def test_zos_tool_and_prefix_rules_are_the_bridges_own():
+    from scripts.airgap import model_config
+
+    from mainframe_rag.mcp import bridge
+
+    assert model_config.ZOS_APPROVED_TOOLS == bridge.PILOT_APPROVED_TOOLS
+    assert model_config.ZOS_DEFAULT_TOOLS == bridge.DEFAULT_ENABLED_TOOLS
+    for raw in ("TEAM", "team,$ops", "PAY*", "TOOLONGXX", "1A", "A B", ""):
+        try:
+            want = list(bridge.parse_jes_prefixes(raw))
+        except ValueError:
+            want = None
+        try:
+            got = model_config.zos_jes_prefixes("ZOS_READ_JES_JOBNAME_PREFIXES", raw)
+        except ValueError:
+            got = None
+        assert got == want, raw

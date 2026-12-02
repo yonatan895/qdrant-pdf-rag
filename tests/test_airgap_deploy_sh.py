@@ -13,6 +13,7 @@ import shutil
 import subprocess
 
 import pytest
+import yaml
 
 from tests.helpers_airgap import (
     GAP_MANIFEST_LINES,
@@ -98,7 +99,8 @@ case "$*" in
   *'get secret -l owner=helm,name='*)
     [ -z "${{HELM_RELEASE_SECRET:-}}" ] || echo "secret/sh.helm.release.v1.$HELM_RELEASE_SECRET.v1" ;;
   *'rollout status '*)
-    [ "${{ROLLOUT_FAIL:-}}" != 1 ] || exit 1 ;;
+    [ "${{ROLLOUT_FAIL:-}}" != 1 ] || exit 1
+    case "$*" in *"${{ROLLOUT_FAIL_TARGET:-@none@}}"*) exit 1 ;; esac ;;
   'api-resources -o name')
     [ "${{DISCOVERY_FAIL:-}}" != 1 ] || exit 1
     printf '%s\\n' routes.route.openshift.io servicemonitors.monitoring.coreos.com ;;
@@ -122,6 +124,10 @@ case "$*" in
     [ "${{DELETE_FAIL:-}}" != 1 ] || exit 1 ;;
   *'admin-api-key'*)
     printf '%s' "${{OWUI_ADMIN_KEY_B64:-}}" ;;
+  *'get secret '*"jsonpath={{.data['bearer-secret']}}"*)
+    printf '%s' "${{SPLUNK_BEARER_B64:-}}" ;;
+  *'get secret '*"jsonpath={{.data['bridge-token']}}"*)
+    printf '%s' "${{FAKE_BRIDGE_TOKEN_B64:-}}" ;;
   *'exec deploy/rag-openwebui '*)
     # The mount check (#1252): runs the deploy's own hash code against a stand-in
     # mount. The first $OWUI_MOUNT_STALE reads see $OWUI_MOUNT_STALE_DIR (the old
@@ -359,16 +365,23 @@ def test_refused_model_request_arguments_stop_the_deploy_before_helm(tree):
     assert not (root / "dist/agent-rendered.yaml").exists()
 
 
-# Chat follow-up (#1268), retrieval depth (#1191) and image token reserve (#1287)
-# operator inputs: selected vs a conflicting alternate.
+# Chat follow-up (#1268), retrieval depth (#1191), image token reserve (#1287),
+# selection/expansion switches and agent image limits (#1368) operator inputs:
+# selected vs a conflicting alternate.
 _CHAT_FOLLOWUP_SELECTED = {"CHAT_MAX_PRIOR_TURN_CHARS": "4000", "CHAT_MAX_TURNS": "12",
                            "CHAT_FOLLOWUP_ANCHOR_ENABLED": "true",
                            "ANSWER_HIT_LIMIT": "16", "RETRIEVE_MAX_CHUNKS_PER_DOC": "5",
-                           "LLM_IMAGE_TOKEN_RESERVE": "8192"}
+                           "LLM_IMAGE_TOKEN_RESERVE": "8192",
+                           "ANSWER_SELECT_ENABLED": "false", "ANSWER_EXPAND_ENABLED": "false",
+                           "CHAT_IMAGE_MAX_BYTES": "2097152", "CHAT_IMAGE_MAX_COUNT": "2",
+                           "CHAT_IMAGE_MAX_PIXELS": "1048576"}
 _CHAT_FOLLOWUP_ALTERNATE = {"CHAT_MAX_PRIOR_TURN_CHARS": "200", "CHAT_MAX_TURNS": "1",
                             "CHAT_FOLLOWUP_ANCHOR_ENABLED": "false",
                             "ANSWER_HIT_LIMIT": "1", "RETRIEVE_MAX_CHUNKS_PER_DOC": "1",
-                            "LLM_IMAGE_TOKEN_RESERVE": "256"}
+                            "LLM_IMAGE_TOKEN_RESERVE": "256",
+                            "ANSWER_SELECT_ENABLED": "true", "ANSWER_EXPAND_ENABLED": "true",
+                            "CHAT_IMAGE_MAX_BYTES": "1024", "CHAT_IMAGE_MAX_COUNT": "8",
+                            "CHAT_IMAGE_MAX_PIXELS": "4096"}
 
 
 @pytest.mark.parametrize("source", ["file", "environment"])
@@ -392,6 +405,16 @@ def test_chat_followup_inputs_operator_precedence_reaches_rendered_pod(tree, sou
     assert result.returncode == 0, result.stderr
     pod = rendered_env((root / "dist/agent-rendered.yaml").read_text(), "agent")
     assert {name: pod.get(name) for name in _CHAT_FOLLOWUP_SELECTED} == _CHAT_FOLLOWUP_SELECTED
+    # #1368: the pod's Settings read the switch-off lines and the lowered limits.
+    from mainframe_rag.config import Settings
+
+    settings = Settings(_env_file=None, answer_select_enabled=pod["ANSWER_SELECT_ENABLED"],
+                        answer_expand_enabled=pod["ANSWER_EXPAND_ENABLED"],
+                        chat_image_max_bytes=pod["CHAT_IMAGE_MAX_BYTES"],
+                        chat_image_max_count=pod["CHAT_IMAGE_MAX_COUNT"],
+                        chat_image_max_pixels=pod["CHAT_IMAGE_MAX_PIXELS"])
+    assert (settings.answer_select_enabled, settings.answer_expand_enabled, settings.chat_image_max_bytes,
+            settings.chat_image_max_count, settings.chat_image_max_pixels) == (False, False, 2097152, 2, 1048576)
 
 
 def test_unset_chat_followup_inputs_add_no_pod_variable(tree):
@@ -1553,11 +1576,11 @@ def _owui_route(*, host=OWUI_HOST, **kw):
     return route
 
 
-def _owui_deploy(tree, *extra, live=None, admin_key=True):
+def _owui_deploy(tree, *extra, live=None, admin_key=True, pipe_text=OWUI_PIPE):
     root = tree[0]
     set_openwebui_pin(root, GOOD_PIN)
     pipe = root / "charts" / "mainframe-rag" / "files" / "openwebui" / "docs_pipe.py"
-    pipe.write_text(OWUI_PIPE)
+    pipe.write_text(pipe_text)
     env = [*OWUI_ENV, ("OWUI_ROUTE_LIVE_FILE", live or _write_json(tree, "owui-route.json", _owui_route())),
            ("OWUI_EXEC_STDIN", str(root / "exec-stdin.txt"))]
     if admin_key:
@@ -3554,3 +3577,467 @@ def test_ownership_refusal_names_only_a_valid_identity_and_never_values():
     forged = refuse({"apiVersion": "v1", "kind": "ConfigMap",
                      "metadata": {"name": "x\nFAIL: forged line", "namespace": "ns"}})
     assert "v1 ConfigMap/<invalid>" in forged and "forged line" not in forged
+
+
+
+# ------------------------------------------- Splunk gateway (#1077, ADR-0015)
+
+SPLUNK_BEARER = "Zz9_-" * 8  # 40 characters of the allowed set
+SPLUNK_OBJECTS = [
+    ("apps/v1", "Deployment", "rag-splunk-gateway"),
+    ("v1", "Service", "rag-splunk-gateway"),
+    ("v1", "ConfigMap", "rag-splunk-gateway"),
+    ("networking.k8s.io/v1", "NetworkPolicy", "rag-splunk-gateway"),
+]
+
+
+def _splunk_env(tree, *, auth=None, **env):
+    root = tree[0]
+    config = root / "site-splunk-gateway.json"
+    doc = {"gateway": "splunk", "backend": {
+        "ca_file": "/etc/mainframe-rag/splunk-gateway/ca-bundle.crt", "base_url": "https://splunk.example.test:8089",
+        "allowed_indexes": ["main"], "templates": []}}
+    if auth is not None:
+        doc["auth"] = auth
+    config.write_text(json.dumps(doc))
+    ca = root / "site-splunk-ca.pem"
+    ca.write_text((REPO / "tests" / "fixtures" / "extension-surface-idp-ca.pem").read_text())
+    selected = {
+        "SPLUNK_GATEWAY_ENABLED": "true", "SPLUNK_GATEWAY_AUTH_MODE": "bearer", "SPLUNK_GATEWAY_SECRET": "splunk-gw",
+        "SPLUNK_GATEWAY_CONFIG_FILE": str(config), "SPLUNK_GATEWAY_CA_FILE": str(ca),
+        "SPLUNK_EGRESS_CIDRS": "192.0.2.10/32", "TEAM_MODEL_EGRESS_CIDRS": "198.51.100.0/24",
+        "LLM_MODEL_REASONING": "reasoner", "LLM_BASE_URL": "https://llm.example.test/v1",
+        "GATEWAY_API_KEY_SECRET": "gw-keys", "SPLUNK_BEARER_B64": b64(SPLUNK_BEARER), **env,
+    }
+    return tuple(selected.items())
+
+
+def _splunk_deploy(tree, *extra, auth=None, **env):
+    return _owui_deploy(tree, *_splunk_env(tree, auth=auth, **env), *extra)
+
+
+def _assert_bearer_never_shown(tree, r, value=SPLUNK_BEARER):
+    for text in (r.stdout, r.stderr, _helm_log(tree)):
+        assert value not in text
+
+
+def test_splunk_gateway_is_off_by_default_and_the_deploy_is_unchanged(tree):
+    r = _run(tree)
+    assert r.returncode == 0, r.stderr
+    assert "==> Splunk gateway off (SPLUNK_GATEWAY_ENABLED=false)" in r.stdout
+    assert "rag-splunk-gateway" not in (tree[0] / "dist" / "agent-rendered.yaml").read_text()
+    assert "teamTools" not in (tree[0] / "dist" / "mainframe-rag-release-values.yaml").read_text()
+    log = _helm_log(tree)
+    assert "rag-splunk-gateway" not in log and "splunk" not in log
+
+
+def test_splunk_gateway_bearer_deploy_checks_secrets_renders_and_waits(tree):
+    r = _splunk_deploy(tree)
+    assert r.returncode == 0, r.stderr
+    assert "==> Splunk gateway on: Deployment rag-splunk-gateway (1 replica, agent image), bearer mode" in r.stdout
+    rendered = (tree[0] / "dist" / "agent-rendered.yaml").read_text()
+    for _api, kind, name in SPLUNK_OBJECTS:
+        assert re.search(rf"kind: {kind}\nmetadata:\n  name: {name}\n", rendered), kind
+    log = _helm_log(tree)
+    flat = log.replace("\n", " ")
+    # Key presence (go-template) for both keys, Open WebUI's LiteLLM key, then
+    # the bearer secret's shape, all before the release.
+    for key in ("splunk-mcp-token", "bearer-secret"):
+        assert f'get secret splunk-gw -o go-template={{{{if index .data "{key}"}}}}' in flat
+    assert 'get secret gw-keys -o go-template={{if index .data "openwebui-llm-api-key"}}' in flat
+    assert flat.index("jsonpath={.data['bearer-secret']}") < flat.index("upgrade")
+    assert log.index("deploy/rag-splunk-gateway") > log.index("upgrade")
+    _assert_bearer_never_shown(tree, r)
+
+
+def test_a_gateway_that_is_not_ready_fails_after_the_docs_platform_is_complete(tree):
+    """A first enable may crash-loop until the site config is right: the docs
+    Pipe and prompts are installed first, then the gateway wait fails the
+    deploy with a fixed message that names the off switch."""
+    r = _splunk_deploy(tree, ("ROLLOUT_FAIL_TARGET", "deploy/rag-splunk-gateway"))
+    assert r.returncode != 0
+    assert "Splunk gateway rag-splunk-gateway is not Ready within 330s" in r.stderr
+    assert "SPLUNK_GATEWAY_ENABLED=false" in r.stderr
+    log = _helm_log(tree)
+    gateway_wait = log.index("deploy/rag-splunk-gateway\n--timeout=330s")
+    assert log.index("/opt/mainframe-rag/openwebui/provision_pipe.py") < gateway_wait
+    assert log.index("/opt/mainframe-rag/openwebui/provision_prompts.py") < gateway_wait
+    _assert_bearer_never_shown(tree, r)
+
+
+def test_splunk_gateway_oidc_mode_reads_no_bearer_secret(tree):
+    r = _splunk_deploy(tree, auth={"allowed_groups": ["splunk-users"]}, SPLUNK_GATEWAY_AUTH_MODE="oidc",
+                       SPLUNK_GATEWAY_IDP_EGRESS_CIDRS="203.0.113.0/28", SPLUNK_BEARER_B64="")
+    assert r.returncode == 0, r.stderr
+    assert "oidc mode" in r.stdout and "SPLUNK_GATEWAY_IDP_EGRESS_CIDRS" in r.stdout
+    log = _helm_log(tree)
+    assert "splunk-mcp-token" in log and "bearer-secret" not in log
+    assert "deploy/rag-splunk-gateway" in log
+
+
+def test_splunk_gateway_oidc_config_without_auth_refuses_before_mutation(tree):
+    r = _splunk_deploy(tree, SPLUNK_GATEWAY_AUTH_MODE="oidc", SPLUNK_GATEWAY_IDP_EGRESS_CIDRS="203.0.113.0/28")
+    assert r.returncode != 0
+    assert 'must have an "auth" object in oidc mode' in r.stderr
+    assert "upgrade" not in _helm_log(tree)
+
+
+@pytest.mark.parametrize("key", ["splunk-mcp-token", "bearer-secret"])
+def test_missing_splunk_gateway_secret_key_blocks_before_mutation(tree, key):
+    r = _splunk_deploy(tree, ("MISSING_KEY", key))
+    assert r.returncode != 0
+    assert f"required Secret key is missing or empty: {key}" in r.stderr
+    assert "upgrade" not in _helm_log(tree)
+
+
+@pytest.mark.parametrize("shared", ["", "api-key"])
+def test_the_team_model_needs_open_webuis_own_key_even_with_a_shared_key(tree, shared):
+    """ADR-0010 TD3, maintainer decision on #1374: with or without a shared
+    GATEWAY_API_KEY_SECRET_KEY (present in the Secret), a missing
+    openwebui-llm-api-key refuses before mutation; present, the render reads it."""
+    extra = {"GATEWAY_API_KEY_SECRET_KEY": shared} if shared else {}
+    r = _splunk_deploy(tree, ("MISSING_KEY", "openwebui-llm-api-key"), **extra)
+    assert r.returncode != 0
+    assert ("E_TEAM_MODEL_KEY: SPLUNK_GATEWAY_ENABLED=true needs Open WebUI's own LiteLLM key, data key "
+            "openwebui-llm-api-key in Secret gw-keys (ADR-0010 TD3)") in r.stderr
+    assert "upgrade" not in _helm_log(tree)
+    r = _splunk_deploy(tree, **extra)
+    assert r.returncode == 0, r.stderr
+    rendered = (tree[0] / "dist" / "agent-rendered.yaml").read_text()
+    owui = next(d for d in yaml.safe_load_all(rendered)
+                if d and d["kind"] == "Deployment" and d["metadata"]["name"] == "rag-openwebui")
+    env = {e["name"]: e for e in owui["spec"]["template"]["spec"]["containers"][0]["env"]}
+    assert env["OPENAI_API_KEYS"]["valueFrom"]["secretKeyRef"] == {"name": "gw-keys", "key": "openwebui-llm-api-key"}
+
+
+@pytest.mark.parametrize("raw", [
+    b"short-bearer-7731",
+    SPLUNK_BEARER.encode() + b"\n",
+    SPLUNK_BEARER.encode() + b'","x":"',
+    b"",
+], ids=["short", "trailing-newline", "json-breaking", "unreadable"])
+def test_invalid_bearer_secret_refuses_before_mutation_without_showing_it(tree, raw):
+    r = _splunk_deploy(tree, SPLUNK_BEARER_B64=b64(raw.decode()) if raw else "")
+    assert r.returncode != 0
+    assert ("E_SPLUNK_GATEWAY_BEARER_SECRET: Secret splunk-gw key bearer-secret must be at least 32 characters, "
+            "each A-Z, a-z, 0-9, '_' or '-' (no newline); the value is not shown") in r.stderr
+    assert "upgrade" not in _helm_log(tree)
+    _assert_bearer_never_shown(tree, r)
+    assert "short-bearer-7731" not in r.stdout + r.stderr + _helm_log(tree)
+
+
+@pytest.mark.parametrize(("env", "message"), [
+    ({"OPENWEBUI_ENABLED": "false"}, "SPLUNK_GATEWAY_ENABLED=true requires OPENWEBUI_ENABLED=true"),
+    ({"SPLUNK_GATEWAY_AUTH_MODE": "mtls"}, "SPLUNK_GATEWAY_AUTH_MODE must be oidc or bearer"),
+    ({"SPLUNK_GATEWAY_ENABLED": "maybe"}, "SPLUNK_GATEWAY_ENABLED must be true/false"),
+    ({"SPLUNK_GATEWAY_SECRET": "Splunk_GW"}, "SPLUNK_GATEWAY_SECRET must be a DNS-subdomain name"),
+    ({"SPLUNK_EGRESS_CIDRS": ""}, "required inputs are missing: SPLUNK_EGRESS_CIDRS."),
+])
+def test_invalid_splunk_gateway_selection_fails_before_any_mutation(tree, env, message):
+    r = _splunk_deploy(tree, **env)
+    assert r.returncode != 0
+    assert message in r.stderr
+    assert "upgrade" not in _helm_log(tree)
+
+
+def test_next_ordinary_deploy_adopts_every_owned_splunk_gateway_object(tree):
+    """Lifecycle, not first install: the deploy after the one that created the
+    gateway finds its four objects live and must proceed."""
+    inventory = _live_inventory(tree, SPLUNK_OBJECTS, **HELM_OWNED)
+    r = _splunk_deploy(tree, ("OWNERSHIP_FILE", inventory))
+    assert r.returncode == 0, r.stderr
+    assert "ownership preflight refused" not in r.stderr
+    assert "upgrade" in _helm_log(tree)
+
+
+@pytest.mark.parametrize("obj", SPLUNK_OBJECTS, ids=[o[1] for o in SPLUNK_OBJECTS])
+def test_foreign_splunk_gateway_objects_are_refused_before_any_mutation(tree, obj):
+    inventory = _live_inventory(tree, [obj], annotations={"meta.helm.sh/release-name": "other"})
+    r = _splunk_deploy(tree, ("OWNERSHIP_FILE", inventory))
+    assert r.returncode != 0
+    assert "ownership preflight refused" in r.stderr
+    assert "upgrade" not in _helm_log(tree)
+
+
+def test_disabling_the_splunk_gateway_leaves_removal_to_the_release(tree):
+    """Rollback is SPLUNK_GATEWAY_ENABLED=false: nothing of the gateway renders
+    and nothing joins the disabled-cleanup inventory (Helm prunes the four
+    objects; none holds data)."""
+    r = _run(tree, ("SPLUNK_GATEWAY_ENABLED", "false"))
+    assert r.returncode == 0, r.stderr
+    assert "rag-splunk-gateway" not in (tree[0] / "dist" / "agent-rendered.yaml").read_text()
+    cleanup = tree[0] / "dist" / "app-disabled-cleanup.json"
+    assert not cleanup.exists() or "rag-splunk-gateway" not in cleanup.read_text()
+    assert "delete" not in _helm_log(tree).split()
+
+
+
+def _gateway_pods(tree, digest: str, name: str = "rag-splunk-gateway", container: str = "gateway") -> None:
+    repo = ROLE_REPOS["agent"]
+    spec = {"containers": [{"name": container, "image": f"{repo}:tag"}]}
+    meta = {"namespace": "ns", "annotations": {"deployment.kubernetes.io/revision": "1"}}
+    (tree[0] / "pods.json").write_text(json.dumps({"items": [
+        {"kind": "Deployment", "metadata": {"name": name, "uid": "sg", **meta},
+         "spec": {"replicas": 1, "selector": {"matchLabels": {"app": name}},
+                  "template": {"spec": spec}}},
+        {"kind": "ReplicaSet", "metadata": {"name": "sg-rs", "uid": "sg-rs", **meta,
+         "ownerReferences": [{"kind": "Deployment", "uid": "sg", "controller": True}]}},
+        {"kind": "Pod", "metadata": {"name": f"{name}-0", "namespace": "ns",
+         "labels": {"app": name},
+         "ownerReferences": [{"kind": "ReplicaSet", "uid": "sg-rs", "controller": True}]},
+         "spec": spec, "status": {"phase": "Running", "containerStatuses": [
+             {"name": container, "imageID": f"{repo}@{digest}"}]}},
+    ]}))
+
+
+@pytest.mark.parametrize(("role", "name", "container"), [
+    ("splunk_gateway", "rag-splunk-gateway", "gateway"),
+    ("zos_bridge", "rag-mcp-ftp", "bridge"),  # #1294: the z/OS bridge runs the agent image too
+], ids=["splunk_gateway", "zos_bridge"])
+@pytest.mark.parametrize("running", ["agent", "other"])
+def test_release_running_image_check_binds_the_gateway_to_the_agent_digest(tree, running, role, name, container):
+    """deploy.sh adds the splunk_gateway (zos_bridge) role after rollout;
+    image_identity.sh maps it to the verified agent digest (the workload runs
+    the agent image)."""
+    agent, other = "sha256:" + "c" * 64, "sha256:" + "9" * 64
+    _gateway_pods(tree, agent if running == "agent" else other, name, container)
+    script = (". scripts/airgap/common.sh; . scripts/airgap/image_identity.sh; MANIFEST=dist/MANIFEST.txt; "
+              f"KC=kubectl; NAMESPACE=ns; QDRANT_RELEASE=qdrant; INTERNAL_REGISTRY=reg.internal; IMAGE_SHA={IMAGE_SHA}; "
+              f"IMAGE_DIGEST_AGENT={agent}; verify_running_images {role}")
+    # $0 inside the tree: common.sh changes to the tree root it derives from $0.
+    r = subprocess.run(["sh", "-c", script, str(tree[0] / "scripts" / "airgap" / "probe.sh")], cwd=tree[0],
+                       capture_output=True, text=True, check=False,
+                       env={"PATH": system_path(tree[0] / "bin"), "HELM_LOG": str(tree[1]),
+                            "PODS_FILE": str(tree[0] / "pods.json")})
+    if running == "agent":
+        assert r.returncode == 0, r.stderr
+        assert "running images match the verified registry digests (1 roles)" in r.stdout
+    else:
+        assert r.returncode != 0
+        assert f"pod {name}-0 container {container} runs {other}, expected {agent}" in r.stderr
+
+
+
+# ------------------------------------------- read-only z/OS bridge (#1294)
+
+ZOS_TOKEN = "Zq7_-" * 8  # 40 characters of the allowed set
+ZOS_OBJECTS = [
+    ("apps/v1", "Deployment", "rag-mcp-ftp"),
+    ("v1", "Service", "rag-mcp-ftp"),
+    ("networking.k8s.io/v1", "NetworkPolicy", "rag-mcp-ftp"),
+]
+
+
+# A Pipe stand-in carrying the #1397 audit-tag marker: the chart refuses reads
+# unless its shipped Pipe does (review B1).
+ZOS_PIPE = OWUI_PIPE + 'ZOS_AUDIT_ENV = "RAG_ZOS_AUDIT_TAG"\n'
+
+
+def _zos_deploy(tree, *extra, pipe_text=ZOS_PIPE, **env):
+    """Open WebUI on (roles staff, docs-admins) plus accepted z/OS reads (plain FTP, owner-accepted)."""
+    selected = {
+        "ZOS_READ_ENABLED": "true", "ZOS_READ_SECRET": "zos-read", "ZOS_READ_APPROVED_ROLES": "staff,docs-admins",
+        "ZOS_READ_AUDIT_SECRET": "zos-audit", "ZOS_BRIDGE_TOKEN_SECRET": "zos-bridge",
+        "ZOS_READ_DATASET_ALLOWLIST": "SYS1.PARMLIB(IEASYS00)", "ZOS_FTP_HOST": "192.0.2.44",
+        "ZOS_FTP_PASSIVE_PORTS": "50000-50100", "ZOS_FTP_TRANSPORT_MODE": "plain", "ZOS_FTP_PLAIN_ACCEPTED": "true",
+        "FAKE_BRIDGE_TOKEN_B64": b64(ZOS_TOKEN), **env,
+    }
+    return _owui_deploy(tree, *selected.items(), *extra, pipe_text=pipe_text)
+
+
+def _assert_token_never_shown(tree, r, value=ZOS_TOKEN):
+    for text in (r.stdout, r.stderr, _helm_log(tree)):
+        assert value not in text
+
+
+def test_zos_reads_are_off_by_default_and_the_deploy_is_unchanged(tree):
+    r = _owui_deploy(tree)
+    assert r.returncode == 0, r.stderr
+    assert "==> z/OS reads off (ZOS_READ_ENABLED=false)" in r.stdout
+    assert "rag-mcp-ftp" not in (tree[0] / "dist" / "agent-rendered.yaml").read_text()
+    assert "zosRead" not in (tree[0] / "dist" / "mainframe-rag-release-values.yaml").read_text()
+    log = _helm_log(tree)
+    assert "rag-mcp-ftp" not in log and "bridge-token" not in log
+
+
+def test_zos_reads_deploy_checks_the_secret_renders_and_waits(tree):
+    r = _zos_deploy(tree)
+    assert r.returncode == 0, r.stderr
+    assert ("==> z/OS reads on: Deployment rag-mcp-ftp (1 replica, agent image), plain transport, tools "
+            "dataset_read, Secret zos-read; reached only from agent pods") in r.stdout
+    rendered = (tree[0] / "dist" / "agent-rendered.yaml").read_text()
+    for _api, kind, name in ZOS_OBJECTS:
+        assert re.search(rf"kind: {kind}\nmetadata:\n  name: {name}\n", rendered), kind
+    log = _helm_log(tree)
+    flat = log.replace("\n", " ")
+    # Key presence: the ID in its Secret, the bearer in its own; then the bearer's shape, all before the release.
+    for secret, key in (("zos-read", "ftp-user"), ("zos-read", "ftp-password"), ("zos-bridge", "bridge-token")):
+        assert f'get secret {secret} -o go-template={{{{if index .data "{key}"}}}}' in flat
+        assert flat.index(f'"{key}"') < flat.index("upgrade")
+    assert 'get secret zos-read -o go-template={{if index .data "bridge-token"}}' not in flat
+    agent = next(d for d in yaml.safe_load_all(rendered)
+                 if d and d["kind"] == "Deployment" and d["metadata"]["name"] == "rag-agent")
+    agent_env = {e["name"]: e for e in agent["spec"]["template"]["spec"]["containers"][0]["env"]}
+    assert agent_env["ZOWE_MCP_AUTH_TOKEN"]["valueFrom"]["secretKeyRef"] == {"name": "zos-bridge",
+                                                                              "key": "bridge-token"}
+    # The docs Pipe's audit key (#1397), in its own Secret, also before the release.
+    assert 'get secret zos-audit -o go-template={{if index .data "audit-key"}}' in flat
+    assert flat.index('"audit-key"') < flat.index("upgrade")
+    owui = next(d for d in yaml.safe_load_all(rendered)
+                if d and d["kind"] == "Deployment" and d["metadata"]["name"] == "rag-openwebui")
+    env = {e["name"]: e for e in owui["spec"]["template"]["spec"]["containers"][0]["env"]}
+    assert env["RAG_ZOS_AUDIT_TAG"]["value"] == "true"
+    assert env["RAG_ZOS_AUDIT_KEY"]["valueFrom"]["secretKeyRef"] == {"name": "zos-audit", "key": "audit-key"}
+    assert flat.index("jsonpath={.data['bridge-token']}") < flat.index("upgrade")
+    # The bridge is waited for after the release, at most 180 s.
+    assert log.index("deploy/rag-mcp-ftp\n--timeout=180s") > log.index("upgrade")
+    _assert_token_never_shown(tree, r)
+
+
+def test_zos_reads_with_metrics_deploy_no_platform_scrape_and_say_so(tree):
+    """ADR-0012 D3(c) amendment (maintainer decision 2026-11-28 on PR #1399)."""
+    r = _zos_deploy(tree, ("METRICS_ENABLED", "true"))
+    assert r.returncode == 0, r.stderr
+    assert ("Notice: the platform (UWM) scrape of the agent is disabled while z/OS reads are on: no "
+            "ServiceMonitor rag-agent and no monitoring-namespace ingress to the agent port") in r.stdout
+    assert not (tree[0] / "dist" / "servicemonitor-rendered.yaml").exists()
+    rendered = (tree[0] / "dist" / "agent-rendered.yaml").read_text()
+    assert "openshift-user-workload-monitoring" not in rendered and "policy-group: monitoring" not in rendered
+    assert re.search(r'METRICS_ENABLED\n\s+value: "true"', rendered, re.MULTILINE)
+
+
+def test_a_bridge_that_is_not_ready_fails_with_the_off_switch_named(tree):
+    r = _zos_deploy(tree, ("ROLLOUT_FAIL_TARGET", "deploy/rag-mcp-ftp"))
+    assert r.returncode != 0
+    assert "z/OS bridge rag-mcp-ftp is not Ready within 180s" in r.stderr
+    assert "ZOS_READ_ENABLED=false" in r.stderr
+    _assert_token_never_shown(tree, r)
+
+
+@pytest.mark.parametrize("key", ["ftp-user", "ftp-password", "bridge-token", "audit-key"])
+def test_missing_zos_read_secret_key_blocks_before_mutation(tree, key):
+    r = _zos_deploy(tree, ("MISSING_KEY", key))
+    assert r.returncode != 0
+    assert f"required Secret key is missing or empty: {key}" in r.stderr
+    assert "upgrade" not in _helm_log(tree)
+
+
+@pytest.mark.parametrize("raw", [
+    b"short-token-7731",
+    ZOS_TOKEN.encode() + b"\n",
+    ZOS_TOKEN.encode() + b" x",
+    b"",
+], ids=["short", "trailing-newline", "blank-inside", "unreadable"])
+def test_invalid_bridge_token_refuses_before_mutation_without_showing_it(tree, raw):
+    r = _zos_deploy(tree, FAKE_BRIDGE_TOKEN_B64=b64(raw.decode()) if raw else "")
+    assert r.returncode != 0
+    assert ("E_ZOS_BRIDGE_TOKEN: Secret zos-bridge key bridge-token must be at least 32 characters, each A-Z, "
+            "a-z, 0-9, '_' or '-' (no newline); the value is not shown") in r.stderr
+    assert "upgrade" not in _helm_log(tree)
+    _assert_token_never_shown(tree, r)
+    assert "short-token-7731" not in r.stdout + r.stderr + _helm_log(tree)
+
+
+def test_zos_reads_refuse_a_release_whose_pipe_has_no_audit_tag(tree):
+    """Review B1 (ADR-0012 D3(d)): until the shipped docs Pipe carries the #1397
+    audit tag, the chart refuses reads and the deploy stops before the release."""
+    r = _zos_deploy(tree, pipe_text=OWUI_PIPE)
+    assert r.returncode != 0
+    assert ("zosRead.enabled=true refused: the docs Pipe this chart ships has no z/OS audit tag "
+            "(ADR-0012 D3(d)), so reads would be unattributed") in r.stderr
+    assert "upgrade" not in _helm_log(tree)
+    _assert_token_never_shown(tree, r)
+
+
+def test_zos_key_check_with_reads_off(tree):
+    """Reads off: another tool's ZOS_* variable in the shell is not ours and
+    passes; a misspelt key family name, or any unknown ZOS_* in airgap.env, refuses."""
+    r = _owui_deploy(tree, ("ZOS_HOME", "/opt/zq"))
+    assert r.returncode == 0, r.stderr
+    upgrades = _helm_log(tree).count("upgrade")
+    r = _owui_deploy(tree, ("ZOS_FTP_HOSTIP", "192.0.2.44"))
+    assert r.returncode != 0
+    assert "E_ZOS_UNKNOWN_KEY: unknown key ZOS_FTP_HOSTIP (did you mean ZOS_FTP_HOST_IP?)" in r.stderr
+    assert _helm_log(tree).count("upgrade") == upgrades  # refused before any release
+
+
+@pytest.mark.parametrize("source", ["file", "environment"])
+def test_a_misspelt_zos_key_refuses_the_deploy(tree, source):
+    """Review of #1399 (N1): ZOS_READ_DRYRUN=true must not deploy live reads."""
+    if source == "file":
+        env_file = tree[0] / "airgap.env"
+        env_file.write_text("ZOS_READ_DRYRUN=true\n")
+        r = _zos_deploy(tree, ("AIRGAP_ENV", str(env_file)))
+    else:
+        r = _zos_deploy(tree, ZOS_READ_DRYRUN="true")
+    assert r.returncode != 0
+    assert ("E_ZOS_UNKNOWN_KEY: unknown key ZOS_READ_DRYRUN (did you mean ZOS_READ_DRY_RUN?): z/OS read keys "
+            "must be exact") in r.stderr
+    assert "upgrade" not in _helm_log(tree)
+
+
+_ZOS_GUARD_C = "z/OS reads are limited to signed-in team members (ADR-0012 D3 guard (c))"
+
+
+@pytest.mark.parametrize(("env", "message"), [
+    # ADR-0012 D3 guard (b): an admin role alone signs a user in.
+    ({"ZOS_READ_APPROVED_ROLES": "staff"},
+     ("ZOS_READ_ENABLED=true refused: every role in OPENWEBUI_OIDC_ALLOWED_ROLES and OPENWEBUI_OIDC_ADMIN_ROLES "
+     "must be listed in ZOS_READ_APPROVED_ROLES (ADR-0012 D3 guard (b)); role names are not shown")),
+    # ADR-0012 D3 guard (c).
+    ({"AGENT_ROUTE": "true"}, "ZOS_READ_ENABLED=true refused with AGENT_ROUTE=true: " + _ZOS_GUARD_C),
+    ({"AGENT_NETWORK_POLICY": "false"}, "ZOS_READ_ENABLED=true refused with AGENT_NETWORK_POLICY=false: " + _ZOS_GUARD_C),
+    ({"AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES": "tools"},
+     "ZOS_READ_ENABLED=true refused with AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES set: " + _ZOS_GUARD_C),
+    # ADR-0012 D5: the transport is pinned.
+    ({"ZOS_FTP_TRANSPORT_MODE": ""}, "ZOS_FTP_TRANSPORT_MODE must be ftps or plain"),
+    ({"ZOS_READ_ENABLED": "maybe"}, "ZOS_READ_ENABLED must be true/false"),
+    ({"ZOS_READ_SECRET": "Zos_Read"}, "ZOS_READ_SECRET must be a DNS-subdomain name"),
+    # ADR-0012 D3(d), #1397: the docs Pipe answers nothing without its audit key.
+    ({"ZOS_READ_AUDIT_SECRET": ""}, "ZOS_READ_ENABLED=true refused without ZOS_READ_AUDIT_SECRET"),
+])
+def test_unsafe_or_invalid_zos_read_selection_fails_before_any_mutation(tree, env, message):
+    r = _zos_deploy(tree, **env)
+    assert r.returncode != 0
+    assert message in r.stderr
+    assert "upgrade" not in _helm_log(tree)
+    _assert_token_never_shown(tree, r)
+
+
+def test_the_next_ordinary_deploy_after_a_refused_one_is_accepted(tree):
+    """A refusal leaves nothing behind: the same tree deploys once the unsafe
+    setting is gone."""
+    refused = _zos_deploy(tree, AGENT_ROUTE="true")
+    assert refused.returncode != 0
+    assert "ZOS_READ_ENABLED=true refused with AGENT_ROUTE=true: " + _ZOS_GUARD_C in refused.stderr
+    assert "upgrade" not in _helm_log(tree)
+    r = _zos_deploy(tree)
+    assert r.returncode == 0, r.stderr
+    assert "upgrade" in _helm_log(tree)
+
+
+def test_next_ordinary_deploy_adopts_every_owned_zos_bridge_object(tree):
+    inventory = _live_inventory(tree, ZOS_OBJECTS, **HELM_OWNED)
+    r = _zos_deploy(tree, ("OWNERSHIP_FILE", inventory))
+    assert r.returncode == 0, r.stderr
+    assert "ownership preflight refused" not in r.stderr
+    assert "upgrade" in _helm_log(tree)
+
+
+@pytest.mark.parametrize("obj", [*ZOS_OBJECTS, ("v1", "ConfigMap", "rag-mcp-ftp")],
+                         ids=["Deployment", "Service", "NetworkPolicy", "ConfigMap"])
+def test_foreign_zos_bridge_objects_are_refused_before_any_mutation(tree, obj):
+    inventory = _live_inventory(tree, [obj], annotations={"meta.helm.sh/release-name": "other"})
+    r = _zos_deploy(tree, ("OWNERSHIP_FILE", inventory))
+    assert r.returncode != 0
+    assert "ownership preflight refused" in r.stderr
+    assert "upgrade" not in _helm_log(tree)
+
+
+def test_disabling_zos_reads_leaves_removal_to_the_release(tree):
+    r = _owui_deploy(tree, ("ZOS_READ_ENABLED", "false"), ("ZOS_READ_SECRET", "zos-read"))
+    assert r.returncode == 0, r.stderr
+    assert "rag-mcp-ftp" not in (tree[0] / "dist" / "agent-rendered.yaml").read_text()
+    cleanup = tree[0] / "dist" / "app-disabled-cleanup.json"
+    assert not cleanup.exists() or "rag-mcp-ftp" not in cleanup.read_text()
+    assert "delete" not in _helm_log(tree).split()

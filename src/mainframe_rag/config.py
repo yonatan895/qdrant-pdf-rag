@@ -231,6 +231,14 @@ class Settings(BaseSettings):
     # size vectors and the representation manifest records the dimension.
     dense_dim: int | None = 4096
     embed_timeout_s: float = 60.0
+    # Per-request bound on the dense embed POST (issue #1406), separate from
+    # batch_size, which still sizes the Qdrant upserts. Request time grows
+    # with total input, faster than linearly at the site: 128 chunks (~396k
+    # chars) outlived the gateway's 95 s backend cut while 16 (~50k) took
+    # ~5 s. Inputs are packed in order; a single input over the character
+    # bound is sent alone, never truncated or skipped.
+    embed_request_max_chars: int = Field(default=48_000, ge=1_000, le=1_000_000)
+    embed_request_max_inputs: int = Field(default=16, ge=1, le=256)
     # Operator-declared immutable revision of the dense embedding model
     # (issue #362): the gateway exposes only mutable aliases, so the
     # application cannot infer weights it cannot inspect. Empty means
@@ -355,19 +363,23 @@ class Settings(BaseSettings):
     # excerpt cap; the retrieval pool (40 per leg, or `rerank_candidates`) and
     # the per-page/per-doc caps may return fewer. 16 since #1274 (was 8).
     answer_hit_limit: int = Field(default=16, ge=1, le=32)
-    # Candidate selection (issue #1309; off until a measured A/B, maintainer
-    # decision): one lowest-effort reasoning call picks which of one wider
-    # retrieval's candidates are the answer's hits. Off: every request is
-    # byte-identical. The candidate count is that retrieval's limit (at most
-    # /v1/search's 40); at or under answer_hit_limit there is nothing to pick.
-    answer_select_enabled: bool = False
+    # Candidate selection (issue #1309; on by default since #1368, maintainer
+    # decision 2026-11-22, confirmed 2026-11-24; operator key
+    # ANSWER_SELECT_ENABLED): one lowest-effort reasoning call picks which of
+    # one wider retrieval's candidates are the answer's hits. Off: every
+    # request is byte-identical to before #1309. The candidate count is that
+    # retrieval's limit (at most /v1/search's 40); at or under
+    # answer_hit_limit there is nothing to pick.
+    answer_select_enabled: bool = True
     answer_select_candidates: int = Field(default=40, ge=2, le=40)
-    # Neighbour expansion (issue #1314; off, no operator key, maintainer
-    # decision 2026-11-20): after retrieval and selection, a hit's
+    # Neighbour expansion (issue #1314; on by default since #1368, maintainer
+    # decision 2026-11-22, confirmed 2026-11-24; operator key
+    # ANSWER_EXPAND_ENABLED): after retrieval and selection, a hit's
     # reading-order neighbours within two pages are appended as separate
-    # hits. Off: every request is byte-identical. The budget is the most
-    # chunks one turn adds (0 adds none); the cap is the most one hit adds.
-    answer_expand_enabled: bool = False
+    # hits. Off: every request is byte-identical to before #1314. The budget
+    # is the most chunks one turn adds (0 adds none); the cap is the most one
+    # hit adds.
+    answer_expand_enabled: bool = True
     answer_expand_budget: int = Field(default=16, ge=0, le=32)
     answer_expand_per_hit: int = Field(default=4, ge=1, le=8)
     # Research mode (ADR-0013 / issue #1325; default off): bounded
@@ -651,6 +663,14 @@ class Settings(BaseSettings):
     # only — correctness comes from paginating to exhaustion, never from
     # the size, so no call site may cap a listing at a fixed count.
     ingest_scan_page_size: int = Field(default=1000, ge=100, le=10000)
+    # Bulk point copies (the staging clone and the completions transfer,
+    # issue #1379) size each upsert request by estimated bytes, never by the
+    # scan page: 1000 points at 4096 dimensions are about 52 MB of JSON,
+    # over Qdrant's default 32 MiB request limit (service.max_request_size_mb).
+    # The default keeps a margin under that limit.
+    ingest_copy_request_bytes: int = Field(
+        default=24 * 1024 * 1024, ge=1024 * 1024, le=32 * 1024 * 1024
+    )
     # Bulk-load mode: disable HNSW builds during the initial corpus load and
     # restore after (see set_bulk_indexing in ingest/qdrant_io.py for the
     # measured caveat) — never for incremental prod runs.

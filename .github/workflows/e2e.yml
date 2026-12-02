@@ -858,11 +858,13 @@ jobs:
           kind: NetworkPolicy
           metadata: {name: rehearsal-default-deny-egress}
           spec:
-            # Every pod except the Open WebUI front end (openwebui lane): its egress is governed by
-            # the chart's own NetworkPolicy alone, the policy production ships; a namespace-wide
-            # allow here would be unioned into it. acceptance.py fails if any other policy selects it.
+            # Every pod except the Open WebUI front end, the Splunk gateway and the z/OS bridge
+            # (openwebui lane; the gateway from its team-tools step, #1077; the bridge from its zos-read
+            # step, #1294): their egress is governed by the chart's own NetworkPolicies alone, the
+            # policies production ships; a namespace-wide allow here would be unioned into them.
+            # acceptance.py fails if any other policy selects Open WebUI or the bridge for egress.
             podSelector:
-              matchExpressions: [{key: app, operator: NotIn, values: [rag-openwebui]}]
+              matchExpressions: [{key: app, operator: NotIn, values: [rag-openwebui, rag-splunk-gateway, rag-mcp-ftp]}]
             policyTypes: [Egress]
             egress:
               - to:
@@ -1412,6 +1414,44 @@ jobs:
           fi
           $OWUI on
 
+      # Copy-out and restore across a database migration (docs/deploy.md#owui-copy-restore, #1376):
+      # the operator's two blocks from the bundle's deploy.md run as written (kubectl for oc). An
+      # airgap:deploy of the same release stands in for B (no migration happens on Kind); a chat
+      # written after the copy-out must be gone after the restore and A's airgap:deploy, every
+      # recorded chat back, and the next ordinary chat answered.
+      - name: Open WebUI copy-out and restore (operator lane, deploy.md procedure)
+        if: matrix.lane == 'openwebui-operator'
+        env:
+          KIND_NAME: gapbox
+          APP_NS: ${{ env.NS }}
+          OWUI_STATE: ${{ runner.temp }}/owui-acceptance
+          OWUI_WORKSPACE: ${{ github.workspace }}/gapbox/qdrant-pdf-rag
+          IMAGE_SHA: ${{ env.SHA }}
+          QDRANT_STORAGE_SIZE: 1Gi
+          KIND_BIN: /usr/local/bin/kind
+          KUBECTL: /usr/local/bin/kubectl
+          HELM: /usr/local/bin/helm
+        shell: sh rehearsal-infra/scripts/ci/egress_gate.sh run bash -e {0}
+        run: |
+          export PATH="/usr/local/bin:$PATH"
+          set -o pipefail
+          OWUI="sh rehearsal-infra/scripts/openwebui/acceptance.sh operator"
+          $OWUI record
+          $OWUI copy-out
+          (cd gapbox/qdrant-pdf-rag && sh scripts/tools/run-task.sh airgap:deploy) 2>&1 | tee "$OWUI_STATE/logs/deploy-upgrade.log"
+          if grep -q 'docs Pipe NOT installed' "$OWUI_STATE/logs/deploy-upgrade.log"; then
+            echo "::error::airgap:deploy after the copy-out did not install the docs Pipe"
+            exit 1
+          fi
+          $OWUI copy-later
+          $OWUI restore
+          (cd gapbox/qdrant-pdf-rag && sh scripts/tools/run-task.sh airgap:deploy) 2>&1 | tee "$OWUI_STATE/logs/deploy-restored.log"
+          if grep -q 'docs Pipe NOT installed' "$OWUI_STATE/logs/deploy-restored.log"; then
+            echo "::error::airgap:deploy after the restore did not install the docs Pipe"
+            exit 1
+          fi
+          $OWUI restored
+
       # The front end next to the agent this lane just deployed (mock reasoning and
       # embedding models behind the test gateway; no hash mode, no GPU). The chart's
       # Open WebUI objects come from this checkout, with Kind stand-ins for the
@@ -1430,6 +1470,41 @@ jobs:
           export PATH="/usr/local/bin:$PATH"
           sh rehearsal-infra/scripts/openwebui/acceptance.sh deploy
           sh rehearsal-infra/scripts/openwebui/acceptance.sh run
+
+      # Team tools (#1077, ADR-0010 T4): the chart's Splunk gateway in bearer mode against a fake
+      # Splunk pod (tests/fake_splunk_mcp.py on the lane's agent image), Open WebUI re-rendered with
+      # the teamTools values; the MCP handshake, a tool call, the policies and the per-user listings.
+      - name: Team tools acceptance (Splunk gateway, ADR-0010 T4, by execution)
+        if: matrix.lane == 'openwebui'
+        env:
+          KIND_NAME: gapbox
+          APP_NS: ${{ env.NS }}
+          OWUI_STATE: ${{ runner.temp }}/owui-acceptance
+          KIND_BIN: /usr/local/bin/kind
+          KUBECTL: /usr/local/bin/kubectl
+          HELM: /usr/local/bin/helm
+        shell: sh rehearsal-infra/scripts/ci/egress_gate.sh run bash -e {0}
+        run: |
+          export PATH="/usr/local/bin:$PATH"
+          sh rehearsal-infra/scripts/openwebui/acceptance.sh team-tools
+
+      # z/OS dataset reads (#1294, ADR-0012): the chart's read-only FTP bridge rendered with zosRead on,
+      # in mock mode lane-side (kind-zos.yaml fixtures; the chart never renders mock mode), the agent's
+      # ZOWE_MCP_* as rendered; an allowlisted read, a denied read and the next ordinary request on the
+      # Docs path, the bridge's bearer and both NetworkPolicy directions. Last: it rolls the agent.
+      - name: z/OS dataset reads acceptance (FTP bridge, ADR-0012, by execution)
+        if: matrix.lane == 'openwebui'
+        env:
+          KIND_NAME: gapbox
+          APP_NS: ${{ env.NS }}
+          OWUI_STATE: ${{ runner.temp }}/owui-acceptance
+          KIND_BIN: /usr/local/bin/kind
+          KUBECTL: /usr/local/bin/kubectl
+          HELM: /usr/local/bin/helm
+        shell: sh rehearsal-infra/scripts/ci/egress_gate.sh run bash -e {0}
+        run: |
+          export PATH="/usr/local/bin:$PATH"
+          sh rehearsal-infra/scripts/openwebui/acceptance.sh zos-read
 
       - name: Gateway fault contracts
         if: startsWith(matrix.lane, 'gateway-')
@@ -1519,11 +1594,27 @@ jobs:
           for f in logs/acceptance.json logs/checks.json logs/first-pass.json logs/record.json logs/rollback-off.json \
             logs/rollback-on.json logs/paced.json logs/apply-openwebui.log logs/apply-support.log logs/apply-platform.log \
             logs/pipeline-first-pass.log logs/deploy-second-pass.log logs/deploy-off.log logs/deploy-on.log \
+            logs/owui-copy-out.log logs/copy-later.json logs/deploy-upgrade.log logs/owui-restore.log \
+            logs/deploy-restored.log logs/restored.json \
             images.txt node-images.txt render/openwebui.yaml render/platform.yaml render/pipe.sha256; do
             test ! -f "$OWUI_STATE/$f" || cp "$OWUI_STATE/$f" "diagnostics/openwebui/$(basename "$f")"
           done
           /usr/local/bin/kubectl -n "$NS" get pods,pvc,svc,networkpolicy -o wide > diagnostics/openwebui/workloads.txt 2>&1 || true
           /usr/local/bin/kubectl -n "$NS" describe deploy/rag-openwebui > diagnostics/openwebui/describe-rag-openwebui.txt 2>&1 || true
+          # Team-tools phase (#1077): its verdicts and the gateway's and fake Splunk's logs (decision lines
+          # and status codes only). Not the re-render: it carries the run's CA certificate.
+          for f in logs/team-tools.json logs/apply-splunk.log logs/apply-team.log; do
+            test ! -f "$OWUI_STATE/$f" || cp "$OWUI_STATE/$f" "diagnostics/openwebui/$(basename "$f")"
+          done
+          /usr/local/bin/kubectl -n "$NS" logs deploy/rag-splunk-gateway --all-containers --tail=200 > diagnostics/openwebui/splunk-gateway.log 2>&1 || true
+          /usr/local/bin/kubectl -n owui-splunk logs deploy/fake-splunk --tail=200 > diagnostics/openwebui/fake-splunk.log 2>&1 || true
+          /usr/local/bin/kubectl -n owui-splunk get pods,svc -o wide > diagnostics/openwebui/owui-splunk.txt 2>&1 || true
+          # z/OS read phase (#1294): its verdicts and the bridge's log (ids, outcomes and status codes only).
+          # Not the zos state directory: it holds the bridge token.
+          for f in logs/zos-read.json logs/apply-zos.log logs/apply-zos-bridge.log; do
+            test ! -f "$OWUI_STATE/$f" || cp "$OWUI_STATE/$f" "diagnostics/openwebui/$(basename "$f")"
+          done
+          /usr/local/bin/kubectl -n "$NS" logs deploy/rag-mcp-ftp --all-containers --tail=200 > diagnostics/openwebui/zos-bridge.log 2>&1 || true
 
       - name: Retain sanitized cluster diagnostics
         if: always()

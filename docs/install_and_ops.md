@@ -920,6 +920,26 @@ upload it.
   after restart (about 30 s).
 - Stdout of import is counts only. Delete the file and any copy afterwards.
 
+### 4.4.4 Read-only z/OS dataset reads (optional, default off, ADR-0012)
+
+`ZOS_READ_ENABLED=true` deploys the read-only FTP bridge `rag-mcp-ftp`, which
+runs on the agent image (no new image or pin), and points the agent's Docs-path
+reads at it. Before turning it on, the site needs written approvals, an
+`EgressIP` that cluster-admin scopes to `app: rag-mcp-ftp`, a RACF terminal
+binding and firewall rules. Then create the Secret `zos-read` (keys
+`ftp-user` and `ftp-password`) and the bearer Secret `zos-bridge` (key
+`bridge-token`, `ZOS_BRIDGE_TOKEN_SECRET`) and set the `ZOS_*` keys of
+`airgap.env.example`, starting with `ZOS_READ_DRY_RUN=true`. A second Secret
+(`ZOS_READ_AUDIT_SECRET`, key `audit-key`: printable ASCII only, e.g.
+`openssl rand -hex 32 | oc -n "$NAMESPACE" create secret generic zos-audit --from-file=audit-key=/dev/stdin`) holds the docs
+Pipe's audit-tag key, which validate and deploy require while Open WebUI is on. Validate and deploy
+refuse unless every Open WebUI sign-in and admin role is in
+`ZOS_READ_APPROVED_ROLES`. They also refuse with `AGENT_ROUTE=true`,
+`AGENT_NETWORK_POLICY=false` or extra agent namespaces, and when the transport is
+not pinned; with Open WebUI off they accept only a dry run, and with it on
+they need a release whose docs Pipe carries the audit tag (#1397). The procedure, the probes, the refusals and the rollback
+(`ZOS_READ_ENABLED=false`) are in [deploy: z/OS reads](deploy.md#zos-read-deploy).
+
 ### 4.5 Corpus Ingestion
 
 #### Gateway readiness probe
@@ -1174,6 +1194,7 @@ beyond the namespace record the platform team's evidence and owner instead.
 | OAuth Route | A fresh unauthenticated `GET /ui` may show the provider chooser (403); `/oauth/start` redirects to OpenShift OAuth; login returns to `/ui`; a fresh session still requires authentication. No direct public API, Jaeger or Qdrant Route. |
 | Certificates | Browser and CLI verify the Route hostname and ingress chain without bypass. The Route is `reencrypt`, targets OAuth 8443 and trusts the Service CA; the serving Secret matches its service identity. |
 | Agent ingress | `oc -n "$NAMESPACE" get networkpolicy rag-agent-ingress` exists (or `AGENT_NETWORK_POLICY=false` is a recorded site decision). Pods stay Ready after it is applied (probes). From a pod in a **different, unlisted** namespace, `rag-agent:8080` and the pod IP `:8080` fail while the same call from this namespace succeeds; the Route login still works (router to 8443) and a UWM scrape of `/metrics` succeeds when metrics are on. Record that the router and monitoring namespaces carry the `network.openshift.io/policy-group` labels (cluster-scoped read: platform evidence) and that no site allow-all policy selects the agent pods (policies are additive and would void the restriction). Repository tests prove the rendered rules only, not enforcement. |
+| z/OS bridge (only with `ZOS_READ_ENABLED`) | `oc -n "$NAMESPACE" get networkpolicy rag-mcp-ftp` exists and no `Route` names `rag-mcp-ftp`. From an agent pod, `rag-mcp-ftp:8081/healthz` answers and an `/mcp` request without the bearer is 401. From a debug pod in the namespace, `rag-mcp-ftp:8081` fails. The bridge pod runs the agent digest. Record the cluster-admin `EgressIP` (its `podSelector` is `app: rag-mcp-ftp` only) and the D8 probe receipts with ids, codes and counts only ([deploy](deploy.md#zos-read-deploy)). Repository tests prove the rendered rules, not their enforcement. |
 | Feedback ingress (only with `FEEDBACK_ENABLED`) | `oc -n "$NAMESPACE" get networkpolicy rag-feedback-ingress` exists. From an agent pod, `rag-feedback:8080/healthz` answers; from the ingest Job pod, a debug pod and a pod in another namespace, `rag-feedback:8080` and the pod IP fail; an unauthenticated request to an agent-reachable data route is 401. The claim `rag-feedback-data` is Bound on the intended block class and the pod writes it under `restricted-v2`. Record that no site allow-all policy selects the feedback pod (policies are additive) and, for a default-deny egress site, that agent to feedback is allowed. Repository tests prove the rendered rules only, not enforcement. |
 | Egress | Prove a public TCP destination is reachable from each application policy context first; after the namespace default-deny egress policy with narrow DNS, Qdrant, OpenObserve, OAuth/API and gateway allows, a bounded direct-IP connection to that address fails while DNS and gateway calls succeed. Repeat ingest, gateway streaming probe, retrieval, tracing, OAuth login, cited answers and stream endings under the policy. An unresolved name or invalid certificate is not evidence of blocking. |
 | Node pulls | An uncached public image pull fails and an uncached internal-registry pull succeeds, recorded with digests and events. A cached image proves neither; NetworkPolicy success does not imply node isolation. |
@@ -1512,10 +1533,19 @@ on three distinct peers again.
 
 - **Publication** is the one authorized writer path (`ingest.md`
   publication contract, single target-held lock, alias swap only after
-  full verification). Retired generations and safety snapshots are kept;
-  rollback is alias re-pointing by the operator — never automatic
-  deletion, retirement, or garbage collection (#391 owns publication
-  integrity).
+  full verification). Superseded generations are kept, and their safety
+  snapshots until an operator deletes them with the guarded snapshot-only
+  command ([retained generations](ingest.md#retained-generations), named
+  builds, publish lock, keep at least one); rollback is alias re-pointing by
+  the operator — never automatic deletion, retirement, or garbage
+  collection (#391 owns publication integrity). The only path that deletes
+  a superseded data collection or a build alias is the guarded
+  [data disposal](ingest.md#data-disposal) command (one named build, publish
+  lock, readers stopped, tombstone first, control collection kept, recovery
+  reference required); it has no site launcher and runs only as the module
+  CLI on a host with the ingest work volume, after the agent release that
+  refuses tombstoned builds is deployed on every replica. Nothing else,
+  and no manual recipe, deletes a generation or any control collection.
 - **Existing-collection topology changes** are snapshot-gated and explicit:
   same-shard-count replication repair establishes actual copies and waits
   for ACTIVE state; a shard-count change rebuilds a distinct 6/3/2
@@ -1534,9 +1564,12 @@ on three distinct peers again.
 #### Abort, retry, and recovery
 
 - An interrupted clone, transfer, or build is resumed or retried, never
-  repaired by deleting live data. A superseded physical plus its safety
-  snapshot survive every swap until the operator removes them after
-  acceptance.
+  repaired by deleting live data. A superseded physical survives every
+  swap; an interrupted [data disposal](ingest.md#data-disposal) is
+  finished by rerunning the same command, never by hand, and the agent
+  refuses the build from the first stored step on. A safety snapshot survives
+  until the operator deletes it with the guarded snapshot-only command
+  ([retained generations](ingest.md#retained-generations)).
 - **Peer replacement is not stop/wipe/start.** Observed 2026-09-21 against
   the pinned `v1.19.0-unprivileged` image: a fresh container restarted at
   the same URI while the dead peer still holds shards is refused
@@ -1683,7 +1716,10 @@ sh scripts/tools/run-task.sh airgap:smoke
 - **Before deploy:** take step 1's snapshot (the only protection against a
   forced re-ingest if data is ever damaged), keep A's workspace and
   `airgap.env` for step 4, and confirm A's image tags are still in the
-  registry (registry tag expiry would break step 4).
+  registry (registry tag expiry would break step 4). When B moves Open WebUI
+  to a new pin, its first start migrates the Open WebUI database one way:
+  run the Open WebUI [copy-out](deploy.md#owui-copy-out) right before B's
+  `airgap:deploy`.
 <a id="upgrade-1274-defaults"></a>
 - **Behaviour changes from #1274 (answer-quality defaults on).** No
   re-ingest. Each change is one `airgap.env` line to keep the old behaviour,
@@ -1700,6 +1736,8 @@ sh scripts/tools/run-task.sh airgap:smoke
   | Hits per answer retrieval | 16 (was 8) | `ANSWER_HIT_LIMIT=8` |
   | Chunks kept per manual (every retrieval, `/v1/search` included) | 5 (was 3) | `RETRIEVE_MAX_CHUNKS_PER_DOC=3` |
   | Coding mode (#1276): a request to write, fix, review, convert or explain JCL, REXX, HLASM or (Metal) C takes the complex path and the coding prompt | on | `ANSWER_CODING_MODE_ENABLED=false` (restores the prompts and complexity; the new `c`/`hlasm`/`asm`/`metalc`/`assembler`/`clist` fence handling stays) |
+  | Candidate selection (#1309, on since #1368): one extra lowest-effort reasoning call per non-identifier answer picks the packed hits from a 40-hit retrieval | on | `ANSWER_SELECT_ENABLED=false` ([deploy.md](deploy.md#default-changes-1368)) |
+  | Neighbour expansion (#1314, on since #1368): reading-order neighbours of the packed hits (within two pages, at most 16) join the prompt | on | `ANSWER_EXPAND_ENABLED=false` |
   | Pasted images in Open WebUI (#1287): Rosetta is declared not image-capable, so a pasted image is refused up front instead of dropped silently (one new Open WebUI variable, `DEFAULT_MODEL_METADATA`) | off | none (the silent drop was the defect); turn images on with `CHAT_IMAGES_ENABLED=true` only after `probe_gateway.py --probe-image` passes ([deploy.md](deploy.md#owui-chat-images)) |
 
   - **Window:** the 262144 default assumes the reasoning model serves at
@@ -1733,17 +1771,29 @@ Repeating the same candidate is supported and must leave identical digests.
 
 **4. Rollback (compatible software/config only).** Run the previous approved
 bundle A from its own workspace and its own `airgap.env`
-(`airgap:deploy`, same namespace). Application rollback never rolls data back
+(`airgap:deploy`, same namespace). The deploy itself never rolls data back
 and never edits PVCs (`deploy.md` lifecycle notes). Rollback is valid only if
 the data representation A expects is the one the target holds; otherwise use
-step 5. Never combine A's assets with B's checkout.
+step 5. Never combine A's assets with B's checkout. The one exception is a
+manual operator step: when B's Open WebUI migrated its database, run the Open
+WebUI [restore](deploy.md#owui-restore) before A's `airgap:deploy`; A's Open
+WebUI cannot start on B's database.
 
 **5. Data recovery or rebuild (explicit, downtime recorded).**
 
 - Alias-published generation intact: re-point the serving alias to the
   retained previous generation (`ingest.md` publication contract); verify with
   exact queries and the agent `/healthz`. Retired generations and safety
-  snapshots stay until the operator accepts.
+  snapshots stay until the operator accepts. First run the read-only
+  [generations listing](ingest.md#retained-generations): **never re-point
+  to a build it shows as `retiring` or `retired`** (a `retiring` build is
+  mid-disposal and its references already read 404; a `retired` one has no
+  data). Pick a `retained` build instead; when a disposal is left
+  `retiring`, finish it by rerunning the same command
+  ([data disposal](ingest.md#data-disposal)) rather than moving the alias,
+  and when no `retained` build is left, rebuild from the protected originals
+  (next item). The agent's serving gate does not check tombstones yet
+  (#1373 PR 4/5).
 - Lost/corrupt storage on one peer: no improvised stop/wipe/start (see above).
   The supported path today is a fresh rebuild from protected originals with
   accepted downtime: provision clean claims, `airgap:pipeline` with

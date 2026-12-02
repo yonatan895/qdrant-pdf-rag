@@ -171,3 +171,78 @@ Two new optional `airgap.env` keys ([pasted images](deploy.md#owui-chat-images))
    setting changes.
 
 Nothing is removed from the extension surface.
+
+## 2026-11-24 GH#1368 Answer selection and neighbour expansion on by default; five new keys
+
+Candidate selection (#1309) and neighbour expansion (#1314) are on by default
+(maintainer decision 2026-11-22, confirmed 2026-11-24). Every answer, chat and
+console turn whose question names no identifier and is not a trap makes one
+extra lowest-effort reasoning call over a 40-hit retrieval (none when there
+are no more candidates than packed hits), and the packed hits' neighbours
+within two pages join the prompt. Five new optional `airgap.env` keys
+([default changes](deploy.md#default-changes-1368)):
+
+1. `ANSWER_SELECT_ENABLED` and `ANSWER_EXPAND_ENABLED` (unset: on). Set one
+   `false` and run `airgap:deploy` to switch that feature off (one site
+   ablation arm each).
+2. `CHAT_IMAGE_MAX_BYTES` (5242880), `CHAT_IMAGE_MAX_COUNT` (3) and
+   `CHAT_IMAGE_MAX_PIXELS` (4194304): the agent's pasted-image limits, values
+   unchanged. The browser and Pipe caps stay, so in Open WebUI only a lower
+   value takes effect.
+
+Confirm the reasoning key's rate limit and quota before the upgrade.
+`CHAT_IMAGES_ENABLED`, `FEEDBACK_ENABLED` and rerank stay off. Nothing is
+removed from the extension surface.
+
+## 2026-11-25 GH#1077 Splunk team-tool gateway in the chart, off by default
+
+The chart can deploy the Splunk gateway (ADR-0015) and register it in Open
+WebUI as a tool server for a Team model. Nothing changes until a site opts in:
+off, the render is unchanged. Enabling it adds one small pod
+(`rag-splunk-gateway`) and gives Open WebUI one LiteLLM connection, limited to
+the reasoning model, and the gateway as a tool server. New optional
+`airgap.env` keys: `SPLUNK_GATEWAY_ENABLED`, `SPLUNK_GATEWAY_AUTH_MODE`,
+`SPLUNK_GATEWAY_SECRET`, `SPLUNK_GATEWAY_CONFIG_FILE`, `SPLUNK_GATEWAY_CA_FILE`,
+`SPLUNK_EGRESS_CIDRS`, `SPLUNK_EGRESS_PORT`, `SPLUNK_GATEWAY_IDP_EGRESS_CIDRS`,
+`SPLUNK_GATEWAY_IDP_EGRESS_PORT`, the four `SPLUNK_GATEWAY_*` sizing keys,
+`TEAM_TOOLS_GROUP_ID`, `TEAM_MODEL_EGRESS_CIDRS` and `TEAM_MODEL_EGRESS_PORT`.
+To turn it on, follow the [site procedure](deploy.md#splunk-gateway-deploy):
+
+1. The Splunk owner creates the token user, its role (the team's indexes,
+   search only, `mcp_tool_execute`) and an encrypted MCP token.
+2. Create the gateway Secret, add Open WebUI's LiteLLM key
+   `openwebui-llm-api-key` to the `GATEWAY_API_KEY_SECRET` Secret (always, also with a
+   shared `GATEWAY_API_KEY_SECRET_KEY`: validate and deploy refuse without it), and write
+   the gateway configuration and the Splunk CA file at the site. Set the
+   Splunk and LiteLLM egress CIDRs (and the IdP's in oidc mode).
+3. Create the team group in Open WebUI and set `TEAM_TOOLS_GROUP_ID` to its id.
+4. Set `SPLUNK_GATEWAY_ENABLED=true` (and `SPLUNK_GATEWAY_AUTH_MODE=bearer` for the
+   pilot; the default stays `oidc`), run `airgap:deploy` and the site probe.
+5. An admin turns the connection model into the Team model in the admin UI.
+
+Nothing is removed from the extension surface.
+
+## 2026-11-28 GH#1294 Read-only z/OS dataset reads: the FTP bridge in the chart, off by default
+
+The chart can deploy the read-only z/OS FTP bridge (`rag-mcp-ftp`, ADR-0012) on
+the agent image and point the agent's Docs-path reads at it. Until a site opts
+in, nothing changes and the render stays as it was. New optional
+`airgap.env` keys: `ZOS_READ_ENABLED`, `ZOS_READ_DRY_RUN`, `ZOS_READ_SECRET`,
+`ZOS_BRIDGE_TOKEN_SECRET`, `ZOS_READ_AUDIT_SECRET`, `ZOS_READ_AUDIT_SECRET_KEY`,
+`ZOS_READ_APPROVED_ROLES`, `ZOS_READ_DATASET_ALLOWLIST`, `ZOS_READ_ENABLED_TOOLS`,
+`ZOS_READ_JES_JOBNAME_PREFIXES`, `ZOS_READ_JES_OWNER_PREFIXES`, `ZOS_FTP_HOST`,
+`ZOS_FTP_HOST_IP`, `ZOS_FTP_PORT`, `ZOS_FTP_PASSIVE_PORTS`,
+`ZOS_FTP_TRANSPORT_MODE`, `ZOS_FTP_PLAIN_ACCEPTED`, `ZOS_FTP_CA_FILE`,
+`ZOS_FTP_ENCODING` and the four `ZOS_BRIDGE_*` sizing keys. The new chart
+values are under `zosRead`. Turning it on needs the site prerequisites and
+probes in the [site procedure](deploy.md#zos-read-deploy). Validate and deploy
+refuse unless every Open WebUI sign-in and admin role is approved, and, with Open
+WebUI on, unless the docs Pipe's audit-tag key Secret is set. They also
+refuse with the console Route on, the agent NetworkPolicy off, or extra agent
+namespaces, with Open WebUI off unless it is a dry run, with a `ZOS_*` name
+that is not a key, and, with Open WebUI on, until the shipped docs Pipe carries
+the audit tag (a release that contains #1397). With reads on and
+`METRICS_ENABLED=true`, the agent admits no monitoring namespace and no agent
+ServiceMonitor renders (ADR-0012 D3(c) amendment); in-namespace metrics stay.
+
+Nothing is removed from the extension surface.

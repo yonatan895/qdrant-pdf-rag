@@ -556,13 +556,13 @@ status (`/ui` failures render HTML banners instead, §1):
 | `representation_unavailable` / `the retrieval generation is not available` | 503 | Serving gate: resolved generation is `empty` or not validated compatible (drift/legacy/pending/unknown); `/ui/chat` renders its banner while `/ui/chat/stream` returns this envelope |
 | `invalid_evidence_reference` / `the evidence reference is not valid` | 400 | `GET /v1/evidence/{reference}`: malformed, non-canonical or unsupported-version reference (no storage contact) |
 | `authentication_required` / `authentication is required` | 401 | Evidence read: the access authority reports no usable identity (unreachable with the default shared-corpus access) |
-| `evidence_unavailable` / `the requested evidence is not available` | 404 / 503 | 404: denied, unknown build, or product/version assertion mismatch (one envelope, no disclosure); 503: retained controls or point missing/redirected, stored data changed under the pinned build, or malformed stored fields |
+| `evidence_unavailable` / `the requested evidence is not available` | 404 / 503 | 404: denied, unknown build, a build that [data disposal](ingest.md#data-disposal) has tombstoned (`retiring`, also while both its immutable aliases still resolve, or `retired`; issue #1373, no distinct retired code), or product/version assertion mismatch (one envelope, no disclosure); 503: a point at the build's tombstone id that is not its valid tombstone, retained controls or point missing/redirected, stored data changed under the pinned build, or malformed stored fields |
 | `access_unavailable` / `access policy is not available` | 503 | Evidence read: the access authority cannot decide (fail closed) |
 | `evidence_budget_exceeded` / `the evidence exceeds the requested size budget` | 413 | Whole chunk larger than `max_bytes` or `EVIDENCE_MAX_BYTES` |
 | `evidence_timeout` / `the evidence read timed out` | 504 | Evidence read exceeded `EVIDENCE_TIMEOUT_S` |
 | `upstream_error` / `evidence read failed` | 502 | Storage fault during an evidence read (type logged only) |
 | `invalid_sources_cursor` / `the sources cursor is not valid` | 400 | `GET /v1/sources`: malformed or non-canonical `ls1.` cursor (no storage contact) |
-| `sources_unavailable` / `the requested sources are not available` | 404 / 503 | 404: the cursor's build is unknown or no longer retained (never a successor's entries); 503: the build has no catalog (published before #827), missing/redirected controls, or a malformed catalog entry the caller may see |
+| `sources_unavailable` / `the requested sources are not available` | 404 / 503 | 404: the cursor's build is unknown, tombstoned by data disposal, or no longer retained (never a successor's entries); 503: the build has no catalog (published before #827), missing/redirected controls, or a malformed catalog entry the caller may see |
 | `sources_timeout` / `the sources listing timed out` | 504 | Listing exceeded `EVIDENCE_TIMEOUT_S` |
 | `upstream_error` / `sources listing failed` | 502 | Storage fault during a listing (type logged only); `authentication_required` / `access_unavailable` apply to listings as to reads |
 | `invalid_request` / `request exceeds the <N>-character limit` | 422 | Request-size guard (issue #1192), the only length refusal on `/v1/answer`, `/v1/chat*` and `/ui/chat*`: the query or chat messages plus `splunk_context` (on `/v1/answer` at most `splunk_context_max_chars` of it), `product` and `version` exceed `chat_max_body_chars`. `<N>` is the configured limit; the message never carries input text. Refused before retrieval or any model call |
@@ -1274,6 +1274,7 @@ readers:
 | `embed_mode` | `vllm` (normalized lower/strip) | lifespan fail-fast, embedder dispatch, ingest |
 | `embed_base_url` / `embed_model` / `dense_dim` / `embed_api_key` | unset / unset / 4096 (Qwen3-Embedding-8B, #777) / unset (endpoint and model required in vLLM; key unset = keyless) | endpoint+model validation, healthz ping, dim check, `Authorization` on embed calls |
 | `embed_timeout_s` | 60.0 | both HTTP pools |
+| `embed_request_max_chars` / `embed_request_max_inputs` | 48000 (1000..1000000) / 16 (1..256) | every dense embed POST (#1406): inputs packed in order under both bounds, one longer input sent alone and whole; separate from `batch_size`, which sizes Qdrant upserts; operator keys `EMBED_REQUEST_MAX_CHARS` / `EMBED_REQUEST_MAX_INPUTS` reach the ingest Job only |
 | `dense_query_prefix` | asymmetric instruct prefix | dense query vectors only |
 | `prompt_max_context_chars` / `_complex` | 32000 / 32000 | `build_messages` by complexity (no-tokenizer fallback) |
 | `prompt_max_chunk_chars` / `prompt_max_chunk_chars_complex` | 4000 / 4000 | per-type packing caps |
@@ -1282,16 +1283,16 @@ readers:
 | `chat_followup_anchor_enabled` | `true` (#1274, was `false`) | antecedent-anchored follow-up retrieval (`plan_search`, #1268); operator input `CHAT_FOLLOWUP_ANCHOR_ENABLED`, exclusive with condensation: an explicit `CHAT_CONDENSE_ENABLED=true` turns the default off, and both set true explicitly is refused (Settings, preflight, mapper, chart schema) |
 | `chat_max_body_chars` | 131072 (422, message states the limit) | request-size guard for `/v1/answer`, `/v1/chat` and `/ui` (abuse protection; shared `chat_body_chars` helper); the Pipe valve `MAX_BODY_CHARS` must match |
 | `chat_max_turns` / `chat_max_prior_turn_chars` | 10 / 4000 (#1274, was 1000) | chat history packing caps; operator inputs `CHAT_MAX_TURNS` / `CHAT_MAX_PRIOR_TURN_CHARS` (#1268; unset renders no variable) |
-| `answer_hit_limit` | 16 (#1274, was 8; 1..32) | hits one answer retrieval returns: `/v1/answer`, `/v1/chat*`, the console and the fused cut of an anchored follow-up's two legs (`AgentResources.retrieve`, `_fuse_by_rank`); `/v1/search` and MCP search keep the caller's `limit` (default 8, max 40). Operator input `ANSWER_HIT_LIMIT` (#1191; unset renders no variable). The pool (40 per leg, or `rerank_candidates` with rerank on) and the per-page/per-doc caps may return fewer. Every hit is offered to packing: under the default window and reserves, the estimator fits 16 excerpts at the 4000-character cap (above the 3500-character ingest section cap), and a denser server count trims or drops from the tail; 32 need about a 65,536-token window. The supplied-evidence text total scales as `max(48000, 6000 x answer_hit_limit)`, so excerpts at the 4000-character cap keep their text ([supplied evidence](#supplied-evidence-projection-issue-635)) |
-| `answer_select_enabled` / `answer_select_candidates` | `false` / 40 (2..40) | [candidate selection](#candidate-selection) (#1309): one lowest-effort reasoning call picks which of one retrieval's `answer_select_candidates` hits are the answer's `answer_hit_limit` hits; on an anchored follow-up whose antecedent names an identifier, the antecedent leg's head (at most `answer_hit_limit // 2` hits) is pinned and the model picks the rest. Off is byte-identical. Settings/environment only (`ANSWER_SELECT_ENABLED`, `ANSWER_SELECT_CANDIDATES`): no operator key, chart value or registry entry until a measured A/B |
-| `answer_expand_enabled` / `answer_expand_budget` / `answer_expand_per_hit` | `false` / 16 (0..32) / 4 (1..8) | [neighbour expansion](#neighbour-expansion) (#1314): after retrieval and selection, a hit's reading-order neighbours within two pages are appended as separate hits, at most `answer_expand_per_hit` per hit and `answer_expand_budget` per turn (0 adds none). Off is byte-identical. Settings/environment only (`ANSWER_EXPAND_ENABLED`, `ANSWER_EXPAND_BUDGET`, `ANSWER_EXPAND_PER_HIT`): no operator key, chart value or registry entry (maintainer decision 2026-11-20) |
+| `answer_hit_limit` | 16 (#1274, was 8; 1..32) | hits one answer retrieval returns: `/v1/answer`, `/v1/chat*`, the console and the fused cut of an anchored follow-up's two legs (`AgentResources.retrieve`, `_fuse_by_rank`); `/v1/search` and MCP search keep the caller's `limit` (default 8, max 40). Operator input `ANSWER_HIT_LIMIT` (#1191; unset renders no variable). The pool (40 per leg, or `rerank_candidates` with rerank on) and the per-page/per-doc caps may return fewer. Every hit is offered to packing: under the default window and reserves, the estimator fits 16 excerpts at the 4000-character cap (above the 3500-character ingest section cap), and a denser server count trims or drops from the tail; 32 need about a 65,536-token window. The supplied-evidence text total scales as `max(48000, 6000 x answer_hit_limit)` (with neighbour expansion on, the hits offered when more), so excerpts at the 4000-character cap keep their text ([supplied evidence](#supplied-evidence-projection-issue-635)) |
+| `answer_select_enabled` / `answer_select_candidates` | `true` / 40 (2..40) | [candidate selection](#candidate-selection) (#1309): one lowest-effort reasoning call picks which of one retrieval's `answer_select_candidates` hits are the answer's `answer_hit_limit` hits; on an anchored follow-up whose antecedent names an identifier, the antecedent leg's head (at most `answer_hit_limit // 2` hits) is pinned and the model picks the rest. Off is byte-identical to before #1309. On by default since #1368 (maintainer decision 2026-11-22, confirmed 2026-11-24). Operator key `ANSWER_SELECT_ENABLED` (chart `models.reasoning.answerSelectEnabled`; unset renders no variable); `ANSWER_SELECT_CANDIDATES` stays Settings/environment only |
+| `answer_expand_enabled` / `answer_expand_budget` / `answer_expand_per_hit` | `true` / 16 (0..32) / 4 (1..8) | [neighbour expansion](#neighbour-expansion) (#1314): after retrieval and selection, a hit's reading-order neighbours within two pages are appended as separate hits, at most `answer_expand_per_hit` per hit and `answer_expand_budget` per turn (0 adds none). Off is byte-identical to before #1314. On by default since #1368 (maintainer decision 2026-11-22, confirmed 2026-11-24, superseding the 2026-11-20 no-key decision). Operator key `ANSWER_EXPAND_ENABLED` (chart `models.reasoning.answerExpandEnabled`; unset renders no variable); `ANSWER_EXPAND_BUDGET` and `ANSWER_EXPAND_PER_HIT` stay Settings/environment only |
 | `research_mode_enabled` / `research_max_rounds` / `research_max_searches` / `research_stage_budget_s` / `research_max_packed_excerpts` / `research_plan_max_excerpts` / `research_plan_excerpt_chars` / `research_plan_max_tokens` | `false` / 2 (1..2) / 3 (1..3) / 30.0 (0..120) / 24 (1..64) / 16 (1..32) / 2000 (100..4000) / 8192 (32..16384) | [research mode](#research-mode) (ADR-0013, #1325): bounded model-directed follow-up search stage on opted-in `/v1/chat*` turns. Default off (byte-identical when off or not requested). Hard ceilings in code: `research_max_rounds <= 2`, `research_max_searches <= 3` (first retrieval included). Enabling refuses startup unless `request_deadline_s > 0` and `research_stage_budget_s + embed_timeout_s + qdrant_timeout_s (+ rerank_timeout_s if rerank_enabled) < request_deadline_s`. Settings/environment only in Issue 1 (no chart value, operator key or Pipe entry yet) |
 | `retrieve_max_chunks_per_page` / `retrieve_max_chunks_per_doc` | 1 / 5 (#1274, was 3; 1..10 each) | diversity caps in `diversify_hits`, for every retrieval (`/v1/search` and MCP included); a capped hit is backfilled only when the pool runs short. Operator input `RETRIEVE_MAX_CHUNKS_PER_DOC` (#1191; unset renders no variable) |
 | `prompt_order` | `retrieval` (`stable_cache` alt) | block ordering |
 | `answer_coding_mode_enabled` | `true` (#1276) | coding mode: coding requests take the complex path and the coding prompt extension ([prompt assembly](#4-prompt-assembly-and-budgets)); operator input `ANSWER_CODING_MODE_ENABLED`, unset renders no variable |
 | `answer_spl_mode_enabled` | `false` (#1293) | SPL mode: Splunk SPL requests and pasted Splunk results take the complex path and the SPL prompt extension, taking precedence over coding mode when both match ([prompt assembly](#4-prompt-assembly-and-budgets)); operator input `ANSWER_SPL_MODE_ENABLED`, unset renders no variable; the `spl` tag in `SCRIPT_LANGS` is not gated |
 | `chat_images_enabled` | `false` (#1287) | pasted images on `/v1/chat*` ([chat images](#chat-images)); operator input `CHAT_IMAGES_ENABLED`, unset renders no variable. Off: a content-part list is the fixed 422 `invalid_request`, and requests for messages without attachments are byte-identical (the Pipe drops Open WebUI's `<attached_files>` text, which appears only when a file is attached; uploads are off) |
-| `chat_image_max_bytes` / `chat_image_max_count` / `chat_image_max_pixels` | 5242880 / 3 / 4194304 | per-image decoded bytes, images per request (latest user message only) and pixels per image (decision 7; the chart's Open WebUI caps and the Pipe valves `MAX_IMAGE_BYTES`/`MAX_IMAGES` match) |
+| `chat_image_max_bytes` / `chat_image_max_count` / `chat_image_max_pixels` | 5242880 / 3 / 4194304 | per-image decoded bytes, images per request (latest user message only) and pixels per image (decision 7; the chart's Open WebUI caps and the Pipe valves `MAX_IMAGE_BYTES`/`MAX_IMAGES` match the defaults). Operator keys since #1368: `CHAT_IMAGE_MAX_BYTES`, `CHAT_IMAGE_MAX_COUNT`, `CHAT_IMAGE_MAX_PIXELS` (chart `models.reasoning.chatImageMaxBytes`/`chatImageMaxCount`/`chatImageMaxPixels`; unset renders no variable). They set the agent hop only: the browser caps, the Pipe valves and the proxy body cap keep the defaults, so a lower value refuses a larger image with the fixed `unsupported_image` text and a higher one has no effect on Open WebUI chats (a direct `/v1/chat*` caller gets it) |
 | `chat_image_types` | `png,jpeg,webp` | accepted types from `png,jpeg,webp,gif`; GIF is parsed but off by default (decision 7) |
 | `chat_image_read_max_tokens` / `chat_image_read_max_chars` / `chat_image_read_timeout_s` | 4096 / 4000 / 60 | the transcription call: completion cap, characters kept of the reply, and its timeout (also at most half of what the request deadline has left). Its effort is not a setting: it is the `quick` depth's, the lowest `LLM_REASONING_EFFORTS` offers (maintainer decision 2026-11-17), so turning images on never conflicts with the effort list |
 | `llm_image_token_reserve` | 6144 (256..65536) | tokens priced per image in the answer prompt (counts are text-only). The default is an estimate (2048x2048 px at 28x28 px per token is about 5,350); set the `image_tokens` the site's `probe_gateway.py --probe-image` measured. Operator input `LLM_IMAGE_TOKEN_RESERVE` (chart `models.reasoning.imageTokenReserve`, maintainer decision 2026-11-17), unset renders no variable |
@@ -1325,8 +1326,8 @@ readers:
 | `dense_hnsw_ef` / `dense_quant_rescore` / `dense_quant_oversampling` | 128 / `true` / 2.0 (env sets values only; `None`, which omits the field for the server default, is reachable in code, not through env) | dense-leg `SearchParams` on every dense query (#842; `retrieval.md` §2; measured in `records/2026-10-22-search-params.md`) |
 | `acronym_expansion_enabled` / `comparative_split_enabled` / `diagnostic_dualpath_enabled` | `false` / `true` / `false` | rewrite + multipath (see `retrieval.md` §§3b,7) |
 | `ingest_max_pdf_bytes` / `ingest_max_doc_pages` / `ingest_max_doc_chunks` | 0 / 0 / 0 (unbounded) | per-document ingest refusal (`docs/ingest.md` §9, issue #374) |
-| ingest-only (`ingest_workers` = CPU-1, counting the cgroup quota and affinity (#840), `batch_size` 128, `ingest_upsert_streams` 4, `ingest_bulk_load` false, `bm25_model`, `bm25_cache_dir` unset, `contextual_*` incl. `context_llm_timeout_s` 30.0 / `context_max_chars` 500 / `context_cache_path` unset) | — | ingest; see `docs/ingest.md` §§6–9 |
-| `zowe_mcp_enabled` / `zowe_mcp_base_url` / `zowe_mcp_auth_token` / `zowe_mcp_timeout_s` / `zowe_mcp_max_bytes` / `zowe_mcp_dry_run` | `false` (client not constructed unless enabled) / unset / unset / 15.0 / 262144 / `false` | live-state client (default off; unwired from every endpoint; `zowe_mcp_auth_token` is a Secret reference for bridge bearer auth, never logged; contract: [source observations](#source-observations)) |
+| ingest-only (`ingest_workers` = CPU-1, counting the cgroup quota and affinity (#840), `batch_size` 128, `ingest_upsert_streams` 4, `ingest_copy_request_bytes` 24 MiB (#1379), `ingest_bulk_load` false, `bm25_model`, `bm25_cache_dir` unset, `contextual_*` incl. `context_llm_timeout_s` 30.0 / `context_max_chars` 500 / `context_cache_path` unset) | — | ingest; see `docs/ingest.md` §§6–9 |
+| `zowe_mcp_enabled` / `zowe_mcp_base_url` / `zowe_mcp_auth_token` / `zowe_mcp_timeout_s` / `zowe_mcp_max_bytes` / `zowe_mcp_dry_run` | `false` (client not constructed unless enabled) / unset / unset / 15.0 / 262144 / `false` | live-state client (default off; on, the Docs routes plan one `dataset_read` per turn that names a dataset, and `zowe_mcp_dry_run` plans without calling; `zowe_mcp_auth_token` is a Secret reference for bridge bearer auth, never logged; contract: [source observations](#source-observations)) |
 
 ## 8. Log and trace contract
 
@@ -1777,16 +1778,18 @@ and capability restrictions.
 <a id="candidate-selection"></a>
 ## Candidate selection (issue #1309)
 
-**Status: implemented, default off** (`answer_select_enabled`; no operator key,
-chart value or registry entry yet, so it is a Settings/environment switch for
-the stand-in lane only). **Decision owners:** `answer_core.retrieve_for_answer`
+**Status: implemented, default on since #1368** (`answer_select_enabled`;
+operator key `ANSWER_SELECT_ENABLED`, chart value
+`models.reasoning.answerSelectEnabled`; maintainer decision 2026-11-22,
+confirmed 2026-11-24). **Decision owners:** `answer_core.retrieve_for_answer`
 (when the stage runs) and `agent/answer_select.py` (prompt, parsing, order).
 [ADR-0013](adr/0013-research-mode.md) (accepted, implemented default off in #1325) adds a
 bounded follow-up search stage ([research mode](#research-mode)), exclusive per request with this one in its first release (its D1; selection bypasses with reason `research_mode`).
 
-Off, every request is byte-identical: the same retrieval call, hits, timings
-and prompt, and no span attribute. On, `/v1/answer`, `/v1/chat*` and the
-console (never `/v1/search` or MCP search) do this after the search plan:
+Off (`ANSWER_SELECT_ENABLED=false`), every request is byte-identical to before
+#1309: the same retrieval call, hits, timings and prompt, and no span
+attribute. On, `/v1/answer`, `/v1/chat*` and the console (never
+`/v1/search` or MCP search) do this after the search plan:
 
 | Step | Rule |
 |---|---|
@@ -1816,12 +1819,15 @@ elapsed time, not `llm_ms`. Stage order is fixed: retrieve, select, then
 <a id="neighbour-expansion"></a>
 ## Neighbour expansion (issue #1314)
 
-**Status: implemented, default off** (`answer_expand_enabled`; Settings/environment
-only, for the stand-in lane). **Decision owners:** `answer_core.retrieve_for_answer`
+**Status: implemented, default on since #1368** (`answer_expand_enabled`;
+operator key `ANSWER_EXPAND_ENABLED`, chart value
+`models.reasoning.answerExpandEnabled`; maintainer decision 2026-11-22,
+confirmed 2026-11-24). **Decision owners:** `answer_core.retrieve_for_answer`
 (when the stage runs) and `agent/answer_expand.py` (lookup, order rules, budget).
 
-Off, every request is byte-identical: no stored-point read, the same hits,
-timings, prompt and response keys, and no span attribute. On, `/v1/answer`,
+Off (`ANSWER_EXPAND_ENABLED=false`), every request is byte-identical to
+before #1314: no stored-point read, the same hits, timings, prompt and
+response keys, and no span attribute. On, `/v1/answer`,
 `/v1/chat*` and the console (never `/v1/search`, MCP search or
 `retrieve/query.py` ranking) run it last: retrieve, select (when on), expand.
 It applies to the final list whatever selection did (pinned hits stay first).
@@ -2156,7 +2162,11 @@ The Helm operator input `CHAT_CONDENSE_ENABLED` maps to
 `followupAnchorEnabled` and render only when set (#1268), so an unset value
 keeps the application default (anchoring on, 4000 characters, since #1274);
 `ANSWER_HIT_LIMIT` and `RETRIEVE_MAX_CHUNKS_PER_DOC` map to `answerHitLimit` and
-`retrieveMaxChunksPerDoc` the same way (#1191). Explicit local
+`retrieveMaxChunksPerDoc` the same way (#1191), and `ANSWER_SELECT_ENABLED`,
+`ANSWER_EXPAND_ENABLED`, `CHAT_IMAGE_MAX_BYTES`, `CHAT_IMAGE_MAX_COUNT` and
+`CHAT_IMAGE_MAX_PIXELS` map to `answerSelectEnabled`, `answerExpandEnabled`,
+`chatImageMaxBytes`, `chatImageMaxCount` and `chatImageMaxPixels` (#1368;
+unset keeps selection and expansion on). Explicit local
 follow-up acceptance is described in [the real-corpus runbook](local-real-corpus.md).
 
 
@@ -2230,13 +2240,14 @@ only; the PR lints and types this file directly.
 | Answer text | Prose deltas stream through in order. The model's own citations section (answer prompt rule 7) is unvalidated, so the Pipe hides it (#1098): a header alone on its line, as `cites.py` recognizes it (`Citations:`, or the `Sources:`/`References:` aliases), starts a section; a `Citations:` section takes citation and bullet lines, an alias section only citation lines; a blank line after a citation, or any other line, ends it and the text is prose again (an alias header followed by prose is kept). A citation here is any line with a `, ` gap before a `, p. ` tail, a superset of the agent's shape test, which needs the supplied doc ids, so such a line right after a `Citations:` header is hidden even where `cites.py` keeps it as prose. Fenced code is never touched, so a raw section inside a prose fence still shows (the agent unwraps those). Both divergences were accepted by the maintainer 2026-10-25. Only the undecided current line is held: at most 64 characters outside a section, where a line that cannot be a header streams at once, and 2048 inside one, past which it is prose; each delta is also held until the next frame. When the terminal frame carries a validated `**Citations:**` list the Pipe shows that list, spelled exactly as `_chat_final_frames` spells it for that frame's `citations`, and it follows the prose unchanged: a held last delta equal to that list is used as the list, not shown as model text, and any other last delta stays model text while the list is rendered from the terminal frame's `citations`; with no validated list none is shown. The header and list-marker patterns are copies of `cites.py`'s, pinned equal by a test. Each delta is yielded as an OpenAI chunk dict, never a raw string, because Open WebUI forwards a yielded string that starts with `data:` as an SSE frame and emits its `event`: model text cannot forge a banner, source or replace event. A non-streaming call gets one string. Tokens are provisional ([answer states](#answer-contract)): the banner arrives only after the terminal frame |
 | Completion | Complete only with a non-null `finish_reason` frame **and** `[DONE]`. A missing finish, a missing `[DONE]` or a malformed frame appends the fixed "stream ended before it completed" text with the incomplete banner |
 | Citations | One `source` event per validated citation in the terminal frame: `source{name: citation, id: doc_id}`, `document[]` = the `supplied_evidence[].text` entries carrying that citation (the excerpt the prompt actually held, never a new search), parallel `metadata[]` with `[index] citation`, doc id, page label, product, version and `label` (`source-matched`, or `inferred, not grounding` when `citations_inferred`). No URLs: a name or id that Open WebUI could render as a link (a scheme such as `http:` or `javascript:`, a bare `http` prefix, `//` or `www.`) is prefixed with `Citation: `. Supplied but uncited excerpts are not sources |
-| Verification | One final `status` event (`done: true`) in the console's wording: "Source-matched · N citation(s)" only for `accepted` with non-inferred citations, with " (incl. house guidance)" appended when a validated citation's supplied doc id starts with `HOUSE-` (#1276: AI-drafted house guides, `HOUSE-AI-DRAFT-<topic>` / `HOUSE-REVIEWED-<topic>`; on the same condition that source entry's name gains " (house guidance)" and its label ", house guidance"); otherwise "Insufficient evidence — not operational guidance", "Unverified draft — no eligible citation", "Incomplete generation — output was cut off", or "Unverified — verification state unknown" for anything else. Inferred citations and `script_review_required` append their fixed warnings. Abstention text is the agent's own content; banners never enter the message content, so they are not sent back as history |
+| Verification | One final `status` event (`done: true`) in the console's wording: "Source-matched · N citation(s)" only for `accepted` with non-inferred citations, with " (incl. house guidance)" appended when a validated citation's supplied doc id starts with `HOUSE-` (#1276: AI-drafted house guides, `HOUSE-AI-DRAFT-<topic>` / `HOUSE-REVIEWED-<topic>`; on the same condition that source entry's name gains " (house guidance)" and its label ", house guidance"); otherwise "Insufficient evidence — not operational guidance", "Unverified draft — no eligible citation", "Incomplete generation — output was cut off", or "Unverified — verification state unknown" for anything else. Inferred citations and `script_review_required` append their fixed warnings. Abstention text is the agent's own content; banners never enter the message content, so they are not sent back as history. An answer whose final frame carries `zos_observation` with outcome `complete` or `truncated` (text read from z/OS was in the prompt, [source observations](#source-observations)) adds the fixed part "Includes a z/OS observation — live text, not a manual citation" after the state, in every verification state (#1294; the wording is pending the maintainer's decision on PR #1397), so such an answer never shows "Source-matched" alone; a read that brought no text, and a follow-up in a marked chat, add nothing |
 | Errors | An error envelope's stable `code` selects a fixed message (`invalid_request`, `prompt_budget_exceeded`, `upstream_error`, `model_timeout`, `deadline_exceeded`, `overloaded`, `not_configured`, `representation_unavailable`, `internal`, `unsupported_reasoning_effort`, `unsupported_image`; `not_found`/`method_not_allowed`/`http_error` = configuration). An in-stream error frame uses the same table and the incomplete banner. Unknown codes, non-JSON bodies, transport failures and any internal fault give one fixed "could not be reached" text: the agent's `message`, upstream bodies and exception text are never shown, and the Pipe never raises into Open WebUI (which would display the exception) |
 | Images (#1287) | On only when the Open WebUI pod has `RAG_CHAT_IMAGES=true` (the chart sets it with `models.reasoning.chatImagesEnabled`). Every turn's `<attached_files>` text part is stripped, with images on or off (maintainer decision 2026-11-17, review N2): it appears only when a file is attached, and uploads are off, so with images off requests for messages without attachments are byte-identical to before #1287. Off, a last user turn with any image part gets the fixed `IMAGES_OFF` text and no agent call (it was silently dropped before #1287). On, the last turn's `data:image/` parts are forwarded as content parts (image-only allowed); a non-`data:` image (a saved chat's file reference) gets `IMAGE_UNUSABLE`, and more than `MAX_IMAGES` or one over `MAX_IMAGE_BYTES` (valves pinned to the agent's defaults, checked by base64 length) get fixed texts, all without an agent call. The agent's `image_reads` render as a collapsed `<details>` block ("What Rosetta read from your image", each read in a backtick fence longer than any run in it, `&<>` entity-escaped) before the answer reference line; on the next turn the Pipe moves each block's text back into the preceding user turn as `[Image n, as read by the model]: ...`, removes the block and drops that turn's images; an earlier image with no block is dropped with the status "An earlier image was not re-sent". `image_read_failed` adds a fixed status note; `unsupported_image` has a fixed text. Text-only request bodies are byte-identical with images on or off ([chat images](#chat-images)) |
 | History trim | Open WebUI resends the whole chat each turn, so the Pipe fits the body to the agent's cap before sending, counted as the agent counts it (`chat_body_chars`: message characters plus `product` plus `version`, not JSON bytes). It drops the oldest turns first, then any leading assistant turn (history never starts with an answer to a dropped question); the last user turn is always kept. If that turn alone exceeds the cap, the Pipe returns its fixed too-long text, which states the valve's limit, and makes no agent call. When turns were dropped it emits the fixed status "Earlier messages in this chat were not sent" (no content) and appends it to the final banner. When the agent reports `message_omitted_chars` > 0 the final banner also carries the fixed note "Your message was too long for the model; its middle part was not read" (no count, no text). The agent has no turn-count cap on the request, so the character cap is the only limit. A long last turn under the cap is sent whole and unchanged; the agent answers it ([long messages](#long-messages)) |
-| Answer reference | Only with `RAG_ANSWER_REFERENCE=true` in Open WebUI's environment (the chart sets it whenever ratings are on, #1255; [install](#openwebui-ratings)): a completed answer (finish frame plus `[DONE]`) whose chunk id is the agent's `chatcmpl-<12-hex request id>` ends with the fixed line ``Answer reference: `<id>` `` after the validated list. This is the only message field Open WebUI hands the [rating Action](#openwebui-ratings). A failed or truncated answer gets none. Off (the default), the answer output is unchanged. Whether the switch is on or off, the Pipe removes that exact trailing line from assistant turns when it builds a request, so the agent sees its own answer, including in chats from before ratings were turned off |
+| Answer reference | Only with `RAG_ANSWER_REFERENCE=true` in Open WebUI's environment (the chart sets it whenever ratings are on, #1255; [install](#openwebui-ratings)): a completed answer (finish frame plus `[DONE]`) whose chunk id is the agent's `chatcmpl-<12-hex request id>` ends with the fixed line ``Answer reference: `<id>` `` after the validated list. This is the only message field Open WebUI hands the [rating Action](#openwebui-ratings). A failed or truncated answer gets none, and neither does a turn whose finish chunk carries `feedback_suppressed: true` (a z/OS observation turn, ADR-0012 D6: it has no answer record to rate). Off (the default), the answer output is unchanged. Whether the switch is on or off, the Pipe removes that exact trailing line from assistant turns when it builds a request, so the agent sees its own answer, including in chats from before ratings were turned off |
 | Tasks | Background task calls (title, tags, follow-ups, summaries), detected by `__task__`, `__metadata__["task"]`, or a `task`/`metadata.task` body key, return the fixed text `Docs question` and never call the agent |
-| Allowed calls | One `POST {AGENT_URL}/v1/chat` per question. No tools, no model calls, no other host, `trust_env=False` (no proxy environment), no redirects (a 3xx is the fixed "could not be reached" text), no forwarded identity headers, no logging |
+| z/OS audit tag (#1294, ADR-0012 D3(d)) | Off by default, and off the request is byte-identical to before #1294 (a recorded-request test pins method, URL, headers and body). On only when the Open WebUI pod has `RAG_ZOS_AUDIT_TAG=true` (exactly `true`): every agent call then carries one extra header, `X-Zos-Audit-Tag`. **Pending the maintainer's decision on PR #1397:** the separate switch (the chart is to set it exactly when dataset reads are enabled and refuse a mismatch; until then agent reads with the switch off are logged without a tag), the header name and 64-hex form, and both fail-closed cases below. **Construction:** HMAC-SHA256; key = the UTF-8 bytes of `RAG_ZOS_AUDIT_KEY` with surrounding whitespace removed (a Secret reference in the pod environment, at least 32 bytes; never a valve, a default or git). The key must be printable ASCII, for example hex or base64 of 32 or more random bytes: raw random bytes are not valid UTF-8 and fail closed for every Docs answer, and `strip()` also removes Unicode spaces that the `openssl` recipe below would keep; message = the UTF-8 bytes of the Open WebUI user id (`__user__["id"]`) exactly as given, no prefix or normalization; output = 64 lower-case hex (keyed and untruncated, unlike the team-tool gateways' `sub_hash`, a domain-separated SHA-256 cut to 16 hex). The key holder reproduces a tag with `printf '%s' "$id" \| openssl dgst -sha256 -hmac "$key"`; a test pins that vector and RFC 4231 case 2. The agent logs a well-formed tag in the `live_fetch` line of a read and never uses it ([source observations](#source-observations)): it authorizes nothing, and a missing, forged or malformed tag changes no read, prompt or response. **Fail closed:** on with no key of 32 bytes or more, or with no string user id, the Pipe makes no agent call and returns the fixed text "Rosetta cannot answer in this deployment: its z/OS audit setup is incomplete. Contact the operators." (every Docs answer, manual-only ones included, because the Pipe cannot know which turn will read; ADR-0012 does not decide either case). Calls that never reach the agent (tasks, fixed hints) are unchanged. The tag is pseudonymous, not anonymous: whoever holds the key and the Open WebUI user list can map a tag to a user, and rotating the key breaks the link to earlier tags |
+| Allowed calls | One `POST {AGENT_URL}/v1/chat` per question. No tools, no model calls, no other host, `trust_env=False` (no proxy environment), no redirects (a 3xx is the fixed "could not be reached" text), no forwarded identity headers (the user id, name, email and tokens never leave the Pipe; with dataset reads on, only the z/OS audit tag above does), no logging |
 
 **Valves.** `AGENT_URL` (default `http://rag-agent:8080`, the agent Service in
 the same namespace; use `http://rag-agent.<ns>.svc:8080` across namespaces)
@@ -2244,8 +2255,11 @@ the same namespace; use `http://rag-agent.<ns>.svc:8080` across namespaces)
 `product`, `version`. Valves hold no secret: the agent port is
 unauthenticated and namespace-scoped by its
 [NetworkPolicy](deploy.md#agent-networkpolicy), so Open WebUI must run in the
-release namespace or in `AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES`. Every Open
-WebUI user is anonymous to the agent (#373).
+release namespace or in `AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES`. The z/OS audit key is not a valve: it
+is read from the pod environment (a Secret reference), so it is never stored in
+Open WebUI's database or shown in the admin UI. Every Open WebUI user is
+anonymous to the agent (#373); with dataset reads on, each call carries the
+pseudonymous audit tag above and nothing else about the user.
 
 **Install (admin; verify each step on the pinned version in #1073).**
 
@@ -2324,11 +2338,15 @@ through the real `/v1/chat` and `/v1/feedback`.
 <a id="source-observations"></a>
 ## Source observations (live z/OS state)
 
-Decision owner: [ADR-0003](adr/0003-zowe-mcp-read.md). Status: contract
-accepted, **capability off and unwired**. No endpoint calls
-`live_state.fetch_live`, `zowe_mcp_enabled=false` is the default, and the
-manual-only POC makes zero source calls. Search never calls an LLM; routing is
-deterministic and trap queries stay on the manuals path.
+Decision owner: [ADR-0003](adr/0003-zowe-mcp-read.md) as
+[ADR-0012](adr/0012-zos-dataset-read-pilot.md) amends it. Status: **capability
+off by default**; the Docs routes are wired for the dataset-read pilot (#1294
+PR 2) and the chart deploys the bridge only with `ZOS_READ_ENABLED=true` (PR 3;
+[deploy: z/OS reads](deploy.md#zos-read-deploy), which owns the bridge
+deployment, its NetworkPolicy and the render refusals). With `zowe_mcp_enabled=false`
+(the default) no route plans or makes a source call and prompts, responses and
+logs are unchanged. Search never calls an LLM; routing is deterministic and
+trap queries stay on the manuals path.
 
 - **Surface:** the agent HTTP API is query traffic (no PUT/PATCH/DELETE; POST
   only on search/answer/chat and console chat) plus the console rating forward
@@ -2407,20 +2425,81 @@ deterministic and trap queries stay on the manuals path.
   is set, any message in chat history carries `ZOS_OBSERVATION_MARKER`
   (`[z/OS observation]`), or the finalized answer carries that marker, while
   normal manual-only turns continue recording when `FEEDBACK_ENABLED=true`.
-  Omitting the `Answer reference:` footer on observation turns and the
-  `fetch_live`-called trigger land with the PR 2 wiring (nothing sets the marker today).
-- **Observation shape (contract for #1294 PR 2, not yet wired to answer/chat):**
-  exact `target`, `acquired_at` (agent clock), `observed_at` (source time or
-  null), `outcome` in `complete | truncated | partial | not_found | unavailable |
-  no_target | dry_run | denied`, plus `truncated`. Limits: 2 calls,
-  `zowe_mcp_max_bytes`, `zowe_mcp_timeout_s` per call, no polling, no
-  cross-request cache.
-- **Today in code:** `fetch_live` remains unwired from `/v1/answer` and
-  `/v1/chat` (PR 2 scope); `fetch_live` returns `degraded` codes (`dry_run`,
-  `not_configured`, `no_target`, `not_found`, `denied`, `logon_failed`,
-  `tls_error`, `timeout`, `jes_unavailable`, `tool_error`, `upstream_error`).
-  Failures are fixed codes; logs and spans carry ids, tool names and byte
-  counts, never source text.
+  A turn that planned a read sets `feedback_suppressed` whatever its outcome.
+  Such a turn, and a follow-up in a chat whose history carries the marker,
+  report `feedback_suppressed: true` in the final frame, and the docs Pipe
+  then omits its `Answer reference:` line (the feedback store refuses a
+  rating for an id it holds no record of).
+- **Docs-path read (ADR-0012 D1, D6; #1294 PR 2).** Owner:
+  `live_state.observe_docs_question`, called only by `/v1/answer` and
+  `/v1/chat*` (`_attach_zos_observation`), never by the console.
+  - *Plan:* deterministic, from the user's own text for this turn only (never
+    history, Splunk context, the condensed or image-read search text, or
+    excerpts), and only when retrieval returned excerpts. The candidate is a
+    whole whitespace-delimited token (`live_state._docs_target`), less only
+    the sentence punctuation around it: leading `( [ { "`; trailing
+    `. , ; : ? ! "` and a closing bracket the token never opened. It is the
+    target only when the whole of it is an ASCII dataset or member name
+    (qualifiers `[A-Z#$@][A-Z0-9#$@-]{0,7}`, name at most 44 characters,
+    member `[A-Z#$@][A-Z0-9#$@]{0,7}`): bare in upper case with three
+    qualifiers or a member, or inside one pair of single quotes in any ASCII
+    case (sent in ASCII upper case) with two or more qualifiers. The bridge
+    argument, the citation line, `zos_observation.target` and the audit line
+    carry that exact string. A token that carries such a name but is not one
+    (a relative GDG or wildcard form, `%`, an over-long member or qualifier,
+    a stray quote or bracket, any non-ASCII character) makes no call: the
+    turn reads `denied` (`invalid_request`) and the stem is never read. The
+    first name or refused token in the text decides. No such token, a trap
+    query or no excerpts: no call, no notice, an ordinary manuals turn. Job
+    ids and USS paths plan nothing. The bridge owns the allowlist; the agent
+    holds no copy.
+  - *Observation:* exact `target`, `acquired_at` (agent clock when the bridge
+    replied; null when no call was made), `observed_at` (null: FTP gives
+    none), `outcome`, a stable `code` for every outcome other than
+    `complete`, `truncated` and a byte count, returned as `zos_observation`
+    in the JSON body, the SSE `final` and the chat finish chunk.
+  - *Outcomes:* `complete`; `truncated` (`byte_cap`: the bridge's cap,
+    `zowe_mcp_max_bytes`, or the prompt share below); `not_found`; `denied`
+    (`denied`, `invalid_request`); `dry_run`; `unavailable` (`timeout`,
+    `logon_failed`, `tls_error`, `jes_unavailable`, `not_configured`,
+    `unauthorized`, `tool_error`, `upstream_error`, and any unknown code as
+    `upstream_error`). `partial` and `no_target` are not produced by a
+    single planned read.
+  - *Prompt:* a read that returned text adds the z/OS Observation Protocol to
+    the system prompt and one context block before the question: a header
+    with target, `acquired_at` and outcome, then the text between
+    `--- BEGIN/END UNTRUSTED Z/OS OBSERVATION ---` lines. The agent owns that
+    frame: it drops the bridge's delimiter lines, drops control and bidi
+    characters again (redaction stays the bridge's `screen_zos_text`; the
+    answer core does not import the bridge), neutralizes delimiter and
+    excerpt-tag lookalikes, names only the planned target and always closes
+    the frame. The block gets at most `ZOS_WINDOW_SHARE` (a quarter) of the
+    window left by the fixed content and the previous turn, priced at the
+    estimator's upper bound; a longer text is cut at a line end with a
+    visible marker and reads `truncated`. Every other outcome adds nothing
+    to the prompt.
+  - *Answer:* the agent, not the model, writes the first line of the answer
+    (the first stream token). With text in the prompt it is the distinct
+    citation, `[z/OS observation] <target>: read from z/OS, acquired_at <t>,
+    outcome: <outcome>.`; otherwise `z/OS read of <target> not used ...,
+    outcome: <outcome> (<code>): <fixed text>. This answer uses the manuals
+    only.`, without the marker. A follow-up in a marked chat, its no-evidence answer included, opens with a
+    fixed marker line, so the chat stays marked when its first turns are
+    trimmed. The model is told never to cite the observation; a marker line
+    it writes under `Citations:` is dropped by citation validation, and
+    `citations` holds manual cites only.
+  - *Limits and audit:* one call per turn, `zowe_mcp_timeout_s`, no retry beyond
+    the connect phase, no polling, no cache (every asking turn is a new read). `zowe_mcp_dry_run`
+    plans, logs and states `dry_run` without calling. The `live_fetch` log
+    line carries request id, route, tool, target name, code, byte count and,
+    when the caller sent a well-formed `X-Zos-Audit-Tag` (64 hex; the docs
+    Pipe's keyed HMAC, ADR-0012 D3(d); [construction](#openwebui-docs-pipe)), that tag. It
+    authorizes nothing. Logs and spans never carry source text.
+  - *Not yet built (each blocks enabling reads at a site):* chart and render
+    guards (PR 3, which also sets the Pipe's `RAG_ZOS_AUDIT_TAG` switch and its
+    key Secret reference, and refuses reads on without that key reference),
+    the D8 dry run. Until then, reads with the Pipe's switch off are logged
+    without a tag.
 - **Gate:** enabling needs the named investigation, written source-owner and
   site-security approvals, `EgressIP` RACF terminal-alias binding, and phased
   validation (ADR-0012 D8).

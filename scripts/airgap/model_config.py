@@ -25,6 +25,16 @@ REASONING_INTEGER_FIELDS = {
     "RETRIEVE_MAX_CHUNKS_PER_DOC": ("retrieveMaxChunksPerDoc", 1, 10),
     # Tokens priced per pasted image (#1287): config.Settings bounds.
     "LLM_IMAGE_TOKEN_RESERVE": ("imageTokenReserve", 256, 65536),
+    # Pasted-image limits at the agent (#1287 decision 7; operator keys since
+    # #1368): config.Settings bounds. Only the agent hop reads them.
+    "CHAT_IMAGE_MAX_BYTES": ("chatImageMaxBytes", 1024, 20971520),
+    "CHAT_IMAGE_MAX_COUNT": ("chatImageMaxCount", 1, 8),
+    "CHAT_IMAGE_MAX_PIXELS": ("chatImageMaxPixels", 4096, 33554432),
+}
+# Dense embed request bounds for the ingest Job (#1406): config.Settings bounds.
+INGEST_INTEGER_FIELDS = {
+    "EMBED_REQUEST_MAX_CHARS": ("embedRequestMaxChars", 1000, 1000000),
+    "EMBED_REQUEST_MAX_INPUTS": ("embedRequestMaxInputs", 1, 256),
 }
 REASONING_EFFORT_FIELDS = {
     "LLM_REASONING_EFFORT_SIMPLE": "reasoningEffortSimple",
@@ -66,9 +76,13 @@ CODING_MODE_KEY = "ANSWER_CODING_MODE_ENABLED"
 SPL_MODE_KEY = "ANSWER_SPL_MODE_ENABLED"
 # Pasted chat images (#1287): optional boolean, default off in Settings; empty keeps it.
 CHAT_IMAGES_KEY = "CHAT_IMAGES_ENABLED"
+# Candidate selection (#1309) and neighbour expansion (#1314): optional
+# booleans, default on in Settings since #1368; empty keeps it.
+SELECT_KEY = "ANSWER_SELECT_ENABLED"
+EXPAND_KEY = "ANSWER_EXPAND_ENABLED"
 REASONING_ENV_KEYS = (*REASONING_INTEGER_FIELDS, *REASONING_EFFORT_FIELDS, "LLM_REASONING_EFFORTS", "LLM_STREAM",
                       *MODEL_ARGUMENT_ENV_KEYS, TOKEN_COUNT_SOURCE_KEY, FOLLOWUP_ANCHOR_KEY, CODING_MODE_KEY,
-                      SPL_MODE_KEY, CHAT_IMAGES_KEY)
+                      SPL_MODE_KEY, CHAT_IMAGES_KEY, SELECT_KEY, EXPAND_KEY)
 
 # Request admission and total deadline (#374 handoff, #843 D1). Empty keeps the
 # chart default (deadline 270; admission 4/4/30, #843; body cap/budget 24/128 MiB, #1352); zero is an explicit selection. Limits match config.Settings and the
@@ -94,6 +108,7 @@ MODEL_CONFIG_KEYS = (
     "CONTEXT_LLM_BASE_URL", "CONTEXT_LLM_MODEL", "CONTEXTUAL_EMBED_ENABLED",
     *REASONING_ENV_KEYS,
     *REQUEST_ENV_KEYS,
+    *INGEST_INTEGER_FIELDS,
 )
 
 # Operator booleans that fail closed on any non-boolean spelling. One parser
@@ -103,6 +118,8 @@ OPERATOR_BOOL_KEYS = (
     "INGEST_REINGEST", "INGEST_AUTHORIZE_FROM_CATALOG", "CHAT_CONDENSE_ENABLED", "LLM_STREAM", "AGENT_NETWORK_POLICY",
     "FEEDBACK_ENABLED", "OPENWEBUI_ENABLED", "CHAT_FOLLOWUP_ANCHOR_ENABLED", "ANSWER_CODING_MODE_ENABLED",
     "ANSWER_SPL_MODE_ENABLED", "OPENWEBUI_RATINGS_ENABLED", "CHAT_IMAGES_ENABLED",
+    "ANSWER_SELECT_ENABLED", "ANSWER_EXPAND_ENABLED", "SPLUNK_GATEWAY_ENABLED",
+    "ZOS_READ_ENABLED", "ZOS_READ_DRY_RUN", "ZOS_FTP_PLAIN_ACCEPTED",
 )
 
 # Agent ingress NetworkPolicy (issue #373): default ON; the allow-list names
@@ -418,6 +435,397 @@ def openwebui_config(values: Mapping[str, str]) -> dict[str, object] | None:
     }
 
 
+# Team tools (#1077 part 2, ADR-0015): the Splunk gateway behind Open WebUI,
+# default OFF. One validation owner for validate.sh (model_config main),
+# airgap:config check and map_values.py, like openwebui_config. The chart
+# mounts the site's gateway configuration and Splunk CA from one ConfigMap at
+# a fixed path, so the configuration must name that path; the gateway's own
+# start-up checks (timeout ordering, auth in oidc mode, the token-exchange
+# variable) are repeated here so a refusal stops before any cluster change
+# instead of as a crash-looping pod. Diagnostics name keys, never values.
+SPLUNK_GATEWAY_CA_PATH = "/etc/mainframe-rag/splunk-gateway/ca-bundle.crt"
+SPLUNK_TOKEN_EXCHANGE_SECRET_ENV = "SPLUNK_GATEWAY_TOKEN_EXCHANGE_SECRET"
+SPLUNK_AUTH_MODES = ("oidc", "bearer")
+# Gateway defaults (mainframe_rag.gateways.splunk: SplunkBackend.timeout_s and
+# LIMIT_DEFAULTS["tool_timeout_s"]); the bastion cannot import them.
+SPLUNK_BACKEND_TIMEOUT_DEFAULT = 50
+SPLUNK_TOOL_TIMEOUT_DEFAULT = 60
+_GROUP_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
+def _cidr_list(key: str, raw: str) -> list[str]:
+    cidrs = [part.strip() for part in raw.split(",") if part.strip()]
+    for cidr in cidrs:
+        if _CIDR.fullmatch(cidr) is None or any(int(o) > 255 for o in cidr.split("/")[0].split(".")):
+            raise ValueError(f"{key} must be comma-separated IPv4 CIDRs")
+    if len(set(cidrs)) != len(cidrs):
+        raise ValueError(f"{key} must not repeat a CIDR")
+    return cidrs
+
+
+def _tcp_port(key: str, raw: str, default: int) -> int:
+    raw = raw or str(default)
+    if re.fullmatch(r"[0-9]{1,5}", raw) is None or not 1 <= int(raw) <= 65535:
+        raise ValueError(f"{key} must be a TCP port from 1 to 65535")
+    return int(raw)
+
+
+def _site_text(key: str, path: str) -> str:
+    """A site file's exact text (bytes decoded as UTF-8; line endings kept)."""
+    try:
+        with open(path, "rb") as handle:
+            text = handle.read().decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        raise ValueError(f"{key} is unreadable (a UTF-8 text file is required)") from None
+    if not text.strip():
+        raise ValueError(f"{key} is blank")
+    return text
+
+
+def _positive_number(value: object) -> bool:
+    return (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and math.isfinite(value) and value > 0)
+
+
+def _splunk_gateway_config(text: str, mode: str) -> None:
+    """The deploy-relevant rules of the site's gateway configuration."""
+    key = "SPLUNK_GATEWAY_CONFIG_FILE"
+    try:
+        doc = json.loads(text, object_pairs_hook=_unique_json_object, parse_constant=_reject_json_constant)
+    except (ValueError, RecursionError):
+        raise ValueError(f"{key} must hold one JSON object with unique, nonempty keys") from None
+    if not isinstance(doc, dict):
+        raise ValueError(f"{key} must hold one JSON object with unique, nonempty keys")
+    if doc.get("gateway") != "splunk":
+        raise ValueError(f'{key} must set "gateway" to "splunk"')
+    backend = doc.get("backend")
+    if not isinstance(backend, dict) or backend.get("ca_file") != SPLUNK_GATEWAY_CA_PATH:
+        raise ValueError(f"{key} backend.ca_file must be {SPLUNK_GATEWAY_CA_PATH} "
+                         "(where the chart mounts SPLUNK_GATEWAY_CA_FILE)")
+    limits = doc.get("limits")
+    limits = {} if limits is None else limits
+    if not isinstance(limits, dict):
+        raise ValueError(f"{key} limits must be an object")
+    tool_timeout = limits.get("tool_timeout_s", SPLUNK_TOOL_TIMEOUT_DEFAULT)
+    if not _positive_number(tool_timeout):
+        raise ValueError(f"{key} limits.tool_timeout_s must be a positive number")
+    timeout = backend.get("timeout_s", SPLUNK_BACKEND_TIMEOUT_DEFAULT)
+    if not _positive_number(timeout) or not timeout < 60 or not timeout < tool_timeout:
+        raise ValueError(f"{key} backend.timeout_s must be above 0, below 60 and below "
+                         f"limits.tool_timeout_s (defaults {SPLUNK_BACKEND_TIMEOUT_DEFAULT} "
+                         f"and {SPLUNK_TOOL_TIMEOUT_DEFAULT})")
+    if mode == "oidc" and not isinstance(doc.get("auth"), dict):
+        raise ValueError(f'{key} must have an "auth" object in oidc mode (SPLUNK_GATEWAY_AUTH_MODE)')
+    exchange = doc.get("token_exchange")
+    if exchange is not None and (not isinstance(exchange, dict)
+                                 or exchange.get("client_secret_env") != SPLUNK_TOKEN_EXCHANGE_SECRET_ENV):
+        raise ValueError(f"{key} token_exchange.client_secret_env must be {SPLUNK_TOKEN_EXCHANGE_SECRET_ENV} "
+                         "(the only variable the chart sets, from Secret key token-exchange-client-secret)")
+
+
+def team_tools_config(values: Mapping[str, str]) -> dict[str, object] | None:
+    """The chart's `teamTools` values, or None while the Splunk gateway is off.
+
+    Shapes are checked whenever a key is set (a typo must not wait for the day
+    the gateway is enabled); required keys and the site files only when it is
+    enabled. Off writes nothing, so an existing deployment renders what it did."""
+    enabled = parse_strict_bool("SPLUNK_GATEWAY_ENABLED", values.get("SPLUNK_GATEWAY_ENABLED", ""), False)
+    group = values.get("TEAM_TOOLS_GROUP_ID", "")
+    if group and _GROUP_ID.fullmatch(group) is None:
+        raise ValueError("TEAM_TOOLS_GROUP_ID must be an Open WebUI group id (a lowercase UUID)")
+    mode = values.get("SPLUNK_GATEWAY_AUTH_MODE", "") or "oidc"
+    if mode not in SPLUNK_AUTH_MODES:
+        raise ValueError("SPLUNK_GATEWAY_AUTH_MODE must be oidc or bearer")
+    secret = values.get("SPLUNK_GATEWAY_SECRET", "")
+    if secret and (len(secret) > 253 or _DNS_SUBDOMAIN.fullmatch(secret) is None):
+        raise ValueError("SPLUNK_GATEWAY_SECRET must be a DNS-subdomain Secret name")
+    model_cidrs = _cidr_list("TEAM_MODEL_EGRESS_CIDRS", values.get("TEAM_MODEL_EGRESS_CIDRS", ""))
+    model_port = _tcp_port("TEAM_MODEL_EGRESS_PORT", values.get("TEAM_MODEL_EGRESS_PORT", ""), 443)
+    splunk_cidrs = _cidr_list("SPLUNK_EGRESS_CIDRS", values.get("SPLUNK_EGRESS_CIDRS", ""))
+    splunk_port = _tcp_port("SPLUNK_EGRESS_PORT", values.get("SPLUNK_EGRESS_PORT", ""), 8089)
+    idp_cidrs = _cidr_list("SPLUNK_GATEWAY_IDP_EGRESS_CIDRS", values.get("SPLUNK_GATEWAY_IDP_EGRESS_CIDRS", ""))
+    idp_port = _tcp_port("SPLUNK_GATEWAY_IDP_EGRESS_PORT", values.get("SPLUNK_GATEWAY_IDP_EGRESS_PORT", ""), 443)
+    resources = _chart_resources(values, "SPLUNK_GATEWAY")
+    if not enabled:
+        return None
+    if not parse_strict_bool("OPENWEBUI_ENABLED", values.get("OPENWEBUI_ENABLED", ""), True):
+        raise ValueError("SPLUNK_GATEWAY_ENABLED=true requires OPENWEBUI_ENABLED=true: team tools are "
+                         "reached only through Open WebUI")
+    config_file = values.get("SPLUNK_GATEWAY_CONFIG_FILE", "")
+    ca_file = values.get("SPLUNK_GATEWAY_CA_FILE", "")
+    required: dict[str, object] = {
+        "SPLUNK_GATEWAY_SECRET": secret, "SPLUNK_GATEWAY_CONFIG_FILE": config_file,
+        "SPLUNK_GATEWAY_CA_FILE": ca_file, "SPLUNK_EGRESS_CIDRS": splunk_cidrs,
+        "TEAM_MODEL_EGRESS_CIDRS": model_cidrs,
+        "LLM_MODEL_REASONING": values.get("LLM_MODEL_REASONING", ""),
+        "LLM_BASE_URL (or GATEWAY_BASE_URL)": values.get("LLM_BASE_URL", "") or values.get("GATEWAY_BASE_URL", ""),
+        "GATEWAY_API_KEY_SECRET": values.get("GATEWAY_API_KEY_SECRET", ""),
+    }
+    if mode == "oidc":
+        required["SPLUNK_GATEWAY_IDP_EGRESS_CIDRS"] = idp_cidrs
+    missing = [key for key, value in required.items() if not value]
+    if missing:
+        raise ValueError(f"SPLUNK_GATEWAY_ENABLED=true ({mode} mode) but required inputs are missing: "
+                         f"{', '.join(missing)}. Set them, or keep SPLUNK_GATEWAY_ENABLED=false")
+    config = _site_text("SPLUNK_GATEWAY_CONFIG_FILE", config_file)
+    _splunk_gateway_config(config, mode)
+    ca_bundle = _site_text("SPLUNK_GATEWAY_CA_FILE", ca_file)
+    if not pem_certificates(ca_bundle):
+        raise ValueError("SPLUNK_GATEWAY_CA_FILE must hold only PEM certificates that load "
+                         "(-----BEGIN CERTIFICATE----- blocks, no key or other text)")
+    return {
+        "groupId": group,
+        "model": {"egress": {"cidrs": model_cidrs, "port": model_port}},
+        "splunk": {
+            "enabled": True,
+            "authMode": mode,
+            "secretName": secret,
+            "config": config,
+            "caBundle": ca_bundle,
+            "splunkEgress": {"cidrs": splunk_cidrs, "port": splunk_port},
+            "idpEgress": {"cidrs": idp_cidrs, "port": idp_port},
+            "resources": resources,
+        },
+    }
+
+
+# Read-only z/OS dataset reads for the Docs chat (pilot; ADR-0012, #1294 PR 3),
+# default OFF. One validation owner for validate.sh (model_config main),
+# airgap:config check and map_values.py, like team_tools_config. It also owns
+# the deploy-side refusals ADR-0012 decides (D3 guards (b) and (c), D5, D7);
+# the chart repeats them for a direct helm render. FEEDBACK_ENABLED=true is
+# not refused (D6, Option 7A: the agent suppresses observation turns instead).
+# The bastion cannot import the bridge, so its name, prefix and tool rules are
+# repeated here and pinned against it in tests/test_map_values.py.
+# Diagnostics name keys, never roles, dataset names, addresses or paths.
+ZOS_APPROVED_TOOLS = ("dataset_read", "job_status", "jes_spool_read")
+ZOS_DEFAULT_TOOLS = ("dataset_read",)
+ZOS_JES_TOOLS = ("job_status", "jes_spool_read")
+ZOS_TRANSPORT_MODES = ("ftps", "plain")
+ZOS_DEFAULT_ENCODING = "latin-1"
+ZOS_DEFAULT_AUDIT_KEY = "audit-key"
+_ZOS_QUALIFIER = re.compile(r"[A-Z#$@][A-Z0-9#$@-]{0,7}")
+_ZOS_MEMBER = re.compile(r"[A-Z#$@][A-Z0-9#$@]{0,7}")
+_ZOS_FORBIDDEN = frozenset("'\"*?%/\\")
+_ZOS_HOST = re.compile(r"[A-Za-z0-9](?:[-A-Za-z0-9.]*[A-Za-z0-9])?")
+_IPV4 = re.compile(r"(?:[0-9]{1,3}\.){3}[0-9]{1,3}")
+_ZOS_ENCODING = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}")
+_ZOS_GUARD_C = ("z/OS reads are limited to signed-in team members (ADR-0012 D3 guard (c)); change it, "
+                "or keep ZOS_READ_ENABLED=false")
+
+
+def _zos_items(raw: str) -> list[str]:
+    return [item.strip() for item in re.split(r"[,\n]", raw) if item.strip()]
+
+
+def _zos_disallowed(text: str) -> bool:
+    return any(ord(ch) < 32 or ord(ch) >= 127 or ch in _ZOS_FORBIDDEN for ch in text)
+
+
+def zos_dataset_allowlist(key: str, raw: str) -> list[str]:
+    """Exact dataset or PDS(MEMBER) names in the bridge's canonical (upper-case)
+    form, first spelling kept once. The bridge's parse_dataset_allowlist rule."""
+    message = (f"{key} must hold exact dataset or PDS(MEMBER) names, comma-separated (no wildcard, quote, "
+               "relative generation or blank inside a name); names are not shown")
+    names: list[str] = []
+    for item in _zos_items(raw):
+        if _zos_disallowed(item) or " " in item:
+            raise ValueError(message)
+        dsn, member = item, None
+        if "(" in item or ")" in item:
+            if item.count("(") != 1 or item.count(")") != 1 or not item.endswith(")"):
+                raise ValueError(message)
+            dsn, _, rest = item.partition("(")
+            member = rest[:-1].upper()
+            if _ZOS_MEMBER.fullmatch(member) is None:
+                raise ValueError(message)
+        dsn = dsn.upper()
+        qualifiers = dsn.split(".")
+        if (not dsn or len(dsn) > 44 or len(qualifiers) > 22
+                or any(_ZOS_QUALIFIER.fullmatch(part) is None for part in qualifiers)):
+            raise ValueError(message)
+        name = f"{dsn}({member})" if member else dsn
+        if name not in names:
+            names.append(name)
+    return names
+
+
+def zos_jes_prefixes(key: str, raw: str) -> list[str]:
+    """Exact JES jobname or owner prefixes (the bridge's parse_jes_prefixes rule)."""
+    prefixes: list[str] = []
+    for item in _zos_items(raw):
+        upper = item.upper()
+        if _zos_disallowed(item) or " " in item or _ZOS_MEMBER.fullmatch(upper) is None:
+            raise ValueError(f"{key} must hold exact prefixes of 1 to 8 characters, comma-separated "
+                             "(no wildcard); values are not shown")
+        if upper not in prefixes:
+            prefixes.append(upper)
+    return prefixes
+
+
+def _ipv4(text: str) -> bool:
+    return _IPV4.fullmatch(text) is not None and all(int(part) <= 255 for part in text.split("."))
+
+
+def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
+    """The chart's `zosRead` values, or None while z/OS reads are off.
+
+    Shapes are checked whenever a key is set (a typo must not wait for the day
+    reads are enabled); required keys, the refusals and the CA file only when
+    enabled. Off writes nothing, so an existing deployment renders what it did."""
+    enabled = parse_strict_bool("ZOS_READ_ENABLED", values.get("ZOS_READ_ENABLED", ""), False)
+    dry_run = parse_strict_bool("ZOS_READ_DRY_RUN", values.get("ZOS_READ_DRY_RUN", ""), False)
+    plain_accepted = parse_strict_bool("ZOS_FTP_PLAIN_ACCEPTED", values.get("ZOS_FTP_PLAIN_ACCEPTED", ""), False)
+    secret = values.get("ZOS_READ_SECRET", "")
+    if secret and (len(secret) > 253 or _DNS_SUBDOMAIN.fullmatch(secret) is None):
+        raise ValueError("ZOS_READ_SECRET must be a DNS-subdomain Secret name")
+    audit_secret = values.get("ZOS_READ_AUDIT_SECRET", "")
+    if audit_secret and (len(audit_secret) > 253 or _DNS_SUBDOMAIN.fullmatch(audit_secret) is None):
+        raise ValueError("ZOS_READ_AUDIT_SECRET must be a DNS-subdomain Secret name")
+    token_secret = values.get("ZOS_BRIDGE_TOKEN_SECRET", "")
+    if token_secret and (len(token_secret) > 253 or _DNS_SUBDOMAIN.fullmatch(token_secret) is None):
+        raise ValueError("ZOS_BRIDGE_TOKEN_SECRET must be a DNS-subdomain Secret name")
+    audit_key = values.get("ZOS_READ_AUDIT_SECRET_KEY", "") or ZOS_DEFAULT_AUDIT_KEY
+    if len(audit_key) > 253 or re.fullmatch(r"[-._a-zA-Z0-9]+", audit_key) is None:
+        raise ValueError("ZOS_READ_AUDIT_SECRET_KEY must be a Secret data key (letters, digits, '-', '_', '.')")
+    raw_roles = values.get("ZOS_READ_APPROVED_ROLES", "")
+    if raw_roles and _NAME_LIST.fullmatch(raw_roles) is None:
+        raise ValueError("ZOS_READ_APPROVED_ROLES must be a comma-separated list of role names")
+    approved = list(dict.fromkeys(raw_roles.split(","))) if raw_roles else []
+    allowlist = zos_dataset_allowlist("ZOS_READ_DATASET_ALLOWLIST", values.get("ZOS_READ_DATASET_ALLOWLIST", ""))
+    tools_message = ("ZOS_READ_ENABLED_TOOLS must be a subset of dataset_read, job_status, jes_spool_read "
+                     "(ADR-0012 D7); uss_read and any other tool stay unapproved")
+    raw_tools = values.get("ZOS_READ_ENABLED_TOOLS", "")
+    tools = list(dict.fromkeys(_zos_items(raw_tools))) if raw_tools else list(ZOS_DEFAULT_TOOLS)
+    if not tools or any(tool not in ZOS_APPROVED_TOOLS for tool in tools):
+        raise ValueError(tools_message)
+    job_prefixes = zos_jes_prefixes("ZOS_READ_JES_JOBNAME_PREFIXES", values.get("ZOS_READ_JES_JOBNAME_PREFIXES", ""))
+    owner_prefixes = zos_jes_prefixes("ZOS_READ_JES_OWNER_PREFIXES", values.get("ZOS_READ_JES_OWNER_PREFIXES", ""))
+    host = values.get("ZOS_FTP_HOST", "")
+    if host and (len(host) > 253 or _ZOS_HOST.fullmatch(host) is None):
+        raise ValueError("ZOS_FTP_HOST must be a host name or an IPv4 address (no scheme, port or path)")
+    port = _tcp_port("ZOS_FTP_PORT", values.get("ZOS_FTP_PORT", ""), 21)
+    host_ip = values.get("ZOS_FTP_HOST_IP", "")
+    if host_ip and not _ipv4(host_ip):
+        raise ValueError("ZOS_FTP_HOST_IP must be one IPv4 address (no prefix length)")
+    if not host_ip and _ipv4(host):
+        host_ip = host
+    passive: dict[str, int] = {}
+    raw_passive = values.get("ZOS_FTP_PASSIVE_PORTS", "")
+    if raw_passive:
+        match = re.fullmatch(r"([0-9]{1,5})-([0-9]{1,5})", raw_passive)
+        if match is None or not 1 <= int(match.group(1)) <= int(match.group(2)) <= 65535:
+            raise ValueError("ZOS_FTP_PASSIVE_PORTS must be FIRST-LAST, two TCP ports with FIRST not above LAST "
+                             "(the server's FTP.DATA PASSIVEPORTRANGE)")
+        passive = {"first": int(match.group(1)), "last": int(match.group(2))}
+    mode_message = ("ZOS_FTP_TRANSPORT_MODE must be ftps or plain: the operator pins the transport, with no "
+                    "fallback (ADR-0012 D5)")
+    mode = values.get("ZOS_FTP_TRANSPORT_MODE", "")
+    if mode and mode not in ZOS_TRANSPORT_MODES:
+        raise ValueError(mode_message)
+    encoding = values.get("ZOS_FTP_ENCODING", "") or ZOS_DEFAULT_ENCODING
+    encoding_message = "ZOS_FTP_ENCODING must be a Python text codec name such as latin-1 or utf-8"
+    if _ZOS_ENCODING.fullmatch(encoding) is None:
+        raise ValueError(encoding_message)
+    try:
+        "".encode(encoding)
+    except LookupError:
+        raise ValueError(encoding_message) from None
+    resources = _chart_resources(values, "ZOS_BRIDGE")
+    if not enabled:
+        return None
+    # ADR-0012 D3 guard (c): no reader outside signed-in team members.
+    if parse_strict_bool("AGENT_ROUTE", values.get("AGENT_ROUTE", ""), False):
+        raise ValueError(f"ZOS_READ_ENABLED=true refused with AGENT_ROUTE=true: {_ZOS_GUARD_C}")
+    policy_enabled, policy_namespaces = network_policy(values)
+    if not policy_enabled:
+        raise ValueError(f"ZOS_READ_ENABLED=true refused with AGENT_NETWORK_POLICY=false: {_ZOS_GUARD_C}")
+    if policy_namespaces:
+        raise ValueError("ZOS_READ_ENABLED=true refused with AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES set: "
+                         f"{_ZOS_GUARD_C}")
+    # ADR-0012 D3 guard (b): every sign-in and admin role is approved (an admin
+    # role alone signs a user in). The lists are the ones Open WebUI renders.
+    if parse_strict_bool("OPENWEBUI_ENABLED", values.get("OPENWEBUI_ENABLED", ""), True):
+        # ADR-0012 D3(d), #1397: the docs Pipe tags every agent call with a keyed
+        # audit tag and fails closed (no Docs answer at all) without its key.
+        if not audit_secret:
+            raise ValueError("ZOS_READ_ENABLED=true refused without ZOS_READ_AUDIT_SECRET: the docs Pipe tags every "
+                             "agent call with a keyed audit tag (ADR-0012 D3(d)) and answers nothing without its "
+                             "key. Create the Secret and set it, or keep ZOS_READ_ENABLED=false")
+        if audit_secret == secret:
+            raise ValueError("ZOS_READ_AUDIT_SECRET must not be ZOS_READ_SECRET: the Open WebUI pod must not "
+                             "reference the Secret that holds the z/OS ID")
+        signed_in = [role.strip() for key in ("OPENWEBUI_OIDC_ALLOWED_ROLES", "OPENWEBUI_OIDC_ADMIN_ROLES")
+                     for role in values.get(key, "").split(",") if role.strip()]
+        if any(role not in approved for role in signed_in):
+            raise ValueError("ZOS_READ_ENABLED=true refused: every role in OPENWEBUI_OIDC_ALLOWED_ROLES and "
+                             "OPENWEBUI_OIDC_ADMIN_ROLES must be listed in ZOS_READ_APPROVED_ROLES (ADR-0012 D3 "
+                             "guard (b)); role names are not shown. Approve the role after the premise review, "
+                             "or keep ZOS_READ_ENABLED=false")
+    elif not dry_run:
+        raise ValueError("ZOS_READ_ENABLED=true with OPENWEBUI_ENABLED=false is accepted only with "
+                         "ZOS_READ_DRY_RUN=true: live reads need the docs Pipe's sign-in role list and audit tag "
+                         "(ADR-0012 D3). Set ZOS_READ_DRY_RUN=true, or turn Open WebUI on")
+    if not token_secret:
+        raise ValueError("ZOS_READ_ENABLED=true refused without ZOS_BRIDGE_TOKEN_SECRET: the bridge admits only "
+                         "callers with its bearer (ADR-0012 D4). Create the Secret (key bridge-token) and set it, "
+                         "or keep ZOS_READ_ENABLED=false")
+    if token_secret in (secret, audit_secret):
+        raise ValueError("ZOS_BRIDGE_TOKEN_SECRET must differ from ZOS_READ_SECRET and ZOS_READ_AUDIT_SECRET: the "
+                         "bearer has its own Secret, rotation and readers")
+    if not mode:
+        raise ValueError(mode_message)
+    ca_file = values.get("ZOS_FTP_CA_FILE", "")
+    required: dict[str, object] = {
+        "ZOS_READ_SECRET": secret, "ZOS_READ_DATASET_ALLOWLIST": allowlist, "ZOS_FTP_HOST": host,
+        "ZOS_FTP_HOST_IP": host_ip, "ZOS_FTP_PASSIVE_PORTS": passive,
+    }
+    if mode == "ftps":
+        required["ZOS_FTP_CA_FILE"] = ca_file
+    missing = [key for key, value in required.items() if not value]
+    if missing:
+        raise ValueError(f"ZOS_READ_ENABLED=true but required inputs are missing: {', '.join(missing)}. "
+                         "Set them, or keep ZOS_READ_ENABLED=false")
+    if _ipv4(host) and host != host_ip:
+        raise ValueError("ZOS_FTP_HOST is an IPv4 address that differs from ZOS_FTP_HOST_IP: the bridge "
+                         "reaches one z/OS host")
+    if mode == "plain" and not plain_accepted:
+        raise ValueError("ZOS_FTP_TRANSPORT_MODE=plain requires ZOS_FTP_PLAIN_ACCEPTED=true: the site security "
+                         "owner's written acceptance of plain FTP (ADR-0012 D5)")
+    ca_bundle = ""
+    if mode == "ftps":
+        ca_bundle = _site_text("ZOS_FTP_CA_FILE", ca_file)
+        if not pem_certificates(ca_bundle):
+            raise ValueError("ZOS_FTP_CA_FILE must hold only PEM certificates that load "
+                             "(-----BEGIN CERTIFICATE----- blocks, no key or other text)")
+    if set(tools) & set(ZOS_JES_TOOLS) and not job_prefixes and not owner_prefixes:
+        raise ValueError("ZOS_READ_ENABLED_TOOLS names a JES tool but ZOS_READ_JES_JOBNAME_PREFIXES and "
+                         "ZOS_READ_JES_OWNER_PREFIXES are both empty: the bridge would deny every job")
+    return {
+        "enabled": True,
+        "dryRun": dry_run,
+        "secretName": secret,
+        "auditKey": {"secretName": audit_secret, "key": audit_key},
+        "bridgeToken": {"secretName": token_secret},
+        "approvedRoles": approved,
+        "datasetAllowlist": allowlist,
+        "enabledTools": tools,
+        "jesJobnamePrefixes": job_prefixes,
+        "jesOwnerPrefixes": owner_prefixes,
+        "ftp": {
+            "host": host,
+            "port": port,
+            "hostIp": host_ip,
+            "passivePorts": passive,
+            "transportMode": mode,
+            "plainAccepted": mode == "plain",
+            "caBundle": ca_bundle,
+            "encoding": encoding,
+        },
+        "resources": resources,
+    }
+
+
 def validate_operator_booleans(values: Mapping[str, str]) -> None:
     require_no_retired_keys(values)
     for name in OPERATOR_BOOL_KEYS:
@@ -432,6 +840,22 @@ def require_one_follow_up_mode(values: Mapping[str, str]) -> None:
     if (parse_strict_bool("CHAT_CONDENSE_ENABLED", values.get("CHAT_CONDENSE_ENABLED", ""), False)
             and parse_strict_bool(FOLLOWUP_ANCHOR_KEY, values.get(FOLLOWUP_ANCHOR_KEY, ""), False)):
         raise ValueError(CHAT_FOLLOWUP_MODES_CONFLICT)
+
+
+def yaml_json_string(text: str) -> str:
+    """`text` as a JSON double-quoted string that YAML reads back byte-exact:
+    ASCII only, each surrogate-pair escape in YAML's 8-digit form (the chart's
+    YAML reader refuses JSON's pairs, as JsonObject.flow notes) and DEL
+    escaped (YAML does not accept it raw). Identical to json.dumps otherwise."""
+
+    def pair(match: re.Match[str]) -> str:
+        if match.group(1) is None:
+            return match.group(0)  # an escaped backslash, kept as is
+        high, low = int(match.group(1), 16), int(match.group(2), 16)
+        return f"\\U{0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00):08X}"
+
+    quoted = re.sub(r"\\\\|\\u(d[89ab][0-9a-f]{2})\\u(d[c-f][0-9a-f]{2})", pair, json.dumps(text, ensure_ascii=True))
+    return quoted.replace("\x7f", "\\u007f")
 
 
 class JsonObject(dict):
@@ -528,14 +952,13 @@ def model_argument_overrides(values: Mapping[str, str]) -> dict[str, object]:
     return result
 
 
-def reasoning_overrides(values: Mapping[str, str]) -> dict[str, object]:
-    """Bound explicit app settings without inventing deployment defaults.
-
-    Limits match config.Settings. Empty/unset values stay omitted; zero and
-    false are explicit selections. Field-only errors never echo supplied text.
-    """
-    result: dict[str, object] = model_argument_overrides(values)
-    for name, (field, minimum, maximum) in REASONING_INTEGER_FIELDS.items():
+def _bounded_integers(
+    values: Mapping[str, str], fields: Mapping[str, tuple[str, int, int]]
+) -> dict[str, object]:
+    """Explicit integer selections as chart fields; empty/unset stays omitted.
+    Field-only errors never echo supplied text."""
+    result: dict[str, object] = {}
+    for name, (field, minimum, maximum) in fields.items():
         raw = values.get(name, "")
         if raw == "":
             continue
@@ -549,6 +972,22 @@ def reasoning_overrides(values: Mapping[str, str]) -> dict[str, object]:
         if not minimum <= number <= maximum:
             raise ValueError(message)
         result[field] = number
+    return result
+
+
+def ingest_overrides(values: Mapping[str, str]) -> dict[str, object]:
+    """Explicit ingest Job selections (#1406); unset keeps the Settings defaults."""
+    return _bounded_integers(values, INGEST_INTEGER_FIELDS)
+
+
+def reasoning_overrides(values: Mapping[str, str]) -> dict[str, object]:
+    """Bound explicit app settings without inventing deployment defaults.
+
+    Limits match config.Settings. Empty/unset values stay omitted; zero and
+    false are explicit selections. Field-only errors never echo supplied text.
+    """
+    result: dict[str, object] = model_argument_overrides(values)
+    result.update(_bounded_integers(values, REASONING_INTEGER_FIELDS))
     for name, field in REASONING_EFFORT_FIELDS.items():
         raw = values.get(name, "")
         if raw == "":
@@ -578,6 +1017,10 @@ def reasoning_overrides(values: Mapping[str, str]) -> dict[str, object]:
         result["splModeEnabled"] = parse_strict_bool(SPL_MODE_KEY, values[SPL_MODE_KEY], False)
     if values.get(CHAT_IMAGES_KEY, "") != "":
         result["chatImagesEnabled"] = parse_strict_bool(CHAT_IMAGES_KEY, values[CHAT_IMAGES_KEY], False)
+    if values.get(SELECT_KEY, "") != "":
+        result["answerSelectEnabled"] = parse_strict_bool(SELECT_KEY, values[SELECT_KEY], True)
+    if values.get(EXPAND_KEY, "") != "":
+        result["answerExpandEnabled"] = parse_strict_bool(EXPAND_KEY, values[EXPAND_KEY], True)
     source = values.get(TOKEN_COUNT_SOURCE_KEY, "")
     if source != "":
         if source not in TOKEN_COUNT_SOURCES:
@@ -625,6 +1068,12 @@ SIZING_DEFAULTS = {
     "QDRANT": {"requests": {"cpu": "4", "memory": "16Gi"}, "limits": {"cpu": "8", "memory": "32Gi"}},
     "INGEST": {"requests": {"cpu": "4", "memory": "8Gi"}, "limits": {"cpu": "16", "memory": "32Gi"}},
     "AGENT": {"requests": {"cpu": "250m", "memory": "512Mi"}, "limits": {"cpu": "2", "memory": "2Gi"}},
+    # The Splunk gateway container (#1077, teamTools.splunk.resources): same
+    # rules, applied by team_tools_config only while the gateway is enabled.
+    "SPLUNK_GATEWAY": {"requests": {"cpu": "50m", "memory": "128Mi"}, "limits": {"cpu": "500m", "memory": "512Mi"}},
+    # The z/OS FTP bridge container (#1294, zosRead.resources): applied by
+    # zos_read_config only while z/OS reads are enabled.
+    "ZOS_BRIDGE": {"requests": {"cpu": "50m", "memory": "128Mi"}, "limits": {"cpu": "500m", "memory": "512Mi"}},
 }
 SIZING_PREFIXES = ("QDRANT", "INGEST", "AGENT")
 QDRANT_VOLUME_KEYS = {"QDRANT_DATA_SIZE": "persistence.size", "QDRANT_SNAPSHOT_SIZE": "snapshotPersistence.size"}
@@ -706,6 +1155,7 @@ def agent_resources(values: Mapping[str, str]) -> dict[str, dict[str, str]]:
 def validate_model_config(values: Mapping[str, str]) -> None:
     reasoning_overrides(values)
     request_overrides(values)
+    ingest_overrides(values)
     for name in MODEL_CONFIG_KEYS:
         if name.endswith("BASE_URL"):
             value = values.get(name, "")
@@ -737,6 +1187,8 @@ def main(argv: list[str] | None = None) -> int:
         network_policy(os.environ)
         feedback_config(os.environ)
         openwebui_config(os.environ)
+        team_tools_config(os.environ)
+        zos_read_config(os.environ)
         validate_model_config(os.environ)
         qdrant_sizing(os.environ)
         ingest_resources(os.environ)

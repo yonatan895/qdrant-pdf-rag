@@ -93,7 +93,7 @@ restores the snapshot over whatever the file assigned; empty stays unset
 - Operator booleans `UI_ENABLED`, `CONTEXTUAL_EMBED_ENABLED`,
   `INGEST_ALIAS_PUBLISH`, `INGEST_REINGEST`, `INGEST_AUTHORIZE_FROM_CATALOG`,
   `CHAT_CONDENSE_ENABLED`, `CHAT_FOLLOWUP_ANCHOR_ENABLED`, `LLM_STREAM`
-  `FEEDBACK_ENABLED`, `OPENWEBUI_ENABLED`, `ANSWER_CODING_MODE_ENABLED` (unset keeps the pod's **true** default), `ANSWER_SPL_MODE_ENABLED` (unset keeps the pod's **false** default), `CHAT_IMAGES_ENABLED` and `AGENT_NETWORK_POLICY` (default **true**, unlike the others)
+  `FEEDBACK_ENABLED`, `OPENWEBUI_ENABLED`, `ANSWER_CODING_MODE_ENABLED` (unset keeps the pod's **true** default), `ANSWER_SELECT_ENABLED` and `ANSWER_EXPAND_ENABLED` (unset keeps the pod's **true** default, #1368), `ANSWER_SPL_MODE_ENABLED` (unset keeps the pod's **false** default), `CHAT_IMAGES_ENABLED` and `AGENT_NETWORK_POLICY` (default **true**, unlike the others)
   accept only `true/1/yes` or `false/0/no` (any case; unset keeps the
   default). `INGEST_ALIAS_PUBLISH` may only be unset or true: in-place ingest
   was retired (#360) and an explicit false fails closed.
@@ -179,8 +179,10 @@ restores the snapshot over whatever the file assigned; empty stays unset
   (`LLM_REASONING_EFFORT_SIMPLE` / `COMPLEX`), `LLM_STREAM` and the chat history
   caps (`CHAT_MAX_TURNS` 1..50, `CHAT_MAX_PRIOR_TURN_CHARS` 200..5000, #1268)
   and the retrieval depth (`ANSWER_HIT_LIMIT` 1..32, `RETRIEVE_MAX_CHUNKS_PER_DOC`
-  1..10, #1191) follow that same precedence/export path into `models.reasoning`
-  and the rendered agent pod.
+  1..10, #1191), and the agent's pasted-image limits (`CHAT_IMAGE_MAX_BYTES`
+  1024..20971520, `CHAT_IMAGE_MAX_COUNT` 1..8, `CHAT_IMAGE_MAX_PIXELS`
+  4096..33554432, #1368) follow that same precedence/export path into
+  `models.reasoning` and the rendered agent pod.
   `model_config.reasoning_overrides` enforces the existing Settings integer bounds,
   the `low/medium/high/xhigh` effort domain, `LLM_REASONING_EFFORTS` membership
   of both efforts (explicit or default, #748) and strict streaming booleans; chart
@@ -328,7 +330,8 @@ Compatibility and lifecycle decisions under #448:
   with `METRICS_ENABLED=true` the monitoring namespaces
   (`policy-group: monitoring` or namespace
   `openshift-user-workload-monitoring`) reach 8080, whether or not the chart
-  ServiceMonitor is deployed; each namespace in
+  ServiceMonitor is deployed, except while z/OS dataset reads are on
+  ([D3(c) amendment](#zos-read-deploy)); each namespace in
   `AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES` (comma-separated DNS-1123 labels,
   no spaces or repeats, empty by default, matched by
   `kubernetes.io/metadata.name`) reaches 8080 only. Anything else, including
@@ -355,6 +358,10 @@ Compatibility and lifecycle decisions under #448:
   [Docs front end](#docs-front-end). Unset means on and, while a required site input is
   missing, the deploy and the chart render refuse; `OPENWEBUI_ENABLED=false` opts out and
   renders nothing.
+
+- Splunk team-tool gateway (issue #1077, ADR-0015, **default off**): `SPLUNK_GATEWAY_*`,
+  `TEAM_TOOLS_GROUP_ID` and `TEAM_MODEL_EGRESS_*` keys render the gateway objects and the
+  Open WebUI registration described in [Team tools: Splunk gateway](#splunk-gateway-deploy).
 
 <a id="feedback-service"></a>
 - Answer-feedback service (issue #804, ADR-0005, **default off**). With
@@ -527,9 +534,37 @@ Compatibility and lifecycle decisions under #448:
   which at 3 replicas adds one pod and removes none. At the defaults that is
   3 x 2Gi = 6Gi of memory limits (8Gi during a rollout) and 3 x 512Mi = 1.5Gi
   of requests (2Gi during a rollout). With the console Route on, each pod also
-  runs the oauth-proxy sidecar (64Mi request, 128Mi limit).
+  runs the oauth-proxy sidecar (64Mi request, 128Mi limit). Splunk gateway
+  (`teamTools.splunk.resources`, [#1077](#splunk-gateway-deploy)):
+  `SPLUNK_GATEWAY_CPU_REQUEST`, `SPLUNK_GATEWAY_MEMORY_REQUEST`,
+  `SPLUNK_GATEWAY_CPU_LIMIT`, `SPLUNK_GATEWAY_MEMORY_LIMIT`, validated like the
+  agent keys. The defaults (requests 50m/128Mi, limits 500m/512Mi) are not
+  measured yet. Enabling the gateway adds one such pod to the namespace quota,
+  with no surge pod: its Deployment uses `Recreate`. z/OS FTP bridge
+  (`zosRead.resources`, [#1294](#zos-read-deploy)): `ZOS_BRIDGE_CPU_REQUEST`,
+  `ZOS_BRIDGE_MEMORY_REQUEST`, `ZOS_BRIDGE_CPU_LIMIT`,
+  `ZOS_BRIDGE_MEMORY_LIMIT`, validated like the agent keys; the defaults
+  (requests 50m/128Mi, limits 500m/512Mi) are not measured yet.
+  `ZOS_READ_ENABLED=true` adds one such pod (`rag-mcp-ftp`, 1 replica) to
+  the namespace quota, with no surge pod: its Deployment uses `Recreate`.
+  The ingest Job adds one pod (`INGEST_*` keys above; defaults requests
+  4 CPU/8Gi, limits 16 CPU/32Gi) while `airgap:ingest` runs: corpus
+  additions and maintenance runs (re-ingest, retirement), never during the
+  upgrade's rollout: `airgap:deploy` renders the release without the Job,
+  and the pipeline's optional ingest stage (`CORPUS_PVC` set) starts only
+  after `airgap:deploy` has waited for the rollout. A quota fit
+  sized only for the release and its rollout surge therefore refuses the
+  Job: the quota must also take the running release plus the ingest pod
+  (run an ingest outside a rollout, or size the quota for both). Where the
+  quota cannot take the defaults, lower the four resource keys; a lower CPU
+  limit slows the ingest, and `INGEST_WORKERS` is used as given. A refused
+  Job stops `airgap:ingest` early with a fixed message
+  (see [ingest wait](#ingest-quota-refusal)).
   Worker count and scratch size are
-  `INGEST_WORKERS` and `INGEST_WORK_SIZE`. CPU is whole/decimal cores or
+  `INGEST_WORKERS` and `INGEST_WORK_SIZE`. `EMBED_REQUEST_MAX_CHARS` (48000)
+  and `EMBED_REQUEST_MAX_INPUTS` (16) bound each dense embed request the Job
+  sends (#1406): lower them when the gateway's backend timeout cuts embed
+  requests (a 504), since more workers share the same embedder. CPU is whole/decimal cores or
   millicores (`500m`); memory and sizes need a Ki/Mi/Gi/Ti unit. Each value is
   validated before any change; a limit below its request (or below the default
   request when only the limit is set) is refused, and diagnostics never echo the
@@ -561,7 +596,8 @@ Compatibility and lifecycle decisions under #448:
   `QDRANT_STORAGE_SIZE`: positive quantity with a Ki/Mi/Gi/Ti unit, `INTERNAL_REGISTRY`:
   `host[:port][/path]`) and passes them with `--set-string`, so a comma or `=`
   can never become a second chart value (#1017).
-- Rollout waits remain Qdrant 600s, agent 300s and, with the bundled backend, OpenObserve and otelcol 120s each, with bounded
+- Rollout waits remain Qdrant 600s, agent 300s and, with the bundled backend, OpenObserve and otelcol 120s each
+  (the Splunk gateway, when enabled, 330s: its startup probe allows 300s for the start-up backend check), with bounded
   diagnostics on failure. Explicit ingest keeps its existing wait/diagnostics.
 
 - The Qdrant service URL is derived as plaintext
@@ -591,7 +627,10 @@ Compatibility and lifecycle decisions under #448:
   probe: the old key must 401 while the corpus (PVC-backed points) is
   untouched. Do not render with `helm template --dry-run` and apply the
   result: without cluster access the chart's Secret lookup misses and
-  every render mints fresh random keys.
+  every render mints fresh random keys. In a namespace under Argo CD
+  ([ADR-0016](adr/0016-argo-cd-pinned-to-signed-release.md) D4, proposed)
+  the chart renders no key Secret: a bastion task creates and rotates it,
+  followed by an explicit restart.
 The published-bundle Kind lifecycle lane uses the same chart and values
 mapper for A/A/B/failed rollout/recovery A/B/redeploy A. It checks admitted
 fault injection, serving smoke and PVC identities. Independent rendered behavior
@@ -1019,6 +1058,75 @@ cannot schedule on one node — proven).
   (Jobs are immutable); completion waits up to `INGEST_TIMEOUT` (default
   1h) while a background tailer streams pod logs, dumping logs and events
   on timeout.
+  <a id="ingest-quota-refusal"></a>While it waits, `airgap:ingest` also
+  reads the new Job's `FailedCreate` events (#1378), selected by the Job's
+  UID because the Job name is reused and older events outlive a deleted Job.
+  When the namespace ResourceQuota refused the pod (`exceeded quota`, or
+  `failed quota` for a resource the Job does not set) and the Job has never
+  had a pod (none listed for its UID and none counted in its status), it stops the wait and exits 1 with a fixed
+  message naming the refused resources (CPU or memory, requests or limits)
+  and the `INGEST_*` keys to lower, or a quota resource those keys do not
+  set. The event text, with its quota name and figures, is never echoed;
+  `oc get events --field-selector involvedObject.kind=Job,involvedObject.name=ingest`
+  shows it to the operator (the events outlive the Job). It then deletes the
+  refused Job (foreground cascade, as before a replacement), because a Job
+  left behind could start by itself when quota frees and ingest and publish
+  with nobody watching; a pod created after the check goes with it, and the
+  run still exits 1. Each delete request is bounded (`--request-timeout`)
+  and Ctrl-C or TERM still ends the run; if the delete fails or is
+  interrupted, a fixed line names the `delete job ingest` command to run. When the UID or the events cannot be
+  read, the check stays off and the wait alone decides, as before. A quota
+  refusal of a retry pod, after a first pod failed, is not caught: that run
+  waits for the Job's own failure or `INGEST_TIMEOUT`.
+- <a id="generations-job"></a>**Retained generations at the site (issue #1373):**
+  `sh scripts/airgap/generations.sh list [--keep N] [--format text|json]`
+  prints every publication generation with each peer's snapshots and sizes;
+  `sh scripts/airgap/generations.sh dispose-snapshots --build-id <uuid>...
+  [--keep N] [--allow-below-keep] [--execute] [--recovery-ref <ticket>]`
+  deletes the data-collection snapshots of named retained builds (a
+  dry-run plan unless `--execute`; control-collection snapshots are
+  listed as retained and never deleted; rules in
+  [retained generations](ingest.md#retained-generations)).
+  It runs the ingest Job's template as Job `generations` (chart value
+  `ingest.generations.args`, rendered by `map_values.py --generations-arg`):
+  the same packed image by digest, Qdrant writer key by Secret reference,
+  `QDRANT_PEER_URLS` and collection policy, pod hardening, and the
+  `ingest-work` volume with `--progress /work/inventory.jsonl` fixed; no
+  corpus volume and `backoffLimit: 0`. The read-only `list` runs with the
+  writer key too: both commands are one Job shape, the ingest Job's, and
+  there is no read-only variant of it. Each value is checked whole against
+  a fixed character set before anything renders and reaches the Job as one
+  argument; a value with a newline or any other character outside its set
+  refuses the run. Before applying, it refuses while
+  `job/ingest` has not finished (no `Complete` or `Failed` condition) or an
+  ingest pod is still running or terminating, while an earlier
+  `job/generations` has not finished, when `ingest-work` does not exist (it
+  never creates it), and on any read failure; a finished earlier
+  `job/generations` is deleted with bounded requests first. It waits with the
+  ingest launcher's watcher (`scripts/airgap/one_shot_job.sh`: the quota
+  fail-fast and the bounded, interruptible removal of a refused Job above,
+  with `sh scripts/airgap/generations.sh` as the rerun command in the
+  messages), ends the wait as soon as the
+  Job fails (a refusal is a normal outcome), and prints the Job's log, which
+  is the listing or plan, once at the end. With `--execute` it passes the
+  bastion login name as `--operator` for the audit record; a login name
+  with a control character refuses the run, any other unusable name is left
+  out with a warning and the record names the pod's uid. No reader stop:
+  snapshots are never served. `AIRGAP_DRYRUN=1` only renders and prints the
+  cluster calls; without it, the module's own dry run still runs as a Job.
+  The Job requests the ingest Job's `INGEST_*` resources. There is no task
+  entry for it; run the script. The module's data disposal (`dispose`,
+  [data disposal](ingest.md#data-disposal)) has no site path: the script
+  refuses it by name, and the chart template and `map_values.py` accept
+  only `list` or `dispose-snapshots` as the first argument (the word
+  after another subcommand is an argument error in the module). Data
+  disposal therefore runs only as the module CLI on a host that mounts the
+  ingest work volume; its site launcher (agent image check, scale to 0,
+  Job, restore) is #1373 PR 4. Required order when it is used: the agent
+  release that refuses tombstoned builds is deployed on every replica
+  first, then the agent is scaled to 0, then the disposal runs. An older
+  agent keeps serving a build that is being retired and reports a retired
+  one as 503.
 - First-party pods (agent, the oauth-proxy sidecar, the ingest Job, OpenObserve, otelcol)
   declare their own hardening so it does not depend on `restricted-v2`
   alone (issue #585): pod `runAsNonRoot: true` and
@@ -1102,7 +1210,11 @@ capacity, not usable logical capacity:
 - Each node-local snapshot of a generation is about `S` on that peer's snapshot
   claim: the retained snapshots (pre-change, pre-upgrade, safety) satisfy
   `retained * S` below 500Gi. Off-cluster copies do not free the claim until the
-  snapshot is deleted.
+  snapshot is deleted. `python -m mainframe_rag.ingest.generations list` shows
+  every peer's snapshots with exact sizes; snapshots of retained generations
+  are deleted only by its guarded snapshot-only disposal
+  ([retained generations](ingest.md#retained-generations)), which frees the
+  snapshot claim and never the data claim.
 - Sizing math, not measurement: measured per-point footprint, headroom, RPO/RTO
   and replica policy belong to #374 and #360. Do not provision at exactly the
   estimate (`.agents/skills/qdrant-sizing`).
@@ -1384,7 +1496,8 @@ bytes. Combined tag+digest refs are invalid — digest-only form is the pin.
   ([licensing](licensing.md)).
 - `METRICS_ENABLED=true` additionally renders/applies
   the first-party chart ServiceMonitor so the OpenShift UWM stack scrapes
-  `/metrics` (prerequisite and sizing in `docs/install_and_ops.md`).
+  `/metrics` (prerequisite and sizing in `docs/install_and_ops.md`), except
+  while z/OS dataset reads are on ([D3(c) amendment](#zos-read-deploy)).
 - Application transfer uses the signed bundle and verified `skopeo` loading
   path above; this repository ships no alternate mirroring configuration.
 
@@ -1810,7 +1923,10 @@ Keep placeholders in git, render fails closed on leftover tokens, quote scalar
 environment values, and wire PULL_SECRET to Qdrant **and** agent/ingest. Deploy
 and ingest arguments reject unknown flags before operations. Snapshot administration
 runs in a temporary maintenance Job using the ingest image and write-key Secret;
-serving remains read-only. Jobs are deleted before re-apply because they are
+serving remains read-only. The Argo CD pilot restore
+([ADR-0016](adr/0016-argo-cd-pinned-to-signed-release.md) D10,
+proposed) uploads from the bastion through a port-forward instead, with
+this Job as the fallback. Jobs are deleted before re-apply because they are
 immutable. TLS bundles retain every required trust root and mount only into the
 application containers; missing ConfigMap/key fails closed. Gateway secrets use
 per-leg Secret references, never plaintext keys in airgap.env.
@@ -1904,7 +2020,8 @@ Open WebUI is the main docs platform and is **on by default** (maintainer decisi
 ADR-0008); the console stays the frozen fallback. It is a front end for the docs corpus and a
 client of the agent: its only models are the repository docs Pipe's (#1072) answer-depth entries
 over `/v1/chat` (#1255, [answer depth](#owui-answer-depth)). It
-holds no gateway key and no model connection, and it does no retrieval of its own. The image pin
+holds no gateway key and no model connection (unless a team tool is enabled:
+[Splunk gateway](#splunk-gateway-deploy)), and it does no retrieval of its own. The image pin
 is recorded in `images.txt`; the 2026-10-24 Kind trials are interim and partial
 (runs 1-2 of the #1073 qualification, not a clean pass; open residuals are listed
 in the trial records), and every pin import re-runs the ADR-0007 conditions
@@ -2294,6 +2411,14 @@ Nothing is uploaded or stored, and E1 adds no route. A paste in a saved chat sti
   | Browser (`RAG_FILE_MAX_SIZE`, `RAG_FILE_MAX_COUNT`, `FILE_IMAGE_COMPRESSION_*`), checked before the paste | 5 MB (MiB) | 3 | downscaled to 2048 px, aspect kept |
   | Agent (`CHAT_IMAGE_MAX_BYTES`, `_COUNT`, `_PIXELS`), latest user message only | 5242880 bytes | 3 | 4194304 |
 
+  The agent row is the only one an operator sets (`airgap.env` keys since
+  #1368, chart `models.reasoning.chatImageMaxBytes`/`chatImageMaxCount`/`chatImageMaxPixels`;
+  unset renders no variable). The browser caps, the docs Pipe valves
+  (`MAX_IMAGE_BYTES`, `MAX_IMAGES`) and the proxy body cap stay at the
+  defaults: a lower agent value refuses a larger image with the fixed
+  `unsupported_image` text, and a higher one has no effect on Open WebUI
+  chats (a direct `/v1/chat*` API caller does get it).
+
   The proxy adds an exact `location = /api/chat/completions` with `client_max_body_size 55m`,
   only while images are on. Every other path keeps 1m. The browser resends every earlier image
   of a temporary chat each turn, so 55m holds the 1 MiB text cap plus 8 images base64-encoded
@@ -2317,13 +2442,117 @@ off with the rollback flag below until a qualified import is deployed.
 Deployment, Service, Route, NetworkPolicy and ConfigMap. The claim `rag-openwebui-data` is kept
 (`helm.sh/resource-policy: keep`), and nothing purges it while the front end is off. The agent
 and the console are unchanged. Open WebUI chats cannot move into the console. A database that a
-newer pin has migrated rolls back only through its pre-upgrade snapshot. Open WebUI runs its
-database migrations at start (`ENABLE_DB_MIGRATIONS`, default on): the first v0.13.4 start
-adds tables (comments, notifications, refresh-token sessions, chat view state) and columns, and
-the older image cannot open the result. Snapshot `rag-openwebui-data` before the first start of
-a new pin (#1357). To retire the front end
+newer pin has migrated rolls back only through the copy of the volume taken before the upgrade.
+Open WebUI runs its database migrations at start (`ENABLE_DB_MIGRATIONS`, default on): the
+first v0.13.4 start adds tables (comments, notifications, refresh-token sessions, chat view
+state) and columns, and the older image cannot open the result. Before the first start of a new
+pin (#1357), take that copy with [copy-out](#owui-copy-out); roll back with
+[restore](#owui-restore). To retire the front end
 for good, delete the claim explicitly (`oc delete pvc rag-openwebui-data`); no deploy path does
 that.
+
+<a id="owui-copy-restore"></a>
+**Copy-out and restore across a database migration (#1376).** K1 keeps the claim but cannot undo
+a migration. To roll back across an upgrade that migrates the database, restore a copy of the
+volume taken before the upgrade. The procedure needs only namespace-admin `oc` rights, the Open
+WebUI image the Deployment already runs (it is in the registry), and the bastion's disk. Release
+A is the running release and B the upgrade. Run both blocks on the bastion with `NAMESPACE`
+set as in A's `airgap.env` and `A_WORKSPACE` naming A's workspace, the one the
+[upgrade runbook](install_and_ops.md#upgrade-and-recovery-runbook-issue-272) keeps for rollback.
+
+- **Data handling.** The copy holds chat text. Keep it on the bastion in A's workspace, mode 0600
+  (the blocks set `umask 077`), and never move it out of the enterprise. Delete it when the
+  upgrade is signed off and no rollback is planned, or after `OPENWEBUI_RETENTION_DAYS` (see
+  Retention above) at the latest.
+- **Why not a VolumeSnapshot.** It needs a VolumeSnapshotClass that namespace-admin may use, and a
+  site may not have one. The copy works on any RWO claim.
+
+<a id="owui-copy-out"></a>
+**Copy out** (upgrade runbook step 3, right before B's `airgap:deploy`; Open WebUI stays down
+until B's deploy starts it):
+
+```sh
+umask 077
+cd "$A_WORKSPACE"
+OW_IMG=$(oc -n "$NAMESPACE" get deploy rag-openwebui -o jsonpath='{.spec.template.spec.containers[?(@.name=="openwebui")].image}')
+OW_PULL=$(oc -n "$NAMESPACE" get deploy rag-openwebui -o jsonpath='{.spec.template.spec.imagePullSecrets[0].name}')
+echo "image=$OW_IMG pull=$OW_PULL"          # the image must be non-empty; pull is empty only if the deploy uses no pull secret
+OW_PULL_ITEM=
+[ -z "$OW_PULL" ] || OW_PULL_ITEM="{name: \"$OW_PULL\"}"
+oc -n "$NAMESPACE" scale deploy/rag-openwebui --replicas=0
+oc -n "$NAMESPACE" wait --for=delete pod -l app=rag-openwebui --timeout=180s
+cat > owui-copy-pod.yaml <<EOF
+apiVersion: v1
+kind: Pod
+metadata:
+  name: rag-openwebui-copy
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  imagePullSecrets: [$OW_PULL_ITEM]
+  securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
+  containers:
+    - name: copy
+      image: "$OW_IMG"
+      command: ["sleep", "3600"]
+      securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+      resources: {requests: {cpu: 50m, memory: 64Mi}, limits: {cpu: 500m, memory: 256Mi}}
+      volumeMounts: [{name: data, mountPath: /data}]
+  volumes:
+    - name: data
+      persistentVolumeClaim: {claimName: rag-openwebui-data}
+EOF
+oc -n "$NAMESPACE" apply -f owui-copy-pod.yaml
+oc -n "$NAMESPACE" wait --for=condition=Ready pod/rag-openwebui-copy --timeout=180s
+oc -n "$NAMESPACE" exec rag-openwebui-copy -- tar -C /data --exclude=./lost+found -cf - . > owui-data-A.tar   # block volumes have a root-only lost+found the pod cannot read
+oc -n "$NAMESPACE" exec rag-openwebui-copy -- sh -c 'cd /data && sha256sum webui.db' > owui-db-A.sha256.pod
+tar -xOf owui-data-A.tar ./webui.db | sha256sum
+cat owui-db-A.sha256.pod                     # the two hashes must be equal
+oc -n "$NAMESPACE" delete pod rag-openwebui-copy --wait=true
+```
+
+- If anything above fails, **stop and resume A**:
+  `oc -n "$NAMESPACE" delete pod rag-openwebui-copy --ignore-not-found`, then
+  `oc -n "$NAMESPACE" scale deploy/rag-openwebui --replicas=1`.
+- B's `airgap:deploy` starts Open WebUI again, with 1 replica. If `rag-openwebui` still shows
+  0/0 after the deploy, run `oc -n "$NAMESPACE" scale deploy/rag-openwebui --replicas=1`. The
+  scale command is only a fallback: in the rehearsals the deploy brought it back to 1/1 by itself.
+
+<a id="owui-restore"></a>
+**Restore** (rollback, upgrade runbook step 4, before A's `airgap:deploy`):
+
+```sh
+umask 077
+cd "$A_WORKSPACE"
+oc -n "$NAMESPACE" scale deploy/rag-openwebui --replicas=0
+oc -n "$NAMESPACE" wait --for=delete pod -l app=rag-openwebui --timeout=180s
+# Reuse owui-copy-pod.yaml from the copy-out (A's image; it has tar).
+oc -n "$NAMESPACE" apply -f owui-copy-pod.yaml
+oc -n "$NAMESPACE" wait --for=condition=Ready pod/rag-openwebui-copy --timeout=180s
+oc -n "$NAMESPACE" exec rag-openwebui-copy -- sh -c 'find /data -mindepth 1 -maxdepth 1 ! -name lost+found -exec rm -rf {} +'
+oc -n "$NAMESPACE" exec -i rag-openwebui-copy -- tar -C /data --strip-components=1 -xf - < owui-data-A.tar   # strip the "./" root entry: the pod cannot change the mount root's mode
+oc -n "$NAMESPACE" exec rag-openwebui-copy -- sh -c 'cd /data && sha256sum webui.db'   # must equal owui-db-A.sha256.pod
+oc -n "$NAMESPACE" delete pod rag-openwebui-copy --wait=true
+```
+
+- **If any step of the restore fails, stop. Do not deploy A**, because A cannot start on a
+  partly restored or migrated database. Repeat the restore from the start; it empties the volume
+  first. Open WebUI stays down meanwhile, and the agent is unaffected.
+
+Then run A's `airgap:deploy` from A's workspace (upgrade runbook step 4). A's Open WebUI must
+start cleanly. A "Can't locate revision" exit means the restore is incomplete: repeat the
+restore.
+
+**What the rehearsal covers.** `kind-openwebui-operator` runs both blocks as written, under
+`set -eu` (it stops at the first failing command, as the stop rules require of the operator),
+with a restricted-v2 UID stand-in for the helper pod as for Open WebUI
+([acceptance lane](openwebui-dev.md#acceptance-lane)). A chat written after the copy-out is gone
+after the restore, and every chat recorded before it is back. On Kind a plain `-xf` fails on the
+mount root's mode as at a site (2026-11-24 rehearsal), so `--strip-components=1` is exercised.
+Kind's volumes have no `lost+found`
+(`--exclude=./lost+found` is covered only by a stub test with an unreadable `lost+found`).
+B is the same release there, so the lane does not exercise a migration.
 
 **Allow-list proxy (ADR-0007 E1).** Open WebUI disables some features in its UI
 only: `/api/v1/files` stores uploads with uploads off (Kind trial V1), the
@@ -2423,7 +2652,470 @@ admin key deploy prints `shared prompts NOT provisioned`.
 enforcing CNI. The Kind lanes do not enable the front end yet: an e2e run with it enabled needs
 the #1073 test IdP and the #1072 Pipe.
 
+<a id="splunk-gateway-deploy"></a>
+## Team tools: Splunk gateway (ADR-0015, #1077)
+
+The [Splunk gateway](team-tools.md#splunk-gateway) is a read-only team tool
+offered only through a Team model on the Open WebUI instance
+([ADR-0010](adr/0010-team-tools-on-open-webui.md) TD1; the Docs models stay
+tool-free). It is **off by default**: `SPLUNK_GATEWAY_ENABLED` in `airgap.env`
+(strict boolean, `teamTools.splunk.enabled`). With it off, none of the objects
+or settings below render, and every other object is byte-identical to a render
+without them.
+
+**What `SPLUNK_GATEWAY_ENABLED=true` renders.**
+- `ConfigMap/rag-splunk-gateway` with `config.json` (the site's gateway
+  configuration, step 5) and `ca-bundle.crt` (step 2), mounted read-only at
+  `/etc/mainframe-rag/splunk-gateway`. A change to either rolls the pod.
+- `Deployment/rag-splunk-gateway`: `python3 -m mainframe_rag.gateways.splunk` on the
+  agent image (TD2), port 8080, `/healthz` probes, hardened like the agent
+  (`restricted-v2`, read-only root, no service-account token, `/tmp` emptyDir).
+  Environment: `GATEWAY_CONFIG_FILE`, `SPLUNK_AUTH_MODE`, `SPLUNK_MCP_TOKEN` (Secret
+  key `splunk-mcp-token`), and `SPLUNK_GATEWAY_BEARER_SECRET` (`bearer-secret`,
+  bearer mode) or the optional `SPLUNK_GATEWAY_TOKEN_EXCHANGE_SECRET`
+  (`token-exchange-client-secret`, oidc mode). Replicas are fixed at 1 with the
+  `Recreate` strategy: the gateway-wide caps of ADR-0015 D10
+  (`max_concurrent_total` 3, `rate_per_minute_total` 60) and the per-caller limits
+  live in process memory, so a second pod, or a surge pod during a rollout, would
+  double them.
+- `Service/rag-splunk-gateway`: ClusterIP on 8080. No Route.
+- `NetworkPolicy/rag-splunk-gateway`, rendered with the gateway whatever
+  `AGENT_NETWORK_POLICY` says. Ingress only from the Open WebUI pods
+  (`app: rag-openwebui`) on 8080: ADR-0014 D4 guard (a), which ADR-0015 D7 applies
+  to bearer mode B2. Egress only to cluster DNS, `SPLUNK_EGRESS_CIDRS` on
+  `SPLUNK_EGRESS_PORT` (default 8089) and, in oidc mode,
+  `SPLUNK_GATEWAY_IDP_EGRESS_CIDRS` on `SPLUNK_GATEWAY_IDP_EGRESS_PORT` (default
+  443). It needs an enforcing CNI, which the site shows, as for the agent policy.
+- Open WebUI side. This is the only case in which Open WebUI holds a model
+  connection and a tool server (ADR-0010's amendments to ADR-0007 V2):
+  - `ENABLE_OPENAI_API=true` with one LiteLLM connection, `models.reasoning.baseUrl`
+    (`LLM_BASE_URL`, or `GATEWAY_BASE_URL`), limited to `LLM_MODEL_REASONING` with the
+    prefix `team`: the one model id `team.<LLM_MODEL_REASONING>`. A connection model
+    without a database row is visible to admins only (step 9). Its key is Open WebUI's
+    own per-leg key, data key `openwebui-llm-api-key` in the Secret
+    `GATEWAY_API_KEY_SECRET` (TD3), always: the shared key `GATEWAY_API_KEY_SECRET_KEY`
+    is never used for the Team model, even when it is set (maintainer decision,
+    2026-11-25), and `teamTools.model.apiKeySecretKey` naming the shared key or
+    another model leg's key is refused at render. When LiteLLM's
+    certificate comes from the site CA (`GATEWAY_CA_CONFIGMAP`), Open WebUI trusts that
+    complete bundle (`SSL_CERT_FILE`, as the agent does). `OPENWEBUI_IDP_CA_FILE` is
+    then refused when the chart renders (in `airgap:deploy`, before any cluster change;
+    `airgap:validate` does not render the chart), and the IdP CA goes into the same bundle.
+  - `ENABLE_TOOL_SERVERS=true` and `TOOL_SERVER_CONNECTIONS` with one MCP entry,
+    `http://rag-splunk-gateway:8080/mcp`, id `splunk` (tool id `server:mcp:splunk`).
+    In bearer mode it sends the bearer secret, which the chart fills in from the
+    Secret through a dependent environment variable (`$(MFR_SPLUNK_GATEWAY_KEY)`), so
+    the rendered manifest holds no secret. In oidc mode it is `system_oauth`: the
+    signed-in user's access token. The entry grants read to the group
+    `TEAM_TOOLS_GROUP_ID` (step 6); empty means admin-only. `ENABLE_TOOLS`
+    (workspace Python tools) stays `false`. In v0.13.4 `ENABLE_TOOL_SERVERS` also
+    turns on Tether; the proxy already refuses `/api/v1/tether`.
+  - `TASK_MODEL` and `TASK_MODEL_EXTERNAL` stay empty and every `ENABLE_*_GENERATION`
+    setting `false` (TD8).
+  - `NetworkPolicy/rag-openwebui` adds egress to the gateway pods on 8080 and to
+    `TEAM_MODEL_EGRESS_CIDRS` on `TEAM_MODEL_EGRESS_PORT` (default 443).
+  - With `ENABLE_PERSISTENT_CONFIG=false`, an admin-UI edit of the connection or the
+    tool server lasts only until the next restart. Model rows (step 9) are kept in
+    the database.
+  - Open WebUI's MCP client first asks for `server/discover`; the gateway answers
+    "method not found" and the client falls back to `initialize` *(source reading of
+    v0.13.4, not yet exercised live)*.
+
+**Refused combinations.** Both layers refuse before any cluster change, with a fixed
+message that names keys and never values:
+- `airgap.env` layer (`validate.sh`, `map_values.py`): `SPLUNK_GATEWAY_ENABLED=true`
+  without `OPENWEBUI_ENABLED=true`, `LLM_BASE_URL` (or `GATEWAY_BASE_URL`),
+  `LLM_MODEL_REASONING`, `GATEWAY_API_KEY_SECRET`, `SPLUNK_GATEWAY_SECRET`,
+  `SPLUNK_GATEWAY_CONFIG_FILE`, `SPLUNK_GATEWAY_CA_FILE`, `SPLUNK_EGRESS_CIDRS` or
+  `TEAM_MODEL_EGRESS_CIDRS`, or in oidc mode without
+  `SPLUNK_GATEWAY_IDP_EGRESS_CIDRS`; an auth mode other than `oidc` or `bearer`; a CA
+  file holding anything but PEM certificates; a configuration file that is not one
+  JSON object, whose `gateway` is not `splunk`, whose `backend.ca_file` is not
+  `/etc/mainframe-rag/splunk-gateway/ca-bundle.crt`, whose `backend.timeout_s` is
+  not in (0, 60) and below `limits.tool_timeout_s`, that has no `auth` section in
+  oidc mode, or whose `token_exchange.client_secret_env` is not
+  `SPLUNK_GATEWAY_TOKEN_EXCHANGE_SECRET`. Before any mutation `deploy.sh` also
+  requires the Secret keys `splunk-mcp-token` (and `bearer-secret` in bearer mode,
+  matching `[A-Za-z0-9_-]{32,}`, never printed). `airgap:validate` and `airgap:deploy`
+  require `openwebui-llm-api-key` in `GATEWAY_API_KEY_SECRET` whatever
+  `GATEWAY_API_KEY_SECRET_KEY` says, and refuse with `E_TEAM_MODEL_KEY` without it.
+- Chart layer (direct `helm template/upgrade`): the same checks on the
+  `teamTools.*` values, `openwebui.enabled`, `models.reasoning.baseUrl`,
+  `models.reasoning.model` and `gateway.apiKeySecretName`, except the timeout rule;
+  an empty or null port or `teamTools.model.apiKeySecretKey` is refused too. The
+  missing-inputs message also names the off switch. The gateway checks the rest of
+  its configuration at start (exit 2, step 7).
+
+**Caller mode (`SPLUNK_GATEWAY_AUTH_MODE`, default `oidc`).** The default stays `oidc`
+(maintainer decision, 2026-11-25); the pilot sets `SPLUNK_GATEWAY_AUTH_MODE=bearer`
+explicitly in `airgap.env` (step 7).
+- `bearer` (named exception B2, the pilot posture): Open WebUI presents one shared
+  secret ([bearer mode](team-tools.md#service-bearer)). The gateway sees one caller,
+  `service:openwebui`: its limits cover the whole instance, and per-person
+  attribution is only Open WebUI's chat history. Guard (a) is the NetworkPolicy
+  above. Guard (b) is an operator step the chart cannot check (step 9).
+- `oidc`: the gateway verifies each user's own token
+  ([caller verification](team-tools.md#caller-verification)). It needs the #1088
+  identity inputs: single-audience gateway tokens (ADR-0010 TD6) through RFC 8693
+  token exchange (AD FS on-behalf-of would need a `TokenExchanger` addition first),
+  the configuration's `auth` section and the IdP egress. The token-exchange client secret is optional: Secret key
+  `token-exchange-client-secret`, read as `SPLUNK_GATEWAY_TOKEN_EXCHANGE_SECRET`.
+  The IdP CA is not wired for the gateway: its JWKS and token-endpoint calls trust
+  only the agent image's trust store (`OPENWEBUI_IDP_CA_FILE` reaches Open WebUI
+  only). An IdP whose certificate an enterprise CA issued therefore cannot serve
+  oidc mode yet.
+
+**Site procedure.** Steps 1 to 3 need the Splunk owner and the platform team; this
+procedure closes #1077's "site procedure for the service-account role" item.
+1. **Splunk side (Splunk owner).**
+   - Create a dedicated token user for the gateway.
+   - Give it one role that holds exactly the team's indexes, for search only, with
+     no write capabilities, plus the capability `mcp_tool_execute`.
+   - Issue an encrypted MCP token for that user in the Splunk MCP Server app, with an
+     expiry. Rotation: issue a new token, update `splunk-mcp-token` in the Secret
+     (step 4) and restart the gateway (`oc rollout restart deploy/rag-splunk-gateway`).
+     The token is read only at start, and a Secret change does not roll the pod.
+   - Search quota: the role's `srchJobsQuota` (Splunk's default 3) covers every
+     caller together, because every search runs as this one user. The gateway-wide
+     cap `limits.max_concurrent_total` defaults to the same 3. To raise one, raise
+     both together. The cap is per pod, and the chart runs one.
+   - E1 premise: the Splunk owner confirms that every team-group member can search the
+     same indexes with their own account. Record it at the site and re-check it when
+     the team or the indexes change. If it fails, stop: per-user tokens need a new
+     decision (ADR-0015, E1).
+2. **CA bundle.** The PEM certificate(s) of the CA that issued the management port's
+   certificate, as a file named by `SPLUNK_GATEWAY_CA_FILE`. The chart mounts it as
+   `ca-bundle.crt`; verification is always on.
+3. **Egress.** The management port's IPv4 CIDRs and port (8089 by default) go into
+   `SPLUNK_EGRESS_CIDRS` and `SPLUNK_EGRESS_PORT`. LiteLLM's CIDRs and port go into
+   `TEAM_MODEL_EGRESS_CIDRS` and `TEAM_MODEL_EGRESS_PORT`. In oidc mode, the IdP's
+   go into `SPLUNK_GATEWAY_IDP_EGRESS_CIDRS` and `SPLUNK_GATEWAY_IDP_EGRESS_PORT`.
+   NetworkPolicy matches the address and port after Service translation: when LiteLLM
+   (or Splunk) is an in-cluster Service, list its pods' CIDRs and target port, not the
+   ClusterIP and Service port.
+4. **Secrets.** Create the Secret named by `SPLUNK_GATEWAY_SECRET` with
+   `splunk-mcp-token` (step 1) and, in bearer mode, `bearer-secret` from
+   `openssl rand -hex 32` (it must match `[A-Za-z0-9_-]{32,}`; it is placed inside a
+   JSON string). To rotate the bearer secret, update it and restart both
+   `deploy/rag-splunk-gateway` and `deploy/rag-openwebui`. The platform issues Open
+   WebUI's own LiteLLM per-leg key (ADR-0010 go-live input 2); add it as
+   `openwebui-llm-api-key` to the Secret named by `GATEWAY_API_KEY_SECRET`, also when
+   `GATEWAY_API_KEY_SECRET_KEY` names a shared key: the Team model never uses that one.
+   No value goes into `airgap.env`.
+5. **Gateway configuration.** Start from
+   [deploy/gateways/splunk-gateway.example.json](../deploy/gateways/splunk-gateway.example.json)
+   and set every section ([backend keys](team-tools.md#splunk-gateway)):
+   - `gateway`: `splunk`.
+   - `auth`: oidc mode only (issuer, audience, JWKS URL, the team group); leave it out
+     in bearer mode. `token_exchange`, when used, names
+     `SPLUNK_GATEWAY_TOKEN_EXCHANGE_SECRET` in `client_secret_env`.
+   - `limits`: a key set here wins over the gateway's defaults. The example's
+     `rate_per_minute` 30 and `max_concurrent_per_user` 1 would apply to the whole
+     instance in bearer mode; leave them out to keep the bearer defaults (3 in
+     flight, 60 a minute), or set them deliberately. `max_concurrent_total` and
+     `rate_per_minute_total` follow step 1.
+   - `backend`: `base_url` (the management port); `ca_file` exactly
+     `/etc/mainframe-rag/splunk-gateway/ca-bundle.crt`, where the chart mounts the CA
+     (any other path is refused); `timeout_s` below `limits.tool_timeout_s`;
+     `tool_name`, `query_argument`, `extra_arguments`, `result_source`,
+     `result_path`, `search_prefix` and `attribution_comment` from the site probe
+     (step 8); `allowed_indexes`; `allowed_macros`, `allow_unverified_macros` and
+     `macro_source`; and the `templates`, each with `indexes`, `index_param` or
+     `index_from_macro`.
+
+   The file is site configuration: keep it at the site and never commit it to this
+   repository. Set `SPLUNK_GATEWAY_CONFIG_FILE` to its path.
+6. **Open WebUI group.** In Admin > Users > Groups, create the team group with the
+   same name as the IdP group claim value, so that OAuth group sync fills it at each
+   sign-in. Copy its id into `TEAM_TOOLS_GROUP_ID`: v0.13.4 matches grants by group
+   id, never by name. Empty leaves the tool server admin-only.
+7. **Enable.** Set `SPLUNK_GATEWAY_ENABLED=true` and `SPLUNK_GATEWAY_AUTH_MODE=bearer`
+   (B2, the pilot; unset means `oidc`) or `oidc`, then run `sh scripts/tools/run-task.sh airgap:validate` and
+   `sh scripts/tools/run-task.sh airgap:deploy`. The gateway serves only after its
+   start-up backend check passes. Exit 2 (configuration) or 3 (backend refused) makes
+   the pod restart (`CrashLoopBackOff`), and it never becomes Ready. Read the reason
+   in the one log line `{"action": "splunk_gateway_start", "decision": ...}`
+   (`oc logs deploy/rag-splunk-gateway`): exit 2 logs `config_error` with a detail
+   that names keys and template positions, exit 3 a reason from the
+   [start-up check](team-tools.md#splunk-gateway) table. `airgap:deploy` waits for the
+   gateway last, after the docs Pipe and shared prompts are installed: a gateway that
+   is not Ready within 330 s fails the deploy with a fixed message, the docs front end
+   already deployed, and a later `airgap:deploy` after the fix (or with
+   `SPLUNK_GATEWAY_ENABLED=false`) completes it.
+8. **Site probe.** In a running pod:
+
+   ```sh
+   oc exec deploy/rag-splunk-gateway -- python3 -m mainframe_rag.gateways.splunk \
+     --site-probe --receipt /tmp/splunk-probe.json
+   ```
+
+   When the pod crash-loops, run it in a debug copy instead. `--keep-labels=true`
+   keeps the pod label, so the gateway NetworkPolicy admits its egress *(not yet run
+   at a site)*:
+
+   ```sh
+   oc debug deploy/rag-splunk-gateway --keep-labels=true -- \
+     python3 -m mainframe_rag.gateways.splunk --site-probe
+   ```
+
+   Each check prints `pass`, `fail` or `inconclusive` with a reason
+   ([site probe](team-tools.md#splunk-gateway)). What to change:
+   - `splunk.initialize` fail: the URL, CA, egress or token (`upstream_*`), or a
+     server outside 2025-06-18 and 2025-03-26 (`protocol_unsupported`; needs a client
+     change).
+   - `splunk.startup_check` fail: `tool_missing` sets `tool_name`,
+     `query_argument_missing` sets `query_argument`, and `extra_argument_missing` or
+     `required_argument_unset` sets `extra_arguments`. The site-private line shows
+     the tool's input schema.
+   - `splunk.macros` fail: fix or drop the named macro, or adjust `macro_source`
+     from the knowledge-object tool's schema on the site-private line.
+     `inconclusive unverified` means the definitions were unreadable and
+     `allow_unverified_macros` is set: the role is then the only bound on macros.
+   - `splunk.result_shape` fail `rows_not_found`: set `result_source` and
+     `result_path` from the result's key shape on the site-private line.
+   - `splunk.comment` fail: the guardrail refused the TD5 comment; set
+     `attribution_comment` to false (attribution is then only the decision log).
+   - `splunk.search_prefix` fail `prefix_mismatch`: flip `search_prefix`.
+     `inconclusive no_events` means the first allowed index had no event in 24 hours;
+     re-run when it has one.
+   - `splunk.composed_search` fail: a composed tool search does not run or its rows
+     are not found; fix the items above first.
+
+   Exit codes: 0 when no check failed (an `inconclusive` check still exits 0, so read
+   every line), 1 when one failed, 2 on a configuration error, 3 on an unexpected
+   error. The last line, `site_private_detail`, can carry site names in schema text:
+   it stays at the site. Repeat steps 5, 7 and 8 until the probe passes.
+9. **Team model (admin UI).** Open WebUI cannot create a model from the environment
+   or a file, so an admin does this once. In Admin > Settings > Models, edit the
+   connection model `team.<LLM_MODEL_REASONING>` itself, which stores an override row:
+   - name, for example "Team – Splunk", and a description;
+   - tools: Splunk (`server:mcp:splunk`);
+   - Advanced Params, Function Calling: Native (TD8);
+   - access: the team group only.
+
+   Do not build a separate custom model on top of it: that would need a read grant
+   on the base model, which lets team users chat with the bare model id.
+
+   Native function calling is the model's default, not a lock (accepted by the
+   maintainer, 2026-11-25): in v0.13.4 a request's `params.function_calling` wins over
+   the model's (`main.py`), and the chat's own advanced parameters can send it (the
+   exact menu is a site check). With `legacy` Open WebUI selects tools by prompt
+   instead: one more
+   completion to the Team model for each message (the task model falls back to the
+   chat model, `TASK_MODEL_EXTERNAL` being empty), which carries the tool
+   descriptions and the conversation, and a tool call parsed from text. What Splunk
+   runs stays bounded by the gateway (templates only, checked parameters, caps), and
+   the extra call goes to the same model through the same key; the cost is that
+   call and TD8's "no task calls" holding only for chats that keep the default. The
+   allow-list proxy cannot see request bodies, so nothing refuses it.
+
+   **Verify who sees the tool** (ADR-0010 T4). Use two accounts that are not
+   admins (an admin sees every model and tool server): one in the team group, one
+   outside it. Signed in as each, open `https://<OPENWEBUI_HOST>/api/models` and
+   `https://<OPENWEBUI_HOST>/api/v1/tools/` in the same browser (the session cookie
+   authenticates; the proxy admits both paths), and the chat's model menu:
+   - team user: `team.<LLM_MODEL_REASONING>` is listed, its `info.meta.toolIds` is
+     `["server:mcp:splunk"]`, and `/api/v1/tools/` lists `server:mcp:splunk`. In a
+     chat with the Team model, one template question gives a tool call with rows
+     (whether the chat preselects the tool is a site check; otherwise enable it in
+     the chat's tool menu);
+   - non-team user: neither the Team model nor `server:mcp:splunk` is listed;
+   - both: every Docs model entry has no `toolIds`; for the non-team user a Docs
+     chat's tool menu is empty. A team user can still pick the Splunk tool in a Docs
+     chat's tool menu (v0.13.4 lists tools by grant, not by model, and does not refuse
+     a tool for the Pipe): what that chat does is a site check.
+
+   Any other result means a grant is wrong: fix the group id (step 6) or the
+   model's access, and check again. The Kind `openwebui` lane runs the same checks
+   with this step done through the admin API ([team tools](openwebui-dev.md#team-tools-lane)).
+   ADR-0014 D4 guard (b) in bearer mode: either every value of
+   `OPENWEBUI_OIDC_ALLOWED_ROLES` and `OPENWEBUI_OIDC_ADMIN_ROLES` is a team role, or
+   the Team model and the tool-server entry are granted to the team group only
+   (`TEAM_TOOLS_GROUP_ID` and this step). The second is weaker, because an admin can
+   widen either grant; it is the pilot posture. Record which one holds.
+10. **Rollback.** Set `SPLUNK_GATEWAY_ENABLED=false` and re-run `airgap:deploy`. Helm
+    removes the gateway objects, and Open WebUI loses the connection and the tool
+    server. The Team model row stays in the database but cannot answer (no
+    connection); delete it in the admin UI if wanted. The Docs models are unaffected.
+11. **Go-live checklist.** Before team members use it:
+    - ADR-0010 go-live inputs 1 (identity, oidc mode only), 2 (Open WebUI's LiteLLM
+      key and tool-call parsing), 3 as amended by ADR-0015 (steps 1 to 5 and 8), 5
+      (quota and CIDRs, [sizing](#3-render-pipeline)) and 6 (below);
+    - ADR-0015's open site checks 1 to 8, with the probe receipt;
+    - TD8 acceptance: the task settings read back off, the Team model reads back
+      `function_calling: native`, and `/api/v1/tasks/...` gets the proxy's 403;
+    - the security or data owner's confirmation that ADR-0007 S3 covers tool output
+      in chats (go-live item 6).
+
 <a id="configuration-contract"></a>
+<a id="zos-read-deploy"></a>
+## Read-only z/OS dataset reads: the FTP bridge (ADR-0012, #1294)
+
+The read-only FTP bridge serves the Docs-path z/OS reads that
+[ADR-0012](adr/0012-zos-dataset-read-pilot.md) approves for the pilot. The
+agent plans those reads and the Docs models stay tool-free
+([agent: source observations](agent.md#source-observations)). It is **off by
+default**: `ZOS_READ_ENABLED` in `airgap.env` (strict boolean,
+`zosRead.enabled`). With it off, none of the objects or settings below
+render, and every other object is byte-identical to a render without them.
+One owner validates the keys and refusals for `validate.sh`, `airgap:config
+check` and `map_values.py`: `model_config.zos_read_config`. The chart
+repeats the refusals for a direct `helm` render in
+`mainframe-rag.zosReadEnabled` (`_helpers.tpl`).
+
+**What `ZOS_READ_ENABLED=true` renders** (`templates/zos-bridge.yaml`).
+- `Deployment/rag-mcp-ftp` (label `app: rag-mcp-ftp`, container `bridge`). It runs
+  `python3 -m mainframe_rag.mcp --transport http --host 0.0.0.0 --port 8081`
+  on the **agent image**, so it adds no image and no pin, and `deploy.sh` checks
+  that its pod runs the verified agent digest (role `zos_bridge`). It has
+  `/healthz` probes and is hardened like the agent (`restricted-v2`, read-only
+  root, no service-account token, `/tmp` emptyDir). Replicas are fixed at 1
+  with `Recreate`, because the logon-failure breaker (D9) is per process and
+  the RACF ID is bound to one egress address. Environment: `MCP_FTP_HOST`,
+  `MCP_FTP_PORT`, `MCP_FTP_TRANSPORT_MODE`, `MCP_FTP_PLAIN_ACCEPTED` (plain
+  only) or `MCP_FTP_CA_FILE` (ftps only), `MCP_FTP_ENCODING`,
+  `MCP_DATASET_ALLOWLIST`, `MCP_ENABLED_TOOLS` and the optional JES prefix
+  lists. The credentials are Secret references only: `MCP_FTP_USER` and
+  `MCP_FTP_PASSWORD` (keys `ftp-user` and `ftp-password`, the dedicated
+  READ-only ID, Secret `ZOS_READ_SECRET`) and `MCP_BRIDGE_AUTH_TOKEN` (key
+  `bridge-token` of its own Secret, `ZOS_BRIDGE_TOKEN_SECRET`). The chart
+  never renders `--mock` or `MCP_MOCK_DIR`.
+- `ConfigMap/rag-mcp-ftp` (ftps only): the site CA (`ZOS_FTP_CA_FILE`'s
+  content), mounted read-only at `/etc/mainframe-rag/mcp-ftp`. A change rolls the pod.
+- `Service/rag-mcp-ftp`: ClusterIP on 8081. There is no Route.
+- `NetworkPolicy/rag-mcp-ftp`, rendered whenever the bridge is. Ingress comes
+  only from agent pods (`app: rag-agent`) on 8081, and callers also present the
+  bearer (D4). Egress goes only to cluster DNS and `ZOS_FTP_HOST_IP`/32 on
+  `ZOS_FTP_PORT` (default 21) and `ZOS_FTP_PASSIVE_PORTS`. It needs an
+  enforcing CNI.
+- Open WebUI (when on) gets `RAG_ZOS_AUDIT_TAG=true` and `RAG_ZOS_AUDIT_KEY`
+  from `ZOS_READ_AUDIT_SECRET` / `ZOS_READ_AUDIT_SECRET_KEY` (default `audit-key`)
+  by Secret reference. This holds exactly when the agent's reads are on, dry
+  run included. The docs Pipe then adds a keyed, non-authorizing audit tag of
+  the Open WebUI user id to every agent call (ADR-0012 D3(d); the Pipe side is
+  [#1397](https://github.com/yonatan895/qdrant-pdf-rag/pull/1397)). The key is
+  printable ASCII only, hex or base64 of at least 32 random bytes (site
+  procedure, step 2). The Pipe refuses a shorter key and then answers nothing;
+  so do raw binary bytes. `RAG_ZOS_AUDIT_TAG` is always the exact string `true`;
+  no value or setting renders it otherwise.
+  **Reads need a release whose docs Pipe carries the audit tag (#1397).** With
+  Open WebUI on, the chart refuses reads unless the Pipe it ships
+  (`files/openwebui/docs_pipe.py`) contains the string literal
+  `"RAG_ZOS_AUDIT_TAG"` that #1397 defines; without that code the Pipe would
+  ignore both variables and the reads would be unattributed.
+- The agent gets `ZOWE_MCP_ENABLED=true`,
+  `ZOWE_MCP_BASE_URL=http://rag-mcp-ftp:8081`, `ZOWE_MCP_AUTH_TOKEN` (the same
+  `bridge-token` reference, from `ZOS_BRIDGE_TOKEN_SECRET`) and `ZOWE_MCP_DRY_RUN` (`ZOS_READ_DRY_RUN`). It
+  never references the Secret that holds the z/OS ID.
+- The chart does **not** render the `EgressIP` (`k8s.ovn.org/v1`, cluster
+  scoped). Cluster-admin creates exactly one, with its `podSelector` scoped to
+  `app: rag-mcp-ftp`, and the site binds the RACF ID to its terminal alias
+  (D4, D8(b)). The label is part of that site contract.
+
+**Refused combinations.** Both layers refuse before any cluster change, with a
+fixed message that names keys and never values (roles, dataset names,
+addresses and paths are never shown):
+- D3 guard (b): a value of `OPENWEBUI_OIDC_ALLOWED_ROLES` or
+  `OPENWEBUI_OIDC_ADMIN_ROLES` that is missing from `ZOS_READ_APPROVED_ROLES`.
+  Matching is exact and case-sensitive. An admin role alone signs a user in, so
+  admin roles are checked too.
+- Open WebUI off: `OPENWEBUI_ENABLED=false` with reads on is accepted only
+  with `ZOS_READ_DRY_RUN=true`. Without the Pipe there is no sign-in role list
+  and no audit tag, so live reads would have neither.
+- D3 guard (c): `AGENT_ROUTE=true`, `AGENT_NETWORK_POLICY=false` or any
+  `AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES`.
+- D3(c) amendment (maintainer decision 2026-11-28 on PR #1399), not a refusal:
+  with `METRICS_ENABLED=true` and reads on, `rag-agent-ingress` admits no
+  monitoring namespace to the agent port and the agent `ServiceMonitor` is not
+  rendered (a leftover one is cleaned up like any disabled monitor), so no
+  object points at a port it cannot reach. validate and deploy print the
+  notice "the platform (UWM) scrape of the agent is disabled while z/OS reads
+  are on". `/metrics` stays on for in-namespace scrapes: the bundled
+  collector keeps working. With reads off, both renders are unchanged.
+- D3(d): no `ZOS_READ_AUDIT_SECRET` while Open WebUI is on, because the Pipe
+  would fail closed for every Docs answer. The chart (so `airgap:deploy` too)
+  also refuses while its shipped Pipe lacks the audit-tag code (above). `ZOS_READ_AUDIT_SECRET` equal to
+  `ZOS_READ_SECRET` is also refused: the Open WebUI pod never references the
+  Secret that holds the z/OS ID. validate and deploy check that the key is
+  present; the Pipe checks its length.
+- D4: no `ZOS_READ_SECRET` or no `ZOS_BRIDGE_TOKEN_SECRET`, or a bearer
+  Secret equal to `ZOS_READ_SECRET` or `ZOS_READ_AUDIT_SECRET` (the bearer
+  has its own Secret, rotation and readers). The bridge's NetworkPolicy has no
+  off switch. `validate.sh` and `deploy.sh` also check that
+  `ZOS_READ_SECRET` has `ftp-user` and `ftp-password`, that
+  `ZOS_BRIDGE_TOKEN_SECRET` has `bridge-token`, and that `bridge-token` is
+  at least 32 characters of `A-Z a-z 0-9 _ -` (`E_ZOS_BRIDGE_TOKEN`).
+- A `ZOS_*` name in `airgap.env` or the environment that is not one of the
+  keys in `airgap.env.example` (`E_ZOS_UNKNOWN_KEY`, validate and deploy):
+  a misspelt `ZOS_READ_DRY_RUN` must not leave a planned dry run live.
+- D5: `ZOS_FTP_TRANSPORT_MODE` unset or other than `ftps`/`plain`, so there is
+  no default and no fallback. `plain` without `ZOS_FTP_PLAIN_ACCEPTED=true`
+  (the site security owner's written acceptance) is refused, and so is `ftps`
+  without a `ZOS_FTP_CA_FILE` that holds only loadable PEM certificates.
+- D2 and D7: a dataset name that is not exact (wildcard, quote, relative
+  generation), `ZOS_READ_ENABLED_TOOLS` outside `dataset_read`, `job_status`
+  and `jes_spool_read` (`uss_read` stays unapproved), and JES tools without a
+  jobname or owner prefix. The name, prefix and tool rules are the bridge's
+  own, pinned against `mainframe_rag.mcp.bridge` in `tests/test_map_values.py`.
+- Missing `ZOS_READ_DATASET_ALLOWLIST`, `ZOS_FTP_HOST`, `ZOS_FTP_HOST_IP` (it
+  defaults to an IPv4 `ZOS_FTP_HOST`) or `ZOS_FTP_PASSIVE_PORTS`. An IPv4 host
+  that differs from `ZOS_FTP_HOST_IP` is refused: the bridge reaches one host.
+- `FEEDBACK_ENABLED=true` is **not** refused (D6, Option 7A): the agent
+  suppresses the answer record on observation-bearing turns instead.
+
+Shapes are checked even while the switch is off, so a typo does not wait for
+the day reads are enabled. The ingest and generations renders force
+`ZOS_READ_ENABLED=false`, as they do for Open WebUI and the Splunk gateway.
+
+**Site procedure** (ADR-0012 D8). Steps 1 to 3 do not contact z/OS. Step 4's
+probes do: `--probe` connects without a logon, `--site-probe` logs on once.
+1. Get the written approvals from the source owner and the security owner,
+   and record which transport is accepted. Record the premise review (D3(a)):
+   every sign-in and admin role holder is on the mainframe team and can read
+   every allowlisted dataset with their own ID. Repeat it whenever the sign-in
+   groups, the allowlists or the team change. JES tools stay out of
+   `ZOS_READ_ENABLED_TOOLS` until the site has recorded D4's JES guardrails. Cluster-admin creates the
+   `EgressIP` scoped to `app: rag-mcp-ftp`. The site registers its terminal
+   alias, binds the READ-only RACF ID to it, and opens the firewall to the LPAR
+   on TCP 21 and `PASSIVEPORTRANGE`.
+2. Create the Secrets (never in `airgap.env` or git):
+   `oc -n <ns> create secret generic zos-read --from-literal=ftp-user=... --from-literal=ftp-password=...`;
+   the bridge bearer in its own Secret:
+   `openssl rand -hex 32 | oc -n <ns> create secret generic zos-bridge --from-file=bridge-token=/dev/stdin`;
+   and, for the docs Pipe's audit tag, a key of printable ASCII only (hex or base64 of at least
+   32 random bytes; raw random bytes make the Pipe fail closed for every Docs answer), created so
+   the value never appears in git, argv or shell history:
+   `openssl rand -hex 32 | oc -n <ns> create secret generic zos-audit --from-file=audit-key=/dev/stdin`.
+3. Set the `ZOS_*` keys (see `airgap.env.example`), with
+   `ZOS_READ_DRY_RUN=true` first. Then run `airgap:validate` and `airgap:deploy`.
+   `deploy.sh` waits up to 180 s for `deploy/rag-mcp-ftp`. The bridge connects
+   to z/OS per call, never at start, so a bridge that is not Ready is a pod or
+   setting fault (its `mcp bridge:` log line names the setting).
+4. In the bridge pod, run the logon-free transport probe
+   (`python -m mainframe_rag.mcp --probe`), then the read-only site probe
+   (`--site-probe --dataset <allowlisted member> --receipt /tmp/receipt.jsonl`).
+   The site probe makes one logon per run. Record the receipt (ids, codes and
+   counts only) and set `ZOS_FTP_ENCODING` from `zos.stat_sbdataconn`.
+5. With the dry run still on, ask one Docs question that names the member, and
+   check that the agent logs a planned read. Then set `ZOS_READ_DRY_RUN=false`,
+   redeploy, and make the first live read of an allowlisted member **on a test
+   LPAR** (D8(c)). Record ids, the outcome and bytes only.
+6. Runbook rule (D3(c)): Open WebUI admins do not share chats that carry z/OS
+   observations. Reads stay with signed-in team members.
+
+**Rollback.** `ZOS_READ_ENABLED=false` and `airgap:deploy`: the release
+prunes the bridge objects (four with ftps, three with plain; none holds data), the agent's `ZOWE_MCP_*`
+settings and Open WebUI's `RAG_ZOS_AUDIT_*` settings. `ZOS_READ_DRY_RUN=true` stops live calls but keeps the bridge running
+for the probes.
+
+**Evidence.** Render and refusal tests are in
+`tests/test_helm_chart_contracts.py` (`test_zos_*`) and
+`tests/test_map_values.py` (`test_zos_*`, including the mapper-to-helm-to-bridge
+round trip). Stage-script tests are in `tests/test_airgap_deploy_sh.py` and
+`tests/test_airgap_validate_sh.py`. The Kind lane runs the bridge in `--mock`
+mode, injected lane-side and never by the chart
+([#1294](https://github.com/yonatan895/qdrant-pdf-rag/issues/1294) PR 3).
+
 ## Operator configuration propagation contract
 
 **Status:** implemented paths with shell/runtime test evidence; live deployment
@@ -2681,6 +3373,41 @@ behaviour before #1274.
   (mapper and chart). Ratings have not yet run on a live Open WebUI
   ([status](agent.md#openwebui-ratings)).
 
+<a id="default-changes-1368"></a>
+### Default changes (#1368)
+
+Maintainer decision of 2026-11-22, confirmed 2026-11-24: every new
+answer-quality feature ships on. Candidate selection (#1309) and neighbour
+expansion (#1314) become on by default and get an operator key each, so the
+site runs one ablation arm per feature ([eval.md](eval.md#select-arm)) and
+switches off one that hurts in `airgap.env`, with no new release. Unset keeps
+the new default; the last column restores the behaviour before #1368.
+
+| Setting (chart `models.reasoning.*`) | Before | Now | Old behaviour |
+|---|---|---|---|
+| `ANSWER_SELECT_ENABLED` (`answerSelectEnabled`) | off (no key) | on | `ANSWER_SELECT_ENABLED=false` |
+| `ANSWER_EXPAND_ENABLED` (`answerExpandEnabled`) | off (no key) | on | `ANSWER_EXPAND_ENABLED=false` |
+
+- **Selection cost.** One extra lowest-effort reasoning call per answer, chat
+  or console turn whose question names no identifier and is not a trap, over
+  a 40-hit retrieval (`answer_select_candidates`, about 1,000 characters per
+  candidate in that prompt). Confirm the reasoning key's rate limit and
+  quota first. A failed, timed-out or unusable selection packs the retrieval
+  order instead and never fails the turn by itself; the call counts against
+  the request deadline, which still ends the whole turn on a slow model
+  ([candidate selection](agent.md#candidate-selection)).
+- **Expansion cost.** No model call: one Qdrant read of the hit ids and up to
+  one scroll per distinct page among the hits, with the serving key. At most
+  16 neighbours join a turn's prompt (`answer_expand_budget`), so prompts
+  grow ([neighbour expansion](agent.md#neighbour-expansion)).
+- **Image limits.** `CHAT_IMAGE_MAX_BYTES` (5242880), `CHAT_IMAGE_MAX_COUNT`
+  (3) and `CHAT_IMAGE_MAX_PIXELS` (4194304) become operator keys
+  (`chatImageMaxBytes`, `chatImageMaxCount`, `chatImageMaxPixels`) with
+  their values unchanged. They set the agent hop only
+  ([caps chain](#owui-chat-images)).
+- **Unchanged.** `CHAT_IMAGES_ENABLED` and `FEEDBACK_ENABLED` stay off;
+  rerank stays off.
+
 ### Local follow-up and tokenizer acceptance
 
 `CHAT_CONDENSE_ENABLED` is an explicit boolean operator input mapped to Helm
@@ -2710,7 +3437,10 @@ as `script`), which apply to every answer. `ANSWER_SPL_MODE_ENABLED` (#1293)
 maps to `models.reasoning.splModeEnabled` and renders only when set; unset
 keeps the pod's off default, and `ANSWER_SPL_MODE_ENABLED=true` in `airgap.env`
 enables SPL mode (taking precedence over coding mode when both match; the `spl`
-code-fence tag applies to every answer regardless of the setting). `CHAT_IMAGES_ENABLED` (#1287) maps to
+code-fence tag applies to every answer regardless of the setting). `ANSWER_SELECT_ENABLED` and
+`ANSWER_EXPAND_ENABLED` (#1368) map to `models.reasoning.answerSelectEnabled` and
+`answerExpandEnabled` and render only when set; unset keeps the pod's on default
+([default changes](#default-changes-1368)). `CHAT_IMAGES_ENABLED` (#1287) maps to
 `models.reasoning.chatImagesEnabled` and renders only when set; unset keeps the pod's off
 default and the Open WebUI render's images off ([pasted images](#owui-chat-images)). Enable condensation deliberately when qualifying pronoun-only
 console follow-ups; require a grounded answer after the extra reasoning call.
