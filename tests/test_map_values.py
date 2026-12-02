@@ -81,6 +81,7 @@ MAPPER_KEYS = [
     "IMAGE_DIGEST_AGENT", "IMAGE_DIGEST_INGEST", "IMAGE_DIGEST_OPENOBSERVE", "IMAGE_DIGEST_OTELCOL", "IMAGE_DIGEST_OAUTH_PROXY",
     "STORAGE_CLASS", "CORPUS_PVC", "INGEST_WORKERS", "INGEST_WORK_SIZE",
     "EMBED_REQUEST_MAX_CHARS", "EMBED_REQUEST_MAX_INPUTS", "EMBED_MAX_INPUT_CHARS",
+    "EMBED_TIMEOUT_S", "QDRANT_INGEST_TIMEOUT_S",
     "INGEST_CPU_REQUEST", "INGEST_MEMORY_REQUEST", "INGEST_CPU_LIMIT", "INGEST_MEMORY_LIMIT",
     "AGENT_CPU_REQUEST", "AGENT_MEMORY_REQUEST", "AGENT_CPU_LIMIT", "AGENT_MEMORY_LIMIT",
     "QDRANT_DATA_SIZE", "QDRANT_SNAPSHOT_SIZE", "QDRANT_CPU_REQUEST", "QDRANT_MEMORY_REQUEST",
@@ -449,11 +450,11 @@ def test_embed_request_bounds_reach_rendered_ingest_job(monkeypatch, mapper_env)
         assert (low, high) == (bounds["Ge"].ge, bounds["Le"].le)
 
 
-@pytest.mark.parametrize("selected", ["", "0", "8000", "1000000"])
+@pytest.mark.parametrize("selected", ["", "1000", "8000", "1000000"])
 def test_embed_max_input_chars_reaches_agent_and_ingest_alike(monkeypatch, mapper_env, selected):
     """Issue #1413: EMBED_MAX_INPUT_CHARS decides refusal in the agent (query
     path) and the ingest Job (before embedding), so one value renders into
-    both pods exactly (no exponent form, 0 kept); unset renders in neither."""
+    both pods exactly (no exponent form); unset renders in neither."""
     from mainframe_rag.config import Settings
 
     monkeypatch.setenv("CORPUS_PVC", "corpus-pvc")
@@ -473,65 +474,124 @@ def test_embed_max_input_chars_reaches_agent_and_ingest_alike(monkeypatch, mappe
     assert rendered.embed_max_input_chars == int(selected)
 
 
-@pytest.mark.parametrize("bad", [-1, 1000001, 1.5, "8000"])
-def test_chart_schema_refuses_invalid_embed_max_input_chars(mapper_env, bad):
+@pytest.mark.parametrize("embed_timeout,qdrant_timeout", [("", ""), ("10", "30"), ("45.5", "300"), ("600", "600")])
+def test_ingest_timeouts_reach_the_ingest_job_only(monkeypatch, mapper_env, embed_timeout, qdrant_timeout):
+    """Issue #1413: EMBED_TIMEOUT_S and QDRANT_INGEST_TIMEOUT_S reach the
+    ingest Job exactly (decimal seconds kept); the agent's embed timeout is
+    not keyed, so the agent never renders either; unset renders nothing."""
+    from mainframe_rag.config import Settings
+
+    monkeypatch.setenv("CORPUS_PVC", "corpus-pvc")
+    monkeypatch.setenv("GATEWAY_API_KEY_SECRET", "gw-keys")
+    selected = {"EMBED_TIMEOUT_S": embed_timeout, "QDRANT_INGEST_TIMEOUT_S": qdrant_timeout}
+    for name, value in selected.items():
+        monkeypatch.setenv(name, value)
+    result, output = mapper_env()
+    assert result.returncode == 0, result.stderr
+    ingest_values = load_values(output)["ingest"]
+    agent, ingest = _rendered_agent_env(output), _rendered_ingest_env(output)
+    assert not set(selected) & set(agent)
+    if embed_timeout == "":
+        assert not {"embedTimeoutSeconds", "qdrantIngestTimeoutSeconds"} & set(ingest_values)
+        assert not set(selected) & set(ingest)
+        return
+    assert {name: ingest.get(name) for name in selected} == selected
+    settings = Settings(_env_file=None, embed_timeout_s=ingest["EMBED_TIMEOUT_S"],
+                        qdrant_ingest_timeout_s=ingest["QDRANT_INGEST_TIMEOUT_S"])
+    assert (settings.embed_timeout_s, settings.qdrant_ingest_timeout_s) == (float(embed_timeout), int(qdrant_timeout))
+
+
+@pytest.mark.parametrize("path,bad", [
+    *((("models", "embedding", "maxInputChars"), bad) for bad in (-1, 0, 26, 999, 1000001, 1.5, "8000")),
+    *((("ingest", "embedTimeoutSeconds"), bad) for bad in (9.5, 601, "60")),
+    *((("ingest", "qdrantIngestTimeoutSeconds"), bad) for bad in (29, 601, 120.5)),
+])
+def test_chart_schema_refuses_invalid_operator_bounds(monkeypatch, mapper_env, path, bad):
     """Issue #1413: the chart refuses what preflight refuses, before any render."""
+    monkeypatch.setenv("CORPUS_PVC", "corpus-pvc")
+    monkeypatch.setenv("GATEWAY_API_KEY_SECRET", "gw-keys")
     result, output = mapper_env()
     assert result.returncode == 0, result.stderr
     values = load_values(output)
-    values["models"]["embedding"]["maxInputChars"] = bad
+    node = values
+    for part in path[:-1]:
+        node = node[part]
+    node[path[-1]] = bad
     output.write_text(yaml.safe_dump(values))
     rendered = subprocess.run(
         [str(REPO / ".tools/bin/helm"), "template", "app", str(CHART), "-f", str(output),
-         "--namespace", "ns", "--show-only", "templates/agent-deployment.yaml"],
+         "--namespace", "ns", "--show-only", "templates/ingest-job.yaml"],
         capture_output=True, text=True, check=False,
     )
     assert rendered.returncode != 0
-    assert "maxInputChars" in rendered.stderr
+    assert path[-1] in rendered.stderr
 
 
-@pytest.mark.parametrize("raw,accepted", [
-    ("", True), ("0", True), ("1000000", True),
-    ("-1", False), ("1000001", False), ("8000.0", False), ("8k", False),
+@pytest.mark.parametrize("name,raw,accepted", [
+    ("EMBED_MAX_INPUT_CHARS", "", True), ("EMBED_MAX_INPUT_CHARS", "1000", True),
+    ("EMBED_MAX_INPUT_CHARS", "1000000", True), ("EMBED_MAX_INPUT_CHARS", "0", False),
+    ("EMBED_MAX_INPUT_CHARS", "26", False), ("EMBED_MAX_INPUT_CHARS", "999", False),
+    ("EMBED_MAX_INPUT_CHARS", "1000001", False), ("EMBED_MAX_INPUT_CHARS", "8000.0", False),
+    ("EMBED_MAX_INPUT_CHARS", "8k", False),
+    ("EMBED_TIMEOUT_S", "10", True), ("EMBED_TIMEOUT_S", "45.5", True), ("EMBED_TIMEOUT_S", "600.000", True),
+    ("EMBED_TIMEOUT_S", "9.999", False), ("EMBED_TIMEOUT_S", "600.001", False),
+    ("EMBED_TIMEOUT_S", "60.0001", False), ("EMBED_TIMEOUT_S", "1e2", False),
+    ("QDRANT_INGEST_TIMEOUT_S", "30", True), ("QDRANT_INGEST_TIMEOUT_S", "600", True),
+    ("QDRANT_INGEST_TIMEOUT_S", "29", False), ("QDRANT_INGEST_TIMEOUT_S", "601", False),
+    ("QDRANT_INGEST_TIMEOUT_S", "120.0", False),
 ])
-def test_preflight_bounds_embed_max_input_chars(raw, accepted):
+def test_preflight_bounds_operator_keys(name, raw, accepted):
     """Issue #1413: validate.sh's model check (validate_model_config) applies
-    the Settings range and never echoes the supplied text."""
+    the operator range and never echoes the supplied text."""
     from scripts.airgap import model_config
 
+    overrides = (model_config.embedding_overrides if name == "EMBED_MAX_INPUT_CHARS"
+                 else model_config.ingest_overrides)
     if accepted:
-        expected = {"maxInputChars": int(raw)} if raw else {}
-        assert model_config.embedding_overrides({"EMBED_MAX_INPUT_CHARS": raw}) == expected
+        tables = {**model_config.INGEST_INTEGER_FIELDS, **model_config.INGEST_SECONDS_FIELDS,
+                  **model_config.EMBEDDING_INTEGER_FIELDS}
+        expected = {tables[name][0]: float(raw) if "." in raw else int(raw)} if raw else {}
+        assert overrides({name: raw}) == expected
         return
-    with pytest.raises(ValueError, match="EMBED_MAX_INPUT_CHARS must be an integer from 0 to 1000000") as caught:
-        model_config.validate_model_config({"EMBED_MAX_INPUT_CHARS": raw})
-    assert raw not in str(caught.value).replace("1000000", "")
+    with pytest.raises(ValueError, match=f"{name} must be an? (integer|number) from") as caught:
+        model_config.validate_model_config({name: raw})
+    assert raw == "0" or raw not in str(caught.value)
 
 
 def test_bounded_operator_keys_share_one_range():
-    """Issue #1413: each Settings-backed bounded operator key carries one range
-    and default in the registry, the preflight table, the chart schema and
-    Settings."""
+    """Issue #1413: the registry, the preflight table and the chart schema carry
+    one range per bounded ingest/embedding key; that range lies inside the
+    Settings range, and the Settings default (the registry default) lies inside
+    it, except EMBED_MAX_INPUT_CHARS, whose 0 (unbounded) is kept by leaving the
+    key unset."""
     from scripts.airgap import model_config
     from scripts.airgap.operator_keys import OPERATOR_KEYS_BY_NAME
 
     from mainframe_rag.config import Settings
 
     schema = json.loads((CHART / "values.schema.json").read_text())
-    tables = {**model_config.INGEST_INTEGER_FIELDS, **model_config.EMBEDDING_INTEGER_FIELDS}
-    assert "EMBED_MAX_INPUT_CHARS" in tables
+    seconds = model_config.INGEST_SECONDS_FIELDS
+    tables = {**model_config.INGEST_INTEGER_FIELDS, **seconds, **model_config.EMBEDDING_INTEGER_FIELDS}
+    assert {"EMBED_MAX_INPUT_CHARS", "EMBED_TIMEOUT_S", "QDRANT_INGEST_TIMEOUT_S"} <= set(tables)
     for name, (field, low, high) in tables.items():
         key = OPERATOR_KEYS_BY_NAME[name]
         assert key.helm_path is not None and key.helm_path.rsplit(".", 1)[-1] == field, name
         node = schema
         for part in key.helm_path.split("."):
             node = node["properties"][part]
+        assert node["type"] == ("number" if name in seconds else "integer"), name
+        assert key.key_type == ("float" if name in seconds else "int"), name
+        assert (key.min_value, key.max_value) == (low, high) == (node["minimum"], node["maximum"]), name
         setting = Settings.model_fields[name.lower()]
         bounds = {type(m).__name__: m for m in setting.metadata}
-        assert node["type"] == "integer" and key.key_type == "int", name
-        assert ((key.min_value, key.max_value) == (low, high) == (node["minimum"], node["maximum"])
-                == (bounds["Ge"].ge, bounds["Le"].le)), name
+        settings_low = bounds["Ge"].ge if "Ge" in bounds else float("-inf")
+        settings_high = bounds["Le"].le if "Le" in bounds else float("inf")
+        assert settings_low <= low <= high <= settings_high, name
         assert key.default == setting.default, name
+        if name == "EMBED_MAX_INPUT_CHARS":
+            assert setting.default == 0
+        else:
+            assert low <= setting.default <= high, name
 
 
 @pytest.mark.parametrize("retire", ["SA22-0000-00@ibm|zos|2.5|abc", ""])
@@ -936,7 +996,9 @@ def test_selected_model_budgets_reach_rendered_agent(monkeypatch, mapper_env, st
     ("EMBED_REQUEST_MAX_CHARS", "48000.0"), ("EMBED_REQUEST_MAX_INPUTS", "0"),
     ("EMBED_REQUEST_MAX_INPUTS", "257"),
     ("EMBED_MAX_INPUT_CHARS", "-1"), ("EMBED_MAX_INPUT_CHARS", "1000001"),
-    ("EMBED_MAX_INPUT_CHARS", "8000.0"),
+    ("EMBED_MAX_INPUT_CHARS", "8000.0"), ("EMBED_MAX_INPUT_CHARS", "999"),
+    ("EMBED_TIMEOUT_S", "9.999"), ("EMBED_TIMEOUT_S", "600.001"), ("EMBED_TIMEOUT_S", "1e2"),
+    ("QDRANT_INGEST_TIMEOUT_S", "29"), ("QDRANT_INGEST_TIMEOUT_S", "601"), ("QDRANT_INGEST_TIMEOUT_S", "120.0"),
 ])
 def test_model_budget_invalid_selection_fails_without_artifact(monkeypatch, mapper_env, name, bad):
     monkeypatch.setenv(name, bad)

@@ -1241,7 +1241,7 @@ immediate 503 (row in `docs/eval.md` section 10).
   Empty keeps the chart state: deadline 270, admission names not rendered (no limit)
   until the D4 run approves values; `0` is an explicit selection.
   `EMBED_MAX_INPUT_CHARS` (#1413) -> `models.embedding.maxInputChars`
-  (0..1000000) renders one value into the agent Deployment and the ingest Job;
+  (operator range 1000..1000000) renders one value into the agent Deployment and the ingest Job;
   unset renders nothing, and the Settings default 0 (unbounded) applies.
   `INGEST_MAX_*` stay a local/CI experiment, not a deployment change.
 
@@ -1272,10 +1272,10 @@ readers:
 | Setting | Default | Read by |
 |---|---|---|
 | `qdrant_url` / `qdrant_api_key` / `qdrant_collection` / `qdrant_snapshots_dir` | `http://localhost:6333` / unset / `mainframe_manuals` / `/qdrant/snapshots` | lifespan, healthz readyZ, retrieve calls, manifests, harness snapshot restore |
-| `qdrant_timeout_s` / `qdrant_ingest_timeout_s` | 30 / 120 | query path / ingest path (split: different call shapes); the agent's client requests `Accept-Encoding: identity`, since gzip-chunked Qdrant responses stalled payload reads ~40 ms each; its pool expires idle connections after `QDRANT_CLIENT_KEEPALIVE_EXPIRY_S` (2.0 s), below Qdrant's 5 s keep-alive timeout (closes measured from 4.5 s), and the `/healthz` readyz probe (shared pool) sends `Connection: close`, so neither reuses a socket the server closed (#1128). The ingest writer, placement-peer and eval clients get the same expiry through `qdrant_pool_limits(url)` (#1131) |
+| `qdrant_timeout_s` / `qdrant_ingest_timeout_s` | 30 / 120 | query path / ingest path (split: different call shapes); the agent's client requests `Accept-Encoding: identity`, since gzip-chunked Qdrant responses stalled payload reads ~40 ms each; its pool expires idle connections after `QDRANT_CLIENT_KEEPALIVE_EXPIRY_S` (2.0 s), below Qdrant's 5 s keep-alive timeout (closes measured from 4.5 s), and the `/healthz` readyz probe (shared pool) sends `Connection: close`, so neither reuses a socket the server closed (#1128). The ingest writer, placement-peer and eval clients get the same expiry through `qdrant_pool_limits(url)` (#1131); operator key `QDRANT_INGEST_TIMEOUT_S` (30..600) reaches the ingest Job (#1413) |
 | `embed_mode` | `vllm` (normalized lower/strip) | lifespan fail-fast, embedder dispatch, ingest |
 | `embed_base_url` / `embed_model` / `dense_dim` / `embed_api_key` | unset / unset / 4096 (Qwen3-Embedding-8B, #777) / unset (endpoint and model required in vLLM; key unset = keyless) | endpoint+model validation, healthz ping, dim check, `Authorization` on embed calls |
-| `embed_timeout_s` | 60.0 | both HTTP pools |
+| `embed_timeout_s` | 60.0 | both HTTP pools; operator key `EMBED_TIMEOUT_S` (10..600) reaches the ingest Job only, the agent's is not keyed (#1413) |
 | `embed_request_max_chars` / `embed_request_max_inputs` | 48000 (1000..1000000) / 16 (1..256) | every dense embed POST (#1406): inputs packed in order under both bounds, one longer input sent alone and whole; separate from `batch_size`, which sizes Qdrant upserts; operator keys `EMBED_REQUEST_MAX_CHARS` / `EMBED_REQUEST_MAX_INPUTS` reach the ingest Job only |
 | `dense_query_prefix` | asymmetric instruct prefix | dense query vectors only |
 | `prompt_max_context_chars` / `_complex` | 32000 / 32000 | `build_messages` by complexity (no-tokenizer fallback) |
@@ -1309,7 +1309,7 @@ readers:
 | `llm_stream` | `false` | TTFT measurement and streaming recovery policy for server-side reasoning calls (the wire is a stream either way, #868) |
 | `request_max_body_bytes` / `request_body_budget_bytes` | 25165824 (24 MiB, 1 MiB..256 MiB) / 134217728 (128 MiB, 1 MiB..4 GiB, at least the cap); the chart ships the same (#1352) | request-body cap and per-replica body budget (§6a); operator keys `REQUEST_MAX_BODY_BYTES`, `REQUEST_BODY_BUDGET_BYTES` |
 | `request_max_concurrent` / `request_queue_max` / `request_queue_wait_s` / `request_deadline_s` | 0 (unlimited) / 0 / 5.0 (used only with a queue) / 0.0 (no deadline); the chart ships 4 / 4 / 30 / 270 (#843) | request admission and total deadline (§6a); issue #374; the library default is off, the supported deployment ships admission on and the site overrides by the sizing rule |
-| `embed_max_input_chars` | 0 (unbounded; 0..1000000) | refuse an over-bound dense embed input before the call, query path and ingest (§6a, `docs/ingest.md` §7); operator key `EMBED_MAX_INPUT_CHARS` renders one value into the agent and the ingest Job (#1413) |
+| `embed_max_input_chars` | 0 (unbounded; 0..1000000; operator key 1000..1000000) | refuse an over-bound dense embed input before the call, query path and ingest (§6a, `docs/ingest.md` §7); operator key `EMBED_MAX_INPUT_CHARS` renders one value into the agent and the ingest Job (#1413) |
 | `http_connect_retries` / `http_max_connections` / `http_max_keepalive_connections` | 2 (connect-only) / 200 / 100 | both pools, embed/context clients; the Qdrant pool's counts |
 | `health_qdrant_timeout_s` / `health_embed_timeout_s` | 5.0 / 10.0 | healthz only |
 | `health_rerank_timeout_s` / `health_rerank_ttl_s` | 5.0 / 15.0 (ttl 0 = probe every scrape) | healthz rerank probe bound and outcome cache; only when `rerank_enabled` |

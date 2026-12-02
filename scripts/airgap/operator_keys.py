@@ -335,9 +335,9 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
     ),
     OperatorKey(
         "EMBED_MAX_INPUT_CHARS", _SEC_INFERENCE, "int", 0,
-        "Largest dense embed input in characters, refused before the call by the agent and ingest (0 = unbounded).",
+        "Largest dense embed input in characters, refused before the call by the agent and ingest (1000..1000000; unset = unbounded).",
         "#1413", _EX_CHART, helm_path="models.embedding.maxInputChars",
-        chart_env=("EMBED_MAX_INPUT_CHARS",), min_value=0, max_value=1000000,
+        chart_env=("EMBED_MAX_INPUT_CHARS",), min_value=1000, max_value=1000000,
     ),
     OperatorKey(
         "LLM_BASE_URL", _SEC_INFERENCE, "str", "",
@@ -996,6 +996,18 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "Inputs per dense embed request during ingest (1..256).",
         "#1406", _EX_CHART, helm_path="ingest.embedRequestMaxInputs",
         chart_env=("EMBED_REQUEST_MAX_INPUTS",), min_value=1, max_value=256,
+    ),
+    OperatorKey(
+        "EMBED_TIMEOUT_S", _SEC_INGEST, "float", 60.0,
+        "Read timeout in seconds of each dense embed request during ingest (10..600; the agent's is not keyed).",
+        "#1413", _EX_CHART, helm_path="ingest.embedTimeoutSeconds",
+        chart_env=("EMBED_TIMEOUT_S",), min_value=10.0, max_value=600.0,
+    ),
+    OperatorKey(
+        "QDRANT_INGEST_TIMEOUT_S", _SEC_INGEST, "int", 120,
+        "Timeout in seconds of the ingest Job's Qdrant client calls (30..600).",
+        "#1413", _EX_CHART, helm_path="ingest.qdrantIngestTimeoutSeconds",
+        chart_env=("QDRANT_INGEST_TIMEOUT_S",), min_value=30, max_value=600,
     ),
     OperatorKey(
         "INGEST_TIMEOUT", _SEC_INGEST, "int", 3600,

@@ -183,8 +183,8 @@ restores the snapshot over whatever the file assigned; empty stays unset
   1024..20971520, `CHAT_IMAGE_MAX_COUNT` 1..8, `CHAT_IMAGE_MAX_PIXELS`
   4096..33554432, #1368) follow that same precedence/export path into
   `models.reasoning` and the rendered agent pod.
-  The embed-input bound `EMBED_MAX_INPUT_CHARS` (0..1000000, 0 = unbounded,
-  #1413) takes the same path through `model_config.embedding_overrides` into
+  The embed-input bound `EMBED_MAX_INPUT_CHARS` (1000..1000000; unset keeps
+  the Settings 0 = unbounded, #1413) takes the same path through `model_config.embedding_overrides` into
   `models.embedding.maxInputChars`. That one value renders into the agent
   Deployment and the ingest Job alike, because it decides which inputs are
   refused, and it is never scoped to one pod. After changing it, run
@@ -571,7 +571,12 @@ Compatibility and lifecycle decisions under #448:
   `INGEST_WORKERS` and `INGEST_WORK_SIZE`. `EMBED_REQUEST_MAX_CHARS` (48000)
   and `EMBED_REQUEST_MAX_INPUTS` (16) bound each dense embed request the Job
   sends (#1406): lower them when the gateway's backend timeout cuts embed
-  requests (a 504), since more workers share the same embedder. CPU is whole/decimal cores or
+  requests (a 504), since more workers share the same embedder.
+  `EMBED_TIMEOUT_S` (60, 10..600 s, up to three decimals) and
+  `QDRANT_INGEST_TIMEOUT_S` (120, 30..600 s) set the Job's embed read timeout
+  and Qdrant client timeout (#1413); the agent's embed timeout is not keyed.
+  These are operator bounds inside the unbounded Settings fields, enforced by
+  preflight, the mapper and the chart schema; unset renders nothing. CPU is whole/decimal cores or
   millicores (`500m`); memory and sizes need a Ki/Mi/Gi/Ti unit. Each value is
   validated before any change; a limit below its request (or below the default
   request when only the limit is set) is refused, and diagnostics never echo the
