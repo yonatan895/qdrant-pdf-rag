@@ -1172,8 +1172,8 @@ cannot schedule on one node — proven).
   `openobserve-credentials` keys and root-password rule, the namespace service
   CA when the console Route or Open WebUI is on, object ownership (rendered and
   disabled inventories), Route exposure, the stored Qdrant layout and the
-  Qdrant volume sizes. A missing namespace is refused, since deploy reads its
-  Secrets there before it creates anything. The preflight writes only to a
+  Qdrant volume sizes. A missing namespace is refused wherever validate reads a
+  Secret there, since deploy reads those Secrets before it creates anything. The preflight writes only to a
   temporary directory removed on exit, never `dist/`. Dry-run runs the static
   part and renders a selected Route with `ROUTE_DESTINATION_CA_FILE` or the
   dry-run stand-in `charts/mainframe-rag/ci/openwebui-route-ca.pem`. Validate

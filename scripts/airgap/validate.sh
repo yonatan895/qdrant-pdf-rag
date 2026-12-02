@@ -164,6 +164,7 @@ PREFLIGHT_DIR=$(mktemp -d) || die "cannot create a temporary directory"
 trap 'rm -rf "$PREFLIGHT_DIR"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+trap 'exit 129' HUP
 run_deploy_preflight() {
     preflight_cluster_inputs "$PREFLIGHT_DIR"
     # Dry-run reads no cluster: the Route render (console Route or Open WebUI)

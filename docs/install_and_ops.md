@@ -599,7 +599,7 @@ replaces the client's default bundle. Mounting this ConfigMap makes agent and
 ingest trust the gateway; node registry trust and browser ingress trust remain
 separate. Test correct CA, wrong CA and hostname mismatch from actual pods.
 
-`sh scripts/tools/run-task.sh airgap:validate` verifies the Secret exists (when the namespace does) and refuses plaintext `*_API_KEY` values in `airgap.env`. Rotate by updating the Secret, then rollout-restart the agent (or re-run the ingest Job).
+`sh scripts/tools/run-task.sh airgap:validate` verifies the Secret exists (and refuses a missing namespace, as `airgap:deploy` does) and refuses plaintext `*_API_KEY` values in `airgap.env`. Rotate by updating the Secret, then rollout-restart the agent (or re-run the ingest Job).
 
 #### Pre-Flight Validation (`sh scripts/tools/run-task.sh airgap:validate`)
 
