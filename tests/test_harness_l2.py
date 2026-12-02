@@ -580,9 +580,10 @@ def test_l2_pool_drift_still_fails_closed(monkeypatch):
 
 def test_l2_keeps_the_pool_join_when_more_was_packed_than_pooled(monkeypatch):
     """#1314: the buffered /v1/answer body carries no 'hits', so it cannot
-    show that expansion ran; more packed excerpts than pool hits (an
-    'answer_hit_limit' above L2's pool depth, or neighbours) keep the pool
-    join and a citation outside the pool fails closed."""
+    show that expansion ran; more packed excerpts than pool hits (hits
+    candidate selection picked below 'answer_hit_limit', L2's pool depth
+    since #1377, or neighbours) keep the pool join and a citation outside
+    the pool fails closed."""
     cite, deep = ("SA23-1380-70 Synthetic Reference, Guide > Procedure, p. 5",
                   "SA23-1380-70 Synthetic Reference, Guide > Procedure, p. 6")
     pool = [_hit(cite, "SA23-1380-70", "STEP1 open the panel.")]
