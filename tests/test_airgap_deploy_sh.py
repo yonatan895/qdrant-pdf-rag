@@ -206,7 +206,7 @@ def tree(tmp_path):
     return tmp_path, helm_log
 
 
-def _run(tree, *extra_env):
+def _run(tree, *extra_env, script="deploy.sh"):
     tmp_path, _ = tree
     env = {
         "PATH": system_path(tmp_path / 'bin'),
@@ -228,7 +228,7 @@ def _run(tree, *extra_env):
     for k, v in extra_env:
         env[k] = v
     connected_checkout(env, {k for k, _ in extra_env})
-    return run_sh(tmp_path / "scripts" / "airgap" / "deploy.sh", env, tmp_path)
+    return run_sh(tmp_path / "scripts" / "airgap" / script, env, tmp_path)
 
 
 def _helm_log(tree):
@@ -4041,3 +4041,137 @@ def test_disabling_zos_reads_leaves_removal_to_the_release(tree):
     cleanup = tree[0] / "dist" / "app-disabled-cleanup.json"
     assert not cleanup.exists() or "rag-mcp-ftp" not in cleanup.read_text()
     assert "delete" not in _helm_log(tree).split()
+
+
+# --- #1301: airgap:validate refuses what deploy's preflight refuses ----------
+# validate.sh runs deploy's read-only preflight through the same common.sh
+# functions. Each case runs both scripts against this suite's fake cluster with
+# the same operator input: validate refuses first, with deploy's refusal, and
+# leaves no trace (no dist/, no temporary file, no cluster or Helm write).
+
+# A client argument that writes (kubectl, oc and Helm verbs).
+_WRITE_VERBS = {"upgrade", "install", "uninstall", "rollback", "apply", "create", "delete", "patch",
+                "replace", "edit", "new-project", "scale", "label", "annotate", "cp", "rollout"}
+# The explicit single-node collection policy validate requires (#360).
+_VALIDATE_ENV = (("QDRANT_SHARD_NUMBER", "1"), ("QDRANT_REPLICATION_FACTOR", "1"),
+                 ("QDRANT_WRITE_CONSISTENCY_FACTOR", "1"))
+
+
+def _validate(tree, *extra_env):
+    root = tree[0]
+    shutil.copy(REPO / "scripts" / "airgap" / "validate.sh", root / "scripts" / "airgap" / "validate.sh")
+    (root / "tmp").mkdir(exist_ok=True)
+    return _run(tree, *_VALIDATE_ENV, ("HELM_LOG", str(root / "validate-calls.log")),
+                ("TMPDIR", str(root / "tmp")), *extra_env, script="validate.sh")
+
+
+def _assert_validate_left_no_trace(tree):
+    root = tree[0]
+    assert not (root / "dist").exists(), sorted(p.name for p in (root / "dist").iterdir())
+    assert list((root / "tmp").iterdir()) == []
+    log = root / "validate-calls.log"
+    calls = log.read_text().splitlines() if log.exists() else []
+    assert not set(calls) & _WRITE_VERBS, sorted(set(calls) & _WRITE_VERBS)
+
+
+def _refusal(text):
+    """The refusal lines a run prints (its FAIL: lines and the line it ends on)."""
+    lines = [line for line in text.splitlines() if line.strip()]
+    return [line for line in lines if line.startswith("FAIL:")] + lines[-1:]
+
+
+def _owui(tree, *extra):
+    set_openwebui_pin(tree[0], GOOD_PIN)
+    return (*OWUI_ENV, *extra)
+
+
+def _foreign_owner(tree):
+    inventory = tree[0] / "existing.json"
+    inventory.write_text(json.dumps({"apiVersion": "v1", "kind": "List", "items": [
+        {"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {
+            "name": "rag-agent", "namespace": "ns",
+            "annotations": {"meta.helm.sh/release-name": "other", "meta.helm.sh/release-namespace": "ns"}}},
+    ]}))
+    return (("OWNERSHIP_FILE", str(inventory)),)
+
+
+def _idp_ca_with_a_key(tree):
+    path = tree[0] / "idp-ca.pem"
+    path.write_text("-----BEGIN PRIVATE KEY-----\nU1lOVEhFVElD\n-----END PRIVATE KEY-----\n")
+    return _owui(tree, ("OPENWEBUI_IDP_CA_FILE", str(path)))
+
+
+def _second_chart(tree):
+    shutil.copy(_chart(tree), tree[0] / "charts" / "qdrant-0.0.1.tgz")
+    return ()
+
+
+# case -> (operator input for both scripts, the refusal both print)
+_PARITY_CASES = {
+    "openobserve-weak-password": (lambda t: (("OO_PASSWORD_B64", b64("Short1!")),), "E_OPENOBSERVE_WEAK_PASSWORD"),
+    "openobserve-missing-key": (lambda t: (("MISSING_KEY", "otlp-headers"),), "E_OPENOBSERVE_CREDENTIALS"),
+    "pull-secret-key": (lambda t: (("PULL_SECRET", "registry-pull"), ("MISSING_KEY", ".dockerconfigjson")),
+                        "required Secret key is missing or empty: .dockerconfigjson"),
+    "gateway-leg-key": (lambda t: (("GATEWAY_API_KEY_SECRET", "gateway-keys"), ("MISSING_KEY", "embed-api-key")),
+                        "required Secret key is missing or empty: embed-api-key"),
+    "openwebui-secret-key": (lambda t: _owui(t, ("MISSING_KEY", "oidc-client-secret")),
+                             "required Secret key is missing or empty: oidc-client-secret"),
+    "openwebui-service-ca": (lambda t: _owui(t, ("SERVICE_CA", "not a certificate")),
+                             "is empty or not a PEM certificate bundle"),
+    "openwebui-idp-ca-not-pem": (_idp_ca_with_a_key, "OPENWEBUI_IDP_CA_FILE must hold only PEM certificates"),
+    "route-to-openwebui": (lambda t: _owui(t, ("ROUTES_FILE", _route_list(t, _route("shortcut", to="rag-openwebui",
+                                                                                   port="https")))),
+                           "Route shortcut exposes a protected Service"),
+    "app-ownership": (_foreign_owner, "ownership preflight refused"),
+    "disabled-servicemonitor-unreadable": (lambda t: (("SM_READ", "fail"),),
+                                           "cannot read disabled ServiceMonitor rag-agent (unexpected client error)"),
+    "qdrant-volume-size": (lambda t: _live_statefulset(t, data="40Gi", snapshots="60Gi"), "QDRANT_DATA_SIZE"),
+    "two-qdrant-charts": (_second_chart, "exactly one vendored Qdrant chart is required"),
+    # Dry-run: the registry read-back that precedes the render reads no registry.
+    "image-sha-not-full": (lambda t: (("AIRGAP_DRYRUN", "1"), ("IMAGE_SHA", "abc1234")),
+                           "IMAGE_SHA must be a full git SHA"),
+}
+
+
+@pytest.mark.parametrize("case", list(_PARITY_CASES))
+def test_validate_refuses_what_the_deploy_preflight_refuses(tree, case):
+    build, refusal = _PARITY_CASES[case]
+    env = build(tree)
+    validated = _validate(tree, *env)
+    assert validated.returncode != 0, validated.stdout
+    assert refusal in validated.stderr, validated.stderr
+    assert "SUCCESS" not in validated.stdout
+    _assert_validate_left_no_trace(tree)
+    deployed = _run(tree, *env)
+    assert deployed.returncode != 0, deployed.stdout
+    assert _refusal(deployed.stderr) == _refusal(validated.stderr)
+    assert _mutations(tree) == [] and "new-project" not in _helm_log(tree).split()
+    for secret in ("Short1!", b64("Short1!"), "U1lOVEhFVElD"):
+        assert secret not in validated.stdout + validated.stderr
+
+
+def test_validate_passes_what_deploy_accepts_and_never_touches_dist(tree):
+    validated = _validate(tree)
+    assert validated.returncode == 0, validated.stderr
+    assert "airgap:deploy's preflight passes (read-only; nothing was changed)" in validated.stdout
+    _assert_validate_left_no_trace(tree)
+    assert _run(tree).returncode == 0
+    # The next ordinary validate, after a deploy left its evidence in dist/,
+    # neither rewrites nor removes any of it.
+    dist = tree[0] / "dist"
+    before = {p: p.read_bytes() for p in dist.rglob("*") if p.is_file()}
+    again = _validate(tree)
+    assert again.returncode == 0, again.stderr
+    assert {p: p.read_bytes() for p in dist.rglob("*") if p.is_file()} == before
+    assert list((tree[0] / "tmp").iterdir()) == []
+
+
+def test_validate_live_open_webui_reads_the_service_ca_like_deploy(tree):
+    """The default-on front end needs the namespace service CA with the console
+    Route off: validate reads it (deploy renders both reencrypt Routes with it)."""
+    validated = _validate(tree, *_owui(tree))
+    assert validated.returncode == 0, validated.stderr
+    calls = (tree[0] / "validate-calls.log").read_text().splitlines()
+    assert "openshift-service-ca.crt" in calls
+    assert "Namespace service CA readable (PEM bundle)" in validated.stdout
+    _assert_validate_left_no_trace(tree)

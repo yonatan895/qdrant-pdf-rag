@@ -48,9 +48,7 @@ case "${RERANK_ENDPOINT_ORDER:-score_first}" in
     *) die "RERANK_ENDPOINT_ORDER must be score_first or rerank_first, got '${RERANK_ENDPOINT_ORDER}'" ;;
 esac
 
-case "$IMAGE_SHA" in
-    ""|HEAD) die "IMAGE_SHA must be the packed git SHA (see dist/MANIFEST.txt)" ;;
-esac
+require_image_sha
 
 echo "    INTERNAL_REGISTRY: $INTERNAL_REGISTRY"
 echo "    NAMESPACE:         $NAMESPACE"
@@ -93,6 +91,7 @@ echo "==> 2. Validating required CLI tools"
 command -v skopeo >/dev/null 2>&1 || die "skopeo is required on the air-gap bastion"
 command -v helm >/dev/null 2>&1 || die "helm is required on the air-gap bastion"
 command -v openssl >/dev/null 2>&1 || die "openssl is required on the air-gap bastion"
+require_kc
 KC=${KC:-$(kc)}
 command -v "$KC" >/dev/null 2>&1 || die "oc or kubectl is required on the air-gap bastion"
 echo "    skopeo: $(command -v skopeo)"
@@ -129,9 +128,10 @@ if [ "${OPENWEBUI_ENABLED:-true}" = "true" ]; then
     echo "    Open WebUI pin recorded; matches the chart${MANIFEST:+ and the packed bundle}"
 fi
 
-CHART=$(ls charts/qdrant-*.tgz 2>/dev/null | head -1 || true)
-[ -n "$CHART" ] || die "vendored chart missing (charts/qdrant-*.tgz)"
+require_qdrant_values_file
+select_qdrant_chart
 echo "    Vendored chart: $CHART"
+resolve_qdrant_release_inputs
 
 # Issue #366: serving is read-only, ingest owns mutation. The prod agent
 # template must reference the chart's `read-only-api-key` data key while the
@@ -155,7 +155,31 @@ fi
 unset _ingest_block
 echo "    Qdrant key separation verified (agent read-only, ingest write)"
 
+# Issue #1301: airgap:deploy's read-only preflight, run with deploy's own
+# functions (common.sh) so validate refuses what deploy would refuse before
+# its first change. Their files go to a temporary directory removed on exit,
+# never to dist/.
+PREFLIGHT_DIR=$(mktemp -d) || die "cannot create a temporary directory"
+trap 'rm -rf "$PREFLIGHT_DIR"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+run_deploy_preflight() {
+    preflight_cluster_inputs "$PREFLIGHT_DIR"
+    # Dry-run reads no cluster: the Route render (console Route or Open WebUI)
+    # uses the caller's ROUTE_DESTINATION_CA_FILE, else the repository's
+    # dry-run stand-in. The live run always reads the namespace service CA.
+    if [ "${AIRGAP_DRYRUN:-0}" = "1" ] && [ -z "${ROUTE_DESTINATION_CA_FILE:-}" ] &&
+        { [ "$AGENT_ROUTE" = "true" ] || [ "$OPENWEBUI_ENABLED" = "true" ]; }; then
+        ROUTE_DESTINATION_CA_FILE=charts/mainframe-rag/ci/openwebui-route-ca.pem
+        echo "    [dryrun] Route rendering uses the stand-in CA $ROUTE_DESTINATION_CA_FILE; the live run reads the namespace service CA"
+    fi
+    preflight_render "$PREFLIGHT_DIR"
+    preflight_cluster_state "$PREFLIGHT_DIR"
+}
+
 if [ "${AIRGAP_DRYRUN:-0}" = "1" ]; then
+    echo "==> [dryrun] airgap:deploy preflight: render and static checks (cluster reads skipped)"
+    run_deploy_preflight
     echo "==> [dryrun] Cluster and registry live probes skipped"
     echo ""
     echo "SUCCESS: Pre-flight validation passed (dry-run mode)."
@@ -215,7 +239,7 @@ if [ -n "${GATEWAY_API_KEY_SECRET:-}" ]; then
     probe $KC get namespace "$NAMESPACE"
     case "$PROBE" in
         notfound)
-            echo "    Notice: namespace '$NAMESPACE' does not exist yet — create Secret '$GATEWAY_API_KEY_SECRET' there before 'sh scripts/tools/run-task.sh airgap:deploy'"
+            die "namespace '$NAMESPACE' does not exist: airgap:deploy reads Secret '$GATEWAY_API_KEY_SECRET' there before it changes anything — create the namespace and the Secret first"
             ;;
         ok|forbidden)
             # A namespace-scoped deployer cannot read the cluster-scoped
@@ -233,13 +257,11 @@ if [ -n "${GATEWAY_API_KEY_SECRET:-}" ]; then
     esac
 fi
 
-check_gateway_ca
-
 if [ "$FEEDBACK_ENABLED" = "true" ]; then
     probe $KC get namespace "$NAMESPACE"
     case "$PROBE" in
         notfound)
-            echo "    Notice: namespace '$NAMESPACE' does not exist yet — create Secret '$FEEDBACK_SECRET' (key service-token) there before 'sh scripts/tools/run-task.sh airgap:deploy'"
+            die "namespace '$NAMESPACE' does not exist: airgap:deploy reads Secret '$FEEDBACK_SECRET' (key service-token) there before it changes anything — create the namespace and the Secret first"
             ;;
         ok|forbidden)
             probe $KC -n "$NAMESPACE" get secret "$FEEDBACK_SECRET"
@@ -259,7 +281,7 @@ if [ "$SPLUNK_GATEWAY_ENABLED" = "true" ]; then
     probe $KC get namespace "$NAMESPACE"
     case "$PROBE" in
         notfound)
-            echo "    Notice: namespace '$NAMESPACE' does not exist yet — create Secret '$SPLUNK_GATEWAY_SECRET' (key splunk-mcp-token, and bearer-secret in bearer mode) there before 'sh scripts/tools/run-task.sh airgap:deploy'"
+            die "namespace '$NAMESPACE' does not exist: airgap:deploy reads Secret '$SPLUNK_GATEWAY_SECRET' (key splunk-mcp-token, and bearer-secret in bearer mode) there before it changes anything — create the namespace and the Secret first"
             ;;
         ok|forbidden)
             probe $KC -n "$NAMESPACE" get secret "$SPLUNK_GATEWAY_SECRET"
@@ -279,7 +301,7 @@ if [ "$ZOS_READ_ENABLED" = "true" ]; then
     probe $KC get namespace "$NAMESPACE"
     case "$PROBE" in
         notfound)
-            echo "    Notice: namespace '$NAMESPACE' does not exist yet — create Secret '$ZOS_READ_SECRET' (keys ftp-user, ftp-password) and Secret '$ZOS_BRIDGE_TOKEN_SECRET' (key bridge-token) there before 'sh scripts/tools/run-task.sh airgap:deploy'"
+            die "namespace '$NAMESPACE' does not exist: airgap:deploy reads Secret '$ZOS_READ_SECRET' (keys ftp-user, ftp-password) and Secret '$ZOS_BRIDGE_TOKEN_SECRET' (key bridge-token) there before it changes anything — create the namespace and the Secrets first"
             ;;
         ok|forbidden)
             probe $KC -n "$NAMESPACE" get secret "$ZOS_READ_SECRET"
@@ -295,7 +317,7 @@ if [ "$ZOS_READ_ENABLED" = "true" ]; then
     esac
 fi
 
-echo "==> 4b. Console Route prerequisites and exposure"
+echo "==> 4b. Console Route prerequisites"
 if [ "$AGENT_ROUTE" = "true" ]; then
     probe $KC -n "$NAMESPACE" get secret rag-agent-oauth-cookie
     case "$PROBE" in
@@ -305,19 +327,17 @@ if [ "$AGENT_ROUTE" = "true" ]; then
         forbidden) die "this identity may not read Secret 'rag-agent-oauth-cookie' in namespace '$NAMESPACE' (Forbidden); grant namespace-scoped get on secrets, not cluster-admin" ;;
         *) die "cannot read Secret 'rag-agent-oauth-cookie' in namespace '$NAMESPACE' (unexpected client error)" ;;
     esac
-    _ca_tmp=$(mktemp)
-    trap 'rm -f "$_ca_tmp"' EXIT
-    fetch_route_destination_ca "$_ca_tmp"
+fi
+
+echo "==> 4c. airgap:deploy read-only preflight (issue #1301)"
+# Secrets and their keys, the namespace service CA, the render, ownership,
+# Route exposure, the stored Qdrant layout (#1070) and the Qdrant volume sizes.
+run_deploy_preflight
+if [ "$AGENT_ROUTE" = "true" ] || [ "$OPENWEBUI_ENABLED" = "true" ]; then
     echo "    Namespace service CA readable (PEM bundle)"
-    check_route_exposure enabled
-else
-    check_route_exposure disabled
 fi
 echo "    No Route other than the OAuth-protected rag-agent Route reaches the agent or Qdrant Services"
-
-echo "==> 4c. Stored Qdrant layout (issue #1070)"
-# Read-only: the same rule deploy.sh applies before its first change.
-check_stored_layout
+echo "    airgap:deploy's preflight passes (read-only; nothing was changed)"
 
 echo "==> 5. Checking OpenShift Security Context Constraints (SCC)"
 # A failed `get scc` is evidence of a non-OpenShift cluster only when the API
