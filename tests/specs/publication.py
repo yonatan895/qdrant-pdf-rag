@@ -75,7 +75,14 @@ Abstractions (what the model cannot express; see the PR record of #1211)
   republish or a forced repair of live);
 - the publish lock is per progress directory, as in the code: directory 0 is
   the alias's inventory, 1 a second progress directory (unsupported), 2 an
-  unrelated `--progress` file.
+  unrelated `--progress` file;
+- a publish run's inputs are "new" (allocate), "the same as live" (the steady
+  rerun, read-only), or, with a sidecar, "the recorded ones" (resume) or
+  "others" (refused until the operator removes the sidecar,
+  `resolve_publish_staging`). NextPublishSucceeds is the same-input rerun;
+  abandoning a recorded build by removing its sidecar is not modelled;
+- the S3 snapshot deletes are planned ones; no operator data snapshot is made
+  after a plan, so S4's E_NOT_CONVERGED refusal is not exercised.
 
 A change to a modelled function updates this model, its Broken flags and
 their tests in the same PR (docs/testing.md, executable specs).
@@ -160,6 +167,10 @@ class Config:
     keep: int = 1
     broken: frozenset[str] = frozenset()
     skip: frozenset[str] = frozenset()  # properties that do not apply (reason in CONFIGS)
+    # Known violations on main: property name -> the issue that tracks the fix.
+    # The test requires exactly these, so fixing the code (and this model) flips it.
+    expected: tuple[tuple[str, str], ...] = ()
+    serving: bool = True  # False: nothing is published yet (first publication)
     witnesses: tuple[str, ...] = ()
     max_states: int = 400_000
 
@@ -177,6 +188,12 @@ def _named(s: State, d: int, i: int) -> bool:
     return sc is not None and i in (sc.staging, sc.previous)
 
 
+def _sidecar_names(s: State, d: int, i: int) -> bool:
+    """The disposal guard: the sidecar beside `--progress` names the build
+    (SIDECAR_STAGING / SIDECAR_PREVIOUS, `delete_safe`'s E_SIDECAR)."""
+    return _named(s, d, i)
+
+
 def _retained(s: State, i: int) -> bool:
     """`build_phase` == retained, no tombstone, data present (`read_registry`)."""
     b = s.builds[i]
@@ -185,16 +202,23 @@ def _retained(s: State, i: int) -> bool:
 
 
 def _kept(cfg: Config, s: State) -> set[int]:
+    return _newest(s, cfg.keep)
+
+
+def _newest(s: State, keep: int) -> set[int]:
     """`keep_guard` / `assess`: the newest `keep` retained builds, or every
     retained build when there are fewer."""
     ordered = sorted((i for i in range(len(s.builds)) if _retained(s, i)), reverse=True)
-    return set(ordered[:cfg.keep])
+    return set(ordered[:keep])
 
 
 def initial(cfg: Config) -> State:
     old = Build(data=True, control=True, sealed=True, dalias=True, calias=True, published=True, dsnap=True)
     builds = tuple(old for _ in range(cfg.retained)) + (old._replace(dsnap=False),)
-    return State(builds, cfg.retained, (None, None, None), (None, None, None),
+    serving: int | None = cfg.retained
+    if not cfg.serving:
+        builds, serving = (), None
+    return State(builds, serving, (None, None, None), (None, None, None),
                  tuple(Pub() for _ in range(max(1, cfg.publishers))), Op(), Rd(), frozenset())
 
 
@@ -238,18 +262,23 @@ def publisher(cfg: Config, s: State, i: int, *, unbounded: bool = False) -> Iter
             else:
                 yield Step(f"{me}: lock; resume recorded build {sc.staging}",
                            go(held, "recorded", staging=sc.staging, previous=sc.previous))
+            if not unbounded:
+                yield Step(f"{me}: refuse (sidecar records build {sc.staging} for other inputs)", s)
             return
-        if len(s.builds) >= cfg.max_builds and not unbounded:
-            return
-        n = len(s.builds)
-        for suffixed in (False, True):
-            how = "suffixed (derived name taken)" if suffixed else "fresh"
-            state = held._replace(builds=held.builds + (Build(),),
-                                  sidecars=_put(held.sidecars, d, Sidecar(n, live, suffixed)))
-            yield Step(f"{me}: lock; allocate {how} build {n}; sidecar (staging {n}, previous {live})",
-                       go(state, "recorded", staging=n, previous=live))
-            if unbounded:
-                return
+        if len(s.builds) < cfg.max_builds or unbounded:
+            n = len(s.builds)
+            for suffixed in (False, True):
+                how = "suffixed (derived name taken)" if suffixed else "fresh"
+                state = held._replace(builds=held.builds + (Build(),),
+                                      sidecars=_put(held.sidecars, d, Sidecar(n, live, suffixed)))
+                yield Step(f"{me}: lock; allocate {how} build {n}; sidecar (staging {n}, previous {live})",
+                           go(state, "recorded", staging=n, previous=live))
+                if unbounded:
+                    return
+        if live is not None:
+            # resolve_publish_staging: inputs equal to live's -> the read-only steady rerun.
+            yield Step(f"{me}: lock; inputs match live {live}: steady rerun",
+                       go(held, "recertify", staging=live, previous=live))
         return
     staging, prev = p.staging, p.previous
     assert staging is not None
@@ -262,6 +291,8 @@ def publisher(cfg: Config, s: State, i: int, *, unbounded: bool = False) -> Iter
                 yield Step(f"{me}: sealed candidate {staging} verifies", go(s, "staged"))
         elif b.data:
             yield Step(f"{me}: staging data {staging} exists (reused)", go(s, "cloned"))
+        elif prev is None:
+            yield Step(f"{me}: no live build: create staging {staging} (fresh)", go(_build(s, staging, data=True), "cloned"))
         else:
             yield Step(f"{me}: clone live data into {staging}", go(_build(s, staging, data=True), "cloned"))
     elif p.pc == "cloned":
@@ -285,11 +316,9 @@ def publisher(cfg: Config, s: State, i: int, *, unbounded: bool = False) -> Iter
             yield Step(f"{me}: safety snapshot of {prev}", go(state, "snapshotted"))
     elif p.pc == "snapshotted":
         state = s
-        if s.serving != prev:
-            if "swap_skips_predecessor_check" not in cfg.broken:
-                yield refuse("live moved during publication")
-                return
-            state = state._replace(ghosts=state.ghosts | {"cutover-unplanned"})
+        if s.serving != prev and "swap_skips_predecessor_check" not in cfg.broken:
+            yield refuse("live moved during publication")
+            return
         if any(x.tomb == RETIRED for x in s.builds):
             state = state._replace(ghosts=state.ghosts | {"published-after-retired"})
         state = _build(state._replace(serving=staging), staging, dalias=True, calias=True, published=True)
@@ -325,7 +354,7 @@ def _op_dir(cfg: Config) -> int:
 
 def _delete_safe(s: State, t: int, d: int) -> bool:
     b = s.builds[t]
-    return (s.serving is not None and s.serving != t and b.calias and not _named(s, d, t)
+    return (s.serving is not None and s.serving != t and b.calias and not _sidecar_names(s, d, t)
             and b.tomb == RETIRING)
 
 
@@ -344,7 +373,7 @@ def operator(cfg: Config, s: State) -> Iterator[Step[State]]:
     if cfg.dispose_snapshots:
         held = s._replace(locks=_put(s.locks, d, "D"))
         for t, b in enumerate(s.builds):
-            if (b.dsnap or b.csnap) and _retained(s, t) and not _named(s, d, t) and t not in kept:
+            if (b.dsnap or b.csnap) and _retained(s, t) and not _sidecar_names(s, d, t) and t not in kept:
                 yield Step(f"D: lock; plan dispose-snapshots of {t}", held._replace(op=Op("SN", t)))
 
 
@@ -359,10 +388,10 @@ def _start(cfg: Config, s: State, held: State, d: int, kept: set[int]) -> Iterat
                 yield Step(f"D: dispose {t}: already retired; write the missing audit line",
                            _build(s, t, audit=1))
         elif b.tomb == RETIRING:
-            if s.serving not in (None, t) and not _named(s, d, t):
+            if s.serving not in (None, t) and not _sidecar_names(s, d, t):
                 yield Step(f"D: lock; resume dispose of {t} from its tombstone",
                            held._replace(op=Op("S1", t, ref)))
-        elif _retained(s, t) and not _named(s, d, t) and t not in kept:
+        elif _retained(s, t) and not _sidecar_names(s, d, t) and t not in kept:
             yield Step(f"D: lock; plan dispose of {t} (kept {sorted(kept)})", held._replace(op=Op("S1", t, ref)))
 
 
@@ -378,34 +407,31 @@ def _run(cfg: Config, s: State, d: int) -> Iterator[Step[State]]:
     def end(state: State) -> State:
         return state._replace(op=Op(), locks=_put(state.locks, d, None))
 
-    def touch(state: State) -> State:
-        if _named(s, MAIN, t):  # the alias's own sidecar, whatever --progress named
-            return state._replace(ghosts=state.ghosts | {"sidecar-named-disposed"})
-        return state
-
     unsafe = Step(f"D: refuse before {o.pc} (delete_safe); unlock", end(s))
     if o.pc == "S1":
-        state = s if b.tomb is not None else touch(_build(s, t, tomb=RETIRING, ref=o.ref))
+        state = s if b.tomb is not None else _build(s, t, tomb=RETIRING, ref=o.ref)
         yield Step(f"D: S1 tombstone retiring stored in control of {t}", go(state, "S2"))
     elif o.pc == "S2":
         if not _delete_safe(s, t, d):
             yield unsafe
         else:
-            yield Step(f"D: S2 data build alias of {t} deleted", go(touch(_build(s, t, dalias=False)), "S3"))
+            yield Step(f"D: S2 data build alias of {t} deleted", go(_build(s, t, dalias=False), "S3"))
     elif o.pc == "S3":
         if not b.data:
             yield Step(f"D: S3 collection {t} already gone", go(s, "S4"))
-        elif not _delete_safe(s, t, d):
+        elif not b.dsnap:
+            yield Step(f"D: S3 no snapshot of {t} planned, none listed", go(s, "S4"))
+        elif not _delete_safe(s, t, d):  # once per planned snapshot
             yield unsafe
         else:
-            yield Step(f"D: S3 snapshots of {t} deleted, none listed", go(touch(_build(s, t, dsnap=False)), "S4"))
+            yield Step(f"D: S3 snapshots of {t} deleted, none listed", go(_build(s, t, dsnap=False), "S4"))
     elif o.pc == "S4":
         if not b.data:
             yield Step(f"D: S4 collection {t} absent", go(s, "S5"))
         elif not _delete_safe(s, t, d) or b.dsnap:
             yield unsafe
         else:
-            yield Step(f"D: S4 data collection {t} deleted", go(touch(_build(s, t, data=False)), "S5"))
+            yield Step(f"D: S4 data collection {t} deleted", go(_build(s, t, data=False), "S5"))
     elif o.pc == "S5":
         # The retired rewrite carries this run's completion (its own recovery ref).
         yield Step(f"D: S5 tombstone of {t} retired", go(_build(s, t, tomb=RETIRED, ref=b.ref and o.ref), "audit"))
@@ -525,8 +551,6 @@ INVARIANTS = {
     "EveryStagingRecorded": lambda s: all(
         b.published or not (b.data or b.control) or any(sc is not None and sc.staging == i for sc in s.sidecars)
         for i, b in enumerate(s.builds)),
-    "CutoverAgainstPlannedPredecessor": lambda s: "cutover-unplanned" not in s.ghosts,
-    "SidecarNamedNeverDisposed": lambda s: "sidecar-named-disposed" not in s.ghosts,
     # A read whose tombstone lookup ran after the tombstone was stored never returns data.
     "ReaderRefusesTombstoned": lambda s: "served-tombstoned" not in s.ghosts,
     # A DONE line states only what the fresh listing shows (#1408).
@@ -542,7 +566,23 @@ def _content(b: Build) -> tuple:
     return (b.data, b.control, b.sealed, b.dalias, b.calias, b.tomb)
 
 
+def _disposes(a: Build, b: Build) -> bool:
+    """The step tombstones the build or deletes its data alias, data or snapshots."""
+    return ((a.tomb is None and b.tomb is not None) or (a.dalias and not b.dalias)
+            or (a.data and not b.data) or (a.dsnap and not b.dsnap))
+
+
 TRANSITIONS = {
+    # #1019: an alias swap happens only while the serving build is the
+    # predecessor the publisher planned against (pc snapshotted -> swapped).
+    "CutoverAgainstPlannedPredecessor": lambda s, st: all(
+        not (a.pc == "snapshotted" and b.pc == "swapped") or s.serving == a.previous
+        for a, b in zip(s.pubs, st.target.pubs, strict=True)),
+    # A build the alias's own sidecar names (staging or previous) is never
+    # tombstoned or loses data, data alias or snapshots, whatever --progress named.
+    "SidecarNamedNeverDisposed": lambda s, st: all(
+        not (_named(s, MAIN, i) and _disposes(a, b))
+        for i, (a, b) in enumerate(zip(s.builds, st.target.builds, strict=False))),
     # The build that serves is never written: no clone, receipt, alias or
     # tombstone change lands on it (snapshots read it).
     "ServingNeverWritten": lambda s, st: s.serving is None or s.serving != st.target.serving
@@ -574,6 +614,11 @@ WITNESSES = {
     "sidecar-left-by-crash": lambda s: s.pubs[0].pc == "idle" and s.sidecars[MAIN] is not None,
     "swapped-not-cleared": lambda s: s.pubs[0].pc == "idle" and s.sidecars[MAIN] is not None
     and s.sidecars[MAIN].staging == s.serving,
+    "first-publication": lambda s: s.serving == 0 and s.pubs[0].pc == "swapped",
+    "steady-rerun": lambda s: s.pubs[0].pc == "recertify" and s.sidecars[MAIN] is None,
+    "stale-sidecar-names-disposable": lambda s: any(
+        _named(s, d, i) and _retained(s, i) and i not in _newest(s, 1)
+        for d in (MAIN, SECOND) for i in range(len(s.builds))),
     "suffixed-recorded": lambda s: any(sc is not None and sc.suffixed for sc in s.sidecars),
     "second-publisher-resumes": lambda s: len(s.pubs) > 1 and s.pubs[1].pc == "recorded"
     and s.builds[s.pubs[1].staging].data,
@@ -593,7 +638,12 @@ _RECOVERY = ("NextPublishSucceeds", "RetiringConverges", "RetiredAuditConverges"
 CONFIGS = {
     # Publication alone; a crash after every step; fresh and suffixed builds.
     "publish": Config("publish", retained=0, max_builds=3,
-                      witnesses=("sidecar-left-by-crash", "swapped-not-cleared", "suffixed-recorded")),
+                      witnesses=("sidecar-left-by-crash", "swapped-not-cleared", "suffixed-recorded",
+                                 "steady-rerun")),
+    # Nothing published yet: the first publication (no predecessor, no
+    # snapshot, an alias create without a delete half), then one more.
+    "first-publish": Config("first-publish", retained=0, max_builds=2, serving=False,
+                            witnesses=("first-publication", "steady-rerun")),
     # Two publishers sharing the alias's progress directory: the lock admits
     # one; the other resumes whatever the first recorded and left.
     "two-publishers-one-lock": Config("two-publishers-one-lock", retained=0, max_builds=3, publishers=2,
@@ -605,6 +655,12 @@ CONFIGS = {
     "two-progress-dirs": Config("two-progress-dirs", retained=0, max_builds=3, publishers=2, second_dir=True,
                                 skip=frozenset({"WriterExclusion", "NextPublishSucceeds"}),
                                 witnesses=("predecessor-overtaken",)),
+    # Disposal beside publishers from two progress directories: a stale sidecar
+    # in directory 0 can name a retained build outside the kept set, the one
+    # place where the disposal's sidecar guard is load-bearing.
+    "two-dirs-dispose": Config("two-dirs-dispose", retained=1, max_builds=4, publishers=2, second_dir=True,
+                               dispose=True, skip=frozenset({"WriterExclusion", "NextPublishSucceeds"}),
+                               witnesses=("stale-sidecar-names-disposable", "build-retired")),
     # Data and snapshot disposal beside a publisher, operator control snapshots.
     "dispose-publish": Config("dispose-publish", retained=2, max_builds=4, dispose=True, dispose_snapshots=True,
                               control_snapshots=True,
@@ -617,13 +673,13 @@ CONFIGS = {
     # review of #1393). The docs forbid moving it onto a retiring build, so the
     # serving-alias shape and recovery properties are the operator's, not the
     # code's; what the code still owes is never deleting what serves.
-    # ServingNeverWritten is skipped as a reported finding on main (#1211):
-    # S1 (`step_tombstone`) does not recheck the serving alias, so a hand move
-    # onto the planned target between S0 and S1 tombstones the serving build
-    # (exact reads 404; S2 refuses, nothing is deleted).
+    # ServingNeverWritten is an expected violation on main (#1420): S1
+    # (`step_tombstone`) does not recheck the serving alias, so a hand move onto
+    # the planned target between S0 and S1 tombstones the serving build (exact
+    # reads 404; S2 refuses, nothing is deleted). The fix flips the test.
     "hand-alias-move": Config("hand-alias-move", retained=2, max_builds=3, dispose=True, hand_alias_moves=True,
-                              skip=frozenset({"ServingIsSealedPublished", "ServingNotTombstoned",
-                                              "ServingNeverWritten", *_RECOVERY}),
+                              skip=frozenset({"ServingIsSealedPublished", "ServingNotTombstoned", *_RECOVERY}),
+                              expected=(("ServingNeverWritten", "#1420"),),
                               witnesses=("serving-moved-onto-retiring", "serving-moved-after-alias-delete",
                                          "build-retired")),
 }

@@ -14,7 +14,7 @@ from typing import NamedTuple
 import pytest
 
 from tests.specs import publication
-from tests.specs.checker import CRASH, Report, Spec, Step, check
+from tests.specs.checker import CRASH, ENV, Report, Spec, Step, check
 from tests.specs.publication import (
     BROKEN,
     CONFIGS,
@@ -28,13 +28,17 @@ from tests.specs.publication import (
 # Distinct states and BFS depth of each fixed configuration. A change here
 # is a change of the model: say why in the PR (a collapse hides behaviour).
 EXPECTED = {
-    "publish": (99, 19),
-    "two-publishers-one-lock": (171, 19),
-    "two-progress-dirs": (4727, 20),
-    "dispose-publish": (22716, 29),
-    "dispose-read": (179, 12),
-    "hand-alias-move": (117, 12),
+    "publish": (102, 19),
+    "first-publish": (91, 19),
+    "two-publishers-one-lock": (177, 19),
+    "two-progress-dirs": (5200, 20),
+    "two-dirs-dispose": (29640, 34),
+    "dispose-publish": (23972, 29),
+    "dispose-read": (233, 12),
+    "hand-alias-move": (192, 12),
 }
+# Trace lengths of the expected violations on main (Config.expected).
+EXPECTED_TRACES = {("hand-alias-move", "ServingNeverWritten"): 3}
 
 
 @cache
@@ -45,7 +49,14 @@ def _fixed(name: str) -> Report:  # one exploration per configuration and sessio
 @pytest.mark.parametrize("name", sorted(CONFIGS))
 def test_fixed_model_holds_every_property(name: str) -> None:
     report = _fixed(name)
-    assert not report.violations, "\n".join(v.render() for v in report.violations.values())
+    expected = dict(CONFIGS[name].expected)
+    unexpected = {k: v for k, v in report.violations.items() if k not in expected}
+    assert not unexpected, "\n".join(v.render() for v in unexpected.values())
+    # A known violation on main stays pinned until its issue is fixed; then
+    # this fails and the model and Config.expected change in the fix's PR.
+    assert set(report.violations) == set(expected), f"expected violations {expected}"
+    for prop in expected:
+        assert len(report.violations[prop].trace) == EXPECTED_TRACES[(name, prop)]
     assert not report.missed, f"witnesses never reached: {sorted(report.missed)}"
     assert (report.states, report.depth) == EXPECTED[name], report.summary()
 
@@ -54,7 +65,7 @@ def test_fixed_model_holds_every_property(name: str) -> None:
 def test_broken_flag_is_caught_by_its_named_property(flag: str) -> None:
     expected = BROKEN[flag]
     report = check(spec(broken_config(flag)))
-    assert expected.catches in report.violations, report.summary()
+    assert set(report.violations) == {expected.catches}, report.summary()
     assert report.violations[expected.catches].trace
     # The same property holds without the flag in the same configuration.
     assert expected.catches not in _fixed(expected.config).violations
@@ -76,6 +87,16 @@ def test_every_writer_step_has_a_crash_successor() -> None:
     dispose = {step.label.split(" before ")[1] for state in _reachable(cfg)
                for step in publication.operator(cfg, state) if step.kind == CRASH}
     assert dispose == {"S1", "S2", "S3", "S4", "S5", "audit", "SN", "SNdone"}
+
+
+def test_the_sidecar_guard_is_load_bearing_with_two_progress_directories(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    # Sensitivity probe, not a past defect: without the disposal's sidecar
+    # checks (S0 and delete_safe) a stale sidecar's previous build is disposed.
+    monkeypatch.setattr(publication, "_sidecar_names", lambda s, d, i: False)
+    report = check(spec(CONFIGS["two-dirs-dispose"]))
+    assert set(report.violations) == {"SidecarNamedNeverDisposed"}
+    assert len(report.violations["SidecarNamedNeverDisposed"].trace) == 17
 
 
 def _reachable(cfg: publication.Config) -> list[publication.State]:
@@ -145,3 +166,51 @@ def test_checker_reports_transition_invariants_and_missed_witnesses() -> None:
                             witnesses={"busy": lambda s: s.busy, "ten": lambda s: s.value == 10}))
     assert report.violations["NoStart"].trace == ("inc 0", "inc 1", "inc 2", "start")
     assert report.reached == {"busy"} and report.missed == {"ten"}
+
+
+def test_checker_recoverability_ignores_crash_edges() -> None:
+    def successors(s: Counter) -> list[Step[Counter]]:
+        if s.value == 0:
+            return [Step("go", Counter(1)), Step("fault", Counter(2), CRASH)]
+        if s.value == 2:
+            return [Step("restart", Counter(1), CRASH)]
+        return []
+
+    report = check(Spec("crash-goal", (Counter(0),), successors, {}, lambda s: True,
+                        recoverable={"BackToOne": lambda s: s.value == 1}))
+    assert report.violations["BackToOne"].trace == ("fault",)
+
+
+def test_checker_judges_transitions_into_visited_states_and_of_every_kind() -> None:
+    def successors(s: Counter) -> list[Step[Counter]]:
+        if s.value == 0:
+            return [Step("up", Counter(1))]
+        if s.value == 1:
+            return [Step("back", Counter(0)), Step("boom", Counter(2), CRASH), Step("poke", Counter(3), ENV)]
+        return []
+
+    report = check(Spec("edges", (Counter(0),), successors, {}, lambda s: True, transition_invariants={
+        "NoBack": lambda s, st: st.label != "back",
+        "NoBoom": lambda s, st: st.label != "boom",
+        "NoPoke": lambda s, st: st.label != "poke",
+    }))
+    assert report.violations["NoBack"].trace == ("up", "back")
+    assert report.violations["NoBoom"].trace == ("up", "boom")
+    assert report.violations["NoPoke"].trace == ("up", "poke")
+
+
+def test_checker_judges_the_initial_state() -> None:
+    report = check(_counter(invariants={"Positive": lambda s: s.value > 0}))
+    assert report.violations["Positive"].trace == ()
+
+
+def test_checker_deadlock_ignores_crash_and_env_successors() -> None:
+    def successors(s: Counter) -> list[Step[Counter]]:
+        if s.value == 0:
+            return [Step("start", Counter(1, busy=True))]
+        if s.value == 1:
+            return [Step("die", Counter(0), CRASH), Step("nudge", Counter(1, busy=True), ENV)]
+        return []
+
+    report = check(Spec("stuck", (Counter(0),), successors, {}, lambda s: not s.busy))
+    assert report.violations["deadlock"].trace == ("start",)

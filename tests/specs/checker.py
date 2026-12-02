@@ -14,6 +14,11 @@ the shortest trace to a violation of
   crash or an environment move; computed by backward reachability over the
   explored graph).
 
+Recoverability is possibility, not inevitability: some schedule of ordinary
+steps, by any actor, reaches a goal. A refusal that loops back to the same
+state counts as progress for the deadlock check, so a refuse-forever state is
+caught only by a recoverability goal.
+
 Witnesses are predicates the spec claims are reachable; a witness never
 reached means the model is vacuous for what it was meant to show. Traces
 list step labels from the initial state. States must be hashable and
