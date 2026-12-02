@@ -650,7 +650,10 @@ Offline GitLab runs the unit suite as four `parallel` jobs: tests/ci_shard.py
 splits the eligible collection with the same duration-balanced layout GitHub
 uses for its eight shards, and `tests/test_ci_gitlab_parity.py` proves on a
 real collection that the four shards are disjoint and complete and load only
-GitHub's producer plugins. It runs the sim tier against the mirrored Qdrant
+GitHub's producer plugins. Its probe names a module installed in the
+interpreter's site-packages and reports any other module under the checkout by
+path, so the proof holds with a worktree's own `.venv` and still reports a
+plugin that loads only from the checkout (#1388). It runs the sim tier against the mirrored Qdrant
 service. Every shard and sim reject skipped and xfailed tests
 through their JUnit report, and sim omits only `tests/test_qdrant_auth.py` and
 `tests/test_openwebui_proxy_nginx.py`, which need a local Docker daemon. The

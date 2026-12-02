@@ -16,6 +16,7 @@ installed and always on GitHub, never in the dash-less kit image
 image, service, child-pipeline and auto-cancel behavior.
 """
 import copy
+import importlib.util
 import json
 import os
 import re
@@ -1266,12 +1267,29 @@ def test_four_shards_are_a_disjoint_complete_partition_of_the_real_collection(tm
 PLUGIN_PROBE = """import inspect
 import json
 import os
+import sysconfig
 from pathlib import Path
 
 
+def classify(name, path, root, site_dirs):
+    # The names tests/ci_shard.py records for GitHub's native unit evidence. A module
+    # installed in this interpreter's site-packages is named, even when the environment
+    # sits inside the checkout (#1388); any other module under the rootdir is reported
+    # by its relative path, so one that loads only from the checkout stays visible.
+    if name == '_pytest' or name.startswith('_pytest.'):
+        return '_pytest'
+    if path:
+        resolved = Path(path).resolve()
+        if any(resolved.is_relative_to(site) for site in site_dirs):
+            return name
+        if resolved.is_relative_to(root):
+            return str(resolved.relative_to(root))
+    return name
+
+
 def pytest_collection_finish(session):
-    # The classification tests/ci_shard.py applies to GitHub's native unit evidence.
     root = Path(str(session.config.rootpath)).resolve()
+    site_dirs = {Path(sysconfig.get_path(key)).resolve() for key in ('purelib', 'platlib')}
     seen = set()
     for _name, plugin in session.config.pluginmanager.list_name_plugin():
         if plugin is None:
@@ -1279,21 +1297,45 @@ def pytest_collection_finish(session):
         module = plugin if inspect.ismodule(plugin) else inspect.getmodule(
             plugin if inspect.isclass(plugin) else type(plugin))
         name = getattr(module, '__name__', '')
-        path = getattr(module, '__file__', None)
         if name == __name__:
             continue
-        if name == '_pytest' or name.startswith('_pytest.'):
-            seen.add('_pytest')
-        elif path and Path(path).resolve().is_relative_to(root):
-            seen.add(str(Path(path).resolve().relative_to(root)))
-        else:
-            seen.add(name)
+        seen.add(classify(name, getattr(module, '__file__', None), root, site_dirs))
     with open(os.environ['PLUGINS_OUT'], 'w', encoding='utf-8') as handle:
         json.dump(sorted(seen), handle)
 """
 
 
-@pytest.mark.parametrize('variant', ['job', 'autoload left on', 'AnyIO not loaded'])
+def test_the_plugin_probe_names_installed_modules_and_reports_checkout_modules_by_path(tmp_path):
+    # #1388: an environment inside the checkout (a worktree's .venv) still installs
+    # AnyIO, so it is named as on GitHub; a module that loads only because it sits
+    # under the checkout (an editable install, a shadow) is still reported by path.
+    (tmp_path / 'plugin_probe.py').write_text(PLUGIN_PROBE)
+    spec = importlib.util.spec_from_file_location('plugin_probe', tmp_path / 'plugin_probe.py')
+    probe = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(probe)
+    root = (tmp_path / 'checkout').resolve()
+    site = root / '.venv/lib/python3.14/site-packages'
+    outside = (tmp_path / 'elsewhere/lib/python3.14/site-packages').resolve()
+    cases = {
+        ('anyio.pytest_plugin', site / 'anyio/pytest_plugin.py'): 'anyio.pytest_plugin',
+        ('anyio.pytest_plugin', outside / 'anyio/pytest_plugin.py'): 'anyio.pytest_plugin',
+        ('anyio.pytest_plugin', root / 'anyio/pytest_plugin.py'): 'anyio/pytest_plugin.py',
+        ('extra.plugin', root / 'src/extra/plugin.py'): 'src/extra/plugin.py',
+        ('tests.conftest', root / 'tests/conftest.py'): 'tests/conftest.py',
+        ('_pytest.terminal', site / '_pytest/terminal.py'): '_pytest',
+        ('builtin_plugin', None): 'builtin_plugin',
+    }
+    for (name, path), expected in cases.items():
+        assert probe.classify(name, path and str(path), root, {site, outside}) == expected, (name, path)
+
+
+# Mutations of the job line: each adds one plugin the GitHub producer does not load.
+EXTRA_PLUGINS = {'extra plugin outside the checkout': ('extra_plugin', 'extra_plugin'),
+                 'extra installed plugin': ('pytest_cov.plugin', 'pytest_cov.plugin'),
+                 'extra plugin inside the checkout': ('scripts.gitlab_lanes', 'scripts/gitlab_lanes.py')}
+
+
+@pytest.mark.parametrize('variant', ['job', 'autoload left on', 'AnyIO not loaded', *EXTRA_PLUGINS])
 def test_the_unit_job_loads_exactly_the_github_producer_plugins(tmp_path, shell, variant):
     # GitHub's native unit evidence must record exactly this set (scripts/unit_evidence.py).
     assert f"record['plugins'] == {GITHUB_UNIT_PLUGINS!r}" in (ROOT / 'scripts/unit_evidence.py').read_text()
@@ -1301,6 +1343,9 @@ def test_the_unit_job_loads_exactly_the_github_producer_plugins(tmp_path, shell,
     line = UNIT_LINE.replace('--junitxml=unit-junit.xml', '--collect-only -p no:cacheprovider -p plugin_probe')
     if variant == 'AnyIO not loaded':
         line = line.replace('-p anyio.pytest_plugin ', '')
+    if variant in EXTRA_PLUGINS:
+        (tmp_path / 'extra_plugin.py').write_text('')
+        line = line.replace('-p plugin_probe', f'-p plugin_probe -p {EXTRA_PLUGINS[variant][0]}')
     steps = unit_steps(line)
     if variant == 'autoload left on':
         steps = steps.replace(AUTOLOAD_OFF + '\n', '')
@@ -1317,6 +1362,8 @@ def test_the_unit_job_loads_exactly_the_github_producer_plugins(tmp_path, shell,
     assert proc.returncode == 0, proc.stdout[-2000:] + proc.stderr[-2000:]
     plugins = json.loads(out.read_text())
     assert (plugins == GITHUB_UNIT_PLUGINS) is (variant == 'job'), plugins
+    if variant in EXTRA_PLUGINS:
+        assert sorted([*GITHUB_UNIT_PLUGINS, EXTRA_PLUGINS[variant][1]]) == plugins
 
 
 @pytest.mark.parametrize('ambient', [{}, {'PYTEST_ADDOPTS': '-k nothing'}, {'PYTEST_PLUGINS': 'other.plugin'},
