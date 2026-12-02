@@ -465,6 +465,12 @@ if [ "$GEN_COMMAND" = dispose ] && [ "$DISPOSE_EXECUTE" = false ] && read_agent_
     echo "::warning::deployment/$AGENT_DEPLOYMENT is held at 0 by an interrupted data disposal (recorded count $AGENT_PRIOR); rerun the disposal with --execute to finish it and restore the agent" >&2
 fi
 
+# A finished earlier generations Job is replaced; the delete is bounded. It
+# runs before any reader stop, so the recheck below is the last step before
+# the apply.
+$KC -n "$NAMESPACE" delete job generations --ignore-not-found --cascade=foreground --wait=true \
+    --timeout=300s --request-timeout=30s >/dev/null || die "could not remove the earlier job/generations; delete it with: $KC -n $NAMESPACE delete job generations"
+
 if [ "$DISPOSE_EXECUTE" = true ]; then
     # --- the deployed agent must be this release's reader-aware agent -----
     _read=0
@@ -516,9 +522,6 @@ if [ "$DISPOSE_EXECUTE" = true ]; then
     [ -z "$_pods" ] || die "an agent pod appeared after the stop; nothing deleted"
     unset _prior _expected_agent _pods
 fi
-# A finished earlier generations Job is replaced; the delete is bounded.
-$KC -n "$NAMESPACE" delete job generations --ignore-not-found --cascade=foreground --wait=true \
-    --timeout=300s --request-timeout=30s >/dev/null || die "could not remove the earlier job/generations; delete it with: $KC -n $NAMESPACE delete job generations"
 if [ "$DISPOSE_EXECUTE" = false ]; then
     $KC apply -f dist/generations-rendered.yaml
     watch_one_shot_job generations "$GENERATIONS_TIMEOUT" "sh scripts/airgap/generations.sh" collect

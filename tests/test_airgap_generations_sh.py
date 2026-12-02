@@ -840,6 +840,9 @@ def test_execute_stops_readers_runs_the_job_and_restores_the_recorded_count(site
         "deployments,statefulsets,replicasets,pods", "patch deployment", "--for=delete", "apply -f",
         "--for=condition=complete")]
     assert order == sorted(order)
+    # The finished earlier Job is replaced before the reader stop, so nothing
+    # but the held-at-0 recheck sits between the stop and the apply.
+    assert _index(ops, "delete job generations") < _index(ops, "patch deployment")
     assert _index(ops, "patch deployment", last=True) > order[-1]
     assert "agent restored" in result.stdout and "agent ready" in result.stdout
 
