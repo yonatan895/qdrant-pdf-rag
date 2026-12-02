@@ -118,6 +118,25 @@ class HashEmbedder:
 
 
 # ------------------------------------------------------- vLLM implementation
+def embed_request_groups(texts: list[str], max_chars: int, max_inputs: int) -> list[list[str]]:
+    """Split texts, in order, into dense embed requests of at most max_inputs
+    texts and max_chars total characters (issue #1406). A text longer than
+    max_chars on its own is sent alone: never truncated, never skipped (the
+    model's window is bounded separately by embed_max_input_chars)."""
+    groups: list[list[str]] = []
+    current: list[str] = []
+    size = 0
+    for text in texts:
+        if current and (len(current) >= max_inputs or size + len(text) > max_chars):
+            groups.append(current)
+            current, size = [], 0
+        current.append(text)
+        size += len(text)
+    if current:
+        groups.append(current)
+    return groups
+
+
 @functools.lru_cache(maxsize=1)
 def _bm25_model(model_name: str, cache_dir: str | None):
     from fastembed import SparseTextEmbedding
@@ -160,15 +179,22 @@ class VllmEmbedder:
         # are both covered whatever called here.
         require_embed_inputs_within(texts, self._settings.embed_max_input_chars)
         base_url, model = self._resolve()
-        resp = self._http().post(
-            f"{base_url.rstrip('/')}/embeddings",
-            json={"model": model, "input": texts},
-            headers=bearer_auth_headers(self._settings.embed_api_key),
-        )
-        resp.raise_for_status()
-        data = resp.json()["data"]
-        ordered = sorted(data, key=lambda d: d["index"])
-        return [d["embedding"] for d in ordered]
+        vectors: list[list[float]] = []
+        for group in embed_request_groups(
+            texts,
+            self._settings.embed_request_max_chars,
+            self._settings.embed_request_max_inputs,
+        ):
+            resp = self._http().post(
+                f"{base_url.rstrip('/')}/embeddings",
+                json={"model": model, "input": group},
+                headers=bearer_auth_headers(self._settings.embed_api_key),
+            )
+            resp.raise_for_status()
+            data = resp.json()["data"]
+            ordered = sorted(data, key=lambda d: d["index"])
+            vectors.extend(d["embedding"] for d in ordered)
+        return vectors
 
     def dense_query(self, queries: list[str]) -> list[list[float]]:
         if not queries:

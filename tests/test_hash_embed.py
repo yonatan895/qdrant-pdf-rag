@@ -199,3 +199,76 @@ def test_embed_bound_default_is_unbounded_legacy_behaviour():
     embedder, posts = _counting_vllm_embedder()
     embedder.dense(["J" * 43301])
     assert posts == [["J" * 43301]]
+
+
+def _recording_vllm_embedder(**overrides):
+    """VllmEmbedder over a fake endpoint that records each POST's inputs and
+    answers with text-derived vectors in reversed index order, so a test can
+    prove the caller re-sorts by index and keeps results aligned to inputs."""
+    from types import SimpleNamespace
+
+    from mainframe_rag.ingest.embed import VllmEmbedder
+
+    posts: list[list[str]] = []
+
+    class FakeHttp:
+        def post(self, url, json, **kwargs):
+            posts.append(list(json["input"]))
+            data = [
+                {"index": i, "embedding": [float(len(text)), float(ord(text[0]))]}
+                for i, text in enumerate(json["input"])
+            ]
+            return SimpleNamespace(
+                raise_for_status=lambda: None, json=lambda: {"data": data[::-1]}
+            )
+
+    settings = Settings(
+        embed_mode="vllm",
+        embed_base_url="http://mock:8000/v1",
+        embed_model="mock-model",
+        dense_dim=2,
+        _env_file=None,
+        **overrides,
+    )
+    return VllmEmbedder(settings, client=FakeHttp()), posts
+
+
+def test_dense_requests_stay_within_the_char_and_input_bounds_in_order():
+    """Issue #1406: one dense call is sent as several POSTs, each within the
+    character and input bounds, packed in input order; the vectors come back
+    aligned to the inputs across request boundaries."""
+    embedder, posts = _recording_vllm_embedder(
+        embed_request_max_chars=1000, embed_request_max_inputs=3
+    )
+    texts = ["a" * 400, "b" * 400, "c" * 300, "d" * 10, "e" * 10, "f" * 10, "g" * 10]
+    vectors = embedder.dense(texts)
+    assert posts == [
+        ["a" * 400, "b" * 400],  # + c would be 1100 chars
+        ["c" * 300, "d" * 10, "e" * 10],  # the input cap
+        ["f" * 10, "g" * 10],
+    ]
+    assert vectors == [[float(len(t)), float(ord(t[0]))] for t in texts]
+
+
+def test_an_input_over_the_request_char_bound_is_sent_alone_and_whole():
+    """Issue #1406: the request bound never truncates or drops an input; one
+    longer than the bound goes in a request of its own."""
+    embedder, posts = _recording_vllm_embedder(
+        embed_request_max_chars=1000, embed_request_max_inputs=16
+    )
+    texts = ["s" * 10, "L" * 5000, "t" * 10]
+    vectors = embedder.dense(texts)
+    assert posts == [["s" * 10], ["L" * 5000], ["t" * 10]]
+    assert vectors == [[10.0, float(ord("s"))], [5000.0, float(ord("L"))], [10.0, float(ord("t"))]]
+
+
+def test_default_request_bounds_split_a_full_ingest_batch():
+    """Issue #1406 defaults (48,000 chars, 16 inputs): a 128-chunk ingest
+    batch of site-sized chunks (~3,100 chars) is no longer one request."""
+    embedder, posts = _recording_vllm_embedder()
+    embedder.dense(["x" * 3100] * 128)
+    assert [len(p) for p in posts] == [15] * 8 + [8]
+    assert all(sum(map(len, p)) <= 48_000 for p in posts)
+    small, small_posts = _recording_vllm_embedder()
+    small.dense(["y" * 100] * 40)
+    assert [len(p) for p in small_posts] == [16, 16, 8]

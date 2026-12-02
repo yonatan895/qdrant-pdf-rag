@@ -728,6 +728,8 @@
         "contextualEnabled": { "type": "boolean" },
         "contextLlmBaseUrl": { "type": "string" },
         "contextLlmModel": { "type": "string" },
+        "embedRequestMaxChars": { "type": "integer", "minimum": 1000, "maximum": 1000000 },
+        "embedRequestMaxInputs": { "type": "integer", "minimum": 1, "maximum": 256 },
         "generations": {
           "type": "object",
           "additionalProperties": false,
