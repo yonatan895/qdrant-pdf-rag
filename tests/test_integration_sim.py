@@ -76,7 +76,7 @@ def _clean_sim_collections(qdrant_url):
     earlier run (fresh PDF timestamps change every sha) would otherwise be
     deleted-and-reupserted mid-tier, perturbing score ordering."""
     httpx2.delete(f"{qdrant_url}/collections/sim-hash", timeout=10.0)
-    for alias in (PUBLISH_ALIAS, SERVED_ALIAS, VLLM_ALIAS):
+    for alias in (PUBLISH_ALIAS, SERVED_ALIAS, VLLM_ALIAS, CAPPED_ALIAS, CAPPED_REF_ALIAS):
         _drop_publish_fixture(qdrant_url, alias)
     yield
 
@@ -87,6 +87,8 @@ PUBLISH_ALIAS = "sim-publish"
 # seam (tests/helpers_builder.py).
 SERVED_ALIAS = "sim-served"
 VLLM_ALIAS = "sim-vllm"
+CAPPED_ALIAS = "sim-capped"
+CAPPED_REF_ALIAS = "sim-uncut-ref"  # not a "sim-capped" prefix: the fixture drop is by prefix
 
 
 def _drop_publish_fixture(qdrant_url: str, alias: str = PUBLISH_ALIAS) -> None:
@@ -112,25 +114,45 @@ def _drop_publish_fixture(qdrant_url: str, alias: str = PUBLISH_ALIAS) -> None:
         client.close()
 
 
-@pytest.fixture(scope="session")
-def mock_url():
-    """The model stand-in: deterministic embeddings + chat over real HTTP."""
-    old = os.environ.get("MOCK_DIM")
-    os.environ["MOCK_DIM"] = str(MOCK_DIM)
+@contextmanager
+def _serve_mock(**knobs: str):
+    """Serve a fresh mock_vllm module instance; knobs are its MOCK_* settings,
+    read at import, so each instance keeps its own."""
+    selected = {"MOCK_DIM": str(MOCK_DIM), **knobs}
+    old = {name: os.environ.get(name) for name in selected}
+    os.environ.update(selected)
     try:
         mod = importlib.util.module_from_spec(MOCK_SPEC)
         MOCK_SPEC.loader.exec_module(mod)
     finally:
-        if old is None:
-            os.environ.pop("MOCK_DIM", None)
-        else:
-            os.environ["MOCK_DIM"] = old
+        for name, value in old.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
     server = mod.ThreadingHTTPServer(("127.0.0.1", 0), mod.Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    yield f"http://127.0.0.1:{server.server_address[1]}"
-    server.shutdown()
-    server.server_close()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.fixture(scope="session")
+def mock_url():
+    """The model stand-in: deterministic embeddings + chat over real HTTP."""
+    with _serve_mock() as url:
+        yield url
+
+
+@pytest.fixture(scope="session")
+def capped_mock_url():
+    """The model stand-in behind a stand-in for the site gateway's backend
+    cut (issue #1406): an embed request with more than 2 inputs answers 504."""
+    with _serve_mock(MOCK_EMBED_MAX_INPUTS="2") as url:
+        yield url
 
 
 @pytest.fixture(scope="session")
@@ -170,6 +192,7 @@ def _ingest(
     extra: tuple[str, ...] = (),
     *,
     publish: bool = False,
+    expect_ok: bool = True,
 ) -> list[dict]:
     from mainframe_rag.ingest import run_ingest
 
@@ -209,7 +232,12 @@ def _ingest(
     rc = run_ingest.main(
         ["--src", str(corpus), "--progress", str(progress), "--workers", "1", *extra]
     )
-    assert rc == 0, f"ingest into {collection} failed"
+    if expect_ok:
+        assert rc == 0, f"ingest into {collection} failed"
+    else:
+        assert rc != 0, f"ingest into {collection} was expected to fail"
+    if not progress.exists():
+        return []
     return [json.loads(line) for line in progress.read_text().splitlines() if line.strip()]
 
 
@@ -1308,6 +1336,60 @@ def test_vllm_shaped_embed_variant(qdrant_url, mock_url, corpus, tmp_path, monke
             # The sim agent leaves RERANK_ENABLED at its default (off).
             "rerank": None,
         }
+
+
+def _dense_by_text(qdrant_url: str, alias: str) -> dict[str, list[float]]:
+    """Every stored point of the alias's live generation: chunk text -> dense vector."""
+    from qdrant_client import QdrantClient
+
+    client = QdrantClient(url=qdrant_url, timeout=30)
+    try:
+        aliases = {a.alias_name: a.collection_name for a in client.get_aliases().aliases}
+        assert alias in aliases, f"{alias} is not published: {sorted(aliases)}"
+        live = aliases[alias]
+        stored: dict[str, list[float]] = {}
+        offset = None
+        while True:
+            page, offset = client.scroll(live, limit=256, offset=offset,
+                                         with_payload=True, with_vectors=True)
+            for point in page:
+                stored[point.payload["text"]] = point.vector["dense"]
+            if offset is None or not page:
+                return stored
+    finally:
+        client.close()
+
+
+def test_bounded_embed_requests_ingest_through_the_gateway_cut(
+    qdrant_url, mock_url, capped_mock_url, corpus, tmp_path, monkeypatch
+):
+    """Issue #1406: behind a gateway that cuts any embed request over 2
+    inputs, one request per document (the pre-#1406 shape) fails ingest,
+    while EMBED_REQUEST_MAX_INPUTS=2 ingests every document. The stored
+    chunks and dense vectors equal an unbounded run's against the uncut
+    endpoint: request splitting changes nothing that is stored."""
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    cache = _bm25_cache_dir()
+    unbounded = {"EMBED_REQUEST_MAX_INPUTS": "256", "EMBED_REQUEST_MAX_CHARS": "1000000"}
+
+    for name, value in unbounded.items():
+        monkeypatch.setenv(name, value)
+    _ingest(monkeypatch, qdrant_url, CAPPED_ALIAS, corpus, tmp_path / "cut.jsonl",
+            embed="vllm", mock_url=capped_mock_url, bm25_cache=cache, publish=True,
+            expect_ok=False)
+
+    reference = _ingest(monkeypatch, qdrant_url, CAPPED_REF_ALIAS, corpus, tmp_path / "ref.jsonl",
+                        embed="vllm", mock_url=mock_url, bm25_cache=cache, publish=True)
+    assert [r["status"] for r in reference] == ["upserted"] * 3
+
+    monkeypatch.setenv("EMBED_REQUEST_MAX_INPUTS", "2")
+    bounded = _ingest(monkeypatch, qdrant_url, CAPPED_ALIAS, corpus, tmp_path / "bounded.jsonl",
+                      embed="vllm", mock_url=capped_mock_url, bm25_cache=cache, publish=True)
+    assert [r["status"] for r in bounded] == ["upserted"] * 3
+
+    expected = _dense_by_text(qdrant_url, CAPPED_REF_ALIAS)
+    assert len(expected) > 2 * len(bounded), "the corpus must need more than one request per document"
+    assert _dense_by_text(qdrant_url, CAPPED_ALIAS) == expected
 
 
 @pytest.mark.parametrize("policy", [{}, {"qdrant_shard_number": 1, "qdrant_replication_factor": 1,

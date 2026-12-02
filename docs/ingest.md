@@ -541,6 +541,15 @@ encode documents; retrieval encodes queries only with `dense_query` and
 - vLLM leg: lazy endpoint validation; 60s client timeout with connect
   retries only (no POST retry); `POST {base}/embeddings` with `{model,
   input}`, results resorted by `index`.
+- **Request bound** (issue #1406): `VllmEmbedder.dense` packs its inputs,
+  in order, into POSTs of at most `embed_request_max_inputs` (16) inputs and
+  `embed_request_max_chars` (48,000) total characters; an input longer than
+  the character bound goes alone and whole. Request time grows faster than
+  linearly with size at the site: a 128-chunk request (~396k chars)
+  outlived the gateway's 95 s backend cut while 16 chunks took ~5 s with 4
+  workers. Independent of `batch_size` (the upsert loop below); vectors,
+  identity and `rules_version` are unchanged. Operator keys
+  `EMBED_REQUEST_MAX_CHARS` / `EMBED_REQUEST_MAX_INPUTS` reach the ingest Job.
 - `dense_query` prepends `Settings.dense_query_prefix` when set — query
   vectors only, never document chunks.
 - **Input bound** (issue #374): `embed_max_input_chars` (default 0 =
