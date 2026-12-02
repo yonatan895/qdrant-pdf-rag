@@ -132,6 +132,10 @@ runner self-test with plain `pytest`:
   --python <main>/.venv/bin/python --pass-env PYTHONPATH -- tests/...`; or
 - a per-worktree `.venv` from `sh scripts/tools/run-task.sh dev:setup` (default
   `PY=python3`; the host CPython and qualified wheelhouse must be available).
+  The environment then sits inside the checkout; the GitLab parity tests still
+  name its installed plugins as CI does (#1388). The wheelhouse is
+  `.tools/python-wheels/dev`, shared with main through the `.tools` symlink:
+  `dev:setup` refuses while it holds wheels another lock selected.
 
 `scripts/tools/check-worktree-qa.sh` runs the focused report selection under
 both available recipes. Keep every run's evidence outside the worktree:
