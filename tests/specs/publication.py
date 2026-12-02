@@ -162,6 +162,7 @@ class Config:
     reader: bool = False
     reader_faults: bool = False
     control_snapshots: bool = False
+    data_snapshots: bool = False  # an operator snapshot of a published data collection (trace conformance)
     hand_alias_moves: bool = False
     crashes: bool = True
     keep: int = 1
@@ -497,6 +498,8 @@ def environment(cfg: Config, s: State) -> Iterator[Step[State]]:
     for i, b in enumerate(s.builds):
         if cfg.control_snapshots and b.published and b.control and not b.csnap:
             yield Step(f"operator snapshots the control collection of {i}", _build(s, i, csnap=True), ENV)
+        if cfg.data_snapshots and b.published and b.data and not b.dsnap:
+            yield Step(f"operator snapshots the data collection of {i}", _build(s, i, dsnap=True), ENV)
         if cfg.hand_alias_moves and b.published and b.data and b.control and s.serving != i:
             yield Step(f"operator re-points the serving alias to {i} by hand", s._replace(serving=i), ENV)
 
