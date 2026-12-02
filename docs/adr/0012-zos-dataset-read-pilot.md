@@ -125,10 +125,53 @@
      owns the construction.)* Four choices of that slice are pending the maintainer's decision on PR #1397, not
      decided here: (a) a separate Pipe switch, `RAG_ZOS_AUDIT_TAG`, rather
      than a tag derived from reads being on (the chart is to couple the two
-     and refuse a mismatch; until then agent reads with the switch off are
-     logged without a tag); (b) fail closed (no agent call) with the switch on
-     and no usable key; (c) fail closed with no user id; (d) the header name
-     `X-Zos-Audit-Tag` and its untruncated 64 lower-case hex HMAC-SHA256 form.
+     and refuse a mismatch; since (e) the agent reads only for a request
+     that carries a tag, so no read is logged without one); (b) fail closed
+     (no agent call) with the switch on and no usable key; (c) fail closed
+     with no user id; (d) the header name `X-Zos-Audit-Tag` and its
+     untruncated 64 lower-case hex HMAC-SHA256 form.
+   - (e) **Reads only for requests carrying a Pipe-held secret (amendment,
+     maintainer decision 2026-11-28, #1400).** The agent's `/v1/chat`,
+     `/v1/chat/completions` and `/v1/answer` take no credential, so without
+     this any pod in the deploy namespace, or anyone who can exec or
+     port-forward there, could trigger an unattributed read. With reads on,
+     the agent plans a read (live or dry run) only for a request that carries
+     a secret the docs Pipe holds and exactly one well-formed audit tag:
+     - *The secret:* one operator-created Secret (its own, never the z/OS ID,
+       bridge-bearer or audit-key Secret; data key `pipe-secret`, at least
+       32 of A-Z a-z 0-9 _ -), referenced by both the agent
+       (`ZOWE_MCP_PIPE_SECRET`) and Open WebUI (`RAG_ZOS_PIPE_SECRET`); never
+       in git, values, flags, logs or traces. The Pipe sends it as
+       `X-Zos-Pipe-Secret` beside the tag. The agent compares it in constant
+       time (`hmac.compare_digest` over SHA-256 digests of both sides).
+     - *Silent refusal:* a missing, wrong or malformed secret, or a missing or
+       malformed tag, gives no read and no error: the response is
+       byte-identical to a reads-off response for the same question (no
+       "denied" line, no response field, no history notice), and nothing is
+       logged or traced about it, since such a caller is not entitled to learn
+       that a read was possible.
+     - *Fail closed:* reads on with no secret reference are refused at render
+       and at deploy preflight (which also checks the key and its shape), and
+       an agent without a usable secret plans no read for anyone.
+     - *Scope:* the secret gates dataset reads and nothing else; every other
+       route and the manuals answer ignore it. Caller authentication for the
+       agent as a whole and per-user identity stay out of scope (follow-up 1).
+     - *The tag stays non-authorizing:* its value is never compared or
+       trusted, and a forged tag reads exactly as a genuine one. Requiring
+       its presence makes every read attributable; it grants nothing.
+     - *Holders and rotation:* the agent and Open WebUI pods, readers of the
+       Secret in the namespace, and Open WebUI admins (functions run code in
+       that pod), all inside E3's premise. Rotation changes the Secret and
+       restarts both Deployments (each reads it at start); until both run
+       the new value, reads do not happen and answers continue as with reads
+       off ([deploy](../deploy.md#zos-read-deploy)). Byte-identity has one
+       cost there: a follow-up in an observation-bearing chat gets no marker
+       line, so once trimming drops the marked turns a later turn can reach
+       the feedback store, exactly as with reads off (D6's history check
+       still holds while the marker is in the history).
+     - *For the site security owner:* the agent has no login; access to
+       dataset content is limited by network policy to the deploy namespace,
+       and reads additionally require a Pipe-held secret.
 4. **D4, z/OS-enforced read-only, standalone bridge topology, stable egress
    identity and bridge caller auth (decided 2026-11-21, Option A, point 2 and
    Option 4A).**
@@ -355,7 +398,7 @@
 | Guarantee | State that establishes it | Who can change that state | Valid for | What forbids the counterexample |
 |---|---|---|---|---|
 | G1. Only allowlisted exact targets (and allowed JES prefixes/DDs) are read | The operator dataset allowlist and exact-name validation (no PDS-without-member `NLST`), plus for opt-in JES tools the jobname/owner prefix allowlist verified via `LIST` and `JESMSGLG`/`JESYSMSG` DD filter before `RETR` (D2) | The operator, through a deployed release | Until an allowlist changes | **Required of #1294:** bypass tests (case, quotes, PDS-without-member, GDG, wildcard, `PAY*` prefix, `JESJCL`/`SYSPRINT`/`SYSOUT` DD rejection) against a fake FTP proving no forbidden command or `RETR` was sent |
-| G2. No sign-in holder or unapproved caller reads data they could not read themselves | The premise (D3), the approved-roles guard (`OPENWEBUI_OIDC_ALLOWED_ROLES` and `OPENWEBUI_OIDC_ADMIN_ROLES`), render refusals (`AGENT_ROUTE=true`, `AGENT_NETWORK_POLICY=false`, extra `allowedNamespaces`), bridge bearer auth + `app: rag-agent`-only ingress NetworkPolicy (D4), and site RACF scope + `EgressIP` terminal-alias binding (D4) | The identity team (who holds a role); the operator (role lists, chart values, Secrets); cluster-admin (`EgressIP`); the site (RACF scope, terminal binding, team membership) | Until a role list, group, allowlist or binding changes. A person removed from the group keeps an open session up to its expiry (8 hours) and their API keys keep the old role until the account is demoted or deleted in Open WebUI ("Revocation window" in [deploy](../deploy.md#docs-front-end)) | **Required of #1294:** render refusal tests for roles, `AGENT_ROUTE`, `AGENT_NETWORK_POLICY`, extra `allowedNamespaces`, and missing bridge auth/NetworkPolicy; bridge 401/403 tests without bearer token; the site premise and RACF binding record. Group membership in the IdP is not checked by this repository |
+| G2. No sign-in holder or unapproved caller reads data they could not read themselves | The premise (D3), the approved-roles guard (`OPENWEBUI_OIDC_ALLOWED_ROLES` and `OPENWEBUI_OIDC_ADMIN_ROLES`), render refusals (`AGENT_ROUTE=true`, `AGENT_NETWORK_POLICY=false`, extra `allowedNamespaces`), the docs Pipe's read secret on every read (D3(e)), bridge bearer auth + `app: rag-agent`-only ingress NetworkPolicy (D4), and site RACF scope + `EgressIP` terminal-alias binding (D4) | The identity team (who holds a role); the operator (role lists, chart values, Secrets); cluster-admin (`EgressIP`); the site (RACF scope, terminal binding, team membership) | Until a role list, group, allowlist or binding changes. A person removed from the group keeps an open session up to its expiry (8 hours) and their API keys keep the old role until the account is demoted or deleted in Open WebUI ("Revocation window" in [deploy](../deploy.md#docs-front-end)) | **Required of #1294:** render refusal tests for roles, `AGENT_ROUTE`, `AGENT_NETWORK_POLICY`, extra `allowedNamespaces`, and missing bridge auth/NetworkPolicy; bridge 401/403 tests without bearer token; the site premise and RACF binding record. Group membership in the IdP is not checked by this repository. **#1400 (D3(e)):** a request without the Pipe's secret and a tag is byte-identical to reads off on every Docs route (`tests/test_chat_api.py`), the gate's unit tests (`tests/test_mcp_agent.py`), the Pipe's header tests (`tests/test_openwebui_docs_pipe.py`), render and preflight refusals, and the Kind lane's bypass turns |
 | G3. Nothing is written or submitted | Site controls on the ID (D4: dataset READ-only, plus `STOR`/`PUT` under `FILETYPE=JES` hard-blocked via RACF `JESJOBS`/`FTCHKCMD` before JES opt-in); the bridge's pinned verbs and `MCP_ENABLED_TOOLS` default | The site security owner; bridge code and config, through a release | Standing | Pinned verb test (`tests/test_mcp_ftp_bridge.py`); `MCP_ENABLED_TOOLS` refusal tests; the site's RACF/`FTCHKCMD` verification record. The verb pin alone is not the control |
 | G4. Content stays out of logs, telemetry, Qdrant, feedback DB and agent-VM exports | D6: the bridge and agent log ids, HMAC audit tag, counts and codes only; `_record_feedback` in `src/mainframe_rag/agent/app.py` is suppressed and `Answer reference:` is omitted when the turn called `fetch_live` or any prior message in `messages` carries the fixed z/OS observation citation marker (Option 7A) | Product code, through a release | Standing | **Required of #1294:** tests proving logs/telemetry carry no observation text, `_record_feedback` and `Answer reference:` are suppressed on both live-fetch turns and observation-history follow-ups (never reaching `rag-feedback` SQLite or `src/mainframe_rag/feedback/exchange.py`), while manual-only turns still record feedback normally when `FEEDBACK_ENABLED=true` |
 | G5. Bridge egress uses one stable IP and explicit passive mode | Cluster-admin `EgressIP` (`k8s.ovn.org/v1`) scoped via `podSelector` to `app: rag-mcp-ftp` only; `ftp.set_pasv(True)` in bridge `connect()`; bridge egress `NetworkPolicy` and site firewall restricted to DNS + LPAR IP on TCP 21 and `PASSIVEPORTRANGE`; RACF terminal-alias binding (D4) | Cluster-admin (`EgressIP`); namespace admin (Deployment label, `NetworkPolicy`); site network/security owners (firewall, RACF binding) | Standing, until `EgressIP`, label or firewall changes | **Required of #1294:** unit test pinning `set_pasv(True)` in `mcp/bridge.py`; chart render test proving no `EgressIP` CR is emitted and egress `NetworkPolicy` targets `app: rag-mcp-ftp` on TCP 21 + `PASSIVEPORTRANGE` only; site test-LPAR verification of Rosetta alias binding |
@@ -435,7 +478,8 @@ maintainer merges PR #1295.
   `rag-feedback` SQLite and `feedback/exchange.py`.
 - New site inputs: the one-time cluster-admin `EgressIP` CR (scoped to
   `app: rag-mcp-ftp`) and its Rosetta terminal alias binding, the RACF ID
-  Secret, the bridge bearer Secret, the Pipe HMAC Secret, the dataset allowlist
+  Secret, the bridge bearer Secret, the Pipe HMAC Secret, the Pipe read-secret
+  Secret (D3(e)), the dataset allowlist
   (and optional JES jobname/owner prefix allowlist + `MCP_ENABLED_TOOLS`), the
   approved roles, the z/OS LPAR IP and `FTP.DATA` `PASSIVEPORTRANGE`, the code
   page, the pinned transport mode and its owner acceptance, and the CA bundle

@@ -48,7 +48,7 @@ TEAM_TOOLS_KEYS = [
 ]
 ZOS_KEYS = (
     "ZOS_READ_ENABLED", "ZOS_READ_DRY_RUN", "ZOS_READ_SECRET", "ZOS_READ_AUDIT_SECRET", "ZOS_READ_AUDIT_SECRET_KEY",
-    "ZOS_READ_APPROVED_ROLES",
+    "ZOS_READ_APPROVED_ROLES", "ZOS_READ_PIPE_SECRET",
     "ZOS_READ_DATASET_ALLOWLIST", "ZOS_READ_ENABLED_TOOLS", "ZOS_READ_JES_JOBNAME_PREFIXES",
     "ZOS_READ_JES_OWNER_PREFIXES", "ZOS_FTP_HOST", "ZOS_FTP_PORT", "ZOS_FTP_HOST_IP", "ZOS_FTP_PASSIVE_PORTS",
     "ZOS_FTP_TRANSPORT_MODE", "ZOS_FTP_PLAIN_ACCEPTED", "ZOS_FTP_CA_FILE", "ZOS_FTP_ENCODING",
@@ -2199,7 +2199,7 @@ def _zos_env(monkeypatch, tmp_path, **env) -> None:
     roles = ",".join([OWUI_ON["OPENWEBUI_OIDC_ALLOWED_ROLES"], OWUI_ON["OPENWEBUI_OIDC_ADMIN_ROLES"]])
     selected = {
         "ZOS_READ_ENABLED": "true", "ZOS_READ_SECRET": "zos-read", "ZOS_READ_AUDIT_SECRET": "zos-audit",
-        "ZOS_BRIDGE_TOKEN_SECRET": "zos-bridge", "ZOS_READ_APPROVED_ROLES": roles,
+        "ZOS_BRIDGE_TOKEN_SECRET": "zos-bridge", "ZOS_READ_PIPE_SECRET": "zos-pipe", "ZOS_READ_APPROVED_ROLES": roles,
         "ZOS_READ_DATASET_ALLOWLIST": ZOS_TRICKY_ALLOWLIST, "ZOS_FTP_HOST": "192.0.2.44",
         "ZOS_FTP_PASSIVE_PORTS": "50000-50100", "ZOS_FTP_TRANSPORT_MODE": "plain", "ZOS_FTP_PLAIN_ACCEPTED": "true",
         **env,
@@ -2222,7 +2222,7 @@ def test_zos_reads_off_emit_nothing_and_write_byte_identical_values(monkeypatch,
     assert b"zosRead" not in unset
     for key, value in {
         "ZOS_READ_ENABLED": "false", "ZOS_READ_DRY_RUN": "true", "ZOS_READ_SECRET": "zos-read",
-        "ZOS_READ_APPROVED_ROLES": "nobody", "ZOS_READ_DATASET_ALLOWLIST": ZOS_TRICKY_ALLOWLIST,
+        "ZOS_READ_PIPE_SECRET": "zos-pipe", "ZOS_READ_APPROVED_ROLES": "nobody", "ZOS_READ_DATASET_ALLOWLIST": ZOS_TRICKY_ALLOWLIST,
         "ZOS_READ_ENABLED_TOOLS": "dataset_read,job_status", "ZOS_READ_JES_JOBNAME_PREFIXES": "TEAM",
         "ZOS_FTP_HOST": "zos.example.invalid", "ZOS_FTP_HOST_IP": "192.0.2.44", "ZOS_FTP_PORT": "2121",
         "ZOS_FTP_PASSIVE_PORTS": "50000-50100", "ZOS_FTP_TRANSPORT_MODE": "ftps",
@@ -2241,6 +2241,7 @@ def test_zos_reads_plain_selection_emits_the_exact_block(monkeypatch, mapper_env
         "enabled": True, "dryRun": False, "secretName": "zos-read",
         "auditKey": {"secretName": "zos-audit", "key": "audit-key"},
         "bridgeToken": {"secretName": "zos-bridge"},
+        "pipeSecret": {"secretName": "zos-pipe"},
         "approvedRoles": [*OWUI_ON["OPENWEBUI_OIDC_ALLOWED_ROLES"].split(","),
                           *OWUI_ON["OPENWEBUI_OIDC_ADMIN_ROLES"].split(",")],
         "datasetAllowlist": ZOS_CANONICAL_ALLOWLIST,
@@ -2281,6 +2282,11 @@ def test_zos_reads_accept_feedback_on(monkeypatch, mapper_env, tmp_path):
 
 
 ZOS_TOKEN_SECRET_SHARED = "ZOS_BRIDGE_TOKEN_SECRET must differ from ZOS_READ_SECRET and ZOS_READ_AUDIT_SECRET"
+ZOS_PIPE_SECRET_MISSING = ("ZOS_READ_ENABLED=true refused without ZOS_READ_PIPE_SECRET: the agent reads z/OS only for "
+                           "requests that carry the docs Pipe's secret (ADR-0012 D3(e), #1400). Create the Secret (key "
+                           "pipe-secret) and set it, or keep ZOS_READ_ENABLED=false")
+ZOS_PIPE_SECRET_SHARED = ("ZOS_READ_PIPE_SECRET must differ from ZOS_READ_SECRET, ZOS_BRIDGE_TOKEN_SECRET and "
+                          "ZOS_READ_AUDIT_SECRET: the Pipe secret has its own Secret, rotation and readers")
 _ZOS_REFUSALS = [
     ({"ZOS_READ_APPROVED_ROLES": None}, _ZOS_ROLES),
     ({"ZOS_READ_APPROVED_ROLES": OWUI_ON["OPENWEBUI_OIDC_ALLOWED_ROLES"]}, _ZOS_ROLES),
@@ -2342,6 +2348,15 @@ _ZOS_REFUSALS = [
     ({"ZOS_BRIDGE_TOKEN_SECRET": "zos-read"}, ZOS_TOKEN_SECRET_SHARED),
     ({"ZOS_BRIDGE_TOKEN_SECRET": "zos-audit"}, ZOS_TOKEN_SECRET_SHARED),
     ({"ZOS_BRIDGE_TOKEN_SECRET": "Bad_Name"}, "ZOS_BRIDGE_TOKEN_SECRET must be a DNS-subdomain Secret name"),
+    # #1400: the agent reads only for requests carrying the docs Pipe's secret, in a Secret of its own.
+    ({"ZOS_READ_PIPE_SECRET": None}, ZOS_PIPE_SECRET_MISSING),
+    ({"ZOS_READ_PIPE_SECRET": ""}, ZOS_PIPE_SECRET_MISSING),
+    ({"ZOS_READ_PIPE_SECRET": None, "OPENWEBUI_ENABLED": "false", "ZOS_READ_AUDIT_SECRET": None,
+      "ZOS_READ_DRY_RUN": "true"}, ZOS_PIPE_SECRET_MISSING),
+    ({"ZOS_READ_PIPE_SECRET": "zos-read"}, ZOS_PIPE_SECRET_SHARED),
+    ({"ZOS_READ_PIPE_SECRET": "zos-bridge"}, ZOS_PIPE_SECRET_SHARED),
+    ({"ZOS_READ_PIPE_SECRET": "zos-audit"}, ZOS_PIPE_SECRET_SHARED),
+    ({"ZOS_READ_PIPE_SECRET": "Bad_Name"}, "ZOS_READ_PIPE_SECRET must be a DNS-subdomain Secret name"),
     # Review decision: without Open WebUI (no role list, no audit tag) only a dry run is accepted.
     ({"OPENWEBUI_ENABLED": "false", "ZOS_READ_AUDIT_SECRET": None},
      "ZOS_READ_ENABLED=true with OPENWEBUI_ENABLED=false is accepted only with ZOS_READ_DRY_RUN=true"),
@@ -2439,6 +2454,10 @@ def test_zos_reads_mapper_to_helm_to_bridge_round_trip(monkeypatch, mapper_env, 
     agent = {e["name"]: e for e in docs["Deployment", "rag-agent"]["spec"]["template"]["spec"]["containers"][0]["env"]}
     assert agent["ZOWE_MCP_AUTH_TOKEN"]["valueFrom"] == env["MCP_BRIDGE_AUTH_TOKEN"]["valueFrom"] == {
         "secretKeyRef": {"name": "zos-bridge", "key": "bridge-token"}}
+    # #1400: the agent and the docs Pipe reference the same Pipe secret.
+    owui = {e["name"]: e for e in docs["Deployment", "rag-openwebui"]["spec"]["template"]["spec"]["containers"][0]["env"]}
+    assert agent["ZOWE_MCP_PIPE_SECRET"]["valueFrom"] == owui["RAG_ZOS_PIPE_SECRET"]["valueFrom"] == {
+        "secretKeyRef": {"name": "zos-pipe", "key": "pipe-secret"}}
     egress = docs["NetworkPolicy", "rag-mcp-ftp"]["spec"]["egress"][1]
     assert egress["to"] == [{"ipBlock": {"cidr": "192.0.2.44/32"}}]
 

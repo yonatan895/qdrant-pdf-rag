@@ -866,6 +866,11 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "#1294", _EX_MAP, helm_path="zosRead.bridgeToken.secretName",
     ),
     OperatorKey(
+        "ZOS_READ_PIPE_SECRET", _SEC_ZOS, "secret-ref", "",
+        "Operator-created Secret with data key pipe-secret (the docs Pipe's secret; the agent reads only for requests carrying it), read by the agent and Open WebUI.",
+        "#1400", _EX_MAP, helm_path="zosRead.pipeSecret.secretName",
+    ),
+    OperatorKey(
         "ZOS_READ_AUDIT_SECRET", _SEC_ZOS, "secret-ref", "",
         "Operator-created Secret holding the docs Pipe's z/OS audit-tag key (required with Open WebUI on).",
         "#1294", _EX_MAP, helm_path="zosRead.auditKey.secretName",

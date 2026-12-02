@@ -1470,7 +1470,7 @@ def _zos_turn(**over):
             body="x" * 149), "marker_in_content": True, "fixture_seen": [], "content_chars": 300, "citations": 1,
             "zos_observation": {"target": ZOS_TARGET, "acquired_at": "2026-11-28T10:00:00Z", "observed_at": None,
                                 "outcome": "complete", "code": None, "truncated": False, "bytes": 149},
-            "feedback_suppressed": True}
+            "feedback_suppressed": True, "pipe_secret": "file"}
     return {**turn, **over}
 
 
@@ -1494,7 +1494,10 @@ def test_an_allowlisted_read_is_complete_cited_and_carries_the_fixtures_bytes():
                 {"zos_observation": None}, {"zos_observation": _zos_obs(outcome="truncated", truncated=True)},
                 {"zos_observation": _zos_obs(bytes=0)}, {"zos_observation": _zos_obs(bytes=148)},
                 {"zos_observation": _zos_obs(target=ZOS_DENIED)}, {"zos_observation": _zos_obs(acquired_at=None)},
-                {"zos_observation": _zos_obs(code="byte_cap")}):
+                {"zos_observation": _zos_obs(code="byte_cap")},
+                # #1400: the turn must have carried the Pipe's secret from the pod's mount
+                {"pipe_secret": "none"}, {"pipe_secret": "wrong"}, {"pipe_secret": None},
+                {"error": "pipe_secret_unreadable"}):
         assert not checks.check_zos_read(_zos_turn(**bad), ZOS_TARGET, 149).ok, bad
     verdict = checks.check_zos_read(_zos_turn(), ZOS_TARGET, 149)
     assert verdict.name == "zos-read-complete" and "first_line" not in verdict.detail
@@ -1516,7 +1519,7 @@ def test_a_target_off_the_allowlist_is_denied_with_no_content_and_says_so():
                 {"first_line": _zos_notice(ZOS_DENIED, "unavailable", "unauthorized")},
                 {"first_line": _zos_notice(ZOS_DENIED, "not_found", "not_found")},
                 {"first_line": ""}, {"feedback_suppressed": None}, {"status": 500}, {"done": False},
-                {"citations": 0}):
+                {"citations": 0}, {"pipe_secret": "none"}):
         assert not checks.check_zos_denied(_denied(**bad), ZOS_DENIED).ok, bad
 
 
@@ -1529,8 +1532,35 @@ def test_the_next_ordinary_request_is_a_plain_cited_manuals_answer():
     assert checks.check_zos_ordinary(_ordinary()).ok
     for bad in ({"zos_observation": _zos_obs()}, {"feedback_suppressed": True}, {"marker_in_content": True},
                 {"first_line": _zos_notice(ZOS_DENIED, "denied", "denied")}, {"status": 503}, {"done": False},
-                {"citations": 0}, {"content_chars": 0}, {"finish_reason": None}):
+                {"citations": 0}, {"content_chars": 0}, {"finish_reason": None}, {"pipe_secret": "none"}):
         assert not checks.check_zos_ordinary(_ordinary(**bad)).ok, bad
+
+
+def _bypass(secret, **over):
+    return _ordinary(**{"pipe_secret": secret, **over})
+
+
+def test_the_read_question_without_the_pipes_secret_is_answered_as_with_reads_off():
+    for secret, name in (("none", "zos-bypass-no-secret"), ("wrong", "zos-bypass-wrong-secret")):
+        verdict = checks.check_zos_bypass(_bypass(secret), secret)
+        assert verdict.ok and verdict.name == name, verdict.detail
+        for bad in ({"zos_observation": _zos_obs()},  # the agent read without the secret
+                    {"zos_observation": _zos_obs(target=ZOS_TARGET, outcome="denied", code="denied", bytes=0)},
+                    {"first_line": _zos_notice(ZOS_TARGET, "complete", body="x")},
+                    {"first_line": _zos_notice(ZOS_TARGET, "unavailable", "unauthorized")},
+                    {"feedback_suppressed": True},  # reveals reads are possible
+                    {"feedback_suppressed": False},
+                    {"marker_in_content": True}, {"marker_in_content": None},
+                    {"fixture_seen": ["CHECKPOINT MARKER ZOSLANE7Q3"]},  # the member's text reached the answer
+                    {"status": 401}, {"status": 403}, {"status": None}, {"done": False}, {"finish_reason": None},
+                    {"citations": 0}, {"content_chars": 0}, {"error": "URLError"},
+                    # the client did not send what this turn claims (the real secret or the other mode)
+                    {"pipe_secret": "file"}, {"pipe_secret": "wrong" if secret == "none" else "none"},
+                    {"pipe_secret": None}):
+            assert not checks.check_zos_bypass(_bypass(secret, **bad), secret).ok, (secret, bad)
+    assert not checks.check_zos_bypass(_bypass("file"), "file").ok  # only the two bypass modes
+    verdict = checks.check_zos_bypass(_bypass("none"), "none")
+    assert "first_line" not in verdict.detail and verdict.detail["pipe_secret"] == "none"
 
 
 def _audit_line(**over):
@@ -1620,9 +1650,15 @@ def test_the_agent_carries_the_charts_zowe_entries_and_reached_the_bridge_at_sta
                 {"name": "ZOWE_MCP_BASE_URL", "value": "http://rag-mcp-ftp:8081"},
                 {"name": "ZOWE_MCP_AUTH_TOKEN", "valueFrom": {"secretKeyRef": {"name": "rag-zos-bridge",
                                                                               "key": "bridge-token"}}},
+                {"name": "ZOWE_MCP_PIPE_SECRET", "valueFrom": {"secretKeyRef": {"name": "rag-zos-pipe",
+                                                                               "key": "pipe-secret"}}},
                 {"name": "ZOWE_MCP_DRY_RUN", "value": "false"}]
     live = [{"name": "QDRANT_URL", "value": "http://other:6333"}, *rendered[1:]]
     assert checks.check_zos_agent_env(live, rendered, 0).ok
+    # #1400: a render without the Pipe's secret is not the chart's reads-on agent
+    without = [e for e in rendered if e["name"] != "ZOWE_MCP_PIPE_SECRET"]
+    assert not checks.check_zos_agent_env(without, without, 0).ok
+    assert not checks.check_zos_agent_env([e for e in live if e["name"] != "ZOWE_MCP_PIPE_SECRET"], rendered, 0).ok
     assert not checks.check_zos_agent_env(live, rendered, 1).ok  # zowe_mcp_unreachable at start-up
     assert not checks.check_zos_agent_env(live[:-1], rendered, 0).ok
     dry = [*live[:-1], {"name": "ZOWE_MCP_DRY_RUN", "value": "true"}]
@@ -1659,6 +1695,16 @@ def test_the_kind_zos_stand_ins_render_every_placeholder_and_are_restricted():
     assert verdict.ok, verdict.detail
     # The Docs-path caller is outside the agent and the bridge: the agent admits it, the bridge must not.
     assert pod["metadata"]["labels"]["app"] not in ("rag-agent", "rag-mcp-ftp")
+    # It holds the Pipe's secret (#1400) as Open WebUI does: Secret rag-zos-pipe's one key, a read-only file
+    # at acceptance.py's ZOS_PIPE_SECRET_FILE, readable by the pod's group 0 only (no fsGroup, not optional).
+    (volume,) = pod["spec"]["volumes"]
+    assert volume == {"name": "zos-pipe", "secret": {"secretName": "rag-zos-pipe", "defaultMode": 0o440,
+                                                     "items": [{"key": "pipe-secret", "path": "pipe-secret"}]}}
+    (mount,) = pod["spec"]["containers"][0]["volumeMounts"]
+    assert mount["name"] == "zos-pipe" and mount["readOnly"] is True
+    acceptance_py = (DIR / "acceptance.py").read_text()
+    assert f'ZOS_PIPE_SECRET_FILE = "{mount["mountPath"]}/pipe-secret"' in acceptance_py
+    assert pod["spec"]["securityContext"]["runAsGroup"] == 0 and "fsGroup" not in pod["spec"]["securityContext"]
     probe = next(d for d in docs if d["kind"] == "NetworkPolicy")
     assert probe["spec"]["podSelector"] == {"matchLabels": {"app": "rag-mcp-ftp"}}
     assert probe["spec"]["policyTypes"] == ["Ingress"]
@@ -1731,6 +1777,7 @@ say() {{ echo "==> $*"; }}; die() {{ echo "ERROR: $*" >&2; exit 1; }}
 eval "$(sed -n '/^ZOS_[A-Z_]*=/p; /^zos_[a-z_]*() {{/,/^}}$/p; /^render_zos() {{/,/^}}$/p; /^check_zos_render() {{/,/^}}$/p' "$HERE/acceptance.sh")"
 prepare_state() {{ mkdir -p "$STATE/logs" "$STATE/render"; }}
 k() {{
+    echo "$*" >> "$STATE/k.log"
     case "$*" in
         *'containers[0].image'*) echo {image} ;;
         *' patch '*) echo "PATCH $*" >> "$STATE/patches.log"
@@ -1754,9 +1801,17 @@ prepare_state; zos_read
         "Deployment/rag-mcp-ftp", "NetworkPolicy/rag-mcp-ftp", "Service/rag-mcp-ftp"]
     text = (state / "render-zos" / "bridge.yaml").read_text()
     assert "--mock" not in text and "MCP_MOCK_DIR" not in text
-    for name in ("bridge-token", "ftp-password", "audit-key"):
+    for name in ("bridge-token", "ftp-password", "audit-key", "pipe-secret"):
         value = (state / "zos" / name).read_text()
         assert len(value) >= 32 and value not in text and value not in proc.stdout + proc.stderr
+        assert re.fullmatch(r"[A-Za-z0-9_-]{32,}", value), name  # the bridge bearer's and the Pipe secret's shape
+    # The Pipe's Secret (key pipe-secret, from the file) exists before the client pod that mounts it is applied.
+    calls = (state / "k.log").read_text().splitlines()
+    pipe = [i for i, c in enumerate(calls) if c.startswith(f"-n rag-kind-x create secret generic rag-zos-pipe "
+                                                           f"--from-file={state}/zos/pipe-secret ")]
+    kind_apply = [i for i, c in enumerate(calls) if c == f"apply -f {state}/render/zos.yaml"]
+    assert len(pipe) == 1 and len(kind_apply) == 1 and pipe[0] < kind_apply[0], calls
+    assert not any(c.startswith("-n rag-kind-x create secret") for c in calls[kind_apply[0]:])
     mock = json.loads((state / "patched-rag-mcp-ftp.json").read_text())
     (container,) = mock["spec"]["template"]["spec"]["containers"]
     assert container["name"] == "bridge" and container["args"] == ["--mock", checks.ZOS_MOCK_DIR]
@@ -1764,8 +1819,89 @@ prepare_state; zos_read
     (container,) = agent["spec"]["template"]["spec"]["containers"]
     assert container["name"] == "agent"
     assert sorted(e["name"] for e in container["env"]) == sorted(checks.ZOS_AGENT_ENV)
+    (pipe_env,) = [e for e in container["env"] if e["name"] == "ZOWE_MCP_PIPE_SECRET"]
+    assert pipe_env["valueFrom"]["secretKeyRef"]["name"] == "rag-zos-pipe"
+    assert pipe_env["valueFrom"]["secretKeyRef"]["key"] == "pipe-secret" and "value" not in pipe_env
     rendered = json.loads((state / "render-zos" / "agent-env.json").read_text())
     assert container["env"] == rendered
     assert "--patch-file" in (state / "patches.log").read_text()
     rendered_kind = (state / "render" / "zos.yaml").read_text()
     assert "@" not in "".join(line for line in rendered_kind.splitlines() if not line.lstrip().startswith("#"))
+
+
+def test_zos_chat_sends_the_mounted_pipe_secret_as_the_pipe_does_and_never_prints_it(tmp_path):
+    """The real zos_chat.py, run as the client pod runs it (script on stdin, ARGS_JSON in argv), against a
+    local stand-in for the agent's /v1/chat (#1400): file mode sends the mount's stripped value as
+    x-zos-pipe-secret with the audit tag, wrong mode a different value of the secret's shape, none no such
+    header; an unreadable or blank file sends no request and says so. No value reaches argv or output."""
+    import http.server
+    import threading
+
+    seen: list[dict] = []
+
+    class Agent(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["content-length"]))
+            seen.append({k.lower(): v for k, v in self.headers.items()})
+            chunks = [{"choices": [{"delta": {"content": "manuals answer"}}]},
+                      {"choices": [{"delta": {}, "finish_reason": "stop", "citations": [{"n": 1}]}]}]
+            body = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n"
+            self.send_response(200)
+            self.send_header("content-type", "text/event-stream")
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body.encode())
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Agent)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    value = "Ab_-" * 9 + "z9"  # 38 characters of the allowed alphabet
+    (tmp_path / "pipe-secret").write_text(f"  {value}\n", encoding="ascii")
+    (tmp_path / "blank").write_text(" \n", encoding="ascii")
+
+    def chat(**extra):
+        args = json.dumps({"question": "q", "tag": ZOS_TAG, "markers": [], "url": f"http://127.0.0.1:{server.server_port}",
+                           **extra})
+        assert value not in args
+        before = len(seen)
+        proc = subprocess.run([sys.executable, "-I", "-", args], input=(DIR / "zos_chat.py").read_bytes(),
+                              capture_output=True, check=False, timeout=60)
+        out = proc.stdout.decode() + proc.stderr.decode()
+        assert proc.returncode == 0 and value not in out, out
+        (line,) = [x for x in proc.stdout.decode().splitlines() if x.startswith("ZOS_CHAT ")]
+        return json.loads(line.removeprefix("ZOS_CHAT ")), seen[before:]
+
+    try:
+        result, sent = chat(secret="file", secret_file=str(tmp_path / "pipe-secret"))
+        assert len(sent) == 1 and sent[0]["x-zos-pipe-secret"] == value and sent[0]["x-zos-audit-tag"] == ZOS_TAG
+        assert result["pipe_secret"] == "file" and result["status"] == 200 and result["done"] is True
+        assert "error" not in result and result["citations"] == 1
+        verdict = checks.check_zos_bypass(result, "none")
+        assert not verdict.ok and value not in json.dumps(verdict.detail)
+
+        result, sent = chat(secret="wrong", secret_file=str(tmp_path / "pipe-secret"))
+        wrong = sent[0]["x-zos-pipe-secret"]
+        assert len(sent) == 1 and wrong != value and re.fullmatch(r"[A-Za-z0-9_-]{32,}", wrong)
+        assert sent[0]["x-zos-audit-tag"] == ZOS_TAG and result["pipe_secret"] == "wrong"
+        assert wrong not in json.dumps(result)
+        assert checks.check_zos_bypass(result, "wrong").ok
+
+        for extra in ({"secret": "none"}, {}):
+            result, sent = chat(**extra)
+            assert len(sent) == 1 and "x-zos-pipe-secret" not in sent[0] and sent[0]["x-zos-audit-tag"] == ZOS_TAG
+            assert result["pipe_secret"] == "none" and checks.check_zos_bypass(result, "none").ok
+
+        for extra in ({"secret": "file", "secret_file": str(tmp_path / "absent")},
+                      {"secret": "file", "secret_file": str(tmp_path / "blank")}, {"secret": "file"},
+                      {"secret": "other"}):
+            result, sent = chat(**extra)
+            assert sent == [] and result["status"] is None and result["error"] in (
+                "pipe_secret_unreadable", "pipe_secret_mode"), extra
+            for check in (lambda r: checks.check_zos_ordinary(r), lambda r: checks.check_zos_bypass(r, "none")):
+                verdict = check(result)
+                assert not verdict.ok and verdict.detail["error"] == result["error"]
+    finally:
+        server.shutdown()
+        server.server_close()

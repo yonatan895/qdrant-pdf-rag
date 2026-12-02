@@ -122,6 +122,7 @@ from mainframe_rag.agent.images import (
 from mainframe_rag.agent.live_state import (
     ZOS_HISTORY_NOTICE,
     ZOS_OBSERVATION_MARKER,
+    docs_read_tag,
     observe_docs_question,
 )
 from mainframe_rag.agent.metrics import (
@@ -807,17 +808,25 @@ def _messages_carry_zos_observation(messages: Sequence[ChatMessage]) -> bool:
     return any(ZOS_OBSERVATION_MARKER in (msg.content or "") for msg in messages)
 
 
-# The docs Pipe's non-authorizing audit field (ADR-0012 D3(d)): a keyed HMAC
-# of the Open WebUI user id, hex SHA-256. Logged with the read, never used.
-ZOS_AUDIT_TAG_HEADER = "x-zos-audit-tag"
+def _zos_read_tag(request: Request) -> str | None:
+    """The request's audit tag when it may plan a z/OS read (ADR-0012
+    D3(d), D3(e); `live_state.docs_read_tag`: reads on, the docs Pipe's
+    secret and one audit tag), else None. Decided once per request, so the
+    read and the response fields agree. None takes the reads-off path."""
+    state = request.state
+    if not getattr(state, "zos_read_decided", False):
+        state.zos_read_tag = docs_read_tag(settings, request.scope.get("headers") or ())
+        state.zos_read_decided = True
+    return state.zos_read_tag
 
 
 async def _attach_zos_observation(
     owner: _RequestSpan, core_input: AnswerCoreInput, question: str
 ) -> None:
     """The Docs routes' z/OS dataset read (ADR-0012 D1, D6; /v1/answer and
-    /v1/chat*, never the console). With ZOWE_MCP_ENABLED off this does
-    nothing. Otherwise a turn that retrieved excerpts and whose own question
+    /v1/chat*, never the console). With ZOWE_MCP_ENABLED off, or for a
+    request without the docs Pipe's secret and an audit tag (D3(e)), this
+    does nothing. Otherwise a turn that retrieved excerpts and whose own question
     names an exact dataset gets one read: its observation rides the core
     input, and the turn is kept out of the feedback store whatever the
     outcome. A follow-up in an observation-bearing chat carries the marker
@@ -825,15 +834,13 @@ async def _attach_zos_observation(
 
     `question` is the user's own text for this turn: never the searched,
     condensed or image-read text, Splunk context or history."""
-    if not settings.zowe_mcp_enabled:
-        return
     request = owner.request
+    tag = _zos_read_tag(request)
+    if tag is None:
+        return
     if getattr(request.state, "feedback_suppressed", False):
         core_input.answer_notice = ZOS_HISTORY_NOTICE
     if core_input.hits:
-        tag = request.headers.get(ZOS_AUDIT_TAG_HEADER)
-        if tag is not None and not (len(tag) == 64 and set(tag) <= set("0123456789abcdef")):
-            tag = None
         with use_span(owner.span, end_on_exit=False):
             observation = await asyncio.to_thread(
                 observe_docs_question, settings, zowe_mcp, request.state.request_id, question, tag
@@ -846,9 +853,10 @@ async def _attach_zos_observation(
 def _zos_fields(request: Request, output: AnswerCoreOutput) -> dict:
     """Response fields of a z/OS observation turn (ADR-0012): the observation
     facts, and `feedback_suppressed` so the docs Pipe omits its answer
-    reference. Empty on every other turn and whenever ZOWE_MCP_ENABLED is
-    off, so those responses keep their exact bytes."""
-    if not settings.zowe_mcp_enabled:
+    reference. Empty on every other turn, whenever ZOWE_MCP_ENABLED is off
+    and for a request that may not read (D3(e)), so those responses keep
+    the reads-off bytes."""
+    if _zos_read_tag(request) is None:
         return {}
     fields: dict = {}
     if output.zos_observation is not None:

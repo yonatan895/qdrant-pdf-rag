@@ -456,7 +456,12 @@ teamTools:
 # secretName: operator-created Secret, never values here: data keys ftp-user
 # and ftp-password (the dedicated READ-only ID). bridgeToken.secretName: a
 # separate Secret with data key bridge-token (the bearer the agent presents to
-# the bridge; its own rotation and readers).
+# the bridge; its own rotation and readers). pipeSecret.secretName (#1400): a
+# third Secret with data key pipe-secret (at least 32 characters of A-Z a-z
+# 0-9 _ -), referenced by the agent (ZOWE_MCP_PIPE_SECRET) and Open WebUI
+# (RAG_ZOS_PIPE_SECRET): the agent plans a read only for a request that
+# carries it. Required whenever reads are on; never one of the other Secrets.
+# Rotation: change the value, then restart rag-agent and Open WebUI.
 # Open WebUI off: accepted only with dryRun=true (no role list, no audit tag).
 # Open WebUI on: refused unless the shipped docs Pipe carries the audit tag (#1397).
 zosRead:
@@ -466,6 +471,8 @@ zosRead:
   dryRun: false
   secretName: ""
   bridgeToken:
+    secretName: ""
+  pipeSecret:
     secretName: ""
   # The docs Pipe's keyed audit tag (ADR-0012 D3(d)): with reads on, Open
   # WebUI gets RAG_ZOS_AUDIT_TAG=true (always that exact string, no knob) and

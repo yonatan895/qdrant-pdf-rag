@@ -402,6 +402,7 @@ role is an approved role (an admin role alone signs a user in). D3 guard (c):
 no reader outside signed-in team members (console Route, agent policy off,
 extra namespaces). D4: the bridge renders only with its bearer Secret and its
 own NetworkPolicy (zos-bridge.yaml renders both whenever this is true).
+#1400: reads also need the Pipe secret, in a Secret of its own.
 D5: the transport is pinned, no default and no fallback. D7: the tool subset.
 FEEDBACK_ENABLED=true is not refused (D6, Option 7A).
 */}}
@@ -454,6 +455,17 @@ Pipe ignores the two variables below and reads would be unattributed. */ -}}
 {{- end -}}
 {{- if or (eq (toString $token.secretName) (toString $z.secretName)) (eq (toString $token.secretName) (toString (($z.auditKey | default dict).secretName))) -}}
 {{- fail "zosRead.bridgeToken.secretName must differ from zosRead.secretName and zosRead.auditKey.secretName: the bearer has its own Secret, rotation and readers" -}}
+{{- end -}}
+{{- /* #1400: the agent plans a read only for a request that carries the docs
+Pipe's secret; the agent and Open WebUI both reference this Secret. Required
+whenever reads are on (a dry run without Open WebUI then needs a direct caller
+holding it). */ -}}
+{{- $pipe := $z.pipeSecret | default dict -}}
+{{- if not $pipe.secretName -}}
+{{- fail "zosRead.enabled=true refused without zosRead.pipeSecret.secretName: the agent reads z/OS only for requests that carry the docs Pipe's secret (ADR-0012 D3(e), #1400). Create the Secret (key pipe-secret) and set it, or keep z/OS reads off (ZOS_READ_ENABLED=false in airgap.env)" -}}
+{{- end -}}
+{{- if has (toString $pipe.secretName) (list (toString $z.secretName) (toString $token.secretName) (toString (($z.auditKey | default dict).secretName))) -}}
+{{- fail "zosRead.pipeSecret.secretName must differ from zosRead.secretName, zosRead.bridgeToken.secretName and zosRead.auditKey.secretName: the Pipe secret has its own Secret, rotation and readers" -}}
 {{- end -}}
 {{- $f := $z.ftp | default dict -}}
 {{- $pp := $f.passivePorts | default dict -}}
