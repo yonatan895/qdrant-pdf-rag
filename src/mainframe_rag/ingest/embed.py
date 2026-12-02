@@ -15,16 +15,21 @@ from __future__ import annotations
 
 import functools
 import hashlib
+import json
+import logging
 import math
 import re
+import time
 
 import httpx2
 
 from mainframe_rag.config import HASH_EMBED_DIM, Settings, bearer_auth_headers, new_http_client
 from mainframe_rag.ingest.bounds import require_embed_inputs_within
 from mainframe_rag.ingest.chunk import Chunk
+from mainframe_rag.logs import error_type
 from mainframe_rag.ports import Embedder, SparseVector
 
+log = logging.getLogger("embed")
 _TOKEN_RE = re.compile(r"[A-Za-z0-9]{2,}")
 _DENSE_PERSON = b"dense"
 _SPARSE_PERSON = b"spars"
@@ -118,6 +123,25 @@ class HashEmbedder:
 
 
 # ------------------------------------------------------- vLLM implementation
+def embed_request_groups(texts: list[str], max_chars: int, max_inputs: int) -> list[list[str]]:
+    """Split texts, in order, into dense embed requests of at most max_inputs
+    texts and max_chars total characters (issue #1406). A text longer than
+    max_chars on its own is sent alone: never truncated, never skipped (the
+    model's window is bounded separately by embed_max_input_chars)."""
+    groups: list[list[str]] = []
+    current: list[str] = []
+    size = 0
+    for text in texts:
+        if current and (len(current) >= max_inputs or size + len(text) > max_chars):
+            groups.append(current)
+            current, size = [], 0
+        current.append(text)
+        size += len(text)
+    if current:
+        groups.append(current)
+    return groups
+
+
 @functools.lru_cache(maxsize=1)
 def _bm25_model(model_name: str, cache_dir: str | None):
     from fastembed import SparseTextEmbedding
@@ -160,15 +184,53 @@ class VllmEmbedder:
         # are both covered whatever called here.
         require_embed_inputs_within(texts, self._settings.embed_max_input_chars)
         base_url, model = self._resolve()
-        resp = self._http().post(
-            f"{base_url.rstrip('/')}/embeddings",
-            json={"model": model, "input": texts},
-            headers=bearer_auth_headers(self._settings.embed_api_key),
+        groups = embed_request_groups(
+            texts,
+            self._settings.embed_request_max_chars,
+            self._settings.embed_request_max_inputs,
         )
-        resp.raise_for_status()
-        data = resp.json()["data"]
-        ordered = sorted(data, key=lambda d: d["index"])
-        return [d["embedding"] for d in ordered]
+        # Request diagnostics (issue #1406): counts and timings only, never
+        # text. A failed or slow request (over half the client timeout) logs
+        # at WARNING; a call split into several requests logs one summary.
+        slow_s = self._settings.embed_timeout_s / 2
+        started = time.monotonic()
+        slowest = 0.0
+        vectors: list[list[float]] = []
+        for group in groups:
+            shape = {"inputs": len(group), "chars": sum(map(len, group))}
+            sent = time.monotonic()
+            try:
+                resp = self._http().post(
+                    f"{base_url.rstrip('/')}/embeddings",
+                    json={"model": model, "input": group},
+                    headers=bearer_auth_headers(self._settings.embed_api_key),
+                )
+                resp.raise_for_status()
+            except Exception as exc:
+                response = getattr(exc, "response", None)
+                log.warning(json.dumps({
+                    "action": "embed_request", "result": "error", "error_type": error_type(exc),
+                    "status": getattr(response, "status_code", None), **shape,
+                    "elapsed_ms": round((time.monotonic() - sent) * 1000),
+                }))
+                raise
+            elapsed = time.monotonic() - sent
+            slowest = max(slowest, elapsed)
+            if elapsed > slow_s:
+                log.warning(json.dumps({
+                    "action": "embed_request", "result": "slow", **shape,
+                    "elapsed_ms": round(elapsed * 1000),
+                }))
+            data = resp.json()["data"]
+            ordered = sorted(data, key=lambda d: d["index"])
+            vectors.extend(d["embedding"] for d in ordered)
+        if len(groups) > 1:
+            log.info(json.dumps({
+                "action": "embed_requests", "requests": len(groups), "inputs": len(texts),
+                "chars": sum(map(len, texts)), "max_request_ms": round(slowest * 1000),
+                "elapsed_ms": round((time.monotonic() - started) * 1000),
+            }))
+        return vectors
 
     def dense_query(self, queries: list[str]) -> list[list[float]]:
         if not queries:

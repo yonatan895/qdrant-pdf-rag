@@ -1274,6 +1274,7 @@ readers:
 | `embed_mode` | `vllm` (normalized lower/strip) | lifespan fail-fast, embedder dispatch, ingest |
 | `embed_base_url` / `embed_model` / `dense_dim` / `embed_api_key` | unset / unset / 4096 (Qwen3-Embedding-8B, #777) / unset (endpoint and model required in vLLM; key unset = keyless) | endpoint+model validation, healthz ping, dim check, `Authorization` on embed calls |
 | `embed_timeout_s` | 60.0 | both HTTP pools |
+| `embed_request_max_chars` / `embed_request_max_inputs` | 48000 (1000..1000000) / 16 (1..256) | every dense embed POST (#1406): inputs packed in order under both bounds, one longer input sent alone and whole; separate from `batch_size`, which sizes Qdrant upserts; operator keys `EMBED_REQUEST_MAX_CHARS` / `EMBED_REQUEST_MAX_INPUTS` reach the ingest Job only |
 | `dense_query_prefix` | asymmetric instruct prefix | dense query vectors only |
 | `prompt_max_context_chars` / `_complex` | 32000 / 32000 | `build_messages` by complexity (no-tokenizer fallback) |
 | `prompt_max_chunk_chars` / `prompt_max_chunk_chars_complex` | 4000 / 4000 | per-type packing caps |

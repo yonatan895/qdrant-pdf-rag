@@ -51,6 +51,11 @@ pair) and search batches. MOCK_RERANK_FAULT: score_unavailable (the score
 route answers 404, like a gateway without the vLLM-only route) or
 unavailable (both routes answer 503).
 
+Gateway backend-cut stand-in (issue #1406; default off):
+    MOCK_EMBED_MAX_INPUTS  a positive integer: an embeddings request with more
+                           inputs answers 504, as the site gateway does when a
+                           request outlives its backend timeout; 0 = off
+
     MOCK_DIM=64 PORT=8000 python3 scripts/mock_vllm.py
 """
 
@@ -82,6 +87,7 @@ ERROR_RATE = float(os.environ.get("MOCK_ERROR_RATE", "0"))
 # health exposes CI control state only.
 CHAT_FAULT = os.environ.get("MOCK_CHAT_FAULT", "healthy")
 EMBED_FAULT = os.environ.get("MOCK_EMBED_FAULT", "healthy")
+EMBED_MAX_INPUTS = int(os.environ.get("MOCK_EMBED_MAX_INPUTS", "0"))
 if CHAT_FAULT not in ("healthy", "upstream", "malformed", "truncated", "error_frame", "no_finish"):
     raise ValueError("invalid MOCK_CHAT_FAULT")
 if EMBED_FAULT not in ("healthy", "upstream", "malformed", "dimension"):
@@ -560,6 +566,9 @@ class Handler(BaseHTTPRequestHandler):
             inputs = [inputs]
         if not isinstance(inputs, list) or not all(isinstance(t, str) for t in inputs):
             self._send(400, {"error": {"message": "'input' must be a string or list of strings"}})
+            return
+        if EMBED_MAX_INPUTS and len(inputs) > EMBED_MAX_INPUTS:
+            self._send(504, {"error": {"message": "mock gateway backend timeout"}})
             return
         self._send(
             200,

@@ -7,7 +7,6 @@ Read the [pinned diagnostic workflow](../../vendor/mattpocock-skills/diagnosing-
 Apply these repository-specific interpretations where its guidance differs:
 
 - Select the decision owner through the [context map](../../../docs/agent-workflow.md#context-map).
-  Use CodeGraph before reading indexed code when `.codegraph/` exists.
 - Choose the feedback loop and required checks through
   [verification minimums](../../../docs/live-stack.md#verification-minimums).
   Use the pinned Task entry; an unavailable prerequisite is distinct from a
