@@ -169,6 +169,42 @@ def test_save_thresholds_records_mode_and_rounds(tmp_path: Path):
     assert load_thresholds(path)["metrics"]["relevance.relevant"] == 0.8
 
 
+def test_l4_reports_record_the_citation_pool_depth(tmp_path: Path):
+    """#1377: every L4 report carries the L2 pool depth its repeats used, so
+    runs at different depths are not read as like for like. It is
+    report-only: never a gated metric, recorded in a new reference's _meta,
+    and a reference without it (recorded before #1377, at 8) still loads."""
+    from mainframe_rag.eval.quality import write_summary
+
+    summary = summarize_l4([_run(pool_depth=16), _run(pool_depth=16)])
+    assert summary["pool_depth"] == 16
+    assert "pool_depth" not in summary["metrics"]
+    # Repeats that disagree, or a run without the record, give no single depth.
+    assert summarize_l4([_run(pool_depth=16), _run(pool_depth=12)])["pool_depth"] is None
+    assert summarize_l4([_run(), _run(pool_depth=16)])["pool_depth"] is None
+
+    class _S:
+        qdrant_collection = "real_manuals"
+        embed_mode = "vllm"
+        llm_model_reasoning = "E4B"
+
+    ref_path = tmp_path / "ref.json"
+    recorded = save_thresholds(ref_path, summary, _S(), repeats=2)
+    assert recorded["_meta"]["pool_depth"] == 16
+    assert "pool_depth" not in recorded["metrics"]
+    assert load_thresholds(ref_path)["_meta"]["pool_depth"] == 16
+
+    old_path = tmp_path / "old.json"
+    old_path.write_text(json.dumps(_thresholds()))
+    old = load_thresholds(old_path)
+    out = tmp_path / "summary.md"
+    write_summary(out, summary, "pass", [], old, tmp_path / "queue.json", 0)
+    assert ("- citation pool depth: 16 (reference: not recorded; records before #1377 used 8)"
+            in out.read_text().splitlines())
+    write_summary(out, summary, "pass", [], recorded, tmp_path / "queue.json", 0)
+    assert "- citation pool depth: 16 (reference: 16)" in out.read_text().splitlines()
+
+
 def test_record_blockers_allow_structural_debt():
     # Product structural fails are a finding, not broken measurement —
     # they gate every run on their own and must not block recording.
@@ -276,7 +312,7 @@ def test_l4_judge_reads_a_cited_neighbour_that_expansion_added(monkeypatch):
             _response_hit("c2", _NEIGHBOUR_CITE, "SA23-1380-70", "STEP2 verify the status.", parent="c1")]
     supplied = [_excerpt(1, _PARENT_CITE, "SA23-1380-70", "STEP1 open the panel."),
                 _excerpt(2, _NEIGHBOUR_CITE, "SA23-1380-70", "STEP2 verify the status.")]
-    prompts, requests = _stub_l2_stack(
+    prompts, requests, _ = _stub_l2_stack(
         monkeypatch, pool, _answer_fields([_PARENT_CITE, _NEIGHBOUR_CITE], supplied, hits),
         expand_enabled=True)
     runs = harness_l4.run_l4([_entry("EXP-1", gold=["SA23-1380-70"])], None, 2)
@@ -290,6 +326,8 @@ def test_l4_judge_reads_a_cited_neighbour_that_expansion_added(monkeypatch):
         assert row["expansion_citations"] == [_NEIGHBOUR_CITE]
         assert (row["judge_label"], row["relevance_label"]) == ("entailed", "relevant")
         assert run["metrics"]["structural_fails"] == 0 and run["metrics"]["unmapped_citations"] == 0
+        assert run["metrics"]["pool_depth"] == 16  # the stub settings' answer_hit_limit (#1377)
+    assert summarize_l4(runs)["pool_depth"] == 16
 
 
 def test_classify_max_direction_has_a_borderline_band_before_fail():

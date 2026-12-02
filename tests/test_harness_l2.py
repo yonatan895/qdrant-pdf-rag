@@ -307,7 +307,7 @@ def test_run_l2_http_sequence_attribution_and_next_run(monkeypatch, relevance_en
 
     @app.post("/v1/search")
     def search(body: dict):
-        assert body["limit"] == 8
+        assert body["limit"] == 16  # the stub settings' answer_hit_limit (#1377)
         events.append(("search", body["query"]))
         if state["fail"]:
             raise RuntimeError("synthetic search failed")
@@ -344,7 +344,7 @@ def test_run_l2_http_sequence_attribution_and_next_run(monkeypatch, relevance_en
 
     monkeypatch.setattr(app_mod, "app", app)
     monkeypatch.setattr(answer_mod, "HttpxLLMClient", Judge)
-    monkeypatch.setattr(config, "load_settings", lambda: object())
+    monkeypatch.setattr(config, "load_settings", lambda: SimpleNamespace(answer_hit_limit=16))
     entries = [_entry("A", gold=["doc"]), _entry("B", gold=["doc"]),
                {**_entry("C", gold=["doc"]), "query": "missing"}]
     judge_events = [("judge", "faithfulness")]
@@ -363,7 +363,7 @@ def test_run_l2_http_sequence_attribution_and_next_run(monkeypatch, relevance_en
         assert [row["verdict"] for row in rows] == ["pass", "pass", "fail"]
         assert [row["completion_tokens"] for row in rows] == [1, 2, 3]
         assert [row["truncated"] for row in rows] == [True, False, False]
-        assert metrics["structural_fails"] == 1
+        assert metrics["structural_fails"] == 1 and metrics["pool_depth"] == 16
     assert logger.handlers == prior_handlers
     assert len(clients) == 1 and clients[0].closed
 
@@ -537,7 +537,7 @@ def _run_l2_buffered(monkeypatch, pool: list[dict], supplied: list[dict]):
 
     monkeypatch.setattr(app_mod, "app", app)
     monkeypatch.setattr(answer_mod, "HttpxLLMClient", Judge)
-    monkeypatch.setattr(config, "load_settings", lambda: object())
+    monkeypatch.setattr(config, "load_settings", lambda: SimpleNamespace(answer_hit_limit=16))
     rows, metrics = run_l2([_entry("EXP-1", gold=["SA23-1380-70"])], None, judge_enabled=True)
     [row] = rows
     return row, metrics, prompts
@@ -607,11 +607,15 @@ def _response_hit(chunk_id: str, cite: str, doc_id: str, text: str, parent: str 
     return hit if parent is None else {**hit, "neighbour_of": parent}
 
 
-def _stub_l2_stack(monkeypatch, pool: list[dict], answer_fields: dict, *, expand_enabled: bool):
-    """A stub app for run_l2 whose /v1/answer serves 'answer_fields' as the
-    buffered JSON body, or as the SSE 'final' when the request asks to
-    stream. Returns the faithfulness judge's prompts and the /v1/answer
-    request bodies, filled as the run proceeds."""
+def _stub_l2_stack(monkeypatch, pool: list[dict], answer_fields: dict, *, expand_enabled: bool,
+                   hit_limit: int = 16):
+    """A stub app for run_l2 whose /v1/search returns 'pool' cut to the
+    requested limit, as the real endpoint does, and whose /v1/answer serves
+    'answer_fields' as the buffered JSON body, or as the SSE 'final' when
+    the request asks to stream. The settings carry 'hit_limit' as
+    answer_hit_limit. Returns the faithfulness judge's prompts, the
+    /v1/answer request bodies and the /v1/search request bodies, filled as
+    the run proceeds."""
     import json
     from types import SimpleNamespace
 
@@ -625,12 +629,14 @@ def _stub_l2_stack(monkeypatch, pool: list[dict], answer_fields: dict, *, expand
     app = FastAPI()
     prompts: list[str] = []
     requests: list[dict] = []
+    searches: list[dict] = []
     # The answer log line reaches the row's signal join at INFO only.
     monkeypatch.setattr(logging.getLogger("agent"), "level", logging.INFO)
 
     @app.post("/v1/search")
     def search(body: dict):
-        return {"hits": pool}
+        searches.append(body)
+        return {"hits": pool[: body["limit"]]}
 
     @app.post("/v1/answer")
     def answer(body: dict):
@@ -661,8 +667,9 @@ def _stub_l2_stack(monkeypatch, pool: list[dict], answer_fields: dict, *, expand
     monkeypatch.setattr(app_mod, "app", app)
     monkeypatch.setattr(answer_mod, "HttpxLLMClient", Judge)
     monkeypatch.setattr(config, "load_settings",
-                        lambda: SimpleNamespace(answer_expand_enabled=expand_enabled))
-    return prompts, requests
+                        lambda: SimpleNamespace(answer_expand_enabled=expand_enabled,
+                                                answer_hit_limit=hit_limit))
+    return prompts, requests, searches
 
 
 def _run_l2_stub(monkeypatch, pool: list[dict], answer_fields: dict, *, expand_enabled: bool):
@@ -670,8 +677,8 @@ def _run_l2_stub(monkeypatch, pool: list[dict], answer_fields: dict, *, expand_e
     faithfulness judge's prompts and the /v1/answer request bodies."""
     from mainframe_rag.eval.answer_tier import run_l2
 
-    prompts, requests = _stub_l2_stack(monkeypatch, pool, answer_fields,
-                                       expand_enabled=expand_enabled)
+    prompts, requests, _ = _stub_l2_stack(monkeypatch, pool, answer_fields,
+                                          expand_enabled=expand_enabled)
     rows, metrics = run_l2([_entry("EXP-1", gold=["SA23-1380-70"])], None, judge_enabled=True)
     [row] = rows
     return row, metrics, prompts, requests
@@ -963,7 +970,8 @@ def test_l2_expansion_off_keeps_the_buffered_request_and_row(monkeypatch):
     assert requests == [{"query": "q", "temperature": None}]
     assert isinstance(row.pop("elapsed_ms"), int)
     assert row == _OFF_ROW
-    assert metrics == _OFF_METRICS
+    # The only addition since #1377: the run records its pool depth.
+    assert metrics == {**_OFF_METRICS, "pool_depth": 16}
     assert prompts == _OFF_PROMPTS
 
 
@@ -993,6 +1001,54 @@ def test_l2_streamed_row_without_a_neighbour_keeps_the_pool_join(monkeypatch):
         expand_enabled=True)
     assert row["verdict"] == "fail" and row["unmatched_citations"] == [f"[1] {_PARENT_CITE}"]
     assert prompts == [] and metrics["unmapped_citations"] == 1
+
+
+@pytest.mark.parametrize("expand_enabled", [False, True], ids=["expand-off", "expand-on"])
+@pytest.mark.parametrize("hit_limit,rank,grounded", [
+    pytest.param(16, 9, True, id="depth16-rank9"),
+    pytest.param(16, 16, True, id="depth16-rank16"),
+    pytest.param(16, 17, False, id="depth16-rank17"),
+    pytest.param(12, 12, True, id="depth12-rank12"),
+    pytest.param(12, 13, False, id="depth12-rank13"),
+])
+def test_l2_pool_depth_follows_answer_hit_limit(monkeypatch, tmp_path, expand_enabled, hit_limit,
+                                                rank, grounded):
+    """#1377 (maintainer decision 2026-12-02): the sibling /v1/search pool
+    asks for the settings' answer_hit_limit, with expansion off and on. A
+    cited retrieved hit at a rank within it maps to the pool and grounds; one
+    ranked below it is outside the pool and fails its row with no judge call.
+    The metrics and the markdown summary record the depth."""
+    from mainframe_rag.eval.answer_tier import run_l2, write_summary
+
+    ranked = [_hit(f"SYN-{n:04d}-00 Synthetic Reference, p. {n}", f"SYN-{n:04d}-00", f"Chunk {n}.")
+              for n in range(1, 21)]
+    cited = ranked[rank - 1]
+    hits = [_response_hit(f"c{n}", h["cite"], h["doc_id"], h["text"])
+            for n, h in enumerate(ranked[:rank], 1)]
+    supplied = [_excerpt(1, cited["cite"], cited["doc_id"], cited["text"])]
+    prompts, _, searches = _stub_l2_stack(
+        monkeypatch, ranked, _answer_fields([cited["cite"]], supplied, hits),
+        expand_enabled=expand_enabled, hit_limit=hit_limit)
+    rows, metrics = run_l2([_entry("DEPTH-1", gold=[cited["doc_id"]])], None, judge_enabled=True)
+    [row] = rows
+    assert searches == [{"query": "q", "limit": hit_limit}]
+    assert metrics["pool_depth"] == hit_limit
+    write_summary(tmp_path / "l2.md", rows, metrics)
+    assert (f"- citation pool depth: {hit_limit} (sibling /v1/search hits, the answer's "
+            "answer_hit_limit; records before #1377 used 8)") in (tmp_path / "l2.md").read_text().splitlines()
+    if grounded:
+        assert row["verdict"] == "pass", row["failures"]
+        assert row["unmatched_citations"] == [] and row["cited_doc_ids"] == [cited["doc_id"]]
+        assert (row["citation_precision"], row["citation_recall"]) == (1.0, 1.0)
+        assert prompts == [f"EXCERPTS:\n{cited['text']}\n\nANSWER:\n{_L2_ANSWER}"]
+        assert metrics["structural_fails"] == 0
+    else:
+        assert row["verdict"] == "fail"
+        assert row["unmatched_citations"] == [cited["cite"]]
+        assert row["failures"] == [
+            f"1 validated citation(s) not in the fetched hit set: {[cited['cite']]}"]
+        assert prompts == []
+        assert metrics["structural_fails"] == 1 and metrics["unmapped_citations"] == 1
 
 
 def test_expansion_citation_excerpts_follow_the_prompt_slot():
@@ -1105,12 +1161,14 @@ def test_a_pooled_chunk_expansion_added_again_is_judged_once(monkeypatch):
     assert prompts == [f"EXCERPTS:\n{once}\n\nANSWER:\n{_L2_ANSWER}"]
 
 
-def _real_run_l2(monkeypatch, *, expand: str, retrieved: list, cited: str, payloads: dict):
+def _real_run_l2(monkeypatch, *, expand: str, retrieved: list, cited: str, payloads: dict,
+                 limits: list | None = None):
     """The real run_l2 over the real app lifespan. Doubles: retrieval
-    ('retrieved', cut to the asked limit), the stored-chunk reader, the
-    answering model (cites 'cited') and a recording judge. Candidate
-    selection is off so the retrieved ranks reach packing as given. Returns
-    the row, the metrics and the judge's prompts."""
+    ('retrieved', cut to the asked limit, each asked limit appended to
+    'limits'), the stored-chunk reader, the answering model (cites 'cited')
+    and a recording judge. Candidate selection is off so the retrieved ranks
+    reach packing as given; ANSWER_HIT_LIMIT is 16. Returns the row, the
+    metrics and the judge's prompts."""
     from types import SimpleNamespace
 
     import fastapi.testclient as testclient_mod
@@ -1122,9 +1180,12 @@ def _real_run_l2(monkeypatch, *, expand: str, retrieved: list, cited: str, paylo
     from tests.fakes import StoredChunksFake
     from tests.helpers_agent_local import set_agent_env
 
-    set_agent_env(monkeypatch, ANSWER_EXPAND_ENABLED=expand, ANSWER_SELECT_ENABLED="false")
+    set_agent_env(monkeypatch, ANSWER_EXPAND_ENABLED=expand, ANSWER_SELECT_ENABLED="false",
+                  ANSWER_HIT_LIMIT="16")
 
     def search(*_args, **kwargs):
+        if limits is not None:
+            limits.append(kwargs.get("limit"))
         return list(retrieved[: kwargs.get("limit") or len(retrieved)]), "nl", {
             "embed_ms": 1, "qdrant_ms": 2}
 
@@ -1164,14 +1225,20 @@ def _real_run_l2(monkeypatch, *, expand: str, retrieved: list, cited: str, paylo
 
 
 @pytest.mark.parametrize("expand", ["false", "true"])
-def test_l2_fails_a_retrieved_hit_outside_the_pool_that_shares_a_neighbours_line(
+def test_l2_grounds_a_cited_rank_9_hit_in_the_answer_deep_pool(
     monkeypatch, servable_representation_gate, expand
 ):
-    """Review B1 (#1389), real app and real run_l2: the retrieved hit at
-    rank 9 is outside L2's 8-deep pool and shares its cite line with a
-    same-page chunk that expansion adds as a neighbour of the rank-1 hit.
-    The model cites that line. The row fails closed with no judge call, with
-    expansion on as with it off (and as before #1377)."""
+    """#1377 (maintainer decision 2026-12-02), real app and real run_l2: the
+    scenario of review B1 (#1389). The retrieved hit at rank 9 shares its
+    cite line with a same-page chunk that expansion adds as a neighbour of
+    the rank-1 hit, and the model cites that line. Before #1377 the pool was
+    8 deep and the row failed closed. The pool now asks for answer_hit_limit
+    (16), as the answer's retrieval does, with expansion on as with it off,
+    so the rank-9 hit is pooled and grounds the line. Off, the judge reads
+    the pool hit; on, the pool hit and the added neighbour carrying the line.
+    A line shared with a retrieved hit outside the pool still fails closed:
+    test_a_line_shared_with_an_unpooled_retrieved_hit_grounds_nothing and
+    test_l2_pool_depth_follows_answer_hit_limit."""
     from mainframe_rag.eval.answer_tier import gate_l2
     from tests.test_answer_expand import Corpus
 
@@ -1180,19 +1247,23 @@ def test_l2_fails_a_retrieved_hit_outside_the_pool_that_shares_a_neighbours_line
     top, neighbour, deep = corpus.hit("A#0", 0.99), corpus.hit("A#1"), corpus.hit("A#2", 0.2)
     assert neighbour.cite == deep.cite != top.cite
     retrieved = [top, *(corpus.hit(f"S{n}#0", 0.9 - n / 100) for n in range(1, 8)), deep]
+    limits: list = []
     row, metrics, prompts = _real_run_l2(
-        monkeypatch, expand=expand, retrieved=retrieved, cited=deep.cite, payloads=corpus.payloads)
+        monkeypatch, expand=expand, retrieved=retrieved, cited=deep.cite, payloads=corpus.payloads,
+        limits=limits)
+    # The sibling /v1/search pool, then the answer's retrieval: one depth.
+    assert limits == [16, 16]
+    assert metrics["pool_depth"] == 16
     assert row["citations"] == [deep.cite]
     # Nine retrieved hits; on, one neighbour more (the other page-4 chunk is the rank-9 hit).
     assert row["supplied_n"] == (10 if expand == "true" else 9)
-    assert row["verdict"] == "fail"
-    assert row["unmatched_citations"] == [deep.cite]
-    assert row["failures"] == [
-        f"1 validated citation(s) not in the fetched hit set: {[deep.cite]}"]
+    assert row["verdict"] == "pass", row["failures"]
+    assert row["unmatched_citations"] == [] and row["cited_doc_ids"] == ["SYN-0001-00"]
     assert "expansion_citations" not in row
-    assert prompts == []
-    assert metrics["structural_fails"] == 1 and metrics["unmapped_citations"] == 1
-    assert gate_l2(metrics) == ("hold", ["1 structural failure(s)"])
+    evidence = "A#2\n\n---\n\nA#1" if expand == "true" else "A#2"
+    assert prompts == [f"EXCERPTS:\n{evidence}\n\nANSWER:\nRestart it from the panel."]
+    assert metrics["structural_fails"] == 0 and metrics["unmapped_citations"] == 0
+    assert gate_l2(metrics) == ("pass", [])
 
 
 def test_l2_real_run_grounds_a_next_page_neighbour(monkeypatch, servable_representation_gate):
