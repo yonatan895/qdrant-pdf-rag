@@ -1,6 +1,6 @@
 ---
 name: correct
-description: Find the mistakes agents keep repeating in this repository and remove each class at the highest level that works (architecture, types, lint, test, docs last), proving each new check fails on a real past mistake.
+description: Find the mistakes agents keep repeating in this repository and remove each class at the highest level that works (architecture, types, lint, test, docs last), proving each new check fails on a real past mistake. Use only when asked (/correct).
 ---
 
 Read the [pinned workflow](../../vendor/pstack-skills/correct/SKILL.md).

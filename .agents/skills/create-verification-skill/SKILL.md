@@ -1,6 +1,6 @@
 ---
 name: create-verification-skill
-description: Generate a project verification skill that launches the stack through the task runner, runs a read-only doctor, drives features as a user would, keeps evidence and cleans up, and prove it by running it once.
+description: Generate a project verification skill that launches the stack through the task runner, runs a read-only doctor, drives features as a user would, keeps evidence and cleans up, and prove it by running it once. Use only when asked (/create-verification-skill).
 ---
 
 Read the [pinned workflow](../../vendor/pstack-skills/create-verification-skill/SKILL.md).
