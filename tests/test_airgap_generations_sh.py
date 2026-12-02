@@ -561,8 +561,10 @@ dep = s['deployment']
 if 'pvc' in a:
     print('persistentvolumeclaim/ingest-work')
 elif a[:3] == ['-n', 'test-ns', 'get'] and 'deployment' in a and 'rag-agent' in a:
-    if dep is None:
+    if env('AGENT_READ_FAILS') == 'true':
         sys.exit(1)
+    if dep is None:
+        sys.exit(0 if '--ignore-not-found' in a else 1)
     ann = dep['annotations']
     print('|'.join([str(dep['rv']), str(dep['replicas']), 'true' if dep['paused'] else '',
                     ann.get('mainframe-rag/disposal-prior-replicas', ''),
@@ -958,7 +960,8 @@ def test_a_record_whose_image_no_longer_matches_is_not_restored(site):
                  id="a-replica-runs-another-digest"),
     pytest.param({"pods": 1}, "running pods do not use the verified registry images", id="rollout-incomplete"),
     pytest.param({"paused": True}, "is paused", id="paused"),
-    pytest.param({"missing": True}, "cannot read deployment/rag-agent", id="no-deployment"),
+    pytest.param({"missing": True}, "deployment/rag-agent does not exist", id="no-deployment"),
+    pytest.param({"unreadable": True}, "cannot read deployment/rag-agent", id="deployment-unreadable"),
 ])
 def test_an_agent_not_proven_reader_aware_refuses_before_the_stop(site, setup, needle):
     tree, agent, digest = site
@@ -968,11 +971,43 @@ def test_an_agent_not_proven_reader_aware_refuses_before_the_stop(site, setup, n
         state = _state(tree)
         state["deployment"] = None
         _set_state(tree, state)
-    result = _dispose(tree)
+    result = _dispose(tree, **({"AGENT_READ_FAILS": "true"} if setup.get("unreadable") else {}))
     assert result.returncode == 1
     assert needle in result.stderr
     ops = _operations(tree)
     assert "patch" not in ops and "apply" not in ops
+
+
+def test_a_dropped_session_still_restores_the_agent(site):
+    """A lost bastion session: HUP with the terminal gone. Output errors in
+    the restore must not cut it short."""
+    tree, _, _ = site
+    proc = _dispose(tree, runner=_start(), JOB_OUTCOME="hang")
+    try:
+        _await_watch(tree, proc)
+        proc.stdout.close()
+        proc.stderr.close()
+        proc.send_signal(signal.SIGHUP)
+        # Non-zero either way: 129, or 1 when the post-restore image check
+        # could not print its verdict to the closed terminal.
+        assert proc.wait(timeout=30) in (129, 1)
+        state = _state(tree)
+        assert "generations" not in state["jobs"]
+        assert (state["deployment"]["replicas"], state["deployment"]["annotations"]) == (2, {})
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait(timeout=5)
+
+
+def test_a_first_run_that_refuses_before_any_change_reports_no_restore(site):
+    tree, _, _ = site
+    state = _state(tree)
+    state["deployment"] = None
+    _set_state(tree, state)
+    result = _dispose(tree)
+    assert result.returncode == 1
+    assert "does not exist" in result.stderr and "restore" not in result.stderr
 
 
 def test_agent_pods_that_do_not_stop_refuse_the_job_and_restore(site):

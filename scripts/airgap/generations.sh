@@ -234,11 +234,13 @@ job_state() {
     unset _js_job _js_pods _js_state
 }
 
-# Reads deployment/rag-agent into AGENT_* (one call); 1 when unreadable.
+# Reads deployment/rag-agent into AGENT_* (one call): 0 read, 1 unreadable,
+# 2 absent.
 read_agent_state() {
-    _ras=$($KC -n "$NAMESPACE" get deployment "$AGENT_DEPLOYMENT" --request-timeout=30s \
+    _ras=$($KC -n "$NAMESPACE" get deployment "$AGENT_DEPLOYMENT" --ignore-not-found --request-timeout=30s \
         -o 'jsonpath={.metadata.resourceVersion}{"|"}{.spec.replicas}{"|"}{.spec.paused}{"|"}{.metadata.annotations.mainframe-rag/disposal-prior-replicas}{"|"}{.metadata.annotations.mainframe-rag/disposal-agent-image}{"|"}{.spec.template.spec.containers[?(@.name=="agent")].image}' 2>/dev/null) ||
         return 1
+    [ -n "$_ras" ] || return 2
     IFS='|' read -r AGENT_RV AGENT_REPLICAS AGENT_PAUSED AGENT_PRIOR AGENT_RECORDED_IMAGE AGENT_IMAGE <<EOF
 $_ras
 EOF
@@ -267,8 +269,11 @@ restore_command() {
 # then waits for the agent to be ready on the proven image. 0 when there is
 # nothing to restore or the restore is confirmed.
 restore_agent() {
-    if ! read_agent_state; then
-        echo "::error::cannot read deployment/$AGENT_DEPLOYMENT in namespace $NAMESPACE; the agent was not restored. Read its $PRIOR_KEY annotation and put that replica count back with: $(restore_command '<count>')" >&2
+    _ra_read=0
+    read_agent_state || _ra_read=$?
+    [ "$_ra_read" -ne 2 ] || return 0
+    if [ "$_ra_read" -ne 0 ]; then
+        echo "::error::cannot read deployment/$AGENT_DEPLOYMENT in namespace $NAMESPACE, so a replica count held by a disposal could not be restored. If it carries the $PRIOR_KEY annotation, rerun this command or put that count back with: $(restore_command '<count>')" >&2
         return 1
     fi
     [ -n "$AGENT_PRIOR" ] || return 0
@@ -325,8 +330,11 @@ dispose_finish() {
     [ "$DISPOSE_FINISHED" = false ] || return 0
     DISPOSE_FINISHED=true
     # The restore runs to its end: a second Ctrl-C does not cut it short
-    # (every cluster call in it is bounded).
-    trap '' INT TERM HUP
+    # (every cluster call in it is bounded), and neither does a closed
+    # terminal or pipe (a dropped bastion session): output errors are not
+    # fatal here.
+    trap '' INT TERM HUP PIPE
+    set +e
     if [ -n "$WATCH_PID" ]; then
         reap_owned_child "$WATCH_PID"
         WATCH_PID=""
@@ -340,7 +348,7 @@ dispose_finish() {
                 echo "::error::a job/generations from an earlier run has not finished: the agent stays as it is while that Job may still delete (a recorded replica count stays on deployment/$AGENT_DEPLOYMENT). Wait for it to end, then rerun this command, which restores the agent" >&2
                 exit 1 ;;
             *)
-                echo "::error::cannot read job/generations; the agent was not restored. When no disposal Job is running, rerun this command or restore deployment/$AGENT_DEPLOYMENT from its $PRIOR_KEY annotation" >&2
+                echo "::error::cannot read job/generations, so the agent is left as it is. When no disposal Job is running, rerun this command: it restores an agent held at 0 by an interrupted disposal ($PRIOR_KEY on deployment/$AGENT_DEPLOYMENT)" >&2
                 exit 1 ;;
         esac
     fi
@@ -459,7 +467,11 @@ fi
 
 if [ "$DISPOSE_EXECUTE" = true ]; then
     # --- the deployed agent must be this release's reader-aware agent -----
-    read_agent_state || die "cannot read deployment/$AGENT_DEPLOYMENT in namespace $NAMESPACE (deploy the release first); nothing changed"
+    _read=0
+    read_agent_state || _read=$?
+    [ "$_read" -ne 2 ] || die "deployment/$AGENT_DEPLOYMENT does not exist in namespace $NAMESPACE: deploy this release first; nothing changed"
+    [ "$_read" -eq 0 ] || die "cannot read deployment/$AGENT_DEPLOYMENT in namespace $NAMESPACE; nothing changed"
+    unset _read
     _expected_agent=$(image_role_ref agent)
     _expected_agent="${_expected_agent%:*}@$IMAGE_DIGEST_AGENT"
     [ "$AGENT_PAUSED" != true ] || die "deployment/$AGENT_DEPLOYMENT is paused; resume or finish its rollout first; nothing changed"
