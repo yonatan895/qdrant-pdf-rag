@@ -2202,6 +2202,32 @@ def test_tool_research_on_leaves_a_request_without_the_field_byte_identical(
     assert tools.plans == []
 
 
+def test_tool_research_stream_is_not_opted_into_keepalive_or_progress(tools, monkeypatch):
+    """Stream progress opts in research-mode streams only: a tool-research stream with every
+    switch on carries no comment and no progress frame, and shows the same text and terminal
+    metadata as with the progress switch off; its loop stays within the configured ceilings."""
+    monkeypatch.setattr(app_mod.settings, "research_mode_enabled", True)
+    noise = {"request_id", "id", "created", "usage", "timings", "elapsed_ms", "llm_ms"}
+    runs = {}
+    for progress in (False, True):
+        monkeypatch.setattr(app_mod.settings, "chat_stream_progress_enabled", progress)
+        tools.plan(_tool_ask("BIG.DATA.SET"), '{"done": true}')
+        payload = {"messages": [{"role": "user", "content": _ZOS_QUESTION}], "stream": True,
+                   "tool_research": True}
+        res = tools.post("/v1/chat", json=payload, headers=_PIPE_HEADERS)
+        assert res.status_code == 200, res.text
+        assert ": keepalive" not in res.text and '"progress"' not in res.text
+        frames = chat_frames(res.text)
+        text = "".join(f["choices"][0]["delta"].get("content") or "" for f in frames)
+        final = frames[-1]["choices"][0]
+        runs[progress] = (text, {k: v for k, v in final.items() if k not in noise})
+    assert runs[True] == runs[False]
+    loop = runs[True][1]["tool_research"]
+    assert loop == {"stop_reason": "model_done", "steps": 2, "source_calls": 2}
+    assert loop["steps"] <= app_mod.settings.tool_research_max_steps
+    assert loop["source_calls"] <= app_mod.settings.tool_research_max_zos_calls
+
+
 def test_tool_research_status_never_reads_source_matched_alone_with_observation_text(tools):
     """ADR-0017 D7, G7: the docs Pipe keys its live-observation status part on the single
     observation field, which a tool turn keeps naming a read whose text reached the prompt."""
@@ -2254,17 +2280,22 @@ def test_tool_research_catalogue_is_fixed_at_start_from_the_bridges_own_tool_lis
     assert app_mod._start_tool_catalogue(app_mod.zowe_mcp) == ()
 
 
+@pytest.mark.parametrize("switches", ["tool_only", "all_on"])
 @pytest.mark.parametrize("slow", ["before", "step0", "plan", "read"])
-def test_tool_research_leaves_the_answer_its_whole_reserve(tools, monkeypatch, slow):
+def test_tool_research_leaves_the_answer_its_whole_reserve(tools, monkeypatch, slow, switches):
     """ADR-0017 D2 at run time: with something slow before the stage, in step 0, in a planning
     call or in a model-chosen read, the answer model is still called with the whole answer
-    reserve left of the request deadline, and the turn is answered from what is held."""
+    reserve left of the request deadline, and the turn is answered from what is held. With
+    research mode and stream progress also on, the same holds."""
     import asyncio
     import threading
     import time
 
     from mainframe_rag.agent import answer_tools
 
+    if switches == "all_on":
+        monkeypatch.setattr(app_mod.settings, "research_mode_enabled", True)
+        monkeypatch.setattr(app_mod.settings, "chat_stream_progress_enabled", True)
     reserve = app_mod.settings.tool_research_answer_reserve_s
     assert reserve == 232.0
     deadline = reserve + answer_tools.RESERVE_GUARD_S + 3.0

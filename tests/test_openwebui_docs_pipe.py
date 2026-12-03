@@ -1788,6 +1788,72 @@ def test_round_trip_research_entry_reports_the_agents_search_count(real_agent, r
     assert "recovery steps" not in json.dumps(events)
 
 
+def test_round_trip_research_entry_streams_through_keepalive_and_progress(real_agent, research_on,
+                                                                          monkeypatch):
+    """Every research switch on: the agent's stream for the research entry carries keepalive
+    comments while the model is silent and the opening progress frames, the research stage
+    stays within its search ceiling, and the Pipe shows the same answer and banner as without
+    them, with no keepalive or progress text in content or events."""
+    import time
+
+    from mainframe_rag.agent import app as app_mod
+    from mainframe_rag.ports import ChatResult, TokenUsage
+
+    for name, value in {"research_mode_enabled": True, "chat_stream_progress_enabled": True,
+                        "request_deadline_s": 270.0, "llm_reasoning_efforts": "low,medium,high",
+                        "llm_reasoning_effort_simple": "medium",
+                        "llm_reasoning_effort_complex": "medium"}.items():
+        monkeypatch.setattr(app_mod.settings, name, value)
+    # A short interval so a real-clock pause before the first token spans several comments.
+    monkeypatch.setattr(app_mod, "KEEPALIVE_INTERVAL_S", 0.05)
+    transport, searches = real_agent
+    answering = app_mod.llm
+    replies = ['{"query": "IEA500I recovery steps"}', '{"done": true}']
+
+    class PlanningLLM:
+        async def chat(self, messages, reasoning_effort=None, temperature=None, max_tokens=None):
+            transport.efforts.append(reasoning_effort)
+            return ChatResult(content=replies.pop(0), finish_reason="stop", usage=TokenUsage())
+
+        async def chat_stream(self, *args, **kwargs):
+            await asyncio.sleep(0.4)  # the model thinks before its first token
+            async for event in answering.chat_stream(*args, **kwargs):
+                yield event
+
+    monkeypatch.setattr(app_mod, "llm", PlanningLLM())
+    raw: list[bytes] = []
+
+    def capture(request: httpx.Request) -> httpx.Response:
+        response = transport.handler(request)
+        raw.append(response.content)
+        return response
+
+    started = time.monotonic()
+    content, events = run_pipe(None, transport=httpx.MockTransport(capture),
+                               body_extra={"model": RESEARCH_MODEL},
+                               user={"id": "u1", "valves": {"product": "z/OS", "version": "3.1"}})
+    assert time.monotonic() - started < 30.0
+    (body,) = raw
+    first_token = body.index(b'"content"')
+    assert body[:first_token].count(b": keepalive\n\n") >= 2
+    assert b": keepalive" not in body[first_token:]
+    frames = [json.loads(line[len(b"data: "):]) for line in body.split(b"\n")
+              if line.startswith(b"data: {")]
+    assert [f["progress"] for f in frames if "progress" in f] == [
+        {"step": 1, "kind": "search", "state": "done"},
+        {"step": 2, "kind": "planning", "state": "done"},
+        {"step": 3, "kind": "answering", "state": "started"},
+    ]
+    finish = [f for f in frames if f.get("choices") and f["choices"][0].get("finish_reason")]
+    assert finish[-1]["choices"][0]["research_searches"] == len(searches) == 2
+    assert len(searches) <= app_mod.settings.research_max_searches
+    assert transport.efforts == ["low", "medium"]
+    assert content == f"Reissue the command.\n\n**Citations:**\n- {CITE_A}"
+    assert _final_status(events) == f"{SOURCE_MATCHED} · Research mode: 2 searches"
+    shown = content + json.dumps(events)
+    assert "keepalive" not in shown and "progress" not in shown
+
+
 # --- Pasted images -----------------------------------------------------------
 # Temporary chats only, default off (RAG_CHAT_IMAGES=true turns it on).
 

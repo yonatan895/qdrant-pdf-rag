@@ -1267,8 +1267,10 @@ def test_stalled_upload_ends_at_the_deadline_and_releases_budget_and_slot(env, c
     _run(main)
 
 
+@pytest.mark.parametrize("switches_on", [False, True])
 @pytest.mark.parametrize("during", ["plan", "read"])
-def test_tool_research_disconnect_cancels_the_stage_and_the_next_request_is_served(env, during):
+def test_tool_research_disconnect_cancels_the_stage_and_the_next_request_is_served(env, during,
+                                                                                   switches_on):
     """A client that leaves during a planning call or a read of the tool-research stage
     (ADR-0017): the wait is cancelled, no further planning call or read is made, the answer
     model is never called, slot and bytes are released once, and an ordinary chat follows."""
@@ -1334,7 +1336,10 @@ def test_tool_research_disconnect_cancels_the_stage_and_the_next_request_is_serv
         async with _serving(env, search, planner):
             for name, value in {"zowe_mcp_enabled": True, "zowe_mcp_pipe_secret": _PIPE_SECRET,
                                 "tool_research_enabled": True,
-                                "tool_research_tools": "dataset_read"}.items():
+                                "tool_research_tools": "dataset_read",
+                                # Every other switch of the research train on, or off.
+                                "research_mode_enabled": switches_on,
+                                "chat_stream_progress_enabled": switches_on}.items():
                 env.setattr(app_mod.settings, name, value)
             env.setattr(app_mod, "zowe_mcp", bridge)
             env.setattr(app_mod, "tool_catalogue", ("dataset_read",))
