@@ -675,6 +675,44 @@ async def test_a_damaged_or_reordered_tombstone_point_never_refuses_serving(dama
     assert getattr(generation, "retirement", None) == expected
 
 
+@pytest.mark.anyio
+@pytest.mark.parametrize("state", ["retiring", "retired"])
+async def test_a_probe_fault_on_the_tombstoned_build_read_is_not_cached_and_recovery_signals(
+        monkeypatch, state, caplog):
+    """Both serving-gate rules on one read: the publication record and the tombstone come from
+    one retrieve, so a store fault there is a probe fault (never cached as a refusal for
+    requests) and no signal, and once the store recovers the request serves the build and
+    signals its tombstone."""
+    import logging
+
+    from tests.fakes import FaultingAliasQdrant, retirement_tombstone
+
+    s = _settings()
+    qd, physical = _published_store(s, fault="publication")
+    control = physical + "__completions"
+    qd.tombstones[control] = retirement_tombstone(s.qdrant_collection, physical, state=state)
+    gate = _frozen_gate(monkeypatch, ttl_s=300.0)
+    assert isinstance(qd, FaultingAliasQdrant)
+
+    with caplog.at_level(logging.WARNING):
+        probed = await gate.generation(qd, s, RULES, fresh=True)
+    assert (probed.outcome, probed.details, probed.fault) == ("unknown", ("build_control",), True)
+    assert probed.retirement is None and qd.faulted == 1
+    assert _signals(caplog) == [], "a faulted read signals nothing"
+
+    qd.fault = None
+    before = qd.reads
+    with caplog.at_level(logging.WARNING):
+        served = await gate.generation(qd, s, RULES)
+        again = await gate.generation(qd, s, RULES)
+    assert qd.reads > before, "the request validated for itself instead of reading the probe's fault"
+    assert (served.physical, served.outcome, served.servable) == (physical, "compatible", True)
+    assert (served.retirement, served.fault) == (state, False)
+    assert again is served
+    assert [e["state"] for e in _signals(caplog)] == [state], "one signal per validation"
+    assert not qd.writes
+
+
 def test_serving_read_surface_accepts_real_clients_and_rejects_writes(tmp_path):
     """Read-only credentials stay the runtime boundary; this pins the code-level one that the
     qa:typecheck checker enforces on real sync/async clients."""
