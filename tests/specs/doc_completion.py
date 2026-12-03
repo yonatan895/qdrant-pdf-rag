@@ -505,7 +505,7 @@ WITNESSES = {
     "lost-ledger-refresh": lambda s: _at(s, "u1") and s.ledger is None,
 }
 
-_LINEAGE = "draft issue: lineage read from a failed or foreign ledger record (not opened)"
+_LINEAGE = "#1425"
 
 CONFIGS = {
     # Edits, reverts and changes elsewhere; a crash after every step.
