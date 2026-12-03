@@ -1,14 +1,8 @@
 """Open WebUI contracts that run inside the pinned upstream image.
 
-Not a unit test (the file name keeps it out of default collection): it needs
-Docker and the Open WebUI image pinned by digest in images.txt. CI runs it in
-its own job, which pulls that digest first and refuses any skip. Locally, with
-the image present, run it under the heavy lock:
-
-  flock ~/.cache/agent-tmp/mainframe-rag-heavy.lock mfr-pytest <worktree> tests/openwebui_image_contracts.py
-
-Without Docker or the image it skips (never pulled here, about 1 GB).
-"""
+Not collected by default; needs Docker and the images.txt digest (never pulled here, ~1 GB),
+else it skips. CI runs it in its own job that refuses skips. Locally, under the heavy lock:
+  flock ~/.cache/agent-tmp/mainframe-rag-heavy.lock mfr-pytest <worktree> <this file>"""
 from __future__ import annotations
 
 import importlib.util
@@ -98,9 +92,8 @@ asyncio.run(main())
 
 
 def test_ca_trust_in_the_pinned_image_refuses_a_corrupt_bundle_and_makes_tls_work(tmp_path):
-    """As the init step runs it (read-only root, arbitrary UID, no network): a
-    dropped-line bundle exits 1 with the fixed text; with a good one httpx
-    (sign-in) and aiohttp (refresh) complete TLS to a server the IdP CA signed."""
+    # Runs as the init step does (read-only root, arbitrary UID, no network); httpx serves
+    # sign-in and aiohttp token refresh, so both must trust the IdP CA.
     image = _owui_image()
     ca_dir, trust, probe = tmp_path / "idp-ca", tmp_path / "trust", tmp_path / "probe"
     for d in (ca_dir, trust, probe):
@@ -168,14 +161,8 @@ asyncio.run(main())
 
 
 def test_pinned_role_mapping_needs_a_roles_claim_on_every_sign_in(tmp_path):
-    """docs/deploy.md (AD FS) relies on this v0.13.4 behaviour of
-    utils/oauth.py get_user_role, which the sign-in callback runs for an
-    existing user on every sign-in:
-    - no roles claim: an existing user KEEPS the stored role (an admin stays
-      admin); a new user is pending;
-    - a roles claim with no allowed or admin value (the always-issued baseline
-      `signed-in` only): HTTP 403, so the sign-in is refused;
-    - the claim is recomputed: an admin left with only docs-user becomes user."""
+    # docs/deploy.md (AD FS) relies on v0.13.4 get_user_role on every sign-in: no roles claim
+    # keeps the stored role (admin stays admin); a claim with no allowed value is a 403.
     image = _owui_image()
     probe = tmp_path / "probe"
     probe.mkdir()

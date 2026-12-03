@@ -1,21 +1,8 @@
-"""Executed real-browser contracts for the operator console.
+"""Shipped console.js/index.html in real Chrome against the real routes, asserted on the DOM.
 
-These tests run the SHIPPED `console.js` and `index.html` in a real Chrome
-against the real FastAPI console routes, with a scripted gateway-shaped LLM
-(tests/helpers_console_browser.py). Expected outcomes are asserted on the
-rendered DOM, the browser's persisted storage and the accessibility tree,
-never on source strings.
-
-Runtime: an already-installed Chrome for Testing + matching chromedriver
-(CONSOLE_BROWSER_CHROME / CONSOLE_BROWSER_CHROMEDRIVER, or the existing
-selenium-manager cache). Nothing is downloaded. Without a runtime the suite
-SKIPS - a skip is not a pass. Run: `pytest -m browser tests/console_browser_contracts.py`.
-The filename deliberately does not match `test_*.py`: default collection (the pinned
-CI selection policy in scripts/unit_evidence.py) never picks it up, so unit shards
-carry no browser skips; it runs only when named explicitly.
-
-Not covered here (see docs/console-contracts.md): other browsers, real
-screen readers, OS high-contrast/forced-colors, native browser zoom.
+Needs an installed Chrome for Testing + chromedriver; nothing is downloaded; without one it SKIPS.
+Not named test_*.py so default CI collection skips it: `pytest -m browser <this file>`.
+Not covered: docs/console-contracts.md.
 """
 
 from __future__ import annotations
@@ -117,7 +104,6 @@ def test_send_shows_provisional_then_verified_final(console, page):
         "return !!document.querySelector('.turn-assistant[data-state=streaming] .md p')",
         what="first token rendered",
     )
-    # While streaming: labelled provisional, no verification claim, Stop offered.
     assert "Provisional" in text(page, ".turn-assistant .state-provisional")
     assert "Verified" not in text(page, "#messages")
     assert page.eval("return document.getElementById('send-btn').getAttribute('aria-label')") == "Stop"
@@ -219,7 +205,6 @@ def test_midstream_failure_stays_incomplete_across_reload_export_and_reuse(conso
     assert "**Verification state:** generation_incomplete" in report
     assert "accepted" not in report and "**Verified citations" not in report
 
-    # Reused as conversation context, the cut-off answer is still qualified.
     console.llm.queue(("token", "Retry answer."), ("done",))
     send(page, "Please retry")
     wait_state(page, "complete")
@@ -261,7 +246,6 @@ def test_stop_keeps_partial_incomplete_and_stop_before_first_token_leaves_no_hus
     assert page.eval("return document.querySelectorAll('.turn-assistant').length") == 1
     (session,) = store(page)["sessions"].values()
     assert [t["role"] for t in session["turns"]] == ["user", "assistant", "user"]
-    # The unanswered question is visible as such after a reload, not silently lost.
     page.reload()
     page.wait("return document.querySelectorAll('#messages .turn').length==3")
     assert "No answer recorded" in text(page, "#messages")
@@ -418,13 +402,13 @@ def test_cross_tab_writes_are_reconciled_not_overwritten(console, page):
     send(page, "Question from B")
     wait_state(page, "complete", 2)
 
-    page.switch(tab_a)  # idle tab A learns about B's write without a reload
+    page.switch(tab_a)
     page.wait("return document.querySelectorAll('#messages .turn').length==4", what="A picks up B's turns")
     console.llm.queue(("token", "A again. "), ("gate", "ab"), ("done",))
     send(page, "Second from A")
     page.wait("return !!document.querySelector('.turn-assistant[data-state=streaming] .md p')")
 
-    page.switch(tab_b)  # B writes a brand-new incident while A's stream is open
+    page.switch(tab_b)
     page.click("#new-session-btn")
     page.wait("return !!document.querySelector('#messages .empty-state')")
     send(page, "Incident only B knows")
@@ -447,7 +431,6 @@ def test_cross_tab_writes_are_reconciled_not_overwritten(console, page):
 
 
 def test_list_item_continuation_lines_render_inside_their_item(console, page):
-    """Streamed and reloaded renders both keep source order."""
     answer = (
         "Depends on the reason.\n\n"
         "1. **If revoked:**\nRemove the suspension.\n"
@@ -477,8 +460,6 @@ def test_list_item_continuation_lines_render_inside_their_item(console, page):
 
 
 def test_pipe_tables_render_identically_to_the_server_subset(console, page):
-    """Streamed and reloaded GFM tables match the server renderer block for
-    block, including alignment, inline cells and inert hostile text."""
     from mainframe_rag.webui.routes import render_markdown_subset
 
     answer = (
@@ -543,9 +524,6 @@ def test_no_external_requests_and_no_csp_violations(console, page):
 
 
 def test_vendored_fonts_load_under_the_strict_csp(console, page):
-    """Every vendored face decodes and is usable from /ui/static under the
-    shipped CSP (fonts fall under default-src 'self'); a broken file, a wrong
-    path or a CSP block leaves the face unloaded."""
     faces = page.eval_async(
         "const done = arguments[arguments.length - 1];"
         "const specs = ['400 16px \"IBM Plex Sans\"', 'italic 400 16px \"IBM Plex Sans\"',"
@@ -608,9 +586,7 @@ INSECURE_HOST = "console.test"
 
 @pytest.fixture
 def insecure_page(console):
-    """The console served over plain http from a non-localhost name: not a
-    secure context, so the async Clipboard API does not exist (the shape of
-    a console reached at http://<host>:8080 instead of the OAuth Route)."""
+    """Plain http from a non-localhost name: not a secure context, so there is no Clipboard API."""
     console.llm.reset()
     assert RUNTIME is not None
     b = Browser(*RUNTIME, extra_args=(f"--host-resolver-rules=MAP {INSECURE_HOST} 127.0.0.1",))
@@ -622,7 +598,6 @@ def insecure_page(console):
 
 
 def read_clipboard(b: Browser) -> str:
-    """What a real paste yields: Ctrl+V into the emptied composer."""
     b.eval("document.getElementById('message').value = ''")
     b.type("#message", "\ue009v\ue000")  # WebDriver CONTROL down, v, release all
     return b.eval("return document.getElementById('message').value")
@@ -685,7 +660,7 @@ def test_clear_all_is_two_step_erases_everywhere_and_next_send_works(console, pa
     page.wait("return document.querySelectorAll('#messages .turn').length==2")
     page.switch(tab_a)
 
-    page.click("#clear-history-btn")  # first press only arms
+    page.click("#clear-history-btn")
     assert "Confirm" in text(page, "#clear-history-btn")
     assert "Erase me please" in page.eval("return localStorage.getItem(arguments[0])", STORE_KEY)
     page.click("#clear-history-btn")
@@ -694,7 +669,7 @@ def test_clear_all_is_two_step_erases_everywhere_and_next_send_works(console, pa
     assert "Erase me" not in page.eval("return document.body.innerText")
     wait_status(page, "All saved incidents were erased")
 
-    page.switch(tab_b)  # the other tab follows the erase instead of resurrecting it
+    page.switch(tab_b)
     page.wait("return !!document.querySelector('#messages .empty-state')", what="tab B cleared")
     page.switch(tab_a)
     send(page, "After the erase")
@@ -846,9 +821,7 @@ def test_reasoning_effort_choice_reaches_the_model_and_survives_reload(console, 
 
 
 def test_console_offers_only_served_efforts_and_explains_a_refused_stale_choice(console, browser, monkeypatch):
-    """Qwen3.8's template accepts low/medium/xhigh. A stale saved High keeps
-    the server default, Extra high reaches the model verbatim, and a choice the
-    deployment stopped offering after page load shows its own fixed message."""
+    """Qwen3.8's template accepts only low/medium/xhigh: a stale saved High keeps the default."""
     from mainframe_rag.agent import app as app_mod
 
     monkeypatch.setattr(app_mod.settings, "llm_reasoning_efforts", "low,medium,xhigh")
@@ -879,8 +852,6 @@ def test_console_offers_only_served_efforts_and_explains_a_refused_stale_choice(
 
 
 def test_answer_status_reads_before_the_answer_it_qualifies(console, page):
-    """Accepted answers carry a source-matched header chip; an unverified answer's warning
-    sits above its text, both when streamed and after reload."""
     send(page, "What is IEA500I?")
     wait_state(page, "complete")
     console.llm.queue(("token", "Reissue the command after initialization completes."), ("done",))
@@ -1006,8 +977,7 @@ navigator.locks.request = (name, ...args) => {
 
 
 def _cross_tab_stream(page, console) -> tuple[str, str, str]:
-    """Tab A is streaming one turn; tab B opens the same console. Returns
-    (tab A, tab B, the store snapshot both tabs saw)."""
+    """Tab A streams one turn, tab B opens the console; returns (tab A, tab B, shared snapshot)."""
     tab_a = page.handle()
     console.llm.queue(("token", "Concurrent answer. "), ("gate", "tab-race"), ("done",))
     send(page, "Concurrent incident")
@@ -1021,9 +991,8 @@ def _cross_tab_stream(page, console) -> tuple[str, str, str]:
 
 @pytest.mark.parametrize("action", ["rename", "delete", "send"])
 def test_web_locks_serialize_cross_tab_writes_against_the_stream(console, page, action):
-    """One stream in tab A and one write in tab B: the store barrier keeps B's
-    mutation behind A's completion (rename/delete), and B's send is refused
-    while A holds the turn lock, then succeeds once the turn is persisted."""
+    """B's rename/delete waits for A's completion; B's send is refused while A holds the turn
+    lock, then succeeds once the turn is persisted."""
     tab_a, tab_b, snapshot = _cross_tab_stream(page, console)
     if action == "send":
         before = len(console.llm.requests)
@@ -1141,10 +1110,8 @@ def _composer_notice(b: Browser) -> str:
 
 
 def test_a_stale_tab_view_waits_for_the_newest_revision_before_writing(console, page):
-    """Chrome refreshes another tab's localStorage copy asynchronously. Tab A's
-    view is frozen at the pre-delete store while tab B deletes an incident
-    under the lock; A's next write must wait for the newer revision and apply
-    to it, never write back the deleted incident."""
+    """Chrome refreshes another tab's localStorage copy asynchronously: A's stale view must
+    not write back the incident B deleted."""
     tab_a, tab_b = _legacy_store_in_two_tabs(console, page)
     page.switch(tab_a)
     page.eval(_STALE_VIEW)
@@ -1168,9 +1135,6 @@ def test_a_stale_tab_view_waits_for_the_newest_revision_before_writing(console, 
 
 @pytest.mark.parametrize("cause", ["copy_still_stale", "lock_query_fails"])
 def test_an_unverifiable_copy_fails_closed_with_a_notice_and_the_next_action_works(console, page, cause):
-    """A copy still behind the newest revision mark after the bounded wait, or
-    a failing navigator.locks.query(), refuses the write: the other tab's
-    delete survives, a fixed notice is shown, and nothing crashes."""
     tab_a, tab_b = _legacy_store_in_two_tabs(console, page)
     page.switch(tab_a)
     if cause == "copy_still_stale":
@@ -1214,9 +1178,6 @@ UNSAVED_TEXT = (
 
 @pytest.mark.parametrize("next_action", ["send", "switch"])
 def test_a_refused_completion_stays_visible_unsaved_until_the_next_change(console, page, next_action):
-    """The completion save is refused (stale copy): the finished answer stays
-    on screen as `unsaved` with its own notice and a working Copy, is never
-    stored, survives a re-render, and goes on the next send or incident switch."""
     tab_a = page.handle()
     console.llm.queue(("token", "Unsaved answer text. "), ("gate", "unsaved"), ("done",))
     send(page, "Question whose answer is refused")
@@ -1276,8 +1237,7 @@ def test_a_refused_completion_stays_visible_unsaved_until_the_next_change(consol
 
 
 def test_an_absent_store_after_the_wait_is_written_not_refused(console, page):
-    """Site data cleared in another tab leaves the key absent while that tab
-    still holds the newest mark: the next write proceeds after the wait."""
+    """Site data cleared in another tab: key absent, newest mark held; the write proceeds."""
     tab_a = page.handle()
     send(page, "Before the clear")
     wait_state(page, "complete")
@@ -1374,7 +1334,6 @@ def test_clear_all_erases_previous_persisted_data_after_memory_fallback(console,
 
 
 def test_supplied_excerpts_expand_as_data_for_current_response_only(console, page, monkeypatch):
-    """Excerpts render hostile markup as text and show unknown version and omission status."""
     from mainframe_rag.agent import app as app_mod
 
     hostile = '<script>window.__pwned=1</script><img src="http://x.invalid/a">'
@@ -1407,14 +1366,12 @@ def test_supplied_excerpts_expand_as_data_for_current_response_only(console, pag
     page.click(".evidence-view > summary")
     assert page.eval("return document.querySelector('.evidence-view').open") is False
 
-    # Never persisted: the stored turn and the export carry no excerpt text.
     raw = page.eval("return window.localStorage.getItem(arguments[0])", STORE_KEY)
     assert "window.__pwned" not in raw and "Second excerpt." not in raw
     page.click("#export-btn")
     page.wait("return window.__exports && window.__exports.length==1", what="export")
     assert "Second excerpt." not in page.eval("return window.__exports[0]")
 
-    # Reload: older history falls back to explicit unavailability.
     page.reload()
     page.wait("return document.querySelectorAll('#messages .turn-assistant').length==1")
     assert page.eval("return document.querySelector('.evidence[data-evidence=unavailable]') !== null")
@@ -1470,7 +1427,6 @@ def _reach(b: Browser, css: str) -> str:
 
 
 def _answered(console, browser, monkeypatch, outcome: str = "ok", rating: str = "") -> _RecordingFeedback:
-    """Feedback-enabled console with one complete answer, optionally one rating drafted."""
     feedback = _with_feedback(console, browser, monkeypatch, outcome)
     send(browser, "What is IEA500I?")
     wait_state(browser, "complete")
@@ -1529,13 +1485,13 @@ def test_typing_in_a_rating_comment_survives_a_turn_completing(console, browser,
     send(browser, "Again")
     browser.wait("return !!document.querySelector('.turn-assistant[data-state=streaming] .md p')")
     browser.type(_reach(browser, FIRST_RATING + " .feedback-comment"), "half a sen")
-    console.llm.release("second")  # completion rebuilds every article
+    console.llm.release("second")
     wait_state(browser, "complete", 2)
     assert browser.eval(
         "var a=document.activeElement;return [a.classList.contains('feedback-comment'), a.selectionStart,"
         " a.closest('[data-feedback-for]')===document.querySelector(arguments[0])]", FIRST_RATING,
     ) == [True, len("half a sen"), True]
-    browser.keys(*"tence")  # keystrokes after the rebuild land in the same field
+    browser.keys(*"tence")
     assert browser.eval("return document.querySelector(arguments[0]+' .feedback-comment').value",
                         FIRST_RATING) == "half a sentence"
 
@@ -1559,7 +1515,7 @@ def _wait_reached(feedback, n=1):
     import time
 
     deadline = time.monotonic() + 15
-    while len(feedback.ratings) < n:  # the request reached the (gated) client
+    while len(feedback.ratings) < n:
         assert time.monotonic() < deadline, "rating never reached the client"
         time.sleep(0.02)
 
@@ -1569,9 +1525,9 @@ def test_a_rebuild_during_an_in_flight_rating_keeps_the_live_box_truthful(consol
     feedback.gate.clear()
     browser.click(_reach(browser, FIRST_RATING + " .feedback-submit"))
     _wait_reached(feedback)
-    send(browser, "Again")  # rebuilds the articles while the rating is pending
+    send(browser, "Again")
     wait_state(browser, "complete", 2)
-    assert browser.eval(LOCKS_JS, FIRST_RATING) == LOCKED  # the rebuilt box is locked too, from the state
+    assert browser.eval(LOCKS_JS, FIRST_RATING) == LOCKED
     feedback.gate.set()
     browser.wait("return document.querySelector(arguments[0]+' .feedback-status').textContent===arguments[1]",
                  FIRST_RATING, UNKNOWN_TEXT, what="failure shown in the live box")
@@ -1591,7 +1547,7 @@ def test_keyboard_send_keeps_focus_in_its_box_through_failure_and_success(consol
                  FIRST_RATING, what="failure shown")
     assert browser.eval(on_submit, FIRST_RATING) is True
     feedback.outcome = "ok"
-    browser.keys("ENTER")  # retry from the keyboard, no tabbing back
+    browser.keys("ENTER")
     browser.wait("return document.querySelector(arguments[0]).textContent === 'Rated: bad'", FIRST_RATING,
                  what="rated on retry")
     _wait_reached(feedback, 2)
@@ -1604,7 +1560,7 @@ def test_focus_on_the_page_is_never_pulled_into_a_settling_box(console, browser,
     feedback.gate.clear()
     browser.click(_reach(browser, FIRST_RATING + " .feedback-submit"))
     _in_flight(browser, FIRST_RATING)
-    browser.eval("document.activeElement.blur()")  # the operator clicks blank page space
+    browser.eval("document.activeElement.blur()")
     feedback.gate.set()
     browser.wait("return document.querySelector(arguments[0]+' .feedback-status').textContent.length>0",
                  FIRST_RATING, what="failure shown")
@@ -1614,15 +1570,13 @@ def test_focus_on_the_page_is_never_pulled_into_a_settling_box(console, browser,
 def test_controls_are_locked_while_a_rating_is_in_flight_and_the_sent_rating_is_shown(
     console, browser, monkeypatch
 ):
-    """What the console shows and saves is exactly what was sent: no edit can
-    slip into the draft between the request and its 201."""
+    """No edit can slip into the draft between the request and its 201."""
     feedback = _answered(console, browser, monkeypatch, rating="good")
     browser.type(_reach(browser, FIRST_RATING + " .feedback-comment"), "SENT")
     feedback.gate.clear()
     browser.click(_reach(browser, FIRST_RATING + " .feedback-submit"))
     _in_flight(browser, FIRST_RATING)
     assert browser.eval(LOCKS_JS, FIRST_RATING) == LOCKED
-    # Edits while locked change nothing.
     browser.click(_reach(browser, RATING.format("bad")))
     browser.click(_reach(browser, FIRST_RATING + ' .feedback-reasons input[value="wrong"]'))
     assert browser.eval(
@@ -1655,15 +1609,14 @@ def test_a_settling_send_never_moves_focus_out_of_another_answers_box(console, b
                  what="A's failure shown")
     assert browser.eval("return document.activeElement === document.querySelector(arguments[0]+' .feedback-comment')",
                         box_b) is True
-    browser.keys("SPACE")  # the next keystroke lands in B and never resends A
+    browser.keys("SPACE")
     assert browser.eval("return document.querySelector(arguments[0]+' .feedback-comment').value", box_b) == "typing in B "
     assert len(feedback.ratings) == 1
 
 
 def test_focus_on_a_rated_box_survives_a_rebuild_and_unrated_boxes_take_no_focus(console, browser, monkeypatch):
     _answered(console, browser, monkeypatch)
-    # An unrated box is not itself focusable: clicking its blank area saves no
-    # control that a rebuild could later move focus onto.
+    # Unfocusable, so a click on its blank area leaves no control a rebuild could refocus.
     assert browser.eval("return document.querySelector(arguments[0]).hasAttribute('tabindex')", FIRST_RATING) is False
     console.llm.queue(("token", "Second answer. "), ("gate", "second"), ("token", FINAL_ANSWER), ("done",))
     send(browser, "Again")

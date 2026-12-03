@@ -1,16 +1,7 @@
 """The external commands the gap's shell scripts call, and where the kit image gets each.
 
-GitLab CI and the bastion run the gap scripts in the dev kit image (ADR-0009 §8), whose
-command set is fixed by its recipe. ``scan()`` derives the commands from the scripts;
-``KIT_COMMANDS`` records which provider supplies each in the image.
-
-The scan is a small POSIX-sh tokenizer, not a full parser: it reads every word in
-command position (line start, after ``; & && || | ( ! { then do else elif if while
-until``, after ``$(`` and backquotes, and after ``exec``, ``command`` and ``xargs``),
-skips heredoc bodies, case patterns, assignments, redirections and the scripts' own
-functions, and also takes each word a ``for`` loop hands to ``command -v``. Anything it
-reads that is not a plain command name (``$var``, paths) is ignored, so a script that
-runs a tool through a variable must also probe it by name (``command -v tool``).
+``scan()`` reads words in command position with a small POSIX-sh tokenizer and ignores non-names
+(``$var``, paths): a script running a tool through a variable must probe it with ``command -v``.
 """
 from __future__ import annotations
 
@@ -20,8 +11,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 
-# The scripts that run inside the kit image: the bastion's operator scripts, the gap's
-# import and kit scripts, and the image's own helpers.
+# Scripts that run inside the kit image.
 SCRIPT_GLOBS = ("scripts/airgap/*.sh", "scripts/devkit/*.sh", "scripts/gap/*.sh", "images/devkit/bin/*")
 
 BUILTINS = frozenset([
@@ -40,14 +30,9 @@ ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 FUNCTION = re.compile(r"^\s*(?:function\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*\(\s*\)", re.MULTILINE)
 HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
 
-# Provider kinds:
-#   rpm:<name>      an RPM in images/devkit-packages.txt or the pinned base's rpmdb
-#                   (licenses/ubi9-python-314-minimal.rpms.txt); the contract checks
-#                   that this RPM owns the command's path in the image
-#   tool:<pin>      a binary the recipe installs from a pin (scripts/tools/<pin>-pin.txt
-#                   or images/devkit/agents/<pin>-pin.txt) into /usr/local/bin
-#   kit-bin         a helper the image copies from images/devkit/bin/
-#   app-root        the base image's Python environment, /opt/app-root/bin
+# Provider kinds: rpm:<name> (an RPM in images/devkit-packages.txt or the base rpmdb that must
+# own the command's path), tool:<pin> (a pinned binary in /usr/local/bin), kit-bin (copied from
+# images/devkit/bin/), app-root (the base image's /opt/app-root/bin).
 KIT_COMMANDS: dict[str, str] = {
     "awk": "rpm:gawk",
     "base64": "rpm:coreutils-single",
@@ -129,7 +114,6 @@ def _is_shell(path: Path) -> bool:
 
 
 def _strip_heredocs(text: str) -> str:
-    """Drop heredoc bodies (their lines are data, not commands)."""
     out: list[str] = []
     ends: list[tuple[str, bool]] = []
     for line in text.split("\n"):
@@ -146,8 +130,7 @@ def _strip_heredocs(text: str) -> str:
 
 
 def _substitutions(text: str) -> list[str]:
-    """The bodies of every ``$(...)`` and backquoted command substitution, nested ones
-    included; ``$((...))`` arithmetic is skipped."""
+    """Bodies of every ``$(...)`` and backquote substitution, nested included; not ``$((...))``."""
     bodies: list[str] = []
     i = 0
     while i < len(text):

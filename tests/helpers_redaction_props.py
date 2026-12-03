@@ -1,15 +1,8 @@
 """Shared property tests: no secret survives a truncation cut.
 
-The oracle is whole-text screening of the untruncated input: a canary that
-screen redacts must not appear in a truncated or windowed result, whole or as
-any `FRAGMENT`-character slice. A canary it leaves visible is a pattern limit
-and is not checked.
-
-The strategies draw structural parameters (secret family, line end, record
-width, multibyte edges, cut offset) so the cut lands near the key, separator
-and value; a uniformly random cut would almost never land there. The suites
-drive the real tool paths through their existing fakes (FakeFTP for the z/OS
-bridge, FakeGitLab for the GitLab gateway).
+Oracle: a canary the whole-text screen of the untruncated input redacts must not appear in a cut
+result, whole or as any FRAGMENT-character slice. Strategies draw structural parameters so cuts
+land near the key, separator and value, where a uniformly random cut almost never lands.
 """
 
 from __future__ import annotations
@@ -24,13 +17,11 @@ from hypothesis import strategies as st
 # 6-character run of them in a result can only come from a planted secret.
 CANARY_ALPHABET = "QXJZqxjz"
 FRAGMENT = 6
-E_ACUTE = b"\xc3\xa9"  # U+00E9, two UTF-8 bytes
-EURO = b"\xe2\x82\xac"  # U+20AC, three UTF-8 bytes
+E_ACUTE = b"\xc3\xa9"
+EURO = b"\xe2\x82\xac"
 
 
 def property_settings(max_examples: int, deadline_ms: int = 5000) -> settings:
-    """Deterministic and bounded: the same examples on every run (no example
-    database), a per-example time budget, no health check suppressed."""
     return settings(
         max_examples=max_examples, derandomize=True, database=None, deadline=deadline_ms
     )
@@ -41,7 +32,7 @@ class Family:
     """A secret shape; `{v}` is the canary and a newline a line end."""
 
     template: bytes
-    spans_lines: bool  # the key and the value sit on different lines
+    spans_lines: bool
 
 
 FAMILIES: dict[str, Family] = {
@@ -65,17 +56,15 @@ FAMILIES: dict[str, Family] = {
 }
 SAME_LINE = tuple(name for name, family in FAMILIES.items() if not family.spans_lines)
 PEM_LABELS = (b"", b"RSA ", b"EC ", b"OPENSSH ", b"ENCRYPTED ")
-# What precedes the secret on its first line: nothing, multibyte characters,
-# a short record, or a record longer than the bridge's tail lookbehind.
+# Lead-ins on the secret's line; X * 5000 is longer than the bridge's tail lookbehind.
 LEADS = (b"", E_ACUTE + EURO + b" ", b"X" * 120 + b" ", b"X" * 5000 + b" ")
 SHORT_LEADS = LEADS[:3]
 LINE_ENDS = (b"\n", b"\r\n", b"\r")
 
 
 def screen_coverage(screen: Callable[[bytes], str]) -> dict[str, str]:
-    """For each key/value family, the line ends (`L` LF, `W` CRLF, `R` CR)
-    under which `screen` (a surface's whole-text screen) redacts the value.
-    A family no surface covers is vacuous in that surface's properties."""
+    """Per key/value family, the line ends (`L` LF, `W` CRLF, `R` CR) under which `screen`
+    redacts the value; a family no surface covers is vacuous in that surface's properties."""
     value = "QXJZqxjzQXJZ"
     out: dict[str, str] = {}
     for name, family in FAMILIES.items():
@@ -101,7 +90,6 @@ def canaries(min_size: int = 12, max_size: int = 24) -> st.SearchStrategy[str]:
 def kv_secrets(
     draw: st.DrawFn, families: Sequence[str], eol: bytes, leads: Sequence[bytes] = LEADS
 ) -> Secret:
-    """One key/value-shaped secret from `families` with line end `eol`."""
     name = draw(st.sampled_from(sorted(families)))
     value = draw(canaries())
     raw = draw(st.sampled_from(leads)) + FAMILIES[name].template.replace(b"{v}", value.encode())
@@ -145,9 +133,8 @@ def cut_offsets(draw: st.DrawFn, secret: Secret) -> int:
 def filler(
     size: int, *, width: int = 40, eol: bytes = b"\n", multibyte: bool = False, tag: str = "log"
 ) -> bytes:
-    """Exactly `size` bytes of numbered `width`-byte lines (the last one may
-    be cut short), optionally with multibyte characters at each line's edges.
-    No canary letter appears in it."""
+    """Exactly `size` bytes of numbered `width`-byte lines (the last may be cut short),
+    optionally with multibyte edges; no canary letter appears in it."""
     first, last = (E_ACUTE, EURO) if multibyte else (b"", b"")
     out = bytearray()
     number = 0

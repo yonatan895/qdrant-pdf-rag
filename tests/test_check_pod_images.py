@@ -198,7 +198,6 @@ def test_service_container_cannot_be_replaced_by_same_named_init_container():
 
 
 def test_openwebui_proxy_role_is_bound_to_its_own_container_of_the_same_deployment():
-    """ADR-0007 E1: the nginx sidecar is verified by its own digest, independently of Open WebUI."""
     document = rollout("Deployment", name="rag-openwebui", container="openwebui")
     proxy_repo = "reg.internal/nginxinc/nginx-unprivileged"
     proxy = {"name": "proxy", "image": f"{proxy_repo}:1.30.6-alpine"}
@@ -235,7 +234,6 @@ def test_oauth_proxy_requires_its_own_container_status():
     ("zos_bridge", "Deployment", "rag-mcp-ftp", "bridge", "agent"),
 ], ids=["openobserve", "openwebui", "feedback", "splunk_gateway", "zos_bridge"])
 def test_role_is_bound_to_its_own_workload_and_container(role, kind, name, container, other_role):
-    """ADR-0006/0007/0008: a same-image container or workload under another name never satisfies a role."""
     document = rollout(kind, name=name, container=container)
     assert check(document, role=role) == []
     assert check(document, role=role, digest=OTHER) == [

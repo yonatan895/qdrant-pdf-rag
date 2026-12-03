@@ -1,10 +1,7 @@
 """Shared test doubles; never imported by src/.
 
-Pure builders (hits, points, settings, HTTP envelopes) are safe to reuse
-everywhere. Behavior-pinning knobs (batch vs fallback, str vs ChatResult,
-digest chars) stay explicit arguments, so each call site names the path it
-locks and a shared-helper change cannot silently flip a fallback pin into a
-success pin.
+Behavior-pinning knobs (batch vs fallback, str vs ChatResult, digest chars) stay explicit
+arguments so a shared-helper change cannot silently flip a fallback pin into a success pin.
 """
 
 from __future__ import annotations
@@ -86,9 +83,8 @@ def make_hit(
 
 
 def make_evidence(cites: list[str] | set[str]) -> PromptEvidence:
-    """Parser-test manifest double: prompt labels follow the given order for a
-    list, sorted order for a set. Only `cite` and `prompt_index` are read by
-    parse_answer; identity fields are synthetic."""
+    """Parser-test manifest double: prompt labels follow list order, or sorted order for a set.
+    Only `cite` and `prompt_index` are read by parse_answer; identity fields are synthetic."""
     ordered = cites if isinstance(cites, list) else sorted(cites)
     return PromptEvidence(
         entries=tuple(
@@ -221,11 +217,8 @@ class StreamResp:
 
 
 class TokenizerPostFake:
-    """Capturing POST double for VllmTokenizer tests.
-
-    count: returned {"count": N}; status/exc/payload override for
-    downgrade pins; capture dict records url/json/headers.
-    """
+    """Capturing POST double for VllmTokenizer tests: answers {"count": N}; status/exc/payload
+    override it for downgrade pins; `capture` records url/json/headers."""
 
     def __init__(
         self,
@@ -293,19 +286,9 @@ class HttpxStreamFake:
 
 
 class SlowOpenAIUpstream:
-    """Real-socket OpenAI-compatible chat upstream on 127.0.0.1.
-
-    Scripted per request kind (`stream` for `"stream": true` bodies, `post`
-    otherwise); each script is one of:
-      "length_reasoning_only" - reasoning deltas, no content, finish `length`
-      "stall"                 - accept the request, never answer
-      "token_then_stall"      - one content delta, then silence
-      "answer"                - a complete `stop` answer
-      "trickle"               - a reasoning delta every `step_s`, never finishing
-    It records every request body (parsed, and `raw` as the bytes that
-    crossed the socket) and notices when the client closes the
-    connection while the script is still running, which is how a real model
-    server learns that its caller gave up. No state is shared between instances."""
+    """Real-socket OpenAI-compatible chat upstream on 127.0.0.1, scripted per request kind
+    (`stream`/`post`): length_reasoning_only, stall, token_then_stall, answer or trickle. Records
+    every body (`raw` = socket bytes) and notices a client disconnect while a script runs."""
 
     ANSWER = (
         "Reissue the command.\n\nCitations:\n"
@@ -454,10 +437,9 @@ class SlowOpenAIUpstream:
 
 
 class NonPropagatingGateway:
-    """Real-socket stand-in for the model gateway's disconnect behavior: when the
-    caller leaves, a streamed request is cancelled upstream, a buffered
-    (`"stream": false`) request is not - the gateway keeps waiting for the
-    engine, as the pinned LiteLLM does. Forwards one request to `upstream`."""
+    """Real-socket gateway stand-in forwarding one request to `upstream`: when the caller leaves,
+    a streamed request is cancelled upstream but a buffered one keeps waiting for the engine, as
+    the pinned LiteLLM does."""
 
     def __init__(self, upstream):
         import threading
@@ -543,10 +525,8 @@ class NonPropagatingGateway:
 
 
 def manifest_envelope(settings, rules_v, completions, *, state=None, **manifest_overrides):
-    """Stored-manifest point payload for a chosen contract. Overrides apply
-    to the manifest model (e.g. embed_model_revision="rev-2" for drift);
-    `state` adds the envelope state field (None = pre-state payload, which
-    reads as committed)."""
+    """Stored-manifest point payload; overrides apply to the manifest model (e.g.
+    embed_model_revision="rev-2" for drift). `state=None` is a pre-state payload (committed)."""
     from mainframe_rag.ingest.representation import (
         _MANIFEST_KEY_PREFIX,
         build_manifest,
@@ -568,14 +548,9 @@ def manifest_envelope(settings, rules_v, completions, *, state=None, **manifest_
 
 
 class ServingManifestQdrant:
-    """Async Qdrant double serving one manifest envelope (or none).
-
-    envelope=None + points=True reads as legacy; points=False as empty;
-    explode=True raises on every call (transport failure → `unknown`).
-    Alias resolution reads the
-    configured name as a flat collection (no alias defined by this double),
-    so the served manifest envelope is the physical generation's own.
-    """
+    """Async Qdrant double serving one manifest envelope (or none): envelope=None reads as legacy
+    with points=True, empty with points=False; explode=True raises on every call (→ `unknown`).
+    No alias is defined, so the configured name resolves as a flat collection."""
 
     def __init__(self, envelope=None, points=True, explode=False):
         self.envelope = envelope
@@ -615,10 +590,8 @@ class ServingManifestQdrant:
 
 
 class ServingGateFake:
-    """Serving-generation gate double: one fixed generation, or
-    `physical=None` to bind to the configured collection (flat local
-    deployment). Gate/refusal tests use the real gate with a scripted Qdrant
-    double instead."""
+    """Serving-generation gate double: one fixed generation, or `physical=None` to bind to the
+    configured collection (flat local deployment)."""
 
     def __init__(self, physical=None, outcome="compatible", details=(), binding=None):
         self.physical = physical
@@ -657,13 +630,9 @@ def published_build(alias, physical, build_id="12345678-1234-4234-8234-123456789
 
 
 class AliasQdrant:
-    """Async Qdrant double for the serving gate: scripted aliases, physical
-    collections, and per-completions-collection manifest payloads.
-
-    `manifests` maps a completion collection name to its payload (or None),
-    `points` is the set of collections holding points. Reads are async,
-    like the agent's client (serving awaits only async readers).
-    """
+    """Async Qdrant double for the serving gate: scripted aliases, physical collections and
+    `manifests` (completion collection -> payload or None); `points` names collections holding
+    points. Reads are async, like the agent's client."""
 
     def __init__(self, aliases=None, manifests=None, points=(), publications=None):
         self.aliases = dict(aliases or {})
@@ -713,13 +682,9 @@ class AliasQdrant:
 
 
 class StoredChunksFake:
-    """Async read-only double of a data collection's stored points:
-    `retrieve` by id with a payload projection, and `scroll` with
-    the pinned server's semantics the neighbour lookup relies on (`must`
-    conditions by exact match or inclusive integer range, integer-UUID order,
-    `limit`, and a `next_page_offset` when more points match). No write
-    method exists. Every call is recorded; `before` is an async hook run
-    with the operation name before each call answers (raise or wait there)."""
+    """Async read-only double of stored points: `retrieve` with a payload projection, and `scroll`
+    with the pinned server's semantics (exact or inclusive-range `must`, integer-UUID order,
+    `limit`, `next_page_offset`). Calls are recorded; `before(op)` runs before each answer."""
 
     def __init__(self, payloads: dict[str, dict], before=None):
         self.payloads = dict(payloads)

@@ -14,11 +14,8 @@ sys.path.insert(0, str(REPO_ROOT))
 
 
 class _HermeticAsyncQdrant:
-    """Empty-store lifespan double: the agent lifespan reads the representation
-    manifest at startup, so unit tests must never depend on an ambient sim. Empty
-    reads as the `empty` outcome; tests that need a verdict patch
-    `qdrant_client.AsyncQdrantClient` themselves (their patch wins: fixtures
-    apply first). Integration-marked tests keep the real class."""
+    """Empty store: the lifespan reads the manifest at startup, so unit tests never hit a sim.
+    Tests needing a verdict patch AsyncQdrantClient themselves (fixtures apply first)."""
 
     def __init__(self, *a, **k):
         pass
@@ -42,10 +39,7 @@ def _hermetic_qdrant_client(monkeypatch, request):
 
 @pytest.fixture(autouse=True)
 def _private_colab_assignment_lock(request, tmp_path_factory, monkeypatch):
-    """Give each Colab controller test its own scripts/colab.py assignment-lock
-    directory (its controller subprocesses inherit it through the environment), so
-    tests neither serialize on nor collide with the host-wide
-    /tmp/mainframe-rag-colab-<uid> lock."""
+    # Per-test lock dir (subprocesses inherit it): never contend for the host-wide /tmp lock.
     if not request.module.__name__.rsplit(".", 1)[-1].startswith("test_colab"):
         return
     monkeypatch.setenv("COLAB_ASSIGNMENT_LOCK_DIR", str(tmp_path_factory.mktemp("colab-lock") / "assignment"))
@@ -110,8 +104,7 @@ from tests.fakes import (
 
 
 def _typed_point(pid: str, chunk_type: str, page: str, score: float = 1.0) -> models.ScoredPoint:
-    """_point with an overridden payload chunk_type/page so per-type BM25
-    boosts have something to read without diversify collapsing the pool."""
+    """_point with its own chunk_type/page, so diversify does not collapse the pool."""
     base = _point(pid, score)
     payload = dict(base.payload or {})
     payload["chunk_type"] = chunk_type
@@ -121,13 +114,9 @@ def _typed_point(pid: str, chunk_type: str, page: str, score: float = 1.0) -> mo
 
 @pytest.fixture
 def servable_representation_gate(monkeypatch):
-    """Servable gate for tests that drive the agent app over TestClient.
-
-    Request it from the test or client fixture: setup runs before the requesting
-    body, so lifespan keeps the fake instead of building a real gate that would
-    503 every request against the hermetic double. Not autouse (unlike
-    `_hermetic_qdrant_client`) so pure/tool tests never import the serving app;
-    gate/refusal and integration tests use the real gate."""
+    """Servable gate for TestClient tests; request it before the client fixture so the lifespan
+    keeps it (a real gate 503s against the hermetic double). Not autouse: pure tests never
+    import the serving app."""
     from mainframe_rag.agent import app as app_mod
     from tests.fakes import ServingGateFake
 
