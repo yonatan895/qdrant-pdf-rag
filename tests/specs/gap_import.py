@@ -64,8 +64,8 @@ Importer run `R` (`main` in the script; the step names are its `STEP`):
             else STOP; then by content (the `PROOF` index and `replay`; the
             same rule as `_replay_ledger` in `release.py`): the release with
             each patch under an exact heading of the ledger replayed in ledger
-            order must equal the tree outside the site layer, else STOP; then
-            `env-keys.diff` and `release-notes.diff`.
+            order as a three-way merge must equal the tree outside the site
+            layer, else STOP; then `env-keys.diff` and `release-notes.diff`.
   s7.mark   `MARK.tmp` then `mv -f` (atomic): base and tip.
   s7.ready  `summary`: IMPORT READY.
 Environment (not code): an operator who edits or commits on the unfinished
@@ -87,8 +87,9 @@ Abstractions (what the model cannot express)
   change) and half-absorbed (a wide patch whose second path upstream
   changed the same way: the pick applies, and step 6 drops that path's line
   from the re-applied section); patches do not depend on each other, so the
-  step-7 "does not apply" stop and the `--3way` replay fallback are never
-  reached.
+  step-7 "does not apply" stop is never reached. An unledgered change that
+  undoes part of a ledgered patch (step 4's revert takes it away) has no
+  kind.
 - Ledger headings come in four forms: exact; a near miss with `##`
   (`##GL#`, a blank or any other byte first, `###`, CRLF); a hidden
   `# GL#N <sha>` line with one `#`; and a text line `GL#N <sha>` with no
@@ -97,8 +98,8 @@ Abstractions (what the model cannot express)
   heading its path line is refused, after one its change is what step 7's
   content proof stops on. A non-exact heading's `- path:` lines belong to
   the section above it (the ledger rewrite copies section text).
-- Duplicate and unknown ledger shas, bundle verification, member and path
-  refusals, untracked files, the kept-name clash and the printed stash line
+- Duplicate, unknown and merge-commit ledger shas, bundle verification,
+  member and path refusals, untracked files, the kept-name clash and the printed stash line
   are refusals or output with no state the properties read: not modelled.
   Releases are linear and offered in order: the ancestry refusals of steps
   0 and 3 are not modelled.
