@@ -831,6 +831,7 @@ def test_healthz_store_fault_after_alias_read_does_not_refuse_later_requests(
 
     with caplog.at_level(logging.INFO):
         health = client.get("/healthz")
+        assert qd.faulted == 1, "the readiness probe met the fault"
         assert health.status_code == 503
         assert health.json()["representation"] == "unknown"
         qd.fault = None
@@ -849,7 +850,7 @@ def test_startup_store_fault_does_not_refuse_requests_after_recovery(monkeypatch
     monkeypatch.setattr(app_mod, "serving_gate", ServingGate(300.0))
 
     with TestClient(app_mod.app) as c:
-        assert qd.reads > 0 and qd.fault == "publication", "startup met the fault"
+        assert qd.faulted == 1, "startup met the fault"
         qd.fault = None
         resp = c.post("/v1/search", json={"query": "IEA500I"})
     assert resp.status_code == 200, resp.text

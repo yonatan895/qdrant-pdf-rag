@@ -683,7 +683,7 @@ class AliasQdrant:
 
 class FaultingAliasQdrant(AliasQdrant):
     """AliasQdrant whose one named read raises `ConnectionError` while `fault` names it; `reads`
-    counts every store read. Reads in resolution order: `alias`, `physical-exists`,
+    counts every store read and `faulted` every raised one. Reads in resolution order: `alias`, `physical-exists`,
     `manifest-exists`, `manifest` (or `legacy-scroll` when no manifest is stored),
     `control-aliases` (the alias lookup after the manifest read), `publication`."""
 
@@ -693,11 +693,13 @@ class FaultingAliasQdrant(AliasQdrant):
         super().__init__(*args, **kwargs)
         self.fault = fault
         self.reads = 0
+        self.faulted = 0
         self._manifest_read = False
 
     def _read(self, name):
         self.reads += 1
         if name == self.fault:
+            self.faulted += 1
             raise ConnectionError(f"{name} read failed: {self.SENTINEL}")
 
     async def get_aliases(self):

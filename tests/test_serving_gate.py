@@ -330,6 +330,7 @@ async def test_fresh_validation_store_fault_never_refuses_requests(monkeypatch, 
         probed = await gate.generation(qd, s, RULES, fresh=True)
     except ConnectionError:
         probed = None
+    assert qd.faulted == 1
     assert probed is None or (probed.outcome, probed.servable) == ("unknown", False)
 
     qd.fault = None
