@@ -1,17 +1,7 @@
-"""Citation shape enforcement.
+"""Citation shape enforcement: keep only well-formed citations from the hit set.
 
-The agent must emit citations as:
-    SA22-7592-05 z/OS MVS Initialization and Tuning Reference, IEASYSxx > LFAREA, p. 1-17
-(doc number, title, heading path, page). The page is the printed page label,
-or `PDF n` / `PDF n–m` physical pages when printed labels cannot locate the
-chunk; both share the `, p. <page>` tail. LLM output is filtered
-to citations that match the format AND appear in the retrieved hit set.
-
-The doc identifier is the IBM doc number when ingest found one, otherwise
-the filename stem (`tss-messages`). CITATION_LINE_RE only knows the IBM
-form, so every shape check also takes the supplied evidence's doc ids:
-a filename-stem citation is recognized, validated and rejected exactly
-like a doc-number one.
+Shape: `<doc id> <title>, <heading path>, p. <page>`. The doc id is an IBM doc
+number or a filename stem, so shape checks also take the supplied doc ids.
 """
 
 from __future__ import annotations
@@ -25,11 +15,8 @@ CITATION_LINE_RE = re.compile(
     r"(?P<heading>.+?),\s+p\.\s+(?P<page>.+?)\s*$"
 )
 
-# Horizontal whitespace only (`[^\S\r\n]`): `\s*` around a MULTILINE `^`
-# makes the scan polynomial in the number of newlines (ReDoS on a reply of
-# newlines). Every alternative is confined to one line, so the search is
-# linear; the optional `#` run is one group so two whitespace stars are never
-# adjacent (they backtrack quadratically on space floods).
+# ReDoS guard: horizontal whitespace only and no adjacent whitespace stars, so
+# the scan stays linear on newline or space floods.
 CITATIONS_HEADER_RE = re.compile(
     r"^[^\S\r\n]*(?:#{1,6}[^\S\r\n]*)?[*_`]*Citations?[*_`]*:[*_`]*[^\S\r\n]*$",
     re.IGNORECASE | re.MULTILINE,
@@ -39,40 +26,24 @@ _CITATION_ALIAS_HEADER_RE = re.compile(
     re.IGNORECASE,
 )
 
-# List markers as a discrete prefix (bullet/space or number + [.)] + space),
-# never a greedy char-set lstrip: "- **cite**" must strip only "- " so the
-# enclosing markup peels as whole pairs afterwards. Prose like "3.5 inches"
-# survives untouched.
+# A discrete marker prefix, not a char-set lstrip, so "- **cite**" leaves whole pairs.
 _MARKER_RE = re.compile(r"^(?:[-*•]\s+|\d+[.)]\s+|\[\d+\]:?\s*)+")
 
-# Enclosing markup peeled pairwise (with repetition, so **x** and __x__
-# resolve cleanly): bold, italic/underscore, inline code, quotes.
 _WRAP_CHARS = "`\"'*_"
-# Curly quotes wrap as open/close pairs, unlike the symmetric chars.
 _WRAP_PAIRS = {"\u201c": "\u201d", "\u2018": "\u2019"}
 
-# Pasted heading-path fragments: the model sometimes copies excerpt
-# boilerplate (related-document table rows, "About this document > Table
-# 1 ..." lists) into the answer as a standalone line. They are docno-led
-# and carry a " > " heading separator, but have no `, p. <page>` tail —
-# so they are not citations (handled above) yet read as one while
-# validating as nothing. Real prose either does not start with a docno
-# or ends with sentence punctuation; real citations are in `allowed`.
+# Docno-led heading-path fragments the model copies from excerpts: not
+# citations (no page tail) but read as one, so they are rejected too.
 _DOCNO_LED_RE = re.compile(r"^[A-Z]{2,4}\d{2}-\d{4}(?:-\d{2})?\s+\S")
 
-# A generic filename-stem identity (`tss-messages`, `evil_messages.v2`) that was
-# NOT supplied: one token joined by -, _ or . followed by the citation tail.
-# Prose does not start with such a token followed by `title, heading, p. <page>`.
+# An unsupplied filename-stem identity followed by the citation tail.
 _GENERIC_STEM_LED_RE = re.compile(r"^[A-Za-z0-9]+(?:[-_.][A-Za-z0-9]+)+\s+")
 
-# CITATION_LINE_RE after its doc id: title, heading path, page.
 _CITATION_TAIL_RE = re.compile(r"^\S.*?,\s+.+?,\s+p\.\s+.+?\s*$")
 
 
 def _known_doc_led(candidate: str, doc_ids: AbstractSet[str]) -> str | None:
-    """Remainder after a supplied doc id that leads `candidate`, else None.
-    Filename-stem ids have no fixed shape, so only ids actually supplied
-    in the prompt are recognized; prose never starts with one by accident."""
+    """Remainder after a supplied doc id that leads `candidate`, else None."""
     for doc_id in doc_ids:
         if doc_id and candidate.startswith(doc_id + " "):
             return candidate[len(doc_id) + 1 :]
@@ -80,14 +51,12 @@ def _known_doc_led(candidate: str, doc_ids: AbstractSet[str]) -> str | None:
 
 
 def is_citation_shaped(candidate: str, doc_ids: AbstractSet[str] = frozenset()) -> bool:
-    """Doc id, title, heading path, `, p. <page>` — for an IBM doc number
-    (CITATION_LINE_RE) or any supplied doc id (filename stems)."""
+    """Citation shape with an IBM doc number or any supplied doc id."""
     if CITATION_LINE_RE.match(candidate):
         return True
     rest = _known_doc_led(candidate, doc_ids)
     if rest is not None and _CITATION_TAIL_RE.match(rest):
         return True
-    # Unsupplied generic filename identity: still a citation attempt, never prose.
     led = _GENERIC_STEM_LED_RE.match(candidate)
     return led is not None and bool(_CITATION_TAIL_RE.match(candidate[led.end() :]))
 
@@ -98,17 +67,11 @@ def _is_docno_led_fragment(candidate: str, doc_ids: AbstractSet[str]) -> bool:
 
 
 def normalize_citation_line(line: str) -> str:
-    """Peel wrappers off a line to the bare citation candidate.
+    """Peel markers, quotes, markup, links and brackets to the bare citation candidate.
 
-    One normalizer for both citation paths (the Citations: list parser and
-    the answer-body scanner) so a wrapped fabricated cite can never be clean
-    in one path and leaked by the other. Peels list markers, blockquote '>',
-    enclosing pairs (** __ * ` " ' and curly quotes), angle brackets,
-    markdown links [x](url) and parentheses."""
+    Shared by both citation paths so a wrapped cite cannot pass one and leak via the other."""
     candidate = line.strip()
-    # Peel to a fixed point: a fixed depth would let a deeply wrapped cite
-    # escape. Every pass that changes the line removes characters, so the
-    # line's length bounds the loop.
+    # Fixed point (a fixed depth lets deep wrapping escape); each pass shrinks the line.
     for _ in range(len(candidate) + 1):
         before = candidate
         candidate = _MARKER_RE.sub("", candidate)
@@ -141,12 +104,7 @@ def extract_body_and_citations(
 ) -> tuple[str, list[str]]:
     """Separate prose from citations after Citations:, Sources: or References:.
 
-    Canonical Citations: blocks consume citation-shaped or bulleted lines;
-    citation shape includes supplied `doc_ids`, and an exact `allowed`
-    line is always a citation.
-    Alias blocks consume only citation-shaped lines; a header followed by prose
-    is retained with that prose. After a non-citation line or a blank past seen
-    cites, subsequent lines are preserved as answer prose.
+    Citations: also takes bulleted lines; alias headers only citation-shaped ones.
     """
     body_lines: list[str] = []
     raw_citation_lines: list[str] = []
@@ -200,12 +158,9 @@ def extract_citation_lines(
 def extract_trailing_citations(
     text: str, allowed: AbstractSet[str], doc_ids: AbstractSet[str] = frozenset()
 ) -> tuple[str, list[str]]:
-    """Separate a standalone bibliography tail, including unmapped attempts.
+    """Separate a standalone bibliography tail, unmapped attempts included, in order.
 
-    A changed page/heading must not hide eligible entries before it. Collect
-    attempts in emitted order; the caller still validates each against the
-    final supplied set. Blank lines and supported wrappers are tolerated,
-    while an ordinary prose line ends the scan.
+    The caller validates each; an ordinary prose line ends the scan.
     """
     lines = text.splitlines()
     attempts: list[str] = []
@@ -235,16 +190,9 @@ def valid_citations(
 def split_unauthorized_citations(
     text: str, allowed: AbstractSet[str], doc_ids: AbstractSet[str] = frozenset()
 ) -> tuple[str, list[str]]:
-    """Body-level citation hygiene, one predicate for strip and count.
+    """(kept_text, rejected): standalone citation lines not in the hit set, and fragments.
 
-    Returns (kept_text, rejected). Rejected entries are the normalized
-    standalone citation lines that are not in the hit set, plus docno-led
-    heading-path fragments. Same exact-match rule as valid_citations.
-
-    Operates on standalone citation lines only: a mid-sentence inline mention
-    ("refer to SA22-9999-99 ... for details") never matches the full line
-    shape and is deliberately left untouched — stripping mid-prose would
-    corrupt the answer."""
+    Mid-sentence mentions are left alone: stripping inside prose would corrupt the answer."""
     kept: list[str] = []
     rejected: list[str] = []
     for line in text.splitlines():
@@ -262,10 +210,7 @@ def split_unauthorized_citations(
 def strip_unauthorized_citations(
     text: str, allowed: AbstractSet[str], doc_ids: AbstractSet[str] = frozenset()
 ) -> str:
-    """Remove standalone citation-shaped lines not in the retrieved hit set.
-
-    Covers a fabricated cite quoted in the answer body, wrapped or not; the
-    trailing Citations: list is validated separately."""
+    """Remove standalone citation-shaped lines not in the retrieved hit set."""
     return split_unauthorized_citations(text, allowed, doc_ids)[0]
 
 

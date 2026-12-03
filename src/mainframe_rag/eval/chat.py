@@ -1,25 +1,7 @@
 """Multi-turn session A/B for follow-up query condensation (ADR-0004 / M5).
 
-The chat routes condense a follow-up turn into a standalone search query
-only when CHAT_CONDENSE_ENABLED is on (default off). Single-query retrieval
-evals cannot see that case: "How do I resolve this?" retrieves nothing alone,
-but after an identifier question it should retrieve the opener's manual
-section. Two arms over the dev golden set:
-
-  literal   - retrieve the follow-up text as-is (product behavior with the
-              flag off)
-  condensed - rewrite the follow-up with the agent's condense prompt through
-              the live reasoning model, then retrieve
-
-Per-arm recall@k / MRR come from `eval.retrieval.score_entry` so the
-relevance rule cannot diverge between instruments. Flipping the flag is a
-separate default-change decision (AGENTS.md).
-
-Live stack only (Qdrant + embedding model + reasoning model) and the golden
-dev set only, never the frozen holdout. Exit 1 when a query fails; no
-baseline gate. Run via `sh scripts/tools/run-task.sh eval:chat`.
-LLM_BASE_URL + LLM_MODEL_REASONING select the reasoning model; QDRANT_* /
-EMBED_* come from Settings.
+Arms `literal` (follow-up as-is) and `condensed` (rewritten by the live reasoning model)
+over the dev golden set, never the holdout, scored by `eval.retrieval.score_entry`.
 """
 
 from __future__ import annotations
@@ -72,9 +54,8 @@ def session_messages(entry: GoldenEntry) -> list[ChatMessage]:
 
 
 def arm_entry(entry: GoldenEntry, query: str) -> GoldenEntry:
-    """The follow-up is scored against the same relevant docs as its session
-    opener: condensation wins only when the topic (and its manual) survives
-    the rewrite."""
+    """Score the follow-up against its opener's relevant docs, so condensation
+    wins only when the topic survives the rewrite."""
     return GoldenEntry(
         id=f"{entry.id or entry.query}::{query}",
         query=query,

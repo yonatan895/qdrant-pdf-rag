@@ -1,20 +1,8 @@
-"""Serving-generation gate.
+"""Serving-generation gate: answer only from a generation whose contract was validated.
 
-The agent must answer only from a generation whose representation contract
-it validated. Two rules enforce that:
-
-- the configured `<collection>` name is resolved to the PHYSICAL generation
-  behind the alias (or the flat collection itself), and validation reads
-  that generation's own `<physical>__completions` contract — never the
-  alias-derived name, which could hold stale metadata for another physical;
-- validation is cached for a short TTL and each request binds to the
-  validated physical name it received, so an alias swap between validation
-  and retrieval can redirect a later request only after revalidation, never
-  an in-flight one.
-
-Readiness (`/healthz`) and request refusal share this boundary; the gate
-itself is read-only and raises nothing client-facing — callers map a
-non-servable `ServingGeneration` to their stable response.
+The alias resolves to its PHYSICAL generation and validation reads that physical's own
+`__completions` contract (alias-derived names can hold stale metadata). Each request binds
+to the physical it validated, so an alias swap never redirects an in-flight request.
 """
 
 from __future__ import annotations
@@ -36,18 +24,14 @@ from mainframe_rag.ingest.representation import (
 )
 from mainframe_rag.ports import AsyncQdrantReader
 
-# Outcomes a request may be served against (`resolve_serving_generation`
-# vocabulary). `empty` is deliberately absent: readiness keeps it as the
-# bootstrap state, but there is nothing to retrieve yet.
+# `empty` is absent: readiness accepts it as bootstrap, but there is nothing to retrieve.
 SERVABLE_OUTCOMES = ("compatible", "record_only_drift")
 
 
 @dataclass(frozen=True)
 class ServingGeneration:
-    """One validated serving target: the resolved physical collection (None
-    when nothing is published), its representation outcome, and the build
-    binding the gate validated as published or retained. `binding` is None
-    only for a generation that is not servable."""
+    """One validated serving target; `physical` is None when nothing is published and
+    `binding` is None only when not servable."""
 
     physical: str | None
     outcome: str
@@ -76,15 +60,13 @@ async def resolve_published_generation(
         if payload is not None and payload.get("record_type") != "publication-metadata":
             raise ValueError("invalid publication control record")
         if payload is None:
-            # No publication control: a pre-build (unbound) generation.
-            # Unsupported stored state, refused like any legacy layout.
+            # No publication control: an unbound pre-build generation, refused as legacy.
             return ServingGeneration(physical, "legacy", ("unbound_generation",))
         try:
             binding = decode_build_binding(payload, control)
         except UnboundGenerationError:
             return ServingGeneration(physical, "legacy", ("unbound_generation",))
-        # Publication may advance after representation validation. The
-        # already resolved old physical remains valid as a retained build.
+        # Publication may advance after validation; the resolved old physical stays valid as retained.
         require_published_binding(binding, settings.qdrant_collection, physical,
                                   {a.alias_name: a.collection_name for a in aliases.aliases})
     except Exception:  # noqa: BLE001 — fixed refusal, never upstream/storage text
@@ -93,17 +75,10 @@ async def resolve_published_generation(
 
 
 class ServingGate:
-    """TTL-cached alias resolution + contract validation.
+    """TTL-cached alias resolution and contract validation, single-flight on a miss.
 
-    Within the TTL every request receives the cached generation and stays
-    bound to the physical it validated; after it a fresh resolution replaces
-    the cache, so a rollback, degradation or recovery shows without a
-    restart. Refusals are cached too, so a degraded generation does not cost
-    a Qdrant round-trip per request. A failed resolution on the request path
-    is cached and re-raised for the TTL under the same rule; a failed
-    `fresh=True` validation is not recorded. Concurrent misses share one
-    validation (single-flight lock).
-    """
+    Refusals and request-path failures are cached for the TTL too (no Qdrant round-trip per
+    request); a failed `fresh=True` validation is not recorded."""
 
     def __init__(self, ttl_s: float) -> None:
         self._ttl_s = ttl_s
@@ -128,8 +103,7 @@ class ServingGate:
                 assert self._cached is not None
                 return self._cached
             if self._failure_is_fresh():
-                # Reset the traceback per hit: a re-raised object otherwise
-                # keeps every refusal's frames for the whole window.
+                # Reset the traceback, or the re-raised object keeps every refusal's frames.
                 assert self._failed is not None
                 raise self._failed.with_traceback(None)
         async with self._lock:
@@ -143,9 +117,7 @@ class ServingGate:
             try:
                 generation = await resolve_published_generation(client, settings, rules_v)
             except Exception as exc:
-                # Only a request-path failure is recorded: one probe meeting a
-                # store blip must not refuse every request for the TTL after
-                # the store is back.
+                # Record only request-path failures: a probe's store blip must not refuse requests for the TTL.
                 if not fresh:
                     self._failed = exc
                     self._failed_at = time.monotonic()
@@ -169,6 +141,5 @@ class ServingGate:
         return self._fresh(self._failed is not None, self._failed_at)
 
     def _fresh(self, recorded: bool, checked_at: float) -> bool:
-        # One freshness rule for results and failures alike, so `ttl_s=0.0`
-        # disables caching of either.
+        # One rule for results and failures, so `ttl_s=0.0` disables caching of both.
         return recorded and (time.monotonic() - checked_at) < self._ttl_s

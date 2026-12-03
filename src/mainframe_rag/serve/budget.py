@@ -1,19 +1,8 @@
-"""Portable vLLM serving budgets.
+"""Portable vLLM serving budgets sized from declared model facts, never probed.
 
-Sizes per-server vLLM launch arguments (gpu-memory-utilization, max-model-len,
-runner/convert, eager vs compiled) from DECLARED model facts plus generic
-rules — the same resolve path for a local 8GB card and the air-gapped
-OpenShift hosts. Nothing is probed: VRAM totals and model facts are inputs.
-
-Semantics: footprints are conservative UPPER bounds (weights + KV pool at the
-full window + engine margin), calibrated against the 8GB co-residency soak
-(6977 MiB measured peak). The arithmetic proves fit on paper; soak runs prove
-it empirically. When the two disagree, the soak wins and the declared table
-gets re-calibrated.
-
-This module never deploys anything (the platform team operates vLLM).
-scripts/run_local_vllm.sh consumes `resolve`; the OPENSHIFT_PROD profile
-emits sizing REQUIREMENTS for handoff, not deployments.
+Footprints are conservative upper bounds (weights + full-window KV + engine
+margin) calibrated against a measured soak; when they disagree, the soak wins.
+Never deploys: scripts/run_local_vllm.sh consumes `resolve`.
 """
 
 from __future__ import annotations
@@ -26,30 +15,20 @@ from pydantic import BaseModel, ConfigDict, Field
 
 MIB = 1024 * 1024
 
-# Driver + CUDA-context floor kept off-limits on every host. The 8GB LOCAL
-# pack is validated-tight (0.64 + 0.33 + reserve ~= total): its fit is proven
-# by the measured 6977 MiB soak peak, not by slack in this arithmetic.
+# Driver + CUDA-context floor. The 8GB local pack's fit is proven by its
+# measured soak peak, not by slack in this arithmetic.
 DEFAULT_RESERVE_MIB = 256.0
 
-# Engine workspace upper bounds (re-calibrate via soak when adding models):
-# - compiled generate: CUDA-graph capture + fragmentation. Floor 2 GiB, plus
-#   5% of weights so the bound grows with model size (a flat constant fit the
-#   4B local model but would under-claim a 31B server).
-# - eager generate fallback: no graph capture, fragmentation only.
-# - pooling eager: single-shot prefill workspace (logit/activation buffers
-#   scale with the window, which is why batched tokens are capped at the
-#   window). Calibrated at a 4096-token window; re-calibrate above that.
+# Engine workspace upper bounds. Compiled scales with weights so a 31B server
+# is not under-claimed; the pooling margin is calibrated at a 4096 window only.
 COMPILED_MARGIN_FLOOR_MIB = 2000.0
 COMPILED_MARGIN_WEIGHT_FRACTION = 0.05
 EAGER_GENERATE_MARGIN_MIB = 400.0
 POOLING_EAGER_MARGIN_MIB = 1500.0
 
-# vLLM flag quantum: utils are ceiled to 2dp so the allocation always covers
-# the computed footprint (flooring could under-allocate by up to 1%).
+# Utils are ceiled to 2dp so the allocation always covers the footprint.
 UTIL_QUANTUM = 0.01
 
-# A single server claiming more than this leaves no room for kernels and
-# driver growth; fail closed instead of launching into it.
 MAX_UTIL = 0.99
 
 
@@ -74,37 +53,24 @@ class ModelSpec(BaseModel):
     runner: Literal["generate", "pooling"]
     convert: Literal["none", "embed"] = "none"
     weight_mib: float = Field(gt=0.0)
-    # KV-cache bytes per context token from arch facts
-    # (2 x layers x kv_heads x head_dim x dtype_bytes); 0 for pooling models,
-    # which hold no KV cache.
+    # 2 x layers x kv_heads x head_dim x dtype_bytes; 0 for pooling models.
     kv_bytes_per_token: float = Field(ge=0.0)
-    # Required --max-model-len. Never silently shrunk by resolve: to change a
-    # window, change the declared spec.
+    # Required --max-model-len; resolve never shrinks it.
     context_need: int = Field(gt=0, le=131072)
     max_num_seqs: int = Field(default=1, ge=1)
-    # Optional override for the compiled-generate workspace margin (default:
-    # floor 2 GiB + 5% of weights). The floor is calibrated for 4B+ servers;
-    # sub-billion models capture far smaller graphs (measured 0.08 GiB for
-    # the 0.5B reasoning server, 2026-09-06), so the default would price
-    # them off small hosts they demonstrably fit. Set only with a measured
-    # basis, never to squeeze a deficit.
+    # Compiled-margin override for sub-billion models whose graphs are far
+    # below the floor. Set only with a measured basis, never to squeeze a deficit.
     compiled_margin_mib: float | None = Field(default=None, ge=0.0)
-    # vLLM prefix caching (KV reuse across shared prompt prefixes). A launch
-    # flag like runner/convert/eager, not sizing: off unless the profile
-    # enables it.
     prefix_cache: bool = False
     # Opt-in experiment controls; existing profiles retain their declared facts.
     enforce_eager: bool = False
     chunked_prefill: bool | None = None
     language_model_only: bool = False
     mm_processor_cache_gb: float | None = Field(default=None, ge=0.0)
-    # A measured operating limit, not a resident-memory measurement. Resolve
-    # refuses limits below its footprint estimate; live headroom still gates fit.
+    # A measured operating limit; resolve refuses limits below its footprint.
     gpu_memory_utilization: float | None = Field(default=None, gt=0.0, le=MAX_UTIL)
-    # Host-RAM cap (MiB) for the LOCAL launcher's container (`--memory`), not
-    # a GPU number and not used by resolve's fit arithmetic. Measured steady
-    # RSS + startup peak + 15%; None means no declared cap
-    # (platform-owned profiles), so the launcher then requires HOST_MEM_MB.
+    # Local launcher container RAM cap (MiB), unused by fit arithmetic; None
+    # makes the launcher require HOST_MEM_MB.
     host_mem_mb: int | None = Field(default=None, gt=0)
 
 
@@ -129,7 +95,7 @@ class ServerPlan(BaseModel):
     gpu_memory_utilization: float = Field(gt=0.0, le=1.0)
     max_model_len: int = Field(gt=0)
     # Pooling prefill memory scales with in-flight tokens, so it is capped at
-    # the window; generate leaves the server default (None).
+    # the window.
     max_num_batched_tokens: int | None = Field(default=None, gt=0)
     max_num_seqs: int = Field(ge=1)
     enforce_eager: bool
@@ -173,7 +139,6 @@ class DeploymentPlan(BaseModel):
         return self.host_total_vram_mib - self.reserve_mib - self.total_footprint_mib
 
     def explain(self) -> str:
-        """Sizing math for PR evidence and platform-team handoff."""
         lines = [
             (
                 f"Budget {self.profile_name}: "
@@ -206,8 +171,6 @@ class DeploymentPlan(BaseModel):
 
 
 def _compiled_margin(spec: ModelSpec) -> float:
-    """Per-model override when declared (measured basis only), else the
-    floor+fraction formula."""
     if spec.compiled_margin_mib is not None:
         return spec.compiled_margin_mib
     return max(COMPILED_MARGIN_FLOOR_MIB, COMPILED_MARGIN_WEIGHT_FRACTION * spec.weight_mib)

@@ -1,39 +1,8 @@
-"""Follow-up turns for the two-turn evals: the one owner of the
-follow-up questions, and the chat history the Open WebUI Pipe would send.
+"""Follow-up turns for the two-turn evals: the one owner of the follow-up questions, and
+the chat history the Open WebUI Pipe would send (its own build_request and fit_request).
 
-Follow-ups
-    One question per golden query class, read by the condense retrieval A/B
-    (`eval.chat`) and the two-turn site answer eval (`eval.answers --turns 2`).
-    None names the opener's identifier: `condense_query` bypasses the rewrite
-    when the latest turn carries a message id, member name or abend code, so
-    such a follow-up would measure nothing (a test pins this with the agent's
-    own predicates).
-
-History
-    The second turn's body is what the Pipe would send after Open WebUI kept
-    the first answer. The Pipe from the evaluator's checkout
-    (integrations/openwebui/docs_pipe.py) runs on the recorded first-turn
-    frames, so the kept assistant text is the Pipe's own output: model prose
-    without its own citations section, then the agent's validated
-    `**Citations:**` list (source events go to the emitter, not the message).
-    The second-turn request is the Pipe's `build_request` and `fit_request`
-    over [question, kept answer, follow-up].
-
-Follow-up kinds (`eval.answers --follow-up`)
-    `anaphoric` is the class follow-up above (refers back, needs new
-    evidence). `switch` asks another sampled row's own question instead (a
-    topic switch; `switch_pairs`). `restate` and `summary` ask about the
-    previous answer itself (`RESTATE_FOLLOW_UPS`). Every kind branches off
-    the same opener and the same kept answer.
-
-History as the agent sees it
-    The agent strips each prior message, drops a pasted excerpts block and
-    keeps the head up to `chat_max_prior_turn_chars`
-    (`agent.answer.build_chat_messages`). The evaluator cannot read the
-    deployed value, so the cap is the operator's declaration (`--prior-cap`);
-    `history_view`, `history_exposure` and `gold_positions` apply it to the
-    assistant message of the fitted request. A test pins `history_view` to
-    the agent's own prompt builder."""
+No follow-up names the opener's identifier: `condense_query` bypasses the rewrite for those.
+Kinds, history replay and the prior-turn cap: docs/eval.md section 5."""
 
 from __future__ import annotations
 
@@ -56,8 +25,7 @@ FOLLOW_UPS: dict[str, str] = {
 }
 DEFAULT_FOLLOW_UP = "Tell me more about this."
 
-# Follow-ups about the previous answer itself (class B). Like the class
-# follow-ups they name no identifier, so condensation is never bypassed.
+# Follow-ups about the previous answer itself (class B); like the class ones, no identifier.
 RESTATE_FOLLOW_UPS: dict[str, str] = {
     "restate": "Repeat the exact command, message or name from your last answer.",
     "summary": "Sum up your last answer in three short bullet points.",
@@ -102,10 +70,8 @@ def every_follow_up_text() -> list[str]:
 
 
 def switch_pairs(eligible: list[dict[str, Any]]) -> dict[str, str]:
-    """Topic-switch partner per opener id: the next row after it in sample
-    order (wrapping around) that shares no expected doc id with it. No seed:
-    the same sample always pairs the same way. An opener with no such row
-    is left out (it gets no switch turn)."""
+    """Topic-switch partner per opener id: the next row in sample order (wrapping) sharing no
+    expected doc id; deterministic, and an opener with no such row gets no switch turn."""
     pairs: dict[str, str] = {}
     for i, entry in enumerate(eligible):
         gold = {str(d) for d in entry.get("expected_doc_ids") or []}
@@ -124,8 +90,7 @@ def switch_pairs_sha256(sample_ids: list[str], pairs: dict[str, str]) -> str:
 
 
 def history_answer(request: dict[str, Any]) -> str:
-    """The assistant message of a two-turn request as sent ("" when the
-    Pipe dropped it)."""
+    """The last assistant message of a two-turn request as sent ("" when the Pipe dropped it)."""
     sent = [m["content"] for m in request["messages"][:-1] if m["role"] == "assistant"]
     return sent[-1] if sent else ""
 
@@ -179,8 +144,7 @@ def load_pipe(path: Path | None = None) -> tuple[ModuleType, str]:
             raise PipeUnavailable("Open WebUI Pipe not loadable")
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        # The seams this module drives; a Pipe without them refuses here,
-        # not as a history failure on every follow-up row.
+        # A Pipe without these seams refuses here, not as a failure on every follow-up row.
         if not (hasattr(module.Pipe(), "_transport") and callable(module.build_request)
                 and callable(module.fit_request) and type(module.DEFAULT_MAX_BODY_CHARS) is int):
             raise PipeUnavailable("Open WebUI Pipe not loadable")
@@ -216,9 +180,7 @@ def kept_answer(pipe_mod: ModuleType, question: str, frames: list[str]) -> str:
 def second_turn_request(
     pipe_mod: ModuleType, question: str, kept: str, follow_up: str
 ) -> dict[str, Any] | None:
-    """The Pipe's request for the follow-up after [question, kept answer],
-    fitted to its default body cap (the deployed agent's
-    chat_max_body_chars default); None when the Pipe would make no call."""
+    """`history_request` for [question, kept answer, follow-up]."""
     return history_request(pipe_mod, [{"role": "user", "content": question},
                                       {"role": "assistant", "content": kept},
                                       {"role": "user", "content": follow_up}])
@@ -240,17 +202,13 @@ _SESSION_JUDGE_FIELDS = ("expected_verification_state", "gold_must_contain",
 
 
 class SessionError(ValueError):
-    """A malformed sessions file (fixed message: line number and rule only,
-    never turn text)."""
+    """A malformed sessions file (fixed message: line number and rule, never turn text)."""
 
 
 def parse_sessions(raw: bytes) -> list[dict[str, Any]]:
-    """Fixed-history sessions (graded follow-up rows): one JSON
-    object per line with `id`, `query_class`, `expected_behavior`, optional
-    `expected_doc_ids` and judge fields, and `turns`: user and assistant turns
-    alternating, first and last a user turn, every content non-blank. The
-    assistant turns are authored text, so the last turn is asked on a fixed
-    history. The entry's `query` is the last user turn."""
+    """Fixed-history sessions, one JSON object per line (schema: docs/eval.md `--sessions`);
+    turns alternate user/assistant, first and last a user turn; `query` is the last one.
+    Raises SessionError."""
     entries: list[dict[str, Any]] = []
     seen: set[str] = set()
     for number, line in enumerate(raw.decode("utf-8").splitlines(), 1):

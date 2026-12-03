@@ -1,37 +1,8 @@
-"""Render plain-text sources as PDFs that the existing ingest reads.
+"""Render PDS member libraries and Markdown guides as PDFs the existing ingest reads.
 
-Ingest walks ``*.pdf`` only, and any byte change to an ingest rule module
-changes ``extraction_rules_version()``, so text sources are converted outside
-ingest instead. Two inputs:
-
-* ``library``: a directory of members exported from one PDS (macros, samples,
-  procedures, shop JCL/REXX/HLASM/C). Output: one PDF per library, one top-level
-  bookmark per member (bookmark = member name), monospace, columns kept.
-* ``markdown``: one Markdown document (the house guides). The H1 is the PDF
-  /Title, H2 and H3 are nested bookmarks; fenced code is monospace.
-
-The output is shaped for the rules as they are (docs/install_and_ops.md,
-"Adding documents to the corpus"):
-
-* every page carries the same four-line header and footer, which the chrome
-  stripper removes, so no source line sits at a page edge (edge lines that
-  repeat, look like folios or read like copyright notices are deleted there);
-* the document has at least ``MIN_PAGES_FOR_CHROME`` pages and starts with
-  ``COVER_PAGES`` pages that carry only that header and footer, so the
-  first-pages scan for an IBM form number never reads source text and the doc
-  id is always the file stem;
-* each member or bookmarked heading starts a new page (page height grows with
-  the content, up to ``MAX_LINES_PER_PAGE`` lines), and no page labels are set,
-  so a citation reads ``<doc id> <title>, <member>, p. PDF n``.
-
-Before the output is moved into place, the real parse and chunk path
-(``parse_pdf``, ``_extract_page_texts``, ``strip_chrome``, ``make_chunks``)
-runs on it, and the conversion is refused unless the doc id, title, outline,
-every page's text and every chunk's heading are the expected ones.
-
-The tool reads local files and writes one PDF. It opens no network connection
-and never contacts z/OS. It adds nothing but the given title and file stem to
-the source text.
+Converting outside ingest keeps the rule modules, and so the rules version,
+unchanged. Output shaping and the ingest self-check: docs/install_and_ops.md,
+"Adding documents to the corpus". Local files only; no network, no z/OS.
 """
 
 from __future__ import annotations
@@ -73,7 +44,6 @@ from mainframe_rag.retrieve.query import (
     clean_cite_field,
 )
 
-# Size caps (refused above these).
 MAX_MEMBER_BYTES = 8 * 1024 * 1024
 MAX_LIBRARY_BYTES = 256 * 1024 * 1024
 MAX_MEMBERS = 20_000
@@ -111,15 +81,11 @@ CREATOR = "mainframe-rag text_to_pdf"
 # PDS member names: 1-8 characters, A-Z 0-9 @ # $, not starting with a digit.
 MEMBER_NAME_RE = re.compile(r"[A-Z@#$][A-Z0-9@#$]{0,7}")
 SHOP_NAME_MAX_CHARS = 64
-# A member whose name the outline rules skip by name (an "...INDEX" or
-# "NOTICES" member, an early "CONTENTS") would get no section of its own and
-# its pages would join the previous member's chunks. It is bookmarked with
-# this suffix instead, which no PDS name can carry.
+# Suffix (impossible in a PDS name) for members the outline rules would skip by
+# name, so their pages do not join the previous member's chunks.
 SKIPPED_NAME_SUFFIX = " (member)"
 
-# Typographic punctuation in Markdown prose mapped to the Latin-1 text the
-# monospace and Helvetica base fonts can carry. Anything else outside
-# printable Latin-1 is refused.
+# The base-14 fonts carry Latin-1 only; other characters outside it are refused.
 MARKDOWN_PUNCTUATION = str.maketrans({
     "\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"',
     "\u2013": "-", "\u2014": "--", "\u2026": "...", "\u2022": "-",
@@ -144,8 +110,7 @@ _LIST_RE = re.compile(r"\s*(?:[-*+]|\d{1,3}[.)])\s+")
 
 
 class ConversionError(Exception):
-    """A refused input or a failed self-check. The message names files,
-    members and line numbers, never source text."""
+    """A refused input or failed self-check; the message never contains source text."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,7 +122,6 @@ class Line:
 @dataclass(slots=True)
 class Page:
     lines: list[Line] = field(default_factory=list)
-    # (level, title) of the bookmarks that start on this page, in order.
     bookmarks: list[tuple[int, str]] = field(default_factory=list)
 
 
@@ -194,19 +158,13 @@ def _check_chars(text: str, where: str) -> None:
 
 
 def _cite_drops(value: str, doc_id: str) -> bool:
-    """True when the citation sanitizer would change this field: a page mark
-    or a foreign form number removed, spacing collapsed, characters dropped."""
     cleaned = clean_cite_field(value, CITE_TITLE_MAX_CHARS)
     return cleaned != value or _cite_part(cleaned, doc_id) != value
 
 
 def check_cite_field(value: str, what: str, doc_id: str, *, title: bool = False) -> None:
-    """Refuse a title or bookmark the citation would change or misread: a
-    page mark ("p. 5"), an IBM form number, control or non-Latin-1 characters,
-    stray whitespace, more than TITLE_MAX_CHARS (ingest's bound on a title or
-    bookmark), and in a title a comma (the title is one citation field). A
-    comma inside a heading is allowed: the citation keeps it, as in IBM
-    manual headings. The citation sanitizer is the oracle."""
+    """Raise ConversionError for a title or bookmark the citation would change or misread.
+    Commas are refused only in a title (one citation field); headings may keep them."""
     if not value or not any(ch.isalnum() for ch in value):
         raise ConversionError(f"{what} is empty or has no letter or digit")
     _check_chars(value, what)
@@ -225,9 +183,7 @@ def check_cite_field(value: str, what: str, doc_id: str, *, title: bool = False)
 
 
 def check_stem(stem: str) -> None:
-    """The output file stem is the doc id (filename-stem identity): it must
-    have the generic stem shape citations recognize and must not read as an
-    IBM form number."""
+    """Raise ConversionError unless the stem (the doc id) has generic stem shape, no form number."""
     led = _GENERIC_STEM_LED_RE.match(stem + " ")
     if led is None or led.end() != len(stem) + 1 or len(stem) > 100:
         raise ConversionError(
@@ -239,8 +195,6 @@ def check_stem(stem: str) -> None:
 
 
 def skipped_by_outline_rules(title: str) -> bool:
-    """True when ingest's outline rules would skip a bookmark with this title
-    (back matter anywhere, front matter early in the book)."""
     return bool(SKIP_ALWAYS_RE.search(title) or FRONT_MATTER_RE.search(title))
 
 
@@ -278,9 +232,8 @@ def _decode(raw: bytes, encoding: str, where: str) -> list[str]:
 
 
 def member_name(file_name: str, shop_names: bool) -> str:
-    """Bookmark name for one exported member file. PDS names: the file name
-    without one extension, upper-cased, validated against PDS naming. Shop
-    names: the file name as is, validated for citation safety only."""
+    """Bookmark name for a member file: upper-cased stem checked as a PDS name, or with
+    `shop_names` the file name as is. Raises ConversionError."""
     if shop_names:
         if len(file_name) > SHOP_NAME_MAX_CHARS:
             raise ConversionError(f"{file_name!r}: shop file name longer than {SHOP_NAME_MAX_CHARS}")
@@ -330,10 +283,8 @@ def _member_lines(raw: bytes, name: str, encoding: str, columns: int, strip_sequ
 
 
 def _page_split(lines: list[str], start: int) -> int:
-    """End of the page that starts at `start`. Ingest strips the leading
-    blanks of a page's first line, so a page that must be split ends, where
-    the last SPLIT_SEARCH_LINES lines allow it, before a line that starts in
-    column 1 (a label or comment) or that follows a blank record anyway."""
+    # Ingest strips a page's first-line leading blanks, so prefer cutting before a column-1
+    # line or one after a blank record.
     end = start + MAX_LINES_PER_PAGE
     if end >= len(lines):
         return len(lines)
@@ -344,8 +295,7 @@ def _page_split(lines: list[str], start: int) -> int:
 
 
 def _code_pages(lines: list[str], bookmarks: list[tuple[int, str]]) -> list[Page]:
-    """One member as pages: blank records render as a single space so they
-    stay paragraph breaks in the extracted text."""
+    # Blank records render as one space so they stay paragraph breaks after extraction.
     pages = [Page([], bookmarks)]
     start = 0
     while start < len(lines):
@@ -568,9 +518,7 @@ def plan_markdown(src: Path, *, encoding: str = "utf-8", allow_secret_like: bool
 
 
 def _guard_lines(plan: Plan) -> list[str]:
-    """The header (and, reversed, the footer) on every page: identical on all
-    pages, so ingest strips them as page chrome and no source line is ever
-    within EDGE_LINES of a page edge."""
+    # Identical on every page so ingest strips them as chrome; keeps source lines off page edges.
     lines = [plan.title, f"Document {plan.stem}", plan.description, f"Generated by {CREATOR}"]
     assert len(lines) == EDGE_LINES
     return lines
@@ -637,9 +585,7 @@ def render(plan: Plan, creation_date: str | None = None) -> tuple[bytes, list[li
 
 
 def _expected_owners(plan: Plan, cover: int) -> dict[int, str]:
-    """Heading path that must own each content page (0-based PDF page):
-    the deepest bookmark starting on or before it; pages before the first
-    bookmark belong to the document title."""
+    """Heading path owning each content page, keyed by 0-based PDF page."""
     owners: dict[int, str] = {}
     stack: list[tuple[int, str]] = []
     current = plan.title
@@ -654,9 +600,8 @@ def _expected_owners(plan: Plan, cover: int) -> dict[int, str]:
 
 
 def self_check(path: Path, plan: Plan, expected_pages: list[list[str]]) -> int:
-    """Run ingest's own parse and chunk steps on the output; refuse unless
-    identity, title, outline, page text and chunk headings are as planned.
-    Returns the chunk count."""
+    """Run ingest's parse and chunk steps on the output and return the chunk count.
+    Raises ConversionError unless identity, title, outline, text and headings match the plan."""
     stem = path.stem
     parsed = parse_pdf(path)
     if parsed.doc_id != stem or resolve_doc_id(path) != stem:
@@ -701,9 +646,8 @@ def write_pdf(
     replace: bool = False,
     corpus_root: Path | None = None,
 ) -> Result:
-    """Render, self-check in a private temporary directory beside the output,
-    then move into place. An existing different file is kept unless
-    `replace`."""
+    """Render, self-check in a temporary directory beside the output, then move into place.
+    An existing different file is kept unless `replace`."""
     out_dir.mkdir(parents=True, exist_ok=True)
     final = out_dir / f"{plan.stem}.pdf"
     notices = list(plan.notices)
@@ -740,10 +684,7 @@ def write_pdf(
 
 
 def check_pdf(path: Path) -> tuple[str, int, list[str], list[str]]:
-    """What ingest would make of an existing PDF, e.g. one exported from Word:
-    (doc id, bookmark count, problems, notices). A problem is a doc id other
-    than the file stem (a form number in the first four pages wins), a title
-    with a comma or with text the citation drops, or an unusable stem."""
+    """What ingest would make of an existing PDF: (doc id, bookmark count, problems, notices)."""
     if path.suffix.lower() != ".pdf" or not path.is_file() or path.is_symlink():
         raise ConversionError(f"{path.name!r}: not a regular .pdf file")
     problems: list[str] = []
@@ -758,8 +699,7 @@ def check_pdf(path: Path) -> tuple[str, int, list[str], list[str]]:
             "ingest takes an IBM form number from the first four pages as the doc id instead "
             "of the file stem; move that reference past page 4"
         )
-    # Ingest itself reads any Unicode the PDF carries, so only what changes
-    # or breaks the citation counts here, not the renderer's Latin-1 limit.
+    # Ingest reads any Unicode: only citation damage counts here, not the renderer's Latin-1 limit.
     if "," in parsed.title or "\uff0c" in parsed.title:
         problems.append("the title contains a comma, which separates citation fields")
     elif _cite_drops(parsed.title, parsed.doc_id):

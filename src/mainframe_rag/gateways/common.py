@@ -1,25 +1,8 @@
-"""Shared runtime for the team-tool gateways (ADR-0010).
-
-Each gateway (Splunk, GitLab) declares its tools and handlers and gets, from
-this module:
-
-- the MCP JSON-RPC subset of `mcp/server.py` (`initialize`, `ping`,
-  `tools/list`, `tools/call`) as unary POSTs at `/mcp`, wrapped by
-  `GatewayAuthMiddleware`, or `ServiceBearerMiddleware` in bearer mode (only
-  `/healthz` is exempt);
-- strict argument validation against each tool's declared schema;
-- a per-user rate limit and concurrency cap, in memory (one replica);
-- every result sanitized, redacted, capped and framed as untrusted data;
-- fixed `{code, message}` tool errors; upstream text is never returned;
-- one decision log line per call with ids, counts and timing only;
-- `UpstreamClient`, the only HTTP client a gateway uses for its backend:
-  GET unless the gateway names more, never PUT or PATCH, no redirects, the
-  configured origin only, a byte cap and a CA bundle;
-- configuration from one mounted JSON file named by `GATEWAY_CONFIG_FILE`;
-  secrets only through environment variables fed from Secrets.
-
-No gateway calls an LLM. Contract: docs/team-tools.md#gateway-runtime.
-"""
+"""Shared runtime for the team-tool gateways (ADR-0010): the MCP JSON-RPC subset at
+`/mcp` behind a caller check, strict argument validation, per-user limits, results
+sanitized, redacted, capped and framed as untrusted data, fixed error codes, one
+decision log line per call, and `UpstreamClient` for the backend. No gateway calls
+an LLM. Contract: docs/team-tools.md#gateway-runtime."""
 
 from __future__ import annotations
 
@@ -84,10 +67,8 @@ ERRORS: Final[dict[str, str]] = {
     "upstream_too_large": "the backend answer is too large",
     "upstream_error": "the backend could not answer this request",
     "internal": "the tool failed",
-    # GitLab gateway
     "project_not_allowed": "the project is not available through this gateway",
     "binary_content": "the file is not text",
-    # Splunk gateway
     "upstream_protocol": "the backend did not answer in the expected protocol",
     "search_refused": "the backend refused or could not finish the search; try a narrower time range",
 }
@@ -126,9 +107,8 @@ class Limits:
     max_rows: int = 200
     max_field_chars: int = 4096
     max_string_arg_chars: int = 1024
-    # Gateway-wide caps over every caller together (per process, so per pod).
-    # None (the default) means no such cap; a gateway whose backend
-    # credential is shared sets them (the Splunk gateway, ADR-0015 D10).
+    # Gateway-wide caps over all callers, per pod; None means none. Set where the
+    # backend credential is shared (Splunk, ADR-0015 D10).
     max_concurrent_total: int | None = None
     rate_per_minute_total: int | None = None
 
@@ -192,12 +172,9 @@ def config_from_document(
     require_auth: bool = True,
     limit_defaults: Mapping[str, Any] | None = None,
 ) -> GatewayConfig:
-    """Validate a parsed configuration document for `gateway`. Unknown keys
-    (a misspelt limit must not fall back to its default) and an empty
-    `allowed_groups` (a gateway nobody may call) are refused. With
-    `require_auth=False` (bearer mode, ADR-0014) `auth` may be absent but is
-    validated when present. `limit_defaults` replaces `Limits` defaults for
-    the keys the document's `limits` section leaves out."""
+    """Validate a parsed configuration for `gateway`. Unknown keys (a misspelt limit
+    must not fall back to its default) and empty `allowed_groups` are refused;
+    `auth` may be absent only with `require_auth=False` (bearer mode, ADR-0014)."""
     if set(limit_defaults or {}) - _LIMIT_KEYS:
         raise ValueError("limit_defaults names an unknown limit")
     if not isinstance(doc, dict):
@@ -278,12 +255,9 @@ class ToolContext:
 
 @dataclass(frozen=True)
 class ToolOutput:
-    """A handler's result: structured `rows`, or one `text`.
-
-    `continuation` (rows only) is given how many rows the result shows and
-    returns the fixed line that tells the model how to read the rest (the
-    first row not shown, or the next page), or None when nothing is left.
-    `render_untrusted` writes it after the frame, as the gateway's own line."""
+    """A handler's result: structured `rows`, or one `text`. `continuation` (rows
+    only) maps how many rows were shown to the gateway's fixed line after the frame
+    telling the model how to read the rest, or None when nothing is left."""
 
     rows: Sequence[Mapping[str, Any]] | None = None
     text: str | None = None
@@ -336,12 +310,9 @@ def _check_property(prop: object) -> None:
 
 @dataclass(frozen=True)
 class Tool:
-    """One read-only tool. `input_schema` is an object schema with
-    `additionalProperties: false`; each property uses only `type` (string,
-    integer, boolean or object), `description`, `pattern` (full match),
-    `maxLength`, `enum`, `minimum` and `maximum`. Anything else is refused at
-    construction, so no keyword is ever silently unenforced. An `object`
-    argument is only type-checked; its handler validates its content."""
+    """One read-only tool. `input_schema` keywords outside _TYPE_KEYS are refused
+    at construction, so none is ever silently unenforced; `pattern` is a full match.
+    An `object` argument is only type-checked; its handler validates its content."""
 
     name: str
     description: str
@@ -514,15 +485,9 @@ _KEY_MARKER_MAX: Final = 8 * 1024
 
 
 class PrivateKeySpans:
-    """Where private keys lie in a byte stream read once, in order, through
-    `feed`. `UpstreamClient.stream_tail` feeds every byte it reads, the
-    dropped ones too, so a kept tail that starts inside a key is still redacted.
-
-    A key runs from a BEGIN line to the next END line, or to the end of what
-    was read (clean_text's private-key rule); an END line with no open key is
-    not a key. Markers are matched on raw bytes, through what cleaning
-    removes. Only spans reaching into the last `horizon` bytes are kept, and
-    small feeds are scanned together, so memory and time stay linear."""
+    """Where private keys lie in a byte stream fed once, in order, every byte (the
+    dropped ones too), so a kept tail starting inside a key is still redacted. Markers
+    match on raw bytes through what cleaning removes; memory and time stay linear."""
 
     def __init__(self, horizon: int) -> None:
         if horizon <= 0:
@@ -680,15 +645,9 @@ def _continuation_line(line: str) -> str:
 def render_untrusted(
     gateway: str, tool: str, output: ToolOutput, limits: Limits
 ) -> tuple[str, RenderStats]:
-    """The framed, sanitized and capped text a model receives for one result.
-
-    Rows beyond `max_rows`, or beyond `max_result_bytes` once serialized, are
-    dropped whole (so the body stays valid JSON); a first row too large on
-    its own is kept with its strings clipped to fit instead, so a result
-    always shows a row when it has one. A text result is cut on a UTF-8
-    boundary. `truncated` tells the model either happened. A rows result
-    with a `continuation` ends with that line after the frame; the cap
-    bounds the body and that line together."""
+    """The framed, sanitized and capped text a model receives for one result. Rows
+    over the caps are dropped whole (valid JSON), a too-large first row is clipped to
+    fit, text is cut on a UTF-8 boundary; the cap bounds body and continuation together."""
     hint = ""
     if output.text is not None:
         text, cut = _clip_utf8(clean_text(output.text), limits.max_result_bytes)
@@ -748,12 +707,9 @@ def render_untrusted(
 
 
 def fit_text_tail(text: str, limits: Limits, *, prefix: str = "", suffix: str = "") -> str:
-    """The longest tail of `clean_text(text)` that starts at a line start (or
-    is the whole text) and that `render_untrusted` keeps whole between
-    `prefix` and `suffix`: lines are dropped from the start, never the end.
-    Returns the tail alone; a single line longer than the budget
-    gives an empty tail. `clean_text` is idempotent, so a caller may pass
-    text it already cleaned."""
+    """The longest line-aligned tail of `clean_text(text)` that `render_untrusted`
+    keeps whole between `prefix` and `suffix` (empty when one line is over budget).
+    `clean_text` is idempotent, so a caller may pass text it already cleaned."""
     text = clean_text(text)
 
     def fits(start: int) -> bool:
@@ -777,11 +733,9 @@ def fit_text_tail(text: str, limits: Limits, *, prefix: str = "", suffix: str = 
 
 
 class UserLimiter:
-    """Per-`sub` concurrency cap and sliding one-minute rate limit, in memory
-    (one replica per gateway), plus the optional gateway-wide caps over all
-    callers together (`max_concurrent_total`, `rate_per_minute_total`). A
-    refused call counts against no rate. Idle users are forgotten, so memory
-    follows active users only."""
+    """Per-`sub` concurrency cap and sliding one-minute rate, in memory (one replica),
+    plus the optional gateway-wide caps. A refused call counts against no rate; idle
+    users are forgotten, so memory follows active users only."""
 
     def __init__(self, limits: Limits, *, clock: Callable[[], float] = time.monotonic) -> None:
         self._limits = limits
@@ -871,8 +825,8 @@ _NEVER_METHODS: Final = frozenset({"PUT", "PATCH"})
 
 @dataclass(frozen=True)
 class UpstreamResponse:
-    """A successful backend answer. `headers` (lower-case names) carry
-    pagination such as `link` or `x-next-page`; never return or log them."""
+    """A successful backend answer. `headers` (lower-case names) carry pagination;
+    never return or log them."""
 
     status: int
     body: bytes
@@ -888,10 +842,8 @@ class UpstreamResponse:
 
 @dataclass(frozen=True)
 class UpstreamTail:
-    """The end of a streamed backend answer (`UpstreamClient.stream_tail`):
-    `tail` holds its last bytes (at most `keep_bytes`), `total` how many
-    bytes were read, and `complete` whether the body was read to its end
-    (false when the byte or time ceiling stopped the read)."""
+    """The end of a streamed backend answer: `tail` its last `keep_bytes` at most,
+    `total` the bytes read, `complete` false when a byte or time ceiling stopped it."""
 
     tail: bytes
     total: int
@@ -910,14 +862,9 @@ def _raise_for_status(status: int) -> None:
 
 
 class UpstreamClient:
-    """The backend client every gateway uses. Methods outside
-    `allowed_methods` (GET by default; PUT and PATCH never) are a programming
-    error, not a request. A path must be relative to `base_url` and the final
-    URL must keep its origin and prefix, so tool arguments can never point
-    the gateway at another host. No redirects, no proxy environment, a
-    per-request timeout and a streamed byte cap. Failures map to fixed codes:
-    401/403 `upstream_refused`, 404 `not_found`, 429/5xx, transport errors and
-    redirects `upstream_unavailable`, other statuses `upstream_error`."""
+    """The only backend client: `allowed_methods` (GET by default, never PUT/PATCH),
+    URLs pinned to the base origin and prefix so tool arguments cannot reach another
+    host, no redirects or proxy environment, a timeout, a byte cap and fixed error codes."""
 
     def __init__(
         self,
@@ -956,10 +903,8 @@ class UpstreamClient:
         return f"UpstreamClient(base={str(self._base)!r})"
 
     def _url(self, path: str) -> httpx2.URL:
-        """Resolve `path` under the base URL. Queries go in `params`, so `?`
-        and `#` are refused; a `.` or `..` segment is refused even when
-        percent-encoded, because a backend that normalises it would leave the
-        prefix. An encoded `/` inside a segment (GitLab `group%2Fproject`) stays."""
+        """`?`, `#` and `.`/`..` segments are refused, even percent-encoded (a backend
+        that normalises them would leave the prefix); an encoded `/` (GitLab) stays."""
         if not path.startswith("/") or path.startswith("//") or any(c in path for c in "\\?#"):
             raise ValueError("an upstream path is absolute within the base URL")
         if any(unquote(segment) in (".", "..") for segment in path.split("/")):
@@ -1030,15 +975,9 @@ class UpstreamClient:
         headers: Mapping[str, str] | None = None,
         max_bytes: int | None = None,
     ) -> UpstreamResponse:
-        """One backend call whose body is read only as far as the caller
-        needs: `until(content_type, chunk)` sees every chunk in order, and
-        reading stops after the first chunk for which it returns True (an
-        event stream the server keeps open after the event the caller
-        wanted). Otherwise the body is read to its end. The body returned
-        holds the bytes read. The byte cap and status mapping are those of
-        `request`; the whole call, body included, must finish within
-        `deadline_s`, else `upstream_timeout` (never a partial body). The
-        call asks for identity encoding, so a chunk is its wire size."""
+        """`request`, but reading stops after the first chunk `until(content_type, chunk)`
+        accepts (a stream the server keeps open). The whole call must finish within
+        `deadline_s`, else `upstream_timeout` (never a partial body)."""
         cap = self._max_bytes if max_bytes is None else max_bytes
         if cap <= 0 or not deadline_s > 0:
             raise ValueError("max_bytes and deadline_s must be positive")
@@ -1087,16 +1026,9 @@ class UpstreamClient:
         headers: Mapping[str, str] | None = None,
         observe: Callable[[bytes], None] | None = None,
     ) -> UpstreamTail:
-        """Stream one backend answer, keeping only its last `keep_bytes` in
-        memory (a log far larger than any cap). Reading stops after
-        `max_read_bytes` or `deadline_s` seconds, whichever comes first,
-        and what was read is returned with `complete=False`; so is a body that
-        stops arriving (the deadline, or a read timeout, after the status).
-        Memory holds the tail plus one chunk. Statuses map as in `request`;
-        no answer by the deadline is `upstream_timeout`, and any other
-        transport failure mid-body keeps its fixed code (never a partial).
-        `observe` is called with every byte read, in order, the dropped ones
-        too (a `PrivateKeySpans` scan)."""
+        """Stream one answer keeping only its last `keep_bytes`; past `max_read_bytes`,
+        `deadline_s` or a stalled body, what was read returns with `complete=False`. No
+        status by the deadline is `upstream_timeout`. `observe` sees every byte read."""
         if keep_bytes <= 0 or max_read_bytes <= 0 or not deadline_s > 0:
             raise ValueError("keep_bytes, max_read_bytes and deadline_s must be positive")
         if method not in self._methods:
@@ -1199,8 +1131,7 @@ async def _read_body(receive: Receive, cap: int) -> bytes | None:
 
 
 class GatewayApp:
-    """The inner ASGI app (always mounted behind a caller check, see
-    `create_gateway_app`)."""
+    """The inner ASGI app, always mounted behind a caller check (`create_gateway_app`)."""
 
     def __init__(
         self,
@@ -1362,15 +1293,9 @@ def create_gateway_app(
     bearer_secret: str | None = None,
     bearer_caller: str = "openwebui",
 ) -> ASGIApp:
-    """The gateway's ASGI app: `GatewayApp` behind `GatewayAuthMiddleware`,
-    with `/healthz` the only exempt path and `X-OpenWebUI-*` headers always
-    stripped. Tests inject `jwks`, `exchanger` and `limiter`; production builds
-    them from `config`.
-
-    Bearer mode (ADR-0014): with `bearer_secret`, `ServiceBearerMiddleware`
-    for the one caller service `bearer_caller` replaces the OIDC middleware,
-    with the same exempt path and header stripping. Exactly one caller check
-    is always mounted."""
+    """`GatewayApp` behind exactly one caller check: `GatewayAuthMiddleware`, or with
+    `bearer_secret` `ServiceBearerMiddleware` (ADR-0014). `/healthz` is the only exempt
+    path; `X-OpenWebUI-*` headers are always stripped."""
     if not _NAME_RE.fullmatch(config.gateway):
         raise GatewayConfigError("the gateway name is a lower-case identifier")
     inner = GatewayApp(

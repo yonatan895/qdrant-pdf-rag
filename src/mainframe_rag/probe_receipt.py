@@ -1,29 +1,8 @@
-"""Text-free receipts for the read-only site probes.
+"""Text-free receipts for the read-only site probes: one JSON line per check plus a summary.
 
-A probe (the z/OS bridge's `--site-probe`, the GitLab gateway's
-`--site-probe`, `sign_vault.py vault-probe`) records one JSON line per
-check, then a summary line. A record holds the check id, its status
-(`pass`, `fail` or `inconclusive`) and facts that are booleans, integers,
-`null` or short tokens: reply codes, versions, fixed reason codes, codec
-names. Every string value must match `SAFE_VALUE_RE` (no spaces, slashes,
-`@`, `:`, quotes or line breaks), so a free-text line (a dataset record, a
-spool line, an issue note, a URL) cannot be stored whole. The pattern does
-not stop a short token such as a user id, a host name, a dataset name or a
-job id: keeping those out is the probes' job (they reduce server text to
-fixed reason codes, reply codes, versions, counts and codec names, and never
-record targets or credentials), and the marker tests check it on every path.
-`scripts/gap/sign_vault.py` runs as a single stdlib file and carries a copy
-of these rules (a test pins the two equal).
-
-Exit codes, shared by the three probes: 0 when no check failed (an
-inconclusive check is not a failure: it names a fact a human still has to
-judge or a target the operator did not name); 1 when a check failed; 2 when
-the probe refused to start (configuration, target or usage error) or the
-receipt file could not be written; 3 when the probe stopped on an unexpected
-error. A probe that stops still prints its whole receipt: the checks it
-finished keep their outcome, the others are `inconclusive` with reason
-`probe_error`, and the summary has status `error` and names only the
-exception's class (never its message).
+String values must match SAFE_VALUE_RE so free text cannot be stored whole; keeping short
+identifiers (users, hosts, datasets) out is each probe's job. scripts/gap/sign_vault.py
+carries a test-pinned copy. Exit codes: 0 no failure, 1 failed, 2 refused, 3 probe error.
 """
 
 from __future__ import annotations
@@ -94,9 +73,8 @@ class Receipt:
         return None
 
     def abort(self, exc: BaseException, checks: Iterable[str] = ()) -> None:
-        """The probe stopped on an unexpected exception: keep the finished
-        records, record each of `checks` not recorded yet as inconclusive
-        `probe_error`, and remember only the exception's class."""
+        """Keep finished records, mark unrecorded `checks` inconclusive `probe_error`, and
+        keep only the exception's class."""
         if self.error_class is None:
             self.error_class = exception_class_name(exc)
         for check in checks:
@@ -140,8 +118,7 @@ def _dumps(record: Mapping[str, FieldValue]) -> str:
 
 
 def write_receipt(receipt: Receipt, stream: IO[str], path: Path | None = None) -> None:
-    """Print the receipt to `stream`; with `path`, also write it there as a
-    0600 file (replacing an earlier receipt; a symlink is refused)."""
+    """Print the receipt; with `path`, also write it as a 0600 file (symlinks refused)."""
     text = "".join(f"{line}\n" for line in receipt.lines())
     stream.write(text)
     stream.flush()

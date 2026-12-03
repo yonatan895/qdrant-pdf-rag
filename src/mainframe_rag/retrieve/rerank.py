@@ -1,11 +1,7 @@
-"""Cross-encoder reranking.
+"""Cross-encoder reranking of RRF-fused candidates.
 
-RRF provides rank fusion across vector spaces, but does not score relevance.
-The cross-encoder scores fused candidates (default top-50) using bge-reranker-v2-m3.
-
-Implementations:
-- HttpReranker: calls vLLM / TEI (/v1/score or /v1/rerank) over httpx2 (prod GPU path).
-- HashReranker: deterministic in-process lexical scoring (CI/dev and hash mode).
+HttpReranker calls vLLM/TEI (/v1/score or /v1/rerank); HashReranker is the
+deterministic in-process scorer for CI/dev and hash mode.
 """
 
 from __future__ import annotations
@@ -28,25 +24,14 @@ from mainframe_rag.ports import Reranker
 
 _TOKEN_RE = re.compile(r"[A-Za-z0-9]{2,}")
 
-# Longest passage sent in a normal rerank call. The server window is 2048
-# tokens (Budget rerank role). With the bge-reranker-v2-m3 tokenizer over the
-# real corpus (worst case 1.18 chars/token) only a handful of passages overflow
-# at this cap and a 2000-char cut overflows none, but a static 2000 cut would
-# shorten most passages. So the cap stays and the rare overflow is handled by
-# a one-shot retry (RERANK_RETRY_PASSAGE_MAX_CHARS in HttpReranker.score) when
-# a whole batch is rejected with HTTP 4xx.
+# Server window is 2048 tokens; at the corpus worst case (1.18 chars/token) a few
+# passages overflow 3000 chars and none overflow 2000, so a 4xx batch retries at 2000.
 RERANK_PASSAGE_MAX_CHARS = 3000
 
-# Retry-only passage cut: applied to the tail of the already-formatted
-# passage (the header lines come first, so they stay whole unless the header
-# alone exceeds this cap), only for a batch that failed on both legs with a
-# 4xx status.
 RERANK_RETRY_PASSAGE_MAX_CHARS = 2000
 
 
 def _rerank_body_label(chunk_type: str) -> str | None:
-    """Template label for table/syntax bodies, which are differently shaped
-    than prose; None (bare prose shape) for message, narrative and unknown."""
     if chunk_type == "syntax":
         return "Syntax:"
     if chunk_type == "table":
@@ -55,17 +40,9 @@ def _rerank_body_label(chunk_type: str) -> str | None:
 
 
 def format_rerank_text(hit: SearchHit) -> str:
-    """Format candidate metadata and body into a passage for cross-encoder scoring.
+    """Format candidate metadata and body into a cross-encoder passage.
 
-    The header carries type signals the body alone does not state: the
-    chunk_type (so the cross-encoder sees which template it is grading) and
-    message_ids (exact codes it would otherwise rediscover in body prose).
-    Brackets fence the type tag; codes stay bare for exact token match.
-    Table/syntax bodies get a one-line label between heading and body.
-
-    Passages cap at RERANK_PASSAGE_MAX_CHARS: header/title/heading/label stay
-    whole (the discriminative part), the body tail is cut. Short passages
-    are byte-identical to uncapped formatting.
+    Capped at RERANK_PASSAGE_MAX_CHARS: the header lines stay whole, the body tail is cut.
     """
     meta = " ".join(p for p in (hit.product, hit.version, hit.doc_id) if p)
     tags = " ".join(t for t in (f"[{hit.chunk_type}]", *hit.message_ids) if t)
@@ -81,11 +58,7 @@ def format_rerank_text(hit: SearchHit) -> str:
 
 
 class HashReranker:
-    """Deterministic in-process scorer for CI and hash mode.
-
-    No network, no GPU, no weights required. Scores candidates based on
-    query token overlap and density.
-    """
+    """Deterministic in-process scorer for CI and hash mode (query token overlap)."""
 
     def score(self, query: str, texts: list[str]) -> list[float]:
         if not texts:
@@ -163,10 +136,7 @@ class HttpReranker:
                 KeyError,
                 RuntimeError,
             ):
-                # Only when every leg was rejected with HTTP 4xx (not 5xx,
-                # transport or shape errors) the batch is retried once with
-                # passages cut to RERANK_RETRY_PASSAGE_MAX_CHARS; a failing
-                # retry raises exactly as the first attempt would.
+                # Retry once with cut passages only when every leg was rejected with 4xx.
                 if len(outcomes) != len(legs) or not all(outcomes):
                     raise
                 cut = [t[:RERANK_RETRY_PASSAGE_MAX_CHARS] for t in batch_texts]
@@ -185,9 +155,9 @@ class HttpReranker:
         batch_texts: list[str],
         outcomes: list[bool],
     ) -> list[float]:
-        """Score one batch through the ordered legs, failing closed when the
-        last leg fails. `outcomes` gets one entry per failed leg: True when
-        that leg was rejected with an HTTP 4xx status."""
+        """Score one batch through the ordered legs, failing closed when the last fails.
+
+        `outcomes` gets one entry per failed leg: True for an HTTP 4xx rejection."""
         batch_scores: list[float] | None = None
         for index, leg in enumerate(legs):
             last = index == len(legs) - 1
@@ -207,8 +177,6 @@ class HttpReranker:
                 RuntimeError,
             ) as exc:
                 outcomes.append(_is_client_error(exc))
-                # A spent leg falls through to the next one; the last
-                # leg failing fails the search closed.
                 if last:
                     raise
                 batch_scores = None
@@ -218,9 +186,7 @@ class HttpReranker:
             if batch_scores is not None:
                 break
         if batch_scores is None:
-            # Reachable only when the trailing leg yields None instead
-            # of raising (the score leg never raises): both legs are
-            # spent, so fail closed rather than scoring silently empty.
+            # The score leg returns None instead of raising: fail closed, not empty.
             raise RuntimeError(
                 f"Reranker endpoints under {base} returned no usable scores "
                 f"for a batch of {len(batch_texts)} texts"
@@ -236,10 +202,9 @@ class HttpReranker:
         batch_texts: list[str],
         rejected: list[BaseException] | None = None,
     ) -> list[float] | None:
-        """vLLM proprietary leg (`/v1/score`). None means unusable here —
-        transport failure or unexpected shape — so the caller tries the
-        next leg. Never raises for server behavior; an HTTP status failure
-        is appended to `rejected` when given (the 4xx retry rule)."""
+        """vLLM `/v1/score` leg; None when unusable, never raises for server behavior.
+
+        An HTTP status failure is appended to `rejected` when given."""
         url = f"{base}/score" if base.endswith("/v1") else f"{base}/v1/score"
         payload = {
             "model": self._model,
@@ -273,9 +238,7 @@ class HttpReranker:
         query: str,
         batch_texts: list[str],
     ) -> list[float]:
-        """Cohere/TEI standard leg (`/v1/rerank` or `/rerank`). Raises on
-        anything unusable — the caller only catches it when another leg
-        remains, otherwise it fails the search closed with the diagnosis."""
+        """Cohere/TEI `/v1/rerank` leg; raises on anything unusable."""
         rerank_url = f"{base}/rerank" if base.endswith("/v1") else f"{base}/v1/rerank"
         rerank_payload = {
             "model": self._model,
@@ -311,9 +274,7 @@ class HttpReranker:
 
 
 def _scores_by_index(pairs: list[tuple[Any, Any]], n: int) -> list[float] | None:
-    """Scores in batch order, or None unless `pairs` carries exactly the
-    indexes 0..n-1 once each with finite numeric scores.
-    A malformed response is one failed call, never a wrong ranking."""
+    """Scores in batch order; None unless indexes are 0..n-1 once each with finite scores."""
     if len(pairs) != n:
         return None
     out: list[float | None] = [None] * n
@@ -330,12 +291,9 @@ def _scores_by_index(pairs: list[tuple[Any, Any]], n: int) -> list[float] | None
 
 
 def probe_reranker(reranker: Reranker) -> str | None:
-    """Best-effort 1x1 score ping for lifespan startup.
+    """Best-effort 1x1 score ping for startup: None when healthy, else a short error.
 
-    Returns None when the endpoint answers with one score, else a short
-    error string for a loud startup warning. Warn-only by design: rerank
-    is opt-in, so a dead endpoint must never keep the agent from listening
-    at startup. HashReranker always passes (in-process, nothing to probe).
+    Warn-only: rerank is opt-in, so a dead endpoint must never block startup.
     """
     try:
         scores = reranker.score("probe", ["probe"])
@@ -349,9 +307,7 @@ def probe_reranker(reranker: Reranker) -> str | None:
 def build_reranker(settings: Settings, client: httpx2.Client | None = None) -> Reranker | None:
     """The single dispatch point for reranking. Never branch on reranker flags elsewhere.
 
-    Hash mode defaults to HashReranker (deterministic, keeps CI/dev
-    byte-stable); an explicit RERANK_BASE_URL opts into HttpReranker even in
-    hash mode, trading determinism for a live cross-encoder.
+    An explicit RERANK_BASE_URL opts into HttpReranker even in hash mode.
     """
     if not settings.rerank_enabled:
         return None
@@ -368,16 +324,14 @@ def build_reranker(settings: Settings, client: httpx2.Client | None = None) -> R
 
 
 def _minmax(values: Sequence[float]) -> list[float]:
-    """Min-max normalize over the candidate pool. A constant list carries no
-    signal, so it normalizes to 0.5 and the other leg decides the blend."""
+    """Min-max normalize; a constant list maps to 0.5 so the other leg decides."""
     lo = min(values)
     hi = max(values)
     if hi == lo:
         return [0.5] * len(values)
     span = hi - lo
     if not math.isfinite(span):
-        # Finite extremes (e.g. +/-1.7e308) overflow `hi - lo` to inf and the
-        # blend to NaN; halving first keeps every normalized key finite.
+        # Extremes like +/-1.7e308 overflow `hi - lo` to inf; halving keeps keys finite.
         lo, hi = lo / 2.0, hi / 2.0
         span = hi - lo
         return [(v / 2.0 - lo) / span for v in values]
@@ -391,17 +345,9 @@ def rerank_candidates(
     top_k: int | None = None,
     alpha: float = 1.0,
 ) -> list[SearchHit]:
-    """Score candidates using the cross-encoder and sort descending by a blend
-    of the normalized cross-encoder and pre-rerank RRF scores.
+    """Sort candidates by ``alpha`` * normalized cross-encoder + (1 - alpha) * normalized RRF.
 
-    Both legs are min-max normalized over the candidate pool. ``alpha`` is
-    the cross-encoder weight: 1.0 orders exactly by ``(rerank_score, RRF
-    score, chunk_id)`` (the normalization is strictly monotonic); 0.0 keeps
-    RRF order exactly (ties by RRF score, then input order, never by the
-    cross-encoder or chunk_id) while still attaching ``rerank_score``.
-    Out-of-range alphas clamp to [0, 1].
-
-    If top_k is specified, truncates results to top_k.
+    ``alpha`` clamps to [0, 1]; 0.0 keeps RRF order exactly. Truncates to ``top_k`` if given.
     """
     if not candidates:
         return []
@@ -418,9 +364,7 @@ def rerank_candidates(
     for cand, ce, cn, rn in zip(candidates, scores, ce_norm, rrf_norm, strict=True):
         blend = alpha * cn + (1.0 - alpha) * rn
         ranked.append((blend, ce, cand.score, cand.chunk_id, cand.model_copy(update={"rerank_score": ce})))
-    # At alpha=0.0 the blend IS the RRF leg, so a raw-CE or chunk_id
-    # tie-break would reorder RRF ties: break by RRF only and let the stable
-    # sort keep input order, which is already RRF order.
+    # At alpha=0.0 a CE/chunk_id tie-break would reorder RRF ties; stable sort keeps input order.
     if alpha == 0.0:
         ranked.sort(key=lambda t: (t[0], t[2]), reverse=True)
     else:

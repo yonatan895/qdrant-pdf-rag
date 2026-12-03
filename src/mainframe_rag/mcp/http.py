@@ -1,7 +1,6 @@
 """HTTP transport launch shared by the MCP entry points.
 
-Only the HTTP branch configures logging: the stdio transports own stdout for
-JSON-RPC framing, so it must stay free of log lines.
+Only HTTP configures logging: stdio owns stdout for JSON-RPC framing.
 """
 
 from __future__ import annotations
@@ -14,14 +13,8 @@ _HTTP_LOG_LEVEL = "warning"
 
 
 def serve_http(app: Any, host: str, port: int) -> None:
-    """Run one MCP ASGI app under uvicorn with the repository JSON log.
-
-    uvicorn's default log config installs plain-text handlers on `uvicorn`,
-    `uvicorn.error` and `uvicorn.access`, which print rendered tracebacks.
-    So configure the JSON handler first and pass `log_config=None`: uvicorn
-    still applies the warning level and its access-log switch but never
-    replaces the handler.
-    """
+    """Run one MCP ASGI app under uvicorn with the repository JSON log; `log_config=None`
+    stops uvicorn replacing the JSON handler with its plain-text ones."""
     import uvicorn
 
     configure_logging(_HTTP_LOG_LEVEL)

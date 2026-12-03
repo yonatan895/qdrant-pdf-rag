@@ -1,20 +1,9 @@
 # mypy: disallow_untyped_defs=True, disallow_untyped_calls=True, disallow_any_generics=True, warn_return_any=True, no_implicit_reexport=True, strict_equality=True, warn_unused_ignores=True
-"""Neighbour expansion on the answer path.
+"""Neighbour expansion on the answer path: append each hit's reading-order neighbours.
 
-After retrieval (and candidate selection), each hit's reading-order
-neighbours within PAGE_WINDOW pages are appended as separate hits. Nothing
-is stored for this: a chunk's ordinal is recovered by matching its point id
-against the chunk-key contract (ingest.chunk.make_chunk_id), and reading
-order is claimed only where the stored fields prove it. Everything else
-stops the walk in that direction (fail closed), and any lookup failure
-leaves the hits exactly as they were.
-
-On a turn whose searched text names an identifier, a neighbour is packed
-only when its stored identifier fields carry one the text names
-(named_identifiers).
-
-This module owns the lookup, the order rules, the identifier rule and the
-budget rule; answer_core.retrieve_for_answer owns when it runs.
+Ordinals come from matching point ids against ingest.chunk.make_chunk_id; order
+is claimed only where stored fields prove it (fail closed), and any lookup
+failure leaves the hits unchanged.
 """
 
 from __future__ import annotations
@@ -40,18 +29,14 @@ log = logging.getLogger(__name__)
 
 # A neighbour starts at most this many pages before or after its hit.
 PAGE_WINDOW = 2
-# One window scroll's limit. A window holding more is not read further: the
-# scroll reports it as truncated and that hit is not expanded.
+# One window scroll's limit; a fuller window is truncated and its hit not expanded.
 WINDOW_SCROLL_LIMIT = 65
-# Ordinals tried when matching a section's point ids; a section whose chunks
-# in the window lie past it is not orderable.
+# Ordinals tried per section; chunks past it make the section unorderable.
 ORDINAL_SCAN_MAX = 1024
 # The identity read carries no text.
 IDENTITY_FIELDS = ["source_rev", "heading_path", "page_start", "page_end"]
 _SCOPE_FIELDS = ("product", "version")
-# The stored identifier fields the identifier rule reads: the ones retrieval's
-# identifier filter matches (filters.build_filter) apart from doc_id, which
-# every neighbour shares with its hit.
+# filters.build_filter's identifier fields less doc_id, which a neighbour shares with its hit.
 _IDENTIFIER_FIELDS = ("message_ids", "members", "system_codes")
 
 ExpandMode = Literal["expanded", "skipped", "fallback"]
@@ -60,13 +45,8 @@ ExpandReason = Literal["no_hits", "no_budget", "no_reader", "timeout", "lookup_e
 
 @dataclass(frozen=True)
 class ExpandOutcome:
-    """What the stage did on one turn, text-free: fixed labels and counts.
-    'added' neighbours were appended, to 'expanded' of the hits; 'stopped'
-    directions ended on a fail-closed rule rather than at the window's edge
-    or the per-hit cap; 'budget_cut' neighbours were found and left out
-    because the budget was full; 'identifier_skipped' neighbours were found
-    and left out by the identifier rule, None when the rule was not in force
-    (the turn names no identifier, or nothing was expanded)."""
+    """What the stage did on one turn: fixed labels and counts, no text.
+    'identifier_skipped' is None when the identifier rule was not in force."""
 
     mode: ExpandMode
     added: int = 0
@@ -92,14 +72,9 @@ class ExpandOutcome:
 
 
 def named_identifiers(query: str, anchor: str | None) -> QueryIdentifiers | None:
-    """The one switch of the identifier rule: None turns it off.
+    """The identifiers the searched texts name, or None (rule off) when they name none.
 
-    None when no searched text (the turn's retrieval query, an anchored
-    antecedent's) names an identifier (names_identifier); else the message
-    ids, members and system codes those texts name, as parse_query parses
-    them. Document numbers are left out: a neighbour always shares its hit's
-    document. An empty result (a turn naming only a document number) keeps
-    the rule in force, so no neighbour qualifies."""
+    An empty result keeps the rule on, so no neighbour qualifies."""
     parsed = [parse_query(text) for text in (query, anchor)
               if text is not None and names_identifier(text)]
     if not parsed:
@@ -111,8 +86,7 @@ def named_identifiers(query: str, anchor: str | None) -> QueryIdentifiers | None
 
 
 def _carries(payload: dict[str, Any], named: QueryIdentifiers) -> bool:
-    """Whether a stored chunk carries a named identifier: any one, in its
-    own field, as retrieval's filter matches each field (MatchAny)."""
+    """Whether a stored chunk carries any named identifier in its own field (MatchAny)."""
     for field in _IDENTIFIER_FIELDS:
         stored, wanted = payload.get(field), getattr(named, field)
         if isinstance(stored, list) and any(value in wanted for value in stored):
@@ -142,8 +116,7 @@ class _Window:
     ) -> None:
         self.source_rev = source_rev
         self.last_page = last_page
-        # A truncated scroll, or a point without the identity fields, means
-        # the window is not known whole: nothing is ordered from it.
+        # Truncated or missing identity fields: nothing is ordered from it.
         self.whole = not truncated
         self.by_id: dict[str, _Stored] = {}
         self._pages: dict[int, list[_Stored]] = {}
@@ -163,9 +136,7 @@ class _Window:
         self.pages = sorted(self._pages)
 
     def ordinals(self, heading: str) -> dict[str, int] | None:
-        """Each of the section's chunks in the window to its ordinal, by
-        matching point ids against the chunk key; None when a chunk matches
-        no ordinal or two chunks share one (a heading in several runs)."""
+        """Chunk id to ordinal for the section; None when a chunk has no ordinal or two share one."""
         if heading not in self._ordinals:
             self._ordinals[heading] = self._match_ordinals(heading)
         return self._ordinals[heading]
@@ -194,20 +165,14 @@ class _Window:
         return None if ordinals is None else ordinals[chunk.chunk_id]
 
     def page_order(self, page: int) -> list[_Stored] | None:
-        """The chunks starting on 'page' in reading order, or None when the
-        stored fields do not prove one."""
+        """The chunks starting on 'page' in proven reading order, else None."""
         if page not in self._orders:
             self._orders[page] = self._order_page(page)
         return self._orders[page]
 
     def _order_page(self, page: int) -> list[_Stored] | None:
-        """Within a section, ordinal order. Across the sections of one page:
-        at most one continuing from an earlier page (first), at most one
-        starting and ending on this page (next), at most one starting here
-        and running on (last). A section starts here when its ordinal-0
-        chunk does; it runs on when a chunk of it ends or starts on a later
-        page; it is confined only when a later page of the window shows it
-        has no more chunks. Anything else is not orderable."""
+        """Ordinal order within a section; across sections at most one continuing,
+        one confined, then one running on. Anything else is not orderable."""
         by_section: dict[str, list[_Stored]] = {}
         for chunk in self._pages[page]:
             by_section.setdefault(chunk.heading, []).append(chunk)
@@ -246,9 +211,8 @@ class _Window:
     def run(
         self, hit: _Stored, step: Literal[1, -1], cap: int, in_scope: _ScopeCheck,
     ) -> tuple[list[_Stored], bool]:
-        """Up to 'cap' chunks after (step 1) or before (step -1) the hit in
-        reading order, nearest first, and whether the walk was stopped by a
-        rule (True) or ended at the cap or the window's edge (False)."""
+        """Up to 'cap' chunks after (step 1) or before (step -1) the hit, nearest
+        first, and whether a rule stopped the walk."""
         order = self.page_order(hit.page_start)
         if order is None:
             return [], True
@@ -282,9 +246,7 @@ class _Window:
 
 
 class _ScopeCheck:
-    """A neighbour must be in the request's product/version scope (the
-    retrieval scope filter's own conditions) and carry its hit's product
-    and version."""
+    """A neighbour must be in the request's scope and carry its hit's product and version."""
 
     def __init__(self, product: str | None, version: str | None, hit_payload: dict[str, Any]):
         scope = build_scope_filter(product=product, version=version)
@@ -311,9 +273,8 @@ class _ScopeCheck:
 async def _lookup(
     reader: StoredChunkReader, collection: str, hits: Sequence[SearchHit],
 ) -> tuple[dict[str, tuple[str, int]], dict[tuple[str, int], _Window]]:
-    """Call 1: the hits' identity fields. Then one scroll per distinct
-    (source_rev, page) among them, concurrently: at most 1 + len(hits)
-    reads. A failed scroll cancels the others."""
+    """The hits' identity fields, then one concurrent scroll per distinct
+    (source_rev, page): at most 1 + len(hits) reads."""
     from qdrant_client import models
 
     records = await reader.retrieve(
@@ -345,8 +306,7 @@ async def _lookup(
 
 
 def _nearest_first(forward: list[_Stored], backward: list[_Stored], cap: int) -> list[tuple[int, _Stored]]:
-    """One hit's neighbours as (offset, chunk), nearest first, the one after
-    the hit before the one before it, cut to the per-hit cap."""
+    """One hit's (offset, chunk) neighbours, nearest first, after before before, capped."""
     out: list[tuple[int, _Stored]] = []
     for distance in range(max(len(forward), len(backward))):
         if distance < len(forward):
@@ -360,16 +320,9 @@ def _place(
     hits: Sequence[SearchHit], found: list[list[tuple[int, _Stored]]], budget: int,
     named: QueryIdentifiers | None,
 ) -> tuple[list[SearchHit], int, int, int]:
-    """The one budget and placement rule.
+    """The budget rule: slots by distance then hit rank; held chunks take none.
 
-    Slots go by distance from the hit first and the hit's rank second, so a
-    full budget drops the farthest neighbours of the lowest-ranked hits
-    first. A chunk already held (a retrieved hit or another hit's neighbour)
-    takes no slot; with 'named', neither does one carrying none of the named
-    identifiers (counted once per hit that reached it). Neighbours are
-    appended after the hits by parent rank, then reading order. Returns the
-    list, the number of hits that gained a neighbour, the number cut and the
-    number the identifier rule left out."""
+    Returns (hits, hits expanded, neighbours cut, identifier-skipped)."""
     held = {hit.chunk_id for hit in hits}
     kept: list[tuple[int, int, _Stored]] = []
     cut = skipped = 0
@@ -401,12 +354,9 @@ async def expand_hits(
     reader: StoredChunkReader | None, settings: Settings, hits: list[SearchHit], *,
     product: str | None, version: str | None, query: str, anchor: str | None = None,
 ) -> tuple[list[SearchHit], ExpandOutcome]:
-    """The hits with their reading-order neighbours appended. Reads stored
-    points of 'settings.qdrant_collection' (the request's bound physical
-    collection) under one deadline, 'evidence_timeout_s'. 'query' and
-    'anchor' are the turn's searched texts, read only by the identifier
-    rule. A timeout or any other failure returns 'hits' itself;
-    cancellation propagates."""
+    """The hits with neighbours appended, under 'evidence_timeout_s'.
+
+    Any failure returns 'hits' itself; cancellation propagates."""
     if not hits:
         return hits, ExpandOutcome("skipped", reason="no_hits")
     if settings.answer_expand_budget == 0:

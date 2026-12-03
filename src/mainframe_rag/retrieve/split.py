@@ -1,37 +1,8 @@
-"""Deterministic multi-path query splitting.
+"""Deterministic comparative/diagnostic query splitting; sub-queries feed embed + prefetch only.
 
-Single home for comparative / diagnostic decomposition. No LLM, no network.
-Splitting never alters filters, identifiers, or the returned query_kind on
-the operator's original query: sub-queries feed the embed + prefetch legs
-only.
-
-Firing rules (in order, first match wins):
-
-- ``trap`` (screen) → single path, always. Expansion must never alter the
-  text the screen and refusal path reason about.
-- Comparative text-split → two paths. Blocked only by exact anchors
-  (doc numbers / message ids): those queries stay on the exact-code path.
-  Member-only queries split — a member mention (IEASYSxx) is filter
-  context, not the compared entity (CSA vs ECSA vs SQA), and every leg
-  keeps the original filter. Markers carry explicit
-  comparison intent: ``versus`` / ``vs`` / ``difference(s) between`` (+
-  paired ``and``) / ``compare``-family with two entity-shaped sides /
-  narrow ``X or Y`` / narrow ``X and Y`` (both sides single entity-shaped
-  tokens plus a compare word — bare ``or``/``and`` in diagnostics must not
-  shred the query). Slash pairs (``A/B``) deliberately do NOT split: the
-  slash is ambiguous (``DSALIMIT/EDSALIMIT: which values`` means joint
-  "both", not "versus") and measured negative. First marker
-  only: three-entity queries still cap at two retrievals. Sub-queries are
-  built by *removal* (original minus the marker minus the other entity),
-  so shared context is verbatim, never reconstructed.
-- Diagnostic dual-path → two paths: symptom leg (original query,
-  identifier weights + filter) + cause leg (identifiers stripped, NL
-  weights, product/version-only filter). Identifier queries only, gated
-  on diagnostic-signal words, excluding pure factoids
-  (``what does X mean``). If the stripped leg is too short, single path.
-
-``split_query`` returns ``(paths, mode)`` with ``mode`` in
-``{"single", "comparative", "diagnostic"}`` for the bounded trace attrs.
+Filters and query_kind always come from the original query. Comparative sub-queries
+are built by removal (original minus marker minus the other entity); slash pairs
+(``A/B``) do not split (ambiguous, measured negative).
 """
 
 from __future__ import annotations
@@ -42,25 +13,18 @@ from mainframe_rag.regexes import DOCNO_RE, MEMBER_RE, MSG_RE
 from mainframe_rag.retrieve.filters import MEMBER_QUERY_RE, parse_query
 from mainframe_rag.retrieve.screen import screen_query
 
-# Comparison words stripped from sub-queries (edges only — content words
-# like "documented" stay: they are retrieval signal, not comparison glue).
+# Stripped from sub-query edges only; content words stay as retrieval signal.
 _COMPARE_WORDS = frozenset({"compare", "compares", "compared", "comparing", "comparison", "versus", "vs", "difference", "differences", "between"})
 
-# Markers, most-specific first. Case-insensitive; ``\\b`` tolerates markdown
-# wrapping (``**versus**``, ````vs` ```, ``> versus``) without normalization.
+# Most-specific first; word boundaries tolerate markdown wrapping (``**versus**``).
 _VERSUS_RE = re.compile(r"\bversus\b|\bvs\.?\b", re.IGNORECASE)
 _DIFF_BETWEEN_RE = re.compile(r"\bdifferences?\s+between\b", re.IGNORECASE)
 _COMPARE_RE = re.compile(r"\bcompar(?:e|es|ed|ing|ison)\b", re.IGNORECASE)
 _BETWEEN_AND_RE = re.compile(r"\bbetween\b(.+?)\band\b", re.IGNORECASE | re.DOTALL)
 
-# An entity-shaped token is decided by _is_entity_token (majority
-# uppercase/digits); slash forms (SMP/E, TCP/IP) are single entities
-# handled by rewrite.py — split.py never slash-splits (see docstring).
-# "word number" entities (level 1, TYPE 2): adjacent pair, number bare.
+# "word number" entities (level 1, TYPE 2).
 _WORD_NUM_RE = re.compile(r"^([A-Za-z]+)\s+(\d+)$")
 
-# Diagnostic signal stems (whole-word): failure/recovery vocabulary that
-# marks an identifier query as diagnostic rather than factoid.
 _DIAGNOSTIC_SIGNAL_RE = re.compile(
     r"\b(abend|capacity|cascad\w*|caus\w*|contention|diagnos\w*|drift\w*|dump\w*|"
     r"error\w*|exhaust\w*|fail\w*|loop\w*|outage\w*|overflow\w*|pend\w*|"
@@ -73,9 +37,7 @@ _FACTOID_RE = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 
-# Leg floors: a sub-query shorter than this is noise, not a path.
-# Single letters (``A``/``B`` test shapes) never qualify; short entity
-# codes (``MXT``) do — entity detection already rejected junk.
+# Leg floors: a shorter sub-query is noise, not a path (``MXT`` qualifies).
 _MIN_PATH_CHARS = 3
 _MIN_STRIPPED_CHARS = 20
 _MIN_STRIPPED_WORDS = 3
@@ -95,9 +57,6 @@ def _is_entity_token(token: str) -> bool:
 
 
 def _clean_edge(words: list[str], *, from_left: bool) -> list[str]:
-    """Drop leading/trailing comparison glue words (compare/versus/...) and
-    pure-formatting tokens (``>``, ``**``) — neither carries retrieval
-    signal (BM25 needs [A-Za-z0-9]{2,}). Content words always stay."""
     out = list(words)
     while out:
         tok = out[0 if from_left else -1]
@@ -111,9 +70,7 @@ def _clean_edge(words: list[str], *, from_left: bool) -> list[str]:
 
 _ARTICLES = frozenset({"the", "a", "an"})
 
-# Question words are shared interrogative context, never an entity: a side
-# whose only adjacent token is one of these (``versus what?``) has no real
-# entity to separate, so the query stays single-path.
+# Never an entity: a side whose only adjacent token is one (``versus what?``) stays single-path.
 _QUESTION_WORDS = frozenset(
     {
         "what", "which", "when", "how", "why", "where", "who", "whom",
@@ -124,16 +81,9 @@ _QUESTION_WORDS = frozenset(
 
 
 def _entity_span(words: list[str], *, side: str) -> tuple[int, int] | None:
-    """Span (start, end) of the entity adjacent to the marker, or None when
-    the side has no separable entity (pure punctuation, question words,
-    lone comparison glue — the query stays single-path).
+    """Word span of the entity adjacent to the marker; None when the side has none.
 
-    ``word number`` pairs first (level 1); a lone entity-shaped token
-    (JES2, MXT) stays single so shared context (RACF in ``RACF PERMIT``)
-    is never stripped from the other leg; otherwise the adjacent word
-    plus one neighbor (``service classes``, ``WLM goal-mode``) — removal
-    then separates instead of duplicating. Articles at the marker edge
-    (``versus the SET``) are glue and stay shared.
+    A lone entity token stays single so shared context is never stripped from the other leg.
     """
     if not words:
         return None
@@ -187,15 +137,12 @@ def _entity_span(words: list[str], *, side: str) -> tuple[int, int] | None:
 def _build_removal_subs(
     query: str, marker: tuple[int, int], left_ent: tuple[int, int] | None, right_ent: tuple[int, int] | None
 ) -> list[str] | None:
-    """Removal-view construction: each sub keeps the full original minus
-    the marker span minus the other entity span. Shared context verbatim."""
     left_part = query[: marker[0]]
     right_part = query[marker[1]:]
     left_words = left_part.split()
     right_words = right_part.split()
     if left_ent is None or right_ent is None:
         return None
-    # Map word-index spans back to char spans for exact removal.
     l_off = 0
     l_spans: list[tuple[int, int]] = []
     for w in left_words:
@@ -238,9 +185,7 @@ def _build_removal_subs(
 
 
 def _split_top_placed(query: str, marker: tuple[int, int]) -> list[str] | None:
-    """Leading marker (``Versus JES3, JES2 spool handling ...``): the left
-    side is empty, so entities come from the right — head before the first
-    comma/colon versus the head entity stripped from the shared tail."""
+    """Leading marker (``Versus JES3, JES2 ...``): head before the first comma/colon vs the tail."""
     right = query[marker[1]:]
     for sep in (",", ":"):
         if sep not in right:
@@ -254,7 +199,6 @@ def _split_top_placed(query: str, marker: tuple[int, int]) -> list[str] | None:
         ent2 = _entity_span(tail_words, side="right")
         if ent1 is None or ent2 is None:
             continue
-        # Char spans within the right part (offset by marker end).
         base = marker[1]
         h_off = 0
         h_spans: list[tuple[int, int]] = []
@@ -295,21 +239,9 @@ def _mirrored_context_spans(
     left_ent: tuple[int, int] | None,
     right_ent: tuple[int, int] | None,
 ) -> tuple[tuple[int, int], tuple[int, int]] | None:
-    """Disjoint, qualifier-complete spans when the two sides mirror each other.
+    """Whole-phrase spans when the sides mirror (``RACF dataset profiles vs ACF2 ...``).
 
-    ``RACF dataset profiles vs ACF2 dataset profiles``, ``z/OS RACF dataset
-    profiles vs z/OS ACF2 dataset profiles`` and ``SMF type 30 vs SMF type 70
-    records`` pair an entity with its own qualifiers on both sides. The
-    adjacent-pair heuristic cuts these unevenly and leaves the other entity in
-    a leg. Take the largest window of ``n`` words ending at the
-    marker and the ``n`` words after it that share a prefix and/or a suffix
-    yet differ somewhere: each window is one side's whole phrase, so removal
-    yields one phrase plus the verbatim shared context. When no window
-    mirrors but the sides are asymmetric (a 2-word left span against a lone
-    right entity, ``RACF group profiles`` vs ``ACF2 rule sets``), the left
-    phrase starts at the entity before its span and the right phrase takes the
-    same number of words. Returns None when the shape does not apply, leaving
-    the adjacent-pair spans (and the WLM shared-prefix shape) alone.
+    The adjacent-pair heuristic cuts these unevenly; None when the shape does not apply.
     """
     if left_ent is None or right_ent is None:
         return None
@@ -339,9 +271,7 @@ def _mirrored_context_spans(
 
 
 def _split_on_marker(query: str, marker: tuple[int, int]) -> list[str] | None:
-    # Raw word lists throughout: entity spans index these exact lists, and
-    # _build_removal_subs strips comparison glue from the final strings.
-    # Pre-cleaning here would misalign the spans.
+    # Raw word lists: entity spans index them, so pre-cleaning would misalign spans.
     left_words = query[: marker[0]].split()
     right_words = query[marker[1]:].split()
     if not left_words or not right_words:
@@ -359,13 +289,10 @@ def _comparative_paths(query: str) -> list[str] | None:
     m = _VERSUS_RE.search(query)
     if m:
         if not query[: m.start()].split():
-            # Top-placed marker ("Versus JES3, JES2 ..."): entities come
-            # from the right side; no left entity exists to remove.
             return _split_top_placed(query, (m.start(), m.end()))
         return _split_on_marker(query, (m.start(), m.end()))
     m = _DIFF_BETWEEN_RE.search(query)
     if m:
-        # Pair with the "and" after "difference(s) between ... and ...".
         tail = query[m.end():]
         am = re.search(r"\band\b", tail, re.IGNORECASE)
         if am:
@@ -374,13 +301,12 @@ def _comparative_paths(query: str) -> list[str] | None:
         return None
     m = _BETWEEN_AND_RE.search(query)
     if m and _COMPARE_RE.search(query):
-        # "trade-offs between A and B" with a compare word present.
         and_m = re.search(r"\band\b", m.group(1), re.IGNORECASE)
         if and_m:
             base = m.start(1)
             return _split_on_marker(query, (base + and_m.start(), base + and_m.end()))
         return None
-    # Narrow "X and Y": single entity-shaped tokens both sides + compare word.
+    # Narrow "X and/or Y": bare and/or in diagnostics must not shred the query.
     if _COMPARE_RE.search(query):
         for am in re.finditer(r"\band\b", query, re.IGNORECASE):
             left = query[: am.start()].split()
@@ -391,7 +317,6 @@ def _comparative_paths(query: str) -> list[str] | None:
                 subs = _split_on_marker(query, (am.start(), am.end()))
                 if subs:
                     return subs
-    # Narrow "X or Y": both sides single entity-shaped tokens + compare word.
     if _COMPARE_RE.search(query):
         for om in re.finditer(r"\bor\b", query, re.IGNORECASE):
             left = query[: om.start()].split()
@@ -410,10 +335,7 @@ def _identifier_spans(query: str) -> list[tuple[int, int]]:
     for rx in (DOCNO_RE, MSG_RE, MEMBER_RE):
         for m in rx.finditer(query):
             spans.append((m.start(), m.end()))
-    # Also catch lowercase-typed codes: parse_query unions the uppercased
-    # copy, so match those spans too (word-char class is case-stable).
-    # Members likewise via the query-side pattern, so a lowercase-typed
-    # member strips at the same span its folded form filters on.
+    # Lowercase-typed codes too, matching parse_query's uppercased union.
     for rx in (DOCNO_RE, MSG_RE):
         for m in rx.finditer(query.upper()):
             spans.append((m.start(), m.end()))
@@ -442,18 +364,15 @@ def split_query(
     comparative_enabled: bool,
     diagnostic_enabled: bool,
 ) -> tuple[list[str], str]:
-    """Decompose into 1–2 retrieval paths. Gated entirely by flags +
-    query shape; trap and bypass rules live here so every caller inherits
-    them."""
+    """Decompose into 1–2 retrieval paths and a mode (single/comparative/diagnostic).
+
+    Trap queries always stay single-path."""
     if not query or not query.strip():
         return ([query], "single")
     if screen_query(query) == "trap":
         return ([query], "single")
     identifiers = parse_query(query)
-    # Exact anchors (doc numbers, message ids) keep the single exact-code
-    # path: splitting an exact-code comparison shreds the anchor. Member
-    # mentions alone do not block: they are filter context shared verbatim
-    # by both legs (filters always come from the original query).
+    # Doc/message anchors stay on the exact-code path; members are shared filter context.
     if comparative_enabled and not (identifiers.doc_ids or identifiers.message_ids):
         subs = _comparative_paths(query)
         if subs:

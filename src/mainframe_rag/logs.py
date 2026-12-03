@@ -1,15 +1,8 @@
-"""One logging config for ingest + agent.
+"""One JSON-per-line logging config for ingest and agent (uvicorn included).
 
-One JSON object per line: {"ts", "level", "logger", ...event fields}. Call
-sites pass either a pre-serialized JSON object string (merged when it parses)
-or plain text (wrapped as {"message": ...}). No secrets, no PDF text, no raw
-queries, prompts, evidence, responses, headers, or source paths: callers log
-ids (doc_id, chunk_id, request_id), counts, elapsed_ms, and error *types*
-only. Exception bodies are never exported — use error_type() for the stable
-class name; tracebacks render as frame locations (file:function:line)
-without messages or source text. Uvicorn's own loggers are routed through
-the same handler. During a traced request the formatter also stamps the
-OTel trace_id/span_id; with tracing off those fields are omitted.
+Callers log ids, counts, timings and error *types* only: never secrets, manual text,
+queries, prompts, evidence, responses, headers or source paths. Tracebacks render as
+frame locations without messages or source text.
 """
 
 from __future__ import annotations
@@ -24,28 +17,20 @@ from mainframe_rag.tracing import current_trace_ids
 
 
 def json_log(request_id: str, action: str, **fields: object) -> str:
-    """One JSON log line body: request id, action, then bounded fields. Callers
-    pass counts, labels and error types only, never query/answer/manual text."""
+    """One JSON log line body: request id, action, then bounded fields."""
     return json.dumps({"request_id": request_id, "action": action, **fields})
 
 
 def error_type(exc: BaseException | None) -> str:
-    """Stable telemetry label for a failure: the exception class name only.
-
-    Exception messages are untrusted input for telemetry — they routinely
-    carry query text, URLs, file paths, or upstream bodies — so no telemetry
-    surface (stdout JSON, span attribute/event/status, metric label) may
-    export str(exc). Callers needing the body for local debugging read it
-    from the raised error itself, never from collected telemetry.
-    """
+    """Stable telemetry label for a failure: the class name only. Messages carry query
+    text, URLs, paths and upstream bodies, so no telemetry surface exports str(exc)."""
     if exc is None:
         return "Error"
     return type(exc).__name__ or "Error"
 
 
 def _frame_locations(exc_info) -> list[str]:
-    """Frame metadata without messages, locals, or source text: one
-    path:function:line entry per traceback frame, outermost first."""
+    """path:function:line per frame, outermost first; no messages, locals or source."""
     _, _, tb = exc_info
     locations = []
     for frame in traceback.extract_tb(tb):
@@ -59,11 +44,8 @@ _RENDERED_TRACEBACK = "rendered traceback withheld"
 
 
 def _withhold_rendered_traceback(message: str) -> tuple[str, dict[str, str]]:
-    """A plain message carrying an already-rendered traceback (uvicorn logs
-    Starlette's `traceback.format_exc()` text when a lifespan fails, with no
-    exc_info) keeps only what an exc_info record would: the text
-    before the traceback, the final exception's type name and frame
-    locations. The exception message and source lines never reach the line."""
+    """Strip a rendered traceback from a plain message (uvicorn logs Starlette's
+    format_exc() text on lifespan failure) to head text, error type and frame locations."""
     head, found, rendered = message.partition(_TRACEBACK_HEAD)
     if not found:
         return message, {}
@@ -91,21 +73,16 @@ class JsonFormatter(logging.Formatter):
         except ValueError:
             parsed = None
         if isinstance(parsed, dict):
-            # Event fields first, envelope on top: ts/level/logger can never
-            # be shadowed by an event dict.
+            # Envelope last so an event dict never shadows ts/level/logger.
             payload = {**parsed, **payload}
         else:
             payload["message"], rendered = _withhold_rendered_traceback(message)
             payload.update(rendered)
-        # Trace correlation last, never overwriting: an explicit caller
-        # value (e.g. propagated across a process boundary) wins over the
-        # ambient span context.
+        # An explicit caller trace id wins over the ambient span context.
         for key, value in current_trace_ids().items():
             payload.setdefault(key, value)
         if record.exc_info:
             payload["error_type"] = error_type(record.exc_info[1])
-            # Frame locations only: the formatted traceback would export the
-            # exception message and source lines.
             payload["trace"] = "\n".join(_frame_locations(record.exc_info))
         return json.dumps(payload, separators=(",", ":"), default=str)
 
@@ -126,11 +103,8 @@ def configure_logging(level: str = "INFO") -> None:
     root = logging.getLogger()
     root.handlers = [handler]
     root.setLevel(resolved)
-    # Uvicorn's default config gives its loggers their own plain-text handlers
-    # that never reach root, which would print a crash's full traceback,
-    # message and source lines. Route them through the JSON handler instead;
-    # their levels stay uvicorn's (`--log-level`). A logger uvicorn disabled
-    # (`--no-access-log`: no handlers, no propagation) stays disabled.
+    # Uvicorn's own plain-text handlers would print full tracebacks; route them through
+    # JSON. A logger uvicorn disabled (--no-access-log) stays disabled.
     for name in _SERVER_LOGGERS:
         server = logging.getLogger(name)
         if not server.handlers and not server.propagate:

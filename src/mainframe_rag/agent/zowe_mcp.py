@@ -1,18 +1,8 @@
 """Agent-side MCP client for the read-only FTP bridge (ADR-0003, ADR-0012).
 
-Minimal Streamable-HTTP JSON-RPC over httpx2: tools/list and tools/call only.
-Sync by protocol (callers offload with asyncio.to_thread).
-
-W3C traceparent headers ride the bridge POST so tools/call joins the request
-trace. Fail-open: an injection failure logs at debug and the request proceeds
-untraced.
-
-Security invariants (ADR-0012):
-- `ZoweMCPError` carries fixed, allowlisted messages and stable codes only,
-  never raw upstream `isError` text or exception bodies.
-- When `zowe_mcp_auth_token` is configured, sends `Authorization: Bearer ...`
-  matching the bridge's caller authentication middleware.
-"""
+Sync Streamable-HTTP JSON-RPC (tools/list, tools/call); callers offload with
+asyncio.to_thread. `ZoweMCPError` carries fixed messages and stable codes only,
+never upstream `isError` text or exception bodies (ADR-0012)."""
 
 from __future__ import annotations
 
@@ -31,15 +21,11 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("agent")
 
-# Closed allowlist, mirrored from the bridge dispatch table (ADR-0003: adding
-# a tool is a new ADR, never a flag flip). call_tool refuses any other name;
-# startup warns when the server registers more (probe_zowe_mcp).
+# Mirrors the bridge dispatch table; adding a tool needs a new ADR (ADR-0003).
 ALLOWLIST = ("dataset_read", "uss_read", "job_status", "jes_spool_read")
 
 _MCP_PATH = "/mcp"
 
-# Closed mapping from bridge error-code prefixes to fixed client-safe messages.
-# Upstream text after `:` (or any unrecognized payload) is NEVER echoed.
 _BRIDGE_ERROR_MAP: dict[str, tuple[str, str]] = {
     "not_found": ("not_found", "requested z/OS target was not found"),
     "denied": ("denied", "z/OS target is not permitted"),
@@ -54,8 +40,7 @@ _BRIDGE_ERROR_MAP: dict[str, tuple[str, str]] = {
 
 
 class ZoweMCPError(Exception):
-    """Stable client-visible failure for one tool call (code + fixed message only;
-    upstream bodies and exception text never enter this exception)."""
+    """Client-visible tool-call failure: stable code and fixed message only."""
 
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
@@ -64,11 +49,7 @@ class ZoweMCPError(Exception):
 
 
 def _classify_tool_error(content: list) -> tuple[str, str]:
-    """Map bridge `isError` content to a fixed (code, message) pair.
-
-    Reads only the leading code prefix before `:` on the first text item and
-    matches against `_BRIDGE_ERROR_MAP`. Never echoes arbitrary upstream text.
-    """
+    """Map the first text item's code prefix to a fixed pair; never echo its text."""
     for item in content:
         if isinstance(item, dict) and isinstance(item.get("text"), str):
             prefix = item["text"].split(":", 1)[0].strip()
@@ -135,8 +116,7 @@ class HttpZoweMCP:
         return [n for n in names if isinstance(n, str)]
 
     def call_tool(self, name: str, arguments: dict[str, str]) -> dict:
-        """One tool call. MCP isError results and transport failures both
-        raise ZoweMCPError with fixed messages — never leaking upstream text."""
+        """One allowlisted tool call; isError and transport failures raise ZoweMCPError."""
         if name not in ALLOWLIST:
             raise ZoweMCPError("invalid_request", "tool is not allowlisted")
         result = self._post(
@@ -160,8 +140,7 @@ class HttpZoweMCP:
 
 
 def build_zowe_mcp(settings: Settings, client: httpx2.Client | None = None) -> HttpZoweMCP | None:
-    """Single dispatch point (never branch on zowe flags elsewhere): off ->
-    None; on without a base URL raises fail-closed at lifespan."""
+    """Single dispatch point for zowe flags: off -> None; on without a base URL raises."""
     if not settings.zowe_mcp_enabled:
         return None
     if not settings.zowe_mcp_base_url:
@@ -173,10 +152,8 @@ def build_zowe_mcp(settings: Settings, client: httpx2.Client | None = None) -> H
 
 
 def probe_zowe_mcp(zowe_mcp: HttpZoweMCP) -> str | None:
-    """Best-effort tools/list ping for lifespan startup. Returns None when
-    every registered tool is allowlisted, else a short error string for a
-    loud startup warning. Warn-only by design: live state is opt-in, so a
-    dead or surprising bridge must never keep the agent from listening."""
+    """Startup tools/list check: None when all tools are allowlisted, else a warning string.
+    Warn-only: live state is opt-in, so a bad bridge must not stop the agent listening."""
     try:
         names = zowe_mcp.list_tools()
     except Exception as exc:  # noqa: BLE001
