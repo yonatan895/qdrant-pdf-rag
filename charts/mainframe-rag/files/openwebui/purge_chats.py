@@ -1,7 +1,8 @@
 """Enforce the Open WebUI chat retention window as the pod's chat-purge sidecar (ADR-0007 S2).
 
   purge_chats.py --days N [--once] [--interval-seconds S] [--retry-seconds S]
-Scope, scrub and counters: docs/deploy.md "Docs front end: Open WebUI". Fails closed on an
+Scope and counters: docs/deploy.md "Docs front end: Open WebUI"; the scrub marker and
+upload rules are in the comments below. Fails closed on an
 unexpected (v0.13.4) schema; content, titles and ids are never logged. Stdlib only."""
 from __future__ import annotations
 
