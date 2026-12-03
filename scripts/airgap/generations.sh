@@ -402,6 +402,7 @@ stop_own_job() {
             echo "::error::job/generations could not be deleted (the delete request failed), so it may still delete: the agent stays at 0 and the recorded count stays on deployment/$AGENT_DEPLOYMENT. Delete it with: $KC -n $NAMESPACE delete job generations; once it has ended, rerun this command, which finishes the disposal and restores the agent" >&2
             return 1
         fi
+        [ "$JR_UID" = "$OWN_JOB_UID" ] || return 0 # this run's Job is gone
     fi
     _so_pods=$($KC -n "$NAMESPACE" get pods -l job-name=generations -o name --request-timeout=30s 2>/dev/null) ||
         _so_pods=unreadable
@@ -665,7 +666,14 @@ if [ "$DISPOSE_EXECUTE" = false ]; then
     watch_one_shot_job generations "$GENERATIONS_TIMEOUT" "sh scripts/airgap/generations.sh" collect "$_uid"
     exit 0
 fi
-OWN_JOB_UID=$($KC create -f dist/generations-rendered.yaml -o 'jsonpath={.metadata.uid}' 2>/dev/null) || die "$_create_refused"
+# The create ignores INT, HUP and TERM (a Ctrl-C or a dropped session signals
+# the whole process group): the client always returns the uid of a Job it
+# created, and this script's trap runs only after the uid is assigned, so the
+# exit deletes that Job. --request-timeout bounds the call.
+OWN_JOB_UID=$(
+    trap '' INT HUP TERM
+    exec $KC create -f dist/generations-rendered.yaml -o 'jsonpath={.metadata.uid}' --request-timeout=30s 2>/dev/null
+) || die "$_create_refused"
 job_delete_options generations "$OWN_JOB_UID" >/dev/null || {
     OWN_JOB_UID=""
     die "job/generations was created but the create returned no usable uid, so this run cannot claim it; the agent stays held while it may delete"

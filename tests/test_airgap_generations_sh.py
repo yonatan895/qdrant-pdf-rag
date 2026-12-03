@@ -778,6 +778,8 @@ elif 'apply' in a or 'create' in a:
     uids['generations'] = '00000000-0000-4000-8000-%012d' % s['job_seq']
     s['agent_at_apply'] = [dep['replicas'], dep['pods']]
     save()
+    if env('PAUSE_AT') == 'create':  # the Job exists; the client has not answered yet
+        pause()
     if 'create' in a and '-o' in a:
         print(uids['generations'], end='')
 elif 'delete' in a and 'job' in a:
@@ -1539,3 +1541,45 @@ def test_the_earlier_finished_job_is_removed_only_by_the_uid_judged_finished(sit
     assert state["jobs"]["generations"] == "generations|" and _job_uid(tree) == FOREIGN_UID
     assert "patch" not in _operations(tree)
     assert (state["deployment"]["replicas"], state["deployment"]["annotations"]) == (2, {})
+
+
+@pytest.mark.parametrize("shell", ["sh", "dash", "bash-posix"])
+def test_an_interrupt_while_the_create_is_in_flight_still_deletes_the_created_job(site, shell):
+    """Ctrl-C reaches the whole process group while the create call is in
+    flight and the Job already exists: the client still returns its uid,
+    the trap runs after it is assigned, and the exit deletes that Job and
+    restores the agent."""
+    tree, _, _ = site
+    proc = _dispose(tree, runner=_start(("sh",) if shell == "sh" else _posix_shell(shell)), PAUSE_AT="create")
+    try:
+        deadline = time.monotonic() + 30
+        while not (tree / "at-pause").exists():
+            if proc.poll() is not None:
+                pytest.fail(f"launcher exited before the create: {proc.communicate()}")
+            assert time.monotonic() < deadline, "the create was not reached"
+            time.sleep(.02)
+        assert "generations" in _state(tree)["jobs"]
+        os.killpg(proc.pid, signal.SIGINT)
+        time.sleep(.3)
+        (tree / "go").touch()
+        stdout, stderr = proc.communicate(timeout=60)
+        assert proc.returncode == 130, stdout + stderr
+        state = _state(tree)
+        assert "generations" not in state["jobs"]
+        assert "--for=condition=complete" not in _operations(tree)
+        assert (state["deployment"]["replicas"], state["deployment"]["annotations"]) == (2, {})
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        proc.communicate(timeout=5)
+
+
+def test_a_stop_patch_refused_on_every_attempt_stops_at_the_bound_and_changes_nothing(site):
+    tree, _, _ = site
+    result = _dispose(tree, PATCH_FAILS="stop")
+    assert result.returncode == 1
+    assert "could not record the replica count and scale deployment/rag-agent to 0" in result.stderr
+    assert [p["spec"]["replicas"] for p in _patches(tree)] == [0, 0, 0]
+    assert "create -f" not in _operations(tree)
+    dep = _state(tree)["deployment"]
+    assert (dep["replicas"], dep["annotations"]) == (2, {})
