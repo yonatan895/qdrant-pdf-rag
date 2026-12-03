@@ -684,10 +684,9 @@ belongs to. No open point remains.
    - any tier while a caller path of ADR-0012 D3(c) is open (`AGENT_ROUTE`,
      the agent NetworkPolicy off, extra `allowedNamespaces`, the
      monitoring-namespace rule);
-   - the workspace-models permission, chat sharing or sharing with all
-     users switched on in chart values
-     while any tier is configured (T7; folder sharing is already fixed
-     off, ADR-0007 S2);
+   - chat sharing or sharing with all users switched on in chart values
+     while any tier is configured (T7; folder sharing and the
+     workspace-models permission are already fixed off in the chart);
    - a duplicated or reused secret (T2).
    After deploy, the registration step writes each entry's grant from the
    tier block and a drift check reads every tier entry's stored grants back
