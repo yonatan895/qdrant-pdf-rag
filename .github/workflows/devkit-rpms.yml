@@ -1,0 +1,73 @@
+# Weekly check that the UBI repositories still serve every NEVRA the dev workspace
+# image pins (ADR-0009 §8). Red Hat serves only the latest build of each package, so a
+# pinned NEVRA can vanish between kit builds; this shows it before the next real build
+# fails. It downloads each line of images/devkit-packages.txt, one at a time, inside the
+# recipe's pinned base with the recipe's repository flags. It builds nothing and pushes
+# nothing. A red run means: re-resolve images/devkit-packages.txt in a pin PR.
+#
+# Its own workflow, not a devkit.yml job: a schedule runs on main, where it would share
+# the publish run's concurrency group and could replace a pending publish.
+name: devkit-rpms
+
+on:
+  schedule:
+    - cron: "43 4 * * 1" # weekly, Monday, UTC, off the hour
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: devkit-rpms
+  cancel-in-progress: false
+
+env:
+  # Runs inside the pinned base as root; $1 is the NEVRA list. microdnf download exits 0
+  # on "No packages matched", so each NEVRA counts as served only when the downloaded
+  # file's own header names it. A repository or download failure is never reported as a
+  # missing NEVRA.
+  SERVED: |
+    dnf() { microdnf --disablerepo='*' --enablerepo=ubi-9-baseos-rpms --enablerepo=ubi-9-appstream-rpms "$@"; }
+    q='%{NAME}-%{EPOCHNUM}:%{VERSION}-%{RELEASE}.%{ARCH}'
+    work="$(mktemp -d)"
+    if ! dnf makecache >"$work/log" 2>&1; then
+      echo 'devkit-rpms: cannot read the UBI repositories; no NEVRA was checked' >&2; exit 2
+    fi
+    missing=
+    for nevra in $(grep -v -e '^#' -e '^$' "$1"); do
+      rm -rf "$work/dl"; mkdir "$work/dl"
+      if ! (cd "$work/dl" && dnf download "$nevra") >"$work/log" 2>&1; then
+        echo "devkit-rpms: the download of $nevra failed; cannot tell whether it is served" >&2; exit 2
+      fi
+      set -- "$1" "$work"/dl/*.rpm
+      if [ "$#" = 2 ] && [ -f "$2" ] && [ "$(rpm -qp --nosignature --qf "$q" "$2" 2>/dev/null)" = "$nevra" ]; then
+        continue
+      fi
+      if [ "$#" = 2 ] && [ ! -e "$2" ] && grep -q 'No packages matched' "$work/log"; then
+        missing="$missing $nevra"; continue
+      fi
+      echo "devkit-rpms: unexpected download result for $nevra; cannot tell whether it is served" >&2; exit 2
+    done
+    if [ -n "$missing" ]; then
+      echo 'devkit-rpms: the UBI repositories no longer serve these pinned NEVRAs; re-resolve images/devkit-packages.txt in a pin PR:' >&2
+      printf '  %s\n' $missing >&2
+      exit 1
+    fi
+    echo 'devkit-rpms: every pinned NEVRA is still served'
+
+jobs:
+  served:
+    permissions:
+      contents: read
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Download every pinned NEVRA in the pinned base, without building
+        run: |
+          BASE="$(sed -n 's/^FROM \([^ ]*@sha256:[0-9a-f]\{64\}\) AS rpms$/\1/p' images/Containerfile.devkit)"
+          [ -n "$BASE" ] && [ "$(printf '%s\n' "$BASE" | wc -l)" = 1 ] || { echo "no pinned rpms base in the recipe" >&2; exit 1; }
+          docker run --rm --user 0 -v "$PWD/images/devkit-packages.txt:/devkit-packages.txt:ro" "$BASE" \
+            sh -euc "$SERVED" sh /devkit-packages.txt

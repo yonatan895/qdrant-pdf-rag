@@ -2,10 +2,21 @@
 # images/Containerfile.devkit with BuildKit pinned by digest, from inputs acquired
 # here and verified by hash before the build (the build re-verifies them).
 #
-#   pull_request (key inputs changed)   build and smoke-test; nothing is pushed
-#   push to main (same paths), dispatch push ghcr.io/<owner>/qdrant-pdf-rag-devkit
-#                                       by digest; the :<kit key> tag is set once
-#                                       and never moved
+#   pull_request (trigger paths)        key differs from the pin: build and check,
+#                                       nothing pushed; key equals the pin: pull the
+#                                       pinned digest and run the same checks on it
+#   push to main (same paths)           skip when :<kit key> exists; otherwise push
+#                                       ghcr.io/<owner>/qdrant-pdf-rag-devkit by
+#                                       digest and set the :<kit key> tag once, never
+#                                       moved
+#   workflow_dispatch on main           build and push as above even when the tag
+#                                       exists (exercises the build steps; the tag is
+#                                       left alone)
+#
+# Edits to the trigger paths that are not key inputs (scripts/devkit_key.py, this
+# file) therefore build nothing. devkit-rpms.yml checks weekly that the UBI
+# repositories still serve every pinned NEVRA, so retention drift shows before the
+# next real build.
 #
 # The job summary carries the key and the manifest digest for a later pin PR
 # (scripts/tools/devkit-pin.txt); this workflow never edits the pin. It is not an
@@ -101,9 +112,31 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.14.8"
+      - name: Compare the kit key with the pin
+        id: pin
+        # Only an exact match reuses the pinned image; a stale, PENDING or malformed pin builds.
+        run: |
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          from scripts.devkit_key import DevkitKeyError, key, read_pin
+          current = key(Path.cwd())
+          try:
+              pinned, digest = read_pin(Path.cwd())
+          except DevkitKeyError:
+              pinned, digest = '', ''
+          reuse = pinned == current
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out:
+              out.write(f'key={current}\nreuse={str(reuse).lower()}\n' + (f'digest={digest}\n' if reuse else ''))
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as summary:
+              summary.write(f'- kit key `{current}` equals the pin: nothing built; checks run on the pinned `{digest}`\n'
+                            if reuse else f'- kit key `{current}` differs from the pin: built from the recipe\n')
+          PY
       - name: Acquire the dev wheelhouse and tool archives, verified by hash
+        if: steps.pin.outputs.reuse != 'true'
         run: sh -euc "$ACQUIRE"
       - name: Build the image without pushing it
+        if: steps.pin.outputs.reuse != 'true'
         run: |
           python -c 'from scripts.devkit_key import ROOT, inputs; print("\0".join(inputs(ROOT)), end="")' > "$RUNNER_TEMP/devkit-inputs"
           SOURCE_DATE_EPOCH="$(xargs -0 git log -1 --format=%ct -- < "$RUNNER_TEMP/devkit-inputs")"
@@ -112,6 +145,22 @@ jobs:
           docker buildx build --builder devkit -f images/Containerfile.devkit --provenance=false --sbom=false \
             --build-context wheelhouse="$RUNNER_TEMP/devkit/wheelhouse" --build-context devkit-tools="$RUNNER_TEMP/devkit/tools" \
             --build-arg SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" --output "type=docker,name=devkit:ci,rewrite-timestamp=true" .
+      - name: Pull the pinned image instead (the key equals the pin)
+        if: steps.pin.outputs.reuse == 'true'
+        env:
+          KEY: ${{ steps.pin.outputs.key }}
+          DIGEST: ${{ steps.pin.outputs.digest }}
+        run: |
+          # The package is public: reading it needs no token, so the job keeps contents: read.
+          OWNER_LC="$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr 'A-Z' 'a-z')"
+          IMAGE="ghcr.io/${OWNER_LC}/qdrant-pdf-rag-devkit"
+          printf '%s\n' "$KEY" | grep -Eqx '[0-9a-f]{64}' || { echo "no kit key" >&2; exit 1; }
+          printf '%s\n' "$DIGEST" | grep -Eqx 'sha256:[0-9a-f]{64}' || { echo "no pinned digest" >&2; exit 1; }
+          # main sets :<key> once, after building that key's inputs: the pin must name that image.
+          PUBLISHED="$(docker buildx imagetools inspect "$IMAGE:$KEY" --format '{{json .Manifest.Digest}}' | tr -d '"')"
+          [ "$PUBLISHED" = "$DIGEST" ] || { echo "devkit: the pinned digest is not the image published for the kit key" >&2; exit 1; }
+          docker pull -q "$IMAGE@$DIGEST" >/dev/null
+          docker tag "$IMAGE@$DIGEST" devkit:ci
       - name: Smoke-test the image as an arbitrary UID
         run: |
           docker run --rm --user "$SMOKE_USER" devkit:ci sh -euc "$SMOKE" sh "$(sed -n 's/^version: *//p' scripts/tools/oc-pin.txt)"
@@ -133,7 +182,7 @@ jobs:
 
   publish:
     # Only main publishes: a tag is set once, so a branch build must never claim a key.
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
     concurrency:
       group: devkit-publish
       cancel-in-progress: false
@@ -150,9 +199,32 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.14.8"
+      - name: Skip a push whose key tag already exists
+        id: published
+        if: github.event_name == 'push'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          OWNER_LC="$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr 'A-Z' 'a-z')"
+          IMAGE="ghcr.io/${OWNER_LC}/qdrant-pdf-rag-devkit"
+          KEY="$(python scripts/devkit_key.py)"
+          printf '%s\n' "$KEY" | grep -Eqx '[0-9a-f]{64}' || { echo "no kit key" >&2; exit 1; }
+          echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          # Only a registry "not found" builds; any other inspect failure stops the job.
+          if INSPECT="$(docker buildx imagetools inspect "$IMAGE:$KEY" --format '{{json .Manifest.Digest}}' 2>&1)"; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "### Dev workspace image" >> "$GITHUB_STEP_SUMMARY"
+            echo "- kit key \`$KEY\` is already published at \`$(printf '%s' "$INSPECT" | tr -d '"')\`: nothing built" >> "$GITHUB_STEP_SUMMARY"
+          elif printf '%s' "$INSPECT" | grep -qi 'not found'; then
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "cannot tell whether :$KEY exists; refusing to build" >&2; exit 1
+          fi
       - name: Acquire the dev wheelhouse and tool archives, verified by hash
+        if: steps.published.outputs.skip != 'true'
         run: sh -euc "$ACQUIRE"
       - name: Build, push by digest, read back, smoke-test, then set the key tag once
+        if: steps.published.outputs.skip != 'true'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |

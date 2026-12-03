@@ -783,6 +783,11 @@ refreshed with each kit (Q9).
   it builds product images. The gap only verifies the kit and copies the
   image into the site registry. Gap releases (§5) are the only builds
   in the gap, and each one needs an approved issue.
+  The factory (`.github/workflows/devkit.yml`) builds only a key without a
+  published image. If a PR's key equals the pin, it checks the pinned image
+  instead; main skips a key whose tag exists. UBI serves only the latest build
+  of each RPM, so `.github/workflows/devkit-rpms.yml` checks weekly that every
+  pinned NEVRA is still served, before the next real build needs it.
 - **The kit** is a signed directory of plain files, separate from the
   release bundle: `mfr-devkit-<key>/`, packed by `scripts/devkit/pack.sh`.
   The site transfer rule forbids top-level archives and links are unsafe,
