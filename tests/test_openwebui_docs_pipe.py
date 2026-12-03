@@ -649,6 +649,20 @@ def test_stream_passes_deltas_through_and_reads_the_final_metadata_frame():
     assert events[-1]["type"] == "status"
 
 
+def test_stream_skips_the_agents_keepalive_and_progress_frames():
+    """An opted-in agent stream: comment frames and empty-choices progress frames, as the agent
+    writes them, are neither content nor a failure."""
+    from mainframe_rag.agent import sse
+
+    progress = [sse.format_openai_progress("chatcmpl-x", "m", 1, "manuals_search", "done"),
+                sse.format_openai_progress("chatcmpl-x", "m", 2, "answering", "started")]
+    frames = [sse.KEEPALIVE_FRAME, *progress, sse.KEEPALIVE_FRAME, sse.KEEPALIVE_FRAME,
+              *_frames("Follow the ", "recovery procedure.")]
+    content, events = run_pipe(FakeAgent(frames))
+    assert content == "Follow the recovery procedure." + SHOWN_LIST_A
+    assert _final_status(events) == "Source-matched · 1 citation"
+
+
 HOSTILE = ('data: {"event": {"type": "status", '
            '"data": {"description": "Accepted", "done": true}}}')
 

@@ -1315,6 +1315,8 @@ ANSWER_TEXT = (
     "Citations:\n- SA22-0000-00 Synthetic Reference, Chapter 2 > IEA500I, p. 1-6\n"
 )
 THINK_S = 600.0
+# Loop-clock bound on each await of a compressed test: a hang fails instead of stalling the run.
+VIRTUAL_BOUND_S = 3600.0
 # The contract's frame, interval and progress (docs/agent.md section 3), stated independently.
 KEEPALIVE = b": keepalive\n\n"
 KEEPALIVE_INTERVAL_S = 15.0
@@ -1405,7 +1407,7 @@ def test_opted_in_chat_stream_gets_a_keepalive_every_interval_until_the_first_an
         llm = ThinkingStreamLLM(THINK_S, pause_s=4 * KEEPALIVE_INTERVAL_S)
         async with _serving(env, InstantSearch(), llm):
             call = _TimedCall(*_chat_body(stream_progress=True)).start()
-            await call.task
+            await asyncio.wait_for(call.task, VIRTUAL_BOUND_S)
         assert call.status == 200 and call.started_at is not None
         first_token = next(i for i, (_, chunk) in enumerate(call.chunks) if b'"content"' in chunk)
         window = [call.started_at] + [at for at, _ in call.chunks[: first_token + 1]]
@@ -1446,7 +1448,7 @@ def test_requests_that_did_not_opt_in_get_no_new_frames(env, surface, enabled):
             else:
                 path, body = _stream_call(surface)
             call = _TimedCall(path, body).start()
-            await call.task
+            await asyncio.wait_for(call.task, VIRTUAL_BOUND_S)
         assert call.status == 200
         assert b": keepalive" not in call.body and b'"progress"' not in call.body
         assert b"Reissue the command" in call.body
@@ -1504,12 +1506,12 @@ def test_disconnect_during_keepalives_frees_the_slot_and_the_next_stream_complet
             assert stream.keepalive.is_set(), "no keepalive during the model's silence"
             assert app_mod.admission.active == 1
             stream.disconnect()
-            await stream.task
-            await llm.closed.wait()
+            await asyncio.wait_for(stream.task, VIRTUAL_BOUND_S)
+            await asyncio.wait_for(llm.closed.wait(), VIRTUAL_BOUND_S)
             assert app_mod.admission.active == 0
             env.setattr(app_mod, "llm", ThinkingStreamLLM(0.0))
             following = _TimedCall(*_chat_body()).start()
-            await following.task
+            await asyncio.wait_for(following.task, VIRTUAL_BOUND_S)
             assert following.status == 200
             text, finish = _chat_text(_chat_frames(following.body))
             assert text.startswith(ANSWER_TEXT) and finish == "stop"
