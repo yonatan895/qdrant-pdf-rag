@@ -47,8 +47,9 @@ def test_child_env_is_allowlisted_and_records_explicit_passes(tmp_path):
 
 
 def nested_python(tmp_path: Path) -> str:
-    """The current interpreter wrapped in the worktree recipe (this checkout's src first on
-    PYTHONPATH), so local_verify's probe and child see a per-worktree venv's contract."""
+    """The current interpreter if it already imports this checkout's src, else a wrapper applying
+    the worktree recipe (src first on PYTHONPATH), so local_verify's probe and child see a
+    per-worktree venv's contract."""
     # Match local_verify's allowlisted probe: ambient PYTHONPATH is not evidence.
     probe = subprocess.run([sys.executable, '-c', 'import mainframe_rag; print(mainframe_rag.__file__)'],
                            env={'PATH': os.defpath}, capture_output=True, text=True, check=False)
