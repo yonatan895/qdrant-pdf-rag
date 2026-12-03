@@ -118,13 +118,14 @@ _READ_CHUNK = 1024 * 1024
 def _bounded_member(archive: zipfile.ZipFile, item: zipfile.ZipInfo) -> bytes:
     """Inflate one member in chunks; refuse as soon as it passes min(declared size, MEMBER_LIMIT).
 
-    zipfile silently truncates a stream at the declared size, so the reader asks for one byte more
-    (two past the bound, so zipfile's own end-of-member check does not fire first) and refuses it itself.
+    zipfile silently truncates a stream at the declared size and checks the CRC there, so the reader
+    opens the member with one read of headroom past the bound (a read returns at most
+    max(request, zipfile's minimum read) <= _READ_CHUNK bytes) and refuses the overrun itself.
     """
     require(item.compress_type in _BOUNDED_METHODS)
     bound = min(item.file_size, MEMBER_LIMIT)
     probe = copy.copy(item)
-    probe.file_size = bound + 2
+    probe.file_size = bound + 1 + _READ_CHUNK
     parts, size = [], 0
     with archive.open(probe) as stream:
         while chunk := stream.read(min(_READ_CHUNK, bound + 1 - size)):

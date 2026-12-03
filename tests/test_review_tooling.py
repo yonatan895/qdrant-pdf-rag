@@ -2043,6 +2043,7 @@ class TestNativeEvidenceConsumer(unittest.TestCase):
         # The fixed policy message only: never zipfile, zlib or bz2 text.
         self.assertIs(type(refused), ValueError)
         self.assertEqual(str(refused), POLICY_REFUSAL)
+        return refused
 
     def test_member_inflating_past_its_declared_size_is_refused_with_bounded_memory(self):
         # 300 MiB of zeros deflate to about 300 KiB, inside the archive LIMIT; the header declares 1 KiB.
@@ -2052,7 +2053,9 @@ class TestNativeEvidenceConsumer(unittest.TestCase):
             with self.subTest(crc_of_prefix=crc_of_prefix):
                 raw = inflation_archive(300 * 1024 * 1024, declared=1024, crc_of_prefix=crc_of_prefix)
                 self.assertLessEqual(len(raw), LIMIT)
-                self.assert_refused_with_bounded_memory(raw)
+                refused = self.assert_refused_with_bounded_memory(raw)
+                # The size bound refuses the overrun; zipfile's CRC check at its truncation point never runs.
+                self.assertIs(type(refused.__context__), ValueError)
 
     def test_malformed_or_unbounded_member_encodings_are_refused_with_the_fixed_message(self):
         body = json.dumps({"schema_version": 1}).encode()
