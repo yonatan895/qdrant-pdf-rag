@@ -2057,9 +2057,11 @@ the separate signed dev kit, never in the release bundle
 The bastion, dev and runner-job pods run that image from
 [`deploy/workspace/`](../deploy/workspace/contract.json), and the
 [isolation proof](#workspace-isolation-proof) records their
-isolation. Gap releases (F6) follow the
-[gap release runbook](runbooks/gap-release.md): increment 1 releases
-changes that replace no image layer.
+isolation. Gap releases follow the
+[gap release runbook](runbooks/gap-release.md) and build nothing: every base
+image layer is reused byte for byte, except that `scripts/gap/image_layers.py`
+rewrites the app images' `src/` and `scripts/` layers from the tagged commit
+([layer replacement](runbooks/gap-release.md#layer-replacement), ADR-0009 §5).
 
 <a id="trace-backend"></a>
 ## Trace and metrics backend: OpenObserve (ADR-0006)
