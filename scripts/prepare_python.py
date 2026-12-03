@@ -28,7 +28,7 @@ except ModuleNotFoundError:
 
 # Dev workspace image layout (images/Containerfile.devkit): the two lock files its
 # installed, verified dev environment was built from. The image holds no wheelhouse,
-# so the dev wheels ship only once, as that environment (ADR-0009 D-7).
+# so the dev wheels ship only once, as that environment (#1118, D-7).
 KIT_ROOT = Path("/opt/devkit")
 KIT_LOCK_FILES = ("requirements.dev.lock.txt", "locks/cp314-linux-x86_64.json")
 # The kit venv's one layering file: it adds the image environment's site directories.
@@ -177,7 +177,7 @@ def checkout_top_level(root: Path) -> list[str]:
 
 
 def stage_selected(root: Path, wheelhouse: Path, venv: Path) -> tuple[Path, list[str]] | None:
-    """dev:setup only: the selected wheels of a wheelhouse that also holds others.
+    """dev:setup only (#1388): the selected wheels of a wheelhouse that also holds others.
 
     Returns None when the wheelhouse holds no unselected wheel, so the ordinary strict
     path runs unchanged. Otherwise links (or copies) every selected member present into

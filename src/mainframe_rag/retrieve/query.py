@@ -1,9 +1,9 @@
 """Hybrid retrieval: dense + BM25 prefetch with filters, fused with local RRF.
 
-Local RRF instead of Qdrant's FusionQuery.RRF because per-prefetch weights are
-required ((1, 3) when identifiers are present, else (1, 1)) and Qdrant's
-server-side RRF does not expose them. Two filtered prefetch queries, fused
-here, preserve the "filters in prefetch" contract (docs/retrieval.md section 4).
+Why local RRF instead of Qdrant's FusionQuery.RRF: per-prefetch weights are
+required ([1,3] when identifiers are present, else [1,1]) and k=2. Qdrant's
+server-side RRF does not expose weights. Two filtered prefetch queries, fused
+here, preserve the "filters in prefetch" contract. architecture.md 4.5.
 """
 
 from __future__ import annotations
@@ -44,15 +44,20 @@ from mainframe_rag.retrieve.screen import screen_query
 from mainframe_rag.retrieve.split import split_query
 from mainframe_rag.tracing import bind_module_tracer, start_as_current_span
 
+# Proxy tracer: no-op until a real provider is installed (issue #83 — the
+# agent's lifespan installs one when OTEL_EXPORTER_OTLP_ENDPOINT is set).
 tracer = trace.get_tracer("mainframe-rag.retrieve")
 bind_module_tracer(__name__, "tracer", "mainframe-rag.retrieve")
 
 PREFETCH_LIMIT = 40
-RRF_K = 60  # equals Settings.rrf_k; also the default k of the split merges
+RRF_K = 60  # equals Settings.rrf_k (#860); also the default k of the split merges
 RRF_WEIGHTS_IDENTIFIER = (1.0, 3.0)  # (dense, bm25): identifiers favor exact terms
 RRF_WEIGHTS_NL = (1.0, 1.0)
 
-# Diagnostic split legs merge by rank sum favoring the symptom anchor.
+# Second-level fusion across split retrieval paths (issue #214): comparative
+# peers merge by distinct document per side (interleave_split_hits, #825);
+# diagnostic legs merge by rank sum favoring the symptom anchor (anchor
+# trust, issue #117).
 SPLIT_MERGE_DIAGNOSTIC: tuple[float, float] = (2.0, 1.0)
 
 
@@ -66,33 +71,44 @@ RETRIEVE_PAYLOAD_FIELDS: tuple[str, ...] = (
     "version",
     "message_ids",
     "text",
-    # Atomic-unit spans: fetched only, never filtered or ranked on.
+    # Atomic-unit spans (issue #368): additive fetch, never filtered or
+    # ranked on — ranking/filter behavior is byte-identical with or without.
     "units",
-    # Physical PDF page span, 0-based inclusive.
+    # Physical PDF page span, 0-based inclusive (issue #271): the citation
+    # fallback when printed labels cannot locate the chunk, and the
+    # diversification page key.
     "page_start",
     "page_end",
 )
 
 
-# Stored title/heading/page label are untrusted PDF metadata; serving bounds them
-# so a huge title cannot starve the prompt (real values sit far below).
+# Stored title / heading_path / page_label are untrusted PDF metadata (/Title,
+# outline, /PageLabels; issue #998). Serving bounds and sanitizes them, so a
+# stored corpus is protected without re-ingest, and a 60 KB title can never
+# grow a header that starves the prompt (issue #1008). Real values sit far
+# below these bounds.
 CITE_TITLE_MAX_CHARS = 200
 CITE_HEADING_MAX_CHARS = 400
 CITE_LABEL_MAX_CHARS = 32
 _CITE_ELLIPSIS = "\u2026"
+# Control (incl. newline/tab) and line/paragraph separators read as a space;
+# format characters (bidi overrides, zero-width) and lone surrogates vanish.
 _CITE_SPACE_CATEGORIES = frozenset({"Cc", "Zl", "Zp"})
 _CITE_DROP_CATEGORIES = frozenset({"Cf", "Cs"})
-# The cite's own field markers: a doc number and a `p.`/`pp.` page designation.
+# The cite's own field markers: an IBM doc number (CITATION_LINE_RE's form)
+# and a `p.`/`pp.` page designation with its leading separator and page token.
 _CITE_DOCNO_RE = re.compile(r"(?<![A-Za-z0-9])[A-Z]{2,4}\d{2}-\d{4}(?:-\d{2})?(?![0-9])")
 _CITE_PAGE_MARK_RE = re.compile(r"[\s,\uff0c]*\b[Pp]{1,2}\.(?:\s*[^\s,\uff0c]+)?")
 
 
 def clean_cite_field(value: str, limit: int) -> str:
-    """One stored citation field as single-line display text bounded to `limit` chars.
-
-    Control/separators become spaces, format/bidi/zero-width characters drop. Idempotent."""
+    """One stored citation field as single-line display text: control and
+    separator characters become spaces, format/bidi/zero-width characters
+    are dropped, whitespace collapses, and the result is bounded to `limit`
+    characters (an ellipsis marks the cut). Idempotent."""
     out: list[str] = []
-    # Bound the work too: a pathological field is cut before the per-character pass.
+    # Bound the work as well as the output: a pathological field is cut
+    # before the per-character pass.
     for ch in value[: limit * 8]:
         category = unicodedata.category(ch)
         if category in _CITE_DROP_CATEGORIES:
@@ -105,9 +121,10 @@ def clean_cite_field(value: str, limit: int) -> str:
 
 
 def plain_page_label(value: str) -> str:
-    """The stored printed label when it is one plain location, else "".
-
-    A label that could fabricate a second location in the cite is never cited."""
+    """The stored printed label when it is one plain location, else "" (the
+    cite then names the physical PDF page). A label that is over the bound
+    or carries a comma, a page designation or a doc number could fabricate a
+    second location in the cite, so it is never cited (issue #998)."""
     label = clean_cite_field(value, CITE_LABEL_MAX_CHARS + 1)
     if (
         len(label) > CITE_LABEL_MAX_CHARS
@@ -121,7 +138,9 @@ def plain_page_label(value: str) -> str:
 
 
 def _cite_part(text: str, doc_id: str) -> str:
-    """Title/heading cite text without foreign page designations or doc numbers."""
+    """A title or heading as cite text: page designations and doc numbers
+    other than this hit's own are removed, so stored metadata can never make
+    the cite name a second page or a document that was not ingested."""
     own = {doc_id}
     if base := re.match(r"[A-Z]{2,4}\d{2}-\d{4}", doc_id):
         own.add(base.group(0))
@@ -142,8 +161,16 @@ def format_citation(
 ) -> str:
     """SA22-7592-05 z/OS MVS Init..., IEASYSxx > LFAREA, p. 1-17
 
-    The citation shape contract (cites.is_citation_shaped); a printed label range wins,
-    else `p. PDF n`/`p. PDF n–m` (1-based). One line, one doc number, at most one page."""
+    The citation shape contract; cites.is_citation_shaped validates this shape
+    on LLM output. A printed label range wins when ingest stored one (every
+    page in the span labeled). Otherwise the physical PDF span is cited as
+    `p. PDF n` / `p. PDF n–m` (1-based, issue #271): a location an engineer
+    can open in the retained PDF, never a guessed printed folio. Legacy
+    points without a physical page keep the page-less form.
+
+    Title, heading and label are sanitized and bounded here (issue #998), so
+    every cite is one line with exactly one doc number and at most one page
+    designation, whatever the stored metadata says."""
     title = _cite_part(clean_cite_field(title, CITE_TITLE_MAX_CHARS), doc_id)
     heading_path = _cite_part(clean_cite_field(heading_path, CITE_HEADING_MAX_CHARS), doc_id)
     page_label = plain_page_label(page_label)
@@ -174,9 +201,13 @@ class SearchHit(BaseModel):
     product: str | None = None
     version: str | None = None
     rerank_score: float | None = None
-    # [start, end, kind] over the stripped text. None: pack redetects; (): known prose.
+    # Persisted unit spans, [start, end, kind] triples over the stripped
+    # chunk text (issue #368). None = legacy point or uncapped block: the
+    # pack stage redetects with the shared chunk detectors. () = known
+    # prose: legacy character truncation applies.
     units: tuple[tuple[int, int, str], ...] | None = None
-    # Physical PDF page span, 0-based inclusive; None when not projected.
+    # Physical PDF page span, 0-based inclusive (issue #271). None = not
+    # projected (legacy point or a hit built outside _to_hit).
     page_start: int | None = None
     page_end: int | None = None
 
@@ -189,7 +220,8 @@ def _payload_page(raw: object) -> int | None:
 
 
 def _parse_unit_spans(raw: object) -> tuple[tuple[int, int, str], ...] | None:
-    """Fail-closed span parse: any malformation yields None, never an invented boundary."""
+    """Fail-closed span parse: any malformation yields None (pack falls back
+    to shared redetection) rather than an invented boundary."""
     if raw is None:
         return None
     if not isinstance(raw, (list, tuple)):
@@ -227,8 +259,12 @@ def _to_hit(point: models.ScoredPoint, score: float) -> SearchHit:
 
 
 def hit_from_payload(chunk_id: str, payload: dict[str, Any], score: float) -> SearchHit:
-    """The one stored-payload-to-hit conversion (ranked points and neighbour chunks)."""
+    """The one stored-payload-to-hit conversion: retrieval's ranked points
+    and the answer path's neighbour chunks (issue #1314) both come through
+    here, so a chunk reads the same however it was found."""
     doc_id = str(payload.get("doc_id") or "")
+    # Served fields are bounded, single-line display text (issue #998); the
+    # cite additionally drops foreign doc numbers and page designations.
     title = clean_cite_field(str(payload.get("title") or ""), CITE_TITLE_MAX_CHARS)
     heading = clean_cite_field(str(payload.get("heading_path") or ""), CITE_HEADING_MAX_CHARS)
     page_label = plain_page_label(str(payload.get("page_label") or ""))
@@ -257,9 +293,12 @@ def hit_from_payload(chunk_id: str, payload: dict[str, Any], score: float) -> Se
 
 
 def entry_headed(text: str, ids: Sequence[str]) -> bool:
-    """True when some line of `text` BEGINS with a requested message id (its entry heading).
-
-    A running header naming the id inside a range never counts."""
+    """True when some line of `text` BEGINS with one of the requested message
+    ids (issue #922): the chunk holds that id's entry heading. A running
+    header or chapter title that only names the id inside a range or a title
+    ("Chapter 6. IEE messages (IEE400I - IEE699I)") starts with other text, so
+    it never counts. Same start-of-line rule as the prompt packer's
+    `_requested_identifiers`; no payload field and no vendor format is read."""
     if not ids or not text:
         return False
     alts = "|".join(re.escape(i) for i in sorted(ids, key=len, reverse=True))
@@ -269,7 +308,15 @@ def entry_headed(text: str, ids: Sequence[str]) -> bool:
 def leading_title_section(payload: dict) -> bool:
     """True when the chunk is the leading section under the document title.
 
-    Requires `page_start == 0`: no-outline documents share the title heading path."""
+    The outline rules put every page before a document's first kept bookmark
+    under the document title (#1001), and that section starts at the
+    document's first page unless the pages before it are skipped by name. A
+    document with no outline gives the same heading path to its body windows
+    (`fallback_sections`), so the heading alone also matches body text: 2452
+    of the 2891 stored title-headed chunks start past page 0. Requiring
+    `page_start == 0` keeps those out (a leading section that begins after
+    skipped front matter is conservatively not demoted). A missing or
+    malformed page never counts, so legacy points keep their order."""
     page = payload.get("page_start")
     if type(page) is not int or page != 0:
         return False
@@ -280,8 +327,19 @@ def leading_title_section(payload: dict) -> bool:
 def _prefer_section_on_ties(
     ranked: list[tuple[str, float]], by_id: dict[str, models.ScoredPoint]
 ) -> list[tuple[str, float]]:
-    """Resolve an exact cross-document fusion tie in favour of the section chunk
-    over a document's leading title section; all other order is untouched."""
+    """Resolve an exact fusion tie between a document's leading title section
+    and a section chunk of another document in favour of the section chunk
+    (issue #1100).
+
+    The legs can each rank a different chunk first; their RRF sums then tie
+    exactly (one `weight/(k+1)` each) and insertion order — dense leg first —
+    decided the order. That let the leading title section take rank 1 from the
+    body chunk that answers the question. Only *leading* title sections move
+    (`leading_title_section`: page 0 and heading path == title), so a
+    no-outline document's body windows keep their rank. Only *cross-document*
+    ties move: a tie inside one document keeps RRF order, and a strictly
+    higher-scoring title chunk is never demoted. Every other score and the
+    order inside each group are untouched."""
     out = list(ranked)
     start = 0
     while start < len(out):
@@ -318,8 +376,14 @@ def rrf_fuse(
     type_boosts: dict[str, float] | None = None,
     entry_ids: Sequence[str] = (),
 ) -> list[SearchHit]:
-    """Weighted RRF over the two legs; candidates entry-headed for an `entry_ids`
-    message rank above ones that only mention it (running headers match the filter too)."""
+    """Weighted RRF over the two legs. `entry_ids` (the query's message ids,
+    issue #922): candidates whose text has an entry heading for one of them
+    rank above candidates that only mention it, RRF order kept inside each
+    group. A range endpoint repeated in every page's running header makes
+    dozens of chunks match the exact-id filter; only the entry is the answer.
+    Empty `entry_ids` leaves the entry-headed pass byte-identical. Exact
+    cross-document ties keep a section chunk above a document's leading title
+    section (`_prefer_section_on_ties`, issue #1100)."""
     by_id: dict[str, models.ScoredPoint] = {}
     scores: dict[str, float] = defaultdict(float)
     for weight, points, leg in zip(weights, (dense, sparse), ("dense", "bm25"), strict=True):
@@ -328,7 +392,9 @@ def rrf_fuse(
             by_id[key] = point
             contrib = weight / (k + rank + 1)
             if leg == "bm25" and type_boosts:
-                # Per-type sparse boost: unknown/missing types score 1.0.
+                # Per-type sparse boost (issue #216): syntax/table chunks
+                # earn their factor; unknown/missing types score 1.0, and a
+                # None/empty mapping keeps legacy fusion byte-identical.
                 payload = point.payload or {}
                 ctype = payload.get("chunk_type")
                 if isinstance(ctype, str):
@@ -351,9 +417,13 @@ def merge_split_hits(
     k: int = RRF_K,
     limit: int = 8,
 ) -> list[SearchHit]:
-    """Second-level weighted RRF over already-fused per-path rankings.
+    """Second-level RRF over already-fused per-path rankings (issue #214).
 
-    The merged score replaces each hit's score so downstream legs see one scale.
+    Same 1/(k+rank+1) shape as rrf_fuse, applied to hit ranks instead of
+    point ranks; weights favor the anchor leg (diagnostic symptom-first).
+    First-seen hit wins the object; its score becomes the merged score so
+    downstream legs (diversify backfill, rerank RRF fusion) see one scale.
+    Stable sort: full ties keep leg-1-then-leg-2 order.
     """
     by_id: dict[str, SearchHit] = {}
     scores: dict[str, float] = defaultdict(float)
@@ -372,9 +442,14 @@ def max_split_hits(
     k: int = RRF_K,
     limit: int = 8,
 ) -> list[SearchHit]:
-    """Best-evidence fusion: each hit's MAXIMUM 1/(k+rank+1) across peer paths.
+    """Best-evidence fusion over comparative peer rankings (issue #214).
 
-    A sum would let shared-context noise mid in both legs outscore an entity-focused rank-1.
+    Takes each doc's MAXIMUM 1/(k+rank+1) across paths instead of the sum:
+    RRF-sum lets shared-context noise ranking mid in both legs outscore an
+    entity-focused rank-1 (measured: IGW-messages 0.2+0.2=0.4 past a focused
+    0.33 on holdout CMP-14). Peers are equals, so no weights — first-seen
+    hit wins ties by stability (leg-1 order). Score becomes the max so
+    downstream legs see one scale.
     """
     by_id: dict[str, SearchHit] = {}
     scores: dict[str, float] = {}
@@ -395,8 +470,16 @@ def interleave_split_hits(
     k: int = RRF_K,
     limit: int = 8,
 ) -> list[SearchHit]:
-    """Comparative merge: sides take turns placing their next unseen document,
-    then the rest in `max_split_hits` order. Scores become 1/(k+position+1).
+    """Comparative merge by distinct document per side (issue #825).
+
+    Each side's chunks collapse to its documents in rank order (a document's
+    best chunk); the sides then take turns, each placing its next document
+    not yet shown. The remaining chunks follow in best-evidence order
+    (`max_split_hits`). Chunk-level max merging put a side's second-best
+    document near rank 2r, behind extra chunks of documents already shown
+    (dev CMP-06: rank 22, outside the top 8). Top-1 is unchanged: both orders
+    start with the first side's rank-1 chunk. Scores become 1/(k+position+1)
+    so downstream legs (diversify backfill, rerank fusion) see one scale.
     """
     per_side: list[list[SearchHit]] = []
     for hits in lists:
@@ -434,9 +517,12 @@ def interleave_split_hits(
 
 
 def _page_key(h: SearchHit) -> tuple[str, str]:
-    """Diversification page bucket: the physical first page, else the printed label.
+    """Diversification page bucket (issue #271): the physical first page.
 
-    Printed labels collapse distinct pages (unlabeled pages are all '')."""
+    Printed labels collapse distinct pages (every unlabeled page is '',
+    repeated folios share one label), so the per-page cap degraded to
+    per-document there. Hits without a projected physical page (legacy
+    points, hand-built hits) keep the printed-label bucket."""
     if h.page_start is not None:
         return (h.doc_id, f"pdf:{h.page_start}")
     return (h.doc_id, h.page_label)
@@ -448,12 +534,15 @@ def diversify_hits(
     max_per_page: int = 1,
     max_per_doc: int = 3,
 ) -> list[SearchHit]:
-    """Cap hits per page and per document, then backfill without breaking the page cap."""
+    """Ensures search results provide diverse coverage across documents and pages
+    so near-duplicate consecutive chunks do not crowd out relevant companion
+    manuals or distinct sections."""
     selected: list[SearchHit] = []
     seen_pages: dict[tuple[str, str], int] = {}
     seen_docs: dict[str, int] = {}
     remaining: list[SearchHit] = []
 
+    # Phase 1: select candidates respecting both per-page and per-doc caps
     for h in hits:
         p_key = _page_key(h)
         d_key = h.doc_id
@@ -466,6 +555,7 @@ def diversify_hits(
         if len(selected) >= limit:
             return selected
 
+    # Phase 2: backfill without violating max_per_page (relax per-doc cap first)
     still_remaining: list[SearchHit] = []
     for h in remaining:
         p_key = _page_key(h)
@@ -497,7 +587,11 @@ _memoized_reranker: tuple[tuple[object, ...], Reranker | None] | None = None
 
 
 def _reranker_config_key(settings: Settings) -> tuple[object, ...]:
-    """Value key over the Settings fields the reranker consumes; not id(), which is recycled."""
+    """Value key over every Settings field build_reranker()/HttpReranker
+    consume (issue #156). The memo used id(settings): ids can be recycled
+    by the allocator after a garbage-collected Settings, silently reusing
+    a reranker built for a previous configuration. Equal values are safe
+    to reuse by construction, so the key is the values themselves."""
     return (
         settings.embed_mode,
         settings.rerank_base_url,
@@ -511,7 +605,9 @@ def _reranker_config_key(settings: Settings) -> tuple[object, ...]:
 
 
 def _rerank_bypass_reason(query: str, has_identifiers: bool) -> str | None:
-    """Rerank bypass classification; the reason string lands on the trace."""
+    """Shared bypass classification for both twins (one rule, one helper —
+    the reason string lands on the trace and must never diverge between
+    search() and async_search())."""
     if screen_query(query) == "trap":
         return "trap"
     if has_identifiers:
@@ -525,10 +621,24 @@ def _resolve_active_reranker(
     query: str,
     has_identifiers: bool,
 ) -> tuple[Reranker | None, bool, str | None]:
-    """Returns (reranker_or_None, rerank_active, bypass_reason); an explicit client wins.
+    """Reranker dispatch shared by both twins: explicit client wins, else the
+    flag-built memoized one; trap/identifier queries bypass (RRF order
+    stands). Returns (active_reranker_or_None, rerank_active, bypass_reason).
 
-    Trap and identifier queries bypass rerank: on exact codes the cross-encoder
-    prefers confident definitions of the WRONG message."""
+    Issue #113: trap-class (injection) queries bypass rerank — however
+    the reranker arrived (flag-built, memoized, or explicitly passed
+    by the lifespan client). RRF order stands, so the must_not
+    hard-zero holds with RERANK_ENABLED=true. Prefetch also drops to
+    the non-rerank limit: no 50-candidate fetch for a leg that will
+    not run.
+    Issue #117: identifier-kind queries bypass rerank on the same
+    structural principle — rerank authority scales with anchor trust.
+    The cross-encoder scores shape-compatibility, so on exact-code
+    queries it prefers confident definitions of the WRONG message and
+    buries the right context (DSN9022I live: CE rank 13+ over RRF
+    rank 1 — no rank-fusion k can bridge that gap, k cancels out).
+    RRF's lexical anchor is the trustworthy signal here; the CE
+    keeps serving NL queries, where it earns its keep (PAR-10/19)."""
     active_reranker = reranker
     if active_reranker is None and settings and settings.rerank_enabled:
         global _memoized_reranker
@@ -545,13 +655,18 @@ def _resolve_active_reranker(
 
 
 def _effective_query(settings: Settings | None, query: str) -> str:
-    """Acronym-expanded ranking text; identifiers, filters and query_kind use the original."""
+    """Deterministic acronym expansion (issue #82) feeds both retrieval legs
+    (and rerank scoring below). Identifiers, filters, and the returned
+    query_kind stay on the operator's original query."""
     if settings and settings.acronym_expansion_enabled and should_rewrite(query):
         return expand_query(query)
     return query
 
 
 def _split_paths_for(settings: Settings | None, query: str) -> tuple[list[str], str]:
+    """Split gate shared by both twins (one rule per concept): flags off or
+    no settings → legacy single path. Otherwise split_query owns trap and
+    identifier bypass, so the twins cannot diverge on gating."""
     if settings is None or (
         not settings.comparative_split_enabled and not settings.diagnostic_dualpath_enabled
     ):
@@ -573,6 +688,9 @@ def _needs_filter_fallback(
     flt: models.Filter | None,
     fallback_flt: models.Filter | None = None,
 ) -> bool:
+    """One rule for the empty-filtered retry (both twins share it): only when
+    a filter was applied, both legs came back empty, and the filter can be relaxed.
+    Non-empty filtered results take the byte-identical legacy path — no second call."""
     if flt is not None and not dense_points and not sparse_points:
         return not (fallback_flt is not None and flt == fallback_flt)
     return False
@@ -587,7 +705,7 @@ def _retrieve_span_attrs(
     split_paths: int,
     split_mode: str,
 ) -> dict[str, str | bool | int | float]:
-    # No raw query text: kind/counts/config only.
+    # No raw query text (issue #529 OBS-1A): kind/counts/config only.
     attrs: dict[str, str | bool | int | float] = {
         "rag.limit": limit,
         "rag.rerank_active": rerank_active,
@@ -602,9 +720,11 @@ def _retrieve_span_attrs(
 
 
 def _dense_search_params(settings: Settings | None) -> models.SearchParams | None:
-    """Pinned dense-leg HNSW `ef` and INT8 rescore/oversampling for every dense query.
-
-    Unset fields are omitted (server default applies); none pinned sends no params."""
+    """The pinned search-time params of the dense leg (issue #842): HNSW
+    `ef` and the INT8 quantization rescore/oversampling. One owner for every
+    dense query (first attempt, filter-fallback retry, every split leg, pool
+    capture); an unset field is omitted so the server default stays in force
+    for it, and no pinned field at all sends no params object."""
     if settings is None:
         return None
     quantization = None
@@ -645,7 +765,9 @@ def _build_prefetch_requests(
 
 
 def _type_boosts(settings: Settings | None) -> dict[str, float] | None:
-    """Sparse-leg per-type boosts; None when absent or both factors are 1.0."""
+    """Sparse-leg per-type boosts for rrf_fuse (issue #216, one rule per
+    concept — both twins share it): None when settings are absent or both
+    factors are 1.0, so legacy fusion stays byte-identical."""
     if settings is None:
         return None
     boosts: dict[str, float] = {}
@@ -659,6 +781,8 @@ def _type_boosts(settings: Settings | None) -> dict[str, float] | None:
 def _ranking_params(
     settings: Settings | None, has_identifiers: bool
 ) -> tuple[tuple[float, float], int, int, int]:
+    """(weights, k, max_per_page, max_per_doc): Settings when present, else
+    the module-constant fallback both twins shared before."""
     if settings:
         weights = (
             (settings.rrf_weight_dense_identifier, settings.rrf_weight_sparse_identifier)
@@ -737,9 +861,14 @@ def search(
     settings: Settings | None = None,
     reranker: Reranker | None = None,
 ) -> tuple[list[SearchHit], str, dict[str, int]]:
-    """Sync wrapper over `async_search()`: returns (hits, query_kind, timing_ms).
+    """Sync entry point: runs the async core to completion.
 
-    Fails closed inside a running loop (nested `asyncio.run` deadlocks).
+    Returns (hits, query_kind, timing_ms). Filters applied inside prefetch.
+
+    `async_search()` is the single implementation; this wrapper exists for
+    sync callers only (evals, tooling, scripts — audited: no async-context
+    caller). Fail-closed inside a running loop: nesting `asyncio.run`
+    deadlocks, so async callers must await `async_search()` instead.
     """
     try:
         asyncio.get_running_loop()
@@ -768,7 +897,8 @@ def search(
 def _query_filters(
     identifiers: QueryIdentifiers, product: str | None, version: str | None
 ) -> tuple[models.Filter | None, models.Filter | None]:
-    """The constraint filter and its relaxed retry filter (scope kept, wrong codes excluded)."""
+    """The constraint filter for a query and its relaxed retry filter: the
+    retry keeps the scope and excludes known-wrong codes (Invariant D1)."""
     flt = build_filter(identifiers, product=product, version=version)
     fallback_flt = build_scope_filter(product=product, version=version)
     fallback_flt = build_fallback_filter(identifiers, scope=fallback_flt)
@@ -826,9 +956,14 @@ async def _prefetch_leg_points(
     prefetch_limit: int,
     dense_params: models.SearchParams | None = None,
 ) -> list[tuple[list[models.ScoredPoint], list[models.ScoredPoint], bool]]:
-    """Per-leg batched dense + BM25 prefetch (and empty-filtered retry), in `leg_vecs` order.
-
-    Every leg uses the ORIGINAL filter, so a stripped cause leg cannot surface excluded docs."""
+    """The production prefetch, one owner for search and pool capture: per
+    leg, one batched dense + BM25 query under the ORIGINAL filter (splitting
+    changes ranking text only, never the constraint allowlist, so a stripped
+    cause leg cannot surface must_not docs the symptom filter excluded), and
+    the empty-filtered retry under the relaxed filter. Multi-leg prefetches
+    run concurrently while returning (dense, sparse, retried) in exact
+    `leg_vecs` order. `dense_params` rides every dense request, the retry
+    included."""
     if not leg_vecs:
         return []
     if len(leg_vecs) == 1:
@@ -875,14 +1010,20 @@ async def async_search(
     settings: Settings | None = None,
     reranker: Reranker | None = None,
 ) -> tuple[list[SearchHit], str, dict[str, int]]:
-    """Async: returns (hits, query_kind, timing_ms). Filters applied inside prefetch."""
+    """Async: returns (hits, query_kind, timing_ms). Filters applied inside prefetch.
+
+    Dense and sparse prefetch queries execute concurrently in a single HTTP
+    batch call via query_batch_points.
+    When reranking is enabled, fused candidates (top-50) are scored by the cross-encoder."""
     identifiers = parse_query(query)
     flt, fallback_flt = _query_filters(identifiers, product, version)
 
     active_reranker, rerank_active, bypass_reason = _resolve_active_reranker(
         settings, reranker, query, identifiers.has_identifiers
     )
-    # Split on the operator's words; each leg is then expanded once.
+    # Split on the operator's words (expansion never adds markers or ids);
+    # each leg is expanded independently below. Single path short-circuits
+    # so flags-off stays byte-identical legacy (no double expansion).
     sub_queries, split_mode = _split_paths_for(settings, query)
     query = _effective_query(settings, query)
     eff_legs = (
@@ -897,7 +1038,11 @@ async def async_search(
     )
 
     with start_as_current_span(tracer, "retrieve.search", attributes=span_attrs) as span:
-        # Both encoders are sync (HTTP POST, CPU BM25): offload so the event loop never blocks.
+        # dense_query is a sync HTTP POST to the embed server and sparse_query
+        # is CPU-bound FastEmbed/BM25 (the query encoder, never the document
+        # one: issue #836); both are sync by protocol. Offload to a worker
+        # thread — running them on the event loop would block every in-flight
+        # request for the duration of the embed call (review S1).
         with start_as_current_span(
             tracer,
             "retrieve.embed",
@@ -905,6 +1050,9 @@ async def async_search(
             attributes={"rag.embedder": type(embedder).__name__},
         ):
             t0 = time.monotonic()
+            # Run dense (HTTP POST) and sparse (CPU BM25) concurrently across
+            # all retrieval legs in one batch per encoder, preserving exact
+            # eff_legs order and upfront embed_max_input_chars refusal.
             dense_task = asyncio.create_task(
                 asyncio.to_thread(embedder.dense_query, list(eff_legs))
             )
@@ -914,7 +1062,11 @@ async def async_search(
             try:
                 dense_vecs, sparse_vecs = await asyncio.gather(dense_task, sparse_task)
             except BaseException:
-                # to_thread is not preemptible: the sibling thread still runs to completion.
+                # to_thread legs are not preemptible: cancelling the surviving
+                # task abandons the await, but the sibling thread (HTTP POST
+                # or BM25) runs to completion first, so this failure path is
+                # bounded by that one embed call. The client-visible refusal
+                # is unchanged (#1297 review N4).
                 for task in (dense_task, sparse_task):
                     if not task.done():
                         task.cancel()
@@ -933,7 +1085,8 @@ async def async_search(
             "retrieve.prefetch",
             kind=SpanKind.CLIENT,
             attributes={
-                # Always true; kept for the trace attribute contract.
+                # Always one batch per leg (the reader protocol requires it);
+                # kept for the trace attribute contract.
                 "rag.batch": True,
                 "rag.prefetch_limit": prefetch_limit,
             },
@@ -958,10 +1111,14 @@ async def async_search(
         if split_mode == "single":
             leg_weights = [weights]
         else:
+            # Per-leg ranking text, shared constraint filter: comparative
+            # legs are NL; the diagnostic cause leg is identifier-stripped.
             leg_weights = [
                 _ranking_params(settings, parse_query(sub).has_identifiers)[0]
                 for sub in sub_queries
             ]
+        # Entry-headed ranking (issue #922) follows each leg's own ranking
+        # text, like the weights: a stripped cause leg ranks by score alone.
         leg_entry_ids = (
             [identifiers.message_ids]
             if split_mode == "single"
@@ -988,6 +1145,8 @@ async def async_search(
             else:
                 fused = merge_split_hits(fused_lists, SPLIT_MERGE_DIAGNOSTIC, k, rrf_limit)
             t_rr = time.monotonic()
+            # Cross-encoder scoring is sync HTTP (batches of settings.rerank_batch_size);
+            # offload like the embed leg above (review S1).
             with start_as_current_span(
                 tracer,
                 "retrieve.rerank",

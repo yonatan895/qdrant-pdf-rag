@@ -1,8 +1,8 @@
 """Identifier-aware filters. Filters go in prefetch, never after ANN.
 
 Extracted identifiers (doc numbers, message IDs, members) plus product/version
-from agent context become must-clauses on both dense and bm25 prefetches
-(docs/retrieval.md section 2).
+from agent context become must-clauses on both dense and bm25 prefetches.
+retrieval.md section 2.
 """
 
 from __future__ import annotations
@@ -14,8 +14,13 @@ from qdrant_client import models
 
 from mainframe_rag.regexes import DOCNO_RE, find_members, find_message_ids, find_system_codes
 
-# Case-insensitive query-side twin of MEMBER_RE, kept out of regexes.py so the
-# rules version is untouched; the query side may over-match (misses fall back).
+# Query-side member pattern (issue #133): case-insensitive twin of the
+# shared MEMBER_RE, defined HERE — not in regexes.py — so ingest
+# extraction (and extraction_rules_version) is untouched. Ingest must
+# stay precise (payload pollution is permanent until re-ingest); the
+# query side may over-match (a filter miss falls back to unfiltered,
+# never to a wrong answer). Matches are folded to payload-canonical
+# case by _fold_member_case before filtering.
 MEMBER_QUERY_RE = re.compile(r"\b([A-Za-z]{3,8}(?:[xX]{2}|\d{2}))\b")
 
 
@@ -32,21 +37,34 @@ class QueryIdentifiers(BaseModel):
         )
 
 
-# Edition tails (`-xx`, `-0`) are enumerated here rather than in DOCNO_RE:
-# changing it would bump rules_version and force a re-ingest.
+# Edition space of a form number (issue #270). IBM doc ids carry a
+# two-digit edition suffix (`SC23-6858-01`); a suffix-less or wildcard
+# query means any edition, a partial tail (`-0`) means one leading digit.
+# Enumerating the family keeps the filter exactly shaped (keyword
+# MatchAny) without touching the shared DOCNO_RE — no rules_version bump,
+# no re-ingest.
 _WILDCARD_TAIL_RE = re.compile(r"^-[xX]{1,2}(?![\w-])")
 _PARTIAL_TAIL_RE = re.compile(r"^-(\d)(?![\d-])")
 
 
 def _doc_family(stem: str, prefix: str = "") -> list[str]:
-    """The stem (edition-less `doc_id`) plus every two-digit edition id it resolves to."""
+    """The stem plus every edition id it resolves to. The stem stays in
+    the list so an edition-less `doc_id` still matches."""
     width = 2 - len(prefix)
     return [stem] + [f"{stem}-{prefix}{n:0{width}d}" for n in range(10**width)]
 
 
 def _find_doc_filter_ids(text: str) -> set[str]:
-    """Doc ids usable as exact `doc_id` filters; a stem expands to its edition
-    family, an over-long tail (`SA22-7592-05-03`) is dropped."""
+    """Doc ids usable as exact `doc_id` filters, edition-aware (issue #270).
+
+    `DOCNO_RE` yields either a full id (`SC23-6858-01` — kept exactly
+    unless a further dash makes it a compound reference) or a stem
+    (`SC23-6858`). A stem with a wildcard (`-xx`) or partial (`-0`) tail
+    expands to that part of the edition space; a bare stem expands to the
+    full family (it may be edition-less, or any edition of the form
+    number). An over-long tail (`SA22-7592-05-03`) maps to no `doc_id` and
+    stays dropped. `DOCNO_RE` itself is untouched (shared with ingest;
+    changing it would churn `rules_version` and force full re-ingest)."""
     out: set[str] = set()
     for m in DOCNO_RE.finditer(text):
         token = m.group(1)
@@ -68,7 +86,13 @@ def _find_doc_filter_ids(text: str) -> set[str]:
 
 
 def _fold_member_case(token: str) -> str:
-    """Payload-canonical case: ingest only yields UPPERCASE stems with a lowercase `xx`."""
+    """Map a query-typed member to payload-canonical case. Ingest extracts
+    with case-sensitive MEMBER_RE, so payloads only ever hold UPPERCASE
+    stems with a lowercase `xx` suffix (`IEASYSxx`) or digit endings
+    (`EYUPLX01`) — verified zero case variance over 435k real-corpus
+    points / 16,686 distinct values (issue #133 scan), hence no ingest
+    normalization and no re-ingest. Operators type lowercase, so fold:
+    uppercase the token, then restore the lowercase `xx` suffix."""
     up = token.upper()
     if up.endswith("XX"):
         up = up[:-2] + "xx"
@@ -76,15 +100,26 @@ def _fold_member_case(token: str) -> str:
 
 
 def find_members_folded(query: str) -> list[str]:
-    """Exact members plus MEMBER_QUERY_RE matches folded to payload case."""
+    """Exact members plus case-folded ones (issue #133). MEMBER_QUERY_RE
+    matches operator-typed case (`ieasysxx`, `IEASYSXX`); every match is
+    folded to payload-canonical case, so this only ADDS recall like the
+    #130 union. Both the exact and the folded form are emitted."""
     exact = set(find_members(query))
     folded = {_fold_member_case(m) for m in MEMBER_QUERY_RE.findall(query)}
     return sorted(exact | folded)
 
 
 def parse_query(query: str) -> QueryIdentifiers:
-    # Corpus codes are uppercase, so also extract from an uppercased copy; it
-    # keeps match spans, so the doc-id tail check sees the same `-` boundary.
+    # Issue #130: operators type lowercase. Message codes and doc numbers
+    # are canonical-uppercase on both sides (ingest source text is
+    # uppercase), so also extract from an uppercased copy and union.
+    # Case change preserves word-char class, so upper-casing only ADDS
+    # matches: pure-uppercase queries behave exactly as before. Match
+    # spans are case-stable, so the truncation check below sees the same
+    # `-` boundary in both variants.
+    # Members fold to payload-canonical case via find_members_folded
+    # (issue #133): the corpus scan proved payloads hold a single case
+    # form, so both the exact and the folded form are emitted.
     upper = query.upper()
     return QueryIdentifiers(
         doc_ids=sorted(_find_doc_filter_ids(query) | _find_doc_filter_ids(upper)),
@@ -135,7 +170,12 @@ def build_scope_filter(
     product: str | None = None,
     version: str | None = None,
 ) -> models.Filter | None:
-    """Scope-only filter (product, version); None when both are None."""
+    """Build a scope-only filter without query identifiers (issue #405 D1).
+
+    Preserves explicit caller scope constraints (product, version) during
+    fallback when identifier clauses (doc_id, message_ids, members) are
+    relaxed. Returns None when all scope constraints are None.
+    """
     return build_filter(QueryIdentifiers(), product=product, version=version)
 
 
@@ -146,7 +186,9 @@ def build_fallback_filter(
 ) -> models.Filter | None:
     """Relax missing anchors without admitting annotated wrong-code siblings.
 
-    Doc/member predicates drop; scope and message/system-code compatibility stay.
+    Unannotated context remains eligible, as do chunks carrying any requested
+    code within a field. Doc/member predicates relax as before; caller scope
+    and message/system-code compatibility stay in both prefetch legs.
     """
     if not (identifiers.message_ids or identifiers.system_codes):
         return scope
