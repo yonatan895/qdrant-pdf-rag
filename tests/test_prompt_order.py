@@ -293,7 +293,7 @@ def test_hostile_chunk_cannot_close_the_frame_or_instruct_outside_it(order, chat
     outside = [ln for d, ln in lines if d == 0]
     assert any(ln.startswith("Question: Do the thing?") for ln in outside)
     assert any(ln.startswith("Please answer based strictly") for ln in outside)
-    # The header line the model copies is the supplied cite, byte for byte.
+    # Framing leaves the citation allowlist exactly the supplied cites, byte for byte.
     assert prepared.evidence.allowed_citations == {h.cite for h in hits}
 
 

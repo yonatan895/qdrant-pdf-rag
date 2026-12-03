@@ -1233,7 +1233,7 @@ def test_open_webui_pin_and_install_header():
     assert fields["title"] == "Rosetta"
     assert "requirements" not in fields
     imports = set(re.findall(r"^(?:from|import) (\w+)", source, flags=re.MULTILINE))
-    # `os` reads only the chart's switches and the read secret; `hashlib` and `hmac` compute
+    # `os` reads only the chart's switches, the audit key and the read secret; `hashlib` and `hmac` compute
     # the z/OS audit tag.
     assert imports <= {"__future__", "collections", "hashlib", "hmac", "json", "os", "re",
                        "typing", "httpx", "pydantic"}

@@ -733,7 +733,7 @@ class FakeQdrant:
         return table.get((method, tuple(rest)), "unknown"), name
 
 
-# Operator keys release d53595e honoured that later releases ignore.
+# Operator keys release d53595e honoured that later releases refuse.
 # Values are distinctive sentinels so a leak into any output is detectable.
 RETIRED_ENV_KEYS = (
     "REGISTRY_INTERNAL",

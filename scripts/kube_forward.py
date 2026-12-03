@@ -210,7 +210,8 @@ class Supervisor:
     def run(self) -> int:
         a = self.args
         listener = socket.socket()
-        # Relay-side closes leave TIME_WAIT; a prompt restart must still bind.
+        # Relay-side closes leave TIME_WAIT; a prompt restart must still bind. Linux still refuses a
+        # port another socket is listening on, so an occupied port is still refused.
         listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             listener.bind(("127.0.0.1", a.local_port))

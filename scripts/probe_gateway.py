@@ -4,7 +4,7 @@
 Exercises each configured model leg (embed, reasoning, rerank, tokenizer) with the agent's
 settings; exit 0 when every required leg answers, else 1. --probe-args/--probe-count/
 --probe-image are discovery modes (docs/agent.md#http-model-contract). Rows carry counts,
-timings and fixed labels only: never prompt, reply, image, key or upstream error text.
+timings, flags and fixed labels only: never prompt, reply, image, key or upstream error text.
 """
 
 from __future__ import annotations
@@ -67,7 +67,7 @@ def _auth_hint(status: int, knob: str) -> str:
 
 
 def check_models(label: str, base_url: str, api_key: str | None, timeout: float) -> tuple[str, str]:
-    """GET {base}/models. Never fails the run alone: each leg judges itself."""
+    """GET {base}/models and list the served ids; an unreachable or non-200 answer counts as a failure."""
     try:
         resp = httpx2.get(
             f"{base_url.rstrip('/')}/models",
@@ -624,8 +624,8 @@ def image_probe_nonce() -> str:
 
 
 def digits_match(reply: str, nonce: str) -> bool:
-    """True when `nonce` is one whole digit run in `reply` after removing whitespace between
-    digits; a longer run that contains it, or part of it, never matches."""
+    """True when `nonce` is one whole digit run in `reply` after removing all whitespace, or only
+    spaces and tabs, between digits; a longer run that contains it, or part of it, never matches."""
     return any(nonce in _DIGIT_RUN.findall(gap.sub("", reply)) for gap in _DIGIT_GAPS)
 
 
@@ -817,7 +817,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.probe_args:
         return run_arg_probe(settings, args, parser)
     if args.probe_count:
-        # The application's own count timeout: a count the agent would time out on must not pass.
+        # The application's own count timeout unless --timeout overrides it: a count the agent would
+        # time out on must not pass.
         return run_count_probe(
             settings, args.timeout if args.timeout is not None else settings.llm_tokenize_timeout_s)
     if args.probe_image:

@@ -596,7 +596,8 @@ class Acceptance:
     def zos_read(self) -> bool:
         """After acceptance.sh zos-read (the chart's bridge in mock mode, the agent with the chart's
         ZOWE_MCP_*): Docs-path turns from a pod outside the agent with no, the right and a wrong Pipe
-        secret; audit lines only for authorized turns, both NetworkPolicy directions, clean logs."""
+        secret; audit lines for exactly the allowlisted and the denied read, the bridge's bearer, both
+        NetworkPolicy directions, clean logs."""
         render = os.path.join(self.state, "render-zos")
         rendered = json.loads(read_text(os.path.join(render, "bridge-deployment.json")))
         ready = kc("rollout", "status", "deploy/rag-mcp-ftp", "--timeout=60s").returncode == 0

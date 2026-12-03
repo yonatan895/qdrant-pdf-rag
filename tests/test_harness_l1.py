@@ -447,7 +447,8 @@ def test_snapshot_action_matrix(case):
 
 
 def test_pin_snapshot_adopts_only_on_exact_match():
-    # The fake's prefer_name puts the recorded pin first, as main() does.
+    # pin_snapshot passes keep as prefer_name, so the recorded pin leads; it is adopted only
+    # because the points count also matches.
     recorded = "c-pin-2026-09-01.snapshot"
     c = _FakeQdrant(840396, [
         _Snap("c-x-2026-09-02.snapshot", "2026-09-02T00:00:00"),
