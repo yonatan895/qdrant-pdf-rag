@@ -661,7 +661,7 @@ async def ui_chat_stream(request: Request, req: UiChatRequest) -> Response:
 
     started = time.monotonic()
     request_id = getattr(request.state, "request_id", "ui")
-    # As in ui_chat: the span opens before validation and the serving gate.
+    # As in ui_chat: the span opens before turn validation and the serving gate.
     root_span = start_span(
         app_mod.tracer,
         "ui.chat",

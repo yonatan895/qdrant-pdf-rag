@@ -2,7 +2,7 @@
 
 The question is drawn at run time as an 80-column terminal panel
 (`mainframe_rag.synthetic_png`). The transcript is reduced to a character error
-rate and dropped; the export carries only a fixed CER bucket label.
+rate and dropped; the export carries the CER only as a fixed bucket label.
 """
 
 from __future__ import annotations

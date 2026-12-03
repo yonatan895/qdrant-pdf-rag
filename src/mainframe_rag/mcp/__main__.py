@@ -198,6 +198,7 @@ def main(argv: list[str] | None = None) -> int:
     auth_token: str | None = raw_auth_token or None
 
     if mock_dir:
+        # Fixtures only, never the wire: the FTP credential and HTTP token gates are live-only.
         from mainframe_rag.mcp.mock import mock_session_factory
 
         print(f"mcp bridge: MOCK MODE rooted at {mock_dir} (never production)", file=sys.stderr)

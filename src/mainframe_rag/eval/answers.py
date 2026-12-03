@@ -24,8 +24,8 @@ from urllib.parse import urlsplit
 
 import httpx2
 
-# The agent's fixed zero-hits response (agent/app.py), quoted so pure helpers import without
-# the fastapi/qdrant stack; it must change with the production string.
+# The agent's fixed zero-hits response (agent/answer_core.py), quoted so pure helpers import
+# without the fastapi/qdrant stack; it must change with the production string.
 ZERO_HITS_ANSWER = "No supporting manual excerpts were found for this question."
 
 # Named-code zero-hits form: "No manual excerpts carry DSN90221I." (capped
@@ -42,7 +42,7 @@ def is_zero_hits_answer(answer: str) -> bool:
 
 class AnswerCapture(logging.Handler):
     """Buffers the app's 'agent' answer log lines by request_id: the token-budget facts
-    (complexity, finish reason, usage) the response contract omits."""
+    (complexity, finish reason, usage) the buffered response omits."""
 
     def __init__(self) -> None:
         super().__init__(level=logging.INFO)
@@ -275,7 +275,7 @@ def missing_gold(entry: dict[str, Any], body: str) -> list[str]:
 
 def select_sample(entries: list[dict[str, Any]], max_queries: int) -> list[dict[str, Any]]:
     """Deterministic stratified round-robin over sorted classes and ids (no RNG), so every class,
-    abstain traps included, is represented; smaller classes are revisited first."""
+    abstain traps included, is represented; each round takes one row per class that has one."""
     by_class: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for e in sorted(entries, key=lambda x: (x["query_class"], x["id"])):
         by_class[e["query_class"]].append(e)
@@ -298,7 +298,7 @@ def select_sample(entries: list[dict[str, Any]], max_queries: int) -> list[dict[
 
 
 def answer_completeness(judged: list[dict[str, Any]]) -> tuple[int, float | None]:
-    """(eligible, rate) over judged answer rows whose expected docs were pooled: complete when
+    """(eligible, rate) over judged answer rows with an expected doc in the pool: complete when
     validated citations cover every expected doc. Rows without the pool join stay out of the
     denominator; shared by both summaries so the rate cannot diverge."""
     gold_rows = [
@@ -967,8 +967,9 @@ def expanded_response_hits(data: dict[str, Any]) -> list[dict[str, Any]] | None:
 
 
 def _fetch_pool(client: Any, query: str, limit: int = 8) -> list[dict[str, Any]] | None:
-    """Sibling /v1/search pool at the deployed `answer_hit_limit`; None on any failure (a missing
-    pool is a missing signal, not an empty pool)."""
+    """Sibling /v1/search pool of `limit` hits (main: the agent's default `answer_hit_limit`
+    unless `--hit-limit` declares the deployed one); None on any failure (a missing pool is a
+    missing signal, not an empty pool)."""
     try:
         resp = client.post("/v1/search", json={"query": query, "limit": limit})
         if resp.status_code != 200:
@@ -1281,7 +1282,7 @@ def _judge_response(
         script=data.get("script"),
         verification_state=verification_state,
         script_review_required=script_review_required,
-        # Joins the app's non-stop alert logs to this row (the response omits finish_reason).
+        # Joins the app's non-stop alert logs to this row (the buffered response omits it).
         request_id=data.get("request_id"),
         path="zero_hits" if zero_hits else "llm",
         elapsed_ms=elapsed_ms,
@@ -1347,8 +1348,8 @@ _FAILURE_LEAD_COUNT_RE = re.compile(r"^\d+ ")
 
 
 def failure_bucket(failure: str) -> str:
-    """Histogram key for a failure string: bracketed, parenthesized and quoted details redacted
-    and a leading count normalized, so one template is one bucket."""
+    """Histogram key for a failure string: bracketed, quoted and colon-bearing parenthesized
+    details redacted and a leading count normalized, so one template is one bucket."""
     redacted = _FAILURE_DETAIL_RE.sub("…", failure)
     redacted = _FAILURE_LEAD_COUNT_RE.sub("N ", redacted)
     return redacted.split(":")[0].strip() or failure
@@ -1517,6 +1518,7 @@ def _served_build_id(client: Any) -> str | None:
 # --------------------------------------------------- text-free export
 # What may leave an air-gapped site: ids, verdicts, states, fixed labels, counts, timings,
 # finish reasons, doc ids; never question, answer, citation, excerpt or failure text.
+# export_row copies each row field by an explicit rule; nothing is copied by default.
 EXPORT_SCHEMA = "eval_answers_export/1"
 
 # The agent's stable error codes (docs/agent.md section 2 and the stream
@@ -1738,7 +1740,7 @@ def write_summary(path: Path, results: list[dict[str, Any]], metrics: dict[str, 
             f"errors {metrics['errors']}, unjudged {metrics['unjudged']}"
         )
     else:
-        # Metrics loaded from an older report file carry no coverage fields.
+        # Metrics loaded from an older report file carry no `total`/`unjudged` fields.
         lines.append(f"- answer pass rate: {metrics['answer_pass_rate']} (n={metrics['answer_n']})")
     lines.append(f"- abstain pass rate: {metrics['abstain_pass_rate']} (n={metrics['abstain_n']})")
     lines.append(f"- failures: {metrics['failures']}, warns: {metrics['warns']}, zero-hits paths: {metrics['zero_hits']}")

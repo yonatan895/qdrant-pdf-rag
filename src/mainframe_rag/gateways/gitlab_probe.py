@@ -1,8 +1,9 @@
 """Read-only GitLab site probe (ADR-0014): `python -m mainframe_rag.gateways.gitlab
 --site-probe [--job PROJECT:JOB_ID] [--issue PROJECT:IID] [--receipt FILE]` in the gateway
-pod, with the gateway's own configuration, client and checks. The receipt holds only counts,
-booleans, version integers and fixed codes (checks: ADR-0014); job and issue checks run only
-for operator-named targets. An unexpected exception leaves the receipt whole (exit 3)."""
+pod, with the gateway's own configuration, client and checks. Nothing from a response but
+counts, booleans, version integers and fixed codes reaches the receipt (checks: ADR-0014);
+job and issue checks run only for operator-named targets. An unexpected exception leaves
+the receipt whole (exit 3)."""
 
 from __future__ import annotations
 

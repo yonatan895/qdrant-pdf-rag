@@ -24,7 +24,8 @@ log = logging.getLogger("feedback")
 OUTCOMES: Final = ("truncated", "deferred", "error")
 ROW_KINDS: Final = ("answers", "ratings")
 
-# Protected defaults (ADR-0005): the ladder is a code constant so a site cannot
+# Protected defaults (ADR-0005): the short first delay purges a restored or re-enabled
+# store before its data ages further; the ladder is a code constant so a site cannot
 # configure a tight loop.
 FIRST_DELAY_S: Final = 30.0
 RETRY_DELAYS_S: Final = (60.0, 300.0, 900.0)

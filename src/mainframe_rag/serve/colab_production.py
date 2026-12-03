@@ -1,6 +1,6 @@
 """Checked host expectations for the conservative native Colab workload.
 
-No parsing, model loading, network or database writes. Pins and the pooling
+No PDF parsing, model loading, network or database writes. Pins and the pooling
 producer identity come from the caller (evidence cannot approve its own
 provenance); hashes establish identity, not truthful measurement.
 """
@@ -899,7 +899,7 @@ def prepare_production(
             "environment_sha256": _digest({"set": environment, "unset": unset_environment}),
             "prerequisites_sha256": _digest(prerequisite), "target_sha256": _digest(ledger["target"]),
         }
-        # Envelope check, fixed-width sidecar field included, before any file exists.
+        # Envelope check, fixed-width sidecar field included, before any file is written.
         _bytes({**manifest, "sidecar_sha256": "0" * 64}, MANIFEST_BYTES)
         sidecar = state / SIDECAR_FILENAME
         raw = _write_sidecar(sidecar, payload)

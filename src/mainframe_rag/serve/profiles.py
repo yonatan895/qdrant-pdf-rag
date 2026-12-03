@@ -48,8 +48,8 @@ LOCAL_RT_8GB = ProfileBundle(
 )
 
 # Sub-billion reasoning stand-in so all three legs fit one 8GB card; answers
-# are weak. Compiled margin is measured (0.08 GiB graph resident); the 2 GiB
-# floor would price it off a card it fits.
+# are weak. The compiled margin overrides the 2 GiB floor, which would price it
+# off a card it fits, on a measured basis (0.08 GiB graph resident).
 QWEN2_5_05B = ModelSpec(
     model_id="Qwen/Qwen2.5-0.5B-Instruct",
     role="reasoning",

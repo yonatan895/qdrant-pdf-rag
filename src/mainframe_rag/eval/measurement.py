@@ -1,8 +1,9 @@
 """Measurement protocol helpers for the answer eval (docs/metric-contract.md).
 
 Hardware-independent metrics decide quality and budgets; hardware-dependent ones
-hold for the measured host only. Every field produced is a count, duration or
-identifier; no question, answer or reasoning text enters one.
+hold for the measured host only. Row signals and summaries are numbers or identifiers;
+answer text appears only in `StreamOutcome` (`final`, `content`) and the optional
+`frames` list, for the caller.
 """
 
 from __future__ import annotations

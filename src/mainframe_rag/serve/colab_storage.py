@@ -1,8 +1,8 @@
 """Read-only proof of the retained Kind Qdrant producer used by Colab tooling.
 
-Does not qualify production block storage. Never log raw config (local.yaml
-holds credentials). The caller treats pod replacement or forward loss as
-refusal, never a new pod selection.
+Does not qualify production block storage. Injected reads must be bounded.
+Never log raw config (local.yaml holds credentials). The caller treats pod
+replacement or forward loss as refusal, never a new pod selection.
 """
 from __future__ import annotations
 
