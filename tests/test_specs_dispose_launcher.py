@@ -34,23 +34,22 @@ from tests.specs.dispose_launcher import (
 # Distinct states and BFS depth of each fixed configuration. A change here
 # is a change of the model: say why in the PR (a collapse hides behaviour).
 EXPECTED = {
-    "core": (2297, 36),
-    "publish": (18886, 42),
-    "hand-scale": (5246, 39),
-    "template-edit": (7334, 46),
-    "restore-race": (16765, 46),
-    "deploy-during-job": (8202, 39),
-    "two-launchers": (6437, 43),
+    "core": (2981, 36),
+    "publish": (25022, 43),
+    "hand-scale": (5926, 40),
+    "template-edit": (8370, 47),
+    "restore-race": (16459, 47),
+    "restore-window": (8941, 41),
+    "deploy-during-job": (10021, 41),
+    "two-launchers": (4396, 47),
+    "two-launchers-jobs": (4396, 47),
 }
 # The expected violations on main and the last step of their shortest trace.
 EXPECTED_TRACES: dict[tuple[str, str], tuple[int, str]] = {
-    ("restore-race", "SiteCountKept"): (10, "L: agent restored to 2; record removed; exit"),
-    ("restore-race", "NoUnawareReaderWhileJobRuns"): (15, "kube: agent rolls out on O"),
-    ("restore-race", "ReadersStoppedWhileJobMayDelete"): (10, "L: Job applied"),
+    ("restore-race", "ReadersStoppedWhileJobMayDelete"): (10, "L: Job created"),
     ("deploy-during-job", "ReadersStoppedWhileJobMayDelete"): (10, "E: deploy.sh of another release"),
     ("deploy-during-job", "NoUnawareReaderWhileJobRuns"): (11, "kube: agent rolls out on O"),
-    ("two-launchers", "ReadersStoppedWhileJobMayDelete"): (17, "L1: agent restored to 2; record removed; exit"),
-    ("two-launchers", "JobsDeletedOnlyByTheirRunOrFinished"): (12, "L1: job/generations deleted (unfinished)"),
+    ("two-launchers", "ReadersStoppedWhileJobMayDelete"): (28, "L1: Job created"),
 }
 
 
@@ -178,23 +177,67 @@ def test_a_removed_guard_is_caught(probe: str, monkeypatch: pytest.MonkeyPatch) 
 
 
 def test_the_recheck_is_load_bearing(monkeypatch: pytest.MonkeyPatch) -> None:
-    # With no write between the recheck and the apply (the window restore-race
-    # pins), a scale earlier in the run is refused by the recheck alone.
-    cfg = replace(CONFIGS["restore-race"], hand_scale="outside-apply", template_edit=False, expected=(),
-                  witnesses=())
-    assert "ReadersStoppedWhileJobMayDelete" not in check(spec(cfg)).violations
+    # With no write between the recheck and the create (the window restore-race
+    # pins), a scale earlier in the run is refused by the recheck alone; the
+    # check after the create comes too late (the Job exists by then).
+    assert "ReadersStoppedWhileJobMayDelete" not in _fixed("restore-window").violations
     monkeypatch.setattr(dispose_launcher, "_still_held", lambda a, run: True)
-    assert "ReadersStoppedWhileJobMayDelete" in check(spec(cfg)).violations
+    assert "ReadersStoppedWhileJobMayDelete" in check(spec(CONFIGS["restore-window"])).violations
 
 
 def test_the_stop_patch_condition_is_load_bearing(monkeypatch: pytest.MonkeyPatch) -> None:
     # Without the resourceVersion on the stop patch a scale between the proof
     # read and the stop is overwritten by the count read before it: a shorter
-    # SiteCountKept trace than the restore race pinned in restore-race.
+    # SiteCountKept trace than the restore race the unconditional restore
+    # patch reaches (its Broken flag).
+    assert "SiteCountKept" not in _fixed("restore-race").violations
+    restore_race = check(spec(broken_config("restore_patch_unconditional"))).violations["SiteCountKept"].trace
     monkeypatch.setattr(dispose_launcher, "_stop_refused", lambda run: False)
     trace = check(spec(CONFIGS["restore-race"])).violations["SiteCountKept"].trace
-    assert trace[-1] == "L: record 2 and scale to 0" and len(trace) < EXPECTED_TRACES[
-        ("restore-race", "SiteCountKept")][0]
+    assert trace[-1] == "L: record 2 and scale to 0" and len(trace) < len(restore_race)
+
+
+def test_the_unconditional_restore_patch_also_restores_an_edited_template() -> None:
+    # The same defect as restore_patch_unconditional, reached by a template edit
+    # between the restore's read and its patch instead of a scale: another
+    # release's agent beside a Job whose delete was accepted.
+    cfg = replace(CONFIGS["restore-window"], hand_scale="", template_edit=True, restore_window_edits=True,
+                  witnesses=())
+    assert not check(spec(cfg)).violations
+    broken = replace(cfg, broken=frozenset({"restore_patch_unconditional"}))
+    assert set(check(spec(broken)).violations) == {"NoUnawareReaderWhileJobRuns"}
+
+
+def test_two_launchers_jobs_skips_only_the_pinned_reader_property() -> None:
+    # two-launchers-jobs hosts jobs_deleted_by_name without the reader property
+    # two-launchers pins; on two-launchers itself the flag adds exactly its own.
+    assert CONFIGS["two-launchers-jobs"] == replace(
+        CONFIGS["two-launchers"], name="two-launchers-jobs", expected=(),
+        skip=frozenset({"ReadersStoppedWhileJobMayDelete"}))
+    broken = replace(CONFIGS["two-launchers"], broken=frozenset({"jobs_deleted_by_name"}))
+    assert set(check(spec(broken)).violations) == {"ReadersStoppedWhileJobMayDelete",
+                                                   "JobsDeletedOnlyByTheirRunOrFinished"}
+
+
+# The merged code's paths a refusal or a retry takes, each reached in the
+# configuration that exercises it (a vacuous guard would leave one unreached).
+NEW_PATHS = {
+    "restore-race": ("L: stop patch refused; read and prove again", "L: restore patch refused; read again",
+                     "L: refuse (the agent changed after the held-at-0 recheck)"),
+    "two-launchers": ("L0: create refused (a job/generations exists)",
+                      "L1: create refused (a job/generations exists)",
+                      "L0: a job/generations this run did not create is unfinished; agent held; exit 1",
+                      "L1: refuse (another job/generations was created after the check)"),
+    "core": ("fault: L the create returns no usable uid",
+             "L: a job/generations this run did not create is unfinished; agent held; exit 1"),
+}
+
+
+@pytest.mark.parametrize("name", sorted(NEW_PATHS))
+def test_the_retries_and_refusals_are_reached(name: str) -> None:
+    cfg = CONFIGS[name]
+    labels = {st.label for state in _reachable(name) for st in dispose_launcher.successors(cfg, state)}
+    assert set(NEW_PATHS[name]) <= labels, sorted(set(NEW_PATHS[name]) - labels)
 
 
 def test_the_specs_stay_fast() -> None:
