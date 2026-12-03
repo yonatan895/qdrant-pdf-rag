@@ -1807,6 +1807,26 @@ def test_a_retiring_tombstone_on_the_serving_build_recovers_as_documented_on_rea
             models.CreateAliasOperation(create_alias=models.CreateAlias(collection_name=physical,
                                                                         alias_name=PUBLISH_ALIAS))])
 
+    def gate_view():
+        """The serving gate's build validation on this server; the representation comparison
+        it starts from is not under test here and answers compatible for the alias target."""
+        import asyncio
+        from types import SimpleNamespace
+
+        from mainframe_rag.agent import serving as serving_mod
+        from mainframe_rag.ports import AsyncReaderAdapter
+
+        serving = {a.alias_name: a.collection_name for a in client.get_aliases().aliases}[PUBLISH_ALIAS]
+
+        async def representation(*_):
+            return serving, "compatible", []
+
+        with monkeypatch.context() as patched:
+            patched.setattr(serving_mod, "resolve_representation_generation", representation)
+            got = asyncio.run(serving_mod.resolve_published_generation(
+                AsyncReaderAdapter(client), SimpleNamespace(qdrant_collection=PUBLISH_ALIAS), "rules"))
+        return got.physical, got.servable, getattr(got, "retirement", "unread")
+
     try:
         exercise_publication_trace(tmp_path, monkeypatch, client, ("change", "repair", "retire"), "after",
                                    PUBLISH_ALIAS)
@@ -1836,8 +1856,10 @@ def test_a_retiring_tombstone_on_the_serving_build_recovers_as_documented_on_rea
             assert client.collection_exists(physical) and read_tombstone(client, control)["state"] == "retiring"
             return execute
 
-        # Kept serving on purpose: delete the one tombstone point (documented REST call).
+        # Kept serving on purpose: served and signalled, then delete the one tombstone point
+        # (documented REST call); the next validation serves it with no signal.
         window()
+        assert gate_view() == (physical, True, "retiring")
         point = subprocess.run([sys.executable, "-c", _DOC_TOMBSTONE_ID, control], capture_output=True,
                                text=True, check=True).stdout.strip()
         request = urllib.request.Request(f"{qdrant_url}/collections/{control}/points/delete?wait=true",
@@ -1848,6 +1870,7 @@ def test_a_retiring_tombstone_on_the_serving_build_recovers_as_documented_on_rea
         after = listed()[target["build_id"]]
         assert after["phase"] == "live" and after["tombstone"] is None and read_tombstone(client, control) is None
         assert verify_publication_seal(client, control, page_size=64)
+        assert gate_view() == (physical, True, None)
 
         # Not meant: alias back to the plan's live build, then the same command converges.
         point_alias_at(live)
