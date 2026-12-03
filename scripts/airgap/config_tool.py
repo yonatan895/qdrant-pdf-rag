@@ -1,17 +1,9 @@
 #!/usr/bin/env python3
-"""Operator configuration inspection and static checking.
+"""Operator configuration inspection and static checking: `airgap:config show` and `check`.
 
-Implements `airgap:config show` and `airgap:config check`.
-Strictly stdlib-only (`python3 -I`-safe): runs on the air-gap bastion without
-third-party packages or `mainframe_rag` imports.
-
-Receipt-safe contract:
-- `show` prints only key names, non-secret values, secret-ref names (never
-  secret contents), `<redacted>` for sensitive credentials, and default/set
-  provenance.
-- `check` emits fixed messages naming keys and rules only, never echoing
-  operator/secret values.
-"""
+Stdlib only (`python3 -I`-safe on the bastion, no `mainframe_rag` imports). Receipt-safe: `show`
+prints key names, non-secret values, secret-ref names, `<redacted>` and provenance, never secret
+contents; `check` emits fixed messages naming keys and rules, never operator or secret values."""
 
 from __future__ import annotations
 
@@ -66,10 +58,8 @@ _ASSIGNMENT_RE = re.compile(
 
 
 def scan_env_file(path: Path) -> dict[str, bool]:
-    """Return `{key: is_non_empty}` for every uncommented assignment in `path`.
-
-    Pure text scan: never executes the file and never returns assigned values.
-    """
+    """Return `{key: is_non_empty}` for every uncommented assignment in `path`; a pure text
+    scan that never executes the file or returns assigned values."""
     if not path.is_file():
         return {}
     found: dict[str, bool] = {}

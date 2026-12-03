@@ -94,10 +94,8 @@ def latest_decision(api: Any, candidate: dict, *, kind: str = 'implementation') 
     base = candidate['base_sha']
     require(isinstance(base, str) and re.fullmatch('[a-f0-9]{40}', base) is not None)
     runs: dict[int, dict] = {}
-    # Only runs on main at the candidate base can validate (head_sha/head_branch
-    # are required below); the filter keeps the list inside GitHub's
-    # 1,000-result window. A newer decision recorded on
-    # a later main head means the base moved, which require_current_base refuses.
+    # Only main runs at the candidate base can validate; the filter keeps the list inside GitHub's
+    # 1,000-result window. A decision on a later main head means the base moved (refused later).
     for event in EVENTS:
         for item in paginate(api.get, api.prefix + 'actions/workflows/' + WORKFLOW
                              + f'/runs?event={event}&branch=main&head_sha={base}', 'workflow_runs'):
@@ -117,13 +115,8 @@ def latest_decision(api: Any, candidate: dict, *, kind: str = 'implementation') 
 
 
 def _bound_candidate(api: Any, candidate: dict, recorded: str) -> dict:
-    """The candidate a decision may name: the current merge or its content twin.
-
-    GitHub can regenerate an unchanged PR's test merge with a new SHA.
-    The receipt rule applies: exact current base/head parents and an identical
-    tree, read from independently fetched commit records. A new base or head
-    changes the parents, so it still needs a new decision.
-    """
+    """GitHub may regenerate an unchanged PR's test merge with a new SHA: accept that twin only with
+    exact current base/head parents and an identical tree, from independently fetched commits."""
     if recorded == candidate['execution_sha']:
         return candidate
     require(isinstance(recorded, str) and re.fullmatch('[a-f0-9]{40}', recorded) is not None)

@@ -47,13 +47,8 @@ VERIFICATION_INPUTS = (
 
 
 class GitHub:
-    """Persistent HTTP/1.1 keep-alive GitHub API client using stdlib only.
-
-    Auth comes from GH_TOKEN/GITHUB_TOKEN (or a single `gh auth token` lookup
-    when unset) and is never echoed or forwarded on cross-origin redirects.
-    Only strictly immutable 40-hex-SHA commit/blob reads are memoized within
-    one client lifetime; every mutable endpoint is fetched live.
-    """
+    """Stdlib keep-alive GitHub API client; auth (GH_TOKEN/GITHUB_TOKEN or `gh auth token`) is never echoed
+    or forwarded on cross-origin redirects. Only immutable 40-hex-SHA reads are memoized."""
 
     _API_VERSION = '2022-11-28'
     _USER_AGENT = 'mainframe-rag-acceptance'
@@ -189,7 +184,7 @@ class GitHub:
                     self.close()
                 else:
                     try:
-                        # Drain small redirect body to keep the persistent socket synchronized.
+                        # Drain the redirect body to keep the persistent socket synchronized.
                         if len(resp.read(LIMIT + 1)) > LIMIT:
                             self.close()
                     except (http.client.HTTPException, OSError):
@@ -264,11 +259,7 @@ def candidate_identity(pr: dict[str, Any], repository: str) -> dict[str, Any]:
 
 
 class StaleBase(ValueError):
-    """The candidate's recorded base is behind the live default-branch tip.
-
-    It is still a ValueError, so every existing refusal path keeps refusing;
-    the publisher only names the case and its fix instead of a generic one.
-    """
+    """The candidate's recorded base is behind the live default-branch tip (still a ValueError: refuses)."""
 
     def __init__(self, branch: str, base_sha: str, live_sha: str):
         super().__init__('candidate base is not the live default-branch tip')
@@ -296,14 +287,12 @@ def require_current_base(api: GitHub, pr: dict[str, Any], candidate: dict[str, A
         raise StaleBase(branch, candidate['base_sha'], live)
 
 
-# GitHub's nonterminal run states. A queued workflow has not produced its jobs
-# or artifacts yet, so its required lanes cannot be called missing failures.
+# A run in these states has no jobs or artifacts yet, so its lanes are pending, not missing.
 ACTIVE_RUN_STATUSES = frozenset({'queued', 'in_progress', 'requested', 'waiting', 'pending'})
 RUN_STATUSES = ACTIVE_RUN_STATUSES | {'completed'}
 
 
 def timestamp(value: Any) -> datetime:
-    """Parse a GitHub ISO timestamp and require a timezone."""
     require(isinstance(value, str) and bool(value))
     parsed = datetime.fromisoformat(value)
     require(parsed.tzinfo is not None)
@@ -314,12 +303,8 @@ def current_native_run(candidate: dict[str, Any], workflow: str, run: dict[str, 
                        execution_time: datetime) -> bool:
     """Bind a run to the current candidate head, PR and test merge.
 
-    The run API exposes the pull-request head, not the test-merge SHA, so the run
-    must be created after the current execution commit: an older merge's missing
-    lanes must not read as pending (a content-twin merge may still supply
-    successful receipts). A non-empty ``pull_requests`` list must name this PR;
-    empty metadata falls back to the head/repository/time binding.
-    """
+    The run API exposes the PR head, not the test-merge SHA, so the run must be created after the
+    execution commit; an empty ``pull_requests`` falls back to the head/repository/time binding."""
     try:
         pull_requests = run.get('pull_requests')
         return (run['event'] == 'pull_request'
@@ -332,19 +317,14 @@ def current_native_run(candidate: dict[str, Any], workflow: str, run: dict[str, 
                 and (not pull_requests or any(
                     isinstance(item, dict) and item.get('number') == candidate['number']
                     for item in pull_requests))
-                # The run's ref is fixed when the run is created; a rerun keeps
-                # that ref, so the original creation time binds its test merge.
+                # A rerun keeps the run's ref, so the original creation time binds its test merge.
                 and timestamp(run.get('created_at') or run.get('run_started_at')) >= execution_time)
     except (KeyError, TypeError, ValueError):
         return False
 
 
 def acceptance_pending(summary: Any, pending_lanes: set[str]) -> bool:
-    """Pending publication is allowed only when every blocker is a pending miss.
-
-    Completed missing, skipped, cancelled, failed, unverified and stale lanes
-    stay failures even while another native workflow is still running.
-    """
+    """Pending only when every blocker is a pending miss; completed failures stay failures meanwhile."""
     from scripts.review_tooling import LaneState
 
     blockers = [lane for lane in summary.lanes if lane.blocks_readiness]
@@ -354,7 +334,7 @@ def acceptance_pending(summary: Any, pending_lanes: set[str]) -> bool:
 
 
 def review_template(api: GitHub, number: int) -> dict[str, Any]:
-    """Generate identity fields, never a verdict or a submitted review."""
+    """Identity fields only, never a verdict or a submitted review."""
     from scripts.review_tooling import SCHEMA_VERSION
 
     require(type(number) is int and number > 0)
@@ -406,9 +386,8 @@ def verification_inputs(root: Path) -> dict[str, str]:
     return {path: hashlib.sha256((root / path).read_bytes()).hexdigest() for path in paths}
 
 
-# A job copied unchanged into a later attempt keeps these fields. "Re-run failed
-# jobs" lists every job in the new attempt, under a new job id and that attempt
-# number, but only the rerun jobs execute and upload evidence there.
+# GitHub's "Re-run failed jobs" copies every job into the new attempt with these fields kept, but
+# only the rerun jobs execute and upload evidence there.
 CARRIED_JOB_FIELDS = ('name', 'head_sha', 'status', 'conclusion', 'started_at', 'completed_at')
 
 
@@ -452,12 +431,8 @@ class RunAttempts:
     def execution(self, name: str) -> tuple[dict[str, Any], dict[str, Any] | None]:
         """Return (attempt run, job) for the attempt that executed the latest record.
 
-        The latest attempt's record decides the job's state. When that record is
-        a carried copy (it started before its attempt did), the attempt that
-        actually ran it supplies the job, the run identity and the evidence
-        artifact. The copy must match that record exactly; anything else refuses.
-        Missing timestamps never move evidence to an earlier attempt.
-        """
+        A carried copy (started before its attempt) resolves to the attempt that ran it and must match
+        exactly; missing timestamps never move evidence to an earlier attempt."""
         attempt = self.run['run_attempt']
         job = self.named(attempt, name)
         owner = self.run
@@ -475,35 +450,25 @@ class RunAttempts:
 
 
 def collect_native(api: GitHub, pr: dict[str, Any], approved_root: Path) -> dict[str, Any]:
-    """Collect the latest run/attempt, never fall back to an older green result.
+    """Collect the latest run/attempt, never falling back to an older green result.
 
-    approved_root must be the trusted base checkout. Reading candidate content
-    through the API does not execute it. The publisher must repeat the candidate
-    and run checks before publication; this snapshot alone grants no acceptance.
-    A lane without evidence is pending only while a run bound to the current
-    head and test merge is still active; completed misses stay missing.
-    """
+    approved_root must be the trusted base checkout; this snapshot alone grants no acceptance."""
     candidate = candidate_identity(pr, api.repository)
-    # The live ref first: a base behind the tip is named as such (StaleBase)
-    # rather than reported as an approved-root mismatch.
+    # Live ref first, so a base behind the tip is reported as StaleBase, not an approved-root mismatch.
     require_current_base(api, pr, candidate)
     root_sha = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=approved_root, text=True).strip()
     require(root_sha == candidate['base_sha'])
     require(not subprocess.check_output(['git', 'status', '--porcelain', '--untracked-files=no'],
                                         cwd=approved_root, text=True).strip())
     policy_digest = hashlib.sha256((approved_root / 'scripts/review_tooling.py').read_bytes()).hexdigest()
-    # A distinct decision can change anchors, never the approved obligations.
-    # Only after that proof may the ordinary implementation comparison treat
-    # these catalogue bytes as approved. Mixed changes require both decisions.
+    # A distinct decision can change anchors, never the approved obligations; mixed changes need both.
     approved_catalogue_bytes = (approved_root / CATALOGUE).read_bytes()
     catalogue_bytes, catalogue_approval = approved_catalogue(api, candidate, approved_catalogue_bytes)
     expected_inputs = verification_inputs(approved_root)
     expected_inputs[CATALOGUE] = hashlib.sha256(catalogue_bytes).hexdigest()
     # Receipt hashes are claims, not proof of the actual executed source.
     policy_inputs, verifier_approval = approved_inputs(api, candidate, expected_inputs)
-    # The receipt describes the selector that ran in the candidate job. Its
-    # approved bytes may differ from main, but cannot select acceptance lanes:
-    # collect_acceptance continues to use this approved-base process's policy.
+    # The receipt's selector cannot select acceptance lanes; this approved-base process's policy does.
     execution_policy_digest = policy_inputs['scripts/review_tooling.py']
     producer_digest = policy_inputs['scripts/ci_evidence.py']
     hazard_policy = {'catalogue': catalogue_bytes, 'approved_catalogue': approved_catalogue_bytes,
@@ -544,8 +509,6 @@ def collect_native(api: GitHub, pr: dict[str, Any], approved_root: Path) -> dict
         for producer in (definition for definition in producers if definition.workflow == workflow):
             record: dict[str, Any] = {'lane': producer.lane, 'job': producer.job, 'status': 'missing'}
             try:
-                # The job's latest record decides; its evidence comes from the
-                # attempt that executed it, which a failed-jobs rerun may not be.
                 owner, selected = attempts.execution(producer.job)
                 if selected is None:
                     record['status'] = 'pending' if pending else ('missing' if current else 'stale')
@@ -569,8 +532,7 @@ def collect_native(api: GitHub, pr: dict[str, Any], approved_root: Path) -> dict
                 selected_artifacts = [a for a in artifacts if a['name'] ==
                                       f"evidence-{producer.artifact}-attempt-{owner['run_attempt']}"]
                 if not selected_artifacts:
-                    # The job is complete: a missing artifact is final, even if
-                    # sibling jobs keep the parent run active.
+                    # A missing artifact of a complete job is final, even while siblings keep the run active.
                     record['status'] = 'missing' if current else 'stale'
                     native.append(record)
                     continue
@@ -585,18 +547,13 @@ def collect_native(api: GitHub, pr: dict[str, Any], approved_root: Path) -> dict
                 tested_sha = report['execution_sha']
                 require(isinstance(tested_sha, str) and re.fullmatch('[a-f0-9]{40}', tested_sha) is not None)
                 if not current and tested_sha == candidate['execution_sha']:
-                    # A run created before the current test merge cannot claim
-                    # the current execution SHA. Only a receipt naming another
-                    # merge with identical parents/tree may use the content-twin
-                    # exception below.
+                    # Only a receipt naming a merge with identical parents/tree (content twin) escapes this.
                     record['status'] = 'stale'
                     native.append(record)
                     continue
                 tested_commit = (execution_commit if tested_sha == candidate['execution_sha'] else
                                  api.get(api.prefix + 'commits/' + tested_sha))
-                # normalize_native refuses an active run. Validate the completed
-                # job against a completed-status copy so a corrupt/forged
-                # artifact fails now instead of hiding as pending.
+                # Validate against a completed-status copy so a forged artifact fails now, not as pending.
                 active_run = run['status'] in ACTIVE_RUN_STATUSES
                 normalization_run = ({**owner, 'status': 'completed'}
                                      if owner['status'] in ACTIVE_RUN_STATUSES else owner)
@@ -614,8 +571,6 @@ def collect_native(api: GitHub, pr: dict[str, Any], approved_root: Path) -> dict
                 else:
                     record.update(result)
             except (KeyError, TypeError, ValueError, OSError):
-                # A valid active run is pending only through the explicit path
-                # above; any normalization refusal is unverified or stale.
                 record['status'] = 'unverified' if current else 'stale'
             native.append(record)
     statuses = {}
@@ -742,10 +697,7 @@ def collect_acceptance(api: GitHub, number: int, approved_root: Path) -> dict[st
 def recheck_current(api: GitHub, result: dict[str, Any]) -> None:
     """Refuse publication when a head/base or latest native attempt moved.
 
-    This is a bounded observation, not atomic merge authorization. Maintainer
-    enforcement must also require an up-to-date branch and the trusted status
-    source; a workflow result alone cannot establish those repository rules.
-    """
+    A bounded observation, not atomic merge authorization (see docs/acceptance.md)."""
     candidate = result['candidate']
     pr = api.get(api.prefix + f"pulls/{candidate['number']}")
     require(candidate_identity(pr, api.repository) == candidate)
@@ -771,12 +723,7 @@ def publish_acceptance(api: GitHub, number: int, approved_root: Path, *,
                        post_templates: bool = False) -> dict[str, Any]:
     """Publish a fresh pending check before collecting; only a rechecked pass goes green.
 
-    Missing lanes backed by an active current run leave the check in progress
-    and non-passing; completed misses, failures and stale runs complete as
-    failure. Authentication determines the check's App source. Ordinary Actions tokens
-    provide an advisory result; required enforcement needs the maintainer's
-    dedicated App and repository rules, as documented in docs/acceptance.md.
-    """
+    Actions tokens give an advisory result; enforcement needs the dedicated App (docs/acceptance.md)."""
     import zipfile
 
     pr = api.get(api.prefix + f'pulls/{number}')
@@ -849,9 +796,7 @@ def publish_acceptance(api: GitHub, number: int, approved_root: Path, *,
     summary = result.get('markdown_report', 'Current evidence is unavailable or changed; acceptance is not ready.')
     summary = summary[:55000] + template_note
     if pending:
-        # A completed neutral check satisfies required checks on this
-        # repository. Leave pending in progress and non-passing; a later native
-        # event or reconciliation publishes success or failure.
+        # A completed neutral check would satisfy required checks, so pending stays in progress.
         payload = {'status': 'in_progress',
                    'output': {'title': 'Candidate CI is still running',
                               'summary': summary[:60000]}}
@@ -905,8 +850,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.pr is not None:
             numbers = [args.pr]
         else:
-            # An event for a superseded head selects nothing: the current head
-            # has its own events and the periodic all-open reconciliation.
+            # A superseded head selects nothing; the current head has its own events.
             numbers = [pr['number'] for pr in paginate(api.get, api.prefix + 'pulls?state=open')
                        if args.head_sha is None or pr['head']['sha'] == args.head_sha]
         for number in numbers:
@@ -931,7 +875,6 @@ def main(argv: list[str] | None = None) -> int:
                           'fix': 'update the branch onto the live default-branch tip'}))
         return 1
     except ListWindowExceeded:
-        # A fixed code; the GitHub response itself is never echoed.
         print(json.dumps({'schema_version': 2, 'all_prerequisites_met': False,
                           'verification_status': 'incomplete', 'error': 'github_list_window_exceeded'}))
         return 1
@@ -946,9 +889,7 @@ def main(argv: list[str] | None = None) -> int:
         if callable(close):
             close()
     print(json.dumps(results if bulk else results[0], sort_keys=True))
-    # Bulk publisher health is separate from each PR's technical result.
-    # API/publication errors above still exit nonzero; red candidate checks
-    # remain red without failing an unrelated PR's aggregate workflow job.
+    # Red candidate checks stay red without failing the bulk job; API errors above still exit nonzero.
     if bulk and args.publish:
         return 0
     return 0 if all(result['all_prerequisites_met'] for result in results) else 1

@@ -1,40 +1,8 @@
-"""Load tier (marker ``integration``, run via ``sh scripts/tools/run-task.sh qa:load``).
-
-Same composition locally and in CI: real PDFs -> real ingest (hash mode)
-into docker Qdrant (``images.txt`` pin, or ``QDRANT_SIM_URL``) -> a real
-uvicorn agent plus the deterministic mock LLM over loopback HTTP. No
-retrieval/LLM code is monkeypatched; ``scripts/mock_vllm.py`` is the only
-stand-in.
-
-Unlike ``sh scripts/tools/run-task.sh qa:sim`` (correctness) this tier asserts ABSOLUTE contracts under
-concurrency — never cross-environment comparisons (``docs/testing.md``
-harness invariants):
-
-- zero request errors and zero missing ``Server-Timing`` headers on
-  ``/v1/search`` and ``/v1/answer`` under threaded load
-  (``scripts/loadtest.py`` drives; this module judges);
-- per-stream SSE integrity on ``/v1/answer?stream=true``: token deltas, then
-  exactly one ``final`` (``finish_reason`` stop, >= 1 citation, ``ttft_ms``
-  set) and no ``error`` event;
-- citation parity stream-vs-search and stream-vs-JSON;
-- fixed error shapes (``code`` + ``message`` only) with no leaked internals
-  under concurrent bad requests;
-- within-run determinism after load;
-- chaos survival (``MOCK_ERROR_RATE`` abort storm): every stream classifies
-  as complete XOR aborted, aborted streams carry ``event: error`` with no
-  ``final``, and each aborted stream leaves exactly one ``stream_truncated``
-  ``answer_alert`` joined by ``request_id`` — the live proof of stream
-  truncation handling;
-- TTFT floor under a paced mock (``MOCK_TTFT_MS``): agent ``ttft_ms`` never
-  precedes the model's first byte.
-
-Fail-closed: ``QdrantSimError``, startup timeouts, and zero-request phases
-raise — nothing here skips.
-
-Knobs (CI-sane defaults, override locally): ``LOAD_SEARCH_CONCURRENCY``,
-``LOAD_SEARCH_DURATION_S``, ``LOAD_ANSWER_CONCURRENCY``,
-``LOAD_ANSWER_DURATION_S``, ``LOAD_STREAMS``, ``LOAD_STREAM_WORKERS``.
-"""
+"""Load tier (marker ``integration``, ``sh scripts/tools/run-task.sh qa:load``): real PDFs,
+hash-mode ingest into docker Qdrant, a real uvicorn agent and the deterministic mock LLM over
+loopback. Absolute contracts under concurrency, never cross-environment ones (docs/testing.md).
+Fail-closed: nothing skips. Knobs: LOAD_SEARCH_CONCURRENCY, LOAD_SEARCH_DURATION_S,
+LOAD_ANSWER_CONCURRENCY, LOAD_ANSWER_DURATION_S, LOAD_STREAMS, LOAD_STREAM_WORKERS."""
 
 from __future__ import annotations
 
@@ -61,16 +29,12 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 COLLECTION = "load-hash"
 MOCK_DIM = 32  # mock-side only; the tier embeds with hash mode
 
-# Chaos leg: every second chat request aborts mid-stream. Mixed-shape
-# assertions need both outcomes in one run: at p=0.5 over 16 streams the
-# all-same chance is 2^-15, so both classes are near-certain without any
-# seed dependence (MOCK_SEED is still pinned for hygiene).
+# Chaos leg: every second chat request aborts mid-stream; at p=0.5 over 16 streams the chance
+# that all land in one class is 2^-15, so both outcomes appear without seed dependence.
 CHAOS_ERROR_RATE = "0.5"
 CHAOS_SEED = "11"
-# TTFT leg: the mock holds first-byte 500ms; the agent's first-token
-# arrival cannot precede it. The 400ms floor keeps 100ms of timer
-# slack — scheduling only ever delays arrivals, so the floor is
-# deterministic-safe while still decisive (unpaced TTFT is ~ms).
+# The mock holds the first byte 500 ms; the 400 ms floor leaves 100 ms of timer slack and stays
+# deterministic because scheduling only ever delays arrivals.
 TTFT_MS = "500"
 TTFT_SEED = "7"
 TTFT_FLOOR_MS = 400
@@ -79,16 +43,13 @@ TTFT_FLOOR_MS = 400
 # to its aborted streams through its own agent's log.
 _AGENT_LOG: dict[str, Path] = {}
 
-# Queries proven to hit the load corpus (identifier + nl): every answer in
-# every phase must carry >= 1 validated citation, so hitless queries have
-# no place in this tier.
+# Queries proven to hit the load corpus: every answer in every phase must carry >= 1 citation.
 QUERIES = ["IEA500I operator message", "widget torque buffer"]
 
 READY_TIMEOUT_S = 90.0
 
-# Fixed error shapes under load: exact (status, code, message) plus raw-text
-# markers that must never appear in a client body (error contract: fixed
-# message + stable code client-side; tracebacks stay in server logs).
+# Fixed error shapes: exact (status, code, message) plus raw markers that must never reach a
+# client body.
 ERROR_PROBES = [
     ("GET", "/v1/nope", None, 404, "not_found", "not found"),
     ("GET", "/v1/search", None, 405, "method_not_allowed", "method not allowed"),
@@ -119,8 +80,7 @@ def _free_port() -> int:
 
 @pytest.fixture(scope="session")
 def qdrant_url():
-    """Fail-closed docker Qdrant: start failures raise, never skip. Shares
-    scripts/qdrant_sim.py with the sim tier and the benchmark harness."""
+    """Fail-closed: a start failure raises, never skips."""
     from scripts.qdrant_sim import start_simulator
 
     sim = start_simulator(REPO_ROOT, os.environ.get("QDRANT_SIM_URL"))
@@ -129,9 +89,7 @@ def qdrant_url():
 
 
 def _start_mock(tag: str, extra_env: dict[str, str]) -> tuple[str, Callable[[], None]]:
-    """One mock server with the given MOCK_* knobs over real loopback HTTP
-    (sim-tier pattern). Env is saved/restored; the server stops via the
-    returned thunk."""
+    """MOCK_* env is saved and restored; the returned thunk stops the server."""
     import importlib.util
     from http.server import ThreadingHTTPServer
 
@@ -163,7 +121,6 @@ def _start_mock(tag: str, extra_env: dict[str, str]) -> tuple[str, Callable[[], 
 
 @pytest.fixture(scope="session")
 def mock_url():
-    """Clean model stand-in: instant, infallible, deterministic."""
     url, stop = _start_mock("clean", {})
     yield url
     stop()
@@ -171,9 +128,7 @@ def mock_url():
 
 @pytest.fixture(scope="session")
 def mock_url_chaos():
-    """Abort storm: half the chat requests die mid-stream (first chunk,
-    clean close, no [DONE]) — the wire shape truncation handling must
-    survive, live."""
+    """Half the chat requests die mid-stream: first chunk, clean close, no [DONE]."""
     url, stop = _start_mock("chaos", {"MOCK_ERROR_RATE": CHAOS_ERROR_RATE, "MOCK_SEED": CHAOS_SEED})
     yield url
     stop()
@@ -181,7 +136,6 @@ def mock_url_chaos():
 
 @pytest.fixture(scope="session")
 def mock_url_ttft():
-    """Paced model: 500ms first-byte latency on every chat request."""
     url, stop = _start_mock("ttft", {"MOCK_TTFT_MS": TTFT_MS, "MOCK_SEED": TTFT_SEED})
     yield url
     stop()
@@ -207,10 +161,8 @@ def corpus(tmp_path_factory) -> Path:
 
 @pytest.fixture(scope="session")
 def ingested(qdrant_url, corpus, tmp_path_factory) -> str:
-    """Real ingest into the load collection. Synchronous in-process call
-    with a saved/restored environ (session scope cannot use monkeypatch);
-    worker globals reset exactly like the sim tier so a warm session running
-    both tiers cannot leak a stale client in."""
+    """Session scope cannot use monkeypatch: environ is saved and restored, and worker globals
+    reset like the sim tier so a warm session cannot leak a stale client in."""
     from mainframe_rag.ingest import run_ingest
 
     progress = tmp_path_factory.mktemp("load-progress") / "inv.jsonl"
@@ -249,8 +201,7 @@ def _spawn_agent(
     collection: str,
     tmp_path_factory,
 ) -> tuple[str, subprocess.Popen, Path]:
-    """A real uvicorn agent on loopback (LLM_STREAM=true, the L3 venue):
-    threaded load exercises the true HTTP stack, not TestClient."""
+    """A real uvicorn agent (LLM_STREAM=true), so load exercises the real HTTP stack."""
     port = _free_port()
     log_dir = tmp_path_factory.mktemp(f"load-agent-{tag}")
     log_path = log_dir / "agent-stdout.log"
@@ -271,10 +222,8 @@ def _spawn_agent(
         "PYTHONPATH": str(REPO_ROOT / "src"),
     }
     print(f"\n[load-tier:{tag}] mock={mock_url} qdrant={qdrant_url} agent-port={port}", flush=True)
-    # Agent stdout goes to a file, never a pipe: under threaded load the
-    # agent logs thousands of JSON lines, and an unread pipe would fill and
-    # wedge every request (every load request timing out at once). The child
-    # keeps its own fd after spawn, so our handle closes right away.
+    # Agent stdout goes to a file, never a pipe: an unread pipe fills under load and wedges every
+    # request. The child keeps its own fd after spawn, so our handle closes right away.
     with open(log_path, "w") as log_file:
         proc = subprocess.Popen(
             [
@@ -341,8 +290,7 @@ def agent_url(qdrant_url, mock_url, ingested, tmp_path_factory):
 
 @pytest.fixture(scope="session")
 def agent_url_chaos(qdrant_url, mock_url_chaos, ingested, tmp_path_factory):
-    """Agent facing the abort storm. Shares the load collection (read-only
-    workload); the chaos comes only from its model URL."""
+    """Shares the load collection (read-only workload); only the model URL differs."""
     url, proc, _ = _spawn_agent("chaos", qdrant_url, mock_url_chaos, ingested, tmp_path_factory)
     yield url
     _stop_agent(proc)
@@ -350,7 +298,6 @@ def agent_url_chaos(qdrant_url, mock_url_chaos, ingested, tmp_path_factory):
 
 @pytest.fixture(scope="session")
 def agent_url_ttft(qdrant_url, mock_url_ttft, ingested, tmp_path_factory):
-    """Agent facing the paced model."""
     url, proc, _ = _spawn_agent("ttft", qdrant_url, mock_url_ttft, ingested, tmp_path_factory)
     yield url
     _stop_agent(proc)
@@ -419,8 +366,7 @@ def test_answer_load_has_zero_errors_and_ttft(agent_url):
 
 
 def test_answer_streams_keep_integrity_under_concurrency(agent_url):
-    """Per-stream contract under concurrency: token deltas, then exactly one
-    final (stop, >= 1 citation, ttft set) and no error event."""
+    """Token deltas, then exactly one final (stop, >= 1 citation, ttft set) and no error event."""
     from mainframe_rag.eval.load import parse_server_timing
 
     n_streams = _env_int("LOAD_STREAMS", 16)
@@ -430,9 +376,7 @@ def test_answer_streams_keep_integrity_under_concurrency(agent_url):
         query = QUERIES[i % len(QUERIES)]
         status, headers, text = _read_stream(agent_url, query)
         assert status == 200, f"stream {i}: status {status}: {text[:200]}"
-        # Response headers carry only the stages known before the LLM runs
-        # (the LLM streams after headers flush); llm/ttft surface in the
-        # final payload instead.
+        # Headers flush before the LLM streams, so llm/ttft surface in the final payload instead.
         timings = parse_server_timing(headers.get("server-timing"))
         assert "embed_ms" in timings and "qdrant_ms" in timings, (
             f"stream {i}: Server-Timing without retrieval stages: {headers}"
@@ -453,8 +397,6 @@ def test_answer_streams_keep_integrity_under_concurrency(agent_url):
 
 
 def test_citation_parity_stream_vs_search_vs_json(agent_url):
-    """Citations must agree across all three answer shapes on the loaded
-    server: no cross-talk between concurrent requests."""
     for query in QUERIES:
         hits = httpx2.post(f"{agent_url}/v1/search", json={"query": query}, timeout=30.0).json()["hits"]
         hit_cites = {h["cite"] for h in hits}
@@ -472,9 +414,6 @@ def test_citation_parity_stream_vs_search_vs_json(agent_url):
 
 
 def test_error_shapes_hold_under_load_without_leaks(agent_url):
-    """Concurrent bad requests keep the fixed error shapes: exact status +
-    code + message, and no marker of internals anywhere in the bodies."""
-
     def one_probe(i: int) -> None:
         method, path, payload, status, code, message = ERROR_PROBES[i % len(ERROR_PROBES)]
         parts = urlsplit(agent_url)
@@ -498,7 +437,6 @@ def test_error_shapes_hold_under_load_without_leaks(agent_url):
 
 
 def test_determinism_after_load(agent_url):
-    """Same query twice around the load phases: identical modulo request_id."""
     first = httpx2.post(f"{agent_url}/v1/search", json={"query": QUERIES[0]}, timeout=30.0).json()
     second = httpx2.post(f"{agent_url}/v1/search", json={"query": QUERIES[0]}, timeout=30.0).json()
     assert first["hits"], "the load corpus must hit"
@@ -508,11 +446,8 @@ def test_determinism_after_load(agent_url):
 
 
 def test_aborted_streams_surface_error_without_final(agent_url_chaos):
-    """Chaos survival, live: under the abort storm every stream classifies
-    as complete XOR aborted. Aborted streams carry token deltas, then
-    event: error with no final (the truncation contract); completed
-    streams keep the full integrity shape. Both classes must appear —
-    all-complete would prove nothing about the abort path."""
+    """Aborted streams carry token deltas, then event: error with no final; both classes must
+    appear, or the abort path went untested."""
     n_streams = _env_int("LOAD_STREAMS", 16)
     workers = _env_int("LOAD_STREAM_WORKERS", 4)
     classes: dict[int, str] = {}
@@ -549,9 +484,7 @@ def test_aborted_streams_surface_error_without_final(agent_url_chaos):
 
 
 def test_aborted_streams_leave_truncation_alerts(agent_url_chaos):
-    """Observability join: every aborted stream leaves exactly one
-    stream_truncated answer_alert, and the alert carries counts only —
-    never response text (log contract). Joined by request_id presence;
+    """The alert carries counts only, never response text; joined by request_id presence and
     windowed to this phase via the log offset."""
     log_path = _AGENT_LOG[agent_url_chaos]
     start_offset = log_path.stat().st_size
@@ -582,11 +515,6 @@ def test_aborted_streams_leave_truncation_alerts(agent_url_chaos):
 
 
 def test_ttft_floor_holds_under_paced_mock(agent_url_ttft):
-    """TTFT bound, live: with the model holding first-byte 500ms, the
-    agent's first-token arrival cannot precede it. The 400ms floor keeps
-    timer slack; scheduling only delays arrivals, so it is
-    deterministic-safe while decisive (unpaced TTFT is single-digit ms).
-    Streams still complete cleanly under pacing."""
     n_streams = _env_int("LOAD_STREAMS", 16)
     workers = _env_int("LOAD_STREAM_WORKERS", 4)
 

@@ -1,12 +1,8 @@
 """Private release archive tool (docs/deploy.md#release-archive).
 
-scripts/release_archive.py runs as a real subprocess against stub `oras` and
-`gh` executables that share one fake registry/package state file. The stub
-registry computes real manifest and blob digests, so digest checks and
-signature checks exercise the tool's actual verification, not a mock answer.
-Blob downloads go over real HTTP to a loopback registry (bearer challenge,
-token endpoint, Range) that redirects to a second origin standing in for blob
-storage, with injectable drops, Range-ignoring and corruption faults.
+Stub `oras`/`gh` share one fake registry state that computes real digests, so the
+tool's own verification runs. Blobs go over real HTTP to a loopback registry that
+redirects to a second origin, with injectable drop, Range-ignoring and corruption faults.
 """
 
 from __future__ import annotations

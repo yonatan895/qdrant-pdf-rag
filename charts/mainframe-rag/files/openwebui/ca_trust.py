@@ -1,18 +1,8 @@
-"""Add the site's IdP CA to the Open WebUI image's public trust stores (#1074).
+"""Add the site's IdP CA to the Open WebUI image's public trust stores.
 
-Runs as the `ca-trust` init container of the Open WebUI pod, with the image's
-own interpreter, only when openwebui.oidc.caBundle is set:
-
-  python3 -I /etc/mainframe-rag/idp-ca/ca_trust.py
-
-The bundle (ConfigMap rag-openwebui-idp-ca, key ca.crt) must be one or more PEM
-certificates and nothing else, and OpenSSL must load every one of them. Then
-OpenSSL's system bundle, the certifi bundle and the IdP certificates are
-written to one file on an emptyDir; the app reads it through SSL_CERT_FILE and
-REQUESTS_CA_BUNDLE. Anything else exits 1 with one fixed message that never
-echoes the content, so a bad bundle leaves the pod not Ready instead of a Ready
-pod whose every sign-in fails. Stdlib only (certifi is imported from the image).
-"""
+Runs as the `ca-trust` init container (python3 -I) when openwebui.oidc.caBundle is set; the app
+reads the combined file through SSL_CERT_FILE and REQUESTS_CA_BUNDLE. A bad bundle exits 1 with
+a fixed message (content never echoed): the pod stays not Ready instead of failing every sign-in."""
 from __future__ import annotations
 
 import re

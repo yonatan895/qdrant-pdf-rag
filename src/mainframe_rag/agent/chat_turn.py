@@ -8,25 +8,20 @@ from dataclasses import dataclass
 from mainframe_rag.config import Settings
 from mainframe_rag.ports import ChatMessage
 
-# NUL and C0 controls except \t \n \r. DEL and C1 are not
-# rejected: they are not C0, and \x85 already counts as whitespace below.
+# NUL and C0 controls except \t \n \r; DEL and C1 are allowed (\x85 counts as whitespace).
 _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 
 
 def is_unsearchable_query(text: str) -> bool:
-    """True for text with no content after strip() or with NUL/C0 controls.
+    """True for text blank after strip() or holding NUL/C0 controls.
 
-    A predicate only: callers keep searching the text unmodified, so leading
-    and trailing whitespace around real text stays legitimate. Shared by the
-    search/answer length guard and the chat active-turn boundary.
-    """
+    A predicate only: callers search the text unmodified."""
     return not text.strip() or _CONTROL_CHARS.search(text) is not None
 
 
 def replace_control_chars(text: str) -> str:
-    """`text` with each NUL/C0 control that is_unsearchable_query refuses
-    replaced by a space: for text the agent builds from model output (an
-    image read), never for caller text, which is refused instead."""
+    """`text` with each NUL/C0 control replaced by a space: for model-built text
+    only; caller text is refused instead."""
     return _CONTROL_CHARS.sub(" ", text)
 
 
@@ -49,15 +44,10 @@ def validate_request_text(
     splunk_context: str | None = None,
     messages: list[ChatMessage] | None = None,
 ) -> None:
-    """Bound and encode-check the caller-supplied prompt text.
+    """Bound and UTF-8-check caller prompt text before retrieval or any model call.
 
-    Runs at the request model, before retrieval or any model call. `product`
-    and `version` are bounded by Settings.query_max_chars; chat bodies
-    (`messages` given) are also held to Settings.chat_max_body_chars across
-    every field (the request-size guard). Every field must be
-    UTF-8 encodable. Raises ValueError with a fixed message and never echoes
-    the value, so the 422 envelope and logs carry no input text.
-    """
+    Raises ValueError (RequestTooLarge for chat bodies over chat_max_body_chars)
+    with a fixed message that never echoes the input."""
     for value in (product, version):
         if value is not None and len(value) > settings.query_max_chars:
             raise ValueError("field exceeds the character limit")
@@ -75,9 +65,7 @@ class InvalidChatTurn(ValueError):
 
 
 class RequestTooLarge(InvalidChatTurn):
-    """The request text exceeds the request-size guard: the one
-    length refusal on the answer and chat paths, kept as abuse protection.
-    Carries the configured limit only, never input text."""
+    """The request-size guard refusal; carries the configured limit only, never input text."""
 
     def __init__(self, limit: int) -> None:
         super().__init__("request exceeds the character limit")
@@ -118,12 +106,10 @@ def prepare_chat_turn(
     settings: Settings | None = None,
     splunk_context: str | None = None,
 ) -> PreparedChatTurn:
-    """Select and validate the latest user, retaining only its earlier history.
+    """Select and validate the latest user message, keeping only its earlier history.
 
-    Later assistant/system entries remain accepted request syntax but cannot
-    become this turn's question or history. Caller system messages never enter
-    the model prompt. Check raw body size before excluding any supplied entry.
-    """
+    Raw body size is checked before any entry is excluded; caller system
+    messages never enter the model prompt."""
     if settings is not None and chat_body_chars(messages, splunk_context) > settings.chat_max_body_chars:
         raise RequestTooLarge(settings.chat_max_body_chars)
     active = next((i for i in range(len(messages) - 1, -1, -1) if messages[i].role == "user"), None)
@@ -131,8 +117,7 @@ def prepare_chat_turn(
         raise InvalidChatTurn("a user message is required")
     if is_unsearchable_query(messages[active].content):
         raise InvalidChatTurn("the active user message is blank or has control characters")
-    # No length refusal below the request-size guard: a long message is
-    # budgeted into the prompt, not rejected.
+    # No length refusal below the request-size guard: long messages are budgeted, not rejected.
     return PreparedChatTurn(
         query=messages[active].content.strip(),
         history=tuple(m for m in messages[:active] if m.role != "system"),

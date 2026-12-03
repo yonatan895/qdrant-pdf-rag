@@ -9,10 +9,10 @@ pair, the publish sidecar, the lock and the inventory are never touched.
 `--execute` runs only while `build.READERS_REFUSE_TOMBSTONED_BUILDS` is True
 (set only in code, together with the agent check that refuses a tombstoned
 build), and needs the plan digest, the reader-stop attestation and a
-recovery reference. There is no site path: the site launcher, the chart and
-the values mapper refuse the subcommand by name, so it runs only as this
-module's CLI on a host that mounts the ingest work volume. The deployed
-agent must be a reader-aware release first (docs/ingest.md, data disposal).
+recovery reference. At the site it runs as Job "generations" through
+scripts/airgap/generations.sh, which proves the deployed agent is this
+release's reader-aware agent, holds it at 0 replicas around the Job, sets
+the attestation and restores the agent (docs/deploy.md, generations Job).
 
 Steps, all under the publish lock; the only resume evidence is the tombstone:
 
@@ -573,8 +573,10 @@ def dispose_data(
             out("DRY RUN: nothing changed. This release cannot execute a data disposal "
                 "(readers do not refuse a build that is being retired)."
                 if build.READERS_REFUSE_TOMBSTONED_BUILDS is not True else
-                "DRY RUN: nothing changed. With every reader stopped, rerun with --execute "
-                "--plan-digest <digest above> --readers-stopped <UTC time> --recovery-ref <ticket>.")
+                "DRY RUN: nothing changed. To execute through the site launcher, rerun it with --execute "
+                "--plan-digest <digest above> --recovery-ref <ticket> (it stops the readers and sets "
+                "--readers-stopped itself); run directly, stop every reader first and add "
+                "--readers-stopped <UTC time>.")
             return
         if plan_digest != digest:
             raise Refused("E_PLAN_CHANGED: --plan-digest does not match the plan recomputed under the lock; "

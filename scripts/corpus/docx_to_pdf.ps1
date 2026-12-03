@@ -34,7 +34,6 @@ param(
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
 
-# Word object model constants.
 $wdExportFormatPDF = 17
 $wdExportOptimizeForPrint = 0
 $wdExportAllDocument = 0

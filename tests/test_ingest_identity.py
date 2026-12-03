@@ -1,9 +1,6 @@
-"""Source-revision identity planning gate.
-
-Fail-closed collision detection + deterministic duplicate handling, all
-before any delete/upsert. Unit pins use literal expected keys (never
-make-key == make-key self-comparisons); integration tests fire the real
-planning path (dry-run and a recording fake — never the fallback path).
+"""Source-revision identity planning gate: fail-closed collision detection and
+deterministic duplicate handling before any delete/upsert. Unit pins use literal
+expected keys, never make-key == make-key self-comparisons.
 """
 
 from __future__ import annotations
@@ -30,8 +27,6 @@ from mainframe_rag.ingest.identity import (
 
 
 def _write_text_pdf(path: Path, lines: list[str]) -> Path:
-    """Original prose PDFs at runtime (never fixtures): one page per ~40
-    lines so multi-page stems behave like real manuals."""
     path.parent.mkdir(parents=True, exist_ok=True)
     doc = pymupdf.open()
     page = doc.new_page()
@@ -62,11 +57,6 @@ def _stderr_actions(capsys) -> list[dict]:
     return actions
 
 
-# ---------------------------------------------------------------------------
-# normalize_label: the one normalization, pinned literally
-# ---------------------------------------------------------------------------
-
-
 def test_label_normalization_and_revision_key_identity():
     assert normalize_label("IBM") == "ibm"
     assert normalize_label("  z/OS  ") == "z/os"
@@ -78,8 +68,7 @@ def test_label_normalization_and_revision_key_identity():
     sha = "ab" * 32
     other_sha = "cd" * 32
     assert source_rev_key("IBM", "z/OS", "3.1", sha) == f"ibm|z/os|3.1|{sha}"
-    # Missing labels are empty segments, never an empty-key collision: the
-    # content hash always disambiguates.
+    # Missing labels are empty segments; the content hash disambiguates.
     assert source_rev_key(None, None, None, sha) == f"|||{sha}"
     assert source_rev_key("unknown", "unknown", "", sha) == f"unknown|unknown||{sha}"
     assert source_rev_key("IBM", "z/OS", "3.1", sha) != source_rev_key("IBM", "z/OS", "3.1", other_sha)
@@ -95,12 +84,8 @@ def test_label_normalization_and_revision_key_identity():
     assert corpus_relpath("/mnt/secret/other.pdf", Path("/mnt/a/corpus")) == "other.pdf"
 
 
-
-# Property tests. Budget: 200 examples per property (about 1 ms each).
-# `derandomize=True` makes the example set a pure function of the test,
-# `database=None` stops Hypothesis writing into the working tree, and
-# `deadline=None` is justified because the examples are pure string functions
-# bounded by the example count, not by wall-clock noise.
+# derandomize: the examples are a pure function of the test; database=None: nothing written
+# into the tree; deadline=None: pure string functions bounded by the example count.
 _PROPERTY = settings(max_examples=200, derandomize=True, database=None, deadline=None)
 
 
@@ -109,9 +94,6 @@ _PROPERTY = settings(max_examples=200, derandomize=True, database=None, deadline
 @example("\u00df  \u0130\u00a0\u2003X")
 @example("\x1c\x85 A \x1f")
 def test_label_normalization_is_idempotent_with_a_constrained_alphabet(value):
-    """One rule per concept: re-normalizing a stored label never changes it,
-    and the output alphabet is closed: case-folded, no whitespace other than
-    single interior ASCII spaces, empty for a missing or blank label."""
     label = normalize_label(value)
     assert normalize_label(label) == label
     assert label == label.casefold()
@@ -129,9 +111,6 @@ _LABEL = st.one_of(st.none(), st.text(alphabet="ab|\\ ", max_size=6))
 @example("a", "b|c", "d", "a", "b", "c|d")
 @example("\\", "", "|", "|", "\\", "")  # collides if only `|` were escaped
 def test_revision_key_is_injective_over_normalized_labels(v1, p1, r1, v2, p2, r2):
-    """A `|` inside a label is not a field delimiter: ('a|b', 'c') and
-    ('a', 'b|c') get distinct keys. Labels are escaped (`\\`
-    then `|`), so keys are equal exactly when the normalized labels are."""
     sha = "ab" * 32
     same = [normalize_label(x) for x in (v1, p1, r1)] == [normalize_label(x) for x in (v2, p2, r2)]
     assert (source_rev_key(v1, p1, r1, sha) == source_rev_key(v2, p2, r2, sha)) == same
@@ -146,9 +125,6 @@ def test_revision_key_escapes_only_the_delimiter_and_escape_characters():
 
 
 def test_source_rev_is_derived_from_a_parsed_document_in_one_place():
-    """One function maps a parsed document to its source revision, so the
-    stored `source_rev` and the chunk-id revision cannot drift apart; every
-    package call of source_rev_key goes through it."""
     import ast
 
     from mainframe_rag.ingest import identity
@@ -172,9 +148,6 @@ def test_source_rev_is_derived_from_a_parsed_document_in_one_place():
     doc = SimpleNamespace(vendor="IBM", product="zOS|x", version="2.5", sha256="ab" * 32)
     assert parsed_source_rev(doc) == f"ibm|zos\\|x|2.5|{'ab' * 32}"
 
-# ---------------------------------------------------------------------------
-# plan_duplicates: byte-identical copies elect the lexicographic winner
-# ---------------------------------------------------------------------------
 
 _ENTRIES = [
     ("/corpus/B/x.pdf", "s1"),
@@ -200,11 +173,6 @@ def test_plan_duplicates_elects_a_deterministic_winner():
     assert plan_duplicates(unique, Path("/corpus")) == (unique, [])
 
 
-# ---------------------------------------------------------------------------
-# find_collisions: same doc_id + distinct sha aborts; nothing else does
-# ---------------------------------------------------------------------------
-
-
 def test_find_collisions_flags_only_same_doc_id_with_distinct_sha():
     resolved = [
         ("/corpus/b/reference.pdf", "sha2", "reference"),
@@ -219,7 +187,6 @@ def test_find_collisions_flags_only_same_doc_id_with_distinct_sha():
     assert find_collisions(
         [("/corpus/a/r.pdf", "s1", "r"), ("/corpus/b/r.pdf", "s1", "r")], Path("/corpus")
     ) == []
-    # Distinct doc_ids never collide.
     assert find_collisions(
         [("/corpus/a.pdf", "s1", "d1"), ("/corpus/b.pdf", "s2", "d2")], Path("/corpus")
     ) == []
@@ -230,7 +197,6 @@ def test_find_collisions_flags_only_same_doc_id_with_distinct_sha():
     assert find_collisions(
         [("/corpus/a.pdf", "s1", "d"), ("/corpus/b.pdf", "s2", None)], Path("/corpus")
     ) == []
-    # Members report the 16-character sha prefix.
     (full,) = find_collisions(
         [("/corpus/a.pdf", "a" * 64, "d"), ("/corpus/b.pdf", "b" * 64, "d")], Path("/corpus")
     )
@@ -252,10 +218,6 @@ def test_collision_report_names_inputs_not_layout_or_text():
     assert text.endswith(_COLLISION_REMEDIATION)
 
 
-# Same-doc_id volumes stay refused in one walk, and the message gives only a
-# remediation that works. Run-wide CLI labels cannot separate two files of one
-# walk, and a run that walks one volume refuses the other as residue under
-# alias publication.
 _COLLISION_HEADER = (
     "revision collision: distinct walked inputs resolve to one doc_id with "
     "different content \u2014 ingesting would delete one revision's points "
@@ -310,11 +272,6 @@ def test_prescan_doc_ids_never_raise(tmp_path):
     assert prescan_doc_ids([str(bad)]) == {str(bad): None}
 
 
-# ---------------------------------------------------------------------------
-# Integration: the real planning path (dry-run needs no Qdrant)
-# ---------------------------------------------------------------------------
-
-
 def test_filename_collision_aborts_before_any_work(tmp_path, capsys):
     from mainframe_rag.ingest.run_ingest import main
 
@@ -338,8 +295,6 @@ def test_filename_collision_aborts_before_any_work(tmp_path, capsys):
 
 
 def test_text_derived_collision_aborts(tmp_path):
-    """Different stems, one form number inside the text: prescan must open
-    the PDFs (filename matching alone would miss this)."""
     from mainframe_rag.ingest.run_ingest import main
 
     _write_text_pdf(tmp_path / "alpha-manual.pdf", ["SA22-7777-77", "Alpha edition prose."])
@@ -373,8 +328,6 @@ def test_duplicate_copies_ingest_winner_once(tmp_path, capsys):
 
 
 def test_unreadable_file_neither_causes_nor_hides_collision(tmp_path):
-    """A corrupt twin of a healthy stem must not abort planning (prescan
-    maps it to None); the worker still error-records it per file."""
     from mainframe_rag.ingest.run_ingest import main
 
     _write_text_pdf(tmp_path / "a" / "reference.pdf", ["Acme widget guide, healthy."])
@@ -392,10 +345,6 @@ def test_unreadable_file_neither_causes_nor_hides_collision(tmp_path):
 
 
 def test_nondry_collision_writes_nothing(tmp_path, monkeypatch):
-    """The claimed path: a real (non-dry) run aborts in planning with zero
-    upserts and zero deletes — the second writer never reaches its
-    refresh delete."""
-
     from mainframe_rag.ingest import run_ingest
     from tests.helpers_ingest_local import PointStore
 

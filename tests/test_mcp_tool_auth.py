@@ -1,10 +1,7 @@
-"""Team-tool auth: OIDC token verification, group authorization
-and the ASGI middleware every team-tool MCP server mounts.
+"""Team-tool auth: OIDC token verification, group authorization and the ASGI middleware.
 
-Each attack has its own test. Keys are generated with the
-locked `cryptography` library and tokens are signed with PyJWT, so the
-expected verdicts come from real signatures, not from the code under test.
-The JWKS endpoint is an `httpx2.MockTransport`: nothing reaches a network.
+Keys come from `cryptography` and tokens are signed with PyJWT, so expected verdicts come
+from real signatures; the JWKS endpoint is an `httpx2.MockTransport` (no network).
 """
 
 from __future__ import annotations
@@ -101,8 +98,7 @@ class _Idp:
 
     def handler(self, request: httpx2.Request) -> httpx2.Response:
         self.requests.append(str(request.url))
-        # A non-200 still carries a well-formed key set: only the status may
-        # be what refuses it.
+        # A non-200 still carries a well-formed key set: only the status may refuse it.
         return httpx2.Response(self.status, json={"keys": self.keys})
 
     def cache(self, config: GatewayAuthConfig, clock: Callable[[], float] = time.monotonic) -> JwksCache:
@@ -973,9 +969,7 @@ def test_decision_log_carries_only_sub_gateway_and_decision(caplog: pytest.LogCa
 
 
 # --- the shared gateway runtime (ADR-0010) ---------------------------------------------------
-# A gateway is GatewayApp behind GatewayAuthMiddleware. The expected frames,
-# codes and messages below are written out from docs/team-tools.md, not read
-# back from the module.
+# Expected frames, codes and messages are written from docs/team-tools.md, not read back.
 
 from mainframe_rag.gateways import common as gw
 
@@ -1580,7 +1574,6 @@ def test_upstream_body_cap_and_timeout_are_fixed_codes():
 
 
 def _stream_tail(transport: httpx2.AsyncBaseTransport, timeout_s: float = 2.0, **options: object) -> gw.UpstreamTail:
-    """`UpstreamClient.stream_tail` against `transport`, with test bounds."""
     kwargs: dict[str, object] = {"keep_bytes": 4096, "max_read_bytes": 64 * 1024 * 1024, "deadline_s": 30.0}
     kwargs.update(options)
 
@@ -1673,9 +1666,8 @@ def _quiet_after_first_line(request: httpx2.Request) -> httpx2.Response:
 
 
 def test_stream_tail_body_going_quiet_past_the_read_timeout_returns_what_was_read():
-    # The client's per-read timeout (0.2 s) is below the deadline (1 s): a
-    # body that goes quiet must still end as "what was read", not a timeout,
-    # and without waiting for the deadline.
+    # Per-read timeout (0.2 s) below the deadline (1 s): a quiet body ends as "what was
+    # read", not a timeout, without waiting for the deadline.
     started = time.monotonic()
     read = _stream_tail(httpx2.MockTransport(_quiet_after_first_line), timeout_s=0.2, deadline_s=5.0)
     assert time.monotonic() - started < 4
@@ -1718,8 +1710,7 @@ def test_stream_tail_maps_statuses_and_an_unanswered_request_to_fixed_codes():
 
 
 def _request_until(transport: httpx2.AsyncBaseTransport, until, **options: object) -> gw.UpstreamResponse:
-    """`UpstreamClient.request_until` (POST allowed) against `transport`, bounded so a
-    mutant that reads a never-ending body fails instead of hanging the run."""
+    """Bounded so a mutant that reads a never-ending body fails instead of hanging."""
     kwargs: dict[str, object] = {"deadline_s": 5.0, "json_body": {"m": 1}}
     kwargs.update(options)
 
@@ -1843,7 +1834,6 @@ def test_a_continuation_line_follows_the_frame_and_names_the_first_row_not_shown
     assert line == f"[gateway: call find_jobs again with start={stats.rows}]"
     assert len(body.encode()) + 1 + len(line.encode()) <= 200
     assert json.loads(body)["row_count"] == stats.rows and json.loads(body)["truncated"] is True
-    # The same rows with no continuation render without the continuation line.
     plain, _ = gw.render_untrusted("splunk", "find_jobs", gw.ToolOutput(rows=rows), gw.Limits(max_result_bytes=200))
     assert plain.endswith("</tool-output>")
     with pytest.raises(ValueError):

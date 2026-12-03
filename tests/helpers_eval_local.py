@@ -1,8 +1,5 @@
-"""Shared builders for the eval/harness/retrieval/feedback/MCP suites.
-
-Builders only, never a behavior pin; each call site names the path it locks
-(``docs/testing.md#shared-doubles-share-builders-pin-behavior``).
-"""
+"""Builders, never behavior pins, for the eval/harness/retrieval/feedback/MCP suites
+(``docs/testing.md#shared-doubles-share-builders-pin-behavior``)."""
 
 from __future__ import annotations
 
@@ -45,7 +42,6 @@ def hit(
     page_label: str = "1",
     **overrides: Any,
 ) -> SearchHit:
-    """A fused hit with the shape the ranking/diversify suites assert."""
     fields: dict[str, Any] = {
         "chunk_id": chunk_id,
         "score": score,
@@ -77,8 +73,8 @@ def point(
     text: str | None = None,
     **extra: Any,
 ) -> models.ScoredPoint:
-    """A stored point; `page_start=None` and the default `page_end` are absent
-    keys (a legacy payload), so physical-page fallbacks stay reachable."""
+    """`page_start=None` and the default `page_end` are absent keys (a legacy payload),
+    so physical-page fallbacks stay reachable."""
     payload: dict[str, Any] = {
         "doc_id": doc_id,
         "title": title,
@@ -97,7 +93,6 @@ def point(
 
 
 def retrieval_report() -> dict:
-    """The canned retrieval report the gate/main suites share (hash venue)."""
     return {
         "n": 12,
         "scored": 12,
@@ -143,11 +138,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def task_workspace(tmp_path: Path, *scripts: str) -> Path:
-    """The pinned Task plus selected real scripts in a throwaway repo.
-
-    Returns the Task binary. Skips when the pinned runner is absent, and fails
-    in the required lane (docs/task-runner.md): a skipped bridge is not a pass.
-    """
+    """Copy the pinned Task and `scripts` into a throwaway repo; return the Task binary.
+    A missing runner skips, but fails in the required lane: a skipped bridge is not a pass."""
     from tests.test_taskfile_contracts import REQUIRE_RUNNER, find_task
 
     task = find_task()

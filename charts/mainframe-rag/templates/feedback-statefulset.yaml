@@ -1,14 +1,8 @@
 {{- /*
-Answer-feedback service (ADR-0005). Rendered only when feedback.enabled (the
-feedbackEnabled helper also refuses it without the NetworkPolicy). The single
-SQLite writer: exactly one replica and one uvicorn worker (one writer, one
-purge scheduler, one metrics registry). Runs on the agent image, whose CMD
-starts the agent, so the service entry point is the command. The env is
-exactly the set pinned by the render test: no FEEDBACK_ENABLED (the agent's
-client switch), no Qdrant, model, gateway or OTLP settings, and no
-ServiceAccount token. Data lives on the kept RWO claim rag-feedback-data
-(never NFS); /tmp is the only other writable path. A rolling update deletes
-before it creates, so there are never two writers.
+Feedback service (ADR-0005), the single SQLite writer: one replica, one uvicorn
+worker, and a rolling update deletes before it creates. The agent image's CMD
+starts the agent, hence the explicit command. The env set is pinned by the render
+test: no FEEDBACK_ENABLED, Qdrant, model, gateway or OTLP settings.
 */ -}}
 {{- if include "mainframe-rag.feedbackEnabled" . }}
 apiVersion: apps/v1

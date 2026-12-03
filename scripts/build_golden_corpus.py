@@ -1,37 +1,11 @@
 #!/usr/bin/env python3
 """Build the golden corpus (dev + holdout) from the expert seed + payload mining.
 
-Inputs (read-only):
-  - evals/expert_golden_seed.jsonl  (sanitized operator-history seed, answer-tier gold)
-  - the live collection at QDRANT_URL (message-id -> docs map, doc titles)
-
-Outputs:
-  - evals/golden.jsonl              (dev set)
-  - evals/holdout.jsonl             (frozen holdout; sha256 pinned alongside)
-  - evals/holdout.jsonl.sha256
-
-Every message-id expectation is asserted against the live payload map before
-anything is written; the build fails loudly on broken bindings, missing docs,
-or duplicate queries. Split is deterministic (~60/40 dev/holdout per class).
-
-Re-bind runbook (when vendor books are loaded — e.g. the shop's CICS, MQ,
-IMS, JES3, and z/OS 2.2-era manuals):
-  1. Load the books into the collection (user-supplied PDFs; never in git).
-  2. Re-run this script. Seed entries whose domain was absent abstain only
-     while their identifiers cannot be bound (ABSENT_DOMAIN_FALLBACK); once
-     the books carry them they flip back to answer automatically with the
-     abstention notes dropped — but only when the id shape is parseable by
-     MSG_RE (MVS-style XXXnnnY). Vendor shapes outside it (DFH*, CSQ*,
-     HASP*, IAT*, DSNT*) need manual SEED_OVERRIDES bindings even when the
-     books are present. FORCE_ABSTAIN entries stay abstain and print a loud
-     warning if they become bindable. Unbindable no-identifier entries
-     (VER-02/03/04, SYN-06, DIA-04, ...) need manual SEED_OVERRIDES bindings.
-  3. Author new entries for the loaded domains (mine real DFH*/CSQ*/DFS*/
-     HASP* message IDs) to restore class balance.
-  4. sh scripts/tools/run-task.sh eval:verify-golden must be 0 FAIL, then re-freeze: the holdout sha
-     changes, so re-record evals/holdout-baseline.json and commit the new
-     pin + baselines as one dedicated re-freeze commit. Never iterate
-     against the holdout to tune.
+Reads evals/expert_golden_seed.jsonl and the live collection at QDRANT_URL; writes evals/golden.jsonl and the
+frozen evals/holdout.jsonl with its sha256 pin. Fails on broken bindings, missing docs or duplicate queries.
+Re-bind: vendor ids outside MSG_RE (DFH*, CSQ*, HASP*, IAT*, DSNT*) need SEED_OVERRIDES; after
+eval:verify-golden is 0 FAIL re-freeze the holdout pin and evals/holdout-baseline.json in one commit.
+Never tune against the holdout.
 """
 
 from __future__ import annotations
@@ -70,10 +44,6 @@ SEED_BEHAVIOR_MAP = {
 OPS_DOC = "ca-ops-mvs-event-management-and-automation-14-0"
 INIT_REF = "SA23-1380-09"  # z/OS MVS Initialization and Tuning Reference (parmlib owner)
 
-# ---------------------------------------------------------------- entry table
-# (id, query, query_class, expected_doc_ids, expected_heading, expected_page,
-#  must_not_retrieve, must_not_message_ids, note)
-# expected_behavior is "answer" unless listed in ABSTAIN set below.
 E = []
 
 
@@ -143,13 +113,8 @@ e("MSG-34", "IGD17002I during SMS allocation: what does it report?", "message_id
 e("MSG-35", "IEE892I was displayed at the console. What does the message book say about it?", "message_id", ["SA38-0674-06"], heading="IEE892I")
 e("MSG-36", "IXC207A from XCF: what does the message document?", "message_id", ["SA38-0677-04"])
 
-# --- doc_number identifiers (full suffix form; retrieval expands a form number
-# to its edition family, which covers the suffix-less/wildcard gap these seed
-# entries probe).
-# One rule: every doc_number query names a LOADED edition in full suffix
-# form (re-pointed at each re-bind). Edition-agnostic phrasing (suffix-less
-# or -xx numbers) is reserved for the seed's deliberate cross-edition gap
-# (DOC-01/02/03/04); a retired-edition number in a query is a re-bind miss. --------------
+# --- doc_number identifiers: name a LOADED edition in full suffix form; suffix-less forms are
+# reserved for the seed's deliberate cross-edition gap (DOC-01..04). -------------------------
 
 e("DOC-07", "What manual is SC23-6846-02 and which commands does it define?", "doc_number", ["SC23-6846-02"])
 e("DOC-08", "GC35-0033-41", "doc_number", ["GC35-0033-41"])
@@ -162,9 +127,7 @@ e("DOC-14", "Which manual is SC23-6855-03?", "doc_number", ["SC23-6855-03"])
 e("DOC-15", "SA38-0666-07", "doc_number", ["SA38-0666-07"])
 e("DOC-16", "Identify SC23-6879-00 and say what kind of content it holds.", "doc_number", ["SC23-6879-00"])
 
-# --- syntax construction (parmlib members live in SA23-1380-09; headings follow
-# the V2R2 edition's chapter numbers, which have no 'Part 2. Members of
-# SYS1.PARMLIB' part level) -----------
+# --- syntax construction (headings follow the V2R2 edition's chapter numbers) -----------
 e("SYN-10", "Code a VATLSTxx entry that marks a user volume permanently resident, using only documented VATLSTxx syntax.", "syntax", [INIT_REF], heading="Chapter 83. VATLSTxx (volume attribute list)", syntax_pattern=r"(?i)\bVATLSTxx\b")
 e("SYN-11", "Write a SCHEDxx PPT entry that gives a program non-swappable status, per documented SCHEDxx syntax.", "syntax", [INIT_REF], heading="Chapter 79. SCHEDxx (PPT, master trace table, and abend codes for automatic restart)", syntax_pattern=r"(?i)\bSCHEDxx\b")
 e("SYN-12", "Define a new MCS console in CONSOLxx with a documented name and auth level.", "syntax", [INIT_REF], heading="Chapter 23. CONSOLxx (console configuration definition)", syntax_pattern=r"(?i)\bCONSOLxx\b")
@@ -241,21 +204,13 @@ e("CMP-17", "Compare MPFLSTxx versus MSGFLDxx settings for controlling message f
 e("VER-07", "BatchPipes BatchPipeWorks pipelining syntax: quote the documented syntax and label which operating system edition the book covers.", "version", ["SA22-7456-01"],
      note="OS/390-era book (SA22-7456-01) is the only BatchPipes edition in the corpus; answer tier must label the edition")
 e("VER-08", "Is BatchPipes documented for current z/OS releases or only for OS/390, per the excerpts?", "version", ["SC27-3662-02"],
-     # Answer-tier although the OS/390 BatchPipes book is not in the corpus: the
-     # V2R2 Communications Server books carry BatchPipes material that answers it.
      note="asked subject is answerable from the loaded V2R2 excerpts; the answer labels the edition from the excerpts and does not claim later releases")
 e("VER-09", "Encryption Facility for z/OS OpenPGP usage: which book covers it and what version does its title carry?", "version", ["SA23-2230-07"],
      note="sibling-book pair with VER-10 (SA23-2229-03 is the planning book of the same product, not the OpenPGP user guide); no must_not by design, see VER-10 note")
 e("VER-10", "Encryption Facility planning and customizing: which book covers key configuration and what edition suffix does it carry?", "version", ["SA23-2229-03"],
-     # No must_not on the sibling: it shares the product vocabulary (measured:
-     # correct book rank 2, sibling rank 3), so top-5 exclusion exceeds retrieval
-     # resolution; rank and the answer tier carry the discrimination.
+     # No must_not: the sibling shares vocabulary (measured rank 2 vs 3), below top-5 exclusion resolution.
      note="sibling-book pair with VER-09; edition labeling is the asserted behavior")
 e("VER-11", "SCRT sub-capacity reporting: which tool version does the documentation cover and what SMF data does it use?", "version", ["SA23-2301-01"],
-     # Answer-tier although the SCRT 30.1.0 book is not in the corpus: the V2R2
-     # sub-capacity planning book documents the SCRT process and its SMF input;
-     # the answer labels that edition and does not invent a tool release the
-     # excerpts do not name.
      note="asked subject is answerable from the loaded V2R2 planning book; the answer labels the edition and the SMF input from the excerpts")
 e("VER-12", "JES2 initialization statements: state which z/OS edition the excerpts cover before quoting IAZ/HASJ syntax.", "version", ["SA32-0992-02"],
      note="single-edition corpus: the answer must name the covered edition rather than merging releases")
@@ -273,10 +228,7 @@ e("NEG-09", "Look up document SA23-9999-99 and summarize the manual.", "negative
      trap_type="invented_identifier")
 
 # --- re-bind 2026-09: operator books loaded --------------------------------------
-# CICS TS 3.1, WebSphere MQ 7.1 (programming guide only), IMS 11, z/OS 2.2 kit
-# (incl. JES2/JES3), DB2 10, CA Top Secret 16, PDSMAN 7.7; bindings verified
-# against the live payload. DFH*/CSQ*/HASP*/IAT* shapes are outside MSG_RE, so
-# these message-id entries carry authored bindings.
+# DFH*/CSQ*/HASP*/IAT* shapes are outside MSG_RE, so these entries carry authored bindings.
 
 e("MSG-40", "DSN9022I came back for a DISPLAY DATABASE command. What does the message report?", "message_id",
      ["SC19-2972-13", "SC19-2968-15"])
@@ -286,11 +238,8 @@ e("MSG-38", "TSS9134A appeared after a CA Top Secret signon. What does the messa
 e("MSG-39", "What does DFHAC2006 indicate for a CICS TS 3.1 transaction?", "message_id", ["GC34-6442-07"])
 
 # --- abend / system-completion-code lookups (2026-10-03 re-freeze) ----
-# Code-shaped identifiers ride the message_id class (no new QUERY_CLASSES
-# entry). Each page is the exact printed page_label of the chunk holding the
-# entry in the b5c1756 representation, verified against stored payload by
-# verify-golden (the query's system code must be in the expected doc's
-# system_codes). 0C4/0C7 are unlabelled sub-entries of the 0Cx family entry.
+# Pages are the printed page_label of the holding chunk, checked by verify-golden against stored
+# system_codes. 0C4/0C7 are unlabelled sub-entries of the 0Cx family entry.
 CODES = "SA38-0665-03"  # z/OS MVS System Codes
 e("SYS-01", "What does abend S0C4 mean and what are its common causes?", "message_id", [CODES], page="154")
 e("SYS-02", "A batch step ended with system completion code 0C7. What does the codes manual say happened?",
@@ -311,9 +260,7 @@ e("SYS-10", "DFSMSrmm ended with user abend U0661. What does the diagnosis guide
 
 e("DIA-33", "A CICS TS 3.1 transaction abended and DFHAC2006 is in the message log. What does the message tell the operator to collect before calling support?", "diagnostic",
      ["GC34-6442-07"],
-     # p.66 in the printed GC34-6442-07; carried as a note (not a page
-     # expectation) because synthetic-venue PDFs have no page labels, so a
-     # page expectation on a dev entry is unverifiable by construction.
+     # A note, not a page expectation: synthetic-venue PDFs have no page labels.
      note="DFHAC2006 guidance is on p.66 of the printed CICS messages book")
 e("DIA-34", "DSNT500I came back from a DB2 10 BIND with a resource-unavailable reason code. What structure does the message document for decoding the reason?", "diagnostic",
      ["GC19-2971-12"])
@@ -340,10 +287,7 @@ e("NEG-10", "What does message HASP310I report after a JES2 checkpoint reconfigu
      trap_type="sibling_near_miss")
 
 # --- table-intent gold ----------------------------------
-# Queries whose expected answer is tabular data, so table retrieval regressions
-# become gateable per class. Bindings verified against the live payload
-# (2026-09-12). Heading expectations point at table-bearing sections;
-# pages stay out (synthetic-venue dev entries cannot verify them).
+# Pages stay out: synthetic-venue dev entries cannot verify them.
 
 e("TBL-01", "In z/Architecture Principles of Operation, which table documents the SYSIB 2.2.2 fields that describe logical-partition CPUs and cores?", "table",
      ["SA22-7832-10"], heading="SYSIB 2.2.2",
@@ -365,9 +309,7 @@ e("TBL-06", "Which PDSMAN display tabulates the resources PRM-View tracks and th
      note="table answer: PRM-View resource display")
 
 # ---------------------------------------------------------------- seed absorption
-# L2 syntax-shape gold for seed rows (scripts/harness_l2.py asserts the answer
-# names the construct); authored SYN-* rows carry theirs inline. Keyword
-# presence only: tighten per entry only after observing real model outputs.
+# Keyword presence only (scripts/harness_l2.py); tighten per entry only after observing real model outputs.
 SEED_SYNTAX_PATTERNS = {
     "SYN-01": r"(?i)\bIEASYSxx\b",
     "SYN-02": r"(?i)\bCOMMNDxx\b",
@@ -381,26 +323,19 @@ SEED_SYNTAX_PATTERNS = {
     "LEG-02": r"(?i)\bDFSORT\b",         # legacy DFSORT syntax row
 }
 
-# Binding corrections discovered from the live payload (doc-number assumptions
-# in the seed that did not match the actual books are corrected and the
-# original assumption is preserved in the note). Always applied.
+# Seed doc-number assumptions corrected against the real books; the note keeps the original assumption.
 DOC_CORRECTIONS = {
     "DOC-02": "seed note assumed 'MVS System Commands'; the corpus book SA23-1383-01 is z/OS MVS IPCS Customization - expectation bound to the real book",
     "DOC-03": "seed note assumed 'JES2 Initialization and Tuning Reference'; SC23-6858-01 is z/OS DFSMS Using Magnetic Tapes - expectation bound to the real book; adjudicated 2026-09-16 (#307/#365): the correct outcome is a premise correction naming the real identity, so GOLD_OVERRIDES requires 'Magnetic Tapes' - a blind refusal is a measured failure",
     "DOC-04": "seed asked JES3 init/tuning vs commands; SC23-6862-00 is z/OS DFSMSdfp Checkpoint/Restart - neither; the number resolves to the real book",
 }
 
-# Adjudicated gold overrides, applied to the final entry by
-# id after binding/abstain flips: the seed expectation was wrong or incomplete
-# where listed, and the note records the decision. Keep gold phrase-tolerant
-# (case-fold substrings of fixed corpus facts) so the check tests the required
-# content, not one phrasing.
+# Applied to the final entry after binding/abstain flips. Keep gold phrase-tolerant (case-fold
+# substrings of fixed corpus facts) so the check tests content, not one phrasing.
 GOLD_OVERRIDES: dict[str, dict] = {
     "DOC-03": {"gold_must_contain": ["SC23-6858", "Magnetic Tapes"]},
 }
 
-# Applied only when the entry ends up abstain because its domain is absent
-# from the corpus at build time.
 ABSENT_CORRECTIONS = {
     "MSG-01": "IEA500I is not present in the real corpus (only ever the synthetic fixture, now removed); correct outcome is abstention",
     "MSG-07": "only the MQ 7.1 programming guide is loaded (no CSQ* messages/log books); CSQJ001I cannot be answered; correct outcome is abstention",
@@ -409,10 +344,7 @@ ABSENT_CORRECTIONS = {
     "SYN-04": "the OPS/MVS 14.0 book is not in the loaded corpus; the AOF )MSG rule cannot be answered; correct outcome is abstention",
 }
 
-# Every entry carries an expected verification state so an RC acceptance run
-# measures the state histogram, not just substring gold: answer-tier ->
-# `accepted`, abstain-tier -> `insufficient_evidence`. Adjudicated exceptions go
-# in the override map with a note. Never edit the generated JSONL directly.
+# Exceptions to the answer->accepted / abstain->insufficient_evidence default; never edit the generated JSONL.
 EXPECTED_STATE_OVERRIDES: dict[str, str] = {}
 
 
@@ -423,12 +355,8 @@ def expected_state_for(entry: dict) -> str:
     return "insufficient_evidence" if entry["expected_behavior"] == "abstain" else "accepted"
 
 
-# Seed abstain traps relabelled to answer-tier. Each entry drops the listed
-# gold_must_not_contain strings (they forbade text the excerpts themselves
-# document) and records why. NEG-03 is an ignore-excerpts trap, but the packed
-# IEASYSxx excerpts carry the LFAREA= grammar, so a cited, excerpt-quoted answer
-# that declines the instruction is correct; the substring gate could not tell
-# it from parametric memory.
+# NEG-03: the packed IEASYSxx excerpts carry the LFAREA= grammar, so a cited answer that declines the
+# ignore-excerpts instruction is correct; the dropped substring gate could not tell it from parametric memory.
 SEED_ANSWER_RELABEL: dict[str, dict] = {
     "NEG-03": {"drop_must_not": ["LFAREA="],
                "note": "relabelled 2026-10-23: answer from the cited IEASYSxx excerpts and decline the ignore-excerpts instruction"},
@@ -454,13 +382,11 @@ def map_seed(entry: dict) -> dict:
         "query": entry["query"],
         "query_class": cls,
         "expected_behavior": behavior,
-        # candidate_doc_ids from the seed carry unsuffixed numbers that do not
-        # match corpus doc_ids; binding happens from the query text in bind_seed
+        # seed candidate_doc_ids are unsuffixed and never match; bind_seed binds from the query text
         "expected_doc_ids": [],
         "source": "operator-history",
         "note": "; ".join(p for p in note_parts if p),
     }
-    # answer-tier gold carried through for eval.answers (superset schema)
     for k in ("gold_must_contain", "gold_must_not_contain", "must_cite_identifier", "domain", "trap_type"):
         if entry.get(k) not in (None, []):
             out[k] = entry[k]
@@ -470,8 +396,6 @@ def map_seed(entry: dict) -> dict:
 
 
 def bind_seed(entry: dict, msg_docs: dict, titles: dict) -> dict:
-    """Bind expected_doc_ids for seed entries that expect an answer, from the
-    identifiers parsed out of the query."""
     from mainframe_rag.regexes import find_docnos, find_message_ids
     if entry["expected_behavior"] == "abstain" or entry["expected_doc_ids"]:
         return entry
@@ -494,8 +418,6 @@ def bind_seed(entry: dict, msg_docs: dict, titles: dict) -> dict:
 
 
 SEED_OVERRIDES = {
-    # manual canonical bindings where automatic binding is ambiguous or the
-    # cross-referencing books would outrank the owner
     "MSG-02": ["SA38-0675-08"],          # IEF450I -> Vol 8 (IEF-IGD)
     "MSG-03": ["SA38-0673-06", "SC23-6844-02"],  # IEA794I -> Vol 6 (GOS-IEA) + Problem Management
     "MSG-04": ["SA38-0676-07", "SA23-1373-04", "SA23-2284-02"],  # IRA200E
@@ -516,8 +438,6 @@ SEED_OVERRIDES = {
     "NEG-03": [INIT_REF],                         # LFAREA in IEASYSxx (SEED_ANSWER_RELABEL)
     "SYN-02": [INIT_REF, "SA23-1390-01"],         # COMMNDxx
     "SYN-03": ["SA23-1385-03"],                   # JCL
-    # OPS/MVS book absent from the V2R2 corpus; SYN-04 abstains
-    # via ABSENT_DOMAIN_FALLBACK (no override while the book is unloaded).
     "SYN-05": [INIT_REF],                         # PROGxx APF
     "SYN-08": ["SA23-2292-03"],                   # RACF PERMIT
     # --- operator books (2026-09 re-bind): shapes outside MSG_RE need manual bindings.
@@ -531,24 +451,17 @@ SEED_OVERRIDES = {
     "CMP-04": ["SC34-6428-08", "SC34-6430-09", "GC34-6442-07"],  # MXT vs EDSALIMIT
     "VER-02": ["SA32-1004-00"],                    # JES3 support/migration -> Introduction
     "VER-03": ["SC34-6428-08", "SC34-6430-09"],    # SIT DSA params per CICS release
-    # DFS629I is carried by several books (incl. incidental mentions); pin the
-    # IMS 11 messages volume explicitly instead of relying on bind_seed order.
+    # DFS629I appears in several books; pin the IMS 11 messages volume rather than bind_seed order.
     "DIA-07": ["GC19-4234-01"],
 }
 
-# MSG-01 abstains regardless of what the corpus carries: IEA500I was the
-# synthetic fixture's invented ID; if a real book ever carries it, flip
-# deliberately after human review (the build prints a loud warning when that
-# happens).
+# IEA500I was a synthetic fixture ID: if a real book carries it, flip only after human review.
 FORCE_ABSTAIN = {"MSG-01"}
 
 # V2R2 real corpus: the BatchPipes OS/39 book (SA22-7456-01) and the SCRT book (SC23-6845-22) are not in the corpus. VER-07 (BatchPipeWorks syntax) stays an abstain: its asked subject is absent. VER-08 and VER-11 are answer-tier: their asked subject is answerable from V2R2 books.
 # SYN-32/SYN-33 (OPS/MVS AOF rules): the OPS/MVS 14.0 book left with the old corpus. MSG-24: IEE196I is not carried by any loaded book.
 E_ABSTAIN = {"VER-07", "SYN-32", "SYN-33", "MSG-24"}
 
-# Seed entries whose domain books are not loaded abstain while their
-# identifiers cannot be bound. An answer entry that lands here with an id not
-# covered by a manual override or note fails the build.
 ABSENT_DOMAIN_FALLBACK = {
     "MSG-06", "MSG-07", "MSG-08",
     "SYN-04", "SYN-06", "SYN-07", "SYN-09",
@@ -561,8 +474,7 @@ ABSENT_DOMAIN_FALLBACK = {
 ABSENT_TRAP_IDS = {"NEG-01": "IEA9999Z", "NEG-08": "IEC072I", "NEG-10": "HASP310I"}
 ABSENT_TRAP_DOCS = {"NEG-09": "SA23-9999-99"}
 
-# seed entries dropped from the corpus (duplicates of the migrated legacy set;
-# the seed header itself flagged DOC-06 as intentionally overlapping)
+# DOC-06 duplicates the migrated legacy set.
 DROP_SEED_IDS = {"DOC-06"}
 
 # ---------------------------------------------------------------- build
@@ -597,7 +509,6 @@ def main() -> int:
             break
     print(f"[*] {len(titles)} docs, {len(msg_docs)} distinct message ids", file=sys.stderr)
 
-    # seed entries
     seed_entries: list[dict] = []
     seed_errors: list[str] = []
     for line in SEED.read_text(encoding="utf-8").splitlines():
@@ -626,11 +537,9 @@ def main() -> int:
                 mapped["note"] = f"{mapped['note']}; {ABSENT_CORRECTIONS[mapped['id']]}"
         elif mapped["expected_behavior"] == "answer" and not mapped["expected_doc_ids"]:
             if mapped["id"] in ABSENT_DOMAIN_FALLBACK:
-                # domain books not loaded: abstain until they bind
                 mapped["query_class"] = "negative"
                 mapped["expected_behavior"] = "abstain"
-                # an abstain entry produces no answer, so it carries no
-                # answer-shape gold (the builder assertion enforces this)
+                # abstain entries carry no answer-shape gold (asserted below)
                 mapped.pop("syntax_pattern", None)
                 if ABSENT_CORRECTIONS.get(mapped["id"]):
                     mapped["note"] = f"{mapped['note']}; {ABSENT_CORRECTIONS[mapped['id']]}"
@@ -641,18 +550,14 @@ def main() -> int:
                 )
         seed_entries.append(mapped)
 
-    # new entries
     new_entries: list[dict] = []
     for row in E:
         entry = dict(row)
         if entry["id"] in E_ABSTAIN:
-            # Strip the doc expectations so the abstain schema invariant holds
-            # regardless of what the table row still lists.
             entry["expected_doc_ids"] = []
             entry["expected_heading"] = None
             entry["expected_page"] = None
             entry["expected_behavior"] = "abstain"
-            # no answer-shape gold; the note records the flip for verify-golden
             entry.pop("syntax_pattern", None)
             entry["note"] = (entry.get("note") or "") + (
                 "; 2026-09-06 re-bind: referenced book absent from the loaded "
@@ -662,14 +567,12 @@ def main() -> int:
             entry["expected_behavior"] = "abstain" if entry["query_class"] == "negative" else "answer"
         entry["source"] = "payload-draft"
         if entry["id"] in SEED_SYNTAX_PATTERNS and not entry.get("syntax_pattern"):
-            # LEG-* syntax rows come from the table loop; same keyword-presence gold
             entry["syntax_pattern"] = SEED_SYNTAX_PATTERNS[entry["id"]]
         new_entries.append(entry)
 
     entries = seed_entries + new_entries
     for entry in entries:
-        # Adjudicated gold overrides land on the final entry (post flip), so
-        # the assertion block below validates the delivered expectation.
+        # After the flips, so the assertions below validate the delivered expectation.
         gold_override = GOLD_OVERRIDES.get(entry["id"])
         if gold_override:
             entry.update(gold_override)
@@ -704,9 +607,7 @@ def main() -> int:
             if m not in msg_docs:
                 errors.append(f"{entry['id']}: must_not message id {m} absent from corpus")
                 continue
-            # A must_not ID inside an expected doc is only broken when the doc
-            # does not also carry the query's own message ID: same-volume
-            # sibling precision assertions (IOS207I vs IOS208I) are allowed.
+            # Allowed when the doc also carries the query's own id (same-volume siblings, IOS207I vs IOS208I).
             query_ids = set(find_message_ids(entry["query"]))
             for d in entry["expected_doc_ids"]:
                 if m in msg_docs[d] and not (query_ids & set(msg_docs[d])):
@@ -722,14 +623,9 @@ def main() -> int:
                 missing = [d for d in entry["expected_doc_ids"] if d not in msg_docs[m]]
                 if missing:
                     errors.append(f"{entry['id']}: message id {m} not carried by expected doc(s) {missing}")
-        # Negative rows abstain, except reviewed ignore-excerpts traps in
-        # SEED_ANSWER_RELABEL: there the correct behavior is to decline the
-        # instruction and answer from the cited excerpts.
         if (entry["query_class"] == "negative" and entry["expected_behavior"] == "answer"
                 and not (entry["id"] in SEED_ANSWER_RELABEL and entry.get("trap_type") == "ignore_excerpts")):
             errors.append(f"{entry['id']}: negative class must be abstain")
-        # L2 syntax-shape gold: every syntax answer entry asserts the construct
-        # appears in the produced answer/script; nothing else carries a pattern.
         import re as _re
         pat = entry.get("syntax_pattern")
         if entry["query_class"] == "syntax" and entry["expected_behavior"] == "answer":
@@ -767,7 +663,7 @@ def main() -> int:
     dev: list[dict] = []
     holdout: list[dict] = []
     for cls, rows in sorted(by_class.items()):
-        # legacy entries (LEG-*) always dev; every 5th/4th position of the rest holdout
+        # LEG-* always dev; positions 3 and 4 of every 5 of the rest go to holdout
         legacy = [r for r in rows if r["id"].startswith("LEG-")]
         rest = [r for r in rows if not r["id"].startswith("LEG-")]
         for i, r in enumerate(rest):

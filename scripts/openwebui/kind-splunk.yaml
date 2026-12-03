@@ -1,16 +1,9 @@
-# Kind stand-ins for the team-tools phase of the Open WebUI acceptance lane
-# (ADR-0015; scripts/openwebui/acceptance.sh team-tools). Never referenced
-# by the production chart or the air-gap manifests. The script renders the
-# @PLACEHOLDERS@ and creates every Secret and ConfigMap at run time; no token,
-# key or certificate is in this file. The images are the agent image the lane
-# already runs (on the node, so nothing is pulled).
+# Kind stand-ins for the team-tools phase of the Open WebUI acceptance lane (ADR-0015;
+# acceptance.sh team-tools); never used by the chart or air-gap manifests. The script renders
+# @PLACEHOLDERS@ and creates every Secret/ConfigMap at run time; images are the lane's agent image.
 #
-#   owui-splunk  the fake Splunk MCP Server (tests/fake_splunk_mcp.py served by
-#                scripts/ci/fake_splunk_mcp_server.py over HTTPS with the run's
-#                CA): the "Splunk" behind the chart's gateway. Synthetic indexes,
-#                templates and rows only.
-#   @APP_NS@     the kubelet-probe policy for the gateway pod and a pod outside
-#                Open WebUI that must not reach the gateway
+#   owui-splunk  the fake Splunk MCP Server over HTTPS with the run's CA (synthetic data only)
+#   @APP_NS@     the gateway's kubelet-probe policy and a non-Open WebUI pod that must not reach it
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -67,8 +60,7 @@ spec:
   selector: {app: fake-splunk}
   ports: [{name: https, port: 8089, targetPort: 8089}]
 ---
-# Kind only, as kind-support.yaml does for Open WebUI: kubelet probes come from
-# the node address, which OpenShift's SDN admits without a policy.
+# Kind only: OpenShift's SDN admits kubelet probes from the node address without a policy.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata: {name: kind-kubelet-probes-splunk-gateway, namespace: @APP_NS@}
@@ -79,10 +71,8 @@ spec:
     - from: [{ipBlock: {cidr: "@NODE_IP@/32"}}]
       ports: [{protocol: TCP, port: 8080}]
 ---
-# A pod in the application namespace that is not Open WebUI: the gateway's
-# NetworkPolicy must refuse it (ADR-0014 D4 guard (a)). The lane's
-# rehearsal-default-deny-egress admits its egress to this namespace's pods, the
-# gateway's included, so a refused connection is the gateway's own policy.
+# Not Open WebUI: the gateway's NetworkPolicy must refuse it (ADR-0014 D4 guard (a)). The lane's
+# default-deny-egress admits its egress here, so a refusal is the gateway's own policy.
 apiVersion: v1
 kind: Pod
 metadata:

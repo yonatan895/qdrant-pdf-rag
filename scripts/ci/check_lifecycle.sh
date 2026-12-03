@@ -7,9 +7,8 @@ SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 # Snapshot creation/recovery is administrative: the serving agent stays read-only.
 # Restores the data and completions pair into scratch names and compares stored content.
 python3 "$SCRIPT_DIR/check_snapshot.py" "$NS"
-# Existing trace must survive OpenObserve replacement, not merely a newly sent
-# span. The query runs inside the agent pod with the credential the chart already
-# gives it (OTEL_EXPORTER_OTLP_HEADERS); CI never reads the Secret.
+# Existing trace must survive OpenObserve replacement. Queried in the agent pod with its chart-given
+# OTEL_EXPORTER_OTLP_HEADERS; CI never reads the Secret.
 _o2_query='
 import json, os, sys, time, urllib.parse
 import httpx2

@@ -173,10 +173,8 @@ if [ "${AIRGAP_DRYRUN:-0}" = "1" ]; then
     exit 0
 fi
 
-# Read-only probe classified by the client's error reason token, "(Forbidden)"
-# or "(NotFound)" (never free text such as a resource name), not by exit
-# status alone: sets PROBE to ok|notfound|forbidden|error. The client's text
-# is not echoed (it can carry identities/upstream detail).
+# Sets PROBE to ok|notfound|forbidden|error from the client's "(Forbidden)"/"(NotFound)"
+# reason token, not exit status; the client's text is never echoed (it can carry identities).
 probe() {
     if _probe_err=$("$@" 2>&1 >/dev/null); then
         PROBE=ok

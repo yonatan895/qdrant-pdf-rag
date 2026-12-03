@@ -1,40 +1,26 @@
 #!/bin/sh
-# Open WebUI dev environment (#1070; grew out of the #1073 hands-on setup).
-# Supported way to run the main docs platform locally: a long-lived Kind
-# cluster that renders the chart (charts/mainframe-rag) and the Rosetta Pipe
-# (integrations/openwebui/docs_pipe.py) from this working tree, with a test IdP,
-# a router stand-in and the local agent lane. Connected dev host only.
+# Open WebUI dev environment: a long-lived Kind cluster rendering this tree's chart and Rosetta Pipe,
+# with a test IdP, router stand-in and the local agent lane. Connected dev host only.
 #
 #   sh scripts/openwebui/dev.sh [--dry-run] COMMAND
 #
 # up          images, agent-up, cluster, deploy, relay, provision, urls (heavy lock held)
-# images      build the derived Open WebUI image (#1085 Containerfile); check the
-#             pinned Dex, nginx-unprivileged and Kind node images
-# agent-up    the maintainer's local lane: gemma-4-E4B (8000) + Qwen3-Embedding-0.6B
-#             (8001) vLLM, a dedicated persistent Qdrant (6342) with a real-manual
-#             subset, scripts/run_local_stack.sh (gateway 4000, agent 127.0.0.1:8080),
-#             reranker off; each as a systemd --user unit named owui-hands-on-*
-# cluster     create Kind cluster $KIND_NAME, host ports 127.0.0.1:443 and :5556,
-#             node memory cap, image load, CoreDNS rewrite dex.localhost -> Dex
-# deploy      local CA and certificates, Dex users, render the working tree's chart
-#             (Open WebUI objects) and Pipe plus the Kind stand-ins, apply
+# images      build the derived Open WebUI image; check the pinned Dex, nginx and Kind node images
+# agent-up    local lane as systemd --user units owui-hands-on-*: vLLM 8000/8001, Qdrant 6342,
+#             gateway 4000, agent 127.0.0.1:8080, reranker off
+# cluster     create Kind cluster $KIND_NAME (127.0.0.1:443 and :5556), CoreDNS dex.localhost -> Dex
+# deploy      CA and certificates, Dex users, render and apply the chart, Pipe and Kind stand-ins
 # relay       host relay (Kind gateway -> 127.0.0.1:$LOCAL_AGENT_PORT), no idle timeout
-# provision   admin API key, the chart's Pipe installer, groups, Rosetta model (answer depth) grants
-# smoke       both users sign in, Rosetta-only models, one question with source chips,
-#             the allow-list's blocked paths answer 403 from the proxy sidecar
-# ready       run the startup checks (health, smoke) and write STATE/READY.md (mode 600):
-#             URLs, which file holds which password, check results and exit codes,
-#             status/down commands, RAM in use
+# provision   admin API key, Pipe installer, groups, Rosetta model grants
+# smoke       sign-in, Rosetta-only models, one cited question, blocked paths answer 403
+# ready       health + smoke, then write STATE/READY.md (mode 600)
 # status      cluster, pods, units, agent, URLs, memory
 # urls        the URL and the login steps
 # down        delete only the cluster this script created, and stop the relay
 # agent-down  stop only the owui-hands-on-* units and the dedicated Qdrant (volume kept)
 #
-# --dry-run validates every input without docker, Kind or a cluster: tools, git
-# refs, pins, the chart render and patches, the stand-in manifests, ports,
-# memory, the lock. State lives in $OWUI_STATE (mode 700, outside git):
-# passwords, keys, certificates, kubeconfig, logs. Owner doc: docs/openwebui-dev.md;
-# design record: docs/records/2026-10-24-openwebui-hands-on.md.
+# --dry-run validates every input without docker, Kind or a cluster. State lives in $OWUI_STATE
+# (mode 700, outside git). Owner doc: docs/openwebui-dev.md.
 set -eu
 
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -61,9 +47,7 @@ OWUI_PORT=${OWUI_PORT:-443}
 DEX_PORT=${DEX_PORT:-5556}
 KIND_NODE_MEM_MB=${KIND_NODE_MEM_MB:-4096}
 HEADROOM_MB=${HEADROOM_MB:-1024}
-# Whole-plan host RAM, from the 2026-10-25 bring-up (reasoning vLLM 5.35 GiB host RSS,
-# embed about 2 GB, gateway + OpenObserve + agent + Qdrant about 2 GB). Each server's
-# own guard checks only itself, so `up` checks the sum before it starts anything.
+# Measured host RSS per server; each server's guard checks only itself, so `up` checks the sum first.
 REASONING_EST_MB=${REASONING_EST_MB:-5500}
 EMBED_EST_MB=${EMBED_EST_MB:-3300}
 STACK_EST_MB=${STACK_EST_MB:-2048}
@@ -164,13 +148,11 @@ state_dir() {
     chmod 700 "$STATE"
 }
 
-# ------------------------------------------------------------------ images
 images() {
     state_dir
     build_images
 }
 
-# ------------------------------------------------------------------ local lane
 served_ids() {  # served_ids PORT -> model ids, one per line (empty if nothing answers)
     curl -s -m 5 "http://127.0.0.1:$1/v1/models" 2>/dev/null | python3 -I -c '
 import json, sys
@@ -344,7 +326,6 @@ agent_down() {
     fi
 }
 
-# ------------------------------------------------------------------ cluster
 kind_config() {
     cat <<EOF
 kind: Cluster
@@ -399,7 +380,6 @@ cluster() {
     coredns_rewrite
 }
 
-# ------------------------------------------------------------------ deploy
 render_dev_app() {  # render_dev_app OUT HOST_GW  (application namespace, default deny, agent relay)
     sed -e "s#@APP_NS@#$APP_NS#g" -e "s#@HOST_GW@#$2#g" -e "s#@HOST_RELAY_PORT@#$HOST_RELAY_PORT#g" \
         -e "s#@RELAY_UID@#$(uid_for relay)#g" -e "s#@NGINX_IMAGE@#$NGINX_IMAGE#g" \
@@ -414,7 +394,6 @@ deploy() {
         render_chart "$d"
         for _u in $($PYH users "$STATE"); do echo '$2y$10$dryrundryrundryrundryruOdryrundryrundryrundryrundryru'; done > "$d/hashes.txt"
         printf '{"webui": "dry", "client": "dry"}' > "$d/secrets.json"
-        # The Dex config is generated by the same code with dry-run inputs.
         python3 -I "$HERE/client.py" dex-config "$d" "$d/hashes.txt" > "$d/dex-config.yaml"
         "$PY" -I -c 'import sys, yaml; c = yaml.safe_load(open(sys.argv[1])); assert c["issuer"].startswith("https://"); print("dex config: issuer", c["issuer"], "users", len(c["staticPasswords"]), "redirect", c["staticClients"][0]["redirectURIs"][0])' "$d/dex-config.yaml"
         render_support "$d/support.yaml" 172.18.0.250 0000
@@ -443,7 +422,6 @@ deploy() {
     k -n owui-router rollout status deploy/router --timeout=300s
 }
 
-# ------------------------------------------------------------------ relay
 relay() {
     if [ "$DRYRUN" = 1 ]; then
         python3 -I -m py_compile "$HERE/relay.py" "$HERE/client.py"
@@ -461,7 +439,6 @@ relay() {
     say "relay $1:$HOST_RELAY_PORT -> 127.0.0.1:$LOCAL_AGENT_PORT for node $2 (unit $UNIT-relay)"
 }
 
-# ------------------------------------------------------------------ provision
 provision() {
     if [ "$DRYRUN" = 1 ]; then
         plan "provision: owui-admin signs in, creates an API key (STATE/admin-api-key, mode 600)"
@@ -472,7 +449,6 @@ provision() {
     provision_live
 }
 
-# ------------------------------------------------------------------ status / urls / down
 urls() {
     cat <<EOF
 Open WebUI (Windows Chrome or Edge; Firefox also works): $OWUI_URL/
@@ -582,9 +558,7 @@ ready() {
 }
 
 down() {
-    # A kind or docker failure is not "no cluster": cluster.created is the only
-    # ownership proof, so it goes only after a successful delete or after docker
-    # itself confirms the node container is gone.
+    # cluster.created is the only ownership proof: remove it only after docker confirms the node is gone.
     kept="kept $STATE/cluster.created; retry down"
     clusters=$("$KIND_BIN" get clusters 2>/dev/null) || die "kind get clusters failed; $kept"
     if printf '%s\n' "$clusters" | grep -qx "$KIND_NAME"; then
@@ -602,7 +576,6 @@ down() {
     say "kept: passwords, CA and certificates, the local lane (agent-down stops it)"
 }
 
-# ------------------------------------------------------------------ dry run
 preflight() {
     for t in "$KIND_BIN" "$KUBECTL" "$HELM" "$AGENT_PY"; do [ -x "$t" ] || die "missing tool $t"; done
     for t in openssl python3 systemd-run flock curl ss git; do command -v "$t" >/dev/null || die "missing $t"; done
@@ -624,8 +597,7 @@ preflight() {
 }
 
 with_lock() {  # with_lock CMD...: run this script's CMD under the heavy lock; say so when it is held
-    # flock -E: a held lock exits 99, which no phase returns, so it cannot be
-    # mistaken for a failing phase (admission uses 75, die uses 1).
+    # Held lock exits 99, which no phase returns (admission uses 75, die uses 1).
     flock -E 99 -n -o "$LOCK" sh "$0" "$@" && return 0
     rc=$?
     if [ "$rc" = 99 ]; then

@@ -1,11 +1,7 @@
 """Plan + fail-closed tests for scripts/run_local_openobserve.sh (local-dev only).
 
-Hermetic: O2_DRYRUN=1 validates inputs and prints the docker plan before any
-daemon or network call; the stubbed-docker tests exercise the real start path.
-Properties: digest pin, loopback-only publish, bounded memory without swap,
-bad inputs die before docker, an existing container or a foreign port squatter
-fails closed, a healthy backend is reused without touching docker, and root
-credentials go only via a 0600 env file, never on any command line.
+Hermetic: O2_DRYRUN=1 prints the docker plan before any daemon or network call; stubbed-docker
+tests exercise the real start path. Root credentials go only via a 0600 env file, never argv.
 """
 
 from __future__ import annotations
@@ -173,9 +169,7 @@ def test_first_start_creates_private_credentials_file(tmp_path):
 
 
 def test_started_container_carries_bounds_and_no_credentials_on_argv(tmp_path):
-    """The real start path (not only the dry-run plan) passes the memory cap,
-    the hardening and the env file to docker as separate argv entries, and no
-    argv entry carries a credential."""
+    """The real start path, not only the dry-run plan."""
     log = tmp_path / "docker.log"
     log.write_text("")
     r = _run_real(tmp_path, {"FAKE_DOCKER_LOG": str(log), "FAKE_DOCKER_ARGV": str(tmp_path / "argv"),

@@ -1156,10 +1156,10 @@ def test_networkpolicy_schema_refuses_invalid_selection(mutate):
     pytest.param({"generations": {"args": ["list", "$(id)"]}}, "generations", id="shell-arg"),
     pytest.param({"generations": {"args": "list"}}, "generations", id="not-a-list"),
     pytest.param({"generations": {"args": ["list"], "extra": 1}}, "generations", id="extra-key"),
-    pytest.param({"generations": {"args": ["dispose", "--progress", "/work/inventory.jsonl"]}},
-                 "data disposal is not available from the chart", id="data-disposal"),
+    pytest.param({"generations": {"args": ["purge", "--progress", "/work/inventory.jsonl"]}},
+                 "must start with list, dispose-snapshots or dispose", id="another-word"),
     pytest.param({"generations": {"args": ["--execute", "dispose"]}},
-                 "must start with list or dispose-snapshots", id="flag-first"),
+                 "must start with list, dispose-snapshots or dispose", id="flag-first"),
 ])
 def test_generations_mode_refuses_invalid_selection(mutate, needle):
     """Issue #1373: Job "generations" renders only alone and from checked args."""
@@ -1168,6 +1168,23 @@ def test_generations_mode_refuses_invalid_selection(mutate, needle):
     r = _helm_template_with_values(values)
     assert r.returncode != 0
     assert needle in r.stderr
+
+
+def test_generations_mode_renders_data_disposal_arguments_one_per_item():
+    """Issue #1373 PR 4: the data disposal the launcher runs (after its reader
+    stop) renders as Job "generations" with each argument kept whole."""
+    args = ["dispose", "--progress", "/work/inventory.jsonl", "--build-id", "aaaaaaaa-0000-4000-8000-000000000001",
+            "--execute", "--plan-digest", "ab" * 32, "--recovery-ref", "CHG-1373", "--operator", "site-op",
+            "--readers-stopped", "2026-12-02T10:00:00Z"]
+    values = base_values()
+    values["ingest"].update({"generations": {"args": args}})
+    r = _helm_template_with_values(values)
+    assert r.returncode == 0, r.stderr
+    job = next(d for d in yaml.safe_load_all(r.stdout) if d and d.get("kind") == "Job")
+    assert job["metadata"]["name"] == "generations" and job["spec"]["backoffLimit"] == 0
+    container = job["spec"]["template"]["spec"]["containers"][0]
+    assert container["command"] == ["python3", "-m", "mainframe_rag.ingest.generations"]
+    assert container["args"] == args
 
 
 # ------------------------------------------------ feedback service (#804)

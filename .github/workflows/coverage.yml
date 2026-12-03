@@ -1,8 +1,6 @@
 name: coverage
-# Advisory branch-coverage measurement. Not a required check and not an
-# acceptance producer: it reads source, it never gates it. The CI unit lane and
-# acceptance remain the authority. The pull_request path filter is only so a
-# change to this file produces its own baseline run.
+# Advisory branch coverage: never a required check or acceptance producer. The
+# pull_request path filter only gives a change to this file its own baseline run.
 on:
   schedule:
     - cron: "23 3 * * *" # nightly, off the hour
@@ -31,8 +29,6 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0; Python packages use the target hash lock below
         with:
           python-version: "3.14.8"
-      # Explicit preparation (verification never installs): qa:coverage runs on
-      # the prepared .venv/bin/python, as the load lane does.
       - run: python scripts/prepare_python.py --venv .venv --wheelhouse .tools/python-wheels/dev --connected --download-workers 8
         timeout-minutes: 4
       - name: Install pinned Task runner

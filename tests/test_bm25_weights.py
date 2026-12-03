@@ -10,9 +10,8 @@ from pathlib import Path
 import pytest
 from scripts import fetch_bm25_weights as bm25
 
-# FastEmbed 0.9.1 validates config.json plus the 17 language files before it
-# accepts a cached Qdrant/bm25 snapshot. tamil.txt is intentionally absent:
-# 0.9.1 omits it from additional_files.
+# FastEmbed 0.9.1 accepts a cached Qdrant/bm25 snapshot only with config.json plus these 17
+# files; tamil.txt is absent because 0.9.1 omits it from additional_files.
 _BM25_LANGUAGES = (
     "arabic", "danish", "dutch", "english", "finnish", "french", "german",
     "greek", "hungarian", "italian", "norwegian", "portuguese", "romanian",
@@ -27,7 +26,6 @@ def _snapshot(cache: Path) -> Path:
 
 
 def _bm25_snapshot_files(stopwords: bytes = b"the\nand\n") -> dict[str, bytes]:
-    """Synthetic snapshot contents accepted by FastEmbed's BM25 loader."""
     files = {name: b"" for name in _BM25_FILES}
     files["config.json"] = b"{}"
     files["english.txt"] = stopwords
@@ -43,7 +41,6 @@ def _write_bm25_manifest(path: Path, files: dict[str, bytes]) -> Path:
 
 
 def _write_bm25_cache(cache: Path, revision: str, files: dict[str, bytes]) -> None:
-    """Write the pinned downloader's cache layout, including trees/<revision>.json."""
     from huggingface_hub._local_folder import _create_cachedir_tag
     from huggingface_hub._tree_cache import TreeCacheEntry, write_tree_cache
 

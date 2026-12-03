@@ -1,60 +1,25 @@
 #!/usr/bin/env python3
-"""Deterministic OpenAI-compatible model stand-in for CI rehearsal (CI only).
+"""Deterministic OpenAI-compatible model stand-in for CI rehearsal (CI only; never the air gap).
 
-The air-gap deploy path hard-requires a vLLM-shaped embeddings endpoint
-(EMBED_BASE_URL), and the airgap scripts refuse EMBED_MODE=hash by design.
-The rehearsal therefore runs this mock as the stand-in for the owning team's
-in-cluster vLLM: same API surface (/v1/embeddings, /healthz), deterministic
-blake2b vectors of DENSE_DIM size — enough to prove URL/dim/env plumbing and
-the fail-fast wiring end to end.
+Replaces the owning team's vLLM because the airgap scripts refuse EMBED_MODE=hash:
+/v1/embeddings (blake2b vectors of DENSE_DIM), /healthz, /tokenize at the origin root, and
+/v1/chat/completions echoing hit 1's cite so parse_answer's hit-set validation passes.
 
-It also serves /v1/chat/completions deterministically (the reasoning-model
-stand-in for the simulation tier): the answer is derived from the retrieved-
-cite blocks in the prompt and echoes a retrieved citation, so it survives
-parse_answer's hit-set validation. /tokenize is served at the origin root
-(vLLM shape, prompt or messages) for the agent's token accounting. Never a
-product path; never in the air gap.
-
-Realism knobs for the load tier (all default-off; zeros = an instant,
-byte-identical server):
-    MOCK_TTFT_MS         sleep before the first chat byte (stream and non-stream)
-    MOCK_TOKEN_INTERVAL_MS  sleep between streamed chunks (one chunk per piece)
-    MOCK_JITTER_MS       uniform(-JITTER, +JITTER) added to each sleep
-    MOCK_SEED            seed for jitter + failure draws (same seed + fresh
-                         process = byte-identical streams and failure pattern)
-    MOCK_ERROR_RATE      per-chat-request failure probability in [0, 1]:
-                         stream -> abort after the first chunk (no [DONE]);
-                         non-stream -> HTTP 500 fixed-shape error.
-Scope: chat only. Embeddings, /tokenize, /healthz and /models stay instant
-and infallible so eval/sim determinism never depends on load noise.
-
-Slow-model stand-in for the Open WebUI operator lane (default off):
-    MOCK_PACED_MARKER     a word (8-64 letters/digits); only a chat request whose
-                          last user message contains it is paced, so every other
-                          request in the same lane stays instant and byte-identical;
-                          the agent's candidate-selection call is never paced
-    MOCK_PACED_TTFT_MS    a streamed reply sends its headers at once (as vLLM
-                          does), then is silent this long before the first chunk
-                          (a reasoning model thinking); non-stream sleeps it too
-    MOCK_PACED_STREAM_MS  the chunks after the first are spread evenly over this
-                          long (non-stream adds it to its single sleep)
-The reply body is that of an unpaced request.
-
-Rerank stand-in (CI gateway lane only): POST .../score (vLLM
-`text_1`/`text_2` shape) and POST .../rerank (Cohere/TEI `query`/`documents`
-shape). Its one opinion is positional: candidate i of n scores (i+1)/n, so
-reranking exactly reverses the order the agent hands over. That proves the
-leg engaged and the returned scores reached the right candidates; it says
-nothing about relevance or ranking quality. GET /stats counts requests per
-route, split into the agent's readiness probe (a single "probe"/"probe"
-pair) and search batches. MOCK_RERANK_FAULT: score_unavailable (the score
-route answers 404, like a gateway without the vLLM-only route) or
-unavailable (both routes answer 503).
-
-Gateway backend-cut stand-in (default off):
-    MOCK_EMBED_MAX_INPUTS  a positive integer: an embeddings request with more
-                           inputs answers 504, as the site gateway does when a
-                           request outlives its backend timeout; 0 = off
+Load-tier knobs (default off; chat only, every other route stays instant and infallible):
+    MOCK_TTFT_MS, MOCK_TOKEN_INTERVAL_MS  sleep before the first chunk / between chunks
+    MOCK_JITTER_MS   uniform(-JITTER, +JITTER) added to each sleep
+    MOCK_SEED        jitter and failure seed (same seed + fresh process = same bytes)
+    MOCK_ERROR_RATE  per-request failure probability in [0, 1]: a stream aborts after the
+                     first chunk (no [DONE]); non-stream answers a fixed HTTP 500
+Open WebUI slow-model lane (default off): only chat whose last user message contains
+MOCK_PACED_MARKER (8-64 letters/digits) is paced, never the selection call. A stream sends
+headers at once, then is silent MOCK_PACED_TTFT_MS before the first chunk and spreads the
+rest over MOCK_PACED_STREAM_MS (non-stream sleeps both). The body equals an unpaced reply.
+Rerank (CI gateway lane): POST .../score (vLLM text_1/text_2) and .../rerank (query/documents);
+candidate i of n scores (i+1)/n, reversing the order: proves the leg engaged, not quality.
+GET /stats counts requests per route, probe vs search. MOCK_RERANK_FAULT: score_unavailable
+(score answers 404) or unavailable (both 503). MOCK_EMBED_MAX_INPUTS > 0: an embeddings request
+with more inputs answers 504, like the site gateway's backend timeout.
 
     MOCK_DIM=64 PORT=8000 python3 scripts/mock_vllm.py
 """
@@ -79,12 +44,8 @@ TOKEN_INTERVAL_MS = float(os.environ.get("MOCK_TOKEN_INTERVAL_MS", "0"))
 JITTER_MS = float(os.environ.get("MOCK_JITTER_MS", "0"))
 SEED = int(os.environ.get("MOCK_SEED", "0"))
 ERROR_RATE = float(os.environ.get("MOCK_ERROR_RATE", "0"))
-# Explicit deterministic faults for the gateway contract lane:
-# upstream (HTTP 503), malformed (misshapen non-stream payload),
-# truncated (SSE abort before [DONE]), error_frame (content, then a 200
-# `error` frame, then [DONE]), no_finish (content, then [DONE] without a
-# terminal finish_reason). Healthy is byte-identical for model responses;
-# health exposes CI control state only.
+# MOCK_CHAT_FAULT: upstream (503), malformed (misshapen non-stream payload), truncated (SSE
+# abort before [DONE]), error_frame (200 error frame, then [DONE]), no_finish (no finish_reason).
 CHAT_FAULT = os.environ.get("MOCK_CHAT_FAULT", "healthy")
 EMBED_FAULT = os.environ.get("MOCK_EMBED_FAULT", "healthy")
 EMBED_MAX_INPUTS = int(os.environ.get("MOCK_EMBED_MAX_INPUTS", "0"))
@@ -109,17 +70,13 @@ if PACED_MARKER and not re.fullmatch(r"[A-Za-z0-9]{8,64}", PACED_MARKER):
 if not all(math.isfinite(v) and v >= 0 for v in (PACED_TTFT_MS, PACED_STREAM_MS)):
     raise ValueError("MOCK_PACED_TTFT_MS and MOCK_PACED_STREAM_MS must be finite and >= 0")
 
-# Seeded draws under one lock: the same seed in a fresh process replays the same
-# jitter and failure pattern. Neither ever touches response bytes.
+# One lock: the same seed in a fresh process replays jitter and failures; never response bytes.
 _rng = random.Random(SEED)
 _rng_lock = threading.Lock()
 
-# X-Mock-Sleep-Ms (non-stream paced total) and X-Mock-Ttft-Ms (stream first-byte
-# pace) let tests pin pacing without wall-clock assertions.
+# X-Mock-Sleep-Ms / X-Mock-Ttft-Ms headers let tests pin pacing without wall-clock assertions.
 
-# Rerank request counters: requests received per route, split
-# into the agent's /healthz probe and real search batches. Counted before any
-# fault is applied, so a faulted attempt still shows as an attempt.
+# Counted before any fault, so a faulted attempt still shows as an attempt.
 _rerank_stats = {route: {"search": 0, "probe": 0} for route in ("score", "rerank")}
 _rerank_stats_lock = threading.Lock()
 
@@ -139,8 +96,7 @@ _INJECTED_FAILURE = {"error": {"message": "mock injected failure"}}
 
 
 def _pace(base_ms: float) -> float:
-    """Sleep base_ms plus uniform(-JITTER_MS, +JITTER_MS), floored at zero.
-    Returns the actual slept milliseconds for the timing headers."""
+    """Returns the milliseconds actually slept (base plus jitter, floored at zero)."""
     delay_ms = base_ms
     if JITTER_MS > 0:
         with _rng_lock:
@@ -157,15 +113,12 @@ def _should_fail() -> bool:
     with _rng_lock:
         return _rng.random() < ERROR_RATE
 
-# build_messages renders hits as "[n] <cite>\n<text>"; a cite always carries
-# the ", p. <label>" suffix, which distinguishes hit markers from other
-# numbered lines in prose.
+# A cite always ends ", p. <label>", which tells hit markers from numbered prose lines.
 _HIT_HEADER_RE = re.compile(r"^\[\d+\]\s+(?P<cite>.+,\s+p\.\s+.+)$")
 
 
 def _embed(text: str) -> list[float]:
-    """Deterministic bag-of-hashes dense vector, L2 normalized (same spirit
-    as the CI HashEmbedder, served over the vLLM API shape)."""
+    """L2-normalized bag-of-hashes vector."""
     vec = [0.0] * DIM
     for token in text.split():
         digest = hashlib.blake2b(token.lower().encode(), digest_size=8).digest()
@@ -178,12 +131,7 @@ def _embed(text: str) -> list[float]:
 
 
 def _chat_content(messages: list) -> str:
-    """Deterministic reasoning-model output for the simulation tier.
-
-    Finds the retrieved-cite blocks in the last user message, derives the
-    answer from hit 1's text, and echoes hit 1's cite — a citation that is
-    genuinely in the hit set, so parse_answer validation passes. Same prompt
-    in, same body out."""
+    """Echoes hit 1's cite, which is in the hit set, so parse_answer validation passes."""
     user = ""
     for msg in reversed(messages):
         if isinstance(msg, dict) and msg.get("role") == "user":
@@ -219,17 +167,14 @@ def _chat_content(messages: list) -> str:
     )
 
 
-# The agent's candidate-selection call is recognised by the first sentence of
-# its system prompt (answer_select.SELECT_SYSTEM_PROMPT; a test pins the two).
-# The stand-in keeps the first `limit` candidates in order, so packing stays in
-# retrieval order, and never paces a selection call.
+# Recognised by the first sentence of answer_select.SELECT_SYSTEM_PROMPT (a test pins the two);
+# keeps the first `limit` candidates in order and is never paced.
 _SELECT_PROMPT_PREFIX = "You choose which manual excerpts will be used to answer a question."
 _SELECT_LIMIT_RE = re.compile(r"at most (\d+)\.")
 _CANDIDATE_RE = re.compile(r"(?:excerpts:\n|\n\n)\[(\d+)\] ")
 
 
 def _select_limit(messages: list) -> int | None:
-    """The selection call's 'at most' bound, or None for any other chat."""
     for msg in messages:
         if isinstance(msg, dict) and msg.get("role") == "system":
             text = str(msg.get("content") or "")
@@ -240,7 +185,6 @@ def _select_limit(messages: list) -> int | None:
 
 
 def _select_content(messages: list, limit: int) -> str:
-    """The identity choice as the JSON array the stage parses: candidates 1..n."""
     user = ""
     for msg in reversed(messages):
         if isinstance(msg, dict) and msg.get("role") == "user":
@@ -251,7 +195,6 @@ def _select_content(messages: list, limit: int) -> str:
 
 
 def _paced(messages: list) -> bool:
-    """The slow-model stand-in applies: a marker is configured and the last user message carries it."""
     if not PACED_MARKER:
         return False
     for msg in reversed(messages):
@@ -330,9 +273,7 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path.endswith("/rerank"):
             self._rerank()
         elif self.path == "/tokenize":
-            # Exact origin-root route on purpose (vLLM serves /tokenize next
-            # to /v1, not under it): a wrong-URL client regression must 404,
-            # not silently match a loose suffix.
+            # Exact origin-root route (vLLM serves /tokenize beside /v1): a wrong-URL client must 404.
             self._tokenize()
         else:
             self._send(404, {"error": {"message": f"unknown path {self.path}"}})
@@ -373,19 +314,14 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("X-Mock-Ttft-Ms", f"{ttft_ms:.1f}")
             self.end_headers()
             if paced:
-                # Headers out, then silence: what every hop downstream sees while a
-                # reasoning model thinks before its first token.
+                # Headers out, then silence, as while a reasoning model thinks.
                 self.wfile.flush()
                 time.sleep(PACED_TTFT_MS / 1000.0)
             abort = CHAT_FAULT == "truncated" or _should_fail()
-            # Stream-only completion-shape faults: the upstream
-            # attempt fails but still terminates with [DONE], the exact
-            # counterexample the application parser must reject.
+            # Stream-only faults still end with [DONE]: the counterexample the parser must reject.
             error_frame = CHAT_FAULT == "error_frame"
             no_finish = CHAT_FAULT == "no_finish"
-            # One SSE chunk per piece with per-chunk flush: real TTFT plus
-            # observable inter-token pacing; reassembly is byte-exact. Pieces
-            # keep their whitespace so concatenation == content.
+            # One flushed chunk per piece; pieces keep whitespace so the join is byte-exact.
             pieces = re.findall(r"\S+\s*|\s+", content) or [""]
             paced_gap_s = PACED_STREAM_MS / 1000.0 / max(len(pieces) - 1, 1)
             for i, piece in enumerate(pieces):
@@ -415,13 +351,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
                 self.wfile.flush()
                 if abort:
-                    # Mid-stream failure: close after the first chunk with no
-                    # [DONE] and no final — the truncated-SSE shape the
-                    # agent's stream recovery path must survive.
+                    # Truncated SSE (no [DONE]): the agent's stream recovery must survive it.
                     return
             if error_frame:
-                # Error frame then [DONE]: a failed generation that still
-                # looks terminated; never a successful completion.
+                # A failed generation that still looks terminated.
                 self.wfile.write(f"data: {json.dumps(_INJECTED_FAILURE)}\n\n".encode())
                 self.wfile.flush()
             self.wfile.write(b"data: [DONE]\n\n")
@@ -521,8 +454,8 @@ class Handler(BaseHTTPRequestHandler):
             )
         else:
             text = str(req.get("prompt") or "")
-        # blake2b, not the per-process salted hash(), keeps ids stable across
-        # processes; case is preserved. Mock ids, never vLLM BPE ids (docs/eval.md §9).
+        # blake2b, not salted hash(), keeps ids stable across processes. Mock ids, never vLLM BPE
+        # ids (docs/eval.md §9).
         tokens = [
             int.from_bytes(hashlib.blake2b(w.encode(), digest_size=8).digest(), "big") % 10000 + 1
             for w in text.split()

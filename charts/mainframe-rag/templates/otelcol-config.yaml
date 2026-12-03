@@ -1,9 +1,5 @@
-{{/*
-Metrics collector config (ADR-0006): scrape the agent /metrics and
-forward to OpenObserve over OTLP/HTTP. The Authorization header comes from the
-environment (Secret key metrics-auth), never from this ConfigMap. The agent's
-exposition is plain text on the Service port, so no scheme or TLS settings.
-*/}}
+{{/* The Authorization header comes from the environment (Secret key metrics-auth),
+never from this ConfigMap. */}}
 {{- if include "mainframe-rag.otelcolEnabled" . }}
 apiVersion: v1
 kind: ConfigMap

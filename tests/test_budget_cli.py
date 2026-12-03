@@ -1,9 +1,5 @@
-"""Budget resolve CLI, run as a subprocess.
-
-stdout must be exactly the KEY='v' assignment set (anything else breaks the
-launcher's eval); failures exit nonzero with diagnostics on stderr and nothing
-eval-able on stdout.
-"""
+"""Budget resolve CLI as a subprocess: stdout is exactly the KEY='v' set the launcher evals;
+failures exit nonzero with diagnostics on stderr and nothing eval-able on stdout."""
 
 import os
 import re

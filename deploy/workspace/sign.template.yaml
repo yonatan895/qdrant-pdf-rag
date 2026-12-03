@@ -1,18 +1,11 @@
-# Ephemeral zero-egress signing pod (docs/runbooks/gap-release.md).
-# Used ONLY when Vault transit signing is unavailable: the operator creates this
-# pod for one signing, pipes in the passphrase-encrypted RSA-3072 private key and
-# SHA256SUMS into memory-only /run/mfr-session, types the passphrase, pipes out
-# SHA256SUMS.sig, and deletes the pod immediately.
-#
-# Invariants:
-#   - Zero egress (default-deny NetworkPolicy, no allow policy).
-#   - No RBAC, no ServiceAccount token automount, no Secret mount.
-#   - No /work PVC mount (only a memory-backed /run/mfr-session emptyDir).
-#   - Digest-pinned devkit image under restricted-v2.
-#
-# Render and apply:
+# Ephemeral zero-egress signing pod, ONLY when Vault transit signing is unavailable
+# (docs/runbooks/gap-release.md): create it for one signing, pipe the passphrase-encrypted RSA-3072 private
+# key and SHA256SUMS into memory-only /run/mfr-session, type the passphrase, pipe out SHA256SUMS.sig, and
+# delete the pod immediately.
+# Invariants: zero egress (default-deny NetworkPolicy, no allow policy); no RBAC, ServiceAccount token
+# automount or Secret mount; no /work PVC (only the memory-backed emptyDir); digest-pinned devkit image
+# under restricted-v2.
 #   oc process --local -f sign.template.yaml --param-file=sign.env | oc apply -f -
-# Delete immediately after signing:
 #   oc delete pod mfr-sign -n <SIGN_NAMESPACE> --ignore-not-found
 apiVersion: template.openshift.io/v1
 kind: Template

@@ -1,9 +1,6 @@
-"""SSE event builders for /v1/answer streaming.
+"""SSE event builders for /v1/answer streaming: pure constructors, no spans, logs or state.
 
-Pure constructors only: no spans, no logs, no metrics, no request state.
-The route handler owns the lifecycle (span end, logging, endpoint records);
-this module owns the bytes. The terminal `final` schema is identical on the
-normal and empty-hits paths by construction — both call sites build it here.
+Both `final` call sites build here, so the schema matches on normal and empty-hits paths.
 """
 
 from __future__ import annotations
@@ -20,12 +17,10 @@ if TYPE_CHECKING:
     from mainframe_rag.agent.answer_core import AnswerCoreOutput
     from mainframe_rag.retrieve.query import SearchHit
 
-# Single error shape for every mid-stream failure: fixed code + message
-# client-side, detail stays in logs.
+# One fixed client-side shape for every mid-stream failure; detail stays in logs.
 SSE_ERROR_CODE = "upstream_error"
 SSE_ERROR_MESSAGE = "stream failed"
-# The model leg ran out of `answer_timeout_s`: the one stable code and
-# fixed message for it on JSON (504) and on an open stream.
+# The model leg exceeded `answer_timeout_s`: same code on JSON (504) and on an open stream.
 MODEL_TIMEOUT_CODE = "model_timeout"
 MODEL_TIMEOUT_MESSAGE = "model response timed out"
 
@@ -38,11 +33,8 @@ def format_sse_event(name: str, payload: dict[str, Any]) -> str:
 def error_payload(
     code: str = SSE_ERROR_CODE, message: str = SSE_ERROR_MESSAGE
 ) -> dict[str, str]:
-    """Mid-stream `error` event. The stream never produced a finalized
-    answer, so the state is always `generation_incomplete`: partial tokens
-    already sent are provisional and cannot be retracted. The state is
-    hardcoded, never caller-supplied, so no error path can relabel a failed
-    stream as accepted."""
+    """Mid-stream `error` event; the state is hardcoded `generation_incomplete` so no
+    error path can relabel a failed stream as accepted."""
     return {
         "type": "error",
         "code": code,
@@ -58,10 +50,8 @@ def empty_final_payload(
     verification_state: str = "insufficient_evidence",
     script_review_required: bool = False,
 ) -> dict[str, Any]:
-    """Terminal `final` for the no-hits path: same keys as final_payload;
-    no tokens streamed, so ttft_ms stays null and usage zeros.
-    The state is always `insufficient_evidence` — nothing was attempted from
-    evidence — and no script can ride this path, so both default closed."""
+    """Terminal `final` for the no-hits path: same keys as final_payload, null
+    ttft_ms, zero usage; state and script review default closed."""
     return final_payload(
         request_id, answer, [], False, None, query_kind, [], "stop", None, TokenUsage(),
         verification_state=verification_state,
@@ -88,15 +78,10 @@ def final_payload(
     evidence_omitted: int = 0,
     message_omitted_chars: int = 0,
 ) -> dict[str, Any]:
-    """Terminal `final` for the streamed answer: verified citations/script
-    identical in shape to the JSON mode and the empty-hits path.
-    `citations_inferred` is true when the cites were mapped from bare bracket
-    markers, never from an explicit citation line. `inferred_indices` are
-    the 1-based supplied `[n]` prompt labels those markers pointed at
-    (labels come from the final evidence manifest, not retrieval rank); the
-    payload always carries a list. `verification_state` defaults closed
-    (`unverified_draft`, never `accepted`): every route passes the
-    core-computed label."""
+    """Terminal `final` for the streamed answer, same shape as JSON mode and the empty-hits path.
+
+    `inferred_indices` are 1-based evidence-manifest `[n]` labels (not retrieval rank);
+    `verification_state` defaults closed (`unverified_draft`)."""
     return {
         "type": "final",
         "request_id": request_id,
@@ -131,9 +116,7 @@ def format_openai_chunk(
     finish_reason: str | None = None,
     extra: dict[str, Any] | None = None,
 ) -> str:
-    """Format an SSE event in standard OpenAI chat.completion.chunk format:
-    data: {"id": "...", "object": "chat.completion.chunk", ...}\n\n
-    """
+    """One OpenAI `chat.completion.chunk` SSE frame."""
     choice: dict[str, Any] = {
         "index": 0,
         "delta": {"content": delta_content} if delta_content is not None else {},
@@ -157,13 +140,8 @@ def format_openai_done() -> str:
 
 
 def format_openai_error(code: str = SSE_ERROR_CODE, message: str = SSE_ERROR_MESSAGE) -> str:
-    """Format an SSE error event for OpenAI-compatible chat streams:
-    data: {"error": {"code": "...", "message": "..."}, "verification_state": "..."}\n\n
-    The `error` object keeps the strict OpenAI shape; the sibling top-level
-    `verification_state` is additive and hardcoded
-    `generation_incomplete` — a failed stream is never accepted guidance.
-    Standard clients ignore unknown top-level keys.
-    """
+    """OpenAI-compatible SSE error frame: strict OpenAI `error` object plus an additive
+    top-level `verification_state` hardcoded `generation_incomplete`."""
     payload = {
         "error": {"code": code, "message": message},
         "verification_state": "generation_incomplete",
@@ -174,11 +152,8 @@ def format_openai_error(code: str = SSE_ERROR_CODE, message: str = SSE_ERROR_MES
 def output_final_payload(
     request_id: str, output: AnswerCoreOutput, query_kind: str
 ) -> dict[str, Any]:
-    """Terminal `final` for a finalized core output: the one field mapping
-    shared by the /v1/answer stream and the console stream, so a field the
-    core adds cannot reach one surface and be missed by the other.
-    `query_kind` is the caller's label (the answer route reports its
-    retrieval kind)."""
+    """Terminal `final` for a core output: the one mapping shared by the /v1/answer
+    and console streams, so a new core field reaches both."""
     return final_payload(
         request_id,
         output.answer,

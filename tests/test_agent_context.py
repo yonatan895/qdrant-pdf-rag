@@ -254,8 +254,7 @@ class VendoredSkillsTests(TestCase):
         self.assertEqual(check(self.root)[0], [])
 
     def test_repository_code_review_registers_under_a_distinct_name(self):
-        """The built-in Claude Code /code-review must never shadow the repository
-        protocol entry point: it registers as repo-code-review."""
+        """The built-in /code-review must never shadow the repository protocol entry point."""
         entry = self.root/".agents/skills/code-review/SKILL.md"
         entry.parent.mkdir()
         entry.write_text("---\nname: code-review\ndescription: Review it.\n---\n")

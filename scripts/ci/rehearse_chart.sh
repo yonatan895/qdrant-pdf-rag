@@ -13,8 +13,7 @@ B_MARKER=chart-lifecycle-B
 export DATA_NS B_MARKER
 PULL_SECRET_SRC=${PULL_SECRET:-}
 export PULL_SECRET_SRC
-# Open WebUI is default-on (ADR-0008) and needs site inputs (an IdP) the Kind
-# lifecycle lane does not have: opt out explicitly, as an operator would.
+# Open WebUI is default-on (ADR-0008) and needs an IdP this Kind lane lacks: opt out.
 OPENWEBUI_ENABLED=${OPENWEBUI_ENABLED:-false}
 export OPENWEBUI_ENABLED
 mkdir -p dist

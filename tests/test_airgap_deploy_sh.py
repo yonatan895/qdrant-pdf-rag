@@ -48,11 +48,8 @@ IMAGE_SHA = "a" * 40  # full-sha shaped; deploy.sh only rejects "" / "HEAD"
 
 
 def test_packaging_pr_gate_checks_vendored_qdrant_chart():
-    """The PR packaging job must execute both existing Qdrant checks.
-
-    This pins workflow dispatch only; real pinned-Helm renders prove chart
-    validity separately. A printed dry-run upgrade is not either check.
-    """
+    """Pins workflow dispatch only (pinned-Helm renders prove chart validity); a printed
+    dry-run upgrade is neither check."""
     import yaml
 
     workflow = yaml.safe_load((REPO / ".github/workflows/e2e.yml").read_text())
@@ -251,11 +248,8 @@ def test_pull_secret_wired_agent_render_keeps_mapping(tree):
 
 @pytest.mark.parametrize("source", ["file", "environment", "task"])
 def test_model_budget_operator_precedence_reaches_rendered_pod(tree, source):
-    """Exercise real common.sh, mapper and Helm, plus the public Task bridge.
-
-    File assignments are deliberately unexported; explicit env/Task settings
-    must beat conflicting file values and still reach the final Deployment.
-    """
+    """Through real common.sh, mapper and Helm plus the Task bridge: unexported file values
+    lose to explicit env/Task settings, and the winner reaches the final Deployment."""
     root, log = tree
     selected = {
         "LLM_MAX_MODEL_LEN": "16384", "LLM_RESERVED_OUTPUT_TOKENS": "2048",
@@ -310,9 +304,8 @@ def test_model_budget_operator_precedence_reaches_rendered_pod(tree, source):
 
 @pytest.mark.parametrize("source", ["file", "environment"])
 def test_model_request_arguments_operator_precedence_reaches_rendered_pod(tree, source):
-    """Through real common.sh, mapper and Helm: the operator's JSON
-    (single-quoted in the sourced file) reaches the Deployment as the same
-    object, and an explicit environment value beats the file."""
+    """The operator's JSON (single-quoted in the sourced file) reaches the Deployment as the
+    same object; an explicit environment value beats the file."""
     root, _log = tree
     selected = {
         "LLM_EXTRA_BODY": '{"top_k": 20, "stop": ["a b", "c\\"d"], "chat_template_kwargs": {"enable_thinking": false}}',
@@ -364,9 +357,8 @@ def test_refused_model_request_arguments_stop_the_deploy_before_helm(tree):
     assert not (root / "dist/agent-rendered.yaml").exists()
 
 
-# Chat follow-up, retrieval depth, image token reserve, selection/expansion
-# switches and agent image limits operator inputs: selected vs a conflicting
-# alternate.
+# Chat follow-up, retrieval, image-reserve, switch and agent-limit inputs: selected vs a
+# conflicting alternate.
 _CHAT_FOLLOWUP_SELECTED = {"CHAT_MAX_PRIOR_TURN_CHARS": "4000", "CHAT_MAX_TURNS": "12",
                            "CHAT_FOLLOWUP_ANCHOR_ENABLED": "true",
                            "ANSWER_HIT_LIMIT": "16", "RETRIEVE_MAX_CHUNKS_PER_DOC": "5",
@@ -385,9 +377,7 @@ _CHAT_FOLLOWUP_ALTERNATE = {"CHAT_MAX_PRIOR_TURN_CHARS": "200", "CHAT_MAX_TURNS"
 
 @pytest.mark.parametrize("source", ["file", "environment"])
 def test_chat_followup_inputs_operator_precedence_reaches_rendered_pod(tree, source):
-    """Through real common.sh (operator keys and both export lists), mapper
-    and Helm: each chat follow-up input reaches the Deployment from the file,
-    and an explicit environment value beats the file."""
+    """Each input reaches the Deployment from the file; an explicit environment value beats it."""
     root, _log = tree
     file_values = {
         "INTERNAL_REGISTRY": "reg.internal", "NAMESPACE": "ns",
@@ -426,10 +416,8 @@ def test_unset_chat_followup_inputs_add_no_pod_variable(tree):
 
 @pytest.mark.parametrize("source", ["file", "environment"])
 def test_coding_mode_one_line_revert_reaches_the_pod_settings(tree, source):
-    """Through real common.sh, mapper and Helm: the one airgap.env
-    line ANSWER_CODING_MODE_ENABLED=false reaches the Deployment and Settings
-    reads it as off; an environment value beats the file; unset renders no
-    variable (separate test below)."""
+    """ANSWER_CODING_MODE_ENABLED=false in airgap.env reaches the Deployment and Settings reads
+    it as off; an environment value beats the file."""
     from mainframe_rag.config import Settings
 
     root, _log = tree
@@ -462,9 +450,8 @@ def test_unset_coding_mode_adds_no_pod_variable(tree):
 
 @pytest.mark.parametrize("source", ["file", "environment"])
 def test_spl_mode_one_line_enable_reaches_the_pod_settings(tree, source):
-    """Through real common.sh, mapper and Helm: the one airgap.env
-    line ANSWER_SPL_MODE_ENABLED=true reaches the Deployment and Settings reads
-    it as on; an environment value beats the file; unset renders no variable."""
+    """ANSWER_SPL_MODE_ENABLED=true in airgap.env reaches Settings as on; env beats the file;
+    unset renders no variable."""
     from mainframe_rag.config import Settings
 
     root, _log = tree
@@ -488,10 +475,7 @@ def test_spl_mode_one_line_enable_reaches_the_pod_settings(tree, source):
 
 @pytest.mark.parametrize("source", ["file", "environment"])
 def test_chat_images_one_line_turns_on_reaches_the_pod_settings(tree, source):
-    """Through real common.sh, mapper and Helm: the one airgap.env
-    line CHAT_IMAGES_ENABLED=true reaches the Deployment and Settings reads it
-    as on; an environment value beats the file; unset renders no variable
-    (separate test below), so the pod keeps the off default."""
+    """CHAT_IMAGES_ENABLED=true in airgap.env reaches Settings as on; env beats the file."""
     from mainframe_rag.config import Settings
 
     root, _log = tree
@@ -1606,11 +1590,9 @@ def test_openwebui_enabled_deploy_renders_verifies_and_installs_the_pipe(tree):
     assert "docs Pipe installed" in r.stdout
 
 
-# Domain-qualified AD group names: with an IdP rule form that offers only
-# LDAP-attribute rules, the roles claim is the tokenGroups claim and the role lists
-# are DOMAIN\group names. sh drops a backslash outside single quotes when it
-# sources airgap.env (DOMAIN\group -> DOMAINgroup, which matches nobody), so the
-# documented form is single-quoted; Task, the mapper and Helm must keep it as is.
+# Domain-qualified AD group names (tokenGroups claim): sh drops a backslash outside single
+# quotes when it sources airgap.env (DOMAIN\group -> DOMAINgroup), so the documented form is
+# single-quoted, and Task, the mapper and Helm must keep it as is.
 QUALIFIED_ROLES = {"OPENWEBUI_OIDC_ALLOWED_ROLES": "CORP\\docs-users,CORP\\docs-readers",
                    "OPENWEBUI_OIDC_ADMIN_ROLES": "CORP\\docs-admins"}
 QUALIFIED_CLAIMS = {"OPENWEBUI_OIDC_GROUP_CLAIM": "groups", "OPENWEBUI_OIDC_ROLES_CLAIM": "groups"}
@@ -1693,10 +1675,8 @@ def test_openwebui_without_an_admin_key_says_the_pipe_is_not_installed(tree):
     assert "exec" not in _helm_log(tree).split()
 
 
-# Every file of ConfigMap rag-openwebui-pipe the deploy installs from. The kubelet
-# swaps the whole projection at once, so one wait over all of them covers the Pipe
-# and the shared prompts (a release that changes only prompts.json leaves the Pipe
-# files equal, so a Pipe-only wait would pass on the old projection).
+# Every file of ConfigMap rag-openwebui-pipe. The kubelet swaps the projection at once, so one
+# wait over all files covers a prompts.json-only release that a Pipe-only wait would miss.
 MOUNTED_FILES = ("docs_pipe.py", "provision_pipe.py", "prompts.json", "provision_prompts.py")
 
 
@@ -1750,9 +1730,8 @@ def test_openwebui_pipe_mount_that_never_catches_up_fails_without_installing(tre
 
 
 def test_openwebui_prompt_only_change_waits_for_the_mount_before_the_prompt_installer(tree):
-    """A release that changes only prompts.json keeps the Pipe
-    files equal. The deploy still waits for the new projection, then runs the
-    prompt installer once on it, and succeeds without a re-run."""
+    """A prompts.json-only release still waits for the new projection, then runs the prompt
+    installer once and succeeds without a re-run."""
     r = _owui_deploy(tree, *_stale_mount(tree, stale_reads=2, stale_file="prompts.json"))
     assert r.returncode == 0, r.stderr
     assert _mount_reads(tree) == 3
@@ -1994,10 +1973,8 @@ _BOTH_ANCHORS = (("SNEAKERNET_TRUSTED_PUB", str(release_anchor())),
 ], ids=["gap-key-signs-upstream", "upstream-key-signs-gap", "gap-release-without-gap-anchor",
         "same-key-both-roles", "no-origin"])
 def test_release_deploy_refuses_a_bundle_its_origin_anchor_did_not_sign(tree, origin, signer, anchors, needle):
-    """Spot rows of the origin x anchor guard matrix through the real deploy entry
-    point on the release path: each is refused before any cluster mutation,
-    and the next ordinary run with the bundle signed by its origin's key and
-    both anchors configured deploys."""
+    """Spot rows of the origin x anchor matrix through deploy.sh's release path: refused before
+    any mutation; the bundle signed by its origin's key with both anchors then deploys."""
     key = gap_release_key() if signer == "gap" else release_key()
     _release(tree, origin=origin, key=key)
     env = dict(_BOTH_ANCHORS)
@@ -2018,9 +1995,7 @@ def test_release_deploy_refuses_a_bundle_its_origin_anchor_did_not_sign(tree, or
 
 
 def test_release_deploy_of_a_gap_release_uses_the_gap_anchor_only(tree):
-    """A gap release (origin: gap, signed by the gap key) deploys
-    with both anchors configured, and is refused when the gap anchor is unset
-    even though the upstream anchor is (the upstream key cannot stand in)."""
+    """Refused when only the upstream anchor is set: the upstream key cannot stand in."""
     _release(tree, origin="gap", key=gap_release_key())
     # Declared as a promotion.
     ok = _run(tree, *_BOTH_ANCHORS, *_RELEASE_PATH, ("GAP_PROMOTE_IDENTITY", release_identity(tree[0] / "dist")))
@@ -2035,11 +2010,8 @@ def test_release_deploy_of_a_gap_release_uses_the_gap_anchor_only(tree):
 
 
 # --- The gap release stage, enforced inside deploy.sh -------------------------
-#
-# A gap bundle (origin: gap) deploys only in a declared stage: a rehearsal, whose
-# target rehearse-check's own resolution and refusals judge in the deploy process
-# before any cluster call, or a promotion naming the bundle's release identity.
-# The executing tree is the rehearsal workspace; tree/installed is the live one.
+# A gap bundle deploys only as a declared rehearsal (judged by rehearse-check before any
+# cluster call) or a promotion naming its release identity. tree/installed is the live workspace.
 
 REH_NS, LIVE_NS = "mfr-reh", "mfr-prod"
 REH_CTX, LIVE_CTX = "rehearsal-ctx", "live-ctx"
@@ -2114,9 +2086,8 @@ def test_gap_rehearsal_deploys_only_into_its_own_namespace_and_reruns(tree):
 
 @pytest.mark.parametrize("declared", [
     None,
-    # Stage declarations are process-environment only: an operator file that a
-    # rehearsal workspace may have copied never declares one, assigned or
-    # exported (the pipeline path is in test_airgap_pipeline_sh).
+    # Stage declarations are process-env only: a copied operator file never declares one
+    # (the pipeline path is in test_airgap_pipeline_sh).
     "",
     "export ",
 ], ids=["undeclared", "declared-in-airgap-env", "exported-from-airgap-env"])
@@ -2153,9 +2124,8 @@ def test_a_readonly_stage_declaration_in_airgap_env_is_refused_before_any_cluste
 
 @pytest.mark.parametrize("origin", [None, "GAP"], ids=["missing", "malformed"])
 def test_a_dry_run_refuses_the_manifest_origin_the_real_run_refuses(tree, origin):
-    """A dry-run with a MANIFEST whose origin: line is missing or malformed
-    stops with the real run's own refusal, before any client call, instead of
-    printing the ordinary preview (helm upgrade -n <ns>)."""
+    """A missing or malformed origin: line stops the dry-run with the real run's refusal,
+    before any client call, instead of the ordinary preview."""
     _release(tree, origin=origin)
     real = _run(tree, *_RELEASE_PATH)
     dry = _run(tree, ("AIRGAP_DRYRUN", "1"))
@@ -2262,13 +2232,9 @@ def test_gap_promotion_deploys_only_the_bundle_the_identity_names(tree):
 
 
 # --- The promotion marker -----------------------------------------------------
-#
-# A verified promotion run (GAP_PROMOTE_IDENTITY exported) records the promotion
-# in dist/gap-promotion.txt. A later stage from that workspace with nothing
-# declared runs as that promotion only while the marker is byte for byte what
-# the promotion would write here and now: the signed bundle's release identity,
-# the workspace's physical path and directory inode, and the stage's NAMESPACE
-# and INTERNAL_REGISTRY. A declaration always wins over the marker.
+# A verified promotion run records dist/gap-promotion.txt. An undeclared later stage runs as
+# that promotion only while the marker equals byte for byte what the promotion would write now
+# (release identity, physical path and inode, NAMESPACE, INTERNAL_REGISTRY). Declarations win.
 
 _MARKER = "dist/gap-promotion.txt"
 
@@ -2287,9 +2253,7 @@ def _undeclared(tree, *extra_env):
 
 
 def _promoted(tree):
-    """The runbook's promotion step from this workspace: the gap bundle
-    deployed once with its identity exported. Leaves no helm log or render
-    behind."""
+    """The runbook's promotion step: the gap bundle deployed once with its identity exported."""
     _gap_release(tree, namespace="ns")
     ok = _promote(tree)
     assert ok.returncode == 0, ok.stderr
@@ -2324,10 +2288,8 @@ def test_the_next_deploy_from_a_promoted_gap_workspace_runs_without_the_export(t
 _MARKER_CASES = {
     # cp -a of the promoted workspace to another path (marker included).
     "copied-workspace": "workspace",
-    # The workspace moved away (its inode stays allocated) and a copy put back
-    # at the same path. Best effort only: a workspace removed and restored at
-    # the same path may reuse the inode, so the guarantee there is that only
-    # the bundle and target recorded at that path pass.
+    # Moved away and a copy put back at the same path. Best effort: a restored workspace may
+    # reuse the inode, so there only the recorded bundle and target pass.
     "replaced-by-a-copy": "workspace_inode",
     "edited-namespace": "namespace",
     "edited-registry": "internal_registry",
@@ -2394,10 +2356,8 @@ def test_a_promotion_marker_that_does_not_hold_is_refused_before_any_cluster_wri
 
 
 def test_a_promotion_marker_copied_into_a_rehearsal_workspace_never_skips_the_rehearsal_guard(tree):
-    """The release identity names the bundle, not the workspace: a rehearsal
-    workspace made by copying the promoted one (same signed bundle, same marker,
-    its airgap.env still naming the live namespace) is refused undeclared, and a
-    declared rehearsal there runs the rehearsal guard, never the marker."""
+    """The identity names the bundle, not the workspace: a copied rehearsal workspace is refused
+    undeclared, and a declared rehearsal there runs the rehearsal guard, never the marker."""
     live = tree[0]
     (live / "airgap.env").write_text("NAMESPACE='ns'\nINTERNAL_REGISTRY='reg.internal'\n")
     _promoted(tree)
@@ -2422,10 +2382,8 @@ def test_a_promotion_marker_copied_into_a_rehearsal_workspace_never_skips_the_re
 
 
 def test_a_declaration_wins_over_a_valid_promotion_marker(tree):
-    """The marker is read only when nothing is declared: with a marker that
-    holds, a wrong promotion identity is still refused, and a declared
-    rehearsal still runs the rehearsal guard (which refuses the live
-    namespace here), never the recorded promotion."""
+    """With a valid marker, a wrong promotion identity is still refused and a declared
+    rehearsal still runs the rehearsal guard (refusing the live namespace here)."""
     _promoted(tree)
     marker = (tree[0] / _MARKER).read_bytes()
     wrong = _run(tree, *_BOTH_ANCHORS, *_RELEASE_PATH, ("GAP_PROMOTE_IDENTITY", "0" * 64))
@@ -2463,11 +2421,9 @@ def test_a_recorded_promotion_needs_the_bundle_signature_at_use(tree):
 
 
 def test_a_declared_promotion_whose_deploy_fails_records_nothing(tree):
-    """Only a promotion deploy that completes its
-    rollout records the promotion. A declared deploy that fails after its helm
-    upgrade (the running pods do not report the verified digests) leaves no
-    marker, so the next undeclared deploy is refused; and it never refreshes
-    the marker an earlier, successful promotion left for another bundle."""
+    """Only a promotion deploy that completes its rollout records: a declared deploy failing
+    after helm upgrade leaves no marker (next undeclared deploy refused) and never refreshes
+    another bundle's earlier marker."""
     _gap_release(tree, namespace="ns")
     digests = _load_all(tree)
     _write_pods(tree, {role: "sha256:" + "9" * 64 for role in digests}, namespace="ns")
@@ -2705,8 +2661,7 @@ def test_existing_owned_route_failure_paths_preserve_only_compatible_exposure(tr
     existing["spec"].update(host="operator.example", wildcardPolicy="None")
     owned_state = tree[0] / "owned-route-state.json"
     owned_state.write_text(json.dumps(existing))
-    # Give the process-boundary fake an actual named Route state, separate
-    # from the historical inventory snapshot and unrelated operator files.
+    # A named Route state for the process-boundary fake, separate from the inventory snapshot.
     kubectl = tree[0] / "bin/kubectl"
     script = kubectl.read_text().replace(
         '[ "${DELETE_FAIL:-}" != 1 ] || exit 1 ;;',
@@ -2906,9 +2861,8 @@ def test_foreign_openobserve_objects_are_refused_before_any_mutation(tree, obj):
 
 
 def test_next_ordinary_deploy_adopts_every_owned_feedback_object(tree):
-    """The deploy after the one that created the feedback service finds all five
-    objects in the live inventory and must proceed: each must be in
-    check_app_ownership.ALLOWED (lifecycle, not first install)."""
+    """All five feedback objects must be in check_app_ownership.ALLOWED (lifecycle, not
+    first install)."""
     inventory = _live_inventory(tree, FEEDBACK_OBJECTS, **HELM_OWNED)
     r = _run(tree, *FEEDBACK_ENV, ("METRICS_ENABLED", "true"), ("OWNERSHIP_FILE", inventory))
     assert r.returncode == 0, r.stderr
@@ -3052,9 +3006,8 @@ def test_task_runner_empty_trace_query_vars_get_bundled_defaults(tree):
 
 @pytest.mark.parametrize("given", [{}, {"TRACE_QUERY_USER": "operator-user-sentinel"}])
 def test_smoke_trace_query_with_bundled_backend_and_absent_secret_fails_fixed(tree, given):
-    """The smoke-time branch of resolve_trace_query. With the bundled
-    backend and no openobserve-credentials Secret, it dies with the fixed
-    code and prints no credential, operator-given or from the cluster."""
+    """Bundled backend without openobserve-credentials: dies with the fixed code and prints no
+    credential."""
     r = _trace_query(tree, "OTEL_TRACING_ENABLED=1; OTEL_BUNDLED=1", {"OO_SECRET_ABSENT": "1", **given})
     assert r.returncode != 0
     assert r.stdout == ""
@@ -3518,10 +3471,8 @@ def _idp_ca(tree):
 
 
 def test_next_deploy_adopts_every_object_the_full_render_created(tree):
-    """The deploy after the first release reads back every object that release
-    rendered. With Open WebUI (IdP CA set), feedback and metrics on, the
-    preflight must adopt the whole render: a chart object missing from
-    check_app_ownership.ALLOWED refuses every second deploy."""
+    """With Open WebUI (IdP CA), feedback and metrics on, the preflight must adopt the whole
+    render: an object missing from check_app_ownership.ALLOWED refuses every second deploy."""
     extra = (("OPENWEBUI_IDP_CA_FILE", _idp_ca(tree)), *FEEDBACK_ENV, ("METRICS_ENABLED", "true"))
     first = _owui_deploy(tree, *extra)
     assert first.returncode == 0, first.stderr
@@ -3791,9 +3742,7 @@ def _gateway_pods(tree, digest: str, name: str = "rag-splunk-gateway", container
 ], ids=["splunk_gateway", "zos_bridge"])
 @pytest.mark.parametrize("running", ["agent", "other"])
 def test_release_running_image_check_binds_the_gateway_to_the_agent_digest(tree, running, role, name, container):
-    """deploy.sh adds the splunk_gateway (zos_bridge) role after rollout;
-    image_identity.sh maps it to the verified agent digest (the workload runs
-    the agent image)."""
+    """image_identity.sh maps the role deploy.sh adds after rollout to the verified agent digest."""
     agent, other = "sha256:" + "c" * 64, "sha256:" + "9" * 64
     _gateway_pods(tree, agent if running == "agent" else other, name, container)
     script = (". scripts/airgap/common.sh; . scripts/airgap/image_identity.sh; MANIFEST=dist/MANIFEST.txt; "
@@ -4067,10 +4016,8 @@ def test_disabling_zos_reads_leaves_removal_to_the_release(tree):
 
 
 # --- airgap:validate refuses what deploy's preflight refuses ----------------
-# validate.sh runs deploy's read-only preflight through the same preflight.sh
-# functions. Each case runs both scripts against this suite's fake cluster with
-# the same operator input: validate refuses first, with deploy's refusal, and
-# leaves no trace (no dist/, no temporary file, no cluster or Helm write).
+# Same operator input to both against the fake cluster: validate refuses first with deploy's
+# refusal and leaves no trace (no dist/, no temp file, no cluster or Helm write).
 
 # A client argument that writes (kubectl, oc and Helm verbs).
 _WRITE_VERBS = {"upgrade", "install", "uninstall", "rollback", "apply", "create", "delete", "patch",

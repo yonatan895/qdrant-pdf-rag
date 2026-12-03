@@ -57,11 +57,8 @@ def ingest_tree(tmp_path):
 
 
 def _run_ingest(tree, *extra_env, policy: tuple[str, str, str] | None = ("1", "1", "1"), runner=run_sh):
-    """Run ingest.sh hermetically.
-
-    `policy` defaults to the explicit single-node 1/1/1 selection; pass None
-    to leave the three keys to the tree's checked-in production preset.
-    """
+    """`policy` defaults to the explicit 1/1/1 selection; None leaves the checked-in
+    production preset."""
     tmp_path, kc_log = tree
     env = {
         "PATH": system_path(tmp_path / 'bin'),
@@ -91,7 +88,6 @@ def _run_ingest(tree, *extra_env, policy: tuple[str, str, str] | None = ("1", "1
 
 
 def _copy_collection_preset(tree):
-    """Place the checked-in production preset in the copied tree."""
     tmp_path, _ = tree
     target = tmp_path / "scripts" / "airgap"
     target.mkdir(parents=True, exist_ok=True)
@@ -659,8 +655,7 @@ def test_ingest_retire_docs_rendered_with_alias_publish(ingest_tree):
 
 @pytest.mark.parametrize("with_retire", [True, False])
 def test_ingest_authorize_from_catalog_renders_only_with_retire_docs(ingest_tree, with_retire):
-    """The launcher maps INGEST_AUTHORIZE_FROM_CATALOG
-    end to end into the production Job; without INGEST_RETIRE_DOCS it refuses
+    """Mapped end to end into the production Job; without INGEST_RETIRE_DOCS it refuses
     before rendering."""
     extra = [("INGEST_ALIAS_PUBLISH", "true"), ("INGEST_AUTHORIZE_FROM_CATALOG", "true")]
     if with_retire:
@@ -680,10 +675,7 @@ def test_ingest_authorize_from_catalog_renders_only_with_retire_docs(ingest_tree
 
 @pytest.mark.parametrize("with_retire", [True, False])
 def test_ingest_authorize_from_catalog_from_airgap_env_file_only(ingest_tree, with_retire):
-    """Setting INGEST_AUTHORIZE_FROM_CATALOG only inside
-    airgap.env (without exporting it in the caller process environment) must
-    still reach map_values.py and render --authorize-from-catalog (or fail
-    closed without INGEST_RETIRE_DOCS)."""
+    """Set only in airgap.env (not exported), it still reaches map_values.py."""
     tmp_path, _ = ingest_tree
     lines = ["INGEST_AUTHORIZE_FROM_CATALOG=true"]
     if with_retire:
@@ -704,9 +696,8 @@ def test_ingest_authorize_from_catalog_from_airgap_env_file_only(ingest_tree, wi
 
 
 def test_ingest_retire_docs_preserves_interior_spaces_in_product_label(ingest_tree):
-    """Interior spaces in INGEST_RETIRE_DOCS entries (e.g. normalized product
-    labels) survive word splitting into Job args; per-entry leading and trailing
-    whitespace is stripped, and the args validate against retirement planning."""
+    """Interior spaces survive word splitting; per-entry outer whitespace is stripped;
+    the args validate against retirement planning."""
     import yaml
 
     from mainframe_rag.ingest.identity import source_rev_key
@@ -757,9 +748,7 @@ def test_ingest_retire_docs_preserves_interior_spaces_in_product_label(ingest_tr
 
 
 def test_ingest_collection_policy_absent_fails_closed(ingest_tree):
-    """The production path requires a complete policy tuple.
-    A tree without the checked-in preset and without explicit selection
-    must refuse before rendering — no silent 1/1/1 downgrade."""
+    """No preset and no explicit selection: refuse before rendering, never a silent 1/1/1 downgrade."""
     r = _run_ingest(ingest_tree, policy=None)
     assert r.returncode == 1
     assert "collection distribution policy is incomplete" in r.stderr
@@ -824,9 +813,8 @@ def test_production_preset_is_the_owner_decision():
 
 
 def test_ingest_follows_the_agent_tracing_decision(ingest_tree):
-    # The Job follows the same tracing decision as the agent (bundled
-    # OpenObserve unless an endpoint is given). The retired JAEGER_ENABLED
-    # switch is refused instead.
+    # The Job follows the agent's tracing decision (bundled OpenObserve unless an
+    # endpoint is given); the retired JAEGER_ENABLED switch is refused.
     r = _run_ingest(ingest_tree)
     assert r.returncode == 0, r.stderr
     rendered = (ingest_tree[0] / "dist" / "ingest-rendered.yaml").read_text()
@@ -1018,9 +1006,7 @@ OWUI_SEVEN_INPUTS = (
 
 
 def test_ingest_with_the_seven_openwebui_inputs_renders_only_the_job(ingest_tree):
-    """A fully configured default-on site (no ROUTE_DESTINATION_CA_FILE, which
-    only deploy fetches) must still pass the explicit ingest operation, and the
-    one-shot Job render must not carry the front end."""
+    """A configured default-on site without ROUTE_DESTINATION_CA_FILE (deploy-only) still ingests."""
     r = _run_ingest(ingest_tree, *OWUI_SEVEN_INPUTS)
     assert r.returncode == 0, r.stderr
     assert "ROUTE_DESTINATION_CA_FILE" not in r.stderr
@@ -1110,9 +1096,8 @@ def test_ingest_refuses_a_d53595e_shaped_env_before_any_cluster_call(ingest_tree
 
 
 def test_gap_rehearsal_ingest_refuses_the_live_namespace_before_any_cluster_write(ingest_tree):
-    """A rehearsal workspace whose airgap.env was written from the live one
-    names the live namespace: ingest of a gap bundle would write
-    the candidate's data into the live release. Refused before any apply."""
+    """A rehearsal airgap.env copied from the live one names the live namespace:
+    refused before any apply so the candidate's data never reaches the live release."""
     tmp_path, kc_log = ingest_tree
     _release_ingest(ingest_tree)
     write_signed_manifest(tmp_path / "dist", f"sha: {IMAGE_SHA}\ningest_config_digest: {INGEST_CONFIG}\n",
@@ -1135,9 +1120,7 @@ def test_gap_rehearsal_ingest_refuses_the_live_namespace_before_any_cluster_writ
 
 
 def test_the_next_ingest_from_a_promoted_gap_workspace_needs_its_identity(ingest_tree):
-    """After promotion (runbook step 8) the live workspace still holds the gap
-    bundle: a later ingest from it is refused until the promotion is declared
-    with that bundle's identity, then runs."""
+    """Refused until the promotion is declared with that bundle's identity, then runs."""
     tmp_path, kc_log = ingest_tree
     _release_ingest(ingest_tree)
     write_signed_manifest(tmp_path / "dist", f"sha: {IMAGE_SHA}\ningest_config_digest: {INGEST_CONFIG}\n",
@@ -1173,9 +1156,7 @@ def test_the_next_ingest_from_a_promoted_gap_workspace_needs_its_identity(ingest
 
 
 def test_ingest_render_opts_out_of_the_splunk_gateway(ingest_tree):
-    """The gateway needs Open WebUI, which the Job render switches off;
-    the render switches the gateway off too, so an enabled deployment can still
-    ingest (no gateway input is read and nothing of it is rendered)."""
+    """The Job render switches Open WebUI off, so the gateway goes off too; no gateway input is read."""
     r = _run_ingest(ingest_tree, ("SPLUNK_GATEWAY_ENABLED", "true"), ("SPLUNK_GATEWAY_SECRET", "splunk-gw"))
     assert r.returncode == 0, r.stderr
     dist = ingest_tree[0] / "dist"
@@ -1184,10 +1165,8 @@ def test_ingest_render_opts_out_of_the_splunk_gateway(ingest_tree):
 
 
 def test_ingest_render_opts_out_of_zos_reads(ingest_tree):
-    """The Job render switches Open WebUI off, which would leave the
-    z/OS role guard no role list to check; it switches z/OS reads off too, so an
-    enabled deployment still ingests (no z/OS input is read, not even the CA
-    file, and nothing of the bridge is rendered)."""
+    """Open WebUI off would leave the z/OS role guard no role list, so z/OS reads go off too;
+    no z/OS input (not even the CA file) is read."""
     r = _run_ingest(ingest_tree, ("ZOS_READ_ENABLED", "true"), ("ZOS_READ_SECRET", "zos-read"),
                     ("ZOS_FTP_TRANSPORT_MODE", "ftps"), ("ZOS_FTP_CA_FILE", "/nonexistent/zq-site-ca.pem"))
     assert r.returncode == 0, r.stderr

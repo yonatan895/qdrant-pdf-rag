@@ -1,15 +1,8 @@
 """Checked host expectations for the conservative native Colab workload.
 
-No PDF parsing, tokenizer/model loading, network, allocation or database writes.
-The caller supplies approved inference pins and a separately approved private
-pooling producer identity; an evidence file cannot approve its own provenance.
-That producer must actually observe the named runtime against these artifacts.
-Hashes establish identity, not truthful measurement or stored-vector validity.
-
-This admits census/budget evidence, never the live owner's production acceptance
-case count or quality result. Native publication/completion gates remain required.
-Corpus bytes must remain unchanged after verification. Only the native unmodified
-local:stack invocation is supported; arbitrary wrappers cannot be certified.
+No parsing, model loading, network or database writes. Pins and the pooling
+producer identity come from the caller (evidence cannot approve its own
+provenance); hashes establish identity, not truthful measurement.
 """
 from __future__ import annotations
 
@@ -411,9 +404,8 @@ def _environment(values: Object) -> Mapping[str, str]:
 
 
 def _artifact_set(directory: Path, files: Object, scan: _Scan) -> None:
-    # Optional tokenizer/config files also affect loading. A subset inventory
-    # cannot establish the named producer's inputs. This metadata-only bundle
-    # has no tensors or caches, and later matches the remote metadata set exactly.
+    # Optional tokenizer/config files also affect loading, so a subset inventory
+    # cannot establish the producer's inputs.
     pending, observed, entry_count = [directory], set(), 0
     while pending:
         scan.check()
@@ -516,12 +508,8 @@ def _embedding_evidence(directory: Path, server: Object, window: int, profile: O
             or any(value is not False for key, value in pooling.items()
                    if key.startswith("pooling_mode_") and key != "pooling_mode_lasttoken")):
         raise ProductionAdmissionError("embedding pooling configuration is unsupported")
-    # Supported v0.28 plain-string completion request: special tokens are on;
-    # v0.28 preserves encoder_config=None when all seven sentence_* files are
-    # absent; pooling requests then use do_lower_case=False. Sentence Transformers
-    # prompt metadata is not encoder config. The independent observation must
-    # match that null state; do not synthesize a replacement file or length.
-    # No chunked/max_embed_len overrides exist in the exact native argv.
+    # vLLM v0.28 keeps encoder_config=None (do_lower_case=False) when all seven
+    # sentence_* files are absent; never synthesize a replacement file or length.
     options = {"add_special_tokens": True,
                "do_lower_case": encoder["do_lower_case"] if encoder is not None else False,
                "truncation": False}
@@ -566,8 +554,7 @@ def _recipes(root: Path, corpus: Path, values: Object, runtime: Object, scan: _S
         read(path, native=True)
     rules_v = hash_rule_files(rules)  # Native identity owner, no second hash scheme.
     scan.check()
-    # These owners are exercised in this process. They are per-run prerequisites,
-    # not blanket source-SHA document compatibility keys.
+    # Per-run prerequisites, not blanket source-SHA compatibility keys.
     for name in ("config.py", "ingest/completion.py", "ingest/representation.py",
                  "ingest/context.py", "ingest/rules_version.py", "eval/datasets.py"):
         read(package / name, native=True)
@@ -628,12 +615,8 @@ def build_production_expected(
 ) -> ProductionExpectation:
     """Verify actual files and current native contracts; never read census claims.
 
-    ``runtime_pins`` must come from the validated approved inference lock, and
-    ``pooling_producer`` from a separate review/approval. ``recipe_root`` must be
-    the host's exact executing candidate (a frozen snapshot for paid runs).
-    Entry/aggregate-source-byte ceilings and an absolute monotonic deadline are
-    mandatory. The deadline cannot exceed the selected profile's finite envelope.
-    """
+    ``recipe_root`` must be the host's exact executing candidate; the deadline
+    cannot exceed the selected profile's envelope."""
     try:
         _workload(config.get("workload"))
         scan = _Scan(bounds, deadline, clock)
@@ -832,9 +815,8 @@ def initialize_fresh_binding(
 ) -> Object:
     """Explicit one-shot fresh-target decision; never changes Qdrant or adopts retained data.
 
-    All writers must serialize initialization through first native publication.
-    The native host lock held here ends at ledger commit, not at future ingestion.
-    """
+    The host lock held here ends at ledger commit; writers must serialize until
+    first native publication."""
     lock = None
     try:
         if collection != settings.qdrant_collection:
@@ -880,10 +862,8 @@ def prepare_production(
 ) -> PreparedProduction:
     """Reconcile complete census and existing ledger, then write one private sidecar.
 
-    Never initializes/changes a ledger or progress inventory. A caller must later
-    reverify inputs and bind the actual storage proof before allocation, and match
-    the observed runtime report before starting the admitted workload.
-    """
+    The caller must still reverify inputs, bind storage proof and match runtime
+    evidence before starting the workload."""
     try:
         data_state = _private_directory(Path(config["data_state"]))
         state = _private_directory(state)
@@ -919,8 +899,7 @@ def prepare_production(
             "environment_sha256": _digest({"set": environment, "unset": unset_environment}),
             "prerequisites_sha256": _digest(prerequisite), "target_sha256": _digest(ledger["target"]),
         }
-        # Include the fixed-width sidecar field in the public envelope check
-        # before creating any file.
+        # Envelope check, fixed-width sidecar field included, before any file exists.
         _bytes({**manifest, "sidecar_sha256": "0" * 64}, MANIFEST_BYTES)
         sidecar = state / SIDECAR_FILENAME
         raw = _write_sidecar(sidecar, payload)
@@ -975,9 +954,7 @@ def load_prepared_production(manifest: Mapping[str, Any], *, state: Path,
                              data_state: Path) -> PreparedProduction:
     """Restore an existing prepared sidecar across CLI processes without writes.
 
-    Validates prepared identities only. Actual input freshness, target proof and
-    runtime observations still require the corresponding checks before use.
-    """
+    Validates prepared identities only; freshness and proofs are checked separately."""
     try:
         public = _object(dict(manifest), {
             "schema", "kind", "acceptance_certified", "sources_verified", "summary", "producer",
@@ -1011,9 +988,7 @@ def verify_production_sources(prepared: PreparedProduction, *, deadline: float,
                               clock: Clock = time.monotonic) -> None:
     """Recheck complete source bytes and prerequisite files before allocation.
 
-    Host candidate/tool/transport validation remains independently mandatory.
-    This pass cannot prevent later administrator/corpus mutation.
-    """
+    Cannot prevent later corpus mutation."""
     try:
         data = _prepared(prepared)
         bounds = ScanBounds(**data["bounds"])
@@ -1041,9 +1016,7 @@ def verify_retained_target(prepared: PreparedProduction, storage_proof: Mapping[
                            workload: Sequence[str] = ()) -> str:
     """Compare existing storage-owner proof before allocation; return bound path.
 
-    The caller must pass prove_qdrant_storage's result, not a claimed service or
-    directory name. Per-run pod/container liveness remains that owner's job.
-    """
+    The caller must pass prove_qdrant_storage's result, not a claimed name."""
     try:
         _workload(workload)
         data = _prepared(prepared)
@@ -1074,11 +1047,8 @@ def verify_workload_environment(
 ) -> None:
     """Refuse semantic overrides in the final native child environment.
 
-    Interpreter spelling and execution root come from the host's independently
-    checked manifest; never resolve a venv interpreter symlink. The host still
-    owns executable/source identity, routing credentials and native storage proof.
-    Apply these frozen values after gateway environment construction.
-    """
+    Never resolve a venv interpreter symlink; apply after gateway environment
+    construction."""
     try:
         _workload(workload)
         data = _prepared(prepared)
@@ -1096,9 +1066,8 @@ def verify_workload_environment(
                     "LOCAL_INGEST_PROGRESS": _progress_path(prepared, data),
                     "GATEWAY_EMBED_MODEL": embedding["model"],
                     "GATEWAY_EMBED_MODEL_REVISION": embedding["revision"]}
-        # Native Settings folds names case-insensitively. A later lowercase
-        # variant can override a correct uppercase export or restore an unset
-        # optional value; require one canonical spelling for protected names.
+        # Settings folds names case-insensitively, so a lowercase variant could
+        # override a protected export; require one canonical spelling.
         canonical = {name.casefold(): name for name in
                      (*expected, *data["unset_environment"], "PYTHONHOME")}
         if (any(name != canonical.get(name.casefold(), name) for name in environment)
@@ -1115,9 +1084,7 @@ def verify_workload_environment(
 def verify_runtime_evidence(prepared: PreparedProduction, observed: Mapping[str, Any]) -> None:
     """Match actual remote software/embedding metadata before workload startup.
 
-    Missing observations refuse. The remote owner must observe tokenizers and
-    the embedding child's launched argv digest to satisfy this stronger contract.
-    """
+    Missing observations refuse."""
     try:
         data = _prepared(prepared)
         runtime = data["runtime"]

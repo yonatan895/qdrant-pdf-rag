@@ -1,17 +1,6 @@
-# Workspace isolation proof on real NetworkPolicies (ADR-0009 section 2).
-# Not an acceptance producer (scripts/acceptance.py PRODUCERS).
-#
-#   kind-workspace-isolation  renders deploy/workspace/*.template.yaml with the pinned
-#             oc (scripts/tools/oc-pin.txt), applies them to a throwaway Kind cluster
-#             whose default CNI (kindnetd) enforces NetworkPolicy, and runs
-#             scripts/devkit/isolation_proof.py --probe. The proof must say "proven";
-#             with one CI egress policy deleted, and with an extra CI allow policy,
-#             it must fail on both its static check and its live probe; restored, it
-#             must say "proven" again. Lane and owner doc: scripts/ci/workspace_isolation_kind.sh,
-#             docs/deploy.md#workspace-isolation-proof.
-#
-# Runs when the proof, the templates, the contract or the lane change; nightly on main
-# with the other Kind lanes; and on dispatch.
+# Workspace isolation proof on real NetworkPolicies in Kind (ADR-0009 section 2); kindnetd
+# enforces NetworkPolicy. Not an acceptance producer. Lane: scripts/ci/workspace_isolation_kind.sh;
+# owner doc: docs/deploy.md#workspace-isolation-proof.
 name: workspace-isolation
 
 on:

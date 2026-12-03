@@ -1,9 +1,4 @@
-"""Builders shared by the agent/answer/HTTP suites.
-
-Complements `tests/fakes.py`: that module owns transport doubles, this one
-owns the synthetic manual hit and the real application client those suites
-drive. Expected outcomes stay explicit in each test.
-"""
+"""Builders shared by the agent/answer/HTTP suites; tests/fakes.py owns the transport doubles."""
 
 from __future__ import annotations
 
@@ -39,9 +34,8 @@ def agent_hit(
     chunk_type: str = "message",
     **overrides,
 ) -> SearchHit:
-    """The synthetic manual hit the agent suites retrieve. The cite keeps the
-    manual shape, so citation tests exercise the allowlist rather than the
-    shape gate; `cite=`/`**overrides` pin a different field."""
+    """The synthetic manual hit; its cite keeps the manual shape, so citation tests exercise
+    the allowlist rather than the shape gate."""
     return SearchHit(
         chunk_id=chunk_id,
         score=0.42,
@@ -74,9 +68,8 @@ def agent_client(
     tokenizer=_FALLBACK,
     env: dict[str, str] | None = None,
 ):
-    """Real app lifespan over TestClient with the hermetic env in place.
-    `search`/`tokenizer` are patched before the lifespan builds the app,
-    `llm` after (the lifespan owns that module global until then)."""
+    """Real app lifespan over TestClient with the hermetic env. `search`/`tokenizer` are
+    patched before the lifespan builds the app, `llm` after (the lifespan owns it until then)."""
     set_agent_env(monkeypatch, **(env or {}))
     if search is not None:
         monkeypatch.setattr(app_mod, "retrieve_search", search)
@@ -89,9 +82,8 @@ def agent_client(
 
 
 def sse_events(text: str) -> list[tuple[str, dict]]:
-    """(event-name, payload) pairs of a raw `event:`/`data:` stream; multi-line
-    data is joined and a frame without `event:` reads as "message" (unlike
-    `fakes.parse_sse_events`, which ignores both)."""
+    """(event-name, payload) pairs of a raw SSE stream; multi-line data is joined and a frame
+    without `event:` reads as "message" (unlike `fakes.parse_sse_events`)."""
     events: list[tuple[str, dict]] = []
     name = "message"
     data: list[str] = []

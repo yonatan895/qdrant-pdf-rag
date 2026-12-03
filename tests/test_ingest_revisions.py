@@ -64,7 +64,8 @@ def _upsert_one(monkeypatch, fake, parsed, chunks, settings=None,
     settings = settings or _settings()
     monkeypatch.setattr(run_ingest, "_get_qdrant", lambda s: fake)
     return _upsert_one(parsed, chunks, _vectors(len(chunks)), settings, _DocLocks(),
-                       None, False, src_labels=src_labels, lineage_rev=lineage_rev,
+                       None, False, src_labels=src_labels,
+                       lineage_revs=frozenset({lineage_rev} if lineage_rev else ()),
                        ancestor=ancestor)
 
 
@@ -391,15 +392,127 @@ def test_plan_refresh_deletes_matrix(monkeypatch):
     settings = _settings()
     fake = RevisionFake()
     # Empty store: nothing to delete.
-    assert plan_refresh_deletes(fake, settings, "reference", REV_A, None) == set()
+    assert plan_refresh_deletes(fake, settings, "reference", REV_A, frozenset()) == set()
     _upsert_one(monkeypatch, fake, _parsed(sha=SHA_A1, vendor="vendor-a",
                 product="product-x", version="1.0"),
                 _chunks(rev=REV_A, tag="A"), settings)
     # Stale current revision always replaced, even without lineage.
-    assert plan_refresh_deletes(fake, settings, "reference", REV_A, None) == {REV_A}
+    assert plan_refresh_deletes(fake, settings, "reference", REV_A, frozenset()) == {REV_A}
     # Lineage replaces precisely.
     rev_a2 = _rev("vendor-a", "product-x", "1.0", "a2" * 32)
-    assert plan_refresh_deletes(fake, settings, "reference", rev_a2, REV_A) == {REV_A}
+    assert plan_refresh_deletes(fake, settings, "reference", rev_a2, {REV_A}) == {REV_A}
+
+
+def test_plan_refresh_deletes_replaces_every_stored_lineage_revision(monkeypatch):
+    """Lineage is a set. Every stored lineage revision other than
+    the walked one is replaced; a lineage revision stored nowhere is not."""
+    from mainframe_rag.ingest.completion import plan_refresh_deletes
+
+    settings = _settings()
+    fake = RevisionFake()
+    rev_a2 = _rev("vendor-a", "product-x", "1.0", "a2" * 32)
+    rev_a3 = _rev("vendor-a", "product-x", "1.0", "a3" * 32)
+    gone = _rev("vendor-a", "product-x", "1.0", "a4" * 32)
+    _upsert_one(monkeypatch, fake, _parsed(sha=SHA_A1), _chunks(rev=REV_A, tag="A1"), settings)
+    _upsert_one(monkeypatch, fake, _parsed(sha="a2" * 32), _chunks(rev=rev_a2, tag="A2"), settings)
+    lineage = {REV_A, rev_a2, rev_a3, gone}
+    assert plan_refresh_deletes(fake, settings, "reference", rev_a3, lineage) == {REV_A, rev_a2}
+    # The walked revision alone is still lineage: committed others stay.
+    assert plan_refresh_deletes(fake, settings, "reference", rev_a3, {rev_a3}) == set()
+
+
+def _record(path, sha, status, source_rev=None, doc_id="DOC"):
+    from mainframe_rag.ingest.inventory import InventoryRecord
+
+    return InventoryRecord(path=path, sha256=sha, doc_id=doc_id, status=status,
+                           source_rev=source_rev)
+
+
+def test_lineage_covers_every_complete_revision_plus_the_latest(tmp_path):
+    """A failed, empty or dry latest record does not erase the
+    revisions the path's complete records stamped. Older ledger lines (no
+    source_rev field) and a torn line are read as they are."""
+    from mainframe_rag.ingest.inventory import (
+        append_record,
+        complete_revision_history,
+        load_inventory,
+        refresh_lineage,
+    )
+
+    progress = tmp_path / "inv.jsonl"
+    progress.write_text('{"path": "/c/p.pdf", "sha256": "' + "0" * 64 + '", "status": "upserted"}\n')
+    rev_b = _rev("v", "p", "1", "b" * 64)
+    rev_c = _rev("v", "p", "1", "c" * 64)
+    for rec in (
+        _record("/c/p.pdf", SHA_A1, "upserted", REV_A),
+        _record("/c/p.pdf", SHA_A1, "skipped", REV_A),
+        _record("/c/p.pdf", "b" * 64, "error", rev_b),
+        _record("/c/p.pdf", "b" * 64, "empty", rev_b),
+        _record("/c/p.pdf", "c" * 64, "error"),
+        _record("/c/p.pdf", "c" * 64, "dry", rev_c),
+    ):
+        append_record(progress, rec)
+    with open(progress, "a", encoding="utf-8") as f:
+        f.write('{"path": "/c/p.pdf", "sha')  # torn final line
+    history = complete_revision_history(progress)
+    assert history == {"/c/p.pdf": {REV_A: SHA_A1}}
+    lineage = refresh_lineage(load_inventory(progress), history, [("/c/p.pdf", "c" * 64)])
+    assert lineage == {"/c/p.pdf": frozenset({REV_A, rev_c})}
+
+
+@pytest.mark.parametrize("latest", [
+    {"status": "error"},
+    {"status": "error", "source_rev": "x"},
+    {"status": "empty", "source_rev": "x"},
+    {"status": "dry", "source_rev": "x"},
+])
+def test_a_path_without_a_complete_record_keeps_its_previous_lineage(tmp_path, latest):
+    """With no complete record the lineage is exactly the older
+    latest-record-only value, the latest record's source_rev (or none)."""
+    from mainframe_rag.ingest.inventory import (
+        append_record,
+        complete_revision_history,
+        load_inventory,
+        refresh_lineage,
+    )
+
+    progress = tmp_path / "inv.jsonl"
+    rev = {"x": _rev("v", "p", "1", "d" * 64)}.get(latest.get("source_rev"))
+    append_record(progress, _record("/c/q.pdf", "e" * 64, "error"))
+    append_record(progress, _record("/c/q.pdf", "d" * 64, latest["status"], rev))
+    inventory = load_inventory(progress)
+    lineage = refresh_lineage(inventory, complete_revision_history(progress), [("/c/q.pdf", "d" * 64)])
+    previous = {path: rec.source_rev for path, rec in inventory.items()}  # latest-record-only rule
+    assert lineage == {"/c/q.pdf": frozenset({previous["/c/q.pdf"]} - {None})}
+
+
+@pytest.mark.parametrize("claim", ["other_latest", "other_history", "walked_bytes"])
+def test_history_lineage_never_names_a_revision_another_path_claims(tmp_path, claim):
+    """Cross-path guard: one path's history never replaces a
+    revision another path names or walks the same bytes for. The latest
+    record's own revision keeps its latest-record-only meaning."""
+    from mainframe_rag.ingest.inventory import (
+        append_record,
+        complete_revision_history,
+        load_inventory,
+        refresh_lineage,
+    )
+
+    progress = tmp_path / "inv.jsonl"
+    rev_b = _rev("v", "p", "1", "b" * 64)
+    append_record(progress, _record("/c/p.pdf", SHA_A1, "upserted", REV_A))
+    append_record(progress, _record("/c/p.pdf", "b" * 64, "upserted", rev_b))
+    append_record(progress, _record("/c/p.pdf", "c" * 64, "error"))
+    walked = [("/c/p.pdf", "c" * 64)]
+    if claim == "other_latest":
+        append_record(progress, _record("/c/q.pdf", SHA_A1, "upserted", REV_A, doc_id="Q"))
+    elif claim == "other_history":
+        append_record(progress, _record("/c/q.pdf", SHA_A1, "skipped", REV_A, doc_id="Q"))
+        append_record(progress, _record("/c/q.pdf", "f" * 64, "error", doc_id="Q"))
+    else:
+        walked.append(("/c/q.pdf", SHA_A1))
+    lineage = refresh_lineage(load_inventory(progress), complete_revision_history(progress), walked)
+    assert lineage["/c/p.pdf"] == frozenset({rev_b})
 
 
 def test_foreign_target_marker_never_certifies_a_revision(monkeypatch):
@@ -414,13 +527,13 @@ def test_foreign_target_marker_never_certifies_a_revision(monkeypatch):
                 _chunks(rev=REV_A, tag="A"), settings)
     # Control: its own committed marker makes the revision coexistence-safe.
     assert is_revision_committed(fake, settings, "reference", REV_A)
-    assert plan_refresh_deletes(fake, settings, "reference", REV_B, None) == set()
+    assert plan_refresh_deletes(fake, settings, "reference", REV_B, frozenset()) == set()
     markers = fake._points[completion_collection_name(settings)]
     doc_markers = [p for p in markers if (p.payload or {}).get("doc_id") == "reference"]
     assert len(doc_markers) == 1
     doc_markers[0].payload["target_collection"] = "some_other_collection"
     assert not is_revision_committed(fake, settings, "reference", REV_A)
-    assert plan_refresh_deletes(fake, settings, "reference", REV_B, None) == {REV_A}
+    assert plan_refresh_deletes(fake, settings, "reference", REV_B, frozenset()) == {REV_A}
 
 
 def test_triple_variant_refresh_retires_old_marker(monkeypatch):

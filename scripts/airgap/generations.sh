@@ -1,10 +1,13 @@
 #!/bin/sh
-# AIR-GAP SIDE (issue #1373): list retained publication generations, or
-# delete the snapshots of named retained builds, as a one-shot Job.
+# AIR-GAP SIDE (issue #1373): list retained publication generations,
+# delete the snapshots of named retained builds, or dispose of one superseded
+# build's data, as a one-shot Job.
 #
 #   sh scripts/airgap/generations.sh list [--keep N] [--format text|json]
 #   sh scripts/airgap/generations.sh dispose-snapshots --build-id <uuid> [--build-id <uuid>...]
 #       [--keep N] [--allow-below-keep] [--execute] [--recovery-ref <ticket>]
+#   sh scripts/airgap/generations.sh dispose --build-id <uuid> [--keep N] [--allow-below-keep]
+#       [--execute --plan-digest <digest> --recovery-ref <ticket>]
 #
 # The Job is the ingest Job's template in generations mode (chart
 # ingest.generations.args): the same packed image, writer key (Secret
@@ -12,8 +15,24 @@
 # volume, which holds the inventory, the publish sidecar and the publish
 # lock. It runs `python -m mainframe_rag.ingest.generations` with
 # --progress /work/inventory.jsonl; the module owns every eligibility rule
-# (docs/ingest.md#retained-generations). dispose-snapshots is a dry run
-# unless --execute is given. No reader stop: snapshots are never served.
+# (docs/ingest.md#retained-generations). dispose-snapshots and dispose are
+# dry runs unless --execute is given. dispose-snapshots needs no reader stop:
+# snapshots are never served.
+#
+# dispose --execute (data disposal, docs/ingest.md#data-disposal) is the
+# reader-stop path: it proves the deployed agent is this release's verified
+# agent image (the reader that refuses a tombstoned build), records the
+# agent's replica count on deployment/rag-agent, scales it to 0, waits until
+# no agent pod is left, runs the Job with --readers-stopped set here, and
+# always puts the recorded count back afterwards: on success, refusal, Job
+# timeout, a stop of this script (INT, TERM, HUP), a vanished stdout reader
+# (PIPE) and on any later failure. An unfinished Job is deleted before the
+# agent comes back; when that delete request itself fails, the agent stays at
+# 0 with its record (the Job may still delete) and a rerun restores it once
+# the Job has ended. A rerun after this script was killed restores from the
+# record in the cluster. The record is honoured only while the agent is held
+# at 0: next to a live replica count it is stale and never applied.
+# The launcher must come from the release the deployed agent runs.
 #
 # AIRGAP_DRYRUN=1 only renders and prints the cluster calls; it starts no
 # Job. Without it, even the module's own dry run runs as a Job.
@@ -27,24 +46,23 @@
 . "$(dirname -- "$0")/image_identity.sh"
 . "$(dirname -- "$0")/one_shot_job.sh"
 
-# The module's third subcommand, `dispose` (data disposal), is refused here
-# by name: it has no site path in this release.
-GENERATIONS_USAGE="usage: generations.sh list [--keep N] [--format text|json] | dispose-snapshots --build-id UUID... [--keep N] [--allow-below-keep] [--execute] [--recovery-ref REF]"
+GENERATIONS_USAGE="usage: generations.sh list [--keep N] [--format text|json] | dispose-snapshots --build-id UUID... [--keep N] [--allow-below-keep] [--execute] [--recovery-ref REF] | dispose --build-id UUID [--keep N] [--allow-below-keep] [--execute --plan-digest DIGEST --recovery-ref REF]"
 GENERATIONS_TIMEOUT=3600
+# Reader stop for data disposal: the agent Deployment, the record of its
+# replica count kept on it while the agent is held at 0, and the bounds.
+AGENT_DEPLOYMENT=rag-agent
+AGENT_SELECTOR=app=rag-agent
+PRIOR_KEY=mainframe-rag/disposal-prior-replicas
+IMAGE_KEY=mainframe-rag/disposal-agent-image
+AGENT_STOP_TIMEOUT=600
+AGENT_READY_TIMEOUT=600
 
 # --- arguments (validated before anything else; values are data) ----------
 [ $# -ge 1 ] || die "$GENERATIONS_USAGE"
 GEN_COMMAND=$1
 shift
 case "$GEN_COMMAND" in
-    list|dispose-snapshots) ;;
-    dispose)
-        # Data disposal (the module's `dispose`) deletes a served build's
-        # collection. It is not reachable from the site in this release: the
-        # run needs the reader-stop launcher, which must also check that the
-        # deployed agent refuses a build that is being retired (#1373 PR 4).
-        # Refused here by name, whatever else is passed.
-        die "data disposal (dispose) is not available from this launcher in this release; only list and dispose-snapshots are" ;;
+    list|dispose-snapshots|dispose) ;;
     *) die "$GENERATIONS_USAGE" ;;
 esac
 # A value is one argument and is checked whole: `case` patterns match the
@@ -56,6 +74,8 @@ _GEN_DIGITS=0123456789
 _GEN_ALNUM=ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz$_GEN_DIGITS
 _h='[0123456789abcdef]'
 _GEN_UUID=$_h$_h$_h$_h$_h$_h$_h$_h-$_h$_h$_h$_h-$_h$_h$_h$_h-$_h$_h$_h$_h-$_h$_h$_h$_h$_h$_h$_h$_h$_h$_h$_h$_h
+_GEN_DIGEST=$_h$_h$_h$_h$_h$_h$_h$_h$_h$_h$_h$_h$_h$_h$_h$_h
+_GEN_DIGEST=$_GEN_DIGEST$_GEN_DIGEST$_GEN_DIGEST$_GEN_DIGEST
 unset _h
 gen_keep_ok() {
     case "$1" in
@@ -67,6 +87,13 @@ gen_build_ok() {
     # shellcheck disable=SC2254 # the variable is the pattern
     case "$1" in
         $_GEN_UUID) return 0 ;;
+    esac
+    return 1
+}
+gen_digest_ok() {
+    # shellcheck disable=SC2254 # the variable is the pattern
+    case "$1" in
+        $_GEN_DIGEST) return 0 ;;
     esac
     return 1
 }
@@ -83,6 +110,8 @@ gen_operator_ok() {
     [ "${#1}" -le 64 ]
 }
 gen_builds=0
+gen_digests=0
+gen_refs=0
 gen_execute=false
 _expect=""
 for _arg in "$@"; do
@@ -105,22 +134,43 @@ for _arg in "$@"; do
         --recovery-ref)
             gen_ref_ok "$_arg" ||
                 die "--recovery-ref takes a ticket or decision id ([A-Za-z0-9._:/#-], at most 128 characters, one line)"
+            gen_refs=$((gen_refs + 1))
+            _expect=""
+            continue ;;
+        --plan-digest)
+            gen_digest_ok "$_arg" ||
+                die "--plan-digest takes the 64-character lowercase PLAN DIGEST the dry run printed"
+            gen_digests=$((gen_digests + 1))
             _expect=""
             continue ;;
     esac
     case "$GEN_COMMAND:$_arg" in
-        *:--keep|list:--format|dispose-snapshots:--build-id|dispose-snapshots:--recovery-ref)
+        *:--keep|list:--format|dispose-snapshots:--build-id|dispose-snapshots:--recovery-ref|dispose:--build-id|dispose:--recovery-ref|dispose:--plan-digest)
             _expect=$_arg ;;
-        dispose-snapshots:--allow-below-keep) ;;
-        dispose-snapshots:--execute)
+        dispose-snapshots:--allow-below-keep|dispose:--allow-below-keep) ;;
+        dispose-snapshots:--execute|dispose:--execute)
             gen_execute=true ;;
         *) die "unknown or misplaced argument for $GEN_COMMAND: $_arg ($GENERATIONS_USAGE)" ;;
     esac
 done
 [ -z "$_expect" ] || die "$_expect needs a value"
 unset _arg _expect
-if [ "$GEN_COMMAND" = dispose-snapshots ]; then
-    [ "$gen_builds" -ge 1 ] || die "dispose-snapshots needs at least one --build-id"
+if [ "$GEN_COMMAND" = dispose ]; then
+    # One build per run (the module refuses more); --readers-stopped is never
+    # the operator's: this script sets it once it has seen no agent pod left.
+    [ "$gen_builds" -eq 1 ] || die "dispose takes exactly one --build-id per run"
+    if [ "$gen_execute" = true ]; then
+        [ "$gen_digests" -eq 1 ] ||
+            die "dispose --execute needs --plan-digest once: the PLAN DIGEST its dry run printed (run it without --execute first)"
+        # Maintainer decision 2026-11-28: required with --execute, also on a resume.
+        [ "$gen_refs" -eq 1 ] ||
+            die "dispose --execute needs --recovery-ref once: the ticket or decision id that says how the deleted data could be recovered"
+    elif [ "$gen_digests" -ne 0 ] || [ "$gen_refs" -ne 0 ]; then
+        die "--plan-digest and --recovery-ref go with dispose --execute; the dry run takes neither"
+    fi
+fi
+if [ "$GEN_COMMAND" = dispose-snapshots ] || [ "$GEN_COMMAND" = dispose ]; then
+    [ "$GEN_COMMAND" = dispose ] || [ "$gen_builds" -ge 1 ] || die "dispose-snapshots needs at least one --build-id"
     if [ "$gen_execute" = true ]; then
         # The audit record names who ran it (maintainer decision 2026-11-26).
         # A login name with a control character (a newline above all) refuses
@@ -140,12 +190,212 @@ if [ "$GEN_COMMAND" = dispose-snapshots ]; then
 fi
 # The Job's argument list, one positional parameter per argument.
 set -- "$GEN_COMMAND" --progress /work/inventory.jsonl "$@"
+DISPOSE_EXECUTE=false
+if [ "$GEN_COMMAND" = dispose ] && [ "$gen_execute" = true ]; then
+    DISPOSE_EXECUTE=true
+fi
 
 # --- the same preflight as the ingest launcher, without a corpus ----------
 enforce_product_rules
 resolve_aliases
 require_env INTERNAL_REGISTRY NAMESPACE IMAGE_SHA EMBED_MODEL DENSE_DIM EMBED_MODEL_REVISION EMBED_BASE_URL STORAGE_CLASS
-require_embed_revision
+require_kc
+KC=${KC:-$(kc)}
+
+# --- reader stop for data disposal (dispose --execute) ----------------------
+# The record is two annotations on deployment/rag-agent: the replica count to
+# put back and the agent image proven reader-aware when it was written. It
+# lives in the cluster, so a rerun from any bastion checkout finds it. The
+# restore runs from the exit trap, armed here, before any refusal a rerun
+# after a killed run could hit; it never depends on the Job succeeding.
+JOB_APPLIED=false
+WATCH_PID=""
+DISPOSE_FINISHED=false
+
+# Prints the Job's state: finished (absent, Complete or Failed, no live
+# pod), unfinished, or unreadable. Never exits: the exit trap uses it.
+job_state() {
+    _js_job=$($KC -n "$NAMESPACE" get job "$1" --ignore-not-found --request-timeout=30s \
+        -o jsonpath='{.metadata.name}{"|"}{range .status.conditions[*]}{.type}{"="}{.status}{","}{end}' 2>/dev/null) || {
+        echo unreadable
+        return 0
+    }
+    _js_pods=$($KC -n "$NAMESPACE" get pods -l "job-name=$1" --request-timeout=30s \
+        -o jsonpath='{range .items[*]}{.status.phase}{"|"}{.metadata.deletionTimestamp}{"\n"}{end}' 2>/dev/null) || {
+        echo unreadable
+        return 0
+    }
+    _js_state=finished
+    if [ -n "$_js_job" ]; then
+        case "$_js_job" in
+            *Complete=True*|*Failed=True*) ;;
+            *) _js_state=unfinished ;;
+        esac
+    fi
+    if printf '%s\n' "$_js_pods" | grep -v -e '^$' -e '^Succeeded|$' -e '^Failed|$' | grep -q .; then
+        _js_state=unfinished
+    fi
+    echo "$_js_state"
+    unset _js_job _js_pods _js_state
+}
+
+# Reads deployment/rag-agent into AGENT_* (one call): 0 read, 1 unreadable,
+# 2 absent.
+read_agent_state() {
+    _ras=$($KC -n "$NAMESPACE" get deployment "$AGENT_DEPLOYMENT" --ignore-not-found --request-timeout=30s \
+        -o 'jsonpath={.metadata.resourceVersion}{"|"}{.spec.replicas}{"|"}{.spec.paused}{"|"}{.metadata.annotations.mainframe-rag/disposal-prior-replicas}{"|"}{.metadata.annotations.mainframe-rag/disposal-agent-image}{"|"}{.spec.template.spec.containers[?(@.name=="agent")].image}' 2>/dev/null) ||
+        return 1
+    [ -n "$_ras" ] || return 2
+    IFS='|' read -r AGENT_RV AGENT_REPLICAS AGENT_PAUSED AGENT_PRIOR AGENT_RECORDED_IMAGE AGENT_IMAGE <<EOF
+$_ras
+EOF
+    unset _ras
+    case "$AGENT_RV" in ""|*[!0123456789]*) return 1 ;; esac
+    case "$AGENT_REPLICAS" in ""|*[!0123456789]*) return 1 ;; esac
+    return 0
+}
+
+replicas_ok() {
+    case "$1" in
+        ""|*[!0123456789]*) return 1 ;;
+    esac
+    [ "${#1}" -le 4 ]
+}
+
+agent_pods() {
+    $KC -n "$NAMESPACE" get pods -l "$AGENT_SELECTOR" -o name --request-timeout=30s
+}
+
+restore_command() {
+    echo "$KC -n $NAMESPACE patch deployment $AGENT_DEPLOYMENT --type=merge -p '{\"metadata\":{\"annotations\":{\"$PRIOR_KEY\":null,\"$IMAGE_KEY\":null}},\"spec\":{\"replicas\":$1}}'"
+}
+
+# Puts the recorded replica count back and removes the record in one patch,
+# then waits for the agent to be ready on the proven image. 0 when there is
+# nothing to restore or the restore is confirmed.
+restore_agent() {
+    _ra_read=0
+    read_agent_state || _ra_read=$?
+    [ "$_ra_read" -ne 2 ] || return 0
+    if [ "$_ra_read" -ne 0 ]; then
+        echo "::error::cannot read deployment/$AGENT_DEPLOYMENT in namespace $NAMESPACE, so a replica count held by a disposal could not be restored. If it carries the $PRIOR_KEY annotation, rerun this command or put that count back with: $(restore_command '<count>')" >&2
+        return 1
+    fi
+    [ -n "$AGENT_PRIOR" ] || return 0
+    if [ "$AGENT_REPLICAS" != 0 ]; then
+        # Not held: the agent was brought back by other means, so the record
+        # is stale and the live count stands (the next stop overwrites it).
+        echo "::warning::deployment/$AGENT_DEPLOYMENT runs $AGENT_REPLICAS replica(s) next to a disposal record ($PRIOR_KEY=$AGENT_PRIOR); the record is stale and was not applied. Remove it with: $KC -n $NAMESPACE annotate deployment $AGENT_DEPLOYMENT $PRIOR_KEY- $IMAGE_KEY-" >&2
+        return 0
+    fi
+    if ! replicas_ok "$AGENT_PRIOR"; then
+        echo "::error::the $PRIOR_KEY record on deployment/$AGENT_DEPLOYMENT is not a replica count; the agent was not restored. Check the count the site runs and put it back with: $(restore_command '<count>')" >&2
+        return 1
+    fi
+    _ra_prior=$AGENT_PRIOR
+    if [ "$AGENT_IMAGE" != "$AGENT_RECORDED_IMAGE" ]; then
+        # The template changed after the reader stop (a deploy): the image
+        # that would come back is not the one proven to refuse a retiring build.
+        echo "::error::deployment/$AGENT_DEPLOYMENT's agent image changed after the agent was stopped for the disposal; it was not restored. Rerun the disposal with the launcher of the release now deployed (it proves the image again and restores), or check the image and put $_ra_prior replica(s) back with: $(restore_command "$_ra_prior")" >&2
+        return 1
+    fi
+    if ! $KC -n "$NAMESPACE" patch deployment "$AGENT_DEPLOYMENT" --type=merge --request-timeout=30s -p \
+        "{\"metadata\":{\"annotations\":{\"$PRIOR_KEY\":null,\"$IMAGE_KEY\":null}},\"spec\":{\"replicas\":$_ra_prior}}" >/dev/null 2>&1 ||
+        ! read_agent_state || [ "$AGENT_REPLICAS" != "$_ra_prior" ] || [ -n "$AGENT_PRIOR" ]; then
+        echo "::error::the agent was not restored: deployment/$AGENT_DEPLOYMENT could not be set back to $_ra_prior replica(s). Restore it with: $(restore_command "$_ra_prior")" >&2
+        return 1
+    fi
+    echo "==> agent restored: deployment/$AGENT_DEPLOYMENT is back at $_ra_prior replica(s); the record is removed"
+    [ "$_ra_prior" -gt 0 ] || return 0
+    if ! $KC -n "$NAMESPACE" rollout status "deployment/$AGENT_DEPLOYMENT" --timeout="${AGENT_READY_TIMEOUT}s" >/dev/null 2>&1; then
+        echo "::error::deployment/$AGENT_DEPLOYMENT was set back to $_ra_prior replica(s) but did not become ready within ${AGENT_READY_TIMEOUT}s; check it with: $KC -n $NAMESPACE rollout status deployment/$AGENT_DEPLOYMENT" >&2
+        return 1
+    fi
+    if [ -n "${IMAGE_DIGEST_AGENT:-}" ]; then
+        # The pods that came back run the proven image (a failure is
+        # reported; the replica count stays restored).
+        ( verify_running_images agent ) || return 1
+    fi
+    echo "==> agent ready: deployment/$AGENT_DEPLOYMENT rolled out at $_ra_prior replica(s)"
+    unset _ra_prior
+}
+
+# Stops this run's Job when it has not finished (timeout, a stop of this
+# script, a failure while waiting) so no deletion runs once readers return.
+# The module resumes from its tombstone on the next run.
+# Returns 1 when the delete request itself failed (the Job is present and
+# not marked for deletion, or unreadable): the Job may still delete, so the
+# agent stays at 0 with its record, as on the rerun path (decision (a) of
+# the #1411 review). An accepted delete whose pod outlives the bounded wait
+# restores with a warning.
+stop_own_job() {
+    [ "$(job_state generations)" != finished ] || return 0
+    echo "==> job/generations has not finished; deleting it before the agent comes back (a rerun of the same command resumes the disposal)" >&2
+    if ! $KC -n "$NAMESPACE" delete job generations --ignore-not-found --cascade=foreground --wait=true \
+        --timeout=300s --request-timeout=30s >/dev/null 2>&1; then
+        # The exit status does not tell a refused request from a wait that
+        # timed out: the Job's own state does (gone, or marked for deletion).
+        _so_job=$($KC -n "$NAMESPACE" get job generations --ignore-not-found --request-timeout=30s \
+            -o jsonpath='{.metadata.name}{"|"}{.metadata.deletionTimestamp}' 2>/dev/null) || _so_job=unreadable
+        case "$_so_job" in
+            ""|generations\|?*) ;;
+            *)
+                echo "::error::job/generations could not be deleted (the delete request failed), so it may still delete: the agent stays at 0 and the recorded count stays on deployment/$AGENT_DEPLOYMENT. Delete it with: $KC -n $NAMESPACE delete job generations; once it has ended, rerun this command, which finishes the disposal and restores the agent" >&2
+                unset _so_job
+                return 1 ;;
+        esac
+        unset _so_job
+    fi
+    _so_pods=$($KC -n "$NAMESPACE" get pods -l job-name=generations -o name --request-timeout=30s 2>/dev/null) ||
+        _so_pods=unreadable
+    if [ -n "$_so_pods" ]; then
+        echo "::warning::could not confirm that the disposal Job's pod has stopped; the agent is restored anyway (it is the proven reader-aware image, which refuses a retiring build). Delete the Job with: $KC -n $NAMESPACE delete job generations, then rerun this command to finish the disposal" >&2
+    fi
+    unset _so_pods
+}
+
+dispose_finish() {
+    _df_rc=$1
+    [ "$DISPOSE_FINISHED" = false ] || return 0
+    DISPOSE_FINISHED=true
+    # The restore runs to its end: a second Ctrl-C does not cut it short
+    # (every cluster call in it is bounded), and neither does a closed
+    # terminal or pipe (a dropped bastion session): output errors are not
+    # fatal here.
+    trap '' INT TERM HUP PIPE
+    set +e
+    if [ -n "$WATCH_PID" ]; then
+        reap_owned_child "$WATCH_PID"
+        WATCH_PID=""
+    fi
+    if [ "$JOB_APPLIED" = true ]; then
+        stop_own_job || exit 1
+    else
+        case "$(job_state generations)" in
+            finished) ;;
+            unfinished)
+                echo "::error::a job/generations from an earlier run has not finished: the agent stays as it is while that Job may still delete (a recorded replica count stays on deployment/$AGENT_DEPLOYMENT). Wait for it to end, then rerun this command, which restores the agent" >&2
+                exit 1 ;;
+            *)
+                echo "::error::cannot read job/generations, so the agent is left as it is. When no disposal Job is running, rerun this command: it restores an agent held at 0 by an interrupted disposal ($PRIOR_KEY on deployment/$AGENT_DEPLOYMENT)" >&2
+                exit 1 ;;
+        esac
+    fi
+    restore_agent || _df_rc=1
+    exit "$_df_rc"
+}
+
+if [ "$DISPOSE_EXECUTE" = true ] && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
+    trap 'dispose_finish $?' 0
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    trap 'exit 129' HUP
+    # A vanished stdout reader (a tee that dies, head, a wrapper) makes the
+    # next message raise SIGPIPE: take the restore path, as for HUP. Handled,
+    # not ignored, so the children keep the default disposition.
+    trap 'exit 141' PIPE
+fi
+
 check_secret_name "${GATEWAY_API_KEY_SECRET:-}" GATEWAY_API_KEY_SECRET
 check_secret_name "${PULL_SECRET:-}" PULL_SECRET
 check_secret_name "${GATEWAY_CA_CONFIGMAP:-}" GATEWAY_CA_CONFIGMAP
@@ -157,31 +407,52 @@ MANIFEST=$(find_manifest)
 check_manifest_sha
 check_checkout_sha
 check_gap_release_stage "$MANIFEST"
-require_kc
 refuse_nfs_storage
-KC=${KC:-$(kc)}
 check_gateway_ca
-verify_registry_images ingest
+if [ "$DISPOSE_EXECUTE" = true ]; then
+    # The reader-aware proof needs the agent image this release packed: its
+    # signed config digest, read back from the registry. Without a packed
+    # MANIFEST nothing is proven and the run refuses.
+    if [ "${AIRGAP_DRYRUN:-0}" != "1" ] && ! image_identity_enforced; then
+        die "dispose --execute needs this release's packed MANIFEST (dist/MANIFEST.txt) to prove the deployed agent refuses a retiring build; nothing changed"
+    fi
+    verify_registry_images ingest agent
+else
+    verify_registry_images ingest
+fi
 # The listing judges peer completeness against the selected policy and
 # QDRANT_PEER_URLS, exactly as the publication gate does.
 validate_collection_policy required
 mkdir -p dist
 
-echo "==> Helm: generations Job ($GEN_COMMAND)"
-# Each argument becomes one --generations-arg pair; quoted throughout.
-_gen_count=$#
-for _arg in "$@"; do
-    set -- "$@" --generations-arg "$_arg"
-done
-shift "$_gen_count"
-unset _arg _gen_count
-AGENT_ROUTE=false OPENWEBUI_ENABLED=false SPLUNK_GATEWAY_ENABLED=false ZOS_READ_ENABLED=false \
-    map_app_values --out dist/mainframe-rag-generations-values.yaml "$@"
-helm template mainframe-rag charts/mainframe-rag -f dist/mainframe-rag-generations-values.yaml \
-    --namespace "$NAMESPACE" --show-only templates/ingest-job.yaml > dist/generations-rendered.yaml
-fail_on_placeholders dist/generations-rendered.yaml generations
-grep -Eq '^  name: generations$' dist/generations-rendered.yaml || die "the render is not the generations Job"
-check_ingest_qdrant_key dist/generations-rendered.yaml generations
+# Renders the generations Job from "$@" (the module's arguments).
+render_generations_job() {
+    echo "==> Helm: generations Job ($GEN_COMMAND)"
+    # Each argument becomes one --generations-arg pair; quoted throughout.
+    _gen_count=$#
+    for _arg in "$@"; do
+        set -- "$@" --generations-arg "$_arg"
+    done
+    shift "$_gen_count"
+    unset _arg _gen_count
+    AGENT_ROUTE=false OPENWEBUI_ENABLED=false SPLUNK_GATEWAY_ENABLED=false ZOS_READ_ENABLED=false \
+        map_app_values --out dist/mainframe-rag-generations-values.yaml "$@"
+    helm template mainframe-rag charts/mainframe-rag -f dist/mainframe-rag-generations-values.yaml \
+        --namespace "$NAMESPACE" --show-only templates/ingest-job.yaml > dist/generations-rendered.yaml
+    fail_on_placeholders dist/generations-rendered.yaml generations
+    grep -Eq '^  name: generations$' dist/generations-rendered.yaml || die "the render is not the generations Job"
+    check_ingest_qdrant_key dist/generations-rendered.yaml generations
+}
+
+if [ "$DISPOSE_EXECUTE" = true ] && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
+    # Preflight render: the final one, after the reader stop, differs only
+    # in --readers-stopped. A render problem refuses here, before any outage.
+    render_generations_job "$@" --readers-stopped 2000-01-01T00:00:00Z
+elif [ "$DISPOSE_EXECUTE" = true ]; then
+    render_generations_job "$@" --readers-stopped "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+else
+    render_generations_job "$@"
+fi
 require_gateway_secret_keys embed-api-key context-llm-api-key
 require_secret_keys "${PULL_SECRET:-}" .dockerconfigjson
 
@@ -190,33 +461,26 @@ require_secret_keys "${PULL_SECRET:-}" .dockerconfigjson
 # is not Succeeded/Failed, or is being deleted, may still hold the work
 # volume or the publish lock. Any read failure refuses.
 job_unfinished() {
-    _ju=$($KC -n "$NAMESPACE" get job "$1" --ignore-not-found \
-        -o jsonpath='{.metadata.name}{"|"}{range .status.conditions[*]}{.type}{"="}{.status}{","}{end}') ||
-        die "cannot read job/$1 in namespace $NAMESPACE; refusing"
-    _jp=$($KC -n "$NAMESPACE" get pods -l "job-name=$1" \
-        -o jsonpath='{range .items[*]}{.status.phase}{"|"}{.metadata.deletionTimestamp}{"\n"}{end}') ||
-        die "cannot read the pods of job/$1 in namespace $NAMESPACE; refusing"
-    _jstate=finished
-    if [ -n "$_ju" ]; then
-        case "$_ju" in
-            *Complete=True*|*Failed=True*) ;;
-            *) _jstate=unfinished ;;
-        esac
-    fi
-    if printf '%s\n' "$_jp" | grep -v -e '^$' -e '^Succeeded|$' -e '^Failed|$' | grep -q .; then
-        _jstate=unfinished
-    fi
-    [ "$_jstate" = unfinished ]
-    _jrc=$?
-    unset _ju _jp _jstate
-    return $_jrc
+    case "$(job_state "$1")" in
+        finished) return 1 ;;
+        unfinished) return 0 ;;
+        *) die "cannot read job/$1 in namespace $NAMESPACE; refusing" ;;
+    esac
 }
 
 if [ "${AIRGAP_DRYRUN:-0}" = "1" ]; then
     echo "[dryrun] refuse while job/ingest or job/generations is unfinished; require pvc/ingest-work"
+    if [ "$DISPOSE_EXECUTE" = true ]; then
+        echo "[dryrun] refuse unless deployment/$AGENT_DEPLOYMENT's agent container is this release's verified agent image (repository@digest read back from the registry) and every running replica runs it"
+        echo "[dryrun] record the replica count on deployment/$AGENT_DEPLOYMENT ($PRIOR_KEY, $IMAGE_KEY) and scale it to 0 in one patch; wait up to ${AGENT_STOP_TIMEOUT}s until no $AGENT_SELECTOR pod is left"
+        echo "[dryrun] render again with --readers-stopped <UTC time at which no agent pod was left>"
+    fi
     echo "[dryrun] $KC -n $NAMESPACE delete job generations --ignore-not-found --cascade=foreground --wait=true --timeout=300s --request-timeout=30s"
     echo "[dryrun] $KC apply -f dist/generations-rendered.yaml"
     echo "[dryrun] $KC -n $NAMESPACE wait --for=condition=complete job/generations --timeout=${GENERATIONS_TIMEOUT}s"
+    if [ "$DISPOSE_EXECUTE" = true ]; then
+        echo "[dryrun] always afterwards: delete job/generations if unfinished, put the recorded replica count back and remove the record in one patch, wait for the rollout"
+    fi
     echo "[dryrun] rendered manifest kept at dist/generations-rendered.yaml"
     exit 0
 fi
@@ -229,8 +493,91 @@ fi
 if job_unfinished generations; then
     die "an earlier job/generations in namespace $NAMESPACE has not finished; wait for it or reconcile it explicitly"
 fi
-# A finished earlier generations Job is replaced; the delete is bounded.
+
+if [ "$GEN_COMMAND" = dispose ] && [ "$DISPOSE_EXECUTE" = false ] && read_agent_state && [ -n "$AGENT_PRIOR" ] &&
+    [ "$AGENT_REPLICAS" = 0 ]; then
+    echo "::warning::deployment/$AGENT_DEPLOYMENT is held at 0 by an interrupted data disposal (recorded count $AGENT_PRIOR); rerun the disposal with --execute to finish it and restore the agent" >&2
+fi
+
+# A finished earlier generations Job is replaced; the delete is bounded. It
+# runs before any reader stop, so the recheck below is the last step before
+# the apply.
 $KC -n "$NAMESPACE" delete job generations --ignore-not-found --cascade=foreground --wait=true \
     --timeout=300s --request-timeout=30s >/dev/null || die "could not remove the earlier job/generations; delete it with: $KC -n $NAMESPACE delete job generations"
+
+if [ "$DISPOSE_EXECUTE" = true ]; then
+    # --- the deployed agent must be this release's reader-aware agent -----
+    _read=0
+    read_agent_state || _read=$?
+    [ "$_read" -ne 2 ] || die "deployment/$AGENT_DEPLOYMENT does not exist in namespace $NAMESPACE: there is no agent to prove; deploy the agent, then run the disposal with the launcher of the release it runs; nothing changed"
+    [ "$_read" -eq 0 ] || die "cannot read deployment/$AGENT_DEPLOYMENT in namespace $NAMESPACE; nothing changed"
+    unset _read
+    _expected_agent=$(image_role_ref agent)
+    _expected_agent="${_expected_agent%:*}@$IMAGE_DIGEST_AGENT"
+    [ "$AGENT_PAUSED" != true ] || die "deployment/$AGENT_DEPLOYMENT is paused; resume or finish its rollout first; nothing changed"
+    [ "$AGENT_IMAGE" = "$_expected_agent" ] ||
+        die "deployment/$AGENT_DEPLOYMENT runs ${AGENT_IMAGE:-no agent container}, not this release's agent $_expected_agent: the launcher must come from the release the agent runs (that release proves its agent refuses a build being retired); run the disposal with the launcher of the deployed release once its rollout is complete; nothing changed"
+    if [ "$AGENT_REPLICAS" -gt 0 ]; then
+        # Every current replica runs the verified digest (rollout complete).
+        verify_running_images agent
+    fi
+    if [ -n "$AGENT_PRIOR" ] && [ "$AGENT_REPLICAS" != 0 ]; then
+        echo "==> agent: the disposal record ($PRIOR_KEY=$AGENT_PRIOR) on deployment/$AGENT_DEPLOYMENT is stale (it runs $AGENT_REPLICAS replica(s)); recording the live count instead"
+        AGENT_PRIOR=""
+    fi
+    if [ -n "$AGENT_PRIOR" ]; then
+        replicas_ok "$AGENT_PRIOR" ||
+            die "the $PRIOR_KEY record on deployment/$AGENT_DEPLOYMENT is not a replica count; check it and remove or fix it; nothing changed"
+        _prior=$AGENT_PRIOR
+        _kept=true
+        echo "==> agent: an earlier disposal run recorded $_prior replica(s) on deployment/$AGENT_DEPLOYMENT; keeping that record"
+    else
+        _kept=false
+        replicas_ok "$AGENT_REPLICAS" || die "deployment/$AGENT_DEPLOYMENT has an unusable replica count; nothing changed"
+        _prior=$AGENT_REPLICAS
+    fi
+    # Record and stop in one patch, conditional on the version just read.
+    $KC -n "$NAMESPACE" patch deployment "$AGENT_DEPLOYMENT" --type=merge --request-timeout=30s -p \
+        "{\"metadata\":{\"resourceVersion\":\"$AGENT_RV\",\"annotations\":{\"$PRIOR_KEY\":\"$_prior\",\"$IMAGE_KEY\":\"$_expected_agent\"}},\"spec\":{\"replicas\":0}}" >/dev/null ||
+        die "could not record the replica count and scale deployment/$AGENT_DEPLOYMENT to 0 (it changed meanwhile, or the patch was refused); rerun"
+    read_agent_state && [ "$AGENT_REPLICAS" = 0 ] && [ "$AGENT_PRIOR" = "$_prior" ] &&
+        [ "$AGENT_RECORDED_IMAGE" = "$_expected_agent" ] ||
+        die "deployment/$AGENT_DEPLOYMENT does not read back at 0 replicas with the record; rerun"
+    if [ "$_kept" = true ]; then
+        echo "==> agent: deployment/$AGENT_DEPLOYMENT is held at 0 with that record ($_prior replica(s) to restore)"
+    else
+        echo "==> agent: recorded $_prior replica(s) on deployment/$AGENT_DEPLOYMENT and scaled it to 0"
+    fi
+    _pods=$(agent_pods) || die "cannot list the agent pods"
+    if [ -n "$_pods" ]; then
+        $KC -n "$NAMESPACE" wait --for=delete pod -l "$AGENT_SELECTOR" --timeout="${AGENT_STOP_TIMEOUT}s" >/dev/null 2>&1 || true
+        _pods=$(agent_pods) || die "cannot list the agent pods"
+    fi
+    [ -z "$_pods" ] || die "agent pods are still present ${AGENT_STOP_TIMEOUT}s after the scale to 0; nothing deleted"
+    READERS_STOPPED=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    echo "==> readers stopped: no $AGENT_SELECTOR pod is left at $READERS_STOPPED"
+    unset _pods
+    render_generations_job "$@" --readers-stopped "$READERS_STOPPED"
+    # Nothing may have brought the agent back since the stop (a deploy, a
+    # controller): the Job runs only while it is still held at 0.
+    read_agent_state && [ "$AGENT_REPLICAS" = 0 ] && [ "$AGENT_PRIOR" = "$_prior" ] ||
+        die "deployment/$AGENT_DEPLOYMENT is no longer held at 0 (something scaled or changed it); nothing deleted"
+    _pods=$(agent_pods) || die "cannot list the agent pods"
+    [ -z "$_pods" ] || die "an agent pod appeared after the stop; nothing deleted"
+    unset _prior _kept _expected_agent _pods
+fi
+if [ "$DISPOSE_EXECUTE" = false ]; then
+    $KC apply -f dist/generations-rendered.yaml
+    watch_one_shot_job generations "$GENERATIONS_TIMEOUT" "sh scripts/airgap/generations.sh" collect
+    exit 0
+fi
+# The watcher sets its own traps and exits on a failure or a stop, so it
+# runs in a child: this script's exit trap (the restore) stays in force.
+JOB_APPLIED=true
 $KC apply -f dist/generations-rendered.yaml
-watch_one_shot_job generations "$GENERATIONS_TIMEOUT" "sh scripts/airgap/generations.sh" collect
+( watch_one_shot_job generations "$GENERATIONS_TIMEOUT" "sh scripts/airgap/generations.sh" collect ) &
+WATCH_PID=$!
+_watch_rc=0
+wait "$WATCH_PID" || _watch_rc=$?
+WATCH_PID=""
+exit "$_watch_rc"

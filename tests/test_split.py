@@ -1,8 +1,4 @@
-"""Unit tests for deterministic multi-path splitting.
-
-Hermetic: pure-function detector tests, no Qdrant/vLLM/network. Retrieval
-wiring (flags → legs → merge → twins parity) lives in test_split_retrieval.
-"""
+"""Detector unit tests for deterministic multi-path splitting; wiring is in test_split_retrieval."""
 
 import pytest
 
@@ -17,9 +13,6 @@ def _single(query: str) -> tuple[list[str], str]:
     return split_query(query, comparative_enabled=False, diagnostic_enabled=False)
 
 
-# ---------------------------------------------------------------- comparative
-# Exact-path tables: `paths == [leg1, leg2]` already implies that each leg
-# isolates its own entity (`docs/retrieval.md`).
 _SPLIT_CASES = {
     "versus-splits-into-entity-paths": (
         "Compare documented JES2 versus JES3 spool concepts.",
@@ -85,10 +78,8 @@ def test_marker_forms_split_into_one_path_per_entity(query, first, second):
 
 
 def test_out_of_scope_comparatives_never_split():
-    # "and" without a compare word and entity pair never takes the COMPARATIVE
-    # path (splitting here would shred every diagnostic like "retry or
-    # collect"); the slash is ambiguous and measured negative on holdout
-    # VER-03; exact-code comparatives stay one filtered retrieval.
+    # A bare "and" would shred diagnostics like "retry or collect"; the slash measured
+    # negative on holdout; exact-code comparatives stay one filtered retrieval.
     for query in (
         "IEC070I return codes: how should they be read and what recovery is documented?",
         "HIPRMAX/MOSIZE tuning for DFSORT batch.",
@@ -104,14 +95,10 @@ def test_out_of_scope_comparatives_never_split():
 
 
 def test_three_entities_cap_at_two_paths():
-    # First marker only: the cap (max 2 retrievals) holds even for N-way
-    # comparisons; the remainder stays shared context in both legs.
+    # First marker only: the rest stays shared context in both legs.
     paths, mode = _split("Compare A1 versus B2 versus C3 options for paging?")
     assert mode == "comparative"
     assert len(paths) == 2
-
-
-# ---------------------------------------------------------------- bypasses
 
 
 def test_trap_query_never_splits():
@@ -122,9 +109,7 @@ def test_trap_query_never_splits():
 
 
 def test_member_only_comparatives_split():
-    # A member mention (IEASYSxx) is shared filter context, not the
-    # compared entity: both legs keep the original filter, so splitting
-    # is safe and covers both entities.
+    # A member (IEASYSxx) is shared filter context that both legs keep, not a compared entity.
     paths, mode = _split(
         "Compare documented use of CSA versus ECSA when planning common-storage sizes in IEASYSxx."
     )
@@ -139,9 +124,6 @@ def test_member_only_comparatives_split():
     ]
 
 
-# ---------------------------------------------------------------- diagnostic
-
-
 def test_diagnostic_dual_path_keeps_original_plus_stripped():
     query = "IRA100E reports a CSA shortage. What diagnostic steps and recovery actions apply?"
     paths, mode = _split(query)
@@ -152,8 +134,7 @@ def test_diagnostic_dual_path_keeps_original_plus_stripped():
 
 
 def test_diagnostic_stays_single_without_a_distinct_cause_leg():
-    # Nothing to strip (stripped == original): a second identical leg would
-    # double cost for zero signal.
+    # Nothing to strip: an identical second leg doubles cost for zero signal.
     assert _split("The clock is drifting between LPARs — where do I set the time zone offset?")[1] == "single"
     # "IEA500I failed" strips to "failed" (< 20 chars): noise, not a path.
     assert _split("IEA500I failed")[1] == "single"
@@ -170,18 +151,15 @@ def test_strip_identifiers_removes_all_families_including_folded_members():
     assert "shortage" in stripped and "recovery" in stripped
 
 
-# ---------------------------------------------------------------- adversarial
-
-
 @pytest.mark.parametrize(
     "query",
     [
-        "> Compare JES2 versus JES3 spool concepts.",  # quote prefix
-        "[Compare JES2 versus JES3](http://x) spool concepts.",  # link text
-        "Spool concepts, JES2 versus JES3, when the job will not start.",  # inline
-        "Compare migration level 12 versus level 345 for paging?",  # multi-digit
-        "compare documented jes2 versus jes3 spool concepts.",  # case folding
-        "Versus JES3, JES2 spool handling differs: which catalog documents it?",  # top-placed
+        "> Compare JES2 versus JES3 spool concepts.",
+        "[Compare JES2 versus JES3](http://x) spool concepts.",
+        "Spool concepts, JES2 versus JES3, when the job will not start.",
+        "Compare migration level 12 versus level 345 for paging?",
+        "compare documented jes2 versus jes3 spool concepts.",
+        "Versus JES3, JES2 spool handling differs: which catalog documents it?",
     ],
 )
 def test_comparative_marker_shapes(query: str):
@@ -194,7 +172,7 @@ def test_comparative_marker_shapes(query: str):
     [
         "HASP050 spool shortage: should the operator retry or drain?",  # or without entities
         "SC23-6858-01 dumps",  # doc-number only, no signal
-        "sizing the lookaside facility",  # plain NL
+        "sizing the lookaside facility",
         "HASP050 spool shortage: retry or drain? versus what?",  # question-word side
         "Spool is full: drain or wait? **versus** reboot?",  # markdown-adjacent marker
     ],

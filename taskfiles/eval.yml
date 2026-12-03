@@ -1,19 +1,7 @@
-# Evaluation tasks.
-#
-# Dispatch only: every script keeps its own validation, dataset, baseline and
-# exit semantics. Mode/venue scoping is per task, NEVER global: EMBED_MODE
-# (default hash) and VENUE (default dev) are bridged via
-# TASK_EMBED_MODE/TASK_VENUE and bound at the command boundary
-# (`EMBED_MODE="$TASK_EMBED_MODE" VENUE="$TASK_VENUE"`), so ambient environment
-# variables cannot override CLI inputs (`holdout` always binds `VENUE=rc`) and
-# air-gap and unrelated tasks cannot inherit a hash default. CLI wins over the
-# environment; an explicit empty value is preserved for `?=`-style inputs and
-# fails in the script, while `$(or)`-style inputs fall back to their default
-# via shell `:-` (docs/task-runner.md#inputs).
-# L1/L3 harnesses delegate input defaults to Python; other families keep
-# their YAML baseline selectors.
-# Evaluations always run on request: no freshness caching.
-# Included with `dir: .` from the root Taskfile: always runs at repo root.
+# Dispatch only: scripts own validation, datasets, baselines and exit semantics. EMBED_MODE
+# (default hash) and VENUE are bridged per task and bound at the command boundary, NEVER
+# globally, so air-gap tasks cannot inherit a hash default and ambient variables cannot override
+# CLI inputs (docs/task-runner.md#inputs). No freshness caching.
 version: '3'
 
 tasks:

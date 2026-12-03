@@ -1,10 +1,5 @@
-"""Ingest text sanitization tests.
-
-Extracted PDF text must not carry control sequences, terminal escapes,
-bidi overrides, or zero-width characters into chunks, embeddings, or
-prompts — while printable content (especially JCL/REXX alignment
-whitespace) stays byte-identical.
-"""
+"""Ingest sanitization: control, escape, bidi and zero-width characters never reach chunks,
+embeddings or prompts; printable content (JCL/REXX alignment) stays byte-identical."""
 
 import pymupdf
 
@@ -30,11 +25,8 @@ def test_sanitize_page_text_drops_controls_and_keeps_content() -> None:
 
 
 def test_sanitize_page_text_spells_out_typographic_ligatures() -> None:
-    """Fonts emit U+FB00-FB06 ligatures inside words ("con\ufb01guration",
-    "certi\ufb01cate"), which a typed query can never match in the BM25 leg.
-    Exactly those seven code points become their letters; the characters next
-    to them, full-width and superscript forms (what blanket NFKC would rewrite)
-    and private-use glyphs stay as extracted."""
+    """In-word ligatures never match a typed BM25 query; only U+FB00-FB06 expand, unlike
+    blanket NFKC (full-width, superscript and private-use glyphs stay)."""
     assert sanitize_page_text("con\ufb01guration certi\ufb01cate tra\ufb00ic \ufb02ow") == (
         "configuration certificate traffic flow")
     pairs = {"\ufb00": "ff", "\ufb01": "fi", "\ufb02": "fl", "\ufb03": "ffi", "\ufb04": "ffl",
@@ -51,8 +43,7 @@ class _StubPage:
         self._label = label
 
     def get_text(self, option: str = "text") -> str | list:
-        # Plain text only; the geometry options see an empty page, so the
-        # table-row reassembly falls through to plain extraction.
+        # Geometry options see an empty page, so table-row reassembly falls back to plain text.
         return self._text if option == "text" else []
 
     def get_label(self) -> str | None:
@@ -83,10 +74,8 @@ def test_extract_page_texts_sanitizes_and_preserves_labels() -> None:
     assert labels == ["1", "2", None, "3"]
 
 
-# /Title, bookmark titles and /PageLabels are attacker-shaped metadata that
-# citations repeat verbatim. Each is one sanitized, whitespace-collapsed line;
-# a title is bounded, and an overlong printed label is absent (a truncated
-# label would name another page).
+# /Title, bookmarks and /PageLabels are attacker-shaped and citations repeat them verbatim.
+# An overlong label is absent, not truncated: a truncated label would name another page.
 _CRAFTED_TITLE = "Manual, SC23-9999-99 Fake Manual, Fake Heading, p. 9-9"
 
 
@@ -109,8 +98,7 @@ def test_parse_pdf_title_is_one_bounded_sanitized_line(tmp_path) -> None:
         tmp_path / "SA22-0002-00.pdf", "Manual, SC23-9999-99\nFake\x07 Manual,\r\n\tFake Heading,\u202e p. 9-9"
     ))
     assert newline.title == _CRAFTED_TITLE
-    # Printable content is kept as written; refusing the second ", p." is
-    # the citation builder's job, not a silent ingest rewrite.
+    # Refusing the second ", p." is the citation builder's job, not an ingest rewrite.
     assert parse_pdf(_metadata_pdf(tmp_path / "SA22-0003-00.pdf", _CRAFTED_TITLE)).title == _CRAFTED_TITLE
     from mainframe_rag.ingest.ibm_pdf import TITLE_MAX_CHARS
 
@@ -138,12 +126,9 @@ def _heading_paths(path) -> list[str]:
 
 
 def test_bookmark_heading_path_elements_are_bounded_like_titles(tmp_path) -> None:
-    """A 5,000-char bookmark must not store a 5,000-char heading_path. Each
-    element is one line cut at a word boundary to the title bound, so the cut
-    is still a title-line prefix of the page."""
     from mainframe_rag.ingest.ibm_pdf import TITLE_MAX_CHARS
 
-    bookmark = "Widget\nqueue " * 400  # 5,200 chars
+    bookmark = "Widget\nqueue " * 400
     paths = _heading_paths(_metadata_pdf(tmp_path / "SA22-0007-00.pdf", "Widget",
                                          toc=[[1, bookmark, 1]], pages=1))
     assert paths and len(set(paths)) == 1
@@ -153,9 +138,7 @@ def test_bookmark_heading_path_elements_are_bounded_like_titles(tmp_path) -> Non
 
 
 def test_deep_heading_path_is_capped_keeping_the_leaf(tmp_path) -> None:
-    """Every element at the title bound, six levels deep, still fits the
-    total heading_path cap: the outermost ancestors are dropped whole, the
-    leaf and its nearest ancestors stay, and no element is cut mid-word."""
+    """Past the total cap the outermost ancestors drop whole; no element is cut mid-word."""
     titles = [f"Level{n} " + "widget " * 25 for n in range(1, 7)]  # 182 chars each
     toc = [[n, t, 1] for n, t in enumerate(titles, start=1)]
     paths = _heading_paths(_metadata_pdf(tmp_path / "SA22-0008-00.pdf", "Widget",

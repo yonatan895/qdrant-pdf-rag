@@ -1,21 +1,7 @@
-"""Contextual retrieval prefixes.
+"""Contextual retrieval prefixes: an LLM-generated 1-2 sentence gist embedded with each chunk.
 
-An LLM-generated 1-2 sentence situating context per chunk, embedded WITH the
-chunk. Active only when CONTEXTUAL_EMBED_ENABLED=true (default off); the
-generating model is a cheap chat model configured separately from the
-reasoning model (CONTEXT_LLM_BASE_URL / CONTEXT_LLM_MODEL) because per-chunk
-gist generation is a short, high-volume workload — never an answer.
-
-Cache discipline: a cached context is reusable only when every
-input that determined it is unchanged. `ContextBinding` is the ONE owner of
-that identity: prompt template version, doc sha256, chunk id, the contextual
-model name, the `max_chars` normalization cap, and a digest of the exact
-messages (header + section + body) sent to the model. Records live in a JSONL
-sidecar next to the --progress inventory, written by the parent (single
-writer, no locking) and loaded once per parse worker. Same exact input still
-makes zero LLM calls; any changed input is a miss that regenerates. Records
-from before schema 2 (no model/input binding) and malformed records are
-explicit misses, never errors, and the file is never rewritten or deleted.
+Off by default (CONTEXTUAL_EMBED_ENABLED); uses a cheap chat model, never the reasoning model.
+`ContextBinding` owns the sidecar cache identity (docs/ingest.md section 6).
 """
 
 from __future__ import annotations
@@ -39,24 +25,15 @@ log = logging.getLogger("ingest")
 
 
 def normalize_context(text: str, max_chars: int) -> str:
-    """The stored-prefix recipe, owned by the payload rule module (hashed into
-    the extraction-rules version) and resolved at call time. Deferred import:
-    payload imports ibm_pdf, hence PyMuPDF, and the serving agent imports this
-    module (for CONTEXT_PROMPT_VERSION) but must not load PyMuPDF."""
+    """Delegates to the payload rule module (hashed into the rules version). Deferred import:
+    payload loads PyMuPDF, which the serving agent (importing this module) must not."""
     from mainframe_rag.ingest import payload
 
     return payload.normalize_context(text, max_chars)
 
 
-# Prompt template version. Bumped ONLY with the template text below; the
-# version rides the cache key, so a template change invalidates every cached
-# context automatically.
-#
-# The template forbids restating anything the header carries: the header is
-# already indexed, and asking the model to name the manual and section invited
-# instruction echo on small models. Wording is deliberately imperative with no
-# enumerated list: an enumerated draft made the model mirror the list back as
-# section headers ("Key Facts:", "Parameters:", ...).
+# Rides the cache key and the manifest: bump only with the template. The prompt forbids
+# restating the header and avoids lists: small models echoed both back into the gist.
 CONTEXT_PROMPT_VERSION = "v2"
 
 CONTEXT_SYSTEM_PROMPT = (
@@ -65,9 +42,7 @@ CONTEXT_SYSTEM_PROMPT = (
     "No headings, lists, or preamble."
 )
 
-# Server-side completion cap: a 1-2 sentence gist is ~150 tokens; 256 leaves
-# margin without letting a rambling model burn time. The deterministic
-# settings.context_max_chars truncation below is the real bound.
+# A gist is ~150 tokens; settings.context_max_chars truncation is the real bound.
 MAX_COMPLETION_TOKENS = 256
 
 
@@ -99,15 +74,12 @@ def build_context_messages(
     ]
 
 
-# Sidecar record schema. Bumped only when the identity fields below change.
-# Older records without it (`v`/`doc_sha256`/`chunk_id`/`context` only)
-# carry no model/input/cap binding and are treated as misses.
+# Bumped only when the identity fields change; records without it are misses.
 CONTEXT_CACHE_SCHEMA = 2
 
 
 def input_digest(messages: list[ChatMessage]) -> str:
-    """sha256 over the exact messages sent to the model (system prompt plus
-    the header/section/body user turn), length-framed by JSON encoding."""
+    """sha256 over the exact messages sent to the model, framed by JSON encoding."""
     payload = json.dumps(
         [[m.role, m.content] for m in messages], ensure_ascii=False, separators=(",", ":")
     )
@@ -130,9 +102,8 @@ def cache_key(
 
 @dataclass(frozen=True)
 class ContextBinding:
-    """Everything one document's contexts depend on besides the chunk itself.
-    Builds the prompt, the cache key and the sidecar record from one place so
-    the worker's load/hit path and the parent's write path cannot drift."""
+    """One owner of a document's prompt, cache key and sidecar record, so the worker's
+    load path and the parent's write path cannot drift."""
 
     doc_sha256: str
     product: str | None
@@ -194,8 +165,8 @@ class ContextBinding:
 
 
 def _record_key(obj: Any) -> tuple[str, str] | None:
-    """(key, context) for a valid schema-2 record, else None. Strict types:
-    a hand-edited or truncated record is a miss, never a wrong hit."""
+    """(key, context) for a valid schema-2 record, else None: a malformed record is a
+    miss, never a wrong hit."""
     if not isinstance(obj, dict) or obj.get("schema") != CONTEXT_CACHE_SCHEMA:
         return None
     strs = [obj.get(f) for f in ("v", "doc_sha256", "chunk_id", "model", "input_sha256")]
@@ -220,11 +191,8 @@ def _record_key(obj: Any) -> tuple[str, str] | None:
 
 
 def load_context_cache(path: Path) -> dict[str, str]:
-    """Last-wins merge of the sidecar JSONL. A corrupt line is skipped with a
-    warning and regenerated on demand — the cache is disposable, failing a
-    whole ingest over one bad line would be the wrong tradeoff. A record
-    without the current schema cannot prove which model, input or cap produced
-    it, so it is a skipped line and a miss, left on disk."""
+    """Last-wins merge of the sidecar JSONL. Corrupt or pre-schema lines are logged and
+    skipped as misses (the cache is disposable and never rewritten)."""
     entries: dict[str, str] = {}
     try:
         raw = path.read_text(encoding="utf-8")
@@ -272,10 +240,8 @@ def append_context_entries(
     chunks: list[Chunk],
     entries: dict[str, str],
 ) -> None:
-    """Append-only merge (single parent writer — no locking needed). Matches
-    the inventory file's append-only discipline. `entries` maps chunk id to
-    context; each record is bound through `binding` so a later load can only
-    hit for the identical model, input and cap."""
+    """Append bound records for `entries` (chunk id -> context); single parent writer,
+    so no locking."""
     if not entries:
         return
     by_id = {c.chunk_id: c for c in chunks}
@@ -285,16 +251,14 @@ def append_context_entries(
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as fh:
         if _lacks_final_newline(path):
-            # A crash mid-append can leave a torn last line; start on a fresh
-            # line so it cannot swallow the first record written now.
+            # A crash can leave a torn last line; start fresh so it cannot swallow this record.
             fh.write("\n")
         for chunk_id, context in entries.items():
             fh.write(json.dumps(binding.record(by_id[chunk_id], context)) + "\n")
 
 
 def resolve_cache_path(settings: Settings, progress: Path) -> Path:
-    """Explicit CONTEXT_CACHE_PATH wins; otherwise a sibling of the
-    --progress inventory (`inventory.jsonl` -> `inventory.contexts.jsonl`)."""
+    """CONTEXT_CACHE_PATH, else `<progress stem>.contexts.jsonl` beside the inventory."""
     if settings.context_cache_path:
         return Path(settings.context_cache_path)
     name = progress.name
@@ -303,9 +267,7 @@ def resolve_cache_path(settings: Settings, progress: Path) -> Path:
 
 
 class ContextLLMClient:
-    """Cheap chat-model client for gist generation. Sync POST, own timeout,
-    no retries — same no-retry discipline as every other outbound call.
-    Accepts an injected client for hermetic tests."""
+    """Chat client for gist generation: sync POST, own timeout, no retries."""
 
     def __init__(self, settings: Settings, client: httpx2.Client | None = None) -> None:
         self._settings = settings
@@ -313,7 +275,6 @@ class ContextLLMClient:
 
     @property
     def model(self) -> str:
-        """Contextual model name bound into every cache key."""
         return self._settings.require_context_llm()[1]
 
     def _http(self) -> httpx2.Client:
@@ -352,12 +313,8 @@ def generate_contexts(
     cache: dict[str, str],
     max_chars: int,
 ) -> tuple[dict[str, str], dict[str, str]]:
-    """Returns (full, new): full maps every chunk id to its context (cache
-    hits + fresh generations) for the payload; new holds only fresh
-    generations for the parent to append to the sidecar file. Sequential
-    calls — worker-count parallelism is the throughput knob. A generation
-    failure raises: the worker traps it into an error record, failing the
-    doc loudly instead of embedding a silent empty prefix."""
+    """Returns (full, new): every chunk's context, and only fresh generations for the
+    parent to append. A failed or empty generation raises: never a silent empty prefix."""
     binding = ContextBinding(
         doc_sha256=doc_sha256,
         product=product,
@@ -371,7 +328,6 @@ def generate_contexts(
     for chunk in chunks:
         key = binding.key(chunk)
         hit = cache.get(key)
-        # A hit must already satisfy the current normalization policy.
         if hit and normalize_context(hit, max_chars) == hit:
             full[chunk.chunk_id] = hit
             continue

@@ -1,9 +1,4 @@
-# Development environment tasks.
-#
-# `dev:setup` is the only task here that installs anything, and only when the
-# caller explicitly requests it. `dev:doctor` is read-only diagnostics.
-# Included with `dir: .` from the root Taskfile so commands always run at the
-# repository root.
+# `dev:setup` is the only installing task, and only on explicit request; `dev:doctor` is read-only.
 version: '3'
 
 tasks:

@@ -1,31 +1,9 @@
 # mypy: disallow_untyped_defs=True, disallow_untyped_calls=True, disallow_any_generics=True, warn_return_any=True, no_implicit_reexport=True, strict_equality=True, warn_unused_ignores=True
 """Bounded model-directed follow-up search stage on the answer path (ADR-0013).
 
-Default off; runs only on opted-in /v1/chat* requests when RESEARCH_MODE_ENABLED is
-on. Lives in the shared answer core after the first search plan and before packing,
-mutually exclusive with candidate selection.
-
-Hard boundaries owned here (ADR-0013 decision labels):
-- D2: The planner returns either `{"done": true}` or `{"query": "<string>"}`.
-  Any other shape ends the loop. Follow-up searches preserve the request's
-  `product`/`version` scope and never alter retrieval-derived prompt decisions.
-- D3: Every follow-up query is untrusted model output derived from corpus text;
-  it passes `is_unsearchable_query`, lone-surrogate check, `screen_query` (trap),
-  retrieval length / embed-input bounds on its effective text, and duplicate
-  query deduplication. Failing queries are dropped without repair or retry.
-  Trap user queries make zero planning calls; identifier queries do not bypass.
-- D4: Hard bounds (`max_rounds <= 2`, `max_searches <= 3`), no-hits /
-  zero-usable-excerpts short-circuit before any planning call, model-window
-  check without raising `422 prompt_budget_exceeded`, single non-renewed stage
-  budget checked before planning and before follow-up search (an in-flight
-  search finishes and keeps its hits), append-only deduplicated evidence up to
-  the packed cap (first-round hits never dropped or reordered).
-- D6: Planning calls run at the lowest offered effort, temperature 0, one
-  attempt, no retry; failures fall back to held evidence. Failed follow-up
-  searches propagate to the existing `502 upstream_error` path.
-- D8: Text-free root attributes and per-round child spans (counts only);
-  follow-up query text never enters spans, logs, or feedback records.
-"""
+Default off: opted-in /v1/chat* requests with RESEARCH_MODE_ENABLED, after the first search
+plan and before packing, exclusive with candidate selection. Its hard boundaries (D2-D8)
+are owned by docs/adr/0013-research-mode.md."""
 
 from __future__ import annotations
 
@@ -140,12 +118,8 @@ def normalize_query(text: str) -> str:
 
 
 def parse_plan_reply(content: str) -> PlanDecision:
-    """Parse the planner's reply strictly.
-
-    Only exact JSON objects `{"done": true}` or `{"query": "<str>"}` are accepted.
-    Any extra key (such as product/version/filter/limit), non-JSON wrapper,
-    boolean-as-int, or other shape returns `malformed`.
-    """
+    """Strict parse: only exactly `{"done": true}` or `{"query": "<str>"}`; any extra key,
+    wrapper, boolean-as-int or other shape is `malformed`."""
     try:
         parsed = json.loads(content)
     except (ValueError, RecursionError):
@@ -167,11 +141,8 @@ def screen_followup_query(
     searched_keys: set[str],
     settings: Settings,
 ) -> ScreenFailure | None:
-    """Screen one untrusted follow-up query before any embed or search.
-
-    Returns a fixed failure reason when the query must be dropped (ending the loop
-    without repair, truncation, or retry), or None when it may be searched.
-    """
+    """Screen one untrusted follow-up query before any embed or search: a fixed failure reason
+    (drop, no repair or retry) or None when it may be searched."""
     if is_unsearchable_query(query) or has_lone_surrogate(query):
         return "screen_unsearchable"
     if screen_query(query) == "trap":
@@ -205,11 +176,8 @@ def build_plan_messages(
     hits: Sequence[SearchHit],
     settings: Settings,
 ) -> list[ChatMessage]:
-    """Build the planning prompt from searched texts and excerpt heads only.
-
-    Never includes chat history, raw images, separate image transcriptions, or
-    caller Splunk context. Excerpts are delimited as untrusted reference data.
-    """
+    """Planning prompt from searched texts and excerpt heads only (no history, images,
+    transcriptions or Splunk context); excerpts are delimited as untrusted data."""
     shown = _usable_hits(hits)[: settings.research_plan_max_excerpts]
     excerpt_blocks = "\n\n".join(
         f"[{index}] {_clip(hit.cite, PLAN_LABEL_CHARS)} | {_clip(hit.heading, PLAN_LABEL_CHARS)}\n"
@@ -237,11 +205,7 @@ def _planning_prompt_fits_sync(
     tokenizer: Tokenizer | None,
     effort: ReasoningEffort | None,
 ) -> bool:
-    """Check whether the planning prompt fits the model window with its reply cap.
-
-    Never raises `PromptBudgetExceeded`: returns False so the stage stops cleanly
-    and the answer uses held evidence.
-    """
+    """Whether the planning prompt plus its reply cap fits; never raises PromptBudgetExceeded."""
     prompt_limit = (
         settings.llm_max_model_len
         - settings.research_plan_max_tokens
@@ -408,9 +372,8 @@ async def run_research(
             prior_followups.append(followup_query)
             searches += 1
 
-            # Once started, a follow-up search is NOT aborted by the
-            # stage budget (only by its own per-leg timeouts and the outer request deadline);
-            # a retrieval failure propagates as 502 upstream_error.
+            # Once started, a follow-up search is not aborted by the stage budget, only by its own
+            # timeouts and the request deadline; retrieval failure propagates as 502 upstream_error.
             followup = await deps.retrieve(
                 followup_query,
                 product=source.product,

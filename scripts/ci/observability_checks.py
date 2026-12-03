@@ -48,13 +48,13 @@ def wait_for(label: str, probe, timeout: float = 90) -> bool:
         time.sleep(3)
 
 
-# 1. Canary traffic: the strings ride the query, a header and an unknown route.
+# Canary strings ride the query, a header and an unknown route.
 for canary in CANARIES:
     httpx2.post(AGENT + '/v1/search', json={'query': canary, 'limit': 1},
                 headers={'X-Canary-Probe': canary}, timeout=60)
     httpx2.get(AGENT + '/' + canary, timeout=30)
 
-# 2. A normal request with a known trace id must arrive as a v1.search trace.
+# A request with a known trace id must arrive as a v1.search trace.
 trace_id = uuid.uuid4().hex
 httpx2.post(AGENT + '/v1/search', json={'query': 'IEA500I operator message', 'limit': 3},
             headers={'traceparent': f'00-{trace_id}-{uuid.uuid4().hex[:16]}-01'}, timeout=60)
@@ -63,12 +63,10 @@ wait_for('trace_arrival', lambda: search(
     f"SELECT trace_id FROM \"default\" WHERE trace_id = '{trace_id}' AND operation_name = 'v1.search'",
     1).json().get('hits'))
 
-# 3. Metrics arrive through the collector (Prometheus-compatible query API).
 wait_for('metric_arrival', lambda: client.get(
     '/api/default/prometheus/api/v1/query', params={'query': 'rag_requests_total'}
 ).json().get('data', {}).get('result'))
 
-# 4. Canary scan of every stream in the default and _meta orgs.
 time.sleep(10)  # let the batch exporters flush the canary traffic
 scanned = hits = unreadable = 0
 for org in ('default', '_meta'):

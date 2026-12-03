@@ -1,12 +1,7 @@
-"""Builder seam for the ingest suites.
+"""Builder seam for the ingest suites, which assert on a fixed collection, not an alias.
 
-Every real run is an alias publication, but the builder suites assert on a fixed
-collection. This seam keeps `main()`, `_dispatch` and `_run_publish` real
-(--limit and empty-corpus refusals, hashed prewalk, identity gate, publish
-lock) and replaces only `_run_publish_locked`, so `_run_impl` builds the
-configured collection through a `_StagingBuild` as publication builds a
-staging generation. Staging resolution, verification and alias cutover belong
-to tests/test_ingest_publish.py.
+Keeps `main()`, `_dispatch` and `_run_publish` real and replaces only `_run_publish_locked`
+with a `_StagingBuild`; staging, verification and cutover belong to test_ingest_publish.py.
 """
 
 from __future__ import annotations
@@ -17,7 +12,6 @@ from mainframe_rag.ingest import run_ingest
 
 
 def use_staging_builder(monkeypatch) -> None:
-    """Route real runs through the builder seam (see the module docstring)."""
 
     def build_configured_collection(
         src, progress, workers, settings, tracer, root, *, vendor, product, version,

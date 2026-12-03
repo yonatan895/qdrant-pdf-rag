@@ -192,13 +192,8 @@ def start_cluster(
     peers: int = DEFAULT_PEERS,
     timeout_s: float = READY_TIMEOUT_S,
 ) -> QdrantCluster:
-    """Start `peers` cluster-mode containers with separate anonymous storage.
-
-    The first peer supplies its own URI; the rest bootstrap from it. Only the
-    HTTP API is published (loopback); replication traffic stays on the docker
-    network. Restarting a stopped container keeps its storage; `stop()`
-    removes containers and their anonymous volumes.
-    """
+    """Start `peers` cluster-mode containers with separate anonymous storage; peers bootstrap from the
+    first. Only the HTTP API is published (loopback); `stop()` removes containers and their volumes."""
     if peers < 1:
         raise QdrantClusterError(f"peers must be >= 1, got {peers}")
     image = qdrant_image(repo_root)

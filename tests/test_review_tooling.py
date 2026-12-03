@@ -219,8 +219,7 @@ class TestProfileClassification(unittest.TestCase):
         self.assertNotIn("simulation", self._required(["tests/helpers_helm.py"])[1])
 
     def test_real_nginx_proxy_inputs_select_the_simulation_lane(self):
-        """The real-nginx battery runs only in the sim lane, so its own file and the
-        config it runs must select `simulation` even though a chart change alone is `deploy`."""
+        """The real-nginx battery runs only in the sim lane, though a chart change alone is `deploy`."""
         for path in ("tests/test_openwebui_proxy_nginx.py",
                      "charts/mainframe-rag/files/openwebui/proxy.nginx.conf"):
             with self.subTest(path=path):
@@ -1720,11 +1719,7 @@ class TestNativeEvidenceConsumer(unittest.TestCase):
             normalize_native(**args)
 
     def test_test_merge_on_a_base_that_moved_after_the_push_round_trips_and_stays_bound(self):
-        """GitHub's test merge and the payload base.sha can disagree.
-
-        The producer records the base the merge was actually built on, and the
-        consumer accepts that receipt only while the merge is current.
-        """
+        """GitHub's test merge and the payload base.sha can disagree."""
         from unittest.mock import patch
 
         from scripts import ci_evidence
@@ -2699,10 +2694,8 @@ class ReviewTemplateTests(unittest.TestCase):
             run.assert_not_called()
 
 def windowed_decision_runs(api, extra):
-    """GitHub's filtered workflow-run list: filters apply, at most 1,000 results are served.
-
-    Past the window GitHub answers with total_count 0 and no runs.
-    """
+    """GitHub's filtered workflow-run list: at most 1,000 results are served; past that
+    window GitHub answers with total_count 0 and no runs."""
     store = [api.run, *extra]
     api.requested = []
     original = api.get
@@ -3999,12 +3992,8 @@ class TestEvalRetrievalProducer(unittest.TestCase):
 
 class TestRerunAttemptEvidence(unittest.TestCase):
     """A failed-jobs rerun keeps earlier successes; each job binds its own attempt.
-
-    GitHub lists every job in a rerun attempt (observed on run 40115760188):
-    a job that was not rerun appears under a new id and the new attempt
-    number with its original timestamps, and its evidence artifact carries the
-    attempt that actually ran it.
-    """
+    GitHub lists a job that was not rerun under a new id and attempt with its original
+    timestamps, while its evidence artifact carries the attempt that actually ran it."""
 
     LANES: ClassVar[dict[str, str]] = {"gate-l1": "gate_l1", "lint": "lint_and_types"}
     RESULTS: ClassVar[dict[str, dict | None]] = {"gate_l1": {"verdict": "pass"}, "lint_and_types": None}

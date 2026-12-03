@@ -43,8 +43,7 @@ def pipe_tree(tmp_path):
 def _run_pipeline(pipe_tree, *args, extra_env=None):
     import subprocess as _sp
 
-    # An empty regular file (not /dev/null) keeps the
-    # environment-only shape while ignoring repo ./airgap.env.
+    # An empty regular file (not /dev/null) keeps the env-only shape and ignores ./airgap.env.
     empty_env = pipe_tree / "empty.env"
     empty_env.write_text("")
     env = {
@@ -60,9 +59,7 @@ def _run_pipeline(pipe_tree, *args, extra_env=None):
         "EMBED_MODEL_REVISION": "rev-1",
         "EMBED_BASE_URL": "http://vllm:8000/v1",
         "OPENWEBUI_ENABLED": "false",  # default-on (ADR-0008): fixtures opt out explicitly
-        # The hermetic single-node pipeline fixtures select the
-        # 1/1/1 non-HA profile explicitly (the production preset is tested
-        # by test_airgap_ingest_sh/test_airgap_validate_sh).
+        # Explicit 1/1/1 non-HA profile; the production preset is tested elsewhere.
         "QDRANT_SHARD_NUMBER": "1",
         "QDRANT_REPLICATION_FACTOR": "1",
         "QDRANT_WRITE_CONSISTENCY_FACTOR": "1",
@@ -109,8 +106,7 @@ def test_pipeline_dryrun_full(pipe_tree):
     (0, False, "16"), (0, True, "512"), (1, False, "16"),
 ])
 def test_pipeline_live_gateway_probe_gates_ingest(pipe_tree, probe_exit, skip_ingest, budget):
-    # Run the real orchestrator with stage recorders. The gateway command
-    # must run between deploy and ingest and use the selected cluster client.
+    # The gateway command runs between deploy and ingest with the selected cluster client.
     log = pipe_tree / "stages.log"
     for stage in ("validate", "load", "deploy", "ingest", "smoke"):
         write_stub(
@@ -184,9 +180,8 @@ def test_incomplete_reasoning_stops_before_load_then_corrected_config_runs(pipe_
 
 
 def test_pipeline_dryrun_with_the_seven_openwebui_inputs_needs_the_ca_only_to_render(pipe_tree):
-    """Stage 1 (validate) passes with the seven inputs and no service CA; the
-    dry-run render then refuses with the existing Route-rendering message (live
-    deploy fetches the CA instead), never at validation."""
+    """Validate passes without the service CA; the dry-run render then refuses with the
+    Route-rendering message (live deploy fetches the CA), never at validation."""
     from tests.helpers_airgap import set_openwebui_pin
 
     shutil.copy(REPO / "images.txt", pipe_tree / "images.txt")
@@ -214,13 +209,10 @@ def test_pipeline_dryrun_with_the_seven_openwebui_inputs_needs_the_ca_only_to_re
 
 
 def test_pipeline_refuses_a_legacy_collection_at_validation_before_any_change(pipe_tree):
-    """The d53595e plain collection stops the live pipeline
-    at stage 1, before the registry load and every cluster change."""
     from tests.helpers_airgap import FakeQdrant
 
-    # Validate reads the Secret keys and the OpenObserve credentials deploy
-    # reads before the stored layout; this namespace has them. Helm stays the
-    # fixture's rendering Helm (validate renders the release), logging its verbs.
+    # Validate reads the Secret keys and OpenObserve credentials before the stored layout;
+    # Helm stays the fixture's rendering Helm, logging its verbs.
     recording = r"""#!/bin/sh
 printf '%s\n' "$0 $*" >> "$TOOL_LOG"
 case "$*" in
@@ -359,9 +351,8 @@ def test_operator_path_without_site_inputs_still_refuses_with_the_opt_out(pipe_t
 
 
 def _release_gate_recipe(pipe_tree):
-    """The disposable-Kind release gate as docs/release-verification.md writes it:
-    the airgap.env heredoc, both sizing files and the operator shell's exports,
-    with the doc's shell variables bound to throwaway values."""
+    """The disposable-Kind release gate as docs/release-verification.md writes it, with
+    the doc's shell variables bound to throwaway values."""
     import re
 
     doc = (REPO / "docs/release-verification.md").read_text()
@@ -382,9 +373,7 @@ def _release_gate_recipe(pipe_tree):
 
 
 def _release_gate_owui_site_env(state):
-    """The doc's Open WebUI site-key block, run as written from a checkout (the
-    bootstrapped one in the lab; this repository here) with the doc's variables.
-    Returns the script's private state directory."""
+    """The doc's Open WebUI site-key block, run as written; returns its private state directory."""
     import re
     import subprocess
 
@@ -407,9 +396,8 @@ def _release_gate_owui_site_env(state):
 
 
 def test_release_gate_kind_recipe_runs_as_documented(pipe_tree):
-    """The documented gate recipe passes the operator pipeline with nothing
-    added: it carries the test IdP's site keys (Open WebUI is on by default)
-    and the process-environment CI_REHEARSAL=1 its Kind sizing overlay needs."""
+    """Nothing added: it carries the test IdP's site keys and the process-env CI_REHEARSAL=1
+    its Kind sizing overlay needs."""
     import re
 
     import yaml
@@ -430,8 +418,7 @@ def test_release_gate_kind_recipe_runs_as_documented(pipe_tree):
                   extra_env={"AIRGAP_ENV": str(airgap_env), **exports, **route_ca})
     assert r.returncode == 0, r.stdout + r.stderr
     assert "PIPELINE DRY-RUN COMPLETE: rendering passed; live acceptance NOT RUN" in r.stdout
-    # Stored render, not just the banner: the one-peer lab gets the 1/1/1
-    # policy over the checked-in 6/3/2 preset, and a non-root OpenObserve.
+    # Stored render: the one-peer lab gets 1/1/1 over the 6/3/2 preset, and a non-root OpenObserve.
     values = yaml.safe_load((pipe_tree / "dist/mainframe-rag-release-values.yaml").read_text())
     assert values["openwebui"]["enabled"] is True
     assert values["openwebui"]["host"] == "owui.localhost"
@@ -440,10 +427,8 @@ def test_release_gate_kind_recipe_runs_as_documented(pipe_tree):
     assert {("Deployment", "rag-openwebui"), ("Route", "rag-openwebui")} <= {
         (d["kind"], d["metadata"]["name"]) for d in docs}
     assert values["openobserve"]["runAsId"] == 10001
-    # The real models serve 4096 tokens: the recipe carries the local lane's
-    # budget pins, or every answer asks for more output than the server takes.
-    # Exactly the pins with an operator path: the prompt-size pins have none
-    # (serving packs prompts by token budget), so listing one would be a no-op.
+    # The real models serve 4096 tokens, so the recipe carries the local lane's budget pins:
+    # exactly those with an operator path (prompt-size pins have none).
     pins = dict(re.findall(r"\$\{([A-Z_]+):=([^}]+)\}", (REPO / "scripts/local_lane_budget.sh").read_text()))
     operator = re.search(r'^OPERATOR_ENV_KEYS="([^"]*)"', (REPO / "scripts/airgap/common.sh").read_text(),
                          re.MULTILINE)
@@ -485,9 +470,8 @@ def _operator_lane():
 
 
 def test_release_gate_open_webui_pass_is_the_ci_operator_lane_with_real_models():
-    """The lab's Open WebUI steps are kind-openwebui-operator's, so CI runs
-    them every time: the same script subcommands in the same order (the mock-only
-    `paced` phase aside), the same deploy-log assertions, the same flag edits."""
+    """The lab's Open WebUI steps are kind-openwebui-operator's: same subcommands and order
+    (mock-only `paced` aside), same deploy-log assertions, same flag edits."""
     import re
 
     doc = (REPO / "docs/release-verification.md").read_text()
@@ -559,10 +543,8 @@ if "create" in args and "secret" in args:
 
 
 def test_release_gate_kind_recipe_creates_a_valid_openobserve_secret(pipe_tree):
-    """Tracing is on by default with the bundled OpenObserve,
-    and a live deploy refuses before any change without Secret
-    openobserve-credentials (four keys) or with a weak root password. The
-    doc's own block, run as written, must produce a Secret that passes."""
+    """A live deploy refuses without the four-key openobserve-credentials Secret or with a
+    weak root password; the doc's block, run as written, produces one that passes."""
     import base64
     import re
     import subprocess
@@ -600,10 +582,8 @@ def test_release_gate_kind_recipe_creates_a_valid_openobserve_secret(pipe_tree):
 
 @pytest.mark.parametrize("target", ["rehearsal", "live"])
 def test_task_pipeline_carries_the_gap_rehearsal_declaration_to_every_writing_stage(pipe_tree, target):
-    """`run-task.sh airgap:pipeline` from a rehearsal workspace, as runbook step 7
-    writes it: the GAP_REHEARSAL_* exports reach deploy and ingest through Task
-    and pipeline.sh, the rehearsal workspace's airgap.env values do not leak into
-    the installed workspace's resolution, and a live namespace is refused."""
+    """Runbook step 7: GAP_REHEARSAL_* exports reach deploy and ingest through Task, the
+    rehearsal airgap.env does not leak into the installed workspace, and a live namespace is refused."""
     from tests.helpers_airgap import (
         copy_gap_tools,
         gap_release_key,
@@ -641,9 +621,8 @@ def test_task_pipeline_carries_the_gap_rehearsal_declaration_to_every_writing_st
 
 
 def _gap_pipeline_tree(pipe_tree, airgap_env: str, *, dryrun: bool):
-    """A signed gap bundle in a Task-driven workspace whose every cluster and
-    registry client records its arguments in tool.log; returns (task, log,
-    operator environment)."""
+    """A signed gap bundle in a Task workspace whose clients log their args to tool.log;
+    returns (task, log, operator environment)."""
     from tests.helpers_airgap import (
         copy_gap_tools,
         gap_release_anchor,
@@ -658,9 +637,7 @@ def _gap_pipeline_tree(pipe_tree, airgap_env: str, *, dryrun: bool):
     copy_gap_tools(pipe_tree)
     write_git_identity_stub(pipe_tree, IMAGE_SHA)
     log = pipe_tree / "tool.log"
-    # Stage 1 (validate) reads the Secret keys and the OpenObserve
-    # credentials deploy reads; the namespace has them, so a run reaches the
-    # stage this test is about.
+    # The namespace has the Secret keys and OpenObserve credentials validate reads.
     recording = ('#!/bin/sh\nprintf \'%s %s\\n\' "${0##*/}" "$*" >> "$TOOL_LOG"\n'
                  '[ "$*" = \'config current-context\' ] && echo rehearsal-ctx\n'
                  'case "$*" in *"get secret openobserve-credentials "*jsonpath=*) printf %s VGVzdC1wYXNzMQ== ;;\n'
@@ -720,11 +697,8 @@ _FILE_DECLARATIONS = {
 @pytest.mark.parametrize("dryrun", [True, False], ids=["dry-run", "live"])
 @pytest.mark.parametrize("declared", list(_FILE_DECLARATIONS))
 def test_task_pipeline_ignores_a_gap_stage_exported_from_airgap_env(pipe_tree, declared, dryrun):
-    """pipeline.sh sources airgap.env, so an `export GAP_*=` line there would
-    reach every stage's process environment. Stage declarations come from the
-    operator's process environment only: the file's export is ignored, the
-    undeclared gap bundle is refused at the first writing stage, and no client
-    makes a write call (no push, no namespace, no apply, no upgrade)."""
+    """pipeline.sh sources airgap.env, but stage declarations come from the process env only:
+    the file's export is ignored and the undeclared gap bundle is refused before any write call."""
     from tests.helpers_airgap import installed_workspace
 
     task, log, operator = _gap_pipeline_tree(pipe_tree, _LIVE_WORKSPACE_ENV + _FILE_DECLARATIONS[declared],
@@ -746,9 +720,8 @@ def test_task_pipeline_ignores_a_gap_stage_exported_from_airgap_env(pipe_tree, d
 
 
 def test_task_pipeline_operator_rehearsal_wins_over_a_promotion_exported_from_airgap_env(pipe_tree):
-    """The file's export is ignored, not merged: the operator's declared
-    rehearsal runs as a rehearsal (not refused as 'both declared'), and the
-    file's promotion identity reaches no stage."""
+    """The file's export is ignored, not merged: no 'both declared' refusal; its identity
+    reaches no stage."""
     from tests.helpers_airgap import installed_workspace
 
     task, _log, operator = _gap_pipeline_tree(
@@ -767,13 +740,9 @@ def test_task_pipeline_operator_rehearsal_wins_over_a_promotion_exported_from_ai
 
 
 def test_task_pipeline_runs_a_recorded_promotion_without_the_export(pipe_tree):
-    """Through `run-task.sh airgap:pipeline`: a declared promotion
-    pipeline whose deploy fails (here after load pushed the images) records
-    nothing, so the next undeclared pipeline is refused at stage 2 before any
-    push. With the promotion recorded (as a promotion deploy that rolls out
-    records it), the next undeclared pipeline runs its writing stages as that
-    promotion, and the same run with the workspace's NAMESPACE changed is
-    refused before any write."""
+    """A declared promotion whose deploy fails records nothing (next undeclared run refused at
+    stage 2); once recorded, the next undeclared run proceeds as that promotion, and a changed
+    NAMESPACE is refused before any write."""
     from tests.helpers_airgap import record_gap_promotion, release_identity
 
     task, log, operator = _gap_pipeline_tree(pipe_tree, _LIVE_WORKSPACE_ENV, dryrun=False)

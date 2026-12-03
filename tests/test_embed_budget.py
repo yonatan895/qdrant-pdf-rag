@@ -1,26 +1,8 @@
-"""Worst-case embedded-string budget for the local embed server.
+"""Worst-case embedded-string budget for the local embed server (--max-model-len 4096 in
+scripts/run_local_vllm.sh), so the window cannot silently rot when constants change.
 
-The local vLLM embed server keeps --max-model-len 4096
-(scripts/run_local_vllm.sh embed branch). These hermetic tests pin the worst
-case the ingest pipeline can produce, so the window cannot silently rot when
-constants change:
-
-  - the real chunker on a generated worst-case split shape must emit a body
-    bounded by SECTION_MAX_CHARS + SPLIT_OVERLAP_CHARS (+ separator), and the
-    test asserts the case actually reaches that bound. That is not a
-    corpus-wide cap: an oversize atomic unit (a code statement or table row)
-    is emitted whole, so the bounded-metadata check uses the longest body
-    measured on a real corpus, with a margin;
-  - build_embed_text over that body with a maximal realistic header must stay
-    inside a conservative char budget.
-
-Budget derivation: the real Qwen3-Embedding-0.6B tokenizer measured the worst
-case (a 3902-char syntax-dense body + maximal header, 4147 chars) at 2043
-tokens, about 2 chars/token, too many for a 2048 window, so the server keeps
-4096. The char budget uses a 1.9 chars/token floor, below the measured worst
-ratio, against the window minus 512 tokens of headroom:
-(4096 - 512) x 1.9 = 6809 chars.
-"""
+Qwen3-Embedding-0.6B measured the worst case (4147 chars) at 2043 tokens, too many for 2048;
+the char budget is (4096 - 512 headroom tokens) x a 1.9 chars/token floor = 6809 chars."""
 
 from __future__ import annotations
 
@@ -43,9 +25,7 @@ MIN_CHARS_PER_TOKEN = 1.9
 TOKEN_BUDGET = EMBED_WINDOW_TOKENS - TOKEN_HEADROOM
 CHAR_BUDGET = int(TOKEN_BUDGET * MIN_CHARS_PER_TOKEN)
 
-# The worst-case chunk body shape produced by _split_blocks: a block seeded
-# with the previous block's SPLIT_OVERLAP_CHARS tail, then filled up to
-# SECTION_MAX_CHARS, joined by the paragraph separator.
+# _split_blocks' worst body: an overlap-seeded block filled to SECTION_MAX_CHARS.
 SEPARATOR_LEN = 2  # "\n\n"
 MAX_BODY_CHARS = SECTION_MAX_CHARS + SPLIT_OVERLAP_CHARS + SEPARATOR_LEN
 # Longest stored body measured on a real corpus, with a 15% margin: atomic
@@ -53,8 +33,7 @@ MAX_BODY_CHARS = SECTION_MAX_CHARS + SPLIT_OVERLAP_CHARS + SEPARATOR_LEN
 OBSERVED_MAX_BODY_CHARS = 4594
 BODY_MARGIN = 1.15
 
-# Maximal REALISTIC header fields (real manual shapes, not adversarial):
-# product + version + doc_id line, a long title, a deep heading path.
+# Maximal realistic (not adversarial) header fields, in real manual shapes.
 PRODUCT = "z/OS"
 VERSION = "3.2"
 DOC_ID = "SA23-1380-70"
@@ -71,18 +50,14 @@ _UNIT = (
 
 
 def _syntax_dense(length: int) -> str:
-    """Single-paragraph syntax-dense filler: JCL/parmlib-like tokens with
-    punctuation — the tokenizer-entropy worst case, not prose. No blank
-    lines, so _BLANK_SPLIT_RE keeps it as one paragraph."""
+    """JCL-like filler, the tokenizer-entropy worst case; no blank lines, so one paragraph."""
     repeated = _UNIT * (length // len(_UNIT) + 1)
     return repeated[:length].rstrip()
 
 
 def _write_worst_case_pdf(path: Path) -> Path:
-    """Two pages sized to force _split_blocks into its worst shape. Textboxes
-    wrap within the page; single-point insert_text would clip long lines."""
-    # para1 (3000) accumulates alone; para2 at exactly SECTION_MAX_CHARS
-    # forces a flush of para1 and a seeded block of tail(400) + "\n\n" + para2.
+    # para1 (3000) accumulates alone; para2 at SECTION_MAX_CHARS flushes it and seeds a block of
+    # tail(400) + "\n\n" + para2. Textboxes wrap; single-point insert_text would clip long lines.
     paras = [_syntax_dense(3000), _syntax_dense(SECTION_MAX_CHARS)]
 
     doc = pymupdf.open()
@@ -128,15 +103,13 @@ def test_worst_case_embed_text_fits_the_embed_window_budget(tmp_path: Path):
         f"worst-case embed text is {len(embed_text)} chars; budget is "
         f"{CHAR_BUDGET} ({TOKEN_BUDGET} tokens at {MIN_CHARS_PER_TOKEN} chars/token)."
     )
-    # The contextual prefix is capped at context_max_chars, so header + max
-    # prefix + worst body must fit too.
+    # The contextual prefix is capped at context_max_chars: header + max prefix + body must fit.
     with_prefix = build_embed_text(
         PRODUCT, VERSION, DOC_ID, TITLE, HEADING_PATH, body,
         context="x" * Settings(_env_file=None).context_max_chars,
     )
     assert len(with_prefix) <= CHAR_BUDGET
-    # title and heading_path are bounded at ingest, so metadata at both bounds
-    # plus the max prefix must fit over the measured real-corpus body too.
+    # Ingest bounds title and heading_path: both at their bound, over the real-corpus body.
     from mainframe_rag.ingest.chunk import HEADING_PATH_MAX_CHARS
     from mainframe_rag.ingest.ibm_pdf import TITLE_MAX_CHARS
 

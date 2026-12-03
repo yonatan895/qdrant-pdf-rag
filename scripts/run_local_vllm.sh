@@ -1,12 +1,8 @@
 #!/usr/bin/env sh
-# Run a local vLLM OpenAI-compatible server using Docker with NVIDIA GPU pass-through.
-# Launch flags (GPU memory, context window, runner/eager shape) resolve from
-# `mainframe_rag.serve` Budget profiles (default LOCAL_RT_8GB, tuned for
-# consumer 8GB cards); explicit GPU_MEM / MAX_LEN / SEQS / ROLE in the
-# environment always win. The container also runs under a host-RAM cap
-# (HOST_MEM_MB, default from the Budget profile) and refuses to start when the
-# host cannot fit it. Run via `sh scripts/tools/run-task.sh local:llm`, `local:embed` or `local:rerank` so BUDGET_PYTHON points
-# at the project venv.
+# Run a local vLLM OpenAI-compatible server in Docker with NVIDIA GPU pass-through.
+# Launch flags resolve from `mainframe_rag.serve` Budget profiles (default LOCAL_RT_8GB);
+# GPU_MEM / MAX_LEN / SEQS / ROLE / HOST_MEM_MB in the environment win. Run via run-task.sh
+# local:llm, local:embed or local:rerank so BUDGET_PYTHON points at the project venv.
 
 set -eu
 
@@ -14,7 +10,6 @@ MODEL="${MODEL:-google/gemma-4-E4B-it-qat-mobile-ct}"
 PORT="${PORT:-8000}"
 IMAGE="${VLLM_IMAGE:-vllm/vllm-openai:v0.28.0}"
 
-# The startup banner follows Budget resolution: it reports the resolved values.
 
 if command -v docker >/dev/null 2>&1; then
     RUNTIME="docker"
@@ -41,10 +36,8 @@ else
     SERVED_TARGET="${MODEL}"
 fi
 
-# Budget (src/mainframe_rag/serve) is the single source of truth for launch
-# flags. The run-task entries pass ROLE; direct invocations derive it from the
-# model name. --check-pack refuses a co-resident pack that does not fit here,
-# not at the second server's startup.
+# Budget (src/mainframe_rag/serve) owns launch flags; direct invocations derive ROLE from the
+# model name. --check-pack refuses a co-resident pack that does not fit, before startup.
 ROLE="${ROLE:-}"
 if [ -z "${ROLE}" ]; then
     case "${MODEL} ${MODEL_NAME} ${TASK:-}" in
@@ -69,7 +62,6 @@ eval "${BUDGET_OUT}"
 : "${BUDGET_MAX_LEN:?serving-budget resolve did not emit BUDGET_MAX_LEN}"
 : "${BUDGET_RUNNER:?serving-budget resolve did not emit BUDGET_RUNNER}"
 : "${BUDGET_SEQS:?serving-budget resolve did not emit BUDGET_SEQS}"
-# Explicit environment wins over Budget resolution (operator override rule).
 GPU_MEM="${GPU_MEM:-${BUDGET_GPU_MEM}}"
 MAX_LEN="${MAX_LEN:-${BUDGET_MAX_LEN}}"
 SEQS="${SEQS:-${BUDGET_SEQS}}"
@@ -125,7 +117,6 @@ echo " Host RAM cap:      ${HOST_MEM_MB} MiB (no swap)"
 echo " Container Image:   ${IMAGE}"
 echo "============================================================"
 
-# vLLM serve expects the model path/name as the first positional argument.
 set -- "${SERVED_TARGET}" \
     --gpu-memory-utilization "${GPU_MEM}" \
     --max-model-len "${MAX_LEN}" \
@@ -137,12 +128,9 @@ if [ "${SERVED_TARGET}" = "/model" ]; then
     set -- "$@" --served-model-name "${MODEL_NAME}"
 fi
 
-# Serving shape comes from Budget; model-family parser flags stay name-based.
 # vLLM v0.28.0 replaced --task with the pooling runner plus embed converter.
-# Batched tokens follow the Budget window to bound the memory-profiling peak
-# (tests/test_embed_budget.py); eager mode keeps the torch.compile/CUDA-graph
-# workspace out of the 8GB co-residency budget. A MAX_LEN override does not
-# raise the batched cap: erring small is the safe side.
+# Batched tokens follow the Budget window to bound the memory-profiling peak, and eager mode
+# keeps the CUDA-graph workspace out of the 8GB budget; a MAX_LEN override does not raise it.
 if [ "${BUDGET_RUNNER}" = "pooling" ]; then
     set -- "$@" --runner "${BUDGET_RUNNER}"
     if [ "${BUDGET_CONVERT}" != "none" ]; then
@@ -155,9 +143,7 @@ fi
 if [ "${BUDGET_EAGER:-0}" = "1" ]; then
     set -- "$@" --enforce-eager
 fi
-# vLLM prefix caching (KV reuse across shared prompt prefixes): resolved
-# from the Budget profile, off unless the profile enables it. Measure the
-# hit rate before enabling it in any profile.
+# Off unless the Budget profile enables it; measure the hit rate before enabling it anywhere.
 if [ "${BUDGET_PREFIX_CACHE:-0}" = "1" ]; then
     set -- "$@" --enable-prefix-caching
 else
@@ -183,7 +169,7 @@ case "${MODEL} ${MODEL_NAME} ${TASK:-}" in
         ;;
 esac
 
-# Prepend runtime arguments as an argv vector; local paths may contain spaces.
+# An argv vector: local paths may contain spaces.
 set -- --gpus all -p "${PORT}:${PORT}" \
     -v "${HF_CACHE_DIR}:/root/.cache/huggingface" \
     --memory="${HOST_MEM_MB}m" --memory-swap="${HOST_MEM_MB}m" \
@@ -191,14 +177,13 @@ set -- --gpus all -p "${PORT}:${PORT}" \
 if [ -n "${ABS_MODEL_DIR}" ]; then
     set -- -v "${ABS_MODEL_DIR}:/model:ro" "$@"
 fi
-# Forward the token by environment name, never by value on argv.
+# By environment name, never by value on argv.
 if [ -n "${HF_TOKEN:-}" ]; then
     set -- -e HF_TOKEN "$@"
 fi
 if [ -t 0 ]; then
     set -- -it "$@"
 fi
-# Optional container name; unset keeps the container anonymous.
 if [ -n "${CONTAINER_NAME:-}" ]; then
     set -- --name "$CONTAINER_NAME" "$@"
 fi

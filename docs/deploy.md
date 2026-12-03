@@ -1105,7 +1105,13 @@ cannot schedule on one node — proven).
   deletes the data-collection snapshots of named retained builds (a
   dry-run plan unless `--execute`; control-collection snapshots are
   listed as retained and never deleted; rules in
-  [retained generations](ingest.md#retained-generations)).
+  [retained generations](ingest.md#retained-generations));
+  `sh scripts/airgap/generations.sh dispose --build-id <uuid> [--keep N]
+  [--allow-below-keep] [--execute --plan-digest <digest> --recovery-ref <ticket>]`
+  disposes of one superseded build's data ([data disposal](ingest.md#data-disposal);
+  without `--execute` the module's dry run, which prints the plan and its
+  `PLAN DIGEST`; with `--execute` a short serving outage,
+  [below](#data-disposal-launcher)).
   It runs the ingest Job's template as Job `generations` (chart value
   `ingest.generations.args`, rendered by `map_values.py --generations-arg`):
   the same packed image by digest, Qdrant writer key by Secret reference,
@@ -1130,22 +1136,83 @@ cannot schedule on one node — proven).
   is the listing or plan, once at the end. With `--execute` it passes the
   bastion login name as `--operator` for the audit record; a login name
   with a control character refuses the run, any other unusable name is left
-  out with a warning and the record names the pod's uid. No reader stop:
-  snapshots are never served. `AIRGAP_DRYRUN=1` only renders and prints the
-  cluster calls; without it, the module's own dry run still runs as a Job.
-  The Job requests the ingest Job's `INGEST_*` resources. There is no task
-  entry for it; run the script. The module's data disposal (`dispose`,
-  [data disposal](ingest.md#data-disposal)) has no site path: the script
-  refuses it by name, and the chart template and `map_values.py` accept
-  only `list` or `dispose-snapshots` as the first argument (the word
-  after another subcommand is an argument error in the module). Data
-  disposal therefore runs only as the module CLI on a host that mounts the
-  ingest work volume; its site launcher (agent image check, scale to 0,
-  Job, restore) is #1373 PR 4. Required order when it is used: the agent
-  release that refuses tombstoned builds is deployed on every replica
-  first, then the agent is scaled to 0, then the disposal runs. An older
-  agent keeps serving a build that is being retired and reports a retired
-  one as 503.
+  out with a warning and the record names the pod's uid. `list` and
+  `dispose-snapshots` need no reader stop: snapshots are never served.
+  `AIRGAP_DRYRUN=1` only renders and prints the cluster calls; without it,
+  the module's own dry run still runs as a Job. The Job requests the ingest
+  Job's `INGEST_*` resources. There is no task entry for it; run the
+  script. The chart template and `map_values.py` accept only `list`,
+  `dispose-snapshots` or `dispose` as the first argument.
+  - <a id="data-disposal-launcher"></a>**Data disposal (`dispose --execute`)
+    is the reader-stop path.** `dispose` takes exactly one `--build-id`;
+    `--execute` needs `--plan-digest` (the dry run's `PLAN DIGEST`) and
+    `--recovery-ref`, each once, also when it resumes an interrupted
+    disposal; `--readers-stopped` and `--progress` are never the
+    operator's. Before anything changes it needs this release's packed
+    MANIFEST (without one it refuses: nothing would be proven), verifies the
+    ingest and agent images in the registry, and refuses unless the agent
+    container of `deployment/rag-agent` is exactly
+    `<registry>/qdrant-pdf-rag-agent@<the verified digest>`, the Deployment is
+    not paused and, when it has replicas, every current replica runs that
+    digest (`check_pod_images.py`). That digest is the agent of the same
+    signed release as the Job's image, whose module refuses `--execute`
+    unless its readers refuse a tombstoned build, so the agent that comes
+    back refuses a `retiring` build if the disposal stops half-way. The
+    launcher must therefore come from the release the agent runs: an agent of
+    any other release, older or newer, refuses (run the disposal with the
+    deployed release's launcher; never downgrade the agent for it). Then,
+    in one patch conditional on the version it read, it records the replica
+    count and the proven image as the annotations
+    `mainframe-rag/disposal-prior-replicas` and
+    `mainframe-rag/disposal-agent-image` on `deployment/rag-agent` and
+    scales it to 0, waits up to 600 s until no `app=rag-agent` pod is left
+    (terminating ones included), renders the Job again with
+    `--readers-stopped <UTC time of that observation>`, checks the agent is
+    still held at 0, and runs the Job. Afterwards it always deletes the Job
+    if it has not finished (bounded; the next run resumes from the
+    tombstone) and then puts the recorded count back and removes the record
+    in one patch, waits for the rollout and checks the running digest. This
+    runs on success, on a refusal, on the 3600 s wait timing out, on any
+    failure after the trap is armed and on INT, TERM, HUP or PIPE (a stdout
+    reader that went away) of the script; a second Ctrl-C does not cut the
+    restore short. When that delete is accepted (the Job is gone or marked
+    for deletion) but its pod is not seen to stop within the bound, the agent
+    is restored with a warning: it is the proven reader-aware image. When the
+    delete request itself fails (the Job is still present and unmarked, or
+    unreadable), the agent stays at 0 with its record and the script exits 1
+    with the delete command, as a rerun does while that Job is unfinished. A failed restore exits
+    non-zero with the exact patch to run and keeps the record. A killed
+    script (`kill -9`, a lost bastion) leaves the agent at 0 and the record
+    in the cluster: a rerun of the same command refuses while that
+    `job/generations` is unfinished and leaves the agent down (the Job may
+    still delete), and after it has ended finishes the disposal and restores
+    the recorded count; a recorded count is never overwritten by the 0 it
+    finds. A rerun that refuses for another reason (an ingest running, a
+    registry read failing) restores the agent when its template is still
+    the recorded image; a changed template is not restored by the script
+    (rerun the disposal with the launcher of the release now deployed, which
+    proves it again). The record is honoured only while the agent is held at
+    0: next to a live replica count it is stale and never applied (a run
+    that refuses leaves the live count; the next stop records the live count
+    over it). The dry run warns when the agent is held by an interrupted
+    disposal. **Expected outage:** the agent serves nothing from the scale
+    to 0 until the restored replicas are ready again, so schedule
+    `dispose --execute` as a short serving outage. In the Kind
+    release-verification lane (three agent replicas, a kept build of a few
+    points) a run was about 18 s from the scale to 0 to every replica ready,
+    mostly the restored agent's readiness; the Job itself took a few
+    seconds, and a run the Job refused held the agent down as long. That is a lane observation, not a site figure: at the site the
+    outage also covers draining the agent pods, the Job pod start, the seal
+    check of each kept build (one full scan with vectors, which grows with
+    its points), the deletes and the rollout at the site's replica count.
+    Known limits: something else that scales the agent during the
+    Job (a deploy, a GitOps controller with self-heal) is not prevented,
+    only detected before the Job starts. Only the launcher's own restore is
+    bound to the proven image: `deploy.sh` does not check the record or an
+    unfinished `job/generations`, so a deploy of another release during the
+    Job brings back whatever agent it deploys, at its own replica count. An older agent (before the
+    reader-aware release) keeps serving a build that is being retired and
+    reports a retired one as 503, which is why the launcher refuses it.
 - First-party pods (agent, the oauth-proxy sidecar, the ingest Job, OpenObserve, otelcol)
   declare their own hardening so it does not depend on `restricted-v2`
   alone (issue #585): pod `runAsNonRoot: true` and

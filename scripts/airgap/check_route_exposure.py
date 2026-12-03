@@ -1,39 +1,9 @@
 #!/usr/bin/env python3
-"""Fail-closed Route exposure checks for the optional console
-and the optional Open WebUI front end (ADR-0007 R3).
+"""Fail-closed Route exposure checks for the optional console and Open WebUI (ADR-0007 R3).
 
-  inventory NAMESPACE enabled|disabled SERVICE...   (stdin: Route list JSON)
-      Pre-mutation. Refuses when any Route other than the chart-owned
-      `rag-agent` Route backs a protected Service (the unauthenticated agent
-      HTTP port or Qdrant), or when the owned Route carries backends the
-      release will not own. Prints `owned-route-present` when `rag-agent`
-      exists so the caller can retire it before mutation when disabled.
-  classify NAMESPACE CA_FILE SERVICE...              (stdin: Route list JSON)
-      Deployment preflight classifies the existing owned Route against the
-      OAuth contract. Prints `owned-route-incompatible` for an owned Route
-      to retire before release work, or `owned-route-present` to retain it.
-  verify NAMESPACE CA_FILE                           (stdin: one Route JSON)
-      After the release. The live Route must be the OAuth contract: Service
-      rag-agent, targetPort oauth, reencrypt, HTTP redirected, destination CA
-      equal to the generated bundle, no alternate backends.
-  verify-openwebui NAMESPACE CA_FILE HOST            (stdin: one Route JSON)
-      After the release. The live `rag-openwebui` Route must be its contract:
-      Service rag-openwebui, targetPort https, reencrypt, HTTP redirected,
-      the configured host, destination CA equal to the generated bundle, no
-      alternate backends.
-
-`--openwebui=enabled|disabled[:CA_FILE:HOST]`, given before the subcommand's
-arguments of inventory/classify, adds the front end: `rag-openwebui` is then
-always a protected Service (only its own owned Route may back it, whatever
-either selection), and the owned `rag-openwebui` Route prints
-`openwebui-route-present`, or `openwebui-route-incompatible` when enabled
-with a CA and host and the live Route differs from its contract.
-
-Input is `kubectl get ... -o json`; it can carry TLS material for custom host
-certificates, so only fixed fields are read and no value is ever echoed except
-a validated Kubernetes name. The caller must reject a failed kubectl command
-first (empty or malformed input is a refusal, not an empty inventory).
-"""
+[--openwebui=enabled|disabled[:CA_FILE:HOST]] inventory NS enabled|disabled SVC... | classify NS
+CA_FILE SVC... | verify NS CA_FILE | verify-openwebui NS CA_FILE HOST. stdin is kubectl JSON that
+may hold TLS keys: only fixed fields are read, only validated names echoed; empty is a refusal."""
 import json
 import re
 import sys
@@ -92,7 +62,9 @@ def _backends(spec):
 
 
 def inventory(document, namespace, mode, protected, ca_text=None, openwebui=None):
-    """`openwebui` is None (front end not considered) or (mode, ca_text, host)."""
+    """Refuse any non-owned Route backing a protected Service, or owned-Route backends the release
+    will not own; return the owned Routes' state lines (present/incompatible). `openwebui` is
+    None (front end not considered) or (mode, ca_text, host); rag-openwebui is then protected."""
     owned_state = ''
     owui_state = ''
     if openwebui is not None:

@@ -199,14 +199,8 @@ def mr_pipeline_for(api: Api, pipeline: dict, owner: int, sha: str) -> bool:
 
 def find_pipeline(api: Api, project: int, sha: str) -> tuple[int, dict, str] | str | None:
     """(project id, pipeline, how it was chosen); a str is why it must still wait.
-
-    While a merge request containing this commit is open, only a merge request
-    pipeline answers: if GitLab has not created one for this commit yet, wait,
-    never fall back to the branch pipeline (it ran only the selected lanes;
-    the merge request pipeline runs every lane). With no open merge
-    request, the commit's newest pipeline answers, so a closed merge request's
-    older pipeline never hides a newer branch pipeline.
-    """
+    While an MR on the commit is open only its MR pipeline answers (wait; the branch pipeline ran
+    only the selected lanes); otherwise the newest pipeline answers, never an older closed MR's."""
     found = [p for p in api.pages(f'/projects/{project}/pipelines',
                                   {'sha': sha, 'order_by': 'id', 'sort': 'desc'})
              if p.get('source') != 'parent_pipeline']
@@ -325,10 +319,8 @@ def artifact_json(api: Api, project: int, job_id: int, name: str) -> dict:
 
 def lane_selection(api: Api, snap: Snapshot) -> tuple[list[str], list[str]]:
     """(problems, NOT RUN lanes) for a branch pipeline, from the select job's artifacts.
-
-    The child must hold every job of lanes.yml and every job the manifest's lanes
-    map to, so a lane dropped between the two is missing, never silently absent.
-    """
+    The child must hold every job of lanes.yml and of the manifest's lanes, so a dropped lane is
+    missing."""
     select = [r for r in snap.rows if not r.via and r.name == SELECT_JOB and not r.bridge]
     if not select:
         return [f'expected job {SELECT_JOB} did not run'], []
@@ -399,10 +391,8 @@ def failing_tests(api: Api, row: Row, bound: int) -> None:
 
 
 def verdict(api: Api, pipeline: dict, snap: Snapshot, bound: int) -> tuple[list[str], list[str]]:
-    """(problems, NOT RUN lanes) for a finished pipeline.
-
-    Problems mean FAILED; else NOT RUN lanes mean PASSED-UNVERIFIED; else PASSED.
-    """
+    """(problems, NOT RUN lanes) for a finished pipeline: problems mean FAILED; else NOT RUN
+    lanes mean PASSED-UNVERIFIED; else PASSED."""
     problems = list(snap.problems)
     for label, _, status, count in snap.pipelines:
         if count == 0:

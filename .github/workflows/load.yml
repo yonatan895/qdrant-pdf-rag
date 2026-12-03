@@ -37,16 +37,8 @@ jobs:
           python3 scripts/review_tooling.py profile --base "$BASE_SHA" --head "$EXECUTION_SHA"
           --out "$RUNNER_TEMP/dispatch-manifest.json" --github-output "$GITHUB_OUTPUT"
 
-  # Load tier (tests/test_load_tier.py, `sh scripts/tools/run-task.sh qa:load`): the same
-  # composition developers run locally — real PDFs -> real hash-mode ingest
-  # into docker Qdrant (images.txt pin) -> real uvicorn agent plus the
-  # deterministic mock LLM over loopback. Asserts absolute contracts under
-  # concurrency (zero errors, SSE integrity, citation parity, Server-Timing
-  # presence, fixed error shapes); never cross-environment comparisons.
-  # Hash mode needs no model weights, so unlike the sim job there is no
-  # BM25 fetch. Fail-closed like sim: missing docker, a skip, or zero
-  # passes must fail, not go green.
-  # GitHub-only: air-gap GitLab runners cannot pull Docker Hub (AGENTS.md).
+  # Load tier (tests/test_load_tier.py): absolute contracts under concurrency, never
+  # cross-environment comparisons. GitHub-only: GitLab runners cannot pull Docker Hub.
   load:
     needs: select
     if: >-
@@ -66,8 +58,6 @@ jobs:
           sh scripts/tools/install-task.sh
       - name: docker must be present (the tier raises without it — no docker must fail here)
         run: docker version
-      # Explicit preparation (verification never installs): the tier runs
-      # on the explicitly prepared .venv/bin/python.
       - run: python scripts/prepare_python.py --venv .venv --wheelhouse .tools/python-wheels/dev --connected --download-workers 8
         timeout-minutes: 4
       - run: sh scripts/tools/install-helm.sh

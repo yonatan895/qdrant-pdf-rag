@@ -1,8 +1,4 @@
-"""Unit tests for agent/metrics.py: lifecycle and request counters.
-
-Setup tests pin idempotency and the disabled path. Hermetic request tests
-exercise cumulative Prometheus counters through the application lifespan.
-"""
+"""Unit tests for agent/metrics.py: lifecycle and request counters."""
 
 import pytest
 
@@ -20,12 +16,7 @@ def test_setup_metrics_disabled_and_idempotent():
     assert metrics_mod.setup_metrics(True) is first
 
 
-# Endpoint mapping
-
-
 def test_endpoint_for_path():
-    """Only the four documented endpoints are counted; everything else
-    (including probes, scrapes, console shell and unknown paths) is not."""
     for path, want in (
         ("/v1/search", "search"),
         ("/v1/search/", "search"),
@@ -40,9 +31,6 @@ def test_endpoint_for_path():
         ("/", None),
     ):
         assert metrics_mod.endpoint_for_path(path) == want, path
-
-
-# Hermetic instruments
 
 
 def _hermetic_instruments(monkeypatch):
@@ -104,9 +92,6 @@ def test_record_request_noop_when_disabled_and_clamps_bad_values(monkeypatch):
     assert sum(p.count for p in _points(reader, "rag.request.duration")) == 1
 
 
-# Endpoint behavior
-
-
 def _hit():
     return agent_hit()
 
@@ -161,8 +146,7 @@ def test_search_success_records_ok_series(client):
     body = _assert_series_increments(
         client, labels, lambda: client.post("/v1/search", json={"query": "IEA500I SECRETXYZ"}), 200
     )
-    # Cardinality law: the query text that triggered the request must never
-    # become a label value in the exposition.
+    # Cardinality law: query text never becomes a label value.
     assert "SECRETXYZ" not in body
 
 
@@ -338,8 +322,7 @@ def test_broken_metrics_instrument_does_not_break_request(outcome_client, monkey
 
 
 def test_answer_not_configured_records_once(client, monkeypatch):
-    """The pre-retrieval model gate records exactly one terminal
-    observation (the error handler owns it; the route must not double)."""
+    # The error handler owns the observation; the route must not record it again.
 
     def _boom(_settings):
         raise RuntimeError("LLM_BASE_URL is unset")
@@ -352,8 +335,7 @@ def test_answer_not_configured_records_once(client, monkeypatch):
 
 
 def test_record_request_failure_log_leaks_no_exception_text(monkeypatch, caplog):
-    """A metrics fault is swallowed (fail-open) and its debug log carries the
-    error type only, never the exception message."""
+    # A metrics fault is swallowed (fail-open).
     import logging
     import types
 

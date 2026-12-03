@@ -1,24 +1,8 @@
 """Filesystem-backed mock z/OS backend for the FTP bridge (test-only).
 
-A fixture directory stands in for a mainframe so the full bridge stack
-(framing, tools, caps, error mapping) runs with no network.
-`MockFTPSession` duck-types the ftplib surface `bridge.py` uses.
-
-Layout (built by scripts/init_mock_zos.py, never committed):
-    root/
-      datasets/USER.PARMLIB          # sequential dataset → file
-      datasets/USER.JCL/             # PDS → directory, members are files
-        JOBCARD.jcl
-      uss/u/ops/report.txt
-      jobs/jobs.json                 # [{job_id, name, owner, status, return_code,
-                                     #   spool: {id: file}, spool_dds: {id: ddname}}]
-      jobs/spool/JOB00023.2
-
-Static jobs only (deterministic content for golden assertions). SITE
-FILETYPE=JES toggles JES mode; JESOWNER/JESJOBNAME/JESSTATUS filter the
-listing. Unknown paths raise 550 exactly like the wire. Read-only by
-construction: no write method exists on this class.
-"""
+`MockFTPSession` duck-types the ftplib surface `bridge.py` uses over a fixture
+tree built by scripts/init_mock_zos.py (datasets/, uss/, jobs/jobs.json,
+jobs/spool/). Unknown paths raise 550 like the wire; no write method exists."""
 
 from __future__ import annotations
 
@@ -34,7 +18,6 @@ _CHUNK = 8192
 
 
 class _MockDataConn:
-    """In-memory data connection: `recv` serves the payload in chunks."""
 
     def __init__(self, payload: bytes) -> None:
         self._payload = payload
@@ -80,7 +63,6 @@ class MockFTPSession:
         raise ftplib.error_perm("500 Unknown command")
 
     def _site(self, args: str) -> str:
-        # SITE args arrive as KEY=value (no space): JESOWNER=*, FILETYPE=JES.
         key, eq, value = args.partition("=")
         if not eq:
             key, _, value = args.partition(" ")
@@ -97,8 +79,7 @@ class MockFTPSession:
         return "200 ok"
 
     def transfercmd(self, cmd: str, rest: Any = None) -> _MockDataConn:
-        # Text reads only (the bridge sends TYPE A first); no retrbinary,
-        # which would switch to TYPE I on a real server.
+        # No retrbinary: it would switch a real server to TYPE I.
         self.commands.append(cmd)
         _, _, arg = cmd.partition(" ")
         return _MockDataConn(self._read_bytes(arg.strip()))
@@ -220,8 +201,7 @@ class MockFTPSession:
 
 
 def mock_session_factory(root: str | Path) -> Callable[[FTPConfig], MockFTPSession]:
-    """Connect factory for __main__ --mock: ignores credentials (there is
-    no wire to authenticate) and roots every session at the fixture dir."""
+    """Connect factory for --mock: ignores credentials, roots sessions at the fixture dir."""
     root_path = Path(root)
 
     def _open(_config: FTPConfig) -> MockFTPSession:

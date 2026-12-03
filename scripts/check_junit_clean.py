@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
 """Fail unless a pytest JUnit report shows executed tests and no skip/xfail/failure.
 
-Offline GitLab gate: the exit status of pytest alone lets skipped
-and xfail-laden runs pass silently. This reuses the GitHub evidence producer's
-counting rule (`ci_evidence.junit_bytes`: pytest writes xfail as <skipped>), so
-both CIs reject the same reports. It never grants acceptance by itself.
+Offline GitLab gate (pytest's exit status lets skip/xfail pass); reuses ci_evidence.junit_bytes'
+counting rule so both CIs reject the same reports. It never grants acceptance by itself.
 """
 from __future__ import annotations
 

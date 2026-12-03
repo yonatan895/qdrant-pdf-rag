@@ -1,21 +1,9 @@
 #!/usr/bin/env python3
-"""Shared single-image config/layer validation for archive and registry stages.
+"""Single-image OCI validation shared by pack, load and the SBOM inventory.
 
-Stage callers own registry access and fixed diagnostics. Exit 3 means archive
-manifest checksum mismatch, 4 invalid single-image structure, 5 image mismatch,
-6 an archive blob that differs from its descriptor.
-
-Bundle image members are `oci-archive` tars. `read_archive` is the one
-reader of that layout for pack, load and the SBOM inventory: `oci-layout`
-version, an `index.json` naming exactly one single-image manifest, and every
-manifest, config and layer blob present once with the size and sha256 its
-descriptor names. The manifest bytes are the registry's (pack copies with
-`--preserve-digests`), so the archive digest is the platform manifest digest.
-
-The dev kit ships its image as an OCI layout directory instead (the
-transfer rule forbids archives): `read_layout` runs the same reader over the
-directory's regular files and refuses links and other special files.
-"""
+Exit 3: archive manifest checksum mismatch; 4: invalid single-image structure; 5: image mismatch;
+6: an archive blob differs from its descriptor. Manifest bytes are the registry's (pack copies with
+`--preserve-digests`), so the archive digest is the platform manifest digest."""
 from __future__ import annotations
 
 import hashlib
@@ -34,11 +22,9 @@ IMAGE_MANIFEST_TYPES = frozenset({
     "application/vnd.oci.image.manifest.v1+json",
     "application/vnd.docker.distribution.manifest.v2+json",
 })
-# Config and layer media types are part of the same family as the manifest.
-# A registry that rejects OCI manifests makes skopeo convert
-# on push; a member whose own descriptors disagree must be refused before any
-# bytes are pushed. Compressed and plain tar layers are accepted; zstd is not,
-# because pack never produces it and the site's skopeo support is unverified.
+# Config and layer types must be the manifest's family: skopeo converts on push to a registry that
+# rejects OCI, so a self-inconsistent member is refused before any push. No zstd: pack never makes
+# it and the site's skopeo support is unverified.
 CONFIG_MEDIA_TYPES = {
     "application/vnd.oci.image.manifest.v1+json": "application/vnd.oci.image.config.v1+json",
     "application/vnd.docker.distribution.manifest.v2+json": "application/vnd.docker.container.image.v1+json",

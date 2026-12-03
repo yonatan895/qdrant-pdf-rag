@@ -1,24 +1,8 @@
-"""Read-only GitLab gateway (ADR-0010, ADR-0014).
+"""Read-only GitLab gateway (ADR-0010, ADR-0014), run as `python -m mainframe_rag.gateways.gitlab`.
 
-An MCP server on the agent image, run as `python -m mainframe_rag.gateways.gitlab`.
-It reads one GitLab instance through REST v4 with one team token (a group
-access token holding `read_api` and at most `read_repository`, ADR-0014 E4),
-looked up through a `GitLabTokenProvider`. It never writes:
-
-- `GitLabClient` issues GET only (`UpstreamClient` with GET alone allowed, no
-  redirects, no proxy environment, a byte cap, the configured origin and
-  `/api/v4` prefix only);
-- at start-up `check_token_scopes` reads `personal_access_tokens/self` and
-  refuses to serve unless the token is active and holds only allowed scopes;
-- every project is checked against the group and project allowlists before
-  any call, and again by the `path_with_namespace` GitLab returns; every
-  later call uses the numeric id that check resolved.
-
-Callers authenticate in one of two modes (`GITLAB_AUTH_MODE`): `oidc` (the
-default, ADR-0010's caller verification with a single-audience token, fixed
-here) or `bearer` (ADR-0014's named exception: one shared secret held by
-Open WebUI). Contract: docs/team-tools.md#gitlab-gateway.
-"""
+GET-only REST v4 with one team token whose scopes are checked at start-up; every
+project is checked against the allowlists before any call and again by the path
+GitLab returns. Contract: docs/team-tools.md#gitlab-gateway."""
 
 from __future__ import annotations
 
@@ -69,9 +53,8 @@ TOKEN_ENV: Final = "GITLAB_TOKEN"
 AUTH_MODES: Final = ("oidc", "bearer")
 API_PREFIX: Final = "/api/v4"
 
-# The only scopes the team token may hold (ADR-0014 E4). Anything else,
-# known or not, refuses start-up: an allowlist, so a scope GitLab adds later
-# is refused until reviewed.
+# The only scopes the team token may hold (ADR-0014 E4): an allowlist, so a scope
+# GitLab adds later refuses start-up until reviewed.
 REQUIRED_SCOPES: Final = frozenset({"read_api"})
 ALLOWED_SCOPES: Final = frozenset({"read_api", "read_repository"})
 
@@ -88,21 +71,14 @@ _MARKER_LOOKALIKE_RE: Final = re.compile(r"(?im)^([ \t]*)[\[\uff3b][ \t]*gateway
 NEUTRALIZED_MARKER: Final = "[neutralized-gateway-marker]"
 
 # Bearer mode (ADR-0014 D4): every Open WebUI user is the one caller
-# `service:openwebui`, so the per-caller limits are instance-wide. These
-# replace the runtime defaults for keys the configuration leaves out; oidc
-# mode keeps the runtime defaults for them.
+# `service:openwebui`, so per-caller limits are instance-wide.
 BEARER_LIMIT_DEFAULTS: Final = {"max_concurrent_per_user": 4, "rate_per_minute": 120}
 
-# Issue and merge-request descriptions and note bodies are long documents
-# (runbooks), so GitLab raises the per-string cap from 4096 to 32768
-# characters. The 128 KiB result cap holds a full field of up to three-byte
-# characters; a field of four-byte or escape-heavy characters is clipped to
-# fit (render_untrusted). Splunk keeps the shared `Limits` defaults (4096
-# characters, 64 KiB). Explicit configuration wins over both.
+# Descriptions and note bodies are long documents (runbooks): 32768 characters per
+# string, and a 128 KiB result cap that holds a full field of up to three-byte characters.
 LONG_TEXT_LIMIT_DEFAULTS: Final = {"max_field_chars": 32768, "max_result_bytes": 128 * 1024}
 
-# The fixed line after a list result that leaves rows out: it names the
-# start of the first row not shown.
+# The fixed line after a list result that leaves rows out.
 CONTINUE_LINE: Final = (
     "[gateway: {count}more {noun} not shown; call {tool} again with start={start}"
     " and the other arguments unchanged]"
@@ -217,9 +193,8 @@ def backend_from_config(config: GatewayConfig) -> GitLabBackend:
 
 
 class GitLabTokenProvider(Protocol):
-    """Which GitLab token serves a verified caller. One method, so a per-user
-    provider (ADR-0010 TD4) can replace the static one without touching the
-    tools, the client or the caller check."""
+    """Which GitLab token serves a verified caller; a per-user provider (ADR-0010 TD4)
+    can replace the static one without touching anything else."""
 
     async def token_for(self, principal: Principal) -> str: ...
 
@@ -349,10 +324,9 @@ class GitLabClient:
 
 
 async def check_token_scopes(client: GitLabClient, token: str) -> list[str]:
-    """Fail closed unless `token` is active, unrevoked, holds `read_api` and
-    holds no scope outside ALLOWED_SCOPES. A GitLab that cannot answer
-    (`personal_access_tokens/self` absent or refused) is a refusal too
-    (ADR-0010 TD4b). Returns the scopes for the start-up log."""
+    """Fail closed unless `token` is active, unrevoked, holds `read_api` and no scope
+    outside ALLOWED_SCOPES; a GitLab that cannot answer refuses too (ADR-0010 TD4b).
+    Returns the scopes for the start-up log."""
     try:
         response = await client.upstream.request(
             "GET", "/personal_access_tokens/self", headers={"PRIVATE-TOKEN": token}
@@ -391,9 +365,7 @@ def _about(size: int) -> str:
 
 
 def _redact_keys(data: bytes, start: int, keys: Sequence[tuple[int, int | None]]) -> bytes:
-    """`data` (stream offset `start`) with every byte of a key span replaced
-    by the redaction marker. A key open at the end runs to the end, short of
-    the last newline."""
+    """A key open at the end runs to the end of `data`, short of the last newline."""
     out = bytearray()
     pos = 0
     for key_start, key_end in keys:
@@ -409,20 +381,12 @@ def _redact_keys(data: bytes, start: int, keys: Sequence[tuple[int, int | None]]
 
 
 def _plain(data: bytes) -> str:
-    """Decoded log bytes as clean_text sees them, before redaction."""
     text = _ANSI_RE.sub("", data.decode("utf-8", errors="replace"))
     return "".join(c for c in text if c in "\n\t" or unicodedata.category(c) not in ("Cc", "Cf", "Cs", "Co", "Cn"))
 
 
 def _carry_free_start(before: bytes, data: bytes, *, more_before: bool) -> int:
-    """The offset of the first line start in `data` that no clean_text match
-    can run across from the text before it (`len(data)` if none). `before`
-    is the read text just before `data` (the lookbehind); `more_before`
-    says the stream went on further back. A line start is unsafe while the
-    last non-blank text before it may carry a key into the line
-    (`key_runs_on`), or while only blank text is known before it and more
-    came earlier. From a safe start, cleaning the rest on its own pairs keys
-    and values as cleaning the whole log does."""
+    """First line start in `data` no clean_text match can run into from `before` (or `len(data)`)."""
     context = _plain(before).rstrip()[-KEY_CARRY_CHARS:]
     pos = 0
     while pos < len(data):
@@ -444,17 +408,9 @@ def job_log_text(
     limits: Limits,
     keys: Sequence[tuple[int, int | None]] = (),
 ) -> str:
-    """The end of a streamed job log as whole, cleaned lines, with marker lines.
-
-    Of the last `tail_bytes` read, a partial first line is dropped (and a
-    partial last line when the read stopped early), so a cut never leaves a
-    secret fragment redaction would miss. Every kept byte inside a `keys`
-    span (the whole stream's `PrivateKeySpans`) is redacted, and leading
-    lines that may be the value of a key before them (`_carry_free_start`)
-    are dropped. Lines that read like a marker line are neutralised. Lines
-    are then dropped from the start until the framed text fits
-    `max_result_bytes`; a marker line says roughly how much came before, and
-    when the end was not read, a line before and after the text says so."""
+    """The end of a streamed job log as whole, cleaned lines with marker lines. Partial
+    lines and lines that may carry a key's value are dropped, so a cut never leaves a
+    secret fragment redaction would miss; `keys` spans are redacted."""
     data = read.tail
     before = b""  # read bytes before the kept ones: context only, never returned
     if read.total > tail_bytes:
@@ -481,7 +437,6 @@ def job_log_text(
     stopped = "" if read.complete else JOB_LOG_STOPPED
     kept = fit_text_tail(text, limits, prefix=unread, suffix=stopped)
     if skipped or len(kept) < len(text):
-        # Fit again with the longest marker this could need, then write it.
         widest = unread + JOB_LOG_OMITTED.format(_about(2**60))
         kept = fit_text_tail(text, limits, prefix=widest, suffix=stopped)
         omitted = skipped + len(text[: len(text) - len(kept)].encode("utf-8"))
@@ -611,8 +566,8 @@ Handler = Callable[[ToolContext, dict[str, Any]], Awaitable[ToolOutput]]
 
 
 class GitLabTools:
-    """The fixed read-only tool list. Every per-project tool first resolves
-    the project (allowlist, then GitLab's own answer), then works by id."""
+    """The fixed read-only tool list. Every per-project tool first resolves the
+    project (allowlist, then GitLab's own answer), then works by id."""
 
     def __init__(self, client: GitLabClient) -> None:
         self.client = client
@@ -655,14 +610,9 @@ class GitLabTools:
         per_page: int | None = None,
         keep: Callable[[object], bool] | None = None,
     ) -> ToolOutput:
-        """One GitLab list call from row `start` (args), as rows with a
-        continuation. GitLab pages by number, so the page holding `start` is
-        read and the rows before it skipped; every row keeps its index in
-        GitLab's order, so the continuation names the first row the result
-        did not show (dropped to fit the cap, or on the next page). `keep`
-        filters rows here; those rows still count in the index, and the
-        remaining count is then given as "up to". A page larger than
-        `max_response_bytes` is asked for again with fewer rows."""
+        """One list call from row `start`, with a continuation naming the first row not
+        shown. GitLab pages by number, so the page holding `start` is read and earlier
+        rows skipped; rows `keep` drops still count, so the remainder is "up to"."""
         size = per_page or self.backend.per_page
         start = int(args.get("start", 0))
         while True:
@@ -898,10 +848,9 @@ class GitLabTools:
         )
 
     async def list_issue_notes(self, ctx: ToolContext, args: dict[str, Any]) -> ToolOutput:
-        """One issue's notes, oldest first by default. System notes (label,
-        state and description changes) are left out unless `include_system`:
-        asked of GitLab with `activity_filter` and filtered here as well, for
-        a GitLab without that parameter (assumed to ignore it: a site check)."""
+        """One issue's notes, oldest first by default. System notes are left out unless
+        `include_system`: via `activity_filter` and filtered here too, for a GitLab
+        that ignores that parameter."""
         project_id, _ = await self._project(ctx, args["project"])
         include_system = bool(args.get("include_system", False))
         params: dict[str, str | int] = {"sort": args.get("sort", "asc"), "order_by": "created_at"}
@@ -920,10 +869,9 @@ class GitLabTools:
         )
 
     async def read_job_log(self, ctx: ToolContext, args: dict[str, Any]) -> ToolOutput:
-        """The end of a job log, streamed: only the last `tail_bytes` are kept
-        in memory, however long the log. Reading stops after
-        `max_job_log_read_bytes` or `max_job_log_read_s` (counted from the
-        start of the call), and what was read is returned, marked."""
+        """The end of a job log, streamed: only the last `tail_bytes` stay in memory;
+        reading stops at `max_job_log_read_bytes` or `max_job_log_read_s` and what was
+        read is returned, marked."""
         started = time.monotonic()
         project_id, _ = await self._project(ctx, args["project"])
         tail_bytes = min(
@@ -1177,8 +1125,7 @@ def build_gateway(
 
 
 async def _checked_scopes(gateway: Gateway) -> list[str]:
-    """The start-up check on its own client, closed in the same event loop
-    (uvicorn serves on another loop with a fresh client)."""
+    """Closes the client in this loop: uvicorn serves on another with a fresh client."""
     try:
         return await check_token_scopes(gateway.client, gateway.token)
     finally:
@@ -1186,10 +1133,7 @@ async def _checked_scopes(gateway: Gateway) -> list[str]:
 
 
 def _site_probe(argv: Sequence[str]) -> int:
-    """`--site-probe`: the read-only ADR-0014 site checks with the
-    gateway's configuration and client; a text-free receipt on stdout (and
-    `--receipt FILE`, 0600). Exit 1 when a check failed, 2 on a configuration
-    or target error (fixed messages, never a target or the token), 3 when the
+    """Exit 1 when a check failed, 2 on a configuration or target error, 3 when the
     probe stopped on an unexpected error (the receipt is still whole)."""
     import argparse
     from pathlib import Path

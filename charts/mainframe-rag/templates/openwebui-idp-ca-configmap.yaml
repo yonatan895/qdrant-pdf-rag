@@ -1,9 +1,4 @@
-{{- /*
-Optional IdP CA for the Open WebUI pod: openwebui.oidc.caBundle (public
-material, so a ConfigMap). Rendered only when the bundle is set, together with
-the ca-trust init step's script (files/openwebui/ca_trust.py), which adds every
-certificate to the image's public trust stores.
-*/ -}}
+{{- /* Optional IdP CA (public material, so a ConfigMap) plus the ca-trust init step's script. */ -}}
 {{- if include "mainframe-rag.openwebuiEnabled" . }}
 {{- if .Values.openwebui.oidc.caBundle }}
 apiVersion: v1

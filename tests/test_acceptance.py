@@ -1,8 +1,6 @@
 """Release-set mechanics and pre-registered acceptance scoring.
 
-Synthetic fixtures only: invented queries, doc ids and dates. Nothing here
-implies any manual content; the real independent set is SME-authored outside
-this repository.
+Synthetic fixtures only; the real independent set is SME-authored outside this repository.
 """
 
 from __future__ import annotations

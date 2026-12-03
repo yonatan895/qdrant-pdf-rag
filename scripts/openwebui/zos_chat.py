@@ -2,16 +2,9 @@
 
     kubectl exec -i pod/zos-read-client -- python3 - ARGS_JSON < zos_chat.py
 
-ARGS_JSON: {"question": ..., "tag": 64 hex (the docs Pipe's audit field), "markers": [...],
-"secret": "file" | "wrong" | "none", "secret_file": path (with "file")}.
-One streaming POST /v1/chat to the agent Service in the docs Pipe's request shape (messages and
-stream: true, the x-zos-audit-tag header, and the x-zos-pipe-secret header the Pipe sends):
-"file" sends the stripped content of the pod's read-only Secret mount at secret_file, "wrong" a
-value of the same shape generated here (never the real one), "none" no such header. An unreadable
-or empty secret file sends nothing and reports error pipe_secret_unreadable. Prints one ZOS_CHAT
-line: the status, the secret mode (never a value), whether the stream completed, the agent-written
-first line only when it is a z/OS line (target, acquired_at, outcome), counts, the finish chunk's
-zos_observation facts and which fixture markers the answer carried. Never the answer text.
+ARGS_JSON: question, tag (64 hex), markers, secret ("file" | "wrong" | "none"), secret_file.
+Streams one POST /v1/chat in the docs Pipe's shape and prints one ZOS_CHAT line of facts and
+counts: never the answer text or a secret value.
 """
 import json
 import secrets

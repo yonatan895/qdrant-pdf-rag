@@ -1,39 +1,19 @@
 #!/bin/sh
-# Full local production simulation (local-dev only): the complete topology in
-# one supervisor — pinned Qdrant + the real LiteLLM gateway in front of the
-# three local vLLM backends + this repo's FastAPI agent + OpenObserve. This mirrors
-# prod, where the platform team owns vLLM + LiteLLM and this repo owns Qdrant,
-# ingest, and the agent: locally we stand up both sides, but every consumer
-# leg still goes through the gateway (never straight to vLLM).
+# Full local production simulation (local-dev only, never CI or the air gap): pinned Qdrant,
+# the real LiteLLM gateway in front of the three local vLLM backends, the agent and
+# OpenObserve. Every consumer leg goes through the gateway, never straight to vLLM.
 #
 #   sh scripts/tools/run-task.sh local:stack                      # Qdrant + OpenObserve + gateway + agent
 #   CORPUS_DIR=/path sh scripts/tools/run-task.sh local:stack     # also ingest through the gateway
 #
-# Tracing is part of the stack, not a flag: agent and ingest export OTLP to
-# the local OpenObserve (started here via scripts/run_local_openobserve.sh, or
-# reused when one already answers on its port; ADR-0006), and the stack refuses
-# to report up until a v1.search span has landed. Credentials come from the
-# 0600 env file that script owns (O2_ENV_FILE), never from a command line.
-# METRICS_ENABLED=true also starts the pinned otelcol scraper (/metrics ->
-# OpenObserve). The gateway auto-detects the running container and exports its
-# spans there too (run_local_gateway.sh owns that hand-off).
-#
-# Prereqs: docker; the three backends already serving (sh scripts/tools/run-task.sh local:llm,
-# local:embed, local:rerank); .venv. Qdrant is started via
-# scripts/sim_qdrant.sh (the pinned-image Qdrant owner, shared with
-# `task local:qdrant:up`) when unreachable.
-# Ctrl-C stops the agent, gateway, and an owned OpenObserve; Qdrant is left for
-# `task local:qdrant:down`.
-# Local ingest is host-RAM budgeted: the worker count is sized from
-# MemAvailable (INGEST_WORKERS overrides; LOCAL_INGEST_WORKER_MB is the per-worker
-# estimate) and the ingest is refused (exit 75) when RAM or memory/IO pressure
-# cannot take it; FORCE_START=1 skips only that refusal. This sizing is local
-# only: the ingest CLI default, production Jobs and airgap workers are untouched.
-# LOCAL_INGEST_REINGEST=1 is the explicit per-run `--reingest`: the
-# ingest contract's only resumption of a pending build (docs/ingest.md §9). The
-# publisher alone decides checkpoint reuse; unset/0 keeps the default.
-# LOCAL_STACK_DRYRUN=1 prints the ordered plan and validates inputs only.
-# Never a product path; never in CI or the air gap.
+# Prereqs: docker, .venv, and local:llm, local:embed, local:rerank already serving.
+# Tracing is always on; the stack is not up until a v1.search span lands in OpenObserve
+# (credentials from the 0600 O2_ENV_FILE, never argv). METRICS_ENABLED=true also starts
+# the otelcol scraper. Ctrl-C stops what this run started; Qdrant stays (local:qdrant:down).
+# Ingest is host-RAM budgeted (local only): INGEST_WORKERS overrides the worker count,
+# LOCAL_INGEST_WORKER_MB is the per-worker estimate, exit 75 refuses an overloaded host
+# and FORCE_START=1 skips that refusal. LOCAL_INGEST_REINGEST=1 passes --reingest
+# (docs/ingest.md §9). LOCAL_STACK_DRYRUN=1 prints the plan and validates inputs only.
 
 set -eu
 
@@ -43,18 +23,14 @@ LOCAL_AGENT_PORT="${LOCAL_AGENT_PORT:-8080}"
 QDRANT_URL="${QDRANT_URL:-http://127.0.0.1:6333}"
 QDRANT_COLLECTION="${QDRANT_COLLECTION:-mainframe_manuals}"
 DENSE_DIM="${DENSE_DIM:-1024}"
-# Operator console (ADR-0004): on for the local stack, which stands in for
-# the prod overlay (UI_ENABLED=true there too); set UI_ENABLED=false to
-# exercise the fail-closed route set locally.
+# Console on, as in the prod overlay; UI_ENABLED=false exercises the fail-closed routes.
 UI_ENABLED="${UI_ENABLED:-true}"
-# Default: all three backends; RERANK_ENABLED=false selects two.
 LOCAL_RERANK_ENABLED="${RERANK_ENABLED:-true}"
 case "$LOCAL_RERANK_ENABLED" in
     true|false) ;;
     *) echo "ERROR: RERANK_ENABLED must be true or false" >&2; exit 1 ;;
 esac
-# METRICS_ENABLED=true serves GET /metrics on the local agent (opt-in, as in
-# production, where only the chart/ServiceMonitor path enables it).
+# Opt-in, as in production, where only the chart/ServiceMonitor path enables it.
 case "${METRICS_ENABLED:-false}" in
     true|false) ;;
     *) echo "ERROR: METRICS_ENABLED must be true or false" >&2; exit 1 ;;
@@ -67,15 +43,11 @@ O2_ENV_FILE="${O2_ENV_FILE:-${HOME:-/nonexistent}/.config/mainframe-rag/local-op
 O2_URL="http://127.0.0.1:${O2_PORT}"
 OTEL_ENDPOINT="$O2_URL/api/default"
 OTEL_TRACE_TIMEOUT="${OTEL_TRACE_TIMEOUT:-30}"
-# Service names are distinct per process so one OpenObserve shows both: agent and
-# ingest. OTEL_SERVICE_NAME overrides the agent name; ingest keeps its own
-# knob so a shared exporter never merges the two services.
+# Distinct service names so one OpenObserve keeps agent and ingest apart.
 AGENT_SERVICE_NAME="${OTEL_SERVICE_NAME:-mainframe-rag-agent}"
 INGEST_SERVICE_NAME="${OTEL_INGEST_SERVICE_NAME:-mainframe-rag-ingest}"
-# Backend URLs have two views: the host liveness check and the container
-# api_base. An explicit GATEWAY_*_URL is authoritative and used for both
-# (remote backends are reachable by name from host and container alike); the
-# defaults check 127.0.0.1 and hand the gateway host.docker.internal.
+# An explicit GATEWAY_*_URL serves both the host check and the container api_base;
+# the defaults check 127.0.0.1 and hand the gateway host.docker.internal.
 REASONING_CHECK_URL="${GATEWAY_REASONING_URL:-http://127.0.0.1:8000/v1}"
 EMBED_CHECK_URL="${GATEWAY_EMBED_URL:-http://127.0.0.1:8001/v1}"
 RERANK_CHECK_URL="${GATEWAY_RERANK_URL:-http://127.0.0.1:8002/v1}"
@@ -83,8 +55,7 @@ REASONING_GW_URL="${GATEWAY_REASONING_URL:-http://host.docker.internal:8000/v1}"
 EMBED_GW_URL="${GATEWAY_EMBED_URL:-http://host.docker.internal:8001/v1}"
 RERANK_GW_URL="${GATEWAY_RERANK_URL:-http://host.docker.internal:8002/v1}"
 CORPUS_DIR="${CORPUS_DIR:-}"
-# Host-RAM budget for the local ingest: the per-worker figure is a conservative
-# local estimate, not production sizing. /proc paths are overridable for tests.
+# A conservative local estimate, not production sizing. /proc paths are overridable for tests.
 INGEST_WORKERS="${INGEST_WORKERS:-}"
 LOCAL_INGEST_WORKER_MB="${LOCAL_INGEST_WORKER_MB:-1024}"
 HOST_MEM_HEADROOM_MB="${HOST_MEM_HEADROOM_MB:-2048}"
@@ -101,19 +72,16 @@ PY="${PY:-$REPO_ROOT/.venv/bin/python}"
 die() { echo "ERROR: $1" >&2; exit 1; }
 step() { echo "==> $1"; }
 
-# Qdrant role inputs are environment-only. Settings resolves aliases without
-# case sensitivity, so remove every input spelling before any service child.
-# Unset internal copies first: assigning an inherited exported shell variable
-# would otherwise preserve its export attribute and leak the writer downstream.
+# Settings resolves Qdrant key aliases case-insensitively, so strip every spelling before any
+# child. Unset internal copies first: assigning an inherited exported var keeps it exported.
 unset _STACK_QDRANT_READ_KEY _STACK_QDRANT_WRITE_KEY _qdrant_value _qdrant_name _qdrant_names \
     _qdrant_read_seen _qdrant_write_seen
 _STACK_QDRANT_READ_KEY=""
 _STACK_QDRANT_WRITE_KEY=""
 _qdrant_read_seen=0
 _qdrant_write_seen=0
-# NUL records preserve actual environment entries across multiline values.
-# A success marker distinguishes failed enumeration from keyless mode even
-# without pipefail; every real name=value record contains '=' and cannot match it.
+# NUL records survive multiline values; the success marker separates failed enumeration
+# from keyless mode without pipefail.
 _qdrant_names=$(
     { if env -0 2>/dev/null; then printf ':qdrant-environment-ok:\000'; fi; } |
         LC_ALL=C awk '
@@ -131,8 +99,7 @@ _qdrant_names=$(
 for _qdrant_name in $_qdrant_names; do
     case "$_qdrant_name" in
         [Qq][Dd][Rr][Aa][Nn][Tt]_[Aa][Pp][Ii]_[Kk][Ee][Yy])
-            # Only the name enters argv. The sentinel preserves trailing key
-            # whitespace; remove it and exactly printenv's added newline.
+            # Only the name enters argv; the sentinel keeps trailing whitespace.
             _qdrant_value=$(printenv "$_qdrant_name" 2>/dev/null && printf '.') ||
                 die "Qdrant credential input is unavailable"
             _qdrant_value=${_qdrant_value%.}
@@ -167,7 +134,6 @@ if [ -n "$_STACK_QDRANT_READ_KEY" ]; then
     export QDRANT_API_KEY="$_STACK_QDRANT_READ_KEY"
 fi
 
-# Input validation first: a bad value must die before any docker call.
 case "$GATEWAY_PROBE_MAX_TOKENS" in
     *[!0-9]*|?????*) die "GATEWAY_PROBE_MAX_TOKENS must be an integer from 1 to 4096" ;;
 esac
@@ -212,10 +178,8 @@ case "$LOCAL_INGEST_REINGEST" in
     *) die "LOCAL_INGEST_REINGEST must be 0 or 1, got '$LOCAL_INGEST_REINGEST'" ;;
 esac
 
-# Size the local ingest and decide admission. Sets
-# INGEST_WORKERS_CHOSEN; returns 1 (fixed message) when the host cannot take it.
-# Unset INGEST_WORKERS: min(CPU-1, (MemAvailable - headroom) / per-worker MiB),
-# at least 1. Set INGEST_WORKERS: used as given, but still admission-checked.
+# Sets INGEST_WORKERS_CHOSEN; returns 1 when the host cannot take the ingest.
+# Default: min(CPU-1, (MemAvailable - headroom) / per-worker MiB), at least 1.
 plan_ingest_workers() {
     _avail_mb="$(awk '/^MemAvailable:/ { print int($2 / 1024) }' "$HOST_MEMINFO" 2>/dev/null || true)"
     _cpu_cap=$((HOST_CPUS > 1 ? HOST_CPUS - 1 : 1))
@@ -257,7 +221,6 @@ if [ -n "$CORPUS_DIR" ] && ! plan_ingest_workers; then
     fi
 fi
 
-# The same backend list drives the dry run and actual readiness checks.
 set -- "reasoning:$REASONING_CHECK_URL" "embed:$EMBED_CHECK_URL"
 if [ "$LOCAL_RERANK_ENABLED" = "true" ]; then
     set -- "$@" "rerank:$RERANK_CHECK_URL"
@@ -286,8 +249,7 @@ fi
 command -v docker >/dev/null 2>&1 || die "docker is required for the local stack"
 [ -x "$PY" ] || die "venv python not found at $PY — run 'sh scripts/tools/run-task.sh dev:setup PY=python3.14' first"
 
-# The three vLLM backends are the platform-team stand-ins: they must already
-# serve, because starting GPU servers is a per-terminal operator action.
+# Starting GPU servers is a per-terminal operator action, so they must already serve.
 _missing=""
 for _pair in "$@"; do
     _label="${_pair%%:*}"; _url="${_pair#*:}"
@@ -306,7 +268,6 @@ Start them first (one per terminal; GPU servers block):
 fi
 unset _missing
 
-# Qdrant is ours: start the pinned sim container when the default URL is down.
 if curl -s -m 5 -o /dev/null "$QDRANT_URL/readyz" 2>/dev/null; then
     step "Qdrant reachable at $QDRANT_URL"
 else
@@ -330,14 +291,8 @@ else
     [ "$_OK" = "1" ] || die "Qdrant did not answer at $QDRANT_URL within 60s"
 fi
 
-# OpenObserve is part of the stack, not an option: reuse whatever answers on
-# its port (an operator-managed backend is not ours to stop), otherwise start
-# the pinned owner script and stop it again on exit.
-#
-# The exit trap is armed here, before the first process this run owns: every
-# check that can still fail below (backend health, credentials, the gateway
-# env file) then stops what this run started. A backend reused because it was
-# already answering keeps running: O2_PID stays empty for it.
+# Reuse an OpenObserve already on the port (not ours to stop), else start and own one.
+# The trap is armed before the first owned process so every later failure cleans up.
 AGENT_PID=""
 GW_PID=""
 O2_PID=""
@@ -353,19 +308,16 @@ cleanup() {
     fi
     if [ -n "$GW_PID" ]; then
         kill -TERM "$GW_PID" 2>/dev/null || true
-        # Wait for the gateway's own trap to stop its containers (it owns
-        # their names and cleanup); a hard crash leaves 'sh scripts/tools/run-task.sh local:gateway:down'.
+        # Its own trap stops its containers; after a hard crash: local:gateway:down.
         wait "$GW_PID" 2>/dev/null || true
     fi
-    # The env file is only ours once this run has claimed it at the gateway
-    # step; an earlier failure must leave another stack's file alone.
+    # Only ours once claimed at the gateway step; leave another stack's file alone.
     if [ "$GW_ENV_CLAIMED" = "1" ]; then
         rm -f "$GATEWAY_ENV_FILE"
     fi
 }
 trap cleanup EXIT INT TERM
-# Anything answering on the port is reused (the owner script's own probe is
-# strict); a foreign service then fails the credentials or trace check below.
+# A foreign service on the port fails the credentials or trace check below.
 o2_up() { curl -s -m 3 -o /dev/null "$O2_URL/healthz" 2>/dev/null; }
 if o2_up; then
     step "OpenObserve reachable at $O2_URL (reusing)"
@@ -384,16 +336,13 @@ else
     done
     o2_up || die "OpenObserve did not answer at $O2_URL within 90s — see $LOG_DIR/local-stack-openobserve.log"
 fi
-# Trace credentials for the agent/ingest export and the arrival check: read
-# from the 0600 file (never sourced, never on a command line).
+# Read from the 0600 file: never sourced, never on a command line.
 [ -f "$O2_ENV_FILE" ] || die "OpenObserve credentials file $O2_ENV_FILE not found (the owner script creates it on first start)"
 _O2_AUTH="$(sed -n 's/^O2_BASIC_AUTH=//p' "$O2_ENV_FILE")"
 _O2_USER="$(sed -n 's/^ZO_ROOT_USER_EMAIL=//p' "$O2_ENV_FILE")"
 _O2_PASS="$(sed -n 's/^ZO_ROOT_USER_PASSWORD=//p' "$O2_ENV_FILE")"
 [ -n "$_O2_AUTH" ] && [ -n "$_O2_USER" ] && [ -n "$_O2_PASS" ] || die "$O2_ENV_FILE lacks O2_BASIC_AUTH / ZO_ROOT_USER_EMAIL / ZO_ROOT_USER_PASSWORD"
 
-# Gateway lifecycle stays owned by run_local_gateway.sh; this supervisor
-# starts it, waits for the leg-env handoff, and stops it on exit.
 GW_ENV_CLAIMED=1
 rm -f "$GATEWAY_ENV_FILE"
 step "Starting gateway (model legs behind LiteLLM on :$GATEWAY_PORT)"
@@ -416,22 +365,17 @@ done
 # The handoff defaults to a full gateway; retain the caller's consumer choice.
 export RERANK_ENABLED="$LOCAL_RERANK_ENABLED"
 export DENSE_DIM QDRANT_URL QDRANT_COLLECTION
-# The local 8 GB lane's reasoning budget, unless the caller declares the
-# served window (one owner shared with local:query/local:ask).
+# Local 8 GB lane reasoning budget unless the caller declares the served window.
 # shellcheck source=scripts/local_lane_budget.sh
 . "$REPO_ROOT/scripts/local_lane_budget.sh"
-# Tracing is on for every process this stack starts (the local OpenObserve
-# above). The OTLP header value carries the basic-auth credential; it is set
-# only here, after the gateway started, so the gateway never receives it.
+# Set only after the gateway started, so the gateway never receives the credential.
 export OTEL_EXPORTER_OTLP_ENDPOINT="$OTEL_ENDPOINT"
 export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Basic%20$_O2_AUTH"
 export OTEL_DEPLOYMENT_ENVIRONMENT="${OTEL_DEPLOYMENT_ENVIRONMENT:-local}"
 
 step "Probing every model leg through the gateway"
 if [ "${GATEWAY_SHAPE:-local}" = "site" ]; then
-    # The site shape is a plumbing venue only: it does not allow
-    # `reasoning_effort`, which the agent and this probe send, so a failure
-    # means the answer path cannot run. Stop before ingest or the agent.
+    # The site shape allows no reasoning_effort, which the agent sends: stop before ingest.
     if ! "$PY" "$REPO_ROOT/scripts/probe_gateway.py" --stream --max-tokens "$GATEWAY_PROBE_MAX_TOKENS"; then
         die "site-shaped gateway probe failed: the reasoning leg most likely rejects reasoning_effort (the site shape has no argument allow-list); this shape is a candidate venue for plumbing only and is not validated for quality. #1193's argument probe must record the site's actual parameter behavior before any arm is used as a baseline."
     fi
@@ -482,9 +426,7 @@ if [ "$UI_ENABLED" = "true" ]; then
     [ "$_ui_code" = "200" ] || die "console /ui returned HTTP $_ui_code — see $LOG_DIR/local-stack-agent.log"
 fi
 
-# Tracing is only "active" when a span actually landed: query OpenObserve's
-# search API through the shared arrival check (batch export means spans arrive
-# seconds after the request). Credentials go over stdin, never argv.
+# Batch export lands spans seconds after the request; credentials go over stdin, never argv.
 step "Trace check: waiting for a v1.search span (service $AGENT_SERVICE_NAME)"
 printf '%s:%s\n' "$_O2_USER" "$_O2_PASS" | "$PY" "$REPO_ROOT/scripts/trace_arrival.py" \
     --url "$O2_URL" --service "$AGENT_SERVICE_NAME" --operation v1.search --timeout "$OTEL_TRACE_TIMEOUT" --auth-stdin ||

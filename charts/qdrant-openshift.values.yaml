@@ -52,8 +52,7 @@ config:
   service:
     enable_tls: false
 
-# true => auto-generated API keys stored in a chart-managed secret.
-# Rotate/replace with SealedSecret or cluster secret by the platform team.
+# true: the chart generates the keys into its own Secret; the platform team rotates/replaces them.
 apiKey: true
 readOnlyApiKey: true
 
@@ -69,14 +68,8 @@ podDisruptionBudget:
   enabled: true
   maxUnavailable: 1
 
-# Hard separation of the three peers across workers. Required
-# pod anti-affinity (not ScheduleAnyway spreading) so a capacity squeeze
-# leaves a peer Pending with a useful diagnosis instead of silently
-# colocating and faking redundancy. The selector uses the chart's stable
-# `app.kubernetes.io/name` label: one Qdrant release per namespace is the
-# architecture, it follows release renames, and it also repels old-generation
-# pods during a rolling upgrade. A PDB limits voluntary disruption only; it
-# is not a copy count.
+# Required (not ScheduleAnyway) anti-affinity: a capacity squeeze leaves a peer Pending instead of
+# silently colocating. Selector and PDB semantics: docs/deploy.md ("Placement is a hard requirement").
 affinity:
   podAntiAffinity:
     requiredDuringSchedulingIgnoredDuringExecution:

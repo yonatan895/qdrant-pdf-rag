@@ -1,39 +1,10 @@
 #!/usr/bin/env python3
 """Gateway readiness probe for the LiteLLM cutover.
 
-Reads Settings from the environment (the agent's and ingest's keys, including
-the `*_API_KEY` knobs) and exercises each configured model leg directly:
-embed (`/models` + `/embeddings` dimension check), reasoning (`/models` +
-`/chat/completions`, streaming optional), rerank (`/v1/score` vs
-`/v1/rerank`; prints the recommended `RERANK_ENDPOINT_ORDER`) and tokenizer
-(`/tokenize`; `--require-tokenizer` makes an absent or malformed route fail
-rather than allow estimation). The client modules (`embed.py`, `answer.py`,
-`rerank.py`, `tokenizer.py`) own the parsing; this script only asks whether a
-leg answers usably. 401/403 answers name the missing virtual-key knob.
-
-Exit 0 when every required leg answers (embed always; reasoning when
-`LLM_MODEL_REASONING` is set; rerank when `RERANK_ENABLED=true`), else 1.
-Run in the agent pod:
-
-    kubectl -n mainframe-rag exec deploy/rag-agent -- \
-        python3 /app/scripts/probe_gateway.py [--probe-args | --probe-count | --probe-image]
-
-Discovery modes (contract: docs/agent.md#http-model-contract):
-
-- `--probe-args`: one fixed synthetic prompt per candidate argument set
-  (built-in, `--candidates-file`, `--candidate NAME=JSON`), one JSON row each.
-  A refused candidate is a finding; exit 1 only when `baseline` (no extra
-  arguments) ran and did not complete. Winners go into `LLM_EXTRA_BODY` /
-  `LLM_EFFORT_TRANSPORT`.
-- `--probe-count`: whether a 1-token completion's `usage.prompt_tokens` can
-  count prompts (`LLM_TOKEN_COUNT_SOURCE=completion_usage`); exit 0 only when
-  the count is present, stable and grows with one more turn.
-- `--probe-image`: whether a pasted image reaches the reasoning model and what
-  it costs in prompt tokens; exit 0 only when the reply holds the image's
-  per-run nonce (a 200 without it is `accepted-but-not-read`).
-
-Rows carry counts, timings, flags and fixed labels only: never the prompt,
-reply, reasoning, image, a key or upstream error text.
+Exercises each configured model leg (embed, reasoning, rerank, tokenizer) with the agent's
+settings; exit 0 when every required leg answers, else 1. --probe-args/--probe-count/
+--probe-image are discovery modes (docs/agent.md#http-model-contract). Rows carry counts,
+timings and fixed labels only: never prompt, reply, image, key or upstream error text.
 """
 
 from __future__ import annotations
@@ -63,8 +34,7 @@ PROBE_TIMEOUT_S = 30.0
 PROBE_MAX_TOKENS = 16
 PROBE_MAX_TOKENS_CAP = 4096
 
-# Argument probe. The prompt is original, fixed and needs a few
-# reasoning steps, so a thinking argument shows up in tokens and timing.
+# Needs a few reasoning steps, so a thinking argument shows up in tokens and timing.
 ARG_PROBE_PROMPT = (
     "A batch window opens at 06:10 and one job starts every 45 minutes from then. "
     "List each start time before 09:00, then give the number of starts on a final line."
@@ -97,8 +67,7 @@ def _auth_hint(status: int, knob: str) -> str:
 
 
 def check_models(label: str, base_url: str, api_key: str | None, timeout: float) -> tuple[str, str]:
-    """GET {base}/models: names the served ids (verifies model names +
-    auth in one call). Never fails the run alone — each leg judges itself."""
+    """GET {base}/models. Never fails the run alone: each leg judges itself."""
     try:
         resp = httpx2.get(
             f"{base_url.rstrip('/')}/models",
@@ -119,8 +88,7 @@ def check_models(label: str, base_url: str, api_key: str | None, timeout: float)
 
 
 def check_embeddings(settings: Settings, timeout: float) -> tuple[str, str]:
-    """POST /embeddings + dimension match against DENSE_DIM (fail-closed:
-    ingest refuses dim mismatches, so the probe must too)."""
+    """POST /embeddings and match DENSE_DIM (fail-closed, as ingest refuses mismatches)."""
     try:
         base_url, model = settings.require_embed()
     except RuntimeError as exc:
@@ -151,15 +119,12 @@ def check_embeddings(settings: Settings, timeout: float) -> tuple[str, str]:
 def check_chat(
     settings: Settings, timeout: float, stream: bool, max_tokens: int = PROBE_MAX_TOKENS
 ) -> tuple[str, str]:
-    """POST /chat/completions (+ optional SSE [DONE] check). Skipped when no
-    reasoning model is configured — answers stay disabled by design then."""
+    """POST /chat/completions (+ optional SSE [DONE] check); skipped without a reasoning model."""
     if not settings.llm_base_url or not settings.llm_model_reasoning:
         return "skip", "reasoning not configured (/v1/answer stays disabled)"
     base_url, model = settings.llm_base_url, settings.llm_model_reasoning
     headers = bearer_auth_headers(settings.llm_api_key)
-    # Match the application's simple-query reasoning contract, including the
-    # configured effort transport and extra body fields: unset, this
-    # is the top-level `reasoning_effort`.
+        # Match the application's simple-query body, including effort transport and extra body.
     request_args = settings.model_request_args()
     effort = settings.llm_reasoning_effort_simple
     body: dict[str, Any] = {
@@ -266,7 +231,6 @@ def _leg_ok(
     timeout: float,
     valid: Any,
 ) -> tuple[bool, str]:
-    """One rerank leg: True when it answers 200 with a usable shape."""
     try:
         resp = httpx2.post(url, json=payload, timeout=timeout, headers=headers)
     except (httpx2.HTTPError, OSError) as exc:
@@ -285,9 +249,8 @@ def _leg_ok(
 
 
 def check_rerank(settings: Settings, timeout: float) -> tuple[str, str, str | None]:
-    """Probe both scoring legs independently and recommend the order.
-    Skipped unless reranking is enabled. Returns (status, detail,
-    recommended order or None)."""
+    """Probe both scoring legs and recommend the order; skipped unless reranking is enabled.
+    Returns (status, detail, recommended order or None)."""
     if not settings.rerank_enabled:
         return "skip", "rerank disabled (RERANK_ENABLED=false)", None
     base_url = settings.rerank_base_url or settings.embed_base_url
@@ -326,8 +289,7 @@ def check_rerank(settings: Settings, timeout: float) -> tuple[str, str, str | No
 
 
 def check_tokenize(settings: Settings, timeout: float, required: bool = False) -> tuple[str, str]:
-    """POST chat messages to /tokenize; optionally require exact remote counts.
-    Without required=True, unavailable routes retain estimator compatibility."""
+    """POST chat messages to /tokenize; unless required, an absent route allows estimation."""
     if not settings.llm_base_url or not settings.llm_model_reasoning:
         return ("fail" if required else "skip"), "tokenizer not configured (no reasoning model)"
     origin = settings.llm_base_url.rstrip("/").removesuffix("/v1")
@@ -357,10 +319,8 @@ def check_tokenize(settings: Settings, timeout: float, required: bool = False) -
 
 
 def builtin_candidates(settings: Settings) -> list[tuple[str, dict[str, Any]]]:
-    """Generic guesses, no model assumed: no arguments, what the application
-    is configured to send, each served effort on both transports, and the two
-    common template thinking switches. A template that ignores an argument
-    answers like `baseline`; a gateway that refuses it shows its status."""
+    """Generic candidates, no model assumed: none, the configured body, each served effort on
+    both transports, and two common template thinking switches."""
     args = settings.model_request_args()
     effort = settings.llm_reasoning_effort_simple
     candidates: list[tuple[str, dict[str, Any]]] = [
@@ -377,13 +337,10 @@ def builtin_candidates(settings: Settings) -> list[tuple[str, dict[str, Any]]]:
 
 
 def _candidate(name: str, raw: str) -> tuple[str, dict[str, Any]]:
-    """One operator candidate. Protected fields are refused; fields another
-    setting owns (effort, temperature, cap) are allowed here: trying them is
-    the point. Errors name the rule, never the supplied text."""
+    """Protected fields are refused; errors name the rule, never the supplied text."""
     if not _CANDIDATE_NAME.fullmatch(name):
         raise ValueError("a candidate name must be 1 to 48 characters of letters, digits, '.', '_' or '-'")
     if name == "baseline":
-        # The reference row and the mode's pass/fail: always "no arguments".
         raise ValueError("the candidate name baseline is reserved for the request without arguments")
     return name, parse_body_fields(raw, name="a candidate", allow_owned=True)
 
@@ -391,14 +348,11 @@ def _candidate(name: str, raw: str) -> tuple[str, dict[str, Any]]:
 def load_candidates(
     settings: Settings, *, builtin: bool, files: list[str], inline: list[str], only: list[str],
 ) -> list[tuple[str, dict[str, Any]]]:
-    """Built-in candidates, then file candidates (one JSON object mapping a
-    name to its argument object), then `NAME=JSON` flags; a later definition
-    of a name replaces the earlier one in place (`baseline` is reserved).
-    `only` keeps the named ones, in the order given."""
+    """Built-in, then file, then NAME=JSON candidates; a later name replaces an earlier one in
+    place (`baseline` is reserved). `only` keeps the named ones, in the order given."""
     merged: dict[str, dict[str, Any]] = dict(builtin_candidates(settings)) if builtin else {}
     for path in files:
         try:
-            # A dedicated message below; never the file's content.
             loaded = json.loads(Path(path).read_text(encoding="utf-8"))
         except (OSError, ValueError):
             raise ValueError("a candidates file must be readable JSON") from None
@@ -429,9 +383,7 @@ def _usage_int(usage: Any, *path: str) -> int | None:
 
 
 class _ArgObservation:
-    """What one candidate's response showed, as counts and timings only.
-    Text is measured for length and dropped; nothing here can be printed
-    back as prompt, answer or reasoning."""
+    """What one candidate's response showed, as counts and timings only (text is dropped)."""
 
     def __init__(self) -> None:
         self.finish_reason: str | None = None
@@ -442,7 +394,6 @@ class _ArgObservation:
         self.first_content_ms: int | None = None
 
     def feed(self, part: Any, finish: Any, t0: float) -> bool:
-        """One delta or message; False when its shape is unusable."""
         if not isinstance(part, dict):
             return False
         now_ms = int((time.monotonic() - t0) * 1000)
@@ -565,7 +516,6 @@ def run_arg_probe(settings: Settings, args: argparse.Namespace, parser: argparse
             inline=args.candidate, only=[n for item in args.only for n in item.split(",") if n],
         )
     except ValueError as exc:
-        # Raised here with fixed wording only (no supplied text).
         parser.error(str(exc))
     if not settings.llm_base_url or not settings.llm_model_reasoning:
         print("ARGUMENT PROBE FAILED: LLM_BASE_URL / LLM_MODEL_REASONING not configured")
@@ -596,10 +546,8 @@ COUNT_PROBE_LINE = (
 
 
 def count_probe_messages(nonce: str) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
-    """The probe's base messages and the same with one more turn. The nonce
-    leads the prompt, so no earlier run's prefix cache can serve the cold
-    count. A whole turn (assistant then user) keeps role alternation valid
-    for templates that enforce it."""
+    """Base messages and the same plus one turn. The nonce leads, so no prefix cache serves the
+    cold count; a whole assistant+user turn keeps role alternation valid."""
     base = [
         {"role": "system", "content": f"Count probe run {nonce}. Answer briefly."},
         {"role": "user", "content": "".join(COUNT_PROBE_LINE.format(i) for i in range(COUNT_PROBE_LINES))},
@@ -610,8 +558,6 @@ def count_probe_messages(nonce: str) -> tuple[list[dict[str, str]], list[dict[st
 
 
 def _count_once(settings: Settings, messages: list[dict[str, str]], timeout: float) -> dict[str, Any]:
-    """One count with the application's count body: status, count, elapsed
-    ms, and an error type name (never upstream text)."""
     assert settings.llm_base_url and settings.llm_model_reasoning
     body = count_request_body(
         settings.llm_model_reasoning, messages, settings.llm_reasoning_effort_simple,
@@ -664,7 +610,6 @@ def run_count_probe(settings: Settings, timeout: float) -> int:
     return 0 if passed else 1
 
 
-# Image probe: a synthetic digit image the model must read back.
 IMAGE_PROBE_TEXT = "Read the digits in the image. Reply with the digits only."
 IMAGE_PROBE_SCALE = 10  # 6 digits: 400x130 pixels; the second call doubles it
 IMAGE_PROBE_MAX_TOKENS = 1024  # room for a reasoning model's low-effort thinking
@@ -674,24 +619,17 @@ _DIGIT_RUN = re.compile(r"[0-9]+")
 
 
 def image_probe_nonce() -> str:
-    """Six digits, the first never 0 (a reply that drops a leading zero
-    must not read as a wrong answer)."""
+    """Six digits, the first never 0 (a dropped leading zero must not read as wrong)."""
     return str(100000 + secrets.randbelow(900000))
 
 
 def digits_match(reply: str, nonce: str) -> bool:
-    """True when `nonce` is one whole run of ASCII digits in `reply` once
-    whitespace between digits is removed ("1 2 3 4 5 6" or one digit per
-    line read as 123456), or once only spaces and tabs between digits are
-    removed (so "123456" then another number on the next line still reads).
-    A run that only contains the nonce ("1234567"), part of it, or other
-    digits never matches."""
+    """True when `nonce` is one whole digit run in `reply` after removing whitespace between
+    digits; a longer run that contains it, or part of it, never matches."""
     return any(nonce in _DIGIT_RUN.findall(gap.sub("", reply)) for gap in _DIGIT_GAPS)
 
 
 def _image_messages(nonce: str, scale: int | None) -> list[dict[str, Any]]:
-    """The probe's one user turn: the fixed text, then the image (none for
-    the text-only call), as the content parts the agent forwards."""
     parts: list[dict[str, Any]] = [{"type": "text", "text": IMAGE_PROBE_TEXT}]
     if scale is not None:
         png = base64.b64encode(render_digits_png(nonce, scale=scale)).decode("ascii")
@@ -702,9 +640,7 @@ def _image_messages(nonce: str, scale: int | None) -> list[dict[str, Any]]:
 def _image_call(
     settings: Settings, messages: list[dict[str, Any]], max_tokens: int, timeout: float,
 ) -> dict[str, Any]:
-    """One chat completion with the application's body. The reply text is
-    returned for the match only and never printed; a refusal's body is
-    upstream text and never read."""
+    """One chat completion with the application's body; a refusal's body is never read."""
     assert settings.llm_base_url and settings.llm_model_reasoning
     body = chat_request_body(
         settings.llm_model_reasoning, messages, settings.reasoning_depth_effort("quick"), 0,
@@ -740,8 +676,7 @@ def _image_call(
 
 
 def _image_tokenize(settings: Settings, messages: list[dict[str, Any]], timeout: float) -> tuple[int | None, int | None]:
-    """`/tokenize` with the application's chat count payload
-    (`VllmTokenizer.count_messages`): (status, count), None when absent."""
+    """`/tokenize` with `VllmTokenizer.count_messages`'s payload: (status, count), None when absent."""
     assert settings.llm_base_url and settings.llm_model_reasoning
     payload: dict[str, Any] = {
         "model": settings.llm_model_reasoning, "messages": messages,
@@ -769,8 +704,6 @@ def _difference(with_image: int | None, without: int | None) -> int | None:
 
 
 def run_image_probe(settings: Settings, timeout: float, max_tokens: int) -> int:
-    """`--probe-image`: one JSON row of numbers and flags, then `PASS` or
-    `FAIL <label>`."""
     if not settings.llm_base_url or not settings.llm_model_reasoning:
         print("FAIL not-configured")
         return 1
@@ -884,12 +817,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.probe_args:
         return run_arg_probe(settings, args, parser)
     if args.probe_count:
-        # The application's own count timeout unless overridden: a count the
-        # agent would time out on must not pass here.
+        # The application's own count timeout: a count the agent would time out on must not pass.
         return run_count_probe(
             settings, args.timeout if args.timeout is not None else settings.llm_tokenize_timeout_s)
     if args.probe_image:
-        # Likewise the application's image-read timeout.
         return run_image_probe(
             settings, args.timeout if args.timeout is not None else settings.chat_image_read_timeout_s,
             args.max_tokens if args.max_tokens is not None else IMAGE_PROBE_MAX_TOKENS)
