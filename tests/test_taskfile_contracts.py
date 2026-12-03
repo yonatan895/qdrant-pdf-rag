@@ -1459,7 +1459,7 @@ class TaskContractsTests(unittest.TestCase):
         self.recorder_env = {"RECORDER_LOG": str(self.log), "RECORDER_TAG": "x", "RECORDER_EXIT": "0"}
         self.make_airgap_fixtures({"INTERNAL_REGISTRY": "default-file-reg", "NAMESPACE": "default-file-ns"})
         self.make_airgap_stage_double("deploy.sh")
-        missing = self.root / "poc-478-missing.env"
+        missing = self.root / "poc-missing.env"
         self.assertFalse(missing.exists())
         proc = self.run_task("airgap:deploy", f"AIRGAP_ENV={missing}",
                              extra_env=dict(self.tool_env(), AIRGAP_ENV=str(missing)))

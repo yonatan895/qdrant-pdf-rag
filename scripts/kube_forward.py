@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Supervised loopback `kubectl port-forward` to a namespaced Service (#751).
+"""Supervised loopback `kubectl port-forward` to a namespaced Service.
 
 Binds 127.0.0.1 only and restarts kubectl with bounded backoff when it exits or hangs.
 Clients go through a relay: via port-forward a client never sees Qdrant close an idle keep-alive (5 s),

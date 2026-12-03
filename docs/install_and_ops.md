@@ -1494,7 +1494,8 @@ Without an installed console script use `python -m mainframe_rag.ops ...`
 | **Kind ErrImagePull on localhost:5000** | mock/corpus-gen pods fail with `dial tcp [::1]:5000: connect: connection refused` | The Kind `containerdConfigPatches` in §4.7 must mirror **both** `localhost:5000` and `airgap-registry:5000` to the registry container — one key per naming family used by the manifests. Recreate the cluster with the documented config (containerd mirrors are set at creation). |
 | **Console Route deploy fail-close** | `sh scripts/tools/run-task.sh airgap:deploy` dies on the oauth-proxy `sha256:PENDING` pin or a missing `rag-agent-oauth-cookie` Secret | Record the digest in `images.txt` + repack and create the cookie Secret (§4.4.2); or deploy with `AGENT_ROUTE=false` (ClusterIP-only, `/ui` still served in-cluster). |
 
-### 5.4 Qdrant 6/3/2 topology operations (issue #360)
+<a id="54-qdrant-632-topology-operations-issue-360"></a>
+### 5.4 Qdrant 6/3/2 topology operations
 
 Production topology is 3 peers on distinct workers, 6 shards / RF3 / W2 on
 both corpus and control collections (decision and failure contract:
@@ -1599,8 +1600,7 @@ on three distinct peers again.
   (`ingest.md`), and treat a missing sidecar as explicit operator recovery,
   never as permission to publish unknown staging.
 
-<a id="upgrade-and-recovery-runbook-issue-272"></a>
-#### Upgrade and recovery runbook (issue #272)
+#### Upgrade and recovery runbook
 
 Scope: the selected POC/production envelope of #447 — repeat a candidate,
 refuse wrong/missing artifacts without mutation, keep a compatible prior
@@ -1847,7 +1847,8 @@ expansion has been recorded for it. Each needs a live rehearsal in the
 approved venue (site) before the corresponding operation is enabled;
 this is tracked on #272.
 
-#### Upgrade from a legacy flat collection (issue #1070)
+<a id="upgrade-from-a-legacy-flat-collection-issue-1070"></a>
+#### Upgrade from a legacy flat collection
 
 Release d53595e stored the corpus as a plain collection `mainframe_manuals`
 (plus `mainframe_manuals__completions`) with no alias. This release serves and

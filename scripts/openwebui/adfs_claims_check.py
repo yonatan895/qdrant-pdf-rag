@@ -510,7 +510,7 @@ def analyse_access_token(
         if not refresh_issued:
             lines.append(
                 "WARN: no refresh token; Open WebUI drops the session near expiry and a "
-                "tool call may go out with no token (#1088 item 3)"
+                "tool call may go out with no token"
             )
 
     raw = claims.get(group_claim)

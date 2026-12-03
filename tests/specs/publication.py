@@ -601,7 +601,7 @@ CONFIGS = {
     # Expected: S1 does not recheck the serving alias, so a hand move tombstones what serves.
     "hand-alias-move": Config("hand-alias-move", retained=2, max_builds=3, dispose=True, hand_alias_moves=True,
                               skip=frozenset({"ServingIsSealedPublished", "ServingNotTombstoned", *_RECOVERY}),
-                              expected=(("ServingNeverWritten", "#1420"),),
+                              expected=(("ServingNeverWritten", "S1 tombstones a hand-moved serving alias"),),
                               witnesses=("serving-moved-onto-retiring", "serving-moved-after-alias-delete",
                                          "build-retired")),
 }
@@ -622,27 +622,27 @@ class Broken:
 BROKEN = {
     "swap_skips_predecessor_check": Broken(
         "two-progress-dirs", "CutoverAgainstPlannedPredecessor",
-        "#1019 (red-team S2-19, on main): a stale publisher reverted a newer publication; red test 70966eab",
+        "red-team test on main: a stale publisher reverted a newer publication; red test 70966eab",
         "d7be7fd4 swap_alias_to re-reads the alias before the atomic call"),
     "suffixed_resume_refused": Broken(
         "publish", "NextPublishSucceeds",
-        "#409 review B1 (pre-merge): a crash-retry of a suffixed build refused until the sidecar was deleted",
+        "pre-merge review: a crash-retry of a suffixed build refused until the sidecar was deleted",
         "267ebc60 resolve_publish_staging resumes the recorded staging"),
     "progress_unbound": Broken(
         "dispose-publish", "WriterExclusion",
-        "#1393 review N3 (pre-merge): another existing --progress file let dispose run beside a held publish lock",
+        "pre-merge review: another existing --progress file let dispose run beside a held publish lock",
         "544bce4b require_bound_inventory (E_PROGRESS_UNBOUND)"),
     "reader_missing_control_reads_as_no_tombstone": Broken(
         "dispose-read", "ReaderRefusesTombstoned",
-        "#1398 review N1 (pre-merge): one false collection_exists answer served a retiring build",
+        "pre-merge review: one false collection_exists answer served a retiring build",
         "536626c7 _refuse_tombstoned refuses control_missing"),
     "retired_rerun_skips_audit": Broken(
         "dispose-publish", "RetiredAuditConverges",
-        "#1398 review N3 (pre-merge): a run stopped after S5 left no retired audit line; the rerun added none",
+        "pre-merge review: a run stopped after S5 left no retired audit line; the rerun added none",
         "536626c7 _record_retired_once on the already-retired rerun"),
     "done_claim_ignores_control_snapshots": Broken(
         "dispose-publish", "DoneReportTruthful",
-        "#1408 (on main, 1335a9f7 upgrade rehearsal V14): DONE said no snapshot remained while control "
+        "on main, upgrade rehearsal of release 1335a9f7: DONE said no snapshot remained while control "
         "snapshots stayed",
         "98c67227 DONE re-lists data and control snapshots on every peer"),
 }

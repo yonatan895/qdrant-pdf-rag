@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline GitHub issue snapshot for the dev kit (#1118, ADR-0009 §8).
+"""Offline GitHub issue snapshot for the dev kit (ADR-0009 §8).
 
 Fetches each issue named in scripts/devkit/snapshot-issues.txt and all of its
 comments from the public repository, keeps a fixed set of fields, and writes one

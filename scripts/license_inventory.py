@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Offline third-party license inventory check for release transfer (issue #376).
+"""Offline third-party license inventory check for release transfer.
 
 ``licenses/inventory.json`` records the license basis of everything this
 repository ships: every locked runtime wheel, the pinned images, vendored chart,
 JS and Task tool, BM25 weights, Qdrant skills and every offline reference doc
-set (GH#1174). The check keeps that record reconciled with the real pins
+set. The check keeps that record reconciled with the real pins
 (``locks/``, ``images.txt``, vendored bytes, ``scripts/airgap/reference-docs.json``) so a
 new or changed dependency, image digest or notice file cannot reach a bundle
 unrecorded, and so unresolved owner decisions stay visible.

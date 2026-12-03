@@ -961,8 +961,8 @@ def _projection_hit_count(settings: Settings, offered: int) -> int:
 
 
 class SuppliedExcerpt(BaseModel):
-    """One excerpt exactly as supplied to the model in the final prompt
-    (issue #635): the request-local, additive response projection reused by
+    """One excerpt exactly as supplied to the model in the final prompt:
+    the request-local, additive response projection reused by
     the JSON, stream, chat and console surfaces. `text` is the source slice
     [start_char, end_char) of the stripped chunk text, i.e. what the prompt
     carried after every trim round (leading/trailing cut markers excluded);

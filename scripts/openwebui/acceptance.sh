@@ -302,7 +302,7 @@ print(json.dumps({
         "auditKey": {"secretName": "rag-zos-audit", "key": "audit-key"},
         # The bridge bearer, in its own Secret (separate from the z/OS ID Secret rag-mcp-ftp).
         "bridgeToken": {"secretName": "rag-zos-bridge"},
-        # The Pipe's secret (#1400), in its own Secret: kind-zos.yaml's client mounts it and sends it.
+        # The Pipe's secret, in its own Secret: kind-zos.yaml's client mounts it and sends it.
         "pipeSecret": {"secretName": "rag-zos-pipe"},
         # values.yaml's openwebui.oidc allowedRoles and adminRoles, approved (ADR-0012 D3 guard (b)).
         "approvedRoles": ["internal-team", "docs-readers", "owui-admins"],

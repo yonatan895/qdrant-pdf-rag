@@ -500,12 +500,12 @@ def test_current_behaviour_capture_truncates_previous_pool_on_open(in_process_ca
 
     assert len(pool_during_first_query) == 1
     assert not any("earlier capture" in line for line in pool_during_first_query[0].splitlines()), (
-        "the previous pool survived while the first query ran; tracker #1211 no longer applies"
+        "the previous pool survived while the first query ran; the pinned pool-loss defect no longer reproduces"
     )
 
     survivors = out.read_text(encoding="utf-8").splitlines()
     assert not any("earlier capture" in line for line in survivors), (
-        "capture now preserves the previous pool across a run; tracker #1211 no longer applies"
+        "capture now preserves the previous pool across a run; the pinned pool-loss defect no longer reproduces"
     )
     recorded = [json.loads(line) for line in survivors]
     assert {row["query"] for row in recorded} == {

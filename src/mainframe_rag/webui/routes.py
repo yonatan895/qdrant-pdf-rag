@@ -92,7 +92,7 @@ router = APIRouter(prefix="/ui", tags=["ui"], dependencies=[Depends(_require_ui)
 
 
 class UiFeedbackRequest(BaseModel):
-    """Console rating of one recorded answer (issue #780). The answer itself
+    """Console rating of one recorded answer. The answer itself
     is never sent: the store attaches the rating to its own record."""
 
     model_config = ConfigDict(extra="forbid")
@@ -116,7 +116,7 @@ _FEEDBACK_OUTCOMES: dict[str, tuple[int, str | None, str]] = {
 
 class UiChatRequest(BoundedRequestText):
     """Browser payload: client-owned history plus the active turn (same bounds
-    and surrogate refusal as the API chat request, #1011/#1013)."""
+    and surrogate refusal as the API chat request)."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -727,7 +727,7 @@ async def _console_stream_response(req, owner):
 
 @router.post("/feedback")
 async def ui_feedback(request: Request, req: UiFeedbackRequest) -> Response:
-    """Forward one console rating to the feedback store (issue #780). Fixed
+    """Forward one console rating to the feedback store. Fixed
     client messages and stable codes. No rater identity is recorded: the agent
     port is reachable without the OAuth proxy, so a forwarded-user header
     proves nothing (attribution is deferred to the deployment, PR B)."""
@@ -749,7 +749,7 @@ async def rating_response(client: Any, req: UiFeedbackRequest) -> JSONResponse:
 
 @router.post("/feedback/form", response_class=HTMLResponse)
 async def ui_feedback_form(request: Request) -> Response:
-    """Fallback console rating (#780): the same validation, store call and
+    """Fallback console rating: the same validation, store call and
     fixed texts as /ui/feedback. An htmx request gets the result text for the
     form's status slot, always 200 like the /ui/chat banner (htmx 1.9 never
     swaps a 4xx/5xx); the form stays, so a failed rating can be retried and a

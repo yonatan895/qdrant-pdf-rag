@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Private release archive (#1118, decision D5); contract in docs/deploy.md#release-archive.
+"""Private release archive; contract in docs/deploy.md#release-archive.
 
 Bundles are verified against an out-of-band trusted public key before a push and after a pull
 by digest; the bundled key is never trusted on its own.
@@ -44,7 +44,7 @@ HEX64_RE = re.compile(r"[0-9a-f]{64}")
 DATE_RE = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
 MEMBER_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 HEADER = """\
-# Private release archive (#1118, decision D5): the newest site releases as
+# Private release archive: the newest site releases as
 # private GHCR OCI artifacts, pinned by digest. Written only by
 # scripts/release_archive.py; contract in docs/deploy.md#release-archive.
 # Repository: {repository}

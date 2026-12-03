@@ -39,8 +39,9 @@ Rules:
   recoverability goal broken only through a later guard the entry names.
   Never invent one. A guard mutation that is no past defect is a
   sensitivity probe in the test file, not a flag.
-- A violation the model finds on main is pinned as `Config.expected` with its
-  issue, never fixed in the model; fixing the code flips the test.
+- A violation the model finds on main is pinned as `Config.expected` with a
+  description of the defect, never fixed in the model; fixing the code
+  flips the test.
 - A change to a modelled machine updates its model, Broken flags and tests in
   the same PR.
 - A model and code disagreement found by conformance is reported, not hidden

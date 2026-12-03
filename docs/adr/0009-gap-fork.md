@@ -571,7 +571,7 @@ stays, and it is the gate. The procedure, commands and refusals are in the
 7. **Roll back** to the previous signed release, upstream or gap. Deploy it
    from its own retained bootstrap workspace and bundle, as the
    [bootstrap guide](../install_and_ops.md) requires. Data follows the
-   [upgrade and recovery runbook](../install_and_ops.md#upgrade-and-recovery-runbook-issue-272).
+   [upgrade and recovery runbook](../install_and_ops.md#upgrade-and-recovery-runbook).
    Keep the previous release's tarball and workspace, and the base bundle of
    each kept gap release, until the new one has passed its go-live checks.
 

@@ -513,7 +513,7 @@ cat >> "${CFG_DIR}/config.yaml" <<EOF
       target: "${SCORE_TARGET}"
       methods: ["POST"]
 litellm_settings:
-  # Issue #636: no request/response content and no API-key-derived metadata
+  # No request/response content and no API-key-derived metadata
   # in any logging callback. Defence in depth only: the otel export below is
   # also rebuilt from an attribute allowlist (gateway/trace_privacy.py).
   turn_off_message_logging: true

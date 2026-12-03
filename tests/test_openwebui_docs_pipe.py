@@ -588,7 +588,7 @@ def test_pipe_lists_the_answer_depths_with_the_default_first():
     pytest.param(f"{FUNCTION_ID}.thorough", "thorough", id="thorough"),
     pytest.param(f"{FUNCTION_ID}.standard", "standard", id="standard"),
     # An unknown id gets the agent's default, never a refusal (v0.13.4 refuses an unlisted id).
-    pytest.param(FUNCTION_ID, None, id="pre-1255-model-id"),
+    pytest.param(FUNCTION_ID, None, id="bare-function-id"),
     pytest.param(f"{FUNCTION_ID}.retired", None, id="unknown-entry"),
     pytest.param(f"other.{FUNCTION_ID}.quick", None, id="foreign-prefix"),
     pytest.param(None, None, id="no-model"),

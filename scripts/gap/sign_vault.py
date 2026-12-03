@@ -673,7 +673,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                          help="release identity pack printed; the signer reads it before signing (D4)")
     p_ksign.add_argument("--verify-pub", type=Path, default=None)
 
-    p_probe = sub.add_parser("vault-probe", help="read-only transit key checks with a text-free receipt (#1343)")
+    p_probe = sub.add_parser("vault-probe", help="read-only transit key checks with a text-free receipt")
     p_probe.add_argument("--vault-addr", default=os.environ.get("VAULT_ADDR", ""))
     p_probe.add_argument("--transit-mount", default=os.environ.get("VAULT_TRANSIT_MOUNT", "transit"))
     p_probe.add_argument("--key-name", required=True)

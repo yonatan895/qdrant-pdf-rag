@@ -3,6 +3,7 @@ import os
 import re
 import subprocess
 import tomllib
+from fnmatch import fnmatch
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -142,3 +143,111 @@ def test_exe_mode_check_flags_both_directions_in_a_fixture_repo(tmp_path):
         "scripts/review_tooling.py: shebang but mode 100644 (EXE001)",
         "tests/test_plain.py: mode 100755 without shebang (EXE002)",
     ]
+
+
+# ---------------------------------------------------------------- citations
+# Committed text describes behavior and points at ADRs and owner docs, never at
+# tracker numbers. Dated records keep theirs.
+
+CITATION = re.compile(
+    r"(?<![&{\w])#\d{3,5}(?!\w)"          # #NNNN (not &#8250;, ${#v}, colour hex)
+    r"|(?<=\w)#\d{3,5}(?!\w)"             # GH#NNNN
+    r"|\b(?:issues|pull)/\d+"             # issue and pull links
+    r"|\b[Ii]ssues? \d+|\bPRs? \d+"       # "issue NNNN", "PR NN"
+)
+# Spans that look like citations and are not: each pattern names its reason.
+NOT_CITATION = (
+    re.compile(r"refs/pull/\d+/merge"),                        # a GitHub merge ref
+    re.compile(r"\bprojects/\d+/issues/\d+"),                  # GitLab API path
+    re.compile(r"\brepos/[\w.-]+/[\w.-]+/issues/\d+"),         # GitHub REST API path
+    re.compile(r"\b(?:Verifier|Catalogue anchors) PR \d+:"),  # workflow display title
+    re.compile(r"--[\w-]+:\s*#[0-9A-Fa-f]{3,8}\b"),            # CSS custom property colour
+)
+CITATION_SCOPE = ("src/", "scripts/", "tests/", "charts/", "docs/", "AGENTS.md", "airgap.env.example")
+# Dated records and vendored or generated data keep the references they were written with.
+CITATION_EXCLUDED = (
+    "docs/records/*", "docs/release-notes.md", "tests/fixtures/*", "*.json",
+    "src/mainframe_rag/webui/static/vendor/*",
+)
+# Byte-pinned or byte-digested files: an edit changes a recorded identity.
+CITATION_PINNED = {
+    **dict.fromkeys(("src/mainframe_rag/regexes.py", *(f"src/mainframe_rag/ingest/{m}.py" for m in (
+        "ibm_pdf", "chrome", "chunk", "classify", "walk", "identity", "payload"))),
+        "payload rule module: its bytes are the rules version"),
+    **dict.fromkeys(("src/mainframe_rag/ingest/run_ingest.py", "src/mainframe_rag/ingest/bounds.py",
+                     *(f"src/mainframe_rag/retrieve/{m}.py" for m in ("query", "rewrite", "split", "filters", "screen"))),
+                    "Colab recipe source, hashed into the recipe identity"),
+    "scripts/fetch_bm25_weights.py": "hashed with the pinned BM25 weights",
+    **dict.fromkeys(("tests/conftest.py", "tests/ci_shard.py", "scripts/unit_evidence.py",
+                     "scripts/prepare_python.py", "scripts/dependency_lock.py", "scripts/agent_doctor.py"),
+                    "unit-evidence input"),
+    **dict.fromkeys(("scripts/review_tooling.py", "scripts/ci_evidence.py", "scripts/tools/run-task.sh",
+                     "scripts/check_hazard_sensitivity.py"), "digested by the review and evidence tooling"),
+    "scripts/tools/*-pin.txt": "tool pin record",
+    "charts/mainframe-rag/files/openwebui/rating_action.py": "byte copy of the Action pinned by ACTION_SHA256",
+    "charts/mainframe-rag/files/openwebui/proxy.nginx.conf": "pinned proxy configuration",
+    "charts/mainframe-rag/templates/openwebui-proxy-configmap.yaml": "pinned proxy configuration",
+}
+# Single lines that must keep their bytes: (path, line pattern, reason).
+CITATION_LINES = (
+    ("charts/mainframe-rag/templates/_helpers.tpl", r"# Pasted images \(|# The repository rating Action",
+     "text that replace removes from the pinned proxy.nginx.conf, so it must equal those lines"),
+    ("scripts/colab_runtime.py", r"^\"\"\"Private #\d+ inline producer body",
+     "POOLING_PROBE source: its sha256 is the producer identity in Colab receipts"),
+    ("scripts/build_golden_corpus.py", r'^\s+"DOC-03": ',
+     "adjudication note written into the golden corpus; the builder rewrites the holdout pin"),
+    ("tests/test_license_inventory.py", r"issuecomment-\d+",
+     "asserts the approval references the licence inventory records"),
+    ("tests/test_review_tooling.py", r"'owner'\), '#\d+'\)",
+     "a deferred finding's owner is an issue reference in the review tooling's schema"),
+    ("tests/test_devkit_kit.py", r"issue #\d+ comment \d+ matches a credential pattern",
+     "the issue snapshot tool names the issue it snapshots"),
+)
+
+
+def _citations(line: str) -> list[str]:
+    spared = [m.span() for p in NOT_CITATION for m in p.finditer(line)]
+    return [m.group() for m in CITATION.finditer(line)
+            if not any(a <= m.start() and m.end() <= b for a, b in spared)]
+
+
+def _tracked(root: Path, *scope: str) -> list[str]:
+    out = subprocess.run(["git", "ls-files", "-z", "--", *scope], cwd=root, check=True, capture_output=True)
+    return [p for p in out.stdout.decode().split("\0") if p]
+
+
+def _citation_violations(root: Path) -> list[str]:
+    lines = [(path, re.compile(pattern)) for path, pattern, _ in CITATION_LINES]
+    bad = []
+    for path in _tracked(root, *CITATION_SCOPE):
+        if any(fnmatch(path, g) for g in (*CITATION_EXCLUDED, *CITATION_PINNED)):
+            continue
+        try:
+            text = (root / path).read_text(encoding="utf-8")
+        except (UnicodeDecodeError, FileNotFoundError):
+            continue
+        for number, line in enumerate(text.splitlines(), 1):
+            found = _citations(line)
+            if found and not any(p == path and rx.search(line) for p, rx in lines):
+                bad.append(f"{path}:{number}: {', '.join(found)}")
+    return bad
+
+
+def test_committed_text_cites_no_issue_or_pull_request_numbers():
+    assert _citation_violations(ROOT) == []
+
+
+def test_citation_pattern_separates_citations_from_lookalikes():
+    n = "1" + "234"  # built here so this file holds no literal citation
+    for text in (f"(#{n})", f"GH#{n} F1", f"issues/{n}", f"pull/{n}", f"issue {n}", f"Issues {n}", f"PR {n}"):
+        assert _citations(text), text
+    for text in ("${#var}", "x=${#parts[@]}", "--border: #334155;", "--accent: #0284c7;", "--bg: #000000;",
+                 "&#8250;_", "&#9679; &#8230;", "refs/pull/3/merge", "/api/v4/projects/7/issues/5/notes",
+                 "repos/synthetic/repository/issues/3/comments", "Verifier PR 3: approve", "#15", "ADR-0012 D3"):
+        assert not _citations(text), text
+
+
+def test_citation_allow_lists_name_tracked_files():
+    tracked = _tracked(ROOT)
+    for pattern in (*CITATION_PINNED, *(path for path, _, _ in CITATION_LINES)):
+        assert any(fnmatch(path, pattern) for path in tracked), pattern

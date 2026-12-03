@@ -686,7 +686,7 @@ def _positive_int(raw: str) -> int:
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Human spot-check and adjudication workflow for generated gold candidates (#1317)."
+        description="Human spot-check and adjudication workflow for generated gold candidates."
     )
     sub = parser.add_subparsers(dest="command", required=True)
 

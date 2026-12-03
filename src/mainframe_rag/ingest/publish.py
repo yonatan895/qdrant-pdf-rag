@@ -844,13 +844,13 @@ def verify_staging_distribution(
             problems.append(
                 f"{collection}: existence unreadable "
                 f"({type(exc).__name__}: {exc}) — cannot certify an unknown "
-                "topology (issue #360)"
+                "topology"
             )
             continue
         if not exists:
             problems.append(
                 f"{collection}: required collection absent — cannot certify an "
-                "unknown topology (issue #360)"
+                "unknown topology"
             )
             continue
         try:
@@ -859,7 +859,7 @@ def verify_staging_distribution(
             problems.append(
                 f"{collection}: configured policy unreadable "
                 f"({type(exc).__name__}: {exc}) — cannot certify an unknown "
-                "topology (issue #360)"
+                "topology"
             )
             continue
         for kwarg, attr in attrs:
@@ -870,12 +870,12 @@ def verify_staging_distribution(
             if live is None:
                 problems.append(
                     f"{collection}: configured {attr} is unknown/unreadable; "
-                    "cannot certify an unknown policy (issue #360)"
+                    "cannot certify an unknown policy"
                 )
             elif live != want:
                 problems.append(
                     f"{collection}: configured {attr}={live} != selected {want} "
-                    "(snapshot-gated replica/rebuild migration, issue #360; "
+                    "(snapshot-gated replica/rebuild migration; "
                     + (
                         "shard-layout change: only a distinct rebuilt "
                         "generation with preserved source identities"
@@ -931,15 +931,13 @@ def verify_staging_placement(
     if missing_keys:
         return [
             (f"{staging}: placement cannot be judged on a partial policy "
-            f"(missing: {', '.join(missing_keys)}) — select the complete tuple "
-            "(issue #360)")
+            f"(missing: {', '.join(missing_keys)}) — select the complete tuple")
         ]
     if not clients_by_endpoint:
         return [
             (f"{staging}: replication_factor={policy['replication_factor']} selected "
             "but no direct peer endpoints were supplied (QDRANT_PEER_URLS) — "
-            "placement cannot be certified through the entry endpoint "
-            "(issue #360)")
+            "placement cannot be certified through the entry endpoint")
         ]
     expected = PlacementPolicy(
         shard_number=policy["shard_number"],
@@ -955,7 +953,7 @@ def verify_staging_placement(
         return [
             (f"{staging}: {len(endpoints)} peer endpoint(s) cannot hold "
             f"replication_factor={expected.replication_factor} distinct copies — "
-            "configure every expected peer (issue #360)")
+            "configure every expected peer")
         ]
     views = tuple(
         _placement_peer_view(endpoint, clients_by_endpoint[endpoint])
@@ -964,7 +962,7 @@ def verify_staging_placement(
     cluster = evaluate_cluster(expected_peers=len(endpoints), views=views)
     if cluster.state != "healthy":
         detail = "; ".join(cluster.problems) or "no healthy cluster"
-        return [f"{staging}: cluster {cluster.state}: {detail} (issue #360)"]
+        return [f"{staging}: cluster {cluster.state}: {detail}"]
     collections = (staging, completion_collection_name(staging_settings))
     observations = [
         observe_collection(
@@ -983,7 +981,7 @@ def verify_staging_placement(
         if verdict.state != "healthy":
             detail = "; ".join(verdict.problems) or "no ACTIVE quorum"
             problems.append(
-                f"{collection}: placement {verdict.state}: {detail} (issue #360)"
+                f"{collection}: placement {verdict.state}: {detail}"
             )
     return problems
 
@@ -1006,8 +1004,7 @@ def _verify_single_node_placement(
     if unreachable:
         return [
             (f"{staging}: single peer endpoint {endpoint} unreachable "
-            f"({unreachable[0].error or 'no response'}) — placement unverifiable "
-            "(issue #360)")
+            f"({unreachable[0].error or 'no response'}) — placement unverifiable")
         ]
     peer_ids: list[int] = []
     for view in observations:
@@ -1015,14 +1012,14 @@ def _verify_single_node_placement(
             return [
                 (
                     f"{staging}: peer identity unreadable from {endpoint} — "
-                    "placement unverifiable (issue #360)"
+                    "placement unverifiable"
                 )
             ]
         peer_ids.append(view.peer_id)
     if len(set(peer_ids)) != 1:
         return [
             (f"{staging}: peer identity inconsistent across the required "
-            "collections — placement unverifiable (issue #360)")
+            "collections — placement unverifiable")
         ]
     accepted = (peer_ids[0],)
     problems: list[str] = []
@@ -1033,7 +1030,7 @@ def _verify_single_node_placement(
         if verdict.state != "healthy":
             detail = "; ".join(verdict.problems) or "no ACTIVE copy"
             problems.append(
-                f"{collection}: placement {verdict.state}: {detail} (issue #360)"
+                f"{collection}: placement {verdict.state}: {detail}"
             )
     return problems
 

@@ -190,7 +190,7 @@ def test_l4_reports_record_the_citation_pool_depth(tmp_path: Path):
     old = load_thresholds(old_path)
     out = tmp_path / "summary.md"
     write_summary(out, summary, "pass", [], old, tmp_path / "queue.json", 0)
-    assert ("- citation pool depth: 16 (reference: not recorded; records before #1377 used 8)"
+    assert ("- citation pool depth: 16 (reference: not recorded; older records used 8)"
             in out.read_text().splitlines())
     write_summary(out, summary, "pass", [], recorded, tmp_path / "queue.json", 0)
     assert "- citation pool depth: 16 (reference: 16)" in out.read_text().splitlines()

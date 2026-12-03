@@ -12,7 +12,7 @@ RELEASE_PY="$REPO_ROOT/scripts/gap/release.py"
 
 usage() {
     cat <<'EOF'
-Gap release pipeline (ADR-0009 §5, GH#1207 Increments 1 and 2).
+Gap release pipeline (ADR-0009 §5).
 
 Subcommands:
   classify        Classify changed paths against the gap release allow-list (D2).
@@ -22,7 +22,7 @@ Subcommands:
   rehearse-check  Enforce D6 refusals on the rehearsal workspace's resolved deploy target.
   render-role     Render an F6 workspace template; refuse an egress rule without peers.
 
-Signing is never run in the bastion (Rev 2 D3); see docs/runbooks/gap-release.md.
+Signing is never run in the bastion (ADR-0009 §5 D3); see docs/runbooks/gap-release.md.
 EOF
 }
 
@@ -32,7 +32,7 @@ case "${1:-}" in
         exit 0
         ;;
     sign)
-        echo "STOP: signing never runs in the bastion (ADR-0009 §5, Rev 2 D3) — sign SHA256SUMS on the maintainer workstation with Vault transit or in the ephemeral sign pod (docs/runbooks/gap-release.md)." >&2
+        echo "STOP: signing never runs in the bastion (ADR-0009 §5 D3) — sign SHA256SUMS on the maintainer workstation with Vault transit or in the ephemeral sign pod (docs/runbooks/gap-release.md)." >&2
         exit 1
         ;;
     classify|rehearse-check|render-role)

@@ -229,7 +229,7 @@ def require_in_place_retired(raw: str) -> None:
     or true, and an explicit false fails closed instead of being ignored."""
     if not parse_strict_bool("INGEST_ALIAS_PUBLISH", raw, True):
         raise ValueError(
-            "in-place ingest was retired (#360): alias publication is the only "
+            "in-place ingest was retired: alias publication is the only "
             "ingest mode; unset INGEST_ALIAS_PUBLISH"
         )
 
@@ -765,7 +765,7 @@ def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
     # Required in a dry run too: the agent and Open WebUI both reference it.
     if not pipe_secret:
         raise ValueError("ZOS_READ_ENABLED=true refused without ZOS_READ_PIPE_SECRET: the agent reads z/OS only for "
-                         "requests that carry the docs Pipe's secret (ADR-0012 D3(e), #1400). Create the Secret (key "
+                         "requests that carry the docs Pipe's secret (ADR-0012 D3(e)). Create the Secret (key "
                          "pipe-secret) and set it, or keep ZOS_READ_ENABLED=false")
     if pipe_secret in (secret, token_secret, audit_secret):
         raise ValueError("ZOS_READ_PIPE_SECRET must differ from ZOS_READ_SECRET, ZOS_BRIDGE_TOKEN_SECRET and "

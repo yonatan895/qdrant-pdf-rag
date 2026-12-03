@@ -217,7 +217,7 @@ trap - EXIT HUP INT TERM
 (cd "$DEST_DIR/dist" && sha256sum -c SHA256SUMS >/dev/null) \
     || { echo "FAIL: committed dist/ does not verify against SHA256SUMS; rerun bootstrap.sh." >&2; exit 1; }
 
-echo "==> 5. Unpacking the reference docs to ./$DEST_DIR/dist/reference-docs (GH#1174)"
+echo "==> 5. Unpacking the reference docs to ./$DEST_DIR/dist/reference-docs"
 # Signed, but still untrusted: only regular files under reference-docs/ without absolute
 # or .. paths, unpacked to fresh staging; every file must match FILES.sha256 and no
 # unlisted file may exist before the new tree replaces the previous one.

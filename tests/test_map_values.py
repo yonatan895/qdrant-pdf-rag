@@ -2438,7 +2438,7 @@ def test_zos_reads_accept_feedback_on(monkeypatch, mapper_env, tmp_path):
 
 ZOS_TOKEN_SECRET_SHARED = "ZOS_BRIDGE_TOKEN_SECRET must differ from ZOS_READ_SECRET and ZOS_READ_AUDIT_SECRET"
 ZOS_PIPE_SECRET_MISSING = ("ZOS_READ_ENABLED=true refused without ZOS_READ_PIPE_SECRET: the agent reads z/OS only for "
-                           "requests that carry the docs Pipe's secret (ADR-0012 D3(e), #1400). Create the Secret (key "
+                           "requests that carry the docs Pipe's secret (ADR-0012 D3(e)). Create the Secret (key "
                            "pipe-secret) and set it, or keep ZOS_READ_ENABLED=false")
 ZOS_PIPE_SECRET_SHARED = ("ZOS_READ_PIPE_SECRET must differ from ZOS_READ_SECRET, ZOS_BRIDGE_TOKEN_SECRET and "
                           "ZOS_READ_AUDIT_SECRET: the Pipe secret has its own Secret, rotation and readers")

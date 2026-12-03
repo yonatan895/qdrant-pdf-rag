@@ -2475,7 +2475,7 @@ def test_validate_live_zos_read_secret_problems_fail(tree, env, message):
 DEPLOY_ONLY_PREFLIGHT = {
     "verify_registry_images": "reads the images back from the registry, which holds them only after "
                               "airgap:load; the pipeline runs validate before load",
-    "check_gap_release_stage": "the gap release stage guard of the stages that write (#1338); deploy refuses "
+    "check_gap_release_stage": "the gap release stage guard of the stages that write; deploy refuses "
                                "an undeclared stage before any client call, with nothing changed",
     "check_manifest_sha": "validate.sh compares IMAGE_SHA with the packed MANIFEST itself, in dry-run too",
     "describe_openwebui": "a report line, not a check",

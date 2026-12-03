@@ -312,7 +312,7 @@ def check_pack_session(session_dir: Path, env: Mapping[str, str] | None = None) 
     environ = os.environ if env is None else env
     if environ.get("SNEAKERNET_SIGNING_KEY"):
         raise ReleaseStop(
-            "bastion pack refused: SNEAKERNET_SIGNING_KEY is set — the bastion never holds a signing key (Rev 2 D3)"
+            "bastion pack refused: SNEAKERNET_SIGNING_KEY is set — the bastion never holds a signing key (ADR-0009 §5 D3)"
         )
     priv_dir = session_dir / "private"
     if (priv_dir / "kubeconfig").exists() or (priv_dir / "kubeconfig").is_symlink():
@@ -1801,7 +1801,7 @@ def judge_rehearsal_target(
         raise ReleaseStop(
             "rehearsal refused: the rehearsal deploy would target the installed release's "
             "namespace; set the rehearsal namespace in the rehearsal workspace's airgap.env "
-            "and do not override NAMESPACE in the environment (Rev 2 D6)"
+            "and do not override NAMESPACE in the environment (ADR-0009 §5 D6)"
         )
     if not reh.registry.strip():
         raise ReleaseStop("rehearsal refused: INTERNAL_REGISTRY is not set for the rehearsal workspace")
@@ -2026,7 +2026,7 @@ def _env_path(name: str) -> Path | None:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Gap release pipeline Increment 1: classify, pack, assemble, verify, rehearse-check."
+        description="Gap release pipeline (ADR-0009 §5): classify, pack, assemble, verify, rehearse-check."
         " rehearse-guard is the deploy path's own rehearsal guard (scripts/airgap/common.sh)."
     )
     parser.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parents[2])
@@ -2089,7 +2089,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_rg.add_argument("--kc", required=True)
     p_rg.add_argument("--operator-keys", required=True)
 
-    p_rr = sub.add_parser("render-role", help="render an F6 workspace template, refusing allow-all egress")
+    p_rr = sub.add_parser("render-role", help="render a deploy/workspace template, refusing allow-all egress")
     p_rr.add_argument("--template", required=True, choices=RENDER_ROLE_TEMPLATES)
     p_rr.add_argument("--param-file", type=Path, required=True)
     p_rr.add_argument("--oc", default="oc")

@@ -803,7 +803,7 @@ require_kc() {
 # Qdrant image has no Python or HTTP client) via `exec -i`: stdin carries one key
 # line (empty = the pod's read-only key), then the program; no key in argv/env/output.
 LEGACY_COLLECTION=mainframe_manuals
-LAYOUT_RUNBOOK="docs/install_and_ops.md#upgrade-from-a-legacy-flat-collection-issue-1070"
+LAYOUT_RUNBOOK="docs/install_and_ops.md#upgrade-from-a-legacy-flat-collection"
 LAYOUT_BOOT='import sys;k=sys.stdin.readline().rstrip("\n");s=sys.stdin.read();sys.argv[0]="legacy_layout.py";exec(compile(s,"legacy_layout.py","exec"),{"__name__":"__main__","QDRANT_KEY_FROM_STDIN":k})'
 # Vendored Qdrant chart `qdrant.fullname`: the release name when it contains
 # "qdrant", else <release>-qdrant; StatefulSet, Service, pods and Secret use it.
@@ -867,11 +867,11 @@ check_agent_qdrant_key() {
     _qdrant_block=$(grep -A8 -- "- name: QDRANT_API_KEY" "$1" || true)
     if ! printf '%s\n' "$_qdrant_block" | grep -Eq '^[[:space:]]*key: read-only-api-key$'; then
         unset _qdrant_block
-        die "rendered $2 manifest must wire QDRANT_API_KEY to secretKeyRef key read-only-api-key (issue #366)"
+        die "rendered $2 manifest must wire QDRANT_API_KEY to secretKeyRef key read-only-api-key"
     fi
     if printf '%s\n' "$_qdrant_block" | grep -Eq '^[[:space:]]*key: api-key$'; then
         unset _qdrant_block
-        die "rendered $2 manifest wires QDRANT_API_KEY to the full-access key (issue #366: serving must use read-only-api-key)"
+        die "rendered $2 manifest wires QDRANT_API_KEY to the full-access key (serving must use read-only-api-key)"
     fi
     unset _qdrant_block
 }
@@ -886,7 +886,7 @@ check_ingest_qdrant_key() {
     fi
     if printf '%s\n' "$_qdrant_block" | grep -Eq '^[[:space:]]*key: read-only-api-key$'; then
         unset _qdrant_block
-        die "rendered $2 manifest wires a read-only Qdrant key into the ingest path (issue #366: ingest must keep api-key)"
+        die "rendered $2 manifest wires a read-only Qdrant key into the ingest path (ingest must keep api-key)"
     fi
     unset _qdrant_block
 }
@@ -1253,7 +1253,7 @@ require_oauth_cookie_secret() {
 # Open WebUI pin (ADR-0007): recorded (not sha256:PENDING), equal to the chart's
 # images.openwebui repository/tag and, with a packed MANIFEST, to the bundle's.
 require_openwebui_pin() {
-    pin_recorded qdrant-pdf-rag-openwebui || die "OPENWEBUI_ENABLED=true needs the Open WebUI digest recorded in images.txt (currently sha256:PENDING, pending #1073 qualification); record it on the connected host and repack, or opt out with OPENWEBUI_ENABLED=false"
+    pin_recorded qdrant-pdf-rag-openwebui || die "OPENWEBUI_ENABLED=true needs the Open WebUI digest recorded in images.txt (currently sha256:PENDING, pending the image qualification); record it on the connected host and repack, or opt out with OPENWEBUI_ENABLED=false"
     _owui_src=$(awk '$1 !~ /^#/ && $1 ~ /qdrant-pdf-rag-openwebui/ {print $1; exit}' images.txt)
     _chart_values=charts/mainframe-rag/values.yaml
     # images.openwebui (indented), not the top-level openwebui settings block.

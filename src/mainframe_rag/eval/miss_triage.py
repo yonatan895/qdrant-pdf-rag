@@ -39,7 +39,7 @@ PAYLOAD_KEYS = ["product", "version", "doc_id", "title", "heading_path", "contex
 _ROW_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 
 # Fixed refusal messages: they never echo report, pool or golden content.
-NO_FINAL_HITS = ("no selected answer row carries final_hits: the report predates #1191 or was "
+NO_FINAL_HITS = ("no selected answer row carries final_hits: the report predates final_hits recording or was "
                  "run without --stream; rerun eval.answers with --stream")
 REPEAT_DUPLICATE = "a row id appears twice in repeat 1 across the answer reports"
 POOL_NO_DEPTH = "a pool record has no _meta.depth: recapture with capture_pool.py --depth 50"
@@ -458,7 +458,7 @@ def _export(args: argparse.Namespace) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m mainframe_rag.eval.miss_triage",
-        description="Read-only retrieval-miss triage (issue #1383); see docs/eval.md.")
+        description="Read-only retrieval-miss triage; see docs/eval.md.")
     sub = parser.add_subparsers(dest="command", required=True)
     c = sub.add_parser("classify", help="bucket every selected row (agent pod; read-only Qdrant)")
     c.add_argument("--golden", required=True, help="the golden jsonl the answer run used")

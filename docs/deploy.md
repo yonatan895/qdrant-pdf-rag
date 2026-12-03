@@ -214,7 +214,7 @@ restores the snapshot over whatever the file assigned; empty stays unset
 - **Maintenance rule (#1284):** `scripts/airgap/operator_keys.py` (stdlib-only,
   `python3 -I`-safe) is the single key registry for all operator keys. Every
   key entry declares its name, section, type, default, bounds/allowed values,
-  one-line description, owning issue, and surfaces. `OPERATOR_ENV_KEYS` in
+  one-line description, and surfaces. `OPERATOR_ENV_KEYS` in
   `scripts/airgap/common.sh`, the `TASK_OP_KEYS`/`TASK_*` bridge in
   `taskfiles/airgap.yml`, `airgap.env.example` key lines/sections, and
   `tests/fixtures/extension-surface.json` are sync-tested against the registry
@@ -1325,7 +1325,7 @@ capacity, not usable logical capacity:
 - Claim expansion needs a StorageClass with `allowVolumeExpansion: true`. The
   StatefulSet's `volumeClaimTemplates` are immutable, so a larger value in the
   chart does not resize existing claims; the procedure is in the
-  [upgrade and recovery runbook](install_and_ops.md#upgrade-and-recovery-runbook-issue-272).
+  [upgrade and recovery runbook](install_and_ops.md#upgrade-and-recovery-runbook).
 
 ### Collection distribution and placement (issue #360)
 
@@ -1478,7 +1478,7 @@ staging pair's distribution and placement. A physical collection squatting
 on the alias name (the pre-publication layout) is unsupported and refused,
 never migrated; deploy and validate refuse it before any change, and the
 upgrade from it is the maintenance-window procedure in
-[install and operations](install_and_ops.md#upgrade-from-a-legacy-flat-collection-issue-1070). Supported recovery from lost distributed storage is
+[install and operations](install_and_ops.md#upgrade-from-a-legacy-flat-collection). Supported recovery from lost distributed storage is
 still a fresh complete generation rebuilt from the protected originals
 (accepted downtime). Node-addressed restore, replacement-peer
 join and replica repair stay unqualified until site evidence exists. The
@@ -2562,7 +2562,7 @@ volume taken before the upgrade. The procedure needs only namespace-admin `oc` r
 WebUI image the Deployment already runs (it is in the registry), and the bastion's disk. Release
 A is the running release and B the upgrade. Run both blocks on the bastion with `NAMESPACE`
 set as in A's `airgap.env` and `A_WORKSPACE` naming A's workspace, the one the
-[upgrade runbook](install_and_ops.md#upgrade-and-recovery-runbook-issue-272) keeps for rollback.
+[upgrade runbook](install_and_ops.md#upgrade-and-recovery-runbook) keeps for rollback.
 
 - **Data handling.** The copy holds chat text. Keep it on the bastion in A's workspace, mode 0600
   (the blocks set `umask 077`), and never move it out of the enterprise. Delete it when the
@@ -3282,7 +3282,7 @@ an example alone or agent-only render is insufficient.
 **Adding an operator key (#1284):**
 1. Add one `OperatorKey` entry in `scripts/airgap/operator_keys.py` with its
    section, type (`bool`/`int`/`float`/`enum`/`str`/`path`/`secret-ref`),
-   default, bounds or allowed values, one-line description, owning issue, and
+   default, bounds or allowed values, one-line description, and
    surfaces (`shell_snapshot`, `task_bridge`, `example`, `preflight`, `mapper`
    + `helm_path`, `chart_env`, `qdrant_helm`).
 2. Add the runtime `Settings` field (when applicable), mapper/validation logic

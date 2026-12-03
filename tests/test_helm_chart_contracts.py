@@ -2440,7 +2440,7 @@ def test_openwebui_refuses_to_enable_without_the_repository_docs_pipe(tmp_path):
     (chart / "files" / "openwebui" / "docs_pipe.py").unlink(missing_ok=True)
     values = _owui_values()
     r = _helm_template_with_values(values, chart=chart)
-    assert r.returncode != 0 and "docs Pipe (#1072)" in r.stderr
+    assert r.returncode != 0 and "needs the repository-owned docs Pipe at charts/mainframe-rag/files/openwebui/docs_pipe.py;" in r.stderr
 
 
 def test_openwebui_default_model_is_the_pipes_default_answer_depth(owui_chart):
@@ -3649,7 +3649,7 @@ def test_zos_reads_need_the_bearer_in_its_own_secret(zos_chart, token, want):
 
 
 ZOS_PIPE_MISSING = ("zosRead.enabled=true refused without zosRead.pipeSecret.secretName: the agent reads z/OS only "
-                    "for requests that carry the docs Pipe's secret (ADR-0012 D3(e), #1400). Create the Secret (key "
+                    "for requests that carry the docs Pipe's secret (ADR-0012 D3(e)). Create the Secret (key "
                     "pipe-secret) and set it, or keep z/OS reads off (ZOS_READ_ENABLED=false in airgap.env)")
 ZOS_PIPE_SHARED = ("zosRead.pipeSecret.secretName must differ from zosRead.secretName, zosRead.bridgeToken.secretName "
                    "and zosRead.auditKey.secretName: the Pipe secret has its own Secret, rotation and readers")

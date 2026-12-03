@@ -490,12 +490,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--grid", choices=("default", "rrf", "rerank"), default="default",
-        help="default: the pre-registered axes; rrf: rrf_k x sparse weight per query kind (#845); "
-        "rerank: rrf_k x candidate depth x fusion alpha over CE-scored pools (#862)",
+        help="default: the pre-registered axes; rrf: rrf_k x sparse weight per query kind; "
+        "rerank: rrf_k x candidate depth x fusion alpha over CE-scored pools",
     )
     parser.add_argument(
         "--attribute", action="store_true",
-        help="run text-free #1310 (a)/(b)/(c)/unclassifiable attribution at 16/5, 8/3, and 32/5 cuts",
+        help="run text-free (a)/(b)/(c)/unclassifiable miss attribution at 16/5, 8/3, and 32/5 cuts",
     )
     args = parser.parse_args(argv)
     if args.attribute and args.grid != "default":
@@ -551,7 +551,7 @@ def main(argv: list[str] | None = None) -> int:
             attribute_config(records, entries_by_query, cfg, settings, headings)
             for cfg in attribution_configs(settings)
         ]
-        print("attribution: #1310 (hit / a: sibling in hits / b: in pool below cut / c: absent / unclassifiable)")
+        print("attribution: (hit / a: sibling in hits / b: in pool below cut / c: absent / unclassifiable)")
         print(
             f"{'cut':<8} {'n':>4} {'hit':>4} {'a':>4} {'b':>4} {'c':>4} {'uncls':>5} "
             f"{'a+pool':>6} {'trunc':>5} {'unout':>5} {'fail':>4}"
