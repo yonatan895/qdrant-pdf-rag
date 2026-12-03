@@ -296,7 +296,7 @@ issue first — this section records what exists so agents stop re-proposing it.
   hash-mode stack into the live cross-encoder.
 - **Serving profiles:** `LOCAL_RT_8GB` / `TRIPLE_8GB` / `RANK_EMBED_8GB`
   VRAM budgets + `serve resolve` CLI (`src/mainframe_rag/serve/`).
-- **Colab G4 pipeline retirement (ADR-0019, proposed):**
+- **Colab G4 pipeline retirement (ADR-0019, accepted 2026-12-03):**
   [ADR-0019](docs/adr/0019-retire-colab-pipeline.md) retires the Colab lane,
   its production admission and its tests in ordered removal steps. Do not
   extend the lane; the code stays until those steps ship.

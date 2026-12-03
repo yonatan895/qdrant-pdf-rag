@@ -1,6 +1,8 @@
 # ADR-0019: Retire the Colab G4 pipeline
 
-- **Status:** proposed. The maintainer accepts this record by merging it.
+- **Status:** accepted (maintainer, 2026-12-03), with decisions D1 to D5
+  decided as recommended (see "Maintainer decisions"). One gate is open: the
+  snapshot export of D3 precedes removal step 3.
   Accepting it deletes nothing: the Colab lane stays in the tree, and
   [`docs/colab-playground.md`](../colab-playground.md) describes it, until
   each removal step ships. Accepting it does end one obligation at once (D1):
@@ -159,9 +161,9 @@ lane, and nothing gates on it.
   is a Colab recipe source or a Colab producer body leaves with step 3; the
   line it protected is then free to change.
 
-## Maintainer decisions
+## Maintainer decisions (2026-12-03)
 
-Recommendations first; alternatives stay recorded.
+All five were decided as recommended. The alternatives stay recorded.
 
 - **D1. The rebuild obligation ends when this record is accepted.** No
   admission will run again, so a change to a digested source needs no
@@ -170,15 +172,15 @@ Recommendations first; alternatives stay recorded.
   *Alternative:* keep the obligation until the admission code is deleted,
   which keeps blocking fixes for a venue with no planned session.
 - **D2. Accept a frozen corpus, a replay-only Kind venue and a frozen
-  real-embedding harness baseline.** *Recommended.* New pools, rule-change
+  real-embedding harness baseline.** New pools, rule-change
   measurements and the baseline's successor come from the site.
   *Alternative:* keep a reduced rebuild and query path (the runtime and
   admission without the controller). It keeps most of the tests and all of
   the digests for a rebuild nobody has scheduled.
 - **D3. Export the current generation's snapshot to host storage, and
   record its name, size and point count, before step 3 ships.**
-  *Recommended.* *Alternative:* rely on the Kind volume alone.
-- **D4. No GPU smoke now.** *Recommended:* nothing gates on one, and it
+  *Alternative:* rely on the Kind volume alone.
+- **D4. No GPU smoke now.** Nothing gates on one, and it
   would not restore pool capture without the corpus session around it.
   *Alternative:* the manual checklist above, added by its own change.
 - **D5. Delete the runbook, keep the results.** `docs/colab-playground.md`
@@ -213,7 +215,7 @@ land or are withdrawn before the step that deletes their target.
    `docs/agent-workflow.md`, the two skill lines, and the pending
    "next G4 session" measurements in `docs/retrieval.md` and `docs/agent.md`,
    each restated as a site measurement or closed as not measured.
-5. **Optional.** The manual GPU checklist, only if D4 is decided otherwise.
+5. **Not planned.** The manual GPU checklist, only if D4 is reopened.
 
 ## Considered options
 
