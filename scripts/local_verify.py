@@ -134,6 +134,7 @@ def assignment_lock_holder(lock: Path) -> str | None:
 
 def colab_lock_sensitive(tests: list[str]) -> list[str]:
     """Selected test modules that exercise scripts/colab.py, and so its host lock (G3)."""
+    # Importers take the lock in-process; test_colab* modules also drive it via subprocesses.
     importers = local_selection.importing_tests(local_selection.build_graph(ROOT), 'scripts.colab')
     selected = {t.split('::', 1)[0] for t in tests}
     return sorted(t for t in selected if t in importers or Path(t).name.startswith('test_colab'))

@@ -558,7 +558,8 @@ ready() {
 }
 
 down() {
-    # cluster.created is the only ownership proof: remove it only after docker confirms the node is gone.
+    # cluster.created is the only ownership proof: remove it only after a successful delete or
+    # after docker confirms the node container is gone.
     kept="kept $STATE/cluster.created; retry down"
     clusters=$("$KIND_BIN" get clusters 2>/dev/null) || die "kind get clusters failed; $kept"
     if printf '%s\n' "$clusters" | grep -qx "$KIND_NAME"; then
