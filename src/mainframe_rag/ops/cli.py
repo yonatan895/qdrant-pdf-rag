@@ -1,4 +1,4 @@
-"""Read-only operations CLI for the deployed agent API (issue #172, ADR-0003).
+"""Read-only operations CLI for the deployed agent API.
 
 A separate HTTP consumer of exactly three routes: ``GET /healthz``,
 ``POST /v1/search`` and ``POST /v1/answer``. It never calls the Zowe/MCP
@@ -141,9 +141,6 @@ class Target:
     timeout_s: float
 
 
-# ---------------------------------------------------------------- configuration
-
-
 def _is_loopback(host: str) -> bool:
     if host == "localhost":
         return True
@@ -209,9 +206,6 @@ def build_target(args: argparse.Namespace, environ: dict[str, str], command: str
         verify=verify,
         timeout_s=timeout_s,
     )
-
-
-# ------------------------------------------------------------------- transport
 
 
 def _chain_has_ssl_error(exc: BaseException | None) -> bool:
@@ -392,9 +386,6 @@ def _frames(chunks: Iterator[bytes]) -> Iterator[tuple[str, dict[str, Any]]]:
                     data.append(value)
 
 
-# ----------------------------------------------------------------- validation
-
-
 def _is_int(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
@@ -535,9 +526,6 @@ def validate_answer(raw: Any, *, final: bool) -> dict[str, Any]:
     return out
 
 
-# -------------------------------------------------------------------- commands
-
-
 def _filters(args: argparse.Namespace) -> dict[str, Any]:
     body: dict[str, Any] = {"query": args.query}
     if args.product:
@@ -599,8 +587,6 @@ def run_answer(session: _Session, args: argparse.Namespace) -> dict[str, Any]:
 
 COMMANDS = {"health": run_health, "search": run_search, "answer": run_answer}
 
-
-# ---------------------------------------------------------------------- output
 
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 
@@ -703,9 +689,6 @@ def emit_error(command: str, err: CliError, fmt: str, out: Any, errout: Any) -> 
         state = err.data.get("verification_state")
         if state:
             errout.write(f"verification_state: {state}\n")
-
-
-# ------------------------------------------------------------------------ main
 
 
 def _query_text(value: str) -> str:

@@ -1,6 +1,6 @@
 """Explicit connected-development reference envelopes, never production defaults.
 
-These allocations are estimates from #706, not measurements or a fit proof.
+These allocations are estimates, not measurements or a fit proof.
 The existing 8 GiB budget arithmetic cannot model Qwen3.8's recurrent state;
 Colab uses observed admission followed by measured co-residency instead.
 The serializable profile is the sole producer of remote model argv.
@@ -13,14 +13,13 @@ from typing import Any
 
 GENERATOR_MODEL = "Qwen/Qwen3.8-27B"
 GENERATOR_REVISION = "1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0"
-# Reasoning-server inputs of the measurement protocol (#1195). The defaults
-# are the reference values, so an unparameterised profile is unchanged. The
-# window ceiling is serve.budget.ModelSpec.context_need's (131072), within
-# Settings.llm_max_model_len's (262144 since #1274); a test pins both.
+# Reasoning-server inputs of the measurement protocol; the defaults are the
+# reference values. The window ceiling is serve.budget.ModelSpec.context_need's
+# (131072), within Settings.llm_max_model_len's (262144); a test pins both.
 REASONING_DEFAULTS = {"model_id": GENERATOR_MODEL, "revision": GENERATOR_REVISION,
                       "max_model_len": 32768, "reasoning_parser": "qwen3"}
 REASONING_WINDOW_BOUNDS = (4096, 131072)
-# 64 (#1358, #300): a small chat model on the reasoning slot (contextual gists:
+# 64: a small chat model on the reasoning slot (contextual gists:
 # many short sequences) needs more than the 27B's 2-16 to show where its
 # throughput saturates; KV fit is still vLLM's admission, not this bound.
 REASONING_SEQUENCE_BOUNDS = (1, 64)
@@ -29,7 +28,7 @@ _MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}/[A-Za-z0-9][A-Za-z0-9._
 _REVISION = re.compile(r"[0-9a-f]{40}")
 _PARSER = re.compile(r"[a-z0-9_]{1,32}")
 EMBEDDING_REVISION = "1d8ad4ca9b3dd8059ad90a75d4983776a23d44af"
-# #862 retrieval-only measurement profiles: Qwen3-Embedding-8B plus ONE
+# Retrieval-only measurement profiles: Qwen3-Embedding-8B plus ONE
 # Qwen3-Reranker and no reasoning server (an 8B reranker cannot co-reside with
 # the 27B). Revisions are the HF commit SHAs of `main` resolved 2026-10-22.
 RERANKERS = {
@@ -103,10 +102,10 @@ def build_profile(name: str, *, embed_max_len: int = 8192, deadline_seconds: int
                   reasoning: dict[str, Any] | None = None) -> dict[str, Any]:
     """Produce a public reference profile; reject unknown profiles/oversize inputs.
 
-    `reasoning` (#1195) carries measurement inputs for the reasoning server.
-    Inputs equal to the reference leave the profile exactly as before; any
-    other input is recorded as `reasoning_inputs`, so the prepared manifest,
-    its approval and every consumer that rebuilds the profile see them."""
+    `reasoning` carries measurement inputs for the reasoning server. Inputs
+    equal to the reference add nothing; any other input is recorded as
+    `reasoning_inputs`, so the prepared manifest, its approval and every
+    consumer that rebuilds the profile see them."""
     if name not in COLAB_PROFILES:
         raise ValueError(f"unknown Colab profile: {name}")
     if (type(deadline_seconds) is not int or type(embed_max_len) is not int

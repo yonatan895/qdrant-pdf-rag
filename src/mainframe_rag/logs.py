@@ -1,18 +1,15 @@
-"""One logging config for ingest + agent (issue #20 PR D).
+"""One logging config for ingest + agent.
 
 One JSON object per line: {"ts", "level", "logger", ...event fields}. Call
-sites pass either a pre-serialized JSON object string (merged when it parses
-— the agent's json_log and the ingest counters already do this) or plain
-text (wrapped as {"message": ...}). No secrets, no PDF text, no raw queries,
-prompts, evidence, responses, headers, or source paths: callers log ids
-(doc_id, chunk_id, request_id), counts, elapsed_ms, and error *types* only.
-Exception bodies are never exported — use error_type() for the stable
+sites pass either a pre-serialized JSON object string (merged when it parses)
+or plain text (wrapped as {"message": ...}). No secrets, no PDF text, no raw
+queries, prompts, evidence, responses, headers, or source paths: callers log
+ids (doc_id, chunk_id, request_id), counts, elapsed_ms, and error *types*
+only. Exception bodies are never exported — use error_type() for the stable
 class name; tracebacks render as frame locations (file:function:line)
-without messages or source text (issue #529 OBS-1A). Uvicorn's own
-loggers are routed through the same handler (issue #989). When a traced
-request is active, the formatter also stamps the OTel trace_id/span_id
-(issue #185) so log lines join to Jaeger traces; with tracing off the
-fields are omitted and the log shape is unchanged.
+without messages or source text. Uvicorn's own loggers are routed through
+the same handler. During a traced request the formatter also stamps the
+OTel trace_id/span_id; with tracing off those fields are omitted.
 """
 
 from __future__ import annotations
@@ -64,7 +61,7 @@ _RENDERED_TRACEBACK = "rendered traceback withheld"
 def _withhold_rendered_traceback(message: str) -> tuple[str, dict[str, str]]:
     """A plain message carrying an already-rendered traceback (uvicorn logs
     Starlette's `traceback.format_exc()` text when a lifespan fails, with no
-    exc_info; issue #989) keeps only what an exc_info record would: the text
+    exc_info) keeps only what an exc_info record would: the text
     before the traceback, the final exception's type name and frame
     locations. The exception message and source lines never reach the line."""
     head, found, rendered = message.partition(_TRACEBACK_HEAD)
@@ -107,10 +104,8 @@ class JsonFormatter(logging.Formatter):
             payload.setdefault(key, value)
         if record.exc_info:
             payload["error_type"] = error_type(record.exc_info[1])
-            # Frame locations only (issue #529 OBS-1A): the formatted
-            # traceback text would export the exception message and source
-            # lines, so the log line keeps locations while the body stays
-            # out of collected telemetry.
+            # Frame locations only: the formatted traceback would export the
+            # exception message and source lines.
             payload["trace"] = "\n".join(_frame_locations(record.exc_info))
         return json.dumps(payload, separators=(",", ":"), default=str)
 
@@ -132,9 +127,8 @@ def configure_logging(level: str = "INFO") -> None:
     root.handlers = [handler]
     root.setLevel(resolved)
     # Uvicorn's default config gives its loggers their own plain-text handlers
-    # that never reach root, so the crash it logs after Starlette re-raises an
-    # unhandled fault printed the full traceback, message and source lines
-    # included (issue #989). Their records go through the JSON handler instead;
+    # that never reach root, which would print a crash's full traceback,
+    # message and source lines. Route them through the JSON handler instead;
     # their levels stay uvicorn's (`--log-level`). A logger uvicorn disabled
     # (`--no-access-log`: no handlers, no propagation) stays disabled.
     for name in _SERVER_LOGGERS:
