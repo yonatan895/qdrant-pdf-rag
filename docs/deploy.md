@@ -2059,8 +2059,9 @@ The bastion, dev and runner-job pods run that image from
 [isolation proof](#workspace-isolation-proof) records their
 isolation. Gap releases follow the
 [gap release runbook](runbooks/gap-release.md) and build nothing: every base
-image layer is reused byte for byte, except that `scripts/gap/image_layers.py`
-rewrites the app images' `src/` and `scripts/` layers from the tagged commit
+image layer is reused byte for byte; only when the tagged commit changes `src/`
+or image-bound `scripts/` does `scripts/gap/image_layers.py` rewrite those two
+layers from its git objects
 ([layer replacement](runbooks/gap-release.md#layer-replacement), ADR-0009 §5).
 
 <a id="trace-backend"></a>

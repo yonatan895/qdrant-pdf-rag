@@ -1491,7 +1491,7 @@ family-citation round-trip over coexisting revisions, and an event-ordered
 threaded lock test proving same-revision exclusion with unblocked coexisting
 revisions), `tests/test_representation.py::test_fingerprint_identity_policy`
 pins identity behavior (revision, dimension and rules; record-only prefix), and
-`tests/test_integration_sim.py::test_361_inplace_snapshot_restore_keeps_coexisting_revisions`
+`tests/test_integration_sim.py::test_snapshot_restore_keeps_coexisting_revisions`
 proves coexistence, server-side revision scoping, and snapshot-restore
 rollback against a real server. They do not prove corpus-wide coverage or
 concurrent publication safety; publication and lifetime gaps are
