@@ -8,7 +8,7 @@
 - **License:** Apache-2.0, kept verbatim in `LICENSE.qdrant-skills`;
   attribution is recorded in `NOTICE.qdrant-skills`.
 
-`.agents/skills/` is a curated, intentionally incomplete subset (#458), not the
+`.agents/skills/` is a curated, intentionally incomplete subset, not the
 upstream snapshot. Removed on purpose: `qdrant-clients-sdk`,
 `qdrant-deployment-options`, `qdrant-edge`, `qdrant-model-migration`,
 `qdrant-multitenancy`, `qdrant-search-quality` (project contracts own those
