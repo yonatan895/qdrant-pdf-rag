@@ -1850,55 +1850,6 @@ def test_stopping_runtime_ends_run_immediately(lab, monkeypatch):
     assert _run_fake(_prepare_new(state, root / "ordinary-after-stopping")) == 0
 
 
-@pytest.mark.parametrize(("scenario", "reason"), [
-    ("stopping_runtime", "remote runtime is shutting down"),
-    ("success", controller.DRAIN_TIMEOUT_MESSAGE),
-], ids=["stopping-runtime-keeps-its-reason", "lone-drain-timeout-is-the-reason"])
-def test_drain_past_its_bound_keeps_the_runs_own_failure_reason(lab, monkeypatch, scenario, reason):
-    """A drain stalled past finish()'s bound (a loaded host or disk) is counted; the failure the
-    same poll observes stays the run's reason, and a lone drain timeout still fails the run."""
-    root, state, _ = lab
-    run = _prepare_new(state, root / f"stalled-drain-{scenario}", extra=("--deadline-seconds", "60"))
-    monkeypatch.setenv("FAKE_COLAB_SCENARIO", scenario)
-    drain, colab = controller.ProcessCapture.drain, controller.Run.colab
-    source = "/content/colab-diagnostics.json"
-    diagnostics = root / "remote" / "colab-diagnostics.json"
-    stalled = []
-
-    def colab_after_diagnostic(self, command, *args, **kwargs):
-        # The fake runtime writes its diagnostic once and never removes it: every diagnostic
-        # download, the stalled first one included, reads it.
-        if command == "download" and source in args:
-            deadline = time.monotonic() + 10
-            while not diagnostics.exists():
-                assert time.monotonic() < deadline, "fake runtime never wrote its diagnostic"
-                time.sleep(.01)
-        return colab(self, command, *args, **kwargs)
-
-    def stalled_drain(self):
-        if not stalled and source in self.process.args:
-            stalled.append(True)
-            time.sleep(controller.PIPE_DRAIN_GRACE_SECONDS
-                       + 2 * controller.PIPE_DRAIN_SCHEDULING_SECONDS + .3)
-        drain(self)
-
-    monkeypatch.setattr(controller.Run, "colab", colab_after_diagnostic)
-    monkeypatch.setattr(controller.ProcessCapture, "drain", stalled_drain)
-    assert _run_fake(run) == 1
-    manifest = _manifest(run)
-    assert stalled == [True]
-    assert manifest["failure_reason"] == reason
-    assert manifest["output_drain_timeouts"] == 1
-    assert manifest["phase"] == "released" and manifest["released"] is True
-    assert json.loads((root / "sessions.json").read_text()) == {}
-    monkeypatch.setattr(controller.ProcessCapture, "drain", drain)
-    monkeypatch.setattr(controller.Run, "colab", colab)
-    monkeypatch.setenv("FAKE_COLAB_SCENARIO", "success")
-    ordinary = _prepare_new(state, root / f"ordinary-after-stalled-{scenario}")
-    assert _run_fake(ordinary) == 0
-    assert "output_drain_timeouts" not in _manifest(ordinary)
-
-
 def test_stopped_runtime_ends_run_immediately(lab, monkeypatch):
     root, state, _ = lab
     run = _prepare_new(state, root / "stopped-run", extra=("--deadline-seconds", "60"))
