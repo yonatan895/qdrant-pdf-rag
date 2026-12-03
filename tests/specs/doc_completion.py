@@ -1,6 +1,7 @@
-"""Executable model of per-document completion (issue #1211 row 2, specs model #2).
+"""Executable model of per-document completion (the second specs model; the contract
+is docs/ingest.md "Completeness, publication and writer coordination").
 
-What is modelled is main's code (the train that carries #1416). The machine
+What is modelled is main's code. The machine
 is one walked path's three stored facts: its points in the build being
 written, the completion marker that certifies them, and the latest JSONL
 ledger record (``inventory.jsonl``) that every later run reads first. A step
@@ -70,7 +71,7 @@ Abstractions (what the model cannot express)
   its own configuration), and two progress directories for one alias are
   excluded only by operator discipline (``publish_lock_path``). Coexisting
   same-doc_id siblings, duplicate elections and lineage across two paths
-  (#1004, #1005) are not modelled;
+  (sibling sweeps, orphan markers) are not modelled;
 - the code refuses a changed corpus while a build is recorded, until the
   operator removes its sidecar (publish.py ``resolve_publish_staging``);
   the model edits only with no build recorded, so that refusal is no state,
@@ -82,15 +83,16 @@ Abstractions (what the model cannot express)
   missing or partial points or a missing marker. Hence u1 never meets the
   document's own marker (own and complete means u0 already said
   ``skipped``): a refresh over an own marker that no longer verifies is not
-  explored, and the #381 flag reaches its defect through the inherited
+  explored, and the invalidation_failure_ignored flag reaches its defect through the inherited
   ancestor marker instead;
 - the seal guard (``changed``), the own/ancestor split at the clone and
   the no-lineage residue sweep are modelled but no property depends on
-  them: #1039, the #1372 carry safety and the "never overwrite a committed
+  them: markers bound to a foreign build, the carry's seal-guard safety and
+  the "never overwrite a committed
   sibling" rule are not checked here;
 - u1's two deletes and u2's per-revision deletes are one step each; a
   marker bound to neither the staging nor its ancestor is dropped at clone
-  (it certifies nothing, #1039);
+  (it certifies nothing);
 - the cutover is one step (no swap/sidecar crash windows, no live-moved
   refusal: corpus edits and hand moves happen only with no build recorded);
 - ``State.recorded`` is a history variable: the ledger's older complete
@@ -179,7 +181,7 @@ class State(NamedTuple):
 class Config:
     name: str
     max_revs: int = 2
-    reissue: bool = False  # an edit may print a new form number (#1006)
+    reissue: bool = False  # an edit may print a new form number (new doc_id)
     empty_revs: bool = False  # an edit may yield a zero-chunk revision
     reverts: bool = False  # an edit may restore an earlier revision's bytes
     max_epoch: int = 0  # changes elsewhere in the corpus
@@ -221,7 +223,7 @@ def _complete(b: Build, r: int) -> bool:
 
 def _committed(b: Build, r: int) -> bool:
     """``is_revision_committed``: a marker bound to the build or its
-    ancestor whose points verify (#1004)."""
+    ancestor whose points verify (committed siblings)."""
     return (b[r].own or b[r].anc) and b[r].points == FULL
 
 
@@ -479,7 +481,7 @@ def _planned_parse(s: State, st: Step[State]) -> bool:
 TRANSITIONS = {
     # The planner honours what the writer counted complete: a record the
     # worker loop binds as ok for these bytes, over a completion this build
-    # holds or may carry, is never parsed again (#1211 row 2, #1215).
+    # holds or may carry, is never parsed again.
     "SkipHonoursCompleteLedger": lambda s, st: not _planned_parse(s, st) or not (
         s.ledger is not None and s.ledger.status in VOCABULARY["worker_binding"][1]
         and s.ledger.hashed == s.file and s.ledger.stamped is not None and s.staging is not None
@@ -533,7 +535,10 @@ WITNESSES = {
     "dry-record": lambda s: s.ledger is not None and s.ledger.status == "dry",
 }
 
-_LINEAGE = "#1425"
+# On main the refresh lineage is the latest ledger record's source_rev,
+# whatever its status: a failed, empty, dry or rolled-back record of a
+# changed document drops the old revision from lineage.
+_LINEAGE = "lineage read from the latest record of any status"
 
 CONFIGS = {
     # Edits, reverts and changes elsewhere; a crash after every step.
@@ -541,7 +546,7 @@ CONFIGS = {
                    witnesses=("planner-skip", "carry", "upserted", "upsert-stage-skipped",
                               "marker-without-record", "lineage-replaced", "partial-points",
                               "cutover-after-edit")),
-    # A reissue prints a new form number: lineage crosses doc_ids (#1006).
+    # A reissue prints a new form number: lineage crosses doc_ids.
     "reissue": Config("reissue", max_revs=3, reissue=True, witnesses=("reissue-replaced", "cutover-after-edit")),
     # Worker and storage faults and another failing document. Expected on
     # main: the failure record of a changed document replaces the lineage
@@ -557,7 +562,7 @@ CONFIGS = {
                     witnesses=("empty-record", "lineage-replaced")),
     # An operator loses the progress file; marker invalidation may fail.
     # NextIngestCutsOver does not apply: a lineage-less run adds revisions,
-    # and the documented recovery is an operator's (docs/ingest.md, #1005).
+    # and the documented recovery is an operator's (docs/ingest.md).
     "lost-ledger": Config("lost-ledger", max_epoch=1, lost_ledger=True, store_faults=("u1",),
                           skip=frozenset({"NextIngestCutsOver"}),
                           witnesses=("lost-ledger-refresh", "residue-swept", "error-record")),
@@ -592,24 +597,24 @@ class Broken:
 BROKEN = {
     "skip_rule_rejects_skipped": Broken(
         "edit", "SkipHonoursCompleteLedger",
-        "#1215 (on main; #1211 row 2, verified at 473d003a): should_skip accepted only `upserted`, so a "
+        "escaped to main: should_skip accepted only `upserted`, so a "
         "document whose latest record was `skipped` was parsed again on every run",
-        "e1b3e3a4 should_skip treats `skipped` like `upserted` (#1220)"),
+        "e1b3e3a4 should_skip treats `skipped` like `upserted`"),
     "lineage_only_under_new_doc_id": Broken(
         "reissue", "NextIngestCutsOver",
-        "#1006 (red-team S2-6, on main): lineage was looked up only under the new doc_id, so a reissue "
+        "escaped to main: lineage was looked up only under the new doc_id, so a reissue "
         "kept the old revision and every ordinary publication refused as residue",
         "1288bee8 plan_refresh_deletes deletes the lineage revision wherever it is stored"),
     "invalidation_failure_ignored": Broken(
         "lost-ledger", "MarkerCertifiesStoredPoints",
-        "#381 review should-fix 1 (pre-merge): _upsert_one swallowed every delete_completion failure, "
+        "found before merge: _upsert_one swallowed every delete_completion failure, "
         "leaving a stale marker beside the refreshed points. The historical defect left the document's own "
         "marker, which this model cannot reach (u1 never meets one); the flag reaches the same line through "
         "the ancestor marker of a re-parsed cloned document, after a lost ledger",
         "19741e07 only a 404 is tolerated; real failures fail the document"),
     "upsert_skip_on_any_point": Broken(
         "edit", "CountedCompleteIsStored",
-        "#359 (on main before #381): a single surviving point marked a partial ingest complete; then the "
+        "escaped to main: a single surviving point marked a partial ingest complete; then the "
         "partial document was served. The NextIngestCutsOver consequence is today's coverage gate "
         "(verify_all_complete) refusing that build, composed with the old skip",
         "d5c94dc0 every skip needs a valid completion marker and verified points",

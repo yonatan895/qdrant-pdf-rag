@@ -1,4 +1,4 @@
-"""Executable spec of per-document completion (issue #1211 row 2, specs model #2).
+"""Executable spec of per-document completion (the second specs model).
 
 The fixed model (main's code) must hold every property of each configuration
 except the violations pinned as expected, and reach every witness; each
