@@ -7,7 +7,7 @@ license: Apache-2.0
 description: The documentation corpus through the agent's /v1/chat, with its validated citations, abstention and verification state.
 """
 
-# Open WebUI Pipe (issue #1072): a stateless translator between Open WebUI and
+# Open WebUI Pipe: a stateless translator between Open WebUI and
 # the agent's streaming POST /v1/chat. No tools, no model calls, no network
 # call other than the configured agent URL, no logging. No identity leaves it:
 # with z/OS dataset reads on, one keyed hash of the user id does (ZOS_AUDIT_ENV),
@@ -67,7 +67,7 @@ ERROR_MESSAGES: dict[str, str] = {
     "http_error": _REJECTED,
     "unsupported_reasoning_effort": "This deployment does not offer this answer depth. "
                                     "Choose another Rosetta model and retry.",
-    # A pasted image the agent refused (#1287): one text for every reason
+    # A pasted image the agent refused: one text for every reason
     # (type, size, pixels, count, history); the code alone selects it.
     "unsupported_image": "Rosetta could not use this image. Paste a screenshot of an accepted "
                          "type (PNG, JPEG or WebP by default), within the size and count "
@@ -88,7 +88,7 @@ DEFAULT_MAX_BODY_CHARS = 131072  # the agent's Settings.chat_max_body_chars defa
 TOO_LONG = ("This message is longer than the documentation service accepts "
             "({limit} characters). Shorten it and retry.")
 NO_EXCERPT = "Excerpt text is not available in this response."
-# House best-practice guides (#1276) are AI-drafted documents whose doc ids
+# House best-practice guides are AI-drafted documents whose doc ids
 # start with this prefix (HOUSE-AI-DRAFT-<topic>, later HOUSE-REVIEWED-<topic>):
 # a naming convention of the corpus, not vendor parsing. A validated citation
 # of one is named in its source entry and in the accepted banner.
@@ -96,18 +96,16 @@ HOUSE_DOC_PREFIX = "HOUSE-"
 HOUSE_NOTE = "house guidance"
 TASK_REPLY = "Docs question"
 
-# Answer depths (#1255): the manifold entries Open WebUI shows as models,
+# Answer depths: the manifold entries Open WebUI shows as models,
 # `<Function id>.<id>` (v0.13.4 functions.py get_function_models). The id is
 # stored in chats and model grants, so it never changes; the name is what
-# users see. Each entry sends its id as the agent's symbolic `reasoning_depth`
-# (#1289), never a literal effort: the agent resolves it from its own
+# users see. Each entry sends its id as the agent's symbolic `reasoning_depth`,
+# never a literal effort: the agent resolves it from its own
 # LLM_REASONING_EFFORTS (quick the lowest offered effort, thorough the highest,
 # standard its configured simple/complex default), so a site without xhigh
 # needs no repackage. The first entry is the default: DEFAULT_MODELS in the
-# chart names it, and an unknown entry or a pre-#1255 chat's single-model id
-# gets it (no field sent). Ids, names and the default: maintainer decision
-# 2026-11-16 (#1255); some thorough answers may reach the 270 s request
-# deadline (the site eval measures that).
+# chart names it, and an unknown entry or an id without a depth gets it (no
+# field sent). Some thorough answers may reach the 270 s request deadline.
 class Depth(NamedTuple):
     id: str
     name: str
@@ -131,7 +129,7 @@ UNKNOWN_STATE = "Unverified — verification state unknown"
 
 # The model's own citations section (answer prompt rule 7) is unvalidated and
 # the agent appends its validated list after it, so the Pipe hides the model's
-# section (issue #1098). The header and list-marker patterns are copies of
+# section. The header and list-marker patterns are copies of
 # src/mainframe_rag/agent/cites.py CITATIONS_HEADER_RE, _CITATION_ALIAS_HEADER_RE
 # and _MARKER_RE (the Pipe cannot import the agent); a test pins them equal.
 _CITATIONS_HEADER = re.compile(
@@ -160,19 +158,18 @@ _FENCES = ("```", "~~~")
 INFERRED = "Inferred citations — bracket provenance, not grounding"
 SCRIPT_REVIEW = "Human review required — draft script, not certified executable"
 
-# Open WebUI ratings (#1255): Open WebUI keeps no message field a rating
+# Open WebUI ratings: Open WebUI keeps no message field a rating
 # Action can read except the content, so with the chart's ratings switch on
 # (RAG_ANSWER_REFERENCE=true) a completed answer ends with this line carrying
 # the agent's request id (its chunk id is `chatcmpl-<id>`). The rating Action
 # (rating_action.py) reads it back with the same pattern; a test pins the two.
-# The visible line and its wording: maintainer decision 2026-11-16 (#1255).
 REFERENCE_ENV = "RAG_ANSWER_REFERENCE"
 REFERENCE_LINE = "\n\nAnswer reference: `{request_id}`"
 REFERENCE_RE = re.compile(r"\n\nAnswer reference: `([0-9a-f]{12})`[ \t\r\n]*\Z")
 _CHUNK_ID = re.compile(r"chatcmpl-([0-9a-f]{12})\Z")
 _REQUEST_ID_KEY = "__request_id"  # set on `final` by _deltas, never by the agent
 
-# Pasted images (#1287), temporary chats only. On only when the chart sets
+# Pasted images, temporary chats only. On only when the chart sets
 # RAG_CHAT_IMAGES=true (read per call, like REFERENCE_ENV); default off. Only
 # the last user turn's `data:image/` URLs are forwarded; earlier turns are
 # always text. The agent's transcript of each image (final-frame
@@ -213,12 +210,10 @@ _ESCAPES = (("&", "&amp;"), ("<", "&lt;"), (">", "&gt;"))
 _ATTACHED_FILES = re.compile(r"<attached_files>\n.*?\n</attached_files>\n\n", re.DOTALL)
 
 
-# z/OS dataset-read audit tag (ADR-0012 D3(d), #1294). On only when the chart
-# sets RAG_ZOS_AUDIT_TAG=true, meant to be exactly when dataset reads are
-# enabled (read per call, like REFERENCE_ENV; this switch, the header form and
-# both fail-closed cases are pending the maintainer's decision on PR #1397);
-# default off,
-# and off the request is byte-identical to before #1294. On, every agent call
+# z/OS dataset-read audit tag (ADR-0012 D3(d)). On only when the chart sets
+# RAG_ZOS_AUDIT_TAG=true, exactly when dataset reads are enabled (read per
+# call, like REFERENCE_ENV); default off, and off the request carries neither
+# z/OS header. On, every agent call
 # carries X-Zos-Audit-Tag: HMAC-SHA256 with the site key (RAG_ZOS_AUDIT_KEY, a
 # Secret reference in the pod environment: never a valve, a default or git;
 # surrounding whitespace is not part of it) over the UTF-8 bytes of the Open
@@ -231,7 +226,7 @@ ZOS_AUDIT_ENV = "RAG_ZOS_AUDIT_TAG"
 ZOS_AUDIT_KEY_ENV = "RAG_ZOS_AUDIT_KEY"
 ZOS_AUDIT_HEADER = "X-Zos-Audit-Tag"
 ZOS_AUDIT_KEY_MIN_BYTES = 32
-# The read secret (ADR-0012 D3(e), #1400): the agent plans a z/OS read only
+# The read secret (ADR-0012 D3(e)): the agent plans a z/OS read only
 # for a request that carries it (and the audit tag), so a caller that bypasses
 # this Pipe gets an ordinary manuals answer. With the switch on, every agent
 # call carries X-Zos-Pipe-Secret: RAG_ZOS_PIPE_SECRET (an operator Secret both
@@ -414,7 +409,7 @@ def _hidden_tool_turn(message: dict[str, Any]) -> bool:
     """A tool result, or an assistant turn that only calls a tool. With native
     function calling (v0.13.1 and later) Open WebUI adds such a pair for memory
     recall, the skills list or the attached knowledge after the user's message
-    and replays it later, so a tool turn can be last (#1357). Neither is ever
+    and replays it later, so a tool turn can be last. Neither is ever
     sent; skipping them keeps the user's message the question."""
     role = message.get("role")
     return role == "tool" or (role == "assistant" and bool(message.get("tool_calls"))
@@ -493,8 +488,7 @@ def build_request(messages: object, user_valves: object) -> dict[str, Any] | Non
 def selected_depth(model: object) -> str | None:
     """The agent `reasoning_depth` for the selected model id
     `<Function id>.<depth>`; None (no field: the agent default) for an unknown
-    depth or an id without one, such as the single-model id chats stored
-    before #1255."""
+    depth or an id without one, such as an older chat's single-model id."""
     if not isinstance(model, str) or "." not in model:
         return None
     depth = model.split(".", 1)[1]
@@ -639,7 +633,7 @@ async def _deltas(lines: AsyncIterator[str], final: dict[str, Any],
     one and the held delta is exactly the agent's validated list for it, the
     delta goes to `agent_list` instead (it is not model text). Otherwise the
     held delta stays model text and, when the terminal frame carries a
-    validated list, its rendering is appended to `agent_list` instead (#1212)."""
+    validated list, its rendering is appended to `agent_list` instead."""
     finished = False
     held: str | None = None
     async for line in lines:
@@ -866,7 +860,7 @@ class Pipe:
         self._transport: httpx.AsyncBaseTransport | None = None
 
     def pipes(self) -> list[dict[str, str]]:
-        """The answer depths as Open WebUI manifold entries (#1255)."""
+        """The answer depths as Open WebUI manifold entries."""
         return [{"id": depth.id, "name": depth.name} for depth in DEPTHS]
 
     async def pipe(

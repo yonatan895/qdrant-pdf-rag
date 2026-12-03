@@ -1,8 +1,7 @@
 {{/*
-OpenObserve egress NetworkPolicy (issue #956, ADR-0006): default-deny all
-egress for the OpenObserve pod, DNS included (local mode has no outbound peers).
-Egress-only: ingress stays unrestricted here. Needs a CNI that enforces
-NetworkPolicy; the ZO_* settings remain the first egress control.
+OpenObserve egress NetworkPolicy (ADR-0006): deny all egress, DNS included
+(local mode has no outbound peers). Egress-only. Needs an enforcing CNI; the
+ZO_* settings remain the first egress control.
 */}}
 {{- if include "mainframe-rag.openobserveEnabled" . }}
 apiVersion: networking.k8s.io/v1

@@ -1,26 +1,23 @@
 {{- /*
-Open WebUI docs front end (ADR-0007, #1074). Rendered only when
-openwebui.enabled (openwebuiEnabled also refuses a missing retention window or
-docs Pipe). One replica, Recreate, one uvicorn worker: SQLite has one writer
-and a rollout must never run two. restricted-v2 assigns UID and volume group
-(no fixed IDs, no anyuid); the image is the hardened derived slim image
-(#1073). The pod holds no gateway key and no model connection: the docs Pipe
-over the agent (#1072) is the only Function; its answer-depth entries
-(#1255) are the only models.
+Open WebUI docs front end (ADR-0007). One replica, Recreate, one uvicorn
+worker: SQLite has one writer and a rollout must never run two. restricted-v2
+assigns UID and volume group (no anyuid). Without team tools the pod holds no
+gateway key and no model connection: the docs Pipe over the agent is the only
+Function; its answer-depth entries are the only models.
 
 The environment is the ADR-0007 condition set (V1 vector store, V2 answer
 path, R2 offline, R3 identity, S2-S4 storage, audit and sharing). Variable
-names follow Open WebUI v0.13.4; they are pending #1073 qualification and are
-re-qualified on every pin import (P1). ENABLE_PERSISTENT_CONFIG=false keeps
-this environment authoritative over admin-UI edits.
+names follow Open WebUI v0.13.4 and are re-qualified on every pin import (P1).
+ENABLE_PERSISTENT_CONFIG=false keeps this environment authoritative over
+admin-UI edits.
 
-Network path (ADR-0007 E1, maintainer decision 2026-10-24): Open WebUI listens
-on 127.0.0.1:8080 only. The nginx allow-list sidecar `proxy` is the one
-listener: it serves the service-serving certificate on 8443 (the Route is
-reencrypt), refuses every path the Docs pilot does not need with a fixed 403
-(decided on nginx's decoded, normalised URI), and forwards the rest unchanged.
-The root filesystems are read-only; the writable paths are the claim and
-emptyDirs (static, /root, /tmp), as qualified by the #1073 Kind trial.
+Network path (ADR-0007 E1): Open WebUI listens on 127.0.0.1:8080 only. The
+nginx allow-list sidecar `proxy` is the one listener: it serves the
+service-serving certificate on 8443 (the Route is reencrypt), refuses every
+path the Docs pilot does not need with a fixed 403 (decided on nginx's
+decoded, normalised URI), and forwards the rest unchanged. The root
+filesystems are read-only; the writable paths are the claim and emptyDirs
+(static, /root, /tmp).
 */ -}}
 {{- if include "mainframe-rag.openwebuiEnabled" . }}
 {{- $o := .Values.openwebui }}
@@ -177,7 +174,7 @@ spec:
               value: "false"
             - name: ENABLE_CHANNELS
               value: "false"
-            # Chat folders organise a user's own chats (#1255). What a folder
+            # Chat folders organise a user's own chats. What a folder
             # carries stays inert: its system prompt is a system turn the Pipe
             # drops, its knowledge needs files, collections or notes that
             # nothing can create (V1, E1). Folder sharing is off: no grant
@@ -202,7 +199,7 @@ spec:
               value: "false"
             - name: USER_PERMISSIONS_WORKSPACE_TOOLS_ACCESS
               value: "false"
-            # Shared prompts are repository-owned (#1255): v0.13.4 lets a user
+            # Shared prompts are repository-owned: v0.13.4 lets a user
             # create a prompt with either permission (stored XSS through prompts
             # was CVE-2025-64495). Users still use the shared `/` commands.
             - name: USER_PERMISSIONS_WORKSPACE_PROMPTS_ACCESS
@@ -235,12 +232,12 @@ spec:
             - name: ENABLE_OLLAMA_API
               value: "false"
             # v0.13.4 probes host.docker.internal:11434/12434 on first start even
-            # with ENABLE_OLLAMA_API=false unless the base URL is explicit (#1073
-            # trial R2). Loopback, discard port: the probe fails locally.
+            # with ENABLE_OLLAMA_API=false unless the base URL is explicit.
+            # Loopback, discard port: the probe fails locally.
             - name: OLLAMA_BASE_URL
               value: "http://127.0.0.1:9"
             # v0.13.4 removed ENABLE_DIRECT_CONNECTIONS, ENABLE_DIRECT_INTEGRATIONS and
-            # USER_PERMISSIONS_FEATURES_DIRECT_TOOL_SERVERS (#1357): nothing reads them.
+            # USER_PERMISSIONS_FEATURES_DIRECT_TOOL_SERVERS: nothing reads them.
             # Their successor, Tether (a user's own machine adds its models and
             # tool servers), has no switch: the proxy refuses /api/v1/tether and the
             # session API it needs (/api/v1/auths/sessions, ADR-0007 E1).
@@ -248,7 +245,7 @@ spec:
               value: {{ ternary "true" "false" (not (empty $teamGateways)) | quote }}
             - name: ENABLE_TOOLS
               value: "false"
-            # v0.13.x features, pinned off (#1357). Auto tool permissions would score
+            # v0.13.x features, pinned off. Auto tool permissions would score
             # tool calls, and tool search would pick tools, at an external endpoint
             # (default api.openai.com); video generation is a model connection. The
             # notifications inbox (default on) and comments store rows keyed by chat
@@ -270,13 +267,13 @@ spec:
             - name: ENABLE_MESSAGE_RATING
               value: "false"
             {{- if include "mainframe-rag.openwebuiRatings" . }}
-            # Ratings go to the agent's feedback store only (#1255): the docs
+            # Ratings go to the agent's feedback store only (ADR-0005): the docs
             # Pipe adds the answer reference the rating Action reads.
             - name: RAG_ANSWER_REFERENCE
               value: "true"
             {{- end }}
             {{- if include "mainframe-rag.zosReadEnabled" . }}
-            # z/OS dataset reads on (ADR-0012 D3(d), #1294): the docs Pipe adds a
+            # z/OS dataset reads on (ADR-0012 D3(d)): the docs Pipe adds a
             # keyed, non-authorizing audit tag of the Open WebUI user id to every
             # agent call. Exactly when the agent's reads are on; the key only by
             # Secret reference (the render refuses reads without one).
@@ -287,7 +284,7 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.zosRead.auditKey.secretName }}
                   key: {{ .Values.zosRead.auditKey.key }}
-            # #1400: the secret the Pipe sends as X-Zos-Pipe-Secret; the agent
+            # The secret the Pipe sends as X-Zos-Pipe-Secret; the agent
             # plans no read without it (the same Secret the agent references).
             - name: RAG_ZOS_PIPE_SECRET
               valueFrom:
@@ -296,7 +293,7 @@ spec:
                   key: pipe-secret
             {{- end }}
             {{- if include "mainframe-rag.chatImages" . }}
-            # Pasted images in temporary chats (#1287, ADR-0007 V1/V2): the
+            # Pasted images in temporary chats (ADR-0007 V1/V2): the
             # browser sends them inline as data URLs (no upload, nothing stored)
             # and the docs Pipe forwards them to the agent (RAG_CHAT_IMAGES).
             # The browser caps equal the agent's Settings defaults (a chart test
@@ -313,24 +310,23 @@ spec:
               value: "2048"
             - name: FILE_IMAGE_COMPRESSION_HEIGHT
               value: "2048"
-            # Decision 13: one dismissible notice. The wording is the
-            # maintainer's to approve (draft, #1287). A fixed id and timestamp:
-            # the browser remembers a dismissal by id.
+            # One dismissible notice with a fixed id and timestamp: the browser
+            # remembers a dismissal by id.
             - name: WEBUI_BANNERS
               value: {{ list (dict "id" "mainframe-rag-chat-images" "type" "info" "content" "Paste screenshots in a temporary chat. Images go to the reasoning model: do not paste screens that show passwords or personal data." "dismissible" true "timestamp" 1794873600) | toJson | quote }}
             {{- else }}
-            # Chat images off (#1287 decision 3): every model, the docs Pipe's
+            # Chat images off: every model, the docs Pipe's
             # entries included, is declared not image-capable, so Open WebUI
             # refuses a pasted image up front instead of the Pipe dropping it.
             - name: DEFAULT_MODEL_METADATA
               value: {{ dict "capabilities" (dict "vision" false) | toJson | quote }}
             {{- end }}
-            # The docs Pipe's default answer depth (#1255, docs_pipe.py DEPTHS, first
+            # The docs Pipe's default answer depth (docs_pipe.py DEPTHS, first
             # entry): new chats and chats whose stored model id is gone use it.
             - name: DEFAULT_MODELS
               value: "mainframe_rag_docs.standard"
             {{- if $teamGateways }}
-            # Team tools (ADR-0010 TD1/TD3, #1075): one OpenAI-compatible connection to
+            # Team tools (ADR-0010 TD1/TD3): one OpenAI-compatible connection to
             # LiteLLM, limited to the designated reasoning model (id "team.<model>",
             # admin-only until an admin grants the Team model), with Open WebUI's own
             # per-leg key; and the enabled gateways as MCP tool servers (ENABLE_TOOLS,
@@ -357,7 +353,7 @@ spec:
             {{- end }}
             - name: TOOL_SERVER_CONNECTIONS
               value: {{ include "mainframe-rag.teamToolServerConnections" . | quote }}
-            # TD8: the task model for external connections stays empty too.
+            # ADR-0010 TD8: the task model for external connections stays empty too.
             - name: TASK_MODEL_EXTERNAL
               value: ""
             {{- if .Values.gateway.caConfigMapName }}
@@ -390,7 +386,7 @@ spec:
               value: "false"
             - name: ENABLE_ADMIN_EXPORT
               value: "false"
-            # Share links (S2, #1255): site values, inside the instance only. The
+            # Share links (S2): site values, inside the instance only. The
             # no-auth "anyone" grant stays off for users (R3); the purge removes
             # snapshots with their chat or once older than the window.
             - name: USER_PERMISSIONS_CHAT_SHARE
@@ -428,7 +424,7 @@ spec:
               value: "false"
             - name: ENABLE_OAUTH_PERSISTENT_CONFIG
               value: "false"
-            # No raw ID token in a browser cookie (#1070, maintainer decision). v0.13.4
+            # No raw ID token in a browser cookie. v0.13.4
             # never reads it back (sign-out takes id_token_hint from the server-side
             # OAuth session); on the callback it counts against the proxy's 4 KiB
             # response-header buffer, so a large group claim made sign-in fail with 502.
@@ -438,7 +434,7 @@ spec:
               value: 8h
             # v0.13.x refresh-token sessions (/api/v1/auths/sessions, default idle
             # lifetime 90 days): the proxy refuses that API; this keeps any such
-            # session to the browser session's 8 hours idle as a second layer (#1357).
+            # session to the browser session's 8 hours idle as a second layer.
             - name: SESSION_EXPIRES_IN
               value: 8h
             - name: OPENID_PROVIDER_URL
@@ -474,8 +470,7 @@ spec:
             # The Pipe and shared-prompt installers need one admin API key
             # (docs/deploy.md). Narrowest setting: keys exist, users cannot create
             # them (permission off, admins bypass it), and a key is honoured only on
-            # /api/v1/functions and /api/v1/prompts (#1255). Pending trial
-            # qualification (#1073 run 2).
+            # /api/v1/functions and /api/v1/prompts.
             - name: ENABLE_API_KEYS
               value: "true"
             - name: USER_PERMISSIONS_FEATURES_API_KEYS
