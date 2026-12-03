@@ -1,4 +1,4 @@
-"""Feedback store (issue #780): SQLite in WAL mode, one process the sole writer.
+"""Feedback store (ADR-0005): SQLite in WAL mode, one process the sole writer.
 
 Two tables. `answers` holds one row per finalized answer, keyed by the agent's
 server-minted request_id (12 lowercase hex); the first record wins, so a
@@ -8,8 +8,8 @@ an existing answer row only: a rating can never carry or invent answer text. Que
 nowhere else (never in logs or traces); the volume is the protected store.
 
 SQL stays portable (standard `ON CONFLICT DO NOTHING`, JSON as text) and the
-public methods are the whole interface, so a later Postgres backend (#780
-decision: Crunchy, once proven) is a backend swap, not a redesign.
+public methods are the whole interface, so a later Postgres backend is a
+backend swap, not a redesign.
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validat
 SCHEMA_VERSION = 1
 _BUSY_TIMEOUT_MS = 5000  # sqlite3.connect's default; restored after the purge checkpoint
 
-# The one owner of the feedback vocabularies (issue #780): metrics labels, the
+# The one owner of the feedback vocabularies: metrics labels, the
 # console route and console.js derive from these (a test pins console.js).
 RatingValue = Literal["good", "neutral", "bad"]
 Reason = Literal["wrong", "incomplete", "missing_or_wrong_citation", "should_have_declined",
@@ -70,8 +70,8 @@ class AnswerRecord(BaseModel):
     answer: str
     script: str | None = None
     citations: list[str] = Field(default_factory=list)
-    # Citations of the excerpts actually supplied to the model (#635 projection),
-    # so analysis can tell a retrieval miss from a reader miss.
+    # Citations of the excerpts actually supplied to the model, so analysis
+    # can tell a retrieval miss from a reader miss.
     supplied: list[str] = Field(default_factory=list)
     # Numeric/label telemetry only (the agent's finalized log fields plus
     # effort and identities): never text, so the shape stays log-safe.
@@ -166,7 +166,7 @@ def _rating_row(row: tuple[Any, ...]) -> dict[str, Any]:
 
 def read_snapshot(path: Path, *, connect: Any = None) -> tuple[list[dict[str, Any]],
                                                                          list[dict[str, Any]]]:
-    """Every answer and rating as one consistent snapshot, for export (#805).
+    """Every answer and rating as one consistent snapshot, for export.
 
     Opens the file read-only (`mode=ro`: it cannot alter a live store, take
     the write lock or run the constructor's WAL/schema writes), reads inside a
@@ -199,7 +199,7 @@ def store_in_use(path: Path) -> bool:
     point-in-time check, not a lock held during the import; a service started
     after the probe is not seen; and file locks are not reliable across hosts
     or on NFS. It supports the single-writer rule (stop the service first,
-    docs/install_and_ops.md); it is not a replacement for it (#805)."""
+    docs/install_and_ops.md); it is not a replacement for it."""
     db = sqlite3.connect(str(path), isolation_level=None, timeout=0)
     try:
         db.execute("PRAGMA locking_mode=EXCLUSIVE")
@@ -307,7 +307,7 @@ class FeedbackStore:
 
     def import_records(self, answers: list[dict[str, Any]], ratings: list[dict[str, Any]], *,
                        keep_existing: bool = False, retention_days: int = 180) -> dict[str, int]:
-        """Restore validated export rows in one transaction (#805), preserving
+        """Restore validated export rows in one transaction, preserving
         created_at. Mirrors the live rules: an answer already present is never
         rewritten (identical is a duplicate, different is a conflict); a rating
         that differs is replaced when newer, kept when older, and a conflict at

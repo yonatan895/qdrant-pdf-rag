@@ -1,9 +1,8 @@
 """Filesystem-backed mock z/OS backend for the FTP bridge (test-only).
 
-Mirrors the upstream mock-data idea: a fixture directory stands in for a
-mainframe so the full bridge stack (framing, tools, caps, error mapping)
-executes with zero network. `MockFTPSession` duck-types the ftplib surface
-`bridge.py` uses — the bridge cannot tell mock from wire.
+A fixture directory stands in for a mainframe so the full bridge stack
+(framing, tools, caps, error mapping) runs with no network.
+`MockFTPSession` duck-types the ftplib surface `bridge.py` uses.
 
 Layout (built by scripts/init_mock_zos.py, never committed):
     root/
@@ -11,8 +10,8 @@ Layout (built by scripts/init_mock_zos.py, never committed):
       datasets/USER.JCL/             # PDS → directory, members are files
         JOBCARD.jcl
       uss/u/ops/report.txt
-      jobs/jobs.json                 # [{job_id, name, owner, status,
-                                     #   return_code, spool: {file_id: name}}]
+      jobs/jobs.json                 # [{job_id, name, owner, status, return_code,
+                                     #   spool: {id: file}, spool_dds: {id: ddname}}]
       jobs/spool/JOB00023.2
 
 Static jobs only (deterministic content for golden assertions). SITE
@@ -70,7 +69,6 @@ class MockFTPSession:
     def set_pasv(self, val: bool) -> None:
         self.pasv = bool(val)
 
-    # ---------------------------------------------------------- wire verbs
     def sendcmd(self, cmd: str) -> str:
         self.commands.append(cmd)
         verb, _, rest = cmd.partition(" ")
@@ -139,7 +137,6 @@ class MockFTPSession:
     def close(self) -> None:
         return None
 
-    # ---------------------------------------------------------- fixture IO
     def _datasets(self) -> Path:
         return self._root / "datasets"
 
