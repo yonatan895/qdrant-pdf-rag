@@ -33,22 +33,19 @@ from tests.specs.doc_completion import (
 
 # Distinct states and BFS depth of each fixed configuration. A change here
 # is a change of the model: say why in the PR (a collapse hides behaviour).
+# edit and lost-ledger moved with the all-complete lineage: lineage() now reads
+# State.recorded in every configuration, so the history splits more states.
 EXPECTED = {
-    "edit": (17977, 75),
+    "edit": (18113, 75),
     "reissue": (883, 39),
-    "faults": (1514, 45),
-    "empty": (992, 58),
-    "lost-ledger": (2740, 50),
-    "rollback": (154, 44),
-    "dry": (3893, 55),
+    "faults": (1156, 40),
+    "empty": (1086, 53),
+    "lost-ledger": (2352, 51),
+    "rollback": (173, 39),
+    "dry": (2639, 48),
 }
 # The expected violations on main and the last step of their shortest trace.
-EXPECTED_TRACES = {
-    ("faults", "NextIngestCutsOver"): (5, "fault: parse or embed of 1 fails"),
-    ("empty", "NextIngestCutsOver"): (10, "E: edit: the file becomes 2"),
-    ("rollback", "NextIngestCutsOver"): (14, "E: operator re-points the alias to the previous build"),
-    ("dry", "NextIngestCutsOver"): (2, "E: a dry run records 1 dry"),
-}
+EXPECTED_TRACES: dict[tuple[str, str], tuple[int, str]] = {}
 
 
 @cache
@@ -149,15 +146,16 @@ def test_status_vocabulary_matches_the_code(tmp_path) -> None:
 # --- sensitivity probes (not past defects) ----------------------------------------
 
 
-def test_the_expected_violation_is_the_lineage_consumer(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Lineage that names every revision a complete record of the path
-    # stamped (and the latest record's) removes the violation everywhere and
-    # breaks nothing else: the status-blind lineage map is its only cause.
-    monkeypatch.setattr(doc_completion, "lineage", lambda s: tuple(sorted(
-        s.recorded | ({s.ledger.stamped} if s.ledger is not None and s.ledger.stamped is not None else set()))))
-    for name, cfg in CONFIGS.items():
-        report = check(spec(replace(cfg, witnesses=())))
-        assert not report.violations, (name, report.summary())
+def test_the_old_latest_record_lineage_is_caught(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The lineage rule before the complete history was read: only the latest
+    # record's source_rev, whatever its status. A failed, empty, dry or
+    # rolled-back latest record drops the old revision from lineage, and
+    # NextIngestCutsOver must still detect the stuck build that follows.
+    monkeypatch.setattr(doc_completion, "lineage", lambda s: (s.ledger.stamped,) if (
+        s.ledger is not None and s.ledger.stamped is not None) else ())
+    for name in ("faults", "empty", "rollback", "dry"):
+        report = check(spec(replace(CONFIGS[name], witnesses=())))
+        assert set(report.violations) == {"NextIngestCutsOver"}, (name, report.summary())
 
 
 def test_a_status_filter_on_the_latest_record_does_not_remove_it(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -172,8 +170,9 @@ def test_a_status_filter_on_the_latest_record_does_not_remove_it(monkeypatch: py
 
 
 def test_the_residue_audit_is_load_bearing(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Without audit_unmarked_residue the stuck build of the expected
-    # violation cuts over serving two revisions of one path.
+    # Without audit_unmarked_residue a lineage-less refresh after a lost
+    # progress file (which keeps the committed old revision) cuts over
+    # serving two revisions of one path.
     def coverage_only(s: doc_completion.State) -> bool:
         rec, b = s.ledger, s.staging
         assert b is not None
@@ -181,7 +180,7 @@ def test_the_residue_audit_is_load_bearing(monkeypatch: pytest.MonkeyPatch) -> N
                 and doc_completion._complete(b, rec.stamped))
 
     monkeypatch.setattr(doc_completion, "_gate", coverage_only)
-    report = check(spec(CONFIGS["faults"]))
+    report = check(spec(CONFIGS["lost-ledger"]))
     assert "CutoverServesWalkedRevision" in report.violations
 
 

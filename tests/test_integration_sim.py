@@ -1876,7 +1876,7 @@ def test_document_completion_conforms_to_the_model_on_real_server(qdrant_url, tm
     """The per-document completion traces on the pinned server, recorded by
     tests/specs/completion_conformance.py: an edit and its cutover, a crash
     after the lineage delete and the reruns that recover, then a dry run and
-    the refusals that follow (the model's pinned violation)."""
+    the ordinary runs that still replace the published revision."""
     from concurrent.futures import ThreadPoolExecutor
 
     from qdrant_client import QdrantClient
@@ -1910,8 +1910,8 @@ def test_document_completion_conforms_to_the_model_on_real_server(qdrant_url, tm
             assert conformance.converged() and world.serving() == {2}
             world.edit(3)
             assert world.run("--dry-run") == 0
-            assert [world.run(), world.run()] == ["refused: residue"] * 2
-            assert conformance.stuck() and world.serving() == {2}
+            assert [world.run(), world.run()] == [0, 0]
+            assert conformance.converged() and world.serving() == {3}
         print("\n".join(conformance.trace))
     finally:
         client.close()

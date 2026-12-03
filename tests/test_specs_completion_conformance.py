@@ -202,11 +202,10 @@ def test_a_crash_inside_the_carry_conforms_and_recovers(world, monkeypatch, step
 
 # --- an injected fault at each storage or worker call, then two reruns -----------
 
-# On main a failure before the lineage delete leaves the old revision as a
-# committed sibling, which the residue audit refuses on every rerun: the
-# model's pinned violation (doc_completion: lineage read from the latest
-# record of any status). A failure after it recovers.
-STUCK = {"parse": True, "u0": True, "u1": True, "u2": True, "u3": False, "u4": False, "u5": False}
+# A failure before the lineage delete leaves a failure record that names the
+# new revision or none; lineage also reads the path's complete history, so the
+# next run replaces the old revision. Every fault recovers on the rerun.
+FAULTS = ("parse", "u0", "u1", "u2", "u3", "u4", "u5")
 
 
 def _fault_point(world, pc: str):
@@ -223,27 +222,20 @@ def _fault_point(world, pc: str):
     }[pc]
 
 
-@pytest.mark.parametrize("pc", sorted(STUCK))
+@pytest.mark.parametrize("pc", FAULTS)
 def test_a_fault_at_each_step_conforms_and_the_model_predicts_the_rerun(world, monkeypatch, pc):
     world.edit(1)
     with monkeypatch.context() as patched:
         _fail_at(patched, world, pc, *_fault_point(world, pc))
         assert world.run() == 1
-    outcomes = [world.run(), world.run()]
-    if STUCK[pc]:
-        assert outcomes == ["refused: residue"] * 2 and world.serving() == {0}
-        assert world.c.stuck()
-    else:
-        assert outcomes == [0, 0] and world.serving() == {1}
-        assert world.c.converged()
+    assert [world.run(), world.run()] == [0, 0] and world.serving() == {1}
+    assert world.c.converged()
 
 
-def test_another_documents_lost_lineage_is_outside_the_model(world, monkeypatch):
-    # A changed other document whose failure record erases its own lineage
-    # keeps the shared build refused as residue (the same defect, on another
-    # path). The model's abstract other actor cannot block the gate, so
-    # conformance reports the refusal as a run that ends without the step the
-    # model requires (doc_completion header, "cannot express").
+def test_another_changed_documents_failure_conforms_and_recovers(world, monkeypatch):
+    # A changed other document fails beside the edit. Its failure record no
+    # longer erases its own lineage (the complete history keeps it), so the
+    # rerun replaces its old revision too: the model's other-document fault.
     from mainframe_rag.ingest import run_ingest
 
     world.edit(1)
@@ -252,8 +244,8 @@ def test_another_documents_lost_lineage_is_outside_the_model(world, monkeypatch)
         _fail_at(patched, world, "other", run_ingest, "embed_batch",
                  lambda chunks, *a, **k: any("blue reactor" in c.text for c in chunks))
         assert world.run() == 1
-    with pytest.raises(Disagreement, match="^run ended where the model cannot finish silently"):
-        world.run()
+    assert world.run() == 0
+    assert world.c.converged() and world.serving() == {1}
 
 
 def _other_failure(world, monkeypatch):
@@ -277,17 +269,17 @@ def test_another_documents_failure_then_the_planner_skip_conforms(world, monkeyp
     assert world.c.converged() and world.serving() == {1}
 
 
-# --- the expected violation's other triggers, as real refusals the model reaches -----
+# --- records that do not name the published revision: the history keeps lineage -----
 
 
-def test_a_dry_run_then_ordinary_runs_conform_and_stay_refused(world):
+def test_a_dry_run_then_ordinary_runs_conform_and_recover(world):
     world.edit(1)
     assert world.run("--dry-run") == 0
-    assert [world.run(), world.run()] == ["refused: residue"] * 2
-    assert world.c.stuck() and world.serving() == {0}
+    assert [world.run(), world.run()] == [0, 0]
+    assert world.c.converged() and world.serving() == {1}
 
 
-def test_a_hand_rollback_then_ordinary_runs_conform_and_stay_refused(world):
+def test_a_hand_rollback_then_ordinary_runs_conform_and_recover(world):
     from mainframe_rag.config import Settings
     from mainframe_rag.ingest.qdrant_io import swap_alias_to
 
@@ -296,11 +288,11 @@ def test_a_hand_rollback_then_ordinary_runs_conform_and_stay_refused(world):
     assert world.run() == 0
     swap_alias_to(world.client, Settings(_env_file=None, qdrant_collection=ALIAS), first, world.target())
     assert world.serving() == {0}
-    assert [world.run(), world.run()] == ["refused: residue"] * 2
-    assert world.c.stuck()
+    assert [world.run(), world.run()] == [0, 0]
+    assert world.c.converged() and world.serving() == {1}
 
 
-def test_an_empty_revision_then_a_fixed_file_conforms_and_stays_refused(world):
+def test_an_empty_revision_then_a_fixed_file_conforms_and_recovers(world):
     from mainframe_rag.ingest.publish import publish_state_path
 
     with fitz.open() as pdf:
@@ -311,8 +303,8 @@ def test_an_empty_revision_then_a_fixed_file_conforms_and_stays_refused(world):
     publish_state_path(world.progress, ALIAS).unlink()
     world.c.environment("operator removes the sidecar")
     world.edit(2)
-    assert [world.run(), world.run()] == ["refused: residue"] * 2
-    assert world.c.stuck() and world.serving() == {0}
+    assert [world.run(), world.run()] == [0, 0]
+    assert world.c.converged() and world.serving() == {2}
 
 
 def test_a_lost_progress_file_conforms(world):
@@ -475,10 +467,15 @@ def test_a_run_that_does_not_record_the_document_does_not_conform(world, monkeyp
 def test_a_gate_without_its_residue_guards_does_not_conform(world, monkeypatch):
     # Two guards refuse unmarked points at the cutover: the residue audit of
     # the coverage gate and the source catalog's revision-to-marker match.
+    # The residue: a lineage-less refresh after a lost progress file keeps the
+    # committed revision 1 beside 2.
     from mainframe_rag.ingest import catalog, publish
 
     world.edit(1)
-    assert world.run("--dry-run") == 0
+    assert world.run() == 0
+    world.progress.unlink()
+    world.c.environment("operator loses the progress file")
+    world.edit(2)
     finalize = catalog._finalize_source_catalog
     monkeypatch.setattr(publish, "audit_unmarked_residue", lambda *a, **k: [])
     monkeypatch.setattr(catalog, "_finalize_source_catalog",
