@@ -1,6 +1,6 @@
 """Extraction-rules version: sha256 over the exact source bytes of the payload-producing
-rule modules, never a hand-bumped string. Ingest skips unchanged files on file sha alone,
-so a rules change must change this version or payloads silently keep the old rules.
+rule modules, never a hand-bumped string. Ingest skips unchanged files on file sha plus this
+version, so a rules change must change it or payloads silently keep the old rules.
 The set is closed under package imports (a rule module imports only rule modules);
 tests/test_rules_version.py enforces the closure."""
 

@@ -51,7 +51,7 @@ def _known_doc_led(candidate: str, doc_ids: AbstractSet[str]) -> str | None:
 
 
 def is_citation_shaped(candidate: str, doc_ids: AbstractSet[str] = frozenset()) -> bool:
-    """Citation shape with an IBM doc number or any supplied doc id."""
+    """Citation shape led by an IBM doc number, a supplied doc id or any filename stem."""
     if CITATION_LINE_RE.match(candidate):
         return True
     rest = _known_doc_led(candidate, doc_ids)

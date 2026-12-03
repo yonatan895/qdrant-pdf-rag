@@ -152,7 +152,7 @@ def build_zowe_mcp(settings: Settings, client: httpx2.Client | None = None) -> H
 
 
 def probe_zowe_mcp(zowe_mcp: HttpZoweMCP) -> str | None:
-    """Startup tools/list check: None when all tools are allowlisted, else a warning string.
+    """Startup tools/list check: None when tools exist and all are allowlisted, else a warning.
     Warn-only: live state is opt-in, so a bad bridge must not stop the agent listening."""
     try:
         names = zowe_mcp.list_tools()

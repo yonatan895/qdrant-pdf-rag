@@ -817,7 +817,8 @@ def _record_feedback(
 
 
 def _alert_finish_reason_non_stop(request_id: str, finish_reason: str) -> None:
-    """Warn per request when the reasoning model stops abnormally; shared by JSON and SSE finals."""
+    """Warn per request when the reasoning model stops abnormally; used by the answer finals and
+    the chat JSON final (the chat SSE final does not call it)."""
     if finish_reason != "stop":
         log.warning(
             json_log(
@@ -862,7 +863,8 @@ def _record_stream_abort(
 
 
 async def _close_client(client: object) -> None:
-    """Close one lifespan-created client: `aclose`, else `close`, awaited when awaitable."""
+    """Close one lifespan-created client: `aclose`, else `close`, awaited when awaitable.
+    `close()` never nulls a pool, so a post-shutdown call raises instead of rebuilding."""
     closer = getattr(client, "aclose", None) or getattr(client, "close", None)
     if closer is None:
         return
@@ -1238,8 +1240,8 @@ class HealthzResponse(BaseModel):
     status: str = "ok"
     qdrant: bool
     embed: bool | None = None
-    # compatible | record_only_drift | empty are servable; reembed_required | legacy | unknown
-    # are degraded (smoke.sh fails closed). Live per-scrape signal.
+    # compatible | record_only_drift | empty read ok (empty is bootstrap: ready, not servable);
+    # any other state is degraded (smoke.sh fails closed). Live per-scrape signal.
     representation: str | None = None
     # None when rerank is disabled, else whether the 1x1 score probe answered; false degrades.
     rerank: bool | None = None
@@ -1933,8 +1935,8 @@ async def _sources_response(owner, limit, cursor, product, version):
         next_cursor=page.next_cursor,
     )
 
-# Orchestration shared by /v1/answer and /v1/chat: only the endpoint label and log action
-# names differ, so a gate or terminal frame cannot be fixed on one route only.
+# Orchestration shared by /v1/answer and /v1/chat, so a gate cannot be fixed on one route
+# only; each route supplies its endpoint label, log action names and wire frames.
 
 
 def _require_reasoning_model(request_id: str, action: str) -> None:
@@ -2010,8 +2012,9 @@ async def _execute_core_or_raise(
     kind: str,
     hit_count: int,
 ):
-    """Run the shared core for a JSON response: a model failure is "answer failed", a prompt-budget
-    overflow the 422 budget contract, a prompt-build failure an internal 500."""
+    """Run the shared core for a JSON response: a model failure is "answer failed" (a model
+    timeout the 504 model_timeout), a prompt-budget overflow the 422 budget contract, a
+    prompt-build failure an internal 500."""
     root_span = owner.span
     request_id = owner.request.state.request_id
     try:
@@ -2104,8 +2107,8 @@ def _record_answered(
 def _record_stream_failure(
     owner: _RequestSpan, endpoint: str, action: str, kind: str, hit_count: int, exc: Exception
 ) -> None:
-    """Terminal observation of a stream that failed after headers (budget for a pre-token budget
-    overflow, else upstream); the alert carries a fixed reason label, never response text."""
+    """Terminal observation of a stream that failed after headers (budget, deadline or model
+    timeout, else upstream); the alert carries a fixed reason label, never response text."""
     request_id = owner.request.state.request_id
     _span_error(owner.span, exc)
     budget = isinstance(exc, PromptBudgetExceeded)
@@ -2568,7 +2571,7 @@ async def prepare_chat_core(
 ) -> tuple[AnswerCoreInput, AnswerCoreDeps, str]:
     """One chat turn up to the answer core, shared by /v1/chat* and the console so faults map alike.
 
-    `images` (/v1/chat only) are each read once after the serving gate and join what retrieval
+    `images` (/v1/chat*) are each read once after the serving gate and join what retrieval
     searches. A retrieval-leg failure is recorded here (`owner.endpoint`) and raised as AppError."""
     request_id = owner.request.state.request_id
     turn = prepare_chat_request(request_id, messages, splunk_context)
