@@ -22,9 +22,7 @@ def test_qdrant_removes_chart_identity_defaults():
 
 
 def test_production_qdrant_requires_hard_worker_separation():
-    """Required pod anti-affinity across workers. Best-effort
-    ScheduleAnyway spreading and a PDB are not proof of independent copies;
-    a capacity squeeze must leave a peer Pending, never colocated."""
+    # Spreading and a PDB are not proof of independent copies: a squeeze leaves a peer Pending.
     values = yaml.safe_load((ROOT / 'charts' / 'qdrant-openshift.values.yaml').read_text())
     assert values['replicaCount'] == 3
     assert 'topologySpreadConstraints' not in values
@@ -52,8 +50,7 @@ def test_observability_pods_accept_assigned_identity_with_restricted_security(na
 
 
 def test_production_qdrant_meets_psa_restricted_without_fixed_ids():
-    """Vanilla PSA "restricted" needs drop-ALL and RuntimeDefault seccomp
-    from the chart itself; restricted-v2 still assigns the UID/GID/fsGroup."""
+    # Vanilla PSA restricted needs drop-ALL and RuntimeDefault from the chart itself.
     import shutil
     import subprocess
 

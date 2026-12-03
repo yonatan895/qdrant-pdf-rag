@@ -1,5 +1,4 @@
-"""Paraphrase retrieval instrument: generator behavior and
-file validity. All hermetic — PDFs are generated at runtime, never committed."""
+"""Paraphrase retrieval instrument: generator and file validity; PDFs generated at runtime."""
 
 import json
 from pathlib import Path
@@ -60,8 +59,6 @@ def test_paraphrase_entry_page_has_answer_without_query_echo(tmp_path):
 
 
 def test_standard_entry_still_echoes_query(tmp_path):
-    """The paraphrase branch must not change legacy behavior: standard
-    entries keep writing the query text into the page."""
     entry = {
         "id": "MSG-T",
         "query": "What does IEA500I mean?",
@@ -89,10 +86,7 @@ def _paraphrase_entries() -> list[dict]:
 
 
 def test_paraphrase_file_is_valid_instrument_input():
-    """Unique ids; answer entries carry doc ids and answer_text, abstain
-    entries neither; paraphrase docs are disjoint from golden's; every
-    must_not trap names a doc that exists in the paraphrase corpus (a trap
-    against a never-ingested doc can never fire)."""
+    # A must_not trap against a never-ingested doc can never fire.
     entries = load_golden(PARAPHRASE_PATH)
     ids = [e.id for e in entries]
     assert len(ids) >= 10 and len(set(ids)) == len(ids)
@@ -120,9 +114,6 @@ def test_paraphrase_file_is_valid_instrument_input():
 
 
 def test_paraphrase_no_query_echo_in_generated_pages(tmp_path):
-    """The instrument's core contract, enforced on the committed file: for
-    every answer entry, the normalized query is not a substring of its
-    target pages and no long verbatim word run leaks through."""
     entries = _paraphrase_entries()
     out = tmp_path / "corpus"
     generate_synthetic_golden_corpus(entries, out)

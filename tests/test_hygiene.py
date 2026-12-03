@@ -37,7 +37,6 @@ def _litellm_import_files(paths: list[Path], root: Path) -> list[str]:
 
 
 def _declares_litellm(deps: list[str]) -> list[str]:
-    """Dep specifiers that name litellm, in the given order."""
     return [
         dep
         for dep in deps
@@ -46,9 +45,7 @@ def _declares_litellm(deps: list[str]) -> list[str]:
 
 
 def test_litellm_is_only_imported_by_the_gateway_only_hooks():
-    """Only the gateway-only finish adapter, model-scope callback and
-    trace-privacy exporter may import litellm; their directory is excluded
-    from product images. No product dependency or lock pin."""
+    # scripts/gateway is excluded from product images; no product dependency or lock pin.
     scanned = [
         *(ROOT / "src").rglob("*.py"),
         *(ROOT / "scripts").rglob("*.py"),
@@ -82,11 +79,7 @@ def test_litellm_is_only_imported_by_the_gateway_only_hooks():
 
 
 def _site_layer_paths_on_github(root: Path, env: dict[str, str]) -> list[str]:
-    """ADR-0009 site-layer paths present in a GitHub Actions checkout.
-
-    gap/ and .gitlab/ belong only to the air-gapped GitLab fork, which tracks
-    them and never runs GitHub Actions; upstream must never track them.
-    """
+    """gap/ and .gitlab/ belong only to the GitLab fork (ADR-0009); upstream never tracks them."""
     if env.get("GITHUB_ACTIONS") != "true":
         return []
     return [name for name in ("gap", ".gitlab") if (root / name).exists()]
@@ -101,10 +94,8 @@ def test_github_never_tracks_the_gap_site_layer(tmp_path):
 
 
 def _exe_mode_violations(root: Path) -> list[str]:
-    """Ruff EXE001/EXE002 from the git index: a '#!' file must be 100755 and a
-    100755 file must start with '#!'. Scope is the CI ruff scope (python files
-    under src/ and tests/ plus CI_LINT_SCRIPTS). The mode comes from the index,
-    not the working tree, because ruff skips its EXE checks on WSL/Windows."""
+    """Ruff EXE001/EXE002 over the CI ruff scope, from the git index: ruff skips its
+    EXE checks on WSL/Windows."""
     from scripts.local_verify import CI_LINT_SCRIPTS
 
     out = subprocess.run(

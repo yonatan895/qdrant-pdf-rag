@@ -1,16 +1,7 @@
-"""Qdrant least-privilege authorization battery (marker ``integration``; not
-part of ``sh scripts/tools/run-task.sh qa:check``).
+"""Qdrant least-privilege battery against the pinned image (marker ``integration``).
 
-Behavioral proof against the pinned Qdrant image (not Secret-name
-assertions): the read-only key from the chart's ``readOnlyApiKey`` value
-permits every serving read (query/search/info/exists/snapshots-list) and is
-denied every mutation, while the full-access key ingests. Rotation proves a
-new keyset works and the old one is rejected without data loss.
-
-Ephemeral docker container with per-run random keys (``secrets`` module).
-Keys never reach test output: assertions compare status codes and payload
-shapes only, and failure messages carry no credentials. Fails before startup when the approved local image is unavailable;
-preparation is explicit and never part of this fixture.
+Read-only key: every serving read allowed, every mutation denied; rotation rejects the
+old keyset without data loss. Random per-run keys never reach output; no image prep here.
 """
 
 from __future__ import annotations
@@ -37,7 +28,6 @@ def _docker(*args: str, timeout: int = 60) -> subprocess.CompletedProcess[str]:
 
 
 def _start(auth: dict[str, str], volume: str | None = None) -> tuple[str, str]:
-    """Start an ephemeral server using the already prepared approved bytes."""
     from scripts.qdrant_pin import prepared_image, qdrant_digest_pin
 
     image = prepared_image(qdrant_digest_pin(REPO_ROOT / "images.txt"))
@@ -81,9 +71,7 @@ def _headers(key: str) -> dict[str, str]:
 
 
 def _seed(base: str, write_key: str) -> None:
-    """Create + fill the synthetic collection with the write key. Every
-    call below asserts success: a failed authorization setup must fail the
-    test, never count as a pass."""
+    """Every call asserts success: a failed setup must fail the test, never pass it."""
     resp = httpx2.put(
         f"{base}/collections/{COLLECTION}",
         headers=_headers(write_key),
@@ -107,9 +95,7 @@ def _seed(base: str, write_key: str) -> None:
 
 @pytest.fixture(scope="session")
 def auth_cluster():
-    """One keyed server per session: denied operations change no state and
-    the write-key roundtrip only adds a collection, so sharing is safe and
-    keeps the battery fast."""
+    # Shared per session: denials change no state and the write roundtrip only adds.
     keys = _new_keys()
     base, cid = _start(keys)
     try:
@@ -125,8 +111,6 @@ def _ro(auth: tuple[str, dict[str, str]]) -> tuple[str, str]:
 
 
 def test_readonly_key_permits_serving_reads(auth_cluster):
-    """Every Qdrant call the serving agent makes (retrieve query path,
-    collection info/exists probes, snapshot listing, /readyz) succeeds."""
     base, ro = _ro(auth_cluster)
     # query_points shape as retrieve issues it (vector + filter + payload).
     resp = httpx2.post(
@@ -177,8 +161,7 @@ def test_readonly_key_permits_serving_reads(auth_cluster):
     ],
 )
 def test_readonly_key_denied_mutations(auth_cluster, method, path, body):
-    """Mutations and admin operations are forbidden (403) — a serving
-    compromise or programming error cannot mutate the corpus."""
+    # A serving compromise or programming error cannot mutate the corpus.
     base, ro = _ro(auth_cluster)
     resp = httpx2.request(
         method, f"{base}{path}", headers=_headers(ro), json=body, timeout=10.0
@@ -188,8 +171,6 @@ def test_readonly_key_denied_mutations(auth_cluster, method, path, body):
 
 @pytest.mark.parametrize("key", ["wrong-key", ""])
 def test_wrong_and_missing_keys_rejected(auth_cluster, key):
-    """Wrong or absent credentials are unauthorized (401) on reads and
-    writes alike."""
     base, _ = auth_cluster
     headers = _headers(key) if key else {"Content-Type": "application/json"}
     resp = httpx2.post(
@@ -237,9 +218,7 @@ def test_write_key_ingests_and_serves_roundtrip(auth_cluster):
 
 
 def test_rotation_rejects_old_keys_without_data_loss(tmp_path):
-    """Chart-native rotation (delete Secret, helm upgrade regenerates both
-    keys): a volume-backed server restarted under a new keyset serves the
-    old points to the new read-only key while the entire old keyset 401s."""
+    # Chart-native rotation: delete the Secret; helm upgrade regenerates both keys.
     voldir = tmp_path / "qdrant-data"
     voldir.mkdir()
     voldir.chmod(0o777)

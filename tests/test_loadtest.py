@@ -29,7 +29,6 @@ def test_parse_server_timing():
         "ttft_ms": 45.0,
     }
 
-    # Quoted duration values and whitespace
     header_quoted = 'embed;dur="10.2",   qdrant;dur="20.5"  , invalid;foo=bar'
     timings_q = parse_server_timing(header_quoted)
     assert timings_q == {"embed_ms": 10.2, "qdrant_ms": 20.5}
@@ -76,12 +75,10 @@ def test_export_to_baseline_preserves_existing_keys(tmp_path: Path):
     }
     export_to_baseline(baseline_file, "answer", result)
     doc = json.loads(baseline_file.read_text(encoding="utf-8"))
-    # Preserved existing data
     assert doc["ingest"]["peak_rss_mb"] == 150.0
     assert doc["qdrant"]["mem_mb"] == 80.0
     assert doc["agent"]["search"]["latency_ms"]["p95"] == 25.0
     assert doc["_meta"]["env"]["cpu_count"] == 8
-    # Added new answer data
     assert doc["agent"]["answer"]["latency_ms"]["p95"] == 80.0
     assert doc["agent"]["answer"]["stages"]["llm_ms"]["p95"] == 40.0
     assert doc["agent"]["answer"]["stages"]["ttft_ms"]["p50"] == 15.0

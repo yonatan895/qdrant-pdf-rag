@@ -28,9 +28,7 @@ from tests.helpers_eval_local import point as _spoint
 
 
 class FakeQdrantPoints:
-    """Single-pool double with limit slicing. Stays local on purpose: unlike
-    tests.fakes.QdrantFake (dense/sparse legs, ignores limit), this pins the
-    rerank path against one pool where prefetch limit actually truncates."""
+    """Single-pool double whose prefetch limit truncates, unlike tests.fakes.QdrantFake."""
 
     def __init__(self, points: list[models.ScoredPoint]) -> None:
         self.points = points
@@ -90,9 +88,8 @@ def test_format_rerank_text_never_exceeds_cap_for_any_shape():
 
 
 def test_format_rerank_text_cap_keeps_template_label_whole():
-    """Oversize atomic chunks (emitted whole past SECTION_MAX_CHARS) must not
-    400 the scorer's 2048-token window: header/title/heading and the template
-    label stay whole; only the body tail is cut, total capped."""
+    """Oversize atomic chunks must not 400 the scorer's 2048-token window: header, title, heading
+    and template label stay whole; only the body tail is cut."""
     from mainframe_rag.retrieve.rerank import RERANK_PASSAGE_MAX_CHARS
 
     hit = _make_hit("c9", "SA22-7592-05", 0.7, heading="H", text="x" * 5000)
@@ -131,7 +128,6 @@ def test_rerank_candidates_reorders_and_attaches_score():
     t2 = format_rerank_text(hit2)
     t3 = format_rerank_text(hit3)
 
-    # Cross-encoder rates hit2 highest, hit3 second, hit1 lowest
     reranker = MockReranker({t1: 0.1, t2: 0.95, t3: 0.6})
     reranked = rerank_candidates("test query", [hit1, hit2, hit3], reranker)
 
@@ -192,9 +188,7 @@ def test_rerank_alpha_regimes(alpha, expected_order):
 
 
 def test_rerank_alpha_zero_rrf_tie_ignores_ce():
-    """alpha=0.0 keeps RRF order exactly: on an RRF tie the cross-encoder
-    must not reorder through the blend tie-break (blend ties break by RRF
-    then chunk_id, never by raw CE)."""
+    """Blend ties break by RRF then chunk_id, never by raw CE."""
     hit1 = _make_hit("c1", "DOC1", 0.5, text="Doc 1")
     hit2 = _make_hit("c2", "DOC2", 0.5, text="Doc 2")
     t1 = format_rerank_text(hit1)
@@ -203,7 +197,6 @@ def test_rerank_alpha_zero_rrf_tie_ignores_ce():
     # Control: the CE signal is real — alpha=1.0 flips to [c2, c1].
     flipped = rerank_candidates("test", [hit1, hit2], prefers_c2, alpha=1.0)
     assert [h.chunk_id for h in flipped] == ["c2", "c1"]
-    # At 0.0 the RRF tie (then chunk_id) decides, not the CE.
     kept = rerank_candidates("test", [hit1, hit2], prefers_c2, alpha=0.0)
     assert [h.chunk_id for h in kept] == ["c1", "c2"]
     assert [h.rerank_score for h in kept] == [0.0, 1.0]
@@ -222,9 +215,7 @@ def test_rerank_alpha_flat_leg_abstains():
 
 
 def test_rerank_extreme_finite_scores_keep_finite_keys_and_sane_order():
-    """Finite scores whose span overflows (hi - lo = inf) do not turn the
-    blend into NaN: every normalized key stays finite and the order
-    follows the cross-encoder at alpha=1.0."""
+    """A span that overflows (hi - lo = inf) must not turn the blend into NaN."""
     import math
 
     from mainframe_rag.retrieve import rerank as rr
@@ -243,8 +234,7 @@ def test_rerank_extreme_finite_scores_keep_finite_keys_and_sane_order():
 
 
 def test_search_rerank_alpha_zero_keeps_rrf_order():
-    """Claimed path: the Settings knob flows through search() into ranking —
-    alpha=0.0 keeps RRF order where the default alpha=1.0 flips it."""
+    """The Settings knob flows through search(); the default alpha=1.0 flips the order."""
     c1 = _spoint("c1", "DOC1", 0.9, title="M1", heading="H1", text="Ordinary prose")
     c2 = _spoint("c2", "DOC2", 0.4, title="M2", heading="H2", page_label="2", text="Other prose")
     reranker = PromotingReranker()
@@ -308,9 +298,6 @@ def test_rerank_flag_off_is_byte_identical():
 
 @pytest.mark.parametrize("key", ["sk-test-rerank", None])
 def test_http_reranker_score_leg_sorts_by_index_and_sends_auth_only_when_keyed(key):
-    """HttpReranker posts to OpenAI-compatible /v1/score and returns scores in
-    index order; a gateway-guarded endpoint sees the virtual key, a keyless
-    setup sends no Authorization header at all."""
     settings = Settings(
         rerank_base_url="http://rerank.test/v1",
         rerank_model="BAAI/bge-reranker-v2-m3",
@@ -334,7 +321,6 @@ def test_http_reranker_score_leg_sorts_by_index_and_sends_auth_only_when_keyed(k
 
 
 def test_http_reranker_malformed_200_missing_data_falls_back():
-    """A 200 from /v1/score without 'data' falls back to /v1/rerank."""
     settings = Settings(
         rerank_base_url="http://rerank.test/v1",
         rerank_model="BAAI/bge-reranker-v2-m3",
@@ -361,7 +347,6 @@ def test_http_reranker_malformed_200_missing_data_falls_back():
 
 
 def test_http_reranker_length_mismatch_raises():
-    """A wrong item count from both /v1/score and /v1/rerank fails closed."""
     settings = Settings(
         rerank_base_url="http://rerank.test/v1",
         rerank_model="BAAI/bge-reranker-v2-m3",
@@ -438,8 +423,6 @@ GOOD_RERANK = _raw("results", "relevance_score", [(1, 0.7), (0, 0.3)])
 @pytest.mark.parametrize("legs", ["score", "rerank", "both"])
 @pytest.mark.parametrize("case", sorted(_BAD_ITEMS))
 def test_malformed_leg_items_fall_back_or_fail_closed(case, legs):
-    """A bad index/score list is refused on that leg; the other
-    leg still answers, and both malformed fails closed."""
     bad_score = _raw("data", "score", _BAD_ITEMS[case])
     bad_rerank = _raw("results", "relevance_score", _BAD_ITEMS[case])
     if legs == "both":
@@ -466,7 +449,6 @@ def test_rerank_leg_missing_score_field_is_rejected_not_zero():
 
 
 def _order_settings(**overrides):
-    """The gateway/score double's settings base (one builder, three callers)."""
     base = {
         "rerank_base_url": "http://rerank.test/v1",
         "rerank_model": "BAAI/bge-reranker-v2-m3",
@@ -478,8 +460,6 @@ def _order_settings(**overrides):
 
 
 def test_http_reranker_rerank_first_falls_back_to_score():
-    """Gateway order keeps the symmetric fallback: a dead /v1/rerank drops
-    to /v1/score instead of failing the search."""
     settings = _order_settings(rerank_endpoint_order="rerank_first")
     paths: list[str] = []
 
@@ -531,9 +511,7 @@ def _gateway_handler(calls: list[tuple[str, str | None]], *, score_status=200, r
     ],
 )
 def test_http_reranker_endpoint_order_is_honoured_with_one_keyed_call(order, first_leg, expected):
-    """Each configured order sends exactly one request, to its own
-    leg first, and a healthy first leg means the other leg is never called.
-    The per-leg key rides the call."""
+    """A healthy first leg means the other is never called; the per-leg key rides the call."""
     calls: list[tuple[str, str | None]] = []
     settings = _order_settings(rerank_endpoint_order=order, rerank_api_key=_GATEWAY_KEY)
     transport = httpx2.MockTransport(_gateway_handler(calls))
@@ -552,9 +530,8 @@ def test_http_reranker_endpoint_order_is_honoured_with_one_keyed_call(order, fir
 def test_http_reranker_falls_back_to_the_other_leg_in_both_orders(
     order, dead_leg, live_leg, expected
 ):
-    """A gateway that lacks the first leg (404 on the vLLM-only
-    /v1/score, or a dead /v1/rerank) is served by the other leg, in the
-    configured order, and the fallback call carries the same key."""
+    """A gateway lacking the first leg (404 on the vLLM-only /v1/score, or a dead /v1/rerank)
+    is served by the other leg, with the same key."""
     calls: list[tuple[str, str | None]] = []
     settings = _order_settings(rerank_endpoint_order=order, rerank_api_key=_GATEWAY_KEY)
     handler = _gateway_handler(
@@ -569,8 +546,6 @@ def test_http_reranker_falls_back_to_the_other_leg_in_both_orders(
 
 
 def test_http_reranker_rerank_first_both_spent_fails_closed():
-    """Gateway order with both legs unusable fails closed (never empty
-    scores), like the default score-first order does."""
     settings = _order_settings(rerank_endpoint_order="rerank_first")
 
     def handler(request: httpx2.Request) -> httpx2.Response:
@@ -729,9 +704,8 @@ def test_build_reranker_dispatch():
 
 
 def test_reranker_config_key_covers_every_build_field():
-    """The memo key must change whenever any field
-    build_reranker()/HttpReranker consume changes — a key that misses a
-    field would silently reuse a reranker built for the old value."""
+    """A key that misses a field build_reranker()/HttpReranker consume would silently reuse a
+    reranker built for the old value."""
     from mainframe_rag.retrieve.query import _reranker_config_key
 
     base = Settings(
@@ -763,9 +737,8 @@ def test_reranker_config_key_covers_every_build_field():
 
 
 def test_reranker_memo_reuses_equal_values_across_instances():
-    """Equal-valued Settings reuse the memoized reranker although the objects
-    have different ids (an id-based key would rebuild for every Settings
-    object and could reuse a stale reranker when a collected id is recycled)."""
+    """An id-based key would rebuild per Settings object and could reuse a stale reranker when a
+    collected id is recycled."""
     import mainframe_rag.retrieve.query as query_mod
     from mainframe_rag.retrieve.query import _resolve_active_reranker
 
@@ -878,7 +851,6 @@ def _probe_settings(**overrides):
 
 
 def test_probe_reranker_success():
-    """Lifespan probe passes when the endpoint answers one score."""
 
     def handler(request: httpx2.Request) -> httpx2.Response:
         assert request.url.path == "/v1/score"
@@ -891,8 +863,7 @@ def test_probe_reranker_success():
 
 
 def test_probe_reranker_failure_reports_error_type_only():
-    """The probe string is logged at startup: class name only, never the
-    exception message (AGENTS.md: logs contain no secrets/upstream text)."""
+    """The probe string is logged at startup: class name only, never the exception message."""
 
     def handler(request: httpx2.Request) -> httpx2.Response:
         raise httpx2.ConnectError("SECRET-XYZ upstream body")

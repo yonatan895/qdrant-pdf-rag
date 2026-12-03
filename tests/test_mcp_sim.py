@@ -1,11 +1,6 @@
-"""Mock-backed sim tier for the MCP bridge (marker: ``integration``).
-
-The bridge runs as a real subprocess over loopback HTTP against a runtime
-mock z/OS tree. The one guarantee only this tier proves: the agent's real
-HttpZoweMCP client and the real bridge process agree on the JSON-RPC wire
-(each side is otherwise tested against a fake of the other). Mock tree is
-generated at runtime, nothing committed.
-"""
+"""Mock-backed sim tier for the MCP bridge (marker: ``integration``): the bridge runs as a real
+subprocess over loopback HTTP against a runtime-generated mock z/OS tree. Only this tier proves
+the agent's real HttpZoweMCP client and the real bridge agree on the JSON-RPC wire."""
 
 from __future__ import annotations
 
@@ -95,9 +90,6 @@ def bridge_url(mock_root):
 
 
 def test_fetch_live_over_wire(bridge_url) -> None:
-    """fetch_live drives a real HttpZoweMCP against the subprocess bridge:
-    bearer auth is enforced, allowlisted dataset_read & DD-scoped jes_spool_read
-    succeed, forbidden DD (JESJCL) and off-allowlist datasets are denied."""
     from mainframe_rag.agent import live_state
     from mainframe_rag.agent.zowe_mcp import HttpZoweMCP, ZoweMCPError
     from mainframe_rag.config import Settings
