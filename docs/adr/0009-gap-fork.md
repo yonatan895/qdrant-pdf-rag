@@ -791,7 +791,7 @@ refreshed with each kit (Q9).
     main builds and fetches nothing.
   - The kit recipe starts `FROM` that image by digest. One pin PR, after
     the factory publishes, records the reference and its RPM key in
-    `scripts/tools/devkit-rpms-pin.txt` and in that `FROM`; the recipe
+    `images/devkit-rpms-pin.txt` and in that `FROM`; the recipe
     then checks offline that the image's package list equals the
     repository's. Until that pin exists, the kit recipe resolves the RPMs
     itself in a stage identical to the RPM recipe.

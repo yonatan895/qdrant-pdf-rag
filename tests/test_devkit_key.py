@@ -407,10 +407,10 @@ def test_a_fresh_rpm_pin_passes_check_and_the_kit_base_follows_it_to_ubi(tmp_pat
     (lambda root: (root / "images/Containerfile.devkit-rpms").write_text("FROM other\n"),
      "is stale: the RPM image inputs changed. Record key: "),
     (lambda root: (root / "images/Containerfile.devkit").write_text(_switched_recipe(RPM_REF[:-1] + "f")),
-     "images/Containerfile.devkit does not start FROM the image scripts/tools/devkit-rpms-pin.txt records"),
+     "images/Containerfile.devkit does not start FROM the image images/devkit-rpms-pin.txt records"),
     (lambda root: (root / "images/Containerfile.devkit").write_text(
         _switched_recipe(RPM_REF.replace("example/", "attacker/"))),
-     "images/Containerfile.devkit does not start FROM the image scripts/tools/devkit-rpms-pin.txt records"),
+     "images/Containerfile.devkit does not start FROM the image images/devkit-rpms-pin.txt records"),
 ])
 def test_check_refuses_a_stale_rpm_pin_or_a_kit_recipe_off_it(tmp_path, capsys, change, message):
     root = _rpm_tree(tmp_path)

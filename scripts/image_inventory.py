@@ -171,7 +171,7 @@ def check_containerfile_bases(root: Path) -> None:
     and the lock's base_image reference must agree with it, and each Containerfile
     FROM (a later stage may start FROM an earlier stage alias) must be exactly it.
     The one exception is the dev workspace recipe, which may also start FROM the exact
-    RPM image reference scripts/tools/devkit-rpms-pin.txt records; that image's own
+    RPM image reference images/devkit-rpms-pin.txt records; that image's own
     recipe is one of the files checked here, so its base is the approved pin too.
     Fixed diagnostics only.
     """

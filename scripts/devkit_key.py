@@ -16,7 +16,7 @@ versioned domain prefix, so no two different input sets frame to the same stream
 The RPM image (images/Containerfile.devkit-rpms: the pinned UBI base plus the exact
 RPM set) has its own key over that recipe and images/devkit-packages.txt, under its own
 domain prefix. Once images/Containerfile.devkit starts FROM that image by digest,
-scripts/tools/devkit-rpms-pin.txt records the RPM key and the image reference, and
+images/devkit-rpms-pin.txt records the RPM key and the image reference, and
 --check refuses a stale pin or a recipe that starts from another image. Without that
 pin the recipe resolves its RPMs itself and there is nothing to check.
 
@@ -62,7 +62,7 @@ RECIPE = 'images/Containerfile.devkit'
 RPM_RECIPE = 'images/Containerfile.devkit-rpms'
 RPM_INPUTS = (RPM_RECIPE, 'images/devkit-packages.txt')
 RPM_DOMAIN = b'mfr-devkit-rpms-key/v1\n'
-RPM_PIN = 'scripts/tools/devkit-rpms-pin.txt'
+RPM_PIN = 'images/devkit-rpms-pin.txt'
 # registry/repository@sha256:<64 hex>, lower case, no tag: the only form a pin may name.
 RPM_IMAGE = re.compile(r'[a-z0-9.-]+(?::[0-9]+)?(?:/[a-z0-9._-]+)+@sha256:[0-9a-f]{64}')
 RPM_ONE_STEP = ('the image the RPM image factory (.github/workflows/devkit-rpm-image.yml) pushes for it, '

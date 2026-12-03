@@ -10,7 +10,7 @@
 # An existing tag means the RPMs for this key are already frozen, so main builds nothing
 # and fetches nothing from the UBI repositories (they serve only the latest builds). The
 # job summary carries the RPM key and the image reference for the pin PR that records
-# them in scripts/tools/devkit-rpms-pin.txt and starts images/Containerfile.devkit FROM
+# them in images/devkit-rpms-pin.txt and starts images/Containerfile.devkit FROM
 # that image; this workflow never edits either. It is not an acceptance producer.
 name: devkit-rpm-image
 
@@ -105,7 +105,7 @@ jobs:
             PINNED="$(printf '%s' "$INSPECT" | tr -d '"')"
             printf '%s\n' "$PINNED" | grep -Eqx 'sha256:[0-9a-f]{64}' || { echo "unreadable digest for :$KEY" >&2; exit 1; }
             echo "- RPM key \`$KEY\` is already published; nothing built (left alone: :$KEY at $PINNED)" >> "$GITHUB_STEP_SUMMARY"
-            echo "- for the scripts/tools/devkit-rpms-pin.txt pin PR: \`key: $KEY\`, \`image: $IMAGE@$PINNED\`" >> "$GITHUB_STEP_SUMMARY"
+            echo "- for the images/devkit-rpms-pin.txt pin PR: \`key: $KEY\`, \`image: $IMAGE@$PINNED\`" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           SOURCE_DATE_EPOCH="$(git log -1 --format=%ct -- images/Containerfile.devkit-rpms images/devkit-packages.txt)"
@@ -135,4 +135,4 @@ jobs:
           else
             echo "cannot tell whether :$KEY exists; refusing to tag" >&2; exit 1
           fi
-          echo "- for the scripts/tools/devkit-rpms-pin.txt pin PR: \`key: $KEY\`, \`image: $IMAGE@$PINNED\` (key tag $TAGSTATE)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- for the images/devkit-rpms-pin.txt pin PR: \`key: $KEY\`, \`image: $IMAGE@$PINNED\` (key tag $TAGSTATE)" >> "$GITHUB_STEP_SUMMARY"
