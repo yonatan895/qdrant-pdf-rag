@@ -1446,7 +1446,8 @@ provision_openwebui_pipe() {
 }
 
 # Converge shared prompt templates (chat `/` commands) via the hash-checked
-# installer after the Pipe, same admin key on stdin. A stale mount is refused and
+# installer after the Pipe (whose mount wait covers prompts.json and this installer),
+# same admin key on stdin. A stale mount is refused and
 # an absent one fails the exec; nothing changes and a re-run converges.
 provision_openwebui_prompts() {
     [ "${AIRGAP_DRYRUN:-0}" != "1" ] || { echo "[dryrun] shared prompts would be converged in Open WebUI"; return 0; }

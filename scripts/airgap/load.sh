@@ -257,7 +257,7 @@ load() {
 }
 
 load qdrant-image.tar "$INTERNAL_REGISTRY/qdrant/qdrant:v1.19.2-unprivileged" qdrant_digest
-# The chart renders OpenObserve by digest only (ADR-0006); the tag is a readable retag.
+# On the release path deploy renders OpenObserve by its verified digest (ADR-0006); the tag is a readable retag.
 load openobserve-image.tar "$INTERNAL_REGISTRY/openobserve/openobserve:v1.1.2" openobserve_digest
 load otelcol-image.tar "$INTERNAL_REGISTRY/otel/opentelemetry-collector-contrib:0.160.0" otelcol_digest
 load "app-ingest-$IMAGE_SHA.tar" "$INTERNAL_REGISTRY/qdrant-pdf-rag-ingest:$IMAGE_SHA" ingest_digest
