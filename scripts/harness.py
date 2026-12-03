@@ -216,7 +216,8 @@ def pin_snapshot(
 ) -> dict[str, Any]:
     """Pin the LIVE collection state for a baseline run; never called on a gate run.
 
-    Re-adopts only on an exact fingerprint match; otherwise snapshots and prunes all others."""
+    Re-adopts only on an exact fingerprint match; otherwise snapshots and prunes all others,
+    the old pin included: it could not reproduce the metrics this run measured."""
     fp = snapshot_fingerprint(client, collection, prefer_name=keep)
     if fp is None:
         raise RuntimeError(f"collection {collection!r} unreachable; refusing to pin a snapshot blind")
