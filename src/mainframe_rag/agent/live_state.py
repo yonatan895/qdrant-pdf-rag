@@ -123,6 +123,11 @@ ZOS_HISTORY_NOTICE = (
 )
 
 
+def neutralize_observation_markers(text: str) -> str:
+    """`text` with every line shaped like an observation frame delimiter made inert."""
+    return _OBS_BOUNDARY_RE.sub("[neutralized-observation-marker]", text)
+
+
 def classify_live_need(query: str) -> str:
     """Route manual/live/hybrid; unknown phrasing and traps stay manual.
 
@@ -208,6 +213,7 @@ def _plan_calls(query: str) -> list[tuple[str, dict[str, str]]]:
 def _audit(
     request_id: str, route: str, tools: list[str], byte_count: int, degraded: str | None,
     *, targets: tuple[str, ...] = (), audit_tag: str | None = None,
+    step: int | None = None, source: str | None = None,
 ) -> None:
     """The ADR-0012 D3(d) audit record: ids, names, outcome, bytes, tag; never source text."""
     record: dict[str, Any] = {
@@ -221,6 +227,10 @@ def _audit(
     }
     if audit_tag is not None:
         record["audit_tag"] = audit_tag
+    if step is not None:
+        # A tool-research call (ADR-0017 D4): its step and source, closed values only.
+        record["step"] = step
+        record["source"] = source
     log.info(json.dumps(record))
 
 
@@ -285,29 +295,36 @@ def fetch_live(
     *,
     plan: list[tuple[str, dict[str, str]]] | None = None,
     audit_tag: str | None = None,
+    step: int | None = None,
+    source: str | None = None,
 ) -> LiveResult:
     """Run the fetch plan; every path returns an audit-logged LiveResult, never raises.
 
-    `plan` (validated by the caller) replaces planning from `query`; `audit_tag` is only logged.
+    `plan` (validated by the caller) replaces planning from `query`; `audit_tag`, `step` and
+    `source` are only logged.
     """
     if route == "manual":
-        _audit(request_id, route, [], 0, None, audit_tag=audit_tag)
+        _audit(request_id, route, [], 0, None, audit_tag=audit_tag,
+               step=step, source=source)
         return LiveResult(route=route)
     plan = (_plan_calls(query) if plan is None else plan)[:MAX_TOOL_CALLS]
     planned_names = [name for name, _ in plan]
     targets = _plan_targets(plan)
     if not plan:
         # Not an empty "success" that would read as a live observation.
-        _audit(request_id, route, [], 0, "no_target", audit_tag=audit_tag)
+        _audit(request_id, route, [], 0, "no_target", audit_tag=audit_tag,
+               step=step, source=source)
         return LiveResult(route=route, degraded="no_target")
     if settings.zowe_mcp_dry_run:
-        _audit(request_id, route, planned_names, 0, "dry_run", targets=targets, audit_tag=audit_tag)
+        _audit(request_id, route, planned_names, 0, "dry_run", targets=targets, audit_tag=audit_tag,
+               step=step, source=source)
         return LiveResult(
             route=route, degraded="dry_run", tools_used=tuple(planned_names), targets=targets
         )
     if zowe_mcp is None:
         _audit(request_id, route, planned_names, 0, "not_configured",
-               targets=targets, audit_tag=audit_tag)
+               targets=targets, audit_tag=audit_tag,
+               step=step, source=source)
         return LiveResult(
             route=route, degraded="not_configured", tools_used=tuple(planned_names),
             targets=targets,
@@ -361,7 +378,8 @@ def fetch_live(
         )
         if degraded is not None:
             span.set_attribute("zowe.degraded", degraded)
-    _audit(request_id, route, used, byte_count, degraded, targets=targets, audit_tag=audit_tag)
+    _audit(request_id, route, used, byte_count, degraded, targets=targets, audit_tag=audit_tag,
+               step=step, source=source)
     return LiveResult(
         route=route,
         texts=tuple(texts),
@@ -424,19 +442,33 @@ class ZosObservation:
         if len(kept) < len(self.body):
             omitted = len(self.body) - len(kept)
             kept = kept.rstrip("\n") + "\n" + ZOS_PROMPT_CUT_MARKER
-        safe = _OBS_BOUNDARY_RE.sub("[neutralized-observation-marker]", escape(kept))
-        framed = (
-            f"{OBS_BEGIN_PREFIX} (tool=dataset_read target={self.target}) ---\n"
-            f"{safe}{'' if not safe or safe.endswith(chr(10)) else chr(10)}{OBS_END_MARKER}"
-        )
+        framed = self._framed(kept, escape)
         header = (
             f"z/OS observation (untrusted text read from the site's z/OS; target: {self.target}; "
             f"acquired_at: {self.acquired_at}; outcome: {self.final_outcome(omitted)}):"
         )
         return f"{header}\n{framed}", omitted
 
-    def notice(self, omitted_chars: int = 0) -> str:
-        """The fixed opening line: the observation citation, or a manuals-only statement."""
+    def _framed(self, text: str, escape: Callable[[str], str]) -> str:
+        """The agent's one closed frame: delimiter lookalikes in `text` are neutralized."""
+        safe = neutralize_observation_markers(escape(text))
+        return (
+            f"{OBS_BEGIN_PREFIX} (tool=dataset_read target={self.target}) ---\n"
+            f"{safe}{'' if not safe or safe.endswith(chr(10)) else chr(10)}{OBS_END_MARKER}"
+        )
+
+    def head_block(self, max_chars: int, escape: Callable[[str], str] = lambda text: text) -> str:
+        """The same frame around at most `max_chars` of the text, cut at a line end with the
+        visible marker: what a planning prompt shows of a read (ADR-0017 D2)."""
+        head = self.body[: max(0, max_chars)]
+        if len(head) < len(self.body):
+            newline = head.rfind("\n")
+            head = (head[:newline] if newline > 0 else head).rstrip("\n") + "\n" + ZOS_PROMPT_CUT_MARKER
+        return self._framed(head, escape)
+
+    def ledger_line(self, omitted_chars: int = 0) -> str:
+        """The fixed line stating this read: the observation citation when its text reached
+        the prompt, else the outcome and its fixed text without the marker."""
         outcome = self.final_outcome(omitted_chars)
         when = f", acquired_at {self.acquired_at}" if self.acquired_at else ""
         if self.has_content:
@@ -448,8 +480,13 @@ class ZosObservation:
         message = _OUTCOMES.get(self.code or "", _OUTCOMES["upstream_error"])[1]
         return (
             f"z/OS read of {self.target} not used{when}, outcome: {outcome} ({self.code}): "
-            f"{message}. This answer uses the manuals only."
+            f"{message}."
         )
+
+    def notice(self, omitted_chars: int = 0) -> str:
+        """The fixed opening line: the observation citation, or a manuals-only statement."""
+        line = self.ledger_line(omitted_chars)
+        return line if self.has_content else f"{line} This answer uses the manuals only."
 
     def fields(self, omitted_chars: int = 0) -> dict[str, Any]:
         """The response's `zos_observation`: ids, times and counts only."""
@@ -519,12 +556,46 @@ def _docs_target(question: str) -> tuple[str | None, str | None]:
     return None, None
 
 
+def exact_dataset_name(name: str) -> bool:
+    """Whether `name` is, as a whole and unchanged, one ASCII dataset or member name of the
+    ADR-0012 D2 grammar. Nothing is trimmed, unquoted or case-folded."""
+    if not isinstance(name, str) or not name.isascii():
+        return False
+    match = _MVS_NAME_RE.fullmatch(name)
+    return match is not None and len(match.group(1)) <= _MVS_DSN_MAX
+
+
+def read_named_dataset(
+    settings: Settings,
+    zowe_mcp: ZoweMCP | None,
+    request_id: str,
+    target: str,
+    audit_tag: str,
+    *,
+    step: int,
+) -> ZosObservation:
+    """One audited dataset_read of a model-named target (ADR-0017 D3). A name outside the
+    grammar is refused here too, with no call and no text in the record."""
+    if not exact_dataset_name(target):
+        _audit(request_id, "live", [], 0, "invalid_request", audit_tag=audit_tag,
+               step=step, source="zos")
+        return ZosObservation(target="the named target", outcome="denied", code="invalid_request")
+    result = fetch_live(
+        settings, zowe_mcp, request_id, "", "live",
+        plan=[("dataset_read", {"dataset": target})], audit_tag=audit_tag,
+        step=step, source="zos",
+    )
+    return _observation(target, result)
+
+
 def observe_docs_question(
     settings: Settings,
     zowe_mcp: ZoweMCP | None,
     request_id: str,
     question: str,
     audit_tag: str | None = None,
+    *,
+    step: int | None = None,
 ) -> ZosObservation | None:
     """One dataset_read planned from the user's question (ADR-0012 D1, D2); None when no dataset or a trap.
 
@@ -536,7 +607,8 @@ def observe_docs_question(
     route = "hybrid" if classify_live_need(question) == "hybrid" else "live"
     if refused is not None:
         # The refused token is user text: shown only if short printable ASCII, never logged.
-        _audit(request_id, route, [], 0, "invalid_request", audit_tag=audit_tag)
+        _audit(request_id, route, [], 0, "invalid_request", audit_tag=audit_tag,
+               step=step, source="zos" if step is not None else None)
         plain = refused.isascii() and refused.isprintable() and len(refused) <= _REFUSED_SHOWN_MAX
         return ZosObservation(
             target=refused if plain else "the named target", outcome="denied", code="invalid_request"
@@ -546,5 +618,6 @@ def observe_docs_question(
     result = fetch_live(
         settings, zowe_mcp, request_id, question, route,
         plan=[("dataset_read", {"dataset": target})], audit_tag=audit_tag,
+        step=step, source="zos" if step is not None else None,
     )
     return _observation(target, result)

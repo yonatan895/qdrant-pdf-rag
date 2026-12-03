@@ -39,6 +39,7 @@ from mainframe_rag.agent.answer import (
     spl_mode_applies,
     verification_state_for,
 )
+from mainframe_rag.agent.answer_tools import ToolLedger
 from mainframe_rag.agent.chat_turn import (
     chat_body_chars as chat_body_chars,  # noqa: PLC0414 — preserve the existing helper import
 )
@@ -110,6 +111,11 @@ class AnswerCoreInput:
     zos: ZosObservation | None = None
     # Fixed line opening a follow-up's answer in an observation-bearing chat.
     answer_notice: str | None = None
+    # Per-request tool-research opt-in (ADR-0017, streaming /v1/chat* only), the texts the
+    # turn searched, and the stage's ledger once it ran (it then replaces `zos`).
+    tool_research: bool = False
+    searched_texts: tuple[str, ...] = ()
+    tool_ledger: ToolLedger | None = None
 
 
 @dataclass
@@ -335,6 +341,8 @@ async def _retrieve_selected(
     reason: answer_select.SelectReason | None = (
         "research_mode"
         if settings.research_mode_enabled and source.research_mode
+        else "tool_research"
+        if settings.tool_research_enabled and source.tool_research
         else answer_select.bypass_reason(plan.query, plan.anchor)
     )
     if reason is None and settings.answer_select_candidates <= settings.answer_hit_limit:
@@ -395,6 +403,9 @@ class AnswerCoreOutput:
     message_omitted_chars: int = 0
     # The turn's z/OS observation facts (ADR-0012), never text.
     zos_observation: dict[str, Any] | None = None
+    # A tool-research turn's calls in order and its loop summary (ADR-0017), never text.
+    observations: list[dict[str, Any]] | None = None
+    tool_research: dict[str, str | int] | None = None
 
 
 class CoreToken(TypedDict):
@@ -482,7 +493,11 @@ async def _build_prepared_prompt(
     # Optional keywords are passed only when they apply, so other calls keep
     # their exact keyword set. SPL takes precedence over coding.
     mode_kw: dict[str, Any] = {"spl": True} if spl else ({"coding": True} if coding else {})
-    if input_data.zos is not None and input_data.zos.has_content:
+    if input_data.tool_ledger is not None:
+        with_text = tuple(o for o in input_data.tool_ledger.observations if o.has_content)
+        if with_text:
+            mode_kw = {**mode_kw, "zos": with_text}
+    elif input_data.zos is not None and input_data.zos.has_content:
         mode_kw = {**mode_kw, "zos": input_data.zos}
     max_context = (
         settings.prompt_max_context_chars_complex
@@ -632,6 +647,24 @@ def _answer_notice(
     input_data: AnswerCoreInput, prepared: PreparedPrompt
 ) -> tuple[str | None, dict[str, Any] | None]:
     """The agent-written line opening this turn's answer and the observation facts (ADR-0012)."""
+    ledger = input_data.tool_ledger
+    if ledger is not None:
+        # The ledger opens the answer; the single-read field keeps naming the first read
+        # whose text reached the prompt, so a reader of that field never sees none.
+        text = ledger.text(prepared.zos_omitted_each)
+        facts = ledger.facts(prepared.zos_omitted_each)
+        if input_data.answer_notice is not None and not any(
+            o.has_content for o in ledger.observations
+        ):
+            text = (
+                input_data.answer_notice if text is None
+                else f"{input_data.answer_notice}\n\n{text}"
+            )
+        first = next((f for f in facts if f["outcome"] in ("complete", "truncated")), None)
+        single = first or (facts[0] if facts else None)
+        if single is not None:
+            single = {k: v for k, v in single.items() if k not in ("source", "tool")}
+        return text, single
     zos = input_data.zos
     if zos is None:
         return input_data.answer_notice, None
@@ -650,6 +683,20 @@ def _with_notice(
     if notice is None:
         return output
     return replace(output, answer=f"{notice}\n\n{output.answer}", zos_observation=facts)
+
+
+def _with_tools(
+    output: AnswerCoreOutput, input_data: AnswerCoreInput, prepared: PreparedPrompt
+) -> AnswerCoreOutput:
+    """The tool-research facts of the turn (ADR-0017); every other turn is returned as is."""
+    ledger = input_data.tool_ledger
+    if ledger is None:
+        return output
+    return replace(
+        output,
+        observations=ledger.facts(prepared.zos_omitted_each),
+        tool_research=ledger.summary(),
+    )
 
 
 async def _retrieve_inputs(
@@ -772,7 +819,7 @@ async def execute_answer_core(
             raise LLMChatError(exc) from exc
 
     llm_ms = int((time.monotonic() - t0) * 1000)
-    return _with_notice(_finalize_answer(
+    return _with_tools(_with_notice(_finalize_answer(
         chat_res.content,
         prepared,
         hits=hits,
@@ -784,7 +831,7 @@ async def execute_answer_core(
         usage=chat_res.usage,
         llm_ms=llm_ms,
         ttft_ms=chat_res.ttft_ms,
-    ), *_answer_notice(input_data, prepared))
+    ), *_answer_notice(input_data, prepared)), input_data, prepared)
 
 
 async def execute_answer_core_stream(
@@ -907,4 +954,6 @@ async def execute_answer_core_stream(
         llm_ms=llm_ms,
         ttft_ms=ttft_ms,
     )
-    yield {"type": "final", "output": _with_notice(output, notice, zos_facts)}
+    yield {"type": "final", "output": _with_tools(
+        _with_notice(output, notice, zos_facts), input_data, prepared
+    )}

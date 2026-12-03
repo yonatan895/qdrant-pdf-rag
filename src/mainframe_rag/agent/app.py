@@ -28,6 +28,7 @@ from collections.abc import (
 )
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import replace
+from functools import partial
 
 import anyio
 import httpx2
@@ -81,6 +82,7 @@ from mainframe_rag.agent.answer_core import (
     plan_search,
     retrieve_for_answer,
 )
+from mainframe_rag.agent.answer_tools import run_tool_research, start_catalogue
 from mainframe_rag.agent.chat_turn import (
     InvalidChatTurn,
     PreparedChatTurn,
@@ -114,8 +116,10 @@ from mainframe_rag.agent.images import (
 from mainframe_rag.agent.live_state import (
     ZOS_HISTORY_NOTICE,
     ZOS_OBSERVATION_MARKER,
+    ZosObservation,
     docs_read_tag,
     observe_docs_question,
+    read_named_dataset,
 )
 from mainframe_rag.agent.metrics import (
     endpoint_for_path,
@@ -198,6 +202,9 @@ reranker: Reranker | None = None
 # Last rerank readiness (monotonic ts, up); reset per lifespan so verdicts never leak.
 rerank_health: tuple[float, bool] | None = None
 zowe_mcp: ZoweMCP | None = None
+# The tool-research catalogue (ADR-0017 D3): fixed in lifespan until restart; empty refuses
+# the mode.
+tool_catalogue: tuple[str, ...] = ()
 # Built in lifespan only when FEEDBACK_ENABLED; None means no record on any path.
 feedback: FeedbackClient | None = None
 # Built in lifespan from Settings unless a test injected one first.
@@ -712,6 +719,25 @@ def _output_log_fields(
     return fields
 
 
+def _start_tool_catalogue(bridge: ZoweMCP | None) -> tuple[str, ...]:
+    """The tool-research catalogue for this process (ADR-0017 D3): the operator's list checked
+    against the bridge's own tools/list. A list that cannot be read or does not register a
+    listed tool leaves the mode refused until restart; the agent still starts."""
+    if not settings.tool_research_enabled:
+        return ()
+    registered: list[str] | None = None
+    list_tools = getattr(bridge, "list_tools", None)
+    if callable(list_tools):
+        try:
+            registered = list(list_tools())
+        except Exception as exc:  # noqa: BLE001 — fail closed, never block startup
+            log.warning(json_log("lifespan", "tool_research_catalogue", error=error_type(exc)))
+    catalogue = start_catalogue(settings, registered)
+    log.info(json_log("lifespan", "tool_research_catalogue", tools=len(catalogue),
+                      listed=len(settings.tool_research_tool_names())))
+    return catalogue
+
+
 def _unpublish_feedback() -> None:
     global feedback
     feedback = None
@@ -736,7 +762,7 @@ def _zos_read_tag(request: Request) -> str | None:
 
 
 async def _attach_zos_observation(
-    owner: _RequestSpan, core_input: AnswerCoreInput, question: str
+    owner: _RequestSpan, core_input: AnswerCoreInput, question: str, *, step: int | None = None
 ) -> None:
     """The Docs routes' z/OS dataset read (ADR-0012; never the console): one read when enabled and
     allowed, excerpts were retrieved and `question` (the user's own text) names an exact dataset.
@@ -750,11 +776,48 @@ async def _attach_zos_observation(
     if core_input.hits:
         with use_span(owner.span, end_on_exit=False):
             observation = await asyncio.to_thread(
-                observe_docs_question, settings, zowe_mcp, request.state.request_id, question, tag
+                partial(observe_docs_question, step=step),
+                settings, zowe_mcp, request.state.request_id, question, tag,
             )
         if observation is not None:
             request.state.feedback_suppressed = True
             core_input.zos = observation
+
+
+async def _attach_tool_research(
+    owner: _RequestSpan, core_input: AnswerCoreInput, deps: AnswerCoreDeps
+) -> None:
+    """The tool-research stage of an opted-in turn (ADR-0017), after retrieval and step 0:
+    the loop's reads join the turn's ledger, and a turn that made any source call stays out
+    of the feedback store. Every count and check is the stage's own."""
+    request = owner.request
+    tag = _zos_read_tag(request)
+    if tag is None:  # unreachable past require_tool_research; a read is never untagged
+        return
+
+    async def read(tool: str, target: str, step: int) -> ZosObservation:
+        if tool != "dataset_read":
+            raise RuntimeError("tool is not offered")
+        with use_span(owner.span, end_on_exit=False):
+            return await asyncio.to_thread(
+                partial(read_named_dataset, step=step),
+                settings, zowe_mcp, request.state.request_id, target, tag,
+            )
+
+    ledger = await run_tool_research(
+        searched=core_input.searched_texts,
+        hits=core_input.hits or [],
+        step0=core_input.zos,
+        catalogue=tool_catalogue,
+        read=read,
+        deps=deps,
+        parent_span=owner.span,
+        deadline_left=owner.remaining,
+    )
+    core_input.tool_ledger = ledger
+    core_input.zos = None
+    if ledger.observations:
+        request.state.feedback_suppressed = True
 
 
 def _zos_fields(request: Request, output: AnswerCoreOutput) -> dict:
@@ -765,6 +828,10 @@ def _zos_fields(request: Request, output: AnswerCoreOutput) -> dict:
     fields: dict = {}
     if output.zos_observation is not None:
         fields["zos_observation"] = output.zos_observation
+    if output.observations is not None:
+        fields["observations"] = output.observations
+    if output.tool_research is not None:
+        fields["tool_research"] = output.tool_research
     if getattr(request.state, "feedback_suppressed", False):
         fields["feedback_suppressed"] = True
     return fields
@@ -872,6 +939,7 @@ async def _close_client(client: object) -> None:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     global settings, http, http_sync, qdrant, embedder, llm, tokenizer, reranker, zowe_mcp
+    global tool_catalogue
     global rerank_health
     global serving_gate, admission, body_budget, feedback
     settings = load_settings()
@@ -928,6 +996,7 @@ async def lifespan(_app: FastAPI):
             probe_error = await asyncio.to_thread(probe_zowe_mcp, zowe_mcp)
             if probe_error is not None:
                 log.warning(json_log("lifespan", "zowe_mcp_unreachable", error=probe_error[:200]))
+        tool_catalogue = await asyncio.to_thread(_start_tool_catalogue, zowe_mcp)
         # `owned` closes exactly what THIS lifespan created, once each, never a test double that
         # later replaced a published name.
         llm_client = HttpxLLMClient(settings)
@@ -1178,6 +1247,10 @@ class ChatRequest(BoundedRequestText):
     # Research mode opt-in (ADR-0013, /v1/chat* only); null is absent; any boolean while
     # RESEARCH_MODE_ENABLED is off is a 422 before retrieval.
     research_mode: StrictBool | None = None
+    # Tool-directed research opt-in (ADR-0017, streaming /v1/chat* only); null is absent. Any
+    # boolean is the same fixed 422 while the mode is off or the request lacks the docs
+    # Pipe's secret and audit tag.
+    tool_research: StrictBool | None = None
     # Validated images of the latest user message; a content list is a 422 with images off.
     _images: tuple[TurnImage, ...] = PrivateAttr(default=())
 
@@ -1965,6 +2038,34 @@ def require_research_mode(requested: bool | None) -> None:
         )
 
 
+def require_tool_research(request: Request, req: ChatRequest) -> bool:
+    """Whether this turn runs the tool-research stage (ADR-0017 D1, D4, D6), decided before
+    any retrieval or model call. The first refusal is the same for a deployment with the mode
+    off, an empty catalogue and a request without the Pipe's secret and one audit tag, so a
+    caller that bypasses the Pipe learns nothing from the later ones."""
+    if req.tool_research is None:
+        return False
+    if (
+        not settings.tool_research_enabled
+        or not tool_catalogue
+        or _zos_read_tag(request) is None
+    ):
+        raise AppError(
+            422, "tool_research_disabled", "tool research is not enabled on this deployment"
+        )
+    if not req.tool_research:
+        return False
+    if req.research_mode:
+        raise AppError(
+            422, "research_modes_exclusive", "research_mode and tool_research are exclusive"
+        )
+    if not req.stream:
+        raise AppError(
+            422, "tool_research_stream_only", "tool research needs a streaming request"
+        )
+    return True
+
+
 def _embed_input_refusal(owner: _RequestSpan, endpoint: str, exc: Exception) -> AppError | None:
     """The fixed 422 when the embedder refused an over-bound input pre-model, else None."""
     if not isinstance(exc, EmbedInputTooLarge):
@@ -2565,6 +2666,7 @@ async def prepare_chat_core(
     reasoning_effort: ReasoningEffort | None = None,
     images: tuple[TurnImage, ...] = (),
     research_mode: bool = False,
+    tool_research: bool = False,
 ) -> tuple[AnswerCoreInput, AnswerCoreDeps, str]:
     """One chat turn up to the answer core, shared by /v1/chat* and the console so faults map alike.
 
@@ -2596,6 +2698,7 @@ async def prepare_chat_core(
         is_chat=True,
         reasoning_effort=reasoning_effort,
         research_mode=research_mode,
+        tool_research=tool_research,
     )
     # An image turn searches typed text plus image reads, as the active message, so
     # condensation, anchoring and the identifier bypass see it.
@@ -2623,6 +2726,10 @@ async def prepare_chat_core(
     core_input.query_kind = found.kind
     core_input.timings = found.timings
     core_input.search_query = plan.search_text
+    if tool_research:
+        core_input.searched_texts = tuple(
+            text for text in (plan.anchor, plan.query) if text is not None
+        )
     return core_input, deps, llm_model
 
 
@@ -2667,6 +2774,7 @@ async def _chat_response(req, response, owner):
               else settings.reasoning_depth_effort(req.reasoning_depth))
     require_offered_effort(effort)
     require_research_mode(req.research_mode)
+    tool_research = require_tool_research(owner.request, req)
     core_input, deps, llm_model = await prepare_chat_core(
         owner,
         req.messages,
@@ -2677,11 +2785,16 @@ async def _chat_response(req, response, owner):
         reasoning_effort=effort,
         images=req.images,
         research_mode=bool(req.research_mode),
+        tool_research=tool_research,
     )
     hits, kind, timings = core_input.hits, core_input.query_kind, core_input.timings
     is_stream = req.stream
     images = core_input.images
-    await _attach_zos_observation(owner, core_input, core_input.query)
+    await _attach_zos_observation(
+        owner, core_input, core_input.query, step=0 if tool_research else None
+    )
+    if tool_research:
+        await _attach_tool_research(owner, core_input, deps)
 
     if not is_stream:
         if any(not math.isfinite(h.score) for h in hits):

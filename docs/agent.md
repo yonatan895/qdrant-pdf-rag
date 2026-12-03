@@ -181,7 +181,12 @@ as `chatcmpl-<request_id>`). The ops endpoints carry none: `/healthz`,
   non-boolean values fail with `422 invalid_request`. While `RESEARCH_MODE_ENABLED` is off
   (default), any request carrying a boolean `research_mode` fails before retrieval or any model
   call with `422 research_mode_disabled` / `research mode is not enabled on this deployment`
-  (never a silent ordinary answer). The response is
+  (never a silent ordinary answer). `tool_research`
+  ([tool-directed research](#tool-directed-research),
+  [ADR-0017](adr/0017-tool-directed-research.md)) is an optional boolean on the same two
+  routes, streaming only and exclusive with `research_mode`; `null` is absent. Any boolean
+  fails with `422 tool_research_disabled` unless the mode is on, its catalogue is not empty
+  and the request carries the docs Pipe's secret and one audit tag. The response is
   `ChatCompletionsResponse{id: "chatcmpl-<request_id>", created, model,
   choices[], usage, citations, citations_inferred, inferred_indices, hits,
   verification_state, script, script_lang, script_review_required,
@@ -577,6 +582,9 @@ status (`/ui` failures render HTML banners instead, §1):
 | `prompt_budget_exceeded` / `prompt exceeds the model token budget` | 422 | Irreducible token-budget overflow: fixed content alone exceeds the window with nothing left to trim, or hits were retrieved but final packing supplied no usable excerpt (atomic-unit omission, verification trimming, whitespace-only text); the second case is the `EvidenceBudgetExceeded` subtype, logged/spanned under that type but identical on the wire; raised before any model call on JSON/chat, as an `error` event (no `final`) on already-open streams; `/ui/chat` renders its fixed banner |
 | `unsupported_reasoning_effort` / `the reasoning effort is not offered by this deployment` | 422 | Console and `/v1/chat*`: the requested effort is outside `LLM_REASONING_EFFORTS`; refused before retrieval or any model call. `/ui/chat` renders its fixed banner; `/ui/chat/stream` and `/v1/chat*` return this envelope |
 | `research_mode_disabled` / `research mode is not enabled on this deployment` | 422 | `/v1/chat*` carrying a boolean `research_mode` while `RESEARCH_MODE_ENABLED` is off ([research mode](#research-mode), ADR-0013 D5); refused before retrieval or any model call, never a silent ordinary answer |
+| `tool_research_disabled` / `tool research is not enabled on this deployment` | 422 | `/v1/chat*` carrying a boolean `tool_research` while `TOOL_RESEARCH_ENABLED` is off, the start-up catalogue is empty, or the request lacks exactly one valid `X-Zos-Pipe-Secret` and one well-formed `X-Zos-Audit-Tag` ([tool-directed research](#tool-directed-research), ADR-0017 D4). One refusal for all three, checked before the two below and before retrieval or any model call, so a caller without the credentials cannot tell the cases apart |
+| `research_modes_exclusive` / `research_mode and tool_research are exclusive` | 422 | `/v1/chat*` asking for both modes (ADR-0017 D1); only after the refusal above has passed |
+| `tool_research_stream_only` / `tool research needs a streaming request` | 422 | `/v1/chat*` with `tool_research: true` and `stream` not true (ADR-0017 D6); only after the first refusal above has passed |
 | `unsupported_image` / one fixed text per reason: `images must be PNG, JPEG or WebP data URLs` (the configured types), `each image must be at most <CHAT_IMAGE_MAX_BYTES> bytes`, `each image must be at most <CHAT_IMAGE_MAX_PIXELS> pixels`, `at most <CHAT_IMAGE_MAX_COUNT> images per message`, `images are accepted only in the latest user message` | 422 | `/v1/chat*` with `CHAT_IMAGES_ENABLED` on: a refused pasted image, before the serving gate or any model call; states only the configured limit, never input ([chat images](#chat-images)). With images off a content list is today's `invalid_request` |
 | `metrics_unavailable` / `metrics are not available` | 503 | `/metrics` scrape failure while enabled |
 | `not_found` / `not found` | 404 | Unknown route |
@@ -1288,6 +1296,7 @@ readers:
 | `answer_select_enabled` / `answer_select_candidates` | `true` / 40 (2..40) | [candidate selection](#candidate-selection): one lowest-effort reasoning call picks which of one retrieval's `answer_select_candidates` hits are the answer's `answer_hit_limit` hits; on an anchored follow-up whose antecedent names an identifier, the antecedent leg's head (at most `answer_hit_limit // 2` hits) is pinned and the model picks the rest. Off is byte-identical to a deployment without selection. On by default. Operator key `ANSWER_SELECT_ENABLED` (chart `models.reasoning.answerSelectEnabled`; unset renders no variable); `ANSWER_SELECT_CANDIDATES` stays Settings/environment only |
 | `answer_expand_enabled` / `answer_expand_budget` / `answer_expand_per_hit` | `true` / 16 (0..32) / 4 (1..8) | [neighbour expansion](#neighbour-expansion): after retrieval and selection, a hit's reading-order neighbours within two pages are appended as separate hits, at most `answer_expand_per_hit` per hit and `answer_expand_budget` per turn (0 adds none). Off is byte-identical to a deployment without expansion. On by default. Operator key `ANSWER_EXPAND_ENABLED` (chart `models.reasoning.answerExpandEnabled`; unset renders no variable); `ANSWER_EXPAND_BUDGET` and `ANSWER_EXPAND_PER_HIT` stay Settings/environment only |
 | `research_mode_enabled` / `research_max_rounds` / `research_max_searches` / `research_stage_budget_s` / `research_max_packed_excerpts` / `research_plan_max_excerpts` / `research_plan_excerpt_chars` / `research_plan_max_tokens` | `false` / 2 (1..2) / 3 (1..3) / 30.0 (0..120) / 24 (1..64) / 16 (1..32) / 2000 (100..4000) / 8192 (32..16384) | [research mode](#research-mode) (ADR-0013): bounded model-directed follow-up search stage on opted-in `/v1/chat*` turns. Default off (byte-identical when off or not requested). Hard ceilings in code: `research_max_rounds <= 2`, `research_max_searches <= 3` (first retrieval included). Enabling refuses startup unless `request_deadline_s > 0` and `research_stage_budget_s + embed_timeout_s + qdrant_timeout_s (+ rerank_timeout_s if rerank_enabled) < request_deadline_s`. Settings/environment only (no chart value, operator key or Pipe entry yet) |
+| `tool_research_enabled` / `tool_research_tools` / `tool_research_max_steps` / `tool_research_max_zos_calls` / `tool_research_stage_budget_s` / `tool_research_answer_reserve_s` / `tool_research_plan_max_tokens` | `false` / empty / 6 (1..6) / 2 (1..2) / 20.0 (0..120) / 232.0 (0..3600) / 8192 (32..16384) | [tool-directed research](#tool-directed-research) (ADR-0017): bounded model-directed read stage on opted-in streaming `/v1/chat*` turns that carry the docs Pipe's secret and audit tag. Default off (byte-identical when off or not requested). `tool_research_tools` is the operator's comma-separated tool list (only `dataset_read` exists). Hard ceilings in code; start-up rules in that section. Settings/environment only (no chart value, operator key or Pipe entry yet) |
 | `retrieve_max_chunks_per_page` / `retrieve_max_chunks_per_doc` | 1 / 5 (1..10 each) | diversity caps in `diversify_hits`, for every retrieval (`/v1/search` and MCP included); a capped hit is backfilled only when the pool runs short. Operator input `RETRIEVE_MAX_CHUNKS_PER_DOC` (unset renders no variable) |
 | `prompt_order` | `retrieval` (`stable_cache` alt) | block ordering |
 | `answer_coding_mode_enabled` | `true` | coding mode: coding requests take the complex path and the coding prompt extension ([prompt assembly](#4-prompt-assembly-and-budgets)); operator input `ANSWER_CODING_MODE_ENABLED`, unset renders no variable |
@@ -1807,7 +1816,7 @@ never rewrites the query and never retrieves again. Its fallback order is the
 pinned hits and then the head of the wider retrieval; that this equals the
 `answer_hit_limit` retrieval is not asserted. The root span carries `rag.select_mode`
 (`selected` | `bypass` | `fallback`), `rag.select_reason` (`identifier` |
-`trap` | `few_candidates` | `model_error` | `invalid_output` | `research_mode`; absent when
+`trap` | `few_candidates` | `model_error` | `invalid_output` | `research_mode` | `tool_research`; absent when
 selected), `rag.select_candidates` (hits held, pinned included),
 `rag.select_selected` (model-chosen hits packed) and `rag.select_pinned`
 (pinned hits packed; 0 when nothing is pinned); the call is an `answer.select` child span. A failure logs the
@@ -1902,6 +1911,42 @@ fails before retrieval or any model call with `422 research_mode_disabled`
 | Follow-up search & isolation (D2, D6 pt 5) | Uses the same retrieval call with the request's `product`/`version` scope unchanged. A failed follow-up search stays the existing `502 upstream_error` (`retrieval failed`). Follow-up queries never reach the live-read planner, coding classifier or retrieval-derived prompt decisions (`search_query`, `query_kind`, complexity, resolved-code note, no-hits wording) |
 | Evidence & citations (D4, D7) | First-round hits are never dropped or reordered; new hits append in round order deduplicated by `chunk_id` up to `max(len(first_hits), research_max_packed_excerpts)`. A round adding zero new chunks ends the loop (`no_new_hits`). Citations validate strictly against stored excerpts in `supplied_evidence`; follow-up query text never grounds a citation |
 | Telemetry privacy (D8) | Root span sets `rag.research_mode` (`searched` \| `planned` \| `bypass`), `rag.research_rounds`, `rag.research_searches`, and `rag.research_stop_reason`; each round emits one `answer.research_round` child span carrying counts only (`rag.research_round`, `rag.research_hits`, `rag.research_new_hits`). Follow-up query text never enters spans, logs or feedback records |
+
+<a id="tool-directed-research"></a>
+## Tool-directed research (ADR-0017)
+
+**Status: loop core implemented, default off**, with one tool: the z/OS
+`dataset_read` (Settings/environment only; no chart value, operator key, render
+guard or Pipe entry yet, so no shipped surface can ask for it). Not built here:
+the model-written manuals search, progress frames and keepalive, the separate
+operation deadline, the Splunk and GitLab tools.
+**Decision owners:** `agent/answer_tools.py` (source table, ceilings, strict
+action parser, validation, planning prompt, loop, ledger),
+`live_state` (name grammar `exact_dataset_name`, the audited read
+`read_named_dataset`, the observation frame), `app.require_tool_research` (entry)
+and `app._start_tool_catalogue` (catalogue).
+
+Off, or on a request without `tool_research: true`, prompts, responses, log
+lines and spans are byte-identical, the [Docs-path read](#source-observations)
+included.
+
+| Step | Rule |
+|---|---|
+| Entry (D1, D4, D6) | `tool_research` on `/v1/chat` and `/v1/chat/completions` only. Checked in this order before retrieval or any model call: (1) mode on, catalogue not empty, and `live_state.docs_read_tag` returns a tag, else `422 tool_research_disabled` for any boolean value; (2) `false` is an ordinary turn; (3) with `research_mode: true`, `422 research_modes_exclusive`; (4) `stream` not true, `422 tool_research_stream_only`. `/v1/answer` and the console have no field |
+| Start-up (D2, D3, D10) | `TOOL_RESEARCH_TOOLS` may name only tools of the source table (`config.TOOL_RESEARCH_TOOL_NAMES`, today `dataset_read`), needs `TOOL_RESEARCH_ENABLED`, and `dataset_read` needs `ZOWE_MCP_ENABLED`; otherwise start-up is refused. Enabling also requires `request_deadline_s > 0` and `tool_research_stage_budget_s + the largest listed tool timeout (zowe_mcp_timeout_s) + tool_research_answer_reserve_s < request_deadline_s`. The catalogue is fixed in lifespan until restart: the operator's list when the bridge's `tools/list` registers every name on it, else empty (list unreadable, a listed tool not registered, no bridge), which refuses the mode and logs counts only. A tool the bridge registers and the operator does not list is not offered. The catalogue is never `zowe_mcp.ALLOWLIST` |
+| Candidate selection and research mode (D1) | On a tool turn candidate selection bypasses with `rag.select_reason="tool_research"` and makes no call; the ADR-0013 stage does not run |
+| Step 0 (D1) | The unchanged [Docs-path read](#source-observations) from the user's own text. It counts as the first z/OS call (also when it was refused without a call) and is not a planning call |
+| Pre-loop stops (D1) | A searched text that screens as a trap (`trap_query`), no first-round hits (`no_hits`) or no usable excerpt (`no_usable_excerpts`): zero planning calls and zero loop calls |
+| Ceilings (D2) | Constants in `answer_tools`: `MAX_PLANNING_CALLS = 6`, `MAX_SOURCE_CALLS = 4`, `SOURCE_CALL_CEILINGS = {"zos": 2}`. `tool_research_max_steps` (1..6) and `tool_research_max_zos_calls` (1..2) can only lower them. The stage counts across step 0 and the loop; a refused or failed call counts. A planning call is allowed after the last permitted read; an action over a source ceiling is `source_call_limit` and makes no bridge request. Stop reasons: `step_limit`, `source_call_limit` |
+| Planning call (D1, D2) | One attempt, lowest offered effort, temperature `0.0`, `max_tokens=tool_research_plan_max_tokens`, timeout = the stage budget left (and the request deadline left). Reads the turn's searched texts, the catalogue as repository text, the ledger so far, heads of up to `PLAN_MAX_EXCERPTS` excerpts (`PLAN_EXCERPT_CHARS` each) and the first `PLAN_OBSERVATION_CHARS` of each read that brought text, cut at a line end with the visible marker. Never history, images, transcriptions or `splunk_context`. A prompt that does not fit ends the loop (`prompt_budget`), never `422 prompt_budget_exceeded`. A timeout (`plan_timeout`) or error (`plan_error`) ends the loop |
+| Action (D1, D3) | Strict JSON in the reply content: exactly `{"done": true}` or `{"tool": "<name>", "args": {...}}`. Any other key, a repeated key, a wrapper or prose is `malformed_reply`. The tool must be in the catalogue (`unknown_tool`). `dataset_read` takes exactly `{"dataset": "<name>"}`, and the name must match the ADR-0012 grammar as a whole string with nothing trimmed, unquoted or case-folded (`invalid_arguments`); a bare two-qualifier name is accepted, because an argument has no prose around it. The same tool and target as an earlier call, step 0 included, is `repeated_action`. Every one of these ends the loop with no bridge request, no repair and no retry |
+| Call (D2, D3) | One call in flight, through `fetch_live` and the bridge, which stays the authority: a valid name off its allowlist reads `denied` with no FTP command, is stated in the ledger, and the loop may continue. No retry |
+| Stage budget (D2) | One `tool_research_stage_budget_s`, not renewed, checked before each planning call and before each tool call (`stage_budget`). A call in flight at expiry finishes under its own timeout and its result is kept |
+| Untrusted text (D5) | In the planning prompt excerpt text sits between `<<<EXCERPTS_DATA>>>` lines and each read in the z/OS observation frame; lookalikes of both delimiters are neutralized in searched texts, excerpt text and labels, ledger lines and observation text, and each frame is always closed. In the answer prompt every read that brought text is one block in the [observation frame](#source-observations), in acquisition order; together they get the single `ZOS_WINDOW_SHARE`, spent in that order |
+| Ledger (D2, D6, D7) | The agent writes it as the first stream text, before any model token: `Live reads for this answer:`, then one numbered line per call in order (the `[z/OS observation]` citation line when its text reached the prompt; otherwise the fixed outcome text without the marker), then, when the loop did not end on `done`, `The investigation ended early: <fixed text per stop reason>.` (`answer_tools.STOP_SENTENCES`). No call and `done`: no ledger |
+| Response (D7) | The finish chunk adds `observations` (one object per call in order: `source`, `tool` and the `zos_observation` fields) and `tool_research` (`stop_reason`, `steps`, `source_calls`). `zos_observation` stays: the first read whose text reached the prompt, else the first call, so the docs Pipe's live-observation status part still appears whenever observation text was in the prompt. `citations` and `verification_state` are computed from manual citations only |
+| Feedback (D4) | A turn that made any source call sets `feedback_suppressed` and writes no answer record; marked-history suppression is unchanged |
+| Audit and telemetry (D4) | One `live_fetch` line per call with `step` (0 for step 0) and `source` added to the existing fields and the audit tag. Root span: `rag.tool_research_steps`, `rag.tool_research_calls`, `rag.tool_research_stop_reason`; one `answer.tool_step` span per planning call with `rag.tool_step`, `rag.tool_step_action` (`none` \| `done` \| `malformed` \| `refused` \| `tool`) and, after a call, `rag.tool_step_source` and `rag.tool_step_outcome`. Planning replies, arguments that failed validation and observation text never enter a log, span, ledger, response or feedback record |
 
 <a id="http-model-contract"></a>
 ## HTTP/model fallback and lifecycle policy
@@ -2516,6 +2561,10 @@ trap queries stay on the manuals path.
     HMAC, ADR-0012 D3(d); [construction](#openwebui-docs-pipe)), which every
     read now has (above). It authorizes nothing. Logs and spans never carry
     source text, the read secret or whether a request presented it.
+  - *Tool-directed research (ADR-0017):* on an opted-in turn this read is step 0
+    of the [bounded loop](#tool-directed-research), which may add model-named
+    reads through the same grammar, bridge and audit line; that section owns
+    the loop, the ledger and the `observations` list.
   - *Not yet built (each blocks enabling reads at a site):* the D8 dry run.
 - **Gate:** enabling needs the named investigation, written source-owner and
   site-security approvals, `EgressIP` RACF terminal-alias binding, and phased

@@ -204,11 +204,13 @@ def _planning_prompt_fits_sync(
     settings: Settings,
     tokenizer: Tokenizer | None,
     effort: ReasoningEffort | None,
+    reply_cap: int | None = None,
 ) -> bool:
-    """Whether the planning prompt plus its reply cap fits; never raises PromptBudgetExceeded."""
+    """Whether the planning prompt plus its reply cap fits; never raises PromptBudgetExceeded.
+    `reply_cap` (a sibling stage's own cap) replaces `research_plan_max_tokens`."""
     prompt_limit = (
         settings.llm_max_model_len
-        - settings.research_plan_max_tokens
+        - (settings.research_plan_max_tokens if reply_cap is None else reply_cap)
         - settings.llm_token_safety_margin
     )
     if prompt_limit <= 0:

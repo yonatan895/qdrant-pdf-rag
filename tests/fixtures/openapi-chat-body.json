@@ -192,6 +192,17 @@
      ],
      "title": "Temperature"
     },
+    "tool_research": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Tool Research"
+    },
     "version": {
      "anyOf": [
       {

@@ -25,6 +25,7 @@ log = logging.getLogger(__name__)
 type SelectMode = Literal["selected", "bypass", "fallback"]
 type SelectReason = Literal[
     "identifier", "trap", "few_candidates", "model_error", "invalid_output", "research_mode",
+    "tool_research",
 ]
 
 # Per-candidate text prefix; bounds the prompt near 40 x 1,000 characters at the widest list.

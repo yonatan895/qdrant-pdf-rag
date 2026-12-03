@@ -1057,6 +1057,8 @@ class PreparedPrompt:
     message_omitted_chars: int = 0
     # z/OS observation characters cut to fit the window (ADR-0012); 0 when whole or absent.
     zos_omitted_chars: int = 0
+    # The same count for each observation block of a tool-research turn, in prompt order.
+    zos_omitted_each: tuple[int, ...] = ()
 
 
 def _prompt_evidence(packed: list[PackedExcerpt], total_hits: int) -> PromptEvidence:
@@ -1543,7 +1545,7 @@ def build_messages(
     search_query: str | None = None,
     coding: bool = False,
     spl: bool = False,
-    zos: ZosObservation | None = None,
+    zos: ZosObservation | Sequence[ZosObservation] | None = None,
 ) -> PreparedPrompt:
     return _build_prompt(
         query,
@@ -1618,7 +1620,7 @@ def _build_prompt(
     coding: bool = False,
     spl: bool = False,
     images: TurnImages | None = None,
-    zos: ZosObservation | None = None,
+    zos: ZosObservation | Sequence[ZosObservation] | None = None,
 ) -> PreparedPrompt:
     is_chat = history is not None
     # The latest turn is the mandatory antecedent; older turns rank below current evidence.
@@ -1674,7 +1676,9 @@ def _build_prompt(
     # z/OS observation turn (ADR-0012): the protocol closes the system prompt; the block joins
     # the context, cut to its share of what fixed content and the previous turn leave.
     zos_omitted = 0
-    if zos is not None:
+    zos_omitted_each: list[int] = []
+    zos_blocks = () if zos is None else (zos,) if isinstance(zos, ZosObservation) else tuple(zos)
+    if zos_blocks:
         system_content += SYSTEM_PROMPT_ZOS_EXTENSION
         if settings is not None:
             room = (
@@ -1696,10 +1700,14 @@ def _build_prompt(
             )
         else:
             room = max_context_chars // 4
-        zos_block, zos_omitted = zos.prompt_block(
-            int(max(0, room) * ZOS_WINDOW_SHARE), _escape_excerpt
-        )
-        context_entries.append(zos_block)
+        # One share for all blocks, spent in acquisition order (ADR-0017 D2).
+        share = int(max(0, room) * ZOS_WINDOW_SHARE)
+        for observation in zos_blocks:
+            zos_block, omitted = observation.prompt_block(share, _escape_excerpt)
+            share = max(0, share - conservative_tokens(zos_block))
+            context_entries.append(zos_block)
+            zos_omitted_each.append(omitted)
+        zos_omitted = zos_omitted_each[0]
     message_text = query
     # Estimator under-pricing of the fitted message (0 within `query_max_chars`).
     message_drift = 0
@@ -1946,6 +1954,7 @@ def _build_prompt(
         prompt_tokens=prompt_tokens,
         message_omitted_chars=message_omitted,
         zos_omitted_chars=zos_omitted,
+        zos_omitted_each=tuple(zos_omitted_each),
     )
 
 
@@ -2715,7 +2724,7 @@ def build_chat_messages(
     coding: bool = False,
     spl: bool = False,
     images: TurnImages | None = None,
-    zos: ZosObservation | None = None,
+    zos: ZosObservation | Sequence[ZosObservation] | None = None,
 ) -> PreparedPrompt:
     """Build multi-turn chat messages plus the supplied-evidence manifest. Older whole turns drop
     oldest-first before excerpts are trimmed; the last turn is never dropped
