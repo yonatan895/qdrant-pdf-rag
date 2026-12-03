@@ -1,4 +1,4 @@
-"""Text-to-PDF converter (#1277): plain-text sources through the unchanged ingest.
+"""Text-to-PDF converter: plain-text sources through the unchanged ingest.
 
 Every input here is original text written for these tests (no IBM source).
 The round trips run the worker's own steps (run_ingest: parse_pdf,

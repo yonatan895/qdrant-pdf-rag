@@ -150,7 +150,7 @@ def mock_url():
 @pytest.fixture(scope="session")
 def capped_mock_url():
     """The model stand-in behind a stand-in for the site gateway's backend
-    cut (issue #1406): an embed request with more than 2 inputs answers 504."""
+    cut: an embed request with more than 2 inputs answers 504."""
     with _serve_mock(MOCK_EMBED_MAX_INPUTS="2") as url:
         yield url
 
@@ -162,7 +162,7 @@ def corpus(tmp_path_factory) -> Path:
     root = tmp_path_factory.mktemp("sim-corpus")
     build(root / "SA22-0000-00.pdf")
     # Distinct message_id + title: identical bodies would tie in RRF and flip
-    # top-1 between runs (review round 1 blocker).
+    # top-1 between runs.
     build(
         root / "SA22-7777-01.pdf",
         doc_id="SA22-7777-01",
@@ -204,7 +204,7 @@ def _ingest(
     monkeypatch.setenv("QDRANT_URL", qdrant_url)
     monkeypatch.setenv("QDRANT_COLLECTION", collection)
     monkeypatch.setenv("EMBED_MODE", embed)
-    # Every real run publishes (in-place ingest retired, #360). Tests that
+    # Every real run publishes. Tests that
     # exercise publication select it explicitly; the rest (shared corpora
     # re-ingested with fresh inventories, migration and restore pins) build
     # their named collection through the production builder on the real
@@ -257,7 +257,7 @@ def _agent(
     monkeypatch.setenv("QDRANT_COLLECTION", collection)
     monkeypatch.setenv("LLM_BASE_URL", f"{mock_url}/v1")
     monkeypatch.setenv("LLM_MODEL_REASONING", "mock-reasoning")
-    # The window this lane ran at before #1274 raised the default.
+    # This lane runs at a 32768-token window, below the current default.
     monkeypatch.setenv("LLM_MAX_MODEL_LEN", "32768")
     if embed == "hash":
         monkeypatch.setenv("EMBED_MODE", "hash")
@@ -286,7 +286,7 @@ _MESSAGE_CITE = (
 
 
 def test_pinned_qdrant_outlives_the_agent_pool_keepalive(qdrant_url):
-    """#1128: measure, on the wire, when the pinned server closes an idle
+    """Measure, on the wire, when the pinned server closes an idle
     keep-alive connection. The agent pool's expiry must stay clear below it,
     and the documented server timeout must still match the pin."""
     import re
@@ -414,12 +414,12 @@ def test_ingest_real_server_and_resume(qdrant_url, corpus, tmp_path, monkeypatch
 
 
 def test_alias_publish_rekeys_manifest_across_clone(qdrant_url, corpus, tmp_path, monkeypatch):
-    """Issue #391 F5 against the real server: a second publish (changed
-    corpus -> new staging generation) clones live's points AND completion
-    markers, then must re-key the manifest with the real retrieve projection
-    (`retrieve` defaults to `with_vectors=False`). Before the fix the re-key
-    silently failed, the inner preflight read the inherited data as legacy,
-    and publication aborted; the permissive in-memory fakes hid it."""
+    """Against the real server: a second publish (changed corpus -> new
+    staging generation) clones live's points AND completion markers, then
+    must re-key the manifest with the real retrieve projection (`retrieve`
+    defaults to `with_vectors=False`); an un-rekeyed manifest reads as
+    legacy in the inner preflight and aborts publication. The permissive
+    in-memory fakes cannot show this."""
     from qdrant_client import QdrantClient
     from scripts.make_synthetic_pdf import build
 
@@ -447,11 +447,9 @@ def test_alias_publish_rekeys_manifest_across_clone(qdrant_url, corpus, tmp_path
     second = _ingest(monkeypatch, qdrant_url, PUBLISH_ALIAS, local, progress)
     # The progress file is append-only: the second run's records are the tail.
     second_records = second[len(first) :]
-    # Issue #1372 contract change: the three unchanged documents are
-    # carried from live into the cloned staging, with no parse and no
-    # inventory record, so only the new document upserts. Before the F5 fix
-    # this run aborted instead — the un-rekeyed manifest read as legacy
-    # during the inner preflight.
+    # The three unchanged documents are carried from live into the cloned
+    # staging, with no parse and no inventory record, so only the new
+    # document upserts.
     assert [(r["doc_id"], r["status"]) for r in second_records] == [("SA22-8888-02", "upserted")]
 
     settings = Settings(
@@ -488,7 +486,7 @@ CARRY_ALIAS = "sim-carry"
 def test_alias_publish_carries_unchanged_documents_on_real_server(
     qdrant_url, mock_url, corpus, tmp_path, monkeypatch
 ):
-    """Issue #1372 on the real server with the vLLM-shaped embed path: after
+    """On the real server with the vLLM-shaped embed path: after
     a corpus addition, only the new document is embedded. The second run's
     endpoint returns different vectors under the same declared model and
     revision (the URL is outside the contract), so a re-embedded old document
@@ -629,7 +627,7 @@ def test_alias_publish_carries_unchanged_documents_on_real_server(
 
 @pytest.mark.parametrize("dim", [32, 1024, 4096])
 def test_points_api_clone_reads_vectors_back_bit_identical(qdrant_url, dim):
-    """Issue #1372 premise for the carry seal guard: a COSINE vector that the
+    """Premise of the carry seal guard: a COSINE vector that the
     points API reads back and re-upserts (`clone_collection`) must read back
     bit-identical, chained over two clones, so a clone's content seal under
     the source build's binding equals the source's own. Proven for the pinned
@@ -750,7 +748,7 @@ def test_publication_by_physical_name_is_refused_on_real_server(
 def test_alias_publish_revision_migration_keeps_old_generation(
     qdrant_url, mock_url, corpus, tmp_path, monkeypatch
 ):
-    """Issue #391 F2/F3/F4 against the real server: a revision-only change
+    """Against the real server: a revision-only change
     derives a distinct staging generation, re-embeds there, and swaps only
     after the contract commits; the old physical keeps its points AND its
     rev-A manifest, and the agent (real serving gate) serves the alias
@@ -817,7 +815,7 @@ def test_alias_publish_revision_migration_keeps_old_generation(
             }
             assert docs == expected_docs
 
-        # Issue #391 F3/F4: the real serving gate resolves the alias to the
+        # The real serving gate resolves the alias to the
         # migrated physical, validates ITS metadata, and serves.
         with _agent(monkeypatch, qdrant_url, mock_url, PUBLISH_ALIAS) as agent_client:
             health = agent_client.get("/healthz")
@@ -856,7 +854,7 @@ def test_alias_publish_revision_migration_keeps_old_generation(
 def test_forced_repair_publishes_distinct_generation_on_real_server(
     qdrant_url, corpus, tmp_path, monkeypatch
 ):
-    """Issue #391 current packet, real clone/alias semantics: a forced
+    """Real clone/alias semantics: a forced
     same-contract rebuild (--reingest) publishes a suffixed repair
     generation, keeps the old physical and its manifest byte-identical, and
     swaps the alias only after verification; the next ordinary run is
@@ -933,7 +931,7 @@ def test_forced_repair_publishes_distinct_generation_on_real_server(
 def test_migration_scope_proof_blocks_unmarked_point_on_real_server(
     qdrant_url, corpus, tmp_path, monkeypatch
 ):
-    """Issue #391 current packet, real storage semantics: the commit-time
+    """Real storage semantics: the commit-time
     membership proof reads real scroll projections; an unmarked old-rules
     point blocks the migration commit, the contract stays pending, and the
     point survives the refusal. A complete walk afterward commits (rev-B)."""
@@ -1209,7 +1207,7 @@ def test_ops_cli_real_agent_round_trip_and_recovery(
         streamed = accepted("answer", "IEA500I operator message", "--stream")
         assert streamed["finish_reason"] == "stop"
 
-        # /v1/search keeps the query cap; /v1/answer answers long input (#1192).
+        # /v1/search keeps the query cap; /v1/answer answers long input.
         code, rejected, stderr = invoke("search", "x" * 2001)
         assert code == 7 and rejected["ok"] is False
         assert rejected["error"]["code"] == "request_rejected"
@@ -1289,7 +1287,6 @@ def test_eval_retrieval_on_synthetic_corpus(qdrant_url, mock_url, corpus, tmp_pa
     assert mismatched["representation"]["outcome"] != "compatible"
     monkeypatch.setenv("EMBED_MODEL_REVISION", revision)
 
-    # Baseline roundtrip & check
     baseline_path = tmp_path / "eval-baseline.json"
     update_baseline(report, baseline_path)
     import json
@@ -1363,9 +1360,9 @@ def _dense_by_text(qdrant_url: str, alias: str) -> dict[str, list[float]]:
 def test_bounded_embed_requests_ingest_through_the_gateway_cut(
     qdrant_url, mock_url, capped_mock_url, corpus, tmp_path, monkeypatch
 ):
-    """Issue #1406: behind a gateway that cuts any embed request over 2
-    inputs, one request per document (the pre-#1406 shape) fails ingest,
-    while EMBED_REQUEST_MAX_INPUTS=2 ingests every document. The stored
+    """Behind a gateway that cuts any embed request over 2 inputs, one
+    request per document fails ingest, while EMBED_REQUEST_MAX_INPUTS=2
+    ingests every document. The stored
     chunks and dense vectors equal an unbounded run's against the uncut
     endpoint: request splitting changes nothing that is stored."""
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
@@ -1395,9 +1392,9 @@ def test_bounded_embed_requests_ingest_through_the_gateway_cut(
 @pytest.mark.parametrize("policy", [{}, {"qdrant_shard_number": 1, "qdrant_replication_factor": 1,
                                          "qdrant_write_consistency_factor": 1}], ids=["unset", "1/1/1"])
 def test_clone_of_4096_dim_points_fits_the_default_request_limit(qdrant_url, policy):
-    """Issue #1379: at the production 4096 dimensions one 1000-point scan page
-    is about 52 MB of upsert JSON, over the pinned server's default 32 MiB
-    request limit, so the staging clone was rejected. With default settings
+    """At the production 4096 dimensions one 1000-point scan page is about
+    52 MB of upsert JSON, over the pinned server's default 32 MiB request
+    limit. With default settings
     (scan page 1000, default copy request budget) the clone of more than one
     page completes, and the copy holds exactly the source's ids, vectors and
     payloads."""
@@ -1459,8 +1456,8 @@ def test_clone_of_4096_dim_points_fits_the_default_request_limit(qdrant_url, pol
         client.close()
 
 
-def test_361_inplace_snapshot_restore_keeps_coexisting_revisions(qdrant_url, tmp_path, monkeypatch):
-    """Issue #361 closure against the real server: two same-stem editions
+def test_snapshot_restore_keeps_coexisting_revisions(qdrant_url, tmp_path, monkeypatch):
+    """Against the real server: two same-stem editions
     ingested as separate corpora (the joint walk still aborts — unit-tested)
     coexist under one printed doc_id; a snapshot restores the generation
     after the collection is lost, with both revisions, server-side
@@ -1478,7 +1475,7 @@ def test_361_inplace_snapshot_restore_keeps_coexisting_revisions(qdrant_url, tmp
         for name in (collection, f"{collection}__completions"):
             if client.collection_exists(name):
                 client.delete_collection(name)
-        # One stem, different bytes: the issue's overwrite pair.
+        # One stem, different bytes.
         corp_a = tmp_path / "corp-a"
         corp_b = tmp_path / "corp-b"
         corp_a.mkdir()
@@ -1547,7 +1544,7 @@ def test_361_inplace_snapshot_restore_keeps_coexisting_revisions(qdrant_url, tmp
         assert {p.payload["source_rev"] for p in got_a} == {rec_a[0]["source_rev"]}
         assert {p.payload["source_rev"] for p in got_b} == {rec_b[0]["source_rev"]}
 
-        # Snapshot (the 361B runbook step 1), then lose the collection.
+        # Snapshot, then lose the collection.
         snap = snapshot_collection(client, collection)
         assert snap
         dl = httpx2.get(f"{qdrant_url}/collections/{collection}/snapshots/{snap}", timeout=120.0)
@@ -1590,7 +1587,7 @@ def test_361_inplace_snapshot_restore_keeps_coexisting_revisions(qdrant_url, tmp
 
 
 def test_revision_scoped_retirement_on_real_server(qdrant_url, tmp_path, monkeypatch):
-    """R-REV (issue #391): explicit retirement of revision A on a real Qdrant
+    """Explicit retirement of revision A on a real Qdrant
     server preserves sibling revision B across publication cutover."""
     from qdrant_client import QdrantClient
     from qdrant_client.http import models
@@ -1607,7 +1604,6 @@ def test_revision_scoped_retirement_on_real_server(qdrant_url, tmp_path, monkeyp
 
     client = QdrantClient(qdrant_url, timeout=30.0)
     try:
-        # Clean existing test collections/aliases
         for a in client.get_aliases().aliases:
             if a.alias_name == alias:
                 client.update_collection_aliases(
@@ -1646,10 +1642,9 @@ def test_revision_scoped_retirement_on_real_server(qdrant_url, tmp_path, monkeyp
         )
         assert active_alias_1 is not None
 
-        # Replace doc_a with Revision 2
         make_pdf(a_pdf, doc_id="doc_a", title="Doc A Revision 2 (New Content)")
         progress_2 = tmp_path / "inv2.jsonl"
-        # Copy inv1 forward so prior inventory contains rev_1
+        # The prior inventory must contain rev_1.
         progress_2.write_text(progress_1.read_text())
 
         rec_2 = _ingest(
@@ -1672,14 +1667,12 @@ def test_revision_scoped_retirement_on_real_server(qdrant_url, tmp_path, monkeyp
         rev_2 = [r["source_rev"] for r in rec_2 if r["doc_id"] == "doc_a"][-1]
         assert rev_2 != rev_1
 
-        # Check aliases on real server
         active_alias = next(
             (a.collection_name for a in client.get_aliases().aliases if a.alias_name == alias),
             None,
         )
         assert active_alias is not None
 
-        # Verify live collection contains doc_a@rev_2 and doc_b, but NOT doc_a@rev_1
         settings = Settings(
             _env_file=None,
             qdrant_url=qdrant_url,
@@ -1690,7 +1683,6 @@ def test_revision_scoped_retirement_on_real_server(qdrant_url, tmp_path, monkeyp
         revs_live = stored_doc_revisions(client, settings, "doc_a")
         assert revs_live == {rev_2}
 
-        # Check completions collection
         completions_name = completion_collection_for(active_alias)
         pts, _ = client.scroll(
             completions_name,
@@ -1701,7 +1693,7 @@ def test_revision_scoped_retirement_on_real_server(qdrant_url, tmp_path, monkeyp
         stored_comp_revs = {(p.payload or {}).get("source_rev") for p in pts}
         assert stored_comp_revs == {rev_2}
 
-        # Subsequent ordinary run on real server: steady state recognizes rev_2 without re-embedding
+        # The next ordinary run is steady state: live still holds only rev_2.
         from mainframe_rag.ingest import run_ingest
 
         assert (
@@ -1827,7 +1819,7 @@ def test_bounded_publication_trace_on_real_server(
 
 
 def test_publication_and_disposal_conform_to_the_model_on_real_server(qdrant_url, tmp_path, monkeypatch):
-    """#1211 phase 2 on the pinned server: the bounded publication trace (an
+    """On the pinned server: the bounded publication trace (an
     interrupted cutover, the operator's rollback and roll-forward), then the
     disposal of the oldest build stopped after S2 and rerun twice, recorded
     by tests/specs/conformance.py: every stored state is one the model allows."""
@@ -1919,7 +1911,7 @@ def test_post_cutover_missing_control_preserves_retry_on_real_server(
             _write_source(corpus, name, text)
         assert run() == 0
         old = target()
-        # Source catalog (#827) through the real client: one sealed entry per
+        # Source catalog through the real client: one sealed entry per
         # one-page source, bound by the receipt, chunk counts from the store.
         from mainframe_rag.ingest.catalog import read_source_catalog
         from mainframe_rag.ingest.publish import verify_build_catalog
@@ -2127,7 +2119,7 @@ def test_inflight_and_warm_http_readers_keep_verified_generation(
 def test_interrupted_first_build_resumes_on_real_qdrant_only_under_reingest(
     tmp_path, monkeypatch, qdrant_url,
 ):
-    """Issue #737 on the real server: no live generation, a failed first build,
+    """On the real server: no live generation, a failed first build,
     a refused ordinary retry, then the explicit --reingest resume."""
     from concurrent.futures import ThreadPoolExecutor
 
@@ -2392,7 +2384,7 @@ def test_retained_content_seal_detects_real_stored_content_loss(qdrant_url, tmp_
 
 
 def test_retained_snapshot_disposal_on_real_server(qdrant_url, tmp_path, monkeypatch):
-    """#1373 PR 1 on the pinned server: three published generations, list them
+    """On the pinned server: three published generations, list them
     with snapshot sizes, delete the oldest retained generation's snapshots,
     kill the process after the first delete, rerun, then prove that live and
     kept snapshots, every collection and control record are unchanged and
@@ -2448,7 +2440,7 @@ def test_retained_snapshot_disposal_on_real_server(qdrant_url, tmp_path, monkeyp
         client.create_snapshot(p1, wait=True)
         before = {p: snapshots(p) for p in physicals}
         assert [len(before[p]) for p in physicals] == [2, 1, 1]
-        # #1408: an operator's pre-change snapshot of G1's control collection
+        # An operator's pre-change snapshot of G1's control collection
         # (runbook step 1 takes one per collection). It is never disposed.
         control1 = p1 + "__completions"
         client.create_snapshot(control1, wait=True)
@@ -2565,7 +2557,7 @@ def _publish_env(monkeypatch):
 
 @pytest.mark.parametrize("retired", ["newest-marker", "oldest-marker"])
 def test_a_retire_only_publication_ranks_after_its_predecessor(qdrant_url, tmp_path, monkeypatch, retired):
-    """#1373 review N7 on the pinned server. The keep guard orders retained
+    """On the pinned server: the keep guard orders retained
     generations by their newest completion-marker time. A staging clone
     copies live's markers verbatim and a retire-only publication embeds
     nothing, so it must be shown that such a publication still ranks after
@@ -2617,9 +2609,9 @@ def test_a_retire_only_publication_ranks_after_its_predecessor(qdrant_url, tmp_p
 
 
 def test_data_disposal_lifecycle_on_real_server(qdrant_url, mock_url, tmp_path, monkeypatch, capsys):
-    """#1373 on the pinned server, disposal (PR 2) and the reader (PR 3),
-    with nothing patched in the product: the release's own constant lets the
-    module CLI execute. Exact reads go through the real agent app at every
+    """Data disposal and the reader on the pinned server, with nothing
+    patched in the product: the release's own constant lets the module CLI
+    execute. Exact reads go through the real agent app at every
     stop: a build that is `retiring` (both immutable aliases and its stored
     text still present) or `retired` is the fixed 404, the kept and live
     builds read back their stored text, and search and answers on the live
@@ -2774,8 +2766,8 @@ def test_data_disposal_lifecycle_on_real_server(qdrant_url, mock_url, tmp_path, 
         rc, _ = cli("dispose", "--progress", str(progress), "--build-id", g2)
         assert rc == generations.EXIT_REFUSED and "KEEP_N" in capsys.readouterr().err
 
-        # The documented command, `python -m`: each refusal keeps its own code and exit 4
-        # (review B1 of #1393), for the data disposal and for the two earlier commands.
+        # The documented command, `python -m`: each refusal keeps its own code and exit 4,
+        # for the data disposal and for the two earlier commands.
         def module(*argv):
             return subprocess.run([sys.executable, "-m", "mainframe_rag.ingest.generations", *argv],
                                   cwd=REPO_ROOT, env=_checkout_env(), capture_output=True, text=True,
@@ -2797,7 +2789,7 @@ def test_data_disposal_lifecycle_on_real_server(qdrant_url, mock_url, tmp_path, 
         via_module = module("dispose", "--progress", str(progress), "--build-id", g1)
         assert via_module.returncode == 0 and f"PLAN DIGEST {digest}" in via_module.stdout
         assert module("list", "--progress", str(progress)).returncode == 0
-        # Another existing inventory elsewhere is not the alias's own (review N3).
+        # Another existing inventory elsewhere is not the alias's own.
         foreign = tmp_path / "elsewhere" / "inventory.jsonl"
         foreign.parent.mkdir()
         foreign.write_text(progress.read_text())
@@ -2816,7 +2808,7 @@ def test_data_disposal_lifecycle_on_real_server(qdrant_url, mock_url, tmp_path, 
         assert (code, at) == (86, "step_tombstone"), log
         assert stored_tombstone(c1)["state"] == "retiring"
         assert aliases() == aliases_before and collections() == everything and len(snapshots(p1)) == 2
-        # The window that was fail-open: both immutable aliases resolve and the old text is
+        # The retiring window: both immutable aliases resolve and the old text is
         # still stored, yet the agent refuses the retiring build; the others read on.
         assert aliases()[data_alias] == p1 and stored_text(p1, chunk1) == text1
         assert g1_refused() and others_still_read()
@@ -2928,7 +2920,7 @@ def test_data_disposal_lifecycle_on_real_server(qdrant_url, mock_url, tmp_path, 
         assert (republished.status_code, republished.json()["build_id"]) == (200, gens[p5]["build_id"])
         assert gens[p5]["build_id"] != g1 and g1_refused()
 
-        # Q2, directly: were the disposed name recreated, the server would list no snapshot of it.
+        # Were the disposed name recreated, the server would list no snapshot of it.
         client.create_collection(p1, vectors_config={"dense": models.VectorParams(size=4, distance=models.Distance.COSINE)})
         try:
             assert client.list_snapshots(p1) == []

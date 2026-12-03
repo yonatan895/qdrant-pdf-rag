@@ -1,11 +1,11 @@
-"""Data disposal of a superseded generation (issue #1373 PR 2), hermetic lane.
+"""Data disposal of a superseded generation, hermetic lane.
 
 The fake extends the listing fake (tests/test_ingest_generations.py) with the
 writer surface the disposal uses and the pinned server's observed behaviour:
 deleting a collection removes the aliases that point at it and orphans its
 snapshot files (not listed while the name is absent, listed again when the
 name is recreated); deleting a missing alias succeeds. Expected end states
-are declared here from the issue's contract, not derived from the module.
+are declared here from the disposal contract, not derived from the module.
 """
 
 from __future__ import annotations
@@ -78,15 +78,15 @@ class AdminPeer(Peer):
         for op in change_aliases_operations:
             name = op.delete_alias.alias_name
             self._call("delete_alias", name)
-            self.store.aliases.pop(name, None)  # a missing alias succeeds (Q7)
+            self.store.aliases.pop(name, None)  # a missing alias succeeds
         return True
 
     def delete_collection(self, collection_name):
         self._call("delete_collection", collection_name)
         self.store.collections.pop(collection_name, None)
         for name in [n for n, t in self.store.aliases.items() if t == collection_name]:
-            del self.store.aliases[name]  # Q1
-        return True  # snapshot files stay in store.snapshots: orphaned (Q2)
+            del self.store.aliases[name]
+        return True  # snapshot files stay in store.snapshots: orphaned
 
 
 def sealed(store, build_id, physical, finished_at, **kw):
@@ -232,9 +232,9 @@ def test_the_core_refuses_execute_too_when_called_without_the_cli(tmp_path, monk
 
 
 def test_execute_requires_a_recovery_reference_before_anything_is_read(tmp_path, capsys):
-    """Maintainer decision 2026-11-28: a data disposal cannot be undone from
-    the cluster, so `dispose --execute` needs `--recovery-ref`. The dry run
-    does not, and the snapshot-only command keeps it optional
+    """A data disposal cannot be undone from the cluster, so
+    `dispose --execute` needs `--recovery-ref`. The dry run does not, and
+    the snapshot-only command keeps it optional
     (tests/test_ingest_generations.py)."""
     store = world()
     before = state(store)
@@ -294,9 +294,9 @@ def test_a_resume_requires_its_own_recovery_reference(tmp_path, monkeypatch, cap
 
 
 def test_a_stop_after_the_retired_upsert_still_ends_with_one_retired_audit_line(tmp_path, monkeypatch, capsys):
-    """Review of #1398 (N3): killed after the S5 upsert, before its readback,
-    the tombstone is complete but the audit file has no `retired` line. The
-    rerun records it, and a further rerun adds none: exactly one per disposal."""
+    """Killed after the S5 upsert, before its readback, the tombstone is
+    complete but the audit file has no `retired` line. The rerun records it,
+    and a further rerun adds none: exactly one per disposal."""
     store = world()
     digest = digest_of(dry(store, tmp_path, G1)[1])
     original = disposal.read_tombstone
@@ -386,7 +386,7 @@ def test_disposal_removes_the_data_unit_and_keeps_the_controls(tmp_path):
     assert record["content_seal"] == kept_control[publication_metadata_point_id(C1)]["content_seal"]
     assert "doc_id" not in record and "secret manual text" not in json.dumps(record)
 
-    # Q2, directly: were the name ever recreated, no peer would list a snapshot of it.
+    # No orphaned snapshot files, directly: were the name ever recreated, no peer would list one.
     store.collections[P1] = {}
     assert all(AdminPeer(store, i).list_snapshots(P1) == [] for i in range(3))
     del store.collections[P1]
@@ -769,9 +769,9 @@ def test_a_retired_record_with_the_data_back_is_reported_inconsistent(tmp_path, 
 @pytest.mark.parametrize("other", ["foreign-file", "copy-elsewhere", "symlink-elsewhere", "symlink-beside"])
 def test_an_inventory_that_is_not_the_one_the_alias_was_published_from_is_refused(
         tmp_path, capsys, command, other):
-    """Review N3 of #1393: the lock and the sidecar are whatever sits beside
-    --progress. With the real lock held by a publisher and the real sidecar
-    naming the build, another existing file must not let a run proceed."""
+    """The lock and the sidecar are whatever sits beside --progress. With the
+    real lock held by a publisher and the real sidecar naming the build,
+    another existing file must not let a run proceed."""
     import shutil
 
     store = world()
@@ -1017,8 +1017,8 @@ def test_a_tombstone_of_another_build_or_a_damaged_one_is_never_resume_evidence(
 
 def _module(tmp_path, *argv):
     """`python -m mainframe_rag.ingest.generations`, as the chart and the docs
-    run it. Review B1 of #1393: under -m the module is __main__, and a refusal
-    raised by code that imported a second copy of it missed the handlers."""
+    run it. Under -m the module is __main__: a refusal raised by code that
+    imported a second copy of it must still reach the handlers."""
     import os
     import subprocess
     import sys

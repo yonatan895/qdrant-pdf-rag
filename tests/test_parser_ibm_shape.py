@@ -17,10 +17,10 @@ def test_extracts_ibm_metadata_title_and_toc(synthetic_pdf):
 
 
 def test_doc_id_tie_break_is_lexicographic():
-    """Equal-count doc numbers must break ties deterministically: the old
-    max(set(...)) depended on PYTHONHASHSEED (spawn workers flip it), so the
-    doc_id changed between runs and churned the resume path (found on a real
-    z/OS corpus whose front matter carries several form numbers)."""
+    """Equal-count doc numbers must break ties deterministically: an order
+    taken from set iteration depends on PYTHONHASHSEED (spawn workers
+    differ), so the doc_id would change between runs and churn the resume
+    path."""
     from mainframe_rag.ingest.ibm_pdf import _doc_id_from_text
 
     text = "Cover: GC20-0001-00  Manual: SX26-3723-06\nGC20-0001-00 again\nSX26-3723-06 again"
@@ -43,7 +43,7 @@ def test_parse_pdf_sha256_override_and_fallback(synthetic_pdf):
 
 
 def test_walker_finds_pdfs_under_dot_parent_dir(tmp_path, synthetic_pdf):
-    """Issue #594: only parts below root are filtered — a corpus root under
+    """Only parts below root are filtered — a corpus root under
     a dot-directory (or ignored dir) must still be walked, while dot-dirs
     and ignored dirs *inside* the corpus are still skipped."""
     import shutil
@@ -80,7 +80,7 @@ def test_walker_ignores_pdx_and_idx(tmp_path, synthetic_pdf):
 
 
 def test_extract_page_texts_label_tree_starting_after_page_zero(tmp_path):
-    """Issue #271: with a /PageLabels tree whose first rule starts at page 3,
+    """With a /PageLabels tree whose first rule starts at page 3,
     PyMuPDF get_label() raises IndexError on pages 0-2. Real PyMuPDF, not a
     stub: those labels are absent (None), later pages keep theirs, and the
     document is not lost."""
@@ -105,7 +105,7 @@ def test_extract_page_texts_label_tree_starting_after_page_zero(tmp_path):
 
 
 def test_extract_page_texts_decodes_hex_string_label_prefixes(tmp_path):
-    """Issue #863: a /PageLabels prefix written as a PDF hex string comes back
+    """A /PageLabels prefix written as a PDF hex string comes back
     from PyMuPDF's get_label() verbatim ("<FEFF0033002D>1"). Extraction stores
     the printed label: UTF-16BE after a byte-order mark, PDFDocEncoding
     otherwise, an empty <FEFF> prefix as nothing. A literal prefix is
@@ -134,7 +134,7 @@ def test_extract_page_texts_decodes_hex_string_label_prefixes(tmp_path):
 
 
 def test_extract_page_texts_lives_in_a_hashed_rule_module():
-    """Payload-changing extraction (#85 table rows) must sit in a module that
+    """Payload-changing extraction (table rows) must sit in a module that
     extraction_rules_version hashes; run_ingest only re-exports it."""
     from pathlib import Path
 

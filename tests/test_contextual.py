@@ -1,4 +1,4 @@
-"""Contextual retrieval prefixes (issue #78): prompt, client, cache, wiring.
+"""Contextual retrieval prefixes: prompt, client, cache, wiring.
 
 All LLM contact is faked; the success path is forced with mocks (a test that
 only passes because the network call failed is invalid). Live-network
@@ -325,7 +325,6 @@ def test_changed_inputs_under_stable_chunk_id_miss(edit, override):
 
 
 def test_unnormalized_cache_hit_is_regenerated():
-    """A hit that violates the current normalization policy is not served."""
     assert ctx_mod.normalize_context("  a   b\nc  ", 100) == "a b c"
     assert ctx_mod.normalize_context("x" * 600, 500) == "x" * 500
     cache = {_binding().key(_chunk()): "has   odd\nwhitespace"}
@@ -438,7 +437,7 @@ def test_parse_one_contextual_path_end_to_end(synthetic_pdf, tmp_path, monkeypat
     assert len(vectors) == len(chunks)
     assert len(http.posts) == len(chunks)
 
-    # Second run with a primed cache makes zero LLM calls (acceptance #2).
+    # Second run with a primed cache makes zero LLM calls.
     binding = ctx_mod.ContextBinding.from_settings(
         settings,
         doc_sha256=sha256_file(synthetic_pdf),
@@ -573,7 +572,7 @@ def test_resume_after_model_swap_regenerates_through_worker(synthetic_pdf, tmp_p
 def test_resume_with_legacy_sidecar_regenerates_without_deleting_it(
     synthetic_pdf, tmp_path, monkeypatch
 ):
-    """A user's pre-#416 sidecar (v/doc_sha256/chunk_id/context) must neither
+    """A user's legacy sidecar (v/doc_sha256/chunk_id/context) must neither
     crash the worker nor be served: every chunk is regenerated, the legacy
     lines stay on disk, and the next run is all hits."""
     _, cache_path, run = _resume_env(synthetic_pdf, tmp_path, monkeypatch)
@@ -601,7 +600,7 @@ def test_resume_with_legacy_sidecar_regenerates_without_deleting_it(
 
 def test_contextual_off_worker_path_is_unchanged(synthetic_pdf, tmp_path, monkeypatch):
     """Flag off: no client, no sidecar read or write, no contexts, and the
-    header-only vectors are produced exactly as before."""
+    header-only vectors are still produced."""
     from mainframe_rag.ingest import run_ingest
     from mainframe_rag.ingest.embed import HashEmbedder
 
@@ -654,7 +653,7 @@ class _RecordingEmbedder:
 def test_model_swap_embeds_new_prefix_and_leaves_sparse_unchanged(
     synthetic_pdf, tmp_path, monkeypatch
 ):
-    """Matrix: assert the dense input, not just the cache key. After a model
+    """Asserts the dense input, not just the cache key. After a model
     swap on a shared sidecar the dense text carries model B's gist and never
     model A's; the sparse (BM25) inputs and vectors are byte-identical to the
     model-A run and to a contextual-off run, so the swap cannot churn BM25."""

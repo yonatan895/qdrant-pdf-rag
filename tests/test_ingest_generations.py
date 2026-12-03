@@ -1,4 +1,4 @@
-"""Retained-generation listing and snapshot-only disposal (issue #1373 PR 1).
+"""Retained-generation listing and snapshot-only disposal.
 
 Faithful fake of the Qdrant surfaces the tool reads: aliases, collections,
 receipts and markers through the entry endpoint, and node-local snapshots per
@@ -299,9 +299,10 @@ def test_execute_deletes_only_the_named_retained_snapshots_on_every_peer(tmp_pat
     events = [json.loads(line) for line in gen.disposal_record_path(progress(tmp_path), ALIAS).read_text().splitlines()]
     assert [e["event"] for e in events] == ["planned", *["deleting", "deleted"] * 4, "done"]
     assert events[0]["recovery_ref"] == "CHG-1373"
-    # #1408: the output names what is deleted and what stays. Four data snapshots of
-    # 1000 + 2000 (peer 0), 1001 (peer 1) and 1002 (peer 2) bytes go; the 7-byte
-    # control-collection snapshot on peer 1 is never planned, never deleted, and reported.
+    # The output names what is deleted and what stays. Four data snapshots of
+    # 1000 + 2000 (peer 0), 1001 (peer 1) and 1002 (peer 2) bytes go; the
+    # 7-byte control-collection snapshot on peer 1 is never planned, never
+    # deleted, and reported.
     control = P1 + "__completions"
     assert (f"PLAN build {G1} physical {P1} finished 1970-01-01T00:01:40Z rank 2: delete 4 data snapshot(s), "
             f"5003 bytes; retain 1 control snapshot(s) of {control}, 7 bytes; collections and aliases are kept"
@@ -323,8 +324,8 @@ def test_execute_deletes_only_the_named_retained_snapshots_on_every_peer(tmp_pat
 
 
 def test_text_listing_shows_control_snapshots_separately_as_retained(tmp_path):
-    """#1408: control-collection snapshots are listed apart from the data
-    snapshots, with their own count and bytes, and never in the data totals."""
+    """Control-collection snapshots are listed apart from the data snapshots,
+    with their own count and bytes, and never in the data totals."""
     store = three_generations()
     control = P1 + "__completions"
     snap(store, 0, control, "control-a", 7)

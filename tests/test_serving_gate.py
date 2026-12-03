@@ -1,5 +1,5 @@
-"""Serving-generation gate (issues #391 F3/F4): alias->physical resolution,
-contract validation, TTL binding, and refusal.
+"""Serving-generation gate: alias->physical resolution, contract validation,
+TTL binding, and refusal.
 
 Hermetic: scripted Qdrant doubles (`AliasQdrant`) and a fake clock; no
 network. The endpoint-level behavior lives in test_agent_api/test_webui,
@@ -44,8 +44,8 @@ def _settings(**overrides):
 
 @pytest.mark.anyio
 async def test_resolve_binds_physical_and_reads_its_own_metadata():
-    """F4: validation reads `<physical>__completions`; a stale collection
-    under the alias-derived name must not certify or contaminate it."""
+    """Validation reads `<physical>__completions`; a stale collection under the
+    alias-derived name must not certify or contaminate it."""
     s = _settings()
     alias, physical = s.qdrant_collection, f"{s.qdrant_collection}__genabc"
     qd = AliasQdrant(
@@ -454,11 +454,11 @@ async def test_flat_unbound_collection_is_refused_as_legacy():
 
 
 def test_serving_read_surface_accepts_real_clients_and_rejects_writes(tmp_path):
-    """Issue #369: serving holds only the read protocols. The checker used by
-    qa:typecheck accepts the real sync/async Qdrant clients (and the writer
-    protocol) wherever serving reads, and rejects a write through the agent's
-    resources or either reader. Read-only credentials stay the runtime
-    boundary; this pins the code-level one."""
+    """Serving holds only the read protocols. The checker used by qa:typecheck
+    accepts the real sync/async Qdrant clients (and the writer protocol)
+    wherever serving reads, and rejects a write through the agent's resources
+    or either reader. Read-only credentials stay the runtime boundary; this
+    pins the code-level one."""
     import subprocess
     import sys
 

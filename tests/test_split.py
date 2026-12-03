@@ -1,4 +1,4 @@
-"""Unit tests for deterministic multi-path splitting (issue #214).
+"""Unit tests for deterministic multi-path splitting.
 
 Hermetic: pure-function detector tests, no Qdrant/vLLM/network. Retrieval
 wiring (flags → legs → merge → twins parity) lives in test_split_retrieval.
@@ -19,7 +19,7 @@ def _single(query: str) -> tuple[list[str], str]:
 
 # ---------------------------------------------------------------- comparative
 # Exact-path tables: `paths == [leg1, leg2]` already implies that each leg
-# isolates its own entity (`docs/retrieval.md`, issue #1025).
+# isolates its own entity (`docs/retrieval.md`).
 _SPLIT_CASES = {
     "versus-splits-into-entity-paths": (
         "Compare documented JES2 versus JES3 spool concepts.",
@@ -164,7 +164,7 @@ def test_strip_identifiers_removes_all_families_including_folded_members():
     for identifier in ("IRA100E", "SA22-7592-05", "IEASYSxx"):
         assert identifier not in stripped
     assert "shortage" in stripped
-    # Issue #133: a lowercase-typed member strips at the span it folds to.
+    # A lowercase-typed member strips at the span it folds to.
     stripped = strip_identifiers("ieasysxx reports a CSA shortage, what recovery applies?")
     assert "ieasysxx" not in stripped
     assert "shortage" in stripped and "recovery" in stripped
