@@ -1,4 +1,4 @@
-# Dev workspace image (#1118, ADR-0009 §8): one image for the bastion, the dev pod
+# Dev workspace image (ADR-0009 §8): one image for the bastion, the dev pod
 # and the GitLab runner jobs. Built only by the connected factory
 # (.github/workflows/devkit.yml); the air gap verifies and copies it, never builds it.
 #
@@ -7,10 +7,9 @@
 #   - the exact RPM set in images/devkit-packages.txt (skopeo, git-core, openssl, tar,
 #     gzip and their dependencies), from the UBI repositories only;
 #   - the hash-locked dev wheels (requirements.dev.lock.txt) installed into the base
-#     environment, with the two lock files at /opt/devkit/locks/. The wheels themselves
-#     are bind-mounted for the install only, so the image holds no wheelhouse (D-7);
+#     environment, with the two lock files at /opt/devkit/locks/;
 #   - Task, Helm 4 and oc/kubectl from scripts/tools/*-pin.txt;
-#   - the agent tools (#1172): herdr-core (with an `hc` link) and OpenCode from
+#   - the agent tools: herdr-core (with an `hc` link) and OpenCode from
 #     images/devkit/agents/*-pin.txt, downloaded here on the connected side and verified
 #     by install_agent_tools.py before anything is installed; their licence texts under
 #     /usr/share/licenses/; the hardened offline OpenCode config as the managed file
@@ -93,14 +92,14 @@ USER root
 COPY --from=tools /out/ /usr/local/bin/
 COPY --from=agent-tools /out/bin/ /usr/local/bin/
 COPY --from=agent-tools /out/licenses/ /usr/share/licenses/
-# The hardened offline OpenCode config (#1172) as OpenCode's managed config on Linux:
+# The hardened offline OpenCode config as OpenCode's managed config on Linux:
 # root-owned, highest precedence, so no user or project config overrides it.
 COPY --chmod=0644 images/devkit/agents/opencode.json /etc/opencode/opencode.json
 COPY requirements.dev.lock.txt /opt/devkit/locks/requirements.dev.lock.txt
 COPY locks/cp314-linux-x86_64.json /opt/devkit/locks/locks/cp314-linux-x86_64.json
 # The agent image's idiom with the dev profile: verify the wheelhouse, install offline
 # with hashes, then record the installed receipt, which must equal the dev lock. The
-# wheelhouse is bind-mounted for this step only, so no wheel remains in the image (D-7).
+# wheelhouse is bind-mounted for this step only, so no wheel remains in the image.
 # The verifier reads only *.whl, so the context's .task-complete marker plays no part.
 RUN --mount=type=bind,source=scripts/dependency_lock.py,target=/opt/devkit-build/dependency_lock.py \
     --mount=type=bind,from=wheelhouse,target=/opt/devkit-build/wheelhouse \

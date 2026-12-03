@@ -1,4 +1,4 @@
-"""Gap pipeline reader scripts/gap/ci_status.py (GH#1118 F5, ADR-0009 section 2).
+"""Gap pipeline reader scripts/gap/ci_status.py (ADR-0009 section 2).
 
 The script runs as a real subprocess against a loopback stub of the GitLab
 API v4 endpoints it reads (projects, pipelines, jobs, bridges, merge requests,
@@ -248,8 +248,7 @@ def test_failing_ids_are_bounded(stub: Stub, token: Path) -> None:
 
 
 def test_not_run_lanes_are_passed_unverified_exit_4(stub: Stub, token: Path) -> None:
-    # Maintainer decision (GH#1118, 2026-10-31): a selected lane with no GitLab
-    # job is never a pass; everything that ran passed, so exit 4, not 0 or 1.
+    # A selected lane with no GitLab job is never a pass; everything that ran passed, so exit 4, not 0 or 1.
     branch_pipeline(stub, child_unit_jobs())
     result = run(stub, token, '--json')
     assert result.returncode == 4, result.stdout + result.stderr
@@ -391,7 +390,7 @@ def test_merged_results_pipeline_found_through_merge_request(stub: Stub, token: 
 
 
 def open_mr_over_passing_branch_pipeline(stub: Stub, head: dict | None) -> None:
-    """Review B1 (#1168 comment 6545443422): MR !4 is open on this commit."""
+    """MR !4 is open on this commit."""
     branch_pipeline(stub, child_unit_jobs(),
                     required=('context_check', 'lint_and_types', 'unit_tests'))
     stub.ok(f'{API}/repository/commits/{SHA}/merge_requests',

@@ -1,11 +1,10 @@
-# OpenCode pin for the dev workspace image (#1172, ADR-0009 §8).
+# OpenCode pin for the dev workspace image (ADR-0009 §8).
 #
-# Maintainer decisions 2026-10-31 (#1172 issuecomment-6547202945): checksum-only trust
-# (HTTPS plus the sha256 below; OpenCode publishes no signature or provenance), and the
-# v2 line. The trial rerun (issuecomment-6548130709) chose v2.2.5 over the 1.19.5
-# fallback, with five required settings (docs/agents-vm.md#required-settings).
+# Checksum-only trust: HTTPS plus the sha256 below (OpenCode publishes no signature or
+# provenance). The v2 line, with five required settings
+# (docs/agents-vm.md#required-settings).
 #
-# Verification performed 2026-10-31 on the connected host:
+# Verification on the connected host:
 #   gh api repos/anomalyco/opencode/releases/tags/v2.2.5 lists the asset with
 #   digest sha256:09f44302…614e, equal to the downloaded archive's sha256. tar lists one
 #   member, opencode; its digest is binary-sha256 below.

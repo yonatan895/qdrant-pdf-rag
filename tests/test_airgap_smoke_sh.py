@@ -1,7 +1,7 @@
-"""scripts/airgap/smoke.sh fail-close and operability tests (issue #15).
+"""scripts/airgap/smoke.sh fail-close and operability tests.
 
-Hermetic tests: tests dryrun preview, empty collection clean skip (exit code 3),
-search success path, search failure path, and namespace validation.
+Hermetic: dry-run preview, empty-collection skip (exit 3), search success and
+failure, namespace validation and trace arrival.
 """
 
 import contextlib
@@ -93,7 +93,6 @@ def _clean_sysbin(tmp_path):
 
 
 def test_smoke_uses_oc_when_kubectl_missing(smoke_tree):
-    # Setup oc stub only
     script = STUB_KC_TEMPLATE.format(health_exit=0, search_exit=0, default_exit=0, trace_exit=0)
     write_stub(smoke_tree / "bin" / "oc", script)
     sysbin = _clean_sysbin(smoke_tree)
@@ -126,7 +125,6 @@ def test_smoke_fails_on_degraded_healthz(smoke_tree):
 
 
 def test_smoke_kc_env_override_respected(smoke_tree):
-    # Ensure KC env override is used directly
     script = STUB_KC_TEMPLATE.format(health_exit=0, search_exit=0, default_exit=0, trace_exit=0)
     p = write_stub(smoke_tree / "bin" / "custom-kc", script)
     r = _run_smoke(smoke_tree, ("KC", str(p)))
@@ -167,7 +165,7 @@ def test_smoke_empty_collection_reports_tracing_not_checked(smoke_tree):
     assert "Tracing:       SKIPPED (nothing ingested — no request traced yet)" in r.stdout
 
 
-# --- backend-neutral trace arrival (issue #956) ------------------------------
+# --- backend-neutral trace arrival ---------------------------------------------
 # The stub kubectl runs the real scripts/trace_arrival.py (what the agent image
 # ships) against a loopback fake, so query, auth and exit mapping are real.
 import base64
@@ -281,7 +279,7 @@ def test_smoke_dryrun_names_the_trace_check(smoke_tree):
 
 
 def test_smoke_refuses_a_retired_key_before_any_cluster_call(smoke_tree):
-    # #1070: smoke reads airgap.env too, so a stale key must not pass here either.
+    # smoke reads airgap.env too, so a retired key must not pass here either.
     _setup_stub(smoke_tree)
     r = _run_smoke(smoke_tree, ("JAEGER_QUERY_URL", "sentinel-jaeger-query-url"))
     assert r.returncode != 0

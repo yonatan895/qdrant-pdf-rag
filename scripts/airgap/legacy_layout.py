@@ -1,4 +1,4 @@
-"""Stored-layout check and legacy-collection retirement (issue #1070, R1).
+"""Stored-layout check and legacy-collection retirement.
 
 Runs INSIDE the running agent pod (`kubectl exec -i deploy/rag-agent -- python3
 -c BOOT ...`): the Qdrant image has no shell tools or Python, and Qdrant is

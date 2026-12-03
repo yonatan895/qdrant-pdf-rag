@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Fail-closed Route exposure checks for the optional console (issue #373)
-and the optional Open WebUI front end (#1074, ADR-0007 R3).
+"""Fail-closed Route exposure checks for the optional console
+and the optional Open WebUI front end (ADR-0007 R3).
 
   inventory NAMESPACE enabled|disabled SERVICE...   (stdin: Route list JSON)
       Pre-mutation. Refuses when any Route other than the chart-owned

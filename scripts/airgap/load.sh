@@ -1,5 +1,5 @@
 #!/bin/sh
-# AIR-GAP SIDE (issue #15): verify member checksums, load the packed images,
+# AIR-GAP SIDE: verify member checksums, load the packed images,
 # push to the internal registry under the SAME names and SHA tags.
 #
 #   sh scripts/tools/run-task.sh airgap:load
@@ -8,7 +8,6 @@
 # may sit in ./dist or the unpack directory (parent). No cloning happens here:
 # clone is the operator's step. Registry credentials: `skopeo login
 # $INTERNAL_REGISTRY` (or a logged-in podman credential store) before running.
-# No tokens in git, ever.
 
 . "$(dirname -- "$0")/common.sh"
 . "$(dirname -- "$0")/image_identity.sh"
@@ -38,20 +37,18 @@ case "$ARTDIR" in
     *) ARTDIR="$(pwd)/$ARTDIR" ;;
 esac
 
-# Operator console (ADR-0004): the oauth-proxy member exists only when the
-# connected pack host had a recorded digest; older bundles simply lack it.
+# Optional members (the console's oauth-proxy, ADR-0004; Open WebUI and its
+# allow-list proxy, ADR-0007) are packed only once their digests are recorded.
+# Workspace upgrades retain old archives, so only the current signed inventory
+# selects them; every selected member is verified below.
 OAUTH_TAR=""
 if [ -f "$ARTDIR/SHA256SUMS" ]; then
-    # Workspace upgrades retain old archives. Only the current signed inventory
-    # selects optional images; every selected member is verified below.
     if awk '$2 == "oauth-proxy-image.tar" { found=1 } END { exit !found }' "$ARTDIR/SHA256SUMS"; then
         OAUTH_TAR="oauth-proxy-image.tar"
     fi
 elif [ "${AIRGAP_DRYRUN:-0}" = "1" ] && [ -f "$ARTDIR/oauth-proxy-image.tar" ]; then
     OAUTH_TAR="oauth-proxy-image.tar"
 fi
-# Optional docs front end (ADR-0007, #1074): same rule for the hardened Open
-# WebUI image, packed only once its digest was recorded (#1073).
 OPENWEBUI_TAR=""
 if [ -f "$ARTDIR/SHA256SUMS" ]; then
     if awk '$2 == "openwebui-image.tar" { found=1 } END { exit !found }' "$ARTDIR/SHA256SUMS"; then
@@ -60,7 +57,6 @@ if [ -f "$ARTDIR/SHA256SUMS" ]; then
 elif [ "${AIRGAP_DRYRUN:-0}" = "1" ] && [ -f "$ARTDIR/openwebui-image.tar" ]; then
     OPENWEBUI_TAR="openwebui-image.tar"
 fi
-# The Open WebUI pod's allow-list proxy (ADR-0007 E1) rides with the image.
 OPENWEBUI_PROXY_TAR=""
 if [ -f "$ARTDIR/SHA256SUMS" ]; then
     if awk '$2 == "openwebui-proxy-image.tar" { found=1 } END { exit !found }' "$ARTDIR/SHA256SUMS"; then
@@ -107,22 +103,16 @@ check_trusted_pub "$ARTDIR"
     || die "SHA256SUMS signature verification failed — do not trust this bundle"
 (cd "$ARTDIR" && sha256sum -c SHA256SUMS)
 
-# Image format (#1066): image members are oci-archive, declared once in the
-# signed MANIFEST. A docker-archive bundle (packed before #1066, e.g. a rollback
-# release) is loaded by that release's own bootstrap.sh/load.sh in its own
-# workspace, never by this checkout; any other value is refused before a push.
 image_format=$(awk -F': ' '$1 == "image_format" {print $2}' "$ARTDIR/MANIFEST.txt")
 [ "$image_format" = oci-archive ] || \
     die "bundle image format is not oci-archive (a docker-archive bundle from an older release, or an unknown format) — load an older approved release with that release's own bootstrap.sh and load.sh in a separate workspace; nothing was pushed"
 
-# Cross-check IMAGE_SHA against the packed MANIFEST.
 packed_sha=$(awk '/^sha: /{print $2}' "$ARTDIR/MANIFEST.txt")
 [ "$IMAGE_SHA" = "$packed_sha" ] || \
     die "IMAGE_SHA=$IMAGE_SHA does not match the packed MANIFEST sha ($packed_sha) — wrong SHA for this sneakernet bundle"
-# The executing checkout itself must resolve to the packed SHA (issue #414):
-# loading B images with A scripts checked out must fail before any push.
+# Loading B images with A scripts checked out must fail before any push.
 MANIFEST="$ARTDIR/MANIFEST.txt" check_checkout_sha
-# A gap bundle loads only as a declared rehearsal or promotion (#1338): a
+# A gap bundle loads only as a declared rehearsal or promotion: a
 # rehearsal never pushes a changed fixed tag onto the installed registry path.
 check_gap_release_stage "$ARTDIR/MANIFEST.txt"
 
@@ -155,8 +145,8 @@ check_image_digest() {
     _actual=$(archive_manifest "$ARTDIR/$_tar" "$_raw")
     [ "$_actual" = "$_expected" ] || \
         die "$_tar digest $_actual does not match MANIFEST $_key ($_expected) — wrong image bytes"
-    # The config digest is what deploy/ingest later verify the registry against
-    # (issue #272): it must be present and be this archive's image config.
+    # The config digest is what deploy/ingest later verify the registry against:
+    # it must be present and be this archive's image config.
     _cfgkey="${_key%_digest}_config_digest"
     _cfg=$(awk -F': ' -v k="$_cfgkey" '$1 == k {print $2}' "$ARTDIR/MANIFEST.txt")
     [ -n "$_cfg" ] || die "MANIFEST.txt has no $_cfgkey entry — repack the bundle with this release's pack.sh"
@@ -210,7 +200,6 @@ check_skopeo_tmpdir() {
         _member_bytes=$(wc -c < "$ARTDIR/$OAUTH_TAR")
         [ "$_member_bytes" -le "$_required_bytes" ] || _required_bytes=$_member_bytes
     fi
-    # Optional image members (#1074) can be the largest: preflight must see them.
     if [ -n "$OPENWEBUI_TAR" ]; then
         _member_bytes=$(wc -c < "$ARTDIR/$OPENWEBUI_TAR")
         [ "$_member_bytes" -le "$_required_bytes" ] || _required_bytes=$_member_bytes
@@ -233,14 +222,11 @@ check_skopeo_tmpdir() {
 }
 check_skopeo_tmpdir
 
-# Post-load identity (issue #272): `skopeo copy` exiting 0 does not prove what
-# the tag now resolves to. Read the tag back and require that the registry
-# serves the packed image, by image config digest (which pins the rootfs
-# diffIDs) and layer count. The archive keeps the registry's manifest bytes, so
-# the registry digest usually equals the MANIFEST *_digest; a registry that
-# re-serializes the manifest may still differ, which is why the config digest
-# is the identity. The verified registry manifest digest is printed as the
-# immutable pin for `repo@digest` references; a tag alone is never accepted.
+# `skopeo copy` exiting 0 does not prove what the tag now resolves to: read it
+# back and require the packed image by config digest and layer count (the
+# config digest, not the manifest digest, is the identity: image_identity.sh).
+# The verified registry manifest digest is printed as the immutable pin for
+# `repo@digest` references; a tag alone is never accepted.
 verify_registry_image() {
     _vtar=$1
     _vdst=$2
@@ -275,21 +261,19 @@ load() {
 }
 
 load qdrant-image.tar "$INTERNAL_REGISTRY/qdrant/qdrant:v1.19.2-unprivileged" qdrant_digest
-# ADR-0006 (#956): the chart renders OpenObserve by digest only; the tag is a readable retag.
+# The chart renders OpenObserve by digest only (ADR-0006); the tag is a readable retag.
 load openobserve-image.tar "$INTERNAL_REGISTRY/openobserve/openobserve:v1.1.2" openobserve_digest
 load otelcol-image.tar "$INTERNAL_REGISTRY/otel/opentelemetry-collector-contrib:0.160.0" otelcol_digest
 load "app-ingest-$IMAGE_SHA.tar" "$INTERNAL_REGISTRY/qdrant-pdf-rag-ingest:$IMAGE_SHA" ingest_digest
 load "app-agent-$IMAGE_SHA.tar" "$INTERNAL_REGISTRY/qdrant-pdf-rag-agent:$IMAGE_SHA" agent_digest
+# Optional images: the tags the chart's images.* values render.
 if [ -n "$OAUTH_TAR" ]; then
-    # ADR-0004 console Route: same tag the production chart renders for the sidecar.
     load "$OAUTH_TAR" "$INTERNAL_REGISTRY/openshift4/ose-oauth-proxy:v4.14" oauth_proxy_digest
 fi
 if [ -n "$OPENWEBUI_TAR" ]; then
-    # ADR-0007 docs front end: the tag the chart's images.openwebui renders.
     load "$OPENWEBUI_TAR" "$INTERNAL_REGISTRY/qdrant-pdf-rag-openwebui:v0.13.4-slim" openwebui_digest
 fi
 if [ -n "$OPENWEBUI_PROXY_TAR" ]; then
-    # ADR-0007 E1: the tag the chart's images.openwebuiProxy renders.
     load "$OPENWEBUI_PROXY_TAR" "$INTERNAL_REGISTRY/nginxinc/nginx-unprivileged:1.30.6-alpine" openwebui_proxy_digest
 fi
 

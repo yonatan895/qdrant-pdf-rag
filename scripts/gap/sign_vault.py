@@ -1,20 +1,20 @@
 #!/usr/bin/env python3
-"""Gap release signing helpers (GH#1207 Rev 2 §3b, D3).
+"""Gap release signing helpers (ADR-0009 §5; docs/runbooks/gap-release.md).
 
 Signing NEVER runs in the bastion. These helpers run either:
-  1. Primary (D3 option i/ii): on the maintainer's workstation (or, if the
-     workstation cannot reach Vault, inside an ephemeral F9 ``sign`` pod with
+  1. Primary: on the maintainer's workstation (or, if the
+     workstation cannot reach Vault, inside an ephemeral ``sign`` pod with
      egress to Vault + DNS only), calling Vault transit signing with
      ``signature_algorithm=pkcs1v15``, ``hash_algorithm=sha2-256``,
      ``prehashed=true`` on an RSA-3072 key, converting ``vault:v<n>:<base64>``
      to raw RSASSA-PKCS1-v1_5 signature bytes identical to
      ``openssl dgst -sha256 -sign`` and accepted by the unchanged
      ``bootstrap.sh`` / ``common.sh`` verifier.
-  2. Fallback (D3 option iii): inside an ephemeral zero-egress F9 ``sign`` pod
+  2. Fallback: inside an ephemeral zero-egress ``sign`` pod
      with a passphrase-encrypted RSA-3072 PEM private key piped in for one
      signing, never writing an unencrypted key to disk.
 
-``vault-probe`` (#1343) checks, from where signing runs, that the transit key
+``vault-probe`` checks, from where signing runs, that the transit key
 exists, is a non-exportable ``rsa-3072`` key, signs a fixed probe message
 (never a SHA256SUMS) with PKCS#1 v1.5 + SHA-256 that verifies under its
 exported public key, and prints a text-free JSON-lines receipt (the rules of
@@ -54,7 +54,7 @@ class SignError(ValueError):
 
 
 def release_identity_of(sums_bytes: bytes) -> str:
-    """Release identity = lowercase hex SHA-256 of SHA256SUMS bytes (Rev 2 §3e)."""
+    """Release identity = lowercase hex SHA-256 of SHA256SUMS bytes."""
     return hashlib.sha256(sums_bytes).hexdigest()
 
 
@@ -325,7 +325,7 @@ def sign_with_encrypted_key(
     expected_identity: str | None = None,
     verify_pub: Path | None = None,
 ) -> dict[str, str]:
-    """Fallback D3 option (iii): sign SHA256SUMS with a passphrase-encrypted RSA-3072 PEM key."""
+    """Fallback: sign SHA256SUMS with a passphrase-encrypted RSA-3072 PEM key."""
     if not key_path.is_file() or key_path.is_symlink():
         raise SignError("STOP: private key path must be a readable plain file (not a link)")
     sums_bytes = sums_path.read_bytes()
@@ -365,7 +365,7 @@ def sign_with_encrypted_key(
     }
 
 
-# --- vault-probe (#1343) -------------------------------------------------------------
+# --- vault-probe ---------------------------------------------------------------------
 # A copy of mainframe_rag.probe_receipt's rules (this file runs as one stdlib
 # script under python3 -I); tests/test_gap_sign_vault.py pins the two equal.
 PROBE_SCHEMA_VERSION = 1
@@ -511,7 +511,7 @@ def probe_vault(
     ca_file: Path | None = None,
     timeout_s: float = 30.0,
 ) -> ProbeReceipt:
-    """The read-only transit checks (#1343): key read, key type, public key
+    """The read-only transit checks: key read, key type, public key
     export and a probe signature verified with ``openssl dgst -sha256 -verify``
     (the bootstrap command). Raises SignError only for configuration errors;
     every Vault outcome is a receipt record, and an unexpected exception is

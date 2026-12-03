@@ -132,9 +132,8 @@ def _purge_folders(conn: sqlite3.Connection, tables: list[str], cutoff: int) -> 
     """Delete stale folders, leaves first, until none is left; returns the count.
 
     Stale: the folder's own updated_at is known and older than the cutoff (a
-    NULL age is never stale, as in the chat and file purges; maintainer
-    decision 2026-11-16), no row of any other table names it in
-    folder_id and no folder names it as parent_id. Run after the chat
+    NULL age is never stale, as in the chat and file purges), no row of any
+    other table names it in folder_id and no folder names it as parent_id. Run after the chat
     deletions, so a folder whose last chat went this run goes too. A parent
     becomes a leaf once its stale children are gone, so the loop takes a whole
     stale chain; a parent_id cycle never becomes a leaf and is kept.

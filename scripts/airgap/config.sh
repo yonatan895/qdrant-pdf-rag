@@ -1,11 +1,8 @@
 #!/bin/sh
-# AIR-GAP CONFIG (issue #1284): inspect effective operator configuration or
-# validate airgap.env for unknown keys, type/bound violations, mutual
-# exclusions, and deprecated/retired keys.
+# show: the effective operator configuration; check: airgap.env unknown keys,
+# type/bound violations, mutual exclusions and deprecated/retired keys.
 #
-#   sh scripts/tools/run-task.sh airgap:config -- show
-#   sh scripts/tools/run-task.sh airgap:config -- check
-#   sh scripts/airgap/config.sh show|check
+#   sh scripts/tools/run-task.sh airgap:config -- show|check
 #
 # Safe to paste into a receipt: never prints secret values or Secret contents.
 
@@ -37,10 +34,9 @@ if [ -z "$SUBCMD" ]; then
     exit 2
 fi
 
-# `check` passes the raw env file to config_tool (--env-file) in addition to
-# the exported operator env, so file-only keys are reported too. common.sh
-# still sources first: a hard sourcing failure (e.g. a plaintext key) aborts
-# the shell before the check runs, and the plaintext guard keeps that contract.
+# common.sh sources first, so a hard sourcing failure (e.g. a plaintext key)
+# aborts before the check. `check` also reads the raw env file (--env-file)
+# so file-only keys are reported too.
 . "$(dirname -- "$0")/common.sh"
 
 command -v python3 >/dev/null 2>&1 || die "python3 is required for airgap:config"

@@ -51,7 +51,7 @@ WORKER = "mfr-opencode"
 WARM_UP = "Reply with the single word OK. Do not use any tool."
 START = ("Carry out the task in your instructions under the heading TASK BRIEF. It is the only task. "
          "If you lose track, re-read that block and continue. Start now.")
-# Tools a worker turn never needs; each one costs prompt tokens on every step (#1196).
+# Tools a worker turn never needs; each one costs prompt tokens on every step.
 WORKER_TOOLS_OFF = ("execute", "question", "subagent", "task")
 
 
