@@ -9,11 +9,11 @@
   decision below and listed under "Decided open points".
   Accepting it enables nothing: the mode is built default-off, each tool has
   its own switch, and a default change is a later, separate concern (D10).
-  **Proposed amendment, not accepted:** "Amendment: role-tiered
-  capabilities" at the end of this record (proposed 2026-12-03) would let
-  different sign-in groups reach different tools. The acceptance above does
-  not cover it; until the maintainer accepts it, D4's all-roles rule stands
-  as written.
+  **Amended 2026-12-03 (accepted):** "Amendment: role-tiered
+  capabilities" at the end of this record lets different sign-in groups
+  reach different tools. The maintainer accepted its five points the same
+  day; it enables nothing, and with no tier configured D4's all-roles rule
+  stands as written.
   It **amends** [ADR-0001](0001-baseline-decisions.md) (Splunk
   "context in, not crawl", for one caller), [ADR-0003](0003-zowe-mcp-read.md)
   (decisions 1 and 7 and two rejected alternatives),
@@ -227,9 +227,9 @@
      comment of ADR-0015 D6). This is finer than bearer mode gives a Team
      model today, where every search carries one hash. The tag still
      authorizes nothing (point 4, decided 2026-12-03).
-     *(Proposed, not accepted: under "Amendment: role-tiered capabilities"
-     the Pipe holds one secret per tier and the agent one caller credential
-     per tier and source, T2 and T5.)*
+     *(Amended, accepted 2026-12-03: under "Amendment: role-tiered
+     capabilities" the Pipe holds one secret per tier and the agent one
+     caller credential per tier and source, T2 and T5.)*
    - *Who can reach it.* On the Docs path the agent sees no group, so the
      Team-model grant of ADR-0014 D4(b) protects nothing here. Each tool
      switch is refused at render and deploy unless every sign-in and admin
@@ -237,9 +237,9 @@
      caller paths of ADR-0012 D3(c) are closed. Each premise is restated for
      this audience: E1, E3 and E4 hold only while everyone who can reach the
      mode can already read everything that tool can return.
-     *(Proposed, not accepted: "Amendment: role-tiered capabilities" replaces
-     this all-roles rule with one premise per tier, T4. Until it is accepted
-     this bullet stands as written.)*
+     *(Amended, accepted 2026-12-03: when a tier is configured,
+     "Amendment: role-tiered capabilities" replaces this all-roles rule with
+     one premise per tier, T4. With no tier this bullet stands as written.)*
    - *Records.* One audit line per tool call: request id, route, step,
      source, tool, outcome, code, byte count and the tag, plus the z/OS
      target name as today. Argument values for Splunk and GitLab stay in the
@@ -416,8 +416,8 @@
    it has no source state and no multi-step rows).
 10. **D10, rollout: default off, one switch per tool.** One operator switch
     for the mode and one per tool, all off; a tool switch without the mode
-    switch, or without its render guards (D4), is refused. *(Proposed, not
-    accepted: with tiers configured, a tool switch is refused unless every
+    switch, or without its render guards (D4), is refused. *(Amended,
+    accepted 2026-12-03: with tiers configured, a tool switch is refused unless every
     tier that lists the tool passes the tier guards of "Amendment:
     role-tiered capabilities", T3; with no tier configured the rule above is
     unchanged.)* The docs Pipe
@@ -567,18 +567,21 @@ belongs to. No open point remains.
 
 ## Amendment: role-tiered capabilities
 
-- **Status:** proposed 2026-12-03, drafted on the maintainer's direction
-  ("in the future, we would like to serve capabilities based on different
-  IdP roles"). Not accepted. It enables nothing and changes no accepted
-  decision until the maintainer accepts it; "Open points of this amendment"
-  lists what he is asked to decide. If accepted it **amends** D4 ("Who can
+- **Status:** accepted by the maintainer on 2026-12-03 (in session, relayed
+  by the coordinating session); record pending merge. It was drafted the
+  same day on his direction ("in the future, we would like to serve
+  capabilities based on different IdP roles"). He decided all five open
+  points as recommended; "Decided points of this amendment" lists them.
+  Accepting it enables nothing: no tier exists until an operator configures
+  one, and each tool keeps its own switch and receipt (D8, D10). It
+  **amends** D4 ("Who can
   reach it", the caller credential) and D10 (the switch rule) of this
   record, [ADR-0010](0010-team-tools-on-open-webui.md) (the trust-model
   sentence on access grants and TD7's "per-user Splunk authentication is
   required", for the Docs path only), [ADR-0011](0011-gateway-caller-classes.md)
   (one named exception per tier credential) and
   [ADR-0012](0012-zos-dataset-read-pilot.md) (D3(b) and D3(e), for a tier's
-  z/OS read only). Those records carry a pointer marked proposed.
+  z/OS read only). Those records carry a pointer to it.
 - **Why.** D4 refuses a tool switch unless every sign-in and admin role is
   approved for that source. That is all or nothing: one sign-in role that may
   not see a Splunk index keeps the Splunk tool off for everyone. The end
@@ -609,7 +612,7 @@ belongs to. No open point remains.
 - **Ordinary entries:** the depth entries and the ADR-0013 entry. They belong
   to no tier and are unchanged.
 
-### Decisions (proposed)
+### Decisions
 
 1. **T1, a tier is a Pipe entry that Open WebUI grants to groups, and the
    repository states plainly that Open WebUI decides who gets it.** Each
@@ -624,8 +627,8 @@ belongs to. No open point remains.
      accepted that does not matter, because every sign-in may read
      everything. With tiers it does: the grant, a row in Open WebUI's
      database, is the only thing that separates a member of one tier from a
-     member of another. The maintainer is asked to accept that for the Docs
-     path, as a bridge (point 1).
+     member of another. The maintainer accepted that for the Docs
+     path, as a bridge (point 1, decided 2026-12-03).
    - *What is checked and what is not.* The chart keeps model access control
      on (`BYPASS_MODEL_ACCESS_CONTROL=false`, already fixed). By default
      users cannot create API keys or workspace models; both are default
@@ -802,7 +805,7 @@ belongs to. No open point remains.
       the ordinary entries keeps its own switch, its own Pipe secret and its
       all-roles guard D3(b), unchanged: every sign-in can reach an ordinary
       entry, so its audience is every sign-in role.
-    - *What changes in ADR-0012 (point 3).* Today the bridge exists only
+    - *What changes in ADR-0012 (point 3, decided 2026-12-03).* Today the bridge exists only
       while that ordinary read is on. This amendment lets the bridge be
       deployed for a tier's z/OS read while the ordinary read is off; then
       D3(b)'s all-roles guard is replaced, for that deployment, by the tier
@@ -848,7 +851,7 @@ belongs to. No open point remains.
 
 ### Clauses relied on, confirmed or amended by this amendment
 
-Quoted from 5af1d20a; an effect applies only if the amendment is accepted.
+Quoted from 5af1d20a.
 
 | # | Where | Clause | Effect |
 |---|---|---|---|
@@ -911,12 +914,37 @@ Quoted from 5af1d20a; an effect applies only if the amendment is accepted.
   the profile credentials from each source owner, the tier Secrets, and the
   admins' approval for the tier.
 
-### Open points of this amendment
+### Changing these later
 
-| Point | Asked of the maintainer | Recommendation | Alternative |
+Cheap to change, by configuration and a restart or a registration run: a
+tier's groups, its tool list, its approved-admin list, its display text, its
+Secrets and bearers (rotation), a profile's scope and limits, and adding or
+removing a tier inside the ceiling. Sticky, because something outside the
+deployment keeps the value:
+
+- **Tier names.** They are operator keys and chart values, part of the
+  extension surface of [ADR-0009](0009-gap-fork.md) §9, so a rename is a
+  migration on every site that set one.
+- **Tier entry ids in Open WebUI.** Stored chats and stored grants name the
+  entry id; a changed id orphans the grant and leaves existing chats on an
+  entry that is no longer listed.
+- **The caller id string and the audit tier field.** Gateway decision logs
+  and audit lines carry `service:rag-agent/<tier>` and the tier label, and
+  saved Splunk searches over them match on those strings.
+
+Tier names and entry ids are therefore chosen once, stable and neutral: a
+name says nothing about a team, a source owner or a current tool list that
+may change (for example `tier-a`, not a group or product name), and the
+display text carries the meaning, since it is cheap to change.
+
+### Decided points of this amendment
+
+The maintainer decided all five on 2026-12-03, each as recommended.
+
+| Point | Decision (2026-12-03, maintainer) | Alternative considered | Where it lives |
 |---|---|---|---|
-| 1 | Accept Open WebUI's stored model grant as the control between tiers on the Docs path, with admins inside every tier's premise (T1, T6; A3, A4) | Yes, as a bridge, with the drift check and the gating build check | Wait for the user's own token; the all-roles rule stays meanwhile |
-| 2 | Per-group source credentials as gateway profiles, as the "new decision" TD7 asks for (T4, T5; A5) | Yes: profiles inside each gateway, keyed by the tier caller | One gateway Deployment per tier: no gateway change, more pods, and the agent chooses the credential |
-| 3 | Let the bridge serve a tier while the ordinary z/OS read is off, with one z/OS scope for all tiers (T10; A7) | Yes; a second RACF scope stays a new record | Leave ADR-0012 untouched: z/OS stays all sign-ins or off |
-| 4 | Refuse chat sharing in chart values while any tier is configured (T7) | Yes | Allow sharing and accept the cross-tier residual under the runbook rule |
-| 5 | The revocation window: at most 8 hours for a removed group member, shortened by an admin ending the sessions, and a ceiling of 4 tiers (T2, T11) | Accept both | A shorter session for every user (a default change with its own concern); a higher ceiling |
+| 1 | Open WebUI's stored model grant is the control between tiers on the Docs path, as a bridge, with the drift check and the gating build checks; every admin is entitled to every tier | Wait for the user's own token, with the all-roles rule meanwhile | T1, T6; A3, A4 |
+| 2 | Per-group source credentials are profiles inside each gateway, keyed by the tier caller. This is the "new decision" TD7 asks for | One gateway Deployment per tier: no gateway change, more pods, and the agent chooses the credential | T4, T5; A5 |
+| 3 | The bridge may serve a tier while the ordinary z/OS read is off, with one RACF scope for all tiers; a second scope stays a new record | Leave ADR-0012 untouched: z/OS stays all sign-ins or off | T10; A7 |
+| 4 | Chat sharing in chart values is refused while any tier is configured | Allow sharing and accept the cross-tier residual under the runbook rule | T3, T7 |
+| 5 | The revocation window is at most 8 hours for a removed group member, shortened by an admin ending the sessions, and the ceiling is 4 tiers | A shorter session for every user (a default change with its own concern); a higher ceiling | T2, T11 |

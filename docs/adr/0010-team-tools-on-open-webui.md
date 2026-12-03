@@ -23,8 +23,8 @@
   framework-reading row are replaced for one bounded stage on the Docs
   answer path, under the limits that record pins; TD1 holds as written
   (nothing is attached to the Docs model in Open WebUI), and Team models are
-  unchanged. *Proposed, not accepted (2026-12-03):* that record's
-  "Amendment: role-tiered capabilities" would make a stored model grant the
+  unchanged. *Accepted 2026-12-03:* that record's
+  "Amendment: role-tiered capabilities" makes a stored model grant the
   control between capability tiers on the Docs path (the trust-model
   sentence on access grants) and takes TD7's "new decision" for groups with
   different entitlements; Team models stay as written.
