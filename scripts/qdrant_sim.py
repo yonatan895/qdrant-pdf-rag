@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
 """Shared Qdrant simulation-server lifecycle (docker, the images.txt pin).
 
-Single owner for: resolving the pinned image, starting it on an ephemeral
-loopback port, waiting for readiness, and cleanup. Used by the pytest
-simulation fixture (tests/test_integration_sim.py) and by the benchmark
-harness (scripts/benchmark.py) — two consumers, one implementation.
+Single owner of pinned-image resolution, ephemeral loopback start, readiness and cleanup,
+shared by the pytest simulation fixture and scripts/benchmark.py.
 """
 
 from __future__ import annotations
@@ -39,7 +37,7 @@ class QdrantSim:
 
 
 def _run(cmd: list[str], timeout: float = 300.0) -> subprocess.CompletedProcess:
-    # Return codes are checked by each caller — docker failures raise below.
+    # Callers check return codes; docker failures raise there.
     return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
 
 
@@ -73,9 +71,8 @@ def wait_ready(url: str, timeout_s: float = READY_TIMEOUT_S) -> None:
 
 
 def start_simulator(repo_root: Path, external_url: str | None = None) -> QdrantSim:
-    """external_url (e.g. QDRANT_SIM_URL) reuses a running server; otherwise
-    run the pinned image on an ephemeral loopback port. Raises QdrantSimError
-    with an operator-readable reason when docker or the image is unavailable."""
+    """Reuse a running server at external_url, else run the pinned image on an ephemeral
+    loopback port. Raises QdrantSimError when docker or the image is unavailable."""
     if external_url:
         url = external_url.rstrip("/")
         try:

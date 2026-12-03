@@ -97,11 +97,8 @@ def warmup_embedding(server: dict, *, http=request_json, timeout: float = 30) ->
 
 
 def warmup_rerank(server: dict, *, http=request_json, timeout: float = 30) -> None:
-    """Score one relevant and one unrelated document through the application's
-    own `/v1/score` shape. vLLM 0.28.0 applies the score template only when it
-    was configured, so a pair the model cannot order means the original
-    Qwen3-Reranker overrides or template are not in effect. The score scale is
-    not asserted: only finiteness and order are established by the readiness."""
+    """Score a relevant and an unrelated document via `/v1/score`; vLLM 0.28.0 applies the score template
+    only when configured, so a misordered pair means the Qwen3-Reranker overrides are not in effect."""
     result = http(f"http://127.0.0.1:{server['port']}/v1/score", {
         "model": server["model_id"], "text_1": "What is the capital of France?",
         "text_2": ["Paris is the capital and largest city of France.",
@@ -1192,9 +1189,8 @@ class RemoteRuntime:
 
     @staticmethod
     def validate_reranker_argv(server: dict) -> None:
-        """The original Qwen3-Reranker serves correctly only with its pooling
-        runner, the classifier overrides and an explicit score template; vLLM
-        0.28.0 silently scores a bare concatenation without the template."""
+        """Qwen3-Reranker needs its pooling runner, classifier overrides and an explicit score template;
+        vLLM 0.28.0 silently scores a bare concatenation without the template."""
         argv = server["argv"]
         def single(flag: str) -> str:
             if argv.count(flag) != 1 or argv.index(flag) + 1 == len(argv):
@@ -1209,9 +1205,8 @@ class RemoteRuntime:
             raise RuntimeError("reranker argv weakened the reference score configuration")
 
     def reasoning_reference(self, servers: list) -> str:
-        """The reasoning model this profile may launch: the fixed reference, or,
-        with recorded inputs (part of the approved manifest), exactly the argv
-        the uploaded profile owner rebuilds from them."""
+        """The fixed reference reasoning argv, or with recorded (approved-manifest) inputs exactly the
+        argv the uploaded profile owner rebuilds from them."""
         inputs = self.profile.get("reasoning_inputs")
         if inputs is None:
             return "Qwen/Qwen3.8-27B"

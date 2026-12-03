@@ -1,20 +1,9 @@
 #!/usr/bin/env python3
 """Concurrent load generator for the agent endpoints (loopback only).
 
-Drives real HTTP against a running agent with a deterministic query set and
-prints one JSON result object on stdout (human table goes to stderr, so the
-stdout stays pipeable). Used by scripts/benchmark.py and harness L3; also
-runnable standalone:
-
-    python scripts/loadtest.py --url http://127.0.0.1:8080 \
-        --endpoint search --concurrency 8 --duration 30 --query "IEA500I operator message"
-
-Exports per-stage p50/p95 latency (embed_ms, qdrant_ms, llm_ms, ttft_ms) and
-VRAM footprint into the baseline JSON via --baseline / --update-baseline.
-
-Every request is real; nothing is monkeypatched. The /v1/answer endpoint is
-only as honest as the model behind it — under the benchmark harness that is
-the deterministic mock (no real model exists), and any report must say so.
+Drives real HTTP with a deterministic query set; one JSON result on stdout, the table on stderr. Used by
+scripts/benchmark.py and harness L3. --baseline / --update-baseline export per-stage p50/p95 and VRAM.
+Under the benchmark harness /v1/answer hits the deterministic mock model, and any report must say so.
 """
 
 from __future__ import annotations
@@ -43,10 +32,8 @@ def export_to_baseline(
     result: dict[str, Any],
     env: dict[str, Any] | None = None,
 ) -> None:
-    """Export or update load test metrics (latencies, per-stage percentiles,
-    and VRAM footprint) into the baseline JSON file preserving nested shape.
-    Refuses to write to benchmarks/baseline.json to prevent polluting CI benchmarks.
-    Refuses to record runs with errors or missing Server-Timing headers."""
+    """Export or update load-test metrics in the baseline JSON, preserving its nested shape. Refuses
+    benchmarks/baseline.json and runs with errors or missing Server-Timing headers."""
     resolved = baseline_path.resolve()
     ci_bench = (REPO / "benchmarks" / "baseline.json").resolve()
     if resolved == ci_bench or (baseline_path.name == "baseline.json" and "benchmarks" in str(baseline_path)):

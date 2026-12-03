@@ -1,20 +1,8 @@
-"""Deterministic test selection for local verification.
+"""Deterministic test selection for local verification, from the repo tree and changed paths.
 
-A pure function of the repository tree and the changed paths. Every rule only
-adds tests:
-
-- import closure: test modules that transitively import a changed module;
-- references: modules whose string literals name a changed file (its repo
-  path, dotted module name, or the basename of a script or non-Python file),
-  then the test modules importing them (subprocess-driven tests and helpers);
-- contracts: the evidence suites of context-map rows whose boundaries link a
-  changed file.
-
-Shared test inputs, dependency/lock inputs and the Task runner are broad: they
-escalate to T2 (all unit modules except the slow ones). A changed file under
-src/ or scripts/ that maps to no test is unmapped; the runner refuses it unless
-the caller covers it with an explicit, recorded selection. Dynamic dispatch
-the static rules cannot see is the known gap; CI's unit lane is the backstop.
+Rules only add tests: import closure, string references to a changed file, and context-map evidence suites.
+Broad inputs escalate to T2; an unmapped src/ or scripts/ change is refused unless explicitly selected.
+Dynamic dispatch is the known gap; CI's unit lane is the backstop.
 """
 from __future__ import annotations
 
@@ -38,9 +26,7 @@ BROAD_PATTERNS = sorted(SHARED_TEST_INPUTS) + [
     'pyproject.toml', 'requirements*.txt', 'locks/**', 'Taskfile.yml', 'taskfiles/**', 'scripts/tools/**']
 # The two modules that take ~60% of unit time in CI; they run when affected.
 SLOW_MODULES = ('tests/test_colab.py', 'tests/test_ingest_publish.py')
-# The runner's own tests spawn nested qa:local/pytest runs and shared state;
-# concurrent or per-worktree invocations can collide, and CI/isolated pytest
-# owns that contract. Never auto-select them, not even in T2.
+# Spawn nested qa:local/pytest runs that collide when concurrent; never auto-selected, not even in T2.
 HARNESS_TESTS = frozenset({'tests/test_local_verify.py'})
 GUARDED_PATTERNS = ['src/**', 'scripts/**']
 CONTEXT_MAP = 'docs/agent-workflow.md'
@@ -166,7 +152,7 @@ def _tokens(path: str) -> list[re.Pattern[str]]:
 
 
 def tests_for(graph: Graph, path: str) -> set[str]:
-    """Test module paths that exercise `path` under the static rules above."""
+    """Test module paths that exercise `path` under the static rules."""
     name = module_name(path)
     affected = _closure(graph, {name}) if name else set()
     files = {path} | {graph.paths[m] for m in affected if m in graph.paths}

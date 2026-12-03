@@ -1,9 +1,5 @@
-# Open WebUI dev environment, application namespace and agent relay. Dev only:
-# the acceptance lane deploys into the e2e lane's namespace, where the real
-# agent runs. dev.sh renders the @PLACEHOLDERS@.
-#
-#   @APP_NS@   the chart's Open WebUI objects (rendered separately) plus the
-#              agent relay that stands in for the agent pods
+# Dev-only application namespace and agent relay; dev.sh renders the @PLACEHOLDERS@.
+#   @APP_NS@   the chart's Open WebUI objects (rendered separately) plus the agent relay
 ---
 apiVersion: v1
 kind: Namespace
@@ -14,9 +10,7 @@ metadata:
     pod-security.kubernetes.io/enforce: restricted
     pod-security.kubernetes.io/enforce-version: latest
 ---
-# ------------------------------------------------------------------ owui policy
-# Default deny in both directions for the application namespace. The chart's
-# rag-openwebui policy is the Open WebUI allow-list; the relay has its own.
+# Default deny both ways; the chart's rag-openwebui policy and the relay's own policy allow.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata: {name: default-deny-all, namespace: @APP_NS@}
@@ -24,11 +18,8 @@ spec:
   podSelector: {}
   policyTypes: [Ingress, Egress]
 ---
-# ------------------------------------------------------------------ agent relay
-# Stands in for the agent pods (label app: rag-agent, so the chart's egress rule
-# applies unchanged). It forwards HTTP to the host relay on the Kind network
-# gateway, which forwards to the maintainer's local agent on 127.0.0.1. No idle
-# timeout on the streaming answer path.
+# Stands in for the agent pods (app: rag-agent, so the chart's egress rule applies) and forwards to the
+# host relay on the Kind gateway. No idle timeout on the streaming answer path.
 apiVersion: v1
 kind: ConfigMap
 metadata: {name: agent-relay, namespace: @APP_NS@}
@@ -99,8 +90,7 @@ spec:
         - {name: conf, configMap: {name: agent-relay}}
         - {name: tmp, emptyDir: {sizeLimit: 16Mi}}
 ---
-# The Rosetta Pipe's default AGENT_URL is http://rag-agent:8080 (the chart's agent
-# Service name); this Service keeps that default unchanged.
+# Keeps the Pipe's default AGENT_URL (http://rag-agent:8080) valid.
 apiVersion: v1
 kind: Service
 metadata: {name: rag-agent, namespace: @APP_NS@}

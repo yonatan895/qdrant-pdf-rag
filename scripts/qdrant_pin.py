@@ -17,12 +17,7 @@ PREPARE_BACKOFF_SECONDS = 10
 
 
 def _qdrant_rows(images_txt: Path) -> list[list[str]]:
-    """Rows whose repository is qdrant/qdrant, not any name containing "qdrant".
-
-    The Open WebUI derived image is `qdrant-pdf-rag-openwebui`; a substring
-    match would make it a second Qdrant pin and break every lane that
-    prepares the Qdrant image.
-    """
+    """Rows whose repository is exactly qdrant/qdrant: the Open WebUI image name contains "qdrant"."""
     rows = []
     for line in images_txt.read_text(encoding="utf-8").splitlines():
         if line.lstrip().startswith("#") or not line.strip():
@@ -51,12 +46,9 @@ def qdrant_digest_pin(images_txt: Path) -> str:
 
 
 def prepared_image(reference: str) -> str:
-    """Inspect the selected daemon read-only; return immutable bytes for launch.
+    """Inspect the selected daemon read-only; return the immutable image ID for launch.
 
-    A tag or image presence alone is not attestation. Inspect by the approved
-    repository digest and require its daemon record, then launch the immutable
-    image ID with --pull=never so later tag movement cannot substitute bytes.
-    """
+    Launch by image ID with --pull=never so later tag movement cannot substitute bytes."""
     if not re.fullmatch(r'[^\s@]+@sha256:[a-f0-9]{64}', reference):
         raise ValueError('prepared image inspection requires a repository digest')
     try:
@@ -82,10 +74,7 @@ def prepared_image(reference: str) -> str:
 def prepare_image(reference: str) -> str:
     """Pull the approved digest with bounded retries, then verify its identity.
 
-    Only a failed pull is retried. A pull that exceeds its timeout stays fatal
-    so the total time is bounded, and an identity mismatch after a successful
-    pull raises at once: it is never retried into acceptance.
-    """
+    Only a failed pull is retried; a pull timeout or an identity mismatch raises at once."""
     for attempt in range(1, PREPARE_ATTEMPTS + 1):
         result = subprocess.run(['docker', 'pull', reference], check=False, timeout=900,
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

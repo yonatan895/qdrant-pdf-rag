@@ -1,15 +1,10 @@
 #!/bin/sh
-# Pinned sim-Qdrant lifecycle owner: the fixed name/port/pin
-# contract shared by `task local:qdrant:up|down` and scripts/run_local_stack.sh.
-# Directly callable and runner-free (helpers never invoke a task runner, so no
-# script -> Task -> script cycle is possible):
+# Pinned sim-Qdrant lifecycle owner shared by `task local:qdrant:up|down` and run_local_stack.sh;
+# runner-free, so no script -> Task -> script cycle:
 #   SIM_CONTAINER=qdrant-sim SIM_PORT=6333 sh scripts/sim_qdrant.sh up|down
-# SIM_CONTAINER/SIM_PORT follow Make `?=` parity: unset selects the defaults;
-# an explicit empty value fails closed here with a clear message (Make leaves
-# it to a cryptic docker error; recorded in docs/task-runner.md). PY selects
-# the interpreter for scripts/qdrant_pin.py (default python3, stdlib-only).
-# SIM_QDRANT_VOLUME (opt-in, env-only) names a Docker volume mounted at
-# /qdrant/storage so data survives `down`/`up`; unset keeps the ephemeral default.
+# Unset SIM_CONTAINER/SIM_PORT select defaults; an explicit empty value fails closed (docs/task-runner.md).
+# PY: interpreter for scripts/qdrant_pin.py (default python3). SIM_QDRANT_VOLUME: optional Docker
+# volume at /qdrant/storage so data survives down/up.
 set -eu
 
 REPO_ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"

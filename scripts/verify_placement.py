@@ -126,13 +126,8 @@ def _dedupe(urls: list[str]) -> list[str]:
 
 
 def _expected_peers(args, policy: PlacementPolicy, authoritative_count: int) -> int:
-    """Validate the expected peer count against the selected claim.
-
-    `--production` pins the production policy's three peers and
-    `--expect-single-node` pins one; neither can be redefined by
-    `--expect-peers`. Any other claim needs at least as many peers as the
-    replication factor, otherwise the claim can never be satisfied.
-    """
+    """--production pins three peers and --expect-single-node one (not overridable by --expect-peers);
+    any other claim needs at least replication-factor peers."""
     override = args.expect_peers
     if args.production:
         if override is not None and override != PRODUCTION_PEERS:
@@ -289,14 +284,7 @@ def _observe_with_retry(
     settings: Settings,
     policy: PlacementPolicy,
 ) -> _Generation:
-    """One consistent generation observation, retried when the alias moved.
-
-    The binding is resolved with the inventory, placement is observed, then
-    every reachable endpoint re-reads the binding. A change means publication
-    cut over during the inspection: observation restarts from the inventory
-    (bounded), and a binding that keeps moving is refused rather than
-    certifying the stale pair.
-    """
+    """One consistent generation observation; restarts (bounded) when any endpoint re-reads a moved alias."""
     entry_client = clients[entry_url]
     last: _Generation | None = None
     for _attempt in range(ALIAS_RETRY_ATTEMPTS):
@@ -377,9 +365,7 @@ def _cluster_view(client: object, endpoint: str) -> PeerClusterView:
 
 
 def _entry_problems(cluster, entry_view: PeerClusterView | None) -> list[str]:
-    """The entry endpoint must see the same cluster as the direct peers: a
-    Service routed to a foreign cluster with same-named collections must not
-    be certified."""
+    """The entry endpoint must see the peers' cluster, not a foreign one with same-named collections."""
     if entry_view is None or not cluster.member_ids:
         return []
     if entry_view.error:
@@ -452,11 +438,7 @@ def _read_peer(
 ) -> tuple[PeerClusterView, list[str]]:
     """One direct peer's own identity, membership, consensus and policy.
 
-    A peer that answered no read at all is the only absence eligible for the
-    supported single-member-loss state. A reachable peer with unreadable
-    membership/consensus (or contradictory identity across the required
-    collections) yields an unverifiable view, never a lost member.
-    """
+    Only a peer that answered no read counts as lost; a reachable but unreadable peer is unverifiable."""
     endpoint_views = [view for view in observations if view.endpoint == endpoint]
     problems: list[str] = []
     status_error: str | None = None

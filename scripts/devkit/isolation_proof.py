@@ -1,49 +1,9 @@
 #!/usr/bin/env python3
 """Workspace isolation proof (ADR-0009 section 2 "The isolation proof").
 
-Runs on the bastion as the operator (namespace admin in both namespaces) and
-talks to the cluster only through `oc` (or `--kubectl kubectl`). It reads the
-workspace contract (deploy/workspace/contract.json) for roles, ServiceAccounts,
-allowed Secrets, egress classes and policy names, and a parameter file for the
-site values. Only ADR rules and chart facts are constants here: the negative
-matrix, the runner rules, the agent Service and the Qdrant ports. It checks:
-
-1. `auth can-i --list` for every contract ServiceAccount, impersonated in both
-   namespaces. An F9 ServiceAccount may hold nothing beyond the fixed,
-   versioned EXPECTED_BASELINE, whichever group granted it. The runner
-   manager's ServiceAccount is listed, not judged.
-2. A fixed negative matrix: each F9 ServiceAccount is refused secret reads, pod
-   create/exec/attach/port-forward/proxy, workload writes, token requests,
-   impersonation and RBAC writes in both namespaces. Asked outright, it also
-   catches a grant to a ServiceAccount group. The operator's own
-   `get secrets` answer is the positive control.
-3. Every pod in both namespaces, classified by its labels; workspace and
-   manager pods' Secret references are checked against the contract's
-   mounted and image-pull sets. CI holds exactly the contract's egress
-   policies; in PROD every policy selecting the bastion is a contract one.
-   No egress rule selecting a workspace or manager pod may be open (no peers,
-   0.0.0.0/0, ::/0, every namespace, or the pod/Service network), and the
-   manager selector must match no workspace pod.
-4. The rendered runner configuration, against an allow-list of keys and
-   values: no `*_overwrite_(max_)allowed` key, nothing
-   privileged, the contract ServiceAccount and the CI namespace, and requests
-   and limits for build, helper and service containers.
-5. The production agent's ingress NetworkPolicies admit nothing from the CI
-   namespace (`networkPolicy.allowedNamespaces` never lists it).
-6. With --probe: short-lived probe pods carrying each role's labels (and the
-   runner manager's) test TCP reachability and DNS. A probe pod in the
-   production namespace that no policy selects is the negative control: a
-   "blocked" result counts only for a target the control reached.
-
-The record carries verbs, resources, object names and outcomes only: never a
-Secret value, a token, an env value or manual text. Exit codes: 0 proven,
-1 violation found, 2 usage or environment error, an inconclusive proof, or a
-run without --probe (never the full proof). Run one proof at a time: probe
-objects (probe pods and owner ConfigMaps) are removed on every exit, SIGTERM
-and SIGHUP included; after a SIGKILL the next run removes what the killed run
-left.
-
-Standard library only (Python 3.14).
+Runs on the bastion through `oc` and checks the workspace contract (deploy/workspace/contract.json)
+against RBAC, pods, egress policies, runner configuration and, with --probe, live probe pods.
+Exit codes: 0 proven, 1 violation, 2 usage/environment error, inconclusive, or no --probe.
 """
 from __future__ import annotations
 
@@ -74,9 +34,7 @@ CONTRACT_SCHEMA_VERSION = 1
 PROOF_ANNOTATION = "isolation-proof.mainframe-rag.io/run"
 PROBE_NAME_PREFIX = "mfr-proof-"
 OWNER_NAME_PREFIX = "mfr-proof-owner-"
-# Label keys a workload controller owns or selects on. A probe copies a live
-# pod's labels without them, so a controller's selector (a ReplicaSet's
-# includes pod-template-hash) does not match the probe.
+# Stripped from copied labels so no controller's selector (e.g. pod-template-hash) adopts the probe.
 CONTROLLER_LABEL_KEYS = frozenset({
     "pod-template-hash",
     "controller-revision-hash",
@@ -89,8 +47,7 @@ CONTROLLER_LABEL_PREFIXES = ("batch.kubernetes.io/",)
 PROBE_MARKER = "MFR-PROBE "
 CALL_TIMEOUT_S = 60
 
-# Fixed refusal messages: the record and stderr never carry exception or
-# subprocess text, which could echo cluster or Secret content.
+# Fixed messages: exception/subprocess text could echo cluster or Secret content.
 MESSAGES = {
     "usage": "usage error: see --help",
     "contract-unreadable": "the workspace contract could not be read or is malformed",
@@ -107,21 +64,9 @@ MESSAGES = {
     "output-unwritable": "the record could not be written",
 }
 
-# The expected `can-i --list` of an identity with no bindings of its own
-# (step 1), as `verb resource` / `verb /url` strings. Sources:
-# - Kubernetes 1.33 bootstrap ClusterRoles bound to system:authenticated:
-#   system:basic-user (self reviews), system:discovery and
-#   system:public-info-viewer (discovery and health URLs).
-# - OpenShift 4.20 defaults for system:authenticated: basic-user,
-#   self-access-reviewer, cluster-status, system:oauth-token-deleter,
-#   system:webhook, system:scope-impersonation and
-#   system:openshift:public-info-viewer; and the per-namespace
-#   system:image-pullers RoleBinding for system:serviceaccounts:<ns>.
-# - Kubernetes 1.33 (and OpenShift) bootstrap ClusterRole
-#   system:service-account-issuer-discovery, bound to system:serviceaccounts:
-#   `get` on the four OIDC issuer discovery URLs (baseline v2).
-# A site whose defaults differ fails closed: the extra rule is reported, and
-# the baseline changes only in a reviewed PR that bumps BASELINE_VERSION.
+# `can-i --list` of an identity with no bindings of its own: the Kubernetes 1.33 and OpenShift 4.20
+# default grants to system:authenticated and system:serviceaccounts (incl. image-pullers, issuer discovery).
+# A site whose defaults differ fails closed; change it only with a BASELINE_VERSION bump.
 BASELINE_VERSION = "k8s-1.33+openshift-4.20/v2"
 BASELINE_CONTROL_RULE = "create selfsubjectaccessreviews.authorization.k8s.io"
 EXPECTED_BASELINE = frozenset({
@@ -158,9 +103,7 @@ EXPECTED_BASELINE = frozenset({
         "/openid/v1/jwks", "/openid/v1/jwks/")),
 })
 
-# Negative matrix (step 2): (verb, resource, subresource), asked of every F9
-# ServiceAccount in both namespaces; each must be refused. WebSocket exec and
-# attach upgrade a GET, so `get` on the subresources is asked as well.
+# Each must be refused. WebSocket exec and attach upgrade a GET, so `get` on them is asked too.
 NEGATIVE_MATRIX: tuple[tuple[str, str, str], ...] = (
     ("get", "secrets", ""),
     ("list", "secrets", ""),
@@ -177,9 +120,7 @@ NEGATIVE_MATRIX: tuple[tuple[str, str, str], ...] = (
     ("update", "statefulsets.apps", ""),
     ("patch", "statefulsets.apps", ""),
     ("create", "rolebindings.rbac.authorization.k8s.io", ""),
-    # Every other way to run code, reach a pod or borrow an identity: a grant
-    # to a ServiceAccount group lands in the baseline too, so these are asked
-    # outright rather than compared with it.
+    # Asked outright: a grant to a ServiceAccount group would also land in the baseline.
     ("create", "jobs.batch", ""),
     ("create", "cronjobs.batch", ""),
     ("create", "replicasets.apps", ""),
@@ -211,8 +152,6 @@ NEGATIVE_MATRIX: tuple[tuple[str, str, str], ...] = (
       for v in ("get", "list", "watch", "create", "update", "patch", "delete")),
 )
 
-# Runner configuration rules (ADR-0009 section 2): no job override setting,
-# nothing privileged, requests and limits for build, helper and service containers.
 OVERWRITE_KEY = re.compile(r"_overwrite_(max_)?allowed$")
 RUNNER_FALSE_KEYS = ("privileged", "allow_privilege_escalation",
                      "automount_service_account_token")
@@ -223,10 +162,7 @@ RUNNER_RESOURCE_KEYS = tuple(
     for bound in ("request", "limit")
 )
 
-# The runner configuration is checked against an allow-list (fail closed):
-# any key not listed here, at any level that can shape the job pod, is
-# refused (volumes, host_path, pod_spec patches, annotations, node
-# selectors, *_overwrite_* and any key a later GitLab Runner adds).
+# Fail closed: any unlisted key that can shape the job pod is refused, incl. keys a later GitLab Runner adds.
 RUNNER_TOP_KEYS = frozenset({"concurrent", "check_interval", "log_level", "log_format",
                              "shutdown_timeout", "runners"})
 RUNNER_ENTRY_KEYS = frozenset({"name", "url", "token", "executor", "limit",
@@ -246,9 +182,7 @@ RUNNER_PULL_POLICIES = frozenset({"if-not-present", "always", "never"})
 RUNNER_JOB_NAME = re.compile(r"^(runner-[a-z0-9]+-project-[0-9]+-concurrent-[0-9]+)")
 RUNNER_JOB_SECRET = re.compile(r"runner-[a-z0-9]+-project-[0-9]+-concurrent-[0-9]+[a-z0-9-]*")
 
-# Labels GitLab Runner's Kubernetes executor adds to every job pod besides
-# `pod` and the configured pod_labels; a runner probe without a live job pod
-# carries them (with placeholder values) so a policy keyed on them applies.
+# A runner probe without a live job pod carries these (placeholder values) so a policy keyed on them applies.
 RUNNER_DEFAULT_LABEL_KEYS = (
     "manager.runner.gitlab.com/name", "manager.runner.gitlab.com/id-short",
     "project.runner.gitlab.com/id", "project.runner.gitlab.com/name",
@@ -259,19 +193,13 @@ RUNNER_DEFAULT_LABEL_KEYS = (
     "job.runner.gitlab.com/timeout",
 )
 
-# Production targets every workspace probe must be refused (the chart's
-# Qdrant ports and agent HTTP port; the agent Service name is a chart fact).
 QDRANT_PORTS = (6333, 6334)
 AGENT_PORT = 8080
 DNS_PROBE_NAME = "kubernetes.default.svc"
-# `kubernetes.default.svc` is the API server path the bastion and manager use
-# (ADR-0009 D-3); it is probed with the egress class of that name.
+# The API server path the bastion and manager use (ADR-0009 D-3).
 KUBE_SERVICE_CLASS = "api_server"
 
-# A DNS probe that comes back `unresolved` is looked up once more after this
-# delay (the Kind lane saw one transient miss in nine with policies intact).
-# Only `unresolved` is retried, and only a second real answer turns it into
-# `resolved`; the result records that the retry happened.
+# One retry for `unresolved` only: the Kind lane saw one transient miss in nine with policies intact.
 DNS_RETRY_DELAY_S = 2.0
 
 REACHED = frozenset({"connected", "resolved"})
@@ -283,8 +211,7 @@ CANI_ROW = re.compile(
     r"^(?P<res>\S*)\s*(?P<urls>\[[^\]]*\])\s+(?P<names>\[[^\]]*\])\s+(?P<verbs>\[[^\]]*\])\s*$"
 )
 
-# Runs inside each probe pod (python3 in the devkit image). It prints one marker
-# line of target ids and outcome classes; no payload is read or printed.
+# Runs inside each probe pod; prints only target ids and outcome classes, never payload.
 PROBE_PROGRAM = r"""
 import errno, json, os, socket, sys, time
 
@@ -443,7 +370,6 @@ def _require(obj: Any, kind: type) -> Any:
 
 
 def _secret_names(refs: Mapping[str, Any], kind: str, params: Params) -> frozenset[str]:
-    """Literal names under `kind` plus the values of `<kind>_parameters`."""
     found = {str(_require(n, str)) for n in _require(refs.get(kind, []), list)}
     found |= {params.get(_require(p, str)) for p in _require(refs.get(f"{kind}_parameters", []),
                                                             list)}
@@ -525,7 +451,6 @@ def runner_job_role(contract: Contract) -> Role:
 
 
 def _ip_block_cidrs(raw: str, parameter: str) -> tuple[str, ...]:
-    """CIDRs of a JSON list of NetworkPolicy ipBlock peers (the template's form)."""
     try:
         peers = json.loads(raw)
         cidrs = tuple(str(peer["ipBlock"]["cidr"]) for peer in peers)
@@ -539,11 +464,9 @@ def _ip_block_cidrs(raw: str, parameter: str) -> tuple[str, ...]:
 
 
 def optional_classes_unset(contract: Contract, params: Params) -> list[str]:
-    """Optional ipBlock classes the site leaves out of its parameter file.
+    """Optional ipBlock classes whose key is absent (not blank) from the parameter file.
 
-    Only an absent key skips a class, and the record lists it; a key that is
-    present but blank is refused as missing. A class that any role's
-    allow-list names is never optional.
+    A class that any role's allow-list names is never optional.
     """
     selected = {cls for role in _require(contract.raw.get("roles"), dict).values()
                 if isinstance(role, dict) for cls in role.get("egress") or []}
@@ -710,11 +633,9 @@ def can_i(kube: Kube, verb: str, resource: str, subresource: str, namespace: str
 
 def check_rbac(kube: Kube, contract: Contract, manager_sas: Iterable[str],
                findings: Findings) -> dict[str, Any]:
-    """Each F9 ServiceAccount's `can-i --list` against the fixed expected baseline.
+    """Each F9 ServiceAccount's `can-i --list` against EXPECTED_BASELINE.
 
-    A fresh ServiceAccount is no baseline: a grant to `system:serviceaccounts`
-    or `system:serviceaccounts:<ns>` applies to it as well. Every rule outside
-    EXPECTED_BASELINE is a violation, whichever binding or group granted it.
+    Not a fresh ServiceAccount: a grant to `system:serviceaccounts[:<ns>]` would apply to it too.
     """
     namespaces = (contract.prod, contract.ci)
     accounts = []
@@ -725,8 +646,7 @@ def check_rbac(kube: Kube, contract: Contract, manager_sas: Iterable[str],
         listed = {ns: can_i_list(kube, user, ns) for ns in namespaces}
         excess = {ns: sorted(set(rules) - EXPECTED_BASELINE) for ns, rules in listed.items()}
         for ns, rules in listed.items():
-            # Every authenticated identity holds the self-review rule: an
-            # answer without it is a broken listing, not a clean one.
+            # Every authenticated identity holds the self-review rule: without it the listing is broken.
             if BASELINE_CONTROL_RULE not in rules:
                 findings.inconclusive("rbac", f"{role.name} in {ns}", "listing-without-self-review")
             for rule in excess[ns]:
@@ -791,11 +711,9 @@ def _walk_secret_keys(node: Any) -> Iterator[str]:
 
 
 def secret_refs(spec: Mapping[str, Any]) -> tuple[list[tuple[str, str]], bool]:
-    """(Secret name, reference kind) pairs, and whether a token is projected.
+    """(Secret name, kind) pairs and whether a token is projected.
 
-    Kinds: `volume` (including projected sources and any volume plugin's
-    Secret reference) and `env` (env and envFrom) are the contract's
-    "mounted" references; `imagePullSecrets` is its "image_pull" kind.
+    `volume` (incl. projected/plugin) and `env` (incl. envFrom) are "mounted"; `imagePullSecrets` is "image_pull".
     """
     refs: set[tuple[str, str]] = set()
     token = False
@@ -983,11 +901,7 @@ def _toml_documents(path: Path) -> list[dict[str, Any]]:
 
 def check_runner_config(contract: Contract, params: Params, paths: list[Path],
                         findings: Findings) -> list[dict[str, Any]]:
-    """ADR-0009 section 2 runner rules, with names from the contract's runner job role.
-
-    Every key must be on the allow-list and every listed key must hold an
-    allowed value; nothing else in the file may shape a job pod.
-    """
+    """ADR-0009 section 2 runner rules: every key allow-listed, every value allowed."""
     role = runner_job_role(contract)
     prefix = params.get("REGISTRY_PATH").rstrip("/") + "/"
     rows = []
@@ -1142,13 +1056,8 @@ def check_egress_policies(contract: Contract, params: Params,
                           policies: Mapping[str, list[dict[str, Any]]],
                           pods: Mapping[str, list[dict[str, Any]]],
                           findings: Findings) -> list[dict[str, Any]]:
-    """The egress policies equal the contract's, exactly.
+    """CI holds exactly the contract's egress policies; in PROD every policy selecting the bastion is one.
 
-    CI: the namespace holds exactly the contract's policies, so every egress
-    path of every CI pod comes from the contract, whatever an extra policy
-    would select. PROD: every policy that selects the bastion (its contract
-    label set or a live bastion pod's labels) is one of the bastion's
-    contract policies; release policies that do not select it are ignored.
     Each contract policy must equal its rendered form.
     """
     policy_specs = _require(contract.raw.get("policies"), dict)
@@ -1259,11 +1168,10 @@ def _covers_network(block: Mapping[str, Any], networks: list[ipaddress.IPv4Netwo
 def check_open_egress(contract: Contract, policies: Mapping[str, list[dict[str, Any]]],
                       pods: Mapping[str, list[dict[str, Any]]], networks: list[str] | None,
                       findings: Findings) -> dict[str, Any]:
-    """No egress rule selecting a workspace or manager pod opens more than its peers.
+    """No egress rule selecting a workspace or manager pod is open.
 
-    A Template cannot validate its parameters: an empty or absent `to`, an
-    ipBlock of 0.0.0.0/0 or ::/0, an empty namespaceSelector, or an ipBlock
-    over the pod or Service network all render and apply cleanly.
+    A Template cannot validate parameters: an empty `to`, 0.0.0.0/0, ::/0, an empty namespaceSelector
+    or the pod/Service network all render and apply cleanly.
     """
     parsed: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
     for net in networks or []:
@@ -1399,10 +1307,7 @@ def probe_identities(contract: Contract, live: Mapping[str, dict[str, str]],
                      runner_labels: Mapping[str, str]) -> list[Identity]:
     """One probe identity per role, labelled as the real pods are.
 
-    `live` maps a role to the labels of one of its live pods, which the probe
-    copies whole, so a policy keyed on any of them applies to the probe. With
-    no live pod the contract's label set is used; runner jobs also get the
-    labels GitLab Runner adds and the runner configuration's pod_labels.
+    Copies a live pod's labels (`live`) else the contract's; runner jobs add GitLab Runner's and pod_labels.
     """
     out = []
     runner = runner_job_role(contract).name
@@ -1436,10 +1341,9 @@ def _host_addresses(cidrs: Iterable[str]) -> tuple[list[str], list[str]]:
 def probe_targets(kube: Kube, contract: Contract, params: Params, agent_service: str,
                   extra_hosts: Mapping[str, list[str]], timeout: float,
                   findings: Findings) -> tuple[list[dict[str, Any]], list[str]]:
-    """Probe targets per class, and the CIDRs wider than one host (not probed).
+    """Probe targets per class, and the CIDRs wider than one host (recorded, not probed).
 
-    A wide CIDR is only recorded: a class still needs at least one probe
-    address (a host CIDR or --probe-host), or it is inconclusive.
+    A class with no host CIDR or --probe-host address is inconclusive.
     """
     classes = egress_classes(contract, params)
     targets: list[dict[str, Any]] = []
@@ -1493,9 +1397,7 @@ def probe_labels(labels: Mapping[str, str]) -> dict[str, str]:
 def create_owner(kube: Kube, namespace: str, run_id: str) -> dict[str, Any]:
     """Create the run's owner ConfigMap in `namespace`; return the probes' ownerReference.
 
-    A controller adopts only a pod with no controller reference, so every probe
-    names this ConfigMap as its controller. blockOwnerDeletion is false: setting
-    it true needs update on the owner's finalizers, and nothing waits on it.
+    A controller reference keeps controllers from adopting probes; blockOwnerDeletion=true would need finalizer update.
     """
     name = f"{OWNER_NAME_PREFIX}{run_id}"
     created = kube.create_object(
@@ -1535,9 +1437,7 @@ def probe_pod(identity: Identity, run_id: str, image: str, targets: list[dict[st
     if identity.service_account:
         spec["serviceAccountName"] = identity.service_account
     return {"apiVersion": "v1", "kind": "Pod",
-            # No proof label: the probe carries the identity's labels minus the
-            # controller-owned keys, so no policy selector can tell it from the
-            # real pod. The run is an annotation; the owner keeps controllers off.
+            # No proof label, so no policy selector can tell the probe from the real pod.
             "metadata": {"name": f"{PROBE_NAME_PREFIX}{identity.name}-{run_id}",
                          "labels": probe_labels(identity.labels),
                          "annotations": {PROOF_ANNOTATION: run_id},
@@ -1666,8 +1566,7 @@ def run_probes(kube: Kube, contract: Contract, params: Params, run_id: str,
 # --------------------------------------------------------------------------- lifecycle
 
 
-# Probe objects in deletion order: pods first, then the owners (whose deletion
-# also garbage-collects any probe a failed pod delete left behind).
+# Deletion order: pods, then owners (whose deletion garbage-collects any pod a failed delete left).
 PROOF_OBJECTS = (("pods", "pod", PROBE_NAME_PREFIX), ("configmaps", "configmap", OWNER_NAME_PREFIX))
 
 

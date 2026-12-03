@@ -1,8 +1,6 @@
-"""Keep local tokenizer/score pass-through requests scoped to the caller's model.
+"""Keep local tokenizer/score pass-through requests scoped to the caller's model (local/CI hook).
 
-The pinned gateway authenticates custom routes but deliberately skips its normal
-model allowlist on them. Reapply the local virtual-key contract before forwarding.
-No platform gateway code or product dependency is added by this local/CI hook.
+The pinned gateway skips its model allowlist on custom routes, so the virtual-key contract is reapplied here.
 """
 from fastapi import HTTPException
 from litellm.integrations.custom_logger import CustomLogger

@@ -51,9 +51,7 @@ def parse_durations(text: str) -> tuple[int, dict[str, int]]:
 def assign_balanced(nodes: list[str], shards: int, default_ms: int, ms: dict[str, int]) -> list[list[str]]:
     """Deterministic LPT: heaviest first (ties by node id) onto the lightest shard (ties by lowest index).
 
-    Unknown nodes weigh default_ms; every weight is at least 1 so zero-cost
-    tests still spread. Each returned shard is sorted by node id.
-    """
+    Unknown nodes weigh default_ms; weights are at least 1. Each returned shard is sorted by node id."""
     require(len(set(nodes)) == len(nodes) and type(shards) is int and shards >= 1)
     weight = {node: max(1, ms.get(node, default_ms)) for node in nodes}
     loads = [0] * shards
@@ -185,9 +183,8 @@ def validate_union(records: list[dict], *, shards: int = 2) -> None:
     require([record['shard'] for record in ordered] == list(range(1, shards + 1)))
     first = ordered[0]
     executed = []
-    # Every shard must have been validated against one rule; for the balanced
-    # rule validate() already recomputed the assignment from its durations
-    # hash, so only the exact-partition proof below remains.
+    # Every shard used one rule, and validate() already recomputed balanced assignments from
+    # their durations hash, so only the exact-partition proof remains.
     require(all(record.get('rule_sha256') == first.get('rule_sha256') for record in ordered))
     for record in ordered:
         require(record['all'] == first['all'] and record['eligible'] == first['eligible'])

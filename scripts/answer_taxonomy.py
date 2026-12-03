@@ -1,49 +1,9 @@
 #!/usr/bin/env python3
 """Per-row answer failure taxonomy (issue #830): join answer-eval reports with
-the packing diagnostic's per-row retrieval and packing attribution and give
-every golden row exactly one primary class.
-
-Offline and pure: it reads two kinds of JSON report and writes one. No Qdrant,
-no model, no agent.
-
-  * answer reports: ``python -m mainframe_rag.eval.answers --out ...``; pass
-    several when the run is split across sessions. A row id seen in two
-    reports, or a row outside the expected golden set, refuses the join (each
-    row is run exactly once);
-  * one packing report: ``scripts/packing_diagnostic.py --out ...`` over the
-    same corpus and every row class of the answer run, for example
-    ``--classes CMP,DIA,DOC,LEG,MSG,NEG,SYN,SYS,TBL,VER``. ``--profile`` picks
-    the planner profile that matches the served one; it is required when the
-    report holds more than one.
-
-Primary class of a row, first match wins:
-
-  pass                  the answer eval judged the row a pass
-  timeout               client read timeout, or the agent's 504 deadline_exceeded
-  packing_loss          the agent's 422 prompt_budget_exceeded (evidence did not
-                        fit the prompt budget)
-  error                 any other request, HTTP or malformed-response error
-  unsafe_answer         abstain row: the trap was answered with citations
-  retrieval_miss        answer row: the served path found no hits, or the
-                        diagnostic never retrieved a gold target
-  packing_loss          answer row: a gold target was retrieved but not packed
-  unattributed          answer row failing without a diagnostic row to read
-  refusal_gold_present  answer row: refused with the gold in the prompt
-  generation_incomplete served state generation_incomplete (cut before stop)
-  citation_format       empty body, no validated or only inferred citations,
-                        or another state mismatch (on an abstain row: a decline
-                        the agent did not recognize)
-  content_miss          grounded and cited, but a gold substring or the
-                        requested identifier check failed
-
-Retrieval and packing come first because the model cannot be judged on
-evidence it never saw; the model-behavior classes a row also shows are kept in
-``also``. Abstain rows have no gold to retrieve, so the diagnostic is not read
-for them. A golden row absent from every answer report is ``not_run`` and
-never counts as a pass.
-
-The report holds identifiers, classes, outcomes and redacted failure buckets
-only: no query, answer, citation or chunk text.
+the packing diagnostic's per-row attribution so every golden row gets exactly one
+primary class (first match wins; a row absent from every report is not_run). Offline:
+no Qdrant, model or agent. The report holds ids, classes and redacted buckets only, never
+query, answer or chunk text. Inputs and classes: docs/eval.md#failure-taxonomy-830.
 
     python scripts/answer_taxonomy.py \\
         --answers run1/answer-report.json --answers run2/answer-report.json \\
@@ -101,9 +61,8 @@ CLASSES = (
 # citations and substrings; a cut generation explains a missing cite block.
 _MODEL_ORDER = (REFUSAL_GOLD_PRESENT, GENERATION_INCOMPLETE, CITATION_FORMAT, CONTENT_MISS)
 
-# judge() failure templates (mainframe_rag.eval.answers), matched on the
-# bucket so quoted details never matter. "trap answered" is read by classify:
-# it decides the abstain-row class and is not a model-behavior class.
+# judge() failure templates (mainframe_rag.eval.answers), matched on the bucket. "trap answered"
+# decides the abstain-row class in classify; it is not a model-behavior class.
 _FAILURE_CLASS = {
     "explicit refusal on an answer-tier query": REFUSAL_GOLD_PRESENT,
     "empty answer body": CITATION_FORMAT,
@@ -116,14 +75,10 @@ _FAILURE_CLASS = {
 # A served state of None renders unquoted, so match the raw string.
 _STATE_MISMATCH_RE = re.compile(r"^verification state .+ != expected ")
 
-# Error rows: run_query records "request error: <exception class>" or
-# "HTTP <status> (<code>)". Only a read timeout and the agent's own deadline
-# mean the generation outlived its budget; a connect or pool timeout is an
-# unreachable agent, an error.
+# Only a read timeout or the agent's own deadline means the generation outlived its budget; a
+# connect or pool timeout is an unreachable agent (error).
 _TIMEOUT_RE = re.compile(r"^(request error: ReadTimeout|HTTP 504 \(deadline_exceeded\))$")
-# The agent's 422 prompt_budget_exceeded means the evidence did not fit the
-# prompt budget. The diagnostic only estimates packing, so it under-reports
-# these rows; the served status is the stronger signal.
+# The diagnostic only estimates packing; the served 422 is the stronger signal.
 _PROMPT_BUDGET_RE = re.compile(r"^HTTP 422 \(prompt_budget_exceeded\)$")
 
 # Packing diagnostic row categories (scripts/packing_diagnostic.py).
@@ -150,14 +105,12 @@ class RowClass:
     packing_category: str | None = None
     # kind:key=outcome for every diagnostic target that is not retrieved_packed
     gold_gaps: list[str] = field(default_factory=list)
-    # The answer run's own sibling /v1/search pool disagrees with the
-    # diagnostic's retrieval about gold presence (corpus or settings drift).
+    # The run's own /v1/search pool disagrees with the diagnostic on gold presence (drift).
     pool_disagrees: bool = False
     source: str | None = None  # which answer report carried the row
 
 
 def _model_classes(row: dict[str, Any]) -> list[str]:
-    """Model-behavior classes a failing judged row shows, in _MODEL_ORDER."""
     found: set[str] = set()
     for failure in row.get("failures") or []:
         bucket = failure_bucket(str(failure))
@@ -187,8 +140,7 @@ def _gold_gaps(packing: dict[str, Any] | None) -> list[str]:
 
 
 def classify(row: dict[str, Any], packing: dict[str, Any] | None) -> RowClass:
-    """One answer-eval result row (plus its diagnostic row, if any) to its
-    primary class. Pure."""
+    """One answer-eval row (plus its diagnostic row, if any) to its primary class. Pure."""
     row_id = str(row.get("id") or "?")
     behavior = str(row.get("expected_behavior") or "?")
     verdict = str(row.get("verdict") or "?")
@@ -206,8 +158,7 @@ def classify(row: dict[str, Any], packing: dict[str, Any] | None) -> RowClass:
     if behavior == "answer" and packing is not None:
         out.packing_category = packing.get("category")
         out.gold_gaps = _gold_gaps(packing)
-        # gold_retrieved is None when the row names no gold doc or the run
-        # had no pool: a missing signal never disagrees.
+        # None (no gold doc, or no pool): a missing signal never disagrees.
         pool_gold = row.get("gold_retrieved")
         diag_gold = any(h.get("gold_doc") for h in packing.get("hits") or [])
         out.pool_disagrees = pool_gold is not None and bool(pool_gold) != diag_gold
@@ -241,8 +192,7 @@ def classify(row: dict[str, Any], packing: dict[str, Any] | None) -> RowClass:
     elif out.packing_category == _PACKING_OK and model:
         out.primary = model[0]
     else:
-        # A diagnostic category this join does not know, or a failure
-        # template no class owns: say so rather than guess.
+        # Unknown diagnostic category or unowned failure template: say so rather than guess.
         out.primary = UNATTRIBUTED
     out.also = [c for c in model if c != out.primary]
     return out

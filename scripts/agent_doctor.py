@@ -51,10 +51,8 @@ print(json.dumps(dict(implementation=platform.python_implementation(),
     jit_enabled=bool(getattr(sys, "_jit", None) and sys._jit.is_enabled()), packages=versions)))
 '''
 
-# Every non-ready finding names the command that fixes it, run from the
-# checkout root, for the connected host and the air gap where they differ.
-# Fixes are fixed text (or tracked-pin fields of a validated shape): never
-# environment values, private configuration or subprocess output.
+# Every non-ready finding names its fix command (connected and air gap where they differ) as
+# fixed text: never environment values, private configuration or subprocess output.
 TASK_FIX = ("connected fix: sh scripts/tools/install-task.sh; air-gap fix: sh scripts/tools/install-task.sh"
             " --archive /absolute/path/to/bundle/task_linux_amd64.tar.gz (the verified bundle's copy)")
 VENV_CREATE = ("connected fix: sh scripts/tools/run-task.sh dev:setup PY=python3.14; air-gap fix: python3.14"
@@ -125,8 +123,7 @@ def inspect_task(root: Path) -> Finding:
     if observed != expected:
         return Finding("missing prerequisite", "Task runner",
                        "Task binary checksum mismatch; reinstall from the pinned archive: " + TASK_FIX)
-    # Artifact tests package the actual transferred archive, not a stand-in.
-    # A verified executable alone cannot establish that prerequisite.
+    # Artifact tests package the actual transferred archive: a verified executable is not enough.
     archive = root / ".tools/cache" / asset
     try:
         with archive.open("rb") as stream:
@@ -309,9 +306,8 @@ def diagnose(root: Path, profile: str = "unit", probe_docker: bool = False,
 
     interpreters = [("checker runtime", Path(sys.executable))]
     development = python.absolute() if python is not None else root/".venv/bin/python"
-    # Task targets pass --python .venv/bin/python: that is still the local venv.
-    # Compare the directory holding .venv by real path, so a symlinked .venv or
-    # checkout stays local and another checkout's .venv does not.
+    # Task targets pass --python .venv/bin/python. Compare the directory holding .venv by real
+    # path, so a symlinked .venv stays local and another checkout's .venv does not.
     venv_shaped = development.parts[-3:] == (".venv", "bin", "python")
     local_venv = venv_shaped and os.path.realpath(development.parents[2]) == os.path.realpath(root)
     if development.is_file():
@@ -321,8 +317,7 @@ def diagnose(root: Path, profile: str = "unit", probe_docker: bool = False,
             "selected development interpreter absent; no environment created",
             VENV_CREATE if local_venv else ABSENT_PYTHON_FIX)
     for label, interpreter in interpreters:
-        # Version/GIL/JIT problems need another interpreter; inventory problems
-        # are fixed by preparing the selected one.
+        # Version/GIL/JIT problems need another interpreter; inventory ones a prepared one.
         compat_fix, fix = ((CHECKER_FIX, CHECKER_FIX) if label == "checker runtime"
                            else (VENV_RECREATE, VENV_RECREATE) if local_venv
                            else (FOREIGN_VENV_FIX, FOREIGN_VENV_FIX) if venv_shaped

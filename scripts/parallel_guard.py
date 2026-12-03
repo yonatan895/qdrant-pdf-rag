@@ -1,26 +1,8 @@
 #!/usr/bin/env python3
 """Host-headroom guard for heavy commands run by parallel agents.
 
-Makes the shared host memory limit mechanical:
-
-- Refuse to start when `/proc/meminfo` MemAvailable is below a floor
-  (default 1024 MiB) so a new command cannot eat the last headroom.
-- Run the command inside a transient `systemd-run --user --scope` capped at
-  `MemoryMax` (default 3072 MiB) with swap disabled, so one runaway command
-  cannot OOM the host. When `systemd-run --user` is unavailable the guard
-  refuses unless `--no-memory-cap` is passed explicitly. `$` is never expanded
-  by systemd (`--expand-environment=no`, or `$$` escaping on older systemd).
-- Forward argv exactly, never through a shell, and exit with the child's code.
-
-Usage:
-
-    scripts/parallel_guard.py -- <command...>
-    scripts/parallel_guard.py --memory-max 2048 --min-available 512 -- <command...>
-
-Exit codes: the child's exit code; 2 when the guard refuses before running.
-With `--no-memory-cap`, an unexecutable command yields 127 (not found) or 126
-(permission denied); under `systemd-run`, systemd-run's own failure status
-(typically 1) is returned instead.
+Refuses below a MemAvailable floor, runs argv (no shell) in a `systemd-run --user --scope` capped at
+MemoryMax with swap off, and exits with the child's code (2 when the guard refuses).
 """
 
 from __future__ import annotations
@@ -52,7 +34,6 @@ def available_mib(text: str) -> int:
 
 
 def mib(value: str) -> int:
-    """Argparse type: a positive whole number of MiB."""
     if not value.isascii() or not value.isdecimal() or int(value) < 1:
         raise argparse.ArgumentTypeError("must be a positive integer number of MiB")
     return int(value)
@@ -68,12 +49,7 @@ def _systemd_probe(*options: str) -> int:
 
 
 def expansion_mode() -> str | None:
-    """`systemd-run` argv-expansion strategy, or None when the scope is unusable.
-
-    `no-expand` keeps `$` literal through `--expand-environment=no` (newer
-    systemd). Older systemd falls back to `escape`, doubling each `$` so
-    systemd turns it back into one literal `$`.
-    """
+    """`systemd-run` `$`-handling strategy: `no-expand` (newer systemd), `escape` (`$$`), or None if unusable."""
     if shutil.which(SYSTEMD_RUN) is None:
         return None
     if _systemd_probe("--expand-environment=no") == 0:

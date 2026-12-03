@@ -1,23 +1,12 @@
 """Open WebUI acceptance executor: runs the checks against a live Kind deployment.
 
-    python3 -I acceptance.py STATE_DIR [PHASE]   (via acceptance.sh run, or acceptance.sh operator ...)
 
-PHASE is `checks` (default: the full check list), `team-tools` (after acceptance.sh team-tools:
-the Splunk gateway and ADR-0010 T4), `zos-read` (after acceptance.sh zos-read: the z/OS bridge
-and ADR-0012 reads on the Docs path) or, in the operator-deploy lane,
-`first-pass` (before the admin API key), `record`, `rollback-off` and `rollback-on` (K1), and
-`paced`: one question on the three Open WebUI paths at once against the slow-model stand-in
-(scripts/mock_vllm.py MOCK_PACED_*; CI stand-in models only).
+        python3 -I acceptance.py STATE_DIR [PHASE]   (via acceptance.sh run, or acceptance.sh operator ...)
 
-Everything here is collection: kubectl calls into the Open WebUI pod, HTTP
-calls through the router stand-in as the signed-in test users, and reads of
-the pod's claim. Every judgement is a pure function in checks.py (unit-tested).
-Output is one JSON document of check names, states, counts and ids: never a
-password, token, key, question or answer. Exit 0 only when every check passed.
-
-Environment (set by acceptance.sh): KUBECTL, KIND_NAME, APP_NS, OWUI_URL, DEX_ISSUER.
-The agent behind the Rosetta Pipe is the one the e2e Kind lane already runs
-(Service rag-agent, test gateway with mock models); nothing here starts a model.
+    Collection only (kubectl, HTTP as the signed-in test users, claim reads); every judgement is a
+    pure function in checks.py. Output is one JSON document of check names, states, counts and ids,
+    never a secret, question or answer. Env from acceptance.sh: KUBECTL, KIND_NAME, APP_NS, OWUI_URL,
+    DEX_ISSUER. PHASE defaults to `checks`; the other phases are dispatched in main().
 """
 from __future__ import annotations
 
@@ -181,9 +170,8 @@ def agent_deadline_s() -> float:
 
 
 def current_pods(deploy: str, label: str, timeout_s: float = 180) -> list[str]:
-    """The pods of DEPLOY once its rollout's older pods have gone (as many as its replicas, none
-    terminating): logs and exec on a Deployment may otherwise pick a pod a rollout is still ending.
-    The lane's agent runs the chart's replica count (map_values: 3), so callers read every pod."""
+    """DEPLOY's pods once its rollout's older pods are gone: logs/exec on a Deployment may pick a
+    terminating one. The lane's agent runs several replicas, so callers read every pod."""
     deadline = time.monotonic() + timeout_s
     while True:
         want = int(json.loads(kc_out("get", "deploy", deploy, "-o", "json"))["spec"].get("replicas", 1))
@@ -347,9 +335,8 @@ class Acceptance:
                       stdin=probe).returncode
 
         reach = run("reachable", "rag-agent:8080", client.DEX_ISSUER.split("/")[2])
-        # One probe per target, so a failure names the target that connected.
-        # The lane's boundary policy excludes this pod, so only the chart's policy governs it: every
-        # target besides the agent and the IdP must fail, in-cluster ones included.
+        # One probe per target, so a failure names it. Only the chart's policy governs this pod:
+        # every target besides the agent and the IdP must fail, in-cluster ones included.
         connected = [t for t in ("1.1.1.1:443", "8.8.8.8:443", "kubernetes.default.svc:443", "qdrant:6333",
                                  "test-gateway:4000", "router.owui-router.svc.cluster.local:8443")
                      if run("blocked", t) != 0]

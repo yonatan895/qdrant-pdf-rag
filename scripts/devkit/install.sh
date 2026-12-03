@@ -1,24 +1,16 @@
 #!/bin/sh
-# BASTION SIDE (#1118, ADR-0009 §8 "The kit"): verify the dev kit and install
-# its image into the site registry. Ships inside the kit as install.sh.
+# BASTION SIDE (ADR-0009 §8 "The kit"): verify the dev kit and install its image into the site
+# registry. Ships inside the kit as install.sh.
 #
 #   SNEAKERNET_TRUSTED_PUB=<release-signing.pub> sh install.sh \
 #       --registry <registry>/<path> [--verify-pod <pod>] [--registry-ca-dir DIR] [--kit DIR] [--rehearsal]
 #
-# Run it only after the Windows trust-anchor check (devkit-windows.md step 1): a
-# verifier inside the kit cannot vouch for itself, so these checks are trusted
-# only because the anchor fixed SHA256SUMS first. In order, it refuses:
-#   1. no SNEAKERNET_TRUSTED_PUB, or one inside the kit (no trust on first use);
-#   2. a signature over SHA256SUMS that the trusted key does not verify;
-#   3. any member missing or differing from SHA256SUMS, and any file, link or
-#      special file SHA256SUMS does not list (the inventory);
-#   4. a MANIFEST whose key, image digest, config digest or oras.exe digest
-#      differs from the members, or that lacks license_gate: enforced (a licence
-#      rehearsal kit from pack.sh --license-rehearsal; only CI passes --rehearsal);
-# then copies the OCI layout to <registry>/<path>:<key> with skopeo, using the
-# session registry auth (mfr-session-login --registry), reads the manifest back
-# by digest and by tag, and with --verify-pod checks that pod's imageID.
-# Repeatable: a second run re-verifies and the copy finds every blob present.
+# Run only after the Windows trust-anchor check (devkit-windows.md step 1): the kit cannot vouch
+# for itself. Refuses, in order: a missing or in-kit trusted key; a bad SHA256SUMS signature; any
+# member missing, differing or unlisted; a MANIFEST that disagrees with the members or lacks
+# license_gate: enforced (only CI passes --rehearsal). Then skopeo-copies to <registry>/<path>:<key>
+# with the session registry auth, reads it back by digest and tag, and checks --verify-pod's imageID.
+# Repeatable.
 set -eu
 
 die() {
@@ -66,10 +58,8 @@ TRUSTED=$(CDPATH= cd -- "$(dirname -- "$SNEAKERNET_TRUSTED_PUB")" && pwd -P)/$(b
 case "$TRUSTED" in
     "$KIT"/*) die "SNEAKERNET_TRUSTED_PUB points inside the kit: use the release-signing key you hold from the release bundle, not the kit's own copy" ;;
 esac
-# Kits are built connected and signed by the upstream key only: an
-# upstream anchor that is the gap release key would let the gap key install one.
-# Key identity, not bytes, as the live guard compares anchors (common.sh
-# check_release_anchors): a PEM and a DER copy of one key are one key.
+# Kits are signed by the upstream key only: an upstream anchor equal to the gap release key would
+# let the gap key install one. Compare key identity, not bytes (PEM and DER of one key are one key).
 key_identity() {
     { openssl pkey -pubin -in "$1" -outform DER 2>/dev/null || cat -- "$1"; } | sha256sum | awk '{print $1}'
 }

@@ -1,17 +1,13 @@
 #!/bin/sh
-# Controlled CI/offline entry for the pinned runner. Dispatch stays in Task.
-# v3.53.1 reads inherited taskrc files and .env experiments before Taskfiles.
-# Refuse external config without reading it; select the config-free tools
-# directory for runner initialization. Included modules still run at repo root.
+# Controlled CI/offline entry for the pinned runner; dispatch stays in Task. v3.53.1 reads inherited
+# taskrc and .env experiments before Taskfiles: refuse them unread and initialize from the tools dir.
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 PIN="$ROOT/scripts/tools/task-pin.txt"
 TASK_EXE="$ROOT/.tools/bin/task"
 fail() { echo "run-task: $1" >&2; echo "run-task: run the fix from the checkout root, then retry" >&2; exit 2; }
-# Each refusal names its fix, run from the checkout root, for the connected
-# host and the air gap where they differ. Messages are fixed text: never an
-# argument, environment value or configuration content.
+# Each refusal names its fix (connected and air gap) as fixed text: never an argument, env value or config.
 TASK_FIX="connected fix: sh scripts/tools/install-task.sh; air-gap fix: sh scripts/tools/install-task.sh --archive /absolute/path/to/bundle/task_linux_amd64.tar.gz (the verified bundle's copy)"
 
 case "$(uname -s)/$(uname -m)" in
@@ -24,11 +20,8 @@ expected=$(sed -n 's/^binary-sha256: *//p' "$PIN")
 observed=$(sha256sum "$TASK_EXE")
 [ "${observed%% *}" = "$expected" ] || fail "Task binary checksum mismatch; reinstall from the pinned archive: $TASK_FIX"
 
-# Do not read, print, edit or merge private runner configuration. The pinned
-# runner has no switch disabling its taskrc search. Reject instead of silently
-# accepting options inherited from outside the reviewed repository. The
-# refusal names the file by a shape built only from fixed tokens ($HOME,
-# $XDG_CONFIG_HOME, checkout-relative or ../ segments), never the real path.
+# The pinned runner cannot disable its taskrc search, so outside config is refused, never read; the
+# refusal names it by fixed tokens ($HOME, $XDG_CONFIG_HOME, relative segments), never the real path.
 refuse_config() {
     fail "inherited Task configuration $1 is unsupported and was not read; fix: mv \"$1\" \"$1.disabled\""
 }
@@ -60,8 +53,7 @@ done
 [ ! -e "$ROOT/scripts/tools/.env" ] && [ ! -L "$ROOT/scripts/tools/.env" ] ||
     fail "runner initialization directory must contain no .env file; fix: mv scripts/tools/.env scripts/tools/.env.disabled"
 
-# A finite set of runner options keeps path/global/remote/parallel overrides
-# out of controlled calls. Everything after -- belongs to the selected owner.
+# A finite option set keeps path/global/remote/parallel overrides out; after -- belongs to the owner.
 for arg do
     case "$arg" in
         --) break;;
@@ -71,10 +63,8 @@ for arg do
     esac
 done
 
-# TASK_* is reserved for runner controls and internal Taskfile bridges. Reset
-# both: an inherited TASK_PY would otherwise override the chosen PY bridge.
-# Retain only the test lane's two explicit provisioning/requirement controls.
-# Only identifier names leave this pipeline; values are never evaluated/logged.
+# TASK_* is reserved: reset it (an inherited TASK_PY would override the PY bridge), keeping only the
+# test lane's two controls. Only identifier names leave this pipeline; values are never evaluated.
 for key in $(env | sed -n 's/^\(TASK_[A-Za-z0-9_]*\)=.*/\1/p'); do
     case "$key" in TASK_BIN|TASK_CONTRACTS_REQUIRE_RUNNER) continue;; esac
     unset "$key"

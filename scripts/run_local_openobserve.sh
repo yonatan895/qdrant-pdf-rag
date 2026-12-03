@@ -1,28 +1,16 @@
 #!/bin/sh
 # Local OpenObserve trace + metrics backend for `sh scripts/tools/run-task.sh local:stack`
-# (local-dev only; ADR-0006).
-#
-# One loopback port serves the UI, the search API and OTLP/HTTP (:5080). Data
-# lives in a named docker volume, so local traces survive a restart. Same image
-# digest the air-gap pack mirrors (images.txt); telemetry, GeoIP download and
-# model pricing are off.
-#
-# Credentials: the root user comes from a mode-0600 env file (created with a
-# random password on first start; never on a command line, never printed).
-# Anything that must authenticate (the agent's OTLP export, the trace check)
-# reads the same file: ZO_ROOT_USER_EMAIL, ZO_ROOT_USER_PASSWORD, O2_BASIC_AUTH
-# (base64 of email:password).
-#
-# With O2_COLLECTOR=1 a pinned otelcol-contrib container scrapes the local
-# agent's /metrics (127.0.0.1:O2_AGENT_PORT) and forwards OTLP metrics to
-# OpenObserve. Host networking is what lets it reach the loopback-bound agent.
+# (local-dev only; ADR-0006). One loopback port (:5080) serves UI, search API and OTLP/HTTP;
+# data lives in a named docker volume. The root user comes from a mode-0600 env file (random
+# password on first start, never printed) holding ZO_ROOT_USER_EMAIL, ZO_ROOT_USER_PASSWORD and
+# O2_BASIC_AUTH (base64 of email:password). O2_COLLECTOR=1 adds a pinned otelcol-contrib on the
+# host network (to reach the loopback-bound agent) scraping 127.0.0.1:O2_AGENT_PORT/metrics.
 #
 #   sh scripts/tools/run-task.sh local:openobserve:up     # foreground; Ctrl-C stops the containers
 #   sh scripts/tools/run-task.sh local:openobserve:down   # stop leftover containers
 #
-# If an OpenObserve already answers on the port (the local-stack reuse path),
-# this script reports it and exits 0 without taking ownership; a different
-# service on the port dies fail-closed. O2_DRYRUN=1 prints the plan hermetically.
+# An OpenObserve already on the port is reused without taking ownership; another service fails
+# closed. O2_DRYRUN=1 prints the plan hermetically.
 
 set -eu
 
@@ -68,8 +56,6 @@ BASE="http://127.0.0.1:${O2_PORT}"
 # The unauthenticated liveness probe; OpenObserve answers {"status":"ok"}.
 o2_healthy() { curl -s -m 3 "$BASE/healthz" 2>/dev/null | grep -q '"status" *: *"ok"'; }
 
-# Hardening shared by both containers: no capabilities, no privilege gain,
-# read-only root filesystem with a small tmpfs, bounded pids, no swap.
 HARDEN="--read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp:rw,size=64m --pids-limit 512"
 
 if [ "$O2_DRYRUN" = "1" ]; then
