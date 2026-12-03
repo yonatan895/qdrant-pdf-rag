@@ -25,10 +25,16 @@ Judging contract (inherits the answer-tier eval's rules)
         Which cited docs are in the entry's gold set (precision) and how
         much of the gold set was cited (recall). Citation strings are
         `[n] {hit.cite}`; because /v1/answer retrieves with the same
-        limit-8 retrieve_search call /v1/search makes (same query, no
-        filters, deterministic index), each citation maps back to its hit
-        by exact cite-string match — no doc-number regex guessing. L2
-        fetches that pool with a sibling /v1/search request rather than
+        retrieve_search call /v1/search makes (same query, no filters,
+        deterministic index), each citation maps back to its hit by exact
+        cite-string match — no doc-number regex guessing. L2 fetches that
+        pool with a sibling /v1/search request as deep as the answer's own
+        retrieval: `answer_hit_limit` from the settings the in-process app
+        answers with (#1377; 8 before, while the answer took 16), recorded
+        as `pool_depth` in the metrics. With candidate selection on, the
+        answer's hits are picked from a wider candidate list, so a cited
+        hit ranked below `answer_hit_limit` is still outside the pool. It
+        fetches the pool rather than
         seeing the answer request's internal retrieval (the buffered
         response deliberately does not expose it), so it must run on the
         L1-pinned collection; any citation that does not map back to the
@@ -354,6 +360,10 @@ def write_summary(path: Path, results: list[dict[str, Any]], metrics: dict[str, 
         "# Harness L2 — answer tier",
         "",
         f"- queries: {metrics['queries']} (judged {metrics['judged']}, errors {metrics['errors']})",
+        (
+            f"- citation pool depth: {metrics.get('pool_depth')} (sibling /v1/search hits, "
+            "the answer's answer_hit_limit; records before #1377 used 8)"
+        ),
         f"- grounded rate: {metrics['grounded_rate']} (n={metrics['answer_llm_n']} LLM-path answers)",
         (
             f"- answer completeness (gold in pool): {metrics.get('answer_completeness')} "
@@ -537,6 +547,10 @@ def run_l2(
     from mainframe_rag.config import load_settings
 
     settings = load_settings()
+    # Pool depth (#1377, maintainer decision 2026-12-02): the answer's own
+    # retrieval depth, read from the settings the in-process app answers
+    # with, so a cited hit the answer retrieved at rank 9-16 maps to the pool.
+    pool_depth = int(settings.answer_hit_limit)
     # Neighbour expansion on (the default since #1368): read the streamed
     # final, the only answer response that records which hits expansion added
     # (#1377). Off, the buffered request and row are what they always were.
@@ -560,7 +574,7 @@ def run_l2(
 
             def hits_for(query: str) -> list[dict[str, Any]]:
                 if query not in search_cache:
-                    resp = client.post("/v1/search", json={"query": query, "limit": 8})
+                    resp = client.post("/v1/search", json={"query": query, "limit": pool_depth})
                     # TestClient returns JSON — hits are already plain dicts
                     search_cache[query] = (
                         list(resp.json().get("hits", [])) if resp.status_code == 200 else []
@@ -645,4 +659,8 @@ def run_l2(
         if judge_client is not None:
             judge_client.close()
 
-    return results, summarize_l2(results)
+    metrics = summarize_l2(results)
+    # Recorded per run so reports at different depths are not compared as
+    # like for like (records before #1377 used 8).
+    metrics["pool_depth"] = pool_depth
+    return results, metrics

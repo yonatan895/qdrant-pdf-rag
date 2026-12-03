@@ -21,6 +21,7 @@ from pathlib import Path
 import pytest
 from scripts.gap import allowlist, release, sign_vault
 
+from tests import helpers_gap_images as gi
 from tests.helpers_airgap import (
     REPO,
     reference_docs_member,
@@ -146,9 +147,14 @@ def keypairs(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
     return {"up_priv": up_priv, "up_pub": up_pub, "gap_priv": gap_priv, "gap_pub": gap_pub}
 
 
-def _build_fixture(tmp_path: Path, keypairs: dict[str, Path]) -> dict[str, Path | str]:
+def _build_fixture(
+    tmp_path: Path, keypairs: dict[str, Path], *, factory_images: bool = False
+) -> dict[str, Path | str]:
     """Build a complete upstream base bundle + downstream GitLab fork remote with a clean
-    gap merge commit + annotated tag gap-release-1."""
+    gap merge commit + annotated tag gap-release-1.
+
+    factory_images: the base app archives have the factory's shape (their COPY src/ and
+    COPY scripts/ layers hold the base commit's trees), so layer replacement can run."""
     remote = tmp_path / "gitlab-remote"
     remote.mkdir()
     _git(remote, "init", "-b", "main")
@@ -180,8 +186,21 @@ def _build_fixture(tmp_path: Path, keypairs: dict[str, Path]) -> dict[str, Path 
     qd, qcfg = _make_oci_archive(base_dir / "qdrant-image.tar", "qdrant")
     ood, oocfg = _make_oci_archive(base_dir / "openobserve-image.tar", "openobserve")
     otd, otcfg = _make_oci_archive(base_dir / "otelcol-image.tar", "otelcol")
-    ingd, ingcfg = _make_oci_archive(base_dir / f"app-ingest-{base_sha}.tar", "ingest")
-    agd, agcfg = _make_oci_archive(base_dir / f"app-agent-{base_sha}.tar", "agent")
+    if factory_images:
+        def _layer(directory: str, role_time: int) -> bytes:
+            files = gi.tracked_files(remote, base_sha, directory)
+            return gi.tree_layer(gi.layer_entries(
+                f"app/{directory}", files, (),
+                lambda name: gi.BUILD_TIME + role_time if name == "app" else gi.CONTEXT_TIMES[0] + role_time))
+
+        ingd, ingcfg = gi.make_app_image(base_dir / f"app-ingest-{base_sha}.tar",
+                                         src_layer=_layer("src", 0), scripts_layer=_layer("scripts", 0),
+                                         workdir="/work")
+        agd, agcfg = gi.make_app_image(base_dir / f"app-agent-{base_sha}.tar",
+                                       src_layer=_layer("src", 5), scripts_layer=_layer("scripts", 5))
+    else:
+        ingd, ingcfg = _make_oci_archive(base_dir / f"app-ingest-{base_sha}.tar", "ingest")
+        agd, agcfg = _make_oci_archive(base_dir / f"app-agent-{base_sha}.tar", "agent")
 
     refdocs_sha = sha256_bytes((base_dir / "reference-docs.tar.gz").read_bytes())
     manifest_lines = [
@@ -224,6 +243,12 @@ def _build_fixture(tmp_path: Path, keypairs: dict[str, Path]) -> dict[str, Path 
             {"name": "app-agent", "ref": f"ghcr.io/example/qdrant-pdf-rag-agent:{base_sha}", "digest": agd},
         ],
     }
+    if factory_images:
+        sbom_obj["installed_python"] = {
+            role: {"archive_sha256": sha256_bytes((base_dir / f"app-{role}-{base_sha}.tar").read_bytes()),
+                   "config_sha256": cfg[len("sha256:"):], "lock_sha256": "0" * 64, "packages": {"pkg": "1.0"}}
+            for role, cfg in (("agent", agcfg), ("ingest", ingcfg))
+        }
     (base_dir / "sbom.json").write_text(json.dumps(sbom_obj, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     (base_dir / "THIRD-PARTY-NOTICES.txt").write_text("notices\n", encoding="utf-8")
     shutil.copy(keypairs["up_pub"], base_dir / "sneakernet-signing.pub")
@@ -559,19 +584,26 @@ def test_tag_binding_merge_commit_allowlist_and_ledger_refusals(tmp_path: Path, 
         _pack("gap-bad-lock", tmp_path / "w-bad-lock")
     assert str(exc.value) == allowlist.REFUSAL_MESSAGE
 
-    # 6. Revert bad lock, add src/ change -> refused in Increment 1 (layer replacement)
+    # 6. Revert bad lock, add src/ change: the change needs layer replacement, and these
+    #    base app archives (one layer, no COPY src/ step) are not factory-shaped, so the
+    #    layer tool refuses them before anything is written.
     _git(remote, "reset", "--hard", merge_sha)
     _git(remote, "checkout", "-b", "feat/src-change")
     (remote / "src/app.py").write_text("X = 2\n", encoding="utf-8")
     _git(remote, "add", "src/app.py")
-    _git(remote, "commit", "-m", "Edit src")
+    _git(remote, "commit", "-m", "Edit src\n\nGap-Patch: GL#45")
+    src_patch = _git(remote, "rev-parse", "HEAD").stdout.strip()
+    ledger = (remote / "gap/patches.md").read_text(encoding="utf-8")
+    (remote / "gap/patches.md").write_text(ledger + f"\n## GL#45 {src_patch}\n- path: src/app.py\n", encoding="utf-8")
+    _git(remote, "add", "gap/patches.md")
+    _git(remote, "commit", "-m", "Record GL#45 in ledger")
     _git(remote, "checkout", "main")
     _git(remote, "merge", "--no-ff", "feat/src-change", "-m", "Merge src change")
     src_sha = _git(remote, "rev-parse", "HEAD").stdout.strip()
     _git(remote, "tag", "-a", "gap-src", "-m", "Gap-Release: GL#45", src_sha)
-    with pytest.raises(release.ReleaseStop) as exc:
+    with pytest.raises(release.ReleaseStop, match="exactly one layer for each COPY step"):
         _pack("gap-src", tmp_path / "w-src")
-    assert str(exc.value) == allowlist.LAYER_REPLACEMENT_REFUSAL
+    assert not (tmp_path / "w-src" / "out").exists()
 
     # 7. Unledgered upstream-owned change (docs/deploy.md without gap/patches.md entry) refused
     _git(remote, "reset", "--hard", merge_sha)
@@ -925,7 +957,8 @@ def _installed_release(root: Path, up_priv: Path) -> Path:
     from tests.helpers_airgap import write_signed_manifest
 
     for rel in ("scripts/airgap/common.sh", "scripts/airgap/image_manifest.py", "scripts/gap/release.sh",
-                "scripts/gap/release.py", "scripts/gap/allowlist.py", "scripts/gap/sign_vault.py"):
+                "scripts/gap/release.py", "scripts/gap/allowlist.py", "scripts/gap/sign_vault.py",
+                "scripts/gap/image_layers.py"):
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(REPO / rel, root / rel)
     _git(root, "init", "-q", "-b", "main")
@@ -1284,3 +1317,238 @@ def test_member_set_and_manifest_fields_match_pack_sh(tmp_path: Path, keypairs: 
     base_keys = set(release.parse_manifest((Path(fx["base_dir"]) / "MANIFEST.txt").read_text())[0])
     optional = {f for f in fields if f.startswith(("oauth_proxy", "openwebui"))}
     assert base_keys == fields - optional - set(release.GAP_MANIFEST_FIELDS)
+
+
+# --- Increment 2: layer replacement ----------------------------------------------------------
+
+
+def _tag_src_change(remote: Path, tag: str = "gap-src-1", issue: str = "GL#60") -> str:
+    """Merge a ledgered src/ change on main and tag it; return the merge commit."""
+    _git(remote, "checkout", "-q", "-b", f"feat/{tag}")
+    (remote / "src/app.py").write_text("X = 2\n", encoding="utf-8")
+    _git(remote, "add", "src/app.py")
+    _git(remote, "commit", "-m", f"Change src\n\nGap-Patch: {issue}")
+    patch_sha = _git(remote, "rev-parse", "HEAD").stdout.strip()
+    ledger = (remote / "gap/patches.md").read_text(encoding="utf-8")
+    (remote / "gap/patches.md").write_text(ledger + f"\n## {issue} {patch_sha}\n- path: src/app.py\n", encoding="utf-8")
+    _git(remote, "add", "gap/patches.md")
+    _git(remote, "commit", "-m", f"Record {issue} in ledger")
+    _git(remote, "checkout", "-q", "main")
+    _git(remote, "merge", "--no-ff", f"feat/{tag}", "-m", f"Merge src change ({issue})")
+    sha = _git(remote, "rev-parse", "HEAD").stdout.strip()
+    _git(remote, "tag", "-a", tag, "-m", f"Gap-Release: {issue}", sha)
+    return sha
+
+
+def _resign(bundle_dir: Path, sha: str, gap_priv: Path) -> None:
+    sums = release._format_sha256sums(bundle_dir, release._expected_members(sha, ()))
+    (bundle_dir / "SHA256SUMS").write_bytes(sums)
+    _sign_external_vault_style(bundle_dir / "SHA256SUMS", gap_priv, bundle_dir / "SHA256SUMS.sig")
+
+
+def test_src_change_replaces_the_app_layers_end_to_end(tmp_path: Path, keypairs: dict[str, Path]):
+    fx = _build_fixture(tmp_path, keypairs, factory_images=True)
+    remote, base_dir, base_sha = Path(fx["remote"]), Path(fx["base_dir"]), str(fx["base_sha"])
+    sha = _tag_src_change(remote)
+
+    rc, payload = release.cmd_classify(repo=str(remote), tag="gap-src-1", sha=None, base_sha=base_sha)
+    assert rc == 0 and payload["needs_layer_replacement"] is True
+
+    work_dir = tmp_path / "work"
+    packed = release.cmd_pack(
+        tag="gap-src-1", remote=str(remote), base_bundle=Path(fx["base_tar"]), work_dir=work_dir,
+        upstream_pub=keypairs["up_pub"], gap_pub=keypairs["gap_pub"], repo_root=REPO,
+        session_dir=Path(fx["session_dir"]),
+    )
+    out = work_dir / "out"
+    manifest = release.parse_manifest((out / "MANIFEST.txt").read_text(encoding="utf-8"))[0]
+    base_manifest = release.parse_manifest((base_dir / "MANIFEST.txt").read_text(encoding="utf-8"))[0]
+    sbom = json.loads((out / "sbom.json").read_text(encoding="utf-8"))
+    src_layers = {}
+    for role in ("agent", "ingest"):
+        member = out / f"app-{role}-{sha}.tar"
+        digest, cfg_digest, count = release.verify_oci_archive_consistency(member)
+        assert (digest, cfg_digest) == (manifest[f"{role}_digest"], manifest[f"{role}_config_digest"])
+        assert digest != base_manifest[f"{role}_digest"] and count == 6
+        new, _, _, blobs = gi.read_image(member)
+        base_image = gi.read_image(base_dir / f"app-{role}-{base_sha}.tar")[0]
+        # Only the COPY src/ layer differs; it is uncompressed and holds the tagged file.
+        assert [d for k, d in enumerate(new["layers"]) if k != 2] == [
+            d for k, d in enumerate(base_image["layers"]) if k != 2]
+        assert new["layers"][2]["mediaType"] == "application/vnd.oci.image.layer.v1.tar"
+        src_layers[role] = blobs[new["layers"][2]["digest"]]
+        with tarfile.open(fileobj=io.BytesIO(src_layers[role])) as tf:
+            app_py = tf.extractfile("app/src/app.py")
+            assert app_py is not None and app_py.read() == b"X = 2\n"
+        inventory = sbom["installed_python"][role]
+        assert inventory["archive_sha256"] == sha256_bytes(member.read_bytes())
+        assert inventory["config_sha256"] == cfg_digest[len("sha256:"):]
+        assert inventory["packages"] == {"pkg": "1.0"}
+    assert src_layers["agent"] == src_layers["ingest"]
+    record = (out / "PACKING_RECORD.txt").read_text(encoding="utf-8")
+    assert "Replaced Layers:  2" in record
+    assert "agent layer 2 (COPY src/ /app/src/ # buildkit): sha256:" in record
+    assert "STALE IMAGE TIMESTAMPS" in record and "(layer 2 rebuilt from the tagged commit" in record
+
+    sig = tmp_path / "sig"
+    _sign_external_vault_style(out / "SHA256SUMS", keypairs["gap_priv"], sig)
+    assembled = release.cmd_assemble(work_dir=work_dir, signature_path=sig, upstream_pub=keypairs["up_pub"],
+                                     gap_pub=keypairs["gap_pub"], repo_root=REPO)
+    verified = release.cmd_verify(bundle=Path(assembled["tarball"]), base_bundle=Path(fx["base_tar"]),
+                                  upstream_pub=keypairs["up_pub"], gap_pub=keypairs["gap_pub"],
+                                  repo_root=REPO, remote=str(remote))
+    assert verified["sha"] == sha and verified["release_identity"] == packed["release_identity"]
+
+    boot_dir = tmp_path / "boot"
+    boot_dir.mkdir()
+    with tarfile.open(Path(assembled["tarball"]), "r:") as tf:
+        tf.extractall(boot_dir, filter="data")
+    proc = subprocess.run(["sh", "bootstrap.sh"], cwd=boot_dir, capture_output=True, text=True, check=False, env={
+        "PATH": os.environ["PATH"], "HOME": str(tmp_path), "SNEAKERNET_TRUSTED_PUB": str(keypairs["up_pub"]),
+        "SNEAKERNET_GAP_TRUSTED_PUB": str(keypairs["gap_pub"])})
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert (boot_dir / "qdrant-pdf-rag" / "src/app.py").read_text() == "X = 2\n"
+
+
+def test_layer_replacement_rerun_converges_and_foreign_archives_are_refused(
+    tmp_path: Path, keypairs: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+):
+    fx = _build_fixture(tmp_path, keypairs, factory_images=True)
+    remote, base_dir, base_sha = Path(fx["remote"]), Path(fx["base_dir"]), str(fx["base_sha"])
+    sha = _tag_src_change(remote)
+    work_dir = tmp_path / "work"
+    kwargs = {
+        "tag": "gap-src-1", "remote": str(remote), "base_bundle": Path(fx["base_tar"]), "work_dir": work_dir,
+        "upstream_pub": keypairs["up_pub"], "gap_pub": keypairs["gap_pub"], "repo_root": REPO,
+        "session_dir": Path(fx["session_dir"]),
+    }
+    first = release.cmd_pack(**kwargs)
+    out = work_dir / "out"
+
+    # Crash after writing some members: the rerun rebuilds the same bytes.
+    for victim in (f"app-agent-{sha}.tar", "MANIFEST.txt", "sbom.json", "SHA256SUMS"):
+        (out / victim).unlink()
+    (work_dir / "out.partial").mkdir()
+    (work_dir / "out.partial" / f"app-agent-{sha}.tar.tmp.1").write_bytes(b"torn")
+    assert release.cmd_pack(**kwargs)["release_identity"] == first["release_identity"]
+    assert not (work_dir / "out.partial").exists()
+
+    # An existing app member that is not the rebuilt image is refused, never overwritten.
+    member = out / f"app-ingest-{sha}.tar"
+    kept = member.read_bytes()
+    shutil.copy(base_dir / f"app-ingest-{base_sha}.tar", member)
+    with pytest.raises(release.ReleaseStop, match="already exists with different content"):
+        release.cmd_pack(**kwargs)
+    assert member.read_bytes() == (base_dir / f"app-ingest-{base_sha}.tar").read_bytes()
+    member.write_bytes(kept)
+    assert release.cmd_pack(**kwargs)["release_identity"] == first["release_identity"]
+
+    # Verify: the signed member set verifies; a consistent, signed but foreign app
+    # archive (the base's, under the new name) does not.
+    valid = tmp_path / "valid"
+    shutil.copytree(out, valid)
+    _resign(valid, sha, keypairs["gap_priv"])
+    verify_kwargs = {"base_bundle": Path(fx["base_tar"]), "upstream_pub": keypairs["up_pub"],
+                     "gap_pub": keypairs["gap_pub"], "repo_root": REPO}
+    assert release.cmd_verify(bundle=valid, **verify_kwargs)["sha"] == sha
+    foreign = tmp_path / "foreign"
+    shutil.copytree(out, foreign)
+    shutil.copy(base_dir / f"app-agent-{base_sha}.tar", foreign / f"app-agent-{sha}.tar")
+    _resign(foreign, sha, keypairs["gap_priv"])
+    with pytest.raises(release.ReleaseStop, match="does not hold the layers rebuilt from the tagged commit"):
+        release.cmd_verify(bundle=foreign, **verify_kwargs)
+
+    # A layer the tool would replace while the allow-list flags no path entering it is refused.
+    real = allowlist.classify_paths
+    monkeypatch.setattr(allowlist, "classify_paths", lambda paths: real([p for p in paths if not p.startswith("src/")]))
+    with pytest.raises(release.ReleaseStop) as exc:
+        release.cmd_pack(**{**kwargs, "work_dir": tmp_path / "w-model"})
+    assert str(exc.value) == release.LAYER_MODEL_DISAGREES
+    assert not (tmp_path / "w-model" / "out").exists()
+
+
+def test_pack_and_verify_refuse_the_same_image_in_other_archive_bytes(tmp_path: Path, keypairs: dict[str, Path]):
+    """A replaced app archive is bound byte for byte (#1418 review N1): an archive that
+    holds the same image (manifest, config, blobs) but differs as bytes is neither kept
+    by pack when pre-planted in out/ nor accepted by verify after re-signing."""
+    fx = _build_fixture(tmp_path, keypairs, factory_images=True)
+    remote = Path(fx["remote"])
+    sha = _tag_src_change(remote)
+    work_dir = tmp_path / "work"
+    kwargs = {
+        "tag": "gap-src-1", "remote": str(remote), "base_bundle": Path(fx["base_tar"]), "work_dir": work_dir,
+        "upstream_pub": keypairs["up_pub"], "gap_pub": keypairs["gap_pub"], "repo_root": REPO,
+        "session_dir": Path(fx["session_dir"]),
+    }
+    first = release.cmd_pack(**kwargs)
+    out = work_dir / "out"
+    member = out / f"app-agent-{sha}.tar"
+    kept = member.read_bytes()
+    variants_dir = tmp_path / "variants"
+    variants_dir.mkdir()
+    variants = gi.archive_variants(member, variants_dir)
+    verify_kwargs = {"base_bundle": Path(fx["base_tar"]), "upstream_pub": keypairs["up_pub"],
+                     "gap_pub": keypairs["gap_pub"], "repo_root": REPO}
+    refused = {}
+    for name, variant in variants.items():
+        assert release.verify_oci_archive_consistency(variant)[:2] == release.verify_oci_archive_consistency(member)[:2]
+        # Pack: a variant pre-planted in a fresh out/ is refused and left as it is, never kept.
+        planted = tmp_path / f"work-{name}"
+        (planted / "out").mkdir(parents=True)
+        shutil.copy(variant, planted / "out" / member.name)
+        try:
+            release.cmd_pack(**{**kwargs, "work_dir": planted})
+            pack_outcome = "kept"
+        except release.ReleaseStop as exc:
+            pack_outcome = str(exc)
+        assert (planted / "out" / member.name).read_bytes() == variant.read_bytes(), name
+        # Verify: the variant in a re-signed bundle is refused.
+        bundle = tmp_path / f"bundle-{name}"
+        shutil.copytree(out, bundle)
+        shutil.copy(variant, bundle / member.name)
+        _resign(bundle, sha, keypairs["gap_priv"])
+        try:
+            release.cmd_verify(bundle=bundle, **verify_kwargs)
+            verify_outcome = "accepted"
+        except release.ReleaseStop as exc:
+            verify_outcome = str(exc)
+        refused[name] = ("already exists with different content" in pack_outcome,
+                         "does not hold the layers rebuilt from the tagged commit" in verify_outcome)
+    assert refused == dict.fromkeys(variants, (True, True))
+    assert member.read_bytes() == kept
+    assert release.cmd_pack(**kwargs)["release_identity"] == first["release_identity"]
+
+
+def test_verify_refuses_a_class_a_release_whose_app_archive_is_not_the_base_bytes(
+    tmp_path: Path, keypairs: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+):
+    """Class A (no layer replaced): verify requires the signed base bytes for each app
+    archive. The bundle here is otherwise self-consistent (MANIFEST, sbom and packing
+    record were derived from the foreign member by pack itself and re-signed), so this
+    guard is the only check that refuses it (#1418 review N3)."""
+    fx = _build_fixture(tmp_path, keypairs, factory_images=True)
+    base_dir, base_sha = Path(fx["base_dir"]), str(fx["base_sha"])
+    rc, payload = release.cmd_classify(repo=str(fx["remote"]), tag="gap-release-1", sha=None, base_sha=base_sha)
+    assert rc == 0 and payload["needs_layer_replacement"] is False
+    foreign = base_dir / f"app-ingest-{base_sha}.tar"
+    real_copy = release._write_once_copy
+
+    def copy_foreign_agent(out_dir: Path, name: str, src: Path, expected_sha256: str) -> None:
+        if name.startswith("app-agent-"):
+            src, expected_sha256 = foreign, sha256_bytes(foreign.read_bytes())
+        real_copy(out_dir, name, src, expected_sha256)
+
+    monkeypatch.setattr(release, "_write_once_copy", copy_foreign_agent)
+    work_dir = tmp_path / "work"
+    release.cmd_pack(tag="gap-release-1", remote=str(fx["remote"]), base_bundle=Path(fx["base_tar"]),
+                     work_dir=work_dir, upstream_pub=keypairs["up_pub"], gap_pub=keypairs["gap_pub"],
+                     repo_root=REPO, session_dir=Path(fx["session_dir"]))
+    monkeypatch.undo()
+    out = work_dir / "out"
+    sha = str(fx["merge_sha"])
+    assert (out / f"app-agent-{sha}.tar").read_bytes() == foreign.read_bytes()
+    _resign(out, sha, keypairs["gap_priv"])
+    with pytest.raises(release.ReleaseStop) as exc:
+        release.cmd_verify(bundle=out, base_bundle=Path(fx["base_tar"]), upstream_pub=keypairs["up_pub"],
+                           gap_pub=keypairs["gap_pub"], repo_root=REPO)
+    assert str(exc.value) == "STOP: app-agent archive differs from base bundle although the tagged tree replaces no layer"

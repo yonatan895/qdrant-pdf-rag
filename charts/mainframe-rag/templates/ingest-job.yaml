@@ -120,6 +120,11 @@ spec:
               value: {{ .Values.models.embedding.dimension | quote }}
             - name: EMBED_MODEL_REVISION
               value: {{ .Values.models.embedding.revision | quote }}
+            {{- /* Embed-input bound (#1413): the same value as the agent; absent keeps the Settings default. */}}
+            {{- if hasKey .Values.models.embedding "maxInputChars" }}
+            - name: EMBED_MAX_INPUT_CHARS
+              value: {{ .Values.models.embedding.maxInputChars | int64 | toString | quote }}
+            {{- end }}
             - name: IMAGE_SHA
               value: {{ .Values.images.ingest.tag | quote }}
             - name: OTEL_EXPORTER_OTLP_ENDPOINT
@@ -147,13 +152,18 @@ spec:
               value: {{ .Values.ingest.contextLlmBaseUrl | quote }}
             - name: CONTEXT_LLM_MODEL
               value: {{ .Values.ingest.contextLlmModel | quote }}
-            {{- /* Dense embed request bounds (#1406); absent keeps the Settings defaults. */}}
-            {{- $embedRequestEnv := dict "embedRequestMaxChars" "EMBED_REQUEST_MAX_CHARS" "embedRequestMaxInputs" "EMBED_REQUEST_MAX_INPUTS" }}
+            {{- /* Dense embed request bounds (#1406) and the Qdrant ingest timeout (#1413); absent keeps the Settings defaults. */}}
+            {{- $embedRequestEnv := dict "embedRequestMaxChars" "EMBED_REQUEST_MAX_CHARS" "embedRequestMaxInputs" "EMBED_REQUEST_MAX_INPUTS" "qdrantIngestTimeoutSeconds" "QDRANT_INGEST_TIMEOUT_S" }}
             {{- range $field, $name := $embedRequestEnv }}
             {{- if hasKey $.Values.ingest $field }}
             - name: {{ $name }}
               value: {{ index $.Values.ingest $field | int64 | toString | quote }}
             {{- end }}
+            {{- end }}
+            {{- /* Ingest embed timeout (#1413), decimal seconds: toString keeps 45.5; the agent's is not keyed. */}}
+            {{- if hasKey .Values.ingest "embedTimeoutSeconds" }}
+            - name: EMBED_TIMEOUT_S
+              value: {{ .Values.ingest.embedTimeoutSeconds | toString | quote }}
             {{- end }}
             {{- if .Values.gateway.apiKeySecretName }}
             - name: EMBED_API_KEY

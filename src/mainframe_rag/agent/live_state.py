@@ -16,12 +16,14 @@ cached; every call is a new read.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import logging
 import re
 import time
 import unicodedata
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -252,6 +254,58 @@ def _audit(
     if audit_tag is not None:
         record["audit_tag"] = audit_tag
     log.info(json.dumps(record))
+
+
+# The Docs-path read gate (ADR-0012 D3(e), #1400). The agent has no login, so
+# with reads on a Docs request plans a read only when it presents the secret
+# the docs Pipe holds (an operator Secret both pods reference) and exactly one
+# audit tag. The secret gates the read and nothing else; the tag's value is
+# never compared or trusted (D3(d): non-authorizing), but a read without one
+# would be unattributed, so its absence also means no read. Every refusal is
+# silent: the request takes the reads-off path byte for byte, and nothing is
+# logged, traced or counted, so a caller never learns a read was possible.
+PIPE_SECRET_HEADER = b"x-zos-pipe-secret"
+AUDIT_TAG_HEADER = b"x-zos-audit-tag"
+_PIPE_SECRET_RE = re.compile(r"[A-Za-z0-9_-]{32,}")
+_AUDIT_TAG_RE = re.compile(rb"[0-9a-f]{64}")
+
+
+def usable_pipe_secret(raw: str | None) -> bytes | None:
+    """The configured secret's bytes, or None when it is unset or not at
+    least 32 of A-Z a-z 0-9 _ - once surrounding whitespace is stripped (the
+    docs Pipe applies the same rule to its copy)."""
+    value = (raw or "").strip()
+    return value.encode("ascii") if _PIPE_SECRET_RE.fullmatch(value) else None
+
+
+def docs_read_tag(settings: Settings, headers: Iterable[tuple[bytes, bytes]]) -> str | None:
+    """The audit tag of a Docs request that may plan a read, else None.
+
+    `headers` are the request's raw ASGI header pairs. Allowed only with reads
+    on, a usable configured secret, exactly one presented secret equal to it
+    (SHA-256 of each side, then a constant-time compare, so neither the value
+    nor its length shapes the timing) and exactly one tag of 64 lower-case
+    hex. Never raises and never logs."""
+    if not settings.zowe_mcp_enabled:
+        return None
+    configured = usable_pipe_secret(settings.zowe_mcp_pipe_secret)
+    if configured is None:
+        return None
+    presented: list[bytes] = []
+    tags: list[bytes] = []
+    for name, value in headers:
+        lowered = name.lower()
+        if lowered == PIPE_SECRET_HEADER:
+            presented.append(value)
+        elif lowered == AUDIT_TAG_HEADER:
+            tags.append(value)
+    if len(presented) != 1 or not hmac.compare_digest(
+        hashlib.sha256(presented[0]).digest(), hashlib.sha256(configured).digest()
+    ):
+        return None
+    if len(tags) != 1 or _AUDIT_TAG_RE.fullmatch(tags[0]) is None:
+        return None
+    return tags[0].decode("ascii")
 
 
 def _utc_now() -> str:

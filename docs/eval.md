@@ -360,9 +360,19 @@ verdict.
   trend data. The L1-pinned-collection rule is operator discipline
   (unenforced in code). With neighbour expansion on, L2 and L4 read the
   streamed `final` and ground a cited neighbour by its recorded provenance
-  ([expand arm](#expand-arm), #1377); with it off the buffered request and
-  rows are unchanged. The summary also carries the issue #365 acceptance
-  shape: `by_verification_state` (served state per judged row; `unknown`
+  ([expand arm](#expand-arm), #1377); with it off the buffered request is
+  unchanged. The sibling `/v1/search` pool behind the citation join,
+  `hit_doc_ids`, `gold_retrieved` and answer completeness asks for
+  `answer_hit_limit` hits, read from the settings the in-process app
+  answers with (maintainer decision 2026-12-02, #1377), with expansion on
+  and off; every L2 metrics block and L4 summary records it as
+  `pool_depth`, and a new L4 reference stores it in `_meta.pool_depth`
+  (report-only, never gated). Earlier L2/L4 records used a fixed 8; from
+  #1274 the answer took 16, so in those runs a cited retrieved hit ranked
+  9 to 16 failed its row, and it passes now. Their rows and rates are not
+  directly comparable with later ones, and a reference without
+  `_meta.pool_depth` was recorded at 8. The summary also carries the
+  issue #365 acceptance shape: `by_verification_state` (served state per judged row; `unknown`
   means a pre-state response, never a fabricated state), `state_mismatches`
   (rows whose entry opted into `expected_verification_state`), and
   `faithfulness_by_class` (entailment per query class, so procedure and
@@ -1220,8 +1230,9 @@ default 16. Candidate selection stays at its deployed value in both arms.
   only when every response hit and every supplied excerpt carrying it is
   an added neighbour by the rule above or a chunk the pool holds (by
   `chunk_id`). When a retrieved hit the pool lacks shares the line with an
-  added neighbour (the pool is 8 deep, `answer_hit_limit` 16), the row
-  fails as it does with expansion off. A `[n]` prefix grounds only the
+  added neighbour (a hit selection picked from below `answer_hit_limit`;
+  before #1377's depth change, any hit ranked 9 to 16), the row fails as it
+  does with expansion off. A `[n]` prefix grounds only the
   added excerpt in slot `n`; it never falls back to the line.
 - A same-page neighbour repeats its parent's line, so that citation is
   grounded by the parent in the pool; the judge then reads the parent's
@@ -1241,11 +1252,16 @@ default 16. Candidate selection stays at its deployed value in both arms.
   stream failure, and `answer_timeout_s` bounds each model read (a stall),
   not the whole generation as it does for a buffered answer. The
   2026-09-11 L4 reference was recorded on buffered requests.
-- Not changed by #1377: L2's sibling pool is 8 hits deep while
-  `answer_hit_limit` is 16 since #1274, so a cited retrieved hit ranked 9
-  to 16 is outside the pool and fails its row, with expansion on or off.
-  Widening the pool changes expansion-off rows and is a separate maintainer
-  decision. `evals/harness-l4-thresholds.json` (2026-09-11) and the L3
+- Pool depth (maintainer decision 2026-12-02, #1377): L2's sibling pool
+  asks for `answer_hit_limit` hits (16 by default), not the fixed 8 it
+  used before, with expansion on or off, so a cited retrieved hit ranked 9
+  to 16 is in the pool and grounds. Expansion-off rows change with it
+  (accepted cost); records before the change used 8 and are compared with
+  later ones only as a comparison across that change. With candidate
+  selection on (the default), the answer's hits are picked from
+  `answer_select_candidates` (40) retrieved candidates, so a cited hit
+  ranked below `answer_hit_limit` is still outside the pool and fails its
+  row. `evals/harness-l4-thresholds.json` (2026-09-11) and the L3
   baselines were recorded with selection and expansion off; the L4 tier
   check compares venue, embed mode and reasoning model only, so it does not
   refuse that reference on a defaults-on run. Until

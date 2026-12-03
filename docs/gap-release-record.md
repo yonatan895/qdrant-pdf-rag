@@ -23,7 +23,7 @@ coordinates out of it. The upstream gate keeps its own
 | Installed release sha and origin whose scripts packed and verified | NOT RECORDED |
 | Tag pipeline id and per-job status for the sha (recorded, not a control) | NOT RECORDED |
 | Ledger: each `GL#`, patch sha and paths; the upstream-owned paths verify printed | NOT RECORDED |
-| Replaced layers (0 in increment 1); per image: manifest and config digests | NOT RECORDED |
+| Replaced layers (index and `diff_id` per image, from `PACKING_RECORD.txt`); per image: manifest and config digests | NOT RECORDED |
 | Doc paths changed but not reflected in `reference-docs.tar.gz` (base copy, D7) | NOT RECORDED |
 | Data-compatible with the previous release (yes/no; no needs the data steps rehearsed) | NOT RECORDED |
 | Previous release kept for rollback (sha, origin, workspace path) | NOT RECORDED |

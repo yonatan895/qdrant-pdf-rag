@@ -1189,6 +1189,12 @@ _ZOS_QUESTION = f"What does LFAREA in {_MEMBER} mean?"
 _ZOS_NOW = "2026-11-27T21:00:00Z"
 _ZOS_NOTICE = f"[z/OS observation] {_MEMBER}: read from z/OS, acquired_at {_ZOS_NOW}, outcome: complete."
 _MANUAL_CITE = "SA22-0000-00 Synthetic Reference, Chapter 2 > IEA500I, p. 1-6"
+# The docs Pipe's read secret and an audit tag (ADR-0012 D3(d), D3(e)): the
+# fixture's agent holds the secret, and `_ask` presents both as the Pipe does
+# unless a test passes its own headers.
+_PIPE_SECRET = "lane-pipe-secret_0123456789-abcdefghijkl"
+_PIPE_TAG = "c826ae5169c6643170d2455138adba002d0d18320f068e029b497e18ab6b475a"
+_PIPE_HEADERS = {"X-Zos-Pipe-Secret": _PIPE_SECRET, "X-Zos-Audit-Tag": _PIPE_TAG}
 
 
 class _Recording:
@@ -1246,6 +1252,7 @@ def zos(chat_client, monkeypatch):
     monkeypatch.setattr(app_mod, "zowe_mcp", HttpZoweMCP(
         bridge_settings, client=TestClient(bridge_app, base_url="http://bridge")))
     monkeypatch.setattr(app_mod.settings, "zowe_mcp_enabled", True)
+    monkeypatch.setattr(app_mod.settings, "zowe_mcp_pipe_secret", _PIPE_SECRET)
     monkeypatch.setattr(live_state, "_utc_now", lambda: _ZOS_NOW)
     feedback = _Recording()
     monkeypatch.setattr(app_mod, "feedback", feedback)
@@ -1258,11 +1265,13 @@ def _retrs(client) -> list[str]:
     return [c for s in client.ftp.sessions for c in s.commands if c.startswith("RETR")]
 
 
-def _ask(client, question: str, stream: bool, history: list | None = None, **body) -> tuple[str, dict]:
-    """(the assistant text a chat client shows, the terminal metadata)."""
+def _ask(client, question: str, stream: bool, history: list | None = None, *,
+         headers: dict | list | None = None, **body) -> tuple[str, dict]:
+    """(the assistant text a chat client shows, the terminal metadata).
+    `headers` default to the docs Pipe's (its read secret and an audit tag)."""
     payload = {"messages": [*(history or []), {"role": "user", "content": question}],
                "stream": stream, **body}
-    res = client.post("/v1/chat", json=payload)
+    res = client.post("/v1/chat", json=payload, headers=_PIPE_HEADERS if headers is None else headers)
     assert res.status_code == 200, res.text
     if not stream:
         data = res.json()
@@ -1520,34 +1529,47 @@ def test_zos_model_written_marker_is_never_a_citation(zos, monkeypatch):
 
 
 def test_zos_audit_line_names_the_read_and_carries_no_dataset_text(zos, caplog):
-    """ADR-0012 D3(d)/G4: request id, tool, target, outcome code, bytes and a
-    well-formed audit tag; never content. A malformed tag is dropped."""
+    """ADR-0012 D3(d)/G4: request id, tool, target, outcome code, bytes and
+    the audit tag; never content and never the read secret. A request
+    without a well-formed tag reads nothing (D3(e)), so it has no line."""
     import logging
 
     tag = "ab" * 32
     for header in (tag, "not-a-tag\r\nx: y"[:9], None):
         caplog.clear()
+        headers = {"X-Zos-Pipe-Secret": _PIPE_SECRET, **({"X-Zos-Audit-Tag": header} if header else {})}
         with caplog.at_level(logging.DEBUG):
             res = zos.post("/v1/chat", json={"messages": [{"role": "user", "content": _ZOS_QUESTION}]},
-                           headers={"X-Zos-Audit-Tag": header} if header else {})
+                           headers=headers)
         assert res.status_code == 200
-        (audit,) = [json.loads(r.getMessage()) for r in caplog.records
-                    if '"live_fetch"' in r.getMessage()]
+        lines = [json.loads(r.getMessage()) for r in caplog.records if '"live_fetch"' in r.getMessage()]
+        assert _PIPE_SECRET not in caplog.text
+        if header != tag:
+            assert lines == [] and "zos_observation" not in res.json()
+            continue
+        (audit,) = lines
         assert audit == {
             "request_id": res.json()["id"].removeprefix("chatcmpl-"), "action": "live_fetch",
             "route": "hybrid", "tools": ["dataset_read"], "targets": [_MEMBER],
-            "bytes": audit["bytes"], "degraded": None, **({"audit_tag": tag} if header == tag else {}),
+            "bytes": audit["bytes"], "degraded": None, "audit_tag": tag,
         }
         assert audit["bytes"] > 0
         for leaked in ("LFAREA=(1M", "MAXUSER", "hunter2", "REDACTED"):
             assert leaked not in caplog.text
+    assert len(_retrs(zos)) == 1
 
 
-def test_zos_pipe_audit_tag_reaches_the_live_fetch_line_and_no_identity_does(zos, monkeypatch, caplog):
-    """ADR-0012 D3(d), producer to consumer: the docs Pipe's tag for one Open
-    WebUI user is exactly the audit_tag the agent logs with the read. The
-    expected value is computed here, not by the Pipe. The user's id, name and
-    email never reach the agent's logs."""
+@pytest.mark.parametrize("pipe_secret", [_PIPE_SECRET, f"  {_PIPE_SECRET}\n", None])
+def test_zos_pipe_audit_tag_reaches_the_live_fetch_line_and_no_identity_does(
+    zos, monkeypatch, caplog, pipe_secret
+):
+    """ADR-0012 D3(d), D3(e), producer to consumer: the docs Pipe's read
+    secret (its Secret value, surrounding whitespace such as a trailing
+    newline not part of it) opens the read, and its tag for one Open WebUI
+    user is exactly the audit_tag the agent logs with it. The expected value
+    is computed here, not by the Pipe. The user's id, name and email and the
+    secret never reach the agent's logs. A Pipe without the secret gets the
+    manuals answer and no read."""
     import hashlib
     import hmac
     import logging
@@ -1561,6 +1583,10 @@ def test_zos_pipe_audit_tag_reaches_the_live_fetch_line_and_no_identity_does(zos
         "email": "dana.sentinel@corp.invalid"}
     monkeypatch.setenv("RAG_ZOS_AUDIT_TAG", "true")
     monkeypatch.setenv("RAG_ZOS_AUDIT_KEY", key)
+    if pipe_secret is None:
+        monkeypatch.delenv("RAG_ZOS_PIPE_SECRET", raising=False)
+    else:
+        monkeypatch.setenv("RAG_ZOS_PIPE_SECRET", pipe_secret)
     seen: list[httpx.Request] = []
 
     def forward(request: httpx.Request) -> httpx.Response:
@@ -1574,24 +1600,31 @@ def test_zos_pipe_audit_tag_reaches_the_live_fetch_line_and_no_identity_does(zos
     with caplog.at_level(logging.DEBUG):
         content, _ = run_pipe(None, transport=httpx.MockTransport(forward), user=user,
                               messages=[{"role": "user", "content": _ZOS_QUESTION}])
-    assert content.startswith(_ZOS_NOTICE + "\n\n") and len(seen) == 1
-    (audit,) = [json.loads(r.getMessage()) for r in caplog.records
-                if '"live_fetch"' in r.getMessage()]
+    assert len(seen) == 1
+    lines = [json.loads(r.getMessage()) for r in caplog.records if '"live_fetch"' in r.getMessage()]
+    for identity in (*user.values(), key, _PIPE_SECRET):
+        assert identity not in caplog.text
+    if pipe_secret is None:
+        assert "x-zos-pipe-secret" not in seen[0].headers
+        assert content.startswith("Follow the recovery procedure") and lines == [] and _retrs(zos) == []
+        return
+    assert seen[0].headers["x-zos-pipe-secret"] == _PIPE_SECRET
+    assert content.startswith(_ZOS_NOTICE + "\n\n")
+    (audit,) = lines
     expected = hmac.new(key.encode(), user["id"].encode(), hashlib.sha256).hexdigest()
     assert expected == "c826ae5169c6643170d2455138adba002d0d18320f068e029b497e18ab6b475a"
     assert audit["audit_tag"] == expected and audit["targets"] == [_MEMBER]
-    for identity in user.values():
-        assert identity not in caplog.text
-    assert key not in caplog.text
 
 
 @pytest.mark.parametrize("route", ["/v1/chat", "/v1/answer"])
-def test_zos_audit_tag_authorizes_nothing(zos, route, caplog):
-    """ADR-0012 D3(d): the tag is logged, never used. A missing, forged,
-    malformed or genuine tag gives the same read, the same prompt and the same
-    response, for an allowlisted member and for a refused one, on both Docs
-    routes. The agent logs only lower-case 64 hex (the Pipe's form); any other
-    value, upper case included, is dropped from the audit line."""
+def test_zos_audit_tag_authorizes_nothing(zos, monkeypatch, route, caplog):
+    """ADR-0012 D3(d), D3(e): the tag is logged, never compared or trusted.
+    With the read secret, every well-formed tag (forged or genuine) gives the
+    same read, prompt and response, for an allowlisted member and for a
+    refused one, on both Docs routes; only the audit line differs. A missing
+    or malformed tag (only lower-case 64 hex is the Pipe's form) never adds
+    a read: it gets the reads-off answer, so no read is ever unattributed;
+    the secret alone never reads."""
     import logging
 
     caplog.set_level(logging.INFO)
@@ -1600,33 +1633,39 @@ def test_zos_audit_tag_authorizes_nothing(zos, route, caplog):
         before, logged = len(_retrs(zos)), len(caplog.records)
         body = ({"messages": [{"role": "user", "content": question}]} if route == "/v1/chat"
                 else {"query": question})
-        res = zos.post(route, json=body,
-                       headers={} if header is None else {"X-Zos-Audit-Tag": header})
+        res = zos.post(route, json=body, headers={"X-Zos-Pipe-Secret": _PIPE_SECRET,
+                                                  **({} if header is None else {"X-Zos-Audit-Tag": header})})
         assert res.status_code == 200, res.text
         data = res.json()
         for volatile in ("id", "created", "request_id"):
             data.pop(volatile, None)
         prompt = [(m.role, m.content) for m in _final_prompt(zos, False)]
-        (audit,) = [json.loads(r.getMessage()) for r in caplog.records[logged:]
-                    if '"live_fetch"' in r.getMessage()]
-        expected = header if header is not None and re.fullmatch(r"[0-9a-f]{64}", header) else None
-        assert audit.get("audit_tag") == expected, header
-        return json.dumps(data, sort_keys=True), prompt, _retrs(zos)[before:]
+        audits = [json.loads(r.getMessage()) for r in caplog.records[logged:]
+                  if '"live_fetch"' in r.getMessage()]
+        assert [a["audit_tag"] for a in audits] == ([header] * len(audits)), header
+        return json.dumps(data, sort_keys=True), prompt, _retrs(zos)[before:], len(audits)
 
-    headers = (None, "ab" * 32, "c826ae5169c6643170d2455138adba002d0d18320f068e029b497e18ab6b475a",
-               "AB" * 32, "ab" * 31, "admin", "", "ab" * 32 + " ")
+    tags = ("ab" * 32, "c826ae5169c6643170d2455138adba002d0d18320f068e029b497e18ab6b475a")
+    malformed = (None, "AB" * 32, "ab" * 31, "admin", "", "ab" * 32 + " ")
     for question, retrs in ((_ZOS_QUESTION, ["RETR 'SYS1.PARMLIB'(IEASYS00)"]),
                             ("Explain SYS1.SECRET.DATA(KEYS) to me", [])):
-        baseline = turn(question, None)
-        assert baseline[2] == retrs
-        for header in headers:
+        baseline = turn(question, tags[0])
+        assert baseline[2] == retrs and baseline[3] == 1
+        for header in tags[1:]:
             assert turn(question, header) == baseline, header
-    assert zos.feedback.records == []
+        monkeypatch.setattr(app_mod.settings, "zowe_mcp_enabled", False)
+        off = turn(question, None)
+        monkeypatch.setattr(app_mod.settings, "zowe_mcp_enabled", True)
+        assert off[2] == [] and off[3] == 0
+        for header in malformed:
+            assert turn(question, header) == off, header
+    # Only the turns that read nothing are recorded, as with reads off (Option 7A).
+    assert len(zos.feedback.records) == 2 * (1 + len(malformed))
 
 
 @pytest.mark.parametrize("stream", [False, True])
 def test_zos_read_on_the_answer_route(zos, stream):
-    res = zos.post("/v1/answer", json={"query": _ZOS_QUESTION, "stream": stream})
+    res = zos.post("/v1/answer", json={"query": _ZOS_QUESTION, "stream": stream}, headers=_PIPE_HEADERS)
     assert res.status_code == 200
     if stream:
         from tests.helpers_agent_local import sse_events
@@ -1719,6 +1758,160 @@ def test_zos_off_adds_no_response_field_even_in_a_marked_chat(zos, monkeypatch, 
     assert text.startswith("Follow the recovery procedure")
     assert not {"zos_observation", "feedback_suppressed"} & set(final)
     assert zos.feedback.records == []
+
+
+# Requests that bypass the docs Pipe (ADR-0012 D3(e), #1400): each must get
+# exactly the reads-off answer. Raw header pairs, so duplicates and non-ASCII
+# bytes reach the agent as sent.
+_BYPASS_HEADERS = {
+    "no headers": [],
+    "tag only": [(b"x-zos-audit-tag", _PIPE_TAG.encode())],
+    "wrong secret": [(b"x-zos-pipe-secret", b"w" * 40), (b"x-zos-audit-tag", _PIPE_TAG.encode())],
+    "secret prefix": [(b"x-zos-pipe-secret", _PIPE_SECRET[:-1].encode()),
+                      (b"x-zos-audit-tag", _PIPE_TAG.encode())],
+    "secret extended": [(b"x-zos-pipe-secret", _PIPE_SECRET.encode() + b"x"),
+                        (b"x-zos-audit-tag", _PIPE_TAG.encode())],
+    "upper-cased secret": [(b"x-zos-pipe-secret", _PIPE_SECRET.upper().encode()),
+                           (b"x-zos-audit-tag", _PIPE_TAG.encode())],
+    "empty secret": [(b"x-zos-pipe-secret", b""), (b"x-zos-audit-tag", _PIPE_TAG.encode())],
+    "non-ascii secret": [(b"x-zos-pipe-secret", _PIPE_SECRET.encode() + b"\xe9"),
+                         (b"x-zos-audit-tag", _PIPE_TAG.encode())],
+    "huge secret": [(b"x-zos-pipe-secret", b"s" * 8000), (b"x-zos-audit-tag", _PIPE_TAG.encode())],
+    "secret twice": [(b"x-zos-pipe-secret", _PIPE_SECRET.encode()),
+                     (b"x-zos-pipe-secret", _PIPE_SECRET.encode()),
+                     (b"x-zos-audit-tag", _PIPE_TAG.encode())],
+    "secret without tag": [(b"x-zos-pipe-secret", _PIPE_SECRET.encode())],
+    "secret with a malformed tag": [(b"x-zos-pipe-secret", _PIPE_SECRET.encode()),
+                                    (b"x-zos-audit-tag", _PIPE_TAG.upper().encode())],
+    "secret with two tags": [(b"x-zos-pipe-secret", _PIPE_SECRET.encode()),
+                             (b"x-zos-audit-tag", _PIPE_TAG.encode()),
+                             (b"x-zos-audit-tag", ("ab" * 32).encode())],
+}
+_MARKED = [{"role": "user", "content": "q"},
+           {"role": "assistant", "content": f"{_ZOS_NOTICE}\n\nEarlier answer"}]
+_VOLATILE = (re.compile(r'("[a-z_]*_ms"\s*:\s*)[0-9]+'), re.compile(r"(dur=)[0-9.]+"))
+
+
+def _pinned(text: str) -> str:
+    for pattern in _VOLATILE:
+        text = pattern.sub(r"\g<1>N", text)
+    return text
+
+
+def _docs_turn(client, caplog, exporter, route: str, stream: bool, question: str,
+               history: list | None, headers: list) -> tuple:
+    """Everything a caller, the model, the logs and the traces see of one
+    Docs turn: status, response headers and body bytes, the final prompt,
+    the log lines and the spans (durations pinned; ids and clocks are pinned
+    by the test)."""
+    caplog.clear()
+    exporter.clear()
+    calls = len(client.fake_llm.stream_calls if stream else client.fake_llm.chat_calls)
+    if route == "/v1/answer":
+        body = {"query": question, "stream": stream}
+    else:
+        body = {"messages": [*(history or []), {"role": "user", "content": question}], "stream": stream}
+    res = client.post(route, json=body, headers=headers)
+    assert res.status_code == 200, res.text
+    after = client.fake_llm.stream_calls if stream else client.fake_llm.chat_calls
+    prompt = [(m.role, m.content) for m in after[-1]["messages"]] if len(after) > calls else None
+    spans = sorted((s.name, _pinned(json.dumps(dict(s.attributes or {}), sort_keys=True, default=str)))
+                   for s in exporter.get_finished_spans())
+    return (res.status_code, sorted((k, _pinned(v)) for k, v in res.headers.items()),
+            _pinned(res.text), prompt, [_pinned(r.getMessage()) for r in caplog.records], spans)
+
+
+@pytest.mark.parametrize("route", ["/v1/chat", "/v1/chat/completions", "/v1/answer"])
+@pytest.mark.parametrize("stream", [False, True])
+def test_zos_request_without_the_pipe_secret_is_byte_identical_to_reads_off(
+    zos, monkeypatch, caplog, route, stream
+):
+    """ADR-0012 D3(e), #1400: with reads on, a request without the docs
+    Pipe's secret (missing, wrong, empty, non-ASCII, oversized or duplicated)
+    or without exactly one well-formed audit tag gets the reads-off turn byte
+    for byte: response headers and body, the model's prompt, every log line
+    and every span. Also in a chat whose history carries the observation
+    marker (no history notice, no response field). No FTP logon, and neither
+    secret value appears anywhere."""
+    import logging
+    import time
+    import uuid
+
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    from mainframe_rag.agent import answer_core, live_state
+
+    provider, exporter = TracerProvider(), InMemorySpanExporter()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    for module in (app_mod, answer_core, live_state):
+        monkeypatch.setattr(module, "tracer", provider.get_tracer("test"))
+    monkeypatch.setattr(uuid, "uuid4", lambda: uuid.UUID(int=7))
+    monkeypatch.setattr(time, "time", lambda: 1_790_000_000.0)
+    caplog.set_level(logging.DEBUG)
+    cases = [(_ZOS_QUESTION, None)]
+    if route != "/v1/answer":
+        cases.append(("What is IEA500I?", _MARKED))
+    for question, history in cases:
+        baseline = None
+        for name, headers in _BYPASS_HEADERS.items():
+            monkeypatch.setattr(app_mod.settings, "zowe_mcp_enabled", False)
+            off = _docs_turn(zos, caplog, exporter, route, stream, question, history, headers)
+            # Reads off, the headers change nothing either (the main behaviour).
+            baseline = off if baseline is None else baseline
+            assert off == baseline, name
+            monkeypatch.setattr(app_mod.settings, "zowe_mcp_enabled", True)
+            bypass = _docs_turn(zos, caplog, exporter, route, stream, question, history, headers)
+            assert bypass == off, name
+            seen = json.dumps(bypass, default=str)
+            assert _PIPE_SECRET not in seen and "w" * 40 not in seen, name
+            assert "zos_observation" not in seen and "feedback_suppressed" not in seen, name
+    assert zos.ftp.logons == 0
+    # The same process still reads for the Pipe (the next ordinary operation).
+    authorized = _docs_turn(zos, caplog, exporter, route, stream, _ZOS_QUESTION, None,
+                            [(k.lower().encode(), v.encode()) for k, v in _PIPE_HEADERS.items()])
+    assert _ZOS_NOTICE in authorized[2] and zos.ftp.logons == 1
+    assert _PIPE_SECRET not in json.dumps(authorized, default=str)
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_zos_refused_request_then_pipe_request_reads_and_then_an_ordinary_turn(zos, stream):
+    """Lifecycle on one process (#1400): a refused (bypass) request leaves
+    nothing behind. The Pipe's next request reads normally, a later bypass
+    with the same question still reads nothing, and an ordinary question
+    is answered and recorded as usual."""
+    text, final = _ask(zos, _ZOS_QUESTION, stream, headers={"X-Zos-Audit-Tag": _PIPE_TAG})
+    assert text.startswith("Follow the recovery procedure") and "zos_observation" not in final
+    assert zos.ftp.logons == 0 and [r.query for r in zos.feedback.records] == [_ZOS_QUESTION]
+    text, final = _ask(zos, _ZOS_QUESTION, stream)
+    assert text.startswith(_ZOS_NOTICE + "\n\n") and final["zos_observation"]["outcome"] == "complete"
+    assert _retrs(zos) == ["RETR 'SYS1.PARMLIB'(IEASYS00)"] and len(zos.feedback.records) == 1
+    text, final = _ask(zos, _ZOS_QUESTION, stream,
+                       headers={"X-Zos-Pipe-Secret": "w" * 40, "X-Zos-Audit-Tag": _PIPE_TAG})
+    assert text.startswith("Follow the recovery procedure") and len(_retrs(zos)) == 1
+    text, final = _ask(zos, "What is IEA500I?", stream)
+    assert text.startswith("Follow the recovery procedure")
+    assert not {"zos_observation", "feedback_suppressed"} & set(final)
+    assert [r.query for r in zos.feedback.records] == [_ZOS_QUESTION, _ZOS_QUESTION, "What is IEA500I?"]
+
+
+@pytest.mark.parametrize("secret", [None, "", "   ", "s" * 31, "s" * 31 + "!", "s" * 32 + " extra"])
+def test_zos_reads_on_without_a_usable_agent_secret_never_read(zos, monkeypatch, caplog, secret):
+    """Fail closed (#1400): reads on but no usable configured secret (unset,
+    blank, short, outside A-Z a-z 0-9 _ -) plans no read for any request,
+    the Pipe's included, and says nothing about it in the logs."""
+    import logging
+
+    monkeypatch.setattr(app_mod.settings, "zowe_mcp_pipe_secret", secret)
+    caplog.set_level(logging.DEBUG)
+    # The caller presents the configured value itself (or the Pipe's when blank).
+    text, final = _ask(zos, _ZOS_QUESTION, False,
+                       headers={"X-Zos-Pipe-Secret": (secret or "").strip() or _PIPE_SECRET,
+                                "X-Zos-Audit-Tag": _PIPE_TAG})
+    assert text.startswith("Follow the recovery procedure") and "zos_observation" not in final
+    assert zos.ftp.logons == 0 and "live_fetch" not in caplog.text
+    assert "secret" not in caplog.text.lower()
 
 
 @pytest.mark.parametrize("stream", [False, True])

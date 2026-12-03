@@ -8,6 +8,7 @@ Tests pipeline.sh in dry-run mode against hermetic stubs:
 """
 
 
+import hashlib
 import os
 import shutil
 
@@ -220,9 +221,14 @@ def test_pipeline_refuses_a_legacy_collection_at_validation_before_any_change(pi
     at stage 1, before the registry load and every cluster change."""
     from tests.helpers_airgap import FakeQdrant
 
+    # #1301: validate reads the Secret keys and the OpenObserve credentials deploy
+    # reads before the stored layout; this namespace has them. Helm stays the
+    # fixture's rendering Helm (validate renders the release), logging its verbs.
     recording = r"""#!/bin/sh
 printf '%s\n' "$0 $*" >> "$TOOL_LOG"
 case "$*" in
+  *'get secret openobserve-credentials '*'jsonpath='*) printf '%s' VGVzdC1wYXNzMQ== ;;
+  *'go-template='*) echo present ;;
   *'get statefulset/qdrant '*) echo statefulset.apps/qdrant ;;
   *'exec -i deploy/rag-agent -- python3 -c '*)
     while [ "$1" != "--" ]; do shift; done; shift
@@ -230,14 +236,15 @@ case "$*" in
 esac
 exit 0
 """
-    for name in ("skopeo", "helm", "kubectl", "oc"):
+    for name in ("skopeo", "kubectl", "oc"):
         write_stub(pipe_tree / "bin" / name, recording)
     qdrant = FakeQdrant()
+    helm_log = pipe_tree / "helm.log"
     try:
         qdrant.add_collection("mainframe_manuals", [{"id": 1, "vector": {"dense": [0.0] * 4}}])
         log = pipe_tree / "tool.log"
         r = _run_pipeline(pipe_tree, extra_env={
-            "AIRGAP_DRYRUN": "0", "TOOL_LOG": str(log),
+            "AIRGAP_DRYRUN": "0", "TOOL_LOG": str(log), "HELM_LOG": str(helm_log),
             "FAKE_QDRANT_URL": qdrant.url, "FAKE_READ_KEY": FakeQdrant.READ_KEY})
     finally:
         qdrant.close()
@@ -247,6 +254,9 @@ exit 0
     calls = log.read_text()
     assert "skopeo copy" not in calls and " upgrade " not in calls
     assert " apply " not in calls and " delete " not in calls and " create " not in calls
+    helm_verbs = {line for line in helm_log.read_text().splitlines()
+                  if line in ("version", "lint", "template", "upgrade", "install", "uninstall", "rollback")}
+    assert helm_verbs <= {"version", "lint", "template"}, helm_verbs
 
 
 def test_pipeline_refuses_a_d53595e_shaped_env_before_stage_one(pipe_tree):
@@ -652,8 +662,13 @@ def _gap_pipeline_tree(pipe_tree, airgap_env: str, *, dryrun: bool):
     copy_gap_tools(pipe_tree)
     write_git_identity_stub(pipe_tree, IMAGE_SHA)
     log = pipe_tree / "tool.log"
+    # #1301: stage 1 (validate) reads the Secret keys and the OpenObserve
+    # credentials deploy reads; the namespace has them, so a run reaches the
+    # stage this test is about.
     recording = ('#!/bin/sh\nprintf \'%s %s\\n\' "${0##*/}" "$*" >> "$TOOL_LOG"\n'
-                 '[ "$*" = \'config current-context\' ] && echo rehearsal-ctx\nexit 0\n')
+                 '[ "$*" = \'config current-context\' ] && echo rehearsal-ctx\n'
+                 'case "$*" in *"get secret openobserve-credentials "*jsonpath=*) printf %s VGVzdC1wYXNzMQ== ;;\n'
+                 '  *go-template=*) echo present ;; esac\nexit 0\n')
     for name in ("kubectl", "oc"):
         write_stub(pipe_tree / "bin" / name, recording)
     if dryrun:
@@ -674,8 +689,12 @@ def _gap_pipeline_tree(pipe_tree, airgap_env: str, *, dryrun: bool):
         _make_artifacts(artdir, sha=IMAGE_SHA)
         shutil.copy(gap_release_key(), artdir / "signing.key")
         (artdir / "sneakernet-signing.pub").unlink()
+        # The packed MANIFEST binds the vendored chart (deploy's preflight, run by
+        # stage 1 since #1301), as pack.sh writes it.
+        chart_sha = hashlib.sha256(next((pipe_tree / "charts").glob("qdrant-*.tgz")).read_bytes()).hexdigest()
         _edit_manifest_and_resign(artdir, lambda text: text.replace("origin: upstream\n",
-                                                                    "origin: gap\n" + GAP_MANIFEST_LINES))
+                                                                    "origin: gap\n" + GAP_MANIFEST_LINES)
+                                  + f"chart_sha256: {chart_sha}\n")
         copy_task_tools(pipe_tree)
         write_stub(pipe_tree / "bin" / "skopeo", STUB_SKOPEO)
     identity = release_identity(pipe_tree / "dist")

@@ -618,7 +618,8 @@ class TaskContractsTests(unittest.TestCase):
                    "scripts/devkit/issue_snapshot.py", "scripts/extension_surface.py",
                    "scripts/gitlab_lanes.py", "scripts/release_archive.py",
                    "scripts/gap/ci_status.py", "scripts/gap/release.py",
-                   "scripts/gap/allowlist.py", "scripts/gap/sign_vault.py"]
+                   "scripts/gap/allowlist.py", "scripts/gap/sign_vault.py",
+                   "scripts/gap/image_layers.py"]
         self.assertEqual(staged, [
             ["-m", "ruff", "check", "src", "tests", *scripts],
             ["-m", "mypy", "src"],

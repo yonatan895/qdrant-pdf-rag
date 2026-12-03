@@ -287,6 +287,13 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.zosRead.auditKey.secretName }}
                   key: {{ .Values.zosRead.auditKey.key }}
+            # #1400: the secret the Pipe sends as X-Zos-Pipe-Secret; the agent
+            # plans no read without it (the same Secret the agent references).
+            - name: RAG_ZOS_PIPE_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.zosRead.pipeSecret.secretName }}
+                  key: pipe-secret
             {{- end }}
             {{- if include "mainframe-rag.chatImages" . }}
             # Pasted images in temporary chats (#1287, ADR-0007 V1/V2): the
