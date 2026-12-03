@@ -1,14 +1,8 @@
 """Trace conformance of the real ingest run against tests/specs/doc_completion.py.
 
-A recorder wraps the storage writes, sidecar writes and ledger append and projects one tracked path's
-stored state after each event. A change must be the acting actor's silent steps plus one step whose
-target equals it, or whose source and target bracket it atom by atom and later events complete (merged
-u1/u2 writes, clone, cutover; their write order is owned by tests/specs/conformance.py). Faults are
-declared via ``Conformance.inject``, never inferred; only ``KeyboardInterrupt`` takes a crash step.
-Revisions are numbered by first observation of the file's bytes; FULL is the chunk count
-``_upsert_one`` was given; an ``error`` record's sha256 and run state, seal guard, inputs, the
-previous build, snapshots, receipts and content are not projected.
-"""
+Each recorded write must be the actor's silent steps plus one model step, exact or bracketing
+(merged writes, completed by later events). Faults are declared via ``Conformance.inject``;
+only ``KeyboardInterrupt`` is a crash. Revisions are numbered by first observation of the bytes."""
 
 from __future__ import annotations
 
@@ -91,7 +85,7 @@ class Storage:
     alias: str
     progress: Path
     corpus: Path
-    tracked: str  # file name of the tracked document in the corpus
+    tracked: str
     shas: list[str] = field(default_factory=list)  # revision index -> sha256 of the file bytes
     revs: dict[str, int] = field(default_factory=dict)  # source_rev -> revision index
     chunks: dict[int, int] = field(default_factory=dict)  # revision index -> chunk count

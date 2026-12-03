@@ -79,7 +79,6 @@ def test_base_contract_with_independent_controls():
         "REQUEST_QUEUE_WAIT_S": "30",
         "REQUEST_MAX_BODY_BYTES": "25165824",  # chart default
         "REQUEST_BODY_BUDGET_BYTES": "134217728",
-        # glibc allocator
         "MALLOC_ARENA_MAX": "2",
         "MALLOC_TRIM_THRESHOLD_": "131072",
         "MALLOC_MMAP_THRESHOLD_": "131072",
@@ -385,9 +384,8 @@ def test_ingest_job_contract_maintenance_with_tricky_revision():
         assert env["SSL_CERT_FILE"]["value"] == "/etc/gateway-ca/ca-bundle.crt"
 
 def test_rerank_enabled_without_base_url_falls_back():
-    """Empty RERANK_BASE_URL with rerank on is valid: HttpReranker falls back
-    to the embedding URL (retrieve/rerank.py). The chart must preserve the
-    bare render, not reject it."""
+    """HttpReranker falls back to the embedding URL (retrieve/rerank.py), so the chart
+    must render an empty RERANK_BASE_URL, not reject it."""
     new = run_new_template({'models': {'rerank': {'enabled': True, 'baseUrl': '', 'model': 'my-reranker'}}})
     for docs in (new,):
         env = env_map(docs["Deployment", "rag-agent"])
@@ -396,9 +394,7 @@ def test_rerank_enabled_without_base_url_falls_back():
 
 @pytest.mark.parametrize("authorize", [False, True])
 def test_ingest_job_renders_authorize_from_catalog_only_when_set(authorize):
-    """`ingest.authorizeFromCatalog` renders
-    `--authorize-from-catalog` after the retirements; the default renders
-    no flag."""
+    """`--authorize-from-catalog` renders after the retirements."""
     ingest = {"corpusPVC": "corpus-pvc", "retireDocs": ["SA22-0000-00@ibm|zos|2.5|abc"]}
     if authorize:
         ingest["authorizeFromCatalog"] = True
@@ -420,8 +416,7 @@ def test_ingest_job_renders_authorize_from_catalog_only_when_set(authorize):
 
 
 def test_authorize_from_catalog_without_retire_docs_is_refused_at_render():
-    """The flag alone is refused by the chart (schema
-    and template), so a hand-written values file cannot render it either."""
+    """Refused by both schema and template, so a hand-written values file cannot render it."""
     values = base_values()
     values["ingest"].update({"enabled": True, "corpusPVC": "c", "authorizeFromCatalog": True})
     r = _helm_template_with_values(values)
@@ -581,7 +576,6 @@ def test_chat_images_on_reaches_the_pod_settings_and_unset_renders_nothing(monke
 def test_selection_and_expansion_off_reach_the_pod_settings_and_unset_renders_nothing(
     monkeypatch, field, environment, setting
 ):
-    """Both stages default on; false crosses the chart into Settings."""
     from mainframe_rag.config import Settings
 
     default = env_map(run_new_template({})["Deployment", "rag-agent"])
@@ -593,8 +587,6 @@ def test_selection_and_expansion_off_reach_the_pod_settings_and_unset_renders_no
 
 
 def test_chat_history_limits_are_optional_pod_inputs_bounded_like_settings():
-    """Unset renders no variable; the schema bounds are exactly the Settings bounds,
-    so a value the chart accepts the pod accepts."""
     from mainframe_rag.config import Settings
 
     default = env_map(run_new_template({})["Deployment", "rag-agent"])
@@ -635,8 +627,7 @@ def test_window_bounds_are_the_settings_bounds_everywhere():
 
 
 def test_direct_chart_refuses_condense_and_anchor_together():
-    """A direct Helm caller cannot render both follow-up modes;
-    either one alone, or anchoring with condensation explicitly off, renders."""
+    """Either mode alone, or anchoring with condensation explicitly off, renders."""
     result = _helm_template_with_values(set_path(set_path(
         base_values(), "models.reasoning.condenseEnabled", True), "models.reasoning.followupAnchorEnabled", True))
     assert result.returncode != 0
@@ -699,7 +690,6 @@ def test_model_request_arguments_reach_the_pod_as_settings_accept_them():
     ({}, "template"),
 ], ids=str)
 def test_direct_chart_refuses_model_request_arguments_the_application_refuses(extra, transport):
-    """The schema refuses at render what Settings would refuse at startup."""
     from pydantic import ValidationError
 
     from mainframe_rag.config import Settings
@@ -718,9 +708,8 @@ def test_direct_chart_refuses_model_request_arguments_the_application_refuses(ex
 
 
 def test_token_count_source_reaches_the_pod_as_settings_accept_it():
-    """Unset renders no LLM_TOKEN_COUNT_SOURCE, so the default pod
-    keeps the Settings default; each schema value renders verbatim and
-    round-trips through Settings; the schema enum is exactly the application's."""
+    """Unset renders nothing (the Settings default applies); each schema value round-trips
+    through Settings, and the schema enum is exactly the application's."""
     from pydantic import ValidationError
 
     from mainframe_rag.config import TOKEN_COUNT_SOURCES, Settings
@@ -985,12 +974,9 @@ def _route_values(**extra):
 
 
 def policy_allows(policy, source_ns, ns_labels, port, pod_labels=None, release_ns="ns"):
-    """Independent re-implementation of NetworkPolicy ingress semantics for one
-    pod of `source_ns` reaching a pod of `release_ns` on TCP `port` (peers
-    within one rule are OR-ed; a rule's ports must also match). A podSelector
-    peer matches pods of the release namespace, a namespaceSelector peer any pod
-    of a matching namespace. It checks the rendered object's meaning;
-    enforcement is the CNI's and stays site evidence."""
+    """Independent model of NetworkPolicy ingress: may a pod of `source_ns` reach a pod of
+    `release_ns` on TCP `port`? Peers in a rule are OR-ed and its ports must match; this
+    checks the rendered meaning, not CNI enforcement."""
     pod_labels = pod_labels or {}
     for rule in policy["spec"]["ingress"]:
         if port not in {p["port"] for p in rule["ports"] if p["protocol"] == "TCP"}:
@@ -1146,7 +1132,6 @@ def test_generations_mode_refuses_invalid_selection(mutate, needle):
 
 
 def test_generations_mode_renders_data_disposal_arguments_one_per_item():
-    """The data disposal the launcher runs (after its reader stop) renders as Job "generations" with each argument kept whole."""
     args = ["dispose", "--progress", "/work/inventory.jsonl", "--build-id", "aaaaaaaa-0000-4000-8000-000000000001",
             "--execute", "--plan-digest", "ab" * 32, "--recovery-ref", "CHG-1373", "--operator", "site-op",
             "--readers-stopped", "2026-12-02T10:00:00Z"]
@@ -1529,8 +1514,6 @@ def test_openwebui_ci_site_inputs_render_the_front_end_and_stay_fake():
 
 
 def test_openwebui_enabled_adds_its_objects_and_leaves_the_rest_unchanged(owui_chart):
-    """Enabling adds exactly the front-end set; agent, console, feedback and
-    backend objects are identical (no agent behaviour change)."""
     on = _owui(owui_chart)
     default = run_new_template({}, chart=owui_chart)
     assert set(on) - set(default) == OWUI_KEYS
@@ -1726,11 +1709,9 @@ CA_TRUST_ENV = {"SSL_CERT_FILE", "REQUESTS_CA_BUNDLE"}
 
 
 def test_openwebui_idp_ca_bundle_is_optional_and_adds_only_its_trust(owui_chart):
-    """A public-CA IdP needs no bundle: the default render has no CA objects,
-    variables or init step. With a bundle, the IdP CA is a ConfigMap mounted
-    read-only into a hardened init step that writes the public stores the image
-    already trusts (OpenSSL's system bundle and certifi) plus the IdP CA into an
-    emptyDir, which the app mounts read-only and every HTTP client is pointed at."""
+    """With a bundle, a hardened init step writes the image's public stores (OpenSSL system
+    bundle, certifi) plus the IdP CA into an emptyDir the app mounts read-only and every
+    HTTP client points at; without one, no CA object, variable or init step renders."""
     plain = _owui(owui_chart)
     pod = plain["Deployment", "rag-openwebui"]["spec"]["template"]["spec"]
     assert "initContainers" not in pod
@@ -1944,9 +1925,8 @@ RATINGS_ON = {**FEEDBACK_ON, "openwebui": {"ratings": {"enabled": True}}}
 
 
 def _ratings_shipped(docs) -> bool:
-    """Whether a render carries ratings, by every surface the switch drives:
-    the Action in the Pipe ConfigMap, the answer reference in the pod and the
-    proxy allow-list."""
+    """Whether a render carries ratings on every surface the switch drives: the Pipe
+    ConfigMap Action, the pod's answer reference and the proxy allow-list."""
     surfaces = (
         "rating_action.py" in docs["ConfigMap", "rag-openwebui-pipe"]["data"],
         "RAG_ANSWER_REFERENCE" in env_map(docs["Deployment", "rag-openwebui"], "openwebui"),
@@ -2142,10 +2122,9 @@ def test_openwebui_proxy_allow_list_admits_exactly_the_pilot_paths():
 
 
 def test_openwebui_proxy_admits_the_prompt_writes_only_from_the_pod_loopback():
-    """The chat `/` menu reads only GET /api/v1/prompts/ (already listed).
-    The shared-prompt installer runs in the pod and connects from 127.0.0.1; its
-    list/create/update/toggle/delete calls are admitted for that source only, so
-    no Route client (users or the admin UI) reaches a prompt write."""
+    """The shared-prompt installer runs in the pod and connects from 127.0.0.1; prompt
+    writes are admitted for that source only, so no Route client reaches one (the chat
+    `/` menu reads only GET /api/v1/prompts/, already listed)."""
     assert _proxy_admits(ROUTE_PEER, "/api/v1/prompts/")
     for path in INSTALLER_PROMPT_PATHS:
         assert _proxy_admits("127.0.0.1", path), path
@@ -2156,11 +2135,9 @@ def test_openwebui_proxy_admits_the_prompt_writes_only_from_the_pod_loopback():
 
 
 def test_openwebui_proxy_config_matches_the_decoded_uri_and_forwards_the_original_uri():
-    """ADR-0007 E1: nginx decides on its
-    decoded, normalised $uri; the request line is forwarded to uvicorn as the
-    client sent it, so both see the same path; everything else is a fixed 403.
-    Checked on the default render (one location); the chat-images location
-    is pinned to repeat it by the next test."""
+    """ADR-0007 E1: nginx decides on its decoded, normalised $uri and forwards the request
+    line unchanged, so nginx and uvicorn see the same path; anything else is a fixed 403.
+    Checked on the default render's one location."""
     import re
     conf = _proxy_conf_rendered(ratings=True, images=False)
     assert re.search(r"^\s*merge_slashes\s+on;", conf, re.MULTILINE)
@@ -2176,7 +2153,7 @@ def test_openwebui_proxy_config_matches_the_decoded_uri_and_forwards_the_origina
     # The check precedes the proxy_pass inside the one location.
     assert conf.index("$owui_allowed = 0") < conf.index("proxy_pass http://")
     assert len(re.findall(r"^\s*location\b", conf, re.MULTILINE)) == 1
-    # No request content in logs (S4): the access log is off.
+    # No request content in logs (ADR-0007 S4): the access log is off.
     assert re.search(r"^\s*access_log\s+off;", conf, re.MULTILINE)
     # Streaming and socket.io upgrade.
     for needle in ("proxy_http_version 1.1;", "proxy_buffering off;", "$http_upgrade", "ssl_protocols TLSv1.2 TLSv1.3;"):
@@ -2286,11 +2263,9 @@ IMAGES_ON = {"models": {"reasoning": {"chatImagesEnabled": True}}}
 @pytest.mark.parametrize("images", [False, True], ids=["images-off", "images-on"])
 @pytest.mark.parametrize("ratings", [False, True], ids=["ratings-off", "ratings-on"])
 def test_openwebui_proxy_configmap_carries_the_repository_config(owui_chart, ratings, images):
-    """Ratings and chat images on: the repository file verbatim. Ratings off
-    (the default without the feedback store): no rating Action block, so no
-    /api/chat/actions path is admitted (ADR-0007 E1). Images off (the default): no
-    completions location, so every body keeps the 1m cap. The pod's proxy
-    checksum follows the rendered text."""
+    """Ratings and images on: the repository file verbatim. Ratings off: no rating Action
+    block, so no /api/chat/actions path is admitted (ADR-0007 E1); images off: no
+    completions location, so every body keeps the 1m cap. The proxy checksum follows."""
     extra = {**(RATINGS_ON if ratings else {}), **(IMAGES_ON if images else {})}
     docs = _owui(owui_chart, extra)
     cm = docs["ConfigMap", "rag-openwebui-proxy"]
@@ -2330,10 +2305,9 @@ def test_openwebui_chat_images_off_declares_the_models_not_vision_capable(owui_c
 
 
 def test_openwebui_chat_images_on_sets_the_caps_banner_and_pipe_switch(owui_chart):
-    """On, the Pipe switch, the browser caps and one banner replace the
-    model default; the agent gets CHAT_IMAGES_ENABLED. The browser caps equal
-    the agent's Settings defaults, so a paste the browser admits is one the
-    agent admits (as the Pipe's MAX_BODY_CHARS is pinned to its Settings)."""
+    """The Pipe switch, browser caps and one banner replace the model default and the agent
+    gets CHAT_IMAGES_ENABLED. The browser caps equal the agent's Settings defaults, so a
+    paste the browser admits is one the agent admits."""
     from mainframe_rag.config import Settings
 
     docs = _owui(owui_chart, IMAGES_ON)
@@ -2404,7 +2378,6 @@ def test_openwebui_chat_sharing_and_temporary_chats_are_site_values_off_by_defau
 
 
 def test_openwebui_refuses_to_enable_without_the_repository_docs_pipe(tmp_path):
-    """A chart without the Pipe file fails closed when enabled."""
     import shutil
     chart = tmp_path / "chart"
     shutil.copytree(CHART, chart)
@@ -2480,7 +2453,6 @@ def test_openwebui_requires_the_namespace_service_ca(owui_chart):
 
 
 def test_default_chart_carries_medium_effort_matching_settings():
-    """The chart sets the shipped effort explicitly; it must equal the Settings default."""
     from mainframe_rag.config import Settings
 
     pod = env_map(run_new_template({})["Deployment", "rag-agent"])
@@ -2533,7 +2505,6 @@ def test_chart_ships_admission_4_4_30_and_reaches_settings(monkeypatch):
 
 
 def test_chart_admission_overrides_propagate_and_zero_is_retained():
-    """An operator value wins over the chart default; explicit zero is retained."""
     chosen = env_map(run_new_template(
         {"requestMaxConcurrent": 8, "requestQueueMax": 3, "requestQueueWaitSeconds": 2.5},
     )["Deployment", "rag-agent"])
@@ -2590,7 +2561,6 @@ def test_chart_body_bounds_render_exact_integers_and_reach_settings(monkeypatch)
 
 
 def test_body_bounds_are_the_settings_bounds():
-    """The chart schema accepts exactly the Settings range for both byte bounds."""
     from mainframe_rag.config import Settings
 
     schema = json.loads((CHART / "values.schema.json").read_text())["properties"]
@@ -2660,10 +2630,9 @@ def test_default_render_is_openobserve_only():
 
 
 def test_openobserve_vanilla_kubernetes_identity_is_opt_in():
-    """The OpenObserve image runs as root (User 0): restricted-v2 assigns a UID on
-    OpenShift, plain Kubernetes (Kind) needs one pinned non-root id for the pod,
-    with fsGroup so /data is writable. otelcol's image already runs as 10001, so
-    it never pins an identity."""
+    """The OpenObserve image runs as root: OpenShift's restricted-v2 assigns a UID, plain
+    Kubernetes (Kind) needs a pinned non-root id with fsGroup so /data is writable.
+    otelcol's image already runs as 10001 and never pins one."""
     default = run_new_template({})
     pod = default["Deployment", "openobserve"]["spec"]["template"]["spec"]["securityContext"]
     assert not {"runAsUser", "runAsGroup", "fsGroup"} & set(pod)
@@ -2894,10 +2863,9 @@ ROLE_BASELINE_REFUSAL = (
     ("allowedRoles", "staff,signed-in"), ("adminRoles", "signed-in"), ("adminRoles", "docs-admins,*"),
 ])
 def test_openwebui_refuses_role_lists_that_would_admit_every_signed_in_user(owui_chart, key, bad):
-    """Revocation through the IdP needs a roles claim on every
-    sign-in, so AD FS issues the baseline value signed-in to every user
-    (docs/deploy.md). A role list containing it, or *, would admit everyone the
-    IdP authenticates and make removal from the role groups revoke nothing."""
+    """AD FS issues the baseline role signed-in to every user so IdP revocation works
+    (docs/deploy.md); a role list containing it, or *, would admit everyone the IdP
+    authenticates and make removal from the role groups revoke nothing."""
     values = _owui_values()
     values["openwebui"]["oidc"][key] = bad
     r = _helm_template_with_values(values, chart=owui_chart)
@@ -2915,10 +2883,9 @@ def test_openwebui_keeps_the_raw_id_token_out_of_browser_cookies(owui_chart):
 
 
 def test_openwebui_group_roles_render_domain_qualified_names_verbatim(owui_chart):
-    r"""With an IdP rule form that offers only LDAP-attribute rules, the roles
-    claim is the tokenGroups claim and the role lists are DOMAIN\group names. The
-    schema pattern accepts the backslash, and Helm's quote keeps it: the pod gets
-    the exact value Open WebUI compares, case-sensitively, with the claim values."""
+    r"""With LDAP-attribute-only IdP rules the roles claim is tokenGroups and role lists are
+    DOMAIN\group names; the schema accepts the backslash and Helm's quote keeps it, so the
+    pod gets the exact value Open WebUI compares case-sensitively."""
     oidc = {**OWUI_ON["openwebui"]["oidc"], "groupClaim": "groups", "rolesClaim": "groups",
             "allowedRoles": "CORP\\docs-users,CORP\\docs-readers",
             "adminRoles": "CORP\\docs-admins"}
@@ -3088,10 +3055,9 @@ def test_splunk_gateway_config_change_rolls_the_pod(owui_chart):
 
 
 def test_open_webui_registers_the_gateway_for_the_team_model_bearer(owui_chart):
-    """TD1/TD3/TD8 environment: one LiteLLM connection limited to the reasoning
-    model with Open WebUI's own key (ADR-0014 D6), the gateway as an MCP tool
-    server whose bearer key comes from the Secret through kubelet expansion,
-    granted to the team group by id, task model empty, tools off."""
+    """ADR-0010 TD1/TD3/TD8: one LiteLLM connection limited to the reasoning model with Open
+    WebUI's own key (ADR-0014 D6); the gateway as an MCP tool server, bearer from the Secret
+    via kubelet expansion, granted to the team group by id; task model empty, tools off."""
     docs = _splunk(owui_chart)
     dep = docs["Deployment", "rag-openwebui"]
     env = env_map(dep, "openwebui")
@@ -3302,9 +3268,8 @@ def test_splunk_gateway_refuses_inputs_that_do_not_fit_the_render(owui_chart, pa
 
 
 def test_the_shipped_example_configuration_fits_the_chart(owui_chart):
-    """deploy/gateways/splunk-gateway.example.json (the site's starting point,
-    loaded by the gateway in tests/test_gateway_splunk.py) passes the chart's
-    checks unchanged and reaches the ConfigMap byte for byte."""
+    """deploy/gateways/splunk-gateway.example.json (also loaded in test_gateway_splunk.py)
+    passes the chart's checks unchanged and reaches the ConfigMap byte for byte."""
     text = (REPO / "deploy" / "gateways" / "splunk-gateway.example.json").read_text(encoding="utf-8")
     docs = _splunk(owui_chart, "oidc", {"config": text})
     assert docs["ConfigMap", "rag-splunk-gateway"]["data"]["config.json"] == text

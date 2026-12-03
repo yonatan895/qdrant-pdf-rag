@@ -2,8 +2,7 @@
 
 The fixed model holds every property except pinned expected violations and reaches every witness;
 each Broken flag is caught by exactly its named property plus declared consequences. Practice:
-tests/specs/__init__.py; checker self-tests: tests/test_specs_publication.py.
-"""
+tests/specs/__init__.py; checker self-tests: tests/test_specs_publication.py."""
 
 from __future__ import annotations
 

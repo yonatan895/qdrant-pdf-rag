@@ -960,8 +960,7 @@ def test_migration_scope_proof_blocks_unmarked_point_on_real_server(
 def test_revision_less_point_refuses_without_deletion_on_real_server(
     qdrant_url, corpus, tmp_path, monkeypatch
 ):
-    """Pre-revision data is unsupported (no legacy bridge): the point survives byte-for-byte and
-    the alias does not move."""
+    """The point survives byte-for-byte and the alias does not move."""
     from qdrant_client import QdrantClient, models
 
     from mainframe_rag.config import HASH_EMBED_DIM, Settings
@@ -1771,10 +1770,9 @@ def test_publication_and_disposal_conform_to_the_model_on_real_server(qdrant_url
 
 
 def test_document_completion_conforms_to_the_model_on_real_server(qdrant_url, tmp_path, monkeypatch):
-    """The per-document completion traces on the pinned server, recorded by
-    tests/specs/completion_conformance.py: an edit and its cutover, a crash
-    after the lineage delete and the reruns that recover, then a dry run and
-    the ordinary runs that still replace the published revision."""
+    """Traces recorded by tests/specs/completion_conformance.py: an edit and its
+    cutover, a crash after the lineage delete and the recovering reruns, then a
+    dry run and the ordinary runs that still replace the published revision."""
     from concurrent.futures import ThreadPoolExecutor
 
     from qdrant_client import QdrantClient

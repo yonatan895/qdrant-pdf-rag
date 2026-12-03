@@ -505,7 +505,7 @@ def dispose_data(
                 "source_catalog": receipt.get("source_catalog"), "data_points": g.points,
                 "snapshots": plan["snapshots"], "keep": plan["keep"],
                 "readers_stopped_at": readers_stopped, "recovery_ref": recovery_ref,
-                "operator": operator or default_operator(), "plan_digest": digest,  # who planned and started it
+                "operator": operator or default_operator(), "plan_digest": digest,
                 "tool_release": os.environ.get("IMAGE_SHA", "").strip() or None,
                 "created_at": _iso(datetime.now(UTC).timestamp()), "retired_at": None, "completion": None,
             }

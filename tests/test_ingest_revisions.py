@@ -89,9 +89,8 @@ def fake_point_rev(fake, collection, pid):
 
 @pytest.mark.parametrize("first", ["a", "b"])
 def test_two_vendors_coexist_either_order(monkeypatch, first):
-    """Distinct revisions never delete each other merely because
-    the printed doc_id matches — in either ingest order, with no lineage
-    (separate runs / fresh inventory)."""
+    """Revisions sharing a printed doc_id never delete each other without
+    lineage (separate runs, fresh inventory)."""
     settings = _settings()
     fake = RevisionFake()
     order = ["a", "b"] if first == "a" else ["b", "a"]
@@ -117,10 +116,8 @@ def test_two_vendors_coexist_either_order(monkeypatch, first):
     # Same printed family key on both (citations / family search intact).
     for p in fake._points[coll]:
         assert (p.payload or {})["doc_id"] == "reference"
-    # Independent verification per revision.
     assert _complete(settings, fake, "reference", SHA_A1, REV_A)
     assert _complete(settings, fake, "reference", SHA_B1, REV_B)
-    # Independent markers with distinct point ids.
     name = completion_collection_name(settings)
     markers = fake._points.get(name, [])
     assert len(markers) == 2
@@ -136,8 +133,7 @@ def test_two_vendors_coexist_either_order(monkeypatch, first):
 
 
 def test_update_one_revision_leaves_other_untouched(monkeypatch):
-    """Refreshing A by lineage replaces exactly A's points and
-    markers; B's ids, content, and completion are byte-identical."""
+    """B's ids, content and completion stay byte-identical."""
     settings = _settings()
     fake = RevisionFake()
     coll = settings.qdrant_collection
@@ -182,10 +178,9 @@ def test_update_one_revision_leaves_other_untouched(monkeypatch):
 
 
 def test_lineage_replaces_a_revision_printed_under_another_doc_id(monkeypatch):
-    """Lineage is the path's previous source revision,
-    independent of the printed doc_id. A reissue that prints a new form
-    number deletes exactly that revision, points and markers, and leaves a
-    coexisting revision of the old document untouched."""
+    """Lineage is the path's previous source revision, independent of the
+    printed doc_id: exactly its points and markers go, and a coexisting
+    revision of the old document stays."""
     settings = _settings()
     fake = RevisionFake()
     coll = settings.qdrant_collection
@@ -282,10 +277,9 @@ def test_crash_residue_without_completion_is_swept(monkeypatch):
 
 
 def test_swept_residue_revision_takes_its_markers(monkeypatch):
-    """A sibling whose marker no longer verifies (a point
-    is missing) is residue and is swept. Its markers go with its points, so
-    the sweep never leaves a zero-point marker behind to block a later
-    representation migration."""
+    """A sibling whose marker no longer verifies (a point is missing) is
+    residue; its markers go with its points, so no zero-point marker is left
+    to block a later representation migration."""
     settings = _settings()
     fake = RevisionFake()
     coll = settings.qdrant_collection
@@ -335,10 +329,9 @@ def _sourceless_marker(settings, chunks, sha):
 
 @pytest.mark.parametrize("history", ["sole", "with-marker", "beside-named"])
 def test_sourceless_points_refuse_refresh_without_mutation(monkeypatch, history):
-    """Pre-revision points are unsupported: whether they are the sole history,
-    carry a matching sourceless marker (no lazy skip) or sit beside a named
-    revision, the refresh refuses before any delete or upsert. The report
-    names the document only — no point text or filesystem detail."""
+    """Pre-revision points (sole history, matching sourceless marker, or beside a
+    named revision) refuse the refresh before any delete or upsert; the report
+    names the document only, no point text or filesystem detail."""
     settings = _settings()
     fake = RevisionFake()
     coll = settings.qdrant_collection
@@ -387,7 +380,6 @@ def test_plan_refresh_deletes_matrix(monkeypatch):
 
     settings = _settings()
     fake = RevisionFake()
-    # Empty store: nothing to delete.
     assert plan_refresh_deletes(fake, settings, "reference", REV_A, frozenset()) == set()
     _upsert_one(monkeypatch, fake, _parsed(sha=SHA_A1, vendor="vendor-a",
                 product="product-x", version="1.0"),
@@ -533,9 +525,8 @@ def test_foreign_target_marker_never_certifies_a_revision(monkeypatch):
 
 
 def test_triple_variant_refresh_retires_old_marker(monkeypatch):
-    """Same bytes+labels under another CLI triple: the same revision
-    re-certifies (points overwritten idempotently — same chunk ids), and
-    the refresh retires the previous triple's marker, so exactly one
+    """Same bytes+labels under another CLI triple re-certify the same revision
+    (same chunk ids) and retire the previous triple's marker, so exactly one
     marker certifies the revision at any time."""
     from mainframe_rag.ingest.completion import source_labels
 
@@ -587,10 +578,9 @@ def test_marker_listing_paginates_past_old_cap():
 
 
 def _keyword_matches(payload: dict, flt) -> bool:
-    """Qdrant keyword-filter semantics over one stored payload: MatchValue needs
-    equality, MatchAny membership (or any overlap for list payloads). The
-    retrieval doubles apply no filters, so the test evaluates the real built
-    filter against the real stored payloads."""
+    """Qdrant keyword-filter semantics: MatchValue needs equality, MatchAny
+    membership (or any overlap for list payloads). The retrieval doubles apply
+    no filters, so this evaluates the real built filter on stored payloads."""
     for cond in flt.must:
         assert isinstance(cond, models.FieldCondition), type(cond)
         value = (payload or {}).get(cond.key)
@@ -611,10 +601,9 @@ def _keyword_matches(payload: dict, flt) -> bool:
 
 
 def test_coexisting_revisions_filter_by_exact_product_version(monkeypatch):
-    """Two editions sharing one printed form identifier stay independently
-    retrievable with exact product/version filters, while the family filter
-    still sees both, and a stored point's payload formats to a valid family
-    citation."""
+    """Two editions sharing one printed form identifier are each retrievable by
+    exact product/version filters, the family filter sees both, and a stored
+    payload formats to a valid family citation."""
     from mainframe_rag.agent.cites import CITATION_LINE_RE
     from mainframe_rag.retrieve.filters import build_filter, parse_query
     from mainframe_rag.retrieve.query import format_citation
@@ -709,12 +698,9 @@ def _isolate_worker_state(monkeypatch, run_ingest) -> None:
 def _planned_and_published_revs(
     monkeypatch, root: Path, pdf: Path, progress: Path, *, labels=(None, None, None),
 ):
-    """The source revision the build path stores for `pdf`,
-    taken from its real producers (the planned task through `_parse_one`'s
-    inventory record and the stored point payload, never recomputed here), and
-    proof that publication derives the same key: retiring exactly that revision
-    while the file is still walked is a conflict. `labels` are the CLI
-    vendor/product/version overrides, passed to both paths."""
+    """Return (doc_id, source revision) the build path stores for `pdf`, read from
+    its real producers, after proving publication derives the same key (retiring it
+    while walked conflicts). `labels`: CLI vendor/product/version overrides."""
     from mainframe_rag.ingest import run_ingest
     from mainframe_rag.ingest.inventory import append_record
     from mainframe_rag.ingest.payload import point_payload
@@ -763,10 +749,9 @@ def _planned_and_published_revs(
 def test_retirement_check_derives_the_revision_the_build_path_stores(
     monkeypatch, tmp_path, plain_pdf, case
 ):
-    """For the same walked file, the retirement-conflict check derives the
-    exact source revision the build path stored, under a CLI label override,
-    the four-level path layout and the unknown-vendor fallback. Expected keys
-    come from the labelling rules, not from the code under test."""
+    """Covers a CLI label override, the four-level path layout and the
+    unknown-vendor fallback; expected keys come from the labelling rules,
+    not from the code under test."""
     import shutil
 
     from mainframe_rag.ingest.ibm_pdf import sha256_file
@@ -814,10 +799,9 @@ def test_vendor_is_resolved_below_the_corpus_root_on_both_ingest_paths(monkeypat
 
 
 def test_retirement_check_keys_a_pipe_labelled_walked_file_by_its_escaped_revision(monkeypatch, tmp_path, plain_pdf):
-    """A published document whose file moved under a directory containing
-    `|` ingests under an escaped key. Retiring the old revision by name is
-    not blocked by the moved file (its key differs), the old inventory record
-    stays untouched, and the worker stores the moved file under the escaped key."""
+    """A file moved under a directory containing `|` ingests under an escaped key,
+    so retiring the old revision by name is not blocked by it and the old
+    inventory record stays untouched."""
     import shutil
 
     from mainframe_rag.ingest import run_ingest

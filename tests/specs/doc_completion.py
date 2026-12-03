@@ -1,64 +1,36 @@
-"""Executable model of per-document completion as main's code implements it.
+"""Model of one walked path's points, completion marker and latest ledger record (main's code).
 
-Contract: docs/ingest.md "Completeness, publication and writer coordination";
-practice: tests/specs/__init__.py. The machine is one walked path's points in
-the build being written, the completion marker certifying them and the latest
-``inventory.jsonl`` record. A step is one storage call or ledger append
-wherever a crash between two leaves a different stored state; a crash appends
-nothing and releases the run lock.
-
-Steps and the code they stand for
-Ingest run ``R`` (``run_ingest._run_publish_locked`` -> ``_run_impl``):
-  start     ``acquire_run_lock`` and the publish lock; inputs equal to live's
-            are the read-only steady rerun (no step); else ``ensure_staging``
-            resumes the recorded staging or clones live (live's markers now
-            name the ancestor: ``anc``).
-  plan      ``_plan``: ``load_inventory``, ``lineage_by_path``
-            (``inventory.refresh_lineage`` + ``complete_revision_history``),
-            ``should_skip`` + ``record.source_rev``, then the bound skip
-            (``find_completion`` + ``verify_doc``/``verify_doc_points``) or the
-            carry (``carry_marker`` + ``verify_marker``, only while
-            ``_carry_ancestor``'s seal guard holds: staging data unchanged).
-  carry     ``_write_carries``: ``write_completion(carried_from=...)``, then
-            ``delete_superseded_completions`` (two steps).
-  work      the worker phase; other changed documents are written (only the
-            effect on the carry guard is kept).
-  parse     ``_parse_one`` (parse, chunk, embed); a failure is an ``error``
-            record without ``source_rev``.
-  u0..u5    ``_upsert_one`` under the revision lock: u0 ``is_doc_complete``
-            (and the ``empty`` policy), ``plan_refresh_deletes``; u1
-            ``delete_completion`` + ``delete_revision_completions``; u2
-            ``delete_by_revision``; u3/u4 ``upsert_chunks`` (first batch, the
-            rest); u5 ``verify_doc_points`` + ``write_completion``. A failure
-            keeps the parsed ``source_rev``, status ``error``.
-  append    the worker loop's ``append_record`` (only the parent appends).
-  end       rc 1 on any failed document; else ``verify_all_complete``
-            (``verify_searchable_coverage``, ``audit_unmarked_residue``), then
-            the cutover as ONE step (``tests/specs/publication.py`` owns it).
-Environment: the ``Config`` flags below.
-
-Not modelled
-- other documents beyond one abstract actor (their failure fails the run, their
-  writes disable carry): sound because the run lock admits one run per progress
-  directory, ``_gate_planned_entries`` gives distinct doc_ids and revisions,
-  ``_DocLocks`` serializes a revision and only the parent appends. A dry run
-  takes no lock (one environment step); two progress directories for one alias
-  are excluded only by operator discipline (``publish_lock_path``). No
-  same-doc_id siblings, duplicate elections, cross-path lineage or another
-  document's own stuck state (the other actor never blocks the shared build);
-- the changed-corpus refusal while a build is recorded (``resolve_publish_staging``):
-  edits happen only with no build recorded, ``abandon`` is the operator's
-  sidecar removal; for an empty revision NextIngestCutsOver means "recorded
-  ``empty``";
-- rules version, representation contract, label triple, forced builds and
-  content: verification fails only on missing/partial points or a missing
-  marker, so u1 never meets the document's own marker and
-  invalidation_failure_ignored reaches its defect through the ancestor marker;
-- no property depends on the seal guard, the own/ancestor split at the clone or
-  the no-lineage residue sweep (modelled, not checked);
-- u1's and u2's per-revision deletes, the clone and the cutover are one step
-  each (no swap/sidecar crash windows, no live-moved refusal); the gate is one residue guard where the code has two (coverage audit,
-  source catalog's revision-to-marker match);
+Contract: docs/ingest.md "Completeness, publication and writer coordination". A step is one
+storage call or ledger append where a crash between two leaves a different stored state.
+Run ``R`` (``run_ingest._run_publish_locked`` -> ``_run_impl``):
+  start   ``acquire_run_lock``, publish lock, ``ensure_staging`` (resume or clone live; live's
+          markers then name the ancestor, ``anc``); live's inputs are the steady rerun (no step)
+  plan    ``_plan``: ``load_inventory``, ``lineage_by_path``, ``should_skip``, then the bound skip
+          (``find_completion`` + ``verify_doc``/``verify_doc_points``) or the carry (``carry_marker``
+          + ``verify_marker``, only while ``_carry_ancestor``'s seal guard holds)
+  carry   ``_write_carries``: ``write_completion(carried_from=...)``, ``delete_superseded_completions``
+  work    worker phase; other documents written (only the carry-guard effect is kept)
+  parse   ``_parse_one``; a failure is an ``error`` record without ``source_rev``
+  u0..u5  ``_upsert_one``: u0 ``is_doc_complete``/``empty`` + ``plan_refresh_deletes``; u1
+          ``delete_completion`` + ``delete_revision_completions``; u2 ``delete_by_revision``; u3/u4
+          ``upsert_chunks`` batches; u5 ``verify_doc_points`` + ``write_completion``; failure: ``error``
+  append  ``append_record`` (parent only)
+  end     rc 1 on a failed document, else ``verify_all_complete`` then the cutover (one step;
+          tests/specs/publication.py owns it)
+Not modelled:
+- other documents beyond one abstract actor that never blocks the build (sound: one run per
+  progress directory, ``_gate_planned_entries``, ``_DocLocks``, parent-only appends); same-doc_id
+  siblings, duplicate elections, cross-path lineage; two progress directories for one alias
+  (operator discipline, ``publish_lock_path``); a dry run is one lock-free environment step;
+- the changed-corpus refusal (``resolve_publish_staging``): edits happen only with no build
+  recorded and ``abandon`` is the sidecar removal; for an empty revision NextIngestCutsOver
+  means "recorded ``empty``";
+- rules version, label triple, forced builds and content: verification fails only on missing
+  points or marker, so u1 never meets the own marker and invalidation_failure_ignored acts
+  through the ancestor marker;
+- no property reads the seal guard, the own/ancestor split or the no-lineage residue sweep;
+- u1/u2 deletes, clone and cutover are one step each (no swap/sidecar crash windows, no
+  live-moved refusal); the gate is one residue guard where the code has two;
 - retirement (``--retire-doc``); its vocabulary rows are checked against the code.
 """
 
@@ -139,8 +111,8 @@ class Config:
     name: str
     max_revs: int = 2
     reissue: bool = False  # an edit may print a new form number (new doc_id)
-    empty_revs: bool = False  # an edit may yield a zero-chunk revision
-    reverts: bool = False  # an edit may restore an earlier revision's bytes
+    empty_revs: bool = False
+    reverts: bool = False
     max_epoch: int = 0
     crashes: bool = True
     parse_faults: bool = False

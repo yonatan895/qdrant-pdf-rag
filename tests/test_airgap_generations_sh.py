@@ -1,10 +1,8 @@
 """scripts/airgap/generations.sh: the site launcher for the retained-generation
-listing and snapshot-only disposal.
+listing and disposals.
 
-Hermetic: real Helm renders the chart; kubectl is a recording fake. The wait,
-quota and cleanup machinery is shared with ingest.sh (scripts/airgap/
-one_shot_job.sh), whose own suite stays the oracle for it.
-"""
+Hermetic: real Helm renders the chart; kubectl is a recording fake. The shared
+one_shot_job.sh machinery is pinned by its own suite."""
 
 from __future__ import annotations
 
@@ -179,9 +177,7 @@ def test_dryrun_renders_the_generations_job_from_the_ingest_template(gen_tree):
 
 
 def test_the_generations_render_opts_out_of_zos_reads(gen_tree):
-    """Like the ingest Job render, the generations render switches z/OS
-    reads off, so an enabled deployment still runs it (no z/OS input is read,
-    not even the CA file, and nothing of the bridge is rendered)."""
+    """An enabled z/OS deployment still runs it: no z/OS input or CA file is read, no bridge rendered."""
     result = _run(gen_tree, "list", "--format", "json", extra=(
         ("CORPUS_PVC", "my-manuals-pvc"), ("ZOS_READ_ENABLED", "true"), ("ZOS_READ_SECRET", "zos-read"),
         ("ZOS_FTP_TRANSPORT_MODE", "ftps"), ("ZOS_FTP_CA_FILE", "/nonexistent/zq-site-ca.pem")))
@@ -229,10 +225,7 @@ def test_the_generations_job_differs_from_the_ingest_job_only_where_intended(gen
 
 @pytest.mark.parametrize("timeout", ["", "45"])
 def test_the_generations_job_takes_the_qdrant_ingest_timeout_only(gen_tree, timeout):
-    """The generations module builds its Qdrant client from
-    qdrant_ingest_timeout_s, so QDRANT_INGEST_TIMEOUT_S reaches the generations
-    Job exactly (unset: absent); it never embeds, so the ingest embed keys stay
-    out of its render even when set."""
+    """QDRANT_INGEST_TIMEOUT_S reaches the Job exactly (unset: absent); the embed keys never do."""
     embed_keys = (("EMBED_TIMEOUT_S", "45.5"), ("EMBED_REQUEST_MAX_CHARS", "32000"),
                   ("EMBED_REQUEST_MAX_INPUTS", "8"))
     extra = (("CORPUS_PVC", "my-manuals-pvc"), *embed_keys,
@@ -482,11 +475,8 @@ def test_cancellation_reaps_the_local_observers(gen_tree, cancel_signal, code):
 @pytest.mark.parametrize("shell", [("sh",), ("bash", "--posix")], ids=["sh", "bash-posix"])
 @pytest.mark.parametrize(("cancel_signal", "code"), [("SIGINT", 130), ("SIGTERM", 143)])
 def test_no_probe_outlives_a_cancelled_launcher_whose_output_is_read_slowly(gen_tree, shell, cancel_signal, code):
-    """The launcher stops its observers twice, from the signal
-    handler and again from its exit handler. With its warning line blocked on
-    a full stderr pipe the second stop comes late, while the Failed-condition
-    observer is still reaping a probe that is slow to end; the observer must
-    not give up the probe then."""
+    """With stderr blocked, the exit handler's second observer stop comes late, while the
+    Failed-condition observer is still reaping a slow probe; it must not give the probe up."""
     write_stub(gen_tree / "bin" / "kubectl", FAKE_KC)
     read_end, write_end = os.pipe()
 
@@ -532,10 +522,6 @@ def test_no_probe_outlives_a_cancelled_launcher_whose_output_is_read_slowly(gen_
 
 
 # ----------------------------------------------- data disposal
-# The reader-stop launcher: dispose --execute proves the deployed agent is
-# this release's verified agent, records its replica count on the Deployment,
-# scales it to 0, runs the Job with --readers-stopped set by the launcher and
-# always restores the recorded count afterwards.
 
 DIGEST = "ab" * 32
 AGENT_REF = f"reg.internal:5000/qdrant-pdf-rag-agent:{IMAGE_SHA}"
@@ -948,10 +934,8 @@ def test_a_stopped_launcher_deletes_its_job_and_restores_the_agent(site, shell, 
 
 
 def test_a_killed_launcher_leaves_the_record_and_a_rerun_restores_it(site):
-    """SIGKILL runs no trap: the agent stays at 0 with its record while the
-    Job may still delete. A rerun refuses while that Job is unfinished and
-    keeps the agent down; once it has ended, a rerun finishes and restores
-    the recorded count, never re-recording the 0 it finds."""
+    """SIGKILL runs no trap. A rerun refuses while the Job is unfinished, then restores the
+    recorded count, never re-recording the 0 it finds."""
     tree, agent, _ = site
     proc = _dispose(tree, runner=_start(), JOB_OUTCOME="hang")
     try:
@@ -1042,8 +1026,7 @@ def test_an_agent_not_proven_reader_aware_refuses_before_the_stop(site, setup, n
 
 
 def test_a_dropped_session_still_restores_the_agent(site):
-    """A lost bastion session: HUP with the terminal gone. Output errors in
-    the restore must not cut it short."""
+    """HUP with the terminal gone: output errors must not cut the restore short."""
     tree, _, _ = site
     proc = _dispose(tree, runner=_start(), JOB_OUTCOME="hang")
     try:
@@ -1113,10 +1096,8 @@ def _posix_shell(name):
 
 @pytest.mark.parametrize("shell", ["dash", "bash-posix"])
 def test_a_vanished_stdout_reader_after_the_stop_still_restores_the_agent(site, shell):
-    """No signal reaches the launcher, but the reader of
-    its stdout (a tee that dies, head, a wrapper) goes away right after the
-    stop patch. The next message raises SIGPIPE, which must take the exit
-    trap's restore like INT, TERM and HUP."""
+    """No signal: the stdout reader goes away right after the stop patch, and the SIGPIPE
+    on the next message must take the exit trap's restore."""
     tree, _, _ = site
     proc = _dispose(tree, runner=_start(_posix_shell(shell)), PAUSE_AT="stop")
     try:
@@ -1143,10 +1124,8 @@ def test_a_vanished_stdout_reader_after_the_stop_still_restores_the_agent(site, 
     pytest.param("pod", "an agent pod appeared after the stop", id="pod-appeared"),
 ])
 def test_an_agent_back_between_the_stop_and_the_apply_refuses_the_job(site, after_stop, needle):
-    """The held-at-0 recheck after the final render is the
-    last guard before the deleting Job; each of its two halves is pinned. An
-    agent scaled back by something else keeps its live count, and the record
-    this run wrote stays beside it as a stale one (never applied)."""
+    """Each half of the held-at-0 recheck is pinned; the agent keeps its live count and
+    this run's record stays beside it, stale and never applied."""
     tree, agent, _ = site
     result = _dispose(tree, AFTER_STOP=after_stop)
     assert result.returncode == 1, result.stdout + result.stderr
@@ -1158,10 +1137,6 @@ def test_an_agent_back_between_the_stop_and_the_apply_refuses_the_job(site, afte
 
 
 def test_a_stale_record_beside_a_live_count_is_not_applied_by_a_refused_run(site):
-    """A record is honoured only while the agent is held
-    at 0. A leftover record next to a serving agent (a killed run, the agent
-    brought back by other means) never scales the live count, here on a run
-    that refuses in preflight."""
     tree, agent, digest = site
     _cluster(tree, replicas=3, image=agent, annotations={PRIOR: "1", RECORDED: agent}, running=digest,
              jobs={"ingest": "ingest|"})
@@ -1198,10 +1173,8 @@ def test_a_dry_run_does_not_report_a_stale_record_as_a_held_agent(site):
 
 @pytest.mark.parametrize("delete", ["accepted", "gone-late"])
 def test_an_accepted_but_unconfirmed_job_delete_restores_the_agent(site, delete):
-    """The delete of the unfinished Job was
-    accepted (marked for deletion, its pod outliving the bounded wait; or
-    gone only after the wait gave up): the proven reader-aware agent comes
-    back, with a warning while the pod may still be there."""
+    """Accepted: marked for deletion with its pod outliving the bounded wait, or gone only
+    after the wait gave up. The agent comes back with a warning."""
     tree, _, _ = site
     result = _dispose(tree, JOB_OUTCOME="hang", WAIT_LIMIT="0.5", DELETE_JOB=delete)
     assert result.returncode == 1
@@ -1214,10 +1187,8 @@ def test_an_accepted_but_unconfirmed_job_delete_restores_the_agent(site, delete)
 
 @pytest.mark.parametrize("delete", ["fails", "unreadable"])
 def test_a_failed_job_delete_keeps_the_agent_at_0_until_the_job_has_ended(site, delete):
-    """The delete request itself failed
-    (or the Job cannot be read back after it), so the Job may still delete.
-    The agent stays at 0 with its record, as on the rerun path; a rerun
-    refuses while the Job runs and restores once it has ended."""
+    """The delete request failed (or the Job is unreadable after it), so the Job may still
+    delete: the agent stays at 0 with its record; a rerun refuses while the Job runs."""
     tree, agent, _ = site
     result = _dispose(tree, JOB_OUTCOME="hang", WAIT_LIMIT="0.5", DELETE_JOB=delete)
     assert result.returncode == 1

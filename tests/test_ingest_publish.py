@@ -1,8 +1,7 @@
 """Alias-publication regressions.
 
-With INGEST_ALIAS_PUBLISH=true, ingest swaps the alias to a versioned staging
-generation only after every document verifies. Hermetic: PublishFake models
-alias + snapshot semantics with failure injection.
+Ingest swaps the alias to a versioned staging generation only after every
+document verifies; PublishFake models alias + snapshot semantics.
 """
 
 from __future__ import annotations
@@ -46,7 +45,6 @@ def _parse_in_threads(monkeypatch):
 
 
 class PublishFake(PointStore):
-    """Alias + snapshot/clone semantics on top of the shared point store."""
 
     def __init__(self, dim: int = 256):
         super().__init__(dim, exists=False)
@@ -163,10 +161,9 @@ def _published_pair(tmp_path, monkeypatch):
 
 
 def test_publish_lock_for_a_renamed_alias_also_takes_the_legacy_lock_and_refuses_legacy_state(tmp_path):
-    """Upgrade path: an older release locks `publish-<sanitized>.lock`
-    and records `publish-<sanitized>.json`. The new acquire also takes the legacy
-    lock (so the old writer excludes it) and refuses while legacy state exists.
-    A charset alias keeps exactly one lock file with its unchanged name."""
+    """An older release locks `publish-<sanitized>.lock` and records
+    `publish-<sanitized>.json`; the old writer is excluded by that lock. A charset
+    alias keeps one lock file with its unchanged name."""
     import fcntl
 
     from mainframe_rag.ingest.completion import acquire_publish_lock, release_run_lock
@@ -195,10 +192,8 @@ def test_publish_lock_for_a_renamed_alias_also_takes_the_legacy_lock_and_refuses
 
 
 def test_aliases_that_sanitize_to_one_lock_name_do_not_share_publish_state(tmp_path):
-    """`a b` and `a_b` sanitize to the same lock stem, yet are
-    distinct logical aliases: each gets its own lock and sidecar, and one
-    alias's recorded build is invisible to the other. A plain alias keeps its
-    existing file names."""
+    """`a b` and `a_b` sanitize to one lock stem yet get their own lock and sidecar; a
+    plain alias keeps its existing file names."""
     from mainframe_rag.ingest.completion import publish_lock_path
     from mainframe_rag.ingest.publish import (
         publish_state_path,
@@ -307,10 +302,8 @@ def _staging_settings(collection: str) -> Settings:
 
 
 def test_incomplete_staging_metadata_is_repaired_or_refused_never_published(tmp_path, monkeypatch):
-    """Preparation interrupted after the data clone (no
-    completions) or after the metadata clone (no re-key) is repaired by
-    re-transferring live's contract verbatim; a source that cannot yield its
-    manifest vector fails loudly. The alias and live never move."""
+    """A crash after the data clone or before the re-key is repaired by re-transferring
+    live's contract; a source without its manifest vector fails loudly."""
     from mainframe_rag.ingest import run_ingest
     from mainframe_rag.ingest.publish import ensure_staging
     from mainframe_rag.ingest.representation import read_manifest
@@ -387,9 +380,7 @@ def test_swap_rejection_raises_without_applying(monkeypatch):
 
 
 def test_swap_refuses_when_the_alias_left_its_predecessor(monkeypatch):
-    """The swap re-reads the alias right before the
-    atomic call and refuses when it no longer names the predecessor the
-    cutover was planned against; no alias operation is sent."""
+    """The alias is re-read right before the atomic call; no alias operation is sent."""
     from mainframe_rag.ingest.qdrant_io import swap_alias_to
 
     fake = PublishFake()
@@ -407,10 +398,9 @@ def test_swap_refuses_when_the_alias_left_its_predecessor(monkeypatch):
 
 
 class _CreateRejectingFake(PublishFake):
-    """Rejects any alias call that creates a link to `reject_target`, applying
-    nothing from that call (per-call atomicity, like the server). Calls that
-    only delete are applied: a swap split into delete-then-create strands the
-    alias when the create half is refused."""
+    """Rejects, atomically per call like the server, any alias call that links
+    `reject_target`; delete-only calls apply, so a split delete-then-create strands
+    the alias."""
 
     reject_target = "g2"
 
@@ -444,8 +434,7 @@ def test_alias_swap_is_one_atomic_call_old_alias_serves_when_create_is_rejected(
 
 
 def test_failed_safety_snapshot_refuses_cutover_and_keeps_old_alias(monkeypatch):
-    """A failed pre-cutover safety snapshot is not swallowed; no alias
-    operation is sent and the previous generation keeps serving."""
+    """No alias operation is sent."""
     from mainframe_rag.ingest.qdrant_io import swap_alias_to
 
     fake = PublishFake()
@@ -465,8 +454,7 @@ def test_failed_safety_snapshot_refuses_cutover_and_keeps_old_alias(monkeypatch)
 
 @pytest.mark.parametrize("which", [0, 1])
 def test_existing_immutable_build_alias_is_never_rebound(which):
-    """A build alias (data or completions) that already exists is
-    refused before any write; its binding and the live alias are untouched."""
+    """Data and completions build aliases alike are refused before any write."""
     import uuid
 
     from mainframe_rag.ingest.build import build_aliases
@@ -635,8 +623,6 @@ def _seed_manifest_point(fake, staging, **payload):
      "retrieve-raises"],
 )
 def test_verify_all_complete_refuses_unreadable_manifest_on_populated_staging(case):
-    """A populated staging whose manifest is absent, corrupt or
-    unreadable blocks publication."""
     from mainframe_rag.ingest.representation import STATE_COMMITTED, build_manifest
     from mainframe_rag.ingest.rules_version import extraction_rules_version
 
@@ -701,8 +687,7 @@ def test_verify_all_complete_refuses_a_non_committed_contract(state):
     ],
 )
 def test_verify_all_complete_refuses_representation_drift(settings_kw, manifest_kw, fields):
-    """A committed contract that drifted on any re-embed coordinate blocks
-    publication, naming each drifted field."""
+    """The refusal names each drifted re-embed coordinate."""
     from mainframe_rag.ingest.representation import write_manifest
     from mainframe_rag.ingest.rules_version import extraction_rules_version
 
@@ -755,11 +740,8 @@ def _live_manifest_revision(fake, live):
 
 
 def test_publish_force_same_contract_repairs_distinct_generation(tmp_path, monkeypatch):
-    """A forced same-contract
-    rebuild must never mutate the serving generation. `--reingest` allocates
-    a distinct resumable repair generation, re-embeds there, verifies, and
-    swaps; the old physical keeps its points AND its manifest for rollback,
-    and no self-swap snapshot churns."""
+    """`--reingest` builds a distinct resumable repair generation and swaps; the old
+    physical keeps its points and manifest for rollback, with no self-swap snapshot."""
     from mainframe_rag.ingest.completion import completion_collection_for
     from mainframe_rag.ingest.representation import read_manifest_record
 
@@ -783,10 +765,8 @@ def test_publish_force_same_contract_repairs_distinct_generation(tmp_path, monke
 
 
 def test_forced_repair_never_touches_live_during_build(tmp_path, monkeypatch):
-    """Reader isolation: while the repair build runs, the alias still
-    resolves to the original generation, its points are unchanged, and the
-    serving gate validates that physical as compatible; only the post-verify
-    swap moves the alias."""
+    """While the repair builds, the alias, live points and serving gate stay on the
+    original generation; only the post-verify swap moves the alias."""
     import asyncio
 
     from mainframe_rag.ingest import run_ingest
@@ -862,11 +842,8 @@ def test_interrupted_same_contract_repair_resumes_recorded_build(tmp_path, monke
 
 
 def test_subsequent_ordinary_run_recognizes_repair_steady_state(tmp_path, monkeypatch):
-    """A successful forced repair cuts over to a suffixed
-    generation; on a subsequent ordinary run without --reingest for the same
-    inputs, publication metadata proves live matches (gen_fp, corpus_fp). The
-    run treats live as steady state directly, re-verifies read-only, and
-    allocates no second staging generation."""
+    """After a forced repair, an ordinary rerun of the same inputs matches live by
+    gen_fp and corpus_fp, re-verifies read-only and allocates no staging."""
 
     fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
     _build_doc_with_id(corpus, "doc_a", DOC_A)
@@ -1004,13 +981,9 @@ def test_publication_receipt_not_accumulated_across_clones():
 
 
 def test_revision_only_change_fails_unforced_and_migrates_when_forced(tmp_path, monkeypatch):
-    """A revision-only change derives a DIFFERENT staging
-    generation, so the unforced run clones live and fails in the inner
-    preflight (drift, `--reingest` remediation) leaving alias, live points and
-    live metadata untouched. `--reingest` then re-embeds into that distinct
-    generation, verifies and swaps; the old generation keeps its points AND
-    its rev-A manifest for rollback, and the serving contract is committed
-    (never a half-rebuilt B)."""
+    """A revision-only change derives a distinct staging: unforced it fails in preflight
+    leaving live untouched; forced it re-embeds and swaps, keeping the old generation
+    and manifest."""
     from mainframe_rag.ingest.representation import STATE_COMMITTED, read_manifest_record
 
     fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
@@ -1043,9 +1016,7 @@ def test_revision_only_change_fails_unforced_and_migrates_when_forced(tmp_path, 
 
 @pytest.mark.parametrize("mode", ["dropped", "pending"])
 def test_publish_unusable_manifest_prevents_alias_cutover(tmp_path, monkeypatch, mode):
-    """The full publication flow aborts and leaves the alias
-    untouched when the staging manifest is dropped or left pending at the
-    publication gate."""
+    """The staging manifest is dropped or left pending at the publication gate."""
     from mainframe_rag.ingest import run_ingest
     from mainframe_rag.ingest.representation import STATE_PENDING, manifest_point_id, write_manifest
 
@@ -1072,10 +1043,8 @@ def test_publish_unusable_manifest_prevents_alias_cutover(tmp_path, monkeypatch,
 
 @pytest.mark.parametrize("damage", ["dropped", "pending"])
 def test_steady_state_reverification_refuses_unusable_live_manifest(tmp_path, monkeypatch, damage):
-    """An ordinary rerun of identical inputs re-verifies the live generation
-    read-only and fails closed when its manifest is gone or pending; a
-    contract-less live is unversioned data that --reingest refuses as well,
-    never migrating or mutating the serving generation."""
+    """A gone or pending live manifest fails the read-only rerun closed; a contract-less
+    live is unversioned data that --reingest refuses too."""
     from copy import deepcopy
 
     from mainframe_rag.ingest.representation import (
@@ -1139,10 +1108,8 @@ def _live_doc_ids(fake: PublishFake):
 
 
 def test_partial_walk_refuses_and_preserves_unretired_doc(tmp_path, monkeypatch):
-    """A partial walk (missing mount/copy) without an
-    approved removal refuses cutover, for an ordinary run and a forced repair
-    alike (a repair certifies the same complete corpus as any publish); the
-    approved doc is not silently retired and the live generation is untouched."""
+    """Without an approved removal, a partial walk refuses cutover for an ordinary run
+    and a forced repair alike; live is untouched."""
 
     fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
     _, b_path = _two_doc_corpus(corpus)
@@ -1191,8 +1158,6 @@ def test_retire_refusals_mutate_nothing(tmp_path, monkeypatch, case):
 
 
 def test_unmarked_legacy_residue_blocks_cutover_without_deletion(tmp_path, monkeypatch):
-    """The residue audit is read-only — an unattributable
-    legacy point blocks verification and is still present afterwards."""
     from mainframe_rag.ingest.completion import source_labels
     from mainframe_rag.ingest.inventory import load_inventory
     from mainframe_rag.ingest.publish import verify_all_complete
@@ -1226,8 +1191,7 @@ def test_unmarked_legacy_residue_blocks_cutover_without_deletion(tmp_path, monke
 
 
 def test_concurrent_publish_same_alias_serializes(tmp_path, monkeypatch):
-    """Two publishers for one target never interleave — the
-    second fails closed on the target lock while the first holds it."""
+    """The second publisher fails closed on the target lock while the first holds it."""
     import threading
 
     from mainframe_rag.ingest import run_ingest
@@ -1323,12 +1287,8 @@ def test_overtaken_publisher_refuses_stale_cutover(tmp_path, monkeypatch):
 
 
 def test_stale_publisher_cannot_revert_a_newer_publication(tmp_path, monkeypatch):
-    """Publisher A (its own progress directory, the
-    unsupported lock-bypass setup) passes its pre-swap live recheck, then
-    pauses in the catalog/seal phase while publisher B publishes a newer
-    three-document generation. A must refuse at the swap instead of switching
-    the alias back to its two-document candidate; B's publication keeps
-    serving."""
+    """Publisher A (lock-bypass setup) passes its pre-swap recheck, then B publishes a
+    newer generation; A must refuse at the swap and B keeps serving."""
     import shutil
     import threading
 
@@ -1561,10 +1521,8 @@ def test_pre_publication_layout_refuses_without_mutation(tmp_path, monkeypatch):
 
 
 def test_unbound_live_generation_refuses_without_mutation(tmp_path, monkeypatch):
-    """A live generation without a build binding (a pre-build publication:
-    no control record, no immutable build aliases) is unsupported. The
-    ordinary run refuses instead of backfilling a receipt, and neither the
-    alias nor the live points change."""
+    """A live generation with no control record or build aliases is unsupported: the run
+    refuses instead of backfilling a receipt."""
     from mainframe_rag.ingest.publish import publication_metadata_point_id
 
     fake, corpus, progress, live = _revision_less_case(tmp_path, monkeypatch)
@@ -1580,8 +1538,6 @@ def test_unbound_live_generation_refuses_without_mutation(tmp_path, monkeypatch)
 
 
 def test_pre_build_publication_record_is_refused():
-    """A publication control record without build fields decodes as an
-    unsupported pre-build publication, never as a valid binding."""
     from mainframe_rag.ingest.publish import decode_publication_record
 
     control = "corpus__gen0__completions"
@@ -1592,10 +1548,8 @@ def test_pre_build_publication_record_is_refused():
 
 
 def test_publish_migration_with_explicit_retire_single_run(tmp_path, monkeypatch):
-    """In publish mode, a representation migration
-    plus an explicitly approved removal still commits and swaps in one run.
-    The approved removal is applied before the verification that gates the
-    swap, and the superseded generation is retained."""
+    """A representation migration plus an approved removal commits and swaps in one run;
+    the removal precedes the gating verification."""
     from mainframe_rag.ingest.representation import STATE_COMMITTED, read_manifest_record
 
     fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
@@ -1640,11 +1594,8 @@ def test_publish_migration_retire_unapproved_stray_refuses(tmp_path, monkeypatch
 
 
 def test_zero_point_marker_does_not_block_migration(tmp_path, monkeypatch):
-    """A completion marker whose revision has no stored
-    points (orphaned by an older release's sibling sweep) certifies no searchable
-    vector. A representation migration over the complete corpus must commit
-    and cut over without editing control collections, while the coverage
-    proof still attributes every searchable point."""
+    """A completion marker whose revision has no stored points certifies no vector; a
+    migration still commits without control-collection edits."""
     import uuid as uuid_mod
 
     from mainframe_rag.ingest.representation import STATE_COMMITTED, read_manifest_record
@@ -1757,10 +1708,8 @@ def _resolution_snapshot(fake: PublishFake, progress: Path, sidecar: Path):
     ["foreign_sidecar", "old_format_sidecar", "retirement_mismatch", "rebound_live"],
 )
 def test_publication_resolution_refusal_writes_nothing(tmp_path, monkeypatch, case):
-    """Every refusal while publication resolves its
-    predecessor, build identity, retirement plan and staging target happens
-    before its first write — storage, aliases, inventory and the publish
-    sidecar are unchanged afterwards."""
+    """Refusals while resolving predecessor, build identity, retirement plan and staging
+    target leave storage, aliases, inventory and sidecar unchanged."""
     import json
 
     from mainframe_rag.ingest.publish import (
@@ -1803,11 +1752,8 @@ def test_publication_resolution_refusal_writes_nothing(tmp_path, monkeypatch, ca
 
 
 def test_retire_retry_recovers_its_plan_and_refuses_a_changed_request(tmp_path, monkeypatch):
-    """When an interrupted run appends revision B's inventory record,
-    changing the requested retirement does not inherit another transaction's
-    authorization (fails closed), while retrying the identical command
-    recovers the authorized plan from the publish_state sidecar and the
-    cutover succeeds safely."""
+    """After an interrupted run, a changed retirement fails closed; the identical
+    command recovers the plan from the publish_state sidecar."""
     from scripts.make_synthetic_pdf import build as make_pdf
 
     from mainframe_rag.ingest import run_ingest
@@ -2017,12 +1963,8 @@ def _marker_revisions_in(fake: PublishFake, physical: str) -> set:
 
 
 def test_duplicate_relabel_never_drops_a_committed_sibling_revision(tmp_path, monkeypatch):
-    """A byte-identical copy under another layout path wins
-    the duplicate election, so the published revision's own file is no longer
-    ingested. Its committed points must not be swept from staging as residue
-    (the inherited marker certifies them): publication refuses with the
-    documented residue message, live keeps serving the old revision, and only
-    an explicit --retire-doc removes it, leaving no orphaned marker."""
+    """A byte-identical copy elsewhere wins the duplicate election; the published
+    revision is refused as residue, never swept, and only --retire-doc removes it."""
     import shutil
 
     from mainframe_rag.ingest import run_ingest
@@ -2068,15 +2010,8 @@ def test_duplicate_relabel_never_drops_a_committed_sibling_revision(tmp_path, mo
 
 
 def test_relabel_after_inventory_loss_recovers_by_republishing_original_labels(tmp_path, monkeypatch):
-    """Documented recovery: a relabel run with a lost
-    progress file has no lineage, so the published revision stays and
-    cutover refuses as residue. The inventory is the only retirement
-    authority, so `--retire-doc` cannot name the published revision
-    either. Supported path, with no control-collection edit: abandon the
-    refused build, republish under the ORIGINAL labels (forced, since the
-    serving generation cannot be re-certified without inventory) to rebuild
-    the inventory record, then relabel; lineage replaces the old revision,
-    leaving no orphaned marker, and the next ordinary run is steady state."""
+    """With the inventory lost, recovery is: abandon the refused build, republish
+    (forced) under the original labels to rebuild the inventory, then relabel."""
     from mainframe_rag.ingest.inventory import load_inventory
     from mainframe_rag.ingest.publish import publish_state_path
 
@@ -2139,12 +2074,8 @@ def _lost_inventory_relabel(tmp_path, monkeypatch, fake):
 
 
 def test_authorize_from_catalog_retires_a_published_revision_after_inventory_loss(tmp_path, monkeypatch, capsys):
-    """With the inventory lost, the published
-    revision cannot be retired from the inventory. `--authorize-from-catalog`
-    lets --retire-doc name it because the live build's sealed source catalog
-    lists it and its marker and points verify in the live generation. Without
-    the flag the same state still refuses. The next ordinary run is steady
-    and never brings the retired revision back."""
+    """With the inventory lost, `--authorize-from-catalog` lets --retire-doc name a
+    revision the live sealed catalog lists and verifies; without it the run refuses."""
     from mainframe_rag.ingest.inventory import load_inventory
 
     fake = PublishFake()
@@ -2174,10 +2105,8 @@ def test_authorize_from_catalog_retires_a_published_revision_after_inventory_los
 
 @pytest.mark.parametrize("case", ["without_retire_doc", "not_in_catalog", "uncommitted"])
 def test_authorize_from_catalog_refusals_mutate_nothing(tmp_path, monkeypatch, case):
-    """The catalog authority is explicit and bounded.
-    The flag without --retire-doc, a revision the live catalog does not list,
-    and a listed revision whose live marker and points no longer verify each
-    refuse with a fixed message and a stable code, before any build."""
+    """No --retire-doc, an unlisted revision, or a listed one that no longer verifies
+    each refuse with a fixed message and stable code, before any build."""
     fake = PublishFake()
     corpus, progress, _, relabel, live, rev_old = _lost_inventory_relabel(
         tmp_path, monkeypatch, fake
@@ -2204,10 +2133,8 @@ def test_authorize_from_catalog_refusals_mutate_nothing(tmp_path, monkeypatch, c
 
 
 def test_authorize_from_catalog_logs_nothing_when_the_inventory_approves(tmp_path, monkeypatch, capsys):
-    """The flag logs `retire_authorized_from_catalog` only
-    when the catalog actually approved a revision. A retirement the
-    inventory already approves proceeds as without the flag, with no
-    catalog-authority line."""
+    """`retire_authorized_from_catalog` is logged only when the catalog, not the
+    inventory, approved the revision."""
 
     fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
     _, b_path = _two_doc_corpus(corpus)
@@ -2223,10 +2150,8 @@ def test_authorize_from_catalog_logs_nothing_when_the_inventory_approves(tmp_pat
 
 
 def test_same_path_reissue_with_a_new_form_number_cuts_over_by_lineage(tmp_path, monkeypatch):
-    """The path's inventory lineage names the revision it
-    replaces even when the reissue prints another form number. The ordinary
-    rerun deletes that revision (points and markers) and cuts over; no
-    --retire-doc is needed and nothing of the old revision stays live."""
+    """The path's inventory lineage names the replaced revision even under a new form
+    number; no --retire-doc is needed."""
     from scripts.make_synthetic_pdf import build as make_pdf
 
     from mainframe_rag.ingest.inventory import load_inventory
@@ -2474,11 +2399,8 @@ def test_double_fault_across_an_abandoned_build_keeps_the_lineage(tmp_path, monk
 
 
 def test_a_build_refused_under_latest_only_lineage_recovers_by_abandoning_it(tmp_path, monkeypatch):
-    """Upgrade path: a build refused as residue under the older
-    lineage (latest record only) already holds the walked revision complete,
-    so a plain rerun still skips it and refuses. Abandoning that build (remove
-    the publish sidecar) is the documented recovery: the next ordinary run
-    replaces the old revision and cuts over."""
+    """A build refused under the older latest-record-only lineage still refuses on a
+    plain rerun; removing the publish sidecar is the recovery."""
     from mainframe_rag.ingest import run_ingest
     from mainframe_rag.ingest.publish import publish_state_path
 
@@ -2502,10 +2424,8 @@ def test_a_build_refused_under_latest_only_lineage_recovers_by_abandoning_it(tmp
 
 
 def test_lineage_never_takes_a_revision_another_path_serves(tmp_path, monkeypatch):
-    """Cross-path guard: path p goes A -> B, then path q is published
-    holding A's bytes (same source revision A, another doc id). When p changes
-    again, p's history must not delete q's revision A: the run cuts over with
-    q's A and p's new revision both served."""
+    """Path q serves path p's old bytes (revision A); when p changes again, p's history
+    must not delete q's revision A."""
     import shutil
 
     from scripts.make_synthetic_pdf import build as make_pdf
@@ -2586,7 +2506,6 @@ def test_stale_completion_markers_revision_scoped_exclusion():
     + [(True, None)],
 )
 def test_forced_build_retry_keeps_verified_document_checkpoint(tmp_path, monkeypatch, changed_representation, damage):
-    """Runs the real planner, parser/embedding and completion proof."""
     import json
 
     from mainframe_rag.ingest import run_ingest
@@ -2670,14 +2589,8 @@ def test_forced_build_retry_keeps_verified_document_checkpoint(tmp_path, monkeyp
 
 
 def test_interrupted_first_build_resumes_only_under_explicit_reingest(tmp_path, monkeypatch):
-    """The contract's only resumption of an interrupted first build.
-
-    An ordinary build into an empty alias leaves its staging contract pending
-    when a document fails. A plain retry must refuse before any parse or write;
-    the explicit --reingest retry (what LOCAL_INGEST_REINGEST/--ingest-reingest
-    select) reuses the verified checkpoint, embeds only the rest, publishes
-    once, and the next ordinary operation is read-only.
-    """
+    """A plain retry of an interrupted first build refuses before any parse or write;
+    --reingest reuses the verified checkpoint and publishes once."""
     import json
 
     from mainframe_rag.ingest import run_ingest
@@ -2742,7 +2655,6 @@ def test_interrupted_first_build_resumes_only_under_explicit_reingest(tmp_path, 
 
 @pytest.mark.parametrize("after_commit", [False, True])
 def test_forced_retry_after_all_checkpoints_does_no_embedding(tmp_path, monkeypatch, after_commit):
-    """Crashing around manifest commit must not redo a fully checkpointed build."""
 
     from mainframe_rag.ingest import run_ingest
 
@@ -2995,10 +2907,8 @@ def test_staging_placement_gate_passes_healthy_and_single_node_profiles():
      "transfer-in-progress", "under-replicated-shard"],
 )
 def test_staging_placement_gate_refuses_unverifiable_or_degraded_copies(case):
-    """Actual copies cannot be judged without the complete policy tuple, zero
-    observations never certify, and a dead peer, a Service masquerading as a
-    third copy, a running transfer or a stale replica are degraded, not
-    healthy: cutover waits while the old generation keeps serving."""
+    """Without the full policy tuple, with zero observations, or with a dead peer,
+    Service posing as a copy, running transfer or stale replica, cutover waits."""
     healthy = _healthy_placement_map()
     urls = list(healthy)
     infos = dict(healthy[urls[0]]._infos)
@@ -3393,11 +3303,8 @@ def test_build_uuid_precedes_writes_and_sealed_retry_is_read_only(tmp_path, monk
 def test_sealed_candidate_damage_refuses_retry_without_mutation(
     tmp_path, monkeypatch, damage, match
 ):
-    """A sealed, unfinished build whose recorded build state or stored content
-    was damaged is refused before any mutation: sidecar version/uuid/
-    predecessor, the build receipt's id, a partial or missing build-alias
-    binding, lost/sparse stored points, a changed doc control, or a missing/
-    unsupported content seal. Retrying mutates nothing."""
+    """Damage to a sealed unfinished build (sidecar, receipt id, build-alias binding,
+    stored points, doc control or content seal) is refused before any mutation."""
     import json
     from copy import deepcopy
 
@@ -3778,7 +3685,6 @@ def _point_records(fake, name):
 
 
 class _RecordingTopologyFake(_TopologyFake):
-    """Records collection creation arguments and every mutation kind."""
 
     def __init__(self, *layout):
         super().__init__(*layout)
@@ -3876,11 +3782,8 @@ def test_clone_refuses_a_partial_copy():
     + [("replication_factor", None)],
 )
 def test_unknown_topology_legacy_migration_never_deletes_the_squatter(tmp_path, monkeypatch, field, value):
-    """A legacy physical squatting on the alias name is never snapshotted or
-    deleted while its topology is unknown: the run refuses (here at the
-    commit proof, since the squatter holds an unwalked point; the walked
-    case is test_legacy_migration_refuses_distributed_squatter_before_any_delete)
-    with the squatter's points, and the absent alias, unchanged."""
+    """A legacy squatter of unknown topology is never snapshotted or deleted; the walked
+    case is test_legacy_migration_refuses_distributed_squatter_before_any_delete."""
     from mainframe_rag.ingest import run_ingest
 
     class UnknownTopology(_RecordingTopologyFake):
@@ -3914,10 +3817,8 @@ def test_unknown_topology_legacy_migration_never_deletes_the_squatter(tmp_path, 
 
 @pytest.fixture(scope="module", autouse=True)
 def _publication_typecheck(request, tmp_path_factory):
-    """Start the strict mypy run for `test_publication_checks_are_read_only_by_type`
-    when the module starts, so its ~7 s cold start overlaps the other tests
-    instead of being waited on serially. Same command, same inputs; the test
-    below collects the result. Nothing starts unless that test is selected."""
+    """Starts the mypy run for test_publication_checks_are_read_only_by_type at module
+    start so its ~7 s cold start overlaps other tests; only when selected."""
     if not any(item.name == "test_publication_checks_are_read_only_by_type" for item in request.session.items):
         yield None
         return
@@ -3988,13 +3889,8 @@ def writes(r: QdrantReader, s: Settings) -> None:
 
 
 def test_publication_checks_are_read_only_by_type(_publication_typecheck):
-    """Publication's resolution and verification helpers take
-    the read-only `QdrantReader`, so the checker used by qa:typecheck proves
-    they cannot write (transitively: a reader can only reach other reader
-    helpers), while every helper that mutates storage requires the writer
-    protocol and rejects a reader. The publish decision step and the
-    re-certification checks are readers; re-certification's receipt
-    backfill is its one write and needs the writer."""
+    """qa:typecheck proves resolution and verification helpers take `QdrantReader` and
+    every mutating helper rejects one; receipt backfill is the one writer step."""
     import subprocess
 
     process, good = _publication_typecheck
@@ -4014,8 +3910,7 @@ def test_publication_checks_are_read_only_by_type(_publication_typecheck):
 
 
 def test_sealed_build_cannot_serve_until_published():
-    """A sealed (unpublished) build refuses to serve; published and retained
-    builds pass the same check."""
+    """Published and retained builds pass the same check."""
     from mainframe_rag.ingest.build import BuildBinding, build_aliases, require_published_binding
 
     build_id = "0b0d3b0e-5d4e-4a43-9a40-3f1d2f6a7c11"
@@ -4104,11 +3999,8 @@ def _catalog_store():
 
 
 def test_source_catalog_entries_are_exact_and_read_labels_and_pages_only():
-    """One entry per revision bound to this build (an inherited
-    ancestor marker is not a source), with the physical extent, the printed
-    labels at its two ends (None where no chunk locates them honestly) and
-    the pages that carry text (gaps visible). The data scan projects only
-    identity and page fields: manual text never enters the catalog."""
+    """One entry per bound revision (not inherited markers) with extent, end labels and
+    text pages; the scan projects only identity and page fields, never text."""
     from mainframe_rag.ingest.catalog import DATA_FIELDS, build_source_catalog
 
     fake, phys, expected = _catalog_store()
@@ -4180,11 +4072,8 @@ def _catalog_entries(fake, physical):
 
 
 def test_publication_seals_its_source_catalog_and_the_next_runs_keep_it_exact(tmp_path, monkeypatch):
-    """Publication writes one entry per source before the receipt, binds
-    the summary in a schema-3 receipt, and the content seal covers the
-    entries. An ordinary rerun re-certifies read-only; a tampered entry is
-    refused; a changed corpus replaces the inherited entries and a retired
-    document disappears from the next build's catalog."""
+    """Entries are written before a schema-3 receipt and sealed; reruns re-certify
+    read-only, tampering is refused, and retired documents drop out."""
     from copy import deepcopy
 
     from mainframe_rag.ingest.catalog import (
@@ -4270,10 +4159,8 @@ def test_a_catalog_that_does_not_read_back_is_never_sealed(tmp_path, monkeypatch
 
 
 def test_interrupted_catalog_publication_resumes_with_identical_entries(tmp_path, monkeypatch):
-    """A crash after the entries are written and before the receipt leaves
-    the alias untouched; the retry rebuilds byte-identical entries and
-    publishes. A sealed schema-2 candidate (an older release's interrupted
-    build) has no catalog and is refused as old-format, without mutation."""
+    """A crash before the receipt leaves the alias untouched and the retry rebuilds
+    identical entries; a sealed schema-2 candidate is refused without mutation."""
     import json
     from copy import deepcopy
 
@@ -4325,10 +4212,8 @@ def _nothing_written(fake: PublishFake, progress: Path) -> bool:
 def test_out_of_root_link_variants_are_refused_and_outside_bytes_never_served(
     tmp_path, monkeypatch, shape
 ):
-    """A file symlink, a link chain (l1 -> l2 -> outside) and relative
-    `../` targets all resolve outside the root and are refused as a typed
-    planning refusal before any storage/inventory write, so the outside
-    document is never parsed or served."""
+    """A file symlink, a link chain and relative `../` targets resolving outside the
+    root are a typed planning refusal before any write."""
     from mainframe_rag.ingest.corpus_scan import OutOfRootLinkError
 
     fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
@@ -4376,10 +4261,8 @@ def test_in_root_file_symlink_and_symlinked_directory_policy(tmp_path, monkeypat
 @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores file modes")
 @pytest.mark.parametrize("mode", [0o000, 0o444, 0o311])
 def test_unreadable_subtree_fails_closed_before_any_write(tmp_path, monkeypatch, mode):
-    """An unreadable directory — no access (0o000), read but no search
-    (0o444), or search but no read (0o311) — makes the walk partial;
-    publication refuses with a typed error, never a green swap lacking its
-    documents, and writes nothing."""
+    """A directory with mode 0o000, 0o444 or 0o311 makes the walk partial: publication
+    refuses with a typed error and writes nothing."""
     from mainframe_rag.ingest.corpus_scan import UnreadableSubtreeError
 
     fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
@@ -4423,8 +4306,6 @@ def test_unreadable_file_is_a_fixed_error_record_and_the_run_continues(tmp_path,
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores file modes")
 def test_corpus_of_only_unreadable_files_records_each_and_exits_nonzero(tmp_path, monkeypatch):
-    """When every PDF is unreadable the run still writes a fixed error
-    record per file and exits 1 (no exception, nothing published)."""
     from mainframe_rag.ingest.inventory import load_inventory
 
     fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
@@ -4491,10 +4372,8 @@ def test_walked_file_damage_after_the_scan_is_refused_at_parse_time(
 
 
 def test_swap_and_restore_during_parse_never_feeds_foreign_bytes_to_the_parser(tmp_path, monkeypatch):
-    """TOCTOU: the original path is swapped for other bytes while the
-    parser runs and restored before it returns, so a later digest re-read of
-    the path would pass. The worker parses a private copy of the verified
-    bytes, so the parsed content is the original document's."""
+    """The path is swapped and restored while the parser runs, so a digest re-read would
+    pass; the worker parses a private copy of the verified bytes."""
     from mainframe_rag.ingest import run_ingest
     from mainframe_rag.ingest.ibm_pdf import sha256_file
 
@@ -4528,10 +4407,8 @@ def test_swap_and_restore_during_parse_never_feeds_foreign_bytes_to_the_parser(t
 def test_in_root_symlink_keeps_target_labels_and_identity_through_the_private_copy(
     tmp_path, monkeypatch
 ):
-    """Identity guard: for an in-root file symlink the live-path parse derived
-    layout/vendor labels from the symlink TARGET and the stem from the link
-    name. The private copy must reproduce exactly that, so doc_id, labels and
-    source_rev equal the unchanged parse_pdf(<live lexical path>) result."""
+    """Labels come from the symlink target and the stem from the link name, so doc_id,
+    labels and source_rev equal parse_pdf(<live lexical path>)."""
     from mainframe_rag.ingest import run_ingest
     from mainframe_rag.ingest.ibm_pdf import parse_pdf, sha256_file
 
@@ -4609,10 +4486,8 @@ class _CountingPublishFake(PublishFake):
 
 
 def test_build_and_cut_over_single_seal_and_bounded_verification_scans(tmp_path, monkeypatch):
-    """Fresh publish captures the content seal once (not twice),
-    shares one control+data verification scan across migration commit,
-    verify_all_complete and build_source_catalog, respects ingest_scan_page_size,
-    and succeeds on subsequent no-op rerun + search."""
+    """The content seal is captured once and one verification scan serves commit,
+    verify_all_complete and the catalog, within ingest_scan_page_size."""
     from mainframe_rag.ingest import publish, run_ingest, seal
     from mainframe_rag.ingest.publish import verify_publication_seal
 
@@ -4693,10 +4568,8 @@ def test_build_and_cut_over_single_seal_and_bounded_verification_scans(tmp_path,
 
 @pytest.mark.parametrize("tamper", ["content-seal", "catalog-summary", "build-id", "collection-point"])
 def test_publish_tampered_receipt_and_point_fail_closed(tmp_path, monkeypatch, tamper):
-    """Receipt readback rejects altered seal/catalog/binding fields
-    before cutover (including in-place payload mutation during upsert), and
-    independent seal verification on steady-state rerun still catches tampered
-    collection points."""
+    """Readback rejects altered receipt fields before cutover (including mutation during
+    upsert); the steady-state seal check catches tampered points."""
     fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
     _build_doc_with_id(corpus, "doc_a", DOC_A)
 
@@ -4807,11 +4680,8 @@ def test_clone_collection_pipelines_upserts_and_avoids_second_source_scan(traili
     ],
 )
 def test_clone_collection_6_3_2_flushes_every_shard_synchronously(count, trailing_empty_page, policy):
-    """Unless the explicit 1/1/1 tuple is selected (6/3/2, an
-    unset policy on a server-default multi-shard target, or a partial tuple),
-    every cloned page uses wait=True (overlapped with scroll) so all 6 shards
-    flush and enforce the write consistency factor before dst ID verification
-    — even with a 1-point final page or empty trailing page."""
+    """Unless the explicit 1/1/1 tuple is selected, every cloned page uses wait=True so
+    all shards flush before dst ID verification."""
     from mainframe_rag.ingest.qdrant_io import clone_collection
 
     class _ShardedCloneFake(_CountingPublishFake):
@@ -4927,20 +4797,14 @@ def _assert_carried(fake: PublishFake, physical: str, doc_id: str, ancestor: str
 
 
 def _bypass_seal_guard(monkeypatch) -> None:
-    """Isolate the per-document rules from the run-level seal guard."""
     from mainframe_rag.ingest import run_ingest
 
     monkeypatch.setattr(run_ingest, "clone_matches_live_seal", lambda *a, **k: True)
 
 
 def test_carry_addition_embeds_only_the_new_document_and_chains(tmp_path, monkeypatch):
-    """Adding a document to a published corpus parses and embeds
-    only that document. Unchanged documents are carried: the cloned points
-    are the live generation's bytes, each gets one staging-bound marker naming
-    its ancestor, and the staging publishes through the unchanged catalog and
-    seal gates. The next ordinary run is read-only, a further addition
-    carries from a generation whose markers were themselves carried, and
-    --reingest still rebuilds every document."""
+    """Unchanged documents carry live's bytes with one staging-bound marker each;
+    carries chain across builds and --reingest rebuilds everything."""
     from mainframe_rag.ingest.publish import verify_build_catalog, verify_publication_seal
 
     fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
@@ -5004,11 +4868,8 @@ def test_carry_is_disabled_when_the_clone_differs_from_lives_seal(tmp_path, monk
 @pytest.mark.parametrize("corpus_size", ["pair", "one"])
 @pytest.mark.parametrize("damage", ["text", "missing", "surplus"])
 def test_carry_refuses_cloned_points_that_do_not_verify(tmp_path, monkeypatch, damage, corpus_size):
-    """With the seal guard bypassed, a carried document's cloned
-    points must verify against the ancestor marker in the staging, on the
-    batched snapshot path (pair) and the per-document scroll path (one).
-    Damaged points are never carried, no carried marker is ever written for
-    them (verification precedes any write), and the document re-embeds."""
+    """Seal guard bypassed: cloned points must verify against the ancestor marker on
+    both the batched and per-document paths, before any marker write."""
     from mainframe_rag.ingest import run_ingest
 
     published = _published_pair if corpus_size == "pair" else _published_one
@@ -5095,10 +4956,8 @@ def test_carry_refuses_when_the_inventory_binding_differs(tmp_path, monkeypatch)
 
 @pytest.mark.parametrize("resume", [False, True])
 def test_record_only_drift_re_embeds_instead_of_carrying(tmp_path, monkeypatch, resume):
-    """Strict manifest digest: a query
-    prefix change carries nothing. On a resume after the build opened, the
-    staging contract already reads current; the ancestor markers' own digest
-    still refuses."""
+    """A query prefix change carries nothing (strict manifest digest), even on a resume
+    where the staging contract already reads current."""
     from mainframe_rag.ingest import run_ingest
 
     _fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
@@ -5178,11 +5037,8 @@ def test_forced_retry_after_a_carry_re_embeds_the_carried_documents(tmp_path, mo
 
 
 def test_crash_between_carry_write_and_cleanup_converges(tmp_path, monkeypatch):
-    """A crash after a carried marker is written but before the ancestor's
-    marker is removed: the rerun skips that document through its
-    staging-bound marker, carries the rest, and publishes; the leftover
-    ancestor marker does not disturb the catalog, and the next addition
-    carries from this generation and removes it."""
+    """A crash after a carried marker is written but before the ancestor's is removed
+    converges: the rerun publishes and the next addition removes it."""
     from mainframe_rag.ingest import run_ingest
 
     fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
@@ -5265,10 +5121,8 @@ def test_publish_state_refuses_a_non_boolean_forced_flag(tmp_path, value):
 
 
 def test_a_forced_attempt_revokes_earlier_carries_for_every_later_attempt(tmp_path, monkeypatch):
-    """An unforced attempt carries and fails, a --reingest attempt
-    of the same build is interrupted before any document, and a plain retry
-    follows. The forced attempt removed the carried markers, so the plain
-    retry re-embeds every document instead of skipping over carried ones."""
+    """A --reingest attempt removes earlier carried markers, so a later plain retry
+    re-embeds every document."""
     from mainframe_rag.ingest import run_ingest
 
     fake, corpus, progress = _published_pair(tmp_path, monkeypatch)
@@ -5351,9 +5205,6 @@ def test_carry_needs_a_readable_live_content_seal(tmp_path, monkeypatch, case):
 
 
 def test_retirement_only_build_carries_the_retained_documents(tmp_path, monkeypatch):
-    """An explicit retirement with no other
-    corpus change carries the remaining documents instead of re-embedding
-    them; the retired document is gone from the new generation."""
     fake, corpus, progress = _fresh_publish(tmp_path, monkeypatch)
     a_path, _ = _two_doc_corpus(corpus)
     assert _run_main(monkeypatch, corpus, progress) == 0

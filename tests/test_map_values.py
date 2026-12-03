@@ -160,8 +160,6 @@ def test_full_mapping_table(mapper_env):
 
 
 def test_removed_legacy_env_names_are_refused_not_ignored(monkeypatch, mapper_env):
-    """Setting a removed alias refuses with its migration instead of failing later
-    (or not at all) on the missing replacement."""
     monkeypatch.delenv("EMBED_BASE_URL")
     monkeypatch.setenv("VLLM_BASE_URL", "http://vllm:8000/v1")
     r, _ = mapper_env()
@@ -219,8 +217,7 @@ def test_otel_is_owned_by_the_mapper_not_stale_shell_state(monkeypatch, mapper_e
       "OTEL_BUNDLED": "1", "OTEL_COLLECTOR": "1", "SERVICEMONITOR_DEPLOY": "1"}),
 ])
 def test_bundle_decisions_match_the_rendered_release(monkeypatch, mapper_env, environment, expected):
-    """The shell stages `eval` --bundle-decisions and the release renders the same
-    function's booleans, so smoke/cleanup gates and the chart agree by construction."""
+    """The shell stages `eval` --bundle-decisions; the release renders the same booleans."""
     for key, value in environment.items():
         monkeypatch.setenv(key, value)
     r = subprocess.run(["python3", str(MAPPER), "--bundle-decisions"], capture_output=True,
@@ -271,9 +268,8 @@ def test_metrics_literal_true_only(monkeypatch, mapper_env):
 
 @pytest.mark.parametrize("raw,accepted", [("true", True), ("false", False)])
 def test_retired_in_place_switch(monkeypatch, mapper_env, raw, accepted):
-    """In-place ingest is retired: unset or true still renders and the
-    chart carries no switch; an explicit false fails closed with the retirement,
-    never silently rendering a publication the operator did not ask for."""
+    """In-place ingest is retired: unset or true renders with no chart switch; an
+    explicit false fails closed, never rendering a publication nobody asked for."""
     monkeypatch.setenv("CORPUS_PVC", "corpus-pvc")
     monkeypatch.setenv("INGEST_ALIAS_PUBLISH", raw)
     r, out = mapper_env()
@@ -403,9 +399,8 @@ def _rendered_ingest_env(values_path: Path) -> dict:
 
 
 def test_embed_request_bounds_reach_rendered_ingest_job(monkeypatch, mapper_env):
-    """The dense embed request bounds cross the mapper into the
-    ingest Job exactly; unset keeps them out of values and env so the
-    Settings defaults apply; the mapper's limits are the Settings limits."""
+    """Exact values reach the ingest Job; unset keeps them out so the Settings defaults
+    apply; the mapper's limits are the Settings limits."""
     from scripts.airgap import model_config
 
     from mainframe_rag.config import Settings
@@ -436,9 +431,8 @@ def test_embed_request_bounds_reach_rendered_ingest_job(monkeypatch, mapper_env)
 
 @pytest.mark.parametrize("selected", ["", "1000", "8000", "1000000"])
 def test_embed_max_input_chars_reaches_agent_and_ingest_alike(monkeypatch, mapper_env, selected):
-    """EMBED_MAX_INPUT_CHARS decides refusal in the agent (query
-    path) and the ingest Job (before embedding), so one value renders into
-    both pods exactly (no exponent form); unset renders in neither."""
+    """Both pods refuse on it, so one value renders into both exactly (no exponent
+    form); unset renders in neither."""
     from mainframe_rag.config import Settings
 
     monkeypatch.setenv("CORPUS_PVC", "corpus-pvc")
@@ -460,9 +454,8 @@ def test_embed_max_input_chars_reaches_agent_and_ingest_alike(monkeypatch, mappe
 
 @pytest.mark.parametrize("embed_timeout,qdrant_timeout", [("", ""), ("10", "30"), ("45.5", "300"), ("600", "600")])
 def test_ingest_timeouts_reach_the_ingest_job_only(monkeypatch, mapper_env, embed_timeout, qdrant_timeout):
-    """EMBED_TIMEOUT_S and QDRANT_INGEST_TIMEOUT_S reach the
-    ingest Job exactly (decimal seconds kept); the agent's embed timeout is
-    not keyed, so the agent never renders either; unset renders nothing."""
+    """Decimal seconds are kept; the agent's embed timeout is not keyed, so the agent
+    renders neither; unset renders nothing."""
     from mainframe_rag.config import Settings
 
     monkeypatch.setenv("CORPUS_PVC", "corpus-pvc")
@@ -525,8 +518,7 @@ def test_chart_schema_refuses_invalid_operator_bounds(monkeypatch, mapper_env, p
     ("QDRANT_INGEST_TIMEOUT_S", "120.0", False),
 ])
 def test_preflight_bounds_operator_keys(name, raw, accepted):
-    """validate.sh's model check (validate_model_config) applies
-    the operator range and never echoes the supplied text."""
+    """validate_model_config applies the operator range and never echoes the supplied text."""
     from scripts.airgap import model_config
 
     overrides = (model_config.embedding_overrides if name == "EMBED_MAX_INPUT_CHARS"
@@ -578,9 +570,7 @@ def test_bounded_operator_keys_share_one_range():
 
 @pytest.mark.parametrize("retire", ["SA22-0000-00@ibm|zos|2.5|abc", ""])
 def test_authorize_from_catalog_maps_only_with_retire_docs(monkeypatch, mapper_env, retire):
-    """INGEST_AUTHORIZE_FROM_CATALOG maps to
-    ingest.authorizeFromCatalog only together with INGEST_RETIRE_DOCS; alone
-    it is refused at map time with a fixed message, never silently dropped."""
+    """Alone it is refused at map time with a fixed message, never silently dropped."""
     monkeypatch.setenv("CORPUS_PVC", "corpus-pvc")
     monkeypatch.setenv("GATEWAY_API_KEY_SECRET", "gw-keys")
     monkeypatch.setenv("INGEST_AUTHORIZE_FROM_CATALOG", "true")
@@ -770,16 +760,14 @@ def test_chat_condensation_operator_mapping(monkeypatch, mapper_env, raw, want):
 
 @pytest.mark.parametrize("raw,want", [("", None), ("true", True), ("no", False)])
 def test_follow_up_anchoring_operator_mapping(monkeypatch, mapper_env, raw, want):
-    """Unset writes no key (the pod keeps its default, on); an explicit spelling
-    is carried as a boolean, explicit false included."""
+    """Unset writes no key (pod default on); an explicit spelling, false included, is a boolean."""
     monkeypatch.setenv("CHAT_FOLLOWUP_ANCHOR_ENABLED", raw)
     assert mapped(mapper_env)["models"]["reasoning"].get("followupAnchorEnabled") is want
 
 
 def test_condense_with_anchor_unset_maps_without_refusal(monkeypatch, mapper_env):
-    """An airgap.env that sets only
-    CHAT_CONDENSE_ENABLED=true still maps; no anchor key is written, so the
-    pod's Settings turn the anchor default off (tests/test_config.py)."""
+    """No anchor key is written, so the pod's Settings turn the anchor default off
+    (tests/test_config.py)."""
     monkeypatch.setenv("CHAT_CONDENSE_ENABLED", "true")
     monkeypatch.delenv("CHAT_FOLLOWUP_ANCHOR_ENABLED", raising=False)
     reasoning = mapped(mapper_env)["models"]["reasoning"]
@@ -789,25 +777,21 @@ def test_condense_with_anchor_unset_maps_without_refusal(monkeypatch, mapper_env
 
 @pytest.mark.parametrize("raw,want", [("", None), ("false", False), ("0", False), ("true", True)])
 def test_coding_mode_operator_mapping(monkeypatch, mapper_env, raw, want):
-    """Unset writes no key (the pod keeps the true default); the
-    one-line revert `false` is carried as an explicit boolean false."""
+    """Unset writes no key (pod default true); an explicit false is carried as a boolean."""
     monkeypatch.setenv("ANSWER_CODING_MODE_ENABLED", raw)
     assert mapped(mapper_env)["models"]["reasoning"].get("codingModeEnabled") is want
 
 
 @pytest.mark.parametrize("raw,want", [("", None), ("false", False), ("1", True), ("true", True)])
 def test_spl_mode_operator_mapping(monkeypatch, mapper_env, raw, want):
-    """Unset writes no key (the pod keeps the off default); an
-    explicit boolean is carried to models.reasoning.splModeEnabled."""
+    """Unset writes no key (pod default off); an explicit boolean reaches models.reasoning.splModeEnabled."""
     monkeypatch.setenv("ANSWER_SPL_MODE_ENABLED", raw)
     assert mapped(mapper_env)["models"]["reasoning"].get("splModeEnabled") is want
 
 
 @pytest.mark.parametrize("raw,want", [("", None), ("false", False), ("1", True), ("true", True)])
 def test_chat_images_operator_mapping(monkeypatch, mapper_env, raw, want):
-    """Unset writes no key (the pod keeps the off default and the
-    Open WebUI render keeps images off); the one-line `true` is carried as an
-    explicit boolean."""
+    """Unset writes no key (pod and Open WebUI default off); an explicit true is a boolean."""
     monkeypatch.setenv("CHAT_IMAGES_ENABLED", raw)
     assert mapped(mapper_env)["models"]["reasoning"].get("chatImagesEnabled") is want
 
@@ -816,17 +800,14 @@ def test_chat_images_operator_mapping(monkeypatch, mapper_env, raw, want):
                                         ("ANSWER_EXPAND_ENABLED", "answerExpandEnabled")])
 @pytest.mark.parametrize("raw,want", [("", None), ("false", False), ("0", False), ("true", True)])
 def test_answer_select_and_expand_operator_mapping(monkeypatch, mapper_env, name, field, raw, want):
-    """Unset writes no key (the pod keeps the on default); an
-    explicit boolean, the one-line `false` of an ablation arm included, is
-    carried to its models.reasoning value."""
+    """Unset writes no key (pod default on); an explicit boolean, false included, reaches models.reasoning."""
     monkeypatch.setenv(name, raw)
     assert mapped(mapper_env)["models"]["reasoning"].get(field) is want
 
 
 @pytest.mark.parametrize("anchor,condense", [("true", "true"), ("1", "yes")])
 def test_condense_and_anchor_together_fail_without_artifact(monkeypatch, mapper_env, anchor, condense):
-    """The follow-up modes are exclusive; the mapper refuses the
-    pair with the application's fixed message before any values are written."""
+    """The mapper refuses the pair with the application's fixed message."""
     from scripts.airgap import model_config
 
     from mainframe_rag.config import CHAT_FOLLOWUP_MODES_CONFLICT
@@ -845,8 +826,7 @@ def test_condense_and_anchor_together_fail_without_artifact(monkeypatch, mapper_
 
 
 def test_chat_history_limits_reach_rendered_agent(monkeypatch, mapper_env):
-    """The chat history caps cross the mapper into the pod
-    exactly; the limits the mapper enforces are the Settings limits."""
+    """Exact values; the mapper's limits are the Settings limits."""
     from scripts.airgap import model_config
 
     from mainframe_rag.config import Settings
@@ -875,9 +855,8 @@ def test_chat_history_limits_reach_rendered_agent(monkeypatch, mapper_env):
 
 
 def test_answer_depth_reaches_rendered_agent(monkeypatch, mapper_env):
-    """The retrieval depth inputs, the selection and expansion switches and the
-    agent's image limits cross the mapper into the pod exactly; the limits the
-    mapper enforces are the Settings limits."""
+    """Depth inputs, selection/expansion switches and image limits reach the pod exactly;
+    the mapper's limits are the Settings limits."""
     from scripts.airgap import model_config
 
     from mainframe_rag.config import Settings
@@ -1036,9 +1015,8 @@ _HOSTILE_EXTRA_BODY = {
 
 @pytest.mark.parametrize("transport", ["chat_template", "none", "top_level"])
 def test_model_request_arguments_round_trip_to_the_agent_settings(monkeypatch, mapper_env, transport):
-    """Producer to consumer: the operator's JSON text -> values
-    mapper -> chart render -> pod environment -> Settings yields the same
-    arguments, exactly, across delimiters and nesting."""
+    """JSON text -> values -> chart -> pod env -> Settings yields the same arguments
+    across delimiters and nesting."""
     from mainframe_rag.config import Settings
 
     monkeypatch.setenv("LLM_EXTRA_BODY", "  " + json.dumps(_HOSTILE_EXTRA_BODY) + " ")
@@ -1162,7 +1140,6 @@ def test_preflight_token_count_source_mirror_matches_settings():
 
 
 def test_preflight_effort_mirror_matches_settings():
-    """The bastion preflight cannot import pydantic; its mirror must not drift."""
     from scripts.airgap import model_config
 
     from mainframe_rag.config import REASONING_EFFORTS, Settings
@@ -1193,8 +1170,7 @@ def test_empty_model_budget_inputs_preserve_application_defaults(monkeypatch, ma
 
 
 def test_decoupled_backend_flags_follow_the_parent_by_default(mapper_env):
-    """An unset ServiceMonitor flag follows the parent leg; the release carries the
-    effective boolean (the chart never re-derives it). OpenObserve is the only backend."""
+    """The release carries the effective boolean; the chart never re-derives it."""
     v = mapped(mapper_env)
     assert "jaeger" not in v["tracing"]
     assert v["metrics"]["serviceMonitor"] == {"enabled": v["metrics"]["enabled"]}
@@ -1218,9 +1194,8 @@ def test_monitor_for_disabled_metrics_fails_closed(monkeypatch, mapper_env):
     ("", True), ("http://collector.platform:4318", False), ("off", False),
 ])
 def test_openobserve_and_otelcol_images_follow_tracing(monkeypatch, mapper_env, endpoint, enabled):
-    """The bundled backend (tracing on, empty endpoint) emits images.openobserve and
-    images.otelcol, never a digest (images.txt holds it); tracing off or an external
-    endpoint emits neither, and the shell gates' OTEL_BUNDLED decision agrees."""
+    """Never a digest (images.txt holds it); tracing off or an external endpoint emits
+    neither, and the OTEL_BUNDLED decision agrees."""
     bundled = enabled
     decisions = subprocess.run(
         [sys.executable, "scripts/airgap/map_values.py", "--bundle-decisions"],
@@ -1435,9 +1410,8 @@ def _owui_env(monkeypatch, tmp_path, **extra):
 
 
 def test_openwebui_opt_out_renders_only_the_explicit_off_switch(mapper_env):
-    """OPENWEBUI_ENABLED=false (the base env) reaches the chart as enabled=false:
-    the chart default is on, so the opt-out must be written, and nothing else
-    of the front end (image, route CA, inputs) is emitted (ADR-0007 K1)."""
+    """The chart default is on, so the opt-out must be written; nothing else of the
+    front end is emitted (ADR-0007 K1)."""
     r, out = mapper_env()
     assert r.returncode == 0, r.stderr
     values = load_values(out)
@@ -1488,9 +1462,8 @@ def test_openwebui_selection_round_trips_with_the_decided_defaults(monkeypatch, 
     ("true", True, {"enabled": True}),
 ])
 def test_openwebui_ratings_operator_mapping(monkeypatch, mapper_env, tmp_path, raw, feedback, want):
-    """OPENWEBUI_RATINGS_ENABLED is the airgap.env switch for ratings.
-    Unset writes no chart value (ratings then follow the feedback store);
-    an explicit spelling is carried, false included."""
+    """Unset writes no chart value (ratings follow the feedback store); an explicit
+    spelling, false included, is carried."""
     _owui_env(monkeypatch, tmp_path, OPENWEBUI_RATINGS_ENABLED=raw)
     if feedback:
         for key, value in FEEDBACK_ON.items():
@@ -1513,8 +1486,7 @@ def test_openwebui_ratings_refusals_write_no_values(monkeypatch, mapper_env, tmp
 
 
 def test_openwebui_allow_list_proxy_image_is_rendered_with_its_verified_digest(monkeypatch, mapper_env, tmp_path):
-    """ADR-0007 E1: the nginx sidecar's image follows the front end's selection and
-    carries the registry digest deploy verified; it is absent when the front end is off."""
+    """ADR-0007 E1 sidecar; absent when the front end is off."""
     _owui_env(monkeypatch, tmp_path)
     r, out = mapper_env()
     assert r.returncode == 0, r.stderr
@@ -1650,7 +1622,6 @@ def test_openwebui_idp_ca_bundle_refuses_unreadable_blank_or_garbage(monkeypatch
 
 @pytest.mark.skipif(shutil.which("helm") is None, reason="helm is required for the round-trip")
 def test_openwebui_mapper_to_helm_round_trip(monkeypatch, mapper_env, tmp_path):
-    """A chart copy holding a stand-in Pipe renders the pod, Route and policy asked for."""
     _owui_env(monkeypatch, tmp_path, OPENWEBUI_RETENTION_DAYS="14", OPENWEBUI_IDP_EGRESS_PORT="8443",
               OPENWEBUI_OIDC_SCOPES="openid profile email allatclaims", OPENWEBUI_OIDC_EMAIL_CLAIM="upn",
               OPENWEBUI_OIDC_USERNAME_CLAIM="unique_name")
@@ -1683,7 +1654,6 @@ def test_openwebui_mapper_to_helm_round_trip(monkeypatch, mapper_env, tmp_path):
 
 
 def test_unset_efforts_render_medium_on_the_agent_pod(monkeypatch, mapper_env):
-    """With no operator effort, mapper values omit it and the chart default puts medium on the pod."""
     for name in ("LLM_REASONING_EFFORT_SIMPLE", "LLM_REASONING_EFFORT_COMPLEX", "LLM_REASONING_EFFORTS"):
         monkeypatch.setenv(name, "")
     result, output = mapper_env()
@@ -1702,7 +1672,6 @@ def test_unset_efforts_render_medium_on_the_agent_pod(monkeypatch, mapper_env):
 
 
 def test_airgap_render_carries_the_request_deadline(mapper_env):
-    """The mapped release values add no override, so the chart's 300 s reaches the pod."""
     result, output = mapper_env()
     assert result.returncode == 0, result.stderr
     assert "requestDeadlineSeconds" not in load_values(output)
@@ -1730,7 +1699,6 @@ def _agent_env(output):
 
 
 def test_request_bound_inputs_unset_keep_chart_deadline_and_admission(mapper_env):
-    """No operator value means no override; the chart's 270 and 4/4/30 reach the pod."""
     result, output = mapper_env()
     assert result.returncode == 0, result.stderr
     values = load_values(output)
@@ -1790,8 +1758,7 @@ def test_request_bound_invalid_values_fail_without_echo(monkeypatch, mapper_env,
 
 
 def test_request_body_bounds_unset_keep_chart_defaults(monkeypatch, mapper_env):
-    """No operator value means no override; the chart's 24 MiB cap and 128 MiB
-    budget reach the pod as exact integers and Settings reads them back."""
+    """Exact integers reach the pod and Settings reads them back."""
     from mainframe_rag.config import Settings
 
     result, output = mapper_env()
@@ -1870,8 +1837,6 @@ INGEST_SIZING_EXPECTED = {
 
 
 def test_ingest_sizing_defaults_partial_and_full(monkeypatch, mapper_env):
-    """Unset sizing keys keep the chart defaults (enabled or not), a partial
-    override keeps the rest, and the full set reaches the release values."""
     assert load_values(mapper_env()[1])["ingest"]["resources"] == CHART_INGEST_RESOURCES
     monkeypatch.setenv("CORPUS_PVC", "corpus-pvc")
     assert load_values(mapper_env()[1])["ingest"]["resources"] == CHART_INGEST_RESOURCES
@@ -1925,8 +1890,7 @@ AGENT_SIZING_ENV = {
 
 
 def test_agent_sizing_defaults_partial_and_full(monkeypatch, mapper_env):
-    """Unset agent keys keep the chart default; a partial override keeps the
-    rest; the full set reaches resources.agent and nothing else changes."""
+    """Only resources.agent changes."""
     default = load_values(mapper_env()[1])
     assert default["resources"]["agent"] == CHART_AGENT_RESOURCES
     monkeypatch.setenv("AGENT_MEMORY_LIMIT", "1Gi")
@@ -2001,8 +1965,7 @@ def test_mapper_refuses_a_retired_key_before_rendering(monkeypatch, mapper_env):
 
 
 def test_current_airgap_env_example_is_not_refused():
-    """Neither a live nor a commented assignment in the shipped example names a
-    retired key, so copying it never trips the refusal."""
+    """Live and commented assignments in the shipped example name no retired key."""
     from scripts.airgap.model_config import RETIRED_KEYS, require_no_retired_keys
 
     text = (REPO / "airgap.env.example").read_text()
@@ -2087,8 +2050,7 @@ def _splunk_env(monkeypatch, tmp_path, *, config: dict | bytes | None = None, ca
 
 
 def test_team_tools_off_emits_nothing_and_writes_byte_identical_values(monkeypatch, mapper_env, tmp_path):
-    """Default off: no teamTools block. An explicit false with every other team
-    key set (files that do not even exist) writes the same bytes as unset."""
+    """An explicit false with every other key set (missing files included) writes the same bytes as unset."""
     r, out = mapper_env()
     assert r.returncode == 0, r.stderr
     unset = out.read_bytes()
@@ -2252,9 +2214,7 @@ _EXOTIC_CONFIG = ('{\r\n  "gateway": "splunk",\r\n  "backend": {"ca_file": "' + 
 
 
 def test_team_tools_config_and_ca_round_trip_byte_exact(monkeypatch, mapper_env, tmp_path):
-    """The site files reach the values byte-for-byte: no line-ending
-    translation, no lost or rewritten characters; a two-certificate CA keeps
-    its order."""
+    """No line-ending translation or rewritten characters; a two-certificate CA keeps its order."""
     ca_text = _real_ca(tmp_path, "splunk-root")[0] + _real_ca(tmp_path, "splunk-issuing")[0]
     _splunk_env(monkeypatch, tmp_path, config=_EXOTIC_CONFIG.encode(), ca=ca_text)
     r, out = mapper_env()
@@ -2296,8 +2256,6 @@ def test_team_tools_sizing_defaults_mirror_the_chart_values():
 
 
 def test_team_tools_timeout_defaults_are_the_gateways_own():
-    """The mapper's timeout rule uses the gateway's defaults; a changed default
-    in the gateway must fail here, not drift."""
     from scripts.airgap import model_config
 
     from mainframe_rag.gateways import splunk
@@ -2337,8 +2295,7 @@ def _zos_env(monkeypatch, tmp_path, **env) -> None:
 
 
 def test_zos_reads_off_emit_nothing_and_write_byte_identical_values(monkeypatch, mapper_env, tmp_path):
-    """Default off: no zosRead block. An explicit false with every other key set
-    (a CA file that does not exist, roles that are not approved) writes the same bytes."""
+    """An explicit false with every other key set (missing CA file, unapproved roles) writes the same bytes."""
     for key in ZOS_KEYS:
         monkeypatch.delenv(key, raising=False)
     r, out = mapper_env()
@@ -2457,7 +2414,6 @@ _ZOS_REFUSALS = [
     ({"ZOS_READ_JES_JOBNAME_PREFIXES": "ZQPAY*"}, "ZOS_READ_JES_JOBNAME_PREFIXES must hold exact prefixes"),
     ({"ZOS_READ_DRY_RUN": "maybe"}, "ZOS_READ_DRY_RUN"),
     ({"ZOS_BRIDGE_CPU_REQUEST": "2", "ZOS_BRIDGE_CPU_LIMIT": "1"}, "ZOS_BRIDGE_CPU_LIMIT"),
-    # ADR-0012 D3(d): the docs Pipe answers nothing without its audit key.
     ({"ZOS_READ_AUDIT_SECRET": None},
      ("ZOS_READ_ENABLED=true refused without ZOS_READ_AUDIT_SECRET: the docs Pipe tags every agent call with a "
       "keyed audit tag (ADR-0012 D3(d)) and answers nothing without its key")),
@@ -2466,14 +2422,12 @@ _ZOS_REFUSALS = [
       "holds the z/OS ID")),
     ({"ZOS_READ_AUDIT_SECRET": "Bad_Name"}, "ZOS_READ_AUDIT_SECRET must be a DNS-subdomain Secret name"),
     ({"ZOS_READ_AUDIT_SECRET_KEY": "zq key"}, "ZOS_READ_AUDIT_SECRET_KEY must be a Secret data key"),
-    # ADR-0012 D4: the bearer has a Secret of its own.
     ({"ZOS_BRIDGE_TOKEN_SECRET": None},
      ("ZOS_READ_ENABLED=true refused without ZOS_BRIDGE_TOKEN_SECRET: the bridge admits only callers with its "
       "bearer (ADR-0012 D4)")),
     ({"ZOS_BRIDGE_TOKEN_SECRET": "zos-read"}, ZOS_TOKEN_SECRET_SHARED),
     ({"ZOS_BRIDGE_TOKEN_SECRET": "zos-audit"}, ZOS_TOKEN_SECRET_SHARED),
     ({"ZOS_BRIDGE_TOKEN_SECRET": "Bad_Name"}, "ZOS_BRIDGE_TOKEN_SECRET must be a DNS-subdomain Secret name"),
-    # ADR-0012 D3(e): the agent reads only for requests carrying the docs Pipe's secret, in a Secret of its own.
     ({"ZOS_READ_PIPE_SECRET": None}, ZOS_PIPE_SECRET_MISSING),
     ({"ZOS_READ_PIPE_SECRET": ""}, ZOS_PIPE_SECRET_MISSING),
     ({"ZOS_READ_PIPE_SECRET": None, "OPENWEBUI_ENABLED": "false", "ZOS_READ_AUDIT_SECRET": None,
@@ -2482,7 +2436,6 @@ _ZOS_REFUSALS = [
     ({"ZOS_READ_PIPE_SECRET": "zos-bridge"}, ZOS_PIPE_SECRET_SHARED),
     ({"ZOS_READ_PIPE_SECRET": "zos-audit"}, ZOS_PIPE_SECRET_SHARED),
     ({"ZOS_READ_PIPE_SECRET": "Bad_Name"}, "ZOS_READ_PIPE_SECRET must be a DNS-subdomain Secret name"),
-    # Without Open WebUI (no role list, no audit tag) only a dry run is accepted.
     ({"OPENWEBUI_ENABLED": "false", "ZOS_READ_AUDIT_SECRET": None},
      "ZOS_READ_ENABLED=true with OPENWEBUI_ENABLED=false is accepted only with ZOS_READ_DRY_RUN=true"),
 ]
@@ -2514,7 +2467,6 @@ def test_zos_reads_ca_refusals_never_echo_the_file(monkeypatch, mapper_env, tmp_
 
 
 def test_zos_reads_shapes_are_checked_while_off(monkeypatch, mapper_env, tmp_path):
-    """A typo must not wait for the day reads are enabled."""
     _zos_env(monkeypatch, tmp_path, ZOS_READ_ENABLED="false", ZOS_READ_DATASET_ALLOWLIST="ZQ1.*")
     r, out = mapper_env()
     assert r.returncode != 0 and not out.exists()
@@ -2523,8 +2475,7 @@ def test_zos_reads_shapes_are_checked_while_off(monkeypatch, mapper_env, tmp_pat
 
 @pytest.mark.parametrize("monitor", [None, "true"], ids=["monitor-follows-metrics", "monitor-explicit"])
 def test_zos_reads_keep_metrics_but_deploy_no_agent_servicemonitor(monkeypatch, mapper_env, tmp_path, monitor):
-    """ADR-0012 D3(c) amendment: metrics stay on, the platform scrape is off while reads are on, and the
-    stages' decision (SERVICEMONITOR_DEPLOY) and the release values agree."""
+    """ADR-0012 D3(c) amendment: SERVICEMONITOR_DEPLOY and the release values agree."""
     _zos_env(monkeypatch, tmp_path, METRICS_ENABLED="true", SERVICEMONITOR_ENABLED=monitor)
     values = mapped(mapper_env)
     assert values["metrics"]["enabled"] is True
@@ -2551,9 +2502,8 @@ def test_zos_reads_without_open_webui_have_no_role_list_to_check(monkeypatch, ma
 
 @pytest.mark.skipif(shutil.which("helm") is None, reason="helm is required for the round-trip")
 def test_zos_reads_mapper_to_helm_to_bridge_round_trip(monkeypatch, mapper_env, tmp_path):
-    """The operator's allowlist reaches the bridge's own
-    parser exactly (after kubelet $$ unescaping), and the selection reaches the
-    Secret references, the agent wiring and the egress rule."""
+    """The allowlist reaches the bridge's parser exactly (after kubelet $$ unescaping);
+    the selection reaches the Secret references, agent wiring and egress rule."""
     from mainframe_rag.mcp.bridge import parse_dataset_allowlist, parse_enabled_tools
 
     _zos_env(monkeypatch, tmp_path)
@@ -2578,7 +2528,6 @@ def test_zos_reads_mapper_to_helm_to_bridge_round_trip(monkeypatch, mapper_env, 
     agent = {e["name"]: e for e in docs["Deployment", "rag-agent"]["spec"]["template"]["spec"]["containers"][0]["env"]}
     assert agent["ZOWE_MCP_AUTH_TOKEN"]["valueFrom"] == env["MCP_BRIDGE_AUTH_TOKEN"]["valueFrom"] == {
         "secretKeyRef": {"name": "zos-bridge", "key": "bridge-token"}}
-    # The agent and the docs Pipe reference the same Pipe secret.
     owui = {e["name"]: e for e in docs["Deployment", "rag-openwebui"]["spec"]["template"]["spec"]["containers"][0]["env"]}
     assert agent["ZOWE_MCP_PIPE_SECRET"]["valueFrom"] == owui["RAG_ZOS_PIPE_SECRET"]["valueFrom"] == {
         "secretKeyRef": {"name": "zos-pipe", "key": "pipe-secret"}}
@@ -2605,8 +2554,7 @@ _ZOS_NAME_CASES = [
 
 @pytest.mark.parametrize("name", _ZOS_NAME_CASES)
 def test_zos_allowlist_rule_is_the_bridges_own(name):
-    """The bastion cannot import the bridge, so model_config repeats its name
-    rule; a difference in either direction must fail here, not drift."""
+    """The bastion cannot import the bridge, so model_config repeats its name rule."""
     from scripts.airgap import model_config
 
     from mainframe_rag.mcp import bridge
