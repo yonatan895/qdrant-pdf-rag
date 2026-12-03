@@ -232,7 +232,7 @@ reasoning call and needs its own latency/quality acceptance; a fallback to the
 raw question can still produce insufficient evidence.
 
 Verify search, grounded answer and follow-up, streaming completion, long-input
-refusal, liveness/readiness and the enabled console. Keep manual answers/browser
+refusal and liveness/readiness. Keep manual answers/browser
 captures private; share counts and outcomes. Replace Qdrant/agent/OpenObserve pods,
 then verify collection/control state, next ordinary search/answer and the exact
 **pre-replacement trace ID**. Stable PVC UIDs alone do not prove retained content.
@@ -292,6 +292,6 @@ search or the pipeline banner alone.
 
 The `local:check` trap requires `insufficient_evidence`, no citations and an answer
 that satisfies the shared answer abstention predicate. An uncited
-`unverified_draft` is not a refusal. Console acceptance examines every data-bearing
-SSE event, including unnamed (`message`) events, and permits only token events
-followed by exactly one terminal final; comment heartbeats are allowed.
+`unverified_draft` is not a refusal. The follow-up streams `/v1/chat`: every data
+frame must be a chat chunk, exactly one `stop` finish carries the citations, then
+one `[DONE]`; an error or later frame fails; comment heartbeats are allowed.

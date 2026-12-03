@@ -99,12 +99,10 @@ def run(client, *, failure: bool, streams_only: bool) -> None:
         if health.status_code != 200 or fields['status'] != 'ok':
             step('healthz ' + json.dumps({'http': health.status_code, **readiness(fields)}, sort_keys=True))
             raise AssertionError('healthz not ok')
-        step('ui')
-        assert client.get('/ui').status_code == 200
-    for path in ['/v1/answer', '/v1/chat', '/v1/chat/completions', '/ui/chat/stream']:
+    for path in ['/v1/answer', '/v1/chat', '/v1/chat/completions']:
         chat = path != '/v1/answer'
         body = {'messages': messages} if chat else {'query': query}
-        if path != '/ui/chat/stream' and not streams_only:
+        if not streams_only:
             step(path + ' json')
             response = client.post(path, json=body)
             payload = response.json()
@@ -125,8 +123,7 @@ def run(client, *, failure: bool, streams_only: bool) -> None:
                     assert followup.status_code == 200 and followup.json()['citations']
                 else:
                     assert payload['answer']
-        if path != '/ui/chat/stream':
-            body['stream'] = True
+        body['stream'] = True
         step(path + ' stream')
         response = client.post(path, json=body)
         assert response.status_code == 200

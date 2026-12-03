@@ -57,6 +57,43 @@ def final_event(body: str) -> dict:
     return events[-1][1]
 
 
+def chat_final(body: str) -> dict:
+    """The terminal of a /v1/chat stream: content from every delta, the answer metadata of the
+    one `stop` finish chunk, then exactly one `[DONE]`; an error frame or a late frame fails."""
+    normalized = body.replace('\r\n', '\n')
+    if not normalized.endswith('\n\n'):
+        raise ValueError('unterminated stream')
+    payloads = []
+    for block in normalized.split('\n\n'):
+        lines = block.splitlines()
+        if any(line.startswith('event:') for line in lines):
+            raise ValueError('not a chat completion stream')
+        data = [line[5:].lstrip() for line in lines if line.startswith('data:')]
+        if data:
+            payloads.append('\n'.join(data))
+    if not payloads or payloads[-1] != '[DONE]' or payloads.count('[DONE]') != 1:
+        raise ValueError('stream did not complete exactly once')
+    content: list[str] = []
+    finishes: list[dict] = []
+    for raw in payloads[:-1]:
+        chunk = json.loads(raw)
+        if not isinstance(chunk, dict) or 'error' in chunk:
+            raise ValueError('stream reported an error')
+        if finishes:
+            raise ValueError('frame after the finish')
+        choice = chunk['choices'][0]
+        delta = choice.get('delta', {}).get('content')
+        if delta is not None:
+            if not isinstance(delta, str):
+                raise ValueError('invalid token')
+            content.append(delta)
+        if choice.get('finish_reason') is not None:
+            finishes.append(choice)
+    if len(finishes) != 1 or finishes[0]['finish_reason'] != 'stop':
+        raise ValueError('stream did not complete exactly once')
+    return {**finishes[0], 'answer': ''.join(content)}
+
+
 def check(client: httpx2.Client, trace_client: httpx2.Client, query: str, followup: str,
           *, trace_wait: float = 30,
           trace_auth: tuple[str, str] | None = None) -> dict:
@@ -74,7 +111,7 @@ def check(client: httpx2.Client, trace_client: httpx2.Client, query: str, follow
         response = client.get(path)
         return response.status_code == 200, {'http': response.status_code}
 
-    for name, path in [('health', '/healthz'), ('live', '/livez'), ('console', '/ui')]:
+    for name, path in [('health', '/healthz'), ('live', '/livez')]:
         record(name, lambda path=path: http_ok(path))
 
     def search():
@@ -95,21 +132,21 @@ def check(client: httpx2.Client, trace_client: httpx2.Client, query: str, follow
             'citations': len(answer.get('citations', []))}
     record('answer', answer_check)
 
-    def console_followup():
-        response = client.post('/ui/chat/stream', json={'messages': [
+    def chat_followup():
+        response = client.post('/v1/chat', json={'stream': True, 'messages': [
             {'role': 'user', 'content': query},
             {'role': 'assistant', 'content': answer['answer']},
             {'role': 'user', 'content': followup}]})
-        final = final_event(response.text)
+        final = chat_final(response.text)
         return (response.status_code == 200
                 and response.headers.get('content-type', '').startswith('text/event-stream')
                 and grounded(final)), {'http': response.status_code,
                 'verification_state': final.get('verification_state'),
                 'citations': len(final.get('citations', []))}
     if checks['answer']['status'] == 'PASS':
-        record('console_followup', console_followup)
+        record('chat_followup', chat_followup)
     else:
-        checks['console_followup'] = {'status': 'NOT RUN', 'reason': 'first answer not grounded'}
+        checks['chat_followup'] = {'status': 'NOT RUN', 'reason': 'first answer not grounded'}
 
     def long_input():
         response = client.post('/v1/search', json={'query': 'x' * 2001})

@@ -66,17 +66,25 @@ def test_bad_stream_never_counts_as_success(openai, fault):
 
 
 class AppClient:
+    """The agent API with the console unmounted: every /ui path answers the 404 envelope."""
+
     def __init__(self, *, failure=False, false_success=False):
         self.failure, self.false_success = failure, false_success
         self.calls = []
+        self.gets = []
 
     def get(self, path):
+        self.gets.append(path)
+        if path.startswith('/ui'):
+            return httpx2.Response(404, json={'code': 'not_found', 'message': 'not found'})
         return httpx2.Response(200, json={'status': 'ok'})
 
     def post(self, path, *, json):
-        self.calls.append((path, json))
+        self.calls.append((path, dict(json)))  # the checker reuses a body for its stream request
         failure = self.failure and not self.false_success
-        if json.get('stream') or path.startswith('/ui'):
+        if path.startswith('/ui'):
+            return httpx2.Response(404, json={'code': 'not_found', 'message': 'not found'})
+        if json.get('stream'):
             return httpx2.Response(200, text=stream(openai=path.startswith('/v1/chat'), failure=failure),
                                    headers={'content-type': 'text/event-stream'})
         if failure:
@@ -90,8 +98,9 @@ class AppClient:
 def test_checker_reaches_all_http_paths(failure, streams_only):
     client = AppClient(failure=failure)
     contracts.run(client, failure=failure, streams_only=streams_only)
-    assert {path for path, _ in client.calls} == {
-        '/v1/answer', '/v1/chat', '/v1/chat/completions', '/ui/chat/stream'}
+    assert {path for path, _ in client.calls} == {'/v1/answer', '/v1/chat', '/v1/chat/completions'}
+    assert client.gets == ([] if failure else ['/healthz'])
+    assert sum(bool(body.get('stream')) for _, body in client.calls) == 3
     if not failure and not streams_only:
         assert sum(len(body.get('messages', [])) == 3 for _, body in client.calls) == 2
 

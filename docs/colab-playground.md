@@ -600,7 +600,7 @@ inventory. Prepare the next run after a completed publication without the option
 Full acceptance follows [live-stack verification](live-stack.md) and the
 [real-corpus runbook](local-real-corpus.md): actual stored content, all golden
 cases in the denominator, completed simple/complex HTTP and SSE answers,
-console follow-up, fresh traces, exact model/tokenizer identity, actual gateway
+chat follow-up, fresh traces, exact model/tokenizer identity, actual gateway
 transport, full corpus reconciliation, and concurrency 1 then 2. Keep full
 evidence private; publish only sanitized opaque identifiers and aggregates.
 The separate fresh published signed-bundle/Kind lane uses the existing

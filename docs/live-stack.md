@@ -217,7 +217,7 @@ which is RAM-backed tmpfs on the reference WSL host. LiteLLM
 `--detailed_debug` logs full request bodies (prompts with manual excerpts,
 embedding inputs), so it is off unless `GATEWAY_DEBUG=1`/`true` is set
 explicitly. Use it only for short local diagnosis; any other value fails
-before a container starts. `/ui` is enabled and smoke-checked unless `UI_ENABLED=false`.
+before a container starts. `/ui` is enabled unless `UI_ENABLED=false`; the smoke posts to `/v1/search` and `/v1/chat`.
 `sh scripts/tools/run-task.sh local:agent` honors UI_ENABLED without a default. Detailed installation and
 component-debug procedures remain in [install and operations](install_and_ops.md).
 
@@ -273,7 +273,7 @@ with the failure and next action when validation is blocked.
 3. Fresh-ingest `sh scripts/tools/run-task.sh eval:paraphrase` — re-ingest the paraphrase corpus into a scratch collection, then evaluate. Green: exit 0 with no regressions vs the mode-keyed paraphrase baseline tolerances (same ratios as the main set — not byte-exact).
 4. `sh scripts/tools/run-task.sh qa:sim` — integration tier. Green: all pass, **0 skipped** (a skip fails the job; a skip on missing local weights means symlink or rebuild them, never ignore it). The three-peer placement/fault lane rides separately: `sh scripts/tools/run-task.sh qa:ha` (also 0 skips; missing docker or the pinned image fails, never skips).
 5. `sh scripts/tools/run-task.sh eval:retrieval EMBED_MODE=vllm` (with the §2 block exported) — Green: 0 query failures; numbers at or above the mode-keyed baseline.
-6. Live agent probes — `sh scripts/tools/run-task.sh local:agent` (or equivalent uvicorn) against the real stack, then the copy-paste probes below (agent on `:8087` in these examples; `Q` is the query). Green: trap refuses with zero validated citations, legit answers grounded with ≥1 citation, overlong 422s with the fixed envelope. `sh scripts/tools/run-task.sh local:stack` enables the operator console by default (`UI_ENABLED=true`, console at `/ui`, smoke-checked in the up sequence; the banner prints the URL, and `UI_ENABLED=false sh scripts/tools/run-task.sh local:stack` exercises the fail-closed route set); `sh scripts/tools/run-task.sh local:agent` honors `UI_ENABLED` (`UI_ENABLED=true sh scripts/tools/run-task.sh local:agent`; unset keeps the app fail-closed).
+6. Live agent probes — `sh scripts/tools/run-task.sh local:agent` (or equivalent uvicorn) against the real stack, then the copy-paste probes below (agent on `:8087` in these examples; `Q` is the query). Green: trap refuses with zero validated citations, legit answers grounded with ≥1 citation, overlong 422s with the fixed envelope. `sh scripts/tools/run-task.sh local:stack` enables the operator console by default (`UI_ENABLED=true`, console at `/ui`; the banner prints the URL, and `UI_ENABLED=false sh scripts/tools/run-task.sh local:stack` exercises the fail-closed route set); `sh scripts/tools/run-task.sh local:agent` honors `UI_ENABLED` (`UI_ENABLED=true sh scripts/tools/run-task.sh local:agent`; unset keeps the app fail-closed).
 7. Feature A/B numbers in the PR body — any retrieval/ranking change ships measured deltas (2×2 where applicable: off/on × base/context), per-query attribution for every moved query, must_not hard-zero.
 
 Kind lanes run the site-matched Kubernetes version: the site is Kubernetes 1.33 on
@@ -338,12 +338,13 @@ curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8087/v1/search \
   -H 'Content-Type: application/json' -d '{"query":"   "}'
 # expect: the same 422 (whitespace-only or NUL/C0 control query), no retrieval
 
-# e. multi-turn chat + console (when UI_ENABLED / the console is in scope)
+# e. chat, then the same turn streamed
 curl -s -X POST http://127.0.0.1:8087/v1/chat -H 'Content-Type: application/json' \
   -d '{"messages":[{"role":"user","content":"What should the LFAREA parameter be set to in IEASYSxx?"}]}'
 # expect: choices[0].message with an answer and ≥1 top-level citation
-curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8087/ui
-# expect: 200 with UI_ENABLED=true; the 404 envelope when disabled
+curl -sN -X POST http://127.0.0.1:8087/v1/chat -H 'Content-Type: application/json' \
+  -d '{"stream":true,"messages":[{"role":"user","content":"What should the LFAREA parameter be set to in IEASYSxx?"}]}'
+# expect: one finish_reason "stop" chunk with citations, then one data: [DONE]
 ```
 
 ## 4. Qdrant persistence (read before rebooting or juggling GPUs)
@@ -494,7 +495,7 @@ the platform-owned production gateway needs equivalent failure behavior.
 
 The [real-corpus runbook](local-real-corpus.md#4-verify-and-retain-the-complete-live-stack)
 uses `local:check` against existing agent/OpenObserve listeners (`--trace-url`, credentials in `TRACE_QUERY_USER`/`TRACE_QUERY_PASSWORD`). A grounded first
-answer, grounded console follow-up, one terminal final without errors and a
+answer, grounded `/v1/chat` follow-up, one terminal finish without errors and a
 fresh matching search trace are required; HTTP success, a refusal or historical
 traces do not pass. Preserve the failing original question on recheck. Record
 the exact source/chart/image/configuration identity separately, particularly

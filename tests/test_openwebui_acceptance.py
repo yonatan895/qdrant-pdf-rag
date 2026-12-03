@@ -339,10 +339,16 @@ def test_log_scan_finds_every_canary_and_never_prints_it():
     assert not checks.scan_logs({"owui": ""}, canaries).ok
 
 
-def test_console_and_overall():
-    assert checks.check_console(200, "text/html; charset=utf-8", 200).ok
-    assert not checks.check_console(404, "application/json", 200).ok  # ui disabled
-    assert not checks.check_console(200, "text/html", 503).ok
+GOOD_API = {"healthz": 200, "chat": 200, "finish_reason_stop": True, "content_chars": 40, "citations": 2,
+            "citations_inferred": False}
+
+
+def test_api_alongside_and_overall():
+    assert checks.check_api_alongside(GOOD_API).ok
+    for bad in ({"healthz": 503}, {"chat": 502}, {"finish_reason_stop": False}, {"content_chars": 0},
+                {"citations": 0}, {"citations_inferred": True}, {"citations_inferred": None}):
+        assert not checks.check_api_alongside({**GOOD_API, **bad}).ok, bad
+    assert not checks.check_api_alongside({}).ok  # nothing collected is not a pass
     assert checks.overall([checks.Verdict("a", True)]) and not checks.overall([])
     assert not checks.overall([checks.Verdict("a", True), checks.Verdict("b", False)])
 
@@ -457,7 +463,7 @@ def test_first_pass_proves_no_pipe_yet_and_an_admin_for_step_four():
     assert not checks.check_pipe_absent_before_key(None, None).ok  # the admin could not sign in
 
 
-def test_rollback_off_needs_every_object_gone_the_same_claim_and_the_console():
+def test_rollback_off_needs_every_object_gone_the_same_claim_and_the_agent_api():
     assert checks.check_rollback_recorded(["a"], "pvc-1").ok
     assert not checks.check_rollback_recorded([], "pvc-1").ok  # nothing to lose: the later check could not fail
     assert not checks.check_rollback_recorded(["a"], "").ok
@@ -467,7 +473,48 @@ def test_rollback_off_needs_every_object_gone_the_same_claim_and_the_console():
     assert not checks.check_rollback_off([], "pvc-1", "", 0, True).ok  # deleted
     assert not checks.check_rollback_off([], "", "", 0, True).ok
     assert not checks.check_rollback_off([], "pvc-1", "pvc-1", 1, True).ok  # a pod still runs
-    assert not checks.check_rollback_off([], "pvc-1", "pvc-1", 0, False).ok  # the console broke
+    assert not checks.check_rollback_off([], "pvc-1", "pvc-1", 0, False).ok  # the agent API broke
+    assert checks.check_rollback_off([], "pvc-1", "pvc-1", 0, True).detail["api_ok"] is True
+
+
+_CITED_CHAT = {"choices": [{"finish_reason": "stop", "message": {"content": "synthetic answer [1]"}}],
+               "citations": ["synthetic, p. 1"], "citations_inferred": False}
+
+
+@pytest.mark.parametrize("chat_status, chat_body, ok", [
+    (200, _CITED_CHAT, True),
+    (502, {"code": "upstream_error", "message": "answer failed"}, False),
+    (200, {**_CITED_CHAT, "citations": []}, False),
+    (200, {**_CITED_CHAT, "choices": [{"finish_reason": "length", "message": {"content": "cut"}}]}, False),
+], ids=["answered", "upstream-error", "no-citations", "cut-off"])
+def test_api_alongside_asks_the_agent_api_and_never_the_console(tmp_path, monkeypatch, chat_status, chat_body, ok):
+    """The in-pod probe, run against a stand-in agent with no console mounted (every /ui path 404)."""
+    from tests.helpers_airgap import FakeHttpServer
+    monkeypatch.setenv("KIND_NAME", "unit")
+    monkeypatch.setenv("APP_NS", "unit")
+    acceptance = _load("acceptance")
+
+    def respond(request):
+        if (request["method"], request["path"]) == ("GET", "/healthz"):
+            return 200, {"status": "ok"}
+        if (request["method"], request["path"]) == ("POST", "/v1/chat"):
+            return chat_status, chat_body
+        return 404, {"code": "not_found", "message": "not found"}
+
+    server = FakeHttpServer(respond)
+    monkeypatch.setattr(acceptance, "AGENT_URL", server.url)
+    monkeypatch.setattr(acceptance, "agent_exec", lambda code: subprocess.run(
+        [sys.executable, "-I", "-"], input=code.encode(), capture_output=True, timeout=60, check=False))
+    run = acceptance.Acceptance(str(tmp_path))
+    try:
+        verdict = run.api_alongside("rollback-off")
+    finally:
+        server.close()
+    assert verdict.name == "api-alongside:rollback-off" and verdict.ok is ok, verdict.as_json()
+    assert run.verdicts == [verdict]
+    assert [(r["method"], r["path"]) for r in server.requests] == [("GET", "/healthz"), ("POST", "/v1/chat")]
+    assert server.requests[1]["body"] == {"messages": [{"role": "user", "content": acceptance.QUESTION}]}
+    assert "synthetic answer" not in json.dumps(verdict.as_json())
 
 
 def test_rollback_on_needs_the_kept_claim_its_chats_the_grant_the_pipe_and_a_next_chat():

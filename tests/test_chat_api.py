@@ -238,6 +238,27 @@ def test_chat_completions_streaming_sse(chat_client):
     assert len(final_chunk["choices"][0]["citations"]) == 1
 
 
+def test_live_check_reads_the_agents_own_chat_follow_up_stream(chat_client, monkeypatch):
+    """scripts/check_live.py's follow-up parser against the real /v1/chat stream: a grounded
+    multi-turn answer passes, and a stream the model broke mid-answer fails."""
+    from scripts.check_live import chat_final, grounded
+
+    messages = [{"role": "user", "content": "What is IEA500I?"},
+                {"role": "assistant", "content": "Follow the recovery procedure."},
+                {"role": "user", "content": "What should the operator do next?"}]
+    res = chat_client.post("/v1/chat", json={"messages": messages, "stream": True})
+    assert res.status_code == 200 and res.headers["content-type"].startswith("text/event-stream")
+    final = chat_final(res.text)
+    assert grounded(final), {key: final.get(key) for key in ("verification_state", "finish_reason")}
+    assert "Follow the recovery procedure" in final["answer"]
+
+    monkeypatch.setattr(app_mod, "llm", ExplodingChatLLM())
+    broken = chat_client.post("/v1/chat", json={"messages": messages, "stream": True})
+    assert broken.status_code == 200
+    with pytest.raises(ValueError):
+        chat_final(broken.text)
+
+
 @pytest.mark.parametrize("path,stream,query,field", [
     ("/v1/chat", False, "IEA500I", "llm_reasoning_effort_simple"),
     ("/v1/chat/completions", True, "diagnose abend S0C4 with registers and spool dump",
