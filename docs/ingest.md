@@ -1208,6 +1208,10 @@ thread pool.
   [data disposal](#data-disposal); at the site it runs through
   `sh scripts/airgap/generations.sh dispose`, which proves the deployed
   agent reader-aware, holds it at 0 replicas around the Job and restores it.
+  Each stop and restore patch is conditional on the Deployment version it
+  read (a refused one reads and checks again, a bounded number of times),
+  and a launcher creates its Job create-only and deletes only that Job, by
+  its uid ([launcher](deploy.md#data-disposal-launcher)).
   Guarded administrative rollback remains separate work. Do not delete
   retained pairs or their controls using the old manual GC recipe: a
   retained control collection, and every control collection that holds a

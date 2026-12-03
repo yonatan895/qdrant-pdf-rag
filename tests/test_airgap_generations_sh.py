@@ -59,7 +59,13 @@ elif a[:3] == ['-n', 'test-ns', 'get'] and 'job' in a and '--ignore-not-found' i
     name = a[a.index('job') + 1]
     if env('JOB_READ_FAILS') == name:
         sys.exit(1)
-    print(env('JOB_' + name.upper(), ''), end='')
+    value = '' if Path('deleted-' + name).exists() else env('JOB_' + name.upper(), '')
+    if value and any('.metadata.uid' in x for x in a):
+        # The uid read: uid|deletionTimestamp|conditions of the Job of that name.
+        value = 'eeeeeeee-0000-4000-8000-00000000000' + str(len(name) % 10) + '||' + value.split('|', 1)[1]
+    print(value, end='')
+elif 'delete' in a and '--raw' in a:
+    Path('deleted-' + a[a.index('--raw') + 1].rsplit('/', 1)[1]).touch()
 elif 'pods' in a and any(x.startswith('job-name=') for x in a):
     name = [x for x in a if x.startswith('job-name=')][0].split('=', 1)[1]
     print(env('PODS_' + name.upper(), ''), end='')
@@ -75,9 +81,12 @@ elif 'pods' in a and any('controller-uid' in x for x in a):
     pass
 elif 'apply' in a:
     Path('applied').touch()
+elif 'create' in a:
+    Path('applied').touch()
+    print(env('JOB_UID', ''), end='')
 elif 'wait' in a and '--for=condition=complete' in a:
     pid('wait-pid')
-    deadline = time.monotonic() + float(env('COMPLETE_AFTER', '60'))
+    deadline = time.monotonic() + float(env('COMPLETE_AFTER') or '60')  # empty: never completes
     while time.monotonic() < deadline:
         time.sleep(.02)
     sys.exit(0 if env('COMPLETE_AFTER') else 1)
@@ -173,7 +182,7 @@ def test_dryrun_renders_the_generations_job_from_the_ingest_template(gen_tree):
     assert "reg.internal:5000/qdrant-pdf-rag-ingest" in rendered
     block = rendered.split("- name: QDRANT_API_KEY", 1)[1][:200]
     assert "key: api-key" in block and "read-only" not in block
-    assert "apply" not in _cluster_calls(gen_tree) and "delete" not in _cluster_calls(gen_tree)
+    assert "create -f" not in _cluster_calls(gen_tree) and "delete" not in _cluster_calls(gen_tree)
 
 
 def test_the_generations_render_opts_out_of_zos_reads(gen_tree):
@@ -382,14 +391,20 @@ def _operations(tree):
 
 
 def test_after_a_finished_ingest_the_job_runs_and_its_listing_is_printed(gen_tree):
-    result = _live(gen_tree)
+    result = _live(gen_tree, JOB_GENERATIONS="generations|Complete=True,")
     assert result.returncode == 0, result.stderr
     assert "GENERATIONS alias mainframe_manuals" in result.stdout
     ops = _operations(gen_tree).splitlines()
-    delete = [line for line in ops if "delete job generations" in line]
-    assert delete and "--request-timeout=30s" in delete[0] and "--timeout=300s" in delete[0]
-    apply = next(i for i, line in enumerate(ops) if line.startswith("apply"))
-    assert ops.index(delete[0]) < apply
+    # The finished earlier Job is removed under the uid the check judged, and
+    # the removal is bounded (request and wait).
+    delete = [line for line in ops if line.startswith("delete --raw /apis/batch/v1/namespaces/test-ns/jobs/generations")]
+    assert delete and "--request-timeout=30s" in delete[0]
+    options = json.loads((gen_tree / "dist" / "generations-delete-options.json").read_text())
+    assert options["preconditions"] == {"uid": "eeeeeeee-0000-4000-8000-000000000001"}
+    gone = [line for line in ops if "wait --for=delete job/generations" in line]
+    assert gone and "--timeout=300s" in gone[0]
+    apply = next(i for i, line in enumerate(ops) if line.startswith("create -f"))
+    assert ops.index(delete[0]) < ops.index(gone[0]) < apply
     assert "logs job/generations" in "\n".join(ops[apply:])
     assert not any("logs -f" in line for line in ops)  # collect mode: no follower
 
@@ -409,7 +424,7 @@ def test_cluster_preconditions_refuse_before_any_apply(gen_tree, env, needle):
     assert result.returncode == 1
     assert needle in result.stderr
     ops = _operations(gen_tree)
-    assert "apply" not in ops and "delete" not in ops and "create" not in ops
+    assert "create -f" not in ops and "delete" not in ops and "create" not in ops
 
 
 def test_a_refusal_ends_the_wait_promptly_and_prints_the_module_output(gen_tree):
@@ -430,14 +445,19 @@ def test_a_refusal_ends_the_wait_promptly_and_prints_the_module_output(gen_tree)
 def test_quota_refusal_uses_the_shared_fail_fast_and_bounded_removal(gen_tree):
     message = ('Error creating: pods "generations-x" is forbidden: exceeded quota: sentinel-q, '
                'requested: limits.memory=9991Gi, used: limits.memory=1Gi, limited: limits.memory=2Gi')
-    result = _live(gen_tree, JOB_UID="uid-1", EVENT_MESSAGE=message, COMPLETE_AFTER="")
+    uid = "0b5e3c1a-0000-4000-8000-000000000002"
+    result = _live(gen_tree, JOB_UID=uid, EVENT_MESSAGE=message, COMPLETE_AFTER="")
     assert result.returncode == 1, result.stdout + result.stderr
     assert "ResourceQuota refused the generations Job's pod" in result.stderr
     assert "lower INGEST_MEMORY_LIMIT in airgap.env" in result.stderr
     assert "the refused generations Job was removed; rerun sh scripts/airgap/generations.sh " in result.stderr
     assert "sentinel-q" not in result.stdout + result.stderr and "9991" not in result.stderr
-    deletes = [line for line in _operations(gen_tree).splitlines() if "delete job generations" in line]
-    assert len(deletes) == 2 and "--request-timeout=30s" in deletes[1]
+    ops = _operations(gen_tree)
+    assert "delete job generations" not in ops  # no earlier Job; never by name
+    deletes = [line for line in ops.splitlines() if line.startswith("delete --raw ")]
+    assert len(deletes) == 1 and "--request-timeout=30s" in deletes[0]
+    options = json.loads((gen_tree / "dist" / "generations-delete-options.json").read_text())
+    assert options["preconditions"] == {"uid": uid}
 
 
 @pytest.mark.parametrize(("cancel_signal", "code"), [("SIGINT", 130), ("SIGTERM", 143)])
@@ -565,6 +585,21 @@ def pause():
     while not Path('go').exists():
         time.sleep(.02)
 dep = s['deployment']
+uids = s.setdefault('job_uids', {})
+OTHER = 'reg.internal:5000/qdrant-pdf-rag-agent@sha256:' + '9' * 64
+def uid_of(name):
+    return uids.get(name, 'eeeeeeee-0000-4000-8000-00000000000' + str(len(name) % 10))
+def once(name):
+    # An environment write that happens at most once per run directory.
+    if Path(name).exists():
+        return False
+    Path(name).touch()
+    return True
+def foreign_job():
+    # Another run's unfinished job/generations (its own uid).
+    s['jobs']['generations'] = 'generations|'
+    s['job_pods']['generations'] = 'Running|\n'
+    uids['generations'] = 'ffffffff-0000-4000-8000-000000000001'
 if 'pvc' in a:
     print('persistentvolumeclaim/ingest-work')
 elif a[:3] == ['-n', 'test-ns', 'get'] and 'deployment' in a and 'rag-agent' in a:
@@ -581,6 +616,16 @@ elif 'patch' in a and 'deployment' in a:
     restore = body['spec']['replicas'] != 0
     if env('PATCH_FAILS') == ('restore' if restore else 'stop'):
         sys.exit(1)
+    # A write by someone else between the launcher's read and this patch.
+    race = env('RESTORE_RACE' if restore else 'STOP_RACE')
+    if race and once('raced-' + ('restore' if restore else 'stop')):
+        if race == 'scale':
+            dep['replicas'] = 1
+            dep['pods'] = 0 if restore else 1
+        elif race == 'template':
+            dep['image'] = OTHER
+        dep['rv'] += 1  # 'status': a status write bumps the version only
+        save()
     rv = body.get('metadata', {}).get('resourceVersion')
     if rv is not None and rv != str(dep['rv']):
         print('Error from server (Conflict)', file=sys.stderr)
@@ -605,7 +650,7 @@ elif 'get' in a and 'pods' in a and 'app=rag-agent' in a:
             s['pod_appears'] -= 1
         save()
     print(''.join(f'pod/rag-agent-{i}\n' for i in range(dep['pods'])), end='')
-elif 'wait' in a and '--for=delete' in a:
+elif 'wait' in a and '--for=delete' in a and 'pod' in a:
     if env('STOP_STUCK') != 'true' and dep['replicas'] == 0:
         dep['pods'] = 0
         if env('AFTER_STOP') == 'scaled':
@@ -638,6 +683,48 @@ elif a[:3] == ['-n', 'test-ns', 'get'] and 'deployments,statefulsets,replicasets
                       'status': {'phase': 'Running', 'containerStatuses': [
                           {'name': 'agent', 'imageID': repo + '@' + s['running_digest']}]}})
     print(json.dumps({'items': items}))
+elif a[:3] == ['-n', 'test-ns', 'get'] and 'job' in a and any('.metadata.uid' in x and 'conditions' in x for x in a):
+    # One read: uid, deletion mark and conditions of the Job of that name.
+    if env('DELETE_JOB') == 'unreadable' and Path('delete-refused').exists():
+        sys.exit(1)
+    name = a[a.index('job') + 1]
+    if name in s['jobs']:
+        deleting = '2026-12-03T00:00:00Z' if s.get('job_deleting') and name == 'generations' else ''
+        print(uid_of(name) + '|' + deleting + '|' + s['jobs'][name].split('|', 1)[1], end='')
+elif 'wait' in a and '--for=delete' in a and any(x.startswith('job/') for x in a):
+    name = [x for x in a if x.startswith('job/')][0].split('/', 1)[1]
+    if s.get('job_deleting') and name == 'generations':
+        if env('DELETE_JOB') == 'gone-late':  # gone, but only after the bounded wait gave up
+            s['jobs'].pop(name, None)
+            s['job_pods'].pop(name, None)
+            s['job_deleting'] = False
+            save()
+        sys.exit(1)
+    sys.exit(0)
+elif 'delete' in a and '--raw' in a:
+    name = flag('--raw').rsplit('/', 1)[1]
+    want = json.loads(Path(flag('-f')).read_text())['preconditions']['uid']
+    if env('PREDELETE_RACE') == 'foreign' and not Path('applied').exists() and once('raced-predelete'):
+        foreign_job()
+        save()
+    mode = env('DELETE_JOB') if Path('applied').exists() else None
+    if mode in ('fails', 'unreadable'):  # the delete request itself is refused: the Job is untouched
+        Path('delete-refused').touch()
+        print('Error from server (InternalError)', file=sys.stderr)
+        sys.exit(1)
+    if name not in s['jobs']:
+        print('Error from server (NotFound)', file=sys.stderr)
+        sys.exit(1)
+    if uid_of(name) != want:
+        print('Error from server (Conflict): Precondition failed: UID in precondition', file=sys.stderr)
+        sys.exit(1)
+    if mode in ('accepted', 'gone-late'):  # marked for deletion; its pod outlives the bounded wait
+        s['job_deleting'] = True
+    else:
+        s['jobs'].pop(name, None)
+        s['job_pods'].pop(name, None)
+        uids.pop(name, None)
+    save()
 elif a[:3] == ['-n', 'test-ns', 'get'] and 'job' in a and any('.metadata.deletionTimestamp' in x for x in a):
     if env('DELETE_JOB') == 'unreadable':
         sys.exit(1)
@@ -656,14 +743,35 @@ elif 'pods' in a and any(x.startswith('job-name=') for x in a):
         print(pods, end='')
 elif 'job' in a and any('metadata.uid' in x for x in a):
     pass
-elif 'apply' in a:
+elif 'apply' in a or 'create' in a:
+    race = env('CREATE_RACE')
+    if race and once('raced-create'):
+        if race == 'scale':  # the agent is scaled by hand after the held-at-0 recheck
+            dep['replicas'] = 2
+            dep['rv'] += 1
+        elif race == 'foreign-job':  # another run created its Job after this run's preflight
+            foreign_job()
+        save()
+    if 'generations' in s['jobs']:
+        # create: AlreadyExists; apply: the Job template is immutable.
+        print('Error from server (AlreadyExists): jobs.batch "generations" already exists', file=sys.stderr)
+        sys.exit(1)
     Path('applied').touch()
     s['jobs']['generations'] = 'generations|'
     s['job_pods']['generations'] = 'Running|\n'
+    s['job_seq'] = s.get('job_seq', 0) + 1
+    uids['generations'] = '00000000-0000-4000-8000-%012d' % s['job_seq']
     s['agent_at_apply'] = [dep['replicas'], dep['pods']]
     save()
+    if env('PAUSE_AT') == 'create':  # the Job exists; the client has not answered yet
+        pause()
+    if 'create' in a and '-o' in a:
+        print(uids['generations'], end='')
 elif 'delete' in a and 'job' in a:
     name = a[a.index('job') + 1]
+    if env('PREDELETE_RACE') == 'foreign' and not Path('applied').exists() and once('raced-predelete'):
+        foreign_job()
+        save()
     mode = env('DELETE_JOB') if Path('applied').exists() else None
     if mode in ('fails', 'unreadable'):  # the delete request itself is refused: the Job is untouched
         print('Error from server (InternalError)', file=sys.stderr)
@@ -853,12 +961,14 @@ def test_execute_without_a_packed_manifest_refuses_before_any_change(gen_tree):
     result = _run(gen_tree, *_EXECUTE, extra=(("AIRGAP_DRYRUN", "0"),))
     assert result.returncode == 1
     assert "needs this release's packed MANIFEST" in result.stderr
-    assert "patch" not in _operations(gen_tree) and "apply" not in _operations(gen_tree)
+    assert "patch" not in _operations(gen_tree) and "create -f" not in _operations(gen_tree)
     assert _state(gen_tree)["deployment"]["replicas"] == 2
 
 
 def test_execute_stops_readers_runs_the_job_and_restores_the_recorded_count(site):
-    tree, agent, _ = site
+    tree, agent, digest = site
+    _cluster(tree, replicas=2, image=agent, running=digest,
+             jobs={"ingest": "ingest|Complete=True,", "generations": "generations|Complete=True,"})
     before = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     result = _dispose(tree, JOB_LOG="DONE build aaaaaaaa is retired\n")
     after = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -871,19 +981,20 @@ def test_execute_stops_readers_runs_the_job_and_restores_the_recorded_count(site
     stop, restore = _patches(tree)
     assert stop == {"metadata": {"resourceVersion": "7", "annotations": {PRIOR: "2", RECORDED: agent}},
                     "spec": {"replicas": 0}}
-    assert restore == {"metadata": {"annotations": {PRIOR: None, RECORDED: None}}, "spec": {"replicas": 2}}
+    assert restore == {"metadata": {"resourceVersion": "8", "annotations": {PRIOR: None, RECORDED: None}},
+                       "spec": {"replicas": 2}}
     state = _state(tree)
     assert state["agent_at_apply"] == [0, 0]  # the Job started with no reader left
     dep = state["deployment"]
     assert (dep["replicas"], dep["pods"], dep["annotations"]) == (2, 2, {})
     ops = _operations(tree).splitlines()
     order = [_index(ops, needle) for needle in (
-        "deployments,statefulsets,replicasets,pods", "patch deployment", "--for=delete", "apply -f",
+        "deployments,statefulsets,replicasets,pods", "patch deployment", "--for=delete pod", "create -f",
         "--for=condition=complete")]
     assert order == sorted(order)
     # The finished earlier Job is replaced before the reader stop, so nothing
     # but the held-at-0 recheck sits between the stop and the apply.
-    assert _index(ops, "delete job generations") < _index(ops, "patch deployment")
+    assert _index(ops, "delete --raw") < _index(ops, "patch deployment")
     assert _index(ops, "patch deployment", last=True) > order[-1]
     assert "agent restored" in result.stdout and "agent ready" in result.stdout
 
@@ -901,8 +1012,8 @@ def test_the_agent_is_restored_whatever_the_job_outcome(site, env):
     ops = _operations(tree).splitlines()
     if env["JOB_OUTCOME"] == "hang":
         # The unfinished Job is deleted before any reader comes back.
-        assert _index(ops, "delete job generations", last=True) > _index(ops, "apply -f")
-        assert _index(ops, "delete job generations", last=True) < _index(ops, "patch deployment", last=True)
+        assert _index(ops, "delete --raw", last=True) > _index(ops, "create -f")
+        assert _index(ops, "delete --raw", last=True) < _index(ops, "patch deployment", last=True)
         assert "generations" not in state["jobs"]
     else:
         assert "E_PLAN_CHANGED" in result.stdout
@@ -922,7 +1033,7 @@ def test_a_stopped_launcher_deletes_its_job_and_restores_the_agent(site, shell, 
         assert "generations" not in state["jobs"]
         assert (state["deployment"]["replicas"], state["deployment"]["annotations"]) == (2, {})
         ops = _operations(tree).splitlines()
-        assert _index(ops, "delete job generations", last=True) < _index(ops, "patch deployment", last=True)
+        assert _index(ops, "delete --raw", last=True) < _index(ops, "patch deployment", last=True)
         for child in children:
             stat = Path(f"/proc/{child}/stat")
             state_char = stat.read_text().rsplit(")", 1)[-1].split()[0] if stat.exists() else "gone"
@@ -952,7 +1063,7 @@ def test_a_killed_launcher_leaves_the_record_and_a_rerun_restores_it(site):
     assert "earlier job/generations" in held.stderr and "has not finished" in held.stderr
     assert "agent stays as it is" in held.stderr
     assert _state(tree)["deployment"]["replicas"] == 0
-    assert "patch" not in _operations(tree) and "apply" not in _operations(tree)
+    assert "patch" not in _operations(tree) and "create -f" not in _operations(tree)
 
     state = _state(tree)
     state["jobs"]["generations"] = "generations|Failed=True,"
@@ -980,7 +1091,7 @@ def test_a_rerun_that_refuses_after_a_kill_still_restores_the_agent(site):
     assert "job/ingest exists" in result.stderr
     dep = _state(tree)["deployment"]
     assert (dep["replicas"], dep["annotations"]) == (3, {})
-    assert "apply" not in _operations(tree)
+    assert "create -f" not in _operations(tree)
 
 
 def test_a_record_whose_image_no_longer_matches_is_not_restored(site):
@@ -1022,7 +1133,7 @@ def test_an_agent_not_proven_reader_aware_refuses_before_the_stop(site, setup, n
     # which may be newer.
     assert "deploy this release" not in result.stderr
     ops = _operations(tree)
-    assert "patch" not in ops and "apply" not in ops
+    assert "patch" not in ops and "create -f" not in ops
 
 
 def test_a_dropped_session_still_restores_the_agent(site):
@@ -1061,7 +1172,7 @@ def test_agent_pods_that_do_not_stop_refuse_the_job_and_restore(site):
     result = _dispose(tree, STOP_STUCK="true")
     assert result.returncode == 1
     assert "agent pods are still present" in result.stderr
-    assert "apply" not in _operations(tree)
+    assert "create -f" not in _operations(tree)
     dep = _state(tree)["deployment"]
     assert (dep["replicas"], dep["annotations"]) == (2, {})
 
@@ -1112,7 +1223,7 @@ def test_a_vanished_stdout_reader_after_the_stop_still_restores_the_agent(site, 
         assert proc.wait(timeout=60) != 0
         state = _state(tree)
         assert (state["deployment"]["replicas"], state["deployment"]["annotations"]) == (2, {})
-        assert "apply" not in _operations(tree)
+        assert "create -f" not in _operations(tree)
     finally:
         with contextlib.suppress(ProcessLookupError):
             os.killpg(proc.pid, signal.SIGKILL)
@@ -1132,7 +1243,7 @@ def test_an_agent_back_between_the_stop_and_the_apply_refuses_the_job(site, afte
     assert result.returncode == 1, result.stdout + result.stderr
     assert needle in result.stderr
     state = _state(tree)
-    assert "apply" not in _operations(tree) and "generations" not in state["jobs"]
+    assert "create -f" not in _operations(tree) and "generations" not in state["jobs"]
     record = {PRIOR: "2", RECORDED: agent} if after_stop == "scaled" else {}
     assert (state["deployment"]["replicas"], state["deployment"]["annotations"]) == (2, record)
 
@@ -1215,3 +1326,231 @@ def test_a_failed_job_delete_keeps_the_agent_at_0_until_the_job_has_ended(site, 
     assert rerun.returncode == 0, rerun.stderr
     dep = _state(tree)["deployment"]
     assert (dep["replicas"], dep["pods"], dep["annotations"]) == (2, 2, {})
+
+
+# --------------------- version-conditional agent writes and owned-Job deletes
+# Every stop or restore patch carries the resourceVersion of the read it was
+# decided on; a conflict re-reads and decides again, within a bound. A
+# launcher deletes only the Job it created (by its uid); a refused creation
+# deletes nothing.
+
+FOREIGN_UID = "ffffffff-0000-4000-8000-000000000001"  # another run's Job
+
+
+def _job_uid(tree, name="generations"):
+    state = _state(tree)
+    return state.get("job_uids", {}).get(name, "eeeeeeee-0000-4000-8000-00000000000" + str(len(name) % 10)) if name in state["jobs"] else None
+
+
+@pytest.mark.parametrize("race", ["status", "scale"])
+def test_a_write_between_the_proof_read_and_the_stop_patch_repeats_the_proof(site, race):
+    """A status write (it bumps the version only) or a hand scale lands
+    between the proof's read and the stop patch: the conditional patch is
+    refused, the proof runs again on a fresh read and the stop records the
+    count that read shows."""
+    tree, agent, _ = site
+    result = _dispose(tree, STOP_RACE=race)
+    assert result.returncode == 0, result.stdout + result.stderr
+    want = 1 if race == "scale" else 2
+    patches = _patches(tree)
+    assert [p["spec"]["replicas"] for p in patches] == [0, 0, want]
+    assert patches[0]["metadata"]["resourceVersion"] == "7"
+    assert patches[1]["metadata"]["resourceVersion"] == "8"
+    assert patches[1]["metadata"]["annotations"] == {PRIOR: str(want), RECORDED: agent}
+    assert _state(tree)["agent_at_apply"] == [0, 0]
+    dep = _state(tree)["deployment"]
+    assert (dep["replicas"], dep["pods"], dep["annotations"]) == (want, want, {})
+
+
+def test_a_status_write_before_the_restore_patch_retries_on_the_new_version(site):
+    tree, _, _ = site
+    result = _dispose(tree, RESTORE_RACE="status")
+    assert result.returncode == 0, result.stdout + result.stderr
+    _, refused, restore = _patches(tree)
+    assert int(restore["metadata"]["resourceVersion"]) == int(refused["metadata"]["resourceVersion"]) + 1
+    dep = _state(tree)["deployment"]
+    assert (dep["replicas"], dep["pods"], dep["annotations"]) == (2, 2, {})
+    assert "agent restored" in result.stdout
+
+
+def test_a_hand_scale_before_the_restore_patch_is_never_overwritten(site):
+    """The agent is scaled to 1 by hand between the restore's read and its
+    patch: the conditional patch is refused, and the re-read finds a live
+    count beside the record, which is stale and never applied."""
+    tree, agent, _ = site
+    result = _dispose(tree, RESTORE_RACE="scale")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert all("resourceVersion" in p["metadata"] for p in _patches(tree))
+    dep = _state(tree)["deployment"]
+    assert (dep["replicas"], dep["annotations"]) == (1, {PRIOR: "2", RECORDED: agent})
+    assert "the record is stale and was not applied" in result.stderr
+    assert "agent restored" not in result.stdout
+
+
+def test_a_template_edit_before_the_restore_patch_beside_an_accepted_delete_keeps_the_hold(site):
+    """The worst case: the run's unfinished Job was deleted (accepted, its pod
+    still there) and the agent template is edited to another release between
+    the restore's read and its patch. The re-read repeats the recorded-image
+    check: the agent stays at 0 with its record; a rerun after the documented
+    redeploy of this release's agent restores it."""
+    tree, agent, _ = site
+    result = _dispose(tree, RESTORE_RACE="template", JOB_OUTCOME="hang", WAIT_LIMIT="0.5", DELETE_JOB="accepted")
+    assert result.returncode == 1
+    assert "agent image changed after the agent was stopped" in result.stderr
+    assert "agent restored" not in result.stdout
+    dep = _state(tree)["deployment"]
+    assert (dep["replicas"], dep["annotations"]) == (0, {PRIOR: "2", RECORDED: agent})
+
+    state = _state(tree)
+    state["deployment"]["image"] = agent
+    state["jobs"].pop("generations")
+    state["job_pods"].pop("generations")
+    state["job_deleting"] = False
+    _set_state(tree, state)
+    (tree / "applied").unlink()
+    rerun = _dispose(tree)
+    assert rerun.returncode == 0, rerun.stderr
+    dep = _state(tree)["deployment"]
+    assert (dep["replicas"], dep["pods"], dep["annotations"]) == (2, 2, {})
+
+
+def test_a_restore_refused_on_every_attempt_stops_at_the_bound_and_keeps_the_record(site):
+    tree, agent, _ = site
+    result = _dispose(tree, PATCH_FAILS="restore")
+    assert result.returncode == 1
+    assert "the agent was not restored" in result.stderr
+    ops = _operations(tree).splitlines()
+    assert sum(" patch deployment " in f" {op} " for op in ops) == 1 + 3  # the stop, then three restore attempts
+    dep = _state(tree)["deployment"]
+    assert (dep["replicas"], dep["annotations"]) == (0, {PRIOR: "2", RECORDED: agent})
+
+
+def test_an_agent_scaled_between_the_recheck_and_the_job_creation_deletes_that_job_at_once(site):
+    """Nothing binds the creation of the Job to the held-at-0 recheck's read:
+    the read after the creation finds the agent scaled back, so the run
+    deletes the Job it created (by its uid) before watching it, and the live
+    count stands."""
+    tree, agent, _ = site
+    result = _dispose(tree, CREATE_RACE="scale")
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "changed after the held-at-0 recheck" in result.stderr
+    ops = _operations(tree)
+    assert "--for=condition=complete" not in ops
+    assert "delete --raw /apis/batch/v1/namespaces/test-ns/jobs/generations" in ops
+    state = _state(tree)
+    assert "generations" not in state["jobs"]
+    assert (state["deployment"]["replicas"], state["deployment"]["annotations"]) == (2, {PRIOR: "2", RECORDED: agent})
+
+
+def test_a_second_run_refuses_while_another_runs_job_exists_and_deletes_nothing(site):
+    """Another run creates its Job after this run's preflight: the create-only
+    call is refused, nothing is deleted, and the agent stays held at 0 with
+    its record while that Job may delete. Once it has ended, the next run
+    finishes and restores."""
+    tree, agent, _ = site
+    result = _dispose(tree, CREATE_RACE="foreign-job")
+    assert result.returncode == 1
+    assert "could not create job/generations" in result.stderr
+    assert "has not finished" in result.stderr and "agent stays as it is" in result.stderr
+    state = _state(tree)
+    assert state["jobs"]["generations"] == "generations|" and _job_uid(tree) == FOREIGN_UID
+    assert not state.get("job_deleting")
+    assert "delete --raw" not in _operations(tree)
+    assert (state["deployment"]["replicas"], state["deployment"]["annotations"]) == (0, {PRIOR: "2", RECORDED: agent})
+
+    state["jobs"]["generations"] = "generations|Complete=True,"
+    state["job_pods"]["generations"] = "Succeeded|\n"
+    _set_state(tree, state)
+    (tree / "operations").unlink()
+    rerun = _dispose(tree)
+    assert rerun.returncode == 0, rerun.stderr
+    dep = _state(tree)["deployment"]
+    assert (dep["replicas"], dep["pods"], dep["annotations"]) == (2, 2, {})
+
+
+@pytest.mark.parametrize("shell", [("sh",), ("bash", "--posix")], ids=["sh", "bash-posix"])
+def test_a_stopped_launcher_deletes_only_the_job_it_created(site, shell):
+    """While this run watches, its Job is replaced by another run's Job of the
+    same name. A stop deletes nothing: the Job it created is gone, and the
+    agent stays held while the other run's Job may delete."""
+    tree, agent, _ = site
+    proc = _dispose(tree, runner=_start(shell), JOB_OUTCOME="hang")
+    try:
+        _await_watch(tree, proc)
+        state = _state(tree)
+        state["jobs"]["generations"] = "generations|"
+        state["job_pods"]["generations"] = "Running|\n"
+        state["job_uids"]["generations"] = FOREIGN_UID
+        _set_state(tree, state)
+        proc.send_signal(signal.SIGINT)
+        stdout, stderr = proc.communicate(timeout=30)
+        assert proc.returncode == 1, stdout + stderr
+        assert "has not finished" in stderr and "agent stays as it is" in stderr
+        state = _state(tree)
+        assert _job_uid(tree) == FOREIGN_UID and not state.get("job_deleting")
+        assert (state["deployment"]["replicas"], state["deployment"]["annotations"]) == (
+            0, {PRIOR: "2", RECORDED: agent})
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        proc.communicate(timeout=5)
+
+
+@pytest.mark.parametrize("execute", [True, False], ids=["dispose-execute", "dispose-dry-run"])
+def test_the_earlier_finished_job_is_removed_only_by_the_uid_judged_finished(site, execute):
+    """The preflight judges the earlier Job finished; before its delete,
+    another run's Job takes the name. The delete is conditional on the uid
+    that was judged, so the other run's Job stays and nothing changes."""
+    tree, agent, digest = site
+    _cluster(tree, replicas=2, image=agent, running=digest,
+             jobs={"ingest": "ingest|Complete=True,", "generations": "generations|Complete=True,"})
+    args = _EXECUTE if execute else ("dispose", "--build-id", BUILD)
+    result = _dispose(tree, *args, PREDELETE_RACE="foreign")
+    assert result.returncode == 1
+    assert "another job/generations" in result.stderr
+    state = _state(tree)
+    assert state["jobs"]["generations"] == "generations|" and _job_uid(tree) == FOREIGN_UID
+    assert "patch" not in _operations(tree)
+    assert (state["deployment"]["replicas"], state["deployment"]["annotations"]) == (2, {})
+
+
+@pytest.mark.parametrize("shell", ["sh", "dash", "bash-posix"])
+def test_an_interrupt_while_the_create_is_in_flight_still_deletes_the_created_job(site, shell):
+    """Ctrl-C reaches the whole process group while the create call is in
+    flight and the Job already exists: the client still returns its uid,
+    the trap runs after it is assigned, and the exit deletes that Job and
+    restores the agent."""
+    tree, _, _ = site
+    proc = _dispose(tree, runner=_start(("sh",) if shell == "sh" else _posix_shell(shell)), PAUSE_AT="create")
+    try:
+        deadline = time.monotonic() + 30
+        while not (tree / "at-pause").exists():
+            if proc.poll() is not None:
+                pytest.fail(f"launcher exited before the create: {proc.communicate()}")
+            assert time.monotonic() < deadline, "the create was not reached"
+            time.sleep(.02)
+        assert "generations" in _state(tree)["jobs"]
+        os.killpg(proc.pid, signal.SIGINT)
+        time.sleep(.3)
+        (tree / "go").touch()
+        stdout, stderr = proc.communicate(timeout=60)
+        assert proc.returncode == 130, stdout + stderr
+        state = _state(tree)
+        assert "generations" not in state["jobs"]
+        assert "--for=condition=complete" not in _operations(tree)
+        assert (state["deployment"]["replicas"], state["deployment"]["annotations"]) == (2, {})
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        proc.communicate(timeout=5)
+
+
+def test_a_stop_patch_refused_on_every_attempt_stops_at_the_bound_and_changes_nothing(site):
+    tree, _, _ = site
+    result = _dispose(tree, PATCH_FAILS="stop")
+    assert result.returncode == 1
+    assert "could not record the replica count and scale deployment/rag-agent to 0" in result.stderr
+    assert [p["spec"]["replicas"] for p in _patches(tree)] == [0, 0, 0]
+    assert "create -f" not in _operations(tree)
+    dep = _state(tree)["deployment"]
+    assert (dep["replicas"], dep["annotations"]) == (2, {})

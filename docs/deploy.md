@@ -1089,7 +1089,8 @@ cannot schedule on one node — proven).
   set. The event text, with its quota name and figures, is never echoed;
   `oc get events --field-selector involvedObject.kind=Job,involvedObject.name=ingest`
   shows it to the operator (the events outlive the Job). It then deletes the
-  refused Job (foreground cascade, as before a replacement), because a Job
+  refused Job (foreground cascade, by a delete conditional on that UID, so
+  another Job of the same name is never removed), because a Job
   left behind could start by itself when quota frees and ingest and publish
   with nobody watching; a pod created after the check goes with it, and the
   run still exits 1. Each delete request is bounded (`--request-timeout`)
@@ -1128,7 +1129,13 @@ cannot schedule on one node — proven).
   ingest pod is still running or terminating, while an earlier
   `job/generations` has not finished, when `ingest-work` does not exist (it
   never creates it), and on any read failure; a finished earlier
-  `job/generations` is deleted with bounded requests first. It waits with the
+  `job/generations` is deleted with bounded requests first, by a delete
+  conditional on the uid of the Job that read judged finished (a Job
+  another run created since keeps running and this run refuses). The Job is
+  created with a create-only call (`kubectl create`), which is refused while
+  any `job/generations` exists: a launcher never adopts, replaces or deletes
+  another run's Job, and deletes only the Job whose uid its own create
+  returned. It waits with the
   ingest launcher's watcher (`scripts/airgap/one_shot_job.sh`: the quota
   fail-fast and the bounded, interruptible removal of a refused Job above,
   with `sh scripts/airgap/generations.sh` as the rerun command in the
@@ -1162,17 +1169,32 @@ cannot schedule on one node — proven).
     launcher must therefore come from the release the agent runs: an agent of
     any other release, older or newer, refuses (run the disposal with the
     deployed release's launcher; never downgrade the agent for it). Then,
-    in one patch conditional on the version it read, it records the replica
+    in one patch conditional on the version that read returned, it records the replica
     count and the proven image as the annotations
     `mainframe-rag/disposal-prior-replicas` and
     `mainframe-rag/disposal-agent-image` on `deployment/rag-agent` and
     scales it to 0, waits up to 600 s until no `app=rag-agent` pod is left
     (terminating ones included), renders the Job again with
     `--readers-stopped <UTC time of that observation>`, checks the agent is
-    still held at 0, and runs the Job. Afterwards it always deletes the Job
-    if it has not finished (bounded; the next run resumes from the
+    still held at 0, creates the Job, and reads the Deployment once more: an
+    agent scaled or changed between that check and the create ends the run,
+    and the Job it created is deleted before it is watched. Afterwards it
+    always deletes the Job this run created if it has not finished (by a
+    delete conditional on its uid; bounded; the next run resumes from the
     tombstone) and then puts the recorded count back and removes the record
-    in one patch, waits for the rollout and checks the running digest. This
+    in one patch, waits for the rollout and checks the running digest. Every
+    stop and restore patch carries the `resourceVersion` of the read it was
+    decided on, so a hand scale or a template edit made after that read is
+    never overwritten: a refused patch reads again and repeats every check
+    (the proof before the stop; the record, held at 0 and the recorded image
+    before the restore), at most 3 attempts in all, because a status write
+    also changes the version. A restore that finds a live count beside the
+    record leaves it (the record is stale); one that finds another image
+    keeps the hold and the record. While a `job/generations` this run did
+    not create (or could not confirm as its own) has not finished, the exit
+    leaves the agent held with its record and exits 1, as a rerun does: a
+    second launcher started beside a running one refuses its create, deletes
+    nothing and leaves the first run's hold in place. This
     runs on success, on a refusal, on the 3600 s wait timing out, on any
     failure after the trap is armed and on INT, TERM, HUP or PIPE (a stdout
     reader that went away) of the script; a second Ctrl-C does not cut the
@@ -1208,7 +1230,12 @@ cannot schedule on one node — proven).
     its points), the deletes and the rollout at the site's replica count.
     Known limits: something else that scales the agent during the
     Job (a deploy, a GitOps controller with self-heal) is not prevented,
-    only detected before the Job starts. Only the launcher's own restore is
+    only detected before the Job starts; a scale between the held-at-0 check
+    and the create is detected by the read after the create, which deletes
+    the Job then, not prevented (no Kubernetes write binds the Job's create
+    to the Deployment's version). Two launchers that overlap before either
+    has created its Job are not excluded: one's exit can restore the agent
+    the other holds; run one disposal at a time. Only the launcher's own restore is
     bound to the proven image: `deploy.sh` does not check the record or an
     unfinished `job/generations`, so a deploy of another release during the
     Job brings back whatever agent it deploys, at its own replica count. An older agent (before the
