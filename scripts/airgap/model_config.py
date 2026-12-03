@@ -183,7 +183,7 @@ RETIRED_KEYS: tuple[tuple[str, str, str], ...] = (
     ),
     (
         "AGENT_ROUTE",
-        "RETIRING_COMMIT",
+        "013b33b",
         ("remove it; no Route reaches the agent any more (ADR-0018). Check for one first "
          "(oc get route rag-agent): deploy deletes it before the release"),
     ),
