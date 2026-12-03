@@ -1,16 +1,12 @@
-"""Characterization of the /v1/answer and /v1/chat orchestration (issue #583).
+"""Characterization of the /v1/answer and /v1/chat orchestration.
 
-The two route bodies share their gate/retrieve/finalize/SSE shape. This suite
-pins the full externally observable outcome of each path so the shared
-helpers can be extracted without any change: the exact response bytes
-(JSON body or raw SSE frames), the Server-Timing and SSE headers, and ONE
+Pins the full externally observable outcome of each path: the exact response
+bytes (JSON body or raw SSE frames), the Server-Timing and SSE headers, and ONE
 ordered timeline of every log line and RED (`record_request`) observation,
 plus the root SERVER span's attributes, status and events.
 
-Golden values live in tests/data/answer_chat_orchestration.json and were
-captured from the pre-refactor code (origin/main). Time-varying fields
+Goldens live in tests/data/answer_chat_orchestration.json. Time-varying fields
 (elapsed/llm milliseconds, `created`) are normalized; request ids are fixed.
-Hermetic: scripted LLM, patched retrieval, no network.
 """
 
 import contextlib
@@ -243,14 +239,13 @@ def start(monkeypatch, synthetic_pdf, servable_representation_gate):
     with contextlib.ExitStack() as stack:
 
         def run(scenario):
-            # The goldens predate #1274's `auto` default, whose warn-only
-            # lifespan check probes the fake gateway and logs one line. The
-            # explicit old source reproduces them byte for byte; the check
-            # itself is pinned in tests/test_tokenizer.py.
+            # The goldens predate the `auto` token-count source, whose
+            # lifespan check probes the fake gateway and logs one extra line;
+            # that check is pinned in tests/test_tokenizer.py.
             monkeypatch.setenv("LLM_TOKEN_COUNT_SOURCE", "tokenize")
-            # They also predate #1368's selection and expansion defaults (on);
-            # both stages have their own pinned outcomes in test_answer_core.py,
-            # test_answer_expand.py and test_telemetry_privacy.py.
+            # They also predate selection and expansion being on by default;
+            # both stages are pinned in test_answer_core.py and
+            # test_answer_expand.py.
             monkeypatch.setenv("ANSWER_SELECT_ENABLED", "false")
             monkeypatch.setenv("ANSWER_EXPAND_ENABLED", "false")
             timeline = stack.enter_context(_timeline(monkeypatch))

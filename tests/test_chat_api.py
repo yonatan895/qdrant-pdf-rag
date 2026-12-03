@@ -1,10 +1,4 @@
-"""Unit tests for /v1/chat/completions OpenAI-compatible endpoint.
-
-Hermetic tests: Qdrant, embedder, and LLM are faked.
-Tests cover single-turn, multi-turn condensation, condensation bypass (message codes & abends),
-streaming SSE formatting, empty-hits short circuit, config fail-fast, input validation,
-and context pruning.
-"""
+"""Hermetic tests for /v1/chat and /v1/chat/completions: Qdrant, embedder, and LLM are faked."""
 
 from __future__ import annotations
 
@@ -65,7 +59,6 @@ class ChatFakeLLM:
                 "temperature": temperature,
             }
         )
-        # If this is a condense query prompt
         if "rephrase the follow-up" in messages[0].content:
             return ChatResult(
                 content="Standalone search query: IEA500I recovery procedure",
@@ -126,7 +119,7 @@ def test_chat_completions_single_turn_json(chat_client):
         json={
             "messages": [{"role": "user", "content": "What is IEA500I?"}],
             "stream": False,
-            # Issue #313: a caller-supplied `model` is accepted-and-ignored.
+            # A caller-supplied `model` is accepted and ignored.
             "model": "caller-chosen-model",
         },
     )
@@ -147,7 +140,6 @@ def test_chat_completions_single_turn_json(chat_client):
 
 
 def test_chat_native_route_matches_openai_alias(chat_client):
-    # Native POST /v1/chat and the OpenAI alias share one handler and shape.
     payload = {"messages": [{"role": "user", "content": "What is IEA500I?"}]}
     native = chat_client.post("/v1/chat", json=payload)
     alias = chat_client.post("/v1/chat/completions", json=payload)
@@ -183,11 +175,9 @@ def test_chat_completions_stream_error_is_openai_error(chat_client, monkeypatch)
 
 
 def test_chat_completions_empty_hits_short_circuit(chat_client, monkeypatch):
-    # When retrieval yields 0 hits, endpoint short-circuits without calling LLM
     empty_search = MockSearch(return_hits=False)
     monkeypatch.setattr(app_mod, "retrieve_search", empty_search.search)
 
-    # 1. Non-streaming
     res = chat_client.post(
         "/v1/chat/completions",
         json={"messages": [{"role": "user", "content": "What is unknown ABC999I?"}], "stream": False},
@@ -197,10 +187,8 @@ def test_chat_completions_empty_hits_short_circuit(chat_client, monkeypatch):
     assert "No manual excerpts carry ABC999I." in data["choices"][0]["message"]["content"]
     assert data["citations"] == []
     assert data["hits"] == []
-    # LLM should never have been called
     assert chat_client.fake_llm.chat_calls == []
 
-    # 2. Streaming
     res_stream = chat_client.post(
         "/v1/chat/completions",
         json={"messages": [{"role": "user", "content": "What is unknown ABC999I?"}], "stream": True},
@@ -237,17 +225,14 @@ def test_chat_completions_streaming_sse(chat_client):
     assert len(data_lines) >= 2
 
     chunks = [json.loads(line) for line in data_lines]
-    # Check that chunks have object chat.completion.chunk
     for ch in chunks:
         assert ch["object"] == "chat.completion.chunk"
         assert ch["id"].startswith("chatcmpl-")
 
-    # Check that at least one chunk has delta content
     contents = [ch["choices"][0]["delta"].get("content", "") for ch in chunks]
     full_stream_text = "".join(contents)
     assert "Follow the recovery procedure" in full_stream_text
 
-    # Final chunk should have citations metadata
     final_chunk = chunks[-1]
     assert "citations" in final_chunk["choices"][0]
     assert len(final_chunk["choices"][0]["citations"]) == 1
@@ -275,14 +260,11 @@ def test_chat_configured_xhigh_reaches_model(chat_client, monkeypatch, path, str
 
 @pytest.mark.parametrize("cut", [None, 1000, 4000])
 def test_build_chat_messages_pruning_and_cap(cut):
-    """Prior turns are pruned of pasted excerpts and cut at
-    chat_max_prior_turn_chars: the default (None: 4000 since #1274, the
-    Settings default also without Settings), or an explicit value; an
-    explicit 1000 is the cut before #1274."""
+    """Without Settings the cut is still the chat_max_prior_turn_chars default."""
     from mainframe_rag.config import Settings
 
     settings = None if cut is None else Settings(_env_file=None, chat_max_prior_turn_chars=cut)
-    limit = 4000 if cut is None else cut  # #1274 default, independent of the field
+    limit = 4000 if cut is None else cut  # the default, written out independently of the field
     huge_prev_answer = "Here is the explanation.\n" + ("x" * 5000) + "\nRetrieved manual excerpts:\n[1] Chunk\n[2] Chunk2"
     past_messages = [
         ChatMessage(role="user", content="Explain IEA500I"),
@@ -297,20 +279,17 @@ def test_build_chat_messages_pruning_and_cap(cut):
     assembled = prepared.messages
 
     assert len(assembled) == 4  # system, user (prior), assistant (prior), user (active)
-    # Evidence manifest covers the active turn only (issue #364).
+    # Evidence manifest covers the active turn only.
     assert [e.cite for e in prepared.evidence.entries] == [hits[0].cite]
     assert prepared.evidence.omitted_indices == ()
     assert assembled[0].role == "system"
     assert assembled[1].role == "user"
     assert assembled[1].content == "Explain IEA500I"
     assert assembled[2].role == "assistant"
-    # Verify retrieved manual excerpts were pruned
     assert "Retrieved manual excerpts:" not in assembled[2].content
-    # Verify history was capped
     assert "[history truncated]" in assembled[2].content
     assert assembled[2].content == huge_prev_answer[:limit] + " ... [history truncated]"
 
-    # Active user message contains the fresh excerpts
     assert assembled[3].role == "user"
     assert "Retrieved manual excerpts:" in assembled[3].content
     assert "How do I resolve it?" in assembled[3].content
@@ -361,10 +340,7 @@ def _condense_settings(**overrides):
 @pytest.mark.anyio
 @pytest.mark.parametrize("cut", [None, 1000, 2500])
 async def test_condense_query_cuts_prior_turns_at_the_history_setting(cut):
-    """Issue #1268: condensation cuts each prior turn at
-    `chat_max_prior_turn_chars` (default 4000 since #1274, was 1000), the
-    same cap the answer prompt applies, so a history arm reaches the rewrite
-    too."""
+    """The same cap the answer prompt applies."""
     settings = _condense_settings(**({} if cut is None else {"chat_max_prior_turn_chars": cut}))
     expected = 4000 if cut is None else cut
     prior = "".join(chr(ord("a") + i % 26) for i in range(6000))
@@ -382,8 +358,7 @@ async def test_condense_query_cuts_prior_turns_at_the_history_setting(cut):
 
 @pytest.mark.anyio
 async def test_condense_query_without_settings_cuts_at_the_settings_default():
-    """Issue #1320: the cut without Settings is read from the Settings field
-    per call (no import-time read), and is still the #1274 default."""
+    """The cut without Settings is read from the Settings field per call, not at import."""
     from mainframe_rag.agent import answer
     from mainframe_rag.config import Settings
 
@@ -408,10 +383,9 @@ async def test_condense_query_without_settings_cuts_at_the_settings_default():
 @pytest.mark.anyio
 @pytest.mark.parametrize("acronyms", [False, True])
 async def test_condense_query_falls_back_to_the_follow_up_on_an_over_long_rewrite(acronyms):
-    """Issue #1268: a rewrite is used only when retrieval can search it whole:
-    its effective text (after acronym expansion when on) fits
-    `retrieval_query_limit`. An over-long or empty rewrite searches the
-    follow-up's own text instead of reaching the embed-input refusal."""
+    """A rewrite whose effective text (after acronym expansion when on) is
+    empty or exceeds `retrieval_query_limit` searches the follow-up's own text
+    instead of reaching the embed-input refusal."""
     from mainframe_rag.agent.user_message import retrieval_query_limit
     from mainframe_rag.retrieve.rewrite import expand_query
 
@@ -452,16 +426,14 @@ def _final_prompt(chat_client, stream: bool) -> list[ChatMessage]:
 def test_condensed_query_drives_packing_while_the_model_sees_the_literal_message(
     chat_client, monkeypatch, condense, stream
 ):
-    """Issue #1268: with condensation on, the retrieval-derived prompt
+    """With condensation on, the retrieval-derived prompt
     decisions (complexity, the resolved-code note, identifier anchoring) read
     the condensed query that retrieval searched; the question the model reads
     stays the user's literal words, and the rewrite itself is never shown."""
     from mainframe_rag.agent.answer import SYSTEM_PROMPT, SYSTEM_PROMPT_COMPLEX_EXTENSION
 
     monkeypatch.setattr(app_mod.settings, "chat_condense_enabled", condense)
-    # The condense A/B against the literal search (before #1274): anchoring,
-    # on by default since #1274, is pinned off (a patched attribute skips the
-    # Settings rule that turns it off beside an explicit condense).
+    # A patched attribute skips the Settings rule that turns anchoring off beside condense.
     monkeypatch.setattr(app_mod.settings, "chat_followup_anchor_enabled", False)
     rewrite = "abend SAFB recovery procedure"
     original_chat = chat_client.fake_llm.chat
@@ -492,8 +464,6 @@ def test_condensed_query_drives_packing_while_the_model_sees_the_literal_message
 
 @pytest.mark.parametrize("message", ["What should the operator do next?", "IEA500I " + "x" * 2500])
 def test_chat_builder_search_query_of_the_literal_message_changes_nothing(message):
-    """Issue #1268: passing the literal message's own retrieval query as the
-    search query builds the same prompt and manifest as not passing it."""
     from mainframe_rag.agent.tokenizer import FallbackTokenizer
     from mainframe_rag.agent.user_message import derive_retrieval_query
 
@@ -509,8 +479,6 @@ def test_chat_builder_search_query_of_the_literal_message_changes_nothing(messag
 
 @pytest.mark.parametrize("stream", [False, True])
 def test_condense_bypass_keeps_the_chat_prompt_byte_identical(chat_client, monkeypatch, stream):
-    """Issue #1268: a follow-up condensation bypasses (it names an
-    identifier) searches and packs exactly as with condensation off."""
     active = "And what does abend S0C4 mean here?"
     payload = {"messages": [*_PRIOR_TURNS, {"role": "user", "content": active}], "stream": stream}
     prompts = []
@@ -524,13 +492,9 @@ def test_condense_bypass_keeps_the_chat_prompt_byte_identical(chat_client, monke
 
 
 def test_condensed_no_hits_wording_names_what_retrieval_searched(chat_client, monkeypatch):
-    """Issue #1268: the no-hits answer reads the query retrieval searched, as
-    the core already documents (#1192): a condensed follow-up that named an
-    identifier says which one carried no excerpts."""
+    """A condensed follow-up that named an identifier says which one carried no excerpts."""
     monkeypatch.setattr(app_mod.settings, "chat_condense_enabled", True)
-    # The condense A/B against the literal search (before #1274): anchoring,
-    # on by default since #1274, is pinned off (a patched attribute skips the
-    # Settings rule that turns it off beside an explicit condense).
+    # A patched attribute skips the Settings rule that turns anchoring off beside condense.
     monkeypatch.setattr(app_mod.settings, "chat_followup_anchor_enabled", False)
     chat_client.mock_search.return_hits = False
     payload = {"messages": [*_PRIOR_TURNS, {"role": "user", "content": "How do I fix that?"}]}
@@ -547,10 +511,9 @@ def test_condensed_no_hits_wording_names_what_retrieval_searched(chat_client, mo
 def test_chat_follow_up_anchoring_searches_the_previous_user_message(
     chat_client, monkeypatch, anchor, stream
 ):
-    """Issue #1268: with CHAT_FOLLOWUP_ANCHOR_ENABLED, /v1/chat searches an
-    identifier-free follow-up as written and as the previous user message (no
-    model call); off, it searches the follow-up only. The question the model
-    reads is the literal follow-up either way. Unset (None) is on since #1274."""
+    """On (also when unset), an identifier-free follow-up is searched as written
+    and as the previous user message, with no model call; the model reads the
+    literal follow-up either way."""
     if anchor is None:
         assert app_mod.settings.chat_followup_anchor_enabled is True
         anchor = True
@@ -568,14 +531,9 @@ def test_chat_follow_up_anchoring_searches_the_previous_user_message(
     assert f"Question: {active}\n" in calls[0]["messages"][-1].content
 
 
-# ---------------------------------------------------------------------------
-# Answer verification states on chat surfaces (issue #365)
-# ---------------------------------------------------------------------------
-
-
 class ScriptChatLLM:
     """Answer with an eligible cite plus a JCL fence: chat must surface the
-    script with the review flag (previously dropped on both chat paths)."""
+    script with the review flag."""
 
     def chat(self, messages, reasoning_effort=None, temperature=None):
         return ChatResult(
@@ -603,7 +561,7 @@ def test_chat_json_surfaces_script_with_review_flag(chat_client, monkeypatch):
 
 
 class MixedScriptChatLLM:
-    """A coding answer in the #1276 shape: compile JCL plus HLASM source."""
+    """A coding answer: compile JCL plus HLASM source."""
 
     def chat(self, messages, reasoning_effort=None, temperature=None):
         return ChatResult(
@@ -620,12 +578,10 @@ class MixedScriptChatLLM:
 
 
 def test_chat_json_mixed_language_script_characterization(chat_client, monkeypatch):
-    """#1276 maintainer decision 1 (2026-11-17): the non-streaming /v1/chat
-    `message.content` keeps the extracted script as one fenced block tagged
-    with its language, between the prose and the validated list; every
-    fence in SCRIPT_LANGS (now including hlasm) is in `script`, joined under
-    the first fence's tag (decision 2). Streaming deltas carry the model's
-    fences unchanged."""
+    """The non-streaming /v1/chat `message.content` keeps the extracted script
+    as one fenced block tagged with its language, between the prose and the
+    validated list; every SCRIPT_LANGS fence is in `script`, joined under the
+    first fence's tag. Streaming deltas carry the model's fences unchanged."""
     monkeypatch.setattr(app_mod, "llm", MixedScriptChatLLM())
     data = chat_client.post(
         "/v1/chat/completions",
@@ -667,10 +623,9 @@ class _OneFenceChatLLM:
     ("spl", "index=zos_smf sourcetype=smf30 earliest=-24h latest=now | stats count by host"),
 ])
 def test_chat_json_content_keeps_the_script_as_a_tagged_fence(chat_client, monkeypatch, lang, code):
-    """#1276 maintainer decision 1 & #1293: a non-streaming /v1/chat answer
-    never loses its code. The script parse_answer moved into `script` comes
-    back into `message.content` as a fence with its language tag, before the
-    validated list (the console's re-append format)."""
+    """The script parse_answer moved into `script` comes back into
+    `message.content` as a fence with its language tag, before the validated
+    list (the console's re-append format)."""
     monkeypatch.setattr(app_mod, "llm", _OneFenceChatLLM(lang, code))
     data = chat_client.post(
         "/v1/chat/completions",
@@ -772,7 +727,7 @@ def test_chat_active_user_agrees_across_retrieval_and_prompt(
 
 @pytest.mark.parametrize("path,stream", [("/v1/chat", False), ("/v1/chat/completions", True)])
 def test_chat_unsearchable_active_user_refuses_before_any_work(chat_client, path, stream):
-    """Issue #579: blank or NUL/C0-control active turns share the fixed 422,
+    """Blank or NUL/C0-control active turns share the fixed 422,
     and a trailing assistant turn is never promoted to the active question."""
     for content in ["   ", "\t\n", "\x00x", "a\x1bb"]:
         result = chat_client.post(path, json={"messages": [
@@ -795,9 +750,7 @@ def test_chat_condensation_uses_only_history_before_normalized_user(
     chat_client, monkeypatch, mode, stream
 ):
     monkeypatch.setattr(app_mod.settings, "chat_condense_enabled", mode != "off")
-    # The condense A/B against the literal search (before #1274): anchoring,
-    # on by default since #1274, is pinned off (a patched attribute skips the
-    # Settings rule that turns it off beside an explicit condense).
+    # A patched attribute skips the Settings rule that turns anchoring off beside condense.
     monkeypatch.setattr(app_mod.settings, "chat_followup_anchor_enabled", False)
     original_chat = chat_client.fake_llm.chat
 
@@ -857,8 +810,7 @@ def test_chat_invalid_active_turn_has_no_model_or_retrieval(chat_client, message
     (float("inf"), None),
 ], ids=["below-min", "above-max", "nan", "inf"])
 def test_chat_rejects_invalid_temperature(chat_client, path, temperature):
-    """Issue #596: the chat temperature override carries the same bounds as
-    Settings.llm_temperature — client input errors 422 before any work."""
+    """Same bounds as Settings.llm_temperature; a 422 before any work."""
     messages = [{"role": "user", "content": "What does IEA500I mean?"}]
     if path is None:
         import pydantic
@@ -890,11 +842,9 @@ def test_chat_ignored_tail_still_counts_toward_body_limit(chat_client, monkeypat
 def test_chat_long_pasted_turn_is_answered_and_never_condensed_whole(
     chat_client, monkeypatch, stream, condense
 ):
-    """Issue #1192: a long pasted follow-up is answered (it was a 422). The
-    search runs on the derived query, the reasoning prompt carries the whole
-    turn exactly, and with condensation on no model call receives the paste
-    as a condensation input (the derived query carries an identifier, so the
-    condensation model is not called at all)."""
+    """The search runs on the derived query and the reasoning prompt carries
+    the whole turn exactly; with condensation on, the derived query carries an
+    identifier, so the condensation model is never called with the paste."""
     monkeypatch.setattr(app_mod.settings, "chat_condense_enabled", condense)
     prose = "The restart fails every time and the console shows the lines below."
     paste = "\n".join([
@@ -936,7 +886,7 @@ async def test_direct_chat_builders_share_active_user():
 
 
 def test_chat_json_and_stream_carry_supplied_evidence(chat_client):
-    """The chat surfaces reuse the answer projection (issue #635)."""
+    """The chat surfaces reuse the answer projection."""
     body = chat_client.post(
         "/v1/chat/completions",
         json={"messages": [{"role": "user", "content": "Show JCL"}]},
@@ -959,9 +909,8 @@ def test_chat_json_and_stream_carry_supplied_evidence(chat_client):
 def test_chat_research_mode_refused_before_retrieval_when_switch_off(
     chat_client, monkeypatch, path, stream, value
 ):
-    """ADR-0013 D5 / #1325: with RESEARCH_MODE_ENABLED off, any /v1/chat* request
-    carrying research_mode fails with 422 research_mode_disabled before any
-    retrieval or model call, never a silent ordinary answer."""
+    """ADR-0013 D5: a 422 research_mode_disabled before any retrieval or model
+    call, never a silent ordinary answer."""
     search_calls: list[str] = []
     llm_calls: list[object] = []
 
@@ -1177,11 +1126,9 @@ def test_research_mode_not_on_answer_console_or_search(chat_client, monkeypatch)
     assert llm_calls == 0
 
 
-# ------------------------------------------ z/OS dataset-read pilot (ADR-0012)
-#
-# #1294 PR 2: the Docs routes' read through the real bridge app (its policy,
-# breaker, screening and framing) over a scripted FTP; only the FTP server is
-# a double. Expected texts are written out here, not derived from the code.
+# z/OS dataset-read pilot (ADR-0012): the Docs routes' read through the real
+# bridge app (its policy, breaker, screening and framing) over a scripted FTP;
+# only the FTP server is a double. Expected texts are written out, not derived.
 
 _MEMBER = "SYS1.PARMLIB(IEASYS00)"
 _MEMBER_TEXT = "LFAREA=(1M=(2G,4G))\nMAXUSER=500\nPASSWORD(hunter2)\n"
@@ -1723,7 +1670,7 @@ def test_zos_spans_open_only_when_on_and_never_carry_dataset_text(zos, monkeypat
 )
 @pytest.mark.parametrize("stream", [False, True])
 def test_zos_never_reads_the_allowlisted_stem_of_a_longer_typed_token(zos, caplog, stream, typed):
-    """Review B1 (ADR-0012 D1/D2): with the stem on the allowlist and present
+    """ADR-0012 D1/D2: with the stem on the allowlist and present
     on z/OS, a GDG, wildcard, member or prefix/suffix form of it sends no RETR
     and no stem text; the turn states that nothing was used. The plain name at
     the end of a sentence still reads, and its audit target is the typed name."""
@@ -1749,8 +1696,8 @@ def test_zos_never_reads_the_allowlisted_stem_of_a_longer_typed_token(zos, caplo
 @pytest.mark.parametrize("stream", [False, True])
 def test_zos_off_adds_no_response_field_even_in_a_marked_chat(zos, monkeypatch, stream):
     """The off switch covers the response fields too: with reads off, a chat
-    whose history carries the marker is still unrecorded (as before this
-    wiring) but its response gains no key and its answer no line."""
+    whose history carries the marker is still unrecorded, but its response
+    gains no key and its answer no line."""
     monkeypatch.setattr(app_mod.settings, "zowe_mcp_enabled", False)
     marked = [{"role": "user", "content": "q"},
               {"role": "assistant", "content": f"{_ZOS_NOTICE}\n\nEarlier answer"}]
@@ -1760,7 +1707,7 @@ def test_zos_off_adds_no_response_field_even_in_a_marked_chat(zos, monkeypatch, 
     assert zos.feedback.records == []
 
 
-# Requests that bypass the docs Pipe (ADR-0012 D3(e), #1400): each must get
+# Requests that bypass the docs Pipe (ADR-0012 D3(e)): each must get
 # exactly the reads-off answer. Raw header pairs, so duplicates and non-ASCII
 # bytes reach the agent as sent.
 _BYPASS_HEADERS = {
@@ -1826,7 +1773,7 @@ def _docs_turn(client, caplog, exporter, route: str, stream: bool, question: str
 def test_zos_request_without_the_pipe_secret_is_byte_identical_to_reads_off(
     zos, monkeypatch, caplog, route, stream
 ):
-    """ADR-0012 D3(e), #1400: with reads on, a request without the docs
+    """ADR-0012 D3(e): with reads on, a request without the docs
     Pipe's secret (missing, wrong, empty, non-ASCII, oversized or duplicated)
     or without exactly one well-formed audit tag gets the reads-off turn byte
     for byte: response headers and body, the model's prompt, every log line
@@ -1877,7 +1824,7 @@ def test_zos_request_without_the_pipe_secret_is_byte_identical_to_reads_off(
 
 @pytest.mark.parametrize("stream", [False, True])
 def test_zos_refused_request_then_pipe_request_reads_and_then_an_ordinary_turn(zos, stream):
-    """Lifecycle on one process (#1400): a refused (bypass) request leaves
+    """Lifecycle on one process: a refused (bypass) request leaves
     nothing behind. The Pipe's next request reads normally, a later bypass
     with the same question still reads nothing, and an ordinary question
     is answered and recorded as usual."""
@@ -1898,7 +1845,7 @@ def test_zos_refused_request_then_pipe_request_reads_and_then_an_ordinary_turn(z
 
 @pytest.mark.parametrize("secret", [None, "", "   ", "s" * 31, "s" * 31 + "!", "s" * 32 + " extra"])
 def test_zos_reads_on_without_a_usable_agent_secret_never_read(zos, monkeypatch, caplog, secret):
-    """Fail closed (#1400): reads on but no usable configured secret (unset,
+    """Fail closed: reads on but no usable configured secret (unset,
     blank, short, outside A-Z a-z 0-9 _ -) plans no read for any request,
     the Pipe's included, and says nothing about it in the logs."""
     import logging
@@ -1953,7 +1900,7 @@ def test_zos_block_takes_a_quarter_of_the_free_window(zos, monkeypatch):
 
 @pytest.mark.parametrize("stream", [False, True])
 def test_zos_marked_chat_stays_marked_through_a_no_evidence_answer(zos, stream):
-    """Review N1: a follow-up that finds no excerpts still opens with the
+    """A follow-up that finds no excerpts still opens with the
     marker line, so a later turn whose history starts there is unrecorded."""
     marked = [{"role": "user", "content": "q"},
               {"role": "assistant", "content": f"{_ZOS_NOTICE}\n\nEarlier answer"}]
