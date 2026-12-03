@@ -9,7 +9,8 @@
 # the publish sidecar and the publish lock (the second exclusion against a
 # concurrent publisher). dispose-snapshots and dispose are dry runs unless
 # --execute; snapshots are never served, so dispose-snapshots needs no reader
-# stop. AIRGAP_DRYRUN=1 only prints the cluster calls; without it even the
+# stop. AIRGAP_DRYRUN=1 only renders the Job and prints the cluster calls; it
+# starts no Job. Without it even the
 # module's own dry run runs as a Job.
 #
 # dispose --execute stops the readers: it proves the deployed agent is this
@@ -290,7 +291,8 @@ restore_agent() {
 # Deletes this run's unfinished Job so no deletion runs once readers return (the
 # module resumes from its tombstone). Returns 1 when the delete request failed
 # (Job present, not marked for deletion, or unreadable): it may still delete, so
-# the agent stays at 0 with its record. An accepted delete restores with a warning.
+# the agent stays at 0 with its record. An accepted delete restores the agent; when
+# the Job's pod cannot be confirmed gone it warns first.
 stop_own_job() {
     [ "$(job_state generations)" != finished ] || return 0
     echo "==> job/generations has not finished; deleting it before the agent comes back (a rerun of the same command resumes the disposal)" >&2

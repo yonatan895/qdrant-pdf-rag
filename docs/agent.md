@@ -1588,8 +1588,9 @@ never "Verified".
 **Status: partially implemented.** Supplied-evidence eligibility, answer
 verification with provisional/incomplete states, and prompt evidence
 preservation with token-budget enforcement are implemented;
-`tests/console_browser_contracts.py` executes the console's presentation and
-persistence of those states in a real browser.
+the opt-in browser suite `tests/console_browser_contracts.py` (`-m browser`,
+skipped without Chrome, not run by default CI) executes the console's presentation
+and persistence of those states in a real browser.
 **Decision owners:**
 `answer.build_messages` / `build_chat_messages` / `parse_answer`, `answer_core`,
 `sse`, `webui.routes` and `webui/static/js/console.js`.

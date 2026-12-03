@@ -1124,8 +1124,9 @@ def test_a_vanished_stdout_reader_after_the_stop_still_restores_the_agent(site, 
     pytest.param("pod", "an agent pod appeared after the stop", id="pod-appeared"),
 ])
 def test_an_agent_back_between_the_stop_and_the_apply_refuses_the_job(site, after_stop, needle):
-    """Each half of the held-at-0 recheck is pinned; the agent keeps its live count and
-    this run's record stays beside it, stale and never applied."""
+    """Each half of the held-at-0 recheck is pinned. An agent scaled back by something
+    else keeps its live count, and this run's record stays beside it, stale and never
+    applied; with a pod appeared the exit trap restores the count and removes the record."""
     tree, agent, _ = site
     result = _dispose(tree, AFTER_STOP=after_stop)
     assert result.returncode == 1, result.stdout + result.stderr

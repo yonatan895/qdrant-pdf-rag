@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Map the resolved operator environment to first-party Helm release values.
 
-Reads only the exported, already-resolved environment (common.sh owns aliases,
-precedence and airgap.env loading) and emits stdlib-only deterministic YAML.
+Reads the exported, already-resolved environment (common.sh owns aliases,
+precedence and airgap.env loading) and the site files its keys name; it never
+parses airgap.env. Emits stdlib-only deterministic YAML.
 Fail-closed with "FAIL: ..." on invalid selected input; never prints secrets."""
 
 from __future__ import annotations
