@@ -19,7 +19,7 @@ from typing import Any
 
 REPO = Path(__file__).resolve().parents[1]
 if str(REPO / "scripts") not in sys.path:
-    # No current import needs scripts/ on sys.path (the venue checks live in mainframe_rag.eval.datasets).
+    # No import in this module needs scripts/ on sys.path (the venue checks live in mainframe_rag.eval.datasets).
     sys.path.insert(0, str(REPO / "scripts"))
 
 from mainframe_rag.eval.datasets import (
