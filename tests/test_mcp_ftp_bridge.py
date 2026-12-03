@@ -1,4 +1,4 @@
-"""FTP MCP bridge tests (ADR-0003, ADR-0012 PR 1, #1302).
+"""FTP MCP bridge tests (ADR-0003, ADR-0012).
 
 Hermetic: FakeFTP replaces the mainframe wire for unit/policy tests, while
 FTPS verification and logon-free probe tests spin up a real loopback TLS
@@ -762,7 +762,6 @@ def test_d6_screening_redaction_delimiting_and_code_page() -> None:
     assert "\x00" not in text and "\x07" not in text
     assert "\u202e" not in text and "\u2066" not in text and "\u200b" not in text
     assert "LINE1OK\tTAB\n" in text
-    # Secrets redacted
     for secret in ("SuperSecret1", "OLD123", "NEW456", "topsecret-val", "hunter2", "abcdefgh12345678", "MIIEowIBAAKCAQEA"):
         assert secret not in text, secret
     assert "PASSWORD=[REDACTED]" in text
@@ -790,9 +789,9 @@ def test_d6_screening_redaction_delimiting_and_code_page() -> None:
 
 
 def test_default_encoding_is_latin1_and_decodes_not_sign() -> None:
-    """Maintainer decision 2026-11-21: the default is latin-1, so 0xAC (the NOT
-    sign used in REXX/PL/I `¬=`) decodes to '¬' instead of U+FFFD, and every
-    byte decodes. A pinned utf-8 default was replaced by this decision."""
+    """The default code page is latin-1 (ADR-0012 D6), so 0xAC (the NOT sign
+    used in REXX/PL/I `¬=`) decodes to '¬' instead of U+FFFD, and every byte
+    decodes."""
     assert _config().encoding == "latin-1"
     fake = FakeFTP()
     fake.files["'SYS1.PARMLIB'"] = b"IF A \xac= B \xa2\xa7 \xe9\n"
@@ -833,7 +832,7 @@ def test_byte_cap_truncates_with_suffix() -> None:
     ],
 )
 def test_d6_redacts_zos_password_operand_forms(line: str, secrets: list[str], kept: list[str]) -> None:
-    """B2 (#1331 review): RACF/TSO/JCL password and passphrase operands are
+    """RACF/TSO/JCL password and passphrase operands are
     redacted in the tool result, quoted or not, any case, without eating the
     neighbouring operands."""
     fake = FakeFTP()
@@ -1033,7 +1032,7 @@ def test_spool_secret_straddling_cut_never_leaks() -> None:
     assert _GAP in text and "[REDACTED]" in text
 
 
-# --- Review B1: a value whose key sits before the tail's first kept line.
+# --- A value whose key sits before the tail's first kept line.
 _B1_VALUE = "HUNTER2XYZ"
 
 
@@ -1058,10 +1057,9 @@ def _assert_value_screened_whole(payload: bytes, value: str = _B1_VALUE) -> None
 
 
 def test_spool_value_after_key_at_the_head_cut_never_leaks() -> None:
-    """Review B1 repro 1: a contiguous LF read 2 bytes over B with
-    '//S1 EXEC PGM=X,PASSWORD=' on the line at or straddling H and its value
-    on the next line. Dropping the tail's first line before screening left the
-    value right after the gap marker."""
+    """A contiguous LF read 2 bytes over B with '//S1 EXEC PGM=X,PASSWORD='
+    on the line at or straddling H and its value on the next line: the value
+    never follows the gap marker."""
     cap = 262144
     b, h, _ = _window_budget(cap)
     pair = b"//S1 EXEC PGM=X,PASSWORD=\n" + _B1_VALUE.encode() + b"\n"
@@ -1080,10 +1078,10 @@ def test_spool_value_after_key_at_the_head_cut_never_leaks() -> None:
 
 @pytest.mark.parametrize("width", [16, 24])
 def test_spool_value_after_key_at_the_tail_ring_start_never_leaks(width: int) -> None:
-    """Review B1 repro 2: 600 KB of short CRLF records (evicted), the key line
-    at the start of the retained tail ring and its value on the next record.
-    CR stripping shrank the screened tail under T, so the trim removed nothing
-    and the value followed the gap marker."""
+    """600 KB of short CRLF records (evicted), the key line at the start of
+    the retained tail ring and its value on the next record. CR stripping
+    shrinks the screened tail under T, so the whole-line trim alone cannot
+    remove the value."""
     n = 600000 // width
 
     def payload(pos: int) -> bytes:
@@ -1119,9 +1117,9 @@ def test_spool_value_after_key_at_the_tail_ring_start_never_leaks(width: int) ->
 
 
 def test_spool_value_after_a_long_record_key_never_leaks() -> None:
-    """Review B1 repro 3: a record of about 9.5 KB or more ending in
-    ' PASSWORD=' with the value on the next record; the ring starts inside the
-    long record, so the key was on the dropped partial first line."""
+    """A record of about 9.5 KB or more ending in ' PASSWORD=' with the value
+    on the next record; the ring starts inside the long record, so the key is
+    on the dropped partial first line."""
     filler = _pad(5000 * 80, "F")
     trail = _pad(2400 * 80, "T") + b"LAST LINE\n"
     for length in range(9500, 20000, 500):
@@ -1185,7 +1183,7 @@ def _sweep_offsets(start: int, end: int) -> list[int]:
 @pytest.mark.parametrize("eol", [b"\n", b"\r\n"], ids=["lf", "crlf"])
 @pytest.mark.parametrize("family", list(_B1_PAIRS))
 def test_spool_window_split_anywhere_in_a_key_value_pair_never_leaks(family: str, eol: bytes) -> None:
-    """Property sweep (review B1): the window's cut moves across every byte of
+    """Property sweep: the window's cut moves across every byte of
     a key, separator and value. Evicted reads cut where the tail ring starts
     (built directly, so the start is exact rather than 8 KiB-granular);
     contiguous reads cut at H. The value never appears, the last line always
@@ -1238,7 +1236,7 @@ def test_spool_window_split_anywhere_in_a_key_value_pair_never_leaks(family: str
             _assert_line_suffix(tail, _screened_oracle(payload))
 
 
-# --- #1347: no secret survives a truncation cut (shared property helper) ------------------
+# --- No secret survives a truncation cut (shared property helper) ------------------
 # Whole-text screening is the oracle (tests/helpers_redaction_props.py). Each
 # example draws a secret shape and the offset into it where the cut lands,
 # then builds the bytes so the real tool path cuts exactly there.
@@ -2074,7 +2072,7 @@ class _CountingLogon:
 
 @pytest.mark.parametrize("threshold", [1, 2])
 def test_logon_breaker_bounds_concurrent_530_logons_to_threshold(threshold: int) -> None:
-    """B1 (#1331 review): under concurrency at most `threshold` failing logons
+    """Under concurrency at most `threshold` failing logons
     are in flight; every later caller is refused without touching the server,
     and the same bound holds again when the cooldown expires."""
     n = 6
@@ -2104,9 +2102,9 @@ def test_logon_breaker_bounds_concurrent_530_logons_to_threshold(threshold: int)
 
 
 def test_http_concurrent_wrong_password_burst_makes_one_logon() -> None:
-    """The review's counterexample through the real HTTP transport
-    (asyncio.to_thread offload): 6 concurrent POSTs at the default threshold 1
-    make exactly one logon attempt."""
+    """Through the real HTTP transport (asyncio.to_thread offload), 6
+    concurrent POSTs at the default threshold 1 make exactly one logon
+    attempt."""
     n = 6
     logon = _CountingLogon(n)
     cfg = _config()
@@ -2229,12 +2227,12 @@ def test_http_bearer_caller_auth_and_healthz() -> None:
         server.create_app(_config(), lambda _cfg: FakeFTP(), auth_token="   ")
 
 
-# ------------------------------------------- #1302: async offload concurrency
+# ------------------------------------------- Async offload concurrency
 
 
 @pytest.mark.anyio
 async def test_http_slow_blocking_ftp_call_does_not_block_concurrent_requests() -> None:
-    """#1302: blocking ftplib I/O runs via asyncio.to_thread so slow FTP calls
+    """Blocking ftplib I/O runs via asyncio.to_thread so slow FTP calls
     never stall concurrent /mcp ping or /healthz requests on uvicorn's loop."""
     entered = threading.Event()
     release = threading.Event()
@@ -2272,7 +2270,6 @@ async def test_http_slow_blocking_ftp_call_does_not_block_concurrent_requests() 
         assert entered.is_set(), "slow_connect never entered"
         assert not slow_task.done()
 
-        # Concurrent /healthz and /mcp ping MUST complete while slow_connect is still blocked!
         hz = await asyncio.wait_for(client.get("/healthz"), timeout=1.0)
         assert hz.status_code == 200
         ping = await asyncio.wait_for(
@@ -2552,7 +2549,7 @@ def test_all_pilot_tools_issue_only_read_ftp_verbs_and_no_nlst() -> None:
     assert not set(_TEXT_PINS) & set(sessions[1].commands)
 
 
-# ------------------------------------------- #1343: read-only D8 site probe
+# ------------------------------------------- Read-only D8 site probe
 
 # Unique markers seeded in every piece of fake content and configuration: none
 # may reach the receipt, stdout, stderr or the receipt file.
@@ -2966,7 +2963,8 @@ def _assert_probe_error_receipt(receipt: Receipt, error_class: str) -> dict[str,
 
 
 def test_site_probe_non_utf8_stat_reply_on_real_ftplib_keeps_a_whole_receipt() -> None:
-    """Review B1: the decode error escaped, losing every finished check."""
+    """A STAT reply decode error on the real ftplib is a probe error; the
+    receipt keeps every finished check."""
     with _MiniFTPSServer(replies={"STAT": _NON_UTF8_STAT}) as srv:
         cfg = _probe_config(transport_mode="plain", plain_ftp_accepted=True, host="127.0.0.1",
                             port=srv.port)
@@ -3023,7 +3021,7 @@ def test_site_probe_cli_exits_3_with_the_receipt_file_on_an_unexpected_error(
 def test_site_probe_cli_refuses_cr_or_lf_in_credentials_before_any_connection(
     monkeypatch, capsys, tmp_path: Path, name: str, value: str
 ) -> None:
-    """Review F1 on #1349 (7081200261): a CR or LF in the user or password
+    """A CR or LF in the user or password
     (a Secret with a trailing newline, say) is a configuration fault: exit 2
     with a fixed message, before any socket, never a logon attempt."""
     out_file = tmp_path / "receipt.jsonl"
@@ -3067,8 +3065,7 @@ def _site_probe_cli_against(monkeypatch, srv: _MiniFTPSServer, out_file: Path) -
 def test_site_probe_failed_logon_ends_the_run_with_no_retry(
     monkeypatch, capsys, tmp_path: Path, pass_reply: bytes, reason: str
 ) -> None:
-    """Review B2, maintainer decision (comment 7080731707): at most one logon
-    per run, no retry. The server would accept a second logon; the probe must
+    """At most one logon per run, no retry. The server would accept a second logon; the probe must
     not try one. The failed logon ends the run with the receipt finished."""
     out_file = tmp_path / "receipt.jsonl"
     with _MiniFTPSServer(pass_replies=[pass_reply]) as srv:
@@ -3100,7 +3097,7 @@ def test_site_probe_failed_logon_ends_the_run_with_no_retry(
 
 
 def test_site_probe_undecodable_logon_reply_exits_3_with_one_logon(monkeypatch, capsys, tmp_path: Path) -> None:
-    """Review B2 with the B1 contract: an unexpected error during the one
+    """An unexpected error during the one
     logon is exit 3 (not a logon fail), still with no second attempt."""
     out_file = tmp_path / "receipt.jsonl"
     with _MiniFTPSServer(pass_replies=[b"530 MRK530Q \xa7\r\n"]) as srv:
@@ -3134,7 +3131,7 @@ def test_site_probe_undecodable_logon_reply_exits_3_with_one_logon(monkeypatch, 
     ("prot_p", ["pass", "inconclusive", "pass"]),
 ])
 def test_site_probe_unexpected_error_at_each_setup_stage_exits_3(tmp_path: Path, stage: str, statuses: list[str]) -> None:
-    """Review B2 with the B1 contract: an undecodable reply at the banner,
+    """An undecodable reply at the banner,
     AUTH TLS or PROT P is exit 3 with that stage `probe_error`, never a
     fail, and never more than one logon (none before the logon stage)."""
     certs = _generate_tls_fixtures(tmp_path)
@@ -3212,7 +3209,7 @@ def test_site_probe_unexpected_exception_at_each_step_finishes_the_receipt(fault
 
 
 def test_site_probe_transient_reply_on_the_dataset_pin_is_inconclusive() -> None:
-    """Review N1: a 421 on the SITE pin before the RETR is not a failed read."""
+    """A 421 on the SITE pin before the RETR is not a failed read."""
 
     class ClosingFTP(ProbeFTP):
         pins = 0

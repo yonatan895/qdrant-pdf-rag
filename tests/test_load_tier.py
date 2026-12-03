@@ -7,7 +7,8 @@ retrieval/LLM code is monkeypatched; ``scripts/mock_vllm.py`` is the only
 stand-in.
 
 Unlike ``sh scripts/tools/run-task.sh qa:sim`` (correctness) this tier asserts ABSOLUTE contracts under
-concurrency — never cross-environment comparisons (harness invariant #1):
+concurrency — never cross-environment comparisons (``docs/testing.md``
+harness invariants):
 
 - zero request errors and zero missing ``Server-Timing`` headers on
   ``/v1/search`` and ``/v1/answer`` under threaded load
@@ -22,8 +23,8 @@ concurrency — never cross-environment comparisons (harness invariant #1):
 - chaos survival (``MOCK_ERROR_RATE`` abort storm): every stream classifies
   as complete XOR aborted, aborted streams carry ``event: error`` with no
   ``final``, and each aborted stream leaves exactly one ``stream_truncated``
-  ``answer_alert`` joined by ``request_id`` — the live proof of the
-  truncation fix;
+  ``answer_alert`` joined by ``request_id`` — the live proof of stream
+  truncation handling;
 - TTFT floor under a paced mock (``MOCK_TTFT_MS``): agent ``ttft_ms`` never
   precedes the model's first byte.
 
@@ -171,7 +172,7 @@ def mock_url():
 @pytest.fixture(scope="session")
 def mock_url_chaos():
     """Abort storm: half the chat requests die mid-stream (first chunk,
-    clean close, no [DONE]) — the wire shape the truncation fix must
+    clean close, no [DONE]) — the wire shape truncation handling must
     survive, live."""
     url, stop = _start_mock("chaos", {"MOCK_ERROR_RATE": CHAOS_ERROR_RATE, "MOCK_SEED": CHAOS_SEED})
     yield url
@@ -261,7 +262,7 @@ def _spawn_agent(
         "ALLOW_HASH_MODE": "true",
         "LLM_BASE_URL": f"{mock_url}/v1",
         "LLM_MODEL_REASONING": "mock-reasoning",
-        # The window this lane ran at before #1274 raised the default.
+        # This lane is sized for a 32k window, independent of the application default.
         "LLM_MAX_MODEL_LEN": "32768",
         "LLM_STREAM": "true",
         "PYTHONUNBUFFERED": "1",
@@ -419,8 +420,7 @@ def test_answer_load_has_zero_errors_and_ttft(agent_url):
 
 def test_answer_streams_keep_integrity_under_concurrency(agent_url):
     """Per-stream contract under concurrency: token deltas, then exactly one
-    final (stop, >= 1 citation, ttft set) and no error event — the shape the
-    truncation fix (PR #107) protects."""
+    final (stop, >= 1 citation, ttft set) and no error event."""
     from mainframe_rag.eval.load import parse_server_timing
 
     n_streams = _env_int("LOAD_STREAMS", 16)
@@ -510,7 +510,7 @@ def test_determinism_after_load(agent_url):
 def test_aborted_streams_surface_error_without_final(agent_url_chaos):
     """Chaos survival, live: under the abort storm every stream classifies
     as complete XOR aborted. Aborted streams carry token deltas, then
-    event: error with no final (the truncation-fix contract); completed
+    event: error with no final (the truncation contract); completed
     streams keep the full integrity shape. Both classes must appear —
     all-complete would prove nothing about the abort path."""
     n_streams = _env_int("LOAD_STREAMS", 16)
@@ -608,7 +608,7 @@ def test_ttft_floor_holds_under_paced_mock(agent_url_ttft):
 
 
 def test_endpoint_outcomes_over_real_http(qdrant_url, ingested, tmp_path_factory, monkeypatch):
-    """#375: real socket disconnects and subsequent finals each count once."""
+    """Real socket disconnects and subsequent finals each count once."""
     from prometheus_client.parser import text_string_to_metric_families
 
     monkeypatch.setenv("METRICS_ENABLED", "true")

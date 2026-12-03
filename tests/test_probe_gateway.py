@@ -380,7 +380,7 @@ def test_larger_budget_retains_strict_final_answer_gate(monkeypatch, content, fi
     assert rc == 1
 
 
-# --- Argument probe (issue #1193): a real loopback upstream, real httpx ---
+# --- Argument probe: a real loopback upstream, real httpx ---
 
 _PRIVATE_REASONING = "PRIVATE-REASONING-TEXT step by step"
 _PRIVATE_ANSWER = "PRIVATE-ANSWER-TEXT 06:10 06:55"
@@ -646,7 +646,7 @@ def test_candidate_options_require_the_argument_probe(monkeypatch, capsys):
     ("none", None, {}),
 ])
 def test_readiness_chat_sends_the_configured_model_arguments(monkeypatch, transport, extra, expected):
-    """The readiness chat mirrors the application's request (#1193): unset,
+    """The readiness chat mirrors the application's request: unset,
     the top-level effort it always sent, in the same key order."""
     fake, rc = _run(monkeypatch, _healthy_routes(), LLM_EFFORT_TRANSPORT=transport, LLM_EXTRA_BODY=extra)
     assert rc == 0
@@ -657,7 +657,7 @@ def test_readiness_chat_sends_the_configured_model_arguments(monkeypatch, transp
 
 
 # ---------------------------------------------------------------------------
-# `--probe-count` (issue #1266): the completion-usage count on a running stack.
+# `--probe-count`: the completion-usage count on a running stack.
 # ---------------------------------------------------------------------------
 
 class CountGateway(FakeGateway):
@@ -713,7 +713,7 @@ def test_count_probe_reports_a_stable_growing_count_with_numbers_only(monkeypatc
     assert len(completions[2]["messages"]) == len(completions[0]["messages"]) + 2
     for body in completions:
         assert body["max_tokens"] == 1 and "stream" not in body
-        # The application's own request arguments (#1193, unset: top-level effort).
+        # The application's own request arguments (unset: top-level effort).
         assert body["reasoning_effort"] == "medium" and body["temperature"] == 0.2
 
 
@@ -794,7 +794,7 @@ def test_count_probe_is_exclusive(monkeypatch, capsys, argv):
 
 
 # ---------------------------------------------------------------------------
-# `--probe-image` (issue #1287): does the gateway pass a pasted image through?
+# `--probe-image`: does the gateway pass a pasted image through?
 # ---------------------------------------------------------------------------
 
 def _decode_png(data):
@@ -978,7 +978,7 @@ def test_image_probe_sends_the_application_request_shape(monkeypatch, capsys):
 
 def test_image_probe_reads_at_the_lowest_offered_effort_and_its_budget(monkeypatch, capsys):
     """The probe sends the agent's transcription effort: the lowest
-    LLM_REASONING_EFFORTS offers (#1290 x #1289), here without `low`."""
+    LLM_REASONING_EFFORTS offers, here without `low`."""
     gateway = ImageGateway()
     _image_probe(monkeypatch, capsys, gateway, LLM_REASONING_EFFORTS="medium,high",
                  LLM_REASONING_EFFORT_SIMPLE="high", LLM_REASONING_EFFORT_COMPLEX="high")

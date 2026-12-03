@@ -1,4 +1,4 @@
-"""Feedback export/import (issue #805, ADR-0005): a canonical hashed JSONL
+"""Feedback export/import (ADR-0005): a canonical hashed JSONL
 snapshot taken read-only, restored into an unserved store. All text is
 generated here; the records come through the real service."""
 
@@ -322,7 +322,7 @@ def test_export_to_stdout_matches_file_export(source, tmp_path):
     assert cp.stdout.split(b"\n")[1:-2] == body.split(b"\n")[1:-2]
 
 
-# --- D7 (amended): read-only snapshot, released before output -----------------------------
+# --- read-only snapshot, released before output ------------------------------------------
 
 
 class _Spy:
@@ -440,7 +440,7 @@ def test_import_refuses_while_the_store_is_in_use_and_works_after(source, tmp_pa
 
 
 def test_probe_sees_an_idle_open_connection_but_is_only_point_in_time(tmp_path):
-    """What the probe does and does not promise (#805, D3): the single-writer
+    """What the probe does and does not promise: the single-writer
     rule is the runbook step (stop the service); the probe is a backstop. A WAL
     store held open by an idle connection (no transaction) IS detected; it holds
     nothing afterwards, so a holder that starts later is not seen at all."""
@@ -545,7 +545,7 @@ def test_store_errors_during_import_are_a_fixed_refusal(source, tmp_path, capsys
     assert "store_unwritable" in cap.err and SENTINEL not in cap.err + cap.out
 
 
-# --- redirected stdout (F3) --------------------------------------------------------------
+# --- redirected stdout -------------------------------------------------------------------
 
 
 def _export_to_stdout_file(db, target: Path, mode: int):
