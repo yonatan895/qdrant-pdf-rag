@@ -16,7 +16,7 @@ no rollback:
   `AIRGAP_DRYRUN=1` (every script prints instead of executing).
   `common.sh` normalizes the flag once: `1`/`true`/`yes` (any case) preview,
   `0`/`false`/`no`/unset run live, and any other value (`on`, ` 1`, `1<newline>`)
-  is refused before any stage (#1015);
+  is refused before any stage;
   `--help` usage; unknown arguments fail before any pipeline stage runs.
 - Ingest runs only when `CORPUS_PVC` is non-empty and `--skip-ingest` is
   absent; otherwise the stage reports skipped.
@@ -42,10 +42,10 @@ generation's representation contract, **and** the rerank leg when
 `/livez` is the process-only liveness probe. Kubelet probes reach the pod port
 directly, not the OAuth sidecar; the sidecar's only unauthenticated path is
 `--skip-auth-regex=^/livez$` (no upstream work), so an anonymous Route caller
-cannot trigger the `/healthz` Qdrant, embedding or serving-gate evaluation
-(#1018). No agent, ingest, OpenObserve or otelcol pod automounts a
+cannot trigger the `/healthz` Qdrant, embedding or serving-gate evaluation.
+No agent, ingest, OpenObserve or otelcol pod automounts a
 ServiceAccount token (`automountServiceAccountToken: false`); with the Route
-on, a projected token is mounted only into the `oauth-proxy` container (#1029).
+on, a projected token is mounted only into the `oauth-proxy` container.
 It does not prove that reasoning
 works. Run the gateway probe before ingesting when using the
 modular commands. `sh scripts/tools/run-task.sh airgap:smoke` checks retrieval and tracing; use the
@@ -69,7 +69,7 @@ restores the snapshot over whatever the file assigned; empty stays unset
 - File selection: exported `AIRGAP_ENV` path wins, else local
   `./airgap.env` when present, else no file. An explicitly selected
   `AIRGAP_ENV` must be a readable regular file or the launcher fails
-  closed before any mutation (issue #478) — a missing selection never
+  closed before any mutation — a missing selection never
   silently becomes an environment/default-only run. Relative selections
   resolve from the repository root; paths with spaces load as data.
 - Defaults: `NAMESPACE` defaults to `mainframe-rag`, `QDRANT_RELEASE` to
@@ -93,15 +93,15 @@ restores the snapshot over whatever the file assigned; empty stays unset
 - Operator booleans `UI_ENABLED`, `CONTEXTUAL_EMBED_ENABLED`,
   `INGEST_ALIAS_PUBLISH`, `INGEST_REINGEST`, `INGEST_AUTHORIZE_FROM_CATALOG`,
   `CHAT_CONDENSE_ENABLED`, `CHAT_FOLLOWUP_ANCHOR_ENABLED`, `LLM_STREAM`
-  `FEEDBACK_ENABLED`, `OPENWEBUI_ENABLED`, `ANSWER_CODING_MODE_ENABLED` (unset keeps the pod's **true** default), `ANSWER_SELECT_ENABLED` and `ANSWER_EXPAND_ENABLED` (unset keeps the pod's **true** default, #1368), `ANSWER_SPL_MODE_ENABLED` (unset keeps the pod's **false** default), `CHAT_IMAGES_ENABLED` and `AGENT_NETWORK_POLICY` (default **true**, unlike the others)
+  `FEEDBACK_ENABLED`, `OPENWEBUI_ENABLED`, `ANSWER_CODING_MODE_ENABLED` (unset keeps the pod's **true** default), `ANSWER_SELECT_ENABLED` and `ANSWER_EXPAND_ENABLED` (unset keeps the pod's **true** default), `ANSWER_SPL_MODE_ENABLED` (unset keeps the pod's **false** default), `CHAT_IMAGES_ENABLED` and `AGENT_NETWORK_POLICY` (default **true**, unlike the others)
   accept only `true/1/yes` or `false/0/no` (any case; unset keeps the
   default). `INGEST_ALIAS_PUBLISH` may only be unset or true: in-place ingest
-  was retired (#360) and an explicit false fails closed.
+  was retired and an explicit false fails closed.
   `validate.sh` rejects any other value before the pipeline pushes
   images; the diagnostic names the key, never the value. One parser
   (`model_config.parse_strict_bool`) serves preflight and `map_values.py`.
-- `validate.sh` and `deploy.sh` need only a namespace-admin identity (#678,
-  #680). The validate reachability probe is
+- `validate.sh` and `deploy.sh` need only a namespace-admin identity.
+  The validate reachability probe is
   API discovery (`get --raw /api`): an anonymous or invalid identity fails, and
   a namespace-scoped one passes. It does not use `cluster-info` (kube-system
   Services) or `/version` (anonymous).
@@ -122,7 +122,7 @@ restores the snapshot over whatever the file assigned; empty stays unset
   its value. Python 3 is required on the bastion for this check as well as
   mapping. URL resolution and caller/file precedence remain `common.sh`-owned;
   rerank's existing embedding-URL/model fallback is unchanged.
-- Total request deadline (#843 D6, handoff owned by #374): the chart value
+- Total request deadline: the chart value
   `requestDeadlineSeconds` defaults to 270 and renders `REQUEST_DEADLINE_S=270`
   on the agent pod, so every air-gap render carries it (the mapper emits no
   override). `Settings` keeps 0 for local/CI. 270 s is strictly below the route
@@ -133,13 +133,13 @@ restores the snapshot over whatever the file assigned; empty stays unset
   `requestDeadlineSeconds`, `requestMaxConcurrent`, `requestQueueMax` and
   `requestQueueWaitSeconds` via `model_config.request_overrides` (preflight and
   mapper share it; diagnostics name the key, not the value). Empty means no
-  override: the deadline stays 270 and admission ships ON at 4/4/30 (#843);
+  override: the deadline stays 270 and admission ships ON at 4/4/30;
   `0` is an explicit selection (queue wait must stay above 0 while concurrency
   is above 0; the chart schema refuses it). Limits are per agent replica, so the
   default 3 replicas admit up to 12 concurrent upstream requests (plus 12 queued).
   Sizing rule: `REQUEST_MAX_CONCURRENT` = 2 x the engine's concurrent sequence
   slots; the site sets it from its own engine numbers.
-  Request-body bounds (#1352, maintainer decision 2026-11-22), per agent replica:
+  Request-body bounds, per agent replica:
   `REQUEST_MAX_BODY_BYTES` (chart `requestMaxBodyBytes`, default 25165824 =
   24 MiB, 1048576..268435456) is the largest body the agent accepts (larger is a
   fixed 413 before parsing); `REQUEST_BODY_BUDGET_BYTES` (chart
@@ -159,7 +159,7 @@ restores the snapshot over whatever the file assigned; empty stays unset
   `REQUEST_DEADLINE_S=0` leaves stalled uploads unbounded: each holds its body
   bytes (and on `/v1/chat*` its admission slot) until the client disconnects,
   so a few stalled clients can refuse every other body with 503.
-- Model request arguments (#1193): `LLM_EXTRA_BODY` (one JSON object; single-quote
+- Model request arguments: `LLM_EXTRA_BODY` (one JSON object; single-quote
   it in the operator file) and `LLM_EFFORT_TRANSPORT` (`top_level`,
   `chat_template`, `none`) follow the same precedence/export path into
   `models.reasoning.extraBody` and `effortTransport` and the rendered agent pod.
@@ -169,22 +169,23 @@ restores the snapshot over whatever the file assigned; empty stays unset
   The mapper writes the object as one JSON flow mapping, never as block keys
   built from operator text, and refuses integers beyond 2^53 because Helm reads
   numbers as 64-bit floats. Unset renders neither variable.
-- `LLM_TOKEN_COUNT_SOURCE` (#1266; `tokenize`, `completion_usage`, `auto`,
+- `LLM_TOKEN_COUNT_SOURCE` (`tokenize`, `completion_usage`, `auto`,
   `estimate`; [semantics](agent.md#token-count-sources)) follows the same path
   into `models.reasoning.tokenCountSource`; `model_config.reasoning_overrides`
   and the chart schema refuse other values. Unset renders no variable and keeps
-  the application default `auto` (since #1274; `tokenize` before).
+  the application default `auto` (`tokenize` before the
+  [default changes](#default-changes-1274)).
 - Optional application budgets (`LLM_MAX_MODEL_LEN`, `LLM_RESERVED_OUTPUT_TOKENS`,
   `LLM_THINKING_RESERVE_TOKENS_SIMPLE` / `COMPLEX`), reasoning efforts
   (`LLM_REASONING_EFFORT_SIMPLE` / `COMPLEX`), `LLM_STREAM` and the chat history
-  caps (`CHAT_MAX_TURNS` 1..50, `CHAT_MAX_PRIOR_TURN_CHARS` 200..5000, #1268)
+  caps (`CHAT_MAX_TURNS` 1..50, `CHAT_MAX_PRIOR_TURN_CHARS` 200..5000)
   and the retrieval depth (`ANSWER_HIT_LIMIT` 1..32, `RETRIEVE_MAX_CHUNKS_PER_DOC`
-  1..10, #1191), and the agent's pasted-image limits (`CHAT_IMAGE_MAX_BYTES`
+  1..10), and the agent's pasted-image limits (`CHAT_IMAGE_MAX_BYTES`
   1024..20971520, `CHAT_IMAGE_MAX_COUNT` 1..8, `CHAT_IMAGE_MAX_PIXELS`
-  4096..33554432, #1368) follow that same precedence/export path into
+  4096..33554432) follow that same precedence/export path into
   `models.reasoning` and the rendered agent pod.
   The embed-input bound `EMBED_MAX_INPUT_CHARS` (1000..1000000; unset keeps
-  the Settings 0 = unbounded, #1413) takes the same path through `model_config.embedding_overrides` into
+  the Settings 0 = unbounded) takes the same path through `model_config.embedding_overrides` into
   `models.embedding.maxInputChars`. That one value renders into the agent
   Deployment and the ingest Job alike, because it decides which inputs are
   refused, and it is never scoped to one pod. After changing it, run
@@ -196,14 +197,14 @@ restores the snapshot over whatever the file assigned; empty stays unset
   refusal instead of being embedded.
   `model_config.reasoning_overrides` enforces the existing Settings integer bounds,
   the `low/medium/high/xhigh` effort domain, `LLM_REASONING_EFFORTS` membership
-  of both efforts (explicit or default, #748) and strict streaming booleans; chart
+  of both efforts (explicit or default) and strict streaming booleans; chart
   schema also enforces these types and ranges for direct Helm callers, whose pod
   then refuses non-member efforts at Settings startup. The shipped effort is
-  `medium` on both routes (#917, maintainer decision 2026-10-23): it is the
+  `medium` on both routes: it is the
   `Settings` default, the `model_config` mirror and the explicit chart values
   `reasoningEffortSimple/Complex`, so a rendered pod always carries it unless the
   operator selects another. `xhigh`
-  needs an application build with #707 support. Unset/empty operator values omit
+  needs an application build that supports it. Unset/empty operator values omit
   the new pod env entries, preserving application defaults; explicit zero
   thinking reserves and streaming false remain present. These are application
   settings, not an inference-server reconfiguration: the operator must align
@@ -211,10 +212,10 @@ restores the snapshot over whatever the file assigned; empty stays unset
   selections keep their previous defaults and interpretation. Render/precedence
   evidence lives in `test_map_values.py`, `test_helm_chart_contracts.py` and
   `test_airgap_deploy_sh.py`; live model/deployment acceptance stays separate.
-- **Maintenance rule (#1284):** `scripts/airgap/operator_keys.py` (stdlib-only,
+- **Maintenance rule:** `scripts/airgap/operator_keys.py` (stdlib-only,
   `python3 -I`-safe) is the single key registry for all operator keys. Every
   key entry declares its name, section, type, default, bounds/allowed values,
-  one-line description, owning issue, and surfaces. `OPERATOR_ENV_KEYS` in
+  one-line description, and surfaces. `OPERATOR_ENV_KEYS` in
   `scripts/airgap/common.sh`, the `TASK_OP_KEYS`/`TASK_*` bridge in
   `taskfiles/airgap.yml`, `airgap.env.example` key lines/sections, and
   `tests/fixtures/extension-surface.json` are sync-tested against the registry
@@ -223,7 +224,7 @@ restores the snapshot over whatever the file assigned; empty stays unset
   exports every non-empty `OPERATOR_ENV_KEYS` entry before invoking
   `model_config.py` or `map_values.py`, so file-only `airgap.env` assignments
   cannot be dropped by a hand-maintained export list.
-- **Inspecting and checking operator config (`airgap:config`, #1284):**
+- **Inspecting and checking operator config (`airgap:config`):**
   - `sh scripts/tools/run-task.sh airgap:config -- show` prints the effective
     configuration (same CLI/env > file > preset > default precedence as every
     stage), grouped by registry section and marking each key as `[default]`,
@@ -244,7 +245,7 @@ restores the snapshot over whatever the file assigned; empty stays unset
   `RERANK_API_KEY`, `CONTEXT_LLM_API_KEY`) scans the operator file text before it
   is sourced (any `export`/`readonly`/`declare`/chained form) and rejects any
   such variable whose sourced value differs from the caller's environment, so
-  no shell syntax can smuggle a key in (#1016). Process-environment keys for
+  no shell syntax can smuggle a key in. Process-environment keys for
   `local:ask` stay allowed.
 - Task discovery never loads private env files. Air-gap tasks bridge only
   caller-set operator values to `common.sh`; CLI assignments win over the
@@ -297,9 +298,9 @@ Ingest has no Helm hook and no automatic upgrade execution. Existing worker,
 publication, retirement validation and `/work/inventory.jsonl` lock semantics
 remain unchanged. Route configuration is not needed to render an ingest Job.
 
-Compatibility and lifecycle decisions under #448:
+Compatibility and lifecycle decisions:
 
-- Console Route reconciliation (issue #373). `AGENT_ROUTE` is a strict boolean
+- Console Route reconciliation. `AGENT_ROUTE` is a strict boolean
   (`AGENT_ROUTE must be true/false`). `validate.sh` and `deploy.sh` share one
   preflight (`common.sh`, `check_route_exposure.py`): with `AGENT_ROUTE=true` the
   `images.txt` oauth-proxy pin must be recorded, match the chart's
@@ -324,13 +325,12 @@ Compatibility and lifecycle decisions under #448:
   existing owned Route is deleted before the first release mutation, not after
   the rollout wait. Not covered here (site evidence, see the issue): the OAuth
   login itself, who is authorized (`--email-domain=*` admits any authenticated
-  cluster user; deploy prints a notice; the opt-in SAR cohort check is deferred
-  under #373) and, for the unauthenticated 8080 Service port, whether the
+  cluster user; deploy prints a notice; the opt-in SAR cohort check is deferred) and, for the unauthenticated 8080 Service port, whether the
   agent ingress NetworkPolicy below is actually enforced and not widened by
   site policies.
 
 <a id="agent-networkpolicy"></a>
-- Agent ingress NetworkPolicy (issue #373, **default on**, a maintainer-approved
+- Agent ingress NetworkPolicy (**default on**, a maintainer-approved
   default change). The chart renders `NetworkPolicy/rag-agent-ingress` unless
   `AGENT_NETWORK_POLICY=false` (strict boolean; `networkPolicy.enabled`). It
   selects only `app: rag-agent` pods and only `Ingress` (Qdrant, OpenObserve, the
@@ -356,26 +356,26 @@ Compatibility and lifecycle decisions under #448:
   a member of the fixed ownership inventory (`check_app_ownership.py`), so the
   next ordinary deploy adopts its own policy; disabling it makes Helm remove the
   owned object with the release upgrade (no extra cleanup entry). Not proven by
-  this repository, and site-gated under #447: CNI enforcement, the platform
+  this repository, and site-gated: CNI enforcement, the platform
   labels on the router/monitoring namespaces, denial from another namespace
   (service and pod IP), and coexistence with site policies. NetworkPolicies
   are additive, so a site allow-all or broad allow policy that also selects the
   agent pods voids the restriction; a site default-deny is not satisfied by
   this policy for Qdrant or OpenObserve.
 
-- Open WebUI docs front end (issue #1074, ADR-0007, ADR-0008, **default on**): `OPENWEBUI_*`
+- Open WebUI docs front end (ADR-0007, ADR-0008, **default on**): `OPENWEBUI_*`
   keys, validated by `model_config.openwebui_config` before any mutation, render the
   objects, Route checks and Pipe install described in
   [Docs front end](#docs-front-end). Unset means on and, while a required site input is
   missing, the deploy and the chart render refuse; `OPENWEBUI_ENABLED=false` opts out and
   renders nothing.
 
-- Splunk team-tool gateway (issue #1077, ADR-0015, **default off**): `SPLUNK_GATEWAY_*`,
+- Splunk team-tool gateway (ADR-0015, **default off**): `SPLUNK_GATEWAY_*`,
   `TEAM_TOOLS_GROUP_ID` and `TEAM_MODEL_EGRESS_*` keys render the gateway objects and the
   Open WebUI registration described in [Team tools: Splunk gateway](#splunk-gateway-deploy).
 
 <a id="feedback-service"></a>
-- Answer-feedback service (issue #804, ADR-0005, **default off**). With
+- Answer-feedback service (ADR-0005, **default off**). With
   `FEEDBACK_ENABLED=true` the application release renders `StatefulSet/rag-feedback`
   (one replica, the agent image started as
   `python3 -m uvicorn --factory mainframe_rag.feedback.service:app_from_env`, one
@@ -435,11 +435,12 @@ Compatibility and lifecycle decisions under #448:
     with the claim's protection and expire it no later than the retention
     window, otherwise purged text survives in the backup. A restore can bring
     back records and ratings made after the backup; the startup purge re-expires
-    anything past the window. Portable export/import is #805.
+    anything past the window. Portable export/import:
+    [install and operations](install_and_ops.md#exporting-and-importing-feedback-records-adr-0005).
   - Sizing is unmeasured: 10Gi, 50m/64Mi requests and 250m/256Mi limits are the
-    maintainer's accepted starting defaults (D8, #804); measure real bytes per
-    record before relying on them. Not proven by this repository, and site-gated
-    under #447: CNI enforcement of the feedback policy and denial from another
+    maintainer's accepted starting defaults; measure real bytes per
+    record before relying on them. Not proven by this repository, and site-gated:
+    CNI enforcement of the feedback policy and denial from another
     pod, RWO claim binding and restricted-v2 group write on the site storage
     class, expansion and reclaim policy, snapshots, the bearer-authenticated
     scrape and monitoring-namespace labels, and the site egress policy.
@@ -453,7 +454,7 @@ Compatibility and lifecycle decisions under #448:
   `refused (application resource belongs to another Helm release: v1 ConfigMap/rag-openwebui-proxy)`.
   Every object the chart renders must be in that inventory, or the deploy after
   the one that created it is refused; a test feeds the full render back as the
-  live inventory (#1134). Operators must serialize
+  live inventory. Operators must serialize
   deployment operations in that namespace; this read-before-write check is
   not a distributed lock. Adoption changes management metadata, not authorization.
   Application installs/upgrades explicitly use `--server-side=false` to preserve
@@ -464,10 +465,10 @@ Compatibility and lifecycle decisions under #448:
 - The first adoption also inventories disabled legacy optional objects using
   cluster API discovery. Discovery/read/ownership failures stop before either
   release changes. Once selected workloads are ready, deployment deletes only
-  the checked legacy Jaeger leftovers (retired in #956), console Route/ServiceAccount
+  the checked legacy Jaeger leftovers (Jaeger is retired), console Route/ServiceAccount
   and ServiceMonitor. This covers objects absent from the first Helm release's
   history. The cleanup inventory never permits a PVC.
-- The one exception (#680) is a disabled ServiceMonitor read that returns
+- The one exception is a disabled ServiceMonitor read that returns
   `Forbidden`. OpenShift's namespace admin role has no `monitoring.coreos.com`
   rights, so this read is a notice: a leftover ServiceMonitor is not checked or
   removed, and deploy continues. A ServiceMonitor is metrics-only and never an
@@ -498,7 +499,7 @@ Compatibility and lifecycle decisions under #448:
   sidecar and ServiceAccount, including an existing Route's CA/timeout.
   Route-on deployment therefore requires its namespace and operator Secrets
   to exist first. Dry-run uses an explicit `ROUTE_DESTINATION_CA_FILE`.
-- `UI_ENABLED=false` renders the API-only POC profile (issue #479): the
+- `UI_ENABLED=false` renders the API-only POC profile: the
   Deployment carries `UI_ENABLED="false"` and the application serves its
   stable 404 envelope on every `/ui` path with zero model/retrieval calls.
   Unset keeps the default `/ui` served. UI selection is independent of
@@ -519,12 +520,12 @@ Compatibility and lifecycle decisions under #448:
   `helm template` and refused unless it is private and hardened (no
   Ingress/Route, ClusterIP Services only, API-key Secret present, no host
   namespaces or hostPath, non-privileged read-only-root containers, the verified
-  registry image) before any `helm upgrade` (#1014). The container check is an
+  registry image) before any `helm upgrade`. The container check is an
   allowlist: no added capabilities and `drop: [ALL]`, `runAsNonRoot` with no UID 0,
   no `hostPort`, host namespaces or RBAC objects, and only the chart's own
   ServiceAccount. `CI_REHEARSAL` is captured read-only before the operator file
   is sourced, so the file cannot forge it.
-- **Site sizing keys (#1070).** A quota-bound site fits the release with these
+- **Site sizing keys.** A quota-bound site fits the release with these
   `airgap.env` keys, not with the CI-only overlays. Unset keeps the shipped
   default, so the default render is unchanged. Qdrant:
   `QDRANT_DATA_SIZE` (`persistence.size`), `QDRANT_SNAPSHOT_SIZE`
@@ -532,10 +533,10 @@ Compatibility and lifecycle decisions under #448:
   `QDRANT_CPU_LIMIT`, `QDRANT_MEMORY_LIMIT` (`resources.{requests,limits}`).
   Ingest Job (`ingest.resources`): `INGEST_CPU_REQUEST`, `INGEST_MEMORY_REQUEST`,
   `INGEST_CPU_LIMIT`, `INGEST_MEMORY_LIMIT`. Agent container
-  (`resources.agent`, #1348; the oauth-proxy sidecar keeps its own sizes):
+  (`resources.agent`; the oauth-proxy sidecar keeps its own sizes):
   `AGENT_CPU_REQUEST`, `AGENT_MEMORY_REQUEST`, `AGENT_CPU_LIMIT`,
   `AGENT_MEMORY_LIMIT`. The agent defaults (requests 250m/512Mi, limits
-  2 CPU/2Gi) come from the #1348 load measurement: concurrent image chats
+  2 CPU/2Gi) come from a load measurement: concurrent image chats
   hold about 45 MiB each, and 512Mi was OOM-killed at 16 of them. A site
   whose quota cannot take the larger limits sets these keys. Agent memory is
   sized per replica (one pod: 512Mi request, 2Gi limit). The namespace needs
@@ -546,13 +547,13 @@ Compatibility and lifecycle decisions under #448:
   3 x 2Gi = 6Gi of memory limits (8Gi during a rollout) and 3 x 512Mi = 1.5Gi
   of requests (2Gi during a rollout). With the console Route on, each pod also
   runs the oauth-proxy sidecar (64Mi request, 128Mi limit). Splunk gateway
-  (`teamTools.splunk.resources`, [#1077](#splunk-gateway-deploy)):
+  (`teamTools.splunk.resources`, [Splunk gateway](#splunk-gateway-deploy)):
   `SPLUNK_GATEWAY_CPU_REQUEST`, `SPLUNK_GATEWAY_MEMORY_REQUEST`,
   `SPLUNK_GATEWAY_CPU_LIMIT`, `SPLUNK_GATEWAY_MEMORY_LIMIT`, validated like the
   agent keys. The defaults (requests 50m/128Mi, limits 500m/512Mi) are not
   measured yet. Enabling the gateway adds one such pod to the namespace quota,
   with no surge pod: its Deployment uses `Recreate`. z/OS FTP bridge
-  (`zosRead.resources`, [#1294](#zos-read-deploy)): `ZOS_BRIDGE_CPU_REQUEST`,
+  (`zosRead.resources`, [z/OS reads](#zos-read-deploy)): `ZOS_BRIDGE_CPU_REQUEST`,
   `ZOS_BRIDGE_MEMORY_REQUEST`, `ZOS_BRIDGE_CPU_LIMIT`,
   `ZOS_BRIDGE_MEMORY_LIMIT`, validated like the agent keys; the defaults
   (requests 50m/128Mi, limits 500m/512Mi) are not measured yet.
@@ -574,11 +575,11 @@ Compatibility and lifecycle decisions under #448:
   Worker count and scratch size are
   `INGEST_WORKERS` and `INGEST_WORK_SIZE`. `EMBED_REQUEST_MAX_CHARS` (48000)
   and `EMBED_REQUEST_MAX_INPUTS` (16) bound each dense embed request the Job
-  sends (#1406): lower them when the gateway's backend timeout cuts embed
+  sends: lower them when the gateway's backend timeout cuts embed
   requests (a 504), since more workers share the same embedder.
   `EMBED_TIMEOUT_S` (60, 10..600 s, up to three decimals) and
   `QDRANT_INGEST_TIMEOUT_S` (120, 30..600 s) set the Job's embed read timeout
-  and Qdrant client timeout (#1413); the agent's embed timeout is not keyed.
+  and Qdrant client timeout; the agent's embed timeout is not keyed.
   The generations Job (list, dispose-snapshots) also takes
   `QDRANT_INGEST_TIMEOUT_S`. It never embeds, so the `EMBED_*` ingest keys
   do not render there.
@@ -595,7 +596,7 @@ Compatibility and lifecycle decisions under #448:
   `QDRANT_EXTRA_VALUES` and `INGEST_EXTRA_PATCH` set outside `CI_REHEARSAL=1`
   refuse with a message naming these keys. These keys follow the
   [precedence rule](#2-environment-precedence) and the Task bridge like every operator key.
-- **Agent runtime defaults (#1348, maintainer decisions 2026-11-22).** The
+- **Agent runtime defaults.** The
   chart runs 3 agent replicas (`replicaCount`; no operator key) and sets
   three glibc allocator variables on the agent container (measured: peaks
   about 25% lower, idle memory back near startup after bursts):
@@ -614,7 +615,7 @@ Compatibility and lifecycle decisions under #448:
   `QDRANT_RELEASE`: DNS-1123 label, `QDRANT_TAG`: image tag,
   `QDRANT_STORAGE_SIZE`: positive quantity with a Ki/Mi/Gi/Ti unit, `INTERNAL_REGISTRY`:
   `host[:port][/path]`) and passes them with `--set-string`, so a comma or `=`
-  can never become a second chart value (#1017).
+  can never become a second chart value.
 - Rollout waits remain Qdrant 600s, agent 300s and, with the bundled backend, OpenObserve and otelcol 120s each
   (the Splunk gateway, when enabled, 330s: its startup probe allows 300s for the start-up backend check), with bounded
   diagnostics on failure. Explicit ingest keeps its existing wait/diagnostics.
@@ -624,7 +625,7 @@ Compatibility and lifecycle decisions under #448:
   secret name follows `QDRANT_RELEASE` — renaming the release without a
   reinstall orphans the agent/ingest key references (and reinstalls
   rotate the key: roll the agent afterward).
-- Qdrant credential separation (issue #366): the chart stores two keys in
+- Qdrant credential separation: the chart stores two keys in
   `<release>-apikey` — full-access `api-key` and read-only
   `read-only-api-key`. The serving agent wires `QDRANT_API_KEY` to the
   read-only data key; ingest keeps the full-access one. Serving reads
@@ -682,7 +683,7 @@ checksums **after**.
   construction) — the ref line carries the requested pin, the digest line
   carries the bundled bytes that load re-verifies. Confusing the two is the
   classic digest-mismatch false alarm.
-- <a id="bundle-image-format"></a>**Image format (#1066).** Image members are
+- <a id="bundle-image-format"></a>**Image format.** Image members are
   `oci-archive` tars under the unchanged member names (`qdrant-image.tar`,
   `app-<role>-<SHA>.tar`, ...), and the signed MANIFEST declares
   `image_format: oci-archive`. Pack copies with `skopeo copy --preserve-digests`,
@@ -699,7 +700,7 @@ checksums **after**.
   signing (pack) or before any push (load). Load refuses any `image_format`
   other than `oci-archive` before its `IMAGE_SHA` check, so a bundle never
   mixes formats.
-- Rollback across the format change: a bundle packed before #1066 (for
+- Rollback across the format change: a bundle packed before the `oci-archive` format (for
   example release `d53595e`) has docker-archive members and no
   `image_format` line. This release's `load.sh` refuses it with the fixed
   message "bundle image format is not oci-archive ..."; load it as before with
@@ -735,7 +736,7 @@ checksums **after**.
   config read-back passes and prints the registry digest, which deploy pins;
   it differs from the MANIFEST digest. Load refuses the tag only if the
   config itself changed.
-- Release-signing custody (#1000): CI holds the key only as an **environment**
+- Release-signing custody: CI holds the key only as an **environment**
   secret `SNEAKERNET_SIGNING_KEY` of the GitHub environment `release-signing`
   (maintainer setup: Settings > Environments > New; Deployment branches =
   selected branches `main`; Required reviewers = the maintainer; move the secret
@@ -743,7 +744,7 @@ checksums **after**.
   read repository secrets). `airgap-package` selects that environment only for a
   manual `workflow_dispatch` on `refs/heads/main` (the required reviewer
   approves it); only that run produces a signed, promotable bundle. Every
-  other run, including the nightly `schedule` (#1051, so it needs no daily
+  other run, including the nightly `schedule` (so it needs no daily
   approval), uses the secret-free `branch-unsigned` environment, packs with an
   ephemeral key and records `signed: ephemeral`; such bundles are not
   promotable. `SNEAKERNET_KEY_TRUSTED=true` is exported only for that
@@ -755,8 +756,8 @@ checksums **after**.
   published key fingerprint in `PACKING_RECORD.txt`, HTTPS download of the
   tarball. Without a pinned pubkey, verification is TOFU: it binds members
   together but proves nothing about *which* key signed. The executing-checkout
-  guard below therefore requires `SNEAKERNET_TRUSTED_PUB` outside dry-run
-  (#1118 F1), so load, deploy, ingest, validate and retire-legacy never run
+  guard below therefore requires `SNEAKERNET_TRUSTED_PUB` outside dry-run,
+  so load, deploy, ingest, validate and retire-legacy never run
   on TOFU alone outside the connected opt-out described there.
 - Load re-verifies the signature, then checksums, then the `IMAGE_SHA`
   against the manifest, then all six base image digests (plus the
@@ -788,7 +789,7 @@ checksums **after**.
 - Executing-checkout guard (`common.sh::check_checkout_sha`, run by load,
   deploy, ingest, validate and `retire_legacy.sh`, before any cluster or
   Qdrant contact). Outside dry-run the checkout must be a
-  verified signed release (#1118 F1, ADR-0009 §1): a packed MANIFEST must be
+  verified signed release (ADR-0009 §1): a packed MANIFEST must be
   reachable, and:
   1. *MANIFEST authenticity.* The guard never reads a bare file. `SHA256SUMS`,
      `SHA256SUMS.sig` and `sneakernet-signing.pub` must sit next to it, and
@@ -799,7 +800,7 @@ checksums **after**.
      pack, ADR-0009 §5); a missing, repeated or unknown origin is refused.
      The bundled key must then equal **the anchor for that origin**
      byte-for-byte, and the signature over `SHA256SUMS` must verify with it,
-     which authenticates the origin line itself (#1118 F2). The anchors are
+     which authenticates the origin line itself. The anchors are
      origin-tagged in `RELEASE_TRUST_ANCHOR_VARS`: `SNEAKERNET_TRUSTED_PUB`
      for `upstream` (required for an upstream bundle) and
      `SNEAKERNET_GAP_TRUSTED_PUB` for `gap`. So a gap-signed bundle that says
@@ -825,7 +826,7 @@ checksums **after**.
      `git update-index --no-assume-unchanged/--no-skip-worktree`. The guard's
      git reads are pinned to the executing checkout and ignore replace refs
      and the caller's `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, object
-     store, namespace and config variables (#1149 N1); the rest of the stage
+     store, namespace and config variables; the rest of the stage
      keeps its environment.
   Refusals are fixed messages naming neither files nor contents; `git diff
   HEAD` lists edits. Untracked files (`airgap.env`, `dist/`, generated
@@ -852,7 +853,7 @@ checksums **after**.
   MANIFEST runs with the "not release-verified" notice, and without an anchor
   the signature check is TOFU (a configured anchor still pins the key for the
   declared origin); a reachable MANIFEST is still checked against HEAD and the
-  tree, and one without an `origin:` line (packed before #1118 F2) is read as
+  tree, and one without an `origin:` line (packed before origin tagging) is read as
   `upstream` with a notice. It is read
   from the process environment only (an `airgap.env` assignment is ignored)
   and is refused with a fixed message unless `CI_REHEARSAL=1` is in the
@@ -871,7 +872,7 @@ checksums **after**.
   nothing from the candidate can write the anchor files, `airgap.env` or an
   operator workspace on `/work`
   ([gap release runbook](runbooks/gap-release.md)).
-- *Gap release stage (#1338).* After the guard above, load, deploy, ingest
+- *Gap release stage.* After the guard above, load, deploy, ingest
   and retire_legacy run a bundle whose authenticated origin is `gap` (in
   dry-run: whose MANIFEST says so, read with the same origin rules) only in a
   stage the process environment declares (`check_gap_release_stage`;
@@ -882,7 +883,7 @@ checksums **after**.
   resolves and judges with `rehearse-check`'s refusals before any registry
   or cluster write, or a promoted release (`GAP_PROMOTE_IDENTITY`, the sha256
   of the bundle's signed `SHA256SUMS`). `deploy.sh` records a declared
-  promotion in the workspace's untracked `dist/gap-promotion.txt` (#1344)
+  promotion in the workspace's untracked `dist/gap-promotion.txt`
   only after its rollout completes; a failed or dry-run deploy and every
   other stage never write or refresh it. With nothing declared, a later stage
   from that workspace runs as that promotion only while the file is byte for
@@ -895,7 +896,7 @@ checksums **after**.
   inode is only a best-effort check (a filesystem may reuse it when a
   workspace is removed and restored at the same path): what holds is that
   only the bundle and target recorded at that path can pass.
-  *Explicit exception (maintainer decision on #1361 B1; #1344 amendment).*
+  *Explicit exception, approved by the maintainer.*
   The file stands in for the export, and nothing in it is secret: a file
   written by hand with the right bytes declares a promotion too, so it is not
   an attestation. Basis: write access to the bastion `/work` volume is held
@@ -943,7 +944,7 @@ checksums **after**.
   stage on its own initiative; operator files remain through recovery.
   The copy list includes `oauth-proxy-image.tar` when the bundle contains it;
   no manual sidecar-image copy is needed before `airgap:load`.
-- <a id="reference-docs"></a>**Reference docs (GH#1174).** `reference-docs.tar.gz`
+- <a id="reference-docs"></a>**Reference docs.** `reference-docs.tar.gz`
   is a required signed member: the project's own docs from the packed commit
   (`README.md`, `AGENTS.md`, `LICENSE`, `docs/` with the ADRs and
   `docs/architecture.md`, the vendored Qdrant skills) plus every upstream doc set
@@ -978,7 +979,7 @@ checksums **after**.
   `--help=all` capture (generated engine-args and metrics pages) is a follow-up.
 
 <a id="release-archive"></a>
-### Release archive (#1118, decision D5)
+### Release archive
 
 The 3 newest site releases are kept as **private** GHCR OCI artifacts at
 `ghcr.io/yonatan895/qdrant-pdf-rag-release-archive:<release-sha>`, as input
@@ -1050,7 +1051,7 @@ cannot schedule on one node — proven).
   (`enable_tls: false`) — mounting no cert avoids startup crashloops.
   No public Route, ever.
 - Qdrant RAM estimate. The per-component formulas are kept here because the vendored
-  `qdrant-sizing` skill dropped them at pin `e80a4d52` (#1353). Let `n` be points × replication
+  `qdrant-sizing` skill dropped them at pin `e80a4d52`. Let `n` be points × replication
   factor on a node.
   - Resident in RAM:
     - the quantized dense copy, `n × DENSE_DIM × 1 B` for INT8;
@@ -1064,13 +1065,13 @@ cannot schedule on one node — proven).
   - Add about 50% for point metadata and the optimizer's temporary segments, and leave page cache
     for the rescore reads. These are estimates; the real figures come from
     `GET /collections/{name}/memory`.
-- The agent runs 3 replicas (#1348; production patch changes only replica
+- The agent runs 3 replicas (production patch changes only replica
   count, env, and pull secrets — FastAPI needs no GPU). The ingest Job is
   one-shot with a 24h deadline: caller corpus PVC read-only plus an
   auto-created `ingest-work` RWO scratch PVC (sized by `INGEST_WORK_SIZE`,
   default 100Gi, never deleted). Parse workers also put their private
-  per-document PDF copies under `/work/parse-tmp` (`INGEST_PARSE_TMP_DIR`,
-  issue #1058): size `INGEST_WORK_SIZE` for the existing scratch plus about
+  per-document PDF copies under `/work/parse-tmp` (`INGEST_PARSE_TMP_DIR`):
+  size `INGEST_WORK_SIZE` for the existing scratch plus about
   `ingest.workers` x the largest PDF at peak (`ingest_max_pdf_bytes` defaults
   to 0, unbounded). A full volume fails only the affected document with
   `ParseScratchError`; previous runs are deleted before re-apply
@@ -1078,7 +1079,7 @@ cannot schedule on one node — proven).
   1h) while a background tailer streams pod logs, dumping logs and events
   on timeout.
   <a id="ingest-quota-refusal"></a>While it waits, `airgap:ingest` also
-  reads the new Job's `FailedCreate` events (#1378), selected by the Job's
+  reads the new Job's `FailedCreate` events, selected by the Job's
   UID because the Job name is reused and older events outlive a deleted Job.
   When the namespace ResourceQuota refused the pod (`exceeded quota`, or
   `failed quota` for a resource the Job does not set) and the Job has never
@@ -1097,7 +1098,7 @@ cannot schedule on one node — proven).
   read, the check stays off and the wait alone decides, as before. A quota
   refusal of a retry pod, after a first pod failed, is not caught: that run
   waits for the Job's own failure or `INGEST_TIMEOUT`.
-- <a id="generations-job"></a>**Retained generations at the site (issue #1373):**
+- <a id="generations-job"></a>**Retained generations at the site:**
   `sh scripts/airgap/generations.sh list [--keep N] [--format text|json]`
   prints every publication generation with each peer's snapshots and sizes;
   `sh scripts/airgap/generations.sh dispose-snapshots --build-id <uuid>...
@@ -1215,7 +1216,7 @@ cannot schedule on one node — proven).
     reports a retired one as 503, which is why the launcher refuses it.
 - First-party pods (agent, the oauth-proxy sidecar, the ingest Job, OpenObserve, otelcol)
   declare their own hardening so it does not depend on `restricted-v2`
-  alone (issue #585): pod `runAsNonRoot: true` and
+  alone: pod `runAsNonRoot: true` and
   `seccompProfile: RuntimeDefault`; every container
   `allowPrivilegeEscalation: false` and `capabilities.drop: [ALL]`. The chart
   never sets `runAsUser`, `runAsGroup` or `fsGroup`; OpenShift assigns them.
@@ -1233,7 +1234,7 @@ cannot schedule on one node — proven).
   current-candidate image/pipeline/lifecycle execution must establish write-path
   coverage. The pinned OAuth sidecar retains the four original controls;
   its read-only-root/write-path qualification and actual `restricted-v2`
-  admission remain separate acceptance under #585/#373/#447.
+  admission remain separate site acceptance.
 - OpenObserve is the bundled trace backend (see [Trace and metrics backend](#trace-backend)):
   1 replica, project-assigned UID and volume group from `restricted-v2`, 10Gi RWO volume, OTLP/HTTP
   on 5080 only, UI on port-forward only. Tracing off disables it.
@@ -1248,7 +1249,7 @@ cannot schedule on one node — proven).
   (even for dry-run), manifest cross-check (missing manifest is a notice,
   not a failure), storage-class existence, gateway key Secret existence,
   and OpenShift-detected SCC advice. It then runs `airgap:deploy`'s read-only
-  preflight through deploy's own `preflight.sh` functions (#1301), so it refuses
+  preflight through deploy's own `preflight.sh` functions, so it refuses
   what deploy would refuse before its first change, with the same message:
   exactly one vendored chart (and its packed `chart_sha256`), Helm input
   syntax, the release values (`map_values.py`: full 40-hex `IMAGE_SHA`,
@@ -1283,7 +1284,7 @@ cannot schedule on one node — proven).
   refuses with a fixed message.
 
 <a id="collection-policy"></a>
-### Capacity arithmetic (issue #272)
+### Capacity arithmetic
 
 Provisioned claims by default (`charts/qdrant-openshift.values.yaml`, chart
 values; the three Qdrant peers each get their own claims):
@@ -1320,14 +1321,14 @@ capacity, not usable logical capacity:
   ([retained generations](ingest.md#retained-generations)), which frees the
   snapshot claim and never the data claim.
 - Sizing math, not measurement: measured per-point footprint, headroom, RPO/RTO
-  and replica policy belong to #374 and #360. Do not provision at exactly the
+  and replica policy are site decisions. Do not provision at exactly the
   estimate (`.agents/skills/qdrant-sizing`).
 - Claim expansion needs a StorageClass with `allowVolumeExpansion: true`. The
   StatefulSet's `volumeClaimTemplates` are immutable, so a larger value in the
   chart does not resize existing claims; the procedure is in the
-  [upgrade and recovery runbook](install_and_ops.md#upgrade-and-recovery-runbook-issue-272).
+  [upgrade and recovery runbook](install_and_ops.md#upgrade-and-recovery-runbook).
 
-### Collection distribution and placement (issue #360)
+### Collection distribution and placement
 
 **Production default (checked in, non-secret):** 6 logical shards,
 replication factor 3, write consistency 2, across the three Qdrant peers,
@@ -1439,7 +1440,7 @@ as well as by this command: the cutover gate requires RF ACTIVE copies per
 shard on the staging pair through direct peer endpoints (`QDRANT_PEER_URLS`,
 [publication contract](ingest.md#publication-contract)) and refuses while
 degraded. `QDRANT_PEER_URLS` flows operator -> mapper -> chart
-`ingest.peerUrls` -> ingest Job environment (#507).
+`ingest.peerUrls` -> ingest Job environment.
 
 **Disposable local proof:** `scripts/qdrant_cluster.py` starts the pinned
 image as three loopback peers and `tests/test_ha_cluster.py`
@@ -1465,7 +1466,7 @@ never acknowledge; majority writes stay exact; healed peers converge to one
 exact state, so retries must reuse identical IDs and identical content).
 
 <a id="distributed-recovery"></a>
-#### Distributed recovery boundary (issue #360)
+#### Distributed recovery boundary
 
 Qdrant collection snapshots are node-specific and do not carry aliases, so
 a snapshot recipe cannot prove that every shard of a 6/3/2 collection was
@@ -1478,7 +1479,7 @@ staging pair's distribution and placement. A physical collection squatting
 on the alias name (the pre-publication layout) is unsupported and refused,
 never migrated; deploy and validate refuse it before any change, and the
 upgrade from it is the maintenance-window procedure in
-[install and operations](install_and_ops.md#upgrade-from-a-legacy-flat-collection-issue-1070). Supported recovery from lost distributed storage is
+[install and operations](install_and_ops.md#upgrade-from-a-legacy-flat-collection). Supported recovery from lost distributed storage is
 still a fresh complete generation rebuilt from the protected originals
 (accepted downtime). Node-addressed restore, replacement-peer
 join and replica repair stay unqualified until site evidence exists. The
@@ -1487,7 +1488,7 @@ it is not a restore point; the retained superseded physical collection is
 the rollback.
 
 <a id="site-qualification"></a>
-#### Site qualification procedure (issue #360; external, not run by CI)
+#### Site qualification procedure (external, not run by CI)
 
 Run by the authorized site operator against the exact bundle/configuration
 that will serve users. Evidence goes to the approved venue (never git:
@@ -1508,13 +1509,13 @@ claim; do not lower RF/W, colocate peers, or relabel a one-node setup to pass.
 | 8 Rejoin | Restore the peer; poll the verifier (strict) until healthy, then repeat step 5 exact-data comparison and one ordinary read plus one ordinary publication re-run | Time to healthy (target 180 s on the small fixture; record the site-sized value), step 5 digests | PASS: healthy and digests identical. ACTIVE alone is not convergence (step 5 is required). FAIL: not healthy within the agreed window, or digests differ |
 | 9 Sequential maintenance | Evict peers one by one, waiting for step 8 before the next | Per-eviction verifier output | PASS: no shard ever has fewer than 2 ACTIVE copies; never two peers down. FAIL: PDB-only reliance without recovery wait |
 | 10 Replacement and restore | Only if the site wants to qualify it: replacement of a peer with empty storage through the supported remove-shards/join procedure, and node-addressed restore, each with step 5 digests plus control/alias/inventory reconciliation | Procedure transcript, digests | Not required for the frozen-generation POC. Until recorded PASS, the supported recovery is a fresh rebuild with accepted downtime |
-| 11 Report | Fill the venue record: topology, storage/headroom, read/write behavior, measured recovery times, objectives accepted or waived | Signed record linked from #360/#374/#272/#447 | A missing step is recorded as not run, never as pass |
+| 11 Report | Fill the venue record: topology, storage/headroom, read/write behavior, measured recovery times, objectives accepted or waived | Signed site record | A missing step is recorded as not run, never as pass |
 
 Steps 6-9 are destructive-adjacent and need explicit site authorization; this
 repository performs none of them.
 
 <a id="sizing-note"></a>
-#### Sizing note and HA-scope decision (issues #360, #374, #582)
+#### Sizing note and HA-scope decision
 
 Measured input: the 2026-10-02 full re-ingest (`manuals_b5c1756`, 452 docs)
 holds 190,440 points of 1024-d dense vectors. The dense vector is
@@ -1535,8 +1536,8 @@ HNSW graph are **not yet measured**: record the real per-peer
 Even with 3 retained generations the dense vectors are a few GB per peer,
 under 1 % of the configured data volume and well under the RAM request, so
 the current 6/3/2 topology is not capacity constrained; the sizing margin is
-large and a smaller request/limit is possible but is a capacity decision for
-#374 after real per-peer usage is measured, not a change made here.
+large and a smaller request/limit is possible but is a site capacity decision
+after real per-peer usage is measured, not a change made here.
 
 **Maintainer decision requested (HA scope; no change is made in code).**
 Replicas buy availability; shards buy scale. With 3 peers and RF3, every
@@ -1592,7 +1593,7 @@ bytes. Combined tag+digest refs are invalid — digest-only form is the pin.
   makes `AGENT_ROUTE=true` fail closed. A tag bump for `ose-oauth-proxy`
   must change all three sites: `images.txt`, `deploy.sh`, `load.sh`.
 - OpenObserve OSS and otelcol-contrib are pinned and bundled by
-  [ADR-0006](adr/0006-openobserve-traces-metrics-backend.md) (#956). Their
+  [ADR-0006](adr/0006-openobserve-traces-metrics-backend.md). Their
   digests live in [`images.txt`](../images.txt), the deployment constant owner;
   never copy them into prose. A bump of either changes `images.txt`, the
   `licenses/inventory.json` bind, `load.sh` and `image_identity.sh` together.
@@ -1606,7 +1607,7 @@ bytes. Combined tag+digest refs are invalid — digest-only form is the pin.
   path above; this repository ships no alternate mirroring configuration.
 
 <a id="quay-image-roles"></a>
-### Quay image roles and platform compatibility (issue #808)
+### Quay image roles and platform compatibility
 
 Application images are built once in the connected factory and promoted as the
 tested bytes through the signed bundle. The air-gapped GitLab never builds,
@@ -1627,10 +1628,10 @@ and CI tooling have different owners and pull credentials.
 | OpenObserve OSS (ADR-0006) | `openobserve/openobserve:v1.1.2` | as the agent; the chart references it by digest only (`images.openobserve.digest`) | `load.sh` | cluster pods when tracing is on with an empty `tracing.endpoint` |
 | otelcol-contrib (ADR-0006) | `otel/opentelemetry-collector-contrib:0.160.0` | as the agent | `load.sh` | cluster pod (`Deployment/otelcol`, container `otelcol`) beside OpenObserve |
 | OAuth sidecar (optional) | `openshift4/ose-oauth-proxy:v4.14` | as the agent; absent while `images.txt` says `sha256:PENDING` | `load.sh` | cluster pods |
-| Open WebUI front end (default on, ADR-0007/ADR-0008, #1074) | `qdrant-pdf-rag-openwebui:v0.13.4-slim` | as the agent; absent while `images.txt` says `sha256:PENDING` (the factory records the pushed manifest digest of the image built from `images/openwebui/Containerfile`, the recipe the `scripts/openwebui/` dev environment and acceptance lane also build); the upstream `open-webui/open-webui:v0.13.4-slim` line is factory build provenance, never pushed | `load.sh` | cluster pod (`Deployment/rag-openwebui`, container `openwebui`) when `openwebui.enabled` |
+| Open WebUI front end (default on, ADR-0007/ADR-0008) | `qdrant-pdf-rag-openwebui:v0.13.4-slim` | as the agent; absent while `images.txt` says `sha256:PENDING` (the factory records the pushed manifest digest of the image built from `images/openwebui/Containerfile`, the recipe the `scripts/openwebui/` dev environment and acceptance lane also build); the upstream `open-webui/open-webui:v0.13.4-slim` line is factory build provenance, never pushed | `load.sh` | cluster pod (`Deployment/rag-openwebui`, container `openwebui`) when `openwebui.enabled` |
 | Open WebUI allow-list proxy (ADR-0007 E1, **Verifier-owned** where the workflow builds or mirrors images) | `nginxinc/nginx-unprivileged:1.30.6-alpine` | pinned by digest in `images.txt`; bundled as `openwebui-proxy-image.tar` exactly when the Open WebUI member is | `load.sh` | cluster pod (`Deployment/rag-openwebui`, container `proxy`) when `openwebui.enabled` |
-| CI job image | `qdrant-pdf-rag-devkit@<kit pin digest>`: the dev workspace image (next row) | the default `CI_PYTHON_IMAGE` names the digest in `scripts/tools/devkit-pin.txt` (a unit test keeps them equal); leave the project variable unset | `scripts/devkit/install.sh`, as the next row | GitLab runner: every job. The former `ci/python:3.14` role is retired (GH#1118 F5) |
-| Dev workspace image (ADR-0009 §8, #1118) | `qdrant-pdf-rag-devkit:<kit key>` | manifest digest in `scripts/tools/devkit-pin.txt`, recorded with its key in one pin PR after the factory pushes the image for that key (a kit-input change merges with the pin untouched; kit packing and the release gate refuse a stale pin; `sha256:PENDING` is refused); built from `images/Containerfile.devkit` by `.github/workflows/devkit.yml`; carried by the separate dev kit, never a release-bundle member or an `images.txt` line | the first push from Windows ([`docs/runbooks/devkit-windows.md`](runbooks/devkit-windows.md)), then `scripts/devkit/install.sh` in the bastion | bastion, dev pod and runner jobs, from the templates and runner configurations in `deploy/workspace/` (contract: `deploy/workspace/contract.json`); the coding agents on the gap orchestration VM under rootless Podman ([agents VM](agents-vm.md), #1172) |
+| CI job image | `qdrant-pdf-rag-devkit@<kit pin digest>`: the dev workspace image (next row) | the default `CI_PYTHON_IMAGE` names the digest in `scripts/tools/devkit-pin.txt` (a unit test keeps them equal); leave the project variable unset | `scripts/devkit/install.sh`, as the next row | GitLab runner: every job. The former `ci/python:3.14` role is retired |
+| Dev workspace image (ADR-0009 §8) | `qdrant-pdf-rag-devkit:<kit key>` | manifest digest in `scripts/tools/devkit-pin.txt`, recorded with its key in one pin PR after the factory pushes the image for that key (a kit-input change merges with the pin untouched; kit packing and the release gate refuse a stale pin; `sha256:PENDING` is refused); built from `images/Containerfile.devkit` by `.github/workflows/devkit.yml`; carried by the separate dev kit, never a release-bundle member or an `images.txt` line | the first push from Windows ([`docs/runbooks/devkit-windows.md`](runbooks/devkit-windows.md)), then `scripts/devkit/install.sh` in the bastion | bastion, dev pod and runner jobs, from the templates and runner configurations in `deploy/workspace/` (contract: `deploy/workspace/contract.json`); the coding agents on the gap orchestration VM under rootless Podman ([agents VM](agents-vm.md)) |
 | CI Qdrant service | `qdrant/qdrant@sha256:<images.txt digest>` | the `images.txt` manifest digest, so a tag is never enough | registry-to-registry copy that preserves the digest | GitLab runner (`sim`, `gate-l1`) |
 
 The CI Qdrant service is a different role from the runtime Qdrant image. `load.sh`
@@ -1663,7 +1664,7 @@ containers, a writable host or cluster access.
 | OpenShift | Namespace-scoped deployer; `restricted-v2` SCC with no `anyuid`; RWO block storage for Qdrant (NFS only for the read-only corpus); ClusterIP-only Qdrant; Route only with OAuth | deploy, ingest |
 | Models | Platform-owned HTTP gateway and per-leg Secret references; no models hosted here | agent, ingest |
 
-Site qualification of the actual versions and permissions is #446 packets C/D and
+Site qualification of the actual versions and permissions is separate site work and
 is not claimed by this table.
 
 <a id="gitlab-170-feature-audit"></a>
@@ -1672,7 +1673,7 @@ is not claimed by this table.
 Every GitLab feature the repository depends on, checked against the GitLab
 docs at tag `v17.0.0-ee` (`gitlab-org/gitlab`, `doc/`). Nothing reads a feature
 introduced after 17.0. `tests/test_ci_gitlab_parity.py` refuses
-`CI_MERGE_REQUEST_DRAFT` (17.10), and #1176 CODEOWNERS uses no `!` exclusion
+`CI_MERGE_REQUEST_DRAFT` (17.10), and `.gitlab/CODEOWNERS` uses no `!` exclusion
 (17.10 behind a flag, 17.11 GA).
 
 | Feature | Used by | Version note in the 17.0 docs | 17.0 doc (`doc/` path) |
@@ -1686,7 +1687,7 @@ introduced after 17.0. `tests/test_ci_gitlab_parity.py` refuses
 | `trigger:include:artifact`, `trigger:strategy: depend`, `trigger:forward:yaml_variables` | `lanes` | `forward` GA in 15.1 | `ci/yaml/index.md#triggerforward`, `ci/pipelines/downstream_pipelines.md` |
 | Draft detection by title (`Draft:`, `[Draft]`, `(Draft)`, any case) through `CI_MERGE_REQUEST_TITLE` | `workflow:rules` | documented, no later note | `user/project/merge_requests/drafts.md`; `lib/gitlab/regex/merge_requests.rb` (`merge_request_draft`), read by `MergeRequest#draft?` in `app/models/merge_request.rb` |
 | Predefined variables: `CI_PIPELINE_SOURCE`, `CI_COMMIT_TAG`, `CI_COMMIT_BRANCH`, `CI_COMMIT_SHA`, `CI_COMMIT_REF_PROTECTED`, `CI_DEFAULT_BRANCH`, `CI_OPEN_MERGE_REQUESTS`, `CI_MERGE_REQUEST_TITLE`, `CI_MERGE_REQUEST_IID`, `CI_MERGE_REQUEST_SOURCE_BRANCH_SHA`, `CI_MERGE_REQUEST_TARGET_BRANCH_SHA`, `CI_MERGE_REQUEST_DIFF_BASE_SHA`, `CI_NODE_INDEX`, `CI_NODE_TOTAL`, `CI_PROJECT_DIR`, `CI_PROJECT_ID`, `CI_PROJECT_PATH`, `CI_PIPELINE_ID`, `CI_JOB_URL`, `CI_API_V4_URL`, `CI_SERVER_URL` | `.gitlab-ci.yml`, `scripts/gap/ci_status.py` | documented, no later note | `ci/variables/predefined_variables.md` |
-| CODEOWNERS: sections, optional `^[Section]`, `[Section][N]`, default section owners, `*` and path entries, user and group owners | `.gitlab/CODEOWNERS` (#1176) | documented, no later note | `user/project/codeowners/reference.md` |
+| CODEOWNERS: sections, optional `^[Section]`, `[Section][N]`, default section owners, `*` and path entries, user and group owners | `.gitlab/CODEOWNERS` | documented, no later note | `user/project/codeowners/reference.md` |
 | REST: `GET /projects/:id`, `/pipelines` (`sha`, `order_by`, `sort`), `/pipelines/:id`, `/pipelines/:id/jobs`, `/pipelines/:id/bridges`, `/repository/commits/:sha`, `/repository/commits/:sha/merge_requests`, `/merge_requests/:iid` (`head_pipeline`), `/jobs/:id/artifacts`, `/jobs/:id/artifacts/*path` | `scripts/gap/ci_status.py` (`read_api`) | documented, no later note | `api/projects.md`, `api/pipelines.md`, `api/jobs.md`, `api/commits.md`, `api/merge_requests.md`, `api/job_artifacts.md` |
 | REST: `POST /projects/:id/merge_requests/:iid/notes` | `gate-l1` (optional `GITLAB_TOKEN`) | documented, no later note | `api/notes.md` |
 | Settings: protected branch with **Require approval from code owners** and approval rules (Premium); merge method **Merge commit**; squash **Do not allow**; **Pipelines must succeed**; protected tags with **Allowed to create**; **Auto-cancel redundant pipelines**; project access token scope `read_api` | ADR-0009 §6, this section | documented, no later note | `user/project/protected_branches.md`, `user/project/merge_requests/methods/index.md`, `user/project/merge_requests/squash_and_merge.md`, `user/project/protected_tags.md`, `ci/pipelines/settings.md`, `user/project/settings/project_access_tokens.md` |
@@ -1718,7 +1719,7 @@ default per-leg data keys. The API key value never enters Helm values or `airgap
 ## 7. CI inventory
 
 GitHub runs unit, sim, gates, bench, load, the path-filtered multi-peer HA
-lane (issue #360: three-peer placement/peer-loss fixture), connected E2E,
+lane (three-peer placement/peer-loss fixture), connected E2E,
 and the dry-run gate; air-gap GitLab runs hygiene, lint/types, the unit suite
 in four shards, hazards, the sim tier and gate-l1 only (no e2e, load, deploy,
 multi-peer docker, GHCR, or PDFs/tokens/hostnames in file). Merge request and
@@ -1733,7 +1734,7 @@ live in `.github/workflows/e2e.yml`.
 
 - `ci.yml`/`load.yml`/`ha.yml`/`agent-probes.yml`/`browser.yml` run on
   `pull_request` and nightly (`schedule`, staggered UTC) plus
-  `workflow_dispatch`, never on push to `main` (maintainer decision 2026-10-23);
+  `workflow_dispatch`, never on push to `main`;
   candidate acceptance reads only `pull_request`-event runs. Triggers, path
   allow-lists, sharding and job wiring are owned by the workflow files.
   `agent-context.yml` has no path filter (root-only AGENTS changes still run
@@ -1782,12 +1783,12 @@ include actual runner CPU, RAM and disk capacity; cleanup runs even after failur
 | `kind-gateway-auth` | Wrong/missing credentials, untrusted CA, hostname mismatch and reasoning deadline, followed by healthy gateway/application recovery |
 | `kind-lifecycle-chart` | Three-worker Kind; first-party chart fresh/repeat/update/failure/rollback/redeploy sequence with PVC guards, then the next ordinary pipeline, all behind the egress boundary |
 | `kind-lifecycle` | Independent three-worker Kind; synthetic snapshot recovery, PVC identity, Qdrant/agent/OpenObserve replacement, old trace persistence and repeat pipeline |
-| `kind-shared-gateway` | Same live pipeline/probe/contracts/smoke but through the shared `GATEWAY_BASE_URL` fallback and the single `api-key` Secret data-key (issue #551); explicit per-operation URLs stay unset so fallback is exercised |
-| `kind-rerank` | Same live pipeline behind the egress boundary with `RERANK_ENABLED=true` through the test gateway: the minted per-leg `rerank-api-key` reaches the pod through its Secret reference, the gateway refuses a wrong, absent or other-leg key on both rerank routes, one scoped search is one stand-in call, the score route being unavailable is served by the rerank route, a scoped search with rerank on differs from rerank off only by the stand-in's scores (gateway call count the causal check), and with every rerank route down non-identifier search fails closed with the fixed `retrieval failed` message while `/healthz` is 503 with the rerank leg unready, then recovers (issue #815) |
+| `kind-shared-gateway` | Same live pipeline/probe/contracts/smoke but through the shared `GATEWAY_BASE_URL` fallback and the single `api-key` Secret data-key; explicit per-operation URLs stay unset so fallback is exercised |
+| `kind-rerank` | Same live pipeline behind the egress boundary with `RERANK_ENABLED=true` through the test gateway: the minted per-leg `rerank-api-key` reaches the pod through its Secret reference, the gateway refuses a wrong, absent or other-leg key on both rerank routes, one scoped search is one stand-in call, the score route being unavailable is served by the rerank route, a scoped search with rerank on differs from rerank off only by the stand-in's scores (gateway call count the causal check), and with every rerank route down non-identifier search fails closed with the fixed `retrieval failed` message while `/healthz` is 503 with the rerank leg unready, then recovers |
 | Manual release Kind lane | Both real models through the authenticated TLS gateway on the same signed bundle ([release gate](release-verification.md)); SCC, Service CA, OAuth, Routes, node pulls and egress are verified on the site |
 
 <a id="kind-rerank-lane"></a>
-#### Rerank rehearsal (`kind-rerank`, issue #815)
+#### Rerank rehearsal (`kind-rerank`)
 
 Owners: `scripts/ci/test-gateway.yaml` (the `mock-rerank` model and the
 `/v1/score` pass-through, shaped like `scripts/run_local_gateway.sh`),
@@ -1822,7 +1823,7 @@ Kind run; the same scripts' logic is covered hermetically by
 `tests/test_ci_gateway.py`.
 
 <a id="kind-egress-boundary"></a>
-#### Egress boundary in the Kind lanes (issue #809)
+#### Egress boundary in the Kind lanes
 
 Every Kind lane bootstraps the signed bundle and runs the operator flow (image
 import, validate, deploy, ingest, smoke, application contracts, fault and
@@ -1876,7 +1877,7 @@ to B to failed B to rollback sequence: the injected failed B fails at the image
 pull against the internal registry, rollback restores A, B is redeployed, A is
 redeployed explicitly, and the next ordinary `pipeline.sh` deploy then succeeds.
 A and B differ by one rollout mark on the same signed images and chart;
-two separately signed releases and the hotfix import loop remain #446 D work.
+two separately signed releases and the hotfix import loop remain open site work.
 
 Only computation behind LiteLLM is deterministic in the Kind lanes. The existing
 `mock_vllm.py` uses explicit model IDs, 1024-dimensional embeddings, an explicit
@@ -1943,7 +1944,7 @@ its manifest against the bundle first, then verify identical image config/rootfs
 diffIDs across the load, and the running digest against the loaded registry.
 Do not compare an archive digest blindly to a registry digest or accept a tag
 alone. Capture all five images, including every OAuth sidecar.
-Implemented (issue #272), as one chain bound to the signed MANIFEST:
+Implemented, as one chain bound to the signed MANIFEST:
 
 1. `pack.sh` records `<image>_config_digest` for all five images next to the
    archive `<image>_digest`, both read from the verified OCI layout. `load.sh`
@@ -2057,15 +2058,19 @@ the separate signed dev kit, never in the release bundle
 The bastion, dev and runner-job pods run that image from
 [`deploy/workspace/`](../deploy/workspace/contract.json), and the
 [isolation proof](#workspace-isolation-proof) records their
-isolation. Gap releases (F6) follow the
-[gap release runbook](runbooks/gap-release.md): increment 1 releases
-changes that replace no image layer.
+isolation. Gap releases follow the
+[gap release runbook](runbooks/gap-release.md) and build nothing: every base
+image layer is reused byte for byte, except that `scripts/gap/image_layers.py`
+rewrites whichever of the `src/` and image-bound `scripts/` layers the tagged
+commit changed, from that commit's git objects, after rebuilding the base
+release's two layers byte for byte
+([layer replacement](runbooks/gap-release.md#layer-replacement), ADR-0009 §5).
 
 <a id="trace-backend"></a>
-## Trace and metrics backend: OpenObserve (ADR-0006, #956)
+## Trace and metrics backend: OpenObserve (ADR-0006)
 
 OpenObserve OSS is the only bundled backend; Jaeger is gone from the chart (an approved
-default change, #956). With `tracing.enabled=true` and an empty `tracing.endpoint` the chart
+default change). With `tracing.enabled=true` and an empty `tracing.endpoint` the chart
 renders a single-node Deployment (local mode, replicas 1, `Recreate`, RWO PVC
 `openobserve-data`, `openobserve.storage.size` default 10Gi, kept on uninstall), a ClusterIP
 Service on 5080 (no Route or Ingress) and an egress-deny NetworkPolicy. The pod is restricted-v2
@@ -2077,10 +2082,10 @@ enforcing CNI. The console is reached by port-forward only.
 Settings (tracing off needs none of them):
 
 - `images.openobserve` (`v1.1.2`) and `images.otelcol` (`0.160.0`): repository plus tag, like the
-  other images; the digest pin lives in `images.txt` and is enforced at pack/load (#960).
+  other images; the digest pin lives in `images.txt` and is enforced at pack/load.
 - `openobserve.runAsId` (operator key `OPENOBSERVE_RUN_AS_ID`, default unset): on plain Kubernetes such as the Kind lanes the image runs as root, so set one non-root id used as runAsUser/runAsGroup/fsGroup; leave unset on OpenShift, where restricted-v2 assigns the identity.
 - `openobserve.credentialsSecretName` (default `openobserve-credentials`; an emptied name fails the
-  render): the Secret must exist at deploy time (#960/`deploy.sh` checks it) with keys
+  render): the Secret must exist at deploy time (`deploy.sh` checks it) with keys
   `root-user-email`, `root-user-password`, `otlp-headers` (`Authorization=Basic <b64>`, read by the
   agent and ingest Job as `OTEL_EXPORTER_OTLP_HEADERS`) and `metrics-auth` (`Basic <b64>`, read by
   the collector). No credential value is in values or the ConfigMap. `deploy.sh` refuses a weak password before any mutation (`E_OPENOBSERVE_WEAK_PASSWORD`, value never printed). OpenObserve v1.1.2 refuses to start with a weak root password: `root-user-password` must be 8-128 characters with a lowercase letter, an uppercase letter, a digit and a special character.
@@ -2109,29 +2114,29 @@ PrometheusRule (it would depend on user-workload monitoring, which ADR-0006 repl
 - **Alert (site-owned).** Alert on the platform's kubelet volume metrics for PVC `openobserve-data`:
   `kubelet_volume_stats_used_bytes / kubelet_volume_stats_capacity_bytes` above 0.70 (the margin
   between the 30% budget and a full volume), routed to the site's on-call destination. This is a
-  required item on the site-check list below the ADR-0006 open checks (#807).
+  required item on the site-check list below the ADR-0006 open checks.
 
 <a id="docs-front-end"></a>
-## Docs front end: Open WebUI (ADR-0007, #1074)
+## Docs front end: Open WebUI (ADR-0007)
 
-**Naming (maintainer decision 2026-10-26, #1070).** *Rosetta* is the site-facing name of the docs
+**Naming.** *Rosetta* is the site-facing name of the docs
 assistant: the Open WebUI model users pick, the Route host (suggested example
 `rosetta.apps.<cluster-domain>`, a placeholder), the AD FS client name and the user docs. Code
 identifiers stay `mainframe_rag`, `mainframe-rag` and the Pipe (Function) ID `mainframe_rag_docs`; Open
 WebUI's own branding stays unmodified (ADR-0007 L1) and the console keeps its title.
 
-Open WebUI is the main docs platform and is **on by default** (maintainer decision 2026-10-26,
-ADR-0008); the console stays the frozen fallback. It is a front end for the docs corpus and a
-client of the agent: its only models are the repository docs Pipe's (#1072) answer-depth entries
-over `/v1/chat` (#1255, [answer depth](#owui-answer-depth)). It
+Open WebUI is the main docs platform and is **on by default**
+(ADR-0008); the console stays the frozen fallback. It is a front end for the docs corpus and a
+client of the agent: its only models are the repository docs Pipe's answer-depth entries
+over `/v1/chat` ([answer depth](#owui-answer-depth)). It
 holds no gateway key and no model connection (unless a team tool is enabled:
 [Splunk gateway](#splunk-gateway-deploy)), and it does no retrieval of its own. The image pin
 is recorded in `images.txt`; the 2026-10-24 Kind trials are interim and partial
-(runs 1-2 of the #1073 qualification, not a clean pass; open residuals are listed
+(runs 1-2 of the Kind qualification, not a clean pass; open residuals are listed
 in the trial records), and every pin import re-runs the ADR-0007 conditions
 (ADR-0008 item 2). The environment variable
 names, uvicorn TLS arguments, Functions API used by the Pipe installer and chat table layout
-used by the purge are those of the pinned v0.13.4 build (#1357 re-read them; the tables the purge
+used by the purge are those of the pinned v0.13.4 build (re-read for that pin; the tables the purge
 reads did not change from v0.12.3).
 
 **Enabling it at a site (default).** A site that does nothing gets Open WebUI, so the deploy
@@ -2265,8 +2270,8 @@ statements come from the v0.13.4 source in the pinned image.
    - **Revocation window.** The IdP change takes effect at the next sign-in. A session that is
      already open stays valid until it expires (`JWT_EXPIRES_IN`, 8 hours). v0.13.x also has
      renewable refresh-token sessions (`/api/v1/auths/sessions`, 90 days by default) that the IdP
-     never re-checks; the proxy refuses that API and the chart pins `SESSION_EXPIRES_IN=8h`
-     (#1357), so the 8-hour bound holds. An admin can end every session of an account at once
+     never re-checks; the proxy refuses that API and the chart pins `SESSION_EXPIRES_IN=8h`,
+     so the 8-hour bound holds. An admin can end every session of an account at once
      (Admin > Users, edit the user, "Sign out all devices": `POST /api/v1/users/{id}/sessions/revoke`;
      the user's API keys stay active); v0.13.4 stores that revocation in the database
      (`auth.session_stamp`, checked on every session token), so it works without Redis
@@ -2310,7 +2315,7 @@ step 3 then cannot be issued. Steps 1, 2 and 4 to 6 are unchanged; step 3 become
   (`utils/oauth.py` `handle_callback`). The pod's allow-list proxy reads that response header into
   nginx's default `proxy_buffer_size` of one 4 KiB page, so a large token failed the sign-in with
   HTTP 502 (measured on the pinned nginx image and the chart's config). Nothing reads the cookie
-  back, so the chart sets `ENABLE_OAUTH_ID_TOKEN_COOKIE=false` (maintainer decision). The callback
+  back, so the chart sets `ENABLE_OAUTH_ID_TOKEN_COOKIE=false`. The callback
   headers are then about 800 bytes whatever the token size, and Open WebUI keeps the token in its
   database (`models/oauth_sessions.py`). One step still carries the whole token: sign-out (below)
   puts it in the IdP logout URL. AD FS runs on Windows http.sys, which by default limits the
@@ -2382,33 +2387,33 @@ step 3 then cannot be issued. Steps 1, 2 and 4 to 6 are unchanged; step 3 become
    answers an absent Function with 401, so a 401 on the Function itself never decides) or
    updates it, reads it back by hash and activates it. Until the key exists, deploy prints
    `docs Pipe NOT installed` and the front end offers no model.
-   With ratings on (#1255; `openwebui.ratings.enabled`, which follows `feedback.enabled`
-   when unset since #1274; `airgap.env` `OPENWEBUI_RATINGS_ENABLED`) the same
+   With ratings on (`openwebui.ratings.enabled`, which follows `feedback.enabled`
+   when unset since the [default changes](#default-changes-1274); `airgap.env` `OPENWEBUI_RATINGS_ENABLED`) the same
    run also installs the hash-checked rating Action, active and global, and prints
    `rating Action installed`. Turned off again, the next run deletes it and prints `rating
    Action removed`. Explicit true requires the feedback store.
    Contract: [Open WebUI ratings](agent.md#openwebui-ratings).
 5. Give all signed-in users read access to each Rosetta model (one per answer depth, below) in
-   the Open WebUI admin UI (the default visibility is a #1073 trial item). Then sign in as an ordinary user and ask one
+   the Open WebUI admin UI (the default visibility is an open Kind-trial item). Then sign in as an ordinary user and ask one
    question: citations show as source chips, and the console still works.
 
 <a id="owui-answer-depth"></a>
-**Answer depth (#1255).** The docs Pipe is an Open WebUI manifold: one Function whose entries
+**Answer depth.** The docs Pipe is an Open WebUI manifold: one Function whose entries
 v0.13.4 lists as the models `mainframe_rag_docs.standard` "Rosetta", `mainframe_rag_docs.quick`
-"Rosetta – quick" and `mainframe_rag_docs.thorough` "Rosetta – thorough" (maintainer decision
-2026-11-16). Each sends the agent its symbolic depth (#1289), and the agent resolves it from its
+"Rosetta – quick" and `mainframe_rag_docs.thorough` "Rosetta – thorough".
+Each sends the agent its symbolic depth, and the agent resolves it from its
 own `LLM_REASONING_EFFORTS` ([Pipe contract](agent.md#openwebui-docs-pipe)): quick is the lowest
 offered effort, thorough the highest (`high` with `low,medium,high`, `xhigh` once the platform
 offers it, with no repackage), and the default entry the configured simple/complex effort, so it
-answers exactly as the single model did. The Pipe and the agent ship together: an agent older
-than #1289 refuses a depth as `invalid_request` (the Pipe's fixed text), so upgrade both in one
+answers exactly as the single model did. The Pipe and the agent ship together: an agent without
+symbolic depth support refuses a depth as `invalid_request` (the Pipe's fixed text), so upgrade both in one
 deploy. `DEFAULT_MODELS` (chart, fixed) selects the default entry for new
 chats. Upgrading from the single model:
 
 - The model id `mainframe_rag_docs` is gone; its grant row stays in the database unused. Open
   WebUI shows a model only with its own read grant, so ordinary users see **no** Rosetta model
-  until an admin grants each entry (step 5). Grant all three entries right after the deploy (maintainer decision 2026-11-16),
-  whatever `LLM_REASONING_EFFORTS` offers, a site without `xhigh` included: since #1289 every
+  until an admin grants each entry (step 5). Grant all three entries right after the deploy,
+  whatever `LLM_REASONING_EFFORTS` offers, a site without `xhigh` included: every
   entry answers at an offered effort.
 - A chat started before the upgrade still names `mainframe_rag_docs`. Once the user is granted
   the entries (previous item), v0.13.4 drops on opening it a model id it does not list and
@@ -2422,10 +2427,10 @@ chats. Upgrading from the single model:
 - Every entry shares the Pipe's `TIMEOUT_S` and the agent's request deadline (270 s, sized at
   medium effort). A thorough answer (the highest offered effort) may end as the fixed deadline text. Thorough is
   granted and visible from the upgrade on; the site eval measures how often it hits the deadline
-  afterwards (maintainer decision 2026-11-16).
+  afterwards.
 
 **Retention (ADR-0007 S2).** The window is `OPENWEBUI_RETENTION_DAYS` (`openwebui.retentionDays`),
-default **30 days** (maintainer decision 2026-10-24). An explicit null fails the render.
+default **30 days**. An explicit null fails the render.
 - The chat-purge sidecar runs hourly. In one transaction it deletes the chats last updated before
   the window, their share-link snapshots and every snapshot older than the window (a chat that
   lives on is left unshared: its link stops working and its share grants go), every row that
@@ -2441,7 +2446,7 @@ default **30 days** (maintainer decision 2026-10-24). An explicit null fails the
 - Backups of `rag-openwebui-data` hold chat text. They are protected records that never leave
   the enterprise, and their retention follows the same window: at most 30 days plus one backup
   cycle.
-- Stale chat folders (#1255) go in the same transaction: a folder last updated before the window
+- Stale chat folders go in the same transaction: a folder last updated before the window
   that, after the run's chat deletions, no chat or other row (an automation, for example) names in
   `folder_id` and no folder names as its parent. A folder of unknown age (NULL `updated_at`) is
   never purged, as the chat and file age rules never select a row of unknown age (maintainer
@@ -2450,7 +2455,7 @@ default **30 days** (maintainer decision 2026-10-24). An explicit null fails the
   age; filing a chat in it does not. A folder in use, and its ancestors, keep their name, system
   prompt text, icon and background image (ADR-0007 S2).
 
-**Share links and temporary chats (ADR-0007 S2, #1255).** Chart values under `openwebui.chats`,
+**Share links and temporary chats (ADR-0007 S2).** Chart values under `openwebui.chats`,
 all off by default; there is no `airgap.env` key for them yet.
 - These values set the default user permissions. An admin can still change a group's permissions
   in the Open WebUI admin UI, and v0.13.4 combines them most-permissive over the defaults.
@@ -2467,7 +2472,7 @@ all off by default; there is no `airgap.env` key for them yet.
   writes no chat row for a `temporary:` chat id. Since v0.13.x an answer in a temporary chat also
   needs the browser's live socket registration, which the pod holds in memory (the chart has no
   Redis). A pod restart (deploy, rollout, eviction) therefore loses every open temporary chat: the
-  conversation cannot continue and its text is gone; the user starts a new one (#1357; source
+  conversation cannot continue and its text is gone; the user starts a new one (source
   reading at v0.13.4). `temporaryEnforced`
   (`USER_PERMISSIONS_CHAT_TEMPORARY_ENFORCED`) stops non-admins from starting a saved chat: the
   server refuses to create or import one. Admins are exempt, and a chat saved earlier can still be
@@ -2476,11 +2481,11 @@ all off by default; there is no `airgap.env` key for them yet.
   enforces it enforces it for its members.
 
 <a id="owui-chat-images"></a>
-**Pasted images (#1287, ADR-0007 amendment 2026-11-17).** Off by default. A screenshot pasted
+**Pasted images (ADR-0007 amendment 2026-11-17).** Off by default. A screenshot pasted
 in a **temporary chat** travels inline as a data URL. The reasoning model reads it once to feed
 retrieval and sees it again with the answer call ([agent contract](agent.md#chat-images)).
 Nothing is uploaded or stored, and E1 adds no route. A paste in a saved chat still gets Open WebUI's "no permission to upload" toast.
-- **Off (the default).** The default render's one #1287 change is a single Open WebUI variable,
+- **Off (the default).** The default render's one pasted-image change is a single Open WebUI variable,
   `DEFAULT_MODEL_METADATA={"capabilities":{"vision":false}}`. Every model, the Rosetta entries
   included, is declared not image-capable, so the browser refuses a paste up front. Without it,
   the paste was silently dropped. The Pipe's fixed "images are not read" notice is the
@@ -2515,8 +2520,8 @@ Nothing is uploaded or stored, and E1 adds no route. A paste in a saved chat sti
   | Browser (`RAG_FILE_MAX_SIZE`, `RAG_FILE_MAX_COUNT`, `FILE_IMAGE_COMPRESSION_*`), checked before the paste | 5 MB (MiB) | 3 | downscaled to 2048 px, aspect kept |
   | Agent (`CHAT_IMAGE_MAX_BYTES`, `_COUNT`, `_PIXELS`), latest user message only | 5242880 bytes | 3 | 4194304 |
 
-  The agent row is the only one an operator sets (`airgap.env` keys since
-  #1368, chart `models.reasoning.chatImageMaxBytes`/`chatImageMaxCount`/`chatImageMaxPixels`;
+  The agent row is the only one an operator sets (`airgap.env` keys,
+  chart `models.reasoning.chatImageMaxBytes`/`chatImageMaxCount`/`chatImageMaxPixels`;
   unset renders no variable). The browser caps, the docs Pipe valves
   (`MAX_IMAGE_BYTES`, `MAX_IMAGES`) and the proxy body cap stay at the
   defaults: a lower agent value refuses a larger image with the fixed
@@ -2550,19 +2555,19 @@ newer pin has migrated rolls back only through the copy of the volume taken befo
 Open WebUI runs its database migrations at start (`ENABLE_DB_MIGRATIONS`, default on): the
 first v0.13.4 start adds tables (comments, notifications, refresh-token sessions, chat view
 state) and columns, and the older image cannot open the result. Before the first start of a new
-pin (#1357), take that copy with [copy-out](#owui-copy-out); roll back with
+pin, take that copy with [copy-out](#owui-copy-out); roll back with
 [restore](#owui-restore). To retire the front end
 for good, delete the claim explicitly (`oc delete pvc rag-openwebui-data`); no deploy path does
 that.
 
 <a id="owui-copy-restore"></a>
-**Copy-out and restore across a database migration (#1376).** K1 keeps the claim but cannot undo
+**Copy-out and restore across a database migration.** K1 keeps the claim but cannot undo
 a migration. To roll back across an upgrade that migrates the database, restore a copy of the
 volume taken before the upgrade. The procedure needs only namespace-admin `oc` rights, the Open
 WebUI image the Deployment already runs (it is in the registry), and the bastion's disk. Release
 A is the running release and B the upgrade. Run both blocks on the bastion with `NAMESPACE`
 set as in A's `airgap.env` and `A_WORKSPACE` naming A's workspace, the one the
-[upgrade runbook](install_and_ops.md#upgrade-and-recovery-runbook-issue-272) keeps for rollback.
+[upgrade runbook](install_and_ops.md#upgrade-and-recovery-runbook) keeps for rollback.
 
 - **Data handling.** The copy holds chat text. Keep it on the bastion in A's workspace, mode 0600
   (the blocks set `umask 077`), and never move it out of the enterprise. Delete it when the
@@ -2659,7 +2664,7 @@ Kind's volumes have no `lost+found`
 B is the same release there, so the lane does not exercise a migration.
 
 **Allow-list proxy (ADR-0007 E1).** Open WebUI disables some features in its UI
-only: `/api/v1/files` stores uploads with uploads off (Kind trial V1), the
+only: `/api/v1/files` stores uploads with uploads off (found in a Kind trial of ADR-0007 V1), the
 `/api/v1/retrieval/process/*` routes check no feature flag, and knowledge and audio rest on
 permissions that admins bypass. The server also decodes percent-encoding before routing, so a
 raw-path Route cannot block `/api/v1/%66iles/` or `/api/v1%2Ffiles/`. The pod therefore runs
@@ -2671,17 +2676,17 @@ image as `openwebui-proxy-image.tar`) as its only listener. Open WebUI listens o
 (`merge_slashes on`), forwards the original request line, and answers `403 denied` for
 everything outside the allow-list. Access logs are off.
 
-Chat folders (`ENABLE_FOLDERS=true`, #1255) pass: the folder page `/folders/<id>`, and the folder
+Chat folders (`ENABLE_FOLDERS=true`) pass: the folder page `/folders/<id>`, and the folder
 API by id (hex and hyphens; v0.13.4 ids are uuid4) for list and create, read, delete, rename and
 settings, move, expand, mark read, the owner's chat list (`/{id}/shared/chats`, which the
-folder page uses) and, since v0.13.x (#1357), the folder page's filters (`/{id}/tags`,
+folder page uses) and, since v0.13.x, the folder page's filters (`/{id}/tags`,
 `/{id}/users`) and a chat's status on the folder board (`/{id}/chats/{chat id}/status`), all
 behind the folder's own read check. Folder sharing stays off. The proxy refuses
 the grant route `/api/v1/folders/{id}/access/update` (gated on the sharing permission since
 v0.13.x, refused here regardless), the shared-folder list `/api/v1/folders/shared`
 (the sidebar treats that refusal as an empty list) and a folder's automations.
 
-v0.13.x routes the proxy refuses (#1357): the refresh-token session API
+v0.13.x routes the proxy refuses: the refresh-token session API
 `/api/v1/auths/sessions*` (an explicit deny ahead of the allowed `auths` prefix; nginx takes the
 first matching entry), Tether (`/api/v1/tether`, which has no admin switch), comments
 (`/api/v1/comments`), video generation (`/api/v1/videos`) and the notifications inbox
@@ -2689,7 +2694,7 @@ first matching entry), Tether (`/api/v1/tether`, which has no admin switch), com
 `ENABLE_VIDEO_GENERATION`, `ENABLE_TOOL_PERMISSIONS_AUTO` and `ENABLE_TOOL_SEARCH` to `false`
 (the last two call an external endpoint by default); comment and notification rows would sit
 outside the chat purge. v0.13.4 also adds routes under prefixes the proxy already admits, each
-access-checked by the server (the #1357 re-audit lists them): a chat's view state, parameters,
+access-checked by the server (the v0.13.4 re-audit lists them): a chat's view state, parameters,
 tag colour and search snippet for its owner or reader, resuming one's own temporary chat, and
 admin-only rotation or deletion of another user's API key. An admin can therefore mint a key in
 another admin's name; the key still works only on the installer's endpoints (below). A folder's system prompt reaches the docs
@@ -2731,10 +2736,10 @@ chart sets `ENABLE_API_KEYS=true`, `USER_PERMISSIONS_FEATURES_API_KEYS=false` (u
 create keys; admins bypass the permission) and `ENABLE_API_KEYS_ENDPOINT_RESTRICTIONS=true` with
 `API_KEYS_ALLOWED_ENDPOINTS=/api/v1/functions,/api/v1/prompts`, so a key works only on the
 Functions and Prompts APIs. Rotate or delete the key after an install if you prefer: `deploy.sh`
-prints the explicit not-done notices without it. The settings are pending #1073 run-2
+prints the explicit not-done notices without it. The settings are pending run-2 of the Kind
 qualification.
 
-**Shared prompts (#1255).** The chat `/` commands are repository-owned templates in
+**Shared prompts.** The chat `/` commands are repository-owned templates in
 `charts/mainframe-rag/files/openwebui/prompts.json` (`{"prompts": [{"command", "name",
 "content"}]}`; commands are lowercase words joined by hyphens, plain text only). To change them,
 edit the file and re-run `airgap:deploy`; an empty list removes them all. After the docs Pipe,
@@ -2745,7 +2750,7 @@ the key on the admin-only Function listing, and then converges: it creates, upda
 the prompts it manages (marked in their metadata) and never writes any other prompt. A
 repository command held by a prompt it does not manage fails the deploy before any write. Every
 signed-in user gets read access only; since v0.12.4 the update route ignores sharing, so the
-installer restores that read grant through `/api/v1/prompts/id/{id}/access/update` (#1357). Users cannot create or import prompts
+installer restores that read grant through `/api/v1/prompts/id/{id}/access/update`. Users cannot create or import prompts
 (`USER_PERMISSIONS_WORKSPACE_PROMPTS_ACCESS` and `_IMPORT` are pinned to `false`; stored XSS
 through prompts was CVE-2025-64495). The proxy admits the installer's prompt calls only from the
 pod's loopback (ADR-0007 E1), so the Route reaches no prompt write and the admin workspace
@@ -2754,10 +2759,10 @@ admin key deploy prints `shared prompts NOT provisioned`.
 
 **Requirements.** The Route API (OpenShift; deploy refuses the front end without it) and an
 enforcing CNI. The Kind lanes do not enable the front end yet: an e2e run with it enabled needs
-the #1073 test IdP and the #1072 Pipe.
+a test IdP and the docs Pipe.
 
 <a id="splunk-gateway-deploy"></a>
-## Team tools: Splunk gateway (ADR-0015, #1077)
+## Team tools: Splunk gateway (ADR-0015)
 
 The [Splunk gateway](team-tools.md#splunk-gateway) is a read-only team tool
 offered only through a Team model on the Open WebUI instance
@@ -2798,8 +2803,7 @@ without them.
     without a database row is visible to admins only (step 9). Its key is Open WebUI's
     own per-leg key, data key `openwebui-llm-api-key` in the Secret
     `GATEWAY_API_KEY_SECRET` (TD3), always: the shared key `GATEWAY_API_KEY_SECRET_KEY`
-    is never used for the Team model, even when it is set (maintainer decision,
-    2026-11-25), and `teamTools.model.apiKeySecretKey` naming the shared key or
+    is never used for the Team model, even when it is set, and `teamTools.model.apiKeySecretKey` naming the shared key or
     another model leg's key is refused at render. When LiteLLM's
     certificate comes from the site CA (`GATEWAY_CA_CONFIGMAP`), Open WebUI trusts that
     complete bundle (`SSL_CERT_FILE`, as the agent does). `OPENWEBUI_IDP_CA_FILE` is
@@ -2850,8 +2854,8 @@ message that names keys and never values:
   missing-inputs message also names the off switch. The gateway checks the rest of
   its configuration at start (exit 2, step 7).
 
-**Caller mode (`SPLUNK_GATEWAY_AUTH_MODE`, default `oidc`).** The default stays `oidc`
-(maintainer decision, 2026-11-25); the pilot sets `SPLUNK_GATEWAY_AUTH_MODE=bearer`
+**Caller mode (`SPLUNK_GATEWAY_AUTH_MODE`, default `oidc`).** The default stays `oidc`;
+the pilot sets `SPLUNK_GATEWAY_AUTH_MODE=bearer`
 explicitly in `airgap.env` (step 7).
 - `bearer` (named exception B2, the pilot posture): Open WebUI presents one shared
   secret ([bearer mode](team-tools.md#service-bearer)). The gateway sees one caller,
@@ -2859,7 +2863,7 @@ explicitly in `airgap.env` (step 7).
   attribution is only Open WebUI's chat history. Guard (a) is the NetworkPolicy
   above. Guard (b) is an operator step the chart cannot check (step 9).
 - `oidc`: the gateway verifies each user's own token
-  ([caller verification](team-tools.md#caller-verification)). It needs the #1088
+  ([caller verification](team-tools.md#caller-verification)). It needs these
   identity inputs: single-audience gateway tokens (ADR-0010 TD6) through RFC 8693
   token exchange (AD FS on-behalf-of would need a `TokenExchanger` addition first),
   the configuration's `auth` section and the IdP egress. The token-exchange client secret is optional: Secret key
@@ -2870,7 +2874,7 @@ explicitly in `airgap.env` (step 7).
   oidc mode yet.
 
 **Site procedure.** Steps 1 to 3 need the Splunk owner and the platform team; this
-procedure closes #1077's "site procedure for the service-account role" item.
+is the site procedure for the service-account role.
 1. **Splunk side (Splunk owner).**
    - Create a dedicated token user for the gateway.
    - Give it one role that holds exactly the team's indexes, for search only, with
@@ -3053,7 +3057,7 @@ procedure closes #1077's "site procedure for the service-account role" item.
 
 <a id="configuration-contract"></a>
 <a id="zos-read-deploy"></a>
-## Read-only z/OS dataset reads: the FTP bridge (ADR-0012, #1294)
+## Read-only z/OS dataset reads: the FTP bridge (ADR-0012)
 
 The read-only FTP bridge serves the Docs-path z/OS reads that
 [ADR-0012](adr/0012-zos-dataset-read-pilot.md) approves for the pilot. The
@@ -3097,17 +3101,17 @@ repeats the refusals for a direct `helm` render in
   by Secret reference. This holds exactly when the agent's reads are on, dry
   run included. The docs Pipe then adds a keyed, non-authorizing audit tag of
   the Open WebUI user id to every agent call (ADR-0012 D3(d); the Pipe side is
-  [#1397](https://github.com/yonatan895/qdrant-pdf-rag/pull/1397)). The key is
+  `files/openwebui/docs_pipe.py`). The key is
   printable ASCII only, hex or base64 of at least 32 random bytes (site
   procedure, step 2). The Pipe refuses a shorter key and then answers nothing;
   so do raw binary bytes. `RAG_ZOS_AUDIT_TAG` is always the exact string `true`;
   no value or setting renders it otherwise.
-  **Reads need a release whose docs Pipe carries the audit tag (#1397).** With
+  **Reads need a release whose docs Pipe carries the audit tag.** With
   Open WebUI on, the chart refuses reads unless the Pipe it ships
   (`files/openwebui/docs_pipe.py`) contains the string literal
-  `"RAG_ZOS_AUDIT_TAG"` that #1397 defines; without that code the Pipe would
+  `"RAG_ZOS_AUDIT_TAG"` that the audit tag code defines; without that code the Pipe would
   ignore both variables and the reads would be unattributed.
-- The Pipe secret (#1400), in a Secret of its own (`ZOS_READ_PIPE_SECRET`,
+- The Pipe secret, in a Secret of its own (`ZOS_READ_PIPE_SECRET`,
   `zosRead.pipeSecret.secretName`, data key `pipe-secret`): Open WebUI (when
   on) gets it as `RAG_ZOS_PIPE_SECRET` and the agent as
   `ZOWE_MCP_PIPE_SECRET`, both by Secret reference to the same key. The Pipe
@@ -3138,7 +3142,7 @@ addresses and paths are never shown):
   and no audit tag, so live reads would have neither.
 - D3 guard (c): `AGENT_ROUTE=true`, `AGENT_NETWORK_POLICY=false` or any
   `AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES`.
-- D3(c) amendment (maintainer decision 2026-11-28 on PR #1399), not a refusal:
+- D3(c) amendment (ADR-0012), not a refusal:
   with `METRICS_ENABLED=true` and reads on, `rag-agent-ingress` admits no
   monitoring namespace to the agent port and the agent `ServiceMonitor` is not
   rendered (a leftover one is cleaned up like any disabled monitor), so no
@@ -3159,7 +3163,7 @@ addresses and paths are never shown):
   `ZOS_READ_SECRET` has `ftp-user` and `ftp-password`, that
   `ZOS_BRIDGE_TOKEN_SECRET` has `bridge-token`, and that `bridge-token` is
   at least 32 characters of `A-Z a-z 0-9 _ -` (`E_ZOS_BRIDGE_TOKEN`).
-- #1400: no `ZOS_READ_PIPE_SECRET` whenever reads are on (Open WebUI off and
+- Pipe secret: no `ZOS_READ_PIPE_SECRET` whenever reads are on (Open WebUI off and
   dry runs included: a dry run without Open WebUI then needs a direct caller
   that holds the secret), or one equal to `ZOS_READ_SECRET`,
   `ZOS_BRIDGE_TOKEN_SECRET` or `ZOS_READ_AUDIT_SECRET` (each pod references
@@ -3208,7 +3212,7 @@ probes do: `--probe` connects without a logon, `--site-probe` logs on once.
    32 random bytes; raw random bytes make the Pipe fail closed for every Docs answer), created so
    the value never appears in git, argv or shell history:
    `openssl rand -hex 32 | oc -n <ns> create secret generic zos-audit --from-file=audit-key=/dev/stdin`;
-   and the Pipe secret (#1400) in a third Secret, without the trailing newline that the
+   and the Pipe secret in a third Secret, without the trailing newline that the
    preflight refuses:
    `openssl rand -hex 32 | tr -d '\n' | oc -n <ns> create secret generic zos-pipe --from-file=pipe-secret=/dev/stdin`.
 3. Set the `ZOS_*` keys (see `airgap.env.example`), with
@@ -3225,7 +3229,7 @@ probes do: `--probe` connects without a logon, `--site-probe` logs on once.
    Open WebUI (through the docs Pipe), and check that the agent logs a planned
    read (a `live_fetch` line with `degraded: dry_run` and an `audit_tag`). A
    question sent to the agent directly, without the Pipe secret and an audit
-   tag, plans nothing and logs no `live_fetch` line (#1400): use that as the
+   tag, plans nothing and logs no `live_fetch` line: use that as the
    check that the gate is on. Without Open WebUI (a dry run only), the caller
    sends both `X-Zos-Pipe-Secret` (read from the Secret inside the
    namespace, never typed or put in argv) and a 64-hex `X-Zos-Audit-Tag`. Then set `ZOS_READ_DRY_RUN=false`,
@@ -3234,7 +3238,7 @@ probes do: `--probe` connects without a logon, `--site-probe` logs on once.
 6. Runbook rule (D3(c)): Open WebUI admins do not share chats that carry z/OS
    observations. Reads stay with signed-in team members.
 
-**Rotating the Pipe secret** (#1400). Both pods read it from their
+**Rotating the Pipe secret**. Both pods read it from their
 environment at start, so a new value takes effect only after a restart:
 1. Replace the value (same shape, no newline), for example
    `openssl rand -hex 32 | tr -d '\n' | oc -n <ns> create secret generic zos-pipe --from-file=pipe-secret=/dev/stdin --dry-run=client -o yaml | oc -n <ns> apply -f -`.
@@ -3260,14 +3264,12 @@ for the probes.
 `tests/test_map_values.py` (`test_zos_*`, including the mapper-to-helm-to-bridge
 round trip). Stage-script tests are in `tests/test_airgap_deploy_sh.py` and
 `tests/test_airgap_validate_sh.py`. The Kind lane runs the bridge in `--mock`
-mode, injected lane-side and never by the chart
-([#1294](https://github.com/yonatan895/qdrant-pdf-rag/issues/1294) PR 3).
+mode, injected lane-side and never by the chart.
 
 ## Operator configuration propagation contract
 
 **Status:** implemented paths with shell/runtime test evidence; live deployment
-acceptance remains separately required. **Authority:** #245, #246–#248, #362/#391,
-and the current model-ownership agreement. **Decision owners:** `common.sh`
+acceptance remains separately required. **Authority:** the current model-ownership agreement. **Decision owners:** `common.sh`
 override/require/normalization helpers, `validate.sh`, deploy/ingest renderers and
 `config.Settings` / `representation.require_attested_revision`.
 
@@ -3279,10 +3281,10 @@ chart rendering → both agent and ingest environments → Settings and
 operation-specific interpretation. Trace every step for a newly required input;
 an example alone or agent-only render is insufficient.
 
-**Adding an operator key (#1284):**
+**Adding an operator key:**
 1. Add one `OperatorKey` entry in `scripts/airgap/operator_keys.py` with its
    section, type (`bool`/`int`/`float`/`enum`/`str`/`path`/`secret-ref`),
-   default, bounds or allowed values, one-line description, owning issue, and
+   default, bounds or allowed values, one-line description, and
    surfaces (`shell_snapshot`, `task_bridge`, `example`, `preflight`, `mapper`
    + `helm_path`, `chart_env`, `qdrant_helm`).
 2. Add the runtime `Settings` field (when applicable), mapper/validation logic
@@ -3303,7 +3305,7 @@ an example alone or agent-only render is insufficient.
 4. Run `python3 -I scripts/airgap/operator_keys.py --check` and
    `tests/test_airgap_operator_config.py` — any missing or unregistered surface
    fails closed.
-Maintenance modes (issue #391 current packet) follow the same path:
+Maintenance modes follow the same path:
 `INGEST_REINGEST`, `INGEST_RETIRE_DOCS` and `INGEST_AUTHORIZE_FROM_CATALOG` are `OPERATOR_ENV_KEYS` validated by
 `scripts/airgap/ingest.sh` and rendered into the ingest Job args (`INGEST_RETIRE_DOCS` accepts comma- or newline-separated
 `DOCID[@SOURCEREV]` entries and preserves interior whitespace in product/version labels;
@@ -3331,7 +3333,7 @@ explicit synthetic values, never an attestation bypass. No
 real registry, URL, token or private environment file enters git or the transfer
 artifact.
 
-**Collection distribution policy (issue #360):** `QDRANT_SHARD_NUMBER`,
+**Collection distribution policy:** `QDRANT_SHARD_NUMBER`,
 `QDRANT_REPLICATION_FACTOR` and `QDRANT_WRITE_CONSISTENCY_FACTOR` follow the
 same operator path — concrete example values, `OPERATOR_ENV_KEYS`
 snapshot/restore, Task `TASK_*` bridges (pinned equal by
@@ -3361,7 +3363,7 @@ from the Service or replica count. An unset list remains unconfigured and
 cannot certify RF>1 placement. Peer clients use the existing ingest credential;
 the serving Deployment does not receive this writer-side setting.
 
-**Agent ingress policy (issue #373):** `AGENT_NETWORK_POLICY` (default true) and
+**Agent ingress policy:** `AGENT_NETWORK_POLICY` (default true) and
 `AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES` (default empty) follow the same path:
 `airgap.env.example`, `OPERATOR_ENV_KEYS` snapshot/restore and the Task
 `TASK_*` bridge, validation by the one owner (`model_config.network_policy`,
@@ -3371,7 +3373,7 @@ It renders only into the application release (the ingest Job render does not
 depend on it). The default-on change is documented under the console Route
 bullet in the compatibility decisions above, which owns the rules.
 
-**Feedback service (issue #804):** `FEEDBACK_ENABLED` (default false),
+**Feedback service:** `FEEDBACK_ENABLED` (default false),
 `FEEDBACK_SECRET`, `FEEDBACK_STORAGE_SIZE` (default 10Gi) and
 `FEEDBACK_RETENTION_DAYS` (default 180) follow the same path:
 `airgap.env.example`, `OPERATOR_ENV_KEYS` and the Task `TASK_*` bridge (pinned
@@ -3421,14 +3423,14 @@ exact opaque revision round-trips across shell-significant text and whitespace.
 Render tests prove wiring under their fixtures;
 real trust/identity/model readiness still needs the application-pod gateway probe
 and release acceptance. `/healthz` plus search does not prove reasoning readiness.
-Known metadata/publication gaps remain #391; broader CI enforcement remains #370.
+Known metadata/publication gaps and broader CI enforcement remain open.
 
 <a id="ci-policy"></a>
 ## CI and reviewer maintenance policy
 
 Keep root `.gitlab-ci.yml` and GitHub `ci.yml`; shared product hygiene/test meaning
-changes together. GitLab merge-request and protected-tag pipelines run every lane
-(#808); branch pipelines run the lanes `scripts/review_tooling.py` selects, as a
+changes together. GitLab merge-request and protected-tag pipelines run every lane;
+branch pipelines run the lanes `scripts/review_tooling.py` selects, as a
 child pipeline. GitLab uses images from the operator-set CI_APPROVED_REGISTRY (never the
 GitLab registry), the `gate`/`wip` runner tags (CI_RUNNER_TAG overrides both)
 and no package source. No public network, GHCR, deploy/pack/image-build or
@@ -3448,9 +3450,9 @@ the Python jobs fail closed on any other image. `CI_TASK_ARCHIVE` stays: the art
 the doctor read the Task archive, which the image does not hold. `CI_HELM_ARCHIVE`
 is retired and refused by hygiene; `PIP_FIND_LINKS` and `PIP_INDEX_URL` are no
 longer read ([release notes](release-notes.md)).
-Issue #397 authorizes the offline context check in hygiene and a small GitHub
-context workflow; #370 owns GitLab/GitHub gate parity, #584 the lint ruleset.
-Coverage ratchets and a real internal-runner pipeline run (#446) are not part of it.
+The offline context check runs in hygiene and in a small GitHub context
+workflow; GitLab/GitHub gate parity and the lint ruleset are separate concerns.
+Coverage ratchets and a real internal-runner pipeline run are not part of it.
 
 Third-party actions use full SHA pins; document runtime downloads outside that
 pin. Runtime artifacts need pinned versions and in-repo SHA256 verification;
@@ -3475,17 +3477,17 @@ Connected E2E stays in `e2e.yml`, with ephemeral namespaces and always-run clean
 The opencode inline prompts are repository-controlled review entry points;
 they must follow [the review contract](agent-workflow.md#review-handoff), inspect
 affected unchanged callers and classify evidence gaps honestly. Their actual
-loader/environment acceptance remains an explicit audit item under #397.
+loader/environment acceptance remains an explicit audit item.
 
 
 <a id="default-changes-1274"></a>
-### Default changes (#1274)
+### Default changes: answer-quality features on
 
-Maintainer decision of 2026-11-16: the answer-quality features ship on by
+The answer-quality features ship on by
 default. Each stays an operator setting, so a site that measures harm
 switches it off in `airgap.env` and redeploys; no new release is needed.
 Unset keeps the new default; the line in the last column restores the
-behaviour before #1274.
+behaviour before this change.
 
 | Setting | Before | Now | Old behaviour |
 |---|---|---|---|
@@ -3494,7 +3496,7 @@ behaviour before #1274.
 | `LLM_TOKEN_COUNT_SOURCE` | `tokenize` | `auto` | `LLM_TOKEN_COUNT_SOURCE=tokenize` |
 | `OPENWEBUI_RATINGS_ENABLED` (chart `openwebui.ratings.enabled`) | off (no `airgap.env` key) | follows `FEEDBACK_ENABLED` | `OPENWEBUI_RATINGS_ENABLED=false` |
 | `LLM_MAX_MODEL_LEN` (ceiling 131072 -> 262144) | 32768 | 262144 | the served window, e.g. `LLM_MAX_MODEL_LEN=32768` |
-| `ANSWER_HIT_LIMIT` (#1191) | 8 | 16 | `ANSWER_HIT_LIMIT=8` |
+| `ANSWER_HIT_LIMIT` | 8 | 16 | `ANSWER_HIT_LIMIT=8` |
 | `RETRIEVE_MAX_CHUNKS_PER_DOC` (also `/v1/search`) | 3 | 5 | `RETRIEVE_MAX_CHUNKS_PER_DOC=3` |
 
 - **Window.** 32768 was the Colab stand-in's window. The 262144 default
@@ -3507,7 +3509,7 @@ behaviour before #1274.
 - **Condensation.** `CHAT_CONDENSE_ENABLED=true` with
   `CHAT_FOLLOWUP_ANCHOR_ENABLED` unset turns the anchoring default off, in the
   pod's Settings; preflight, the mapper and the chart schema write no anchor
-  value for it. A deployment that condensed before #1274 keeps starting and
+  value for it. A deployment that condensed before this change keeps starting and
   condensing. Both set true explicitly is still refused everywhere.
 - **Count calls.** Where the gateway serves `/tokenize`, `auto` counts with it
   exactly as `tokenize` did. Where it does not, each answer's verified count
@@ -3521,14 +3523,14 @@ behaviour before #1274.
   ([status](agent.md#openwebui-ratings)).
 
 <a id="default-changes-1368"></a>
-### Default changes (#1368)
+### Default changes: candidate selection and neighbour expansion on
 
-Maintainer decision of 2026-11-22, confirmed 2026-11-24: every new
-answer-quality feature ships on. Candidate selection (#1309) and neighbour
-expansion (#1314) become on by default and get an operator key each, so the
+Every new
+answer-quality feature ships on. Candidate selection and neighbour
+expansion become on by default and get an operator key each, so the
 site runs one ablation arm per feature ([eval.md](eval.md#select-arm)) and
 switches off one that hurts in `airgap.env`, with no new release. Unset keeps
-the new default; the last column restores the behaviour before #1368.
+the new default; the last column restores the behaviour before this change.
 
 | Setting (chart `models.reasoning.*`) | Before | Now | Old behaviour |
 |---|---|---|---|
@@ -3560,34 +3562,34 @@ the new default; the last column restores the behaviour before #1368.
 `CHAT_CONDENSE_ENABLED` is an explicit boolean operator input mapped to Helm
 `models.reasoning.condenseEnabled` and the agent environment. It preserves the
 application's false default. The chat history caps `CHAT_MAX_TURNS` and
-`CHAT_MAX_PRIOR_TURN_CHARS` (#1268) map to `models.reasoning.chatMaxTurns` and
+`CHAT_MAX_PRIOR_TURN_CHARS` map to `models.reasoning.chatMaxTurns` and
 `chatMaxPriorTurnChars`; unset renders neither variable, so the pod keeps the
-application defaults (10 and 4000; 1000 before #1274). `CHAT_FOLLOWUP_ANCHOR_ENABLED` maps to
+application defaults (10 and 4000; 1000 before the [default changes](#default-changes-1274)). `CHAT_FOLLOWUP_ANCHOR_ENABLED` maps to
 `models.reasoning.followupAnchorEnabled` and renders only when set; unset keeps
-the application default, on since #1274. It is exclusive with
+the application default, on since the [default changes](#default-changes-1274). It is exclusive with
 `CHAT_CONDENSE_ENABLED`: preflight, the mapper and the chart schema refuse both
 set true, and so would the pod's Settings. An explicit
 `CHAT_CONDENSE_ENABLED=true` with the anchor unset turns the anchor default off,
-so a deployment that condensed before #1274 keeps condensing. Site ablation
+so a deployment that condensed before then keeps condensing. Site ablation
 arms: [docs/eval.md](eval.md#at-a-site). The retrieval depth
-inputs (#1191) `ANSWER_HIT_LIMIT` (hits per answer, chat and console
+inputs `ANSWER_HIT_LIMIT` (hits per answer, chat and console
 retrieval; `/v1/search` keeps its caller's limit) and
 `RETRIEVE_MAX_CHUNKS_PER_DOC` (chunks kept per manual, `/v1/search` included)
 map to `models.reasoning.answerHitLimit` and `retrieveMaxChunksPerDoc`; unset
-renders neither, so the pod keeps the defaults, 16 and 5 since #1274 (8 and 3 before). `ANSWER_CODING_MODE_ENABLED`
-(#1276) maps to `models.reasoning.codingModeEnabled` and renders only when set;
+renders neither, so the pod keeps the defaults, 16 and 5 since the [default changes](#default-changes-1274) (8 and 3 before). `ANSWER_CODING_MODE_ENABLED`
+maps to `models.reasoning.codingModeEnabled` and renders only when set;
 unset keeps the pod's on default, and `ANSWER_CODING_MODE_ENABLED=false` in
 `airgap.env` is the one-line per-site revert of the coding prompts and the
 coding route to the complex path (the `coding-off` arm). It does not revert the
-#1276 code-fence tags (`c`, `metalc`, `asm`, `hlasm`, `assembler`, `clist` kept
-as `script`), which apply to every answer. `ANSWER_SPL_MODE_ENABLED` (#1293)
+coding-mode code-fence tags (`c`, `metalc`, `asm`, `hlasm`, `assembler`, `clist` kept
+as `script`), which apply to every answer. `ANSWER_SPL_MODE_ENABLED`
 maps to `models.reasoning.splModeEnabled` and renders only when set; unset
 keeps the pod's off default, and `ANSWER_SPL_MODE_ENABLED=true` in `airgap.env`
 enables SPL mode (taking precedence over coding mode when both match; the `spl`
 code-fence tag applies to every answer regardless of the setting). `ANSWER_SELECT_ENABLED` and
-`ANSWER_EXPAND_ENABLED` (#1368) map to `models.reasoning.answerSelectEnabled` and
+`ANSWER_EXPAND_ENABLED` map to `models.reasoning.answerSelectEnabled` and
 `answerExpandEnabled` and render only when set; unset keeps the pod's on default
-([default changes](#default-changes-1368)). `CHAT_IMAGES_ENABLED` (#1287) maps to
+([default changes](#default-changes-1368)). `CHAT_IMAGES_ENABLED` maps to
 `models.reasoning.chatImagesEnabled` and renders only when set; unset keeps the pod's off
 default and the Open WebUI render's images off ([pasted images](#owui-chat-images)). Enable condensation deliberately when qualifying pronoun-only
 console follow-ups; require a grounded answer after the extra reasoning call.
@@ -3684,7 +3686,7 @@ Register that second redirect URI on the **test** client only, next to
 `https://<host>/oauth/oidc/callback`, and remove it when the check is done; the production
 client keeps only the HTTPS callback.
 
-**Access-token mode (team tools, #1075; #1088 item 1).** `--access-token` runs the same flow
+**Access-token mode (team tools).** `--access-token` runs the same flow
 (or `--decode-only` on a saved access token) and reports on the **access token** in the token
 response: the token Open WebUI forwards to the team-tool gateways, never the ID token. AD FS
 issues it for `urn:microsoft:userinfo` when the client requests no other resource, and every
@@ -3733,10 +3735,10 @@ alike, with this host's clock standing in for the gateway's: a saved token that 
 since gives `expired`, so analyse a fresh one.
 
 `audience_unchecked` (exit 10) means the token can serve only as the subject token of a
-token exchange (#1088 path a), for example when its `aud` is the client ID; extra audiences
-(path b) need `--gateway-audience` and `ok`. It warns
+token exchange, for example when its `aud` is the client ID; extra audiences
+on the token need `--gateway-audience` and `ok`. It warns
 when the lifetime is under 600 s (Open WebUI refreshes 300 s before expiry) and when no
-refresh token is issued (#1088 item 3). `--team-group` also reads `ADFS_TEAM_GROUP` in this mode
+refresh token is issued. `--team-group` also reads `ADFS_TEAM_GROUP` in this mode
 only. The ID-token role flags, `--expect-refused` and `--expect-baseline-only` are refused with
 `--access-token`; `--expect-iss` is taken with `--decode-only` only (the live flow compares the
 discovery issuer fields). Record the verdict code and counts in the site packet, never the token.

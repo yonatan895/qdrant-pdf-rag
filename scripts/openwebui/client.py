@@ -1,4 +1,4 @@
-"""Open WebUI dev helper (#1070, from #1073): host-side browser stand-in, stdlib only.
+"""Open WebUI dev helper: host-side browser stand-in, stdlib only.
 
 Run by dev.sh as `python3 -I client.py COMMAND STATE_DIR [ARGS]`. It signs in
 through the real redirect chain a browser follows (router stand-in -> Open WebUI ->
@@ -13,7 +13,7 @@ Commands:
   login STATE USER               sign in; print role, groups and visible models
   api-key STATE                  admin: create an API key into STATE/admin-api-key (mode 600)
   access STATE                   admin: create the groups, grant each Rosetta model (answer depth) to them
-  group-id STATE NAME            admin: print the id of group NAME (team tools, #1077)
+  group-id STATE NAME            admin: print the id of group NAME (team tools)
   smoke STATE                    both users: sign in, models, one docs question, blocked paths
   health STATE                   Open WebUI /health through the router and Dex discovery
 

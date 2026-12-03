@@ -1,54 +1,8 @@
-"""Retained publication generations: a read-only listing and snapshot-only
-disposal (issue #1373, PR 1).
-
-Every corpus-changing alias publication keeps the superseded data/control
-pair, its two immutable build aliases and a safety snapshot of the old data
-collection (`swap_alias_to`). This module lists those generations with their
-snapshots and sizes, and deletes the snapshots of named retained generations.
-The two commands here never delete a collection or an alias and never write
-to Qdrant other than a snapshot delete. Data disposal of one superseded build
-(`dispose`: tombstone, data build alias, snapshots, data collection) is
-`mainframe_rag.ingest.disposal` (site launcher: scripts/airgap/generations.sh). A
-retirement tombstone, when a control collection holds one, decides the
-listed phase (`retiring`, `retired`) whatever the aliases say.
-
-  list               read-only and lock-free: a point-in-time view. Without
-                     `--progress` the publish sidecar is not read, so no
-                     generation is reported disposable.
-  dispose            see `mainframe_rag.ingest.disposal` (dry run by default).
-  dispose-snapshots  dry run by default. `--execute` takes the publish lock
-                     (`publish-<alias>.lock`, the one an ingest holds),
-                     recomputes the plan under it, and deletes on each peer
-                     exactly the snapshots that peer lists under the named
-                     builds' data collections. A rerun recomputes and
-                     converges: a deleted snapshot is no longer listed.
-                     Snapshots of a build's control collection are
-                     listed apart as retained and never planned or
-                     deleted (the control collection is kept, #1373);
-                     PLAN and DONE count both, DONE from a fresh
-                     listing of every peer (#1408).
-
-Targets are named by full build UUID only, never by collection name, pattern,
-count, size or age. A named build is refused unless it is retained (both
-immutable aliases present and consistent, the serving alias names another
-physical), no other alias targets it, the publish sidecar does not name it,
-every peer's snapshot listing was read, and it is outside the newest
-`--keep` retained generations ordered by their newest completion-marker
-`finished_at` (a missing time or a tie at the boundary is protected).
-
-Snapshots are node-local (Qdrant v1.19.2): a peer lists only the snapshots it
-stores, and a delete sent to another peer is a 404 that changes nothing. So
-the listing reads every direct peer (`QDRANT_PEER_URLS`) and a delete goes to
-the peer that listed the snapshot; whether it is gone is decided by listing
-that peer again, never by the delete's status. Collection disk bytes are not
-reported: v1.19.2 telemetry returns `disk_usage_bytes` 0 for populated
-segments, so the listing prints snapshot bytes exactly and the data size as
-not reported.
-
-Output is fixed text plus build ids, collection and snapshot names, peer
-host:port, counts, sizes and times: never payloads, keys or upstream error
-text. Owner contract: docs/ingest.md (Rollback / disposal).
-"""
+"""Retained publication generations: read-only `list` and snapshot-only `dispose-snapshots`
+(never a collection or alias delete); data disposal (`dispose`) is `mainframe_rag.ingest.disposal`.
+Snapshots are node-local (Qdrant v1.19.2): every direct peer is listed and a delete is proved by
+re-listing its peer. Output never carries payloads, keys or upstream error text.
+Owner contract: docs/ingest.md (Rollback / disposal)."""
 
 from __future__ import annotations
 
@@ -113,6 +67,7 @@ def default_operator() -> str:
         if _OPERATOR.fullmatch(value):
             return value
     return f"uid:{os.getuid()}"
+# Qdrant v1.19.2 telemetry reports disk_usage_bytes 0 for populated segments.
 DATA_SIZE_SOURCE = "not-reported"
 
 
@@ -239,10 +194,8 @@ def read_peer_view(
     entry: QdrantSnapshotReader,
     connect: Callable[[str], QdrantSnapshotReader],
 ) -> PeerView:
-    """The direct peers to list snapshots on, from `QDRANT_PEER_URLS` like
-    the placement gate. Without configured endpoints only a single-node
-    server (or a one-member cluster) is complete: through a Service, each
-    call lands on some peer and other peers' snapshots stay unseen."""
+    """Direct peers to list snapshots on, from `QDRANT_PEER_URLS`. Without them only a single-node
+    server (or one-member cluster) is complete: through a Service each call lands on some peer."""
     try:
         enabled, _own, members = _status(entry)
     except Exception:  # noqa: BLE001 - reported with fixed text
@@ -290,9 +243,8 @@ def read_sidecar(progress: Path | None, alias: str) -> tuple[str, dict | None]:
 
 
 def _marker_summary(client: QdrantSnapshotReader, control: str, page_size: int) -> tuple[float | None, int]:
-    """Newest completion-marker `finished_at` in a control collection and its
-    point count. Only payloads that validate as completion markers count;
-    the receipt, manifest and catalog entries carry no such time."""
+    """Newest completion-marker `finished_at` in a control collection and its point count; only
+    payloads that validate as completion markers carry a time."""
     records = scroll_all_points(client, control, scroll_filter=None, with_payload=True, page_size=page_size)
     newest: float | None = None
     for record in records:
@@ -381,9 +333,8 @@ def read_registry(
             phase = "live"
         if physical not in names:
             phase = "data-missing"
-        # A tombstone decides the phase whatever the aliases say: between the
-        # tombstone write and the alias delete both immutable aliases still
-        # resolve, and such a build is no rollback point and no kept generation.
+        # A tombstone overrides the alias-derived phase: both immutable aliases still resolve
+        # between the tombstone write and the alias delete.
         tombstone: dict[str, Any] | None = None
         try:
             tombstone = read_tombstone(entry, control)
@@ -610,7 +561,7 @@ def delete_snapshot_on_peer(peer: Peer, collection: str, name: str) -> None:
     admin = peer.client
     if not isinstance(admin, QdrantSnapshotAdmin):
         raise Refused("E_NO_WRITER: this client cannot delete snapshots")
-    with suppress(Exception):  # the outcome is decided by the re-listing below
+    with suppress(Exception):
         admin.delete_snapshot(collection, name, wait=True)
     if name in _listed_names(peer, collection):
         raise Unreadable(f"E_SNAPSHOT_NOT_DELETED: {name} is still listed on peer {peer.index} "
@@ -618,13 +569,8 @@ def delete_snapshot_on_peer(peer: Peer, collection: str, name: str) -> None:
 
 
 def require_bound_inventory(progress: Path, alias: str) -> None:
-    """The inventory named by `--progress` must be the one publication of
-    this alias used: the publish lock a publisher of the alias takes
-    (`publish-<alias>.lock`, or its pre-#1028 name) already exists in the
-    same directory. A disposal takes the lock and reads the sidecar beside
-    the given file, so another existing file, a copy elsewhere or a symlink
-    from elsewhere would exclude nothing and protect nothing (review N3 of
-    #1393: with the real lock held, a different file let the run proceed).
+    """Refuse unless `progress` is a regular file with the alias's publish lock (current or legacy
+    name) beside it: the lock and sidecar are used beside it, so a copy or symlink protects nothing.
     Checked before the lock is taken, because taking it creates the file."""
     refusal = Refused(f"E_PROGRESS_UNBOUND: no publish lock of {alias} exists beside --progress, or it is "
                       "not a regular file given by its own path: this is not the inventory the alias was "
@@ -700,8 +646,7 @@ def dispose_snapshots(
         targets = _targets(registry, build_ids)
         peers = {p.index: p for p in registry.peers.peers}
         labels = _labels(registry)
-        # #1408: control-collection snapshots belong to the kept control
-        # collection (#1373 unit of disposal): shown as retained, never planned.
+        # Control snapshots belong to the kept control collection: retained, never planned.
         for g in targets:
             out(f"PLAN build {g.build_id} physical {g.physical} finished {_iso(g.finished_at)} "
                 f"rank {g.rank}: delete {len(g.snapshots)} data snapshot(s), {g.snapshot_bytes} bytes; "

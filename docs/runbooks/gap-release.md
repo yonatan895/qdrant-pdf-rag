@@ -2,8 +2,8 @@
 
 How a commit on the fork's protected `main` becomes a signed gap release
 that the installed release verifies before anyone deploys it. Owner:
-[ADR-0009 §5](../adr/0009-gap-fork.md#5-gap-releases), which also records
-decisions D1–D12.
+[ADR-0009 §5](../adr/0009-gap-fork.md#5-gap-releases), which records decisions
+D1–D12.
 The record each release fills in is the
 [gap release record template](../gap-release-record.md).
 

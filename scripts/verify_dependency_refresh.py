@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline candidate-lock verification for a Python dependency refresh (retro 3).
+"""Offline candidate-lock verification for a Python dependency refresh.
 
 An author's ambient environment can hide a missing or stale fixture: the
 fresh lock must also install from verified wheel bytes into a clean temporary

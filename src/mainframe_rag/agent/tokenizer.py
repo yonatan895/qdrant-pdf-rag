@@ -1,6 +1,7 @@
 """Prompt token counting: vLLM /tokenize, a completion's usage count, or the estimator.
 
-Packing uses the estimator; the remote count only verifies the packed prompt.
+Packing uses the estimator (a long message may be priced with count_tokens); the remote count
+verifies the packed prompt.
 Contract: docs/agent.md#token-count-sources.
 """
 

@@ -1,5 +1,6 @@
 /* Operator console client (ADR-0004): browser-owned incidents in localStorage (memory
- * fallback when unavailable); answers stream from POST /ui/chat/stream over the SSE contract.
+ * fallback without it or Web Locks); answers stream from POST /ui/chat/stream over the
+ * SSE contract.
  * No inline handlers or eval: the strict CSP (`script-src 'self'`) applies. */
 "use strict";
 
@@ -92,7 +93,8 @@
 
   /* Each locked write bumps `store.revision` and holds a lock named after it: Chrome syncs
    * localStorage across tabs asynchronously, so the next holder re-reads until it catches up.
-   * A copy still stale after STALE_WAIT_MS fails closed (no write, re-render, fixed notice). */
+   * A copy still stale after STALE_WAIT_MS fails closed (no write, re-render, fixed notice);
+   * an absent store (site data cleared) proceeds. */
   let knownRevision = 0;
   let releaseMark = null;
   let staleNoticeShown = false;
@@ -980,7 +982,7 @@
         }
         if (ok) {
           const rated = sent.rating;
-          // Recorded: show "Rated" even if the local save fails, so the operator never resends.
+          // Recorded: show "Rated" even if the local save fails, so no resend is invited.
           turn.feedback = rated;
           try {
             await mutate((store) => {
@@ -1416,7 +1418,7 @@
     }
     const streamFailed = failed || (!stopped && !finalPayload);
     if (streamFailed && !assistantTurn.content) {
-      // Failed before the first token: leave no husk behind.
+      // Failed before the first token: show the error but store no husk.
       assistantTurn.error = true;
       assistantTurn.content = effortRefused ? EFFORT_ERROR_TEXT : ERROR_TEXT;
       assistantTurn.verification_state = "generation_incomplete";

@@ -1,55 +1,12 @@
-"""Trace conformance of the real ingest run against the per-document
-completion model (tests/specs/doc_completion.py; the pilot's recorder for the
-publication model is tests/specs/conformance.py).
+"""Trace conformance of the real ingest run against tests/specs/doc_completion.py.
 
-A test-side recorder wraps the storage client's mutating calls, the sidecar
-writes and the parent's ledger append, and the test announces its own
-environment actions (an edit, a removed sidecar, a lost progress file).
-After each event it reads the stored state back and projects it onto the
-model's observable fields for one tracked path; the other documents are the
-model's abstract actor and are not projected. The checker carries the set of
-model states consistent with every observation so far.
-
-Matching. An event that changes nothing projected stutters. Otherwise it is
-explained by the acting actor's silent steps (projection unchanged) followed
-by one model step whose target equals the observation (exact), or whose
-source and target bracket it atom by atom (pending: points between NONE,
-PART and FULL in order, every other atom one of the two values). A pending
-step must be completed by the following events with no other step between:
-the model merges u1's and u2's per-revision writes, the clone (sidecar, data
-copy, completions copy) and the cutover (alias swap, sidecar clear) into one
-step each. Every matched step must keep the invariants and step invariants.
-The order of writes inside a merged step is not checked here: for the clone
-and the cutover it is owned by the publication model's conformance
-(tests/specs/conformance.py); u1's and u2's per-revision writes are
-order-insensitive.
-
-Faults and crashes. An injected fault is declared by the injecting wrapper
-(``Conformance.inject``) and moves the candidates through the model's
-``fault:`` step at that point; a fault is never inferred. Only a
-``KeyboardInterrupt`` (the test's crash, raised right after a real step
-returns) may take a model crash step. A run that returns, with any exit code,
-or raises anything else must reach idle through ordinary silent steps (the
-rc 1 and coverage-refusal steps), and a run where the model must start (a
-recorded build, changed inputs) must take at least one step. Fault and
-crash targets keep the invariants too. A stop inside a pending step is a
-disagreement. At the end of each run the stored state is read again.
-
-Projection (per tracked revision, numbered by the first observation of the
-tracked file's bytes, which is the model's allocation order): the file's
-current revision; the count of changes to the other files (epoch); per build
-(the alias target as live, the sidecar's staging), each revision's points
-(payload sha256; FULL at the chunk count ``_upsert_one`` was given) and
-its markers (``target_collection`` the build: own; the build's ancestor,
-the sidecar's ``previous`` when it was recorded: ancestor; anything else
-certifies nothing and is not projected); the latest ledger record
-(``load_inventory``: status, revision of its sha256 except for an
-``error``, whose sha256 no consumer reads and the parse failure leaves
-empty, and revision of its source_rev); and the revisions complete ledger
-lines stamped (the model's history variable). Not projected: the run state,
-the seal guard, inputs, the previous build, snapshots, receipts, digests and
-content. No product code changes and no product logging is added.
-"""
+Each recorded write must be the actor's silent steps plus one model step, exact or bracketing
+(merged writes, completed by later events). Faults are declared via ``Conformance.inject``;
+only ``KeyboardInterrupt`` is a crash. Revisions are numbered by first observation of the bytes.
+The clone's write order (sidecar, data copy, completions copy) is not checked here; the publication
+model's conformance (tests/specs/conformance.py) owns it. An ``error`` record's sha256 is not
+projected: no consumer reads it, and it holds the file's hash or "" (an unreadable file or a
+parent-side failure)."""
 
 from __future__ import annotations
 
@@ -110,8 +67,7 @@ def between(before: Proj, after: Proj, seen: Proj) -> bool:
 
 
 def stuck(s: State, cfg: Config = CONFIG) -> bool:
-    """No sequence of ordinary steps (no environment, fault or crash) from s
-    reaches the recoverability goal."""
+    """No sequence of ordinary steps (no environment, fault or crash) from s reaches the goal."""
     seen, todo = {s}, [s]
     while todo:
         state = todo.pop()
@@ -126,15 +82,14 @@ def stuck(s: State, cfg: Config = CONFIG) -> bool:
 
 @dataclass
 class Storage:
-    """Reads the stored state for one tracked path through the client's read
-    surface (the storage double or the real QdrantClient) and the files the
-    run writes beside the progress file."""
+    """Reads one tracked path's stored state via the client (double or real QdrantClient) and the
+    files beside the progress file."""
 
     client: Any
     alias: str
     progress: Path
     corpus: Path
-    tracked: str  # file name of the tracked document in the corpus
+    tracked: str
     shas: list[str] = field(default_factory=list)  # revision index -> sha256 of the file bytes
     revs: dict[str, int] = field(default_factory=dict)  # source_rev -> revision index
     chunks: dict[int, int] = field(default_factory=dict)  # revision index -> chunk count
@@ -377,10 +332,8 @@ class Conformance:
             self._fail("run stopped inside a multi-write step")
         if self.actor == "ENV":
             return
-        # Ordinary silent steps from the candidates, remembering whether the
-        # run has stepped at all: a state where the model must start a run
-        # (a recorded build to resume, or changed inputs) is no end state for
-        # a run that took no step.
+        # A state where the model must start a run (a recorded build, changed inputs) is no end
+        # state for a run that took no step.
         reach = {(s, self.moved): p for s, p in self.candidates.items()}
         todo = list(reach)
         while todo:
@@ -479,11 +432,9 @@ class Recorder:
 @contextmanager
 def recording(monkeypatch: pytest.MonkeyPatch, client: Any, alias: str, progress: Path, corpus: Path,
               tracked: str, *, writers: Any = None) -> Iterator[Conformance]:
-    """Record every ingest run against `client` for the tracked file of
-    `corpus` (which must exist). The first publication runs unchecked (the
-    wrappers only learn chunk counts and revisions); ``start()`` begins the
-    check at the model's initial state. `writers`: the instance or class whose
-    calls write the store (default `client`, which the recorder also reads)."""
+    """Record every ingest run against `client` for `corpus`'s tracked file (which must exist);
+    checking begins at ``start()``, before it the wrappers only learn chunk counts and revisions.
+    `writers`: the instance or class whose calls write the store (default `client`)."""
     conformance = Conformance(Storage(client, alias, progress, corpus, tracked))
     conformance.storage.file_index()
     Recorder(conformance).install(monkeypatch, client if writers is None else writers)

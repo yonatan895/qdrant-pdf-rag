@@ -1253,7 +1253,7 @@ from pathlib import Path
 def classify(name, path, root, site_dirs):
     # The names tests/ci_shard.py records for GitHub's native unit evidence. A module
     # installed in this interpreter's site-packages is named, even when the environment
-    # sits inside the checkout (#1388); any other module under the rootdir is reported
+    # sits inside the checkout; any other module under the rootdir is reported
     # by its relative path, so one that loads only from the checkout stays visible.
     if name == '_pytest' or name.startswith('_pytest.'):
         return '_pytest'

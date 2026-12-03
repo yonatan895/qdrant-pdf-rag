@@ -561,7 +561,7 @@ def test_task_holdout_uses_real_cli_pin_validation_and_recovers(tmp_path):
 
     task = task_workspace(tmp_path, "eval_retrieval.py")
     launcher = tmp_path / ".venv/bin/python"
-    # The launcher runs the actual script/main/parser; only model/storage/manifest are faked.
+    # The launcher runs the actual script/main/parser; settings, evaluate() and the run manifest are faked.
     launcher.write_text(
         f"#!{sys.executable}\n"
         "import importlib.util, json, os, sys\n"

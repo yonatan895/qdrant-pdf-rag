@@ -278,7 +278,7 @@ def test_run_writes_manifest_and_logs(tmp_path, synthetic_pdf, capsys, monkeypat
     assert record is not None
     assert record.manifest == build_manifest(settings, extraction_rules_version())
     # Fresh target = a migration lifecycle: the run declares
-    # the contract pending up front, then commits it after every document.
+    # the contract pending up front, then commits it once after the load when no document failed.
     assert record.state == STATE_COMMITTED
     lines = [a for a in _stderr_actions(capsys) if a.get("action") == "representation"]
     assert [l["result"] for l in lines] == ["pending", "committed"]

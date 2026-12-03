@@ -226,7 +226,8 @@ def build_source_catalog(
 
 def _pick_edge(current: tuple[int, str | None] | None, candidate: tuple[int, str | None],
                *, lower: bool) -> tuple[int, str | None]:
-    """The extreme physical page; its label only when every chunk on it agrees."""
+    """The extreme physical page; unlabelled chunks never veto its label, a conflict clears it
+    and a later labelled chunk sets it again (order-dependent)."""
     if current is None:
         return candidate
     if candidate[0] != current[0]:

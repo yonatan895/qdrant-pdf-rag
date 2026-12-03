@@ -1,5 +1,4 @@
-"""Read-only knowledge MCP adapter over the agent's exact-evidence HTTP service
-(issue #405 MCP1).
+"""Read-only knowledge MCP adapter over the agent's exact-evidence HTTP service.
 
 Thin on purpose. It maps three tools onto the agent's existing routes and
 nothing else:
@@ -15,7 +14,7 @@ behind that HTTP boundary, so success/denial/unknown/refusal outcomes are the
 service's own. Incoming MCP request headers and tokens are never read or
 forwarded; the adapter speaks to the service as its own deployment identity
 (trusted caller boundary = network reachability of the configured base URL,
-whose approval is a rollout input, #373).
+whose approval is a rollout input).
 
 Protocol: hand-rolled JSON-RPC 2.0 framing, like the FTP bridge in server.py;
 there is no third-party MCP SDK, hence no new dependency to pin. Methods:

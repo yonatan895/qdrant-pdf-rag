@@ -928,8 +928,8 @@ def test_a_failed_handshake_leaves_no_session_and_the_next_call_starts_afresh(tm
 ])
 def test_an_initialize_error_answer_is_classified_without_its_text(tmp_path: Path, error: dict[str, Any],
                                                                      reason: str):
-    """A server lacking the requested version answers initialize with a JSON-RPC error (-32022 in
-    2026-07-28). Kills: reporting a version refusal as a generic protocol failure."""
+    """A server lacking the requested version answers initialize with a JSON-RPC error (-32602 in
+    2025-06-18, -32022 in 2026-07-28). Kills: reporting a version refusal as a generic protocol failure."""
     fake = FakeSplunkMcp()
     fake.init_error = error
     with pytest.raises(splunk.BackendCheckError) as caught:

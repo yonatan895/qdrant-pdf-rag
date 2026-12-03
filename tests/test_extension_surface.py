@@ -94,7 +94,7 @@ def removed(category: str, item: str) -> str:
 
 def note(root: Path, line: str) -> None:
     with (root / surface.RELEASE_NOTES).open("a", encoding="utf-8") as notes:
-        notes.write(f"\n## 2026-10-27 GH#1118 Fixture\n\n{line}\n")
+        notes.write(f"\n## 2026-10-27 Fixture\n\n{line}\n")
 
 
 def retire(root: Path, key: str, new: str) -> None:

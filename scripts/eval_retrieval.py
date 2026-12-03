@@ -120,7 +120,7 @@ def main(argv: list[str] | None = None) -> int:
     golden_default, baseline_default = default_retrieval_paths(settings.embed_mode, args.suite)
     if args.golden is None:
         args.golden = golden_default
-        # True is a bare operation flag; resolve after Settings normalization, keep explicit Paths.
+    # True is a bare operation flag; resolve after Settings normalization, keep explicit Paths.
     if args.check is True:
         args.check = baseline_default
     if args.update_baseline is True:

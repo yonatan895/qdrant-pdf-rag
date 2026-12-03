@@ -265,7 +265,7 @@ class Settings(BaseSettings):
     llm_extra_body: str = Field(default="")
     llm_effort_transport: EffortTransport = Field(default="top_level")
 
-    # budget = max_model_len - reserved_output - system prompt - safety margin; must not
+    # budget = max_model_len - output and thinking reserves - fixed prompt - margin; must not
     # exceed the served window (Colab serves 32768). With a verified count the reserves also
     # go out as max_tokens. Visible answers reached 2331 tokens.
     llm_max_model_len: int = Field(default=262144, ge=512, le=262144)
@@ -378,10 +378,10 @@ class Settings(BaseSettings):
     # Prometheus GET /metrics; opt-in.
     metrics_enabled: bool = False
 
-    # batch_size bounds 16-256 are project policy (docs/ingest.md).
     ingest_workers: int = Field(
         default_factory=lambda: max(1, available_cpus() - 1)
     )
+    # batch_size bounds 16-256 are project policy (docs/ingest.md).
     batch_size: int = Field(default=128, ge=16, le=256)
     # Parallel Qdrant upsert streams.
     ingest_upsert_streams: int = Field(default=4, ge=1, le=8)

@@ -62,7 +62,8 @@ Also set: `autoupdate: false`, `share: disabled`, `webfetch` and `websearch` den
 `enabled_providers` only the site LiteLLM, and `OPENCODE_DISABLE_AUTOUPDATE=1` and
 `OPENCODE_DISABLE_LSP_DOWNLOAD=1`. The provider is the site LiteLLM at
 `MFR_LLM_BASE_URL` with the model `MFR_LLM_MODEL`, and its key is read from the Podman
-secret `/run/secrets/mfr-dev-litellm`: the **separate dev LiteLLM key**, never a
+secret `/run/secrets/mfr-dev-litellm`: the **separate dev LiteLLM key**
+([ADR-0009 §2](adr/0009-gap-fork.md#2-isolation-of-development-from-the-live-release)), never a
 production key. The image holds no key. Model limits are a
 conservative 32,000-token context and 12,000-token output: 4,096 and 8,192 were too
 small for OpenCode's own compaction summary, which then ends the run, and OpenCode

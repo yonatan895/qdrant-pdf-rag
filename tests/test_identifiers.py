@@ -1,8 +1,8 @@
 """Identifier-shape tests: one shared regex serves ingest payloads and query parsing.
 
 The classic 3-letter form missed DFH cards without severity, bare DFS codes and
-4-letter prefixes. Completion codes (S0C4, U4038, wait state 064) are
-context-gated so hex-looking prose words do not route as identifiers.
+4-letter prefixes. Bare completion codes (0C4) need an adjacent code phrase, while S0C4, X'0C4',
+U4038 and "wait state 064" carry their own context, so hex-looking prose words do not route as identifiers.
 """
 
 import re

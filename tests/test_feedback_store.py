@@ -370,7 +370,7 @@ def _disk(tmp_path) -> bytes:
 
 
 def test_purge_retries_an_untruncated_wal_on_the_ladder_then_hourly_until_it_truncates(tmp_path):
-    # `wal_truncated: false` is a retry, never success: 30, 60, 300, 900 s, then hourly.
+    # `wal_truncated: false` is a retry, never success: first run at 30 s, retries at 60, 300, 900 s, then hourly.
     import sqlite3
 
     from mainframe_rag.feedback.purge import FeedbackMetrics, PurgeRunner, PurgeSchedule

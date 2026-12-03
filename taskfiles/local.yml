@@ -1,5 +1,11 @@
 # Dispatch only: launchers own process lifetime, readiness, traps and cleanup. Input forms
-# (`?=`, `$(or)`, `$(if)`) follow docs/task-runner.md#inputs.
+# (docs/task-runner.md#inputs):
+# - `?=` (unset selects default, explicit empty preserved): hasKey template
+#   defaults plus bridged TASK_ variables bound at the command boundary so
+#   CLI variables override ambient environment variables.
+# - `$(or)` (empty falls back): raw bridges plus shell `:-` at use site.
+# - `$(if)` (unset/empty omits): raw bridges plus `${VAR:+...}` (flags) or a
+#   conditional `export` in the same command (environment).
 # Secrets (gateway keys) are NEVER Task vars: they ride the caller's environment, so Task never
 # echoes them into previews.
 version: '3'

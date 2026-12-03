@@ -19,7 +19,7 @@ spec:
   policyTypes: [Ingress, Egress]
 ---
 # Stands in for the agent pods (app: rag-agent, so the chart's egress rule applies) and forwards to the
-# host relay on the Kind gateway. No idle timeout on the streaming answer path.
+# host relay on the Kind gateway. No short idle timeout on the streaming answer path (3600 s).
 apiVersion: v1
 kind: ConfigMap
 metadata: {name: agent-relay, namespace: @APP_NS@}

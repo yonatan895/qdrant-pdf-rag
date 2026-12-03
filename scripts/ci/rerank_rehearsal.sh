@@ -48,7 +48,8 @@ in_agent degraded --scope-json "$SCOPE"
 set_fault healthy
 in_agent recovered --scope-json "$SCOPE"
 
-# 5. Rerank off for the same query: no stand-in call; the order is the stand-in's scores alone.
+# 5. Rerank off for the same query: no stand-in call, same candidates and fusion scores; the
+#    on/off order difference comes from the stand-in's scores alone.
 kubectl -n "$NS" set env deploy/rag-agent RERANK_ENABLED=false
 kubectl -n "$NS" rollout status deploy/rag-agent --timeout=300s
 in_agent off

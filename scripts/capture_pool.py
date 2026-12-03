@@ -19,7 +19,7 @@ from typing import Any
 
 REPO = Path(__file__).resolve().parents[1]
 if str(REPO / "scripts") not in sys.path:
-    # venue must import both when run as a script and when imported as scripts.capture_pool
+    # No import in this module needs scripts/ on sys.path (the venue checks live in mainframe_rag.eval.datasets).
     sys.path.insert(0, str(REPO / "scripts"))
 
 from mainframe_rag.eval.datasets import (
@@ -316,7 +316,7 @@ def capture_query(
     ce_scored = False
     ce_depth = min(prefetch_limit, CE_DEPTH_MAX)
     if score_ce and rerank_active and active_reranker is not None:
-        # Score the whole prefetched union (a superset of every replayable fusion subset), against the
+        # Score the prefetched union down to ce_depth per leg (a superset of every replayable fusion subset), against the
         # acronym-expanded question as rerank does; fusing here would truncate under placeholder weights.
         seen: dict[str, Any] = {}
         for leg in legs:

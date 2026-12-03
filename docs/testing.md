@@ -558,7 +558,9 @@ green runs are not current evidence.
 `tests/specs/` holds explicit-state models of hidden state machines, checked
 exhaustively and against real-code traces; its `__init__.py` owns the practice. A change
 to a modelled machine updates its model, Broken flags and tests in the same PR;
-a violation the model finds on main is reported, not fixed in the model.
+a violation the model finds on main is reported, not fixed in the model. Broken
+flags and expected violations describe the defect and its fix in words; issue,
+PR and commit references go in the PR body only.
 
 <a id="helm-coverage"></a>
 ## Helm deployment coverage

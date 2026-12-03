@@ -1863,10 +1863,9 @@ def test_a_retiring_tombstone_on_the_serving_build_recovers_as_documented_on_rea
 
 
 def test_document_completion_conforms_to_the_model_on_real_server(qdrant_url, tmp_path, monkeypatch):
-    """The per-document completion traces on the pinned server, recorded by
-    tests/specs/completion_conformance.py: an edit and its cutover, a crash
-    after the lineage delete and the reruns that recover, then a dry run and
-    the ordinary runs that still replace the published revision."""
+    """Traces recorded by tests/specs/completion_conformance.py: an edit and its
+    cutover, a crash after the lineage delete and the recovering reruns, then a
+    dry run and the ordinary runs that still replace the published revision."""
     from concurrent.futures import ThreadPoolExecutor
 
     from qdrant_client import QdrantClient

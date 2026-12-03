@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Supervised loopback `kubectl port-forward` to a namespaced Service (#751).
+"""Supervised loopback `kubectl port-forward` to a namespaced Service.
 
 Binds 127.0.0.1 only and restarts kubectl with bounded backoff when it exits or hangs.
 Clients go through a relay: via port-forward a client never sees Qdrant close an idle keep-alive (5 s),
@@ -210,7 +210,8 @@ class Supervisor:
     def run(self) -> int:
         a = self.args
         listener = socket.socket()
-        # Relay-side closes leave TIME_WAIT; a prompt restart must still bind.
+        # Relay-side closes leave TIME_WAIT; a prompt restart must still bind. Linux still refuses a
+        # port another socket is listening on, so an occupied port is still refused.
         listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             listener.bind(("127.0.0.1", a.local_port))

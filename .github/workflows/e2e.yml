@@ -715,7 +715,7 @@ jobs:
           /usr/local/bin/kubectl get storageclass local-path
 
       # Everything that needs the public network finishes before the boundary closes; only
-      # bundle images may be pulled afterwards. In a real gap these are the platform's.
+      # bundle images may be pulled afterwards. In a real gap the platform provides these stand-ins.
       - name: Rehearsal platform stand-ins (public images, before the boundary)
         run: |
           export PATH="/usr/local/bin:$PATH"
@@ -749,7 +749,7 @@ jobs:
           sh rehearsal-infra/scripts/openwebui/acceptance.sh images
 
       # Open WebUI and its proxy arrive from the bundle via airgap:load. The chart renders
-      # https://<OPENWEBUI_HOST> with no port, so the browser stand-in must bind 127.0.0.1:443.
+      # https://<OPENWEBUI_HOST> with no port, so the router stand-in's forward must bind 127.0.0.1:443.
       - name: Open WebUI operator lane stand-in images (public images, before the boundary)
         if: matrix.lane == 'openwebui-operator'
         env:
@@ -765,7 +765,8 @@ jobs:
           sh rehearsal-infra/scripts/openwebui/acceptance.sh operator images
 
       # From here the shipped operator flow runs under a kernel-enforced block (outside it: the
-      # runner agent, Docker daemon and DNS, steps above, teardown below). Nothing is mocked.
+      # runner agent, Docker daemon and DNS, steps above, teardown below). No probe is mocked: each is a
+      # real connect() the packet filter must reject.
       - name: Close the network boundary (block public egress, prove it)
         run: |
           export PATH="/usr/local/bin:$PATH"

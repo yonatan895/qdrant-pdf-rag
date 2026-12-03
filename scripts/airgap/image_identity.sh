@@ -1,5 +1,5 @@
 #!/bin/sh
-# Image identity helpers, sourced after common.sh by pack/load/deploy/ingest. Identity is
+# Image identity helpers, sourced after common.sh by pack/load/deploy/ingest/generations. Identity is
 # the per-role CONFIG digest in the signed MANIFEST: registries may re-serialize manifests
 # (docs/deploy.md, "Image identity across archive and registry formats"). The Qdrant chart
 # cannot take a digest (it appends -unprivileged to the tag), so its pods are checked after rollout.

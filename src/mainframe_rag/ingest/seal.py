@@ -1,6 +1,7 @@
 """Stored-content certificate for immutable builds; never an authorization grant.
-The caller holds the target writer lock; the digest covers every payload and vector,
-excluding only the control collection's own publication receipt (self-reference)."""
+Publication captures it under the target writer lock (read-only verifiers may not); the
+digest covers every payload and vector, excluding only the control collection's own
+publication receipt (self-reference)."""
 
 from __future__ import annotations
 
@@ -36,7 +37,8 @@ def decode_content_seal(value: object) -> dict:
 
 
 def _json(value: Any) -> bytes:
-    # Exact bytes: no normalization, rounding, sorting or omission; NaN/Infinity invalid.
+    # Exact bytes: no normalization, rounding, list sorting or omission (keys are sorted);
+    # NaN/Infinity invalid.
     return json.dumps(value, sort_keys=True, separators=(",", ":"),
                       ensure_ascii=True, allow_nan=False).encode("utf-8")
 

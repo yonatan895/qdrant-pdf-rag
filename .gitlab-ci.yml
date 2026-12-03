@@ -6,8 +6,9 @@
 # Intentional differences from GitHub: 4 unit shards (not 8), lane selection for
 # branch pipelines, the `gate`/`wip` runner tags, the dev kit image with Task and
 # Helm used in place, no Docker-driven sim tests, and hygiene on markdown-only
-# changes. Timeouts are GitHub's scaled by the parallelism GitLab lacks. Job
-# scripts run under bash (errexit, pipefail) where GitHub's sh is dash.
+# changes. Each timeout is at most GitHub's scaled by the parallelism GitLab lacks.
+# Job scripts run under bash (errexit, pipefail) and the kit's sh is bash in POSIX
+# mode, where GitHub's is dash; the parity test runs the steps under both.
 #
 # Pipelines (GitLab 17.0 or later):
 #   Merge request and tag pipelines run every lane on `gate`. A draft merge
@@ -30,8 +31,8 @@
 #   CI_RUNNER_TAG         optional: one tag for every pipeline (single-runner sites only).
 #   Retired: CI_HELM_ARCHIVE is refused; PIP_FIND_LINKS and PIP_INDEX_URL are ignored.
 #
-# Air-gap contract: no route to pypi.org, Docker Hub or GitHub; jobs fail closed on
-# any image but the kit and on Task or Helm bytes off their pins. No internal
+# Air-gap contract: no route to pypi.org, Docker Hub or GitHub; the Python jobs fail
+# closed on any image but the kit and on Task or Helm bytes off their pins. No internal
 # hostnames, URLs or tokens here. No deploy jobs: the connected E2E lives in
 # .github/workflows/e2e.yml and air-gap deploys run by hand (scripts/airgap/*.sh).
 workflow:
@@ -165,7 +166,7 @@ hygiene:
         exit 1
       fi
 
-# Same duration-balanced layout as GitHub's 8 shards (scripts/unit_evidence.py).
+# 4 shards from the duration-balanced layout GitHub runs with 8 (scripts/unit_evidence.py).
 # `python -m pytest` puts the checkout on sys.path for the tests.ci_shard plugin.
 test:
   timeout: 30m

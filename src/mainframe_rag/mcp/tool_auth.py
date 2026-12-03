@@ -103,7 +103,8 @@ def _https(name: str, value: object) -> None:
 class GatewayAuthConfig:
     """Per-gateway verification policy: exactly one JWKS source (https `jwks_url` or
     pinned `jwks_file`). Empty `allowed_groups` denies every caller; an `aud` naming
-    `audience` or any `accepted_audiences` passes unless `require_single_audience`."""
+    `audience` or any `accepted_audiences` passes, but `require_single_audience` refuses
+    an `aud` list of more than one entry."""
 
     gateway: str
     issuer: str

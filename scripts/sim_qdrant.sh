@@ -2,7 +2,7 @@
 # Pinned sim-Qdrant lifecycle owner shared by `task local:qdrant:up|down` and run_local_stack.sh;
 # runner-free, so no script -> Task -> script cycle:
 #   SIM_CONTAINER=qdrant-sim SIM_PORT=6333 sh scripts/sim_qdrant.sh up|down
-# Unset SIM_CONTAINER/SIM_PORT select defaults; an explicit empty value fails closed (docs/task-runner.md).
+# Unset SIM_CONTAINER/SIM_PORT select defaults; an explicit empty value fails closed (exit 2).
 # PY: interpreter for scripts/qdrant_pin.py (default python3). SIM_QDRANT_VOLUME: optional Docker
 # volume at /qdrant/storage so data survives down/up.
 set -eu

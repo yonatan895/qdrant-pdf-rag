@@ -199,6 +199,8 @@ spec:
               value: "false"
             # Answers only through the agent (V2): no model connections, no
             # user tools, the Pipe Function is the only extension.
+            {{- /* Team tools (below) add one connection and their tool servers,
+            for Team models only; a template comment keeps the default render unchanged. */}}
             - name: ENABLE_OPENAI_API
               value: {{ ternary "true" "false" (not (empty $teamGateways)) | quote }}
             - name: ENABLE_OLLAMA_API
@@ -385,8 +387,8 @@ spec:
               value: "false"
             - name: JWT_EXPIRES_IN
               value: 8h
-            # v0.13.x refresh-token sessions default to 90 days idle; the proxy refuses
-            # their API and this caps any such session at 8 h as a second layer.
+            # v0.13.x refresh-token sessions (/api/v1/auths/sessions): the proxy refuses
+            # their API; as a second layer the chart also sets this to 8h, like JWT_EXPIRES_IN.
             - name: SESSION_EXPIRES_IN
               value: 8h
             - name: OPENID_PROVIDER_URL

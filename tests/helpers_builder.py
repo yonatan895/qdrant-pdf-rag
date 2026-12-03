@@ -1,7 +1,8 @@
 """Builder seam for the ingest suites, which assert on a fixed collection, not an alias.
 
-Keeps `main()`, `_dispatch` and `_run_publish` real and replaces only `_run_publish_locked`
-with a `_StagingBuild`; staging, verification and cutover belong to test_ingest_publish.py.
+Keeps `main()`, `_dispatch` and `_run_publish` real and replaces only `_run_publish_locked`, so
+`_run_impl` builds the configured collection through a `_StagingBuild`; staging resolution,
+verification and cutover belong to test_ingest_publish.py.
 """
 
 from __future__ import annotations

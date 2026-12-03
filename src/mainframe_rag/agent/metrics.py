@@ -126,12 +126,12 @@ def create_instruments(meter: Meter | None = None) -> Instruments:
         feedback_ratings=meter.create_counter(
             "rag.feedback.ratings",
             description=("Accepted console rating submissions (re-ratings included; the store keeps the "
-                         "latest per answer) by rating, reason, endpoint and answer state (issue #780)"),
+                         "latest per answer) by rating, reason, endpoint and answer state"),
             unit="1",
         ),
         feedback_records=meter.create_counter(
             "rag.feedback.records",
-            description="Answer records sent to the feedback store, by outcome (issue #780)",
+            description="Answer records sent to the feedback store, by outcome",
             unit="1",
         ),
     )
@@ -213,8 +213,8 @@ FEEDBACK_RECORD_OUTCOMES = ("recorded", "duplicate", "dropped", "failed")
 def record_feedback_rating(
     rating: str, reasons: list[str], *, endpoint: str, verification_state: str | None
 ) -> None:
-    """One rating submission, one count per reason; re-ratings count again (the store
-    is the authority on rated answers). Unknown values fall to `unknown`."""
+    """One rating submission, one count per known reason (`none` if none); re-ratings count
+    again (the store is the authority on rated answers). Other unknown labels fall to `unknown`."""
     instruments = _instruments
     if instruments is None:
         return

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Replica-placement acceptance command (issue #360).
+"""Replica-placement acceptance command.
 
 Read-only verification of ACTUAL per-shard replica placement for every
 durable collection the active generation needs — the alias-resolved

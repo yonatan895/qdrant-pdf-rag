@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Disposable multi-peer Qdrant fixture (issue #360).
+"""Disposable multi-peer Qdrant fixture.
 
 Starts the pinned Qdrant image as a three-peer cluster on loopback with
 separate storage, for the placement/node-loss acceptance exercises. This is

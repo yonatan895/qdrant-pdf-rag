@@ -1,4 +1,4 @@
-# Private release archive (#1118, decision D5): the newest site releases as
+# Private release archive: the newest site releases as
 # private GHCR OCI artifacts, pinned by digest. Written only by
 # scripts/release_archive.py; contract in docs/deploy.md#release-archive.
 # Repository: ghcr.io/yonatan895/qdrant-pdf-rag-release-archive

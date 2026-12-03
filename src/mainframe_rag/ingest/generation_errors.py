@@ -15,4 +15,4 @@ class Refused(Exception):
 
 
 class Unreadable(Exception):
-    """Qdrant or a peer could not be read (exit 3); fixed text only."""
+    """A read, or a write or delete readback, could not be confirmed (exit 3); fixed text only."""

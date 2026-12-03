@@ -414,7 +414,8 @@ def _tombstone(state: str, build_id: str = BUILD_A, physical: str = PHYSICAL_A) 
     return record
 
 
-# Stored states of a data disposal stopped after each step (docs/ingest.md, S1-S5).
+# Stored states after each disposal step (docs/ingest.md S1-S5); S3 only deletes snapshots,
+# so a reader meets the S2 state there.
 def _after_s1(qd):  # tombstone written; both immutable aliases still resolve
     qd.collections[CONTROL_A][tombstone_point_id(CONTROL_A)] = _tombstone("retiring")
 
