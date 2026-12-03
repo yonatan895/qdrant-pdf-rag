@@ -294,8 +294,8 @@ jobs:
           echo "ingest=ghcr.io/${OWNER_LC}/qdrant-pdf-rag-ingest:$GITHUB_SHA" >> "$GITHUB_OUTPUT"
           echo "agent=ghcr.io/${OWNER_LC}/qdrant-pdf-rag-agent:$GITHUB_SHA" >> "$GITHUB_OUTPUT"
 
-  # Packs the bundle and every recorded-digest pinned image (including the authenticated Red Hat
-  # oauth-proxy sidecar) plus the transfer certificate into a workflow artifact.
+  # Packs the bundle and every recorded-digest pinned image plus the transfer certificate into a
+  # workflow artifact. No pinned image needs a Red Hat registry login.
   airgap-package:
     concurrency:
       group: airgap-package-${{ github.ref || github.run_id }}
@@ -335,18 +335,6 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: echo "$GITHUB_TOKEN" | skopeo login ghcr.io -u "${{ github.actor }}" --password-stdin
-
-      - name: Log in to Red Hat registry
-        env:
-          REDHAT_REGISTRY_USER: ${{ secrets.REDHAT_REGISTRY_USER }}
-          REDHAT_REGISTRY_PASSWORD: ${{ secrets.REDHAT_REGISTRY_PASSWORD }}
-        run: |
-          if [ -z "$REDHAT_REGISTRY_USER" ] || [ -z "$REDHAT_REGISTRY_PASSWORD" ]; then
-            echo "::error::REDHAT_REGISTRY_USER and REDHAT_REGISTRY_PASSWORD are required to package the pinned OAuth image"
-            exit 1
-          fi
-          printf '%s' "$REDHAT_REGISTRY_PASSWORD" | skopeo login registry.redhat.io \
-            --username "$REDHAT_REGISTRY_USER" --password-stdin
 
       - name: airgap-pack
         env:
