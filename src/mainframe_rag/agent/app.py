@@ -851,6 +851,13 @@ def _zos_fields(request: Request, output: AnswerCoreOutput) -> dict:
     return fields
 
 
+def _research_fields(request: Request) -> dict:
+    """`research_searches` on a research turn (ADR-0013 D8: a count, never query text);
+    empty on every other turn, so those keep their response keys."""
+    searches = getattr(request.state, "research_searches", None)
+    return {"research_searches": searches} if isinstance(searches, int) else {}
+
+
 def _json_with(response: Response | None, body: BaseModel, extra: dict):
     """`body` unchanged, or with `extra` merged into its JSON when there is
     any (the injected response's Server-Timing header is kept)."""
@@ -2616,7 +2623,8 @@ def _chat_final_frames(
     request_id = owner.request.state.request_id
     if not output.hits:
         yield format_openai_chunk(chat_id, llm_model, delta_content=output.answer)
-        extra_meta = {**_answer_metadata(output, hits=[]), **_zos_fields(owner.request, output)}
+        extra_meta = {**_answer_metadata(output, hits=[]), **_zos_fields(owner.request, output),
+                      **_research_fields(owner.request)}
         if images is not None:
             extra_meta.update(images.final_fields())
         root_span.set_attributes({"rag.query_kind": kind, "rag.hits": 0})
@@ -2633,7 +2641,7 @@ def _chat_final_frames(
         yield format_openai_chunk(chat_id, llm_model, delta_content=cites_delta)
 
     extra_meta = {**_answer_metadata(output, hits=[h.model_dump() for h in output.hits]),
-                  **_zos_fields(owner.request, output)}
+                  **_zos_fields(owner.request, output), **_research_fields(owner.request)}
     if images is not None:
         extra_meta.update(images.final_fields())
     _record_answered(owner, "chat", kind, output, llm_model)
@@ -2716,6 +2724,8 @@ async def prepare_chat_core(
     core_input.query_kind = found.kind
     core_input.timings = found.timings
     core_input.search_query = plan.search_text
+    if found.research_searches is not None:
+        owner.request.state.research_searches = found.research_searches
     return core_input, deps, llm_model
 
 
@@ -2807,7 +2817,7 @@ async def _chat_response(req, response, owner):
                 usage=TokenUsage(),
                 hits=[],
                 **_answer_metadata(output),
-            ), _zos_fields(owner.request, output))
+            ), {**_zos_fields(owner.request, output), **_research_fields(owner.request)})
 
         content = output.answer
         # parse_answer moves script fences into `script`; buffered chat clients read only content,
@@ -2838,7 +2848,7 @@ async def _chat_response(req, response, owner):
             usage=output.usage,
             hits=output.hits,
             **_answer_metadata(output),
-        ), _zos_fields(owner.request, output))
+        ), {**_zos_fields(owner.request, output), **_research_fields(owner.request)})
 
     chat_id = f"chatcmpl-{request_id}"
     # A research-mode stream is the opted-in operation while the switch is on. Its search and

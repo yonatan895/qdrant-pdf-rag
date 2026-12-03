@@ -21,6 +21,8 @@ class RetrievalResult:
     hits: list[SearchHit]
     kind: str
     timings: dict[str, int]
+    # Searches the research stage made (first retrieval included); None when it did not run.
+    research_searches: int | None = None
 
 
 class Retriever(Protocol):

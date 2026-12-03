@@ -2540,6 +2540,34 @@ Nothing is uploaded or stored, and E1 adds no route. A paste in a saved chat sti
   environment applies at every start, and an admin-UI edit lasts only until the next restart
   (ADR-0007 C1).
 
+<a id="owui-research-mode"></a>
+**Research mode (ADR-0013 D5).** Off by default. One `airgap.env` line,
+`RESEARCH_MODE_ENABLED=true` (chart `models.reasoning.researchModeEnabled`), sets both sides:
+the agent's `RESEARCH_MODE_ENABLED` (its bounded follow-up searches, [agent
+contract](agent.md#research-mode)) and, with Open WebUI on, `RAG_RESEARCH_MODE=true` on the
+Open WebUI pod, which makes the docs Pipe list one more entry, `mainframe_rag_docs.research`
+"Rosetta – research", after the answer depths. Unset (the default) renders no variable on either
+side, so manifests and every Pipe request are unchanged; an explicit `false` renders the agent
+variable as `"false"` and leaves the Open WebUI objects exactly as unset does.
+- **Before turning it on.** A site pilot is opt-in use, not measurement: it needs the stand-in
+  run that shows the bounds hold and trap and abstain behaviour are unchanged (ADR-0013 point 9).
+  The agent refuses to start unless `REQUEST_DEADLINE_S` is above zero and its stage budget plus
+  one search's per-leg timeouts stays below it; the chart's 270 s passes with the defaults.
+- **Grant the entry.** Open WebUI shows a model only with its own read grant: after the deploy an
+  admin grants `mainframe_rag_docs.research` to the docs group, as for the depth entries
+  ([answer depth](#owui-answer-depth)). Model settings as for the other entries: no tools, no
+  knowledge, `citations` on.
+- **What users see.** The entry answers at the standard depth. The final status adds "Research
+  mode: N searches" (the agent's count, first search included); the follow-up queries are never
+  shown. If the agent's switch is off while the entry is listed (rollout skew, a hand-set
+  environment), the user gets the fixed "Research mode is not available in this deployment" text,
+  never an ordinary answer. The wording is pending maintainer approval.
+- **Turning it off.** Remove the line (or set `false`) and re-run `airgap:deploy`. The entry
+  disappears. A chat that names it falls back to `DEFAULT_MODELS` on opening (v0.13.4
+  `Chat.svelte` `loadChat`; source reading, not yet observed live), so its next message is an
+  ordinary answer under the default entry (ADR-0013 point 13 accepts this fallback). The grant row
+  stays unused.
+
 **Patch policy and advisory switch-off (ADR-0007 P1).** The maintainer owns patching. Agents
 prepare a monthly import of the latest upstream release as a dedicated pin-bump PR, carrying the
 base and derived digests, the licence record, the re-run of every ADR-0007 condition, and an
