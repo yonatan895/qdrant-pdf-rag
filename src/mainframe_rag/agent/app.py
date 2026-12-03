@@ -128,6 +128,8 @@ from mainframe_rag.agent.request_text import BoundedRequestText
 from mainframe_rag.agent.resources import AgentResources
 from mainframe_rag.agent.serving import ServingGate, ServingGeneration
 from mainframe_rag.agent.sse import (
+    KEEPALIVE_FRAME,
+    KEEPALIVE_INTERVAL_S,
     MODEL_TIMEOUT_CODE,
     MODEL_TIMEOUT_MESSAGE,
     SSE_ERROR_CODE,
@@ -137,6 +139,7 @@ from mainframe_rag.agent.sse import (
     format_openai_chunk,
     format_openai_done,
     format_openai_error,
+    format_openai_progress,
     format_sse_event,
     output_final_payload,
 )
@@ -236,6 +239,10 @@ class _RequestSpan:
         self.deadline_s: float | None = None
         self.deadline_terminal = False
         self.terminal_delivery_until: float | None = None
+        # Keepalive window of an opted-in stream: it closes at the first answer token, the
+        # final or error frames, or a producer deadline.
+        self.answer_started = False
+        self.stream_terminal = False
 
     def remaining(self) -> float | None:
         """Seconds left of the total request deadline (None = no deadline;
@@ -282,11 +289,16 @@ class _RequestSpan:
             log.warning(json_log(request_id, self.endpoint, outcome="client_disconnect"))
             _record_endpoint(self.request, self.endpoint, "client_disconnect", self.started)
 
-    def stream(self, source, *, query_class="unknown", hits=None, **kwargs):
+    def stream(self, source, *, query_class="unknown", hits=None, progress=False, **kwargs):
+        """The SSE response. `progress` (an opted-in chat stream) adds the keepalive and takes
+        the operation deadline from here on; without it the response is today's, byte for byte."""
         response = _RequestStreamingResponse(_SpanStream(source, self), **kwargs)
         self.query_class = query_class
         self.hits = hits
         self.streaming = True
+        if progress:
+            response.keepalive = True
+            self.deadline_s = _stream_deadline_s(progress=True)
         return response
 
 
@@ -330,7 +342,70 @@ class _SpanStream:
                         self.owner.end()
 
 
+class _KeepaliveSend:
+    """An opted-in stream's ASGI send, serialized with an idle ticker: after KEEPALIVE_INTERVAL_S
+    without a body send it sends one KEEPALIVE_FRAME, from the headers until the first answer
+    token, the terminal frames, a producer deadline or the closing body. Comments go through the
+    same bounded send, so they never extend the deadline, and never add an event or content."""
+
+    _BODY = KEEPALIVE_FRAME.encode()
+
+    def __init__(self, send, owner: _RequestSpan) -> None:
+        self._send = send
+        self._owner = owner
+        self._lock = asyncio.Lock()
+        self._last: float | None = None  # loop time of the last completed send
+        self._closed = False
+
+    def _done(self) -> bool:
+        owner = self._owner
+        return (self._closed or owner.answer_started or owner.stream_terminal
+                or owner.deadline_terminal)
+
+    async def send(self, message) -> None:
+        async with self._lock:
+            if message["type"] == "http.response.body" and not message.get("more_body", False):
+                self._closed = True
+            await self._send(message)
+            self._last = asyncio.get_running_loop().time()
+
+    async def tick(self) -> None:
+        loop = asyncio.get_running_loop()
+        while not self._done():
+            last = self._last
+            due = KEEPALIVE_INTERVAL_S if last is None else last + KEEPALIVE_INTERVAL_S - loop.time()
+            if due > 0:
+                await asyncio.sleep(due)
+                continue
+            async with self._lock:
+                last = self._last
+                if self._done() or last is None or loop.time() - last < KEEPALIVE_INTERVAL_S:
+                    continue
+                try:
+                    await self._send(
+                        {"type": "http.response.body", "body": self._BODY, "more_body": True}
+                    )
+                except Exception as exc:  # noqa: BLE001 — a comment carries no data
+                    # The main path meets the same transport fault or deadline on its next send.
+                    log.info(json_log(
+                        getattr(self._owner.request.state, "request_id", "unknown"),
+                        "stream_keepalive_stopped", error=error_type(exc),
+                    ))
+                    return
+                self._last = loop.time()
+
+
+async def _stop_ticker(ticker: asyncio.Task) -> None:
+    """Cancel the keepalive ticker and wait (bounded, shielded) until it has ended."""
+    ticker.cancel()
+    with anyio.move_on_after(1.0, shield=True):
+        await asyncio.wait({ticker})
+
+
 class _RequestStreamingResponse(StreamingResponse):
+    # Set by _RequestSpan.stream for an opted-in stream only.
+    keepalive = False
+
     async def stream_response(self, send):
         owner = self.body_iterator.owner
 
@@ -351,8 +426,16 @@ class _RequestStreamingResponse(StreamingResponse):
                     raise RequestDeadlineExceeded from exc
                 raise
 
+        sender, ticker = bounded_send, None
+        if self.keepalive:
+            channel = _KeepaliveSend(bounded_send, owner)
+            sender, ticker = channel.send, asyncio.create_task(channel.tick())
         try:
-            await super().stream_response(bounded_send)
+            try:
+                await super().stream_response(sender)
+            finally:
+                if ticker is not None:
+                    await _stop_ticker(ticker)
         except RequestDeadlineExceeded as exc:
             if not getattr(owner.request.state, "red_recorded", False):
                 with use_span(owner.span, end_on_exit=False):
@@ -490,6 +573,14 @@ _DEADLINE_EXCEEDED = "request deadline exceeded"
 class RequestDeadlineExceeded(Exception):
     """The total request deadline expired mid-stream (headers already sent):
     the SSE route turns it into its terminal error frame."""
+
+
+def _stream_deadline_s(*, progress: bool) -> float | None:
+    """Total budget, from handler entry, of a stream once it opens (None = no deadline): an
+    opted-in progress stream's own operation deadline when set, else the request deadline."""
+    if progress and settings.chat_stream_progress_deadline_s > 0:
+        return settings.chat_stream_progress_deadline_s
+    return settings.request_deadline_s or None
 
 
 async def _admit(owner: _RequestSpan) -> None:
@@ -1178,6 +1269,10 @@ class ChatRequest(BoundedRequestText):
     # Research mode opt-in (ADR-0013, /v1/chat* only); null is absent; any boolean while
     # RESEARCH_MODE_ENABLED is off is a 422 before retrieval.
     research_mode: StrictBool | None = None
+    # Stream progress opt-in (streaming /v1/chat* only): keepalive comments until the first
+    # answer token and closed-vocabulary progress frames; null is absent; any boolean while
+    # CHAT_STREAM_PROGRESS_ENABLED is off, or true on a buffered request, is a 422.
+    stream_progress: StrictBool | None = None
     # Validated images of the latest user message; a content list is a 422 with images off.
     _images: tuple[TurnImage, ...] = PrivateAttr(default=())
 
@@ -1956,6 +2051,19 @@ def require_offered_effort(effort: ReasoningEffort | None) -> None:
         )
 
 
+def require_stream_progress(requested: bool | None, stream: bool) -> None:
+    """Refuse `stream_progress` while CHAT_STREAM_PROGRESS_ENABLED is off, and on a buffered
+    request, before any retrieval or model call; null is absent."""
+    if requested is None:
+        return
+    if not settings.chat_stream_progress_enabled:
+        raise AppError(
+            422, "stream_progress_disabled", "stream progress is not enabled on this deployment"
+        )
+    if requested and not stream:
+        raise AppError(422, "invalid_request", "request body failed validation")
+
+
 def require_research_mode(requested: bool | None) -> None:
     """Refuse `research_mode` while RESEARCH_MODE_ENABLED is off (ADR-0013), before any
     retrieval or model call."""
@@ -2162,21 +2270,30 @@ async def _stream_answer_core(
     token_frame: Callable[[str], str],
     final_frames: Callable[[AnswerCoreOutput], Iterator[str]],
     error_frames: Callable[[str, str], Iterable[str]],
+    opening_frames: Iterable[str] = (),
 ) -> AsyncIterator[str]:
-    """The one SSE generator behind /v1/answer and /v1/chat; the route supplies the wire frames.
-    Closed before a final or error frame, the turn is recorded as generation_incomplete."""
+    """The one SSE generator behind /v1/answer and /v1/chat; the route supplies the wire frames
+    (`opening_frames`: an opted-in chat's progress). Closed before a final or error frame, the
+    turn is recorded as generation_incomplete."""
+    for frame in opening_frames:
+        yield frame
     core_events = execute_answer_core_stream(core_input, deps, parent_span=owner.span)
     bounded = _deadline_iter(owner, core_events)
     try:
         async for item in bounded:
             if item["type"] == "token":
                 delta = item["delta"]
+                if item.get("ttft_ms") is not None:
+                    # A model token (the read notice carries none): the keepalive window closes.
+                    owner.answer_started = True
                 if delta:
                     yield token_frame(delta)
             elif item["type"] == "final":
+                owner.stream_terminal = True
                 for frame in final_frames(item["output"]):
                     yield frame
     except Exception as exc:  # noqa: BLE001 — streaming SSE generator traps upstream error
+        owner.stream_terminal = True
         _record_stream_failure(owner, endpoint, action, kind, hit_count, exc)
         for frame in error_frames(*stream_error_fields(exc)):
             yield frame
@@ -2667,6 +2784,7 @@ async def _chat_response(req, response, owner):
               else settings.reasoning_depth_effort(req.reasoning_depth))
     require_offered_effort(effort)
     require_research_mode(req.research_mode)
+    require_stream_progress(req.stream_progress, req.stream)
     core_input, deps, llm_model = await prepare_chat_core(
         owner,
         req.messages,
@@ -2748,11 +2866,18 @@ async def _chat_response(req, response, owner):
         ), _zos_fields(owner.request, output))
 
     chat_id = f"chatcmpl-{request_id}"
+    progress = bool(req.stream_progress)
+    # The first retrieval ran before the headers; the answer call is next.
+    opening = (
+        format_openai_progress(chat_id, llm_model, 1, "manuals_search", "done"),
+        format_openai_progress(chat_id, llm_model, 2, "answering", "started"),
+    ) if progress else ()
     return owner.stream(
         _stream_answer_core(
             core_input,
             deps,
             owner,
+            opening_frames=opening,
             endpoint="chat",
             action="chat_stream",
             kind=kind,
@@ -2767,6 +2892,7 @@ async def _chat_response(req, response, owner):
         ),
         query_class=kind,
         hits=len(hits),
+        progress=progress,
         media_type="text/event-stream",
     )
 

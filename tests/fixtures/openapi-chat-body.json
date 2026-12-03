@@ -1,5 +1,5 @@
 {
- "_comment": "/openapi.json for the /v1/chat* request body as published before #1352 (origin/main c243d1c2); tests/test_request_bounds.py pins it.",
+ "_comment": "/openapi.json for the /v1/chat* request body; tests/test_request_bounds.py pins it.",
  "operations": {
   "/v1/chat": {
    "422": {
@@ -178,6 +178,17 @@
      "default": false,
      "title": "Stream",
      "type": "boolean"
+    },
+    "stream_progress": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "title": "Stream Progress"
     },
     "temperature": {
      "anyOf": [

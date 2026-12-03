@@ -23,6 +23,12 @@ SSE_ERROR_MESSAGE = "stream failed"
 # The model leg exceeded `answer_timeout_s`: same code on JSON (504) and on an open stream.
 MODEL_TIMEOUT_CODE = "model_timeout"
 MODEL_TIMEOUT_MESSAGE = "model response timed out"
+# An SSE comment line: every SSE client ignores a line that starts with ":" (the event-stream
+# grammar), so it gives idle-limited hops traffic without adding an event or any content.
+KEEPALIVE_FRAME = ": keepalive\n\n"
+# Seconds without a frame on an open stream before the agent sends KEEPALIVE_FRAME: below the
+# smallest idle limit a hop on the supported path falls back to (the OpenShift router's 30 s).
+KEEPALIVE_INTERVAL_S = 15.0
 
 
 def format_sse_event(name: str, payload: dict[str, Any]) -> str:
@@ -130,6 +136,28 @@ def format_openai_chunk(
         "created": int(time.time()),
         "model": model,
         "choices": [choice],
+    }
+    return f"data: {json.dumps(payload, allow_nan=False)}\n\n"
+
+
+# Progress of an opted-in chat stream: closed vocabularies, so a frame never carries a name, a
+# query, an argument or model text.
+PROGRESS_KINDS = ("planning", "source_read", "manuals_search", "answering")
+PROGRESS_STATES = ("started", "done")
+
+
+def format_openai_progress(request_id: str, model: str, step: int, kind: str, state: str) -> str:
+    """One progress frame: an OpenAI chunk with empty `choices` (no content, no finish) and one
+    `progress` object; anything outside the closed vocabularies is a programming error."""
+    if type(step) is not int or step < 1 or kind not in PROGRESS_KINDS or state not in PROGRESS_STATES:
+        raise ValueError("progress outside the closed vocabulary")
+    payload = {
+        "id": request_id,
+        "object": "chat.completion.chunk",
+        "created": int(time.time()),
+        "model": model,
+        "choices": [],
+        "progress": {"step": step, "kind": kind, "state": state},
     }
     return f"data: {json.dumps(payload, allow_nan=False)}\n\n"
 
