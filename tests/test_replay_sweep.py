@@ -214,7 +214,6 @@ def test_join_headings_refuses_a_moved_physical_page():
 
 
 def _fusion_record(dense, sparse, text="q", kind="nl"):
-    """One leg with explicit dense/BM25 lists; every chunk is its own doc."""
     legs = [{"effective_text": text, "dense": [_cp(p, p) for p in dense], "sparse": [_cp(p, p) for p in sparse]}]
     return legs_to_record(text, kind, legs, {}, {"depth": 200})
 
@@ -230,9 +229,8 @@ def test_replay_rrf_k_override_reaches_fusion():
 
 
 def test_replay_sparse_weight_overrides_follow_the_leg_kind():
-    """An NL leg ties dense and BM25 rank 1 at (1, 1); doubling the NL sparse
-    weight lifts the BM25 hit. Identifier legs keep (1, 3) unless their own
-    override applies, and the NL override never touches them."""
+    # An NL leg ties dense and BM25 rank 1 at (1, 1); identifier legs keep (1, 3)
+    # unless their own override applies.
     nl = _fusion_record(["a"], ["b"])
     assert replay_record(nl, SweepConfig(label="p"), _settings())[0].chunk_id == "a"
     assert replay_record(nl, SweepConfig(label="w", sparse_weight_nl=2.0), _settings())[0].chunk_id == "b"
@@ -314,7 +312,6 @@ def test_rerank_grid_depth_bounds_which_candidates_the_cross_encoder_can_promote
 
 
 def test_rerank_grid_without_ce_scored_pools_warns_with_a_fixed_message(capsys):
-    """A rerank grid over pools with no CE scores replays RRF-only; say so."""
     from scripts.replay_sweep import NO_CE_SCORED_WARNING, warn_if_no_ce_scored
 
     plain = _record(["a", "b"])
@@ -370,8 +367,7 @@ def test_replay_schema_rejects_corrupt_capture(rows):
 
 
 def _sweep_result(label: str, failures: int | None = None, skipped: str | None = None) -> dict:
-    """One config's result exactly as ``run_config`` shapes it: a scored row
-    carries ``failures``; a skipped row reports the reason and no counts."""
+    """Shaped as ``run_config`` returns it: a skipped row has a reason and no counts."""
     if skipped is not None:
         return {"label": label, "scoring": "doc", "skipped": skipped}
     return {"label": label, "scoring": "doc", "failures": failures, "unmatched": 0, **summarize([]), "rows": []}
@@ -379,8 +375,7 @@ def _sweep_result(label: str, failures: int | None = None, skipped: str | None =
 
 @pytest.fixture
 def sweep_cli(tmp_path, monkeypatch):
-    """Drives ``main()`` for real with the dataset loading and scoring stubbed,
-    so the exit code comes from ``main()``'s own tally of the results it was given."""
+    """Real ``main()`` with loading and scoring stubbed: the exit code is main's own tally."""
 
     def run(results: list[dict]) -> int:
         pools = tmp_path / "pools.jsonl"
@@ -412,9 +407,7 @@ def test_main_exits_0_when_configs_only_skipped(sweep_cli) -> None:
 
 
 def test_main_exits_1_over_a_captured_error_row_and_still_reports(tmp_path, monkeypatch, capsys):
-    """End to end over a real pools file: ``run_config`` counts the captured
-    error row, so ``main`` exits 1, and the table and ``--json`` still cover
-    every config (the exit code adds a signal, it withholds no artefact)."""
+    # The exit code adds a signal; it withholds no artefact.
     monkeypatch.delenv("VENUE", raising=False)
     monkeypatch.setattr("mainframe_rag.config.load_settings", lambda: _settings())
     pools = tmp_path / "pools.jsonl"
@@ -574,7 +567,7 @@ def test_replay_sweep_cli_attribute_mode_is_text_free_and_honors_exit_codes(tmp_
 
 
 def test_replay_sweep_refuses_a_generated_set_json_path_inside_a_git_work_tree(tmp_path, monkeypatch, capsys):
-    """The --json refusal is checked before any replay, one fixed message, no file, for the sweep and for --attribute."""
+    # Checked before any replay, for the sweep and for --attribute.
     from mainframe_rag.eval.datasets import GENERATED_REPORT_OUTPUT_REFUSAL
 
     monkeypatch.delenv("VENUE", raising=False)

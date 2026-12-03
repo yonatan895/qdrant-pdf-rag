@@ -1,22 +1,10 @@
 {{- /*
-Team-tool gateways (ADR-0010 TD2; Splunk: ADR-0015). For each
-enabled gateway (mainframe-rag.teamGateways): its configuration ConfigMap, a
-one-replica Deployment on the agent image running
-`python -m mainframe_rag.gateways.<name>`, a ClusterIP Service and its
-NetworkPolicy. Nothing renders while every gateway is off.
-
-One replica, Recreate: the gateway's limits (per caller, and the Splunk
-gateway's gateway-wide caps, ADR-0015 D10) live in process memory, so they
-hold per pod; a rollout never runs two pods. Hardening as the agent
-(restricted-v2: no fixed IDs). The start-up backend check runs before the
-listener, so a refused check (exit 2 configuration, 3 backend) restarts the
-pod and it never becomes Ready. Secrets are references only.
-
-The NetworkPolicy is rendered whenever the gateway is, independent of
-networkPolicy.enabled: ingress only from the Open WebUI pods (ADR-0014 D4
-guard (a), applied to every gateway); egress only to cluster DNS, the
-gateway's backend CIDRs and port and, in oidc mode, the IdP. Needs an
-enforcing CNI (site evidence).
+Team-tool gateways (ADR-0010 TD2; Splunk: ADR-0015). One replica, Recreate: the
+limits live in process memory (ADR-0015 D10), so a rollout never runs two pods.
+The backend check precedes the listener, so a refused check (exit 2
+configuration, 3 backend) restarts the pod and it never becomes Ready. The
+NetworkPolicy renders regardless of networkPolicy.enabled and admits ingress
+only from Open WebUI pods (ADR-0014 D4 guard (a)); needs an enforcing CNI.
 */ -}}
 {{- range $g := (include "mainframe-rag.teamGateways" $ | fromJsonArray) }}
 {{- $name := printf "rag-%s-gateway" $g.name }}

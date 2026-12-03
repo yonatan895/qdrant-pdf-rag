@@ -1,20 +1,6 @@
-/* Operator console client state + streaming (ADR-0004).
- *
- * The browser owns the conversation: sessions and turns live in localStorage
- * under `mainframe_rag_sessions`, capped at MAX_SAVED_SESSIONS with oldest
- * inactive eviction, and degrade to an in-memory store when storage is
- * unavailable (privacy mode / quota). Answers stream from
- * POST /ui/chat/stream over the repo SSE contract (`event: token` deltas then
- * exactly one `event: final`; `event: error` and no final means failure).
- *
- * Assistant turns render the same safe markdown subset as the server
- * (routes.render_markdown_subset): headings, bold/italic, code spans,
- * fenced blocks, unordered/ordered lists (a plain line under an item
- * continues it), GFM pipe tables — built as DOM nodes via
- * textContent, never innerHTML, so hostile markup stays inert.
- *
- * No inline handlers or eval: the strict CSP (`script-src 'self'`) applies.
- */
+/* Operator console client (ADR-0004): browser-owned incidents in localStorage (memory
+ * fallback when unavailable); answers stream from POST /ui/chat/stream over the SSE contract.
+ * No inline handlers or eval: the strict CSP (`script-src 'self'`) applies. */
 "use strict";
 
 (function () {
@@ -32,8 +18,7 @@
 
   const memory = { sessions: {}, active: null };
   let storageOk = !!sharedLocks;
-  // This tab's own current incident. `store.active` only records the last
-  // incident used anywhere; two tabs must not fight over it.
+  // This tab's incident; `store.active` is the last used in any tab, so tabs do not fight.
   let currentId = null;
   try {
     const probe = "__mainframe_rag_probe__";
@@ -105,14 +90,9 @@
     return id;
   }
 
-  /* Store revision. Each locked write bumps `store.revision` (absent = 0).
-   * Chrome refreshes another tab's localStorage copy asynchronously, so the
-   * stored revision can be as stale as the state. The writer therefore also
-   * holds a lock named after its revision: the lock manager orders that name
-   * before the store lock's release, so the next holder sees the newest
-   * revision there and re-reads until its copy catches up. A copy still
-   * behind after STALE_WAIT_MS fails closed: no write, a re-render and a
-   * fixed notice. An absent store (site data cleared) proceeds. */
+  /* Each locked write bumps `store.revision` and holds a lock named after it: Chrome syncs
+   * localStorage across tabs asynchronously, so the next holder re-reads until it catches up.
+   * A copy still stale after STALE_WAIT_MS fails closed (no write, re-render, fixed notice). */
   let knownRevision = 0;
   let releaseMark = null;
   let staleNoticeShown = false;
@@ -161,9 +141,8 @@
     if (!(err instanceof StaleStoreError)) throw err;
   }
 
-  /* The origin-wide Web Lock encloses both the fresh read and the write.
-   * A tab without Web Locks uses its own memory store, so it cannot race a
-   * shared read-modify-write. Every incident mutation uses this owner. */
+  /* The origin-wide Web Lock encloses the fresh read and the write of every incident mutation.
+   * A tab without Web Locks uses its own memory store, so it cannot race a shared write. */
   async function mutate(fn) {
     const apply = async () => {
       const { store, want } = sharedLocks ? await freshStore() : { store: loadStore(), want: 0 };
@@ -195,10 +174,8 @@
     }
   }
 
-  /* Resolve this tab's current incident id inside `store`. `claim` also
-   * records it as the persisted last-used incident; read-only renders do not
-   * claim, so a cross-tab refresh never rewrites another tab's choice.
-   * Creates an empty incident when none survive. */
+  /* Resolve this tab's incident id in `store`, creating one when none survive. Only `claim`
+   * records it as last used, so a cross-tab refresh never rewrites another tab's choice. */
   function resolveSession(store, claim) {
     let id = currentId && store.sessions[currentId] ? currentId : null;
     if (!id && store.active && store.sessions[store.active]) id = store.active;
@@ -227,8 +204,7 @@
     if (turn.role === "assistant" && turn.citations && turn.citations.length) {
       text += "\n\nCitations:\n" + turn.citations.map((c) => "- " + c).join("\n");
     }
-    // A cut-off answer reused as conversation context stays qualified for
-    // the model exactly as it is for the operator.
+    // A cut-off answer reused as context stays qualified for the model, as for the operator.
     if (turn.role === "assistant" && turn.verification_state === "generation_incomplete") {
       text += "\n\n" + INCOMPLETE_HISTORY_NOTE;
     }
@@ -287,12 +263,9 @@
     return node;
   }
 
-  /* Verification-state presentation: one label table and one citations-title
-   * rule shared by restored turns and streamed turns, so a reload can never
-   * promote a draft to accepted. Titles mirror the server fragment: only
-   * accepted, non-inferred cites read "Source-matched". Accepted means each
-   * citation names a supplied excerpt, not that the excerpt supports the
-   * claim, so no label says "Verified". */
+  /* One label table and citations-title rule for restored and streamed turns, mirroring the
+   * server fragment, so a reload never promotes a draft. Accepted means each citation names a
+   * supplied excerpt, not that it supports the claim, so no label says "Verified". */
   const STATE_LABELS = {
     insufficient_evidence: "Insufficient evidence — not operational guidance",
     unverified_draft: "Unverified draft — no eligible citation",
@@ -312,8 +285,7 @@
     return "Citations (" + n + ") — " + state;
   }
 
-  /* Warnings read before the answer they qualify: badges go directly above
-   * the turn content, in the same order the server fragment renders them. */
+  /* Badges go directly above the turn content, in the server fragment's order. */
   function stateBadges(article, turn) {
     const anchor = article.querySelector(".turn-content");
     const put = (node) => article.insertBefore(node, anchor);
@@ -325,8 +297,7 @@
     }
   }
 
-  /* Header chip for an accepted, citation-backed answer (mirrors the server
-   * fragment). Inferred or unverified citations never earn it. */
+  /* Header chip for an accepted answer with non-inferred citations (mirrors the server). */
   function stateChip(article, turn) {
     if (turn.role !== "assistant" || turn.verification_state !== "accepted") return;
     if (!turn.citations || !turn.citations.length || turn.citations_inferred) return;
@@ -354,12 +325,8 @@
     return box;
   }
 
-  /* Supplied-excerpt view. The excerpts the model actually
-   * received for the CURRENT response only: held in memory, never written to
-   * localStorage, never exported, gone on reload. Every string enters the DOM
-   * through textContent, so excerpt markup renders as data. A citation is
-   * source-matched (it names an excerpt that was supplied); that is not a
-   * check that the excerpt semantically supports the claim. */
+  /* Excerpts the model received for the current response: memory only, never stored or
+   * exported; all text enters the DOM via textContent. */
   const SOURCE_MATCH_NOTE =
     "Source-matched, not semantically checked: a citation here only means it matches an excerpt that was supplied for this answer. It does not confirm the excerpt supports the claim.";
   let liveEvidence = null;
@@ -433,9 +400,8 @@
     return box;
   }
 
-  /* Safe markdown subset, mirroring routes.render_markdown_subset. Every
-   * string enters the DOM through textContent — no innerHTML anywhere —
-   * so the only elements that can exist are the ones built here. */
+  /* Safe markdown subset mirroring routes.render_markdown_subset: every string enters the DOM
+   * through textContent, never innerHTML, so hostile markup stays inert. */
   const MD_HEADING = /^(#{1,4})\s+(.*?)\s*$/;
   const MD_FENCE = /^ {0,3}```([\w+-]*)\s*$/;
   const MD_UL = /^ {0,3}[-*]\s+(.*)$/;
@@ -443,8 +409,7 @@
   const MD_INLINE = /(`[^`\n]+?`)|(\*\*(.+?)\*\*)|((?<!\*)\*([^*\n]+?)\*(?!\*))/g;
   const MD_TABLE_DELIM_CELL = /^:?-{3,}:?$/;
 
-  /* GFM pipe-table rows, mirroring routes._md_table_cells: optional outer
-   * pipes, `\|` stays a literal pipe inside a cell. */
+  /* Pipe-table rows mirroring routes._md_table_cells (`\|` stays a literal pipe). */
   function mdTableCells(line) {
     let row = line.trim();
     if (!row.includes("|")) return null;
@@ -719,8 +684,7 @@
         i += 1;
         continue;
       }
-      // A plain line under a list item continues it (lazy continuation),
-      // never a paragraph emitted ahead of the still-open list.
+      // Lazy continuation: a plain line under a list item continues it.
       (item || para).push(line.trim());
       i += 1;
     }
@@ -733,8 +697,7 @@
     try {
       const d = new Date(typeof ts === "number" ? ts : Date.parse(ts));
       if (Number.isNaN(d.getTime())) return null;
-      // Short zone label keeps local vs server-UTC unambiguous after
-      // localizeTimes rewrites the server-stamped UTC text.
+      // Zone label keeps local and server-UTC times unambiguous after localizeTimes.
       return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", timeZoneName: "short" });
     } catch (err) {
       return null;
@@ -742,9 +705,7 @@
   }
 
   function renderMeta(turn) {
-    /* Per-turn receipt from the final payload (TTFT, cite count, tokens);
-     * persisted on the turn so restored sessions keep it. Absent on old
-     * turns and user turns — no footer then. */
+    /* Per-turn receipt from the final payload, persisted; absent on old and user turns. */
     const meta = turn.meta;
     if (!meta) return null;
     const foot = el("div", "turn-meta");
@@ -770,7 +731,6 @@
     const article = el("article", "turn turn-" + turn.role);
     if (turn.error) article.classList.add("turn-error");
     if (turn.role === "assistant") {
-      // State hook shared by restored and streamed turns.
       article.setAttribute(
         "data-state",
         turn.verification_state === "generation_incomplete" ? "incomplete" : "complete"
@@ -820,9 +780,7 @@
     return article;
   }
 
-  /* Answer feedback: rate a recorded answer by its server
-   * request id. Only the id, rating, reason codes and comment are sent; the
-   * server attaches them to its own record, never to client-supplied text.
+  /* Answer feedback keyed by server request id: only id, rating, reasons and comment are sent.
    * Rendered only when the deployment enables feedback. */
   const FEEDBACK_RATINGS = [["good", "Good"], ["neutral", "Neutral"], ["bad", "Bad"]];
   const FEEDBACK_REASONS = [
@@ -832,11 +790,9 @@
     ["too_slow", "Too slow"], ["other", "Other"],
   ];
   const FEEDBACK_ERROR_TEXT = "The rating could not be sent.";
-  // Unsent rating state by request id (choice, reasons, comment, in-flight
-  // send, last error): renderMessages() rebuilds every article (another turn
-  // completing, a cross-tab write), and the box is re-derived from this state.
-  // Page memory only, never stored; an entry exists only once the operator
-  // edits, and is dropped when the answer is rated or leaves every incident.
+  // Unsent rating state by request id, page memory only: renderMessages() rebuilds every article
+  // (another turn completing, a cross-tab write), so each box is re-derived from it. An entry
+  // exists only once the operator edits; dropped when rated or gone from every incident.
   const feedbackDrafts = new Map();
   const EMPTY_DRAFT = Object.freeze({ rating: null, reasons: [], comment: "", sending: false, status: "" });
 
@@ -855,9 +811,8 @@
     for (const id of Array.from(feedbackDrafts.keys())) if (!known.has(id)) feedbackDrafts.delete(id);
   }
 
-  // Focus inside a rating box survives a rebuild: renderMessages() captures
-  // the control before replacing the articles and restores it (and the caret)
-  // after, so keystrokes are not lost to <body>.
+  // renderMessages() saves focus in a rating box (and the caret) and restores it after the
+  // rebuild, so keystrokes are not lost to <body>.
   function captureFeedbackFocus() {
     const active = document.activeElement;
     const box = active && active.closest ? active.closest("[data-feedback-for]") : null;
@@ -877,8 +832,7 @@
     if (!saved) return;
     const box = messagesEl.querySelector('[data-feedback-for="' + saved.id + '"]');
     if (!box) return;
-    // The saved control, else the box when it is focusable ("Rated"); never
-    // a different control than the one that had focus.
+    // The saved control, else the box when focusable ("Rated"); never another control.
     const target = saved.selector ? box.querySelector(saved.selector) : null;
     const fallback = box.hasAttribute("tabindex") ? box : null;
     if (!target) {
@@ -895,8 +849,7 @@
     return messagesEl.querySelector('[data-feedback-for="' + id + '"]');
   }
 
-  // The answer's turn as the store holds it now (another tab may have rated
-  // it meanwhile), falling back to the caller's copy.
+  // The turn as stored now (another tab may have rated it), else the caller's copy.
   function storedTurn(id, fallback) {
     for (const session of Object.values(loadStore().sessions)) {
       for (const stored of session.turns || []) if (stored.request_id === id) return stored;
@@ -904,10 +857,8 @@
     return fallback;
   }
 
-  // Replace one live box from the state. Focus inside it stays on the same
-  // control; when that control no longer exists (the box became "Rated"),
-  // focus moves to the box itself, never to <body>. Focus elsewhere is
-  // never touched.
+  // Replace one live box from the state; focus inside stays on the same control, else moves
+  // to the box, never to <body>.
   function redrawFeedback(turn) {
     const live = feedbackBox(turn.request_id);
     if (!live) return;
@@ -935,9 +886,8 @@
       return box;
     }
     const draft = feedbackDrafts.get(id) || EMPTY_DRAFT;
-    // Locked while a send is in flight. Controls stay in place and focusable
-    // (aria-disabled, read-only comment): disabling a focused node would drop
-    // focus to <body>. Every handler refuses input while locked.
+    // Locked while a send is in flight: controls stay focusable (aria-disabled), since disabling
+    // a focused node drops focus to <body>; handlers refuse input while locked.
     const locked = () => (feedbackDrafts.get(id) || EMPTY_DRAFT).sending;
     const lockState = String(draft.sending);
     box.appendChild(el("span", "feedback-label", "Rate this answer:"));
@@ -997,9 +947,7 @@
     submit.addEventListener("click", async () => {
       const sending = editDraft(id);
       if (!sending.rating || sending.sending) return;
-      // Send a snapshot and lock the box through the state (the one source
-      // the render derives every control from): what is shown and saved
-      // afterwards is exactly what the service recorded.
+      // Snapshot and lock via the state, so what is shown and saved is what the service recorded.
       const sent = { rating: sending.rating, reasons: sending.reasons.slice(), comment: sending.comment };
       sending.sending = true;
       sending.status = "";
@@ -1032,8 +980,7 @@
         }
         if (ok) {
           const rated = sent.rating;
-          // The service recorded it: show "Rated" even if the local save
-          // fails (the operator must not resend a recorded rating).
+          // Recorded: show "Rated" even if the local save fails, so the operator never resends.
           turn.feedback = rated;
           try {
             await mutate((store) => {
@@ -1049,19 +996,15 @@
           }
           announce("Rating sent.");
         } else {
-          // The draft may have been replaced or pruned meanwhile: write the
-          // error into whatever state is current.
+          // The draft may have been replaced or pruned: write the error into the current state.
           const current = feedbackDrafts.get(id);
           if (current) current.status = message;
         }
       } finally {
-        // Unlocked only once settled (after the store write), and always,
-        // even if the store write fails.
+        // Unlock only once settled (after the store write), even if that write fails.
         const current = feedbackDrafts.get(id);
         if (current) current.sending = false;
-        // The article may have been rebuilt, or the answer rated in another
-        // tab, while the request was in flight: redraw the live box from the
-        // stored turn.
+        // Rebuilt or rated in another tab meanwhile: redraw the live box from the stored turn.
         const stored = storedTurn(id, turn);
         redrawFeedback(turn.feedback && !stored.feedback ? turn : stored);
       }
@@ -1090,8 +1033,7 @@
   const filterEl = document.getElementById("session-filter");
   const newBtn = document.getElementById("new-session-btn");
 
-  /* Streaming UX state: at most one in-flight turn. The Send button
-   * doubles as Stop while streaming; aborts keep partial content. */
+  /* At most one in-flight turn; Send doubles as Stop and aborts keep partial content. */
   let streamAbort = null;
   let submitting = false;
   let sessionFilter = "";
@@ -1109,17 +1051,13 @@
 
   function setStreaming(active) {
     if (promptEl) {
-      // The Stop glyph sits on a submit button, but after send the field
-      // is empty + required — native validation would eat the click
-      // ("Please fill in this field") before our handler runs and the
-      // abort would never fire. Drop it while streaming; the no-JS form
-      // keeps native validation always.
+      // After send the field is empty and required, so native validation would swallow the Stop
+      // click; drop it while streaming (the no-JS form keeps it).
       if (active) promptEl.removeAttribute("required");
       else promptEl.setAttribute("required", "");
     }
     if (sendBtn) {
-      // Glyphs carry the state (▲ send / ■ stop); the accessible name
-      // carries the meaning for assistive tech.
+      // Glyphs carry the state; the accessible name carries the meaning.
       sendBtn.textContent = active ? "■" : "▲";
       sendBtn.setAttribute("aria-label", active ? "Stop" : "Send");
       sendBtn.classList.toggle("stop", active);
@@ -1127,8 +1065,7 @@
     updateSendBtn();
   }
 
-  /* Sticky autoscroll: follow the stream only while the operator is already
-   * near the bottom; a manual scroll-up parks the view until they return. */
+  /* Follow the stream only while the operator is near the bottom. */
   let stick = true;
   function nearBottom() {
     const root = document.documentElement;
@@ -1142,9 +1079,7 @@
     if (stick) window.scrollTo(0, document.documentElement.scrollHeight);
   }
 
-  /* The in-flight turn's live article, so rendering the same incident again
-   * (switching away and back, a cross-tab refresh) keeps the stream visible
-   * instead of orphaning it. */
+  /* The in-flight article, reused on re-render so the stream is never orphaned. */
   let inflight = null;
   // A finished answer whose save was refused (stale copy): shown, never stored.
   let unsaved = null;
@@ -1208,8 +1143,7 @@
       if (done) return;
       done = true;
       renaming = false;
-      // Finish the editor immediately while persistence waits for the
-      // shared lock; keyboard users keep a visible focus target.
+      // Finish the editor now while persistence waits for the lock; focus stays visible.
       if (save && input.value.trim()) openBtn.textContent = input.value.trim().slice(0, 60);
       if (input.parentNode === row) row.replaceChild(openBtn, input);
       if (refocus) openBtn.focus();
@@ -1243,7 +1177,6 @@
     await mutate((store) => {
       delete store.sessions[id];
       if (store.active === id) store.active = null;
-      // Record the surviving (or fresh) incident as active.
       resolveSession(store, true);
     });
     renderMessages();
@@ -1284,8 +1217,7 @@
         if (isCurrent) open.setAttribute("aria-current", "true");
         open.addEventListener("click", () => openSession(id));
         open.addEventListener("dblclick", () => startRename(id, row, open));
-        // Rename and delete are real buttons: double-click alone is not
-        // keyboard-operable.
+        // Real buttons: double-click alone is not keyboard-operable.
         const ren = el("button", "ren", "\u270E");
         ren.type = "button";
         ren.title = "Rename incident";
@@ -1303,9 +1235,8 @@
       });
   }
 
-  /* Polite state announcements for assistive tech. The message list itself
-   * is not a live region: re-rendering the whole answer on every token would
-   * flood a screen reader. */
+  /* Polite announcements; the message list is not a live region, since per-token re-renders
+   * would flood a screen reader. */
   const statusEl = document.getElementById("console-status");
   let announceTimer = null;
   function announce(text) {
@@ -1329,9 +1260,7 @@
     if (themeSelect) themeSelect.value = next;
   }
 
-  /* Reasoning effort: one pressed toggle in the .segmented group; the
-   * hidden form field carries the value for both the JS and no-JS paths.
-   * The server renders only the efforts the configured model accepts. */
+  /* Reasoning effort toggle; the hidden form field carries the value for JS and no-JS paths. */
   function effortLevels() {
     return Array.from(document.querySelectorAll(".segmented .seg")).map((seg) => seg.getAttribute("data-effort"));
   }
@@ -1345,8 +1274,7 @@
   }
 
   function setReasoningEffort(effort) {
-    // An effort this deployment does not offer (e.g. a stale saved choice)
-    // keeps the current selection; it is never remapped to another level.
+    // An effort not offered (e.g. a stale saved choice) keeps the selection; never remapped.
     if (!effortLevels().includes(effort)) return;
     const target = effort;
     const hidden = document.getElementById("reasoning-effort-input");
@@ -1356,8 +1284,7 @@
     });
   }
 
-  /* Incident-context summary chips: what the next question will carry,
-   * visible while the drawer is closed. Text only (textContent). */
+  /* Chips summarizing the context the next question will carry (textContent only). */
   function updateContextChips() {
     const chips = document.getElementById("context-chips");
     if (!chips) return;
@@ -1386,8 +1313,7 @@
   async function streamTurn(sid, history, userTurn) {
     const assistantTurn = { role: "assistant", content: "", citations: [], ts: Date.now() };
     const article = renderTurn(assistantTurn);
-    // Provisional until the final frame: streamed text must never read as a
-    // verified answer. Cleared only by the completion path.
+    // Provisional until the final frame: streamed text must never read as verified.
     article.classList.add("turn-provisional");
     article.setAttribute("data-state", "streaming");
     const provisional = el("div", "state-badge state-provisional", PROVISIONAL_LABEL);
@@ -1490,8 +1416,7 @@
     }
     const streamFailed = failed || (!stopped && !finalPayload);
     if (streamFailed && !assistantTurn.content) {
-      // Failed before the first token: only the banner would persist, nothing
-      // was displayed to retain — leave no husk behind.
+      // Failed before the first token: leave no husk behind.
       assistantTurn.error = true;
       assistantTurn.content = effortRefused ? EFFORT_ERROR_TEXT : ERROR_TEXT;
       assistantTurn.verification_state = "generation_incomplete";
@@ -1502,9 +1427,8 @@
       return;
     }
     if (streamFailed) {
-      // Partial tokens were displayed, so the turn is retained in history and
-      // exports with a non-accepted state: never promoted to
-      // accepted guidance, never silently dropped from the record.
+      // Partial tokens were shown, so the turn stays in history and exports with a non-accepted
+      // state: never promoted, never silently dropped.
       assistantTurn.error = true;
       assistantTurn.verification_state = "generation_incomplete";
       assistantTurn.meta = { stopped: false, error: true };
@@ -1513,16 +1437,13 @@
     } else if (finalPayload) {
       assistantTurn.content = finalPayload.answer || assistantTurn.content;
       if (finalPayload.script) {
-        // Tagged script fences leave the answer body during citation parsing;
-        // render them with their threaded language tag, falling back to
-        // unlabeled when None, mirroring the server fragment.
+        // Script fences left the answer in citation parsing; re-append them like the server.
         const tag = finalPayload.script_lang || "";
         assistantTurn.content += "\n\n```" + tag + "\n" + finalPayload.script + "\n```";
       }
       assistantTurn.citations = finalPayload.citations || [];
       assistantTurn.citations_inferred = !!finalPayload.citations_inferred;
-      // The server request id (12 hex, no content): the key a rating attaches
-      // to. Kept only when feedback is enabled: disabled means no change.
+      // Server request id (no content) a rating attaches to; kept only with feedback enabled.
       if (document.body.dataset.feedback === "on" && typeof finalPayload.request_id === "string") {
         assistantTurn.request_id = finalPayload.request_id;
       }
@@ -1538,14 +1459,12 @@
         stopped: false,
       };
     } else {
-      // Operator-stopped with partial content: output was cut off before
-      // finalization, so it stays explicitly incomplete.
+      // Operator-stopped with partial content: stays explicitly incomplete.
       assistantTurn.verification_state = "generation_incomplete";
       assistantTurn.meta = { stopped: true };
     }
     assistantTurn.ts = Date.now();
-    // Current-response excerpts live in memory only: never on
-    // the persisted turn, so localStorage and exports cannot carry them.
+    // Current-response excerpts stay in memory, never on the persisted turn.
     liveEvidence =
       finalPayload && Array.isArray(finalPayload.supplied_evidence)
         ? {
@@ -1564,10 +1483,8 @@
     const meta = renderMeta(assistantTurn);
     if (meta) article.appendChild(meta);
     stickScroll();
-    // Commit against the freshly persisted store by session id: the operator
-    // may have created, renamed, deleted or switched incidents (here or in
-    // another tab) while this turn streamed. A deleted incident stays
-    // deleted: the finished turn is dropped, never resurrected.
+    // Commit by session id to the freshly persisted store: incidents may have changed here or in
+    // another tab meanwhile; a deleted incident drops the turn, never resurrects it.
     let kept;
     try {
       kept = await mutate((store) => {
@@ -1594,9 +1511,8 @@
       "data-state",
       assistantTurn.verification_state === "generation_incomplete" ? "incomplete" : "complete"
     );
-    // An asynchronous open/rename/storage refresh may have re-rendered the
-    // messages while completion waited for persistence. Render the committed
-    // store so the final is visible even if its provisional node was detached.
+    // An async refresh may have re-rendered while completion awaited persistence; render the
+    // committed store so the final shows even if its provisional node was detached.
     renderMessages();
     renderSessions();
     announce(completionAnnouncement(assistantTurn));
@@ -1677,14 +1593,9 @@
     }
   }
 
-  /* Copy buttons read from the adjacent rendered node — no payload ever
-   * travels in attributes, so there is nothing to escape. One delegated
-   * listener covers streamed, restored, and server-fragment turns alike. */
-  /* The async Clipboard API exists only in secure contexts (HTTPS or
-   * localhost); a console reached over plain http://host:8080 has no
-   * navigator.clipboard at all. Fall back to the legacy copy command on an
-   * off-screen textarea, still inside the click's user activation, so the
-   * button works on every origin and a failure is always reported. */
+  /* Copy buttons read the adjacent rendered node (no payload in attributes). navigator.clipboard
+   * exists only in secure contexts, so plain http falls back to the legacy copy command on an
+   * off-screen textarea inside the click's user activation. */
   function writeClipboard(text) {
     if (navigator.clipboard && window.isSecureContext) {
       return navigator.clipboard.writeText(text);
@@ -1749,8 +1660,7 @@
     );
   }
 
-  /* Server fragments stamp UTC; upgrade to the operator's local time.
-   * Runs on boot (no-JS first paint) and after HTMX fragment swaps. */
+  /* Server fragments stamp UTC; localize on boot and after HTMX swaps. */
   function localizeTimes(root) {
     (root || document).querySelectorAll("time[data-ts]").forEach((node) => {
       const local = fmtTime(node.getAttribute("data-ts"));
@@ -1775,10 +1685,8 @@
     }
   }
 
-  /* Explicit operator-initiated erase of every saved incident in this
-   * browser (retention policy). Two-step so a stray click or
-   * keypress cannot destroy a shift's record; no native dialog, so it is
-   * equally operable by keyboard and by assistive tech. */
+  /* Operator-initiated erase of every saved incident; two-step so a stray click cannot destroy
+   * a shift's record, and no native dialog so it stays keyboard-operable. */
   async function clearAllSaved() {
     if (streamAbort) streamAbort.abort();
     await mutate((store) => {
@@ -1826,8 +1734,7 @@
   }
 
   async function boot() {
-    // Disable the HTML fallback before the first asynchronous lock wait.
-    // HTMX must not bind its form submit while browser boot is suspended.
+    // Disable the HTML fallback before the first lock wait so HTMX binds no form submit.
     if (formEl && window.fetch && window.ReadableStream) {
       formEl.removeAttribute("hx-post");
       formEl.removeAttribute("hx-target");
@@ -1841,9 +1748,8 @@
     localizeTimes(document);
     wireClearButton();
 
-    // Another tab wrote the store: re-read it rather than keep showing (and
-    // later overwriting) a stale copy. The streaming tab keeps its live
-    // article; an open rename input is never torn down.
+    // Another tab wrote the store: re-read rather than show (and later overwrite) a stale copy;
+    // the streaming article and an open rename input survive.
     window.addEventListener("storage", async (event) => {
       if (event.key !== null && event.key !== STORAGE_KEY) return;
       if (renaming) return;

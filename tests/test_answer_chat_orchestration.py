@@ -1,13 +1,8 @@
 """Characterization of the /v1/answer and /v1/chat orchestration.
 
-Pins the full externally observable outcome of each path: the exact response
-bytes (JSON body or raw SSE frames), the Server-Timing and SSE headers, and ONE
-ordered timeline of every log line and RED (`record_request`) observation,
-plus the root SERVER span's attributes, status and events.
-
-Goldens live in tests/data/answer_chat_orchestration.json. Time-varying fields
-(elapsed/llm milliseconds, `created`) are normalized; request ids are fixed.
-"""
+Pins response bytes (JSON or SSE frames), Server-Timing/SSE headers, one ordered timeline
+of log lines and RED observations, and the root span. Goldens live in
+tests/data/answer_chat_orchestration.json; elapsed times and `created` are normalized."""
 
 import contextlib
 import json
@@ -55,9 +50,6 @@ def _check(name: str, observed: dict) -> None:
 
 
 class _ScriptedLLM:
-    """Streams the scripted token/done items (then optionally raises);
-    non-stream chat returns the scripted result or raises."""
-
     def __init__(self, *, finish="stop", stream_exc=None, chat_exc=None, hang=False):
         self.finish = finish
         self.stream_exc = stream_exc
@@ -86,8 +78,6 @@ class _ScriptedLLM:
 
 
 class _Timeline:
-    """One ordered list of log lines and RED observations, plus root spans."""
-
     def __init__(self, monkeypatch):
         self.events: list[str] = []
         monkeypatch.setattr(app_mod, "record_request", self._red)
@@ -219,8 +209,7 @@ def _observe(client, timeline, endpoint, stream):
     }
 
 
-# /v1/answer owns every outcome; /v1/chat shares the route helpers, so it keeps
-# the success path plus the error classes that map differently on its wire format.
+# /v1/chat shares /v1/answer's helpers: it pins success and the errors its wire maps differently.
 _STREAM_SCENARIOS = [
     ("answer", s) for s in ("ok", "length", "no_hits", "runtime_error", "truncated", "budget_stream")
 ] + [("chat", s) for s in ("ok", "no_hits", "truncated", "budget_stream")]
@@ -239,13 +228,9 @@ def start(monkeypatch, synthetic_pdf, servable_representation_gate):
     with contextlib.ExitStack() as stack:
 
         def run(scenario):
-            # The goldens predate the `auto` token-count source, whose
-            # lifespan check probes the fake gateway and logs one extra line;
-            # that check is pinned in tests/test_tokenizer.py.
+            # The goldens predate the token-count probe and default-on selection and expansion,
+            # which test_tokenizer.py, test_answer_core.py and test_answer_expand.py pin.
             monkeypatch.setenv("LLM_TOKEN_COUNT_SOURCE", "tokenize")
-            # They also predate selection and expansion being on by default;
-            # both stages are pinned in test_answer_core.py and
-            # test_answer_expand.py.
             monkeypatch.setenv("ANSWER_SELECT_ENABLED", "false")
             monkeypatch.setenv("ANSWER_EXPAND_ENABLED", "false")
             timeline = stack.enter_context(_timeline(monkeypatch))
@@ -275,9 +260,8 @@ def test_json_outcome_is_pinned(start, endpoint, scenario):
 @pytest.mark.anyio
 @pytest.mark.parametrize("endpoint,scenario,frames", _CLOSE_SCENARIOS)
 async def test_close_outcome_is_pinned(start, endpoint, scenario, frames):
-    """Close the body at a frame boundary the way a client disconnect does:
-    mid-stream (hang), right after a terminal error frame, right after the
-    final frame (a terminal frame is never a second abort)."""
+    """Close where a client disconnect does: mid-stream, after a terminal error frame, after
+    the final frame (a terminal frame is never a second abort)."""
     _, timeline = start(scenario)
     if endpoint == "answer":
         response = await app_mod.v1_answer(

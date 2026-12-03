@@ -13,8 +13,6 @@ GLYPH_CHARS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ .,:;-_/()'\"?!=+*#<>[]&%$@"
 
 
 def decode_png(data: bytes) -> tuple[int, int, list[bytes]]:
-    """An independent minimal decoder: signature, chunk CRCs, IHDR fields,
-    then the filter-0 RGB scanlines."""
     assert data[:8] == b"\x89PNG\r\n\x1a\n"
     pos, chunks = 8, []
     while pos < len(data):

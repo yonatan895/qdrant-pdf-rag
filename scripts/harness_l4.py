@@ -1,33 +1,9 @@
 #!/usr/bin/env python3
-"""Harness L4 — answer-quality gate: L2 measurements + relevance, repeated.
+"""Harness L4 (RC-only): the L2 runner plus answer relevance, repeated `--repeats` times, with each metric's
+mean compared to evals/harness-l4-thresholds.json (pass / hold within the band / fail).
 
-L2 (harness_l2.py) rates are trend data because reasoning-model sampling is
-not run-deterministic. L4 runs the same deterministic stratified sample
-`--repeats` times (default 3) through the L2 runner with the answer-relevance
-leg, and compares each metric's mean with ``evals/harness-l4-thresholds.json``
-within a tolerance band:
-
-  * at or better than the reference  -> pass
-  * inside the band short of it      -> hold + human-review queue
-  * outside the band                 -> fail
-  * structural fails, request errors, and judge infra errors fail in
-    any repeat, unconditionally.
-
-L4 is an RC-only tier, never a PR gate; the judge is the local reasoning model
-(offline).
-
-Venue
-    Dev defaults to ``evals/golden.jsonl`` only; the frozen holdout and the
-    ``real_manuals`` collection require ``VENUE=rc`` (``eval.datasets``).
-    A reference recorded with a different venue, embed or reasoning model
-    fails closed before any GPU spend.
-
-Exit codes: 0 pass; 1 hold (borderline, queue written) or fail; 2 the
-reference cannot be applied (missing/malformed file or env mismatch) —
-a skip is not a pass. Recording (`--update-thresholds`) refuses broken
-measurement (request/judge errors, uncomputed metrics) but records through
-product structural debt: the structural count lands in `_meta` and still
-gates every run on its own.
+Structural, request and judge errors fail in any repeat. Exit 0 pass; 1 hold or fail; 2 the reference
+cannot be applied (missing, malformed, or recorded with another venue or model): a skip is not a pass.
 """
 
 from __future__ import annotations
@@ -67,8 +43,7 @@ from mainframe_rag.eval.quality import (
 
 
 def run_l4(entries: list[dict[str, Any]], max_queries: int | None, repeats: int) -> list[dict[str, Any]]:
-    """K live passes of the same deterministic sample through the L2 runner
-    with the relevance leg on."""
+    """K live passes of the same deterministic sample through the L2 runner with the relevance leg on."""
     runs: list[dict[str, Any]] = []
     for k in range(1, repeats + 1):
         print(f"[*] L4 repeat {k}/{repeats}", file=sys.stderr)
@@ -149,9 +124,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 1
         if summary["structural_fails"]:
-            # Product debt is a finding, not a broken measurement: the rate
-            # reference records through it (the structural count is stored in
-            # _meta and still gates every L4 run).
+            # Structural debt is a finding, not broken measurement: recorded in _meta, still gating every run.
             print(
                 f"[!] recording through {summary['structural_fails']} structural failure(s) "
                 "— they keep gating L4 independently of the rate reference",

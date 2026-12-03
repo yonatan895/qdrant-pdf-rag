@@ -37,8 +37,7 @@ import urllib.request
 import uuid
 from typing import Any
 
-# name -> (group, Dex user id). The two test users the maintainer signs in as, and
-# the admin who installs the Pipe (the chart's site procedure step 4).
+# name -> (group, Dex user id): the two test users and the admin who installs the Pipe.
 USERS = {
     "owui-admin": ("owui-admins", "7c1f3e52-0000-4000-8000-000000000001"),
     "team-user": ("internal-team", "7c1f3e52-0000-4000-8000-000000000002"),
@@ -48,8 +47,7 @@ USERS = {
 }
 EMAIL_DOMAIN = "trial.test"
 DOCS_FUNCTION = "mainframe_rag_docs"  # provision_pipe.py PIPE_ID
-# The docs Pipe's answer-depth entries (docs_pipe.py DEPTHS) as Open WebUI v0.13.4
-# models: `<Function id>.<entry id>`, with the entry's display name. The first is the default.
+# docs_pipe.py DEPTHS as Open WebUI v0.13.4 models `<Function id>.<entry id>`; the first is default.
 DOCS_MODELS = (
     (f"{DOCS_FUNCTION}.standard", "Rosetta"),
     (f"{DOCS_FUNCTION}.quick", "Rosetta \N{EN DASH} quick"),
@@ -224,14 +222,9 @@ class Session:
 
     # ------------------------------------------------------------ chat
     def _post_timed(self, user: str, path: str, body: dict, timeout: float) -> tuple[int, dict]:
-        """POST and read the reply as it arrives, timing it in seconds from the request:
-        the headers, the first and last content delta of an SSE reply, the end, and the
-        longest silence the connection saw (no byte between two reads). Open WebUI
-        v0.13.4 answers a saved chat without a socket session with one JSON reply at the
-        end (the connection is silent for the whole answer), a request without a chat
-        with SSE, and a browser request (session_id) at once with the task ids. Of an SSE
-        reply only counts are kept: content characters, cited lines under the Pipe's
-        Citations header, the finish and [DONE]; never the text."""
+        """POST and time the reply in seconds (headers, first/last SSE delta, end, longest silence); keep
+        only counts, never text. Open WebUI v0.13.4 answers a saved chat without a socket session with one
+        JSON reply at the end, a request without a chat with SSE, and a session_id request at once."""
         req = urllib.request.Request(OWUI_URL + path, data=json.dumps(body).encode(), method="POST",
                                      headers=self._headers(user))
         req.add_header("Content-Type", "application/json")
@@ -284,13 +277,9 @@ class Session:
 
     def chat(self, user: str, model: str, text: str, session_id: str | None = None,
              chat_models: list[str] | None = None) -> dict:
-        """One saved turn. Without session_id this is the API path for a saved chat: Open
-        WebUI answers on this request when the turn is complete. With one it is the
-        browser's path: Open WebUI answers the request at once and runs the turn as a
-        background task that saves the message as it streams (the browser also gets socket
-        events, which this client does not read). chat_models is the model list stored on
-        the chat record (default [model]); a different one stands in for a chat saved with
-        another model, such as the pre-manifold bare Function id."""
+        """One saved turn. Without session_id Open WebUI answers on this request; with one it answers at
+        once and saves the message from a background task. chat_models is the stored model list (default
+        [model]); another one stands in for a chat saved with a different model."""
         uid, aid = str(uuid.uuid4()), str(uuid.uuid4())
         chat_models = chat_models or [model]
         now = int(time.time())
@@ -325,9 +314,8 @@ class Session:
                 break
             time.sleep(3)
         sources = message.get("sources") or []
-        # The saved message decides content and sources; the reply contributes only its timing.
-        # Timings are seconds from the completion request; saved_content_s and done_s are
-        # polled every 3 s, so each is at most 3 s late.
+        # The saved message decides content and sources; the reply contributes only timing.
+        # saved_content_s and done_s are polled every 3 s, so each is at most 3 s late.
         return {**timing, "chat_id": chat_id, "completion_status": status, "done": message.get("done"),
                 "chat_models_created": models_created,
                 "chat_models": (((stored or {}).get("chat") or {}).get("models")), "model": model,
@@ -357,8 +345,7 @@ def _sse_frame(line: bytes) -> tuple[str, str | None]:
 
 
 def _cited_lines(text: str) -> int:
-    """Bullet lines under the last `**Citations:**` header (the Pipe's rendering of the agent's
-    validated list), counted, never returned."""
+    """Count of bullet lines under the last `**Citations:**` header; the text is never returned."""
     lines = text.splitlines()
     starts = [i for i, line in enumerate(lines) if line.strip() == "**Citations:**"]
     if not starts:
@@ -476,11 +463,8 @@ def cmd_access(state: str) -> None:
 
 
 def smoke_blocked(results, allowed_control: int) -> tuple[dict[str, str], bool]:
-    """Judge the blocked paths with the acceptance lane's own rules (checks.py owns them, unit-tested):
-    each answer is the proxy's 403 `denied` or nginx's own 400 page for a NUL byte in the path, and
-    the allowed control path still answers 200. The dev smoke asks through the router stand-in, so
-    that 400 shows only that an nginx hop refused the request; the acceptance lane asks the pod's
-    own listener and proves the sidecar did."""
+    """Judge the blocked paths with checks.py's rules: 403 `denied` or nginx's 400 for a NUL byte, and the
+    control path 200. Via the router stand-in a 400 proves only that an nginx hop refused."""
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import checks
 

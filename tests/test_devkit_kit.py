@@ -1,12 +1,7 @@
-"""The signed dev kit (ADR-0009 §8): scripts/devkit/pack.sh and the
-install.sh it ships, end to end and hermetically; and scripts/devkit/link-tools.sh,
-which gives a checkout inside the kit image its pinned .tools/bin tools.
+"""The signed dev kit (ADR-0009 §8): pack.sh, the install.sh it ships, and link-tools.sh.
 
-pack.sh runs in a throwaway git repository against a stub skopeo that "pulls" a
-real synthetic OCI layout, fake pinned oras archives and a loopback GitHub API.
-Its output, the kit directory, is then consumed by its own install.sh against a
-stub registry that stores and serves the pushed manifest bytes, so every check
-crosses the real producer-to-consumer boundary.
+pack.sh runs against a stub skopeo serving a synthetic OCI layout; its kit is installed by its
+own install.sh against a stub registry, crossing the real producer-to-consumer boundary.
 """
 
 import hashlib
@@ -710,9 +705,8 @@ def test_install_requires_an_independent_trusted_key(packed, trust, message):
 
 @pytest.mark.parametrize("encoding", ["pem-copy", "der"])
 def test_install_refuses_an_upstream_anchor_that_is_the_gap_key(packed, encoding):
-    """Kits are signed by the upstream release key only, so the gap key as
-    SNEAKERNET_TRUSTED_PUB is refused before any push, compared by key identity
-    (a DER re-encoding too). A distinct gap anchor lets the next install pass."""
+    """Kits are signed by the upstream key only: the gap key as SNEAKERNET_TRUSTED_PUB is
+    refused before any push, by key identity (a DER re-encoding too)."""
     ctx, kit, _ = packed
     same = ctx["tmp"] / "anchors" / "gap.pub"
     same.parent.mkdir()
@@ -1244,9 +1238,8 @@ def test_hardened_opencode_config_carries_the_required_settings_and_no_secret():
     assert config["permission"]["bash"] == shell
     rules = list(shell.items())
     assert rules[0] == ("*", "ask")  # last match wins: anything unlisted asks, and a headless run rejects it
-    # Tests run only through the time-limited wrapper: bare pytest is denied, and of the
-    # task runner only the tasks that run no test are allowed (the rest fall to "*": ask, which a
-    # headless worker cannot answer), so `run-task.sh test` is not a way round the limit.
+    # Tests run only through the time-limited wrapper: bare pytest and test-running tasks fall
+    # to "*": ask, which a headless worker cannot answer.
     assert shell["mfr-test *"] == "allow" and shell["mfr-test"] == "allow"
     tasks = {rule.removeprefix("sh scripts/tools/run-task.sh ") for rule, action in shell.items()
              if rule.startswith("sh scripts/tools/run-task.sh ") and action == "allow"}
@@ -1505,9 +1498,8 @@ def _site(tmp_path, text=SITE_ENV, **override):
 
 
 def _agents_account(monkeypatch):
-    """This process's account name, for MFR_VM_AGENTS_USER. A kit CI job (GitLab on
-    OpenShift) runs as an arbitrary uid with no passwd entry; give it one, as the VM's
-    agents user has, so the agents-user paths still run there."""
+    """Account name for MFR_VM_AGENTS_USER. A kit CI job runs as an arbitrary uid with no
+    passwd entry; give it one, as the VM's agents user has."""
     try:
         return pwd.getpwuid(os.getuid()).pw_name
     except KeyError:
@@ -1555,10 +1547,8 @@ def test_fence_renders_an_skuid_allow_list_then_drop_and_the_slice_second_layer(
     assert "203.0.113." not in nft and "127.0.0.1" not in nft and '"lo"' not in nft
     assert nft.startswith("# Egress fence") and "table inet mfr_agents\ndelete table inet mfr_agents\n" in nft
     dropin = (out / "user-1500.slice.d/50-mfr-agents-egress.conf").read_text().splitlines()
-    # The slice layer is cgroup eBPF, so it filters every network namespace of the slice:
-    # without localhost it would cut the container's own loopback, over which OpenCode's
-    # --standalone client reaches its child server. The host's loopback stays
-    # shut by the nftables layer above, which has no loopback accept.
+    # The slice layer is cgroup eBPF over every netns of the slice: without localhost it cuts
+    # the container loopback OpenCode's --standalone client needs (nftables keeps the host's shut).
     assert dropin[dropin.index("[Slice]"):] == [
         "[Slice]", "IPAddressDeny=any", "IPAddressAllow=localhost",
         "IPAddressAllow=192.0.2.53/32 192.0.2.10/32 198.51.100.0/28"]
@@ -1781,9 +1771,8 @@ def _listen(address: str):
 
 
 def test_proof_probes_real_sockets_and_fails_on_a_reachable_negative_control(tmp_path, capsys, monkeypatch):
-    """The host run, end to end on loopback: GitLab and LiteLLM listen on 127.0.0.1, the
-    four negative controls are 127.0.0.2 ports. Nothing listens there, as a working fence
-    would make it; then one starts listening and the same proof must fail."""
+    """Host run on loopback: GitLab and LiteLLM on 127.0.0.1, negative controls on 127.0.0.2;
+    then one control listens and the same proof must fail."""
     gitlab, litellm = _listen("127.0.0.1"), _listen("127.0.0.1")
     shut = [_listen("127.0.0.2") for _ in range(6)]
     ports = [s.getsockname()[1] for s in shut]
@@ -2016,11 +2005,9 @@ def test_preflight_fails_clearly_without_delegation_linger_or_subids(tmp_path, c
 
 
 # --- the gap scripts' commands are in the kit image ---------------------------------
-# GitLab CI and the bastion run the gap scripts in the kit image, so every external
-# command they call must be in it. The commands are derived from the scripts; the map
-# (tests/helpers_devkit_commands.py) says which recipe input provides each, and is
-# checked here against the recipe and the recorded base rpmdb, with no image.
-# tests/devkit_image_contracts.py checks the same map against a built image.
+# GitLab CI and the bastion run the gap scripts in the kit image. The map
+# (tests/helpers_devkit_commands.py) is checked here against the recipe and base rpmdb;
+# tests/devkit_image_contracts.py checks it against a built image.
 
 
 

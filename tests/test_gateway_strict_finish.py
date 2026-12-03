@@ -37,8 +37,7 @@ async def test_passthrough_keeps_model_scope(monkeypatch, allowed, model, denied
 
 @pytest.fixture
 def gateway_provider(monkeypatch):
-    # LiteLLM remains absent from the product environment. These stand-ins
-    # model the pinned gateway's state; live checks also run its actual image.
+    # LiteLLM is absent from the product environment; these stand-ins model the pinned gateway.
     class Wrapper:
         def __init__(self, events):
             self.events = iter(events)

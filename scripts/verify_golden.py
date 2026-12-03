@@ -1,29 +1,8 @@
 #!/usr/bin/env python3
 """Mechanical verification of golden-set expectations against a live collection.
 
-The golden corpus is only as good as its expectations. Every entry is checked
-against the actual Qdrant payload before any human semantic pass:
-
-  FAIL (gates the corpus, nonzero exit)
-    - expected_doc_ids that do not exist in the collection (typos)
-    - expected_heading not found in any chunk of the expected docs
-    - expected_page not among the expected doc's page labels
-    - message-ID queries whose parsed ID is not in the expected docs' payloads
-    - system-code lookups (message_id class) whose parsed code is not in the
-      expected docs' system_codes, or whose expected_page is not a page of a
-      chunk carrying it
-    - must_not_retrieve docs that do not exist (typos)
-    - must_not_message_ids that ARE present in an expected doc (broken trap:
-      the sibling lives inside the doc you claim answers the query)
-    - duplicate query text
-  WARN (hygiene; escalate with --strict when the corpus is complete)
-    - missing id / query_class / source
-    - abstain entry without any must_not and without a note
-    - must_not_message_ids appearing in more than RARITY_LIMIT docs (weak trap)
-    - stratification below the corpus targets (--strict)
-
-    QDRANT_URL=http://127.0.0.1:6333 python scripts/verify_golden.py
-    python scripts/verify_golden.py --golden evals/holdout.jsonl --strict
+FAIL (nonzero exit): expectations or traps that do not match the real Qdrant payload, duplicate queries.
+WARN (escalated by --strict): missing metadata, weak traps, stratification below corpus targets.
 """
 
 from __future__ import annotations
@@ -67,8 +46,6 @@ class CorpusFacts:
 
 
 def build_corpus_facts(client, collection: str) -> CorpusFacts:
-    """One scroll pass over the collection: doc-level pages/headings/IDs and
-    the message-id -> docs map used for trap-rarity checks."""
     facts = CorpusFacts()
     offset = None
     while True:
@@ -137,10 +114,7 @@ def verify_entry(entry: GoldenEntry, facts: CorpusFacts) -> tuple[list[str], lis
             if expected_docs and not any(msg in doc.message_ids for doc in expected_docs):
                 fails.append(f"message id {msg!r} from query not present in expected docs' payloads")
 
-    # A code lookup is bound to the stored payload the prefilter
-    # reads, and its page to a chunk that actually carries the code. Lookup
-    # rows only, as for message ids: a diagnostic question may mention a code
-    # while its answer lives in a book that discusses it in prose.
+    # Lookup rows only: a diagnostic question may mention a code its answer discusses only in prose.
     codes = parse_query(entry.query).system_codes if entry.query_class == "message_id" else []
     for code in codes:
         if not expected_docs:
@@ -157,9 +131,7 @@ def verify_entry(entry: GoldenEntry, facts: CorpusFacts) -> tuple[list[str], lis
         if not hit_docs:
             fails.append(f"must_not message id {msg!r} does not exist in the collection (typo?)")
             continue
-        # A must_not ID inside an expected doc is only broken when the doc does
-        # not also carry the query's own message ID: same-volume sibling
-        # precision assertions (IOS207I vs IOS208I) are legitimate.
+        # Same-volume sibling traps (IOS207I vs IOS208I) are legitimate when the doc carries the query's ID too.
         query_ids = set(parse_query(entry.query).message_ids)
         for d in sorted(hit_docs & set(entry.expected_doc_ids)):
             doc_ids = facts.docs[d].message_ids if d in facts.docs else set()
@@ -197,15 +169,13 @@ def find_duplicate_queries(entries: list[GoldenEntry]) -> list[tuple[str, int]]:
 
 
 def load_entries(path: Path) -> tuple[list[GoldenEntry], list[str]]:
-    """Parse a golden JSONL; per-line validation errors become FAILs instead
-    of aborting the whole run."""
+    """Parse a golden JSONL; per-line validation errors become FAILs, not an abort."""
     entries: list[GoldenEntry] = []
     errors: list[str] = []
     text = path.read_text(encoding="utf-8")
     refusal = refusal_for_golden_text(text)
     if refusal is not None:
-        # Generated, unadjudicated, rejected or review rows are not golden entries:
-        # the whole file is refused before a row is parsed or echoed.
+        # Unadjudicated/review rows refuse the whole file before any row is parsed or echoed.
         print(f"FAIL [{path.name}] {refusal}", file=sys.stderr)
         return [], [refusal]
     for lineno, line in enumerate(text.splitlines(), 1):
@@ -272,8 +242,6 @@ def main(argv: list[str] | None = None) -> int:
         print(f"FAIL duplicate query ({n}x): {q}", file=sys.stderr)
         total_fails.append(f"duplicate query ({n}x): {q}")
 
-    # Stratification report (per-file; the corpus targets are enforced under
-    # --strict once authoring is complete).
     class_counts: Counter = Counter((e.query_class or "(none)") for e in entries)
     behavior_counts: Counter = Counter(e.expected_behavior for e in entries)
     print("[*] stratification:", dict(sorted(class_counts.items())), file=sys.stderr)

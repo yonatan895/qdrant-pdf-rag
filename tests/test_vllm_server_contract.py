@@ -1,13 +1,7 @@
 """vLLM server-contract battery (bigger-reasoning-model trials).
 
-Client-side pins for the exact wire behaviors a trial reasoning server must
-reproduce: stream request shape (stream_options usage ask), SSE keepalive
-tolerance, non-stream POST shape, nested usage mapping, and
-reasoning_effort/temperature pass-through. A candidate server (CUDA quant,
-CPU backend, or anything else) that fails this battery is rejected without
-running quality trials — the battery, not the engine name, is the
-exact-API proof.
-
+Client-side pins for the wire behaviors a trial reasoning server must reproduce. A
+candidate server that fails this battery is rejected without quality trials.
 Hermetic: fake transports, no network, no GPU.
 """
 
@@ -349,12 +343,8 @@ def test_no_auth_header_sent_on_nonstream_post_when_key_unset():
 @pytest.mark.anyio
 @pytest.mark.parametrize("effort", ["high"])
 async def test_chat_stream_empty_fallback_posts_without_stream_flag(effort):
-    """The chat_stream empty-content recovery POST must carry
-    non-streaming semantics (no stream key, no stream_options) while keeping
-    model/messages/reasoning_effort/temperature identical to the SSE leg. A
-    protocol-aware backend answers stream=True with SSE, which resp.json()
-    cannot parse — so the flag is asserted on the wire body, not just the
-    parsed result, so reusing the stream body fails."""
+    """A protocol-aware backend answers stream=True with SSE, which resp.json() cannot
+    parse, so the absent stream flag is asserted on the wire body, not the parsed result."""
     fake = HttpxStreamFake(
         lines=[
             'data: {"choices": [{"delta": {}}]}',

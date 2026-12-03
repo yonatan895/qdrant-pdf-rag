@@ -1,18 +1,8 @@
 """Dev kit image contracts: every command the gap scripts call is in the built image.
 
-Not a unit test (the file name keeps it out of default collection): it needs
-Docker and a built kit image. tests/test_devkit_kit.py checks the KIT_COMMANDS map
-(tests/helpers_devkit_commands.py) against the recipe; this file checks it against
-the image itself, so a provider recorded wrongly in the map fails here.
-
-  MFR_DEVKIT_IMAGE=<image> flock ~/.cache/agent-tmp/mainframe-rag-heavy.lock \
-      mfr-pytest <worktree> tests/devkit_image_contracts.py -rA
-
-The image defaults to the pinned digest (scripts/tools/devkit-pin.txt) when it is
-present locally; it is never pulled. Without Docker or the image it skips, and a skip
-is not a pass. Run it after any change to the kit's RPM list, tools or base, and when
-a gap script starts calling a new command.
-"""
+Checks KIT_COMMANDS against the image (test_devkit_kit.py checks the recipe). Needs Docker and
+MFR_DEVKIT_IMAGE or the local devkit-pin.txt digest (never pulled), else it skips (not a pass).
+Run after changing the kit's RPMs, tools or base, or when a gap script calls a new command."""
 from __future__ import annotations
 
 import os
@@ -70,8 +60,6 @@ def test_every_gap_command_is_on_the_kit_images_path(resolved):
 
 
 def test_each_command_comes_from_its_recorded_provider(resolved):
-    """The map's provider is the real one: the RPM owns the path, a pinned tool or kit
-    helper is in /usr/local/bin, python3 is the base environment's."""
     wrong = []
     for name, provider in sorted(KIT_COMMANDS.items()):
         path, owner = resolved[name]

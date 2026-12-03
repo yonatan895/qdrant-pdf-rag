@@ -1,17 +1,8 @@
 #!/bin/sh
-# Gap release pipeline entry point (ADR-0009 §5).
-#
-# Runs from the installed signed release workspace on the bastion:
-#   sh scripts/gap/release.sh classify --repo <url> --tag <tag> --base-sha <sha>
-#   sh scripts/gap/release.sh pack --tag <tag> --remote <url> --base-bundle <path> --work-dir <dir>
-#   sh scripts/gap/release.sh assemble --work-dir <dir> --signature <SHA256SUMS.sig>
-#   sh scripts/gap/release.sh verify --bundle <tar-or-dir> --base-bundle <tar-or-dir>
-#   sh scripts/gap/release.sh rehearse-check --rehearsal-workspace <dir> ...
-#   sh scripts/gap/release.sh render-role --template <sign|sign-vault|rehearsal-egress> --param-file <file>
-#
-# Signing NEVER runs in the bastion: there is no `sign` subcommand here.
-# Use scripts/gap/sign_vault.py on the maintainer workstation or in the ephemeral
-# `sign` pod (docs/runbooks/gap-release.md).
+# Gap release pipeline entry point (ADR-0009 §5), run from the installed signed release
+# workspace on the bastion; subcommands in usage() below.
+# Signing NEVER runs in the bastion: use scripts/gap/sign_vault.py on the maintainer
+# workstation or in the ephemeral `sign` pod (docs/runbooks/gap-release.md).
 
 set -eu
 
@@ -48,12 +39,9 @@ case "${1:-}" in
         exec python3 -I "$RELEASE_PY" --repo-root "$REPO_ROOT" "$@"
         ;;
     pack|assemble|verify)
-        # The installed-release guard: only a verified signed release
-        # workspace may pack, assemble, or verify.
-        # Run in a subshell, from the workspace root (find_manifest reads
-        # dist/MANIFEST.txt relative to it), with an empty AIRGAP_ENV so
-        # common.sh checks the executing checkout without operator deploy
-        # settings: the anchors come from the process environment only.
+        # Only a verified signed release workspace may pack, assemble or verify. Subshell
+        # from the workspace root (find_manifest reads dist/ relative to it), empty
+        # AIRGAP_ENV: the anchors come from the process environment only.
         _guard_tmp=$(mktemp -d)
         trap 'rm -rf "$_guard_tmp"' EXIT
         : > "$_guard_tmp/empty.env"

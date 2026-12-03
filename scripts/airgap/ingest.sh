@@ -1,10 +1,7 @@
 #!/bin/sh
-# One-shot ingest Job against the production stack.
-#
+# One-shot ingest Job against the production stack:
 #   sh scripts/tools/run-task.sh airgap:ingest CORPUS_PVC=<existing-pvc>
-#
-# The caller-supplied corpus PVC (any backing, e.g. read-only NFS) is mounted
-# read-only at /corpus. Embeds through EMBED_BASE_URL; never hash mode.
+# Mounts the corpus PVC (any backing, e.g. read-only NFS) read-only at /corpus; never hash mode.
 
 . "$(dirname -- "$0")/common.sh"
 . "$(dirname -- "$0")/image_identity.sh"
@@ -39,15 +36,10 @@ INGEST_WORK_SIZE=${INGEST_WORK_SIZE:-100Gi}   # CI-rehearsal knob; default = pro
 validate_collection_policy required
 mkdir -p dist
 
-# Maintenance flags (reingest, retirement) go through this launcher with
-# validation, never ad-hoc applies. One Job name and the shared ingest-work
-# PVC keep the host-local target lock meaningful (one publisher, shared
-# progress path); there is no distributed lock. Alias publication is the only
-# ingest mode (the values mapper refuses INGEST_ALIAS_PUBLISH=false).
-#
-# A source_rev is `vendor|product|version|sha256` and labels may carry '/',
-# '|' and spaces, so only what would break the shell or the rendered YAML is
-# rejected; the backend refuses any revision absent from the approved inventory.
+# Maintenance flags go through this validated launcher, never ad-hoc applies. One Job
+# name and the shared ingest-work PVC keep the host-local target lock meaningful (there
+# is no distributed lock). Labels may carry '/', '|' and spaces: only shell/YAML
+# breakers are rejected; the backend refuses revisions outside the approved inventory.
 REINGEST=$(bool_flag INGEST_REINGEST false)
 if [ -n "${INGEST_RETIRE_DOCS:-}" ]; then
     _old_ifs=$IFS
@@ -72,19 +64,16 @@ if [ -n "${INGEST_RETIRE_DOCS:-}" ]; then
 fi
 
 echo "==> Helm: explicit ingest Job (corpus PVC: $CORPUS_PVC)"
-# The Job render opts out of deploy-owned parts: the Route, Open WebUI (its
-# Route needs the service CA only deploy fetches) and its team tools (the
-# Splunk gateway needs Open WebUI; without it the z/OS bridge's role guard
-# would read no role list).
+# Opt out of deploy-owned parts: the Route, Open WebUI (its Route needs the service CA
+# only deploy fetches) and its team tools (Splunk gateway, z/OS bridge), which need it.
 AGENT_ROUTE=false OPENWEBUI_ENABLED=false SPLUNK_GATEWAY_ENABLED=false ZOS_READ_ENABLED=false map_app_values --out dist/mainframe-rag-ingest-values.yaml
 helm template mainframe-rag charts/mainframe-rag -f dist/mainframe-rag-ingest-values.yaml \
     --namespace "$NAMESPACE" --show-only templates/ingest-job.yaml > dist/ingest-rendered.yaml
 helm template mainframe-rag charts/mainframe-rag -f dist/mainframe-rag-ingest-values.yaml \
     --namespace "$NAMESPACE" --show-only templates/ingest-work-pvc.yaml > dist/ingest-work-rendered.yaml
 fail_on_placeholders dist/ingest-rendered.yaml ingest
-# CI-rehearsal knob (never set in the air gap): strategic-merge a patch into
-# the rendered Job (e.g. lab-quota resources) without touching the production
-# template. Client-side only; the cluster is not contacted.
+# CI-rehearsal knob (never set in the air gap): client-side strategic-merge patch of the
+# rendered Job (e.g. lab-quota resources); the production template stays untouched.
 INGEST_EXTRA_PATCH=${INGEST_EXTRA_PATCH:-}
 if [ -n "$INGEST_EXTRA_PATCH" ]; then
     require_ci_rehearsal INGEST_EXTRA_PATCH "$INGEST_SIZING_KEYS"
@@ -100,16 +89,14 @@ check_ingest_qdrant_key dist/ingest-rendered.yaml ingest
 require_gateway_secret_keys embed-api-key context-llm-api-key
 require_secret_keys "${PULL_SECRET:-}" .dockerconfigjson
 
-# The external scratch PVC is deliberately not owned by the app release.
-# Render it from the same chart, and create only when absent.
+# The scratch PVC is deliberately outside the app release: create it only when absent.
 if [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
     _scratch=$($KC -n "$NAMESPACE" get pvc ingest-work --ignore-not-found -o name) || die "cannot check ingest-work PVC"
     if [ -z "$_scratch" ]; then
         $KC apply -f dist/ingest-work-rendered.yaml
     fi
 fi
-# Jobs are immutable. Wait for the old pods as well as their Job to disappear:
-# a terminating pod may still hold the shared progress/publisher lock.
+# Jobs are immutable; wait for the old pods too: a terminating pod may hold the publisher lock.
 if [ "${AIRGAP_DRYRUN:-0}" = "1" ]; then
     echo "[dryrun] $KC -n $NAMESPACE delete job ingest --ignore-not-found --cascade=foreground --wait=true"
 else

@@ -1,48 +1,8 @@
-"""Enforce the Open WebUI chat retention window (ADR-0007 S2, #1074).
-
-Runs as the chat-purge sidecar of the Open WebUI pod, on the same RWO claim
-as the SQLite database (the ADR-0005/#804 purge pattern):
+"""Enforce the Open WebUI chat retention window as the pod's chat-purge sidecar (ADR-0007 S2).
 
   purge_chats.py --days N [--once] [--interval-seconds S] [--retry-seconds S]
-
-Each run deletes, in one transaction, every chat whose last update is older
-than N days, the share-link snapshots of those chats and every snapshot whose
-own last update is older than N days (v0.13.4 `shared_chat` rows; a surviving
-chat is left unshared: `share_id` cleared and its `shared_chat` access grants
-removed, its own last update untouched; legacy `shared-<chat id>` chat rows
-likewise), the rows of every other table that reference a deleted chat by
-`chat_id`, and file records older than the window, the files attached to a purged chat that no
-surviving chat still references (even when the file's own row is recent), and
-orphaned uploads: regular files under uploads/ that no `file` row names and
-that are older than a day. The bytes in uploads/ go with their rows. The uploads are
-unlinked INSIDE the transaction, before the commit: if one cannot be removed
-the run fails and rolls back, so the rows that name it survive for the next
-run (a file is never orphaned with no row left to find it). Deletion runs with
-secure_delete on; the WAL is then truncated and the database vacuumed so the
-deleted text is gone from the files on the claim. A durable marker
-(.mainframe-rag-purge-pending, written before the commit) says the scrub is
-owed; it is removed only after a checkpoint that was not blocked by a reader,
-the vacuum and a second clean checkpoint. While it exists every run repeats
-the scrub, even with nothing new to delete, and fails until it completes.
-
-Stale folders (#1255) go in the same transaction, after the chat deletions: a
-folder whose own last update is known and older than N days, that no row of
-any table names in `folder_id` (chat, automation) and no folder names as its
-parent. Leaves go first, repeated until none is left, so a stale nested chain
-goes in one run; a folder still in use and its ancestors stay.
-
-Fail closed and counted, never reported as success: an unexpected schema (a
-pin import changed it) or a timestamp that is not epoch seconds refuses to
-delete anything; a busy database, an upload that cannot be removed or an
-incomplete scrub is a failed run, retried after --retry-seconds. Each run writes counters to .mainframe-rag-purge.json
-next to the database and logs one fixed line of counts. On start the counters
-are loaded from that file, so a restart does not reset them (a counter that is
-not a non-negative integer starts again from 0); the next successful run sets
-consecutive_failures back to 0. Chat content, titles
-and identifiers are never logged. The table layout is Open WebUI v0.13.4's,
-pending #1073 qualification and re-qualified on every pin import (P1).
-Stdlib only: the image's own interpreter runs it.
-"""
+Scope, scrub and counters: docs/deploy.md "Docs front end: Open WebUI". Fails closed on an
+unexpected (v0.13.4) schema; content, titles and ids are never logged. Stdlib only."""
 from __future__ import annotations
 
 import argparse
@@ -58,7 +18,7 @@ DAY_S = 86400
 # about to be written is never taken.
 ORPHAN_GRACE_S = DAY_S
 STATUS_NAME = ".mainframe-rag-purge.json"
-# Status keys run_once increments; anything but a non-negative int restarts at 0.
+# Status keys run_once increments.
 COUNTERS = ("consecutive_failures", "total_failures")
 PENDING_NAME = ".mainframe-rag-purge-pending"
 SHARED_PREFIX = "shared-"
@@ -129,15 +89,9 @@ def _mark_pending(data_dir: Path) -> None:
 
 
 def _purge_folders(conn: sqlite3.Connection, tables: list[str], cutoff: int) -> int:
-    """Delete stale folders, leaves first, until none is left; returns the count.
-
-    Stale: the folder's own updated_at is known and older than the cutoff (a
-    NULL age is never stale, as in the chat and file purges), no row of any
-    other table names it in folder_id and no folder names it as parent_id. Run after the chat
-    deletions, so a folder whose last chat went this run goes too. A parent
-    becomes a leaf once its stale children are gone, so the loop takes a whole
-    stale chain; a parent_id cycle never becomes a leaf and is kept.
-    """
+    """Delete stale folders (known age past cutoff, named by no folder_id or parent_id), leaves
+    first until none is left, so a stale chain goes in one run and a cycle is kept; returns the
+    count. Runs after the chat deletions, so a folder whose last chat went goes too."""
     # NOT IN over a set holding NULL matches nothing: every subquery drops NULLs.
     in_use = "".join(f" AND id NOT IN (SELECT folder_id FROM {_quote(table)} "
                      "WHERE folder_id IS NOT NULL)"
@@ -172,10 +126,8 @@ def purge(db: Path, data_dir: Path, days: int, now: float, busy_timeout_s: float
         if "chat" not in tables or not {"id", "user_id", "updated_at"} <= _columns(conn, "chat"):
             raise PurgeError("schema")
         _check_epoch(conn, "chat")
-        # v0.13.4 keeps share-link snapshots in shared_chat (one per shared chat,
-        # keyed by the share token) and who may open them in access_grant rows
-        # keyed by the ORIGINAL chat id. A shared_chat table without the columns
-        # the purge reads is an unexpected schema.
+        # v0.13.4: share snapshots live in shared_chat (keyed by share token); their
+        # access_grant rows are keyed by the ORIGINAL chat id.
         has_shares = "shared_chat" in tables
         if has_shares:
             if not {"id", "chat_id", "updated_at"} <= _columns(conn, "shared_chat"):
@@ -186,9 +138,7 @@ def purge(db: Path, data_dir: Path, days: int, now: float, busy_timeout_s: float
         has_files = "file" in tables and {"id", "path", "updated_at"} <= _columns(conn, "file")
         if has_files:
             _check_epoch(conn, "file")
-        # v0.13.4 files a chat under a folder by chat.folder_id. A folder table
-        # without the columns the purge reads, or with no chat.folder_id to tell
-        # which folders are in use, is an unexpected schema.
+        # Without chat.folder_id nothing tells which folders are in use: unexpected schema.
         has_folders = "folder" in tables
         if has_folders:
             if not ({"id", "parent_id", "updated_at"} <= _columns(conn, "folder")
@@ -211,12 +161,9 @@ def purge(db: Path, data_dir: Path, days: int, now: float, busy_timeout_s: float
         (total,) = conn.execute("SELECT count(*) FROM purge_chat").fetchone()
         share_snapshots = 0
         if has_shares:
-            # A share snapshot goes with its purged chat, and on its own once the
-            # snapshot is older than the window (S2) even while the chat lives
-            # on. The surviving chat is left unshared the way upstream unsharing
-            # leaves it: share_id cleared and its share grants removed, so a
-            # later share does not inherit them. Its updated_at is not touched.
-            # updated_at is nullable: a snapshot of unknown age counts as expired.
+            # A surviving chat is unshared as upstream does it (share_id cleared, grants
+            # removed, updated_at untouched) so a later share inherits nothing. A snapshot of
+            # unknown age (NULL updated_at) counts as expired.
             conn.execute("CREATE TEMP TABLE purge_share(id TEXT PRIMARY KEY, chat_id TEXT)")
             conn.execute("INSERT INTO purge_share SELECT id, chat_id FROM shared_chat "
                          "WHERE coalesce(updated_at, 0) < ? "
@@ -247,7 +194,8 @@ def purge(db: Path, data_dir: Path, days: int, now: float, busy_timeout_s: float
             for (path,) in conn.execute("SELECT path FROM purge_file").fetchall():
                 candidate = _upload_path(path, data_dir, uploads)
                 if candidate is not None:
-                    # Inside the transaction: a failure rolls the rows back.
+                    # Inside the transaction: a failure rolls back, so the rows naming the
+                    # file survive for the next run (never a file with no row to find it).
                     _unlink(candidate)
         linked = 0
         for table in tables:
@@ -284,10 +232,8 @@ def purge(db: Path, data_dir: Path, days: int, now: float, busy_timeout_s: float
             _mark_pending(data_dir)
         conn.execute("COMMIT")
         if (data_dir / PENDING_NAME).exists():
-            # Freed pages are zeroed (secure_delete); the WAL still holds the old
-            # pages until it is checkpointed and truncated, and VACUUM rebuilds
-            # the file. A reader that blocks the checkpoint, or either step
-            # failing, is a failed run and the marker stays: the text may remain.
+            # secure_delete zeroes freed pages, but the WAL keeps old ones until truncated and
+            # VACUUM rebuilds the file; a blocked checkpoint or failure keeps the marker.
             busy = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
             if busy and busy[0]:
                 raise PurgeError("checkpoint-busy")
@@ -311,9 +257,8 @@ def purge(db: Path, data_dir: Path, days: int, now: float, busy_timeout_s: float
 
 
 def _read_status(path: Path) -> dict:
-    """Counters written by the previous run; a missing, unreadable or
-    non-object status file counts as empty, and a counter that is not a
-    non-negative int is dropped, so it starts again from 0."""
+    """Counters of the previous run, so a restart keeps them; an unreadable file counts as
+    empty and a counter that is not a non-negative int restarts at 0."""
     try:
         loaded = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError, RecursionError):

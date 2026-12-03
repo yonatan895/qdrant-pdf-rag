@@ -26,9 +26,8 @@ def main():
     stop_lock = threading.Lock()
 
     def stop():
-        # Document writes use several threads even with one parse worker.
-        # Exactly one callback may write the receipt before process-wide exit;
-        # another must not truncate it between flush and os._exit.
+        # Document writes use several threads even with one parse worker: exactly one callback may
+        # write the receipt, and no other may truncate it between flush and os._exit.
         with stop_lock:
             with options.receipt.open("w") as receipt:
                 receipt.write(options.boundary)
@@ -92,9 +91,8 @@ CRASH_PARSE_STEMS_ENV = "TEST_CRASH_PARSE_STEMS"
 
 
 def crashing_parse_one(task):
-    """Stand-in for run_ingest._parse_one in a spawn worker: exits the
-    worker process abruptly for a listed stem, as an OOM kill would, and
-    parses everything else for real."""
+    """Spawn-worker stand-in for run_ingest._parse_one: exits abruptly for a listed stem, as an
+    OOM kill would, and parses everything else for real."""
     from mainframe_rag.ingest import run_ingest
 
     stems = os.environ.get(CRASH_PARSE_STEMS_ENV, "").split(",")
@@ -110,9 +108,8 @@ HANG_PARSE_DIR_ENV = "TEST_HANG_PARSE_DIR"
 
 
 def hanging_parse_one(task):
-    """Stand-in for run_ingest._parse_one in a spawn worker: blocks forever
-    for a listed stem, as a long parse would, and parses everything else for
-    real. Only a signal ends a blocked worker."""
+    """Spawn-worker stand-in for run_ingest._parse_one: blocks forever for a listed stem (only a
+    signal ends it) and parses everything else for real."""
     from mainframe_rag.ingest import run_ingest
 
     if Path(task.path).stem in os.environ.get(HANG_PARSE_STEMS_ENV, "").split(","):
@@ -161,10 +158,8 @@ def generations_crash_main(argv):
 
 def disposal_crash_main(argv):
     """`python -m tests.helpers_ingest_crash_worker disposal-crash --step S --receipt R -- <args>`:
-    the real generations CLI running a data disposal, killed (no cleanup)
-    right after the named step returned. `--step none` runs to the
-    end. Nothing else is patched: the release's own reader-awareness
-    constant decides whether the disposal may execute."""
+    the real generations CLI, killed (no cleanup) right after step S returns; `--step none` runs to
+    the end. Nothing else is patched: the release's reader-awareness constant gates the disposal."""
     from mainframe_rag.ingest import disposal, generations
 
     parser = argparse.ArgumentParser()

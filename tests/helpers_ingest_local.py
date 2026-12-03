@@ -1,10 +1,6 @@
 """Shared builders and point-store doubles for the ingest unit suites.
 
-Behavior pins stay explicit in call arguments, never in subclasses
-([testing.md#shared-doubles](../docs/testing.md#shared-doubles-share-builders-pin-behavior)).
-A store that upserts overwrites same-id points, retrieves vectors only when
-asked, and resolves the alias map before touching a collection: the client
-semantics the production calls rely on.
+Behavior pins stay in call arguments, never subclasses (docs/testing.md#shared-doubles).
 """
 
 from __future__ import annotations
@@ -31,8 +27,7 @@ def parsed_doc(doc_id="DOC1", sha="a" * 64, vendor="v", product="p", version="1"
 
 
 def chunks(doc_id="DOC1", n=3, tag="body", rev=None) -> list[Chunk]:
-    """Chunks with literal ids from `rev` when given, else the legacy
-    f-string id shape; one chunk per page so spans stay single-page."""
+    """Chunks with ids from `rev` when given, else the legacy id shape; one chunk per page."""
     return [
         Chunk(
             chunk_id=make_chunk_id(rev, "H", i, 0) if rev is not None else f"{doc_id}-c{i:04d}",
@@ -49,8 +44,7 @@ def vectors(n):
 
 
 def filter_match_value(filter_obj, key: str) -> str | None:
-    """Extract one MatchValue from a Filter/FilterSelector shape (one rule
-    for every key — doc_id and source_rev selectors share it)."""
+    """The MatchValue for `key` in a Filter/FilterSelector shape, or None."""
     filt = getattr(filter_obj, "filter", filter_obj)
     must = getattr(filt, "must", None) or []
     for cond in must:
@@ -63,14 +57,12 @@ def filter_match_value(filter_obj, key: str) -> str | None:
 
 
 def filter_doc_id(filter_obj) -> str | None:
-    """Extract a doc_id equality value from a Filter/FilterSelector shape."""
     return filter_match_value(filter_obj, "doc_id")
 
 
 class PointStore:
-    """Collection-keyed QdrantPoints double with alias and pagination
-    semantics. `exists=False` mirrors a server that answers every collection
-    lookup; failure injection stays in the owning suite's subclass."""
+    """Collection-keyed QdrantPoints double: aliases resolve first, pagination as the server.
+    `exists=False` mirrors a server that answers every collection lookup."""
 
     def __init__(self, dim: int = 256, *, exists: bool = True) -> None:
         self.dim = dim
@@ -154,8 +146,7 @@ class PointStore:
             SimpleNamespace(
                 id=p.id,
                 payload=p.payload,
-                # Real client default: no vector unless requested (a double that
-                # always returns one hides a missing vector projection).
+                # Real client: no vector unless requested; always returning one hides a bug.
                 vector=getattr(p, "vector", None) if with_vectors else None,
             )
             for p in self.collections.get(self._physical(collection), [])
@@ -165,8 +156,7 @@ class PointStore:
     def upsert(self, collection, *, points, wait=True):
         self.upserts += 1
         self.upsert_calls.append((collection, len(points)))
-        # Production upsert overwrites same-id points (manifest recommit,
-        # marker rewrite); the double must too, or reads see stale firsts.
+        # Upsert overwrites same-id points (manifest recommit, marker rewrite), as in Qdrant.
         stored = self.collections.setdefault(self._physical(collection), [])
         ids = {str(p.id) for p in points}
         stored[:] = [p for p in stored if str(p.id) not in ids]
@@ -178,7 +168,6 @@ class PointStore:
         physical = self._physical(collection)
         ids = getattr(points_selector, "points", None)
         if ids is not None:
-            # PointIdsList (precise completion invalidation).
             wanted = {str(i) for i in ids}
             self.collections[physical] = [
                 p

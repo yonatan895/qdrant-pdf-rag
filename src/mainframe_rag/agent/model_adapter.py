@@ -89,8 +89,7 @@ class ModelAdapter:
             if not done:
                 raise TruncatedStreamError(tokens, REASON_MISSING_FINISH)
         finally:
-            # Async generators hold an upstream HTTP response across yields.
-            # Close that operation on cancellation, never the shared HTTP pool.
+            # Close the held upstream response on cancellation, never the shared HTTP pool.
             close = getattr(stream, "aclose", None)
             if close is not None:
                 await cast(Callable[[], Awaitable[None]], close)()

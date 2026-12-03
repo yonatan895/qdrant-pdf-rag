@@ -122,7 +122,9 @@ from mainframe_rag.ingest.identity import (
 from mainframe_rag.ingest.inventory import (
     InventoryRecord,
     append_record,
+    complete_revision_history,
     load_inventory,
+    refresh_lineage,
     should_skip,
 )
 from mainframe_rag.ingest.publish import (
@@ -306,7 +308,7 @@ class _Plan:
 
     walk_entries: list[tuple[str, str]]
     tasks: list[ParseTask]
-    lineage_by_path: dict[str, str | None]
+    lineage_by_path: dict[str, frozenset[str]]
     skipped_ok: int
     unreadable: tuple[str, ...] = ()
     carries: tuple[_Carry, ...] = ()
@@ -764,7 +766,7 @@ def _upsert_one(
     force_reingest: bool = False,
     *,
     src_labels: str,
-    lineage_rev: str | None = None,
+    lineage_revs: frozenset[str] = frozenset(),
     ancestor: str | None = None,
 ) -> tuple[str, float]:
     """Stage 2 (upsert stream): verified-completion skip, invalidate-on-change,
@@ -777,10 +779,11 @@ def _upsert_one(
     marked complete — the caller records `empty` and fails the run.
     src_labels binds the CLI vendor/product/version triple: overrides change
     payloads and embed headers, so a generation certified under one triple
-    never satisfies a run under another. lineage_rev is the inventory
-    lineage for this path (the previous source revision, when the progress
-    file records one): the only key allowed to replace another revision's
-    points. Without lineage, committed coexisting revisions are left alone
+    never satisfies a run under another. lineage_revs is the inventory
+    lineage for this path (`inventory.refresh_lineage`: the revisions its
+    complete records stamped plus its latest record's): the only
+    keys allowed to replace another revision's points. Without lineage,
+    committed coexisting revisions are left alone
     (replacement would be the overwrite bug) and only residue is swept.
     ancestor is the live generation this staging was cloned from: its
     markers certify the committed siblings the clone carries (issue #1004).
@@ -811,10 +814,10 @@ def _upsert_one(
         # Revision delete plan (issue #361): computed BEFORE any delete —
         # raises on unsupported revision-less data instead of guessing.
         rev_deletes = plan_refresh_deletes(
-            client, settings, parsed.doc_id, revision, lineage_rev, ancestor=ancestor
+            client, settings, parsed.doc_id, revision, lineage_revs, ancestor=ancestor
         )
-        # Invalidate this revision's markers (plus the lineage revision's
-        # when it differs — a refresh retires the old generation's markers
+        # Invalidate this revision's markers (plus the lineage revisions'
+        # when they differ — a refresh retires the old generation's markers
         # with its points) before touching points: a failed refresh must
         # leave NO valid completion (safe retry), never a stale marker over
         # partial data. Only a 404 (collection dropped between the
@@ -825,9 +828,7 @@ def _upsert_one(
         # loses its markers with its points, under whichever doc_id they
         # were recorded (issues #1005/#1006): a swept revision must never
         # leave a zero-point marker behind.
-        others = set(rev_deletes) - {revision}
-        if lineage_rev is not None and lineage_rev != revision:
-            others.add(lineage_rev)
+        others = (set(rev_deletes) | set(lineage_revs)) - {revision}
         try:
             delete_completion(client, settings, parsed.doc_id, source_rev=revision)
             for scope in sorted(others):
@@ -1119,12 +1120,14 @@ def _plan(
     # delete, or upsert. Deterministic for identical inputs.
     walk_entries = _gate_planned_entries(src, walk_entries)
     inventory = load_inventory(progress)
-    # Lineage map (issue #361): the previous source revision per
-    # path, for precise refresh replacement in the upsert stage. A
-    # path whose record predates revision stamps carries None —
-    # the refresh plan then treats stored history by the
-    # sole-lineage/residue rules instead of guessing.
-    lineage_by_path = {path: rec.source_rev for path, rec in inventory.items()}
+    # Lineage map (docs/ingest.md, refresh lineage rule): the revisions a refresh of each
+    # path may replace, for precise refresh replacement in the upsert
+    # stage. A path with no stamped record carries an empty set: the
+    # refresh plan then treats stored history by the coexistence/residue
+    # rules instead of guessing.
+    lineage_by_path = refresh_lineage(
+        inventory, complete_revision_history(progress), walk_entries
+    )
 
     # Batch bound-skip completion verification (#1298): prefetch completions once
     # and verify matched candidates in one bounded scan instead of N per-doc
@@ -1493,7 +1496,7 @@ def _execute(
     rules_v: str,
     src_labels: str,
     force_reingest: bool,
-    lineage_by_path: dict[str, str | None],
+    lineage_by_path: dict[str, frozenset[str]],
     cache_path: Path | None,
     ancestor: str | None = None,
 ) -> None:
@@ -1724,7 +1727,7 @@ def _execute(
                             contexts or None,
                             force_reingest,
                             src_labels=src_labels,
-                            lineage_rev=lineage_by_path.get(path_str),
+                            lineage_revs=lineage_by_path.get(path_str, frozenset()),
                             ancestor=ancestor,
                         )
                     ] = (record, *binding)

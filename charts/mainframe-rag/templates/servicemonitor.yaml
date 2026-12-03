@@ -1,8 +1,5 @@
 # ServiceMonitor for UWM scrapes of the agent /metrics. Selector and port name
 # must track the agent Service (rag-agent, port http).
-{{- /* Not rendered while z/OS dataset reads are on: the agent NetworkPolicy
-then admits no monitoring namespace, so the scrape could only fail
-(agentPlatformScrape, ADR-0012 D3(c)). */}}
 {{- if and (include "mainframe-rag.serviceMonitorEnabled" .) (include "mainframe-rag.agentPlatformScrape" .) }}
 apiVersion: monitoring.coreos.com/v1
 kind: ServiceMonitor

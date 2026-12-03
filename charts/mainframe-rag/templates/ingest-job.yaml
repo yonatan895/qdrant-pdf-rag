@@ -13,20 +13,21 @@
 # rest of the deployment. Writer lock, publication modes and maintenance
 # authorization stay outside Helm (#391).
 {{- /* Generations mode (issue #1373): the same Job shape runs the
-retained-generation listing or snapshot-only disposal instead of an ingest,
-as Job "generations", with no corpus volume and no retry (a refusal is a
-final answer). It shares the image, writer key, work volume (sidecar and
-publish lock), peer URLs and security context. Launched only by
-scripts/airgap/generations.sh; exclusive with ingest.enabled. */}}
+retained-generation listing, snapshot-only disposal or data disposal
+instead of an ingest, as Job "generations", with no corpus volume and no
+retry (a refusal is a final answer). It shares the image, writer key, work
+volume (sidecar and publish lock), peer URLs and security context. Launched
+only by scripts/airgap/generations.sh, which for data disposal proves the
+deployed agent reader-aware and holds it at 0 replicas around the Job;
+exclusive with ingest.enabled. */}}
 {{- $generations := ((.Values.ingest.generations | default dict).args | default list) }}
 {{- if and .Values.ingest.enabled $generations }}
 {{- fail "ingest.generations.args renders the generations Job and is exclusive with ingest.enabled" }}
 {{- end }}
-{{- /* Only the read-only listing and the snapshot-only disposal run as this
-Job. The module's data disposal (`dispose`) needs the reader stop and a
-reader-aware agent and has no chart path in this release (issue #1373). */}}
-{{- if and $generations (not (has (first $generations) (list "list" "dispose-snapshots"))) }}
-{{- fail "ingest.generations.args must start with list or dispose-snapshots; data disposal is not available from the chart" }}
+{{- /* The first argument is one of the module's subcommands; anything
+else (a flag first, another word) refuses the render. */}}
+{{- if and $generations (not (has (first $generations) (list "list" "dispose-snapshots" "dispose"))) }}
+{{- fail "ingest.generations.args must start with list, dispose-snapshots or dispose" }}
 {{- end }}
 {{- if or .Values.ingest.enabled $generations }}
 {{- $jobName := ternary "generations" "ingest" (not (empty $generations)) }}

@@ -1,15 +1,7 @@
 """Pure admission of trusted, privately produced full-corpus census evidence.
 
-The caller independently supplies current sources and the resolved embedding,
-recipe, tokenizer, golden and effective pooling-window contract. This module
-reads no files and performs no discovery, parsing, tokenization or allocation.
-It reconciles evidence; it cannot establish that a producer actually measured
-the declared inputs or that retained Qdrant vectors satisfy their completions.
-
-A retained binding is controller bookkeeping, not a database representation
-schema. Unknown or changed bindings refuse admission. Only an explicit fresh
-index/rebuild decision may initialize a ledger with production_progress_binding;
-constructing that value itself grants no admission or migration permission.
+Reads no files; it reconciles evidence but cannot prove a producer measured the
+declared inputs. Unknown or changed retained bindings refuse admission.
 """
 from __future__ import annotations
 
@@ -115,8 +107,7 @@ def _contract(value: Any) -> Object:
         "embedding", "tokenizer", "counting_options", "golden_sha256",
         "query_recipe_sha256", "effective_window",
     })
-    # The independent caller obtains this opaque value from the existing
-    # completion.representation_fingerprint owner, not a second field projection.
+    # Opaque value from completion.representation_fingerprint, never re-projected.
     _text(contract["representation_fingerprint"])
     _sha(contract["document_recipe_sha256"])
     _text(contract["source_labels"])
@@ -170,10 +161,8 @@ def _binding(sources: list[Object], contract: Object) -> Object:
 def production_progress_binding(expected: Any) -> Object:
     """Construct bookkeeping for an independently authorized fresh/rebuilt index.
 
-    This is neither evidence of a fresh index nor permission to initialize an
-    unknown retained ledger. Golden/query changes and larger nontruncating
-    windows require renewed admission, but do not change document checkpoints.
-    """
+    Neither evidence of a fresh index nor permission to initialize an unknown
+    retained ledger."""
     sources, contract, _ = _expected(expected)
     return _binding(sources, contract)
 
@@ -186,10 +175,8 @@ def _types(value: Any) -> dict[str, int]:
 def admit_production_census(census: Any, expected: Any, retained_binding: Any) -> Admission:
     """Reconcile complete evidence against independent current expectations.
 
-    Query rows describe every effective expanded/split/prefixed embedding input
-    of the declared query recipe. The trusted producer must measure the actual
-    pooling options/window, which need not equal the server's max_model_len.
-    """
+    The producer must measure the actual pooling window, which need not equal
+    the server's max_model_len."""
     census_digest = _digest(census)
     sources, contract, query_count = _expected(expected)
     binding = _binding(sources, contract)

@@ -1,10 +1,7 @@
 """Retained-generation listing and snapshot-only disposal.
 
-Faithful fake of the Qdrant surfaces the tool reads: aliases, collections,
-receipts and markers through the entry endpoint, and node-local snapshots per
-peer (a peer lists and deletes only its own snapshots; a delete elsewhere is a
-404, as observed on the pinned v1.19.2). Expected outcomes are declared here,
-independent of the module's own ranking.
+Faithful Qdrant fake: a peer lists and deletes only its own snapshots; a delete elsewhere is a
+404 (observed on the pinned v1.19.2). Expected outcomes are independent of the module's ranking.
 """
 
 from __future__ import annotations
@@ -198,8 +195,7 @@ def run(store: Store, tmp_path, *argv: str, peer_urls: bool | None = None, api_k
 
 
 def progress(tmp_path):
-    """The ingest inventory, with the publish lock a publication of the alias
-    left beside it (the disposal commands refuse an inventory without it)."""
+    """Disposal refuses an inventory without its publish lock beside it."""
     from mainframe_rag.ingest.completion import publish_lock_path
 
     path = tmp_path / "inventory.jsonl"
@@ -299,10 +295,8 @@ def test_execute_deletes_only_the_named_retained_snapshots_on_every_peer(tmp_pat
     events = [json.loads(line) for line in gen.disposal_record_path(progress(tmp_path), ALIAS).read_text().splitlines()]
     assert [e["event"] for e in events] == ["planned", *["deleting", "deleted"] * 4, "done"]
     assert events[0]["recovery_ref"] == "CHG-1373"
-    # The output names what is deleted and what stays. Four data snapshots of
-    # 1000 + 2000 (peer 0), 1001 (peer 1) and 1002 (peer 2) bytes go; the
-    # 7-byte control-collection snapshot on peer 1 is never planned, never
-    # deleted, and reported.
+    # Four data snapshots (1000 + 2000 on peer 0, 1001, 1002) go; the 7-byte control
+    # snapshot on peer 1 is never planned or deleted, and is reported.
     control = P1 + "__completions"
     assert (f"PLAN build {G1} physical {P1} finished 1970-01-01T00:01:40Z rank 2: delete 4 data snapshot(s), "
             f"5003 bytes; retain 1 control snapshot(s) of {control}, 7 bytes; collections and aliases are kept"
@@ -324,8 +318,6 @@ def test_execute_deletes_only_the_named_retained_snapshots_on_every_peer(tmp_pat
 
 
 def test_text_listing_shows_control_snapshots_separately_as_retained(tmp_path):
-    """Control-collection snapshots are listed apart from the data snapshots,
-    with their own count and bytes, and never in the data totals."""
     store = three_generations()
     control = P1 + "__completions"
     snap(store, 0, control, "control-a", 7)
@@ -349,8 +341,6 @@ def test_text_listing_shows_control_snapshots_separately_as_retained(tmp_path):
 
 
 def test_done_reports_control_snapshots_from_a_fresh_listing_on_every_peer(tmp_path):
-    """The retained-control figure comes from listing each peer after the
-    deletes, not from the plan: one that appears meanwhile is reported."""
     store = three_generations(peers=2)
     control = P1 + "__completions"
 
@@ -369,7 +359,6 @@ def test_done_reports_control_snapshots_from_a_fresh_listing_on_every_peer(tmp_p
 
 
 def test_an_unreadable_control_listing_after_the_deletes_prints_no_done(tmp_path, capsys):
-    """No DONE line claims what every peer did not confirm."""
     store = three_generations(peers=2)
     control = P1 + "__completions"
 
@@ -409,7 +398,6 @@ def test_rerun_after_success_and_after_a_crash_converges(tmp_path):
     rc, lines = _execute(store, tmp_path, G1)
     assert rc == 0 and deletes(store) == []
     assert any("DONE deleted 0" in line for line in lines)
-    # The lock was released: an ordinary publisher can take it afterwards.
     release_run_lock(acquire_publish_lock(progress(tmp_path), ALIAS))
 
 

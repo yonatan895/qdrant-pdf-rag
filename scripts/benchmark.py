@@ -1,30 +1,9 @@
 #!/usr/bin/env python3
 """End-to-end performance harness for the simulation tier.
 
-Measures, against a real Qdrant server (docker, the images.txt pin) and a
-real agent (uvicorn, hash embedder):
-
-- ingest: wall time, docs/s, chunks, peak single-process RSS (a floor for
-  the tree total)
-- Qdrant: container memory/CPU (docker stats), storage disk footprint
-- agent endpoints: latency percentiles under concurrent load. /v1/answer is
-  measured against the DETERMINISTIC MOCK LLM (no real model exists) — every
-  report says so; treat answer numbers as plumbing benchmarks, not model
-  benchmarks.
-
-One JSON result object on --out / stdout; markdown table on --summary
-(GITHUB_STEP_SUMMARY in CI). Regression gate:
-
-    python scripts/benchmark.py --check benchmarks/baseline.json --summary out.md
-
-fails when a gated metric exceeds its baseline tolerance (RSS/disk 1.5x,
-latency p95 3x — shared-runner wall time is noisy, resource footprints less
-so; improvements never fail). A requested baseline must load as a JSON
-object before any workload starts; unavailable or malformed references fail.
-
-    python scripts/benchmark.py --update-baseline benchmarks/baseline.json
-
-re-records the baseline (re-baselining is a dedicated PR, see AGENTS.md).
+Measures ingest, Qdrant footprint and agent endpoint latency against a real Qdrant and agent.
+/v1/answer runs against the deterministic mock LLM: plumbing numbers, not model numbers.
+--check gates RSS/disk at 1.5x and p95 at 3x baseline; --update-baseline re-records it (dedicated PR).
 """
 
 from __future__ import annotations
@@ -79,8 +58,6 @@ def _meminfo_total_mb() -> float | None:
 
 
 def _import_scripts_mod(name: str):
-    """Import a sibling script module in both contexts: repo-root on sys.path
-    (tests, make) and scripts/ itself on sys.path (standalone run)."""
     import importlib
 
     try:
@@ -105,11 +82,9 @@ def env_snapshot() -> dict:
 
 
 def generate_corpus(root: Path, docs: int) -> dict:
-    """docs IBM-shaped documents with genuinely distinct bodies (unique
-    message ids — identical bodies tie in RRF, see AGENTS.md) + 1 plain doc."""
+    """`docs` IBM-shaped documents with distinct bodies (identical bodies tie in RRF) + 1 plain doc."""
     pdf_gen = _import_scripts_mod("make_synthetic_pdf")
-    # Self-consistent runs: a leftover corpus from a smaller BENCH_DOCS run
-    # would otherwise be walked and ingested alongside the current one.
+    # A leftover corpus from an earlier BENCH_DOCS run would be ingested too.
     if root.exists():
         shutil.rmtree(root)
     root.mkdir(parents=True, exist_ok=True)
@@ -130,8 +105,7 @@ def generate_corpus(root: Path, docs: int) -> dict:
 
 def run_ingest(corpus: Path, qdrant_url: str, collection: str) -> dict:
     progress = corpus.parent / "bench-inventory.jsonl"
-    progress.unlink(missing_ok=True)  # the inventory is append-only; a stale
-    # one from an earlier run would inflate the docs/chunks being reported
+    progress.unlink(missing_ok=True)  # append-only: a stale one inflates docs/chunks
     env = {
         **os.environ,
         "QDRANT_URL": qdrant_url,
@@ -145,10 +119,8 @@ def run_ingest(corpus: Path, qdrant_url: str, collection: str) -> dict:
     wall = time.perf_counter() - started
     if proc.returncode != 0:
         raise RuntimeError(f"ingest failed rc={proc.returncode}: {proc.stderr[-400:]}")
-    # RUSAGE_CHILDREN.ru_maxrss is the max single-process RSS across all
-    # reaped children and their descendants (monotonic high-water, KB on
-    # Linux) — a floor for the tree total, and it also covers docker client
-    # children spawned before the ingest.
+    # ru_maxrss: max single-process RSS of reaped children (KB, monotonic), a floor for the tree
+    # total; it also covers docker client children spawned before the ingest.
     peak_rss_mb = round(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss / 1024, 1)
     from mainframe_rag.ingest.inventory import load_inventory
 
@@ -189,9 +161,7 @@ def qdrant_stats(sim: QdrantSim, collection: str) -> dict:
         )
         if du.returncode == 0:
             lines = du.stdout.splitlines()
-            # Real allocated blocks vs apparent size: Qdrant pre-allocates
-            # large sparse mmap segments (~400MB apparent for an empty
-            # collection), so apparent size tracks reservations, not usage.
+            # Allocated blocks: Qdrant's sparse mmap segments are ~400MB apparent when empty.
             real = lines[0].split()[0] if lines else "0"
             stats["disk_mb"] = round(int(real) / (1024 * 1024), 1)
             if len(lines) > 1:
@@ -221,7 +191,6 @@ def _parse_size_mb(text: str) -> float | None:
 
 
 class _MockLLM:
-    """The deterministic model stand-in (same module the sim tests use)."""
 
     def __init__(self) -> None:
         import importlib.util
@@ -282,8 +251,7 @@ def run_agent_phase(qdrant_url: str, collection: str, concurrency: int,
 
 
 def _wait_agent(agent: subprocess.Popen, log, timeout_s: float = 30.0) -> str:
-    """Uvicorn announces its ephemeral port on stderr (file-backed, so
-    polling never blocks the way a PIPE readline would)."""
+    """Poll uvicorn's file-backed stderr for its port (a PIPE readline would block)."""
     deadline = time.monotonic() + timeout_s
     port = None
     while time.monotonic() < deadline and port is None:
@@ -309,12 +277,9 @@ def _wait_agent(agent: subprocess.Popen, log, timeout_s: float = 30.0) -> str:
 
 
 def wipe_collection(url: str, collection: str) -> list[str]:
-    """Remove everything an earlier pass's ingest left for `collection`; returns
-    the collections deleted.
+    """Delete the alias's generations and completions an earlier pass left; returns them.
 
-    Ingest publishes a generation (`<collection>__gen…`) behind the alias plus
-    `<collection>__completions`. Deleting only the alias name leaves a live
-    generation without inventory, which the next ingest refuses."""
+    Deleting only the alias leaves a generation without inventory, which the next ingest refuses."""
     aliases = httpx2.get(f"{url}/aliases", timeout=10.0).json()["result"]["aliases"]
     actions = [
         {"delete_alias": {"alias_name": a["alias_name"]}}
@@ -334,8 +299,7 @@ def measure_once(
     sim: QdrantSim, collection: str, corpus_root: Path,
     concurrency: int, search_s: float, answer_s: float,
 ) -> dict:
-    """One clean measurement pass; the wipe keeps an earlier pass's collection
-    out of the measured disk/RAM footprint."""
+    """One measurement pass, after wiping an earlier pass's collection."""
     wipe_collection(sim.url, collection)
     ingest = run_ingest(corpus_root, sim.url, collection)
     qdrant = qdrant_stats(sim, collection)
@@ -347,12 +311,9 @@ _AGG_MAX_KEYS = {"errors", "rps", "docs_per_s"}
 
 
 def aggregate_runs(runs: list[dict]) -> dict:
-    """Noise-floor aggregation over repeated measurement passes (--repeats).
+    """Aggregate --repeats passes: MIN for latency/footprints (noise), MAX for throughput/errors.
 
-    Latency and footprints take the MIN (shared-runner wall time is noise);
-    throughput and error counts take the MAX (a failing pass must not average
-    away); non-numeric leaves come from the first pass. peak_rss_mb is a
-    monotonic high-water, so its min is effectively the first pass's reading."""
+    A failing pass must not average away; non-numeric leaves come from the first pass."""
     if len(runs) == 1:
         return runs[0]
 
@@ -428,8 +389,7 @@ def check_baseline(result: dict, baseline: dict | None) -> list[str]:
                 "in the gate's own environment"
             )
     if regressions:
-        # A p95 ratio across mismatched environments is noise: report only the
-        # mismatch, not a misleading latency regression.
+        # A p95 ratio across mismatched environments is noise: report only the mismatch.
         return regressions
     for dotted, tolerance in GATED_METRICS.items():
         current = _get(result, dotted)

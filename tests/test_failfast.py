@@ -1,6 +1,5 @@
 """Agent startup fail-fast: lifespan refuses a misconfigured embed path
-before any Qdrant/vLLM client is built.
-"""
+before any Qdrant/vLLM client is built."""
 
 import pytest
 from fastapi.testclient import TestClient
@@ -15,7 +14,6 @@ def _clean_embed_env(monkeypatch):
 
 
 def test_refuses_vllm_with_nonpositive_dense_dim(monkeypatch):
-    """DENSE_DIM has a default, so only an explicit non-positive value trips this."""
     _clean_embed_env(monkeypatch)
     monkeypatch.setenv("QDRANT_URL", "http://localhost:6333")
     monkeypatch.setenv("DENSE_DIM", "0")
@@ -57,8 +55,7 @@ def test_allows_hash_when_explicitly_allowed(monkeypatch):
 
 
 def test_refuses_vllm_without_model_revision(monkeypatch):
-    """A mutable gateway alias is not a model identity; attestation raises
-    before any client use."""
+    """A mutable gateway alias is not a model identity."""
     _clean_embed_env(monkeypatch)
     monkeypatch.setenv("QDRANT_URL", "http://localhost:6333")
     monkeypatch.setenv("EMBED_MODE", "vllm")
@@ -72,8 +69,7 @@ def test_refuses_vllm_without_model_revision(monkeypatch):
 
 
 def _lifespan_qdrant(monkeypatch, double):
-    """Serve lifespan's store read from a scenario double (inner patch wins
-    over the conftest empty-store hermetic guard)."""
+    """This inner patch wins over the conftest empty-store hermetic guard."""
     monkeypatch.setattr("qdrant_client.AsyncQdrantClient", lambda *a, **k: double)
 
 
@@ -107,7 +103,6 @@ def test_lifespan_refuses_drifted_store(monkeypatch):
 
 
 def test_lifespan_refuses_legacy_store(monkeypatch):
-    """A non-empty store with no contract is legacy."""
     from mainframe_rag.agent.serving import ServingGate
     from tests.fakes import ServingManifestQdrant
 
@@ -119,8 +114,7 @@ def test_lifespan_refuses_legacy_store(monkeypatch):
 
 
 def test_lifespan_unreachable_store_warns_but_listens(monkeypatch):
-    """An unreadable store is `unknown`: warn only, since nothing can be served
-    wrong from it and /healthz stays the live signal."""
+    """Nothing can be served wrong from an unreadable store; /healthz stays the live signal."""
     from mainframe_rag.agent.serving import ServingGate
     from tests.fakes import ServingManifestQdrant
 

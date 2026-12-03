@@ -48,7 +48,6 @@ def test_get_collection_snapshot_id_with_fake(monkeypatch):
 
 
 def _auth_fake(key):
-    """Fake Qdrant that answers 401 unless the api-key header matches."""
     seen = []
 
     def get(url, timeout=3.0, headers=None):
@@ -101,8 +100,7 @@ def test_write_run_manifest_uses_settings_key_and_never_records_it(tmp_path, mon
 
 
 def test_write_run_manifest_appends_valid_json(tmp_path, monkeypatch):
-    """With Qdrant unreachable (all httpx2.get fail), the manifest must still
-    be written, with qdrant_version="unknown" and no snapshot id."""
+    """With Qdrant unreachable the manifest is still written: version "unknown", no snapshot id."""
 
     def not_found(url, timeout=3.0):
         return SimpleNamespace(status_code=404, json=dict)

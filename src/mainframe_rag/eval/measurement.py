@@ -1,27 +1,8 @@
-"""Measurement protocol helpers for the answer eval.
+"""Measurement protocol helpers for the answer eval (docs/metric-contract.md).
 
-Two metric groups, reported separately (docs/metric-contract.md):
-
-  hardware-independent  pass rate per class, truncation rate, prompt /
-                        completion / reasoning tokens per answer. Decisions
-                        on quality and budgets use this group only.
-  hardware-dependent    time to first token, decode tokens per second,
-                        end-to-end time. Valid for the measured host only.
-
-Every value here is a count, a duration or an identifier. No question,
-answer or reasoning text enters a field this module produces: the SSE reader
-keeps only the terminal `final` object (which the caller already receives on
-the JSON path) and drops token deltas after noting when the first arrived.
-The chat reader hands its concatenated deltas to the caller's
-judge instead, because the chat stream has no other answer field; the
-summaries below never read them.
-
-Sources, none of which changes the agent's response contract:
-  - `/v1/answer` SSE `final`: `finish_reason`, `ttft_ms`, `usage`.
-  - `/v1/chat` SSE terminal chunk: `finish_reason` only (no `usage`, no
-    `ttft_ms`).
-  - `/v1/answer` JSON `Server-Timing`: `llm` and, with `LLM_STREAM`, `ttft`.
-  - the in-process answer log line (unchanged, in-process mode only).
+Hardware-independent metrics decide quality and budgets; hardware-dependent ones
+hold for the measured host only. Every field produced is a count, duration or
+identifier; no question, answer or reasoning text enters one.
 """
 
 from __future__ import annotations
@@ -78,9 +59,8 @@ def is_count(value: Any) -> bool:
 
 
 def percentile(values: Sequence[float], p: float) -> float | None:
-    """Nearest-rank percentile (no interpolation): the smallest observed
-    value with at least p percent of the sample at or below it. None for an
-    empty sample: a missing signal is never a zero."""
+    """Nearest-rank percentile (no interpolation); None for an empty sample,
+    never a zero."""
     if not values:
         return None
     ordered = sorted(values)
@@ -103,8 +83,7 @@ def distribution(values: Iterable[float | None]) -> dict[str, Any]:
 
 
 def parse_server_timing(header: Any) -> dict[str, int]:
-    """`llm_ms` / `ttft_ms` from the agent's `Server-Timing` header. Anything
-    unparseable is absent, never a zero."""
+    """`llm_ms` / `ttft_ms` from `Server-Timing`; unparseable is absent, never zero."""
     found: dict[str, int] = {}
     if not isinstance(header, str):
         return found
@@ -118,11 +97,9 @@ def parse_server_timing(header: Any) -> dict[str, int]:
 def decode_tps(
     completion_tokens: Any, reasoning_tokens: Any, span_ms: Any
 ) -> float | None:
-    """Visible decode rate: tokens emitted after reasoning, over the time from
-    the first visible token to the end of generation. None unless every input
-    is known and the span is positive. When the upstream reports no reasoning
-    split, thinking tokens stay in the numerator and the rate overstates;
-    `reasoning_split_rows` in the summary says how many rows had the split."""
+    """Visible tokens per second from the first visible token; None unless every
+    input is known and the span is positive. Without an upstream reasoning
+    split, thinking tokens stay in the numerator and the rate overstates."""
     if not is_count(completion_tokens) or not is_count(reasoning_tokens):
         return None
     if type(span_ms) is not int or span_ms <= 0:
@@ -135,11 +112,9 @@ def decode_tps(
 
 @dataclass(frozen=True)
 class StreamOutcome:
-    """One consumed `/v1/answer` or `/v1/chat` stream. Exactly one of
-    `final`, `failure` and `response` is set: the validated terminal object,
-    a fixed failure label, or the non-200 response for the caller's envelope
-    reader. `content` is the concatenated chat deltas (chat only: the chat
-    terminal chunk carries no answer field), held for the caller's judge."""
+    """One consumed answer or chat stream: exactly one of `final`, `failure`
+    (fixed label) and `response` (non-200) is set. `content` holds the chat
+    deltas for the judge, since the chat terminal chunk has no answer field."""
 
     final: dict[str, Any] | None = None
     failure: str | None = None
@@ -156,9 +131,8 @@ def _final_counts(final: dict[str, Any]) -> bool:
         isinstance(finish, str) and bool(finish)
         and isinstance(usage, dict)
         and all(is_count(usage.get(key)) for key in (*TOKEN_FIELDS, "total_tokens"))
-        # The key is required even when its value is null: the zero-hits final
-        # legitimately carries `ttft_ms: null`, but a final without the key
-        # would make `stream_signals` raise instead of failing the row closed.
+        # Key required even when null (zero-hits final): without it
+        # `stream_signals` would raise instead of failing the row closed.
         and "ttft_ms" in final
         and (ttft is None or is_count(ttft))
     )
@@ -167,12 +141,9 @@ def _final_counts(final: dict[str, Any]) -> bool:
 def read_answer_stream(
     client: Any, body: dict[str, Any], clock: Callable[[], float] = time.monotonic
 ) -> StreamOutcome:
-    """POST `/v1/answer` with `stream: true` and consume the SSE response.
-
-    Token deltas are not kept: only the arrival time of the first one is
-    recorded. The stream contract (docs/agent.md section 3) is enforced
-    closed: an `error` event, end of stream without `final`, or a `final`
-    without valid counts is a failure, never a judged answer."""
+    """POST `/v1/answer` streaming; keeps only the first delta's arrival time.
+    Fails closed (docs/agent.md section 3): an `error` event, no `final`, or a
+    `final` without valid counts is a failure, never a judged answer."""
     started = clock()
     first_token_ms: int | None = None
     with client.stream("POST", "/v1/answer", json=body) as response:
@@ -223,17 +194,9 @@ def read_chat_stream(
     client: Any, body: dict[str, Any], clock: Callable[[], float] = time.monotonic,
     frames: list[str] | None = None,
 ) -> StreamOutcome:
-    """POST `/v1/chat` with `stream: true` and consume the OpenAI-style chunks
-    the Open WebUI Pipe reads (docs/agent.md section 3).
-
-    Complete only with a chunk carrying a non-null `finish_reason` (the
-    terminal chunk, whose `choices[0]` holds the answer metadata) and then
-    `data: [DONE]`, as the Pipe requires. An error frame is a failure even
-    though `[DONE]` follows it. Content deltas are concatenated into
-    `content` because the chat stream has no other answer field; the
-    terminal chunk carries no `usage` and no `ttft_ms`. A `frames` list
-    receives every `data:` line as read (the two-turn eval replays them
-    through the Open WebUI Pipe)."""
+    """POST `/v1/chat` streaming, as the Open WebUI Pipe reads it: complete only
+    with a non-null `finish_reason` chunk then `[DONE]`; an error frame fails
+    even before `[DONE]`. `frames` receives every `data:` line as read."""
     started = clock()
     first_token_ms: int | None = None
     parts: list[str] = []
@@ -311,13 +274,9 @@ def _rate(count: int, total: int) -> float | None:
 
 
 def measurement_summary(results: list[dict[str, Any]]) -> dict[str, Any]:
-    """The two metric groups over judged rows. Pure.
-
-    Token and timing distributions cover rows that made a model call
-    (`path == "llm"`): the zero-hits short-circuit has no generation, so its
-    zero usage and near-zero latency would only dilute them. Each
-    distribution carries its own `n`; a row without the signal is left out,
-    never counted as zero."""
+    """The two metric groups over judged rows. Pure. Token and timing
+    distributions cover `path == "llm"` rows only (zero-hits would dilute them);
+    a row without a signal is left out, never counted as zero."""
     judged = [r for r in results if r.get("verdict") in ("pass", "fail")]
     generated = [r for r in judged if r.get("path") == "llm"]
     by_class: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -337,15 +296,13 @@ def measurement_summary(results: list[dict[str, Any]]) -> dict[str, Any]:
                 }
                 for cls, rows in sorted(by_class.items())
             },
-            # Finish-reason basis: exact, needs the SSE final or the
-            # in-process log join.
+            # Exact; needs the SSE final or the in-process log join.
             "truncation": {
                 "n": len(finished), "truncated": truncated,
                 "rate": _rate(truncated, len(finished)),
             },
-            # Verification-state basis: available on every transport, but an
-            # upper bound (it also counts a finished answer with no usable
-            # body, docs/agent.md verification states).
+            # Every transport, but an upper bound: also counts a finished
+            # answer with no usable body.
             "generation_incomplete": {
                 "n": with_state, "count": incomplete, "rate": _rate(incomplete, with_state),
             },
@@ -385,12 +342,9 @@ def _lookup(metrics: dict[str, Any], path: str) -> Any:
 def repeat_spread(
     per_repeat: list[dict[str, Any]], results: list[dict[str, Any]]
 ) -> dict[str, Any]:
-    """Run-to-run spread over N repeats of one sample. Pure.
-
-    Per metric: the per-repeat values, min, max, mean and range (max - min).
-    A difference between two arms smaller than the range of either arm is
-    inside the noise this sample can resolve. `verdict_flips` lists the entry
-    ids judged differently across repeats (ids only)."""
+    """Run-to-run spread over N repeats of one sample. Pure. Per metric: values,
+    min, max, mean and range; an arm difference below either range is noise.
+    `verdict_flips` lists entry ids judged differently across repeats."""
     paths = list(SPREAD_PATHS)
     classes = sorted({
         cls for metrics in per_repeat
@@ -430,8 +384,7 @@ def value_spread(values: list[Any]) -> dict[str, Any]:
 
 
 def sample_identity(sample: list[dict[str, Any]]) -> dict[str, Any]:
-    """Order-sensitive identity of the rows a run covers, so two arms of a
-    sweep can prove they ran the same subset in the same order. Ids only."""
+    """Order-sensitive identity (ids only) proving two sweep arms ran the same rows."""
     ids = [str(entry["id"]) for entry in sample]
     return {
         "n": len(ids),

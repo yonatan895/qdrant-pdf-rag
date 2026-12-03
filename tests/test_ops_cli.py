@@ -1,12 +1,8 @@
 """Operations CLI: `mainframe-rag-ops health|search|answer`.
 
-Hermetic: the real httpx2 client talks to a loopback stdlib HTTP(S) server that
-replays scripted responses (healthy, empty, scoped, unauthorized, unavailable,
-malformed, truncated, stalled, cancelled). Payloads are built from the agent's
-own response models/SSE builders so the CLI is pinned to the server contract,
-not to a hand-written lookalike. After every failure class a healthy request
-must still succeed against the same server (next ordinary operation).
-"""
+The real httpx2 client talks to a loopback HTTP(S) server replaying payloads built from the
+agent's own response models and SSE builders, so the CLI is pinned to the server contract; after
+every failure class a healthy request must still succeed against the same server."""
 
 from __future__ import annotations
 

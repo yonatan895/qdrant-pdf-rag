@@ -159,10 +159,9 @@ def parse_strict_bool(name: str, raw: str, default: bool) -> bool:
     raise ValueError(f"{name} must be true/false")
 
 
-# Operator keys that earlier releases honoured and the current code ignores.
-# Ignoring them silently would let an upgrade run with a different
-# registry, namespace, embedding origin or tracing than the operator wrote, so
-# any non-empty value refuses. (key, retiring commit, fixed migration text).
+# Keys earlier releases honoured and the current code ignores: any non-empty value refuses, so an
+# upgrade cannot silently run with a different registry, namespace, embedding origin or tracing.
+# (key, retiring commit, fixed migration text).
 RETIRED_KEYS: tuple[tuple[str, str, str], ...] = (
     ("REGISTRY_INTERNAL", "547d04d", "set INTERNAL_REGISTRY and remove it"),
     ("OPENSHIFT_NAMESPACE", "547d04d", "set NAMESPACE and remove it"),
@@ -236,12 +235,9 @@ def require_in_place_retired(raw: str) -> None:
 
 
 def network_policy(values: Mapping[str, str]) -> tuple[bool, list[str]]:
-    """(enabled, allowed namespaces) for the agent ingress NetworkPolicy.
-
-    The list is comma-separated DNS-1123 labels with no spaces, empty entries
-    or repeats; anything else fails closed (a typo must not silently widen or
-    narrow the policy). A list with the policy disabled is contradictory.
-    Diagnostics name the key, never the value."""
+    """(enabled, allowed namespaces) for the agent ingress NetworkPolicy. The list is comma-separated
+    DNS-1123 labels (no spaces, empties or repeats); anything else, or a list with the policy
+    disabled, fails closed. Diagnostics name the key, never the value."""
     enabled = parse_strict_bool(NETWORK_POLICY_KEY, values.get(NETWORK_POLICY_KEY, ""), True)
     raw = values.get(NETWORK_POLICY_NAMESPACES_KEY, "")
     names = raw.split(",") if raw != "" else []
@@ -270,13 +266,9 @@ _QUANTITY = re.compile(r"[1-9][0-9]*(?:Mi|Gi|Ti)")
 
 
 def feedback_config(values: Mapping[str, str]) -> dict[str, object] | None:
-    """The feedback service selection, or None while it is off.
-
-    Shapes are checked whenever a key is set (a typo must not wait for the day
-    the feature is enabled); the secret is required only when enabled. The
-    store's ingress limit is the agent NetworkPolicy, so enabling the service
-    without it fails closed (the bearer token alone would be the only control).
-    Diagnostics name the key, never the value."""
+    """The feedback service selection, or None while off. Shapes are checked whenever a key is set,
+    the secret only when enabled. Enabling without the agent NetworkPolicy fails closed (the bearer
+    token would be the only ingress control). Diagnostics name the key, never the value."""
     enabled = parse_strict_bool("FEEDBACK_ENABLED", values.get("FEEDBACK_ENABLED", ""), False)
     secret = values.get("FEEDBACK_SECRET", "")
     if secret and (len(secret) > 253 or _DNS_SUBDOMAIN.fullmatch(secret) is None):
@@ -324,11 +316,8 @@ _PEM_BLOCK = re.compile(r"-----BEGIN ([A-Z0-9 ]+)-----\r?\n(.*?)-----END \1-----
 
 
 def pem_certificates(text: str) -> bool:
-    """True when text is one or more PEM CERTIFICATE blocks with only whitespace
-    between them and OpenSSL loads every one (a key, stray text or a corrupted
-    body that is still valid base64 fails). Used for the optional IdP CA bundle;
-    the chart's ca-trust init step (files/openwebui/ca_trust.py) applies the same
-    rule in the pod."""
+    """True when text is only PEM CERTIFICATE blocks (whitespace between) that OpenSSL all loads.
+    For the optional IdP CA bundle; files/openwebui/ca_trust.py applies the same rule in the pod."""
     blocks = list(_PEM_BLOCK.finditer(text))
     if not blocks or _PEM_BLOCK.sub("", text).strip():
         return False
@@ -344,12 +333,9 @@ def pem_certificates(text: str) -> bool:
 
 
 def openwebui_config(values: Mapping[str, str]) -> dict[str, object] | None:
-    """The Open WebUI selection as chart values, or None while it is off.
-
-    Shapes are checked whenever a key is set; the Secret, host, OIDC client,
-    roles and IdP CIDRs are required only when enabled. The IdP egress is
-    NetworkPolicy ipBlocks (a policy cannot match a DNS name), so at least one
-    CIDR is required. Diagnostics name the key, never the value."""
+    """The Open WebUI selection as chart values, or None while off. Shapes are checked whenever a key
+    is set; Secret, host, OIDC client, roles and IdP CIDRs only when enabled (at least one CIDR: IdP
+    egress is NetworkPolicy ipBlocks, which cannot match DNS). Diagnostics name keys, never values."""
     enabled = parse_strict_bool("OPENWEBUI_ENABLED", values.get("OPENWEBUI_ENABLED", ""), True)
     secret = values.get("OPENWEBUI_SECRET", "")
     if secret and (len(secret) > 253 or _DNS_SUBDOMAIN.fullmatch(secret) is None):
@@ -450,12 +436,10 @@ def openwebui_config(values: Mapping[str, str]) -> dict[str, object] | None:
     }
 
 
-# Team tools (ADR-0015): the Splunk gateway behind Open WebUI, default OFF.
-# The chart mounts the site's gateway configuration and Splunk CA from one ConfigMap at
-# a fixed path, so the configuration must name that path; the gateway's own
-# start-up checks (timeout ordering, auth in oidc mode, the token-exchange
-# variable) are repeated here so a refusal stops before any cluster change
-# instead of as a crash-looping pod. Diagnostics name keys, never values.
+# Team tools (ADR-0015): the Splunk gateway behind Open WebUI, default OFF. The chart mounts the
+# site config and CA at a fixed path the config must name; the gateway's start-up checks are
+# repeated so a refusal stops before any cluster change, not as a crash-looping pod. Diagnostics
+# name keys, never values.
 SPLUNK_GATEWAY_CA_PATH = "/etc/mainframe-rag/splunk-gateway/ca-bundle.crt"
 SPLUNK_TOKEN_EXCHANGE_SECRET_ENV = "SPLUNK_GATEWAY_TOKEN_EXCHANGE_SECRET"
 SPLUNK_AUTH_MODES = ("oidc", "bearer")
@@ -537,11 +521,9 @@ def _splunk_gateway_config(text: str, mode: str) -> None:
 
 
 def team_tools_config(values: Mapping[str, str]) -> dict[str, object] | None:
-    """The chart's `teamTools` values, or None while the Splunk gateway is off.
-
-    Shapes are checked whenever a key is set (a typo must not wait for the day
-    the gateway is enabled); required keys and the site files only when it is
-    enabled. Off writes nothing, so an existing deployment renders what it did."""
+    """The chart's `teamTools` values, or None while the Splunk gateway is off. Shapes are checked
+    whenever a key is set; required keys and site files only when enabled. Off writes nothing, so an
+    existing deployment renders what it did."""
     enabled = parse_strict_bool("SPLUNK_GATEWAY_ENABLED", values.get("SPLUNK_GATEWAY_ENABLED", ""), False)
     group = values.get("TEAM_TOOLS_GROUP_ID", "")
     if group and _GROUP_ID.fullmatch(group) is None:
@@ -602,12 +584,9 @@ def team_tools_config(values: Mapping[str, str]) -> dict[str, object] | None:
     }
 
 
-# Read-only z/OS dataset reads for the Docs chat (pilot; ADR-0012), default
-# OFF. Owns the deploy-side refusals ADR-0012 decides (D3 guards (b) and (c), D5, D7);
-# the chart repeats them for a direct helm render. FEEDBACK_ENABLED=true is
-# not refused (D6, Option 7A: the agent suppresses observation turns instead).
-# The bastion cannot import the bridge, so its name, prefix and tool rules are
-# repeated here and pinned against it in tests/test_map_values.py.
+# Read-only z/OS dataset reads (pilot; ADR-0012 D3 (b)(c), D5, D7 refusals, repeated by the chart),
+# default OFF; FEEDBACK_ENABLED=true is allowed (D6). The bastion cannot import the bridge, so its
+# name, prefix and tool rules are repeated here (pinned in tests/test_map_values.py).
 # Diagnostics name keys, never roles, dataset names, addresses or paths.
 ZOS_APPROVED_TOOLS = ("dataset_read", "job_status", "jes_spool_read")
 ZOS_DEFAULT_TOOLS = ("dataset_read",)
@@ -679,11 +658,9 @@ def _ipv4(text: str) -> bool:
 
 
 def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
-    """The chart's `zosRead` values, or None while z/OS reads are off.
-
-    Shapes are checked whenever a key is set (a typo must not wait for the day
-    reads are enabled); required keys, the refusals and the CA file only when
-    enabled. Off writes nothing, so an existing deployment renders what it did."""
+    """The chart's `zosRead` values, or None while z/OS reads are off. Shapes are checked whenever a
+    key is set; required keys, the refusals and the CA file only when enabled. Off writes nothing,
+    so an existing deployment renders what it did."""
     enabled = parse_strict_bool("ZOS_READ_ENABLED", values.get("ZOS_READ_ENABLED", ""), False)
     dry_run = parse_strict_bool("ZOS_READ_DRY_RUN", values.get("ZOS_READ_DRY_RUN", ""), False)
     plain_accepted = parse_strict_bool("ZOS_FTP_PLAIN_ACCEPTED", values.get("ZOS_FTP_PLAIN_ACCEPTED", ""), False)
@@ -864,10 +841,8 @@ def require_one_follow_up_mode(values: Mapping[str, str]) -> None:
 
 
 def yaml_json_string(text: str) -> str:
-    """`text` as a JSON double-quoted string that YAML reads back byte-exact:
-    ASCII only, each surrogate-pair escape in YAML's 8-digit form (the chart's
-    YAML reader refuses JSON's pairs, as JsonObject.flow notes) and DEL
-    escaped (YAML does not accept it raw). Identical to json.dumps otherwise."""
+    """`text` as a JSON string YAML reads back byte-exact: ASCII only, surrogate pairs in YAML's
+    8-digit form (the chart's YAML reader refuses JSON's pairs) and DEL escaped; else json.dumps."""
 
     def pair(match: re.Match[str]) -> str:
         if match.group(1) is None:
@@ -880,14 +855,11 @@ def yaml_json_string(text: str) -> str:
 
 
 class JsonObject(dict):
-    """An operator-supplied JSON object carried into the release values.
-
-    Its keys and strings are arbitrary text, so the values serializer writes
-    it as one JSON flow mapping (YAML reads JSON) instead of block keys."""
+    """An operator-supplied JSON object carried into the release values: arbitrary text, so the
+    values serializer writes it as one JSON flow mapping (YAML reads JSON), not block keys."""
 
     def flow(self) -> str:
-        """ASCII JSON, with each surrogate-pair escape as YAML's 8-digit
-        form: the chart's YAML reader refuses JSON's `\\ud83d\\ude00` pairs."""
+        """ASCII JSON with each surrogate-pair escape in YAML's 8-digit form."""
 
         def pair(match: re.Match[str]) -> str:
             if match.group(1) is None:
@@ -927,12 +899,8 @@ def _finite_json(value: object) -> bool:
 
 
 def model_argument_overrides(values: Mapping[str, str]) -> dict[str, object]:
-    """Model request arguments as chart values; empty is omitted.
-
-    The same rules as mainframe_rag.model_args, so a refused selection stops
-    at preflight instead of at pod startup. Diagnostics name the field or the
-    fixed key, never the supplied text.
-    """
+    """Model request arguments as chart values (empty omitted), by mainframe_rag.model_args' rules
+    so a refusal stops at preflight, not pod startup. Diagnostics never echo the supplied text."""
     result: dict[str, object] = {}
     transport = values.get(EFFORT_TRANSPORT_KEY, "")
     if transport != "":
@@ -1017,11 +985,8 @@ def embedding_overrides(values: Mapping[str, str]) -> dict[str, object]:
 
 
 def reasoning_overrides(values: Mapping[str, str]) -> dict[str, object]:
-    """Bound explicit app settings without inventing deployment defaults.
-
-    Limits match config.Settings. Empty/unset values stay omitted; zero and
-    false are explicit selections. Field-only errors never echo supplied text.
-    """
+    """Bound explicit app settings (limits match config.Settings) without inventing deployment
+    defaults. Empty stays omitted; zero and false are explicit. Errors never echo supplied text."""
     result: dict[str, object] = model_argument_overrides(values)
     result.update(_bounded_integers(values, REASONING_INTEGER_FIELDS))
     for name, field in REASONING_EFFORT_FIELDS.items():
@@ -1066,12 +1031,8 @@ def reasoning_overrides(values: Mapping[str, str]) -> dict[str, object]:
 
 
 def request_overrides(values: Mapping[str, str]) -> dict[str, int | float]:
-    """Explicit request-bound selections as chart values; empty is omitted.
-
-    A nonzero deadline must stay strictly below the route timeout so the
-    agent's 504 fires before the route cut. Diagnostics name the
-    field, never the value.
-    """
+    """Explicit request-bound selections as chart values; empty is omitted. A nonzero deadline stays
+    below the route timeout so the agent's 504 fires before the route cut. Errors name the field."""
     result: dict[str, int | float] = {}
     for name, (field, minimum, maximum) in REQUEST_INTEGER_FIELDS.items():
         raw = values.get(name, "")
@@ -1094,12 +1055,10 @@ def request_overrides(values: Mapping[str, str]) -> dict[str, int | float]:
     return result
 
 
-# Site sizing: a quota-bound site fits the release
-# into its namespace quota with these keys, not with free-form overlays (those
-# stay CI-only). Unset keeps the chart default, so the default render is
-# unchanged. SIZING_DEFAULTS mirrors charts/qdrant-openshift.values.yaml and
-# charts/mainframe-rag/values.yaml (a test pins both) so a lone limit or
-# request is compared against the value that will actually render.
+# Site sizing: quota-bound sites fit the release with these keys (free-form overlays stay CI-only);
+# unset keeps the chart default. SIZING_DEFAULTS mirrors charts/qdrant-openshift.values.yaml and
+# charts/mainframe-rag/values.yaml (a test pins both) so a lone limit or request is compared
+# against the value that will render.
 SIZING_DEFAULTS = {
     "QDRANT": {"requests": {"cpu": "4", "memory": "16Gi"}, "limits": {"cpu": "8", "memory": "32Gi"}},
     "INGEST": {"requests": {"cpu": "4", "memory": "8Gi"}, "limits": {"cpu": "16", "memory": "32Gi"}},

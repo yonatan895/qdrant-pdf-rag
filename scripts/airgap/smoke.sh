@@ -80,10 +80,8 @@ elif [ "$status" -ne 0 ]; then
     die "search request failed (status $status)"
 fi
 
-# With tracing on, the search above must land a v1.search span in OpenObserve:
-# /healthz alone is green with a broken endpoint/URL. Polled from the agent pod
-# (same network as the OTLP exporter); spans arrive seconds after the request
-# (export batch interval). Credentials go on stdin, never on a command line.
+# With tracing on, the search must land a v1.search span in OpenObserve (/healthz is green
+# with a broken endpoint). Polled from the agent pod; credentials go on stdin, never argv.
 run_trace_check() {
     printf '%s:%s\n' "$TRACE_QUERY_USER" "$TRACE_QUERY_PASSWORD" |
         $KC -n "$NAMESPACE" exec -i deploy/rag-agent -- python3 /app/scripts/trace_arrival.py \

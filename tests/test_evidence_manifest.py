@@ -1,8 +1,5 @@
-"""Evidence-manifest citation validation.
-
-The citation allowlist and the [n] -> excerpt mapping come from the final
-supplied-evidence manifest, never the retrieval list, and bracket inference
-reads the fence-processed answer surface only.
+"""Evidence-manifest citation validation: the allowlist and [n] -> excerpt map come from the
+final supplied-evidence manifest, never retrieval; bracket inference reads the fenced surface.
 """
 
 from __future__ import annotations
@@ -28,9 +25,8 @@ from mainframe_rag.ports import ChatMessage, ChatResult, TokenUsage
 from mainframe_rag.retrieve.query import SearchHit
 from tests.fakes import make_evidence
 
-# Chunk body sized so the 1000-char context budget packs exactly two full
-# excerpts (header ~65 chars + 340 body -> 406/excerpt; the third would leave
-# a sub-200 tail, so packing stops without a partial).
+# ~65-char header + 340 body = 406/excerpt: the 1000-char budget packs exactly two, and the
+# third would leave a sub-200 tail, so packing stops without a partial.
 _SUPPLIED_TEXT = "S" * 340
 _PARTIAL_TEXT = "P" * 500
 
@@ -81,8 +77,7 @@ class StreamingCitingLLM:
 
 
 class OvershootTokenizer(FallbackTokenizer):
-    """Reports a prompt far over any window so the verify loop trims every
-    packed excerpt away."""
+    """Reports a prompt over any window, so the verify loop trims every excerpt away."""
 
     def count_messages(self, messages, *, reasoning_effort=None) -> int:
         return 10**9
@@ -259,8 +254,7 @@ async def test_supplied_bracket_marker_maps_to_prompt_label():
 
 @pytest.mark.anyio
 async def test_example_cite_is_not_evidence_when_all_excerpts_trimmed():
-    """An irreducible budget fails before generation, so the model is never
-    called with an over-budget prompt."""
+    """An irreducible budget fails before generation: the model never sees an over-budget prompt."""
     from mainframe_rag.agent.answer import PromptBudgetExceeded
 
     hits = [_hit(1), _hit(2)]

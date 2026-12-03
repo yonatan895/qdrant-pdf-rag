@@ -1,52 +1,8 @@
 """Page-image A/B of the answer prompt (tool only; docs/eval.md, Page-image A/B).
 
-Decides, before any store, mount or agent change is built, whether showing
-the reasoning model the rendered page of a packed gold-document hit improves
-answers on table and syntax rows. Read-only: it changes no agent route,
-prompt, default, chart or ingest behaviour.
-
-Per selected golden row the tool
-
-1. runs the shared answer core (`execute_answer_core`) with retrieval
-   served by the running agent's `/v1/search` (the text arm: plan, candidate
-   selection, packing, prompt, output cap and parse are the library's);
-2. reads `source_sha256` and the page span of each packed gold-document hit
-   from `/v1/evidence/{reference}` and resolves the file in a local corpus
-   directory hashed once (never by doc id; no file or several files for one
-   sha256 leaves the row unresolved);
-3. runs the core again over the same hits with the same prompt text and the
-   rendered page image(s) attached to the final user message in the
-   pasted-image wire shape (`ImageChatMessage`): the image arm;
-4. grades both arms with the golden row's `gold_must_contain` and
-   `gold_must_not_contain` strings and gives the row one outcome code.
-
-The text arm is today's prompt, byte for byte. The image arm sends the same
-messages with, by default, a page-image block appended to the tail of the
-final user message (the system prefix keeps its bytes): a
-fixed protocol sentence and one label line per image naming the PDF page and
-the excerpt [n] it belongs to. This wording exists only in this eval tool;
-product prompt wording remains a maintainer decision. `--no-image-label`
-runs the bare-image variant, both arms then sending byte-identical text. It also reserves
-no image tokens (`LLM_IMAGE_TOKEN_RESERVE`); a window overflow is an
-`image_error` row, never a broken answer.
-
-Neighbour expansion needs stored-point reads and is not reproduced over HTTP
-(the core's own fallback applies); the export says so. Packing runs under
-this process's Settings, which must equal the agent's.
-
-Privacy: the private report (`--out`, new, mode 0600, refused inside any
-git work tree) holds answers. The export, stdout, stderr and logs carry row
-ids, outcome codes, counts, parameters and the verdict only: never a
-question, answer, heading, chunk text, doc id, sha256, page number, evidence
-reference or image. Exception text is never printed.
-
-Exit codes: 0 a verdict was printed; 5 completed without a verdict (fewer
-than 6 gradeable rows, no row scored in both arms, or rows missing an arm's
-answer that could change the verdict: see `stop_rule`); 2 refused before
-any model call (dataset, row ids or gold fields, output path, corpus
-directory, arguments, model not configured, PyMuPDF not importable, search
-returned no hits for any row); 3 the image probe did not pass; 4 the image probe
-could not run.
+Runs the shared answer core per golden row as a text arm and as an image arm
+(packed gold hits' rendered pages attached), grades both with the gold strings
+and applies the stop rule. Read-only; only the private report holds answers.
 """
 
 from __future__ import annotations
@@ -84,9 +40,7 @@ PAGE_IMAGE_PROTOCOL = (
 )
 # Fewer gradeable rows than this can never produce the rule's 6 text failures.
 MIN_GRADEABLE_ROWS = 6
-# Non-secret settings that shape retrieval width, packing and the answer call;
-# exported by name and value for comparison with the agent's (never a URL,
-# key or model name).
+# Exported by name and value to compare with the agent's; never a URL, key or model name.
 PACKING_SETTINGS = (
     "answer_hit_limit", "answer_select_enabled", "answer_select_candidates",
     "answer_expand_enabled", "answer_expand_budget", "answer_expand_per_hit",
@@ -101,8 +55,7 @@ PACKING_SETTINGS = (
 
 
 def image_label_block(images: Sequence[dict[str, Any]]) -> str:
-    """The image arm's tail block: the protocol sentence, then one line per
-    attached image with its 1-based PDF page and the excerpt label [n]."""
+    """The protocol sentence, then one line per image: 1-based PDF page and excerpt [n]."""
     lines = [f"Page image {number}: PDF page {image['page'] + 1} of excerpt [{image['prompt_index']}]"
              for number, image in enumerate(images, 1)]
     return "\n".join([PAGE_IMAGE_PROTOCOL, *lines])
@@ -113,7 +66,6 @@ def packing_settings(settings: Any) -> dict[str, Any]:
     return {name: getattr(settings, name) for name in PACKING_SETTINGS}
 
 
-# The closed set of per-row outcome codes (export vocabulary).
 SCORED = ("both_pass", "fixed", "broken", "broken_must_not", "both_fail")
 # `no_hits`: search returned nothing, so nothing was packed.
 NOT_PACKED = ("gold_not_packed_text_pass", "gold_not_packed_text_fail", "no_hits")
@@ -131,9 +83,8 @@ STOP_REASONS = ("few_text_failures", "few_fixed", "breaks", "mostly_not_packed")
 NO_VERDICT_REASONS = ("too_few_gradeable_rows", "nothing_scored", "incomplete_rows")
 VERDICTS = ("stop", "continue", "no_verdict")
 MIN_TEXT_FAILURES = 6
-# Row ids reach stderr and the export: a closed alphabet, so an id cannot
-# carry a line break (a forged VERDICT line) or text, and never the word
-# VERDICT (a grep for the verdict line must not match a row line).
+# Row ids reach stderr and the export: a closed alphabet without line breaks, text or
+# the word VERDICT, so no row line can forge or match the verdict line.
 ROW_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,63}")
 
 REFUSALS = {
@@ -179,9 +130,7 @@ class _PromptMismatch(Exception):
 
 def render_page_png(path: Path, page_index: int, dpi: int = DEFAULT_DPI) -> bytes:
     """One PDF page (0-based physical index) as an 8-bit grey PNG at `dpi`.
-
-    The only place this module touches PyMuPDF (`_pymupdf`; docs/licensing.md), imported on
-    use so that importing the module, selecting rows and scoring never load it."""
+    PyMuPDF (docs/licensing.md) is imported on use, so scoring never loads it."""
     pymupdf = _pymupdf()
     try:
         with pymupdf.open(path) as doc:
@@ -197,15 +146,13 @@ def render_page_png(path: Path, page_index: int, dpi: int = DEFAULT_DPI) -> byte
 
 
 def _pymupdf() -> Any:
-    """The module's one PyMuPDF import."""
     import pymupdf
 
     return pymupdf
 
 
 def renderer_available() -> bool:
-    """True when PyMuPDF imports here: checked before any call, so a missing
-    or broken wheel is a fixed refusal, never a traceback after the text arm."""
+    """True when PyMuPDF imports; checked before any call, so a broken wheel is a fixed refusal."""
     try:
         _pymupdf()
     except Exception:  # noqa: BLE001 - ImportError or a broken native library
@@ -223,8 +170,7 @@ def sha256_file(path: Path) -> str:
 
 
 def index_corpus(root: Path) -> dict[str, list[Path]]:
-    """Every PDF under `root` by content sha256, hashed once. A sha256 with
-    more than one path stays ambiguous for the caller to refuse."""
+    """Every PDF under `root` by content sha256; a sha256 with several paths is ambiguous."""
     try:
         if not root.is_dir():
             raise Refused("corpus")
@@ -242,8 +188,7 @@ def index_corpus(root: Path) -> dict[str, list[Path]]:
 
 @dataclass
 class AgentSearch:
-    """The core's `Retriever` served by the running agent's `/v1/search`;
-    keeps each returned hit's opaque evidence reference by chunk id."""
+    """The core's `Retriever` over the agent's `/v1/search`; keeps evidence references by chunk id."""
 
     client: Any
     references: dict[str, str] = field(default_factory=dict)
@@ -285,9 +230,8 @@ class SourceSpan:
 
 
 def read_source_span(client: Any, reference: str) -> SourceSpan | None:
-    """`source_sha256` and the page span of one hit from the evidence route
-    (1-based inclusive there, 0-based here). None on any failure; the stored
-    text in the response is never kept."""
+    """`source_sha256` and 0-based page span of one hit (the route's are 1-based inclusive).
+    None on any failure; the response's stored text is never kept."""
     try:
         resp = client.get(f"/v1/evidence/{quote(reference, safe='')}")
         if resp.status_code != 200:
@@ -310,11 +254,8 @@ def _text_of(messages: Sequence[Any]) -> list[tuple[str, str]]:
 
 
 class _ArmModel:
-    """The core's answer model for one arm. Text arm: forwards every call and
-    keeps the last one's messages (the answer call). Image arm: forwards the
-    one answer call with `image_urls` on its final user message (and `tail`
-    appended to that message's text), and only when the text the core built
-    equals the text arm's."""
+    """Text arm: forwards calls, keeps the answer call's messages. Image arm: adds `image_urls`
+    and `tail` to the final user message, only when the core's text equals the text arm's."""
 
     def __init__(self, inner: Any, expected: list[tuple[str, str]] | None = None,
                  image_urls: tuple[str, ...] = (), tail: str = "") -> None:
@@ -350,9 +291,8 @@ class _ArmModel:
 
 
 def arm_failures(entry: dict[str, Any], answer: str, script: str | None) -> tuple[bool, bool]:
-    """(gold strings missing, forbidden string present) for one arm's answer,
-    by the answer eval's rules: case-folded literals over the answer body
-    plus the extracted script."""
+    """(gold strings missing, forbidden string present): case-folded literals over the
+    answer body plus the extracted script, the answer eval's rules."""
     from mainframe_rag.eval.answers import gold_text, missing_gold
 
     content = gold_text(answer.strip(), script)
@@ -362,9 +302,8 @@ def arm_failures(entry: dict[str, Any], answer: str, script: str | None) -> tupl
 
 
 def qualifies(hit: Any, expected_heading: str | None) -> bool:
-    """The hit-side test for a page image: a syntax or
-    table chunk, or one holding an atomic unit span; also the hit under the
-    row's expected heading, the answer eval's relevance rule."""
+    """A syntax or table chunk, one holding an atomic unit span, or the hit under the
+    row's expected heading."""
     heading = (expected_heading or "").lower()
     return (hit.chunk_type in ("syntax", "table")
             or any(kind == "atomic" for _start, _end, kind in hit.units or ())
@@ -373,10 +312,8 @@ def qualifies(hit: Any, expected_heading: str | None) -> bool:
 
 def scored_outcome(text: tuple[bool, bool], image: tuple[bool, bool],
                    must_not_row: bool = False) -> str:
-    """The outcome of a row both arms answered. An arm passes when no gold
-    string is missing and no forbidden string is present. A text-arm pass the
-    image arm loses is `broken_must_not` on a row that carries
-    `gold_must_not_contain` (the rule allows no such break), else `broken`."""
+    """Outcome of a row both arms answered; a lost text-arm pass is `broken_must_not` on a
+    row with `gold_must_not_contain`, else `broken`."""
     text_pass, image_pass = not any(text), not any(image)
     if text_pass and image_pass:
         return "both_pass"
@@ -415,9 +352,8 @@ class Tool:
             AnswerCoreInput(query=query, hits=hits, query_kind=kind), deps)
 
     def _images(self, gold: list[Any], search: AgentSearch) -> tuple[str, list[dict[str, Any]]]:
-        """(outcome code or "", images) for the packed gold hits, in packed
-        order: at most MAX_PAGES_PER_HIT pages a hit, `max_images` in all,
-        each page once."""
+        """(outcome code or "", images): at most MAX_PAGES_PER_HIT pages a hit, `max_images` in
+        all, each page once."""
         images: list[dict[str, Any]] = []
         seen: set[tuple[str, int]] = set()
         for entry in gold:
@@ -465,8 +401,7 @@ class Tool:
         except Exception:  # noqa: BLE001 - any other failure of the arm; never its text
             return {**row, "outcome": "text_error"}
         if not text.hits or text_model.sent is None:
-            # Nothing was packed: a real "gold not packed" row. The core's
-            # no-evidence answer is graded like any text-arm answer.
+            # A real "gold not packed" row; the no-evidence answer is graded normally.
             miss, forbidden = arm_failures(entry, text.answer, text.script)
             return {**row, "outcome": "no_hits", "text_missing_gold": miss,
                     "text_forbidden": forbidden}
@@ -477,8 +412,7 @@ class Tool:
         gold = [e for e in text.evidence.entries if e.doc_id in expected and e.included_chars > 0]
         if not gold:
             return {**row, "outcome": NOT_PACKED[1] if any(text_fail) else NOT_PACKED[0]}
-        # Qualifying hits first (packed order within each group), so the image
-        # budget goes to the table or diagram chunk when the manual packed several.
+        # Qualifying hits first, so the image budget goes to the table or diagram chunk.
         by_id = {hit.chunk_id: hit for hit in text.hits}
         qualifying = {e.chunk_id for e in gold if e.chunk_id in by_id
                       and qualifies(by_id[e.chunk_id], entry.get("expected_heading"))}
@@ -515,14 +449,8 @@ class Tool:
 
 @dataclass(frozen=True)
 class Incomplete:
-    """Rows the stop rule cannot place from their outcome code alone.
-
-    INCOMPLETE rows (gold packed, text answer, no image answer) by the text
-    arm's result: failures, and passes on rows without and with
-    `gold_must_not_contain`. UNANSWERED rows (`search_failed`,
-    `text_error`: no text answer, packing unknown) on rows without and with
-    `gold_must_not_contain`. `no_hits` rows (nothing packed) whose
-    no-evidence answer failed the text arm; the rest passed it."""
+    """Counts of rows the stop rule cannot place from their outcome code alone, split by
+    text-arm result and must-not flag (docs/eval.md, stop rule)."""
 
     text_fail: int = 0
     text_pass: int = 0
@@ -541,8 +469,7 @@ class Incomplete:
 
     @classmethod
     def of(cls, rows: Sequence[dict[str, Any]]) -> Incomplete:
-        """From the private rows (`run_row` records the text arm's result
-        before any image-arm outcome, and every row's must-not flag)."""
+        """From the private rows (`run_row` records the text result before any image outcome)."""
         split: Counter[str] = Counter()
         for row in rows:
             if row["outcome"] == "no_hits":
@@ -580,28 +507,9 @@ def _add(n: dict[str, int], **more: int) -> dict[str, int]:
 
 
 def stop_rule(counts: dict[str, int], incomplete: Incomplete) -> dict[str, Any]:
-    """The stop rule as a decision aid. Stop when any
-    holds: fewer than 6 text-arm failures among the gold-packed rows (counted
-    whatever the image arm did); the image arm fixes fewer than one third of
-    them; it breaks more than one text-arm pass, or any on a row that carries
-    must-not strings; or more text-arm failures are "gold not packed" than
-    gold-packed. A `no_hits` row is a gold-not-packed row (text pass or
-    fail by its graded no-evidence answer).
-
-    No verdict (`nothing_scored`) when no gold-packed row was answered by
-    both arms: the run compared nothing. Otherwise rows the codes cannot
-    place (`incomplete`) are completed every way they could have ended: an
-    INCOMPLETE row as either image-arm result for its known text result; an
-    UNANSWERED row as any outcome a row can have (scored, or gold not packed,
-    text pass or fail). "fixed" makes each condition least likely at once,
-    so the reasons holding there hold in every completion. Each condition is
-    most likely at its own extreme: `few_text_failures` with no unknown row
-    a packed failure; `few_fixed` with every unknown row a packed failure
-    the image arm did not fix; `breaks` with every unknown pass broken (on a
-    must-not row, a must-not break); `mostly_not_packed` with every unknown
-    row a not-packed failure. Verdict: `stop` with the reasons that hold in
-    every completion; `continue` when no condition holds in any; else
-    `no_verdict` (`incomplete_rows`)."""
+    """The stop rule (docs/eval.md, Page-image A/B): `stop` with the reasons holding in every
+    completion of the unplaced rows, `continue` when none holds in any, else `no_verdict`;
+    `nothing_scored` when no gold-packed row was answered by both arms."""
     n = {code: int(counts.get(code, 0)) for code in OUTCOMES}
     parts = (incomplete.text_fail, incomplete.text_pass, incomplete.text_pass_must_not,
              incomplete.unanswered, incomplete.unanswered_must_not, incomplete.no_hits_text_fail)
@@ -655,11 +563,8 @@ def stop_rule(counts: dict[str, int], incomplete: Incomplete) -> dict[str, Any]:
 
 
 def any_row_has_hits(agent: Any, rows: Sequence[dict[str, Any]]) -> bool:
-    """False only when `/v1/search` answered every gradeable row with zero
-    hits: a wrong collection or alias, refused before any model call. One
-    unfiltered search a row (limit 1); stops at the first hit. A failed
-    search is not evidence of an empty collection (the run counts it as
-    `search_failed`)."""
+    """False only when `/v1/search` (limit 1 a row) returned zero hits for every gradeable
+    row: a wrong collection or alias. A failed search is not evidence of emptiness."""
     searched = False
     for entry in rows:
         if not gradeable(entry):
@@ -675,16 +580,13 @@ def any_row_has_hits(agent: Any, rows: Sequence[dict[str, Any]]) -> bool:
 
 
 def gradeable(entry: dict[str, Any]) -> bool:
-    """A row the gold strings can fail: an answer row with a gold document
-    and at least one `gold_must_contain` string."""
+    """An answer row with a gold document and at least one `gold_must_contain` string."""
     return (entry.get("expected_behavior", "answer") == "answer"
             and bool(entry.get("expected_doc_ids")) and bool(entry.get("gold_must_contain")))
 
 
 def row_validity(entries: Sequence[dict[str, Any]]) -> dict[str, Any]:
-    """Text-free validity of the selected rows: with fewer than
-    MIN_GRADEABLE_ROWS gradeable rows the rule's 6 text failures can never
-    occur, so no verdict is printed."""
+    """Text-free validity of the selected rows (MIN_GRADEABLE_ROWS)."""
     graded = [e for e in entries if gradeable(e)]
     return {
         "rows": len(entries),
@@ -697,9 +599,7 @@ def row_validity(entries: Sequence[dict[str, Any]]) -> dict[str, Any]:
 
 def build_export(rows: list[dict[str, Any]], params: dict[str, Any],
                  validity: dict[str, Any]) -> dict[str, Any]:
-    """The text-free export: parameters, row validity, counts, row id plus
-    outcome code, and the verdict (`no_verdict` when the rows cannot carry
-    one). Anything else in a row stays in the private report."""
+    """The text-free export: parameters, validity, counts, row ids with outcome codes, verdict."""
     counts = Counter(row["outcome"] for row in rows)
     rule = stop_rule(counts, Incomplete.of(rows))
     if not validity["verdict_possible"]:
@@ -733,8 +633,7 @@ def default_probe_script() -> Path:
 
 
 def run_image_probe(script: Path) -> bool:
-    """`probe_gateway.py --probe-image` for the configured model: True on its
-    PASS (exit 0). Its output is one row of numbers and a fixed label."""
+    """True when `probe_gateway.py --probe-image` passes (exit 0) for the configured model."""
     if not script.is_file():
         raise Refused("probe_unavailable")
     try:

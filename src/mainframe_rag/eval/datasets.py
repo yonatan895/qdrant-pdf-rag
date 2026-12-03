@@ -1,20 +1,8 @@
 """Dataset identity, loading, venue and pinned-set access.
 
-Canonical owner for ``eval_retrieval.GoldenEntry``, golden loaders,
-``venue.py`` rules and mode-keyed baseline selection. Protected holdout
-reads enforce the RC venue and adjacent approved pin before parsing.
-Scoring, mode defaults, baseline and label rules remain separate owners.
-
-Data-path rule: pure functions accept explicit paths. Default dataset paths
-are workspace-relative (``evals/...``) so source checkouts and installed
-entry points resolve them identically from the workspace root supplied by
-CLI composition; the package never guesses a parent count via
-``Path(__file__).parents[N]``.
-
-Holdout identity is filename-based (literal or resolved name), so a copy or
-symlink alias named ``holdout.jsonl`` (or resolving to one) is still the
-frozen holdout and still requires ``VENUE=rc``, from source and installed
-entry points alike.
+Protected holdout reads enforce the RC venue and adjacent pin before parsing. Default
+paths are workspace-relative (``evals/...``), never ``Path(__file__).parents[N]``, so
+source checkouts and installed entry points resolve them identically.
 """
 
 from __future__ import annotations
@@ -42,11 +30,8 @@ QUERY_CLASSES = (
     "table",
 )
 
-# Status vocabulary for generated passage-level gold rows.
-# "candidate" and "rejected" are refused by every golden reader;
-# "adjudicated" (individually reviewed and accepted) and "spot_checked"
-# (batch passed a human spot-check threshold) may be loaded for private evals,
-# never for baseline recording.
+# "candidate"/"rejected" are refused by every golden reader; "adjudicated" and
+# "spot_checked" load for private evals, never for baseline recording.
 ADJUDICATED_STATUSES = frozenset({"adjudicated", "spot_checked"})
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
@@ -73,7 +58,6 @@ class GoldenEntry(BaseModel):
     id: str | None = None
     source: str | None = None
     note: str | None = None
-    # Passage-level gold fields (optional).
     # gold_chunk_ids[0] is the source chunk; gold_chunk_ids[1:] are section siblings.
     gold_chunk_ids: list[str] = Field(default_factory=list)
     gold_chunk_ids_truncated: bool = False
@@ -143,8 +127,7 @@ def _golden_records(text: str) -> list[dict[str, Any]]:
 
 
 def load_golden_records(paths: Sequence[Path | str]) -> list[dict[str, Any]]:
-    """Raw JSON records from acquired golden files, in argument order (the
-    answer tiers score the raw record; release records are valid here)."""
+    """Raw JSON records from acquired golden files, in argument order."""
     return [
         record
         for path in paths
@@ -155,11 +138,8 @@ def load_golden_records(paths: Sequence[Path | str]) -> list[dict[str, Any]]:
 def load_golden_records_with_identity(
     paths: Sequence[Path | str],
 ) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
-    """Raw records plus a text-free dataset identity for the run parameters.
-
-    Identity is the basename and sha256 of the exact bytes read, one entry per
-    resolved dataset in argument order, so an arm can prove which split it
-    used without recording a private path or any question text."""
+    """Raw records plus a text-free identity: basename and sha256 of the exact bytes read,
+    one entry per dataset in argument order."""
     records: list[dict[str, Any]] = []
     identity: list[dict[str, str]] = []
     for path in paths:
@@ -199,10 +179,7 @@ def parse_golden_text(text: str) -> list[GoldenEntry]:
 def default_retrieval_paths(
     embed_mode: str, suite: Literal["dev", "paraphrase"] = "dev",
 ) -> tuple[Path, Path]:
-    """Workspace-relative dataset/baseline pair for the normalized Settings mode.
-
-    Explicit CLI paths override these defaults. Selecting a pair neither reads
-    data nor authorizes recording; the calling operation owns those decisions.
+    """Workspace-relative dataset/baseline pair for the normalized Settings mode; reads nothing.
     """
     if suite not in ("dev", "paraphrase"):
         raise ValueError("unsupported retrieval suite")
@@ -277,9 +254,7 @@ def _parse_json_object(line: str) -> dict[str, Any] | None:
 
 
 def is_candidate_record(line: str) -> bool:
-    """Content identity of a generated gold candidate: a JSON
-    object whose ``status`` is ``"candidate"``. The status alone decides,
-    whatever the file is called and whichever other fields the row keeps."""
+    """A JSON object whose ``status`` is ``"candidate"``, whatever its name or other fields."""
     if '"candidate"' not in line and "\\u" not in line and "\\U" not in line:
         return False
     obj = _parse_json_object(line)
@@ -294,8 +269,7 @@ def has_candidate_record(text: str) -> bool:
 
 
 def is_rejected_record(line: str) -> bool:
-    """Content identity of a rejected gold candidate: a JSON object whose
-    ``status`` is ``"rejected"``."""
+    """A JSON object whose ``status`` is ``"rejected"``."""
     if '"rejected"' not in line and "\\u" not in line and "\\U" not in line:
         return False
     obj = _parse_json_object(line)
@@ -360,9 +334,7 @@ def has_unreviewed_generated_record(text: str) -> bool:
 
 
 def refusal_for_golden_text(text: str) -> str | None:
-    """Fixed refusal message when ``text`` contains unadjudicated candidates,
-    rejected rows, spot-check review records, or generated rows missing human
-    review provenance; None otherwise."""
+    """Fixed refusal message when ``text`` holds any row a golden reader refuses, else None."""
     if has_candidate_record(text):
         return CANDIDATE_REFUSAL
     if has_rejected_record(text):
@@ -375,18 +347,14 @@ def refusal_for_golden_text(text: str) -> str | None:
 
 
 def _refuse_candidate_rows(text: str) -> None:
-    """Refuse a dataset holding any candidate, rejected, or review record
-    (a row needs human adjudication before it enters an eval set).
-    Every golden reader calls this on the content it acquired, before parsing
-    or scoring a row."""
+    """Every golden reader calls this on acquired content before parsing a row."""
     refusal = refusal_for_golden_text(text)
     if refusal is not None:
         raise CandidateDatasetError(refusal)
 
 
 def resolve_venue(environ: Mapping[str, str] | None = None) -> str:
-    """VENUE env: unset/blank -> dev; only dev/rc accepted (a typo fails
-    closed rather than silently selecting the wrong instrument)."""
+    """VENUE env: unset/blank -> dev; anything but dev/rc fails closed."""
     env = os.environ if environ is None else environ
     raw = str(env.get(VENUE_ENV, "")).strip().lower()
     if not raw:
@@ -397,12 +365,7 @@ def resolve_venue(environ: Mapping[str, str] | None = None) -> str:
 
 
 def _is_holdout(path: Path | str) -> bool:
-    """Filename identity for the frozen holdout (source + installed).
-
-    Both the literal name and the resolved name are checked so symlink and
-    path aliases resolve consistently: a link named ``golden.jsonl``
-    pointing at holdout content still resolves to ``holdout.jsonl`` and is
-    refused in dev; a copy named ``holdout.jsonl`` is likewise refused.
+    """Holdout identity by literal or resolved filename, so copies and symlink aliases count.
     """
     try:
         candidate = Path(path)
@@ -473,9 +436,8 @@ def resolve_golden_paths(
     explicit: Sequence[Path | str] | None = None,
     venue: str | None = None,
 ) -> list[Path]:
-    """Golden paths for one run: dev defaults to the golden set only; the
-    frozen holdout joins the run only under ``VENUE=rc``. Explicit paths are
-    honored but still guarded (an explicit holdout path in dev fails)."""
+    """Golden paths for one run: the holdout joins only under ``VENUE=rc``; explicit paths
+    are still guarded."""
     venue = venue or resolve_venue()
     if explicit:
         paths = [Path(p) for p in explicit]
@@ -488,12 +450,8 @@ def resolve_golden_paths(
 
 
 def require_tuning_golden(paths: Sequence[Path | str], operation: str) -> None:
-    """Refuse a tuning sweep whose resolved set includes the frozen holdout.
-
-    ``--subset``/``--repeats`` write the rows an arm is tuned on; the holdout
-    is never a tuning dataset (docs/eval.md section 7). The guard lives here,
-    before any read, so an unsafe invocation cannot open the holdout or send a
-    model call. An explicit non-holdout ``--golden`` is the only way through.
+    """Refuse a tuning sweep whose resolved set includes the frozen holdout (docs/eval.md
+    section 7), before any read or model call.
     """
     for path in paths:
         if _is_holdout(path):
@@ -508,12 +466,8 @@ def resolve_harness_golden_paths(
     explicit: Sequence[Path | str] | None = None,
     venue: str | None = None,
 ) -> list[Path]:
-    """L1 harness defaults for the caller's normalized Settings mode.
-
-    The synthetic/hash venue uses dev golden only, even under RC. The
-    vLLM venue uses the venue-controlled set. Explicit selections keep
-    the ordinary holdout authorization rule. Other evaluators keep
-    their own defaults through ``resolve_golden_paths``.
+    """L1 harness defaults: the synthetic/hash venue uses dev golden only, even under RC;
+    the vLLM venue uses the venue-controlled set.
     """
     if not explicit and embed_mode != "vllm":
         explicit = [DEV_GOLDEN_PATH]
@@ -521,15 +475,8 @@ def resolve_harness_golden_paths(
 
 
 def read_golden_bytes(path: Path | str) -> bytes:
-    """Read once; authorize and verify frozen holdout bytes before decoding.
-
-    A resolved holdout uses its target's adjacent ``.sha256`` file. The
-    single SHA256 record identifies the target basename, either alone or
-    with the historical ``evals/`` prefix; it never redirects the read.
-    The pin travels with the approved dataset, including installed usage.
-    Ordinary dev datasets are read unpinned.
-    Returns the exact file bytes, so a dataset identity hashes the same
-    bytes its pin (or an independent `sha256sum`) names.
+    """Read once; a holdout is authorized and verified against its target's adjacent
+    ``.sha256`` record (never redirecting the read). Returns the exact bytes the pin names.
     """
     path = Path(path)
     try:
@@ -556,8 +503,7 @@ def read_golden_bytes(path: Path | str) -> bytes:
         data = target.read_bytes()
         if hashlib.sha256(data).hexdigest() != match[1].lower():
             raise DatasetPinError("frozen holdout sha256 mismatch")
-        # Decode here so an invalid protected dataset fails as DatasetPinError,
-        # not as a later decode error. The bytes remain the identity source.
+        # Decode here so an invalid protected dataset fails as DatasetPinError.
         text = data.decode("utf-8")
     except (OSError, UnicodeError, ValueError) as exc:
         raise DatasetPinError("frozen holdout or its sha256 pin is unavailable or invalid") from exc
@@ -572,9 +518,8 @@ def read_golden_text(path: Path | str) -> str:
 
 
 def read_dev_only_bytes(path: Path | str) -> bytes:
-    """A dev-only dataset with no holdout route (the fixed-history sessions):
-    the frozen holdout and the release set are refused by name
-    before any read, at every venue, and by content after it."""
+    """A dev-only dataset: holdout and release set refused by name before the read, at
+    every venue, and by content after it."""
     if _is_holdout(path) or _is_release_set(path):
         raise DatasetError(
             f"dev-only dataset: {HOLDOUT_FILENAME} and {RELEASE_SET_FILENAME} are refused"
@@ -591,12 +536,8 @@ def read_dev_only_bytes(path: Path | str) -> bytes:
 
 
 def read_release_set_text(path: Path | str) -> tuple[str, str]:
-    """Read the independent release set: RC venue + adjacent sha256 pin.
-
-    Same protection as the frozen holdout (VENUE rule, one pin record naming
-    the dataset basename, hash and decode of one byte buffer), but this is the
-    only reader that may open a release set: the golden readers refuse it.
-    Returns ``(text, sha256_hex)``; the hash identifies the scored set.
+    """The only release-set reader: RC venue plus adjacent sha256 pin, as for the holdout.
+    Returns ``(text, sha256_hex)``.
     """
     path = Path(path)
     if resolve_venue() != RC:

@@ -5,8 +5,7 @@
 # OWUI_HOST DEX_HOST OWUI_PORT DEX_PORT OWUI_URL DEX_ISSUER POD_CIDR OWUI_IMAGE
 # DEX_IMAGE NGINX_IMAGE DRYRUN PY and the helpers say/plan/die/k.
 #
-# Two sources are read from the working tree, never from a git ref: the chart
-# (charts/mainframe-rag) and the Rosetta Pipe (integrations/openwebui/docs_pipe.py).
+# The chart and the Rosetta Pipe are read from the working tree, never from a git ref.
 
 pin() {  # pin KEY -> value from pins.txt
     sed -n "s/^$1=//p" "$HERE/pins.txt" | head -1
@@ -30,7 +29,6 @@ nginx_ref() {  # repository without tag, as images.txt names it
     awk '$1 ~ /^docker\.io\/nginxinc\/nginx-unprivileged:/ {sub(/:.*/, "", $1); print $1}' "$REPO/images.txt"
 }
 
-# ------------------------------------------------------------------ images
 build_images() {  # pull the pinned images by digest (OWUI_BUILD=1: build the Open WebUI image locally), tag the local names
     DEX_PIN=$(pin DEX_PIN)
     if [ "${OWUI_BUILD:-0}" = 1 ]; then OWUI_PUSHED=""; else
@@ -86,9 +84,8 @@ load_images() {  # into the Kind cluster $KIND_NAME, node container $NODE
 }
 
 coredns_rewrite() {
-    # Pods resolve the IdP by the same name the browser uses (dex.localhost), so the
-    # issuer is identical on both paths. CoreDNS answers it with the Dex Service and
-    # logs every query (the acceptance DNS-egress check reads the log).
+    # Pods resolve the IdP as dex.localhost, like the browser, so the issuer matches on both paths;
+    # CoreDNS logs every query for the acceptance DNS-egress check.
     k -n kube-system get configmap coredns -o jsonpath='{.data.Corefile}' > "$STATE/Corefile.orig"
     if grep -q "rewrite name exact $DEX_HOST" "$STATE/Corefile.orig"; then return 0; fi
     awk -v rule="    rewrite name exact $DEX_HOST dex.owui-idp.svc.cluster.local" \
@@ -106,21 +103,18 @@ kind_net() {  # "HOST_GW NODE_IP" of the Kind docker network and our node
     echo "$gw $ip"
 }
 
-# ------------------------------------------------------------------ certificates
 PKI_REGENERATED=0
 pki() {
     d="$STATE/pki"
     if [ -f "$d/ca.crt" ] && [ -f "$d/owui-svc.crt" ]; then
-        # A CA without name constraints is replaced: it could
-        # vouch for any name, and the dev docs advise importing it into a browser.
+        # A CA without name constraints could vouch for any name in a browser: replace it.
         if openssl x509 -in "$d/ca.crt" -noout -text | grep -q "X509v3 Name Constraints"; then return 0; fi
         say "local CA has no name constraints; creating a constrained CA and new certificates"
         rm -f "$d"/*
         PKI_REGENERATED=1
     fi
     mkdir -p "$d"; chmod 700 "$d"
-    # The CA may only vouch for loopback and in-cluster names, so importing it
-    # into a browser trust store cannot be abused for other sites.
+    # Loopback and in-cluster names only, so importing it into a browser cannot be abused.
     openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 90 \
         -subj "/CN=mainframe-rag openwebui dev local CA" -keyout "$d/ca.key" -out "$d/ca.crt" \
         -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign,cRLSign" \
@@ -147,7 +141,6 @@ uid_for() {  # a stable random UID per role, like restricted-v2's namespace rang
     cat "$f"
 }
 
-# ------------------------------------------------------------------ render
 render_values() {  # render_values OUT: values.yaml with the lane's images, host, pod CIDR and IdP filled in
     sed -e "s#@OWUI_REPO@#${OWUI_IMAGE%:*}#" -e "s#@OWUI_TAG@#${OWUI_IMAGE##*:}#" \
         -e "s#@NGINX_REPO@#${NGINX_IMAGE%:*}#" -e "s#@NGINX_TAG@#${NGINX_IMAGE##*:}#" \
@@ -172,8 +165,7 @@ render_chart() {  # render_chart OUTDIR VALUES_TEMPLATE
         set -- "$@" --show-only "templates/openwebui-$t.yaml"
     done
     if [ -n "${TEAM_VALUES:-}" ]; then
-        # Team-tools phase: the gateway objects too, and the IdP CA inside the
-        # complete bundle gateway.caConfigMapName names, as at a site.
+        # Team-tools: the gateway objects too, with the IdP CA in the gateway.caConfigMapName bundle.
         set -- "$@" --show-only templates/team-gateways.yaml -f "$TEAM_VALUES"
     else
         set -- "$@" --show-only templates/openwebui-idp-ca-configmap.yaml --set-file openwebui.oidc.caBundle="$STATE/pki/ca.crt"
@@ -275,7 +267,6 @@ print(f"render: Pipe sha256 {sha} in the ConfigMap; NetworkPolicy egress rules {
 PY
 }
 
-# ------------------------------------------------------------------ apply
 apply_stack() {  # the Secrets and objects both entry points create in the cluster; needs the app namespace
     pk="$STATE/pki"
     k -n owui-idp create secret generic dex-config --from-file=config.yaml="$STATE/dex-config.yaml" --dry-run=client -o yaml | k apply -f - >/dev/null
@@ -294,9 +285,8 @@ apply_stack() {  # the Secrets and objects both entry points create in the clust
 # The digest-pinned image runs the hashing (never pulled behind a closed boundary: --pull=never).
 bcrypt_hashes() {  # passwords of the client.py users -> bcrypt hashes in STATE/hashes.txt, from the image's own module
     if [ "${OWUI_HASHER:-image}" = htpasswd ]; then
-        # Operator lane: the Open WebUI image reaches the cluster only from the bundle, so the host has no
-        # copy to hash with. htpasswd reads each password on stdin (never argv) and writes bcrypt cost 10;
-        # its $2y$ prefix is the same algorithm as the $2b$ the image's module writes, which Dex gets.
+        # The Open WebUI image reaches the cluster only from the bundle, so the host cannot hash with it.
+        # htpasswd reads passwords on stdin (never argv); its bcrypt $2y$ is the same algorithm as $2b$.
         $PYH users "$STATE" | while read -r u; do
             htpasswd -niBC 10 "$u" < "$STATE/$u.password" | sed -n 's/^[^:]*:[$]2y[$]/$2b$/p'
         done > "$STATE/hashes.txt"

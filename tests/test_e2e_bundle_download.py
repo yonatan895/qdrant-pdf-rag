@@ -1,9 +1,7 @@
-"""Execute the workflow's sneakernet-bundle check with a hermetic `gh` double.
+"""The workflow's sneakernet-bundle check with a hermetic `gh` double.
 
-actions/download-artifact has gone green with no file. The step after each
-bundle download must re-download only absent files, a bounded number of times,
-and treat a checksum mismatch as fatal.
-"""
+actions/download-artifact has gone green with no file, so the check re-downloads absent
+files (bounded) and fails on a checksum mismatch."""
 
 import hashlib
 import os
@@ -98,8 +96,8 @@ def _run(tmp_path: Path, deliveries: list[str], initial: str):
 
 
 @pytest.mark.parametrize("initial,deliveries,code,downloads", [
-    ("good", [], 0, 0),                    # the action delivered: no re-download
-    ("none", ["none", "good"], 0, 2),      # absent twice, then delivered
+    ("good", [], 0, 0),
+    ("none", ["none", "good"], 0, 2),
     ("none", ["none", "none"], 1, 2),      # bounded: three attempts in total
     ("bad", [], 1, 0),                     # a checksum mismatch is fatal at once
     ("none", ["bad", "good"], 1, 1),       # also after a re-download

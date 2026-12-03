@@ -126,7 +126,7 @@ def test_chat_completions_single_turn_json(chat_client):
     assert res.status_code == 200
     data = res.json()
     assert data["object"] == "chat.completion"
-    assert data["model"] == "test-reasoning-model"  # the model that actually ran
+    assert data["model"] == "test-reasoning-model"
     assert len(data["choices"]) == 1
     choice = data["choices"][0]
     assert choice["message"]["role"] == "assistant"
@@ -260,7 +260,6 @@ def test_chat_configured_xhigh_reaches_model(chat_client, monkeypatch, path, str
 
 @pytest.mark.parametrize("cut", [None, 1000, 4000])
 def test_build_chat_messages_pruning_and_cap(cut):
-    """Without Settings the cut is still the chat_max_prior_turn_chars default."""
     from mainframe_rag.config import Settings
 
     settings = None if cut is None else Settings(_env_file=None, chat_max_prior_turn_chars=cut)
@@ -309,7 +308,6 @@ async def test_condense_query_direct_bypass():
     res = await condense_query(NoOpLLM(), msg)  # type: ignore[arg-type]
     assert res == "What does message DFS058I mean?"
 
-    # Abend code bypass
     msg_abend = [
         ChatMessage(role="user", content="Hello"),
         ChatMessage(role="assistant", content="Hi"),
@@ -340,7 +338,6 @@ def _condense_settings(**overrides):
 @pytest.mark.anyio
 @pytest.mark.parametrize("cut", [None, 1000, 2500])
 async def test_condense_query_cuts_prior_turns_at_the_history_setting(cut):
-    """The same cap the answer prompt applies."""
     settings = _condense_settings(**({} if cut is None else {"chat_max_prior_turn_chars": cut}))
     expected = 4000 if cut is None else cut
     prior = "".join(chr(ord("a") + i % 26) for i in range(6000))
@@ -383,9 +380,8 @@ async def test_condense_query_without_settings_cuts_at_the_settings_default():
 @pytest.mark.anyio
 @pytest.mark.parametrize("acronyms", [False, True])
 async def test_condense_query_falls_back_to_the_follow_up_on_an_over_long_rewrite(acronyms):
-    """A rewrite whose effective text (after acronym expansion when on) is
-    empty or exceeds `retrieval_query_limit` searches the follow-up's own text
-    instead of reaching the embed-input refusal."""
+    """An empty or over-limit rewrite (after acronym expansion) would reach the embed-input
+    refusal."""
     from mainframe_rag.agent.user_message import retrieval_query_limit
     from mainframe_rag.retrieve.rewrite import expand_query
 
@@ -426,10 +422,6 @@ def _final_prompt(chat_client, stream: bool) -> list[ChatMessage]:
 def test_condensed_query_drives_packing_while_the_model_sees_the_literal_message(
     chat_client, monkeypatch, condense, stream
 ):
-    """With condensation on, the retrieval-derived prompt
-    decisions (complexity, the resolved-code note, identifier anchoring) read
-    the condensed query that retrieval searched; the question the model reads
-    stays the user's literal words, and the rewrite itself is never shown."""
     from mainframe_rag.agent.answer import SYSTEM_PROMPT, SYSTEM_PROMPT_COMPLEX_EXTENSION
 
     monkeypatch.setattr(app_mod.settings, "chat_condense_enabled", condense)
@@ -492,9 +484,7 @@ def test_condense_bypass_keeps_the_chat_prompt_byte_identical(chat_client, monke
 
 
 def test_condensed_no_hits_wording_names_what_retrieval_searched(chat_client, monkeypatch):
-    """A condensed follow-up that named an identifier says which one carried no excerpts."""
     monkeypatch.setattr(app_mod.settings, "chat_condense_enabled", True)
-    # A patched attribute skips the Settings rule that turns anchoring off beside condense.
     monkeypatch.setattr(app_mod.settings, "chat_followup_anchor_enabled", False)
     chat_client.mock_search.return_hits = False
     payload = {"messages": [*_PRIOR_TURNS, {"role": "user", "content": "How do I fix that?"}]}
@@ -511,9 +501,6 @@ def test_condensed_no_hits_wording_names_what_retrieval_searched(chat_client, mo
 def test_chat_follow_up_anchoring_searches_the_previous_user_message(
     chat_client, monkeypatch, anchor, stream
 ):
-    """On (also when unset), an identifier-free follow-up is searched as written
-    and as the previous user message, with no model call; the model reads the
-    literal follow-up either way."""
     if anchor is None:
         assert app_mod.settings.chat_followup_anchor_enabled is True
         anchor = True
@@ -532,8 +519,7 @@ def test_chat_follow_up_anchoring_searches_the_previous_user_message(
 
 
 class ScriptChatLLM:
-    """Answer with an eligible cite plus a JCL fence: chat must surface the
-    script with the review flag."""
+    """Answers with an eligible cite plus a JCL fence."""
 
     def chat(self, messages, reasoning_effort=None, temperature=None):
         return ChatResult(
@@ -578,10 +564,8 @@ class MixedScriptChatLLM:
 
 
 def test_chat_json_mixed_language_script_characterization(chat_client, monkeypatch):
-    """The non-streaming /v1/chat `message.content` keeps the extracted script
-    as one fenced block tagged with its language, between the prose and the
-    validated list; every SCRIPT_LANGS fence is in `script`, joined under the
-    first fence's tag. Streaming deltas carry the model's fences unchanged."""
+    """Every SCRIPT_LANGS fence joins one `script` fence under the first fence's tag;
+    streaming deltas carry the model's fences unchanged."""
     monkeypatch.setattr(app_mod, "llm", MixedScriptChatLLM())
     data = chat_client.post(
         "/v1/chat/completions",
@@ -623,9 +607,7 @@ class _OneFenceChatLLM:
     ("spl", "index=zos_smf sourcetype=smf30 earliest=-24h latest=now | stats count by host"),
 ])
 def test_chat_json_content_keeps_the_script_as_a_tagged_fence(chat_client, monkeypatch, lang, code):
-    """The script parse_answer moved into `script` comes back into
-    `message.content` as a fence with its language tag, before the validated
-    list (the console's re-append format)."""
+    """Placed before the validated list: the console's re-append format."""
     monkeypatch.setattr(app_mod, "llm", _OneFenceChatLLM(lang, code))
     data = chat_client.post(
         "/v1/chat/completions",
@@ -640,9 +622,7 @@ def test_chat_json_content_keeps_the_script_as_a_tagged_fence(chat_client, monke
 
 @pytest.mark.parametrize("lang", ["c", "hlasm", "spl"])
 def test_chat_stream_and_answer_keep_their_bodies_for_new_fences(chat_client, monkeypatch, lang):
-    """The re-append is non-streaming /v1/chat only: the stream's deltas are
-    the model's raw text (the fence once, not twice) and /v1/answer keeps
-    the script out of `answer`."""
+    """The re-append is non-streaming /v1/chat only, so the stream shows the fence once."""
     code = (
         "index=zos_smf sourcetype=smf30 | stats count by host"
         if lang == "spl"
@@ -666,9 +646,7 @@ def test_chat_stream_and_answer_keep_their_bodies_for_new_fences(chat_client, mo
 
 
 def test_chat_stream_terminal_chunk_carries_state_and_script(chat_client, monkeypatch):
-    """The OpenAI-compat terminal chunk reports state + script in `extra`
-    before [DONE]. Deltas stay provisional raw tokens; the terminal chunk
-    is the authoritative record."""
+    """Deltas stay provisional raw tokens; the terminal chunk is the authoritative record."""
     monkeypatch.setattr(app_mod, "llm", ScriptChatLLM())
     resp = chat_client.post(
         "/v1/chat/completions",
@@ -727,8 +705,6 @@ def test_chat_active_user_agrees_across_retrieval_and_prompt(
 
 @pytest.mark.parametrize("path,stream", [("/v1/chat", False), ("/v1/chat/completions", True)])
 def test_chat_unsearchable_active_user_refuses_before_any_work(chat_client, path, stream):
-    """Blank or NUL/C0-control active turns share the fixed 422,
-    and a trailing assistant turn is never promoted to the active question."""
     for content in ["   ", "\t\n", "\x00x", "a\x1bb"]:
         result = chat_client.post(path, json={"messages": [
             {"role": "user", "content": "Earlier question"},
@@ -750,7 +726,6 @@ def test_chat_condensation_uses_only_history_before_normalized_user(
     chat_client, monkeypatch, mode, stream
 ):
     monkeypatch.setattr(app_mod.settings, "chat_condense_enabled", mode != "off")
-    # A patched attribute skips the Settings rule that turns anchoring off beside condense.
     monkeypatch.setattr(app_mod.settings, "chat_followup_anchor_enabled", False)
     original_chat = chat_client.fake_llm.chat
 
@@ -804,13 +779,12 @@ def test_chat_invalid_active_turn_has_no_model_or_retrieval(chat_client, message
 @pytest.mark.parametrize("temperature,path", [
     (-1.0, "/v1/chat"),
     (2.1, "/v1/chat/completions"),
-    # Non-finite floats cannot cross the JSON wire, so the allow_inf_nan
-    # bound is pinned at the model layer.
+    # NaN/inf cannot cross the JSON wire: the allow_inf_nan bound is pinned at the model.
     (float("nan"), None),
     (float("inf"), None),
 ], ids=["below-min", "above-max", "nan", "inf"])
 def test_chat_rejects_invalid_temperature(chat_client, path, temperature):
-    """Same bounds as Settings.llm_temperature; a 422 before any work."""
+    """Same bounds as Settings.llm_temperature."""
     messages = [{"role": "user", "content": "What does IEA500I mean?"}]
     if path is None:
         import pydantic
@@ -842,9 +816,7 @@ def test_chat_ignored_tail_still_counts_toward_body_limit(chat_client, monkeypat
 def test_chat_long_pasted_turn_is_answered_and_never_condensed_whole(
     chat_client, monkeypatch, stream, condense
 ):
-    """The search runs on the derived query and the reasoning prompt carries
-    the whole turn exactly; with condensation on, the derived query carries an
-    identifier, so the condensation model is never called with the paste."""
+    """The derived query carries an identifier, so condensation never sees the paste."""
     monkeypatch.setattr(app_mod.settings, "chat_condense_enabled", condense)
     prose = "The restart fails every time and the console shows the lines below."
     paste = "\n".join([
@@ -886,7 +858,6 @@ async def test_direct_chat_builders_share_active_user():
 
 
 def test_chat_json_and_stream_carry_supplied_evidence(chat_client):
-    """The chat surfaces reuse the answer projection."""
     body = chat_client.post(
         "/v1/chat/completions",
         json={"messages": [{"role": "user", "content": "Show JCL"}]},
@@ -909,8 +880,7 @@ def test_chat_json_and_stream_carry_supplied_evidence(chat_client):
 def test_chat_research_mode_refused_before_retrieval_when_switch_off(
     chat_client, monkeypatch, path, stream, value
 ):
-    """ADR-0013 D5: a 422 research_mode_disabled before any retrieval or model
-    call, never a silent ordinary answer."""
+    """ADR-0013 D5: never a silent ordinary answer."""
     search_calls: list[str] = []
     llm_calls: list[object] = []
 
@@ -976,9 +946,7 @@ def test_chat_research_mode_null_is_absent_when_switch_off(chat_client, monkeypa
 def test_chat_research_mode_end_to_end_and_failed_followup_is_502(
     chat_client, monkeypatch, path, stream
 ):
-    """ADR-0013 D1/D2/D5/D6/D7: opted-in /v1/chat* runs follow-up search with
-    preserved scope and cites follow-up hits; failed follow-up search returns
-    fixed 502 upstream_error / retrieval failed."""
+    """ADR-0013 D1/D2/D5/D6/D7: follow-up search keeps scope and its hits are cited."""
     from mainframe_rag.retrieve.query import SearchHit
 
     h1 = SearchHit(
@@ -1062,7 +1030,6 @@ def test_chat_research_mode_end_to_end_and_failed_followup_is_502(
         assert [h["chunk_id"] for h in terminal["hits"]] == ["r1-hit", "r2-hit"]
         assert terminal["citations"] == [h1.cite, h2.cite]
 
-    # Failed follow-up search -> fixed 502 upstream_error / retrieval failed (ADR-0013 D6 pt 5)
     calls = 0
 
     def failing_followup(*_args, **_kwargs):
@@ -1087,13 +1054,11 @@ def test_chat_research_mode_end_to_end_and_failed_followup_is_502(
 
 
 def test_research_mode_not_on_answer_console_or_search(chat_client, monkeypatch):
-    """ADR-0013 D1, D5 pt 6: /v1/answer, /ui/chat*, and /v1/search have no
-    research_mode field and never invoke the planning stage."""
+    """ADR-0013 D1, D5 pt 6."""
     monkeypatch.setattr(app_mod.settings, "research_mode_enabled", True)
     monkeypatch.setattr(app_mod.settings, "request_deadline_s", 270.0)
     monkeypatch.setattr(app_mod.settings, "ui_enabled", True)
 
-    # /ui/chat/stream forbids unknown fields -> 422 invalid_request
     ui_resp = chat_client.post(
         "/ui/chat/stream",
         json={"messages": [{"role": "user", "content": "Hello"}], "research_mode": True},
@@ -1101,7 +1066,6 @@ def test_research_mode_not_on_answer_console_or_search(chat_client, monkeypatch)
     assert ui_resp.status_code == 422
     assert ui_resp.json()["code"] == "invalid_request"
 
-    # /v1/answer never runs research mode even if switch is on and caller sends extra field
     llm_calls = 0
     orig_llm = app_mod.llm
 
@@ -1119,16 +1083,14 @@ def test_research_mode_not_on_answer_console_or_search(chat_client, monkeypatch)
     assert ans_resp.status_code == 200
     assert llm_calls == 1  # answer call only, zero planning calls
 
-    # /v1/search never calls any LLM even when research mode is enabled
     llm_calls = 0
     search_resp = chat_client.post("/v1/search", json={"query": "What is LFAREA?"})
     assert search_resp.status_code == 200
     assert llm_calls == 0
 
 
-# z/OS dataset-read pilot (ADR-0012): the Docs routes' read through the real
-# bridge app (its policy, breaker, screening and framing) over a scripted FTP;
-# only the FTP server is a double. Expected texts are written out, not derived.
+# z/OS dataset-read pilot (ADR-0012): the real bridge app over a scripted FTP server,
+# the only double. Expected texts are written out, not derived.
 
 _MEMBER = "SYS1.PARMLIB(IEASYS00)"
 _MEMBER_TEXT = "LFAREA=(1M=(2G,4G))\nMAXUSER=500\nPASSWORD(hunter2)\n"
@@ -1136,9 +1098,8 @@ _ZOS_QUESTION = f"What does LFAREA in {_MEMBER} mean?"
 _ZOS_NOW = "2026-11-27T21:00:00Z"
 _ZOS_NOTICE = f"[z/OS observation] {_MEMBER}: read from z/OS, acquired_at {_ZOS_NOW}, outcome: complete."
 _MANUAL_CITE = "SA22-0000-00 Synthetic Reference, Chapter 2 > IEA500I, p. 1-6"
-# The docs Pipe's read secret and an audit tag (ADR-0012 D3(d), D3(e)): the
-# fixture's agent holds the secret, and `_ask` presents both as the Pipe does
-# unless a test passes its own headers.
+# The docs Pipe's read secret and audit tag (ADR-0012 D3(d), D3(e)); the fixture's agent
+# holds the secret and `_ask` sends both unless a test passes its own headers.
 _PIPE_SECRET = "lane-pipe-secret_0123456789-abcdefghijkl"
 _PIPE_TAG = "c826ae5169c6643170d2455138adba002d0d18320f068e029b497e18ab6b475a"
 _PIPE_HEADERS = {"X-Zos-Pipe-Secret": _PIPE_SECRET, "X-Zos-Audit-Tag": _PIPE_TAG}
@@ -1214,8 +1175,7 @@ def _retrs(client) -> list[str]:
 
 def _ask(client, question: str, stream: bool, history: list | None = None, *,
          headers: dict | list | None = None, **body) -> tuple[str, dict]:
-    """(the assistant text a chat client shows, the terminal metadata).
-    `headers` default to the docs Pipe's (its read secret and an audit tag)."""
+    """(the assistant text a chat client shows, the terminal metadata)."""
     payload = {"messages": [*(history or []), {"role": "user", "content": question}],
                "stream": stream, **body}
     res = client.post("/v1/chat", json=payload, headers=_PIPE_HEADERS if headers is None else headers)
@@ -1230,9 +1190,7 @@ def _ask(client, question: str, stream: bool, history: list | None = None, *,
 
 @pytest.mark.parametrize("stream", [False, True])
 def test_zos_read_joins_the_prompt_as_a_delimited_block_with_its_own_citation(zos, stream):
-    """ADR-0012 D1/D6: a question naming an allowlisted member gets one read;
-    its screened text sits in an untrusted block beside the manual excerpts,
-    the answer opens with the agent-written citation, and the manual
+    """ADR-0012 D1/D6: the screened text sits in an untrusted block, and the manual
     citation list stays the validated manual cites only."""
     text, final = _ask(zos, _ZOS_QUESTION, stream)
     assert _retrs(zos) == ["RETR 'SYS1.PARMLIB'(IEASYS00)"]
@@ -1260,9 +1218,7 @@ def test_zos_read_joins_the_prompt_as_a_delimited_block_with_its_own_citation(zo
 
 @pytest.mark.parametrize("stream", [False, True])
 def test_zos_off_keeps_prompt_response_and_logs_of_a_dataset_question(zos, monkeypatch, caplog, stream):
-    """Default off: the same dataset-naming question plans nothing, and the
-    on-turn's prompt is the off-turn's plus exactly the protocol and the
-    block, so the off path is the unchanged baseline."""
+    """The on-turn's prompt is the off-turn's plus exactly the protocol and the block."""
     import logging
 
     from mainframe_rag.agent import live_state
@@ -1302,10 +1258,7 @@ def test_zos_off_keeps_prompt_response_and_logs_of_a_dataset_question(zos, monke
 def test_zos_failed_read_is_stated_and_the_next_ordinary_requests_succeed(
     zos, monkeypatch, caplog, stream, fault, question, outcome, code, message
 ):
-    """ADR-0003 decision 6: every outcome other than `complete` is stated
-    with a fixed text and stable code, the answer falls back to the manuals,
-    and nothing upstream leaks. Then the next manuals question, and the next
-    read once the fault is gone, are ordinary."""
+    """ADR-0003 decision 6: fixed text and stable code, manuals fallback, no upstream text."""
     import logging
 
     if fault == "logon":
@@ -1333,7 +1286,6 @@ def test_zos_failed_read_is_stated_and_the_next_ordinary_requests_succeed(
         _ask(zos, _ZOS_QUESTION, stream)
         assert zos.ftp.logons == 1
 
-    # The next ordinary manuals question: no read, no notice, recorded as usual.
     text, final = _ask(zos, "What is IEA500I?", stream)
     assert text.startswith("Follow the recovery procedure")
     assert not {"zos_observation", "feedback_suppressed"} & set(final)
@@ -1367,8 +1319,7 @@ def test_zos_dry_run_plans_and_states_it_without_calling_the_bridge(zos, monkeyp
 
 
 def test_zos_target_comes_only_from_the_users_own_latest_message(zos, monkeypatch):
-    """ADR-0012 D1: history, Splunk context and the model-condensed search
-    never name a read."""
+    """ADR-0012 D1."""
     named = [{"role": "user", "content": _ZOS_QUESTION}, {"role": "assistant", "content": "ok"}]
     _ask(zos, "What does that parameter do?", False, history=named)
     _ask(zos, "What is IEA500I?", False, splunk_context=f"host=a dsn={_MEMBER}")
@@ -1393,8 +1344,7 @@ def test_zos_target_comes_only_from_the_users_own_latest_message(zos, monkeypatc
 
 
 def test_zos_read_needs_retrieved_excerpts_and_is_never_cached(zos):
-    """No excerpts, no read (the no-evidence answer never follows a
-    `complete` notice); and each asking turn is a new read."""
+    """The no-evidence answer never follows a `complete` notice."""
     zos.mock_search.return_hits = False
     text, _ = _ask(zos, _ZOS_QUESTION, False)
     assert text == "No manual excerpts carry IEASYS00."
@@ -1412,9 +1362,6 @@ def test_zos_read_needs_retrieved_excerpts_and_is_never_cached(zos):
 def test_zos_large_member_is_cut_to_its_window_share_and_never_fails_the_answer(
     zos, monkeypatch, stream
 ):
-    """A member far larger than a small window: the turn still answers with a
-    manual excerpt supplied, the block is cut and closed, and the outcome
-    reads `truncated` everywhere."""
     for name, value in {"llm_max_model_len": 4096, "llm_reserved_output_tokens": 1024,
                         "llm_thinking_reserve_tokens_simple": 0,
                         "llm_thinking_reserve_tokens_complex": 0}.items():
@@ -1436,9 +1383,8 @@ def test_zos_large_member_is_cut_to_its_window_share_and_never_fails_the_answer(
 
 
 def test_zos_chat_stays_marked_and_unrecorded_after_its_first_turns_are_trimmed(zos):
-    """ADR-0012 Option 7A across turns: the follow-up's own answer carries
-    the marker, so a later turn whose history lost the read turn (the Pipe
-    trims oldest first) is still kept out of the feedback store."""
+    """ADR-0012 Option 7A: the Pipe trims history oldest first, so each answer carries
+    the marker itself."""
     first, _ = _ask(zos, _ZOS_QUESTION, True)
     history = [{"role": "user", "content": _ZOS_QUESTION}, {"role": "assistant", "content": first}]
     second, final = _ask(zos, "And what is IEA500I?", True, history=history)
@@ -1462,9 +1408,7 @@ def test_zos_chat_stays_marked_and_unrecorded_after_its_first_turns_are_trimmed(
 
 
 def test_zos_model_written_marker_is_never_a_citation(zos, monkeypatch):
-    """The model cannot supply the observation's citation: a marker line it
-    writes in its Citations section is dropped, and the agent's notice is
-    added after parsing."""
+    """The agent's notice is added after parsing, so the model cannot supply its citation."""
     monkeypatch.setattr(zos.fake_llm, "chat", lambda messages, **kwargs: ChatResult(
         content=("LFAREA sets the large frame area.\n\nCitations:\n"
                  f"- [z/OS observation] {_MEMBER}\n- {_MANUAL_CITE}\n"),
@@ -1476,9 +1420,8 @@ def test_zos_model_written_marker_is_never_a_citation(zos, monkeypatch):
 
 
 def test_zos_audit_line_names_the_read_and_carries_no_dataset_text(zos, caplog):
-    """ADR-0012 D3(d)/G4: request id, tool, target, outcome code, bytes and
-    the audit tag; never content and never the read secret. A request
-    without a well-formed tag reads nothing (D3(e)), so it has no line."""
+    """ADR-0012 D3(d)/G4: never content, never the read secret. A request without a
+    well-formed tag reads nothing (D3(e)), so it has no line."""
     import logging
 
     tag = "ab" * 32
@@ -1510,13 +1453,8 @@ def test_zos_audit_line_names_the_read_and_carries_no_dataset_text(zos, caplog):
 def test_zos_pipe_audit_tag_reaches_the_live_fetch_line_and_no_identity_does(
     zos, monkeypatch, caplog, pipe_secret
 ):
-    """ADR-0012 D3(d), D3(e), producer to consumer: the docs Pipe's read
-    secret (its Secret value, surrounding whitespace such as a trailing
-    newline not part of it) opens the read, and its tag for one Open WebUI
-    user is exactly the audit_tag the agent logs with it. The expected value
-    is computed here, not by the Pipe. The user's id, name and email and the
-    secret never reach the agent's logs. A Pipe without the secret gets the
-    manuals answer and no read."""
+    """ADR-0012 D3(d), D3(e), producer to consumer; the expected tag is computed here, not
+    by the Pipe. User identity and the secret never reach the agent's logs."""
     import hashlib
     import hmac
     import logging
@@ -1565,13 +1503,8 @@ def test_zos_pipe_audit_tag_reaches_the_live_fetch_line_and_no_identity_does(
 
 @pytest.mark.parametrize("route", ["/v1/chat", "/v1/answer"])
 def test_zos_audit_tag_authorizes_nothing(zos, monkeypatch, route, caplog):
-    """ADR-0012 D3(d), D3(e): the tag is logged, never compared or trusted.
-    With the read secret, every well-formed tag (forged or genuine) gives the
-    same read, prompt and response, for an allowlisted member and for a
-    refused one, on both Docs routes; only the audit line differs. A missing
-    or malformed tag (only lower-case 64 hex is the Pipe's form) never adds
-    a read: it gets the reads-off answer, so no read is ever unattributed;
-    the secret alone never reads."""
+    """ADR-0012 D3(d), D3(e): the tag is logged, never compared or trusted. A missing or
+    malformed tag (the Pipe's form is lower-case 64 hex) never reads; nor does the secret alone."""
     import logging
 
     caplog.set_level(logging.INFO)
@@ -1631,9 +1564,7 @@ def test_zos_read_on_the_answer_route(zos, stream):
 
 @pytest.mark.parametrize("stream", [False, True])
 def test_zos_spans_open_only_when_on_and_never_carry_dataset_text(zos, monkeypatch, stream):
-    """ADR-0012 G4 for traces: off, the turn opens no `live.fetch` span; on,
-    it opens one and no span attribute or event of the whole request holds
-    member text."""
+    """ADR-0012 G4 for traces."""
     from opentelemetry.sdk.trace import TracerProvider
     from opentelemetry.sdk.trace.export import SimpleSpanProcessor
     from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
@@ -1670,10 +1601,8 @@ def test_zos_spans_open_only_when_on_and_never_carry_dataset_text(zos, monkeypat
 )
 @pytest.mark.parametrize("stream", [False, True])
 def test_zos_never_reads_the_allowlisted_stem_of_a_longer_typed_token(zos, caplog, stream, typed):
-    """ADR-0012 D1/D2: with the stem on the allowlist and present
-    on z/OS, a GDG, wildcard, member or prefix/suffix form of it sends no RETR
-    and no stem text; the turn states that nothing was used. The plain name at
-    the end of a sentence still reads, and its audit target is the typed name."""
+    """ADR-0012 D1/D2: GDG, wildcard, member and prefix/suffix forms send no RETR; the
+    plain name at a sentence end still reads, audited as typed."""
     import logging
 
     text, final = _ask(zos, f"Explain {typed} to me", stream)
@@ -1695,9 +1624,7 @@ def test_zos_never_reads_the_allowlisted_stem_of_a_longer_typed_token(zos, caplo
 
 @pytest.mark.parametrize("stream", [False, True])
 def test_zos_off_adds_no_response_field_even_in_a_marked_chat(zos, monkeypatch, stream):
-    """The off switch covers the response fields too: with reads off, a chat
-    whose history carries the marker is still unrecorded, but its response
-    gains no key and its answer no line."""
+    """With reads off, a marked chat stays unrecorded but gains no response key or line."""
     monkeypatch.setattr(app_mod.settings, "zowe_mcp_enabled", False)
     marked = [{"role": "user", "content": "q"},
               {"role": "assistant", "content": f"{_ZOS_NOTICE}\n\nEarlier answer"}]
@@ -1707,9 +1634,8 @@ def test_zos_off_adds_no_response_field_even_in_a_marked_chat(zos, monkeypatch, 
     assert zos.feedback.records == []
 
 
-# Requests that bypass the docs Pipe (ADR-0012 D3(e)): each must get
-# exactly the reads-off answer. Raw header pairs, so duplicates and non-ASCII
-# bytes reach the agent as sent.
+# Requests that bypass the docs Pipe (ADR-0012 D3(e)), as raw header pairs so
+# duplicates and non-ASCII bytes reach the agent as sent.
 _BYPASS_HEADERS = {
     "no headers": [],
     "tag only": [(b"x-zos-audit-tag", _PIPE_TAG.encode())],
@@ -1747,10 +1673,8 @@ def _pinned(text: str) -> str:
 
 def _docs_turn(client, caplog, exporter, route: str, stream: bool, question: str,
                history: list | None, headers: list) -> tuple:
-    """Everything a caller, the model, the logs and the traces see of one
-    Docs turn: status, response headers and body bytes, the final prompt,
-    the log lines and the spans (durations pinned; ids and clocks are pinned
-    by the test)."""
+    """Everything a caller, the model, the logs and the traces see of one Docs turn
+    (span durations pinned; ids and clocks are pinned by the test)."""
     caplog.clear()
     exporter.clear()
     calls = len(client.fake_llm.stream_calls if stream else client.fake_llm.chat_calls)
@@ -1773,13 +1697,8 @@ def _docs_turn(client, caplog, exporter, route: str, stream: bool, question: str
 def test_zos_request_without_the_pipe_secret_is_byte_identical_to_reads_off(
     zos, monkeypatch, caplog, route, stream
 ):
-    """ADR-0012 D3(e): with reads on, a request without the docs
-    Pipe's secret (missing, wrong, empty, non-ASCII, oversized or duplicated)
-    or without exactly one well-formed audit tag gets the reads-off turn byte
-    for byte: response headers and body, the model's prompt, every log line
-    and every span. Also in a chat whose history carries the observation
-    marker (no history notice, no response field). No FTP logon, and neither
-    secret value appears anywhere."""
+    """ADR-0012 D3(e): every bypass header set, also in a marked chat; no FTP logon, and
+    neither secret value appears anywhere."""
     import logging
     import time
     import uuid
@@ -1824,10 +1743,7 @@ def test_zos_request_without_the_pipe_secret_is_byte_identical_to_reads_off(
 
 @pytest.mark.parametrize("stream", [False, True])
 def test_zos_refused_request_then_pipe_request_reads_and_then_an_ordinary_turn(zos, stream):
-    """Lifecycle on one process: a refused (bypass) request leaves
-    nothing behind. The Pipe's next request reads normally, a later bypass
-    with the same question still reads nothing, and an ordinary question
-    is answered and recorded as usual."""
+    """A refused bypass request leaves nothing behind on the same process."""
     text, final = _ask(zos, _ZOS_QUESTION, stream, headers={"X-Zos-Audit-Tag": _PIPE_TAG})
     assert text.startswith("Follow the recovery procedure") and "zos_observation" not in final
     assert zos.ftp.logons == 0 and [r.query for r in zos.feedback.records] == [_ZOS_QUESTION]
@@ -1845,9 +1761,7 @@ def test_zos_refused_request_then_pipe_request_reads_and_then_an_ordinary_turn(z
 
 @pytest.mark.parametrize("secret", [None, "", "   ", "s" * 31, "s" * 31 + "!", "s" * 32 + " extra"])
 def test_zos_reads_on_without_a_usable_agent_secret_never_read(zos, monkeypatch, caplog, secret):
-    """Fail closed: reads on but no usable configured secret (unset,
-    blank, short, outside A-Z a-z 0-9 _ -) plans no read for any request,
-    the Pipe's included, and says nothing about it in the logs."""
+    """Fail closed, the Pipe's requests included, with nothing about it in the logs."""
     import logging
 
     monkeypatch.setattr(app_mod.settings, "zowe_mcp_pipe_secret", secret)
@@ -1863,8 +1777,7 @@ def test_zos_reads_on_without_a_usable_agent_secret_never_read(zos, monkeypatch,
 
 @pytest.mark.parametrize("stream", [False, True])
 def test_zos_member_text_cannot_close_an_excerpt_frame_in_the_prompt(zos, stream):
-    """The prompt builder escapes excerpt tags in the observation as it does
-    in excerpts: the only closing tag in the prompt is the one real excerpt's."""
+    """Excerpt tags in the observation are escaped as in excerpts."""
     from mainframe_rag.agent.answer import EXCERPT_CLOSE, EXCERPT_OPEN
 
     zos.ftp.files["'SYS1.PARMLIB'(IEASYS00)"] = (
@@ -1877,10 +1790,8 @@ def test_zos_member_text_cannot_close_an_excerpt_frame_in_the_prompt(zos, stream
 
 
 def test_zos_block_takes_a_quarter_of_the_free_window(zos, monkeypatch):
-    """The share is pinned by its effect: of a member far larger than the
-    window, the kept text is priced at no more than a quarter of the window
-    less the output reserve, and at more than a sixth of it (the fixed prompt
-    content is small beside a 32768 window)."""
+    """Pinned by effect: the kept text prices at most a quarter of the window less the output
+    reserve and more than a sixth (the fixed prompt is small beside 32768)."""
     from mainframe_rag.agent.user_message import conservative_tokens
 
     for name, value in {"llm_max_model_len": 32768, "llm_reserved_output_tokens": 1024,
@@ -1900,8 +1811,6 @@ def test_zos_block_takes_a_quarter_of_the_free_window(zos, monkeypatch):
 
 @pytest.mark.parametrize("stream", [False, True])
 def test_zos_marked_chat_stays_marked_through_a_no_evidence_answer(zos, stream):
-    """A follow-up that finds no excerpts still opens with the
-    marker line, so a later turn whose history starts there is unrecorded."""
     marked = [{"role": "user", "content": "q"},
               {"role": "assistant", "content": f"{_ZOS_NOTICE}\n\nEarlier answer"}]
     zos.mock_search.return_hits = False

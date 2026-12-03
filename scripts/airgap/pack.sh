@@ -140,11 +140,8 @@ git bundle create "$DIST/repo.bundle" HEAD --all
 git bundle verify "$DIST/repo.bundle" >/dev/null
 
 echo "==> Reference docs (pinned upstream doc sets + project docs; GH#1174)"
-# Every set in reference-docs.json is read from AIRGAP_REFDOCS_CACHE (no
-# download at all when it is set, like AIRGAP_TASK_ARCHIVE) or from
-# .tools/cache/reference-docs, else downloaded from its pinned URL
-# (reference_docs.py checks each sha256). The project docs come from the packed
-# commit itself.
+# Reference-doc sets come from AIRGAP_REFDOCS_CACHE (no download when set) or
+# .tools/cache/reference-docs, else their pinned URL; reference_docs.py checks each sha256.
 REFDOCS_CACHE=${AIRGAP_REFDOCS_CACHE:-$REPO_ROOT/.tools/cache/reference-docs}
 if [ -n "${AIRGAP_REFDOCS_CACHE:-}" ] && [ ! -d "$AIRGAP_REFDOCS_CACHE" ]; then
     die "AIRGAP_REFDOCS_CACHE is not a directory: $AIRGAP_REFDOCS_CACHE"
@@ -164,11 +161,8 @@ extra_args="${SKOPEO_ARGS:-}"
 if [ "${INSECURE_REGISTRY:-false}" = "true" ]; then
     extra_args="$extra_args --src-tls-verify=false"
 fi
-# Image members are oci-archive. --preserve-digests stores the
-# registry's platform manifest, config and compressed layer blobs byte-for-byte
-# (skopeo fails rather than convert or recompress), so third-party layers keep
-# their upstream compression and the app images keep the gzip layers the
-# factory pushed. A manifest-list pin still resolves to one platform image.
+# --preserve-digests stores the platform manifest, config and compressed layers
+# byte-for-byte (skopeo fails rather than recompress); a manifest-list pin resolves to one image.
 # shellcheck disable=SC2086
 skopeo copy $extra_args --preserve-digests "docker://$QDRANT_REF" "oci-archive:$DIST/qdrant-image.tar"
 # shellcheck disable=SC2086
@@ -196,13 +190,9 @@ if [ -n "$OPENWEBUI_PROXY_TAR" ]; then
 fi
 
 echo "==> Image digests (bound into MANIFEST, verified on load)"
-# Archive digests come from one verified read of each OCI layout (index.json ->
-# manifest -> config and every layer blob): the platform manifest digest the
-# registry serves. A manifest-list pin in images.txt therefore differs from its
-# *_digest by construction. MANIFEST keeps both: the ref line carries the
-# requested pin, the *_digest line the bundled bytes that load re-verifies.
-# Image config digests are what deploy/ingest verify the registry against
-# before any cluster change.
+# Archive digests are the platform manifest digest from one verified read of each OCI
+# layout, so a manifest-list pin differs from its *_digest by construction. MANIFEST keeps
+# the requested pin (ref line) and the bundled bytes (*_digest), which load re-verifies.
 IMAGE_MANIFESTS="$TASK_TMP/image-manifests"
 mkdir "$IMAGE_MANIFESTS"
 INGEST_DIGEST=$(archive_manifest "$DIST/app-ingest-$IMAGE_SHA.tar" "$IMAGE_MANIFESTS/ingest")
@@ -294,9 +284,7 @@ CHART_SHA256=$(sha256sum charts/qdrant-*.tgz | awk '{print $1}')
     echo "agent_digest: $AGENT_DIGEST"
     echo "agent_config_digest: $AGENT_CONFIG_DIGEST"
     echo "app_registry: $APP_REGISTRY"
-    # Honesty label, not a trust root: "true" only when the caller asserts
-    # SNEAKERNET_KEY_TRUSTED=true for a production-custody key; throwaway
-    # rehearsal keys record "ephemeral". Strength comes from the load-side
+    # Honesty label, not a trust root: trust comes from the load-side
     # SNEAKERNET_TRUSTED_PUB check, never from this string.
     if [ "${SNEAKERNET_KEY_TRUSTED:-}" = "true" ]; then
         echo "signed: true"

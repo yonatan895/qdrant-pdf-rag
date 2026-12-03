@@ -1,10 +1,8 @@
-"""Third-party license inventory check.
+"""Third-party license inventory check (scripts/license_inventory.py).
 
-Proves the release-visibility contract of scripts/license_inventory.py against the
-real repository record and synthetic changes: an unrecorded or changed
-dependency, image pin, vendored asset or notice is flagged; a restricted license
-class cannot rest on declared metadata; owner approval goes stale when records
-change. None of this is a legal verdict, and no test marks a license approved.
+Unrecorded or changed dependencies, pins, assets and notices are flagged; a restricted
+class cannot rest on declared metadata; approval goes stale when records change.
+Not a legal verdict: no test marks a license approved.
 """
 import copy
 import hashlib
@@ -348,13 +346,13 @@ def test_release_approval_is_bound_to_the_exact_inventory_and_goes_stale():
     inventory["release_approval"] = {"approval_ref": "protected-record-ref", "approved_digest": li.scope_digest(inventory)}
     problems, unresolved, state = problems_for(inventory, release=True)
     assert (problems, unresolved, state) == ([], [], "current")
-    # Decision fields do not move the digest; any license/dependency/asset record does.
+    # Any license/dependency/asset record change moves the digest.
     inventory["python"][3]["sha256"] = "0" * 64
     inventory["python"][3]["version"] = "9.9.9"
     problems, _, state = problems_for(inventory, release=True)
     assert state == "stale"
     assert any("changed since the approved digest" in p for p in problems)
-    # Decision fields alone never move the digest; license/dependency records do.
+    # Decision fields alone never move it.
     before = li.scope_digest(inventory)
     inventory["python"][0]["status"] = "approved"
     inventory["python"][0]["approval_ref"] = "x"

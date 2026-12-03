@@ -69,13 +69,7 @@ from mainframe_rag.manifest import write_run_manifest
 
 
 def _verify_golden_sha(golden_path: Path) -> str | None:
-    """Return an error message when the golden set violates its sha pin.
-
-    The dev golden set is pinned by a sibling `<golden>.sha256` file (the
-    frozen holdout already has one). Custom golden sets without a sidecar stay
-    allowed for tests and tooling; the repo default venue must be pinned so
-    the gate cannot silently score a different ruler.
-    """
+    """Error message when the golden set violates its `<golden>.sha256` pin (unpinned custom sets pass)."""
     sha_path = Path(f"{golden_path}.sha256")
     if sha_path.exists():
         expected = sha_path.read_text(encoding="utf-8").split()[0]
@@ -95,18 +89,9 @@ def generate_synthetic_golden_corpus(
     entries: list[dict[str, Any]],
     out_dir: Path,
 ) -> dict[str, Any]:
-    """Generate synthetic PDFs at runtime matching the golden entries.
+    """Generate one synthetic PDF per expected_doc_id, plus an unrelated distractor guide for abstain queries.
 
-    Builds one PDF per unique expected_doc_id with pages carrying the query
-    text, expected headings, identifiers, and required phrases. Also generates
-    an unrelated guide to ensure abstain queries have a distractor without false hits.
-
-    Paraphrase entries (those carrying `answer_text`, see evals/paraphrase.jsonl)
-    build the page from the answer text WITHOUT echoing the query: the query's
-    distinctive phrasing must not appear near-verbatim, so the page measures
-    semantic retrieval rather than lexical overlap. Identifiers, required
-    terms, and syntax constructs are still written verbatim — they are the
-    retrieval anchors under test, not the phrasing under test.
+    Paraphrase entries (with `answer_text`) never echo the query, so they measure semantic, not lexical, retrieval.
     """
     out_dir.mkdir(parents=True, exist_ok=True)
     docs_map: dict[str, list[dict[str, Any]]] = {}
@@ -192,13 +177,9 @@ def run_gate(
     keep_sim: bool = False,
     rerank: bool = False,
 ) -> tuple[int, str]:
-    """Execute the L1 retrieval evaluation gate end-to-end.
-
-    Returns (exit_code, delta_markdown).
-    """
+    """Execute the L1 retrieval evaluation gate end-to-end; returns (exit_code, delta_markdown)."""
     try:
-        # Venue rule: the frozen holdout is an RC-only
-        # instrument, even through this gate. Verify before parsing or external work.
+        # Venue rule: the frozen holdout is RC-only, even through this gate.
         golden_text = read_golden_text(golden_path)
     except DatasetError as exc:
         msg = f"FAIL: {exc}"
@@ -225,8 +206,7 @@ def run_gate(
         return 2, f"## Retrieval Evaluation Gate (L1)\n\n**ERROR:** {msg}\n"
     sim_url = qdrant_url or os.environ.get("QDRANT_SIM_URL") or os.environ.get("QDRANT_URL")
 
-    # A skipped gate is not a pass: a missing or wrong-mode baseline, or a
-    # golden set that does not match its pin, exits 2 before any container runs.
+    # A skipped gate is not a pass: exit 2 before any container runs.
     if not update_baseline_flag:
         if not baseline_path.exists():
             msg = (
@@ -304,8 +284,6 @@ def run_gate(
             file=sys.stderr,
         )
 
-        # PR-gate runs are recorded like eval runs so gate history is
-        # inspectable (evals/runs is gitignored; manifests are diagnostics).
         try:
             metrics = {
                 k: report[k]
@@ -326,9 +304,7 @@ def run_gate(
             baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
 
         if update_baseline_flag and report.get("failures", 0) > 0:
-            # A run with query failures never becomes the baseline. Only the write
-            # is withheld: the reports still record the run and its failures set
-            # the exit code (same contract as scripts/eval_retrieval.py).
+            # A run with query failures never becomes the baseline; reports are still written.
             print(
                 f"ERROR: --update-baseline refused: {report['failures']} query failures occurred; "
                 f"baseline file left unchanged: {baseline_path}",

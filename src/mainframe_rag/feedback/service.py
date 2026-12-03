@@ -1,15 +1,7 @@
 """Feedback service (ADR-0005): the single writer of the feedback store.
 
-Agents (any replica) POST finalized answer records and forwarded console
-ratings with a dedicated bearer token. The retention window is enforced by the
-service's own scheduled purge (feedback/purge.py) and, as a manual
-operator action, by the authenticated `POST /v1/purge`. Client errors carry
-fixed messages and stable codes, never exception or upstream text; logs follow
-the agent's JSON-line contract and carry the request_id and counts only, never
-query, answer or comment text. `GET /metrics` (404 unless `METRICS_ENABLED`)
-needs the same bearer token as every route except `/healthz`. Handlers are
-synchronous so FastAPI runs the blocking SQLite calls in its threadpool, off
-the event loop.
+Every route except `/healthz` needs the bearer token. Handlers are synchronous
+so FastAPI runs the blocking SQLite calls in its threadpool, off the event loop.
 """
 
 from __future__ import annotations
@@ -43,8 +35,7 @@ def _error(status: int, code: str, message: str) -> JSONResponse:
 
 
 def _bearer(token: str | None) -> bytes:
-    """The one token normalization, mirroring config.bearer_auth_headers
-    (pasted Secrets often trail a newline)."""
+    """Mirrors config.bearer_auth_headers (pasted Secrets often trail a newline)."""
     return f"Bearer {(token or '').strip()}".encode()
 
 

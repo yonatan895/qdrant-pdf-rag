@@ -1,12 +1,9 @@
 #!/usr/bin/env python3
 """Refuse an INGEST_EXTRA_PATCH that changes anything but container resources.
 
-The CI-rehearsal patch exists to shrink the Job to a lab quota. Applied after
-the render checks, it must not be able to change what the Job runs: images,
-env (hash embeddings), security context, volumes, extra containers, identity.
-Usage: check_ingest_patch.py BEFORE.yaml AFTER.yaml  (exit 0 = accepted).
-Fixed diagnostics only; manifest content is never echoed.
-"""
+The CI-rehearsal patch only shrinks the Job to a lab quota and runs after the render checks, so it
+must not change images, env (hash embeddings), security context, volumes, containers or identity.
+Usage: check_ingest_patch.py BEFORE.yaml AFTER.yaml (exit 0 = accepted); content never echoed."""
 from __future__ import annotations
 
 import copy

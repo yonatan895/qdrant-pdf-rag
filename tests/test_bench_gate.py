@@ -59,8 +59,7 @@ def baseline(tmp_path):
 
 
 def test_unmeasured_metrics_refuse_required_gate(baseline):
-    """qdrant mem/disk are unmeasurable on the QDRANT_SIM_URL reuse path —
-    a requested gate cannot qualify unavailable measurements."""
+    """qdrant mem/disk are unmeasurable on the QDRANT_SIM_URL reuse path."""
     partial = _result()
     _set(partial, "qdrant.mem_mb", None)
     _set(partial, "qdrant.disk_mb", None)
@@ -415,8 +414,6 @@ def test_required_measurements_have_positive_integer_request_counts(tmp_path, en
 
 
 class _FakeQdrant:
-    """Alias + collection state of a Qdrant after one bench ingest pass."""
-
     def __init__(self, collection: str) -> None:
         live = f"{collection}__gen0123"
         self.aliases = {collection: live}
@@ -453,10 +450,8 @@ class _FakeQdrant:
 
 
 def test_wipe_removes_the_alias_and_every_generation_of_the_bench_collection(monkeypatch):
-    """The alias, the live generation and the completions collection all go,
-    so the next ingest does not find a live generation without inventory (a
-    `--repeats` re-baseline would refuse). A name that merely shares the
-    prefix without `__` stays."""
+    """A live generation left without inventory makes a `--repeats` re-baseline refuse.
+    A name that merely shares the prefix without `__` stays."""
     from scripts import benchmark
 
     fake = _FakeQdrant("bench")

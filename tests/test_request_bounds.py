@@ -1,10 +1,8 @@
 """Request admission, total deadline and embed-input bound.
 
-Hermetic: the real FastAPI app is driven over raw ASGI inside one event loop
-(so a stream can be held open and a client disconnect delivered), with fake
-retrieval and model legs. No network, no GPU, no Qdrant; the body-bound
-socket tests serve the app with uvicorn on a loopback port 0.
-"""
+Hermetic: the real FastAPI app over raw ASGI in one event loop (so a stream can be held open
+and a client disconnect delivered) with fake retrieval and model legs; the body-bound socket
+tests serve it with uvicorn on loopback port 0."""
 
 from __future__ import annotations
 
@@ -51,8 +49,7 @@ class _Call:
         declared: int | None = None,
     ) -> None:
         # framing: None sends no length header, "length" a Content-Length (`declared` or the
-        # payload size), "chunked" Transfer-Encoding with `chunks` as the
-        # request messages (a trailing None: the upload stalls until
+        # payload size), "chunked" sends `chunks` (a trailing None stalls the upload until
         # disconnect). `receives` counts body reads by the app.
         self.framing = framing
         self.declared = declared
@@ -978,9 +975,8 @@ def test_declared_over_cap_body_is_refused_before_anything_reads_it(env, path):
 
 @pytest.mark.parametrize(("path", "body"), [SEARCH, CHAT])
 def test_streamed_over_cap_body_is_the_fixed_413_not_a_parse_failure(env, path, body):
-    """A body without a declared length is counted as it streams: past the cap
-    it is refused with the 413 envelope (never the framework's 400/422), the
-    budget is returned and the next ordinary request is served."""
+    """Past the cap a body with no declared length gets the 413 envelope (never the framework's
+    400/422), its budget is returned and the next ordinary request is served."""
     _body_env(env, budget=2 * MIB)
     red: list[tuple[str, str]] = []
     real_record = app_mod.record_request
@@ -1181,11 +1177,8 @@ async def _read_http_response(reader) -> tuple[int, dict[str, str], bytes]:
 @pytest.mark.parametrize("framing", ["length", "chunked"])
 @pytest.mark.parametrize("path,payload", [SEARCH, CHAT], ids=["search", "chat"])
 def test_over_cap_upload_on_a_real_socket_gets_the_413_and_is_never_buffered(env, path, payload, framing):
-    """A client still uploading an over-cap body (declared or
-    chunked) receives the fixed 413 envelope, not a connection reset. The
-    rest of the body is discarded by the server, never buffered (traced
-    allocations stay far below the upload), and the same keep-alive
-    connection then serves an ordinary request."""
+    """The rest of the body is discarded, never buffered (traced allocations stay far below the
+    upload), and the same keep-alive connection then serves an ordinary request."""
     import tracemalloc
 
     _body_env(env)
@@ -1236,9 +1229,8 @@ def test_over_cap_upload_on_a_real_socket_gets_the_413_and_is_never_buffered(env
 
 @pytest.mark.parametrize("call", [SEARCH, CHAT], ids=["search", "chat"])
 def test_stalled_upload_ends_at_the_deadline_and_releases_budget_and_slot(env, call):
-    """An upload that stops sending holds its budget
-    bytes (and on chat its admission slot) only until the request deadline,
-    then gets the fixed 504; the next ordinary request is served."""
+    """Budget bytes (and on chat the admission slot) are held only until the request deadline;
+    the next ordinary request is served."""
     _body_env(env, wait="5")
     env.setenv("REQUEST_DEADLINE_S", "0.5")
     env.setenv("REQUEST_MAX_CONCURRENT", "1")
@@ -1270,9 +1262,8 @@ def test_stalled_upload_ends_at_the_deadline_and_releases_budget_and_slot(env, c
 
 
 def test_openapi_describes_the_chat_request_body_as_before():
-    """The chat handler parses its own body; /openapi.json still publishes
-    exactly the declared request body, schemas, 422 response and description
-    for both chat routes (pinned in fixtures/openapi-chat-body.json)."""
+    """The chat handler parses its own body; /openapi.json still publishes exactly the pinned
+    request body, schemas, 422 response and description for both chat routes."""
     pinned = json.loads((Path(__file__).parent / "fixtures" / "openapi-chat-body.json").read_text())
     app_mod.app.openapi_schema = None
     spec = app_mod.app.openapi()

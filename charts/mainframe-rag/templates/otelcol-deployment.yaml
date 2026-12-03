@@ -1,7 +1,4 @@
-{{/*
-Metrics collector (ADR-0006). Stateless: no PVC, no Service (it serves
-nothing; its own telemetry is off).
-*/}}
+{{/* Stateless (ADR-0006): no PVC, no Service; its own telemetry is off. */}}
 {{- if include "mainframe-rag.otelcolEnabled" . }}
 apiVersion: apps/v1
 kind: Deployment

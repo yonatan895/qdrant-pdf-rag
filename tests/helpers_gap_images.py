@@ -1,9 +1,7 @@
 """Factory-shaped app image archives for the gap layer tool tests.
 
-Written independently of scripts/gap/image_layers.py: the caller lists each layer's
-entries itself (no .dockerignore matcher, no git reader here), and go_header is a
-separate writer pinned to header bytes of a factory-built image by
-tests/test_gap_image_layers.py::test_header_writers_match_factory_bytes.
+Independent of scripts/gap/image_layers.py (callers list layer entries themselves); go_header
+is pinned to factory bytes by test_gap_image_layers.py::test_header_writers_match_factory_bytes.
 """
 from __future__ import annotations
 
@@ -150,11 +148,8 @@ def make_app_image(
     extra_steps: tuple[str, ...] = (),
 ) -> tuple[str, str]:
     """Write a factory-shaped single-image oci-archive; return (manifest digest, config digest).
-
-    Layers: base OS, a COPY of the lock, the src/ layer, the scripts/ layer, the
-    useradd RUN step and an empty WORKDIR layer, all gzip as the factory pushes them;
-    extra_steps appends one empty layer per step.
-    The config is written compactly with Go's escaping of "&"."""
+    Gzip layers as the factory pushes them, plus one empty layer per extra_steps item;
+    the config is compact JSON with Go's escaping of "&"."""
     run_members: list[tuple[str, bytes | None]] = [("etc", None), ("etc/passwd", b"rag:x:1000:0::/:/sbin/nologin\n")]
     layers_plain = [
         _plain_tar([("etc", None), ("etc/os-release", b"ID=test\n")]),

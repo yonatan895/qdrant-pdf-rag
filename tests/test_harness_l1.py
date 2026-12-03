@@ -663,7 +663,6 @@ def test_harness_task_refuses_invalid_inputs_before_external_effects(harness_inp
 
 
 def test_empty_classes_get_no_confidence_interval():
-    """An empty class must render n/a, never a fabricated CI."""
     assert ci95([]) is None
     assert ci95_paired([]) is None
 

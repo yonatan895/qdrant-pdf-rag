@@ -1,39 +1,10 @@
 #!/usr/bin/env python3
 """Generate and check the gap fork's GitLab CODEOWNERS (GH#1118 F4, ADR-0009 section 6).
 
-The air-gapped GitLab fork has no Verifier, so GitLab code-owner approvals
-stand in for it. This writes `.gitlab/CODEOWNERS` with two sections:
-
-- `[Gap maintainers]`: every path except `gap/` is owned by the gap
-  maintainer group. The site floor, GitLab 17.0, has no `!` exclusion, so each tracked
-  top-level entry except `gap` gets its own line (and `.gitlab/` always): a
-  new top-level path changes the output, so hygiene fails until the file,
-  itself protected, is regenerated.
-- `[Protected list]`: the Verifier's protected list also needs one of the
-  named approvers, who stand in for the Verifier in the gap.
-
-The protected list is VERIFIER_LIST, GAP_GATES, SIGNING_CLOSURE and
-import_guards() (see each constant); no compiled Python file may be tracked.
-The lists are data that `tests/test_gap_codeowners.py` pins upstream, where
-the Verifier guards it, so a new dependency fails that test until it is listed
-here. The owner group and approvers are arguments, so no site name enters
-upstream; `refresh` and `check` read them back from the committed file, which
-is itself protected.
-
-The check imports nothing from the checkout: in the fork a group-only change
-can edit any unprotected file, so the hygiene job runs it first as
-`python3 -I` (no script directory or cwd on sys.path, no PYTHON* variables),
-and its whole closure is this protected file and the standard library.
-
-Commands, from the checkout root (usage: ADR-0009 sections 4 and 6):
-  write --group @GROUP --approver @USER [--approver @USER ...]
-  refresh   rewrite the file for this checkout, keeping its owners
-  check     the GitLab hygiene job: fail unless the committed file equals
-            the generator output, no CODEOWNERS file shadows it and no
-            compiled Python file is tracked
-
-Exit codes: 0 ok, 1 check failed or refused, 2 usage. Messages are fixed.
-Standard library only: the hygiene job runs it on the image's python3.
+The air-gapped fork has no Verifier, so GitLab code-owner approvals stand in for it: every
+path but gap/ is group-owned, and the Verifier's protected list also needs a named approver.
+The check runs under python3 -I and imports nothing from the checkout, since a group-only
+change can edit any unprotected file. Commands: write, refresh, check (ADR-0009 sections 4, 6).
 """
 from __future__ import annotations
 
@@ -44,21 +15,15 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-# absolute(), not resolve(): the checkout root is where the script is called
-# from, even through a symlinked scripts/ (as tests/test_gap_codeowners.py runs it).
+# absolute(), not resolve(): keep the caller's root even through a symlinked scripts/.
 ROOT = Path(__file__).absolute().parents[1]
 
 TARGET = '.gitlab/CODEOWNERS'
-# GitLab reads the first of these that exists and ignores the rest, so either
-# one would silently replace the generated file.
+# GitLab reads the first of these that exists, so either would replace the generated file.
 SHADOWING = ('CODEOWNERS', 'docs/CODEOWNERS')
-# acceptance.verification_inputs binds every taskfiles/*.yml (one level); a
-# GitLab `*` does not cross `/`, so this pattern is the same set and also
-# covers a taskfile added after the file was generated.
+# A GitLab `*` does not cross `/`, matching acceptance's one-level taskfiles/*.yml binding.
 TASKFILES = 'taskfiles/*.yml'
-# The Verifier's protected list as data, never imported: acceptance.py
-# VERIFICATION_INPUTS (with unit_evidence.py INPUTS), every taskfile and the
-# acceptance producers' workflows. The upstream equality test keeps it equal.
+# The Verifier's protected list as data, never imported; an upstream test keeps it equal.
 VERIFIER_LIST = (
     'pyproject.toml', 'tests/conftest.py', 'tests/ci_shard.py', 'scripts/unit_evidence.py',
     'requirements.dev.lock.txt', 'locks/cp314-linux-x86_64.json', 'scripts/prepare_python.py',
@@ -69,11 +34,8 @@ VERIFIER_LIST = (
     '.github/workflows/agent-context.yml', '.github/workflows/agent-probes.yml', '.github/workflows/ci.yml',
     '.github/workflows/e2e.yml', '.github/workflows/ha.yml', '.github/workflows/load.yml',
 )
-# The gap's own gates (ADR-0009 section 6). The gap release pipeline and its
-# signing files belong here once they exist; today's signers are the bundle
-# and kit pack scripts. The generator is listed too: the hygiene job is only
-# as strong as the check it runs. So is every code-owner file GitLab reads
-# first: a merge request adding one needs the approver even without hygiene.
+# The gap's own gates (ADR-0009 section 6): signers, this generator (hygiene is only as
+# strong as its check) and every code-owner file GitLab reads first.
 GAP_GATES = (
     '.gitlab-ci.yml',
     TARGET,
@@ -85,19 +47,14 @@ GAP_GATES = (
     'scripts/gap_codeowners.py',
     *SHADOWING,
 )
-# The entry points that pack, sign or verify a release or a dev kit (ADR-0009
-# sections 4, 5 and 8): the bundle packer, its bootstrap and loader (whose
-# sourced common.sh holds the live guard and its anchor checks), the kit
-# packer and installer, and the release import.
+# Entry points that pack, sign or verify a release or dev kit (ADR-0009 sections 4, 5, 8).
 SIGNING_ENTRY_POINTS = (
     'scripts/airgap/pack.sh', 'scripts/airgap/bootstrap.sh', 'scripts/airgap/load.sh',
     'scripts/devkit/pack.sh', 'scripts/devkit/install.sh', 'scripts/gap/import_release.sh',
     'scripts/gap/release.sh', 'scripts/gap/sign_vault.py',
 )
-# Every tracked file those entry points source, run, import or read by name
-# (pins, manifests, files packed into the kit), derived by
-# tests/helpers_signing_closure.py and pinned equal to it upstream. To
-# regenerate: python3 -m tests.helpers_signing_closure (upstream checkout).
+# Every tracked file those entry points source, run, import or read by name. Regenerate:
+# python3 -m tests.helpers_signing_closure (upstream checkout).
 SIGNING_CLOSURE = (
     '.dockerignore', 'LICENSE', 'airgap.env.example', 'charts/mainframe-rag/files/openwebui/docs_pipe.py',
     'charts/mainframe-rag/files/openwebui/prompts.json',
@@ -123,39 +80,27 @@ SIGNING_CLOSURE = (
     'scripts/tools/oc-pin.txt', 'scripts/tools/oras-pin.txt', 'scripts/tools/oras-windows-pin.txt',
     'scripts/tools/task-artifact.sh', 'scripts/tools/task-pin.txt',
 )
-# Where the closure's Python looks for the repository modules it imports: the
-# directories it appends to sys.path (a script's own directory, the heredocs'
-# scripts/), and every top-level repository name it imports through them,
-# derived by tests/helpers_signing_closure.py and pinned equal upstream. A
-# same-name package directory or module in any of these directories could load
-# instead of the reviewed one (a package beats a module in the same directory, an
-# earlier directory beats a later one), so each such form is protected, present or
-# not. Compiled forms (.so, .pyc, __pycache__/) are
-# refused outright: see COMPILED.
+# Same-name package or module forms in the closure's sys.path dirs could load instead of the
+# reviewed code, so each is protected, present or not (derived by tests/helpers_signing_closure.py).
 SIGNING_IMPORT_DIRS = ('scripts', 'scripts/airgap', 'scripts/gap')
 SIGNING_IMPORT_NAMES = (
     'allowlist', 'check_app_ownership', 'dependency_lock', 'devkit_key', 'image_inventory', 'image_layers',
     'image_manifest',
     'license_inventory', 'model_config', 'scripts', 'sign_vault',
 )
-# Compiled Python loads without its source: an extension module or bytecode
-# beside a module (or an unchecked hash-based __pycache__ file) would run in a
-# signer instead of the reviewed code, even under python3 -I. None is ever
-# tracked, anywhere in the fork.
+# Compiled Python runs without its source, even under python3 -I: never tracked in the fork.
 COMPILED = re.compile(r'(?:^|/)__pycache__/|\.(?:pyc|pyo|so|pyd)$', re.IGNORECASE)
 GROUP_SECTION = '[Gap maintainers]'
 PROTECTED_SECTION = '[Protected list]'
 UNOWNED = 'gap'
-# A top-level name GitLab reads as a plain path: not a comment (#), exclusion
-# (!), section ([, ^), glob or escape, and no whitespace.
+# Not a comment (#), exclusion (!), section ([, ^), glob or escape, and no whitespace.
 NAME = re.compile(r'[A-Za-z0-9_.][A-Za-z0-9_.-]*')
 HEADER = (
     '# Generated by scripts/gap_codeowners.py (ADR-0009 section 6). Do not edit by hand:',
     '# the GitLab hygiene job fails when this file differs from the generator output.',
     '# After an import, run: python3 -I scripts/gap_codeowners.py refresh',
 )
-# The group is a GitLab group path; each approver a single user handle, never
-# a subgroup. Roles (`@@maintainer`), e-mail owners and whitespace are refused.
+# Approvers are single user handles: roles (`@@maintainer`), e-mail owners and whitespace are refused.
 USER = r'@[A-Za-z0-9_][A-Za-z0-9_.-]*'
 GROUP = re.compile(USER + r'(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*)*')
 APPROVER = re.compile(USER)
@@ -163,8 +108,7 @@ WRITE = '  python3 -I scripts/gap_codeowners.py write --group @GROUP --approver 
 DRIFT = ('FAIL: .gitlab/CODEOWNERS differs from the generator output (ADR-0009 section 6).\n'
          'Run: python3 -I scripts/gap_codeowners.py refresh, then commit the result in its own commit.\n'
          'If the file is missing or its owners are unreadable, write it with:\n' + WRITE)
-# refresh keeps owners only when the file names them consistently; it never
-# turns a hand-weakened line into the owners of every line.
+# refresh never turns a hand-weakened line into the owners of every line.
 UNREADABLE = ('FAIL: .gitlab/CODEOWNERS is missing, or does not name one group and one set of approvers\n'
               'on every entry, so refresh cannot keep its owners. Review it, then write it with:\n' + WRITE)
 IO_ERROR = 'FAIL: .gitlab/CODEOWNERS or its directory cannot be read or written.\n'

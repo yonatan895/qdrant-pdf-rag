@@ -72,7 +72,6 @@ class UpsertRecordingClient:
 
 
 def test_upsert_is_batched():
-    """Embed+upsert happen in settings.batch_size batches, not one giant call."""
     parsed = None
     from mainframe_rag.ingest.ibm_pdf import ParsedDoc
 
@@ -89,10 +88,7 @@ def test_upsert_is_batched():
 
 
 def test_payload_indexes_precede_load_and_cover_every_filter_field():
-    """Indexes-before-load holds on pre-existing collections (a collection
-    created before the index set existed is brought up to date, not scanned),
-    and any payload field retrieve filters on must be indexed or the filter
-    silently degrades to a scan."""
+    """In Qdrant an unindexed filter field silently degrades to a full scan."""
     from mainframe_rag.retrieve import filters as filters_mod
 
     existing = RecordingClient(exists=True, vector_size=768)
@@ -108,7 +104,6 @@ def test_payload_indexes_precede_load_and_cover_every_filter_field():
 
 
 def test_models_ipc_pickle_round_trip():
-    """Core domain models survive the pickle round trip ProcessPoolExecutor uses."""
     import pickle
 
     from mainframe_rag.agent.answer import ParsedAnswer

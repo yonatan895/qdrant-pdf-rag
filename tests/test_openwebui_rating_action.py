@@ -1,11 +1,8 @@
-"""Open WebUI rating Action: thumbs up/down on a Rosetta answer, stored
-only by the agent's feedback store (ADR-0005), never in Open WebUI's database.
+"""Open WebUI rating Action: thumbs up/down stored only by the agent's feedback store
+(ADR-0005), never in Open WebUI's database.
 
-The Action runs inside Open WebUI, so these tests drive it through the
-interface Open WebUI v0.13.4 calls (`utils/actions.py chat_action`: `body` as
-the browser builds it in `Chat.svelte chatActionHandler`, plus the declared
-reserved arguments), with no Open WebUI installed. Expected user-visible texts
-are spelled out here, not read back from the Action's tables.
+Driven through the interface Open WebUI v0.13.4 calls (`utils/actions.py chat_action`)
+with no Open WebUI installed; expected texts are spelled out, not read from the Action.
 """
 
 from __future__ import annotations
@@ -99,13 +96,8 @@ def _notices(emitted: list[dict[str, Any]]) -> list[tuple[str, str]]:
     return [(e["data"]["type"], e["data"]["content"]) for e in emitted]
 
 
-# --- What Open WebUI may hand the Action, and what it keeps -------------------
-
-
 def test_action_declares_no_token_request_or_user_argument():
-    """ADR-0007 V2: a Function that declares `__oauth_token__` receives the
-    user's tokens, `__request__` reaches the app state, `__user__` the user
-    record. The Action declares only what it uses; a new one is a decision."""
+    """A Function declaring `__oauth_token__` receives the user's tokens (ADR-0007 V2)."""
     params = list(inspect.signature(rating_action.Action.action).parameters)
     assert params == ["self", "body", "__id__", "__event_emitter__", "__event_call__"]
     source = Path(rating_action.__file__).read_text(encoding="utf-8")
@@ -115,10 +107,8 @@ def test_action_declares_no_token_request_or_user_argument():
 
 @pytest.mark.parametrize("action_id,rating", [("up", "good"), ("down", "bad")])
 def test_a_click_is_one_rating_post_and_a_toast_never_chat_state(action_id, rating):
-    """Open WebUI saves `status`, `message`, `replace`, `embeds`, `files` and
-    `source` events to the chat, and merges a returned `messages` into it:
-    the Action emits only a toast (`notification`, not saved) and returns
-    None, so nothing about the rating lands in Open WebUI's database."""
+    """Open WebUI saves status/message/replace/embeds/files/source events and a returned
+    `messages` to the chat; a `notification` toast and None are not saved."""
     fake = FakeAgent()
     result, emitted, _ = run_action(fake, action_id)
     assert result is None
@@ -201,9 +191,6 @@ def test_reference_trailing_whitespace_is_tolerated():
     assert fake.bodies()[0]["request_id"] == RID
 
 
-# --- Outcomes: fixed texts only ------------------------------------------------
-
-
 @pytest.mark.parametrize("status,body,text", [
     (404, {"code": "unknown_answer", "message": UPSTREAM_TEXT}, UNKNOWN),
     (422, {"code": "invalid_request", "message": UPSTREAM_TEXT}, INVALID),
@@ -223,8 +210,7 @@ def test_agent_outcomes_map_to_fixed_texts(status, body, text):
 
 @pytest.mark.parametrize("exc", [httpx.ConnectError(UPSTREAM_TEXT), RuntimeError(UPSTREAM_TEXT)])
 def test_a_failure_never_raises_into_open_webui(exc):
-    """Open WebUI answers a raised exception with its text as a 400, which the
-    browser writes into the message's error and saves: never raise."""
+    """Open WebUI saves a raised exception's text into the message as a 400 error."""
     result, emitted, _ = run_action(FakeAgent(raise_exc=exc), "up")
     assert result is None
     assert _notices(emitted) == [("error", UNAVAILABLE)]
@@ -240,9 +226,6 @@ def test_a_failing_emitter_is_absorbed():
 
     assert asyncio.run(action.action(_body(), __id__="up", __event_emitter__=broken,
                                      __event_call__=None)) is None
-
-
-# --- Pins between the Action, the Pipe, the store and the chart ----------------
 
 
 def test_reference_pattern_and_limits_match_the_pipe_and_the_store():
@@ -282,15 +265,9 @@ def test_no_reason_or_answer_text_is_logged(caplog):
     assert "SYNTHETIC REASON" not in logged and "Reissue the command" not in logged
 
 
-# --- Real agent round trip ------------------------------------------------------
-
-
 def test_pipe_reference_rates_the_recorded_answer_through_the_real_agent(
         monkeypatch, synthetic_pdf, servable_representation_gate):
-    """Producer to consumer: the Pipe's answer through the real /v1/chat, the
-    reference line Open WebUI keeps, the Action's click, the real /v1/feedback
-    and the feedback client. The rating names exactly the request id of the
-    answer record the agent handed to the store."""
+    """The rating names exactly the request id of the answer record the agent stored."""
     from mainframe_rag.agent import app as app_mod
     from tests.test_feedback_agent import RecordingFeedback
     from tests.test_webui import _client

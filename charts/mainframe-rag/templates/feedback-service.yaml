@@ -1,8 +1,5 @@
-{{- /*
-Feedback Service. ClusterIP only; never a Route (the Route
-exposure preflight treats rag-feedback as a protected Service). Selector and
-port name track the StatefulSet, the NetworkPolicy and the ServiceMonitor.
-*/ -}}
+{{- /* ClusterIP only; never a Route (the exposure preflight protects rag-feedback).
+Selector and port name track the StatefulSet, the NetworkPolicy and the ServiceMonitor. */ -}}
 {{- if include "mainframe-rag.feedbackEnabled" . }}
 apiVersion: v1
 kind: Service

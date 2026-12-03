@@ -1,10 +1,4 @@
-"""Executable spec of the publication lifecycle.
-
-The fixed model (main's code) must hold every property of each configuration
-and reach every witness; each Broken flag reproduces a real past defect and
-must be caught by the property named for it. Model: tests/specs/publication.py;
-checker: tests/specs/checker.py; practice: docs/testing.md (executable specs).
-"""
+"""Executable spec of the publication lifecycle (model: tests/specs/publication.py)."""
 
 from __future__ import annotations
 
@@ -25,8 +19,8 @@ from tests.specs.publication import (
     spec,
 )
 
-# Distinct states and BFS depth of each fixed configuration. A change here
-# is a change of the model: say why in the PR (a collapse hides behaviour).
+# Distinct states and BFS depth per configuration: a change here changes the model
+# (a collapse hides behaviour).
 EXPECTED = {
     "publish": (102, 19),
     "first-publish": (91, 19),
@@ -37,12 +31,11 @@ EXPECTED = {
     "dispose-read": (233, 12),
     "hand-alias-move": (192, 12),
 }
-# Trace lengths of the expected violations on main (Config.expected).
 EXPECTED_TRACES = {("hand-alias-move", "ServingNeverWritten"): 3}
 
 
 @cache
-def _fixed(name: str) -> Report:  # one exploration per configuration and session
+def _fixed(name: str) -> Report:
     return check(spec(CONFIGS[name]))
 
 
@@ -52,8 +45,6 @@ def test_fixed_model_holds_every_property(name: str) -> None:
     expected = dict(CONFIGS[name].expected)
     unexpected = {k: v for k, v in report.violations.items() if k not in expected}
     assert not unexpected, "\n".join(v.render() for v in unexpected.values())
-    # A known violation on main stays pinned until its issue is fixed; then
-    # this fails and the model and Config.expected change in the fix's PR.
     assert set(report.violations) == set(expected), f"expected violations {expected}"
     for prop in expected:
         assert len(report.violations[prop].trace) == EXPECTED_TRACES[(name, prop)]
@@ -67,7 +58,6 @@ def test_broken_flag_is_caught_by_its_named_property(flag: str) -> None:
     report = check(spec(broken_config(flag)))
     assert set(report.violations) == {expected.catches}, report.summary()
     assert report.violations[expected.catches].trace
-    # The same property holds without the flag in the same configuration.
     assert expected.catches not in _fixed(expected.config).violations
 
 
@@ -91,8 +81,7 @@ def test_every_writer_step_has_a_crash_successor() -> None:
 
 def test_the_sidecar_guard_is_load_bearing_with_two_progress_directories(
         monkeypatch: pytest.MonkeyPatch) -> None:
-    # Sensitivity probe, not a past defect: without the disposal's sidecar
-    # checks (S0 and delete_safe) a stale sidecar's previous build is disposed.
+    # Sensitivity probe, not a past defect.
     monkeypatch.setattr(publication, "_sidecar_names", lambda s, d, i: False)
     report = check(spec(CONFIGS["two-dirs-dispose"]))
     assert set(report.violations) == {"SidecarNamedNeverDisposed"}
@@ -108,9 +97,6 @@ def _reachable(cfg: publication.Config) -> list[publication.State]:
                 index.add(step.target)
                 seen.append(step.target)
     return seen
-
-
-# --- the checker itself -------------------------------------------------------
 
 
 class Counter(NamedTuple):

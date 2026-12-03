@@ -1,9 +1,3 @@
-{{- /*
-ServiceMonitor for the feedback service /metrics. Same two-flag
-decision as the agent monitor (serviceMonitorEnabled), and only while the
-service renders. The scrape authenticates with the service bearer token from
-the same operator Secret.
-*/ -}}
 {{- if and (include "mainframe-rag.feedbackEnabled" .) (include "mainframe-rag.serviceMonitorEnabled" .) }}
 apiVersion: monitoring.coreos.com/v1
 kind: ServiceMonitor

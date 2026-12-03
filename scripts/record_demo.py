@@ -1,27 +1,10 @@
 #!/usr/bin/env python3
 """Scripted ~30 s console recording on the Synthetic Corp corpus (issue #890).
 
-Dev tooling only: never a product path, never CI, never the air gap. It drives
-the shipped operator console (`/ui`) in the pinned Chrome for Testing over the
-DevTools protocol (a pipe, no websocket library), captures the DevTools
-screencast frames, and encodes them with `ffmpeg` into the project-site media.
-Standard library only; `ffmpeg` and `ffprobe` must be on PATH for `encode`.
-
-Prerequisites (see docs/live-stack.md section 5 and docs/live-stack.md section 9):
-  * the local stack is up (`local:stack` with CORPUS_DIR pointing at the
-    generated Synthetic Corp PDFs) on a scratch collection, real embeddings;
-  * CONSOLE_BROWSER_CHROME names the pinned Chrome for Testing binary.
-
-  python3 scripts/make_synthetic_pdf.py --synthetic-corp --out "$CORPUS_DIR"
-  python3 scripts/record_demo.py run --base-url http://127.0.0.1:8080 \\
-      --frames "$SCRATCH_DIR/demo-frames" --media-dir site/media
-
-The scenes are three real requests to the running agent: a keyword lookup with
-its retrieved excerpts opened, a streamed cited answer, and a decline on an
-out-of-corpus question. Nothing is mocked and no text is injected into the
-page. Waiting time is compressed at encode time (idle gaps are capped and the
-whole recording is sped up to fit the target length); the script prints the
-factor so the PR can state it.
+Dev tooling only (never product, CI or the air gap): drives the shipped `/ui` console in the pinned
+Chrome for Testing (CONSOLE_BROWSER_CHROME) over a DevTools pipe and encodes the screencast with
+`ffmpeg`/`ffprobe` on PATH. Needs the local stack on the Synthetic Corp corpus (docs/live-stack.md).
+Scenes are real requests, nothing mocked; idle gaps are compressed at encode time and the factor printed.
 """
 
 from __future__ import annotations
@@ -48,8 +31,7 @@ FPS = 15
 MEDIA_LIMIT_BYTES = 3 * 1024 * 1024
 ANSWER_TIMEOUT_S = 240.0
 
-# Scenes: (name, question, open_excerpts). The decline question is outside the
-# invented manuals on purpose.
+# (name, question, open_excerpts); the decline question is outside the invented manuals on purpose.
 SCENES = [
     ("search", "queue lease timeout", True),
     (

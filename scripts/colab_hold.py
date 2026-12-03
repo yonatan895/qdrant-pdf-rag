@@ -1,11 +1,8 @@
 #!/usr/bin/env python3
-"""Sandbox hold workload for synthetic Colab runs.
+"""Sandbox hold workload for synthetic Colab runs: keeps the model session up for ``sandbox.env`` work.
 
-Keeps the owned model session up while the operator runs and restarts the
-local stack from a second terminal against ``sandbox.env``. Exits 0 when the
-private ``sandbox-stop`` file appears or shortly before the controller's work
-deadline, so an intended end releases the session as a completed run. The
-controller still owns transport/budget checks, teardown and recovery.
+Exits 0 on the private ``sandbox-stop`` file or shortly before the controller's deadline, so the
+session ends as a completed run.
 """
 from __future__ import annotations
 

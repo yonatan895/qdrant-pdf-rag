@@ -1,11 +1,7 @@
-"""Environment configuration. All values come from env / airgap.env.
+"""Environment configuration from env / airgap.env (docs/agent.md, settings catalog).
 
-Fail fast rules: DENSE_DIM is required before any Qdrant collection or embed
-call in vLLM mode; EMBED_MODEL / EMBED_BASE_URL before vLLM embeddings;
-LLM_MODEL_REASONING before /v1/answer (reasoning model only).
-
-EMBED_MODE=hash is a CI/dev-only in-process embedder: deterministic feature
-hashing, no network, no model weights. Never the default in prod.
+Fail fast: DENSE_DIM before vLLM-mode Qdrant/embed calls, EMBED_MODEL/EMBED_BASE_URL before
+vLLM embeddings, LLM_MODEL_REASONING before /v1/answer. EMBED_MODE=hash is CI/dev only.
 """
 
 import contextlib
@@ -21,29 +17,18 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from mainframe_rag.model_args import EffortTransport, ModelRequestArgs, parse_body_fields
 
-# Dense dimension of the hashed embedder. Fixed so CI never depends on the
-# vLLM team's DENSE_DIM; prod always overrides via embed_mode=vllm + DENSE_DIM.
+# Fixed hash-embedder dimension so CI never depends on the site's DENSE_DIM.
 HASH_EMBED_DIM = 256
 
-# Qdrant closes an idle HTTP keep-alive connection after
-# service.http_keep_alive_timeout_sec: 5 s by default in the pinned server
-# (src/settings.rs default_http_keep_alive_timeout_sec, v1.19.2), and the
-# charts do not override it. Closes were measured at 4.5-5.0 s. The agent's
-# Qdrant pool drops idle connections well before that, so a request never
-# reuses a socket the server may already have closed. The margin
-# covers the early close plus scheduling delay; a reconnect on the
-# in-cluster Service costs one TCP handshake.
+# Qdrant closes idle keep-alive sockets after 5 s (pinned v1.19.2 default, measured
+# 4.5-5.0 s); the client expires them earlier so it never reuses a closed socket.
 QDRANT_SERVER_KEEPALIVE_S = 5.0
 QDRANT_CLIENT_KEEPALIVE_EXPIRY_S = 2.0
 
 
 def qdrant_pool_limits(url: str) -> httpx2.Limits:
-    """Connection limits for a sync Qdrant client (ingest, eval).
-
-    The counts are what qdrant-client picks when given no `limits`: no
-    keep-alive on loopback, httpx's defaults (100 / 20) elsewhere. Only the
-    idle expiry changes, to QDRANT_CLIENT_KEEPALIVE_EXPIRY_S. The agent
-    builds its own limits from Settings with the same expiry."""
+    """Sync Qdrant client limits: qdrant-client's defaults (no keep-alive on loopback,
+    100/20 elsewhere) with idle expiry QDRANT_CLIENT_KEEPALIVE_EXPIRY_S."""
     if urlsplit(url).hostname in ("localhost", "127.0.0.1"):
         return httpx2.Limits(
             max_connections=None,
@@ -56,20 +41,16 @@ def qdrant_pool_limits(url: str) -> httpx2.Limits:
         keepalive_expiry=QDRANT_CLIENT_KEEPALIVE_EXPIRY_S,
     )
 
-# Reasoning-effort vocabulary in ascending order. Values are forwarded
-# verbatim; LLM_REASONING_EFFORTS declares the subset the served template accepts.
+# Ascending effort vocabulary; LLM_REASONING_EFFORTS declares the served subset.
 ReasoningEffort = Literal["low", "medium", "high", "xhigh"]
 REASONING_EFFORTS: tuple[ReasoningEffort, ...] = get_args(ReasoningEffort)
 CHAT_IMAGE_TYPES: tuple[str, ...] = ("png", "jpeg", "webp", "gif")
-# Symbolic answer depth: resolved against the deployment's own
-# LLM_REASONING_EFFORTS by Settings.reasoning_depth_effort, so a client (the
-# Open WebUI docs Pipe) never hard-codes an effort the site may not offer.
+# Symbolic depth resolved per deployment, so a client never hard-codes an effort.
 ReasoningDepth = Literal["quick", "standard", "thorough"]
 # Prompt-count sources, see Settings.llm_token_count_source.
 TokenCountSource = Literal["tokenize", "completion_usage", "auto", "estimate"]
 TOKEN_COUNT_SOURCES: tuple[TokenCountSource, ...] = get_args(TokenCountSource)
-# The follow-up modes are mutually exclusive; the air-gap mapper refuses the
-# pair with this same text (a test pins both sides).
+# The air-gap mapper refuses the same pair with this text (a test pins both).
 CHAT_FOLLOWUP_MODES_CONFLICT = (
     "CHAT_CONDENSE_ENABLED and CHAT_FOLLOWUP_ANCHOR_ENABLED are mutually exclusive; enable at most one"
 )
@@ -92,11 +73,8 @@ def _quota_v2(cpu_max: Path) -> float | None:
 
 
 def _cgroup_cpu_quota(root: Path, proc_cgroup: Path) -> float | None:
-    """CPUs granted by the cgroup quota, or None when there is none or it
-    cannot be read. v2: the lowest `cpu.max` from this process's own cgroup
-    (the `0::` line of /proc/self/cgroup; "/" inside a cgroup namespace) up
-    to the mount root, since a parent's quota binds its children. v1:
-    `cpu/cpu.cfs_quota_us` / `cpu.cfs_period_us` (-1 means none)."""
+    """CPUs granted by the tightest cgroup quota (v2 cpu.max from the own cgroup up to the
+    root, since a parent's quota binds; else v1 cfs), or None."""
     own = "/"
     with contextlib.suppress(OSError):
         own = next(
@@ -121,10 +99,7 @@ def _cgroup_cpu_quota(root: Path, proc_cgroup: Path) -> float | None:
 
 
 def available_cpus(cgroup_root: Path | None = None, proc_cgroup: Path | None = None) -> int:
-    """CPUs this process can actually use: the lowest of its affinity mask
-    and the cgroup CPU quota, rounded down, at least 1. A container limited
-    to 2 CPUs on a 64-core node reports 2, not 64. Without a quota
-    this is `os.process_cpu_count()`."""
+    """CPUs usable: min of affinity mask and cgroup quota, rounded down, at least 1."""
     cpus = os.process_cpu_count() or 2
     quota = _cgroup_cpu_quota(
         _CGROUP_ROOT if cgroup_root is None else cgroup_root,
@@ -136,15 +111,8 @@ def available_cpus(cgroup_root: Path | None = None, proc_cgroup: Path | None = N
 
 
 def bearer_auth_headers(api_key: str | None) -> dict[str, str]:
-    """Headers for every outbound model call: Bearer virtual key + W3C trace
-    context (LiteLLM keys, `Bearer sk-...`).
-
-    Unset, empty, or whitespace-only keys yield no Authorization header —
-    never `Bearer None`. The key is stripped: pasted secrets often trail a
-    newline. A valid active span adds `traceparent`/`tracestate` so a
-    tracing-enabled gateway can correlate its spans with ours; with tracing
-    off nothing is injected. Injection is fail-open: telemetry never breaks a
-    request. Values here must never reach logs."""
+    """Outbound model headers: Bearer key (stripped; none when blank) plus W3C trace
+    context from the active span, injected fail-open. Values must never reach logs."""
     headers: dict[str, str] = {}
     if api_key and api_key.strip():
         headers["Authorization"] = f"Bearer {api_key.strip()}"
@@ -154,8 +122,7 @@ def bearer_auth_headers(api_key: str | None) -> dict[str, str]:
 
 
 def new_http_client(timeout: float, connect_retries: int) -> httpx2.Client:
-    """Outbound model client: request timeout, connect-only retries (a POST is
-    never re-sent), cached by the caller unless a client was injected."""
+    """Outbound model client; transport retries are connect-only, so a POST is never re-sent."""
     return httpx2.Client(
         timeout=timeout,
         transport=httpx2.HTTPTransport(retries=connect_retries),
@@ -174,152 +141,84 @@ class Settings(BaseSettings):
     qdrant_url: str = "http://localhost:6333"
     qdrant_api_key: str | None = None
     qdrant_collection: str = "mainframe_manuals"
-    # Container-internal snapshot directory (docker compose layout). The
-    # harness restores pins via file:// URLs against it; override for
-    # deployments that mount snapshot storage elsewhere.
+    # Container-internal snapshot dir the harness restores file:// pins from.
     qdrant_snapshots_dir: str = "/qdrant/snapshots"
-    # Agent query path vs ingest upsert path: different worst-case call shapes,
-    # so each gets its own bounded timeout. Whole seconds — qdrant-client's
-    # stub types timeout as int.
+    # Query vs ingest-upsert timeouts, whole seconds (qdrant-client types timeout as int).
     qdrant_timeout_s: int = 30
     qdrant_ingest_timeout_s: int = 120
-    # Collection distribution policy: shard count, replication factor, and
-    # write-consistency factor for the corpus and completion collections
-    # created by ingest. Optional for local/dev; the air-gap production path
-    # always supplies a complete tuple (checked-in preset 6/3/2 with
-    # explicit caller > operator file > preset precedence) and the one-node
-    # profile selects 1/1/1 explicitly. None means "no explicit knob" — it
-    # never qualifies the production path, and shard defaults can depend on
-    # the cluster at creation, so never reconstruct them from pod count.
-    # Self-hosted Qdrant cannot reshard, so the shard count is fixed at
-    # creation; replicating an existing collection is a snapshot-gated
-    # migration, never automatic recreation.
+    # Shard/replication/write-consistency for created collections; None = server default,
+    # never reconstructed from pod count. Shards are fixed at creation (no resharding).
     qdrant_shard_number: int | None = Field(default=None, ge=1)
     qdrant_replication_factor: int | None = Field(default=None, ge=1)
     qdrant_write_consistency_factor: int | None = Field(default=None, ge=1)
-    # Direct Qdrant peer endpoints for in-process placement enforcement:
-    # comma-separated REST URLs, one per expected peer. The entry QDRANT_URL
-    # (often a load-balanced Service) can never certify peer identities, so
-    # the cutover ACTIVE-copy gate needs these addresses. None means
-    # unconfigured — never inferred from pod count.
+    # Comma-separated direct peer REST URLs for the placement gate; a load-balanced
+    # QDRANT_URL cannot certify peer identity. None = unconfigured.
     qdrant_peer_urls: str | None = None
 
-    # Embeddings. mode "vllm" = internal vLLM (prod, OpenAI-compatible);
-    # mode "hash" = local deterministic hashing (CI/dev only).
+    # Embeddings: "vllm" (prod, OpenAI-compatible) or "hash" (CI/dev only).
     embed_mode: str = "vllm"
     embed_base_url: str | None = None
     embed_model: str | None = None
-    # Gateway virtual key for the dense-embed endpoint (LiteLLM). Unset keeps
-    # the keyless wire shape; never logged, never committed — deployment
-    # delivers it via secretKeyRef, never plaintext in airgap.env.
+    # Dense-embed gateway key via secretKeyRef; unset keeps the keyless shape. Never logged.
     embed_api_key: str | None = None
-    # Production embedder Qwen3-Embedding-8B. A mismatch fails
-    # closed: the gateway probe compares vector length, Qdrant rejects wrong-
-    # size vectors and the representation manifest records the dimension.
+    # Qwen3-Embedding-8B; a mismatch fails closed (gateway probe, Qdrant, manifest).
     dense_dim: int | None = 4096
     embed_timeout_s: float = 60.0
-    # Per-request bound on the dense embed POST, separate from
-    # batch_size, which still sizes the Qdrant upserts. Request time grows
-    # with total input, faster than linearly at the site: 128 chunks (~396k
-    # chars) outlived the gateway's 95 s backend cut while 16 (~50k) took
-    # ~5 s. Inputs are packed in order; a single input over the character
-    # bound is sent alone, never truncated or skipped.
+    # Per-POST embed bounds, separate from batch_size: at the site 128 chunks outlived the
+    # gateway's 95 s cut while 16 took ~5 s. An oversize input goes alone, never truncated.
     embed_request_max_chars: int = Field(default=48_000, ge=1_000, le=1_000_000)
     embed_request_max_inputs: int = Field(default=16, ge=1, le=256)
-    # Operator-declared immutable revision of the dense embedding model: the
-    # gateway exposes only mutable aliases, so the application cannot infer
-    # weights it cannot inspect. Empty means unattested — recorded in the
-    # representation manifest; vllm-mode ingest and serving refuse it
-    # (representation.require_attested_revision). Never logged.
+    # Operator-attested immutable model revision (the gateway shows only aliases); empty is
+    # unattested and refused by vllm-mode ingest and serving. Never logged.
     embed_model_revision: str = ""
 
     @field_validator("embed_mode")
     @classmethod
     def _normalize_embed_mode(cls, v: str) -> str:
-        """Case/whitespace normalization so EMBED_MODE=VLLM gets vllm behavior
-        everywhere instead of a confusing startup crash."""
         return v.strip().lower()
 
     # Reasoning LLM (LiteLLM / vLLM)
     llm_base_url: str | None = None
     llm_model_reasoning: str | None = None
-    # Gateway virtual key for the reasoning endpoint (LiteLLM). Unset keeps
-    # the keyless wire shape; never logged, never committed.
+    # Reasoning gateway key; unset keeps the keyless shape. Never logged.
     llm_api_key: str | None = None
-    # Reasoning models think; the long timeout is the retry policy — /v1/answer
-    # never retries.
+    # Long because /v1/answer never retries.
     answer_timeout_s: float = 300.0
-    # Prompt excerpt caps (sized for Qwen3.8-27B at a 32k window): a whole
-    # chunk (SECTION_MAX_CHARS 3500 plus a <=500-char context prefix) fits per
-    # excerpt on both paths; the context caps are the no-tokenizer fallback
-    # for 8 such excerpts.
+    # Excerpt caps fit one whole chunk (3500 + <=500 prefix); context caps are the
+    # no-tokenizer fallback for 8 excerpts.
     prompt_max_context_chars: int = Field(default=32000, ge=1000, le=50000)
     prompt_max_context_chars_complex: int = Field(default=32000, ge=1000, le=50000)
     prompt_max_chunk_chars: int = Field(default=4000, ge=500, le=10000)
     prompt_max_chunk_chars_complex: int = Field(default=4000, ge=300, le=5000)
-    # Request-size guardrails: unbounded operator input must not eat the
-    # reasoning window or the embed call. `query_max_chars` refuses (422
-    # invalid_request) only /v1/search queries and the product/version
-    # fields. On the answer and chat paths it is the longest message searched
-    # as written: a longer one is answered, with a derived retrieval query and
-    # token-budgeted prompt text. Caller-supplied splunk_context truncates
-    # with the standard suffix, like per-chunk text.
+    # query_max_chars refuses (422) longer /v1/search queries and product/version fields;
+    # answer/chat search a longer message via a derived query. splunk_context truncates.
     query_max_chars: int = Field(default=2000, ge=200, le=20000)
     splunk_context_max_chars: int = Field(default=4000, ge=500, le=50000)
-    # User-message block ordering policy (answer.build_messages): "retrieval"
-    # keeps context/question/excerpts/tail in retrieval order; "stable_cache"
-    # puts the static instruction block first for vLLM prefix
-    # reuse, then context, delimited excerpts, question, and tail last.
+    # "stable_cache" puts the static instruction block first for vLLM prefix reuse.
     prompt_order: Literal["retrieval", "stable_cache"] = Field(default="retrieval")
-    # Coding mode: a request to write, fix, review, convert or explain JCL,
-    # REXX, HLASM or (Metal) C takes the complex path and the coding prompt
-    # extension. False disables both for every request.
+    # JCL/REXX/HLASM/C coding requests take the complex path and coding prompt extension.
     answer_coding_mode_enabled: bool = True
-    # SPL mode (default off pending sign-off on the prompt wording): a request
-    # to write, fix, optimise or explain Splunk SPL over z/OS data, or pasted
-    # Splunk results, takes the complex path and the SPL prompt extension
-    # (taking precedence over coding mode when both match). False disables
-    # both for every request (the `spl` fence tag in SCRIPT_LANGS is not gated).
+    # SPL requests take the complex path and SPL extension (wins over coding mode); off
+    # pending prompt sign-off.
     answer_spl_mode_enabled: bool = False
 
-    # Dense query instruction prefix for asymmetric embedders (e.g. Qwen3-Embedding).
-    # Applied to query vector embeddings; chunks during ingest remain raw text.
+    # Query-side prefix for asymmetric embedders; ingest chunks embed raw.
     dense_query_prefix: str = Field(
         default="Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery: "
     )
 
-    # Query understanding: deterministic acronym expansion from
-    # the versioned glossary (retrieve/acronyms_v1.json via rewrite.py).
-    # Default off; identifier-heavy queries bypass rewriting entirely.
+    # Glossary acronym expansion (retrieve/acronyms_v1.json); identifier-heavy queries bypass.
     acronym_expansion_enabled: bool = False
 
-    # Multi-path retrieval: deterministic comparative split
-    # (``X versus Y`` → two entity-focused paths) and diagnostic dual-path
-    # (symptom leg + identifier-stripped cause leg, symptom-favoring merge).
-    # Comparative ships ON: measured on the frozen holdout
-    # (2026-09-12, real_manuals vllm, rerank off, 2x2) comparative r@1
-    # 0.286->0.429, MRR 0.429->0.536, overall r@1 0.603->0.619, overall MRR
-    # 0.700->0.712, r@5 unchanged, 0 must_not violations. Diagnostic stays
-    # OFF: class r@1 flat 0.571, class MRR 0.655->0.643, overall r@5
-    # 0.873->0.857. Trap and identifier-heavy comparative queries bypass
-    # splitting entirely, and every leg shares the original query's filter
-    # (splitting changes ranking text only, never the constraint allowlist).
+    # Comparative split on (holdout 2026-09-12: comparative r@1 0.286->0.429); diagnostic
+    # dual-path off (class MRR 0.655->0.643). Every leg shares the original query's filter.
     comparative_split_enabled: bool = True
     diagnostic_dualpath_enabled: bool = False
 
-    # Hybrid retrieval fusion (local RRF) and diversity parameters. rrf_k 60:
-    # live dev on the production retrieval profile, 2026-10-21,
-    # r@1 0.658->0.702, r@5 0.930->0.956, message_id r@1 0.786->0.857 (r@5
-    # 1.0 held), section r@5 0.353->0.471, must_not 0. Moves with RRF_K.
+    # RRF fusion; k 60 measured 2026-10-21: r@1 0.658->0.702, r@5 0.930->0.956.
     rrf_k: int = Field(default=60, ge=1, le=100)
-    # Dense-leg search-time params, sent on every dense query;
-    # None omits the field (server default). Chosen from the 2026-10-22
-    # measurement against exact search on the current-rules corpus
-    # (docs/records/2026-10-22-search-params.md): ef 128 equals the server's
-    # effective default (ef_construct), so it only pins it; the server's
-    # default does NOT rescore on this collection, and rescore with
-    # oversampling 2.0 lifts dense overlap@8 0.984 -> 1.000 and @40
-    # 0.983 -> 0.9997 for ~+1 ms p50.
+    # Dense search params, None = server default (docs/records/2026-10-22-search-params.md):
+    # ef 128 pins the effective default; rescore x2 lifts overlap@8 0.984->1.000 for ~1 ms.
     dense_hnsw_ef: int | None = Field(default=128, ge=1, le=4096)
     dense_quant_rescore: bool | None = True
     dense_quant_oversampling: float | None = Field(default=2.0, ge=1.0, le=10.0)
@@ -327,44 +226,24 @@ class Settings(BaseSettings):
     rrf_weight_sparse_nl: float = Field(default=1.0, gt=0.0, le=10.0)
     rrf_weight_dense_identifier: float = Field(default=1.0, gt=0.0, le=10.0)
     rrf_weight_sparse_identifier: float = Field(default=3.0, gt=0.0, le=10.0)
-    # Per-type sparse-leg boost: the BM25 contribution of a syntax/table chunk
-    # multiplies by its factor inside rrf_fuse (read off the point payload's
-    # chunk_type). 1.0 is no boost; enabling needs an eval-backed decision.
+    # BM25 multiplier per syntax/table chunk in rrf_fuse; 1.0 = none, changes need an eval.
     rrf_sparse_boost_syntax: float = Field(default=1.0, gt=0.0, le=10.0)
     rrf_sparse_boost_table: float = Field(default=1.0, gt=0.0, le=10.0)
     retrieve_max_chunks_per_page: int = Field(default=1, ge=1, le=10)
     # Chunks kept per manual in every retrieval.
     retrieve_max_chunks_per_doc: int = Field(default=5, ge=1, le=10)
-    # Hits one answer retrieval returns: /v1/answer,
-    # /v1/chat*, the console and an anchored follow-up's fused legs. /v1/search
-    # keeps its caller's `limit`. 32 caps it below /v1/search's 40 and keeps the
-    # packed evidence within a 65,536-token window at the 4,000-character
-    # excerpt cap; the retrieval pool (40 per leg, or `rerank_candidates`) and
-    # the per-page/per-doc caps may return fewer.
+    # Hits per answer retrieval (/v1/search keeps its limit); at most 32 keeps packed
+    # evidence within 65,536 tokens at the 4,000-char excerpt cap.
     answer_hit_limit: int = Field(default=16, ge=1, le=32)
-    # Candidate selection (operator key ANSWER_SELECT_ENABLED): one
-    # lowest-effort reasoning call picks which of one wider retrieval's
-    # candidates are the answer's hits. Off: no selection call and the
-    # request is unchanged by this stage. The candidate count is that
-    # retrieval's limit (at most /v1/search's 40); at or under
-    # answer_hit_limit there is nothing to pick.
+    # One lowest-effort call picks the answer's hits from a wider retrieval (docs/agent.md).
     answer_select_enabled: bool = True
     answer_select_candidates: int = Field(default=40, ge=2, le=40)
-    # Neighbour expansion (operator key ANSWER_EXPAND_ENABLED): after
-    # retrieval and selection, a hit's reading-order neighbours within two
-    # pages are appended as separate hits. Off: nothing is appended. The budget
-    # is the most chunks one turn adds (0 adds none); the cap is the most one
-    # hit adds.
+    # Append hits' reading-order neighbours within two pages: per-turn budget, per-hit cap.
     answer_expand_enabled: bool = True
     answer_expand_budget: int = Field(default=16, ge=0, le=32)
     answer_expand_per_hit: int = Field(default=4, ge=1, le=8)
-    # Research mode (ADR-0013; default off): bounded
-    # model-directed follow-up search loop on opted-in /v1/chat* turns.
-    # Off: every request without the field is byte-identical, and a request
-    # carrying the field fails closed with 422 research_mode_disabled.
-    # Hard ceilings in code: at most 2 follow-up rounds and 3 total searches
-    # (first retrieval included). Enabling requires request_deadline_s > 0
-    # and research_stage_budget_s + one search overrun < request_deadline_s.
+    # Bounded follow-up search loop (ADR-0013); off refuses the field with 422. Enabling
+    # needs request_deadline_s > stage budget + one search overrun.
     research_mode_enabled: bool = False
     research_max_rounds: int = Field(default=2, ge=1, le=2)
     research_max_searches: int = Field(default=3, ge=1, le=3)
@@ -374,126 +253,65 @@ class Settings(BaseSettings):
     research_plan_excerpt_chars: int = Field(default=2000, ge=100, le=4000)
     research_plan_max_tokens: int = Field(default=8192, ge=32, le=16384)
 
-    # Reasoning effort per path (simple factoid/message lookups vs complex
-    # operational, diagnostic and comparative questions), forwarded verbatim.
-    # Production target is medium on both paths; complexity still selects the
-    # complex system-prompt extension. The chart values, air-gap model_config
-    # mirror and colab profile carry the same value; a test pins them in step.
+    # Effort per path, forwarded verbatim; chart, air-gap mirror and Colab profile carry the
+    # same value (test-pinned).
     llm_reasoning_effort_simple: ReasoningEffort = Field(default="medium")
     llm_reasoning_effort_complex: ReasoningEffort = Field(default="medium")
-    # Comma list of efforts the served chat template accepts: the console
-    # offers exactly these, and both defaults above must be members. The stock
-    # Qwen3.8 template needs "low,medium,xhigh".
+    # Efforts the served template accepts (stock Qwen3.8: low,medium,xhigh).
     llm_reasoning_efforts: str = Field(default="low,medium,xhigh")
     llm_temperature: float = Field(default=0.2, ge=0.0, le=2.0)
-    # Model request arguments. The served model and its chat template
-    # are platform-owned and can change, so nothing is assumed about them:
-    # LLM_EXTRA_BODY is one JSON object of extra chat-request body fields
-    # (sampling parameters, chat_template_kwargs, ...) merged into every chat
-    # request; LLM_EFFORT_TRANSPORT selects how the effort travels: top_level
-    # (`reasoning_effort`, the default), chat_template
-    # (`chat_template_kwargs.reasoning_effort`) or none (not sent). Validated
-    # at startup, never per
-    # request: model/messages/stream/stream_options are protected, and
-    # max_tokens/max_completion_tokens/temperature/reasoning_effort are
-    # refused because their own settings own them. The /tokenize count renders
-    # the same template arguments (model_args.ModelRequestArgs).
+    # Extra chat-body JSON and effort transport, validated at startup (model_args;
+    # docs/agent.md, model request arguments).
     llm_extra_body: str = Field(default="")
     llm_effort_transport: EffortTransport = Field(default="top_level")
 
-    # Context budgeting via tokenizer accounting:
-    # budget = max_model_len - reserved_output_tokens - measured_system_prompt - safety_margin
-    # Must not exceed the served window. The default assumes the reasoning
-    # model serves at least 262144; a lane or site serving less (the Colab
-    # stand-in serves 32768) sets its window. With a server-verified prompt
-    # count, the answer reserve plus the path's thinking reserve is also sent
-    # as max_tokens, so a runaway generation ends as `length` instead of
-    # running to the window (answer_core._output_cap). An estimator-only count
-    # sends a cap only when the prompt's byte upper bound plus the reserves
-    # fits the window; otherwise it stays uncapped. Visible answers have
-    # reached 2331 tokens, which sizes the answer reserve.
+    # budget = max_model_len - reserved_output - system prompt - safety margin; must not
+    # exceed the served window (Colab serves 32768). With a verified count the reserves also
+    # go out as max_tokens. Visible answers reached 2331 tokens.
     llm_max_model_len: int = Field(default=262144, ge=512, le=262144)
     llm_reserved_output_tokens: int = Field(default=2560, ge=128, le=16384)
-    # Reasoning also consumes completion space. Keep this separate from the
-    # answer reserve. xhigh thinking is provisionally priced at 8192 on both
-    # paths until measured.
+    # Thinking shares the completion window; 8192 is provisional until xhigh is measured.
     llm_thinking_reserve_tokens_simple: int = Field(default=8192, ge=0, le=16384)
-    # Thinking reserve, complex path: high-effort thinking draws from the same
-    # window as the answer, so an output budget that prices none of it
-    # truncates (0.81 of complex rows did at a 4096 window). 8192 is
-    # provisional. Pricing it into the complex prompt budget trades excerpt
-    # chars for a prompt that can actually finish.
+    # Unpriced thinking truncated 0.81 of complex rows at a 4096 window.
     llm_thinking_reserve_tokens_complex: int = Field(default=8192, ge=0, le=16384)
     llm_token_safety_margin: int = Field(default=128, ge=0, le=1024)
     # Complex-path narrative cap above the largest chunk (~1150 tokens).
     llm_max_chunk_tokens_narrative: int = Field(default=1200, ge=50, le=2048)
     llm_tokenize_timeout_s: float = Field(default=5.0, gt=0.0, le=60.0)
-    # Where the verified prompt count comes from (agent/tokenizer.py,
-    # docs/agent.md#token-count-sources). tokenize: the server's /tokenize,
-    # else the estimator. completion_usage:
-    # `usage.prompt_tokens` of a non-streaming 1-token chat completion built
-    # by the generation's own body builder, for a gateway without /tokenize.
-    # auto: /tokenize until it is pinned as not served, then completion_usage
-    # under its own pin rules, chosen per count (a warn-only startup check
-    # names the source); both pinned is the estimator. estimate: never ask the
-    # server. Every count is bounded by LLM_TOKENIZE_TIMEOUT_S. With auto,
-    # where /tokenize is not served each verified count is one 1-token
-    # completion call.
+    # Prompt-count source (docs/agent.md#token-count-sources); each count is bounded by
+    # LLM_TOKENIZE_TIMEOUT_S.
     llm_token_count_source: TokenCountSource = Field(default="auto")
     llm_stream: bool = Field(default=False, description="Stream chat completions to measure TTFT")
 
     # Multi-turn chat engine and operator console
     chat_condense_enabled: bool = False
-    # Antecedent-anchored follow-up retrieval: an identifier-free chat
-    # follow-up is also searched as the
-    # previous user message, with no model call. Exclusive with condensation:
-    # an explicit CHAT_CONDENSE_ENABLED=true turns this default off, and only
-    # both set true explicitly is refused (_one_follow_up_mode).
+    # Search an identifier-free follow-up also as the previous user message; exclusive
+    # with condensation (_one_follow_up_mode).
     chat_followup_anchor_enabled: bool = True
-    # Request-size guard for /v1/answer, /v1/chat and /ui: abuse
-    # protection only, the one length refusal on those paths. The Open WebUI
-    # Pipe valve MAX_BODY_CHARS must carry the same value.
+    # Abuse-only body cap; the Pipe valve MAX_BODY_CHARS must carry the same value.
     chat_max_body_chars: int = Field(default=131072, ge=1000, le=1048576)
     chat_max_turns: int = Field(default=10, ge=1, le=50)
     # Characters kept of each prior chat message.
     chat_max_prior_turn_chars: int = Field(default=4000, ge=200, le=5000)
-    # Pasted images in chat (off until the site's
-    # `probe_gateway.py --probe-image` passes). Off: a content-part list is a
-    # 422 invalid_request. On: the latest user message of /v1/chat may
-    # carry data-URL images, each read once by the reasoning model to feed
-    # retrieval and attached to the answer call (docs/agent.md#chat-images).
+    # Pasted chat images (docs/agent.md#chat-images); off until --probe-image passes.
     chat_images_enabled: bool = False
-    # Per-image decoded bytes, images per request and pixels per image
-    # (5 MiB, 3, the 2048 px browser downscale squared).
+    # Decoded bytes, images per request, pixels per image (5 MiB, 3, 2048 px squared).
     chat_image_max_bytes: int = Field(default=5242880, ge=1024, le=20971520)
     chat_image_max_count: int = Field(default=3, ge=1, le=8)
     chat_image_max_pixels: int = Field(default=4194304, ge=4096, le=33554432)
-    # Accepted image types, comma-separated, from png, jpeg, webp and gif. GIF
-    # is parsed but not accepted by default (screenshots are PNG or JPEG, and
-    # only a GIF's first frame is meaningful).
+    # Accepted types; GIF is off by default (only its first frame is meaningful).
     chat_image_types: str = Field(default="png,jpeg,webp")
-    # The transcription call: its completion cap, the characters kept of its
-    # reply, and its own timeout (also bounded by half of what the request
-    # deadline has left). One attempt, never retried. Its effort is the quick
-    # depth's, the lowest LLM_REASONING_EFFORTS offers, so turning images on
-    # never conflicts with the list.
+    # Image-read call: completion cap, kept chars, timeout (also <= half the deadline
+    # left). One attempt, at the lowest offered effort.
     chat_image_read_max_tokens: int = Field(default=4096, ge=256, le=32768)
     chat_image_read_max_chars: int = Field(default=4000, ge=500, le=20000)
     chat_image_read_timeout_s: float = Field(default=60.0, gt=0, le=600)
-    # Tokens priced per image in the answer prompt: counts are
-    # text-only, so each image adds this reserve. The default is an estimate
-    # (2048x2048 px at 28x28 px per token is about 5350 tokens, rounded up);
-    # a site sets the image_tokens its `--probe-image` measured through the
-    # operator key LLM_IMAGE_TOKEN_RESERVE (256..65536; unset renders nothing).
+    # Tokens priced per image (counts are text-only); a site sets its probe measurement.
     llm_image_token_reserve: int = Field(default=6144, ge=256, le=65536)
     ui_enabled: bool = False
 
-    # Console answer feedback (ADR-0005). Off by default: no record, no call.
-    # When on, finalized answers are sent best-effort to the single-writer
-    # feedback service (never on the answer's critical path) and the console
-    # can rate them. The bearer token is a Secret reference, never logged. No
-    # rater identity is recorded: the agent port is reachable without the
-    # OAuth proxy, so an identity could not be trusted.
+    # Console feedback (ADR-0005), best-effort off the answer path. No rater identity:
+    # the agent port is reachable without the OAuth proxy.
     feedback_enabled: bool = False
     feedback_url: str | None = None
     feedback_api_key: str | None = None
@@ -501,157 +319,87 @@ class Settings(BaseSettings):
     feedback_timeout_s: float = Field(default=2.0, gt=0.0, le=30.0)
     # Bounded shutdown drain of queued records; what is left is counted dropped.
     feedback_drain_timeout_s: float = Field(default=2.0, ge=0.0, le=30.0)
-    # Feedback SERVICE process only (the single SQLite writer): store path on
-    # its RWO block PVC, its bearer token (Secret reference, never logged; the
-    # agents' FEEDBACK_API_KEY carries the same value) and the retention
-    # window its purge action enforces (ADR-0005: 180 days).
+    # Feedback service only: SQLite path on its RWO PVC, bearer token (Secret), retention.
     feedback_store_path: str = "/data/feedback.sqlite3"
     feedback_service_token: str | None = None
     feedback_retention_days: int = Field(default=180, ge=1, le=3650)
-    # The service schedules its own purge (ADR-0005): the first attempt
-    # this long after start, then every interval. Truncation retries are a
-    # protected ladder in feedback/purge.py, not configuration.
+    # Self-scheduled purge: first delay after start, then interval.
     feedback_purge_first_delay_s: float = Field(default=30.0, ge=0.0, le=3600.0)
     feedback_purge_interval_s: float = Field(default=86400.0, ge=60.0, le=604800.0)
 
-    # Request admission and total deadline. Defaults are 0 = no limit / no
-    # deadline: a numeric envelope needs measurements on the real site. When
-    # request_max_concurrent > 0, product requests
-    # (/v1/search, /v1/answer, /v1/chat*, /ui/chat*) take an admission slot
-    # held until the response body finishes (SSE: until the stream closes);
-    # up to request_queue_max more may wait at most request_queue_wait_s for
-    # a slot, then (or when the queue is full) are refused with the stable
-    # 503 `overloaded`. request_deadline_s bounds the whole request from
-    # arrival (queue wait included) across condense/embed/search/rerank/
-    # tokenize/model legs; expiry is the stable 504 `deadline_exceeded` (a
-    # terminal SSE error frame once a stream has started). Probes
-    # (/livez, /healthz, /metrics) are never admitted or limited.
+    # Admission and total deadline (docs/agent.md section 6a); 0 = unlimited until site
+    # measurements. Overflow is 503 overloaded, expiry 504 deadline_exceeded; probes exempt.
     request_max_concurrent: int = Field(default=0, ge=0, le=1000)
     request_queue_max: int = Field(default=0, ge=0, le=1000)
     request_queue_wait_s: float = Field(default=5.0, ge=0.0, le=300.0)
     request_deadline_s: float = Field(default=0.0, ge=0.0, le=3600.0)
-    # Request-body memory bounds (24 MiB cap, 128 MiB budget).
-    # request_max_body_bytes refuses a larger
-    # body before any parse: a Content-Length above it, or a body without one
-    # whose streamed bytes pass it (fixed 413 envelope). request_body_budget_bytes
-    # is the per-replica sum of request bodies being read or served; a request
-    # that cannot get its share waits WITHOUT reading its body (uvicorn stops
-    # reading the socket) for at most request_queue_wait_s, then gets the
-    # fixed 503 overloaded. Probes and other body-less requests never wait.
-    # The budget must hold at least one capped body.
+    # Body cap refused before parse (413); per-replica body budget waits without reading
+    # the socket up to request_queue_wait_s, then 503. Budget >= one capped body.
     request_max_body_bytes: int = Field(default=25165824, ge=1048576, le=268435456)
     request_body_budget_bytes: int = Field(default=134217728, ge=1048576, le=4294967296)
-    # Embed-input size bound, in characters of the exact text sent to the
-    # dense embedding endpoint (query path: prefix + effective query; ingest:
-    # header + heading path + context + chunk body). 0 = no bound. When set,
-    # an over-bound input is refused BEFORE any embed call
-    # with a fixed error — never silently truncated: the query path answers
-    # 422 invalid_request, and ingest records the whole document as an error
-    # (no upsert, no completion). The embedding model's own window owns the
-    # supported value; it is not an extraction rule.
+    # Embed-input char bound (0 = none): over-bound input is refused before embedding,
+    # never truncated (query 422, ingest records a document error).
     embed_max_input_chars: int = Field(default=0, ge=0, le=1_000_000)
 
-    # Per-document ingest bounds, checked in the parse worker before the stage
-    # they bound; 0 = unbounded. An
-    # over-bound document is recorded as an explicit error (`DocumentTooLarge`)
-    # and is never partially ingested or marked complete. These are NOT
-    # extraction rules and do not enter the representation manifest.
+    # Per-document ingest bounds (0 = none); over-bound is DocumentTooLarge, never partial.
     ingest_max_pdf_bytes: int = Field(default=0, ge=0)
     ingest_max_doc_pages: int = Field(default=0, ge=0)
     ingest_max_doc_chunks: int = Field(default=0, ge=0)
 
-    # Where each parse worker makes its per-call private copy of the PDF it
-    # parses. Empty = the default temp dir (local/CLI runs). The
-    # ingest Job sets a directory on the /work scratch volume so copies do not
-    # fill node ephemeral storage. Not an extraction rule; not in the manifest.
+    # Dir for parse workers' private PDF copies; the ingest Job uses /work scratch.
     ingest_parse_tmp_dir: str = ""
 
-    # Bounded httpx2 connection-establishment retries (0-5). These fire only
-    # when the request was never sent (DNS/refused), so they are safe for any
-    # method. There is deliberately no request-level retry anywhere.
+    # Connect-only retries (request never sent), so safe for any method; no request retries.
     http_connect_retries: int = Field(default=2, ge=0, le=5)
     http_max_connections: int = Field(default=200, ge=10, le=2000)
     http_max_keepalive_connections: int = Field(default=100, ge=5, le=1000)
 
-    # /healthz probes keep separate budgets: /readyz is a local GET, while a
-    # cold vLLM can legitimately take ~10s to answer the embed ping.
+    # A cold vLLM can take ~10 s to answer the embed ping.
     health_qdrant_timeout_s: float = 5.0
     health_embed_timeout_s: float = 10.0
-    # Rerank readiness: the probe is a real 1x1 score request
-    # against a GPU endpoint, so its outcome (up or down) is cached for the
-    # TTL instead of firing on every kubelet tick; 0 = probe every scrape.
+    # The rerank probe is a real GPU call, so its outcome is cached for the TTL.
     health_rerank_timeout_s: float = Field(default=5.0, gt=0.0, le=60.0)
     health_rerank_ttl_s: float = Field(default=15.0, ge=0.0, le=300.0)
 
-    # Serving-generation gate: the agent resolves the
-    # configured alias to its physical generation and validates that
-    # generation's contract at most once per TTL window; every request is
-    # bound to the validated physical name, so an alias swap cannot redirect
-    # an in-flight request. 0 = validate every request (tests/paranoia);
-    # bounded so recovery from a fixed generation is never stale forever.
+    # Alias-to-generation validation TTL; requests bind the validated physical name, so an
+    # alias swap cannot redirect an in-flight request. 0 = validate every request.
     representation_cache_ttl_s: float = Field(default=5.0, ge=0.0, le=300.0)
 
-    # Agent startup fail-fast: embed_mode=hash is CI/dev only
-    # and must be explicitly allowed (CI overlay sets ALLOW_HASH_MODE=true).
-    # Prod (vllm) is validated eagerly at startup: DENSE_DIM / EMBED_* must
-    # resolve before the agent listens.
+    # Hash mode must be explicitly allowed; vllm settings are validated before listening.
     allow_hash_mode: bool = False
     log_level: str = "INFO"
 
-    # OpenTelemetry tracing (rules in tracing.py). Default OFF — a deployment
-    # opts in by pointing OTEL_EXPORTER_OTLP_ENDPOINT at its collector.
+    # OpenTelemetry (tracing.py); off until OTEL_EXPORTER_OTLP_ENDPOINT is set.
     otel_exporter_otlp_endpoint: str | None = None
     otel_sample_ratio: float = Field(default=1.0, ge=0.0, le=1.0)
     otel_export_queue_size: int = Field(default=2048, ge=64, le=65536)
     otel_export_timeout_ms: int = Field(default=5000, ge=100, le=60000)
 
-    # Prometheus metrics. Default OFF, mirroring tracing opt-in: UWM scrapes
-    # GET /metrics only when the operator enables this.
+    # Prometheus GET /metrics; opt-in.
     metrics_enabled: bool = False
 
-    # Ingest. batch_size bounds (16-256, default 128) are project policy,
-    # owned by docs/ingest.md and enforced here so no call site can grow a
-    # magic number outside them.
+    # batch_size bounds 16-256 are project policy (docs/ingest.md).
     ingest_workers: int = Field(
         default_factory=lambda: max(1, available_cpus() - 1)
     )
     batch_size: int = Field(default=128, ge=16, le=256)
-    # Parse workers embed; this many parallel streams drive the Qdrant
-    # upserts (default and bounds owned by the ingest-only settings row in
-    # docs/agent.md).
+    # Parallel Qdrant upsert streams.
     ingest_upsert_streams: int = Field(default=4, ge=1, le=8)
-    # Paginated observer scans: revision / marker / stray-sha
-    # listings page through scroll with this page size. Throughput knob
-    # only — correctness comes from paginating to exhaustion, never from
-    # the size, so no call site may cap a listing at a fixed count.
+    # Scroll page size; throughput only, listings always paginate to exhaustion.
     ingest_scan_page_size: int = Field(default=1000, ge=100, le=10000)
-    # Bulk point copies (the staging clone and the completions transfer) size
-    # each upsert request by estimated bytes, never by the
-    # scan page: 1000 points at 4096 dimensions are about 52 MB of JSON,
-    # over Qdrant's default 32 MiB request limit (service.max_request_size_mb).
-    # The default keeps a margin under that limit.
+    # Bulk copies size upserts by bytes: 1000 x 4096-dim points are ~52 MB of JSON, over
+    # Qdrant's 32 MiB max_request_size_mb.
     ingest_copy_request_bytes: int = Field(
         default=24 * 1024 * 1024, ge=1024 * 1024, le=32 * 1024 * 1024
     )
-    # Bulk-load mode: disable HNSW builds during the initial corpus load and
-    # restore after (see set_bulk_indexing in ingest/qdrant_io.py for the
-    # measured caveat) — never for incremental prod runs.
+    # Disable HNSW for the initial load only (caveat at qdrant_io.set_bulk_indexing).
     ingest_bulk_load: bool = False
-    # Alias publication is the only real-run ingest mode: ingest converges a
-    # versioned staging collection (an exact API copy of live) and atomically
-    # swaps the collection alias only after every document verifies — readers
-    # see a complete old or complete new generation, never a partial mix. The
-    # field exists only so an explicit INGEST_ALIAS_PUBLISH=false fails closed
-    # instead of being silently ignored.
+    # Alias publication is the only mode; the field exists so an explicit false fails closed.
     ingest_alias_publish: bool = True
 
     @model_validator(mode="after")
     def _one_follow_up_mode(self) -> Settings:
-        """One follow-up mode. Anchoring is on by default, so an explicit
-        condense with the anchor left unset turns the anchor default off;
-        both set true explicitly is refused. Every source (init, environment,
-        dotenv) marks a field it supplies as set, so `model_fields_set` tells
-        a default from an explicit value."""
+        """Explicit condense turns the anchor default off; both explicitly true is refused."""
         if self.chat_condense_enabled and self.chat_followup_anchor_enabled:
             if "chat_followup_anchor_enabled" in self.model_fields_set:
                 raise ValueError(CHAT_FOLLOWUP_MODES_CONFLICT)
@@ -673,8 +421,7 @@ class Settings(BaseSettings):
         return self
 
     def research_search_overrun_s(self) -> float:
-        """Worst-case per-leg timeout overrun of one in-flight follow-up search
-        (ADR-0013 D4): dense embed + Qdrant + optional rerank."""
+        """Worst-case timeout overrun of one in-flight search: embed + Qdrant (+ rerank)."""
         overrun = float(self.embed_timeout_s) + float(self.qdrant_timeout_s)
         if self.rerank_enabled:
             overrun += float(self.rerank_timeout_s)
@@ -682,9 +429,6 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _research_mode_bounds(self) -> Settings:
-        """ADR-0013 D4: refuse enabling research mode at startup when
-        REQUEST_DEADLINE_S is unset or cannot cover the stage budget plus one
-        in-flight search's per-leg timeouts."""
         if not self.research_mode_enabled:
             return self
         if self.request_deadline_s <= 0:
@@ -711,8 +455,7 @@ class Settings(BaseSettings):
         return self
 
     def chat_image_type_set(self) -> frozenset[str]:
-        """The accepted image types; refuses an unknown, duplicate or
-        empty list instead of dropping entries."""
+        """Accepted image types; refuses unknown, duplicate or empty lists."""
         parts = [part.strip() for part in self.chat_image_types.split(",")]
         if (not parts or any(p not in CHAT_IMAGE_TYPES for p in parts)
                 or len(set(parts)) != len(parts)):
@@ -721,31 +464,26 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _model_request_args_are_valid(self) -> Settings:
-        """Fail closed at startup: a refused extra body never reaches
-        a request. Messages name fields, not supplied values."""
+        """Fail closed at startup; messages name fields, not supplied values."""
         self.model_request_args()
         return self
 
     def model_request_args(self) -> ModelRequestArgs:
-        """The configured extra body and effort transport as the one value
-        the chat-body builder and the tokenizer share."""
+        """Extra body and effort transport shared by the chat-body builder and tokenizer."""
         return ModelRequestArgs(
             extra_body=parse_body_fields(self.llm_extra_body, name="LLM_EXTRA_BODY"),
             effort_transport=self.llm_effort_transport,
         )
 
     def reasoning_efforts(self) -> tuple[ReasoningEffort, ...]:
-        """Declared efforts in ascending vocabulary order; refuses unknown,
-        duplicate or empty entries instead of dropping them."""
+        """Declared efforts in vocabulary order; refuses unknown, duplicate or empty entries."""
         parts = [part.strip() for part in self.llm_reasoning_efforts.split(",")]
         if not parts or any(part not in REASONING_EFFORTS for part in parts) or len(set(parts)) != len(parts):
             raise ValueError("LLM_REASONING_EFFORTS must list distinct low/medium/high/xhigh values")
         return tuple(effort for effort in REASONING_EFFORTS if effort in parts)
 
     def reasoning_depth_effort(self, depth: ReasoningDepth) -> ReasoningEffort | None:
-        """The effort a symbolic depth resolves to: quick the lowest offered
-        effort, thorough the highest, standard None, so the answer core keeps
-        its simple/complex default."""
+        """quick: lowest offered effort; thorough: highest; standard: None (path default)."""
         if depth == "standard":
             return None
         efforts = self.reasoning_efforts()
@@ -762,10 +500,7 @@ class Settings(BaseSettings):
         return v
     bm25_model: str = "Qdrant/bm25"
     bm25_cache_dir: str | None = None
-    # Pinned sparse-weights revision: mirrors the `revision` line in
-    # bm25-weights.sha256 (a test pins them equal — bump together in a
-    # dedicated change). Recorded in the manifest; weight changes alter every
-    # sparse vector, so this is re-embed-required.
+    # Test-pinned to bm25-weights.sha256; changing it alters every sparse vector.
     bm25_weights_revision: str = "22b8d2af71a76161e18dd432d2cee0eefa66e412"
 
     # Cross-encoder reranker; default off.
@@ -774,66 +509,41 @@ class Settings(BaseSettings):
     rerank_base_url: str | None = None
     # Gateway virtual key for the rerank endpoint. Unset keeps keyless shape.
     rerank_api_key: str | None = None
-    # Which scoring leg HttpReranker tries first: vLLM's proprietary
-    # `/v1/score` or the Cohere/TEI-standard `/v1/rerank` that gateways
-    # (LiteLLM) serve. The other leg stays the fallback either way, so a
-    # wrong choice costs one failed call per batch, never a wrong ranking.
+    # Scoring leg tried first (/v1/score or /v1/rerank); the other is the fallback.
     rerank_endpoint_order: Literal["score_first", "rerank_first"] = "score_first"
     rerank_candidates: int = Field(default=50, ge=10, le=100)
     rerank_batch_size: int = Field(default=32, ge=1, le=128)
     rerank_timeout_s: float = Field(default=5.0, ge=0.5, le=30.0)
-    # Fusion of the cross-encoder score with the pre-rerank RRF score inside
-    # rerank_candidates (both min-max normalized over the candidate pool):
-    # 1.0 = cross-encoder-only order, 0.0 = RRF order exactly (blend
-    # ties break by RRF, then stable input order which is already RRF order;
-    # the cross-encoder still scores and attaches rerank_score, so 0.0 is the
-    # ablation that isolates the CE signal). Mid values keep RRF rank-1s
-    # unless the cross-encoder strongly disagrees (measured churn on the
-    # real-corpus holdout: CE-only promotes 3 but demotes 3).
+    # Blend of min-max-normalized CE and RRF scores: 1.0 = CE order, 0.0 = RRF order
+    # (CE still scores, isolating its signal).
     rerank_fusion_alpha: float = Field(default=1.0, ge=0.0, le=1.0)
 
-    # Zowe MCP live state (ADR-0003). Default off; enabling without ZOWE_MCP_BASE_URL
-    # refuses at lifespan. Timeouts/caps are dedicated (short, bounded),
-    # never the 300s answer budget.
+    # Zowe MCP live state (ADR-0003); needs ZOWE_MCP_BASE_URL; short dedicated timeouts.
     zowe_mcp_enabled: bool = False
     zowe_mcp_base_url: str | None = None
     zowe_mcp_auth_token: str | None = None
-    # The docs Pipe's read secret (ADR-0012 D3(e)): a Secret
-    # reference. A Docs request plans a read only when it presents this value
-    # (and an audit tag); unset or not 32+ of A-Z a-z 0-9 _ - after stripping
-    # surrounding whitespace, no request reads. Never logged.
+    # Docs Pipe read secret (ADR-0012): reads need it (32+ of A-Za-z0-9_-) plus an audit
+    # tag. Never logged.
     zowe_mcp_pipe_secret: str | None = None
     zowe_mcp_timeout_s: float = Field(default=15.0, gt=0.0, le=120.0)
     zowe_mcp_max_bytes: int = Field(default=262144, ge=1000, le=1000000)
     zowe_mcp_dry_run: bool = False
 
-    # Exact-evidence reads: one whole retained chunk per call,
-    # never a prefix, so a chunk larger than the cap is an explicit 413. The
-    # deadline bounds the whole read (alias, control and point lookups); each
-    # Qdrant call is additionally bounded by qdrant_timeout_s.
+    # One whole chunk per read, never a prefix (larger is 413); deadline bounds the read.
     evidence_max_bytes: int = Field(default=65536, ge=1024, le=1048576)
     evidence_timeout_s: float = Field(default=10.0, gt=0.0, le=60.0)
 
-    # Contextual retrieval: an LLM-generated 1-2 sentence
-    # situating prefix per chunk, embedded with the chunk. Default off —
-    # enabling changes every dense vector, so the collection must be
-    # recreated. Calls run sequentially inside each parse worker; worker
-    # count (INGEST_WORKERS) is the throughput knob, so there is no
-    # separate concurrency setting.
+    # LLM 1-2 sentence prefix per chunk; enabling changes every dense vector (recreate).
     contextual_embed_enabled: bool = False
     context_llm_base_url: str | None = None
     context_llm_model: str | None = None
-    # Gateway virtual key for the contextual-gist endpoint. Unset keeps
-    # the keyless wire shape.
+    # Contextual-gist gateway key; unset keeps the keyless shape.
     context_llm_api_key: str | None = None
-    # Short-call budget, distinct from the 300s answer timeout: context
-    # generation is a 1-2 sentence completion, never a reasoning trace.
+    # Short-call budget: a 1-2 sentence completion, not a reasoning trace.
     context_llm_timeout_s: float = Field(default=30.0, gt=0.0, le=300.0)
-    # Deterministic cap so the embed-window budget pin stays provable
-    # (tests/test_embed_budget.py accounts for this prefix length).
+    # Fixed so the embed-window budget stays provable (tests/test_embed_budget.py).
     context_max_chars: int = Field(default=500, ge=50, le=2000)
-    # Sidecar cache file; None resolves to a sibling of the --progress
-    # inventory in run_ingest.
+    # None = sibling of the --progress inventory.
     context_cache_path: str | None = None
 
     def require_dense_dim(self) -> int:
@@ -847,9 +557,7 @@ class Settings(BaseSettings):
         return self.dense_dim
 
     def collection_distribution_kwargs(self) -> dict[str, int]:
-        """Explicitly selected create_collection distribution knobs: only set
-        policy travels to the corpus and completion constructors, so unset
-        keeps the server-default creation."""
+        """Only explicitly set knobs, so unset keeps the server-default creation."""
         kwargs: dict[str, int] = {}
         if self.qdrant_shard_number is not None:
             kwargs["shard_number"] = self.qdrant_shard_number
@@ -860,10 +568,7 @@ class Settings(BaseSettings):
         return kwargs
 
     def qdrant_peer_endpoints(self) -> tuple[str, ...]:
-        """Parsed direct peer endpoints: comma-split, stripped, empties
-        dropped. Duplicates are kept — the placement gate refuses them as
-        a misconfiguration (duplicate peer identities) rather than
-        silently deduping one peer into several copies."""
+        """Comma-split, stripped, empties dropped; duplicates kept so the placement gate refuses."""
         if not self.qdrant_peer_urls:
             return ()
         return tuple(
@@ -872,7 +577,6 @@ class Settings(BaseSettings):
 
     def require_embed(self) -> tuple[str, str]:
         if self.embed_mode == "hash":
-            # Hash mode never contacts an embedding endpoint.
             raise RuntimeError("require_embed() is vLLM-only; hash mode embeds locally.")
         if not self.embed_base_url or not self.embed_model:
             raise RuntimeError(
@@ -888,10 +592,7 @@ class Settings(BaseSettings):
         return self.llm_model_reasoning
 
     def require_context_llm(self) -> tuple[str, str]:
-        """Fail fast for contextual ingest: a cheap chat model endpoint and
-        model name must be configured. Deliberately separate from the
-        reasoning-model knob — per-chunk gist generation is a short,
-        high-volume workload, not an answer."""
+        """Contextual ingest's cheap chat endpoint and model, separate from the reasoning model."""
         if not self.context_llm_base_url or not self.context_llm_model:
             raise RuntimeError(
                 "CONTEXT_LLM_BASE_URL and CONTEXT_LLM_MODEL must be set when "

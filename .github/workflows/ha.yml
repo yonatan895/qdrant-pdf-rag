@@ -37,17 +37,8 @@ jobs:
           python3 scripts/review_tooling.py profile --base "$BASE_SHA" --head "$EXECUTION_SHA"
           --out "$RUNNER_TEMP/dispatch-manifest.json" --github-output "$GITHUB_OUTPUT"
 
-  # Multi-peer placement/fault lane (tests/test_ha_cluster.py, `sh scripts/tools/run-task.sh qa:ha`):
-  # starts the pinned Qdrant image (images.txt) as a real three-peer cluster
-  # with separate storage and the checked-in production tuple (6 shards /
-  # RF 3 / W 2), then asserts actual per-shard placement, refusal of a
-  # false-HA RF1 corpus+control pair, degraded reads and healthy rejoin
-  # after stopping one peer, and exact point identity through survivors.
-  # Fail-closed like sim/load: missing docker, a skip, or zero passes must
-  # fail, not go green. Three containers on one runner prove distributed
-  # software behavior only — never independent-worker or site tolerance.
-  # Path-filtered (unrelated changes must not pay for the lane) and
-  # GitHub-only: air-gap GitLab runners cannot pull Docker Hub.
+  # Three Qdrant peers on one runner (tests/test_ha_cluster.py) prove distributed software
+  # behavior only, never site fault tolerance. GitHub-only: GitLab runners cannot pull Docker Hub.
   ha:
     needs: select
     if: >-
@@ -67,8 +58,6 @@ jobs:
           sh scripts/tools/install-task.sh
       - name: docker must be present (the lane raises without it — no docker must fail here)
         run: docker version
-      # Explicit preparation (verification never installs): the lane runs on
-      # the explicitly prepared .venv/bin/python.
       - run: python scripts/prepare_python.py --venv .venv --wheelhouse .tools/python-wheels/dev --connected --download-workers 8
         timeout-minutes: 4
       - run: sh scripts/tools/install-helm.sh

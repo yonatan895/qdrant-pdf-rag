@@ -1,13 +1,7 @@
-"""Test-only real-browser harness for the operator console.
+"""Test-only real-browser harness for the operator console (not shipped: ADR-0004).
 
-Drives an already-installed Chrome for Testing through its matching
-chromedriver over W3C WebDriver HTTP, using only `httpx`. Nothing is
-downloaded: the runtime comes from environment variables or the existing
-selenium-manager cache, and the suite skips (never passes) without one.
-Nothing here ships in the production image (ADR-0004).
-
-The page under test is the shipped `console.js` served by the real FastAPI
-app on a loopback uvicorn thread; only the LLM and retrieval are scripted.
+Drives an installed Chrome for Testing over W3C WebDriver with `httpx`; nothing is downloaded.
+The real app serves the shipped `console.js` on a loopback thread; LLM and retrieval are scripted.
 """
 
 from __future__ import annotations
@@ -40,11 +34,9 @@ def _major(path: Path) -> int:
 
 
 def find_runtime() -> tuple[str, str] | None:
-    """Return (chrome, chromedriver) or None.
+    """Return (chrome, chromedriver) or None; mismatched major versions are never paired.
 
-    CONSOLE_BROWSER_CHROME / CONSOLE_BROWSER_CHROMEDRIVER win. Otherwise the
-    newest chrome in the selenium-manager cache that has a chromedriver of
-    the same major version. Mismatched pairs are never used."""
+    CONSOLE_BROWSER_CHROME / CONSOLE_BROWSER_CHROMEDRIVER win, else the selenium-manager cache."""
     chrome = os.environ.get("CONSOLE_BROWSER_CHROME")
     driver = os.environ.get("CONSOLE_BROWSER_CHROMEDRIVER")
     if chrome or driver:
@@ -106,12 +98,9 @@ DEFAULT_SCRIPT: list[tuple[Any, ...]] = [
 
 
 class ScriptedLLM:
-    """Gateway-shaped streaming double with test-controlled timing.
-
-    Each request consumes one script of steps: ("token", text),
-    ("gate", name) blocks until the test calls `release(name)`,
-    ("fail",) raises mid-stream, ("done",) ends with the finish frame.
-    A script that simply ends yields EOF without a finish frame."""
+    """Gateway-shaped streaming double; each request consumes one script: ("token", text),
+    ("gate", name) blocks until `release(name)`, ("fail",) raises mid-stream, ("done",) sends
+    the finish frame; a script that just ends yields EOF without one."""
 
     def __init__(self) -> None:
         self.scripts: deque[list[tuple[Any, ...]]] = deque()
@@ -324,9 +313,7 @@ class Browser:
         raise AssertionError(f"timed out waiting for: {what or condition_js} (last={last!r}; page={self._ui_snapshot()})")
 
     def _ui_snapshot(self) -> Any:
-        """Bounded page state for a timed-out wait: which tab, its
-        visibility, the live status line and each assistant turn's state.
-        Synthetic test content only; never asserts."""
+        """Bounded page state for a timed-out wait's message; never asserts."""
         try:
             return self.eval(
                 "var s=document.getElementById('console-status');"

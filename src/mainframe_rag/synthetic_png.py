@@ -1,28 +1,8 @@
 # mypy: disallow_untyped_defs=True, disallow_untyped_calls=True, disallow_any_generics=True, warn_return_any=True, no_implicit_reexport=True, strict_equality=True, warn_unused_ignores=True
-"""Synthetic PNG images drawn with an original bitmap font.
-
-Two callers need images with known content and no dependency: the gateway
-probe's step-0 image (`scripts/probe_gateway.py --probe-image`, a per-run
-digit nonce a model must read back) and the answer eval's synthetic
-screenshots (text drawn into a terminal-like panel, so the transcript's
-character error rate can be computed against `rendered_text`). Images are
-generated at run time and never committed.
-
-Standard library only (`zlib`, `struct`): no Pillow, no font file, no
-licence. The 5x7 glyphs below are original to this repository; they copy no
-existing font's bitmaps. Coverage: digits, A-Z, space
-and `. , : ; - _ / ( ) ' " ? ! = + * # < > [ ] & % $ @`. Lowercase ASCII
-draws as uppercase; any other character draws as `?`.
-
-Layout: each character occupies a cell of `CELL_W` x `CELL_H` font pixels
-(the glyph in the top-left corner, then one blank column and two blank
-rows), every font pixel is `scale` x `scale` image pixels, and `margin`
-image pixels of background surround the text. So an image of `n` lines whose
-longest line has `c` characters is `2*margin + scale*CELL_W*c` pixels wide
-and `2*margin + scale*CELL_H*n` pixels high. Output is deterministic: the same
-arguments give the same pixels everywhere and the same bytes with the same
-zlib build (compressed bytes may differ between zlib builds, so compare
-decoded pixels, not a byte hash, across machines).
+"""Synthetic PNGs drawn with an original 5x7 bitmap font, stdlib only (no Pillow, no font
+file), for the gateway image probe and the answer eval's screenshots. Lowercase draws as
+uppercase, unknown characters as `?`. Size: `2*margin + scale*CELL_W*cols` by
+`2*margin + scale*CELL_H*lines`. Compressed bytes vary by zlib build: compare pixels.
 """
 
 from __future__ import annotations
@@ -112,9 +92,7 @@ GLYPHS: dict[str, tuple[tuple[bool, ...], ...]] = {
 
 
 def rendered_text(line: str) -> str:
-    """What `render_text_png` draws for `line`: lowercase ASCII as uppercase,
-    any character without a glyph as `?`. One output character per input
-    character, so a transcript can be scored against it."""
+    """What `render_text_png` draws for `line`, one character per input character."""
     out = []
     for char in line:
         upper = char.upper() if "a" <= char <= "z" else char
@@ -157,9 +135,7 @@ def render_text_png(
     bg: Color = (0, 0, 0),
     margin: int = 8,
 ) -> bytes:
-    """Draw `lines` (one text row each) as a PNG; see the module docstring
-    for the layout and the size formula. An empty list or empty lines still
-    give an image of at least one pixel."""
+    """Draw `lines` as a PNG (size in the module docstring); at least one pixel."""
     if scale < 1:
         raise ValueError("scale must be at least 1")
     if margin < 0:
@@ -171,7 +147,6 @@ def render_text_png(
     height = max(1, 2 * margin + scale * CELL_H * len(shown))
     blank = paper * width
     if cols == 0:
-        # Nothing to draw: background only.
         return encode_png(width, height, [blank] * height)
     side = paper * margin
     rows: list[bytes] = [blank] * margin

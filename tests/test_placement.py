@@ -1,11 +1,6 @@
-"""Replica-placement evaluation tests.
-
-Pure evaluation over synthetic observations plus script-level claim/exit
-tests with fake clients — no Qdrant needed. Every refused state pins its
-precise cause: a pending, under-replicated, stale, unreachable, remote-only,
-or unknown placement is never healthy, and the 6/3/2 owner decision is
-distinct from the explicit 1/1/1 non-HA profile.
-"""
+"""Replica-placement evaluation over synthetic observations, plus script-level claim/exit tests
+with fake clients (no Qdrant). The 6/3/2 owner decision is distinct from the explicit 1/1/1
+non-HA profile."""
 
 import argparse
 from dataclasses import replace
@@ -157,9 +152,8 @@ def _fleet(
     collection=COLLECTION,
     unreachable=(),
 ):
-    """Every shard on `copies` distinct peers; each peer's remote view names
-    exactly the shards the other peers hold (deduplication must never inflate
-    the observed copy count)."""
+    """Every shard on `copies` distinct peers; remote views name exactly the other peers' shards
+    (deduplication must never inflate the observed copy count)."""
     assignment = {peer: set() for peer in peers}
     if copies == len(peers):
         for peer in peers:
@@ -378,9 +372,8 @@ def _missing_everywhere(extra=None):
         "shard-count-disagrees", "shard-count-below-policy", "peer-outside-membership",
         "no-accepted-membership", "foreign-remote-reference", "unexpected-shard-id"])
 def test_collection_verdict_matrix(observations, state, needle, accepted):
-    """Every refused placement pins its precise cause: a pending, under-replicated,
-    stale, unreachable, remote-only or unknown placement is never healthy. Only a
-    peer's local report certifies a copy; a foreign topology is unverifiable."""
+    """A pending, under-replicated, stale, unreachable, remote-only or unknown placement is never
+    healthy; only a peer's local report certifies a copy."""
     built = observations()
     if observations is _one_peer_only:
         assert len(built[0].remote_shards) == 12  # the memory exists, but certifies nothing
@@ -728,8 +721,6 @@ def test_three_urls_reaching_one_peer_cannot_satisfy_rf3(capsys):
 
 
 def test_failed_member_cannot_be_replaced_by_a_foreign_endpoint(capsys):
-    """The lost member cannot be substituted by an endpoint outside the
-    cluster's own membership."""
     clients = _fleet_clients(unreachable=(303,))
     clients[PEER_URLS[2]] = _client(888)
     report, code = _verify(clients, _production_settings(), _args(production=True, peer_url=list(PEER_URLS)))
@@ -1067,9 +1058,8 @@ def test_replacement_peer_is_degraded_then_recovering_until_every_copy_is_active
 
 
 def test_interrupted_transfer_never_certifies_and_resumes_to_healthy():
-    """A transfer killed mid-way: while it is listed the pair is recovering;
-    once it vanishes with the target copy missing the shard is degraded (not
-    healthy and not unservable); only a completed copy returns healthy."""
+    """While listed the transfer is recovering; once it vanishes with the target copy missing the
+    shard is degraded (neither healthy nor unservable); only a completed copy is healthy."""
     base = _replacement_fleet()
     accepted = (101, 202, REPLACEMENT)
     in_flight = [

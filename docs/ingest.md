@@ -645,7 +645,7 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
   verify (count + per-point sha/rules/revision + recomputed digests);
   refreshes invalidate the revision's markers before deleting points, so a
   failed refresh leaves no valid completion and retries safely. Every other
-  revision a refresh deletes (its lineage revision, swept residue) loses its
+  revision a refresh deletes (its lineage revisions, swept residue) loses its
   markers with its points, under whichever `doc_id` recorded them
   (`delete_revision_completions`, issue #1005): no zero-point marker is left. Zero-chunk
   docs are an explicit `empty` outcome — never published, never skippable.
@@ -848,13 +848,23 @@ thread pool.
   source-revision keys. Publication currently hashes walked path strings in
   `corpus_fingerprint`, so physical build names can change with a mount path;
   this is a distinct identity and remains a #361/#391 design question.
-- **Refresh lineage rule:** a refresh replaces precisely the revision named
-  by inventory lineage (the path's previous `source_rev`, threaded from
-  the parent plan into the upsert stage), independent of the printed
-  `doc_id`: a same-path reissue that prints a new form number deletes the
-  lineage revision and its markers under the old `doc_id` before the upsert
-  (issue #1006), so the ordinary rerun cuts over. Committed coexisting revisions
-  are left alone — replacing one needs its lineage, otherwise the write
+- **Refresh lineage rule:** a refresh replaces precisely the revisions named
+  by inventory lineage (`inventory.refresh_lineage`, threaded from the parent
+  plan into the upsert stage), independent of the printed `doc_id`. A path's
+  lineage is its latest record's `source_rev` plus every revision an
+  `upserted`/`skipped` record of that path ever stamped. A failed, empty,
+  unreadable or dry latest record, or a republish after a hand alias rollback,
+  therefore never erases the revision the path last published. Cross-path
+  guard: a history revision is left out of the lineage when another path names
+  it in its records or walks its bytes in this run. Ledger lines are never
+  removed, so after a corpus relocation or a rename the old path strings keep
+  that claim, and a failed first attempt there still refuses as residue.
+  Recover by removing the build's `publish-<alias>.json` and rerunning with
+  `--retire-doc DOCID@OLDREV`, which the inventory approves. A same-path
+  reissue that prints a new form number deletes the lineage revision and its
+  markers under the old `doc_id` before the upsert (issue #1006), so the
+  ordinary rerun cuts over. Committed coexisting revisions are left alone —
+  replacing one needs its lineage, otherwise the write
   would be the overwrite bug. A revision is committed when one of its
   markers bound to this collection, or to the live generation the staging
   was cloned from, verifies against the stored points (issue #1004). A marker
@@ -1174,6 +1184,13 @@ thread pool.
   stored vectors are unchanged. Schema-1 and schema-2 builds stay servable
   without a catalog and nothing backfills one; an unfinished sealed schema-2
   candidate is refused as old-format, like an unsealed one.
+- **Refresh-lineage upgrade (one-time recovery):** a build that an older
+  release refused as unmarked residue after a changed document's failed, empty,
+  dry or rolled-back first attempt stays refused after the upgrade: its walked
+  revision is already complete in the recorded staging, so the run skips it
+  and never reaches the lineage delete. Remove that build's
+  `publish-<alias>.json` and rerun; the new build replaces the old revision
+  and cuts over.
 - **Fingerprint-format upgrade (one-time, fail-closed):** the pre-#391
   fingerprint omitted the operator revision and other re-embed-required
   fields, so it cannot be trusted for skip eligibility. Existing
@@ -1195,9 +1212,9 @@ thread pool.
   persistent tombstones before data deletion while retaining required controls.
   Counts, dimensions or elapsed cache TTL alone authorize neither operation.
   Data disposal of a named superseded build is the guarded command under
-  [data disposal](#data-disposal); it runs only as the module CLI on a host
-  with the ingest work volume (no site launcher yet), after the reader-aware
-  agent is deployed.
+  [data disposal](#data-disposal); at the site it runs through
+  `sh scripts/airgap/generations.sh dispose`, which proves the deployed
+  agent reader-aware, holds it at 0 replicas around the Job and restores it.
   Guarded administrative rollback remains separate L1 work. Do not delete
   retained pairs or their controls using the old manual GC recipe: a
   retained control collection, and every control collection that holds a
@@ -1272,12 +1289,17 @@ thread pool.
   `__completions` control collection (markers, manifest, receipt, catalog
   entries), its control build alias and a retirement tombstone stay, with no
   purge; the serving alias, the live pair, the sidecar and the inventory are
-  never touched. **Where it runs:** only as this module CLI, on a host that
-  mounts the ingest work volume (the inventory, the publish lock and the
-  sidecar) and holds the Qdrant writer key and every peer URL. There is no
-  site launcher: `scripts/airgap/generations.sh`, the chart and
-  `map_values.py` refuse the subcommand by name, and the launcher that stops
-  the agent, checks its image and runs the Job is separate work (#1373 PR 4).
+  never touched. **Where it runs:** at the site through
+  `sh scripts/airgap/generations.sh dispose`
+  ([deploy](deploy.md#generations-job)): the Job mounts the ingest work volume
+  (the inventory, the publish lock and the sidecar) with `--progress` fixed to
+  the ingest inventory, and holds the Qdrant writer key and every peer URL.
+  With `--execute` the launcher does the reader stop below itself and sets
+  `--readers-stopped`; the operator gives the build, `--plan-digest` and
+  `--recovery-ref`. The agent is held at 0 for the run and restored
+  afterwards: schedule it as a short serving outage
+  ([expected outage](deploy.md#data-disposal-launcher)). The module CLI on
+  a host that mounts the same volume remains the development path.
   **Reader awareness and deploy order:** the agent refuses a build with a
   `retiring` or `retired` tombstone (exact reads and source-listing cursors
   answer 404 unavailable, [error contract](agent.md#2-error-contract)), also
@@ -1286,10 +1308,18 @@ thread pool.
   code constant set together with that reader, never a flag, the environment
   or a file; `E_READERS_UNAWARE` otherwise). The constant describes the
   release that runs the command, not the agent that is deployed, so the
-  order is the operator's: (1) deploy this release's agent on every replica
-  and confirm the rollout is complete, (2) scale the agent to 0 and confirm
-  no pod is left, (3) run the dry run and then `--execute`, (4) scale the
-  agent back. An agent older than this release does not read tombstones
+  order is: (1) deploy this release's agent on every replica, (2) scale the
+  agent to 0 and confirm no pod is left, (3) run the dry run and then
+  `--execute`, (4) scale the agent back. The site launcher refuses (1) unless
+  the agent container of `deployment/rag-agent` is this release's agent image
+  by the registry digest it verified against the signed MANIFEST and every
+  running replica runs that digest, and does (2) to (4) itself
+  ([deploy](deploy.md#generations-job)); the launcher must therefore come
+  from the release the deployed agent runs. If the Job has not finished when
+  the launcher ends, it deletes the Job before (4): when the delete is
+  accepted but the Job's pod is not seen to stop within the bound, (4) runs
+  with a warning; when the delete request itself fails, the agent stays at 0
+  with its replica record and a rerun does (4) once the Job has ended. An agent older than this release does not read tombstones
   (observed 2026-11-28 on the pinned server with the cc6c5aaf agent): it
   still serves a `retiring` build whose two aliases are present, and answers
   503 instead of 404 for a `retired` one; search and answers on the live

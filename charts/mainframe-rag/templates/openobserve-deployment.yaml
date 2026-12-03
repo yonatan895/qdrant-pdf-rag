@@ -1,8 +1,4 @@
-{{/*
-OpenObserve OSS Deployment (ADR-0006), rendered only for the bundled backend
-(tracing on, empty endpoint). Local mode on one RWO block volume: one replica
-with Recreate (single writer). UID and volume group come from restricted-v2.
-*/}}
+{{/* OpenObserve (ADR-0006) in local mode on one RWO volume: one replica, Recreate (single writer). */}}
 {{- if include "mainframe-rag.openobserveEnabled" . }}
 apiVersion: apps/v1
 kind: Deployment

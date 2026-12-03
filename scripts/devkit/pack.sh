@@ -1,35 +1,18 @@
 #!/bin/sh
-# CONNECTED SIDE (#1118, ADR-0009 §8 "The kit"): pack the signed dev kit.
+# CONNECTED SIDE (ADR-0009 §8 "The kit"): pack the signed dev kit.
 #
 #   SNEAKERNET_SIGNING_KEY=<pem> sh scripts/devkit/pack.sh [--reuse-image DIR] [--license-rehearsal]
 #
-# Output: dist/mfr-devkit-<key>/, a directory of plain files. The transfer rule
-# forbids top-level archives and links, so the kit is never a tarball: the image
-# is an OCI layout directory (blobs/sha256/<hex>, NTFS-safe names), and every
-# other member is a regular file.
+# Output: dist/mfr-devkit-<key>/, plain files only (the transfer rule forbids archives and links):
+# image/ (OCI layout, NTFS-safe names), oras.exe + oras-LICENSE, oras (Linux), task-LICENSE,
+# bastion.template.yaml, devkit-windows.md, install.sh, image_manifest.py, issues.json, MANIFEST.txt,
+# sbom.json, THIRD-PARTY-NOTICES.txt, sneakernet-signing.pub, SHA256SUMS(.sig) and SHA256SUMS.sha256
+# (its first 16 hex are the separately published trust anchor).
 #
-#   image/                 the pinned dev workspace image (oras.exe and skopeo read it)
-#   oras.exe, oras-LICENSE the pinned Windows ORAS (scripts/tools/oras-windows-pin.txt)
-#   oras                   the pinned static Linux ORAS (oras-pin.txt), for the runbook fallback
-#   task-LICENSE           the licence of the image's pinned Task (task-pin.txt license-sha256)
-#   bastion.template.yaml  deploy/workspace/bastion.template.yaml
-#   devkit-windows.md      docs/runbooks/devkit-windows.md
-#   install.sh, image_manifest.py   the bastion verifier/installer and its OCI reader
-#   issues.json            the offline issue snapshot (scripts/devkit/snapshot-issues.txt)
-#   MANIFEST.txt, sbom.json, THIRD-PARTY-NOTICES.txt, sneakernet-signing.pub
-#   SHA256SUMS, SHA256SUMS.sig   every member above, signed like the release bundle
-#   SHA256SUMS.sha256      the fingerprint the Windows runbook checks with Get-FileHash;
-#                          its first 16 hex are the trust anchor published separately (B2)
-#
-# Refuses a stale or unpublished kit pin (D-8, devkit_key.py --check), and runs the kit licence
-# gate (license_inventory.py check --kit, docs/licensing.md#dev-kit) before any pull:
-# an unrecorded kit component, an open owner decision or an absent or stale kit
-# approval refuses the pack, whatever the key (MANIFEST license_gate: enforced). The
-# one exception, --license-rehearsal, needs CI_REHEARSAL=1 and no custodied key
-# (SNEAKERNET_KEY_TRUSTED): it records the open items and license_gate: rehearsal,
-# and install.sh refuses such a kit without --rehearsal. --reuse-image takes the image/
-# directory of an earlier kit with the same key instead of pulling: the snapshot-only
-# re-sign (D-9). Its digest must still equal the pin.
+# Refuses a stale or unpublished kit pin and runs the kit licence gate (docs/licensing.md#dev-kit)
+# before any pull. --license-rehearsal needs CI_REHEARSAL=1 and no custodied key
+# (SNEAKERNET_KEY_TRUSTED); install.sh refuses such a kit without --rehearsal. --reuse-image takes
+# an earlier kit's image/ with the same key (snapshot-only re-sign); its digest must equal the pin.
 
 . "$(dirname -- "$0")/../airgap/common.sh"
 
@@ -65,8 +48,7 @@ KEY=$(sed -n 's/^key: *//p' "$REPO_ROOT/scripts/tools/devkit-pin.txt")
 DIGEST=$(sed -n 's/^digest: *//p' "$REPO_ROOT/scripts/tools/devkit-pin.txt")
 printf '%s\n' "$DIGEST" | grep -Eqx 'sha256:[0-9a-f]{64}' || die "scripts/tools/devkit-pin.txt digest is malformed"
 
-# The kit's licence gate (docs/licensing.md#dev-kit, rules in the header) runs
-# before anything is pulled; its summary line goes into MANIFEST.
+# Its summary line goes into MANIFEST.
 if [ "$LICENSE_GATE" = rehearsal ]; then
     [ "${CI_REHEARSAL:-}" = 1 ] ||
         die "--license-rehearsal needs CI_REHEARSAL=1: it packs a CI rehearsal kit that install.sh refuses; pack a kit for the gap without it (docs/licensing.md#dev-kit)"

@@ -1,7 +1,5 @@
-"""OTel span tests. Hermetic: InMemorySpanExporter only — the
-OTLP exporter is faked at the tracing-module boundary, so no test ever
-opens a network connection. Spans are asserted on names, parent-child
-structure, and bounded attributes — never on timing values.
+"""OTel span tests. Hermetic: InMemorySpanExporter only, OTLP faked at the tracing-module
+boundary. Spans are asserted on names, parentage and bounded attributes, never on timing.
 """
 
 import asyncio
@@ -125,9 +123,7 @@ def _assert_root_join(events, root, request_id):
 def test_request_cancellation_or_failure_ends_root_once(
     terminal_telemetry, monkeypatch, mode, stage, route, stream
 ):
-    """A request cancelled before headers (admission or retrieval stage) or
-    failed in retrieval finishes exactly one SERVER root, and its terminal log
-    joins that root. Cancelled legs leave one client_disconnect observation."""
+    """The terminal log joins the root; cancelled legs leave one client_disconnect observation."""
 
     client, exporter, reader, events = terminal_telemetry
     path = (
@@ -1117,9 +1113,7 @@ def test_search_stage_tree_nl_with_rerank():
 
 
 def test_search_stage_tree_split_reports_paths_and_mode():
-    """rag.split_paths/mode are emitted (not just allowed) on
-    both twins — comparative NL splits 2/comparative with flags on,
-    flags-off stays 1/single."""
+    """Emitted, not just allowed, on both twins: comparative NL splits 2 with flags on, 1 off."""
 
     settings = Settings(
         comparative_split_enabled=True, diagnostic_dualpath_enabled=True, _env_file=None
@@ -1154,8 +1148,7 @@ def test_search_stage_tree_split_reports_paths_and_mode():
 
 
 def test_search_stage_tree_rerank_reports_bounded_alpha():
-    """rag.rerank_alpha is emitted (not just allowed) and bounded, on both
-    twins: rerank-enabled searches carry the Settings knob as a float."""
+    """Emitted, not just allowed, on both twins: the Settings knob as a float."""
 
     for fusion_alpha in (0.0, 0.25, 1.0):
         settings = Settings(
@@ -1203,8 +1196,6 @@ def test_search_stage_tree_trap_bypass():
 
 
 def test_async_search_stage_tree_matches_sync():
-    """Drift guard: identical span tree for both twins
-    on identical fakes — same names, same bypass attr, same parentage."""
     query = "IEA500I rejected"
     embedder = FakeEmbedder()
 
@@ -1322,10 +1313,8 @@ def _tracestate_of(ctx):
 
 @pytest.mark.parametrize("pad", [" ", "\t"])
 def test_parent_context_bounds_oversized_tracestate(pad):
-    """GHSA-xcq7-p3pf-p88h: opentelemetry-api 1.44.0 TraceState.from_header is
-    O(N^2) on a whitespace run. Measured unguarded with a 16 KiB value:
-    ~0.12 s (spaces), ~0.16 s (tabs), per request, on the event loop. The
-    oversized value is dropped before extraction; the trace id still joins."""
+    """GHSA-xcq7-p3pf-p88h: opentelemetry-api 1.44.0 TraceState.from_header is O(N^2) on
+    whitespace (~0.15 s per 16 KiB request on the event loop); dropped before extraction."""
     start = time.perf_counter()
     ctx = tracing_mod.parent_context(
         {"traceparent": _traceparent(), "tracestate": pad * 16384}
@@ -1337,10 +1326,8 @@ def test_parent_context_bounds_oversized_tracestate(pad):
 
 
 def test_parent_context_pathological_traceparent_starts_root_quickly():
-    """GHSA-mf5v-w3w3-f6cg: opentelemetry-api <1.45.2 matched traceparent with
-    `(-.*)?[ \\t]*$`, quadratic when a trailing field is followed by a newline
-    and more text. Measured on 1.45.1 at 100,000 spaces: ~16 s; on 1.45.2
-    (512-character cap before the regex): under 1 ms. A new root, quickly."""
+    """GHSA-mf5v-w3w3-f6cg: opentelemetry-api <1.45.2 parses a trailing field plus newline
+    quadratically (~16 s at 100,000 spaces on 1.45.1): a new root, quickly."""
     value = _traceparent() + "-" + " " * 100_000 + "\nx"
     start = time.perf_counter()
     ctx = tracing_mod.parent_context({"traceparent": value})
@@ -1432,8 +1419,7 @@ def test_bearer_headers_carry_traceparent_only_inside_span_and_trim_key():
 
 
 def test_search_root_covers_length_rejection(client):
-    """The SERVER span starts before the fail-fast gates, so a
-    422 rejection is covered by the trace and ends unset (client fault)."""
+    """The SERVER span starts before the fail-fast gates; a 422 ends unset (client fault)."""
     c, exporter = client
     resp = c.post("/v1/search", json={"query": "Q" * 2001})
     assert resp.status_code == 422

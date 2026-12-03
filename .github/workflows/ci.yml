@@ -8,10 +8,8 @@ on:
 permissions:
   contents: read
 
-# PR runs: one per ref, superseded runs cancelled. Schedule and dispatch runs on
-# main share one group (`ci-main`) that never cancels a running job: one main
-# run in flight, the newest pending one wins, so they queue behind PR feedback.
-# A dispatch on another branch gets its own per-ref group.
+# PR runs: one per ref, superseded runs cancelled. Main schedule/dispatch runs share
+# `ci-main`, which never cancels: one in flight, the newest pending one wins.
 concurrency:
   group: ${{ github.ref == 'refs/heads/main' && 'ci-main' || format('ci-{0}', github.ref) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -81,8 +79,7 @@ jobs:
           path: ${{ runner.temp }}/evidence-lint
           if-no-files-found: error
 
-  # Unit gate: hygiene (no PDFs in git) + hermetic pytest. The simulation
-  # tier is deselected via pyproject addopts, so this job never needs docker.
+  # The simulation tier is deselected via pyproject addopts, so this job never needs docker.
   unit:
     needs: select
     if: contains(fromJSON(needs.select.outputs.lanes), 'unit_tests')
@@ -211,13 +208,9 @@ jobs:
           path: ${{ runner.temp }}/critical-hazards
           if-no-files-found: error
 
-  # Simulation tier (marker 'integration'): real PDFs -> real ingest -> a real
-  # Qdrant server (the images.txt pin, auto-started docker container) -> agent
-  # endpoints over the real app, with the deterministic mock model. BM25 weights
-  # are fetched and verified against the in-repo sha256 manifest so the
-  # vLLM-shaped prod-embed variant runs instead of skipping. Fail-closed:
-  # missing docker, a skip, or zero passes fails. The load tier runs only in
-  # load.yml, so its absolute concurrency contracts are asserted exactly once.
+  # Real PDFs -> real ingest -> real Qdrant (images.txt pin) -> agent, with the mock model.
+  # BM25 weights are fetched and sha256-verified so the prod-embed variant runs instead of skipping.
+  # Fail-closed: missing docker, a skip, or zero passes fails. Load tier runs only in load.yml.
   sim:
     needs: select
     if: contains(fromJSON(needs.select.outputs.lanes), 'simulation')
@@ -287,11 +280,8 @@ jobs:
           path: ${{ runner.temp }}/evidence-sim
           if-no-files-found: error
 
-  # Retrieval evaluation gate: runs in hash mode against scripts/qdrant_sim.py
-  # using an original synthetic corpus generated at runtime (CPU-only).
-  # Compares against evals/baseline.json and posts a delta table comment on PRs.
-  # Produces native evidence for both gate_l1 and eval_retrieval so
-  # retrieval/rule PRs run gate_l1.py once instead of twice in parallel.
+  # Hash mode against scripts/qdrant_sim.py on a runtime-generated synthetic corpus. Produces
+  # evidence for both gate_l1 and eval_retrieval so gate_l1.py runs once, not twice.
   gate-l1:
     needs: select
     if: contains(fromJSON(needs.select.outputs.lanes), 'gate_l1') || contains(fromJSON(needs.select.outputs.lanes), 'eval_retrieval')
@@ -369,10 +359,8 @@ jobs:
           path: ${{ runner.temp }}/evidence-gate-l1
           if-no-files-found: error
 
-  # Runner-image canary. Every other job pins ubuntu-26.04;
-  # this one alone follows ubuntu-latest, so the next image move shows up here
-  # before the pin moves. Non-blocking: continue-on-error, no evidence artifact,
-  # not an acceptance producer. `runner-canary` must never be a required check.
+  # Follows ubuntu-latest (every other job pins ubuntu-26.04) so an image move shows up first.
+  # Non-blocking: `runner-canary` must never be a required check.
   runner-canary:
     needs: select
     if: contains(fromJSON(needs.select.outputs.lanes), 'unit_tests')
