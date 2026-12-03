@@ -26,7 +26,7 @@ def _plan_step(stdout: str, stage: str) -> str:
     """The documented `[plan] N. <stage>:` line, matched exactly.
 
     A checkout path or argument that merely contains the stage word (e.g.
-    `.../989-uvicorn-json-logs/...`) is never selected as that step."""
+    `.../uvicorn-json-logs/...`) is never selected as that step."""
     matches = [
         line for line in stdout.splitlines()
         if (m := _PLAN_STEP.match(line)) and m.group("stage") == stage
@@ -65,7 +65,7 @@ def test_dryrun_plan_orders_stages():
 
 
 def test_plan_step_matcher_ignores_stage_words_in_paths_and_arguments():
-    """#588: selecting a step by substring mistakes a checkout path or argument
+    """Selecting a step by substring mistakes a checkout path or argument
     for the label. Only the `[plan] N. <stage>:` prefix may select a line."""
     stdout = (
         "[plan] 1. backends: check http://127.0.0.1:8000/v1/models "
@@ -374,7 +374,7 @@ def test_two_backend_live_path_preserves_flag_after_gateway_handoff(tmp_path):
 
 
 def test_site_shape_probe_failure_stops_before_ingest_with_the_quality_guard(tmp_path):
-    """#1195 review B3: the site shape is a candidate venue for plumbing only.
+    """The site shape is a candidate venue for plumbing only.
     A probe failure (the likely unsupported reasoning_effort) must stop the
     stack before ingest or the agent, with the fixed quality-venue message."""
     result, calls = _live(
@@ -423,7 +423,7 @@ _LOCAL_8GB_BUDGET = {"LLM_MAX_MODEL_LEN": "4096", "LLM_RESERVED_OUTPUT_TOKENS": 
      {key: ("32768" if key == "LLM_MAX_MODEL_LEN" else "") for key in _BUDGET_KEYS}),
 ])
 def test_local_lane_budget_is_pinned_unless_the_window_is_declared(tmp_path, caller, expected):
-    """#777: application defaults are sized for a 32k Qwen3.8-27B window; the
+    """Application defaults are sized for a 32k Qwen3.8-27B window; the
     agent the local stack starts must never price that against the 4k local
     vLLM lane, while a caller that declares the served window keeps them."""
     result, calls = _live(
@@ -435,7 +435,7 @@ def test_local_lane_budget_is_pinned_unless_the_window_is_declared(tmp_path, cal
     assert dict(line.split('=', 1) for line in calls) == expected
 
 
-# --- Local ingest host-RAM budget (issue #580) -------------------------------
+# --- Local ingest host-RAM budget -------------------------------------------
 
 _INGEST_VARS = (
     "INGEST_WORKERS",
