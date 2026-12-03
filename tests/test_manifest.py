@@ -100,7 +100,8 @@ def test_write_run_manifest_uses_settings_key_and_never_records_it(tmp_path, mon
 
 
 def test_write_run_manifest_appends_valid_json(tmp_path, monkeypatch):
-    """With Qdrant unreachable the manifest is still written: version "unknown", no snapshot id."""
+    """With every Qdrant GET answering 404 the manifest is still written: version "unknown",
+    no snapshot id."""
 
     def not_found(url, timeout=3.0):
         return SimpleNamespace(status_code=404, json=dict)

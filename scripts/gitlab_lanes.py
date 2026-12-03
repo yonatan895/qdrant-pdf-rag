@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Write the GitLab child pipeline for a branch pipeline's selected lanes (GH#1118 F11).
+"""Write the GitLab child pipeline for a branch pipeline's selected lanes.
 
 The `select` job in .gitlab-ci.yml runs `scripts/review_tooling.py profile`,
 the fail-closed classifier GitHub's `select` job runs, and passes its manifest

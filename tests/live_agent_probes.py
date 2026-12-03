@@ -36,6 +36,11 @@ ROOT = Path(__file__).resolve().parents[1]
 QUERY = "IEA500I operator message"
 CANCEL_QUERY = "IEA500I native-cancel-probe"
 CITATION_ONLY_QUERY = "IEA500I citation-only-probe"
+# Root-span columns the disconnect probe reads from OpenObserve.
+_ROOT_FIELDS = frozenset({
+    "trace_id", "duration", "reference_parent_span_id", "rag_stream_aborted", "http_request_id",
+    "span_id",
+})
 
 
 @pytest.fixture(scope="module")
@@ -364,7 +369,9 @@ def test_live_agent_disconnect_closes_upstream_then_next_request(
                         "from": 0, "size": 10}},
                 )
                 roots = response.json().get("hits", []) if response.status_code == 200 else []
-                if roots:
+                # A search racing ingestion can return the row before a column new to the stream
+                # (here rag_stream_aborted on its first appearance): wait for every field read below.
+                if roots and all(root.keys() >= _ROOT_FIELDS for root in roots):
                     break
                 assert time.monotonic() < deadline, "cancelled request root never finished"
                 time.sleep(0.2)

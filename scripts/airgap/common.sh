@@ -14,7 +14,8 @@ _OPERATOR_ENV_KEYS="$OPERATOR_ENV_KEYS"
 _RETIRED_ENV_KEYS="JAEGER_ENABLED JAEGER_QUERY_URL OPENSHIFT_NAMESPACE REGISTRY_INTERNAL VLLM_BASE_URL"
 # Process-env-only opt-ins (CI_REHEARSAL, AIRGAP_UNVERIFIED_CHECKOUT, gap stage
 # declarations): the operator file travels to the gap and is copied between
-# workspaces, so readonly before sourcing makes a file assignment abort the shell.
+# workspaces, so their process values are captured readonly here and restored
+# after sourcing; the file's own assignments are discarded (a readonly GAP_* is refused).
 readonly _CI_REHEARSAL_PROCESS_ENV="${CI_REHEARSAL:-}"
 readonly _AIRGAP_UNVERIFIED_CHECKOUT_PROCESS_ENV="${AIRGAP_UNVERIFIED_CHECKOUT:-}"
 readonly _GAP_PROMOTE_IDENTITY_PROCESS_ENV="${GAP_PROMOTE_IDENTITY:-}"
@@ -273,7 +274,8 @@ check_secret_name() {
 
 # map_values.py observability() owns these decisions, so shell gates and chart
 # agree. Sets OTEL_ENDPOINT_RESOLVED (empty = bundled or off), OTEL_TRACING_ENABLED,
-# OTEL_BUNDLED (1 = chart OpenObserve + otelcol), SERVICEMONITOR_DEPLOY (1/0).
+# OTEL_BUNDLED (1 = chart OpenObserve), OTEL_COLLECTOR (1 = bundled and METRICS_ENABLED),
+# SERVICEMONITOR_DEPLOY (1/0).
 resolve_observability() {
     command -v python3 >/dev/null 2>&1 || die "python3 is required for observability decisions"
     export OTEL_EXPORTER_OTLP_ENDPOINT SERVICEMONITOR_ENABLED METRICS_ENABLED
@@ -286,7 +288,8 @@ resolve_observability() {
 
 # Trace query for airgap:smoke (ADR-0006): bundled tracing defaults to in-cluster
 # OpenObserve, credentials read from Secret openobserve-credentials at call time
-# (never printed or on argv); explicit TRACE_QUERY_* win. Needs $KC.
+# (never printed or on argv, not read in dry-run); an explicit TRACE_QUERY_URL wins,
+# explicit credentials only as a user and password pair. Needs $KC.
 _read_oo_secret_key() {
     _oo_b64=$($KC -n "$NAMESPACE" get secret openobserve-credentials \
         -o "jsonpath={.data['$1']}" 2>/dev/null) || return 1
@@ -405,8 +408,8 @@ find_manifest() {
     fi
 }
 
-# IMAGE_SHA must equal the packed MANIFEST sha (deploy/ingest; silent on
-# success, skipped in dry-run). validate.sh and load.sh keep their own variants.
+# IMAGE_SHA must equal the packed MANIFEST sha (deploy/ingest/generations; silent
+# on success, skipped without $MANIFEST or in dry-run). validate.sh and load.sh keep their own variants.
 check_manifest_sha() {
     if [ -n "${MANIFEST:-}" ] && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
         packed_sha=$(awk '/^sha: /{print $2}' "$MANIFEST")
@@ -614,7 +617,9 @@ _guard_git() {
 # Executing-checkout identity (docs/deploy.md §4): outside dry-run, a verified
 # packed MANIFEST, HEAD at its sha and no tracked change, incl. index-flag-hidden
 # files (an edited script would run under the release claim). IMAGE_SHA alone
-# proves nothing. Dry-run and the connected opt-out only print a notice.
+# proves nothing. Dry-run only prints a notice. The connected opt-out (with
+# CI_REHEARSAL=1) skips verification only without a MANIFEST; with one, the chain
+# (anchor optional), HEAD and tree checks still run.
 check_checkout_sha() {
     if [ "${AIRGAP_DRYRUN:-0}" = "1" ]; then
         echo "Notice: dry-run — checkout not release-verified" >&2; return 0
@@ -891,7 +896,8 @@ check_ingest_qdrant_key() {
     unset _qdrant_block
 }
 
-# Third-party pin from images.txt (digest when recorded). $1 = needle. pack.sh only.
+# Third-party pin from images.txt (digest when recorded). $1 = needle. pack.sh and
+# the oauth-proxy/Open WebUI pin checks.
 pin_from_images_txt() {
     _pin_needle=$1
     _pin_ref=""
@@ -941,7 +947,7 @@ pin_recorded() {
 # Optional strict anchor: when any is configured, the bundled pub must equal
 # its MANIFEST origin's anchor byte for byte; else TOFU (binds the members,
 # cannot prove the signer). $1 = artifact dir; $2 = origin, else read here
-# (missing = upstream; check_checkout_sha refuses that later). bootstrap.sh
+# (missing = upstream; check_checkout_sha refuses that later outside the connected opt-out). bootstrap.sh
 # keeps an inline twin: it verifies before any clone exists.
 check_trusted_pub() {
     _tp_any=""
@@ -988,8 +994,8 @@ check_gateway_ca() {
     unset _ca_bundle
 }
 
-# One generated-values boundary for deploy and ingest: only declared non-secret
-# inputs go to the mapper, never shell-templated into Kubernetes YAML.
+# One generated-values boundary (deploy, ingest, generations): the mapper reads only
+# declared non-secret inputs; nothing is shell-templated into Kubernetes YAML.
 map_app_values() {
     command -v python3 >/dev/null 2>&1 || die "python3 is required for Helm release values"
     command -v helm >/dev/null 2>&1 || die "helm is required on the air-gap bastion"
@@ -1033,7 +1039,8 @@ require_gateway_secret_keys() {
 }
 
 # ---- Optional console Route (ADR-0004) --------------------------------------
-# The only external ingress, always OAuth-protected; validate.sh and deploy.sh
+# Always OAuth-protected (rag-openwebui is the other external Route, checked below);
+# validate.sh and deploy.sh
 # share these checks. Nothing here prints Secret or certificate material.
 
 # Strict AGENT_ROUTE: an invalid spelling fails before mutation instead of
@@ -1294,8 +1301,8 @@ fetch_route_destination_ca() {
     grep -q -- '-----BEGIN CERTIFICATE-----' "$1" || die "namespace service CA (ConfigMap openshift-service-ca.crt key service-ca.crt) is empty or not a PEM certificate bundle"
 }
 
-# Pre-mutation Route inventory, $1 = enabled|disabled: refuse any Route but the
-# chart-owned rag-agent/rag-openwebui ones. Sets OWNED_ROUTE_PRESENT and, given
+# Pre-mutation Route inventory, $1 = enabled|disabled: refuse any non-owned Route
+# backing a protected Service (agent, Qdrant, rag-feedback, rag-openwebui). Sets OWNED_ROUTE_PRESENT and, given
 # the service CA in $2/$3, OWNED_ROUTE_INCOMPATIBLE/OPENWEBUI_ROUTE_INCOMPATIBLE.
 # Routes that cannot be listed cannot prove no public path: fail closed.
 check_route_exposure() {
@@ -1439,7 +1446,8 @@ provision_openwebui_pipe() {
 }
 
 # Converge shared prompt templates (chat `/` commands) via the hash-checked
-# installer after the Pipe, same admin key on stdin. A stale mount is refused and
+# installer after the Pipe (whose mount wait covers prompts.json and this installer),
+# same admin key on stdin. A stale mount is refused and
 # an absent one fails the exec; nothing changes and a re-run converges.
 provision_openwebui_prompts() {
     [ "${AIRGAP_DRYRUN:-0}" != "1" ] || { echo "[dryrun] shared prompts would be converged in Open WebUI"; return 0; }

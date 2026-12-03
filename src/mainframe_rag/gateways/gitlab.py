@@ -194,7 +194,7 @@ def backend_from_config(config: GatewayConfig) -> GitLabBackend:
 
 class GitLabTokenProvider(Protocol):
     """Which GitLab token serves a verified caller; a per-user provider (ADR-0010 TD4)
-    can replace the static one without touching anything else."""
+    can replace the static one without touching the tools, the client or the caller check."""
 
     async def token_for(self, principal: Principal) -> str: ...
 
@@ -365,7 +365,7 @@ def _about(size: int) -> str:
 
 
 def _redact_keys(data: bytes, start: int, keys: Sequence[tuple[int, int | None]]) -> bytes:
-    """A key open at the end runs to the end of `data`, short of the last newline."""
+    """A key open at the end runs to the end of `data`, short of a trailing newline."""
     out = bytearray()
     pos = 0
     for key_start, key_end in keys:
@@ -386,7 +386,9 @@ def _plain(data: bytes) -> str:
 
 
 def _carry_free_start(before: bytes, data: bytes, *, more_before: bool) -> int:
-    """First line start in `data` no clean_text match can run into from `before` (or `len(data)`)."""
+    """First line start in `data` no clean_text match can run into from the text before
+    it (`before`, then earlier lines), or `len(data)`. With only blank text known before
+    it, a line start is unsafe when `more_before` (the stream went on further back)."""
     context = _plain(before).rstrip()[-KEY_CARRY_CHARS:]
     pos = 0
     while pos < len(data):

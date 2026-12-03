@@ -80,7 +80,7 @@ class AnswerRecord(BaseModel):
 
 class Rating(BaseModel):
     """One human rating of a recorded answer. No rater identity: attribution
-    waits for proven header provenance (PR B), so an extra field is refused."""
+    waits for proven header provenance, so an extra field is refused."""
 
     model_config = ConfigDict(extra="forbid")
 

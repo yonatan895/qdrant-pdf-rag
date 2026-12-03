@@ -1,5 +1,5 @@
 """Representation enforcement (ingest preflight + serving): same-dimension vectors of a
-different representation never silently mix. Hash mode throughout (the gate is mode-agnostic).
+different representation never silently mix. Hash mode except the vllm revision-attestation cases.
 """
 
 from __future__ import annotations

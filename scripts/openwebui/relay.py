@@ -1,8 +1,8 @@
-"""Host TCP relay for the Open WebUI dev environment (#1070, from #1073). Dev only, stdlib.
+"""Host TCP relay for the Open WebUI dev environment. Dev only, stdlib.
 
 
-The local agent listens on 127.0.0.1 only, which a Kind pod cannot reach; this forwards
-each connection from the Kind gateway address unchanged. Only --allow peers may connect.
+The local agent listens on 127.0.0.1 only, which a Kind pod cannot reach; this listens on the
+Kind network gateway address and forwards each connection unchanged. Only --allow peers may connect.
 No idle timeout: an answer may think for minutes with no bytes on the wire.
 """
 from __future__ import annotations

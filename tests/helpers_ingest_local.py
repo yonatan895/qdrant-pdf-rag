@@ -1,6 +1,6 @@
 """Shared builders and point-store doubles for the ingest unit suites.
 
-Behavior pins stay in call arguments, never subclasses (docs/testing.md#shared-doubles).
+Behavior pins stay in call arguments, never subclasses (docs/testing.md#shared-doubles-share-builders-pin-behavior).
 """
 
 from __future__ import annotations

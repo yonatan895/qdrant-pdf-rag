@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Dev kit key (#1118, ADR-0009 §8): one SHA-256 over the dev workspace image's inputs.
+"""Dev kit key (ADR-0009 §8): one SHA-256 over the dev workspace image's inputs.
 
 The key names the dev workspace image (`qdrant-pdf-rag-devkit:<key>`) and its kit
 (`mfr-devkit-<key>`). It covers a fixed, ordered list of upstream-owned pin files, the

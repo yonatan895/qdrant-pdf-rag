@@ -20,6 +20,7 @@ from scripts.ci_evidence import junit_bytes
 from scripts.unit_evidence import validate as validate_unit_coverage
 
 LIMIT = 16 * 1024 * 1024
+# Caps decompressed members and their parsed JSON; downloads and archives stay under LIMIT.
 # Unit evidence lists every test id per shard and grows with the suite (~18.7 MiB/shard at ~10.6k tests).
 MEMBER_LIMIT = 64 * 1024 * 1024
 
@@ -132,7 +133,8 @@ def validate_hazard_report(report: dict[str, Any], execution: str, policy: dict[
     catalogue_bytes = policy['catalogue']
     approved_bytes = policy.get('approved_catalogue', catalogue_bytes)
     if approved_bytes != catalogue_bytes:
-        # Recheck the structural boundary before consuming candidate data.
+        # The caller's decision validation establishes trust; recheck the structural boundary
+        # before consuming candidate data.
         from scripts.verifier_approval import allowed_anchor_change
 
         allowed_anchor_change(approved_bytes, catalogue_bytes)

@@ -6,8 +6,8 @@
 #
 # up          images, agent-up, cluster, deploy, relay, provision, urls (heavy lock held)
 # images      build the derived Open WebUI image; check the pinned Dex, nginx and Kind node images
-# agent-up    local lane as systemd --user units owui-hands-on-*: vLLM 8000/8001, Qdrant 6342,
-#             gateway 4000, agent 127.0.0.1:8080, reranker off
+# agent-up    local lane: systemd --user units owui-hands-on-* (vLLM 8000/8001, gateway 4000,
+#             agent 127.0.0.1:8080, reranker off) and a docker Qdrant container on 6342
 # cluster     create Kind cluster $KIND_NAME (127.0.0.1:443 and :5556), CoreDNS dex.localhost -> Dex
 # deploy      CA and certificates, Dex users, render and apply the chart, Pipe and Kind stand-ins
 # relay       host relay (Kind gateway -> 127.0.0.1:$LOCAL_AGENT_PORT), no idle timeout
@@ -558,7 +558,8 @@ ready() {
 }
 
 down() {
-    # cluster.created is the only ownership proof: remove it only after docker confirms the node is gone.
+    # cluster.created is the only ownership proof: remove it only after a successful delete or
+    # after docker confirms the node container is gone.
     kept="kept $STATE/cluster.created; retry down"
     clusters=$("$KIND_BIN" get clusters 2>/dev/null) || die "kind get clusters failed; $kept"
     if printf '%s\n' "$clusters" | grep -qx "$KIND_NAME"; then

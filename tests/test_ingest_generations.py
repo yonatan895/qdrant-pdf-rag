@@ -274,7 +274,7 @@ def _execute(store, tmp_path, *builds, extra=()):
     args = ["dispose-snapshots", "--progress", str(progress(tmp_path))]
     for b in builds:
         args += ["--build-id", b]
-    return run(store, tmp_path, *args, "--execute", "--recovery-ref", "CHG-1373", *extra)
+    return run(store, tmp_path, *args, "--execute", "--recovery-ref", "CHG-0001", *extra)
 
 
 def test_execute_deletes_only_the_named_retained_snapshots_on_every_peer(tmp_path):
@@ -294,7 +294,7 @@ def test_execute_deletes_only_the_named_retained_snapshots_on_every_peer(tmp_pat
     assert build_aliases(ALIAS, G1)[0] in store.aliases
     events = [json.loads(line) for line in gen.disposal_record_path(progress(tmp_path), ALIAS).read_text().splitlines()]
     assert [e["event"] for e in events] == ["planned", *["deleting", "deleted"] * 4, "done"]
-    assert events[0]["recovery_ref"] == "CHG-1373"
+    assert events[0]["recovery_ref"] == "CHG-0001"
     # Four data snapshots (1000 + 2000 on peer 0, 1001, 1002) go; the 7-byte control
     # snapshot on peer 1 is never planned or deleted, and is reported.
     control = P1 + "__completions"

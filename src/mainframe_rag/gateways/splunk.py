@@ -55,7 +55,7 @@ SPLUNK_MAX_EVENTS: Final = 1000
 
 # Splunk's run-query fails a search past one minute, so the backend timeout stays
 # below 60 s and under the tool deadline. All searches share the token user's
-# `srchJobsQuota` (3 by default): 3 in flight gateway-wide, 60/min per pod (ADR-0015 D10).
+# `srchJobsQuota` (3 by default): 3 in flight and 60/min across callers, per pod (ADR-0015 D10).
 LIMIT_DEFAULTS: Final = {"tool_timeout_s": 60.0, "max_concurrent_total": 3, "rate_per_minute_total": 60}
 # Bearer mode: every Open WebUI user is the one caller `service:openwebui`, so
 # per-caller limits are instance-wide, sized to the same quota.
@@ -82,8 +82,9 @@ PARAM_TYPES: Final = ("identifier", "enum", "integer", "index")
 RESULT_SOURCES: Final = ("auto", "structured", "text_json", "text")
 
 # Template lint (ADR-0015 D3): only the gateway writes the index clause and time
-# bounds, so a template may not name them (any case, operator or quoting); subsearches,
-# non-macro backticks and the commands below are refused. The token user's role is the boundary.
+# bounds, so a template may not name them (any case or quoting; =, !=, <, >, :: or IN);
+# subsearches, backticks other than allowlisted macro calls and the commands below are
+# refused. The token user's role is the boundary.
 _TIME_OR_INDEX_RE: Final = re.compile(
     r"(?i)(?<![A-Za-z0-9_.])(?:index|earliest|latest|_index_earliest|_index_latest"
     r"|starttime|endtime|starttimeu|endtimeu|timeformat|searchtimespan[a-z]*"

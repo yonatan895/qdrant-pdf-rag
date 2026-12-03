@@ -1,6 +1,9 @@
 # ADR-0004: Operator Console & Multi-Turn Chat Architecture (FastAPI + HTMX + OpenShift OAuth-Proxy)
 
-- **Status:** accepted
+- **Status:** superseded by [ADR-0018](0018-retire-operator-console.md) (accepted 2026-12-03),
+  which retires the console. The console rules below describe the tree until
+  ADR-0018's removal steps ship; the rules that do not depend on the console
+  are carried forward there ("Rules carried forward from ADR-0004").
 - **Context:** Mainframe systems operators and systems programmers require an
   interactive conversational console to diagnose abends (e.g. S0C4, S0C7, IEC141I),
   analyze JES spool and syslog dumps, validate JCL/REXX syntax, execute multi-turn

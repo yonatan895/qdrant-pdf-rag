@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Gap orchestration VM for the dev kit's agents (#1172; owner doc: docs/agents-vm.md).
+"""Gap orchestration VM for the dev kit's agents (owner doc: docs/agents-vm.md).
 
 Standard library only, on the VM's python3 (3.9+). Values come from the private site env
 file (default /etc/mfr-agents/site.env: KEY=VALUE, never executed, refused inside a git tree).
@@ -218,7 +218,7 @@ def agents_uid(site: Site, uid: int | None) -> int:
 def render_nft(site: Site, uid: int) -> str:
     if uid == 0:
         raise Refused("the agents user must not be root")
-    lines = [f"# Egress fence for the agents user (uid {uid}), #1172 primary layer.",
+    lines = [f"# Egress fence for the agents user (uid {uid}), primary layer.",
              f"# Rendered by scripts/devkit/agents_vm.py from a site env file (sha256 {site.digest}).",
              "# Re-render instead of editing. Loading it replaces the whole table.",
              f"table inet {NFT_TABLE}", f"delete table inet {NFT_TABLE}", f"table inet {NFT_TABLE} {{"]
@@ -254,7 +254,7 @@ def render_nft(site: Site, uid: int) -> str:
 
 def render_dropin(site: Site, uid: int) -> str:
     allowed = " ".join(str(n) for n in site.dns + site.gitlab + site.litellm)
-    lines = [f"# Egress fence for the agents user (uid {uid}), #1172 second layer: cgroup/eBPF",
+    lines = [f"# Egress fence for the agents user (uid {uid}), second layer: cgroup/eBPF",
              "# filtering for every process in the user's slice, Podman's libpod scopes included.",
              f"# Rendered by scripts/devkit/agents_vm.py from a site env file (sha256 {site.digest}).",
              "# localhost: this filter applies in every network namespace of the slice, so without it",
@@ -494,7 +494,7 @@ def proof(site: Site, fence_off: bool, where: str) -> tuple[int, dict]:
     places = ("host", "container") if where == "both" else (where,)
     runs: dict[str, dict] = {}
     record: dict[str, object] = {
-        "issue": "#1172", "mode": "fence-off" if fence_off else "fenced", "user": me,
+        "mode": "fence-off" if fence_off else "fenced", "user": me,
         "site_env_sha256": site.digest, "image": site.image, "image_digest": site.image_digest,
         "time": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "runs": runs}
     failed = False

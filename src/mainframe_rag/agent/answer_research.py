@@ -176,8 +176,8 @@ def build_plan_messages(
     hits: Sequence[SearchHit],
     settings: Settings,
 ) -> list[ChatMessage]:
-    """Planning prompt from searched texts and excerpt heads only (no history, images,
-    transcriptions or Splunk context); excerpts are delimited as untrusted data."""
+    """Planning prompt from searched texts (image reads included) and excerpt heads only (no
+    history, image bytes or Splunk context); excerpts are delimited as untrusted data."""
     shown = _usable_hits(hits)[: settings.research_plan_max_excerpts]
     excerpt_blocks = "\n\n".join(
         f"[{index}] {_clip(hit.cite, PLAN_LABEL_CHARS)} | {_clip(hit.heading, PLAN_LABEL_CHARS)}\n"

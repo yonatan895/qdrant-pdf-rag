@@ -2,7 +2,8 @@
 """Mechanical verification of golden-set expectations against a live collection.
 
 FAIL (nonzero exit): expectations or traps that do not match the real Qdrant payload, duplicate queries.
-WARN (escalated by --strict): missing metadata, weak traps, stratification below corpus targets.
+WARN: missing id/query_class/source, weak traps, abstain rows without a trap or note. --strict also fails
+missing id/query_class/source and stratification below corpus targets (under 150 rows, an empty class).
 """
 
 from __future__ import annotations
@@ -175,7 +176,7 @@ def load_entries(path: Path) -> tuple[list[GoldenEntry], list[str]]:
     text = path.read_text(encoding="utf-8")
     refusal = refusal_for_golden_text(text)
     if refusal is not None:
-        # Unadjudicated/review rows refuse the whole file before any row is parsed or echoed.
+        # Candidate, rejected, spot-check or unreviewed generated rows refuse the whole file before any row is parsed.
         print(f"FAIL [{path.name}] {refusal}", file=sys.stderr)
         return [], [refusal]
     for lineno, line in enumerate(text.splitlines(), 1):

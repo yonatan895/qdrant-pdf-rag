@@ -85,8 +85,8 @@ _MIN_TAIL_CHARS = 80
 
 
 def _trim_round_limit(excerpts: int, history: int = 0, base: int = _MAX_TRIM_ROUNDS) -> int:
-    """Rounds before a prompt is irreducible; scales with what can be trimmed, as each round
-    trims only the last excerpt."""
+    """Rounds before a prompt is irreducible; scales with the excerpts and older turns that
+    can be trimmed."""
     return base + 2 * excerpts + history
 
 
@@ -961,8 +961,8 @@ def _projection_hit_count(settings: Settings, offered: int) -> int:
 
 
 class SuppliedExcerpt(BaseModel):
-    """One excerpt exactly as supplied to the model in the final prompt
-    (issue #635): the request-local, additive response projection reused by
+    """One excerpt exactly as supplied to the model in the final prompt:
+    the request-local, additive response projection reused by
     the JSON, stream, chat and console surfaces. `text` is the source slice
     [start_char, end_char) of the stripped chunk text, i.e. what the prompt
     carried after every trim round (leading/trailing cut markers excluded);
@@ -1046,7 +1046,8 @@ def _supplied_excerpts(
 class PreparedPrompt:
     """Final prompt messages plus the manifest of excerpts supplied in them. `budget_verified`
     is True only when a remote tokenizer measured the final messages inside the window;
-    `prompt_tokens` is that tokenizer's count, None on the no-tokenizer path."""
+    `prompt_tokens` is the final count, measured or estimated as `budget_verified` says; None
+    on the no-tokenizer path."""
 
     messages: list[ChatMessage]
     evidence: PromptEvidence
@@ -1846,9 +1847,9 @@ def _build_prompt(
                 estimated += cost
             older_turns = kept_turns
 
-        # The only tokenizer work: count once, trim the tail on drift. The verify limit prices the
-        # plan's terms, so a verified prompt never eats the margin. Bounded rounds; a prompt that
-        # still does not fit refuses before inference.
+        # The only tokenizer work: a count per round, trimming older turns, then the tail, on
+        # drift. The verify limit prices the plan's terms, so a verified prompt never eats the
+        # margin. Bounded rounds; a prompt that still does not fit refuses before inference.
         verify_limit = model_len - reserved - thinking_reserve - margin
         verified_clean = False
         max_rounds = (
@@ -1884,7 +1885,7 @@ def _build_prompt(
             else:
                 break
         if not verified_clean:
-            # Trims followed the last fit (or nothing was counted): confirm the final messages
+            # No count fit (rounds ran out, or nothing was counted): confirm the final messages
             # with one bounded extra count.
             messages = candidate()
             try:
@@ -2495,6 +2496,7 @@ class HttpxLLMClient:
                             break
                 reason = state.incomplete_reason()
                 if reason is not None:
+                    # Incomplete: the except below recovers via the non-streaming POST.
                     raise TruncatedStreamError(len(state.content_parts), reason)
                 content = "".join(state.content_parts)
                 if not content and not _ended_without_content(state):
@@ -2503,6 +2505,7 @@ class HttpxLLMClient:
                     usage = _token_usage_from_dict(state.usage_data)
                     return ChatResult(content=content, finish_reason=_completed_finish_reason(state), usage=usage, ttft_ms=state.ttft_ms)
             except httpx2.TimeoutException:
+                # Budget spent: a recovery POST would start a second full think.
                 raise
             except (httpx2.HTTPError, json.JSONDecodeError, KeyError, ValueError, OSError, TruncatedStreamError) as exc:
                 log.warning("streaming chat failed (%s); falling back to non-streaming POST", error_type(exc))

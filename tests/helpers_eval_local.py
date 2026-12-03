@@ -1,4 +1,4 @@
-"""Builders, never behavior pins, for the eval/harness/retrieval/feedback/MCP suites
+"""Builders, never behavior pins, for the eval/harness/retrieval/feedback suites
 (``docs/testing.md#shared-doubles-share-builders-pin-behavior``)."""
 
 from __future__ import annotations

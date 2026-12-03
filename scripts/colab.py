@@ -218,7 +218,8 @@ def print_diagnostic(message: str, *, error: bool = False) -> None:
 class CaptureBudget:
     """Persist raw-output reservations, including live children, across recovery.
 
-    Work/export cannot spend the release pool; exhausted cleanup logs degrade to memory capture."""
+    Work/export cannot spend the release pool; exhausted or unwritable cleanup logs degrade to
+    bounded memory capture."""
 
     def __init__(self, state: Path):
         self.path = state / "capture-budget.json"
@@ -717,8 +718,8 @@ def prepare_production_admission(config: dict, profile: dict, state: Path,
 
 
 def agent_environment(pairs: list[str] | None, profile: dict) -> dict[str, str]:
-    """Validate `--agent-env NAME=VALUE` pairs: names another owner controls
-    refuse, and agent settings fail before allocation. Never echoes a value."""
+    """Validate `--agent-env NAME=VALUE` pairs: names another owner controls are
+    refused, and an invalid agent-setting value fails before allocation. Never echoes a value."""
     values: dict[str, str] = {}
     for pair in pairs or ():
         name, separator, value = pair.partition("=")
@@ -1593,7 +1594,7 @@ class Run:
 
     def gateway_environment(self, bridge: str) -> dict[str, str]:
         env = self.execution_environment()
-        # Clear ambient answer-path settings (AMBIENT_AGENT_PREFIXES); `environment()`
+        # Clear ambient answer-path settings (ambient_agent_setting); `environment()`
         # applies `config["agent_env"]` afterwards, so prepared values win.
         for name in tuple(env):
             if ambient_agent_setting(name):

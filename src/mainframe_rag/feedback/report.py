@@ -1,9 +1,10 @@
-"""Offline feedback analysis report (issue #805 PR 2, ADR-0005, decision D5).
+"""Offline feedback analysis report (ADR-0005).
 
 Reads one export via `exchange.parse_export` (never the live store). Only
-allow-listed telemetry keys, bucketed to closed vocabularies or short hex, reach
-the output, plus the request ids of `bad` ratings. A monitoring view, not an
-evaluation: no figure here is a pass rate, gate or release input.
+allow-listed telemetry keys are read; labels are bucketed to closed vocabularies
+or short hex, and the only per-record ids printed are those of `bad` ratings. A
+monitoring view, not an evaluation: no figure here is a pass rate, gate or
+release input.
 """
 
 from __future__ import annotations
@@ -206,7 +207,7 @@ def build_report(answers: list[dict[str, Any]], ratings: list[dict[str, Any]], *
     return {
         "report_version": REPORT_VERSION,
         "note": "Counts and bounded labels only. A monitoring view of user feedback, not an "
-                "evaluation: no pass rate, no gate, never a release or eval input (#806 D6).",
+                "evaluation: no pass rate, no gate, never a release or eval input.",
         "export": {"exported_date": _date(exported_at), "retention_days": retention_days,
                    "stale": now - exported_at > retention_days * 86400},
         "coverage": {

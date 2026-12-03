@@ -524,7 +524,7 @@ def _check_cross_key_rules(effective: Mapping[str, str], errors: list[str]) -> N
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="config_tool.py",
-        description="Inspect and validate air-gap operator configuration (#1284).",
+        description="Inspect and validate air-gap operator configuration.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 

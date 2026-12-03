@@ -302,6 +302,10 @@ issue first — this section records what exists so agents stop re-proposing it.
   hash-mode stack into the live cross-encoder.
 - **Serving profiles:** `LOCAL_RT_8GB` / `TRIPLE_8GB` / `RANK_EMBED_8GB`
   VRAM budgets + `serve resolve` CLI (`src/mainframe_rag/serve/`).
+- **Colab G4 pipeline retirement (ADR-0019, accepted 2026-12-03):**
+  [ADR-0019](docs/adr/0019-retire-colab-pipeline.md) retires the Colab lane,
+  its production admission and its tests in ordered removal steps. Do not
+  extend the lane; the code stays until those steps ship.
 - **Retrieval precision (#240–#242):** member-case canonicalization,
   doc-number prefix matching, heading-fragment stripping.
 - **Operator console + multi-turn chat (ADR-0004, PR #311):** the Streamlit
@@ -312,6 +316,10 @@ issue first — this section records what exists so agents stop re-proposing it.
   default-off with its A/B recorded (`sh scripts/tools/run-task.sh eval:chat`); `AGENT_ROUTE=true`
   renders the `openshift-ui` oauth-proxy overlay + reencrypt Route; new runtime
   deps `jinja2` + `python-multipart`.
+- **Console retirement (ADR-0018, accepted 2026-12-03):**
+  [ADR-0018](docs/adr/0018-retire-operator-console.md) retires the console,
+  its OAuth Route and its tests in five ordered removal steps. Do not extend
+  the console; the code stays until those steps ship.
 
 ---
 

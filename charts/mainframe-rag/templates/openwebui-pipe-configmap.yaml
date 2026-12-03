@@ -1,7 +1,7 @@
 {{- /*
 The repository files are the only Function source (ADR-0007 V2): each ships with
-its sha256 annotation and the installers refuse a mounted file whose hash
-differs. The rating Action is mounted only with ratings on; the installer
+its sha256 annotation; the installers refuse a mounted Pipe, rating Action or
+prompt file whose hash differs (the purge script is annotated only). The rating Action is mounted only with ratings on; the installer
 removes it when it is not.
 */ -}}
 {{- if include "mainframe-rag.openwebuiEnabled" . }}

@@ -23,7 +23,11 @@
   framework-reading row are replaced for one bounded stage on the Docs
   answer path, under the limits that record pins; TD1 holds as written
   (nothing is attached to the Docs model in Open WebUI), and Team models are
-  unchanged.
+  unchanged. *Accepted 2026-12-03:* that record's
+  "Amendment: role-tiered capabilities" makes a stored model grant the
+  control between capability tiers on the Docs path (the trust-model
+  sentence on access grants) and takes TD7's "new decision" for groups with
+  different entitlements; Team models stay as written.
   Status note 2026-11-25: the Splunk gateway's deployment pull request
   does T4 registration for the Splunk gateway only, default off
   ([deploy](../deploy.md#splunk-gateway-deploy)); GitLab registration is
@@ -215,7 +219,8 @@ Unchanged, and checked by the T4 acceptance checks:
 
 - One instance carries both tracks. A Team-model defect is rolled back by
   disabling `teamTools` (the Docs model is unaffected); the console stays the
-  docs HA path.
+  docs HA path. *(Amendment, [ADR-0018](0018-retire-operator-console.md) (accepted 2026-12-03):
+  the console is retired and there is no docs HA path.)*
 - **Tool output lands in chat storage.** Splunk events and GitLab content
   returned by a tool are kept in Open WebUI chats, under the 30-day purge (S2)
   and the PVC and backup rules (S3); ADR-0005's scope now names it (table

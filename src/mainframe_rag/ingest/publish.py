@@ -506,8 +506,8 @@ def delete_publication_metadata(
     ancestor_completions: str | None = None,
     page_size: int = DEFAULT_CATALOG_PAGE_SIZE,
 ) -> None:
-    """Remove every publication receipt (own, inherited from `ancestor_completions`,
-    or other) from staging completions, leaving markers and the manifest."""
+    """Remove the own and `ancestor_completions` receipts, plus any other receipt a scan
+    finds (best effort), from staging completions, leaving markers and the manifest."""
     from qdrant_client import models
 
     if not client.collection_exists(completions_collection):
@@ -640,7 +640,7 @@ def ensure_staging(
 ) -> str:
     """Prepare staging; returns sealed | reused | repaired | cloned | fresh. Reuse is safe
     because converge re-verifies every document; a staging missing its manifest is
-    re-copied from live. Live is never modified."""
+    re-copied from live when live carries one. Live is never modified."""
     from mainframe_rag.ingest.qdrant_io import clone_collection
     from mainframe_rag.ingest.representation import read_manifest
 
@@ -688,6 +688,7 @@ def _transfer_staging_metadata(
                 f"{staging_completions!r} holds a publication receipt or a retirement tombstone: it is the "
                 "control record of a published or retired build and is never removed or rebuilt as staging."
             )
+        # Staging-only: live is never touched and the inner run re-creates any marker it needs.
         client.delete_collection(staging_completions)
     clone_collection(client, settings, live_completions, staging_completions)
     if not rekey_manifest(client, live_completions, staging_completions):
@@ -723,8 +724,8 @@ def verify_searchable_coverage(
     snapshot: VerificationSnapshot | None = None,
 ) -> list[str]:
     """Read-only coverage rule shared by the swap gate and the migration commit: every
-    walked document verifies and every searchable point is attributable to it. Points
-    under `pending_removals` (a lock-validated retire plan) are excused. Never deletes."""
+    walked document verifies and every searchable point is attributable to it. Points the
+    lock-validated retire plan for `pending_removals` deletes are excused. Never deletes."""
     snap = snapshot if snapshot is not None else prefetch_verification_state(client, settings)
     problems: list[str] = []
     for path_str, sha in walked:
@@ -917,7 +918,8 @@ def verify_staging_placement(
     staging_settings: Settings,
 ) -> list[str]:
     """ACTIVE-copy gate for cutover: every shard of staging and its control needs RF
-    ACTIVE copies on distinct peers of one healthy cluster; read-only, [] without a policy.
+    ACTIVE copies on distinct peers of one healthy cluster (explicit 1/1/1 on one endpoint:
+    collection info only); read-only, [] without a policy.
     Keys are direct peer endpoints, never the load-balanced entry URL (fake distinct copies)."""
     policy = staging_settings.collection_distribution_kwargs()
     if not policy:
@@ -1100,8 +1102,8 @@ def audit_unmarked_residue(
     snapshot: VerificationSnapshot | None = None,
 ) -> list[str]:
     """Read-only audit: every searchable point must match a verified walked (doc_id,
-    source_rev); `pending_removals` are excused. Anything else is a problem, never a
-    deletion: absence from a partial walk is not a removal instruction."""
+    source_rev); points the plan for `pending_removals` deletes are excused. Anything else
+    is a problem, never a deletion: absence from a partial walk is not a removal instruction."""
     from mainframe_rag.ingest.qdrant_io import scroll_all_points
 
     staging = staging_settings.qdrant_collection

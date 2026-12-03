@@ -6,7 +6,8 @@
 #   sh scripts/tools/run-task.sh local:stack                      # Qdrant + OpenObserve + gateway + agent
 #   CORPUS_DIR=/path sh scripts/tools/run-task.sh local:stack     # also ingest through the gateway
 #
-# Prereqs: docker, .venv, and local:llm, local:embed, local:rerank already serving.
+# Prereqs: docker, .venv, and local:llm, local:embed, local:rerank already serving
+# (rerank not needed with RERANK_ENABLED=false).
 # Tracing is always on; the stack is not up until a v1.search span lands in OpenObserve
 # (credentials from the 0600 O2_ENV_FILE, never argv). METRICS_ENABLED=true also starts
 # the otelcol scraper. Ctrl-C stops what this run started; Qdrant stays (local:qdrant:down).
@@ -55,7 +56,8 @@ REASONING_GW_URL="${GATEWAY_REASONING_URL:-http://host.docker.internal:8000/v1}"
 EMBED_GW_URL="${GATEWAY_EMBED_URL:-http://host.docker.internal:8001/v1}"
 RERANK_GW_URL="${GATEWAY_RERANK_URL:-http://host.docker.internal:8002/v1}"
 CORPUS_DIR="${CORPUS_DIR:-}"
-# A conservative local estimate, not production sizing. /proc paths are overridable for tests.
+# LOCAL_INGEST_WORKER_MB is a conservative local estimate, not production sizing.
+# /proc paths are overridable for tests.
 INGEST_WORKERS="${INGEST_WORKERS:-}"
 LOCAL_INGEST_WORKER_MB="${LOCAL_INGEST_WORKER_MB:-1024}"
 HOST_MEM_HEADROOM_MB="${HOST_MEM_HEADROOM_MB:-2048}"
@@ -375,7 +377,8 @@ export OTEL_DEPLOYMENT_ENVIRONMENT="${OTEL_DEPLOYMENT_ENVIRONMENT:-local}"
 
 step "Probing every model leg through the gateway"
 if [ "${GATEWAY_SHAPE:-local}" = "site" ]; then
-    # The site shape allows no reasoning_effort, which the agent sends: stop before ingest.
+    # The site shape has no reasoning_effort allow-list (the agent and this probe send it):
+    # a probe failure stops the stack before ingest or the agent.
     if ! "$PY" "$REPO_ROOT/scripts/probe_gateway.py" --stream --max-tokens "$GATEWAY_PROBE_MAX_TOKENS"; then
         die "site-shaped gateway probe failed: the reasoning leg most likely rejects reasoning_effort (the site shape has no argument allow-list); this shape is a candidate venue for plumbing only and is not validated for quality. #1193's argument probe must record the site's actual parameter behavior before any arm is used as a baseline."
     fi

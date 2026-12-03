@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Layered harness orchestrator: snapshot pin -> L1 -> promotion gate.
 
-Gate (gate_verdict): zero P0 trap failures; no per-class recall@5/MRR drop beyond the
-baseline's class_regression_floor; a primary metric improves with a 95% paired-bootstrap CI
-excluding zero. Baselines are mode-keyed per-query rows; an unverifiable snapshot refuses the run.
+Gate (gate_verdict): zero P0 trap failures; no per-class recall@1 (where recorded), recall@5
+or MRR drop beyond the baseline's class_regression_floor; a primary metric improves with a 95%
+paired-bootstrap CI excluding zero. Baselines are mode-keyed per-query rows; an unverifiable snapshot refuses the run.
 """
 
 from __future__ import annotations
@@ -216,7 +216,8 @@ def pin_snapshot(
 ) -> dict[str, Any]:
     """Pin the LIVE collection state for a baseline run; never called on a gate run.
 
-    Re-adopts only on an exact fingerprint match; otherwise snapshots and prunes all others."""
+    Re-adopts only on an exact fingerprint match; otherwise snapshots and prunes all others,
+    the old pin included: it could not reproduce the metrics this run measured."""
     fp = snapshot_fingerprint(client, collection, prefer_name=keep)
     if fp is None:
         raise RuntimeError(f"collection {collection!r} unreachable; refusing to pin a snapshot blind")

@@ -1,8 +1,8 @@
 """Deterministic live-state routing and fetch orchestration (ADR-0003, ADR-0012).
 
-Traps always route manual; fetch_live makes at most 2 allowlisted calls,
-audit-logs counts (never content) and degrades on failure. observe_docs_question
-is the Docs routes' one entry: an uncached dataset_read from the user's question.
+Traps always route manual (injection must not steer mainframe reads); fetch_live makes at
+most 2 allowlisted calls, audit-logs counts (never content) and degrades on failure.
+observe_docs_question is the Docs routes' one entry: an uncached dataset_read from the user's question.
 """
 
 from __future__ import annotations
@@ -131,7 +131,7 @@ def neutralize_observation_markers(text: str) -> str:
 def classify_live_need(query: str) -> str:
     """Route manual/live/hybrid; unknown phrasing and traps stay manual.
 
-    Only job/dataset/USS signals or past-tense failure language imply live.
+    Only job/dataset/USS/spool/JES signals or _LIVE_NOUNS phrases imply live.
     """
     if screen_query(query) == "trap":
         return "manual"
@@ -181,8 +181,8 @@ def _truncate(text: str, max_bytes: int) -> tuple[str, bool]:
 
 
 def _plan_calls(query: str) -> list[tuple[str, dict[str, str]]]:
-    """Tool plan, max 2 (status, spool, dataset, USS). A job failure without a
-    spool id reads spool file 2 (the job log) and says so in the notes."""
+    """Tool plan, max 2 (status, spool, dataset, USS). Any job id without a spool id
+    reads spool file 2 (the job log); noted unless "spool" or a spool id was typed."""
     plan: list[tuple[str, dict[str, str]]] = []
     job_match = _JOB_ID_RE.search(query)
     dataset_match = _DATASET_RE.search(query)

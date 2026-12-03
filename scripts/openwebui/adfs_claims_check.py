@@ -2,8 +2,9 @@
 """Offline AD FS OIDC claims check for the site bastion (stdlib only; run with python3 -I).
 
 Runs the authorization-code flow against Open WebUI's AD FS client and reports what the ID
-token (or, with --access-token, the access token) carries: names, counts, sizes and fixed
-verdicts only, never tokens, secrets, claim/group values or server error text. Signatures
+token (or, with --access-token, the access token) carries: names, counts, sizes, yes/no answers,
+fixed verdicts and the CONFIGURED values that matched; never tokens, secrets, token claim/group
+values or server error text. Signatures
 are NOT verified: this diagnoses what AD FS issues, it does not authenticate.
 """
 
@@ -691,7 +692,8 @@ def wait_for_callback(port: int, timeout: float) -> dict[str, str]:
 def parse_pasted_redirect(text: str, redirect_uri: str, state: str) -> str:
     """Return the authorization code from a pasted redirect URL, or raise CheckError.
 
-    Scheme, host and path must equal ``redirect_uri``; nothing from ``text`` appears in errors.
+    Scheme and host (case-insensitively) and path must equal ``redirect_uri``; nothing from ``text``
+    appears in errors.
     """
     try:
         got = urllib.parse.urlsplit(text.strip())

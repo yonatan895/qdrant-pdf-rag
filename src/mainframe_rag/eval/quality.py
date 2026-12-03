@@ -266,7 +266,7 @@ def write_summary(
         ),
         (
             f"- citation pool depth: {summary.get('pool_depth')} "
-            f"(reference: {thresholds['_meta'].get('pool_depth', 'not recorded; records before #1377 used 8')})"
+            f"(reference: {thresholds['_meta'].get('pool_depth', 'not recorded; older records used 8')})"
         ),
         f"- human-review queue: {queue_n} row(s) -> {queue_path.name}",
         f"- VERDICT: {verdict}",
@@ -312,7 +312,7 @@ def save_thresholds(path: Path, summary: dict[str, Any], settings: Any, repeats:
                 "_meta.tolerance (default 0.15 = ~2.3 sigma of the 3-repeat mean at N=24; "
                 "raise N to tighten). An uncomputed metric fails. Structural fails gate "
                 "independently of the rate reference and are stored for context; grounding "
-                "counts explicit citations only (#269)."
+                "counts explicit citations only."
             ),
             "updated": time.strftime("%Y-%m-%d", time.gmtime()),
             "venue": settings.qdrant_collection,

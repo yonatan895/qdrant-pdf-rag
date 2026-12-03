@@ -317,7 +317,8 @@ _PEM_BLOCK = re.compile(r"-----BEGIN ([A-Z0-9 ]+)-----\r?\n(.*?)-----END \1-----
 
 def pem_certificates(text: str) -> bool:
     """True when text is only PEM CERTIFICATE blocks (whitespace between) that OpenSSL all loads.
-    For the optional IdP CA bundle; files/openwebui/ca_trust.py applies the same rule in the pod."""
+    For the IdP, Splunk gateway and z/OS FTPS CA bundles; files/openwebui/ca_trust.py applies the
+    same rule to the IdP bundle in the pod."""
     blocks = list(_PEM_BLOCK.finditer(text))
     if not blocks or _PEM_BLOCK.sub("", text).strip():
         return False
@@ -1064,8 +1065,8 @@ SIZING_DEFAULTS = {
     "INGEST": {"requests": {"cpu": "4", "memory": "8Gi"}, "limits": {"cpu": "16", "memory": "32Gi"}},
     "AGENT": {"requests": {"cpu": "250m", "memory": "512Mi"}, "limits": {"cpu": "2", "memory": "2Gi"}},
     # Splunk gateway (teamTools.splunk.resources) and z/OS FTP bridge
-    # (zosRead.resources) containers: same rules, applied by team_tools_config
-    # and zos_read_config only while each is enabled.
+    # (zosRead.resources) containers: same rules, checked by team_tools_config and
+    # zos_read_config even while the feature is off; rendered only while it is enabled.
     "SPLUNK_GATEWAY": {"requests": {"cpu": "50m", "memory": "128Mi"}, "limits": {"cpu": "500m", "memory": "512Mi"}},
     "ZOS_BRIDGE": {"requests": {"cpu": "50m", "memory": "128Mi"}, "limits": {"cpu": "500m", "memory": "512Mi"}},
 }

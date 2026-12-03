@@ -15,6 +15,11 @@
   2026-12-03, enables nothing): the framework reading below, one more docs
   Pipe entry (V2), and the audit tag's use for each tool of its stage (V2,
   R3).
+  Amended by [ADR-0018](0018-retire-operator-console.md) (accepted 2026-12-03):
+  the console is retired, so it is no longer the fallback, the HA path or
+  the front end that remains after a no-go; there is no UI fallback, K1
+  yields an API-only deployment, and the ADR-0004 amendments below lapse
+  with ADR-0004.
   Accepting this record does not enable anything: the chart component stays
   off by default (superseded by ADR-0008: default on), and a site enables it only after every condition below
   passes. Amends [ADR-0004](0004-operator-console-htmx.md) and
@@ -103,7 +108,8 @@ Pipe is provisioned and the admin role is limited to the team.
   `__request__` or any `__user__`-style parameter it does not use; a test
   inspects its `pipe()` signature. A new parameter is a recorded decision.
   *(Amended by [ADR-0012](0012-zos-dataset-read-pilot.md) D3(d).)* `__user__` is recorded for one more use: while the Pipe's z/OS
-  audit switch is on (its coupling to dataset reads is pending a maintainer decision), the
+  audit switch is on (the chart turns it on exactly when dataset reads are on; keeping it
+  a separate switch is pending a maintainer decision), the
   Pipe sends a keyed HMAC of the user id as a non-authorizing audit header
   ([construction](../agent.md#openwebui-docs-pipe)); the id, name, email and
   tokens never leave it.
@@ -206,8 +212,9 @@ Pipe is provisioned and the admin role is limited to the team.
   re-encrypt TLS and a Service CA certificate. The Route-exposure preflight
   refuses any other Route in front of its Service. The agent stays anonymous
   to Open WebUI users, which is safe because the docs corpus is read by
-  everyone. *(Amended by [ADR-0012](0012-zos-dataset-read-pilot.md) D3(d).)* While the Pipe's z/OS audit switch is on (the chart is to
-  couple it to dataset reads; pending a maintainer decision), each call carries a
+  everyone. *(Amended by [ADR-0012](0012-zos-dataset-read-pilot.md) D3(d).)* While the Pipe's z/OS audit switch is on (the chart turns it
+  on exactly when dataset reads are on; keeping it a separate switch is pending a
+  maintainer decision), each call carries a
   pseudonymous audit tag (keyed HMAC of the Open WebUI user id); it authorizes
   nothing and is safe for z/OS reads only while ADR-0012 E3's premise holds. Residual, accepted by the maintainer 2026-11-16: v0.12.3 lets an
   admin grant the no-auth "anyone" read on a chat share link, or turn open
@@ -431,7 +438,8 @@ Work down the list and stop at the first home that fits:
 ## Consequences
 
 - The front end becomes a single point of failure. The console stays the HA
-  path.
+  path. *(Amendment, ADR-0018, accepted 2026-12-03: there is no HA path and
+  no UI fallback; front-end HA needs its own ADR.)*
 - A second content store and a monthly re-qualification are recurring costs
   that P1 owns.
 - Enabling the pilot takes the packaging/deploy, HTTP/lifecycle and release

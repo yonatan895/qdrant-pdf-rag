@@ -161,7 +161,7 @@ byte-identical to their blocks in files/openwebui/proxy.nginx.conf (tests pin it
 {{- $conf -}}
 {{- end -}}
 
-{{/* The one owner of the Open WebUI chat-images switch; every Open WebUI template reads it. */}}
+{{/* The one owner of the Open WebUI chat-images switch: the Open WebUI env and the proxy body cap read it. */}}
 {{- define "mainframe-rag.chatImages" -}}
 {{- if and .Values.openwebui.enabled (eq (toString ((.Values.models).reasoning).chatImagesEnabled) "true") -}}
 true
@@ -331,7 +331,7 @@ object (null crashes v0.13.4 at start); empty access_grants are admin-only.
 {{- end -}}
 
 {{/*
-The one owner of the z/OS read refusals (ADR-0012 D3-D7); messages name keys,
+The one owner of the chart's z/OS render refusals (ADR-0012 D3-D7); messages name keys,
 never values. Admin roles are checked too: an admin role alone signs a user in.
 */}}
 {{- define "mainframe-rag.zosBridgeCaPath" -}}/etc/mainframe-rag/mcp-ftp{{- end -}}

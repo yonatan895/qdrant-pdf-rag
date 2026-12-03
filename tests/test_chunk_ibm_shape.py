@@ -365,7 +365,7 @@ def test_chunk_id_pins_uuid5_namespace_and_key():
     )
     assert make_chunk_id(rev, "Only chapter", 0, 0) != (
         "88bf0502-bc81-5dc1-8165-99b55e6a7835"
-    ), "doc-keyed ids are retired by the 361B migration"
+    ), "doc-keyed ids are retired: chunk ids are keyed by the source revision"
 
 
 def test_fallback_sections_split_no_toc_book():

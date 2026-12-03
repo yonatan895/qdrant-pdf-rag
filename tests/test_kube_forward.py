@@ -198,7 +198,7 @@ def test_relay_replaces_an_idle_stream_so_reuse_never_hits_a_dead_one(forward):
     start, _ = forward
     proc, port = start("stale_keepalive", None, "--idle-close", "5")
     _wait(lambda: _ready(port))
-    with pytest.raises(httpx.RemoteProtocolError):  # control: without the relay, reuse after idle hits a dead stream
+    with pytest.raises(httpx.RemoteProtocolError):  # control: idle-close above the idle gap leaves the dead stream in use
         _reuse_after_idle(port, 0.8)
     proc.send_signal(signal.SIGTERM)
     proc.communicate(timeout=10)

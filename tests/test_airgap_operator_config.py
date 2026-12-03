@@ -75,7 +75,6 @@ def test_registry_entries_are_complete_and_well_typed():
         assert entry.section.strip(), entry.name
         assert entry.key_type in KEY_TYPES, (entry.name, entry.key_type)
         assert entry.description.strip(), entry.name
-        assert re.fullmatch(r"#[0-9]+", entry.issue), (entry.name, entry.issue)
         assert entry.surfaces and entry.surfaces <= VALID_SURFACES, (entry.name, entry.surfaces)
         assert "shell_snapshot" in entry.surfaces, entry.name
         assert "task_bridge" in entry.surfaces, entry.name

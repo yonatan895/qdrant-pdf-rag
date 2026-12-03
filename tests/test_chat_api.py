@@ -380,8 +380,8 @@ async def test_condense_query_without_settings_cuts_at_the_settings_default():
 @pytest.mark.anyio
 @pytest.mark.parametrize("acronyms", [False, True])
 async def test_condense_query_falls_back_to_the_follow_up_on_an_over_long_rewrite(acronyms):
-    """An empty or over-limit rewrite (after acronym expansion) would reach the embed-input
-    refusal."""
+    """An empty or over-limit rewrite (after acronym expansion when on) searches the
+    follow-up's own text instead of reaching the embed-input refusal."""
     from mainframe_rag.agent.user_message import retrieval_query_limit
     from mainframe_rag.retrieve.rewrite import expand_query
 

@@ -2,7 +2,8 @@
 """Fail-closed Route exposure checks for the optional console and Open WebUI (ADR-0007 R3).
 
 [--openwebui=enabled|disabled[:CA_FILE:HOST]] inventory NS enabled|disabled SVC... | classify NS
-CA_FILE SVC... | verify NS CA_FILE | verify-openwebui NS CA_FILE HOST. stdin is kubectl JSON that
+CA_FILE SVC... | verify NS CA_FILE | verify-openwebui NS CA_FILE HOST. --openwebui is for
+inventory/classify only, and its CA_FILE:HOST form needs enabled. stdin is kubectl JSON that
 may hold TLS keys: only fixed fields are read, only validated names echoed; empty is a refusal."""
 import json
 import re

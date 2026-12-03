@@ -25,7 +25,7 @@ def _settings(**kw) -> Settings:
 
 def _spy_transport(monkeypatch) -> dict:
     """Capture HTTPTransport / AsyncHTTPTransport kwargs without reaching into httpx2 internals
-    (`_pool._retries` is private and breaks on version bumps)."""
+    (`_pool._retries` is private and may break on version bumps)."""
     captured: dict = {}
     real = httpx2.HTTPTransport
     real_async = httpx2.AsyncHTTPTransport
@@ -252,7 +252,10 @@ def test_agent_qdrant_pool_drops_idle_connections_before_the_server_does(monkeyp
         protocol_version = "HTTP/1.1"  # keep-alive, like Qdrant
 
         def do_GET(self):
-            peers.append(self.client_address[1])
+            # The client's version probe (GET /) runs on its own thread and connection at any
+            # time; only the pooled requests show what the pool reuses.
+            if self.path == "/collections":
+                peers.append(self.client_address[1])
             body = b'{"result":{"collections":[]},"status":"ok","time":0}'
             self.send_response(200)
             self.send_header("Content-Type", "application/json")

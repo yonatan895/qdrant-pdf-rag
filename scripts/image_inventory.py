@@ -151,12 +151,12 @@ FROM_LINE = re.compile(r'^\s*FROM\s+(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?\s*$', r
 BUILD_CONTEXTS = frozenset({'wheelhouse', 'bm25', 'devkit-tools'})
 
 # `COPY --from=X`, `ADD --from=X` and `RUN --mount=...,from=X`: X must be an earlier
-# stage alias; anything else is an unpinned external image.
+# stage alias or a BUILD_CONTEXTS name; anything else is an unpinned external image.
 FROM_SOURCE = re.compile(r'(?:--from=|--mount=[^\s]*?\bfrom=|(?<=,)from=)([^\s,]+)')
 
 
 def check_containerfile_bases(root: Path) -> None:
-    """Every images/Containerfile.* FROM (or earlier stage alias) must be locks.BASE_IMAGE.
+    """Every images/Containerfile.* FROM must be locks.BASE_IMAGE or an earlier stage alias.
 
     images.txt and the lock's base_image must agree with it. Fixed diagnostics only.
     """

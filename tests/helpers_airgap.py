@@ -301,7 +301,7 @@ def write_git_identity_stub(tree: Path, sha: str) -> None:
 
     real = shutil.which("git")
     write_stub(tree / "bin" / "git", f"""#!/bin/sh
-# The guard pins its reads with `-C <root> --work-tree=<root>` (#1149 N1).
+# The guard pins its reads with `-C <root> --work-tree=<root>`.
 [ "$1" = -C ] && shift 2
 case "$1" in --work-tree=*) shift ;; esac
 case "$1" in
@@ -733,7 +733,7 @@ class FakeQdrant:
         return table.get((method, tuple(rest)), "unknown"), name
 
 
-# Operator keys release d53595e honoured that later releases ignore.
+# Operator keys release d53595e honoured that later releases refuse.
 # Values are distinctive sentinels so a leak into any output is detectable.
 RETIRED_ENV_KEYS = (
     "REGISTRY_INTERNAL",

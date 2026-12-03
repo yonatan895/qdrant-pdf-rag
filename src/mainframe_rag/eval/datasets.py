@@ -334,7 +334,8 @@ def has_unreviewed_generated_record(text: str) -> bool:
 
 
 def refusal_for_golden_text(text: str) -> str | None:
-    """Fixed refusal message when ``text`` holds any row a golden reader refuses, else None."""
+    """Fixed refusal message when ``text`` holds a candidate, rejected, spot-check review or
+    unreviewed generated record, else None."""
     if has_candidate_record(text):
         return CANDIDATE_REFUSAL
     if has_rejected_record(text):
@@ -476,7 +477,8 @@ def resolve_harness_golden_paths(
 
 def read_golden_bytes(path: Path | str) -> bytes:
     """Read once; a holdout is authorized and verified against its target's adjacent
-    ``.sha256`` record (never redirecting the read). Returns the exact bytes the pin names.
+    ``.sha256`` record (never redirecting the read); other datasets are read unpinned.
+    Returns the exact file bytes.
     """
     path = Path(path)
     try:
@@ -519,7 +521,7 @@ def read_golden_text(path: Path | str) -> str:
 
 def read_dev_only_bytes(path: Path | str) -> bytes:
     """A dev-only dataset: holdout and release set refused by name before the read, at
-    every venue, and by content after it."""
+    every venue; release-set records and ``_refuse_candidate_rows`` content after it."""
     if _is_holdout(path) or _is_release_set(path):
         raise DatasetError(
             f"dev-only dataset: {HOLDOUT_FILENAME} and {RELEASE_SET_FILENAME} are refused"

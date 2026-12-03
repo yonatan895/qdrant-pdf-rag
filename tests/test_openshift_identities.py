@@ -22,7 +22,7 @@ def test_qdrant_removes_chart_identity_defaults():
 
 
 def test_production_qdrant_requires_hard_worker_separation():
-    # Spreading and a PDB are not proof of independent copies: a squeeze leaves a peer Pending.
+    # Required hostname anti-affinity, not spreading or a PDB: a squeeze leaves a peer Pending, never colocated.
     values = yaml.safe_load((ROOT / 'charts' / 'qdrant-openshift.values.yaml').read_text())
     assert values['replicaCount'] == 3
     assert 'topologySpreadConstraints' not in values

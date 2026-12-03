@@ -2,7 +2,7 @@
 
     kubectl -n NS exec -i POD -c openwebui -- python3 - [CANARY] < inspect_data.py
 
-Prints names, sizes and counts only, never text. Exit 1 on vector content.
+Prints names, sizes and counts only, never text. Exit 1 on vector or retrieval content or uploads.
 """
 from __future__ import annotations
 
