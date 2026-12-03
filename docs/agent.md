@@ -1509,8 +1509,15 @@ after revalidation. A resolution failure on the request path is cached and re-ra
 for the TTL like any other result, so one probe per window carries the fault and a
 later successful resolution clears it. Requests can therefore be refused for up to
 the TTL after the store recovers; each refusal still logs the exception class as
-`error_type`. A failed fresh validation (readiness probe or startup gate) is
-reported to its caller but not recorded, so it never refuses requests by itself. See
+`error_type`. A fresh validation (readiness probe or startup gate) that raises, or
+that returns `unknown` because a store read after the alias read failed
+(`ServingGeneration.fault`: the manifest existence or record read, the
+manifest-less data scroll, or the build-control alias or record read), is reported
+to its caller but not recorded: it leaves any earlier entry or failure as it was,
+so it never refuses requests by itself, while readiness still reports the fault.
+A fresh validation the store answered for (drift, legacy, pending, or a missing,
+redirected or invalid build control) is recorded and refuses requests for the TTL.
+On the request path a store fault is cached for the TTL as described above. See
 [metadata outcomes](ingest.md#metadata-contract) for distinctions the reader
 currently collapses and publication checks that remain incomplete.
 
@@ -1533,7 +1540,9 @@ implements the build-pinned read without using the gate.
 
 **Evidence:** `tests/test_serving_gate.py::test_resolve_binds_physical_and_reads_its_own_metadata`,
 `test_resolve_refuses_physical_drift_even_when_alias_metadata_is_compatible`,
-`test_gate_caches_within_ttl_and_revalidates`, plus endpoint refusal tests in
+`test_gate_caches_within_ttl_and_revalidates`,
+`test_fresh_validation_store_fault_never_refuses_requests`,
+`test_fresh_validation_real_refusal_is_cached_for_requests`, plus endpoint refusal tests in
 `tests/test_agent_api.py`, `tests/test_chat_api.py`, `tests/test_webui.py`.
 These pin binding/refusal/cache behavior, not immutability or absence of concurrent
 mutation. Active-reader repair and warm-cache mutation remain open acceptance
