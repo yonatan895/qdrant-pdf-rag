@@ -8,7 +8,8 @@ by its `tests/test_specs_<model>.py`: `publication.py` (publication lifecycle
 and disposal), `doc_completion.py` (one walked document's points, marker and
 ledger record),
 `dispose_launcher.py` (the site data-disposal launcher: reader proof, stop,
-Job, exit-trap restore, rerun). Trace conformance (`conformance.py`,
+Job, exit-trap restore, rerun), `serving_gate.py` (the publication model's steps
+beside agent pods' caches, probes and requests). Trace conformance (`conformance.py`,
 `completion_conformance.py`) records the real code with a test-side recorder,
 projects the stored state after every event onto the model and requires a
 model step for every change; its unit-lane mutants (one real step skipped or
