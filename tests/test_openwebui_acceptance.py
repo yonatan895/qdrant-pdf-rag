@@ -492,6 +492,13 @@ def test_api_alongside_asks_the_agent_api_and_never_the_console(tmp_path, monkey
     from tests.helpers_airgap import FakeHttpServer
     monkeypatch.setenv("KIND_NAME", "unit")
     monkeypatch.setenv("APP_NS", "unit")
+    # acceptance.py puts its directory on sys.path and imports bare checks/client: undo both at teardown.
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    for name in ("checks", "client", "owui_acceptance"):
+        if name in sys.modules:
+            monkeypatch.setitem(sys.modules, name, sys.modules[name])
+        else:
+            monkeypatch.delitem(sys.modules, name, raising=False)
     acceptance = _load("acceptance")
 
     def respond(request):
