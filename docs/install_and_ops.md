@@ -771,8 +771,8 @@ Every exported span carries deploy identity as resource attributes:
 `deployment.environment` comes from the optional
 `OTEL_DEPLOYMENT_ENVIRONMENT` in `airgap.env` (e.g. `prod`; omitted when
 unset) — so traces from lab and prod sharing one backend stay
-unambiguous. The ingest Job does not carry `IMAGE_SHA` yet, so its spans have
-no `service.version` (issue #315). The agent also honors the standard
+unambiguous. The ingest Job sets `IMAGE_SHA` to its image tag, the same packed
+SHA, so its spans carry `service.version` too. The agent also honors the standard
 `OTEL_RESOURCE_ATTRIBUTES` mapping underneath these explicit keys, and joins
 an upstream W3C `traceparent` when the caller sends one.
 
