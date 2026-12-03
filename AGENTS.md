@@ -3,7 +3,9 @@
 Working agreement for this repository. Read technical detail on demand through
 [the context map](docs/agent-workflow.md#context-map). Update the owning contract
 in the same PR as a behavior change; add a root rule only for repository-wide
-policy. Historical outcomes belong in issues, PRs, and dated records.
+policy. Historical outcomes belong in issues, PRs, and dated records; code,
+tests and docs explain defects and rules by behavior, ADRs and owner files,
+not issue/PR references.
 
 ## Start and scope
 
@@ -125,8 +127,7 @@ an implementation-only pin is retired.
 Before review, inspect the diff and all changed interfaces. Update the PR
 body with exact tested SHA, commands, exit codes, relevant counts, evidence
 locations, and anything not run. Separate observed results from static
-reasoning and proposed tests. Update the owning contract when behavior
-changes; add a root rule only when it is genuinely repository-wide.
+reasoning and proposed tests.
 
 ## Code Review Rules
 
