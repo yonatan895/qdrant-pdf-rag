@@ -19,8 +19,9 @@
 # (INT, TERM, HUP and PIPE included). Every stop or restore patch is
 # conditional on the Deployment version it was decided on; a refused one reads
 # and checks again, a bounded number of times. The Job is created create-only
-# (refused while any job/generations exists) and a run deletes only the Job its
-# own create returned, by a delete conditional on its uid. The agent stays at 0
+# (refused while any job/generations exists) and suspended, and is started by a
+# patch conditional on its uid only after the final held-at-0 check; a run
+# deletes only the Job its own create returned, by a delete conditional on its uid. The agent stays at 0
 # with its record, for example, while a disposal Job may still delete (its
 # delete failed, or an earlier run's Job is unfinished or unreadable) or when
 # the agent image changed after the stop; stop_own_job, the exit trap and
