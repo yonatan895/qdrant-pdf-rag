@@ -15,11 +15,12 @@
 # dispose --execute stops the readers: it proves the deployed agent is this
 # release's reader-aware image, records its replica count on the Deployment,
 # scales it to 0, runs the Job and restores the count from the exit trap
-# (INT, TERM, HUP and PIPE included). The agent stays at 0 with its record while
-# a disposal Job may still delete (its delete failed, or an earlier run's Job is
-# unfinished or unreadable: stop_own_job and the exit trap) or when the agent
-# image changed after the stop (restore_agent). The record is honoured only while the
-# agent is held at 0; a rerun restores after a killed run. The launcher must
+# (INT, TERM, HUP and PIPE included). The agent stays at 0 with its record, for
+# example, while a disposal Job may still delete (its delete failed, or an
+# earlier run's Job is unfinished or unreadable) or when the agent image changed
+# after the stop; stop_own_job, the exit trap and restore_agent list every case.
+# The record is honoured only while the agent is held at 0; a rerun restores
+# after a killed run. The launcher must
 # come from the release the deployed agent runs.
 
 . "$(dirname -- "$0")/common.sh"

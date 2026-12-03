@@ -5,7 +5,8 @@ Each recorded write must be the actor's silent steps plus one model step, exact 
 only ``KeyboardInterrupt`` is a crash. Revisions are numbered by first observation of the bytes.
 The clone's write order (sidecar, data copy, completions copy) is not checked here; the publication
 model's conformance (tests/specs/conformance.py) owns it. An ``error`` record's sha256 is not
-projected: no consumer reads it and a parse failure leaves it empty."""
+projected: no consumer reads it, and it holds the file's hash or "" (an unreadable file or a
+parent-side failure)."""
 
 from __future__ import annotations
 
