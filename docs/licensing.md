@@ -7,8 +7,8 @@ may be distributed or used. Decisions marked **owner decision** belong to the
 maintainer and the organization's qualified legal/open-source owner.
 
 Status: partially implemented. The record, the check and the bundled notices
-exist. Every entry carries a recorded owner disposition; `pymupdf` is approved as an
-owner decision, an explicit exception to waiting for qualified legal confirmation
+exist. No entry is `pending-owner-decision`: every restricted-class entry carries an
+owner disposition (`approved` or `excluded`), and `pymupdf` is approved as an owner decision, an explicit exception to waiting for qualified legal confirmation
 (withdrawn if confirmation is refused or the use changes). No entry is unresolved.
 The per-release approval is `release_approval` in `licenses/inventory.json`, bound
 to the release scope digest. Any later dependency, pin or notice change voids it, and

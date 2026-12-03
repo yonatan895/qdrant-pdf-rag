@@ -1106,9 +1106,9 @@ limit defaults off** (0), so local and CI behaviour is unchanged by them. The
 request-body cap and budget are the exception: they default on (24 MiB /
 128 MiB) in `Settings` and the chart alike, and
 change no response for a body within them. Only the 270 s
-deadline is approved for the supported deployment (below); no admission
-limit is approved or measured, and choosing one needs the site procedure at the
-end of this section. **Decision owners:** `agent/admission.py`
+deadline and the chart's 4/4/30 admission (below) are approved for the supported
+deployment; a site sizes its own admission by the procedure at the end of this
+section. **Decision owners:** `agent/admission.py`
 (`AdmissionController`), `app._admit` / `_within_deadline` / `_deadline_iter`,
 `ingest/bounds.py`.
 
@@ -1237,8 +1237,8 @@ immediate 503 (row in `docs/eval.md` section 10).
   refused; the mapper, preflight and chart refuse budget < cap). The operator
   integer pattern for every `REQUEST_*` integer key accepts up to 10 digits;
   each key's own range check still applies.
-  Empty keeps the chart state: deadline 270, admission names not rendered (no limit)
-  until a site measurement approves values; `0` is an explicit selection.
+  Empty keeps the chart state: deadline 270 and admission 4/4/30; the site
+  overrides admission by the sizing rule above; `0` is an explicit selection.
   `EMBED_MAX_INPUT_CHARS` -> `models.embedding.maxInputChars`
   (operator range 1000..1000000) renders one value into the agent Deployment and the ingest Job;
   unset renders nothing, and the Settings default 0 (unbounded) applies.
@@ -1587,8 +1587,9 @@ never "Verified".
 
 **Status: partially implemented.** Supplied-evidence eligibility, answer
 verification with provisional/incomplete states, and prompt evidence
-preservation with token-budget enforcement are implemented; browser execution,
-persistence and presentation of those states remain open, with separate acceptance.
+preservation with token-budget enforcement are implemented;
+`tests/console_browser_contracts.py` executes the console's presentation and
+persistence of those states in a real browser.
 **Decision owners:**
 `answer.build_messages` / `build_chat_messages` / `parse_answer`, `answer_core`,
 `sse`, `webui.routes` and `webui/static/js/console.js`.
@@ -1756,8 +1757,8 @@ cover all routes. **Evidence:** `tests/test_prompt_order.py`,
 `tests/test_answer_core.py`, `tests/test_agent_api.py`, `tests/test_chat_api.py`,
 `tests/test_stream_truncation.py`, `tests/test_webui.py`,
 `tests/test_prompt_packing_units.py`, `tests/test_evidence_manifest.py`. Inspect their actual
-assertions: eligibility and transport tests do not prove semantic support or all
-browser completion behavior, which remain open gaps;
+assertions: eligibility and transport tests do not prove semantic support (an open
+gap) or browser completion behavior (`tests/console_browser_contracts.py` executes the console's);
 no model run is claimed by this documentation audit.
 
 The shared core consumes typed operations from `core_ports`. Application
@@ -2210,9 +2211,11 @@ Pasted screenshots on `/v1/chat` and `/v1/chat/completions` only; the console,
 <a id="openwebui-docs-pipe"></a>
 ## Open WebUI docs Pipe (front end)
 
-**Status:** code and tests only. The deployment decision is ADR-0007;
-the image, offline Kind trial and qualification are still open.
-The console stays the supported front end. **Decision owner:**
+**Status:** shipped, on by default with the chart's Open WebUI
+(`openwebui.enabled: true`). The deployment decision is ADR-0007 as ADR-0008
+amends it; the image is `images/openwebui/Containerfile` and the offline Kind
+acceptance lane is `scripts/openwebui/acceptance.sh` ([openwebui-dev](openwebui-dev.md)).
+The console stays the supported fallback and HA path (ADR-0008). **Decision owner:**
 [`integrations/openwebui/docs_pipe.py`](../integrations/openwebui/docs_pipe.py).
 **Evidence:** [Pipe tests](../tests/test_openwebui_docs_pipe.py), which drive
 the documented Pipe interface against a fake agent built from the agent's own
