@@ -1,4 +1,4 @@
-"""Knowledge MCP adapter (issue #405 MCP1): typed mapping, parity with the HTTP
+"""Knowledge MCP adapter: typed mapping, parity with the HTTP
 service it adapts, denial/unknown/refusal outcomes, cancellation and the
 no-bypass boundary. Parity runs the REAL agent app through an ASGI transport
 over the same hermetic Qdrant double as tests/test_evidence_service.py."""
@@ -214,7 +214,7 @@ def _list_outcome(mcp, **arguments):
 
 
 def test_sources_list_matches_the_http_listing_page_for_page(mcp):
-    """#828 parity: the same pages, cursors and entries over both transports,
+    """The same pages, cursors and entries over both transports,
     with the cursor and filters round-tripping through query encoding."""
     cursor, revisions = None, []
     while True:
@@ -448,8 +448,8 @@ async def test_http_shutdown_cancels_pending_work_before_closing_owned_client(mo
 
 @pytest.mark.anyio
 async def test_http_sessions_enforce_max_cap_and_idle_ttl_eviction():
-    """#1302: sessions dict is bounded by max_sessions and idle TTL; evicted
-    sessions are closed and return 404, while active/refreshed sessions stay alive."""
+    """Evicted sessions (LRU over max_sessions, or idle past the TTL) are
+    closed and return 404; active and refreshed sessions stay alive."""
     now = [1000.0]
     upstream = _RecordingClient(body={"ok": True})
     app = knowledge.create_app(
@@ -497,8 +497,8 @@ async def test_http_sessions_enforce_max_cap_and_idle_ttl_eviction():
 
 
 def test_http_knowledge_propagates_traceparent_without_forwarding_auth_or_x_headers():
-    """#1302: W3C traceparent/tracestate propagate to the agent backend while
-    preserving ADR-0007/#373 header-forwarding blindness (no Auth/Cookie/X-*)."""
+    """Only W3C traceparent/tracestate reach the agent backend; caller
+    Authorization, Cookie and X-* headers are never forwarded."""
     traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
     client = _RecordingClient(body={"ok": 1})
     backend = HttpKnowledgeBackend("http://agent", client=client)

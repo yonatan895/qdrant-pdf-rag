@@ -1,4 +1,4 @@
-"""Agent-side MCP wiring tests (ADR-0003 phase 2). Hermetic: the bridge is
+"""Agent-side MCP wiring tests (ADR-0003). Hermetic: the bridge is
 faked at the httpx2 transport (exact JSON-RPC frames asserted) or replaced
 by a recording double — no network, no credentials, no mainframe."""
 
@@ -91,7 +91,7 @@ def test_call_tool_rejects_off_allowlist_without_http() -> None:
 
 
 def test_call_tool_failures_raise_stable_errors_and_never_echo_upstream_text() -> None:
-    """#1302: ZoweMCPError carries fixed messages and stable codes only —
+    """ZoweMCPError carries fixed messages and stable codes only —
     never raw upstream isError text or secret details."""
     for raw_text, expected_code, secret_token in (
         ("not_found: secret-dsn-SYS1.PAYROLL", "not_found", "secret-dsn-SYS1.PAYROLL"),
@@ -328,12 +328,12 @@ def test_allowlist_is_the_bridge_registry_and_read_only() -> None:
 def test_agent_http_surface_exposes_no_mutating_operation_or_live_call() -> None:
     """No PUT/PATCH/DELETE anywhere; the POST set is exactly the query routes
     plus the two console rating routes and the UI-agnostic rating route that
-    Open WebUI's rating Action uses (#1255) (ADR-0005 amendment of ADR-0003: with
+    Open WebUI's rating Action uses (ADR-0005 amendment of ADR-0003: with
     feedback enabled the agent's only stored-data writes go to the feedback
     service, a bounded rating from these routes and one answer record from the
     answer, chat and console routes, never the corpus or a source); and the
     live-observation fetch is reached only through the Docs routes' one entry
-    (ADR-0012 D1, #1294 PR 2): never from the console, the shared chat
+    (ADR-0012 D1): never from the console, the shared chat
     preparation it uses, or any other module."""
     from pathlib import Path
 
@@ -635,7 +635,7 @@ def test_byte_cap_cuts_read_as_truncated_at_either_end() -> None:
     assert live_state.ZOS_OBSERVATION_MARKER in obs.notice() and "outcome: truncated" in obs.notice()
 
 
-# ----------------------------- ADR-0012 D1/D2: the target is the whole typed token (review B1)
+# ----------------------------- ADR-0012 D1/D2: the target is the whole typed token
 
 _LONG_S = chr(0x17F)  # LATIN SMALL LETTER LONG S: upper-cases to "S" outside ASCII rules
 
@@ -763,7 +763,7 @@ def test_agent_neutralizes_delimiter_lines_a_bridge_left_in_the_text() -> None:
     assert "OTHER.DATA.SET" not in block and block.endswith("B=2\n--- END UNTRUSTED Z/OS OBSERVATION ---")
 
 
-# ------------------------------------------------------------------ Docs read gate (ADR-0012 D3(e), #1400)
+# ------------------------------------------------------------------ Docs read gate (ADR-0012 D3(e))
 
 _SECRET = "pipe-secret_0123456789-ABCDEFGHIJKLmn"
 _TAG = "ab" * 32

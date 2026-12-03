@@ -56,8 +56,8 @@ def test_ca_preflight_requires_configmap_and_key(tmp_path, state):
     kc = tmp_path / 'kc'
     kc.write_text('#!/bin/sh\n' + ('exit 1\n' if state == 'missing' else 'echo bundle\n' if state == 'present' else 'exit 0\n'))
     kc.chmod(0o755)
-    # Issue #478: an empty regular file (not /dev/null) keeps the
-    # environment-only shape while ignoring repo ./airgap.env.
+    # An empty regular file (not /dev/null) keeps the environment-only
+    # shape while ignoring repo ./airgap.env.
     empty_env = tmp_path / "empty.env"
     empty_env.write_text("")
     result = subprocess.run(['sh', '-c', '. "$COMMON"; check_gateway_ca'],

@@ -103,7 +103,6 @@ def test_fetch_live_over_wire(bridge_url) -> None:
     from mainframe_rag.config import Settings
 
     url, _proc = bridge_url
-    # Unauthenticated request is rejected 401
     unauth = httpx2.post(
         f"{url}/mcp",
         json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
