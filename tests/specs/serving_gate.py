@@ -128,7 +128,7 @@ class State(NamedTuple):
     store: lifecycle.State
     pods: tuple[Pod, ...]
     bad: tuple[int | None, ...]  # per build: boundaries since it lost an immutable build alias
-    tombed: tuple[int | None, ...]  # per build: boundaries since its retirement tombstone was stored
+    tombed: tuple[int | None, ...]  # per build: boundaries since it serves with a retirement tombstone
     changed: int  # boundaries since a fresh resolution's answer last changed (slow-resolution only)
     ghosts: frozenset[str]
 
@@ -180,20 +180,22 @@ def _signals(p: lifecycle.State, i: int | None) -> bool:
     return False
 
 
-def _bad(b: lifecycle.Build) -> bool:
+def _bad(p: lifecycle.State, i: int) -> bool:
     """Alias-less: S2 deleted its data build alias (retired builds are alias-less too)."""
+    b = p.builds[i]
     return b.published and not (b.dalias and b.calias)
 
 
-def _tombed(b: lifecycle.Build) -> bool:
-    return b.published and b.tomb is not None
+def _tombed(p: lifecycle.State, i: int) -> bool:
+    """The serving alias names a build with a retirement tombstone."""
+    return p.serving == i and p.builds[i].tomb is not None
 
 
-def _ages(p: lifecycle.State, before: tuple[int | None, ...], marked: Callable[[lifecycle.Build], bool],
+def _ages(p: lifecycle.State, before: tuple[int | None, ...], marked: Callable[[lifecycle.State, int], bool],
           ) -> tuple[int | None, ...]:
     return tuple(
-        ((before[i] if i < len(before) and before[i] is not None else 0) if marked(b) else None)
-        for i, b in enumerate(p.builds))
+        ((before[i] if i < len(before) and before[i] is not None else 0) if marked(p, i) else None)
+        for i in range(len(p.builds)))
 
 
 def initial(cfg: Config) -> State:
@@ -340,7 +342,7 @@ def _answer(cfg: Config, s: State, k: int) -> Iterator[Step[State]]:
     ghost = None
     if (age := s.bad[i]) is not None and age >= LATE:
         ghost = "answered-bad-late"
-    elif (age := s.tombed[i]) is not None and age >= LATE and i == s.store.serving and not pod.signal:
+    elif (age := s.tombed[i]) is not None and age >= LATE and not pod.signal:
         ghost = "answered-tombstoned-unsignalled"
     yield Step(f"{me}: request answered from {i}", _put(s, k, done, ghost))
 

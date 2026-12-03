@@ -27,10 +27,10 @@ EXPECTED = {
     "control-faults": (2576, 19),
     "two-pods": (36196, 24),
     "slow-resolution": (1794, 19),
-    "disposal": (436, 17),
-    "online-disposal": (39010, 43),
-    "hand-alias-move": (74844, 36),
-    "hand-alias-move-allowed": (21634, 36),
+    "disposal": (270, 17),
+    "online-disposal": (22492, 42),
+    "hand-alias-move": (59766, 36),
+    "hand-alias-move-allowed": (15958, 36),
 }
 EXPECTED_TRACES = {
     ("control-faults", "FreshValidationNeverRefusesRequests"): 3,
