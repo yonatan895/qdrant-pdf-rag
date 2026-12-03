@@ -225,11 +225,14 @@ Decision evidence and reopening conditions: [docs/retrieval.md](docs/retrieval.m
 - **Depends on:** none (document only).
 
 ### PR-17 (issue #91): Read-only ops tool-calling
-> **Status: CLOSED (completed via #616 — see the merged PR for the
-> acceptance record).** Model-chosen tool calls on the answer path were not
-> built under this entry (the merged change it names removed exception text
-> from logs). They are proposed in
-> [ADR-0017](docs/adr/0017-tool-directed-research.md) (proposed; enables nothing).
+> **Status: CLOSED 2026-10-02 (not implemented by the change that closed it).**
+> That change removed exception text from logs. The allowlisted, audited,
+> default-off read framed as untrusted data was delivered later, without
+> function calling, by the
+> [ADR-0012](docs/adr/0012-zos-dataset-read-pilot.md) dataset-read pilot.
+> Model-chosen reads are decided in
+> [ADR-0017](docs/adr/0017-tool-directed-research.md) (accepted 2026-12-03;
+> enables nothing). The checklist below is historical.
 - **Scope:** new `agent/tools/`, feature-flagged, allowlisted tools only
 - **Implementation:** Function-calling against the #90 connector interface; every call
   audit-logged with request id; disabled by default; tool results wrapped as untrusted

@@ -5,6 +5,11 @@
   folded into its decision below and listed under "Decided open points".
   Accepting it enables nothing by itself: the mode is built default-off, and a
   default change is a later, separate concern (D9).
+  Amended by [ADR-0017](0017-tool-directed-research.md) (accepted
+  2026-12-03, enables nothing): a sibling stage owns bounded tool reads on
+  the Docs path (D10's "tools beyond search"). It is exclusive with this
+  mode per request, and this stage's prompt, bounds and measurements are
+  unchanged.
   **Dependency (settled):** `ROADMAP.md` closed corrective retrieval with "do
   not re-propose" (C20). The **re-measurement change** (`0f7eb07c`, a
   `ROADMAP.md` change) recorded the profile on which four closed retrieval

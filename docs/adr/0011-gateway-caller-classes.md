@@ -20,6 +20,11 @@
   the maintainer 2026-11-25 in session; accepted by merging): E1 becomes an
   MCP-only Splunk token, and the Splunk bearer credential B2 is approved as
   a named exception (one caller service; NetworkPolicy; shared attribution).
+  Amended by [ADR-0017](0017-tool-directed-research.md) (accepted 2026-12-03,
+  enables nothing): D4's "a new orchestration layer" is replaced for one
+  bounded stage of repository code on the Docs answer path, and D4's
+  containment is relaxed for that stage only, where one request may call
+  read tools of several sources; Team models keep the separation.
 - **Context:**
   - ADR-0010 defines the gateways for one caller, a signed-in user in a
     Team-model chat. The improvement agents of the gap (herdr-core plus
@@ -114,7 +119,10 @@
      - A single model with every tool attached. ADR-0010 TD1's separate Team
        models stay. The reason is containment: tool output is untrusted, and
        text injected through one tool's output can only steer the tools
-       attached to that model.
+       attached to that model. *(Relaxed for one stage by
+       [ADR-0017](0017-tool-directed-research.md) D5: narrow argument
+       grammars, read-only tools on sources the same users read, and a
+       ledger of every call replace it there.)*
      - Agents testing product tools with a real user's token. They use mock
        or dev backends.
 

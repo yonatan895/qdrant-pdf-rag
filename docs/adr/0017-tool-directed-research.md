@@ -1,13 +1,15 @@
 # ADR-0017: Tool-directed research, a bounded model-directed loop that reads site sources on the answer path
 
-- **Status:** proposed (drafted 2026-12-03 on the maintainer's direction of
-  the same day: "multi-step answers, where the agent can actively probe
-  gitlab/splunk/zos/other platforms using tools"). Nothing here is decided
-  until the maintainer decides the eight points under "Open points"; every
-  other detail is decided in this record and can be changed on review.
+- **Status:** accepted by the maintainer on 2026-12-03 (in session, relayed
+  by the coordinating session: "I take the recommendations for the ADR
+  decisions"); record pending merge. It was drafted the same day on the
+  maintainer's direction: "multi-step answers, where the agent can actively
+  probe gitlab/splunk/zos/other platforms using tools". The maintainer
+  decided all eight open points as recommended; each is folded into its
+  decision below and listed under "Decided open points".
   Accepting it enables nothing: the mode is built default-off, each tool has
   its own switch, and a default change is a later, separate concern (D10).
-  If accepted it **amends** [ADR-0001](0001-baseline-decisions.md) (Splunk
+  It **amends** [ADR-0001](0001-baseline-decisions.md) (Splunk
   "context in, not crawl", for one caller), [ADR-0003](0003-zowe-mcp-read.md)
   (decisions 1 and 7 and two rejected alternatives),
   [ADR-0005](0005-answer-feedback-data-boundary.md) (chat-history scope),
@@ -15,13 +17,15 @@
   the framework rule),
   [ADR-0010](0010-team-tools-on-open-webui.md) (the rejected
   repository-owned tool loop, its framework-reading row and TD5's form),
-  [ADR-0011](0011-gateway-caller-classes.md) (D4's containment clause and the
-  shared-credentials table), [ADR-0012](0012-zos-dataset-read-pilot.md) (D1,
+  [ADR-0011](0011-gateway-caller-classes.md) (D4's "new orchestration
+  layer" and containment clauses and the shared-credentials table), [ADR-0012](0012-zos-dataset-read-pilot.md) (D1,
   D3(d), D3(e) scope, D6), [ADR-0013](0013-research-mode.md) (D10),
   [ADR-0014](0014-gitlab-team-token-gateway.md) (D4) and
-  [ADR-0015](0015-splunk-gateway-over-splunk-mcp.md) (D6, D7, D10), and it needs
-  a recorded reading of one AGENTS.md hard boundary ("new orchestration
-  framework"). "Clauses" lists each with its effect. It **confirms without
+  [ADR-0015](0015-splunk-gateway-over-splunk-mcp.md) (D6, D7, D10), and it records
+  a narrower reading of one AGENTS.md hard boundary ("new orchestration
+  framework"), whose text does not change. The amended records carry a
+  pointer to this one; amendments that belong to a later tool (ADR-0001,
+  ADR-0005, ADR-0014, ADR-0015) are made by the change that builds it (D10). "Clauses" lists each with its effect. It **confirms without
   change** "search never calls an LLM", fixed client errors, the
   platform's ownership of the models and every source's own allowlist.
 - **Context:**
@@ -30,8 +34,7 @@
     user's own words (ADR-0012 D1). Splunk and GitLab are reachable only from
     Team-model chats through Open WebUI's own tool loop (ADR-0010 TD3). A
     read-only knowledge adapter over the agent's search exists
-    (`mcp/knowledge.py`), but the team-tools contract registers it with no
-    Team model, and an answer written in that loop has none of the agent's
+    (`mcp/knowledge.py`), but no Team model registers it, and an answer written in that loop has none of the agent's
     screens, citation validation or observation banner. A failure question usually needs a chain: read the member the
     user names, follow the name it points to, look at the events, then read
     the manual passage for the identifier that turned up. No path does that.
@@ -42,17 +45,20 @@
     gateways on one shared runtime with validation, caps, redaction and
     framing (`gateways/`, ADR-0014, ADR-0015). No code lets a model reply
     select a source call, and the reasoning client sends no tool definitions.
-  - Three records rejected this on purpose. ADR-0003 rejected "LLM-chosen
+  - Four records rejected this on purpose. ADR-0003 rejected "LLM-chosen
     tool calls" because "untrusted text could steer reads". ADR-0010 rejected
-    "a repository-owned tool loop" as "a new orchestration layer". ADR-0013
-    recorded its reading of the framework rule "so that the reading is not
-    stretched to tools". This record reverses the first two for one bounded
-    stage and says what replaces the protection each gave. It is not a
-    reading of them.
-  - `ROADMAP.md` lists "read-only ops tool-calling" as closed and completed.
-    Nothing of that kind was built: the merged change it names removed
-    exception text from logs, and no model-chosen call exists. The idea was
-    never measured and never closed with a "do not re-propose" gate.
+    "a repository-owned tool loop" as "a new orchestration layer". ADR-0011
+    D4 did not adopt "a new orchestration layer", leaving users to Open
+    WebUI's native loop. ADR-0013 recorded its reading of the framework rule
+    "so that the reading is not stretched to tools". This record reverses
+    the first three for one bounded stage and says what replaces the
+    protection each gave. It is not a reading of them.
+  - `ROADMAP.md` closed "read-only ops tool-calling", whose plan was
+    function calling. What it asked for apart from that (allowlisted,
+    audited, default-off reads framed as untrusted data) was delivered
+    later, deterministically, by the ADR-0012 read. Model selection was
+    deliberately left out at the time, not measured and not closed with a
+    "do not re-propose" gate. This record reverses that choice as well.
   - The deployment's request deadline is 270 s, sized from a medium-effort
     record whose maximum was 232 s
     ([request admission](../agent.md#6a-request-admission-total-deadline-and-embed-input-bound)).
@@ -60,7 +66,7 @@
     answer token. The Splunk gateway's tool timeout alone is 60 s (ADR-0015
     D7). A multi-step answer does not fit that envelope.
   - Three-part test: the trust rules for model-chosen reads are costly to
-    change once users rely on the mode; a reader of the three records above
+    change once users rely on the mode; a reader of the four records above
     would not expect this loop; each decision below had a real alternative.
 
 ## Terms
@@ -98,7 +104,7 @@
      `{"done": true}` or `{"tool": "<name>", "args": {…}}`, parsed as
      ADR-0013's planner reply is: any other key, wrapper or prose is
      `malformed_reply` and ends the loop. The agent sends no `tools`
-     request argument (open point 3).
+     request argument (point 3, decided 2026-12-03).
    - *What a planning call reads:* the request's searched texts as the
      search plan produced them (ADR-0013's rule), the catalogue, the ledger
      so far, and fixed-length heads of the excerpts and observations held by
@@ -114,8 +120,10 @@
    search-only request pay for a tool catalogue); running research, then
    tools, in sequence (rejected: two budgets and two stop rules per
    request); Open WebUI's native loop with the knowledge search registered
-   as a tool (rejected, as in ADR-0013 D1: the answer leaves the agent's
-   screens, citation validation, observation rules and trace); an
+   as a tool (rejected by ADR-0007 and again in ADR-0013 D1: the answer
+   leaves the agent's screens, citation validation, observation rules and
+   trace); staying as today, where the user steers the chain across turns
+   (rejected by the maintainer's direction); an
    orchestration library (forbidden).
 2. **D2, bounds, each with one fixed outcome.** Ceilings are constants in
    code; the Settings below them can only lower them. Values that depend on
@@ -140,8 +148,11 @@
    - *Wall time:* one stage budget across all steps, not renewed, checked
      before each planning call and before each tool call. A planning call's
      timeout is the budget left. A tool call or search in flight at expiry
-     is not abandoned (ADR-0013 D4's rule and reason); it finishes under its
-     own timeout and the loop ends. Start-up refuses the mode unless
+     is not abandoned; it finishes under its own timeout and the loop ends.
+     For a search that is ADR-0013 D4's rule and reason. A source call could
+     be cancelled, but cancelling does not stop the Splunk job or the FTP
+     transfer already started, and the call has already been counted against
+     the request and the shared quota, so a finished result is kept. Start-up refuses the mode unless
      `stage budget + the largest enabled tool timeout + the answer reserve < operation deadline`
      (D6).
    - *Stop rule:* the loop ends on `done`, on any bound, on a malformed
@@ -202,12 +213,15 @@
      either mode, and only when its Secret is configured, so a site that
      runs Team models in `oidc` keeps that unchanged. A call that presents
      it is the caller `service:rag-agent` with its own limits; it is never
-     accepted as a user token, nor a user token as it. The agent forwards
+     accepted as a user token, nor a user token as it. It works only while
+     the gateway reads with a shared source credential (E1, E4); a gateway
+     moved to per-user source tokens has nothing to read with for this
+     caller, and needs the token-forwarding alternative below first. The agent forwards
      the tag, and the gateway uses it where
      it uses the caller hash today (decision log, and the SPL attribution
      comment of ADR-0015 D6). This is finer than bearer mode gives a Team
      model today, where every search carries one hash. The tag still
-     authorizes nothing (open point 4).
+     authorizes nothing (point 4, decided 2026-12-03).
    - *Who can reach it.* On the Docs path the agent sees no group, so the
      Team-model grant of ADR-0014 D4(b) protects nothing here. Each tool
      switch is refused at render and deploy unless every sign-in and admin
@@ -253,11 +267,11 @@
      the containment ADR-0011 D4 kept by separating Team models. The bound:
      argument grammars are narrow (identifiers, enums, exact names, screened
      search strings), the receiving system is a site system the same users
-     read, and the ledger shows every call (open point 5).
+     read, and the ledger shows every call (point 5, decided 2026-12-03).
    - Observation text is never retrieval text, a citation, a planner input
      for the deterministic read, or a stored record. It reaches a later
      search only as a model-written query that passes the screens.
-   *Alternatives considered:* one source per request (open point 5); a rule
+   *Alternatives considered:* one source per request (point 5, decided 2026-12-03); a rule
    that every argument must occur literally in the user's text (rejected: it
    forbids following a reference, and an injected name passes it once the
    user quotes the output).
@@ -273,10 +287,22 @@
    - *Keepalive.* From the response headers until the first answer token,
      the agent writes an SSE comment line at a fixed interval, on mode
      requests only. By code reading the docs Pipe skips every line that is
-     not `data:`. Whether each hop's 300 s limit is an idle or a total
-     limit is not established here: until the build's paced check observes
-     a stream outliving it, the operation deadline stays below the route
-     timeout, as the existing test requires.
+     not `data:`. The hop limits are measured
+     ([openwebui-dev](../openwebui-dev.md)): the Route allows 300 s idle,
+     the docs Pipe 300 s per read, the allow-list proxy 600 s idle, and Open
+     WebUI sets none on a Function's stream. All are idle limits, so a
+     keepalive should carry a stream past them. That measurement ran
+     against the stand-in router; how the site's HAProxy treats a long
+     stream with comment lines is the one unknown.
+   - *Interim rule.* An operation deadline above 300 s is allowed only
+     after the keepalive has landed and the paced slow-model check has
+     shown a stream outliving 300 s over the whole path. Until then the
+     operation deadline stays below the route timeout, as the existing test
+     requires. Under D2's inequality that leaves, beside a 60 s Splunk
+     timeout and an answer reserve near the recorded 232 s, a stage budget
+     of a few seconds: **no Splunk tool is offered before that check**, and
+     only a short z/OS-only loop fits. The site HAProxy's behaviour is a
+     site-qualification item (D8).
    - *Progress.* Each step emits a frame with empty `choices` and one
      `progress` object: step number, a closed kind (planning, a source
      read, a manuals search, answering) and a closed state. By code reading
@@ -316,9 +342,10 @@
      "Source-matched" alone: the status adds a fixed part with the count of
      live observations, in every state. An answer that rests on observations
      with no eligible manual citation stays `unverified_draft` and shows a
-     fixed part saying it uses live observations only (open point 6).
+     fixed part saying it uses live observations only (point 6, decided 2026-12-03).
    *Alternatives considered:* a fifth state for observation-grounded
-   answers (the states are a protected vocabulary, so that is its own
+   answers (the state is a wire, Pipe and metric contract owned by
+   [agent.md](../agent.md#answer-contract), so a new value is its own
    approved concern); validated inline references to ledger entries (a
    later decision: streamed tokens are provisional, and a reference that
    fails validation cannot be withdrawn from a stream).
@@ -336,7 +363,9 @@
      counts and a verdict. Checks: valid-action rate; zero tool calls on
      trap rows and on rows that need none; stops inside every bound; calls
      steered by an instruction planted in an observation; task success by
-     deterministic oracle.
+     deterministic oracle. One more item is checked at the site and recorded
+     with the receipt: a paced stream with keepalives outlives the site
+     router's idle limit (D6).
    - *Thresholds* are set once from the stand-in calibration and approved
      by the maintainer before the first site run; stand-in results are
      labelled as such.
@@ -347,7 +376,7 @@
      Nothing detects a weak model at run time and silently changes mode.
    *Alternatives considered:* trusting the platform capability claim
    (rejected above); native tool calling with a constrained decoder (it
-   depends on engine flags the platform owns; open point 3).
+   depends on engine flags the platform owns; point 3).
 9. **D9, a multi-step evaluation set, and gates in four rungs.**
    - *The set.* Scenario rows over scripted mock sources with original
      synthetic content, never site text: the question, the source state,
@@ -390,7 +419,8 @@
        calibration record.
     4. The Pipe entry, chart switches and render guards, with the Open
        WebUI lane.
-    5. The Splunk tool: the agent as a gateway caller, the ADR-0015 and
+    5. The Splunk tool, only after step 1's paced check and an approved
+       operation deadline: the agent as a gateway caller, the ADR-0015 and
        ADR-0001 amendments and the `docs/architecture.md` update ADR-0001
        requires, the shared-quota check.
     6. The GitLab tool, with the ADR-0014 amendment.
@@ -402,8 +432,8 @@
 
 AGENTS.md forbids a "new orchestration framework" next to LangChain and
 LlamaIndex. ADR-0010 read a repository-owned tool loop as one and rejected
-it. This record asks the maintainer to replace that reading with a narrower
-one (open point 1): the rule forbids a general-purpose orchestration
+it, and ADR-0011 D4 repeated that reading. The maintainer replaced that reading with a narrower one on 2026-12-03
+(point 1): the rule forbids a general-purpose orchestration
 dependency or layer; it does not forbid one fixed stage of this
 repository's own code. The stage must then stay inside these limits, each
 pinned by a test, and a change to any of them is a new decision record:
@@ -427,7 +457,7 @@ pinned by a test, and a change to any of them is a new decision record:
 | G4. The loop ends | D2's constants and the stage budget | Code, through a release | Standing | **Required:** a scripted model that never says done hits each bound with its stop reason; a start-up test for the inequality |
 | G5. Source text reaches only the model and the user's chat | Text-free logs, spans and progress; generalised feedback suppression (D4, D6) | Product code | Standing | **Required:** tests that logs, spans, progress frames and the feedback store hold no observation, argument or planning text, on tool turns and on follow-ups in a marked chat |
 | G6. The user sees every call | The agent-written ledger (D6) | Product code | Per answer | **Required:** every call a scripted run makes, including refused ones, appears in order; a bound stop shows its sentence |
-| G7. An observation is never presented as a manual citation | Marker lines dropped by citation validation; the status rule of D7 | Product code; the Pipe | Standing | **Required:** an observation-only answer is `unverified_draft` with the fixed part; no surface shows "Source-matched" alone on a tool turn |
+| G7. An observation is never presented as a manual citation | Marker lines dropped by citation validation; the status rule of D7 | Product code; the Pipe | Standing | **Required:** an observation-only answer is `unverified_draft` with the fixed part; no surface shows "Source-matched" alone when observation text was in the prompt. A turn whose calls brought no text adds nothing to the status, as today; its ledger still states each call |
 | G8. The mode cannot starve a shared quota | D2's per-source ceilings; the Splunk gateway-wide caps, which now count the agent's calls too (ADR-0015 D10) | The operator (`limits`); the Splunk owner | Per pod | A capped call is an `unavailable` observation, not a retry. **Required:** the site sizes the caps for both callers |
 
 ## Clauses relied on, confirmed or amended
@@ -438,7 +468,7 @@ designed to satisfy it.
 | # | Where | Clause | Effect |
 |---|---|---|---|
 | C1 | AGENTS.md, hard boundaries | "Search never calls an LLM; answers/chat/console use the designated reasoning model." | Confirmed (D3: a search action is the same retrieval call) |
-| C2 | AGENTS.md, hard boundaries | "No LangChain, LlamaIndex, second vector DB, new orchestration framework," | **Reading needed** (open point 1). The text can stay; the reading ADR-0010 gave it cannot |
+| C2 | AGENTS.md, hard boundaries | "No LangChain, LlamaIndex, second vector DB, new orchestration framework," | **Reading replaced** (point 1, decided 2026-12-03). The text stays; the reading ADR-0010 gave it does not |
 | C3 | AGENTS.md, hard boundaries | "Client errors contain fixed messages and stable codes, never exception/upstream text." | Confirmed (D2, D6) |
 | C4 | ADR-0001 | "Splunk stays system of record (context in, not crawl)." | **Amended** for the mode's Splunk tool: the agent fetches through the template gateway. ADR-0001 requires the `docs/architecture.md` update in the change that builds it (D10 step 5) |
 | C5 | ADR-0003 decision 1 | "never chosen by the model or by manual text: a deterministic router plans, and only a closed allowlist of read operations can run." | **Amended**: on a mode request the model may choose among the closed allowlist. "Only a closed allowlist of read operations can run" is confirmed. Outside the mode the clause is unchanged |
@@ -446,21 +476,22 @@ designed to satisfy it.
 | C7 | ADR-0003, rejected alternatives | "*Generic tool/connector framework or LLM-chosen tool calls:* the model would pick sources and untrusted text could steer reads." | **Reversed** for LLM-chosen calls among fixed tools; the stated risk is answered by D3 to D5, and its remainder is under "Consequences". A generic connector framework stays rejected |
 | C8 | ADR-0003, rejected alternatives | "*Agent-side Splunk REST/SPL connector:* arbitrary SPL is an unbounded read surface" | Confirmed: templates only, through the gateway |
 | C9 | ADR-0005, as amended by ADR-0010 | "that chat history may also hold tool output returned in Team-model chats" | **Amended**: Docs-model chats may hold Splunk and GitLab observations too; answer records are suppressed for them (D4) |
-| C10 | ADR-0007 V2 | "the Pipe never declares `__oauth_token__`" | Confirmed (open point 4 keeps the tag). **V2 amended** for one more Pipe entry that is not an answer depth |
+| C10 | ADR-0007 V2 | "the Pipe never declares `__oauth_token__`" | Confirmed (point 4 keeps the tag). **V2 amended** for one more Pipe entry that is not an answer depth |
 | C10a | ADR-0007 V2, as amended by ADR-0012 | "`__user__` is recorded for one more use: while the Pipe's z/OS audit switch is on" | **Amended**: the same use, the same keyed tag, whenever the mode is on; no new Pipe parameter |
 | C10b | ADR-0007 R3, as amended by ADR-0012 | "it authorizes nothing and is safe for z/OS reads only while ADR-0012 E3's premise holds" | **Amended**: safe for each tool only while that tool's premise holds for the mode's audience (D4) |
-| C10c | ADR-0007, reading of the framework rule | "these rules bind this repository's code, dependencies and answer path." | **Amended** with C13 (open point 1): one fixed stage of repository code on the answer path, under the limits of "Why this is not an orchestration framework". ADR-0013 said this step needs an explicit amendment; this is it |
+| C10c | ADR-0007, reading of the framework rule | "these rules bind this repository's code, dependencies and answer path." | **Amended** with C13 (point 1, decided 2026-12-03): one fixed stage of repository code on the answer path, under the limits of "Why this is not an orchestration framework". ADR-0013 said this step needs an explicit amendment; this is it |
 | C11 | ADR-0007 V3 | "The Pipe is stateless. It does no retrieval, prompt assembly, tool planning or LLM calls of its own." | Confirmed: the agent plans; the Pipe renders progress and the ledger it is sent |
 | C12 | ADR-0010 TD1 | "The **Docs model stays tool-free**: it is still only the hash-checked docs Pipe over the agent, with no tool, tool server or Function attached." | Confirmed as written about Open WebUI (nothing is attached there). Its plain meaning to a reader changes, so TD1 gains a pointer to this record |
-| C13 | ADR-0010, considered options and amendments table | "**A repository-owned tool loop.** Rejected: it would be a new orchestration layer in this repository." and "no repository-owned tool loop exists" | **Reversed** for this one stage (open point 1) |
-| C14 | ADR-0011 D4 | "A single model with every tool attached. [...] The reason is containment: tool output is untrusted, and text injected through one tool's output can only steer the tools attached to that model." | **Amended**: Team models keep the separation; the mode attaches several read tools to one request and replaces that containment with D5 (open point 5) |
+| C13 | ADR-0010, considered options and amendments table | "**A repository-owned tool loop.** Rejected: it would be a new orchestration layer in this repository." and "no repository-owned tool loop exists" | **Reversed** for this one stage (point 1, decided 2026-12-03) |
+| C13a | ADR-0011 D4, not adopted | "A new orchestration layer. Open WebUI's native tool loop serves users (ADR-0010 TD3); herdr-core plus OpenCode serves the agents." | **Reversed** for this one stage, with C13 (point 1). Team models and the improvement agents are unchanged |
+| C14 | ADR-0011 D4 | "A single model with every tool attached. [...] The reason is containment: tool output is untrusted, and text injected through one tool's output can only steer the tools attached to that model." | **Amended**: Team models keep the separation; the mode attaches several read tools to one request and replaces that containment with D5 (point 5, decided 2026-12-03) |
 | C15 | ADR-0011, shared credentials | E1, E3, E4 premises; "Agent class" cells | Premises **restated** for the mode's audience (D4); two service-to-service caller credentials added (the agent at each gateway). Agent-class cells unchanged: none |
 | C16 | ADR-0012 D1 | "The model never chooses a read, and manual, retrieved or model text never names one: the target comes from the user's question and must pass D2." | **Amended** on a mode request: a model-named target must still pass D2. Unchanged for step 0 and every ordinary request |
 | C16a | ADR-0012 D3(d) | The audit line: "request ID, tool/target name, outcome and byte count" with the keyed tag | **Generalised**: one such line per tool call, with step and source (D4) |
-| C16b | ADR-0012 D6, Option 7A | Answer records are suppressed "when the turn called `fetch_live` or any prior message in `messages` carries the fixed z/OS observation citation marker" | **Generalised** to any site-source call and any observation marker (D4) |
+| C16b | ADR-0012 G4 (D6, Option 7A) | Answer records are suppressed "when the turn called `fetch_live` or any prior message in `messages` carries the fixed z/OS observation citation marker" | **Generalised** to any site-source call and any observation marker (D4) |
 | C17 | ADR-0012 D3(e) | "the secret gates dataset reads and nothing else" | **Amended**: it gates every source read the agent makes (D4) |
 | C18 | ADR-0012, shared credentials | E3, "Named exception, pilot only" | Unchanged in scope: the mode adds a way to name a target, not a target. The pilot's premise review now also covers the mode's audience |
-| C19 | ADR-0013 D1 | "It is recorded here so that the reading is not stretched to tools." | Honoured: this record does not stretch it; it asks for a new decision (open point 1) |
+| C19 | ADR-0013 D1 | "It is recorded here so that the reading is not stretched to tools." | Honoured: this record does not stretch it; the maintainer took a new decision (point 1) |
 | C20 | ADR-0013 D10 | "*Tools beyond search* (Team models own them, ADR-0010)" | **Amended**: this stage also owns bounded reads on the Docs path. ADR-0013's stage is unchanged and exclusive with it (D1) |
 | C21 | ADR-0013 D2, D3 | The query-only reply and the user-query screens | Relied on for the manuals-search action (D3) |
 | C22 | ADR-0014 D4 | "one caller service, Open WebUI, presents one shared secret" and "an ingress NetworkPolicy admitting only `app: rag-openwebui` pods" | **Amended** when the GitLab tool is built: a second caller service with its own secret and ingress rule, checked beside the `oidc` or `bearer` mode and not replacing it. Guard (b)'s second branch does not apply to the mode (D4) |
@@ -469,40 +500,23 @@ designed to satisfy it.
 | C24 | [agent.md](../agent.md#6a-request-admission-total-deadline-and-embed-input-bound) | The approved 270 s envelope | Unchanged for every other request. The mode's own deadline is a separate default with its own approval (D6) |
 | C25 | [agent.md](../agent.md#source-observations) | The Docs-path read: plan, observation, prompt frame, answer line, limits and audit | Relied on and generalised (D1 step 0, D5, D7); the build rewrites this section as the owner of both paths |
 
-## Open points for the maintainer
+## Decided open points
 
-Each has a recommendation; the decisions above are written as if it were
-taken.
+This record had eight open points, each with a recommendation. On 2026-12-03
+the maintainer decided all of them as recommended. Each recommendation is
+the decision, with no change of substance, and sits in the decision it
+belongs to. No open point remains.
 
-1. **Reverse "the model never chooses a read", and read the framework rule
-   narrowly** (C2, C5, C7, C13, C16). *Recommended:* yes, for this one
-   stage, under the limits of "Why this is not an orchestration framework".
-   *Alternative:* keep both and register the existing knowledge adapter
-   with the Team models; multi-step answers then run in Open WebUI's loop,
-   outside the agent's screens, citation validation and observation rules.
-2. **A sibling stage, exclusive with research mode** (D1). *Alternative:*
-   extend ADR-0013's stage; less code, but it disturbs a mode under
-   measurement.
-3. **A strict JSON action in the reply, not native tool calling** (D1, D8).
-   *Alternative:* native `tools`; closer to how models are trained, but
-   it ties the mode to engine parser flags the platform owns and adds a
-   request argument the reasoning client does not send today.
-4. **The agent as a bearer caller of the gateways, carrying the audit tag**
-   (D4). *Alternative:* forward the user's token; true per-user identity,
-   blocked on the identity team and on reversing ADR-0007 V2.
-5. **Cross-source calls in one request** (D5, C14). *Alternative:* one
-   source per request; keeps ADR-0011 D4's containment and gives up the
-   join that motivates the mode.
-6. **An observation-only answer stays `unverified_draft` with a fixed
-   label** (D7). *Alternative:* a fifth verification state; clearer to the
-   user, and a change to a protected vocabulary with its own approval.
-7. **A separate operation deadline with keepalive and progress frames**
-   (D6). Its value needs its own approval after the paced check.
-   *Alternative:* keep 270 s; then only a short z/OS-only loop fits and the
-   Splunk tool cannot be offered.
-8. **Site qualification before each tool switch, opt-in pilot after a
-   receipt, default only by a later concern** (D8, D9). *Alternative:* no
-   site use until the paired production-profile run exists.
+| Point | Decision (2026-12-03, maintainer) | Alternative considered | Where it lives |
+|---|---|---|---|
+| 1 | "The model never chooses a read" is reversed for this one stage, and the framework rule is read narrowly, under the limits of "Why this is not an orchestration framework" | (a) Keep both and stay as today: the user steers the chain across turns, one deterministic read per Docs turn, with Splunk and GitLab in Team-model chats. (b) Register the existing knowledge adapter with the Team models, which ADR-0007 already rejected ("The knowledge MCP tool behind a general model. This bypasses citation validation and abstention"), so that is a reversal too | D1, D3; C2, C5, C7, C10c, C13, C13a, C16 |
+| 2 | A sibling stage, exclusive with research mode and candidate selection | Extend ADR-0013's stage: less code, but it disturbs a mode under measurement | D1; C20 |
+| 3 | A strict JSON action in the reply, not native tool calling | Native `tools`: closer to how models are trained, but tied to engine parser flags the platform owns, and a request argument the reasoning client does not send today | D1, D8 |
+| 4 | The agent is a bearer caller of the gateways, checked beside their caller mode, and carries the audit tag | Forward the user's token: true per-user identity, blocked on the identity team and on reversing ADR-0007 V2 | D4; C10, C22, C22a, C23 |
+| 5 | Cross-source calls are allowed in one request | One source per request: keeps ADR-0011 D4's containment and gives up the join that motivates the mode | D5; C14 |
+| 6 | An observation-only answer stays `unverified_draft` with a fixed label | A fifth verification state: clearer to the user, and a change to a wire and metric contract that needs its own approval | D7 |
+| 7 | A separate operation deadline with keepalive and progress frames. Its value is not decided here: it needs its own approval after the paced check. Until the keepalive and that check exist the deadline stays under 300 s, so the Splunk tool waits for them under this decision too | Keep 270 s for good: then only a short z/OS-only loop fits and the Splunk tool can never be offered | D6; C24 |
+| 8 | Site qualification before each tool switch, an opt-in pilot after a receipt, a default only by a later concern | No site use until the paired production-profile run exists | D8, D9 |
 
 ## Consequences
 
