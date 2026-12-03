@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""In-cluster smoke test for /v1/search (issue #8). Runs inside the agent image.
+"""In-cluster smoke test for /v1/search. Runs inside the agent image.
 
 Exits 1 if the search returns fewer than --min-hits hits or none of the hits
 (cite / heading / text) contain the expected substring. Prints hits for the CI log.

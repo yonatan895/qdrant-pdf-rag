@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Entry for independent release-set validation and pre-registered scoring (#367)."""
+"""Entry for independent release-set validation and pre-registered scoring."""
 from __future__ import annotations
 
 import sys

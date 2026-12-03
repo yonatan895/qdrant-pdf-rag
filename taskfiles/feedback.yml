@@ -1,4 +1,4 @@
-# Feedback export/import/report tasks — issue #805 (ADR-0005).
+# Feedback export/import/report tasks (ADR-0005).
 #
 # Dispatch only: mainframe_rag.feedback.exchange owns validation, the file
 # format, refusals and exit codes. These run the CLI against a LOCAL store file

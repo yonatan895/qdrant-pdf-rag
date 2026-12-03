@@ -109,7 +109,7 @@ def summarize_l4(runs: list[dict[str, Any]]) -> dict[str, Any]:
     return {
         "repeats": len(runs),
         "queries_per_run": runs[0]["metrics"].get("queries", 0),
-        # Citation pool depth (#1377): report-only, never a gated metric.
+        # Citation pool depth: report-only, never a gated metric.
         "pool_depth": _pool_depth(runs),
         "structural_fails": sum(r["metrics"]["structural_fails"] for r in runs),
         "errors": sum(r["metrics"]["errors"] for r in runs),
@@ -118,7 +118,7 @@ def summarize_l4(runs: list[dict[str, Any]]) -> dict[str, Any]:
             for r in runs
         ),
         "metrics": {name: mean_metric(runs, name) for name, _ in GATED_METRICS},
-        # Verification states (issue #365): report-only acceptance shape
+        # Verification states: report-only acceptance shape
         # across repeats — never a threshold key (GATED_METRICS validation
         # stays exact), so recording a reference cannot silently adopt it.
         "by_verification_state": _sum_state_histograms(runs),
@@ -128,7 +128,7 @@ def summarize_l4(runs: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def _pool_depth(runs: list[dict[str, Any]]) -> int | None:
-    """The L2 citation pool depth every repeat used (#1377); None when a run
+    """The L2 citation pool depth every repeat used; None when a run
     does not record it or the repeats disagree, so a mixed run never reads as
     one depth."""
     depths = {r["metrics"].get("pool_depth") for r in runs}

@@ -4,7 +4,7 @@
 A StatefulSet's volumeClaimTemplates are immutable, so `helm upgrade` with a
 different size fails after earlier steps already changed the namespace. This
 read-only check compares the sizes the release would render with the existing
-StatefulSet and refuses a mismatch before any change (#1070).
+StatefulSet and refuses a mismatch before any change.
 
 Usage: check_qdrant_volumes.py --name < helm-template-output   (print the StatefulSet's name)
        check_qdrant_volumes.py LIVE_STATEFULSET_JSON < helm-template-output

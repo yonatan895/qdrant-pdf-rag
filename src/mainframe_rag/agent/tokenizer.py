@@ -1,30 +1,10 @@
-"""Tokenizer accounting for model context budgeting (issue #20).
+"""Tokenizer accounting for model context budgeting.
 
-Token counting against vLLM's /tokenize endpoint with a deterministic
-in-process fallback for air-gapped operations, offline testing, and CI.
-
-The endpoint lives at the SERVER ORIGIN: LLM_BASE_URL is .../v1, and vLLM
-serves /tokenize next to /v1, not under it (a LiteLLM front may not expose
-it at all). A failed call is logged as a warning and the instance answers
-from the in-process estimator. An endpoint that is not served or answers
-without a usable count (404/405/501, a 200 without a count) pins the
-estimator for the life of the instance. A transient failure (transport
-error, timeout, 408/429/5xx) downgrades only for TOKENIZE_RETRY_AFTER_S;
-a refusal (400/401/403, any other 4xx, an unexpected 3xx) downgrades for
-the longer TOKENIZE_REFUSED_RETRY_AFTER_S without pinning. After either
-window one call probes the endpoint again, and a probe that works resumes
-remote counting (issue #835, #1214). Never a silent per-call fallback,
-never repeated doomed RPCs. Callers plan prompt packing
-with the estimator and use the real tokenizer only to verify the packed
-prompt (see answer.build_messages).
-
-A gateway without /tokenize can still count (#1266): CompletionUsageTokenizer
-sends the packed request as a non-streaming chat completion with
-`max_tokens=1`, built by the generation's own body builder, and reads
-`usage.prompt_tokens`, the server's template-aware count. It follows the same
-pin and retry rules, except that an over-window HTTP 400 raises
-`PromptWindowExceededError` without opening the 600 s cooldown so
-`_build_prompt` trims instead of falling back (#1296).
+Token counting against vLLM's /tokenize endpoint, or a completion's
+`usage.prompt_tokens` for a gateway without /tokenize, with a deterministic
+in-process estimator as the fallback. `_RemoteCount` owns the pin and retry
+rules. Callers plan prompt packing with the estimator and use the real
+tokenizer only to verify the packed prompt (see answer.build_messages).
 `LLM_TOKEN_COUNT_SOURCE` selects the source (build_tokenizer);
 docs/agent.md#token-count-sources owns the contract.
 """
@@ -53,17 +33,17 @@ log = logging.getLogger("agent.tokenizer")
 
 _TOKEN_PATTERN = re.compile(r"\w+|[^\w\s]", re.UNICODE)
 
-# Issue #835: after a transient /tokenize failure the estimator answers for
-# this long, then one call probes the endpoint again. An outage therefore
-# stalls at most one request per window by the call timeout.
+# After a transient failure the estimator answers for this long, then one
+# call probes the endpoint again. An outage therefore stalls at most one
+# request per window by the call timeout.
 TOKENIZE_RETRY_AFTER_S = 60.0
-# Issue #1214: the endpoint answered but refused this kind of count request.
-# That is not permanent either: a long window passes before the next probe.
+# The endpoint answered but refused this kind of count request. That is not
+# permanent either: a long window passes before the next probe.
 TOKENIZE_REFUSED_RETRY_AFTER_S = 600.0
 # The endpoint answered but is not served: no window can make it usable.
 _ABSENT_STATUSES = frozenset({404, 405, 501})
 
-# Issue #1296: over-window HTTP 400 error codes and message patterns returned
+# Over-window HTTP 400 error codes and message patterns returned
 # by OpenAI-compatible gateways (vLLM, LiteLLM, OpenAI, llama.cpp, TGI,
 # SGLang) when a completion-usage count prompt exceeds the served model's
 # context window. Matched strictly in-process; upstream body text is never
@@ -106,13 +86,12 @@ _MAX_HINT_TOKENS = 10**8
 
 class PromptWindowExceededError(Exception):
     """The completion-usage counter rejected this prompt with HTTP 400 because
-    it exceeded the served model's context window (issue #1296).
+    it exceeded the served model's context window.
 
-    Not a gateway or auth refusal: no replica-wide cooldown is opened, and
-    `_build_prompt` trims/drops trailing excerpts (or raises
-    `PromptBudgetExceeded` if untrimmable) instead of falling back to
-    `estimate_tokens`. Carries a fixed message and optional bounded integer
-    sizing hints only — never upstream error text.
+    Not a gateway or auth refusal: no cooldown is opened, and `_build_prompt`
+    trims instead of falling back to `estimate_tokens`. Carries a fixed
+    message and optional bounded integer sizing hints only, never upstream
+    error text.
     """
 
     def __init__(
@@ -137,10 +116,11 @@ def _bounded_hint_int(raw: str | None) -> int | None:
 
 
 def _over_window_from_response(resp: Any) -> PromptWindowExceededError | None:
-    """Classify an HTTP 400 response from `/chat/completions` as over-window
-    (#1296). Returns a `PromptWindowExceededError` (with optional integer
-    sizing hints, never body text) when matched, else None so non-window 400
-    refusals keep the #1214 cooldown."""
+    """Classify an HTTP 400 response from `/chat/completions` as over-window.
+
+    Returns a `PromptWindowExceededError` (optional integer sizing hints,
+    never body text) when matched, else None so other 400 refusals keep the
+    refused cooldown."""
     codes: list[str] = []
     texts: list[str] = []
     data: Any = None
@@ -210,7 +190,7 @@ class FallbackTokenizer:
     """In-process tokenizer for air-gapped / offline testing or fallback."""
 
     # Estimator-only: verification through this tokenizer is reported as
-    # estimated, never confirmed (issue #368).
+    # estimated, never confirmed.
     remote_confirmed = False
 
     def count_tokens(self, text: str) -> int:
@@ -223,8 +203,8 @@ class FallbackTokenizer:
 
 
 class _RemoteCount:
-    """The pin and retry state machine one remote count source runs (#835,
-    #1214), shared by VllmTokenizer and CompletionUsageTokenizer.
+    """The pin and retry state machine one remote count source runs, shared
+    by VllmTokenizer and CompletionUsageTokenizer.
 
     A failure logs one warning and answers from the in-process estimator, and
     the outcome decides how long that lasts. An endpoint that is not served
@@ -237,7 +217,7 @@ class _RemoteCount:
     ``refused_retry_after_s`` window instead of pinning, because one unusual
     payload or a key that rotates must not cost remote counting for the rest
     of the process. After either window the first count claims one probe, and
-    success resumes remote counting (issue #835, #1214).
+    success resumes remote counting.
 
     ``remote_confirmed`` describes the calling thread's most recent count,
     not the instance: a probe that succeeds on another thread must never
@@ -275,9 +255,8 @@ class _RemoteCount:
 
     @property
     def remote_confirmed(self) -> bool:
-        """True when this thread's most recent count came from the server
-        (issue #368): only then does a prompt-size verdict confirm
-        compliance. Estimator counts, and a thread that has not counted,
+        """True when this thread's most recent count came from the server:
+        only then does a prompt-size verdict confirm compliance. Estimator counts, and a thread that has not counted,
         read False."""
         return bool(getattr(self._local, "remote", False))
 
@@ -293,8 +272,8 @@ class _RemoteCount:
         off, inside a retry window, or this call failed. ``parse`` maps a 200
         body to a count, or None when it carries no usable one. When
         ``over_window_check`` classifies an HTTP 400 as a context-window
-        overflow (#1296), raises ``PromptWindowExceededError`` without opening
-        a cooldown."""
+        overflow, raises ``PromptWindowExceededError`` without opening a
+        cooldown."""
         with self._lock:
             if self._pinned:
                 return None
@@ -339,10 +318,6 @@ class _RemoteCount:
                         url,
                     )
                     raise over_window
-            # Three outcomes: an endpoint that is not served pins, a
-            # transient failure gets the short window, and any other
-            # refusal (non-window 400, 401, 403, other 4xx, unexpected 3xx)
-            # is only refused for now and gets the long window without pinning.
             if status in _ABSENT_STATUSES:
                 self._downgrade(url, f"status {status}", mode="absent")
             elif status in (408, 429) or status >= 500:
@@ -426,7 +401,7 @@ def usage_prompt_tokens(data: Any) -> int | None:
 
 class VllmTokenizer(_RemoteCount):
     """Counts tokens via vLLM's /tokenize endpoint at the server origin,
-    under the pin and retry rules of ``_RemoteCount`` (issue #835, #1214)."""
+    under the pin and retry rules of ``_RemoteCount``."""
 
     _label = "vLLM /tokenize"
 
@@ -454,7 +429,7 @@ class VllmTokenizer(_RemoteCount):
         # vLLM serves /tokenize at the server root; /v1/tokenize is a 404.
         self._origin = self._base_url.removesuffix("/v1")
         self._model = model
-        # The generation's own arguments (#1193): the count must render the
+        # The generation's own arguments: the count must render the
         # template the generation renders, extra-body arguments included.
         self._request_args = request_args
 
@@ -484,7 +459,7 @@ class VllmTokenizer(_RemoteCount):
             "add_special_tokens": False,
         }
         # /tokenize takes the template arguments explicitly, so it gets the
-        # ones this generation sends (#1193): on the default top-level
+        # ones this generation sends: on the default top-level
         # transport the server forwards the selected effort and enables
         # thinking; on the others exactly the request's chat_template_kwargs,
         # extra-body arguments included. Keep them local to this call: one
@@ -509,7 +484,7 @@ def count_request_body(
     temperature: float | None,
     args: ModelRequestArgs = DEFAULT_MODEL_REQUEST_ARGS,
 ) -> dict[str, Any]:
-    """The completion-usage count body (#1266): the generation's own body
+    """The completion-usage count body: the generation's own body
     from `chat_request_body`, non-streaming, with `max_tokens=1`."""
     return chat_request_body(
         model, serialized, reasoning_effort, temperature,
@@ -520,7 +495,7 @@ def count_request_body(
 class CompletionUsageTokenizer(_RemoteCount):
     """Counts a packed prompt by sending it as a non-streaming chat
     completion with ``max_tokens=1`` and reading ``usage.prompt_tokens``
-    (issue #1266), for a gateway that serves no /tokenize.
+    for a gateway that serves no /tokenize.
 
     The body comes from ``model_args.chat_request_body``, the generation's
     own builder, with the same model, messages, effort transport, extra body
@@ -534,7 +509,7 @@ class CompletionUsageTokenizer(_RemoteCount):
     """
 
     _label = "completion usage count"
-    # Capability (#1266): the prompt builder passes the request's own
+    # Capability: the prompt builder passes the request's own
     # temperature so the counted body equals the sent one. Duck-typed like
     # ``supports_max_tokens``, so other tokenizers keep their signature.
     counts_request_temperature = True
@@ -640,7 +615,7 @@ def _vllm_tokenizer(
 
 
 class AutoTokenizer:
-    """`LLM_TOKEN_COUNT_SOURCE=auto` (#1266): /tokenize while it is not
+    """`LLM_TOKEN_COUNT_SOURCE=auto`: /tokenize while it is not
     pinned as not served, then the completion-usage count.
 
     The choice is made per count, not once: /tokenize in a transient or
@@ -661,7 +636,7 @@ class AutoTokenizer:
 
     @property
     def remote_confirmed(self) -> bool:
-        """This thread's most recent count came from a server (#368)."""
+        """This thread's most recent count came from a server."""
         return bool(getattr(self._local, "remote", False))
 
     def source(self) -> str:
@@ -699,7 +674,7 @@ class AutoTokenizer:
 def _select_auto(
     settings: Settings, client: httpx2.Client | None, clock: Callable[[], float] = time.monotonic
 ) -> AutoTokenizer:
-    """`auto` (#1266): one warn-only startup count, never a refusal to start,
+    """`auto`: one warn-only startup count, never a refusal to start,
     on a fixed synthetic message; it asks /tokenize and, only when that is
     pinned as not served, the completion count. One log line names the
     source the next count will ask."""
@@ -731,7 +706,7 @@ def build_tokenizer(
     client: httpx2.Client | None = None,
     clock: Callable[[], float] = time.monotonic,
 ) -> Tokenizer:
-    """Builds the prompt counter LLM_TOKEN_COUNT_SOURCE selects (#1266) for
+    """Builds the prompt counter LLM_TOKEN_COUNT_SOURCE selects for
     the served reasoning model; without one, the estimator. Only `auto`
     sends anything here (its startup check); the lifespan runs this off the
     event loop."""

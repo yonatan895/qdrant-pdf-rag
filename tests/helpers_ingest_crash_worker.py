@@ -92,7 +92,7 @@ CRASH_PARSE_STEMS_ENV = "TEST_CRASH_PARSE_STEMS"
 
 
 def crashing_parse_one(task):
-    """Stand-in for run_ingest._parse_one in a spawn worker (#841): exits the
+    """Stand-in for run_ingest._parse_one in a spawn worker: exits the
     worker process abruptly for a listed stem, as an OOM kill would, and
     parses everything else for real."""
     from mainframe_rag.ingest import run_ingest
@@ -137,7 +137,7 @@ def hang_parse_main(ingest_args):
 def generations_crash_main(argv):
     """`python -m tests.helpers_ingest_crash_worker generations-crash --receipt R -- <args>`:
     the real generations CLI, killed (no cleanup) right after its first
-    acknowledged snapshot delete (#1373)."""
+    acknowledged snapshot delete."""
     from mainframe_rag.ingest import generations
 
     parser = argparse.ArgumentParser()
@@ -162,7 +162,7 @@ def generations_crash_main(argv):
 def disposal_crash_main(argv):
     """`python -m tests.helpers_ingest_crash_worker disposal-crash --step S --receipt R -- <args>`:
     the real generations CLI running a data disposal, killed (no cleanup)
-    right after the named step returned (#1373). `--step none` runs to the
+    right after the named step returned. `--step none` runs to the
     end. Nothing else is patched: the release's own reader-awareness
     constant decides whether the disposal may execute."""
     from mainframe_rag.ingest import disposal, generations

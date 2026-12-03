@@ -1,11 +1,8 @@
-"""The external commands the gap's shell scripts call, and where the kit image gets each (#1183).
+"""The external commands the gap's shell scripts call, and where the kit image gets each.
 
 GitLab CI and the bastion run the gap scripts in the dev kit image (ADR-0009 §8), whose
-command set is fixed by its recipe. ``scan()`` derives the commands from the scripts
-themselves; ``KIT_COMMANDS`` is the maintained answer to "who provides it in the image".
-The unit test (tests/test_devkit_kit.py) checks the two against each other and against
-the recorded image contents, with no image; ``tests/devkit_image_contracts.py`` checks
-the same map against a built image.
+command set is fixed by its recipe. ``scan()`` derives the commands from the scripts;
+``KIT_COMMANDS`` records which provider supplies each in the image.
 
 The scan is a small POSIX-sh tokenizer, not a full parser: it reads every word in
 command position (line start, after ``; & && || | ( ! { then do else elif if while

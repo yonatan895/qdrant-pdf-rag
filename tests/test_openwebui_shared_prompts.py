@@ -1,11 +1,9 @@
-"""Repository-owned shared prompt templates for Open WebUI (#1255).
+"""Repository-owned shared prompt templates for Open WebUI.
 
 charts/mainframe-rag/files/openwebui/provision_prompts.py converges the
 workspace Prompts (the chat `/` commands) to the repository file prompts.json,
-run inside the pod by deploy.sh with the admin key on stdin. The fake below is
-the Prompts API of the pinned release (v0.13.4, backend/open_webui/routers/
-prompts.py and models/prompts.py at tag v0.13.4) as the installer uses it.
-Every template text here is synthetic; the shipped set is never asserted on.
+run inside the pod by deploy.sh with the admin key on stdin. Every template
+text here is synthetic; the shipped set is never asserted on.
 """
 from __future__ import annotations
 
@@ -59,7 +57,8 @@ def _cert(tmp_path, name):
 
 
 class FakePrompts:
-    """Prompts API of v0.13.4 as the installer uses it.
+    """Prompts API of v0.13.4 (backend/open_webui/routers/prompts.py and
+    models/prompts.py at tag v0.13.4) as the installer uses it.
 
     - GET /api/v1/functions/list is admin-only: 401 for any other key.
     - GET /api/v1/prompts/list?page=N: verified users; the admin (with the
@@ -272,7 +271,7 @@ def test_drift_is_converged_back_to_the_repository_text_grants_and_state(owui):
 
 
 def test_grant_drift_alone_is_restored_through_the_access_route_without_a_text_write(owui):
-    """#1357: v0.13.4 changes sharing only through /id/{id}/access/update; the
+    """v0.13.4 changes sharing only through /id/{id}/access/update; the
     text update route ignores grants, so a grants-only drift needs that route
     and must not add a history row."""
     state, client, _ = owui

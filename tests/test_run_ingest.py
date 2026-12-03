@@ -18,8 +18,8 @@ from tests.helpers_ingest_local import (
     filter_doc_id as _filter_doc_id,  # noqa: F401 — sibling suites read it here
 )
 
-# Real runs publish (in-place ingest retired, #360); these tests cover the
-# builder against a fixed collection through tests/helpers_builder.py.
+# Every real run publishes; these tests cover the builder against a fixed
+# collection through tests/helpers_builder.py.
 pytestmark = pytest.mark.usefixtures("staging_builder")
 
 
@@ -59,7 +59,7 @@ def _blank_pdf(path: Path) -> Path:
 
 @pytest.mark.parametrize("dry", [True, False], ids=["dry", "real"])
 def test_zero_chunk_document_fails_identically_in_dry_and_real_runs(tmp_path, monkeypatch, dry):
-    """Issue #1043: a document that yields zero chunks is `empty` (failed, rc 1,
+    """A document that yields zero chunks is `empty` (failed, rc 1,
     fixed message) in a dry run exactly as in a real run: the preflight never
     reports OK for a document the publication will reject."""
     from mainframe_rag.ingest import run_ingest
@@ -94,7 +94,7 @@ def test_worker_qdrant_client_is_built_once_from_ingest_settings(monkeypatch):
                         qdrant_ingest_timeout_s=42)
     first = run_ingest._get_qdrant(settings)
     assert run_ingest._get_qdrant(settings) is first
-    # Idle connections expire before Qdrant closes them (#1131).
+    # Idle connections expire before Qdrant closes them.
     limits = httpx2.Limits(max_connections=100, max_keepalive_connections=20, keepalive_expiry=2.0)
     assert built == [
         {"url": "http://writer:6333", "api_key": "writer-key", "timeout": 42, "limits": limits}
@@ -132,7 +132,7 @@ def test_corrupt_pdf_writes_typed_error_record(tmp_path, synthetic_pdf, capsys):
 
 def _crash_corpus(tmp_path, monkeypatch, crash_stems):
     """Four synthetic manuals parsed by real spawn workers whose parse
-    exits the process for `crash_stems` (#841)."""
+    exits the process for `crash_stems`."""
     from scripts.make_synthetic_pdf import build
 
     from mainframe_rag.ingest import run_ingest
@@ -149,7 +149,7 @@ def _crash_corpus(tmp_path, monkeypatch, crash_stems):
 
 
 def test_crashed_parse_worker_is_quarantined_and_the_run_continues(tmp_path, monkeypatch, capsys):
-    """#841: a worker that dies breaks the whole pool and fails every
+    """A worker that dies breaks the whole pool and fails every
     in-flight parse. The run rebuilds the pool, re-parses each pending file
     exactly once, records only the file that kills a worker on its own, and
     still parses the files queued after it."""
@@ -171,7 +171,7 @@ def test_crashed_parse_worker_is_quarantined_and_the_run_continues(tmp_path, mon
 def test_crashed_parse_worker_blocks_publication_and_the_next_run_publishes(
     tmp_path, monkeypatch
 ):
-    """#841: a real run keeps the existing failed-document gate (the crashing
+    """A real run keeps the failed-document gate (the crashing
     file writes no points or completion, and the migration stays pending),
     and once the cause is gone the forced re-run ingests every file."""
     from mainframe_rag.ingest import run_ingest
@@ -211,7 +211,7 @@ def test_crashed_parse_worker_blocks_publication_and_the_next_run_publishes(
 def test_parse_workers_that_keep_dying_abort_the_run_unpublished(
     tmp_path, monkeypatch, workers, recorded
 ):
-    """#841: when fresh single-worker pools keep dying, the failure is not
+    """When fresh single-worker pools keep dying, the failure is not
     bad files: the run stops after max(3, window) crashes in a row instead
     of spawning a pool per document, and nothing is recorded as parsed. The
     crash that reaches the bound raises before it is recorded."""
@@ -227,7 +227,7 @@ def test_parse_workers_that_keep_dying_abort_the_run_unpublished(
 
 
 def test_crashes_separated_by_returned_parses_never_reach_the_bound(tmp_path, monkeypatch):
-    """#841: the bound counts crashes in a row. Three bad files with good
+    """The bound counts crashes in a row. Three bad files with good
     files parsed between them are three error records, not an abort."""
     from scripts.make_synthetic_pdf import build
 
@@ -281,11 +281,10 @@ def _wait_until(predicate, seconds: float, what: str) -> None:
 
 @pytest.mark.skipif(not Path("/proc/self/stat").exists(), reason="needs Linux /proc")
 def test_sigterm_mid_run_stops_every_worker_and_the_next_run_completes(tmp_path):
-    """Escaped defect (2026-10-25): SIGTERM to a running ingest killed the
-    parent alone; its spawn parse workers and the resource tracker were
-    reparented and kept running. Now the whole process tree exits, the exit
-    status is still death by SIGTERM, the ledger keeps exactly what the run
-    had recorded, and the next ordinary run records the rest."""
+    """SIGTERM to a running ingest stops the whole process tree (spawn parse
+    workers and the resource tracker, not only the parent); the exit status
+    is still death by SIGTERM, the ledger keeps exactly what the run had
+    recorded, and the next ordinary run records the rest."""
     import contextlib
     import signal
     import subprocess
@@ -372,8 +371,8 @@ def test_sigterm_inside_a_spawn_stops_workers_only_after_it_returns(monkeypatch)
 
 
 class _CrashSemanticsPool:
-    """In-process ProcessPoolExecutor stand-in with its crash semantics
-    (#841): one worker thread runs submissions in order; a listed stem
+    """In-process ProcessPoolExecutor stand-in with its crash semantics:
+    one worker thread runs submissions in order; a listed stem
     "kills the worker", failing every pending future with BrokenProcessPool,
     and the pool then refuses submits. A resubmitted task (a suspect) waits
     before running, so other work can finish while it runs alone.
@@ -442,7 +441,7 @@ class _CrashSemanticsPool:
 
 
 def test_no_file_starts_while_a_suspect_parses_alone(tmp_path, monkeypatch):
-    """#841: attribution rests on a suspect being the only parse in its pool.
+    """Attribution rests on a suspect being the only parse in its pool.
     An upsert that finishes while the suspect runs must not start new files
     beside it: if one of those crashed, the innocent suspect would be
     recorded as the culprit."""
@@ -502,8 +501,7 @@ def _stderr_json(capsys) -> list[dict]:
 
 
 class _FakeQdrant(PointStore):
-    """Parent-side run() double: seeds the startup rules sample (issue #124)
-    and counts accepted upserts/batches for the counter assertions.
+    """Parent-side run() double: seeds the startup rules sample and counts accepted upserts/batches for the counter assertions.
 
     A stored collection defaults to the CURRENT rules so existing skip tests
     model a matching collection; tests pass an explicit value (including ""
@@ -545,7 +543,7 @@ def test_upsert_path_counters_with_fake_qdrant(tmp_path, synthetic_pdf, capsys, 
     chunks_upserted matches the points actually sent. A second run with a
     fresh inventory and warm Qdrant parses again, verifies the completion and
     skips: files_ok counts it, nothing is upserted or deleted. (A bare
-    sampled point without a completion must never skip, issue #359, pinned in
+    sampled point without a completion must never skip: pinned in
     test_ingest_completion.py.)"""
     from mainframe_rag.ingest import run_ingest
 
@@ -576,8 +574,7 @@ def test_upsert_path_counters_with_fake_qdrant(tmp_path, synthetic_pdf, capsys, 
 def test_builder_refuses_a_real_run_without_a_staging_build(
     tmp_path, synthetic_pdf, capsys, monkeypatch
 ):
-    """In-place ingest was retired (#360): the builder writes only a
-    publication staging generation. Called directly for a real run without
+    """The builder writes only a publication staging generation. Called directly for a real run without
     one, it refuses before any lock or storage write, so no caller can write
     into the serving collection; a dry run (which writes nothing) still
     plans without one."""
@@ -610,7 +607,7 @@ def test_builder_refuses_a_real_run_without_a_staging_build(
 
 
 def test_embed_failfast_upserts_nothing(tmp_path, synthetic_pdf, monkeypatch):
-    """Embedding happens in the parse workers now, so an embed failure fails
+    """Embedding happens in the parse workers, so an embed failure fails
     the whole task — the upsert stage never sees the doc. Exercised through
     the real runtime path: EMBED_MODE=vllm without EMBED_BASE_URL fails fast
     in the worker on first use (no monkeypatching of spawn workers)."""
@@ -652,9 +649,8 @@ def test_worker_embed_batches_by_batch_size(synthetic_pdf, monkeypatch):
         embed_calls.append(len(chunks))
         return original_embed_batch(chunks, product, version, title, embedder, contexts)
 
-    # batch_size min validator is 16; use Settings instance with batch_size=16 or mock chunks
+    # The validator floors batch_size at 16; bypass it to force slicing at 2.
     test_settings = Settings(batch_size=16, embed_mode="hash")
-    # To verify slicing, override batch_size attribute to 2 for this test
     object.__setattr__(test_settings, "batch_size", 2)
     monkeypatch.setattr(run_ingest, "_load_worker_settings", lambda: test_settings)
     monkeypatch.setattr(run_ingest, "embed_batch", mock_embed_batch)
@@ -732,7 +728,6 @@ def test_parse_one_error_isolation_and_picklability(tmp_path):
     assert vectors == []
     assert contexts == {}
 
-    # Round-trip through pickle to verify IPC safety in ProcessPoolExecutor
     serialized = pickle.dumps((record, parsed, chunks, vectors, contexts))
     unpacked_rec, _unpacked_parsed, unpacked_chunks, unpacked_vectors, unpacked_contexts = pickle.loads(serialized)
 
@@ -746,7 +741,7 @@ def test_parse_one_error_isolation_and_picklability(tmp_path):
 
 
 def test_private_copy_enospc_fails_only_that_document_and_leaves_no_scratch(tmp_path, monkeypatch):
-    """#1058: the private verified copy lives under INGEST_PARSE_TMP_DIR (the
+    """The private verified copy lives under INGEST_PARSE_TMP_DIR (the
     chart points it at the /work volume). A full scratch volume while copying
     one document gives that document a fixed error record (no errno text, no
     path), removes its mfr-parse dir, and the next document in the same real
@@ -822,7 +817,7 @@ def test_private_copy_enospc_fails_only_that_document_and_leaves_no_scratch(tmp_
 def test_unreadable_source_keeps_its_own_error_type_not_a_scratch_error(
     plain_pdf, tmp_path, monkeypatch
 ):
-    """#1058: only the scratch side becomes ParseScratchError; a source the
+    """Only the scratch side becomes ParseScratchError; a source the
     worker cannot read keeps its own error type."""
     import shutil
 
@@ -844,7 +839,7 @@ def test_unreadable_source_keeps_its_own_error_type_not_a_scratch_error(
     assert record.error_type == "PermissionError"
 
 
-# --------------------------------------- representation migration (391 F2) ---
+# ------------------------------------------------ representation migration ---
 def _migration_args(corpus, progress, *extra):
     return ["--src", str(corpus), "--progress", str(progress), "--workers", "1", *extra]
 
@@ -870,7 +865,7 @@ def _second_doc(corpus):
 
 
 def test_revision_change_blocks_skip_and_force_reembeds(tmp_path, synthetic_pdf, monkeypatch):
-    """Issue #391 F2 (revision-only change): the versioned fingerprint embeds
+    """A revision-only change: the versioned fingerprint embeds
     the operator revision, so A markers are ineligible under B — the run
     refuses without --reingest and re-embeds every document with it. The
     evidence is the marker generation id, never unchanged text or point ids."""
@@ -1007,7 +1002,7 @@ def test_partial_migration_failure_leaves_pending_then_resume_commits(
 
 
 def test_stale_generation_marker_blocks_commit(tmp_path, synthetic_pdf, monkeypatch):
-    """Commit-time scope proof (issue #391 F2): a source walk that no longer
+    """Commit-time scope proof: a source walk that no longer
     covers every stored doc cannot commit the new contract while the old
     representation's markers (and vectors) remain searchable."""
     import shutil
@@ -1052,10 +1047,8 @@ def test_stale_generation_marker_blocks_commit(tmp_path, synthetic_pdf, monkeypa
 
 
 def test_limit_is_refused_on_every_real_run(tmp_path, synthetic_pdf, monkeypatch):
-    """A real run is a publication of the whole corpus (#360), so --limit is
-    refused before any write. This replaces the in-place subset bootstrap
-    and its limited-migration refusal (issue #391 F2): a partial walk can no
-    longer reach a collection at all."""
+    """A real run is a publication of the whole corpus, so --limit is
+    refused before any write: a partial walk never reaches a collection."""
     import shutil
 
     import pytest
@@ -1078,10 +1071,9 @@ def test_limit_is_refused_on_every_real_run(tmp_path, synthetic_pdf, monkeypatch
 
 
 def test_unmarked_searchable_point_blocks_migration_commit(tmp_path, synthetic_pdf, monkeypatch):
-    """Issue #391 current packet (counterexample 1): the commit-time residue
-    scan reads completion markers only, so an unmarked old-rules point was
-    certified as the wanted representation. The scope proof must verify the
-    actual searchable membership; unknown data blocks the commit and stays."""
+    """The commit-time scope proof verifies the actual searchable membership,
+    not completion markers alone: an unmarked old-rules point is unknown
+    data, which blocks the commit and stays."""
     import pytest
 
     from mainframe_rag.config import Settings
@@ -1156,7 +1148,7 @@ def test_upsert_failure_log_carries_error_type_not_exception_text(
     assert errors and errors[0]["error_type"] == "ConnectionError"
 
 
-# ---------------------------------------------------------- bounds (issue #374)
+# ------------------------------------------------------------------- bounds ---
 
 
 def _bounded_task(pdf):
@@ -1189,7 +1181,7 @@ def _spy_embed(monkeypatch):
 def test_document_bounds_refuse_before_embedding_with_an_error_record(
     synthetic_pdf, monkeypatch, override, dimension
 ):
-    """Issue #374: an over-bound document is an explicit typed error record
+    """An over-bound document is an explicit typed error record
     (counts only), embeds nothing and returns no chunks/vectors to upsert.
     Defaults stay unbounded (the ordinary ingest tests prove it)."""
     from mainframe_rag.config import Settings
@@ -1213,7 +1205,7 @@ def test_oversize_document_is_never_upserted_or_completed_and_next_run_succeeds(
 ):
     """End to end through run(): the refused document writes no points and no
     completion, the run reports failure, and once the bound is lifted the
-    the forced re-run ingests the same file."""
+    forced re-run ingests the same file."""
     from mainframe_rag.ingest import run_ingest
 
     fake = _FakeQdrant()
@@ -1233,9 +1225,8 @@ def test_oversize_document_is_never_upserted_or_completed_and_next_run_succeeds(
     assert [r["status"] for r in records] == ["error"]
     assert records[0]["error_type"] == "DocumentTooLarge"
 
-    # The failed run left the collection's representation contract pending
-    # (existing behaviour for any failed document): the documented recovery
-    # is a forced re-run once the cause is lifted.
+    # A failed document leaves the representation contract pending: the
+    # documented recovery is a forced re-run once the cause is lifted.
     monkeypatch.delenv("INGEST_MAX_DOC_CHUNKS")
     assert main([*args, "--reingest"]) == 0
     assert sum(n for _, n in fake.upsert_calls) > 0
@@ -1254,7 +1245,7 @@ def test_oversize_document_is_never_upserted_or_completed_and_next_run_succeeds(
 def test_pipe_in_a_label_is_escaped_into_the_key_on_the_worker_path(
     plain_pdf, tmp_path, monkeypatch, parts, cli, labels
 ):
-    """#990 item 1 (supersedes the #878 refusal): `|` inside a path-layout or
+    """`|` inside a path-layout or
     CLI label is escaped in source_rev_key, so the document ingests under an
     unambiguous key. The record, every chunk id and the embed calls use that
     one key (spelled independently here)."""
@@ -1285,7 +1276,7 @@ def test_pipe_in_a_label_is_escaped_into_the_key_on_the_worker_path(
 def test_pipe_label_document_ingests_beside_a_valid_one_with_distinct_keys(
     tmp_path, synthetic_pdf, plain_pdf, monkeypatch
 ):
-    """#990 item 1 end to end through main(): the `|`-labelled document is
+    """End to end through main(): the `|`-labelled document is
     upserted under its escaped key, and the valid document in the same run
     keeps the key it always had (independently spelled)."""
     import shutil
@@ -1334,7 +1325,7 @@ def test_pipe_label_document_ingests_beside_a_valid_one_with_distinct_keys(
 def test_filename_doc_id_with_hidden_characters_is_refused_with_a_fixed_error(
     plain_pdf, tmp_path, monkeypatch, stem
 ):
-    """Issue #1022: a filename-stem doc_id is not sanitized by the rule module,
+    """A filename-stem doc_id is not sanitized by the rule module,
     so the orchestrator refuses a C0, bidi or zero-width doc_id before any
     chunk, embed or key exists. Fixed text: no name appears in the error."""
     import shutil
@@ -1386,11 +1377,11 @@ def test_clean_filename_doc_id_is_not_refused(plain_pdf, tmp_path, monkeypatch):
         ("legacy_unversioned", {"stored_sha": "c" * 64, "stored_rules_v": ""}, {}, (),
          "predates extraction-rules"),
         # A force flag may bypass rejection of old data, never the
-        # requirement to identify the new representation (issue #391 F2).
+        # requirement to identify the new representation.
         ("unattested_revision", {}, {"EMBED_MODE": "vllm", "DENSE_DIM": "256"}, ("--reingest",),
          "EMBED_MODEL_REVISION"),
         ("contextual_on_hash", {}, {"CONTEXTUAL_EMBED_ENABLED": "true"}, (), "requires embed_mode=vllm"),
-        # Mode dispatch (issue #583 S5): refused before publication takes its
+        # Mode dispatch: refused before publication takes its
         # lock, records a build or prepares staging.
         ("contextual_on_hash_publish", {},
          {"CONTEXTUAL_EMBED_ENABLED": "true", "INGEST_ALIAS_PUBLISH": "true"}, (),
@@ -1401,7 +1392,7 @@ def test_clean_filename_doc_id_is_not_refused(plain_pdf, tmp_path, monkeypatch):
 def test_failed_preflight_starts_no_workers_and_writes_nothing(
     tmp_path, synthetic_pdf, monkeypatch, case, fake_kwargs, env, extra, match
 ):
-    """Issue #583 acceptance: every preflight refusal happens before the
+    """Every preflight refusal happens before the
     parse pool exists and leaves storage and the inventory untouched."""
     import copy
 
@@ -1438,7 +1429,7 @@ def test_failed_preflight_starts_no_workers_and_writes_nothing(
 
 
 def test_combined_in_flight_window_bounds_parse_and_upsert_work(tmp_path, monkeypatch):
-    """Issue #583 S4: parse futures plus upsert futures awaiting the parent
+    """Parse futures plus upsert futures awaiting the parent
     never exceed max(2, workers * 2), so slow upserts cannot make the parent
     hold unbounded parsed documents and vectors. Both pools run in-process
     here; a future counts as in flight from submit until the parent reads
@@ -1494,7 +1485,7 @@ def test_combined_in_flight_window_bounds_parse_and_upsert_work(tmp_path, monkey
 
 
 def test_synthetic_corp_manuals_ingest_dry_run(tmp_path, capsys):
-    """The #890 demo corpus is original, parses generically (filename-stem
+    """The synthetic corp demo corpus is original, parses generically (filename-stem
     identity, no IBM signals) and every manual fits its pages."""
     from scripts.make_synthetic_pdf import CORP_MANUALS, build_corp_manuals
 
@@ -1506,7 +1497,7 @@ def test_synthetic_corp_manuals_ingest_dry_run(tmp_path, capsys):
 
 
 def test_parse_one_opens_pdf_once_and_matches_parse_pdf(synthetic_pdf, plain_pdf, tmp_path, monkeypatch):
-    """Issue #1298: _parse_one opens each PDF once (reusing the open document
+    """_parse_one opens each PDF once (reusing the open document
     across metadata parsing and page extraction) and produces a ParsedDoc
     identical to ibm_pdf.parse_pdf without touching any hashed rule module."""
     import shutil
@@ -1556,7 +1547,7 @@ def test_parse_one_opens_pdf_once_and_matches_parse_pdf(synthetic_pdf, plain_pdf
 
 
 def test_plan_batches_completion_checks_without_n_plus_one_scrolls(tmp_path, monkeypatch):
-    """Issue #1298: _plan prefetches completions once and verifies skip
+    """_plan prefetches completions once and verifies skip
     candidates in bounded scans instead of N per-doc control+data scrolls."""
     from scripts.make_synthetic_pdf import build
 

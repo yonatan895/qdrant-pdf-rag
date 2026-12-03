@@ -5,14 +5,7 @@
   (upstream 2026-11-22, installed 2026-11-22; plugin version 0.15.46).
 - License: verbatim upstream `pstack/LICENSE` in `LICENSE.pstack-skills`;
   attribution and pin in `NOTICE.pstack-skills`.
-- Authority: the maintainer's 2026-10-16 request to review `pstack/skills` and
-  integrate the fitting ones; selection and exclusions recorded in
-  [issue #765](https://github.com/yonatan895/qdrant-pdf-rag/issues/765).
-  The maintainer's 2026-11-28 request for a self-sustaining testing,
-  iteration and verification loop added ten skills at the same pin and
-  reversed the #765 exclusions of `correct`, `reflect` and the
-  verification pair; selection, exclusions and compatibility rules are in
-  [issue #1403](https://github.com/yonatan895/qdrant-pdf-rag/issues/1403).
+- Scope: the allowlist below is the approved selection.
 
 ## Selected paths
 

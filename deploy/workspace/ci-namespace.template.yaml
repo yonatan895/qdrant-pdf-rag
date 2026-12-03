@@ -1,4 +1,4 @@
-# F9 objects for the CI namespace (ADR-0009 section 2, GH#1118): one
+# Objects for the CI namespace (ADR-0009 §2): one
 # default-deny egress policy over every pod, an allow policy per role (dev,
 # runner job, runner manager), the mfr-dev and mfr-runner-job
 # ServiceAccounts, and the dev pod with its claim. The roles, names and
@@ -8,10 +8,9 @@
 #   oc process --local -f ci-namespace.template.yaml --param-file=ci.env | oc apply -f -
 #
 # Create the Secrets mfr-dev-gitlab and mfr-dev-litellm first; the dev pod
-# does not start without them. Images are always <repository>@<digest>, so a
-# tag cannot yield a runnable reference. PULL_SECRET (the pull-only robot) is
-# a kubelet pull credential the containers never see. The runner manager and its Runner resources
-# come from the site's GitLab Runner Operator, configured from
+# does not start without them. PULL_SECRET (the pull-only robot) is a kubelet
+# pull credential the containers never see. The runner manager and its Runner
+# resources come from the site's GitLab Runner Operator, configured from
 # runner-gate.example.toml and runner-wip.example.toml. A Pod is immutable:
 # to change the dev pod, delete it and apply again (/work is kept).
 apiVersion: template.openshift.io/v1

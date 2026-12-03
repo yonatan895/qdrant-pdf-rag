@@ -48,8 +48,7 @@ class AgentResources:
     ) -> RetrievalResult:
         """The one retrieval wiring for /v1/search, /v1/answer, /v1/chat and the
         console. `settings` carries the validated physical collection; without
-        an explicit `limit` (only /v1/search passes its caller's) the hit count
-        is the operator's `answer_hit_limit` (#1191)."""
+        an explicit `limit` the hit count is the operator's `answer_hit_limit`."""
         hits, kind, timings = await maybe_await(self.search(
             self.qdrant, self.embedder, settings.qdrant_collection, query,
             product=product, version=version,
@@ -61,7 +60,6 @@ class AgentResources:
     def core_deps(self, settings: Settings | None = None) -> AnswerCoreDeps:
         """Answer-use-case dependencies over THIS view; the model adapter
         borrows `llm` and never closes it."""
-
         return AnswerCoreDeps(
             settings=settings or self.settings,
             llm=ModelAdapter(self.llm),

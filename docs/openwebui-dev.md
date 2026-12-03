@@ -1,7 +1,7 @@
 # Open WebUI dev environment and acceptance lane
 
 Owner of the supported way to run the main docs platform (Open WebUI over the
-agent, ADR-0007 and the 2026-10-26 decision in #1070) on Kind, and of the
+agent, ADR-0007) on Kind, and of the
 suite that proves its conditions by execution. The chart (`charts/mainframe-rag`,
 Open WebUI templates) owns what is deployed, the [Rosetta Pipe](../integrations/openwebui/docs_pipe.py)
 owns the answer path, [deploy.md](deploy.md) owns the site procedure. This file
@@ -70,9 +70,9 @@ Every rule in `checks.py` has a counterexample in
 | arbitrary non-root UID | `id` in the container equals the namespace UID, group 0, not the image `USER`; every container has the restricted shape |
 | zero egress | the pod's CoreDNS queries name only the IdP and the agent; real sockets from the pod reach the agent and the IdP and fail to reach 1.1.1.1, 8.8.8.8, the API server, Qdrant, the gateway and a pod in another namespace; the lane's shared boundary policy excludes the Open WebUI pod, and the suite fails if any policy but the chart's selects it for egress |
 | no vector store or uploads after use | `inspect_data.py` in the pod after answers: no vector paths or tables, no `uploads/`, no retrieval rows |
-| Rosetta models only | both users list exactly the docs Pipe's entries `mainframe_rag_docs.standard`, `.quick`, `.thorough` (#1255); IdP group claim mapped; signup and password login refused |
+| Rosetta models only | both users list exactly the docs Pipe's entries `mainframe_rag_docs.standard`, `.quick`, `.thorough`; IdP group claim mapped; signup and password login refused |
 | citations | one saved turn has finished, text, and source events with documents (the Pipe's source chips) |
-| legacy chat (#1255) | a chat stored with the pre-manifold model id `mainframe_rag_docs` is no longer listed, `/api/config` serves `default_models` = `mainframe_rag_docs.standard`, and a turn on that chat sent with the default answers with source chips. The browser's own switch to the default (`Chat.svelte` `loadChat`) is the pilot browser trace |
+| legacy chat | a chat stored with the pre-manifold model id `mainframe_rag_docs` is no longer listed, `/api/config` serves `default_models` = `mainframe_rag_docs.standard`, and a turn on that chat sent with the default answers with source chips. The browser's own switch to the default (`Chat.svelte` `loadChat`) is the pilot browser trace |
 | C1 admin edits | a live admin config edit takes effect, never reaches the `config` table and is gone after a restart |
 | restart persistence (RWO) | chats, the Rosetta Function bytes (sha256 equal to the repository Pipe) and the grant survive a Recreate rollout; the next chat answers |
 | retention purge (S2) | an aged chat and an orphan upload are removed by the chart's own `purge_chats.py`, the canary is gone from every file on the claim, a fresh chat survives, and the next ordinary chat answers |
@@ -81,7 +81,7 @@ Every rule in `checks.py` has a counterexample in
 | console alongside | `/ui` and `/healthz` of the agent answer before and after the Open WebUI restart |
 
 <a id="team-tools-lane"></a>
-**Team tools** (#1077, ADR-0010 T4, same lane, after the checks above:
+**Team tools** (ADR-0010 T4, same lane, after the checks above:
 `acceptance.sh team-tools`, `acceptance.py team-tools`). The fake Splunk MCP Server the gateway's
 unit tests use (`tests/fake_splunk_mcp.py`) runs in a pod on the lane's agent image, served over
 HTTPS with the run's CA (`scripts/ci/fake_splunk_mcp_server.py`, `kind-splunk.yaml`; synthetic
@@ -106,21 +106,21 @@ gateway pod as it excludes Open WebUI. Step 9's admin step is done through the a
 | log canary | no MCP token, bearer secret or own key value in the gateway, fake Splunk or Open WebUI logs |
 
 <a id="zos-read-lane"></a>
-**z/OS dataset reads** (#1294, ADR-0012, same lane, after team tools:
+**z/OS dataset reads** (ADR-0012, same lane, after team tools:
 `acceptance.sh zos-read`, `acceptance.py zos-read`). The chart's bridge is rendered from the
 working tree with `zosRead` on (plain FTP accepted, a documentation-range z/OS address). The lane
 patches the deployed Deployment into `--mock` mode with the synthetic fixtures in
 `kind-zos.yaml`, keeping its label, so the chart's own Service and NetworkPolicy are what the
 lane proves; the chart never renders mock mode. The agent gets its `ZOWE_MCP_*` entries exactly as
 rendered. A client pod calls the agent's `/v1/chat` in the Pipe's request shape, holding the
-Pipe's read secret from the lane's `rag-zos-pipe` Secret as a mounted file (#1400, ADR-0012
+Pipe's read secret from the lane's `rag-zos-pipe` Secret as a mounted file (ADR-0012
 D3(e); never in argv or output), so the docs Pipe itself and its audit tag are not exercised
-here (#1397). The lane's default-deny egress policy
+here. The lane's default-deny egress policy
 excludes the bridge pod. Limit: the bridge's two "blocked" egress probes (to the agent and the
 API server) use Service names, count a name-resolution failure as blocked, and have no positive
-control from the bridge, so on their own they do not prove the bridge's egress rule (parked on
-#588: probe by IP with a DNS control). Since the chart refuses reads while its docs Pipe lacks the
-#1397 audit tag, this phase renders only on a tree that contains #1397. Checks: an allowlisted read (outcome `complete`, byte count equal to the
+control from the bridge, so on their own they do not prove the bridge's egress rule (open follow-up:
+probe by IP with a DNS control). The chart refuses reads while its docs Pipe lacks the audit
+tag. Checks: an allowlisted read (outcome `complete`, byte count equal to the
 fixture), an off-list read (`denied`, no fixture text), the next ordinary request (a cited answer
 with no z/OS fields), the allowlisted read without the Pipe secret and with a wrong one (answered
 as with reads off: no z/OS fields, no fixture text, no audit line), the bridge's 401 without the bearer or with a wrong one, and both
@@ -131,7 +131,7 @@ path of the admin step, a tool call the model itself makes in a chat (the stand-
 no tool calls), whether the chat preselects the tool, and oidc mode.
 
 <a id="operator-lane"></a>
-**Operator-deploy lane** (`openwebui-operator`, #1118 B3, same job and triggers). The lane above
+**Operator-deploy lane** (`openwebui-operator`, same job and triggers). The lane above
 adds the chart's Open WebUI objects itself (`helm template --show-only` plus `kubectl apply`).
 This one runs the site's own commands on the bootstrapped bundle, with Open WebUI on and the
 `OPENWEBUI_*` keys in `airgap.env` (`acceptance.sh operator site-env`); the Open WebUI and
@@ -156,7 +156,7 @@ proxy images come from the bundle through `airgap:load`. It follows the
   claim is the same object, and the console answers. Then `OPENWEBUI_ENABLED=true` plus
   `airgap:deploy` (the Pipe is reinstalled from the kept key) is followed by `operator on`: the
   same claim, every recorded chat, the grant, the repository Pipe, and an answered next chat.
-- **Copy-out and restore** (#1376, after K1): `operator record`, then `operator copy-out` runs
+- **Copy-out and restore** (after K1): `operator record`, then `operator copy-out` runs
   the [copy-out block](deploy.md#owui-copy-out) of the workspace's `deploy.md` as written
   (kubectl for `oc`, a private directory under `OWUI_STATE` for A's workspace). The tar's
   `webui.db` must match the pod's sha256, the copy is mode 0600, and no Open WebUI or helper
@@ -166,7 +166,7 @@ proxy images come from the bundle through `airgap:load`. It follows the
   the copy's. After A's `airgap:deploy`, `operator restored` proves what `on` proves, and
   that the copy-later chat is gone. The restricted-v2 UID stand-in also assigns the helper pod
   (`rag-openwebui-copy`) its UID, as the SCC does on OpenShift.
-- <a id="slow-model"></a>**Slow model** (`acceptance.sh operator paced`, #1118, CI stand-ins only;
+- <a id="slow-model"></a>**Slow model** (`acceptance.sh operator paced`, CI stand-ins only;
   it runs between `run` and `record`): the mock model paces only a question that carries the
   lane's marker (`MOCK_PACED_*` in `scripts/mock_vllm.py`, set on the lane's mock Deployment). It
   sends its headers, stays silent 150 s, as a reasoning model does while it thinks, then streams
@@ -182,7 +182,7 @@ proxy images come from the bundle through `airgap:load`. It follows the
   Citations header plus finish `stop` and `[DONE]`). The client's timings must show that the
   silence and the stream really happened. `paced-stand-in` checks that the settings exceed twice
   the largest default idle limit (60 s) and stay 20 s inside the agent's deadline. The limits on
-  the path, as measured for #1118:
+  the path, as measured:
 
   | Hop | Limit | Where |
   |---|---|---|

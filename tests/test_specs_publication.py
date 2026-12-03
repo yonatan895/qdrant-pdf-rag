@@ -1,4 +1,4 @@
-"""Executable spec of the publication lifecycle (issue #1211, specs pilot).
+"""Executable spec of the publication lifecycle.
 
 The fixed model (main's code) must hold every property of each configuration
 and reach every witness; each Broken flag reproduces a real past defect and

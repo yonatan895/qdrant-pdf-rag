@@ -15,7 +15,7 @@ permissions:
   contents: read
 concurrency:
   # Evidence for one head SHA is evaluated in order; unrelated candidates,
-  # main pushes and the periodic sweep no longer queue behind each other.
+  # main pushes and the periodic sweep do not queue behind each other.
   group: >-
     current-candidate-acceptance${{
     (github.event_name == 'pull_request_target' && format('-{0}', github.event.pull_request.head.sha))
@@ -91,8 +91,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           ACCEPTANCE_REPOSITORY: ${{ github.repository }}
-          # Candidate events name only a commit; the script re-reads everything
-          # else from the API. Other triggers reconcile all open candidates.
+          # Same selection as the job above.
           ACCEPTANCE_HEAD_SHA: ${{ (github.event_name == 'pull_request_target' && github.event.pull_request.head.sha) || (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.head_sha) || '' }}
         run: |
           if [ -n "$ACCEPTANCE_HEAD_SHA" ]; then selection="--head-sha $ACCEPTANCE_HEAD_SHA"; else selection=--all-open; fi

@@ -1,4 +1,4 @@
-"""Agent-side answer feedback (issue #780): one record per finalized answer on
+"""Agent-side answer feedback: one record per finalized answer on
 every path, nothing when disabled, never on the answer's critical path, and
 the client's queue/delivery/rating outcomes."""
 
@@ -31,8 +31,6 @@ _CALLS = [
     ("console", lambda c: c.post("/ui/chat", data={"message": QUERY, "messages": ""},
                                  headers={"HX-Request": "true"})),
 ]
-
-
 
 
 class RecordingFeedback:
@@ -113,9 +111,8 @@ def test_disabled_feedback_builds_no_client_and_records_nothing(monkeypatch, syn
 def test_zos_observation_history_suppresses_feedback_and_next_manual_turn_records(
     feedback_client, stream
 ):
-    """ADR-0012 D6 / Option 7A: a chat turn whose history carries the fixed
-    z/OS observation citation marker never records into the feedback store,
-    while the next ordinary manual-only turn still records normally."""
+    """ADR-0012 D6: history carrying the z/OS observation marker suppresses
+    the record; the next manual-only turn records normally."""
     obs_messages = [
         {"role": "user", "content": "Show SYS1.PARMLIB(IEASYS00)"},
         {"role": "assistant", "content": f"Observed {app_mod.ZOS_OBSERVATION_MARKER}: LFAREA=1G"},
@@ -127,7 +124,6 @@ def test_zos_observation_history_suppresses_feedback_and_next_manual_turn_record
     assert r_suppressed.status_code == 200
     assert _records() == []
 
-    # Next ordinary manual-only turn records feedback normally
     r_manual = feedback_client.post(
         "/v1/chat", json={"messages": [{"role": "user", "content": QUERY}], "stream": stream}
     )
@@ -241,7 +237,7 @@ async def test_accepted_rating_with_an_odd_body_is_still_ok(monkeypatch, body):
         client = FeedbackClient(_settings(), client=http)
         assert await client.rate(Rating(request_id=RID, rating="good")) == "ok"
         await client.aclose()
-    assert counted == [{"endpoint": "unknown", "verification_state": None}]  # bounded fallback labels
+    assert counted == [{"endpoint": "unknown", "verification_state": None}]
 
 
 @pytest.mark.anyio
@@ -277,8 +273,8 @@ async def test_unreachable_service_is_unavailable_and_logs_no_text(caplog):
 
 
 RID = "0123456789ab"
-# The JSON rating routes: the console's and the UI-agnostic one Open WebUI's
-# rating Action posts to (#1255). Same model, outcomes and fixed codes.
+# The console's JSON rating route and the UI-agnostic one Open WebUI's rating
+# Action posts to share one model, outcomes and fixed codes.
 JSON_RATING_ROUTES = ["/ui/feedback", "/v1/feedback"]
 
 
@@ -305,7 +301,7 @@ def test_console_rating_maps_store_outcomes_to_fixed_responses(feedback_client, 
 @pytest.mark.parametrize("route", JSON_RATING_ROUTES)
 def test_rater_is_never_taken_from_a_forwarded_header(feedback_client, route):
     """The agent port is reachable without the OAuth proxy, so a forwarded
-    user header proves nothing: no rater is recorded (deferred to PR B)."""
+    user header proves nothing."""
     feedback_client.post(route, json={"request_id": RID, "rating": "good"},
                          headers={"X-Forwarded-User": "operator-a",
                                   "X-OpenWebUI-User-Id": "owui-user-a"})
@@ -361,8 +357,6 @@ def test_every_rate_outcome_has_a_fixed_console_response():
 
 
 def test_no_js_rating_opens_a_full_page_and_keeps_the_console(feedback_client):
-    """Without JS the form posts natively into a new tab (the console page and
-    its conversation stay), and the answer is a full page, not a bare fragment."""
     page = feedback_client.post("/ui/chat", data={"message": QUERY, "messages": ""},
                                 headers={"HX-Request": "true"})
     assert 'action="/ui/feedback/form"' in page.text and 'target="_blank"' in page.text
@@ -396,10 +390,8 @@ def test_invalid_console_rating_never_reaches_the_store(feedback_client, body, r
 
 def test_ui_agnostic_rating_route_works_with_the_console_disabled(monkeypatch, synthetic_pdf,
                                                                  servable_representation_gate):
-    """Open WebUI's rating Action (#1255) posts to /v1/feedback, which does not
-    depend on the console: with UI_ENABLED off /ui/feedback is a fixed 404 and
-    /v1/feedback still forwards the rating, and says feedback_disabled exactly
-    like the console route when feedback is off."""
+    """Open WebUI's rating Action posts to /v1/feedback, which must not depend
+    on the console and says feedback_disabled like the console route."""
     monkeypatch.setenv("FEEDBACK_ENABLED", "true")
     monkeypatch.setenv("FEEDBACK_URL", "http://feedback.internal")
     monkeypatch.setenv("FEEDBACK_API_KEY", "feedback-test-token")
@@ -427,8 +419,7 @@ def test_console_page_offers_rating_only_when_enabled(feedback_client, monkeypat
 
 @pytest.mark.parametrize("endpoint,call", _CALLS)
 def test_zero_hit_declines_are_recorded_on_every_path(feedback_client, monkeypatch, endpoint, call):
-    """A no-evidence decline is exactly the answer `wrongly_declined` rates:
-    it must be recorded like any other finalized answer (review S1)."""
+    """A no-evidence decline is exactly the answer `wrongly_declined` rates."""
     monkeypatch.setattr(app_mod, "retrieve_search",
                         lambda *a, **k: ([], "nl", {"embed_ms": 1, "qdrant_ms": 2}))
     response = call(feedback_client)
@@ -538,9 +529,8 @@ def test_console_js_vocabulary_matches_the_store():
 
 @pytest.mark.anyio
 async def test_client_and_service_agree_over_real_http(tmp_path, monkeypatch):
-    """S4: the real FeedbackClient against the real service on loopback HTTP
-    (no transport doubles): path, bearer token, status and body contracts,
-    proven by the stored content, and a wrong token is a counted failure."""
+    """Real client against the real service on loopback HTTP, proven by the
+    stored content; a wrong token is a counted failure."""
     import socket
     import threading
     import time

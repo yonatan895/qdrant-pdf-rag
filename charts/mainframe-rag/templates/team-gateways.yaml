@@ -1,5 +1,5 @@
 {{- /*
-Team-tool gateways (ADR-0010 TD2, #1075; Splunk: ADR-0015, #1077). For each
+Team-tool gateways (ADR-0010 TD2; Splunk: ADR-0015). For each
 enabled gateway (mainframe-rag.teamGateways): its configuration ConfigMap, a
 one-replica Deployment on the agent image running
 `python -m mainframe_rag.gateways.<name>`, a ClusterIP Service and its
@@ -91,7 +91,7 @@ spec:
                   name: {{ $g.secretName }}
                   key: {{ $g.tokenKey }}
             {{- if $oidc }}
-            # Optional RFC 8693 exchange secret (#1088 path a); the configuration's
+            # Optional RFC 8693 exchange secret; the configuration's
             # token_exchange.client_secret_env names this variable.
             - name: {{ $g.exchangeEnv }}
               valueFrom:

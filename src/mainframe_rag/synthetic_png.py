@@ -1,5 +1,5 @@
 # mypy: disallow_untyped_defs=True, disallow_untyped_calls=True, disallow_any_generics=True, warn_return_any=True, no_implicit_reexport=True, strict_equality=True, warn_unused_ignores=True
-"""Synthetic PNG images drawn with an original bitmap font (issue #1287).
+"""Synthetic PNG images drawn with an original bitmap font.
 
 Two callers need images with known content and no dependency: the gateway
 probe's step-0 image (`scripts/probe_gateway.py --probe-image`, a per-run
@@ -9,8 +9,8 @@ character error rate can be computed against `rendered_text`). Images are
 generated at run time and never committed.
 
 Standard library only (`zlib`, `struct`): no Pillow, no font file, no
-licence. The 5x7 glyphs below are original to this repository, drawn for it
-by hand; they copy no existing font's bitmaps. Coverage: digits, A-Z, space
+licence. The 5x7 glyphs below are original to this repository; they copy no
+existing font's bitmaps. Coverage: digits, A-Z, space
 and `. , : ; - _ / ( ) ' " ? ! = + * # < > [ ] & % $ @`. Lowercase ASCII
 draws as uppercase; any other character draws as `?`.
 

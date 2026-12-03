@@ -1,4 +1,4 @@
-"""Serving-budget public surface (serving-budget track, PR-A)."""
+"""Serving-budget public surface."""
 
 from mainframe_rag.serve.budget import (
     COMPILED_MARGIN_FLOOR_MIB,

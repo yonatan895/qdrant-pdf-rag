@@ -1,10 +1,7 @@
-# Request-investigation queries for #529 OBS-3 (backend-independent slice).
-# Each query was verified against live dev-stack exposition: every metric
-# name and label key exists on the wire, histogram cumulativity holds, and
-# the aggregation math was recomputed over parsed exposition
-# (answer error share 1/2, search avg hits 8.0, search p95 inside the 0.5s
-# bucket). No Prometheus runs in dev, so these were not executed by an
-# engine — re-run verbatim once a qualified backend scrapes /metrics.
+# Request-investigation queries (backend-independent; docs/metric-contract.md).
+# Every metric name and label key was checked against live dev-stack
+# exposition, but no engine has executed these: re-run them verbatim once a
+# qualified backend scrapes /metrics.
 # Conventions: 5m rate windows; `verification_state=""` matches unclassified
 # series (the key is always emitted); never filter on label presence.
 

@@ -1,5 +1,5 @@
 #!/bin/sh
-# AIR-GAP SIDE (issue #15): deploy Qdrant (vendored chart, PROD sizing) and the
+# AIR-GAP SIDE: deploy Qdrant (vendored chart, PROD sizing) and the
 # agent (first-party Helm chart) into $NAMESPACE, then wait for Ready.
 #
 #   sh scripts/tools/run-task.sh airgap:deploy
@@ -29,64 +29,41 @@ resolve_splunk_gateway
 resolve_zos_read
 refuse_unknown_zos_keys
 require_image_sha
-# Cross-check against the packed MANIFEST when it is reachable (dist/ or ../).
 MANIFEST=$(find_manifest)
 check_manifest_sha
-# The executing checkout itself must resolve to the packed SHA (issue #414):
-# an explicitly set IMAGE_SHA alone never changes which code executes.
 check_checkout_sha
-# A gap bundle deploys only as a declared rehearsal or promotion (#1338).
 check_gap_release_stage "$MANIFEST"
 select_qdrant_chart
 require_kc
 command -v helm >/dev/null 2>&1 || die "helm is required on the air-gap bastion"
 
-# Operator console Route (ADR-0004, issue #373): rendering the OAuth sidecar
-# and the reencrypt Route needs a recorded oauth-proxy pin (not the
-# sha256:PENDING placeholder) that matches the chart and the packed bundle.
+# Operator console Route (ADR-0004).
 if [ "$AGENT_ROUTE" = "true" ]; then
     require_oauth_pin
     echo "==> Notice: the console Route authenticates any OpenShift user (oauth-proxy --email-domain=*, no SAR); restrict the cohort with the site's approved mechanism (issue #373)"
 fi
 
-# Issue #373: the agent's unauthenticated HTTP port is namespace-scoped by
-# default. Enforcement and coexistence with site policies are site evidence.
+# Optional components: the resolve_* calls above select them; map_values.py
+# refuses invalid selections before any mutation.
 echo "==> NetworkPolicy $(describe_network_policy)"
-# Issue #804: the answer-feedback service is default off; enabling it refuses
-# (in map_values.py, before any mutation) a missing Secret name or a disabled
-# agent NetworkPolicy. Content stays on the kept claim even when disabled later.
 echo "==> Feedback service $(describe_feedback)"
-# Issue #1074 (ADR-0007): the Open WebUI docs front end is default off. Enabling
-# needs the recorded image pin (images.txt, chart and packed bundle agree);
-# map_values.py refuses missing OIDC/host/IdP-egress settings before mutation.
 if [ "$OPENWEBUI_ENABLED" = "true" ]; then
     require_openwebui_pin
 fi
 echo "==> Open WebUI front end $(describe_openwebui)"
-# Issue #1077 (ADR-0015): team tools, the Splunk gateway, default off. It runs
-# the verified agent image; map_values.py refuses missing or invalid inputs
-# (Open WebUI off, files, CIDRs, model connection) before any mutation.
 echo "==> Splunk gateway $(describe_splunk_gateway)"
-# Issue #1294 (ADR-0012): the read-only z/OS FTP bridge, default off. It runs
-# the verified agent image; map_values.py refuses missing or invalid inputs and
-# the ADR's unsafe combinations (roles, Route, policy, namespaces) before any
-# mutation.
 echo "==> z/OS reads $(describe_zos_read)"
 
 refuse_nfs_storage
 resolve_qdrant_release_inputs
 QDRANT_URL="http://${QDRANT_RELEASE}:6333"
 
-# Registry image identity (issue #272), before any cluster change and for every
-# entry path (load -> deploy, pipeline --skip-load, standalone deploy): each
-# deployed image must be the packed one. First-party images are then rendered
-# as repository@digest; the Qdrant digest is checked against the pods below.
+# Registry image identity (image_identity.sh), before any cluster change and for
+# every entry path (load -> deploy, pipeline --skip-load, standalone deploy).
+# Every image the chart renders is checked: OpenObserve with tracing on
+# (ADR-0006), otelcol only with metrics on.
 DEPLOY_IMAGES="qdrant agent"
-# OpenObserve is the only trace backend (ADR-0006, #956): with tracing on, the
-# chart renders it (and, with metrics on, the otelcol collector), so those are
-# identity-checked.
 [ "$OTEL_BUNDLED" != "1" ] || DEPLOY_IMAGES="$DEPLOY_IMAGES openobserve"
-# otelcol (the /metrics scraper) renders only with metrics on (OTEL_COLLECTOR).
 [ "$OTEL_COLLECTOR" != "1" ] || DEPLOY_IMAGES="$DEPLOY_IMAGES otelcol"
 [ "$AGENT_ROUTE" != "true" ] || DEPLOY_IMAGES="$DEPLOY_IMAGES oauth_proxy"
 [ "$OPENWEBUI_ENABLED" != "true" ] || DEPLOY_IMAGES="$DEPLOY_IMAGES openwebui openwebui_proxy"
@@ -98,9 +75,8 @@ RUNNING_IMAGES=$DEPLOY_IMAGES
 [ "$FEEDBACK_ENABLED" != "true" ] || RUNNING_IMAGES="$RUNNING_IMAGES feedback"
 
 KC=${KC:-$(kc)}
-# Issue #1301: the read-only preflight, shared with airgap:validate (preflight.sh).
-# dist keeps the release values, the render and the inventories the steps
-# below use.
+# The read-only preflight shared with airgap:validate (preflight.sh); dist keeps
+# the release values, the render and the inventories the steps below use.
 preflight_cluster_inputs dist
 preflight_render dist
 rm -f dist/openobserve-rendered.yaml dist/servicemonitor-rendered.yaml dist/agent-route.yaml
@@ -151,8 +127,8 @@ if [ -n "$QDRANT_STORAGE_SIZE" ]; then
     set -- "$@" --set-string "persistence.size=$QDRANT_STORAGE_SIZE" \
         --set-string "snapshotPersistence.size=$QDRANT_STORAGE_SIZE"
 fi
-# Site sizing keys (#1070 R2), validated by validate_helm_inputs; they win
-# over QDRANT_STORAGE_SIZE. Unset keys add nothing, so the default is unchanged.
+# Site sizing keys (validated by validate_helm_inputs) win over
+# QDRANT_STORAGE_SIZE; unset keys add nothing.
 _sizing=$(python3 scripts/airgap/model_config.py --qdrant-sizing) || die "invalid Qdrant sizing"
 for _assignment in $_sizing; do
     set -- "$@" --set-string "$_assignment"
@@ -168,9 +144,8 @@ else
     # that placeholder must never reach the cluster (fail closed, not open).
     set -- "$@" --set "imagePullSecrets=null"
 fi
-# Issue #1014: whatever the values files and flags produced, the Qdrant render
-# must be private and hardened (no Ingress/Route, ClusterIP, API keys, non-
-# privileged, read-only root, the verified registry image) before any apply.
+# Whatever the values files and flags produced, the Qdrant render must be
+# private and hardened (check_qdrant_render.py) before any apply.
 helm template "$QDRANT_RELEASE" "$CHART" -n "$NAMESPACE" "$@" > dist/qdrant-rendered.yaml ||
     die "cannot render the Qdrant release for validation"
 python3 scripts/airgap/check_qdrant_render.py "$INTERNAL_REGISTRY/qdrant/qdrant:" "$QDRANT_RELEASE" < dist/qdrant-rendered.yaml ||
@@ -181,8 +156,6 @@ echo "==> Helm: mainframe-rag application release"
 run helm upgrade --install mainframe-rag charts/mainframe-rag \
     --namespace "$NAMESPACE" -f dist/mainframe-rag-release-values.yaml --take-ownership --server-side=false
 if [ "$AGENT_ROUTE" = "true" ]; then
-    # Require the live OAuth contract, remove a readable owned mismatch,
-    # and refuse unknown/unreadable exposure without claiming verification.
     verify_agent_route "${ROUTE_DESTINATION_CA_FILE:-}"
 fi
 [ "$OPENWEBUI_ENABLED" != "true" ] || verify_openwebui_route "${ROUTE_DESTINATION_CA_FILE:-}"
@@ -232,16 +205,12 @@ else
         $KC -n "$NAMESPACE" delete -f dist/app-disabled-cleanup.json --ignore-not-found
     fi
 fi
-# #1074: the docs Pipe is the front end's only model; install it hash-checked.
 [ "$OPENWEBUI_ENABLED" != "true" ] || provision_openwebui_pipe
-# #1255: the shared prompt templates (chat `/` commands), repository-owned.
 [ "$OPENWEBUI_ENABLED" != "true" ] || provision_openwebui_prompts
-# #1077: the Splunk gateway is waited for last, after the docs platform is
-# complete: it serves only once its start-up backend check passes (its startup
-# probe allows 300 s), and on a first enable it may restart until the site
-# configuration is right (docs/deploy.md site procedure). A gateway that does
-# not become Ready fails the deploy here, with the docs front end deployed.
-# It runs the agent image: its pod must report the verified agent digest.
+# The Splunk gateway is waited for last, after the docs platform is complete:
+# it serves only once its start-up backend check passes (startup probe allows
+# 300 s) and may restart on a first enable until the site configuration is
+# right. Not Ready fails the deploy here, with the docs front end deployed.
 if [ "$SPLUNK_GATEWAY_ENABLED" = "true" ] && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
     if ! $KC -n "$NAMESPACE" rollout status deploy/rag-splunk-gateway --timeout=330s; then
         echo "==> Diagnostic: Splunk gateway start-up (the splunk_gateway_start line names the reason)" >&2
@@ -250,11 +219,9 @@ if [ "$SPLUNK_GATEWAY_ENABLED" = "true" ] && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; t
     fi
     verify_running_images splunk_gateway
 fi
-# #1294: the z/OS bridge serves once its listener is up (it connects to z/OS
-# per call, never at start), so a bridge that is not Ready is a pod or
-# configuration fault (a refused setting exits 2 with a fixed line). The agent
-# probes the bridge's tool list at start and logs zowe_mcp_unreachable when it
-# cannot reach it. It runs the agent image: its pod must report the agent digest.
+# The z/OS bridge connects to z/OS per call, never at start, so a bridge that
+# is not Ready is a pod or configuration fault (a refused setting exits 2 with
+# a fixed line).
 if [ "$ZOS_READ_ENABLED" = "true" ] && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
     if ! $KC -n "$NAMESPACE" rollout status deploy/rag-mcp-ftp --timeout=180s; then
         echo "==> Diagnostic: z/OS bridge start-up (the 'mcp bridge:' line names the setting)" >&2
@@ -266,8 +233,7 @@ fi
 if [ "$AGENT_ROUTE" = "true" ]; then
     echo "Route rag-agent -> svc port oauth, reencrypt, timeout 300s"
 fi
-# #1344: a declared gap promotion whose rollout completed is recorded, so later
-# stages from this workspace need no export (no-op otherwise and in dry-run).
+# Last step: only a completed rollout records a declared gap promotion.
 record_gap_promotion
 
 next_step "corpus ready? sh scripts/tools/run-task.sh airgap:ingest CORPUS_PVC=<pvc>   |   smoke: sh scripts/tools/run-task.sh airgap:smoke"

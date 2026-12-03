@@ -108,11 +108,8 @@ class HttpKnowledgeBackend:
 
     @staticmethod
     def _trace_headers() -> dict[str, str]:
-        """Inject W3C traceparent/tracestate only (fail-open, #1302).
-
-        Never reads or forwards caller Authorization, Cookie, or X-* headers
-        (ADR-0007 / #373 header-forwarding blindness).
-        """
+        """W3C traceparent/tracestate of the current context only (fail-open);
+        never caller Authorization, Cookie or X-* headers."""
         carrier: dict[str, str] = {}
         try:
             propagate.inject(carrier)
@@ -434,10 +431,10 @@ def create_app(
     clock: Callable[[], float] = time.monotonic,
 ) -> FastAPI:
     """Unary JSON-RPC POSTs. Initialization issues a session ID for explicit
-    cancellation; legacy stateless POSTs have no cross-request cancellation.
+    cancellation; stateless POSTs have no cross-request cancellation.
     Disconnect alone does not cancel upstream work. No resumption is offered.
 
-    Sessions are bounded by `max_sessions` and idle `session_ttl_s` (#1302):
+    Sessions are bounded by `max_sessions` and idle `session_ttl_s`:
     expired idle sessions and excess oldest sessions are evicted and closed.
     """
     if max_sessions < 1:
@@ -504,7 +501,7 @@ def create_app(
         else:
             dispatcher = RequestDispatcher(backend)
             stateless.add(dispatcher)
-        # Extract only W3C traceparent/tracestate (never Authorization/Cookie/X-*).
+        # Only W3C traceparent/tracestate (never Authorization/Cookie/X-*).
         trace_headers = {
             k: v for k, v in request.headers.items() if k.lower() in _TRACE_HEADER_NAMES
         }

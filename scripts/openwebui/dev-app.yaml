@@ -1,6 +1,6 @@
-# Open WebUI dev environment, application namespace and agent relay (#1073,
-# #1070). Dev only: the acceptance lane deploys into the e2e lane's namespace,
-# where the real agent runs. dev.sh renders the @PLACEHOLDERS@.
+# Open WebUI dev environment, application namespace and agent relay. Dev only:
+# the acceptance lane deploys into the e2e lane's namespace, where the real
+# agent runs. dev.sh renders the @PLACEHOLDERS@.
 #
 #   @APP_NS@   the chart's Open WebUI objects (rendered separately) plus the
 #              agent relay that stands in for the agent pods

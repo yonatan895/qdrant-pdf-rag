@@ -1,4 +1,4 @@
-"""Unit tests for agent/metrics.py (issue #187): lifecycle and request counters.
+"""Unit tests for agent/metrics.py: lifecycle and request counters.
 
 Setup tests pin idempotency and the disabled path. Hermetic request tests
 exercise cumulative Prometheus counters through the application lifespan.
@@ -20,7 +20,7 @@ def test_setup_metrics_disabled_and_idempotent():
     assert metrics_mod.setup_metrics(True) is first
 
 
-# ------------------------------------------------------- endpoint mapping
+# Endpoint mapping
 
 
 def test_endpoint_for_path():
@@ -42,7 +42,7 @@ def test_endpoint_for_path():
         assert metrics_mod.endpoint_for_path(path) == want, path
 
 
-# ------------------------------------------------------- hermetic instruments
+# Hermetic instruments
 
 
 def _hermetic_instruments(monkeypatch):
@@ -104,7 +104,7 @@ def test_record_request_noop_when_disabled_and_clamps_bad_values(monkeypatch):
     assert sum(p.count for p in _points(reader, "rag.request.duration")) == 1
 
 
-# ------------------------------------------------------- endpoint behavior
+# Endpoint behavior
 
 
 def _hit():
@@ -338,7 +338,7 @@ def test_broken_metrics_instrument_does_not_break_request(outcome_client, monkey
 
 
 def test_answer_not_configured_records_once(client, monkeypatch):
-    """OBS-1B: the pre-retrieval model gate records exactly one terminal
+    """The pre-retrieval model gate records exactly one terminal
     observation (the error handler owns it; the route must not double)."""
 
     def _boom(_settings):

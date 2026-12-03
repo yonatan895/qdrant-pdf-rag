@@ -1,4 +1,4 @@
-"""SSE event builders for /v1/answer streaming (split from app.py).
+"""SSE event builders for /v1/answer streaming.
 
 Pure constructors only: no spans, no logs, no metrics, no request state.
 The route handler owns the lifecycle (span end, logging, endpoint records);
@@ -20,12 +20,12 @@ if TYPE_CHECKING:
     from mainframe_rag.agent.answer_core import AnswerCoreOutput
     from mainframe_rag.retrieve.query import SearchHit
 
-# Single error shape for every mid-stream failure (was two identical
-# literals): fixed code + message client-side, detail stays in logs.
+# Single error shape for every mid-stream failure: fixed code + message
+# client-side, detail stays in logs.
 SSE_ERROR_CODE = "upstream_error"
 SSE_ERROR_MESSAGE = "stream failed"
-# The model leg ran out of `answer_timeout_s` (issue #868): the one stable
-# code and fixed message for it on JSON (504) and on an open stream.
+# The model leg ran out of `answer_timeout_s`: the one stable code and
+# fixed message for it on JSON (504) and on an open stream.
 MODEL_TIMEOUT_CODE = "model_timeout"
 MODEL_TIMEOUT_MESSAGE = "model response timed out"
 
@@ -39,10 +39,10 @@ def error_payload(
     code: str = SSE_ERROR_CODE, message: str = SSE_ERROR_MESSAGE
 ) -> dict[str, str]:
     """Mid-stream `error` event. The stream never produced a finalized
-    answer, so the state is always `generation_incomplete` (issue #365):
-    partial tokens already sent are provisional and cannot be retracted.
-    The state is hardcoded, never caller-supplied, so no error path can
-    relabel a failed stream as accepted."""
+    answer, so the state is always `generation_incomplete`: partial tokens
+    already sent are provisional and cannot be retracted. The state is
+    hardcoded, never caller-supplied, so no error path can relabel a failed
+    stream as accepted."""
     return {
         "type": "error",
         "code": code,
@@ -58,8 +58,8 @@ def empty_final_payload(
     verification_state: str = "insufficient_evidence",
     script_review_required: bool = False,
 ) -> dict[str, Any]:
-    """Terminal `final` for the no-hits path: same keys as final_payload
-    (review S6); no tokens streamed, so ttft_ms stays null and usage zeros.
+    """Terminal `final` for the no-hits path: same keys as final_payload;
+    no tokens streamed, so ttft_ms stays null and usage zeros.
     The state is always `insufficient_evidence` — nothing was attempted from
     evidence — and no script can ride this path, so both default closed."""
     return final_payload(
@@ -90,15 +90,13 @@ def final_payload(
 ) -> dict[str, Any]:
     """Terminal `final` for the streamed answer: verified citations/script
     identical in shape to the JSON mode and the empty-hits path.
-    `citations_inferred` is the provenance flag (issue #269): true when the
-    cites were mapped from bare bracket markers, never from an explicit
-    citation line. `inferred_indices` (issue #299) carries which supplied
-    `[n]` prompt labels those markers pointed at, 1-based (issue #364: labels
-    come from the final evidence manifest, not retrieval rank); it is
-    optional and defaults to empty so callers built against the pre-#299
-    signature keep working, and the payload always carries a list.
-    `verification_state` (issue #365) defaults closed (`unverified_draft`,
-    never `accepted`): every route passes the core-computed label."""
+    `citations_inferred` is true when the cites were mapped from bare bracket
+    markers, never from an explicit citation line. `inferred_indices` are
+    the 1-based supplied `[n]` prompt labels those markers pointed at
+    (labels come from the final evidence manifest, not retrieval rank); the
+    payload always carries a list. `verification_state` defaults closed
+    (`unverified_draft`, never `accepted`): every route passes the
+    core-computed label."""
     return {
         "type": "final",
         "request_id": request_id,
@@ -162,7 +160,7 @@ def format_openai_error(code: str = SSE_ERROR_CODE, message: str = SSE_ERROR_MES
     """Format an SSE error event for OpenAI-compatible chat streams:
     data: {"error": {"code": "...", "message": "..."}, "verification_state": "..."}\n\n
     The `error` object keeps the strict OpenAI shape; the sibling top-level
-    `verification_state` (issue #365) is additive and hardcoded
+    `verification_state` is additive and hardcoded
     `generation_incomplete` — a failed stream is never accepted guidance.
     Standard clients ignore unknown top-level keys.
     """

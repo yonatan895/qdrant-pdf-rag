@@ -1,4 +1,4 @@
-"""The files the gap's signing, packing and verification entry points execute (#588 N1).
+"""The files the gap's signing, packing and verification entry points execute.
 
 ADR-0009 section 6 puts the release signers and verifiers on the named-approver list. The code
 they run must be there too, or a group-only change to a sourced helper changes what is packed,
@@ -29,8 +29,8 @@ Edges followed, from each reached file:
   tracked file from the root or the file's own directory.
 - A reached ``.sh`` or ``.py`` file is followed as code, however it was reached.
 
-Fail closed: a host-side ``python``/``python3`` call without ``-I`` before its program (#588 N1:
-otherwise the script directory or cwd precedes the standard library, so a group-only
+Fail closed: a host-side ``python``/``python3`` call without ``-I`` before its program
+(otherwise the script directory or cwd precedes the standard library, so a group-only
 ``argparse.py`` beside a signer runs inside it), a ``sys.path.insert`` in reached Python (it
 puts a directory before the standard library even under ``-I``; append instead), a repository
 ``.py`` run through its ``#!`` line, a sourced or executed reference that names no tracked file, an import that is
@@ -593,7 +593,7 @@ class _Derivation:
             self.problems.add(f'{ctx.file}:{cmd.line}: shell reads a script from stdin')
 
     def python_invocation(self, args: list[str], cmd: _Command, ctx: _Context) -> None:
-        # #588 N1: without -I the script's directory (or the cwd, for -c, -m and -)
+        # Without -I the script's directory (or the cwd, for -c, -m and -)
         # comes before the standard library and PYTHON* variables apply, so a file a
         # group-only change adds beside a signer (argparse.py, tarfile.pyc) runs in it.
         if not any(o[:1] == '-' and o[1:2] != '-' and 'I' in o[1:] for o in _python_options(args)):
@@ -666,7 +666,7 @@ class _Derivation:
                 if called in DYNAMIC_CALLS and not (called == 'compile' and isinstance(func, ast.Attribute)):
                     self.problems.add(f'{label}:{node.lineno}: dynamic code ({called})')
                 if called == 'insert' and isinstance(func, ast.Attribute) and ast.unparse(func.value) == 'sys.path':
-                    # #588 N1: a directory put before the standard library lets a file in it
+                    # A directory put before the standard library lets a file in it
                     # shadow a standard module even under -I; append instead.
                     self.problems.add(f'{label}:{node.lineno}: sys.path.insert puts a directory before the '
                                       'standard library')

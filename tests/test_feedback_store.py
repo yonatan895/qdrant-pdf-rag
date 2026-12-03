@@ -1,4 +1,4 @@
-"""Feedback store and service (issue #780): exact round-trips by request_id,
+"""Feedback store and service: exact round-trips by request_id,
 first-record-wins, ratings only for recorded answers, fixed client errors,
 and no question/answer/comment text in logs."""
 
@@ -60,7 +60,7 @@ def test_first_record_wins_so_a_rated_answer_is_never_rewritten(store):
 
 
 def test_rating_converges_to_one_per_answer_across_resends_and_changes(store):
-    """Idempotent submission (#780): a resend after a lost response, or a
+    """Idempotent submission: a resend after a lost response, or a
     double click, must not create a second rating; changing one's mind
     replaces it. The answer's single rating is always the latest submission."""
     store.record_answer(_record())
@@ -234,7 +234,7 @@ def test_purge_under_a_held_reader_reports_the_wal_untruncated_fast_then_the_ret
 
 
 def test_service_refuses_a_rater_field(store):
-    """No attribution until its provenance is proven (PR B): a token holder
+    """No rater attribution until its provenance is proven: a token holder
     cannot write an unverified rater."""
     store.record_answer(_record())
     client = TestClient(create_app(store, TOKEN))
@@ -244,7 +244,7 @@ def test_service_refuses_a_rater_field(store):
     assert store.rating(RID) is None
 
 
-# --- Scheduled purge and its entry point (issue #804) -----------------------
+# --- Scheduled purge and its entry point ------------------------------------
 
 
 def _launch_service(tmp_path, port, extra_env):

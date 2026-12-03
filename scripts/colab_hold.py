@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sandbox hold workload for synthetic Colab runs (#742).
+"""Sandbox hold workload for synthetic Colab runs.
 
 Keeps the owned model session up while the operator runs and restarts the
 local stack from a second terminal against ``sandbox.env``. Exits 0 when the

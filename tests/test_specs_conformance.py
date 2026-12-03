@@ -1,5 +1,5 @@
-"""Trace conformance of the real publication code against the model (#1211
-phase 2; tests/specs/conformance.py). The real CLI runs against the storage
+"""Trace conformance of the real publication code against the model
+(tests/specs/conformance.py). The real CLI runs against the storage
 double; a recorder checks every stored state it leaves is one the model allows."""
 
 from __future__ import annotations

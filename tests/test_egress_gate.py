@@ -1,4 +1,4 @@
-"""Hermetic contract for the Kind rehearsal's network egress gate (issue #809).
+"""Hermetic contract for the Kind rehearsal's network egress gate.
 
 The kernel packet filter cannot run in unit tests, so the shell script is run
 against stub iptables/sudo/setpriv that keep real rule state; the probe is run
@@ -194,8 +194,6 @@ def test_run_drops_into_the_gated_group_preserving_arguments_and_status(stubs):
 
 
 def test_run_carries_the_whole_step_environment_through_a_resetting_sudo(stubs):
-    """GitHub step variables (SHA, GITHUB_*) must reach the gated step even though
-    sudo resets the environment and ignores -E (sudo-rs on Ubuntu 26.04)."""
     assert stubs('install').returncode == 0
     out = stubs.tmp / 'env.json'
     script = 'import json,os,sys; json.dump({k: os.environ.get(k) for k in ("SHA", "ODD", "HOME")}, open(sys.argv[1], "w"))'
@@ -220,9 +218,6 @@ def test_require_hits_demands_a_rejected_packet(stubs, klass, comment):
     # Allow-rule traffic is not evidence of a rejection.
     (stubs.state / 'counters.json').write_text(json.dumps({'airgap-egress-gate:loopback': 99}))
     assert stubs('require-hits', klass).returncode == 1
-
-
-# ----------------------------------------------------------------- probe
 
 
 def probe(*args):
@@ -274,9 +269,6 @@ def test_probe_usage_errors(argv):
     assert probe(*argv).returncode == 2
 
 
-# -------------------------------------------------------------- workflow
-
-
 def kind_steps():
     jobs = yaml.safe_load(WORKFLOW.read_text())['jobs']
     return jobs['kind-live-rehearsal']['steps']
@@ -322,7 +314,6 @@ DOCKER_VERB = re.compile(r'(?:^|[\s;&|(`])(?:/usr/(?:local/)?bin/)?docker(?:\s+-
 
 
 def test_gated_steps_never_reach_the_docker_daemon_except_node_exec():
-    """Docker verbs run by the daemon bypass the egress gate (#822, #588)."""
     offenders = {}
     for step in kind_steps():
         if step.get('shell') != GATED_SHELL:
@@ -359,14 +350,13 @@ def boundary_policy():
 
 
 def test_the_boundary_step_denies_pod_egress_inside_the_cluster():
-    # The host rules were seen not to see a leaked pod SYN (runs 39936150839,
-    # 39942787786, 39945681590); kindnet enforces this policy in the node.
+    # The host rules were seen to miss a leaked pod SYN; kindnet enforces this policy in the node.
     policy = boundary_policy()
     assert policy['kind'] == 'NetworkPolicy'
-    # Everything but the Open WebUI front end (#1070), the Splunk gateway (#1077, the openwebui
-    # lane's team-tools step) and the z/OS bridge (#1294, its zos-read step), whose egress is the
-    # chart's policies alone: none allows a public address (the runner's gate refuses those too),
-    # and the team-tools and zos-read steps prove their in-cluster blocked targets with real sockets.
+    # Everything but the Open WebUI front end, the Splunk gateway and the z/OS bridge, whose egress
+    # is the chart's policies alone: none allows a public address (the runner's gate refuses those
+    # too), and the openwebui lane's team-tools and zos-read steps prove their in-cluster blocked
+    # targets with real sockets.
     assert policy['spec']['podSelector'] == {
         'matchExpressions': [{'key': 'app', 'operator': 'NotIn',
                               'values': ['rag-openwebui', 'rag-splunk-gateway', 'rag-mcp-ftp']}]}
@@ -420,7 +410,7 @@ def node_probe(tmp_path, curl_exit, nodes='gapbox-control-plane'):
 
 
 # Only pre-handshake failures (resolve 6, refused/unreachable 7, timeout 28) count as
-# blocked; 35 (TLS) and 56 (recv) mean the TCP handshake completed (#920 review F1).
+# blocked; 35 (TLS) and 56 (recv) mean the TCP handshake completed.
 @pytest.mark.parametrize('code', [6, 7, 28])
 def test_node_probe_accepts_network_failures_as_blocked(tmp_path, code):
     result = node_probe(tmp_path, code)

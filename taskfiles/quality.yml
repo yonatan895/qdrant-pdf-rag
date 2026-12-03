@@ -1,4 +1,4 @@
-# Quality tasks — issue #402 increment A.
+# Quality tasks.
 #
 # Dispatch only: ruff/mypy/pytest and the offline context checker keep their
 # own validation, selection and exit semantics. No general install policy lives

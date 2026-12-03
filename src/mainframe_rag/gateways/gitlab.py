@@ -1,4 +1,4 @@
-"""Read-only GitLab gateway (#1078, ADR-0010, ADR-0014).
+"""Read-only GitLab gateway (ADR-0010, ADR-0014).
 
 An MCP server on the agent image, run as `python -m mainframe_rag.gateways.gitlab`.
 It reads one GitLab instance through REST v4 with one team token (a group
@@ -83,30 +83,26 @@ _FILE_PATTERN: Final = r"(?!/)(?!.*(?:^|/)\.{1,2}(?:/|$))[^\x00-\x1f\x7f\\]{1,10
 _SEARCH_PATTERN: Final = r"[^\x00-\x1f\x7f]{1,200}"
 _ANSI_RE: Final = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07\x1b]{0,256}(?:\x07|\x1b\\)")
 # A log line that starts like one of the gateway's marker lines (below) is
-# replaced, so a log cannot tell the model its end was not read (review N1;
-# the z/OS bridge neutralises its observation delimiters the same way).
+# replaced, so a log cannot tell the model its end was not read.
 _MARKER_LOOKALIKE_RE: Final = re.compile(r"(?im)^([ \t]*)[\[\uff3b][ \t]*gateway[ \t]*:.*$")
 NEUTRALIZED_MARKER: Final = "[neutralized-gateway-marker]"
 
 # Bearer mode (ADR-0014 D4): every Open WebUI user is the one caller
 # `service:openwebui`, so the per-caller limits are instance-wide. These
-# replace the runtime defaults for keys the configuration leaves out
-# (maintainer, 2026-11-21); oidc mode keeps the runtime defaults.
+# replace the runtime defaults for keys the configuration leaves out; oidc
+# mode keeps the runtime defaults for them.
 BEARER_LIMIT_DEFAULTS: Final = {"max_concurrent_per_user": 4, "rate_per_minute": 120}
 
 # Issue and merge-request descriptions and note bodies are long documents
-# (maintainer, 2026-11-21, item f): the runtime clips every string at 4096
-# characters, which cut the team's runbooks, so GitLab raises it to 32768.
-# GitLab titles and names are short, so the one cap does not lengthen them.
-# The result cap is 128 KiB for GitLab (maintainer, 2026-11-21, round 3):
-# room for a full 32768-character field of up to three-byte characters; a
-# field of four-byte or escape-heavy characters is clipped to fit
-# (render_untrusted). The shared `Limits` defaults, and so Splunk's, stay
-# at 4096 characters and 64 KiB. Explicit configuration wins over both.
+# (runbooks), so GitLab raises the per-string cap from 4096 to 32768
+# characters. The 128 KiB result cap holds a full field of up to three-byte
+# characters; a field of four-byte or escape-heavy characters is clipped to
+# fit (render_untrusted). Splunk keeps the shared `Limits` defaults (4096
+# characters, 64 KiB). Explicit configuration wins over both.
 LONG_TEXT_LIMIT_DEFAULTS: Final = {"max_field_chars": 32768, "max_result_bytes": 128 * 1024}
 
-# The fixed line after a list result that leaves rows out (maintainer,
-# 2026-11-21, round 3): it names the start of the first row not shown.
+# The fixed line after a list result that leaves rows out: it names the
+# start of the first row not shown.
 CONTINUE_LINE: Final = (
     "[gateway: {count}more {noun} not shown; call {tool} again with start={start}"
     " and the other arguments unchanged]"
@@ -116,7 +112,7 @@ CONTINUE_PAST_LIMIT: Final = (
     " narrow the request]"
 )
 
-# The bridge-authored lines around a cut job log (docs/team-tools.md).
+# The gateway's own lines around a cut job log (docs/team-tools.md).
 JOB_LOG_OMITTED: Final = "[gateway: about {} of earlier log omitted]\n"
 JOB_LOG_UNREAD: Final = (
     "[gateway: the end of the log was not read; reading stopped after about {}]\n"
@@ -240,7 +236,7 @@ class StaticGroupTokenProvider:
         return "StaticGroupTokenProvider()"
 
     async def token_for(self, principal: Principal) -> str:
-        del principal  # every caller gets the same read-only token, by decision
+        del principal  # every caller gets the same read-only token
         return self._token
 
 
@@ -450,19 +446,15 @@ def job_log_text(
 ) -> str:
     """The end of a streamed job log as whole, cleaned lines, with marker lines.
 
-    Of the last `tail_bytes` read, a partial first line is dropped (and, when
-    the read stopped before the end, a partial last line), so a cut never
-    leaves a fragment of a secret that redaction would no longer recognise.
-    `keys` are the private-key spans of the whole stream (`PrivateKeySpans`):
-    every kept byte inside one is redacted, so a key whose BEGIN line lies
-    before the kept lines, or whose END line was never read, leaves no line
-    of its body. A kept line that may be the value of a key just before the
-    kept lines (`_carry_free_start`, over the read lookbehind) is dropped
-    too. Log lines that read like a marker line are neutralised. The
-    kept lines are cleaned whole, then lines are dropped from the start until
-    the framed text fits `max_result_bytes`. A marker line says roughly how
-    much came before; when the end was not read, a line before and after the
-    text says so."""
+    Of the last `tail_bytes` read, a partial first line is dropped (and a
+    partial last line when the read stopped early), so a cut never leaves a
+    secret fragment redaction would miss. Every kept byte inside a `keys`
+    span (the whole stream's `PrivateKeySpans`) is redacted, and leading
+    lines that may be the value of a key before them (`_carry_free_start`)
+    are dropped. Lines that read like a marker line are neutralised. Lines
+    are then dropped from the start until the framed text fits
+    `max_result_bytes`; a marker line says roughly how much came before, and
+    when the end was not read, a line before and after the text says so."""
     data = read.tail
     before = b""  # read bytes before the kept ones: context only, never returned
     if read.total > tail_bytes:
@@ -505,8 +497,8 @@ def _enc(value: str) -> str:
 
 
 def _pick(item: object, keys: Sequence[str]) -> dict[str, Any]:
-    """The named fields of a GitLab object; `author`/`assignee` become the
-    username alone (no e-mail, avatar or URL)."""
+    """The named fields of a GitLab object; `author`/`assignee`/`user`
+    become the username alone (no e-mail, avatar or URL)."""
     if not isinstance(item, Mapping):
         raise GatewayError("upstream_error")
     out: dict[str, Any] = {}
@@ -934,7 +926,6 @@ class GitLabTools:
         start of the call), and what was read is returned, marked."""
         started = time.monotonic()
         project_id, _ = await self._project(ctx, args["project"])
-        # The result cap clamps the tail; job_log_text keeps the end.
         tail_bytes = min(
             int(args.get("tail_bytes", ctx.limits.max_result_bytes // 2)),
             ctx.limits.max_result_bytes,
@@ -1195,7 +1186,7 @@ async def _checked_scopes(gateway: Gateway) -> list[str]:
 
 
 def _site_probe(argv: Sequence[str]) -> int:
-    """`--site-probe` (#1343): the read-only ADR-0014 site checks with the
+    """`--site-probe`: the read-only ADR-0014 site checks with the
     gateway's configuration and client; a text-free receipt on stdout (and
     `--receipt FILE`, 0600). Exit 1 when a check failed, 2 on a configuration
     or target error (fixed messages, never a target or the token), 3 when the

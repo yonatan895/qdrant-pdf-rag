@@ -1,4 +1,4 @@
-# Dev workspace image factory (#1118, ADR-0009 §8, plan item A3). Builds
+# Dev workspace image factory (ADR-0009 §8). Builds
 # images/Containerfile.devkit with BuildKit pinned by digest, from inputs acquired
 # here and verified by hash before the build (the build re-verifies them).
 #
@@ -56,7 +56,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  # BuildKit by digest (#1118): v0.33.1, the same pin as e2e.yml's Open WebUI build.
+  # BuildKit by digest: v0.33.1, the same pin as e2e.yml's Open WebUI build.
   BUILDKIT_IMAGE: moby/buildkit:v0.33.1@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
   # The arbitrary non-root UID in group 0 that OpenShift restricted-v2 assigns.
   SMOKE_USER: "1000770000:0"

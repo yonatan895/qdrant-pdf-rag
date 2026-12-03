@@ -1,6 +1,6 @@
-"""Offline feedback report (issue #805 PR 2, ADR-0005 D5): counts and bounded
-labels from an export file. Export files are generated here through the PR 1
-export path; every text field carries a sentinel that must never reach output."""
+"""Offline feedback report (ADR-0005): counts and bounded labels from an
+export file. Export files are generated here through the real export path;
+every text field carries a sentinel that must never reach output."""
 
 from __future__ import annotations
 

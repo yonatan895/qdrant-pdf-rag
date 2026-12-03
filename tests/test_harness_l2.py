@@ -67,10 +67,10 @@ def test_precision_recall_semantics():
 # ---------------------------------------------------------------- judge
 
 def test_run_l2_stays_on_server_default_temperature(monkeypatch):
-    """Issue #596: run_l2 must send temperature=None (server default) — its
+    """run_l2 must send temperature=None (server default) — its
     thresholds were recorded under that sampling, so silently inheriting the
     answer eval's temp-0 default would compare temp-0 means against temp-0.2
-    references. Moving L2/L4 to 0 needs its own threshold re-record PR."""
+    references. Moving L2/L4 to 0 needs its own threshold re-record."""
     import fastapi.testclient
 
     from mainframe_rag.eval import answer_tier
@@ -146,10 +146,9 @@ def test_judge_messages_never_contain_citation_markers():
 
 
 def test_judge_chat_pins_temperature_and_reasoning_effort():
-    # Issue #305: the judge must not run on the server-default effort — at
-    # default the model put its CoT in the content channel and the JSON label
-    # never appeared (judge infra fail). Both judge legs share this one call
-    # shape.
+    # The judge must not run on the server-default effort: at default the model
+    # put its CoT in the content channel and the JSON label never appeared.
+    # Both judge legs share this one call shape.
     calls: list[tuple[list, dict]] = []
 
     class _Client:
@@ -162,10 +161,6 @@ def test_judge_chat_pins_temperature_and_reasoning_effort():
     assert calls == [(msgs, {"temperature": 0.0, "reasoning_effort": JUDGE_REASONING_EFFORT})]
     assert JUDGE_REASONING_EFFORT == "low"
 
-
-# ---------------------------------------------------------------- relevance judge
-
-# ---------------------------------------------------------------- syntax gold
 
 # ---------------------------------------------------------------- truncation capture
 
@@ -275,7 +270,7 @@ def test_gate_holds_on_judge_error_alone():
 
 
 def test_apply_fails_vacuous_body_with_validated_citations():
-    # Issue #192: a weak model emitting only a copied Citations: section
+    # A weak model emitting only a copied Citations: section
     # photographs healthy P/R over zero substance — the row must fail.
     row = _llm_row(answer="   ", citations=["[2] SC34-6428-08 CICS Sys Def, p. 55"])
     apply_l2_measurements(row, _entry(gold=["SC34-6428-08"]), HITS, alerts={})
@@ -283,8 +278,6 @@ def test_apply_fails_vacuous_body_with_validated_citations():
     assert any("no substantive prose" in f for f in row["failures"])
 
 
-# --------------------------------------------- issue #298 by-complexity slice
-# --------------------------------------------- issue #299 WHY aggregations
 @pytest.mark.parametrize("relevance_enabled,search_failure", [(True, False), (False, True)])
 def test_run_l2_http_sequence_attribution_and_next_run(monkeypatch, relevance_enabled, search_failure):
     import json
@@ -307,7 +300,7 @@ def test_run_l2_http_sequence_attribution_and_next_run(monkeypatch, relevance_en
 
     @app.post("/v1/search")
     def search(body: dict):
-        assert body["limit"] == 16  # the stub settings' answer_hit_limit (#1377)
+        assert body["limit"] == 16  # the stub settings' answer_hit_limit
         events.append(("search", body["query"]))
         if state["fail"]:
             raise RuntimeError("synthetic search failed")
@@ -436,14 +429,13 @@ def test_judge_evidence_is_bounded_before_the_prompt():
     assert evidence.endswith("[truncated for the judge]")
 
 
-# -------------------------------------------- neighbour expansion join (#1314)
+# -------------------------------------------- neighbour expansion join
 
 
 def test_pool_join_keeps_the_first_match_for_shared_cites():
-    """#1314 review B1: the sibling-pool join is unchanged. Two hits sharing
-    one cite line (same-page chunks) map a bare or [n]-prefixed citation to
-    the first of them only, and the judge sees that hit's text once per
-    citation. Literals observed on origin/main a94cf865."""
+    """The sibling-pool join maps a bare or [n]-prefixed citation of a line two
+    hits share (same-page chunks) to the first of them only, and the judge sees
+    that hit's text once per citation. Literals observed on origin/main a94cf865."""
     from mainframe_rag.eval.judging import citation_to_hit, evidence_for_citations
 
     shared_cite = "SA23-1380-70 z/OS MVS Init Tuning Ref, IEASYSxx > LFAREA, p. 100"
@@ -459,7 +451,7 @@ def test_pool_join_keeps_the_first_match_for_shared_cites():
 
 
 def test_packed_join_maps_shared_cites_to_every_packed_entry():
-    """#1314: on an expanded response the packed join maps a bare citation to
+    """On an expanded response the packed join maps a bare citation to
     every packed entry carrying its line (same-page neighbours repeat their
     parent's cite) and a [n] prefix to that prompt slot alone."""
     from mainframe_rag.eval.judging import packed_citation_hits, packed_cited_doc_ids
@@ -544,9 +536,8 @@ def _run_l2_buffered(monkeypatch, pool: list[dict], supplied: list[dict]):
 
 
 def test_l2_judge_sees_the_first_pool_hit_for_a_shared_cite(monkeypatch):
-    """#1314 review B1 (expand off): two packed chunks on one page share a
-    cite line and the answer cites it bare. The judge's evidence is the first
-    pool hit only, as on origin/main a94cf865, not both packed texts."""
+    """Expand off: for a bare citation of a line two packed chunks share, the
+    judge's evidence is the first pool hit only, not both packed texts."""
     cite = "SA23-1380-70 Synthetic Reference, Guide > Procedure, p. 5"
     pool = [_hit(cite, "SA23-1380-70", "STEP1 open the panel."),
             _hit(cite, "SA23-1380-70", "STEP2 verify the status.")]
@@ -561,10 +552,9 @@ def test_l2_judge_sees_the_first_pool_hit_for_a_shared_cite(monkeypatch):
 
 
 def test_l2_pool_drift_still_fails_closed(monkeypatch):
-    """#1314 review B2 (expand off): the /v1/search pool differs from the
-    answer's retrieval, so the validated citation does not map to the pool.
-    The row fails closed with no judge call, as on origin/main a94cf865,
-    even though the citation maps to the response's own supplied evidence."""
+    """Expand off: a validated citation outside the /v1/search pool fails the
+    row closed with no judge call, even though it maps to the response's own
+    supplied evidence."""
     cite = "SA23-1380-70 Synthetic Reference, Guide > Procedure, p. 5"
     pool = [_hit("SC34-6428-08 CICS Sys Def, p. 55", "SC34-6428-08", "Unrelated chunk.")]
     supplied = [_excerpt(1, cite, "SA23-1380-70", "STEP1 open the panel.")]
@@ -579,11 +569,10 @@ def test_l2_pool_drift_still_fails_closed(monkeypatch):
 
 
 def test_l2_keeps_the_pool_join_when_more_was_packed_than_pooled(monkeypatch):
-    """#1314: the buffered /v1/answer body carries no 'hits', so it cannot
-    show that expansion ran; more packed excerpts than pool hits (hits
-    candidate selection picked below 'answer_hit_limit', L2's pool depth
-    since #1377, or neighbours) keep the pool join and a citation outside
-    the pool fails closed."""
+    """The buffered /v1/answer body carries no 'hits', so it cannot show that
+    expansion ran; more packed excerpts than pool hits (hits candidate selection
+    picked below 'answer_hit_limit', L2's pool depth, or neighbours) keep the
+    pool join and a citation outside the pool fails closed."""
     cite, deep = ("SA23-1380-70 Synthetic Reference, Guide > Procedure, p. 5",
                   "SA23-1380-70 Synthetic Reference, Guide > Procedure, p. 6")
     pool = [_hit(cite, "SA23-1380-70", "STEP1 open the panel.")]
@@ -596,7 +585,7 @@ def test_l2_keeps_the_pool_join_when_more_was_packed_than_pooled(monkeypatch):
     assert prompts == []
 
 
-# ------------------------------- expansion provenance in L2/L4 (#1377, #1342)
+# ------------------------------- expansion provenance in L2/L4
 
 _PARENT_CITE = "SA23-1380-70 Synthetic Reference, Guide > Procedure, p. 5"
 _NEIGHBOUR_CITE = "SA23-1380-70 Synthetic Reference, Guide > Procedure, p. 6"
@@ -693,10 +682,9 @@ def _answer_fields(citations: list[str], supplied: list[dict], hits: list[dict])
 
 
 def test_l2_grounds_a_cited_neighbour_that_expansion_added(monkeypatch):
-    """#1377: with expansion on L2 reads the streamed final. A cited chunk
-    outside the sibling pool is grounded when the final records that
-    expansion added it (its hit carries 'neighbour_of' a retrieved hit of the
-    same document), and the judge sees the text that excerpt supplied."""
+    """With expansion on, a cited chunk outside the sibling pool is grounded
+    when the streamed final records that expansion added it ('neighbour_of' a
+    retrieved hit of the same document); the judge sees that excerpt's text."""
     pool = [_hit(_PARENT_CITE, "SA23-1380-70", "STEP1 open the panel.")]
     hits = [_response_hit("c1", _PARENT_CITE, "SA23-1380-70", "STEP1 open the panel."),
             _response_hit("c2", _NEIGHBOUR_CITE, "SA23-1380-70", "STEP2 verify the status. Stored tail.",
@@ -764,7 +752,7 @@ def test_l2_grounds_a_cited_neighbour_that_expansion_added(monkeypatch):
                   "SA23-1380-70", "STEP3.")],
         id="neither-retrieved-nor-expanded"),
     pytest.param(
-        # Review B1 (#1389): slot 2 is a retrieved hit the pool lacks; it shares
+        # Slot 2 is a retrieved hit the pool lacks; it shares
         # its line with the neighbour expansion added in slot 3.
         [_response_hit("c1", _PARENT_CITE, "SA23-1380-70", "STEP1."),
          _response_hit("c2", _NEIGHBOUR_CITE, "SA23-1380-70", "STEP2 retrieved."),
@@ -795,10 +783,9 @@ def test_l2_grounds_a_cited_neighbour_that_expansion_added(monkeypatch):
         id="prefix-names-another-slot"),
 ])
 def test_l2_still_fails_a_citation_expansion_did_not_add(monkeypatch, hits, supplied):
-    """#1377 forbidden outcome: on an expanded row only a recorded neighbour
-    of a retrieved hit of the same document is grounded outside the pool.
-    Every other citation outside the sibling pool fails closed with no judge
-    call, exactly as with expansion off."""
+    """On an expanded row only a recorded neighbour of a retrieved hit of the
+    same document is grounded outside the pool; every other citation outside
+    it fails closed with no judge call, as with expansion off."""
     pool = [_hit(_PARENT_CITE, "SA23-1380-70", "STEP1.")]
     citations = [f"[1] {_PARENT_CITE}", f"[2] {_NEIGHBOUR_CITE}"]
     row, metrics, prompts, requests = _run_l2_stub(
@@ -824,8 +811,8 @@ _OFF_SUPPLIED = [
     _excerpt(3, _PARENT_CITE, "SA23-1380-70", "STEP2 verify the status."),
 ]
 _OFF_CITATIONS = [f"[1] {_PARENT_CITE}", "[2] SC34-6428-08 CICS Sys Def, p. 55"]
-# The row and metrics run_l2 produced for this fixture on origin/main a61f304e
-# (before #1377), 'elapsed_ms' removed: the expand-off output to preserve.
+# The row and metrics run_l2 produced for this fixture on origin/main a61f304e,
+# 'elapsed_ms' removed: the expand-off output to preserve.
 _OFF_ROW: dict = {'abstention_zeroed': False,
  'answer': 'Open the panel, then verify the status.',
  'budget_verified': None,
@@ -960,9 +947,9 @@ _OFF_PROMPTS = [
 
 
 def test_l2_expansion_off_keeps_the_buffered_request_and_row(monkeypatch):
-    """#1342: with ANSWER_EXPAND_ENABLED off L2 sends the buffered request it
-    always sent, and the row, the metrics and the judge prompt for a
-    multi-hit fixture equal those observed before #1377."""
+    """With ANSWER_EXPAND_ENABLED off L2 sends the buffered request, and the
+    row, the metrics and the judge prompt for a multi-hit fixture equal the
+    recorded expand-off output."""
     hits = [_response_hit(f"c{n}", h["cite"], h["doc_id"], h["text"])
             for n, h in enumerate(_OFF_POOL, 1)]
     row, metrics, prompts, requests = _run_l2_stub(
@@ -971,13 +958,13 @@ def test_l2_expansion_off_keeps_the_buffered_request_and_row(monkeypatch):
     assert requests == [{"query": "q", "temperature": None}]
     assert isinstance(row.pop("elapsed_ms"), int)
     assert row == _OFF_ROW
-    # The only addition since #1377: the run records its pool depth.
+    # The only addition to the recorded output: the run records its pool depth.
     assert metrics == {**_OFF_METRICS, "pool_depth": 16}
     assert prompts == _OFF_PROMPTS
 
 
 def test_l2_streamed_row_without_a_neighbour_keeps_the_pool_join(monkeypatch):
-    """#1377: expansion on that appended nothing shows no 'neighbour_of' hit,
+    """Expansion on that appended nothing shows no 'neighbour_of' hit,
     so the streamed row joins on the sibling pool like the buffered row: the
     same join fields and judge prompt for the multi-hit fixture, and pool
     drift still fails closed."""
@@ -1014,11 +1001,9 @@ def test_l2_streamed_row_without_a_neighbour_keeps_the_pool_join(monkeypatch):
 ])
 def test_l2_pool_depth_follows_answer_hit_limit(monkeypatch, tmp_path, expand_enabled, hit_limit,
                                                 rank, grounded):
-    """#1377 (maintainer decision 2026-12-02): the sibling /v1/search pool
-    asks for the settings' answer_hit_limit, with expansion off and on. A
-    cited retrieved hit at a rank within it maps to the pool and grounds; one
-    ranked below it is outside the pool and fails its row with no judge call.
-    The metrics and the markdown summary record the depth."""
+    """The sibling /v1/search pool asks for answer_hit_limit, expansion off and
+    on. A cited hit ranked within it grounds; one ranked below fails its row with
+    no judge call. The metrics and the markdown summary record the depth."""
     from mainframe_rag.eval.answer_tier import run_l2, write_summary
 
     ranked = [_hit(f"SYN-{n:04d}-00 Synthetic Reference, p. {n}", f"SYN-{n:04d}-00", f"Chunk {n}.")
@@ -1053,10 +1038,9 @@ def test_l2_pool_depth_follows_answer_hit_limit(monkeypatch, tmp_path, expand_en
 
 
 def test_expansion_citation_excerpts_follow_the_prompt_slot():
-    """#1377: the provenance join. A bare citation maps to every supplied
-    excerpt carrying its line, all of which expansion added; a [n] prefix
-    selects the added excerpt in that slot and nothing else. The excerpt,
-    not the stored hit, is returned."""
+    """A bare citation maps to every supplied excerpt carrying its line, all of
+    which expansion added; a [n] prefix selects the added excerpt in that slot
+    and nothing else. The excerpt, not the stored hit, is returned."""
     from mainframe_rag.eval.judging import expansion_citation_excerpts
 
     pool = [_response_hit("c1", _PARENT_CITE, "SA23-1380-70", "STEP1.")]
@@ -1082,12 +1066,10 @@ def test_expansion_citation_excerpts_follow_the_prompt_slot():
 
 
 def test_a_line_shared_with_an_unpooled_retrieved_hit_grounds_nothing():
-    """Review B1 (#1389, coordinator decision: fail closed): a cite line is
-    expansion-grounded only when every response hit and supplied excerpt
-    under it is an expansion-added neighbour or a chunk the sibling pool
-    holds. A retrieved hit the pool lacks under the same line leaves the
-    whole line ungrounded, bare or by slot; the pool holding that chunk
-    restores the neighbour."""
+    """A cite line is expansion-grounded only when every response hit and
+    supplied excerpt under it is an expansion-added neighbour or a chunk the
+    sibling pool holds. A retrieved hit the pool lacks under the line leaves it
+    ungrounded, bare or by slot; the pool holding that chunk restores it."""
     from mainframe_rag.eval.judging import expansion_citation_excerpts
 
     pool = [_response_hit("c1", _PARENT_CITE, "SA23-1380-70", "STEP1.")]
@@ -1109,9 +1091,8 @@ def test_a_line_shared_with_an_unpooled_retrieved_hit_grounds_nothing():
 
 
 def test_expanded_judge_evidence_reads_the_cited_neighbour_excerpts():
-    """#1342: the judge reads the evidence that was supplied. A bare shared
-    line reads the pool hit and every excerpt expansion added under that
-    line; a [n] prefix naming an added excerpt reads that excerpt alone; a
+    """A bare shared line reads the pool hit and every excerpt expansion added
+    under it; a [n] prefix naming an added excerpt reads that excerpt alone; a
     citation neither pooled nor added is unmapped and adds no text."""
     from mainframe_rag.eval.judging import evidence_for_citations, evidence_for_expanded_citations
 
@@ -1138,10 +1119,8 @@ def test_expanded_judge_evidence_reads_the_cited_neighbour_excerpts():
 
 
 def test_a_pooled_chunk_expansion_added_again_is_judged_once(monkeypatch):
-    """Review N1 (#1389): selection can drop a pooled chunk that expansion
-    then adds back as a neighbour. Its citation is grounded by the pool and
-    its text reaches the judge once, not as the pool hit and again as the
-    added excerpt."""
+    """Selection can drop a pooled chunk that expansion then adds back as a
+    neighbour: the pool grounds its citation and its text reaches the judge once."""
     from mainframe_rag.eval.judging import evidence_for_expanded_citations
 
     pool = [_response_hit("c1", _PARENT_CITE, "SA23-1380-70", "STEP1 open the panel."),
@@ -1229,17 +1208,11 @@ def _real_run_l2(monkeypatch, *, expand: str, retrieved: list, cited: str, paylo
 def test_l2_grounds_a_cited_rank_9_hit_in_the_answer_deep_pool(
     monkeypatch, servable_representation_gate, expand
 ):
-    """#1377 (maintainer decision 2026-12-02), real app and real run_l2: the
-    scenario of review B1 (#1389). The retrieved hit at rank 9 shares its
-    cite line with a same-page chunk that expansion adds as a neighbour of
-    the rank-1 hit, and the model cites that line. Before #1377 the pool was
-    8 deep and the row failed closed. The pool now asks for answer_hit_limit
-    (16), as the answer's retrieval does, with expansion on as with it off,
-    so the rank-9 hit is pooled and grounds the line. Off, the judge reads
-    the pool hit; on, the pool hit and the added neighbour carrying the line.
-    A line shared with a retrieved hit outside the pool still fails closed:
-    test_a_line_shared_with_an_unpooled_retrieved_hit_grounds_nothing and
-    test_l2_pool_depth_follows_answer_hit_limit."""
+    """Real app and real run_l2: the rank-9 hit shares its cite line with a
+    same-page neighbour expansion adds to the rank-1 hit, and the model cites
+    that line. An 8-deep pool would fail the row closed; the pool asks for
+    answer_hit_limit (16), as the answer's retrieval does, expansion on or off.
+    Off, the judge reads the pool hit; on, also the added neighbour."""
     from mainframe_rag.eval.answer_tier import gate_l2
     from tests.test_answer_expand import Corpus
 
@@ -1268,9 +1241,9 @@ def test_l2_grounds_a_cited_rank_9_hit_in_the_answer_deep_pool(
 
 
 def test_l2_real_run_grounds_a_next_page_neighbour(monkeypatch, servable_representation_gate):
-    """#1377, real app and real run_l2: the counterpart of the test above.
-    The cited next-page chunk is under a line no retrieved hit carries, so
-    its recorded provenance grounds it and the judge reads its text."""
+    """Real app and real run_l2: a cited next-page chunk under a line no
+    retrieved hit carries is grounded by its recorded provenance and the judge
+    reads its text."""
     from tests.test_answer_expand import Corpus
 
     corpus = Corpus().add([("A", [(3, 3), (4, 4)])])
@@ -1290,13 +1263,11 @@ def test_l2_real_run_grounds_a_next_page_neighbour(monkeypatch, servable_represe
 def test_l2_join_round_trips_the_agent_stream_final(
     monkeypatch, servable_representation_gate, neighbour_page, grounded_by_expansion, evidence
 ):
-    """#1377 producer to consumer: the real app's streamed /v1/answer final,
-    with neighbour expansion on, carries what the L2 join needs. The model
-    cites the neighbour's line; the sibling /v1/search pool holds the
-    retrieved hit alone. A next-page neighbour is outside the pool and is
-    grounded by its provenance. A same-page neighbour repeats its parent's
-    line (the app returns bare lines), so the pool grounds the citation and
-    the judge reads the parent and the neighbour excerpt carrying it."""
+    """The real app's streamed final (expansion on) carries what the L2 join
+    needs; the model cites the neighbour's line and the pool holds the retrieved
+    hit alone. A next-page neighbour is grounded by its provenance. A same-page
+    neighbour repeats its parent's line (the app returns bare lines), so the pool
+    grounds it and the judge reads the parent and the neighbour excerpt."""
     from mainframe_rag.agent import app as app_mod
     from mainframe_rag.eval.answer_tier import apply_l2_measurements
     from mainframe_rag.eval.answers import ResponseJoin, run_query

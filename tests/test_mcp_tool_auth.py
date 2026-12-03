@@ -1,7 +1,7 @@
-"""Team-tool auth (issue #1076): OIDC token verification, group authorization
+"""Team-tool auth: OIDC token verification, group authorization
 and the ASGI middleware every team-tool MCP server mounts.
 
-Each attack the issue lists has its own test. Keys are generated with the
+Each attack has its own test. Keys are generated with the
 locked `cryptography` library and tokens are signed with PyJWT, so the
 expected verdicts come from real signatures, not from the code under test.
 The JWKS endpoint is an `httpx2.MockTransport`: nothing reaches a network.
@@ -795,7 +795,7 @@ def test_exempt_path_skips_auth_without_a_principal():
     assert app.calls == []
 
 
-# --- RFC 8693 token exchange (#1088 path a) ------------------------------------------------
+# --- RFC 8693 token exchange ---------------------------------------------------------------
 
 SECRET_ENV = "SPLUNK_GATEWAY_CLIENT_SECRET"
 
@@ -972,7 +972,7 @@ def test_decision_log_carries_only_sub_gateway_and_decision(caplog: pytest.LogCa
     assert token not in text and refused not in text and "garbage" not in text
 
 
-# --- the shared gateway runtime (#1075 T2, ADR-0010) ------------------------------------------
+# --- the shared gateway runtime (ADR-0010) ---------------------------------------------------
 # A gateway is GatewayApp behind GatewayAuthMiddleware. The expected frames,
 # codes and messages below are written out from docs/team-tools.md, not read
 # back from the module.
@@ -1843,7 +1843,7 @@ def test_a_continuation_line_follows_the_frame_and_names_the_first_row_not_shown
     assert line == f"[gateway: call find_jobs again with start={stats.rows}]"
     assert len(body.encode()) + 1 + len(line.encode()) <= 200
     assert json.loads(body)["row_count"] == stats.rows and json.loads(body)["truncated"] is True
-    # The same rows with no continuation render exactly as before: no line.
+    # The same rows with no continuation render without the continuation line.
     plain, _ = gw.render_untrusted("splunk", "find_jobs", gw.ToolOutput(rows=rows), gw.Limits(max_result_bytes=200))
     assert plain.endswith("</tool-output>")
     with pytest.raises(ValueError):

@@ -82,7 +82,7 @@ def _o2_credentials(tmp_path_factory, monkeypatch):
 
 @pytest.mark.parametrize('endpoint', ['', 'http://host.docker.internal:4318'])
 def test_render_callbacks_and_content_logging(endpoint):
-    """Issue #636: the strict finish guard is always installed; the bare "otel"
+    """The strict finish guard is always installed; the bare "otel"
     callback (content, key hashes, hidden params) never is; the allowlisting
     exporter only when an endpoint is set; content and key metadata logging
     are off either way."""
@@ -265,9 +265,8 @@ def _gateway_args(proc: subprocess.CompletedProcess) -> list[str]:
     [(None, False), ("0", False), ("1", True)],
 )
 def test_detailed_debug_only_when_explicitly_enabled(value, debug_on):
-    """Issue #590: the old ${GATEWAY_DEBUG:+...} expansion turned
-    --detailed_debug on for the default "0" (and for any non-empty value),
-    logging full request bodies (manual text). Off unless 1/true."""
+    """--detailed_debug logs full request bodies (manual text), so it is on
+    only for 1/true: never for the default "0" or any other non-empty value."""
     proc = (_render(drop=lambda name: name == "GATEWAY_DEBUG") if value is None
             else _render({"GATEWAY_DEBUG": value}))
     args = _gateway_args(proc)[0]
@@ -293,8 +292,8 @@ def test_invalid_debug_value_fails_before_any_container(tmp_path, value):
 
 
 def test_gateway_log_defaults_off_tmpfs_and_honors_override(tmp_path):
-    """Issue #590: the container log no longer goes to /tmp (tmpfs: RAM on the
-    reference host); default is the XDG state dir, GATEWAY_LOG overrides."""
+    """The container log stays off /tmp (tmpfs: RAM on the reference host):
+    the default is the XDG state dir, GATEWAY_LOG overrides."""
     state = tmp_path / "state"
     default_log = _gateway_args(_render({"XDG_STATE_HOME": str(state)}))[1]
     assert default_log == f"log {state}/mainframe-rag/local-litellm-gateway.log"
@@ -328,7 +327,7 @@ def _load_trace_privacy(monkeypatch):
 
 
 def test_trace_export_keeps_only_allowlisted_attributes(monkeypatch):
-    """Issue #636: content, key-derived metadata, hidden params, key records,
+    """Content, key-derived metadata, hidden params, key records,
     exception text, events and status descriptions never reach the exporter;
     model, operation, usage and status do. Unknown future attributes drop."""
     from opentelemetry.sdk.trace import Event, ReadableSpan
@@ -621,8 +620,8 @@ def _transport_calls(lab):
 
 
 def _collision_line(subnet: str, backend_ip: str) -> str:
-    # The failure line the script must print when a gateway network subnet
-    # contains a backend address; issue #1218 fixes this exact wording.
+    # The exact failure line the script prints when a gateway network subnet
+    # contains a backend address.
     return f"gateway network subnet {subnet} contains backend address {backend_ip}; refusing"
 
 
@@ -919,7 +918,7 @@ def test_failed_gateway_log_destination_still_drains_without_exception_text(tmp_
     assert result.stdout == b"" and result.stderr == b"Gateway host log capture failed.\n"
 
 
-# --- #1218: transport network whose subnet contains a backend address --------
+# --- transport network whose subnet contains a backend address --------------
 
 CREATED_NETWORK_ID = "0" * 63 + "1"
 
@@ -1183,10 +1182,10 @@ def test_earlier_run_state_decides_whether_a_colliding_network_is_removed(gatewa
     assert (TRANSPORT_NETWORK in remaining) is (created == "0")
 
 
-# --- #1218: the probe keeps the failing request's error class -----------------
+# --- the probe keeps the failing request's error class -----------------------
 
 def _probe_failure_line(error_class: str) -> str:
-    # Issue #1218 fixes this wording: the class only, no URL and no body.
+    # The exact wording: the class only, no URL and no body.
     return f"gateway network transport probe failed: {error_class}"
 
 
@@ -1246,7 +1245,7 @@ def test_probe_container_failure_without_a_request_class_names_its_exit_status(g
     assert probe.stderr.splitlines()[-1] == "ERROR: " + _probe_failure_line("probe container exit status 7")
 
 
-# --- #862: retrieval-only gateway (embed + rerank legs, no reasoning leg) ----
+# --- retrieval-only gateway (embed + rerank legs, no reasoning leg) ---------
 RERANK_ENV = {"GATEWAY_REASONING": "off", "GATEWAY_EMBED_MODEL": "Qwen/Qwen3-Embedding-8B",
               "GATEWAY_RERANK_MODEL": "Qwen/Qwen3-Reranker-8B",
               "GATEWAY_RERANK_URL": "http://172.17.0.1:8000/v1",
@@ -1275,7 +1274,7 @@ def test_reasoning_leg_is_on_by_default_and_explicit_on_is_identical(value):
 
 
 def test_tokenize_off_leaves_out_only_the_tokenize_passthrough():
-    """Issue #1193: the platform-gateway shape (no /tokenize) for the
+    """The platform-gateway shape (no /tokenize) for the
     estimator-only lane; everything else renders as with the default."""
     baseline = yaml.safe_load(_read_cfg(_render()))
     assert yaml.safe_load(_read_cfg(_render({"GATEWAY_TOKENIZE": "on"}))) == baseline
@@ -1341,10 +1340,9 @@ def test_reasoning_off_launch_checks_only_the_embed_and_rerank_keys_and_next_def
     assert "LLM_API_KEY=sk-test-llm" in (root / "gateway.env").read_text()
 
 
-# --- #1195: site-shaped gateway (no /tokenize, no argument allow-list) --------
-# sha256 of the default rendered config.yaml at c5259460 with the dummy keys:
-# the local shape, selected by default, is byte-identical to the script before
-# the switch existed.
+# --- site-shaped gateway (no /tokenize, no argument allow-list) --------------
+# sha256 of the default rendered config.yaml with the dummy keys: the local
+# shape, selected by default, keeps its bytes now that the site shape exists.
 REFERENCE_CONFIG_SHA256 = "65bcb26b92174416da7d2b3270c00f04804620f544dd0ed3f09aeb5a8283bc9a"
 
 
@@ -1380,7 +1378,7 @@ def test_site_shape_drops_exactly_the_tokenize_route_and_the_argument_allow_list
 
 
 def test_tokenize_switch_composes_with_the_site_shape():
-    """#1193 x #1195: GATEWAY_TOKENIZE only removes the /tokenize route. On the
+    """GATEWAY_TOKENIZE only removes the /tokenize route. On the
     site shape (route already absent) either value renders the site config;
     on the local shape `off` keeps the argument allow-list."""
     site = yaml.safe_load(_read_cfg(_render({"GATEWAY_SHAPE": "site"})))

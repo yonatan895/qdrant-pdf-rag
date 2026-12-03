@@ -1,7 +1,6 @@
 #!/bin/sh
 # Regression check for the two supported worktree interpreter recipes:
 # a per-worktree dev:setup .venv and the shared main .venv + PYTHONPATH.
-# Both run a focused qa:local selection that includes the report Task tests.
 # Evidence stays under XDG_STATE_HOME; no service, model or network is used.
 set -u
 

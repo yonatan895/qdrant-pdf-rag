@@ -12,8 +12,6 @@ import sys
 import time
 from pathlib import Path
 
-# A pull is a network fetch: retry a failed pull a bounded number of times.
-# The identity check after a successful pull is fatal and never retried.
 PREPARE_ATTEMPTS = 3
 PREPARE_BACKOFF_SECONDS = 10
 
@@ -21,8 +19,8 @@ PREPARE_BACKOFF_SECONDS = 10
 def _qdrant_rows(images_txt: Path) -> list[list[str]]:
     """Rows whose repository is qdrant/qdrant, not any name containing "qdrant".
 
-    The Open WebUI derived image is `qdrant-pdf-rag-openwebui` (#1074); a
-    substring match made it a second Qdrant pin and broke every lane that
+    The Open WebUI derived image is `qdrant-pdf-rag-openwebui`; a substring
+    match would make it a second Qdrant pin and break every lane that
     prepares the Qdrant image.
     """
     rows = []

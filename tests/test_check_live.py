@@ -84,7 +84,6 @@ def test_complete_run_and_terminal_error(bad_followup, trap_response, refused):
     assert 'Synthetic answer' not in json.dumps(report)
 
 
-# --- backend-neutral trace arrival (issue #956) -----------------------------
 import base64
 
 from scripts import trace_arrival
@@ -216,6 +215,6 @@ def test_poll_error_prints_one_fixed_line_and_retries(status, capsys):
                                        clock=lambda: next(ticks), auth=(USER, PASSWORD))
     finally:
         server.close()
-    assert found is None and len(server.requests) > 1  # retried
+    assert found is None and len(server.requests) > 1
     assert capsys.readouterr().err == 'trace backend poll error\n'  # once, no upstream text
 

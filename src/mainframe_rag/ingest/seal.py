@@ -114,8 +114,8 @@ def data_seal(
 ) -> dict:
     """The data half of a content seal over `collection`, bound to the named
     build. With another build's binding it answers whether `collection`
-    holds exactly that build's sealed points, vectors included (issue #1372:
-    a fresh clone against its live source's receipt)."""
+    holds exactly that build's sealed points, vectors included (e.g. a fresh
+    clone checked against its live source's receipt)."""
     binding = [build_id, alias, physical, gen_fp, corpus_fp]
     return _collection_digest(client, collection, binding, "data", None, page_size=page_size)
 

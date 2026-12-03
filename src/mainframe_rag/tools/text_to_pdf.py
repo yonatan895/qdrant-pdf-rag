@@ -1,4 +1,4 @@
-"""Render plain-text sources as PDFs that the existing ingest reads (#1277).
+"""Render plain-text sources as PDFs that the existing ingest reads.
 
 Ingest walks ``*.pdf`` only, and any byte change to an ingest rule module
 changes ``extraction_rules_version()``, so text sources are converted outside
@@ -73,7 +73,7 @@ from mainframe_rag.retrieve.query import (
     clean_cite_field,
 )
 
-# --- Size caps (refused above these) ----------------------------------------
+# Size caps (refused above these).
 MAX_MEMBER_BYTES = 8 * 1024 * 1024
 MAX_LIBRARY_BYTES = 256 * 1024 * 1024
 MAX_MEMBERS = 20_000
@@ -82,7 +82,6 @@ MAX_COLUMNS = 1024
 DEFAULT_COLUMNS = 80
 SEQUENCE_COLUMNS = (73, 80)
 
-# --- Layout -----------------------------------------------------------------
 # ibm_pdf scans the first four pages for an IBM form number and prefers it to
 # the file stem; the cover keeps source text out of that window.
 COVER_PAGES = 4
@@ -181,7 +180,6 @@ class Result:
     notices: tuple[str, ...]
 
 
-# --- Validation -------------------------------------------------------------
 def _printable_latin1(ch: str) -> bool:
     code = ord(ch)
     return 0x20 <= code <= 0x7E or (0xA1 <= code <= 0xFF and code != 0xAD)
@@ -206,9 +204,9 @@ def check_cite_field(value: str, what: str, doc_id: str, *, title: bool = False)
     """Refuse a title or bookmark the citation would change or misread: a
     page mark ("p. 5"), an IBM form number, control or non-Latin-1 characters,
     stray whitespace, more than TITLE_MAX_CHARS (ingest's bound on a title or
-    bookmark), and in a title a comma (the brief's rule: the title is one
-    citation field). A comma inside a heading is kept by the citation as it
-    is in IBM manual headings today. The citation sanitizer is the oracle."""
+    bookmark), and in a title a comma (the title is one citation field). A
+    comma inside a heading is allowed: the citation keeps it, as in IBM
+    manual headings. The citation sanitizer is the oracle."""
     if not value or not any(ch.isalnum() for ch in value):
         raise ConversionError(f"{what} is empty or has no letter or digit")
     _check_chars(value, what)
@@ -279,7 +277,6 @@ def _decode(raw: bytes, encoding: str, where: str) -> list[str]:
     return [line.expandtabs(8) for line in lines]
 
 
-# --- Member libraries -------------------------------------------------------
 def member_name(file_name: str, shop_names: bool) -> str:
     """Bookmark name for one exported member file. PDS names: the file name
     without one extension, upper-cased, validated against PDS naming. Shop
@@ -408,7 +405,6 @@ def plan_library(
                 tuple(pages), tuple(notices))
 
 
-# --- Markdown documents -----------------------------------------------------
 def _wrap(text: str, style: Style, width: float, indent: str = "") -> list[str]:
     """Greedy word wrap measured in the rendering font. Deterministic."""
     font, size = style.font, style.size
@@ -571,7 +567,6 @@ def plan_markdown(src: Path, *, encoding: str = "utf-8", allow_secret_like: bool
                 tuple(pages))
 
 
-# --- Rendering --------------------------------------------------------------
 def _guard_lines(plan: Plan) -> list[str]:
     """The header (and, reversed, the footer) on every page: identical on all
     pages, so ingest strips them as page chrome and no source line is ever
@@ -641,7 +636,6 @@ def render(plan: Plan, creation_date: str | None = None) -> tuple[bytes, list[li
         doc.close()
 
 
-# --- Self-check through the real ingest path --------------------------------
 def _expected_owners(plan: Plan, cover: int) -> dict[int, str]:
     """Heading path that must own each content page (0-based PDF page):
     the deepest bookmark starting on or before it; pages before the first
@@ -699,7 +693,6 @@ def self_check(path: Path, plan: Plan, expected_pages: list[list[str]]) -> int:
     return len(chunks)
 
 
-# --- Output -----------------------------------------------------------------
 def write_pdf(
     plan: Plan,
     out_dir: Path,
@@ -746,7 +739,6 @@ def write_pdf(
     return Result(final, digest, len(expected), bookmarks, chunks, tuple(notices))
 
 
-# --- Checking existing PDFs (Word exports) ---------------------------------
 def check_pdf(path: Path) -> tuple[str, int, list[str], list[str]]:
     """What ingest would make of an existing PDF, e.g. one exported from Word:
     (doc id, bookmark count, problems, notices). A problem is a doc id other

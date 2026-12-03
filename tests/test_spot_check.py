@@ -1,4 +1,4 @@
-"""Human spot-check and adjudication workflow (issue #1317, PR 2).
+"""Human spot-check and adjudication workflow.
 
 Hermetic end-to-end tests over original synthetic points and a fake model:
 gold_candidates -> spot_check export -> record -> report -> promote ->
@@ -75,11 +75,7 @@ def _review_all(review_path: Path, verdicts: dict[int, str], reviewer: str = "al
     return items
 
 
-# -------------------------------------------------- full flywheel round-trip
 def test_full_flywheel_roundtrip_adjudicated_and_spot_checked_modes(tmp_path, capsys, monkeypatch):
-    """Real producer-to-consumer round trip:
-    generate -> export -> record -> report -> promote -> load_golden ->
-    eval.retrieval.score_entry/summarize -> replay_sweep scoring & attribution."""
     from scripts.capture_pool import legs_to_record
     from scripts.replay_sweep import SweepConfig, attribute_config, run_config
 
@@ -133,7 +129,7 @@ def test_full_flywheel_roundtrip_adjudicated_and_spot_checked_modes(tmp_path, ca
     assert report["accepted"] == 4 and report["rejected"] == 0 and report["unreviewed_n"] == 0
     assert report["reviewers"] == ["alice"]
 
-    # 4a. Promote in default 'adjudicated' mode (#806): emits ONLY the 4 reviewed-accepted rows.
+    # 4a. Promote in default 'adjudicated' mode: emits ONLY the 4 reviewed-accepted rows.
     adj_path = tmp_path / "adjudicated.jsonl"
     assert sc.main([
         "promote",
@@ -198,7 +194,6 @@ def test_full_flywheel_roundtrip_adjudicated_and_spot_checked_modes(tmp_path, ca
     assert attr["counts"]["hit"] == 4 and attr["counts"]["unclassifiable"] == 0
 
 
-# ----------------------------------------- gating: incomplete & failed batches
 def test_incomplete_and_failed_spot_checks_cannot_promote(tmp_path, capsys):
     candidates, _ = _make_candidates(tmp_path, count=8)
     review = tmp_path / "review.jsonl"
@@ -280,7 +275,6 @@ def test_too_small_sample_is_incomplete_even_at_100_percent_accept(tmp_path, cap
     assert json.loads(capsys.readouterr().out)["verdict"] == "too_small"
 
 
-# ----------------------------------- integrity, privacy & refusal edge cases
 def test_tampering_candidates_after_export_refuses_report_and_promote(tmp_path, capsys):
     candidates, _ = _make_candidates(tmp_path, count=4)
     review = tmp_path / "review.jsonl"
@@ -310,14 +304,12 @@ def test_record_refuses_unknown_id_duplicate_without_overwrite_and_bad_date(tmp_
     items = [json.loads(line) for line in review.read_text(encoding="utf-8").splitlines() if line.strip()][1:]
     capsys.readouterr()
 
-    # Unknown id
     assert sc.main([
         "record", "--review", str(review), "--id", "GEN-NOPE",
         "--verdict", "accept", "--reviewer", "alice", "--reviewed-at", "2026-11-21",
     ]) == 2
     assert sc.REFUSALS["unknown_id"] in capsys.readouterr().err
 
-    # Bad date
     assert sc.main([
         "record", "--review", str(review), "--id", items[0]["id"],
         "--verdict", "accept", "--reviewer", "alice", "--reviewed-at", "2026-02-30",
@@ -461,7 +453,7 @@ def test_export_with_passages_refuses_real_corpus_collection_and_alias_outside_r
 
 def test_export_and_report_show_the_band_of_each_row_and_of_the_whole_batch(tmp_path, capsys):
     """A reviewer and a reader of the report see how close to its passage each
-    question is, and whether the batch is one band only (#1317)."""
+    question is, and whether the batch is one band only."""
     cands, _ = _make_candidates(tmp_path)
     rows = [json.loads(line) for line in cands.read_text(encoding="utf-8").splitlines()]
     expected = {band: 0 for band in ret.OVERLAP_BANDS}

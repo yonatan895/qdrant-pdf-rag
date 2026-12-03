@@ -1,7 +1,6 @@
 #!/bin/sh
-# AIR-GAP SIDE (issue #15): optional smoke against the in-cluster agent.
-# Skips cleanly when nothing has been ingested yet (empty collection).
-# Override the query with QUERY="..." sh scripts/tools/run-task.sh airgap:smoke.
+# Optional smoke against the in-cluster agent; skips cleanly when nothing is
+# ingested yet. Override the query with QUERY="...".
 
 . "$(dirname -- "$0")/common.sh"
 
@@ -13,9 +12,6 @@ KC=${KC:-$(kc)}
 resolve_trace_query
 QUERY=${QUERY:-IEA500I operator message}
 TRACE_TIMEOUT=${TRACE_TIMEOUT:-60}
-# Trace arrival is checked in OpenObserve (issue #956). TRACE_QUERY_URL and
-# TRACE_QUERY_USER/TRACE_QUERY_PASSWORD (from the Secret; sent to the pod on
-# stdin, never on a command line) are required whenever tracing is enabled.
 
 if [ "${AIRGAP_DRYRUN:-0}" = "1" ]; then
     echo "[dryrun] $KC -n $NAMESPACE exec -i deploy/rag-agent -- python3 -c '... check /healthz ...'"
@@ -28,7 +24,6 @@ if [ "${AIRGAP_DRYRUN:-0}" = "1" ]; then
     exit 0
 fi
 
-# Pre-flight health probe: check Qdrant and embedder connectivity
 if ! $KC -n "$NAMESPACE" exec -i deploy/rag-agent -- python3 - <<'PYEOF'
 import sys
 import httpx2
@@ -85,11 +80,10 @@ elif [ "$status" -ne 0 ]; then
     die "search request failed (status $status)"
 fi
 
-# Tracing check: with tracing enabled the search above must have landed a
-# v1.search span in OpenObserve — /healthz alone renders green with a broken
-# endpoint/URL. Polls from the agent pod (same net as the OTLP exporter) with
-# scripts/trace_arrival.py from the agent image; spans arrive seconds after
-# the request (export batch interval).
+# With tracing on, the search above must land a v1.search span in OpenObserve:
+# /healthz alone is green with a broken endpoint/URL. Polled from the agent pod
+# (same network as the OTLP exporter); spans arrive seconds after the request
+# (export batch interval). Credentials go on stdin, never on a command line.
 run_trace_check() {
     printf '%s:%s\n' "$TRACE_QUERY_USER" "$TRACE_QUERY_PASSWORD" |
         $KC -n "$NAMESPACE" exec -i deploy/rag-agent -- python3 /app/scripts/trace_arrival.py \

@@ -1,14 +1,12 @@
-"""Request admission: bounded active slots and a bounded FIFO wait queue
-(issue #374).
+"""Request admission: bounded active slots and a bounded FIFO wait queue.
 
 One controller per process (the agent runs a single uvicorn worker). It
 decides only *whether and when* a product request may start; the caller owns
 the slot for the whole response and releases it exactly once through the
-returned `AdmissionTicket`. No limit selected (`max_active == 0`) means the
-pre-#374 behaviour: every request is admitted immediately and nothing is
-counted against a limit.
+returned `AdmissionTicket`. `max_active == 0` means no limit: every request
+is admitted immediately and nothing is counted.
 
-Invariants (each has a test in tests/test_admission.py):
+Invariants (tests/test_admission.py):
 - active slots never exceed `max_active`; waiters never exceed `max_queue`;
 - a refused request holds nothing and never starts model work;
 - release is idempotent, so disconnect/timeout/error/normal completion paths
@@ -120,7 +118,7 @@ class AdmissionController:
 
 
 class BodyLease:
-    """Bytes of the body budget held by one request (issue #1352)."""
+    """Bytes of the body budget held by one request."""
 
     __slots__ = ("_budget", "_held", "nbytes", "waited_s")
 
@@ -137,7 +135,7 @@ class BodyLease:
 
 
 class BodyBudget:
-    """Per-replica in-flight request-body bytes (issue #1352).
+    """Per-replica in-flight request-body bytes.
 
     A request reserves the bytes its body may occupy before the first body
     read and holds them until its response ends. One that does not fit waits

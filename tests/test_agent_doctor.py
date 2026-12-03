@@ -15,7 +15,7 @@ from scripts import agent_doctor as doctor
 
 REPO = Path(__file__).resolve().parents[1]
 
-# Fix commands a refusal must name (#1118 C7), written out independently of the
+# Fix commands a refusal must name, written out independently of the
 # doctor's constants: a weaker model in the gap copies them literally.
 TASK_CONNECTED = 'connected fix: sh scripts/tools/install-task.sh;'
 TASK_AIRGAP = 'air-gap fix: sh scripts/tools/install-task.sh --archive /absolute/path/to/bundle/task_linux_amd64.tar.gz'
@@ -124,7 +124,6 @@ class DoctorTests(TestCase):
         self.assertEqual(pin_findings()['Qdrant chart'], 'missing prerequisite')
 
     def test_server_patch_without_its_chart_fails_on_chart(self):
-        # Server 1.19.2 with only the 1.19.0 chart (same minor): pin ok, chart mismatch.
         (self.root/'charts/qdrant-1.19.2.tgz').rename(self.root/'charts/qdrant-1.19.0.tgz')
         found = {f.subject: f.status for f in doctor.diagnose(self.root, 'deploy')}
         self.assertEqual(found['Qdrant pin'], 'ready')
@@ -234,7 +233,6 @@ class DoctorTests(TestCase):
         (self.root/'pyproject.toml').write_text('[project]\nrequires-python="~=3.14"')
         self.assertTrue(any('unsupported requirement' in f.detail for f in doctor.diagnose(self.root)))
 
-    # Refusal fix commands (#1118 C7): every non-ready finding names its fix.
     def finding(self, subject, *args, **kwargs):
         found = [f for f in doctor.diagnose(self.root, *args, **kwargs)
                  if f.subject == subject and f.status != 'ready']
@@ -358,8 +356,8 @@ class DoctorTests(TestCase):
                        PREPARED_CONNECTED, PREPARED_AIRGAP)
 
     def test_interpreter_outside_the_checkout_never_gets_a_local_venv_fix(self):
-        # Review B2 (#1139): a path ending in .venv/bin/python is not this
-        # checkout's venv unless the directory holding .venv is this checkout.
+        # A path ending in .venv/bin/python is not this checkout's venv unless
+        # the directory holding .venv is this checkout.
         other = TemporaryDirectory()
         self.addCleanup(other.cleanup)
         foreign = Path(other.name)/'other-checkout/.venv/bin/python'
@@ -563,12 +561,11 @@ class HelmPreparationTests(TestCase):
         self.assertEqual((self.destination/'helm').read_text(), 'previous approved tool')
 
 
-
 CONNECTED_FETCH = 'curl -fsSL --retry 3 --retry-all-errors -o "$ARCHIVE"'
 
 
 class ConnectedPreparationRetryTests(TestCase):
-    """Connected installs retry transport failures only; a checksum mismatch is fatal (#1118).
+    """Connected installs retry transport failures only; a checksum mismatch is fatal.
 
     Real curl against a loopback server: the first responses fail, then the
     pinned bytes or tampered bytes are served.

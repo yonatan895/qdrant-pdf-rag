@@ -60,8 +60,6 @@ MAX_CAPTURE_DEPTH = 200
 # (config.py, ``le=100``), so deeper scores could never be replayed.
 CE_DEPTH_MAX = 100
 
-# Pure record helpers below are unit-tested in tests/test_capture_pool.py
-# (precedent: tests import pure helpers from scripts/).
 # Live-only imports stay inside functions so unit collection never needs
 # qdrant-client, httpx2, or model weights.
 
@@ -108,7 +106,7 @@ def legs_to_record(
                         "chunk_type": ctype,
                     }
                     # Physical first page: live diversification buckets by it
-                    # (query._page_key), not by the printed label (#271).
+                    # (query._page_key), not by the printed label.
                     page_start = payload.get("page_start")
                     if type(page_start) is int and page_start >= 0:
                         chunks[pid]["page_start"] = page_start
@@ -308,15 +306,11 @@ def capture_query(
 ) -> dict:
     """Run production prefetch legs for one query and serialize the pool (live).
 
-    Runs ``async_search``'s own prefetch (``_prefetch_leg_points``, through
-    ``AsyncReaderAdapter`` for this sync client): identifiers → filter and
-    its scope-preserving retry filter → split paths → per-leg expansion →
-    embed → batched prefetch → empty-filtered retry. Fusion/rerank/diversify deliberately do NOT run
-    here — replay owns ranking. An explicit ``reranker`` wins like the
-    lifespan client; trap/identifier queries still bypass (RRF order
-    stands) and record CE-less pools. ``depth`` records each leg deeper
-    than production (never shallower); CE scores stop at ``CE_DEPTH_MAX``
-    per leg, the deepest pool replay can rerank.
+    Uses ``async_search``'s own prefetch (``_prefetch_leg_points``); fusion,
+    rerank and diversify do not run here: replay owns ranking. An explicit
+    ``reranker`` wins like the lifespan client; trap/identifier queries bypass it
+    and record CE-less pools. ``depth`` records each leg deeper than production
+    (never shallower); CE scores stop at ``CE_DEPTH_MAX`` per leg.
     """
     import asyncio
 
@@ -405,7 +399,7 @@ def capture_query(
 
 def _read_queries(golden_path: str, max_queries: int | None) -> tuple[list[str], bool]:
     """The queries to capture, and whether ANY row of the file (not only the
-    first ``max_queries``) is generated gold (#1317)."""
+    first ``max_queries``) is generated gold."""
     queries: list[str] = []
     generated = False
     capped = False
@@ -463,7 +457,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.golden is None:
         args.golden = str(DEV_GOLDEN_PATH)
     if args.out is None:
-        # Match the former shell date convention, resolved once per invocation.
+        # pools-YYYYMMDD.jsonl, resolved once per invocation.
         args.out = str(Path(args.bundle_dir) / f"pools-{time.strftime('%Y%m%d')}.jsonl")
 
     import httpx2
@@ -474,7 +468,7 @@ def main(argv: list[str] | None = None) -> int:
 
     settings = load_settings()
     try:
-        # Venue rule (issue #268): the frozen holdout and the real-corpus
+        # Venue rule: the frozen holdout and the real-corpus
         # collection are RC-only instruments; capture runs where models live.
         require_rc_for_golden([args.golden])
         require_rc_for_collection(settings.qdrant_collection)
@@ -484,7 +478,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if generated:
         # A pool holds every query's text, and a generated question derives
-        # from manual text (#1317): the pool follows the rule of the set's
+        # from manual text: the pool follows the rule of the set's
         # reports. Checked before the bundle directory or any client exists.
         from mainframe_rag.eval.retrieval import refuse_generated_report_path
 

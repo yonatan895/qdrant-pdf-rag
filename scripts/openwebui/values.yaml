@@ -5,7 +5,7 @@
 # them is supplied here: openwebui.secretName/host/oidc.*/idpEgress.cidrs and
 # route.destinationCA. The other keys are synthetic placeholders that let the
 # chart's schema pass, never deployed. The scripts
-# fills the @PLACEHOLDERS@. No secret is a value: the Secret is created at run
+# fill the @PLACEHOLDERS@. No secret is a value: the Secret is created at run
 # time (secretName).
 replicaCount: 1
 images:
@@ -14,7 +14,7 @@ images:
   openobserve: {repository: unused.local/openobserve, tag: v0, pullPolicy: Never}
   otelcol: {repository: unused.local/otelcol, tag: v0, pullPolicy: Never}
   oauthProxy: {repository: unused.local/ose-oauth-proxy, tag: v0, pullPolicy: Never}
-  # The derived #1073 image and the pinned proxy image, loaded into the node
+  # The derived Open WebUI image and the pinned proxy image, loaded into the node
   # under these local tags (the digests are checked when they are loaded).
   openwebui: {repository: "@OWUI_REPO@", tag: "@OWUI_TAG@", pullPolicy: Never}
   openwebuiProxy: {repository: "@NGINX_REPO@", tag: "@NGINX_TAG@", pullPolicy: Never}

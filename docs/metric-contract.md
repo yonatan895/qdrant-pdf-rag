@@ -1,4 +1,4 @@
-# Metric and trace contract map (backend-independent slice of #529 OBS-3)
+# Metric and trace contract map (backend-independent)
 
 Status: investigation queries, not dashboards. Every name, label, operation,
 and tag below was captured from the live dev stack (agent on `origin/main`
@@ -46,7 +46,7 @@ Privacy (verified by grep over full exposition): no query text, headings,
 doc ids, keys, or tokens appear in any series.
 
 <a id="answer-measurement-groups"></a>
-## Answer measurement groups (#1195)
+## Answer measurement groups
 
 The answer eval reports two groups apart
 ([protocol](eval.md#measurement-protocol)). They are eval-report fields, not
@@ -95,7 +95,7 @@ rejections, which leave no trace — see below):
 
 - `v1.search`: `rag.query_kind`, `rag.hits`, `rag.limit`
 - `v1.answer`: plus `rag.stream`, `rag.evidence`, `rag.citations`, `rag.has_script`
-- `v1.chat`, `ui.chat`: `rag.stream`, `rag.followup_mode` on follow-up turns (`literal` | `condensed` | `anchored`, #1268; a fixed label, never text; `literal` also covers a condensation that bypassed or fell back, `condensed` only a searched rewrite; anchored retrieval timings are the two legs' sums) (empty-hit runs also set `rag.query_kind`/`rag.hits: 0` on the root); on opted-in `/v1/chat*` research-mode turns (`#1325` / ADR-0013, absent when off or unrequested), `rag.research_mode` (`searched` | `planned` | `bypass`), `rag.research_rounds` (`0..2`), `rag.research_searches` (`1..3`), and `rag.research_stop_reason` (closed vocabulary, never text)
+- `v1.chat`, `ui.chat`: `rag.stream`, `rag.followup_mode` on follow-up turns (`literal` | `condensed` | `anchored`; a fixed label, never text; `literal` also covers a condensation that bypassed or fell back, `condensed` only a searched rewrite; anchored retrieval timings are the two legs' sums) (empty-hit runs also set `rag.query_kind`/`rag.hits: 0` on the root); on opted-in `/v1/chat*` research-mode turns (ADR-0013, absent when off or unrequested), `rag.research_mode` (`searched` | `planned` | `bypass`), `rag.research_rounds` (`0..2`), `rag.research_searches` (`1..3`), and `rag.research_stop_reason` (closed vocabulary, never text)
 
 Stage tags used by the queries: `retrieve.search` (`rag.query_kind`,
 `rag.split_mode`, `rag.hits`, `rag.rerank_active`), `answer.research_round`
@@ -127,8 +127,8 @@ Consequence: failed-request investigation starts at the metric
 ## Boundary: gateway spans are not ours
 
 The distributed trace also contains gateway spans (`litellm-local` locally).
-The local gateway exports them only through an attribute allowlist (#636:
-operation, model, token usage, status — no content, key-derived metadata,
+The local gateway exports them only through an attribute allowlist
+(operation, model, token usage, status — no content, key-derived metadata,
 events or error text). The production gateway is platform-owned and its span
 content is not ours to qualify, so investigation queries MUST still filter
 `service=mainframe-rag-agent`. Nothing in this map depends on gateway span
@@ -140,16 +140,16 @@ shape.
 trace lookups, run in the OpenObserve trace search (`type=traces`, stream
 `default`; [ADR-0006](adr/0006-openobserve-traces-metrics-backend.md)):
 
-- J1, trace by request: `SELECT * FROM "default" WHERE http_request_id = '<id>'`, then `SELECT _timestamp, operation_name, span_status, duration FROM "default" WHERE trace_id = '<trace id>'` for the tree (`_timestamp` selectable, verified on v1.1.2 in the #956 re-qualification)
+- J1, trace by request: `SELECT * FROM "default" WHERE http_request_id = '<id>'`, then `SELECT _timestamp, operation_name, span_status, duration FROM "default" WHERE trace_id = '<trace id>'` for the tree (`_timestamp` selectable, verified on v1.1.2)
 - J2, slow answers: `SELECT trace_id, duration FROM "default" WHERE operation_name = 'v1.answer' AND duration > 500000 ORDER BY duration DESC LIMIT 5` (`duration` in microseconds)
 - J3, server errors: `SELECT trace_id FROM "default" WHERE span_status = 'ERROR' LIMIT 5`
 
-These are the #782 trial queries, run against OpenObserve v1.0.4 (J1 100 of
+These are the qualification trial queries, run against OpenObserve v1.0.4 (J1 100 of
 100, J2 70 slow answers; J3 returned ERROR spans, but its equality with ground
 truth is unverified: no 5xx occurred, see the
 [trial record](records/2026-10-23-openobserve-oss-qualification.md)). Add
 `service_name = 'mainframe-rag-agent'` to scope them; `scripts/trace_arrival.py`
-filters on it. The #956 re-qualification re-ran them on v1.1.2 with identical results (J2 70=70) and verified the span fields `reference_parent_span_id`, `span_id`, `rag_stream_aborted` and `_timestamp`.
+filters on it. A re-qualification re-ran them on v1.1.2 with identical results (J2 70=70) and verified the span fields `reference_parent_span_id`, `span_id`, `rag_stream_aborted` and `_timestamp`.
 `tests/test_metric_contract.py` pins this whole map in CI:
 instrument names/units/label keys, bucket boundaries, and that every
 `rag_*` name and label key in the PromQL file exists on the wire shape.

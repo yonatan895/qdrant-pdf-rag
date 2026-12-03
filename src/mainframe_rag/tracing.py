@@ -1,7 +1,7 @@
-"""OpenTelemetry tracing setup (issue #83).
+"""OpenTelemetry tracing setup.
 
-One module owns tracer wiring so the enable/disable decision and the exporter
-lifecycle have exactly one implementation. Design rules:
+This module is the one owner of the enable/disable decision and the exporter
+lifecycle.
 
 - Default OFF: with no OTEL_EXPORTER_OTLP_ENDPOINT, `get_tracer` returns a
   no-op tracer (the global proxy tracer) and every span call site costs one
@@ -13,14 +13,12 @@ lifecycle have exactly one implementation. Design rules:
 - OTLP/HTTP only (no grpcio in the air-gap wheelhouse). The endpoint is the
   collector origin; a value already ending in /v1/traces is accepted as-is,
   anything else gets the path appended.
-- Service name comes from OTEL_SERVICE_NAME when the operator sets it,
-  defaulting to "mainframe-rag-agent".
 
 Span attribute discipline mirrors logs.py: request ids, finite labels,
 counts, scores, timings, operator config. Raw query text, prompts,
 evidence, responses, headers, credentials, and source paths are never span
-attributes, events, or status descriptions (issue #529 OBS-1A). Never
-PDF/manual text, never secrets.
+attributes, events, or status descriptions. Never PDF/manual text, never
+secrets.
 """
 
 from __future__ import annotations
@@ -51,10 +49,9 @@ def start_as_current_span(tracer, name: str, **kwargs):
     """Open a child span that never auto-exports exception bodies.
 
     The SDK's context-manager exit records escaping exceptions with their
-    full message and stack text (issue #529 OBS-1A canary probe). All
-    failure telemetry here is explicit and type-only (see logs.error_type
-    and the callers' span-error helpers), so the automatic recording and
-    status are disabled; ending behavior is unchanged.
+    full message and stack text. Failure telemetry is explicit and type-only
+    (logs.error_type and the callers' span-error helpers), so the automatic
+    recording and status are disabled; ending behavior is unchanged.
     """
     kwargs.setdefault("record_exception", False)
     kwargs.setdefault("set_status_on_exception", False)
@@ -85,15 +82,14 @@ def use_span(span: trace.Span, *, end_on_exit: bool = False):
 
 _provider: TracerProvider | None = None
 
-# Module-global tracers rebound across lifespans (issue #529 OBS-1B).
-# Import-time `trace.get_tracer` proxies resolve through the global
-# provider, which the API refuses to replace a second time — after a
-# shutdown/re-setup cycle they would keep emitting into the shut-down
-# provider and silently drop every non-app span. Owners register their
-# module global here (one line at import); setup rebinds it to the live
-# provider whenever a fresh one is built. Entries are (module, attr,
-# tracer scope name); unknown or unloaded modules are skipped, never
-# fatal — telemetry must not break the setup path.
+# Module-global tracers rebound across lifespans. Import-time
+# `trace.get_tracer` proxies resolve through the global provider, which the
+# API refuses to replace a second time — after a shutdown/re-setup cycle they
+# would keep emitting into the shut-down provider and silently drop every
+# non-app span. Owners register their module global here at import; setup
+# rebinds it to each fresh provider. Entries are (module, attr, tracer scope
+# name); unloaded modules are skipped, never fatal — telemetry must not break
+# the setup path.
 _tracer_bindings: list[tuple[str, str, str]] = []
 
 
@@ -130,7 +126,7 @@ def parent_context(headers) -> Context:
     """W3C ingress context for a request's root span. Returns the upstream
     traceparent/tracestate as a parent Context so this service's trace joins
     the caller's (gateway, orchestrator); with no (or a malformed) header
-    it returns an empty Context — a new root, today's behavior. Never
+    it returns an empty Context (a new root). Never
     raises: a bad header must not fail the request. Composes with the
     lifespan sampler (ParentBased): an upstream sampled flag is honored,
     an unsampled parent stays dropped.
@@ -157,15 +153,13 @@ def parent_context(headers) -> Context:
 
 
 def current_trace_ids() -> dict[str, str]:
-    """trace_id/span_id of the active span for log correlation (issue #185).
+    """trace_id/span_id of the active span for log correlation.
 
     Returns {} when no recording span is active (tracing off, outside any
     span, or a valid-but-unsampled context). A dropped trace's IDs must
     never reach logs: they are unqueryable in the backend, and printing
-    them misreports an ordinary sampling decision as backend loss
-    (issue #529 OBS-1B). Values are opaque hex IDs — never query text,
-    payloads, or secrets. Fail-open by design: telemetry must never break
-    the logging path.
+    them misreports an ordinary sampling decision as backend loss. Fail-open:
+    telemetry must never break the logging path.
     """
     try:
         span = trace.get_current_span()
@@ -195,15 +189,9 @@ def setup_tracing(
     DEFAULT_SERVICE_NAME, so callers like ingest can default to their own
     service without losing the standard operator override.
 
-    sample_ratio is the head sampler ratio — 0.0 disables span production
-    entirely, 1.0 keeps every trace (the default; this service's request
-    volume is tiny). export_queue_size / export_timeout_ms bound the batch
-    processor; both come from Settings so operators can tune the documented
-    bounds (Settings.otel_export_queue_size / otel_export_timeout_ms).
-
-    The endpoint is the bare collector origin; a value that already ends in
-    /v1/traces is accepted as-is, anything else gets the path appended
-    (one helper, so an operator's `:4318/v1/traces` can never double it).
+    sample_ratio is the head sampler ratio: 0.0 disables span production,
+    1.0 keeps every trace. export_queue_size / export_timeout_ms bound the
+    batch processor (Settings.otel_export_queue_size / otel_export_timeout_ms).
     """
     global _provider
     if not trace_enabled(endpoint):
@@ -212,11 +200,10 @@ def setup_tracing(
         return _provider.get_tracer("mainframe-rag")
 
     service_name = service_name or os.environ.get("OTEL_SERVICE_NAME", DEFAULT_SERVICE_NAME)
-    # Deploy identity (OTel Phase 2b): version is the packed IMAGE_SHA the
-    # image already runs as; environment is operator-set and optional.
-    # Unset values are omitted, never rendered as empty attributes.
-    # Resource.create additionally merges the standard
-    # OTEL_RESOURCE_ATTRIBUTES env mapping underneath these explicit keys.
+    # Deploy identity: version is the image's IMAGE_SHA; environment is
+    # operator-set and optional. Unset values are omitted, never rendered as
+    # empty attributes. Resource.create merges OTEL_RESOURCE_ATTRIBUTES
+    # underneath these explicit keys.
     resource_attrs = {"service.name": service_name}
     image_sha = os.environ.get("IMAGE_SHA", "").strip()
     if image_sha:
@@ -244,19 +231,15 @@ def setup_tracing(
         )
     )
     _provider = provider
-    # Register globally: every module-level proxy tracer (retrieve.query's
-    # stage tracer was created at import time, before the provider existed)
-    # upgrades to the real provider at its next use. Without this, only the
-    # agent's own tracer spans — the retrieval stages silently stay no-ops.
-    # Never called twice for one process (the API refuses a second set).
+    # Register globally so module-level proxy tracers created at import time
+    # (before the provider existed) upgrade to it at their next use. The API
+    # refuses a second set in one process.
     try:
         trace.set_tracer_provider(provider)
     except Exception as exc:  # noqa: BLE001
         log.warning("otel global tracer provider already set: %s", type(exc).__name__)
-    # A second provider in one process only happens across a shutdown/re-setup
-    # cycle (lifespan re-entry): the global still points at the shut-down
-    # provider, so rebound registered module tracers explicitly — otherwise
-    # every non-app span is silently dropped after the first restart.
+    # After a shutdown/re-setup cycle the global still points at the
+    # shut-down provider, so rebind registered module tracers explicitly.
     _rebind_module_tracers(provider)
     log.info("otel tracing enabled: endpoint=%s service=%s", endpoint, service_name)
     return provider.get_tracer("mainframe-rag")
@@ -265,9 +248,8 @@ def setup_tracing(
 def flush_tracing(timeout_ms: int = 5000) -> None:
     """Force-flush pending spans from the batch processor.
 
-    Useful for interactive CLI sessions and REPL loops so spans land in
-    Jaeger immediately after each query. Errors are swallowed — telemetry
-    must not break the query path.
+    For interactive CLI sessions, so spans land after each query. Errors are
+    swallowed — telemetry must not break the query path.
     """
     if _provider is None:
         return

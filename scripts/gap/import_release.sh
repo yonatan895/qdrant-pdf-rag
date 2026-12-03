@@ -1,5 +1,5 @@
 #!/bin/sh
-# Release import for the air-gapped GitLab fork (ADR-0009 §4, follow-up F7, GH#1118).
+# Release import for the air-gapped GitLab fork (ADR-0009 §4).
 # Run `sh scripts/gap/import_release.sh --help` for the inputs and outcomes.
 #
 # The whole script is one function that is parsed before it runs: step 0
@@ -245,8 +245,8 @@ main() {
     : > "$WORK/empty.env"
     # common.sh cds to this checkout; the chain is checked from the bundle
     # directory with a relative name (sha256sum escapes some path characters).
-    # Only an upstream release is imported (#1118 F2). Both anchors stay set,
-    # so every rule of the live guard applies (#1180 N1): a gap anchor that is
+    # Only an upstream release is imported. Both anchors stay set, so every
+    # rule of the live guard applies: a gap anchor that is
     # not a plain readable file, or that holds the upstream anchor's key, stops
     # here, as it stops every live stage.
     if ! AIRGAP_ENV="$WORK/empty.env" AIRGAP_DRYRUN=0 \

@@ -1,9 +1,9 @@
-"""Passage-level gold CANDIDATES generated from a stored collection (issue #1317, PR 1).
+"""Passage-level gold CANDIDATES generated from a stored collection.
 
 Samples stored points, has a model write one question per sampled passage,
 filters the result and writes private candidate rows with chunk-level gold.
 
-A row is a candidate, never an eval row: #806 requires human adjudication
+A row is a candidate, never an eval row: a row needs human adjudication
 before a row enters any eval set, so every row carries ``status: "candidate"``
 and an empty ``reviewers`` list, and nothing here writes a baseline, a gate
 input or a tracked file. Model-written gold is not expert gold.
@@ -220,7 +220,6 @@ def question_prompt(query_class: str) -> str:
     return QUESTION_PROMPT.format(hint=CLASS_HINTS[query_class])
 
 
-# ----------------------------------------------------------------- reading
 def resolve_collection(client: QdrantReader, name: str) -> tuple[str | None, str]:
     """(alias, collection): ``name`` as an alias and what it resolves to, or
     (None, name) for a physical collection."""
@@ -285,7 +284,6 @@ def fetch_texts(
     return texts
 
 
-# ---------------------------------------------------------------- sampling
 def eligible_classes(point: PointIdentity, classes: Sequence[str]) -> list[str]:
     """Target classes this point can carry, in the order given."""
     needs = {
@@ -380,7 +378,6 @@ def requested_per_class(count: int, classes: Sequence[str]) -> dict[str, int]:
     return {c: share + (1 if i < extra else 0) for i, c in enumerate(classes)}
 
 
-# ------------------------------------------------------------- model steps
 def neutralize_frame_tags(text: str) -> str:
     """``text`` with the opening bracket of every passage/question tag
     escaped, so data cannot close its block or open another. Other text,
@@ -408,7 +405,6 @@ def check_answerable(model: CandidateModel, question: str, passage: str) -> bool
     return reply.strip().casefold() == "yes"
 
 
-# ----------------------------------------------------------------- filters
 def _contains_run(haystack: list[str], needle: list[str]) -> bool:
     n = len(needle)
     return any(haystack[i:i + n] == needle for i in range(len(haystack) - n + 1))
@@ -518,7 +514,6 @@ def _endpoint_lists_model(settings: Any) -> bool | None:
     return settings.llm_model_reasoning in listed
 
 
-# -------------------------------------------------------------------- rows
 def candidate_row(
     sample: Sample, question: str, passage: str, gold: SectionGold,
     *, model_label: str, seed: int, model_request: dict[str, Any] | None = None,
@@ -565,7 +560,6 @@ def candidate_row(
     }
 
 
-# ---------------------------------------------------------------- pipeline
 def generate(
     client: QdrantReader, model: CandidateModel, *, collection: str, count: int,
     classes: Sequence[str], seed: int, model_label: str, page_size: int = 256,
@@ -674,7 +668,6 @@ def _candidate(
     return None
 
 
-# ------------------------------------------------------------------ output
 def manifest_path(out: Path) -> Path:
     return out.with_name(out.name + ".manifest.json")
 

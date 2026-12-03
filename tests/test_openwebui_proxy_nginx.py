@@ -1,11 +1,11 @@
-"""The Open WebUI allow-list proxy against a real, pinned nginx (ADR-0007 E1, #1074).
+"""The Open WebUI allow-list proxy against a real, pinned nginx (ADR-0007 E1).
 
 Runs charts/mainframe-rag/files/openwebui/proxy.nginx.conf, unchanged, in the
 image pinned in images.txt (digest, no tag), in front of a stub upstream that
 shares the container network namespace on 127.0.0.1:8080, exactly as the sidecar
 shares the pod's.
 
-Marker ``integration`` (#1118 A5): the unit tier never pulls an image, so this
+Marker ``integration``: the unit tier never pulls an image, so this
 file runs in the GitHub ``sim`` lane, which prepares the pinned digest explicitly
 before collection. The fixture never pulls: it requires the prepared image by
 digest, starts it by immutable ID with ``--pull=never``, and fails (never skips)
@@ -176,20 +176,20 @@ ALLOWED = [
     "/api/tasks/stop/x", "/api/v1/auths/", "/api/v1/auths/api_key", "/api/v1/chats/list?page=1",
     "/api/v1/users/user/settings", "/api/v1/models/list", "/api/v1/groups/",
     "/api/v1/functions/id/mainframe_rag_docs", "/api/v1/functions/create", "/api/v1/configs/banners",
-    # Share-link view (#1255): the SPA shell; its data is under /api/v1/chats/share/.
+    # Share-link view: the SPA shell; its data is under /api/v1/chats/share/.
     "/s/3f2a", "/api/v1/chats/share/3f2a",
     "/api/chat/actions/mainframe_rag_rating.up", "/api/chat/actions/mainframe_rag_rating.down",
     "/api/chat/actions/mainframe_rag_rating%2Edown",
-    # The chat `/` menu's shared prompts (#1255).
+    # The chat `/` menu's shared prompts.
     "/api/v1/prompts/",
     # Encoded spellings of ALLOWED paths still work, and are forwarded unchanged.
     "/api/v1/ch%61ts/list", "/api/v1%2Fchats/list", "/api/v1/chats/a%20b?x=1%2F2",
     # Merged slashes: nginx decides on the merged path; the raw line is forwarded.
     "/api//v1/chats/",
-    # Chat folders (#1255), by a uuid4 folder id; the query string is not part of $uri.
+    # Chat folders, by a uuid4 folder id; the query string is not part of $uri.
     f"/folders/{FOLDER_ID}", "/api/v1/folders/", f"/api/v1/folders/{FOLDER_ID}?delete_contents=true",
     f"/api/v1/folders/{FOLDER_ID}/update/parent", f"/api/v1/folders/{FOLDER_ID}/shared/chats?page=1",
-    # v0.13.x folder page (#1357): filters and a chat's status on the folder board.
+    # v0.13.x folder page: filters and a chat's status on the folder board.
     f"/api/v1/folders/{FOLDER_ID}/tags", f"/api/v1/folders/{FOLDER_ID}/users",
     f"/api/v1/folders/{FOLDER_ID}/chats/{FOLDER_ID}/status",
     # A sibling of the refused session API under auths is still the auths prefix.
@@ -215,13 +215,13 @@ BLOCKED_OTHER = [
     "/api/chat/actions/community_x.up", "/api/chat/%61ctions/community_x", "/api/chat/actions/",
     "/api/chat/actions/mainframe_rag_rating", "/api/chat/actions/mainframe_rag_rating%2Esideways",
     "/api/chat/actions/mainframe_rag_rating.up%2Fx",
-    # Prompt writes are the in-pod installer's, admitted from 127.0.0.1 only (#1255);
+    # Prompt writes are the in-pod installer's, admitted from 127.0.0.1 only;
     # this client is not loopback.
     "/api/v1/prompts/create", "/api/v1/prompts/list", "/api/v1/prompts/%63reate",
     "/api/v1/prompts/id/0b6f9a52-3c1d-4e8f-9a7b-2d4c6e8f0a1b/update",
     "/api/v1/prompts/id/0b6f9a52-3c1d-4e8f-9a7b-2d4c6e8f0a1b/delete",
     "/api/v1/prompts/id/0b6f9a52-3c1d-4e8f-9a7b-2d4c6e8f0a1b/access/update",
-    # v0.13.x (#1357): the refresh-token session API (carved out of the allowed
+    # v0.13.x: the refresh-token session API (carved out of the allowed
     # auths prefix, encoded and merged-slash spellings too), Tether, comments,
     # videos, the notifications inbox and a folder's automations.
     "/api/v1/auths/sessions", "/api/v1/auths/sessions/refresh", "/api/v1/auths/%73essions",
@@ -229,7 +229,7 @@ BLOCKED_OTHER = [
     "/api/v1/auths/sessions/3f2a/authorize", "/api/v1/tether/connect", "/api/v1/comments/",
     "/api/v1/videos/generations", "/api/v1/notifications/inbox/count",
     f"/api/v1/folders/{FOLDER_ID}/automations",
-    # Folder sharing stays off (#1255): the grant route and the shared-with-me list.
+    # Folder sharing stays off: the grant route and the shared-with-me list.
     f"/api/v1/folders/{FOLDER_ID}/access/update", f"/api/v1/folders/{FOLDER_ID}/%61ccess/update",
     f"/api/v1/folders/{FOLDER_ID}/update/../access/update", "/api/v1/folders/shared",
     "/api/v1/folders/%73hared", "/api/v1/folders/shared?x=1",
@@ -298,7 +298,7 @@ def _post_size(port: int, target: str, length: int, body_bytes: int) -> int:
 
 
 def test_completions_take_an_image_conversation_body_and_other_paths_keep_1m(proxy):
-    """#1287 (the repository file is the chat-images-on render): the exact
+    """The repository file is the chat-images-on render: the exact
     completions location admits a body above the 1m cap, up to 55m; every
     other path, /api/chat/completed included, keeps 1m and answers 413."""
     two_mib = 2 * 1024 * 1024

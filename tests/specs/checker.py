@@ -1,4 +1,4 @@
-"""A small explicit-state model checker for executable specs (issue #1211).
+"""A small explicit-state model checker for executable specs.
 
 Stdlib only, no plugin: a spec is an immutable initial state, a successor
 function of guarded actions, and named predicates. `check` explores every

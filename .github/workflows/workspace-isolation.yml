@@ -1,4 +1,4 @@
-# Workspace isolation proof on real NetworkPolicies (#1118 PR-3c, ADR-0009 section 2).
+# Workspace isolation proof on real NetworkPolicies (ADR-0009 section 2).
 # Not an acceptance producer (scripts/acceptance.py PRODUCERS).
 #
 #   kind-workspace-isolation  renders deploy/workspace/*.template.yaml with the pinned

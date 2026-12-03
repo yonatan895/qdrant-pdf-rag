@@ -8,16 +8,13 @@ backoff when kubectl exits or its readiness probe keeps failing (a hung
 forward), and stops its child on SIGINT/SIGTERM. The Service stays ClusterIP;
 nothing is exposed beyond loopback. Output is fixed-format, never secrets.
 
-Clients connect to a loopback relay, not to kubectl directly (#762). Through a
+Clients connect to a loopback relay, not to kubectl directly: through a
 port-forward a client never sees the server close an idle keep-alive
-connection (Qdrant/actix: 5 s), so reusing it near that moment sends a request
-into a dead stream and can end kubectl. The relay keeps the client connection
-and instead drops its forwarded stream once that stream has been idle
-``--idle-close`` seconds after the server last sent data, below the server's
-keep-alive. The client's next request opens a fresh stream, so no request is
-ever sent into one the server may already have closed, and the client never
-sees a close it could race. A stream waiting for a response (client spoke
-last) is never dropped for idleness.
+(Qdrant/actix: 5 s), so a reused connection can send into a dead stream and
+end kubectl. The relay drops a forwarded stream idle for ``--idle-close``
+seconds since the server last sent data (below the server's keep-alive); the
+client's next request opens a fresh stream. A stream awaiting a response is
+never dropped for idleness.
 """
 from __future__ import annotations
 

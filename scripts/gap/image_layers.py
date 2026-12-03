@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Gap release image layer replacement (GH#1207 Rev 2 §3a, D1; increment 2).
+"""Gap release image layer replacement (ADR-0009 §5; docs/runbooks/gap-release.md).
 
 Both product images end with ``COPY src/ /app/src/`` and ``COPY scripts/ /app/scripts/``
 [images/Containerfile.agent, images/Containerfile.ingest]. A gap release whose
@@ -9,7 +9,7 @@ tagged commit's git objects. Nothing is built or run in the gap.
 
 - **Unchanged trees.** When the tagged commit's ``src`` and ``scripts`` trees
   and ``.dockerignore`` equal the base commit's, the base archive is reused
-  byte for byte (class A) and no layer is read.
+  byte for byte and no layer is read.
 - **Self-check.** Otherwise, both tree layers of the base archive are rebuilt
   from the *base* commit, with each entry's mtime read from the base layer, and
   every rebuilt layer must equal the base layer byte for byte (its ``diff_id``).

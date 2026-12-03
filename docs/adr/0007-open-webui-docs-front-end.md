@@ -1,14 +1,14 @@
 # ADR-0007: Open WebUI as an optional, single-replica docs front end
 
-- **Status:** accepted (maintainer, 2026-10-24; #1071, tracker #1070);
+- **Status:** accepted (maintainer, 2026-10-24);
   superseded in part by [ADR-0008](0008-open-webui-main-docs-platform.md)
   (default-on, release gates; the conditions below stay); amended by
   [ADR-0010](0010-team-tools-on-open-webui.md) for team tools (the decision
   paragraph, V2, R2, one no-go item and the framework reading, as its table
-  lists); amended for chat folders (#1255: V1, E1, S2, S3). V2 wording
-  amended for the docs Pipe's answer-depth entries (#1255, maintainer
+  lists); amended for chat folders (V1, E1, S2, S3). V2 wording
+  amended for the docs Pipe's answer-depth entries (maintainer
   decision 2026-11-16). Amended for pasted images in temporary chats
-  (#1287, maintainer decisions 2026-11-17: V1, V2, V3, E1, S2, S4).
+  (maintainer decisions 2026-11-17: V1, V2, V3, E1, S2, S4).
   [ADR-0013](0013-research-mode.md) (proposed, not in effect) would add one
   docs Pipe entry that is not an answer depth (V2).
   Accepting this record does not enable anything: the chart component stays
@@ -32,7 +32,7 @@
   replica that serves the documentation corpus to signed-in employees. It
   serves it only through a repository-owned Pipe over the agent's streaming
   `/v1/chat`. The pilot must first pass the conditions below in an offline
-  Kind trial (#1073), recorded in `docs/records/`. The console (ADR-0004) stays
+  Kind trial, recorded in `docs/records/`. The console (ADR-0004) stays
   the supported fallback and the HA path, frozen to fixes. Retiring the
   console needs its own later ADR. Team tools (Splunk, mail, GitLab) are a
   separate track with their own ADR, likely on a separate instance. This
@@ -58,7 +58,7 @@ Pipe is provisioned and the admin role is limited to the team.
   memory attempts, then an inspection of the data directory. It must contain
   no vector-store directory or file, and no uploaded files. A non-empty store
   is an acceptance failure.
-  **Chat folders** are on (#1255) to organise a user's own chats. A folder
+  **Chat folders** are on to organise a user's own chats. A folder
   carries a system prompt, knowledge entries, default models, an icon and a
   background image (v0.12.3 `routers/folders.py`, `utils/middleware.py`).
   None of them reaches the vector store or the agent. The system prompt
@@ -70,10 +70,10 @@ Pipe is provisioned and the admin role is limited to the team.
   picker. Admins skip v0.12.3's folder-entry access check
   (`get_accessible_folder_files`), so for them E1 alone keeps the entries
   empty. The only model a folder default can name is the Pipe. Pending
-  acceptance step (#1255, not yet in the battery): a folder with a system
+  acceptance step (not yet in the battery): a folder with a system
   prompt and a knowledge entry, then a chat in it; the agent request holds
   user and assistant turns only, and the data directory is unchanged.
-  *(Amended 2026-11-17, Refs #1287.)* **Pasted images** (off by default)
+  *(Amended 2026-11-17.)* **Pasted images** (off by default)
   travel inline as data URLs in temporary chats only. Nothing reaches the
   file store or a vector store, and nothing is stored: v0.12.3 builds a
   temporary chat's image part in the browser and makes no `/api/v1/files`
@@ -85,7 +85,7 @@ Pipe is provisioned and the admin role is limited to the team.
   off, and the Pipelines server is not deployed. The only models are the docs
   Pipe's entries: one Function, whose answer-depth entries Open WebUI lists as
   models `mainframe_rag_docs.<depth>`, each answering only through the agent
-  (amended for #1255; maintainer decision 2026-11-16). Its Functions are repository files installed by the deploy step, with
+  (maintainer decision 2026-11-16). Its Functions are repository files installed by the deploy step, with
   their hash checked against the repository. Community Functions and
   frontmatter pip installs are refused. Task features (titles, tags,
   follow-ups, autocomplete, query generation) are off. The Pipe also answers
@@ -98,14 +98,13 @@ Pipe is provisioned and the admin role is limited to the team.
   Function is present, and the Pipe never declares `__oauth_token__`,
   `__request__` or any `__user__`-style parameter it does not use; a test
   inspects its `pipe()` signature. A new parameter is a recorded decision.
-  *(Amended by [ADR-0012](0012-zos-dataset-read-pilot.md) D3(d), built in
-  #1294.)* `__user__` is recorded for one more use: while the Pipe's z/OS
-  audit switch is on (its coupling to dataset reads is pending the maintainer's decision on PR #1397), the
+  *(Amended by [ADR-0012](0012-zos-dataset-read-pilot.md) D3(d).)* `__user__` is recorded for one more use: while the Pipe's z/OS
+  audit switch is on (its coupling to dataset reads is pending a maintainer decision), the
   Pipe sends a keyed HMAC of the user id as a non-authorizing audit header
   ([construction](../agent.md#openwebui-docs-pipe)); the id, name, email and
   tokens never leave it.
-  *(Amended, #1255; maintainer decision 2026-11-16.)* With
-  ratings on (`openwebui.ratings.enabled`; off by default until #1274, which
+  *(Amended, maintainer decision 2026-11-16.)* With
+  ratings on (`openwebui.ratings.enabled`; off by default until the answer-quality features were turned on by default, which
   turned it on wherever the feedback store is on, maintainer decision
   2026-11-16; an explicit false or `OPENWEBUI_RATINGS_ENABLED=false` keeps it
   off), the repository Function set is the
@@ -124,7 +123,7 @@ Pipe is provisioned and the admin role is limited to the team.
   read, and the Pipe drops it from the history it sends back. Agent requests
   still equal user turns: a rating is not an answer request.
   Proof: over a multi-turn trial, agent requests equal user turns.
-  *(Amended 2026-11-17, Refs #1287.)* With pasted images on, the agent makes
+  *(Amended 2026-11-17.)* With pasted images on, the agent makes
   one extra reasoning-model call per image (its reading feeds retrieval);
   images still reach a model only through the agent.
 - **V3 Contract fidelity.** The Pipe sends exactly the agent's `ChatRequest`
@@ -139,7 +138,7 @@ Pipe is provisioned and the admin role is limited to the team.
   third-party behaviour, and the trial shows that no agent or upstream text
   passes through them. The Pipe is stateless. It does no retrieval, prompt
   assembly, tool planning or LLM calls of its own.
-  *(Amended 2026-11-17, Refs #1287.)* With pasted images on, the Pipe also
+  *(Amended 2026-11-17.)* With pasted images on, the Pipe also
   forwards the latest user turn's image parts (`data:image/` URLs only) in
   the `ChatRequest` content-part shape; the request is no longer text only.
 - **R1 Non-root.** The pod is admitted under `restricted-v2` with an arbitrary
@@ -158,7 +157,7 @@ Pipe is provisioned and the admin role is limited to the team.
   attempts behind the Kind egress boundary, and no external fetch from the
   browser.
 - **E1 Unenforced endpoints are blocked before the pod: an allow-list.**
-  (Maintainer decision 2026-10-24, #1070/#1071.) Open WebUI v0.12.3 disables
+  (Maintainer decision 2026-10-24.) Open WebUI v0.12.3 disables
   some features in its UI only, not in the route handler: `POST /api/v1/files/`
   stores uploads with uploads off, the `retrieval/process/*` routes check no
   feature flag, and knowledge and audio rest on permissions that admins bypass.
@@ -174,11 +173,11 @@ Pipe is provisioned and the admin role is limited to the team.
   completions, the account and admin APIs and the Pipe installer's
   `/api/v1/functions`, chat folders (the `/folders/<id>` page and the
   folder API by id) without the folder grant route `/access/update` or the
-  shared-folder list `/shared` (#1255), plus, with ratings (#1255), the
+  shared-folder list `/shared`, plus, with ratings, the
   rating Action's
   two buttons `/api/chat/actions/mainframe_rag_rating.(up|down)`, rendered
   only while ratings are on (the handler is server-enforced: an active Action
-  the model surfaces). Shared prompts (#1255, maintainer decision 2026-11-16):
+  the model surfaces). Shared prompts (maintainer decision 2026-11-16):
   users read the repository's `/` commands through `GET /api/v1/prompts/` and
   cannot create or import a prompt (both permissions pinned off). The prompt
   installer runs in the pod; its list and write paths are admitted only from
@@ -189,8 +188,8 @@ Pipe is provisioned and the admin role is limited to the team.
   trace; a path is added deliberately, never by default. Proof: the nginx
   config test runs the real pinned image against every encoded variant, and the
   site curl checks in `docs/deploy.md` return a refusal for each. The remaining
-  browser-trace completeness of the list is a #1073 run-2 item.
-  *(Amended 2026-11-17, Refs #1287.)* Pasted images add no route. While they
+  browser-trace completeness of the list is an item for the second Kind trial run.
+  *(Amended 2026-11-17.)* Pasted images add no route. While they
   are on, the exact path `/api/chat/completions` gets its own body cap
   (55m) in a location that repeats the allow-list check and every directive
   of `location /`; with them off the config is unchanged.
@@ -202,12 +201,11 @@ Pipe is provisioned and the admin role is limited to the team.
   revoke a session. Open WebUI is exposed only through its own Route, with
   re-encrypt TLS and a Service CA certificate. The Route-exposure preflight
   refuses any other Route in front of its Service. The agent stays anonymous
-  to Open WebUI users (#373), which is safe because the docs corpus is read by
-  everyone. *(Amended by [ADR-0012](0012-zos-dataset-read-pilot.md) D3(d),
-  built in #1294.)* While the Pipe's z/OS audit switch is on (the chart is to
-  couple it to dataset reads; pending the maintainer's decision on PR #1397), each call carries a
+  to Open WebUI users, which is safe because the docs corpus is read by
+  everyone. *(Amended by [ADR-0012](0012-zos-dataset-read-pilot.md) D3(d).)* While the Pipe's z/OS audit switch is on (the chart is to
+  couple it to dataset reads; pending a maintainer decision), each call carries a
   pseudonymous audit tag (keyed HMAC of the Open WebUI user id); it authorizes
-  nothing and is safe for z/OS reads only while ADR-0012 E3's premise holds. Residual, accepted by the maintainer 2026-11-16 (#1255): v0.12.3 lets an
+  nothing and is safe for z/OS reads only while ADR-0012 E3's premise holds. Residual, accepted by the maintainer 2026-11-16: v0.12.3 lets an
   admin grant the no-auth "anyone" read on a chat share link, or turn open
   sharing on for a group in the admin UI (group permissions combine
   most-permissive over the chart's defaults), even with open sharing off.
@@ -217,7 +215,7 @@ Pipe is provisioned and the admin role is limited to the team.
   Scopes include `groups` and `offline_access`: without a refresh token Open
   WebUI deletes the session near expiry and may fall back to an older
   session's token, so the IdP must permit the refresh scope (the real IdP
-  refresh path is a #1073 run-2 item).
+  refresh path is an item for the second Kind trial run).
 - **S1 Storage.** The pod runs one replica with a `Recreate` rollout, a single
   worker and SQLite. Its data lives on a kept RWO block PVC, never NFS:
   validate refuses an NFS-named class, as for the other writable volumes,
@@ -227,10 +225,10 @@ Pipe is provisioned and the admin role is limited to the team.
   2026-10-24). A repository-owned scheduled purge enforces it. It deletes the
   chats, messages, shared snapshots and files whose last update is older than
   30 days. It then reclaims the freed database pages, so the text is gone
-  from the file. The pattern is ADR-0005/#804: failures are retried and
+  from the file. The pattern is ADR-0005's scheduled feedback purge: failures are retried and
   counted and are never reported as success. Proof: the stored rows are gone,
   then the next ordinary chat succeeds. Users may delete their own chats. Admin
-  export is off. Chat share links are a site value, off by default (#1255);
+  export is off. Chat share links are a site value, off by default;
   the chart sets the default user permissions, and an admin can still change
   a group's permissions in the admin UI (see R3). A link stays inside the
   instance: it opens only after sign-in, for its owner and the users or groups
@@ -240,12 +238,12 @@ Pipe is provisioned and the admin role is limited to the team.
   separate snapshot copy (`shared_chat` in v0.12.3), unless the owner picks
   v0.12.3's "continue" mode: grantees then read and write the owner's live
   chat, which stays under the owner's retention (accepted by the maintainer
-  2026-11-16, #1255). The purge deletes a snapshot
+  2026-11-16). The purge deletes a snapshot
   with its chat, and on its own once the snapshot is older than 30 days even
   while the chat lives on; that chat is left unshared, with its share grants
   removed. Temporary chats are never saved: v0.12.3 writes no chat row for a
-  temporary chat id (source reading; live proof is the #1255 combined
-  acceptance). A site may enforce them; the server then refuses to create or
+  temporary chat id (source reading; live proof is the combined Open WebUI
+  feature acceptance). A site may enforce them; the server then refuses to create or
   import a chat for every non-admin user. Admins are exempt, and a chat saved
   earlier can still be continued and stays until the purge.
   Folder sharing is off too
@@ -253,14 +251,13 @@ Pipe is provisioned and the admin role is limited to the team.
   that permission on the grant route, so E1 refuses
   `/api/v1/folders/{id}/access/update`, the only writer of folder access
   grants. With no grant, a folder and its chats stay visible to the owner
-  only (and to admins, S3). **Stale folders are purged** (#1255, maintainer
+  only (and to admins, S3). **Stale folders are purged** (maintainer
   decision 2026-11-16). A folder goes when three things hold after the
   run's chat deletions. Its own `updated_at` is known and older than the
   window: a folder of unknown age (NULL) is never purged, as in the chat
-  and file purges (maintainer decision 2026-11-16, F-b). No row of any
+  and file purges (maintainer decision 2026-11-16). No row of any
   table names it in `folder_id`: `chat` in v0.12.3, and also `automation`,
-  so a folder an automation names stays (maintainer decision 2026-11-16,
-  F-a). No folder names it as `parent_id`. Leaves go first and the run
+  so a folder an automation names stays (maintainer decision 2026-11-16). No folder names it as `parent_id`. Leaves go first and the run
   repeats until none is left, so a stale nested chain goes in one run.
   Deleted folders count
   as `folders` and arm the same scrub. In v0.12.3, renaming, editing
@@ -271,9 +268,9 @@ Pipe is provisioned and the admin role is limited to the team.
   it. These also stay in PVC backups under S3. A `parent_id` cycle never
   becomes a leaf and is kept. v0.12.3 refuses to file a chat under a folder
   that no longer exists (`has_folder_write_access`).
-  *(Amended 2026-11-17, Refs #1287.)* Pasted images change nothing here:
+  *(Amended 2026-11-17.)* Pasted images change nothing here:
   they are accepted in temporary chats only, which are never saved. If
-  saved-chat images (option B) come later, the purge already covers
+  saved-chat images come later, the purge already covers
   `uploads/` (aged file rows, files of purged chats, orphans); that option
   needs its own amendment.
 - **S3 Protected copies and admin access.** PVC backups hold manual excerpts
@@ -283,7 +280,7 @@ Pipe is provisioned and the admin role is limited to the team.
   hides chats in the UI. Admins, in-process Functions and anyone with access
   to the PVC or the DB can still read them. Given a folder id, the folder API
   also lets an admin read and change any folder's settings, list its chat
-  titles, add subfolders, and delete it with its chats (#1255). This is an
+  titles, add subfolders, and delete it with its chats. This is an
   accepted residual, kept small by limiting the admin role to the named
   owners through an IdP group.
   Encryption at rest, if required, comes from the storage class, because Open
@@ -293,7 +290,7 @@ Pipe is provisioned and the admin role is limited to the team.
 - **S4 No content in telemetry.** The log level is INFO or higher, and the
   audit level never records request or response bodies. A canary scan of the
   container logs finds 0 hits.
-  *(Amended 2026-11-17, Refs #1287.)* With images on, the scan adds an image
+  *(Amended 2026-11-17.)* With images on, the scan adds an image
   canary: a pasted image showing a canary string, which no container log
   may contain.
 - **L1 Licence.** The branding stays unmodified: no custom name, logo, theme
@@ -371,10 +368,10 @@ the pilot. The console remains the only supported front end.
   built-in ratings and evaluations are off. Answer records still reach the
   feedback service through `/v1/chat` as before. Open WebUI ratings wait for a
   UI-agnostic rating route, which would amend ADR-0003's POST set. Telemetry
-  still holds no content. *(Amended, #1255, maintainer decision 2026-11-16:
+  still holds no content. *(Amended, maintainer decision 2026-11-16:
   that route is `/v1/feedback`, and the repository rating Action posts to it
   (V2). Ratings are stored only by the feedback service, with no rater
-  identity: D5 stays deferred. Two residuals are accepted with the visible
+  identity: ADR-0005 D5 stays deferred. Two residuals are accepted with the visible
   "Answer reference" line: Open WebUI's chat history holds the reference next
   to the chat owner, a de facto attribution path for an operator with
   database access; and ratings are unauthenticated, so a user who knows an
@@ -426,4 +423,4 @@ Work down the list and stop at the first home that fits:
   that P1 owns.
 - Enabling the pilot takes the packaging/deploy, HTTP/lifecycle and release
   rows of [live-stack](../live-stack.md#verification-minimums), plus a Kind
-  front-end lane (#1073).
+  front-end lane.

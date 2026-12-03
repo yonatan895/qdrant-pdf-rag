@@ -1,4 +1,4 @@
-"""GitLab read-only gateway (#1078, ADR-0014): the team-token scope check,
+"""GitLab read-only gateway (ADR-0014): the team-token scope check,
 both caller modes, the project allowlist, GET-only REST and bounded,
 redacted, framed output.
 
@@ -148,7 +148,7 @@ def _config_doc(tmp_path: Path, *, auth: bool = True, **backend: object) -> dict
             "audience": AUDIENCE,
             "jwks_file": str(_jwks_file(tmp_path)),
             "allowed_groups": [GROUP],
-            # The entry point must fix this on whatever the file says (TD6).
+            # The entry point must fix this on whatever the file says (ADR-0010 TD6).
             "require_single_audience": False,
         }
     return doc
@@ -231,7 +231,7 @@ def _more(tool: str, noun: str, start: int, count: str = "") -> str:
             " and the other arguments unchanged]")
 
 
-# --- the team token's start-up scope check (ADR-0014 E4, TD4b) --------------------------
+# --- the team token's start-up scope check (ADR-0014 E4, TD4b) ---
 
 @pytest.mark.parametrize(("doc", "status", "expected"), [
     ({"scopes": ["read_api"], "active": True, "revoked": False}, 200, None),
@@ -301,7 +301,7 @@ def test_main_refuses_to_serve_on_a_write_scope_and_never_logs_the_token(
     assert TEAM_TOKEN not in caplog.text and BEARER not in caplog.text
 
 
-# --- caller modes -------------------------------------------------------------------------
+# --- caller modes ---
 
 def test_bearer_mode_admits_only_the_shared_secret(tmp_path: Path, caplog: pytest.LogCaptureFixture):
     fake = FakeGitLab()
@@ -331,8 +331,7 @@ def test_bearer_mode_admits_only_the_shared_secret(tmp_path: Path, caplog: pytes
 @pytest.mark.parametrize(("limits", "admitted"), [({}, 4), ({"max_concurrent_per_user": 1}, 1)])
 def test_bearer_mode_limits_cover_the_whole_instance(tmp_path: Path, limits: dict[str, int], admitted: int):
     """ADR-0014 D4: in bearer mode every Open WebUI user is one caller. The
-    instance-wide default is 4 calls in flight (maintainer, 2026-11-21); a
-    configuration that sets the limit keeps its own value."""
+    instance-wide default is 4 calls in flight; a configuration that sets the limit keeps its own value."""
     fake = FakeGitLab()
 
     async def run() -> tuple[list[dict[str, object]], dict[str, object]]:
@@ -451,7 +450,7 @@ def test_oidc_mode_requires_the_auth_section(tmp_path: Path):
     ({"per_page": 500}, "backend.per_page must be at most 100"),
     ({"max_file_bytes": 0}, "backend.max_file_bytes must be a positive integer"),
     ({"write_enabled": True}, "backend has unknown keys: write_enabled"),
-    # The refuse-above ceiling was replaced by a read ceiling (maintainer, 2026-11-21).
+    # There is no refuse-above ceiling key; job logs have a read ceiling instead.
     ({"max_job_log_bytes": 10000}, "backend has unknown keys: max_job_log_bytes"),
     ({"max_job_log_read_bytes": 0}, "backend.max_job_log_read_bytes must be a positive integer"),
     ({"max_job_log_read_s": 0}, "backend.max_job_log_read_s must be in (0, 120]"),
@@ -464,7 +463,7 @@ def test_backend_configuration_is_validated(tmp_path: Path, backend: dict[str, o
     assert str(caught.value) == message
 
 
-# --- the project allowlist -------------------------------------------------------------------
+# --- the project allowlist ---
 
 @pytest.mark.parametrize("project", ["team-other/app", "teamx/app", "other/team/app", "solo/tool2", "solo/tool/sub"])
 def test_projects_outside_the_allowlist_are_refused_before_any_call(tmp_path: Path, project: str):
@@ -493,7 +492,7 @@ def test_list_projects_keeps_only_in_scope_rows(tmp_path: Path):
     assert fake.paths() == ["/api/v4/groups/team/projects", "/api/v4/projects/solo%2Ftool"]
 
 
-# --- read-only REST and bounded output ----------------------------------------------------------
+# --- read-only REST and bounded output ---
 
 EVERY_TOOL = [
     ("list_projects", {"search": "app"}),
@@ -561,7 +560,7 @@ def test_read_file_refusals(tmp_path: Path, arguments: dict[str, object], code: 
     assert _error(result)["code"] == code
 
 
-# --- job logs: streamed, the end kept (maintainer, 2026-11-21) ----------------------------
+# --- job logs: streamed, the end kept ---
 # Expected texts are written out by hand from docs/team-tools.md: the last
 # whole lines within the tail, a "[gateway: ...]" marker line before them, and
 # a closing marker when the end of the log was not read.
@@ -608,7 +607,7 @@ def _job_log(fake: FakeGitLab, tmp_path: Path, log: httpx2.Response, tail_bytes:
 def test_job_log_larger_than_the_old_ceiling_keeps_its_last_whole_lines(
     tmp_path: Path, width: int, kept: int, omitted: str
 ):
-    # 1000 lines (30 or 32 KB): the old gateway refused anything over 10000 bytes.
+    # 1000 lines (30 or 32 KB), far over 10000 bytes, are read, not refused.
     lines = _lines(1000, width)
     text = _job_log(FakeGitLab(), tmp_path, _stream(b"".join(lines), 4096), tail_bytes=1024,
                     max_job_log_read_bytes=1_000_000)
@@ -638,7 +637,7 @@ def test_job_log_cut_inside_a_private_key_redacts_the_rest_of_the_key(tmp_path: 
 
 
 
-# --- private keys cut by the window or the stop (review B1, N2) -----------------------------
+# --- private keys cut by the window or the stop ---
 
 KEY_LINES = 50
 KEY = (b"-----BEGIN RSA PRIVATE KEY-----\n"
@@ -754,8 +753,7 @@ def test_private_key_spans_match_the_whole_stream_redaction_at_any_chunking(chun
 
 
 def test_job_log_end_line_with_no_begin_keeps_the_text_around_it(tmp_path: Path):
-    # Review N2: a literal END line (an echo in a script) with no key before
-    # it in the log is not a key; nothing around it is redacted.
+    # A literal END line (an echo in a script) with no key before it is not a key.
     before = b"".join(_lines(200, 30))
     log = before + b"echo '-----END PRIVATE KEY-----'\nlast\n"
     text = _job_log(FakeGitLab(), tmp_path, _stream(log, 1000), tail_bytes=1024)
@@ -764,7 +762,6 @@ def test_job_log_end_line_with_no_begin_keeps_the_text_around_it(tmp_path: Path)
 
 
 def test_job_log_lines_that_look_like_gateway_markers_are_neutralised(tmp_path: Path):
-    # Review N1: log content cannot pass for the gateway's own marker lines.
     log = (b"build ok\n" + STOPPED.encode() + OMITTED.format("5 bytes").encode()
            + b"  [ GATEWAY : the end of the log was not read]\nlast\n")
     text = _job_log(FakeGitLab(), tmp_path, _stream(log + b"step [gateway: inside a line] kept\n", 7))
@@ -773,9 +770,9 @@ def test_job_log_lines_that_look_like_gateway_markers_are_neutralised(tmp_path: 
 
 
 def test_job_log_begin_line_with_no_end_redacts_everything_after_it(tmp_path: Path):
-    # The mirror of N2, by decision ("to the end if none"): a BEGIN line with
-    # no END after it in what was read opens a key that runs to the end, so
-    # an echoed BEGIN header far before the window blanks the whole tail.
+    # A BEGIN line with no END after it in what was read opens a key that runs
+    # to the end, so an echoed BEGIN header far before the window blanks the
+    # whole tail.
     log = b"echo '-----BEGIN PRIVATE KEY-----'\n" + b"".join(_lines(200, 30))
     text = _job_log(FakeGitLab(), tmp_path, _stream(log, 1000), tail_bytes=1024)
     assert text == OMITTED.format("5 KiB") + "[REDACTED]\n"
@@ -913,13 +910,13 @@ def test_job_log_strips_ansi_and_reads_no_further_than_the_ceiling(tmp_path: Pat
     assert short["text"] == "line one\nERROR step failed\n"
     tail = _body(_run(gateway, "read_job_log", project="team/app", job_id=42, tail_bytes=1024), "read_job_log")
     assert tail["text"] == OMITTED.format("5 KiB") + "LAST-LINE\n"
-    # 20000 bytes on one line against the 10000-byte read ceiling: no longer
+    # 20000 bytes on one line against the 10000-byte read ceiling: not
     # refused; the markers say what happened and no line fragment is returned.
     over = _body(_run(gateway, "read_job_log", project="team/app", job_id=43), "read_job_log")
     assert over["text"] == UNREAD.format("10 KiB") + OMITTED.format("10 KiB") + STOPPED
 
 
-# --- issue notes (maintainer, 2026-11-21: the team documents in issues) ----------------------
+# --- issue notes ---
 
 NOTE_KEYS = {"id", "author", "body", "created_at", "updated_at", "system", "internal"}
 
@@ -1005,7 +1002,7 @@ def test_issue_notes_refuse_projects_outside_the_allowlist(tmp_path: Path, proje
     assert fake.paths() == ["/api/v4/projects/team%2Fmoved"]
 
 
-# --- continuation over a busy issue (maintainer, 2026-11-21, round 3; review N3) ------------
+# --- continuation over a busy issue ---
 
 def _paged_notes(notes: list[dict[str, object]], *, honour_filter: bool = True):
     """GitLab's notes endpoint over `notes`: page, per_page, sort,
@@ -1097,7 +1094,7 @@ def test_following_continuations_reads_every_note_of_a_busy_issue_once_in_order(
 
 
 def test_notes_dropped_to_fit_are_where_the_continuation_points(tmp_path: Path):
-    # Review N3: 20 notes of 8 KB on one page; the cap shows the first ones and
+    # 20 notes of 8 KB on one page; the cap shows the first ones and
     # the line must name the first note not shown, never page 2.
     notes = [_note(i, f"{i} " + "b" * 8000) for i in range(1, 21)]
     fake = FakeGitLab()
@@ -1141,7 +1138,7 @@ def test_every_paged_list_names_the_next_start(tmp_path: Path, tool: str, args: 
 
 
 
-# --- #1347: no secret survives a truncation cut (shared property helper) ------------------
+# --- no secret survives a truncation cut (shared property helper) ---
 # Whole-text screening (ANSI strip, then clean_text) is the oracle
 # (tests/helpers_redaction_props.py); each example places the window start,
 # the read ceiling or the clip at a drawn byte of a secret.
@@ -1205,10 +1202,9 @@ def _check_job_log_property(tmp_path: Path, secrets) -> None:
 
 
 def test_job_log_window_or_stop_never_leaks_a_private_key(tmp_path: Path):
-    """#1333 B1 as a property: keys with any label, colour escapes around the
-    markers, no END line, the window start or the read ceiling anywhere in
-    or around the key, chunks from 7 bytes up, logs short and over the key
-    scan's 32 KiB batch."""
+    """Keys with any label, colour escapes around the markers, no END line,
+    the window start or the read ceiling anywhere in or around the key, chunks
+    from 7 bytes up, logs short and over the key scan's 32 KiB batch."""
     _check_job_log_property(tmp_path, lambda eol: props.pem_secrets(eol, ansi=True))
 
 
@@ -1315,7 +1311,7 @@ def test_job_log_lookbehind_starting_on_a_key(tmp_path: Path, key: bytes, pad: b
     assert in_scope
 
 
-# --- #1347: field clip and result cut ----------------------------------------------------
+# --- field clip and result cut ---
 
 
 def test_long_field_clip_never_leaks_a_secret(tmp_path: Path):
@@ -1368,7 +1364,7 @@ def test_result_size_cut_never_leaks_a_secret(tmp_path: Path):
     check()
 
 
-# --- long text fields (maintainer, 2026-11-21, item f: 32768 characters) ------------------
+# --- long text fields (32768 characters) ---
 
 def _long_gateway(tmp_path: Path, fake: FakeGitLab, **limits: int) -> gitlab.Gateway:
     doc = _config_doc(tmp_path, auth=False)
@@ -1416,7 +1412,7 @@ def test_the_default_result_cap_holds_one_full_long_field_and_a_configured_limit
     _long_texts(fake, 40000)
     default = _long_gateway(tmp_path, fake)
     assert default.limits.max_field_chars == 32768
-    assert default.limits.max_result_bytes == 128 * 1024  # maintainer, 2026-11-21, round 3
+    assert default.limits.max_result_bytes == 128 * 1024
     result = _run(default, "get_issue", project="team/app", iid=5)
     assert len(result["content"][0]["text"].encode()) <= default.limits.max_result_bytes  # type: ignore[index]
     configured = _long_gateway(tmp_path, fake, max_field_chars=1000)
@@ -1475,7 +1471,7 @@ def test_page_bounds_come_from_configuration(tmp_path: Path):
 
 
 
-# --- the read-only site probe (#1343) ---------------------------------------------------------
+# --- the read-only site probe ---
 
 PROBE_MARKERS = ("MRKVERQ", "MRKREVQ", "MRKLOGQ", "MRKNOTEQ", "MRKSYSNOTEQ", TEAM_TOKEN, "team/app",
                  "gitlab.example.test", UPSTREAM_CANARY)
@@ -1616,8 +1612,8 @@ def _crash_trace(request: httpx2.Request) -> httpx2.Response:
 
 
 def test_site_probe_unexpected_exception_keeps_a_whole_receipt_and_exits_3(tmp_path: Path, monkeypatch, capsys):
-    """Review B1: an exception other than GatewayError ends the run with the
-    finished checks kept, the rest probe_error, the class name only, exit 3."""
+    """An exception other than GatewayError ends the run with the finished
+    checks kept, the rest probe_error, the class name only, exit 3."""
     fake = _probe_fake(**{"projects/7/jobs/41/trace": _crash_trace})
     env = _env(tmp_path, "bearer", _config_doc(tmp_path, auth=False, max_job_log_read_bytes=1_000_000))
     for name, value in env.items():

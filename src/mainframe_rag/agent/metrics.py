@@ -1,11 +1,11 @@
-"""OpenTelemetry metrics setup (issue #187) + RED/domain instruments (Phase 1).
+"""OpenTelemetry metrics setup and the RED/domain instruments.
 
 One module owns meter wiring so the enable decision has exactly one
 implementation. Design rules (mirroring tracing.py):
 
 - Default OFF: `GET /metrics` 404s unless `metrics_enabled` is set. With it
   on, the endpoint exposes process/runtime defaults plus the RED/domain
-  instruments below, proving the UWM scrape pipeline end to end.
+  instruments below.
 - Pull model: a process-global `PrometheusMetricReader` serves scrapes from
   the prometheus_client REGISTRY. No exporter lifecycle to flush, so
   lifespan has no shutdown step — the provider lives for the process.
@@ -16,30 +16,28 @@ implementation. Design rules (mirroring tracing.py):
 - Fail-open: record_request never raises — telemetry must not break the
   request path it observes.
 
-Cardinality law (standing): instrument labels come from bounded enums
-only (endpoint, query_class, outcome, verification_state, model). Never
-doc_id, query text, headings, or any other unbounded value as a label.
-verification_state attaches only from VERIFICATION_STATES (issue #375);
-records without a known state stay on the unlabeled series.
+Cardinality law: instrument labels come from bounded enums only (endpoint,
+query_class, outcome, verification_state, model). Never doc_id, query text,
+headings, or any other unbounded value as a label. verification_state
+attaches only from VERIFICATION_STATES; records without a known state stay
+on the unlabeled series.
 
 Instruments (all `rag.` prefixed; Prometheus renders dots as underscores):
 - rag.requests.total (counter): endpoint x query_class x outcome. The
-  countable signal for alerts (replaces worker-unsafe in-process counters).
+  countable signal for alerts.
 - rag.request.duration (histogram, seconds): endpoint x query_class x
   outcome. Buckets cover the 300s answer tail (`answer_timeout_s`).
 - rag.retrieval.hits (histogram, count): endpoint x query_class.
 - rag.llm.ttft (histogram, milliseconds): model only. Recorded only when
   the leg measured it (None means unmeasured, not zero).
 - rag.admission.inflight (up-down counter): admitted requests holding a
-  slot, by endpoint; only counted when a concurrency limit is selected
-  (issue #374).
+  slot, by endpoint; only counted when a concurrency limit is selected.
 - rag.admission.wait (histogram, seconds): queue wait of admitted requests,
   by endpoint; only requests that actually queued.
 - rag.admission.rejected (counter): refusals by endpoint x reason
   (`queue_full` | `queue_timeout`). Rejected and deadline-expired requests
   also appear in rag.requests.total with outcome `overloaded` /
-  `deadline_exceeded`; an expired model wait has outcome `model_timeout`
-  (issue #868).
+  `deadline_exceeded`; an expired model wait has outcome `model_timeout`.
 """
 
 from __future__ import annotations
@@ -74,7 +72,7 @@ HITS_BOUNDARIES: tuple[float, ...] = (0.0, 1.0, 2.0, 3.0, 5.0, 8.0, 13.0, 21.0, 
 
 # The only endpoints RED instruments observe. Anything else (scrapes,
 # healthz, unknown paths) must not pollute request series. Console form
-# and stream share one explicit label (issue #375); the serving pages
+# and stream share one explicit label; the serving pages
 # (/ui, /ui/static, /ui/healthz) are not countable product requests.
 _METRIC_ENDPOINTS: dict[str, tuple[str, ...]] = {
     "search": ("/v1/search",),
@@ -207,14 +205,12 @@ def record_request(
     llm_model: str | None = None,
     verification_state: str | None = None,
 ) -> None:
-    """Record one finished request. No-op unless setup_metrics enabled the
-    provider. hits/ttft are recorded only when measured (None means the leg
-    never ran — never record a zero for unmeasured work). verification_state
-    attaches only when the caller supplies a member of VERIFICATION_STATES
-    (issue #375): the bounded answer-state vocabulary is the only
-    quality label permitted, preserving the cardinality law. Anything else
-    is dropped to the unlabeled series, never rejected — fail-open means a
-    metrics fault cannot break the request it observes."""
+    """Record one finished request; a no-op unless setup_metrics enabled it.
+
+    hits/ttft are recorded only when measured (None means the leg never ran;
+    never record a zero for unmeasured work). verification_state attaches
+    only as a member of VERIFICATION_STATES (the cardinality law); anything
+    else goes to the unlabeled series, never rejected. Fail-open."""
     instruments = _instruments
     if instruments is None or endpoint not in _METRIC_ENDPOINTS:
         return
@@ -235,7 +231,7 @@ def record_request(
 
 
 def record_admission(endpoint: str, *, wait_s: float | None = None, delta: int = 0) -> None:
-    """Admission slot accounting (issue #374): `delta` +1 on admit / -1 on
+    """Admission slot accounting: `delta` +1 on admit / -1 on
     release; `wait_s` only for requests that actually queued. Fail-open."""
     instruments = _instruments
     if instruments is None or endpoint not in _METRIC_ENDPOINTS:
@@ -260,7 +256,7 @@ def record_admission_rejected(endpoint: str, reason: str) -> None:
         log.debug("otel record_admission_rejected dropped: %s", error_type(exc))
 
 
-# Feedback labels (issue #780) come from the store's bounded vocabularies
+# Feedback labels come from the store's bounded vocabularies
 # (RATINGS, REASONS, ENDPOINTS): never text or ids.
 FEEDBACK_RECORD_OUTCOMES = ("recorded", "duplicate", "dropped", "failed")
 
@@ -302,8 +298,8 @@ def record_feedback_record(outcome: str) -> None:
 def setup_metrics(enabled: bool) -> MeterProvider | None:
     """Build the process-global meter provider. Idempotent: the second call
     returns the existing provider (re-registering the reader's collector
-    would raise, and WS3 instruments must survive lifespan re-entry in
-    tests). Returns None when disabled — the /metrics route 404s."""
+    would raise, and instruments must survive lifespan re-entry in tests).
+    Returns None when disabled: the /metrics route 404s."""
     global _provider, _platform_collectors_registered, _instruments
     if not enabled:
         return None

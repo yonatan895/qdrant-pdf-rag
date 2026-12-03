@@ -1,4 +1,4 @@
-"""Replica-placement evaluation tests (issue #360 Slice B).
+"""Replica-placement evaluation tests.
 
 Pure evaluation over synthetic observations plus script-level claim/exit
 tests with fake clients — no Qdrant needed. Every refused state pins its
@@ -283,8 +283,7 @@ def test_healthy_rf3_all_six_shards_and_one_copy_per_shard_refused():
     assert verdict.state == "healthy"
     assert len(verdict.shards) == 6
     assert all(shard.active_peers == PEERS for shard in verdict.shards)
-    # The packet counterexample: peers present, but one copy per shard must
-    # refuse an HA claim against RF=3.
+    # Peers present, but one copy per shard must refuse an HA claim against RF=3.
     verdict = _judge(_fleet(copies=1))
     assert verdict.state == "degraded"
     assert any("only 1/3" in problem for problem in verdict.problems)
@@ -369,7 +368,7 @@ def _missing_everywhere(extra=None):
     (lambda: [replace(_fleet()[0], shard_count=5), *_fleet()[1:]], "unverifiable", "disagree", PEERS),
     (lambda: _fleet(shard_count=1), "unservable", None, PEERS),
     (_foreign_peer_view, "unverifiable", "outside the accepted cluster membership", PEERS),
-    (lambda: _fleet(), "unverifiable", None, ()),  # F2: no accepted membership at all
+    (lambda: _fleet(), "unverifiable", None, ()),  # no accepted membership at all
     (_foreign_remote_reference, "unverifiable", "foreign topology", PEERS),
     (_extra_shard, "unverifiable", "outside the declared shard set", PEERS),
 ], ids=["remote-reports-are-not-copies", "remote-report-disagrees", "remote-report-omits",
@@ -696,7 +695,7 @@ def _verify(clients, settings, args):
 
 
 def test_documented_service_plus_direct_peers_is_healthy(capsys):
-    """F1: QDRANT_URL is a load-balanced Service; only --peer-url endpoints
+    """QDRANT_URL is a load-balanced Service; only --peer-url endpoints
     are authoritative peers."""
     clients = _fleet_clients()
     report, code = _verify(clients, _production_settings(), _args(production=True, peer_url=list(PEER_URLS)))
@@ -729,7 +728,7 @@ def test_three_urls_reaching_one_peer_cannot_satisfy_rf3(capsys):
 
 
 def test_failed_member_cannot_be_replaced_by_a_foreign_endpoint(capsys):
-    """F2: the lost member cannot be substituted by an endpoint outside the
+    """The lost member cannot be substituted by an endpoint outside the
     cluster's own membership."""
     clients = _fleet_clients(unreachable=(303,))
     clients[PEER_URLS[2]] = _client(888)
@@ -741,7 +740,7 @@ def test_failed_member_cannot_be_replaced_by_a_foreign_endpoint(capsys):
 
 
 def test_entry_membership_mismatch_is_refused(capsys):
-    """F2: a Service routed to a different cluster (even with same-named
+    """A Service routed to a different cluster (even with same-named
     collections) must not certify the direct peers' placement."""
     clients = _fleet_clients()
     clients[SERVICE].status = _enabled_status(peer_ids=(101, 202, 999))
@@ -950,7 +949,7 @@ def _switching_clients(
 
 
 def test_alias_change_is_retried_against_the_new_generation(capsys):
-    """F4: A healthy but stale generation must not be certified when the
+    """A healthy but stale generation must not be certified when the
     alias moved to B during observation."""
     second = "mainframe_manuals_g4"
     clients = _switching_clients(

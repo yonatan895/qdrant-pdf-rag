@@ -1,4 +1,4 @@
-"""Serving-generation gate (issues #391 F3/F4).
+"""Serving-generation gate.
 
 The agent must answer only from a generation whose representation contract
 it validated. Two rules enforce that:
@@ -6,15 +6,14 @@ it validated. Two rules enforce that:
 - the configured `<collection>` name is resolved to the PHYSICAL generation
   behind the alias (or the flat collection itself), and validation reads
   that generation's own `<physical>__completions` contract — never the
-  alias-derived name, which could hold stale metadata for another physical
-  (F4);
+  alias-derived name, which could hold stale metadata for another physical;
 - validation is cached for a short TTL and each request binds to the
   validated physical name it received, so an alias swap between validation
   and retrieval can redirect a later request only after revalidation, never
-  an in-flight one (F3/F4).
+  an in-flight one.
 
 Readiness (`/healthz`) and request refusal share this boundary; the gate
-itself is pure read-only and raises nothing client-facing — callers map a
+itself is read-only and raises nothing client-facing — callers map a
 non-servable `ServingGeneration` to their stable response.
 """
 
@@ -96,25 +95,20 @@ async def resolve_published_generation(
 class ServingGate:
     """TTL-cached alias resolution + contract validation.
 
-    Within the TTL window every request receives the cached generation, so
-    one validation serves many requests and each request stays bound to the
-    physical it validated. After the TTL a fresh resolution replaces the
-    cache — that is how a rollback, degradation, or recovery becomes
-    visible without a restart. Refusals are cached too (negative caching):
-    a degraded generation must not force a Qdrant round-trip per request.
-    A failed resolution on the request path is cached and re-raised for the
-    TTL under the same rule, so one probe per window carries the fault
-    instead of every request re-running it; a failed `fresh=True`
-    validation is not recorded. Concurrent misses share one validation
-    (single-flight lock).
+    Within the TTL every request receives the cached generation and stays
+    bound to the physical it validated; after it a fresh resolution replaces
+    the cache, so a rollback, degradation or recovery shows without a
+    restart. Refusals are cached too, so a degraded generation does not cost
+    a Qdrant round-trip per request. A failed resolution on the request path
+    is cached and re-raised for the TTL under the same rule; a failed
+    `fresh=True` validation is not recorded. Concurrent misses share one
+    validation (single-flight lock).
     """
 
     def __init__(self, ttl_s: float) -> None:
         self._ttl_s = ttl_s
         self._cached: ServingGeneration | None = None
         self._checked_at = 0.0
-        # Exception from the last failed resolution, stamped like a result:
-        # while it is fresh, callers re-raise it without touching Qdrant.
         self._failed: Exception | None = None
         self._failed_at = 0.0
         self._lock = asyncio.Lock()
@@ -134,12 +128,8 @@ class ServingGate:
                 assert self._cached is not None
                 return self._cached
             if self._failure_is_fresh():
-                # A failed resolution is recorded with the same TTL rule as a
-                # result, so a fault costs one probe per window instead of one
-                # per request. It stays an exception: the caller maps it, the
-                # gate never turns it into a ServingGeneration. The traceback
-                # is reset per hit: a re-raised object otherwise keeps every
-                # refusal's frames for the whole window.
+                # Reset the traceback per hit: a re-raised object otherwise
+                # keeps every refusal's frames for the whole window.
                 assert self._failed is not None
                 raise self._failed.with_traceback(None)
         async with self._lock:
@@ -153,11 +143,9 @@ class ServingGate:
             try:
                 generation = await resolve_published_generation(client, settings, rules_v)
             except Exception as exc:
-                # Only a request-path failure is recorded. A failed fresh
-                # validation (readiness probe, startup gate) raises to its own
-                # caller and leaves request state alone: one probe meeting a
+                # Only a request-path failure is recorded: one probe meeting a
                 # store blip must not refuse every request for the TTL after
-                # the store is back (#1211, PR #1243).
+                # the store is back.
                 if not fresh:
                     self._failed = exc
                     self._failed_at = time.monotonic()

@@ -2,11 +2,10 @@
 
 Hermetic: O2_DRYRUN=1 validates inputs and prints the docker plan before any
 daemon or network call; the stubbed-docker tests exercise the real start path.
-The properties ported from the retired Jaeger script: digest pin, loopback-only
-publish, bounded memory without swap, bad inputs die before docker, an existing
-container or a foreign port squatter fails closed, and a healthy backend is
-reused without touching docker. New: root credentials only via a 0600 env file,
-never on any command line.
+Properties: digest pin, loopback-only publish, bounded memory without swap,
+bad inputs die before docker, an existing container or a foreign port squatter
+fails closed, a healthy backend is reused without touching docker, and root
+credentials go only via a 0600 env file, never on any command line.
 """
 
 from __future__ import annotations

@@ -1,4 +1,4 @@
-# Air-gap tasks — issue #402 increment B4.
+# Air-gap tasks.
 #
 # Thin wrappers only: every stage keeps its validation, sequencing, retry and
 # structured-error logic in scripts/airgap/*.sh (pipeline.sh owns the
@@ -6,18 +6,17 @@
 # reconstructs it as a dependency graph). The supported `sh
 # scripts/airgap/<stage>.sh` entry points stay for troubleshooting.
 #
-# Operator settings flow exactly like Make: every documented operator key is
-# bridged per task under a TASK_ prefix and delivered at the quoted command
-# boundary, so explicit Task CLI overrides (`task airgap:deploy NAMESPACE=x`)
-# and ambient environment variables (`NAMESPACE=x task airgap:deploy`) both
-# reach common.sh with correct CLI-over-ambient precedence, while empty stays
-# unset. There is deliberately no root dotenv and no default for any operator
-# key here. Stages share one native YAML environment map; each invocation
-# resolves its own inputs. Executed transport tests compare every stage with
-# OPERATOR_ENV_KEYS in scripts/airgap/common.sh and with every key in
-# airgap.env.example. The five retired keys (model_config.RETIRED_KEYS) are
+# Every documented operator key is bridged per task under a TASK_ prefix and
+# delivered at the quoted command boundary, so Task CLI values
+# (`task airgap:deploy NAMESPACE=x`) and ambient environment variables
+# (`NAMESPACE=x task airgap:deploy`) both reach common.sh, CLI over ambient,
+# while empty stays unset. There is deliberately no root dotenv and no default
+# for any operator key here. Stages share one YAML environment map, which must
+# equal `scripts/airgap/operator_keys.py --taskfile-bridge`; executed transport
+# tests compare every stage with common.sh OPERATOR_ENV_KEYS and with every key
+# in airgap.env.example. The retired keys (model_config.RETIRED_KEYS) are
 # bridged too, so a CLI value reaches the refusal instead of being dropped.
-# Dryrun retains its fixed inputs.
+# airgap:dryrun keeps its fixed inputs.
 # Included with `dir: .` from the root Taskfile: always runs at repo root.
 version: '3'
 

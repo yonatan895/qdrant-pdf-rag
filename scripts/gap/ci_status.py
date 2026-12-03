@@ -203,7 +203,7 @@ def find_pipeline(api: Api, project: int, sha: str) -> tuple[int, dict, str] | s
     While a merge request containing this commit is open, only a merge request
     pipeline answers: if GitLab has not created one for this commit yet, wait,
     never fall back to the branch pipeline (it ran only the selected lanes;
-    the merge request pipeline runs every lane, GH#808). With no open merge
+    the merge request pipeline runs every lane). With no open merge
     request, the commit's newest pipeline answers, so a closed merge request's
     older pipeline never hides a newer branch pipeline.
     """

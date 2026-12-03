@@ -105,18 +105,15 @@ class ContextCheckTests(TestCase):
         self.assertTrue(any("missing explicit anchor" in e for e in check(self.root)[0]))
 
     def test_template_rejects_old_relative_form_but_docs_allow_relative(self):
-        # Ordinary documentation-relative links remain supported.
         (self.root/"AGENTS.md").write_text('[Owner](docs/owner.md#contract)\n')
         self.assertEqual(check(self.root)[0], [])
-        # The same file-relative form is rejected inside GitHub-facing templates.
         (self.root/".github/pull_request_template.md").write_text('[Owner](../docs/owner.md#contract)')
         errors = check(self.root)[0]
         self.assertTrue(any("template links must use canonical" in e for e in errors))
-        # Canonical escape must not read outside the repository.
         evil = "https://github.com/yonatan895/qdrant-pdf-rag/blob/main/../outside.md"
         (self.root/".github/pull_request_template.md").write_text(f'[Evil]({evil})')
         self.assertTrue(any("stay inside" in e for e in check(self.root)[0]))
-        # Unrelated external links in templates remain skipped without network.
+        # External links in templates are skipped, without network.
         (self.root/".github/pull_request_template.md").write_text('[Ext](https://example.com/docs/guide)')
         self.assertEqual(check(self.root)[0], [])
 
@@ -195,7 +192,7 @@ class ContextCheckTests(TestCase):
 
 
 class VendoredSkillsTests(TestCase):
-    """The curated skills tree is an allowlisted, pinned subset (issue #458)."""
+    """The curated skills tree is an allowlisted, pinned subset."""
 
     def setUp(self):
         self.temp = TemporaryDirectory()
@@ -221,7 +218,7 @@ class VendoredSkillsTests(TestCase):
         (self.root/"LICENSE.qdrant-skills").write_text("Apache-2.0\n")
 
     def register(self, skill, description, name=None):
-        """A Claude Code registration wrapper pointing at the entry point (#787)."""
+        """A Claude Code registration wrapper pointing at the entry point."""
         name = name or skill
         wrapper = self.root/".claude/skills"/name/"SKILL.md"
         wrapper.parent.mkdir(parents=True, exist_ok=True)
@@ -258,7 +255,7 @@ class VendoredSkillsTests(TestCase):
 
     def test_repository_code_review_registers_under_a_distinct_name(self):
         """The built-in Claude Code /code-review must never shadow the repository
-        protocol entry point (#787): it registers as repo-code-review."""
+        protocol entry point: it registers as repo-code-review."""
         entry = self.root/".agents/skills/code-review/SKILL.md"
         entry.parent.mkdir()
         entry.write_text("---\nname: code-review\ndescription: Review it.\n---\n")

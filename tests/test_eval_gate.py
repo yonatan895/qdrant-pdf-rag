@@ -17,7 +17,7 @@ from mainframe_rag.eval.retrieval import _set, update_baseline
 from tests.helpers_eval_local import free_port
 from tests.helpers_eval_local import retrieval_report as _report
 
-# --- main() exit-code contract (issue #159): a skipped gate is not a pass ---
+# --- main() exit-code contract: a skipped gate is not a pass ---
 
 def _hermetic_main(monkeypatch, tmp_path: Path, report=None, **settings_kwargs) -> Path:
     """Drive eval_retrieval.main() with evaluate() canned and settings
@@ -53,7 +53,7 @@ def test_main_exit_2_when_check_file_missing(tmp_path, monkeypatch, capfd):
 
 
 def test_main_exit_2_when_holdout_without_rc_declaration(tmp_path, monkeypatch, capfd):
-    """The frozen holdout is an RC instrument (issue #268): a dev run that
+    """The frozen holdout is an RC instrument: a dev run that
     points at it fails closed instead of tuning against it."""
     _hermetic_main(monkeypatch, tmp_path)
     monkeypatch.delenv("VENUE", raising=False)
@@ -91,9 +91,8 @@ def test_main_refuses_baseline_from_unservable_collection(tmp_path, monkeypatch,
 
 
 def test_main_refuses_baseline_from_run_with_query_failures(tmp_path, monkeypatch, capfd):
-    """#1213: a run that could not answer some query says nothing about the
-    rest of the corpus, so --update-baseline refuses it the way it refuses an
-    unservable collection: exit 1, exact stderr line, no baseline written."""
+    """A run that could not answer some query says nothing about the
+    rest of the corpus."""
     golden = _hermetic_main(monkeypatch, tmp_path, report=_report() | {"failures": 2})
     baseline = tmp_path / "baseline.json"
     rc = main(["--golden", str(golden), "--update-baseline", str(baseline)])
@@ -115,9 +114,6 @@ def test_main_refusal_leaves_an_existing_baseline_untouched(tmp_path, monkeypatc
 
 
 def test_refused_baseline_update_still_writes_report_summary_and_manifest(tmp_path, monkeypatch, capfd):
-    """#1213 review: refusing the baseline must not cost the operator the rest
-    of the run record. The report, the summary and the run manifest are still
-    written for a failed run; only the baseline write is withheld."""
     golden = _hermetic_main(monkeypatch, tmp_path, report=_report() | {"failures": 2})
     import scripts.eval_retrieval as ev
 
@@ -140,7 +136,7 @@ def test_refused_baseline_update_still_writes_report_summary_and_manifest(tmp_pa
 
 
 def test_main_records_baseline_from_failure_free_run(tmp_path, monkeypatch, capfd):
-    # control for #1213: the refusal is conditioned on failures alone, so a
+    # Control: the refusal is conditioned on failures alone, so a
     # clean run still records its baseline unchanged
     golden = _hermetic_main(monkeypatch, tmp_path)
     baseline = tmp_path / "baseline.json"
@@ -179,7 +175,6 @@ def test_main_exit_1_when_query_failures_despite_skip(tmp_path, monkeypatch):
 def test_load_golden_validates_and_rejects_empty(tmp_path: Path):
     from mainframe_rag.eval.datasets import load_golden
 
-    # Valid file with comments and blanks
     golden_file = tmp_path / "valid_golden.jsonl"
     golden_file.write_text(
         "# Comment line\n\n"
@@ -193,14 +188,12 @@ def test_load_golden_validates_and_rejects_empty(tmp_path: Path):
     assert entries[0].expected_heading == "Chapter 2"
     assert entries[1].query == "LFAREA parmlib"
 
-    # Reject empty query
     bad1 = tmp_path / "bad1.jsonl"
     bad1.write_text('{"query": "", "expected_doc_ids": ["SC14-7315-70"]}\n')
     import pytest
     with pytest.raises(SystemExit):
         load_golden(bad1)
 
-    # Reject empty expected_doc_ids
     bad2 = tmp_path / "bad2.jsonl"
     bad2.write_text('{"query": "valid query", "expected_doc_ids": []}\n')
     with pytest.raises(SystemExit):
@@ -280,7 +273,7 @@ def test_generate_synthetic_golden_corpus(tmp_path: Path):
     doc_a.close()
 
 
-# --- gate_l1 fail-closed contract (issue #267): a skipped gate is not a pass ---
+# --- gate_l1 fail-closed contract: a skipped gate is not a pass ---
 
 def _tmp_golden(tmp_path: Path) -> Path:
     golden = tmp_path / "golden.jsonl"
@@ -347,7 +340,6 @@ def _stub_gate_run(monkeypatch, report: dict) -> None:
 
 
 def test_gate_l1_refuses_update_baseline_after_failures(monkeypatch, tmp_path: Path, capfd):
-    """A run with query failures must never be recorded as the new pin."""
     import scripts.gate_l1 as gl
     from scripts.gate_l1 import run_gate
 
@@ -377,11 +369,8 @@ def test_gate_l1_refuses_update_baseline_after_failures(monkeypatch, tmp_path: P
 
 @pytest.mark.parametrize("pinned", [True, False], ids=["existing-baseline", "no-baseline"])
 def test_gate_l1_refused_update_baseline_still_writes_reports(monkeypatch, tmp_path: Path, capfd, pinned):
-    """A refused --update-baseline run keeps its report, summary and delta (#1211).
-
-    Same contract as scripts/eval_retrieval.py (#1213): the refusal withholds
-    only the baseline write; the failed run is still reported and exits 1.
-    """
+    """Same contract as scripts/eval_retrieval.py: the refusal withholds
+    only the baseline write; the failed run is still reported and exits 1."""
     import scripts.gate_l1 as gl
 
     golden = _tmp_golden(tmp_path)
@@ -422,7 +411,6 @@ def test_gate_l1_refused_update_baseline_still_writes_reports(monkeypatch, tmp_p
 
 
 def test_gate_l1_update_baseline_records_clean_run(monkeypatch, tmp_path: Path):
-    """A zero-failure --update-baseline run still records the baseline and reloads it."""
     from scripts.gate_l1 import run_gate
 
     golden = _tmp_golden(tmp_path)
@@ -451,9 +439,9 @@ def test_repo_golden_set_is_sha_pinned():
 
 
 def test_repo_golden_rows_opt_into_acceptance_states():
-    """Every committed golden and holdout row carries the issue #365
-    acceptance state, consistent with its expected behavior: the holdout
-    opts in through the adjudicated re-freeze."""
+    """Every committed golden and holdout row carries an acceptance state,
+    consistent with its expected behavior: the holdout opts in through the
+    adjudicated re-freeze."""
     for path in ("evals/golden.jsonl", "evals/holdout.jsonl"):
         rows = [
             json.loads(line)
@@ -476,11 +464,8 @@ def test_main_exit_2_when_embed_mode_mismatch(tmp_path, monkeypatch):
 
 
 def test_cli_scores_actual_rows_before_deciding_gate(tmp_path, monkeypatch):
-    """Keep loading, scoring, aggregation, reporting and CLI verdict real.
-
-    Only external retrieval/model/storage boundaries are replaced. Independent
-    baseline values are deliberately not generated by the scorer under test.
-    """
+    """Only external retrieval/model/storage boundaries are replaced. Independent
+    baseline values are deliberately not generated by the scorer under test."""
     import qdrant_client
     import scripts.eval_retrieval as ev
 
@@ -832,7 +817,6 @@ def test_retrieval_cli_explicit_paths_and_required_default(retrieval_task_worksp
 
 
 def test_ndcg_at_k_ignores_relevant_hits_ranked_past_k():
-    """nDCG@k must not credit a relevant document that sits beyond rank k."""
     from mainframe_rag.eval.datasets import GoldenEntry
     from mainframe_rag.eval.retrieval import ndcg_at_k
     from mainframe_rag.retrieve.query import SearchHit
@@ -847,7 +831,7 @@ def test_ndcg_at_k_ignores_relevant_hits_ranked_past_k():
 
 
 def test_ndcg_at_k_ideal_gives_every_expected_doc_its_max_gain():
-    """#588: IDCG must credit every expected doc at the entry's achievable max
+    """IDCG must credit every expected doc at the entry's achievable max
     gain. Two fully matched expected docs are the ideal (nDCG 1.0), never >1,
     and any miss or distractor ranks below it."""
     from mainframe_rag.eval.datasets import GoldenEntry
@@ -865,15 +849,13 @@ def test_ndcg_at_k_ideal_gives_every_expected_doc_its_max_gain():
     perfect = ndcg_at_k([hit("DOC-1"), hit("DOC-2")], entry, k=8)
     assert perfect == pytest.approx(1.0)
 
-    # A distractor ahead of the ideal pair, and one expected doc matched only
-    # at doc level, both rank below the all-max-gain ideal.
     late = ndcg_at_k([hit("OTHER", "Other", "9"), hit("DOC-1"), hit("DOC-2")], entry, k=8)
     assert late is not None and 0.0 <= late < 1.0
     partial = ndcg_at_k([hit("DOC-1"), hit("DOC-2", "Other", "9")], entry, k=8)
     assert partial == pytest.approx(0.7420981285)
 
 
-# --- generated gold rows: text-free, private, outside-git reports (#1317, maintainer decision 2026-11-21) ---
+# --- generated gold rows: text-free, private, outside-git reports ---
 
 _SECRET_Q = "Which lever opens the outlet valve?"
 _SECRET_ERR_Q = "Second secret question about the reactor"

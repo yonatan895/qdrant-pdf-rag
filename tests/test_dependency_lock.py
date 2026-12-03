@@ -101,7 +101,7 @@ def test_urllib3_security_pin_covers_project_and_runtime_profiles():
 
 
 def test_exact_project_pins_equal_the_runtime_and_dev_locks():
-    """#588: pyjwt is imported directly (mcp/tool_auth.py), so it is declared at
+    """pyjwt is imported directly (mcp/tool_auth.py), so it is declared at
     its locked version, not left in the locks alone."""
     root = Path(__file__).resolve().parents[1]
     project = tomllib.loads((root / "pyproject.toml").read_text())["project"]
@@ -190,7 +190,7 @@ def test_olefile_guard_rejects_injected_lock_copy(tmp_path, profile, injection):
 
 
 def test_hypothesis_is_a_dev_only_dependency():
-    """Property tests (#817) must not reach the runtime wheelhouse, either image or the build profile."""
+    """Property tests must not reach the runtime wheelhouse, either image or the build profile."""
     root = Path(__file__).resolve().parents[1]
     _, dev = locks.load(root, "dev")
     assert dev["hypothesis"]["wheel"] == f"hypothesis-{dev['hypothesis']['version']}-py3-none-any.whl"
@@ -263,7 +263,6 @@ def _ci_wheel_steps():
 
 
 def test_ci_wheelhouse_cache_is_keyed_on_the_lock_and_never_restores_a_partial_match():
-    """#1299: a hit can only come from the identical lock; no prefix restore."""
     steps = _ci_wheel_steps()
     assert {"lint", "unit", "hazards", "sim", "gate-l1", "runner-canary"} <= set(steps)
     for name, (cache, hit, miss) in steps.items():
@@ -687,7 +686,7 @@ def _kit_run(monkeypatch, root: Path, image_site: Path) -> list[list[str]]:
     scripts = root / "kit-image/opt/app-root/bin"
     monkeypatch.setattr(prepare_python, "image_environment", lambda: ([image_site], scripts))
     # --kit runs as the image's python3, whose own purelib is the synthetic image's
-    # site, never a kit venv (#1183: in the kit, pytest itself runs in one).
+    # site, never a kit venv (in the kit, pytest itself runs in one).
     real_get_path = prepare_python.sysconfig.get_path
 
     def get_path(name, *args, **kwargs):
@@ -700,7 +699,7 @@ def _kit_run(monkeypatch, root: Path, image_site: Path) -> list[list[str]]:
 
 
 def test_kit_mode_layers_a_venv_over_the_image_environment_without_any_wheelhouse(locked, monkeypatch):
-    """#1118 D-7 option B: the kit venv sees the image's installed environment, adds only
+    """The kit venv sees the image's installed environment, adds only
     the checkout (editable, no deps, no index) and equals the dev lock exactly."""
     root, _, _ = locked
     kit, image_site = _kit_image(root)
@@ -718,7 +717,7 @@ def test_kit_mode_layers_a_venv_over_the_image_environment_without_any_wheelhous
     # The verifier ran for real in the new venv; the same interpreter reports the layered set.
     python = venv / "bin/python"
     # One install per real dist-info: a platlibdir=lib64 interpreter (the dev kit's RHEL
-    # python) reaches the same site-packages through lib64 and lib (#1183).
+    # python) reaches the same site-packages through lib64 and lib.
     probe = ("import importlib.metadata as m, os; print(sorted(name for name, _ in "
              "{(d.metadata['Name'], os.path.realpath(d._path)) for d in m.distributions()}))")
     listed = subprocess.run([str(python), "-I", "-c", probe], capture_output=True, text=True, check=True).stdout
@@ -729,7 +728,7 @@ def test_kit_mode_layers_a_venv_over_the_image_environment_without_any_wheelhous
     assert (bin_dir / "native-tool").readlink() == root / "kit-image/opt/app-root/bin/native-tool"
     assert not (bin_dir / "entry-point").exists()
     assert (bin_dir / "python3").resolve() != (root / "kit-image/opt/app-root/bin/native-tool").resolve()
-    # Import order (#1158 review K1): the layer sorts before the checkout's editable .pth,
+    # Import order: the layer sorts before the checkout's editable .pth,
     # so a same-named package added under src/ later still loses to the locked one.
     assert min(p.name for p in venv.glob("lib/python*/site-packages/*.pth")) == prepare_python.KIT_LAYER
     (root / "src/example").mkdir()
@@ -742,7 +741,6 @@ def test_kit_mode_layers_a_venv_over_the_image_environment_without_any_wheelhous
 @pytest.mark.parametrize("shadow", ["example/__init__.py", "example.py"])
 def test_kit_mode_refuses_a_checkout_module_that_shadows_a_locked_distribution(locked, monkeypatch, capsys,
                                                                                 shadow):
-    """#1158 review K1: a top-level src/ name that a locked distribution provides is refused."""
     root, _, _ = locked
     kit, image_site = _kit_image(root)
     (root / "src" / shadow).parent.mkdir(parents=True, exist_ok=True)
@@ -754,7 +752,7 @@ def test_kit_mode_refuses_a_checkout_module_that_shadows_a_locked_distribution(l
 
 
 def test_kit_mode_refuses_to_run_from_inside_a_kit_venv(locked, monkeypatch):
-    """#1158 review K3: --kit run by a kit venv's interpreter names the cause, before any change."""
+    """--kit run by a kit venv's interpreter names the cause, before any change."""
     root, _, _ = locked
     kit, image_site = _kit_image(root)
     venv = root / "kit-venv"
@@ -913,7 +911,7 @@ def test_image_inventory_reads_only_single_image_oci_archives(locked):
 
     root, _, _ = locked
     archive = root / 'image.tar'
-    # Pre-#1066 member format: the SBOM reader no longer accepts docker-archive.
+    # A docker-archive is refused: the SBOM reader reads OCI archives only.
     write_docker_archive(archive, [image_files(root)])
     with pytest.raises(locks.LockError, match='exactly one OCI image'):
         inventory(root, archive)
@@ -1152,13 +1150,13 @@ def _containerfile_tree(tmp_path: Path) -> Path:
 
 
 def test_containerfile_check_admits_the_devkit_tool_context_and_no_lookalike(tmp_path):
-    """#1118: the dev workspace image reads its pinned tool archives from a named build
+    """The dev workspace image reads its pinned tool archives from a named build
     context. The base check admits that name, and a lookalike, which BuildKit would
     resolve as a Docker Hub image, stays refused."""
     root = _containerfile_tree(tmp_path)
     devkit = root / "images" / "Containerfile.devkit"
     recipe = devkit.read_text()
-    # The wheelhouse is bind-mounted for the install only, never copied (D-7).
+    # The wheelhouse is bind-mounted for the install only, never copied.
     assert "from=devkit-tools," in recipe and "--mount=type=bind,from=wheelhouse," in recipe
     assert "COPY --from=wheelhouse" not in recipe
     check_containerfile_bases(root)
@@ -1171,7 +1169,7 @@ def test_containerfile_check_admits_the_devkit_tool_context_and_no_lookalike(tmp
         check_containerfile_bases(root)
 
 
-# #1388 part 2: dev:setup alone accepts a wheelhouse that also holds unselected wheels.
+# dev:setup alone accepts a wheelhouse that also holds unselected wheels.
 EXTRA_WHEEL = 'stale-0.9-py3-none-any.whl'
 
 
@@ -1300,7 +1298,7 @@ def test_the_extra_wheel_opt_in_is_refused_outside_owned_wheelhouse_setup(locked
 
 
 def test_only_dev_setup_passes_the_extra_wheel_opt_in():
-    """CI, release, kit and image paths never relax the exact wheelhouse rule (#1388)."""
+    """CI, release, kit and image paths never relax the exact wheelhouse rule."""
     repo = Path(__file__).resolve().parents[1]
     flag = '--allow-extra-wheels'
     surfaces = [repo / 'Taskfile.yml', repo / '.gitlab-ci.yml', *sorted((repo / 'taskfiles').glob('*.yml')),

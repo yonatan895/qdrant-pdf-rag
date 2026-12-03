@@ -1,23 +1,23 @@
 # ADR-0013: Research mode, a bounded model-directed search loop on the answer path
 
-- **Status:** accepted (issue
-  [#1315](https://github.com/yonatan895/qdrant-pdf-rag/issues/1315), tracker
-  #1191). On 2026-11-20 the maintainer decided all 16 open points as
-  recommended; each is folded into its decision below and listed under "Decided
-  open points". Accepted by the maintainer on 2026-11-20 in PR #1322
-  (`19d669c1`) after PR #1313 (`0f7eb07c`) merged. Accepting it enables nothing
-  by itself: the mode ships default-off (#1325), and a default change is a
-  later, separate concern (D9).
-  **Dependency (settled):** `ROADMAP.md` previously closed corrective retrieval
-  (#86) with "do not re-propose". PR #1313 opened that verdict for
-  re-measurement and **merged** (`0f7eb07c`). Decided 2026-11-20 (maintainer,
-  points 1 and 14): the #86 and #82 gates are treated as covering this mode and
-  are not waived inside this ADR, so #1313 merged first and this record was
-  accepted after that (D10). What #1313's merge does and does not
-  license is in D9 (point 15).
-  **Number.** Decided 2026-11-20 (maintainer, point 11): 0012 is taken by open
-  PR #1295; this is 0013 and is renumbered only on request. *Alternative
-  considered:* renumbering now.
+- **Status:** accepted by the maintainer on 2026-11-20 (`19d669c1`). The
+  same day the maintainer decided all 16 open points as recommended; each is
+  folded into its decision below and listed under "Decided open points".
+  Accepting it enables nothing by itself: the mode is built default-off, and a
+  default change is a later, separate concern (D9).
+  **Dependency (settled):** `ROADMAP.md` closed corrective retrieval with "do
+  not re-propose" (C20). The **re-measurement change** (`0f7eb07c`, a
+  `ROADMAP.md` change) recorded the profile on which four closed retrieval
+  ideas, corrective retrieval and HyDE/step-back rewriting among them, were
+  measured and opened their verdicts for re-measurement at the production
+  profile. Decided 2026-11-20 (maintainer, points 1 and 14): the
+  corrective-retrieval and HyDE/step-back gates are treated as covering this
+  mode and are not waived inside this ADR, so the re-measurement change merged
+  first and this record was accepted after that (D10). What that merge does and
+  does not license is in D9 (point 15).
+  **Number.** Decided 2026-11-20 (maintainer, point 11): 0012 is taken by
+  the then-proposed [ADR-0012](0012-zos-dataset-read-pilot.md); this is 0013 and is renumbered
+  only on request. *Alternative considered:* renumbering now.
   If accepted it **amends** V2 of [ADR-0007](0007-open-webui-docs-front-end.md)
   and the candidate-selection contract in
   [docs/agent.md](../agent.md#candidate-selection) (D1, point 4). It **confirms
@@ -30,9 +30,9 @@
 - **Context:**
   - Today one retrieval feeds one answer: zero model-directed searches per
     answer. A diagnostic question often needs a second look once the first
-    evidence names a message, parameter or component (#1315; #1310's misses
-    were diagnostic rows).
-  - #86 tried a second retrieval triggered by a fused-score margin with acronym
+    evidence names a message, parameter or component (an attribution of the
+    dev-golden retrieval misses found only diagnostic rows among them).
+  - Corrective retrieval (C20) tried a second retrieval triggered by a fused-score margin with acronym
     expansion as the retry, and measured it negative. A follow-up query written
     by the reasoning model after it read the first evidence was never built or
     measured.
@@ -44,8 +44,9 @@
     screen C14, `derive_retrieval_query`, the multi-path split, the coding
     classifier, follow-up anchoring). The answer path already makes optional
     model calls before retrieval or packing: follow-up condensation (C10), the
-    pasted-image read (C9, C13) and candidate selection (C11). So #1315's
-    "docs path is deterministic" rule does not exist as written; this record
+    pasted-image read (C9, C13) and candidate selection (C11). So the "docs
+    path is deterministic" rule assumed by the request for this mode does not
+    exist as written; this record
     confirms the narrower rules and amends only the clauses marked below.
   - Three-part test: the loop's place, bounds and trust rules are costly to
     change once clients depend on the mode; a reader of ADR-0010's rejected
@@ -75,7 +76,7 @@ one answer call. Each decision names the alternative considered.
    then forbid the mode as designed, and it would need an explicit amendment of
    ADR-0010 and of ADR-0007's reading, which this record does not make.
    **Decided 2026-11-20 (maintainer, point 4):** research and candidate
-   selection (#1309) are exclusive per request in the first release (selection
+   selection (C11) are exclusive per request in the first release (selection
    bypasses with a fixed reason), so each is measured alone; they are combined
    only after both have results. *Alternative considered:* running both on one
    request in the first release.
@@ -86,12 +87,12 @@ one answer call. Each decision names the alternative considered.
    library (forbidden, C2).
 2. **D2, the model emits a search query string and nothing else.** A planning
    call returns either "done" or one query string, in a strict format the
-   build issue fixes; any other reply ends the loop (D6). Every follow-up
+   build fixes; any other reply ends the loop (D6). Every follow-up
    search carries the request's own `product`/`version` scope unchanged
    and the server's own limits. The model cannot set or widen a filter, pick a
    collection, endpoint, tool, hit count, effort or number of rounds. The
    query never reaches the live-read planner (C3 holds with or without the
-   proposed dataset-read pilot of open PR #1295), the coding classifier, or
+   proposed dataset-read pilot of [ADR-0012](0012-zos-dataset-read-pilot.md)), the coding classifier, or
    the retrieval-derived prompt decisions (complexity, resolved-code note,
    identifier anchoring, no-hits wording); those keep reading the user's
    searched text only. The question the answer model reads stays the user's
@@ -191,7 +192,7 @@ one answer call. Each decision names the alternative considered.
      up to a fixed packed-excerpt cap; the existing prompt budget still trims
      from the tail. A round that adds no new chunk ends the loop.
    *Alternatives:* a deadline only (rejected: C16); a loop that runs until the
-   model says done (the issue's forbidden outcome).
+   model says done (rejected: an unbounded loop is a forbidden outcome).
 5. **D5, the user selects the mode per request; never the default in the
    first release.** Two gates: an operator switch (default off; when a site
    may turn it on is decided below, point 9) and a per-request field on the chat
@@ -212,10 +213,10 @@ one answer call. Each decision names the alternative considered.
    depth do not combine in the picker. *Alternative considered:* a research
    entry per depth; that is a later decision.
    **Decided 2026-11-20 (maintainer, point 9):** a site may turn the operator
-   switch on for opt-in use before #1317 results exist, as a labelled pilot,
+   switch on for opt-in use before D9's passage-level results exist, as a labelled pilot,
    once a stand-in run shows the bounds hold and trap and abstain behaviour is
    unchanged; quality claims wait for D9, which gates only a default change.
-   Merging #1313 does not by itself license the pilot (D9, point 15); the pilot
+   Merging the re-measurement change does not by itself license the pilot (D9, point 15); the pilot
    rests on this decision and its conditions. *Alternative considered:* no site
    use of the switch until D9's results exist.
    **How the Pipe learns the switch. Decided 2026-11-20 (maintainer, point
@@ -243,7 +244,7 @@ one answer call. Each decision names the alternative considered.
      at all, but every site shows an entry that may never work.
    *Alternatives:* attach it to `thorough` (rejected: a silent behaviour
    change for existing users); a score-based automatic trigger (rejected:
-   that is #86's measured-negative trigger, C20).
+   that is corrective retrieval's measured-negative trigger, C20).
 6. **D6, failure and fallback follow the HTTP/model contract.** The planning
    call is an optional reasoning call like condensation and selection (C15):
    one attempt, no retry, under the stage budget and the request deadline,
@@ -275,15 +276,15 @@ one answer call. Each decision names the alternative considered.
    vocabulary; each round is a child span with counts only (hits returned,
    new hits). Follow-up query text is manual-derived, so it never enters
    spans, logs or the feedback record (C19). Names are fixed by the build
-   issue with `docs/metric-contract.md`.
+   together with `docs/metric-contract.md`.
    **Decided 2026-11-20 (maintainer, point 7):** the user does not see the
    follow-up queries in the first release: a fixed status with the search count
    only, because the text is manual-derived model output. *Alternative
    considered:* showing the query text; that is a later decision.
 9. **D9, measured before any default change.** The dev golden
-   cannot rank this (#1310: near-saturated at document level). The decision
-   instrument is the generated passage-level gold of #1317, which does not
-   exist yet, from a batch that passed its spot-check rate. Required: a
+   cannot rank this (an attribution of its misses found it near-saturated at
+   document level). The decision instrument is passage-level gold generated
+   from a corpus, which does not exist yet, from a batch that passed its spot-check rate. Required: a
    paired off/on run with per-query attribution reporting the share of
    answers that pack the gold passage (by query class), model calls,
    searches and latency per answer, the stop-reason distribution, and
@@ -292,44 +293,46 @@ one answer call. Each decision names the alternative considered.
    lane's model; they justify continuing, not a default. No baseline, gate
    or frozen set changes. Making the mode a default is its own approved
    concern.
-   **Decided 2026-11-20 (maintainer, point 15):** #1313 opens a re-measurement
+   **Decided 2026-11-20 (maintainer, point 15):** the re-measurement change opens a re-measurement
    only and says adoption still needs a paired A/B. Its merge is enough to
    accept this record (acceptance enables nothing), to build the mode
    default-off and to measure it on the stand-in lane and under this decision.
    It is not enough for the site pilot: users at a site using the mode is use,
    not measurement, so the pilot rests on the explicit decision of point 9 (D5)
    and its conditions, and a default needs this decision's paired run.
-   *Alternative considered:* treating #1313's merge as enough for the site pilot
+   *Alternative considered:* treating its merge as enough for the site pilot
    as well.
 10. **D10, what this does not reopen.**
-    - *HyDE and step-back (#82, C21):* those replaced the user's query before
-      the first retrieval; step-back's recorded failure (PR #175) was dropping
+    - *HyDE and step-back (C21):* those replaced the user's query before
+      the first retrieval; step-back's recorded failure was dropping
       the product tokens that select the manual. Here the first retrieval is always the user's
       query, its hits are never displaced (D4), and the scope filter is fixed
       (D2). Those are differences, not a ruling.
-      **Decided 2026-11-20 (maintainer, point 14):** #82's "do not re-propose"
+      **Decided 2026-11-20 (maintainer, point 14):** the HyDE/step-back "do not re-propose"
       gate (C21) is treated as covering a model-written follow-up query, as
-      point 1 does for #86, and is not waived inside this ADR. #1313 names #82
-      among the ideas it opens, so its merge would settle both. The differences
+      point 1 does for corrective retrieval, and is not waived inside this ADR.
+      The re-measurement change opens both ideas, so its merge would settle
+      both. The differences
       above explain why the recorded failure need not recur; they are not a
       waiver. *Alternative considered:* ruling here that the gate does not cover
       a model-written follow-up query.
-    - *Margin-triggered retry (#86, C20):* no score decides a re-search and
+    - *Margin-triggered retry (C20):* no score decides a re-search and
       acronym expansion is not a retry. The trigger is the user's opt-in; the
-      variant is a model-written query, which #86 never measured. This record
+      variant is a model-written query, which corrective retrieval never measured. This record
       claims no evidence that the variant helps: D9 is how that is found
       out.
-      **Decided 2026-11-20 (maintainer, point 1):** #86's "do not re-propose"
+      **Decided 2026-11-20 (maintainer, point 1):** the corrective-retrieval "do not re-propose"
       gate (C20) is treated as covering an opt-in, model-written follow-up.
-      #1313 is merged or declined first and this record is accepted only after
+      The re-measurement change is merged or declined first and this record is accepted only after
       that; the gate is not waived inside this ADR. *Alternative considered:* an
       explicit ruling recorded here that the gate does not cover this mode.
     - *Tools beyond search* (Team models own them, ADR-0010) and the
-      cross-reference graph (#94).
+      cross-reference graph, a closed `ROADMAP.md` idea.
 
 ## Clauses relied on or amended
 
-Quoted from 0d14b11d, with that commit's line numbers. "Confirmed" means the
+Quoted from 0d14b11d, with that commit's line numbers; issue and PR numbers
+inside quotes are elided as [...] or replaced by a bracketed description. "Confirmed" means the
 clause keeps its text and this mode is designed to satisfy it. On this branch
 the two "proposed, not in effect" pointers move every later line by two:
 `docs/agent.md` after line 1663 (C6, C11 to C13, C15, C16, C18, C27, C28) and
@@ -347,7 +350,7 @@ ADR-0007 after line 11 (C7, C8, C9).
 | C8 | `docs/adr/0007-open-webui-docs-front-end.md`:83-85, 132-133 | "The only models are the docs Pipe's entries: one Function, whose answer-depth entries Open WebUI lists as models `mainframe_rag_docs.<depth>`, each answering only through the agent" and "The Pipe is stateless. It does no retrieval, prompt assembly, tool planning or LLM calls of its own." | **V2 amended** (one more entry that is not an answer depth, D5); V3 confirmed |
 | C9 | `docs/adr/0007-open-webui-docs-front-end.md`:119-121 | "With pasted images on, the agent makes one extra reasoning-model call per image (its reading feeds retrieval);" | Precedent |
 | C10 | `docs/agent.md`:192-193 | "one low-effort reasoning call rewrites the latest turn into a standalone search query" | Precedent (`CHAT_CONDENSE_ENABLED`, default off) |
-| C11 | `docs/agent.md`:1681-1682, 1691-1692 | "The stage never rewrites the query and never retrieves again." and "Stage order is fixed for later work: select, then (if ever built) expand." | Precedent (#1309, `agent/answer_select.py`). **Amended if this record is accepted (D1; point 4, decided 2026-11-20):** the first sentence stays true of selection, and a research request does not run selection in the first release. The stage-order sentence keeps its text: the research stage is not the "expand" it names and takes no place in that order while the two are exclusive. A later record that combines them has to fix where research sits relative to select and expand; this one does not |
+| C11 | `docs/agent.md`:1681-1682, 1691-1692 | "The stage never rewrites the query and never retrieves again." and "Stage order is fixed for later work: select, then (if ever built) expand." | Precedent (candidate selection, `agent/answer_select.py`). **Amended if this record is accepted (D1; point 4, decided 2026-11-20):** the first sentence stays true of selection, and a research request does not run selection in the first release. The stage-order sentence keeps its text: the research stage is not the "expand" it names and takes no place in that order while the two are exclusive. A later record that combines them has to fix where research sits relative to select and expand; this one does not |
 | C12 | `docs/agent.md`:1671 | "or a searched text (the query or an anchored antecedent) screens as a trap" | Relied on (D3) |
 | C13 | `docs/agent.md`:1988 | "The read text is model output, so its control characters become spaces and it is clipped" | Precedent; D3 is stricter |
 | C14 | `docs/retrieval.md`:371-373 | "`screen_query` classifies each query as `answerable` or `trap` with deterministic regexes over a normalized query — no LLM, no network, no model to vendor." | Relied on (D3) |
@@ -356,13 +359,13 @@ ADR-0007 after line 11 (C7, C8, C9).
 | C17 | `docs/agent.md`:1090-1092 | "one budget from handler entry (queue wait included; body decoding/framework validation precedes it) across condense/embed/search/rerank/tokenize (or completion-usage count)/model legs" | Relied on (D4) |
 | C18 | `docs/agent.md`:1848-1849 | "This policy describes current operations, not permission to add retries. A new fallback/timeout is a behavior change, with bounded Settings and evidence." | Relied on; the build adds a policy row (D6) |
 | C19 | `docs/agent.md`:1252-1253 | "Span attributes carry finite labels, counts, and operator config only" | Relied on (D8) |
-| C20 | `ROADMAP.md`:163-166; `docs/retrieval.md`:364 | "**Reopening gate (all required):** a confidence signal with measured hit/miss separation plus a retry variant with measured positive headroom, both with per-query attribution on post-freeze real pools. Until then, do not re-propose." and "margin never decides re-search" | Not changed here and not waived; dependency on #1313 (D10; point 1, decided 2026-11-20) |
-| C21 | `ROADMAP.md`:114-115, 118-121 | "the LLM-rewriting remainder (PR #175) is closed unmerged" and "**Reopening gate (all required):** per-query attribution shows failures from vocabulary mismatch (query terms absent from relevant docs) on the post-#214/#216 stack; paired A/B on a post-re-ingest real corpus; beats the +1-call latency cost. Until then, do not re-propose." | Not changed here and not waived; treated as covering a model-written follow-up query (D10; point 14, decided 2026-11-20) |
-| C22 | `docs/agent.md`:539 | "Any retrieval or condensation fault, identical on search, answer, chat and console (#985)" | Confirmed (D6; point 5, decided 2026-11-20) |
-| C23 | `docs/agent.md`:608-610, 611-612 | "The empty-hits short-circuit happens before prompt build and any LLM call, on both JSON and SSE." and "Retrieved hits with zero usable supplied excerpts (issue #634) take the same path, never a model call" | Confirmed (D4, D6): no planning call without first-round evidence |
+| C20 | `ROADMAP.md`:163-166; `docs/retrieval.md`:364 | "**Reopening gate (all required):** a confidence signal with measured hit/miss separation plus a retry variant with measured positive headroom, both with per-query attribution on post-freeze real pools. Until then, do not re-propose." and "margin never decides re-search" | Not changed here and not waived; dependency on the re-measurement change (D10; point 1, decided 2026-11-20) |
+| C21 | `ROADMAP.md`:114-115, 118-121 | "the LLM-rewriting remainder [...] is closed unmerged" and "**Reopening gate (all required):** per-query attribution shows failures from vocabulary mismatch (query terms absent from relevant docs) on the post-[deterministic query split and table-fidelity fixes] stack; paired A/B on a post-re-ingest real corpus; beats the +1-call latency cost. Until then, do not re-propose." | Not changed here and not waived; treated as covering a model-written follow-up query (D10; point 14, decided 2026-11-20) |
+| C22 | `docs/agent.md`:539 | "Any retrieval or condensation fault, identical on search, answer, chat and console" | Confirmed (D6; point 5, decided 2026-11-20) |
+| C23 | `docs/agent.md`:608-610, 611-612 | "The empty-hits short-circuit happens before prompt build and any LLM call, on both JSON and SSE." and "Retrieved hits with zero usable supplied excerpts [...] take the same path, never a model call" | Confirmed (D4, D6): no planning call without first-round evidence |
 | C24 | `docs/retrieval.md`:210-211, 234 | "decomposes comparative and diagnostic queries into at most two retrieval paths" and "first marker only, cap 2 paths." | Relied on (D4: a split query is one search) |
 | C25 | `docs/agent.md`:1098-1100 | "**Known gap:** sync legs already running via `asyncio.to_thread` (embed POST, BM25, rerank, prompt build/tokenize RPC) cannot be interrupted" | Relied on (D4 stage budget, point 12) |
-| C26 | `docs/agent.md`:1057-1059, 1060-1062 | "The supported deployment ships `REQUEST_DEADLINE_S=270` through the chart value `requestDeadlineSeconds`" and "It is chosen from the medium-effort record (#917: p95 162 s, max 232 s on 126 dev rows), so the supported route sees no 504 at that effort" | Relied on (D4 request deadline) |
+| C26 | `docs/agent.md`:1057-1059, 1060-1062 | "The supported deployment ships `REQUEST_DEADLINE_S=270` through the chart value `requestDeadlineSeconds`" and "It is chosen from the medium-effort record ([...] p95 162 s, max 232 s on 126 dev rows), so the supported route sees no 504 at that effort" | Relied on (D4 request deadline) |
 | C27 | `docs/agent.md`:2027 | "On only when the Open WebUI pod has `RAG_CHAT_IMAGES=true` (the chart sets it with `models.reasoning.chatImagesEnabled`)." | Precedent (D5, point 13) |
 | C28 | `docs/agent.md`:2021; `docs/deploy.md`:2071-2072 | "v0.12.3 refuses an unlisted model id before the Pipe" and "v0.12.3 drops on opening it a model id it does not list and selects `DEFAULT_MODELS` (`Chat.svelte` `loadChat`; source reading, not yet observed live)" | Relied on (D5); not observed live, so the build has to observe it |
 
@@ -390,12 +393,11 @@ This record had 16 open points, each with a recommendation. On 2026-11-20 the
 maintainer decided all of them: "go ahead with your recommendations". Each
 recommendation is the decision, with no change of substance, and sits in the
 decision it belongs to together with the alternative considered. No open point
-remains. Following PR #1313's merge (`0f7eb07c`, point 1), the maintainer
-accepted this record in PR #1322 (`19d669c1`).
+remains.
 
 | Point | Decision (2026-11-20, maintainer) | Where it lives |
 |---|---|---|
-| 1 | #86's gate is treated as covering the mode; #1313 is merged or declined first and this record is accepted only after that; the gate is not waived here | Status; D10 (#86); C20 |
+| 1 | The corrective-retrieval gate is treated as covering the mode; the re-measurement change is merged or declined first and this record is accepted only after that; the gate is not waived here | Status; D10; C20 |
 | 2 | A fixed search-only stage is not an "orchestration layer" in ADR-0010's sense; the reading is not stretched to tools | D1; C2, C7 |
 | 3 | At most 2 follow-up rounds and 3 searches per request, ceilings in code; the other values come from the stand-in measurement | D4 |
 | 4 | Research and candidate selection are exclusive per request in the first release; combined only after both have results | D1; C11 |
@@ -403,11 +405,11 @@ accepted this record in PR #1322 (`19d669c1`).
 | 6 | Chat routes and the docs Pipe only; no field on `/v1/answer` or the console in the first release | D5 |
 | 7 | The user does not see the follow-up queries in the first release: a fixed status with the search count only | D8 |
 | 8 | The planning call runs at the lowest offered effort, recorded in D9's runs | D6 |
-| 9 | A site may turn the switch on for opt-in use before #1317 results, as a labelled pilot, once a stand-in run shows the bounds hold and trap and abstain behaviour is unchanged; quality claims wait for D9 | D5 |
+| 9 | A site may turn the switch on for opt-in use before D9's passage-level results, as a labelled pilot, once a stand-in run shows the bounds hold and trap and abstain behaviour is unchanged; quality claims wait for D9 | D5 |
 | 10 | The research entry answers at the `standard` effort; an entry per depth is a later decision | D5 |
 | 11 | The number stays 0013; renumbered only on request | Status (belongs to no D) |
 | 12 | A follow-up search in flight at stage-budget expiry finishes, its hits are kept and the loop ends; only a failed search is a 502 | D4 (stage budget); C25 |
 | 13 | One chart value sets the switch on both sides; the fixed 4xx when they disagree; the default-entry fallback for a stored chat is accepted as visible | D5; C27, C28 |
-| 14 | #82's gate is treated as covering a model-written follow-up query and is not waived here; #1313's merge would settle it with #86 | Status; D10 (#82); C21 |
-| 15 | Merging #1313 is enough to accept this record, to build the mode default-off and to measure it on the stand-in lane and under D9; it is not enough for the site pilot, which rests on point 9, and a default needs D9's paired run | D9; Status |
+| 14 | The HyDE/step-back gate is treated as covering a model-written follow-up query and is not waived here; the re-measurement change's merge would settle it with the corrective-retrieval gate | Status; D10; C21 |
+| 15 | Merging the re-measurement change is enough to accept this record, to build the mode default-off and to measure it on the stand-in lane and under D9; it is not enough for the site pilot, which rests on point 9, and a default needs D9's paired run | D9; Status |
 | 16 | The planning call reads only the request's searched texts and the excerpts held: no chat history, image or separate transcription directly | D4 (planning prompt) |

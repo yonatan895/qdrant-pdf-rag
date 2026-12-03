@@ -71,7 +71,7 @@ def check_stream(text: str, *, openai: bool, failure: bool) -> None:
         assert final['citations'] and not final['citations_inferred']
 
 
-# The step that failed, as a fixed id (#1118 A4): the failure line names the
+# The step that failed, as a fixed id: the failure line names the
 # interface without echoing response bodies.
 STEP = ['start']
 HEALTH_FIELDS = ('status', 'qdrant', 'embed', 'representation', 'rerank')

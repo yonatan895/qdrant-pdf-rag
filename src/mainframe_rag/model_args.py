@@ -1,4 +1,4 @@
-"""Model request arguments (issue #1193).
+"""Model request arguments.
 
 The answer model sits behind a platform gateway, and the served model and its
 chat template can change. Nothing here names a model: an operator supplies
@@ -6,11 +6,11 @@ extra chat-request body fields as JSON and chooses how the selected reasoning
 effort travels. One `ModelRequestArgs` value then shapes both the generation
 request (`answer._chat_body`) and the `/tokenize` count
 (`tokenizer.VllmTokenizer`), so the count renders the template the generation
-renders. A later named profile can carry its own instance.
+renders.
 
 `chat_request_body` is the one builder of chat-completion bodies: the
 generation (`answer._chat_body`) and the completion-usage count
-(`tokenizer.CompletionUsageTokenizer`, #1266) both call it, so the counted
+(`tokenizer.CompletionUsageTokenizer`) both call it, so the counted
 body can differ from the sent one only in `max_tokens` and the streaming flags.
 
 Validation is startup-only (`config.Settings`) and fails closed: a setting
@@ -106,7 +106,7 @@ def parse_body_fields(raw: str, *, name: str, allow_owned: bool = False) -> dict
 @dataclass(frozen=True)
 class ModelRequestArgs:
     """How one answer model is addressed: extra body fields plus the effort
-    transport. The default instance sends exactly the pre-#1193 bytes."""
+    transport. The default instance adds only a top-level effort field."""
 
     extra_body: Mapping[str, Any] = field(default_factory=dict)
     effort_transport: EffortTransport = "top_level"
@@ -141,9 +141,8 @@ class ModelRequestArgs:
         """Template arguments the generation renders with, for `/tokenize`.
 
         `top_level`: the server maps the top-level effort into the template
-        and turns thinking on, so the count states both (the pre-#1193 count);
-        configured template arguments are what the generation also sends and
-        win on a shared key. `chat_template` and `none`: exactly the
+        and turns thinking on, so the count states both; configured template
+        arguments are what the generation also sends and win on a shared key. `chat_template` and `none`: exactly the
         generation's own `chat_template_kwargs`.
         """
         if self.effort_transport != "top_level":
@@ -169,13 +168,11 @@ def chat_request_body(
 ) -> dict[str, Any]:
     """Single builder for chat-completion request bodies: model + messages,
     optional reasoning_effort/temperature/max_tokens, the configured model
-    request arguments (#1193: the effort transport and the extra body fields,
+    request arguments (the effort transport and the extra body fields,
     validated at startup so they cannot replace a field built here), and the
-    streaming flags (stream + usage ask). Every chat path (achat, chat_stream,
-    _chat_sync, stream and fallback legs) and the completion-usage count
-    (#1266) funnel through here so a request-shape change cannot diverge
-    copies. With default `args` the body is byte-identical to the pre-#1193
-    one."""
+    streaming flags (stream + usage ask). Every chat path and the
+    completion-usage count funnel through here so a request-shape change
+    cannot diverge copies."""
     body: dict[str, Any] = {"model": model, "messages": serialized}
     body.update(args.effort_fields(reasoning_effort))
     if temperature is not None:

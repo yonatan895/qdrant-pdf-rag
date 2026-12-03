@@ -1,5 +1,5 @@
 # Kind stand-ins for the team-tools phase of the Open WebUI acceptance lane
-# (#1077, ADR-0015; scripts/openwebui/acceptance.sh team-tools). Never referenced
+# (ADR-0015; scripts/openwebui/acceptance.sh team-tools). Never referenced
 # by the production chart or the air-gap manifests. The script renders the
 # @PLACEHOLDERS@ and creates every Secret and ConfigMap at run time; no token,
 # key or certificate is in this file. The images are the agent image the lane

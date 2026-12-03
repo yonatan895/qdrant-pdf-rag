@@ -1,4 +1,4 @@
-"""Open WebUI acceptance checks: the pure evaluators (#1070).
+"""Open WebUI acceptance checks: the pure evaluators.
 
 Every function takes plain data an executor collected from a live Kind
 deployment (acceptance.py) and returns a `Verdict`. There is no I/O, no
@@ -15,7 +15,7 @@ import re
 from dataclasses import dataclass, field
 
 DOCS_FUNCTION = "mainframe_rag_docs"
-# The docs Pipe's answer-depth entries as Open WebUI models (#1255), sorted as whoami lists them.
+# The docs Pipe's answer-depth entries as Open WebUI models, sorted as whoami lists them.
 DOCS_MODELS = sorted(f"{DOCS_FUNCTION}.{entry}" for entry in ("standard", "quick", "thorough"))
 DOCS_DEFAULT = f"{DOCS_FUNCTION}.standard"  # the chart's DEFAULT_MODELS
 # restricted-v2 assigns UIDs from the namespace range; Kind stand-ins use this one.
@@ -151,7 +151,6 @@ def check_policies_selecting(pod_labels: dict, policies: list[dict], chart_polic
     return _v("egress-policy-owner", egress == [chart_policy], egress_policies=egress)
 
 
-# ------------------------------------------------------------------ DATA_DIR
 def check_data_dir(report: dict) -> Verdict:
     """inspect_data.py's report after use: no vector store, no upload, no retrieval rows."""
     vector = report.get("vector_store_paths", [])
@@ -199,15 +198,10 @@ def check_answer(chat: dict, name: str = "answer-citations") -> Verdict:
 
 
 def check_legacy_chat(listed: list[str], default_models: str | None, turn: dict) -> Verdict:
-    """#1255 upgrade: a chat stored before the docs Pipe became a manifold names the bare
-    Function id, which is no longer a model. On opening it v0.13.4 drops an unlisted id and
-    selects the configured default (Chat.svelte loadChat, resolveDefaultModelIds), so the
-    next turn answers only if the bare id is gone, the default is the listed default entry,
-    and a turn on that stored chat, sent with the default, completes with sources. The
-    chat is legacy by the model list it was created with; Open WebUI rewrites that list
-    to the turn's model on the turn (observed live, #1273), so the list read afterwards
-    does not decide. The frontend selection itself is browser behaviour (the pilot
-    browser trace)."""
+    """A chat stored before the docs Pipe became a manifold names the bare Function id, no longer a
+    model; v0.13.4 then selects the configured default (Chat.svelte loadChat). Pass: the bare id is
+    unlisted, the default is the listed default entry, and a turn on that chat completes with sources.
+    Open WebUI rewrites the stored model list on the turn, so the list read afterwards does not decide."""
     default_ok = default_models == DOCS_DEFAULT and DOCS_DEFAULT in listed
     turn_ok = (turn.get("completion_status") == 200 and turn.get("chat_models_created") == [DOCS_FUNCTION]
                and turn.get("model") == DOCS_DEFAULT and check_answer(turn).ok)
@@ -217,7 +211,7 @@ def check_legacy_chat(listed: list[str], default_models: str | None, turn: dict)
               models_created=turn.get("chat_models_created"), models_after=turn.get("chat_models"))
 
 
-# ------------------------------------------------------------------ slow model (#1118)
+# ------------------------------------------------------------------ slow model
 # The largest library default idle limit any hop on the path would fall back to if its
 # setting were lost: nginx proxy_read_timeout (60 s; the OpenShift router's default
 # server timeout is 30 s, httpx's 5 s). The paced stand-in must stay silent well past it.
@@ -366,14 +360,13 @@ def scan_logs(logs: dict[str, str], canaries: dict[str, str]) -> Verdict:
               canaries=len(canaries), leaks=hits)
 
 
-# ------------------------------------------------------------------ console
 def check_console(ui_status: int, ui_content_type: str, healthz_status: int) -> Verdict:
     """The operator console (/ui) and the agent health endpoint still answer next to Open WebUI."""
     ok = ui_status == 200 and ui_content_type.startswith("text/html") and healthz_status == 200
     return _v("console-alongside", ok, ui_status=ui_status, healthz_status=healthz_status)
 
 
-# ------------------------------------------------------------------ operator lane (#1118 B3)
+# ------------------------------------------------------------------ operator lane
 # The objects the chart renders for Open WebUI. After the K1 rollback (OPENWEBUI_ENABLED=false and
 # airgap:deploy, docs/deploy.md) none may remain; the claim rag-openwebui-data is kept.
 OPENWEBUI_OBJECTS = (
@@ -416,7 +409,7 @@ def check_rollback_on(before: dict, after: dict, repo_sha256: str, next_chat_ok:
 
 
 def check_copy_later(later: list[str], answered: bool) -> Verdict:
-    """After the copy-out (#1376): an answered chat exists that the copy lacks, so the restore check can fail."""
+    """After the copy-out: an answered chat exists that the copy lacks, so the restore check can fail."""
     return _v("copy-later", bool(later) and answered, later_chats=len(later), answered=answered)
 
 
@@ -426,7 +419,7 @@ def check_restored(later: list[str], after: list[str]) -> Verdict:
     return _v("restore-dropped-later", bool(later) and not survived, later_chats=len(later), survived=len(survived))
 
 
-# ------------------------------------------------------------------ team tools (#1077, ADR-0010 T4)
+# ------------------------------------------------------------------ team tools (ADR-0010 T4)
 RATING_ACTION = "mainframe_rag_rating"  # provision_pipe.py ACTION_ID (with ratings on)
 TEAM_TOOL_ID = "server:mcp:splunk"  # the chart's TOOL_SERVER_CONNECTIONS entry (info.id splunk)
 TEAM_MODEL_PREFIX = "team."  # OPENAI_API_CONFIGS prefix_id
@@ -452,7 +445,7 @@ def check_gateway_start(log_text: str, ready: bool, templates: int) -> Verdict:
 
 def check_relogin(logins: dict[str, dict]) -> Verdict:
     """Both users sign in again after the team-tools re-render: the IdP CA now reaches Open WebUI only
-    inside the complete bundle (SSL_CERT_FILE, no ca-trust init container; decision 5 on #1374)."""
+    inside the complete bundle (SSL_CERT_FILE, no ca-trust init container)."""
     signed = {user: bool(result.get("signed_in")) for user, result in sorted(logins.items())}
     return _v("team-relogin", bool(signed) and all(signed.values()), signed_in=signed)
 
@@ -554,14 +547,14 @@ def check_t4_closed(proxy: dict[str, str], function_ids: list[str], user_model_c
 
 
 def check_team_network(probes: dict[str, int]) -> Verdict:
-    """Real sockets (scripts/ci/egress_probe.py exit codes, 0 = expectation met) from three pods: a pod outside
+    """Real sockets (egress_probe.py exit codes) from three pods: a pod outside
     Open WebUI cannot reach the gateway but reaches LiteLLM in the same namespace (control); Open WebUI
     reaches the gateway and LiteLLM, not Splunk; the gateway reaches Splunk, not LiteLLM or the agent."""
     failed = sorted(name for name, rc in probes.items() if rc != 0)
     return _v("team-network", bool(probes) and not failed, probes=len(probes), failed=failed)
 
 
-# ------------------------------------------------------------------ z/OS dataset reads (#1294, ADR-0012)
+# ------------------------------------------------------------------ z/OS dataset reads (ADR-0012)
 ZOS_MARKER = "[z/OS observation]"  # live_state.ZOS_OBSERVATION_MARKER (pinned equal by test)
 ZOS_MOCK_DIR = "/etc/mainframe-rag/zos-mock"  # acceptance.sh's lane-only fixture mount
 ZOS_AGENT_ENV = ("ZOWE_MCP_ENABLED", "ZOWE_MCP_BASE_URL", "ZOWE_MCP_AUTH_TOKEN", "ZOWE_MCP_DRY_RUN",
@@ -577,7 +570,7 @@ def zos_fixture_key(items: dict[str, str], target: str) -> str:
 
 
 def _zos_turn_ok(turn: dict, secret: str = "file") -> bool:
-    """A completed, cited 200 stream that zos_chat.py sent with the Pipe-secret mode SECRET (#1400)."""
+    """A completed, cited 200 stream that zos_chat.py sent with the Pipe-secret mode SECRET."""
     return (turn.get("status") == 200 and turn.get("done") is True and bool(turn.get("finish_reason"))
             and int(turn.get("citations") or 0) >= 1 and turn.get("pipe_secret") == secret
             and not turn.get("error"))
@@ -637,7 +630,7 @@ ZOS_BYPASS_MODES = {"none": "zos-bypass-no-secret", "wrong": "zos-bypass-wrong-s
 
 def check_zos_bypass(turn: dict, secret: str) -> Verdict:
     """The allowlisted read question with the run's audit tag but without the Pipe's secret (SECRET "none":
-    no header; "wrong": a value of the right shape that is not the secret, #1400): the agent answers exactly
+    no header; "wrong": a value of the right shape that is not the secret): the agent answers exactly
     as with reads off, a normal cited manuals answer with no z/OS line, observation, feedback suppression,
     observation marker or fixture text (check_zos_audit separately requires no live_fetch line for it)."""
     ok = (secret in ZOS_BYPASS_MODES and _zos_turn_ok(turn, secret) and int(turn.get("content_chars") or 0) > 0
@@ -720,7 +713,7 @@ def check_zos_agent_env(live_env: list[dict], rendered_env: list[dict], unreacha
 
 
 def check_zos_network(probes: dict[str, int]) -> Verdict:
-    """Real sockets (scripts/ci/egress_probe.py exit codes, 0 = expectation met): a pod outside the agent
+    """Real sockets (egress_probe.py exit codes): a pod outside the agent
     reaches the agent (control) but not the bridge, by pod address or Service; the agent reaches the
     bridge; the bridge reaches neither the agent nor the API server (its own egress policy alone)."""
     failed = sorted(name for name, rc in probes.items() if rc != 0)

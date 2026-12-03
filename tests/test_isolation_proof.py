@@ -1,4 +1,4 @@
-"""Workspace isolation proof (#1118, ADR-0009 section 2): a stub `oc` serves recorded JSON.
+"""Workspace isolation proof (ADR-0009 section 2): a stub `oc` serves recorded JSON.
 
 The stub keeps cluster objects the proof creates in a state file, so cleanup and the
 next run are observed on the same fake cluster. No network, no cluster.
@@ -330,7 +330,7 @@ def agent_policy(allowed_namespaces: list[str]) -> dict[str, Any]:
 
 
 def workspace_policies(params: dict[str, str]) -> dict[str, list[dict[str, Any]]]:
-    """The NetworkPolicies the PR-3a templates render (its faithful oc-process renderer)."""
+    """The NetworkPolicies the workspace templates render (a faithful oc-process renderer)."""
     out = {}
     for key, ns in (("prod", PROD), ("ci", CI)):
         template = load_template(key)
@@ -352,7 +352,7 @@ RENDER = {"CI_NAMESPACE": CI, "PULL_SECRET": PULL, "REGISTRY_PATH": PARAMS["REGI
 
 
 def runner_toml(name: str = "gate", extra: str = "", drop: str = "") -> str:
-    """The PR-3a example configuration, rendered as the operator renders it."""
+    """The example runner configuration, rendered as the operator renders it."""
     text = RUNNER_EXAMPLES[name].read_text()
     text = re.sub(r"\$\{([A-Z_]+)\}", lambda m: RENDER.get(m[1], "1"), text)
     text = text.replace("  [runners.kubernetes]\n", f"  token = \"{CANARY}\"\n"
@@ -436,7 +436,7 @@ def cluster(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Cluster:
 
 
 NOTHING_LEFT = {PROD: {"pods": 0, "configmaps": 0}, CI: {"pods": 0, "configmaps": 0}}
-# Every label key a workload controller owns or selects on (item a of the #1118 fix train).
+# Every label key a workload controller owns or selects on.
 CONTROLLER_LABELS = {
     "pod-template-hash": "6d9f7c5b8",
     "controller-revision-hash": "mgr-7c9d",
@@ -910,7 +910,7 @@ def _owners_and_probes(cluster: Cluster) -> tuple[dict[str, dict[str, Any]],
 
 def test_probe_from_a_deployment_pod_has_no_hash_and_one_controller_owner(
         cluster: Cluster) -> None:
-    """#1148 re-review 2: the manager's ReplicaSet must never adopt (and then delete) a probe."""
+    """The manager's ReplicaSet must never adopt (and then delete) a probe."""
     manager = cluster.scenario["pods"][CI][2]
     manager["metadata"]["labels"].update({"pod-template-hash": "6d9f7c5b8",
                                           "operator.gitlab.com/instance": "mfr"})
@@ -1027,7 +1027,7 @@ DNS_TARGET = {"id": "d", "kind": "dns", "host": "kubernetes.default.svc", "port"
 
 
 def test_dns_probe_retries_one_unresolved_lookup_and_records_it(monkeypatch, capsys) -> None:
-    """Item g: the Kind lane saw 1 of 9 bastion DNS probes unresolved with policies intact."""
+    """A Kind lane run saw 1 of 9 bastion DNS probes unresolved with policies intact."""
     results, lookups = _run_probe_program(monkeypatch, capsys, [DNS_TARGET], [False, True])
     assert results == [{"id": "d", "status": "resolved", "retried": True}]
     assert lookups == ["kubernetes.default.svc"] * 2
@@ -1191,7 +1191,7 @@ def test_roles_come_from_the_contract_not_the_script(cluster: Cluster, tmp_path:
     assert (record["verdict"], record["findings"]) == ("static-only", [])
 
 
-# --------------------------------------------------------------------------- review round 1
+# --------------------------------------------------------------------------- grants, cleanup and signals
 
 
 @pytest.mark.parametrize("row, verb, target", [
@@ -1219,7 +1219,7 @@ def test_group_grant_beyond_the_fixed_baseline_is_caught(cluster: Cluster, row, 
 
 
 # Stock ClusterRole system:service-account-issuer-discovery, bound to
-# system:serviceaccounts, as `can-i --list` prints it (item f: the Kind lane).
+# system:serviceaccounts, as `can-i --list` prints it on the Kind lane.
 ISSUER_DISCOVERY_ROWS = "".join(
     f"{'':48}[{url}]{'':4}[]{'':16}[get]\n" for url in (
         "/.well-known/openid-configuration", "/.well-known/openid-configuration/",
@@ -1414,7 +1414,7 @@ def test_unknown_probe_status_is_refused(cluster: Cluster) -> None:
     assert CANARY not in cluster.output.read_text()
 
 
-# --------------------------------------------------------------------------- #1147 review F1, PL-2, PL-5
+# --------------------------------------------------------------------------- egress, runner labels and pull secrets
 
 
 def _dev_allow(cluster: Cluster) -> dict[str, Any]:
@@ -1530,7 +1530,7 @@ def test_ephemeral_container_on_the_bastion_is_a_violation(cluster: Cluster) -> 
     assert reasons(record, "pods") == [f"{PROD}/mfr-bastion-0: ephemeral-container"]
 
 
-# --------------------------------------------------------------------------- #1148 review B1, B2
+# --------------------------------------------------------------------------- runner configuration and foreign policies
 
 
 @pytest.mark.parametrize("addition, refused", [
@@ -1600,7 +1600,7 @@ def test_allowed_runner_keys_need_allowed_values(cluster: Cluster, change, faile
 
 
 @pytest.mark.parametrize("ns, selector", [
-    # The review's case: job pods selected by a label GitLab Runner adds.
+    # Job pods selected by a label GitLab Runner adds.
     (CI, {"matchLabels": {"pod": "runner-abc"}}),
     # A dev selector that excludes anything carrying an extra label.
     (CI, {"matchLabels": {ROLE: "dev"},
@@ -1630,7 +1630,7 @@ def test_release_policy_that_does_not_select_the_bastion_is_ignored(cluster: Clu
 
 
 def test_bastion_to_vault_negative_probe_blocks_and_catches_unexpected_reach(cluster: Cluster) -> None:
-    """GH#1207 Rev 2 §3b (D3): when VAULT_CIDRS is configured, the isolation proof
+    """When VAULT_CIDRS is configured, the isolation proof
     runs a negative probe proving the bastion cannot reach Vault, and flags a
     violation if the bastion ever reaches Vault."""
     # Absent: no Vault target is probed, and the record says the class was not configured.
@@ -1663,8 +1663,8 @@ def test_bastion_to_vault_negative_probe_blocks_and_catches_unexpected_reach(clu
 
 @pytest.mark.parametrize("value", ["", "   ", "[]"])
 def test_a_present_but_blank_or_empty_vault_peer_list_is_refused(cluster: Cluster, value: str) -> None:
-    """A VAULT_CIDRS line that is present but blank is a mistake, never "no Vault"
-    (#1336 P7): the proof refuses it instead of skipping the vault class."""
+    """A VAULT_CIDRS line that is present but blank is a mistake, never "no Vault":
+    the proof refuses it instead of skipping the vault class."""
     cluster.set_param("VAULT_CIDRS", value)
     code, record = cluster.run("--probe")
     assert code == 2

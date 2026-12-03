@@ -5,7 +5,7 @@
 # consumer 8GB cards); explicit GPU_MEM / MAX_LEN / SEQS / ROLE in the
 # environment always win. The container also runs under a host-RAM cap
 # (HOST_MEM_MB, default from the Budget profile) and refuses to start when the
-# host cannot fit it (issue #580). Run via `sh scripts/tools/run-task.sh local:llm`, `local:embed` or `local:rerank` so BUDGET_PYTHON points
+# host cannot fit it. Run via `sh scripts/tools/run-task.sh local:llm`, `local:embed` or `local:rerank` so BUDGET_PYTHON points
 # at the project venv.
 
 set -eu
@@ -14,10 +14,8 @@ MODEL="${MODEL:-google/gemma-4-E4B-it-qat-mobile-ct}"
 PORT="${PORT:-8000}"
 IMAGE="${VLLM_IMAGE:-vllm/vllm-openai:v0.28.0}"
 
-# Startup banner is printed after Budget resolution below (it reports the
-# resolved GPU_MEM / MAX_LEN).
+# The startup banner follows Budget resolution: it reports the resolved values.
 
-# Detect container runtime
 if command -v docker >/dev/null 2>&1; then
     RUNTIME="docker"
 elif command -v podman >/dev/null 2>&1; then
@@ -30,7 +28,6 @@ fi
 HF_CACHE_DIR="${HF_HOME:-${HOME}/.cache/huggingface}"
 mkdir -p "${HF_CACHE_DIR}"
 
-# Detect local model directory vs HuggingFace hub model ID
 ABS_MODEL_DIR=""
 if [ -d "${MODEL}" ]; then
     ABS_MODEL_DIR="$(cd "${MODEL}" && pwd)"
@@ -44,13 +41,10 @@ else
     SERVED_TARGET="${MODEL}"
 fi
 
-# Serving-budget sizing (serving-budget track PR-B): Budget
-# (src/mainframe_rag/serve) is the single source of truth for launch flags —
-# the same resolve path for every environment. ROLE selects the profile
-# server: `sh scripts/tools/run-task.sh local:llm`, `local:embed` or `local:rerank` passes it explicitly; direct invocations derive
-# it from the model name with the match the old embed branch used (issue #99).
-# --check-pack preflights the whole co-resident pack, so a pack that does not
-# fit refuses here instead of failing at the second server's startup.
+# Budget (src/mainframe_rag/serve) is the single source of truth for launch
+# flags. The run-task entries pass ROLE; direct invocations derive it from the
+# model name. --check-pack refuses a co-resident pack that does not fit here,
+# not at the second server's startup.
 ROLE="${ROLE:-}"
 if [ -z "${ROLE}" ]; then
     case "${MODEL} ${MODEL_NAME} ${TASK:-}" in
@@ -80,11 +74,8 @@ GPU_MEM="${GPU_MEM:-${BUDGET_GPU_MEM}}"
 MAX_LEN="${MAX_LEN:-${BUDGET_MAX_LEN}}"
 SEQS="${SEQS:-${BUDGET_SEQS}}"
 
-# Host-RAM budget (issue #580): the container gets a hard memory cap with no
-# swap, and the launch is refused up front when the host cannot fit the cap
-# plus headroom or is already under memory/IO pressure. HOST_MEM_MB overrides
-# the Budget per-role value; FORCE_START=1 skips the admission check only (the
-# cap still applies). /proc paths are overridable so tests can stub them.
+# Host-RAM cap (no swap) and admission check: docs/install_and_ops.md.
+# FORCE_START=1 skips only the admission check; the cap still applies.
 HOST_MEM_MB="${HOST_MEM_MB:-${BUDGET_HOST_MEM_MB:-}}"
 case "${HOST_MEM_MB}" in
     ""|*[!0-9]*|0)
@@ -134,8 +125,7 @@ echo " Host RAM cap:      ${HOST_MEM_MB} MiB (no swap)"
 echo " Container Image:   ${IMAGE}"
 echo "============================================================"
 
-# Build positional vllm serve arguments
-# Note: vLLM serve expects the model path/name as the first positional argument.
+# vLLM serve expects the model path/name as the first positional argument.
 set -- "${SERVED_TARGET}" \
     --gpu-memory-utilization "${GPU_MEM}" \
     --max-model-len "${MAX_LEN}" \
@@ -147,18 +137,12 @@ if [ "${SERVED_TARGET}" = "/model" ]; then
     set -- "$@" --served-model-name "${MODEL_NAME}"
 fi
 
-# Serving shape comes from Budget (single source of truth); model-family
-# parser flags stay name-based (a model family, not a serving shape).
-# Pooling rationale (issue #99, values now resolved from the Budget table):
-# vLLM v0.28.0 removed --task; the pooling runner with the embed converter
-# is its replacement. Batched tokens follow the Budget window so the
-# memory-profiling peak stays bounded (a 2048 window was rejected by the
-# tokenizer sweep — worst case 2043 tokens; pinned by
-# tests/test_embed_budget.py), and eager mode avoids the torch.compile +
-# CUDA-graph workspace that pushed the profiled peak over the 8GB
-# co-residency budget (embeddings are single-shot prefill; eager costs
-# little). A MAX_LEN operator override does not raise the batched cap:
-# erring small here is the safe side.
+# Serving shape comes from Budget; model-family parser flags stay name-based.
+# vLLM v0.28.0 replaced --task with the pooling runner plus embed converter.
+# Batched tokens follow the Budget window to bound the memory-profiling peak
+# (tests/test_embed_budget.py); eager mode keeps the torch.compile/CUDA-graph
+# workspace out of the 8GB co-residency budget. A MAX_LEN override does not
+# raise the batched cap: erring small is the safe side.
 if [ "${BUDGET_RUNNER}" = "pooling" ]; then
     set -- "$@" --runner "${BUDGET_RUNNER}"
     if [ "${BUDGET_CONVERT}" != "none" ]; then
@@ -172,8 +156,8 @@ if [ "${BUDGET_EAGER:-0}" = "1" ]; then
     set -- "$@" --enforce-eager
 fi
 # vLLM prefix caching (KV reuse across shared prompt prefixes): resolved
-# from the Budget profile, off unless the profile enables it. Issue #80
-# measures the hit rate before enabling it anywhere.
+# from the Budget profile, off unless the profile enables it. Measure the
+# hit rate before enabling it in any profile.
 if [ "${BUDGET_PREFIX_CACHE:-0}" = "1" ]; then
     set -- "$@" --enable-prefix-caching
 else
@@ -189,7 +173,6 @@ fi
 if [ -n "${BUDGET_MM_PROCESSOR_CACHE_GB:-}" ]; then
     set -- "$@" --mm-processor-cache-gb "${BUDGET_MM_PROCESSOR_CACHE_GB}"
 fi
-# Add Gemma-4 reasoning parser flags
 case "${MODEL} ${MODEL_NAME} ${TASK:-}" in
     *gemma-4*|*gemma4*)
         CHAT_TMPL="${CHAT_TEMPLATE:-/vllm-workspace/examples/tool_chat_template_gemma4.jinja}"
@@ -215,7 +198,7 @@ fi
 if [ -t 0 ]; then
     set -- -it "$@"
 fi
-# Optional operator identity; omit to preserve existing anonymous launch behavior.
+# Optional container name; unset keeps the container anonymous.
 if [ -n "${CONTAINER_NAME:-}" ]; then
     set -- --name "$CONTAINER_NAME" "$@"
 fi

@@ -1,7 +1,6 @@
-# Agent Service (HTTP Service plus the
-# openshift-ui oauth port when route.enabled).
-# ClusterIP only; no Route for Qdrant, ever. Selector and port names must
-# track the Deployment, the ServiceMonitor and the NetworkPolicy.
+# Agent Service (HTTP, plus the oauth port when route.enabled). ClusterIP only.
+# Selector and port names must track the Deployment, the ServiceMonitor and the
+# NetworkPolicy.
 apiVersion: v1
 kind: Service
 metadata:

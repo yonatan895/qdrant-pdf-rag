@@ -1,19 +1,13 @@
-"""GitLab quality-gate parity with GitHub CI, and proof that failures propagate (#370).
+"""GitLab quality-gate parity with GitHub CI, and proof that failures propagate.
 
 Hermetic: both CI definitions are parsed, the GitLab job scripts are executed
-under `sh -e` with stub tools, and every static rule has negative controls
-(mutated copies of the real definition must be rejected). Pipeline shape
-(GH#1118 F11) is evaluated from the real workflow and job rules: ready merge
-request and tag pipelines run every lane on `gate`, draft merge request
-pipelines run every lane on `wip`, branch pipelines run the lane selector on
-`wip` and its child pipeline. The select job runs for real against
-synthetic git histories, and the unit shards are checked against a real
-collection. Job steps run under both shells a GitLab job can meet: bash with
-errexit and pipefail (the runner) and dash (GitHub's and Debian's `sh`), with
-`sh` resolving to the same shell. The dash cases are collected where dash is
-installed and always on GitHub, never in the dash-less kit image
-(tests/helpers_posix_shells.py). A real GitLab pipeline run is still required to prove runner,
-image, service, child-pipeline and auto-cancel behavior.
+with stub tools under each shell a GitLab job can meet (JOB_SHELLS), and every
+static rule has negative controls (mutated copies of the real definition must
+be rejected). Pipeline shape is evaluated from the real workflow and job rules;
+the select job runs for real against synthetic git histories, and the unit
+shards are checked against a real collection. A real GitLab pipeline run is
+still required to prove runner, image, service, child-pipeline and auto-cancel
+behavior.
 """
 import copy
 import importlib.util
@@ -81,7 +75,7 @@ MASKS = (r'\|\|\s*(true|:|exit\s+0)\b', r';\s*(true|:)\s*$', r'\bset\s+\+e\b', r
 # Jobs run on the dev workspace image (ADR-0009 section 8) by the digest its pin
 # records, under the documented Quay role path (docs/deploy.md), and use its
 # installed environment (prepare_python.py --kit) and its Task and Helm
-# (scripts/devkit/link-tools.sh) instead of wheels and archives (GH#1118 F5).
+# (scripts/devkit/link-tools.sh) instead of wheels and archives.
 KIT_PIN = ROOT / 'scripts/tools/devkit-pin.txt'
 KIT_REPOSITORY = '$CI_APPROVED_REGISTRY/qdrant-pdf-rag-devkit'
 KIT_PYTHON = 'python3 scripts/prepare_python.py --kit --venv "$CI_PROJECT_DIR/.venv"'
@@ -185,8 +179,7 @@ def child_doc(doc, config):
 
 
 # GitLab 17.0 is the floor (the site's minor is not disclosed): a draft is read
-# from the title, as GitLab's own Gitlab::Regex.merge_request_draft reads it;
-# CI_MERGE_REQUEST_DRAFT (17.10) is never consulted.
+# from the title, as GitLab's own Gitlab::Regex.merge_request_draft reads it.
 MR = {'CI_PIPELINE_SOURCE': 'merge_request_event', 'CI_MERGE_REQUEST_IID': '3',
       'CI_MERGE_REQUEST_TITLE': 'Add a feature'}
 DRAFT_MR = {**MR, 'CI_MERGE_REQUEST_TITLE': 'Draft: Add a feature'}
@@ -197,13 +190,12 @@ READY_TITLES = ('Add a feature', 'Fix Draft: parsing', 'Drafts: retention', 'Dra
 TAG = {'CI_PIPELINE_SOURCE': 'push', 'CI_COMMIT_TAG': 'v1.2.3'}
 BRANCH = {'CI_PIPELINE_SOURCE': 'push', 'CI_COMMIT_BRANCH': 'feature'}
 CHILD = {'CI_PIPELINE_SOURCE': 'parent_pipeline', 'CI_COMMIT_BRANCH': 'feature'}
-# Doubt fails toward the gate: a ready title or no title. A 17.10 draft variable
-# alone moves nothing.
+# Doubt fails toward the gate: a ready title or no title.
 GATE_SCENARIOS = {'merge request': MR, 'tag': TAG,
                   'merge request without a title': {k: v for k, v in MR.items() if k != 'CI_MERGE_REQUEST_TITLE'},
                   'CI_MERGE_REQUEST_DRAFT true with a ready title': {**MR, 'CI_MERGE_REQUEST_DRAFT': 'true'},
                   **{f'merge request titled {t!r}': {**MR, 'CI_MERGE_REQUEST_TITLE': t} for t in READY_TITLES}}
-# Draft merge requests: every lane, no selection (#808), but on wip (ADR-0009 section 2).
+# Draft merge requests: every lane, no selection, but on wip (ADR-0009 section 2).
 DRAFT_SCENARIOS = {f'draft merge request titled {t!r}': {**MR, 'CI_MERGE_REQUEST_TITLE': t}
                    for t in DRAFT_TITLES}
 WIP_SCENARIOS = {
@@ -308,7 +300,7 @@ ABOVE_FLOOR = ('CI_MERGE_REQUEST_DRAFT',)
 
 
 def pipeline_violations(doc):
-    """Pipeline shape (GH#1118 F11): which jobs run where, on which runner tag."""
+    """Pipeline shape: which jobs run where, on which runner tag."""
     found = rule_shape_violations(doc)
     text = yaml.safe_dump(doc)
     found += [f'{name} needs GitLab above the 17.0 floor' for name in ABOVE_FLOOR if name in text]
@@ -851,7 +843,6 @@ def shell(request):
     ('true', '/usr/bin/dash', ('bash', 'dash')),
     # A GitHub runner without dash still collects the dash cases, which then fail.
     ('true', None, ('bash', 'dash')),
-    # The kit image (GitLab's unit lane): no dash and not GitHub, so bash only.
     (None, None, ('bash',)),
     ('', None, ('bash',)),
 ], ids=['dash-installed', 'github', 'github-without-dash', 'kit', 'github-empty'])
@@ -883,8 +874,7 @@ sh -c 'printf "inner=%s posix=%s\\n" "$(basename "$(readlink /proc/$$/exe)")" \\
 
 
 def test_job_steps_and_the_sh_they_start_run_under_the_selected_shell(tmp_path, shell):
-    # Guards the two-shell proof itself: the runner's bash keeps pipefail, the kit's
-    # `sh` is bash in POSIX mode, and the dash case is dash throughout.
+    # Guards the two-shell proof itself.
     proc = shell_run(tmp_path, shell, SHELL_PROBE, dict(os.environ), tmp_path)
     assert proc.returncode == 0, proc.stderr
     expected = {'bash': 'outer=bash pipefail=on\ninner=bash posix=on\n',
@@ -1020,13 +1010,13 @@ def test_junit_gate_uses_the_github_evidence_counting_rule():
         assert clean is (kind == 'clean'), kind
 
 
-# ---- pipeline shape: gate, wip and lane selection (#808, GH#1118 F11) -------
+# ---- pipeline shape: gate, wip and lane selection --------------------------
 
 @pytest.mark.parametrize('label', sorted(GATE_SCENARIOS))
 def test_merge_request_and_tag_pipelines_run_every_lane_directly_on_gate(label):
     run = pipeline(GITLAB, GATE_SCENARIOS[label])
     assert run is not None
-    assert run['jobs'] == REQUIRED_JOBS  # no selector, no child: #808 holds for the gate
+    assert run['jobs'] == REQUIRED_JOBS  # no selector, no child: the gate runs every lane
     assert run['variables'] == {'CI_RUNNER_TAG': 'gate'}
     assert GITLAB['default']['tags'] == ['$CI_RUNNER_TAG']
     assert resolve(GITLAB, 'test')['parallel'] == UNIT_SHARDS
@@ -1035,7 +1025,7 @@ def test_merge_request_and_tag_pipelines_run_every_lane_directly_on_gate(label):
 @pytest.mark.parametrize('label', sorted(DRAFT_SCENARIOS))
 def test_a_draft_merge_request_runs_every_lane_directly_on_wip(label):
     # Marking a merge request ready starts no new pipeline, so a draft pipeline
-    # may be the one a merge rests on: no selection (#808), but off the gate slot.
+    # may be the one a merge rests on: no selection, but off the gate slot.
     run = pipeline(GITLAB, DRAFT_SCENARIOS[label])
     assert run is not None
     assert run['jobs'] == REQUIRED_JOBS and not run['jobs'] & SELECTION_JOBS
@@ -1045,7 +1035,6 @@ def test_a_draft_merge_request_runs_every_lane_directly_on_wip(label):
 
 
 def test_only_a_draft_merge_request_leaves_the_gate():
-    # The 17.10 variable is never read: only the title moves a pipeline off the gate.
     assert pipeline(GITLAB, {**MR, 'CI_MERGE_REQUEST_DRAFT': 'true'})['variables'] == {'CI_RUNNER_TAG': 'gate'}
     assert pipeline(GITLAB, {**DRAFT_MR, 'CI_MERGE_REQUEST_DRAFT': 'false'})['variables'] == {
         'CI_RUNNER_TAG': 'wip'}
@@ -1214,8 +1203,7 @@ def unit_steps(line):
 
 
 def test_a_job_without_parallel_variables_cannot_pass_as_a_shard(tmp_path):
-    # Without GitLab's parallel variables the shard options are empty and the
-    # real plugin refuses them, so a job that lost `parallel` cannot pass as a shard.
+    # Without GitLab's parallel variables the shard options are empty; the real plugin refuses them.
     unset = UNIT_LINE.replace('$CI_NODE_INDEX', '').replace('$CI_NODE_TOTAL', '')
     env = {k: v for k, v in os.environ.items() if not k.startswith(('PYTEST_', 'CI_NODE_'))}
     proc = shell_run(tmp_path, 'bash', unit_steps(unset.replace('--junitxml=unit-junit.xml', '--collect-only')),
@@ -1306,7 +1294,7 @@ def pytest_collection_finish(session):
 
 
 def test_the_plugin_probe_names_installed_modules_and_reports_checkout_modules_by_path(tmp_path):
-    # #1388: an environment inside the checkout (a worktree's .venv) still installs
+    # An environment inside the checkout (a worktree's .venv) still installs
     # AnyIO, so it is named as on GitHub; a module that loads only because it sits
     # under the checkout (an editable install, a shadow) is still reported by path.
     (tmp_path / 'plugin_probe.py').write_text(PLUGIN_PROBE)
@@ -1337,7 +1325,6 @@ EXTRA_PLUGINS = {'extra plugin outside the checkout': ('extra_plugin', 'extra_pl
 
 @pytest.mark.parametrize('variant', ['job', 'autoload left on', 'AnyIO not loaded', *EXTRA_PLUGINS])
 def test_the_unit_job_loads_exactly_the_github_producer_plugins(tmp_path, shell, variant):
-    # GitHub's native unit evidence must record exactly this set (scripts/unit_evidence.py).
     assert f"record['plugins'] == {GITHUB_UNIT_PLUGINS!r}" in (ROOT / 'scripts/unit_evidence.py').read_text()
     (tmp_path / 'plugin_probe.py').write_text(PLUGIN_PROBE)
     line = UNIT_LINE.replace('--junitxml=unit-junit.xml', '--collect-only -p no:cacheprovider -p plugin_probe')
@@ -1382,7 +1369,7 @@ def test_the_unit_job_refuses_ambient_pytest_options_and_keeps_autoload_off(tmp_
         assert 'pytest-env autoload=1' in log.splitlines()
 
 
-# ---- release pipelines from immutable tags and approved-registry images (#808) --
+# ---- release pipelines from immutable tags and approved-registry images --------
 
 @pytest.mark.parametrize('env, passes', [
     ({}, True),                                                   # branch / MR pipeline
@@ -1426,7 +1413,7 @@ def test_documented_quay_roles_match_the_image_paths_load_sh_pushes():
     assert 'INTERNAL_REGISTRY' in deploy
 
 
-# ---- the dev kit job image (ADR-0009 section 8, GH#1118 F5) ------------------
+# ---- the dev kit job image (ADR-0009 section 8) ------------------
 
 def test_the_default_job_image_is_exactly_the_kit_pin():
     pin = KIT_PIN.read_text()
@@ -1472,7 +1459,6 @@ def test_python_jobs_run_only_on_the_kit_environment(tmp_path, shell, kit_presen
     if kit_present:
         assert log.read_text() == f'scripts/prepare_python.py --kit --venv {tmp_path}/.venv\n'
     else:
-        # Any other image fails before Python runs, with a fixed message naming the fix.
         assert log.read_text() == ''
         assert 'not the dev kit image' in proc.stderr and 'CI_PYTHON_IMAGE unset' in proc.stderr
 
@@ -1486,6 +1472,5 @@ def test_hygiene_refuses_the_retired_helm_archive_variable(tmp_path, shell, valu
     proc = shell_run(tmp_path, shell, step, env, tmp_path)
     assert (proc.returncode == 0) is passes, proc.stderr
     if not passes:
-        # A fixed message naming the replacement; the value itself is never echoed.
         assert 'CI_HELM_ARCHIVE is retired' in proc.stderr and 'link-tools.sh' in proc.stderr
         assert value not in proc.stderr

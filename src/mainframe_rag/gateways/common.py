@@ -1,11 +1,12 @@
-"""Shared runtime for the team-tool gateways (#1075 T2, ADR-0010).
+"""Shared runtime for the team-tool gateways (ADR-0010).
 
-Each gateway (Splunk #1077, GitLab #1078) declares its tools and handlers
-and gets, from this module:
+Each gateway (Splunk, GitLab) declares its tools and handlers and gets, from
+this module:
 
 - the MCP JSON-RPC subset of `mcp/server.py` (`initialize`, `ping`,
   `tools/list`, `tools/call`) as unary POSTs at `/mcp`, wrapped by
-  `GatewayAuthMiddleware` (only `/healthz` is exempt);
+  `GatewayAuthMiddleware`, or `ServiceBearerMiddleware` in bearer mode (only
+  `/healthz` is exempt);
 - strict argument validation against each tool's declared schema;
 - a per-user rate limit and concurrency cap, in memory (one replica);
 - every result sanitized, redacted, capped and framed as untrusted data;
@@ -70,8 +71,8 @@ HEALTH_PATH: Final = "/healthz"
 MCP_PATH: Final = "/mcp"
 _NAME_RE: Final = re.compile(r"[a-z][a-z0-9_]{0,63}")
 
-# Tool-level failures: fixed text, stable codes. A gateway adds its own codes
-# here in its PR (one table, so codes never collide or drift).
+# Tool-level failures: fixed text, stable codes. Every gateway's codes live in
+# this one table, so codes never collide or drift.
 ERRORS: Final[dict[str, str]] = {
     "invalid_arguments": "the tool arguments are not valid",
     "rate_limited": "too many tool calls; try again later",
@@ -83,10 +84,10 @@ ERRORS: Final[dict[str, str]] = {
     "upstream_too_large": "the backend answer is too large",
     "upstream_error": "the backend could not answer this request",
     "internal": "the tool failed",
-    # GitLab gateway (#1078)
+    # GitLab gateway
     "project_not_allowed": "the project is not available through this gateway",
     "binary_content": "the file is not text",
-    # Splunk gateway (#1077)
+    # Splunk gateway
     "upstream_protocol": "the backend did not answer in the expected protocol",
     "search_refused": "the backend refused or could not finish the search; try a narrower time range",
 }
@@ -191,14 +192,12 @@ def config_from_document(
     require_auth: bool = True,
     limit_defaults: Mapping[str, Any] | None = None,
 ) -> GatewayConfig:
-    """Validate a parsed configuration document for `gateway`. Unknown keys are
-    refused (a misspelt limit must not silently fall back to its default), and
-    an empty `allowed_groups` is refused (a gateway nobody may call is a
-    misconfiguration, not a safe default). With `require_auth=False` (a
-    gateway in bearer mode, ADR-0014) the `auth` section may be absent; when
-    present it is still validated. `limit_defaults` replaces `Limits`
-    defaults for the keys the document's `limits` section leaves out (per
-    key: a key the document sets always wins)."""
+    """Validate a parsed configuration document for `gateway`. Unknown keys
+    (a misspelt limit must not fall back to its default) and an empty
+    `allowed_groups` (a gateway nobody may call) are refused. With
+    `require_auth=False` (bearer mode, ADR-0014) `auth` may be absent but is
+    validated when present. `limit_defaults` replaces `Limits` defaults for
+    the keys the document's `limits` section leaves out."""
     if set(limit_defaults or {}) - _LIMIT_KEYS:
         raise ValueError("limit_defaults names an unknown limit")
     if not isinstance(doc, dict):
@@ -473,10 +472,8 @@ KEY_CARRY_CHARS: Final = 256
 
 def key_runs_on(before: str, line: str) -> bool:
     """Whether a clean_text match could start in `before` and run on into
-    `line`, the next line: `before` ends in a secret name and separator, an
-    authorization header name and separator, or an auth scheme word; or it
-    ends in a name and `line` is blank or opens with a separator. Only the
-    last KEY_CARRY_CHARS characters of `before` are read."""
+    `line`, the next line (the cases above). Only the last KEY_CARRY_CHARS
+    characters of `before` are read."""
     tail = before[-KEY_CARRY_CHARS:]
     if _KEY_SEP_END_RE.search(tail):
         return True
@@ -517,17 +514,15 @@ _KEY_MARKER_MAX: Final = 8 * 1024
 
 
 class PrivateKeySpans:
-    """Where private keys lie in a byte stream that is read once, in order,
-    through `feed`. `UpstreamClient.stream_tail` feeds every byte it reads,
-    including the ones it no longer keeps, so a kept tail that starts inside
-    a key can still be redacted although its BEGIN line was dropped.
+    """Where private keys lie in a byte stream read once, in order, through
+    `feed`. `UpstreamClient.stream_tail` feeds every byte it reads, the
+    dropped ones too, so a kept tail that starts inside a key is still redacted.
 
     A key runs from a BEGIN line to the next END line, or to the end of what
-    was read: the rule of clean_text's private-key pattern. An END line with
-    no open key is not a key. Markers are matched on the raw bytes, through
-    the escapes and characters cleaning removes. Only spans that reach into
-    the last `horizon` bytes are kept, and small feeds are scanned together,
-    so memory and time stay linear in the stream."""
+    was read (clean_text's private-key rule); an END line with no open key is
+    not a key. Markers are matched on raw bytes, through what cleaning
+    removes. Only spans reaching into the last `horizon` bytes are kept, and
+    small feeds are scanned together, so memory and time stay linear."""
 
     def __init__(self, horizon: int) -> None:
         if horizon <= 0:
@@ -756,8 +751,7 @@ def fit_text_tail(text: str, limits: Limits, *, prefix: str = "", suffix: str = 
     """The longest tail of `clean_text(text)` that starts at a line start (or
     is the whole text) and that `render_untrusted` keeps whole between
     `prefix` and `suffix`: lines are dropped from the start, never the end.
-    Escaping can grow the body, so the tail is searched against the framed,
-    escaped size. Returns the tail alone; a single line longer than the budget
+    Returns the tail alone; a single line longer than the budget
     gives an empty tail. `clean_text` is idempotent, so a caller may pass
     text it already cleaned."""
     text = clean_text(text)
@@ -839,10 +833,9 @@ class UserLimiter:
 
 
 def sub_hash(sub: str) -> str:
-    """A stable, non-reversible-by-reading label for a caller (TD5): the
-    first 16 hex digits of SHA-256 over a fixed prefix and `sub`. The decision
-    log maps it back to `sub`; it is not a secret against someone holding the
-    list of users."""
+    """A stable caller label (ADR-0010 TD5): the first 16 hex digits of
+    SHA-256 over a fixed prefix and `sub`. Not a secret against someone
+    holding the list of users."""
     return hashlib.sha256(b"mainframe-rag-gateway-sub\x00" + sub.encode("utf-8")).hexdigest()[:16]
 
 
@@ -992,13 +985,13 @@ class UpstreamClient:
         headers: Mapping[str, str] | None = None,
         max_bytes: int | None = None,
     ) -> UpstreamResponse:
-        """One backend call. `max_bytes` lowers or raises the body cap for this
-        call only (a GitLab job log); the default is the client's cap."""
+        """One backend call. `max_bytes` overrides the client's body cap for
+        this call only."""
         cap = self._max_bytes if max_bytes is None else max_bytes
         if cap <= 0:
             raise ValueError("max_bytes must be positive")
         if method not in self._methods:
-            raise RuntimeError("this gateway does not allow that method")  # programming error
+            raise RuntimeError("this gateway does not allow that method")
         url = self._url(path)
         try:
             async with self._client.stream(
@@ -1050,7 +1043,7 @@ class UpstreamClient:
         if cap <= 0 or not deadline_s > 0:
             raise ValueError("max_bytes and deadline_s must be positive")
         if method not in self._methods:
-            raise RuntimeError("this gateway does not allow that method")  # programming error
+            raise RuntimeError("this gateway does not allow that method")
         url = self._url(path)
         body = bytearray()
         deadline = asyncio.get_running_loop().time() + deadline_s
@@ -1073,7 +1066,7 @@ class UpstreamClient:
                         if len(body) > cap:
                             raise GatewayError("upstream_too_large")
                         if until(content_type, chunk):
-                            break  # the caller has what it needs: stop reading
+                            break
         except TimeoutError:
             raise GatewayError("upstream_timeout") from None
         except httpx2.TimeoutException:
@@ -1099,8 +1092,7 @@ class UpstreamClient:
         `max_read_bytes` or `deadline_s` seconds, whichever comes first,
         and what was read is returned with `complete=False`; so is a body that
         stops arriving (the deadline, or a read timeout, after the status).
-        Memory holds the tail plus one chunk; the call asks for identity
-        encoding, so a chunk is its wire size. Statuses map as in `request`;
+        Memory holds the tail plus one chunk. Statuses map as in `request`;
         no answer by the deadline is `upstream_timeout`, and any other
         transport failure mid-body keeps its fixed code (never a partial).
         `observe` is called with every byte read, in order, the dropped ones
@@ -1108,7 +1100,7 @@ class UpstreamClient:
         if keep_bytes <= 0 or max_read_bytes <= 0 or not deadline_s > 0:
             raise ValueError("keep_bytes, max_read_bytes and deadline_s must be positive")
         if method not in self._methods:
-            raise RuntimeError("this gateway does not allow that method")  # programming error
+            raise RuntimeError("this gateway does not allow that method")
         url = self._url(path)
         tail = bytearray()
         total = 0
@@ -1207,7 +1199,8 @@ async def _read_body(receive: Receive, cap: int) -> bytes | None:
 
 
 class GatewayApp:
-    """The inner ASGI app (always mounted behind `GatewayAuthMiddleware`)."""
+    """The inner ASGI app (always mounted behind a caller check, see
+    `create_gateway_app`)."""
 
     def __init__(
         self,
@@ -1420,7 +1413,7 @@ _CLIENT_LOGGERS: Final = ("httpx", "httpx2", "httpcore")
 
 def configure_gateway_logging() -> None:
     """The repository JSON log at INFO (the decision log is INFO), with the
-    HTTP client loggers raised to WARNING so no tool argument is ever logged."""
+    HTTP client loggers at WARNING."""
     from mainframe_rag.logs import configure_logging
 
     configure_logging("info")
@@ -1429,8 +1422,8 @@ def configure_gateway_logging() -> None:
 
 
 def serve(app: Any, *, host: str = "0.0.0.0", port: int = 8080) -> None:
-    """Run a gateway under uvicorn with the repository JSON log at INFO (the
-    decision log is INFO) and no access log (one line per call is ours)."""
+    """Run a gateway under uvicorn with `configure_gateway_logging` and no
+    access log (one line per call is ours)."""
     import uvicorn
 
     configure_gateway_logging()

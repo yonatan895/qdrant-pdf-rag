@@ -1,4 +1,4 @@
-"""Deterministic test selection for local verification (#796 G4/G5)."""
+"""Deterministic test selection for local verification."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -99,10 +99,10 @@ def repo_graph():
 
 
 @pytest.mark.parametrize('changed, required', [
-    # #793: Colab lock PID plus the Taskfile contract test fix.
+    # A Colab lock change with its Taskfile contract test.
     (['scripts/colab.py', 'tests/test_colab.py', 'tests/test_taskfile_contracts.py', 'docs/colab-playground.md'],
      {'tests/test_colab.py', 'tests/test_taskfile_contracts.py'}),
-    # #784: structured decline in the answer parser.
+    # An answer-parser change (structured decline).
     (['src/mainframe_rag/agent/answer.py'], {'tests/test_agent_api.py', 'tests/test_eval_answers.py'}),
 ])
 def test_real_session_diffs_select_their_owning_suites(repo_graph, changed, required):

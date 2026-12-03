@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bounded, standard-library Colab inference supervisor for issue #706.
+"""Bounded, standard-library Colab inference supervisor.
 
 Executed as notebook source: configuration comes from RAG_COLAB_PROFILE, never
 __file__ or notebook argv. CPU transport installs nothing. GPU bootstrap requires
@@ -1209,11 +1209,9 @@ class RemoteRuntime:
             raise RuntimeError("reranker argv weakened the reference score configuration")
 
     def reasoning_reference(self, servers: list) -> str:
-        """The reasoning model this profile may launch. Without recorded
-        inputs it is the fixed reference. With them (#1195, part of the
-        prepared and approved manifest) the uploaded profile owner must
-        rebuild exactly these servers from the inputs, so no argv other than
-        the one it produces for them is accepted."""
+        """The reasoning model this profile may launch: the fixed reference, or,
+        with recorded inputs (part of the approved manifest), exactly the argv
+        the uploaded profile owner rebuilds from them."""
         inputs = self.profile.get("reasoning_inputs")
         if inputs is None:
             return "Qwen/Qwen3.8-27B"
@@ -1259,7 +1257,7 @@ class RemoteRuntime:
             raise RuntimeError("unsupported inference Python/CUDA reference")
         servers = self.profile.get("servers", [])
         if name in RERANK_REFERENCES:
-            # #862 retrieval-only profiles: no reasoning server; the reranker
+            # Retrieval-only profiles: no reasoning server; the reranker
             # takes the first model slot so the :8000/:8001 transport holds.
             expected = (("embed", "Qwen/Qwen3-Embedding-8B", 8001, "embedding"),
                         ("rerank", RERANK_REFERENCES[name], 8000, "reranker"))
@@ -1299,7 +1297,6 @@ class RemoteRuntime:
             self.tick()
             if self.gpu:
                 if self.admission is None:
-                    # Uploaded portable owner; deliberately no app dependency.
                     from colab_profiles import admit
                     self.admission = admit
                 self.admission(self.profile, self.report["initial_resources"])

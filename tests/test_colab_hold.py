@@ -1,4 +1,4 @@
-"""Sandbox hold workload (#742): clean, bounded end conditions; no Colab calls."""
+"""Sandbox hold workload: clean, bounded end conditions; no Colab calls."""
 from __future__ import annotations
 
 import subprocess

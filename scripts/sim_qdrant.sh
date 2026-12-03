@@ -1,5 +1,5 @@
 #!/bin/sh
-# Pinned sim-Qdrant lifecycle owner (issue #402 B3): the fixed name/port/pin
+# Pinned sim-Qdrant lifecycle owner: the fixed name/port/pin
 # contract shared by `task local:qdrant:up|down` and scripts/run_local_stack.sh.
 # Directly callable and runner-free (helpers never invoke a task runner, so no
 # script -> Task -> script cycle is possible):
@@ -8,7 +8,7 @@
 # an explicit empty value fails closed here with a clear message (Make leaves
 # it to a cryptic docker error; recorded in docs/task-runner.md). PY selects
 # the interpreter for scripts/qdrant_pin.py (default python3, stdlib-only).
-# SIM_QDRANT_VOLUME (opt-in, env-only; #742) names a Docker volume mounted at
+# SIM_QDRANT_VOLUME (opt-in, env-only) names a Docker volume mounted at
 # /qdrant/storage so data survives `down`/`up`; unset keeps the ephemeral default.
 set -eu
 

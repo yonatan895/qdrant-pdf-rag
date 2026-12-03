@@ -1,9 +1,7 @@
-"""scripts/airgap/bootstrap.sh sneakernet extraction and setup tests (issue #15).
+"""scripts/airgap/bootstrap.sh sneakernet extraction and setup tests.
 
-Tests bootstrap.sh against a mock sneakernet extraction directory:
-- Missing SHA256SUMS fails closed.
-- Checksum mismatch fails closed.
-- Successful verification clones the bundle, populates dist/, and initializes airgap.env.
+A signed mock extraction directory: missing or mismatched checksums fail
+closed; a verified bundle is cloned, dist/ populated and airgap.env initialized.
 """
 
 import importlib.util
@@ -34,12 +32,10 @@ def _sha256(data: bytes) -> str:
 
 @pytest.fixture
 def bundle_dir(tmp_path):
-    # Create mock bundle directory simulating extracted sneakernet tarball
     extract_dir = tmp_path / "extracted"
     extract_dir.mkdir()
     shutil.copy(REPO / "scripts" / "airgap" / "bootstrap.sh", extract_dir / "bootstrap.sh")
 
-    # Create a real git repo and make a bundle from it
     src_repo = tmp_path / "src_repo"
     src_repo.mkdir()
     subprocess.run(["git", "init", "-b", "main"], cwd=src_repo, check=True, capture_output=True)
@@ -55,7 +51,6 @@ def bundle_dir(tmp_path):
 
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=src_repo, text=True).strip()
 
-    # Add mock image files
     gen_sign_keypair(extract_dir)
     subprocess.run(
         ["openssl", "pkey", "-in", str(extract_dir / "signing.key"),
@@ -104,7 +99,7 @@ def _drop_member(bundle_dir):
     (lambda bundle: (bundle / "SHA256SUMS").write_text(
         (bundle / "SHA256SUMS").read_text() + "0" * 64 + "  injected\n"),
      "signature verification failed", False),
-    # A validly signed bundle that omits a required member is not accepted (#376).
+    # A validly signed bundle that omits a required member is not accepted.
     (_drop_member, "exactly the required bundle members", False),
     (lambda bundle: None, "does not match SNEAKERNET_TRUSTED_PUB", True),
 ], ids=["missing-sums", "corrupt-member", "injected-sums-line", "omitted-notice-member",
@@ -193,12 +188,10 @@ def test_signed_handoff_executes_workflow_with_shipped_model_modes(bundle_dir):
     ("airgap-rehearsal", "Fresh published-bundle bootstrap"),
 ])
 def test_live_lane_bootstrap_exports_the_release_trust_anchor(bundle_dir, job, step_name):
-    """#1118 F1: the live bundle lanes run validate/load/deploy/ingest outside
-    dry-run, so their bootstrap step keeps the packing job's public key (which
-    the bundle artifact carries beside the tarball) outside the unpack
-    directory and exports it for every later step. Executed as written: the
-    exported anchor makes the real guard pass in the bootstrapped checkout,
-    and a foreign key in the artifact stops bootstrap before any clone."""
+    """The live bundle lanes keep the packing job's public key outside the
+    unpack directory and export it for every later step: the real guard then
+    passes in the bootstrapped checkout, and a foreign key in the artifact
+    stops bootstrap before any clone."""
     import yaml
 
     workflow = yaml.safe_load((REPO / ".github/workflows/e2e.yml").read_text())
@@ -290,7 +283,7 @@ def test_bootstrap_actual_runner_without_build_or_app_tools_and_rerun(bundle_dir
     assert len(list(dist_dir.glob("app-agent-*.tar"))) == 1
     assert (dist_dir / "oauth-proxy-image.tar").is_file()
     assert (dist_dir / "THIRD-PARTY-NOTICES.txt").read_bytes() == b"notices\n"
-    # GH#1174: the signed reference docs member is unpacked beside it, readable without tools.
+    # The signed reference docs member is unpacked beside it, readable without tools.
     docs = dist_dir / "reference-docs"
     assert (docs / "sets/demo/docs/guide.md").read_bytes() == b"# Demo guide\n"
     assert sorted(p.relative_to(docs).as_posix() for p in docs.rglob("*") if p.is_file()) == [
@@ -378,7 +371,7 @@ def test_bootstrap_refuses_modified_installer(bundle_dir):
 def test_bootstrap_refuses_a_hidden_edit_then_rerun_passes(bundle_dir, hidden):
     """Equal HEAD with any tracked edit — staged, or invisible behind an index
     flag — is not the signed release: refuse before copying artifacts, never
-    touch the operator's work, and pass again once it is reverted (issue #414)."""
+    touch the operator's work, and pass again once it is reverted."""
     assert _bootstrap(bundle_dir).returncode == 0
     workspace = bundle_dir / "operator workspace"
     (workspace / "airgap.env").write_text("INTERNAL_REGISTRY=untracked-operator-file\n")
@@ -415,8 +408,8 @@ def test_bootstrapped_workspace_passes_then_refuses_in_the_real_guard(bundle_dir
     """The dist/ chain bootstrap leaves is exactly what the downstream guard
     verifies (real signature, real clone): pass when clean, refuse once the
     committed MANIFEST is altered or a tracked edit hides behind an index
-    flag (issue #414). The anchor is the packer's public key, derived from its
-    private key outside the bundle (#1118 F1)."""
+    flag. The anchor is the packer's public key, derived from its private key
+    outside the bundle."""
     assert _bootstrap(bundle_dir).returncode == 0
     workspace = bundle_dir / "operator workspace"
     anchor = bundle_dir.parent / "trusted-release-signing.pub"
@@ -486,7 +479,7 @@ def test_bootstrap_approved_upgrade_requires_explicit_checkout_preserves_operato
     assert probe.stdout == "offline-task-ok"
 
 
-# --- Issue #414: interrupted / failed artifact staging ---------------------------------------
+# --- interrupted / failed artifact staging ---------------------------------------------------
 
 STAGING_DIRNAME = ".bootstrap-staging"
 
@@ -558,7 +551,7 @@ def _dist_matches_bundle(bundle_dir, workspace):
 @pytest.mark.parametrize("mode", ["kill", "corrupt"])
 def test_bootstrap_failed_copy_leaves_existing_dist_and_env_untouched(bundle_dir, mode):
     """A failed, killed or silently corrupting artifact copy must not alter a
-    previously accepted dist/ or the operator's airgap.env (issue #414)."""
+    previously accepted dist/ or the operator's airgap.env."""
     assert _bootstrap(bundle_dir).returncode == 0
     workspace = bundle_dir / "operator workspace"
     (workspace / "airgap.env").write_text("INTERNAL_REGISTRY=operator-kept\n")
@@ -592,7 +585,7 @@ def test_bootstrap_failed_copy_leaves_existing_dist_and_env_untouched(bundle_dir
 def test_bootstrap_killed_first_run_never_leaves_accepted_bundle(bundle_dir, tool, member):
     """First run, process dies mid-staging or mid-commit: dist/ must not look
     like an accepted bundle (no MANIFEST/checksum list), a rerun is refused with
-    a fixed message until the leftover is removed, then completes (issue #414)."""
+    a fixed message until the leftover is removed, then completes."""
     killed = _bootstrap(bundle_dir, _fault_env(bundle_dir, tool, member, "kill"))
     assert killed.returncode != 0
     workspace = bundle_dir / "operator workspace"
@@ -674,7 +667,7 @@ def _replace_docs(bundle_dir, data):
      "a file does not match FILES.sha256"),
 ], ids=["dotdot", "outside-top", "symlink", "unlisted-file", "changed-file"])
 def test_bootstrap_refuses_an_unsafe_reference_docs_member_and_keeps_the_previous_docs(bundle_dir, member, needle):
-    """GH#1174: the member is signed, yet it is still untrusted: an escaping, linked,
+    """The member is signed, yet it is still untrusted: an escaping, linked,
     unlisted or altered entry is refused, nothing lands outside the staging directory,
     and the previous release's docs stay in place."""
     first = _bootstrap(bundle_dir)
@@ -722,11 +715,10 @@ def _builder_name_rule():
 
 
 def test_bootstrap_accepts_exactly_the_names_the_reference_docs_builder_accepts(bundle_dir):
-    """#1179 review P1: one name rule for both sides. Every character the pack-time
-    builder accepts in a path component unpacks and verifies at the site (step 5 lists
-    names under `LC_ALL=C`, which escapes anything else with a backslash), and each
-    class the builder refuses is refused by bootstrap too, so pack never ships a
-    signed member the site then rejects."""
+    """One name rule for both sides: every character the pack-time builder
+    accepts in a path component unpacks and verifies at the site (step 5 lists
+    names under `LC_ALL=C`, which backslash-escapes anything else), and every
+    class the builder refuses bootstrap refuses too."""
     rule = _builder_name_rule()
     accepted = [chr(c) for c in range(0x110) if c != ord("/") and rule.match(f"x{chr(c)}x")]
     assert accepted == [chr(c) for c in range(0x20, 0x7F) if chr(c) not in "/\\"]
@@ -748,7 +740,7 @@ def test_bootstrap_accepts_exactly_the_names_the_reference_docs_builder_accepts(
         assert "FAIL: reference docs: the member holds a path outside reference-docs/" in result.stderr
 
 
-# --- #1118 F2: the anchor for the declared origin (inline twin) -------------
+# --- the anchor for the declared origin (inline twin, ADR-0009 §1) ----------
 
 def _pub_of(key, out):
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -808,7 +800,7 @@ def _anchors(bundle_dir):
     ("origin-twice", "MANIFEST.txt must declare exactly one release origin"),
 ])
 def test_bootstrap_with_an_anchor_binds_the_bundled_key_to_the_declared_origin(bundle_dir, case, needle):
-    """#1118 F2: with either anchor set, bootstrap accepts only the anchor for
+    """With either anchor set, bootstrap accepts only the anchor for
     the origin the authenticated MANIFEST declares. Each refusal happens
     before any clone, names variables only, and the next ordinary run (the
     bundle signed by its origin's key, both anchors set) bootstraps."""
@@ -823,7 +815,7 @@ def test_bootstrap_with_an_anchor_binds_the_bundled_key_to_the_declared_origin(b
         env.pop("SNEAKERNET_TRUSTED_PUB")
     elif case == "same-key-both-roles":
         env["SNEAKERNET_GAP_TRUSTED_PUB"] = env["SNEAKERNET_TRUSTED_PUB"]
-    elif case == "gap-key-in-both-roles":  # #1180 N1's counterexample, refused like import step 1
+    elif case == "gap-key-in-both-roles":  # refused like import step 1 (ADR-0009 §4)
         _repack(bundle_dir, key=gap_release_key())
         env["SNEAKERNET_TRUSTED_PUB"] = env["SNEAKERNET_GAP_TRUSTED_PUB"]
     elif case == "same-key-der-encoded":  # key identity, as common.sh and devkit/install.sh compare it
@@ -857,7 +849,7 @@ def test_bootstrap_with_an_anchor_binds_the_bundled_key_to_the_declared_origin(b
 
 
 def test_bootstrap_with_both_anchors_accepts_a_gap_release_signed_by_the_gap_key(bundle_dir):
-    """#1118 F2: a gap release (origin: gap, gap key) bootstraps with both
+    """A gap release (origin: gap, gap key) bootstraps with both
     anchors exported, and the upstream anchor alone cannot vouch for it."""
     from tests.helpers_airgap import gap_release_key
 
@@ -872,9 +864,8 @@ def test_bootstrap_with_both_anchors_accepts_a_gap_release_signed_by_the_gap_key
 
 
 def test_bootstrap_without_an_anchor_never_reads_the_origin(bundle_dir):
-    """#1118 F2: with no anchor set bootstrap behaves as before (TOFU; the
-    anchor stays optional here): a bundle without an origin line bootstraps
-    with output identical to one that declares origin: upstream."""
+    """With no anchor set bootstrap is trust-on-first-use: a bundle without an
+    origin line bootstraps with output identical to one declaring origin: upstream."""
     twin = bundle_dir.parent / "twin" / "extracted"
     shutil.copytree(bundle_dir, twin)
     _repack(twin, origin=None)
@@ -890,7 +881,7 @@ def test_bootstrap_without_an_anchor_never_reads_the_origin(bundle_dir):
 
 @pytest.mark.parametrize("anchored", [True, False], ids=["anchors-set", "no-anchor"])
 def test_bootstrap_refuses_a_flipped_origin_before_reading_it(bundle_dir, anchored):
-    """#1118 F2: an origin line edited after signing never selects an anchor:
+    """An origin line edited after signing never selects an anchor:
     with anchors set the MANIFEST's own signed checksum entry refuses it, and
     without them the member checksums do; no message claims an origin."""
     env = {**_offline_env(bundle_dir), **(_anchors(bundle_dir) if anchored else {})}
@@ -907,7 +898,7 @@ def test_bootstrap_refuses_a_flipped_origin_before_reading_it(bundle_dir, anchor
 
 
 def test_bootstrap_refuses_gap_bundle_without_gap_anchor_even_when_no_anchors_set(bundle_dir):
-    """GH#1207 Rev 2 §3e: unlike upstream bundles, origin: gap is NEVER TOFU."""
+    """Unlike upstream bundles, origin: gap is never trust-on-first-use (ADR-0009 §5)."""
     from tests.helpers_airgap import gap_release_key
 
     _repack(bundle_dir, origin="gap", key=gap_release_key())
@@ -927,7 +918,7 @@ def test_bootstrap_refuses_gap_bundle_without_gap_anchor_even_when_no_anchors_se
     ("gap", "gap_issue: GL#99\n", None, "declares origin: gap but is missing or has malformed gap metadata"),
 ])
 def test_bootstrap_enforces_manifest_gap_field_consistency(bundle_dir, origin, extra_line, drop_prefix, needle):
-    """GH#1207 Rev 2 §3e: upstream bundles must carry no gap_* fields; gap bundles must carry all four once."""
+    """Upstream bundles carry no gap_* fields; gap bundles carry all four, once each (ADR-0009 §5)."""
     from tests.helpers_airgap import gap_release_key
 
     _repack(bundle_dir, origin=origin, key=gap_release_key() if origin == "gap" else None)

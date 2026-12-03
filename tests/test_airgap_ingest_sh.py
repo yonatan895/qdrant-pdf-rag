@@ -1,8 +1,7 @@
-"""scripts/airgap/ingest.sh fail-close and operability tests (issue #15).
+"""scripts/airgap/ingest.sh fail-close and operability tests.
 
-Hermetic tests: tests dry-run rendering of the prod ingest Job manifest,
-NFS storage refusal, INGEST_WORKERS, contextual embed placeholders,
-PULL_SECRET wiring, and strategic merge patches without a cluster.
+Hermetic: dry-run rendering of the production ingest Job, NFS storage refusal,
+sizing, PULL_SECRET wiring and patches, with real Helm and stubbed cluster calls.
 """
 
 import contextlib
@@ -117,7 +116,7 @@ def test_ingest_dryrun_renders_clean_manifest(ingest_tree):
     assert rendered_container(rendered, "ingest")["args"] == [
         "--src", "/corpus", "--progress", "/work/inventory.jsonl",
     ]
-    assert "INGEST_ALIAS_PUBLISH" not in rendered_env(rendered, "ingest")  # retired (#360)
+    assert "INGEST_ALIAS_PUBLISH" not in rendered_env(rendered, "ingest")  # retired key
     assert '"--reingest"' not in rendered
     assert '"--retire-doc"' not in rendered
     assert re.search(r'(?m)^\s*value: "false"$', rendered)
@@ -125,7 +124,7 @@ def test_ingest_dryrun_renders_clean_manifest(ingest_tree):
     assert "value: mainframe-rag-ingest" in rendered
     assert "imagePullSecrets: []" in rendered
     assert "name: custom-registry-secret" not in rendered
-    # Qdrant writer key plus the OpenObserve OTLP auth header (bundled backend, #957).
+    # Qdrant writer key plus the OpenObserve OTLP auth header (bundled backend).
     assert rendered.count("secretKeyRef") == 2
     assert "name: openobserve-credentials" in rendered
     assert "EMBED_API_KEY" not in rendered
@@ -137,7 +136,7 @@ def test_ingest_dryrun_renders_clean_manifest(ingest_tree):
     assert "Gateway keys off" in r.stdout
 
 
-# --- #1014: CI-rehearsal overrides never reach the release path -------------
+# --- CI-rehearsal overrides never reach the release path --------------------
 
 PATCHING_KUBECTL = f"""#!{__import__("sys").executable}
 import json, sys, yaml
@@ -234,7 +233,7 @@ def test_hostile_patch_is_refused_after_the_patch_is_applied(ingest_tree, patch)
 
 @pytest.mark.parametrize("value", ["true", "yes", "TRUE"])
 def test_ingest_dryrun_spellings_never_apply_or_delete(ingest_tree, value):
-    """#1015: the natural spelling of a preview must not mutate the cluster."""
+    """The natural spelling of a preview must not mutate the cluster."""
     r = _run_ingest(ingest_tree, ("AIRGAP_DRYRUN", value))
     assert r.returncode == 0, r.stderr
     log = ingest_tree[1].read_text() if ingest_tree[1].exists() else ""
@@ -385,13 +384,13 @@ elif 'pods' in a:
             for pid in children:
                 assert not Path(f"/proc/{pid}").exists(), f"owned observer {pid} survived"
         finally:
-            # Bounded harness cleanup also contains failures against the old code.
+            # Kill the group even when an assertion fails, so a regression leaks no children.
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(proc.pid, signal.SIGKILL)
             proc.communicate(timeout=5)
 
 
-# --- #1378: a ResourceQuota refusal stops the wait instead of the timeout --
+# --- a ResourceQuota refusal stops the wait instead of the timeout --
 
 QUOTA_STUB = """#!/usr/bin/env python3
 import os,sys,time
@@ -489,7 +488,7 @@ def test_ingest_quota_refusal_fails_fast_with_fixed_message(ingest_tree, request
     deletes = [line for line in operations.splitlines() if "delete job ingest" in line]
     assert len(deletes) == 2  # the pre-apply replacement, then the refused Job
     assert "--cascade=foreground" in deletes[1]
-    assert "--request-timeout=30s" in deletes[1]  # a stalled API request is bounded (review B1)
+    assert "--request-timeout=30s" in deletes[1]  # a stalled API request is bounded
     pid = int((tree / "wait-pid").read_text())
     assert not Path(f"/proc/{pid}").exists(), f"owned wait child {pid} survived"
     assert not (tree / "dist" / "ingest-quota-refused").exists()
@@ -498,7 +497,7 @@ def test_ingest_quota_refusal_fails_fast_with_fixed_message(ingest_tree, request
 @pytest.mark.parametrize("case", [
     pytest.param({'EVENT_UID': 'uid-old', 'WAIT_FOR': 'events-checked'}, id='stale-event-of-replaced-job'),
     pytest.param({'JOB_STATUS': '1   {}', 'WAIT_FOR': 'status-checked'}, id='pod-created-after-refusal'),
-    # The Job's counters lag: a pod exists before .status.active counts it (review F1).
+    # The Job's counters lag: a pod exists before .status.active counts it.
     pytest.param({'POD_LIST': 'pod/ingest-7q2xk', 'WAIT_FOR': 'pods-checked'}, id='pod-listed-before-counters'),
     # A finished pod waits in uncountedTerminatedPods before succeeded/failed rise.
     pytest.param({'JOB_STATUS': '   {"succeeded":["uid-pod"]}', 'WAIT_FOR': 'status-checked'},
@@ -529,7 +528,7 @@ def test_ingest_quota_refusal_delete_failure_still_fails_with_instruction(ingest
 
 @pytest.mark.parametrize(("cancel_signal", "to_group", "exit_code"), [("SIGTERM", False, 143), ("SIGINT", True, 130)])
 def test_ingest_refused_job_delete_stays_interruptible(ingest_tree, cancel_signal, to_group, exit_code):
-    """Review B1: the observers' cleanup ignores TERM/INT; the delete must not."""
+    """The observers' cleanup ignores TERM/INT; the delete must not."""
     import os
     import signal
     import subprocess
@@ -578,7 +577,7 @@ def test_ingest_quota_check_is_off_without_the_job_uid(ingest_tree):
     assert "did not complete successfully" in result.stderr
     operations = (tree / "operations").read_text()
     assert " events --field-selector" not in operations
-    # A timeout may leave a running ingest: the generic failure path never deletes (review N1).
+    # A timeout may leave a running ingest: the generic failure path never deletes.
     assert sum("delete job ingest" in line for line in operations.splitlines()) == 1
 
 
@@ -607,7 +606,7 @@ def test_invalid_configuration_fails_closed(ingest_tree, extra_env, exit_code, m
         assert message in result.stderr
 
 
-# ------------------------------------------------------- Qdrant least privilege (#366)
+# ------------------------------------------------------- Qdrant least privilege
 
 def _ingest_qdrant_block(rendered):
     lines = rendered.splitlines()
@@ -660,7 +659,7 @@ def test_ingest_retire_docs_rendered_with_alias_publish(ingest_tree):
 
 @pytest.mark.parametrize("with_retire", [True, False])
 def test_ingest_authorize_from_catalog_renders_only_with_retire_docs(ingest_tree, with_retire):
-    """Issue #1005 (option B): the launcher maps INGEST_AUTHORIZE_FROM_CATALOG
+    """The launcher maps INGEST_AUTHORIZE_FROM_CATALOG
     end to end into the production Job; without INGEST_RETIRE_DOCS it refuses
     before rendering."""
     extra = [("INGEST_ALIAS_PUBLISH", "true"), ("INGEST_AUTHORIZE_FROM_CATALOG", "true")]
@@ -681,7 +680,7 @@ def test_ingest_authorize_from_catalog_renders_only_with_retire_docs(ingest_tree
 
 @pytest.mark.parametrize("with_retire", [True, False])
 def test_ingest_authorize_from_catalog_from_airgap_env_file_only(ingest_tree, with_retire):
-    """Issue #1284 regression: setting INGEST_AUTHORIZE_FROM_CATALOG only inside
+    """Setting INGEST_AUTHORIZE_FROM_CATALOG only inside
     airgap.env (without exporting it in the caller process environment) must
     still reach map_values.py and render --authorize-from-catalog (or fail
     closed without INGEST_RETIRE_DOCS)."""
@@ -705,11 +704,9 @@ def test_ingest_authorize_from_catalog_from_airgap_env_file_only(ingest_tree, wi
 
 
 def test_ingest_retire_docs_preserves_interior_spaces_in_product_label(ingest_tree):
-    """Issue #391 Q419-I1: operator inputs with interior spaces (e.g. from
-    normalize_label on product names) must not be fragmented by word splitting.
-    Leading and trailing whitespace per entry is stripped, while interior spaces
-    are preserved lossless into Job args and validate cleanly against backend
-    retirement planning."""
+    """Interior spaces in INGEST_RETIRE_DOCS entries (e.g. normalized product
+    labels) survive word splitting into Job args; per-entry leading and trailing
+    whitespace is stripped, and the args validate against retirement planning."""
     import yaml
 
     from mainframe_rag.ingest.identity import source_rev_key
@@ -719,7 +716,6 @@ def test_ingest_retire_docs_preserves_interior_spaces_in_product_label(ingest_tr
     rev = source_rev_key("IBM", "z/OS communications server", "3.1", "a" * 64)
     assert "z/os communications server" in rev
 
-    # Test padded entries separated by comma
     retire_input = f"  SA23-1380-09@{rev}  ,  SA22-0000-00  "
     r = _run_ingest(ingest_tree, ('INGEST_ALIAS_PUBLISH', 'true'), ('INGEST_RETIRE_DOCS', retire_input))
     assert r.returncode == 0, r.stderr
@@ -730,11 +726,10 @@ def test_ingest_retire_docs_preserves_interior_spaces_in_product_label(ingest_tr
     container = parsed["spec"]["template"]["spec"]["containers"][0]
     args = container["args"]
 
-    # Extract all --retire-doc values from container args
     retire_args = [args[i + 1] for i, arg in enumerate(args) if arg == '--retire-doc' and i + 1 < len(args)]
     assert retire_args == [f"SA23-1380-09@{rev}", "SA22-0000-00"]
 
-    # Verify backend retirement planner accepts the exact parsed args against inventory
+    # The backend retirement planner accepts exactly the parsed args.
     inv = {
         "/corpus/doc1.pdf": InventoryRecord(
             path="/corpus/doc1.pdf",
@@ -762,7 +757,7 @@ def test_ingest_retire_docs_preserves_interior_spaces_in_product_label(ingest_tr
 
 
 def test_ingest_collection_policy_absent_fails_closed(ingest_tree):
-    """Issue #360: the production path requires a complete policy tuple.
+    """The production path requires a complete policy tuple.
     A tree without the checked-in preset and without explicit selection
     must refuse before rendering — no silent 1/1/1 downgrade."""
     r = _run_ingest(ingest_tree, policy=None)
@@ -829,9 +824,9 @@ def test_production_preset_is_the_owner_decision():
 
 
 def test_ingest_follows_the_agent_tracing_decision(ingest_tree):
-    # #956: the Job follows the same tracing decision as the agent (bundled
+    # The Job follows the same tracing decision as the agent (bundled
     # OpenObserve unless an endpoint is given). The retired JAEGER_ENABLED
-    # switch is refused instead (#1070).
+    # switch is refused instead.
     r = _run_ingest(ingest_tree)
     assert r.returncode == 0, r.stderr
     rendered = (ingest_tree[0] / "dist" / "ingest-rendered.yaml").read_text()
@@ -847,9 +842,8 @@ def test_ingest_pull_secret_wired_when_set(ingest_tree):
     assert r.returncode == 0, r.stderr
     rendered = (ingest_tree[0] / "dist" / "ingest-rendered.yaml").read_text()
     assert "name: custom-registry-secret" in rendered
-    # The wired item must stay inside the pod-spec mapping: a fixed 2-space
-    # insert broke out of it and kubectl rejected the manifest
-    # ("did not find expected key" in the Kind rehearsal).
+    # The wired item must stay inside the pod-spec mapping: a fixed-indent insert
+    # escapes it and kubectl rejects the manifest ("did not find expected key").
     assert_pull_secret_wired(rendered, "custom-registry-secret")
 
 
@@ -951,7 +945,7 @@ def test_shared_gateway_ingest_and_context_refs(ingest_tree, via_task):
         assert entries[key]["valueFrom"]["secretKeyRef"] == {"name": "shared", "key": "api-key"}
 
 
-# ------------------------------------------------- registry image identity (#272)
+# ------------------------------------------------- registry image identity
 
 INGEST_REF = f"reg.internal:5000/qdrant-pdf-rag-ingest:{IMAGE_SHA}"
 INGEST_CONFIG = "sha256:" + "c" * 64
@@ -971,7 +965,7 @@ def _release_ingest(tree, config=INGEST_CONFIG):
 
     tmp_path, _ = tree
     write_stub(tmp_path / "bin" / "skopeo", INGEST_STUB_SKOPEO)
-    # A claimed release (#414): signed MANIFEST chain and a resolvable checkout.
+    # A claimed release: signed MANIFEST chain and a resolvable checkout.
     write_signed_manifest(tmp_path / "dist", f"sha: {IMAGE_SHA}\ningest_config_digest: {INGEST_CONFIG}\n")
     write_git_identity_stub(tmp_path, IMAGE_SHA)
     raw = json.dumps({"config": {"digest": config}, "layers": [{"digest": "sha256:" + "e" * 64}]}).encode() + b"\n"
@@ -1024,7 +1018,7 @@ OWUI_SEVEN_INPUTS = (
 
 
 def test_ingest_with_the_seven_openwebui_inputs_renders_only_the_job(ingest_tree):
-    """B1: a fully configured default-on site (no ROUTE_DESTINATION_CA_FILE, which
+    """A fully configured default-on site (no ROUTE_DESTINATION_CA_FILE, which
     only deploy fetches) must still pass the explicit ingest operation, and the
     one-shot Job render must not carry the front end."""
     r = _run_ingest(ingest_tree, *OWUI_SEVEN_INPUTS)
@@ -1034,7 +1028,7 @@ def test_ingest_with_the_seven_openwebui_inputs_renders_only_the_job(ingest_tree
     assert "claimName: my-manuals-pvc" in rendered and "rag-openwebui" not in rendered
 
 
-# --- #1070 R2: first-class ingest sizing -------------------------------------
+# --- first-class ingest sizing ----------------------------------------------
 
 INGEST_SIZING = {
     "INGEST_CPU_REQUEST": "750m", "INGEST_MEMORY_REQUEST": "3Gi",
@@ -1095,7 +1089,7 @@ def test_extra_patch_outside_ci_names_the_sizing_keys_to_use(ingest_tree):
         assert key in r.stderr, key
 
 
-# --- Retired airgap.env keys (#1070) ---
+# --- Retired airgap.env keys ---
 
 
 def test_ingest_refuses_a_d53595e_shaped_env_before_any_cluster_call(ingest_tree):
@@ -1112,12 +1106,12 @@ def test_ingest_refuses_a_d53595e_shaped_env_before_any_cluster_call(ingest_tree
     assert not ((ingest_tree[0]) / "dist").exists() or not list((ingest_tree[0] / "dist").glob("*rendered*"))
 
 
-# --- #1338: a gap rehearsal's ingest never targets the live namespace ---------
+# --- a gap rehearsal's ingest never targets the live namespace ---------
 
 
 def test_gap_rehearsal_ingest_refuses_the_live_namespace_before_any_cluster_write(ingest_tree):
     """A rehearsal workspace whose airgap.env was written from the live one
-    names the live namespace (#1336 B1): ingest of a gap bundle would write
+    names the live namespace: ingest of a gap bundle would write
     the candidate's data into the live release. Refused before any apply."""
     tmp_path, kc_log = ingest_tree
     _release_ingest(ingest_tree)
@@ -1160,7 +1154,7 @@ def test_the_next_ingest_from_a_promoted_gap_workspace_needs_its_identity(ingest
     assert ok.returncode == 0, ok.stderr
     assert "==> Gap release promotion: release identity" in ok.stdout
     assert (tmp_path / "dist" / "ingest-rendered.yaml").exists()
-    # #1344 B2: a declared ingest records no promotion (only a promotion deploy
+    # A declared ingest records no promotion (only a promotion deploy
     # that rolls out does), so the next undeclared ingest is still refused.
     assert not (tmp_path / "dist" / "gap-promotion.txt").exists()
     assert "recorded" not in ok.stdout
@@ -1179,7 +1173,7 @@ def test_the_next_ingest_from_a_promoted_gap_workspace_needs_its_identity(ingest
 
 
 def test_ingest_render_opts_out_of_the_splunk_gateway(ingest_tree):
-    """#1077: the gateway needs Open WebUI, which the Job render switches off;
+    """The gateway needs Open WebUI, which the Job render switches off;
     the render switches the gateway off too, so an enabled deployment can still
     ingest (no gateway input is read and nothing of it is rendered)."""
     r = _run_ingest(ingest_tree, ("SPLUNK_GATEWAY_ENABLED", "true"), ("SPLUNK_GATEWAY_SECRET", "splunk-gw"))
@@ -1190,7 +1184,7 @@ def test_ingest_render_opts_out_of_the_splunk_gateway(ingest_tree):
 
 
 def test_ingest_render_opts_out_of_zos_reads(ingest_tree):
-    """#1294: the Job render switches Open WebUI off, which would leave the
+    """The Job render switches Open WebUI off, which would leave the
     z/OS role guard no role list to check; it switches z/OS reads off too, so an
     enabled deployment still ingests (no z/OS input is read, not even the CA
     file, and nothing of the bridge is rendered)."""

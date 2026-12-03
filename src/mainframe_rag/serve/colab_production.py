@@ -377,8 +377,8 @@ def _profile(profile: Object) -> tuple[Object, int]:
     if type(argv) is not list or argv.count("--max-model-len") != 1:
         raise ProductionAdmissionError("embedding server window flags are unsupported")
     window = int(argv[argv.index("--max-model-len") + 1])
-    # Recorded reasoning inputs (#1195) are rebuilt by their owner, so a
-    # parameterised profile is admitted only as exactly what prepare produced.
+    # Recorded reasoning inputs are rebuilt by their owner, so a parameterised
+    # profile is admitted only as exactly what prepare produced.
     wanted = build_profile(profile["name"], embed_max_len=window,
                            deadline_seconds=profile["deadline_seconds"],
                            reasoning=profile.get("reasoning_inputs"))
@@ -630,8 +630,7 @@ def build_production_expected(
 
     ``runtime_pins`` must come from the validated approved inference lock, and
     ``pooling_producer`` from a separate review/approval. ``recipe_root`` must be
-    the host's exact executing candidate (a frozen snapshot for paid runs). The clock and input-capture callable are
-    injectable adapters; ordinary host callers retain native_query_inputs.
+    the host's exact executing candidate (a frozen snapshot for paid runs).
     Entry/aggregate-source-byte ceilings and an absolute monotonic deadline are
     mandatory. The deadline cannot exceed the selected profile's finite envelope.
     """

@@ -1,4 +1,4 @@
-"""run_local_vllm.sh Budget integration (serving-budget track, PR-B).
+"""run_local_vllm.sh Budget integration.
 
 End-to-end through the real POSIX script with a stub `docker` on PATH that
 records its argv instead of launching a container: asserts the exact vLLM
@@ -207,7 +207,7 @@ def test_container_name_is_one_runtime_argument(tmp_path: Path):
     assert not (REPO_ROOT / "SHOULD_NOT_EXIST").exists()
 
 
-# --- Host-RAM budget (issue #580) ------------------------------------------
+# --- Host-RAM budget -------------------------------------------------------
 
 
 def _cap(argv: list[str]) -> tuple[str | None, str | None]:

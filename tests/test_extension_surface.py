@@ -1,4 +1,4 @@
-"""The upstream/gap extension surface contract (ADR-0009 §9, GH#1118).
+"""The upstream/gap extension surface contract (ADR-0009 §9).
 
 The committed snapshot must equal the surface derived from the code. A removed
 or renamed item, including one left behind as a refusing stub, needs a release
@@ -169,7 +169,7 @@ def test_a_rename_with_a_retired_key_refusal_and_a_release_note_passes(tree):
                                  reason=f"`{EXAMPLE_KEY}` is not in RETIRED_KEYS") in surface.compare(tree)
 
 
-# B1: text alone never satisfies the migration. The evidence is the owner file,
+# Text alone never satisfies the migration. The evidence is the owner file,
 # names match as tokens, and a refusal names the replacement.
 def _drop_skip_load(root: Path) -> None:
     edit(root / PIPELINE, SKIP_LOAD_ARM, "")
@@ -213,7 +213,7 @@ def test_a_release_note_alone_is_never_the_migration(tree, mutate, category, ite
     assert_refused(tree, category, item)
 
 
-# B3: a refusing stub under the old name is a retirement, not a current item.
+# A refusing stub under the old name is a retirement, not a current item.
 # The `{ echo ... >&2; exit N; }` form the taskfiles use (dev.yml, artifacts.yml, local.yml).
 FLAG_BRACE_STUB = FLAG_STUB.replace('die "--skip-load was renamed: use --no-load"',
                                     '{ echo "--skip-load was renamed: use --no-load" >&2; exit 2; }')
@@ -245,7 +245,7 @@ def test_a_stub_that_does_not_name_the_replacement_is_refused(tree):
     assert_refused(tree, "script_flags", "pipeline.sh --skip-load")
 
 
-# The import script owns its inputs (ADR-0009 §9, F7): a rename refuses the old
+# The import script owns its inputs (ADR-0009 §9): a rename refuses the old
 # name in the script itself.
 def test_an_import_input_rename_needs_a_refusal_in_the_import_script(tree):
     script = tree / surface.IMPORT_SCRIPT
@@ -261,7 +261,7 @@ def test_an_import_input_rename_needs_a_refusal_in_the_import_script(tree):
     assert_refreshes(tree, "script_flags", "import-script R")
 
 
-# B2: deploy.sh values with list indices and the null form are part of the surface.
+# deploy.sh values with list indices and the null form are part of the surface.
 def test_renaming_an_indexed_qdrant_value_is_a_removal(tree):
     edit(tree / surface.DEPLOY, '"imagePullSecrets[0].name=$PULL_SECRET"', '"imagePullSecrets[0].ref=$PULL_SECRET"')
 
@@ -305,7 +305,7 @@ def test_a_stub_naming_the_replacement_only_in_a_comment_is_refused(tree):
     assert_refused(tree, "script_flags", "pipeline.sh --skip-load")
 
 
-# B1: only an executable refusal counts; comments, docstrings and bare strings do not.
+# Only an executable refusal counts; comments, docstrings and bare strings do not.
 GATEWAY = '            "caConfigMapName": env("GATEWAY_CA_CONFIGMAP"),\n'
 BUILD = "def build_values(deploy_only: bool = False, generations_args: list[str] | None = None) -> dict:\n"
 FIRST = '    internal_registry = env("INTERNAL_REGISTRY")\n'

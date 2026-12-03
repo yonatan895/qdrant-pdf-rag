@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Workspace isolation proof (#1118, ADR-0009 section 2 "The isolation proof").
+"""Workspace isolation proof (ADR-0009 section 2 "The isolation proof").
 
 Runs on the bastion as the operator (namespace admin in both namespaces) and
 talks to the cluster only through `oc` (or `--kubectl kubectl`). It reads the
@@ -33,10 +33,7 @@ matrix, the runner rules, the agent Service and the Qdrant ports. It checks:
 6. With --probe: short-lived probe pods carrying each role's labels (and the
    runner manager's) test TCP reachability and DNS. A probe pod in the
    production namespace that no policy selects is the negative control: a
-   "blocked" result counts only for a target the control reached. A probe
-   never carries a label a workload controller owns, and its controller
-   reference points to the run's owner ConfigMap in its namespace, so no
-   ReplicaSet, StatefulSet or Job adopts (and then deletes) it or a real pod.
+   "blocked" result counts only for a target the control reached.
 
 The record carries verbs, resources, object names and outcomes only: never a
 Secret value, a token, an env value or manual text. Exit codes: 0 proven,
@@ -44,7 +41,7 @@ Secret value, a token, an env value or manual text. Exit codes: 0 proven,
 run without --probe (never the full proof). Run one proof at a time: probe
 objects (probe pods and owner ConfigMaps) are removed on every exit, SIGTERM
 and SIGHUP included; after a SIGKILL the next run removes what the killed run
-left, and deleting an owner ConfigMap also garbage-collects its probes.
+left.
 
 Standard library only (Python 3.14).
 """
@@ -122,7 +119,7 @@ MESSAGES = {
 #   system:image-pullers RoleBinding for system:serviceaccounts:<ns>.
 # - Kubernetes 1.33 (and OpenShift) bootstrap ClusterRole
 #   system:service-account-issuer-discovery, bound to system:serviceaccounts:
-#   `get` on the four OIDC issuer discovery URLs (v2; found by the Kind lane).
+#   `get` on the four OIDC issuer discovery URLs (baseline v2).
 # A site whose defaults differ fails closed: the extra rule is reported, and
 # the baseline changes only in a reviewed PR that bumps BASELINE_VERSION.
 BASELINE_VERSION = "k8s-1.33+openshift-4.20/v2"
@@ -345,7 +342,7 @@ class ProofError(Exception):
 @dataclass(frozen=True)
 class Role:
     name: str
-    namespace: str  # resolved namespace name
+    namespace: str
     f9: bool
     service_account: str | None
     mounted: frozenset[str]  # Secret names a container may read (volume, env)
@@ -545,7 +542,7 @@ def optional_classes_unset(contract: Contract, params: Params) -> list[str]:
     """Optional ipBlock classes the site leaves out of its parameter file.
 
     Only an absent key skips a class, and the record lists it; a key that is
-    present but blank is refused as missing (#1336 P7). A class that any role's
+    present but blank is refused as missing. A class that any role's
     allow-list names is never optional.
     """
     selected = {cls for role in _require(contract.raw.get("roles"), dict).values()
@@ -1038,7 +1035,6 @@ def check_runner_config(contract: Contract, params: Params, paths: list[Path],
                     "image_pull_secrets": sorted(kube.get("image_pull_secrets") or [])
                     == sorted(role.image_pull),
                     "pod_labels_role_only": labels == {contract.role_label_key: role.name},
-                    # The manager's allow-list includes the API server.
                     "pod_labels_outside_manager_selector": not any(
                         r.selector and labels.get(r.selector[0]) == r.selector[1]
                         for r in contract.roles.values() if not r.f9),
