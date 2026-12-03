@@ -44,21 +44,17 @@ markers = [
     "integration: end-to-end tiers against a docker Qdrant server + loopback mocks (correctness via `sh scripts/tools/run-task.sh qa:sim`, load tier via `sh scripts/tools/run-task.sh qa:load`)",
 ]
 
-# Advisory branch coverage, run only by `task qa:coverage` / coverage.yml.
-# `source_pkgs` (not a path) because tests/conftest.py puts the worktree `src/`
-# first on sys.path; importable-but-never-imported modules still report at 0%.
-# No `omit`, no `fail_under`: nothing is silently excluded or gated.
+# `source_pkgs` (not a path) because tests/conftest.py puts the worktree `src/` first on
+# sys.path. No `omit` or `fail_under`: nothing is silently excluded or gated.
 [tool.coverage.run]
 branch = true
 source_pkgs = ["mainframe_rag"]
 relative_files = true
-# Trace python subprocesses the tests spawn (parallel data files, combined by
-# pytest-cov / `coverage combine`); `patch` implies `parallel = true`.
+# Trace spawned python subprocesses; `patch` implies `parallel = true`.
 patch = ["subprocess"]
 
 [tool.coverage.report]
-# Repository code only: tests copy the package to tmp dirs (e.g. Colab run
-# snapshots) and subprocess tracing would otherwise count those copies.
+# Tests copy the package to tmp dirs; subprocess tracing would otherwise count those copies.
 include = ["src/mainframe_rag/*"]
 precision = 1
 sort = "Cover"
@@ -69,16 +65,14 @@ skip_empty = false
 line-length = 100
 src = ["src", "tests"]
 
-# Bastion scripts run on whatever python3 the site has (3.9+), not the project's
-# 3.14. Without this, `ruff format` strips the parentheses from `except (A, B):`
-# (PEP 758), which is a SyntaxError before 3.14.
+# Bastion scripts run on the site's python3 (3.9+): `ruff format` would otherwise strip the
+# parentheses from `except (A, B):` (PEP 758), a SyntaxError before 3.14.
 [tool.ruff.per-file-target-version]
 "scripts/openwebui/adfs_claims_check.py" = "py39"
 # The gap orchestration VM's own python3 (docs/agents-vm.md).
 "scripts/devkit/agents_vm.py" = "py39"
 
 [tool.ruff.lint]
-# extend-select (not select) keeps the default rule set.
 extend-select = ["B", "SIM", "RET"]
 
 [tool.ruff.lint.per-file-ignores]
@@ -93,11 +87,8 @@ python_version = "3.14"
 mypy_path = "src"
 ignore_missing_imports = true
 
-# Strict ratchet: modules listed here are --strict clean and must stay
-# so. mypy's "strict = true" is global-only (inside an override it applies to
-# every module), so the per-module-capable strict flags are spelled out.
-# warn_redundant_casts and warn_unused_configs are global-only and cannot be
-# set here. Add a module when it goes clean; never delete one to get green.
+# Strict ratchet: listed modules stay --strict clean; add one when clean, never delete one to
+# get green. "strict = true" in an override applies to every module, so the flags are spelled out.
 [[tool.mypy.overrides]]
 module = [
     "mainframe_rag",

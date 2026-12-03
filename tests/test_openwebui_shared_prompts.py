@@ -1,9 +1,7 @@
 """Repository-owned shared prompt templates for Open WebUI.
 
-charts/mainframe-rag/files/openwebui/provision_prompts.py converges the
-workspace Prompts (the chat `/` commands) to the repository file prompts.json,
-run inside the pod by deploy.sh with the admin key on stdin. Every template
-text here is synthetic; the shipped set is never asserted on.
+provision_prompts.py converges the workspace Prompts (chat `/` commands) to prompts.json,
+run in the pod by deploy.sh; every template text here is synthetic.
 """
 from __future__ import annotations
 
@@ -57,22 +55,9 @@ def _cert(tmp_path, name):
 
 
 class FakePrompts:
-    """Prompts API of v0.13.4 (backend/open_webui/routers/prompts.py and
-    models/prompts.py at tag v0.13.4) as the installer uses it.
-
-    - GET /api/v1/functions/list is admin-only: 401 for any other key.
-    - GET /api/v1/prompts/list?page=N: verified users; the admin (with the
-      default BYPASS_ADMIN_ACCESS_CONTROL) sees every prompt, active or not,
-      ``page_size`` per page (30 upstream), with the total.
-    - POST /create: admin only here (the chart pins the user create/import
-      permissions off); 400 when the command is taken; id is a server UUID.
-    - POST /id/{id}/update: keeps the stored meta when the form's is empty and
-      ignores any grants in the form (since v0.12.4 sharing changes only through
-      the access route); a text change adds a history row upstream (counted here).
-    - POST /id/{id}/access/update {"access_grants": [...]}: replaces the grants
-      (an admin may grant public read) and answers the prompt.
-    - POST /id/{id}/toggle flips is_active; DELETE /id/{id}/delete answers true.
-    """
+    """Prompts API of v0.13.4 as the installer uses it: functions/list is admin-only (401),
+    update keeps an empty form's stored meta and ignores grants (sharing changes only via
+    /access/update), and a text change adds a history row (counted here)."""
 
     def __init__(self):
         self.prompts: dict[str, dict] = {}
@@ -271,9 +256,7 @@ def test_drift_is_converged_back_to_the_repository_text_grants_and_state(owui):
 
 
 def test_grant_drift_alone_is_restored_through_the_access_route_without_a_text_write(owui):
-    """v0.13.4 changes sharing only through /id/{id}/access/update; the
-    text update route ignores grants, so a grants-only drift needs that route
-    and must not add a history row."""
+    """v0.13.4's text update ignores grants: a grants-only drift needs /access/update."""
     state, client, _ = owui
     prompts.provision(client, SET_A, SET_A_SHA)
     beta = state.by_command()["beta-two"]

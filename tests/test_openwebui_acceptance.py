@@ -1,10 +1,7 @@
 """Open WebUI dev environment and acceptance lane: the pure rules and the script invariants.
 
-checks.py holds every judgement the acceptance executor makes, so each rule is
-exercised here with synthetic inputs, including the counterexample that must
-fail. The shell invariants (name-constrained local CA, lock message, pins) run
-the real functions with openssl; the cluster itself is exercised by the e2e
-workflow's openwebui lane, not here.
+checks.py holds every acceptance judgement, exercised here with synthetic inputs and the
+counterexample that must fail; the cluster itself runs in the e2e workflow's openwebui lane.
 """
 from __future__ import annotations
 
@@ -98,10 +95,7 @@ def test_pod_security_restricted_shape():
 
 
 def test_harness_model_ids_are_the_pipe_entries():
-    """The docs Pipe is a manifold, so Open WebUI v0.13.4 shows one model per
-    entry, `<Function id>.<entry id>` (functions.py get_function_models), and the
-    single-model id `mainframe_rag_docs` is gone. The harness grants, chats and
-    checks exactly those ids; the default entry is the one chats use."""
+    """v0.13.4 lists the manifold Pipe as one `<Function id>.<entry id>` model per entry."""
     from integrations.openwebui import docs_pipe
 
     spec = importlib.util.spec_from_file_location(
@@ -116,9 +110,7 @@ def test_harness_model_ids_are_the_pipe_entries():
 
 
 def test_access_grants_every_entry_under_its_own_name(monkeypatch, capsys):
-    """The grant call creates the model row, and v0.13.4 shows a row's name over the
-    entry's (utils/models.py get_all_models): one shared name would show every
-    depth as the same model."""
+    """v0.13.4 shows the row's name over the entry's: one shared name would merge the depths."""
     calls = []
 
     class FakeSession:
@@ -147,11 +139,8 @@ def test_access_grants_every_entry_under_its_own_name(monkeypatch, capsys):
 
 
 def _legacy(**over):
-    """A chat stored before the Pipe offered depths (chat.models = the bare
-    Function id when it was created), continued after the upgrade with the model
-    the v0.13.4 frontend resolves for it. Observed live: Open WebUI rewrites the
-    stored model list to the turn's model on that turn, so the record read
-    after the turn names the default entry."""
+    """A chat created before the Pipe offered depths, continued after the upgrade. Observed live:
+    Open WebUI rewrites the stored model list to the turn's model, so it names the default entry."""
     base = {"listed": list(checks.DOCS_MODELS), "default_models": "mainframe_rag_docs.standard",
             "turn": {"done": True, "content_chars": 40, "source_chips": 1, "source_documents": 1,
                      "completion_status": 200, "chat_models_created": ["mainframe_rag_docs"],
@@ -219,8 +208,7 @@ def test_blocked_paths_need_the_allow_list_403_or_the_sidecars_own_nul_refusal()
 
 
 def test_dev_smoke_judges_blocked_paths_with_the_acceptance_rules():
-    """nginx answers a NUL byte in the path with its own 400 page before the allow-list, so the
-    dev smoke (`dev.sh ready`) must accept that 400 for the NUL path, not only the proxy's 403."""
+    """nginx answers a NUL byte in the path with its own 400 before the allow-list."""
     nginx_400 = b"<html><center>nginx</center></html>"
     answers = [("/api/v1/files/", 403, b"denied\n"), ("/api/v1/files%00", 400, nginx_400)]
     blocked, ok = client.smoke_blocked(answers, 200)
@@ -860,12 +848,8 @@ def _content(data, stream):
 
 @pytest.mark.parametrize("stream", [False, True])
 def test_slow_model_stand_in_answers_the_selection_call_at_once_in_retrieval_order(stream):
-    """Candidate selection is on by default, so a non-identifier answer
-    first sends the agent's selection prompt (built here by answer_select
-    itself). The stand-in answers it at once, even when the question carries
-    the paced marker, with the first candidates in the order listed: the
-    packed hits are the retrieval order (what a fallback packs), so no lane
-    answer moves. The answer call that follows is still paced."""
+    """Candidate selection is on by default: the stand-in answers the selection call at once, even
+    when paced, in retrieval order, so no lane answer moves; the answer call stays paced."""
     from mainframe_rag.agent.answer_select import (
         build_select_messages,
         order_selection,
@@ -907,7 +891,7 @@ def _timed_client(tmp_path, monkeypatch, handler_body):
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
     class Handler(BaseHTTPRequestHandler):
-        def do_POST(self):  # http.server API name
+        def do_POST(self):
             self.rfile.read(int(self.headers.get("Content-Length") or 0))
             handler_body(self)
 
@@ -1084,10 +1068,8 @@ def _copy_lane(tmp_path):
 
 @pytest.mark.parametrize("pull", ["", "internal-registry-pull-secret"])
 def test_deploy_md_copy_out_and_restore_blocks_run_as_written_and_round_trip_the_volume(tmp_path, pull):
-    """The operator's blocks, run by acceptance.sh as the lane runs them, against a fake kubectl whose
-    exec runs the pod's command on a local directory: the helper pod YAML parses with and without a
-    pull secret, the copy skips the unreadable lost+found and is mode 0600, and the restore empties
-    what B wrote and brings back A's exact bytes."""
+    """The operator's blocks against a fake kubectl exec on a local directory: the copy skips
+    lost+found and is 0600; the restore drops B's writes and restores A's exact bytes."""
     vol, env = _copy_lane(tmp_path)
     env["STUB_PULL"] = pull
     original = (vol / "webui.db").read_bytes()
@@ -1422,9 +1404,7 @@ def test_the_lane_fake_splunk_served_over_https_passes_the_gateways_start_up_che
 
 
 def test_team_tools_reaches_its_phase_with_its_own_paths_intact(tmp_path):
-    """Drive the real team_tools with real render_chart, team_values and check_team_render (helm) and the
-    cluster calls stubbed, up to the acceptance phase. sh has no local variables, so render_chart's
-    template loop must not overwrite team_tools' directory variable."""
+    """sh has no locals: render_chart's loop must not overwrite team_tools' directory variable."""
     stub = tmp_path / "kubectl"
     stub.write_text('#!/bin/sh\n[ "$1" = kustomize ] && cat "$2/chart.yaml"\nexit 0\n')
     stub.chmod(0o755)
@@ -1724,9 +1704,8 @@ def test_the_kind_zos_stand_ins_render_every_placeholder_and_are_restricted():
 
 
 def test_the_lane_fixture_through_the_real_bridge_and_agent_reads_whole_and_denies_the_other_member(tmp_path):
-    """The lane's expected values come from the real code path: the bridge (mock backend, the render's
-    allowlist) frames the allowlisted member, the agent's observation keeps exactly its bytes, and the other
-    member, present in the same tree, is refused before any read."""
+    """Expected values come from the real bridge and agent: the allowlisted member is framed whole,
+    the other member is refused before any read."""
     from mainframe_rag.agent import live_state
     from mainframe_rag.mcp import bridge, server
     from mainframe_rag.mcp.mock import mock_session_factory
@@ -1763,10 +1742,8 @@ def test_the_lane_fixture_through_the_real_bridge_and_agent_reads_whole_and_deni
 
 
 def test_zos_read_reaches_its_phase_with_the_charts_objects_and_the_lane_patches(tmp_path):
-    """Drive the real zos_read with real render_zos, zos_values and check_zos_render (helm) and the cluster
-    calls stubbed, up to the acceptance phase: the applied bridge objects are the chart's render without mock
-    mode or any secret value, mock mode comes only from the lane's patch, and the agent patch carries the
-    render's ZOWE_MCP_* entries and nothing else."""
+    """The applied bridge objects are the chart's render without mock mode or secret values;
+    mock mode comes only from the lane's patch; the agent patch has only ZOWE_MCP_* entries."""
     stub = tmp_path / "kubectl"
     stub.write_text("#!/bin/sh\nexit 0\n")
     stub.chmod(0o755)
@@ -1841,10 +1818,8 @@ prepare_state; zos_read
 
 
 def test_zos_chat_sends_the_mounted_pipe_secret_as_the_pipe_does_and_never_prints_it(tmp_path):
-    """The real zos_chat.py, run as the client pod runs it (script on stdin, ARGS_JSON in argv), against a
-    local stand-in for the agent's /v1/chat: file mode sends the mount's stripped value as
-    x-zos-pipe-secret with the audit tag, wrong mode a different value of the secret's shape, none no such
-    header; an unreadable or blank file sends no request and says so. No value reaches argv or output."""
+    """file mode sends the mount's stripped value as x-zos-pipe-secret, wrong mode another value,
+    none no header; an unreadable or blank file sends nothing. No value reaches argv or output."""
     import http.server
     import threading
 
@@ -1868,7 +1843,7 @@ def test_zos_chat_sends_the_mounted_pipe_secret_as_the_pipe_does_and_never_print
 
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Agent)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    value = "Ab_-" * 9 + "z9"  # 38 characters of the allowed alphabet
+    value = "Ab_-" * 9 + "z9"
     (tmp_path / "pipe-secret").write_text(f"  {value}\n", encoding="ascii")
     (tmp_path / "blank").write_text(" \n", encoding="ascii")
 

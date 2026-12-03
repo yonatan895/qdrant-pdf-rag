@@ -1,12 +1,7 @@
 """Source-privacy canaries.
 
-Prohibited content — raw query text, header values, exception bodies,
-document identifiers — must be absent from every telemetry surface
-(stdout JSON, span attributes/events/status, metric labels), both before
-and after collection. Safe context (action, request_id, error types,
-counts, timings, finite labels) must remain. All assertions run through
-the real SDK exporters and test readers, never around them.
-"""
+Query text, header values, exception bodies and document identifiers must be absent from
+every telemetry surface while safe context remains, asserted through the real SDK exporters."""
 
 from __future__ import annotations
 
@@ -192,8 +187,7 @@ def test_success_hides_canaries_from_logs_and_spans(client, caplog, monkeypatch)
 def test_follow_up_mode_is_a_text_free_root_attribute(
     client, caplog, monkeypatch, anchor, condense, active, mode
 ):
-    """The chat root span names which follow-up mode ran, from a
-    fixed vocabulary, never the follow-up or antecedent text."""
+    """From a fixed vocabulary, never the follow-up or antecedent text."""
     c, exporter = client
     monkeypatch.setattr(app_mod.settings, "chat_followup_anchor_enabled", anchor)
     monkeypatch.setattr(app_mod.settings, "chat_condense_enabled", condense)
@@ -251,10 +245,8 @@ class _SelectingLLM(FakeLLM):
 def test_candidate_selection_records_only_labels_and_counts(
     client, caplog, monkeypatch, path, stream, root_name, reply, attributes, kept
 ):
-    """On every answer route the stage's outcome is a fixed
-    label and counts on the root span, with one `answer.select` child for the
-    model call; no span or log carries the question, a candidate, the model's
-    reply or its error text. The hit the client receives is the selection."""
+    """One `answer.select` child per model call; no span or log carries the question, a
+    candidate, the reply or its error text. The hit the client receives is the selection."""
     c, exporter = client
     hits = [_hit(doc_id=f"{CANARY_DOC}-{n}") for n in range(3)]
     llm = _SelectingLLM(reply)
@@ -317,10 +309,8 @@ _ANSWER_ROOT = ["http.request_id", "rag.citations", "rag.evidence", "rag.has_scr
 def test_neighbour_expansion_off_leaves_the_request_as_it_was(
     client, monkeypatch, path, payload, root_name, root_keys, timing, select
 ):
-    """With ANSWER_EXPAND_ENABLED off (on by default) the stage is never entered
-    and no stored point is read: one excerpt in the prompt, the root span's
-    attribute names without expansion keys (selection adds only its own), no
-    `answer.expand` span and the Server-Timing parts of the one retrieval."""
+    """ANSWER_EXPAND_ENABLED is on by default; off, no stored point is read, one excerpt is
+    prompted and no expansion attribute or `answer.expand` span appears."""
     from mainframe_rag.agent import answer_expand
 
     async def never(*args, **kwargs):
@@ -369,12 +359,8 @@ class _FailingStore:
 def test_neighbour_expansion_records_only_labels_and_counts(
     client, caplog, monkeypatch, path, stream, root_name, fails, attributes, hit_count
 ):
-    """On every answer route the stage's outcome is a fixed
-    label and counts on the root span, with one `answer.expand` child for
-    the stored-point reads; `rag.hits` stays the number of hits offered to
-    packing (neighbours included) and `rag.expand_added` says how many of
-    them are neighbours. No span or log carries the question, a stored
-    field, or the store's error text."""
+    """`rag.hits` counts hits offered to packing (neighbours included), `rag.expand_added` the
+    neighbours; no span or log carries the question, a stored field or the store's error."""
     from tests.fakes import StoredChunksFake
     from tests.test_answer_expand import Corpus
 
@@ -412,9 +398,7 @@ def test_neighbour_expansion_records_only_labels_and_counts(
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("depth,effort", [("quick", "low"), ("thorough", "high"), ("standard", "medium")])
 def test_answer_depth_records_only_the_resolved_effort(client, caplog, monkeypatch, stream, depth, effort):
-    """A symbolic depth is recorded as the effort it resolved to,
-    in the existing prompt.build and llm.chat effort attributes; no span or
-    log carries the question text."""
+    """Recorded in the existing prompt.build and llm.chat effort attributes."""
     c, exporter = client
     monkeypatch.setattr(app_mod.settings, "llm_reasoning_efforts", "low,medium,high")
     monkeypatch.setattr(app_mod.settings, "llm_reasoning_effort_simple", "medium")
@@ -472,9 +456,8 @@ def test_answer_depth_records_only_the_resolved_effort(client, caplog, monkeypat
 def test_research_mode_hides_followup_query_from_spans_logs_and_feedback(
     client, caplog, monkeypatch, stream, plan_reply, expected_root, expected_rounds
 ):
-    """ADR-0013 D8: root span records mode/rounds/searches/stop_reason,
-    per-round child spans carry counts only, and follow-up query text never enters
-    spans, logs, or the feedback record."""
+    """ADR-0013 D8: the root span records mode/rounds/searches/stop_reason, round spans counts
+    only; follow-up query text never enters spans, logs or the feedback record."""
     c, exporter = client
     followup_canary = "CANARY-FOLLOWUP-QUERY-9991"
     h1 = _hit(doc_id=f"{CANARY_DOC}-1")
@@ -629,9 +612,8 @@ def test_attachment_failures_hide_canaries(
             payload = {} if endpoint == "console" else {"stream": stream}
             payload.update({"query": CANARY_QUERY} if endpoint == "answer" else {"messages": messages})
             response = connection.post(path, headers=headers, json=payload)
-    # Anchored follow-ups launch literal and anchor retrieval legs
-    # concurrently, so both legs invoke retrieve_search before
-    # fail-fast surfaces the single failure.
+    # Anchored follow-ups run the literal and anchor legs concurrently, so both call
+    # retrieve_search before fail-fast surfaces the single failure.
     expected_calls = (
         [failure, failure]
         if endpoint in {"chat", "console"} and not condensation

@@ -1,19 +1,9 @@
-# Quality tasks.
-#
-# Dispatch only: ruff/mypy/pytest and the offline context checker keep their
-# own validation, selection and exit semantics. No general install policy lives
-# here; verification diagnoses a missing `.venv` and `task dev:setup` prepares
-# it. The sole bounded exception is `qa:deps`: it builds and removes a
-# temporary venv from the prepared interpreter and never installs into `.venv`.
-# Included with `dir: .` from the root Taskfile so commands always run at the
-# repository root, including invocation from documented subdirectories.
+# Dispatch only: tools keep their own exit semantics. No install policy here (`task dev:setup`);
+# `qa:deps` only builds and removes a temporary venv, never installing into `.venv`.
 version: '3'
 
-# CI's lint_and_types lane (.github/workflows/ci.yml; mirrored by .gitlab-ci.yml)
-# lints and type-checks these scripts besides src and tests. qa:lint and
-# qa:typecheck use this one list so local runs cover exactly CI's scope; a
-# Taskfile-level var is not overridable from the CLI or the environment.
-# tests/test_taskfile_contracts.py fails when it and CI drift apart.
+# CI's lint_and_types script scope; one list so local runs match CI exactly (a Taskfile-level
+# var is not overridable). tests/test_taskfile_contracts.py fails on drift.
 vars:
   CI_LINT_SCRIPTS: scripts/eval_retrieval.py scripts/review_tooling.py scripts/ci_evidence.py scripts/acceptance_evidence.py scripts/devkit_key.py scripts/devkit/isolation_proof.py scripts/devkit/issue_snapshot.py scripts/extension_surface.py scripts/gitlab_lanes.py scripts/release_archive.py scripts/gap/ci_status.py scripts/gap/release.py scripts/gap/allowlist.py scripts/gap/sign_vault.py scripts/gap/image_layers.py
 

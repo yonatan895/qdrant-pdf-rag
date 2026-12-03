@@ -12,12 +12,8 @@ from mainframe_rag.serve.colab_corpus import (
 
 
 def synthetic_production_census():
-    """Reusable (census, independent expectations, retained ledger) test inputs.
-
-    Hashes and lengths below identify synthetic metadata only. They are not
-    measured PDFs/tokenizer artifacts and must never authorize a private run.
-    Totals and maxima are written independently of the admission implementation.
-    """
+    """(census, independent expectations, retained ledger) of synthetic metadata only: never
+    authorizes a private run. Totals are written independently of admission."""
     sources = [
         {"relative_path": "original books/manual a.pdf", "bytes": 91, "sha256": "1" * 64},
         {"relative_path": "original books/manual b.pdf", "bytes": 103, "sha256": "2" * 64},

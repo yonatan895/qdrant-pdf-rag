@@ -27,7 +27,6 @@ candidate-manifest.json
 .task/
 .tools/
 
-# --- Python ---
 __pycache__/
 *.py[cod]
 *.egg-info/
@@ -55,7 +54,6 @@ node_modules/
 package.json
 package-lock.json
 
-# --- Editors / OS ---
 .vscode/
 .idea/
 .DS_Store

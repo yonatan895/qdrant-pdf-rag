@@ -34,10 +34,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 @pytest.fixture(scope="session")
 def resident_kubectl():
-    """The checker bounds each `kubectl patch --local` decode at 30 s. On a hosted
-    runner the first exec of the preinstalled kubectl reads a cold disk (seen over
-    30 s; later calls stay under 1 s). That is not checker behavior, so read the
-    binary through once, outside the guard."""
+    """A hosted runner's first kubectl exec reads a cold disk (seen over 30 s), past the
+    checker's 30 s decode guard: read the binary through once, outside the guard."""
     kubectl = shutil.which("kubectl")
     if kubectl:
         with open(kubectl, "rb") as binary:
@@ -467,9 +465,8 @@ def test_installer_artifact_corruption_stops_before_installation(tmp_path):
 
 
 
-# --- rerank stand-in: these tests drive the REAL HttpReranker and probe_reranker
-# against the CI model stand-in over loopback HTTP, so a stand-in whose wire shape
-# the product client cannot read fails here, before a Kind run.
+# --- rerank stand-in: the REAL HttpReranker and probe_reranker over loopback HTTP, so a
+# stand-in wire shape the product client cannot read fails here, before a Kind run.
 
 def _start_rerank_mock(tag, fault="healthy"):
 
@@ -770,9 +767,7 @@ def test_rerank_contracts_search_observation_carries_scores_not_text(monkeypatch
 
 
 def test_rerank_lane_is_the_only_lane_that_enables_rerank(tmp_path):
-    """The operator airgap.env step is the one place a lane's RERANK_* comes
-    from; its real shell turns the leg on for the `rerank` lane only."""
-
+    """The operator airgap.env step is the only source of a lane's RERANK_* values."""
     workflow = yaml.safe_load((ROOT / ".github/workflows/e2e.yml").read_text())
     job = workflow["jobs"]["kind-live-rehearsal"]
     lanes = job["strategy"]["matrix"]["lane"]

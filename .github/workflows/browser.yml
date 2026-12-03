@@ -1,9 +1,6 @@
-# Executed console browser contracts: the shipped console.js and
-# templates in a real headless Chrome against the real FastAPI console routes
-# with a scripted LLM. Path-allowlisted to the console surface; other paths run
-# nothing. Chrome for Testing and chromedriver are pinned by version and
-# archive digest; bump both together in a dedicated change. Any skipped test
-# fails the job: a skip is not a pass. Air-gapped GitLab has no browser lane.
+# Console browser contracts in headless Chrome against the real FastAPI routes.
+# Chrome for Testing and chromedriver are pinned by digest: bump both together.
+# A skipped test fails the job. Air-gapped GitLab has no browser lane.
 name: browser
 
 on:

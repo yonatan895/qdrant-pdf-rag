@@ -1,12 +1,8 @@
-"""Site measurement for the answer eval: the `/v1/chat`
-endpoint, served-corpus coverage, the text-free export, the RC client
-reading the 2cd8f67d agent's wire, and the corpus coverage check.
+"""Site measurement for the answer eval: `/v1/chat`, served-corpus coverage, the text-free
+export, the RC client on the 2cd8f67d wire, and the corpus coverage check.
 
-The CLI runs over an inert HTTP boundary (`httpx2.MockTransport`) whose
-chat frames come from the agent's own SSE formatters. Two tests drive the
-real app in-process: the chat/answer parity check and nothing else. The
-2cd8f67d shapes in tests/data/site_eval_2cd8f67d.json were captured from that
-commit's real app with its own test doubles (synthetic data only)."""
+The CLI runs over `httpx2.MockTransport` fed by the agent's own SSE formatters. The shapes in
+tests/data/site_eval_2cd8f67d.json come from that commit's real app (synthetic data only)."""
 
 from __future__ import annotations
 
@@ -128,9 +124,8 @@ def test_chat_endpoint_needs_the_stream(site_eval):
 
 
 def test_chat_stream_is_judged_from_its_finish_chunk(site_eval):
-    """The Pipe's request shape; the answer body is the streamed prose
-    without the model's own citations block or the validated list; counts
-    the chat stream does not carry stay unknown, never zero."""
+    """The body is the streamed prose without the model's citations block or the validated list;
+    counts the chat stream does not carry stay unknown, never zero."""
     import httpx2
 
     def respond(request):
@@ -169,8 +164,6 @@ _HLASM = "GETMAIN R,LV=4096"
 @pytest.mark.parametrize("transport", ["json", "sse"])
 def test_answer_rows_score_a_gold_string_in_the_script_like_one_in_the_answer(
         site_eval, transport):
-    """A build whose parser moves an hlasm fence into `script` and one that
-    leaves it in the answer give the same verdict on the same model output."""
     import httpx2
 
     def run(answer, script):
@@ -199,9 +192,7 @@ def test_answer_rows_score_a_gold_string_in_the_script_like_one_in_the_answer(
 
 @pytest.mark.parametrize("agent_script", [None, _HLASM], ids=["old-agent", "new-agent"])
 def test_chat_rows_score_a_fenced_gold_string_the_same_on_either_build(site_eval, agent_script):
-    """On /v1/chat the body and the script both come from the evaluator's
-    own parse of the streamed text, so the agent build's script field does
-    not change the verdict."""
+    """On /v1/chat the evaluator parses the script itself; the build's script field is ignored."""
     import httpx2
 
     def respond(request):
@@ -238,8 +229,7 @@ _DEPTH_SUPPLIED = [
 ])
 def test_rows_count_supplied_excerpts_and_their_manuals(site_eval, endpoint, transport, supplied,
                                                         counts):
-    """Read off the response's `supplied_evidence` (counts only), on both
-    endpoints."""
+    """Counts only, read off `supplied_evidence` on both endpoints."""
     import httpx2
 
     def respond(request):
@@ -276,9 +266,8 @@ def test_rows_count_supplied_excerpts_and_their_manuals(site_eval, endpoint, tra
 @pytest.mark.parametrize("extra,limit", [((), 16), (("--hit-limit", "8"), 8),
                                          (("--hit-limit", "16"), 16)])
 def test_hit_limit_sets_the_sibling_pool_depth_and_is_recorded(site_eval, extra, limit):
-    """The sibling /v1/search pool (gold_retrieved, citation recall) asks for
-    the declared ANSWER_HIT_LIMIT, else the agent default; an undeclared limit
-    is not recorded."""
+    """The sibling /v1/search pool asks for the declared ANSWER_HIT_LIMIT, else the agent
+    default; an undeclared limit is not recorded."""
     import httpx2
 
     def respond(request):
@@ -374,8 +363,7 @@ MODEL_OUTPUTS = {
 def test_chat_and_answer_rows_agree_on_the_same_model_output(
     monkeypatch, servable_representation_gate, output,
 ):
-    """Through the real app: the same judged body, citations, state, finish
-    reason and verdict."""
+    """Drives the real app in-process."""
     from mainframe_rag.eval.answers import run_query
     from mainframe_rag.ports import TokenUsage
     from tests.helpers_agent_local import StreamStubLLM, agent_client, agent_hit
@@ -411,12 +399,8 @@ def test_chat_and_answer_rows_agree_on_the_same_model_output(
 def test_two_turn_evidence_follows_the_real_agents_condense_setting(
     monkeypatch, servable_representation_gate, env, gold_hit,
 ):
-    """Through the real app: the agent accepts the Pipe-shaped turn-2
-    body, and the follow-up's evidence hit moves with the follow-up mode
-    because it is read from what the agent packed. The search double returns
-    the gold doc only for a query that names the message id; the model double
-    condenses the follow-up into such a query, and the anchored leg searches
-    the opener, which names it."""
+    """Evidence is read from what the agent packed. The search double returns the gold doc only
+    for a query naming the message id; the model double condenses the follow-up into one."""
     from mainframe_rag.eval.answers import run_follow_ups, run_query
     from mainframe_rag.eval.follow_up import load_pipe
     from mainframe_rag.ports import ChatResult, TokenUsage
@@ -684,9 +668,7 @@ _TIMING_KEYS = ("elapsed_ms", "ttft_ms", "llm_ms", "client_first_token_ms", "dec
 
 
 def _without_timings(export: bytes) -> dict:
-    """An export minus its wall-clock values: the timestamp, every row's
-    timings and the timing distributions under `metrics`. Two runs of the
-    same stub agent can land either side of a millisecond boundary."""
+    """Drops wall-clock values: two runs can land either side of a millisecond boundary."""
     data = json.loads(export)
     data.pop("timestamp")
     data["params"].pop("generated_at", None)
@@ -708,10 +690,7 @@ def _without_timings(export: bytes) -> dict:
 
 @pytest.mark.parametrize("endpoint", ["answer", "chat"])
 def test_single_turn_export_does_not_follow_the_prior_turn_default(site_eval, monkeypatch, endpoint):
-    """The --prior-cap default follows the agent's
-    chat_max_prior_turn_chars default (1000 -> 4000). A single-turn run
-    reads neither: its requests and its export, timings aside, are the same
-    under the old and the new default, and carry no prior_cap."""
+    """--prior-cap follows chat_max_prior_turn_chars (1000 -> 4000); single-turn reads neither."""
     from mainframe_rag.config import Settings
 
     def run():
@@ -732,8 +711,6 @@ def test_single_turn_export_does_not_follow_the_prior_turn_default(site_eval, mo
 
 @pytest.mark.parametrize("endpoint", ["answer", "chat"])
 def test_export_carries_the_coding_breakdown_without_the_question(site_eval, endpoint):
-    """The coding class is derived from the question on the
-    evaluator side and leaves the gap as counts only."""
     query = f"Write a REXX exec for {CANARIES['query']} one"
     _, report, export, _ = site_eval(
         _canary_agent(endpoint), [_entry(id="COD", query=query, query_class="syntax"),
@@ -748,7 +725,6 @@ def test_export_carries_the_coding_breakdown_without_the_question(site_eval, end
 
 @pytest.mark.parametrize("endpoint", ["answer", "chat"])
 def test_export_carries_the_spl_breakdown_without_the_question(site_eval, endpoint):
-    """Same contract as the coding breakdown."""
     query = f"Write a Splunk SPL search for {CANARIES['query']} one"
     _, report, export, _ = site_eval(
         _canary_agent(endpoint), [_entry(id="SPL1", query=query, query_class="syntax"),
@@ -890,8 +866,7 @@ ZERO_HITS = "No supporting manual excerpts were found for this question."
 
 
 def _two_turn_agent(turns: dict[tuple[str, int], bytes], pool: dict[str, list[str]] | None = None):
-    """A fake agent for two-turn sessions: the chat stream is chosen by the
-    opener question and the number of messages; the search pool by query."""
+    """Chat stream chosen by opener question and message count; search pool by query."""
     import httpx2
 
     def respond(request):
@@ -913,9 +888,8 @@ def _chat_bodies(calls) -> list[dict]:
 
 
 def _pipe_session(turn_one: bytes, question: str, follow_up: str) -> tuple[str, list[dict]]:
-    """Independent expectation: the real Open WebUI Pipe, streamed as Open
-    WebUI consumes it, for the opener and then for [question, the answer it
-    kept, follow-up]. Returns the kept answer and the agent bodies it sent."""
+    """Independent expectation: the real Open WebUI Pipe for the opener, then for [question,
+    kept answer, follow-up]. Returns the kept answer and the agent bodies it sent."""
     import asyncio
 
     import httpx
@@ -946,10 +920,8 @@ def _pipe_session(turn_one: bytes, question: str, follow_up: str) -> tuple[str, 
 
 
 def test_two_turn_bodies_are_what_the_pipe_sends(site_eval):
-    """Turn 1 is the Pipe's request; turn 2 carries the answer as Open WebUI
-    keeps it from the Pipe (the model's own citations section hidden, the
-    validated list kept in the content) and the class follow-up. The eval's
-    one addition is `temperature`, as on every chat row."""
+    """Turn 2 carries the answer as Open WebUI keeps it (model's citations hidden, validated list
+    kept); the eval's one addition is `temperature`."""
     opener = _entry()
     turn_one = chat_stream("IEA500I reports a rejected command [1].\n\n",
                            f"Citations:\n- {CITE}\n")
@@ -969,9 +941,7 @@ def test_two_turn_bodies_are_what_the_pipe_sends(site_eval):
 
 
 def test_turn_two_signals_come_from_supplied_evidence_not_the_search_pool(site_eval):
-    """The follow-up is never searched on its own words. Its evidence hit is
-    the agent's packed evidence: a pool full of gold cannot make a miss a
-    hit, and an empty pool cannot hide a hit."""
+    """A pool full of gold cannot make a miss a hit, and an empty pool cannot hide a hit."""
     lost, gained = _entry(id="LOST", query="What does IEA500I report?"), _entry(
         id="GAINED", query="What does IEA501I report?")
     gold, other = [_supplied()], [_supplied(cite=OTHER_CITE, doc_id=OTHER_DOC)]
@@ -1007,8 +977,7 @@ def test_turn_two_signals_come_from_supplied_evidence_not_the_search_pool(site_e
 
 
 def test_only_answer_rows_with_gold_get_a_follow_up(site_eval):
-    """Trap and gold-less rows end after turn 1; an opener that errored gives
-    a turn-2 error row with a fixed label, so it is counted, not dropped."""
+    """An errored opener gives a turn-2 error row with a fixed label: counted, not dropped."""
     import httpx2
 
     trap = _entry(id="TRAP", query="What does IEA999I report?", expected_behavior="abstain",
@@ -1059,7 +1028,7 @@ def test_two_turn_export_carries_no_question_answer_or_follow_up_text(site_eval)
 
 
 def test_single_turn_run_is_unchanged_by_the_two_turn_mode(site_eval):
-    """`--turns 1` is the default: same rows, same keys, no new params."""
+    """`--turns 1` is the default."""
     agent = _two_turn_agent({(_entry()["query"], 1): chat_stream("Rejected [1].")})
     _, report, plain, _ = site_eval(agent, [_entry()], ["--endpoint", "chat", "--stream"])
     _, _, explicit, calls = site_eval(agent, [_entry()],
@@ -1085,7 +1054,7 @@ def test_two_turn_flags_are_refused_when_inconsistent(site_eval, extra):
 
 
 def test_two_turn_needs_the_pipe_in_the_evaluator_checkout(tmp_path, monkeypatch, capsys):
-    """No Pipe file, no run: refused before any agent request (exit 2)."""
+    """Refused before any agent request (exit 2)."""
     import httpx2
 
     from mainframe_rag.eval import answers, follow_up
@@ -1104,8 +1073,7 @@ def test_two_turn_needs_the_pipe_in_the_evaluator_checkout(tmp_path, monkeypatch
 
 
 def test_a_pipe_failure_is_a_fixed_turn_two_error(site_eval, monkeypatch):
-    """The Pipe is a boundary: if building the history fails, the follow-up
-    is an error row with a fixed label and no turn-2 request is sent."""
+    """No turn-2 request is sent when building the history fails."""
     from mainframe_rag.eval import follow_up
 
     def broken(*args, **kwargs):
@@ -1120,7 +1088,6 @@ def test_a_pipe_failure_is_a_fixed_turn_two_error(site_eval, monkeypatch):
 
 
 def test_two_turn_health_failure_records_openers_only(site_eval):
-    """An unservable agent: every sampled row is a turn-1 error, no follow-up."""
     import httpx2
 
     def respond(request):
@@ -1142,8 +1109,7 @@ KINDS = [*TWO_TURN, "--follow-up", "all"]
 
 
 def _kind_agent(turns: dict[tuple[str, str | None], bytes]):
-    """A fake agent for follow-up kinds: the chat stream is chosen by the
-    opener question and the follow-up text (None for the opener itself)."""
+    """Chat stream chosen by opener question and follow-up text (None for the opener)."""
     import httpx2
 
     def respond(request):
@@ -1164,10 +1130,8 @@ def _kind_rows(report) -> dict[tuple[str, int, str | None], dict]:
 
 
 def test_every_kind_branches_off_the_same_opener_history(site_eval):
-    """One turn-1 call per row, then one turn-2 call per kind in session
-    order, all over the same [question, kept answer]: anaphoric asks the
-    class follow-up, switch the partner's own question, restate and summary
-    the class-B wordings. The partner is also asked as an opener."""
+    """Anaphoric asks the class follow-up, switch the partner's question, restate and summary
+    the class-B wordings; the partner is also asked as an opener."""
     from mainframe_rag.eval.follow_up import RESTATE_FOLLOW_UPS
 
     first = _entry(id="A", query="What does IEA500I report?", gold_must_contain=["rejected"])
@@ -1248,11 +1212,8 @@ def test_switch_pairs_are_deterministic_and_never_share_a_gold_doc(docs, expecte
 
 
 def test_switch_is_scored_against_the_same_question_asked_alone(site_eval):
-    """Harm from history: the switched-to question with its full gold. B
-    alone passes on its gold evidence; after A's history the agent packs A's
-    doc and declines, so pass, evidence and state are lost. A alone misses
-    its gold doc, after B's history it finds it: gained. Each switch is
-    compared with its asked question alone, never with its opener."""
+    """Harm from history: B alone passes and loses after A's history; A alone misses and gains
+    after B's. A switch is compared with its asked question alone, never its opener."""
     first = _entry(id="A")
     second = _entry(id="B", query="What does IEA501I report?", expected_doc_ids=[OTHER_DOC],
                     gold_must_contain=["other"])
@@ -1283,10 +1244,8 @@ def test_switch_is_scored_against_the_same_question_asked_alone(site_eval):
 
 
 def test_restate_is_scored_on_the_openers_gold_and_declines_are_counted(site_eval):
-    """Class B: only after a passed opener with gold strings; the verdict is
-    the opener's gold substrings alone (an uncited restatement is judged on
-    them); the zero-hits path and the structured decline are declines; a
-    failed opener is skipped and counted, never a row."""
+    """Only after a passed opener with gold strings, judged on them alone; zero-hits and the
+    structured decline are declines; a failed opener is skipped and counted, never a row."""
     from mainframe_rag.eval.answers import _annotate_history, judge_restate
     from mainframe_rag.eval.follow_up import RESTATE_FOLLOW_UPS
 
@@ -1348,9 +1307,7 @@ _KEPT_4000 = ({"n": 2, "found": 1}, {"n": 0, "found": 0})
     pytest.param([], 4000, _KEPT_4000, "kept", id="default"),
 ])
 def test_restate_gold_is_split_at_the_declared_prior_turn_cut(site_eval, cap, cut, split, citations):
-    """A long opener answer: one gold string in the kept head, one past the
-    declared cut. The restatement has only the first; its evidence holds the
-    gold doc (the doc-level proxy). Exposure flags the cut citation list."""
+    """One gold string before the declared cut, one past it: the restatement has only the first."""
     from mainframe_rag.eval.follow_up import RESTATE_FOLLOW_UPS
 
     opener = _entry(gold_must_contain=["rejected", "lategold"])
@@ -1388,10 +1345,8 @@ def test_history_exposure_places_the_citation_list_against_the_cap(view, expecte
     pytest.param(1000, "", id="pasted"),
 ])
 def test_history_view_is_what_the_agents_prompt_builder_keeps(cap, tail):
-    """The evaluator's model of the prior-turn cut against the agent's own
-    `build_chat_messages`: the same kept text, a string the evaluator places
-    before the cut is in the prompt, one after it is not, and one only in a
-    pasted excerpts block (dropped by the agent) is not in the history."""
+    """Checked against the agent's own `build_chat_messages`; a string only in a pasted excerpts
+    block is dropped by the agent."""
     from mainframe_rag.agent.answer import EXCERPTS_HEADER, build_chat_messages
     from mainframe_rag.config import Settings
     from mainframe_rag.eval.follow_up import gold_positions, history_view
@@ -1468,10 +1423,8 @@ def test_kind_health_failure_records_openers_with_the_kind_keys(site_eval):
 
 
 def test_an_errored_opener_and_a_lone_row_are_counted_per_kind(site_eval, tmp_path):
-    """An errored opener: anaphoric and switch get a fixed `opener not
-    answered` row (switch then compares as unknown), class B is skipped as
-    `opener_not_passed`. A row without a partner is a `no_partner` skip. The
-    summary renders the turn x kind tables."""
+    """Anaphoric and switch get a fixed `opener not answered` row, class B an `opener_not_passed`
+    skip; a row without a partner is a `no_partner` skip."""
     import httpx2
 
     broken = _entry(id="BROKEN", query="What does IEA503I report?", gold_must_contain=["x"])
@@ -1503,8 +1456,6 @@ def test_an_errored_opener_and_a_lone_row_are_counted_per_kind(site_eval, tmp_pa
 
 
 def test_a_switch_row_covers_the_docs_of_the_question_it_asked(site_eval):
-    """Coverage of a switch row is its asked row's expected docs, served or
-    not, never its opener's (the two share no doc by construction)."""
     import httpx2
 
     first = _entry(id="A")
@@ -1526,9 +1477,8 @@ def test_a_switch_row_covers_the_docs_of_the_question_it_asked(site_eval):
 
 
 # ------------------------------------------------- corpus coverage check
-# `python -m mainframe_rag.eval.coverage` compares the served catalog with the
-# wishlist and reports only wishlist items, statuses and public form numbers.
-# All numbers and titles below are synthetic.
+# `python -m mainframe_rag.eval.coverage` reports only wishlist items, statuses and public
+# form numbers. All numbers and titles below are synthetic.
 
 PRIVATE_IDS = ("acme-jes2-runbook", "acme-pd-notes", "kb201234", "OPS01-0042", "SITE-SECRET-01")
 SYNTHETIC_WISHLIST = {"schema": "corpus_wishlist/1", "items": [
@@ -1670,8 +1620,7 @@ def test_coverage_check_reports_present_missing_and_ambiguous(corpus_check):
 
 
 def test_coverage_check_never_reports_what_the_wishlist_did_not_name(corpus_check):
-    """Unmatched entries, title-matched private entries, the build id and
-    every catalog title stay out of stdout, stderr and the export."""
+    """Unmatched or private entries, the build id and catalog titles stay out of every output."""
     status, out, err, data, _ = corpus_check(_catalog_agent(SYNTHETIC_CATALOG, build="build-77"))
     assert status == 0
     blob = out + err + json.dumps(data)
@@ -1807,10 +1756,8 @@ IMAGE_CHAT = ["--endpoint", "chat", "--stream", "--image-arm"]
 
 
 def _image_stream(reads=None) -> bytes:
-    """A chat stream whose finish chunk carries the agent's own image fields
-    (`reads`: one ImageRead, or None for a failed read, per image; None for
-    a finish chunk without image fields), inside `choices[0]` like every
-    other finish field."""
+    """Finish chunk with `reads` (an ImageRead, or None for a failed read, per image; None for no
+    image fields) inside `choices[0]`."""
     from mainframe_rag.agent.images import TurnImages
 
     image = {} if reads is None else TurnImages(images=(), typed="",
@@ -1896,9 +1843,8 @@ def test_cer_scores_the_agents_screen_text_not_its_description():
 
 
 def test_image_arms_ask_the_same_rows_three_ways(site_eval):
-    """text: the plain chat body; image: one PNG data URL alone; image+ask: the
-    same image after the fixed typed question. Panels are 80 columns wide
-    whatever the question's length."""
+    """text: plain body; image: one PNG data URL alone; image+ask: it after the typed question.
+    Panels are 80 columns wide whatever the question's length."""
     from mainframe_rag.eval.image_arm import IMAGE_ASK
 
     entries = [_entry(), _entry(id="LONG", query="Why does IEA500I appear " * 8)]
@@ -2006,8 +1952,7 @@ def test_image_arm_flags_are_refused_when_inconsistent(site_eval, extra):
 
 
 def test_image_arm_refuses_the_frozen_holdout_before_any_read(tmp_path, monkeypatch, capsys):
-    """VENUE=rc adds the holdout to the default golden set; the image arm
-    refuses that set before reading a row or sending a request."""
+    """VENUE=rc adds the holdout to the default golden set."""
     import httpx2
 
     from mainframe_rag.eval import answers
@@ -2024,10 +1969,8 @@ def test_image_arm_refuses_the_frozen_holdout_before_any_read(tmp_path, monkeypa
 
 
 # ------------------------------------------- graded capture
-# Stage attribution needs what the agent packed and retrieved for this very
-# answer. Rows keep that as text-free metadata (doc, physical pages, char
-# range, a text hash); the excerpt text only on request, in the private
-# report. Headings, titles, citation strings and hit text are never copied.
+# Rows keep text-free metadata of what was packed (doc, pages, char range, text hash);
+# excerpt text only on request. Headings, titles, citations and hit text are never copied.
 
 
 def _excerpt(**overrides) -> dict:
@@ -2129,8 +2072,6 @@ def test_excerpt_text_is_kept_only_on_request_and_never_exported(site_eval):
 
 
 def test_capture_from_an_agent_without_the_fields_is_unknown_not_empty(site_eval):
-    """An older agent that sends no supplied evidence and no hits: unknown
-    (None), never a known empty pack."""
     import httpx2
 
     def respond(request):
@@ -2153,8 +2094,7 @@ def test_capture_from_an_agent_without_the_fields_is_unknown_not_empty(site_eval
     {"index": "1"}, {"doc_id": None}, {"pdf_page_start": "6"}, {"text": 7},
 ], ids=["index", "doc", "page", "text"])
 def test_a_malformed_supplied_entry_makes_the_capture_unknown(site_eval, bad):
-    """Observational only: a malformed entry voids the capture (None) and
-    never fails the row."""
+    """Observational only: never fails the row."""
     import httpx2
 
     def respond(request):
@@ -2171,10 +2111,8 @@ def test_a_malformed_supplied_entry_makes_the_capture_unknown(site_eval, bad):
     assert row["supplied_evidence_meta"] is None and row["final_hits"] == [HIT_META]
 
 
-# The "Cited" stage maps the answer's citations to
-# the packed excerpts. Two excerpts can share a doc and a page under different
-# headings, so doc and page alone cannot say which one was cited; each excerpt
-# carries `cited`, never the citation line itself.
+# Two excerpts can share a doc and page under different headings, so each excerpt carries
+# `cited`, never the citation line itself.
 LINE_A = "SA22-0000-00 Synthetic Reference, Chapter 2 > IEA500I, p. 6"
 LINE_B = "SA22-0000-00 Synthetic Reference, Chapter 2 > IEA501I, p. 6"
 
@@ -2200,10 +2138,8 @@ def _cited_row(site_eval, transport: str, supplied: list, **final) -> dict:
 
 
 def test_each_packed_excerpt_says_whether_its_citation_was_given(site_eval):
-    """Same doc, same page, different headings: only the excerpt whose line
-    the answer cites is cited. A validated citation names a line, and the
-    agent and the Open WebUI Pipe map it to every excerpt carrying that line,
-    so a repeated line (`duplicate_citation`) is cited on each excerpt."""
+    """A citation names a line and maps to every excerpt carrying it, so a repeated line
+    (`duplicate_citation`) is cited on each excerpt."""
     supplied = [_excerpt(index=1, citation=LINE_A, duplicate_citation=True),
                 _excerpt(index=2, citation=LINE_B),
                 _excerpt(index=3, citation=LINE_A, duplicate_citation=True)]
@@ -2215,11 +2151,8 @@ def test_each_packed_excerpt_says_whether_its_citation_was_given(site_eval):
 
 
 def test_an_inferred_citation_marks_its_prompt_index_and_never_guesses(site_eval):
-    """Inferred citations come from bracket indices (`inferred_indices`).
-    The agent records an index only when its line is not listed yet, so an
-    answer bracketing [2] and [1], two excerpts on one line, lists only 2:
-    excerpt 2 is cited, excerpt 1 is unknown (null, it may or may not have
-    been bracketed), and an excerpt on a line not listed is not cited."""
+    """The agent records an index only for a line not yet listed: [2] and [1] on one line list 2,
+    so excerpt 1 is unknown (null); an excerpt on an unlisted line is not cited."""
     supplied = [_excerpt(index=1, citation=LINE_A, duplicate_citation=True),
                 _excerpt(index=2, citation=LINE_A, duplicate_citation=True),
                 _excerpt(index=3, citation=LINE_B)]
@@ -2234,9 +2167,7 @@ def test_an_inferred_citation_marks_its_prompt_index_and_never_guesses(site_eval
      {"citations": [LINE_A], "citations_inferred": True, "inferred_indices": []}),
 ], ids=["excerpt-without-line", "inferred-without-indices"])
 def test_cited_is_unknown_when_the_mapping_cannot_be_read(site_eval, supplied, final):
-    """An excerpt with no citation line, or an inferred line with no index
-    recorded for the excerpt: `cited` is null (unknown), never guessed, and
-    the rest of the capture is kept."""
+    """No citation line, or no recorded index for an inferred line; the capture is kept."""
     row = _cited_row(site_eval, "sse", supplied, **final)
     assert [e["cited"] for e in row["supplied_evidence_meta"]] == [None]
     assert row["supplied_evidence_meta"][0]["doc_id"] == "SA22-0000-00"
@@ -2262,8 +2193,7 @@ def _write_sessions(tmp_path, sessions, name="sessions.jsonl") -> Path:
 
 
 def _pipe_body(turns: list[dict]) -> dict:
-    """Independent expectation: the body the real Open WebUI Pipe sends for
-    this conversation, captured at its HTTP boundary."""
+    """Independent expectation: the real Open WebUI Pipe's body, captured at its HTTP boundary."""
     import asyncio
 
     import httpx
@@ -2328,8 +2258,7 @@ def test_a_session_sends_its_fixed_history_as_the_pipe_does(site_eval, tmp_path)
 
 
 def test_every_session_runs_once_in_file_order(site_eval, tmp_path):
-    """Sessions are authored rows, never sampled: more than the default
-    sample size (24) all run, in the file's order."""
+    """Sessions are authored, never sampled: more than the default sample size (24) all run."""
     ids = [f"GTU-{n:02d}" for n in range(30, 0, -1)]
     path = _write_sessions(tmp_path, [_session(id=i) for i in ids])
     status, report, _, calls = site_eval(_session_agent(), [], SESSION_ARGS,
@@ -2409,9 +2338,7 @@ def test_sessions_refuse_the_protected_sets_before_any_read(tmp_path, monkeypatc
     (None, "FAIL: dev-only dataset is unreadable"),
 ], ids=["release-record", "empty", "duplicate-id", "doc-ids", "not-utf8", "unreadable"])
 def test_a_sessions_file_that_is_not_dev_sessions_is_refused(tmp_path, capsys, content, message):
-    """A renamed release-set copy (by content), an empty file, duplicate ids,
-    a malformed doc-id list, undecodable bytes and an unreadable path (a
-    directory): exit 2 before any request, a fixed message with no text."""
+    """Exit 2 before any request, with a fixed message carrying no text."""
     from mainframe_rag.eval import answers
 
     path = tmp_path / "sessions.jsonl"
@@ -2458,8 +2385,7 @@ def test_session_flags_are_refused_when_inconsistent(tmp_path, extra):
 
 
 def test_a_history_the_pipe_cannot_fit_is_a_fixed_error_row(site_eval, tmp_path):
-    """A last turn larger than the Pipe's body cap means the Pipe makes no
-    call: an error row with a fixed label, and no request."""
+    """Over the Pipe's body cap the Pipe makes no call, so no request is sent."""
     from integrations.openwebui import docs_pipe
 
     turns = [{"role": "user", "content": "x" * (docs_pipe.DEFAULT_MAX_BODY_CHARS + 1)}]
@@ -2474,8 +2400,7 @@ def test_a_history_the_pipe_cannot_fit_is_a_fixed_error_row(site_eval, tmp_path)
 
 
 def test_image_arm_and_sessions_are_refused_together(capsys):
-    """The image arm draws dev golden questions and --sessions is its own
-    dataset, so the pair is a usage error before any read or request."""
+    """--image-arm draws dev golden questions and --sessions is its own dataset."""
     from mainframe_rag.eval import answers
 
     with pytest.raises(SystemExit) as exc:
@@ -2490,13 +2415,9 @@ def test_image_arm_and_sessions_are_refused_together(capsys):
 
 @pytest.mark.parametrize("transport", ["json", "sse", "chat"])
 def test_expand_on_eval_join_sees_neighbours_on_streamed_transports(site_eval, transport):
-    """On expand-on rows, the sibling /v1/search pool only holds the
-    base retrieved hits while the answer response carries appended neighbours.
-    SSE /v1/answer and /v1/chat carry the hits, whose 'neighbour_of' shows
-    that expansion ran: hit_doc_ids, gold_retrieved, citation precision/recall,
-    answer_completeness and export reflect the neighbours without leaking text
-    canaries. The buffered body has no hits, cannot show it, and keeps the
-    pool join: the cited cross-page neighbour stays unmatched."""
+    """The sibling /v1/search pool holds only base hits; streamed hits carry 'neighbour_of', so
+    the joins see neighbours without leaking text. The buffered body has no hits: its cited
+    cross-page neighbour stays unmatched."""
     import httpx2
 
     parent_cite = f"SA22-0000-00 {CANARIES['cite']}, {CANARIES['heading']}, p. 6"
@@ -2593,9 +2514,7 @@ def test_expand_on_eval_join_sees_neighbours_on_streamed_transports(site_eval, t
 
 
 def test_image_arm_still_joins_on_typed_search_pool(site_eval):
-    """docs/eval.md: --image-arm pins gold_retrieved, hit_doc_ids, and citation
-    P/R to the typed question's /v1/search pool rather than transcript hits,
-    even when those hits show expansion ran."""
+    """docs/eval.md: --image-arm joins on the typed question's pool, even after expansion."""
     import httpx2
 
     typed_cite = "SA22-0000-00 Typed Pool Reference, p. 1"
@@ -2674,10 +2593,7 @@ _POOL_JOIN_CASES: dict[str, dict] = {
 @pytest.mark.parametrize("transport", ["json", "sse", "chat"])
 @pytest.mark.parametrize("case", sorted(_POOL_JOIN_CASES))
 def test_rows_without_neighbours_keep_the_pool_join(site_eval, case, transport):
-    """With no 'neighbour_of' hit in the response (expansion off, or on with
-    nothing appended), retrieval, citation and inferred-index fields join on
-    the sibling /v1/search pool, on multi-hit fixtures where the response join
-    would differ."""
+    """Expansion off, or on with nothing appended, where the response join would differ."""
     import httpx2
 
     spec = _POOL_JOIN_CASES[case]
@@ -2717,10 +2633,8 @@ def test_rows_without_neighbours_keep_the_pool_join(site_eval, case, transport):
 def test_real_app_expand_off_keeps_the_pool_join_and_expand_on_joins_neighbours(
     monkeypatch, servable_representation_gate, stream,
 ):
-    """Real 'retrieve_for_answer' and 'expand_hits' through FastAPI TestClient,
-    then 'run_query' with a 'ResponseJoin' and 'apply_pool_join', as the answer
-    eval wires them. Expand-off values were observed on origin/main a94cf865;
-    buffered, the body cannot show expansion and keeps the pool."""
+    """Real retrieve_for_answer and expand_hits through TestClient, joined as the answer eval
+    wires them. Expand-off values were observed on origin/main a94cf865."""
     import mainframe_rag.agent.app as app_mod
     from mainframe_rag.eval.answers import (
         ResponseJoin,

@@ -120,9 +120,8 @@ EMBEDDING_REVISION = "1d8ad4ca9b3dd8059ad90a75d4983776a23d44af"
 def test_rerank_profiles_serve_embedding_and_one_reranker_without_reasoning(name, expected):
     model, revision = expected
     profile = build_profile(name)
-    # Embed first, rerank second; the reranker takes the first model slot (:8000)
-    # the other profiles give to reasoning, so the CPU transport rehearsal that
-    # forwards 8000/8001 still proves this transport.
+    # The reranker takes the first model slot (:8000), so the CPU transport rehearsal
+    # forwarding 8000/8001 still proves this transport.
     assert [server["role"] for server in profile["servers"]] == ["embed", "rerank"]
     embedding, reranker = profile["servers"]
     assert (embedding["model_id"], embedding["revision"], embedding["port"]) == (
@@ -187,9 +186,8 @@ def test_existing_profiles_keep_their_server_roles_and_order():
 
 
 REVISION = "0123456789abcdef0123456789abcdef01234567"
-# sha256 of the canonical JSON of each default profile at c5259460, the commit
-# before the reasoning server took inputs: the unparameterised profile, and so
-# the prepared manifest's `profile`, is exactly what it was.
+# sha256 of each default profile's canonical JSON at c5259460, before the reasoning
+# server took inputs: unparameterised output is unchanged.
 REFERENCE_DIGESTS = {
     "COLAB_CPU_TRANSPORT": "8cab3997dd77c9495bc21602e0c401f41fff338004e2a1037cb0b19fa5a3dd8d",
     "COLAB_G4_BF16": "a8f27a4c57292c821bca6575199b91380c9dde98fa281eeb4d850e6cb9804048",
@@ -288,9 +286,7 @@ def test_reasoning_inputs_fail_closed(name, inputs):
 
 
 def test_reasoning_sequence_ceiling_is_64_and_renders_into_the_argv():
-    """The gist stand-in (a small chat model on the reasoning slot)
-    is measured up to 64 concurrent sequences; the bound is the only limit
-    here, fit stays vLLM's admission."""
+    """The gist stand-in is measured up to 64 sequences; fit stays vLLM's admission."""
     from mainframe_rag.serve.colab_profiles import REASONING_SEQUENCE_BOUNDS
 
     assert REASONING_SEQUENCE_BOUNDS == (1, 64)
@@ -303,11 +299,8 @@ def test_reasoning_sequence_ceiling_is_64_and_renders_into_the_argv():
 
 
 def test_reasoning_window_ceiling_is_the_budget_ceiling_within_the_settings_ceiling():
-    """The Colab window ceiling is the budget planner's (131072, what the
-    stand-in hardware can serve). The agent's ceiling is the production
-    window (262144), so every window Colab can serve is one the
-    agent accepts as LLM_MAX_MODEL_LEN (scripts/colab.py pins it to the
-    served window)."""
+    """Colab's ceiling is the budget planner's 131072; the agent accepts the production
+    262144, so every window Colab serves is a valid LLM_MAX_MODEL_LEN."""
     from mainframe_rag.config import Settings
     from mainframe_rag.serve.budget import ModelSpec
     from mainframe_rag.serve.colab_profiles import REASONING_WINDOW_BOUNDS

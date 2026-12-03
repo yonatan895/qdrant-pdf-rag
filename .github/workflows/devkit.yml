@@ -1,15 +1,6 @@
-# Dev workspace image factory (ADR-0009 §8). Builds
-# images/Containerfile.devkit with BuildKit pinned by digest, from inputs acquired
-# here and verified by hash before the build (the build re-verifies them).
-#
-#   pull_request (key inputs changed)   build and smoke-test; nothing is pushed
-#   push to main (same paths), dispatch push ghcr.io/<owner>/qdrant-pdf-rag-devkit
-#                                       by digest; the :<kit key> tag is set once
-#                                       and never moved
-#
-# The job summary carries the key and the manifest digest for a later pin PR
-# (scripts/tools/devkit-pin.txt); this workflow never edits the pin. It is not an
-# acceptance producer (scripts/acceptance.py PRODUCERS) and runs apart from e2e.yml.
+# Dev workspace image factory (ADR-0009 §8). Pull requests build and smoke-test; main
+# pushes by digest and sets the :<kit key> tag once, never moving it. The summary carries
+# the digest for a later pin PR; this workflow never edits scripts/tools/devkit-pin.txt.
 name: devkit
 
 on:
@@ -60,7 +51,6 @@ env:
   BUILDKIT_IMAGE: moby/buildkit:v0.33.1@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
   # The arbitrary non-root UID in group 0 that OpenShift restricted-v2 assigns.
   SMOKE_USER: "1000770000:0"
-  # Connected acquisition, verified by hash before the build (the build re-verifies).
   ACQUIRE: |
     python scripts/dependency_lock.py prepare --profile dev --directory "$RUNNER_TEMP/devkit/wheelhouse" --download-workers 8 >/dev/null
     mkdir -p "$RUNNER_TEMP/devkit/tools"

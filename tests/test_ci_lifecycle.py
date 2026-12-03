@@ -26,12 +26,8 @@ class Response:
 
 
 class FakeQdrant:
-    """In-memory stand-in for the Qdrant REST surface the snapshot check uses.
-
-    A snapshot is the JSON of a collection, so an upload really recreates it,
-    and each `fault` models a restore (or cleanup) that brings back less, or
-    different, state than the source holds.
-    """
+    """In-memory Qdrant REST stand-in: a snapshot is a collection's JSON, so an upload really
+    recreates it; each `fault` models a restore or cleanup that brings back less or other state."""
 
     def __init__(self, fault):
         self.fault = fault

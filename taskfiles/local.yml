@@ -1,17 +1,7 @@
-# Local simulation tasks.
-#
-# Dispatch only: launchers own process lifetime, readiness probes, traps and
-# cleanup; YAML only forwards inputs. Three input forms map to three shell
-# patterns (docs/task-runner.md#inputs):
-# - `?=` (unset selects default, explicit empty preserved): hasKey template
-#   defaults plus bridged TASK_ variables bound at the command boundary so
-#   CLI variables override ambient environment variables.
-# - `$(or)` (empty falls back): raw bridges plus shell `:-` at use site.
-# - `$(if)` (unset/empty omits): raw bridges plus `${VAR:+...}` (flags) or a
-#   conditional `export` in the same command (environment).
-# Secrets (gateway keys) are NEVER Task vars: they ride the caller process
-# environment, which children inherit; Task never echoes them into previews.
-# Included with `dir: .` from the root Taskfile: always runs at repo root.
+# Dispatch only: launchers own process lifetime, readiness, traps and cleanup. Input forms
+# (`?=`, `$(or)`, `$(if)`) follow docs/task-runner.md#inputs.
+# Secrets (gateway keys) are NEVER Task vars: they ride the caller's environment, so Task never
+# echoes them into previews.
 version: '3'
 
 tasks:

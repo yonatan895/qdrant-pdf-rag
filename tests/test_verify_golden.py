@@ -91,8 +91,7 @@ def test_verify_entry_message_id_must_be_in_expected_doc_payload():
 
 
 def test_verify_entry_broken_sibling_trap_fails():
-    """Broken trap: the expected doc carries the seductive sibling ID but not
-    the query's own message ID."""
+    """Broken: the expected doc carries the sibling ID but not the query's own message ID."""
     entry = GoldenEntry(
         id="msg-02",
         query="EZD1205I code",
@@ -106,8 +105,7 @@ def test_verify_entry_broken_sibling_trap_fails():
 
 
 def test_verify_entry_same_volume_sibling_trap_allowed():
-    """Same-volume siblings are a legitimate precision assertion: the expected
-    doc carries both the query's ID and the must_not sibling."""
+    """The expected doc carries both the query's ID and the must_not sibling."""
     entry = GoldenEntry(
         id="msg-03",
         query="IEA500I explanation",

@@ -1,7 +1,5 @@
-# Feedback for "/verifier" PR comments. It runs after the Verifier update
-# decision run completes, so that run stays a single read-only job (its
-# validator accepts exactly one successful record-decision job). Feedback only:
-# it never records, changes or validates a decision, and reads no PR code.
+# Feedback for "/verifier" PR comments, in its own run so the decision run stays the single
+# job its validator accepts. Never records or validates a decision; reads no PR code.
 name: Verifier comment feedback
 on:
   workflow_run:

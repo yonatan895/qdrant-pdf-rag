@@ -7,17 +7,10 @@ license: Apache-2.0
 description: The documentation corpus through the agent's /v1/chat, with its validated citations, abstention and verification state.
 """
 
-# Open WebUI Pipe: a stateless translator between Open WebUI and
-# the agent's streaming POST /v1/chat. No tools, no model calls, no network
-# call other than the configured agent URL, no logging. No identity leaves it:
-# with z/OS dataset reads on, one keyed hash of the user id does (ZOS_AUDIT_ENV),
-# with the read secret the agent requires before it plans a read (ZOS_PIPE_SECRET_ENV).
-# The header above is Open WebUI's function frontmatter; it deliberately has no
-# `requirements:` line, because that would make Open WebUI pip-install packages
-# at load time.
-# Outside the standard library only httpx and pydantic are imported; both ship
-# with Open WebUI.
-# Contract and install procedure: docs/agent.md#openwebui-docs-pipe.
+# Open WebUI Pipe: a stateless translator to the agent's streaming POST /v1/chat; no
+# tools, model calls, logging or other network. Only a keyed hash of the user id and the
+# read secret leave it, with z/OS reads on. The frontmatter has no `requirements:` line:
+# Open WebUI would pip-install at load time. Contract: docs/agent.md#openwebui-docs-pipe.
 
 from __future__ import annotations
 
@@ -37,12 +30,10 @@ CHAT_PATH = "/v1/chat"
 ERROR_BODY_MAX_BYTES = 65536
 
 Emitter = Callable[[dict[str, Any]], Awaitable[Any]]
-# Anything Open WebUI could render as a link: a scheme (http:, javascript:,
-# data:...), a bare `http` prefix, a protocol-relative `//` or `www.`.
+# Anything Open WebUI could render as a link (scheme, bare `http`, `//`, `www.`).
 _URL_LIKE = re.compile(r"\s*(?:http|www\.|//|[a-z][a-z0-9+.\-]*:)", re.IGNORECASE)
 
-# Fixed user-visible texts. The agent's error `message` and any upstream body
-# are never shown: only the stable `code` selects one of these.
+# Fixed user-visible texts: only the agent's stable `code` selects one, never its message.
 _REJECTED = ("The documentation service rejected the request. Ask an administrator to check "
              "the Rosetta Pipe configuration.")
 ERROR_MESSAGES: dict[str, str] = {
@@ -67,8 +58,7 @@ ERROR_MESSAGES: dict[str, str] = {
     "http_error": _REJECTED,
     "unsupported_reasoning_effort": "This deployment does not offer this answer depth. "
                                     "Choose another Rosetta model and retry.",
-    # A pasted image the agent refused: one text for every reason
-    # (type, size, pixels, count, history); the code alone selects it.
+    # One text for every image refusal reason.
     "unsupported_image": "Rosetta could not use this image. Paste a screenshot of an accepted "
                          "type (PNG, JPEG or WebP by default), within the size and count "
                          "limits, in your latest message and retry.",
@@ -79,34 +69,21 @@ TRUNCATED = ("The answer stream ended before it completed. "
              "Treat any text above as incomplete and retry.")
 NO_TEXT_TURN = "Ask a question in plain text; attachments and images are not supported."
 TRIMMED = "Earlier messages in this chat were not sent"
-# The agent reports `message_omitted_chars` > 0 when the question was too
-# long for the model window and its middle was left out of the prompt.
+# The agent omitted the middle of an over-long question (`message_omitted_chars` > 0).
 SHORTENED = "Your message was too long for the model; its middle part was not read"
 DEFAULT_MAX_BODY_CHARS = 131072  # the agent's Settings.chat_max_body_chars default
-# The last message alone exceeds the request-size guard: the one length
-# refusal (a long paste under it is answered). States the limit, never text.
+# The last message alone exceeds the request-size guard; states the limit, never text.
 TOO_LONG = ("This message is longer than the documentation service accepts "
             "({limit} characters). Shorten it and retry.")
 NO_EXCERPT = "Excerpt text is not available in this response."
-# House best-practice guides are AI-drafted documents whose doc ids
-# start with this prefix (HOUSE-AI-DRAFT-<topic>, later HOUSE-REVIEWED-<topic>):
-# a naming convention of the corpus, not vendor parsing. A validated citation
-# of one is named in its source entry and in the accepted banner.
+# House guides: a corpus doc-id naming convention, not vendor parsing.
 HOUSE_DOC_PREFIX = "HOUSE-"
 HOUSE_NOTE = "house guidance"
 TASK_REPLY = "Docs question"
 
-# Answer depths: the manifold entries Open WebUI shows as models,
-# `<Function id>.<id>` (v0.13.4 functions.py get_function_models). The id is
-# stored in chats and model grants, so it never changes; the name is what
-# users see. Each entry sends its id as the agent's symbolic `reasoning_depth`,
-# never a literal effort: the agent resolves it from its own
-# LLM_REASONING_EFFORTS (quick the lowest offered effort, thorough the highest,
-# standard its configured simple/complex default), so a site without xhigh
-# needs no repackage. The first entry is the default: DEFAULT_MODELS in the
-# chart names it, and an unknown entry or the single-model id of a chat stored
-# before depths existed gets it (no field sent). Some thorough answers may
-# reach the 270 s request deadline (the site eval measures that).
+# Answer depths as Open WebUI manifold entries (`<Function id>.<id>`). The id is stored in
+# chats and model grants, so it never changes; it is sent as the symbolic `reasoning_depth`,
+# which the agent resolves. The first entry is the default (chart DEFAULT_MODELS).
 class Depth(NamedTuple):
     id: str
     name: str
@@ -128,11 +105,8 @@ STATE_LABELS: dict[str, str] = {
 }
 UNKNOWN_STATE = "Unverified — verification state unknown"
 
-# The model's own citations section (answer prompt rule 7) is unvalidated and
-# the agent appends its validated list after it, so the Pipe hides the model's
-# section. The header and list-marker patterns are copies of
-# src/mainframe_rag/agent/cites.py CITATIONS_HEADER_RE, _CITATION_ALIAS_HEADER_RE
-# and _MARKER_RE (the Pipe cannot import the agent); a test pins them equal.
+# Hide the model's own unvalidated citations section; the agent appends its validated list.
+# Copies of agent/cites.py patterns (the Pipe cannot import the agent); a test pins them equal.
 _CITATIONS_HEADER = re.compile(
     r"^[^\S\r\n]*(?:#{1,6}[^\S\r\n]*)?[*_`]*Citations?[*_`]*:[*_`]*[^\S\r\n]*$",
     re.IGNORECASE | re.MULTILINE,
@@ -142,13 +116,10 @@ _ALIAS_HEADER = re.compile(
     re.IGNORECASE,
 )
 _LIST_MARKER = re.compile(r"^(?:[-*•]\s+|\d+[.)]\s+|\[\d+\]:?\s*)+")
-# Every citation shape cites.py accepts is `<id> <title>, <heading>, p. <page>`:
-# a section line with a `, ` gap before a `, p. ` tail is a citation (a superset
-# of the agent's shape test, which also needs the supplied doc ids).
+# A section line with a `, ` gap before a `, p. ` tail is a citation (a superset of cites.py).
 _PAGE_TAIL = re.compile(r",\s+p\.\s")
 _COMMA_GAP = re.compile(r",\s+.")
-# Any prefix of a header line matches this with a prefix of a header word, or
-# the whole word and a header tail. Only such a line start is held.
+# Matches any prefix of a header line, so only such a line start is held.
 _HEADER_START = re.compile(
     r"[^\S\n]*(?:#+[^\S\n]*)?[*_`]*([A-Za-z]*)([*_`]*:?[*_`]*[^\S\n]*)"
 )
@@ -159,30 +130,21 @@ _FENCES = ("```", "~~~")
 INFERRED = "Inferred citations — bracket provenance, not grounding"
 SCRIPT_REVIEW = "Human review required — draft script, not certified executable"
 
-# Open WebUI ratings: Open WebUI keeps no message field a rating
-# Action can read except the content, so with the chart's ratings switch on
-# (RAG_ANSWER_REFERENCE=true) a completed answer ends with this line carrying
-# the agent's request id (its chunk id is `chatcmpl-<id>`). The rating Action
-# (rating_action.py) reads it back with the same pattern; a test pins the two.
+# Open WebUI gives a rating Action only the message content, so with RAG_ANSWER_REFERENCE=true
+# an answer ends with this request-id line; rating_action.py reads it back (a test pins both).
 REFERENCE_ENV = "RAG_ANSWER_REFERENCE"
 REFERENCE_LINE = "\n\nAnswer reference: `{request_id}`"
 REFERENCE_RE = re.compile(r"\n\nAnswer reference: `([0-9a-f]{12})`[ \t\r\n]*\Z")
 _CHUNK_ID = re.compile(r"chatcmpl-([0-9a-f]{12})\Z")
 _REQUEST_ID_KEY = "__request_id"  # set on `final` by _deltas, never by the agent
 
-# Pasted images, temporary chats only. On only when the chart sets
-# RAG_CHAT_IMAGES=true (read per call, like REFERENCE_ENV); default off. Only
-# the last user turn's `data:image/` URLs are forwarded; earlier turns are
-# always text. The agent's transcript of each image (final-frame
-# `image_reads`) is shown in a collapsed block before the reference line; on
-# the next turn build_request moves it back into the user turn it came from,
-# so no earlier image is ever re-sent and the Pipe stays stateless. Every
-# user-visible text below is draft wording for maintainer review.
+# Pasted images (RAG_CHAT_IMAGES=true, temporary chats only): only the last user turn's
+# `data:image/` URLs are sent; earlier images are replaced by the agent's transcripts, carried
+# in the answer, so nothing is re-sent and the Pipe stays stateless.
 IMAGES_ENV = "RAG_CHAT_IMAGES"
 DEFAULT_MAX_IMAGE_BYTES = 5242880  # the agent's Settings.chat_image_max_bytes default
 DEFAULT_MAX_IMAGES = 3  # the agent's Settings.chat_image_max_count default
-# The agent counts an image-only turn as its fixed question (agent images.py
-# IMAGE_ONLY_QUESTION, 54 characters); a test pins the two.
+# The agent's IMAGE_ONLY_QUESTION length (agent images.py); a test pins the two.
 IMAGE_ONLY_QUESTION_CHARS = 54
 IMAGES_OFF = ("Rosetta does not read images in this deployment. Type the question, or the "
               "text from the screen, and retry.")
@@ -194,55 +156,30 @@ IMAGE_READ_FAILED = "An image could not be read, so the search did not use it"
 EARLIER_IMAGE = "An earlier image was not re-sent"
 IMAGE_READS_SUMMARY = "What Rosetta read from your image"
 IMAGE_CARRIED = "[Image {index}, as read by the model]: {text}"
-# The block opens as Open WebUI v0.13.4's details tokenizer requires
-# (src/lib/utils/marked/extension.ts: `<details>` then a newline, then
-# `<summary>...</summary>` and a newline). Each transcript sits in a backtick
-# fence longer than any backtick run in it, with `&`, `<` and `>` escaped: that
-# tokenizer counts raw `<details`/`</details>` anywhere (fences included) and
-# html-decodes the block before rendering it, and processDetails rewrites
-# typed details in history, so no transcript can close, open or retype the
-# block, and the user still sees the exact text as code (never links or HTML).
+# Open WebUI v0.13.4's details tokenizer counts raw `<details` anywhere and html-decodes the
+# block, so each transcript is escaped in a fence longer than any backtick run in it.
 _READS_OPEN = f"\n\n<details>\n<summary>{IMAGE_READS_SUMMARY}</summary>\n"
 _READS_CLOSE = "</details>"
 _READ_HEAD = re.compile(r"\n\*\*Image ([1-9][0-9]?)\*\*\n\n(`{3,})\n")
 _ESCAPES = (("&", "&amp;"), ("<", "&lt;"), (">", "&gt;"))
-# Open WebUI's add_file_context (utils/middleware.py) block: a whole text
-# part, or the prefix of string content. Only that exact shape is removed.
+# Open WebUI's add_file_context block (utils/middleware.py); only that exact shape is removed.
 _ATTACHED_FILES = re.compile(r"<attached_files>\n.*?\n</attached_files>\n\n", re.DOTALL)
 
 
-# z/OS dataset-read audit tag (ADR-0012 D3(d)). On only when the chart
-# sets RAG_ZOS_AUDIT_TAG=true, meant to be exactly when dataset reads are
-# enabled (read per call, like REFERENCE_ENV; this switch, the header form and
-# both fail-closed cases are pending a maintainer decision); default off,
-# and off the request carries no audit header. On, every agent call
-# carries X-Zos-Audit-Tag: HMAC-SHA256 with the site key (RAG_ZOS_AUDIT_KEY, a
-# Secret reference in the pod environment: never a valve, a default or git;
-# surrounding whitespace is not part of it) over the UTF-8 bytes of the Open
-# WebUI user id exactly as given, as 64 lower-case hex. The agent logs the tag
-# with a read and never uses it: it authorizes nothing. The id itself, the
-# user's name and email never leave the Pipe. On without a key of at least
-# ZOS_AUDIT_KEY_MIN_BYTES bytes, or without a user id, the Pipe makes no agent
-# call (a read would have no attribution) and shows AUDIT_UNAVAILABLE.
+# z/OS audit tag (ADR-0012 D3(d)), on only with RAG_ZOS_AUDIT_TAG=true: X-Zos-Audit-Tag is
+# HMAC-SHA256(RAG_ZOS_AUDIT_KEY, user id). On without a long enough key or a user id: no call.
 ZOS_AUDIT_ENV = "RAG_ZOS_AUDIT_TAG"
 ZOS_AUDIT_KEY_ENV = "RAG_ZOS_AUDIT_KEY"
 ZOS_AUDIT_HEADER = "X-Zos-Audit-Tag"
 ZOS_AUDIT_KEY_MIN_BYTES = 32
-# The read secret (ADR-0012 D3(e)): the agent plans a z/OS read only
-# for a request that carries it (and the audit tag), so a caller that bypasses
-# this Pipe gets an ordinary manuals answer. With the switch on, every agent
-# call carries X-Zos-Pipe-Secret: RAG_ZOS_PIPE_SECRET (an operator Secret both
-# pods reference: never a valve, a default or git), surrounding whitespace
-# stripped, sent only when it is then at least 32 of A-Z a-z 0-9 _ - (the
-# agent applies the same rule to its copy). Otherwise no secret is sent and the
-# agent answers as with reads off; the switch off sends neither header.
+# The read secret (ADR-0012 D3(e)): the agent plans a z/OS read only for a request carrying it,
+# and only when it is at least 32 of A-Z a-z 0-9 _ - after stripping (the agent's rule too).
 ZOS_PIPE_SECRET_ENV = "RAG_ZOS_PIPE_SECRET"
 ZOS_PIPE_SECRET_HEADER = "X-Zos-Pipe-Secret"
 _PIPE_SECRET = re.compile(r"[A-Za-z0-9_-]{32,}")
 AUDIT_UNAVAILABLE = ("Rosetta cannot answer in this deployment: its z/OS audit setup is "
                      "incomplete. Contact the operators.")
-# The banner part of an answer whose prompt held text read from z/OS (the
-# final frame's `zos_observation` with a text-bearing outcome).
+# Banner part for an answer whose prompt held text read from z/OS.
 ZOS_OBSERVATION_NOTE = "Includes a z/OS observation — live text, not a manual citation"
 _ZOS_TEXT_OUTCOMES = ("complete", "truncated")
 
@@ -253,9 +190,8 @@ def audit_tag(key: bytes, user_id: str) -> str:
 
 
 def _audit_headers(user: object) -> dict[str, str] | None:
-    """The extra request headers: none with the switch off, the tag (and the
-    read secret when usable) with it on, or None when it is on and no tag can
-    be computed (no agent call)."""
+    """Extra headers: {} with the switch off, the tag (and usable secret) with it on,
+    or None when on and no tag can be computed (no agent call)."""
     if os.environ.get(ZOS_AUDIT_ENV) != "true":
         return {}
     user_id = user.get("id") if isinstance(user, dict) else None
@@ -286,7 +222,6 @@ def _error_text(code: object) -> str:
 
 
 def _envelope_text(raw: bytes) -> str:
-    """Fixed text for an agent error body: only a string `code` is read."""
     try:
         body = json.loads(raw)
     except ValueError:
@@ -300,10 +235,8 @@ def _valve(valves: object, name: str) -> str:
 
 
 def _is_task(task: object, metadata: object, body: dict[str, Any]) -> bool:
-    """A background task call (title, tags, follow-ups, summaries...). Open
-    WebUI passes the task name as `__task__` (from the request metadata);
-    the metadata and body keys are checked too, so a task is never mistaken
-    for a docs question if the reserved argument is not populated."""
+    """A background task call; metadata and body are checked too, in case Open WebUI
+    leaves the reserved `__task__` argument empty."""
     body_metadata = body.get("metadata")
     return any((
         task,
@@ -314,9 +247,7 @@ def _is_task(task: object, metadata: object, body: dict[str, Any]) -> bool:
 
 
 def _text(content: object) -> str:
-    """Plain text of a message: a string, or the text parts of an Open WebUI
-    content list joined by newlines (image and file parts dropped), without
-    the `<attached_files>` block, which is file metadata, not question text."""
+    """Text parts joined by newlines, minus Open WebUI's `<attached_files>` block."""
     if isinstance(content, str):
         if match := _ATTACHED_FILES.match(content):
             content = content[match.end():]
@@ -330,7 +261,6 @@ def _text(content: object) -> str:
 
 
 def _image_urls(content: object) -> list[object]:
-    """The URL of each `image_url` part of a content list (None when absent)."""
     if not isinstance(content, list):
         return []
     urls: list[object] = []
@@ -342,8 +272,7 @@ def _image_urls(content: object) -> list[object]:
 
 
 def _decoded_bytes(url: str) -> int:
-    """A base64 data URL's decoded size by length arithmetic (nothing is
-    decoded); 0 for any other shape, which the agent judges itself."""
+    """Decoded size of a base64 data URL by length arithmetic; 0 for any other shape."""
     header, comma, payload = url.partition(",")
     if not comma or not header.endswith(";base64"):
         return 0
@@ -364,8 +293,6 @@ def _unescape(text: str) -> str:
 
 
 def _image_reads_block(final: dict[str, Any]) -> str:
-    """The collapsed block of the agent's image transcripts (`image_reads`),
-    or "" when the final frame has none."""
     reads = final.get("image_reads")
     items = [(r["index"], r["text"]) for r in reads if isinstance(r, dict)
              and type(r.get("index")) is int and 1 <= r["index"] <= 99
@@ -383,10 +310,8 @@ def _image_reads_block(final: dict[str, Any]) -> str:
 
 
 def _split_reads(text: str) -> tuple[str, list[tuple[int, str]]]:
-    """An answer's text without its trailing image-reads block, and the
-    transcripts the block carries ([] when there is no block or it does not
-    parse, for instance after an edit). Open WebUI trims history content, so
-    trailing whitespace is tolerated."""
+    """Text without its trailing image-reads block, and that block's transcripts
+    ([] when absent or unparsable). Open WebUI trims history, so trailing whitespace is tolerated."""
     stripped = text.rstrip()
     start = stripped.rfind(_READS_OPEN)
     if start < 0 or not stripped.endswith(_READS_CLOSE):
@@ -407,11 +332,8 @@ def _split_reads(text: str) -> tuple[str, list[tuple[int, str]]]:
 
 
 def _hidden_tool_turn(message: dict[str, Any]) -> bool:
-    """A tool result, or an assistant turn that only calls a tool. With native
-    function calling (v0.13.1 and later) Open WebUI adds such a pair for memory
-    recall, the skills list or the attached knowledge after the user's message
-    and replays it later, so a tool turn can be last. Neither is ever
-    sent; skipping them keeps the user's message the question."""
+    """Open WebUI (v0.13.1+, native function calling) replays tool pairs after the user's
+    message, so a tool turn can be last; they are never sent."""
     role = message.get("role")
     return role == "tool" or (role == "assistant" and bool(message.get("tool_calls"))
                               and not _text(message.get("content")))
@@ -419,8 +341,8 @@ def _hidden_tool_turn(message: dict[str, Any]) -> bool:
 
 def _build(messages: object, user_valves: object, *, images_on: bool, max_images: int,
            max_image_bytes: int) -> tuple[dict[str, Any] | str, bool]:
-    """(the agent request body, or the fixed text to show instead of a
-    call; whether an earlier image was dropped without its transcript)."""
+    """(request body or fixed text instead of a call, whether an earlier image was dropped
+    without its transcript)."""
     items = [m for m in messages if isinstance(m, dict) and not _hidden_tool_turn(m)] \
         if isinstance(messages, list) else []
     if not items or items[-1].get("role") != "user":
@@ -447,14 +369,12 @@ def _build(messages: object, user_valves: object, *, images_on: bool, max_images
     for i, message in enumerate(items[:-1]):
         role, text = message.get("role"), _text(message.get("content"))
         if role == "assistant":
-            # The reference line is display state, not part of the answer.
             text = REFERENCE_RE.sub("", text)
             if i and items[i - 1].get("role") == "user" and _image_urls(
                     items[i - 1].get("content")):
                 text = _split_reads(text)[0]
         elif role == "user" and (count := len(_image_urls(message.get("content")))):
-            # An earlier image is never re-sent: its transcript, carried in
-            # the answer that follows it, takes its place.
+            # Never re-send an earlier image: its carried transcript takes its place.
             following = items[i + 1]
             reads = (_split_reads(REFERENCE_RE.sub("", _text(following.get("content"))))[1]
                      if following.get("role") == "assistant" else [])
@@ -472,14 +392,8 @@ def _build(messages: object, user_valves: object, *, images_on: bool, max_images
 
 
 def build_request(messages: object, user_valves: object) -> dict[str, Any] | None:
-    """The agent ChatRequest body: user/assistant turns as plain text
-    (system prompts, file parts, tool turns and every other Open WebUI field
-    are dropped), `stream: true`, and product/version only when the user set
-    them. The last message is the question: None, so no agent call, unless
-    it is a user turn with text, or, with images on (RAG_CHAT_IMAGES=true),
-    usable images; its images are its only content parts. An earlier turn is
-    never asked in its place, and its images are replaced by their carried
-    transcripts. Limits are the agent's defaults; the Pipe applies its valves."""
+    """The agent ChatRequest body from Open WebUI messages, or None (no call) unless the
+    last message is a user turn with text or, with images on, usable images."""
     built, _dropped = _build(messages, user_valves,
                              images_on=os.environ.get(IMAGES_ENV) == "true",
                              max_images=DEFAULT_MAX_IMAGES, max_image_bytes=DEFAULT_MAX_IMAGE_BYTES)
@@ -487,9 +401,7 @@ def build_request(messages: object, user_valves: object) -> dict[str, Any] | Non
 
 
 def selected_depth(model: object) -> str | None:
-    """The agent `reasoning_depth` for the selected model id
-    `<Function id>.<depth>`; None (no field: the agent default) for an unknown
-    depth or an id without one."""
+    """The `reasoning_depth` for model id `<Function id>.<depth>`; None for an unknown depth."""
     if not isinstance(model, str) or "." not in model:
         return None
     depth = model.split(".", 1)[1]
@@ -497,9 +409,7 @@ def selected_depth(model: object) -> str | None:
 
 
 def _chars(content: str | list[dict[str, Any]]) -> int:
-    """Characters of one turn as the agent counts them: a content list is its
-    text parts joined by newlines, and an image-only turn is the agent's
-    fixed question."""
+    """Characters of one turn as the agent counts them (image-only: its fixed question)."""
     if isinstance(content, str):
         return len(content)
     texts = [p["text"] for p in content if p.get("type") == "text"]
@@ -509,12 +419,9 @@ def _chars(content: str | list[dict[str, Any]]) -> int:
 
 
 def fit_request(request: dict[str, Any], max_chars: int) -> tuple[dict[str, Any] | None, bool]:
-    """Fit a built request to the agent's body cap, counted as the agent counts
-    it (chat_body_chars): message characters plus product plus version. Drops
-    the oldest turns first and then any leading assistant turn, so the history
-    never starts with an answer to a dropped question. The last turn is always
-    kept. Returns (request, trimmed); (None, False) when the last turn alone
-    does not fit, so there is no call to make. Turns count as _chars counts them."""
+    """Fit a request to the agent's body cap, counted as the agent counts it, dropping oldest
+    turns and any leading assistant turn. Returns (request, trimmed); (None, False) when
+    the last turn alone does not fit."""
     turns: list[dict[str, Any]] = request["messages"]
     budget = max_chars - sum(len(request.get(name, "")) for name in ("product", "version"))
     if _chars(turns[-1]["content"]) > budget:
@@ -530,21 +437,17 @@ def fit_request(request: dict[str, Any], max_chars: int) -> tuple[dict[str, Any]
 
 
 def _plain(value: object) -> object:
-    """A display name Open WebUI cannot render as a link."""
     if isinstance(value, str) and _URL_LIKE.match(value):
         return "Citation: " + value
     return value
 
 
 def _source_events(final: dict[str, Any]) -> list[dict[str, Any]]:
-    """One Open WebUI `source` event per validated citation; the document is
-    the excerpt text the agent supplied under that citation, never a search."""
     citations = final.get("citations")
     if not isinstance(citations, list):
         return []
     supplied = [e for e in final.get("supplied_evidence") or [] if isinstance(e, dict)]
     base = "inferred, not grounding" if final.get("citations_inferred") is True else "source-matched"
-    # The house mark rides only the accepted banner's condition, like the banner.
     mark_house = _source_matched(final)
     events: list[dict[str, Any]] = []
     for citation in citations:
@@ -577,20 +480,17 @@ def _is_house(excerpt: dict[str, Any]) -> bool:
 
 
 def _cites_house(final: dict[str, Any], citations: list[Any]) -> bool:
-    """A validated citation names a supplied excerpt of a house guide."""
     supplied = [e for e in final.get("supplied_evidence") or [] if isinstance(e, dict)]
     return any(_is_house(e) and e.get("citation") in citations for e in supplied)
 
 
 def _source_matched(final: dict[str, Any]) -> bool:
-    """`accepted` with explicit (non-inferred) validated citations."""
     citations = final.get("citations")
     return (final.get("verification_state") == "accepted" and isinstance(citations, list)
             and bool(citations) and final.get("citations_inferred") is not True)
 
 
 def _status_text(final: dict[str, Any]) -> str:
-    """The fixed verification banner for a completed answer."""
     state = final.get("verification_state")
     citations = final.get("citations")
     count = len(citations) if isinstance(citations, list) else 0
@@ -611,9 +511,7 @@ def _status_text(final: dict[str, Any]) -> str:
 
 
 def _validated_list(final: dict[str, Any]) -> str | None:
-    """The agent's validated-list delta for this terminal choice, spelled as
-    src/mainframe_rag/agent/app.py _chat_final_frames sends it; None without
-    citations (the agent then sends no list)."""
+    """The validated-list delta as agent/app.py _chat_final_frames spells it; None without citations."""
     citations = final.get("citations")
     if not isinstance(citations, list) or not citations:
         return None
@@ -624,15 +522,9 @@ def _validated_list(final: dict[str, Any]) -> str | None:
 
 async def _deltas(lines: AsyncIterator[str], final: dict[str, Any],
                   agent_list: list[str]) -> AsyncIterator[str]:
-    """Content deltas of an OpenAI-style chat stream. On success `final`
-    holds the terminal choice (finish_reason plus the agent metadata). An
-    error frame, a malformed frame, no finish or no [DONE] raise _Failure.
-
-    Each delta is held until the next frame: when that frame is the terminal
-    one and the held delta is exactly the agent's validated list for it, the
-    delta goes to `agent_list` instead (it is not model text). Otherwise the
-    held delta stays model text and, when the terminal frame carries a
-    validated list, its rendering is appended to `agent_list` instead."""
+    """Content deltas of a chat stream; `final` gets the terminal choice. Error, malformed,
+    unfinished or [DONE]-less streams raise _Failure. A held delta that equals the agent's
+    validated list goes to `agent_list`, not model text."""
     finished = False
     held: str | None = None
     async for line in lines:
@@ -696,20 +588,9 @@ def _citation_like(line: str) -> bool:
 
 
 class _CitationsFilter:
-    """Model text minus its own citations sections, line by line, as
-    src/mainframe_rag/agent/cites.py extract_body_and_citations delimits them:
-    a header alone on its line (Citations:, or the Sources:/References:
-    aliases) starts a section; a Citations: section takes citation and bullet
-    lines, an alias section only citation lines; a blank line after a
-    citation, or any other line, ends it and that line is prose again. An
-    alias header followed by prose is kept with it. Fenced code is never
-    touched. Prose order is unchanged.
-
-    Bounded: only the undecided current line is held, at most
-    HEADER_MAX_CHARS outside a section (a line that cannot be a header
-    streams at once) and HOLD_MAX_CHARS inside one, past which it is prose.
-    Line ends are emitted with the next text, so trailing newlines before the
-    validated list are not doubled."""
+    """Model text minus its own citations sections, delimited as agent/cites.py
+    extract_body_and_citations does. Bounded: only the undecided current line is held
+    (HEADER_MAX_CHARS outside a section, HOLD_MAX_CHARS inside)."""
 
     def __init__(self) -> None:
         self._line = ""  # the held, undecided start of the current line
@@ -732,7 +613,6 @@ class _CitationsFilter:
         return "".join(out)
 
     def close(self) -> str:
-        """Decide the unterminated last line; pending line ends stay pending."""
         out: list[str] = []
         if not self._open and self._line:
             self._decide(self._line, out, terminated=False)
@@ -740,7 +620,6 @@ class _CitationsFilter:
         return "".join(out)
 
     def newlines(self) -> str:
-        """The pending line ends (for a stream that ends without a list)."""
         text, self._newlines = "\n" * self._newlines, 0
         return text
 
@@ -814,10 +693,8 @@ class _CitationsFilter:
 
 
 async def _chunks(texts: AsyncIterator[str]) -> AsyncIterator[dict[str, Any]]:
-    """Each text as an OpenAI chunk dict. Open WebUI forwards a yielded string
-    that starts with `data:` as a raw SSE frame and emits its `event`, so a
-    model delta yielded as a string could forge a banner, source or replace
-    event; inside a dict it is only ever JSON string content."""
+    """Each text as an OpenAI chunk dict: Open WebUI forwards a yielded `data:` string as a
+    raw SSE frame, so a model delta as a string could forge an event."""
     async for text in texts:
         yield {"object": "chat.completion.chunk",
                "choices": [{"index": 0, "delta": {"content": text}, "finish_reason": None}]}
@@ -859,7 +736,6 @@ class Pipe:
         self._transport: httpx.AsyncBaseTransport | None = None
 
     def pipes(self) -> list[dict[str, str]]:
-        """The answer depths as Open WebUI manifold entries."""
         return [{"id": depth.id, "name": depth.name} for depth in DEPTHS]
 
     async def pipe(
@@ -871,8 +747,7 @@ class Pipe:
         __metadata__: dict[str, Any] | None = None,
     ) -> str | AsyncIterator[dict[str, Any]]:
         if _is_task(__task__, __metadata__, body):
-            # Never an agent call: it would retrieve, record a turn and carry
-            # the user's content.
+            # Never an agent call: it would retrieve, record a turn and carry user content.
             return TASK_REPLY
         user_valves = (__user__ or {}).get("valves")
         images_on = os.environ.get(IMAGES_ENV) == "true"
@@ -942,12 +817,9 @@ class Pipe:
                         yield text
             if text := shown.close():
                 yield text
-            # The validated list, the image transcripts and the reference line
-            # replace any pending line ends: they bring their own. The
-            # reference line stays last (the rating Action reads it there).
+            # These replace pending line ends; the reference line stays last (the rating Action reads it there).
             request_id = final.get(_REQUEST_ID_KEY)
-            # No reference on a turn the agent kept out of the feedback store
-            # (a z/OS observation turn, ADR-0012 D6): it cannot be rated.
+            # No reference on a turn kept out of the feedback store (ADR-0012 D6): it cannot be rated.
             reference = (REFERENCE_LINE.format(request_id=request_id)
                          if os.environ.get(REFERENCE_ENV) == "true" and isinstance(request_id, str)
                          and final.get("feedback_suppressed") is not True

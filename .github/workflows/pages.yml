@@ -1,12 +1,6 @@
-# Project site: publishes site/ to GitHub Pages from main, with the
-# Sphinx API reference built into site/reference from the docs-only lock.
-# Pages must be enabled in repository settings with the source set to GitHub
-# Actions (a maintainer action).
-#
-# Pull requests that touch the reference inputs run the build job only:
-# the same warnings-as-errors build, before merge. It has read-only contents
-# permission and never reaches the github-pages environment; deploy is a
-# separate job that runs on main (push or dispatch) only.
+# Publishes site/ (with the Sphinx reference) to GitHub Pages from main; Pages must use
+# the GitHub Actions source. Pull requests run the build job only, which never reaches
+# the github-pages environment.
 name: pages
 on:
   push:
