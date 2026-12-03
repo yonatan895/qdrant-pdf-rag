@@ -28,7 +28,7 @@ a sample (a real run is a publication of the whole corpus and refuses `--limit`)
   converted to PDFs outside ingest
   ([adding documents](install_and_ops.md#adding-documents)).
 - Any path component starting with `.`, plus `__MACOSX` and `lost+found` at
-  any depth **below `root`**, is skipped (issue #594). Dot-directories above
+  any depth **below `root`**, is skipped. Dot-directories above
   the corpus root never exclude the corpus itself.
 - `VENDOR_MARKERS` is a substring table checked **first-match in dict order**:
   `broadcom`, `ca-`, `/ca/` → Broadcom; `bmc` → BMC; `precisely`; `ibm`;
@@ -39,16 +39,15 @@ a sample (a real run is a publication of the whole corpus and refuses `--limit`)
   root**, prefixed with `/` so `/ca/` matches a top-level directory; with no
   root, only the file name. It lowercases, normalizes `\` → `/`, and defaults
   to `"unknown"` (also for a path outside the root). The mount's own name
-  never decides a vendor, so moving the corpus keeps every source revision
-  (issue #839).
+  never decides a vendor, so moving the corpus keeps every source revision.
 - `infer_from_path` requires the layout `root/vendor/product/version/*.pdf`
   (exactly 4 path parts after resolving against the root); anything else —
   deeper trees, shallower paths and unresolvable paths — yields
   `("unknown", "unknown", "")`. Deeper trees used to count too, which read
-  an IBM kit's folder names as product and version (issue #849). Note
+  an IBM kit's folder names as product and version. Note
   the empty-string (not `None`) version.
 
-**Corpus confinement (issues #996, #1002, #1003).** `walk_pdfs` is the corpus
+**Corpus confinement.** `walk_pdfs` is the corpus
 definition but does not check where a path leads or whether a subtree could be
 listed, so the planner (`corpus_scan.py`, called from `_plan` and the
 publication prewalk; `walk.py` is unchanged) enforces three rules:
@@ -76,7 +75,7 @@ publication prewalk; `walk.py` is unchanged) enforces three rules:
   equals the walk digest; otherwise the record is a fixed `error`
   (`WalkedFileMovedError`, `WalkedFileChangedError`). The inventory keeps the
   original path.
-- **Private copy location** (issue #1058). Each call makes its `mfr-parse-*`
+- **Private copy location.** Each call makes its `mfr-parse-*`
   directory (0700) under `ingest_parse_tmp_dir` (`INGEST_PARSE_TMP_DIR`),
   created 0700 if missing; empty (the default) means the default temp dir, so
   local and CLI runs need no setting. The ingest Job sets `/work/parse-tmp`,
@@ -88,7 +87,7 @@ publication prewalk; `walk.py` is unchanged) enforces three rules:
   `parse_scratch_failed: ...` (no errno text or path); other documents
   continue and the run exits non-zero. A failure reading the source keeps
   its own type (e.g. `PermissionError`). SIGKILL/OOM leftovers die with the pod
-  (a startup sweep is tracked under #588).
+  (no startup sweep yet).
 - **Residual:** hardlinks to files outside the root have no path to detect
   and are out of scope; only symlinks are confined.
 
@@ -125,18 +124,18 @@ PyMuPDF is the only parser. `parse_pdf` returns a frozen, slots `ParsedDoc`.
   `unknown`/`None`. Vendor: CLI > `detect_vendor` below the corpus root >
   `"unknown"`; the layout's vendor segment is not used. `parse_pdf` is the
   one place that resolves it, for the build workers and for publication's
-  retirement check alike (issue #839: the build path used to match markers
+  retirement check alike (the build path used to match markers
   against the absolute path while publication took the layout's vendor, so
   the two could compute different source revisions). Both paths reach it
   through `run_ingest.parse_walked` (the run's CLI labels, corpus root and walk
   digest) and take the key from `walked_source_rev`, which `_upsert_one`'s
-  locks and deletes use too (issue #986). `walked_source_rev`, the chunk-id
+  locks and deletes use too. `walked_source_rev`, the chunk-id
   revision in `chunk.make_chunks` and the stored payload `source_rev` all
-  come from one mapping, `identity.parsed_source_rev` (#990 item 2; before,
+  come from one mapping, `identity.parsed_source_rev` (before,
   `chunk.py` and `payload.py` each spelled it). Empty version becomes
   `None`, empty vendor becomes `"unknown"`; the TOC comes from `get_toc(simple=True)`;
   the document is closed in a `finally`.
-- Metadata sanitizing (issue #998): `/Title`, bookmark titles and
+- Metadata sanitizing: `/Title`, bookmark titles and
   `/PageLabels` are free-form strings that citations repeat, so none is
   stored raw. The title (metadata or first-page line) is one line:
   `sanitize_page_text`, then every whitespace run (newlines, tabs) collapsed
@@ -151,10 +150,10 @@ PyMuPDF is the only parser. `parse_pdf` returns a frozen, slots `ParsedDoc`.
   maximal context prefix fit the embed window (`tests/test_embed_budget.py`):
   a body is not capped at `SECTION_MAX_CHARS + SPLIT_OVERLAP_CHARS` (an
   oversize code statement or table row is emitted whole), so the check uses
-  the longest measured real body, 4,594 chars (#1060 G4 L0 census; the worst
+  the longest measured real body, 4,594 chars (full-corpus census; the worst
   real embed input measured 4,678 chars), plus 15%: 200 + 512 + 500 + 5,283
   plus header is about 6,520 chars, under the 6,809-char budget.
-  A page label is decoded (#863),
+  A page label is decoded,
   sanitized and collapsed the same way; one longer than
   `PAGE_LABEL_MAX_CHARS = 32` is absent rather than truncated, since a cut
   label would name another page. Printable content is otherwise kept as
@@ -162,7 +161,7 @@ PyMuPDF is the only parser. `parse_pdf` returns a frozen, slots `ParsedDoc`.
   label; the citation builder owns that refusal ([retrieval](retrieval.md)).
 - `sanitize_page_text` drops CSI sequences, C0 controls, bidi marks, and
   zero-width chars **in that order**, preserving `\t` and `\n`, then spells
-  the typographic ligatures U+FB00–FB06 out as letters (`ﬁ` → `fi`, #870) so
+  the typographic ligatures U+FB00–FB06 out as letters (`ﬁ` → `fi`) so
   typed queries match; all other printable bytes (including JCL padding,
   full-width forms and private-use glyphs) are byte-identical. Sanitizing
   happens **before** chrome stripping — fractured control bytes would
@@ -171,7 +170,7 @@ PyMuPDF is the only parser. `parse_pdf` returns a frozen, slots `ParsedDoc`.
   the inventory skip-check and passes the digest through
   `parse_pdf(sha256=...)` so workers never re-read the file.
 
-### Page text extraction and table rows (issue #85)
+### Page text extraction and table rows
 
 `ibm_pdf._extract_page_texts` (re-exported to `run_ingest`) owns page text
 extraction. It lives in `ibm_pdf.py` deliberately: that module is hashed
@@ -203,7 +202,7 @@ collections need a re-ingest.**
   stay in stream order, including whitespace-only blocks.
 - A standalone `|` is removed only as part of a repeated aligned run in
   whitespace (a page margin or a column gutter: no text on the bar's own
-  row within half a line height, issue #864), paired with at least three
+  row within half a line height), paired with at least three
   nonmonospaced prose sentences. Monospaced glyphs, bars within a line,
   short-label diagram walls, bars beside table cells and lone margin glyphs
   retain content. These geometry/typography signals are heuristic: they do
@@ -237,13 +236,13 @@ Frequency-based running header/footer removal, computed **once per document**
 - Chrome and folios live at page edges only. Only the first and last
   `EDGE_LINES` (4) text lines of a page are considered; lines with no letter or
   digit (change bars, rules) do not count. A bare number or a structural label
-  (`Explanation:`) in the page body is content, never chrome (issue #604: a
+  (`Explanation:`) in the page body is content, never chrome (a
   bare completion-code line such as `806` was deleted as a folio, and
   repeating labels as running chrome).
 - A line becomes chrome when it appears in the edge lines of at least
   `max(3, int(0.35 * n_pages))` pages. Documents under 8 pages skip
   chrome removal entirely — a minimum-1 threshold would wipe short PDFs.
-- Every page is counted (issue #864). The earlier fixed-step sample of 64
+- Every page is counted. The earlier fixed-step sample of 64
   pages took only even pages whenever its step was an even integer (128, 384
   or 640 pages), so a running footer on alternate pages, the usual book
   layout, was never counted.
@@ -277,8 +276,8 @@ Contract tests: `tests/test_classify_messages.py`, `tests/test_code_entries.py`;
 Section-outline chunking with per-statement code protection. Point id =
 `UUID5(NAMESPACE_URL, "source_rev|heading_path|page_start|ordinal")`
 where `source_rev` is `esc(normalize(vendor))|esc(normalize(product))|esc(normalize(version))|sha256`
-(`esc`: `\` → `\\`, then `|` → `\|`, #990)
-(issue #361): same-form-number revisions mint disjoint point ids, so a
+(`esc`: `\` → `\\`, then `|` → `\|`):
+same-form-number revisions mint disjoint point ids, so
 different revisions do not collide; same-revision writers still need coordination. The UUID5-of-key
 scheme never changes; the payload `doc_id` stays the printed family key
 for citations and filters.
@@ -293,7 +292,7 @@ for citations and filters.
   §9). Relabeling a file (vendor/product/version) or changing its bytes
   likewise re-IDs the whole document — that is the 361B migration churn,
   a one-time event, not ongoing instability.
-- No TOC → windowed fallback sections (`fallback_sections`, issue #216),
+- No TOC → windowed fallback sections (`fallback_sections`),
   not one whole-document blob: a new section opens at a heading-like page
   lead (numbered headings, Chapter/Appendix/Section leads) or every
   `FALLBACK_MAX_PAGES = 10` pages, whichever comes first. Deterministic in
@@ -304,15 +303,15 @@ for citations and filters.
   skip only at or before the limit — a mid-book same-named section is kept
   by design. A skipped heading drops pages only before the first kept
   entry, where no kept section can absorb them, and only inside the limit.
-- Pages before the first kept entry (issue #1001): every page there that is
+- Pages before the first kept entry: every page there that is
   not under a named skip heading inside the front-matter limit is chunked
   under the document title. That covers un-bookmarked covers, a partial or
   late outline (one `Appendix A -> 5` bookmark used to store page 5 only),
   pages under an empty-titled bookmark, and an outline whose entries are
   all skipped (the document used to store nothing). Pages past the limit
   are body even under a leading `Contents` or `Notices` bookmark.
-- Outline build (issue #577): entries stable-sorted by page only (bookmarks sharing a page keep outline
-  order, #663), a stack popping
+- Outline build: entries stable-sorted by page only (bookmarks sharing a page keep outline
+  order), a stack popping
   deeper-or-equal levels, `heading_path` joined with `" > "`, each kept section
   running to the next kept entry of any level (else end of doc); empty ranges
   dropped. Skipped headings (empty, always-skipped, front-matter) produce no
@@ -332,18 +331,18 @@ for citations and filters.
   subsection titles ("Restrictions", "Syntax", "Examples") stay with the
   entry before them (cutting on them made tiny, byte-identical chunks). The
   first piece starts at the page top. A piece folds
-  into the next entry when that entry is deeper (the #577 parent-intro
+  into the next entry when that entry is deeper (the parent-intro
   rule above), when it holds only its own title line, or never splits at
   all when any later title line is missing or out of order, or when two
   pieces would share a heading path (one chunk key). Without page text
   (`outline_sections(parsed)`), sections stay page-granular. Every byte of
   the shared page lands in exactly one piece. Measured on all 452 corpus
-  PDFs (#649): message chunks titled by the single message they define
+  PDFs: message chunks titled by the single message they define
   10/976 → 3,919/5,027, duplicate-text excess 276 → 274, chunks +19%, no
   content lines lost, no chunk-key collisions.
 - Code regions (`detect_code_region`): JCL-dominant at 0.6 on left-stripped
   lines (PDFs left-pad code), a `DD DATA/*` single-card override, REXX via a
-  `/* rexx` header, unbalanced `/*` vs `*/`, or (issue #216) a keyword
+  `/* rexx` header, unbalanced `/*` vs `*/`, or a keyword
   fallback — ≥2 line-initial REXX keywords plus an assignment or `;`, so
   balanced samples without headers still detect while "Do not"/"If" prose
   without code signals stays prose; console via indent;
@@ -356,17 +355,17 @@ for citations and filters.
   honor quoted strings with `''` escapes, and follow `,` continuations;
   unterminated constructs swallow to end (fail-safe toward larger, never
   split).
-- Table regions (`detect_table_region`, issue #216): column blocks per the
+- Table regions (`detect_table_region`): column blocks per the
   shared `classify.is_table_block` rule (one rule, one helper) that are NOT
   code (JCL continuations carry wide indents that read as columns, so code
   wins). Rows are atomic like code statements: overflow splits at row
   boundaries (one line is one row), the overlap backs off to whole rows,
   and an oversize single row emits whole.
-- Mixed prose+JCL paragraphs (`_mixed_jcl_items`, issue #216): runs of `//`
+- Mixed prose+JCL paragraphs (`_mixed_jcl_items`): runs of `//`
   cards expand to atomic statements while prose runs stay blobs — but only
   with ≥2 statement-starts, so one `//see`-style mention passes through
   byte-identical.
-- Code-entry detection (issue #591): a line that is exactly a completion code
+- Code-entry detection: a line that is exactly a completion code
   (`0C4`, or `U4038` with its U prefix), followed within two lines by
   description text rather than another bare code, opens a new atomic block.
   This excludes index runs (consecutive bare codes). A block usually holds
@@ -376,9 +375,9 @@ for citations and filters.
   entry is a completion code, except in a section whose heading names wait
   states, where it takes the `W`-prefix the query parser emits for it. The
   operator spelling (`S0C4`) is deliberately **not** added to `text`: it would
-  shift every unit span (#368) and put a line in the cited text that the
+  shift every unit span and put a line in the cited text that the
   manual does not contain. `system_codes` plus the prefilter carry the lookup.
-  Only a **code section** records codes (issue #621): an outline section in
+  Only a **code section** records codes: an outline section in
   which some code line is directly followed by its `Explanation` label (read
   across paragraph and page breaks). Within it every entry start counts,
   including unlabelled sub-entries such as `0C4` inside the `0Cx` entry.
@@ -393,7 +392,7 @@ for citations and filters.
   those lookups take the NL path. The value is written to
   the point payload on every upsert — indexing the field without writing it
   leaves the index empty and every code query silently falling back.
-- SYSIN adjacency (issue #216): data paragraphs following a `DD *`/`DD DATA`
+- SYSIN adjacency: data paragraphs following a `DD *`/`DD DATA`
   card keep splitting between records across page/paragraph boundaries
   (line-atomic units). The chain ends at sentence punctuation (data records
   do not end lines with `.`/`?`/`!`/`:`; prose explanations do) or at a
@@ -409,13 +408,13 @@ for citations and filters.
   every 3500.
 - Paragraphs split on blank lines; empties dropped with page tracking. Each
   block tracks its page span (min/max over composing items) and stores it as
-  physical PDF pages `page_start`/`page_end` (0-based, inclusive; issue #271),
+  physical PDF pages `page_start`/`page_end` (0-based, inclusive),
   while the UUID pins the span start — the `doc|heading|page|ordinal` key
   contract is unchanged. `page_label` is the printed-label range over every
   touched page (`_page_label_range`): single, or `first–last` with an
   en-dash, and **empty** whenever the printed labels cannot locate the whole
   span — any page in the span unlabeled, or any page whose label does not
-  advance on the page before it (issue #1020). Advancing means the same
+  advance on the page before it. Advancing means the same
   shape of digit, letter and separator runs, with the first differing run a
   larger decimal number, one-case roman numeral or single letter (`1-12` →
   `2-1`, `ix` → `x`, `A-9` → `B-1`). A repeated folio (`A-`, `A-`), a
@@ -428,7 +427,7 @@ for citations and filters.
   (`ibm_pdf._page_label`) instead of failing the document; labels are one
   bounded, sanitized line (§2). A rule prefix
   written as a PDF hex string comes back verbatim (`<FEFF0033002D>1`) and is
-  decoded to the printed label (`3-1`, issue #863): UTF-16BE after the `FEFF`
+  decoded to the printed label (`3-1`): UTF-16BE after the `FEFF`
   byte-order mark, or an even-length string that decodes to printable ASCII.
   Any other `<…>` prefix is kept as printed, and undecodable UTF-16 is absent.
 - Per chunk, `classify` (§5) plus message/member extraction run and land in
@@ -444,7 +443,7 @@ value breaks the payload contract and the retrieval filters, so it is
 forbidden. Precedence is message > syntax > table > narrative.
 
 - `message`: a line-anchored id pattern matched against the first
-  `MESSAGE_SCAN_LINES = 6` non-blank lines (issue #216: 1-2 explanation
+  `MESSAGE_SCAN_LINES = 6` non-blank lines (1-2 explanation
   lines may sit above the id card). The pattern covers the `MSG_RE`
   families — classic `XXXnnnY`, CICS `DFH` cards, IMS `DFS` codes with
   optional severity, 4-letter prefixes — but stays line-anchored, so a bare
@@ -474,7 +473,7 @@ Opt-in via `CONTEXTUAL_EMBED_ENABLED` (default off).
   version, so a template edit (system prompt, message builder or completion
   cap) must bump it: `tests/test_contextual.py` pins the template digest per
   version and fails until the bump and its new pin land.
-- Cache identity (issue #416): `ContextBinding` in `context.py` is the one
+- Cache identity: `ContextBinding` in `context.py` is the one
   owner of the sidecar key and record. A cached gist is reused only when ALL
   of these match: prompt version, doc sha256, chunk id, the contextual model
   name (`CONTEXT_LLM_MODEL`), the `CONTEXT_MAX_CHARS` cap, and a sha256 of the
@@ -487,7 +486,7 @@ Opt-in via `CONTEXTUAL_EMBED_ENABLED` (default off).
   Records are `schema: 2` JSON lines (`v`, `doc_sha256`, `chunk_id`, `model`,
   `max_chars`, `input_sha256`, `context`); the loader recomputes the key from
   those fields and rejects wrong types or a context longer than its own cap.
-  Records without the current `schema` (including pre-#416 lines) and malformed
+  Records without the current `schema` (including lines from older releases) and malformed
   lines are misses, each logged as `context_cache_skip_line`; the file is
   append-only and is never rewritten or required to be deleted. A hit that is not already whitespace-collapsed and
   within the cap is regenerated.
@@ -539,10 +538,10 @@ encode documents; retrieval encodes queries only with `dense_query` and
   `dense` — no prefix — and `sparse_query` to `sparse`. The hash dim is
   fixed at 256 so CI never depends on a vLLM dim.
 - vLLM leg: lazy endpoint validation; 60s client timeout (operator key
-  `EMBED_TIMEOUT_S`, 10..600, ingest Job only, #1413) with connect
+  `EMBED_TIMEOUT_S`, 10..600, ingest Job only) with connect
   retries only (no POST retry); `POST {base}/embeddings` with `{model,
   input}`, results resorted by `index`.
-- **Request bound** (issue #1406): `VllmEmbedder.dense` packs its inputs,
+- **Request bound:** `VllmEmbedder.dense` packs its inputs,
   in order, into POSTs of at most `embed_request_max_inputs` (16) inputs and
   `embed_request_max_chars` (48,000) total characters; an input longer than
   the character bound goes alone and whole. Request time grows faster than
@@ -558,7 +557,7 @@ encode documents; retrieval encodes queries only with `dense_query` and
   one INFO `embed_requests` summary (`requests`, `max_request_ms`).
 - `dense_query` prepends `Settings.dense_query_prefix` when set — query
   vectors only, never document chunks.
-- **Input bound** (issue #374): `embed_max_input_chars` (default 0 =
+- **Input bound:** `embed_max_input_chars` (default 0 =
   unbounded, the legacy behaviour — a 43k-character JCL statement is embedded
   whole). When set, `VllmEmbedder.dense` refuses a batch containing any
   over-bound text *before* the POST (`EmbedInputTooLarge`, counts only, no
@@ -567,7 +566,7 @@ encode documents; retrieval encodes queries only with `dense_query` and
   prefix), so the refusal is the explicit per-document error of §9, never a
   partial or falsely complete ingest. Not an extraction rule; outside
   `rules_version` and the manifest. The operator key `EMBED_MAX_INPUT_CHARS`
-  (1000..1000000, #1413) renders the same value into the ingest Job and the
+  (1000..1000000) renders the same value into the ingest Job and the
   agent; unset keeps 0.
 - The sparse BM25 model is a process-wide single (one-entry cache) loaded
   from `BM25_MODEL` (`Qdrant/bm25`); `BM25_CACHE_DIR` overrides the weight
@@ -575,7 +574,7 @@ encode documents; retrieval encodes queries only with `dense_query` and
   default cache). `sparse` is FastEmbed's BM25 document encoder
   (term-frequency saturation, length normalization); `sparse_query` is its
   query encoder (each distinct term at weight 1; Qdrant applies IDF), so a
-  repeated query term is not weighted like a document's (issue #836).
+  repeated query term is not weighted like a document's.
 - Timeouts: embed calls 60s (`embed_timeout_s`); ingest-side Qdrant calls
   use a 120s timeout vs 30s on the query side — split because the call
   shapes differ.
@@ -604,30 +603,30 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
   with unindexed segments. Do not enable for initial loads on small nodes.
 - Point payload (17 fields + optional `context`): `vendor, product, version,
   doc_id, source_rev, title, heading_path, page_label, page_start, page_end,
-  chunk_type, message_ids, members, system_codes, sha256, rules_v, text` (`page_end` since
-  issue #271; points written before it read as single-page); `context` only when present — never
+  chunk_type, message_ids, members, system_codes, sha256, rules_v, text` (points written
+  without `page_end` read as single-page); `context` only when present — never
   indexed, observability only. Structured chunks (code/table/SYSIN) add an
   optional `units` list of `[start, end, kind]` atomic/prose spans over the
-  stripped text for prompt packing (issue #368) — additive and unindexed;
+  stripped text for prompt packing — additive and unindexed;
   prose chunks omit the key, so their payloads are byte-identical to before. Point id = `chunk_id` (UUID5 over the
   revision-keyed chunk key); vectors
   `{dense, bm25}`; upserts loop `batch_size` (default 128, bounds 16–256)
   with `wait=True`; idempotent by UUID5, no app-level retry — client
   timeouts bound the calls.
-- Pair-length contract (issue #359): `chunks` and `vectors` must align
+- Pair-length contract: `chunks` and `vectors` must align
   exactly — a mismatch raises instead of zip-truncating.
 - Bulk point copies (`clone_collection`: the staging data clone and the
   completions transfer, including its repair) read pages of
-  `ingest_scan_page_size` but size each upsert request by bytes (issue
-  #1379): 1000 points at 4096 dimensions are about 52 MB of JSON, over
+  `ingest_scan_page_size` but size each upsert request by bytes:
+  1000 points at 4096 dimensions are about 52 MB of JSON, over
   Qdrant's default 32 MiB request limit. `estimate_point_bytes` bounds a
   point from its dense dimensions and sparse entry counts at worst-case
   number formatting plus its payload's bytes from the client's serializer; `byte_bounded_batches`
   packs a page, in order, under `ingest_copy_request_bytes` (default
   24 MiB, bounds 1–32 MiB). A point that cannot fit one request raises
   `PointTooLargeError` before that page is written, never a skip. The
-  pipelining (#1298) and the exact id-set check are unchanged.
-- Completion records (issues #359 + #361, `ingest/completion.py`): one point
+  pipelining and the exact id-set check are unchanged.
+- Completion records (`ingest/completion.py`): one point
   per published document generation in `<collection>__completions`
   (same dim, dummy vectors, keyword indexes on
   `doc_id/sha256/rules_v/generation_id/target_collection`). Markers are
@@ -635,7 +634,7 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
   `(target, doc_id, source_rev, generation_id)` and the payload carries
   `source_rev`, so coexisting revisions under one `doc_id` verify
   independently and a refresh retires exactly its lineage's markers. Markers
-  without `source_rev` or `manifest_digest` (pre-#361/#362) fail validation and
+  without `source_rev` or `manifest_digest` (older records) fail validation and
   read as absent. The
   generation binds source hash + the `representation_fingerprint` projection
   (field policy owned by `representation.REEMBED_FIELDS`) + CLI source
@@ -647,7 +646,7 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
   failed refresh leaves no valid completion and retries safely. Every other
   revision a refresh deletes (its lineage revisions, swept residue) loses its
   markers with its points, under whichever `doc_id` recorded them
-  (`delete_revision_completions`, issue #1005): no zero-point marker is left. Zero-chunk
+  (`delete_revision_completions`): no zero-point marker is left. Zero-chunk
   docs are an explicit `empty` outcome — never published, never skippable.
 - Downstream consumers: `doc_id/product/version/vendor/chunk_type/
   message_ids/members/sha256/rules_v/page_start` → filtered prefetch + keyword
@@ -671,7 +670,7 @@ embed (hash embedding is GIL-bound — a thread pool would serialize it), so
 parsing runs in a `spawn` process pool while check-delete-upsert runs in a
 thread pool.
 
-- **Hidden characters in `doc_id`** (issue #1022): the filename-stem fallback
+- **Hidden characters in `doc_id`:** the filename-stem fallback
   bypasses the rule-module page-text sanitizer, so `walked_source_rev` also
   refuses a document whose resolved `doc_id` contains C0/C1 controls, DEL,
   bidirectional marks/overrides/isolates, zero-width characters, soft hyphen,
@@ -681,7 +680,7 @@ thread pool.
   run exits non-zero. Refused, never rewritten, in `run_ingest.py` outside the
   rules-version modules, so no key changes and no re-embed is needed. Rename the
   file to ingest it.
-- **Label delimiter escaping** (#990 item 1, superseding the #878 refusal):
+- **Label delimiter escaping** (replaces the former refusal of `|` in labels):
   `|` separates the `source_rev_key` fields, so each normalized label is
   escaped first: `\` becomes `\\`, then `|` becomes `\|`. A document whose
   vendor, product or version (path layout or `--vendor/--product/--version`)
@@ -690,7 +689,7 @@ thread pool.
   and `('a', 'b', 'c|d')` shared one key, which is why such documents were
   refused. Keys whose labels contain neither `\` nor `|` are byte-identical
   to before. The retirement check compares the walked file's escaped key.
-- **Per-document bounds** (issue #374; `ingest_max_pdf_bytes`,
+- **Per-document bounds** (`ingest_max_pdf_bytes`,
   `ingest_max_doc_pages`, `ingest_max_doc_chunks`, default 0 = unbounded):
   `_parse_one` refuses an over-bound document with a typed
   `DocumentTooLarge` inventory error (counts only) before the stage the bound
@@ -702,8 +701,7 @@ thread pool.
   combined parse+upsert future window (`max(2, workers*2)`) is unchanged;
   a count of futures is not a byte ceiling, and per-document RSS/IPC
   amplification remains to be measured on the site (`docs/agent.md` §6a).
-- **Bound two-level skip with verified completion** (issues #124 + #359,
-  independent — understand all three): parent
+- **Bound two-level skip with verified completion** (independent — understand all three): parent
   `inventory.should_skip(rec, sha, rules_version=extraction_rules_version())`
   (zero-parse) **plus** a Qdrant completion check
   (`completion.is_doc_complete`: valid marker for this target generation
@@ -716,7 +714,7 @@ thread pool.
    carry the generation binding (`generation_id`, `chunk_ids_digest`,
    `content_digest`) and `source_rev`; lines without them never skip on their
    own and re-verify in Qdrant. A cloned publication staging adds a third
-   outcome, **carry** (issue #1372; see the alias-publication item below):
+   outcome, **carry** (see the alias-publication item below):
    the document is neither parsed nor embedded, and its marker is copied
    to the staging only after the cloned points verify.
   Extraction rules version (`rules_v`) is a 16-hex SHA-256 over the 8 payload-producing
@@ -740,8 +738,8 @@ thread pool.
    `LOCK_EX|LOCK_NB` on `<progress>.lock`, fail-closed); disjoint Jobs
    against one collection must still run serially. `_DocLocks` remains the
    in-process per-revision guard only.
-- **Representation manifest, enforced** (issue #362,
-  `ingest/representation.py`): every non-dry run ensures one fixed-ID
+- **Representation manifest, enforced**
+  (`ingest/representation.py`): every non-dry run ensures one fixed-ID
   manifest point in `<collection>__completions` (get-by-id, no index;
   written only when the stored contract differs, so steady-state reruns
   stay zero-write) plus an `action: representation` run-log line, and
@@ -757,16 +755,15 @@ thread pool.
   including under `--reingest` — the force flag bypasses stored-data
   rejection, never the requirement to name the representation being
   written.
-- **Migration lifecycle (issue #391 F2; scope proof from the #391 current
-  packet):** the stored contract carries an envelope-level `state`. A run
+- **Migration lifecycle:** the stored contract carries an envelope-level `state`. A run
   whose wanted contract differs from the stored committed one — or that
   finds a fresh target — writes it `pending` before any
   delete/upsert and flips it `committed` only on the success path: zero
   document failures AND a read-only scope proof that (a) no completion
   marker under another `manifest_digest` remains whose revision still holds
   a point (a zero-point marker certifies no searchable vector; one left by
-  the pre-#1004 sibling sweep therefore needs no control-collection edit —
-  the next complete `--reingest` commits over it, issue #1005) and (b) every searchable
+  the former sibling sweep therefore needs no control-collection edit —
+  the next complete `--reingest` commits over it) and (b) every searchable
   point is attributable to a verified walked document of this run (a new
   contract may only be declared over vectors this run re-embedded). Unmarked old data therefore blocks the commit and
   leaves the contract pending; points an explicit, lock-validated
@@ -782,11 +779,11 @@ thread pool.
   and each skip verifies a revision-scoped completion targeting that staging,
   its exact manifest digest, and the actual stored point count/ID/content
   digests. Inventory alone, inherited live completions and carried markers
-  (`carried_from` set, issue #1372) never qualify as forced checkpoints.
+  (`carried_from` set) never qualify as forced checkpoints.
   Incomplete, missing or corrupt checkpoints are reprocessed. Recovery is at
   document granularity; a document interrupted before its durable checkpoint
   may be replayed. Full-corpus commit and alias-swap verification still run.
-- **Generation identity (issue #391 F2):** completion ids and staging
+- **Generation identity:** completion ids and staging
   names derive from the versioned fingerprint `rp2:` — a digest of the
   manifest's `REEMBED_FIELDS` projection, the same field policy
   `compare_manifests` uses (one tuple, no second field list). A
@@ -795,7 +792,7 @@ thread pool.
   stay out. A future fingerprint-format bump invalidates old markers
   explicitly — one fail-closed re-ingest cycle — documented in the
   changelog note below; chunk UUID5s never change.
-- **Representation preflight (issue #362):** before any parse worker
+- **Representation preflight:** before any parse worker
   spawns, the run proves the target accepts its contract
   (`check_ingest_compatible`, one rule with the serving check). Explicit
   outcomes: empty target proceeds (the run opens its contract pending);
@@ -803,11 +800,11 @@ thread pool.
   `action: representation_drift` — re-evaluation owed, never a re-ingest);
   re-embed drift or a pending contract raises with the `--reingest`
   remediation. A target holding points but no contract (unversioned,
-  pre-#362 data) is refused as unsupported even under `--reingest`
+  older data) is refused as unsupported even under `--reingest`
   (`reject_unversioned_target`): build the corpus into a new collection.
   Every build declares its contract `pending` before its first point, so a
   crashed current build never looks unversioned. `--reingest` is the one deliberate
-  migration step (same override idiom as the #124 rules gate, which runs
+  migration step (same override idiom as the rules gate, which runs
   first so its error precedence is unchanged). Skip paths share the
   contract structurally: the preflight proves run-level compatibility
   before any ordinary skip is evaluated. A forced alias-build retry uses the
@@ -816,7 +813,7 @@ thread pool.
   `manifest_digest` values are audit (the generation identity gate is the
   fingerprint); forced-build retries require an exact digest match. The
   digest also participates in the commit-time scope proof.
-- **Source-revision identity** (issue #361, `ingest/identity.py` +
+- **Source-revision identity** (`ingest/identity.py` +
   revision-keyed pipeline): three identities — printed `doc_id`
   (family/citation key), `source_rev`
   (`esc(normalize(vendor))|esc(normalize(product))|esc(normalize(version))|sha256`, the
@@ -829,8 +826,7 @@ thread pool.
   same winner with no stored state), and distinct revisions claiming one
   `doc_id` abort fail-closed (`RevisionCollisionError`: doc id +
   corpus-relative paths + sha16s, never manual text or absolute paths).
-  Same-`doc_id` volumes or revisions are unsupported in one corpus (issue
-  #1007, maintainer decision C), with or without distinct path-layout
+  Same-`doc_id` volumes or revisions are unsupported in one corpus, with or without distinct path-layout
   versions. The refusal's fixed remediation is the one that works: rename
   the files so each filename stem starts with a distinct form number (the
   filename form number wins over the text), or ingest each into its own
@@ -847,7 +843,7 @@ thread pool.
   of the hashing the parent already does. Mount relocation does not change
   source-revision keys. Publication currently hashes walked path strings in
   `corpus_fingerprint`, so physical build names can change with a mount path;
-  this is a distinct identity and remains a #361/#391 design question.
+  this is a distinct identity and remains an open design question.
 - **Refresh lineage rule:** a refresh replaces precisely the revisions named
   by inventory lineage (`inventory.refresh_lineage`, threaded from the parent
   plan into the upsert stage), independent of the printed `doc_id`. A path's
@@ -862,14 +858,14 @@ thread pool.
   Recover by removing the build's `publish-<alias>.json` and rerunning with
   `--retire-doc DOCID@OLDREV`, which the inventory approves. A same-path
   reissue that prints a new form number deletes the lineage revision and its
-  markers under the old `doc_id` before the upsert (issue #1006), so the
+  markers under the old `doc_id` before the upsert, so the
   ordinary rerun cuts over. Committed coexisting revisions are left alone —
   replacing one needs its lineage, otherwise the write
   would be the overwrite bug. A revision is committed when one of its
   markers bound to this collection, or to the live generation the staging
-  was cloned from, verifies against the stored points (issue #1004). A marker
-  bound to any other collection never certifies (#1039). The staging clone
-  carries live's markers (a carry, issue #1372, replaces only the walked
+  was cloned from, verifies against the stored points. A marker
+  bound to any other collection never certifies. The staging clone
+  carries live's markers (a carry replaces only the walked
   revision's own markers), so a
   published sibling that this walk no longer ingests (for example, a
   byte-identical copy elsewhere won the duplicate election) stays in staging
@@ -877,7 +873,7 @@ thread pool.
   names it. Completion-less residue is swept (crash-safe
   retry); a lineage-less run therefore ADDS revisions — keep the
   `--progress` file (prod `/work` persists it) so refreshes replace.
-  **Recovery after a lost progress file** (issue #1005): a relabel then has no
+  **Recovery after a lost progress file:** a relabel then has no
   lineage and refuses as residue, and plain `--retire-doc` cannot name the
   published revision, because the inventory is the default retirement authority
   (removing a document's records revokes its approval). Restore the progress
@@ -901,12 +897,12 @@ thread pool.
   **original** labels and `--reingest` (a forced repair generation rebuilds
   the inventory records), then rerun the relabel, and lineage replaces the old
   revision. No control collection is edited on either path. Any
-  point without a source revision under the document (pre-#361 data) raises
+  point without a source revision under the document (legacy data) raises
   `UnsupportedLegacyDataError` (doc id + content ids, never text) before any
   delete: that data is never migrated; build the corpus into a new collection.
 - **Refresh visibility — alias publication** (the only real-run mode; in-place
-  ingest was retired in #360 and `INGEST_ALIAS_PUBLISH=false` fails closed; issue
-  #359 req 4/5, `ingest/publish.py` + `qdrant_io` alias/snapshot helpers):
+  ingest was retired and `INGEST_ALIAS_PUBLISH=false` fails closed;
+  `ingest/publish.py` + `qdrant_io` alias/snapshot helpers):
   readers resolve `<collection>` through a Qdrant alias. The ordinary
   distinct-staging cutover keeps the old target during preparation; one
   target-held lock serializes publishers for the same alias from staging
@@ -925,17 +921,16 @@ thread pool.
    equal to the live physical means "already published"
   (read-only re-verify, no clone, no swap — plus the representation
   read-only check for record-only drift and for a pending same-contract
-  resume). Because the fingerprint embeds every re-embed-required field
-  (issue #391 F2), a revision-only change derives a **distinct** staging
+  resume). Because the fingerprint embeds every re-embed-required field,
+  a revision-only change derives a **distinct** staging
   generation instead of reconverging live. Staging starts as an exact copy
   of live made through the points API (`qdrant_io.clone_collection`: every
   point's id, named vectors and payload, AND the completion markers, into
   collections created with the selected policy and verified by exact id
   set; no node-local snapshot, so distributed generations copy
-  shard-complete, issue #360); a
+  shard-complete); a
   marker certifies its own `target_collection`, and an inherited marker
-  never certifies a skip. **Carry (issue #1372; default on, no setting;
-  maintainer decision 2026-11-25):** an unchanged walked document is carried into
+  never certifies a skip. **Carry (default on, no setting):** an unchanged walked document is carried into
   the cloned staging instead of re-parsed and re-embedded when every
   condition holds. Run level, decided once under the publish lock: no
   attempt of this sidecar-bound build ran `--reingest` (the sidecar's sticky
@@ -981,8 +976,7 @@ thread pool.
   point id embeds the collection name, so a byte copy is unreadable; the
   contract AND its pending/committed state are carried, never recomputed,
   or a drifted run would see its own wanted contract and sail through its
-  preflight; the transfer is verified and repaired on reuse, issue #391
-  F5); the inner run then enforces the same preflight, so a cloned staging
+  preflight; the transfer is verified and repaired on reuse); the inner run then enforces the same preflight, so a cloned staging
   under a changed representation fails closed until `--reingest`. With
   `--reingest` a new build re-embeds every walked document (never carries); a changed contract
   opens `pending` on staging. A retry of that same bound build retains only
@@ -1010,7 +1004,7 @@ thread pool.
    to staging with revision-scoped deletes before verification; the explicit
    `--authorize-from-catalog` flag additionally accepts revisions the live
    build published and committed, see the lost-inventory recovery above). Approved
-   history without a source revision is unsupported pre-#361 data and refuses
+   history without a source revision is unsupported legacy data and refuses
    the plan; every refusal names the operator path (re-plan, retire the whole
    document, or build into a new collection). Retiring revision A (`--retire-doc DOCID@SOURCEREV`)
    preserves sibling revision B across planning, walked-document conflict
@@ -1026,7 +1020,7 @@ thread pool.
    A point without a source revision is never covered by the audit.
    Unexplained residue under walked, unwalked or retired docs refuses and is
    preserved. The prod Job reaches these modes through
-   `scripts/airgap/ingest.sh` (issue #391 current packet):
+   `scripts/airgap/ingest.sh`:
    publication is the only mode (the values mapper refuses
    `INGEST_ALIAS_PUBLISH=false`), `INGEST_REINGEST=true`
     renders `--reingest` (forced repair), `INGEST_AUTHORIZE_FROM_CATALOG=true`
@@ -1056,17 +1050,17 @@ thread pool.
   published or retained generation's physical collection also refuses
   (publish through the logical alias). A live generation without a build
   binding (a pre-build publication) refuses the same way.
-- **Retained generations are never workspace (issue #405 R2):** a derived
+- **Retained generations are never workspace:** a derived
   staging name that collides with a committed retained (non-live)
   generation allocates a suffixed candidate instead of reusing it, so
   rollback-by-republish preserves the retained points and manifest
   byte-identically. A forced rebuild whose derived name IS live takes the
-  same suffixed-allocation route (issue #391 current packet), so the
+  same suffixed-allocation route, so the
   serving generation is never workspace either. At cutover, publication
   fingerprints `(gen_fp, corpus_fp)` are committed to the generation's metadata
   (`<collection>__completions`), allowing subsequent ordinary runs to recognize
   successful repair generations as steady state without allocating further staging
-  generations (issue #391 Q418-R1). Subsequent ordinary runs perform zero writes
+  generations. Subsequent ordinary runs perform zero writes
   (corpus, markers, and metadata remain completely untouched). A post-cutover
   retry retains its build sidecar and pending retirement inventory until
   representation, distribution, placement and full coverage have succeeded. A failed revalidation
@@ -1084,10 +1078,9 @@ thread pool.
   `legacy` field is refused). String-to-set and
   truthiness coercions are forbidden. A plan with recorded requests must match
   their document/revision/whole-document scope; the requested `--retire-doc`
-  set must equal the recorded one before and after the alias swap (issue #1026;
-  a changed destructive request refuses, a post-swap retry cannot drop or add
-  one), compared as a set so order and repeats are not part of the request
-  (issue #1027); corrupt entries are never
+  set must equal the recorded one before and after the alias swap (a changed destructive request refuses, a post-swap retry cannot drop or add
+  one), compared as a set so order and repeats are not part of the request;
+  corrupt entries are never
   discarded. Older v1 records without either optional retirement field remain
   readable for diagnosis, but the new writer refuses unfinished v1 builds before
   mutation. Finish with the matching old release or explicitly abandon the
@@ -1100,7 +1093,7 @@ thread pool.
   lock serializes them; different directories or hosts are operator error,
   guarded only by the pre-swap live recheck and the swap's predecessor check
   (`swap_alias_to` re-reads the alias immediately before the atomic call and
-  refuses unless it still names the planned predecessor, issue #1019) — there
+  refuses unless it still names the planned predecessor) — there
   is no distributed lock, and Qdrant alias updates are not compare-and-swap.
   Lock filenames sanitize the alias charset: aliases differing only in
   sanitised-away characters share a lock (over-serialization, never
@@ -1152,9 +1145,9 @@ thread pool.
   content and its certificate. It grants no rollback, access or deletion policy.
   Sidecar persistence uses atomic replacement for process-crash recovery; this
   is not qualification of power-loss or storage-device durability.
-- **Source catalog (issue #827, `ingest/catalog.py`):** build schema 3 adds one
+- **Source catalog (`ingest/catalog.py`):** build schema 3 adds one
   catalog entry per published source revision to the build's control
-  collection, so listings (#828) read a sealed per-build index instead of
+  collection, so listings read a sealed per-build index instead of
   scanning chunks. After the coverage, placement and staging checks pass, the
   writer reads the completion markers bound to the staging physical (inherited
   ancestor markers are not sources of this build) and one payload-only pass
@@ -1191,7 +1184,7 @@ thread pool.
   and never reaches the lineage delete. Remove that build's
   `publish-<alias>.json` and rerun; the new build replaces the old revision
   and cuts over.
-- **Fingerprint-format upgrade (one-time, fail-closed):** the pre-#391
+- **Fingerprint-format upgrade (one-time, fail-closed):** the older
   fingerprint omitted the operator revision and other re-embed-required
   fields, so it cannot be trusted for skip eligibility. Existing
   collections therefore see old markers as unreachable once (`rp2:` ids
@@ -1215,11 +1208,11 @@ thread pool.
   [data disposal](#data-disposal); at the site it runs through
   `sh scripts/airgap/generations.sh dispose`, which proves the deployed
   agent reader-aware, holds it at 0 replicas around the Job and restores it.
-  Guarded administrative rollback remains separate L1 work. Do not delete
+  Guarded administrative rollback remains separate work. Do not delete
   retained pairs or their controls using the old manual GC recipe: a
   retained control collection, and every control collection that holds a
   retirement tombstone, is never deleted.
-- <a id="retained-generations"></a>**Retained generations and their snapshots (issue #1373):**
+- <a id="retained-generations"></a>**Retained generations and their snapshots:**
   `python -m mainframe_rag.ingest.generations list [--progress <inventory>]
   [--format json]` is read-only and lock-free, a point-in-time view. Per
   build of the configured alias it prints the data/control pair, build id,
@@ -1231,7 +1224,7 @@ thread pool.
   with its exact size: data-collection snapshots as `SNAPSHOT` lines,
   control-collection (`__completions`) snapshots apart as
   `CONTROL_SNAPSHOT` lines marked retained, each with its own count and
-  bytes on the build line and in the `TOTAL` line (issue #1408). Qdrant reports no collection disk bytes (v1.19.2
+  bytes on the build line and in the `TOTAL` line. Qdrant reports no collection disk bytes (v1.19.2
   telemetry returns `disk_usage_bytes` 0 for populated segments), so data
   size is printed as not reported. Collections with the alias prefix but no
   build binding are listed as not managed. Without `--progress` the sidecar
@@ -1241,24 +1234,22 @@ thread pool.
   existing ingest inventory file, whose directory holds the publish lock and
   sidecar; a missing file refuses) is a dry run by default; `--execute` deletes, on each peer,
   the snapshots that peer lists under the named builds' data collections,
-  including operator pre-change snapshots of them (maintainer decision
-  2026-11-26). Snapshots of the build's control collection, operator
+  including operator pre-change snapshots of them. Snapshots of the build's control collection, operator
   pre-change ones included, are never planned or deleted: the control
-  collection is kept with the build (#1373 unit of disposal), so the plan
+  collection is kept with the build (the build is the unit of disposal), so the plan
   shows them as `RETAIN` lines and `PLAN total` states the data
   snapshots and bytes to delete and the control snapshots and bytes
   retained. After `--execute` the `DONE` line states the data snapshots
   and bytes deleted, that every peer lists no data snapshot of the named
   builds, and the control snapshots and bytes that remain, all read again
   from every peer; a peer whose listing cannot be read stops the run
-  (exit 3) with no `DONE` line (issue #1408). It takes the publish lock for the whole run (a held lock
+  (exit 3) with no `DONE` line. It takes the publish lock for the whole run (a held lock
   refuses, never waits), recomputes the plan under it, re-reads the aliases
   before each delete, decides each delete by listing that peer again (a 404
   also means "not on this peer"), and appends an audit record
   `snapshot-disposal-<alias>.jsonl` beside the lock: who ran it
   (`--operator`, else the login name, else the uid) and when, plus
-  `--recovery-ref <ticket>` when given (optional, maintainer decision
-  2026-11-26), the planned data snapshots and the retained control
+  `--recovery-ref <ticket>` when given (optional), the planned data snapshots and the retained control
   snapshots, each deletion, and on `done` the data snapshots and bytes
   deleted and the snapshots that remain. A rerun converges from
   the stored state: deleted snapshots are no longer listed. A named build is
@@ -1282,7 +1273,7 @@ thread pool.
   ([deploy](deploy.md#generations-job)), which fixes `--progress` to the
   ingest inventory on the ingest work volume. The Job is the ingest Job's
   shape, so `list` also runs with the writer key although it only reads.
-- <a id="data-disposal"></a>**Data disposal of a superseded build (issue #1373):**
+- <a id="data-disposal"></a>**Data disposal of a superseded build:**
   `python -m mainframe_rag.ingest.generations dispose --progress <inventory>
   --build-id <uuid>` removes one build's data unit: its data collection, its
   data build alias and every snapshot of that collection on every peer. Its
@@ -1324,7 +1315,7 @@ thread pool.
   still serves a `retiring` build whose two aliases are present, and answers
   503 instead of 404 for a `retired` one; search and answers on the live
   alias are the same in both releases. Older ingest tooling lists a retired
-  build as `data-missing` and publishes normally (review of #1393).
+  build as `data-missing` and publishes normally.
   Contract of the command:
   - `--progress` must be the inventory the alias was published from, for
     `dispose` and `dispose-snapshots` alike: the publish lock of the alias
@@ -1354,7 +1345,7 @@ thread pool.
     that every reader (the agent, scaled to 0) was confirmed stopped; the
     tool cannot observe pods and records the attestation, `--recovery-ref`
     and the operator in the tombstone. `--recovery-ref <ticket>` is required
-    with `--execute` (maintainer decision 2026-11-28: the delete cannot be
+    with `--execute` (the delete cannot be
     undone from the cluster), also on a resume, which records its own;
     without it the run refuses with `E_RECOVERY_REF_REQUIRED` before
     anything is read. It stays optional for `dispose-snapshots`. Online
@@ -1391,13 +1382,13 @@ thread pool.
     and writes nothing to Qdrant. The tombstone is inside the build's control seal on
     purpose: a tombstoned build never passes a seal check and is never a
     rollback point. It carries ids, names, counts, sizes, times and digests,
-    no per-chunk index (maintainer decision 2026-11-26).
+    no per-chunk index.
   - Publication afterwards: a retired control collection reserves its name
     (a build whose derived name collides is allocated a suffix), and staging
     preparation refuses to remove a control collection that holds its own
     receipt or a tombstone. The next ordinary ingest needs no cleanup step.
 - `should_skip`: exact-sha plus (`upserted` or `skipped` always — `skipped`
-  records an earlier already-complete check, issue #1215 — or `dry` only when
+  records an earlier already-complete check — or `dry` only when
   the current run is also dry; a real run never skips prior `dry`).
 - `load_inventory`: latest record per path; torn lines ignored; appends
   open/close per record (crash-safe — a mid-run crash keeps every completed
@@ -1407,7 +1398,7 @@ thread pool.
   (ingest timeout); env inherited under spawn.
 - `resolve_workers`: capped to `[1, 2*CPU]`; `Settings.ingest_workers`
   defaults to `CPU-1`; `--workers 0` means default. For the default, CPU means
-  the CPUs the process can use (`config.available_cpus`, #840): the lowest of the affinity
+  the CPUs the process can use (`config.available_cpus`): the lowest of the affinity
   mask (`os.process_cpu_count()`) and the cgroup CPU quota (v2 `cpu.max`
   from the process's own cgroup up to the mount root, else v1
   `cfs_quota_us/cfs_period_us`), rounded down, at least 1. So a Job limited
@@ -1416,7 +1407,7 @@ thread pool.
   bounds runaway values, it is not sizing, so an explicit `INGEST_WORKERS`
   above the quota is used as given. Workers wait on the embedding (and
   context) endpoints, so oversubscribing can raise throughput. Memory, not
-  CPU, is the OOM risk (#374).
+  CPU, is the OOM risk.
 - In-flight window `max(2, workers*2)` caps pending parse+upsert work so
   slow upserts never let the parent hold unbounded vectors in RAM;
   first-completed pump; upsert streams default 4 (bounds 1–8).
@@ -1427,10 +1418,10 @@ thread pool.
 - `_parse_one` traps everything and returns a plain `InventoryRecord(status="error")`
   (message capped at 500 chars, exception class name in `error_type`, doc id or filename
   stem, zero pages/chunks) plus a dummy parsed doc; the future-exception path uses an
-  empty sha. One bad PDF never kills the run, including a file the planner cannot read (§1, #1002). Records must stay picklable across spawn
+  empty sha. One bad PDF never kills the run, including a file the planner cannot read (§1). Records must stay picklable across spawn
   IPC (no exception objects — unpicklable exceptions like `httpx2.HTTPStatusError` from
   contextual LLM calls would crash `ProcessPoolExecutor` across process boundaries).
-- A worker that dies (e.g. OOM-killed, #841) breaks the pool and fails every
+- A worker that dies (e.g. OOM-killed) breaks the pool and fails every
   in-flight parse with `BrokenProcessPool`. Those files are requeued
   (`parse_requeued` log line) and, once the broken pool has drained, re-parsed
   one at a time in a fresh pool before any new file starts. Each is resubmitted
@@ -1450,9 +1441,9 @@ thread pool.
   A signal inside `pool.submit` waits for it to return, so a just-spawned
   worker is never missed. A caller's own SIGTERM handler is left in place.
 - Result accounting: `skipped` + `upserted` both count as files-ok; only
-  `upserted` adds upserted chunks. `empty` (zero-chunk doc, issue #359) and
-  `error` count as failed and exit nonzero, in a `--dry-run` as in a real run
-  (issue #1043): a dry run records `empty` with the same fixed message. Bulk mode applies to real runs only,
+  `upserted` adds upserted chunks. `empty` (zero-chunk doc) and
+  `error` count as failed and exit nonzero, in a `--dry-run` as in a real run:
+  a dry run records `empty` with the same fixed message. Bulk mode applies to real runs only,
   restored in a `finally`. The summary logs files-ok/failed/chunks/parse and
   upsert seconds/pages-per-second/bulk/elapsed-ms and warns on failures;
   exit `1` iff any failure.
@@ -1476,8 +1467,7 @@ Future full build IDs and retained exact references are proposed in the
 change the existing identity formats described below in this documentation PR.
 
 **Status:** implemented with unit evidence for the named identity functions;
-complete publication safety remains partial. **Authority:** #361, #362 and #391;
-context/status clarification authorized by #397 (15 September 2026).
+complete publication safety remains partial.
 **Decision owners:** `identity.source_rev_key`, `ibm_pdf.resolve_doc_id`,
 `chunk.make_chunks`, `completion.representation_fingerprint` and
 `publish.staging_name_for`.
@@ -1492,7 +1482,7 @@ context/status clarification authorized by #397 (15 September 2026).
 
 **Preconditions/failures:** identity attestation is supplied by the model owner;
 blank vLLM revision must fail even with force. Deduplication and collision checks
-precede destructive work; revision-less (pre-#361) points fail rather than
+precede destructive work; revision-less (legacy) points fail rather than
 deleting a sibling. Revision-separated UUIDs prevent cross-revision collisions, but two
 writers of the same revision can still target the same points.
 **Evidence:** `tests/test_ingest_identity.py`, `tests/test_ingest_revisions.py`
@@ -1504,19 +1494,18 @@ pins identity behavior (revision, dimension and rules; record-only prefix), and
 `tests/test_integration_sim.py::test_361_inplace_snapshot_restore_keeps_coexisting_revisions`
 proves coexistence, server-side revision scoping, and snapshot-restore
 rollback against a real server. They do not prove corpus-wide coverage or
-concurrent publication safety. #361 retains its
-acceptance ownership; publication/lifetime gaps belong to #391.
+concurrent publication safety; publication and lifetime gaps are
+covered under [Completeness, publication and writer coordination](#publication-contract).
 
 <a id="publication-contract"></a>
 ## Completeness, publication and writer coordination
 
-**Status: partially implemented.** **Authority:** #359/#391 and #405 R1/R2;
-#397 documents the remaining gap, not a runtime fix. **Decision owner:**
+**Status: partially implemented.** **Decision owner:**
 `completion` verification, `run_ingest._commit_migration_representation`,
 `publish.verify_searchable_coverage`, `publish.verify_all_complete`,
 `run_ingest._run_publish`. Static inspection below was at
-`d8d9ecb7a9a6f426529c715368b513926f6c5a96` (merge #408); the #391 current packet
-re-audited `ff5ccba` and its commit-scope/legacy-attribution findings are
+`d8d9ecb7a9a6f426529c715368b513926f6c5a96`; a later audit re-checked
+`ff5ccba` and its commit-scope/legacy-attribution findings are
 implemented with the tests named under Existing evidence.
 
 **Required invariant:** all searchable points in a published generation are
@@ -1536,7 +1525,7 @@ readiness, retrieval, answer/chat/console, recovery tools and evaluation.
 - `is_doc_complete` checks marker binding plus stored point counts/digests;
   vector/chunk length mismatches fail before load; zero chunks are explicit
   `empty`, never a successful document publication.
-- Collection distribution (issue #360): the corpus and completion
+- Collection distribution: the corpus and completion
   constructors carry the explicitly selected policy
   (`QDRANT_SHARD_NUMBER` / `QDRANT_REPLICATION_FACTOR` /
   `QDRANT_WRITE_CONSISTENCY_FACTOR`) to creation verbatim. The air-gap
@@ -1599,7 +1588,7 @@ ingest/verify/publish interval across every writer/admin actor to the same targe
 Publish mode holds one target-identified advisory file lock
 (`publish-<alias>.lock` beside the progress file; an alias outside
 `[A-Za-z0-9_.-]` gets a digest of the full alias appended, so distinct aliases
-never share a lock or the `.json` build sidecar, issue #1028; the acquire also
+never share a lock or the `.json` build sidecar; the acquire also
 takes the legacy sanitized-name lock after it, and refuses while a legacy
 `.json` state exists: resume with the previous release or remove it explicitly) from staging resolution
 through cutover; a second live publisher for the same target fails closed
@@ -1608,14 +1597,14 @@ are never stolen). Same-alias runs must share the progress directory; a
 pre-swap live recheck refuses a candidate overtaken by a lock-bypass writer
 (different directory or host), without which the alias could swing back to
 an older generation. The swap itself repeats that check after the
-catalog/seal phase, immediately before its atomic alias call (issue #1019),
+catalog/seal phase, immediately before its atomic alias call,
 so a writer overtaken there refuses too; only the read-to-call gap remains.
 Different progress directories stay unsupported. The inner build keeps its own progress lock; `_DocLocks`
 only serializes revisions inside one process. Supported operation requires
 operator-serialized jobs, not a claim of distributed lock enforcement. No HA
 claim follows from a single-node run.
 
-**Maintenance and rollback:** in-place ingest was retired (#360): every real
+**Maintenance and rollback:** in-place ingest was retired: every real
 run is a publication, `INGEST_ALIAS_PUBLISH=false` fails closed (settings,
 values mapper and chart schema), and the builder refuses a real run without
 a publication staging generation. A pre-publication collection that still
@@ -1641,25 +1630,25 @@ mid-build: `test_publish_force_same_contract_repairs_distinct_generation`,
 `test_forced_repair_never_touches_live_during_build`,
 `test_interrupted_same_contract_repair_resumes_recorded_build`,
 `test_partial_walk_refuses_and_preserves_unretired_doc`) and rollback,
-plus the R1/R2 lifecycle: partial-walk refusal with
+plus the retained-generation lifecycle: partial-walk refusal with
 preservation, explicit retirement with rollback history, fail-closed unknown
 and contradictory retirements, read-only residue audit, same-target writer
 serialization, overtaken-publisher refusal, same-staging resume, retained
 generation immutability, and the physical-target refusal
-(`test_publication_refuses_a_generation_targeted_by_name`). The #391 current-packet
-scope proof adds `tests/test_run_ingest.py::test_unmarked_searchable_point_blocks_migration_commit`
+(`test_publication_refuses_a_generation_targeted_by_name`). The commit-scope
+proof adds `tests/test_run_ingest.py::test_unmarked_searchable_point_blocks_migration_commit`
 (a walk that does not account for an unmarked old-rules point refuses and preserves it) and
 `test_ingest_publish.py::test_walked_doc_revision_less_point_refuses_without_deletion`
 (attribution needs a verified revision, not a printed-doc_id match), plus the migration-with-retirement pair
 (`test_publish_migration_with_explicit_retire_single_run`,
 `test_publish_migration_retire_unapproved_stray_refuses`). Warm-cache mutation and
-serving-reader draining remain #391 acceptance counterexamples; retain
+serving-reader draining remain open acceptance counterexamples; retain
 independent expected membership and real client projection semantics.
 
 <a id="metadata-contract"></a>
 ## Representation metadata outcomes
 
-**Status: partially implemented.** **Authority:** #362/#391; #397 status audit.
+**Status: partially implemented.**
 **Decision owner:** `representation.read_manifest_record`, its async counterpart,
 `check_ingest_compatible`, `serving_outcome`, and the final publication check.
 **Inputs/producers:** operator-attested wanted contract and ingest-written
@@ -1687,7 +1676,7 @@ has the [reader contract's limits](agent.md#serving-contract).
 **Evidence:** `tests/test_representation_gate.py` covers empty, compatible, drift,
 corrupt-as-legacy, pending and unreadable-serving paths; `tests/test_serving_gate.py`
 checks physical metadata binding. These do not close the final-verifier or
-whole-data coverage gaps under #391. Observability has a separate bounded fail-open
+whole-data coverage gaps. Observability has a separate bounded fail-open
 policy ([agent logging/tracing](agent.md)); do not copy it into required metadata.
 
 
