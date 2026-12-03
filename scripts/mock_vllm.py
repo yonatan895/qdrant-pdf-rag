@@ -70,7 +70,7 @@ if PACED_MARKER and not re.fullmatch(r"[A-Za-z0-9]{8,64}", PACED_MARKER):
 if not all(math.isfinite(v) and v >= 0 for v in (PACED_TTFT_MS, PACED_STREAM_MS)):
     raise ValueError("MOCK_PACED_TTFT_MS and MOCK_PACED_STREAM_MS must be finite and >= 0")
 
-# One lock: the same seed in a fresh process replays jitter and failures; never response bytes.
+# One lock: the same seed in a fresh process replays jitter and failures; draws never alter a reply's body.
 _rng = random.Random(SEED)
 _rng_lock = threading.Lock()
 
@@ -318,7 +318,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.flush()
                 time.sleep(PACED_TTFT_MS / 1000.0)
             abort = CHAT_FAULT == "truncated" or _should_fail()
-            # Stream-only faults still end with [DONE]: the counterexample the parser must reject.
+            # error_frame and no_finish still end with [DONE]: the counterexample the parser must reject.
             error_frame = CHAT_FAULT == "error_frame"
             no_finish = CHAT_FAULT == "no_finish"
             # One flushed chunk per piece; pieces keep whitespace so the join is byte-exact.

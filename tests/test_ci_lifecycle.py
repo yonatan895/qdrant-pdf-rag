@@ -27,7 +27,8 @@ class Response:
 
 class FakeQdrant:
     """In-memory Qdrant REST stand-in: a snapshot is a collection's JSON, so an upload really
-    recreates it; each `fault` models a restore or cleanup that brings back less or other state."""
+    recreates it; each `fault` models a restore or cleanup that brings back less or other state, or a
+    source the check must refuse."""
 
     def __init__(self, fault):
         self.fault = fault

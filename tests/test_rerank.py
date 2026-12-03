@@ -188,7 +188,7 @@ def test_rerank_alpha_regimes(alpha, expected_order):
 
 
 def test_rerank_alpha_zero_rrf_tie_ignores_ce():
-    """Blend ties break by RRF then chunk_id, never by raw CE."""
+    """At alpha=0.0 an RRF tie keeps input order; neither raw CE nor chunk_id breaks it."""
     hit1 = _make_hit("c1", "DOC1", 0.5, text="Doc 1")
     hit2 = _make_hit("c2", "DOC2", 0.5, text="Doc 2")
     t1 = format_rerank_text(hit1)

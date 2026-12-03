@@ -34,9 +34,10 @@ def _major(path: Path) -> int:
 
 
 def find_runtime() -> tuple[str, str] | None:
-    """Return (chrome, chromedriver) or None; mismatched major versions are never paired.
+    """Return (chrome, chromedriver) or None.
 
-    CONSOLE_BROWSER_CHROME / CONSOLE_BROWSER_CHROMEDRIVER win, else the selenium-manager cache."""
+    If either CONSOLE_BROWSER_CHROME / CONSOLE_BROWSER_CHROMEDRIVER is set, both must name files and are
+    used as given; else the newest selenium-manager chrome with a chromedriver of the same version."""
     chrome = os.environ.get("CONSOLE_BROWSER_CHROME")
     driver = os.environ.get("CONSOLE_BROWSER_CHROMEDRIVER")
     if chrome or driver:

@@ -29,7 +29,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 COLLECTION = "load-hash"
 MOCK_DIM = 32  # mock-side only; the tier embeds with hash mode
 
-# Chaos leg: every second chat request aborts mid-stream; at p=0.5 over 16 streams the chance
+# Chaos leg: each chat request aborts mid-stream with seeded probability 0.5; over 16 streams the chance
 # that all land in one class is 2^-15, so both outcomes appear without seed dependence.
 CHAOS_ERROR_RATE = "0.5"
 CHAOS_SEED = "11"
@@ -128,7 +128,7 @@ def mock_url():
 
 @pytest.fixture(scope="session")
 def mock_url_chaos():
-    """Half the chat requests die mid-stream: first chunk, clean close, no [DONE]."""
+    """About half the chat requests die mid-stream: first chunk, clean close, no [DONE]."""
     url, stop = _start_mock("chaos", {"MOCK_ERROR_RATE": CHAOS_ERROR_RATE, "MOCK_SEED": CHAOS_SEED})
     yield url
     stop()

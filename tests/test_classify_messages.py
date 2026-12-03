@@ -111,7 +111,7 @@ def test_strip_page_drops_bare_page_numbers_at_page_edges():
 
 def test_strip_page_drops_entry_range_headers_above_a_footer_folio():
     """An entry-range header ("ICH408I • ICH409I") is never body text, so unlike a header
-    folio it goes at either edge."""
+    folio it goes even beside a footer folio, at either edge."""
     body = "\n".join(f"Generated entry text line {i}." for i in range(8))
     for header in ("ICH408I \u2022 ICH409I", "IRRA001I \u2022 IRRA009I", "U901 \u2022 U902"):
         assert strip_page(f"{header}\n{body}\n17", set()) == body
