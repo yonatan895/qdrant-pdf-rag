@@ -35,17 +35,19 @@
     selection leaves out as slow. Local verification probes the controller's
     host-wide assignment lock and refuses a selection that needs it while a
     session holds it, and the heavy-job rule allows one session at a time.
-  - **Rebuild obligation.** The production admission digests, at admission
-    time, the rule modules, `ingest/run_ingest.py`, `ingest/bounds.py`, six
-    more ingest, configuration and dataset sources, selected functions of
-    `ingest/embed.py`, `requirements.lock.txt`, six query-side sources under
-    `retrieve/` with `regexes.py`, and the acronym glossary
-    (`serve/colab_production.py`, `_recipes`). It compares the result with a
-    binding kept outside git beside the retained corpus. No digest is
-    committed, so nothing in the tree can be "updated": any byte change to
-    those sources, including a comment, makes the next admission refuse the
-    retained corpus until an explicit rebuild. Ordinary ingest and retrieval
-    fixes therefore carry a rebuild note for a venue nobody measures on.
+  - **Rebuild obligation.** At admission time the production admission
+    (`serve/colab_production.py`, `_recipes`) builds two recipe digests. The
+    document recipe takes the bytes of `ingest/run_ingest.py`,
+    `ingest/bounds.py` and `requirements.lock.txt`, plus the syntax trees of
+    selected `ingest/embed.py` functions. The query recipe takes the bytes of
+    `retrieve/query.py`, `rewrite.py`, `split.py`, `filters.py`,
+    `screen.py`, `regexes.py` and the acronym glossary, plus two query-method
+    syntax trees and five settings. Both are compared with a binding kept
+    outside git beside the retained corpus. No digest is committed, so
+    nothing in the tree can be "updated": any byte change to a byte-digested
+    source, including a comment, makes the next admission refuse the retained
+    corpus until an explicit rebuild. Ordinary ingest and retrieval fixes
+    therefore carry a rebuild note for a venue nobody measures on.
 - **Decision:** Retire the Colab G4 pipeline: the controller, the remote
   runtime, the profiles, the production admission and census, the four
   `local:colab:*` tasks, their tests and the runbook. Answer quality is
@@ -59,9 +61,10 @@
 | Question | Venue | Notes |
 | --- | --- | --- |
 | Answer quality, effort and budget decisions | The site pod, against the site's own models through its gateway | Hardware-independent measures decide; timings are read at the site only ([`docs/eval.md`](../eval.md)) |
-| Retrieval experiments at production dimension | Kind, over the retained 4096-dimension corpus, and captured-pool replay | No GPU: queries need an embedding endpoint only when a new pool is captured |
+| Retrieval experiments at production dimension | Kind, over the retained 4096-dimension corpus: replay of the pools already captured | Replay-only off-site. A new query needs a 4096-dimension embedding, and no endpoint for it remains off-site; new pools are captured at the site |
 | Plumbing and relative checks | The local 8 GB lane and the hash-mode simulation | Unchanged; relative signal only |
-| Gates | CI simulation, the golden gate, acceptance lanes | Unchanged; none of them used the Colab lane |
+| Gates | CI simulation, the hash-venue harness baseline, acceptance lanes | Unchanged; none of them used the Colab lane |
+| Real-embedding harness baseline | `benchmarks/harness-vllm.json`, recorded on the lane over the snapshot-pinned corpus | Becomes a frozen record: it cannot be run or re-recorded off-site. A successor is recorded at the site by its own baseline change (D2) |
 
 The venue paragraph in `docs/eval.md` that names "a validated Colab G4 lane
 for quality" is rewritten by step 4. Until then it describes the tree.
@@ -74,7 +77,7 @@ their other content.
 | Area | Removed whole | Mixed files that lose Colab lines |
 | --- | --- | --- |
 | Controller and runtime | `scripts/colab.py` (2,174), `scripts/colab_runtime.py` (1,357), `scripts/colab_preflight.py` (131), `scripts/colab_hold.py` (43) | `scripts/local_verify.py`: the assignment-lock probe, the lock-sensitive selection rule and the `colab_lock_checked` receipt field; `scripts/local_selection.py`: `tests/test_colab.py` in `SLOW_MODULES`; comments in `scripts/run_local_gateway.sh` and `scripts/local_lane_budget.sh` |
-| Package | `src/mainframe_rag/serve/colab_production.py` (1,103), `colab_corpus.py` (259), `colab_storage.py` (231), `colab_profiles.py` (188) | two comments in `config.py`; three mypy entries and one comment in `pyproject.toml` |
+| Package | `src/mainframe_rag/serve/colab_production.py` (1,103), `colab_corpus.py` (259), `colab_storage.py` (231), `colab_profiles.py` (188) | two comments in `config.py`; three module entries and one comment in `pyproject.toml` |
 | Tests | `tests/test_colab.py` (3,883), `test_colab_runtime.py` (1,272), `test_colab_production.py` (882), `test_colab_profiles.py` (312), `test_colab_storage.py` (291), `test_colab_corpus.py` (279), `test_colab_tasks.py` (150), `test_colab_hold.py` (70) | `tests/conftest.py` (the private-lock fixture); `tests/test_local_verify.py` (imports the controller); `tests/test_local_selection.py`; `tests/test_integration_sim.py` (one test built on the production-admission fixtures); 219 entries in `tests/unit-durations.json`; four task names in `tests/fixtures/extension-surface.json` |
 | Tasks (Verifier-owned) | none | `taskfiles/local.yml`: `colab:initialize-fresh`, `colab:prepare`, `colab:run`, `colab:stop` (lines 8 to 186 of 586); one comment in `taskfiles/quality.yml` |
 | Docs | `docs/colab-playground.md` (707) | the venue and lane text in `docs/eval.md`; the lock and coverage lines in `docs/testing.md`; three input rows in `docs/task-runner.md`; `docs/live-stack.md`; `docs/local-real-corpus.md`; "one G4 session at a time" in `docs/agent-workflow.md`; pending "next G4 session" measurements in `docs/retrieval.md` and `docs/agent.md`; one line each in the `benchmark-checklist` and `principle-make-operations-idempotent` skills |
@@ -121,11 +124,15 @@ their other content.
   corpus. From then on a retrieval experiment on Kind runs the code at a
   commit whose rules version matches, or replays captured pools, and a
   question that needs the new rules is measured at the site, where a rule
-  change forces a re-embed anyway (D2).
+  change forces a re-embed anyway (D2). The refusal is read from the gate's
+  contract, not reproduced for this record.
 - **A copy outside the cluster is a gate for step 3** (D3). Whether the
   current `6930569f` generation exists anywhere but the Kind volume was not
   established while writing this record. Once the lane is gone, losing that
   volume loses the venue.
+- **Queries.** The retained corpus answers only vectors from the same
+  embedding model at 4096 dimensions. With the lane gone no off-site
+  endpoint serves it, so Kind work is replay of captured pools.
 - Run records, census files and bindings kept outside git are not deleted by
   any step. Pruning them is the maintainer's separate call.
 
@@ -148,6 +155,9 @@ lane, and nothing gates on it.
 - No review-tooling path rule, hazard-catalogue entry or acceptance lane
   names the lane; the only tooling coupling is the local-verify lock probe
   and the slow-module list in the table above.
+- A hygiene allow-list entry that keeps a line's bytes only because the file
+  is a Colab recipe source or a Colab producer body leaves with step 3; the
+  line it protected is then free to change.
 
 ## Maintainer decisions
 
@@ -159,15 +169,18 @@ Recommendations first; alternatives stay recorded.
   committed: trimming the digested list would itself change the digest.
   *Alternative:* keep the obligation until the admission code is deleted,
   which keeps blocking fixes for a venue with no planned session.
-- **D2. Accept a frozen corpus.** *Recommended.* *Alternative:* keep a
-  reduced rebuild path (the runtime and admission without the controller).
-  It keeps most of the tests and all of the digests for a rebuild nobody has
-  scheduled.
+- **D2. Accept a frozen corpus, a replay-only Kind venue and a frozen
+  real-embedding harness baseline.** *Recommended.* New pools, rule-change
+  measurements and the baseline's successor come from the site.
+  *Alternative:* keep a reduced rebuild and query path (the runtime and
+  admission without the controller). It keeps most of the tests and all of
+  the digests for a rebuild nobody has scheduled.
 - **D3. Export the current generation's snapshot to host storage, and
   record its name, size and point count, before step 3 ships.**
   *Recommended.* *Alternative:* rely on the Kind volume alone.
-- **D4. No GPU smoke now.** *Recommended:* no consumer exists. *Alternative:*
-  the manual checklist above, added by its own change.
+- **D4. No GPU smoke now.** *Recommended:* nothing gates on one, and it
+  would not restore pool capture without the corpus session around it.
+  *Alternative:* the manual checklist above, added by its own change.
 - **D5. Delete the runbook, keep the results.** `docs/colab-playground.md`
   goes with the code it describes; git history keeps it. *Alternative:* keep
   a shortened page as a dated record under `docs/records/`.
@@ -178,19 +191,23 @@ One concern each; tests leave with the code they test. Open changes that
 touch the controller, its tests, the runbook or `scripts/local_verify.py`
 land or are withdrawn before the step that deletes their target.
 
-1. **Shared tooling and tests stop depending on the lane.** The local-verify
-   lock probe and receipt field, the slow-module entry, the conftest lock
-   fixture, the controller import in `tests/test_local_verify.py` and the
-   simulation test built on production-admission fixtures. Nothing is
-   deleted from the lane; after this step no retained module imports it.
+1. **The simulation lane stops importing lane fixtures.** The one
+   simulation test built on production-admission fixtures is mapped to a
+   retained owner or moved to native fixtures. Nothing is deleted from the
+   lane. Its guards (the conftest lock fixture, the slow-module entry, the
+   local-verify lock probe) stay while its tests and controller exist.
 2. **Task surface.** The four `local:colab:*` tasks, their extension-surface
    entries, `tests/test_colab_tasks.py` and the `docs/task-runner.md` rows.
    The Taskfile diff is proposed to the Verifier, not made by the removal
    change; the fixture and test leave in the same change as the tasks.
-3. **Code and tests.** The four scripts, the four package modules, the
-   remaining seven test modules, the `pyproject.toml` entries, regenerated
-   `tests/unit-durations.json`, the `docs/testing.md` lines, and the runbook
-   (D5). Gated on D3.
+3. **Code, tests and their guards.** The four scripts, the four package
+   modules, the remaining seven test modules, and in the same change the
+   guards that exist only for them: the conftest lock fixture, the
+   slow-module entry, the local-verify lock probe and receipt field with
+   their cases in `tests/test_local_verify.py` and
+   `tests/test_local_selection.py`. Also the `pyproject.toml` entries,
+   regenerated `tests/unit-durations.json`, the `docs/testing.md` lines and
+   the runbook (D5). Gated on D3.
 4. **Owner docs name the new venues.** `docs/eval.md` venue and lane text,
    `docs/live-stack.md`, `docs/local-real-corpus.md`,
    `docs/agent-workflow.md`, the two skill lines, and the pending
@@ -216,8 +233,9 @@ land or are withdrawn before the step that deletes their target.
 - No off-site GPU venue. Answer-quality numbers exist only for the site's
   models, measured at the site; the development host gives plumbing and
   relative signal.
-- The 4096-dimension corpus is a fixed artefact. Retrieval work on it is
-  tied to a matching rules version or to captured pools (D2).
+- The 4096-dimension corpus is a fixed artefact. Off-site retrieval work on
+  it is replay of captured pools at a matching rules version, and the
+  real-embedding harness baseline is a record, not a runnable gate (D2).
 - About 13,300 lines and 543 unit tests leave; the unit lane loses about
   6% of its summed test time and local verification loses its lock coupling.
 - Ingest and retrieval fixes no longer carry a rebuild note.
