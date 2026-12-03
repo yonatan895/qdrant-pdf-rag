@@ -2428,6 +2428,82 @@ def test_republish_after_a_hand_rollback_keeps_the_lineage(tmp_path, monkeypatch
     assert live_3 != live_2, "a fresh generation, never the rolled-back one rebound"
 
 
+def test_unreadable_changed_file_keeps_the_lineage(tmp_path, monkeypatch):
+    """The changed file cannot be read on the first attempt, so its latest
+    record is `error` with no source revision. Once readable, the next
+    ordinary run replaces the published revision and cuts over."""
+    from mainframe_rag.ingest.inventory import load_inventory
+
+    fake, corpus, progress, path, rev_a, live_1 = _published_then_edited(tmp_path, monkeypatch)
+    path.chmod(0)
+    try:
+        assert _run_main(monkeypatch, corpus, progress) == 1
+    finally:
+        path.chmod(0o644)
+    failed = load_inventory(progress)[str(path)]
+    assert failed.status == "error" and failed.source_rev is None
+    assert fake.aliases[ALIAS] == live_1
+    _next_ordinary_run_cuts_over(monkeypatch, fake, corpus, progress, path, rev_a, live_1)
+
+
+def test_failed_lineage_delete_keeps_the_lineage(tmp_path, monkeypatch):
+    """Deleting the old revision's points raises before anything is deleted,
+    so the record is `error` stamped with the new revision. The next ordinary
+    run replaces the published revision and cuts over."""
+    from mainframe_rag.ingest import run_ingest
+    from mainframe_rag.ingest.inventory import load_inventory
+
+    fake, corpus, progress, path, rev_a, live_1 = _published_then_edited(tmp_path, monkeypatch)
+
+    def failing_delete(*args, **kwargs):
+        raise RuntimeError("injected storage failure")
+
+    with monkeypatch.context() as m:
+        m.setattr(run_ingest, "delete_by_revision", failing_delete)
+        assert _run_main(monkeypatch, corpus, progress) == 1
+    failed = load_inventory(progress)[str(path)]
+    assert failed.status == "error" and failed.source_rev not in (None, rev_a)
+    assert fake.aliases[ALIAS] == live_1
+    _next_ordinary_run_cuts_over(monkeypatch, fake, corpus, progress, path, rev_a, live_1)
+
+
+def test_double_fault_across_an_abandoned_build_keeps_the_lineage(tmp_path, monkeypatch):
+    """B's upsert writes part of its points and fails; the file then changes
+    again, the operator abandons the refused build, and C's embed fails too.
+    The next ordinary run still replaces the published revision A with C."""
+    from scripts.make_synthetic_pdf import build as make_pdf
+
+    from mainframe_rag.ingest import run_ingest
+    from mainframe_rag.ingest.inventory import load_inventory
+    from mainframe_rag.ingest.publish import publish_state_path
+
+    fake, corpus, progress, path, rev_a, live_1 = _published_then_edited(tmp_path, monkeypatch)
+    real_upsert = run_ingest.upsert_chunks
+
+    def partial_upsert(client, settings, parsed, chunks, vectors, *args, **kwargs):
+        real_upsert(client, settings, parsed, chunks[:2], vectors[:2], *args, **kwargs)
+        raise RuntimeError("injected partial upsert")
+
+    def failing_embed(*args, **kwargs):
+        raise RuntimeError("injected embed failure")
+
+    with monkeypatch.context() as m:
+        m.setattr(run_ingest, "upsert_chunks", partial_upsert)
+        assert _run_main(monkeypatch, corpus, progress) == 1
+    make_pdf(path, doc_id=DOC_A, title="Third Reference")
+    with pytest.raises(RuntimeError, match="for different inputs"):
+        _run_main(monkeypatch, corpus, progress)
+    assert fake.aliases[ALIAS] == live_1
+    publish_state_path(progress, ALIAS).unlink()  # abandon the refused build
+    with monkeypatch.context() as m:
+        m.setattr(run_ingest, "embed_batch", failing_embed)
+        assert _run_main(monkeypatch, corpus, progress) == 1
+    failed = load_inventory(progress)[str(path)]
+    assert failed.status == "error" and failed.source_rev is None
+    assert fake.aliases[ALIAS] == live_1
+    _next_ordinary_run_cuts_over(monkeypatch, fake, corpus, progress, path, rev_a, live_1)
+
+
 def test_a_build_refused_under_latest_only_lineage_recovers_by_abandoning_it(tmp_path, monkeypatch):
     """Upgrade path: a build refused as residue under the older
     lineage (latest record only) already holds the walked revision complete,
