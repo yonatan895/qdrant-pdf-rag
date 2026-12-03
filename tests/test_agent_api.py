@@ -801,6 +801,60 @@ def test_failed_healthz_during_a_store_blip_does_not_refuse_later_requests(clien
     assert resp.status_code == 200, resp.text
 
 
+def _faulting_published_store(fault=None):
+    from mainframe_rag.ingest.rules_version import extraction_rules_version
+    from tests.fakes import FaultingAliasQdrant, manifest_envelope, published_build
+
+    s = app_mod.settings
+    alias, physical = s.qdrant_collection, f"{s.qdrant_collection}__genfault"
+    build_aliases, publications = published_build(alias, physical)
+    control = f"{physical}__completions"
+    return FaultingAliasQdrant(
+        aliases={alias: physical, **build_aliases},
+        manifests={control: manifest_envelope(s, extraction_rules_version(), control)},
+        points={physical}, publications=publications, fault=fault,
+    )
+
+
+@pytest.mark.parametrize("read", ["manifest-exists", "manifest", "control-aliases", "publication"])
+def test_healthz_store_fault_after_alias_read_does_not_refuse_later_requests(
+    client, monkeypatch, caplog, read
+):
+    """Readiness fails during the fault; the first request after recovery is served, and no
+    response or log carries the store's exception text."""
+    import logging
+    qd = _faulting_published_store(fault=read)
+    monkeypatch.setattr(app_mod, "http", _ready_pool())
+    monkeypatch.setattr(app_mod, "qdrant", qd)
+    monkeypatch.setattr(app_mod, "retrieve_search", lambda *a, **k: ([_hit()], "nl", {}))
+    monkeypatch.setattr(app_mod, "serving_gate", ServingGate(300.0))
+
+    with caplog.at_level(logging.INFO):
+        health = client.get("/healthz")
+        assert health.status_code == 503
+        assert health.json()["representation"] == "unknown"
+        qd.fault = None
+        resp = client.post("/v1/search", json={"query": "IEA500I"})
+    assert resp.status_code == 200, resp.text
+    assert qd.SENTINEL not in health.text + resp.text + caplog.text
+
+
+def test_startup_store_fault_does_not_refuse_requests_after_recovery(monkeypatch):
+    """The startup check starts the agent on a store fault; the first request after the store
+    recovers is served instead of meeting the startup result."""
+    set_agent_env(monkeypatch)
+    qd = _faulting_published_store(fault="publication")
+    monkeypatch.setattr("qdrant_client.AsyncQdrantClient", lambda *a, **k: qd)
+    monkeypatch.setattr(app_mod, "retrieve_search", lambda *a, **k: ([_hit()], "nl", {}))
+    monkeypatch.setattr(app_mod, "serving_gate", ServingGate(300.0))
+
+    with TestClient(app_mod.app) as c:
+        assert qd.reads > 0 and qd.fault == "publication", "startup met the fault"
+        qd.fault = None
+        resp = c.post("/v1/search", json={"query": "IEA500I"})
+    assert resp.status_code == 200, resp.text
+
+
 def test_lifespan_refuses_pending_contract(monkeypatch):
     """Queries must not run against a half-verified generation."""
     set_agent_env(monkeypatch)

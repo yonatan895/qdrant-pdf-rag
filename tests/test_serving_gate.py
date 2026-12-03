@@ -6,6 +6,7 @@ endpoints live in test_agent_api/test_webui, the real server in test_integration
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import traceback
 
 import pytest
@@ -291,6 +292,137 @@ async def test_gate_zero_ttl_does_not_cache_failures(monkeypatch):
     assert len(probe["calls"]) == 3
 
 
+def _published_store(s, *, fault=None, physical_suffix="__genfault"):
+    """A servable published build behind the alias, in a store double that can fail one read."""
+    from tests.fakes import FaultingAliasQdrant, published_build
+
+    alias, physical = s.qdrant_collection, s.qdrant_collection + physical_suffix
+    build_aliases, publications = published_build(alias, physical)
+    control = physical + "__completions"
+    return FaultingAliasQdrant(
+        aliases={alias: physical, **build_aliases},
+        manifests={control: manifest_envelope(s, RULES, control)},
+        points={physical}, publications=publications, fault=fault,
+    ), physical
+
+
+def _frozen_gate(monkeypatch, ttl_s: float):
+    import mainframe_rag.agent.serving as serving_mod
+
+    monkeypatch.setattr(serving_mod.time, "monotonic", lambda: 1000.0)
+    return serving_mod.ServingGate(ttl_s=ttl_s)
+
+
+# Every store read after the alias lookup; `physical-exists` raises out of the resolution.
+_READS_AFTER_ALIAS = ("physical-exists", "manifest-exists", "manifest", "control-aliases", "publication")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("read", _READS_AFTER_ALIAS)
+async def test_fresh_validation_store_fault_never_refuses_requests(monkeypatch, read):
+    """A readiness probe or startup check that meets a store fault reports it, but the next
+    request after the store recovers validates for itself instead of reading the probe's result."""
+    s = _settings()
+    qd, physical = _published_store(s, fault=read)
+    gate = _frozen_gate(monkeypatch, ttl_s=300.0)
+
+    try:
+        probed = await gate.generation(qd, s, RULES, fresh=True)
+    except ConnectionError:
+        probed = None
+    assert probed is None or (probed.outcome, probed.servable) == ("unknown", False)
+
+    qd.fault = None
+    before = qd.reads
+    served = await gate.generation(qd, s, RULES)
+    assert (served.physical, served.outcome, served.servable) == (physical, "compatible", True)
+    assert qd.reads > before, "the request validated against the recovered store"
+
+    settled = qd.reads
+    assert await gate.generation(qd, s, RULES) is served
+    assert qd.reads == settled, "the request's own result is cached for the TTL"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("read", _READS_AFTER_ALIAS)
+async def test_fresh_validation_store_fault_keeps_the_validated_entry(monkeypatch, read):
+    """A probe's store fault neither replaces nor clears a still-fresh validated entry."""
+    s = _settings()
+    qd, _physical = _published_store(s)
+    gate = _frozen_gate(monkeypatch, ttl_s=300.0)
+    warm = await gate.generation(qd, s, RULES)
+    assert warm.servable
+
+    qd.fault = read
+    with contextlib.suppress(ConnectionError):
+        await gate.generation(qd, s, RULES, fresh=True)
+    settled = qd.reads
+    assert await gate.generation(qd, s, RULES) is warm
+    assert qd.reads == settled
+
+
+@pytest.mark.anyio
+async def test_fresh_validation_legacy_scroll_fault_is_not_served_to_requests(monkeypatch):
+    """The manifest-less path reads the data collection instead; its fault is not a verdict either."""
+    from tests.fakes import FaultingAliasQdrant
+
+    s = _settings()
+    qd = FaultingAliasQdrant(points={s.qdrant_collection}, fault="legacy-scroll")
+    gate = _frozen_gate(monkeypatch, ttl_s=300.0)
+    assert (await gate.generation(qd, s, RULES, fresh=True)).outcome == "unknown"
+
+    qd.fault = None
+    refused = await gate.generation(qd, s, RULES)
+    assert (refused.outcome, refused.details) == ("legacy", ())
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("damage", ["redirect-control", "invalid-record", "reembed", "pending"])
+async def test_fresh_validation_real_refusal_is_cached_for_requests(monkeypatch, damage):
+    """Preservation: a build the store answered for and that is not servable stays refused for
+    requests for the TTL, even once the store is repaired."""
+    s = _settings()
+    qd, physical = _published_store(s)
+    control = physical + "__completions"
+    good_aliases = dict(qd.aliases)
+    good_manifest = qd.manifests[control]
+    good_publication = dict(qd.publications[control])
+    if damage == "redirect-control":
+        qd.aliases[next(a for a in qd.aliases if a.endswith("__completions"))] = "wrong__completions"
+    elif damage == "invalid-record":
+        qd.publications[control] = {**good_publication, "record_type": "something-else"}
+    elif damage == "reembed":
+        qd.manifests[control] = manifest_envelope(s, RULES, control, embed_model_revision="other")
+    else:
+        qd.manifests[control] = manifest_envelope(s, RULES, control, state="pending")
+    gate = _frozen_gate(monkeypatch, ttl_s=300.0)
+
+    refused = await gate.generation(qd, s, RULES, fresh=True)
+    assert not refused.servable
+
+    qd.aliases, qd.manifests[control], qd.publications[control] = (
+        good_aliases, good_manifest, good_publication)
+    settled = qd.reads
+    assert await gate.generation(qd, s, RULES) is refused
+    assert qd.reads == settled, "the refusal is enforced from the cache"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("read", ["manifest", "publication"])
+async def test_request_path_store_fault_stays_cached_for_the_ttl(monkeypatch, read):
+    """Preservation: the request-path failure cache is unchanged, one store round-trip per TTL."""
+    s = _settings()
+    qd, _physical = _published_store(s, fault=read)
+    gate = _frozen_gate(monkeypatch, ttl_s=300.0)
+    first = await gate.generation(qd, s, RULES)
+    assert (first.outcome, first.servable) == ("unknown", False)
+
+    qd.fault = None
+    settled = qd.reads
+    assert await gate.generation(qd, s, RULES) is first
+    assert qd.reads == settled
+
+
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     "damage,direct,schema",
@@ -356,6 +488,8 @@ async def test_serving_requires_full_published_build_pair(damage, direct, schema
         assert (generation.outcome, generation.details) == ("legacy", ("unbound_generation",))
     else:
         assert (generation.outcome, generation.details) == ("unknown", ("build_control",))
+    # The store answered: a refusal here is a verdict on the build, never a read fault.
+    assert not generation.fault
     # Search mints exact-evidence references from this binding, so only a validated build
     # pair may hand one out.
     if damage is None:

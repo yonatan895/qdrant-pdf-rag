@@ -31,12 +31,14 @@ SERVABLE_OUTCOMES = ("compatible", "record_only_drift")
 @dataclass(frozen=True)
 class ServingGeneration:
     """One validated serving target; `physical` is None when nothing is published and
-    `binding` is None only when not servable."""
+    `binding` is None only when not servable. `fault` marks an `unknown` caused by a store
+    read that failed after the alias read, as opposed to a build the store answered for."""
 
     physical: str | None
     outcome: str
     details: tuple[str, ...] = ()
     binding: BuildBinding | None = None
+    fault: bool = False
 
     @property
     def servable(self) -> bool:
@@ -48,6 +50,9 @@ async def resolve_published_generation(
 ) -> ServingGeneration:
     """Validate representation and immutable publication before caching a target."""
     physical, outcome, details = await resolve_representation_generation(client, settings, rules_v)
+    if outcome == "unknown":
+        # The representation check reports unknown only for a store read it could not complete.
+        return ServingGeneration(physical, outcome, tuple(details), fault=True)
     if physical is None or outcome not in SERVABLE_OUTCOMES:
         return ServingGeneration(physical, outcome, tuple(details))
     control = physical + "__completions"
@@ -56,6 +61,9 @@ async def resolve_published_generation(
         records = await client.retrieve(
             control, ids=[publication_metadata_point_id(control)], with_payload=True,
         )
+    except Exception:  # noqa: BLE001 — a store read fault, not a verdict on the build
+        return ServingGeneration(physical, "unknown", ("build_control",), fault=True)
+    try:
         payload = (records[0].payload or {}) if records else None
         if payload is not None and payload.get("record_type") != "publication-metadata":
             raise ValueError("invalid publication control record")
@@ -78,7 +86,8 @@ class ServingGate:
     """TTL-cached alias resolution and contract validation, single-flight on a miss.
 
     Refusals and request-path failures are cached for the TTL too (no Qdrant round-trip per
-    request); a failed `fresh=True` validation is not recorded."""
+    request). A `fresh=True` validation that raises or meets a store fault (`fault`) is
+    returned to its caller but not recorded, so a probe's store blip never refuses requests."""
 
     def __init__(self, ttl_s: float) -> None:
         self._ttl_s = ttl_s
@@ -122,6 +131,9 @@ class ServingGate:
                     self._failed = exc
                     self._failed_at = time.monotonic()
                 raise
+            if fresh and generation.fault:
+                # Like a raised failure above: the probe reports it; requests keep their own state.
+                return generation
             self._cached = generation
             self._checked_at = time.monotonic()
             self._failed = None

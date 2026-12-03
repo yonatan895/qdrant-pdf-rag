@@ -681,6 +681,50 @@ class AliasQdrant:
         pass
 
 
+class FaultingAliasQdrant(AliasQdrant):
+    """AliasQdrant whose one named read raises `ConnectionError` while `fault` names it; `reads`
+    counts every store read. Reads in resolution order: `alias`, `physical-exists`,
+    `manifest-exists`, `manifest` (or `legacy-scroll` when no manifest is stored),
+    `control-aliases` (the alias lookup after the manifest read), `publication`."""
+
+    SENTINEL = "upstream-detail-must-not-leak"
+
+    def __init__(self, *args, fault=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fault = fault
+        self.reads = 0
+        self._manifest_read = False
+
+    def _read(self, name):
+        self.reads += 1
+        if name == self.fault:
+            raise ConnectionError(f"{name} read failed: {self.SENTINEL}")
+
+    async def get_aliases(self):
+        name = "control-aliases" if self._manifest_read else "alias"
+        self._manifest_read = False
+        self._read(name)
+        return await super().get_aliases()
+
+    async def collection_exists(self, name):
+        self._read("manifest-exists" if name.endswith("__completions") else "physical-exists")
+        return await super().collection_exists(name)
+
+    async def retrieve(self, name, ids, *, with_payload=True, with_vectors=False):
+        from mainframe_rag.ingest.representation import manifest_point_id
+
+        manifest = manifest_point_id(name) in [str(i) for i in ids]
+        self._read("manifest" if manifest else "publication")
+        records = await super().retrieve(name, ids, with_payload=with_payload, with_vectors=with_vectors)
+        self._manifest_read = self._manifest_read or manifest
+        return records
+
+    async def scroll(self, name, *, scroll_filter=None, limit=10, with_payload=None, offset=None):
+        self._read("legacy-scroll")
+        return await super().scroll(name, scroll_filter=scroll_filter, limit=limit,
+                                    with_payload=with_payload, offset=offset)
+
+
 class StoredChunksFake:
     """Async read-only double of stored points: `retrieve` with a payload projection, and `scroll`
     with the pinned server's semantics (exact or inclusive-range `must`, integer-UUID order,
