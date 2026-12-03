@@ -434,3 +434,20 @@ def test_a_chart_value_is_named_by_its_dotted_parent(tree, names, passes):
         assert_refreshes(tree, "chart_values", "qdrant:imagePullSecrets[0].name")
     else:
         assert_refused(tree, "chart_values", "qdrant:imagePullSecrets[0].name")
+
+
+def test_a_scoped_item_is_named_by_its_bare_name(tree):
+    _retiring_adr(tree, "`sbom.json`")
+    _drop_sbom(tree)
+    _write_test_naming(tree, "sbom.json")
+    note(tree, "- removed `bundle_layout:member sbom.json`; retired by ADR-9001")
+
+    assert_refreshes(tree, "bundle_layout", "member sbom.json")
+
+
+@pytest.mark.parametrize(("text", "names"), [
+    ("the `route` block", False),
+    ("`route.enabled`", True),
+], ids=["one-segment parent", "two-segment leaf"])
+def test_a_chart_path_names_a_value_only_with_two_segments(text, names):
+    assert surface._names(text, "chart_values", "mainframe-rag:route.enabled") is names
