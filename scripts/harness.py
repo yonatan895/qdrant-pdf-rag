@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Layered harness orchestrator: snapshot pin -> L1 -> promotion gate.
 
-Gate (gate_verdict): zero P0 trap failures; no per-class recall@5/MRR drop beyond the
-baseline's class_regression_floor; a primary metric improves with a 95% paired-bootstrap CI
-excluding zero. Baselines are mode-keyed per-query rows; an unverifiable snapshot refuses the run.
+Gate (gate_verdict): zero P0 trap failures; no per-class recall@1 (where recorded), recall@5
+or MRR drop beyond the baseline's class_regression_floor; a primary metric improves with a 95%
+paired-bootstrap CI excluding zero. Baselines are mode-keyed per-query rows; an unverifiable snapshot refuses the run.
 """
 
 from __future__ import annotations

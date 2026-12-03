@@ -156,7 +156,7 @@ FROM_SOURCE = re.compile(r'(?:--from=|--mount=[^\s]*?\bfrom=|(?<=,)from=)([^\s,]
 
 
 def check_containerfile_bases(root: Path) -> None:
-    """Every images/Containerfile.* FROM (or earlier stage alias) must be locks.BASE_IMAGE.
+    """Every images/Containerfile.* FROM must be locks.BASE_IMAGE or an earlier stage alias.
 
     images.txt and the lock's base_image must agree with it. Fixed diagnostics only.
     """
