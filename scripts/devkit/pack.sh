@@ -243,10 +243,12 @@ root, kit = Path(sys.argv[1]), Path(sys.argv[2])
 image, digest, config, license_status, commit = sys.argv[3:8]
 sys.path.append(str(root / "scripts"))  # after the standard library
 from dependency_lock import load
+from devkit_key import kit_base
 from license_inventory import KIT_TOOL_PINS, kit_pin_path, read_pin
 
 _, wheels = load(root, "dev")
-base = re.search(r"(?m)^FROM\s+(\S+@sha256:[0-9a-f]{64})", (root / "images/Containerfile.devkit").read_text(encoding="utf-8"))[1]
+# The UBI base, followed through the pinned RPM image when the recipe starts FROM it.
+base = re.fullmatch(r"\S+@sha256:[0-9a-f]{64}", kit_base(root))[0]
 rpms = [line for line in (root / "images/devkit-packages.txt").read_text(encoding="utf-8").splitlines()
         if line and not line.startswith("#")]
 tools = []
