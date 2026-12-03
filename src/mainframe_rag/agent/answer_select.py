@@ -1,5 +1,5 @@
 # mypy: disallow_untyped_defs=True, disallow_untyped_calls=True, disallow_any_generics=True, warn_return_any=True, no_implicit_reexport=True, strict_equality=True, warn_unused_ignores=True
-"""Candidate selection for the answer path (issue #1309; on by default since #1368).
+"""Candidate selection for the answer path.
 
 One low-effort call to the reasoning model picks which of one retrieval's
 candidates are packed for the answer. The model sees a numbered list (cite,
@@ -177,8 +177,7 @@ async def select_candidates(
     slots left. No call when no slot is left or there are no more unpinned
     candidates than slots. Any failure of the one call (transport, timeout,
     empty or unusable reply) packs the pinned hits and the retrieval order
-    of the rest instead, as condensation falls back to the raw query;
-    cancellation propagates."""
+    of the rest instead; cancellation propagates."""
     limit = settings.answer_hit_limit
     count = len(candidates)
     held = {hit.chunk_id for hit in pinned}

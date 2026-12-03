@@ -77,8 +77,8 @@ _EFFORT_ERROR_TEXT = (
     "Reload the console and choose another level."
 )
 # The form's fixed banner and page status by stable code: an operator-correctable
-# refusal (budget overflow, issue #368; unoffered effort, #748) has its own text
-# and a 422; every other failure is the generic banner with a 502.
+# refusal (budget overflow, unoffered effort) has its own text and a 422; every
+# other failure is the generic banner with a 502.
 _FAILURE_BANNERS: dict[str, tuple[str, int]] = {
     "prompt_budget_exceeded": (_BUDGET_ERROR_TEXT, 422),
     "unsupported_reasoning_effort": (_EFFORT_ERROR_TEXT, 422),
@@ -120,8 +120,8 @@ class UiFeedbackRequest(BaseModel):
 _FEEDBACK_DISABLED_TEXT = "feedback is not enabled on this deployment"
 # One fixed console response per client outcome (status, code, message; ok
 # carries no code and its message is built from the rating); a test pins the
-# keys to RateOutcome. The unknown text covers both a record
-# still queued and one dropped or purged, so it promises neither.
+# keys to RateOutcome. The unknown text covers both a record still queued and
+# one dropped or purged, so it promises neither.
 _FEEDBACK_OUTCOMES: dict[str, tuple[int, str | None, str]] = {
     "ok": (201, None, "Rated: {rating}"),
     "unknown": (404, "unknown_answer", "this answer is not recorded, or not yet; it cannot be rated now"),
@@ -157,8 +157,8 @@ def _parse_history(raw: str | None) -> list[ChatMessage]:
     try:
         parsed = json.loads(raw)
     except (ValueError, RecursionError):
-        # JSONDecodeError, Python's int-digit limit and deep nesting
-        # (issue #1032): the browser owns this field, so all degrade alike.
+        # JSONDecodeError, Python's int-digit limit and deep nesting: the
+        # browser owns this field, so all degrade alike.
         return []
     if not isinstance(parsed, list):
         return []
@@ -177,23 +177,21 @@ def _assistant_content(answer: str, citations: list[str]) -> str:
     return answer
 
 
-# Safe markdown subset for assistant turns (issue #326 P1). The reasoning
-# model speaks markdown but the console must never execute it: the whole
-# input is HTML-escaped FIRST and only our own generated tags exist in the
-# output (spool dumps / retrieved chunks may carry hostile markup; CSP is
-# the backstop, escaping is the guarantee). Subset, deliberately small:
+# Safe markdown subset for assistant turns. The reasoning model speaks
+# markdown but the console must never execute it: the whole input is
+# HTML-escaped FIRST and only our own generated tags exist in the output
+# (spool dumps / retrieved chunks may carry hostile markup; CSP is the
+# backstop, escaping is the guarantee). Subset, deliberately small:
 # ATX headings (#–####, space required), **bold**, *italic*, `code`,
 # fenced code blocks (``` + optional language, unclosed closes at EOF),
 # unordered (-/*) and ordered (1./1)) lists. A plain line directly under a
-# list item continues that item (CommonMark lazy continuation) instead of
-# becoming a paragraph out of order. GFM pipe tables (issue #749): a header
-# row, then a delimiter row with the same cell count, then body rows; cells
-# carry the inline subset and ragged rows are padded/truncated to the header.
-# No links, images or raw HTML — anything outside the subset renders as
-# inert text.
-# console.js implements the same subset for the streaming path; the fixture
-# battery in tests/test_webui.py pins both the rendering and the refusal
-# cases (server side — there is no JS runtime in CI).
+# list item continues that item (CommonMark lazy continuation). GFM pipe
+# tables: a header row, then a delimiter row with the same cell count, then
+# body rows; cells carry the inline subset and ragged rows are
+# padded/truncated to the header. No links, images or raw HTML: anything
+# outside the subset renders as inert text.
+# console.js implements the same subset for the streaming path; keep the two
+# in step (tests pin the server side only; CI has no JS runtime).
 _MD_HEADING_RE = re.compile(r"^(#{1,4})\s+(.*?)\s*$")
 _MD_FENCE_RE = re.compile(r"^ {0,3}```([\w+-]*)\s*$")
 _MD_UL_RE = re.compile(r"^ {0,3}[-*]\s+(.*)$")
@@ -204,9 +202,9 @@ _MD_BOLD_RE = re.compile(r"\*\*(.+?)\*\*")
 _MD_ITALIC_RE = re.compile(r"(?<!\*)\*([^*\n]+?)\*(?!\*)")
 
 
-# Minimal JCL and REXX tokenizers (issue #337): spans for comments, strings,
-# keywords, and numbers. Other languages keep the language class with no spans.
-# Flat keyword lists; consumers only sort by length to build the alternation.
+# Minimal JCL and REXX tokenizers: spans for comments, strings, keywords, and
+# numbers. Other languages keep the language class with no spans. Keywords are
+# sorted longest first to build the alternation.
 _JCL_KEYWORD_TEXT = """
     COMMAND CNTL DD ELSE ENDCNTL ENDIF EXEC IF INCLUDE JCLLIB JOB OUTPUT PEND PROC SET THEN
     XMIT AVGREC BLKSIZE CATLG CLASS COND CONTIG COPIES CYL DATACLAS DCB DELETE DEST DISP DSN
@@ -453,16 +451,16 @@ def _turn(
         "splunk_context": splunk_context,
         "history_content": history_content if history_content is not None else content,
         # UTC instant; the template prints HH:MM UTC and console.js upgrades
-        # it to the operator's local time on load (P2).
+        # it to the operator's local time on load.
         "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
-        # Verification state (issue #365): rendered as a badge and a
-        # state-driven citations title; persisted in browser history so a
-        # reload cannot promote a draft to accepted. None for user turns.
+        # Rendered as a badge and a state-driven citations title; persisted
+        # in browser history so a reload cannot promote a draft to accepted.
+        # None for user turns.
         "verification_state": verification_state,
         "citations_inferred": citations_inferred,
         "script_review_required": script_review_required,
-        # Supplied-excerpt view (issue #635): this response only, rendered
-        # once by the fragment; never part of history_json or browser state.
+        # Supplied-excerpt view: this response only, rendered once by the
+        # fragment; never part of history_json or browser state.
         "supplied_evidence": supplied_evidence,
         "evidence_omitted": evidence_omitted,
     }
@@ -514,7 +512,7 @@ _FEEDBACK_LABELS = {
 
 
 def _feedback_context() -> dict[str, Any]:
-    """Template inputs for the rating controls (#780), from the store's vocabulary."""
+    """Template inputs for the rating controls, from the store's vocabulary."""
     return {
         "feedback_enabled": _feedback_client() is not None,
         "feedback_ratings": [(value, _FEEDBACK_LABELS[value]) for value in RATINGS],
@@ -577,9 +575,8 @@ def _record_console_turn(owner, kind: str, llm_model: str, output, *, stream: bo
 
 
 async def _run_turn(req: UiChatRequest, owner):
-    """One console form turn on the /v1/chat transport path (issue #985):
-    the shared turn preparation and retrieval leg, then the core's JSON
-    failure mapping. Every failure is an AppError (or an unhandled fault)
+    """One console form turn on the /v1/chat transport path: the shared turn
+    preparation and retrieval leg, then the core's JSON failure mapping. Every failure is an AppError (or an unhandled fault)
     whose terminal observation is already owned; the caller only renders
     the fixed banner."""
     from mainframe_rag.agent import app as app_mod
@@ -635,8 +632,8 @@ async def ui_chat(
 
     started = time.monotonic()
     request_id = getattr(request.state, "request_id", "ui")
-    # One SERVER span per turn (issue #529 OBS-1B §4.3): created before turn
-    # validation and the serving gate so rejections share the trace.
+    # One SERVER span per turn: created before turn validation and the
+    # serving gate so rejections share the trace.
     root_span = start_span(
         app_mod.tracer,
         "ui.chat",
@@ -657,8 +654,8 @@ async def ui_chat(
     is_htmx = request.headers.get("HX-Request") == "true"
 
     # The terminal owner logs, spans and records a failure exactly as it does
-    # for /v1/chat (issue #985); this route only replaces the JSON envelope
-    # with the fixed banner, as the API's exception handlers render theirs.
+    # for /v1/chat; this route only replaces the JSON envelope with the fixed
+    # banner, as the API's exception handlers render theirs.
     try:
         with app_mod._request_span(request, root_span, "console", started) as owner:
             try:
@@ -673,9 +670,9 @@ async def ui_chat(
                 raise app_mod.AppError(
                     422, "invalid_request", "request body failed validation"
                 ) from exc
-            # Same admission slot and total deadline as the API routes
-            # (issue #374); a refusal renders the fixed banner like any
-            # other console failure, with the stable code in RED.
+            # Same admission slot and total deadline as the API routes; a
+            # refusal renders the fixed banner like any other console
+            # failure, with the stable code in RED.
             await app_mod._admit(owner)
             output = await app_mod._within_deadline(owner, _run_turn(req, owner))
     except Exception as exc:  # noqa: BLE001 — fixed banner to the operator, detail to logs
@@ -695,7 +692,7 @@ async def ui_chat(
     if output.script:
         # Tagged script fences (JCL/REXX/…) leave the answer body during
         # citation parsing; the console renders them with their threaded
-        # language tag (issue #337), falling back to unlabeled when None.
+        # language tag, falling back to unlabeled when None.
         tag = output.script_lang or ""
         assistant_content += f"\n\n```{tag}\n{output.script}\n```"
     assistant_turn = _turn(
@@ -710,7 +707,7 @@ async def ui_chat(
         evidence_omitted=len(output.evidence.omitted_indices),
     )
     if _feedback_client() is not None:
-        # The fallback fragment's rating form attaches to this record (#780).
+        # The fallback fragment's rating form attaches to this record.
         assistant_turn["request_id"] = request_id
     turns.append(assistant_turn)
     if is_htmx:
@@ -724,8 +721,7 @@ async def ui_chat_stream(request: Request, req: UiChatRequest) -> Response:
 
     started = time.monotonic()
     request_id = getattr(request.state, "request_id", "ui")
-    # One SERVER span per turn (issue #529 OBS-1B §4.3): created before turn
-    # validation and the serving gate so rejections share the trace.
+    # As in ui_chat: the span opens before validation and the serving gate.
     root_span = start_span(
         app_mod.tracer,
         "ui.chat",
@@ -744,8 +740,8 @@ async def _console_stream_response(req, owner):
     request_id = owner.request.state.request_id
     app_mod.require_offered_effort(req.reasoning_effort)
     # Every refusal and retrieval fault before the stream opens (the serving
-    # gate included, issues #391 F3/F4) is the same stable JSON envelope
-    # /v1/chat returns, never an SSE error frame after a committed 200.
+    # gate included) is the same stable JSON envelope /v1/chat returns, never
+    # an SSE error frame after a committed 200.
     core_input, deps, llm_model = await app_mod.prepare_chat_core(
         owner,
         req.messages,
@@ -766,7 +762,7 @@ async def _console_stream_response(req, owner):
     headers["Cache-Control"] = "no-cache"
     headers["X-Accel-Buffering"] = "no"
 
-    # The one SSE loop behind /v1/answer and /v1/chat (issue #985): the
+    # The one SSE loop behind /v1/answer and /v1/chat: the
     # console supplies only its frames; the deadline, the terminal failure
     # observation and the core close are shared.
     return owner.stream(
@@ -804,7 +800,7 @@ async def ui_feedback(request: Request, req: UiFeedbackRequest) -> Response:
 
 async def rating_response(client: Any, req: UiFeedbackRequest) -> JSONResponse:
     """The JSON rating outcome shared by /ui/feedback and the UI-agnostic
-    /v1/feedback (#1255): forward to the feedback store, answer with one fixed
+    /v1/feedback: forward to the feedback store, answer with one fixed
     status, code and message per outcome. No rater identity in either."""
     if client is None:
         return JSONResponse(status_code=404, content={

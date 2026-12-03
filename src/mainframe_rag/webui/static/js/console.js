@@ -10,7 +10,7 @@
  * Assistant turns render the same safe markdown subset as the server
  * (routes.render_markdown_subset): headings, bold/italic, code spans,
  * fenced blocks, unordered/ordered lists (a plain line under an item
- * continues it), GFM pipe tables (issue #749) — built as DOM nodes via
+ * continues it), GFM pipe tables — built as DOM nodes via
  * textContent, never innerHTML, so hostile markup stays inert.
  *
  * No inline handlers or eval: the strict CSP (`script-src 'self'`) applies.
@@ -228,7 +228,7 @@
       text += "\n\nCitations:\n" + turn.citations.map((c) => "- " + c).join("\n");
     }
     // A cut-off answer reused as conversation context stays qualified for
-    // the model exactly as it is for the operator (issue #372).
+    // the model exactly as it is for the operator.
     if (turn.role === "assistant" && turn.verification_state === "generation_incomplete") {
       text += "\n\n" + INCOMPLETE_HISTORY_NOTE;
     }
@@ -287,12 +287,12 @@
     return node;
   }
 
-  /* Verification-state presentation (issue #365): one label table and one
-   * citations-title rule shared by restored turns and streamed turns, so a
-   * reload can never promote a draft to accepted. Titles mirror the server
-   * fragment: only accepted, non-inferred cites read "Source-matched".
-   * Accepted means each citation names a supplied excerpt, not that the
-   * excerpt supports the claim (#838), so no label says "Verified". */
+  /* Verification-state presentation: one label table and one citations-title
+   * rule shared by restored turns and streamed turns, so a reload can never
+   * promote a draft to accepted. Titles mirror the server fragment: only
+   * accepted, non-inferred cites read "Source-matched". Accepted means each
+   * citation names a supplied excerpt, not that the excerpt supports the
+   * claim, so no label says "Verified". */
   const STATE_LABELS = {
     insufficient_evidence: "Insufficient evidence — not operational guidance",
     unverified_draft: "Unverified draft — no eligible citation",
@@ -354,7 +354,7 @@
     return box;
   }
 
-  /* Supplied-excerpt view (issue #635). The excerpts the model actually
+  /* Supplied-excerpt view. The excerpts the model actually
    * received for the CURRENT response only: held in memory, never written to
    * localStorage, never exported, gone on reload. Every string enters the DOM
    * through textContent, so excerpt markup renders as data. A citation is
@@ -820,7 +820,7 @@
     return article;
   }
 
-  /* Answer feedback (issue #780): rate a recorded answer by its server
+  /* Answer feedback: rate a recorded answer by its server
    * request id. Only the id, rating, reason codes and comment are sent; the
    * server attaches them to its own record, never to client-supplied text.
    * Rendered only when the deployment enables feedback. */
@@ -1090,7 +1090,7 @@
   const filterEl = document.getElementById("session-filter");
   const newBtn = document.getElementById("new-session-btn");
 
-  /* Streaming UX state (P3): at most one in-flight turn. The Send button
+  /* Streaming UX state: at most one in-flight turn. The Send button
    * doubles as Stop while streaming; aborts keep partial content. */
   let streamAbort = null;
   let submitting = false;
@@ -1243,8 +1243,7 @@
     await mutate((store) => {
       delete store.sessions[id];
       if (store.active === id) store.active = null;
-      // Record the surviving (or fresh) incident as active; resolving alone
-      // used to pick one without ever assigning it (issue #372).
+      // Record the surviving (or fresh) incident as active.
       resolveSession(store, true);
     });
     renderMessages();
@@ -1332,7 +1331,7 @@
 
   /* Reasoning effort: one pressed toggle in the .segmented group; the
    * hidden form field carries the value for both the JS and no-JS paths.
-   * The server renders only the efforts the configured model accepts (#748). */
+   * The server renders only the efforts the configured model accepts. */
   function effortLevels() {
     return Array.from(document.querySelectorAll(".segmented .seg")).map((seg) => seg.getAttribute("data-effort"));
   }
@@ -1388,7 +1387,7 @@
     const assistantTurn = { role: "assistant", content: "", citations: [], ts: Date.now() };
     const article = renderTurn(assistantTurn);
     // Provisional until the final frame: streamed text must never read as a
-    // verified answer (issue #372). Cleared only by the completion path.
+    // verified answer. Cleared only by the completion path.
     article.classList.add("turn-provisional");
     article.setAttribute("data-state", "streaming");
     const provisional = el("div", "state-badge state-provisional", PROVISIONAL_LABEL);
@@ -1504,7 +1503,7 @@
     }
     if (streamFailed) {
       // Partial tokens were displayed, so the turn is retained in history and
-      // exports with a non-accepted state (issue #365): never promoted to
+      // exports with a non-accepted state: never promoted to
       // accepted guidance, never silently dropped from the record.
       assistantTurn.error = true;
       assistantTurn.verification_state = "generation_incomplete";
@@ -1515,15 +1514,15 @@
       assistantTurn.content = finalPayload.answer || assistantTurn.content;
       if (finalPayload.script) {
         // Tagged script fences leave the answer body during citation parsing;
-        // render them with their threaded language tag (issue #337), falling
-        // back to unlabeled when None, mirroring the server fragment.
+        // render them with their threaded language tag, falling back to
+        // unlabeled when None, mirroring the server fragment.
         const tag = finalPayload.script_lang || "";
         assistantTurn.content += "\n\n```" + tag + "\n" + finalPayload.script + "\n```";
       }
       assistantTurn.citations = finalPayload.citations || [];
       assistantTurn.citations_inferred = !!finalPayload.citations_inferred;
-      // The server request id (12 hex, no content): the key a rating attaches to
-      // (#780). Kept only when feedback is enabled: disabled means no change.
+      // The server request id (12 hex, no content): the key a rating attaches
+      // to. Kept only when feedback is enabled: disabled means no change.
       if (document.body.dataset.feedback === "on" && typeof finalPayload.request_id === "string") {
         assistantTurn.request_id = finalPayload.request_id;
       }
@@ -1540,12 +1539,12 @@
       };
     } else {
       // Operator-stopped with partial content: output was cut off before
-      // finalization, so it stays explicitly incomplete (issue #365).
+      // finalization, so it stays explicitly incomplete.
       assistantTurn.verification_state = "generation_incomplete";
       assistantTurn.meta = { stopped: true };
     }
     assistantTurn.ts = Date.now();
-    // Current-response excerpts live in memory only (issue #635): never on
+    // Current-response excerpts live in memory only: never on
     // the persisted turn, so localStorage and exports cannot carry them.
     liveEvidence =
       finalPayload && Array.isArray(finalPayload.supplied_evidence)
@@ -1625,7 +1624,6 @@
   async function onSubmit(event) {
     event.preventDefault();
     event.stopImmediatePropagation();
-    // The Send button doubles as Stop while a turn streams.
     if (streamAbort) {
       streamAbort.abort();
       return;
@@ -1778,7 +1776,7 @@
   }
 
   /* Explicit operator-initiated erase of every saved incident in this
-   * browser (issue #372 retention policy). Two-step so a stray click or
+   * browser (retention policy). Two-step so a stray click or
    * keypress cannot destroy a shift's record; no native dialog, so it is
    * equally operable by keyboard and by assistive tech. */
   async function clearAllSaved() {
