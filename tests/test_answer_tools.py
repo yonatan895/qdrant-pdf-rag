@@ -7,6 +7,9 @@ from __future__ import annotations
 import ast
 import asyncio
 import logging
+import threading
+import time
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from types import MappingProxyType
 
@@ -86,12 +89,18 @@ class ScriptedModel:
 class Reads:
     """The read callable the stage is given: records every call it is asked to make."""
 
-    def __init__(self, results: dict[str, ZosObservation] | None = None) -> None:
+    def __init__(self, results: dict[str, ZosObservation] | None = None,
+                 wait: Callable[[], Awaitable[object]] | None = None) -> None:
         self.results = results or {}
+        self.wait = wait
         self.calls: list[tuple[str, str, int]] = []
+        self.timeouts: list[float] = []
 
-    async def __call__(self, tool: str, target: str, step: int) -> ZosObservation:
+    async def __call__(self, tool: str, target: str, step: int, timeout_s: float) -> ZosObservation:
         self.calls.append((tool, target, step))
+        self.timeouts.append(timeout_s)
+        if self.wait is not None:
+            await self.wait()
         return self.results.get(target, _obs(target))
 
 
@@ -409,9 +418,9 @@ async def test_the_stage_budget_is_one_clock_checked_before_planning_and_before_
     now[0] = 0.0
 
     class SlowReads(Reads):
-        async def __call__(self, tool: str, target: str, step: int) -> ZosObservation:
+        async def __call__(self, tool: str, target: str, step: int, timeout_s: float) -> ZosObservation:
             now[0] = 11.0
-            return await super().__call__(tool, target, step)
+            return await super().__call__(tool, target, step, timeout_s)
 
     names = _names()
     model, slow = ScriptedModel(lambda: next(names)), SlowReads()
@@ -615,6 +624,91 @@ def test_the_stage_is_one_module_with_one_loop_a_constant_table_and_no_registry(
     awaited = [ast.unparse(n.value.func) for n in ast.walk(tree)
                if isinstance(n, ast.Await) and isinstance(n.value, ast.Call)]
     assert sorted(awaited) == ["asyncio.to_thread", "deps.llm.chat", "read"]
+
+
+# --- the answer reserve at run time, and cancellation (ADR-0017 D2) -------------------------
+
+
+class _Deadline:
+    """A request deadline with `before` seconds left before the answer reserve and its guard."""
+
+    def __init__(self, settings: Settings, before: float) -> None:
+        self.end = (time.monotonic() + settings.tool_research_answer_reserve_s
+                    + answer_tools.RESERVE_GUARD_S + before)
+
+    def __call__(self) -> float:
+        return self.end - time.monotonic()
+
+
+@pytest.mark.parametrize("slow", ["entry", "fits", "plan", "read"])
+async def test_no_step_is_awaited_into_the_answer_reserve(slow, monkeypatch):
+    """Default bounds (270 s deadline, 20 s stage, 15 s read, 232 s reserve) with a slow fake
+    at each step boundary: the stage returns with the whole reserve left of the deadline."""
+    settings = _settings()
+    assert (settings.tool_research_stage_budget_s, settings.tool_research_answer_reserve_s,
+            settings.tool_research_tool_timeout_s()) == (20.0, 232.0, 15.0)
+    release = threading.Event()
+    if slow == "fits":
+        monkeypatch.setattr(answer_tools, "_planning_prompt_fits_sync",
+                            lambda *_a: release.wait(10) or True)
+
+    async def park() -> None:
+        await asyncio.sleep(30)
+
+    model = ScriptedModel(park if slow == "plan" else _ask("SYS1.DATA.N1"), '{"done": true}')
+    reads = Reads(wait=park if slow == "read" else None)
+    deadline = _Deadline(settings, -0.01 if slow == "entry" else 1.0)
+    try:
+        ledger = await _run(model, reads, settings=settings, deadline_left=deadline)
+    finally:
+        release.set()
+    assert deadline() >= settings.tool_research_answer_reserve_s
+    assert (ledger.stop_reason, len(model.calls), len(reads.calls)) == {
+        "entry": ("stage_budget", 0, 0), "fits": ("stage_budget", 0, 0),
+        "plan": ("stage_budget", 1, 0), "read": ("stage_budget", 1, 1),
+    }[slow]
+    if slow == "read":
+        # The cut call is still one call of the ceiling and is stated as it ended.
+        (cut,) = ledger.observations
+        assert (cut.target, cut.outcome, cut.code, cut.has_content) == (
+            "SYS1.DATA.N1", "unavailable", "timeout", False)
+        assert 0 < reads.timeouts[0] <= 1.0
+        assert ledger.summary() == {"stop_reason": "stage_budget", "steps": 1, "source_calls": 1}
+
+
+def test_a_read_is_bounded_by_its_own_timeout_or_the_time_before_the_reserve():
+    settings = _settings()
+    assert answer_tools.read_bound(settings, lambda: None) == 15.0
+    assert answer_tools.read_bound(settings, lambda: 270.0) == 15.0
+    assert answer_tools.read_bound(settings, lambda: 240.0) == 7.0  # 240 - 232 - 1 s guard
+    assert answer_tools.read_bound(settings, lambda: 233.0) == 0.0
+    assert answer_tools.read_bound(settings, lambda: 100.0) == 0.0
+    assert answer_tools.time_before_reserve(settings, lambda: None) is None
+
+
+@pytest.mark.parametrize("during", ["plan", "read"])
+async def test_cancelling_the_stage_cancels_the_call_in_flight_and_starts_no_other(during):
+    started = asyncio.Event()
+    cancelled: list[str] = []
+
+    async def park() -> None:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.append(during)
+            raise
+
+    model = ScriptedModel(park if during == "plan" else _ask("SYS1.DATA.N1"), _ask("SYS1.DATA.N2"))
+    reads = Reads(wait=park if during == "read" else None)
+    stage = asyncio.ensure_future(_run(model, reads))
+    await asyncio.wait_for(started.wait(), 5)
+    stage.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await stage
+    await asyncio.sleep(0.05)
+    assert cancelled == [during]
+    assert (len(model.calls), len(reads.calls)) == ((1, 0) if during == "plan" else (1, 1))
 
 
 # --- start-up validation (ADR-0017 D2, D10) -------------------------------------------------

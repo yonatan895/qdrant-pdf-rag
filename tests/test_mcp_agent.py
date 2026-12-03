@@ -213,7 +213,9 @@ class FakeZoweMCP:
         self.calls: list[tuple[str, dict]] = []
         self.closed = False
 
-    def call_tool(self, name: str, arguments: dict[str, str]) -> dict:
+    def call_tool(
+        self, name: str, arguments: dict[str, str], timeout_s: float | None = None
+    ) -> dict:
         self.calls.append((name, arguments))
         if self.error is not None:
             raise self.error
@@ -362,11 +364,14 @@ def test_agent_http_surface_exposes_no_mutating_operation_or_live_call() -> None
     assert referencing("_attach_zos_observation") == ["agent/app.py"]
     app_source = Path(app_mod.__file__).read_text(encoding="utf-8")
     assert "call_tool" not in app_source and "fetch_live" not in app_source
-    # Exactly the two Docs route bodies attach a read; the chat preparation the
-    # console shares does not.
-    assert app_source.count("await _attach_zos_observation(") == 2
-    for docs_route in (app_mod._answer_response, app_mod._chat_response):
+    # Exactly the two Docs route bodies attach a read, and the chat route's tool-research
+    # stage attaches its step 0 (ADR-0017); the chat preparation the console shares does not.
+    assert app_source.count("await _attach_zos_observation(") == 3
+    for docs_route in (app_mod._answer_response, app_mod._chat_response,
+                       app_mod._tool_research_stage):
         assert inspect.getsource(docs_route).count("await _attach_zos_observation(") == 1
+    assert app_source.count("_tool_research_stage(") == 2  # its definition and the chat route
+    assert inspect.getsource(app_mod._chat_response).count("await _tool_research_stage(") == 1
     assert "zos" not in inspect.getsource(app_mod.prepare_chat_core).replace(
         "_messages_carry_zos_observation", "")
 

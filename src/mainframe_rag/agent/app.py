@@ -82,7 +82,7 @@ from mainframe_rag.agent.answer_core import (
     plan_search,
     retrieve_for_answer,
 )
-from mainframe_rag.agent.answer_tools import run_tool_research, start_catalogue
+from mainframe_rag.agent.answer_tools import read_bound, run_tool_research, start_catalogue
 from mainframe_rag.agent.chat_turn import (
     InvalidChatTurn,
     PreparedChatTurn,
@@ -117,6 +117,8 @@ from mainframe_rag.agent.live_state import (
     ZOS_HISTORY_NOTICE,
     ZOS_OBSERVATION_MARKER,
     ZosObservation,
+    cut_short_read,
+    docs_question_target,
     docs_read_tag,
     observe_docs_question,
     read_named_dataset,
@@ -762,23 +764,37 @@ def _zos_read_tag(request: Request) -> str | None:
 
 
 async def _attach_zos_observation(
-    owner: _RequestSpan, core_input: AnswerCoreInput, question: str, *, step: int | None = None
+    owner: _RequestSpan, core_input: AnswerCoreInput, question: str, *,
+    step: int | None = None, timeout_s: float | None = None,
 ) -> None:
     """The Docs routes' z/OS dataset read (ADR-0012; never the console): one read when enabled and
     allowed, excerpts were retrieved and `question` (the user's own text) names an exact dataset.
-    Such a turn, and its follow-ups via the carried marker, stay out of the feedback store."""
+    Such a turn, and its follow-ups via the carried marker, stay out of the feedback store.
+    `timeout_s` (tool-research turns only) ends the wait for the read, which is then recorded
+    as `unavailable`; at zero or less no read is made."""
     request = owner.request
     tag = _zos_read_tag(request)
     if tag is None:
         return
     if getattr(request.state, "feedback_suppressed", False):
         core_input.answer_notice = ZOS_HISTORY_NOTICE
-    if core_input.hits:
+    if core_input.hits and (timeout_s is None or timeout_s > 0):
         with use_span(owner.span, end_on_exit=False):
-            observation = await asyncio.to_thread(
-                partial(observe_docs_question, step=step),
-                settings, zowe_mcp, request.state.request_id, question, tag,
+            # An ordinary turn makes the call exactly as before tool research existed.
+            observe = observe_docs_question if step is None and timeout_s is None else partial(
+                observe_docs_question, step=step, timeout_s=timeout_s)
+            reading = asyncio.to_thread(
+                observe, settings, zowe_mcp, request.state.request_id, question, tag,
             )
+            if timeout_s is None:
+                observation = await reading
+            else:
+                target = docs_question_target(question)
+                try:
+                    async with asyncio.timeout(timeout_s):
+                        observation = await reading
+                except TimeoutError:
+                    observation = None if target is None else cut_short_read(target)
         if observation is not None:
             request.state.feedback_suppressed = True
             core_input.zos = observation
@@ -795,12 +811,12 @@ async def _attach_tool_research(
     if tag is None:  # unreachable past require_tool_research; a read is never untagged
         return
 
-    async def read(tool: str, target: str, step: int) -> ZosObservation:
+    async def read(tool: str, target: str, step: int, timeout_s: float) -> ZosObservation:
         if tool != "dataset_read":
             raise RuntimeError("tool is not offered")
         with use_span(owner.span, end_on_exit=False):
             return await asyncio.to_thread(
-                partial(read_named_dataset, step=step),
+                partial(read_named_dataset, step=step, timeout_s=timeout_s),
                 settings, zowe_mcp, request.state.request_id, target, tag,
             )
 
@@ -818,6 +834,49 @@ async def _attach_tool_research(
     core_input.zos = None
     if ledger.observations:
         request.state.feedback_suppressed = True
+
+
+async def _client_gone(request: Request) -> None:
+    """Return once the client has disconnected. Only for a request whose body is fully
+    read and whose response has not started: nothing else may be receiving."""
+    while (await request.receive())["type"] != "http.disconnect":
+        pass
+
+
+async def _tool_research_stage(
+    owner: _RequestSpan, core_input: AnswerCoreInput, deps: AnswerCoreDeps
+) -> None:
+    """Step 0 and the loop of an opted-in turn (ADR-0017), which run before the response
+    starts. No wait in it outlasts the answer reserve: step 0 is skipped when no time is left
+    before it, and bounded by it otherwise. A client disconnect cancels the planning call or
+    read in flight, starts no further step, and ends the request as `client_disconnect`."""
+
+    async def stage() -> None:
+        await _attach_zos_observation(
+            owner, core_input, core_input.query,
+            step=0, timeout_s=read_bound(settings, owner.remaining),
+        )
+        await _attach_tool_research(owner, core_input, deps)
+
+    work = asyncio.ensure_future(stage())
+    gone = asyncio.ensure_future(_client_gone(owner.request))
+    try:
+        await asyncio.wait({work, gone}, return_when=asyncio.FIRST_COMPLETED)
+        disconnected = gone.done() and gone.exception() is None
+        if not disconnected:
+            await asyncio.wait({work})  # a watcher that failed does not end the stage
+    finally:
+        for task in (work, gone):
+            if not task.done():
+                task.cancel()
+        await asyncio.wait({work, gone})
+        for task in (work, gone):
+            if not task.cancelled():
+                task.exception()  # retrieved here, so asyncio never logs its text
+    if disconnected:
+        owner.abort()
+        raise AppError(422, "invalid_request", "request body failed validation")
+    work.result()
 
 
 def _zos_fields(request: Request, output: AnswerCoreOutput) -> dict:
@@ -2793,11 +2852,10 @@ async def _chat_response(req, response, owner):
     hits, kind, timings = core_input.hits, core_input.query_kind, core_input.timings
     is_stream = req.stream
     images = core_input.images
-    await _attach_zos_observation(
-        owner, core_input, core_input.query, step=0 if tool_research else None
-    )
     if tool_research:
-        await _attach_tool_research(owner, core_input, deps)
+        await _tool_research_stage(owner, core_input, deps)
+    else:
+        await _attach_zos_observation(owner, core_input, core_input.query)
 
     if not is_stream:
         if any(not math.isfinite(h.score) for h in hits):

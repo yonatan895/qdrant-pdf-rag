@@ -26,6 +26,7 @@ from mainframe_rag.agent.answer import is_model_timeout
 from mainframe_rag.agent.answer_research import _planning_prompt_fits_sync
 from mainframe_rag.agent.live_state import (
     ZosObservation,
+    cut_short_read,
     exact_dataset_name,
     neutralize_observation_markers,
 )
@@ -56,6 +57,9 @@ PLAN_MAX_EXCERPTS: Final = 8
 PLAN_EXCERPT_CHARS: Final = 1000
 PLAN_LABEL_CHARS: Final = 200
 PLAN_OBSERVATION_CHARS: Final = 4000
+# Margin kept on top of the answer reserve, so a wait cut at the bound still returns
+# with the whole reserve left.
+RESERVE_GUARD_S: Final = 1.0
 
 type ToolStopReason = Literal[
     "model_done",
@@ -172,6 +176,25 @@ class ToolLedger:
         }
 
 
+def time_before_reserve(
+    settings: Settings, deadline_left: Callable[[], float | None]
+) -> float | None:
+    """Seconds a tool-research step may still use before the answer reserve (and its guard)
+    must be left of the request deadline; None without a deadline; may be <= 0."""
+    left = deadline_left()
+    if left is None:
+        return None
+    return left - settings.tool_research_answer_reserve_s - RESERVE_GUARD_S
+
+
+def read_bound(settings: Settings, deadline_left: Callable[[], float | None]) -> float:
+    """How long one source read may be awaited: its own timeout, or less when the answer
+    reserve comes first (never negative)."""
+    own = settings.tool_research_tool_timeout_s() or float(settings.zowe_mcp_timeout_s)
+    before_reserve = time_before_reserve(settings, deadline_left)
+    return own if before_reserve is None else max(0.0, min(own, before_reserve))
+
+
 def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     keys = [key for key, _ in pairs]
     if len(keys) != len(set(keys)):
@@ -253,7 +276,7 @@ def build_plan_messages(
     hits: Sequence[SearchHit],
 ) -> list[ChatMessage]:
     """Planning prompt from the searched texts, the catalogue, the ledger so far and
-    fixed-length heads (no history, images, transcriptions or Splunk context). Excerpt and
+    fixed-length heads (no history, images or Splunk context; the searched texts are the turn's search plan, image reads and a condensed query included). Excerpt and
     observation text sits inside delimiters it cannot close or reopen."""
     sections: list[str] = [f"Searched query: {_neutralize(text)}" for text in searched]
     sections.append("Tools:\n" + "\n".join(_TOOL_LINES[name] for name in catalogue))
@@ -287,7 +310,7 @@ async def run_tool_research(
     hits: Sequence[SearchHit],
     step0: ZosObservation | None,
     catalogue: Sequence[str],
-    read: Callable[[str, str, int], Awaitable[ZosObservation]],
+    read: Callable[[str, str, int, float], Awaitable[ZosObservation]],
     deps: AnswerCoreDeps,
     parent_span: trace.Span | None = None,
     deadline_left: Callable[[], float | None] = lambda: None,
@@ -295,9 +318,11 @@ async def run_tool_research(
     span_tracer: trace.Tracer | None = None,
 ) -> ToolLedger:
     """Run the loop after the first retrieval and step 0 (ADR-0017 D1, D2). `read(tool,
-    target, step)` makes the one audited call of a validated action; this function owns every
-    count. It never raises for a model or tool fault: the loop ends and the answer is written
-    from what is held."""
+    target, step, timeout_s)` makes the one audited call of a validated action; this function
+    owns every count. A model fault ends the loop and the answer is written from what is held.
+    No planning call or read is awaited past the answer reserve (`time_before_reserve`), so
+    the stage returns with the reserve still left of the request deadline. Cancelling the
+    stage cancels the call in flight and starts no further step."""
     settings = deps.settings
     active_tracer = span_tracer or tracer
     root_ctx = trace.set_span_in_context(parent_span) if parent_span is not None else None
@@ -328,22 +353,29 @@ async def run_tool_research(
     plan_effort = settings.reasoning_depth_effort("quick")
 
     def _left() -> float:
-        request_left = deadline_left()
+        """Time a step may still take: the stage budget, or less when the answer reserve
+        comes first."""
         stage_left = stage_deadline - clock()
-        return stage_left if request_left is None else min(stage_left, request_left)
+        before_reserve = time_before_reserve(settings, deadline_left)
+        return stage_left if before_reserve is None else min(stage_left, before_reserve)
 
     while True:
         if steps >= max_steps:
             return _finish("step_limit")
-        if _left() <= 0:
+        remaining = _left()
+        if remaining <= 0:
             return _finish("stage_budget")
         messages = build_plan_messages(
             searched=searched, catalogue=catalogue, observations=observations, hits=hits,
         )
-        fits = await asyncio.to_thread(
-            _planning_prompt_fits_sync, messages, settings, deps.tokenizer, plan_effort,
-            settings.tool_research_plan_max_tokens,
-        )
+        try:
+            async with asyncio.timeout(remaining):
+                fits = await asyncio.to_thread(
+                    _planning_prompt_fits_sync, messages, settings, deps.tokenizer, plan_effort,
+                    settings.tool_research_plan_max_tokens,
+                )
+        except TimeoutError:
+            return _finish("stage_budget")
         if not fits:
             return _finish("prompt_budget")
         remaining = _left()
@@ -403,8 +435,15 @@ async def run_tool_research(
             asked.add((tool, target))
             calls[source] += 1
             # Once started, a call is not abandoned by the stage budget: it finishes under its
-            # own timeout, its result is kept, and the next check ends the loop.
-            observation = await read(tool, target, step)
+            # own timeout, its result is kept, and the next check ends the loop. The answer
+            # reserve does cut the wait: the ledger then records the call as `unavailable`
+            # (its worker thread may still finish and write its own audit line).
+            bound = read_bound(settings, deadline_left)
+            try:
+                async with asyncio.timeout(bound):
+                    observation = await read(tool, target, step, bound)
+            except TimeoutError:
+                observation = cut_short_read(target)
             observations.append(observation)
             step_span.set_attributes(
                 {"rag.tool_step_source": source, "rag.tool_step_outcome": observation.outcome}

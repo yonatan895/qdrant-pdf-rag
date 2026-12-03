@@ -537,7 +537,7 @@ class _ToolBridge:
     def __init__(self):
         self.calls = []
 
-    def call_tool(self, name, arguments):
+    def call_tool(self, name, arguments, timeout_s=None):
         self.calls.append((name, arguments))
         return {"content": [{"type": "text", "text": f"LFAREA={CANARY_DOC}-MEMBER\n"}], "isError": False}
 

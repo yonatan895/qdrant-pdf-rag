@@ -297,11 +297,12 @@ def fetch_live(
     audit_tag: str | None = None,
     step: int | None = None,
     source: str | None = None,
+    timeout_s: float | None = None,
 ) -> LiveResult:
     """Run the fetch plan; every path returns an audit-logged LiveResult, never raises.
 
     `plan` (validated by the caller) replaces planning from `query`; `audit_tag`, `step` and
-    `source` are only logged.
+    `source` are only logged. `timeout_s` can only shorten each call's own timeout.
     """
     if route == "manual":
         _audit(request_id, route, [], 0, None, audit_tag=audit_tag,
@@ -344,7 +345,10 @@ def fetch_live(
             if name == "jes_spool_read" and "spool" not in query.lower() and not _SPOOL_ID_RE.search(query):
                 notes.append("assumed spool file 2 (job log); explicit spool id wins when present")
             try:
-                result = zowe_mcp.call_tool(name, args)
+                result = (
+                    zowe_mcp.call_tool(name, args) if timeout_s is None
+                    else zowe_mcp.call_tool(name, args, timeout_s=timeout_s)
+                )
             except ZoweMCPError as exc:
                 degraded = exc.code
                 log.warning(
@@ -556,6 +560,20 @@ def _docs_target(question: str) -> tuple[str | None, str | None]:
     return None, None
 
 
+def cut_short_read(target: str) -> ZosObservation:
+    """The observation of a read of validated `target` the caller stopped waiting for:
+    `unavailable` (`timeout`), no text."""
+    return ZosObservation(target=target, outcome="unavailable", code="timeout")
+
+
+def docs_question_target(question: str) -> str | None:
+    """The dataset `observe_docs_question` would read for `question`; None when it would
+    make no bridge call (no dataset named, a refused name, or a trap)."""
+    if screen_query(question) == "trap":
+        return None
+    return _docs_target(question)[0]
+
+
 def exact_dataset_name(name: str) -> bool:
     """Whether `name` is, as a whole and unchanged, one ASCII dataset or member name of the
     ADR-0012 D2 grammar. Nothing is trimmed, unquoted or case-folded."""
@@ -573,6 +591,7 @@ def read_named_dataset(
     audit_tag: str,
     *,
     step: int,
+    timeout_s: float | None = None,
 ) -> ZosObservation:
     """One audited dataset_read of a model-named target (ADR-0017 D3). A name outside the
     grammar is refused here too, with no call and no text in the record."""
@@ -583,7 +602,7 @@ def read_named_dataset(
     result = fetch_live(
         settings, zowe_mcp, request_id, "", "live",
         plan=[("dataset_read", {"dataset": target})], audit_tag=audit_tag,
-        step=step, source="zos",
+        step=step, source="zos", timeout_s=timeout_s,
     )
     return _observation(target, result)
 
@@ -596,6 +615,7 @@ def observe_docs_question(
     audit_tag: str | None = None,
     *,
     step: int | None = None,
+    timeout_s: float | None = None,
 ) -> ZosObservation | None:
     """One dataset_read planned from the user's question (ADR-0012 D1, D2); None when no dataset or a trap.
 
@@ -618,6 +638,6 @@ def observe_docs_question(
     result = fetch_live(
         settings, zowe_mcp, request_id, question, route,
         plan=[("dataset_read", {"dataset": target})], audit_tag=audit_tag,
-        step=step, source="zos" if step is not None else None,
+        step=step, source="zos" if step is not None else None, timeout_s=timeout_s,
     )
     return _observation(target, result)

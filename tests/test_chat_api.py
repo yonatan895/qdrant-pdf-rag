@@ -2199,3 +2199,92 @@ def test_tool_research_catalogue_is_fixed_at_start_from_the_bridges_own_tool_lis
     monkeypatch.setattr(app_mod.settings, "tool_research_enabled", False)
     monkeypatch.setattr(app_mod.settings, "tool_research_tools", "dataset_read")
     assert app_mod._start_tool_catalogue(app_mod.zowe_mcp) == ()
+
+
+@pytest.mark.parametrize("slow", ["before", "step0", "plan", "read"])
+def test_tool_research_leaves_the_answer_its_whole_reserve(tools, monkeypatch, slow):
+    """ADR-0017 D2 at run time: with something slow before the stage, in step 0, in a planning
+    call or in a model-chosen read, the answer model is still called with the whole answer
+    reserve left of the request deadline, and the turn is answered from what is held."""
+    import asyncio
+    import threading
+    import time
+
+    from mainframe_rag.agent import answer_tools
+
+    reserve = app_mod.settings.tool_research_answer_reserve_s
+    assert reserve == 232.0
+    deadline = reserve + answer_tools.RESERVE_GUARD_S + 3.0
+    monkeypatch.setattr(app_mod.settings, "request_deadline_s", deadline)
+    release = threading.Event()
+    bridge_calls: list[str] = []
+    call_tool = app_mod.zowe_mcp.call_tool
+
+    def slow_call(name, arguments, **kwargs):
+        bridge_calls.append(arguments["dataset"])
+        if slow == ("step0" if len(bridge_calls) == 1 else "read"):
+            release.wait(20)
+        return call_tool(name, arguments, **kwargs)
+
+    monkeypatch.setattr(app_mod.zowe_mcp, "call_tool", slow_call)
+    if slow == "before":
+        search = app_mod.retrieve_search
+
+        def slow_search(*args, **kwargs):
+            time.sleep(3.2)
+            return search(*args, **kwargs)
+
+        monkeypatch.setattr(app_mod, "retrieve_search", slow_search)
+    if slow == "plan":
+        planned = tools.fake_llm.chat
+
+        def slow_chat(messages, **kwargs):
+            if messages[0].content == answer_tools.PLAN_SYSTEM_PROMPT:
+                tools.plans.append(messages)
+                return asyncio.sleep(20)
+            return planned(messages, **kwargs)
+
+        monkeypatch.setattr(tools.fake_llm, "chat", slow_chat)
+    else:
+        tools.plan(_tool_ask("BIG.DATA.SET"), '{"done": true}')
+    answered: list[float] = []
+    stream = tools.fake_llm.chat_stream
+
+    def answer_stream(*args, **kwargs):
+        answered.append(time.monotonic())
+        return stream(*args, **kwargs)
+
+    monkeypatch.setattr(tools.fake_llm, "chat_stream", answer_stream)
+    # The late turn is also a marked chat: skipping step 0 must not drop its notice.
+    history = [{"role": "user", "content": "What is IEA500I?"},
+               {"role": "assistant", "content": f"{_read_line(1, _MEMBER)}\n\nearlier answer"}]
+    sent = time.monotonic()
+    try:
+        text, final = _ask(tools, _ZOS_QUESTION, True, tool_research=True,
+                           history=history if slow == "before" else None)
+    finally:
+        release.set()
+    # The request clock starts no earlier than `sent`, so this understates the time left.
+    assert deadline - (answered[0] - sent) >= reserve
+    assert "Follow the recovery procedure" in text and final["citations"] == [_MANUAL_CITE]
+    outcomes = [(o["target"], o["outcome"]) for o in final["observations"]]
+    stopped = "The investigation ended early: the time allowed for live reads ran out."
+    if slow == "before":
+        # The stage is entered with no time before the reserve: no read, no planning call.
+        assert (bridge_calls, tools.plans, outcomes) == ([], [], [])
+        assert final["tool_research"] == {"stop_reason": "stage_budget", "steps": 0, "source_calls": 0}
+        marked = "[z/OS observation] An earlier answer in this chat used text read from z/OS."
+        assert text.startswith(f"{marked}\n\n{stopped}\n\nFollow the")
+        assert "zos_observation" not in final and final["feedback_suppressed"] is True
+    elif slow == "step0":
+        assert (bridge_calls, tools.plans, outcomes) == ([_MEMBER], [], [(_MEMBER, "unavailable")])
+        assert final["tool_research"] == {"stop_reason": "stage_budget", "steps": 0, "source_calls": 1}
+        assert final["observations"][0]["code"] == "timeout" and stopped in text
+    elif slow == "plan":
+        assert (bridge_calls, len(tools.plans), outcomes) == ([_MEMBER], 1, [(_MEMBER, "complete")])
+        assert final["tool_research"] == {"stop_reason": "stage_budget", "steps": 1, "source_calls": 1}
+    else:
+        assert (bridge_calls, len(tools.plans)) == ([_MEMBER, "BIG.DATA.SET"], 1)
+        assert outcomes == [(_MEMBER, "complete"), ("BIG.DATA.SET", "unavailable")]
+        assert final["tool_research"] == {"stop_reason": "stage_budget", "steps": 1, "source_calls": 2}
+        assert "GDGBASE" not in _final_prompt(tools, True)[-1].content

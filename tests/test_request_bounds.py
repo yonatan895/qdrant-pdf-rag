@@ -20,6 +20,7 @@ from mainframe_rag.agent import app as app_mod
 from mainframe_rag.agent.admission import AdmissionController, AdmissionRejected, BodyBudget
 from mainframe_rag.agent.tokenizer import FallbackTokenizer
 from mainframe_rag.ingest.bounds import EmbedInputTooLarge
+from mainframe_rag.ports import ChatResult
 from tests.helpers_agent_local import set_agent_env
 from tests.test_agent_api import FakeLLM, _hit
 
@@ -47,12 +48,14 @@ class _Call:
         framing: str | None = None,
         chunks: list[bytes | None] | None = None,
         declared: int | None = None,
+        headers: dict[str, str] | None = None,
     ) -> None:
         # framing: None sends no length header, "length" a Content-Length (`declared` or the
         # payload size), "chunked" sends `chunks` (a trailing None stalls the upload until
         # disconnect). `receives` counts body reads by the app.
         self.framing = framing
         self.declared = declared
+        self.extra_headers = [(k.lower().encode(), v.encode()) for k, v in (headers or {}).items()]
         self.receives = 0
         self.method = method
         self.path = path
@@ -97,7 +100,8 @@ class _Call:
             "raw_path": self.path.encode(),
             "query_string": self.query,
             "root_path": "",
-            "headers": [(b"content-type", self.content_type), *self._framing_headers()],
+            "headers": [(b"content-type", self.content_type), *self._framing_headers(),
+                        *self.extra_headers],
             "client": ("127.0.0.1", 1),
             "server": ("test", 80),
         }
@@ -1259,6 +1263,101 @@ def test_stalled_upload_ends_at_the_deadline_and_releases_budget_and_slot(env, c
             assert app_mod.body_budget.in_use == 0 and app_mod.admission.active == 0
 
     _run(main)
+
+
+@pytest.mark.parametrize("during", ["plan", "read"])
+def test_tool_research_disconnect_cancels_the_stage_and_the_next_request_is_served(env, during):
+    """A client that leaves during a planning call or a read of the tool-research stage
+    (ADR-0017): the wait is cancelled, no further planning call or read is made, the answer
+    model is never called, slot and bytes are released once, and an ordinary chat follows."""
+    import threading
+
+    from mainframe_rag.agent import answer_tools
+    from tests.test_chat_api import _PIPE_HEADERS, _PIPE_SECRET
+
+    env.setenv("REQUEST_MAX_CONCURRENT", "1")
+    _body_env(env, wait="5")
+    red: list[str] = []
+    real_record = app_mod.record_request
+
+    def spy_record(endpoint, outcome, *args, **kwargs):
+        red.append(outcome)
+        return real_record(endpoint, outcome, *args, **kwargs)
+
+    env.setattr(app_mod, "record_request", spy_record)
+    release = threading.Event()
+
+    class Bridge:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def call_tool(self, name, arguments, timeout_s=None):
+            self.calls += 1
+            if during == "read":
+                release.wait(20)
+            return {"content": [{"type": "text", "text": "PARM=1\n"}], "isError": False}
+
+        def close(self) -> None:
+            return None
+
+    class Planner(FakeLLM):
+        def __init__(self) -> None:
+            super().__init__()
+            self.plans = 0
+            self.cancelled = 0
+            self.streams = 0
+
+        async def _plan(self) -> ChatResult:
+            self.plans += 1
+            if during == "plan":
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    self.cancelled += 1
+                    raise
+            target = f"SYS1.DATA.N{self.plans}"
+            return ChatResult(content=json.dumps({"tool": "dataset_read", "args": {"dataset": target}}))
+
+        def chat(self, messages, **kwargs):
+            if messages[0].content == answer_tools.PLAN_SYSTEM_PROMPT:
+                return self._plan()
+            return super().chat(messages, kwargs.get("reasoning_effort"), kwargs.get("temperature"))
+
+        async def chat_stream(self, messages, *args, **kwargs):
+            self.streams += 1
+            yield {"type": "token", "delta": "unreachable", "ttft_ms": 1}
+
+    async def main():
+        search, planner, bridge = InstantSearch(), Planner(), Bridge()
+        async with _serving(env, search, planner):
+            for name, value in {"zowe_mcp_enabled": True, "zowe_mcp_pipe_secret": _PIPE_SECRET,
+                                "tool_research_enabled": True,
+                                "tool_research_tools": "dataset_read"}.items():
+                env.setattr(app_mod.settings, name, value)
+            env.setattr(app_mod, "zowe_mcp", bridge)
+            env.setattr(app_mod, "tool_catalogue", ("dataset_read",))
+            body = {**CHAT[1], "stream": True, "tool_research": True}
+            call = _Call(CHAT[0], body, framing="length", headers=_PIPE_HEADERS).start()
+            await _until(lambda: (planner.plans, bridge.calls) == ((1, 0) if during == "plan" else (1, 1)),
+                         "the stage is waiting on its call")
+            assert app_mod.admission.active == 1
+            call.disconnect()
+            await call.done()
+            release.set()
+            await asyncio.sleep(0.2)
+            assert (planner.plans, bridge.calls) == ((1, 0) if during == "plan" else (1, 1))
+            assert planner.cancelled == (1 if during == "plan" else 0) and planner.streams == 0
+            assert red == ["client_disconnect"]
+            assert app_mod.admission.active == 0 and app_mod.body_budget.in_use == 0
+            env.setattr(app_mod.settings, "tool_research_enabled", False)
+            after = await _Call(*CHAT, framing="length").start().done()
+            assert after.status == 200 and red == ["client_disconnect", "ok"]
+            assert (planner.plans, bridge.calls) == ((1, 0) if during == "plan" else (1, 1))
+
+    try:
+        _run(main)
+    finally:
+        release.set()
 
 
 def test_openapi_describes_the_chat_request_body_as_before():

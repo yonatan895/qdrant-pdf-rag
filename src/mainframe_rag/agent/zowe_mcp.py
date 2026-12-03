@@ -80,7 +80,7 @@ class HttpZoweMCP:
             self._client = new_http_client(self._timeout, self._settings.http_connect_retries)
         return self._client
 
-    def _post(self, payload: dict) -> dict:
+    def _post(self, payload: dict, timeout_s: float | None = None) -> dict:
         headers = {"Content-Type": "application/json", "Accept": "application/json"}
         if self._auth_token is not None:
             headers["Authorization"] = f"Bearer {self._auth_token}"
@@ -90,7 +90,8 @@ class HttpZoweMCP:
             log.debug("otel egress inject failed; continuing untraced")
         try:
             resp = self._http().post(
-                f"{self._base_url}{_MCP_PATH}", json=payload, headers=headers, timeout=self._timeout
+                f"{self._base_url}{_MCP_PATH}", json=payload, headers=headers,
+                timeout=self._timeout if timeout_s is None else min(self._timeout, timeout_s),
             )
             if resp.status_code in (401, 403):
                 raise ZoweMCPError("unauthorized", "live state authentication failed")
@@ -115,8 +116,11 @@ class HttpZoweMCP:
         names = [t.get("name") for t in tools if isinstance(t, dict)]
         return [n for n in names if isinstance(n, str)]
 
-    def call_tool(self, name: str, arguments: dict[str, str]) -> dict:
-        """One allowlisted tool call; isError and transport failures raise ZoweMCPError."""
+    def call_tool(
+        self, name: str, arguments: dict[str, str], timeout_s: float | None = None
+    ) -> dict:
+        """One allowlisted tool call; isError and transport failures raise ZoweMCPError.
+        `timeout_s` can only shorten the configured timeout."""
         if name not in ALLOWLIST:
             raise ZoweMCPError("invalid_request", "tool is not allowlisted")
         result = self._post(
@@ -125,7 +129,8 @@ class HttpZoweMCP:
                 "id": next(self._ids),
                 "method": "tools/call",
                 "params": {"name": name, "arguments": arguments},
-            }
+            },
+            timeout_s,
         )
         if not isinstance(result, dict) or not isinstance(result.get("content"), list):
             raise ZoweMCPError("upstream_error", "live state request failed")
