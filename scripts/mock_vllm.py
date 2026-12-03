@@ -70,7 +70,7 @@ if PACED_MARKER and not re.fullmatch(r"[A-Za-z0-9]{8,64}", PACED_MARKER):
 if not all(math.isfinite(v) and v >= 0 for v in (PACED_TTFT_MS, PACED_STREAM_MS)):
     raise ValueError("MOCK_PACED_TTFT_MS and MOCK_PACED_STREAM_MS must be finite and >= 0")
 
-# One lock: the same seed in a fresh process replays jitter and failures; draws never alter a reply's body.
+# One lock: the same seed in a fresh process replays jitter and failures; draws never alter a successful reply's body.
 _rng = random.Random(SEED)
 _rng_lock = threading.Lock()
 
