@@ -40,16 +40,16 @@ REPO = Path(__file__).resolve().parents[1]
 # Distinct states and BFS depth of each fixed configuration. A change here
 # is a change of the model: say why in the PR (a collapse hides behaviour).
 EXPECTED = {
-    "crash": (5186, 39),
-    "operator": (3319, 34),
-    "operator-stops": (5254, 39),
-    "near-miss": (2251, 37),
-    "stray": (2699, 31),
-    "rework": (9182, 49),
-    "stray-on-patch-path": (381, 30),
-    "half-absorbed": (168, 29),
-    "hidden-heading": (227, 34),
-    "text-heading": (431, 33),
+    "crash": (5426, 39),
+    "operator": (3509, 34),
+    "operator-stops": (5494, 39),
+    "near-miss": (2371, 37),
+    "stray": (2894, 31),
+    "rework": (9566, 51),
+    "stray-on-patch-path": (427, 31),
+    "half-absorbed": (186, 30),
+    "hidden-heading": (245, 35),
+    "text-heading": (477, 34),
 }
 # The expected violations on main and the last step of their shortest trace.
 EXPECTED_TRACES: dict[tuple[str, str], tuple[int, str]] = {}
@@ -114,7 +114,7 @@ def _edges(name: str) -> list[tuple[gap_import.State, Step[gap_import.State]]]:
 def test_every_write_has_a_crash_successor() -> None:
     # A crash at a step: after the write before it.
     pcs = {step.label.removeprefix("R: crash at ") for _, step in _edges("crash") if step.kind == CRASH}
-    assert pcs == {"s0.abort", "s0.detach", "s0.branch", "s0.mark", "s0.files", "s1", "s3", "s4", "s5", "s5.commit", "s6",
+    assert pcs == {"s0.abort", "s0.detach", "s4.commit", "s6.commit", "s0.branch", "s0.mark", "s0.files", "s1", "s3", "s4", "s5", "s5.commit", "s6",
                    "s6.rec", "s6.abort", "s6.aside", "s6.note", "s7", "s7.mark", "s7.ready"}
 
 
@@ -323,3 +323,11 @@ def test_resuming_instead_of_resetting_breaks_the_order(monkeypatch: pytest.Monk
 def test_the_specs_stay_fast() -> None:
     reports = [_fixed(name) for name in CONFIGS] + [check(spec(broken_config(f))) for f in BROKEN]
     assert sum(r.seconds for r in reports) < 2, [r.summary() for r in reports]
+
+
+def test_a_wide_patch_converges_with_every_other_fate():
+    """Control for the half-absorbed configuration: the same wide patch with
+    every other fate converges too, so the second path's bookkeeping holds
+    whatever the fate."""
+    report = check(spec(gap_import.Config("wide-control", patches=1, wide=frozenset({0}))))
+    assert not report.violations and not report.missed, report.summary()
