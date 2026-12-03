@@ -1,9 +1,6 @@
 # mypy: disallow_untyped_defs=True, disallow_untyped_calls=True, disallow_any_generics=True, warn_return_any=True, no_implicit_reexport=True, strict_equality=True, warn_unused_ignores=True
-"""Shared core execution pipeline for single-turn and multi-turn mainframe technical RAG.
-
-Extracted from /v1/answer and /v1/chat to serve single-turn answer, OpenAI-compatible
-multi-turn chat, and the operator console (/ui) over identical budget, prompt,
-retrieval, and inference logic.
+"""Shared answer pipeline for single-turn answer, OpenAI-compatible chat and
+the operator console (/ui): one budget, prompt, retrieval and inference logic.
 """
 
 from __future__ import annotations
@@ -76,13 +73,12 @@ _EMPTY_ANSWER_MAX_TERMS = 5
 
 
 def empty_hits_answer(query: str) -> str:
-    """Message for the no-hits path (issue #132).
+    """Message for the no-hits path.
 
-    Identifier queries name the missing codes so typo users can spot and
-    retype them; unknown codes get the truth instead of a generic empty.
-    Unfiltered-serve fallback is deliberately NOT the mechanism: NEG-08
-    proves it would serve the must_not sibling. Capped — a code-salad
-    query must not echo unbounded input.
+    Identifier queries name the missing codes so a typo can be spotted.
+    Deliberately not an unfiltered-serve fallback: that would serve the
+    must_not sibling. Capped so a code-salad query cannot echo unbounded
+    input.
     """
     ids = parse_query(query)
     terms = ids.message_ids + ids.doc_ids + ids.members
@@ -107,14 +103,14 @@ class AnswerCoreInput:
     query_kind: str | None = None
     timings: dict[str, int] | None = None
     reasoning_effort: ReasoningEffort | None = None
-    # What retrieval searched for this turn (issue #1268), set with the hits:
+    # What retrieval searched for this turn, set with the hits:
     # the condensed query of a chat follow-up. None means the message's own
     # derived retrieval query, the only search a non-chat turn makes.
     search_query: str | None = None
-    # The latest user message's images and their reads (#1287, /v1/chat
-    # only); None on every other turn, which keeps its exact prompt bytes.
+    # The latest user message's images and their reads (/v1/chat only);
+    # None on every other turn, which keeps its exact prompt bytes.
     images: TurnImages | None = None
-    # Per-request research mode opt-in (ADR-0013 / #1325, /v1/chat* only);
+    # Per-request research mode opt-in (ADR-0013, /v1/chat* only);
     # False on every other turn, which keeps its exact behavior and bytes.
     research_mode: bool = False
     # This turn's z/OS dataset read (ADR-0012, Docs routes only): its text
@@ -135,7 +131,7 @@ class AnswerCoreDeps:
     build_messages_fn: PromptBuilder[str] | None = None
     build_chat_messages_fn: PromptBuilder[list[ChatMessage]] | None = None
     classify_query_complexity_fn: Callable[[str], str] | None = None
-    # Stored-point reads for neighbour expansion (issue #1314); read only
+    # Stored-point reads for neighbour expansion; read only
     # when ANSWER_EXPAND_ENABLED is on. None: the stage falls back.
     neighbours: StoredChunkReader | None = None
 
@@ -172,7 +168,7 @@ async def resolve_search_query(
     """The one owner of the follow-up condensation rule: chat turns after the
     first condense only when CHAT_CONDENSE_ENABLED is on; every other turn
     searches its literal text, or, for a message over `query_max_chars`,
-    the query derived from it (issue #1192; never a model call). Both
+    the query derived from it (never a model call). Both
     the core retrieval branch and the route handlers call this so the flag
     cannot be honored on one path only."""
     input_data = _prepare_chat_input(input_data, deps.settings)
@@ -193,7 +189,7 @@ type FollowUpMode = Literal["literal", "condensed", "anchored"]
 
 @dataclass(frozen=True)
 class SearchPlan:
-    """What one turn searches (issue #1268). `query` is always searched (the
+    """What one turn searches. `query` is always searched (the
     message's own retrieval query, or its condensation); `anchor`, set only in
     `anchored` mode, is the previous user message's retrieval query, searched
     as a second leg. `mode` is the text-free label the root span carries."""
@@ -240,7 +236,7 @@ async def plan_search(
 ) -> SearchPlan:
     """The one owner of what a turn searches, for the core retrieval branch
     and every chat route alike. Condensation and anchoring cannot both be on
-    (Settings refuses the pair, issue #1268). The mode is set on
+    (Settings refuses the pair). The mode is set on
     `parent_span` for chat follow-up turns as a fixed label, never text."""
     input_data = _prepare_chat_input(input_data, deps.settings)
     literal = derive_retrieval_query(input_data.query, deps.settings)
@@ -326,7 +322,7 @@ async def retrieve_planned(
     """Run a plan's retrieval: one search, or for an anchored follow-up the
     literal and antecedent legs concurrently, fused literal-first. Either leg
     failing fails the turn as one retrieval failure does. `limit` (candidate
-    selection only, issue #1309) asks each leg, and the fused cut, for that
+    selection only) asks each leg, and the fused cut, for that
     many hits instead of `answer_hit_limit`; without it the retrieval call is
     unchanged."""
     found, anchored = await _retrieve_legs(plan, source, deps, limit)
@@ -341,8 +337,8 @@ async def retrieve_for_answer(
 ) -> RetrievalResult:
     """The hits one answer turn is packed from, for the core retrieval branch
     and every chat route alike. Stage order: the plan's retrieval, candidate
-    selection when ANSWER_SELECT_ENABLED is on (issue #1309), then neighbour
-    expansion when ANSWER_EXPAND_ENABLED is on (issue #1314), applied to the
+    selection when ANSWER_SELECT_ENABLED is on, then neighbour
+    expansion when ANSWER_EXPAND_ENABLED is on, applied to the
     final list whatever selection did (pinned, selected, bypassed or fallen
     back). Both off, this is `retrieve_planned` and nothing else. Expansion
     appends neighbours after the hits and never fails the turn
@@ -387,8 +383,8 @@ async def _retrieve_selected(
     plan: SearchPlan, source: AnswerCoreInput, deps: AnswerCoreDeps,
     parent_span: trace.Span | None,
 ) -> RetrievalResult:
-    """Retrieval, then candidate selection when it is on (issue #1309).
-    Exclusive per request with research mode in the first release (ADR-0013 D1):
+    """Retrieval, then candidate selection when it is on.
+    Exclusive per request with research mode (ADR-0013):
     when research mode runs on this turn, selection bypasses with reason
     `research_mode` and makes no wide retrieval or selection model call."""
     settings = deps.settings
@@ -434,10 +430,9 @@ class AnswerCoreOutput:
     inferred_indices: list[int]
     script: str | None
     script_lang: str | None
-    # Verification state (issue #365): what was established about this
-    # answer — eligibility is not semantic proof. Computed once in
-    # _finalize_answer (or the empty-hits short-circuit) so JSON, SSE,
-    # chat, and console cannot disagree.
+    # What was established about this answer (eligibility, not semantic
+    # proof). Computed once in _finalize_answer (or the empty-hits
+    # short-circuit) so JSON, SSE, chat, and console cannot disagree.
     verification_state: VerificationState
     # True whenever a script fence was extracted: scripts pass through
     # unvalidated, so any surfaced script is a human-review-required draft.
@@ -451,23 +446,20 @@ class AnswerCoreOutput:
     ttft_ms: int | None
     complexity: str
     parsed: ParsedAnswer
-    # Final supplied-evidence manifest (issue #364): `hits` stays the
-    # retrieval list (retrieved candidates for diagnostics; with candidate
-    # selection on, issue #1309, the selected hits offered to packing);
-    # `evidence` is what the citation allowlist was actually derived from.
+    # `hits` stays the retrieval list (with candidate selection on, the
+    # selected hits offered to packing); `evidence` is what the citation
+    # allowlist was actually derived from.
     evidence: PromptEvidence
-    # Token-budget compliance of the final prompt (issue #368): True only
-    # for a fitting remote tokenizer measurement; estimator and
-    # char-packing paths report False (estimated, never confirmed).
+    # True only for a fitting remote tokenizer measurement of the final
+    # prompt; estimator and char-packing paths report False.
     budget_verified: bool = False
-    # Bounded supplied-evidence projection (issue #635), derived from the
-    # same finalized prepared prompt as `evidence`; empty on no-hits paths.
+    # Bounded supplied-evidence projection, derived from the same finalized
+    # prepared prompt as `evidence`; empty on no-hits paths.
     supplied: tuple[SuppliedExcerpt, ...] = ()
-    # The effort this answer was generated at (issue #780 answer records);
     # None on the empty-hits path, where no generation ran.
     reasoning_effort: str | None = None
     # Characters of the user's message left out of the prompt to fit the
-    # window (issue #1192); 0 when it was sent whole and on no-hits paths.
+    # window; 0 when it was sent whole and on no-hits paths.
     message_omitted_chars: int = 0
     # The turn's z/OS observation facts (ADR-0012: target, acquired_at,
     # outcome, counts; never text); None on a turn without a read.
@@ -503,19 +495,14 @@ def _resolve_reasoning_effort(
 
 
 def _prompt_token_upper_bound(messages: list[ChatMessage]) -> int:
-    """A non-undercounting upper bound on the rendered prompt's tokens (#1193).
+    """A non-undercounting upper bound on the rendered prompt's tokens.
 
-    One token is at least one UTF-8 byte: every byte-level token maps to one or
-    more bytes, so counting the UTF-8 bytes of each message's role and content
-    can never be smaller than the text's token count. The fixed overhead covers
-    chat-template special tokens (role markers, separators and the BOS/EOS the
-    count includes). This is the quantity the estimator-only cap is priced
-    against; the estimator itself is not trusted, because review measured an
-    8x undercount on the default request shape: 8 excerpts of 4000
-    space-separated hex characters estimated 4328 tokens against 27459 real,
-    and the old ratio cap sent `max_tokens=10752`, making `real prompt + cap =
-    38211 > 32768` for a request the base answered uncapped (PR #1201 review
-    B1)."""
+    One token is at least one UTF-8 byte, so the UTF-8 byte count of each
+    message's role and content is never below its token count. The fixed
+    overhead covers chat-template special tokens (role markers, separators,
+    BOS/EOS). The estimator-only cap is priced against this, not the
+    estimator, which can undercount dense text several-fold (hex-heavy
+    excerpts)."""
     return (
         sum(
             len(message.role.encode("utf-8")) + len(message.content.encode("utf-8"))
@@ -527,15 +514,15 @@ def _prompt_token_upper_bound(messages: list[ChatMessage]) -> int:
 
 
 def _image_tokens(settings: Settings, messages: list[ChatMessage]) -> int:
-    """The prompt's images priced at LLM_IMAGE_TOKEN_RESERVE each (#1287
-    §3.6): counts are text-only and an image's base64 is never in `content`,
-    so the byte bound above never sees it either."""
+    """The prompt's images priced at LLM_IMAGE_TOKEN_RESERVE each: counts are
+    text-only and an image's base64 is never in `content`, so the byte bound
+    above never sees it either."""
     return image_count(messages) * settings.llm_image_token_reserve
 
 
 def _output_cap(settings: Settings, complexity: str, prepared: PreparedPrompt) -> int | None:
-    """Completion cap (#777, #1193) bounding `real prompt + cap <= window -
-    safety margin`, never an estimate plus a proportional margin.
+    """Completion cap bounding `real prompt + cap <= window - safety margin`,
+    never an estimate plus a proportional margin.
 
     A server-verified count is exact: send the full cap (the answer reserve
     plus the path's thinking reserve, the terms the prompt budget priced), so a
@@ -544,22 +531,15 @@ def _output_cap(settings: Settings, complexity: str, prepared: PreparedPrompt) -
 
     An estimator-only count (a gateway without `/tokenize`, or a transient
     downgrade) cannot establish that bound, so the cap is priced against
-    `_prompt_token_upper_bound(prepared.messages)` instead:
-    `room = window - upper_bound - safety`; if the full cap fits in `room`,
-    send it, otherwise send no cap. Never a cap smaller than the full one: the
-    byte bound overstates real tokens (about 4x on the S2-1201 gate prompts),
-    so a room-bounded cap of 3296 cut off a medium-effort answer the base
-    completed uncapped (DIA-18, PR #1201 gate). With this rule an
-    estimator-only generation either gets exactly the verified path's cap
-    (the #777 runaway bound: an answer longer than that cap ends as `length`,
-    as it would on the verified path) or runs uncapped with the base's request
-    bytes. The cap adds no new server refusal and no new 502, and never a
-    budget smaller than the verified path's. A prompt over its limit was
-    already refused as `prompt_budget_exceeded` before this point.
+    `_prompt_token_upper_bound(prepared.messages)`: if the full cap fits in
+    `window - upper_bound - safety`, send it, otherwise send no cap. Never a
+    cap smaller than the full one: the byte bound overstates real tokens
+    (about 4x), so a room-bounded cap would cut off answers that complete
+    uncapped. The cap adds no new server refusal and no new 502. A prompt
+    over its limit was already refused as `prompt_budget_exceeded`.
 
-    None also on the no-tokenizer character-packing path
-    (`prompt_tokens is None`), which has no count to place a cap against
-    (offline and tests; serving always has a tokenizer)."""
+    None on the no-tokenizer character-packing path (`prompt_tokens is
+    None`; offline and tests), which has no count to place a cap against."""
     thinking = (
         settings.llm_thinking_reserve_tokens_complex
         if complexity == "complex"
@@ -593,7 +573,7 @@ async def _build_prepared_prompt(
     """One prompt-build owner for the JSON and streaming executors: identical
     budget inputs, identical evidence manifest, one prompt.build span."""
     settings = deps.settings
-    # Passed only when a mode fires (#1276 coding, #1293 SPL), like
+    # Passed only when a mode fires, like
     # search_query, so every other call keeps its exact keyword set. SPL takes
     # precedence over coding when both match.
     mode_kw: dict[str, Any] = {"spl": True} if spl else ({"coding": True} if coding else {})
@@ -619,7 +599,7 @@ async def _build_prepared_prompt(
         if input_data.is_chat and input_data.messages:
             build_chat_fn = deps.build_chat_messages_fn or build_chat_messages
             # Only a search that differs from the message's own retrieval
-            # query is passed (issue #1268), so every other call is unchanged.
+            # query is passed, so every other call is unchanged.
             # Both sides derive from the same prepared query: a literal plan's
             # search_text is exactly derive_retrieval_query(query).
             searched = _search_text(input_data, settings)
@@ -628,7 +608,7 @@ async def _build_prepared_prompt(
                 if searched != derive_retrieval_query(input_data.query, settings)
                 else {}
             )
-            # An image turn only (#1287), so every other call keeps its exact
+            # An image turn only, so every other call keeps its exact
             # keyword set.
             image_kw: dict[str, Any] = (
                 {"images": input_data.images} if input_data.images is not None else {}
@@ -682,7 +662,7 @@ async def _build_prepared_prompt(
 
 class EvidenceBudgetExceeded(PromptBudgetExceeded):
     """Hits were retrieved but final prompt packing supplied no usable
-    excerpt (issue #634). A PromptBudgetExceeded subtype, so every transport
+    excerpt. A PromptBudgetExceeded subtype, so every transport
     keeps its one fixed budget mapping (422 / SSE error / console banner);
     the distinct type only separates the log/span cause from irreducible
     fixed-content overflow. Carries no prompt or manual text."""
@@ -720,7 +700,7 @@ def _finalize_answer(
 ) -> AnswerCoreOutput:
     """One finalize owner for the JSON and streaming executors: citation
     parsing consumes the prepared evidence manifest, and the output carries
-    the retrieval list separately (issue #364). The verification state is
+    the retrieval list separately. The verification state is
     derived here from the finalized parse plus the transport outcome, so
     every surface reports the same label for the same answer."""
     parsed = parse_answer(content, prepared.evidence)
@@ -762,7 +742,7 @@ def _answer_notice(
     input_data: AnswerCoreInput, prepared: PreparedPrompt
 ) -> tuple[str | None, dict[str, Any] | None]:
     """The agent-written line that opens this turn's answer and the
-    observation facts for the response (ADR-0012 D6): a read's distinct
+    observation facts for the response (ADR-0012): a read's distinct
     citation or its non-`complete` outcome, known only once prompt fitting
     is; else the route's fixed notice; else nothing."""
     zos = input_data.zos
@@ -790,7 +770,7 @@ async def _retrieve_inputs(
     source: AnswerCoreInput, deps: AnswerCoreDeps, parent_span: trace.Span | None,
 ) -> tuple[AnswerCoreInput, RetrievalResult]:
     """The retrieval leg, or the hits a route already retrieved; returns the
-    input carrying the query that was searched (issue #1268)."""
+    input carrying the query that was searched."""
     if source.hits is not None:
         return source, RetrievalResult(
             source.hits, source.query_kind or "unknown", source.timings or {}
@@ -805,8 +785,8 @@ async def _retrieve_inputs(
 
 def _coding_text(input_data: AnswerCoreInput) -> str:
     """What coding mode reads: the user's message, plus on an image turn the
-    screen text read from each image (#1287 decision 12: a screenshot of JCL
-    with "fix this" is pasted code)."""
+    screen text read from each image (a screenshot of JCL with "fix this" is
+    pasted code)."""
     if input_data.images is None:
         return input_data.query
     return input_data.images.coding_text(input_data.query)
@@ -814,8 +794,7 @@ def _coding_text(input_data: AnswerCoreInput) -> str:
 
 def _search_text(input_data: AnswerCoreInput, settings: Settings) -> str:
     """What retrieval searched: the condensed or anchored search text a chat
-    turn recorded, else the message's own derived retrieval query (issue
-    #1192, #1268)."""
+    turn recorded, else the message's own derived retrieval query."""
     if input_data.search_query is not None:
         return input_data.search_query
     return derive_retrieval_query(input_data.query, settings)
@@ -860,27 +839,23 @@ async def execute_answer_core(
     hits, kind, timings = retrieved.hits, retrieved.kind, retrieved.timings
 
     classify_fn = deps.classify_query_complexity_fn or classify_query_complexity
-    # Complexity and the no-hits wording read what retrieval searched, which
-    # is the message itself within `query_max_chars` (issue #1192) unless a
-    # chat follow-up was condensed (issue #1268).
+    # Complexity and the no-hits wording read what retrieval searched.
     search_text = _search_text(input_data, settings)
-    # SPL mode (#1293) and coding mode (#1276) are decided once here, from the
-    # operator settings and the turn's own text, and route the turn to the
-    # complex path; SPL takes precedence when both match. With both settings
-    # off every turn keeps the classifier's result.
+    # SPL and coding mode route the turn to the complex path; SPL takes
+    # precedence when both match.
     mode_text = _coding_text(input_data)
     spl = spl_mode_applies(mode_text, settings)
     coding = not spl and coding_mode_applies(mode_text, settings)
     complexity = "complex" if (spl or coding) else classify_fn(search_text)
 
     if not hits:
-        # A marked chat stays marked through a no-evidence answer (ADR-0012 D6).
+        # A marked chat stays marked through a no-evidence answer.
         return _with_notice(
             _empty_output(search_text, kind, timings, complexity), input_data.answer_notice, None
         )
 
-    # 3. Prompt building (shared with the streaming executor). The temperature is resolved first:
-    # a completion-usage count (#1266) sends the generation's own body.
+    # The temperature is resolved before the prompt build: a completion-usage
+    # count sends the generation's own body.
     effort = _resolve_reasoning_effort(input_data, settings, complexity)
     temperature = (
         input_data.temperature if input_data.temperature is not None else settings.llm_temperature
@@ -890,7 +865,6 @@ async def execute_answer_core(
     )
     _require_supplied_evidence(prepared, len(hits))
 
-    # 4. LLM inference
     t0 = time.monotonic()
     with start_as_current_span(
         tracer,
@@ -952,31 +926,24 @@ async def execute_answer_core_stream(
     hits, kind, timings = retrieved.hits, retrieved.kind, retrieved.timings
 
     classify_fn = deps.classify_query_complexity_fn or classify_query_complexity
-    # Complexity and the no-hits wording read what retrieval searched, which
-    # is the message itself within `query_max_chars` (issue #1192) unless a
-    # chat follow-up was condensed (issue #1268).
+    # Same mode and complexity rule as execute_answer_core.
     search_text = _search_text(input_data, settings)
-    # SPL mode (#1293) and coding mode (#1276) are decided once here, from the
-    # operator settings and the turn's own text, and route the turn to the
-    # complex path; SPL takes precedence when both match. With both settings
-    # off every turn keeps the classifier's result.
     mode_text = _coding_text(input_data)
     spl = spl_mode_applies(mode_text, settings)
     coding = not spl and coding_mode_applies(mode_text, settings)
     complexity = "complex" if (spl or coding) else classify_fn(search_text)
 
-    # 2. Empty hits short-circuit: only the terminal record is yielded. The
-    # empty answer is not a streamed token — /v1/answer's contract is a
-    # single `final` (schema parity, review S6) and the chat routes emit the
-    # canned text from the final output themselves.
+    # Empty hits: only the terminal record is yielded, never a streamed
+    # token. /v1/answer's stream contract is a single `final`; the chat
+    # routes emit the canned text from the final output themselves.
     if not hits:
         yield {"type": "final", "output": _with_notice(
             _empty_output(search_text, kind, timings, complexity), input_data.answer_notice, None
         )}
         return
 
-    # 3. Prompt building (shared with the buffered executor). The temperature is resolved first:
-    # a completion-usage count (#1266) sends the generation's own body.
+    # The temperature is resolved before the prompt build: a completion-usage
+    # count sends the generation's own body.
     effort = _resolve_reasoning_effort(input_data, settings, complexity)
     temperature = (
         input_data.temperature if input_data.temperature is not None else settings.llm_temperature
@@ -992,13 +959,11 @@ async def execute_answer_core_stream(
     if notice is not None:
         yield {"type": "token", "delta": f"{notice}\n\n", "ttft_ms": None}
 
-    # 4. LLM streaming
     t0 = time.monotonic()
     ttft_ms: int | None = None
     content_parts: list[str] = []
     # No synthesized terminal: a stream is complete only with an explicit
-    # non-empty string done finish (issue #365). The initial None means a
-    # stream that never yielded a valid done is incomplete, even when tokens
+    # non-empty string done finish; None means incomplete, even when tokens
     # arrived.
     finish_reason: str | None = None
     usage = TokenUsage()

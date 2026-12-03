@@ -1,5 +1,5 @@
-# F6 ephemeral Vault-signing pod (GH#1207 Rev 2 §3b, D3 option i/ii when the
-# maintainer's workstation cannot reach Vault directly).
+# Ephemeral Vault-signing pod, for when the signer's workstation cannot reach
+# Vault directly (docs/runbooks/gap-release.md).
 #
 # Invariants:
 #   - Egress ONLY to Vault and openshift-dns (default-deny + mfr-sign-vault-egress).

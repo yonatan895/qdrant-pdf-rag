@@ -43,8 +43,8 @@ def _stream_lines(lines):
 
 def _post_payload(payload):
     """A fake whose stream is empty: with `llm_stream=True` the client takes
-    its one non-streaming recovery POST, the remaining buffered wire (#868:
-    a buffered caller without `llm_stream` reads the stream instead)."""
+    its one non-streaming recovery POST, the remaining buffered wire (a
+    buffered caller without `llm_stream` reads the stream instead)."""
     return HttpxStreamFake(payload=payload)
 
 
@@ -83,8 +83,8 @@ async def test_stream_request_shape_targets_completions_with_usage_ask():
 @pytest.mark.anyio
 async def test_stream_tolerates_sse_keepalives_and_done_spacing():
     """vLLM emits `: ` comment keepalives; spacing around data:/[DONE]
-    varies, and an explicitly finished terminal shape is required (issue
-    #365). None of that may break termination or content."""
+    varies, and an explicitly finished terminal shape is required.
+    None of that may break termination or content."""
     lines = [
         ": ping",
         "",
@@ -109,7 +109,7 @@ async def test_stream_tolerates_sse_keepalives_and_done_spacing():
 
 @pytest.mark.anyio
 async def test_stream_tolerates_usage_only_and_finish_only_frames():
-    """Supported protocol variants (issue #365): an OpenAI include_usage
+    """Supported protocol variants: an OpenAI include_usage
     frame (`choices: []`) and a finish-only delta frame are not malformed."""
     lines = [
         'data: {"choices": [{"delta": {"content": "hi"}}]}',
@@ -195,7 +195,7 @@ def test_nonstream_post_shape_and_explicit_finish():
 )
 def test_nonstream_payload_without_explicit_finish_fails_closed(payload, reason):
     """A non-streaming payload without an explicit terminal finish, with a
-    top-level error, or with non-string content fails closed (issues #365 / Q420-P1)."""
+    top-level error, or with non-string content fails closed."""
     fake = _sync_post_payload(payload)
 
     llm = HttpxLLMClient(Settings(**_settings_kwargs(llm_stream=True)), client=fake)
@@ -224,7 +224,7 @@ def test_nonstream_payload_without_explicit_finish_fails_closed(payload, reason)
 )
 def test_nonstream_payload_healthy_variants(payload, expected_content, expected_finish):
     """Healthy non-streaming payloads, including null/empty content, error: None,
-    and explicit terminal classifications, are preserved (issues #365 / Q420-P1)."""
+    and explicit terminal classifications, are preserved."""
     fake = _sync_post_payload(payload)
     llm = HttpxLLMClient(Settings(**_settings_kwargs(llm_stream=True)), client=fake)
     result = llm.chat(_msgs())
@@ -234,7 +234,7 @@ def test_nonstream_payload_healthy_variants(payload, expected_content, expected_
 
 def test_nonstream_client_sync_rejects_error_payload():
     """Sync chat() rejects top-level error payloads without leaking
-    error-body text into the exception (issues #365 / Q420-P1)."""
+    error-body text into the exception."""
     payload = {
         "error": {"message": "PRIVATE_SENTINEL"},
         "choices": [{"message": {"content": "ans"}, "finish_reason": "stop"}],
@@ -309,7 +309,6 @@ def test_trailing_slash_base_url_builds_clean_completions_url():
 
 @pytest.mark.anyio
 async def test_bearer_header_sent_on_stream_leg_when_key_set():
-    """A gateway-guarded endpoint must see the virtual key on the SSE leg."""
     seen = {}
     fake = _stream_lines(
         [
@@ -339,8 +338,6 @@ def test_bearer_header_sent_on_nonstream_post_when_key_set():
 
 
 def test_no_auth_header_sent_on_nonstream_post_when_key_unset():
-    """Keyless setups keep the pre-gateway wire shape: no Authorization
-    header on the non-streaming POST."""
     post_seen: dict = {}
     post_fake = _sync_post_payload({"choices": [{"message": {"content": "ans"}, "finish_reason": "stop"}]})
     post_fake.capture = post_seen
@@ -352,12 +349,12 @@ def test_no_auth_header_sent_on_nonstream_post_when_key_unset():
 @pytest.mark.anyio
 @pytest.mark.parametrize("effort", ["high"])
 async def test_chat_stream_empty_fallback_posts_without_stream_flag(effort):
-    """Issue #363: the chat_stream empty-content recovery POST must carry
+    """The chat_stream empty-content recovery POST must carry
     non-streaming semantics (no stream key, no stream_options) while keeping
     model/messages/reasoning_effort/temperature identical to the SSE leg. A
     protocol-aware backend answers stream=True with SSE, which resp.json()
     cannot parse — so the flag is asserted on the wire body, not just the
-    parsed result. Fails on the pre-fix body reuse."""
+    parsed result, so reusing the stream body fails."""
     fake = HttpxStreamFake(
         lines=[
             'data: {"choices": [{"delta": {}}]}',
@@ -390,7 +387,7 @@ async def test_chat_stream_empty_fallback_posts_without_stream_flag(effort):
 
 @pytest.mark.anyio
 async def test_chat_stream_fallback_sse_bytes_raise_without_fabricated_done():
-    """Issue #363: if the fallback answers SSE (the server honored a stale
+    """If the fallback answers SSE (the server honored a stale
     stream=True), resp.json() fails — that must surface as an error, never a
     token/done(stop) fabricated from unparsed bytes."""
 
@@ -411,7 +408,7 @@ async def test_chat_stream_fallback_sse_bytes_raise_without_fabricated_done():
 
 @pytest.mark.anyio
 async def test_chat_stream_empty_fallback_result_raises_without_token_or_done():
-    """Issue #363: an empty fallback is a failed generation, not a silent
+    """An empty fallback is a failed generation, not a silent
     success — raising takes the app's event: error path instead of shipping
     done(stop) with no content."""
     fake = HttpxStreamFake(
@@ -428,7 +425,7 @@ async def test_chat_stream_empty_fallback_result_raises_without_token_or_done():
 
 @pytest.mark.anyio
 async def test_chat_stream_rejected_fallback_propagates_without_done():
-    """Issue #363: a rejected fallback (auth/overload) must propagate as a
+    """A rejected fallback (auth/overload) must propagate as a
     failure — no token, no done, exactly one fallback attempt."""
 
     class _RejectingClient:
@@ -455,7 +452,7 @@ async def test_chat_stream_rejected_fallback_propagates_without_done():
     assert "stream" not in fake.post_bodies[0]
 
 
-# Issue #1193: model request arguments. Every chat path builds its body in
+# Model request arguments. Every chat path builds its body in
 # `_chat_body`; these drive each path's stream leg and recovery POST.
 _EMPTY_STOP_LINES = [
     'data: {"choices": [{"delta": {}}]}',
@@ -494,8 +491,8 @@ def _path_settings(path, **overrides):
     return Settings(**_settings_kwargs(llm_stream=path.endswith("llm_stream"), **overrides))
 
 
-# The pre-#1193 wire bytes, written out by hand (key order included): the
-# invariant is that unset settings send exactly these.
+# The wire bytes with no model request arguments set, written out by hand (key
+# order included): unset settings send exactly these.
 _LEGACY_MESSAGES = '[{"role": "user", "content": "What does IEA500I mean?"}]'
 _LEGACY_POST = (
     '{"model": "trial-reasoning-model", "messages": ' + _LEGACY_MESSAGES

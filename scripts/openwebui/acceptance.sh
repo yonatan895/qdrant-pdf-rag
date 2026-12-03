@@ -129,7 +129,7 @@ stop_forwards() {  # end every forward and wait for it, so the next phase can bi
 forward() {  # forward NAMESPACE SERVICE LOCAL REMOTE
     # kubectl itself, not the k() function: a backgrounded function is a subshell under dash, and
     # killing it left kubectl running and holding the port, so a later phase's forward could not
-    # bind and the old one died with the router pod it pointed at (#1118, run 40772148925).
+    # bind and the old one died with the router pod it pointed at.
     "$KUBECTL" --context "kind-$KIND_NAME" -n "$1" port-forward --address 127.0.0.1 "svc/$2" "$3:$4" \
         > "$STATE/logs/forward-$2.log" 2>&1 &
     PF_PIDS="$PF_PIDS $!"
@@ -158,8 +158,8 @@ run() {
     exit "${rc:-0}"
 }
 
-# ------------------------------------------------------------------ team tools (#1077)
-# After deploy and run: the chart's Splunk gateway (bearer mode, B2) against a fake Splunk
+# ------------------------------------------------------------------ team tools
+# After deploy and run: the chart's Splunk gateway (bearer mode, ADR-0015 exception B2) against a fake Splunk
 # pod, Open WebUI re-rendered with the team-tools values, then acceptance.py team-tools
 # (the gateway start-up check, Open WebUI's MCP handshake and a tool call through the
 # NetworkPolicies, a pod outside Open WebUI refused, and ADR-0010 T4 as far as Kind
@@ -185,7 +185,7 @@ team_inputs() {  # team_inputs DIR: the Secret values (files, mode 600, never ar
       $PY -I -c 'import secrets; print(secrets.token_urlsafe(32), end="")' > "$1/bearer-secret"
       k -n "$APP_NS" get secret test-gateway-keys -o 'jsonpath={.data.llm-api-key}' | base64 -d > "$1/openwebui-llm-api-key"
       # Stands in for a shared GATEWAY_API_KEY_SECRET_KEY: no LiteLLM key at all, so a Team model that
-      # read it could not answer (maintainer decision 3 on #1374).
+      # read it could not answer.
       printf 'sk-lane-shared-key-not-a-litellm-key' > "$1/api-key"
       k -n "$APP_NS" get configmap test-gateway-ca -o 'jsonpath={.data.ca-bundle\.crt}' > "$1/ca-bundle.crt" )
     [ -s "$1/openwebui-llm-api-key" ] || die "Secret test-gateway-keys has no llm-api-key"
@@ -305,13 +305,13 @@ team_tools() {
     phase team-tools
 }
 
-# ------------------------------------------------------------------ z/OS dataset reads (#1294)
+# ------------------------------------------------------------------ z/OS dataset reads
 # After run: the chart's read-only FTP bridge (ADR-0012) rendered from this working tree with
 # zosRead on (plain FTP accepted, a documentation-range z/OS address), in mock mode lane-side (the
 # chart never renders it: the chart's command plus --mock and a fixture volume, label unchanged), and
 # the agent's ZOWE_MCP_* entries exactly as the chart renders them; then acceptance.py zos-read (an
 # allowlisted read, a denied read, the next ordinary request, the same read without and with a wrong
-# Pipe secret (#1400), the bearer and the policies, through the deployed agent on the Docs path).
+# Pipe secret, the bearer and the policies, through the deployed agent on the Docs path).
 # Site procedure: docs/deploy.md.
 ZOS_ALLOWLIST='["LANEZOS.NOTES(OPSNOTE)"]'
 ZOS_FIXTURES='{"opsnote": "datasets/LANEZOS.NOTES/OPSNOTE", "hidden": "datasets/LANEZOS.NOTES/HIDDEN"}'
@@ -428,7 +428,7 @@ zos_read() {
         --dry-run=client -o yaml | k apply -f - >/dev/null
     k -n "$APP_NS" create secret generic rag-zos-audit --from-file="$zos_dir/audit-key" \
         --dry-run=client -o yaml | k apply -f - >/dev/null
-    # Before kind-zos.yaml: its client pod mounts this Secret (the Pipe's secret, #1400).
+    # Before kind-zos.yaml: its client pod mounts this Secret (the Pipe's secret).
     k -n "$APP_NS" create secret generic rag-zos-pipe --from-file="$zos_dir/pipe-secret" \
         --dry-run=client -o yaml | k apply -f - >/dev/null
     set -- $(kind_net)
@@ -573,7 +573,7 @@ operator_admin() {
     echo "==> admin-api-key added to Secret rag-openwebui; the next airgap:deploy installs the docs Pipe"
 }
 
-# Copy-out and restore (#1376): the operator's own blocks from the workspace's docs/deploy.md,
+# Copy-out and restore: the operator's own blocks from the workspace's docs/deploy.md,
 # run as written in a separate `sh -e` with kubectl for oc, the lane's namespace as NAMESPACE
 # and a private directory under $STATE as A's workspace (the copy holds chat text; never upload it).
 COPY_DIR="$STATE/owui-copy"

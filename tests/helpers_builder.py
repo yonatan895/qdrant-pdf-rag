@@ -1,15 +1,12 @@
-"""Builder seam for the ingest suites (in-place ingest retired, #360).
+"""Builder seam for the ingest suites.
 
-Every real run is an alias publication. Suites that cover the builder —
-planning, completions, preflight gates, representation, tracing — assert on
-a fixed collection, so this fixture keeps `main()`, `_dispatch` and
-`_run_publish` real (its --limit and empty-corpus refusals, the hashed
-prewalk, the identity gate and the publish lock) and replaces only
-`_run_publish_locked`: the production builder `_run_impl` then builds the
-configured collection through a `_StagingBuild`, exactly as publication
-builds a staging generation. Staging resolution, verification and the alias
-cutover are publication's contract and are covered in
-tests/test_ingest_publish.py, never through this seam.
+Every real run is an alias publication, but the builder suites assert on a fixed
+collection. This seam keeps `main()`, `_dispatch` and `_run_publish` real
+(--limit and empty-corpus refusals, hashed prewalk, identity gate, publish
+lock) and replaces only `_run_publish_locked`, so `_run_impl` builds the
+configured collection through a `_StagingBuild` as publication builds a
+staging generation. Staging resolution, verification and alias cutover belong
+to tests/test_ingest_publish.py.
 """
 
 from __future__ import annotations

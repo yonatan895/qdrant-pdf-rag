@@ -1,4 +1,4 @@
-"""Executable model of the publication lifecycle (issue #1211, specs pilot).
+"""Executable model of the publication lifecycle.
 
 What is modelled is main's code. A step is a Qdrant call or a local file
 write wherever a crash between two of them leaves a different stored state;
@@ -22,13 +22,13 @@ Publisher `P<i>` (`run_ingest._run_publish` -> `_run_publish_locked`):
   stage         `_transfer_staging_metadata` (control clone + manifest re-key)
                 and the build (`_run_impl`), or a sealed candidate's
                 `verify_publication_seal`/`verify_build_catalog`
-  recheck       the pre-swap `resolve_live_collection` recheck (#405 R2)
+  recheck       the pre-swap `resolve_live_collection` recheck
   seal          `write_source_catalog`, `write_publication_metadata` and
-                `verify_publication_receipt` (#827, #1298)
+                `verify_publication_receipt`
   snapshot      `swap_alias_to`: immutable-alias guard, `snapshot_collection`
                 of the predecessor
   swap          `swap_alias_to`: alias re-read compared with the planned
-                predecessor (#1019), then one `update_collection_aliases`
+                predecessor, then one `update_collection_aliases`
                 (serving alias + both immutable build aliases). ONE step: the
                 code documents a read-to-call gap that is not compare-and-swap;
                 the publish lock is the primary control.
@@ -47,7 +47,7 @@ Operator `D` (`ingest.generations` CLI):
                 always given here.
   already retired  the `STATE_RETIRED` branch of `dispose_data`
   dispose-snapshots `generations.dispose_snapshots`: plan, `_recheck` +
-                `delete_snapshot_on_peer`, then the DONE re-listing (#1408)
+                `delete_snapshot_on_peer`, then the DONE re-listing
 Reader `R` (`agent.evidence` `_pinned_build` -> `_refuse_tombstoned`):
   aliases, tombstone lookup, data read. The reader runs beside disposal on
   purpose: the contract stops readers (reader-stop attestation), and the
@@ -57,7 +57,7 @@ operator re-pointing the serving alias by hand, a lookup fault, and (trace
 conformance only) an operator snapshot of a data collection, which a direct
 `swap_alias_to` re-point takes (the lifecycle oracle's rollback).
 
-Abstractions (what the model cannot express; see the PR record of #1211)
+Abstractions (what the model cannot express)
 - one node: no per-peer snapshot listing, consensus delay or unreachable peer;
   "a snapshot is listed" is one flag per collection, so S3 deletes them in
   one step and dispose-snapshots likewise;
@@ -65,13 +65,13 @@ Abstractions (what the model cannot express; see the PR record of #1211)
   delete) is one step, and so is the build; catalog then receipt is one step
   (a crash between them leaves no receipt, which the model already has);
 - the inherited tombstone point a staging clone copies from a live build
-  that holds one (#1393 review N2, parked on #588) is not modelled;
-- ADR-0016's snapshot restore and administrative rollback (#1373 PR 5) are
+  that holds one is not modelled;
+- ADR-0016's snapshot restore and administrative rollback are
   not modelled; the hand alias move stands for the documented manual one;
 - "newest" orders builds by allocation; the code orders by the newest
   completion-marker `finished_at` (ties and missing times protect);
 - content is not modelled: seal and catalog checks always pass, so the
-  kept-set seal verification, plan digest and N8 (#1393 review) are out;
+  kept-set seal verification and plan digest are out;
 - corpus identity is not modelled beyond "fresh" or "suffixed" allocation
   (a derived name that collides with an existing generation: rollback by
   republish or a forced repair of live);
@@ -448,8 +448,8 @@ def _run(cfg: Config, s: State, d: int) -> Iterator[Step[State]]:
         else:
             yield Step(f"D: data snapshots of {t} deleted", go(_build(s, t, dsnap=False), "SNdone"))
     elif o.pc == "SNdone":
-        # DONE states what a fresh listing of every peer shows (#1408); the
-        # defect claimed that no snapshot of the named build remained.
+        # DONE states what a fresh listing of every peer shows; the Broken flag
+        # claims that no snapshot of the named build remains.
         listed = (b.dsnap, b.csnap)
         claim = (False, False) if "done_claim_ignores_control_snapshots" in cfg.broken else listed
         state = s if claim == (b.dsnap, b.csnap) else s._replace(ghosts=s.ghosts | {"done-claim-false"})
@@ -559,7 +559,7 @@ INVARIANTS = {
         for i, b in enumerate(s.builds)),
     # A read whose tombstone lookup ran after the tombstone was stored never returns data.
     "ReaderRefusesTombstoned": lambda s: "served-tombstoned" not in s.ghosts,
-    # A DONE line states only what the fresh listing shows (#1408).
+    # A DONE line states only what the fresh listing shows.
     "DoneReportTruthful": lambda s: "done-claim-false" not in s.ghosts,
     "AuditAtMostOnce": lambda s: all(b.audit <= 1 for b in s.builds),
     # Every tombstone, and the retired completion, records a recovery reference.
@@ -579,7 +579,7 @@ def _disposes(a: Build, b: Build) -> bool:
 
 
 TRANSITIONS = {
-    # #1019: an alias swap happens only while the serving build is the
+    # An alias swap happens only while the serving build is the
     # predecessor the publisher planned against (pc snapshotted -> swapped).
     "CutoverAgainstPlannedPredecessor": lambda s, st: all(
         not (a.pc == "snapshotted" and b.pc == "swapped") or s.serving == a.previous
@@ -655,7 +655,7 @@ CONFIGS = {
     "two-publishers-one-lock": Config("two-publishers-one-lock", retained=0, max_builds=3, publishers=2,
                                       witnesses=("second-publisher-resumes", "sidecar-left-by-crash")),
     # Two publishers from two progress directories: unsupported (docs/ingest.md
-    # writer coordination) but the cutover must fail closed (#1019). Two locks
+    # writer coordination) but the cutover must fail closed. Two locks
     # by construction (WriterExclusion), and an overtaken publisher refuses
     # until the operator removes its sidecar (NextPublishSucceeds).
     "two-progress-dirs": Config("two-progress-dirs", retained=0, max_builds=3, publishers=2, second_dir=True,
@@ -675,11 +675,11 @@ CONFIGS = {
     # Data disposal beside an exact reader with lookup faults.
     "dispose-read": Config("dispose-read", retained=2, max_builds=3, dispose=True, reader=True, reader_faults=True,
                            witnesses=("build-retired", "read-of-retiring-refused", "read-served-during-disposal")),
-    # An operator re-points the serving alias by hand during a disposal (the
-    # review of #1393). The docs forbid moving it onto a retiring build, so the
+    # An operator re-points the serving alias by hand during a disposal. The
+    # docs forbid moving it onto a retiring build, so the
     # serving-alias shape and recovery properties are the operator's, not the
     # code's; what the code still owes is never deleting what serves.
-    # ServingNeverWritten is an expected violation on main (#1420): S1
+    # ServingNeverWritten is an expected violation on main: S1
     # (`step_tombstone`) does not recheck the serving alias, so a hand move onto
     # the planned target between S0 and S1 tombstones the serving build (exact
     # reads 404; S2 refuses, nothing is deleted). The fix flips the test.

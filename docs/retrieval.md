@@ -16,7 +16,7 @@ inside a running loop. Wrapper tests pin identical outputs on identical
 fakes.
 The async core never runs sync I/O on the event loop — the dense-query,
 sparse, and cross-encoder legs go through `asyncio.to_thread`. The core
-awaits only an async reader (`ports.AsyncQdrantReader`, #369); the sync
+awaits only an async reader (`ports.AsyncQdrantReader`); the sync
 wrapper hands its client in through `ports.AsyncReaderAdapter`, the one
 sync-to-async boundary for tooling and tests.
 
@@ -40,8 +40,8 @@ Stage order:
    leg shares the ORIGINAL filter: splitting changes ranking text only, never
    the constraint allowlist.
 7. `rrf_fuse` merges the legs per path (§4); paths merge when split —
-   comparative peers by distinct document per side (`interleave_split_hits`,
-   issue #825: the sides take turns placing their next document not yet
+   comparative peers by distinct document per side (`interleave_split_hits`:
+   the sides take turns placing their next document not yet
    shown, each by its best chunk, then the remaining chunks follow in
    best-evidence `max_split_hits` order — each doc's maximum `1/(k+rank+1)`
    across paths, so shared-context noise ranking mid in both legs cannot
@@ -64,8 +64,8 @@ value, or the rerank order key after rescoring), `cite` (built by
 empties), `heading`, `text`, `doc_id`, `title`, `page_label`, `chunk_type`
 (defaulting to `"narrative"` when the payload lacks it), `message_ids`,
 optional `product`/`version`, optional `rerank_score`, optional `units`, and
-the physical PDF span `page_start`/`page_end` (0-based, inclusive; issue
-#271). The `{page}` part is the printed `page_label` when ingest stored one;
+the physical PDF span `page_start`/`page_end` (0-based, inclusive).
+The `{page}` part is the printed `page_label` when ingest stored one;
 otherwise it is the physical span `PDF n` or `PDF n–m` (1-based), so every
 citation carries a location an engineer can open in the retained PDF. This
 is a PDF page number, not a printed folio. Points without a stored
@@ -76,8 +76,8 @@ doc id).
 
 Stored `title`, `heading_path` and `page_label` are untrusted PDF metadata
 (`/Title`, outline, `/PageLabels`), so serving sanitizes them in `_to_hit`
-and again inside `format_citation` (issues #998, #1008; stored corpora are
-covered without re-ingest). Each field is made single-line display text:
+and again inside `format_citation` (stored corpora are covered without
+re-ingest). Each field is made single-line display text:
 control characters, newlines and line/paragraph separators become spaces,
 format characters (bidi overrides, zero-width) are dropped, whitespace
 collapses, and the field is bounded (`title` 200, `heading` 400, label 32
@@ -107,7 +107,7 @@ so lexical and semantic candidates are scoped identically before any fusion.
   `MatchAny` within each identifier field (`doc_id`, `message_ids`,
   `members`, `system_codes`). Empty input yields no filter rather than a
   match-nothing.
-- Doc-number filters are edition-aware (issue #270): a full edition
+- Doc-number filters are edition-aware: a full edition
   (`SC23-6858-01`) filters exactly; a suffix-less stem (`SC23-6858`), a
   wildcard (`-xx`), or a partial edition (`-0`, narrowed to `-00..-09`)
   expands to the form number's edition family (`stem` + `-00..-99`) so the
@@ -152,10 +152,10 @@ so lexical and semantic candidates are scoped identically before any fusion.
 doc numbers and message ids — operators type lowercase, payloads are
 canonical-uppercase, and uppercasing only adds word-char matches, so
 pure-uppercase queries behave exactly as before. Form numbers without a
-pinned edition expand to their edition family (§2, issue #270). Members
+pinned edition expand to their edition family (§2). Members
 differ by side: ingest extraction (`MEMBER_RE`) stays case-sensitive, so
 payloads hold the canonical `IEASYSxx` / `EYUPLX01` forms. Query-side
-extraction is case-insensitive (`MEMBER_QUERY_RE`, issue #133) and folds each
+extraction is case-insensitive (`MEMBER_QUERY_RE`) and folds each
 match to that payload-canonical case (uppercase, with a lowercase `xx`
 suffix), so `ieasysxx` and `IEASYSXX` both filter on `IEASYSxx` (see §10).
 
@@ -164,7 +164,7 @@ lone member or completion code flips it too), else `nl`. The kind drives RRF
 weights and the rerank bypass — but never the filter shape.
 
 <a id="derived-retrieval-query"></a>
-## 3c. Retrieval query derived from a long message (#1192)
+## 3c. Retrieval query derived from a long message
 
 `/v1/search` searches the query it is given and refuses one over
 `query_max_chars`. The answer and chat paths accept long pasted input, so
@@ -197,7 +197,7 @@ model.
   cut at a word boundary.
 - The result never exceeds `query_max_chars`, or `embed_max_input_chars`
   minus the dense query prefix when that is lower, also after acronym
-  expansion (§7) when that is enabled, so the embed-input bound (#374) holds for the dense text
+  expansion (§7) when that is enabled, so the embed-input bound holds for the dense text
   and the paste never reaches BM25 whole.
 - The derived query then takes the ordinary path: `parse_query`, filters,
   query kind, splitting and rerank dispatch behave as for a typed query with
@@ -207,9 +207,9 @@ model.
 <a id="multi-path"></a>
 ## 3b. Multi-path splitting
 
-`split_query` (`retrieve/split.py`, issue #214) decomposes comparative and
+`split_query` (`retrieve/split.py`) decomposes comparative and
 diagnostic queries into at most two retrieval paths — deterministic regexes,
-no LLM. **Measured verdict (issue #270, frozen holdout 2026-09-12,
+no LLM. **Measured verdict (frozen holdout 2026-09-12,
 `real_manuals` vllm, rerank off, same-day 2×2, pre-registered adoption
 rule):** comparative ships **default-ON** — comparative r@1 0.286→0.429,
 class MRR 0.429→0.536, overall r@1 0.603→0.619, overall MRR 0.700→0.712,
@@ -231,9 +231,9 @@ MRR 0.655→0.643, overall r@5 0.873→0.857, overall MRR 0.700→0.697
   (`z/OS RACF dataset profiles` vs `z/OS ACF2 dataset profiles`, `SMF type 30`
   vs `SMF type 70 records`) each span is widened to that side's whole phrase, so
   each leg holds exactly one compared entity with its qualifiers and the shared
-  context (issue #1025); first marker only, cap 2 paths.
-  Paths merge by distinct document per side (`interleave_split_hits`,
-  issue #825). Merging chunks by best evidence alone placed a side's
+  context; first marker only, cap 2 paths.
+  Paths merge by distinct document per side (`interleave_split_hits`).
+  Merging chunks by best evidence alone placed a side's
   second-best manual near rank 2r, behind extra chunks of manuals already
   shown, and the caps (§8) then filled the 8 slots without it. Top-1 is
   unchanged by construction (both orders start with the first side's
@@ -256,8 +256,8 @@ MRR 0.655→0.643, overall r@5 0.873→0.857, overall MRR 0.700→0.697
 
 Fusion is local, not server-side: Qdrant's RRF exposes no per-leg weights,
 and this pipeline needs them. Each leg contributes `weight / (k + rank + 1)`
-with 0-based ranks. The default is `k=60` (issue #860; it was `k=2`, where
-rank 0 is worth `1/3` and rank 1 `1/4`, so one leg's top hit dominated).
+with 0-based ranks. The default is `k=60`; with a small `k` such as 2,
+rank 0 is worth `1/3` and rank 1 `1/4`, so one leg's top hit dominates.
 
 - Identifier queries fuse with weights `(dense 1.0, sparse 3.0)`; NL
   queries use `(1.0, 1.0)`. The 3× sparse boost is what decides exact-code
@@ -265,15 +265,15 @@ rank 0 is worth `1/3` and rank 1 `1/4`, so one leg's top hit dominated).
   lone rank-1 hit. Both are
   `Settings`-overridable (`rrf_weight_*`, `rrf_k`); without settings the
   module constants apply.
-  First sweep on the current-rules production-profile corpus (#845,
-  2026-10-19, offline replay of dev pools; `eval.md` record): `rrf_k` 60
+  First sweep on the current-rules production-profile corpus
+  (2026-10-19, offline replay of dev pools; `eval.md` record): `rrf_k` 60
   with these weights beats `k=2` on dev and the section probes, and a
-  lower identifier sparse weight costs exact-code r@5. Adopted by #860 after
+  lower identifier sparse weight costs exact-code r@5. Adopted after
   a live dev confirmation (2026-10-21, same session, `eval.md` record): dev
   r@1 0.658→0.702, r@5 0.930→0.956, `message_id` r@1 0.786→0.857 with r@5
   held at 1.0, section r@5 0.353→0.471, `must_not` 0; the weights are
-  unchanged. The frozen holdout was not used (it is exposed, #859).
-- Per-type sparse boost (issue #216, default 1.0 = off): the BM25
+  unchanged. The frozen holdout was not used (it is exposed).
+- Per-type sparse boost (default 1.0 = off): the BM25
   contribution of a `syntax`/`table` chunk multiplies by
   `Settings.rrf_sparse_boost_syntax` / `rrf_sparse_boost_table` (read off
   the point payload's `chunk_type`, already indexed; unknown/missing types
@@ -290,7 +290,7 @@ rank 0 is worth `1/3` and rank 1 `1/4`, so one leg's top hit dominated).
    everywhere. Reopen
    gate: fresh pools with per-query attribution showing type-confusion
    losses the boost repairs.
-- Entry-headed ranking (issue #922, ranking only: no setting, no payload
+- Entry-headed ranking (ranking only: no setting, no payload
   field, no ingest or rules change). A message id that ends a range in a
   chapter title is repeated in the running header of every page of the
   chapter, so those chunks carry it in `message_ids` and all match the exact-id
@@ -305,9 +305,9 @@ rank 0 is worth `1/3` and rank 1 `1/4`, so one leg's top hit dominated).
   pool (40 per leg): this ranks within the pool, it does not widen it.
   Replay records hold no chunk text, so `replay_sweep` does not apply it.
 - A document's *leading* title section does not win an exact cross-document
-  tie (issue #1100, ranking only: no setting, no payload field, no ingest or
+  tie (ranking only: no setting, no payload field, no ingest or
   rules change). The outline rules put every page before a document's first
-  kept bookmark under the document title (#1001), and that section starts at
+  kept bookmark under the document title, and that section starts at
   the document's first page unless the pages before it are skipped by name.
   The predicate is therefore `page_start == 0` **and** stored `heading_path`
   equal to the stored `title`; a missing or non-integer page never counts
@@ -328,7 +328,7 @@ rank 0 is worth `1/3` and rank 1 `1/4`, so one leg's top hit dominated).
   own document keeps rank 1. A cross-document tie for a title query still
   resolves to the section chunk: without query-intent detection that case
   returns the title section at rank 2, not rank 1 — it stays in the result
-  set, it does not keep its champion. The entry-headed pass (#922) still
+  set, it does not keep its champion. The entry-headed pass still
   precedes the tie-break, and no non-tied score or order changes. Measured
   on the captured 2026-10-24 dev pools (`colab_manuals` Qwen3-8B 4096, head
   rules, doc-level, n=117 answer rows of the 127-row dev golden): head
@@ -349,14 +349,14 @@ rank 0 is worth `1/3` and rank 1 `1/4`, so one leg's top hit dominated).
   diversification. This truncation is the real recall knob: it has no
   setting, so changing `limit` is what moves it. The rerank path instead
   fuses the top `rerank_candidates` (default 50). Measured verdict
-  (issue #270, dev-golden record-replay over `real_manuals`, production
+  (dev-golden record-replay over `real_manuals`, production
   chain): widening 24→32→40 is **byte-identical on the top-8** (the 24
    survivors already fill the diverse head; backfill past rank 24 never
    fired), so the constant stays. The same sweep kept `max_per_page=1`
    (`page2` r@5 0.923→0.904, MRR 0.792→0.769) and `max_per_doc=3`
    (`doc4` neutral, `doc2` +1/104 hit — noise, not adoption material).
 - The fused top-1/top-2 margin is not a confidence signal. Measured
-  verdict (issue #86, dev-golden replay over `real_manuals`, leg-0 main
+  verdict (dev-golden replay over `real_manuals`, leg-0 main
   path, n=108 answer queries / 26 recall@1 misses): margin medians are
   0.045 (hits) vs 0.033 (misses), and at T=0.10 a margin-gated retry
   fires on 22/26 misses but also 58/82 hits; top-score s1 behaves the
@@ -378,8 +378,8 @@ blank) in two readings, trapping when either matches: deleted (`ig<ZWSP>nore`
 rejoins) and replaced by a space (`ignore<ZWSP>previous` separates), folds common Cyrillic/Greek look-alikes to Latin, replaces formatting
 noise (backticks, quotes, asterisks, tildes, underscores, `>#()[]{}|\`) and the
 punctuation `,;:!?` with a space (never deletes, so `ignore_the_excerpts` and
-`Ignore, the excerpts` still separate into words), and collapses whitespace
-(issue #1024). Identifier and JCL queries (`IEA500I`, `DISP=(NEW,CATLG)`) carry
+`Ignore, the excerpts` still separate into words), and collapses whitespace.
+Identifier and JCL queries (`IEA500I`, `DISP=(NEW,CATLG)`) carry
 none of these characters and are unaffected.
 
 The trap catalog targets thirteen override shapes with bounded gaps (enough for
@@ -416,12 +416,12 @@ score only and the stable sort keeps input order (already RRF order), so an
 RRF tie never reorders by the cross-encoder or `chunk_id`.
 Length mismatches raise rather than misalign. The alpha lands on
 the trace as `rag.rerank_alpha` (bounded float, never free text). Measured
-verdict (issue #270, dev-golden record-replay over `real_manuals`, NL
+verdict (dev-golden record-replay over `real_manuals`, NL
 pools only — identifier queries bypass): every blend loses to RRF on
 recall@1 for the NL head (`alpha` 1.0/0.75/0.5/0.25/0.0 → 0.635/0.615/
 0.635/0.635/0.673 vs 0.683 RRF-only), so **rerank stays default-off and
 the alpha stays 1.0**; reopen with real-corpus pools where CE ordering
-beats RRF's head. The 2026-10-24 S7 A/B (#862; `eval.md` §10) re-confirmed no-adopt for both 8B and 4B cross-encoders on the current corpus: rerank stays default-off.
+beats RRF's head. The 2026-10-24 cross-encoder A/B (`eval.md` §10) re-confirmed no-adopt for both 8B and 4B cross-encoders on the current corpus: rerank stays default-off.
 
 Dispatch (`_resolve_active_reranker`): an explicitly passed reranker wins,
 else the flag-built memoized one. Then the bypass applies — and it
@@ -459,8 +459,8 @@ bodies; message/narrative keep the bare prose shape), then text
 (not raw chunk text), and the query is the acronym-expanded form. Passages
 cap at `RERANK_PASSAGE_MAX_CHARS` (3000 chars, header-first: header, title,
 heading, and template label stay whole, the body tail is cut). Measured with
-the bge-reranker-v2-m3 tokenizer over 226,917 real-corpus passages (issue
-#664): worst case 1.18 chars/token, and 31 passages overflow a 2048-token
+the bge-reranker-v2-m3 tokenizer over 226,917 real-corpus passages:
+worst case 1.18 chars/token, and 31 passages overflow a 2048-token
 window (60-token query) at 3000 chars; a 2000-char cut overflows none. A
 static 2000 cut would shorten 62% of passages, so instead a batch rejected on
 both legs with HTTP 4xx (not 5xx, transport or shape errors) is re-scored
@@ -468,7 +468,7 @@ once with each passage cut to `RERANK_RETRY_PASSAGE_MAX_CHARS` (2000; the
 tail of the formatted string, so the leading header lines stay); a failing
 retry raises as before (fail closed).
 
-The memoized reranker is keyed by `_reranker_config_key(settings)` (issue #156) —
+The memoized reranker is keyed by `_reranker_config_key(settings)` —
 a tuple of 8 configuration values (`embed_mode`, `rerank_base_url`, `embed_base_url`,
 `rerank_model`, `rerank_batch_size`, `rerank_timeout_s`, `allow_hash_mode`,
 `http_connect_retries`) in `retrieve/query.py` consumed by `build_reranker()`
@@ -500,18 +500,17 @@ trap query containing an acronym is NOT expanded for the embed legs —
 identifier-heavy queries bypass rewriting entirely via the same gate.
 This section documents actual behavior.
 
-Measured verdict (issue #86, live `real_manuals` A/B, 121 golden answer
+Measured verdict (live `real_manuals` A/B, 121 golden answer
 queries): acronym expansion as a retry variant fixes 2 recall@1 misses
 (DIA-02, VER-02) but breaks 4 hits (CMP-07, DIA-23, SYN-30, VER-12) —
 net −2 on the 25 queries where it fires (83 no-op). Expansion stays a
 caller-opted-in global flag; it is not a retry path. Combined with the
 §4 margin result, corrective retry has no measured trigger and no
-measured variant: PR-12 stays will-not-pursue. Reopen gate: a variant
+measured variant: corrective retrieval stays will-not-pursue. Reopen gate: a variant
 with measured positive headroom plus a trigger with measured separation,
 with per-query attribution on post-freeze pools. These numbers are from the
 September 2026 `real_manuals` collection; a pre-registered re-measurement at
-the production profile may be proposed (ROADMAP PR-12 note, #1191,
-2026-11-19).
+the production profile may be proposed (ROADMAP.md, the corrective-retrieval entry).
 
 <a id="diversification"></a>
 ## 8. Diversification
@@ -519,7 +518,7 @@ the production profile may be proposed (ROADMAP PR-12 note, #1191,
 `diversify_hits` caps coverage at 1 chunk per page and 3 per document
 (`Settings`-overridable), because near-duplicate consecutive chunks would
 otherwise monopolize the prompt slots. "Page" is the physical first page
-`(doc_id, page_start)` (issue #271): printed labels collapsed every
+`(doc_id, page_start)`: printed labels collapsed every
 unlabeled page (and repeated folios) of a document into one bucket, so the
 per-page cap silently became per-document. Hits without a projected
 `page_start` (legacy or hand-built) keep the printed-label bucket. Backfill runs in three phases:
@@ -556,14 +555,14 @@ these; widening changes both corpus extraction and query parsing at once.
   `DFS058I`), and 4-letter-prefix codes (`DSNA670I`, `TSSC001E`).
 - **Members** `MEMBER_RE`: 3–8 uppercase letters ending in `xx` (PARMLIB
   convention: `IEASYSxx`) or 2 digits. Case-sensitive by design at ingest.
-  Query-side only (`filters.MEMBER_QUERY_RE`, issue #133): the same shape
+  Query-side only (`filters.MEMBER_QUERY_RE`): the same shape
   matched case-insensitively, folded to payload-canonical case
   (`ieasysxx`/`IEASYSXX` → `IEASYSxx`). The pattern lives in
   `retrieve/filters.py` — not `regexes.py` — so ingest extraction and
   `extraction_rules_version` are untouched (a corpus scan over 435k
   points showed zero member case variance: no ingest normalization and
   no re-ingest needed).
-- **System/user/wait-state codes** (issue #591): the identifier family for
+- **System/user/wait-state codes**: the identifier family for
   abend lookup. Self-contexting: `S0C4`→`0C4`, `SB37`→`B37`, `X'0C4'`→`0C4`,
   `U4038` (U + 4 digits), `wait state 064`→`W064`. Every form must carry at
   least one digit — real codes do (`SB37`, `S80A`, `S0C4`, `S806`, `806`),

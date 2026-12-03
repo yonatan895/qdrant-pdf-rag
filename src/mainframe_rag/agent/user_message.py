@@ -1,17 +1,15 @@
-"""The user's message versus the retrieval query (issue #1192).
+"""The user's message versus the retrieval query.
 
 On the answer and chat paths the user's whole message is prompt content; what
 retrieval searches is derived from it here, deterministically and without a
 model call. A message no longer than `query_max_chars` is its own retrieval
-query, unchanged, and is never elided: those requests keep the retrieval
-input, the prompt bytes and the embed-input refusal (#374) they had before
-this module existed.
+query, unchanged, and is never elided, so it keeps the embed-input refusal.
 
 A longer message (a pasted dump, listing or log around a question) yields:
 
 - a retrieval query built from the user's own prose lines plus the identifiers
   the shared extraction finds anywhere in the message, bounded by
-  `query_max_chars` and by the embed-input bound (#374), so the raw paste never
+  `query_max_chars` and by the embed-input bound, so the raw paste never
   reaches the embedder or BM25 whole;
 - prompt text that keeps the head and the tail of the message around one
   visible marker when the message exceeds its share of the served window.
@@ -215,8 +213,8 @@ def _elide(message: str, keep: int) -> tuple[str, int]:
 # base64). Only an ordinary word (letters only with no digit attached,
 # lowercase, optionally capitalised, at most NATURAL_WORD_MAX letters) is
 # cheaper: one token per NATURAL_WORD_CHARS characters, which random
-# lowercase letters also stay under. A single space
-# joins the next token and is free; a line break or a run of blanks is one.
+# lowercase letters also stay under. A single space joins the next token and
+# is free; a line break or a run of blanks is one.
 NATURAL_WORD_CHARS = 2
 NATURAL_WORD_MAX = 15
 _PRICED = re.compile(r"[A-Za-z0-9]+|\n|[ \t]{2,}|[^\sA-Za-z0-9]")

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Entry for the release-set authoring kit (#367); see docs/eval.md section 11."""
+"""Entry for the release-set authoring kit; see docs/eval.md section 11."""
 from __future__ import annotations
 
 import sys

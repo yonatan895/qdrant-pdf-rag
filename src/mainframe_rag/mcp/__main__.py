@@ -94,7 +94,7 @@ def _config_from_env() -> FTPConfig:
 
 
 def _site_probe(args: argparse.Namespace) -> int:
-    """The D8 site probe on the live wire (never mock mode); fixed messages."""
+    """Run the ADR-0012 D8 site probe on the live wire (never mock mode); fixed messages."""
     if args.mock or args.probe or os.environ.get("MCP_MOCK_DIR", "").strip():
         print("mcp bridge site probe: runs on the live wire only, alone", file=sys.stderr)
         return 2
@@ -112,7 +112,7 @@ def _site_probe(args: argparse.Namespace) -> int:
         return 2
     if any(ch in value for value in (config.user, config.password) for ch in "\r\n"):
         # ftplib would send USER and then fail (exit 3); refuse before any
-        # socket instead, and never echo the value (#1349 review F1).
+        # socket instead, and never echo the value.
         print(
             "mcp bridge site probe: MCP_FTP_USER and MCP_FTP_PASSWORD must not contain CR or LF",
             file=sys.stderr,
@@ -198,9 +198,8 @@ def main(argv: list[str] | None = None) -> int:
     auth_token: str | None = raw_auth_token or None
 
     if mock_dir:
-        # Mock mode serves fixtures, never the wire: credentials are
-        # unused, so the credential gate is skipped (not weakened — the
-        # live path below still refuses without them).
+        # Fixtures only, never the wire: no credentials needed. The live
+        # path below still refuses without them.
         from mainframe_rag.mcp.mock import mock_session_factory
 
         print(f"mcp bridge: MOCK MODE rooted at {mock_dir} (never production)", file=sys.stderr)

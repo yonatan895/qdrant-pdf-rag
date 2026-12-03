@@ -1,5 +1,4 @@
-# F6 rehearsal-namespace egress isolation policy (GH#1207 Rev 2 §3h, D6).
-# Confines rehearsal workloads to their own namespace (rehearsal Qdrant, agent,
+# Rehearsal-namespace egress isolation (ADR-0009 §5, step 5). Confines rehearsal workloads to their own namespace (rehearsal Qdrant, agent,
 # ingest, OpenObserve), the configured rehearsal model gateway, and openshift-dns.
 # Blocks egress to the production namespace (live Qdrant/agent) and to Vault.
 apiVersion: template.openshift.io/v1

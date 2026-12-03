@@ -233,7 +233,7 @@ _REGRESSION_CASES = {
         {"identifier": {"recall@1": 0.5}, "classes": {"message_id": {"recall@1": 0.5}}},
         [("identifier.recall@1", "absolute gate"),
          ("classes.message_id.recall@1", "absolute gate")], None),
-    # Issue #286: the real-corpus baseline sits below 1.0 and goes green at its
+    # The real-corpus baseline sits below 1.0 and goes green at its
     # own value, while any identifier/message-id drop is still flagged.
     "real-corpus-at-its-own-baseline": (
         _gate_report(**{"identifier.recall@1": 0.692, "classes.message_id.recall@1": 0.8}),
@@ -255,7 +255,7 @@ _REGRESSION_CASES = {
         _gate_report(must_not={"violations": 0, "checked": 10, "rate": 0.0}),
         {"must_not": {"violations": 0}},
         [], 0),
-    # Issue #270/#367: a requested class must still be present and scoreable.
+    # A requested class must still be present and scoreable.
     "missing-required-class": (
         _report(),
         {"classes": {"table": {"n": 1, "scored": 1, "recall@5": 1.0}}},
@@ -278,7 +278,6 @@ def test_check_baseline_flags_each_regression_kind(case):
 
 
 def test_requested_gate_rejects_empty_and_abstain_only_reports():
-    """Issue #367: requested gates need actual eligible observations."""
     for report in _empty_scope_reports():
         assert check_baseline(report, {"recall@1": 0.0})
 
@@ -404,7 +403,6 @@ def test_retrieval_defaults_resolve_each_normalized_invocation(monkeypatch):
                 Path("evals/paraphrase.jsonl"), Path(f"evals/baseline-paraphrase{suffix}.json"))
 
 
-# ------------------------------------------- passage-level gold (#1317 PR 2)
 def _chunk_hit(
     chunk_id: str,
     doc_id: str = "SC23-6883-70",
@@ -449,36 +447,29 @@ def _adjudicated_entry(**overrides) -> GoldenEntry:
 
 
 def test_golden_entry_passage_gold_validation_and_backward_compatibility():
-    # Existing doc-only entries still work unchanged.
     plain = GoldenEntry(query="plain question", expected_doc_ids=["DOC-A"])
     assert plain.gold_chunk_ids == []
     assert plain.gold_chunk_ids_truncated is False
     assert plain.section_chunk_count is None
     assert plain.lexical_overlap is None
 
-    # Adjudicated and spot-checked generated entries parse cleanly.
     adj = _adjudicated_entry()
     assert adj.gold_chunk_ids == ["chunk-src", "chunk-sib1", "chunk-sib2"]
     spot = _adjudicated_entry(status="spot_checked", reviewed_by=None, reviewed_at=None)
     assert spot.status == "spot_checked"
 
-    # Abstain entries cannot carry gold_chunk_ids.
     with pytest.raises(ValidationError, match="gold_chunk_ids"):
         GoldenEntry(query="trap", expected_behavior="abstain", gold_chunk_ids=["c1"])
-    # Duplicate or blank chunk ids are rejected.
     with pytest.raises(ValidationError):
         _adjudicated_entry(gold_chunk_ids=["c1", "c1"])
     with pytest.raises(ValidationError):
         _adjudicated_entry(gold_chunk_ids=["c1", "  "])
-    # section_chunk_count cannot be smaller than gold_chunk_ids.
     with pytest.raises(ValidationError):
         _adjudicated_entry(gold_chunk_ids=["c1", "c2"], section_chunk_count=1)
-    # lexical_overlap must be finite in [0, 1].
     with pytest.raises(ValidationError):
         _adjudicated_entry(lexical_overlap=1.5)
     with pytest.raises(ValidationError):
         _adjudicated_entry(lexical_overlap=float("nan"))
-    # reviewed_at must be an ISO calendar date when supplied.
     with pytest.raises(ValidationError):
         _adjudicated_entry(reviewed_at="not-a-date")
 
@@ -532,7 +523,6 @@ def test_readers_refuse_escaped_candidate_rejected_spot_check_and_unreviewed_gen
         assert str(exc.value) == ds.UNREVIEWED_GENERATED_REFUSAL
         assert "secret question" not in str(exc.value)
 
-    # Valid adjudicated and spot_checked generated files load cleanly.
     valid = tmp_path / "valid.jsonl"
     valid.write_text(
         json.dumps(_adjudicated_entry().model_dump()) + "\n"
@@ -546,7 +536,6 @@ def test_readers_refuse_escaped_candidate_rejected_spot_check_and_unreviewed_gen
 
 
 def test_score_entry_scores_chunk_section_and_doc_levels_and_keeps_plain_rows_unchanged():
-    # Plain entry without gold_chunk_ids emits no passage keys.
     plain = GoldenEntry(query="q", expected_doc_ids=["DOC-A"], query_class="diagnostic")
     plain_row = score_entry([_chunk_hit("c-other", doc_id="DOC-A")], plain)
     assert "chunk_recall@1" not in plain_row and "section_recall@1" not in plain_row

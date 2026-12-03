@@ -46,11 +46,9 @@ def _declares_litellm(deps: list[str]) -> list[str]:
 
 
 def test_litellm_is_only_imported_by_the_gateway_only_hooks():
-    """LiteLLM was a phantom dependency: pinned in the lockfile and baked into
-    the images while every src module used plain OpenAI-compatible httpx2.
-    Only the gateway-only finish adapter, model-scope callback and trace-privacy
-    exporter (#636) may import it; their directory is excluded from product
-    images. No product dependency or lock pin."""
+    """Only the gateway-only finish adapter, model-scope callback and
+    trace-privacy exporter may import litellm; their directory is excluded
+    from product images. No product dependency or lock pin."""
     scanned = [
         *(ROOT / "src").rglob("*.py"),
         *(ROOT / "scripts").rglob("*.py"),

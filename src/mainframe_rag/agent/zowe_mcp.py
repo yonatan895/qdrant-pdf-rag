@@ -1,19 +1,17 @@
 """Agent-side MCP client for the read-only FTP bridge (ADR-0003, ADR-0012).
 
-Minimal Streamable-HTTP JSON-RPC over httpx2 — initialize, tools/list,
-tools/call only. No new dependency. Sync by protocol (callers offload
-with asyncio.to_thread, like the reranker leg).
+Minimal Streamable-HTTP JSON-RPC over httpx2: tools/list and tools/call only.
+Sync by protocol (callers offload with asyncio.to_thread).
 
-First egress W3C injection in the codebase: traceparent headers ride the
-bridge POST so tools.call joins the request trace. Scoped to this client
-only — embed/LLM/Qdrant calls are other teams' services and stay as-is.
-Fail-open: injection failure logs at debug, the request proceeds untraced.
+W3C traceparent headers ride the bridge POST so tools/call joins the request
+trace. Fail-open: an injection failure logs at debug and the request proceeds
+untraced.
 
-Security invariants (#1302, ADR-0012):
-- `ZoweMCPError` carries fixed, allowlisted messages and stable codes only —
+Security invariants (ADR-0012):
+- `ZoweMCPError` carries fixed, allowlisted messages and stable codes only,
   never raw upstream `isError` text or exception bodies.
 - When `zowe_mcp_auth_token` is configured, sends `Authorization: Bearer ...`
-  matching the bridge's caller authentication middleware (ADR-0012 D4 point 2).
+  matching the bridge's caller authentication middleware.
 """
 
 from __future__ import annotations
@@ -34,14 +32,14 @@ if TYPE_CHECKING:
 log = logging.getLogger("agent")
 
 # Closed allowlist, mirrored from the bridge dispatch table (ADR-0003: adding
-# a tool is a new ADR, never a flag flip). Startup asserts the server's
-# tools/list is a subset — a server registering more refuses to serve.
+# a tool is a new ADR, never a flag flip). call_tool refuses any other name;
+# startup warns when the server registers more (probe_zowe_mcp).
 ALLOWLIST = ("dataset_read", "uss_read", "job_status", "jes_spool_read")
 
 _MCP_PATH = "/mcp"
 
 # Closed mapping from bridge error-code prefixes to fixed client-safe messages.
-# Upstream text after `:` (or any unrecognized payload) is NEVER echoed (#1302).
+# Upstream text after `:` (or any unrecognized payload) is NEVER echoed.
 _BRIDGE_ERROR_MAP: dict[str, tuple[str, str]] = {
     "not_found": ("not_found", "requested z/OS target was not found"),
     "denied": ("denied", "z/OS target is not permitted"),

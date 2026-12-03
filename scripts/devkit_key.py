@@ -36,8 +36,8 @@ INPUTS = (
     'scripts/tools/oc-pin.txt',
     'images/devkit-packages.txt',
     'images/Containerfile.devkit',
-    # Bind-mounted build scripts whose output lands in the image (maintainer decision,
-    # #1145): a change to any of them changes the key.
+    # Bind-mounted build scripts whose output lands in the image: a change to any of
+    # them changes the key.
     'scripts/dependency_lock.py',
     'scripts/tools/install-task.sh',
     'scripts/tools/task-artifact.sh',

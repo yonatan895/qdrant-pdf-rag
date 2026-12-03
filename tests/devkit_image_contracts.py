@@ -1,10 +1,9 @@
-"""Dev kit image contracts: every command the gap scripts call is in the built image (#1183).
+"""Dev kit image contracts: every command the gap scripts call is in the built image.
 
-Not a unit test (the file name keeps it out of default collection, like
-tests/openwebui_image_contracts.py): it needs Docker and a built kit image. The unit
-suite checks the same map (tests/helpers_devkit_commands.py KIT_COMMANDS) against the
-recipe without an image (tests/test_devkit_kit.py); this file checks it against the
-image itself, so a provider recorded wrongly in the map fails here.
+Not a unit test (the file name keeps it out of default collection): it needs
+Docker and a built kit image. tests/test_devkit_kit.py checks the KIT_COMMANDS map
+(tests/helpers_devkit_commands.py) against the recipe; this file checks it against
+the image itself, so a provider recorded wrongly in the map fails here.
 
   MFR_DEVKIT_IMAGE=<image> flock ~/.cache/agent-tmp/mainframe-rag-heavy.lock \
       mfr-pytest <worktree> tests/devkit_image_contracts.py -rA

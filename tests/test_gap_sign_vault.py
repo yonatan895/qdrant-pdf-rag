@@ -1,17 +1,8 @@
-"""Tests for scripts/gap/sign_vault.py (GH#1207 Rev 2 §3b, D3).
-
-Proves:
-- Vault transit format conversion (vault:v1:<base64> -> raw 384-byte RSASSA-PKCS1-v1_5)
-  is byte-identical to `openssl dgst -sha256 -sign` and passes the exact
-  `openssl dgst -sha256 -verify` command `bootstrap.sh` runs.
-- RSA-PSS padding is refused by the verifier (and never passes conversion + verify).
-- Full HTTP round-trip against a local fake Vault transit server (both sign and
-  pubkey export), verifying request parameters (`signature_algorithm=pkcs1v15`,
-  `hash_algorithm=sha2-256`, `prehashed=true`), token header, and expected-identity
-  enforcement.
-- Fallback encrypted-key signing (`key-sign`) signs with a passphrase-encrypted
-  RSA-3072 PEM key without leaving plaintext keys behind, and refuses wrong
-  passphrases or mismatched expected identity.
+"""Tests for scripts/gap/sign_vault.py: a Vault transit signature (vault:v1:<base64>)
+converts to the raw RSASSA-PKCS1-v1_5 bytes `openssl dgst -sha256 -sign` writes and
+passes the verify command bootstrap.sh runs; RSA-PSS is refused; a fake Vault server
+checks the request parameters, token header and expected identity; the encrypted-key
+fallback (`key-sign`) leaves no plaintext key behind.
 """
 from __future__ import annotations
 
@@ -249,7 +240,6 @@ def test_vault_http_sign_and_pubkey_round_trip(tmp_path: Path, rsa3072_pair: tup
         assert len(seen_requests) == before_count
         assert not (tmp_path / "bad.sig").exists()
 
-        # Real CLI call via python3 -I
         out_sig = tmp_path / "SHA256SUMS.sig"
         proc = subprocess.run(
             [
@@ -314,7 +304,6 @@ def test_fallback_encrypted_key_sign_round_trip_and_refusals(tmp_path: Path):
     sums.write_text("c" * 64 + "  MANIFEST.txt\n", encoding="utf-8")
     identity = sign_vault.release_identity_of(sums.read_bytes())
 
-    # Wrong passphrase fails cleanly
     out_sig = tmp_path / "SHA256SUMS.sig"
     with pytest.raises(sign_vault.SignError, match="openssl signing failed"):
         sign_vault.sign_with_encrypted_key(
@@ -339,7 +328,7 @@ def test_fallback_encrypted_key_sign_round_trip_and_refusals(tmp_path: Path):
     sign_vault.verify_signature_openssl(pub, sums, out_sig)
 
 
-# --- vault-probe (#1343) ---------------------------------------------------------------
+# --- vault-probe ---------------------------------------------------------------------
 
 _PROBE_TOKEN = "s.MRKTOKENQ-never-logged"
 _PROBE_KEY = "mrkkeyq-gap"
@@ -502,7 +491,7 @@ def test_vault_probe_receipt_rules_equal_the_package_copy():
 
 
 def test_vault_probe_odd_replies_are_receipt_records_not_crashes(rsa3072_pair: tuple[Path, Path]):
-    """Review B1: a non-object `data` in the sign reply and a malformed HTTP
+    """A non-object `data` in the sign reply and a malformed HTTP
     status line are outcomes, not exceptions."""
     priv, pub = rsa3072_pair
     with _vault_stub(priv, pub, sign_reply=b'{"data": "MRKDATAQ"}') as (addr, _):

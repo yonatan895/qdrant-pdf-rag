@@ -1,35 +1,31 @@
-"""Read-only z/OS site probe for the FTP bridge (#1343, ADR-0012 D8).
+"""Read-only z/OS site probe for the FTP bridge (ADR-0012 D8).
 
 `python -m mainframe_rag.mcp --site-probe [--dataset DSN] [--job-id JOBnnnnn]
 [--receipt FILE]` runs in the bridge pod, so its traffic leaves through the
 bridge's `EgressIP` and RACF terminal binding, with the bridge's own
 configuration (`MCP_FTP_*`, the allowlists) and code: `bridge.connect` with a
 logon breaker, `FTPSession`, the SITE pin rule, the JES `LIST` parsers and
-the spool window reader. It turns the D8 dry-run checklist into one command
-and a text-free receipt (`mainframe_rag.probe_receipt`).
+the spool window reader. It turns the dry-run checklist into one command and
+a text-free receipt (`mainframe_rag.probe_receipt`).
 
 Read-only by construction: one session and **at most one logon attempt**
-per run, no retry (one `bridge.connect` call with one `login`, nothing
-reconnects; a fresh threshold-1 breaker guards the 530 path too; review B2
-decision on #1349). A failed logon ends the run: exit 1 with the remaining
-checks `inconclusive` `not_reached`, or exit 3 with them `probe_error` on
-an unexpected error. The CLI refuses a CR or LF in the user or password
-with exit 2 before any connection. The bound is per run, not
-shared with the running bridge's breaker. After the bridge's own session setup the commands are SITE, STAT,
-TYPE, PASV, RETR, LIST, ABOR and QUIT only (no STOR, DELE or job action); `--dataset` must be an exact entry of
-`MCP_DATASET_ALLOWLIST`; JES checks run only for a job the operator names with
-`--job-id`, and read only that job's `LIST` and its `JESMSGLG`, after the
-bridge's jobname/owner prefix check. Without a named target those checks are
+per run, no retry (a fresh threshold-1 breaker guards the 530 path too); the
+bound is per run, not shared with the running bridge's breaker. A failed
+logon ends the run: exit 1 with the remaining checks `inconclusive`
+`not_reached`. After session setup the commands are SITE, STAT, TYPE, PASV,
+RETR, LIST, ABOR and QUIT only. `--dataset` must be an exact entry of
+`MCP_DATASET_ALLOWLIST`; JES checks run only for a job named with
+`--job-id`, after the bridge's jobname/owner prefix check, and read only that
+job's `LIST` and its `JESMSGLG`. Without a named target those checks are
 `inconclusive` (`no_dataset_named`, `no_job_named`).
 
 The matchers for server wording (`SBDATACONN_RE` over the STAT reply and the
 `JESMSGLG` record shapes) are assumptions the dry run exists to test: an
 unrecognised shape is `inconclusive`, never `fail`.
 
-An unexpected exception (a reply `ftplib` cannot decode, say) ends the run
-with the receipt still whole: finished checks keep their outcome, the rest
-are `inconclusive probe_error`, the summary names the exception class only,
-and the exit code is 3 (`mainframe_rag.probe_receipt`).
+An unexpected exception ends the run with the receipt still whole: finished
+checks keep their outcome, the rest are `inconclusive probe_error`, the
+summary names the exception class only, and the exit code is 3.
 """
 
 from __future__ import annotations
@@ -229,8 +225,6 @@ class _ZosRun:
             receipt.abort(self.error)
         return receipt
 
-    # --- session setup ----------------------------------------------------------
-
     def record_setup(
         self, progress: list[str], exc: BaseException | None, breaker: LogonBreaker, ftp: Any
     ) -> None:
@@ -280,8 +274,6 @@ class _ZosRun:
             )
         if exc is not None and "logon" in progress:
             self.default_reason = "session_lost"
-
-    # --- after logon -------------------------------------------------------------
 
     def after_logon(self, ftp: Any) -> None:
         session = bridge.FTPSession(ftp, self.config, clock=self.clock)
@@ -535,7 +527,7 @@ def run_zos_probe(
     breaker: LogonBreaker | None = None,
     clock: Callable[[], float] = time.monotonic,
 ) -> Receipt:
-    """One session, one logon attempt, the D8 checks in a fixed order (control
+    """One session, one logon attempt, the checks in a fixed order (control
     commands first, the dataset read, then JES with the spool read last).
     Always returns the whole receipt: an unexpected exception after the start
     is recorded as `probe_error` (class name only), never raised."""

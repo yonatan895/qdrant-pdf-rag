@@ -1,5 +1,5 @@
 {{- /*
-Open WebUI Route (ADR-0007 R3, #1074). Users authenticate in Open WebUI itself
+Open WebUI Route (ADR-0007 R3). Users authenticate in Open WebUI itself
 through the identity team's OIDC client, so there is no oauth-proxy here; the
 Route is reencrypt to the TLS port with the namespace service CA (the same
 route.destinationCA value the console Route uses) and HTTP redirected. The

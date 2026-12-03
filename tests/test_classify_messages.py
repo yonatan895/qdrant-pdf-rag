@@ -7,7 +7,7 @@ from mainframe_rag.ingest.classify import classify
 
 
 def test_message_families_beyond_classic():
-    """Issue #216: the anchored detector covers the MSG_RE families CICS
+    """The anchored detector covers the MSG_RE families CICS
     DFH cards, IMS DFS codes (severity optional), and 4-letter prefixes —
     still line-anchored, still the fixed `message` value (no new vocab)."""
     text = "IEA500I BEFORE IOS IOSCMDS COMMAND REJECTED, REASON=yy\n\nExplanation: fixture text."
@@ -21,7 +21,7 @@ def test_message_families_beyond_classic():
 
 
 def test_message_buried_after_explanation():
-    """Issue #216: 1-2 explanation lines above the anchored id card still
+    """1-2 explanation lines above the anchored id card still
     classify as message; a bare mid-line mention never does."""
     buried = (
         "This message appears during initialization.\n"
@@ -49,7 +49,7 @@ def test_syntax_table_and_narrative():
 
 
 def test_bare_angle_bracket_parameter_alone_classifies_as_syntax():
-    """#1042: `<parm>` placeholders are an independent syntax signal. The sample
+    """`<parm>` placeholders are an independent syntax signal. The sample
     has no `::=`, no box characters, no railroad tokens and no column layout, so
     only the bare `<parm>` branch can classify it as syntax."""
     sample = "Issue the command with the <volume> operand to select the target."
@@ -61,11 +61,9 @@ def test_bare_angle_bracket_parameter_alone_classifies_as_syntax():
 
 @pytest.mark.parametrize("page_count", [128, 384, 200])
 def test_chrome_lines_find_alternating_footers_at_any_page_count(page_count):
-    """Issue #864: book layouts put the running footer on alternate pages. A
-    fixed-step sample of 64 pages took only even pages whenever the step was
-    an even integer (128, 384 or 640 pages), so a footer on odd pages was
-    never counted and survived on half the manual (GA32-0983-01: 190 of 384
-    pages)."""
+    """Book layouts put the running footer on alternate pages; a footer on
+    odd pages only is found at page counts (128, 384) where a fixed-step
+    sample of 64 pages would see only even pages."""
     pages = [
         f"Entry {i} heading\nbody line {i}\n" + ("Synthetic Guide: Data Areas" if i % 2 else f"Chapter {i // 40 + 1}. Part")
         for i in range(page_count)
@@ -76,11 +74,9 @@ def test_chrome_lines_find_alternating_footers_at_any_page_count(page_count):
 
 
 def test_chrome_lines_skip_labels_that_also_repeat_in_page_bodies():
-    """Issue #864 (#604 guard): counting every page found real footers, but
-    also made structural labels chrome whenever they sat at a page edge on
-    35% of pages ("Explanation:", "Return code", "Offset"). A running footer
-    never appears in a page body; a label does (bpx1mc10: "explanation:" on
-    360 edge pages and 519 body pages), so it stays content."""
+    """Structural labels ("Explanation:", "Return code", "Offset") can sit at
+    a page edge on many pages, but unlike a running footer they also appear
+    in page bodies, so they stay content."""
     def page(i: int) -> str:
         filler = [f"Detail line {i}.{j} of the entry text." for j in range(5)]
         top = ["Explanation:"] if i % 2 else []  # a continued entry starts the page
@@ -94,7 +90,7 @@ def test_chrome_lines_skip_labels_that_also_repeat_in_page_bodies():
 
 
 def test_strip_page_drops_copyright_notices_at_page_edges():
-    """Issue #864: a copyright notice prints on chapter-opening pages only
+    """A copyright notice prints on chapter-opening pages only
     (18-35% of pages in small manuals), under the frequency threshold. At a
     page edge, a line shaped like a notice (an optional copyright sign,
     "copyright" and a year) is chrome; in the body, and without a year, it
@@ -111,9 +107,8 @@ def test_strip_page_drops_copyright_notices_at_page_edges():
 
 
 def test_strip_page_keeps_roman_letter_words():
-    """Regression: the old [ivxlcdm]+ IGNORECASE charset matched any word made
-    of roman-numeral letters, so standalone "XML", "civil", "dim" lines were
-    silently deleted as page numbers. Only strict numerals may be dropped."""
+    """Words made only of roman-numeral letters ("XML", "civil", "dim") are
+    not page numbers; only strict numerals may be dropped."""
     chrome: set[str] = set()
     page = "XML samples\nxml\ncivil\ndim\nmid\nlid\nxiv\nXII\n12\n12-34"
     out = strip_page(page, chrome)
@@ -127,7 +122,7 @@ def test_strip_page_drops_bare_page_numbers_at_page_edges():
     """Page-number stripping is per-line and does not depend on chrome detection.
     Roman footers take the same trailing punctuation as decimal ones — front
     matter renders as "iv." as often as "iv" (one concept, one rule). Folios
-    are recognized only in the page's edge lines (issue #604): the same
+    are recognized only in the page's edge lines: the same
     numbers in the page body are content, and a header-edge number next to a
     footer folio is content too (a page has one folio)."""
     page = "body\n1234\niv.\nxii.\nXIV-"
@@ -141,9 +136,9 @@ def test_strip_page_drops_bare_page_numbers_at_page_edges():
 
 def test_strip_page_drops_entry_range_headers_above_a_footer_folio():
     """Message manuals print the page's first and last entry as a header
-    ("ICH408I • ICH409I") above a footer folio. The one-folio rule kept it as
-    content on 723 pages of two local message manuals; a range is never body
-    text, so it goes at either edge."""
+    ("ICH408I • ICH409I") above a footer folio. Unlike a header-edge folio,
+    which stays content beside a footer folio, a range is never body text,
+    so it goes at either edge."""
     body = "\n".join(f"Generated entry text line {i}." for i in range(8))
     for header in ("ICH408I \u2022 ICH409I", "IRRA001I \u2022 IRRA009I", "U901 \u2022 U902"):
         assert strip_page(f"{header}\n{body}\n17", set()) == body
@@ -170,7 +165,7 @@ def test_strip_page_keeps_blank_lines_and_inner_dot_numbers():
 
 
 def test_chunk_type_vocabulary_is_frozen():
-    """AGENTS.md lethal rule: no new chunk_type values. The Literal annotation
+    """AGENTS.md hard boundaries: no new chunk_type values. The Literal annotation
     makes mypy reject a new return; this pins the exact vocabulary and fires
     classify() on each member."""
     from typing import get_args

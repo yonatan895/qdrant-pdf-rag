@@ -1,7 +1,5 @@
-"""Agent startup fail-fast (issue #20 PR D).
-
-The agent refuses to listen on a misconfigured embed path. No Qdrant/vLLM
-contact happens — lifespan raises before any client is built.
+"""Agent startup fail-fast: lifespan refuses a misconfigured embed path
+before any Qdrant/vLLM client is built.
 """
 
 import pytest
@@ -17,8 +15,7 @@ def _clean_embed_env(monkeypatch):
 
 
 def test_refuses_vllm_with_nonpositive_dense_dim(monkeypatch):
-    """DENSE_DIM defaults to the production 4096 (#777); an explicit
-    non-positive value still refuses startup before any embed call."""
+    """DENSE_DIM has a default, so only an explicit non-positive value trips this."""
     _clean_embed_env(monkeypatch)
     monkeypatch.setenv("QDRANT_URL", "http://localhost:6333")
     monkeypatch.setenv("DENSE_DIM", "0")
@@ -60,8 +57,8 @@ def test_allows_hash_when_explicitly_allowed(monkeypatch):
 
 
 def test_refuses_vllm_without_model_revision(monkeypatch):
-    """Issue #362 req 3: a mutable gateway alias is not a model identity.
-    No store contact happens — attestation raises before any client use."""
+    """A mutable gateway alias is not a model identity; attestation raises
+    before any client use."""
     _clean_embed_env(monkeypatch)
     monkeypatch.setenv("QDRANT_URL", "http://localhost:6333")
     monkeypatch.setenv("EMBED_MODE", "vllm")
@@ -90,8 +87,6 @@ def _hash_env(monkeypatch):
 
 
 def test_lifespan_refuses_drifted_store(monkeypatch):
-    """Issue #362 req 4: evidence of an incompatible stored generation
-    refuses to listen, with the migration path in the message."""
     from mainframe_rag.agent.serving import ServingGate
     from mainframe_rag.config import Settings
     from mainframe_rag.ingest.completion import completion_collection_name
@@ -112,7 +107,7 @@ def test_lifespan_refuses_drifted_store(monkeypatch):
 
 
 def test_lifespan_refuses_legacy_store(monkeypatch):
-    """A non-empty store with no contract is legacy — refuse, never serve."""
+    """A non-empty store with no contract is legacy."""
     from mainframe_rag.agent.serving import ServingGate
     from tests.fakes import ServingManifestQdrant
 
@@ -124,9 +119,8 @@ def test_lifespan_refuses_legacy_store(monkeypatch):
 
 
 def test_lifespan_unreachable_store_warns_but_listens(monkeypatch):
-    """No evidence either way (store unreadable) is `unknown`: warn-only —
-    nothing can be served wrong from a store we cannot read, and /healthz
-    stays the live signal."""
+    """An unreadable store is `unknown`: warn only, since nothing can be served
+    wrong from it and /healthz stays the live signal."""
     from mainframe_rag.agent.serving import ServingGate
     from tests.fakes import ServingManifestQdrant
 

@@ -1,9 +1,8 @@
-"""Answer failure taxonomy (issue #830): synthetic, hermetic cases.
+"""Answer failure taxonomy: synthetic, hermetic cases.
 
 Answer rows come from the real ``run_query`` and ``judge`` over stub HTTP
 responses, and diagnostic rows from the real ``trace_row`` over synthetic
-hits, so the join reads what its producers actually write. Every fixture is
-original synthetic text.
+hits, so the join reads what its producers actually write.
 """
 
 from __future__ import annotations
@@ -237,9 +236,8 @@ def _hit(doc: str, chunk_id: str) -> SearchHit:
 
 
 def test_cli_joins_real_producer_reports_without_any_text(tmp_path):
-    """Producer-to-consumer round trip: a split answer run and a packing
-    report written by the real producers, joined by the CLI. The output
-    carries ids and classes, never query, answer or chunk text."""
+    """A split answer run and a packing report from the real producers, joined
+    by the CLI; the output carries ids and classes, never text."""
     settings = Settings(**settings_kw(
         llm_max_model_len=2048,
         llm_reserved_output_tokens=128,

@@ -205,8 +205,8 @@ input::placeholder, textarea::placeholder { color: var(--faint); opacity: 1; }
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
-  /* Sessions/tools stay put while the conversation scrolls (issue #332
-     follow-up): the sidebar owns its own scroll instead of riding the page. */
+  /* Sessions/tools stay put while the conversation scrolls: the sidebar owns
+     its own scroll instead of riding the page. */
   position: sticky;
   top: 0;
   align-self: start;
@@ -257,7 +257,7 @@ input::placeholder, textarea::placeholder { color: var(--faint); opacity: 1; }
 .session-list .rename { flex: 1; min-width: 0; }
 
 /* Sidebar tool section: theme + export live here so they stay reachable
-   while the conversation scrolls (issue #332). */
+   while the conversation scrolls. */
 .sidebar-tools {
   margin-top: auto;
   display: flex; flex-direction: column; gap: 0.5rem;
@@ -373,7 +373,7 @@ input::placeholder, textarea::placeholder { color: var(--faint); opacity: 1; }
   background: var(--warn-bg); color: var(--warn-fg); border: 1px solid var(--warn-line);
 }
 .state-generation_incomplete { background: var(--error-bg); color: var(--error); border-color: var(--error-line); }
-/* Provisional text is visibly unlike a finished answer (issue #372). */
+/* Provisional text is visibly unlike a finished answer. */
 .state-provisional { background: transparent; color: var(--muted); border: 1px dashed var(--line-strong); }
 .turn-provisional .turn-content { opacity: 0.92; }
 .orphan-note {
@@ -442,7 +442,7 @@ input::placeholder, textarea::placeholder { color: var(--faint); opacity: 1; }
   border-radius: 5px; padding: 0.05rem 0.35rem;
   overflow-wrap: anywhere;
 }
-/* GFM pipe tables (issue #749): theme tokens only; wide tables scroll inside
+/* GFM pipe tables: theme tokens only; wide tables scroll inside
    their own frame instead of widening the transcript. */
 .turn-content.md .md-table {
   margin: 0.75rem 0; overflow-x: auto;
@@ -516,7 +516,7 @@ input::placeholder, textarea::placeholder { color: var(--faint); opacity: 1; }
 .citations li::before { content: counter(cite); color: var(--faint); min-width: 1ch; }
 .citations li span { flex: 1; min-width: 0; color: var(--prose); overflow-wrap: anywhere; }
 
-/* ---- supplied excerpts (issue #635) ----------------------------------------- */
+/* ---- supplied excerpts ----------------------------------------------------- */
 
 .evidence {
   margin-top: 0.6rem;
@@ -668,13 +668,13 @@ input::placeholder, textarea::placeholder { color: var(--faint); opacity: 1; }
 }
 
 /* Motion overrides live last: same-specificity cascade means they must
-   follow the base rules they cancel (review on #335). */
+   follow the base rules they cancel. */
 @media (prefers-reduced-motion: reduce) {
   .thinking { animation: none; opacity: 0.8; }
   #send-btn { transition: none; }
 }
 
-/* Answer feedback (issue #780): compact rating row under an assistant turn. */
+/* Answer feedback: compact rating row under an assistant turn. */
 .turn-feedback {
   margin-top: 0.5rem;
   display: flex;

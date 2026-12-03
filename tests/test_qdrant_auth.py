@@ -1,5 +1,5 @@
-"""Qdrant least-privilege authorization battery (issue #366, marker:
-``integration``, run via ``sh scripts/tools/run-task.sh qa:sim`` neighbors — not part of ``sh scripts/tools/run-task.sh qa:check``).
+"""Qdrant least-privilege authorization battery (marker ``integration``; not
+part of ``sh scripts/tools/run-task.sh qa:check``).
 
 Behavioral proof against the pinned Qdrant image (not Secret-name
 assertions): the read-only key from the chart's ``readOnlyApiKey`` value
@@ -209,7 +209,6 @@ def test_wrong_and_missing_keys_rejected(auth_cluster, key):
 
 
 def test_write_key_ingests_and_serves_roundtrip(auth_cluster):
-    """The ingest credential retains full write access on the same server."""
     base, keys = auth_cluster
     write = keys["QDRANT__SERVICE__API_KEY"]
     resp = httpx2.put(

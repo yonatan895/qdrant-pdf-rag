@@ -154,7 +154,7 @@ def run_new_template(extra_values: dict, namespace: str = "ns", *, job_only: boo
     assert r.returncode == 0, f"helm template failed: {r.stderr}"
     if not job_only:
         # The deploy gate's placeholder form (fail_on_placeholders); Python
-        # dunders in the Open WebUI ConfigMap (#1074) are not placeholders.
+        # dunders in the Open WebUI ConfigMap are not placeholders.
         assert not re.search(r"__[A-Z][A-Z0-9_]*__", r.stdout), "placeholder leaked through chart render"
     docs = [d for d in yaml.safe_load_all(r.stdout) if d]
     if job_only:

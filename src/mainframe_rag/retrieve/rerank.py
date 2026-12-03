@@ -1,4 +1,4 @@
-"""Cross-encoder reranking (issue #76 PR-02).
+"""Cross-encoder reranking.
 
 RRF provides rank fusion across vector spaces, but does not score relevance.
 The cross-encoder scores fused candidates (default top-50) using bge-reranker-v2-m3.
@@ -29,13 +29,12 @@ from mainframe_rag.ports import Reranker
 _TOKEN_RE = re.compile(r"[A-Za-z0-9]{2,}")
 
 # Longest passage sent in a normal rerank call. The server window is 2048
-# tokens (Budget rerank role). Measured 2026-10-04 (issue #664) with the
-# bge-reranker-v2-m3 tokenizer over 226,917 real-corpus passages: worst case
-# 1.18 chars/token, and 31 passages overflow a 2048 window (60-token query +
-# special tokens) at this cap; a 2000-char cut overflows none. A static cut
-# to 2000 would shorten 62% of passages, so the cap stays and the rare
-# overflow is handled by a one-shot retry (RERANK_RETRY_PASSAGE_MAX_CHARS in
-# HttpReranker.score) when a whole batch is rejected with HTTP 4xx.
+# tokens (Budget rerank role). With the bge-reranker-v2-m3 tokenizer over the
+# real corpus (worst case 1.18 chars/token) only a handful of passages overflow
+# at this cap and a 2000-char cut overflows none, but a static 2000 cut would
+# shorten most passages. So the cap stays and the rare overflow is handled by
+# a one-shot retry (RERANK_RETRY_PASSAGE_MAX_CHARS in HttpReranker.score) when
+# a whole batch is rejected with HTTP 4xx.
 RERANK_PASSAGE_MAX_CHARS = 3000
 
 # Retry-only passage cut: applied to the tail of the already-formatted
@@ -46,10 +45,8 @@ RERANK_RETRY_PASSAGE_MAX_CHARS = 2000
 
 
 def _rerank_body_label(chunk_type: str) -> str | None:
-    """Type-distinct body framing (issue #215): table/syntax bodies score
-    differently shaped text than prose, so they get a declared template
-    label instead of the bare prose shape. Message/narrative (and unknown
-    types) keep the prose shape so existing passages stay byte-identical."""
+    """Template label for table/syntax bodies, which are differently shaped
+    than prose; None (bare prose shape) for message, narrative and unknown."""
     if chunk_type == "syntax":
         return "Syntax:"
     if chunk_type == "table":
@@ -60,14 +57,11 @@ def _rerank_body_label(chunk_type: str) -> str | None:
 def format_rerank_text(hit: SearchHit) -> str:
     """Format candidate metadata and body into a passage for cross-encoder scoring.
 
-    The header carries type signals the body alone does not state (issue
-    #215): the chunk_type (message/syntax/table/narrative score differently
-    shaped text, so the cross-encoder sees which template it is grading)
-    and message_ids (exact codes it would otherwise have to rediscover in
-    body prose). Brackets fence the type tag; codes stay bare for exact
-    token match. Table/syntax bodies carry a distinct one-line template
-    label (``Table:``/``Syntax:``) between heading and body; message and
-    narrative keep the bare prose shape.
+    The header carries type signals the body alone does not state: the
+    chunk_type (so the cross-encoder sees which template it is grading) and
+    message_ids (exact codes it would otherwise rediscover in body prose).
+    Brackets fence the type tag; codes stay bare for exact token match.
+    Table/syntax bodies get a one-line label between heading and body.
 
     Passages cap at RERANK_PASSAGE_MAX_CHARS: header/title/heading/label stay
     whole (the discriminative part), the body tail is cut. Short passages
@@ -86,7 +80,6 @@ def format_rerank_text(hit: SearchHit) -> str:
     return head + "\n" + hit.text[:budget] if head else hit.text[:budget]
 
 
-# ------------------------------------------------------- Hash implementation (CI / dev)
 class HashReranker:
     """Deterministic in-process scorer for CI and hash mode.
 
@@ -108,7 +101,6 @@ class HashReranker:
                 scores.append(0.0)
                 continue
             matches = sum(1 for tok in t_tokens if tok in q_set)
-            # Normalization balancing match count against text length
             overlap = matches / (len(query_tokens) + math.log1p(len(t_tokens)))
             scores.append(round(overlap, 4))
         return scores
@@ -119,7 +111,6 @@ def _is_client_error(exc: BaseException) -> bool:
     return isinstance(exc, httpx2.HTTPStatusError) and 400 <= exc.response.status_code < 500
 
 
-# ------------------------------------------------------- HTTP implementation (vLLM / TEI)
 class HttpReranker:
     """Production reranker: sends candidate pairs to vLLM or TEI scoring endpoint."""
 
@@ -172,10 +163,10 @@ class HttpReranker:
                 KeyError,
                 RuntimeError,
             ):
-                # Issue #664: only when every leg was rejected with HTTP 4xx
-                # (not 5xx, transport or shape errors) the batch is retried
-                # once with passages cut to RERANK_RETRY_PASSAGE_MAX_CHARS;
-                # a failing retry raises exactly as the first attempt would.
+                # Only when every leg was rejected with HTTP 4xx (not 5xx,
+                # transport or shape errors) the batch is retried once with
+                # passages cut to RERANK_RETRY_PASSAGE_MAX_CHARS; a failing
+                # retry raises exactly as the first attempt would.
                 if len(outcomes) != len(legs) or not all(outcomes):
                     raise
                 cut = [t[:RERANK_RETRY_PASSAGE_MAX_CHARS] for t in batch_texts]
@@ -217,8 +208,7 @@ class HttpReranker:
             ) as exc:
                 outcomes.append(_is_client_error(exc))
                 # A spent leg falls through to the next one; the last
-                # leg failing fails the search closed, exactly as the
-                # legacy single-fallback path did.
+                # leg failing fails the search closed.
                 if last:
                     raise
                 batch_scores = None
@@ -322,7 +312,7 @@ class HttpReranker:
 
 def _scores_by_index(pairs: list[tuple[Any, Any]], n: int) -> list[float] | None:
     """Scores in batch order, or None unless `pairs` carries exactly the
-    indexes 0..n-1 once each with finite numeric scores (issues #1012, #1023).
+    indexes 0..n-1 once each with finite numeric scores.
     A malformed response is one failed call, never a wrong ranking."""
     if len(pairs) != n:
         return None
@@ -339,7 +329,6 @@ def _scores_by_index(pairs: list[tuple[Any, Any]], n: int) -> list[float] | None
     return [s for s in out if s is not None]
 
 
-# ------------------------------------------------------- Dispatch and candidate scoring
 def probe_reranker(reranker: Reranker) -> str | None:
     """Best-effort 1x1 score ping for lifespan startup.
 
@@ -361,10 +350,8 @@ def build_reranker(settings: Settings, client: httpx2.Client | None = None) -> R
     """The single dispatch point for reranking. Never branch on reranker flags elsewhere.
 
     Hash mode defaults to HashReranker (deterministic, keeps CI/dev
-    byte-stable); an explicit RERANK_BASE_URL opts out into HttpReranker
-    even in hash mode (issue #193) — knowingly trading determinism for a
-    live cross-encoder, e.g. reasoning+ranking stacks with zero GPU embed
-    spend.
+    byte-stable); an explicit RERANK_BASE_URL opts into HttpReranker even in
+    hash mode, trading determinism for a live cross-encoder.
     """
     if not settings.rerank_enabled:
         return None
@@ -408,13 +395,11 @@ def rerank_candidates(
     of the normalized cross-encoder and pre-rerank RRF scores.
 
     Both legs are min-max normalized over the candidate pool. ``alpha`` is
-    the cross-encoder weight: 1.0 reproduces the legacy cross-encoder-only
-    order exactly (the normalization is strictly monotonic, so the blended
-    key plus the raw-score tie-breaks match the old ``(rerank_score, RRF
-    score, chunk_id)`` key); 0.0 keeps RRF order exactly (blend ties break
-    by RRF score, then stable input order which is already RRF order —
-    never by the cross-encoder or chunk_id) while still attaching
-    ``rerank_score``. Out-of-range alphas clamp to [0, 1].
+    the cross-encoder weight: 1.0 orders exactly by ``(rerank_score, RRF
+    score, chunk_id)`` (the normalization is strictly monotonic); 0.0 keeps
+    RRF order exactly (ties by RRF score, then input order, never by the
+    cross-encoder or chunk_id) while still attaching ``rerank_score``.
+    Out-of-range alphas clamp to [0, 1].
 
     If top_k is specified, truncates results to top_k.
     """
@@ -433,13 +418,9 @@ def rerank_candidates(
     for cand, ce, cn, rn in zip(candidates, scores, ce_norm, rrf_norm, strict=True):
         blend = alpha * cn + (1.0 - alpha) * rn
         ranked.append((blend, ce, cand.score, cand.chunk_id, cand.model_copy(update={"rerank_score": ce})))
-    # Stable sort: blended score descending. At alpha=0.0 the blend IS the
-    # RRF leg, so a raw-CE (or chunk_id) tie-break would reorder RRF ties
-    # away from RRF order — break by RRF only and let the stable sort keep
-    # input order, which is already RRF order. Otherwise break blend ties
-    # by raw cross-encoder score, then RRF, then chunk_id (at alpha=1.0
-    # the blend ties imply raw-CE ties, so this matches the legacy
-    # (rerank_score, RRF, chunk_id) key exactly).
+    # At alpha=0.0 the blend IS the RRF leg, so a raw-CE or chunk_id
+    # tie-break would reorder RRF ties: break by RRF only and let the stable
+    # sort keep input order, which is already RRF order.
     if alpha == 0.0:
         ranked.sort(key=lambda t: (t[0], t[2]), reverse=True)
     else:

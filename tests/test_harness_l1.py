@@ -123,8 +123,6 @@ def test_score_row_abstain_excluded_but_traps_checked():
 
 
 def test_score_row_recall_at_1_counts_only_the_first_hit():
-    """#837: a relevant hit at rank 2 keeps recall@5 and loses recall@1, the
-    first-rank loss the top-5 metrics cannot see."""
     row = score_row([_Hit("SA38-0000-00"), _Hit("SA38-0673-70")], _entry())
     assert (row["recall@1"], row["recall@5"], row["mrr"]) == (0.0, 1.0, 0.5)
 
@@ -141,7 +139,6 @@ def test_score_row_cocarrying_chunk_not_a_violation():
 
 
 def test_aggregate_reports_recall_at_1_per_class_overall_and_per_query():
-    """#837: recall@1 sits next to the existing L1 metrics in every block."""
     rows = [
         score_row([_Hit("X1"), _Hit("D1")], _entry(id="A-1", expected_doc_ids=["D1"])),
         score_row([_Hit("D1")], _entry(id="A-2", expected_doc_ids=["D1"])),
@@ -245,7 +242,7 @@ def _recall1_classes(message_id, comparative=0.3):
 
 
 def test_gate_class_recall_at_1_regression_holds_where_baseline_records_it():
-    # #837: first-rank hits lost while recall@5 and MRR hold must hold the
+    # First-rank hits lost while recall@5 and MRR hold must hold the
     # promotion; the overall primary metrics improve so only the class check
     # can be the reason.
     base = _summary(recall5=0.6, mrr=0.5, classes=_recall1_classes(message_id=0.8))
@@ -291,10 +288,10 @@ def test_gate_candidate_without_recall_at_1_is_not_gated():
 
 
 def test_gate_recall_at_1_alone_is_not_a_primary_improvement():
-    # Decision (#837): recall@1 joins the per-class regression check only.
+    # recall@1 joins the per-class regression check only.
     # Counting it as a paired-CI primary metric would let a first-rank gain
     # promote while recall@5 and MRR are flat, and would hold every baseline
-    # that predates the key ("no paired values"). The thresholds stay as they were.
+    # that predates the key ("no paired values").
     base = _summary(recall5=0.8, mrr=0.7)
     cand = _summary(recall5=0.8, mrr=0.7)
     for eid in cand["per_query"]:
@@ -352,8 +349,6 @@ class _Collection:
 
 
 class _FakeQdrant:
-    """Minimal qdrant-client stand-in for the pin/restore helpers."""
-
     def __init__(self, points: int, snaps: list[_Snap]):
         self.points = points
         self.snaps = list(snaps)
@@ -422,7 +417,7 @@ _RESOLVE_CASES = {
     # a naive fingerprint-first policy would pick.
     "drift-restores-pin-not-stray": (
         _fp(900000, _PIN, _STRAY), _RECORDED, "drift", False, "restore", _PIN),
-    # Blocker 3: a deleted pin on a gate run fails closed at the same count.
+    # A deleted pin on a gate run fails closed at the same count.
     "drift-fails-on-deleted-pin": (
         _fp(840396, "other.snapshot"), _RECORDED, "drift", False, "fail", "never pins live state"),
     "drift-fails-without-recorded-pin": (
@@ -452,9 +447,7 @@ def test_snapshot_action_matrix(case):
 
 
 def test_pin_snapshot_adopts_only_on_exact_match():
-    # Re-adoption happens only under the skip path's exact condition:
-    # recorded pin first AND points count equal. The fake's prefer_name puts
-    # the recorded pin first, mirroring the production call shape.
+    # The fake's prefer_name puts the recorded pin first, as main() does.
     recorded = "c-pin-2026-09-01.snapshot"
     c = _FakeQdrant(840396, [
         _Snap("c-x-2026-09-02.snapshot", "2026-09-02T00:00:00"),
@@ -468,10 +461,9 @@ def test_pin_snapshot_adopts_only_on_exact_match():
 
 
 def test_pin_snapshot_drifted_record_creates_new_pin_and_prunes_old():
-    # The review's remaining hole: a record run against a DRIFTED index
-    # (new ingest changed the points count) must snapshot the CURRENT state
-    # and delete the previous pin — recording {new points, old name} would
-    # be a baseline no restore can reproduce.
+    # A record run against a DRIFTED points count must snapshot the CURRENT
+    # state and delete the previous pin: {new points, old name} would be a
+    # baseline no restore can reproduce.
     recorded = "c-old-2026-09-01.snapshot"
     c = _FakeQdrant(900000, [_Snap(recorded, "2026-09-01T00:00:00")])
     fp = pin_snapshot(c, "coll", keep=recorded, expected_points=840396)
@@ -512,7 +504,6 @@ def test_restore_snapshot_fails_when_index_does_not_roll_back():
         restore_snapshot(c, "coll", "c-pin.snapshot", expected_points=840396)
 
 
-# --------------------------------------------------------- metric cap / ideal
 @pytest.fixture
 def harness_input_workspace(tmp_path):
     """Actual Task/CLI/scorers/verdicts; original data and inert external boundaries."""
@@ -677,7 +668,7 @@ def test_empty_classes_get_no_confidence_interval():
     assert ci95_paired([]) is None
 
 
-# ------------------------------------------------- Qdrant API key (#950)
+# ------------------------------------------------- golden pin and Qdrant API key
 def _golden_sha_run(tmp_path, monkeypatch, capsys, recorded):
     import hashlib
 

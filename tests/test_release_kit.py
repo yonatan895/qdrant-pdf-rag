@@ -1,4 +1,4 @@
-"""Release-set authoring kit (issue #367). Synthetic fixtures only; no real rows."""
+"""Release-set authoring kit. Synthetic fixtures only; no real rows."""
 
 from __future__ import annotations
 

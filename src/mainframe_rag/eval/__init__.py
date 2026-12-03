@@ -1,4 +1,4 @@
-"""Reusable evaluation measurement core (issue #508, C2).
+"""Reusable evaluation measurement core.
 
 Dependency direction: Task / supported script entry points / CI composition
 call cohesive evaluation operations here; this package calls explicit

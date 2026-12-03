@@ -1,4 +1,4 @@
-"""Ingest tracing (issue #83): parent-process spans only.
+"""Ingest tracing: parent-process spans only.
 
 Hermetic: setup_tracing/shutdown_tracing and the ingest body are faked — no
 Qdrant, no PDFs, no collector. Spans are asserted on name and status; the
@@ -90,8 +90,8 @@ def test_ingest_run_is_tracing_noop_when_disabled(monkeypatch, traced):
 
 
 def _capture_ingest_root(monkeypatch):
-    """Route the ingest tracer to an in-memory exporter (issue #583): the
-    root `ingest.run` span is where _finish_run records the run counters."""
+    """Route the ingest tracer to an in-memory exporter: the root `ingest.run`
+    span is where _finish_run records the run counters."""
     exporter = InMemorySpanExporter()
     provider = TracerProvider()
     provider.add_span_processor(SimpleSpanProcessor(exporter))
@@ -109,7 +109,7 @@ def test_root_span_counters_and_status_on_failed_and_no_task_runs(
 ):
     """Both end-of-run paths (the no-task early return and the normal end)
     record the same counters on the root span; only document failures set an
-    ERROR status, and the exit code follows the failure count (#583)."""
+    ERROR status, and the exit code follows the failure count."""
     from opentelemetry.trace import StatusCode
 
     roots = _capture_ingest_root(monkeypatch)

@@ -1,6 +1,6 @@
-# GitLab Runner configuration for the `gate` registration (ADR-0009 section 2,
-# GH#1118): one slot for merge request and tag pipelines, so agent work never
-# queues ahead of a merge gate. The `wip` registration (runner-wip.example.toml)
+# GitLab Runner configuration for the `gate` registration (ADR-0009 §2): one
+# slot for merge request and tag pipelines, so agent work never queues ahead
+# of a merge gate. The `wip` registration (runner-wip.example.toml)
 # differs only in name, concurrent and limit.
 #
 # Delivery: replace every ${NAME} below, store the result as the `config.toml`

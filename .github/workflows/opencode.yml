@@ -68,13 +68,11 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      # Install steps are deliberately duplicated per job, not a local
-      # composite action: opencode may move the working tree mid-run (it
-      # checks out refs to diff), and local actions re-resolve action.yml
-      # from disk in their post phase — run 33203843046 died exactly there.
-      # Plain workflow steps have no post resolution, so the agent cannot
-      # break them. CLI pinned to release v1.18.25, sha256-verified; bump
-      # deliberately in BOTH jobs.
+      # Install steps are duplicated per job on purpose, not a local composite
+      # action: opencode may move the working tree mid-run (it checks out refs to
+      # diff), and a local action re-resolves its action.yml from that tree in
+      # its post phase; inline steps cannot be broken that way. CLI pinned to
+      # v1.18.25, sha256-verified; bump it in BOTH jobs.
       - name: Cache opencode
         id: cache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
@@ -165,9 +163,8 @@ jobs:
             --out "$RUNNER_TEMP/candidate-manifest.json" \
             --github-output "$GITHUB_OUTPUT"
 
-      # Live stack for the reviewer (load-tier composition, CPU-only):
-      # Conditionally started based on the changed paths profile (§5.1).
-      # Strictly offline for pure prose/docs and tooling PRs.
+      # Live stack for the reviewer (load-tier composition, CPU-only); the offline
+      # profile (prose/docs and tooling PRs) starts none.
       - name: Start live review stack
         if: steps.profile.outputs.profile != 'offline'
         run: |
@@ -284,9 +281,7 @@ jobs:
         env:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
           MODEL: opencode/muse-spark-1.3-contributor-free
-          # Same non-interactive rationale as the /oc job above: an ask
-          # with nobody to answer stalls until the 20 min timeout.
-          # Object form (see the /oc job comment for why not scalar).
+          # Allow-all in object form, for the reasons given on the /oc job.
           OPENCODE_PERMISSION: '{"*":"allow","doom_loop":"allow","external_directory":"allow","question":"allow"}'
           SHARE: "false"
           USE_GITHUB_TOKEN: "false"

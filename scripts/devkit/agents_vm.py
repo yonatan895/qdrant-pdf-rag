@@ -34,7 +34,7 @@ content. The file is read as KEY=VALUE lines and never executed.
         As the agents user, and only while every MFR_VM_BLOCKED target is refused to
         this uid: run the kit image as the long-lived container mfr-agents under
         rootless Podman with --init, keep-id onto the kit's uid 1000770000:0, and the
-        resource figures of #1172.
+        resource figures set in this module.
   observe
         The forced command of a view-only SSH key: `hc attach --observe <terminal>`
         inside mfr-agents for the terminal named in SSH_ORIGINAL_COMMAND, or `hc ls`.
@@ -67,10 +67,9 @@ DROPIN = "50-mfr-agents-egress.conf"
 REQUIRED = ("MFR_VM_AGENTS_USER", "MFR_VM_DNS", "MFR_VM_GITLAB", "MFR_VM_GITLAB_PORTS", "MFR_VM_GITLAB_HOST",
             "MFR_VM_LITELLM", "MFR_VM_LITELLM_PORTS", "MFR_VM_LITELLM_BASE_URL", "MFR_VM_LLM_MODEL",
             "MFR_VM_BLOCKED", "MFR_VM_KIT_IMAGE", "MFR_VM_KIT_DIGEST", "MFR_VM_WORK")
-# The negative controls the #1172 design names: each must be refused by the fence. The
-# Podman trial (issuecomment-6548398452) added the host itself: pasta carries container
-# traffic as the agents uid, so a container reaches the host's loopback services and
-# its own addresses unless the fence refuses them too.
+# The negative controls: each must be refused by the fence. The host itself is one:
+# pasta carries container traffic as the agents uid, so a container reaches the host's
+# loopback services and its own addresses unless the fence refuses them too.
 BLOCKED_LABELS = ("qdrant", "agent", "openshift-api", "internet", "host-loopback", "host-address")
 # The kit image runs as an OpenShift-style arbitrary uid in group 0. Rootless Podman's
 # default user namespace cannot map it (it lies outside the subuid range); keep-id maps
@@ -82,7 +81,7 @@ RUN_USER = f"--user={KIT_UID}:0"
 # the pids limit are silently unenforced.
 DELEGATED = ("cpu", "memory", "pids")
 VOLUME_LABELS = {"Z": ":Z", "z": ":z", "none": ""}
-# Agent overhead for 1 controller plus 3 workers (#1172 trial, issuecomment-6548130709):
+# Agent overhead for 1 controller plus 3 workers, as measured on a trial VM:
 # requests 2 CPU / 2 GiB, limits 4 CPU / 4 GiB. The agents' own tools (pytest, task)
 # come on top of the limits: MFR_VM_TOOL_CPUS and MFR_VM_TOOL_MEMORY_MIB.
 REQUEST_CPUS, REQUEST_MIB, LIMIT_CPUS, LIMIT_MIB = 2, 2048, 4, 4096
@@ -93,7 +92,7 @@ HOSTNAME = re.compile(r"(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,62})(?:\.[A-Za
 TERMINAL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,63}")
 IMAGE_REF = re.compile(r"[a-z0-9][a-z0-9._/:-]{0,254}")
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
-SECRETS = ("mfr-dev-litellm",)  # the separate dev LiteLLM key (CI namespace decision)
+SECRETS = ("mfr-dev-litellm",)  # the separate dev LiteLLM key
 OPTIONAL_SECRETS = ("mfr-gitlab-credentials",)  # git-credential-store line for the project token
 
 
@@ -102,8 +101,6 @@ class Refused(Exception):
 
 
 class Site:
-    """The validated site inputs."""
-
     def __init__(self, values: dict[str, str], source: Path) -> None:
         self.source = source
         self.digest = hashlib.sha256(source.read_bytes()).hexdigest()
@@ -273,8 +270,8 @@ def render_nft(site: Site, uid: int) -> str:
                              f"elements = {{ {', '.join(members)} }}; }}")
     # Dispatch on a positive uid match only. A packet without a socket owner (IPv6
     # neighbour discovery, kernel NFS, iSCSI or WireGuard sockets) cannot match
-    # `meta skuid` at all: with `skuid != uid accept` it fell through to the drop for
-    # every user (#1181 B1); here it stays in the base chain and its accept policy.
+    # `meta skuid` at all: with `skuid != uid accept` it would fall through to the drop
+    # for every user; here it stays in the base chain and its accept policy.
     lines += ["    chain output {", "        type filter hook output priority filter; policy accept;",
               f"        meta skuid {uid} jump {NFT_FENCE_CHAIN}", "    }",
               f"    chain {NFT_FENCE_CHAIN} {{",
@@ -380,7 +377,7 @@ def install_fence(site: Site, uid: int, root: Path, remove: bool) -> None:
     nft_dir = root / "etc/nftables"
     dropin_dir = root / f"etc/systemd/system/user-{uid}.slice.d"
     if remove:
-        # A running container would keep running unfenced (#1181 B3): refuse instead.
+        # A running container would keep running unfenced: refuse instead.
         if agents_containers(root, uid):
             raise Refused("a Podman container of the agents user is running; stop it first (as agents: "
                           f"podman stop {CONTAINER}), then remove the fence")
@@ -418,7 +415,7 @@ def install_fence(site: Site, uid: int, root: Path, remove: bool) -> None:
 # null, "loopback": label or null}. The connects run in parallel (a dropped one waits
 # out its 5 s timeout). "loopback" is a listener on the probe's own 127.0.0.1 and one
 # byte each way: in a container, the path OpenCode's --standalone client takes to its
-# child server (#1181 B2).
+# child server.
 PROBE = r"""
 import json, socket, sys, threading
 spec = json.loads(sys.argv[1])
@@ -589,7 +586,7 @@ def run_args(site: Site) -> list[str]:
 
 
 def preflight_problems(site: Site, root: Path = Path("/"), uid: int | None = None) -> list[str]:
-    """What rootless Podman needs on the VM before the agents run (Podman trial, #1172)."""
+    """What rootless Podman needs on the VM before the agents run."""
     if uid is None:
         uid = agents_uid(site, None)
     problems = []
@@ -647,7 +644,7 @@ def start(site: Site) -> int:
         raise Refused("podman is not on PATH; the VM runs the kit under rootless Podman")
     leaks = fence_leaks(site)
     if leaks:
-        # Fail closed (#1181 B3): no fence installed, a removed fence, or a broken one.
+        # Fail closed: no fence installed, a removed fence, or a broken one.
         raise Refused("the egress fence is not in force for this user: " + ", ".join(leaks) +
                       " connected (or gave no result); the admin runs install-fence "
                       "(docs/agents-vm.md#egress-fence-as-the-admin)")

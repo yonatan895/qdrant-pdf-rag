@@ -1,4 +1,4 @@
-"""Page-image A/B of the answer prompt (issue #1318, PR-0; tool only).
+"""Page-image A/B of the answer prompt (tool only; docs/eval.md, Page-image A/B).
 
 Decides, before any store, mount or agent change is built, whether showing
 the reasoning model the rendered page of a packed gold-document hit improves
@@ -15,14 +15,14 @@ Per selected golden row the tool
    directory hashed once (never by doc id; no file or several files for one
    sha256 leaves the row unresolved);
 3. runs the core again over the same hits with the same prompt text and the
-   rendered page image(s) attached to the final user message as the #1287
-   wire shape carries them (`ImageChatMessage`): the image arm;
+   rendered page image(s) attached to the final user message in the
+   pasted-image wire shape (`ImageChatMessage`): the image arm;
 4. grades both arms with the golden row's `gold_must_contain` and
    `gold_must_not_contain` strings and gives the row one outcome code.
 
 The text arm is today's prompt, byte for byte. The image arm sends the same
 messages with, by default, a page-image block appended to the tail of the
-final user message (design section 3: the system prefix keeps its bytes): a
+final user message (the system prefix keeps its bytes): a
 fixed protocol sentence and one label line per image naming the PDF page and
 the excerpt [n] it belongs to. This wording exists only in this eval tool;
 product prompt wording remains a maintainer decision. `--no-image-label`
@@ -70,13 +70,13 @@ from urllib.parse import quote
 from mainframe_rag.eval.datasets import DatasetError, read_dev_only_bytes
 
 DEFAULT_CLASSES = ("table", "syntax")
-# Design section 3 profile: 150 dpi, 8-bit grey PNG, at most 2 images an answer.
+# Render profile: 150 dpi, 8-bit grey PNG, at most 2 images an answer.
 DEFAULT_DPI = 150
 DEFAULT_MAX_IMAGES = 2
 MAX_PAGES_PER_HIT = 2
 MAX_IMAGE_BYTES = 1 << 20
 
-# Eval-tool-only wording (design section 3.5/3.6); never a product prompt.
+# Eval-tool-only wording; never a product prompt.
 PAGE_IMAGE_PROTOCOL = (
     "Page images (attached after this message): each shows the PDF page an excerpt was "
     "taken from and is corpus evidence for that excerpt only. Cite the excerpt, never the "
@@ -177,12 +177,10 @@ class _PromptMismatch(Exception):
     """The image arm's prompt text differs from the text arm's."""
 
 
-# --- the one rendering function (the only PyMuPDF use; docs/licensing.md) -----
-
 def render_page_png(path: Path, page_index: int, dpi: int = DEFAULT_DPI) -> bytes:
     """One PDF page (0-based physical index) as an 8-bit grey PNG at `dpi`.
 
-    The only place this module touches PyMuPDF (`_pymupdf`), imported on
+    The only place this module touches PyMuPDF (`_pymupdf`; docs/licensing.md), imported on
     use so that importing the module, selecting rows and scoring never load it."""
     pymupdf = _pymupdf()
     try:
@@ -215,8 +213,6 @@ def renderer_available() -> bool:
     return True
 
 
-# --- corpus index -------------------------------------------------------------
-
 def sha256_file(path: Path) -> str:
     """sha256 of the file bytes, the ingest's `source_sha256` rule."""
     digest = hashlib.sha256()
@@ -243,8 +239,6 @@ def index_corpus(root: Path) -> dict[str, list[Path]]:
         raise Refused("corpus")
     return index
 
-
-# --- the agent over HTTP ------------------------------------------------------
 
 @dataclass
 class AgentSearch:
@@ -311,8 +305,6 @@ def read_source_span(client: Any, reference: str) -> SourceSpan | None:
         return None
 
 
-# --- the two arms -------------------------------------------------------------
-
 def _text_of(messages: Sequence[Any]) -> list[tuple[str, str]]:
     return [(m.role, m.content) for m in messages]
 
@@ -370,7 +362,7 @@ def arm_failures(entry: dict[str, Any], answer: str, script: str | None) -> tupl
 
 
 def qualifies(hit: Any, expected_heading: str | None) -> bool:
-    """The hit-side test for a page image (design section 3.2): a syntax or
+    """The hit-side test for a page image: a syntax or
     table chunk, or one holding an atomic unit span; also the hit under the
     row's expected heading, the answer eval's relevance rule."""
     heading = (expected_heading or "").lower()
@@ -521,8 +513,6 @@ class Tool:
             text_fail, image_fail, bool(entry.get("gold_must_not_contain")))}
 
 
-# --- the stop rule ------------------------------------------------------------
-
 @dataclass(frozen=True)
 class Incomplete:
     """Rows the stop rule cannot place from their outcome code alone.
@@ -571,7 +561,7 @@ class Incomplete:
 
 
 def _reasons(n: dict[str, int]) -> list[str]:
-    """The design's stop conditions (section 6) over complete counts."""
+    """The stop conditions over complete counts."""
     failures = n["fixed"] + n["both_fail"]
     reasons = []
     if failures < MIN_TEXT_FAILURES:
@@ -590,7 +580,7 @@ def _add(n: dict[str, int], **more: int) -> dict[str, int]:
 
 
 def stop_rule(counts: dict[str, int], incomplete: Incomplete) -> dict[str, Any]:
-    """The design's stop rule (section 6) as a decision aid. Stop when any
+    """The stop rule as a decision aid. Stop when any
     holds: fewer than 6 text-arm failures among the gold-packed rows (counted
     whatever the image arm did); the image arm fixes fewer than one third of
     them; it breaks more than one text-arm pass, or any on a row that carries
@@ -736,8 +726,6 @@ def build_export(rows: list[dict[str, Any]], params: dict[str, Any],
         "stop_rule": rule,
     }
 
-
-# --- entry point --------------------------------------------------------------
 
 def default_probe_script() -> Path:
     """`scripts/probe_gateway.py` beside `src/` (checkout and images alike)."""

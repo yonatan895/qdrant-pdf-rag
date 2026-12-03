@@ -1,4 +1,4 @@
-"""Supervised loopback port-forward (#751, #762): hermetic, fake kubectl, no cluster."""
+"""Supervised loopback port-forward: hermetic, fake kubectl, no cluster."""
 from __future__ import annotations
 
 import os
@@ -140,7 +140,7 @@ def test_forward_restarts_after_exit_or_hang_and_recovers_then_stops_cleanly(for
     assert fixed == ["--kubeconfig", "/private/kubeconfig", "--context", "kind-rag-kind",
                      "-n", "rag-colab-706-4096", "port-forward", "--address", "127.0.0.1", "service/qdrant"]
     forward_port, remote = mapping.split(":")
-    assert remote == "6333" and int(forward_port) != port  # kubectl sits behind the relay (#762)
+    assert remote == "6333" and int(forward_port) != port  # kubectl sits behind the relay
     _wait(lambda: not _alive(first_pid))  # a hung forward is replaced, not leaked
     proc.send_signal(signal.SIGTERM)
     output, _ = proc.communicate(timeout=10)
@@ -198,7 +198,7 @@ def test_relay_replaces_an_idle_stream_so_reuse_never_hits_a_dead_one(forward):
     start, _ = forward
     proc, port = start("stale_keepalive", None, "--idle-close", "5")
     _wait(lambda: _ready(port))
-    with pytest.raises(httpx.RemoteProtocolError):  # control: the fake reproduces the #762 failure
+    with pytest.raises(httpx.RemoteProtocolError):  # control: without the relay, reuse after idle hits a dead stream
         _reuse_after_idle(port, 0.8)
     proc.send_signal(signal.SIGTERM)
     proc.communicate(timeout=10)

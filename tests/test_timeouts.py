@@ -1,4 +1,4 @@
-"""Timeout + retry plumbing for every outbound call (issue #20 PR C).
+"""Timeout + retry plumbing for every outbound call.
 
 No live Qdrant/vLLM: clients dial only in-process loopback recorders.
 """
@@ -25,7 +25,7 @@ def _settings(**kw) -> Settings:
 
 def _spy_transport(monkeypatch) -> dict:
     """Capture HTTPTransport / AsyncHTTPTransport kwargs without reaching into httpx2 internals
-    (round-7 nit 7: `_pool._retries` is private and bump-brittle)."""
+    (`_pool._retries` is private and breaks on version bumps)."""
     captured: dict = {}
     real = httpx2.HTTPTransport
     real_async = httpx2.AsyncHTTPTransport
@@ -54,7 +54,7 @@ def test_answer_client_uses_setting_and_never_retries(monkeypatch):
 
 
 def test_chat_after_close_fails_loudly(monkeypatch):
-    """Round-7 nit 9: close() must not null the client — a post-shutdown
+    """close() must not null the client — a post-shutdown
     chat() hits the closed pool and raises, never silently rebuilds."""
     captured = _spy_transport(monkeypatch)
     llm = HttpxLLMClient(_settings())
@@ -68,7 +68,7 @@ def test_chat_after_close_fails_loudly(monkeypatch):
 
 @pytest.mark.anyio
 async def test_llm_client_closes_its_own_pools_but_never_a_borrowed_one():
-    """Issue #369: pools HttpxLLMClient built are closed by it; a client
+    """Pools HttpxLLMClient built are closed by it; a client
     injected via `client=` is borrowed and stays open for its creator."""
     class Borrowed:
         closes = 0
@@ -114,7 +114,7 @@ def test_answer_chat_retries_nothing_on_connect_error():
 
 def test_agent_lifespan_timeouts_and_retries(monkeypatch):
     monkeypatch.setenv("QDRANT_URL", "http://localhost:6333")
-    # CI/dev embed profile: hash mode, explicitly allowed (PR D fail-fast)
+    # CI/dev embed profile: hash mode, explicitly allowed
     monkeypatch.setenv("EMBED_MODE", "hash")
     monkeypatch.setenv("ALLOW_HASH_MODE", "true")
     monkeypatch.setenv("LLM_MODEL_REASONING", "test-reasoning-model")
@@ -133,11 +133,11 @@ def test_agent_lifespan_timeouts_and_retries(monkeypatch):
             pass
 
     # Only the async class is swapped: lifespan must construct AsyncQdrantClient
-    # unconditionally — the sync QdrantClient class is never consulted (review S2).
+    # unconditionally — the sync QdrantClient class is never consulted.
     monkeypatch.setattr("qdrant_client.AsyncQdrantClient", FakeAsyncQdrantClient)
 
-    # The retrieval-leg sync pool is built by lifespan and closed on shutdown
-    # (review S4): spy httpx2.Client to prove construction + teardown.
+    # The retrieval-leg sync pool is built by lifespan and closed on shutdown:
+    # spy httpx2.Client to prove construction + teardown.
     sync_closed = []
     real_client_cls = httpx2.Client
 
@@ -158,8 +158,8 @@ def test_agent_lifespan_timeouts_and_retries(monkeypatch):
 
 
 def test_agent_qdrant_client_requests_uncompressed_responses(monkeypatch):
-    """Qdrant answers gzip with a chunked body written after the headers; the
-    agent then waited out ~40 ms delayed-ACK stalls on payload reads. The
+    """Qdrant answers gzip with a chunked body written after the headers, so
+    the agent would wait out ~40 ms delayed-ACK stalls on payload reads. The
     lifespan's client must ask for identity encoding on the wire."""
     import asyncio
     import threading
@@ -221,7 +221,7 @@ def test_agent_qdrant_client_requests_uncompressed_responses(monkeypatch):
 
 
 def test_agent_qdrant_pool_drops_idle_connections_before_the_server_does(monkeypatch):
-    """#1128: Qdrant closes an idle keep-alive connection after ~4.5-5 s.
+    """Qdrant closes an idle keep-alive connection after ~4.5-5 s.
     The lifespan's Qdrant client must expire idle connections first: reused
     within the expiry, never reused after it."""
     import asyncio
@@ -296,7 +296,7 @@ def test_agent_qdrant_pool_drops_idle_connections_before_the_server_does(monkeyp
 
 
 def test_healthz_qdrant_probe_never_reuses_a_pooled_connection(monkeypatch):
-    """#1128: the /readyz probe rides the shared pool, whose expiry stays at
+    """The /readyz probe rides the shared pool, whose expiry stays at
     the 5 s default. It must close its connection after each scrape, so a
     later scrape never reuses one Qdrant may have closed."""
     import threading
@@ -369,7 +369,7 @@ def _keepalive_recorder(host: str):
 
 @pytest.mark.parametrize("host", ["127.0.0.2", "127.0.0.1"])
 def test_ingest_and_eval_qdrant_pool_never_reuses_past_the_expiry(host):
-    """#1131: the sync Qdrant client with qdrant_pool_limits reuses a
+    """The sync Qdrant client with qdrant_pool_limits reuses a
     connection inside QDRANT_CLIENT_KEEPALIVE_EXPIRY_S and never after it.
     127.0.0.2 takes the remote branch; on 127.0.0.1 or localhost,
     qdrant-client's own no-keep-alive choice is preserved."""
@@ -432,7 +432,7 @@ def _qdrant_construction_paths():
 
 @pytest.mark.parametrize("index", range(4), ids=["ingest-writer", "ingest-placement-peer", "eval-chat", "eval-retrieval"])
 def test_every_ingest_and_eval_qdrant_client_gets_the_shared_expiry(monkeypatch, index):
-    """#1131: each construction path hands its client qdrant_pool_limits for
+    """Each construction path hands its client qdrant_pool_limits for
     the URL it dials, so none keeps httpx's 5 s default expiry."""
     import qdrant_client
 
@@ -460,7 +460,7 @@ def test_every_ingest_and_eval_qdrant_client_gets_the_shared_expiry(monkeypatch,
 
 
 def test_no_qdrant_client_in_src_bypasses_the_keepalive_expiry():
-    """#1131 guard: every QdrantClient/AsyncQdrantClient construction in src/
+    """Every QdrantClient/AsyncQdrantClient construction in src/
     passes limits= carrying QDRANT_CLIENT_KEEPALIVE_EXPIRY_S, either through
     qdrant_pool_limits(...) or an httpx2.Limits(keepalive_expiry=...) call."""
     import ast
@@ -498,7 +498,7 @@ def test_no_qdrant_client_in_src_bypasses_the_keepalive_expiry():
 
 
 def test_manifest_version_probe_opens_a_fresh_connection_per_call():
-    """#1131: get_qdrant_version is a one-shot httpx2.get (its own client,
+    """get_qdrant_version is a one-shot httpx2.get (its own client,
     closed after the call), so it never holds a pooled Qdrant connection."""
     from mainframe_rag.manifest import get_qdrant_version
 

@@ -1,4 +1,4 @@
-"""Disposable three-peer Qdrant acceptance fixture (issue #360 Slice B).
+"""Disposable three-peer Qdrant acceptance fixture.
 
 Starts the pinned image as a real three-peer cluster and exercises the
 placement verifier over actual placement: healthy, false-HA configuration,
@@ -204,7 +204,7 @@ def test_real_three_peer_healthy_fixture(
 
 def test_false_ha_configuration_refused(cluster: QdrantCluster, capsys):
     """Three Ready peers with an RF1 corpus and control collection must be
-    rejected against the production tuple (the packet's false-HA case)."""
+    rejected against the production tuple."""
     name = f"ha_false_{uuid.uuid4().hex[:8]}"
     primary = QdrantClient(url=cluster.urls[0], timeout=60)
     try:
@@ -769,7 +769,7 @@ def test_operator_job_publishes_exact_corpus_on_three_peers(cluster, ingest_tree
                             if a.alias_name == alias) == recorded
                 assert (_records(client, recorded), _records(client, recorded + "__completions")) == frozen
             assert not state_path.exists()
-        # Update publication over the distributed live generation (issue #360):
+        # Update publication over the distributed live generation:
         # staging is prepared by an API copy of live, so a changed document
         # publishes a new 6/3/2 generation; the old one is retained untouched.
         _write_source(corpus, "alpha", REPLACEMENT)
@@ -836,7 +836,7 @@ def _as_generation(client: QdrantClient, pair: SeededPair, logical: str, build_i
 def test_snapshot_disposal_lists_and_deletes_per_peer_and_refuses_a_missing_peer(
     cluster: QdrantCluster, capsys
 ):
-    """#1373 PR 1 on three real peers: snapshots are node-local, the listing
+    """On three real peers: snapshots are node-local, the listing
     reads every direct peer, a delete goes through the peer that stores it,
     and one stopped peer refuses the disposal before any delete."""
     import json
@@ -966,7 +966,7 @@ def _sealed_generation(client: QdrantClient, pair: SeededPair, logical: str, bui
 def test_data_disposal_on_three_peers_deletes_every_peers_snapshots_before_the_collection(
     cluster: QdrantCluster, capsys, monkeypatch
 ):
-    """#1373 PR 2 on three real peers: a stopped peer refuses the run before
+    """On three real peers: a stopped peer refuses the run before
     the tombstone with nothing deleted; with every peer up, each peer's
     snapshots of the disposed collection go through that peer before the
     collection does, the collection is then absent on every peer, the
@@ -1077,7 +1077,7 @@ def test_data_disposal_on_three_peers_deletes_every_peers_snapshots_before_the_c
             rc, lines = run(*execute)
             assert rc == 0 and lines[0].startswith("ALREADY RETIRED")
 
-            # Q2 on three peers: the name recreated, no peer lists a snapshot of it.
+            # The name recreated: no peer lists a snapshot of it.
             vectors, sparse = collection_vector_configs(DIM)
             peers[0].create_collection(old, vectors_config=vectors, sparse_vectors_config=sparse,
                                        on_disk_payload=True, shard_number=SHARDS, replication_factor=RF,

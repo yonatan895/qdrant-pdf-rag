@@ -1,4 +1,4 @@
-"""Independent release set + pre-registered absolute acceptance (issue #367).
+"""Independent release set + pre-registered absolute acceptance.
 
 Owns three things and nothing else:
 
@@ -188,8 +188,8 @@ class ReleaseCase(_Strict):
     def _shape(self) -> ReleaseCase:
         if (self.critical_probe is None) != (self.critical_expected_outcome is None):
             raise ValueError("critical_probe and critical_expected_outcome must be declared together")
-        # D2 amended 2026-10-23: author and adjudicator may be the same person;
-        # the second-person check is replaced by a separate, later adjudication pass.
+        # Author and adjudicator may be the same person; independence comes
+        # from a separate, later adjudication pass.
         if date.fromisoformat(self.adjudication.adjudicated_at) <= date.fromisoformat(self.provenance.authored_at):
             raise ValueError("adjudicated_at must be a later day than authored_at (separate adjudication pass)")
         if self.expected_behavior == "answer":
@@ -333,8 +333,8 @@ class Stage(_Strict):
     repeats: int = Field(ge=1)
     statistical_claim: bool
     confidence: float = Field(default=0.95, gt=0.5, lt=1)
-    # Registered reduction of repeated cases to one binary outcome before the Wilson bound
-    # (D-stat 2026-10-23, option B). None keeps the descriptive case-mean behavior.
+    # Registered reduction of repeated cases to one binary outcome before the
+    # Wilson bound. None keeps the descriptive case-mean behavior.
     case_reduction: Literal["majority"] | None = None
     criteria: list[Criterion] = Field(min_length=1)
 

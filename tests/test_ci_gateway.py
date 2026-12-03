@@ -34,12 +34,10 @@ ROOT = Path(__file__).resolve().parents[1]
 
 @pytest.fixture(scope="session")
 def resident_kubectl():
-    """The checker bounds each `kubectl patch --local` decode at 30 s as a hang
-    guard. On a hosted runner the first exec of the image's preinstalled
-    kubectl reads the binary from a cold disk: in each unit shard exactly the
-    first gateway-check call took 2.6-13.8 s and once over 30 s (#1118 A4),
-    while every later call stayed under 1 s. That cold read is not checker
-    behavior, so read the binary through once, outside the guard."""
+    """The checker bounds each `kubectl patch --local` decode at 30 s. On a hosted
+    runner the first exec of the preinstalled kubectl reads a cold disk (seen over
+    30 s; later calls stay under 1 s). That is not checker behavior, so read the
+    binary through once, outside the guard."""
     kubectl = shutil.which("kubectl")
     if kubectl:
         with open(kubectl, "rb") as binary:
@@ -160,8 +158,6 @@ def test_gateway_check_identifies_each_wrong_or_missing_reference(gateway_render
 
 
 def test_gateway_check_names_a_stalled_decoder_apart_from_malformed_input(gateway_rendered, monkeypatch, capsys):
-    """#1118 A4: a decode that exceeds its bound reports that, with a fixed
-    message, instead of the catch-all malformed-input line."""
     spec = importlib.util.spec_from_file_location("check_gateway_rendering_a4",
                                                   ROOT / "scripts/ci/check_gateway_rendering.py")
     module = importlib.util.module_from_spec(spec)
@@ -340,7 +336,6 @@ def test_workflow_has_no_duplicate_mapping_keys():
     *[(case, 'expected-failure') for case in (
         'all', 'chat-upstream', 'chat-malformed', 'chat-truncated',
         'embed-upstream', 'embed-malformed', 'embed-dimension', 'auth')],
-    # A lane must fail unless the fault produced the contract failure and recovery.
     ('all', 'false-success'), ('all', 'unrelated-failure'), ('all', 'state-not-ready'),
     ('auth', 'false-success'),
 ])
@@ -472,10 +467,8 @@ def test_installer_artifact_corruption_stops_before_installation(tmp_path):
 
 
 
-# --------------------------------------------------------------------------
-# Rerank stand-in (issue #815): the CI model stand-in serves both rerank wire
-# legs behind the test gateway. These tests drive the REAL HttpReranker and
-# probe_reranker against it over loopback HTTP, so a stand-in whose wire shape
+# --- rerank stand-in: these tests drive the REAL HttpReranker and probe_reranker
+# against the CI model stand-in over loopback HTTP, so a stand-in whose wire shape
 # the product client cannot read fails here, before a Kind run.
 
 def _start_rerank_mock(tag, fault="healthy"):
@@ -577,8 +570,7 @@ def test_rerank_stand_in_unavailable_exhausts_both_legs_without_echoing_the_requ
 
 
 
-# --- rerank rehearsal scripts (issue #815): the logic that runs in CI is exercised
-# here against scripted stand-ins, so a script bug fails before a Kind run.
+# --- rerank rehearsal scripts, against scripted stand-ins: a script bug fails before a Kind run.
 
 def _load_script(name):
 
@@ -778,10 +770,8 @@ def test_rerank_contracts_search_observation_carries_scores_not_text(monkeypatch
 
 
 def test_rerank_lane_is_the_only_lane_that_enables_rerank(tmp_path):
-    """Issue #815: the operator airgap.env step is the one place a lane's RERANK_*
-    comes from. Run its real shell for every matrix lane: only `rerank` turns the
-    leg on (with the gateway URL and stand-in model); every other lane keeps the
-    rerank-off configuration and its expected results."""
+    """The operator airgap.env step is the one place a lane's RERANK_* comes
+    from; its real shell turns the leg on for the `rerank` lane only."""
 
     workflow = yaml.safe_load((ROOT / ".github/workflows/e2e.yml").read_text())
     job = workflow["jobs"]["kind-live-rehearsal"]

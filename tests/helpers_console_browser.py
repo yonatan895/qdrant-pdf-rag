@@ -1,16 +1,13 @@
-"""Test-only real-browser harness for the operator console (issue #372).
+"""Test-only real-browser harness for the operator console.
 
 Drives an already-installed Chrome for Testing through its matching
-chromedriver over the W3C WebDriver HTTP protocol, using only `httpx`
-(already a dependency). Nothing is downloaded or installed: the runtime is
-located through explicit environment variables or the pre-existing
-selenium-manager cache, and the suite skips (never passes) when none is
-present. Nothing here ships in the production image (ADR-0004: no Node, no
-browser service, no frontend framework in production).
+chromedriver over W3C WebDriver HTTP, using only `httpx`. Nothing is
+downloaded: the runtime comes from environment variables or the existing
+selenium-manager cache, and the suite skips (never passes) without one.
+Nothing here ships in the production image (ADR-0004).
 
 The page under test is the shipped `console.js` served by the real FastAPI
-app on a loopback uvicorn thread; only the LLM and the retrieval function
-are scripted doubles (gateway-shaped streams).
+app on a loopback uvicorn thread; only the LLM and retrieval are scripted.
 """
 
 from __future__ import annotations
@@ -71,10 +68,6 @@ def _free_port() -> int:
         sock.bind(("127.0.0.1", 0))
         return int(sock.getsockname()[1])
 
-
-# ---------------------------------------------------------------------------
-# Scripted retrieval + gateway-shaped LLM + live server
-# ---------------------------------------------------------------------------
 
 CITE = "SA22-0000-00 Synthetic Reference, Chapter 2 > IEA500I, p. 1-6"
 
@@ -244,11 +237,6 @@ class _HermeticQdrant:
         pass
 
 
-# ---------------------------------------------------------------------------
-# Minimal W3C WebDriver client
-# ---------------------------------------------------------------------------
-
-
 class Browser:
     def __init__(self, chrome: str, chromedriver: str, extra_args: tuple[str, ...] = ()) -> None:
         self._tmp = Path(tempfile.mkdtemp(prefix="console-browser-"))
@@ -294,7 +282,6 @@ class Browser:
         self._check(reply)
         self.sid = reply.json()["value"]["sessionId"]
 
-    # -- protocol plumbing -------------------------------------------------
     @staticmethod
     def _check(reply: httpx.Response) -> Any:
         body = reply.json()
@@ -313,7 +300,6 @@ class Browser:
     def cdp(self, cmd: str, **params: Any) -> Any:
         return self._cmd("POST", "/goog/cdp/execute", {"cmd": cmd, "params": params})
 
-    # -- navigation / scripting --------------------------------------------
     def get(self, url: str) -> None:
         self._cmd("POST", "/url", {"url": url})
 
@@ -338,7 +324,7 @@ class Browser:
         raise AssertionError(f"timed out waiting for: {what or condition_js} (last={last!r}; page={self._ui_snapshot()})")
 
     def _ui_snapshot(self) -> Any:
-        """Bounded page state for a timed-out wait (#1118 A4): which tab, its
+        """Bounded page state for a timed-out wait: which tab, its
         visibility, the live status line and each assistant turn's state.
         Synthetic test content only; never asserts."""
         try:
@@ -356,7 +342,6 @@ class Browser:
         """Run `source` in every new document before page scripts (CDP)."""
         self.cdp("Page.addScriptToEvaluateOnNewDocument", source=source)
 
-    # -- elements ------------------------------------------------------------
     def find(self, css: str) -> str:
         value = self._cmd("POST", "/element", {"using": "css selector", "value": css})
         return value[ELEMENT_KEY]
@@ -394,7 +379,6 @@ class Browser:
         )
         self._cmd("DELETE", "/actions")
 
-    # -- windows -------------------------------------------------------------
     def new_tab(self) -> str:
         return self._cmd("POST", "/window/new", {"type": "tab"})["handle"]
 

@@ -1,4 +1,4 @@
-# Executed console browser contracts (#372, #789): the shipped console.js and
+# Executed console browser contracts: the shipped console.js and
 # templates in a real headless Chrome against the real FastAPI console routes
 # with a scripted LLM. Path-allowlisted to the console surface; other paths run
 # nothing. Chrome for Testing and chromedriver are pinned by version and
@@ -16,7 +16,7 @@ on:
       - locks/**
       - .github/workflows/browser.yml
   schedule:
-    - cron: "51 2 * * *" # nightly on main, UTC, off the hour (replaces the path-filtered push run)
+    - cron: "51 2 * * *" # nightly on main, UTC, off the hour
   workflow_dispatch:
 
 permissions:

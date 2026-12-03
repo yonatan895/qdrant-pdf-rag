@@ -5,11 +5,7 @@
   (upstream commit 2026-11-19; installed 2026-11-22).
 - License: verbatim upstream `LICENSE` in `LICENSE.mattpocock-skills`;
   attribution and pin in `NOTICE.mattpocock-skills`.
-- Authority: the maintainer's 2026-10-09 request to add the three highest-ranked
-  skills reviewed in this conversation; baseline was no installed engineering skills.
-  The maintainer's 2026-10-16 request added four more at the same pin; selection
-  and exclusions are recorded in
-  [issue #767](https://github.com/yonatan895/qdrant-pdf-rag/issues/767).
+- Scope: the allowlist below is the approved selection.
 
 ## Selected paths
 

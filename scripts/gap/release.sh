@@ -1,5 +1,5 @@
 #!/bin/sh
-# Gap release pipeline entry point (GH#1207 Rev 2, ADR-0009 §5, Increments 1 and 2).
+# Gap release pipeline entry point (ADR-0009 §5).
 #
 # Runs from the installed signed release workspace on the bastion:
 #   sh scripts/gap/release.sh classify --repo <url> --tag <tag> --base-sha <sha>
@@ -9,9 +9,9 @@
 #   sh scripts/gap/release.sh rehearse-check --rehearsal-workspace <dir> ...
 #   sh scripts/gap/release.sh render-role --template <sign|sign-vault|rehearsal-egress> --param-file <file>
 #
-# Signing NEVER runs in the bastion (Rev 2 D3): there is no `sign` subcommand here.
+# Signing NEVER runs in the bastion: there is no `sign` subcommand here.
 # Use scripts/gap/sign_vault.py on the maintainer workstation or in the ephemeral
-# F9 `sign` pod (docs/runbooks/gap-release.md).
+# `sign` pod (docs/runbooks/gap-release.md).
 
 set -eu
 
@@ -48,8 +48,8 @@ case "${1:-}" in
         exec python3 -I "$RELEASE_PY" --repo-root "$REPO_ROOT" "$@"
         ;;
     pack|assemble|verify)
-        # Enforce the installed-release guard (Rev 2 §3e step 1, I9): only a
-        # verified signed release workspace may pack, assemble, or verify.
+        # The installed-release guard: only a verified signed release
+        # workspace may pack, assemble, or verify.
         # Run in a subshell, from the workspace root (find_manifest reads
         # dist/MANIFEST.txt relative to it), with an empty AIRGAP_ENV so
         # common.sh checks the executing checkout without operator deploy

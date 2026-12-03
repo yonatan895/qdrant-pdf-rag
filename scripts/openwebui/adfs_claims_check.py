@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline AD FS OIDC claims check for the site bastion (#1070).
+"""Offline AD FS OIDC claims check for the site bastion.
 
 Stdlib only; run as ``python3 -I scripts/openwebui/adfs_claims_check.py``.
 It runs the authorization-code flow against the AD FS client registered for
@@ -18,7 +18,7 @@ matched. Tokens, the client secret, other claim values, group names and user
 identity are never printed. Error text from the network, TLS or the server is
 never printed either; every failure is one fixed line.
 
-Access-token mode (``--access-token``, #1075 T0, #1088 item 1) reports on the
+Access-token mode (``--access-token``) reports on the
 ACCESS token of the same token response instead: the token Open WebUI forwards to
 the team-tool gateways. It prints one fixed verdict code (ACCESS_VERDICTS), most
 severe first; ``userinfo_audience`` means AD FS issued the token for
@@ -58,17 +58,12 @@ from typing import Any
 DEFAULT_SCOPES = "openid profile email allatclaims"
 MAX_BODY = 1_000_000
 
-# ID token size (#1070). The chart sets ENABLE_OAUTH_ID_TOKEN_COOKIE=false, so the
-# sign-in callback no longer carries the token as a cookie; before that, the pod's
-# allow-list proxy (nginx default proxy_buffer_size, one 4 KiB page) answered 502
-# once the callback headers passed 4096 bytes. Open WebUI v0.13.4 keeps the token
-# in its database (models/oauth_sessions.py), with no size limit found. The step
-# that still carries the whole token is sign-out: routers/auths.py signout sends
-# the browser to the IdP's end_session_endpoint with it as id_token_hint in the
-# URL. AD FS runs on Windows http.sys, whose request line and headers are limited
-# to 16384 bytes by default (MaxRequestBytes and MaxFieldLength in Microsoft's
-# http.sys registry documentation; not verified here), shared with the IdP's own
-# cookies. Above ID_TOKEN_WARN_BYTES, confirm sign-out on the test client.
+# ID token size. The chart sets ENABLE_OAUTH_ID_TOKEN_COOKIE=false, so sign-in does not
+# pass the token through the allow-list proxy's 4 KiB header buffer. Sign-out still
+# carries it: Open WebUI v0.13.4 (routers/auths.py) sends it as id_token_hint in the
+# end_session_endpoint URL, and AD FS on http.sys limits the request line and headers
+# to 16384 bytes by default (MaxRequestBytes/MaxFieldLength; not verified here),
+# shared with the IdP's own cookies. Above this, confirm sign-out on the test client.
 ID_TOKEN_WARN_BYTES = 8000
 
 # Mirrors scripts/airgap/model_config.py and the chart (values.schema.json,
@@ -91,7 +86,7 @@ REFUSED_ROLE_VALUES = ("*", "signed-in")
 SOCKET_TIMEOUT = 3.0  # per accepted callback connection
 
 
-# Access-token mode (#1075 T0). AD FS issues an access token for this resource
+# Access-token mode. AD FS issues an access token for this resource
 # when the authorize request names no other resource; no gateway accepts it.
 USERINFO_AUDIENCE = "urn:microsoft:userinfo"
 # The gateway library's default algorithm (src/mainframe_rag/mcp/tool_auth.py); ES256

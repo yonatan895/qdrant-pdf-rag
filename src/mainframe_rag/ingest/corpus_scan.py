@@ -3,9 +3,9 @@
 `walk_pdfs` (a rules-version module) is the corpus definition, but it follows
 file symlinks wherever they point and its `rglob` swallows unreadable
 directories. Publication certifies the WHOLE corpus, so the planner (not the
-walker) must refuse both before any byte is parsed (issues #996, #1002,
-#1003). Messages carry corpus-relative paths and fixed text only: never
-absolute paths, exception text or manual content."""
+walker) must refuse both before any byte is parsed. Messages carry
+corpus-relative paths and fixed text only: never absolute paths, exception
+text or manual content."""
 
 from __future__ import annotations
 
@@ -76,7 +76,7 @@ class WalkedFileChangedError(CorpusScanError):
 class ParseScratchError(RuntimeError):
     """The private verified copy could not be written (scratch full, I/O
     error on the scratch side). Fixed text only: no errno string, path or
-    manual text (issue #1058)."""
+    manual text."""
 
     code = "parse_scratch_failed"
 
@@ -85,7 +85,7 @@ class ParseScratchError(RuntimeError):
 
 
 def require_inside_root(path: Path, corpus_root: str | None) -> None:
-    """Worker-side confinement re-check right before parsing (TOCTOU, #996)."""
+    """Worker-side confinement re-check right before parsing (TOCTOU)."""
     if corpus_root and not path.resolve().is_relative_to(Path(corpus_root).resolve()):
         raise WalkedFileMovedError
 
@@ -170,7 +170,7 @@ def _traversal_problems(root: Path) -> list[str]:
             if name.startswith(".") or name in _IGNORED_DIRS:
                 continue
             if (here / name).is_symlink():
-                # Policy (#996): a symlinked directory is never traversed.
+                # Policy: a symlinked directory is never traversed.
                 log.info(
                     json.dumps(
                         {"action": "symlinked_dir_skipped", "path": _rel(here / name, root)}

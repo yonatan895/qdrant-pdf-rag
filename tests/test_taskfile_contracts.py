@@ -1,12 +1,9 @@
-"""Task runner-boundary contracts for issue #402 (D-gate: final Task-only interface).
+"""Task runner-boundary contracts for the Task-only interface.
 
-Exercises the ACTUAL pinned Task binary against the migrated Taskfiles with
+Exercises the ACTUAL pinned Task binary against the Taskfiles with
 inert process-boundary recorders in temporary workspaces. Expectations below
 are hardcoded (independent of the YAML under test); the YAML is the
 implementation, the recorder log is the evidence.
-
-Make/Task parity and historical-pre-402 suites were retired with the Makefile
-shim at the D-gate; the old→new map lives in docs/task-runner.md#inventory.
 
 Needs a provisioned Task binary (scripts/tools/install-task.sh): TASK_BIN,
 then .tools/bin/task, then PATH `task`, with `task --version` matching
@@ -42,11 +39,9 @@ for _line in (REPO / "scripts/tools/task-pin.txt").read_text(encoding="utf-8").s
         PIN_VERSION = _line.split(":", 1)[1].strip().lstrip("v")
 REQUIRE_RUNNER = os.environ.get("TASK_CONTRACTS_REQUIRE_RUNNER") == "1"
 
-# Environment keys the recorders capture per invocation. Deliberately an
-# allowlist (never the whole environment): failure output must not leak
-# unrelated caller configuration, let alone secret-bearing variables.
-# Defined once: the shell-embedded recorders below are generated from this
-# tuple, so the logged set cannot drift between copies.
+# Environment keys the recorders capture: an allowlist, so failure output never
+# leaks unrelated or secret-bearing caller variables. The shell recorders below
+# are generated from this tuple, so the logged set cannot drift between copies.
 LOGGED_ENV_KEYS = ("EMBED_MODE", "VENUE", "PYTHONPATH", "LLM_STREAM", "UI_ENABLED",
                    "ROLE", "MODEL", "SERVED_NAME", "CONTAINER_NAME", "PORT", "BUDGET_PROFILE", "BUDGET_PYTHON",
                    "GATEWAY_PORT", "GATEWAY_PROBE_MAX_TOKENS", "CORPUS_DIR", "LOCAL_INGEST_PROGRESS", "LOCAL_INGEST_REINGEST", "LOCAL_AGENT_PORT", "O2_PORT",
@@ -55,7 +50,6 @@ LOGGED_ENV_KEYS = ("EMBED_MODE", "VENUE", "PYTHONPATH", "LLM_STREAM", "UI_ENABLE
                    "LLM_MAX_MODEL_LEN", "LLM_REASONING_EFFORT_COMPLEX",
                    "OWUI_STATE", "KIND_NAME", "APP_NS")
 
-# Python tuple literal rendered into the shell recorders below.
 _LOGGED_KEYS_LITERAL = "(" + ", ".join(f'"{key}"' for key in LOGGED_ENV_KEYS) + ",)"
 
 RECORDER = """#!/bin/sh
@@ -138,7 +132,7 @@ class TaskContractsTests(unittest.TestCase):
         env = dict(os.environ)
         env.pop("TASK_BIN", None)
         # An exported value overrides a task's `env:` binding, so an ambient
-        # PYTHONPATH (worktree setups) would mask the bound one asserted here (#789).
+        # PYTHONPATH (worktree setups) would mask the bound one asserted here.
         env.pop("PYTHONPATH", None)
         # Mirror the documented session-local setup (install script prints the
         # export): the pinned binary's directory leads PATH so nested
@@ -378,9 +372,8 @@ class TaskContractsTests(unittest.TestCase):
         self.assertIn("absent", proc.stderr)
 
     def test_controlled_runner_refusals_name_their_fix(self):
-        # C7 (#1118): each refusal keeps exit 2 and names the command that
-        # fixes it, for the connected host and the air gap where they differ.
-        # Expected text is literal here, independent of run-task.sh.
+        # Fixes differ for the connected host and the air gap; the expected
+        # text is literal here, independent of run-task.sh.
         task_fix = ("connected fix: sh scripts/tools/install-task.sh; air-gap fix: sh scripts/tools/install-task.sh"
                     " --archive /absolute/path/to/bundle/task_linux_amd64.tar.gz")
         root_hint = "run-task: run the fix from the checkout root, then retry"
@@ -545,10 +538,7 @@ class TaskContractsTests(unittest.TestCase):
                 (self.root / "cleaned").unlink()
 
     def test_verification_fails_closed_without_venv(self):
-        # Named failure-before-effects matrix consolidating the former
-        # per-task duplicate and the tool-env duplicate: every verification
-        # entry refuses a missing interpreter before effects, never installs,
-        # and logs no invocation — in a plain and a workspace-bin environment.
+        # Refused before any effect: no install and no logged invocation.
         self.recorder_env = {"RECORDER_LOG": str(self.log), "RECORDER_TAG": "x",
                              "RECORDER_EXIT": "0"}
         for task_name in ("qa:lint", "qa:typecheck", "qa:unit", "qa:deps"):
@@ -605,9 +595,8 @@ class TaskContractsTests(unittest.TestCase):
         self.assertFalse((self.root / "PWNED").exists())
 
     def test_check_runs_lint_typecheck_unit_in_order(self):
-        # Happens-before/failure-stop relation per #508: the three stages run
-        # in order with their pinned scope. Repeated prerequisite invocations
-        # are not pinned here; gating is proven by the failure-stop tests.
+        # Gating is proven by the failure-stop tests; repeated prerequisite
+        # invocations are not pinned here.
         self.make_recorder(self.root / ".venv/bin/python")
         proc = self.run_task("qa:check", extra_env=self.recorder_env)
         self.assertEqual(proc.returncode, 0, proc.stdout)
@@ -638,9 +627,8 @@ class TaskContractsTests(unittest.TestCase):
         return commands
 
     def test_lint_and_typecheck_cover_exactly_ci_lint_scope(self):
-        # C4 (#1118): a local green must mean CI's lint lane is green too. The
-        # expectation is CI's own command list, so a scope change on either
-        # side without the other fails here.
+        # The expectation is CI's own command list, so a scope change on one
+        # side only fails here.
         self.make_recorder(self.root / ".venv/bin/python")
         local = []
         for task_name in ("qa:lint", "qa:typecheck"):
@@ -751,7 +739,7 @@ class TaskContractsTests(unittest.TestCase):
         self.assertEqual(self.tool_calls("helm"), [], "helm must not run before chart verification")
 
     def test_app_chart_lint_and_render_use_the_fake_open_webui_site_inputs(self):
-        # #1118 B2: the bare defaults fail closed (Open WebUI is default-on), so
+        # The bare defaults fail closed (Open WebUI is default-on), so
         # both tasks pass the documented fake site inputs; nothing else changes.
         self.make_tool_recorder("helm")
         self.make_venv_fake()
@@ -779,7 +767,6 @@ class TaskContractsTests(unittest.TestCase):
                     "build", "-f", "images/openwebui/Containerfile", "-t", tag, "images/openwebui"]])
 
     def test_openwebui_dev_tasks_dispatch_to_their_owner_scripts(self):
-        # #1107 tasks; KIND_NAME/APP_NS/OWUI_STATE from the Task CLI reach the scripts.
         self.recorder_env = {"RECORDER_LOG": str(self.log), "RECORDER_TAG": "x", "RECORDER_EXIT": "0"}
         self.make_script_recorder("openwebui/dev.sh")
         self.make_script_recorder("openwebui/acceptance.sh")
@@ -911,7 +898,7 @@ class TaskContractsTests(unittest.TestCase):
         self.make_venv_fake()
         env = self.tool_env()
         # Neither a CLI nor an ambient VENUE=dev can override holdout's
-        # VENUE=rc (TR433-F1); the Python owner is the only delegate.
+        # VENUE=rc; the Python owner is the only delegate.
         for args, ambient in ((("VENUE=dev",), {}), ((), {"VENUE": "dev"}),
                               (("VENUE=dev",), {"VENUE": "dev"})):
             with self.subTest(args=args, ambient=ambient):
@@ -1071,7 +1058,7 @@ class TaskContractsTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout)
         calls = self.calls()
         self.assertEqual(calls[0]["argv"], ["scripts/query_demo.py", "--embed-mode", "hash"])
-        # #777: the local 8 GB lane budget reaches the tool unless a window is declared.
+        # The local 8 GB lane budget reaches the tool unless a window is declared.
         self.assertEnvSubset(calls[0], {"PYTHONPATH": ".", "EMBED_MODE": "hash",
                                         "LLM_MAX_MODEL_LEN": "4096", "LLM_REASONING_EFFORT_COMPLEX": "high"})
         self.reset_log()
@@ -1088,8 +1075,7 @@ class TaskContractsTests(unittest.TestCase):
         self.make_venv_fake()
         self.make_script_recorder("run_local_vllm.sh")
         env = self.tool_env()
-        # Defaults, the direct CLI form and ambient values; CLI wins a conflict
-        # on MODEL/PORT (TR434-F2).
+        # CLI wins a conflict on MODEL/PORT.
         for task, args, ambient, expected in (
             ("local:llm", (), {}, {"ROLE": "reasoning"}),
             ("local:llm", ("MODEL=approved-local-model", "PORT=8100", "GPU_MEM=0.7",
@@ -1165,7 +1151,7 @@ class TaskContractsTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout)
         self.assertEqual([c["argv"] for c in self.tool_calls("docker")], [["stop", "qdrant-sim"]])
         self.reset_log()
-        # Conflicting ambient vs CLI: CLI wins over ambient SIM_CONTAINER (TR434-F1)
+        # CLI beats ambient.
         proc = self.run_task("local:qdrant:down", "SIM_CONTAINER=requested-sim",
                              extra_env=dict(env, SIM_CONTAINER="ambient-sim"))
         self.assertEqual(proc.returncode, 0, proc.stdout)
@@ -1179,7 +1165,7 @@ class TaskContractsTests(unittest.TestCase):
         self.assertIn("requested-sim", docker[1])
         self.assertIn("127.0.0.1:6334:6333", docker[1])
         self.reset_log()
-        # Explicit empty fails closed (TR434-F1)
+        # Explicit empty fails closed
         proc = self.run_task("local:qdrant:up", "SIM_CONTAINER=", extra_env=env)
         self.assertNotEqual(proc.returncode, 0)
 
@@ -1194,8 +1180,6 @@ class TaskContractsTests(unittest.TestCase):
              {"CORPUS_DIR": "/data", "GATEWAY_PORT": "4001", "GATEWAY_PROBE_MAX_TOKENS": "512",
               "LOCAL_INGEST_PROGRESS": "/private state/inventory.jsonl",
               "LOCAL_AGENT_PORT": None, "O2_PORT": None, "LOCAL_STACK_DRYRUN": None}),
-            # Direct CLI and ambient LOCAL_STACK_DRYRUN both reach the script;
-            # a conflicting CLI value wins (TR434-F2).
             (("LOCAL_STACK_DRYRUN=1",), {}, {"LOCAL_STACK_DRYRUN": "1"}),
             ((), {"LOCAL_STACK_DRYRUN": "1"}, {"LOCAL_STACK_DRYRUN": "1"}),
             (("LOCAL_STACK_DRYRUN=0",), {"LOCAL_STACK_DRYRUN": "1"}, {"LOCAL_STACK_DRYRUN": "0"}),
@@ -1225,7 +1209,7 @@ class TaskContractsTests(unittest.TestCase):
         self.assertNotIn("/old/inventory.jsonl", proc.stdout)
 
     def test_stack_forwards_reingest_only_when_selected(self):
-        # Issue #737: the contract's resume remedy reaches the supervisor only
+        # The contract's resume remedy reaches the supervisor only
         # as an explicit choice; an explicit empty value disarms an ambient one.
         self.make_venv_fake()
         self.make_script_recorder("run_local_stack.sh")
@@ -1248,7 +1232,6 @@ class TaskContractsTests(unittest.TestCase):
         self.assertNotIn("--reingest", proc.stdout)
 
     def test_qdrant_forward_bridges_explicit_inputs_and_requires_a_namespace(self):
-        # Issue #751: one supervised loopback forward; values travel as argv.
         self.make_venv_fake()
         proc = self.run_task("local:qdrant:forward", extra_env=self.recorder_env)
         self.assertNotEqual(proc.returncode, 0)
@@ -1338,11 +1321,9 @@ class TaskContractsTests(unittest.TestCase):
             self.assertIsNone(re.search(rf"\b{name}\b", airgap), name)
 
     def test_every_example_key_crosses_the_task_cli_and_beats_the_file(self):
-        """#1118 B1: each airgap.env.example key (plus the retired keys, which
-        must reach their refusal) arrives through every operator stage from the
-        Task CLI, and an ambient value beats the file through the real common.sh
-        snapshot. A new example key that misses OPERATOR_ENV_KEYS or the Task
-        bridge fails here instead of being silently dropped or file-won."""
+        """Each airgap.env.example key (and each retired key, to its refusal)
+        reaches every operator stage from the Task CLI, and an ambient value
+        beats the file through the real common.sh snapshot."""
         from scripts.airgap.model_config import RETIRED_KEYS
 
         keys = sorted(self.example_operator_keys())
@@ -1380,9 +1361,7 @@ class TaskContractsTests(unittest.TestCase):
                     self.assertFalse((self.root / "SENTINEL").exists())
 
     def test_task_cli_forwards_the_retired_keys_to_their_refusal(self):
-        """#1070 review B1, #1118 B1: `run-task airgap:validate OPENSHIFT_NAMESPACE=x`
-        reaches common.sh's retired-key refusal instead of being dropped: the
-        stage refuses with the fixed migration text, never the value."""
+        """The stage refuses with the fixed migration text, never the value."""
         from scripts.airgap.model_config import RETIRED_KEYS
 
         self.make_airgap_fixtures({})
@@ -1432,7 +1411,6 @@ class TaskContractsTests(unittest.TestCase):
                       AIRGAP_DRYRUN="0", UI_ENABLED="false")
         ambient = {key: f"ambient {key}" for key in keys}
         # Exercise the public stages, not the number/indentation of YAML maps.
-        # Existing precedence cases below separately exercise real common.sh.
         for stage in ("pack", "load", "deploy", "ingest", "smoke", "validate", "pipeline"):
             script = self.root / "scripts/airgap" / f"{stage}.sh"
             script.write_text(
@@ -1453,7 +1431,6 @@ class TaskContractsTests(unittest.TestCase):
                     self.assertFalse((self.root / "SENTINEL").exists())
 
     def test_operator_precedence_three_way_conflict(self):
-        # Three conflicting values: ambient env, CLI, and env file (TR435-F1)
         # CLI wins over ambient and file; ambient wins over file.
         self.recorder_env = {"RECORDER_LOG": str(self.log), "RECORDER_TAG": "x", "RECORDER_EXIT": "0"}
         self.make_airgap_fixtures({"INTERNAL_REGISTRY": "file-reg", "NAMESPACE": "file-ns", "CORPUS_PVC": "file-pvc"})
@@ -1467,18 +1444,13 @@ class TaskContractsTests(unittest.TestCase):
         self.assertEqual(resolved["CORPUS_PVC"], "file-pvc", "file applies when CLI and ambient unset")
 
     def test_airgap_env_selector_cli_and_ambient_precedence(self):
-        # TR435-F2: AIRGAP_ENV selector directs common.sh to source the chosen file
         self.recorder_env = {"RECORDER_LOG": str(self.log), "RECORDER_TAG": "x", "RECORDER_EXIT": "0"}
-        # Default airgap.env
         self.make_airgap_fixtures({"INTERNAL_REGISTRY": "default-file-reg", "NAMESPACE": "default-file-ns"})
-        # Custom file
         custom_env = self.root / "custom.env"
         custom_env.write_text("INTERNAL_REGISTRY=custom-file-reg\nNAMESPACE=custom-file-ns\n", encoding="utf-8")
-        # Ambient env file
         ambient_env = self.root / "ambient.env"
         ambient_env.write_text("INTERNAL_REGISTRY=ambient-file-reg\nNAMESPACE=ambient-file-ns\n", encoding="utf-8")
         self.make_airgap_stage_double("deploy.sh")
-        # CLI selector overrides ambient selector and default airgap.env
         proc = self.run_task("airgap:deploy", f"AIRGAP_ENV={custom_env}",
                              extra_env=dict(self.tool_env(), AIRGAP_ENV=str(ambient_env)))
         self.assertEqual(proc.returncode, 0, proc.stdout)
@@ -1486,7 +1458,6 @@ class TaskContractsTests(unittest.TestCase):
         self.assertEqual(resolved["INTERNAL_REGISTRY"], "custom-file-reg")
         self.assertEqual(resolved["NAMESPACE"], "custom-file-ns")
         self.reset_log()
-        # Ambient selector applies when CLI selector unset
         proc = self.run_task("airgap:deploy",
                              extra_env=dict(self.tool_env(), AIRGAP_ENV=str(ambient_env)))
         self.assertEqual(proc.returncode, 0, proc.stdout)
@@ -1495,9 +1466,8 @@ class TaskContractsTests(unittest.TestCase):
         self.assertEqual(resolved["NAMESPACE"], "ambient-file-ns")
 
     def test_airgap_env_missing_file_fails_task_invocation(self):
-        # Issue #478: Task invocation parses through the same shipped
-        # common.sh, so a missing selection refuses identically and the
-        # stage double (recorder) is never reached — zero mutations.
+        # The Task path sources the same common.sh: a missing selection refuses
+        # before the stage double is reached.
         self.recorder_env = {"RECORDER_LOG": str(self.log), "RECORDER_TAG": "x", "RECORDER_EXIT": "0"}
         self.make_airgap_fixtures({"INTERNAL_REGISTRY": "default-file-reg", "NAMESPACE": "default-file-ns"})
         self.make_airgap_stage_double("deploy.sh")
@@ -1515,7 +1485,7 @@ class TaskContractsTests(unittest.TestCase):
         self.make_airgap_fixtures({"INTERNAL_REGISTRY": "file-reg"})
         self.make_airgap_stage_double("pipeline.sh")
         # An ambient opt-out (CI job environments set one) does not turn the
-        # default-on front end off in the fixed dry-run (#1118 B2).
+        # default-on front end off in the fixed dry-run.
         proc = self.run_task("airgap:dryrun", "INTERNAL_REGISTRY=evil-reg", "OPENWEBUI_HOST=evil.example",
                              extra_env=dict(self.tool_env(), OPENWEBUI_ENABLED="false"))
         self.assertEqual(proc.returncode, 0, proc.stdout)
@@ -1542,9 +1512,8 @@ class TaskContractsTests(unittest.TestCase):
         self.assertEqual(resolved["ROUTE_DESTINATION_CA_FILE"], "charts/mainframe-rag/ci/openwebui-route-ca.pem")
 
     def test_dev_setup_completion_stamp(self):
-        # dev:setup requires both .venv/bin/python AND .venv/.setup-complete.
-        # If .venv/bin/python exists but .setup-complete is missing (simulated failed pip install),
-        # dev:setup must NOT skip; it must re-run cmds.
+        # Up to date needs both .venv/bin/python and .venv/.setup-complete: an
+        # interpreter without the stamp (a failed install) must re-run.
         self.recorder_env = {"RECORDER_LOG": str(self.log), "RECORDER_TAG": "x", "RECORDER_EXIT": "0"}
         self.make_tool_recorder("fake-pip")
         py_path = self.root / "bin/fakepy"
@@ -1560,17 +1529,14 @@ class TaskContractsTests(unittest.TestCase):
             encoding="utf-8")
         py_path.chmod(0o755)
 
-        # 1. First run: status fails, cmds run, stamp is created
         proc = self.run_task("dev:setup", "PY=fakepy", extra_env=self.tool_env())
         self.assertEqual(proc.returncode, 0, proc.stdout)
         self.assertTrue((self.root / ".venv/.setup-complete").is_file(), "stamp must be written on success")
 
-        # 2. Status passes when stamp exists (up-to-date)
         proc = self.run_task("dev:setup", "PY=fakepy", extra_env=self.tool_env())
         self.assertEqual(proc.returncode, 0, proc.stdout)
         self.assertIn('Task "dev:setup" is up to date', proc.stdout)
 
-        # 3. If stamp is removed while interpreter exists (partial setup), status fails and it re-runs
         (self.root / ".venv/.setup-complete").unlink()
         proc = self.run_task("dev:setup", "PY=fakepy", extra_env=self.tool_env())
         self.assertEqual(proc.returncode, 0, proc.stdout)

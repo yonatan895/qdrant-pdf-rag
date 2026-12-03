@@ -1,4 +1,4 @@
-"""The shells the two-shell job-step proofs collect (GH#1118 C2).
+"""The shells the two-shell job-step proofs collect.
 
 GitLab's runner runs job scripts with bash, and the kit image's `sh` is bash in
 POSIX mode; GitHub's and Debian's `sh` is dash. bash is always collected. dash

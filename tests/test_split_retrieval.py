@@ -1,4 +1,4 @@
-"""Retrieval wiring for multi-path splitting (issue #214).
+"""Retrieval wiring for multi-path splitting.
 
 Hermetic: paired fake embedder + fake Qdrant branch per leg on the embedded
 marker, so each leg provably retrieves a different entity's docs. No live
@@ -157,7 +157,6 @@ def test_split_legs_share_original_filter():
 
 
 def test_split_legs_each_send_the_dense_search_params():
-    """#842: every split leg's dense request carries the pin."""
     fake = SplitAwareFakeQdrant()
     search(fake, SplitAwareEmbedder(), "coll", COMPARATIVE_QUERY,
            settings=_split_settings(dense_hnsw_ef=96, dense_quant_rescore=True,
@@ -205,9 +204,9 @@ def _hit(chunk_id: str, doc_id: str, score: float) -> Any:
 
 
 def test_max_fusion_prefers_focused_rank1_over_shared_noise():
-    """CMP-14 mechanism pin: shared-context noise ranking mid (#3) in both
-    legs must not outscore an entity-focused rank-1 (RRF-sum scored the
-    noise 0.2+0.2=0.4 past focused 0.33s and flipped holdout r@1)."""
+    """Shared-context noise ranked mid (rank 3) in both legs must not
+    outscore an entity-focused rank-1 (an RRF sum would score the noise
+    0.2+0.2=0.4 past a focused 0.33)."""
     leg1 = [_hit("focusA", "A", 0.9), _hit("x", "X", 0.5), _hit("noise", "N", 0.4)]
     leg2 = [_hit("focusB", "B", 0.9), _hit("y", "Y", 0.5), _hit("noise", "N", 0.4)]
     merged = max_split_hits([leg1, leg2], k=2, limit=4)
@@ -235,15 +234,15 @@ def _chunks(doc_id: str, n: int) -> list[Any]:
 
 
 def test_comparative_merge_gives_each_side_its_next_distinct_document():
-    """#825 (dev CMP-06 shape): a side's second document sits past rank 8 by
-    chunks because both sides lead with many chunks of one manual. Chunk-level
-    max merging interleaves those chunks and the caps fill the 8 slots without
-    it; the document merge alternates the sides' distinct documents first."""
+    """Dev CMP-06 shape: a side's second document sits past rank 8 by chunks
+    because both sides lead with many chunks of one manual. Chunk-level max
+    merging interleaves those chunks and the caps fill the 8 slots without it;
+    the document merge alternates the sides' distinct documents first."""
     from mainframe_rag.retrieve.query import diversify_hits, interleave_split_hits
 
     side1 = _chunks("A", 4) + _chunks("G", 4) + _chunks("X", 1)
     side2 = _chunks("B", 8) + _chunks("C", 1)
-    # Control: today's chunk-level merge loses C from the final 8.
+    # Control: the chunk-level merge loses C from the final 8.
     before = diversify_hits(max_split_hits([side1, side2], k=2, limit=24), limit=8)
     assert "C" not in {h.doc_id for h in before}
 
@@ -277,8 +276,9 @@ def test_comparative_merge_skips_documents_already_shown():
 
 
 def test_comparative_merge_keeps_shared_noise_below_focused_documents():
-    """The CMP-14 pin holds for the document merge: a mid-rank document both
-    sides share stays behind each side's focused documents."""
+    """Focused documents beat shared noise in the document merge too: a
+    mid-rank document both sides share stays behind each side's focused
+    documents."""
     from mainframe_rag.retrieve.query import interleave_split_hits
 
     side1 = [_hit("focusA", "A", 0.9), _hit("x", "X", 0.5), _hit("noise", "N", 0.4)]
@@ -329,7 +329,6 @@ def test_merge_diagnostic_weights_favor_symptom_leg():
     assert [h.chunk_id for h in merged] == ["x", "y"]
     assert merged[0].doc_id == "A"
     assert [h.chunk_id for h in merge_split_hits([[], [_hit("b1", "B", 0.9)]], (1.0, 1.0), k=2, limit=2)] == ["b1"]
-    # The limit holds.
     assert len(merge_split_hits(
         [[_hit("a1", "A", 0.9), _hit("a2", "A", 0.8)], [_hit("b1", "B", 0.9)]], (1.0, 1.0), k=2, limit=2
     )) == 2

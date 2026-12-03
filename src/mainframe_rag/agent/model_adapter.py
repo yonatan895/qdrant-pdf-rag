@@ -28,7 +28,7 @@ class ModelAdapter:
         self._client = client
 
     def _cap(self, max_tokens: int | None) -> dict[str, int]:
-        """Forward the output cap (#777) only to clients that declare it."""
+        """Forward the output cap only to clients that declare it."""
         if max_tokens is None or getattr(self._client, "supports_max_tokens", False) is not True:
             return {}
         return {"max_tokens": max_tokens}

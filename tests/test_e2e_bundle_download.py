@@ -1,4 +1,4 @@
-"""Execute the workflow's sneakernet-bundle check with a hermetic `gh` double (#1118).
+"""Execute the workflow's sneakernet-bundle check with a hermetic `gh` double.
 
 actions/download-artifact has gone green with no file. The step after each
 bundle download must re-download only absent files, a bounded number of times,

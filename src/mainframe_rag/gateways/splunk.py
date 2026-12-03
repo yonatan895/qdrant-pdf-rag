@@ -1,34 +1,28 @@
-"""Read-only Splunk gateway over the site's Splunk MCP Server (#1077, ADR-0015).
+"""Read-only Splunk gateway over the site's Splunk MCP Server (ADR-0015).
 
-An MCP server on the agent image, run as `python -m mainframe_rag.gateways.splunk`.
-Its tools are the site's search templates: one tool per template, with typed
-parameters. The model never writes SPL. The gateway composes each search
-(index clause, time bounds, row cap and the TD5 attribution comment), then runs
-it through the Splunk MCP Server's run-query tool (`splunk_run_query` by
-default) with one encrypted MCP token (ADR-0010 TD7, E1). It never writes:
+An MCP server run as `python -m mainframe_rag.gateways.splunk`. Each tool is one
+site search template with typed parameters; the model never writes SPL. The
+gateway composes each search (index clause, time bounds, row cap, attribution
+comment) and runs it through the server's run-query tool with one encrypted
+MCP token. It never writes:
 
-- `SplunkMcpClient` is a small MCP client (Streamable HTTP, protocol
-  2025-06-18 or 2025-03-26) over `UpstreamClient` with POST alone allowed, no
-  redirects, no proxy environment, a byte cap and the configured origin only;
-  it calls one tool, the configured run-query tool, and nothing else;
+- `SplunkMcpClient` speaks Streamable HTTP (protocol 2025-06-18 or 2025-03-26)
+  over `UpstreamClient`: POST only, no redirects or proxy environment, a byte
+  cap, the configured origin only; it calls only the configured run-query and
+  macro-source tools;
 - template parameters are rejected, never escaped: each type admits a small
   character set with no quote, backslash, pipe, bracket, backtick, equals
-  sign, space or control character, and string values sit only inside the
-  double quotes the template wrote, or are passed bare as an allowlisted
-  macro's argument, whose definition must quote them (ADR-0015 D9);
-- templates are checked when the configuration loads (placeholders, index
-  references, time modifiers, subsearches, comments, macros outside
-  `allowed_macros` and commands that write or read outside the composed index
-  clause are refused);
-- at start-up `check_backend` initializes a session, checks the negotiated
-  protocol version and that the run-query tool takes the configured
-  arguments, reads and checks the definitions of the macros templates call
-  (ADR-0015 D9), and refuses to serve otherwise.
+  sign, space or control character; string values sit only inside the
+  template's double quotes or bare as an allowlisted macro's argument, whose
+  definition must quote them;
+- templates are linted when the configuration loads (`lint_search`);
+- at start-up `check_backend` checks the negotiated protocol, the run-query
+  tool's arguments and the definitions of the macros templates call, and
+  refuses to serve otherwise.
 
-Callers authenticate in one of two modes (`SPLUNK_AUTH_MODE`): `oidc` (the
-default, ADR-0010's caller verification with a single-audience token, fixed
-here) or `bearer` (ADR-0015's named exception B2, approved by the maintainer
-on 2026-11-25). Contract: docs/team-tools.md#splunk-gateway.
+Callers authenticate per `SPLUNK_AUTH_MODE`: `oidc` (default, a
+single-audience token) or `bearer` (the named exception of ADR-0015 D7).
+Contract: docs/team-tools.md#splunk-gateway.
 """
 
 from __future__ import annotations
@@ -72,28 +66,24 @@ TOKEN_ENV: Final = "SPLUNK_MCP_TOKEN"
 AUTH_MODES: Final = ("oidc", "bearer")
 CLIENT_INFO: Final = {"name": "mainframe-rag-splunk-gateway", "version": "0.1.0"}
 
-# MCP versions this client speaks. It asks for the first; the server's answer
-# must be one of these (2025-11-25 lets a server close an event stream before
-# its response and expects a GET resume; 2026-07-28 drops initialize and
-# sessions: neither is implemented, so neither is accepted).
+# MCP versions this client speaks; it asks for the first. Not accepted:
+# 2025-11-25 (a server may close an event stream before its response and
+# expect a GET resume) and 2026-07-28 (no initialize or sessions).
 CLIENT_PROTOCOL: Final = "2025-06-18"
 SUPPORTED_PROTOCOLS: Final = ("2025-06-18", "2025-03-26")
 MAX_TOOL_PAGES: Final = 10
 # Splunk's run-query tool fails a search that returns more than 1000 events.
 SPLUNK_MAX_EVENTS: Final = 1000
 
-# Splunk's run-query tool fails a search that runs past one minute: the tool
-# deadline sits just above the backend timeout (below 60 s), so the gateway
-# answers with its own fixed code first. Every search runs as the one token
-# user, so Splunk's per-user concurrent-search quota (`srchJobsQuota`, 3 by
-# default) covers all callers together: the gateway-wide caps default to 3
-# in flight and 60 a minute in both modes (ADR-0015 D10; per pod).
+# Splunk's run-query tool fails a search that runs past one minute, so the
+# tool deadline sits just above the backend timeout (below 60 s) and the
+# gateway answers with its own code first. Every search runs as the one token
+# user, whose concurrent-search quota (`srchJobsQuota`, 3 by default) covers
+# all callers: gateway-wide 3 in flight and 60 a minute per pod (ADR-0015 D10).
 LIMIT_DEFAULTS: Final = {"tool_timeout_s": 60.0, "max_concurrent_total": 3, "rate_per_minute_total": 60}
 # Bearer mode: every Open WebUI user is the one caller `service:openwebui`, so
-# the per-caller limits are instance-wide. Three searches in flight (Splunk's
-# default per-role concurrent-search quota, `srchJobsQuota` in authorize.conf;
-# the token user's role at the site may differ) and 60 a minute, unless the
-# configuration sets them (ADR-0015 D7, B2 approved 2026-11-25).
+# the per-caller limits are instance-wide, sized to the same quota (the site
+# role's may differ); the configuration may override them.
 BEARER_LIMIT_DEFAULTS: Final = {"max_concurrent_per_user": 3, "rate_per_minute": 60}
 
 _IDENTIFIER_RE: Final = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
@@ -116,13 +106,12 @@ BUILTIN_PARAMS: Final = ("earliest", "latest", "rows")
 PARAM_TYPES: Final = ("identifier", "enum", "integer", "index")
 RESULT_SOURCES: Final = ("auto", "structured", "text_json", "text")
 
-# Template lint (ADR-0015 D3). The gateway alone writes the index clause and
-# the time bounds, so a template may not name them (any case or spacing, with
-# =, !=, <, >, :: or IN; quotes are ignored for this check, so a quoted name
-# is caught too). Brackets (subsearches, which search outside the composed
-# index clause), backticks other than allowlisted macro calls (D9) and these
-# commands are refused. This is a lint over operator-authored text; the token user's role
-# is the boundary.
+# Template lint (ADR-0015 D3). Only the gateway writes the index clause and
+# time bounds, so a template may not name them (any case or spacing, with =,
+# !=, <, >, :: or IN; quotes ignored, so a quoted name is caught too).
+# Subsearch brackets, backticks other than allowlisted macro calls and the
+# commands below are refused. A lint over operator-authored text; the token
+# user's role is the boundary.
 _TIME_OR_INDEX_RE: Final = re.compile(
     r"(?i)(?<![A-Za-z0-9_.])(?:index|earliest|latest|_index_earliest|_index_latest"
     r"|starttime|endtime|starttimeu|endtimeu|timeformat|searchtimespan[a-z]*"
@@ -376,10 +365,8 @@ def _first_unquoted_pipe(text: str, mask: Sequence[bool]) -> int:
 def lint_search(
     text: str, params: Mapping[str, Param], where: str, allowed_macros: Sequence[str] = ()
 ) -> tuple[set[str], tuple[MacroCall, ...]]:
-    """Check one template's SPL (ADR-0015 D3, D9). Returns the parameter
-    names it uses and its macro calls.
-    Messages name the template's position, parameter and macro names, never
-    the SPL."""
+    """Check one template's SPL; return the parameter names it uses and its
+    macro calls. Messages name positions, parameters and macros, never the SPL."""
     if not isinstance(text, str) or len(text) > 4096 or not _TEMPLATE_CHARS_RE.fullmatch(text):
         raise GatewayConfigError(f"{where} must be printable ASCII of at most 4096 characters")
     mask = _quoted_mask(text, where)
@@ -595,12 +582,11 @@ def template_from_doc(
 
 @dataclass(frozen=True)
 class MacroSource:
-    """Where the start-up macro check reads macro definitions (ADR-0015 D9):
-    a knowledge-object tool called once with `type_argument` = `type_value`
-    and the constant `extra_arguments`; its rows are found like run-query
-    rows, and each row's name, definition, argument list and eval flag at
-    the given key paths. Argument names and the row shape are unconfirmed,
-    so every part is configurable (the site probe shows the tool's schema)."""
+    """Where the start-up macro check reads definitions (ADR-0015 D9): one
+    knowledge-object tool call with `type_argument` = `type_value` plus
+    `extra_arguments`; rows are found like run-query rows, each row's fields
+    at the given key paths. All configurable: the tool's argument names and
+    row shape are unconfirmed (the site probe shows its schema)."""
 
     tool_name: str = "splunk_get_knowledge_objects"
     type_argument: str = "type"
@@ -822,10 +808,10 @@ def check_token(token: str) -> None:
 def compose_spl(
     backend: SplunkBackend, template: Template, args: Mapping[str, Any], ctx: ToolContext
 ) -> tuple[str, int]:
-    """The search one call runs, and its row cap: the index clause and time
-    bounds, the template's search terms in parentheses and the rest of its
-    pipeline with each value in place, `| head <rows>`, and the TD5 comment. Every value is checked again here (the runtime checked the
-    schema first): a value outside its type is refused, never escaped."""
+    """The search one call runs and its row cap: index clause, time bounds,
+    parenthesised search terms, the rest of the pipeline, `| head <rows>` and
+    the attribution comment. Every value is re-checked here: a value outside
+    its type is refused, never escaped."""
     values: dict[str, str] = {}
     for param in template.params:
         raw = args.get(param.name, param.default)
@@ -853,8 +839,8 @@ def compose_spl(
         _PLACEHOLDER_RE.sub(lambda m: values[m.group(1)], part).strip()
         for part in split_terms(template.search)
     )
-    # An index-defining macro (index_from_macro) supplies the index clause:
-    # the start-up macro check proved its indexes are allowed (ADR-0015 D9).
+    # With index_from_macro the macro supplies the index clause; the start-up
+    # macro check proved its indexes are allowed.
     clause = " OR ".join(f'index="{index}"' for index in indexes)
     if len(indexes) > 1:
         clause = f"({clause})"
@@ -873,7 +859,7 @@ def compose_spl(
 
 
 def attribution_comment(sub_hash: str, request_id: str) -> str:
-    """TD5: the caller's hash and the request id as an SPL inline comment."""
+    """The caller's hash and the request id as an SPL inline comment (ADR-0010 TD5)."""
     if not _HEX16_RE.fullmatch(sub_hash) or not _HEX32_RE.fullmatch(request_id):
         raise ValueError("attribution values are fixed-format hex")  # programming error
     return f"```mfr sub_hash={sub_hash} req={request_id}```"
@@ -898,11 +884,10 @@ def _is_response_to(item: object, msg_id: int) -> bool:
 
 
 class ResponseReader:
-    """Finds the response to one request in a JSON body or an SSE stream,
-    fed chunk by chunk (`UpstreamClient.request_until`): it tells the client
-    to stop reading as soon as the response arrived, so a stream the server
-    keeps open does not hold the call. Server requests and notifications on
-    the stream are skipped."""
+    """Finds the response to one request in a JSON body or an SSE stream fed
+    chunk by chunk (`UpstreamClient.request_until`), stopping the read once it
+    arrived so a stream the server keeps open does not hold the call. Server
+    requests and notifications are skipped."""
 
     def __init__(self, msg_id: int) -> None:
         self.msg_id = msg_id
@@ -1222,13 +1207,11 @@ def tool_check(backend: SplunkBackend, tools: Sequence[Mapping[str, Any]]) -> st
 # --- macros (ADR-0015 D9) ----------------------------------------------------------------
 
 MAX_MACRO_DEPTH: Final = 5
-# What a non-integer parameter placeholder stands for while a definition is
-# checked: an identifier no index allowlist holds, so an index that comes
-# from a parameter is refused, and one that must stay inside double quotes
-# (a caller's value placed bare could be an operator, a field name, an index
-# term or a command). Integer parameters stand as `_INT_MARKER`: a value that
-# may sit bare (`head $n$`) but, being in no allowlist, refuses an index
-# name built from a parameter (`index=app$n$`).
+# Placeholder stand-ins while a definition is checked. A non-integer one is an
+# identifier no index allowlist holds, so an index taken from it is refused,
+# and it must stay inside double quotes (a bare caller value could be an
+# operator, field, index term or command). An integer may sit bare
+# (`head $n$`) but still refuses an index built from it (`index=app$n$`).
 _PARAM_MARKER: Final = "mfrparamvalue"
 _INT_MARKER: Final = "4242mfrint"
 _TIME_TERM_RE: Final = re.compile(
@@ -1646,9 +1629,9 @@ class BackendReport:
 
 
 async def check_backend(client: SplunkMcpClient) -> BackendReport:
-    """The start-up check (ADR-0015 D4): initialize, a supported protocol,
-    and the run-query tool with the configured arguments. Fails closed with
-    a fixed reason; a backend that cannot answer is a refusal too."""
+    """The start-up check (ADR-0015 D4): a supported protocol, the run-query
+    tool's arguments and, when templates call macros, their definitions.
+    Fails closed with a fixed reason; a backend that cannot answer refuses too."""
     deadline = asyncio.get_running_loop().time() + client.backend.timeout_s
     try:
         session = await client.session(deadline)

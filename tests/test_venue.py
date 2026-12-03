@@ -1,4 +1,4 @@
-"""Unit tests for the real-corpus venue rule (issue #268).
+"""Unit tests for the real-corpus venue rule.
 
 The contract: dev is the default; the frozen holdout and the real-corpus
 collection fail closed unless `VENUE=rc` is declared. Pure helpers, no

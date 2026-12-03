@@ -1,90 +1,58 @@
 """Harness L2 — answer tier: citation precision/recall, faithfulness judge,
 truncation rate, syntax-shape compliance.
 
-Where it sits
-    L1 (mainframe_rag.eval.retrieval) gates retrieval deterministically
-    against a snapshot-pinned index. L2 scores the ANSWER tier on the live
-    stack (Qdrant + gateway-backed embedding and reasoning): retrieval
-    metrics cannot see whether the reasoning model cites the right books,
-    stays faithful to the excerpts it cites, finishes its output, or codes
-    the construct the query asked for.
+L1 (mainframe_rag.eval.retrieval) gates retrieval against a snapshot-pinned
+index. L2 scores the answer on the live stack (Qdrant + gateway-backed
+embedding and reasoning): whether the model cites the right books, stays
+faithful to the cited excerpts, finishes its output, and codes the construct
+the query asked for.
 
-Judging contract (inherits the answer-tier eval's rules)
+Judging contract
     The agent's citation validator (agent/cites.py via parse_answer) is the
-    single source of truth for grounding; /v1/answer only ever returns
-    validated citations, so this harness NEVER re-parses model text for
-    citations.     Structural verdicts (refusal on answer rows, trap answered,
-    zero validated citations on the LLM path, gold substrings, inferred-only
-    citations) come from mainframe_rag.eval.answers runner — one judging path,
-    not two. Grounding is explicit-provenance only (issue #269): the
-    `citations_inferred` flag never counts toward `grounded_rate`.
+    single source of truth for grounding, so this harness never re-parses
+    model text for citations. Structural verdicts come from the
+    mainframe_rag.eval.answers runner (one judging path). Grounding is
+    explicit-provenance only: `citations_inferred` never counts toward
+    `grounded_rate`.
 
-    L2 adds four measurements, all pure additions to those rows:
-
+Measurements
     citation precision/recall (doc-level, vs expected_doc_ids)
-        Which cited docs are in the entry's gold set (precision) and how
-        much of the gold set was cited (recall). Citation strings are
-        `[n] {hit.cite}`; because /v1/answer retrieves with the same
-        retrieve_search call /v1/search makes (same query, no filters,
-        deterministic index), each citation maps back to its hit by exact
-        cite-string match — no doc-number regex guessing. L2 fetches that
-        pool with a sibling /v1/search request as deep as the answer's own
-        retrieval: `answer_hit_limit` from the settings the in-process app
-        answers with (#1377; 8 before, while the answer took 16), recorded
-        as `pool_depth` in the metrics. With candidate selection on, the
-        answer's hits are picked from a wider candidate list, so a cited
-        hit ranked below `answer_hit_limit` is still outside the pool. It
-        fetches the pool rather than
-        seeing the answer request's internal retrieval (the buffered
-        response deliberately does not expose it), so it must run on the
-        L1-pinned collection; any citation that does not map back to the
-        fetched pool FAILS the row — P/R computed over a silently-wrong
-        join would be worse than no measurement. One exception (#1377):
-        with neighbour expansion on, L2 reads the streamed final, and a
-        citation outside the pool is grounded when that final records it
-        as a neighbour expansion added to a retrieved hit of the same
-        document (judging.expansion_citation_excerpts). Nothing else
-        outside the pool is.
+        Citations (`[n] {hit.cite}`) map back to hits by exact cite match
+        in a sibling /v1/search pool fetched as deep as the answer's own
+        retrieval (`answer_hit_limit`, recorded as `pool_depth`). The
+        buffered response does not expose the answer's retrieval, so L2
+        must run on the L1-pinned collection, and a citation outside the
+        pool FAILS the row: P/R over a silently-wrong join is worse than no
+        measurement. With candidate selection on, a cited hit ranked below
+        `answer_hit_limit` is still outside the pool. One exception: with
+        neighbour expansion on, L2 reads the streamed final, and a citation
+        outside the pool is grounded when that final records it as a
+        neighbour added to a retrieved hit of the same document
+        (judging.expansion_citation_excerpts).
     faithfulness (temp-0 NLI judge)
-        The same local reasoning model judges, per grounded answer, whether
-        the ANSWER is entailed by / contradicted by / unsupported-by the
-        cited excerpts' text (claim-vs-excerpt prompting, temperature 0).
-        The judge never sees the citation markers — only the evidence text
-        and the answer body. Unparseable judge output is a structural FAIL
-        (judge infrastructure must never silently pass a row); the label
-        distribution is trend data, not a gate.
+        The reasoning model labels each grounded answer entailed / neutral /
+        contradiction against the cited excerpts' text; it never sees the
+        citation markers. Unparseable output is a structural FAIL.
     relevance (L4 only, `relevance_enabled=True`)
         A second temp-0 judge labels the answer relevant/partial/irrelevant
-        to the question — without excerpts, so it says nothing about
-        grounding. L2 itself keeps its four measurements; harness_l4.py
-        requests this leg and owns its thresholds. Unparseable output is a
-        structural FAIL like faithfulness.
+        to the question, without excerpts; harness_l4.py owns its
+        thresholds. Unparseable output is a structural FAIL.
     truncation rate
-        The app alerts finish_reason != stop per request in its logs (the
-        response contract deliberately does not expose it). L2 runs the app
-        in-process, captures those alert lines, and joins them to rows by
-        request_id. Rate is trend data.
+        The response does not expose finish_reason; the app logs a
+        finish_reason != stop alert, which L2 captures in-process and joins
+        to rows by request_id.
     syntax-shape compliance
-        Syntax answer entries carry a `syntax_pattern` (authored in
-        scripts/build_golden_corpus.py): the produced answer/script must
-        match it. A miss is a structural FAIL — the query asked to code a
-        construct and the answer must name it. Keyword-presence patterns by
-        design; tighten per entry only after observing real outputs.
+        Syntax entries carry a keyword-presence `syntax_pattern`
+        (scripts/build_golden_corpus.py) the answer or its script must
+        match; a miss is a structural FAIL.
 
-Gate vs trend
-    Structural FAILs (grounding honesty + syntax misses + judge errors +
-    request errors) gate the exit code, exactly like the answer-tier eval.
-    Numeric rates (P/R, faithfulness, truncation) are recorded in the JSON
-    report and the run manifest for trend inspection — reasoning-model
-    sampling is not run-deterministic, so tolerance-gating them would gate
-    noise. No retries: /v1/answer is single-shot by contract.
+Structural FAILs (grounding, syntax misses, judge and request errors) gate
+the exit code. Numeric rates are trend data in the JSON report and the run
+manifest: reasoning-model sampling is not run-deterministic, so gating them
+would gate noise. No retries: /v1/answer is single-shot by contract.
 
-Execution shape
-    In-process FastAPI TestClient against the live app, using production
-    code and lifespan-built clients. Requires the live stack (Qdrant +
-    gateway-backed embedding and reasoning); run eval:harness:l2 explicitly,
-    never as part of plain pytest or a PR gate. Sampling uses the shared
-    deterministic stratified round-robin.
+Runs in-process (FastAPI TestClient, lifespan-built clients) against the live
+stack; run eval:harness:l2 explicitly, never under plain pytest or a PR gate.
 """
 
 from __future__ import annotations
@@ -214,29 +182,18 @@ def summarize_l2(results: list[dict[str, Any]]) -> dict[str, Any]:
             },
         },
         "unmapped_citations": sum(len(r.get("unmatched_citations") or []) for r in judged),
-        # Truncation attribution (issue #298): truncated share per served
-        # query complexity. Unknown covers rows without the answer log join
-        # (error rows, zero-hits path) — a missing signal, never a verdict.
+        # "unknown" covers rows without the answer log join (error rows,
+        # zero-hits path): a missing signal, never a verdict.
         "by_complexity": _by_complexity_truncation(answer_llm, rate),
-        # WHY slices (issue #299): P/R means per query class plus the
-        # template-bucketed failure histogram, so the report reads off
-        # which mode dominates instead of grepping row strings.
         "by_class": _by_class_pr(judged),
         "by_failure": _by_failure_histogram(judged),
-        # Citation WHY shares (issue #299): one dominant mode per row plus
-        # the inferred-path wrong-index counter.
         "by_why": _by_why(judged),
         "inferred_index_off_gold": sum(1 for r in judged if inferred_index_off_gold(r)),
     }
-    # Answer completeness (issue #305): the share of gold-retrieved answer
-    # rows whose validated citations cover every expected doc. This is the
-    # issue's fix gate — a refusal or partial answer over retrieved gold is
-    # incomplete. None when no judged row carried the pool join.
     metrics["answer_completeness_n"], metrics["answer_completeness"] = answer_completeness(judged)
-    # Verification states (issue #365): the served state per judged row plus
-    # the opt-in acceptance mismatches. The histogram is the acceptance-run
-    # shape (dev golden rows all opt in; the frozen holdout opts in only
-    # after an adjudicated re-freeze).
+    # Served verification state per judged row plus opt-in acceptance
+    # mismatches (dev golden rows all opt in; the frozen holdout only after
+    # an adjudicated re-freeze).
     by_state: Counter[str] = Counter(
         str(r.get("verification_state") or "unknown") for r in judged
     )
@@ -247,10 +204,6 @@ def summarize_l2(results: list[dict[str, Any]]) -> dict[str, Any]:
         if r.get("expected_verification_state") is not None
         and r.get("verification_state") != r["expected_verification_state"]
     )
-    # Claim-support slices (issue #365): entailment per query class so
-    # procedure (syntax/diagnostic) and version-sensitive rows read apart
-    # from the aggregate. Judge-assisted trend data, never an entailment
-    # proof; the aggregate `faithfulness` block stays unchanged.
     metrics["faithfulness_by_class"] = _faithfulness_by_class(judged, rate)
     return metrics
 
@@ -258,7 +211,7 @@ def summarize_l2(results: list[dict[str, Any]]) -> dict[str, Any]:
 def _faithfulness_by_class(
     judged: list[dict[str, Any]], rate: Callable[[int, int], float | None]
 ) -> dict[str, dict[str, Any]]:
-    """Entailment/neutral/contradiction per query class (issue #365). The
+    """Entailment/neutral/contradiction per query class. The
     judge sees the cited hits' text (evidence_for_citations), so this
     measures claim support against the cited supplied evidence — advisory,
     never a runtime proof (docs/eval.md §5)."""
@@ -325,7 +278,7 @@ def _by_failure_histogram(judged: list[dict[str, Any]]) -> dict[str, int]:
 def _by_complexity_truncation(
     answer_llm: list[dict[str, Any]], rate: Any
 ) -> dict[str, dict[str, int | float | None]]:
-    """Truncated share per served query complexity (issue #298). Pure."""
+    """Truncated share per served query complexity. Pure."""
     groups: dict[str, list[dict[str, Any]]] = {}
     for row in answer_llm:
         groups.setdefault(row.get("query_complexity") or "unknown", []).append(row)
@@ -449,7 +402,7 @@ def apply_l2_measurements(
       - a missing request_id on an LLM-path row — truncation would read
         false by construction instead of being measured.
 
-    `expansion` (#1377) is the row's `ResponseJoin` when its streamed final
+    `expansion` is the row's `ResponseJoin` when its streamed final
     showed neighbour expansion ran. A citation the pool does not hold is
     then grounded only by `expansion_citation_excerpts` (a recorded
     neighbour of a retrieved hit of the same document, under a cite line
@@ -493,13 +446,10 @@ def apply_l2_measurements(
         )
         row["verdict"] = "fail"
 
-    # Answer-content floor (issue #192): validated citations over a vacuous
-    # body are decoration, not grounding — a weak model emitting only a
-    # copied Citations: section photographs healthy P/R over zero
-    # substance. Inline [n] / [n, m] markers are the shared citation shape
-    # (parentheses are manual noise, never stripped). Script answers are
-    # exempt (code carries the substance); honest abstentions never reach
-    # here (no citations) and stay judged by the refusal verdict.
+    # Answer-content floor: validated citations over a vacuous body (only a
+    # copied Citations: section) would show healthy P/R over zero substance.
+    # Script answers are exempt (code carries the substance); abstentions
+    # carry no citations and stay judged by the refusal verdict.
     if (
         row.get("path") == "llm"
         and row.get("expected_behavior") == "answer"
@@ -547,13 +497,11 @@ def run_l2(
     from mainframe_rag.config import load_settings
 
     settings = load_settings()
-    # Pool depth (#1377, maintainer decision 2026-12-02): the answer's own
-    # retrieval depth, read from the settings the in-process app answers
-    # with, so a cited hit the answer retrieved at rank 9-16 maps to the pool.
+    # The answer's own retrieval depth, from the settings the in-process app
+    # answers with, so every hit the answer retrieved maps to the pool.
     pool_depth = int(settings.answer_hit_limit)
-    # Neighbour expansion on (the default since #1368): read the streamed
-    # final, the only answer response that records which hits expansion added
-    # (#1377). Off, the buffered request and row are what they always were.
+    # With neighbour expansion on, read the streamed final: the only answer
+    # response that records which hits expansion added.
     stream = getattr(settings, "answer_expand_enabled", False) is True
     sample = entries if max_queries is None else select_sample(entries, max_queries)
     print(f"[*] harness L2: {len(sample)} of {len(entries)} entries", file=sys.stderr)
@@ -583,13 +531,10 @@ def run_l2(
 
             for i, entry in enumerate(sample, 1):
                 hits = hits_for(entry["query"])
-                # WHY join (issue #299): the same sibling pool the
-                # measurements below use travels with the row, so
-                # retriever blame (gold never pooled) splits from reader
-                # blame (gold pooled, uncited) without rejoining gold.
-                # Sampling temperature (issue #596): L2/L4 stay on the server
-                # default (None) — their thresholds were recorded under it,
-                # so moving them to 0 needs its own threshold re-record PR.
+                # The sibling pool travels with the row, so retriever blame
+                # (gold never pooled) splits from reader blame (gold pooled,
+                # uncited). L2/L4 stay at the server-default temperature
+                # (None): their thresholds were recorded under it.
                 join = ResponseJoin() if stream else None
                 row = run_query(client, entry, answers.signals, hits, temperature=None,
                                 stream=stream, response_join=join)
@@ -661,6 +606,6 @@ def run_l2(
 
     metrics = summarize_l2(results)
     # Recorded per run so reports at different depths are not compared as
-    # like for like (records before #1377 used 8).
+    # like for like.
     metrics["pool_depth"] = pool_depth
     return results, metrics

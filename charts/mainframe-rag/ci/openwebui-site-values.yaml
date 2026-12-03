@@ -1,9 +1,9 @@
-# Test-only site inputs for the default-on Open WebUI (ADR-0008, #1074).
+# Test-only site inputs for the default-on Open WebUI (ADR-0008).
 # Obviously fake and non-routable (example.invalid, TEST-NET-1 CIDR, a Secret
-# name only). Never a production value and never merged into values.yaml: the
-# bare default render must keep failing closed. Used by helm lint/template in
-# tests, CI and artifacts:app-helm-*; `airgap:dryrun` passes the same values as
-# its OPENWEBUI_* stand-ins, with openwebui-route-ca.pem (route.destinationCA
+# name only). Never merged into values.yaml: the bare default render must keep
+# failing closed. Used by helm lint/template in tests, CI and
+# artifacts:app-helm-*; `airgap:dryrun` passes the same values as its
+# OPENWEBUI_* stand-ins, with openwebui-route-ca.pem (route.destinationCA
 # below) as ROUTE_DESTINATION_CA_FILE. A real site supplies its own values
 # (docs/deploy.md).
 openwebui:

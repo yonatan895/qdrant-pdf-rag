@@ -1,12 +1,12 @@
-"""Team-tool caller verification (issue #1076, tracker #1075).
+"""Team-tool caller verification.
 
 Every team-tool MCP server (Splunk, GitLab, mail) verifies its caller itself:
 an IdP-issued OIDC JWT, checked against the IdP's JWKS for signature, issuer,
 audience, expiry and not-before, then group membership from a configured
 claim. Headers set by Open WebUI never authorize on their own. An optional
 RFC 8693 token exchange turns the token Open WebUI forwards into one
-addressed to this gateway (#1088). `ServiceBearerMiddleware` is the named
-exception of ADR-0014: one caller service with a shared secret, no user.
+addressed to this gateway. `ServiceBearerMiddleware` is the named exception
+of ADR-0014: one caller service with a shared secret, no user.
 Contract: docs/team-tools.md.
 """
 
@@ -217,16 +217,15 @@ def _bind_key(jwk: dict[str, Any], alg: str) -> Any:
 class JwksCache:
     """The IdP signing keys for one gateway.
 
-    URL mode fetches only `config.jwks_url`: redirects are never followed and
-    `jwks_timeout_s` always applies (per request, whatever the client's
-    defaults), and a response for any
-    other URL is refused; token-supplied `jku`/`x5u` are never read. The set
-    is kept for `jwks_ttl_s`, refetched early on an unknown kid or a failed
-    fetch at most once per `jwks_min_refetch_s`, and always replaced by a
-    successful fetch. A failed fetch keeps the last-good set until it is
-    `jwks_max_stale_s` older than its successful fetch, then fails closed
-    (0: at once). File mode loads the pinned JWKS once at construction and
-    never touches the network.
+    URL mode fetches only `config.jwks_url`: redirects are never followed,
+    `jwks_timeout_s` applies per request whatever the client's defaults, a
+    response for any other URL is refused, and token-supplied `jku`/`x5u`
+    are never read. The set is kept for `jwks_ttl_s`, refetched early on an
+    unknown kid or a failed fetch at most once per `jwks_min_refetch_s`, and
+    always replaced by a successful fetch. A failed fetch keeps the last-good
+    set until it is `jwks_max_stale_s` older than its successful fetch, then
+    fails closed (0: at once). File mode loads the pinned JWKS once at
+    construction and never touches the network.
     """
 
     def __init__(
@@ -330,9 +329,9 @@ class JwksCache:
 
 @dataclass(frozen=True)
 class TokenExchangeConfig:
-    """RFC 8693 token exchange for one gateway (#1088 path a). The client
-    secret is read from the environment variable `client_secret_env`
-    (a Secret reference), never stored in configuration."""
+    """RFC 8693 token exchange for one gateway. The client secret is read
+    from the environment variable `client_secret_env` (a Secret reference),
+    never stored in configuration."""
 
     token_endpoint: str
     client_id: str

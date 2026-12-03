@@ -1,8 +1,7 @@
-"""Offline candidate-lock verification for dependency refreshes (retro 3).
+"""Offline candidate-lock verification for dependency refreshes.
 
 Refusal and argument units use a fake process/venv boundary: no wheel is
-installed and no network is touched. The real local smoke is recorded in the
-PR evidence against a complete prepared dev wheelhouse.
+installed and no network is touched.
 """
 from __future__ import annotations
 

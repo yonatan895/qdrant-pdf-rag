@@ -80,7 +80,7 @@ GOLDEN_SHA_LEGACY_WARNING = (
 
 def golden_sha256(paths: list[Path]) -> str | None:
     """sha256 over the exact dev-golden bytes the run reads (same digest as
-    evals/golden.jsonl.sha256). The frozen holdout is never read here (#859);
+    evals/golden.jsonl.sha256). The frozen holdout is never read here;
     None when the run uses no non-holdout file."""
     used = [p for p in paths if p.name != HOLDOUT_FILENAME and p.resolve().name != HOLDOUT_FILENAME]
     if not used:
@@ -112,7 +112,7 @@ HOLDOUT_PIN_LEGACY_WARNING = (
 
 def holdout_pin_sha256(paths: list[Path]) -> str | None:
     """The holdout's PINNED sha256, read from its adjacent .sha256 file only;
-    holdout.jsonl itself is never opened (#859). None for dev-only runs."""
+    holdout.jsonl itself is never opened. None for dev-only runs."""
     for p in paths:
         if p.name == HOLDOUT_FILENAME or p.resolve().name == HOLDOUT_FILENAME:
             pin = p.resolve().with_name(HOLDOUT_FILENAME + ".sha256")
@@ -155,22 +155,15 @@ def save_baseline(
 
 
 # ------------------------------------------------------------- snapshot pin
-# Qdrant auto-names snapshots ({collection}-{checksum}-{ts}.snapshot) and
-# ignores client-proposed names; each snapshot is large (the 840k-point
-# collection pins at ~7.8GB), so the pin policy is: keep exactly ONE
-# snapshot per collection, record its server-assigned name + the collection
-# points count in the baseline, and restore from that RECORDED name.
-# Ordering is by the server's creation_time — snapshot names sort by their
-# checksum segment, never by age. Measured on the 840k-point collection:
-# recover takes ~30s. The fingerprint (points count + pin name) is a cheap
-# drift guard, not a content pin: equal count + equal name is treated as
-# undrifted, not as proof of identical vectors.
+# Qdrant names snapshots itself ({collection}-{checksum}-{ts}.snapshot) and
+# they are large (~7.8GB at 840k points), so keep exactly ONE per collection and
+# restore from the name recorded in the baseline. The fingerprint (points count
+# + pin name) is a cheap drift guard, not proof of identical vectors.
 
 def snapshot_fingerprint(client: Any, collection: str, prefer_name: str | None = None) -> dict[str, Any] | None:
-    """Points count + snapshot names ordered oldest-first by the server's
-    creation_time (never lexicographic — the name leads with a checksum).
-    `prefer_name` moves the recorded pin to the front when it still exists.
-    None when the collection is unreachable (fail closed upstream)."""
+    """Points count + snapshot names oldest-first by creation_time (names lead
+    with a checksum, so never sort them). `prefer_name` moves the recorded pin to
+    the front. None when the collection is unreachable."""
     try:
         points = client.get_collection(collection).points_count
         snaps = sorted(client.list_snapshots(collection), key=lambda s: (str(s.creation_time or ""), s.name))
@@ -194,7 +187,7 @@ def resolve_snapshot_action(
     "skip" | "restore" | "pin" | "fail" and the payload is the snapshot
     name to restore or the fail reason.
 
-    Fail-closed rules (the review blockers): a gate run NEVER pins live
+    Fail-closed rules: a gate run NEVER pins live
     state — a deleted pin plus a mutated collection would otherwise be
     promoted as the pin; restore always targets the RECORDED pin name from
     the baseline, never whichever snapshot happens to be listed first."""
@@ -250,17 +243,11 @@ def pin_snapshot(
     keep: str | None = None,
     expected_points: int | None = None,
 ) -> dict[str, Any]:
-    """Pin the LIVE collection state for a baseline run.
+    """Pin the LIVE collection state for a baseline run; never called on a gate run.
 
-    The pin is re-adopted ONLY when the fingerprint matches the recorded
-    one (`keep` listed first by prefer_name AND points count equal) — the
-    skip path's exact condition. Anything else (no snapshots, a stray, or
-    a drifted points count from a new ingest) creates a NEW snapshot of the
-    current state and prunes everything else INCLUDING the previous pin:
-    an old pin snapshots a different index and can never reproduce the
-    metrics a drifted record run just measured, so recording
-    {points_count: new, snapshot_name: old} would be a baseline that no
-    restore can reproduce. Never called on a gate run."""
+    Re-adopts the pin only on the skip path's exact fingerprint match; otherwise
+    snapshots the current state and prunes everything else, including the old
+    pin, which could never reproduce the metrics this run measured."""
     fp = snapshot_fingerprint(client, collection, prefer_name=keep)
     if fp is None:
         raise RuntimeError(f"collection {collection!r} unreachable; refusing to pin a snapshot blind")
@@ -289,14 +276,11 @@ def restore_snapshot(
     snapshots_dir: str = "/qdrant/snapshots",
     expected_points: int | None = None,
 ) -> dict[str, Any]:
-    """Restore the RECORDED pin snapshot and verify the post-restore
-    fingerprint. The server-local file URL assumes the container's snapshot
-    path (docker compose layout) — override via Settings.qdrant_snapshots_dir
-    for other deployments. When `expected_points` is provided (the recorded
-    pin's count) the post-restore collection must match it — recover can
-    report success without actually rolling the collection back, and a gate
-    that then evaluates a mutated index is worse than no gate. Raises (fail
-    closed) on any mismatch."""
+    """Restore the RECORDED pin snapshot and verify the post-restore fingerprint.
+
+    The file URL assumes the compose snapshot path (Settings.qdrant_snapshots_dir
+    overrides it). `expected_points` must match afterwards: recover can report
+    success without rolling back. Raises on any mismatch."""
     fp = snapshot_fingerprint(client, collection, prefer_name=snapshot_name)
     if fp is None or snapshot_name not in fp["snapshot_names"]:
         raise RuntimeError(f"pin snapshot {snapshot_name!r} missing; run `sh scripts/tools/run-task.sh eval:harness:baseline` to re-pin")
@@ -353,13 +337,11 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     generated = has_generated_entries(entries)
     if generated and refuse_generated_report_path(args.out):
-        # Generated rows: report 0600 and outside git (#1317); refuse before any work.
+        # Generated rows: report 0600 and outside git; refuse before any work.
         print(f"FAIL: {GENERATED_REPORT_OUTPUT_REFUSAL}", file=sys.stderr)
         return 2
     baseline = load_baseline(baseline_path)
-    # Fail closed BEFORE anything runs: a gate (or any non-recording run)
-    # without a baseline would otherwise be invited to create one from
-    # whatever is live — recording happens only via --update-baseline.
+    # Fail closed before anything runs: only --update-baseline records a baseline.
     if baseline is None and not args.update_baseline:
         print(f"FAIL: no baseline at {baseline_path}; a gate run never creates one. "
               "Record it first: sh scripts/tools/run-task.sh eval:harness:baseline", file=sys.stderr)

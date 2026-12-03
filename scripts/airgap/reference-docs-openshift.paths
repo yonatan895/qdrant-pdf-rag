@@ -1,4 +1,4 @@
-# GH#1174: kept paths of the openshift set in scripts/airgap/reference-docs.json, relative to the
+# Kept paths of the openshift set in scripts/airgap/reference-docs.json, relative to the
 # openshift-docs root at 78d5d33cfbd393c946a1585be22bee027a309381: the AsciiDoc include closure of the
 # selected assemblies (authentication, security, networking, storage, builds, images, registry, oc,
 # applications, pods, containers, operators, user-workload monitoring) plus LICENSE. Regenerate on a pin bump.

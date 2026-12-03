@@ -1,4 +1,4 @@
-"""Private release archive tool (#1118, decision D5; docs/deploy.md#release-archive).
+"""Private release archive tool (docs/deploy.md#release-archive).
 
 scripts/release_archive.py runs as a real subprocess against stub `oras` and
 `gh` executables that share one fake registry/package state file. The stub

@@ -1,11 +1,11 @@
 # mypy: disallow_untyped_defs=True, disallow_untyped_calls=True, disallow_any_generics=True, warn_return_any=True, no_implicit_reexport=True, strict_equality=True, warn_unused_ignores=True
-"""Bounded model-directed follow-up search stage on the answer path (ADR-0013 / #1325).
+"""Bounded model-directed follow-up search stage on the answer path (ADR-0013).
 
 Default off; runs only on opted-in /v1/chat* requests when RESEARCH_MODE_ENABLED is
 on. Lives in the shared answer core after the first search plan and before packing,
-mutually exclusive with candidate selection (#1309) in the first release.
+mutually exclusive with candidate selection.
 
-Hard boundaries owned here:
+Hard boundaries owned here (ADR-0013 decision labels):
 - D2: The planner returns either `{"done": true}` or `{"query": "<string>"}`.
   Any other shape ends the loop. Follow-up searches preserve the request's
   `product`/`version` scope and never alter retrieval-derived prompt decisions.
@@ -110,7 +110,7 @@ PLAN_SYSTEM_PROMPT = (
 
 @dataclass(frozen=True)
 class PlanDecision:
-    """Strict parse of one planning-call reply (ADR-0013 D2)."""
+    """Strict parse of one planning-call reply."""
 
     kind: Literal["done", "query", "malformed"]
     query: str | None = None
@@ -118,7 +118,7 @@ class PlanDecision:
 
 @dataclass(frozen=True)
 class ResearchOutcome:
-    """Text-free summary of the research stage for the root span (ADR-0013 D8)."""
+    """Text-free summary of the research stage for the root span."""
 
     mode: ResearchMode
     rounds: int
@@ -140,7 +140,7 @@ def normalize_query(text: str) -> str:
 
 
 def parse_plan_reply(content: str) -> PlanDecision:
-    """Parse the planner's reply strictly (D2).
+    """Parse the planner's reply strictly.
 
     Only exact JSON objects `{"done": true}` or `{"query": "<str>"}` are accepted.
     Any extra key (such as product/version/filter/limit), non-JSON wrapper,
@@ -167,7 +167,7 @@ def screen_followup_query(
     searched_keys: set[str],
     settings: Settings,
 ) -> ScreenFailure | None:
-    """Screen one untrusted follow-up query before any embed or search (D3).
+    """Screen one untrusted follow-up query before any embed or search.
 
     Returns a fixed failure reason when the query must be dropped (ending the loop
     without repair, truncation, or retry), or None when it may be searched.
@@ -205,7 +205,7 @@ def build_plan_messages(
     hits: Sequence[SearchHit],
     settings: Settings,
 ) -> list[ChatMessage]:
-    """Build the planning prompt from searched texts and excerpt heads only (D3, D4 pt 16).
+    """Build the planning prompt from searched texts and excerpt heads only.
 
     Never includes chat history, raw images, separate image transcriptions, or
     caller Splunk context. Excerpts are delimited as untrusted reference data.
@@ -237,7 +237,7 @@ def _planning_prompt_fits_sync(
     tokenizer: Tokenizer | None,
     effort: ReasoningEffort | None,
 ) -> bool:
-    """Check whether the planning prompt fits the model window with its reply cap (D4).
+    """Check whether the planning prompt fits the model window with its reply cap.
 
     Never raises `PromptBudgetExceeded`: returns False so the stage stops cleanly
     and the answer uses held evidence.
@@ -310,17 +310,15 @@ async def run_research(
             parent_span.set_attributes(outcome.span_attributes())
         return RetrievalResult(hits, first.kind, timings), outcome
 
-    # D3 / C12: trap user query makes zero planning calls.
     if any(screen_query(text) == "trap" for text in (plan.query, plan.anchor) if text is not None):
         return _finish("trap_query")
 
-    # D4 / C23: empty hits or zero usable excerpts make zero planning calls.
     if not hits:
         return _finish("no_hits")
     if not _usable_hits(hits):
         return _finish("no_usable_excerpts")
 
-    # D4: first-round hits are never dropped or reordered; new hits append up to packed cap.
+    # First-round hits are never dropped or reordered; new hits append up to the packed cap.
     packed_cap = max(len(hits), settings.research_max_packed_excerpts)
     stage_deadline = clock() + settings.research_stage_budget_s
     searched_keys: set[str] = {
@@ -337,7 +335,6 @@ async def run_research(
         if len(hits) >= packed_cap:
             return _finish("packed_cap")
 
-        # Budget check #1: before starting a planning call.
         if stage_deadline - clock() <= 0:
             return _finish("stage_budget")
 
@@ -404,7 +401,6 @@ async def run_research(
             if screen_fail is not None:
                 return _finish(screen_fail)
 
-            # Budget check #2: before starting a follow-up search.
             if stage_deadline - clock() <= 0:
                 return _finish("stage_budget")
 
@@ -412,7 +408,7 @@ async def run_research(
             prior_followups.append(followup_query)
             searches += 1
 
-            # D4 pt 12 / D6 pt 5: once started, a follow-up search is NOT aborted by the
+            # Once started, a follow-up search is NOT aborted by the
             # stage budget (only by its own per-leg timeouts and the outer request deadline);
             # a retrieval failure propagates as 502 upstream_error.
             followup = await deps.retrieve(

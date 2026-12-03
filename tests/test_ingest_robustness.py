@@ -1,4 +1,4 @@
-"""PR B: ingest robustness — crash-safe inventory, batching, indexes-first."""
+"""Ingest robustness: crash-safe inventory, batching, indexes-first."""
 
 import inspect
 import json
@@ -108,7 +108,7 @@ def test_payload_indexes_precede_load_and_cover_every_filter_field():
 
 
 def test_models_ipc_pickle_round_trip():
-    """Verify that all core domain models cleanly serialize/deserialize across IPC boundaries (ProcessPoolExecutor)."""
+    """Core domain models survive the pickle round trip ProcessPoolExecutor uses."""
     import pickle
 
     from mainframe_rag.agent.answer import ParsedAnswer

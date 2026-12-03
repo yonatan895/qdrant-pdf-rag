@@ -1,4 +1,5 @@
-"""EMBED_MODE=hash tests (issue #8): deterministic, no network, CI/dev only."""
+"""Embedder construction and requests: hash mode (deterministic, offline, CI/dev
+only), vLLM dispatch, BM25 query/document encoders and request bounds."""
 
 import math
 
@@ -33,7 +34,7 @@ def test_hash_embedder_is_deterministic_normalized_and_offline():
 
 
 def test_vllm_mode_with_base_url_dispatches_to_vllm_embedder_not_hash():
-    """#1034: vllm settings (even with embed_base_url set) must build the real
+    """vllm settings (even with embed_base_url set) must build the real
     VllmEmbedder, never HashEmbedder; construction needs no network."""
     from mainframe_rag.ingest.embed import HashEmbedder, VllmEmbedder
 
@@ -55,7 +56,7 @@ def test_hash_mode_needs_no_dense_dim_and_rejects_vllm_requirement():
 
 
 def test_vllm_embedder_encodes_queries_and_documents_with_their_own_bm25_encoder(monkeypatch):
-    """Issue #836: FastEmbed BM25 has a document encoder (term-frequency
+    """FastEmbed BM25 has a document encoder (term-frequency
     saturation, length normalization) and a query encoder (each distinct
     term at weight 1). Ingest keeps the document encoder; a query must never
     go through it, or a repeated query term is weighted like a document's."""
@@ -167,7 +168,7 @@ def _counting_vllm_embedder(**overrides):
 
 
 def test_embed_bound_refuses_before_the_post_and_never_truncates():
-    """Issue #374: an over-bound input is refused with counts only — the
+    """An over-bound input is refused with counts only — the
     endpoint is never called for the batch (not even for its in-bound
     members) and nothing is truncated. The bound counts the query prefix."""
     import pytest
@@ -194,8 +195,7 @@ def test_embed_bound_refuses_before_the_post_and_never_truncates():
 
 
 def test_embed_bound_default_is_unbounded_legacy_behaviour():
-    """The 43k-character JCL statement of issue #374 is still embedded whole
-    when no bound is selected (no silent default change)."""
+    """With no bound selected, a 43k-character input is still embedded whole."""
     embedder, posts = _counting_vllm_embedder()
     embedder.dense(["J" * 43301])
     assert posts == [["J" * 43301]]
@@ -234,7 +234,7 @@ def _recording_vllm_embedder(**overrides):
 
 
 def test_dense_requests_stay_within_the_char_and_input_bounds_in_order():
-    """Issue #1406: one dense call is sent as several POSTs, each within the
+    """One dense call is sent as several POSTs, each within the
     character and input bounds, packed in input order; the vectors come back
     aligned to the inputs across request boundaries."""
     embedder, posts = _recording_vllm_embedder(
@@ -251,7 +251,7 @@ def test_dense_requests_stay_within_the_char_and_input_bounds_in_order():
 
 
 def test_an_input_over_the_request_char_bound_is_sent_alone_and_whole():
-    """Issue #1406: the request bound never truncates or drops an input; one
+    """The request bound never truncates or drops an input; one
     longer than the bound goes in a request of its own."""
     embedder, posts = _recording_vllm_embedder(
         embed_request_max_chars=1000, embed_request_max_inputs=16
@@ -263,8 +263,8 @@ def test_an_input_over_the_request_char_bound_is_sent_alone_and_whole():
 
 
 def test_default_request_bounds_split_a_full_ingest_batch():
-    """Issue #1406 defaults (48,000 chars, 16 inputs): a 128-chunk ingest
-    batch of site-sized chunks (~3,100 chars) is no longer one request."""
+    """The default bounds (48,000 chars, 16 inputs) split a 128-chunk ingest
+    batch of site-sized chunks (~3,100 chars) into several requests."""
     embedder, posts = _recording_vllm_embedder()
     embedder.dense(["x" * 3100] * 128)
     assert [len(p) for p in posts] == [15] * 8 + [8]
@@ -282,7 +282,7 @@ def _log_events(caplog, level):
 
 
 def test_embed_request_diagnostics_log_counts_never_text(caplog):
-    """Issue #1406: a call split into several requests logs one INFO summary
+    """A call split into several requests logs one INFO summary
     of counts and timings; a single-request call (an agent query) logs none;
     no log line carries input text."""
     import logging
@@ -303,7 +303,7 @@ def test_embed_request_diagnostics_log_counts_never_text(caplog):
 
 
 def test_failed_and_slow_embed_requests_warn_with_shape_and_status(caplog):
-    """Issue #1406: a request the gateway cuts (504) logs a WARNING with its
+    """A request the gateway cuts (504) logs a WARNING with its
     shape, status and error type, then the error propagates unchanged (no
     retry); a request slower than half the client timeout warns as slow."""
     import logging

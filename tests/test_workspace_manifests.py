@@ -1,4 +1,4 @@
-"""F9 workspace manifests (deploy/workspace/) against their contract (GH#1118, ADR-0009 §2/§8).
+"""Workspace manifests (deploy/workspace/) against their contract (ADR-0009 §2/§8).
 
 The operator renders the templates with `oc process --local -f <template> -p ...`.
 The renderer below reproduces that command's parameter semantics on its own,
@@ -951,7 +951,7 @@ def test_runner_check_catches_an_override_privilege_or_token(line, expected):
     assert any(expected in v for v in runner_violations(config, "gate", RUNNER_PARAMS))
 
 
-# --- F6 ephemeral sign role and rehearsal egress (GH#1207 Rev 2 D3, D6) --------
+# --- ephemeral sign role and rehearsal egress ---------------------------------
 
 
 @pytest.mark.parametrize("mode", ["zero_egress", "vault"])
@@ -1108,7 +1108,7 @@ def test_render_role_passes_a_bounded_render_through(tmp_path: Path, template: s
 @pytest.mark.parametrize("template", ["sign-vault", "rehearsal-egress"])
 def test_render_role_refuses_an_empty_peer_list(tmp_path: Path, template: str):
     """`-p VAULT_CIDRS=[]` / `GATEWAY_CIDRS=[]`: `oc process` renders `to: []`, which
-    allows every destination on that port (#1336 P4). Nothing reaches stdout."""
+    allows every destination on that port. Nothing reaches stdout."""
     params, cidr_param = _ROLE_RENDERS[template]
     assert cidr_param is not None
     tpl = yaml.safe_load((WORKSPACE / f"{template}.template.yaml").read_text(encoding="utf-8"))
