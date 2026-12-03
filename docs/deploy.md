@@ -1176,9 +1176,18 @@ cannot schedule on one node — proven).
     scales it to 0, waits up to 600 s until no `app=rag-agent` pod is left
     (terminating ones included), renders the Job again with
     `--readers-stopped <UTC time of that observation>`, checks the agent is
-    still held at 0, creates the Job, and reads the Deployment once more: an
-    agent scaled or changed between that check and the create ends the run,
-    and the Job it created is deleted before it is watched. Afterwards it
+    still held at 0 on the proven image, and creates the Job suspended
+    (`spec.suspend: true`, so it has no pod). It then checks the Deployment
+    once more: an agent scaled or changed since the recheck ends the run, and
+    the Job it created is deleted before it ever started. Only after that
+    final check does it start the Job, with a merge patch `spec.suspend: false`
+    that carries the Job's uid (the server refuses it for any other Job of
+    that name). When the start patch is refused or not confirmed, the Job
+    may run: nothing is deleted, the agent stays held with its record and
+    the script exits 1 naming the check to make; a Job left suspended makes
+    the next run refuse and name it until it is deleted. A suspended Job of
+    this run whose delete fails never started, so the restore still runs,
+    with a warning. Afterwards it
     always deletes the Job this run created if it has not finished (by a
     delete conditional on its uid; bounded; the next run resumes from the
     tombstone) and then puts the recorded count back and removes the record
@@ -1230,10 +1239,9 @@ cannot schedule on one node — proven).
     its points), the deletes and the rollout at the site's replica count.
     Known limits: something else that scales the agent during the
     Job (a deploy, a GitOps controller with self-heal) is not prevented,
-    only detected before the Job starts; a scale between the held-at-0 check
-    and the create is detected by the read after the create, which deletes
-    the Job then, not prevented (no Kubernetes write binds the Job's create
-    to the Deployment's version). Two launchers that overlap before either
+    only detected before the Job starts. A scale after the final check, which
+    the start patch follows at once, is the same case: a scale during the
+    Job (no Kubernetes write binds the Job to the Deployment's version). Two launchers that overlap before either
     has created its Job are not excluded: one's exit can restore the agent
     the other holds; run one disposal at a time. Only the launcher's own restore is
     bound to the proven image: `deploy.sh` does not check the record or an

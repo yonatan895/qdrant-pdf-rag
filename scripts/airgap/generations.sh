@@ -192,6 +192,12 @@ KC=${KC:-$(kc)}
 # output), empty until then: the exit deletes only that Job, by a delete
 # conditional on this uid.
 OWN_JOB_UID=""
+# The Job is created suspended (it cannot start a pod) and started by a
+# patch conditional on its uid only after the final held-at-0 check.
+# OWN_JOB_STARTED: that patch was confirmed. START_UNKNOWN: it was sent and
+# not confirmed (refused, failed or interrupted), so the Job may run.
+OWN_JOB_STARTED=false
+START_UNKNOWN=false
 WATCH_PID=""
 DISPOSE_FINISHED=false
 
@@ -363,7 +369,13 @@ stop_own_job() {
         # A refused request, or this run's Job already gone: the Job's own
         # state tells (gone, replaced by another uid, or marked for deletion).
         if ! read_job generations || { [ "$JR_UID" = "$OWN_JOB_UID" ] && [ -z "$JR_DELETING" ]; }; then
-            echo "::error::job/generations could not be deleted (the delete request failed), so it may still delete: the agent stays at 0 and the recorded count stays on deployment/$AGENT_DEPLOYMENT. Delete it with: $KC -n $NAMESPACE delete job generations; once it has ended, rerun this command, which finishes the disposal and restores the agent" >&2
+            if [ "$OWN_JOB_STARTED" = false ]; then
+                # Created suspended and never started: it cannot delete, so
+                # the restore goes on; the next run refuses until it is gone.
+                echo "::warning::this run's job/generations was created suspended and never started; the request to delete it failed. It cannot run, but the next run refuses while it exists: delete it with: $KC -n $NAMESPACE delete job generations" >&2
+                return 0
+            fi
+            echo "::error::job/generations could not be deleted (the delete request failed), so it may still delete: this run does not restore the agent (it last left deployment/$AGENT_DEPLOYMENT held at 0 with its recorded count). Delete the Job with: $KC -n $NAMESPACE delete job generations; once it has ended, rerun this command, which finishes the disposal and restores the agent" >&2
             return 1
         fi
         [ "$JR_UID" = "$OWN_JOB_UID" ] || return 0 # this run's Job is gone
@@ -387,6 +399,12 @@ dispose_finish() {
     if [ -n "$WATCH_PID" ]; then
         reap_owned_child "$WATCH_PID"
         WATCH_PID=""
+    fi
+    if [ "$START_UNKNOWN" = true ]; then
+        # The start patch was sent and not confirmed: the Job may run. Nothing
+        # is deleted and the agent is not restored.
+        echo "::error::the patch that starts job/generations (spec.suspend false, conditional on this run's uid) was refused or could not be confirmed, so a job/generations may be running: nothing was deleted and this run does not restore the agent (it last left deployment/$AGENT_DEPLOYMENT held at 0 with its recorded count). Check the Job with: $KC -n $NAMESPACE get job generations -o jsonpath='{.metadata.uid} {.spec.suspend}'; once it has ended, or after deleting it while it is still suspended ($KC -n $NAMESPACE delete job generations), rerun this command, which restores the agent" >&2
+        exit 1
     fi
     if [ -n "$OWN_JOB_UID" ]; then
         stop_own_job || exit 1
@@ -496,9 +514,12 @@ if [ "${AIRGAP_DRYRUN:-0}" = "1" ]; then
         echo "[dryrun] render again with --readers-stopped <UTC time at which no agent pod was left>"
     fi
     echo "[dryrun] remove a finished earlier job/generations by a delete conditional on the uid judged finished ($KC delete --raw $(job_api_path generations) with DeleteOptions preconditions.uid, foreground), then wait up to 300s until it is gone"
-    echo "[dryrun] $KC create -f dist/generations-rendered.yaml -o jsonpath={.metadata.uid} (create-only: refused while any job/generations exists)"
     if [ "$DISPOSE_EXECUTE" = true ]; then
-        echo "[dryrun] read deployment/$AGENT_DEPLOYMENT again after the create: when it is no longer held at 0 with no agent pod, delete this run's Job (by its uid) and refuse"
+        echo "[dryrun] $KC create -f dist/generations-suspended.yaml -o jsonpath={.metadata.uid} (the Job with spec.suspend true; create-only: refused while any job/generations exists)"
+        echo "[dryrun] read deployment/$AGENT_DEPLOYMENT again: when it is no longer held at 0 on the proven image with no agent pod, delete this run's Job (by its uid; it never started) and refuse"
+        echo "[dryrun] $KC -n $NAMESPACE patch job generations --type=merge -p '{\"metadata\":{\"uid\":\"<this run's uid>\"},\"spec\":{\"suspend\":false}}' (starts the Job; refused for any other uid)"
+    else
+        echo "[dryrun] $KC create -f dist/generations-rendered.yaml -o jsonpath={.metadata.uid} (create-only: refused while any job/generations exists)"
     fi
     echo "[dryrun] $KC -n $NAMESPACE wait --for=condition=complete job/generations --timeout=${GENERATIONS_TIMEOUT}s"
     if [ "$DISPOSE_EXECUTE" = true ]; then
@@ -514,6 +535,10 @@ if job_unfinished ingest; then
     die "job/ingest exists in namespace $NAMESPACE and has not finished (or its pod is still running or terminating); run generations after the ingest ends"
 fi
 if job_unfinished generations; then
+    case "$JR_CONDITIONS" in
+        *Suspended=True*)
+            die "an earlier job/generations in namespace $NAMESPACE is suspended: a disposal run created it and stopped before starting it, so it never ran. Delete it with: $KC -n $NAMESPACE delete job generations, then rerun" ;;
+    esac
     die "an earlier job/generations in namespace $NAMESPACE has not finished; wait for it or reconcile it explicitly"
 fi
 _earlier_job=$JS_UID
@@ -606,9 +631,11 @@ if [ "$DISPOSE_EXECUTE" = true ]; then
     unset _pods
     render_generations_job "$@" --readers-stopped "$READERS_STOPPED"
     # Nothing may have brought the agent back since the stop (a deploy, a
-    # controller): the Job runs only while it is still held at 0.
-    read_agent_state && [ "$AGENT_REPLICAS" = 0 ] && [ "$AGENT_PRIOR" = "$_prior" ] ||
-        die "deployment/$AGENT_DEPLOYMENT is no longer held at 0 (something scaled or changed it); nothing deleted"
+    # controller, a template edit): the Job runs only while it is still held
+    # at 0 on the proven image.
+    read_agent_state && [ "$AGENT_REPLICAS" = 0 ] && [ "$AGENT_PRIOR" = "$_prior" ] &&
+        [ "$AGENT_RECORDED_IMAGE" = "$_expected_agent" ] && [ "$AGENT_IMAGE" = "$_expected_agent" ] ||
+        die "deployment/$AGENT_DEPLOYMENT is no longer held at 0 on the proven image (something scaled or changed it); nothing deleted"
     _pods=$(agent_pods) || die "cannot list the agent pods"
     [ -z "$_pods" ] || die "an agent pod appeared after the stop; nothing deleted"
 fi
@@ -621,27 +648,44 @@ if [ "$DISPOSE_EXECUTE" = false ]; then
     watch_one_shot_job generations "$GENERATIONS_TIMEOUT" "sh scripts/airgap/generations.sh" collect "$_uid"
     exit 0
 fi
+# The Job is created suspended: it cannot start a pod until this run's
+# final held-at-0 check passed and the start patch below names its uid.
+awk 'BEGIN { n = 0 } { print } $0 == "spec:" && n == 0 { print "  suspend: true"; n = 1 } END { exit n == 1 ? 0 : 1 }' \
+    dist/generations-rendered.yaml > dist/generations-suspended.yaml ||
+    die "the generations render has no Job spec to suspend; nothing deleted"
 # The create ignores INT, HUP and TERM (a Ctrl-C or a dropped session signals
 # the whole process group): the client always returns the uid of a Job it
 # created, and this script's trap runs only after the uid is assigned, so the
 # exit deletes that Job. --request-timeout bounds the call.
 OWN_JOB_UID=$(
     trap '' INT HUP TERM
-    exec $KC create -f dist/generations-rendered.yaml -o 'jsonpath={.metadata.uid}' --request-timeout=30s 2>/dev/null
+    exec $KC create -f dist/generations-suspended.yaml -o 'jsonpath={.metadata.uid}' --request-timeout=30s 2>/dev/null
 ) || die "$_create_refused"
 job_delete_options generations "$OWN_JOB_UID" >/dev/null || {
     OWN_JOB_UID=""
     die "job/generations was created but the create returned no usable uid, so this run cannot claim it; the agent stays held while it may delete"
 }
-# Nothing binds the create to the recheck's read: an agent scaled or
-# changed in between ends the run here, and the exit deletes this run's Job
-# (by its uid) before it is watched.
+# The final check: nothing binds the create to the recheck's read, so an
+# agent scaled or changed in between ends the run here, and the exit deletes
+# this run's Job (by its uid), which never started.
 read_agent_state && [ "$AGENT_REPLICAS" = 0 ] && [ "$AGENT_PRIOR" = "$_prior" ] &&
     [ "$AGENT_RECORDED_IMAGE" = "$_expected_agent" ] && [ "$AGENT_IMAGE" = "$_expected_agent" ] ||
-    die "deployment/$AGENT_DEPLOYMENT changed after the held-at-0 recheck (something scaled or changed it); the Job this run created is deleted before it is watched; rerun"
-_pods=$(agent_pods) || die "cannot list the agent pods"
-[ -z "$_pods" ] || die "an agent pod appeared after the held-at-0 recheck; the Job this run created is deleted before it is watched; rerun"
-unset _prior _kept _expected_agent _pods _create_refused
+    die "deployment/$AGENT_DEPLOYMENT changed after the held-at-0 recheck (something scaled or changed it); the Job this run created never started and is deleted; rerun"
+_pods=$(agent_pods) || die "cannot list the agent pods; the Job this run created never started and is deleted"
+[ -z "$_pods" ] || die "an agent pod appeared after the held-at-0 recheck; the Job this run created never started and is deleted; rerun"
+# Start the Job: a merge patch carrying this run's uid, which the server
+# refuses for a Job of the same name with any other uid. Interrupts are
+# ignored while it is in flight; an outcome that is not confirmed leaves the
+# Job and the hold in place (dispose_finish).
+START_UNKNOWN=true
+_suspend=$(
+    trap '' INT HUP TERM
+    exec $KC -n "$NAMESPACE" patch job generations --type=merge --request-timeout=30s \
+        -p "{\"metadata\":{\"uid\":\"$OWN_JOB_UID\"},\"spec\":{\"suspend\":false}}" -o 'jsonpath={.spec.suspend}' 2>/dev/null
+) && [ "$_suspend" = false ] || die "could not start job/generations"
+OWN_JOB_STARTED=true
+START_UNKNOWN=false
+unset _prior _kept _expected_agent _pods _create_refused _suspend
 # The watcher sets its own traps and exits on a failure or a stop, so it
 # runs in a child: this script's exit trap (the restore) stays in force.
 ( watch_one_shot_job generations "$GENERATIONS_TIMEOUT" "sh scripts/airgap/generations.sh" collect "$OWN_JOB_UID" ) &
