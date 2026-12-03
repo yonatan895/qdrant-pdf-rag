@@ -18,7 +18,9 @@ Steps, all under the publish lock; the only resume evidence is the tombstone:
 
   S0  read-only: sidecar, every peer, registry, eligibility, the kept set's
       seal and catalog checks, plan digest recomputed and compared
-  S1  tombstone `retiring` written into the control collection, read back
+  S1  serving alias re-read (the target serving, or no serving target, refuses
+      with no write), then tombstone `retiring` written into the control
+      collection, read back
   S2  aliases re-read, the data build alias deleted, absence read back
   S3  every snapshot of the data collection deleted through the peer that
       stores it; then every peer must list none (a collection delete would
@@ -291,10 +293,20 @@ def _put_tombstone(run: Run, payload: dict[str, Any]) -> None:
 
 
 def step_tombstone(run: Run) -> None:
-    """S1. Skipped when this build's `retiring` tombstone is already stored."""
-    stored = read_tombstone(run.entry, run.target.control)
+    """S1. Skipped when this build's `retiring` tombstone is already stored.
+    Otherwise the serving alias is re-read right before the write: the plan
+    read it before the kept builds' full scans, and an alias moved onto the
+    target since then must not get a tombstone (exact reads of a tombstoned
+    build refuse). The read-to-write gap is not compare-and-swap; S2's
+    `delete_safe` re-reads it again before the first delete."""
+    g = run.target
+    stored = read_tombstone(run.entry, g.control)
     if stored is not None:
         return
+    live = _aliases(run.entry).get(run.alias)
+    if live is None or live == g.physical:
+        raise Refused(f"E_LIVE: {g.physical} is the serving target or the serving alias does not resolve; "
+                      "no tombstone written, nothing changed in Qdrant")
     _put_tombstone(run, run.tombstone)
     run.out(f"S1 tombstone retiring written to {run.target.control} and read back")
 
