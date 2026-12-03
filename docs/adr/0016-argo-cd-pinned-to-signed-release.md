@@ -405,7 +405,7 @@ source read for this record.
       - Source: the current dev namespace. Snapshot the published data
         collection and its `<physical>__completions` pair on every peer,
         after recording the aliases, as step 1 of the
-        [upgrade and recovery runbook](../install_and_ops.md#upgrade-and-recovery-runbook-issue-272)
+        [upgrade and recovery runbook](../install_and_ops.md#upgrade-and-recovery-runbook)
         does. Which peers' files the restore uses is part of the rehearsal.
       - Transport: the manual transfer folder (S6).
       - Integrity does not depend on the transport. Before: a SHA-256 manifest

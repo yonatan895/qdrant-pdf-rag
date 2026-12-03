@@ -830,7 +830,7 @@ not usable (OAuth port; the eval refuses credentials and redirects). No
 cluster object changes.
 
 1. Bootstrap the candidate's workspace before deploying it
-   ([upgrade step 3](install_and_ops.md#upgrade-and-recovery-runbook-issue-272): fresh workspace, `bootstrap.sh`),
+   ([upgrade step 3](install_and_ops.md#upgrade-and-recovery-runbook): fresh workspace, `bootstrap.sh`),
    so the same eval runs against the old build first.
 2. Forward the agent and run the module directly, from a scratch working
    directory (the run manifest goes to `<cwd>/evals/runs/`):
@@ -1416,7 +1416,8 @@ PYTHONPATH="$WS/src" python3 -m mainframe_rag.eval.coverage \
   invalid wishlist (before any request) or an `--out` file that cannot be
   written (after the table).
 
-### Failure taxonomy (#830)
+<a id="failure-taxonomy-830"></a>
+### Failure taxonomy
 
 `scripts/answer_taxonomy.py` gives every golden row one primary failure class.
 It joins one or more answer reports (`--out` above; a run split across

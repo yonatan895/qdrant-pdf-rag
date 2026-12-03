@@ -1,8 +1,10 @@
 import ast
+import collections
 import os
 import re
 import subprocess
 import tomllib
+from fnmatch import fnmatch
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -142,3 +144,260 @@ def test_exe_mode_check_flags_both_directions_in_a_fixture_repo(tmp_path):
         "scripts/review_tooling.py: shebang but mode 100644 (EXE001)",
         "tests/test_plain.py: mode 100755 without shebang (EXE002)",
     ]
+
+
+# ---------------------------------------------------------------- citations
+# Committed text describes behavior and points at ADRs and owner docs, never at
+# tracker numbers. Dated records keep theirs.
+
+CITATION = re.compile(
+    r"(?<![&{\w])#\d{3,5}(?!\w)"          # #NNNN (not &#8250;, ${#v}, colour hex)
+    r"|(?<=\w)#\d{3,5}(?!\w)"             # GH#NNNN
+    r"|\b(?:issues|pull)/\d+"             # issue and pull links
+    r"|\b[Ii]ssues? \d+|\bPRs? \d+"       # "issue NNNN", "PR NN"
+)
+# Spans that look like citations and are not: each pattern names its reason.
+NOT_CITATION = (
+    re.compile(r"refs/pull/\d+/merge"),                        # a GitHub merge ref
+    re.compile(r"\bprojects/\d+/issues/\d+"),                  # GitLab API path
+    re.compile(r"\brepos/[\w.-]+/[\w.-]+/issues/\d+"),         # GitHub REST API path
+    re.compile(r"\b(?:Verifier|Catalogue anchors) PR \d+:"),  # workflow display title
+    re.compile(r"--[\w-]+:\s*#[0-9A-Fa-f]{3,8}\b"),            # CSS custom property colour
+    re.compile(r"#\d+-[a-z][\w-]*"),                          # numbered heading anchor
+)
+CITATION_SCOPE = ("src/", "scripts/", "tests/", "charts/", "docs/", "AGENTS.md", "airgap.env.example")
+# Dated records and vendored or generated data keep the references they were written with.
+CITATION_EXCLUDED = (
+    "docs/records/*", "docs/release-notes.md", "tests/fixtures/*", "*.json",
+    "src/mainframe_rag/webui/static/vendor/*",
+)
+# Byte-pinned or byte-digested files: an edit changes a recorded identity.
+CITATION_PINNED = {
+    **dict.fromkeys(("src/mainframe_rag/regexes.py", *(f"src/mainframe_rag/ingest/{m}.py" for m in (
+        "ibm_pdf", "chrome", "chunk", "classify", "walk", "identity", "payload"))),
+        "payload rule module: its bytes are the rules version"),
+    **dict.fromkeys(("src/mainframe_rag/ingest/run_ingest.py", "src/mainframe_rag/ingest/bounds.py",
+                     *(f"src/mainframe_rag/retrieve/{m}.py" for m in ("query", "rewrite", "split", "filters", "screen"))),
+                    "Colab recipe source, hashed into the recipe identity"),
+    "scripts/fetch_bm25_weights.py": "hashed with the pinned BM25 weights",
+    **dict.fromkeys(("tests/conftest.py", "tests/ci_shard.py", "scripts/unit_evidence.py",
+                     "scripts/prepare_python.py", "scripts/dependency_lock.py", "scripts/agent_doctor.py"),
+                    "unit-evidence input"),
+    **dict.fromkeys(("scripts/review_tooling.py", "scripts/ci_evidence.py", "scripts/tools/run-task.sh",
+                     "scripts/check_hazard_sensitivity.py"), "digested by the review and evidence tooling"),
+    "scripts/tools/*-pin.txt": "tool pin record",
+    "charts/mainframe-rag/files/openwebui/rating_action.py": "byte copy of the Action pinned by ACTION_SHA256",
+    "charts/mainframe-rag/files/openwebui/proxy.nginx.conf": "pinned proxy configuration",
+    "charts/mainframe-rag/templates/openwebui-proxy-configmap.yaml": "pinned proxy configuration",
+}
+# Single lines that must keep their bytes: (path, line pattern, reason).
+CITATION_LINES = (
+    ("charts/mainframe-rag/templates/_helpers.tpl", r"# Pasted images \(|# The repository rating Action",
+     "text that replace removes from the pinned proxy.nginx.conf, so it must equal those lines"),
+    ("tests/test_helm_chart_contracts.py", r"# Pasted images \(|# The repository rating Action",
+     "pins the _helpers.tpl lines that mirror the pinned proxy.nginx.conf"),
+    ("scripts/colab_runtime.py", r"^\"\"\"Private #\d+ inline producer body",
+     "POOLING_PROBE source: its sha256 is the producer identity in Colab receipts"),
+    ("scripts/build_golden_corpus.py", r'^\s+"DOC-03": ',
+     "adjudication note written into the golden corpus; the builder rewrites the holdout pin"),
+    ("tests/test_license_inventory.py", r"issuecomment-\d+",
+     "asserts the approval references the licence inventory records"),
+    ("tests/test_review_tooling.py", r"'owner'\), '#\d+'\)",
+     "a deferred finding's owner is an issue reference in the review tooling's schema"),
+    ("tests/test_devkit_kit.py", r"issue #\d+ comment \d+ matches a credential pattern",
+     "the issue snapshot tool names the issue it snapshots"),
+)
+
+
+# Client error and log text is a fixed contract: operators, tests and hand-copied
+# Splunk searches match it byte for byte, so these exact strings keep their
+# citation. Each entry allows that many occurrences in that file only.
+FIXED_CONTRACT = "fixed contract: client error or log text"
+GUARD = "tests/test_hygiene.py"
+CITATION_FIXED: dict[tuple[str, str], int] = {
+    ('charts/mainframe-rag/templates/_helpers.tpl',
+     'openwebui.enabled=true needs the repository-owned docs Pipe (#1072) at charts/mainframe-rag/files/openwebui/docs_pipe.py; refusing a front end without its only model'): 1,
+    ('charts/mainframe-rag/templates/_helpers.tpl',
+     "zosRead.enabled=true refused without zosRead.pipeSecret.secretName: the agent reads z/OS only for requests that carry the docs Pipe's secret (ADR-0012 D3(e), #1400). Create the Secret (key pipe-secret) and set it, or keep z/OS reads off (ZOS_READ_ENABLED=false in airgap.env)"): 1,
+    ('charts/mainframe-rag/templates/_helpers.tpl',
+     'zosRead.enabled=true refused: the docs Pipe this chart ships has no z/OS audit tag (ADR-0012 D3(d)), so reads would be unattributed. z/OS reads need a release whose Pipe carries it (#1397); until then keep z/OS reads off (ZOS_READ_ENABLED=false in airgap.env)'): 1,
+    ('scripts/airgap/bootstrap.sh',
+     '==> 5. Unpacking the reference docs to ./$DEST_DIR/dist/reference-docs (GH#1174)'): 1,
+    ('scripts/airgap/common.sh',
+     'OPENWEBUI_ENABLED=true needs the Open WebUI digest recorded in images.txt (currently sha256:PENDING, pending #1073 qualification); record it on the connected host and repack, or opt out with OPENWEBUI_ENABLED=false'): 1,
+    ('scripts/airgap/common.sh',
+     'rendered $2 manifest must wire QDRANT_API_KEY to secretKeyRef key read-only-api-key (issue #366)'): 1,
+    ('scripts/airgap/common.sh',
+     'rendered $2 manifest wires QDRANT_API_KEY to the full-access key (issue #366: serving must use read-only-api-key)'): 1,
+    ('scripts/airgap/common.sh',
+     'rendered $2 manifest wires a read-only Qdrant key into the ingest path (issue #366: ingest must keep api-key)'): 1,
+    ('scripts/airgap/deploy.sh',
+     "==> Notice: the console Route authenticates any OpenShift user (oauth-proxy --email-domain=*, no SAR); restrict the cohort with the site's approved mechanism (issue #373)"): 1,
+    ('scripts/airgap/model_config.py',
+     'in-place ingest was retired (#360): alias publication is the only '): 1,
+    ('scripts/airgap/model_config.py',
+     "requests that carry the docs Pipe's secret (ADR-0012 D3(e), #1400). Create the Secret (key "): 1,
+    ('scripts/airgap/operator_keys.py',
+     'in-place ingest was retired (#360); alias publication is always on — remove INGEST_ALIAS_PUBLISH'): 1,
+    ('scripts/airgap/pack.sh',
+     '==> Reference docs (pinned upstream doc sets + project docs; GH#1174)'): 1,
+    ('scripts/airgap/validate.sh',
+     '    Notice: the console Route authenticates any OpenShift user (oauth-proxy --email-domain=*, no SAR); the cohort restriction is a site decision (issue #373)'): 1,
+    ('scripts/airgap/validate.sh',
+     '==> 4c. airgap:deploy read-only preflight (issue #1301)'): 1,
+    ('scripts/airgap/validate.sh',
+     'ingest template wires a read-only Qdrant key into the ingest path (issue #366)'): 1,
+    ('scripts/airgap/validate.sh',
+     'prod agent template must wire QDRANT_API_KEY to read-only-api-key (issue #366)'): 1,
+    ('scripts/airgap/validate.sh',
+     'prod agent template wires QDRANT_API_KEY to the full-access key (issue #366)'): 1,
+    ('scripts/eval_retrieval.py',
+     'exit 2 so a skip cannot read as pass (issue #159)'): 1,
+    ('scripts/gate_l1.py',
+     'FAIL: {golden_error} (issue #267)'): 1,
+    ('scripts/gate_l1.py',
+     'and the numbers would not be comparable (issue #267)'): 1,
+    ('scripts/gate_l1.py',
+     're-record it via `sh scripts/tools/run-task.sh eval:baseline` in a dedicated PR (issue #267)'): 1,
+    ('scripts/openwebui/adfs_claims_check.py',
+     'tool call may go out with no token (#1088 item 3)'): 1,
+    ('scripts/run_local_stack.sh',
+     "site-shaped gateway probe failed: the reasoning leg most likely rejects reasoning_effort (the site shape has no argument allow-list); this shape is a candidate venue for plumbing only and is not validated for quality. #1193's argument probe must record the site's actual parameter behavior before any arm is used as a baseline."): 1,
+    ('src/mainframe_rag/config.py',
+     'in-place ingest was retired (#360): alias publication is the only '): 1,
+    ('src/mainframe_rag/eval/miss_triage.py',
+     'no selected answer row carries final_hits: the report predates #1191 or was '): 1,
+    ('src/mainframe_rag/ingest/placement.py',
+     '(snapshot-gated replica/rebuild migration, issue #360) — '): 1,
+    ('src/mainframe_rag/ingest/publish.py',
+     '(issue #360)'): 3,
+    ('src/mainframe_rag/ingest/publish.py',
+     '(snapshot-gated replica/rebuild migration, issue #360; '): 1,
+    ('src/mainframe_rag/ingest/publish.py',
+     'cannot certify an unknown policy (issue #360)'): 1,
+    ('src/mainframe_rag/ingest/publish.py',
+     'collections — placement unverifiable (issue #360)'): 1,
+    ('src/mainframe_rag/ingest/publish.py',
+     'configure every expected peer (issue #360)'): 1,
+    ('src/mainframe_rag/ingest/publish.py',
+     'placement unverifiable (issue #360)'): 1,
+    ('src/mainframe_rag/ingest/publish.py',
+     'topology (issue #360)'): 2,
+    ('src/mainframe_rag/ingest/publish.py',
+     'unknown topology (issue #360)'): 1,
+    ('src/mainframe_rag/ingest/publish.py',
+     '{collection}: placement {verdict.state}: {detail} (issue #360)'): 2,
+    ('src/mainframe_rag/ingest/publish.py',
+     '{staging}: cluster {cluster.state}: {detail} (issue #360)'): 1,
+    ('src/mainframe_rag/ingest/qdrant_io.py',
+     'migrate with a snapshot-gated replica operation (issue #360) or '): 1,
+    ('tests/test_helm_chart_contracts.py',
+     'docs Pipe (#1072)'): 1,
+    ('tests/test_helm_chart_contracts.py',
+     "for requests that carry the docs Pipe's secret (ADR-0012 D3(e), #1400). Create the Secret (key "): 1,
+    ('tests/test_local_stack_sh.py',
+     '#1193'): 1,
+    ('tests/test_map_values.py',
+     "requests that carry the docs Pipe's secret (ADR-0012 D3(e), #1400). Create the Secret (key "): 1,
+    ('tests/test_miss_triage.py',
+     'predates #1191'): 1,
+}
+
+
+def _citation_spans(line: str) -> list[re.Match[str]]:
+    spared = [m.span() for p in NOT_CITATION for m in p.finditer(line)]
+    return [m for m in CITATION.finditer(line)
+            if not any(a <= m.start() and m.end() <= b for a, b in spared)]
+
+
+def _citations(line: str) -> list[str]:
+    return [m.group() for m in _citation_spans(line)]
+
+
+def _fixed_cover(line: str, match: re.Match[str], fixed: list[str]) -> tuple[str, int] | None:
+    """The longest fixed string occurrence on the line that contains the citation."""
+    for text in fixed:
+        for occ in re.finditer(re.escape(text), line):
+            if occ.start() <= match.start() and match.end() <= occ.end():
+                return text, occ.start()
+    return None
+
+
+def _tracked(root: Path, *scope: str) -> list[str]:
+    out = subprocess.run(["git", "ls-files", "-z", "--", *scope], cwd=root, check=True, capture_output=True)
+    return [p for p in out.stdout.decode().split("\0") if p]
+
+
+def _citation_violations(root: Path) -> list[str]:
+    lines = [(path, re.compile(pattern)) for path, pattern, _ in CITATION_LINES]
+    fixed: dict[str, list[str]] = {}
+    for path, text in sorted(CITATION_FIXED, key=lambda k: -len(k[1])):
+        fixed.setdefault(path, []).append(text)
+        fixed.setdefault(GUARD, []).append(text)  # the allow-list itself quotes them
+    bad = []
+    for path in _tracked(root, *CITATION_SCOPE):
+        if any(fnmatch(path, g) for g in (*CITATION_EXCLUDED, *CITATION_PINNED)):
+            continue
+        try:
+            text = (root / path).read_text(encoding="utf-8")
+        except (UnicodeDecodeError, FileNotFoundError):
+            continue
+        used: collections.Counter[str] = collections.Counter()
+        for number, line in enumerate(text.splitlines(), 1):
+            found = _citation_spans(line)
+            if not found or any(p == path and rx.search(line) for p, rx in lines):
+                continue
+            covers = {m: _fixed_cover(line, m, fixed.get(path, [])) for m in found}
+            used.update(text_ for text_, _ in set(filter(None, covers.values())))
+            loose = [m.group() for m, cover in covers.items() if cover is None]
+            if loose:
+                bad.append(f"{path}:{number}: {', '.join(loose)}")
+        for key, count in used.items():
+            if path != GUARD and count > CITATION_FIXED[(path, key)]:
+                bad.append(f"{path}: fixed string occurs {count} times, allowed {CITATION_FIXED[(path, key)]}: {key}")
+    return bad
+
+
+def test_committed_text_cites_no_issue_or_pull_request_numbers():
+    assert _citation_violations(ROOT) == []
+
+
+def test_citation_pattern_separates_citations_from_lookalikes():
+    n = "1" + "234"  # built here so this file holds no literal citation
+    for text in (f"(#{n})", f"GH#{n} F1", f"issues/{n}", f"pull/{n}", f"issue {n}", f"Issues {n}", f"PR {n}"):
+        assert _citations(text), text
+    for text in ("${#var}", "x=${#parts[@]}", "--border: #334155;", "--accent: #0284c7;", "--bg: #000000;",
+                 "&#8250;_", "&#9679; &#8230;", "refs/pull/3/merge", "/api/v4/projects/7/issues/5/notes",
+                 "repos/synthetic/repository/issues/3/comments", "Verifier PR 3: approve", "#15", "ADR-0012 D3",
+                 "[section 3.10](#310-managing-collections--real-world-ingest)"):
+        assert not _citations(text), text
+
+
+def test_spec_models_cite_no_commits():
+    # Broken flags and expected violations describe defects in words (tests/specs/__init__.py).
+    sha = re.compile(r"\b(?=[0-9a-f]*[a-f])(?=[0-9a-f]*[0-9])[0-9a-f]{7,40}\b")
+    bad = [f"{path}:{n}" for path in _tracked(ROOT, "tests/specs/")
+           for n, line in enumerate((ROOT / path).read_text(encoding="utf-8").splitlines(), 1) if sha.search(line)]
+    assert bad == []
+
+
+def test_fixed_strings_spare_only_themselves(tmp_path):
+    path, text = next((p, t) for (p, t), n in CITATION_FIXED.items() if p == "scripts/gate_l1.py" and n == 1)
+    n = "4" + "321"
+    (tmp_path / "scripts").mkdir()
+    target = tmp_path / path
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    for body, want in ((f'x = "{text}"\n', []),
+                       (f'x = "{text}"\ny = "other (#{n})"\n', [f"{path}:2: #{n}"]),
+                       (f'x = "{text}"\ny = "{text}"\n', [f"{path}: fixed string occurs 2 times, allowed 1: {text}"])):
+        target.write_text(body, encoding="utf-8")
+        subprocess.run(["git", "add", path], cwd=tmp_path, check=True)
+        assert _citation_violations(tmp_path) == want
+
+
+def test_citation_allow_lists_name_tracked_files():
+    tracked = _tracked(ROOT)
+    for pattern in (*CITATION_PINNED, *(path for path, _, _ in CITATION_LINES)):
+        assert any(fnmatch(path, pattern) for path in tracked), pattern
+    for (path, text), count in CITATION_FIXED.items():  # a stale fixed string is dropped
+        assert (ROOT / path).read_text(encoding="utf-8").count(text) >= count, (path, text)

@@ -1,8 +1,6 @@
-"""First-party Helm render contracts: independent expected behavior.
-
-The retired differential oracle is replaced by explicit expectations for
-agent, OAuth/Route, OpenObserve, collector, ServiceMonitor and explicit ingest profiles.
-Operator-to-render round trips also live in test_map_values and airgap suites.
+"""First-party Helm render contracts: independent expected behavior for the agent,
+OAuth/Route, OpenObserve, collector, ServiceMonitor and explicit ingest profiles.
+Operator-to-render round trips live in test_map_values and the airgap suites.
 """
 import hashlib
 import json
@@ -36,7 +34,7 @@ def test_base_contract_with_independent_controls():
     new = run_new_template({})
     new_dep = new["Deployment", "rag-agent"]
     new_svc = new["Service", "rag-agent"]
-    assert new_dep["spec"]["replicas"] == 3  # #1348 (2026-11-22)
+    assert new_dep["spec"]["replicas"] == 3
     assert new_dep["metadata"]["namespace"] == "ns"
     assert new_svc["metadata"]["namespace"] == "ns"
     agent = container_map(new_dep)["agent"]
@@ -46,7 +44,7 @@ def test_base_contract_with_independent_controls():
     assert new_svc["spec"]["selector"] == {"app": "rag-agent"}
     assert new_svc["spec"]["ports"] == [{"name": "http", "port": 8080, "targetPort": "http"}]
     assert agent["readinessProbe"]["httpGet"] == {"path": "/healthz", "port": "http"}
-    assert agent["livenessProbe"] == {  # #1348 (2026-11-22): timeout 3 s, nothing else moved
+    assert agent["livenessProbe"] == {
         "httpGet": {"path": "/livez", "port": "http"},
         "initialDelaySeconds": 5, "periodSeconds": 20, "timeoutSeconds": 3, "failureThreshold": 3}
     assert agent["readinessProbe"] == {
@@ -73,15 +71,14 @@ def test_base_contract_with_independent_controls():
         "RERANK_BASE_URL": "",
         "RERANK_MODEL": "BAAI/bge-reranker-v2-m3",
         "RERANK_ENDPOINT_ORDER": "score_first",
-        "LLM_REASONING_EFFORT_SIMPLE": "medium",  # chart default, #917
+        "LLM_REASONING_EFFORT_SIMPLE": "medium",  # chart default
         "LLM_REASONING_EFFORT_COMPLEX": "medium",
-        "REQUEST_DEADLINE_S": "270",  # chart default, #843
+        "REQUEST_DEADLINE_S": "270",  # chart default
         "REQUEST_MAX_CONCURRENT": "4",
         "REQUEST_QUEUE_MAX": "4",
         "REQUEST_QUEUE_WAIT_S": "30",
-        "REQUEST_MAX_BODY_BYTES": "25165824",  # chart default, #1352
+        "REQUEST_MAX_BODY_BYTES": "25165824",  # chart default
         "REQUEST_BODY_BUDGET_BYTES": "134217728",
-        # glibc allocator (#1348, 2026-11-22)
         "MALLOC_ARENA_MAX": "2",
         "MALLOC_TRIM_THRESHOLD_": "131072",
         "MALLOC_MMAP_THRESHOLD_": "131072",
@@ -236,9 +233,8 @@ def test_route_oauth_contract():
     assert "serviceAccountName" not in off["Deployment", "rag-agent"]["spec"]["template"]["spec"]
 
 def test_oauth_skip_regex_exempts_only_the_work_free_liveness_path():
-    """#1018: the unauthenticated OAuth bypass must never reach /healthz, which
-    performs Qdrant, embedding and serving-gate work per request. Kubelet probes
-    hit the pod port directly, so they never needed the bypass."""
+    """The unauthenticated OAuth bypass must never reach /healthz, which does Qdrant,
+    embedding and serving-gate work per request; kubelet probes hit the pod port."""
     import re
 
     docs = run_new_template({"route": {"enabled": True, "destinationCA": FAKE_CA}})
@@ -309,7 +305,7 @@ def test_ingest_job_contract_normal():
     }
     assert new_env["QDRANT_COLLECTION"]["value"] == "mainframe_manuals"
     assert new_env["QDRANT_SHARD_NUMBER"]["value"] == "6"
-    # In-place ingest was retired (#360): the Job never renders the switch.
+    # The Job never renders the retired in-place publish switch.
     assert "INGEST_ALIAS_PUBLISH" not in new_env
     assert new_env["INGEST_WORKERS"]["value"] == "4"
     assert new_env["OTEL_SERVICE_NAME"]["value"] == "mainframe-rag-ingest"
@@ -323,9 +319,8 @@ def test_ingest_job_contract_normal():
 
 
 def test_ingest_job_private_parse_copies_resolve_under_the_work_mount():
-    """#1058: the per-document private copy is made under INGEST_PARSE_TMP_DIR;
-    that must sit on the sized `ingest-work` PVC mount, never on the node
-    ephemeral `/tmp` emptyDir or the read-only corpus mount."""
+    """The sized `ingest-work` PVC, never the node-ephemeral `/tmp` emptyDir or the
+    read-only corpus mount."""
     from pathlib import PurePosixPath
 
     job = run_new_job_only({"ingest": {"corpusPVC": "corpus-pvc"}})["Job", "ingest"]
@@ -389,9 +384,8 @@ def test_ingest_job_contract_maintenance_with_tricky_revision():
         assert env["SSL_CERT_FILE"]["value"] == "/etc/gateway-ca/ca-bundle.crt"
 
 def test_rerank_enabled_without_base_url_falls_back():
-    """Empty RERANK_BASE_URL with rerank on is valid: HttpReranker falls back
-    to the embedding URL (retrieve/rerank.py). The chart must preserve the
-    bare render, not reject it."""
+    """HttpReranker falls back to the embedding URL (retrieve/rerank.py), so the chart
+    must render an empty RERANK_BASE_URL, not reject it."""
     new = run_new_template({'models': {'rerank': {'enabled': True, 'baseUrl': '', 'model': 'my-reranker'}}})
     for docs in (new,):
         env = env_map(docs["Deployment", "rag-agent"])
@@ -400,9 +394,7 @@ def test_rerank_enabled_without_base_url_falls_back():
 
 @pytest.mark.parametrize("authorize", [False, True])
 def test_ingest_job_renders_authorize_from_catalog_only_when_set(authorize):
-    """Issue #1005 (option B): `ingest.authorizeFromCatalog` renders
-    `--authorize-from-catalog` after the retirements; the default renders
-    no flag."""
+    """`--authorize-from-catalog` renders after the retirements."""
     ingest = {"corpusPVC": "corpus-pvc", "retireDocs": ["SA22-0000-00@ibm|zos|2.5|abc"]}
     if authorize:
         ingest["authorizeFromCatalog"] = True
@@ -424,8 +416,7 @@ def test_ingest_job_renders_authorize_from_catalog_only_when_set(authorize):
 
 
 def test_authorize_from_catalog_without_retire_docs_is_refused_at_render():
-    """Issue #1005 (option B): the flag alone is refused by the chart (schema
-    and template), so a hand-written values file cannot render it either."""
+    """Refused by both schema and template, so a hand-written values file cannot render it."""
     values = base_values()
     values["ingest"].update({"enabled": True, "corpusPVC": "c", "authorizeFromCatalog": True})
     r = _helm_template_with_values(values)
@@ -450,7 +441,7 @@ def test_schema_rejects_invalid_selected_configuration():
         ({"route": {"enabled": True, "timeoutSeconds": 0}}, "timeoutSeconds"),
         ({"storage": {"className": "nfs-client"}}, "storage"),
         ({"ingest": {"enabled": True, "corpusPVC": ""}}, "corpusPVC"),
-        # The retired in-place switch (#360) is refused, not silently ignored.
+        # The retired in-place switch is refused, not silently ignored.
         ({"ingest": {"aliasPublish": False}}, "aliasPublish"),
         ({"ingest": {"retireDocs": ['bad"quote']}}, "retireDocs"),
         ({"ingest": {"workers": 0}}, "workers"),
@@ -471,7 +462,7 @@ def test_schema_rejects_invalid_selected_configuration():
 def test_chart_shape_no_qdrant_no_hook_no_secret_values():
     names = sorted(p.name for p in (CHART / "templates").glob("*.yaml"))
     text = "".join((CHART / "templates" / n).read_text() for n in names)
-    # The only StatefulSet the chart owns is the feedback service (#804);
+    # The only StatefulSet the chart owns is the feedback service;
     # Qdrant's is the vendored chart's.
     stateful = [n for n in names if "kind: StatefulSet" in (CHART / "templates" / n).read_text()]
     assert stateful == ["feedback-statefulset.yaml"]
@@ -509,7 +500,7 @@ def test_chart_preserves_positive_operator_dimension_and_worker_range():
 
 @pytest.mark.parametrize("field,value,environment", [
     ("maxModelLen", 131072, "LLM_MAX_MODEL_LEN"),
-    ("maxModelLen", 262144, "LLM_MAX_MODEL_LEN"),  # #1274 ceiling
+    ("maxModelLen", 262144, "LLM_MAX_MODEL_LEN"),  # the ceiling
     ("thinkingReserveTokensSimple", 0, "LLM_THINKING_RESERVE_TOKENS_SIMPLE"),
     ("reasoningEfforts", "low,medium,xhigh", "LLM_REASONING_EFFORTS"),
     ("stream", False, "LLM_STREAM"),
@@ -526,7 +517,7 @@ def test_chart_preserves_positive_operator_dimension_and_worker_range():
     ("chatImagesEnabled", True, "CHAT_IMAGES_ENABLED"),
     ("chatImagesEnabled", False, "CHAT_IMAGES_ENABLED"),
     ("imageTokenReserve", 8192, "LLM_IMAGE_TOKEN_RESERVE"),
-    ("answerSelectEnabled", False, "ANSWER_SELECT_ENABLED"),  # #1368
+    ("answerSelectEnabled", False, "ANSWER_SELECT_ENABLED"),
     ("answerSelectEnabled", True, "ANSWER_SELECT_ENABLED"),
     ("answerExpandEnabled", False, "ANSWER_EXPAND_ENABLED"),
     ("answerExpandEnabled", True, "ANSWER_EXPAND_ENABLED"),
@@ -542,9 +533,6 @@ def test_direct_chart_optional_budget_limits_reach_pod(field, value, environment
 
 
 def test_coding_mode_off_reaches_the_pod_settings_and_unset_renders_nothing(monkeypatch):
-    """Issue #1276: the one-line revert crosses the chart into Settings as
-    false; an unset value renders no variable, so the pod keeps the on
-    default and unset manifests are unchanged."""
     from mainframe_rag.config import Settings
 
     default = env_map(run_new_template({})["Deployment", "rag-agent"])
@@ -556,9 +544,6 @@ def test_coding_mode_off_reaches_the_pod_settings_and_unset_renders_nothing(monk
 
 
 def test_spl_mode_on_reaches_the_pod_settings_and_unset_renders_nothing(monkeypatch):
-    """Issue #1293: default off renders no variable (the pod keeps the off
-    default and unset manifests are unchanged); true crosses the chart into
-    Settings."""
     from mainframe_rag.config import Settings
 
     default = env_map(run_new_template({})["Deployment", "rag-agent"])
@@ -571,9 +556,7 @@ def test_spl_mode_on_reaches_the_pod_settings_and_unset_renders_nothing(monkeypa
 
 
 def test_chat_images_on_reaches_the_pod_settings_and_unset_renders_nothing(monkeypatch):
-    """Issue #1287: default off renders no variable (the pod keeps the off
-    default and unset manifests are unchanged); true crosses the chart into
-    Settings. With Open WebUI off only the agent variable renders."""
+    """With Open WebUI off only the agent variable renders."""
     from mainframe_rag.config import Settings
 
     default = env_map(run_new_template({})["Deployment", "rag-agent"])
@@ -593,9 +576,6 @@ def test_chat_images_on_reaches_the_pod_settings_and_unset_renders_nothing(monke
 def test_selection_and_expansion_off_reach_the_pod_settings_and_unset_renders_nothing(
     monkeypatch, field, environment, setting
 ):
-    """Issue #1368: both stages are on by default and unset renders no
-    variable (the pod keeps the on default); the one-line switch-off of an
-    ablation arm crosses the chart into Settings as false."""
     from mainframe_rag.config import Settings
 
     default = env_map(run_new_template({})["Deployment", "rag-agent"])
@@ -607,10 +587,6 @@ def test_selection_and_expansion_off_reach_the_pod_settings_and_unset_renders_no
 
 
 def test_chat_history_limits_are_optional_pod_inputs_bounded_like_settings():
-    """Issue #1268: the chat history caps are operator inputs. Unset renders
-    neither variable (the default pod keeps the Settings defaults); the schema
-    bounds are exactly the Settings bounds, so a value the chart accepts the
-    pod accepts."""
     from mainframe_rag.config import Settings
 
     default = env_map(run_new_template({})["Deployment", "rag-agent"])
@@ -619,13 +595,13 @@ def test_chat_history_limits_are_optional_pod_inputs_bounded_like_settings():
                 "CHAT_IMAGE_MAX_BYTES", "CHAT_IMAGE_MAX_COUNT", "CHAT_IMAGE_MAX_PIXELS"} & set(default)
     schema = json.loads((CHART / "values.schema.json").read_text())
     reasoning = schema["properties"]["models"]["properties"]["reasoning"]["properties"]
-    # The retrieval depth inputs (#1191) follow the same rule.
+    # The retrieval depth inputs follow the same rule.
     for field, setting in (("chatMaxPriorTurnChars", "chat_max_prior_turn_chars"),
                            ("chatMaxTurns", "chat_max_turns"),
                            ("answerHitLimit", "answer_hit_limit"),
                            ("retrieveMaxChunksPerDoc", "retrieve_max_chunks_per_doc"),
                            ("imageTokenReserve", "llm_image_token_reserve"),
-                           ("chatImageMaxBytes", "chat_image_max_bytes"),  # #1368
+                           ("chatImageMaxBytes", "chat_image_max_bytes"),
                            ("chatImageMaxCount", "chat_image_max_count"),
                            ("chatImageMaxPixels", "chat_image_max_pixels")):
         bounds = {type(m).__name__: m for m in Settings.model_fields[setting].metadata}
@@ -633,9 +609,8 @@ def test_chat_history_limits_are_optional_pod_inputs_bounded_like_settings():
 
 
 def test_window_bounds_are_the_settings_bounds_everywhere():
-    """Issue #1274: the window default and ceiling are 262144 (the default
-    assumes a served window at least that large); the chart schema and the air-gap mapper accept
-    exactly the Settings range, so a value one accepts the pod accepts."""
+    """The window default and ceiling are 262144 (it assumes a served window at least
+    that large); the chart schema and the air-gap mapper accept exactly the Settings range."""
     from scripts.airgap import model_config
 
     from mainframe_rag.config import Settings
@@ -652,8 +627,7 @@ def test_window_bounds_are_the_settings_bounds_everywhere():
 
 
 def test_direct_chart_refuses_condense_and_anchor_together():
-    """Issue #1268: a direct Helm caller cannot render both follow-up modes;
-    either one alone, or anchoring with condensation explicitly off, renders."""
+    """Either mode alone, or anchoring with condensation explicitly off, renders."""
     result = _helm_template_with_values(set_path(set_path(
         base_values(), "models.reasoning.condenseEnabled", True), "models.reasoning.followupAnchorEnabled", True))
     assert result.returncode != 0
@@ -670,10 +644,8 @@ def test_direct_chart_refuses_condense_and_anchor_together():
     ({"followupAnchorEnabled": False}, (False, False)),
 ], ids=["default", "condense-only", "condense-anchor-off", "anchor-off"])
 def test_condense_only_render_starts_a_condensing_pod(monkeypatch, reasoning, want):
-    """Issue #1274: anchoring is on by default. A release that sets only
-    condenseEnabled=true (as before #1274) still renders, and the pod's
-    Settings resolve it to condensation with the anchor default off, so the
-    upgrade does not start refusing at startup."""
+    """Anchoring is on by default; a release that sets only condenseEnabled=true still
+    renders, and Settings resolve it to condensation with anchoring off, not a startup refusal."""
     from mainframe_rag.config import Settings
 
     pod = env_map(run_new_template({"models": {"reasoning": reasoning}})["Deployment", "rag-agent"])
@@ -686,9 +658,8 @@ def test_condense_only_render_starts_a_condensing_pod(monkeypatch, reasoning, wa
 
 
 def test_model_request_arguments_reach_the_pod_as_settings_accept_them():
-    """Issue #1193: the chart's extraBody object arrives as the JSON text the
-    application validates, nested object intact; unset renders neither
-    variable, so the default pod sends the earlier request."""
+    """The chart's extraBody object arrives as the JSON text the application
+    validates, nested object intact; unset renders neither variable."""
     from mainframe_rag.config import Settings
 
     default = env_map(run_new_template({})["Deployment", "rag-agent"])
@@ -719,7 +690,6 @@ def test_model_request_arguments_reach_the_pod_as_settings_accept_them():
     ({}, "template"),
 ], ids=str)
 def test_direct_chart_refuses_model_request_arguments_the_application_refuses(extra, transport):
-    """The schema refuses at render what Settings would refuse at startup."""
     from pydantic import ValidationError
 
     from mainframe_rag.config import Settings
@@ -738,15 +708,14 @@ def test_direct_chart_refuses_model_request_arguments_the_application_refuses(ex
 
 
 def test_token_count_source_reaches_the_pod_as_settings_accept_it():
-    """Issue #1266: unset renders no LLM_TOKEN_COUNT_SOURCE, so the default pod
-    keeps the Settings default; each schema value renders verbatim and
-    round-trips through Settings; the schema enum is exactly the application's."""
+    """Unset renders nothing (the Settings default applies); each schema value round-trips
+    through Settings, and the schema enum is exactly the application's."""
     from pydantic import ValidationError
 
     from mainframe_rag.config import TOKEN_COUNT_SOURCES, Settings
 
     assert "LLM_TOKEN_COUNT_SOURCE" not in env_map(run_new_template({})["Deployment", "rag-agent"])
-    assert Settings(_env_file=None).llm_token_count_source == "auto"  # #1274, was tokenize
+    assert Settings(_env_file=None).llm_token_count_source == "auto"
     schema = json.loads((CHART / "values.schema.json").read_text())
     enum = schema["properties"]["models"]["properties"]["reasoning"]["properties"]["tokenCountSource"]["enum"]
     assert tuple(enum) == TOKEN_COUNT_SOURCES
@@ -842,10 +811,8 @@ def test_direct_peers_are_typed_and_ingest_only():
 
 
 def _hardening_violations(pod_spec: dict) -> list[str]:
-    """Pod/container hardening that must not depend on restricted-v2 alone (#585).
-
-    Fixed identities stay forbidden: OpenShift assigns UID/GID/fsGroup.
-    """
+    """Pod/container hardening that must not depend on restricted-v2 alone; fixed
+    identities stay forbidden (OpenShift assigns UID/GID/fsGroup)."""
     problems = []
     pod_sc = pod_spec.get("securityContext") or {}
     if pod_sc.get("runAsNonRoot") is not True:
@@ -895,7 +862,7 @@ def test_every_rendered_pod_is_hardened_without_fixed_identities():
 
 @pytest.mark.parametrize("route", [False, True])
 def test_no_workload_automounts_a_service_account_token(route):
-    """#1029: pods with no Kubernetes API use mount no token; with the Route on,
+    """Pods with no Kubernetes API use mount no token; with the Route on,
     only the oauth-proxy container gets a projected token."""
     extra = {
         "ingest": {"enabled": True, "corpusPVC": "corpus-pvc"},
@@ -966,11 +933,8 @@ def _assert_app_read_only_paths(pod, container_name, writable_paths):
 
 
 def test_app_read_only_roots_keep_only_declared_writable_paths():
-    """#585: baked source/weights stay read-only; temporary/work writes have mounts.
-
-    This checks the chart boundary. Actual-image and lifecycle execution remain
-    separate evidence for whether the declared paths cover runtime writes.
-    """
+    """Baked source/weights stay read-only; temporary/work writes have mounts. Chart
+    boundary only: whether the paths cover runtime writes is image evidence."""
     extras = {"route": {"enabled": True, "destinationCA": FAKE_CA},
               "gateway": {"caConfigMapName": "model-ca"}, **FEEDBACK_ON}
     docs = run_new_template({**extras, "ingest": {"enabled": True, "corpusPVC": "corpus-pvc"}})
@@ -984,7 +948,7 @@ def test_app_read_only_roots_keep_only_declared_writable_paths():
 
 
 def test_verified_digest_renders_images_by_digest_keeping_tag_env():
-    """Issue #272: a digest makes the pod image repository@digest; the SHA tag
+    """A digest makes the pod image repository@digest; the SHA tag
     stays only the informational release identity (GIT_SHA-style env)."""
     digests = {k: "sha256:" + c * 64 for k, c in (("agent", "a"), ("openobserve", "b"), ("oauthProxy", "c"))}
     extra = {"images": {k: {"digest": v} for k, v in digests.items()}, "route": {"enabled": True, "destinationCA": FAKE_CA}}
@@ -997,7 +961,7 @@ def test_verified_digest_renders_images_by_digest_keeping_tag_env():
     assert env_map(docs[("Deployment", "rag-agent")])["IMAGE_SHA"]["value"] == IMAGE_SHA  # informational tag stays
 
 
-# ------------------------------------------------- agent NetworkPolicy (#373)
+# ------------------------------------------------- agent NetworkPolicy
 
 POLICY_KEY = ("NetworkPolicy", "rag-agent-ingress")
 ROUTER_LABEL = {"network.openshift.io/policy-group": "ingress"}
@@ -1010,12 +974,9 @@ def _route_values(**extra):
 
 
 def policy_allows(policy, source_ns, ns_labels, port, pod_labels=None, release_ns="ns"):
-    """Independent re-implementation of NetworkPolicy ingress semantics for one
-    pod of `source_ns` reaching a pod of `release_ns` on TCP `port` (peers
-    within one rule are OR-ed; a rule's ports must also match). A podSelector
-    peer matches pods of the release namespace, a namespaceSelector peer any pod
-    of a matching namespace. It checks the rendered object's meaning;
-    enforcement is the CNI's and stays site evidence."""
+    """Independent model of NetworkPolicy ingress: may a pod of `source_ns` reach a pod of
+    `release_ns` on TCP `port`? Peers in a rule are OR-ed and its ports must match; this
+    checks the rendered meaning, not CNI enforcement."""
     pod_labels = pod_labels or {}
     for rule in policy["spec"]["ingress"]:
         if port not in {p["port"] for p in rule["ports"] if p["protocol"] == "TCP"}:
@@ -1162,7 +1123,7 @@ def test_networkpolicy_schema_refuses_invalid_selection(mutate):
                  "must start with list, dispose-snapshots or dispose", id="flag-first"),
 ])
 def test_generations_mode_refuses_invalid_selection(mutate, needle):
-    """Issue #1373: Job "generations" renders only alone and from checked args."""
+    """Job "generations" renders only alone and from checked args."""
     values = base_values()
     values["ingest"].update(mutate)
     r = _helm_template_with_values(values)
@@ -1171,8 +1132,6 @@ def test_generations_mode_refuses_invalid_selection(mutate, needle):
 
 
 def test_generations_mode_renders_data_disposal_arguments_one_per_item():
-    """Issue #1373 PR 4: the data disposal the launcher runs (after its reader
-    stop) renders as Job "generations" with each argument kept whole."""
     args = ["dispose", "--progress", "/work/inventory.jsonl", "--build-id", "aaaaaaaa-0000-4000-8000-000000000001",
             "--execute", "--plan-digest", "ab" * 32, "--recovery-ref", "CHG-1373", "--operator", "site-op",
             "--readers-stopped", "2026-12-02T10:00:00Z"]
@@ -1187,7 +1146,7 @@ def test_generations_mode_renders_data_disposal_arguments_one_per_item():
     assert container["args"] == args
 
 
-# ------------------------------------------------ feedback service (#804)
+# ------------------------------------------------ feedback service
 
 FEEDBACK_KEYS = [
     ("StatefulSet", "rag-feedback"), ("PersistentVolumeClaim", "rag-feedback-data"),
@@ -1225,7 +1184,7 @@ def test_feedback_enabled_workload_contract():
     assert spec["serviceName"] == "rag-feedback"
     assert spec["selector"]["matchLabels"] == {"app": "rag-feedback"}
     assert spec["template"]["metadata"]["labels"] == {"app": "rag-feedback"}
-    assert "volumeClaimTemplates" not in spec  # standalone, kept claim (D2)
+    assert "volumeClaimTemplates" not in spec  # standalone, kept claim
     container = container_map(sts)["feedback"]
     assert list(container_map(sts)) == ["feedback"]
     # The existing agent image, started through the service entry point with
@@ -1376,7 +1335,7 @@ def test_feedback_requires_the_networkpolicy_and_a_secret():
     assert _helm_template_with_values(values).returncode == 0
 
 
-# ------------------------------------------- Open WebUI front end (#1074)
+# ------------------------------------------- Open WebUI front end
 
 OWUI_KEYS = {
     ("Deployment", "rag-openwebui"), ("Service", "rag-openwebui"),
@@ -1384,7 +1343,7 @@ OWUI_KEYS = {
     ("Route", "rag-openwebui"), ("ConfigMap", "rag-openwebui-pipe"),
     ("ConfigMap", "rag-openwebui-proxy"),
 }
-# The complete environment of the Open WebUI container (N4: pin every toggle).
+# The complete environment of the Open WebUI container: every toggle is pinned.
 OWUI_ENV_NAMES = {
     "ANONYMIZED_TELEMETRY", "API_KEYS_ALLOWED_ENDPOINTS", "AUDIT_LOG_LEVEL",
     "BYPASS_EMBEDDING_AND_RETRIEVAL", "BYPASS_MODEL_ACCESS_CONTROL", "CORS_ALLOW_ORIGIN", "DATA_DIR",
@@ -1423,7 +1382,7 @@ OWUI_ENV_NAMES = {
     "USER_PERMISSIONS_WORKSPACE_TOOLS_ACCESS", "UVICORN_WORKERS", "VECTOR_DB", "WEBUI_AUTH",
     "WEBUI_SECRET_KEY", "WEBUI_URL", "WHISPER_MODEL_AUTO_UPDATE",
 }
-OWUI_PIPE = "class Pipe:\n    \"\"\"Synthetic stand-in for the #1072 docs Pipe.\"\"\"\n"
+OWUI_PIPE = "class Pipe:\n    \"\"\"Synthetic stand-in for the docs Pipe.\"\"\"\n"
 OWUI_ON = {
     "route": {"destinationCA": FAKE_CA},
     "openwebui": {
@@ -1444,8 +1403,8 @@ OWUI_ON = {
 
 @pytest.fixture(scope="module")
 def owui_chart(tmp_path_factory):
-    """The chart plus a generated stand-in for the #1072 Pipe: the real chart
-    ships no Pipe until #1072 lands, and enabling it then fails closed."""
+    """The chart with its docs Pipe file replaced by a synthetic stand-in, so renders
+    do not depend on the shipped Pipe's content."""
     import shutil
 
     root = tmp_path_factory.mktemp("owui") / "mainframe-rag"
@@ -1523,7 +1482,7 @@ def test_openwebui_fail_closed_names_exactly_the_one_missing_input(owui_chart, k
 
 
 def test_openwebui_opt_out_is_byte_identical_to_a_chart_without_the_component(tmp_path):
-    """K1: enabled=false renders byte-for-byte what a chart that does not contain
+    """ADR-0007 K1: enabled=false renders byte-for-byte what a chart that does not contain
     the front end renders, even with every site input present."""
     import shutil
     stripped = tmp_path / "chart"
@@ -1555,8 +1514,6 @@ def test_openwebui_ci_site_inputs_render_the_front_end_and_stay_fake():
 
 
 def test_openwebui_enabled_adds_its_objects_and_leaves_the_rest_unchanged(owui_chart):
-    """Enabling adds exactly the front-end set; agent, console, feedback and
-    backend objects are identical (no agent behaviour change)."""
     on = _owui(owui_chart)
     default = run_new_template({}, chart=owui_chart)
     assert set(on) - set(default) == OWUI_KEYS
@@ -1596,7 +1553,7 @@ def test_openwebui_workload_is_single_replica_restricted_and_holds_no_model_key(
     assert args[args.index("--workers") + 1] == "1" and args[args.index("--port") + 1] == "8080"
     assert "--ssl-certfile" not in args and "--ssl-keyfile" not in args
     assert "ports" not in container
-    assert container["securityContext"]["readOnlyRootFilesystem"] is True  # B1
+    assert container["securityContext"]["readOnlyRootFilesystem"] is True
     for probe in ("readinessProbe", "livenessProbe", "startupProbe"):
         assert "httpGet" not in container[probe] and "exec" in container[probe], probe
         assert "127.0.0.1:8080" in " ".join(container[probe]["exec"]["command"]), probe
@@ -1625,7 +1582,7 @@ def test_openwebui_workload_is_single_replica_restricted_and_holds_no_model_key(
     for key, value in {
         "OFFLINE_MODE": "true", "ENABLE_PERSISTENT_CONFIG": "false", "UVICORN_WORKERS": "1",
         "ENABLE_OPENAI_API": "false", "ENABLE_OLLAMA_API": "false",
-        # #1073 trial R2: without an explicit loopback base URL v0.13.4 probes
+        # Without an explicit loopback base URL v0.13.4 probes
         # host.docker.internal:11434/12434 on first start.
         "OLLAMA_BASE_URL": "http://127.0.0.1:9",
         "ENABLE_COMMUNITY_SHARING": "false",
@@ -1638,7 +1595,7 @@ def test_openwebui_workload_is_single_replica_restricted_and_holds_no_model_key(
         "ENABLE_PASSWORD_AUTH": "false", "ENABLE_INITIAL_ADMIN_SIGNUP": "false",
         "ENABLE_OAUTH_TOKEN_EXCHANGE": "false", "ENABLE_OAUTH_GROUP_MANAGEMENT": "true",
         "ENABLE_OAUTH_ROLE_MANAGEMENT": "true", "JWT_EXPIRES_IN": "8h",
-        # #1357: v0.13.x refresh-token sessions keep the browser session's 8 h idle
+        # v0.13.x refresh-token sessions keep the browser session's 8 h idle
         # limit (the proxy also refuses their API).
         "SESSION_EXPIRES_IN": "8h",
         "DATA_DIR": "/app/backend/data", "AUDIT_LOG_LEVEL": "METADATA",
@@ -1649,18 +1606,18 @@ def test_openwebui_workload_is_single_replica_restricted_and_holds_no_model_key(
         # Open WebUI v0.13.4's own defaults, pinned explicitly (config.py).
         "OAUTH_EMAIL_CLAIM": "email", "OAUTH_USERNAME_CLAIM": "name",
         "OAUTH_ALLOWED_ROLES": "staff", "OAUTH_ADMIN_ROLES": "docs-admins,docs-owners",
-        # B1 (trial/review): tools, per-feature permissions, task model, audio,
-        # scopes, CORS and the narrow admin-only API key. (v0.13.4 removed the
-        # direct-connection and direct-integration settings, #1357.)
+        # Tools, per-feature permissions, task model, audio, scopes, CORS and the
+        # narrow admin-only API key (v0.13.4 has no direct-connection or
+        # direct-integration settings).
         "ENABLE_TOOLS": "false",
-        # #1357: v0.13.x features pinned off (auto tool permissions and tool search
+        # v0.13.x features pinned off (auto tool permissions and tool search
         # call an external endpoint by default; inbox and comment rows sit outside
         # the purge).
         "ENABLE_TOOL_PERMISSIONS_AUTO": "false", "ENABLE_TOOL_SEARCH": "false",
         "ENABLE_VIDEO_GENERATION": "false",
         "ENABLE_NOTIFICATIONS": "false", "ENABLE_COMMENTS": "false",
         "BYPASS_MODEL_ACCESS_CONTROL": "false", "TASK_MODEL": "",
-        # #1255: the docs Pipe's default answer depth, the model new chats and
+        # The docs Pipe's default answer depth: the model new chats and
         # chats whose stored model id is gone fall back to.
         "DEFAULT_MODELS": "mainframe_rag_docs.standard",
         "USER_PERMISSIONS_FEATURES_NOTES": "false",
@@ -1670,7 +1627,7 @@ def test_openwebui_workload_is_single_replica_restricted_and_holds_no_model_key(
         # ADR-0007 S2: sharing is off. v0.13.4 defaults it to True, and its
         # snapshots sit outside the 30-day purge.
         "USER_PERMISSIONS_CHAT_SHARE": "false",
-        # Chat folders on, folder sharing off (#1255); a folder's knowledge
+        # Chat folders on, folder sharing off; a folder's knowledge
         # entries stay inert while uploads, knowledge, notes and query
         # generation stay off (ADR-0007 V1).
         "ENABLE_FOLDERS": "true", "USER_PERMISSIONS_FEATURES_FOLDERS": "true",
@@ -1681,21 +1638,21 @@ def test_openwebui_workload_is_single_replica_restricted_and_holds_no_model_key(
         "CORS_ALLOW_ORIGIN": "https://docs.apps.example.internal",
         "ENABLE_API_KEYS": "true", "USER_PERMISSIONS_FEATURES_API_KEYS": "false",
         "ENABLE_API_KEYS_ENDPOINT_RESTRICTIONS": "true",
-        # The installers' APIs only: the docs Pipe and the shared prompts (#1255).
+        # The installers' APIs only: the docs Pipe and the shared prompts.
         "API_KEYS_ALLOWED_ENDPOINTS": "/api/v1/functions,/api/v1/prompts",
-        # Shared prompts are repository-owned (#1255): users cannot create or
+        # Shared prompts are repository-owned: users cannot create or
         # import one (v0.13.4 create accepts either permission; CVE-2025-64495).
         "USER_PERMISSIONS_WORKSPACE_PROMPTS_ACCESS": "false",
         "USER_PERMISSIONS_WORKSPACE_PROMPTS_IMPORT": "false",
     }.items():
         assert plain.get(key) == value, key
     assert "PGVECTOR_DB_URL" not in env and "OPENAI_API_KEY" not in env
-    # N1: no Ollama setting but the pinned loopback base URL.
+    # No Ollama setting but the pinned loopback base URL.
     assert {k for k in env if k.startswith("OLLAMA_")} == {"OLLAMA_BASE_URL"}
-    # N4: every toggle the pod sets is pinned above or below; a new env name is a
+    # Every toggle the pod sets is pinned above or below; a new env name is a
     # deliberate edit of this table, never an accident.
     assert set(env) == OWUI_ENV_NAMES
-    # #1357: v0.13.4 reads none of these; setting them would suggest a control that is gone.
+    # v0.13.4 reads none of these; setting them would suggest a control that is gone.
     assert not {"ENABLE_DIRECT_CONNECTIONS", "ENABLE_DIRECT_INTEGRATIONS",
                 "USER_PERMISSIONS_FEATURES_DIRECT_TOOL_SERVERS"} & set(env)
     # Exactly the two operator Secret references; nothing else is a credential.
@@ -1752,11 +1709,9 @@ CA_TRUST_ENV = {"SSL_CERT_FILE", "REQUESTS_CA_BUNDLE"}
 
 
 def test_openwebui_idp_ca_bundle_is_optional_and_adds_only_its_trust(owui_chart):
-    """A public-CA IdP needs no bundle: the default render has no CA objects,
-    variables or init step. With a bundle, the IdP CA is a ConfigMap mounted
-    read-only into a hardened init step that writes the public stores the image
-    already trusts (OpenSSL's system bundle and certifi) plus the IdP CA into an
-    emptyDir, which the app mounts read-only and every HTTP client is pointed at."""
+    """With a bundle, a hardened init step writes the image's public stores (OpenSSL system
+    bundle, certifi) plus the IdP CA into an emptyDir the app mounts read-only and every
+    HTTP client points at; without one, no CA object, variable or init step renders."""
     plain = _owui(owui_chart)
     pod = plain["Deployment", "rag-openwebui"]["spec"]["template"]["spec"]
     assert "initContainers" not in pod
@@ -1828,10 +1783,9 @@ SECRET_KEY_BODY = "TUlJRXZRSUJBREFOQmdrcWhraUc5dzBCQVFFRkFBU0NCS2N3Z2dTakFnRUFBb
     IDP_CA_PEM + f"-----BEGIN RSA PRIVATE KEY-----\n{SECRET_KEY_BODY}\n-----END RSA PRIVATE KEY-----\n",
 ])
 def test_openwebui_idp_ca_bundle_refuses_blank_or_garbage_without_echoing_it(owui_chart, bad):
-    """Review #1083 B1: a schema pattern made Helm print the rejected value, so a
-    pasted private key reached stderr. The chart refuses with fixed text only.
-    (A corrupted certificate body that keeps the PEM shape passes the chart, which
-    cannot parse X.509; the ca-trust init step refuses it and the pod is not Ready.)"""
+    """Fixed text only: a schema pattern would make Helm print the rejected value (a
+    pasted private key). A PEM-shaped corrupt body passes the chart (no X.509
+    parse); the ca-trust init step refuses it and the pod is not Ready."""
     values = _owui_values()
     values["openwebui"]["oidc"]["caBundle"] = bad
     r = _helm_template_with_values(values, chart=owui_chart)
@@ -1971,9 +1925,8 @@ RATINGS_ON = {**FEEDBACK_ON, "openwebui": {"ratings": {"enabled": True}}}
 
 
 def _ratings_shipped(docs) -> bool:
-    """Whether a render carries ratings, by every surface the switch drives:
-    the Action in the Pipe ConfigMap, the answer reference in the pod and the
-    proxy allow-list."""
+    """Whether a render carries ratings on every surface the switch drives: the Pipe
+    ConfigMap Action, the pod's answer reference and the proxy allow-list."""
     surfaces = (
         "rating_action.py" in docs["ConfigMap", "rag-openwebui-pipe"]["data"],
         "RAG_ANSWER_REFERENCE" in env_map(docs["Deployment", "rag-openwebui"], "openwebui"),
@@ -1985,12 +1938,12 @@ def _ratings_shipped(docs) -> bool:
 
 @pytest.mark.parametrize(("extra", "shipped"), [
     (None, False),  # feedback store off (its default): no ratings
-    (FEEDBACK_ON, True),  # #1274: unset follows the feedback store
+    (FEEDBACK_ON, True),  # unset follows the feedback store
     ({**FEEDBACK_ON, "openwebui": {"ratings": {"enabled": False}}}, False),  # explicit off
     (RATINGS_ON, True),  # explicit on, with the store
 ], ids=["default", "feedback-on", "feedback-on-ratings-off", "explicit-on"])
 def test_openwebui_ratings_follow_the_feedback_store_unless_set(owui_chart, extra, shipped):
-    """#1274: ratings are on wherever the feedback store is on, unless
+    """Ratings are on wherever the feedback store is on, unless
     openwebui.ratings.enabled is set; an explicit false (Helm's `default`
     would read it as unset) keeps them off beside the store."""
     with open(CHART / "values.yaml", encoding="utf-8") as f:
@@ -2001,7 +1954,7 @@ def test_openwebui_ratings_follow_the_feedback_store_unless_set(owui_chart, extr
         assert docs == _owui(owui_chart, RATINGS_ON)
     if extra is not None and not shipped:
         # Explicit false beside the store renders the Open WebUI objects
-        # exactly as the docs-only front end does (the pre-#1274 default).
+        # exactly as the docs-only front end does.
         docs_only = _owui(owui_chart)
         for key in (("ConfigMap", "rag-openwebui-pipe"), ("ConfigMap", "rag-openwebui-proxy"),
                     ("Deployment", "rag-openwebui")):
@@ -2009,10 +1962,10 @@ def test_openwebui_ratings_follow_the_feedback_store_unless_set(owui_chart, extr
 
 
 def test_openwebui_ratings_are_off_without_the_feedback_store_and_change_nothing(owui_chart):
-    """#1255: with ratings off (the default without the feedback store) the
+    """With ratings off (the default without the feedback store) the
     Pipe ConfigMap and the pod environment are exactly the docs-only ones."""
     docs = _owui(owui_chart)
-    # The shared prompt files (#1259) ride the same ConfigMap unconditionally.
+    # The shared prompt files ride the same ConfigMap unconditionally.
     assert set(docs["ConfigMap", "rag-openwebui-pipe"]["data"]) == {
         "docs_pipe.py", "provision_pipe.py", "purge_chats.py",
         "prompts.json", "provision_prompts.py"}
@@ -2057,16 +2010,16 @@ ALLOWED_PATHS = [
     "/api/v1/users/user/settings", "/api/v1/models/list", "/api/v1/groups/",
     "/api/v1/functions/id/mainframe_rag_docs", "/api/v1/functions/create",
     "/api/v1/configs/banners",
-    # Share-link view (#1255): the SPA shell only; its data is /api/v1/chats/share/<id>.
+    # Share-link view: the SPA shell only; its data is /api/v1/chats/share/<id>.
     "/s", "/s/3f2a", "/api/v1/chats/share/3f2a", "/api/v1/chats/3f2a/share",
     "/api/chat/actions/mainframe_rag_rating.up", "/api/chat/actions/mainframe_rag_rating.down",
-    # Chat folders (#1255): the folder page, list/create, read/delete one,
+    # Chat folders: the folder page, list/create, read/delete one,
     # rename/settings, move, expand, mark read, and the owner's folder chat list.
     f"/folders/{FOLDER_ID}", "/api/v1/folders/", "/api/v1/folders", f"/api/v1/folders/{FOLDER_ID}",
     f"/api/v1/folders/{FOLDER_ID}/update", f"/api/v1/folders/{FOLDER_ID}/update/parent",
     f"/api/v1/folders/{FOLDER_ID}/update/expanded", f"/api/v1/folders/{FOLDER_ID}/read",
     f"/api/v1/folders/{FOLDER_ID}/shared/chats",
-    # v0.13.x folder page (#1357): its filters (the folder's chat tags and chat
+    # v0.13.x folder page: its filters (the folder's chat tags and chat
     # authors) and a chat's status on the folder board, behind the folder read check.
     f"/api/v1/folders/{FOLDER_ID}/tags", f"/api/v1/folders/{FOLDER_ID}/users",
     f"/api/v1/folders/{FOLDER_ID}/chats/{FOLDER_ID}/status",
@@ -2082,17 +2035,17 @@ DENIED_PATHS = [
     "/api/chat", "/api/v1", "/api/v1/", "/api/", "/api", "/api/v1/chatsX", "/api/v1/auths_x",
     "/API/v1/files/", "/api/v1/files/../files/", "/ws", "/oauthx", "/health/x",
     "/sx", "/s3f2a", "/share", "/S/3f2a",
-    # Only the repository rating Action's two buttons (#1255).
+    # Only the repository rating Action's two buttons.
     "/api/chat/actions/", "/api/chat/actions/community_x", "/api/chat/actions/community_x.up",
     "/api/chat/actions/mainframe_rag_rating", "/api/chat/actions/mainframe_rag_rating.sideways",
     "/api/chat/actions/mainframe_rag_rating.up/x", "/api/chat/actions/mainframe_rag_ratingXup",
-    # Folder sharing stays off (#1255, ADR-0007 S2): the grant route (its only
+    # Folder sharing stays off (ADR-0007 S2): the grant route (its only
     # writer in v0.13.4), the shared-folder list, and any other folder route.
     f"/api/v1/folders/{FOLDER_ID}/access/update", "/api/v1/folders/shared",
     "/api/v1/folders/shared/chats", f"/api/v1/folders/{FOLDER_ID}/update/x",
     f"/api/v1/folders/{FOLDER_ID}/shared", f"/api/v1/folders/{FOLDER_ID}/chats",
     "/api/v1/foldersX", "/api/v1/folders/ABC", "/api/v1/folders/a/b",
-    # v0.13.x (#1357): the refresh-token session API under the allowed auths
+    # v0.13.x: the refresh-token session API under the allowed auths
     # prefix, Tether (no admin switch), comments, videos, the notifications
     # inbox and a folder's automations stay refused.
     "/api/v1/auths/sessions", "/api/v1/auths/sessions/", "/api/v1/auths/sessions/refresh",
@@ -2112,11 +2065,11 @@ def _allow_regexes():
     import re
     conf = _proxy_conf()
     block = re.search(r"map \$uri \$owui_allowed \{(.*?)\n    \}", conf, re.DOTALL).group(1)
-    # nginx tries a map's regexes in order and the first match decides (#1357:
-    # a "0" entry carves a denied path out of a broader allowed prefix).
+    # nginx tries a map's regexes in order and the first match decides (a "0"
+    # entry carves a denied path out of a broader allowed prefix).
     entries = re.findall(r"^\s*~(\S+)\s+([01]);\s*$", block, re.MULTILINE)
     # Anything the Route list does not admit falls to the installer map, whose
-    # own default is deny (#1255): deny stays the default for every client.
+    # own default is deny: deny stays the default for every client.
     assert re.search(r"^\s*default\s+\$owui_installer_allowed;\s*$", block, re.MULTILINE), \
         "unlisted paths must fall to the loopback installer map"
     assert entries, "no allow-list entries"
@@ -2149,7 +2102,7 @@ PROMPT_ID = "0b6f9a52-3c1d-4e8f-9a7b-2d4c6e8f0a1b"
 INSTALLER_PROMPT_PATHS = [
     "/api/v1/prompts/list", "/api/v1/prompts/create", f"/api/v1/prompts/id/{PROMPT_ID}/update",
     f"/api/v1/prompts/id/{PROMPT_ID}/toggle", f"/api/v1/prompts/id/{PROMPT_ID}/delete",
-    # #1357: v0.12.4 and later change a prompt's sharing only through this route.
+    # v0.12.4 and later change a prompt's sharing only through this route.
     f"/api/v1/prompts/id/{PROMPT_ID}/access/update",
 ]
 NEVER_PROMPT_PATHS = [
@@ -2169,10 +2122,9 @@ def test_openwebui_proxy_allow_list_admits_exactly_the_pilot_paths():
 
 
 def test_openwebui_proxy_admits_the_prompt_writes_only_from_the_pod_loopback():
-    """#1255: the chat `/` menu reads only GET /api/v1/prompts/ (already listed).
-    The shared-prompt installer runs in the pod and connects from 127.0.0.1; its
-    list/create/update/toggle/delete calls are admitted for that source only, so
-    no Route client (users or the admin UI) reaches a prompt write."""
+    """The shared-prompt installer runs in the pod and connects from 127.0.0.1; prompt
+    writes are admitted for that source only, so no Route client reaches one (the chat
+    `/` menu reads only GET /api/v1/prompts/, already listed)."""
     assert _proxy_admits(ROUTE_PEER, "/api/v1/prompts/")
     for path in INSTALLER_PROMPT_PATHS:
         assert _proxy_admits("127.0.0.1", path), path
@@ -2183,11 +2135,9 @@ def test_openwebui_proxy_admits_the_prompt_writes_only_from_the_pod_loopback():
 
 
 def test_openwebui_proxy_config_matches_the_decoded_uri_and_forwards_the_original_uri():
-    """Maintainer decision 2026-10-24 (ADR-0007 E1): nginx decides on its
-    decoded, normalised $uri; the request line is forwarded to uvicorn as the
-    client sent it, so both see the same path; everything else is a fixed 403.
-    Checked on the default render (one location); the chat-images location
-    (#1287) is pinned to repeat it by the next test."""
+    """ADR-0007 E1: nginx decides on its decoded, normalised $uri and forwards the request
+    line unchanged, so nginx and uvicorn see the same path; anything else is a fixed 403.
+    Checked on the default render's one location."""
     import re
     conf = _proxy_conf_rendered(ratings=True, images=False)
     assert re.search(r"^\s*merge_slashes\s+on;", conf, re.MULTILINE)
@@ -2203,7 +2153,7 @@ def test_openwebui_proxy_config_matches_the_decoded_uri_and_forwards_the_origina
     # The check precedes the proxy_pass inside the one location.
     assert conf.index("$owui_allowed = 0") < conf.index("proxy_pass http://")
     assert len(re.findall(r"^\s*location\b", conf, re.MULTILINE)) == 1
-    # No request content in logs (S4): the access log is off.
+    # No request content in logs (ADR-0007 S4): the access log is off.
     assert re.search(r"^\s*access_log\s+off;", conf, re.MULTILINE)
     # Streaming and socket.io upgrade.
     for needle in ("proxy_http_version 1.1;", "proxy_buffering off;", "$http_upgrade", "ssl_protocols TLSv1.2 TLSv1.3;"):
@@ -2223,9 +2173,9 @@ def _locations(conf):
 
 
 def test_openwebui_proxy_chat_images_location_repeats_the_allow_list_location():
-    """#1287: with chat images on, the one exact completions location raises
-    only its body cap. It repeats every directive of `location /`, the
-    allow-list check first, so E1 is unchanged; nothing else differs."""
+    """With chat images on, the one exact completions location raises only its body
+    cap. It repeats every directive of `location /`, the allow-list check first,
+    so ADR-0007 E1 is unchanged; nothing else differs."""
     locations = _locations(_proxy_conf())
     assert set(locations) == {"/", "= /api/chat/completions"}
     images = locations["= /api/chat/completions"]
@@ -2237,7 +2187,7 @@ def test_openwebui_proxy_chat_images_location_repeats_the_allow_list_location():
 
 
 def test_openwebui_proxy_completions_cap_fits_the_conversation_images():
-    """#1287 decision 7: the browser resends every earlier image of a
+    """The browser resends every earlier image of a
     temporary chat each turn. 55m is the smallest whole MiB that holds the
     1 MiB text cap plus 8 images of the agent's per-image byte cap, base64."""
     import math
@@ -2255,7 +2205,7 @@ RATINGS_ALLOW = (
     "        # checks the Function is an active, surfaced Action; its id is fixed.\n"
     "        ~^/api/chat/actions/mainframe_rag_rating\\.(up|down)$ 1;\n"
 )
-# The chat-images location (#1287), removed from the render while images are off.
+# The chat-images location, removed from the render while images are off.
 CHAT_IMAGES_LOCATION = (
     "\n"
     "        # Pasted images (#1287), rendered only while chat images are on. The\n"
@@ -2282,18 +2232,16 @@ CHAT_IMAGES_LOCATION = (
     "            proxy_send_timeout 600s;\n"
     "        }\n"
 )
-# sha256 of proxy.nginx.conf before #1287. The images-off render must equal it
-# byte for byte (the default render's only #1287 change is one Open WebUI
-# variable). An allow-list change after #1287 updates this pin deliberately:
-# #1357 (v0.13.4 re-audit: session API refused, folder page paths, prompt
-# access route from loopback).
+# sha256 of proxy.nginx.conf without its chat-images location. The images-off
+# render must equal it byte for byte; an allow-list change updates this pin
+# deliberately.
 PRE_1287_PROXY_SHA256 = "9c0cf47f364fc80ee310317945848b9ac6a09ae213e10be26471f4e8f9104926"
 
 
 def _proxy_conf_rendered(*, ratings, images):
     """The allow-list as rendered: the file without its rating Action block
-    when ratings are off (#1255) and without its chat-images location when
-    images are off (#1287). Each block occurs exactly once in the file."""
+    when ratings are off and without its chat-images location when
+    images are off. Each block occurs exactly once in the file."""
     conf = _proxy_conf()
     assert conf.count(RATINGS_ALLOW) == 1
     assert conf.count(CHAT_IMAGES_LOCATION) == 1
@@ -2304,7 +2252,7 @@ def _proxy_conf_rendered(*, ratings, images):
     return conf
 
 
-def test_openwebui_proxy_images_off_render_is_the_pre_1287_file():
+def test_openwebui_proxy_images_off_render_is_the_pinned_file():
     assert hashlib.sha256(_proxy_conf_rendered(ratings=True, images=False).encode()).hexdigest() == (
         PRE_1287_PROXY_SHA256)
 
@@ -2315,11 +2263,9 @@ IMAGES_ON = {"models": {"reasoning": {"chatImagesEnabled": True}}}
 @pytest.mark.parametrize("images", [False, True], ids=["images-off", "images-on"])
 @pytest.mark.parametrize("ratings", [False, True], ids=["ratings-off", "ratings-on"])
 def test_openwebui_proxy_configmap_carries_the_repository_config(owui_chart, ratings, images):
-    """Ratings and chat images on: the repository file verbatim. Ratings off
-    (the default without the feedback store): no rating Action block, so no
-    /api/chat/actions path is admitted (E1). Images off (the default): no
-    completions location, so every body keeps the 1m cap. The pod's proxy
-    checksum follows the rendered text."""
+    """Ratings and images on: the repository file verbatim. Ratings off: no rating Action
+    block, so no /api/chat/actions path is admitted (ADR-0007 E1); images off: no
+    completions location, so every body keeps the 1m cap. The proxy checksum follows."""
     extra = {**(RATINGS_ON if ratings else {}), **(IMAGES_ON if images else {})}
     docs = _owui(owui_chart, extra)
     cm = docs["ConfigMap", "rag-openwebui-proxy"]
@@ -2338,14 +2284,14 @@ def test_openwebui_proxy_configmap_carries_the_repository_config(owui_chart, rat
     assert ("ConfigMap", "rag-openwebui-proxy") not in default
 
 
-# Open WebUI variables chat images (#1287) set when on, in place of the
+# Open WebUI variables chat images set when on, in place of the
 # not-vision-capable model default they set when off.
 CHAT_IMAGES_ENV = {"RAG_CHAT_IMAGES", "RAG_FILE_MAX_SIZE", "RAG_FILE_MAX_COUNT",
                    "FILE_IMAGE_COMPRESSION_WIDTH", "FILE_IMAGE_COMPRESSION_HEIGHT", "WEBUI_BANNERS"}
 
 
 def test_openwebui_chat_images_off_declares_the_models_not_vision_capable(owui_chart):
-    """#1287 decision 3: off (the default), Open WebUI's model default marks
+    """Off (the default), Open WebUI's model default marks
     every model, the docs Pipe's entries included, not image-capable, so the
     browser refuses a paste up front; no image variable is set."""
     env = env_map(_owui(owui_chart)["Deployment", "rag-openwebui"], "openwebui")
@@ -2359,10 +2305,9 @@ def test_openwebui_chat_images_off_declares_the_models_not_vision_capable(owui_c
 
 
 def test_openwebui_chat_images_on_sets_the_caps_banner_and_pipe_switch(owui_chart):
-    """#1287: on, the Pipe switch, the browser caps and one banner replace the
-    model default; the agent gets CHAT_IMAGES_ENABLED. The browser caps equal
-    the agent's Settings defaults, so a paste the browser admits is one the
-    agent admits (as the Pipe's MAX_BODY_CHARS is pinned to its Settings)."""
+    """The Pipe switch, browser caps and one banner replace the model default and the agent
+    gets CHAT_IMAGES_ENABLED. The browser caps equal the agent's Settings defaults, so a
+    paste the browser admits is one the agent admits."""
     from mainframe_rag.config import Settings
 
     docs = _owui(owui_chart, IMAGES_ON)
@@ -2389,7 +2334,7 @@ def test_openwebui_chat_images_on_sets_the_caps_banner_and_pipe_switch(owui_char
 
 
 def test_openwebui_retention_defaults_to_30_days_and_cannot_be_unset(owui_chart):
-    """Maintainer decision 2026-10-24: a 30-day window, enforced by the purge
+    """A 30-day window, enforced by the purge
     sidecar. Omitting it keeps 30; an explicit null fails the render."""
     with open(CHART / "values.yaml", encoding="utf-8") as f:
         assert yaml.safe_load(f)["openwebui"]["retentionDays"] == 30
@@ -2414,7 +2359,7 @@ OWUI_CHAT_ENV = {"share": "USER_PERMISSIONS_CHAT_SHARE",
 
 @pytest.mark.parametrize("enabled", [None, *OWUI_CHAT_ENV])
 def test_openwebui_chat_sharing_and_temporary_chats_are_site_values_off_by_default(owui_chart, enabled):
-    """#1255 (ADR-0007 S2, R3): share links and temporary-chat enforcement are
+    """ADR-0007 S2, R3: share links and temporary-chat enforcement are
     site values, off by default, each reaching only its own variable. The
     no-auth "anyone" grant stays pinned off and temporary chats available."""
     with open(CHART / "values.yaml", encoding="utf-8") as f:
@@ -2433,7 +2378,6 @@ def test_openwebui_chat_sharing_and_temporary_chats_are_site_values_off_by_defau
 
 
 def test_openwebui_refuses_to_enable_without_the_repository_docs_pipe(tmp_path):
-    """A chart without the Pipe file fails closed when enabled (#1072)."""
     import shutil
     chart = tmp_path / "chart"
     shutil.copytree(CHART, chart)
@@ -2444,7 +2388,7 @@ def test_openwebui_refuses_to_enable_without_the_repository_docs_pipe(tmp_path):
 
 
 def test_openwebui_default_model_is_the_pipes_default_answer_depth(owui_chart):
-    """#1255: DEFAULT_MODELS names the docs Pipe's first entry as Open WebUI v0.13.4
+    """DEFAULT_MODELS names the docs Pipe's first entry as Open WebUI v0.13.4
     ids it (`<Function id>.<entry id>`), so a renamed or reordered entry cannot leave
     the default pointing at a model that does not exist."""
     from integrations.openwebui import docs_pipe
@@ -2457,7 +2401,7 @@ def test_openwebui_default_model_is_the_pipes_default_answer_depth(owui_chart):
 
 
 def test_openwebui_chart_pipe_is_byte_identical_to_the_repository_pipe():
-    """The #1072 Pipe source (integrations/openwebui/docs_pipe.py) and the copy
+    """The docs Pipe source (integrations/openwebui/docs_pipe.py) and the copy
     the chart ships (Helm reads only chart files) are both absent or equal; the
     installer's hash check then binds the deployed Function to that source."""
     source = CHART.parent.parent / "integrations" / "openwebui" / "docs_pipe.py"
@@ -2493,7 +2437,7 @@ def test_openwebui_chart_pipe_is_byte_identical_to_the_repository_pipe():
     ({"extra": 1}, "openwebui"),
     ({"chats": {"share": "yes"}}, "openwebui"),
     ({"chats": {"temporaryEnforced": 1}}, "openwebui"),
-    # Sign-in-free share links are not a site choice (R3): no value exists for them.
+    # Sign-in-free share links are not a site choice (ADR-0007 R3): no value exists for them.
     ({"chats": {"openSharing": True}}, "openwebui"),
 ])
 def test_openwebui_schema_refuses_invalid_selection(owui_chart, patch, needle):
@@ -2509,7 +2453,6 @@ def test_openwebui_requires_the_namespace_service_ca(owui_chart):
 
 
 def test_default_chart_carries_medium_effort_matching_settings():
-    """#917: the chart sets the shipped effort explicitly; it must equal the Settings default."""
     from mainframe_rag.config import Settings
 
     pod = env_map(run_new_template({})["Deployment", "rag-agent"])
@@ -2524,7 +2467,7 @@ def test_default_chart_carries_medium_effort_matching_settings():
 
 
 def test_chart_ships_request_deadline_270_and_reaches_settings(monkeypatch):
-    """#843 D6: chart value -> rendered env -> Settings; Settings default stays 0 (D5)."""
+    """Chart value -> rendered env -> Settings; the Settings default stays 0."""
     from mainframe_rag.config import Settings
 
     pod = env_map(run_new_template({})["Deployment", "rag-agent"])
@@ -2540,12 +2483,12 @@ def test_chart_ships_request_deadline_270_and_reaches_settings(monkeypatch):
 
 def test_chart_request_deadline_stays_strictly_below_the_route_timeout():
     values = yaml.safe_load((CHART / "values.yaml").read_text())
-    # Strict: a deadline equal to the route timeout races the route cut (#843).
+    # Strict: a deadline equal to the route timeout races the route cut.
     assert 0 < values["requestDeadlineSeconds"] < values["route"]["timeoutSeconds"]
 
 
 def test_chart_ships_admission_4_4_30_and_reaches_settings(monkeypatch):
-    """#843: default render carries 4/4/30 into Settings; the library defaults stay 0 (off)."""
+    """The default render carries 4/4/30 into Settings; the library defaults stay 0 (off)."""
     from mainframe_rag.config import Settings
 
     names = ("REQUEST_MAX_CONCURRENT", "REQUEST_QUEUE_MAX", "REQUEST_QUEUE_WAIT_S")
@@ -2562,7 +2505,6 @@ def test_chart_ships_admission_4_4_30_and_reaches_settings(monkeypatch):
 
 
 def test_chart_admission_overrides_propagate_and_zero_is_retained():
-    """#374: an operator value wins over the chart default; explicit zero is retained."""
     chosen = env_map(run_new_template(
         {"requestMaxConcurrent": 8, "requestQueueMax": 3, "requestQueueWaitSeconds": 2.5},
     )["Deployment", "rag-agent"])
@@ -2585,7 +2527,7 @@ def test_direct_chart_refuses_zero_queue_wait_while_admission_is_on():
 
 
 def test_direct_chart_requires_queue_wait_when_override_omits_it_while_admission_is_on():
-    """#588: a null override drops the key (Helm deletes it from the merge), so the
+    """A null override drops the key (Helm deletes it from the merge), so the
     schema itself must require it whenever requestMaxConcurrent > 0."""
     values = base_values()
     values["requestMaxConcurrent"] = 4
@@ -2599,7 +2541,7 @@ def test_direct_chart_requires_queue_wait_when_override_omits_it_while_admission
 
 
 def test_chart_body_bounds_render_exact_integers_and_reach_settings(monkeypatch):
-    """#1352: the cap and budget render as plain integers (a values-file integer is a
+    """The cap and budget render as plain integers (a values-file integer is a
     float64 in Helm; scientific notation would not parse as a Settings int), by
     default and at the upper bounds, and Settings reads them back exactly."""
     from mainframe_rag.config import Settings
@@ -2619,7 +2561,6 @@ def test_chart_body_bounds_render_exact_integers_and_reach_settings(monkeypatch)
 
 
 def test_body_bounds_are_the_settings_bounds():
-    """#1352: the chart schema accepts exactly the Settings range for both byte bounds."""
     from mainframe_rag.config import Settings
 
     schema = json.loads((CHART / "values.schema.json").read_text())["properties"]
@@ -2630,7 +2571,7 @@ def test_body_bounds_are_the_settings_bounds():
 
 
 def test_direct_chart_refuses_body_budget_below_cap_without_echo():
-    """#1352: budget >= cap. The schema cannot compare two values, so the render fails
+    """Budget >= cap. The schema cannot compare two values, so the render fails
     with a fixed message naming the keys, never the values."""
     values = base_values()
     values["requestMaxBodyBytes"] = 268435456
@@ -2651,7 +2592,7 @@ def test_direct_chart_refuses_body_budget_below_cap_without_echo():
 
 @pytest.mark.parametrize("field", ["requestMaxBodyBytes", "requestBodyBudgetBytes"])
 def test_direct_chart_requires_body_bounds_when_override_nulls_them(field):
-    """#1352, like #588: a null override drops the key; without the schema requirement the
+    """A null override drops the key; without the schema requirement the
     pod would fall back to a Settings default the budget >= cap check never saw."""
     values = base_values()
     values[field] = None
@@ -2660,8 +2601,8 @@ def test_direct_chart_requires_body_bounds_when_override_nulls_them(field):
     assert field in result.stderr
 
 
-# OpenObserve is the only trace backend (issue #956, ADR-0006). Tags in
-# base_values; the digest pin is enforced at pack/load (#960).
+# OpenObserve is the only trace backend (ADR-0006). Tags in base_values; the
+# digest pin is enforced at pack/load.
 METRICS_ON = {"metrics": {"enabled": True}}
 
 
@@ -2689,10 +2630,9 @@ def test_default_render_is_openobserve_only():
 
 
 def test_openobserve_vanilla_kubernetes_identity_is_opt_in():
-    """The OpenObserve image runs as root (User 0): restricted-v2 assigns a UID on
-    OpenShift, plain Kubernetes (Kind) needs one pinned non-root id for the pod,
-    with fsGroup so /data is writable. otelcol's image already runs as 10001, so
-    it never pins an identity."""
+    """The OpenObserve image runs as root: OpenShift's restricted-v2 assigns a UID, plain
+    Kubernetes (Kind) needs a pinned non-root id with fsGroup so /data is writable.
+    otelcol's image already runs as 10001 and never pins one."""
     default = run_new_template({})
     pod = default["Deployment", "openobserve"]["spec"]["template"]["spec"]["securityContext"]
     assert not {"runAsUser", "runAsGroup", "fsGroup"} & set(pod)
@@ -2890,7 +2830,7 @@ def test_collector_egress_allows_only_openobserve_agent_and_dns():
     (("oidc", "scopes"), "openid  email"), (("oidc", "scopes"), "openidx email"),
 ])
 def test_openwebui_refuses_null_empty_or_blank_port_and_claims(owui_chart, path, bad):
-    """B2: a null IdP port would render an egress rule open to every TCP port, and
+    """A null IdP port would render an egress rule open to every TCP port, and
     an empty claim a half-configured sign-in; both must refuse, not render."""
     values = _bare_default_values()
     values.update(json.loads(json.dumps(OWUI_ON)))
@@ -2923,10 +2863,9 @@ ROLE_BASELINE_REFUSAL = (
     ("allowedRoles", "staff,signed-in"), ("adminRoles", "signed-in"), ("adminRoles", "docs-admins,*"),
 ])
 def test_openwebui_refuses_role_lists_that_would_admit_every_signed_in_user(owui_chart, key, bad):
-    """Review #1083 B2: revocation through the IdP needs a roles claim on every
-    sign-in, so AD FS issues the baseline value signed-in to every user
-    (docs/deploy.md). A role list containing it, or *, would admit everyone the
-    IdP authenticates and make removal from the role groups revoke nothing."""
+    """AD FS issues the baseline role signed-in to every user so IdP revocation works
+    (docs/deploy.md); a role list containing it, or *, would admit everyone the IdP
+    authenticates and make removal from the role groups revoke nothing."""
     values = _owui_values()
     values["openwebui"]["oidc"][key] = bad
     r = _helm_template_with_values(values, chart=owui_chart)
@@ -2935,21 +2874,18 @@ def test_openwebui_refuses_role_lists_that_would_admit_every_signed_in_user(owui
 
 
 def test_openwebui_keeps_the_raw_id_token_out_of_browser_cookies(owui_chart):
-    """#1070 (maintainer decision): v0.13.4 sets the raw ID token as the
-    oauth_id_token cookie unless ENABLE_OAUTH_ID_TOKEN_COOKIE is false, and never
-    reads it back (sign-out uses the server-side OAuth session). On the sign-in
-    callback it counts against the allow-list proxy's 4 KiB response-header
-    buffer, so a group claim for a user in many groups made sign-in fail with 502."""
+    """v0.13.4 sets the raw ID token as a cookie unless ENABLE_OAUTH_ID_TOKEN_COOKIE is
+    false and never reads it back; on the sign-in callback it counts against the
+    proxy's 4 KiB response-header buffer, so a large group claim fails sign-in (502)."""
     env = env_map(_owui(owui_chart)["Deployment", "rag-openwebui"], "openwebui")
     assert env["ENABLE_OAUTH_ID_TOKEN_COOKIE"] == {"name": "ENABLE_OAUTH_ID_TOKEN_COOKIE",
                                                    "value": "false"}
 
 
 def test_openwebui_group_roles_render_domain_qualified_names_verbatim(owui_chart):
-    r"""#1070: with an IdP rule form that offers only LDAP-attribute rules, the roles
-    claim is the tokenGroups claim and the role lists are DOMAIN\group names. The
-    schema pattern accepts the backslash, and Helm's quote keeps it: the pod gets
-    the exact value Open WebUI compares, case-sensitively, with the claim values."""
+    r"""With LDAP-attribute-only IdP rules the roles claim is tokenGroups and role lists are
+    DOMAIN\group names; the schema accepts the backslash and Helm's quote keeps it, so the
+    pod gets the exact value Open WebUI compares case-sensitively."""
     oidc = {**OWUI_ON["openwebui"]["oidc"], "groupClaim": "groups", "rolesClaim": "groups",
             "allowedRoles": "CORP\\docs-users,CORP\\docs-readers",
             "adminRoles": "CORP\\docs-admins"}
@@ -2974,7 +2910,7 @@ def test_openwebui_group_roles_still_refuse_the_wildcard(owui_chart, key, bad):
 
 
 
-# --- Team-tool gateways: the Splunk gateway (#1077, ADR-0015) and its Open WebUI
+# --- Team-tool gateways: the Splunk gateway (ADR-0015) and its Open WebUI
 # registration (ADR-0010 TD1/TD3/TD8). Synthetic inputs only.
 
 SPLUNK_KEYS = {
@@ -3119,10 +3055,9 @@ def test_splunk_gateway_config_change_rolls_the_pod(owui_chart):
 
 
 def test_open_webui_registers_the_gateway_for_the_team_model_bearer(owui_chart):
-    """TD1/TD3/TD8 environment: one LiteLLM connection limited to the reasoning
-    model with Open WebUI's own key (ADR-0014 D6), the gateway as an MCP tool
-    server whose bearer key comes from the Secret through kubelet expansion,
-    granted to the team group by id, task model empty, tools off."""
+    """ADR-0010 TD1/TD3/TD8: one LiteLLM connection limited to the reasoning model with Open
+    WebUI's own key (ADR-0014 D6); the gateway as an MCP tool server, bearer from the Secret
+    via kubelet expansion, granted to the team group by id; task model empty, tools off."""
     docs = _splunk(owui_chart)
     dep = docs["Deployment", "rag-openwebui"]
     env = env_map(dep, "openwebui")
@@ -3162,7 +3097,7 @@ def test_open_webui_registers_the_gateway_for_the_team_model_bearer(owui_chart):
 
 
 def test_the_team_model_reads_open_webuis_own_key_even_with_a_shared_key(owui_chart):
-    """ADR-0010 TD3, maintainer decision on #1374: the shared key never reaches Open WebUI."""
+    """ADR-0010 TD3: the shared key never reaches Open WebUI."""
     docs = _splunk(owui_chart, gateway={"apiKeySecretName": "gw-keys", "apiKeySecretKey": "api-key"})
     env = env_map(docs["Deployment", "rag-openwebui"], "openwebui")
     assert env["OPENAI_API_KEYS"]["valueFrom"] == {"secretKeyRef": {"name": "gw-keys", "key": "openwebui-llm-api-key"}}
@@ -3333,9 +3268,8 @@ def test_splunk_gateway_refuses_inputs_that_do_not_fit_the_render(owui_chart, pa
 
 
 def test_the_shipped_example_configuration_fits_the_chart(owui_chart):
-    """deploy/gateways/splunk-gateway.example.json (the site's starting point,
-    loaded by the gateway in tests/test_gateway_splunk.py) passes the chart's
-    checks unchanged and reaches the ConfigMap byte for byte."""
+    """deploy/gateways/splunk-gateway.example.json (also loaded in test_gateway_splunk.py)
+    passes the chart's checks unchanged and reaches the ConfigMap byte for byte."""
     text = (REPO / "deploy" / "gateways" / "splunk-gateway.example.json").read_text(encoding="utf-8")
     docs = _splunk(owui_chart, "oidc", {"config": text})
     assert docs["ConfigMap", "rag-splunk-gateway"]["data"]["config.json"] == text
@@ -3366,11 +3300,11 @@ def test_splunk_gateway_schema_refuses_invalid_values(owui_chart, path, bad):
     assert r.returncode != 0
 
 
-# --- z/OS dataset-read pilot (ADR-0012, #1294 PR 3): default off ---
+# --- z/OS dataset-read pilot (ADR-0012): default off ---
 
-# A docs Pipe stand-in that carries the #1397 audit-tag marker (the string
-# literal "RAG_ZOS_AUDIT_TAG"): the chart refuses reads unless its shipped Pipe
-# does (ADR-0012 D3(d), review B1).
+# A docs Pipe stand-in that carries the audit-tag marker (the string literal
+# "RAG_ZOS_AUDIT_TAG"): the chart refuses reads unless its shipped Pipe does
+# (ADR-0012 D3(d)).
 ZOS_PIPE = 'class Pipe:\n    pass\n\nZOS_AUDIT_ENV = "RAG_ZOS_AUDIT_TAG"\n'
 ZOS_PIPE_REFUSAL = ("zosRead.enabled=true refused: the docs Pipe this chart ships has no z/OS audit tag "
                     "(ADR-0012 D3(d)), so reads would be unattributed")
@@ -3443,12 +3377,12 @@ def test_zos_reads_enabled_adds_the_bridge_and_only_touches_the_agent(zos_chart)
     off = run_new_template(_zos_values({"enabled": False}), chart=zos_chart)
     assert set(on) - set(off) == ZOS_OBJECTS and set(off) <= set(on)
     assert {key for key in off if on[key] != off[key]} == {("Deployment", "rag-agent"), ("Deployment", "rag-openwebui")}
-    # Open WebUI changes by exactly the docs Pipe's audit-tag pair (#1397) and its Pipe secret (#1400).
+    # Open WebUI changes by exactly the docs Pipe's audit-tag pair and its Pipe secret.
     on_owui = env_map(on["Deployment", "rag-openwebui"], "openwebui")
     off_owui = env_map(off["Deployment", "rag-openwebui"], "openwebui")
     assert set(on_owui) - set(off_owui) == {"RAG_ZOS_AUDIT_TAG", "RAG_ZOS_AUDIT_KEY", "RAG_ZOS_PIPE_SECRET"}
     assert {n: e for n, e in on_owui.items() if n in off_owui} == off_owui
-    # G5: the cluster-admin EgressIP is never a chart object, and nothing is a Route to the bridge.
+    # ADR-0012 G5: the cluster-admin EgressIP is never a chart object, and nothing is a Route to the bridge.
     assert not [key for key in on if key[0] in ("EgressIP", "Route") and "mcp" in key[1]]
     assert "k8s.ovn.org" not in yaml.safe_dump(list(on.values()))
 
@@ -3517,7 +3451,7 @@ def test_zos_agent_wiring_references_only_the_bearer(zos_chart):
     assert env["ZOWE_MCP_AUTH_TOKEN"]["valueFrom"] == bridge["MCP_BRIDGE_AUTH_TOKEN"]["valueFrom"]
     agent_yaml = yaml.safe_dump(docs["Deployment", "rag-agent"])
     assert "ftp-user" not in agent_yaml and "ftp-password" not in agent_yaml
-    # #1400: the Pipe secret, the same Secret and key Open WebUI references.
+    # The Pipe secret, the same Secret and key Open WebUI references.
     owui = env_map(docs["Deployment", "rag-openwebui"], "openwebui")
     assert env["ZOWE_MCP_PIPE_SECRET"] == {"name": "ZOWE_MCP_PIPE_SECRET", "valueFrom": {
         "secretKeyRef": {"name": "zos-pipe", "key": "pipe-secret"}}}
@@ -3574,7 +3508,7 @@ def test_zos_opt_in_jes_tools_carry_their_prefixes(zos_chart):
 
 
 def test_zos_reads_turn_on_the_docs_pipe_audit_tag_with_its_key_reference(zos_chart):
-    """ADR-0012 D3(d), #1397: the docs Pipe tags every agent call exactly when
+    """ADR-0012 D3(d): the docs Pipe tags every agent call exactly when
     the agent's dataset reads are on (dry run included), with its key only by
     Secret reference; never a value in the render."""
     for dry in (False, True):
@@ -3611,8 +3545,8 @@ def test_zos_reads_without_open_webui_need_no_audit_key():
 
 
 def test_zos_reads_need_the_shipped_pipe_to_carry_the_audit_tag(owui_chart, zos_chart):
-    """Review B1 (ADR-0012 D3(d)): RAG_ZOS_AUDIT_* do nothing unless the Pipe the
-    chart mounts has the #1397 code; without its marker the render refuses, with
+    """ADR-0012 D3(d): RAG_ZOS_AUDIT_* do nothing unless the Pipe the
+    chart mounts has the audit-tag code; without its marker the render refuses, with
     it the same values render."""
     assert ZOS_PIPE_REFUSAL in _zos_fail(owui_chart)  # a Pipe without the marker
     assert set(_zos(zos_chart)) >= ZOS_OBJECTS  # the same values, a Pipe with it
@@ -3626,7 +3560,7 @@ def test_zos_reads_need_the_shipped_pipe_to_carry_the_audit_tag(owui_chart, zos_
 
 
 def test_zos_reads_without_open_webui_are_dry_run_only():
-    """Review decision: without Open WebUI there is no role list and no audit
+    """Without Open WebUI there is no role list and no audit
     tag, so only a dry run is accepted."""
     values = _zos_values({"approvedRoles": [], "auditKey": {}})
     values["openwebui"] = {"enabled": False}
@@ -3664,7 +3598,7 @@ ZOS_PIPE_SHARED = ("zosRead.pipeSecret.secretName must differ from zosRead.secre
 ], ids=["no-pipe-secret", "empty-pipe-secret", "pipe-in-the-zos-id-secret", "pipe-in-the-bearer-secret",
         "pipe-in-the-audit-secret"])
 def test_zos_reads_need_the_pipe_secret_in_its_own_secret(zos_chart, pipe, want):
-    """#1400: refused always, with Open WebUI on, and also with it off in a dry
+    """Refused always, with Open WebUI on, and also with it off in a dry
     run (the agent still plans reads only for callers holding the secret)."""
     assert want in _zos_fail(zos_chart, {"pipeSecret": pipe})
     if pipe.get("secretName") != "zos-audit":  # without Open WebUI no audit Secret is set
@@ -3682,7 +3616,7 @@ def test_zos_reads_without_open_webui_reference_the_pipe_secret_on_the_agent_onl
     assert env["ZOWE_MCP_PIPE_SECRET"]["valueFrom"] == {"secretKeyRef": {"name": "zos-pipe", "key": "pipe-secret"}}
 
 
-# --- ADR-0012 D3(c) amendment (maintainer decision 2026-11-28 on PR #1399):
+# --- ADR-0012 D3(c) amendment:
 # with reads on, no monitoring namespace reaches the agent port, and no agent
 # ServiceMonitor points at it; metrics themselves stay on (no refusal).
 
@@ -3772,7 +3706,7 @@ def test_zos_reads_accept_feedback_and_ratings_on(zos_chart):
 
 def test_zos_reads_without_open_webui_have_no_role_list_to_check():
     """The role guard reads the rendered sign-in lists; with the front end off
-    there is none (recorded as a maintainer decision in the PR)."""
+    there is none."""
     values = _zos_values({"approvedRoles": [], "dryRun": True})
     values["openwebui"] = {"enabled": False}
     docs = run_new_template(values)

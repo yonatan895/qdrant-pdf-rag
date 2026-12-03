@@ -16,7 +16,7 @@ data:
           model: openai/mock-embed
           api_base: http://vllm-mock:8000/v1
           api_key: dummy
-      # Rerank stand-in (issue #815), same shape as scripts/run_local_gateway.sh:
+      # Rerank stand-in, same shape as scripts/run_local_gateway.sh:
       # native /v1/rerank through the self-hosted vLLM rerank provider, and
       # the vLLM-only /v1/score as a pass-through below (LiteLLM serves no
       # native /v1/score). Both reach scripts/mock_vllm.py; ranking quality

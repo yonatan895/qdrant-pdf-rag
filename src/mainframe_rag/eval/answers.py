@@ -1767,14 +1767,14 @@ def write_summary(path: Path, results: list[dict[str, Any]], metrics: dict[str, 
     coding = metrics.get("coding")
     if coding:
         lines.append(
-            f"- coding requests (#1276): {coding['n']} rows, pass {coding['pass']}/{coding['judged']}, "
+            f"- coding requests: {coding['n']} rows, pass {coding['pass']}/{coding['judged']}, "
             f"false refusals {coding['false_refusals']} "
             f"(rate {coding['false_refusal_rate']}, n={coding['answer_n']})"
         )
     spl = metrics.get("spl")
     if spl:
         lines.append(
-            f"- SPL requests (#1293): {spl['n']} rows, pass {spl['pass']}/{spl['judged']}, "
+            f"- SPL requests: {spl['n']} rows, pass {spl['pass']}/{spl['judged']}, "
             f"false refusals {spl['false_refusals']} "
             f"(rate {spl['false_refusal_rate']}, n={spl['answer_n']})"
         )

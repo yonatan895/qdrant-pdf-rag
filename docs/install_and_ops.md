@@ -180,13 +180,13 @@ The repository provides a hardened launcher script ([`scripts/run_local_vllm.sh`
 * **8GB VRAM Optimizations**:
   - `--limit-mm-per-prompt '{"image":0,"audio":0}'` rejects those modalities; it does not establish the memory saving.
   - `--max-num-seqs 1`: Bounds concurrent sequence allocation to prevent out-of-memory spikes.
-  - `--enable-prefix-caching`: on for the LOCAL reasoning server (Budget `prefix_cache`; vLLM already caches by default — the pin guards flips, hit rate measured for issue #80); off for embed.
+  - `--enable-prefix-caching`: on for the LOCAL reasoning server (Budget `prefix_cache`; vLLM already caches by default — the pin guards flips); off for embed.
   - `--max-num-batched-tokens` (embed server): capped at the Budget window so the memory-profiling peak stays bounded; it does not follow a `MAX_LEN` operator override (erring small is the safe side).
   - `MAX_LEN=4096` for **both** servers: the reasoning prompt budget requires it, and a 2048 embed window was rejected by tokenizer sweep — the worst-case embedded string (chunk header + a `SECTION_MAX_CHARS=3500` body with the 400-char split seed) measures ~2,043 tokens at ~2.0 chars/token on syntax-dense text. The budget is pinned hermetically by `tests/test_embed_budget.py`.
 * **Gemma-4 Support**: Automatically configures `--tool-call-parser gemma4`, `--reasoning-parser gemma4`, and `--chat-template /vllm-workspace/examples/tool_chat_template_gemma4.jinja`.
 * **Task launch contract**: `local:llm`, `local:embed` and `local:rerank` pass the role and repository venv `BUDGET_PYTHON` per invocation; a missing `.venv` fails with an explicit setup instruction. Re-run the tokenizer sweep before changing chunk constants or the embed-text header.
 * **Embedding Model Detection**: Model names matching `*embed*`/`*Embed*` (e.g. `Qwen/Qwen3-Embedding-0.6B`) derive `ROLE=embed` (overridable; `sh scripts/tools/run-task.sh local:llm` (or `local:embed` / `local:rerank`) passes `ROLE` explicitly) and get the Budget pooling-runner serving shape automatically.
-* **Host-RAM cap and admission check** (issue #580): every container runs with `--memory=<N>m --memory-swap=<N>m` (equal values: no swap), so a runaway is OOM-killed inside its own cgroup instead of thrashing the host. `<N>` is the Budget per-role `host_mem_mb` (`BUDGET_HOST_MEM_MB`: embed 3700, reasoning 6400 for the 4B model (an unmeasured estimate) or 4500 for the 0.5B stand-in, rerank 4700); `HOST_MEM_MB=<MiB>` overrides it and is required for a profile that declares none. Before `docker run` the launcher refuses (exit 75, fixed message, nothing started) when `MemAvailable` < cap + `HOST_MEM_HEADROOM_MB` (default 2048) or when memory or IO PSI `some avg10` is >= `HOST_PSI_MAX` (default 10). `FORCE_START=1` skips only that admission check (the cap still applies). The `/proc/meminfo` and `/proc/pressure` paths are `HOST_MEMINFO` and `HOST_PSI_DIR` (tests stub them); a missing PSI file skips that check with a notice. The GPU `GPU_MEM` fractions are unchanged and are a ceiling on total device use including co-tenant servers. Local profiles still take the compiled reasoning path unless the profile sets eager; changing that alters GPU sizing and needs the budget owner's measurements.
+* **Host-RAM cap and admission check**: every container runs with `--memory=<N>m --memory-swap=<N>m` (equal values: no swap), so a runaway is OOM-killed inside its own cgroup instead of thrashing the host. `<N>` is the Budget per-role `host_mem_mb` (`BUDGET_HOST_MEM_MB`: embed 3700, reasoning 6400 for the 4B model (an unmeasured estimate) or 4500 for the 0.5B stand-in, rerank 4700); `HOST_MEM_MB=<MiB>` overrides it and is required for a profile that declares none. Before `docker run` the launcher refuses (exit 75, fixed message, nothing started) when `MemAvailable` < cap + `HOST_MEM_HEADROOM_MB` (default 2048) or when memory or IO PSI `some avg10` is >= `HOST_PSI_MAX` (default 10). `FORCE_START=1` skips only that admission check (the cap still applies). The `/proc/meminfo` and `/proc/pressure` paths are `HOST_MEMINFO` and `HOST_PSI_DIR` (tests stub them); a missing PSI file skips that check with a notice. The GPU `GPU_MEM` fractions are unchanged and are a ceiling on total device use including co-tenant servers. Local profiles still take the compiled reasoning path unless the profile sets eager; changing that alters GPU sizing and needs the budget owner's measurements.
 * **WSL2 Compatibility**: Exports `VLLM_WSL2_ENABLE_PIN_MEMORY=1` for host memory stability.
 * **Safe Secrets**: Passes `HF_TOKEN` via `-e HF_TOKEN` without exposing secret tokens on command-line argument lists.
 
@@ -219,7 +219,7 @@ One server per Task invocation (each blocks its shell — run each in its own te
 | Answer quality (big reasoning + embedding) | `LOCAL_RT_8GB` | `sh scripts/tools/run-task.sh local:llm` (:8000, E4B) + `sh scripts/tools/run-task.sh local:embed` (:8001) | Default pair. No room for a third leg (measured 7.0 GB resident). |
 | Full topology (reasoning + embedding + ranking) | `TRIPLE_8GB` | Above with `MODEL=Qwen/Qwen2.5-0.5B-Instruct GPU_MEM=0.20 MAX_LEN=4096 SEQS=1` on :8000, plus `sh scripts/tools/run-task.sh local:rerank` (:8002) | 0.5B answers are weak — plumbing/rerank coverage only. E4B triple demonstrably does not fit; resolve refuses it. |
 | Retrieval + ranking, no LLM | `RANK_EMBED_8GB` | `sh scripts/tools/run-task.sh local:embed` (:8001) + `sh scripts/tools/run-task.sh local:rerank` (:8002) | Rerank A/B and `--rerank` evals without spending VRAM on reasoning. |
-| Reasoning + ranking (no vLLM embed) | — | Unsupported | Hash embed mode pins `HashReranker` by design (determinism), so a GPU reranker is unreachable there — see issue #193. |
+| Reasoning + ranking (no vLLM embed) | — | Unsupported | Hash embed mode pins `HashReranker` by design (determinism), so a GPU reranker is unreachable there. |
 
 Reranked search also needs `RERANK_ENABLED=true RERANK_BASE_URL=http://127.0.0.1:4000/v1 RERANK_MODEL=BAAI/bge-reranker-v2-m3` on the consumer side (`query-demo`, eval `--rerank`, agent env). Launch order on a cold card: reasoning → embed → rerank (a 4k-context server fails KV init against leftovers; the profiles declare this allocation order).
 
@@ -236,7 +236,7 @@ RERANK_ENABLED=false CORPUS_DIR=output/demo-pdfs sh scripts/tools/run-task.sh lo
 LOCAL_STACK_DRYRUN=1 sh scripts/tools/run-task.sh local:stack            # ordered plan only; no docker/network
 ```
 
-Tracing is part of the stack, not a flag: the agent and (when `CORPUS_DIR` is set) the ingest run export OTLP to OpenObserve, and a `v1.search` span must land before the stack reports up. OpenObserve reuses an instance already answering on its port (an operator-managed one is left alone) or starts the digest-pinned owner (`scripts/run_local_openobserve.sh`); the real local LiteLLM gateway also exports its spans there so the gateway hop appears in the waterfall. Gateway spans leave the gateway only through an attribute allowlist (`scripts/gateway/trace_privacy.py`, #636): operation, model, token usage, HTTP/DB status and error type are kept; request/response content, API-key-derived metadata, `hidden_params`, key-management records, exception text, events and status descriptions are dropped, and `turn_off_message_logging` / `redact_user_api_key_info` are set for every logging callback. An owned OpenObserve runs in a container capped at `O2_MEMORY` (default `1g`, no swap) with its data in the named volume `O2_VOLUME`; a reused one keeps whatever bounds it was started with. The OpenObserve **browser UI** is at `http://127.0.0.1:5080`.
+Tracing is part of the stack, not a flag: the agent and (when `CORPUS_DIR` is set) the ingest run export OTLP to OpenObserve, and a `v1.search` span must land before the stack reports up. OpenObserve reuses an instance already answering on its port (an operator-managed one is left alone) or starts the digest-pinned owner (`scripts/run_local_openobserve.sh`); the real local LiteLLM gateway also exports its spans there so the gateway hop appears in the waterfall. Gateway spans leave the gateway only through an attribute allowlist (`scripts/gateway/trace_privacy.py`): operation, model, token usage, HTTP/DB status and error type are kept; request/response content, API-key-derived metadata, `hidden_params`, key-management records, exception text, events and status descriptions are dropped, and `turn_off_message_logging` / `redact_user_api_key_info` are set for every logging callback. An owned OpenObserve runs in a container capped at `O2_MEMORY` (default `1g`, no swap) with its data in the named volume `O2_VOLUME`; a reused one keeps whatever bounds it was started with. The OpenObserve **browser UI** is at `http://127.0.0.1:5080`.
 
 The operator console (ADR-0004) is part of the stack by default: the agent starts with `UI_ENABLED=true`, the up sequence smoke-checks `GET /ui` (HTTP 200), and the banner prints the console URL (`http://127.0.0.1:8080/ui`). Set `UI_ENABLED=false` to exercise the fail-closed 404 route set; `sh scripts/tools/run-task.sh local:agent` alone honors `UI_ENABLED` without a default.
 
@@ -444,7 +444,7 @@ flag; untracked `airgap.env` and `dist/` are fine) and every
 `images/Containerfile.*` `FROM` digest equals the base pin in `images.txt` and
 the dependency lock (`python3 scripts/image_inventory.py --check-containerfiles`);
 every `COPY/ADD --from` and `RUN --mount ...from=` must name an earlier build stage or
-the `wheelhouse`/`bm25` build contexts (#1030).
+the `wheelhouse`/`bm25` build contexts.
 
 A maintainer creates the signing key once in a protected directory, for example
 with `openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out signing.pem`,
@@ -502,7 +502,7 @@ load, deploy, ingest, validate and retire-legacy refuse to run without it,
 and refuse any checkout that is not this verified signed release
 ([deploy §4](deploy.md#4-signing-and-provenance)).
 
-**Where the anchors live (#1118 F2).** On the bastion, keep the release trust
+**Where the anchors live.** On the bastion, keep the release trust
 anchors as plain files in `/work/anchors/`, outside every workspace and bundle
 directory: `upstream.pub` (the upstream release key; `oc cp` it in after the
 Windows anchor check) and, once the gap release key exists, `gap.pub`
@@ -570,7 +570,7 @@ default per-leg keys.
 
 | Role | URL key | Model key | Notes |
 |---|---|---|---|
-| Reasoning (answer, chat and console) | `LLM_BASE_URL` | `LLM_MODEL_REASONING` | Empty model = answers stay disabled. `LLM_MAX_MODEL_LEN` defaults to 262144 (#1274; 32768 before) and must not exceed the served context: set it to the served window when the platform serves less, because nothing in the request path can read the served window through the gateway (tokenizer uses the server `/tokenize`, estimator fallback otherwise). Auth: `llm-api-key` from the `GATEWAY_API_KEY_SECRET` Secret (unset = keyless). |
+| Reasoning (answer, chat and console) | `LLM_BASE_URL` | `LLM_MODEL_REASONING` | Empty model = answers stay disabled. `LLM_MAX_MODEL_LEN` defaults to 262144 and must not exceed the served context: set it to the served window when the platform serves less, because nothing in the request path can read the served window through the gateway (tokenizer uses the server `/tokenize`, estimator fallback otherwise). Auth: `llm-api-key` from the `GATEWAY_API_KEY_SECRET` Secret (unset = keyless). |
 | Embed (`/v1/search`, ingest) | `EMBED_BASE_URL` (defaults to `GATEWAY_BASE_URL`) | `EMBED_MODEL` + `DENSE_DIM` + `EMBED_MODEL_REVISION` | `DENSE_DIM` is required and fail-closed: it must equal the served native dim (4096 for Qwen3-Embedding-8B). Collections are created at that width; a mismatch against an existing collection refuses with `DimMismatchError`. `EMBED_MODEL_REVISION` is the operator-declared immutable model/config revision (a gateway alias is mutable and a dimension is not an identity): blank/whitespace-only values fail pre-flight and refuse agent/ingest startup, and a revision change requires a deliberate `--reingest` migration. Auth: `embed-api-key` from the same Secret; the ingest Job reads it too. |
 | Rerank (optional, default off) | `RERANK_BASE_URL` (defaults to `GATEWAY_BASE_URL`, no embed fallback) | `RERANK_MODEL` | Served via a vLLM pooling server (`--runner pooling`, `/v1/score`; TEI `/v1/rerank` fallback). Use the platform gateway rerank leg and its model ID; do not configure a direct-backend consumer shortcut. Lifespan logs a loud warning (never a refusal) when the endpoint is unreachable at startup. Auth: `rerank-api-key` from the same Secret. Leg order: run `probe_gateway.py` below to decide — `score_first` whenever the score leg answers (even on a gateway exposing both legs), `rerank_first` only when the score leg is unavailable. |
 
@@ -678,14 +678,14 @@ sh scripts/tools/run-task.sh airgap:deploy
 oc -n "$NAMESPACE" exec deploy/rag-agent -c agent -- \
   python3 /app/scripts/probe_gateway.py --require-reasoning --stream
 
-# 3a. Optional (#1193): which request arguments the served model honours
+# 3a. Optional: which request arguments the served model honours
 # (effort, thinking on/off) and its tokens per second. One JSON row per
 # candidate, no prompt or answer text; set the result with LLM_EXTRA_BODY /
 # LLM_EFFORT_TRANSPORT (docs/agent.md#model-request-arguments).
 oc -n "$NAMESPACE" exec deploy/rag-agent -c agent -- \
   python3 /app/scripts/probe_gateway.py --probe-args
 
-# 3b. Optional (#1266), for a gateway without /tokenize: whether a 1-token
+# 3b. Optional, for a gateway without /tokenize: whether a 1-token
 # completion's usage.prompt_tokens counts the prompt (present, stable, larger
 # with one more turn) and a cold and a warm count time. Numbers only. Select
 # the source with LLM_TOKEN_COUNT_SOURCE (docs/agent.md#token-count-sources).
@@ -727,10 +727,10 @@ Acceptance Criteria:
 - All PVCs `Bound` with block storage class.
 - Security Context: running unprivileged under `restricted-v2` SCC.
 
-### 4.4.1 Tracing (active by default, issue #83)
+### 4.4.1 Tracing (active by default)
 
 Tracing is **on by default**: leaving `OTEL_EXPORTER_OTLP_ENDPOINT` unset
-selects the bundled OpenObserve OSS backend (ADR-0006, #956; the only trace
+selects the bundled OpenObserve OSS backend (ADR-0006; the only trace
 backend, Jaeger is retired), and `sh scripts/tools/run-task.sh airgap:deploy`
 renders and installs it with its otelcol collector from `charts/mainframe-rag`,
 wires the export into the agent and the ingest Job, and checks both images
@@ -739,7 +739,7 @@ after rollout). To disable tracing and skip both workloads, set
 `OTEL_EXPORTER_OTLP_ENDPOINT=off` (also `none`, `false`, or `0`) in
 `airgap.env`. A custom `http(s)` origin is passed through unchanged; anything
 else fails closed before a manifest is rendered. `JAEGER_ENABLED` and
-`JAEGER_QUERY_URL` no longer exist and are refused when set (#1070). `sh scripts/tools/run-task.sh airgap:validate` prints the
+`JAEGER_QUERY_URL` no longer exist and are refused when set. `sh scripts/tools/run-task.sh airgap:validate` prints the
 resolved mode.
 
 This traces **this repo's components only** (agent, retrieval, ingest); the
@@ -759,10 +759,10 @@ VERIFIED). With no manual env, smoke queries `http://openobserve:5080` and reads
 the credentials from the `openobserve-credentials` Secret at run time (never
 printed); `TRACE_QUERY_URL`, `TRACE_QUERY_USER` and `TRACE_QUERY_PASSWORD` override.
 
-**Bundle size (#956).** Jaeger v2.20.0 leaves the bundle and OpenObserve v1.1.2
+**Bundle size.** Jaeger v2.20.0 leaves the bundle and OpenObserve v1.1.2
 plus otelcol-contrib 0.160.0 enter it. By registry layer sizes read with
 `skopeo inspect --raw` for linux/amd64 (compressed): Jaeger -50.2 MB,
-OpenObserve +161.8 MB, otelcol +110.8 MB, net +222.4 MB. Since #1066 the
+OpenObserve +161.8 MB, otelcol +110.8 MB, net +222.4 MB. The
 bundle's `oci-archive` members keep those compressed registry blobs, so the
 bundle grows by about the same amount.
 
@@ -882,7 +882,7 @@ Rules, lifecycle and limits: [deploy.md](deploy.md#feedback-service).
 5. Rotating the token: replace the Secret value, then restart both sides:
    `oc -n "$NAMESPACE" rollout restart statefulset/rag-feedback deployment/rag-agent`.
 
-#### Exporting and importing feedback records (#805, ADR-0005)
+#### Exporting and importing feedback records (ADR-0005)
 
 An export holds question, answer and comment text. It is created inside the
 pod, so the content travels only over the `oc exec` stream into a file you
@@ -936,12 +936,12 @@ Pipe's audit-tag key, which validate and deploy require while Open WebUI is on. 
 (`ZOS_READ_PIPE_SECRET`, key `pipe-secret`, at least 32 characters of `A-Z a-z 0-9 _ -` with no
 newline, e.g. `openssl rand -hex 32 | tr -d '\n' | oc -n "$NAMESPACE" create secret generic zos-pipe --from-file=pipe-secret=/dev/stdin`)
 holds the docs Pipe's secret, which validate and deploy require whenever reads are on: the agent
-reads z/OS only for requests that carry it (#1400). Validate and deploy
+reads z/OS only for requests that carry it. Validate and deploy
 refuse unless every Open WebUI sign-in and admin role is in
 `ZOS_READ_APPROVED_ROLES`. They also refuse with `AGENT_ROUTE=true`,
 `AGENT_NETWORK_POLICY=false` or extra agent namespaces, and when the transport is
 not pinned; with Open WebUI off they accept only a dry run, and with it on
-they need a release whose docs Pipe carries the audit tag (#1397). The procedure, the probes, the refusals and the rollback
+they need a release whose docs Pipe carries the audit tag. The procedure, the probes, the refusals and the rollback
 (`ZOS_READ_ENABLED=false`) are in [deploy: z/OS reads](deploy.md#zos-read-deploy).
 
 ### 4.5 Corpus Ingestion
@@ -986,7 +986,7 @@ oc -n mainframe-rag logs -f job/ingest
 #### 4.5.1 Adding documents to the corpus
 
 Ingest reads PDFs only (`ingest/walk.py`). Other sources become PDFs first,
-outside ingest, so the extraction rules and their version stay unchanged (#1277):
+outside ingest, so the extraction rules and their version stay unchanged:
 
 | Source | Converter | Doc id | Title | Heading path |
 |---|---|---|---|---|
@@ -1151,7 +1151,7 @@ sh scripts/tools/run-task.sh airgap:smoke
 QUERY="IEA500I operator message" sh scripts/tools/run-task.sh airgap:smoke
 ```
 
-**Collection placement (issue #360):** before accepting a generation, run
+**Collection placement:** before accepting a generation, run
 the read-only verifier from a pod or the bastion against every expected Qdrant
 peer (see [the collection policy contract](deploy.md#collection-policy)).
 `QDRANT_URL` is the entry/Service endpoint used for inventory and the alias
@@ -1230,7 +1230,7 @@ checks is proven before the site run. Inputs and the AD FS client are described 
 | Own Route only (R3) | `oc -n "$NAMESPACE" get route` lists `rag-openwebui` as `reencrypt`, with the `OPENWEBUI_HOST` host. No other Route points at the `rag-openwebui` Service. Browser and CLI verify the certificate without bypass. |
 | AD FS sign-in, user and admin (R3) | A test account in the allowed-role group signs in and appears in the admin user list with role `user` (not `pending`). A test account in the admin group signs in and has role `admin`. A test account in no role group is refused (a redirect to `/auth?error=...`, no session). With the [LDAP-attribute-only rule form](deploy.md#adfs-ldap-only-rule-form) the role lists are domain-qualified group names, single-quoted in `airgap.env`. Record the claims check in role-list mode before the deploy: exit 0 for a docs-group account, and exit 0 with `--expect-refused` for an account in neither docs group. Record the ID token size of the test account with the most groups. Above 8000 bytes, show that sign-out of that account returns to the IdP without an error. |
 | Role revocation (R3) | Two tests. **User:** remove a test user from the role group and sign in again: expect a refusal (`/auth?error=...`, no session) when no role group is left, or demotion to `user` for an admin who stays in the user group. **Admin holding a Functions-API key:** (1) the test admin holds a key allowed on `/api/v1/functions`; show it works (for example a listing of Functions answers 200). (2) Remove that admin from the admins group and every role group. (3) Sign in again: expect a refusal (`/auth?error=...`, no session), while the stored role stays admin. (4) Show the key still works. This is the documented residual: the IdP change applies only at the next successful sign-in, and the chart restricts keys to admins and to `/api/v1/functions`, so a removed admin keeps Functions-API admin until demoted. (5) Demote or delete the account in the Open WebUI admin UI. (6) Show the key is now refused. (7) If that admin owned the installer's `admin-api-key`, rotate it (deploy.md, "Admin API key (installer)"). Record ids and status codes only. |
-| Docs model only (V2) | A signed-in user and an admin see only the Rosetta models, the docs Pipe's answer-depth entries (#1255). No other model, connection, tool or tool server is listed. Signup and password login are refused. |
+| Docs model only (V2) | A signed-in user and an admin see only the Rosetta models, the docs Pipe's answer-depth entries. No other model, connection, tool or tool server is listed. Signup and password login are refused. |
 | Answer with citations (V3) | An ordinary user asks one corpus question. The answer streams to the end and shows source chips with documents. The console `/ui` still works afterwards. |
 | Egress probe from the pod (R2) | From inside the pod, bounded direct-IP TCP attempts, with the tool the image provides as under the Egress row above. Reachable: the agent Service, cluster DNS and the IdP addresses. Blocked: a public address, the API server, Qdrant, the gateway and a pod in another namespace. Record that no policy grants this pod egress beyond the chart's allow-list (agent, DNS, IdP): list the policies that select the pod (`oc -n "$NAMESPACE" get networkpolicy -o yaml`, names and egress rules only); a namespace default-deny that also selects it is expected and adds nothing. Namespace-admin can run the pod-side attempts and read the namespace policies. The API-server and other-namespace targets, and node-level flows, need platform evidence from the network team. |
 | Blocked endpoints at the router (E1) | With `$C` a signed-in user's session cookie and `$H` the Route host, run the POST loop from the "Allow-list proxy" paragraph of [deploy.md](deploy.md#docs-front-end) through the real router and Route (the paragraph's "Site acceptance" block, not a port-forward). Every path must return `403` (`400` for the null byte), and nothing may be stored. An ordinary chat must still answer through the Docs model. |
@@ -1356,8 +1356,7 @@ exists on `main` and points at it.
   Run `scripts/gap/import_release.sh` from the fork clone. Its `--help` lists
   the inputs, and ADR §4 gives the stop and rerun rules and the steps after
   `IMPORT READY`.
-- **Gap releases** ([ADR-0009 §5](adr/0009-gap-fork.md#5-gap-releases),
-  decisions in [#1207](https://github.com/yonatan895/qdrant-pdf-rag/issues/1207)).
+- **Gap releases** ([ADR-0009 §5](adr/0009-gap-fork.md#5-gap-releases)).
   Follow the [gap release runbook](runbooks/gap-release.md). An approved
   GitLab issue names the commit and the gap maintainer creates a protected
   tag on it. `scripts/gap/release.sh pack` runs in the bastion from the
@@ -1487,22 +1486,23 @@ Without an installed console script use `python -m mainframe_rag.ops ...`
 | **Qdrant 401 After Reinstall** | `/v1/search` fails with `401 Invalid API key or JWT` after Qdrant was reinstalled or re-`helm upgrade`d | The chart regenerates the `<release>-apikey` secret on reinstall while running agent pods keep the old key in env. Roll the agent: `kubectl -n <ns> rollout restart deploy/rag-agent` and wait for rollout before smoking again. |
 | **Stale dist/ MANIFEST** | `airgap:validate` / `airgap:deploy` / `airgap:ingest` / `airgap:dryrun` fail with `IMAGE_SHA=<sha> does not match packed MANIFEST sha` | `dist/` is gitignored build output that persists across checkouts — the MANIFEST inside is from an older pack (only `pack` regenerates it; the other steps just read it). Repack at the current HEAD, or clear the stale `dist/` before re-running. |
 | **Checkout/manifest mismatch** | `airgap:validate` / `airgap:deploy` / `airgap:ingest` / `airgap:load` fail with `executing checkout HEAD does not match the packed MANIFEST sha` | The scripts run from a different checkout than the packed bundle (e.g. old code with a new `dist/`, or `IMAGE_SHA` overridden to the new SHA while old code executes). Run from the approved bundle checkout — overriding `IMAGE_SHA` alone never changes which code executes. Skipped only in `AIRGAP_DRYRUN=1` previews. |
-| **Unverified checkout** | `airgap:validate` / `airgap:load` / `airgap:deploy` / `airgap:ingest` / `airgap:retire-legacy` fail with `checkout is not a verified signed release (no packed MANIFEST)`, `no release trust anchor is configured` or `packed MANIFEST declares no release origin` | Outside dry-run these run only from the checkout `bootstrap.sh` made from the signed bundle, with `SNEAKERNET_TRUSTED_PUB` set to the release key obtained out of band ([deploy §4](deploy.md#4-signing-and-provenance), #1118 F1). Rerun `bootstrap.sh` from the signed bundle and export the anchor for the bundle's `origin:` (`SNEAKERNET_TRUSTED_PUB` for upstream, `SNEAKERNET_GAP_TRUSTED_PUB` for gap; plain files in `/work/anchors/`, never inside the checkout or bundle). A connected developer or CI lane may instead set `AIRGAP_UNVERIFIED_CHECKOUT=1` with `CI_REHEARSAL=1` in the process environment; never in the air gap. A dry-run with a packed MANIFEST stops on a missing or malformed `origin:` line too (#1338). |
-| **Undeclared gap release stage** | `airgap:load` / `airgap:deploy` / `airgap:ingest` / `airgap:retire-legacy` fail with `this checkout is a gap release (origin: gap)`, `gap release rehearsal refused` after a `STOP: rehearsal refused:` line, or `the gap promotion marker (dist/gap-promotion.txt) does not hold here` | A gap bundle runs only as a declared rehearsal or promotion (#1338). Export `GAP_REHEARSAL_INSTALLED_WORKSPACE` and `GAP_REHEARSAL_KUBE_CONTEXT` to rehearse it or `GAP_PROMOTE_IDENTITY` (the record's release identity) to promote it, in the process environment ([gap release runbook](runbooks/gap-release.md) steps 7 and 8). The `STOP` line names what points at the live target; in a rehearsal workspace fix it in its `airgap.env` or the shell, never by declaring a promotion. A promotion deploy that completes its rollout records the promotion in `dist/gap-promotion.txt` (#1344), so later stages from that workspace and a rollback to it need no export while that file holds; a failed or dry-run promotion and the other stages record nothing. The marker refusal (it names the first field that differs) means a workspace copied or moved to another path, an edited file, another bundle or another `NAMESPACE`/`INTERNAL_REGISTRY`: fix the target, or run the promotion deploy again with `GAP_PROMOTE_IDENTITY` exported (its completed rollout records it again), never by editing the file. Remove the file from an abandoned or superseded workspace that will not be used for rollback (runbook step 10). |
+| **Unverified checkout** | `airgap:validate` / `airgap:load` / `airgap:deploy` / `airgap:ingest` / `airgap:retire-legacy` fail with `checkout is not a verified signed release (no packed MANIFEST)`, `no release trust anchor is configured` or `packed MANIFEST declares no release origin` | Outside dry-run these run only from the checkout `bootstrap.sh` made from the signed bundle, with `SNEAKERNET_TRUSTED_PUB` set to the release key obtained out of band ([deploy §4](deploy.md#4-signing-and-provenance)). Rerun `bootstrap.sh` from the signed bundle and export the anchor for the bundle's `origin:` (`SNEAKERNET_TRUSTED_PUB` for upstream, `SNEAKERNET_GAP_TRUSTED_PUB` for gap; plain files in `/work/anchors/`, never inside the checkout or bundle). A connected developer or CI lane may instead set `AIRGAP_UNVERIFIED_CHECKOUT=1` with `CI_REHEARSAL=1` in the process environment; never in the air gap. A dry-run with a packed MANIFEST stops on a missing or malformed `origin:` line too. |
+| **Undeclared gap release stage** | `airgap:load` / `airgap:deploy` / `airgap:ingest` / `airgap:retire-legacy` fail with `this checkout is a gap release (origin: gap)`, `gap release rehearsal refused` after a `STOP: rehearsal refused:` line, or `the gap promotion marker (dist/gap-promotion.txt) does not hold here` | A gap bundle runs only as a declared rehearsal or promotion. Export `GAP_REHEARSAL_INSTALLED_WORKSPACE` and `GAP_REHEARSAL_KUBE_CONTEXT` to rehearse it or `GAP_PROMOTE_IDENTITY` (the record's release identity) to promote it, in the process environment ([gap release runbook](runbooks/gap-release.md) steps 7 and 8). The `STOP` line names what points at the live target; in a rehearsal workspace fix it in its `airgap.env` or the shell, never by declaring a promotion. A promotion deploy that completes its rollout records the promotion in `dist/gap-promotion.txt`, so later stages from that workspace and a rollback to it need no export while that file holds; a failed or dry-run promotion and the other stages record nothing. The marker refusal (it names the first field that differs) means a workspace copied or moved to another path, an edited file, another bundle or another `NAMESPACE`/`INTERNAL_REGISTRY`: fix the target, or run the promotion deploy again with `GAP_PROMOTE_IDENTITY` exported (its completed rollout records it again), never by editing the file. Remove the file from an abandoned or superseded workspace that will not be used for rollback (runbook step 10). |
 | **Stale airgap.env IMAGE_SHA** | `airgap:pack` / `airgap:load` fail with `IMAGE_SHA=<sha> is not the checked-out commit` right after checking out a new SHA | `airgap.env` is gitignored local state from a previous rehearsal — its `IMAGE_SHA` no longer matches HEAD. Explicit env beats the file (`IMAGE_SHA=$(git rev-parse HEAD) sh scripts/tools/run-task.sh airgap:pack`), or update the file. |
 | **Stale dist/ tarballs fill disk** | `pack`/`load` fail with no-space errors after several rehearsals | Every pack leaves a ~1.5 GB `qdrant-pdf-rag-<sha>.tar` in gitignored `dist/`; only the MANIFEST-pinned one is live. Delete superseded tarballs (keep the `.tar.sha256` of the live one) — pack never prunes. |
 | **Kind ErrImagePull on localhost:5000** | mock/corpus-gen pods fail with `dial tcp [::1]:5000: connect: connection refused` | The Kind `containerdConfigPatches` in §4.7 must mirror **both** `localhost:5000` and `airgap-registry:5000` to the registry container — one key per naming family used by the manifests. Recreate the cluster with the documented config (containerd mirrors are set at creation). |
 | **Console Route deploy fail-close** | `sh scripts/tools/run-task.sh airgap:deploy` dies on the oauth-proxy `sha256:PENDING` pin or a missing `rag-agent-oauth-cookie` Secret | Record the digest in `images.txt` + repack and create the cookie Secret (§4.4.2); or deploy with `AGENT_ROUTE=false` (ClusterIP-only, `/ui` still served in-cluster). |
 
-### 5.4 Qdrant 6/3/2 topology operations (issue #360)
+<a id="54-qdrant-632-topology-operations-issue-360"></a>
+### 5.4 Qdrant 6/3/2 topology operations
 
 Production topology is 3 peers on distinct workers, 6 shards / RF3 / W2 on
 both corpus and control collections (decision and failure contract:
 `deploy.md` §collection-policy). One unavailable peer at a time is the
 supported failure; two surviving copies are degraded, not healthy. The
 procedures below are the authorized operator paths — automation beyond
-them (replica-repair tooling, node-addressed restore) remains open under
-#360 and must not be improvised here.
+them (replica-repair tooling, node-addressed restore) remains open
+and must not be improvised here.
 
 #### Safe inspection (read-only, any time)
 
@@ -1542,7 +1542,7 @@ on three distinct peers again.
   command ([retained generations](ingest.md#retained-generations), named
   builds, publish lock, keep at least one); rollback is alias re-pointing by
   the operator — never automatic deletion, retirement, or garbage
-  collection (#391 owns publication integrity). The only path that deletes
+  collection ([ingest.md](ingest.md#publication-contract) owns publication integrity). The only path that deletes
   a superseded data collection or a build alias is the guarded
   [data disposal](ingest.md#data-disposal) command (one named build, publish
   lock, readers stopped, tombstone first, control collection kept, recovery
@@ -1583,10 +1583,10 @@ on three distinct peers again.
   its shards first or use a different URI`) and crash-loops. Replacement
   is an explicit multi-step procedure — inspect, remove the dead peer's
   shards/membership through the supported API, join, then verify placement
-  plus exact corpus/control data — whose acceptance is still open under
-  #360. Until then, the supported recovery for a lost peer with
+  plus exact corpus/control data — whose acceptance is still open.
+  Until then, the supported recovery for a lost peer with
   unrecoverable storage is a tested fresh rebuild from protected originals
-  with explicitly accepted downtime (POC path, #447); no untested
+  with explicitly accepted downtime (POC path); no untested
   distributed-restore or uninterrupted-HA promise is implied.
 - Update publications over a distributed (multi-shard or replicated) live
   generation prepare staging by an exact points-API copy, never a snapshot,
@@ -1600,13 +1600,13 @@ on three distinct peers again.
   never as permission to publish unknown staging.
 
 <a id="upgrade-and-recovery-runbook-issue-272"></a>
-#### Upgrade and recovery runbook (issue #272)
+#### Upgrade and recovery runbook
 
-Scope: the selected POC/production envelope of #447 — repeat a candidate,
+Scope: the selected POC/production envelope — repeat a candidate,
 refuse wrong/missing artifacts without mutation, keep a compatible prior
 software/configuration set, and either restore data or deliberately rebuild
 from protected originals. Live migration/retirement and uninterrupted-HA
-restore are not promised here (#360, #391). `$KC` is `oc`/`kubectl`,
+restore are not promised here. `$KC` is `oc`/`kubectl`,
 `$NS` the owned namespace; run from the checkout of the bundle being operated.
 Qdrant snapshots are **node-local**: a collection snapshot taken on one peer
 holds only the shards that peer stores. Admin calls use the writer key from the
@@ -1665,7 +1665,7 @@ after cleanup confirms the source pair and aliases are unchanged and that a
 further query and snapshot on the source still succeed. It prints fixed messages
 only, never stored text. It does not cover, and the site must still rehearse:
 the off-cluster copy and its checksums, restore on a different cluster or Qdrant
-peer, distributed multi-peer restore and peer replacement (#360), the filesystem
+peer, distributed multi-peer restore and peer replacement, the filesystem
 behavior of the real snapshot storage class, and the application serving the
 restored pair (the lane exercises the live pair, not the scratch copy).
 A source collection is never deleted or reset to "reingest" (the one exception
@@ -1712,10 +1712,10 @@ sh scripts/tools/run-task.sh airgap:smoke
   changes, and the kubelet refreshes the mounted Pipe about once a minute. A
   deploy that ends with `FAIL: docs Pipe provisioning refused: mounted docs Pipe
   does not match the repository file` has finished everything except the
-  Pipe install: wait about a minute, then re-run `airgap:deploy`. Releases
-  that include #1253 wait up to 180 s automatically and, if the mount is
+  Pipe install: wait about a minute, then re-run `airgap:deploy`. Current releases
+  wait up to 180 s automatically and, if the mount is
   still stale, end with `the Open WebUI pod still mounts docs Pipe or
-  shared-prompt files that differ from this release` (releases before #1259
+  shared-prompt files that differ from this release` (older releases
   said `a docs Pipe or installer that differs`); the remedy is the same. The
   wait covers the docs Pipe, the shared prompts and both installers. A
   rollback to 2cd8f67d does not wait.
@@ -1727,7 +1727,7 @@ sh scripts/tools/run-task.sh airgap:smoke
   run the Open WebUI [copy-out](deploy.md#owui-copy-out) right before B's
   `airgap:deploy`.
 <a id="upgrade-1274-defaults"></a>
-- **Behaviour changes from #1274 (answer-quality defaults on).** No
+- **Behaviour changes from the answer-quality defaults.** No
   re-ingest. Each change is one `airgap.env` line to keep the old behaviour,
   with no new release ([deploy.md](deploy.md#default-changes-1274) owns the
   details):
@@ -1741,10 +1741,10 @@ sh scripts/tools/run-task.sh airgap:smoke
   | Prompt window (`LLM_MAX_MODEL_LEN`) | 262144 (was 32768) | the served window, e.g. `LLM_MAX_MODEL_LEN=32768` |
   | Hits per answer retrieval | 16 (was 8) | `ANSWER_HIT_LIMIT=8` |
   | Chunks kept per manual (every retrieval, `/v1/search` included) | 5 (was 3) | `RETRIEVE_MAX_CHUNKS_PER_DOC=3` |
-  | Coding mode (#1276): a request to write, fix, review, convert or explain JCL, REXX, HLASM or (Metal) C takes the complex path and the coding prompt | on | `ANSWER_CODING_MODE_ENABLED=false` (restores the prompts and complexity; the new `c`/`hlasm`/`asm`/`metalc`/`assembler`/`clist` fence handling stays) |
-  | Candidate selection (#1309, on since #1368): one extra lowest-effort reasoning call per non-identifier answer picks the packed hits from a 40-hit retrieval | on | `ANSWER_SELECT_ENABLED=false` ([deploy.md](deploy.md#default-changes-1368)) |
-  | Neighbour expansion (#1314, on since #1368): reading-order neighbours of the packed hits (within two pages, at most 16) join the prompt | on | `ANSWER_EXPAND_ENABLED=false` |
-  | Pasted images in Open WebUI (#1287): Rosetta is declared not image-capable, so a pasted image is refused up front instead of dropped silently (one new Open WebUI variable, `DEFAULT_MODEL_METADATA`) | off | none (the silent drop was the defect); turn images on with `CHAT_IMAGES_ENABLED=true` only after `probe_gateway.py --probe-image` passes ([deploy.md](deploy.md#owui-chat-images)) |
+  | Coding mode: a request to write, fix, review, convert or explain JCL, REXX, HLASM or (Metal) C takes the complex path and the coding prompt | on | `ANSWER_CODING_MODE_ENABLED=false` (restores the prompts and complexity; the new `c`/`hlasm`/`asm`/`metalc`/`assembler`/`clist` fence handling stays) |
+  | Candidate selection: one extra lowest-effort reasoning call per non-identifier answer picks the packed hits from a 40-hit retrieval | on | `ANSWER_SELECT_ENABLED=false` ([deploy.md](deploy.md#default-changes-1368)) |
+  | Neighbour expansion: reading-order neighbours of the packed hits (within two pages, at most 16) join the prompt | on | `ANSWER_EXPAND_ENABLED=false` |
+  | Pasted images in Open WebUI: Rosetta is declared not image-capable, so a pasted image is refused up front instead of dropped silently (one new Open WebUI variable, `DEFAULT_MODEL_METADATA`) | off | none (the silent drop was the defect); turn images on with `CHAT_IMAGES_ENABLED=true` only after `probe_gateway.py --probe-image` passes ([deploy.md](deploy.md#owui-chat-images)) |
 
   - **Window:** the 262144 default assumes the reasoning model serves at
     least a 256k window. A site whose model serves less must set
@@ -1799,13 +1799,13 @@ WebUI cannot start on B's database.
   ([data disposal](ingest.md#data-disposal)) rather than moving the alias,
   and when no `retained` build is left, rebuild from the protected originals
   (next item). The agent's serving gate does not check tombstones yet
-  (#1373 PR 5, administrative rollback); no disposal step moves the
+  (planned with administrative rollback); no disposal step moves the
   serving alias, so only a manual re-point can reach that case.
 - Lost/corrupt storage on one peer: no improvised stop/wipe/start (see above).
   The supported path today is a fresh rebuild from protected originals with
   accepted downtime: provision clean claims, `airgap:pipeline` with
   `CORPUS_PVC`, then step 0 verifier and step 6 acceptance. Peer replacement and
-  distributed snapshot restore stay open under #360.
+  distributed snapshot restore stay open.
 
 **6. Acceptance after any of the above.**
 
@@ -1844,15 +1844,15 @@ and `qdrant-snapshots-qdrant-N` likewise), wait for `FileSystemResizePending` to
 plus the hermetic checks named in it; no OpenShift or site run of the
 snapshot, off-cluster copy, restore, rollback, Qdrant minor upgrade or PVC
 expansion has been recorded for it. Each needs a live rehearsal in the
-approved venue (site) before the corresponding operation is enabled;
-this is tracked on #272.
+approved venue (site) before the corresponding operation is enabled.
 
-#### Upgrade from a legacy flat collection (issue #1070)
+<a id="upgrade-from-a-legacy-flat-collection-issue-1070"></a>
+#### Upgrade from a legacy flat collection
 
 Release d53595e stored the corpus as a plain collection `mainframe_manuals`
 (plus `mainframe_manuals__completions`) with no alias. This release serves and
 ingests only an alias-published, build-bound corpus, so that layout cannot be
-upgraded in place (maintainer decision R1: a maintenance window with a full
+upgraded in place (the upgrade takes a maintenance window with a full
 re-embed). Rule (`scripts/airgap/legacy_layout.py check`, aliases read first;
 Qdrant 1.19 reports an alias name as an existing collection):
 
@@ -1994,9 +1994,10 @@ single-node Qdrant. No OpenShift or multi-peer run exists.
 
 #### Ownership and linkage
 
-Qdrant topology/placement acceptance stays under #360. Publication and
-data integrity belong to #391, operational recovery to #272, measured
-capacity to #374, POC scope to #447, cross-environment delivery to #446.
+Live acceptance of Qdrant topology/placement and recovery, measured capacity
+and cross-environment delivery are still open; the procedures above are not
+site-rehearsed.
+Publication and data integrity are owned by [ingest.md](ingest.md#publication-contract).
 Site qualification (peer→pod→worker layout, failure domains, storage
 headroom, measured failover/resync/restore) is recorded in the approved
 venue with private details kept out of git; three loopback containers

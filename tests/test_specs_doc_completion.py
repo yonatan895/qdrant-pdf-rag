@@ -1,13 +1,8 @@
-"""Executable spec of per-document completion (the second specs model).
+"""Executable spec of per-document completion (tests/specs/doc_completion.py).
 
-The fixed model (main's code) must hold every property of each configuration
-except the violations pinned as expected, and reach every witness; each
-Broken flag reproduces a real past defect and must be caught by exactly the
-property named for it (plus the consequences it declares). Model:
-tests/specs/doc_completion.py; checker: tests/specs/checker.py (its
-self-tests live in tests/test_specs_publication.py); practice:
-tests/specs/__init__.py.
-"""
+The fixed model holds every property except pinned expected violations and reaches every witness;
+each Broken flag is caught by exactly its named property plus declared consequences. Practice:
+tests/specs/__init__.py; checker self-tests: tests/test_specs_publication.py."""
 
 from __future__ import annotations
 
@@ -33,8 +28,6 @@ from tests.specs.doc_completion import (
 
 # Distinct states and BFS depth of each fixed configuration. A change here
 # is a change of the model: say why in the PR (a collapse hides behaviour).
-# edit and lost-ledger moved with the all-complete lineage: lineage() now reads
-# State.recorded in every configuration, so the history splits more states.
 EXPECTED = {
     "edit": (18113, 75),
     "reissue": (883, 39),
@@ -116,9 +109,6 @@ def _reachable(name: str) -> list[doc_completion.State]:
     return seen
 
 
-# --- the status vocabulary against the code ------------------------------------
-
-
 def _record(status: str, path: str = "a.pdf"):
     from mainframe_rag.ingest.inventory import InventoryRecord
 
@@ -140,17 +130,15 @@ def test_status_vocabulary_matches_the_code(tmp_path) -> None:
             retired.add(status)
     assert retired == VOCABULARY["retire_commit"][1]
     # The worker-loop, coverage, residue and lineage rows are code reads
-    # (run_ingest.py, publish.py); trace conformance (phase 2) owns them.
+    # (run_ingest.py, publish.py); tests/specs/completion_conformance.py owns them.
 
 
-# --- sensitivity probes (not past defects) ----------------------------------------
+# Sensitivity probes (not past defects).
 
 
 def test_the_old_latest_record_lineage_is_caught(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The lineage rule before the complete history was read: only the latest
-    # record's source_rev, whatever its status. A failed, empty, dry or
-    # rolled-back latest record drops the old revision from lineage, and
-    # NextIngestCutsOver must still detect the stuck build that follows.
+    # Lineage from the latest record's source_rev alone: a failed, empty, dry or rolled-back
+    # latest record drops the old revision, and NextIngestCutsOver must catch the stuck build.
     monkeypatch.setattr(doc_completion, "lineage", lambda s: (s.ledger.stamped,) if (
         s.ledger is not None and s.ledger.stamped is not None) else ())
     for name in ("faults", "empty", "rollback", "dry"):

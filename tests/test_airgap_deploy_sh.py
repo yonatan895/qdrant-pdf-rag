@@ -75,7 +75,7 @@ STUB_BIN = """#!/bin/sh
 printf '%s\\n' "$@" >> "$HELM_LOG"
 case "$*" in
   'config current-context')
-    # The kube context the deploy's KC would use (#1338): KUBECONFIG's, else the
+    # The kube context the deploy's KC would use: KUBECONFIG's, else the
     # login's. Records the KUBECONFIG it saw.
     printf 'KUBECONFIG=%s\\n' "${{KUBECONFIG:-}}" >> "${{FAKE_KUBECONFIG_LOG:-/dev/null}}"
     if [ -n "${{KUBECONFIG:-}}" ]; then cat "$KUBECONFIG"
@@ -127,7 +127,7 @@ case "$*" in
   *'get secret '*"jsonpath={{.data['pipe-secret']}}"*)
     printf '%s' "${{FAKE_PIPE_SECRET_B64:-}}" ;;
   *'exec deploy/rag-openwebui '*)
-    # The mount check (#1252): runs the deploy's own hash code against a stand-in
+    # The mount check: runs the deploy's own hash code against a stand-in
     # mount. The first $OWUI_MOUNT_STALE reads see $OWUI_MOUNT_STALE_DIR (the old
     # release's files), later ones the repository files, like a kubelet catching up.
     n=$(cat "$OWUI_MOUNT_READS" 2>/dev/null || echo 0); n=$((n + 1))

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Trace-arrival check against OpenObserve.
+"""Trace-arrival check against OpenObserve (ADR-0006).
 
 Answers "did a trace for request X (or service S since time T) arrive?" through
 OpenObserve's search API. Messages are fixed; credentials come from the

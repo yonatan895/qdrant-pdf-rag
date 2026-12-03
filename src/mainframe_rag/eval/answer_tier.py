@@ -248,7 +248,7 @@ def write_summary(path: Path, results: list[dict[str, Any]], metrics: dict[str, 
         f"- queries: {metrics['queries']} (judged {metrics['judged']}, errors {metrics['errors']})",
         (
             f"- citation pool depth: {metrics.get('pool_depth')} (sibling /v1/search hits, "
-            "the answer's answer_hit_limit; records before #1377 used 8)"
+            "the answer's answer_hit_limit; older records used 8)"
         ),
         f"- grounded rate: {metrics['grounded_rate']} (n={metrics['answer_llm_n']} LLM-path answers)",
         (

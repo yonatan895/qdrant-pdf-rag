@@ -207,7 +207,7 @@ def build_report(answers: list[dict[str, Any]], ratings: list[dict[str, Any]], *
     return {
         "report_version": REPORT_VERSION,
         "note": "Counts and bounded labels only. A monitoring view of user feedback, not an "
-                "evaluation: no pass rate, no gate, never a release or eval input (#806 D6).",
+                "evaluation: no pass rate, no gate, never a release or eval input.",
         "export": {"exported_date": _date(exported_at), "retention_days": retention_days,
                    "stale": now - exported_at > retention_days * 86400},
         "coverage": {

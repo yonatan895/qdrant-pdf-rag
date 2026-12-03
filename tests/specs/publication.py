@@ -615,44 +615,44 @@ CONFIGS = {
 @dataclass(frozen=True)
 class Broken:
     """A real past defect re-introduced: the configuration that reaches it, the
-    property that must catch it, where it was found and where it was fixed."""
+    property that must catch it, the defect and its fix, both in words."""
 
     config: str
     catches: str
-    source: str
-    fixed_in: str
+    defect: str
+    fix: str
     extra: frozenset[str] = field(default_factory=frozenset)
 
 
 BROKEN = {
     "swap_skips_predecessor_check": Broken(
         "two-progress-dirs", "CutoverAgainstPlannedPredecessor",
-        "#1019 (red-team S2-19, on main): a stale publisher reverted a newer publication; red test 70966eab",
-        "d7be7fd4 swap_alias_to re-reads the alias before the atomic call"),
+        "escaped to main, found by a red-team test: a stale publisher reverted a newer publication",
+        "swap_alias_to re-reads the alias before the atomic call"),
     "suffixed_resume_refused": Broken(
         "publish", "NextPublishSucceeds",
-        "#409 review B1 (pre-merge): a crash-retry of a suffixed build refused until the sidecar was deleted",
-        "267ebc60 resolve_publish_staging resumes the recorded staging"),
+        "found in review: a crash-retry of a suffixed build refused until the sidecar was deleted",
+        "resolve_publish_staging resumes the recorded staging"),
     "progress_unbound": Broken(
         "dispose-publish", "WriterExclusion",
-        "#1393 review N3 (pre-merge): another existing --progress file let dispose run beside a held publish lock",
-        "544bce4b require_bound_inventory (E_PROGRESS_UNBOUND)"),
+        "found in review: another existing --progress file let dispose run beside a held publish lock",
+        "require_bound_inventory (E_PROGRESS_UNBOUND)"),
     "reader_missing_control_reads_as_no_tombstone": Broken(
         "dispose-read", "ReaderRefusesTombstoned",
-        "#1398 review N1 (pre-merge): one false collection_exists answer served a retiring build",
-        "536626c7 _refuse_tombstoned refuses control_missing"),
+        "found in review: one false collection_exists answer served a retiring build",
+        "_refuse_tombstoned refuses control_missing"),
     "retired_rerun_skips_audit": Broken(
         "dispose-publish", "RetiredAuditConverges",
-        "#1398 review N3 (pre-merge): a run stopped after S5 left no retired audit line; the rerun added none",
-        "536626c7 _record_retired_once on the already-retired rerun"),
+        "found in review: a run stopped after S5 left no retired audit line; the rerun added none",
+        "_record_retired_once on the already-retired rerun"),
     "done_claim_ignores_control_snapshots": Broken(
         "dispose-publish", "DoneReportTruthful",
-        "#1408 (on main, 1335a9f7 upgrade rehearsal V14): DONE said no snapshot remained while control "
+        "escaped to main, found in a release upgrade rehearsal: DONE said no snapshot remained while control "
         "snapshots stayed",
-        "98c67227 DONE re-lists data and control snapshots on every peer"),
+        "DONE re-lists data and control snapshots on every peer"),
     "tombstone_skips_serving_recheck": Broken(
         "hand-alias-move", "ServingNeverWritten",
-        "specs model review (on main): a hand move of the serving alias onto the planned target before S1 "
+        "escaped to main, found by this model: a hand move of the serving alias onto the planned target before S1 "
         "got a retiring tombstone written into the serving build",
         "step_tombstone re-reads the serving alias before the write (E_LIVE, no write)"),
 }

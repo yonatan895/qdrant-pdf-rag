@@ -995,7 +995,7 @@ def test_l2_pool_depth_follows_answer_hit_limit(monkeypatch, tmp_path, expand_en
     assert metrics["pool_depth"] == hit_limit
     write_summary(tmp_path / "l2.md", rows, metrics)
     assert (f"- citation pool depth: {hit_limit} (sibling /v1/search hits, the answer's "
-            "answer_hit_limit; records before #1377 used 8)") in (tmp_path / "l2.md").read_text().splitlines()
+            "answer_hit_limit; older records used 8)") in (tmp_path / "l2.md").read_text().splitlines()
     if grounded:
         assert row["verdict"] == "pass", row["failures"]
         assert row["unmatched_citations"] == [] and row["cited_doc_ids"] == [cited["doc_id"]]

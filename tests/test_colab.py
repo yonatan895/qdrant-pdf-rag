@@ -89,7 +89,7 @@ if name=='colab':
     state=json.loads(sessions.read_text()) if sessions.exists() else {}
     local=json.loads(store.read_text()) if store.exists() else {}
     session=rest[rest.index('-s')+1] if '-s' in rest else None
-    # Transient control-plane outage (#746): fail the listed per-command call
+    # Transient control-plane outage: fail the listed per-command call
     # indexes the way the real CLI did when WSL's DNS proxy blipped.
     calls=root/('calls-'+cmd); index=int(calls.read_text()) if calls.exists() else 0
     calls.write_text(str(index+1))
@@ -231,7 +231,7 @@ elif name=='docker':
             if target not in networks: sys.exit(1)
             print(networks[target]+' bridge')
     elif args[:2]==['network','create']:
-        # The gateway owner may request a subnet (#1218); the name is last.
+        # The gateway owner may request a subnet; the name is last.
         assert len(args)==3 or (len(args)==5 and args[2]=='--subnet'), args
         target=args[-1]
         if target in networks: sys.exit(1)

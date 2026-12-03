@@ -1,46 +1,27 @@
 #!/bin/sh
-# AIR-GAP SIDE (issue #1373): list retained publication generations,
-# delete the snapshots of named retained builds, or dispose of one superseded
-# build's data, as a one-shot Job.
-#
-#   sh scripts/airgap/generations.sh list [--keep N] [--format text|json]
-#   sh scripts/airgap/generations.sh dispose-snapshots --build-id <uuid> [--build-id <uuid>...]
-#       [--keep N] [--allow-below-keep] [--execute] [--recovery-ref <ticket>]
-#   sh scripts/airgap/generations.sh dispose --build-id <uuid> [--keep N] [--allow-below-keep]
-#       [--execute --plan-digest <digest> --recovery-ref <ticket>]
+# AIR-GAP SIDE: list retained publication generations, delete the snapshots of
+# named retained builds, or dispose of one superseded build's data, as a
+# one-shot Job (usage: GENERATIONS_USAGE). The module owns every eligibility
+# rule (docs/ingest.md#retained-generations, docs/ingest.md#data-disposal).
 #
 # The Job is the ingest Job's template in generations mode (chart
-# ingest.generations.args): the same packed image, writer key (Secret
-# reference), peer URLs, restricted security context and the ingest-work
-# volume, which holds the inventory, the publish sidecar and the publish
-# lock. It runs `python -m mainframe_rag.ingest.generations` with
-# --progress /work/inventory.jsonl; the module owns every eligibility rule
-# (docs/ingest.md#retained-generations). dispose-snapshots and dispose are
-# dry runs unless --execute is given. dispose-snapshots needs no reader stop:
-# snapshots are never served.
+# ingest.generations.args) on the ingest-work volume, which holds the inventory,
+# the publish sidecar and the publish lock (the second exclusion against a
+# concurrent publisher). dispose-snapshots and dispose are dry runs unless
+# --execute; snapshots are never served, so dispose-snapshots needs no reader
+# stop. AIRGAP_DRYRUN=1 only prints the cluster calls; without it even the
+# module's own dry run runs as a Job.
 #
-# dispose --execute (data disposal, docs/ingest.md#data-disposal) is the
-# reader-stop path: it proves the deployed agent is this release's verified
-# agent image (the reader that refuses a tombstoned build), records the
-# agent's replica count on deployment/rag-agent, scales it to 0, waits until
-# no agent pod is left, runs the Job with --readers-stopped set here, and
-# always puts the recorded count back afterwards: on success, refusal, Job
-# timeout, a stop of this script (INT, TERM, HUP), a vanished stdout reader
-# (PIPE) and on any later failure. An unfinished Job is deleted before the
-# agent comes back; when that delete request itself fails, the agent stays at
-# 0 with its record (the Job may still delete) and a rerun restores it once
-# the Job has ended. A rerun after this script was killed restores from the
-# record in the cluster. The record is honoured only while the agent is held
-# at 0: next to a live replica count it is stale and never applied.
-# The launcher must come from the release the deployed agent runs.
-#
-# AIRGAP_DRYRUN=1 only renders and prints the cluster calls; it starts no
-# Job. Without it, even the module's own dry run runs as a Job.
-#
-# Refuses while an ingest Job has not finished (or its pod is still running
-# or terminating), when the ingest-work volume is absent, and while an
-# earlier generations Job is unfinished. The publish lock inside the Job is
-# the second exclusion against a concurrent publisher.
+# dispose --execute stops the readers: it proves the deployed agent is this
+# release's reader-aware image, records its replica count on the Deployment,
+# scales it to 0, runs the Job and restores the count from the exit trap
+# (INT, TERM, HUP and PIPE included). The agent stays at 0 with its record, for
+# example, while a disposal Job may still delete (its delete failed, or an
+# earlier run's Job is unfinished or unreadable) or when the agent image changed
+# after the stop; stop_own_job, the exit trap and restore_agent list every case.
+# The record is honoured only while the agent is held at 0; a rerun restores
+# after a killed run. The launcher must
+# come from the release the deployed agent runs.
 
 . "$(dirname -- "$0")/common.sh"
 . "$(dirname -- "$0")/image_identity.sh"
@@ -48,8 +29,6 @@
 
 GENERATIONS_USAGE="usage: generations.sh list [--keep N] [--format text|json] | dispose-snapshots --build-id UUID... [--keep N] [--allow-below-keep] [--execute] [--recovery-ref REF] | dispose --build-id UUID [--keep N] [--allow-below-keep] [--execute --plan-digest DIGEST --recovery-ref REF]"
 GENERATIONS_TIMEOUT=3600
-# Reader stop for data disposal: the agent Deployment, the record of its
-# replica count kept on it while the agent is held at 0, and the bounds.
 AGENT_DEPLOYMENT=rag-agent
 AGENT_SELECTOR=app=rag-agent
 PRIOR_KEY=mainframe-rag/disposal-prior-replicas
@@ -65,11 +44,9 @@ case "$GEN_COMMAND" in
     list|dispose-snapshots|dispose) ;;
     *) die "$GENERATIONS_USAGE" ;;
 esac
-# A value is one argument and is checked whole: `case` patterns match the
-# entire string (a line-wise grep accepted a multi-line value on one good
-# line, review B1 of #1387), with every allowed character spelled out so no
-# locale range can widen a set. The arguments stay positional parameters to
-# the end and are never word-split.
+# A value is one argument checked whole by `case` (a line-wise grep would pass a
+# multi-line value), every allowed character spelled out so no locale range
+# widens a set. The arguments are never word-split.
 _GEN_DIGITS=0123456789
 _GEN_ALNUM=ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz$_GEN_DIGITS
 _h='[0123456789abcdef]'
@@ -156,13 +133,11 @@ done
 [ -z "$_expect" ] || die "$_expect needs a value"
 unset _arg _expect
 if [ "$GEN_COMMAND" = dispose ]; then
-    # One build per run (the module refuses more); --readers-stopped is never
-    # the operator's: this script sets it once it has seen no agent pod left.
+    # --readers-stopped is never the operator's: this script sets it once no agent pod is left.
     [ "$gen_builds" -eq 1 ] || die "dispose takes exactly one --build-id per run"
     if [ "$gen_execute" = true ]; then
         [ "$gen_digests" -eq 1 ] ||
             die "dispose --execute needs --plan-digest once: the PLAN DIGEST its dry run printed (run it without --execute first)"
-        # Maintainer decision 2026-11-28: required with --execute, also on a resume.
         [ "$gen_refs" -eq 1 ] ||
             die "dispose --execute needs --recovery-ref once: the ticket or decision id that says how the deleted data could be recovered"
     elif [ "$gen_digests" -ne 0 ] || [ "$gen_refs" -ne 0 ]; then
@@ -172,10 +147,8 @@ fi
 if [ "$GEN_COMMAND" = dispose-snapshots ] || [ "$GEN_COMMAND" = dispose ]; then
     [ "$GEN_COMMAND" = dispose ] || [ "$gen_builds" -ge 1 ] || die "dispose-snapshots needs at least one --build-id"
     if [ "$gen_execute" = true ]; then
-        # The audit record names who ran it (maintainer decision 2026-11-26).
-        # A login name with a control character (a newline above all) refuses
-        # the run; any other unusable name is left to the module's uid
-        # fallback and never reaches the Job.
+        # The audit name: a control character (a newline above all) refuses; any
+        # other unusable name falls back to the module's uid and never reaches the Job.
         _operator=${USER:-${LOGNAME:-}}
         case "$_operator" in
             *[[:cntrl:]]*) die "the bastion login name (USER or LOGNAME) contains a control character; refusing to run" ;;
@@ -188,7 +161,6 @@ if [ "$GEN_COMMAND" = dispose-snapshots ] || [ "$GEN_COMMAND" = dispose ]; then
         unset _operator
     fi
 fi
-# The Job's argument list, one positional parameter per argument.
 set -- "$GEN_COMMAND" --progress /work/inventory.jsonl "$@"
 DISPOSE_EXECUTE=false
 if [ "$GEN_COMMAND" = dispose ] && [ "$gen_execute" = true ]; then
@@ -203,17 +175,16 @@ require_kc
 KC=${KC:-$(kc)}
 
 # --- reader stop for data disposal (dispose --execute) ----------------------
-# The record is two annotations on deployment/rag-agent: the replica count to
-# put back and the agent image proven reader-aware when it was written. It
-# lives in the cluster, so a rerun from any bastion checkout finds it. The
-# restore runs from the exit trap, armed here, before any refusal a rerun
-# after a killed run could hit; it never depends on the Job succeeding.
+# The record (replica count and proven agent image) is two annotations on
+# deployment/rag-agent, so a rerun from any bastion checkout finds it. The exit
+# trap restores it, armed before any refusal a rerun after a killed run could hit.
 JOB_APPLIED=false
 WATCH_PID=""
 DISPOSE_FINISHED=false
 
-# Prints the Job's state: finished (absent, Complete or Failed, no live
-# pod), unfinished, or unreadable. Never exits: the exit trap uses it.
+# Prints finished (absent, or Complete/Failed with no live or terminating pod,
+# which could still hold the work volume or publish lock), unfinished or
+# unreadable. Never exits: the exit trap uses it.
 job_state() {
     _js_job=$($KC -n "$NAMESPACE" get job "$1" --ignore-not-found --request-timeout=30s \
         -o jsonpath='{.metadata.name}{"|"}{range .status.conditions[*]}{.type}{"="}{.status}{","}{end}' 2>/dev/null) || {
@@ -270,9 +241,8 @@ restore_command() {
     echo "$KC -n $NAMESPACE patch deployment $AGENT_DEPLOYMENT --type=merge -p '{\"metadata\":{\"annotations\":{\"$PRIOR_KEY\":null,\"$IMAGE_KEY\":null}},\"spec\":{\"replicas\":$1}}'"
 }
 
-# Puts the recorded replica count back and removes the record in one patch,
-# then waits for the agent to be ready on the proven image. 0 when there is
-# nothing to restore or the restore is confirmed.
+# Puts the recorded count back and removes the record in one patch, then waits
+# for the agent on the proven image. 0 when nothing to restore or confirmed.
 restore_agent() {
     _ra_read=0
     read_agent_state || _ra_read=$?
@@ -283,8 +253,7 @@ restore_agent() {
     fi
     [ -n "$AGENT_PRIOR" ] || return 0
     if [ "$AGENT_REPLICAS" != 0 ]; then
-        # Not held: the agent was brought back by other means, so the record
-        # is stale and the live count stands (the next stop overwrites it).
+        # Not held at 0: the record is stale and the live count stands.
         echo "::warning::deployment/$AGENT_DEPLOYMENT runs $AGENT_REPLICAS replica(s) next to a disposal record ($PRIOR_KEY=$AGENT_PRIOR); the record is stale and was not applied. Remove it with: $KC -n $NAMESPACE annotate deployment $AGENT_DEPLOYMENT $PRIOR_KEY- $IMAGE_KEY-" >&2
         return 0
     fi
@@ -294,8 +263,7 @@ restore_agent() {
     fi
     _ra_prior=$AGENT_PRIOR
     if [ "$AGENT_IMAGE" != "$AGENT_RECORDED_IMAGE" ]; then
-        # The template changed after the reader stop (a deploy): the image
-        # that would come back is not the one proven to refuse a retiring build.
+        # A deploy changed the template since the stop: not the proven image.
         echo "::error::deployment/$AGENT_DEPLOYMENT's agent image changed after the agent was stopped for the disposal; it was not restored. Rerun the disposal with the launcher of the release now deployed (it proves the image again and restores), or check the image and put $_ra_prior replica(s) back with: $(restore_command "$_ra_prior")" >&2
         return 1
     fi
@@ -312,22 +280,17 @@ restore_agent() {
         return 1
     fi
     if [ -n "${IMAGE_DIGEST_AGENT:-}" ]; then
-        # The pods that came back run the proven image (a failure is
-        # reported; the replica count stays restored).
+        # A failure is reported; the replica count stays restored.
         ( verify_running_images agent ) || return 1
     fi
     echo "==> agent ready: deployment/$AGENT_DEPLOYMENT rolled out at $_ra_prior replica(s)"
     unset _ra_prior
 }
 
-# Stops this run's Job when it has not finished (timeout, a stop of this
-# script, a failure while waiting) so no deletion runs once readers return.
-# The module resumes from its tombstone on the next run.
-# Returns 1 when the delete request itself failed (the Job is present and
-# not marked for deletion, or unreadable): the Job may still delete, so the
-# agent stays at 0 with its record, as on the rerun path (decision (a) of
-# the #1411 review). An accepted delete whose pod outlives the bounded wait
-# restores with a warning.
+# Deletes this run's unfinished Job so no deletion runs once readers return (the
+# module resumes from its tombstone). Returns 1 when the delete request failed
+# (Job present, not marked for deletion, or unreadable): it may still delete, so
+# the agent stays at 0 with its record. An accepted delete restores with a warning.
 stop_own_job() {
     [ "$(job_state generations)" != finished ] || return 0
     echo "==> job/generations has not finished; deleting it before the agent comes back (a rerun of the same command resumes the disposal)" >&2
@@ -358,10 +321,8 @@ dispose_finish() {
     _df_rc=$1
     [ "$DISPOSE_FINISHED" = false ] || return 0
     DISPOSE_FINISHED=true
-    # The restore runs to its end: a second Ctrl-C does not cut it short
-    # (every cluster call in it is bounded), and neither does a closed
-    # terminal or pipe (a dropped bastion session): output errors are not
-    # fatal here.
+    # The restore runs to its end: neither a second Ctrl-C nor a closed terminal
+    # or pipe cuts it short (every cluster call in it is bounded).
     trap '' INT TERM HUP PIPE
     set +e
     if [ -n "$WATCH_PID" ]; then
@@ -390,9 +351,8 @@ if [ "$DISPOSE_EXECUTE" = true ] && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
     trap 'exit 130' INT
     trap 'exit 143' TERM
     trap 'exit 129' HUP
-    # A vanished stdout reader (a tee that dies, head, a wrapper) makes the
-    # next message raise SIGPIPE: take the restore path, as for HUP. Handled,
-    # not ignored, so the children keep the default disposition.
+    # A vanished stdout reader raises SIGPIPE on the next message: take the restore
+    # path. Handled, not ignored, so the children keep the default disposition.
     trap 'exit 141' PIPE
 fi
 
@@ -410,9 +370,8 @@ check_gap_release_stage "$MANIFEST"
 refuse_nfs_storage
 check_gateway_ca
 if [ "$DISPOSE_EXECUTE" = true ]; then
-    # The reader-aware proof needs the agent image this release packed: its
-    # signed config digest, read back from the registry. Without a packed
-    # MANIFEST nothing is proven and the run refuses.
+    # The reader-aware proof needs the agent's signed digest from this release's
+    # packed MANIFEST; without it nothing is proven and the run refuses.
     if [ "${AIRGAP_DRYRUN:-0}" != "1" ] && ! image_identity_enforced; then
         die "dispose --execute needs this release's packed MANIFEST (dist/MANIFEST.txt) to prove the deployed agent refuses a retiring build; nothing changed"
     fi
@@ -420,15 +379,13 @@ if [ "$DISPOSE_EXECUTE" = true ]; then
 else
     verify_registry_images ingest
 fi
-# The listing judges peer completeness against the selected policy and
-# QDRANT_PEER_URLS, exactly as the publication gate does.
+# The listing judges peer completeness exactly as the publication gate does.
 validate_collection_policy required
 mkdir -p dist
 
 # Renders the generations Job from "$@" (the module's arguments).
 render_generations_job() {
     echo "==> Helm: generations Job ($GEN_COMMAND)"
-    # Each argument becomes one --generations-arg pair; quoted throughout.
     _gen_count=$#
     for _arg in "$@"; do
         set -- "$@" --generations-arg "$_arg"
@@ -457,9 +414,6 @@ require_gateway_secret_keys embed-api-key context-llm-api-key
 require_secret_keys "${PULL_SECRET:-}" .dockerconfigjson
 
 # --- cluster preconditions -------------------------------------------------
-# A Job is finished when it carries Complete=True or Failed=True; a pod that
-# is not Succeeded/Failed, or is being deleted, may still hold the work
-# volume or the publish lock. Any read failure refuses.
 job_unfinished() {
     case "$(job_state "$1")" in
         finished) return 1 ;;
@@ -499,9 +453,8 @@ if [ "$GEN_COMMAND" = dispose ] && [ "$DISPOSE_EXECUTE" = false ] && read_agent_
     echo "::warning::deployment/$AGENT_DEPLOYMENT is held at 0 by an interrupted data disposal (recorded count $AGENT_PRIOR); rerun the disposal with --execute to finish it and restore the agent" >&2
 fi
 
-# A finished earlier generations Job is replaced; the delete is bounded. It
-# runs before any reader stop, so the recheck below is the last step before
-# the apply.
+# Replace a finished earlier Job before any reader stop, so only the agent-pod
+# wait, the render and the held-at-0 recheck sit between the stop and the apply.
 $KC -n "$NAMESPACE" delete job generations --ignore-not-found --cascade=foreground --wait=true \
     --timeout=300s --request-timeout=30s >/dev/null || die "could not remove the earlier job/generations; delete it with: $KC -n $NAMESPACE delete job generations"
 
