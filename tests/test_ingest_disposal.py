@@ -557,6 +557,88 @@ def test_the_serving_alias_is_reread_before_the_first_delete(tmp_path, capsys):
     assert build_aliases(ALIAS, G1)[0] in store.aliases and len(store.snapshots[0][P1]) == 2
 
 
+@pytest.mark.parametrize("moved", ["onto-target", "removed"])
+def test_a_serving_alias_moved_onto_the_target_after_the_plan_gets_no_tombstone(tmp_path, monkeypatch, capsys,
+                                                                                moved):
+    store = world()
+    digest = digest_of(dry(store, tmp_path, G1)[1])
+    verify_kept = disposal._verify_kept
+
+    def repoint_after_the_kept_scans(*args):
+        verify_kept(*args)
+        if moved == "onto-target":
+            store.aliases[ALIAS] = P1  # a hand rollback onto the planned target, before S1
+        else:
+            del store.aliases[ALIAS]  # the serving alias resolves to nothing
+
+    monkeypatch.setattr(disposal, "_verify_kept", repoint_after_the_kept_scans)
+    rc, _ = execute(store, tmp_path, G1, digest)
+    assert rc == gen.EXIT_REFUSED and "E_LIVE" in capsys.readouterr().err
+    assert writes(store) == [] and tombstone(store) is None
+    assert P1 in store.collections and build_aliases(ALIAS, G1)[0] in store.aliases
+
+    monkeypatch.setattr(disposal, "_verify_kept", verify_kept)
+    store.aliases[ALIAS] = P3  # the alias is back on the build it served at plan time
+    rc, lines = execute(store, tmp_path, G1, digest)
+    assert rc == 0, lines
+    assert tombstone(store)["state"] == "retired" and P1 not in store.collections
+    assert build_aliases(ALIAS, G1)[0] not in store.aliases and not store.snapshots[0].get(P1)
+    assert store.aliases[ALIAS] == P3 and tombstone(store, C3) is None
+
+
+# The documented tombstone-point id, as docs/ingest.md gives it to the operator.
+_DOC_TOMBSTONE_ID = ('import sys, uuid; '
+                     'print(uuid.uuid5(uuid.NAMESPACE_URL, "retirement-tombstone|" + sys.argv[1]))')
+
+
+@pytest.mark.parametrize("recovery", ["alias-back-and-rerun", "keep-serving"])
+def test_a_retiring_tombstone_left_on_the_serving_build_has_a_documented_recovery(tmp_path, monkeypatch, capsys,
+                                                                                    recovery):
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    from mainframe_rag.ingest.publish import verify_publication_seal
+
+    store = world()
+    digest = digest_of(dry(store, tmp_path, G1)[1])
+
+    def move_inside_the_write(*call):  # after the S1 re-read, before the tombstone lands
+        if call == ("upsert", C1, "retiring"):
+            store.aliases[ALIAS] = P1
+
+    store.on_call = move_inside_the_write
+    rc, _ = execute(store, tmp_path, G1, digest)
+    store.on_call = None
+    assert rc == gen.EXIT_REFUSED and "E_LIVE" in capsys.readouterr().err
+    gens = listing(store, tmp_path)
+    assert gens[G1]["phase"] == "retiring" and store.aliases[ALIAS] == P1 and P1 in store.collections
+    assert build_aliases(ALIAS, G1)[0] in store.aliases and len(store.snapshots[0][P1]) == 2
+
+    if recovery == "alias-back-and-rerun":
+        store.aliases[ALIAS] = P3  # the build the plan's PLAN live line names
+        rc, lines = execute(store, tmp_path, G1, digest)
+        assert rc == 0, lines
+        assert tombstone(store)["state"] == "retired" and P1 not in store.collections
+        assert store.aliases[ALIAS] == P3 and tombstone(store, C3) is None
+        return
+
+    assert _DOC_TOMBSTONE_ID in (Path(__file__).parents[1] / "docs" / "ingest.md").read_text(encoding="utf-8")
+    point = subprocess.run([sys.executable, "-c", _DOC_TOMBSTONE_ID, C1], capture_output=True, text=True,
+                           check=True).stdout.strip()
+    assert point == tombstone_point_id(C1)
+    del store.collections[C1][point]  # the documented POST /collections/<control>/points/delete
+    gens = listing(store, tmp_path)
+    assert gens[G1]["phase"] == "live" and gens[G1]["tombstone"] is None and tombstone(store) is None
+    assert verify_publication_seal(AdminPeer(store, 0), C1, page_size=64)
+    assert P1 in store.collections and build_aliases(ALIAS, G1)[0] in store.aliases
+    # The next ordinary disposal is no longer held by a pending retirement.
+    rc, lines = dry(store, tmp_path, G2)
+    assert rc == 0 and any(line.startswith("PLAN DIGEST ") for line in lines), lines
+    rc, _ = dry(store, tmp_path, G1)
+    assert rc == gen.EXIT_REFUSED and "LIVE" in capsys.readouterr().err
+
+
 def test_a_snapshot_that_is_not_gone_keeps_the_collection(tmp_path, capsys):
     store = world(peers=3)
     digest = digest_of(dry(store, tmp_path, G1)[1])

@@ -1,6 +1,7 @@
 """Data disposal of one superseded generation: its data collection, data build alias and every
 snapshot on every peer; the control collection, its alias and a retirement tombstone stay.
-Steps S0 (read-only plan) to S5 (tombstone `retired`) run under the publish lock; a rerun resumes
+Steps S0 (read-only plan) to S5 (tombstone `retired`) run under the publish lock; S1 re-reads the
+serving alias and refuses with no write when the target serves or nothing serves. A rerun resumes
 from the stored tombstone alone. Site launcher: scripts/airgap/generations.sh.
 Owner contract: docs/ingest.md (Rollback / disposal)."""
 
@@ -250,10 +251,20 @@ def _put_tombstone(run: Run, payload: dict[str, Any]) -> None:
 
 
 def step_tombstone(run: Run) -> None:
-    """S1. Skipped when this build's `retiring` tombstone is already stored."""
-    stored = read_tombstone(run.entry, run.target.control)
+    """S1. Skipped when this build's `retiring` tombstone is already stored.
+    Otherwise the serving alias is re-read right before the write: the plan
+    read it before the kept builds' full scans, and an alias moved onto the
+    target since then must not get a tombstone (exact reads of a tombstoned
+    build refuse). The read-to-write gap is not compare-and-swap; S2's
+    `delete_safe` re-reads it again before the first delete."""
+    g = run.target
+    stored = read_tombstone(run.entry, g.control)
     if stored is not None:
         return
+    live = _aliases(run.entry).get(run.alias)
+    if live is None or live == g.physical:
+        raise Refused(f"E_LIVE: {g.physical} is the serving target or the serving alias does not resolve; "
+                      "no tombstone written, nothing changed in Qdrant")
     _put_tombstone(run, run.tombstone)
     run.out(f"S1 tombstone retiring written to {run.target.control} and read back")
 

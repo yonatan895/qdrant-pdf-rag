@@ -1767,6 +1767,98 @@ def test_publication_and_disposal_conform_to_the_model_on_real_server(qdrant_url
             ("retired", False, 1)}
     finally:
         client.close()
+
+
+def test_a_retiring_tombstone_on_the_serving_build_recovers_as_documented_on_real_server(
+        qdrant_url, tmp_path, monkeypatch):
+    """docs/ingest.md (data disposal): a hand alias move between S1's re-read and the
+    tombstone write leaves a retiring tombstone on the serving build; both documented
+    recoveries, the tombstone-point delete through the REST API and alias back plus rerun."""
+    import json
+    import subprocess
+    import sys
+    import urllib.request
+
+    from qdrant_client import QdrantClient, models
+
+    from mainframe_rag.ingest import generations
+    from mainframe_rag.ingest.publish import verify_publication_seal
+    from mainframe_rag.ingest.retirement import read_tombstone
+    from tests.helpers_publication_lifecycle import exercise_publication_trace
+    from tests.test_ingest_disposal import _DOC_TOMBSTONE_ID
+
+    _drop_publish_fixture(qdrant_url)
+    monkeypatch.setenv("QDRANT_URL", qdrant_url)
+    client = QdrantClient(url=qdrant_url, timeout=30)
+    progress = tmp_path / "trace.jsonl"
+
+    def cli(*argv):
+        lines: list[str] = []
+        return generations.main(list(argv), out=lines.append), lines
+
+    def listed():
+        rc, lines = cli("list", "--progress", str(progress), "--format", "json")
+        assert rc == 0, lines
+        return {r["generation"]["build_id"]: r["generation"] for r in map(json.loads, lines) if "generation" in r}
+
+    def point_alias_at(physical):
+        client.update_collection_aliases(change_aliases_operations=[
+            models.DeleteAliasOperation(delete_alias=models.DeleteAlias(alias_name=PUBLISH_ALIAS)),
+            models.CreateAliasOperation(create_alias=models.CreateAlias(collection_name=physical,
+                                                                        alias_name=PUBLISH_ALIAS))])
+
+    try:
+        exercise_publication_trace(tmp_path, monkeypatch, client, ("change", "repair", "retire"), "after",
+                                   PUBLISH_ALIAS)
+        live = {a.alias_name: a.collection_name for a in client.get_aliases().aliases}[PUBLISH_ALIAS]
+        (target,) = [g for g in listed().values() if g["disposable"]][:1]
+        physical, control = target["physical"], target["control"]
+        dispose = ("dispose", "--progress", str(progress), "--build-id", target["build_id"])
+        real_upsert = QdrantClient.upsert
+
+        def window(*args):  # the move lands after S1's re-read and before the tombstone write
+            rc, lines = cli(*dispose)
+            assert rc == 0, lines
+            digest = next(line.split()[-1] for line in lines if line.startswith("PLAN DIGEST "))
+
+            def upsert(self, collection_name, *a, points, **k):
+                if collection_name == control and (points[0].payload or {}).get("state") == "retiring":
+                    point_alias_at(physical)
+                return real_upsert(self, collection_name, *a, points=points, **k)
+
+            execute = (*dispose, "--execute", "--plan-digest", digest, "--readers-stopped",
+                       "2026-11-28T10:00:00Z", "--recovery-ref", "CHG-SIM", "--operator", "sim-op")
+            with monkeypatch.context() as patched:
+                patched.setattr(QdrantClient, "upsert", upsert)
+                rc, lines = cli(*execute)
+            assert rc == generations.EXIT_REFUSED and not any(line.startswith("S2 ") for line in lines), lines
+            assert listed()[target["build_id"]]["phase"] == "retiring"
+            assert client.collection_exists(physical) and read_tombstone(client, control)["state"] == "retiring"
+            return execute
+
+        # Kept serving on purpose: delete the one tombstone point (documented REST call).
+        window()
+        point = subprocess.run([sys.executable, "-c", _DOC_TOMBSTONE_ID, control], capture_output=True,
+                               text=True, check=True).stdout.strip()
+        request = urllib.request.Request(f"{qdrant_url}/collections/{control}/points/delete?wait=true",
+                                         data=json.dumps({"points": [point]}).encode(), method="POST",
+                                         headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(request, timeout=30) as response:
+            assert json.load(response)["status"] == "ok"
+        after = listed()[target["build_id"]]
+        assert after["phase"] == "live" and after["tombstone"] is None and read_tombstone(client, control) is None
+        assert verify_publication_seal(client, control, page_size=64)
+
+        # Not meant: alias back to the plan's live build, then the same command converges.
+        point_alias_at(live)
+        execute = window()
+        point_alias_at(live)
+        rc, lines = cli(*execute)
+        assert rc == 0, lines
+        assert listed()[target["build_id"]]["phase"] == "retired" and not client.collection_exists(physical)
+    finally:
+        client.close()
+        _drop_publish_fixture(qdrant_url)
         _drop_publish_fixture(qdrant_url)
 
 
