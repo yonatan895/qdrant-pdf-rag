@@ -11,6 +11,7 @@ newest last; never rewrite a published entry.
 <What changed and what the operator or gap maintainer does.>
 
 - removed `<category>:<item>`; replaced by `<new>`; migration: <kind> in `<path>`
+- removed `<category>:<item>`; retired by ADR-NNNN
 ```
 
 - One `- removed` line for each item that leaves the surface, including a
@@ -25,6 +26,10 @@ newest last; never rewrite a published entry.
     or flag with a fixed message naming the new one;
   - `refusal` in another owner: a fixed refusal line naming both names
     (see ADR-0009 §9).
+- `retired by ADR-NNNN` removes an item with no successor; the ADR must be
+  accepted. A retired task needs nothing else. Any other retired item is an
+  input, so its owner keeps an executable fixed refusal naming it, and a test
+  names it (ADR-0009 §9).
 - `tests/test_extension_surface.py` checks every line against the code. An
   added item needs no entry.
 
@@ -260,3 +265,4 @@ next deploy: validate and deploy refuse reads on without it, with the key
 missing or misshapen, or when it names another z/OS Secret. Rotation and the
 recipe are in the [site procedure](deploy.md#zos-read-deploy). Nothing
 changes with reads off.
+
