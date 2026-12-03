@@ -529,8 +529,10 @@ if [ "$DISPOSE_EXECUTE" = true ]; then
         replicas_ok "$AGENT_PRIOR" ||
             die "the $PRIOR_KEY record on deployment/$AGENT_DEPLOYMENT is not a replica count; check it and remove or fix it; nothing changed"
         _prior=$AGENT_PRIOR
+        _kept=true
         echo "==> agent: an earlier disposal run recorded $_prior replica(s) on deployment/$AGENT_DEPLOYMENT; keeping that record"
     else
+        _kept=false
         replicas_ok "$AGENT_REPLICAS" || die "deployment/$AGENT_DEPLOYMENT has an unusable replica count; nothing changed"
         _prior=$AGENT_REPLICAS
     fi
@@ -541,7 +543,11 @@ if [ "$DISPOSE_EXECUTE" = true ]; then
     read_agent_state && [ "$AGENT_REPLICAS" = 0 ] && [ "$AGENT_PRIOR" = "$_prior" ] &&
         [ "$AGENT_RECORDED_IMAGE" = "$_expected_agent" ] ||
         die "deployment/$AGENT_DEPLOYMENT does not read back at 0 replicas with the record; rerun"
-    echo "==> agent: recorded $_prior replica(s) on deployment/$AGENT_DEPLOYMENT and scaled it to 0"
+    if [ "$_kept" = true ]; then
+        echo "==> agent: deployment/$AGENT_DEPLOYMENT is held at 0 with that record ($_prior replica(s) to restore)"
+    else
+        echo "==> agent: recorded $_prior replica(s) on deployment/$AGENT_DEPLOYMENT and scaled it to 0"
+    fi
     _pods=$(agent_pods) || die "cannot list the agent pods"
     if [ -n "$_pods" ]; then
         $KC -n "$NAMESPACE" wait --for=delete pod -l "$AGENT_SELECTOR" --timeout="${AGENT_STOP_TIMEOUT}s" >/dev/null 2>&1 || true
@@ -558,7 +564,7 @@ if [ "$DISPOSE_EXECUTE" = true ]; then
         die "deployment/$AGENT_DEPLOYMENT is no longer held at 0 (something scaled or changed it); nothing deleted"
     _pods=$(agent_pods) || die "cannot list the agent pods"
     [ -z "$_pods" ] || die "an agent pod appeared after the stop; nothing deleted"
-    unset _prior _expected_agent _pods
+    unset _prior _kept _expected_agent _pods
 fi
 if [ "$DISPOSE_EXECUTE" = false ]; then
     $KC apply -f dist/generations-rendered.yaml

@@ -979,6 +979,8 @@ def test_a_killed_launcher_leaves_the_record_and_a_rerun_restores_it(site):
     rerun = _dispose(tree)
     assert rerun.returncode == 0, rerun.stderr
     assert "keeping that record" in rerun.stdout
+    assert "is held at 0 with that record (2 replica(s) to restore)" in rerun.stdout
+    assert "agent: recorded 2 replica(s)" not in rerun.stdout
     stop, restore = _patches(tree)
     assert stop["metadata"]["annotations"] == {PRIOR: "2", RECORDED: agent}
     assert restore["spec"] == {"replicas": 2}
@@ -1177,7 +1179,8 @@ def test_a_stale_record_is_replaced_by_the_live_count_on_a_disposal(site):
     _cluster(tree, replicas=3, image=agent, annotations={PRIOR: "1", RECORDED: agent}, running=digest)
     result = _dispose(tree)
     assert result.returncode == 0, result.stderr
-    assert "keeping that record" not in result.stdout
+    assert "keeping that record" not in result.stdout and "held at 0 with that record" not in result.stdout
+    assert "agent: recorded 3 replica(s) on deployment/rag-agent and scaled it to 0" in result.stdout
     stop, restore = _patches(tree)
     assert stop["metadata"]["annotations"] == {PRIOR: "3", RECORDED: agent}
     assert restore["spec"] == {"replicas": 3}

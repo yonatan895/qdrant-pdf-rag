@@ -573,8 +573,10 @@ def dispose_data(
             out("DRY RUN: nothing changed. This release cannot execute a data disposal "
                 "(readers do not refuse a build that is being retired)."
                 if build.READERS_REFUSE_TOMBSTONED_BUILDS is not True else
-                "DRY RUN: nothing changed. With every reader stopped, rerun with --execute "
-                "--plan-digest <digest above> --readers-stopped <UTC time> --recovery-ref <ticket>.")
+                "DRY RUN: nothing changed. To execute through the site launcher, rerun it with --execute "
+                "--plan-digest <digest above> --recovery-ref <ticket> (it stops the readers and sets "
+                "--readers-stopped itself); run directly, stop every reader first and add "
+                "--readers-stopped <UTC time>.")
             return
         if plan_digest != digest:
             raise Refused("E_PLAN_CHANGED: --plan-digest does not match the plan recomputed under the lock; "

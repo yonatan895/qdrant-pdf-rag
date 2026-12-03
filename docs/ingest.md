@@ -1279,8 +1279,10 @@ thread pool.
   the ingest inventory, and holds the Qdrant writer key and every peer URL.
   With `--execute` the launcher does the reader stop below itself and sets
   `--readers-stopped`; the operator gives the build, `--plan-digest` and
-  `--recovery-ref`. The module CLI on a host that mounts the same volume
-  remains the development path.
+  `--recovery-ref`. The agent is held at 0 for the run and restored
+  afterwards: schedule it as a short serving outage
+  ([expected outage](deploy.md#data-disposal-launcher)). The module CLI on
+  a host that mounts the same volume remains the development path.
   **Reader awareness and deploy order:** the agent refuses a build with a
   `retiring` or `retired` tombstone (exact reads and source-listing cursors
   answer 404 unavailable, [error contract](agent.md#2-error-contract)), also

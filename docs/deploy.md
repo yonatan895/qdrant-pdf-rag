@@ -1110,7 +1110,8 @@ cannot schedule on one node — proven).
   [--allow-below-keep] [--execute --plan-digest <digest> --recovery-ref <ticket>]`
   disposes of one superseded build's data ([data disposal](ingest.md#data-disposal);
   without `--execute` the module's dry run, which prints the plan and its
-  `PLAN DIGEST`).
+  `PLAN DIGEST`; with `--execute` a short serving outage,
+  [below](#data-disposal-launcher)).
   It runs the ingest Job's template as Job `generations` (chart value
   `ingest.generations.args`, rendered by `map_values.py --generations-arg`):
   the same packed image by digest, Qdrant writer key by Secret reference,
@@ -1194,7 +1195,17 @@ cannot schedule on one node — proven).
     0: next to a live replica count it is stale and never applied (a run
     that refuses leaves the live count; the next stop records the live count
     over it). The dry run warns when the agent is held by an interrupted
-    disposal. Known limits: something else that scales the agent during the
+    disposal. **Expected outage:** the agent serves nothing from the scale
+    to 0 until the restored replicas are ready again, so schedule
+    `dispose --execute` as a short serving outage. In the Kind
+    release-verification lane (three agent replicas, a kept build of a few
+    points) a run was about 18 s from the scale to 0 to every replica ready,
+    mostly the restored agent's readiness; the Job itself took a few
+    seconds, and a run the Job refused held the agent down as long. That is a lane observation, not a site figure: at the site the
+    outage also covers draining the agent pods, the Job pod start, the seal
+    check of each kept build (one full scan with vectors, which grows with
+    its points), the deletes and the rollout at the site's replica count.
+    Known limits: something else that scales the agent during the
     Job (a deploy, a GitOps controller with self-heal) is not prevented,
     only detected before the Job starts. Only the launcher's own restore is
     bound to the proven image: `deploy.sh` does not check the record or an
