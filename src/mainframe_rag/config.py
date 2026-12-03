@@ -252,6 +252,9 @@ class Settings(BaseSettings):
     research_plan_max_excerpts: int = Field(default=16, ge=1, le=32)
     research_plan_excerpt_chars: int = Field(default=2000, ge=100, le=4000)
     research_plan_max_tokens: int = Field(default=8192, ge=32, le=16384)
+    # Research-mode chat streams (ADR-0017 D6): keepalive comments until the first answer token
+    # and closed-vocabulary progress frames; off leaves every stream byte-identical.
+    chat_stream_progress_enabled: bool = False
 
     # Effort per path, forwarded verbatim; the chart and air-gap mirror carry the same value
     # (test-pinned).

@@ -646,6 +646,32 @@ strict stream-end rule above is the upstream reasoning wire and the
   reasons are fixed labels (`missing [DONE]`, `upstream error frame`,
   `malformed frame`, `missing finish reason`) — upstream error bodies are
   never copied into client responses, logs, or exception text.
+- **Stream progress (ADR-0017 D6).** While `CHAT_STREAM_PROGRESS_ENABLED` is
+  on, a streaming `/v1/chat*` request in [research mode](#research-mode)
+  (`research_mode: true`, the only opted-in operation today) gets two
+  additions; every other stream, and every request while the switch is off,
+  is byte-identical (`/v1/answer` and `/ui/chat*` have no research mode).
+  There is no request field of its own. (1) **Keepalive:** from the response
+  headers until the first answer token, the agent sends the SSE comment frame
+  `: keepalive` (`sse.KEEPALIVE_FRAME`) after every `KEEPALIVE_INTERVAL_S`
+  (15 s, below the smallest idle limit a hop falls back to) without a frame,
+  so idle-limited hops between the agent and its client see traffic while the
+  model thinks. A notice token does not close the window; the first model
+  token, the terminal frames and a producer deadline do. It is a whole frame
+  between events and goes through the same deadline-bounded send as every
+  frame, so it never extends the deadline. Owner: `app._KeepaliveSend`.
+  (2) **Progress:** right after the headers, frames with empty `choices` and
+  one `progress` object `{"step", "kind", "state"}` from closed vocabularies
+  (`sse.PROGRESS_KINDS`: `search`, `planning`, `answering`;
+  `sse.PROGRESS_STATES`: `started`, `done`): today `1 search done`,
+  `2 planning done` and `3 answering started`, because the research stage
+  runs before the headers. Progress never carries a name, query, argument or
+  model text and never enters message content. Consumers: the SSE grammar
+  drops comment lines, and the docs Pipe skips non-`data:` lines and frames
+  with empty `choices` (as it does usage frames); the Pipe has no research
+  entry yet. `eval/measurement.read_chat_stream` would read an
+  empty-`choices` frame as malformed; no eval or probe reader sends research
+  mode. No deadline changes: the request deadline bounds these streams too.
 - `LLM_STREAM` (default off) opts the server-side reasoning calls into TTFT
   measurement on the first content token and the streaming recovery policy in
   the HTTP/model contract; the JSON paths still return one answer. The
@@ -1288,6 +1314,7 @@ readers:
 | `answer_select_enabled` / `answer_select_candidates` | `true` / 40 (2..40) | [candidate selection](#candidate-selection): one lowest-effort reasoning call picks which of one retrieval's `answer_select_candidates` hits are the answer's `answer_hit_limit` hits; on an anchored follow-up whose antecedent names an identifier, the antecedent leg's head (at most `answer_hit_limit // 2` hits) is pinned and the model picks the rest. Off is byte-identical to a deployment without selection. On by default. Operator key `ANSWER_SELECT_ENABLED` (chart `models.reasoning.answerSelectEnabled`; unset renders no variable); `ANSWER_SELECT_CANDIDATES` stays Settings/environment only |
 | `answer_expand_enabled` / `answer_expand_budget` / `answer_expand_per_hit` | `true` / 16 (0..32) / 4 (1..8) | [neighbour expansion](#neighbour-expansion): after retrieval and selection, a hit's reading-order neighbours within two pages are appended as separate hits, at most `answer_expand_per_hit` per hit and `answer_expand_budget` per turn (0 adds none). Off is byte-identical to a deployment without expansion. On by default. Operator key `ANSWER_EXPAND_ENABLED` (chart `models.reasoning.answerExpandEnabled`; unset renders no variable); `ANSWER_EXPAND_BUDGET` and `ANSWER_EXPAND_PER_HIT` stay Settings/environment only |
 | `research_mode_enabled` / `research_max_rounds` / `research_max_searches` / `research_stage_budget_s` / `research_max_packed_excerpts` / `research_plan_max_excerpts` / `research_plan_excerpt_chars` / `research_plan_max_tokens` | `false` / 2 (1..2) / 3 (1..3) / 30.0 (0..120) / 24 (1..64) / 16 (1..32) / 2000 (100..4000) / 8192 (32..16384) | [research mode](#research-mode) (ADR-0013): bounded model-directed follow-up search stage on opted-in `/v1/chat*` turns. Default off (byte-identical when off or not requested). Hard ceilings in code: `research_max_rounds <= 2`, `research_max_searches <= 3` (first retrieval included). Enabling refuses startup unless `request_deadline_s > 0` and `research_stage_budget_s + embed_timeout_s + qdrant_timeout_s (+ rerank_timeout_s if rerank_enabled) < request_deadline_s`. Settings/environment only (no chart value, operator key or Pipe entry yet) |
+| `chat_stream_progress_enabled` | `false` | [stream progress](#3-streaming-sse) (ADR-0017 D6): keepalive comments and progress frames on streaming research-mode `/v1/chat*` requests. Default off: byte-identical when off or not in research mode. Settings/environment only (no chart value, operator key or Pipe entry yet) |
 | `retrieve_max_chunks_per_page` / `retrieve_max_chunks_per_doc` | 1 / 5 (1..10 each) | diversity caps in `diversify_hits`, for every retrieval (`/v1/search` and MCP included); a capped hit is backfilled only when the pool runs short. Operator input `RETRIEVE_MAX_CHUNKS_PER_DOC` (unset renders no variable) |
 | `prompt_order` | `retrieval` (`stable_cache` alt) | block ordering |
 | `answer_coding_mode_enabled` | `true` | coding mode: coding requests take the complex path and the coding prompt extension ([prompt assembly](#4-prompt-assembly-and-budgets)); operator input `ANSWER_CODING_MODE_ENABLED`, unset renders no variable |

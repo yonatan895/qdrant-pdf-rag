@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import itertools
 import json
 import re
 import urllib.parse
@@ -17,10 +18,12 @@ import pytest
 
 from mainframe_rag.agent import admission as admission_mod
 from mainframe_rag.agent import app as app_mod
+from mainframe_rag.agent import sse as sse_mod
 from mainframe_rag.agent.admission import AdmissionController, AdmissionRejected, BodyBudget
 from mainframe_rag.agent.tokenizer import FallbackTokenizer
 from mainframe_rag.ingest.bounds import EmbedInputTooLarge
-from tests.helpers_agent_local import set_agent_env
+from mainframe_rag.ports import ChatResult, TokenUsage
+from tests.helpers_agent_local import set_agent_env, sse_events
 from tests.test_agent_api import FakeLLM, _hit
 
 OVERLOADED = {"code": "overloaded", "message": "the service is at capacity; retry later"}
@@ -1275,3 +1278,287 @@ def test_openapi_describes_the_chat_request_body_as_before():
         assert spec["components"]["schemas"][name] == schema, name
     refs = re.findall(r'"\$ref": "#/components/schemas/([^"]+)"', json.dumps(spec))
     assert set(refs) <= set(spec["components"]["schemas"]), "every reference resolves"
+
+
+# ------------------------------------------------------------ stream keepalive and progress
+
+
+class _CompressedClockLoop(asyncio.SelectorEventLoop):
+    """Event loop on a compressed clock: when nothing is ready for a short real moment, the clock
+    jumps to the next timer, so minutes of model silence pass in milliseconds of real time."""
+
+    REAL_WAIT_S = 0.02
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.skipped = 0.0
+        select = self._selector.select  # type: ignore[attr-defined]
+
+        def compressed(timeout=None):
+            events = select(self.REAL_WAIT_S if timeout is None else min(timeout, self.REAL_WAIT_S))
+            if not events and timeout is not None and timeout > self.REAL_WAIT_S:
+                self.skipped += timeout - self.REAL_WAIT_S
+            return events
+
+        self._selector.select = compressed  # type: ignore[attr-defined]
+
+    def time(self) -> float:
+        return super().time() + self.skipped
+
+
+def _run_compressed(coro_factory):
+    asyncio.run(coro_factory(), loop_factory=_CompressedClockLoop)
+
+
+ANSWER_TEXT = (
+    "Reissue the command after initialization completes.\n\n"
+    "Citations:\n- SA22-0000-00 Synthetic Reference, Chapter 2 > IEA500I, p. 1-6\n"
+)
+THINK_S = 600.0
+# Loop-clock bound on each await of a compressed test: a hang fails instead of stalling the run.
+VIRTUAL_BOUND_S = 3600.0
+# The contract's frame, interval and progress (docs/agent.md section 3), stated independently.
+KEEPALIVE = b": keepalive\n\n"
+KEEPALIVE_INTERVAL_S = 15.0
+OPENING_PROGRESS = [
+    {"step": 1, "kind": "search", "state": "done"},
+    {"step": 2, "kind": "planning", "state": "done"},
+    {"step": 3, "kind": "answering", "state": "started"},
+]
+
+
+@pytest.fixture
+def research_env(env):
+    """Research mode on, with the request deadline its start-up check requires (a real-clock
+    budget no compressed test reaches)."""
+    env.setenv("RESEARCH_MODE_ENABLED", "true")
+    env.setenv("REQUEST_DEADLINE_S", "3000")
+    return env
+
+
+class ThinkingStreamLLM(FakeLLM):
+    """A paced reasoning model: silent for `think_s` (loop clock) before its first token, as while
+    it thinks, then a pause of `pause_s` mid-answer and a stop finish. A buffered call (the
+    research planner, or a buffered answer) thinks as long and returns `reply`."""
+
+    def __init__(self, think_s: float, pause_s: float = 0.0, reply: str = '{"done": true}') -> None:
+        super().__init__()
+        self.think_s = think_s
+        self.pause_s = pause_s
+        self.reply = reply
+        self.planning_calls = 0
+        self.closed = asyncio.Event()
+
+    async def chat(self, messages, reasoning_effort=None, temperature=None):
+        self.planning_calls += 1
+        return ChatResult(content=self.reply, finish_reason="stop", usage=TokenUsage())
+
+    async def chat_stream(self, messages, *args, **kwargs):
+        try:
+            await asyncio.sleep(self.think_s)
+            half = len(ANSWER_TEXT) // 2
+            yield {"type": "token", "delta": ANSWER_TEXT[:half], "ttft_ms": 1}
+            await asyncio.sleep(self.pause_s)
+            yield {"type": "token", "delta": ANSWER_TEXT[half:]}
+            yield {"type": "done", "finish_reason": "stop", "usage": TokenUsage()}
+        finally:
+            self.closed.set()
+
+
+class _TimedCall(_Call):
+    """A call that stamps every response message with the loop clock."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.started_at: float | None = None
+        self.chunks: list[tuple[float, bytes]] = []
+        self.keepalive = asyncio.Event()
+
+    async def _send(self, message):
+        await super()._send(message)
+        now = asyncio.get_running_loop().time()
+        if message["type"] == "http.response.start":
+            self.started_at = now
+        elif message.get("body"):
+            self.chunks.append((now, message["body"]))
+            if message["body"] == KEEPALIVE:
+                self.keepalive.set()
+
+
+def _chat_body(**extra) -> tuple[str, dict]:
+    return "/v1/chat", {"messages": [{"role": "user", "content": "IEA500I"}], "stream": True, **extra}
+
+
+def _chat_frames(body: bytes) -> list[dict]:
+    """The `data:` JSON frames of a chat stream as an OpenAI client reads them: comment lines are
+    skipped, and the stream must end with [DONE]."""
+    raw = body.decode()
+    assert raw.rstrip().endswith("data: [DONE]")
+    return [p for _, p in sse_events(raw.rstrip().removesuffix("data: [DONE]"))]
+
+
+def _chat_text(frames: list[dict]) -> tuple[str, str | None]:
+    chunks = [f for f in frames if f.get("choices")]
+    text = "".join(c["choices"][0]["delta"].get("content") or "" for c in chunks)
+    return text, chunks[-1]["choices"][0]["finish_reason"] if chunks else None
+
+
+def _normalized(body: bytes) -> bytes:
+    """A stream with its per-request id and clock fields fixed, for byte comparison."""
+    body = re.sub(rb'"id": "chatcmpl-[0-9a-f]+"', b'"id": "ID"', body)
+    body = re.sub(rb'"request_id": "[0-9a-f]+"', b'"request_id": "ID"', body)
+    return re.sub(rb'"created": [0-9]+', b'"created": 0', body)
+
+
+def test_research_stream_gets_a_keepalive_every_interval_until_the_first_answer_token(research_env):
+    """A paced model thinks 10 minutes (compressed clock) before its first token: a research-mode
+    stream sends a comment at least every interval until that token, then none, and the answer
+    an OpenAI client reads is unchanged."""
+    env = research_env
+    env.setenv("CHAT_STREAM_PROGRESS_ENABLED", "true")
+
+    async def main():
+        llm = ThinkingStreamLLM(THINK_S, pause_s=4 * KEEPALIVE_INTERVAL_S)
+        async with _serving(env, InstantSearch(), llm):
+            call = _TimedCall(*_chat_body(research_mode=True)).start()
+            await asyncio.wait_for(call.task, VIRTUAL_BOUND_S)
+        assert llm.planning_calls >= 1, "the research stage ran"
+        assert call.status == 200 and call.started_at is not None
+        first_token = next(i for i, (_, chunk) in enumerate(call.chunks) if b'"content"' in chunk)
+        window = [call.started_at] + [at for at, _ in call.chunks[: first_token + 1]]
+        assert window[-1] - call.started_at >= THINK_S, "the first token came after the think time"
+        gaps = [b - a for a, b in itertools.pairwise(window)]
+        assert max(gaps) <= KEEPALIVE_INTERVAL_S + 1.0, f"a hop saw {max(gaps):.0f} s of silence"
+        before = [chunk for _, chunk in call.chunks[:first_token] if chunk == KEEPALIVE]
+        assert len(before) >= THINK_S // KEEPALIVE_INTERVAL_S - 1
+        after = [chunk for _, chunk in call.chunks[first_token:] if chunk == KEEPALIVE]
+        assert after == [], "no keepalive after the first answer token, even across a pause"
+        frames = _chat_frames(call.body)
+        assert [f["progress"] for f in frames if "progress" in f] == OPENING_PROGRESS
+        for frame in frames:
+            if "progress" in frame:
+                assert frame["choices"] == [] and set(frame) == {
+                    "id", "object", "created", "model", "choices", "progress"}
+        text, finish = _chat_text(frames)
+        assert text.startswith(ANSWER_TEXT) and finish == "stop"
+        assert "keepalive" not in text and "progress" not in text
+
+    _run_compressed(main)
+
+
+@pytest.mark.parametrize("surface, enabled", [
+    ("chat", "true"), ("chat-research", "false"), ("answer", "true"), ("console", "true"),
+])
+def test_streams_outside_the_opted_in_operation_get_no_new_frames(research_env, surface, enabled):
+    """Pin: through the same 10-minute silence, an ordinary stream with the switch on, and a
+    research stream with the switch off, carry no comment and no progress frame."""
+    env = research_env
+    env.setenv("CHAT_STREAM_PROGRESS_ENABLED", enabled)
+    env.setenv("UI_ENABLED", "true")
+
+    async def main():
+        async with _serving(env, InstantSearch(), ThinkingStreamLLM(THINK_S)):
+            if surface == "chat-research":
+                path, body = _chat_body(research_mode=True)
+            else:
+                path, body = _stream_call(surface)
+            call = _TimedCall(path, body).start()
+            await asyncio.wait_for(call.task, VIRTUAL_BOUND_S)
+        assert call.status == 200
+        assert b": keepalive" not in call.body and b'"progress"' not in call.body
+        assert b"Reissue the command" in call.body
+
+    _run_compressed(main)
+
+
+def test_buffered_research_answer_never_carries_a_keepalive(research_env):
+    """Pin: a buffered research-mode answer with the switch on stays one JSON document."""
+    env = research_env
+    env.setenv("CHAT_STREAM_PROGRESS_ENABLED", "true")
+
+    async def main():
+        async with _serving(env, InstantSearch(), FakeLLM()):
+            call = await _Call("/v1/chat", {"messages": [{"role": "user", "content": "IEA500I"}],
+                                            "research_mode": True}).start().done()
+        assert call.status == 200
+        assert b": keepalive" not in call.body and b'"progress"' not in call.body
+        assert call.json()["choices"][0]["message"]["content"]
+
+    _run(main)
+
+
+@pytest.mark.parametrize("research", [False, True])
+def test_switch_alone_changes_no_byte_of_a_stream(env, research):
+    """With the switch off, every stream is today's; with it on, an ordinary stream is unchanged
+    (ids and clocks normalized)."""
+    if research:
+        env.setenv("RESEARCH_MODE_ENABLED", "true")
+        env.setenv("REQUEST_DEADLINE_S", "3000")
+    bodies = {}
+    for enabled in ("false", "true"):
+        env.setenv("CHAT_STREAM_PROGRESS_ENABLED", enabled)
+
+        async def main():
+            async with _serving(env, InstantSearch(), ThinkingStreamLLM(0.0)):
+                extra = {"research_mode": True} if research else {}
+                return (await _Call(*_chat_body(**extra)).start().done()).body
+
+        bodies[enabled] = _normalized(asyncio.run(main()))
+    if research:
+        assert bodies["true"] != bodies["false"], "the opted-in operation adds frames"
+        stripped = re.sub(rb'(: keepalive\n\n|data: \{[^\n]*"progress"[^\n]*\n\n)', b"", bodies["true"])
+        assert stripped == bodies["false"], "only comments and progress frames are added"
+    else:
+        assert bodies["false"] == bodies["true"] and b"[DONE]" in bodies["true"]
+
+
+def test_disconnect_during_keepalives_frees_the_slot_and_the_next_stream_completes(research_env):
+    env = research_env
+    env.setenv("REQUEST_MAX_CONCURRENT", "1")
+    env.setenv("CHAT_STREAM_PROGRESS_ENABLED", "true")
+
+    async def main():
+        llm = ThinkingStreamLLM(THINK_S)
+        async with _serving(env, InstantSearch(), llm):
+            stream = _TimedCall(*_chat_body(research_mode=True)).start()
+            seen = asyncio.ensure_future(stream.keepalive.wait())
+            await asyncio.wait({seen, stream.task}, return_when=asyncio.FIRST_COMPLETED)
+            assert stream.keepalive.is_set(), "no keepalive during the model's silence"
+            assert app_mod.admission.active == 1
+            stream.disconnect()
+            await asyncio.wait_for(stream.task, VIRTUAL_BOUND_S)
+            await asyncio.wait_for(llm.closed.wait(), VIRTUAL_BOUND_S)
+            assert app_mod.admission.active == 0
+            env.setattr(app_mod, "llm", ThinkingStreamLLM(0.0))
+            following = _TimedCall(*_chat_body()).start()
+            await asyncio.wait_for(following.task, VIRTUAL_BOUND_S)
+            assert following.status == 200
+            text, finish = _chat_text(_chat_frames(following.body))
+            assert text.startswith(ANSWER_TEXT) and finish == "stop"
+            assert app_mod.admission.active == 0
+
+    _run_compressed(main)
+
+
+def test_keepalive_interval_is_below_every_hop_idle_limit():
+    """The comment must reach each hop before its idle limit: the smallest default a hop falls
+    back to is the OpenShift router's 30 s (scripts/openwebui/checks.py)."""
+    from integrations.openwebui import docs_pipe
+
+    hop_limits = [30.0, docs_pipe.Pipe.Valves().TIMEOUT_S, 300.0, 600.0]
+    assert sse_mod.KEEPALIVE_INTERVAL_S == KEEPALIVE_INTERVAL_S < min(hop_limits)
+    assert sse_mod.KEEPALIVE_FRAME.encode() == KEEPALIVE
+
+
+def test_progress_frames_take_only_the_closed_vocabulary():
+    frame = sse_mod.format_openai_progress("chatcmpl-x", "m", 3, "planning", "started")
+    assert json.loads(frame.removeprefix("data: "))["progress"] == {
+        "step": 3, "kind": "planning", "state": "started"}
+    for step, kind, state in [(0, "planning", "started"), (1, "SYS1.PARMLIB", "done"),
+                              (1, "planning", "IEA500I"), (True, "planning", "done")]:
+        with pytest.raises(ValueError):
+            sse_mod.format_openai_progress("chatcmpl-x", "m", step, kind, state)
+
+
+def test_stream_progress_switch_defaults_off():
+    assert app_mod.Settings(_env_file=None).chat_stream_progress_enabled is False
