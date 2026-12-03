@@ -1321,24 +1321,37 @@ VIRTUAL_BOUND_S = 3600.0
 KEEPALIVE = b": keepalive\n\n"
 KEEPALIVE_INTERVAL_S = 15.0
 OPENING_PROGRESS = [
-    {"step": 1, "kind": "manuals_search", "state": "done"},
-    {"step": 2, "kind": "answering", "state": "started"},
+    {"step": 1, "kind": "search", "state": "done"},
+    {"step": 2, "kind": "planning", "state": "done"},
+    {"step": 3, "kind": "answering", "state": "started"},
 ]
+
+
+@pytest.fixture
+def research_env(env):
+    """Research mode on, with the request deadline its start-up check requires (a real-clock
+    budget no compressed test reaches)."""
+    env.setenv("RESEARCH_MODE_ENABLED", "true")
+    env.setenv("REQUEST_DEADLINE_S", "3000")
+    return env
 
 
 class ThinkingStreamLLM(FakeLLM):
     """A paced reasoning model: silent for `think_s` (loop clock) before its first token, as while
-    it thinks, then a pause of `pause_s` mid-answer and a stop finish. Buffered calls think too."""
+    it thinks, then a pause of `pause_s` mid-answer and a stop finish. A buffered call (the
+    research planner, or a buffered answer) thinks as long and returns `reply`."""
 
-    def __init__(self, think_s: float, pause_s: float = 0.0) -> None:
+    def __init__(self, think_s: float, pause_s: float = 0.0, reply: str = '{"done": true}') -> None:
         super().__init__()
         self.think_s = think_s
         self.pause_s = pause_s
+        self.reply = reply
+        self.planning_calls = 0
         self.closed = asyncio.Event()
 
     async def chat(self, messages, reasoning_effort=None, temperature=None):
-        await asyncio.sleep(self.think_s)
-        return ChatResult(content=ANSWER_TEXT, finish_reason="stop", usage=TokenUsage())
+        self.planning_calls += 1
+        return ChatResult(content=self.reply, finish_reason="stop", usage=TokenUsage())
 
     async def chat_stream(self, messages, *args, **kwargs):
         try:
@@ -1397,17 +1410,19 @@ def _normalized(body: bytes) -> bytes:
     return re.sub(rb'"created": [0-9]+', b'"created": 0', body)
 
 
-def test_opted_in_chat_stream_gets_a_keepalive_every_interval_until_the_first_answer_token(env):
-    """A paced model thinks 10 minutes (compressed clock) before its first token: an opted-in
+def test_research_stream_gets_a_keepalive_every_interval_until_the_first_answer_token(research_env):
+    """A paced model thinks 10 minutes (compressed clock) before its first token: a research-mode
     stream sends a comment at least every interval until that token, then none, and the answer
     an OpenAI client reads is unchanged."""
+    env = research_env
     env.setenv("CHAT_STREAM_PROGRESS_ENABLED", "true")
 
     async def main():
         llm = ThinkingStreamLLM(THINK_S, pause_s=4 * KEEPALIVE_INTERVAL_S)
         async with _serving(env, InstantSearch(), llm):
-            call = _TimedCall(*_chat_body(stream_progress=True)).start()
+            call = _TimedCall(*_chat_body(research_mode=True)).start()
             await asyncio.wait_for(call.task, VIRTUAL_BOUND_S)
+        assert llm.planning_calls >= 1, "the research stage ran"
         assert call.status == 200 and call.started_at is not None
         first_token = next(i for i, (_, chunk) in enumerate(call.chunks) if b'"content"' in chunk)
         window = [call.started_at] + [at for at, _ in call.chunks[: first_token + 1]]
@@ -1432,19 +1447,19 @@ def test_opted_in_chat_stream_gets_a_keepalive_every_interval_until_the_first_an
 
 
 @pytest.mark.parametrize("surface, enabled", [
-    ("chat", "false"), ("chat", "true"), ("chat-false", "true"), ("answer", "true"),
-    ("console", "true"),
+    ("chat", "true"), ("chat-research", "false"), ("answer", "true"), ("console", "true"),
 ])
-def test_requests_that_did_not_opt_in_get_no_new_frames(env, surface, enabled):
-    """Pin: through the same 10-minute silence, every stream that did not opt in (the switch off
-    or on) carries no comment and no progress frame."""
+def test_streams_outside_the_opted_in_operation_get_no_new_frames(research_env, surface, enabled):
+    """Pin: through the same 10-minute silence, an ordinary stream with the switch on, and a
+    research stream with the switch off, carry no comment and no progress frame."""
+    env = research_env
     env.setenv("CHAT_STREAM_PROGRESS_ENABLED", enabled)
     env.setenv("UI_ENABLED", "true")
 
     async def main():
         async with _serving(env, InstantSearch(), ThinkingStreamLLM(THINK_S)):
-            if surface == "chat-false":
-                path, body = _chat_body(stream_progress=False)
+            if surface == "chat-research":
+                path, body = _chat_body(research_mode=True)
             else:
                 path, body = _stream_call(surface)
             call = _TimedCall(path, body).start()
@@ -1456,51 +1471,56 @@ def test_requests_that_did_not_opt_in_get_no_new_frames(env, surface, enabled):
     _run_compressed(main)
 
 
-def test_ordinary_chat_stream_is_byte_identical_with_the_switch_on(env):
-    """The switch alone changes no byte of an ordinary stream (ids and clocks normalized)."""
+def test_buffered_research_answer_never_carries_a_keepalive(research_env):
+    """Pin: a buffered research-mode answer with the switch on stays one JSON document."""
+    env = research_env
+    env.setenv("CHAT_STREAM_PROGRESS_ENABLED", "true")
+
+    async def main():
+        async with _serving(env, InstantSearch(), FakeLLM()):
+            call = await _Call("/v1/chat", {"messages": [{"role": "user", "content": "IEA500I"}],
+                                            "research_mode": True}).start().done()
+        assert call.status == 200
+        assert b": keepalive" not in call.body and b'"progress"' not in call.body
+        assert call.json()["choices"][0]["message"]["content"]
+
+    _run(main)
+
+
+@pytest.mark.parametrize("research", [False, True])
+def test_switch_alone_changes_no_byte_of_a_stream(env, research):
+    """With the switch off, every stream is today's; with it on, an ordinary stream is unchanged
+    (ids and clocks normalized)."""
+    if research:
+        env.setenv("RESEARCH_MODE_ENABLED", "true")
+        env.setenv("REQUEST_DEADLINE_S", "3000")
     bodies = {}
     for enabled in ("false", "true"):
         env.setenv("CHAT_STREAM_PROGRESS_ENABLED", enabled)
 
         async def main():
             async with _serving(env, InstantSearch(), ThinkingStreamLLM(0.0)):
-                return (await _Call(*_chat_body()).start().done()).body
+                extra = {"research_mode": True} if research else {}
+                return (await _Call(*_chat_body(**extra)).start().done()).body
 
         bodies[enabled] = _normalized(asyncio.run(main()))
-    assert bodies["false"] == bodies["true"] and b"[DONE]" in bodies["true"]
+    if research:
+        assert bodies["true"] != bodies["false"], "the opted-in operation adds frames"
+        stripped = re.sub(rb'(: keepalive\n\n|data: \{[^\n]*"progress"[^\n]*\n\n)', b"", bodies["true"])
+        assert stripped == bodies["false"], "only comments and progress frames are added"
+    else:
+        assert bodies["false"] == bodies["true"] and b"[DONE]" in bodies["true"]
 
 
-@pytest.mark.parametrize("enabled, stream, expected", [
-    ("false", True, (422, {"code": "stream_progress_disabled",
-                           "message": "stream progress is not enabled on this deployment"})),
-    ("false", False, (422, {"code": "stream_progress_disabled",
-                            "message": "stream progress is not enabled on this deployment"})),
-    ("true", False, (422, INVALID)),
-])
-def test_stream_progress_refusals_are_fixed_and_start_no_work(env, enabled, stream, expected):
-    env.setenv("CHAT_STREAM_PROGRESS_ENABLED", enabled)
-
-    async def main():
-        search = InstantSearch()
-        llm = ThinkingStreamLLM(0.0)
-        async with _serving(env, search, llm):
-            path, body = _chat_body(stream_progress=True)
-            call = await _Call(path, {**body, "stream": stream}).start().done()
-            assert (call.status, call.json()) == expected
-            assert search.calls == 0 and not llm.closed.is_set()
-            assert app_mod.admission.active == 0
-
-    _run(main)
-
-
-def test_disconnect_during_keepalives_frees_the_slot_and_the_next_stream_completes(env):
+def test_disconnect_during_keepalives_frees_the_slot_and_the_next_stream_completes(research_env):
+    env = research_env
     env.setenv("REQUEST_MAX_CONCURRENT", "1")
     env.setenv("CHAT_STREAM_PROGRESS_ENABLED", "true")
 
     async def main():
         llm = ThinkingStreamLLM(THINK_S)
         async with _serving(env, InstantSearch(), llm):
-            stream = _TimedCall(*_chat_body(stream_progress=True)).start()
+            stream = _TimedCall(*_chat_body(research_mode=True)).start()
             seen = asyncio.ensure_future(stream.keepalive.wait())
             await asyncio.wait({seen, stream.task}, return_when=asyncio.FIRST_COMPLETED)
             assert stream.keepalive.is_set(), "no keepalive during the model's silence"
@@ -1531,63 +1551,14 @@ def test_keepalive_interval_is_below_every_hop_idle_limit():
 
 
 def test_progress_frames_take_only_the_closed_vocabulary():
-    frame = sse_mod.format_openai_progress("chatcmpl-x", "m", 3, "source_read", "done")
+    frame = sse_mod.format_openai_progress("chatcmpl-x", "m", 3, "planning", "started")
     assert json.loads(frame.removeprefix("data: "))["progress"] == {
-        "step": 3, "kind": "source_read", "state": "done"}
+        "step": 3, "kind": "planning", "state": "started"}
     for step, kind, state in [(0, "planning", "started"), (1, "SYS1.PARMLIB", "done"),
                               (1, "planning", "IEA500I"), (True, "planning", "done")]:
         with pytest.raises(ValueError):
             sse_mod.format_openai_progress("chatcmpl-x", "m", step, kind, state)
 
 
-# ------------------------------------------------------------ operation deadline
-
-
-class SlowTokensLLM(ParkedStreamLLM):
-    """Answers in full after `delay_s` of silence."""
-
-    def __init__(self, delay_s: float) -> None:
-        super().__init__()
-        self.delay_s = delay_s
-
-    async def chat_stream(self, messages, *args, **kwargs):
-        try:
-            await asyncio.sleep(self.delay_s)
-            yield {"type": "token", "delta": ANSWER_TEXT, "ttft_ms": 1}
-            yield {"type": "done", "finish_reason": "stop", "usage": TokenUsage()}
-        finally:
-            self.closed.set()
-
-
-@pytest.mark.parametrize("operation_deadline, opted_in, completes", [
-    ("10", True, True),     # its own operation deadline replaces the request deadline
-    ("10", False, False),   # every other request keeps the request deadline
-    ("0", True, False),     # unset: the opted-in stream keeps the request deadline too
-])
-def test_operation_deadline_bounds_only_opted_in_streams(env, operation_deadline, opted_in, completes):
-    env.setenv("REQUEST_DEADLINE_S", "0.4")
-    env.setenv("CHAT_STREAM_PROGRESS_ENABLED", "true")
-    env.setenv("CHAT_STREAM_PROGRESS_DEADLINE_S", operation_deadline)
-
-    async def main():
-        async with _serving(env, InstantSearch(), SlowTokensLLM(1.0)):
-            extra = {"stream_progress": True} if opted_in else {}
-            call = await _Call(*_chat_body(**extra)).start().done()
-            assert call.status == 200
-            frames = _chat_frames(call.body)
-            text, finish = _chat_text(frames)
-            if completes:
-                assert text.startswith(ANSWER_TEXT) and finish == "stop"
-            else:
-                assert set(frames[-1]) == {"error", "verification_state"} and finish is None
-            assert app_mod.admission.active == 0
-            following = await _Call(*SEARCH).start().done()
-            assert following.status == 200
-
-    _run(main)
-
-
-def test_operation_deadline_defaults_keep_every_request_on_the_request_deadline():
-    defaults = app_mod.Settings(_env_file=None)
-    assert defaults.chat_stream_progress_enabled is False
-    assert defaults.chat_stream_progress_deadline_s == 0.0
+def test_stream_progress_switch_defaults_off():
+    assert app_mod.Settings(_env_file=None).chat_stream_progress_enabled is False

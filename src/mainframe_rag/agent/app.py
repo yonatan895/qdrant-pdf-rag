@@ -290,15 +290,13 @@ class _RequestSpan:
             _record_endpoint(self.request, self.endpoint, "client_disconnect", self.started)
 
     def stream(self, source, *, query_class="unknown", hits=None, progress=False, **kwargs):
-        """The SSE response. `progress` (an opted-in chat stream) adds the keepalive and takes
-        the operation deadline from here on; without it the response is today's, byte for byte."""
+        """The SSE response. `progress` (an opted-in chat stream) adds the keepalive; without it
+        the response is today's, byte for byte."""
         response = _RequestStreamingResponse(_SpanStream(source, self), **kwargs)
         self.query_class = query_class
         self.hits = hits
         self.streaming = True
-        if progress:
-            response.keepalive = True
-            self.deadline_s = _stream_deadline_s(progress=True)
+        response.keepalive = progress
         return response
 
 
@@ -573,14 +571,6 @@ _DEADLINE_EXCEEDED = "request deadline exceeded"
 class RequestDeadlineExceeded(Exception):
     """The total request deadline expired mid-stream (headers already sent):
     the SSE route turns it into its terminal error frame."""
-
-
-def _stream_deadline_s(*, progress: bool) -> float | None:
-    """Total budget, from handler entry, of a stream once it opens (None = no deadline): an
-    opted-in progress stream's own operation deadline when set, else the request deadline."""
-    if progress and settings.chat_stream_progress_deadline_s > 0:
-        return settings.chat_stream_progress_deadline_s
-    return settings.request_deadline_s or None
 
 
 async def _admit(owner: _RequestSpan) -> None:
@@ -1269,10 +1259,6 @@ class ChatRequest(BoundedRequestText):
     # Research mode opt-in (ADR-0013, /v1/chat* only); null is absent; any boolean while
     # RESEARCH_MODE_ENABLED is off is a 422 before retrieval.
     research_mode: StrictBool | None = None
-    # Stream progress opt-in (streaming /v1/chat* only): keepalive comments until the first
-    # answer token and closed-vocabulary progress frames; null is absent; any boolean while
-    # CHAT_STREAM_PROGRESS_ENABLED is off, or true on a buffered request, is a 422.
-    stream_progress: StrictBool | None = None
     # Validated images of the latest user message; a content list is a 422 with images off.
     _images: tuple[TurnImage, ...] = PrivateAttr(default=())
 
@@ -2051,19 +2037,6 @@ def require_offered_effort(effort: ReasoningEffort | None) -> None:
         )
 
 
-def require_stream_progress(requested: bool | None, stream: bool) -> None:
-    """Refuse `stream_progress` while CHAT_STREAM_PROGRESS_ENABLED is off, and on a buffered
-    request, before any retrieval or model call; null is absent."""
-    if requested is None:
-        return
-    if not settings.chat_stream_progress_enabled:
-        raise AppError(
-            422, "stream_progress_disabled", "stream progress is not enabled on this deployment"
-        )
-    if requested and not stream:
-        raise AppError(422, "invalid_request", "request body failed validation")
-
-
 def require_research_mode(requested: bool | None) -> None:
     """Refuse `research_mode` while RESEARCH_MODE_ENABLED is off (ADR-0013), before any
     retrieval or model call."""
@@ -2784,7 +2757,6 @@ async def _chat_response(req, response, owner):
               else settings.reasoning_depth_effort(req.reasoning_depth))
     require_offered_effort(effort)
     require_research_mode(req.research_mode)
-    require_stream_progress(req.stream_progress, req.stream)
     core_input, deps, llm_model = await prepare_chat_core(
         owner,
         req.messages,
@@ -2866,11 +2838,13 @@ async def _chat_response(req, response, owner):
         ), _zos_fields(owner.request, output))
 
     chat_id = f"chatcmpl-{request_id}"
-    progress = bool(req.stream_progress)
-    # The first retrieval ran before the headers; the answer call is next.
+    # A research-mode stream is the opted-in operation while the switch is on. Its search and
+    # planning stages ran before the headers; the answer call is next.
+    progress = settings.chat_stream_progress_enabled and req.research_mode is True
     opening = (
-        format_openai_progress(chat_id, llm_model, 1, "manuals_search", "done"),
-        format_openai_progress(chat_id, llm_model, 2, "answering", "started"),
+        format_openai_progress(chat_id, llm_model, 1, "search", "done"),
+        format_openai_progress(chat_id, llm_model, 2, "planning", "done"),
+        format_openai_progress(chat_id, llm_model, 3, "answering", "started"),
     ) if progress else ()
     return owner.stream(
         _stream_answer_core(

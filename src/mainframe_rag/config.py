@@ -252,11 +252,9 @@ class Settings(BaseSettings):
     research_plan_max_excerpts: int = Field(default=16, ge=1, le=32)
     research_plan_excerpt_chars: int = Field(default=2000, ge=100, le=4000)
     research_plan_max_tokens: int = Field(default=8192, ge=32, le=16384)
-    # Opted-in chat streams (ADR-0017 D6): keepalive comments until the first answer token and
-    # closed-vocabulary progress frames; off refuses the field with 422. The operation deadline
-    # replaces request_deadline_s once such a stream opens; 0 keeps request_deadline_s.
+    # Research-mode chat streams (ADR-0017 D6): keepalive comments until the first answer token
+    # and closed-vocabulary progress frames; off leaves every stream byte-identical.
     chat_stream_progress_enabled: bool = False
-    chat_stream_progress_deadline_s: float = Field(default=0.0, ge=0.0, le=3600.0)
 
     # Effort per path, forwarded verbatim; chart, air-gap mirror and Colab profile carry the
     # same value (test-pinned).

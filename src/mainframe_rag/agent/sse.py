@@ -142,7 +142,7 @@ def format_openai_chunk(
 
 # Progress of an opted-in chat stream: closed vocabularies, so a frame never carries a name, a
 # query, an argument or model text.
-PROGRESS_KINDS = ("planning", "source_read", "manuals_search", "answering")
+PROGRESS_KINDS = ("search", "planning", "answering")
 PROGRESS_STATES = ("started", "done")
 
 
