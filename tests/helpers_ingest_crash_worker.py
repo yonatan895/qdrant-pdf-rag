@@ -101,6 +101,59 @@ def crashing_parse_one(task):
     return run_ingest._parse_one(task)
 
 
+def worker_killed_before_submit(at: set[int], failures: list[int]):
+    """ProcessPoolExecutor stand-in for run_ingest's parse pool. Before each submit numbered in
+    `at` (counted across every pool the run builds), it SIGKILLs the pool's workers (as an OOM kill would) and waits
+    until the pool is marked broken, so that submit raises BrokenProcessPool: the parent finds a
+    worker dead at submit instead of at a completed future. Each raising submit's number is
+    appended to `failures`."""
+    from concurrent.futures import ProcessPoolExecutor
+    from concurrent.futures.process import BrokenProcessPool
+
+    calls = 0
+
+    class KilledBeforeSubmit(ProcessPoolExecutor):
+        def submit(self, fn, /, *args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls in at:
+                workers = list(self._processes.values())
+                assert workers, "no live worker to kill before this submit"
+                for process in workers:
+                    os.kill(process.pid, signal.SIGKILL)
+                deadline = time.monotonic() + 30
+                while not self._broken:
+                    assert time.monotonic() < deadline, "the pool never noticed its dead worker"
+                    time.sleep(0.01)
+            try:
+                return super().submit(fn, *args, **kwargs)
+            except BrokenProcessPool:
+                failures.append(calls)
+                raise
+
+    return KilledBeforeSubmit
+
+
+def settled_submit_pool():
+    """ProcessPoolExecutor stand-in for run_ingest's parse pool: each submit first waits until
+    every parse this pool already accepted has finished. A worker killed by an earlier parse has
+    then marked the pool broken before the next submit, as when the parent is slow to submit."""
+    from concurrent.futures import ProcessPoolExecutor, wait
+
+    class SettledSubmit(ProcessPoolExecutor):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.accepted = []
+
+        def submit(self, fn, /, *args, **kwargs):
+            wait(self.accepted)
+            future = super().submit(fn, *args, **kwargs)
+            self.accepted.append(future)
+            return future
+
+    return SettledSubmit
+
+
 # Names file stems whose parse never returns, and the directory where each
 # such worker announces itself (`<pid>.parsing`) before it blocks.
 HANG_PARSE_STEMS_ENV = "TEST_HANG_PARSE_STEMS"
