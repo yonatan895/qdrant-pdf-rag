@@ -1,5 +1,5 @@
 """scripts/airgap/generations.sh: the site launcher for the retained-generation
-listing and snapshot-only disposal (issue #1373).
+listing and snapshot-only disposal.
 
 Hermetic: real Helm renders the chart; kubectl is a recording fake. The wait,
 quota and cleanup machinery is shared with ingest.sh (scripts/airgap/
@@ -179,7 +179,7 @@ def test_dryrun_renders_the_generations_job_from_the_ingest_template(gen_tree):
 
 
 def test_the_generations_render_opts_out_of_zos_reads(gen_tree):
-    """#1294: like the ingest Job render, the generations render switches z/OS
+    """Like the ingest Job render, the generations render switches z/OS
     reads off, so an enabled deployment still runs it (no z/OS input is read,
     not even the CA file, and nothing of the bridge is rendered)."""
     result = _run(gen_tree, "list", "--format", "json", extra=(
@@ -229,7 +229,7 @@ def test_the_generations_job_differs_from_the_ingest_job_only_where_intended(gen
 
 @pytest.mark.parametrize("timeout", ["", "45"])
 def test_the_generations_job_takes_the_qdrant_ingest_timeout_only(gen_tree, timeout):
-    """#1413: the generations module builds its Qdrant client from
+    """The generations module builds its Qdrant client from
     qdrant_ingest_timeout_s, so QDRANT_INGEST_TIMEOUT_S reaches the generations
     Job exactly (unset: absent); it never embeds, so the ingest embed keys stay
     out of its render even when set."""
@@ -290,8 +290,7 @@ def test_bad_arguments_refuse_before_any_render_or_cluster_call(gen_tree, args, 
     assert _cluster_calls(gen_tree) == ""
 
 
-# Review B1 (#1387): a value is one argument. grep -x matched per line and the
-# argument list was word-split, so a newline inside a value added flags.
+# A value is one argument: a newline inside a value never adds flags.
 _DISPOSE = ("dispose-snapshots", "--build-id", BUILD)
 
 
@@ -483,7 +482,7 @@ def test_cancellation_reaps_the_local_observers(gen_tree, cancel_signal, code):
 @pytest.mark.parametrize("shell", [("sh",), ("bash", "--posix")], ids=["sh", "bash-posix"])
 @pytest.mark.parametrize(("cancel_signal", "code"), [("SIGINT", 130), ("SIGTERM", 143)])
 def test_no_probe_outlives_a_cancelled_launcher_whose_output_is_read_slowly(gen_tree, shell, cancel_signal, code):
-    """F1 (#1387): the launcher stops its observers twice, from the signal
+    """The launcher stops its observers twice, from the signal
     handler and again from its exit handler. With its warning line blocked on
     a full stderr pipe the second stop comes late, while the Failed-condition
     observer is still reaping a probe that is slow to end; the observer must
@@ -532,7 +531,7 @@ def test_no_probe_outlives_a_cancelled_launcher_whose_output_is_read_slowly(gen_
         proc.wait(timeout=5)
 
 
-# ----------------------------------------------- data disposal (#1373 PR 4)
+# ----------------------------------------------- data disposal
 # The reader-stop launcher: dispose --execute proves the deployed agent is
 # this release's verified agent, records its replica count on the Deployment,
 # scales it to 0, runs the Job with --readers-stopped set by the launcher and
@@ -1035,8 +1034,8 @@ def test_an_agent_not_proven_reader_aware_refuses_before_the_stop(site, setup, n
     result = _dispose(tree, **({"AGENT_READ_FAILS": "true"} if setup.get("unreadable") else {}))
     assert result.returncode == 1
     assert needle in result.stderr
-    # Same-release rule (decision b of #1411): never advice to deploy this
-    # release over another, which may be newer.
+    # Same-release rule: never advise deploying this release over another,
+    # which may be newer.
     assert "deploy this release" not in result.stderr
     ops = _operations(tree)
     assert "patch" not in ops and "apply" not in ops
@@ -1114,7 +1113,7 @@ def _posix_shell(name):
 
 @pytest.mark.parametrize("shell", ["dash", "bash-posix"])
 def test_a_vanished_stdout_reader_after_the_stop_still_restores_the_agent(site, shell):
-    """Review B1 of #1411: no signal reaches the launcher, but the reader of
+    """No signal reaches the launcher, but the reader of
     its stdout (a tee that dies, head, a wrapper) goes away right after the
     stop patch. The next message raises SIGPIPE, which must take the exit
     trap's restore like INT, TERM and HUP."""
@@ -1144,7 +1143,7 @@ def test_a_vanished_stdout_reader_after_the_stop_still_restores_the_agent(site, 
     pytest.param("pod", "an agent pod appeared after the stop", id="pod-appeared"),
 ])
 def test_an_agent_back_between_the_stop_and_the_apply_refuses_the_job(site, after_stop, needle):
-    """Review N1 of #1411: the held-at-0 recheck after the final render is the
+    """The held-at-0 recheck after the final render is the
     last guard before the deleting Job; each of its two halves is pinned. An
     agent scaled back by something else keeps its live count, and the record
     this run wrote stays beside it as a stale one (never applied)."""
@@ -1159,7 +1158,7 @@ def test_an_agent_back_between_the_stop_and_the_apply_refuses_the_job(site, afte
 
 
 def test_a_stale_record_beside_a_live_count_is_not_applied_by_a_refused_run(site):
-    """Review N2 of #1411: a record is honoured only while the agent is held
+    """A record is honoured only while the agent is held
     at 0. A leftover record next to a serving agent (a killed run, the agent
     brought back by other means) never scales the live count, here on a run
     that refuses in preflight."""
@@ -1199,7 +1198,7 @@ def test_a_dry_run_does_not_report_a_stale_record_as_a_held_agent(site):
 
 @pytest.mark.parametrize("delete", ["accepted", "gone-late"])
 def test_an_accepted_but_unconfirmed_job_delete_restores_the_agent(site, delete):
-    """Decision (a) of #1411, first half: the delete of the unfinished Job was
+    """The delete of the unfinished Job was
     accepted (marked for deletion, its pod outliving the bounded wait; or
     gone only after the wait gave up): the proven reader-aware agent comes
     back, with a warning while the pod may still be there."""
@@ -1215,7 +1214,7 @@ def test_an_accepted_but_unconfirmed_job_delete_restores_the_agent(site, delete)
 
 @pytest.mark.parametrize("delete", ["fails", "unreadable"])
 def test_a_failed_job_delete_keeps_the_agent_at_0_until_the_job_has_ended(site, delete):
-    """Decision (a) of #1411, second half: the delete request itself failed
+    """The delete request itself failed
     (or the Job cannot be read back after it), so the Job may still delete.
     The agent stays at 0 with its record, as on the rerun path; a rerun
     refuses while the Job runs and restores once it has ended."""
