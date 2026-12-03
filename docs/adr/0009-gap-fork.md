@@ -329,7 +329,7 @@ layer replacement (increment 2). The maintainer raised F6 in priority on
 | Path | Holds |
 |---|---|
 | `gap/README.md` | The gap entry point, read after AGENTS.md. It names the gap maintainer group and the named approvers, restates these rules and says where site inputs live. Never name it `AGENTS.md`: the context check would require it in the upstream chain table |
-| `gap/patches.md` | The gap-patch ledger. A `# Gap patches` title line, then one section per patch: a heading `## GL#NNN <full commit sha>`, then one `- path: <path>` line per upstream-owned path the patch changes. Every line that starts with `##`, after any blanks, must be exactly such a heading; the import refuses any other, such as `##GL#`, ` ## `, `##<tab>` or `###`. Other lines are free text. Sections are in application order: a new patch is appended at the end |
+| `gap/patches.md` | The gap-patch ledger. A `# Gap patches` title line, then one section per patch: a heading `## GL#NNN <full commit sha>`, then one `- path: <path>` line per upstream-owned path the patch changes. A line looks like a heading when a `#` comes before its first ASCII letter or digit, read as bytes; it must be exactly such a heading, or the title on line 1 (`# ` and no other `#`). The import and the gap release proof apply this one rule and refuse any other, such as `##GL#`, ` ## `, `##<tab>`, `###`, `# GL#NNN <sha>` or a non-breaking space or control byte before `##`. A `- path:` line before the first heading is refused too. Other lines are free text. Sections are in application order: a new patch is appended at the end |
 | `gap/config/` | The site's non-secret configuration (Q2), such as its `airgap.env` without secret values. Secrets stay in Kubernetes Secrets or the site's secret store and are referenced by name only. Site values for the `deploy/workspace/` manifests go in `gap/config/workspace.env`. Rehearsal-only overrides (`CI_REHEARSAL` keys) never go here |
 | `gap/records/` | Dated site records, `YYYY-MM-DD-<slug>.md`: imports, gap releases, go-live checks, isolation proofs, incidents. Gap records never go in `docs/records/` |
 | `gap/runbooks/` | Site procedures that upstream cannot know |
@@ -441,9 +441,16 @@ The script runs these steps. Each refusal is a fixed `STOP:` line in it.
    import.
 6. **Re-apply** every patch in ledger order. One that conflicts or is now
    empty stays set aside: its ledger section is dropped, and
-   `$R/issue-notes.txt` holds the note for its GL# issue (below).
+   `$R/issue-notes.txt` holds the note for its GL# issue (below). When the
+   release made a re-applied patch's change on one of its paths, its section
+   drops that `- path:` line and the note names the path; no MR on `main`
+   is needed, and the merged ledger still passes the gap release proof.
 7. **Prove the upstream tree:** outside the site layer the fork equals the
-   release except exactly the paths the ledger lists. Then it writes
+   release except exactly the paths the ledger lists, and by content it
+   equals the release with each ledgered patch replayed in ledger order (the
+   same rules as the gap release proof, `verify_ledger_proof` in
+   `scripts/gap/release.py`). An unledgered change on a ledgered path stops
+   here, naming the path. Then it writes
    `$R/env-keys.diff` and `$R/release-notes.diff`.
 
 - **Success:** it ends with `IMPORT READY <SHA>` and prints the push
@@ -478,7 +485,8 @@ After `IMPORT READY`:
    - **Set-aside patches.** For each line of `$R/issue-notes.txt` (the
      `set-aside` lines of `$R/reapplied.txt`), reopen or comment on that
      GitLab issue with its note: "not re-applied on upstream release <SHA>;
-     rework or retire". A rework is a new gap patch.
+     rework or retire". A rework is a new gap patch. A note that the release
+     made the patch's change to a path is a comment only.
 2. Push the branch with the command the script printed
    (`git -C "$FORK" push origin "import/$SHA"`).
 3. Open a draft MR named `Import upstream release <SHA>`. Its body gives

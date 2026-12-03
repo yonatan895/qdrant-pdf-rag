@@ -201,8 +201,10 @@ line; rerun the same command after fixing the cause.
    It refuses a session holding a kubeconfig, registry auth or
    `SNEAKERNET_SIGNING_KEY`, verifies the base bundle against the upstream
    anchor, fetches only the tag and `main` into a bare repository, checks
-   the tag, the allow-list and the ledger (outside `gap/` and `.gitlab/`,
-   the tree equals the base except the paths `gap/patches.md` lists), and
+   the tag, the allow-list and the ledger (its headings by the rule of
+   ADR-0009 §3; outside `gap/` and `.gitlab/`, the tree equals the base
+   except the paths `gap/patches.md` lists and, by content, equals the base
+   with each ledgered patch replayed in ledger order), and
    plans both app images ([layer replacement](#layer-replacement)) before
    it writes anything, then writes `out/`, `out/SHA256SUMS` and
    `request.txt` (it unpacks the base
