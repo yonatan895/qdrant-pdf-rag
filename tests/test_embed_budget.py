@@ -2,8 +2,7 @@
 scripts/run_local_vllm.sh), so the window cannot silently rot when constants change.
 
 Qwen3-Embedding-0.6B measured the worst case (4147 chars) at 2043 tokens, too many for 2048;
-the char budget is (4096 - 512 headroom tokens) x a 1.9 chars/token floor = 6809 chars.
-"""
+the char budget is (4096 - 512 headroom tokens) x a 1.9 chars/token floor = 6809 chars."""
 
 from __future__ import annotations
 

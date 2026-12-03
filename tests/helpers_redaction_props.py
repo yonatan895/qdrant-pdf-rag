@@ -2,8 +2,7 @@
 
 Oracle: a canary the whole-text screen of the untruncated input redacts must not appear in a cut
 result, whole or as any FRAGMENT-character slice. Strategies draw structural parameters so cuts
-land near the key, separator and value, where a uniformly random cut almost never lands.
-"""
+land near the key, separator and value, where a uniformly random cut almost never lands."""
 
 from __future__ import annotations
 

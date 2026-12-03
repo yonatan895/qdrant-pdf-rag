@@ -1,8 +1,5 @@
-"""Job-step proof shells: GitLab and the kit image run bash; GitHub's and Debian's `sh` is dash.
-
-bash is always collected; dash where installed and always on GitHub, so a runner without dash
-fails ("dash is required") rather than dropping the proof. The dash-less kit image collects
-bash cases only, never a skip (check_junit_clean.py rejects skips)."""
+"""bash always; dash where installed and always on GitHub, so a dash-less runner fails rather than
+dropping the proof. The kit image has no dash: bash only, never a skip (check_junit_clean.py)."""
 from __future__ import annotations
 
 import os

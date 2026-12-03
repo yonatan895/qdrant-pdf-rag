@@ -2,8 +2,7 @@
 
 Needs an installed Chrome for Testing + chromedriver; nothing is downloaded; without one it SKIPS.
 Not named test_*.py so default CI collection skips it: `pytest -m browser <this file>`.
-Not covered: docs/console-contracts.md.
-"""
+Not covered: docs/console-contracts.md."""
 
 from __future__ import annotations
 
