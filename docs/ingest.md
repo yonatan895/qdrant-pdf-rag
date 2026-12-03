@@ -1371,6 +1371,38 @@ thread pool.
     the collection because a collection delete orphans its snapshot files
     (they are listed again if the name is recreated). Serving target,
     aliases, sidecar and the stored tombstone are re-read before each delete.
+  - Recovery from a `retiring` tombstone on the serving build. S1's re-read
+    and its write are two calls (Qdrant aliases have no compare-and-swap), so
+    a hand move of the serving alias onto the build between them stores the
+    tombstone on the serving build. S2 then refuses with `E_LIVE` and
+    nothing is deleted, but the agent answers 404 for exact reads of that
+    build until one of these is done:
+    - The move was not meant (the disposal should go on): point the serving
+      alias back at the build the dry run's `PLAN live` line named, then
+      rerun the same `--execute` command. It resumes from the tombstone and
+      ends `retired`.
+    - The build is meant to keep serving (the disposal is abandoned): no
+      command removes a tombstone. The one safe manual step deletes that
+      single point, and only while `list` shows the build `retiring` and
+      serving, with its data build alias and data collection present (S2
+      never ran, so the tombstone is the run's only write) and no publish or
+      disposal running. Never do it for a `retired` tombstone or one whose
+      build lost its data build alias. `KEY` is the full-access `api-key`
+      of the `<release>-apikey` Secret (never the read-only serving key), and
+      `$KC -n "$NS" port-forward svc/<qdrant> 16333:6333` runs in a second
+      terminal:
+
+      ```sh
+      ID=$(python3 -c 'import sys, uuid; print(uuid.uuid5(uuid.NAMESPACE_URL, "retirement-tombstone|" + sys.argv[1]))' <control>)
+      curl -fsS -X POST -H "api-key: $KEY" -H 'Content-Type: application/json' \
+        "http://127.0.0.1:16333/collections/<control>/points/delete?wait=true" -d "{\"points\":[\"$ID\"]}"
+      ```
+
+      `<control>` is the build's `__completions` collection from `list`.
+      Afterwards `list` shows the build `live` with no tombstone, its seal
+      verifies again (the seal predates the tombstone), and other disposals
+      are no longer refused with `E_RETIRING_PENDING`. The audit record
+      keeps the run's `started` line.
   - The tombstone (`record_type: retirement-tombstone`, one point at a
     deterministic id in the control collection) is the only resume evidence.
     A rerun of the same command after a stop at any point continues and
