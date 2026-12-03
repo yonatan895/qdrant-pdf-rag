@@ -1,4 +1,4 @@
-"""Operations CLI (issue #172): `mainframe-rag-ops health|search|answer`.
+"""Operations CLI: `mainframe-rag-ops health|search|answer`.
 
 Hermetic: the real httpx2 client talks to a loopback stdlib HTTP(S) server that
 replays scripted responses (healthy, empty, scoped, unauthorized, unavailable,

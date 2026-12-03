@@ -59,7 +59,7 @@ def test_vllm_tokenizer_calls_origin_root():
 
 def test_tokenize_auth_header_follows_the_reasoning_key():
     """A gateway-guarded /tokenize sees the reasoning leg's key; keyless
-    setups keep the pre-gateway shape (no header)."""
+    setups send no Authorization header."""
     keyless = {}
     VllmTokenizer(
         base_url="http://mock-llm:8000/v1", model="m", client=TokenizerPostFake(count=7, capture=keyless)
@@ -103,7 +103,7 @@ def test_failed_tokenize_downgrades_with_one_warning(fake, transient, caplog):
     client = fake()
     clock = _Clock()
     tok = VllmTokenizer(base_url="http://litellm:4000/v1", model="m", client=client, clock=clock)
-    assert tok.remote_confirmed is False  # nothing counted yet
+    assert tok.remote_confirmed is False
     with caplog.at_level(logging.WARNING, logger="agent.tokenizer"):
         first = tok.count_tokens("some text to count here")
         clock.now += TOKENIZE_RETRY_AFTER_S - 1
@@ -131,10 +131,8 @@ def test_failed_tokenize_downgrades_with_one_warning(fake, transient, caplog):
     httpx2.ConnectError("refused"),
 ], ids=["503", "502", "429", "408", "read-timeout", "connect-error"])
 def test_transient_failure_recovers_after_the_retry_window(failure, caplog):
-    """Issue #835: one transient failure no longer disables verified counting
-    for the life of the process. Inside the window the estimator answers with
-    no remote call; the first count after it probes, and a success restores
-    remote, confirmed counts for the counts that follow."""
+    """One transient failure does not disable verified counting for the life
+    of the process: a successful probe after the window restores it."""
     replies: list = [failure]
 
     def respond(request):
@@ -165,7 +163,7 @@ def test_transient_failure_recovers_after_the_retry_window(failure, caplog):
 
 
 def test_a_refused_count_opens_a_long_window_and_a_probe_after_it_resumes(caplog):
-    """#1214: a 401 is not evidence the endpoint is unserved. The estimator
+    """A 401 is not evidence the endpoint is unserved. The estimator
     carries the load for the long window, then one probe resumes remote
     counting: a rotated key must not cost the process its tokenizer."""
     calls = []
@@ -188,17 +186,14 @@ def test_a_refused_count_opens_a_long_window_and_a_probe_after_it_resumes(caplog
         assert tok._pinned is False
         assert tok.remote_confirmed is False
         assert len(calls) == 1
-        # Inside the long window the estimator serves, without traffic.
         clock.now += TOKENIZE_REFUSED_RETRY_AFTER_S - 1
         assert tok.count_messages([message]) == estimate
         assert len(calls) == 1
-        # After the window one probe is allowed, exactly like the short one.
         clock.now += 1
         assert tok.count_messages([message]) == 41
         assert tok.remote_confirmed is True
         assert len(calls) == 2
-        # And remote counting stays resumed: no window left, the next
-        # count goes to the endpoint as a normal call, not as a probe.
+        # No window left: the next count is a normal call, not a probe.
         assert tok.count_messages([message]) == 41
         assert tok._retry_at is None
         assert len(calls) == 3
@@ -209,7 +204,7 @@ def test_a_refused_count_opens_a_long_window_and_a_probe_after_it_resumes(caplog
 
 
 def test_a_refused_400_does_not_pin_the_estimator_for_the_process():
-    """#1214: one unusual payload must not disable remote counting for the
+    """One unusual payload must not disable remote counting for the
     life of the process: every long window ends with another probe."""
     calls = []
 
@@ -225,7 +220,7 @@ def test_a_refused_400_does_not_pin_the_estimator_for_the_process():
         assert tok.count_messages([message]) == estimate
         assert len(calls) == 1
         for _ in range(3):
-            for _ in range(4):  # inside the window: estimator only
+            for _ in range(4):
                 assert tok.count_messages([message]) == estimate
             clock.now += TOKENIZE_REFUSED_RETRY_AFTER_S
             # The window expires: one probe, refused again, window reopened.
@@ -235,7 +230,7 @@ def test_a_refused_400_does_not_pin_the_estimator_for_the_process():
 
 
 def test_a_late_success_that_was_not_the_probe_keeps_the_window():
-    """#1214: a count whose request was already in flight when a refusal
+    """A count whose request was already in flight when a refusal
     opened the window may keep its own result, but it must not clear that
     window: the next probe stays reserved for after the window passes."""
     calls = []
@@ -283,8 +278,6 @@ def test_a_late_success_that_was_not_the_probe_keeps_the_window():
 
 
 def test_failed_probe_reopens_the_window_without_extra_calls():
-    """An outage that outlives the window costs one probe per window, never
-    one call per count."""
     calls = []
 
     def respond(request):
@@ -316,7 +309,7 @@ def test_confirmation_belongs_to_the_counting_thread():
     with httpx2.Client(transport=httpx2.MockTransport(respond)) as client:
         tok = VllmTokenizer("http://synthetic/v1", "reasoning", client=client, clock=clock)
         tok.count_tokens("synthetic text")  # fails, opens the window
-        tok.count_tokens("synthetic text")  # estimator inside the window
+        tok.count_tokens("synthetic text")
         assert tok.remote_confirmed is False
         clock.now += TOKENIZE_RETRY_AFTER_S
         other: dict = {}
@@ -398,7 +391,7 @@ def test_build_tokenizer_dispatch():
     s_vllm = Settings(
         llm_base_url="http://localhost:8000/v1",
         llm_model_reasoning="mock-model",
-        llm_token_count_source="tokenize",  # the default before #1274
+        llm_token_count_source="tokenize",
         _env_file=None,
     )
     assert isinstance(build_tokenizer(s_vllm), VllmTokenizer)
@@ -489,7 +482,7 @@ def test_effort_specific_count_failure_still_pins_unverified_estimation():
 
 
 @pytest.mark.parametrize(("transport", "extra", "effort", "expected"), [
-    # Default transport, nothing configured: the pre-#1193 count arguments.
+    # Default transport, nothing configured: effort plus the implied thinking flag.
     ("top_level", {}, "low", {"reasoning_effort": "low", "enable_thinking": True}),
     ("top_level", {}, None, None),
     # A configured template argument is sent with the generation, so it is
@@ -509,7 +502,7 @@ def test_effort_specific_count_failure_still_pins_unverified_estimation():
     ("none", {"top_k": 20}, "high", None),
 ])
 def test_chat_token_count_renders_the_generations_template_arguments(transport, extra, effort, expected):
-    """Issue #1193: the count and the generation come from one ModelRequestArgs,
+    """The count and the generation come from one ModelRequestArgs,
     so the generation's own chat_template_kwargs is the independent oracle."""
     from mainframe_rag.agent.answer import _chat_body
 
@@ -532,10 +525,8 @@ def test_chat_token_count_renders_the_generations_template_arguments(transport, 
         assert generation.get("reasoning_effort") == effort
 
 
-# ---------------------------------------------------------------------------
-# Completion-usage counts (issue #1266): a gateway without /tokenize still
+# Completion-usage counts: a gateway without /tokenize still
 # reports `usage.prompt_tokens` for a 1-token chat completion.
-# ---------------------------------------------------------------------------
 
 _COUNT_SETTINGS = {"llm_base_url": "http://synthetic/v1", "llm_model_reasoning": "reasoning"}
 
@@ -628,8 +619,6 @@ def test_unusable_completion_usage_pins_the_estimator(reply, caplog):
     httpx2.ReadTimeout("slow"), httpx2.ConnectError("refused"),
 ], ids=["503", "429", "408", "read-timeout", "connect-error"])
 def test_transient_completion_count_failure_recovers_after_the_window(failure, caplog):
-    """#835 semantics: the estimator answers inside the window, one probe
-    after it, and a success restores confirmed counts."""
     replies = [failure]
     clock = _Clock()
     counter, calls, client = _usage_counter(
@@ -652,9 +641,8 @@ def test_transient_completion_count_failure_recovers_after_the_window(failure, c
 
 @pytest.mark.parametrize("status", [400, 401, 403, 422])
 def test_refused_completion_count_opens_the_long_window(status):
-    """#1214 + #1296 semantics: auth/policy and non-window 4xx refusals (a
-    bare 400 with no context-window error) are not a missing route: the long
-    window, then one probe."""
+    """Auth/policy refusals and a 4xx without a context-window error are not a
+    missing route: the long window, then one probe."""
     replies = [httpx2.Response(status)]
     clock = _Clock()
     counter, calls, client = _usage_counter(
@@ -679,7 +667,7 @@ def test_refused_completion_count_opens_the_long_window(status):
 @pytest.mark.parametrize("effort", ["low", "xhigh", None])
 @pytest.mark.parametrize("temperature", [0.2, 0.9])
 def test_completion_count_body_is_the_generation_body_without_its_limits(transport, extra, effort, temperature):
-    """The count body is the generation's request (#1193 transport rules,
+    """The count body is the generation's request (its transport rules,
     written out here independently of the builder) with `max_tokens: 1` and
     no streaming flags. The end-to-end owner of "counted == sent" is
     test_answer_core::test_completion_usage_count_body_equals_the_sent_body."""
@@ -712,7 +700,7 @@ def test_completion_count_without_a_request_temperature_sends_the_configured_one
     assert json.loads(calls[0].content)["temperature"] == 0.7
 
 
-# Source selection (#1266). The default is auto since #1274 (was tokenize, the pre-#1266 behaviour).
+# Source selection. The default is auto.
 
 def _routes(tokenize, completion):
     """Mock gateway: /tokenize and /v1/chat/completions answer as told."""
@@ -739,9 +727,8 @@ def test_build_tokenizer_selects_the_configured_source_without_traffic(source, e
 
 
 def test_default_source_is_auto_with_estimator_fallback():
-    """Issue #1274: the default source is `auto` (was `tokenize`): the
-    default build runs auto's startup check, exactly as an explicit `auto`
-    does; without a reasoning model every source is the estimator."""
+    """The default build runs auto's startup check exactly as an explicit
+    `auto` does; without a reasoning model every source is the estimator."""
     from mainframe_rag.agent.tokenizer import AutoTokenizer
 
     assert Settings(_env_file=None).llm_token_count_source == "auto"
@@ -760,9 +747,8 @@ def test_default_source_is_auto_with_estimator_fallback():
 
 
 def test_explicit_tokenize_source_sends_what_the_old_default_sent():
-    """Issue #1274: LLM_TOKEN_COUNT_SOURCE=tokenize restores the behaviour
-    before the default flip: no startup traffic, /tokenize per count, the
-    estimator (and no completion) while it is not served."""
+    """LLM_TOKEN_COUNT_SOURCE=tokenize: no startup traffic, /tokenize per
+    count, the estimator (and no completion) while it is not served."""
     for reply, expected in ((httpx2.Response(200, json={"count": 9}), 9), (httpx2.Response(404), None)):
         calls, client = _routes(reply, _usage_reply(9))
         with client:
@@ -778,13 +764,10 @@ def test_explicit_tokenize_source_sends_what_the_old_default_sent():
 # (startup /tokenize, startup completion, startup paths, the path a request
 # thread's count then takes, whether that count is confirmed)
 _AUTO_CASES = {
-    # /tokenize served: it counts, no completion is ever sent.
     "tokenize-served": (httpx2.Response(200, json={"count": 9}), _usage_reply(),
                         ["/tokenize"], "/tokenize", True),
-    # /tokenize not served, completion usage confirmed at startup.
     "usage-confirmed": (httpx2.Response(404), _usage_reply(), ["/tokenize", "/v1/chat/completions"],
                         "/v1/chat/completions", True),
-    # Neither: the estimator, without further traffic.
     "neither": (httpx2.Response(404), httpx2.Response(200, json={"usage": {}}),
                 ["/tokenize", "/v1/chat/completions"], None, False),
     # /tokenize unreachable right now (transient): its retry window, the
@@ -813,7 +796,7 @@ def test_auto_source_startup_check(case, caplog):
 
 
 def test_auto_moves_to_usage_when_tokenize_turns_out_unserved_after_startup():
-    """Review S1 (#1266): the gateway is down at startup (/tokenize transient),
+    """The gateway is down at startup (/tokenize transient),
     then answers 404 for /tokenize. The next probe pins /tokenize and `auto`
     must move on to the completion count instead of estimating for life."""
     clock = _Clock()
@@ -836,7 +819,6 @@ def test_auto_moves_to_usage_when_tokenize_turns_out_unserved_after_startup():
         assert calls == ["/tokenize"]
         assert tok.count_messages(messages) == FallbackTokenizer().count_messages(messages)
         clock.now += TOKENIZE_RETRY_AFTER_S + 1
-        # The probe finds /tokenize not served: the same count moves on.
         assert tok.count_messages(messages) == 88 and tok.remote_confirmed
         assert tok.count_messages(messages) == 88 and tok.remote_confirmed
     assert calls == ["/tokenize", "/tokenize", "/v1/chat/completions", "/v1/chat/completions"]
@@ -872,11 +854,9 @@ def test_auto_selected_usage_counter_counts_on_a_request_thread():
     assert calls == ["/tokenize", "/v1/chat/completions", "/v1/chat/completions"]
 
 
-# ---------------------------------------------------------------------------
-# Over-window HTTP 400 on CompletionUsageTokenizer (#1296): must signal
-# over-window without opening the replica-wide 600 s refusal cooldown, while
-# auth/policy and non-window 4xx refusals retain the #1214 cooldown.
-# ---------------------------------------------------------------------------
+# Over-window HTTP 400 on CompletionUsageTokenizer signals over-window without
+# opening the replica-wide 600 s refusal cooldown; auth/policy and non-window
+# 4xx refusals keep that cooldown.
 
 _OVER_WINDOW_400_BODIES = {
     "vllm-context-len": {
@@ -923,11 +903,8 @@ _OVER_WINDOW_400_BODIES = {
 @pytest.mark.parametrize("shape", list(_OVER_WINDOW_400_BODIES))
 @pytest.mark.parametrize("source", ["completion_usage", "auto"])
 def test_completion_usage_over_window_400_does_not_open_cooldown(shape, source, caplog):
-    """#1296: an over-window HTTP 400 from /chat/completions raises
-    PromptWindowExceededError without starting the 600 s cooldown, leaves
-    remote_confirmed False (clearing any prior confirmation on the thread),
-    never leaks upstream body text, and lets the very next ordinary count
-    succeed remotely with zero clock advance."""
+    """The over-window count clears this thread's prior confirmation and leaks
+    no upstream text; the next ordinary count confirms with no clock advance."""
     from mainframe_rag.agent.tokenizer import PromptWindowExceededError
 
     clock = _Clock()
@@ -954,17 +931,13 @@ def test_completion_usage_over_window_400_does_not_open_cooldown(shape, source, 
         caplog.at_level(logging.INFO, logger="agent.tokenizer"),
     ):
         tok = build_tokenizer(settings, client, clock=clock)
-        # First establish a confirmed remote count on this thread.
         assert tok.count_messages([ChatMessage(role="user", content="ordinary-1")]) == 88
         assert tok.remote_confirmed is True
-        # Now send an over-window prompt: must raise, NOT fall back or poison cooldown.
         with pytest.raises(PromptWindowExceededError) as exc_info:
             tok.count_messages([ChatMessage(role="user", content="OVERSIZED prompt")])
         assert oversized_seen[0] is True
         assert "UPSTREAM-SECRET-TOKEN" not in str(exc_info.value)
         assert tok.remote_confirmed is False
-        # Zero clock advance: the immediately following ordinary request STILL
-        # counts remotely and confirms the budget.
         assert tok.count_messages([ChatMessage(role="user", content="ordinary-2")]) == 88
         assert tok.remote_confirmed is True
     assert all("UPSTREAM-SECRET-TOKEN" not in r.getMessage() for r in caplog.records)
@@ -992,8 +965,8 @@ def test_completion_usage_over_window_400_does_not_open_cooldown(shape, source, 
     ],
 )
 def test_non_window_4xx_and_auth_refusals_keep_600s_cooldown(reply):
-    """#1214 + #1296: 401/403 (regardless of body) and non-window 400/422
-    refusals still open the 600 s cooldown and fall back to the estimator."""
+    """401/403 (any body) and non-window 400/422 refusals open the 600 s
+    cooldown and fall back to the estimator."""
     replies = [reply]
     clock = _Clock()
     counter, calls, client = _usage_counter(
@@ -1004,11 +977,9 @@ def test_non_window_4xx_and_auth_refusals_keep_600s_cooldown(reply):
         assert counter.count_messages(messages) == FallbackTokenizer().count_messages(messages)
         assert counter.remote_confirmed is False
         assert counter._pinned is False
-        # Inside 600 s cooldown: no remote call.
         clock.now += TOKENIZE_REFUSED_RETRY_AFTER_S - 1
         assert counter.count_messages(messages) == FallbackTokenizer().count_messages(messages)
         assert len(calls) == 1
-        # After 600 s: one probe resumes remote counting.
         clock.now += 1
         assert counter.count_messages(messages) == 55
         assert counter.remote_confirmed is True
@@ -1035,7 +1006,6 @@ def test_over_window_400_on_probe_clears_expired_cooldown_for_trimmed_retry():
         with pytest.raises(PromptWindowExceededError):
             counter.count_messages(messages)
         assert counter.remote_confirmed is False
-        # Immediately retry trimmed prompt with zero clock advance: must hit server!
         assert counter.count_messages(messages) == 73
         assert counter.remote_confirmed is True
     assert len(calls) == 3

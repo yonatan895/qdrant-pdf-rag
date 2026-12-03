@@ -17,13 +17,13 @@ bundles/
 dist/
 build/
 output/
-# throwaway local-cluster working files (§4.7 kind configs, overrides)
+# throwaway local-cluster working files (docs/install_and_ops.md §4.7 kind configs, overrides)
 scratch/
 evals/runs/*.jsonl
 # generated review runtime manifest (CI writes it to $RUNNER_TEMP)
 candidate-manifest.json
 
-# --- Task runner (pinned host tool, issue #402; never track binaries/caches) ---
+# --- Task runner (pinned host tool; never track binaries/caches) ---
 .task/
 .tools/
 
@@ -45,7 +45,7 @@ coverage.xml
 .env
 *.env
 !airgap.env.example
-# Issue #360 production collection policy preset (non-secret, checked in)
+# Production collection policy preset (non-secret, checked in)
 !scripts/airgap/collection-policy.env
 *-secret.yaml
 secrets/
@@ -60,10 +60,10 @@ package-lock.json
 .idea/
 .DS_Store
 
-# --- Independent release set (#367): SME-authored, kept outside git like the corpora ---
+# --- Independent release set: SME-authored, kept outside git like the corpora ---
 release_set.jsonl
 
-# --- Sphinx API reference (issue #889): generated stubs and local output ---
+# --- Sphinx API reference: generated stubs and local output ---
 site-src/reference/api/
 site-src/reference/_build/
 site/reference/

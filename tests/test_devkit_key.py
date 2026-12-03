@@ -1,4 +1,4 @@
-"""Dev kit key, pin and factory contracts (#1118, ADR-0009 §8)."""
+"""Dev kit key, pin and factory contracts (ADR-0009 §8)."""
 from __future__ import annotations
 
 import hashlib
@@ -86,7 +86,7 @@ def test_every_image_input_change_changes_the_key(tmp_path, change):
 
 
 def test_every_build_script_the_recipe_runs_is_a_key_input():
-    """A script whose output lands in the image must change the key (maintainer decision, #1145)."""
+    """A script whose output lands in the image must change the key."""
     recipe = (REPO / "images/Containerfile.devkit").read_text()
     mounted_files = {s for s in re.findall(r"--mount=type=bind,source=([^,\s]+)", recipe)
                      if (REPO / s).is_file()}
@@ -187,7 +187,7 @@ def test_check_names_the_one_step_fix_for_a_stale_pin(tmp_path, capsys):
 
 @pytest.mark.parametrize("fresh", [True, False], ids=["current-key", "stale-key"])
 def test_a_pending_digest_is_refused_with_the_one_step_fix(tmp_path, capsys, fresh):
-    # Pinning is one step: PENDING is no longer a committed state, whatever the key.
+    # Pinning is one step: PENDING is never a committed state, whatever the key.
     root = _tree(tmp_path)
     recorded = devkit_key.key(root) if fresh else "a" * 64
     (root / devkit_key.PIN).write_text(f"key: {recorded}\ndigest: sha256:PENDING\n")
@@ -200,7 +200,7 @@ def test_a_pending_digest_is_refused_with_the_one_step_fix(tmp_path, capsys, fre
 
 
 def test_committed_pin_is_well_formed_but_its_freshness_is_not_a_unit_gate():
-    """D-8: a stale pin is refused by kit packing and the release gate, not by unit CI."""
+    """A stale pin is refused by kit packing and the release gate, not by unit CI."""
     key, digest = devkit_key.read_pin(REPO)
     assert re.fullmatch(r"[0-9a-f]{64}", key) and re.fullmatch(r"sha256:[0-9a-f]{64}", digest)
     assert re.fullmatch(r"[0-9a-f]{64}", devkit_key.key(REPO))
@@ -290,11 +290,8 @@ def test_factory_least_permissions_pinned_actions_and_buildkit():
 
 
 def test_transport_proof_packs_a_kit_input_change_before_its_pin_pr(tmp_path):
-    """devkit-proof's runner-local pin must pass pack.sh's check while the committed key is stale.
-
-    One-step pinning merges a kit-input change with the old key, so the proof's synthetic
-    pin takes the checkout's own key as well as the synthetic digest (PR #1181 linux job).
-    """
+    """One-step pinning merges a kit-input change with the old key, so devkit-proof's
+    synthetic pin takes the checkout's own key to pass pack.sh's check."""
     document = yaml.safe_load((REPO / ".github/workflows/devkit-proof.yml").read_text())
     step = next(step["run"] for step in document["jobs"]["linux"]["steps"]
                 if step.get("name") == "Pack a synthetic kit with the real pack.sh")

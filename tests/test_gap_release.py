@@ -1,9 +1,8 @@
-"""Comprehensive tests for Increment 1 of the F6 gap release pipeline
-(GH#1207 Rev 2 D1–D12, ADR-0009 §5):
+"""Tests for the gap release pipeline (ADR-0009 §5):
   - scripts/gap/release.py & scripts/gap/release.sh
   - end-to-end classify -> pack -> external Vault sign -> assemble -> verify -> bootstrap.sh
-  - write-once crash recovery, two-fetch repo.bundle content identity (D10)
-  - every D2/D3/D4/D6/D7/D10 refusal + next ordinary run after refusal
+  - write-once crash recovery, two-fetch repo.bundle content identity
+  - every refusal + next ordinary run after refusal
 """
 from __future__ import annotations
 
@@ -174,7 +173,6 @@ def _build_fixture(
     _git(remote, "commit", "-m", "Upstream release 1")
     base_sha = _git(remote, "rev-parse", "HEAD").stdout.strip()
 
-    # Build verified base upstream bundle directory + tarball.
     base_dir = tmp_path / "base-bundle-dir"
     base_dir.mkdir()
     shutil.copy(remote / "scripts/airgap/bootstrap.sh", base_dir / "bootstrap.sh")
@@ -303,7 +301,7 @@ def _build_fixture(
 
 
 def _sign_external_vault_style(sums_path: Path, gap_priv: Path, out_sig: Path) -> None:
-    """Simulate workstation Vault transit signing + vault:v1:<b64> conversion (D3)."""
+    """Simulate workstation Vault transit signing + vault:v1:<b64> conversion."""
     digest = hashlib.sha256(sums_path.read_bytes()).digest()
     raw_sig = subprocess.run(
         [
@@ -359,7 +357,7 @@ def test_full_end_to_end_classify_pack_vault_sign_assemble_verify_and_bootstrap(
     assert packed["gap_base"] == base_sha
     assert packed["gap_issue"] == "GL#42"
     assert not (work_dir / "scratch").exists()
-    # D7: reference-docs.tar.gz copied unchanged from base
+    # reference-docs.tar.gz is copied unchanged from base
     assert (work_dir / "out" / "reference-docs.tar.gz").read_bytes() == (
         Path(fx["base_dir"]) / "reference-docs.tar.gz"
     ).read_bytes()
@@ -437,7 +435,6 @@ def test_crash_recovery_rerun_converges_to_identical_release_identity(tmp_path: 
 def test_two_separate_packs_with_different_repo_bundle_bytes_both_pass_verify(
     tmp_path: Path, keypairs: dict[str, Path]
 ):
-    """D10: repo.bundle is verified by content identity, not byte equality across packs."""
     fx = _build_fixture(tmp_path, keypairs)
     base_tar = Path(fx["base_tar"])
     merge_sha = str(fx["merge_sha"])
@@ -457,7 +454,7 @@ def test_two_separate_packs_with_different_repo_bundle_bytes_both_pass_verify(
             session_dir=Path(fx["session_dir"]),
         )
         if idx == 2:
-            # Force a different valid pack encoding (compression level 0) for the exact same commit history!
+            # A different valid pack encoding (compression level 0) of the same commit history.
             alt_bare = tmp_path / "alt-bare.git"
             alt_bare.mkdir()
             _git(alt_bare, "init", "--bare", "-q")
@@ -465,7 +462,6 @@ def test_two_separate_packs_with_different_repo_bundle_bytes_both_pass_verify(
             _git(alt_bare, "update-ref", "HEAD", merge_sha)
             _git(alt_bare, "update-ref", "-d", "refs/heads/_p")
             _git(alt_bare, "-c", "pack.compression=0", "bundle", "create", str(work_dir / "out" / "repo.bundle"), "HEAD")
-            # Recompute SHA256SUMS and request.txt for this second pack
             members = release._expected_members(merge_sha, ())
             sums_bytes = release._format_sha256sums(work_dir / "out", members)
             (work_dir / "out" / "SHA256SUMS").write_bytes(sums_bytes)
@@ -507,23 +503,19 @@ def test_pack_refuses_bastion_session_credentials_and_succeeds_once_cleared(tmp_
     priv_dir = session_dir / "private"
     priv_dir.mkdir(parents=True)
 
-    # kubeconfig present -> refused
     (priv_dir / "kubeconfig").write_text("apiVersion: v1\n", encoding="utf-8")
     with pytest.raises(release.ReleaseStop, match="kubeconfig"):
         release.check_pack_session(session_dir, env={})
     (priv_dir / "kubeconfig").unlink()
 
-    # auth.json present -> refused
     (priv_dir / "auth.json").write_text("{}\n", encoding="utf-8")
     with pytest.raises(release.ReleaseStop, match="auth.json"):
         release.check_pack_session(session_dir, env={})
     (priv_dir / "auth.json").unlink()
 
-    # SNEAKERNET_SIGNING_KEY set -> refused
     with pytest.raises(release.ReleaseStop, match="never holds a signing key"):
         release.check_pack_session(session_dir, env={"SNEAKERNET_SIGNING_KEY": "/tmp/key.pem"})
 
-    # Clean session succeeds
     release.check_pack_session(session_dir, env={})
 
 
@@ -547,22 +539,19 @@ def test_tag_binding_merge_commit_allowlist_and_ledger_refusals(tmp_path: Path, 
             session_dir=session_dir,
         )
 
-    # 1. Lightweight tag refused
     _git(remote, "tag", "gap-light", merge_sha)
     with pytest.raises(release.ReleaseStop, match="annotated tag"):
         _pack("gap-light", tmp_path / "w-light")
 
-    # 2. Annotated tag without Gap-Release: GL#<n> refused
     _git(remote, "tag", "-a", "gap-no-issue", "-m", "missing trailer", merge_sha)
     with pytest.raises(release.ReleaseStop, match="Gap-Release: GL#"):
         _pack("gap-no-issue", tmp_path / "w-no-issue")
 
-    # 3. Interior branch commit (not on origin/main first-parent chain) refused
+    # An interior branch commit (not on the origin/main first-parent chain) is refused.
     _git(remote, "tag", "-a", "gap-interior", "-m", "Gap-Release: GL#42", patch_sha)
     with pytest.raises(release.ReleaseStop, match="first-parent chain"):
         _pack("gap-interior", tmp_path / "w-interior")
 
-    # 4. Non-merge direct commit on main refused (D4)
     (remote / "gap/README.md").write_text("# Direct edit\n", encoding="utf-8")
     _git(remote, "add", "gap/README.md")
     _git(remote, "commit", "-m", "Direct non-merge commit on main")
@@ -571,7 +560,6 @@ def test_tag_binding_merge_commit_allowlist_and_ledger_refusals(tmp_path: Path, 
     with pytest.raises(release.ReleaseStop, match="not a merge commit"):
         _pack("gap-non-merge", tmp_path / "w-non-merge")
 
-    # 5. Disallowed path (requirements.lock.txt) refused with exact fixed D2 refusal
     _git(remote, "checkout", "-b", "feat/bad-lock")
     (remote / "requirements.lock.txt").write_text("pkg==2.0\n", encoding="utf-8")
     _git(remote, "add", "requirements.lock.txt")
@@ -584,9 +572,9 @@ def test_tag_binding_merge_commit_allowlist_and_ledger_refusals(tmp_path: Path, 
         _pack("gap-bad-lock", tmp_path / "w-bad-lock")
     assert str(exc.value) == allowlist.REFUSAL_MESSAGE
 
-    # 6. Revert bad lock, add src/ change: the change needs layer replacement, and these
-    #    base app archives (one layer, no COPY src/ step) are not factory-shaped, so the
-    #    layer tool refuses them before anything is written.
+    # A src/ change needs layer replacement, and these base app archives (one layer,
+    # no COPY src/ step) are not factory-shaped, so the layer tool refuses them before
+    # anything is written.
     _git(remote, "reset", "--hard", merge_sha)
     _git(remote, "checkout", "-b", "feat/src-change")
     (remote / "src/app.py").write_text("X = 2\n", encoding="utf-8")
@@ -605,7 +593,7 @@ def test_tag_binding_merge_commit_allowlist_and_ledger_refusals(tmp_path: Path, 
         _pack("gap-src", tmp_path / "w-src")
     assert not (tmp_path / "w-src" / "out").exists()
 
-    # 7. Unledgered upstream-owned change (docs/deploy.md without gap/patches.md entry) refused
+    # An unledgered upstream-owned change (no gap/patches.md entry) is refused.
     _git(remote, "reset", "--hard", merge_sha)
     _git(remote, "checkout", "-b", "feat/unledgered")
     (remote / "docs/deploy.md").write_text("# Deploy\nchanged\n", encoding="utf-8")
@@ -618,13 +606,13 @@ def test_tag_binding_merge_commit_allowlist_and_ledger_refusals(tmp_path: Path, 
     with pytest.raises(release.ReleaseStop, match="gap/patches.md"):
         _pack("gap-unled", tmp_path / "w-unled")
 
-    # 8. Next ordinary pack of valid tag gap-release-1 succeeds cleanly
+    # The next ordinary pack of the valid tag succeeds.
     _git(remote, "reset", "--hard", merge_sha)
     ok = _pack("gap-release-1", tmp_path / "w-ok")
     assert ok["sha"] == merge_sha
 
-    # 9. A tag really moved on the remote (to another merge on main) is refused
-    #    in the work directory that pinned the first sha.
+    # A tag moved on the remote (to another merge on main) is refused in the work
+    # directory that pinned the first sha.
     _git(remote, "checkout", "-b", "feat/site-note")
     (remote / "gap/README.md").write_text("# Gap fork\nsite note\n", encoding="utf-8")
     _git(remote, "add", "gap/README.md")
@@ -637,12 +625,12 @@ def test_tag_binding_merge_commit_allowlist_and_ledger_refusals(tmp_path: Path, 
         _pack("gap-release-1", tmp_path / "w-ok")
     assert (tmp_path / "w-ok" / "request.txt").read_text().count(f"sha={merge_sha}") == 1
 
-    # 10. A work directory belongs to one tag.
+    # A work directory belongs to one tag.
     _git(remote, "tag", "-a", "gap-release-2", "-m", "Gap release 2\n\nGap-Release: GL#47", moved_sha)
     with pytest.raises(release.ReleaseStop, match="one work directory per tag"):
         _pack("gap-release-2", tmp_path / "w-ok")
 
-    # 11. The next ordinary pack, in a fresh work directory, packs the commit the tag names now.
+    # The next ordinary pack, in a fresh work directory, packs the commit the tag names now.
     assert _pack("gap-release-1", tmp_path / "w-moved")["sha"] == moved_sha
     assert _pack("gap-release-2", tmp_path / "w-two")["sha"] == moved_sha
 
@@ -697,26 +685,22 @@ def test_verify_tamper_and_bundle_identity_refusals(tmp_path: Path, keypairs: di
         upstream_pub=keypairs["up_pub"], gap_pub=keypairs["gap_pub"], repo_root=REPO,
     )["sha"] == merge_sha
 
-    # 1. PSS signature refused
     d_pss = _clone_out("tamper-pss")
     _resign_dir(d_pss, pss=True)
     with pytest.raises(release.ReleaseStop, match="PSS padding"):
         release.cmd_verify(bundle=d_pss, base_bundle=base_tar, upstream_pub=keypairs["up_pub"], gap_pub=keypairs["gap_pub"], repo_root=REPO)
 
-    # 2. Signed by upstream key refused
     d_up = _clone_out("tamper-up-key")
     _resign_dir(d_up, key=keypairs["up_priv"])
     with pytest.raises(release.ReleaseStop, match="verification failed"):
         release.cmd_verify(bundle=d_up, base_bundle=base_tar, upstream_pub=keypairs["up_pub"], gap_pub=keypairs["gap_pub"], repo_root=REPO)
 
-    # 3. Changed copied member (reference-docs.tar.gz) refused
     d_ref = _clone_out("tamper-refdocs")
     (d_ref / "reference-docs.tar.gz").write_bytes(b"tampered-docs")
     _resign_dir(d_ref)
     with pytest.raises(release.ReleaseStop, match="reference-docs.tar.gz differs from verified base"):
         release.cmd_verify(bundle=d_ref, base_bundle=base_tar, upstream_pub=keypairs["up_pub"], gap_pub=keypairs["gap_pub"], repo_root=REPO)
 
-    # 4. Wrong gap_tree refused
     d_tree = _clone_out("tamper-tree")
     m = (d_tree / "MANIFEST.txt").read_text()
     old_tree = next(line.split(": ")[1] for line in m.splitlines() if line.startswith("gap_tree: "))
@@ -725,14 +709,13 @@ def test_verify_tamper_and_bundle_identity_refusals(tmp_path: Path, keypairs: di
     with pytest.raises(release.ReleaseStop, match="gap_tree"):
         release.cmd_verify(bundle=d_tree, base_bundle=base_tar, upstream_pub=keypairs["up_pub"], gap_pub=keypairs["gap_pub"], repo_root=REPO)
 
-    # 5. repo.bundle with an extra ref refused
     d_extra_ref = _clone_out("tamper-extra-ref")
     _git(Path(fx["remote"]), "bundle", "create", str(d_extra_ref / "repo.bundle"), "HEAD", "--all")
     _resign_dir(d_extra_ref)
     with pytest.raises(release.ReleaseStop, match="only HEAD"):
         release.cmd_verify(bundle=d_extra_ref, base_bundle=base_tar, upstream_pub=keypairs["up_pub"], gap_pub=keypairs["gap_pub"], repo_root=REPO)
 
-    # 5b. A gap MANIFEST missing one gap field is refused even when signed.
+    # A gap MANIFEST missing one gap field is refused even when signed.
     d_field = _clone_out("tamper-missing-field")
     m = (d_field / "MANIFEST.txt").read_text()
     (d_field / "MANIFEST.txt").write_text("".join(
@@ -741,12 +724,12 @@ def test_verify_tamper_and_bundle_identity_refusals(tmp_path: Path, keypairs: di
     with pytest.raises(release.ReleaseStop, match="missing or duplicates gap_issue"):
         release.cmd_verify(bundle=d_field, base_bundle=base_tar, upstream_pub=keypairs["up_pub"], gap_pub=keypairs["gap_pub"], repo_root=REPO)
 
-    # 5c. An upstream bundle offered as the gap candidate is refused: it does not
-    #     verify with the gap anchor (its key is the upstream one).
+    # An upstream bundle offered as the gap candidate is refused: it does not
+    # verify with the gap anchor (its key is the upstream one).
     with pytest.raises(release.ReleaseStop, match="does not match the release trust anchor for origin: gap"):
         release.cmd_verify(bundle=base_tar, base_bundle=base_tar, upstream_pub=keypairs["up_pub"], gap_pub=keypairs["gap_pub"], repo_root=REPO)
 
-    # 6. repo.bundle with a smuggled unreachable object refused
+    # A repo.bundle with a smuggled unreachable object is refused.
     d_unreach = _clone_out("tamper-unreachable")
     smuggle = tmp_path / "smuggle.git"
     smuggle.mkdir()
@@ -789,7 +772,6 @@ def test_inconsistent_oci_archive_is_refused(tmp_path: Path):
 
 def test_release_sh_cli_contracts(tmp_path: Path, keypairs: dict[str, Path]):
     """CLI contracts for scripts/gap/release.sh: bastion never signs, unverified checkout refused."""
-    # 1. `release.sh sign` is explicitly refused (bastion never signs, D3)
     proc_sign = subprocess.run(
         ["sh", str(REPO / "scripts/gap/release.sh"), "sign"],
         capture_output=True,
@@ -799,7 +781,7 @@ def test_release_sh_cli_contracts(tmp_path: Path, keypairs: dict[str, Path]):
     assert proc_sign.returncode == 1
     assert "STOP: signing never runs in the bastion" in proc_sign.stderr
 
-    # 2. `release.sh verify` refuses an unverified checkout without CI_REHEARSAL opt-out
+    # `release.sh verify` refuses an unverified checkout without CI_REHEARSAL opt-out
     fx = _build_fixture(tmp_path, keypairs)
     env = {
         "PATH": os.environ["PATH"],
@@ -821,7 +803,7 @@ def test_release_sh_cli_contracts(tmp_path: Path, keypairs: dict[str, Path]):
     assert proc_unver.returncode == 1
     assert "executing workspace is not a verified signed release" in proc_unver.stderr
 
-    # 3. `release.sh classify` works via python3 -I
+    # `release.sh classify` works via python3 -I.
     proc_cls = subprocess.run(
         [
             "sh", str(REPO / "scripts/gap/release.sh"), "classify",
@@ -840,9 +822,9 @@ def test_release_sh_cli_contracts(tmp_path: Path, keypairs: dict[str, Path]):
 
 
 def test_one_release_identity_per_tag_refuses_a_second_signed_bundle(tmp_path: Path, keypairs: dict[str, Path]):
-    """Rev 2 §3e write-once: once a tag's SHA256SUMS is signed, a different
+    """Write-once: once a tag's SHA256SUMS is signed, a different
     SHA256SUMS for that tag (here a second, differently encoded repo.bundle of
-    the same commit, B3) is refused; the signed release stays assemblable."""
+    the same commit) is refused; the signed release stays assemblable."""
     fx = _build_fixture(tmp_path, keypairs)
     merge_sha = str(fx["merge_sha"])
     work_dir = tmp_path / "work"
@@ -894,7 +876,7 @@ def test_one_release_identity_per_tag_refuses_a_second_signed_bundle(tmp_path: P
 def test_vendored_subchart_in_candidate_is_refused_by_pack_and_by_verify(
     tmp_path: Path, keypairs: dict[str, Path], monkeypatch: pytest.MonkeyPatch
 ):
-    """M1: a ledgered .tgz under charts/mainframe-rag/charts/ is refused by pack,
+    """A ledgered .tgz under charts/mainframe-rag/charts/ is refused by pack,
     and verify refuses a signed bundle whose repo.bundle carries one."""
     fx = _build_fixture(tmp_path, keypairs)
     remote = Path(fx["remote"])
@@ -970,7 +952,7 @@ def _installed_release(root: Path, up_priv: Path) -> Path:
 
 
 def test_release_sh_verify_runs_from_a_verified_installed_release_only(tmp_path: Path, keypairs: dict[str, Path]):
-    """Rev 2 §3e step 1 (I9): release.sh runs the release guard on its own
+    """release.sh runs the release guard on its own
     workspace first, from any working directory; an edited installed release
     is refused before release.py runs, and the restored one verifies again."""
     fx = _build_fixture(tmp_path, keypairs)
@@ -1011,7 +993,7 @@ def test_release_sh_verify_runs_from_a_verified_installed_release_only(tmp_path:
     assert verify().returncode == 0
 
 
-# --- rehearse-check (Rev 2 §3h, D6): the target the deploy will use ----------
+# --- rehearse-check: the target the deploy will use ----------
 #
 # Each workspace is a bare tree holding a copy of the shipped common.sh and an
 # untracked airgap.env, so the check resolves NAMESPACE, INTERNAL_REGISTRY, KC
@@ -1146,7 +1128,7 @@ def test_rehearse_check_ready_reports_the_effective_target(sites: RehearsalSites
 
 
 def test_rehearse_check_refuses_process_env_namespace_pointing_at_live(sites: RehearsalSites):
-    """The reviewer's run (#1336 B1): NAMESPACE=live in the environment wins over the
+    """NAMESPACE=live in the environment wins over the
     rehearsal workspace's airgap.env in the deploy, whatever the operator typed."""
     proc = sites.run(extra_env={"NAMESPACE": LIVE_NS, "INTERNAL_REGISTRY": LIVE_REG})
     _refused(proc, "the rehearsal deploy would target the installed release's namespace")
@@ -1196,7 +1178,7 @@ def test_rehearse_check_refuses_an_unresolvable_context_or_registry(sites: Rehea
 
 
 def test_rehearse_check_honours_helm_kubecontext_exported_from_airgap_env(sites: RehearsalSites):
-    """#1336 re-review V5g: helm reads HELM_KUBECONTEXT from what airgap.env
+    """Helm reads HELM_KUBECONTEXT from what airgap.env
     exports, so the check must too, not only the process environment."""
     with (sites.rehearsal / "airgap.env").open("a", encoding="utf-8") as env_file:
         env_file.write("export HELM_KUBECONTEXT='live-ctx'\n")
@@ -1205,7 +1187,7 @@ def test_rehearse_check_honours_helm_kubecontext_exported_from_airgap_env(sites:
 
 
 def test_rehearse_check_lists_with_the_kubeconfig_exported_from_airgap_env(sites: RehearsalSites):
-    """#1336 re-review V5h: KUBECONFIG exported from the rehearsal airgap.env
+    """KUBECONFIG exported from the rehearsal airgap.env
     selects the deploy's cluster; the emptiness listing runs on that cluster,
     never on the one the operator's shell happens to use."""
     live = sites.root / "live.kubeconfig"
@@ -1228,7 +1210,7 @@ def test_rehearse_check_refuses_a_shared_registry_when_a_fixed_tag_changes(
     sites.candidate.write_text(f"qdrant_digest: {_DIGEST_C}\n", encoding="utf-8")
     sites.write_env(sites.rehearsal, NAMESPACE=REH_NS, INTERNAL_REGISTRY=rehearsal_registry)
     _refused(sites.run(rehearsal_registry=rehearsal_registry), "fixed-tag third-party image")
-    # The same registry is allowed while every fixed-tag digest is unchanged (D6).
+    # The same registry is allowed while every fixed-tag digest is unchanged.
     sites.candidate.write_text(f"qdrant_digest: {_DIGEST_A}\n", encoding="utf-8")
     assert sites.run(rehearsal_registry=rehearsal_registry).returncode == 0
 
@@ -1319,7 +1301,7 @@ def test_member_set_and_manifest_fields_match_pack_sh(tmp_path: Path, keypairs: 
     assert base_keys == fields - optional - set(release.GAP_MANIFEST_FIELDS)
 
 
-# --- Increment 2: layer replacement ----------------------------------------------------------
+# --- layer replacement ----------------------------------------------------------
 
 
 def _tag_src_change(remote: Path, tag: str = "gap-src-1", issue: str = "GL#60") -> str:
@@ -1468,7 +1450,7 @@ def test_layer_replacement_rerun_converges_and_foreign_archives_are_refused(
 
 
 def test_pack_and_verify_refuse_the_same_image_in_other_archive_bytes(tmp_path: Path, keypairs: dict[str, Path]):
-    """A replaced app archive is bound byte for byte (#1418 review N1): an archive that
+    """A replaced app archive is bound byte for byte: an archive that
     holds the same image (manifest, config, blobs) but differs as bytes is neither kept
     by pack when pre-planted in out/ nor accepted by verify after re-signing."""
     fx = _build_fixture(tmp_path, keypairs, factory_images=True)
@@ -1525,7 +1507,7 @@ def test_verify_refuses_a_class_a_release_whose_app_archive_is_not_the_base_byte
     """Class A (no layer replaced): verify requires the signed base bytes for each app
     archive. The bundle here is otherwise self-consistent (MANIFEST, sbom and packing
     record were derived from the foreign member by pack itself and re-signed), so this
-    guard is the only check that refuses it (#1418 review N3)."""
+    guard is the only check that refuses it."""
     fx = _build_fixture(tmp_path, keypairs, factory_images=True)
     base_dir, base_sha = Path(fx["base_dir"]), str(fx["base_sha"])
     rc, payload = release.cmd_classify(repo=str(fx["remote"]), tag="gap-release-1", sha=None, base_sha=base_sha)

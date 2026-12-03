@@ -25,7 +25,7 @@ def test_g4_reference_keeps_immutable_models_and_independent_allocations():
     ]
     assert embedding["argv"][-4:] == ["--host", "127.0.0.1", "--port", "8001"]
     assert embedding["argv"][embedding["argv"].index("--gpu-memory-utilization") + 1] == "0.24"
-    # #777: production embedding window; the 146k-token reasoning KV pool
+    # Production embedding window; the 146k-token reasoning KV pool
     # holds two 32k sequences at 0.66.
     assert embedding["argv"][embedding["argv"].index("--max-model-len") + 1] == "8192"
     assert profile["dense_dim"] == 4096
@@ -106,7 +106,7 @@ def test_profile_accepts_integer_bounds_without_changing_model_arguments(window,
     assert embedding[embedding.index("--max-num-batched-tokens") + 1] == str(window)
 
 
-# #862: retrieval-only measurement profiles. One Qwen3-Embedding-8B plus ONE
+# Retrieval-only measurement profiles. One Qwen3-Embedding-8B plus ONE
 # Qwen3-Reranker, no reasoning server. Revisions are the HF commit SHAs of
 # `main` resolved on 2026-10-22 (huggingface.co/api/models/<id>/revision/main).
 RERANK_PROFILES = {
@@ -186,7 +186,6 @@ def test_existing_profiles_keep_their_server_roles_and_order():
     assert build_profile("COLAB_CPU_TRANSPORT")["servers"] == []
 
 
-# ---------------------------------------- issue #1195 reasoning-server inputs
 REVISION = "0123456789abcdef0123456789abcdef01234567"
 # sha256 of the canonical JSON of each default profile at c5259460, the commit
 # before the reasoning server took inputs: the unparameterised profile, and so
@@ -289,7 +288,7 @@ def test_reasoning_inputs_fail_closed(name, inputs):
 
 
 def test_reasoning_sequence_ceiling_is_64_and_renders_into_the_argv():
-    """#1358/#300: the gist stand-in (a small chat model on the reasoning slot)
+    """The gist stand-in (a small chat model on the reasoning slot)
     is measured up to 64 concurrent sequences; the bound is the only limit
     here, fit stays vLLM's admission."""
     from mainframe_rag.serve.colab_profiles import REASONING_SEQUENCE_BOUNDS
@@ -305,8 +304,8 @@ def test_reasoning_sequence_ceiling_is_64_and_renders_into_the_argv():
 
 def test_reasoning_window_ceiling_is_the_budget_ceiling_within_the_settings_ceiling():
     """The Colab window ceiling is the budget planner's (131072, what the
-    stand-in hardware can serve). #1274 raised the agent's ceiling to the
-    production window (262144), so every window Colab can serve is one the
+    stand-in hardware can serve). The agent's ceiling is the production
+    window (262144), so every window Colab can serve is one the
     agent accepts as LLM_MAX_MODEL_LEN (scripts/colab.py pins it to the
     served window)."""
     from mainframe_rag.config import Settings

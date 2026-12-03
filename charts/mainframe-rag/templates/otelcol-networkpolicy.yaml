@@ -1,7 +1,7 @@
 {{/*
-Collector egress allow-list (issue #956, ADR-0006): only the OpenObserve pod
-(5080), the agent pods (8080) and cluster DNS. Never the open internet. DNS is
-limited to the DNS namespaces by name. Egress-only; needs an enforcing CNI.
+Collector egress allow-list (ADR-0006): only the OpenObserve pod (5080), the
+agent pods (8080) and cluster DNS (DNS namespaces by name). Egress-only; needs
+an enforcing CNI.
 */}}
 {{- if include "mainframe-rag.otelcolEnabled" . }}
 apiVersion: networking.k8s.io/v1

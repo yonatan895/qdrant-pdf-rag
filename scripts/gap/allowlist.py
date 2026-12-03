@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Gap release path allow-list and classifier (GH#1207 Rev 2 §3a, D2).
+"""Gap release path allow-list and classifier (ADR-0009 §5).
 
 Every gap release is judged on its cumulative delta against its base upstream
 release (`git diff --no-renames --name-only <gap_base> <tagged_sha>`). Every
@@ -14,8 +14,8 @@ checkout.
 Verdicts per path:
   - ``allowed-no-layer``: safe for gap release and does not enter the app
     images' ``src/`` or ``scripts/`` layers (packed from the checkout or the base).
-  - ``requires-layer-replacement``: allowed by D2 (``src/**`` or non-ignored
-    ``scripts/**``); pack replaces the app images' tree layers with ones rebuilt
+  - ``requires-layer-replacement``: an allowed change to ``src/**`` or non-ignored
+    ``scripts/**``; pack replaces the app images' tree layers with ones rebuilt
     from the tagged commit (``image_layers.py``).
   - ``refused``: feeds an image build step, a member copied from the base, or
     is not shown to be safe for gap release; goes upstream instead.
@@ -31,7 +31,7 @@ import posixpath
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
-# Fixed refusal messages (GH#1207 Rev 2 §3a): never print paths inside the
+# Fixed refusal messages: never print paths inside the
 # refusal line; operators inspect individual paths via `release.sh classify`.
 REFUSAL_MESSAGE = (
     "STOP: gap release refused: the tagged commit differs from its base "
@@ -72,8 +72,8 @@ ALLOWED_NO_LAYER_SUBTREES: tuple[str, ...] = (
 
 # Refused inside the allowed chart subtree (fail-closed): a nested/vendored
 # subchart or lock file brings third-party chart code, with its own image
-# references, into the deployed chart with no licence or provenance record
-# (Rev 2 D2 refuses vendored charts). The allow-list sees paths only, so a
+# references, into the deployed chart with no licence or provenance record.
+# The allow-list sees paths only, so a
 # `dependencies:` edit in Chart.yaml is not visible here; without a
 # charts/ member or Chart.lock it cannot render offline.
 CHART_SUBTREE_EXCLUSIONS: tuple[tuple[str, str], ...] = (
@@ -105,7 +105,7 @@ SRC_EXCLUSIONS: tuple[tuple[str, str], ...] = (
     ("/src/mainframe_rag/webui/static/vendor/*", "vendored third-party asset: its licence record and notices are copied from the base"),
 )
 
-# Explicit exclusions inside /scripts/** that MUST be refused (Rev 2 §3a):
+# Explicit exclusions inside /scripts/** that MUST be refused:
 # each feeds an earlier Containerfile step or a copied bundle member.
 SCRIPT_EXCLUSIONS: tuple[tuple[str, str], ...] = (
     ("/scripts/dependency_lock.py", "copied before and run by the image install step"),

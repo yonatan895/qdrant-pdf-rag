@@ -1,4 +1,4 @@
-"""Open WebUI dev environment and acceptance lane (#1070): the pure rules and the script invariants.
+"""Open WebUI dev environment and acceptance lane: the pure rules and the script invariants.
 
 checks.py holds every judgement the acceptance executor makes, so each rule is
 exercised here with synthetic inputs, including the counterexample that must
@@ -98,7 +98,7 @@ def test_pod_security_restricted_shape():
 
 
 def test_harness_model_ids_are_the_pipe_entries():
-    """#1255: the docs Pipe is a manifold, so Open WebUI v0.13.4 shows one model per
+    """The docs Pipe is a manifold, so Open WebUI v0.13.4 shows one model per
     entry, `<Function id>.<entry id>` (functions.py get_function_models), and the
     single-model id `mainframe_rag_docs` is gone. The harness grants, chats and
     checks exactly those ids; the default entry is the one chats use."""
@@ -147,9 +147,9 @@ def test_access_grants_every_entry_under_its_own_name(monkeypatch, capsys):
 
 
 def _legacy(**over):
-    """A chat stored before #1255 (chat.models = the bare Function id when it was
-    created), continued after the upgrade with the model the v0.13.4 frontend
-    resolves for it. Live (#1273 proof, 2026-11-17): Open WebUI rewrites the
+    """A chat stored before the Pipe offered depths (chat.models = the bare
+    Function id when it was created), continued after the upgrade with the model
+    the v0.13.4 frontend resolves for it. Observed live: Open WebUI rewrites the
     stored model list to the turn's model on that turn, so the record read
     after the turn names the default entry."""
     base = {"listed": list(checks.DOCS_MODELS), "default_models": "mainframe_rag_docs.standard",
@@ -170,7 +170,7 @@ def test_legacy_chat_answers_through_the_default_entry():
     ):
         assert not checks.check_legacy_chat(**_legacy(**bad)).ok, bad
     for turn in ({"done": False}, {"content_chars": 0}, {"source_chips": 0}, {"completion_status": 400},
-                 {"chat_models_created": ["mainframe_rag_docs.standard"]},  # not a pre-#1255 chat
+                 {"chat_models_created": ["mainframe_rag_docs.standard"]},  # not a pre-depths chat
                  {"chat_models_created": None},  # the create response carried no model list
                  {"model": "mainframe_rag_docs.quick"}):  # not the model the frontend resolves
         assert not checks.check_legacy_chat(**_legacy(turn={**_legacy()["turn"], **turn})).ok, turn
@@ -179,7 +179,7 @@ def test_legacy_chat_answers_through_the_default_entry():
 def test_models_groups_and_sso_only():
     assert checks.check_models({"a": checks.DOCS_MODELS, "b": list(checks.DOCS_MODELS)}).ok
     assert not checks.check_models({"a": [*checks.DOCS_MODELS, "other"]}).ok
-    # The pre-#1255 single model alone is a failed upgrade (no depth entries).
+    # The pre-depths single model alone is a failed upgrade (no depth entries).
     assert not checks.check_models({"a": [checks.DOCS_FUNCTION]}).ok
     assert not checks.check_models({"a": checks.DOCS_MODELS[:1]}).ok
     assert not checks.check_models({"a": []}).ok and not checks.check_models({}).ok
@@ -219,8 +219,8 @@ def test_blocked_paths_need_the_allow_list_403_or_the_sidecars_own_nul_refusal()
 
 
 def test_dev_smoke_judges_blocked_paths_with_the_acceptance_rules():
-    """The dev smoke (`dev.sh ready`) once failed on every run: it accepted only the proxy's 403,
-    while nginx answers a NUL byte in the path with its own 400 page before the allow-list."""
+    """nginx answers a NUL byte in the path with its own 400 page before the allow-list, so the
+    dev smoke (`dev.sh ready`) must accept that 400 for the NUL path, not only the proxy's 403."""
     nginx_400 = b"<html><center>nginx</center></html>"
     answers = [("/api/v1/files/", 403, b"denied\n"), ("/api/v1/files%00", 400, nginx_400)]
     blocked, ok = client.smoke_blocked(answers, 200)
@@ -256,7 +256,7 @@ def test_dns_names_are_judged_for_the_pod_ips_only_and_matched_exactly():
     # Zero queries or no resolver search line means the log or the pod was wrong: not a pass.
     assert not checks.check_dns(set(), 0, search).ok
     assert not checks.check_dns({"dex.localhost"}, 1, []).ok
-    # Substring matches are not allowed names (F4 of the #1107 review).
+    # Substring matches are not allowed names.
     for stray in ("dex.localhost.attacker.example", "rag-agent.attacker.example", "xdex.localhost",
                   "host.docker.internal"):
         assert not checks.check_dns({stray}, 1, SEARCH).ok, stray
@@ -359,7 +359,7 @@ def test_console_and_overall():
     assert not checks.overall([checks.Verdict("a", True), checks.Verdict("b", False)])
 
 
-# ------------------------------------------------------------------ certificates (N2 of #1095)
+# ------------------------------------------------------------------ certificates
 @pytest.mark.skipif(shutil.which("openssl") is None, reason="openssl is required")
 def test_local_ca_is_name_constrained(tmp_path):
     script = f"""
@@ -405,7 +405,7 @@ def test_only_the_chart_policy_may_select_the_front_end_for_egress():
                {"matchExpressions": [{"key": "app", "operator": "NotIn", "values": ["rag-openwebui"]}]})
     probes = _np("kind-kubelet-probes", {"matchLabels": {"app": "rag-openwebui"}}, ("Ingress",))
     assert checks.check_policies_selecting(labels, [chart, lane, probes]).ok
-    wide = _np("rehearsal-default-deny-egress", {})  # the pre-exclusion shape re-opens the pod
+    wide = _np("rehearsal-default-deny-egress", {})  # an empty selector re-opens the pod
     bad = checks.check_policies_selecting(labels, [chart, wide])
     assert not bad.ok and bad.detail["egress_policies"] == ["rag-openwebui", "rehearsal-default-deny-egress"]
     assert not checks.check_policies_selecting(labels, [lane]).ok  # the chart policy must exist
@@ -414,7 +414,7 @@ def test_only_the_chart_policy_may_select_the_front_end_for_egress():
 def test_gated_deploy_never_pulls_and_uses_the_digest_pinned_image():
     lib = (DIR / "lib.sh").read_text()
     hashing = lib[lib.index("bcrypt_hashes() {"):]
-    assert "--pull=never" in hashing and "owui_pinned" in hashing  # F2: no daemon pull behind the boundary
+    assert "--pull=never" in hashing and "owui_pinned" in hashing  # no daemon pull behind the boundary
     for text in ((DIR / "client.py").read_text(), lib, (DIR / "acceptance.sh").read_text()):
         assert "seed" not in text.lower()  # the installer's real first install is what the lane proves
     assert "OWUI_SEED_FUNCTION" not in (ROOT / ".github" / "workflows" / "e2e.yml").read_text()
@@ -461,7 +461,7 @@ def test_the_lane_image_is_the_images_txt_row_and_fails_closed_while_pending(tmp
         assert proc.stdout.strip() == f"{row[0].split(':')[0]}@{row[1]}"
 
 
-# ------------------------------------------------------------------ operator-deploy lane (#1118 B3)
+# ------------------------------------------------------------------ operator-deploy lane
 def test_first_pass_proves_no_pipe_yet_and_an_admin_for_step_four():
     assert checks.check_pipe_absent_before_key(None, "admin").ok
     assert not checks.check_pipe_absent_before_key("a" * 64, "admin").ok  # the deploy's notice would be false
@@ -729,7 +729,7 @@ def test_only_the_operator_lane_cluster_serves_the_alpha_admission_api(tmp_path)
 
 
 
-# ------------------------------------------------------------------ slow model (#1118)
+# ------------------------------------------------------------------ slow model
 PACED = {"paced_marker": "ZQPACEDSTANDIN", "paced_ttft_ms": 150000.0, "paced_stream_ms": 90000.0}
 
 
@@ -860,7 +860,7 @@ def _content(data, stream):
 
 @pytest.mark.parametrize("stream", [False, True])
 def test_slow_model_stand_in_answers_the_selection_call_at_once_in_retrieval_order(stream):
-    """#1368: candidate selection is on by default, so a non-identifier answer
+    """Candidate selection is on by default, so a non-identifier answer
     first sends the agent's selection prompt (built here by answer_select
     itself). The stand-in answers it at once, even when the question carries
     the paced marker, with the first candidates in the order listed: the
@@ -1019,7 +1019,7 @@ def test_a_forward_that_exits_is_reported_at_once(tmp_path):
 
 
 
-# ------------------------------------------------------------------ copy-out and restore (#1376)
+# ------------------------------------------------------------------ copy-out and restore
 def test_copy_later_needs_an_answered_chat_the_copy_lacks():
     assert checks.check_copy_later(["c9"], True).ok
     assert not checks.check_copy_later([], True).ok  # nothing written after the copy: restored could not fail
@@ -1166,7 +1166,7 @@ def test_copy_out_fails_when_a_pod_is_left_or_the_pod_list_is_unreadable(tmp_pat
         (vol / "lost+found").chmod(0o700)
 
 
-# ------------------------------------------------------------------ team tools (#1077, ADR-0010 T4)
+# ------------------------------------------------------------------ team tools (ADR-0010 T4)
 TEAM_MODEL = "team.mock-reasoning"
 TEAM_TEMPLATES = ["errors_by_host", "job_runs"]
 TEAM_GROUP_ID = "0b6f2c1e-1d2a-4c3b-9e8f-1234567890ab"
@@ -1423,9 +1423,8 @@ def test_the_lane_fake_splunk_served_over_https_passes_the_gateways_start_up_che
 
 def test_team_tools_reaches_its_phase_with_its_own_paths_intact(tmp_path):
     """Drive the real team_tools with real render_chart, team_values and check_team_render (helm) and the
-    cluster calls stubbed, up to the acceptance phase. Regression: sh has no local variables, and
-    render_chart's template loop once overwrote team_tools' directory variable, so check_team_render read
-    the wrong files and the lane's team-tools step ended before any check ran."""
+    cluster calls stubbed, up to the acceptance phase. sh has no local variables, so render_chart's
+    template loop must not overwrite team_tools' directory variable."""
     stub = tmp_path / "kubectl"
     stub.write_text('#!/bin/sh\n[ "$1" = kustomize ] && cat "$2/chart.yaml"\nexit 0\n')
     stub.chmod(0o755)
@@ -1463,7 +1462,7 @@ prepare_state; pki; team_tools
     assert "@" not in "".join(line for line in rendered.splitlines() if not line.lstrip().startswith("#"))
 
 
-# ------------------------------------------------------------------ z/OS dataset reads (#1294, ADR-0012)
+# ------------------------------------------------------------------ z/OS dataset reads (ADR-0012)
 ZOS_TARGET = "LANEZOS.NOTES(OPSNOTE)"
 ZOS_DENIED = "LANEZOS.NOTES(HIDDEN)"
 ZOS_TAG = "ab" * 32
@@ -1507,7 +1506,7 @@ def test_an_allowlisted_read_is_complete_cited_and_carries_the_fixtures_bytes():
                 {"zos_observation": _zos_obs(bytes=0)}, {"zos_observation": _zos_obs(bytes=148)},
                 {"zos_observation": _zos_obs(target=ZOS_DENIED)}, {"zos_observation": _zos_obs(acquired_at=None)},
                 {"zos_observation": _zos_obs(code="byte_cap")},
-                # #1400: the turn must have carried the Pipe's secret from the pod's mount
+                # The turn must have carried the Pipe's secret from the pod's mount
                 {"pipe_secret": "none"}, {"pipe_secret": "wrong"}, {"pipe_secret": None},
                 {"error": "pipe_secret_unreadable"}):
         assert not checks.check_zos_read(_zos_turn(**bad), ZOS_TARGET, 149).ok, bad
@@ -1667,7 +1666,7 @@ def test_the_agent_carries_the_charts_zowe_entries_and_reached_the_bridge_at_sta
                 {"name": "ZOWE_MCP_DRY_RUN", "value": "false"}]
     live = [{"name": "QDRANT_URL", "value": "http://other:6333"}, *rendered[1:]]
     assert checks.check_zos_agent_env(live, rendered, 0).ok
-    # #1400: a render without the Pipe's secret is not the chart's reads-on agent
+    # A render without the Pipe's secret is not the chart's reads-on agent
     without = [e for e in rendered if e["name"] != "ZOWE_MCP_PIPE_SECRET"]
     assert not checks.check_zos_agent_env(without, without, 0).ok
     assert not checks.check_zos_agent_env([e for e in live if e["name"] != "ZOWE_MCP_PIPE_SECRET"], rendered, 0).ok
@@ -1707,7 +1706,7 @@ def test_the_kind_zos_stand_ins_render_every_placeholder_and_are_restricted():
     assert verdict.ok, verdict.detail
     # The Docs-path caller is outside the agent and the bridge: the agent admits it, the bridge must not.
     assert pod["metadata"]["labels"]["app"] not in ("rag-agent", "rag-mcp-ftp")
-    # It holds the Pipe's secret (#1400) as Open WebUI does: Secret rag-zos-pipe's one key, a read-only file
+    # It holds the Pipe's secret as Open WebUI does: Secret rag-zos-pipe's one key, a read-only file
     # at acceptance.py's ZOS_PIPE_SECRET_FILE, readable by the pod's group 0 only (no fsGroup, not optional).
     (volume,) = pod["spec"]["volumes"]
     assert volume == {"name": "zos-pipe", "secret": {"secretName": "rag-zos-pipe", "defaultMode": 0o440,
@@ -1771,7 +1770,7 @@ def test_zos_read_reaches_its_phase_with_the_charts_objects_and_the_lane_patches
     stub = tmp_path / "kubectl"
     stub.write_text("#!/bin/sh\nexit 0\n")
     stub.chmod(0o755)
-    # The chart refuses reads unless its docs Pipe carries the #1397 audit tag (review B1): drive the
+    # The chart refuses reads unless its docs Pipe carries the z/OS audit tag: drive the
     # phase with a chart copy whose Pipe has the marker; the shipped chart is covered in the next test.
     repo = tmp_path / "repo"
     shutil.copytree(ROOT / "charts" / "mainframe-rag", repo / "charts" / "mainframe-rag")
@@ -1843,7 +1842,7 @@ prepare_state; zos_read
 
 def test_zos_chat_sends_the_mounted_pipe_secret_as_the_pipe_does_and_never_prints_it(tmp_path):
     """The real zos_chat.py, run as the client pod runs it (script on stdin, ARGS_JSON in argv), against a
-    local stand-in for the agent's /v1/chat (#1400): file mode sends the mount's stripped value as
+    local stand-in for the agent's /v1/chat: file mode sends the mount's stripped value as
     x-zos-pipe-secret with the audit tag, wrong mode a different value of the secret's shape, none no such
     header; an unreadable or blank file sends no request and says so. No value reaches argv or output."""
     import http.server

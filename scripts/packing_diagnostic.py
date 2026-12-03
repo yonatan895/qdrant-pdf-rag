@@ -83,12 +83,10 @@ NO_UNIT_FITS_CAP = "no_unit_fits_cap"  # _select_range returned None for the hit
 BUDGET_BREAK = "budget_break"  # cut by the break at answer.py's budget check
 TRIMMED_AFTER_PLAN = "trimmed_after_plan"  # planned, then removed by verification
 
-# Target outcomes.
 NOT_RETRIEVED = "not_retrieved"
 RETRIEVED_PACKED = "retrieved_packed"
 RETRIEVED_DROPPED = "retrieved_dropped"
 
-# Row categories (priority order).
 CAT_PACKING_LOSS = "packing_loss"
 CAT_PARTIAL_RETRIEVAL = "partial_retrieval"
 CAT_NOT_RETRIEVED = "not_retrieved"
@@ -131,7 +129,7 @@ class TargetTrace:
     # it in the prompt. skip_and_continue: a budget-dropped carrier fits the
     # budget left after the real plan. coverage_pass: an identifier carrier
     # fits an otherwise empty budget (packed first). prioritize_doc_only: the
-    # same for a doc/heading target, which the #811 design does not cover.
+    # same for a doc/heading target, which the phase-1 design does not cover.
     # Empty = neither (the carrier is larger than the whole budget, or it is
     # packed but its unit was cut).
     recovered_by: list[str] = field(default_factory=list)
@@ -188,8 +186,6 @@ def _mentions(text: str, ids: Sequence[str]) -> list[tuple[str, int, int]]:
 
 
 class _PlanSpy:
-    """Records the real ``_plan_packed_excerpts`` call (args and result)."""
-
     def __init__(self) -> None:
         self.calls: list[tuple[tuple[Any, ...], list[PackedExcerpt]]] = []
         self._real = answer_mod._plan_packed_excerpts
@@ -365,10 +361,8 @@ def _target(
         if any(t.fits_remaining_budget for t in cut):
             recovered_by.append("skip_and_continue")
         if any(t.est_tokens_alone is not None and t.est_tokens_alone <= budget_tokens for t in cut):
-            # Fits an empty budget, so packing it FIRST would work. The #811
-            # coverage pass does that for requested identifiers only; for a
-            # doc or heading target it would be a wider design (reported
-            # separately so the two are not conflated).
+            # Fits an empty budget, so packing it first would work: the phase-1 coverage
+            # pass for identifiers; for doc/heading targets a wider design, reported apart.
             recovered_by.append("coverage_pass" if kind.startswith("entry-") else "prioritize_doc_only")
     return TargetTrace(kind, key, outcome, [t.rank for t in rel], recovered_by)
 
@@ -380,12 +374,12 @@ def _targets(
 
     * heading row   -> one target: a gold-doc hit whose heading matches. A row
                        that also requests a message id needs a unit headed by
-                       it (issue #922): a heading shared by a whole chapter
+                       it: a heading shared by a whole chapter
                        matches every hit, so it stands in for the entry only
                        when the heading names no requested id, and a mention
                        alone does not satisfy the entry target;
     * comparison    -> one target per expected doc plus one per requested
-                       identifier (the cross-hit coverage premise of #811);
+                       identifier (the cross-hit coverage premise of phase 1);
     * other row with a requested identifier -> one target per identifier
                        (a gold-doc hit with a unit headed by it, else one
                        naming it; the packed range must cover that text);
@@ -395,15 +389,12 @@ def _targets(
     is_cmp = (entry.id or "").startswith("CMP") or entry.query_class == "comparative"
     heading = (entry.expected_heading or "").lower()
     out: list[TargetTrace] = []
-    need_head = False  # a mention does not satisfy the target (issue #922)
+    need_head = False  # a mention does not satisfy the target
 
     def in_prompt(t: HitTrace) -> bool:
         return t.status != "dropped"
 
     if heading:
-        # Message rows (issue #922): a chapter-title heading that names the id
-        # matches every hit of the chapter, so only a unit headed by the id
-        # counts as the entry. The heading target stays when it names none.
         msg_ids = parse_query(query).message_ids
         if not any(i.lower() in heading for i in msg_ids):
             rel = [t for t in traces if t.gold_doc and t.heading_match]

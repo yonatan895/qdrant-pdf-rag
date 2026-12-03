@@ -1,4 +1,4 @@
-"""scripts/gap/import_release.sh: the ADR-0009 §4 release import (GH#1118 F7).
+"""scripts/gap/import_release.sh: the ADR-0009 §4 release import.
 
 Every case runs the real script, from the fork checkout as an operator does,
 on throwaway repositories: an upstream repository, signed release bundles that
@@ -138,7 +138,7 @@ class World:
                append=None, origin: str = "upstream") -> Path:
         """A signed tarball whose repo.bundle HEAD is upstream HEAD and whose
         MANIFEST and file name say name_sha (default: sha), and whose MANIFEST
-        declares `origin` (#1118 F2; "" leaves the line out)."""
+        declares `origin` ("" leaves the line out)."""
         name_sha = name_sha or sha
         stage = self.root / "stage" / f"{name_sha}-{len(list(self.bundles.iterdir()))}"
         stage.mkdir(parents=True)
@@ -568,10 +568,10 @@ NOT_PLAIN = ("STOP: the tarball holds a member that is not a plain file name (a 
 UNLISTED = ("STOP: the tarball holds a member that the signed SHA256SUMS does not list; do not import it: "
             "ask for a new bundle")
 HOSTILE = {
-    # The review's T1: a wrongly signed bundle aims a scratch name at a file outside R.
+    # A wrongly signed bundle aims a scratch name at a file outside R.
     "symlink-wrong-key": (True, lambda w: [_member("empty.env", tarfile.SYMTYPE, str(w.root / "victim.txt"))],
                           NOT_REGULAR),
-    # The review's T1b: a correctly signed bundle aims another scratch name at it.
+    # A correctly signed bundle aims another scratch name at it.
     "symlink-signed": (False, lambda w: [_member("patches.before", tarfile.SYMTYPE, str(w.root / "victim.txt"))],
                        NOT_REGULAR),
     "hardlink": (False, lambda w: [_member("reapplied.txt", tarfile.LNKTYPE, str(w.root / "victim.txt"))],
@@ -756,7 +756,7 @@ DIRTY = "STOP: {fork} has local changes (listed above); commit or remove them, o
 
 @pytest.mark.parametrize("where", ["import-branch", "other-branch"])
 def test_step_0_stops_before_setting_anything_aside_then_stashes_and_converges(tmp_path, keys, where):
-    """The review's T2: an untracked file next to a tracked edit stops step 0
+    """An untracked file next to a tracked edit stops step 0
     before the edit is touched. Once the untracked file is gone, the edit is
     stashed under a printed name (recoverable), never discarded, and the
     import ends as the uninterrupted run did. On another branch any change
@@ -806,7 +806,7 @@ def test_step_0_stops_before_setting_anything_aside_then_stashes_and_converges(t
 
 @pytest.mark.parametrize("where", ["import-branch", "other-branch"])
 def test_commits_added_to_an_unfinished_import_are_kept_under_a_printed_name(tmp_path, keys, where):
-    """The review's T3: a commit someone added to an unfinished import/<SHA>
+    """A commit someone added to an unfinished import/<SHA>
     is kept as import/<SHA>-<UTC timestamp>, and the import still ends as the
     uninterrupted run did."""
     straight, r2, straight_tip = _straight(tmp_path, keys)
@@ -830,7 +830,7 @@ def test_commits_added_to_an_unfinished_import_are_kept_under_a_printed_name(tmp
 
 
 def test_a_rerun_that_makes_no_stash_prints_no_stash_line(tmp_path, keys):
-    """#1165 review B1: a conflict resolved to HEAD leaves status non-empty
+    """A conflict resolved to HEAD leaves status non-empty
     but nothing to stash. The run must not print a stash line, least of all
     one naming an older stash."""
     world = World(tmp_path / "w", keys)
@@ -860,7 +860,7 @@ def _operator_commit_on_main(world: World) -> str:
 
 
 def test_a_rebase_or_am_in_progress_stops_before_anything_is_set_aside(tmp_path, keys):
-    """#1165 review B2: the script never starts a rebase or git am, so one in
+    """The script never starts a rebase or git am, so one in
     progress on the unfinished import stops step 0 with nothing set aside."""
     world = World(tmp_path / "w", keys)
     r2 = _patched_world(world)
@@ -923,7 +923,7 @@ DETACHED = ("STOP: HEAD in FORK is detached at commit {sha}, which no branch, ta
 
 
 def test_a_detached_head_on_an_unreferenced_commit_stops_until_a_branch_keeps_it(tmp_path, keys):
-    """#1165 independent review B1: step 0 switches away from HEAD. A detached
+    """Step 0 switches away from HEAD. A detached
     HEAD on a commit no ref contains would then be reachable only from the
     HEAD reflog, so step 0 stops first, changing nothing. Once a branch keeps
     the commit, the rerun converges to the uninterrupted result."""
@@ -956,7 +956,7 @@ def test_a_detached_head_on_a_referenced_commit_proceeds(tmp_path, keys):
 
 
 # The documented heading is "## GL#NNN <full commit sha>"; each of these only
-# looks like one. CRLF and a lowercase gl# were refused before.
+# looks like one.
 NEAR_MISS = {
     "no-space": "##GL#41 {sha}",
     "leading-space": " ## GL#41 {sha}",
@@ -970,7 +970,7 @@ NEAR_MISS = {
 
 @pytest.mark.parametrize("case", sorted(NEAR_MISS))
 def test_a_near_miss_ledger_heading_stops_and_the_fixed_ledger_converges(tmp_path, keys, case):
-    """The review's T4: a near-miss heading would hide its gap patch from the
+    """A near-miss heading would hide its gap patch from the
     set-aside. It stops the import before the branch exists; after the ledger
     is fixed on main, the import matches the uninterrupted run."""
     straight, r2, straight_tip = _straight(tmp_path, keys)
@@ -1036,7 +1036,7 @@ def test_names_ledger_text_and_messages_round_trip_exactly(tmp_path, keys):
     assert world.git(world.fork, "rev-parse", f"import/{r2}").strip() == tip
 
 
-# -- #1118 F2: only an upstream release is imported ------------------------------
+# -- only an upstream release is imported --------------------------------------
 
 NOT_UPSTREAM = ("STOP: the bundle is not an upstream release (its MANIFEST origin is not upstream; FAIL line "
                 "above); do not import it: only signed upstream releases are imported")
@@ -1056,7 +1056,7 @@ def _gap_anchor(world: World, tmp_path: Path) -> tuple[Path, Path]:
     ("upstream", REFUSALS["other-key"]),
 ], ids=["gap-release", "gap-key-signs-upstream"])
 def test_a_gap_signed_bundle_is_never_imported_and_the_upstream_rerun_imports(world, tmp_path, origin, stop):
-    """#1118 F2 G3: with BOTH anchors exported, a gap release (origin: gap,
+    """With BOTH anchors exported, a gap release (origin: gap,
     gap key) and a gap-signed bundle that claims origin: upstream each stop
     at step 1 and change nothing. The rerun with the upstream-signed bundle of
     the same sha, the gap anchor still exported, reaches IMPORT READY."""
@@ -1114,9 +1114,9 @@ AGREEMENT = [
 
 @pytest.mark.parametrize(("case", "fail"), AGREEMENT, ids=[case for case, _ in AGREEMENT])
 def test_import_step_1_and_the_live_guard_agree_with_both_anchors_set(world, tmp_path, case, fail):
-    """#1180 N1: step 1 keeps SNEAKERNET_GAP_TRUSTED_PUB set, so it applies
-    every anchor rule of the live guard (G4 one key per role, G5 a plain
-    readable file): with the operator's anchors, a bundle signed and declared
+    """Step 1 keeps SNEAKERNET_GAP_TRUSTED_PUB set, so it applies
+    every anchor rule of the live guard (one key per role, a plain readable
+    file): with the operator's anchors, a bundle signed and declared
     `origin: upstream` stops at step 1 exactly when the live guard refuses it,
     with the guard's FAIL line, and changes nothing. The counterexample is
     both variables at the gap key and a gap-signed bundle claiming upstream.

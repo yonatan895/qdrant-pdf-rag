@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Single-source registry of air-gap operator configuration keys (issue #1284).
+"""Single-source registry of air-gap operator configuration keys.
 
 Strictly stdlib-only (`python3 -I`-safe): runs on the air-gap bastion without
 third-party packages or `mainframe_rag` imports.
@@ -49,7 +49,7 @@ VALID_SURFACES: frozenset[str] = frozenset({
     "qdrant_helm",     # charts/qdrant-*.tgz --set-string in deploy.sh / model_config.py --qdrant-sizing
 })
 
-# Plaintext gateway keys refused in airgap.env (#1016).
+# Plaintext gateway keys refused in airgap.env.
 FORBIDDEN_ENV_FILE_KEYS: tuple[str, ...] = (
     "LLM_API_KEY",
     "EMBED_API_KEY",
@@ -57,8 +57,7 @@ FORBIDDEN_ENV_FILE_KEYS: tuple[str, ...] = (
     "CONTEXT_LLM_API_KEY",
 )
 
-# Honored from caller process environment only, never from airgap.env (#1014, #1118 F1;
-# the gap release stage declarations: #1338, #1344).
+# Honored from the caller's process environment only, never from airgap.env.
 PROCESS_ENV_ONLY_KEYS: tuple[str, ...] = (
     "CI_REHEARSAL",
     "AIRGAP_UNVERIFIED_CHECKOUT",
@@ -1303,7 +1302,7 @@ def check_sync(root: Path) -> list[str]:
                 f"(missing={sorted(want_ret - have_ret)}, extra={sorted(have_ret - want_ret)})"
             )
 
-    # 5. Bounds (#1413): the chart schema and the preflight tables carry the
+    # 5. Bounds: the chart schema and the preflight tables carry the
     # registry range of every bounded key, so a drifted minimum fails here.
     schema_path = root / "charts" / "mainframe-rag" / "values.schema.json"
     if schema_path.is_file():

@@ -52,7 +52,7 @@ except ModuleNotFoundError:  # run as a file (python3 -I): the siblings, searche
     devkit_key = _local_devkit_key
 
 INVENTORY = "licenses/inventory.json"
-# GH#1174: the pinned doc sets of the bundle's reference-docs member. Every set
+# The pinned doc sets of the bundle's reference-docs member. Every set
 # needs exactly one component record bound to the same archive and licence.
 REFERENCE_DOCS = "scripts/airgap/reference-docs.json"
 REFERENCE_DOCS_BIND = ("url", "sha256", "license_files")
@@ -552,8 +552,8 @@ def release_findings(inventory: dict, unresolved: list[str]) -> tuple[str, list[
     """(state, release blockers) for the recorded owner approval of this inventory."""
     approval = inventory.get("release_approval") or {}
     blockers = list(unresolved)
-    # A recorded election can await legal confirmation after its status flips
-    # (#376 pymupdf); the status alone must not release it.
+    # A recorded election can await legal confirmation after its status flips;
+    # the status alone must not release it.
     for group in ("python", "components"):
         for entry in inventory.get(group) or []:
             if (entry.get("decision") or {}).get("legal_confirmation") == "pending":
@@ -580,7 +580,7 @@ def run_check(root: Path, inventory: dict, found, release: bool) -> tuple[list[s
     return problems, unresolved, state
 
 
-# --- dev kit scope (#1118, ADR-0009 §8) -----------------------------------
+# --- dev kit scope (ADR-0009 §8) ------------------------------------------
 #
 # The signed dev kit is a separate artifact with its own packing cadence (it ships
 # only when its key changes), so its records live in a separate ``devkit`` section
@@ -592,7 +592,7 @@ def run_check(root: Path, inventory: dict, found, release: bool) -> tuple[list[s
 KIT_RPMS = "images/devkit-packages.txt"
 KIT_CONTAINERFILE = "images/Containerfile.devkit"
 # Every tool the kit ships, by pin file: Task, Helm and oc inside the image,
-# oras.exe and the static Linux oras beside it, and the agent tools (#1172) inside the
+# oras.exe and the static Linux oras beside it, and the agent tools inside the
 # image. A bare name is a file in scripts/tools/; a path is repository-relative (the
 # agent pins live in images/devkit/agents/, a kit key input). pack.sh's sbom.json reads
 # this list.

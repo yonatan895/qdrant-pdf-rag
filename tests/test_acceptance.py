@@ -1,4 +1,4 @@
-"""Release-set mechanics and pre-registered acceptance scoring (issue #367).
+"""Release-set mechanics and pre-registered acceptance scoring.
 
 Synthetic fixtures only: invented queries, doc ids and dates. Nothing here
 implies any manual content; the real independent set is SME-authored outside
@@ -139,9 +139,6 @@ def _score(pilot, **kw):
     return acc.score(release, ssha, criteria, csha, run, outs)
 
 
-# ---- proposed criteria file ----------------------------------------------
-
-
 def test_criteria_reject_incoherent_documents(tmp_path):
     docs = [json.loads(CRITERIA_PATH.read_text()) | patch for patch in (
         {"status": "registered"},  # registered without who/when
@@ -155,9 +152,6 @@ def test_criteria_reject_incoherent_documents(tmp_path):
         path, _ = _write_criteria(tmp_path, doc)
         with pytest.raises(acc.AcceptanceError):
             acc.load_criteria(path)
-
-
-# ---- release-set validator ------------------------------------------------
 
 
 def test_valid_set_loads_and_hash_identifies_bytes(pilot, tmp_path):
@@ -205,9 +199,6 @@ def test_overlap_with_tuning_queries_is_detected(pilot):
     assert acc.find_overlaps(release, ["unrelated"]) == []
 
 
-# ---- venue and tuning protection -----------------------------------------
-
-
 def test_release_set_refused_without_rc(tmp_path, monkeypatch):
     path = _write_set(tmp_path, _pilot_rows("0" * 64))
     monkeypatch.delenv("VENUE", raising=False)
@@ -250,9 +241,6 @@ def test_renamed_copy_is_caught_by_record_guard(tmp_path, rc):
     text = "\n".join(json.dumps(r) for r in _pilot_rows("0" * 64))
     with pytest.raises(SystemExit, match="release-set records"):
         parse_golden_text(text)
-
-
-# ---- scoring --------------------------------------------------------------
 
 
 def test_pilot_all_pass_registered_production_is_accepted(pilot):
@@ -471,9 +459,6 @@ def test_structural_outcome_defects_refuse(pilot):
         acc.parse_outcomes(lines[0].replace('"embed_model": "m-e"', '"embed_model": ""'))
 
 
-# ---- release stage: statistics, repeats, flips ----------------------------
-
-
 def _release_fixture(tmp_path, n_answer=100, n_abstain=30, reduction=None):
     doc = _criteria_doc()
     doc["stages"]["release"].pop("case_reduction", None)  # legacy descriptive path unless requested
@@ -543,9 +528,6 @@ def test_repeat_count_must_match_registration(tmp_path, rc):
     run, outs = acc.parse_outcomes(_outcomes(fx[0], fx[1], fx[3], repeats=1))
     with pytest.raises(acc.AcceptanceError, match="pre-register 3"):
         acc.score(fx[0], fx[1], fx[2], fx[3], run, outs)
-
-
-# ---- CLI ------------------------------------------------------------------
 
 
 def _cli_files(tmp_path):
@@ -631,7 +613,7 @@ def test_real_acceptance_script_refuses_unavailable_required_comparison(tmp_path
     assert bad.returncode == 2 and f"required overlap dataset {name}" in bad.stderr
 
 
-# ---- registered majority reduction (#367 statistical method, option B) ----
+# ---- registered majority reduction (docs/eval.md) ----------------------------
 
 
 def _slots(ids, failing_repeats):

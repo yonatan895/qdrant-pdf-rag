@@ -10,31 +10,20 @@ stand in for it. This writes `.gitlab/CODEOWNERS` with two sections:
   new top-level path changes the output, so hygiene fails until the file,
   itself protected, is regenerated.
 - `[Protected list]`: the Verifier's protected list also needs one of the
-  named approvers, the gap's Verifier decision.
+  named approvers, who stand in for the Verifier in the gap.
 
-The protected list has one source of truth: the paths `scripts/acceptance.py`
-binds as Verifier-owned (`VERIFICATION_INPUTS`, which includes
-`scripts/unit_evidence.py` INPUTS, every `taskfiles/*.yml` and the producer
-workflows), plus the gap's own gates in GAP_GATES and every file the release
-and kit signers and verifiers (SIGNING_ENTRY_POINTS) run or read by name,
-SIGNING_CLOSURE, with every other module or package form of the names that
-closure imports in the directories it imports them from (import_guards()).
-No compiled Python file may be tracked at all. VERIFIER_LIST, SIGNING_CLOSURE
-and the import directories and names are data, and
-`tests/test_gap_codeowners.py` pins them upstream, where the Verifier guards
-it: VERIFIER_LIST equal to the Verifier's lists, and SIGNING_CLOSURE equal to
-the closure `tests/helpers_signing_closure.py` derives from the scripts, so a
-new dependency fails that test until it is listed here. The owner group and
-the approvers are arguments, so no site name enters upstream; `refresh` and
-`check` read them back from the committed file, whose bytes are themselves on
-the protected list.
+The protected list is VERIFIER_LIST, GAP_GATES, SIGNING_CLOSURE and
+import_guards() (see each constant); no compiled Python file may be tracked.
+The lists are data that `tests/test_gap_codeowners.py` pins upstream, where
+the Verifier guards it, so a new dependency fails that test until it is listed
+here. The owner group and approvers are arguments, so no site name enters
+upstream; `refresh` and `check` read them back from the committed file, which
+is itself protected.
 
 The check imports nothing from the checkout: in the fork a group-only change
-can edit any unprotected file, and a new top-level name matches no entry of
-the generated file until it is regenerated, so only this check catches it.
-The hygiene job runs it first, as
+can edit any unprotected file, so the hygiene job runs it first as
 `python3 -I` (no script directory or cwd on sys.path, no PYTHON* variables),
-so its whole closure is this protected file and the standard library.
+and its whole closure is this protected file and the standard library.
 
 Commands, from the checkout root (usage: ADR-0009 sections 4 and 6):
   write --group @GROUP --approver @USER [--approver @USER ...]
@@ -80,8 +69,8 @@ VERIFIER_LIST = (
     '.github/workflows/agent-context.yml', '.github/workflows/agent-probes.yml', '.github/workflows/ci.yml',
     '.github/workflows/e2e.yml', '.github/workflows/ha.yml', '.github/workflows/load.yml',
 )
-# The gap's own gates (ADR-0009 section 6). F6 adds the gap release pipeline
-# and its signing files here when they exist; today's signers are the bundle
+# The gap's own gates (ADR-0009 section 6). The gap release pipeline and its
+# signing files belong here once they exist; today's signers are the bundle
 # and kit pack scripts. The generator is listed too: the hygiene job is only
 # as strong as the check it runs. So is every code-owner file GitLab reads
 # first: a merge request adding one needs the approver even without hygiene.
@@ -141,7 +130,7 @@ SIGNING_CLOSURE = (
 # same-name package directory or module in any of these directories could load
 # instead of the reviewed one (a package beats a module in the same directory, an
 # earlier directory beats a later one), so each such form is protected, present or
-# not (#588 N1 re-review R1, R4). Compiled forms (.so, .pyc, __pycache__/) are
+# not. Compiled forms (.so, .pyc, __pycache__/) are
 # refused outright: see COMPILED.
 SIGNING_IMPORT_DIRS = ('scripts', 'scripts/airgap', 'scripts/gap')
 SIGNING_IMPORT_NAMES = (
@@ -151,8 +140,8 @@ SIGNING_IMPORT_NAMES = (
 )
 # Compiled Python loads without its source: an extension module or bytecode
 # beside a module (or an unchecked hash-based __pycache__ file) would run in a
-# signer instead of the reviewed code, even under python3 -I (#588 N1 re-review
-# R2, R3). None is ever tracked, anywhere in the fork.
+# signer instead of the reviewed code, even under python3 -I. None is ever
+# tracked, anywhere in the fork.
 COMPILED = re.compile(r'(?:^|/)__pycache__/|\.(?:pyc|pyo|so|pyd)$', re.IGNORECASE)
 GROUP_SECTION = '[Gap maintainers]'
 PROTECTED_SECTION = '[Protected list]'

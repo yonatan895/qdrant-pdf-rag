@@ -85,7 +85,7 @@ def write_image(path: Path, layers: list[dict[str, bytes | None]], *, compressed
 
 
 def write_docker_archive(path: Path, layers: list[dict[str, bytes | None]]) -> None:
-    """A legacy `docker-archive` (pre-#1066 bundle member) of these layers."""
+    """A legacy `docker-archive` (the older bundle member format) of these layers."""
     members: dict[str, bytes | None] = {f'{index}/layer.tar': tar_bytes(files) for index, files in enumerate(layers)}
     config = _image_config([data for data in members.values() if data is not None])
     config_name = hashlib.sha256(config).hexdigest() + '.json'

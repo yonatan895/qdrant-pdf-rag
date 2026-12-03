@@ -12,14 +12,9 @@
 # Probe/release use GATEWAY_TRANSPORT_NETWORK_ID and the returned created flag
 # as GATEWAY_TRANSPORT_NETWORK_CREATED. Pass both to the later normal launch.
 # This proves image/network/upstream reachability, not a running gateway service.
-# A network this script creates gets the first GATEWAY_NETWORK_SUBNETS entry
-# (fixed private /24s) that holds no IP-literal backend address and that the
-# runtime accepts, else the runtime's own pool. Probe and serve then refuse a
-# created or pre-existing network whose subnet holds a backend address
-# ("gateway network subnet <cidr> contains backend address <ip>; refusing"),
-# removing only a created one. A failed probe reports
-# "gateway network transport probe failed: <error class>" (errno text,
-# "timed out", "HTTP <status>"), never a URL or a response body.
+# Probe and serve refuse a network whose subnet holds a backend address,
+# removing it only if this script created it. A failed probe reports a fixed
+# error class, never a URL or a response body.
 # GATEWAY_RUN_OWNER is a fresh run identity; transport-release also recovers
 # its labelled gateway/Postgres containers. Never reuse another run's owner.
 #
@@ -37,15 +32,15 @@
 # Needs Docker and the enabled model backends already up. Two-model profiles
 # run local:llm + local:embed and explicitly disable reranking in consumers;
 # the configured rerank route does not start a backend.
-# GATEWAY_REASONING=off (default on; #862 retrieval-only Colab profiles) serves
+# GATEWAY_REASONING=off (default on; for retrieval-only Colab profiles) serves
 # only the embed and rerank legs: no reasoning route, /tokenize pass-through,
 # LLM key or LLM_* handoff exports. GATEWAY_REASONING_URL is then unused.
-# GATEWAY_SHAPE=site (default local; issue #1195) renders the shape a platform
+# GATEWAY_SHAPE=site (default local) renders the shape a platform
 # gateway may have: no /tokenize pass-through and no argument allow-list on
 # the reasoning route, so the agent's prompt counts are unverified and an
 # argument outside the OpenAI chat schema is not forwarded on this gateway's
 # say-so. Routing, keys, /v1/score and the strict-finish handler are unchanged.
-# GATEWAY_TOKENIZE=off (default on; #1193) leaves out the /tokenize
+# GATEWAY_TOKENIZE=off (default on) leaves out the /tokenize
 # pass-through only, like a platform gateway that does not serve it: the agent
 # then counts with its estimator and sends the estimator-only output cap.
 # GATEWAY_SHAPE=site leaves it out as well; GATEWAY_TOKENIZE=off keeps the
@@ -72,7 +67,7 @@ GATEWAY_TRANSPORT_NETWORK_ID="${GATEWAY_TRANSPORT_NETWORK_ID:-}"
 GATEWAY_TRANSPORT_NETWORK_CREATED="${GATEWAY_TRANSPORT_NETWORK_CREATED:-0}"
 GATEWAY_RUN_OWNER="${GATEWAY_RUN_OWNER:-}"
 GATEWAY_RUN_LABEL="io.mainframe-rag.gateway-run"
-# Private /24s requested, in order, for a network this script creates (#1218).
+# Private /24s requested, in order, for a network this script creates.
 # The runtime's own pool can hold a backend address; a fixed list, not a setting.
 GATEWAY_NETWORK_SUBNETS="10.213.17.0/24 10.213.18.0/24 172.29.217.0/24 192.168.217.0/24"
 GATEWAY_NETWORK_TARGET="$PG_NET"
@@ -98,11 +93,11 @@ GATEWAY_TOKENIZE="${GATEWAY_TOKENIZE:-on}"
 GATEWAY_SHAPE="${GATEWAY_SHAPE:-local}"
 GATEWAY_DRYRUN="${GATEWAY_DRYRUN:-0}"
 # LiteLLM --detailed_debug logs full request bodies (prompts with manual
-# excerpts, embedding inputs): local short diagnosis only, never default
-# (issue #590). Strictly 1/true to enable; unset, empty, 0 or false keep it off.
+# excerpts, embedding inputs): local short diagnosis only, never default.
+# Strictly 1/true to enable; unset, empty, 0 or false keep it off.
 GATEWAY_DEBUG="${GATEWAY_DEBUG:-0}"
 # Container log on disk, not /tmp: /tmp is tmpfs on the reference WSL host, so
-# a long run's log is RAM (issue #590). The previous run's log rotates to .1.
+# a long run's log is RAM. The previous run's log rotates to .1.
 GATEWAY_LOG="${GATEWAY_LOG:-${XDG_STATE_HOME:-$HOME/.local/state}/mainframe-rag/${GATEWAY_NAME}.log}"
 # Optional, complete resource envelope for this gateway's two owned containers.
 # Colab freezes explicit values; ordinary local profiles retain their defaults.
@@ -111,18 +106,14 @@ PG_MEMORY_MIB="${PG_MEMORY_MIB:-}"
 GATEWAY_LOG_MAX_BYTES="${GATEWAY_LOG_MAX_BYTES:-}"
 GATEWAY_DOCKER_LOG_MAX_BYTES="${GATEWAY_DOCKER_LOG_MAX_BYTES:-}"
 GATEWAY_DOCKER_LOG_FILES="${GATEWAY_DOCKER_LOG_FILES:-}"
-# Optional machine handoff for orchestrators (sh scripts/tools/run-task.sh local:stack): when set,
-# the leg env (URLs, model ids, per-leg keys) is written there mode 600.
-# Contains ephemeral keys — never a repo path, never committed.
+# Leg-env handoff for orchestrators (see the header): mode 600, holds keys,
+# never a repo path.
 GATEWAY_ENV_FILE="${GATEWAY_ENV_FILE:-}"
-# Gateway-side tracing (local simulation only): when the local OpenObserve
-# container (scripts/run_local_openobserve.sh) is running, LiteLLM's otel
-# callback exports its spans there so the local waterfall shows the
-# platform-stand-in hop. The gateway joins that script's docker network and
-# authenticates with the basic-auth value from its 0600 env file (handed over
-# through a private --env-file, never argv). Prod platform config is theirs and
-# untouched. GATEWAY_OTEL_ENDPOINT overrides the auto-detect (container
-# address, no credential added); empty with no local OpenObserve means off.
+# Gateway-side tracing (local only): LiteLLM exports spans to a running local
+# OpenObserve (scripts/run_local_openobserve.sh), joining its docker network and
+# reading its 0600 basic-auth value through a private --env-file, never argv.
+# GATEWAY_OTEL_ENDPOINT overrides the auto-detect (no credential added); empty
+# with no local OpenObserve means off.
 GATEWAY_OTEL_ENDPOINT="${GATEWAY_OTEL_ENDPOINT:-}"
 O2_NAME="${O2_NAME:-local-openobserve}"
 O2_NETWORK="${O2_NETWORK:-local-openobserve-net}"
@@ -306,8 +297,6 @@ prepare_transport_network() {
     GATEWAY_NETWORK_TARGET="$GATEWAY_TRANSPORT_NETWORK_ID"
 }
 
-# A bridge network whose subnet holds a backend address can never carry the
-# probe or the gateway to that backend, so refuse it before anything starts.
 # The probe's one ownership record (stdout) for the prepared network.
 emit_transport_ownership() {
     python3 - "$PG_NET" "$GATEWAY_TRANSPORT_NETWORK_ID" "$GATEWAY_TRANSPORT_NETWORK_CREATED" \
@@ -356,6 +345,8 @@ sys.exit(1)
 PY
 }
 
+# A bridge network whose subnet holds a backend address can never carry the
+# probe or the gateway to that backend, so refuse it before anything starts.
 check_network_backend_collision() {
     _collision_subnets="$(gateway_docker network inspect "$1" \
         --format '{{range .IPAM.Config}}{{.Subnet}} {{end}}' 2>/dev/null)" || _collision_subnets=""
@@ -467,8 +458,7 @@ for origin in sys.argv[1:]:
     exit 0
 fi
 
-# Operator-supplied keys stay in a tight charset (they render into YAML);
-# generated keys are sk-local- + 16 hex bytes.
+# Operator-supplied keys stay in a tight charset: they render into YAML.
 gen_key() { python3 -c "import secrets; print('sk-local-' + secrets.token_hex(16))"; }
 check_key() {
     case "$1" in
@@ -477,9 +467,8 @@ check_key() {
     esac
     case "$1" in
         *[!A-Za-z0-9-]*)
-            # Strip the sk- prefix before judging: the charset above allows
-            # alphanumerics and dash only (no $ or backticks — the render is
-            # a shell heredoc, so expansion-active chars must never arrive).
+            # The render is a shell heredoc: expansion-active chars such as $
+            # or backticks must never arrive.
             die "$2 must contain only alphanumerics and '-', got '$1'" ;;
     esac
 }
@@ -509,9 +498,7 @@ for _url_var in $_url_vars; do
 done
 unset _url_var _url _url_vars
 
-# /v1/score target: the rerank /v1 origin with any trailing slash trimmed,
-# plus /score. (A bare-host RERANK_URL would mistarget — the http(s) gate
-# above plus this normalization keep exactly one documented shape.)
+# /v1/score target: the rerank /v1 origin plus /score.
 _SCORE_BASE="$GATEWAY_RERANK_URL"
 case "$_SCORE_BASE" in */) _SCORE_BASE="${_SCORE_BASE%/}" ;; esac
 case "$_SCORE_BASE" in */v1) ;; *) _SCORE_BASE="${_SCORE_BASE}/v1" ;; esac
@@ -521,8 +508,8 @@ _TOKENIZE_BASE="${GATEWAY_REASONING_URL%/}"
 TOKENIZE_TARGET="${_TOKENIZE_BASE%/v1}/tokenize"
 unset _TOKENIZE_BASE
 
-# Gateway-side tracing (local only): auto-detect the running local OpenObserve.
-# when no explicit endpoint was given. Dry-run stays hermetic (no probe).
+# Auto-detect a running local OpenObserve when no endpoint was given; dry-run
+# stays hermetic (no probe).
 if [ -z "$GATEWAY_OTEL_ENDPOINT" ] && [ "$GATEWAY_DRYRUN" != "1" ]; then
     if [ "$("$GATEWAY_DOCKER_BIN" inspect -f '{{.State.Running}}' "$O2_NAME" 2>/dev/null || true)" = "true" ] &&
         [ -f "$O2_ENV_FILE" ]; then
@@ -549,7 +536,7 @@ if [ "$GATEWAY_REASONING" = on ]; then
       api_base: ${GATEWAY_REASONING_URL}
       api_key: dummy
 EOF
-    # Site shape (#1195): no allow-list, as on a gateway this repo does not
+    # Site shape: no allow-list, as on a gateway this repo does not
     # configure. drop_params stays off, so nothing is silently rewritten.
     if [ "$GATEWAY_SHAPE" = local ]; then
         cat >> "${CFG_DIR}/config.yaml" <<EOF
@@ -766,9 +753,8 @@ fi
 
 mint_key() {
     # $1 = key value, $2 = model id, $3 = alias. Idempotent: a key that
-    # already authenticates is kept; otherwise any stale alias from an
-    # earlier run is deleted, then the key is generated. Keys persist in the
-    # pg volume, so stable env values survive gateway restarts.
+    # already authenticates is kept; otherwise a stale alias is deleted and
+    # the key generated.
     _code="$(curl -s -m 5 -o /dev/null -w '%{http_code}' \
         -H "Authorization: Bearer $1" \
         "${BASE}/v1/models")"

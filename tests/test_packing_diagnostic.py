@@ -1,4 +1,4 @@
-"""Packing diagnostic (issue #811 phase 0): synthetic, hermetic cases.
+"""Packing diagnostic: synthetic, hermetic cases.
 
 Every fixture is original synthetic text. The diagnostic drives the real
 answer-path prompt builder; these tests pin what it reports for hits whose
@@ -281,7 +281,7 @@ def test_requested_id_named_only_inside_other_text_is_a_mention_target():
 
 
 def test_chapter_title_heading_is_not_an_entry_for_a_message_row():
-    """Issue #922: every hit of a chapter carries the chapter title, which
+    """Every hit of a chapter carries the chapter title, which
     names the range endpoint. A heading match there must not stand in for the
     entry-headed unit of the requested id."""
     settings = _settings()

@@ -1,5 +1,5 @@
 #!/bin/sh
-# AIR-GAP SIDE (issue #1070, R1): retire the plain `mainframe_manuals`
+# Retire the plain `mainframe_manuals`
 # collection of release d53595e before this release is deployed, or roll the
 # alias back to the kept copy. Two explicit stages; no stage refuses.
 #
@@ -17,9 +17,8 @@
 # rollback: one atomic alias call mainframe_manuals -> the kept copy. Through
 #   the agent pod, or with --qdrant-url through `port-forward svc/<qdrant>`
 #   when no agent runs (the runbook's rollback path).
-# Uses the writer key (`api-key`), sent on stdin, never printed. Outside
-# dry-run it runs only from a verified signed release (check_checkout_sha).
-# Runbook: docs/install_and_ops.md#upgrade-from-a-legacy-flat-collection-issue-1070
+# Uses the writer key (`api-key`), sent on stdin, never printed.
+# Runbook: $LAYOUT_RUNBOOK (common.sh).
 
 . "$(dirname -- "$0")/common.sh"
 
@@ -79,13 +78,10 @@ if [ "${AIRGAP_DRYRUN:-0}" = "1" ]; then
     esac
     exit 0
 fi
-# The writer key below retires and re-points collections: like deploy, ingest,
-# validate and load, run only from a verified signed release (#1118 F1, item e),
-# before any cluster or Qdrant contact. Same opt-out rules as the other entry
-# points (AIRGAP_UNVERIFIED_CHECKOUT=1 only with CI_REHEARSAL=1).
+# The writer key below changes collections: run only from a verified signed
+# release, before any cluster or Qdrant contact (opt-out: check_checkout_sha).
 MANIFEST=$(find_manifest)
 check_checkout_sha
-# A gap bundle acts only as a declared rehearsal or promotion (#1338).
 check_gap_release_stage "$MANIFEST"
 require_kc
 KC=${KC:-$(kc)}

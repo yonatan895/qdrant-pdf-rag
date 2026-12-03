@@ -1,8 +1,8 @@
-# Local simulation tasks — issue #402 increment B3.
+# Local simulation tasks.
 #
 # Dispatch only: launchers own process lifetime, readiness probes, traps and
-# cleanup; YAML only forwards inputs. Three Make input forms map to three
-# shell patterns (documented in docs/task-runner.md#inputs):
+# cleanup; YAML only forwards inputs. Three input forms map to three shell
+# patterns (docs/task-runner.md#inputs):
 # - `?=` (unset selects default, explicit empty preserved): hasKey template
 #   defaults plus bridged TASK_ variables bound at the command boundary so
 #   CLI variables override ambient environment variables.

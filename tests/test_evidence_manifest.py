@@ -1,10 +1,8 @@
-"""Evidence-manifest citation validation (issue #364).
+"""Evidence-manifest citation validation.
 
-Pins that the citation allowlist and the [n] -> excerpt mapping come from the
-final supplied-evidence manifest, never the retrieval list: a
-retrieved-but-omitted excerpt, or the tail's example cite, can never be
-accepted as grounding, and bracket inference reads the fence-processed answer
-surface only.
+The citation allowlist and the [n] -> excerpt mapping come from the final
+supplied-evidence manifest, never the retrieval list, and bracket inference
+reads the fence-processed answer surface only.
 """
 
 from __future__ import annotations
@@ -64,8 +62,6 @@ def _hit(i: int, text: str | None = None) -> SearchHit:
 
 
 class CitingLLM:
-    """Records the outgoing messages and returns a fixed answer body."""
-
     def __init__(self, content: str) -> None:
         self.content = content
         self.messages: list[ChatMessage] | None = None
@@ -76,8 +72,6 @@ class CitingLLM:
 
 
 class StreamingCitingLLM:
-    """Streaming twin of CitingLLM: same content, one token + done."""
-
     def __init__(self, content: str) -> None:
         self.content = content
 
@@ -88,7 +82,7 @@ class StreamingCitingLLM:
 
 class OvershootTokenizer(FallbackTokenizer):
     """Reports a prompt far over any window so the verify loop trims every
-    packed excerpt away (the zero-evidence case the issue calls out)."""
+    packed excerpt away."""
 
     def count_messages(self, messages, *, reasoning_effort=None) -> int:
         return 10**9
@@ -110,14 +104,7 @@ def _user_content(messages: list[ChatMessage]) -> str:
     return next(m.content for m in messages if m.role == "user")
 
 
-# ---------------------------------------------------------------------------
-# Manifest construction
-# ---------------------------------------------------------------------------
-
-
 def test_manifest_lists_only_supplied_excerpts():
-    """8 retrieved, 2 supplied: entries carry the final labels, omission is
-    explicit, and the prompt itself cannot contain the omitted excerpt."""
     hits = [_hit(i, _SUPPLIED_TEXT) for i in range(1, 9)]
     prepared = build_messages(
         "IEA500I", hits, complexity="simple", max_context_chars=1000
@@ -133,8 +120,6 @@ def test_manifest_lists_only_supplied_excerpts():
 
 
 def test_manifest_records_partial_tail_boundaries():
-    """A partially packed excerpt stays evidence, with its retained range and
-    truncation flag recorded honestly."""
     hits = [_hit(i, _PARTIAL_TEXT) for i in range(1, 5)]
     prepared = build_messages(
         "IEA500I", hits, complexity="simple", max_context_chars=1000
@@ -150,8 +135,6 @@ def test_manifest_records_partial_tail_boundaries():
 
 
 def test_reordered_blocks_keep_the_same_evidence_labels():
-    """prompt_order reorders blocks but never relabels excerpts; the manifest
-    and the [n] mapping survive the stable_cache policy."""
     hits = [_hit(1, _SUPPLIED_TEXT), _hit(2, _SUPPLIED_TEXT)]
     prepared = build_messages("IEA500I", hits, complexity="simple", order="stable_cache")
 
@@ -162,8 +145,6 @@ def test_reordered_blocks_keep_the_same_evidence_labels():
 
 
 def test_manifest_keeps_distinct_identity_for_duplicate_cites():
-    """Two chunks can share one display citation; the manifest keeps both
-    identities so internal provenance is never collapsed to the string."""
     shared = _hit(1).cite
     hits = [
         _hit(1, "First body"),
@@ -178,8 +159,7 @@ def test_manifest_keeps_distinct_identity_for_duplicate_cites():
 
 
 def test_manifest_maps_nonconsecutive_labels_without_rank_arithmetic():
-    """The [n] mapping is the manifest's label map, never positional
-    arithmetic: a future packer may retain nonconsecutive excerpts."""
+    """A packer may retain nonconsecutive excerpts, so [n] must use the label map."""
     cites = [_hit(1).cite, _hit(2).cite]
     evidence = PromptEvidence(
         entries=(
@@ -211,11 +191,6 @@ def test_manifest_maps_nonconsecutive_labels_without_rank_arithmetic():
     assert parsed.inferred_indices == [5, 2]
 
 
-# ---------------------------------------------------------------------------
-# Claimed path: retrieved-but-omitted sources are rejected
-# ---------------------------------------------------------------------------
-
-
 @pytest.mark.anyio
 async def test_retrieved_but_omitted_explicit_citation_rejected():
     hits = [_hit(i, _SUPPLIED_TEXT) for i in range(1, 9)]
@@ -229,8 +204,7 @@ async def test_retrieved_but_omitted_explicit_citation_rejected():
     assert out.citations_inferred is False
     assert out.parsed.cites_rejected_unmapped == 1
     assert out.answer == "Reissue the command."
-    # The claim is about the actual outgoing prompt, not the budget math:
-    # excerpt 8 was never supplied.
+    # Check the outgoing prompt itself, not the budget math.
     assert llm.messages is not None
     prompt = _user_content(llm.messages)
     assert "[1]" in prompt and "[2]" in prompt
@@ -285,9 +259,8 @@ async def test_supplied_bracket_marker_maps_to_prompt_label():
 
 @pytest.mark.anyio
 async def test_example_cite_is_not_evidence_when_all_excerpts_trimmed():
-    """An irreducible budget fails before generation (issue #368): the tail's
-    worked example never becomes evidence, and the model is never called
-    with an over-budget prompt."""
+    """An irreducible budget fails before generation, so the model is never
+    called with an over-budget prompt."""
     from mainframe_rag.agent.answer import PromptBudgetExceeded
 
     hits = [_hit(1), _hit(2)]
@@ -297,13 +270,11 @@ async def test_example_cite_is_not_evidence_when_all_excerpts_trimmed():
             AnswerCoreInput(query="IEA500I", hits=hits, query_kind="identifier"),
             _deps(_settings(), llm, tokenizer=OvershootTokenizer()),
         )
-    assert llm.messages is None  # no model call happened
+    assert llm.messages is None
 
 
 @pytest.mark.anyio
 async def test_prior_turn_citation_is_not_current_evidence():
-    """A cite the assistant used in an earlier turn is conversation history,
-    not evidence supplied for the new answer."""
     current = _hit(1, _SUPPLIED_TEXT)
     previous = _hit(2)
     messages = [
@@ -333,8 +304,6 @@ async def test_prior_turn_citation_is_not_current_evidence():
 
 @pytest.mark.anyio
 async def test_omitted_citation_rejected_identically_in_stream_and_json():
-    """Buffered and streaming consumers share one finalize path (issue #364
-    point 6): the omitted cite is rejected on both, with identical fields."""
     hits = [_hit(i, _SUPPLIED_TEXT) for i in range(1, 9)]
     omitted = hits[7]
     content = f"Reissue the command.\n\nCitations:\n{omitted.cite}\n"
@@ -357,11 +326,6 @@ async def test_omitted_citation_rejected_identically_in_stream_and_json():
         assert getattr(stream_out, field) == getattr(json_out, field)
     assert stream_out.citations == []
     assert [e.prompt_index for e in stream_out.evidence.entries] == [1, 2]
-
-
-# ---------------------------------------------------------------------------
-# Marker surface and grammar
-# ---------------------------------------------------------------------------
 
 
 def _marker_cases():
@@ -403,8 +367,7 @@ def test_marker_in_dropped_or_extracted_fence_is_not_provenance():
 
 
 def test_example_cite_alone_in_citations_block_is_not_supplied():
-    """With zero supplied evidence, an explicit cite line is rejected even
-    when the prompt's own example shows that exact string."""
+    """Rejected even though the prompt's worked example shows this exact string."""
     example = _hit(1).cite
     parsed = parse_answer(
         f"Answer text.\n\nCitations:\n{example}\n", make_evidence(set())

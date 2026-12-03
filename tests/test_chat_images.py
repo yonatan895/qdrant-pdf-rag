@@ -1,10 +1,9 @@
-"""Pasted images on /v1/chat (issue #1287): the request boundary, the
-transcription call, retrieval, the answer request, pricing and privacy.
+"""Pasted images on /v1/chat: the request boundary, the transcription call,
+retrieval, the answer request, pricing and privacy.
 
-Hermetic: images are generated here (an original stdlib PNG writer and
-header-only JPEG/WebP/GIF stubs, never real screenshots), the model is a fake
-gateway on httpx2's MockTransport and retrieval is faked. Expected results are
-written out, not derived from the code under test.
+Images are generated here (a stdlib PNG writer and header-only JPEG/WebP/GIF
+stubs, never real screenshots); the model is a fake gateway on httpx2's
+MockTransport and retrieval is faked.
 """
 
 from __future__ import annotations
@@ -88,8 +87,6 @@ def _on(**overrides) -> Settings:
     return Settings(_env_file=None, chat_images_enabled=True, **overrides)
 
 
-# --- validation (header-only, before any decode) ---------------------------
-
 @pytest.mark.parametrize(("data", "kind", "size"), [
     (_png(40, 20), "png", (40, 20)),
     (_jpeg(640, 480), "jpeg", (640, 480)),
@@ -106,7 +103,7 @@ def test_accepted_types_report_header_dimensions(data, kind, size):
 @pytest.mark.parametrize("url", [
     "https://example.invalid/screen.png",  # never fetched
     "file:///etc/passwd",
-    _url(_gif(10, 10), "gif"),  # decision 7: GIF is not accepted by default
+    _url(_gif(10, 10), "gif"),  # GIF is not accepted by default
     _url(_png(), "jpeg"),  # declared type must match the magic bytes
     "data:image/png;base64,@@not-base64@@",
     "data:image/svg+xml;base64," + base64.b64encode(b"<svg/>").decode(),
@@ -146,8 +143,6 @@ def test_decoded_size_and_pixels_are_capped():
         img.validate_image_url(_url(_jpeg(4096, 1025), "jpeg"), _on())
     assert img.validate_image_url(_url(_jpeg(2048, 2048), "jpeg"), _on()).pixels == 4194304
 
-
-# --- the request boundary ----------------------------------------------------
 
 def _parts(text: str | None, *urls: str) -> list[dict]:
     parts: list[dict] = [{"type": "text", "text": text}] if text is not None else []
@@ -194,8 +189,6 @@ def test_too_many_images_are_refused_before_validation():
     with pytest.raises(img.UnsupportedImage, match="^at most 3 images per message$"):
         img.split_chat_images({"messages": [{"role": "user", "content": _parts("q", *urls)}]}, _on())
 
-
-# --- transcription parsing and the one serializer ----------------------------
 
 def test_transcription_sections_are_parsed_and_none_is_empty():
     read = img.parse_image_read(
@@ -255,8 +248,6 @@ def test_a_slow_read_is_one_bounded_attempt():
     assert calls == 1 and turn.reads == [None] and turn.timed_out and turn.failed
     assert turn.log_fields()["image_read_error"] == "TimeoutError"
 
-
-# --- pricing: text-only counts plus the reserve -----------------------------
 
 class _CountingTokenizer:
     remote_confirmed = True
@@ -319,8 +310,6 @@ def test_a_failed_read_still_attaches_the_image_without_a_transcript():
     assert img.IMAGE_TRANSCRIPT_LABEL not in prepared.messages[-1].content
     assert prepared.messages[-1].image_urls == (turn.images[0].url,)
 
-
-# --- the route, against a fake gateway --------------------------------------
 
 class _Gateway:
     """A fake chat-completions gateway: transcription calls (the fixed system
@@ -433,9 +422,7 @@ def test_the_transcription_feeds_retrieval_and_the_answer_carries_the_image(
         {"type": "text", "text": img.IMAGE_READ_USER_TEXT},
         {"type": "image_url", "image_url": {"url": url}}]
     assert read["reasoning_effort"] == "low" and read["temperature"] == 0.0
-    # Retrieval searched the typed text plus the read's identifiers and description.
     assert client.search.queries == ["what do I do?\nIEA500I\nA z/OS console screen."]
-    # The answer call: the image after the question, the transcript block, the extension.
     (answer,) = gateway.answers()
     user = answer["messages"][-1]["content"]
     assert user[-1] == {"type": "image_url", "image_url": {"url": url}}
@@ -462,10 +449,8 @@ def test_the_transcription_feeds_retrieval_and_the_answer_carries_the_image(
 ])
 def test_the_transcription_call_takes_the_lowest_offered_effort(gateway_client, efforts, default,
                                                                 lowest):
-    """Maintainer decision 2026-11-17 (#1290): the read goes at the quick
-    depth's effort (#1289), the lowest LLM_REASONING_EFFORTS offers, so a
-    deployment without `low`, or with a single effort, starts with images on
-    and reads at an effort its template accepts."""
+    """So a deployment without `low`, or with a single effort, starts with
+    images on and reads at an effort its template accepts."""
     gateway = _Gateway(_READ, _ANSWER)
     client = gateway_client(gateway, {**_ON, "LLM_REASONING_EFFORTS": efforts,
                                       "LLM_REASONING_EFFORT_SIMPLE": default,
@@ -482,8 +467,6 @@ def test_the_transcription_call_takes_the_lowest_offered_effort(gateway_client, 
     ("quick", "low"), ("standard", "medium"), ("thorough", "xhigh")])
 def test_an_image_turn_with_a_depth_reads_at_the_lowest_and_answers_at_the_depth(
         gateway_client, depth, answer_effort):
-    """#1287 x #1289: the depth selects the answer's effort only; the read
-    stays at the lowest offered effort whatever entry asked."""
     gateway = _Gateway(_READ, _ANSWER)
     client = gateway_client(gateway, {**_ON, "LLM_REASONING_EFFORTS": "low,medium,high,xhigh",
                                       "LLM_REASONING_EFFORT_SIMPLE": "medium",
@@ -499,10 +482,9 @@ def test_an_image_turn_with_a_depth_reads_at_the_lowest_and_answers_at_the_depth
 
 @pytest.mark.parametrize("slack", [5, 500])
 def test_a_read_never_fails_a_turn_whose_caller_text_fits_the_body_cap(gateway_client, slack):
-    """Train review B1: the body cap counts the caller's text only. A read
-    that makes history + search text longer than CHAT_MAX_BODY_CHARS is
-    clipped from its end (the typed text stays whole), so the turn answers
-    instead of failing retrieval after the read was paid."""
+    """The body cap counts the caller's text only: a read that pushes history +
+    search text past CHAT_MAX_BODY_CHARS is clipped from its end (the typed text
+    stays whole), so the turn answers instead of failing after the read was paid."""
     long_read = ("SCREEN TEXT:\nIEA500I\nIDENTIFIERS:\nIEA500I\nDESCRIPTION: "
                  + "A z/OS console screen. " * 40)
     gateway = _Gateway(long_read, _ANSWER)
@@ -513,7 +495,7 @@ def test_a_read_never_fails_a_turn_whose_caller_text_fits_the_body_cap(gateway_c
         *history, {"role": "user", "content": _parts("what now?", _url(_png(seed=5)))}]})
     assert res.status_code == 200
     assert len(gateway.reads()) == 1 and len(gateway.answers()) == 1
-    # An identifier-free follow-up may also search its anchor (#1268).
+    # An identifier-free follow-up may also search its anchor.
     (query,) = [q for q in client.search.queries if q.startswith("what now?")]
     full = "what now?\nIEA500I\n" + ("A z/OS console screen. " * 40).strip()
     assert query.startswith("what now?\nIEA5") and full.startswith(query)
@@ -521,9 +503,9 @@ def test_a_read_never_fails_a_turn_whose_caller_text_fits_the_body_cap(gateway_c
 
 
 def test_control_characters_in_a_read_never_fail_the_search(gateway_client):
-    """Train review B1: the read is model output, not caller input; a C0
-    control character in it is replaced by a space in the search text, so
-    the active-turn guard plan_search re-applies cannot refuse the turn."""
+    """The read is model output, not caller input: a C0 control character in it
+    becomes a space, so the active-turn guard plan_search re-applies cannot
+    refuse the turn."""
     gateway = _Gateway("SCREEN TEXT:\nA\nIDENTIFIERS:\nIEA500I\nDESCRIPTION: A bell\x07 here.",
                        _ANSWER)
     client = gateway_client(gateway, _ON)
@@ -559,8 +541,6 @@ def test_image_only_turn_reads_then_answers_buffered(gateway_client):
     "SCREEN TEXT:\nIEF450I MYJOB STEP1 - ABEND=S0C7\nIDENTIFIERS: none\nDESCRIPTION: none",
 ])
 def test_image_only_turn_searches_the_screen_text_when_nothing_else_was_read(gateway_client, read):
-    """Review finding (PR #1290): a read with no IDENTIFIERS or DESCRIPTION
-    must not leave an image-only turn searching the fixed question."""
     gateway = _Gateway(read, _ANSWER)
     client = gateway_client(gateway, _ON)
     res = client.post("/v1/chat", json={"messages": [
@@ -572,8 +552,6 @@ def test_image_only_turn_searches_the_screen_text_when_nothing_else_was_read(gat
 
 
 def test_the_feedback_record_keeps_the_image_count_only(gateway_client, monkeypatch):
-    """Decision 10: the record keeps the typed text and image_count; no other
-    image field, and never bytes or transcript text."""
     records = []
 
     class _Recording:
@@ -637,8 +615,7 @@ def test_screen_text_counts_as_pasted_splunk_results_for_spl_mode(gateway_client
 
 
 def test_text_turns_are_unchanged_with_images_on(gateway_client):
-    """No new keys and no new prompt bytes for a text-only request (the
-    byte-for-byte comparison against origin/main is in the PR evidence)."""
+    """No new keys and no new prompt bytes for a text-only request."""
     bodies = {}
     for env in (None, _ON):
         gateway = _Gateway(_READ, _ANSWER)
@@ -666,9 +643,7 @@ def test_a_failed_or_empty_read_is_labelled_by_type_only():
 
 
 def test_read_images_runs_distinct_hashes_concurrently_and_preserves_dedup_mapping():
-    """Issue #1297: distinct-hash _read_one calls overlap via asyncio.gather
-    while deduping identical hashes and preserving input order even when the
-    second distinct image finishes first."""
+    """Input order holds even when the second distinct image finishes first."""
     first = img.validate_image_url(_url(_png(seed=11)), _on())
     other = img.validate_image_url(_url(_png(seed=22)), _on())
 
@@ -713,9 +688,7 @@ def test_read_images_runs_distinct_hashes_concurrently_and_preserves_dedup_mappi
 
 
 def test_read_images_selects_first_failed_index_error_deterministically():
-    """Issue #1297: even when a later image fails before an earlier image,
-    TurnImages.error records the first failed image's error label in input
-    order (matching sequential semantics)."""
+    """TurnImages.error is the first failure in input order, not in time."""
     img0 = img.validate_image_url(_url(_png(seed=31)), _on())
     img1 = img.validate_image_url(_url(_png(seed=32)), _on())
     img2 = img.validate_image_url(_url(_png(seed=33)), _on())
@@ -749,9 +722,8 @@ def test_read_images_selects_first_failed_index_error_deterministically():
 
 
 def test_read_images_shares_one_stage_timeout_budget_and_keeps_completed_reads():
-    """Issue #1297: distinct image reads share one stage timeout budget
-    min(chat_image_read_timeout_s, left_s / 2) rather than stacking N budgets,
-    and a fast read survives when a sibling times out."""
+    """Distinct reads share one budget, min(chat_image_read_timeout_s,
+    left_s / 2), rather than stacking N budgets."""
     import time
 
     img0 = img.validate_image_url(_url(_png(seed=41)), _on())

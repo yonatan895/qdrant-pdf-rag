@@ -42,8 +42,8 @@ SCHEMA_VERSION = 1
 TOP = "reference-docs"
 INDEX = "INDEX.md"
 FILES = "FILES.sha256"
-# Every set must carry a redistribution licence (maintainer decision on GH#1174):
-# a set without one cannot be expressed in the manifest.
+# Every set must carry a redistribution licence: a set without one cannot be
+# expressed in the manifest.
 NO_LICENCE = frozenset({"", "NOASSERTION", "NONE"})
 SET_ID = re.compile(r"^[a-z0-9][a-z0-9.-]{0,63}$")
 SHA256 = re.compile(r"^[0-9a-f]{64}$")

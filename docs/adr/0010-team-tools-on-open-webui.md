@@ -1,14 +1,8 @@
 # ADR-0010: Team tools on the same Open WebUI instance, through separate Team models
 
 - **Status:** decisions accepted; record pending merge. The maintainer
-  accepted TD1 to TD5 on 2026-10-31
-  ([#1075 comment 6548196723](https://github.com/yonatan895/qdrant-pdf-rag/issues/1075#issuecomment-6548196723),
-  every recommendation of the team-tools plan), and TD6 to TD8 plus the
-  ADR-0005 and framework-reading rows below on 2026-11-02 (in session,
-  accepting every recommendation of the
-  [#1177 review](https://github.com/yonatan895/qdrant-pdf-rag/pull/1177#issuecomment-6561218565)).
-  Tracker #1075; children #1077 (Splunk), #1078 (GitLab) and #1088
-  (identity). This record **amends** [ADR-0007](0007-open-webui-docs-front-end.md)
+  accepted TD1 to TD5 on 2026-10-31, and TD6 to TD8 plus the ADR-0005 and
+  framework-reading rows below on 2026-11-02 (in session). This record **amends** [ADR-0007](0007-open-webui-docs-front-end.md)
   (its decision paragraph, V2, R2, one no-go item and its reading of the
   framework rule), item 6 and "What does not change" of
   [ADR-0008](0008-open-webui-main-docs-platform.md), and the decision of
@@ -24,7 +18,7 @@
   searches through the site's Splunk MCP Server with an MCP-only token (TD7's
   credential and go-live input 3), with an off switch for TD5's comment and
   a bearer mode (B2, approved as a named exception).
-  Status note 2026-11-25: the deployment pull request for #1077 (part 2)
+  Status note 2026-11-25: the Splunk gateway's deployment pull request
   does T4 registration for the Splunk gateway only, default off
   ([deploy](../deploy.md#splunk-gateway-deploy)); GitLab registration is
   pending. Open WebUI v0.13.4 cannot create a model from the environment,
@@ -32,7 +26,7 @@
   admin step. Tool-server and model grants name the team group by its Open
   WebUI group id. The Kind `openwebui` lane's team-tools step runs T4's
   acceptance checks as far as Kind can, in bearer mode against a fake Splunk
-  (first green: e2e run 45617269274, 2026-11-25;
+  (first green 2026-11-25;
   [team tools](../openwebui-dev.md#team-tools-lane)); the multi-turn TD8 trace
   with a model-driven tool call, TD6 and oidc mode are not run. The decisions
   below are unchanged.
@@ -41,13 +35,13 @@
     "likely on a separate instance", and fixed the rule "this instance holds
     no tool, tool server or model connection". ADR-0008 item 6 kept that rule
     for the default-on platform until this ADR.
-  - The caller-verification library (#1076, `src/mainframe_rag/mcp/tool_auth.py`)
+  - The caller-verification library (`src/mainframe_rag/mcp/tool_auth.py`)
     makes each gateway verify the IdP token and the team group itself. Open
     WebUI's own access control is therefore no longer the only control in
     front of Splunk or GitLab.
   - A second instance would double the OIDC client, Route, PVC, re-qualification
     (P1) and site inputs for at most the same 100 users.
-  - The Kind trial (#1073) showed that Open WebUI v0.12.3 registers MCP tool
+  - The [Kind trial](../records/2026-10-24-openwebui-kind-trial.md) showed that Open WebUI v0.12.3 registers MCP tool
     servers from the environment (`TOOL_SERVER_CONNECTIONS`, `auth_type:
     system_oauth`) and forwards the signed-in user's access token, never the ID
     token.
@@ -79,9 +73,8 @@
      never enters SPL or Splunk's `_audit`.
   6. **TD6, single-audience gateway tokens (hard requirement).** The token a
      gateway verifies carries exactly one audience, that gateway's own. It is
-     obtained by #1088 path (a), RFC 8693 token exchange, or by AD FS
-     on-behalf-of. Path (b), extra audiences on the Open WebUI token, is not
-     used. Every gateway entry point fixes `require_single_audience=True`
+     obtained by RFC 8693 token exchange or by AD FS on-behalf-of. Extra
+     audiences on the Open WebUI token are not used. Every gateway entry point fixes `require_single_audience=True`
      (not an operator setting): a token whose audience is not exactly this
      gateway, including any multi-audience token, is refused. `audience` and
      `accepted_audiences` name only this gateway, never Open WebUI or another
@@ -105,7 +98,7 @@
   7. **TD7, one Splunk service token, on a stated premise.** The Splunk
      gateway searches with one read-only service token for every caller. That
      is acceptable only because every team-group member has the same Splunk
-     index entitlement (#1077), so the gateway returns nothing a caller could
+     index entitlement (as the maintainer confirmed), so the gateway returns nothing a caller could
      not search directly. If entitlements ever differ (a second group, split
      indexes, per-user restrictions), per-user Splunk authentication is
      required, and that needs a new decision before the change.
@@ -196,10 +189,10 @@ Unchanged, and checked by the T4 acceptance checks:
   2026-10-24). Rejected: it doubles the OIDC client, Route, PVC, P1
   re-qualification and site inputs, while the gateway, not the instance, is
   the boundary.
-- **Trusting Open WebUI's identity headers or its own audience.** Rejected
-  (#1088): Open WebUI would become the only control in front of Splunk and
+- **Trusting Open WebUI's identity headers or its own audience.** Rejected:
+  Open WebUI would become the only control in front of Splunk and
   GitLab.
-- **Extra audiences on the Open WebUI token (#1088 path b), with
+- **Extra audiences on the Open WebUI token, with
   NetworkPolicy as the only Vault control.** Rejected (TD6): one token would
   be valid at every listed gateway and at Vault.
 - **A repository-owned tool loop.** Rejected: it would be a new orchestration
@@ -220,11 +213,11 @@ Unchanged, and checked by the T4 acceptance checks:
   above). The maintainer's S3 acceptance (2026-10-24) named manual excerpts
   and pasted incident text; the security or data owner must confirm it
   covers tool output before T4 is enabled at a site (go-live item 6 below).
-- **Identity is narrower.** Only #1088 path (a) or AD FS on-behalf-of can
+- **Identity is narrower.** Only RFC 8693 token exchange or AD FS on-behalf-of can
   satisfy TD6. On-behalf-of is the `jwt-bearer` grant, not RFC 8693, so
   choosing it needs a small `TokenExchanger` addition.
 - New site inputs before go-live:
-  1. identity (#1088): access-token claims (the site probe), the audience
+  1. identity (the site identity team): access-token claims (the site probe), the audience
      path (RFC 8693 exchange or AD FS on-behalf-of, each giving
      single-audience gateway tokens, TD6), gateway client registrations, JWKS
      URL, lifetimes and refresh tokens, and the team group's

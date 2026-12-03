@@ -1,4 +1,4 @@
-"""Sphinx configuration for the mainframe_rag API reference (issue #889).
+"""Sphinx configuration for the mainframe_rag API reference.
 
 Docs-only: Sphinx is installed from site-src/reference/requirements.docs.lock.txt
 and never from a product lock. The package is imported from the checked-out
@@ -69,15 +69,13 @@ html_title = "mainframe_rag API reference"
 html_show_sourcelink = False
 
 # Docstrings in this package are plain prose, not reStructuredText, so docutils
-# reports indentation/emphasis findings on text that is correct as written.
-# Source files are protected (some modules' bytes are the ingest rules
-# version), so these are filtered here rather than edited. Real failures stay
-# fatal under -W: import errors (autodoc.import_object), unresolved toctree
-# entries and broken references to documented objects.
-#   docutils - prose-vs-RST markup findings (23 of 25 warnings at adoption)
-# The ambiguous ``type`` cross-reference between the TypedDicts CoreToken.type
-# and CoreFinal.type is dropped by one exact-message filter below, so the
-# ``ref.python`` category stays fatal for every other broken reference.
+# reports markup findings on text that is correct as written. Source files are
+# protected (some modules' bytes are the ingest rules version), so these are
+# filtered here rather than edited. Real failures stay fatal under -W: import
+# errors (autodoc.import_object), unresolved toctree entries and broken
+# references to documented objects. The ambiguous ``type`` cross-reference
+# between CoreToken.type and CoreFinal.type is dropped by one exact-message
+# filter below, so ``ref.python`` stays fatal for every other broken reference.
 suppress_warnings = ["docutils"]
 
 

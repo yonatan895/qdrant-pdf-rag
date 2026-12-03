@@ -1,32 +1,39 @@
 # ADR-0009: The air-gapped GitLab is a downstream fork; one pinned dev workspace image
 
-- **Status:** accepted by the maintainer on 2026-11-13 (tracker
-  [GH#1118](https://github.com/yonatan895/qdrant-pdf-rag/issues/1118), items C1
-  to C3). Maintainer decisions:
-  - D2 in [comment 6442866734](https://github.com/yonatan895/qdrant-pdf-rag/issues/1118#issuecomment-6442866734);
-  - D3 and D4 in [comment 6443165098](https://github.com/yonatan895/qdrant-pdf-rag/issues/1118#issuecomment-6443165098);
-  - Q1, Q2 and Q5, plus coordinator defaults Q3, Q4 and Q6 to Q9, in [GH#1120 comment 6443697962](https://github.com/yonatan895/qdrant-pdf-rag/pull/1120#issuecomment-6443697962);
-  - "the air-gapped environment is production" (maintainer clarification, 2026-10-27);
-  - the namespace answer (open question 1) in [comment 6451566378](https://github.com/yonatan895/qdrant-pdf-rag/issues/1118#issuecomment-6451566378);
-  - the extension-surface decision (open question 2) in [comment 6451605866](https://github.com/yonatan895/qdrant-pdf-rag/issues/1118#issuecomment-6451605866);
-  - the F9 + F5 amendment (§2, §3, §8), decided 2026-10-28 and 29: the bastion
-    toolchain ([6479973901](https://github.com/yonatan895/qdrant-pdf-rag/issues/1118#issuecomment-6479973901)),
-    the namespace teardown ([6480141704](https://github.com/yonatan895/qdrant-pdf-rag/issues/1118#issuecomment-6480141704)),
-    the operator workstation facts ([6480253256](https://github.com/yonatan895/qdrant-pdf-rag/issues/1118#issuecomment-6480253256)),
-    the [plan](https://github.com/yonatan895/qdrant-pdf-rag/issues/1118#issuecomment-6480613459)
-    and its decisions D-1 to D-10 ([6480982316](https://github.com/yonatan895/qdrant-pdf-rag/issues/1118#issuecomment-6480982316),
-    [6481285738](https://github.com/yonatan895/qdrant-pdf-rag/issues/1118#issuecomment-6481285738), [6481464776](https://github.com/yonatan895/qdrant-pdf-rag/issues/1118#issuecomment-6481464776)),
-    and the review blockers B1 to B3 ([6481952257](https://github.com/yonatan895/qdrant-pdf-rag/issues/1118#issuecomment-6481952257)).
-    This record writes them D-1 to D-10, apart from the earlier D2 to D4;
+- **Status:** accepted by the maintainer on 2026-11-13. It applies these
+  maintainer decisions; the labels are used below:
+  - 2026-10-27: **D2**, a Verifier-owned change lands as its own commit;
+    **D3**, a separate signed dev kit (§8); **D4**, practically nothing
+    leaves the gap, so its GitLab is a downstream fork (this record).
+  - 2026-10-27, the open questions: **Q1**, gap code reaches production only
+    as a signed gap release (§5); **Q2**, `gap/config/` may hold the site's
+    non-secret configuration, never secrets (§3); **Q5**, CODEOWNERS covers
+    every path except `gap/`, and the protected list also needs a second
+    named approver (§6). Coordinator defaults: **Q3**, the kit key covers
+    the dev lock, the Task and Helm pins and the image recipe (§8); **Q4**,
+    the dev kit is signed with the connected release key, and the gap
+    release key is a separate trust anchor (§5, §8); **Q6**, `GL#NNN` names
+    a gap GitLab issue (§7); **Q7**, no gap producer for the verification
+    rows GitLab cannot run, for now (§6); **Q8**, the site layer is `gap/`
+    (§3); **Q9**, the issue snapshot refreshes with each kit (§7).
+  - 2026-10-27: "the air-gapped environment is production"; the namespace
+    answer (open question 1, §2); the extension surface is a public API
+    (open question 2, §9).
+  - 2026-10-28 and 29, the F9 + F5 amendment (§2, §3, §8): the bastion
+    toolchain, isolation before the fresh install, the operator workstation
+    facts, and decisions D-1 to D-10, each stated where it is cited. This
+    record writes them D-1 to D-10, apart from the earlier D2 to D4. Its
+    review accepted the runner manager as trusted vendor code with the
+    production Secrets (replaced on 2026-10-30), and fixed the Windows
+    trust anchor and the session-piped bastion registry credential (§8);
   - the CI namespace, agent iteration and coding-model key decisions of
-    2026-10-30 ([6524485455](https://github.com/yonatan895/qdrant-pdf-rag/issues/1118#issuecomment-6524485455)),
-    which revise D-1, D-4 and D-5 and replace B1.
+    2026-10-30, which revise D-1, D-4 and D-5 (§2).
 
   This record replaces the AGENTS.md rule "Keep one public GitHub /
   air-gapped GitLab history"; AGENTS.md already carries the new wording,
   "Air-gapped GitLab is a downstream fork". Accepting it changes no product
   default, identity or baseline. The enforcement and tooling it commits to
-  are follow-up items for GH#1118 (listed at the end); the section after the
+  are follow-up items (listed at the end); the section after the
   Decision says which of them exist today. Amended by
   [ADR-0016](0016-argo-cd-pinned-to-signed-release.md) (proposed): in a namespace deployed
   through the platform's Argo CD (the pilot first), the apply is pinned to
@@ -85,7 +92,7 @@ exists here. "Site record" items cannot be verified from this tree.
 | F8 | Owner-document updates. **Partly:** `docs/deploy.md`, `docs/task-runner.md`, `docs/live-stack.md`, `docs/licensing.md` and `docs/install_and_ops.md` carry gap content; the remaining Consequences entries are not confirmed updated here. | Those files contain the gap sections. |
 | F9 | Namespace isolation: the manifests in `deploy/workspace/` and `scripts/devkit/isolation_proof.py` exist. **Partly:** the live proof at a site is not recorded here. | The directory and script exist. |
 | F11 | GitLab CI iteration: `.gitlab-ci.yml` shards the unit job (`parallel: 4`), marks every job `interruptible` with automatic cancellation of redundant pipelines, sets the `gate` and `wip` runner tags, and selects lanes on branch pipelines through `scripts/gitlab_lanes.py`; `tests/test_ci_gitlab_parity.py` pins the pipeline shape. **Enforced by test.** Running it on a real site runner is not recorded here. | `grep -n 'F11\|interruptible\|parallel:' .gitlab-ci.yml` finds the markers; the pipeline-shape cases in `tests/test_ci_gitlab_parity.py` and `scripts/gitlab_lanes.py` cover them. |
-| F6 | Gap release pipeline (§5). **Partly, in code:** increment 1, `scripts/gap/release.sh` (classify, pack, assemble, verify), `scripts/gap/sign_vault.py`, the `gap_*` MANIFEST checks in `bootstrap.sh` and the shared chain check, the [runbook](../runbooks/gap-release.md) and the [record template](../gap-release-record.md). Also the `sign` workspace role, the rehearsal egress policy, `release.sh rehearse-check` (on the rehearsal workspace's resolved deploy target) and `render-role`, and the bastion-to-Vault isolation probe. Increment 2, `scripts/gap/image_layers.py`: uncompressed replacement of the `src/` and `scripts/` image layers; its registry round trip ran in review with `load.sh`'s skopeo commands; the factory differential and the Kind lane with a visible `src/` change are deferred until the first gap release that replaces a layer and are required before that release is promoted ([decision](https://github.com/yonatan895/qdrant-pdf-rag/issues/1207#issuecomment-7361072467)). Not started: the generated gate table and the D8 guard; no site has run it. | The scripts and `tests/test_gap_release.py`, `tests/test_gap_allowlist.py`, `tests/test_gap_image_layers.py`, `tests/test_gap_sign_vault.py` exist. |
+| F6 | Gap release pipeline (§5). **Partly, in code:** increment 1, `scripts/gap/release.sh` (classify, pack, assemble, verify), `scripts/gap/sign_vault.py`, the `gap_*` MANIFEST checks in `bootstrap.sh` and the shared chain check, the [runbook](../runbooks/gap-release.md) and the [record template](../gap-release-record.md). Also the `sign` workspace role, the rehearsal egress policy, `release.sh rehearse-check` (on the rehearsal workspace's resolved deploy target) and `render-role`, and the bastion-to-Vault isolation probe. Increment 2, `scripts/gap/image_layers.py`: uncompressed replacement of the `src/` and `scripts/` image layers; its registry round trip ran in review with `load.sh`'s skopeo commands; the factory differential and the Kind lane with a visible `src/` change are deferred until the first gap release that replaces a layer and are required before that release is promoted (maintainer decision, 2026-12-03). Not started: the generated gate table and the §5 D8 guard; no site has run it. | The scripts and `tests/test_gap_release.py`, `tests/test_gap_allowlist.py`, `tests/test_gap_image_layers.py`, `tests/test_gap_sign_vault.py` exist. |
 
 A gap release can carry a `src/` or image-bound `scripts/` change through
 layer replacement (increment 2). The maintainer raised F6 in priority on
@@ -101,7 +108,7 @@ layer replacement (increment 2). The maintainer raised F6 in priority on
 - **Current behavior** (F1 and F2 are done) of `check_checkout_sha` in
   `scripts/airgap/common.sh`, which load, deploy, ingest and validate call
   (the pipeline runs all four), and so does `retire_legacy.sh`, the other
-  writer-key entry point (#1118 item e):
+  writer-key entry point:
   - Outside dry-run it refuses, with a fixed message, any checkout that is
     not a verified signed release as the decision below defines it. No
     MANIFEST, no configured trust anchor, a signature that does not verify
@@ -172,7 +179,7 @@ layer replacement (increment 2). The maintainer raised F6 in priority on
 
   | Role | Namespace | ServiceAccount | Egress |
   |---|---|---|---|
-  | bastion | production | its own; acts with the operator's session credentials (§8) | `kubernetes.default.svc` at the API server addresses in site config (D-3), site registry, GitLab read-only for F6 ([6525955227](https://github.com/yonatan895/qdrant-pdf-rag/issues/1118#issuecomment-6525955227)), DNS |
+  | bastion | production | its own; acts with the operator's session credentials (§8) | `kubernetes.default.svc` at the API server addresses in site config (D-3), site registry, GitLab read-only, to fetch the F6 release tag, DNS |
   | dev | CI | its own | GitLab, the LiteLLM endpoint (with the dev key, below), DNS |
   | runner job | CI | `mfr-runner-job` | GitLab, DNS |
   | runner manager | CI | created by the site's GitLab Runner Operator | `kubernetes.default.svc` at the API server addresses in site config, GitLab, DNS |
@@ -213,9 +220,8 @@ layer replacement (increment 2). The maintainer raised F6 in priority on
   - The namespace boundary confines it. The manager can read the CI
     namespace's Secrets (the runner token, `mfr-dev-gitlab`,
     `mfr-dev-litellm` and the pull-only registry robot), never a production
-    Secret. This replaces the
-    [B1](https://github.com/yonatan895/qdrant-pdf-rag/issues/1118#issuecomment-6481952257)
-    accepted trust in production Secrets, and the request for a platform
+    Secret. This replaces the 2026-10-28 acceptance of the manager as
+    trusted vendor code with production Secrets, and the request for a platform
     ValidatingAdmissionPolicy is withdrawn.
   - The runner configuration allows no job overrides. It has no
     `*_overwrite_allowed` setting (ServiceAccount, namespace, annotations,
@@ -244,8 +250,7 @@ layer replacement (increment 2). The maintainer raised F6 in priority on
     newest commit holds slots.
   - Branch pipelines select lanes with the fail-closed classifier in
     `scripts/review_tooling.py`, as GitHub does. Merge request and tag
-    pipelines still run every lane
-    ([GH#808](https://github.com/yonatan895/qdrant-pdf-rag/issues/808)).
+    pipelines still run every lane.
   - `scripts/gap/ci_status.py` (standard library, `read_api`) waits on a
     commit's pipeline and prints each job's status and the failing test ids
     from its JUnit report.
@@ -281,7 +286,7 @@ layer replacement (increment 2). The maintainer raised F6 in priority on
 - **Resources (D-5, revised 2026-10-30).** Both namespaces enforce quota on
   requests and limits, so every workspace container sets both, with small
   caps.
-  - The production request covers production at site sizing (set as R2
+  - The production request covers production at site sizing (set as site
     `QDRANT_*`/`INGEST_*` values at the fresh install), the bastion and
     rollout surge.
   - The CI request covers the manager, the four job slots and the dev pod
@@ -485,9 +490,9 @@ After `IMPORT READY`:
 ## 5. Gap releases
 
 Gap-developed code reaches production only as a signed gap release
-(follow-up F6, design and decisions D1–D12 in
-[#1207](https://github.com/yonatan895/qdrant-pdf-rag/issues/1207), approved
-2026-11-21). AGENTS.md "No builds in the gap without an approved issue"
+(follow-up F6; its design and decisions were approved on 2026-11-21). In
+this section, and as "§5 D<n>" elsewhere, D1 to D8 and D10 name those
+decisions, each stated where it is cited. AGENTS.md "No builds in the gap without an approved issue"
 stays, and it is the gate. The procedure, commands and refusals are in the
 [gap release runbook](../runbooks/gap-release.md).
 
@@ -504,7 +509,8 @@ stays, and it is the gate. The procedure, commands and refusals are in the
    after it rebuilds the base release's two layers from the base commit at
    `diff_id` level. When the tagged trees equal the base's, the base
    archives are reused byte for byte and that self-check does not run
-   ([maintainer decision, 2026-12-03](https://github.com/yonatan895/qdrant-pdf-rag/issues/1207#issuecomment-7361072467)).
+   (maintainer decision, 2026-12-03: no new bytes are produced; every
+   release that replaces a layer still runs it first).
    Nothing is executed, downloaded or pushed. The cumulative delta from the
    base release must stay inside the allow-list of
    `scripts/gap/allowlist.py`; a lock, pin, Containerfile, licence input or
@@ -591,7 +597,7 @@ mechanical check lands, which it must before the first such import).
     17.0, which has no `!` exclusion (17.10), so the section lists each
     tracked top-level entry except `gap/` (plus `.gitlab/`). A new top-level
     path changes the output, so it waits for a regenerated, protected file.
-    The file uses only 17.0 syntax: sections and path entries (GH#446).
+    The file uses only 17.0 syntax: sections and path entries.
   - **The protected list** also needs a **second named approver**. It is the
     list that `scripts/acceptance.py` and `scripts/unit_evidence.py` already
     define (`VERIFICATION_INPUTS`, `taskfiles/*.yml` and the producer
@@ -602,7 +608,7 @@ mechanical check lands, which it must before the first such import).
     generator itself, and `CODEOWNERS` and `docs/CODEOWNERS`, which GitLab
     reads before `.gitlab/CODEOWNERS`. Each approver is a single user, never
     a group; one person may give both approvals (maintainer, 2026-10-31).
-  - **The signers' dependencies** are on the list too (#588 N1, maintainer,
+  - **The signers' dependencies** are on the list too (maintainer,
     2026-11-02). The entry points that pack, sign or verify a release or a
     kit are `scripts/airgap/pack.sh`, `bootstrap.sh` and `load.sh`,
     `scripts/devkit/pack.sh` and `install.sh`,
@@ -630,9 +636,9 @@ mechanical check lands, which it must before the first such import).
     test pins the property; it also fails on a `sys.path.insert` in
     reached Python. It counts every form the import system loads:
     source, sourceless `.pyc`, extension modules, package `__init__`
-    and `__pycache__` bytecode (#588 N1 review B1).
-  - **No repository-module shadow either** (#588 N1 re-review R1-R4,
-    maintainer, 2026-11-14). Two more cases bypass `-I`: a file that loads in
+    and `__pycache__` bytecode.
+  - **No repository-module shadow either** (maintainer,
+    2026-11-14). Two more cases bypass `-I`: a file that loads in
     place of a repository module a protected script imports, and compiled
     code, which loads without its source. Both are closed by the protected
     check, not by the `test` job:
@@ -659,7 +665,7 @@ mechanical check lands, which it must before the first such import).
     the 17.0 file until it is regenerated, so only the hygiene check catches
     it. The check is the job's first step and runs as
     `python3 -I`, so nothing a group-only change can edit runs before or
-    inside it (#1176 review). Every documented `write` and `refresh` also
+    inside it. Every documented `write` and `refresh` also
     runs as `python3 -I`, so a planted module cannot alter the generated
     file (maintainer, 2026-11-02).
 - **Required verification met** (in the gap) means all of the following:
@@ -701,13 +707,13 @@ refreshed with each kit (Q9).
   - the dev environment installed from the hash-locked `requirements.dev.lock.txt`
     wheels, which are bind-mounted for the install only (D-7);
   - `oc` and `skopeo`, plus git-core, openssl, sha256sum, tar, gawk and
-    diffutils (`cmp`, #1183), from an exact RPM NEVRA list, so drift fails the
+    diffutils (`cmp`), from an exact RPM NEVRA list, so drift fails the
     build. GPL-licensed RPMs are accepted. Every command the gap scripts call
     has a recorded provider (`tests/helpers_devkit_commands.py`), checked against
     the recipe in unit CI and against a built image by
     `tests/devkit_image_contracts.py`;
   - the session login helpers (`mfr-session-login` and its logout);
-  - the coding agents' tools (#1172): herdr-core and OpenCode, pinned by sha256 and
+  - the coding agents' tools: herdr-core and OpenCode, pinned by sha256 and
     verified during the connected-side build, with a hardened offline OpenCode
     config ([agents VM](../agents-vm.md)).
 
@@ -719,8 +725,7 @@ refreshed with each kit (Q9).
 - **The bastion** runs the Linux-only operator path. It is a pod on this
   image under its own ServiceAccount, with no RBAC (D-2) and no Secret
   mount. At session start the operator's own `oc` on Windows pipes in two
-  credentials
-  ([B3](https://github.com/yonatan895/qdrant-pdf-rag/issues/1118#issuecomment-6481952257)):
+  credentials:
   - the short-lived `oc login` token (D-3), `oc whoami -t | oc exec -i
     mfr-bastion -- mfr-session-login`, into a kubeconfig that targets
     `kubernetes.default.svc` with the CA from the `kube-root-ca.crt`
@@ -729,17 +734,15 @@ refreshed with each kit (Q9).
     oc exec -i mfr-bastion -- mfr-session-login --registry`, into
     `/run/mfr-session/private/auth.json`.
 
-  Both live only in `/run/mfr-session/private/`
-  ([#1144](https://github.com/yonatan895/qdrant-pdf-rag/pull/1144)), inside
+  Both live only in `/run/mfr-session/private/`, inside
   the memory-only `/run/mfr-session/`. `oc logout`
   revokes the token; logout or pod deletion removes both.
 - **The Windows operator path** pushes the first image, since no site image
   carries `oc` and `skopeo`. The literal runbook
-  (`docs/runbooks/devkit-windows.md`) runs the
-  [plan's](https://github.com/yonatan895/qdrant-pdf-rag/issues/1118#issuecomment-6480613459)
-  five steps, pushing with `oras.exe copy --from-oci-layout` and creating
+  (`docs/runbooks/devkit-windows.md`) runs five
+  steps (verify, extract, push, create the bastion, start the session), pushing with `oras.exe copy --from-oci-layout` and creating
   the bastion with `oc process --local | oc apply`.
-  - **Trust anchor** ([B2](https://github.com/yonatan895/qdrant-pdf-rag/issues/1118#issuecomment-6481952257)).
+  - **Trust anchor.**
     The kit and the release bundle each ship a `.sha256` file that the
     runbook compares with `Get-FileHash`, which catches corruption and the
     wrong version. For the kit it is `SHA256SUMS.sha256`, the fingerprint
@@ -762,7 +765,7 @@ refreshed with each kit (Q9).
     image, already in the site registry, and push from inside. That image
     has no `tar`, so the runbook streams each file through `oc exec -i … dd`
     instead of `oc cp`.
-  - **Proof** splits as the plan lists: Linux CI, a GitHub-hosted
+  - **Proof** splits three ways: Linux CI, a GitHub-hosted
     `windows-2025` job (D-6) and recorded site steps.
 - **Kit key (Q3).** `scripts/devkit_key.py` computes one SHA-256 over a
   fixed, ordered list of pin files that upstream owns and protects:
@@ -814,7 +817,7 @@ refreshed with each kit (Q9).
   top-level `.tar` and no links; the image is an OCI layout directory whose
   `blobs/sha256/<hex>` names are NTFS-safe. It holds:
   - the image as an OCI layout. The dev wheels ship only as its installed
-    environment, with no wheelhouse (D-7, option B, 2026-10-31);
+    environment, with no wheelhouse (D-7, 2026-10-31);
   - a pinned `oras.exe` (`scripts/tools/oras-windows-pin.txt`, shipped as
     the extracted binary) and the static Linux `oras` for the fallback, the
     bastion template and the Windows runbook;
@@ -875,7 +878,7 @@ The names the gap builds on are a **public API**, limited to this list:
 
 - **Change rule.** Removing or renaming an item ships only with both:
   - a migration path: the old name keeps working, or it is refused with a
-    fixed message naming the new one (the `RETIRED_KEYS` pattern of GH#1111);
+    fixed message naming the new one (the `RETIRED_KEYS` pattern for retired `airgap.env` keys);
   - a `- removed` line in [the release notes](../release-notes.md).
 
   A task or flag left under its old name only to refuse is a rename too. An
@@ -915,7 +918,7 @@ The names the gap builds on are a **public API**, limited to this list:
   whole-tree diff, and ancestry and blame are lost.
 - **Deploy gap code from a checkout.** This is unsigned and unrehearsed, and
   it runs next to the live service. Rejected (Q1).
-- **Dev kit as new release-bundle members** (D3 option A). Every release
+- **Dev kit as new release-bundle members** (the alternative to D3). Every release
   would carry the toolchain over the slow transfer path, even when the lock
   is unchanged.
 - **Build the dev environment in the gap from wheels.** It needs an
@@ -923,24 +926,24 @@ The names the gap builds on are a **public API**, limited to this list:
 - **No stability promise for extension points** (open question 2). Imports
   would find breaking renames only when a gap patch or site config fails.
 - **CI in the production namespace, with the runner manager as accepted
-  trust** (D-1 as decided on 2026-10-28, review B1). Replaced on 2026-10-30
+  trust** (D-1 as decided on 2026-10-28). Replaced on 2026-10-30
   by the CI namespace (§2). RBAC cannot narrow the manager's Secret reads
   and admission never sees them, so the manager could have read every
   production Secret.
-- **A platform-run runner manager** (plan D-1). Not pursued: the CI
+- **A platform-run runner manager** (the other D-1 option). Not pursued: the CI
   namespace confines the manager without a platform-run service.
 - **The product's LiteLLM key for the coding agents.** Rejected on
   2026-10-30. A copy in the CI namespace would share the product's rate
   limit and budget, hide coding traffic in its logs and spend, and make a
   dev pod leak a production rotation.
-- **An in-memory-only GitLab credential** (plan D-4). Rejected for a scoped
+- **An in-memory-only GitLab credential** (the first D-4 proposal). Rejected for a scoped
   project access token Secret (§2).
 
 ## Consequences
 
 - **AGENTS.md** already carries the new wording:
   - The "one history" bullet is "Air-gapped GitLab is a downstream fork"
-    with a link here. The bullet went from 286 to 283 bytes.
+    with a link here.
   - The hard boundary "private configuration" reads "outside the fork's
     `gap/config/`" (Q2). On GitHub, the F3 check keeps `gap/` absent.
 
@@ -964,23 +967,25 @@ The names the gap builds on are a **public API**, limited to this list:
   - [licensing](../licensing.md): GPL-licensed RPMs in the workspace image
     (§8).
 - **Prerequisites.** "Pipeline green" means nothing until the GitLab
-  pipeline runs on a real runner
-  ([GH#446](https://github.com/yonatan895/qdrant-pdf-rag/issues/446)), and
-  GH#1118 A5 (a unit test that skips in GitLab) and C2 are fixed.
+  pipeline runs on a real runner, a unit test that skips in GitLab is fixed,
+  and the GitLab CI parity gaps are closed: a mutable CI image tag and no
+  job timeouts, `sh` being bash there and dash on GitHub, different pytest
+  plugin loading and a serial sim, and `agent_doctor` checking only git for
+  the unit profile.
 
-## Follow-up items for GH#1118
+## Follow-up items
 
 | Item | Scope | Verifier-owned |
 |---|---|---|
 | F1 | Done: outside dry-run, load, deploy, ingest, validate and retire-legacy refuse a checkout that is not a verified signed release. The trust anchor is required. The opt-out needs `CI_REHEARSAL=1`. Tests go in the air-gap shell suites. The live bundle lanes export the packing job's key as the anchor; hermetic fixtures from plain trees set the opt-out | Lanes and taskfiles: yes |
 | F2 | Done: two origin-bound trust anchors (`SNEAKERNET_TRUSTED_PUB` for upstream, `SNEAKERNET_GAP_TRUSTED_PUB` for gap, files in `/work/anchors/`) and the signed MANIFEST `origin:` field. The guard, `bootstrap.sh` and load accept only the declared origin's anchor; the import accepts only `origin: upstream`; the dev kit install refuses an upstream anchor that is the gap key. Left to F6: the gap pack, the key runbook, and pre-promotion verification of a gap bundle by the installed release's code, with build isolation from the anchors and `/work` | The `taskfiles/airgap.yml` operator-key bridge: yes. The rest: no |
-| F3 | Done in this PR: `tests/test_hygiene.py` fails on GitHub Actions when `gap/` or `.gitlab/` exists | No |
+| F3 | Done: `tests/test_hygiene.py` fails on GitHub Actions when `gap/` or `.gitlab/` exists | No |
 | F4 | Done: `scripts/gap_codeowners.py`, its equality test and the GitLab hygiene check (§6) | No |
-| F5 | The dev kit (§8), as [plan](https://github.com/yonatan895/qdrant-pdf-rag/issues/1118#issuecomment-6480613459) PR-2, PR-4 (with `prepare_python.py --kit`) and PR-5 (with `scripts/gap/ci_status.py`) | `agent_doctor.py` and `prepare_python.py`: yes. `devkit_key.py` is not a unit-evidence input: both import it only to word the refusal, with a fixed fallback (#1152, #1162). The factory workflow is separate from `e2e.yml` and not an acceptance producer: no |
-| F6 | The gap release pipeline, as decided in [#1207](https://github.com/yonatan895/qdrant-pdf-rag/issues/1207) (§5): increment 1 is `scripts/gap/release.sh` (classify, pack, assemble, verify), the signing helper, the `gap_*` MANIFEST fields and their checks, the [runbook](../runbooks/gap-release.md) and the [record template](../gap-release-record.md); the signing and rehearsal workspace roles; increment 2 the layer replacement; then the gate table and the D8 guard | Pack and taskfiles: yes |
+| F5 | The dev kit (§8): the image, kit key and factory build; the kit pack, install and Windows path (with `prepare_python.py --kit`); the pin, the `agent_doctor` refusal, the `.gitlab-ci.yml` default and the owner docs (with `scripts/gap/ci_status.py`) | `agent_doctor.py` and `prepare_python.py`: yes. `devkit_key.py` is not a unit-evidence input: both import it only to word the refusal, with a fixed fallback. The factory workflow is separate from `e2e.yml` and not an acceptance producer: no |
+| F6 | The gap release pipeline, as designed and approved on 2026-11-21 (§5): increment 1 is `scripts/gap/release.sh` (classify, pack, assemble, verify), the signing helper, the `gap_*` MANIFEST fields and their checks, the [runbook](../runbooks/gap-release.md) and the [record template](../gap-release-record.md); the signing and rehearsal workspace roles; increment 2 the layer replacement; then the gate table and the §5 D8 guard | Pack and taskfiles: yes |
 | F7 | Done: `scripts/gap/import_release.sh` from §4, with its throwaway-repo tests. §4 links to it | No |
 | F8 | The owner-document updates listed under Consequences | No |
-| F9 | Isolation of the production and CI namespaces (§2), as plan PR-3, before the fresh install, including the runner registrations and their configuration | Lane taskfile: yes. Manifests and proof: no |
+| F9 | Isolation of the production and CI namespaces (§2): the manifests, the proof script and a Kind lane with a negative control, before the fresh install, including the runner registrations and their configuration | Lane taskfile: yes. Manifests and proof: no |
 | F10 | Done with §9: the surface snapshot, its test, the release notes file and the release-procedure step | No |
 | F11 | GitLab CI iteration (§2): the sharded unit job, `interruptible` jobs, the `gate` and `wip` runner tags, and lane selection on branch pipelines, with the GitHub/GitLab parity test | No |
 
@@ -988,8 +993,8 @@ The names the gap builds on are a **public API**, limited to this list:
 
 1. **Namespaces.** Answered in §2.
 2. **Extension points.** Decided in §9.
-3. **The gap release gate.** Decided in #1207 (D5): the record states of §5
+3. **The gap release gate.** Decided with the F6 design (§5 D5): the record states of §5
    step 4, strict, with a visible waiver.
-4. **The build mechanism.** Decided in #1207 (D1, D3): no build step; layer
+4. **The build mechanism.** Decided with the F6 design (§5 D1, D3): no build step; layer
    reuse and replacement in the bastion, signing outside it (§5).
 5. **F9 + F5 decisions D-1 to D-10.** Closed (status block).

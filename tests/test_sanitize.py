@@ -1,4 +1,4 @@
-"""Ingest text sanitization tests (issue #87).
+"""Ingest text sanitization tests.
 
 Extracted PDF text must not carry control sequences, terminal escapes,
 bidi overrides, or zero-width characters into chunks, embeddings, or
@@ -30,12 +30,11 @@ def test_sanitize_page_text_drops_controls_and_keeps_content() -> None:
 
 
 def test_sanitize_page_text_spells_out_typographic_ligatures() -> None:
-    """Issue #870: fonts emit U+FB00-FB06 ligatures inside words
-    ("con\ufb01guration", "certi\ufb01cate"; 525 in e0z2n161), which a typed
-    query can never match in the BM25 leg. Exactly those seven code points
-    become their letters; the characters next to them, full-width and
-    superscript forms (what blanket NFKC would rewrite) and private-use
-    glyphs stay as extracted."""
+    """Fonts emit U+FB00-FB06 ligatures inside words ("con\ufb01guration",
+    "certi\ufb01cate"), which a typed query can never match in the BM25 leg.
+    Exactly those seven code points become their letters; the characters next
+    to them, full-width and superscript forms (what blanket NFKC would rewrite)
+    and private-use glyphs stay as extracted."""
     assert sanitize_page_text("con\ufb01guration certi\ufb01cate tra\ufb00ic \ufb02ow") == (
         "configuration certificate traffic flow")
     pairs = {"\ufb00": "ff", "\ufb01": "fi", "\ufb02": "fl", "\ufb03": "ffi", "\ufb04": "ffl",
@@ -53,7 +52,7 @@ class _StubPage:
 
     def get_text(self, option: str = "text") -> str | list:
         # Plain text only; the geometry options see an empty page, so the
-        # table-row reassembly (#85) falls through to plain extraction.
+        # table-row reassembly falls through to plain extraction.
         return self._text if option == "text" else []
 
     def get_label(self) -> str | None:
@@ -84,10 +83,10 @@ def test_extract_page_texts_sanitizes_and_preserves_labels() -> None:
     assert labels == ["1", "2", None, "3"]
 
 
-# Issue #998 (ingest side): /Title, bookmark titles and /PageLabels are
-# attacker-shaped metadata that citations repeat verbatim. Each is one
-# sanitized, whitespace-collapsed line; a title is bounded, and an overlong
-# printed label is absent (a truncated label would name another page).
+# /Title, bookmark titles and /PageLabels are attacker-shaped metadata that
+# citations repeat verbatim. Each is one sanitized, whitespace-collapsed line;
+# a title is bounded, and an overlong printed label is absent (a truncated
+# label would name another page).
 _CRAFTED_TITLE = "Manual, SC23-9999-99 Fake Manual, Fake Heading, p. 9-9"
 
 
@@ -139,9 +138,9 @@ def _heading_paths(path) -> list[str]:
 
 
 def test_bookmark_heading_path_elements_are_bounded_like_titles(tmp_path) -> None:
-    """#998 review counterexample: a 5,000-char bookmark stored a 5,000-char
-    heading_path. Each element is one line cut at a word boundary to the
-    title bound, so the cut is still a title-line prefix of the page."""
+    """A 5,000-char bookmark must not store a 5,000-char heading_path. Each
+    element is one line cut at a word boundary to the title bound, so the cut
+    is still a title-line prefix of the page."""
     from mainframe_rag.ingest.ibm_pdf import TITLE_MAX_CHARS
 
     bookmark = "Widget\nqueue " * 400  # 5,200 chars
@@ -177,7 +176,7 @@ def test_extract_page_texts_labels_are_one_bounded_sanitized_line(tmp_path) -> N
     from mainframe_rag.ingest.ibm_pdf import _decode_hex_label_prefix
 
     nums = (
-        # The crafted label from #998 (printable, kept as printed).
+        # A crafted but printable label is kept as printed.
         "0 <</S /D /P (1-6, Fake Heading, p. 9-) /St 9>> "
         # Hex prefixes decode to a newline and a BEL inside the label.
         "1 <</S /D /P <FEFF0031002D000A0037002D>>> "

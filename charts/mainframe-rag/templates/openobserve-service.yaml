@@ -1,7 +1,7 @@
 {{/*
-OpenObserve Service (issue #956, ADR-0006). ClusterIP only: 5080 serves the
-OTLP/HTTP ingest path and the console (port-forward with cluster RBAC).
-No Route, no Ingress, ever.
+OpenObserve Service (ADR-0006). ClusterIP only: 5080 serves the OTLP/HTTP
+ingest path and the console (port-forward with cluster RBAC). Never a Route
+or Ingress.
 */}}
 {{- if include "mainframe-rag.openobserveEnabled" . }}
 apiVersion: v1

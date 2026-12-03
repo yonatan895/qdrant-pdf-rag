@@ -1,4 +1,4 @@
-# F6 ephemeral zero-egress signing pod (GH#1207 Rev 2 §3b, D3 fallback option iii).
+# Ephemeral zero-egress signing pod (docs/runbooks/gap-release.md).
 # Used ONLY when Vault transit signing is unavailable: the operator creates this
 # pod for one signing, pipes in the passphrase-encrypted RSA-3072 private key and
 # SHA256SUMS into memory-only /run/mfr-session, types the passphrase, pipes out

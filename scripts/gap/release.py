@@ -1,38 +1,37 @@
 #!/usr/bin/env python3
 """Gap release pipeline: classify, pack, assemble, verify, rehearse-check, render-role
-(GH#1207 Rev 2 D1–D12, ADR-0009 §5; increments 1 and 2).
+(ADR-0009 §5; docs/runbooks/gap-release.md). Layer replacement lives in ``image_layers.py``.
 
-Trust path (Increment 1) and image layer replacement (Increment 2, ``image_layers.py``):
-  - ``classify``: classify every path in ``gap_base..sha`` against the D2 allow-list.
+  - ``classify``: classify every path in ``gap_base..sha`` against the allow-list.
   - ``pack``: pack an unsigned ``origin: gap`` bundle in the bastion (refuses cluster
     token, registry auth, or signing key in the session; fetches only the tag and
     ``origin/main`` into a bare repo with hooks disabled; checks annotated tag,
-    ``Gap-Release: GL#<n>``, first-parent merge commit on ``origin/main`` (D4),
-    ``Upstream-Release:`` ancestry, ledger proof, D2 allow-list, OCI archive
+    ``Gap-Release: GL#<n>``, first-parent merge commit on ``origin/main``,
+    ``Upstream-Release:`` ancestry, ledger proof, allow-list, OCI archive
     consistency, and write-once member generation; copies ``reference-docs.tar.gz``
-    unchanged per D7; reuses each base app archive byte for byte when the tagged
+    unchanged; reuses each base app archive byte for byte when the tagged
     tree does not change what its ``COPY src/`` and ``COPY scripts/`` steps copy, and
     otherwise replaces exactly those layers with uncompressed ones rebuilt from the
     tagged commit, after rebuilding the base layers from the base commit at
-    ``diff_id`` level (D1); prints release identity = ``sha256(SHA256SUMS)`` per D10).
+    ``diff_id`` level; prints release identity = ``sha256(SHA256SUMS)``).
   - ``assemble``: after external signing (Vault transit on workstation or ephemeral
-    ``sign`` pod, D3), verify ``SHA256SUMS.sig`` against ``SNEAKERNET_GAP_TRUSTED_PUB``,
+    ``sign`` pod), verify ``SHA256SUMS.sig`` against ``SNEAKERNET_GAP_TRUSTED_PUB``,
     enforce write-once ``signed.sha256`` (one release identity per tag), and write a
     deterministic ``qdrant-pdf-rag-<sha>.tar`` + ``.sha256``.
-  - ``verify``: trusted pre-promotion verification (Rev 2 §3e 6-step order) using the
+  - ``verify``: trusted pre-promotion verification (six ordered steps) using the
     installed signed release's code: inventory, gap anchor signature, ``repo.bundle``
     content identity (single ``HEAD`` ref, no unreachable objects, exact ``gap_tree``),
     base upstream bundle verification, allow-list & ledger proof, and per-member
     reproduction/equality checks (app archives: the manifest, config and blob set
     rebuilt from the verified base archive and ``repo.bundle``).
-  - ``rehearse-check``: enforce D6 rehearsal-namespace guards on the target the deploy
+  - ``rehearse-check``: enforce the rehearsal-namespace guards on the target the deploy
     resolves from the rehearsal workspace (separate namespace from the installed release,
     no changed fixed-tag third-party image on a shared registry path, empty namespace).
-  - ``render-role``: render an F6 workspace template with ``oc process --local``, refusing
+  - ``render-role``: render a gap-release workspace template with ``oc process --local``, refusing
     any NetworkPolicy egress rule without peers.
 
 Signing NEVER runs in this tool or in the bastion (use ``scripts/gap/sign_vault.py``
-on the workstation or in the ephemeral F9 ``sign`` pod).
+on the workstation or in the ephemeral ``sign`` pod).
 
 Standard library only (runs under ``python3 -I``).
 """
@@ -73,7 +72,7 @@ except ModuleNotFoundError:
     oci = _local_oci
     sign_vault = _local_sign_vault
 
-# Extension-surface gap manifest fields (ADR-0009 §5 / §9, GH#1207 Rev 2 §3e).
+# Extension-surface gap manifest fields (ADR-0009 §5 and §9).
 GAP_MANIFEST_FIELDS: tuple[str, ...] = ("gap_base", "gap_issue", "gap_tag", "gap_tree")
 
 OPTIONAL_IMAGE_MEMBERS: tuple[str, ...] = (
@@ -83,7 +82,7 @@ OPTIONAL_IMAGE_MEMBERS: tuple[str, ...] = (
 )
 
 # Third-party images loaded under fixed registry tags (load.sh); a rehearsal on a
-# shared registry path must not change what a restarted live pod pulls (D6).
+# shared registry path must not change what a restarted live pod pulls.
 FIXED_TAG_IMAGE_KEYS: tuple[str, ...] = (
     "qdrant_digest",
     "openobserve_digest",
@@ -339,7 +338,7 @@ def validate_anchors(
 
 
 def check_pack_session(session_dir: Path, env: Mapping[str, str] | None = None) -> None:
-    """Enforce Rev 2 §3b / D3 session separation on the bastion during pack."""
+    """Refuse to pack while the bastion holds a signing key, cluster or registry credentials."""
     environ = os.environ if env is None else env
     if environ.get("SNEAKERNET_SIGNING_KEY"):
         raise ReleaseStop(
@@ -507,7 +506,7 @@ def check_directory_inventory(bundle_dir: Path) -> list[str]:
 
 
 def verify_oci_archive_consistency(archive_path: Path) -> tuple[str, str, int]:
-    """Rev 2 §3a condition 3: verify OCI archive descriptors, uncompressed layer diff_ids,
+    """Verify OCI archive descriptors, uncompressed layer diff_ids,
     and non-empty history count. Returns (manifest_digest, config_digest, layer_count)."""
     try:
         with tarfile.open(archive_path, "r:") as outer:
@@ -567,7 +566,7 @@ def plan_app_layers(
     commit_ts: int,
     report: allowlist.ClassificationReport,
 ) -> dict[str, image_layers.ImagePlan | None]:
-    """Plan both app images for sha from the base archives (Rev 2 §3a, D1).
+    """Plan both app images for sha from the base archives.
 
     None for a role means its base archive is reused byte for byte. A replaced
     layer must be one the allow-list flagged: a layer the tool would change while
@@ -665,7 +664,6 @@ def load_verified_base_bundle(
         expected_origin="upstream",
         anchor_path=anchors.upstream_path,
     )
-    # Check repo.bundle HEAD equals base sha.
     heads = _git(bundle_dir, "bundle", "list-heads", str(bundle_dir / "repo.bundle"), "HEAD").stdout.decode("utf-8").splitlines()
     if len(heads) != 1 or heads[0].split()[0] != sha:
         raise ReleaseStop("base bundle repo.bundle HEAD does not match its MANIFEST sha")
@@ -731,7 +729,7 @@ def verify_ledger_proof(repo: Path, base_sha: str, target_sha: str) -> list[str]
 
 
 def verify_repo_bundle_content(bundle_path: Path, expected_sha: str, expected_tree: str, scratch: Path) -> Path:
-    """Verify repo.bundle content identity (D10):
+    """Verify repo.bundle content identity:
     1. Only one ref: HEAD -> expected_sha, and no prerequisite commits.
     2. Unpack raw packfile into a fresh empty bare repo so EVERY object in the
        bundle (reachable or not) is loaded, then prove all_objects == reachable_from_sha.
@@ -777,7 +775,6 @@ def verify_repo_bundle_content(bundle_path: Path, expected_sha: str, expected_tr
     if unpack.returncode != 0:
         raise ReleaseStop("repo.bundle packfile could not be unpacked cleanly")
 
-    # Check commit exists and its tree equals gap_tree.
     got_commit = _git(bare, "rev-parse", "--verify", f"{expected_sha}^{{commit}}", check=False)
     if got_commit.returncode != 0 or got_commit.stdout.decode().strip() != expected_sha:
         raise ReleaseStop("repo.bundle does not contain the declared commit")
@@ -794,7 +791,7 @@ def verify_repo_bundle_content(bundle_path: Path, expected_sha: str, expected_tr
         raise ReleaseStop("repo.bundle contains unreachable objects outside the tagged commit history")
 
     # Attach HEAD; the object store must pass a strict fsck and the standard
-    # `git bundle verify` (Rev 2 §3e, repo.bundle row).
+    # `git bundle verify`.
     _git(bare, "update-ref", "HEAD", expected_sha)
     if _git(bare, "fsck", "--strict", "--no-progress", check=False).returncode != 0:
         raise ReleaseStop("repo.bundle objects fail git fsck --strict")
@@ -804,7 +801,7 @@ def verify_repo_bundle_content(bundle_path: Path, expected_sha: str, expected_tr
 
 
 def create_clean_repo_bundle(source_bare: Path, target_sha: str, out_bundle: Path, scratch: Path) -> None:
-    """Create repo.bundle holding ONLY target_sha's reachable history under HEAD (D10)."""
+    """Create repo.bundle holding ONLY target_sha's reachable history under HEAD."""
     isolated = scratch / "pack-only-repo.git"
     if isolated.exists():
         shutil.rmtree(isolated)
@@ -839,7 +836,7 @@ def render_gap_manifest(
     agent_config_digest: str,
     signed_label: str = "true",
 ) -> str:
-    """Deterministic MANIFEST.txt derived from base MANIFEST with a closed changed-line set (Rev 2 §3e)."""
+    """Deterministic MANIFEST.txt derived from base MANIFEST with a closed changed-line set."""
     ingest_ref = f"gap/qdrant-pdf-rag-ingest:{sha}"
     agent_ref = f"gap/qdrant-pdf-rag-agent:{sha}"
     replacements = {
@@ -894,9 +891,9 @@ def render_gap_packing_record(
     optional_images: Sequence[str],
     layer_plans: Mapping[str, image_layers.ImagePlan | None] | None = None,
 ) -> str:
-    """Deterministic PACKING_RECORD.txt (no wall clock, D7 reference-docs note).
+    """Deterministic PACKING_RECORD.txt (no wall clock).
 
-    A release that replaces no layer gets the increment-1 record unchanged; one that
+    A release that replaces no layer gets the record without layer lines; one that
     does lists each replaced layer's diff_id and the image timestamps left stale."""
     plans = {role: plan for role, plan in (layer_plans or {}).items() if plan is not None}
     replaced_layers = sum(len(plan.replaced) for plan in plans.values())
@@ -1032,7 +1029,7 @@ def _extract_gap_issue_from_tag(repo: Path, tag: str) -> str:
 
 
 def _verify_tag_merge_commit_and_base(repo: Path, tag: str, base_sha: str) -> tuple[str, str, str]:
-    """Validate annotated tag, Gap-Release issue, first-parent merge commit on origin/main (D4),
+    """Validate annotated tag, Gap-Release issue, first-parent merge commit on origin/main,
     and base upstream ancestry."""
     gap_issue = _extract_gap_issue_from_tag(repo, tag)
     sha = _git(repo, "rev-parse", "--verify", f"refs/tags/{tag}^{{commit}}").stdout.decode().strip()
@@ -1040,21 +1037,18 @@ def _verify_tag_merge_commit_and_base(repo: Path, tag: str, base_sha: str) -> tu
         raise ReleaseStop(f"tag {tag} does not resolve to a commit")
     tree = _git(repo, "rev-parse", "--verify", f"{sha}^{{tree}}").stdout.decode().strip()
 
-    # First-parent chain of origin/main check (§3c / D4).
     fp_chain = _git(repo, "rev-list", "--first-parent", "refs/remotes/origin/main").stdout.decode().splitlines()
     if sha not in fp_chain:
         raise ReleaseStop(
             f"tagged commit {sha} is not on the first-parent chain of origin/main — tag only a merge commit on protected main"
         )
 
-    # Merge-commit check (D4): commit must have >= 2 parents.
     parents_line = _git(repo, "rev-list", "--parents", "-n", "1", sha).stdout.decode().strip().split()
     if len(parents_line) < 3:
         raise ReleaseStop(
             f"tagged commit {sha} is not a merge commit (found {len(parents_line) - 1} parent) — D4 requires a merge commit on main"
         )
 
-    # Base upstream ancestry check.
     if _git(repo, "merge-base", "--is-ancestor", base_sha, sha, check=False).returncode != 0:
         raise ReleaseStop(
             f"tagged commit {sha} does not descend from base upstream release {base_sha}"
@@ -1121,7 +1115,7 @@ def cmd_classify(
     base_sha: str,
     as_json: bool = False,
 ) -> tuple[int, dict[str, object]]:
-    """Classify the cumulative delta base_sha..target against the D2 allow-list."""
+    """Classify the cumulative delta base_sha..target against the allow-list."""
     if not _HEX40.fullmatch(base_sha):
         raise ReleaseStop("--base-sha must be a 40-hex commit SHA")
     with tempfile.TemporaryDirectory(prefix="mfr-gap-classify-") as td:
@@ -1177,7 +1171,7 @@ def cmd_pack(
     if signed_label not in ("true", "ephemeral"):
         raise ReleaseStop("--signed-label must be 'true' or 'ephemeral'")
 
-    # 1. Session separation (D3: no cluster token, no registry auth, no signing key).
+    # 1. Session separation (no cluster token, no registry auth, no signing key).
     check_pack_session(session_dir)
 
     # 2. Validate trust anchors (outside checkout, base bundle, and work_dir).
@@ -1220,7 +1214,7 @@ def _pack_into(
     bare = work_dir / "repo.git"
     _fetch_tag_and_main(remote, tag, bare)
 
-    # 5. Tag binding, merge-commit check (D4), base ancestry, and tag-move refusal.
+    # 5. Tag binding, merge-commit check, base ancestry, and tag-move refusal.
     sha, tree, gap_issue = _verify_tag_merge_commit_and_base(bare, tag, base.sha)
     req_file = work_dir / "request.txt"
     if req_file.is_file():
@@ -1234,7 +1228,7 @@ def _pack_into(
                 f"tag {tag} moved (request.txt recorded {prev['sha']}, now resolves to {sha}) — abandon the tag and increment"
             )
 
-    # 6. Allow-list check (D2) on cumulative delta base.sha..sha.
+    # 6. Allow-list check on cumulative delta base.sha..sha.
     diff_raw = _git(bare, "diff", "--no-renames", "-z", "--name-only", base.sha, sha).stdout
     delta_paths = [p.decode("utf-8", "surrogateescape") for p in diff_raw.split(b"\x00") if p]
     report = allowlist.classify_paths(delta_paths)
@@ -1244,7 +1238,7 @@ def _pack_into(
     # 7. Ledger proof (upstream-owned paths differing from base.sha == gap/patches.md).
     changed_upstream = verify_ledger_proof(bare, base.sha, sha)
 
-    # 8. OCI consistency check on both base app archives (Rev 2 §3a condition 3).
+    # 8. OCI consistency check on both base app archives.
     base_agent = base.directory / f"app-agent-{base.sha}.tar"
     base_ingest = base.directory / f"app-ingest-{base.sha}.tar"
     agent_digest, agent_cfg_digest, _ = verify_oci_archive_consistency(base_agent)
@@ -1254,12 +1248,11 @@ def _pack_into(
     if ingest_digest != base.manifest.get("ingest_digest") or ingest_cfg_digest != base.manifest.get("ingest_config_digest"):
         raise ReleaseStop("base app-ingest archive digest differs from base MANIFEST")
 
-    # 8b. Plan the app images (D1): self-check the base layers, then replace the
+    # 8b. Plan the app images: self-check the base layers, then replace the
     # tree layers the tagged commit changes. Nothing is written before this.
     commit_ts, commit_date = _commit_timestamp(bare, sha)
     plans = plan_app_layers(bare, base.directory, base.sha, sha, commit_ts, report)
 
-    # Verify task-pin.txt in tagged commit equals base bundle's task-pin.txt.
     tree_task_pin = _git(bare, "show", f"{sha}:scripts/tools/task-pin.txt").stdout
     if tree_task_pin != (base.directory / "task-pin.txt").read_bytes():
         raise ReleaseStop("tagged commit scripts/tools/task-pin.txt differs from base bundle task-pin.txt")
@@ -1293,7 +1286,7 @@ def _pack_into(
             _write_once_copy(out_dir, name, base_archive, base.sums[f"app-{role}-{base.sha}.tar"])
         else:
             _write_once_image(out_dir, name, base_archive, plan)
-    # Rev 2 §3a condition 3 on the members as packed.
+    # OCI consistency again, on the members as packed.
     ingest_digest, ingest_cfg_digest, _ = verify_oci_archive_consistency(out_dir / f"app-ingest-{sha}.tar")
     agent_digest, agent_cfg_digest, _ = verify_oci_archive_consistency(out_dir / f"app-agent-{sha}.tar")
     installed = {
@@ -1306,7 +1299,7 @@ def _pack_into(
     bootstrap_bytes = _git(bare, "show", f"{sha}:scripts/airgap/bootstrap.sh").stdout
     _write_once_bytes(out_dir, "bootstrap.sh", bootstrap_bytes, mode=0o755)
 
-    # repo.bundle: write-once with content identity check on existing file (D10).
+    # repo.bundle: write-once with content identity check on existing file.
     repo_bundle_target = out_dir / "repo.bundle"
     if repo_bundle_target.exists():
         if repo_bundle_target.is_symlink() or not repo_bundle_target.is_file():
@@ -1517,7 +1510,7 @@ def cmd_verify(
     remote: str | None = None,
     scratch_dir: Path | None = None,
 ) -> dict[str, object]:
-    """Trusted pre-promotion verification in Rev 2 §3e 6-step order.
+    """Trusted pre-promotion verification, in six ordered steps.
 
     The candidate and the base tarball are unpacked into scratch_dir (default:
     TMPDIR); on the bastion point it at /work, not the pod's ephemeral /tmp."""
@@ -1559,7 +1552,6 @@ def cmd_verify(
         # Step 4: repo.bundle content identity (single HEAD ref, no unreachable objects, exact gap_tree).
         bare = verify_repo_bundle_content(bundle_dir / "repo.bundle", sha, gap_tree, scratch)
 
-        # Optional live tag resolution check when GitLab remote is supplied.
         if remote:
             ls_out = _git(bare, "ls-remote", "--tags", remote, f"refs/tags/{gap_tag}^{{}}", f"refs/tags/{gap_tag}").stdout.decode()
             resolved = None
@@ -1575,7 +1567,7 @@ def cmd_verify(
                     f"remote tag {gap_tag} resolves to {resolved or 'missing'}, not MANIFEST sha {sha}"
                 )
 
-        # Step 5: Verify base upstream bundle, ancestry, D2 allow-list, and ledger proof.
+        # Step 5: Verify base upstream bundle, ancestry, allow-list, and ledger proof.
         base = load_verified_base_bundle(base_bundle, anchors, scratch)
         if base.sha != gap_base:
             raise ReleaseStop(f"base bundle sha ({base.sha}) does not match MANIFEST gap_base ({gap_base})")
@@ -1592,7 +1584,7 @@ def cmd_verify(
 
         changed_upstream = verify_ledger_proof(bare, gap_base, sha)
 
-        # Step 6: Verify every other member by its §3e rule.
+        # Step 6: Verify every other member by its own rule.
         copied_same_name = [
             "reference-docs.tar.gz",
             "task_linux_amd64.tar.gz",
@@ -1615,7 +1607,7 @@ def cmd_verify(
         if (bundle_dir / "bootstrap.sh").read_bytes() != _git(bare, "show", f"{sha}:scripts/airgap/bootstrap.sh").stdout:
             raise ReleaseStop("bootstrap.sh does not match tagged commit scripts/airgap/bootstrap.sh")
 
-        # App archives (§3e): OCI consistency; then either byte equality with the base
+        # App archives: OCI consistency; then either byte equality with the base
         # (no tree layer changed) or exactly the image rebuilt here from the verified
         # base archive and repo.bundle at sha (manifest and config bytes, blob set).
         commit_ts, commit_date = _commit_timestamp(bare, sha)
@@ -1708,14 +1700,14 @@ def cmd_verify(
         }
 
 
-# The deploy's own target resolution (Rev 2 §3h, D6; #1336 B1). Sourced in a
+# The deploy's own target resolution. Sourced in a
 # subshell with $0 inside the workspace, so common.sh cds to that workspace and
 # reads its airgap.env (or AIRGAP_ENV) with the same precedence and defaults as
 # deploy.sh: process environment over the env file, then resolve_aliases, then
 # deploy.sh's KC=${KC:-$(kc)}. NAMESPACE is captured before resolve_aliases too,
 # so an unset value is refused instead of becoming deploy's mainframe-rag
-# default. HELM_KUBECONTEXT and KUBECONFIG are read as exported after airgap.env
-# (#1338): what the deploy's helm and kubectl inherit, including an
+# default. HELM_KUBECONTEXT and KUBECONFIG are read as exported after airgap.env:
+# what the deploy's helm and kubectl inherit, including an
 # `export` line in the workspace's airgap.env. The packed MANIFEST is
 # common.sh's find_manifest. Fields are NUL-separated: values round-trip byte
 # for byte.
@@ -1844,8 +1836,8 @@ def _read_manifest_map(path: Path, role: str) -> dict[str, str]:
 def judge_rehearsal_target(
     reh: DeployTarget, live: DeployTarget, *, candidate_manifest: Path, installed_manifest: Path
 ) -> list[str]:
-    """Rev 2 §3h / D6 refusals on two resolved deploy targets, shared by
-    `rehearse-check` and the deploy path's `rehearse-guard` (#1338). Returns
+    """Rehearsal refusals on two resolved deploy targets, shared by
+    `rehearse-check` and the deploy path's `rehearse-guard`. Returns
     the changed fixed-tag image keys; raises ReleaseStop on any refusal."""
     if not reh.raw_namespace.strip():
         raise ReleaseStop("rehearsal refused: NAMESPACE is not set for the rehearsal workspace "
@@ -1911,7 +1903,7 @@ def cmd_rehearse_check(
     namespace_objects_json: Path | None = None,
     env: Mapping[str, str] | None = None,
 ) -> dict[str, object]:
-    """Rev 2 §3h / D6 preflight on the target the deploy will actually use.
+    """Rehearsal preflight on the target the deploy will actually use.
 
     Both workspaces are resolved by their own scripts/airgap/common.sh under this
     process environment (see _RESOLVE_DEPLOY_TARGET_SH); the operator's typed
@@ -1980,7 +1972,7 @@ def cmd_rehearse_check(
 
 
 def workspace_only_env(env: Mapping[str, str], operator_keys: str) -> dict[str, str]:
-    """`env` without any operator key (#1338).
+    """`env` without any operator key.
 
     Inside a stage no operator key in the environment can be told apart from
     an `airgap.env` value: common.sh exports what it resolved
@@ -2006,7 +1998,7 @@ def cmd_rehearse_guard(
     kc: str,
     env: Mapping[str, str],
 ) -> dict[str, object]:
-    """The deploy path's rehearsal guard (#1338): common.sh runs it in every
+    """The deploy path's rehearsal guard: common.sh runs it in every
     stage that writes to the cluster or the registry when the verified bundle is
     `origin: gap` and the operator declared a rehearsal.
 
@@ -2039,10 +2031,10 @@ def cmd_rehearse_guard(
     return {"namespace": reh.namespace, "registry": reh.registry, "context": reh.context}
 
 
-# Workspace templates the operator renders by hand (F6): `render-role` runs
+# Workspace templates the operator renders by hand: `render-role` runs
 # `oc process --local` and refuses to print a NetworkPolicy egress rule that
 # allows every destination. A JSON peer parameter such as `VAULT_CIDRS=[]`
-# renders `to: []`, which NetworkPolicy reads as "all destinations" (#1336 P4).
+# renders `to: []`, which NetworkPolicy reads as "all destinations".
 RENDER_ROLE_TEMPLATES: tuple[str, ...] = ("sign", "sign-vault", "rehearsal-egress")
 
 

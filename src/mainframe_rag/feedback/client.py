@@ -1,4 +1,4 @@
-"""Agent-side feedback client (issue #780): never on the answer's critical path.
+"""Agent-side feedback client: never on the answer's critical path.
 
 Finalized answer records go into a bounded in-memory queue drained by one
 background task. A full queue drops the record (counted, never raised) and a

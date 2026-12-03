@@ -1,4 +1,4 @@
-"""Deterministic live-state routing + fetch orchestration (ADR-0003, phase 2).
+"""Deterministic live-state routing + fetch orchestration (ADR-0003).
 
 classify_live_need routes manual/live/hybrid with deterministic signals;
 trap queries always route manual (injection must not steer mainframe
@@ -6,7 +6,7 @@ reads). fetch_live executes at most 2 allowlisted tool calls with byte
 caps, audit-logs ids/counts/bytes (never content), and degrades to a
 manuals-only marker on any failure.
 
-ADR-0012 pilot wiring (#1294 PR 2): observe_docs_question is the one entry
+ADR-0012 pilot: observe_docs_question is the one entry
 the Docs routes call. It plans a dataset_read from the user's own question
 only, runs it through fetch_live, and returns a ZosObservation: the typed
 observation (target, acquired_at, outcome) that renders its own delimited
@@ -179,7 +179,7 @@ def classify_live_need(query: str) -> str:
 @dataclass(frozen=True, slots=True)
 class LiveResult:
     """One fetch plan outcome. texts are capped excerpts (untrusted data —
-    screening happens at the phase-3 call site, never here). degraded names
+    screening happens at the call site, never here). degraded names
     the fallback path (dry_run/timeout/tool_error/...) or None when live."""
 
     route: str
@@ -256,14 +256,14 @@ def _audit(
     log.info(json.dumps(record))
 
 
-# The Docs-path read gate (ADR-0012 D3(e), #1400). The agent has no login, so
-# with reads on a Docs request plans a read only when it presents the secret
-# the docs Pipe holds (an operator Secret both pods reference) and exactly one
-# audit tag. The secret gates the read and nothing else; the tag's value is
-# never compared or trusted (D3(d): non-authorizing), but a read without one
-# would be unattributed, so its absence also means no read. Every refusal is
-# silent: the request takes the reads-off path byte for byte, and nothing is
-# logged, traced or counted, so a caller never learns a read was possible.
+# The Docs-path read gate (ADR-0012 D3). The agent has no login, so with
+# reads on a Docs request plans a read only when it presents the secret the
+# docs Pipe holds (an operator Secret both pods reference) and exactly one
+# audit tag. The secret gates the read and nothing else; the tag is never
+# trusted, but a read without one would be unattributed, so its absence also
+# means no read. Every refusal is silent: the request takes the reads-off
+# path byte for byte, and nothing is logged, traced or counted, so a caller
+# never learns a read was possible.
 PIPE_SECRET_HEADER = b"x-zos-pipe-secret"
 AUDIT_TAG_HEADER = b"x-zos-audit-tag"
 _PIPE_SECRET_RE = re.compile(r"[A-Za-z0-9_-]{32,}")

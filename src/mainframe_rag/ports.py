@@ -1,4 +1,4 @@
-"""Layer-boundary protocols (issue #20 PR A).
+"""Layer-boundary protocols.
 
 These are the only types layers may use to talk to each other for embed,
 Qdrant points, and LLM access. Implementations: VllmEmbedder / HashEmbedder
@@ -23,11 +23,10 @@ SparseVector = tuple[list[int], list[float]]
 
 
 async def maybe_await[T](value: T | Awaitable[T]) -> T:
-    """The one sync/async compatibility rule (issue #369): production
-    clients return awaitables, sync tooling and test doubles return values.
-    Awaited when awaitable, returned as-is otherwise; cancellation and errors
-    propagate unchanged. Every serving call site that accepts either shape
-    goes through here."""
+    """The one sync/async compatibility rule: production clients return
+    awaitables, sync tooling and test doubles return values. Awaited when
+    awaitable, returned as-is otherwise; cancellation and errors propagate
+    unchanged."""
     if inspect.isawaitable(value):
         return await value
     return value
@@ -59,16 +58,15 @@ class Embedder(Protocol):
 
 @runtime_checkable
 class Reranker(Protocol):
-    """Relevance scoring protocol for candidate chunks (issue #76 PR-02).
-    Implementations: HttpReranker (prod vLLM/TEI),
-    HashReranker (CI/dev)."""
+    """Relevance scoring protocol for candidate chunks. Implementations:
+    HttpReranker (prod vLLM/TEI), HashReranker (CI/dev)."""
 
     def score(self, query: str, texts: list[str]) -> list[float]: ...
 
 
 @runtime_checkable
 class QdrantReader(Protocol):
-    """The read-only Qdrant surface (issue #369): alias and collection
+    """The read-only Qdrant surface: alias and collection
     lookup, scroll/retrieve, dense/sparse queries and cluster inspection. Serving
     consumers (retrieval, the serving gate, the evidence service, the agent's
     resources) are typed against this protocol, so the type checker rejects a
@@ -203,7 +201,7 @@ class QdrantPoints(QdrantReader, Protocol):
 @runtime_checkable
 class QdrantSnapshotReader(QdrantReader, Protocol):
     """The read surface plus collection enumeration and the per-peer
-    snapshot listing (issue #1373): what the retained-generation listing
+    snapshot listing: what the retained-generation listing
     reads. A snapshot listing is node-local (Qdrant v1.19.2 lists only the
     snapshots stored on the peer that answers), so callers hold one client
     per direct peer endpoint. A read-only key may list."""
@@ -215,7 +213,7 @@ class QdrantSnapshotReader(QdrantReader, Protocol):
 
 @runtime_checkable
 class QdrantSnapshotAdmin(QdrantSnapshotReader, Protocol):
-    """Snapshot-only disposal (issue #1373): the listing surface plus one
+    """Snapshot-only disposal: the listing surface plus one
     snapshot delete, addressed to the peer that stores it. Needs the writer
     key; nothing here deletes a collection or an alias."""
 
@@ -226,7 +224,7 @@ class QdrantSnapshotAdmin(QdrantSnapshotReader, Protocol):
 
 @runtime_checkable
 class AsyncQdrantReader(Protocol):
-    """The async read surface for agent endpoints (issues #77, #369): the
+    """The async read surface for agent endpoints: the
     same reads as `QdrantReader`, plus close. Mirrors
     qdrant_client.AsyncQdrantClient. Nothing in the async serving path
     writes, so no async write surface exists."""
@@ -278,7 +276,7 @@ class AsyncQdrantReader(Protocol):
 
 
 class AsyncReaderAdapter:
-    """The one sync-to-async boundary for Qdrant reads (issue #369): an
+    """The one sync-to-async boundary for Qdrant reads: an
     `AsyncQdrantReader` view over a sync `QdrantReader`. Serving awaits only
     async readers; sync tooling (`retrieve.query.search`, evals, scripts)
     and tests holding a sync client reach it through this adapter. Calls run
@@ -368,7 +366,7 @@ class ChatResult(BaseModel):
 class Tokenizer(Protocol):
     """Token counting for context budgeting. Implementations: VllmTokenizer
     (one /tokenize RPC per call — reserve it for whole-prompt verification,
-    never per-chunk counting), CompletionUsageTokenizer (#1266: one 1-token
+    never per-chunk counting), CompletionUsageTokenizer (one 1-token
     chat completion per `count_messages`, estimator-only `count_tokens`; it
     also takes the request's `temperature`, declared by
     `counts_request_temperature`) and FallbackTokenizer (in-process
@@ -417,7 +415,7 @@ class LLMClient(Protocol):
 
 @runtime_checkable
 class QdrantGenerationAdmin(QdrantSnapshotAdmin, Protocol):
-    """What data disposal of a superseded generation adds (issue #1373): the
+    """What data disposal of a superseded generation adds: the
     tombstone write into the retained control collection, the delete of the
     data build alias, and the delete of the data collection. Writer key
     only; every call is made under the publish lock."""

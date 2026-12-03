@@ -56,7 +56,7 @@ def inventory(root: Path, image: Path) -> dict:
     retained: dict[str, bytes] = {}
     links: set[str] = set()
     with tarfile.open(image, 'r:') as outer:
-        # The bundle's OCI reader (#1066) verifies the single image's manifest,
+        # The bundle's OCI reader verifies the single image's manifest,
         # config and every layer blob against its descriptor first.
         try:
             image_layout = oci.read_archive(outer)
@@ -156,16 +156,16 @@ FROM_LINE = re.compile(r'^\s*FROM\s+(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?\s*$', r
 
 # Named build contexts the release build supplies (docker build --build-context);
 # they are directories, not registry images. devkit-tools holds the pinned Task,
-# Helm and oc archives of the dev workspace image (#1118, .github/workflows/devkit.yml).
+# Helm and oc archives of the dev workspace image (.github/workflows/devkit.yml).
 BUILD_CONTEXTS = frozenset({'wheelhouse', 'bm25', 'devkit-tools'})
 
 # `COPY --from=X`, `ADD --from=X` and `RUN --mount=...,from=X`: X must be an earlier
-# stage alias; anything else is an unpinned external image (#1030).
+# stage alias; anything else is an unpinned external image.
 FROM_SOURCE = re.compile(r'(?:--from=|--mount=[^\s]*?\bfrom=|(?<=,)from=)([^\s,]+)')
 
 
 def check_containerfile_bases(root: Path) -> None:
-    """Every images/Containerfile.* FROM must be the approved base pin (#1030).
+    """Every images/Containerfile.* FROM must be the approved base pin.
 
     The pin is locks.BASE_IMAGE; images.txt (what pack.sh labels the SBOM with)
     and the lock's base_image reference must agree with it, and each Containerfile

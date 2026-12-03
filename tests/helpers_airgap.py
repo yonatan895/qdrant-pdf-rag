@@ -31,7 +31,7 @@ def system_path(*front: str | os.PathLike[str], system_dirs: tuple[str, ...] = S
 
     The product scripts still need the operator's `python3` (common.sh refuses
     without it). Ubuntu keeps it in /usr/bin; the dev kit image keeps only
-    python3.14 there and `python3` in /opt/app-root/bin (#1183). When the
+    python3.14 there and `python3` in /opt/app-root/bin. When the
     system directories hold no `python3`, the directory of the one the test
     environment resolves follows them, so a system tool still wins.
     """
@@ -62,7 +62,7 @@ def set_oauth_proxy_pin(tree: Path, digest: str) -> None:
 
 
 def set_openwebui_pin(tree: Path, digest: str) -> None:
-    """Select an explicit Open WebUI pin state (ADR-0007, #1074), independently
+    """Select an explicit Open WebUI pin state (ADR-0007), independently
     of the production pin, keeping its license record bound to the same state."""
     path = tree / "images.txt"
     updated, count = re.subn(
@@ -102,7 +102,7 @@ def make_bin_tree(tmp_path: Path, scripts: list[str]) -> Path:
     if any(name in scripts for name in ("deploy.sh", "ingest.sh", "validate.sh", "generations.sh")):
         shutil.copytree(REPO / "charts/mainframe-rag", tmp_path / "charts/mainframe-rag", dirs_exist_ok=True)
     if "deploy.sh" in scripts or "validate.sh" in scripts:
-        # legacy_layout.py: the stored-layout preflight (#1070) runs from both.
+        # legacy_layout.py: the stored-layout preflight runs from both.
         scripts = [*scripts, "check_app_ownership.py", "check_route_exposure.py", "legacy_layout.py"]
     if "common.sh" in scripts:
         # resolve_observability evaluates the values mapper's decisions;
@@ -117,7 +117,7 @@ def make_bin_tree(tmp_path: Path, scripts: list[str]) -> Path:
     if "deploy.sh" in scripts:
         scripts = [*scripts, "check_qdrant_render.py"]
     if "deploy.sh" in scripts or "validate.sh" in scripts:
-        # The read-only release preflight deploy shares with validate (#1301).
+        # The read-only release preflight deploy shares with validate.
         scripts = [*scripts, "preflight.sh", "check_qdrant_volumes.py"]
     if "ingest.sh" in scripts:
         scripts = [*scripts, "check_ingest_patch.py"]
@@ -129,7 +129,7 @@ def make_bin_tree(tmp_path: Path, scripts: list[str]) -> Path:
 
 
 # A stdlib-shadowing module a group-only change could add next to a protected
-# script (#588 N1, review B1). It records that it ran, then hands over to the
+# script. It records that it ran, then hands over to the
 # real module so the run otherwise behaves normally. The record is the finding.
 STDLIB_SHADOW = """\
 import os as _os, sys as _sys
@@ -181,7 +181,7 @@ def copy_chart(tmp_path: Path) -> Path:
 
 
 def copy_license_inputs(tmp_path: Path) -> None:
-    """Everything scripts/license_inventory.py reads for a pack tree (#376)."""
+    """Everything scripts/license_inventory.py reads for a pack tree."""
     # Every vendored console asset, not a fixed list: the checker binds each
     # file in static/vendor, so a new vendored file must reach the tree too.
     vendor = sorted(
@@ -211,7 +211,7 @@ def tar_gz(entries: list[tuple[tarfile.TarInfo, bytes | None]]) -> bytes:
     """A gzip tar of exactly these entries (regular files get their bytes).
 
     Byte-stable for the same entries: the gzip header mtime is 0, not the clock,
-    so a pin computed from one call matches the next (GH#1185)."""
+    so a pin computed from one call matches the next."""
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w") as archive:
         for info, data in entries:
@@ -235,7 +235,7 @@ def tar_link(name: str, target: str, kind: bytes = tarfile.SYMTYPE) -> tuple[tar
 
 
 def reference_docs_member(files: dict[str, bytes] | None = None, extra=()) -> bytes:
-    """A reference-docs.tar.gz shaped like the one pack.sh ships (GH#1174):
+    """A reference-docs.tar.gz shaped like the one pack.sh ships:
     regular files under reference-docs/, with INDEX.md and a FILES.sha256 line
     for every other file. ``extra`` entries are appended unlisted."""
     files = dict(files if files is not None else {
@@ -308,7 +308,7 @@ def symlink_tools(tmp_path: Path, tools: tuple[str, ...]) -> None:
 def write_git_identity_stub(tree: Path, sha: str) -> None:
     """Hermetic executing-checkout identity for fixtures that claim a packed
     release (a MANIFEST present, not dry-run): common.sh::check_checkout_sha
-    fails closed on an unresolvable checkout (issue #414), so such fixtures say
+    fails closed on an unresolvable checkout, so such fixtures say
     which commit is checked out and that it is clean. Real-git cases live in
     the checkout_guard tests; everything but those reads (HEAD, diff, the
     index-flag listing) is real git."""
@@ -343,7 +343,7 @@ def release_key() -> Path:
 
 
 def gap_release_key() -> Path:
-    """The throwaway gap release signing key (#1118 F2), one per test process,
+    """The throwaway gap release signing key, one per test process,
     a different key from release_key()."""
     global _GAP_KEY
     if _GAP_KEY is None:
@@ -364,13 +364,13 @@ def _anchor_of(key: Path) -> Path:
 def release_anchor() -> Path:
     """The release trust anchor for release_key(): its public key in a file of
     its own, outside any bundle (what an operator obtains out of band and
-    exports as SNEAKERNET_TRUSTED_PUB, #1118 F1)."""
+    exports as SNEAKERNET_TRUSTED_PUB)."""
     return _anchor_of(release_key())
 
 
 def gap_release_anchor() -> Path:
     """The gap trust anchor for gap_release_key(), outside any bundle (what an
-    operator exports as SNEAKERNET_GAP_TRUSTED_PUB, #1118 F2)."""
+    operator exports as SNEAKERNET_GAP_TRUSTED_PUB)."""
     return _anchor_of(gap_release_key())
 
 
@@ -387,10 +387,10 @@ def write_signed_manifest(dist: Path, content: str, *, origin: str | None = "ups
     """Write dist/MANIFEST.txt plus a real signature chain for it: SHA256SUMS
     listing exactly MANIFEST.txt, SHA256SUMS.sig and sneakernet-signing.pub
     (throwaway RSA key, reused per process). The guard verifies this chain
-    before trusting the MANIFEST (issue #414). `origin` appends the signed
-    `origin:` line pack.sh writes (#1118 F2; None leaves it out), and `key`
-    signs instead of the upstream release key. When `origin == "gap"` and
-    `gap_fields` is True, appends valid gap_* metadata lines (GH#1207 F6)."""
+    before trusting the MANIFEST. `origin` appends the signed `origin:` line
+    pack.sh writes (None leaves it out), and `key` signs instead of the
+    upstream release key. When `origin == "gap"` and `gap_fields` is True,
+    appends valid gap_* metadata lines."""
     key = key or release_key()
     if origin is not None:
         content = content + ("" if content.endswith("\n") or not content else "\n") + f"origin: {origin}\n"
@@ -404,12 +404,12 @@ def write_signed_manifest(dist: Path, content: str, *, origin: str | None = "ups
 
 
 def connected_checkout(env: dict, explicit=()) -> dict:
-    """Give a live (non-dry-run) fixture the connected opt-out (#1118 F1).
+    """Give a live (non-dry-run) fixture the connected opt-out.
 
     These hermetic trees are plain copies, not verified signed releases, so a
     live run of load/deploy/ingest/validate would be refused before the
     behavior under test. They take AIRGAP_UNVERIFIED_CHECKOUT=1 with
-    CI_REHEARSAL=1, which keeps the pre-F1 guard rules (no-MANIFEST notice,
+    CI_REHEARSAL=1, which keeps the unverified-checkout rules (no-MANIFEST notice,
     trust on first use). Dry-run gets nothing; a key the caller names in
     `explicit` (set or removed) keeps the caller's choice. The verified-release
     path and the opt-out itself are tested in tests/test_airgap_validate_sh.py
@@ -594,8 +594,8 @@ class FakeHttpServer:
 
 
 class FakeQdrant:
-    """In-memory Qdrant REST fake for the layout check and the retire step
-    (#1070), faithful to the observed 1.19 behaviour the scripts rely on:
+    """In-memory Qdrant REST fake for the layout check and the retire step,
+    faithful to the observed 1.19 behaviour the scripts rely on:
     `GET /aliases`; `exists` is true for an alias name as well as a
     collection; `DELETE` of an absent or alias name answers `result: false`
     and changes nothing; reads of an absent collection are 404; collection
@@ -773,7 +773,7 @@ class FakeQdrant:
         return table.get((method, tuple(rest)), "unknown"), name
 
 
-# Operator keys release d53595e honoured that later releases ignore (#1070).
+# Operator keys release d53595e honoured that later releases ignore.
 # Values are distinctive sentinels so a leak into any output is detectable.
 RETIRED_ENV_KEYS = (
     "REGISTRY_INTERNAL",
@@ -804,14 +804,14 @@ def retired_keys_listed(stderr: str) -> list[str]:
     return re.findall(r"(?m)^  ([A-Z][A-Z0-9_]+) \(retired in ", stderr)
 
 
-# --- #1338: gap release stage fixtures (rehearsal / promotion) -----------------
+# --- gap release stage fixtures (rehearsal / promotion) -----------------------
 
 GAP_TOOLS = ("release.py", "allowlist.py", "sign_vault.py", "image_layers.py")
 
 
 def copy_gap_tools(tree: Path) -> None:
     """Every release workspace ships scripts/gap/: the deploy-path rehearsal guard
-    runs the workspace's own release.py (#1338)."""
+    runs the workspace's own release.py."""
     (tree / "scripts" / "gap").mkdir(parents=True, exist_ok=True)
     for name in GAP_TOOLS:
         shutil.copy(REPO / "scripts" / "gap" / name, tree / "scripts" / "gap" / name)
@@ -835,8 +835,8 @@ def release_identity(bundle_dir: Path) -> str:
 
 
 def record_gap_promotion(tree: Path, identity: str, namespace: str, registry: str) -> None:
-    """Record a promotion of `tree` as a successful promotion deploy records it
-    (#1344): the tree's own common.sh marker functions, its path and inode, the
+    """Record a promotion of `tree` as a successful promotion deploy records it:
+    the tree's own common.sh marker functions, its path and inode, the
     given NAMESPACE and INTERNAL_REGISTRY. For suites whose fixture cannot run
     deploy.sh; test_airgap_deploy_sh proves deploy.sh writes these bytes only
     after its rollout succeeds."""

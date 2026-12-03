@@ -1,5 +1,5 @@
 #!/bin/sh
-# CI-only network egress gate for the Kind handoff rehearsal (issue #809).
+# CI-only network egress gate for the Kind handoff rehearsal.
 #
 # Blocks public egress with kernel packet-filter rules, not by mocking:
 #

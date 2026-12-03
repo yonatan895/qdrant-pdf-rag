@@ -235,7 +235,7 @@ def test_full_sequence_green(harness):
         if args[0] in ('install', 'upgrade', 'rollback'):
             assert '--server-side=false' in args
     assert 'status' in ops  # revision probes between mutations
-    # Helm --timeout needs a duration unit (live rehearsal caught bare "300").
+    # Helm --timeout needs a duration unit.
     import re as _re
     for a in helm_calls(calls):
         if '--timeout' in a:

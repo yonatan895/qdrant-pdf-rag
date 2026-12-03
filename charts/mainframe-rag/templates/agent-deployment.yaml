@@ -1,8 +1,6 @@
 # Agent Deployment with optional OAuth sidecar when route.enabled.
 # Protected defaults (selectors, ports, probes, read-only Qdrant key,
-# oauth args/ports/volumes, resource defaults) stay here (D5).
-# UI_ENABLED renders from the operator-selectable ui.enabled value
-# (issue #479); only the default-true selection is protected here.
+# oauth args/ports/volumes, resource defaults) stay here, not in values.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -27,8 +25,7 @@ spec:
       {{- if .Values.route.enabled }}
       serviceAccountName: rag-agent
       {{- end }}
-      # No API use in the agent; the token is projected into oauth-proxy only
-      # (issue #1029).
+      # No API use in the agent; the token is projected into oauth-proxy only.
       automountServiceAccountToken: false
       {{- if .Values.pullSecret.name }}
       imagePullSecrets:
@@ -64,7 +61,7 @@ spec:
               value: {{ .Values.models.embedding.dimension | quote }}
             - name: EMBED_MODEL_REVISION
               value: {{ .Values.models.embedding.revision | quote }}
-            {{- /* Embed-input bound (#1413): the same value as the ingest Job; absent keeps the Settings default. */}}
+            {{- /* The same value as the ingest Job; absent keeps the Settings default. */}}
             {{- if hasKey .Values.models.embedding "maxInputChars" }}
             - name: EMBED_MAX_INPUT_CHARS
               value: {{ .Values.models.embedding.maxInputChars | int64 | toString | quote }}
@@ -80,7 +77,7 @@ spec:
               value: {{ index $.Values.models.reasoning $field | toString | quote }}
             {{- end }}
             {{- end }}
-            {{- /* Image limits (#1368) reach 7-8 digits: int64 first, or toString
+            {{- /* Image limits reach 7-8 digits: int64 first, or toString
                    renders the YAML number in exponent form (2.097152e+06). */}}
             {{- $imageEnv := dict "chatImageMaxBytes" "CHAT_IMAGE_MAX_BYTES" "chatImageMaxCount" "CHAT_IMAGE_MAX_COUNT" "chatImageMaxPixels" "CHAT_IMAGE_MAX_PIXELS" }}
             {{- range $field, $name := $imageEnv }}
@@ -111,7 +108,7 @@ spec:
               value: {{ index $.Values $field | toString | quote }}
             {{- end }}
             {{- end }}
-            {{- /* #1352: byte bounds render through int64 (a values-file integer is a float64 and
+            {{- /* Byte bounds render through int64 (a values-file integer is a float64 and
                  toString would print 2.5165824e+07); the schema requires both, so they always render. */}}
             {{- if lt (int64 .Values.requestBodyBudgetBytes) (int64 .Values.requestMaxBodyBytes) }}
             {{- fail "requestBodyBudgetBytes must be at least requestMaxBodyBytes (REQUEST_BODY_BUDGET_BYTES >= REQUEST_MAX_BODY_BYTES)" }}
@@ -169,8 +166,7 @@ spec:
                   name: {{ .Values.gateway.apiKeySecretName }}
             {{- end }}
             {{- if include "mainframe-rag.feedbackEnabled" . }}
-            # Answer feedback (issue #804): emitted only when the service
-            # renders, so the default render has no FEEDBACK_* at all.
+            # Emitted only when the feedback service renders.
             - name: FEEDBACK_ENABLED
               value: "true"
             - name: FEEDBACK_URL
@@ -182,9 +178,8 @@ spec:
                   name: {{ .Values.feedback.secretName }}
             {{- end }}
             {{- if include "mainframe-rag.zosReadEnabled" . }}
-            # Read-only z/OS dataset reads (ADR-0012, #1294): emitted only when
-            # the bridge renders, so the default render has no ZOWE_MCP_* at
-            # all. The agent holds the bearer only, never the z/OS ID.
+            # z/OS dataset reads (ADR-0012): emitted only when the bridge renders.
+            # The agent holds the bearer only, never the z/OS ID.
             - name: ZOWE_MCP_ENABLED
               value: "true"
             - name: ZOWE_MCP_BASE_URL
@@ -194,8 +189,8 @@ spec:
                 secretKeyRef:
                   key: bridge-token
                   name: {{ .Values.zosRead.bridgeToken.secretName }}
-            # #1400: a read is planned only for a request whose
-            # X-Zos-Pipe-Secret header equals this value (the docs Pipe's).
+            # A read is planned only for a request whose X-Zos-Pipe-Secret
+            # header equals this value (the docs Pipe's).
             - name: ZOWE_MCP_PIPE_SECRET
               valueFrom:
                 secretKeyRef:
@@ -208,8 +203,8 @@ spec:
             - name: SSL_CERT_FILE
               value: /etc/gateway-ca/ca-bundle.crt
             {{- end }}
-            # glibc allocator tuning (#1348, 2026-11-22; docs/deploy.md): measured
-            # peak memory -25% and idle back near startup after image-chat bursts.
+            # glibc allocator tuning (docs/deploy.md): measured peak memory -25%
+            # and idle back near startup after image-chat bursts.
             - name: MALLOC_ARENA_MAX
               value: "2"
             - name: MALLOC_TRIM_THRESHOLD_
@@ -228,8 +223,8 @@ spec:
               port: http
             initialDelaySeconds: 5
             periodSeconds: 20
-            # 3 s (#1348, 2026-11-22): a CPU-throttled event loop answered /livez
-            # in up to about 1 s under load; the 1 s default risks needless restarts.
+            # A CPU-throttled event loop answered /livez in up to about 1 s under
+            # load; the 1 s default risks needless restarts.
             timeoutSeconds: 3
             failureThreshold: 3
           resources:

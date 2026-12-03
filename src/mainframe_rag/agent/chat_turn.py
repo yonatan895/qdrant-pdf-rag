@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from mainframe_rag.config import Settings
 from mainframe_rag.ports import ChatMessage
 
-# NUL and C0 controls except \t \n \r (issue #579). DEL and C1 are not
+# NUL and C0 controls except \t \n \r. DEL and C1 are not
 # rejected: they are not C0, and \x85 already counts as whitespace below.
 _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 
@@ -26,13 +26,13 @@ def is_unsearchable_query(text: str) -> bool:
 def replace_control_chars(text: str) -> str:
     """`text` with each NUL/C0 control that is_unsearchable_query refuses
     replaced by a space: for text the agent builds from model output (an
-    image read, #1287), never for caller text, which is refused instead."""
+    image read), never for caller text, which is refused instead."""
     return _CONTROL_CHARS.sub(" ", text)
 
 
 def has_lone_surrogate(text: str) -> bool:
     """True when text holds an unpaired surrogate, which cannot be UTF-8 encoded
-    and would fail later at the prompt/model boundary (issue #1013)."""
+    and would fail later at the prompt/model boundary."""
     try:
         text.encode("utf-8")
     except UnicodeEncodeError:
@@ -49,12 +49,12 @@ def validate_request_text(
     splunk_context: str | None = None,
     messages: list[ChatMessage] | None = None,
 ) -> None:
-    """Bound and encode-check the caller-supplied prompt text (issues #1011, #1013).
+    """Bound and encode-check the caller-supplied prompt text.
 
     Runs at the request model, before retrieval or any model call. `product`
     and `version` are bounded by Settings.query_max_chars; chat bodies
     (`messages` given) are also held to Settings.chat_max_body_chars across
-    every field (the request-size guard, issue #1192). Every field must be
+    every field (the request-size guard). Every field must be
     UTF-8 encodable. Raises ValueError with a fixed message and never echoes
     the value, so the 422 envelope and logs carry no input text.
     """
@@ -75,7 +75,7 @@ class InvalidChatTurn(ValueError):
 
 
 class RequestTooLarge(InvalidChatTurn):
-    """The request text exceeds the request-size guard (issue #1192): the one
+    """The request text exceeds the request-size guard: the one
     length refusal on the answer and chat paths, kept as abuse protection.
     Carries the configured limit only, never input text."""
 
@@ -131,8 +131,8 @@ def prepare_chat_turn(
         raise InvalidChatTurn("a user message is required")
     if is_unsearchable_query(messages[active].content):
         raise InvalidChatTurn("the active user message is blank or has control characters")
-    # No length refusal below the request-size guard above (issue #1192): a
-    # long message is budgeted into the prompt, not rejected.
+    # No length refusal below the request-size guard: a long message is
+    # budgeted into the prompt, not rejected.
     return PreparedChatTurn(
         query=messages[active].content.strip(),
         history=tuple(m for m in messages[:active] if m.role != "system"),

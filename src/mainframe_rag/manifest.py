@@ -1,9 +1,7 @@
 """Run manifest logging for eval and bench iterations.
 
-Appends a structured JSON manifest line for every eval/bench execution:
-{timestamp, git_sha, settings_hash, model_ids, qdrant_version,
-collection_snapshot_id, metrics} to evals/runs/{run_type}_runs.jsonl.
-This is what makes iterations comparable across runs.
+Appends one JSON manifest line per eval/bench execution to
+evals/runs/{run_type}_runs.jsonl so iterations are comparable across runs.
 """
 
 from __future__ import annotations
@@ -127,16 +125,14 @@ def write_run_manifest(
         "git_sha": git_sha,
         "settings_hash": settings_hash,
         "model_ids": model_ids,
-        # Extraction-rules version (issue #124): which identifier-regex /
-        # chunk / classify rules produced the payloads this run scored.
-        # Eval numbers are only comparable across runs with equal values —
-        # a mismatch is the #120 silent-recall-loss failure mode.
+        # Which identifier-regex / chunk / classify rules produced the scored
+        # payloads. Eval numbers are only comparable across equal values: a
+        # mismatch can hide a silent recall loss.
         "extraction_rules_version": extraction_rules_version(),
         "qdrant_version": qdrant_ver,
         "collection_snapshot_id": snapshot_id,
-        # Run parameters that change what the numbers mean (issue #596):
-        # e.g. the eval sampling temperature. Absent on callers that do not
-        # pass any — never fabricated.
+        # Run parameters that change what the numbers mean (e.g. the eval
+        # sampling temperature); None when the caller passes none.
         "params": params,
         "metrics": metrics,
     }

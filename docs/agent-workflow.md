@@ -1,8 +1,5 @@
 # Agent workflow and context routing
 
-Policy authority: [issue #397](https://github.com/yonatan895/qdrant-pdf-rag/issues/397)
-(15 September 2026) replaces the old exclusive-rung, single-module,
-stop-all-on-red and unconditional-file-precedence instructions.
 [AGENTS.md](../AGENTS.md) is the entry point. This guide coordinates work;
 technical contracts and operating recipes stay with their owners below.
 
@@ -21,7 +18,7 @@ allowlist. Read relevant [roadmap decisions](../ROADMAP.md) and
 | architecture | [Module and state map](architecture.md#boundary-map) | [Protocols](../src/mainframe_rag/ports.py), [settings](../src/mainframe_rag/config.py) | [Test design](testing.md#evidence-design) |
 | identity | [Identity contract](ingest.md#identity-contract) | [Identity](../src/mainframe_rag/ingest/identity.py), [chunk keys](../src/mainframe_rag/ingest/chunk.py), [completion](../src/mainframe_rag/ingest/completion.py), [filters](../src/mainframe_rag/retrieve/filters.py), [citations](../src/mainframe_rag/agent/cites.py) | [Revision tests](../tests/test_ingest_revisions.py), [identity tests](../tests/test_ingest_identity.py) |
 | publication | [Coverage and publication](ingest.md#publication-contract) | [Orchestrator](../src/mainframe_rag/ingest/run_ingest.py), [publish](../src/mainframe_rag/ingest/publish.py), [completion](../src/mainframe_rag/ingest/completion.py), [Qdrant IO](../src/mainframe_rag/ingest/qdrant_io.py), [serving](../src/mainframe_rag/agent/serving.py) | [Publication tests](../tests/test_ingest_publish.py), [completion tests](../tests/test_ingest_completion.py) |
-| exact-evidence design | [Identity, access and retirement](evidence-contract.md#evidence-contract) | [Publication](../src/mainframe_rag/ingest/publish.py), [serving](../src/mainframe_rag/agent/serving.py), [evidence service](../src/mainframe_rag/agent/evidence.py), [MCP adapter](../src/mainframe_rag/mcp/knowledge.py), [core](../src/mainframe_rag/agent/answer_core.py), [ports](../src/mainframe_rag/ports.py) | [Stored-payload profile](evidence-contract.md#stored-payload-profile), [evidence tests](../tests/test_evidence_service.py), [MCP tests](../tests/test_mcp_knowledge.py), [four design walks](evidence-contract.md#four-design-walks-and-implementation-witnesses); remaining proof stays with #405/#391/#373/#360 |
+| exact-evidence design | [Identity, access and retirement](evidence-contract.md#evidence-contract) | [Publication](../src/mainframe_rag/ingest/publish.py), [serving](../src/mainframe_rag/agent/serving.py), [evidence service](../src/mainframe_rag/agent/evidence.py), [MCP adapter](../src/mainframe_rag/mcp/knowledge.py), [core](../src/mainframe_rag/agent/answer_core.py), [ports](../src/mainframe_rag/ports.py) | [Stored-payload profile](evidence-contract.md#stored-payload-profile), [evidence tests](../tests/test_evidence_service.py), [MCP tests](../tests/test_mcp_knowledge.py), [four design walks](evidence-contract.md#four-design-walks-and-implementation-witnesses) |
 | metadata | [Representation states](ingest.md#metadata-contract) | [Representation](../src/mainframe_rag/ingest/representation.py), [inventory](../src/mainframe_rag/ingest/inventory.py), [serving gate](../src/mainframe_rag/agent/serving.py) | [Representation tests](../tests/test_representation_gate.py) |
 | reader-lifetime | [Serving and cache](agent.md#serving-contract) | [Serving](../src/mainframe_rag/agent/serving.py), [HTTP routes](../src/mainframe_rag/agent/app.py), [console](../src/mainframe_rag/webui/routes.py), [ADR-0003](adr/0003-zowe-mcp-read.md), [ADR-0004](adr/0004-operator-console-htmx.md), [retrieval](../src/mainframe_rag/retrieve/query.py), [writer](../src/mainframe_rag/ingest/run_ingest.py) | [Gate tests](../tests/test_serving_gate.py), [API tests](../tests/test_agent_api.py), [POST set](../tests/test_mcp_agent.py) |
 | answers | [Evidence and answer states](agent.md#answer-contract) | [Prompt and parser](../src/mainframe_rag/agent/answer.py), [shared core](../src/mainframe_rag/agent/answer_core.py), [SSE](../src/mainframe_rag/agent/sse.py), [browser](../src/mainframe_rag/webui/static/js/console.js), [Open WebUI Pipe](../integrations/openwebui/docs_pipe.py), [answer eval](../src/mainframe_rag/eval/answers.py) | [Answer tests](../tests/test_agent_api.py), [console tests](../tests/test_webui.py) |
@@ -69,7 +66,7 @@ Known gaps and issue owners:
 
 Do not copy a hash-field list out of its code owner or keep full PR run logs in
 contract docs. Link stable sections/tests and dated records. A documentation
-change cannot close runtime acceptance under #391, #361, #365 or other owners.
+change cannot close runtime acceptance owned elsewhere.
 
 <a id="git-workflow"></a>
 ## Branch and review workflow
@@ -140,8 +137,7 @@ No mandatory checklist of every failure mode for a trivial change. Settle design
 
 Agents optimize what the loop measures, so the loop measures value and caps its
 own overhead. The active quality tracker is
-[#1118](https://github.com/yonatan895/qdrant-pdf-rag/issues/1118) (POC hardening,
-opened 2026-10-27); it owns the scoreboard and budget figures, while this section
+the open "POC hardening" tracker issue; it owns the scoreboard and budget figures, while this section
 owns the mechanics:
 
 - Process work (agent instructions, CI/verifier/acceptance layers, workflow docs)
@@ -242,14 +238,14 @@ attribution, and no unresolved material contract conflict. Missing required
 checks are not successes; report them without inventing a product defect.
 No findings is a valid outcome. Group common-root-cause findings. A finding
 blocks only when it is in scope and changes a user-visible outcome, data
-integrity or a security boundary; record every other finding in the parking-lot
-issue (#588). Report at most three blockers; if there seem to be more, the scope
+integrity or a security boundary; record every other finding in the open issue
+titled `[Parking lot]`. Report at most three blockers; if there seem to be more, the scope
 or design needs rethinking: stop and say so. Re-review runs only after blocking
 fixes, at most twice, and marks the prior blockers alone: it files no new
 blocker, and a fix that regresses stays unresolved. A blocker unresolved after two re-reviews goes to
-the maintainer as a decision (#785).
+the maintainer as a decision.
 
-Maintainer rule (2026-10-23): every change gets a review through the
+Every change gets a review through the
 `repo-code-review` skill (both axes): each PR, each merge train, and each fix
 pushed after review. Post it as a comment on that PR; a train PR also gets a
 summary linking each member review, its fixes and re-reviews. Post issue-level
@@ -281,7 +277,7 @@ updates. Reach for the matching skill at each step it covers, unprompted; their
 compatibility rules retain existing testing, coverage and review contracts. Each
 entry point is registered for Claude Code by a name-and-description wrapper in
 `.claude/skills` (code-review as `repo-code-review`, distinct from the built-in),
-kept in sync by `qa:context` (#787). No upstream workflow bundle or automatic
+kept in sync by `qa:context`. No upstream workflow bundle or automatic
 instruction chain is installed.
 
 <a id="qdrant-skills"></a>

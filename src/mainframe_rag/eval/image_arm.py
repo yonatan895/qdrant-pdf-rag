@@ -1,4 +1,4 @@
-"""Pasted-image arms of the chat eval (issue #1287, design §6).
+"""Pasted-image arms of the chat eval.
 
 `--endpoint chat --image-arm {text,image,image+ask}` asks the same golden rows
 three ways: the question typed (today's body), an image-only user turn, or

@@ -11,9 +11,8 @@ import pytest
 from scripts import fetch_bm25_weights as bm25
 
 # FastEmbed 0.9.1 validates config.json plus the 17 language files before it
-# accepts a cached Qdrant/bm25 snapshot. Keep one source of truth for every
-# synthetic cache in this module. tamil.txt is intentionally absent: 0.9.1
-# omits it from additional_files.
+# accepts a cached Qdrant/bm25 snapshot. tamil.txt is intentionally absent:
+# 0.9.1 omits it from additional_files.
 _BM25_LANGUAGES = (
     "arabic", "danish", "dutch", "english", "finnish", "french", "german",
     "greek", "hungarian", "italian", "norwegian", "portuguese", "romanian",

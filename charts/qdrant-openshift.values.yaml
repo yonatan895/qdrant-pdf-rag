@@ -1,8 +1,6 @@
 # OpenShift overlay for the vendored Qdrant chart (charts/qdrant-*.tgz).
-# Placeholders only — real values come from airgap.env at deploy time
-# (airgap-deploy sets image.repository; secrets are cluster-side, never in git).
-# Pins: image v1.19.2-unprivileged, SCC restricted-v2, RWO block storage.
-# See docs/architecture.md section 3.2.
+# Placeholders only: real values come from airgap.env at deploy time (secrets
+# are cluster-side, never in git). See docs/architecture.md section 3.2.
 
 replicaCount: 3
 
@@ -71,7 +69,7 @@ podDisruptionBudget:
   enabled: true
   maxUnavailable: 1
 
-# Issue #360: hard separation of the three peers across workers. Required
+# Hard separation of the three peers across workers. Required
 # pod anti-affinity (not ScheduleAnyway spreading) so a capacity squeeze
 # leaves a peer Pending with a useful diagnosis instead of silently
 # colocating and faking redundancy. The selector uses the chart's stable

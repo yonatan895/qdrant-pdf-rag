@@ -1,11 +1,9 @@
-"""A fake Splunk MCP Server (#1077, ADR-0015), shared by the unit tests and the
-Kind lane.
+"""A fake Splunk MCP Server (ADR-0015), shared by the unit tests and the Kind lane.
 
 tests/test_gateway_splunk.py drives it in process through httpx2.MockTransport;
 the Kind `openwebui` lane serves the same class over HTTPS in a pod
-(scripts/ci/fake_splunk_mcp_server.py) behind the deployed gateway. It follows
-the 2025-06-18 Streamable HTTP rules and can be told to misbehave (see the
-attributes). Every name, index and row is synthetic.
+(scripts/ci/fake_splunk_mcp_server.py) behind the deployed gateway. It can be
+told to misbehave (see the attributes). Every name, index and row is synthetic.
 
 Only the standard library and httpx2 are imported here: the agent image that
 runs the pod has no pytest, hypothesis or jwt.

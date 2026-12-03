@@ -3,8 +3,7 @@
 <a id="evidence-contract"></a>
 ## Scope and status
 
-Decision proposal for #482 M1/A0 and #405 E0, based on main
-`b36053da1c2ca62d2c9db8547a6cbe7d13634ae1` and #405's G1–G5 design record.
+Decision proposal for exact-evidence identity, publication and access.
 Maintainer review of this contract is required before its new persistent format
 ships. This document owns the exact-evidence design; existing behavior remains
 owned by [ingest](ingest.md#publication-contract),
@@ -13,17 +12,17 @@ and [deployment](deploy.md#deployment-policy). No runtime behavior changes here.
 
 Current main has shared answer preparation/finalization, scoped retrieval,
 revision-separated chunk identity, alias publication/repair, a TTL-cached
-physical serving binding, (#405 E1/MCP1) the
+physical serving binding, the
 [stored-payload exact-evidence profile](#stored-payload-profile) below with its
-HTTP route and read-only knowledge MCP adapter, and (#828) the
-[source listing](#sources-profile) over the publish-time catalog (#827). It
+HTTP route and read-only knowledge MCP adapter, and the
+[source listing](#sources-profile) over the publish-time catalog. It
 does **not** implement the
 full `e1.` profile (byte-to-page location map), a distinct retired outcome
 or per-chunk tombstone index (a tombstoned build reads as unavailable),
 a per-source caller-entitlement service, admitted-reader leases or automatic
-safe GC. The remaining mechanisms are implementation obligations for
-#405/#391/#373/#360, not claims of shipped safety.
-M1/A1 implements only the existing core's typed dependency boundaries.
+safe GC. The remaining mechanisms are implementation obligations, not claims
+of shipped safety. The typed core refactor implements only the existing core's
+typed dependency boundaries.
 
 ## Identity and retained evidence
 
@@ -61,8 +60,8 @@ it promises that none of the producer's declared atomic items is partial.
 
 The current `_build_blocks` knows a page range but `Chunk` retains only
 `page_start` and a compressed display label. Those are insufficient to mint v1
-with complete location. E1 must retain a byte-to-page map before that lossy
-projection, without changing chunk identity or existing payload meaning. Every
+with complete location. An `e1.` implementation must retain a byte-to-page map
+before that lossy projection, without changing chunk identity or existing payload meaning. Every
 byte belongs to exactly one ordered `locations` segment: no gaps or overlaps.
 A `source` segment has its actual **one-based physical page** and printed label
 or null. Conversion from today's zero-based parser page indexes is explicit.
@@ -78,8 +77,8 @@ it whole. If ingestion split that item across chunks, lost its cross-page
 boundary, capped its unit metadata to unknown (`units=None`), or cannot recover
 the complete location map from retained ingest observations, v1 issuance is
 unavailable for that chunk. Do not reconstruct mappings from current text,
-page-label arithmetic or another generation. E1 must add these producer proofs
-before enabling issuance; this document does not assert today's chunker already
+page-label arithmetic or another generation. An `e1.` implementation must add
+these producer proofs before enabling issuance; this document does not assert today's chunker already
 retains them. Known prose with no atomic items uses `atomic_spans: []`; unknown
 atomic boundaries are not silently converted to an empty list.
 
@@ -99,8 +98,8 @@ Encode JSON with `ensure_ascii=False`, `sort_keys=True`, compact separators
 `(',', ':')`, and `allow_nan=False`, then strict UTF-8 without BOM or trailing
 newline. Reject unpaired surrogates and booleans where integers are required.
 The digest covers the entire encoded envelope, including the build/chunk UUIDs
-repeated in the token. E1 must use independent literal expected bytes such as
-[the three design witnesses](evidence-v1-examples.md), not an oracle calling its
+repeated in the token. An `e1.` implementation must use independent literal
+expected bytes such as [the three design witnesses](evidence-v1-examples.md), not an oracle calling its
 own encoder. Reads perform no second whitespace/Unicode normalization. The
 public token is a locator, not a secret or bearer capability; consumers treat
 it as opaque.
@@ -119,13 +118,13 @@ Never rebind an existing build alias to a new build or use a current alias to
 repair an old reference. This extends the existing alias publication operation;
 it adds no second database or general catalogue service.
 
-The L1 writer introduces publication sidecar version 2 and build binding schema 2
-independently of E1's future per-chunk evidence envelope. The full UUID is recorded
+The publication writer uses publication sidecar version 2 and build binding schema 2
+independently of the future `e1.` per-chunk evidence envelope. The full UUID is recorded
 under the target writer lock before collection writes, then stored with logical
 corpus, physical data/control pairing and input fingerprints in the verified
 publication receipt. Existing completed generations receive no retroactive build
 identity. This binding does not by itself enable exact references or exact reads.
-The maintainer's rollout decision is to refuse unfinished old-format builds:
+Unfinished old-format builds are refused:
 finish them with the matching old release or explicitly abandon them before a new
 verified build. An older executable ignoring these controls is not a qualified
 reader/writer for newly published builds.
@@ -135,7 +134,7 @@ not evidence content and cannot authorize a caller by itself. Its schema records
 the full build UUID, the build binding and seal, the retired state, the deleted
 snapshot set, the kept builds and the reader-stop attestation
 ([data disposal](ingest.md#data-disposal)). It records no per-chunk provenance
-(maintainer decision 2026-11-26 for the POC, deployed access being
+(for the POC, deployed access being
 shared-corpus): a build disposed of under this schema can never answer a
 per-chunk retired outcome later. If the access policy cannot establish access, return the same unavailable
 outcome as an unknown reference. Crash after tombstoning but before physical
@@ -152,7 +151,7 @@ build is restored. Keeping every historical ANN index forever is not promised.
 ## Publication and reader lifetime
 
 The selected normal mode is immutable alias publication under one authorized
-publisher per logical corpus. In-place ingest was retired (#360); collections
+publisher per logical corpus. In-place ingest is retired; collections
 that predate publication, and generations without a build binding, are
 unsupported and refused, so they never issue references.
 No launcher default is changed by this decision. Multi-host concurrent writers
@@ -161,10 +160,10 @@ remain unsupported; a local file lock and RWO volume are not distributed locks.
 | Transition | Preconditions and durable ordering | Failure outcome / owner |
 |---|---|---|
 | absent → allocated | Acquire target coordination; validate explicit intended-set diff; persist UUID and inputs before candidate writes. | `publish` / `run_ingest`: refuse conflicting live writer or ambiguous sidecar, preserve existing data. |
-| allocated → building → sealed | Prepare non-live corpus/control pair; write content, completion/coverage and immutable evidence; verify full intended membership, representation and required placement before sealing. | Unknown residue, missing control, incomplete source observation or placement refuses cutover. #391/#360 own real storage/crash tests. |
+| allocated → building → sealed | Prepare non-live corpus/control pair; write content, completion/coverage and immutable evidence; verify full intended membership, representation and required placement before sealing. | Unknown residue, missing control, incomplete source observation or placement refuses cutover. |
 | sealed → published | Verify immutable controls and observed prior target; atomically create both build aliases and switch serving alias; finalize inventory/sidecar. | Pre-swap failure preserves old serving target. Post-swap interruption finalizes the same build read-only; never mutates live data on retry. |
 | published → retained | Successor publication changes the ordinary alias, not old content/control/build aliases. | Admitted old readers and old refs remain bound to the old build, subject to current access policy. |
-| retained → retiring → retired | Explicit policy-authorized retirement blocks new admissions first; drain all admitted readers; verify retention/recovery obligations; persist a retired tombstone in the paired control collection before deleting data and its build alias. Retain the control collection (markers, manifest, receipt, catalog entries), the control alias and the tombstone; no per-chunk revision/digest/location index is written (maintainer decision 2026-11-26), so retired references read as unavailable, not as a distinct per-chunk outcome. Purging these records requires a separately approved tombstone horizon. | No drain/retention proof: refuse deletion. Tombstones must not disclose existence to unauthorized callers. #391 owns enforcement, #373 disclosure and #360 restore. |
+| retained → retiring → retired | Explicit policy-authorized retirement blocks new admissions first; drain all admitted readers; verify retention/recovery obligations; persist a retired tombstone in the paired control collection before deleting data and its build alias. Retain the control collection (markers, manifest, receipt, catalog entries), the control alias and the tombstone; no per-chunk revision/digest/location index is written, so retired references read as unavailable, not as a distinct per-chunk outcome. Purging these records requires a separately approved tombstone horizon. | No drain/retention proof: refuse deletion. Tombstones must not disclose existence to unauthorized callers. |
 | retained → serving rollback | Verify old data/control/schema, compatible executable/model/config and policy; swap ordinary alias under the same writer boundary. | Incompatible/missing artifacts refuse; no fallback to other vectors or regenerated text. |
 
 New build schema-2 receipts retain a versioned content seal over the complete
@@ -273,16 +272,16 @@ read_evidence(caller=trusted_context, reference=opaque_ref, budget=caller_budget
 | Retained previous release/build | Serve only its tested executable/config/schema combination. | Old references resolve only if that reader supports their version and retained bytes. | Restore matching artifacts/config together; record the actual supported previous pair at release qualification. |
 
 An older executable is not declared compatible merely because its parser ignores
-extra fields. E1's schema rollout must make unknown mandatory versions fail closed
+extra fields. The `e1.` schema rollout must make unknown mandatory versions fail closed
 at **all** serving/publication readers before v1 can be enabled. No indefinite
 historical compatibility, archive import, schema mutation or default flip is
 approved by this document.
 
 <a id="stored-payload-profile"></a>
-## Stored-payload profile (implemented, #405 E1/MCP1)
+## Stored-payload profile (implemented)
 
-**Status:** implemented with evidence for builds that carry a build binding
-(#515/#516); `e1.` stays reserved and unimplemented. **Decision owner:**
+**Status:** implemented with evidence for builds that carry a build binding;
+`e1.` stays reserved and unimplemented. **Decision owner:**
 `agent.evidence` (`EvidenceService`, `build_evidence`, `PUBLIC_FAILURES`).
 **Why a profile:** the `e1.` envelope needs a per-byte page map that the ingest
 path does not retain, and adding one means changing stored payloads and the
@@ -300,7 +299,7 @@ UUID5 chunk key or `chunk_type` changes. Decoders reject every other prefix.
 | Issuance | Search mints a reference only for hits served from a generation the serving gate validated: its control record decodes to a build binding for the configured logical corpus and its phase is published/retained. Minting reuses that TTL-cached binding and reads only the served hits' payloads; an exact read re-resolves the build through its immutable aliases, so a build retired after validation is refused, never read from a successor. Unbound (pre-build) generations are refused before search; sealed-unpublished builds and payloads that cannot form a complete envelope get `reference: null`; nothing is invented and search never fails because minting failed. |
 | Read | Parse; resolve the build only through its immutable per-build data/control aliases (never the ordinary serving alias, never a name from the request); when the control alias resolves, read the retirement tombstone id of that control collection first and refuse a tombstoned build before its data is named or read (`retiring` with both aliases present, `retired`, and a collection recreated under the old name alike); require the paired control alias, the control record's build UUID/physical/logical corpus to match; retrieve the one point; derive scope; **authorize**; apply optional narrowing `product`/`version`; rebuild the envelope and compare digests; enforce the budget; re-ask the authority's policy version before returning. No content or authorization cache exists. Only `get_aliases`, `collection_exists` and `retrieve` are called, so the read-only serving credential suffices; no model, embed, rerank or approximate search runs. |
 | Bounds | `max_bytes` (query, 1..1 MiB) is clamped by `EVIDENCE_MAX_BYTES` (default 65536); a whole chunk over the budget is `413`, never a prefix or single span. `EVIDENCE_TIMEOUT_S` (default 10) bounds the read; HTTP exact reads also share the agent's configured admission pool and request deadline with search/answer/chat/UI. Every storage wait is a real async await, so cancellation propagates to the in-flight call; no transport adds another queue. |
-| Access | `EvidenceAccess` is the port (`authorize`, `current_version`). The deployed object is `SharedCorpusAccess`, the explicit shared-corpus mode that matches today's search exposure; #373 replaces it. The trusted caller is built by the transport, never from request fields. A denied caller always gets the unavailable outcome, decided before digest/size/corruption outcomes can be observed. |
+| Access | `EvidenceAccess` is the port (`authorize`, `current_version`). The deployed object is `SharedCorpusAccess`, the explicit shared-corpus mode that matches today's search exposure, until an approved platform identity/access policy replaces it. The trusted caller is built by the transport, never from request fields. A denied caller always gets the unavailable outcome, decided before digest/size/corruption outcomes can be observed. |
 
 Public outcomes (the mapping table above, as implemented). Implemented:
 400 `invalid_evidence_reference`, 401 `authentication_required` and 503
@@ -313,7 +312,7 @@ id), 413 `evidence_budget_exceeded`. Added:
 504 `evidence_timeout` and 502 `upstream_error` / `evidence read failed` for a
 storage fault (fixed text; the exception type is logged only).
 **Not implemented:** 410 `evidence_retired` (decided against for the POC: a
-disposed build reads as 404 unavailable, maintainer decision 2026-11-26).
+disposed build reads as 404 unavailable).
 The reader consults the tombstone ([data disposal](ingest.md#data-disposal)
 writes it): a build with a `retiring` or `retired` tombstone is 404 whatever
 its aliases say, so an old build id never resolves to data recreated under
@@ -374,31 +373,30 @@ envelopes) and `tests/test_mcp_knowledge.py` (HTTP/MCP parity for success,
 unknown, malformed, budget, scope, denied, policy-down, unauthenticated and
 corrupt outcomes against the real app; cancellation; no-bypass import check).
 A disposable-Qdrant exercise of the same read path ran on 6333 with a `wt405_`
-prefix and was deleted (see the PR record). Known gaps: `e1.` location map,
-tombstones/410 and retention (#391), per-source entitlement and revocation
-timing approval (#373), restore/rollback (#360), hosting of the MCP adapter,
-and listing of builds published before #827 (they carry no catalog; see
+prefix and was deleted. Known gaps: `e1.` location map,
+tombstones/410 and retention, per-source entitlement and revocation timing
+approval, restore/rollback, hosting of the MCP adapter, and listing of builds
+published without a source catalog (they answer 503; see
 [Sources](#sources-profile)).
 
 <a id="sources-profile"></a>
-## Sources profile (implemented, #828)
+## Sources profile (implemented)
 
 **Status:** implemented for builds whose publication receipt binds a source
-catalog (`build_schema` 3, #827). **Decision owner:** `agent.evidence`
+catalog (`build_schema` 3). **Decision owner:** `agent.evidence`
 (`EvidenceService.list_sources`, `SOURCES_PUBLIC_FAILURES`); catalog format
 and its strict point decoder: [ingest](ingest.md) "Source catalog"
-(`ingest/catalog.decode_catalog_point`). Maintainer decisions D1–D8 on #405
-and #828.
+(`ingest/catalog.decode_catalog_point`).
 
 | Aspect | Decision |
 |---|---|
-| What a source is | One catalog entry of the listed build: a published, completion-verified source revision. Fields: `source_revision`, `source_sha256`, `doc_id`, `title`, `product`, `version`, `chunk_count`, `physical_pages{first,last}` (one-based, the exact-read convention; the catalog stores zero-based), `page_labels{first,last}` (printed labels, null where no honest label exists, #271), `indexed_pages`. No path, no text, no per-chunk address. |
+| What a source is | One catalog entry of the listed build: a published, completion-verified source revision. Fields: `source_revision`, `source_sha256`, `doc_id`, `title`, `product`, `version`, `chunk_count`, `physical_pages{first,last}` (one-based, the exact-read convention; the catalog stores zero-based), `page_labels{first,last}` (printed labels, null where no honest label exists), `indexed_pages`. No path, no text, no per-chunk address. |
 | Which build | Only the currently served build: the first page lists the build the serving gate validated (`503 representation_unavailable` otherwise, as for search); a cursor page resolves the cursor's build only through its immutable per-build aliases and verifies the paired control. The serving alias moving mid-listing cannot skip, repeat or redirect entries; a removed cursor build is `404`, never a successor's entries. No client build selector. |
 | Data path | Require the receipt to bind a catalog (else `503`); one `scroll` of `<physical>__completions` per page, filtered to `record_type: source-catalog-entry` plus optional exact `entry.product`/`entry.version` equality (narrowing only), ordered by point id, projected to `record_type`, `catalog_schema`, `entry`. The data collection is never read. |
-| Integrity (D7) | Every visible entry is strictly decoded (exact keys, schema, field types, page span, point id bound to `(control, source_revision)`); a malformed visible entry fails the page with `503`. The receipt's catalog digest is not re-verified per request: like exact reads, listing relies on the content seal verified at publication and certification, and assumes no out-of-band mutation of a published physical. |
+| Integrity | Every visible entry is strictly decoded (exact keys, schema, field types, page span, point id bound to `(control, source_revision)`); a malformed visible entry fails the page with `503`. The receipt's catalog digest is not re-verified per request: like exact reads, listing relies on the content seal verified at publication and certification, and assumes no out-of-band mutation of a published physical. |
 | Cursor | `ls1.` + unpadded URL-safe base64 of the build UUID and the next catalog point id to examine (47 ASCII characters); canonical-only decode, malformed or zero-build cursors are `400` before any storage contact. A position, never a grant: every page re-authorizes, and the cursor does not bind `limit` or filters. Qdrant's scroll offset is inclusive and may name an absent id (verified read-only on the pinned server). |
-| Bounds (D4) | `limit` 1–200 (default 50, `422` outside); at most 200 catalog records examined per request; serialized entries at most 256 KiB per page with the first entry always included, the cursor then resumes at the entry that did not fit. Short or empty pages with a non-null cursor are legal; `next_cursor: null` is the only end signal. `EVIDENCE_TIMEOUT_S` bounds one page; HTTP listings share the admission pool and request deadline. |
-| Access (D3, D5) | The same `EvidenceAccess.authorize` call as exact reads, with `EvidenceScope` taken from the entry's stored labels, decided before the entry's other fields are judged: a denied source is omitted with no count or marker, so an all-denied page equals a no-match page, and a corrupt denied entry is unobservable. Always on; under shared-corpus mode the title inventory is enumerable by any caller who reaches the Service (approved, D3). Policy outage `503 access_unavailable`, missing identity `401`, and a policy-version change before the response re-decides the page. |
+| Bounds | `limit` 1–200 (default 50, `422` outside); at most 200 catalog records examined per request; serialized entries at most 256 KiB per page with the first entry always included, the cursor then resumes at the entry that did not fit. Short or empty pages with a non-null cursor are legal; `next_cursor: null` is the only end signal. `EVIDENCE_TIMEOUT_S` bounds one page; HTTP listings share the admission pool and request deadline. |
+| Access | The same `EvidenceAccess.authorize` call as exact reads, with `EvidenceScope` taken from the entry's stored labels, decided before the entry's other fields are judged: a denied source is omitted with no count or marker, so an all-denied page equals a no-match page, and a corrupt denied entry is unobservable. Always on; under shared-corpus mode the title inventory is enumerable by any caller who reaches the Service (approved). Policy outage `503 access_unavailable`, missing identity `401`, and a policy-version change before the response re-decides the page. |
 
 Public outcomes: 200 page; 400 `invalid_sources_cursor`; 401
 `authentication_required`; 404 / 503 `sources_unavailable`; 503
@@ -432,25 +430,24 @@ exercised with synthetic 150 KB titles).
 
 | Scenario | Required result and counterexample | Owning code/test boundary |
 |---|---|---|
-| Old ref after alias move, forced repair, then retirement | Return identical old text/revision while retained and authorized; after explicit retirement return retired/unavailable, never successor text. Identical recipe is not identical build. | `publish.resolve_publish_staging`, paired controls, future exact-read use case. Existing `test_forced_repair_never_touches_live_during_build`, `test_interrupted_same_contract_repair_resumes_recorded_build`, `test_subsequent_ordinary_run_recognizes_repair_steady_state` establish current alias repair; #405 adds independent literal reference/content tests and #391 retirement/drain tests. |
-| Scope revoked with warm cache | New request is refused even with warm bytes/generation cache; forged scope cannot broaden access. In-flight disclosure follows the approved admission timing above. | Future trusted-context/access port plus `ServingGate`; #373/#405 tests must revoke between two reads and between admission/first emission, without clearing the cache as a shortcut. Current serving TTL does not establish authorization. |
-| Crash between data/control/publication writes | Resume the recorded UUID; no mixed build/control acceptance or premature reference minting; post-cutover retry is read-only. | `write_publish_state`, coverage/manifest verification, alias operation, finalization. Existing `test_bounded_publication_lifecycle_traces` (interruption before/after cutover, identical retry, then an ordinary read-only run) and `test_build_uuid_precedes_writes_and_sealed_retry_is_read_only` (failed swap moves no alias; retry publishes the recorded build); #391/#360 add durable interruption and real-server pair/placement tests for the new schema. |
-| New consumer using only public service | Thin consumer receives the same outcome/scope/evidence as HTTP without importing `agent.app`, Qdrant/admin or deployment modules. Supplying a write-capable storage dependency must fail the boundary checks. | `answer_core`, `ports`, future knowledge service; #369 A1 adds import/type/capability checks and sync/async/stream parity cases in existing answer/transport suites. No implemented MCP claim. |
+| Old ref after alias move, forced repair, then retirement | Return identical old text/revision while retained and authorized; after explicit retirement return retired/unavailable, never successor text. Identical recipe is not identical build. | `publish.resolve_publish_staging`, paired controls, future exact-read use case. Existing `test_forced_repair_never_touches_live_during_build`, `test_interrupted_same_contract_repair_resumes_recorded_build`, `test_subsequent_ordinary_run_recognizes_repair_steady_state` establish current alias repair; exact-read work adds independent literal reference/content tests and retirement work adds retirement/drain tests. |
+| Scope revoked with warm cache | New request is refused even with warm bytes/generation cache; forged scope cannot broaden access. In-flight disclosure follows the approved admission timing above. | Future trusted-context/access port plus `ServingGate`; access tests must revoke between two reads and between admission/first emission, without clearing the cache as a shortcut. Current serving TTL does not establish authorization. |
+| Crash between data/control/publication writes | Resume the recorded UUID; no mixed build/control acceptance or premature reference minting; post-cutover retry is read-only. | `write_publish_state`, coverage/manifest verification, alias operation, finalization. Existing `test_bounded_publication_lifecycle_traces` (interruption before/after cutover, identical retry, then an ordinary read-only run) and `test_build_uuid_precedes_writes_and_sealed_retry_is_read_only` (failed swap moves no alias; retry publishes the recorded build); retention and recovery work adds durable interruption and real-server pair/placement tests for the new schema. |
+| New consumer using only public service | Thin consumer receives the same outcome/scope/evidence as HTTP without importing `agent.app`, Qdrant/admin or deployment modules. Supplying a write-capable storage dependency must fail the boundary checks. | `answer_core`, `ports`, future knowledge service; the typed core refactor adds import/type/capability checks and sync/async/stream parity cases in existing answer/transport suites. No implemented MCP claim. |
 
 ## Platform and domain input record
 
-On 25 September 2026 the maintainer confirmed that no approved access,
-retention or revocation rules are available yet. They remain explicit platform
-inputs; none are inferred from a successful login, issue status or local test. Record approved values and their owner before
+No approved access, retention or revocation rules are available yet. They remain
+explicit platform inputs; none are inferred from a successful login, issue status or local test. Record approved values and their owner before
 activating the corresponding capability; private addresses, keys and corpus text
 remain outside git.
 
 | Owner/input | Known contract | Still required for activation |
 |---|---|---|
-| #373 platform identity/access | OAuth Route and internal Service are separate exposure paths; filters are not entitlement. | Approved cohort/principal mapping, source grants, trusted headers/audience, direct-Service reachability and revocation timing. |
-| #405/#391 domain retention | No automatic GC; preserve retained evidence and explicit retirement. | Retention/tombstone obligations, legal holds and capacity admission policy. |
-| #360/#446 platform recovery | Production 6/3/2 on distinct workers; development 1/1/1 is non-HA. | Actual topology, backup/restore pair, RPO/RTO and retained previous-release qualification. |
+| Platform identity/access | OAuth Route and internal Service are separate exposure paths; filters are not entitlement. | Approved cohort/principal mapping, source grants, trusted headers/audience, direct-Service reachability and revocation timing. |
+| Domain retention | No automatic GC; preserve retained evidence and explicit retirement. | Retention/tombstone obligations, legal holds and capacity admission policy. |
+| Platform recovery | Production 6/3/2 on distinct workers; development 1/1/1 is non-HA. | Actual topology, backup/restore pair, RPO/RTO and retained previous-release qualification. |
 | Model/platform owner | Designated HTTP model endpoints, per-leg Secret refs, existing attested model/dimension/window owners. | Approved revisions/windows/CA and deadline/budget values for deployment; no guessed site capacity. |
 
-Unknown site inputs do not prevent A1's behavior-preserving typed refactor or
+Unknown site inputs do not prevent the behavior-preserving typed core refactor or
 synthetic tests, but do block claiming deployed access/retention guarantees.

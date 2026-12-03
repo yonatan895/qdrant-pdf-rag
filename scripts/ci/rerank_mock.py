@@ -1,4 +1,4 @@
-"""CI-only view of the rerank stand-in behind the gateway's Service (issue #815).
+"""CI-only view of the rerank stand-in behind the gateway's Service.
 
 Run in the test-gateway pod via stdin: that pod already reaches the stand-in
 Service, and the application pod is not asked to. `stats` prints the request

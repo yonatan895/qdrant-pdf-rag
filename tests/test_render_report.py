@@ -140,7 +140,7 @@ def test_compare_eval_reports_routing_shifts_and_population_changes_in_every_for
 def test_compare_bench_regression_and_fail_flag(tmp_path: Path):
     base = _bench_report()
     cur = _bench_report()
-    # Regress latency p95 by 4x (exceeds 3.0x tolerance)
+    # 4x the p95 exceeds the 3.0x tolerance.
     cur["agent"]["search"]["latency_ms"]["p95"] = 100.0
 
     cmp_text, has_reg = compare_bench(base, cur, "text")
@@ -177,13 +177,12 @@ def test_compare_eval_mixed_directional_change_regression(tmp_path: Path):
     base = _eval_report()
     cur = _eval_report()
 
-    # Query 0 in base: recall@5: 0.0, mrr: 1.0
     base["rows"][0]["recall@5"] = 0.0
     base["rows"][0]["mrr"] = 1.0
     base["recall@5"] = 0.5
     base["mrr"] = 0.75
 
-    # Query 0 in cur: recall@5: 1.0 (improved), mrr: 0.2 (regressed)
+    # Query 0 improves recall@5 but regresses MRR.
     cur["rows"][0]["recall@5"] = 1.0
     cur["rows"][0]["mrr"] = 0.2
     # Keep aggregate metrics equal or improved (recall@5 improved, mrr equal)
@@ -288,7 +287,7 @@ if 'IMPORT_TRACE' in os.environ:
     (foreign / "trace_hook.py").write_text(trace_hook)
     (foreign / "sitecustomize.py").write_text("import trace_hook\n")
     # The test interpreter's packages: its purelib, plus the image environment a dev
-    # kit venv layers in through its own .pth, which a plain path line skips (#1183).
+    # kit venv layers in through its own .pth, which a plain path line skips.
     installed = dict.fromkeys([sysconfig.get_path("purelib"), *(p for p in sys.path if p.endswith("site-packages"))])
     (site / "foreign-editable.pth").write_text(
         f"{foreign}\n" + "".join(f"{path}\n" for path in installed) + "import trace_hook\n")
@@ -403,7 +402,7 @@ def test_report_bundle_defaults_require_explicit_opt_in(tmp_path, monkeypatch, c
     base.parent.mkdir()
     base.write_text(json.dumps(baseline))
     output = bundle / f"{family}-report.html"
-    # Legacy explicit CLI: optional baseline and stdout HTML are preserved.
+    # Explicit CLI: the baseline is optional and HTML goes to stdout.
     assert main([family, "--report", str(report), "--format", "html"]) == 0
     assert "<!DOCTYPE html>" in capsys.readouterr().out
     assert not output.exists()

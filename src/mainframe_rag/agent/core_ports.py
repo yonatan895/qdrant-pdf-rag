@@ -28,15 +28,14 @@ class Retriever(Protocol):
         self, query: str, *, product: str | None, version: str | None, settings: Settings,
         limit: int | None = ...,
     ) -> RetrievalResult:
-        """`limit` is passed only for a wider candidate list (issue #1309);
-        without it the hit count is the operator's `answer_hit_limit`."""
+        """`limit` is passed only for a wider candidate list; without it the
+        hit count is the operator's `answer_hit_limit`."""
         ...
 
 
 class StoredChunkReader(Protocol):
-    """The two stored-point reads neighbour expansion makes (issue #1314): a
-    read-only subset of `AsyncQdrantReader`, the port GET /v1/evidence reads
-    through. No search, write or admin surface."""
+    """The two stored-point reads neighbour expansion makes: a read-only
+    subset of `AsyncQdrantReader`. No search, write or admin surface."""
 
     async def retrieve(
         self, collection_name: str, ids: list[str], *,
@@ -61,7 +60,7 @@ class PromptBuilder[T](Protocol):
         reasoning_effort: str | None = None,
         temperature: float | None = None,
         # Chat only, and only when the search differs from the message's own
-        # retrieval query (issue #1268); never passed otherwise.
+        # retrieval query; never passed otherwise.
         search_query: str | None = None,
     ) -> PreparedPrompt: ...
 

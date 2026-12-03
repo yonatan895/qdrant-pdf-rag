@@ -1,4 +1,4 @@
-"""Exact-evidence service and its HTTP consumer (issue #405).
+"""Exact-evidence service and its HTTP consumer.
 
 Hermetic: an async Qdrant double that models published builds (immutable
 per-build aliases, paired control records, stored points) and records every
@@ -101,17 +101,16 @@ def _control_payload(build_id: str, physical: str, catalog: list | None = None) 
         "content_seal": {"schema": 1, "data": {"count": 1, "sha256": digest},
                          "control": {"count": 1, "sha256": digest}},
     }
-    if catalog is not None:  # a #827 receipt: schema 3 binds the catalog summary
+    if catalog is not None:  # schema 3 binds the catalog summary
         from mainframe_rag.ingest.catalog import catalog_summary
 
         payload.update(build_schema=3, source_catalog=catalog_summary(catalog))
     return payload
 
 
-# Catalog sources (#828). Two revisions share a doc id; two products; one
-# source with no product/version and no honest page labels. Entries are the
-# catalog's stored shape (0-based pages); the expected wire shape is written
-# out separately below.
+# Catalog sources: two revisions share a doc id; two products; one source
+# with no product/version and no honest page labels. Entries are the
+# catalog's stored shape (0-based pages).
 SHA2, SHA3 = "b" * 64, "c" * 64
 REV2 = f"synthetic|guide|2|{SHA2}"
 REV3 = f"unknown|||{SHA3}"
@@ -147,7 +146,7 @@ WIRE = {
 
 
 def _catalog_id(physical: str, rev: str) -> str:
-    """The #827 point id, derived here from its documented recipe."""
+    """The catalog point id, derived here from its documented recipe."""
     return str(uuid.uuid5(uuid.NAMESPACE_URL, f"source-catalog|{physical}__completions|{rev}"))
 
 
@@ -257,8 +256,7 @@ def _service(qd, access=None, **settings_overrides):
 
 
 def _generation(qd, physical, outcome="compatible") -> ServingGeneration:
-    """What the serving gate hands a search for `physical`: the build binding
-    it decoded from the build's control record (agent.serving)."""
+    """What the serving gate (agent.serving) hands a search for `physical`."""
     control = physical + "__completions"
     record = qd.collections.get(control, {}).get(publication_metadata_point_id(control))
     binding = decode_build_binding(record, control) if record is not None else None
@@ -272,8 +270,6 @@ async def _refusal(coro) -> EvidenceFailure:
 
 
 class _Access:
-    """Scriptable authority."""
-
     def __init__(self):
         self.allow = True
         self.version = "v1"
@@ -296,11 +292,7 @@ class _Access:
         return self.version
 
 
-# --------------------------------------------------------------- reference
-
-
 def test_reference_matches_independent_literal_envelope_bytes():
-
     binding = BuildBinding(BUILD_A, LOGICAL, "wt405_gen_a", "0123456789abcdef", "c" * 12)
     got = build_evidence(binding, CHUNK, _payload())
     envelope = _expected_envelope()
@@ -320,7 +312,6 @@ def test_reference_matches_independent_literal_envelope_bytes():
     ("units", [[0, 31, "atomic"]]),
 ])
 def test_every_stored_field_changes_the_reference(field, changed):
-
     binding = BuildBinding(BUILD_A, LOGICAL, "p", "0123456789abcdef", "c" * 12)
     base = build_evidence(binding, CHUNK, _payload()).reference
     assert build_evidence(binding, CHUNK, _payload(**{field: changed})).reference != base
@@ -346,9 +337,6 @@ def test_reference_roundtrip_and_malformed_rejections():
         with pytest.raises(EvidenceFailure) as caught:
             parse_reference(malformed)
         assert caught.value.kind == "invalid_reference", malformed
-
-
-# ------------------------------------------------------------- exact reads
 
 
 @pytest.mark.anyio
@@ -385,7 +373,7 @@ async def test_old_reference_survives_alias_swap_and_repair_and_never_reads_succ
     qd = _world(serving=True)
     old_ref = (await _service(qd).mint_references(_generation(qd, "wt405_gen_a"), [CHUNK]))[CHUNK]
     new_payload = _payload(text="//A EXEC PGM=NEW", units=[[0, 16, "atomic"]])
-    qd.publish(BUILD_B, "wt405_gen_b", {CHUNK: new_payload}, serving=True)  # alias swap
+    qd.publish(BUILD_B, "wt405_gen_b", {CHUNK: new_payload}, serving=True)
     service = _service(qd)
 
     old = await service.read_evidence(CALLER, old_ref)
@@ -410,12 +398,9 @@ async def test_removed_build_is_unavailable_never_the_successor():
     del qd.aliases[data_alias], qd.aliases[control_alias]  # retired build
     refusal = await _refusal(_service(qd).read_evidence(CALLER, ref))
     assert (refusal.kind, refusal.reason) == ("unavailable", "unknown_build")
-    # The next ordinary operation still works against the successor.
     successor = (await _service(qd).mint_references(_generation(qd, "wt405_gen_b"), [CHUNK]))[CHUNK]
     assert (await _service(qd).read_evidence(CALLER, successor)).text == "successor"
 
-
-# ------------------------------------------------- retirement tombstones (#1373)
 
 PHYSICAL_A = "wt405_gen_a"
 CONTROL_A = PHYSICAL_A + "__completions"
@@ -489,12 +474,11 @@ async def _two_builds():
     (_after_s4, "retiring_build"), (_after_s5, "retired_build"),
 ])
 async def test_a_tombstoned_build_is_unavailable_at_every_step_of_its_disposal(step, reason):
-    """#1373 (maintainer decision 2026-11-26): an exact read naming a build
-    that is being or has been disposed of is the 404 unavailable outcome,
-    never the 503 a missing control would give, and its data is never read.
-    That includes `retiring` with both immutable aliases still present."""
+    """A build being or already disposed of is the 404 outcome, never the 503
+    a missing control would give, even while `retiring` with both immutable
+    aliases still present, and its data is never read."""
     qd, ref_a, ref_b = await _two_builds()
-    assert (await _service(qd).read_evidence(CALLER, ref_a)).text == TEXT  # retained: readable
+    assert (await _service(qd).read_evidence(CALLER, ref_a)).text == TEXT
     step(qd)
     reads = _data_reads(qd)
     refusal = await _refusal(_service(qd).read_evidence(CALLER, ref_a))
@@ -503,7 +487,6 @@ async def test_a_tombstoned_build_is_unavailable_at_every_step_of_its_disposal(s
         404, "evidence_unavailable", "the requested evidence is not available")
     assert PHYSICAL_A not in reads
     assert set(qd.calls) <= {"get_aliases", "collection_exists", "retrieve"}
-    # The other builds are not affected, before and after.
     assert (await _service(qd).read_evidence(CALLER, ref_b)).text == "successor"
 
 
@@ -512,8 +495,7 @@ async def test_an_old_build_id_never_resolves_to_data_recreated_under_its_name()
     """After a disposal the data collection's name is free on the server. A
     collection recreated under it, even with the data build alias put back
     and a stored point whose envelope matches the old reference, is not the
-    retired build: the tombstone in the kept control decides. A real
-    republication gets a suffixed name and a new build id (#1393 review)."""
+    retired build: the tombstone in the kept control decides."""
     qd, ref_a, _ = await _two_builds()
     _after_s5(qd)
     qd.collections[PHYSICAL_A] = {CHUNK: _payload()}  # same bytes as the old build stored
@@ -540,9 +522,8 @@ async def test_an_old_build_id_never_resolves_to_data_recreated_under_its_name()
     lambda record: record.clear(),
 ])
 async def test_a_point_at_the_tombstone_id_that_is_not_this_builds_tombstone_still_refuses(damage):
-    """Fail closed: whatever sits at the tombstone id of the build's control
-    marks a build that must not be served. It is storage damage (503), with
-    the same public envelope, and the data is never read."""
+    """Fail closed: whatever sits at the tombstone id marks a build that must
+    not be served, as storage damage (503)."""
     qd, ref_a, _ = await _two_builds()
     record = _tombstone("retiring")
     damage(record)
@@ -555,10 +536,9 @@ async def test_a_point_at_the_tombstone_id_that_is_not_this_builds_tombstone_sti
 
 @pytest.mark.anyio
 async def test_a_control_collection_reported_missing_once_never_serves_a_retiring_build():
-    """Review of #1398 (N1): the alias listing has just resolved the control
-    alias to this collection, so an answer that it does not exist is missing
-    controls (the 503 the contract uses for them), never "no tombstone". One
-    false answer, then the true one, must not serve a retiring build."""
+    """The alias listing has just resolved the control alias to this
+    collection, so "does not exist" means missing controls (503), never
+    "no tombstone"."""
     qd, ref_a, ref_b = await _two_builds()
     _after_s1(qd)
     real, lied = qd.collection_exists, []
@@ -584,9 +564,8 @@ async def test_a_control_collection_reported_missing_once_never_serves_a_retirin
     ("retrieve-raises", "upstream"), ("retrieve-hangs", "timeout"),
 ])
 async def test_a_failing_tombstone_lookup_refuses_and_never_serves(fault, kind):
-    """Review of #1398 (N2): a fault or a hang while the tombstone is looked
-    up is the fixed storage-fault or deadline outcome, never "no tombstone":
-    the retiring build's data, still stored, is never read."""
+    """A fault or hang while the tombstone is looked up is the fixed
+    storage-fault or deadline outcome, never "no tombstone"."""
     qd, ref_a, _ = await _two_builds()
     _after_s1(qd)
     real, failed = qd.collection_exists, []
@@ -645,8 +624,7 @@ async def test_a_sources_cursor_of_a_tombstoned_build_is_unavailable(step):
 async def test_data_disposal_is_executable_only_with_a_reader_that_refuses_a_retiring_build():
     """The tie between `build.READERS_REFUSE_TOMBSTONED_BUILDS` and this
     reader: while the constant lets `dispose --execute` run, a build left
-    `retiring` with both immutable aliases (the window that was fail-open)
-    must be refused here. Removing the reader check turns this red."""
+    `retiring` with both immutable aliases must be refused here."""
     from mainframe_rag.ingest import build
 
     assert build.READERS_REFUSE_TOMBSTONED_BUILDS is True
@@ -654,7 +632,7 @@ async def test_data_disposal_is_executable_only_with_a_reader_that_refuses_a_ret
     _after_s1(qd)
     data_alias, control_alias = build_aliases(LOGICAL, BUILD_A)
     assert qd.aliases[data_alias] == PHYSICAL_A and qd.aliases[control_alias] == CONTROL_A
-    assert qd.collections[PHYSICAL_A][CHUNK]["text"] == TEXT  # the old text is still stored
+    assert qd.collections[PHYSICAL_A][CHUNK]["text"] == TEXT
     refusal = await _refusal(_service(qd).read_evidence(CALLER, ref_a))
     assert refusal.kind == "unavailable"
 
@@ -712,11 +690,7 @@ async def test_payload_that_cannot_form_a_complete_envelope_is_never_returned(ov
     qd.collections["wt405_gen_a"][CHUNK] = _payload(**override)
     refusal = await _refusal(service.read_evidence(CALLER, ref))
     assert refusal.kind == "corrupt" and refusal.reason == reason
-    # ...and mint skips it rather than issuing a partial reference.
     assert await service.mint_references(_generation(qd, "wt405_gen_a"), [CHUNK]) == {}
-
-
-# ------------------------------------------------------------------ budget
 
 
 @pytest.mark.anyio
@@ -735,9 +709,6 @@ async def test_budget_is_whole_chunk_or_explicit_413_never_a_prefix():
     ref2 = (await capped.mint_references(_generation(qd, "wt405_gen_a"), [CHUNK]))[CHUNK]
     refusal = await _refusal(capped.read_evidence(CALLER, ref2, max_bytes=1_000_000))
     assert refusal.kind == "budget_exceeded"
-
-
-# ------------------------------------------------------------------- access
 
 
 @pytest.mark.anyio
@@ -806,9 +777,6 @@ async def test_product_and_version_assertions_only_narrow():
         assert (refusal.kind, refusal.reason) == ("unavailable", "scope_mismatch")
 
 
-# -------------------------------------------------- deadline / cancellation
-
-
 @pytest.mark.anyio
 async def test_cancellation_propagates_through_the_real_await_boundary():
     qd = _world(serving=True)
@@ -830,9 +798,6 @@ async def test_cancellation_propagates_through_the_real_await_boundary():
     with pytest.raises(asyncio.CancelledError):
         await task
     assert released.is_set(), "cancellation must reach the awaited storage call"
-
-
-# ------------------------------------------------------------------ minting
 
 
 @pytest.mark.anyio
@@ -878,8 +843,6 @@ def test_public_failure_table_is_fixed_and_leaks_nothing():
     }
     assert PUBLIC_FAILURES["unavailable"][2] == PUBLIC_FAILURES["corrupt"][2]
 
-
-# ------------------------------------------------------------- listing (#828)
 
 PHYS = "wt405_gen_a"
 
@@ -936,8 +899,6 @@ async def test_filters_only_narrow_by_exact_stored_labels():
 
 
 class _ByRevision(_Access):
-    """Grants per source revision."""
-
     def __init__(self, denied=()):
         super().__init__()
         self.denied = set(denied)
@@ -981,7 +942,7 @@ async def test_a_corrupt_visible_source_fails_the_page_and_a_corrupt_denied_one_
 
 @pytest.mark.anyio
 async def test_a_build_without_a_catalog_lists_nothing_and_refuses():
-    qd = _world()  # a pre-#827 receipt (schema 2), the same data
+    qd = _world()  # a schema-2 receipt: same data, no catalog
     failure = await _refusal(_service(qd).list_sources(CALLER, limit=50, served_build=BUILD_A))
     assert (failure.kind, failure.reason) == ("corrupt", "no_catalog")
     assert "scroll" not in qd.calls
@@ -1000,10 +961,8 @@ async def test_a_listing_stays_on_its_build_across_an_alias_move_and_never_reads
         seen += [e.source_revision for e in page.sources]
         cursor = page.next_cursor
     assert seen == _listing_order(PHYS, [REV, REV2, REV3])
-    # A fresh listing of the new served build lists B only.
     fresh = await svc.list_sources(CALLER, limit=50, served_build=BUILD_B)
     assert [e.source_revision for e in fresh.sources] == [REV3] and fresh.build_id == BUILD_B
-    # Once A is gone, its cursor is unavailable, never B's entries.
     for name in build_aliases(LOGICAL, BUILD_A):
         del qd.aliases[name]
     failure = await _refusal(svc.list_sources(CALLER, limit=1, cursor=first.next_cursor))
@@ -1084,7 +1043,6 @@ async def test_listing_fails_closed_on_policy_outage_identity_storage_fault_and_
 
 
 def test_sources_failure_table_is_fixed_and_leaks_nothing():
-
     assert SOURCES_PUBLIC_FAILURES == {
         "invalid_cursor": (400, "invalid_sources_cursor", "the sources cursor is not valid"),
         "unauthenticated": (401, "authentication_required", "authentication is required"),
@@ -1094,9 +1052,6 @@ def test_sources_failure_table_is_fixed_and_leaks_nothing():
         "timeout": (504, "sources_timeout", "the sources listing timed out"),
         "upstream": (502, "upstream_error", "sources listing failed"),
     }
-
-
-# --------------------------------------------------------------------- HTTP
 
 
 @pytest.fixture
@@ -1207,7 +1162,6 @@ def test_http_failure_envelopes_are_fixed_and_leak_nothing(http):
 
 @pytest.mark.parametrize("step", [_after_s1, _after_s5])
 def test_http_exact_read_of_a_tombstoned_build_is_the_fixed_404_envelope(http, step):
-    """#1373: the wire outcome, byte for byte, and no upstream or stored text."""
     ref = _search(http)["hits"][0]["reference"]
     assert _get(http, ref).status_code == 200
     cursor = _sources(http, limit=1).json()["next_cursor"]
@@ -1231,7 +1185,7 @@ def test_http_access_outcomes_map_per_contract(http):
     access.unavailable, access.unauthenticated = False, True
     _error(_get(http, ref), 401, "authentication_required")
     access.unauthenticated = False
-    assert _get(http, ref).status_code == 200  # the next ordinary read recovers
+    assert _get(http, ref).status_code == 200
 
 
 @pytest.mark.parametrize("kind, hook, timeout_code", [
@@ -1239,8 +1193,6 @@ def test_http_access_outcomes_map_per_contract(http):
     ("sources", "before_scroll", "sources_timeout"),
 ])
 def test_http_storage_fault_and_deadline_use_fixed_envelopes(http, kind, hook, timeout_code):
-    """A storage fault is a fixed 502 with no upstream text; a stalled read is
-    the endpoint's timeout code; the next ordinary request recovers."""
     if kind == "evidence":
         ref = _search(http)["hits"][0]["reference"]  # resolved before the fault
         request = lambda: _get(http, ref)
@@ -1268,13 +1220,9 @@ def test_http_storage_fault_and_deadline_use_fixed_envelopes(http, kind, hook, t
 
 
 def test_evidence_endpoint_is_counted_with_a_bounded_label():
-
     assert endpoint_for_path("/v1/evidence/ep1.AAAA") == "evidence"
     assert endpoint_for_path("/v1/evidence") is None
     assert endpoint_for_path("/v1/search") == "search"
-
-
-# ---------------------------------------------------------- HTTP listing (#828)
 
 
 def _sources(http, **params):
@@ -1282,7 +1230,6 @@ def _sources(http, **params):
 
 
 def _sources_error(r, status, code):
-
     assert r.status_code == status, r.text
     body = r.json()
     assert set(body) == {"code", "message"} and body["code"] == code
@@ -1323,7 +1270,7 @@ def test_http_sources_bounds_and_cursor_envelopes(http):
 
 
 def test_http_sources_on_a_build_without_a_catalog_is_503(http):
-    qd = _world(serving=True)  # pre-#827 receipt
+    qd = _world(serving=True)  # schema-2 receipt: no catalog
     http.monkeypatch.setattr(http.app, "qdrant", qd)
     _sources_error(_sources(http), 503, "sources_unavailable")
 
@@ -1347,11 +1294,10 @@ def test_http_sources_access_outcomes_map_per_contract(http):
     access.unavailable, access.unauthenticated = False, True
     _sources_error(_sources(http), 401, "authentication_required")
     access.unauthenticated = False
-    assert len(_sources(http).json()["sources"]) == 3  # the next ordinary listing recovers
+    assert len(_sources(http).json()["sources"]) == 3
 
 
 def test_sources_endpoint_is_counted_with_a_bounded_label():
-
     assert endpoint_for_path("/v1/sources") == "sources"
     assert endpoint_for_path("/v1/sources/") == "sources"
     assert endpoint_for_path("/v1/sources/x") is None

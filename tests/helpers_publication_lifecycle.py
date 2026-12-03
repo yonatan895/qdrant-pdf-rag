@@ -43,7 +43,7 @@ def _records(client, collection):
     offset = None
     while True:
         page, offset = client.scroll(collection, with_payload=True, limit=100, offset=offset)
-        # retrieve uses real default projection semantics in both adapters.
+        # scroll returns no vectors by default; retrieve asks for them explicitly.
         records.extend(client.retrieve(collection, [p.id for p in page], with_payload=True, with_vectors=True))
         if offset is None:
             break

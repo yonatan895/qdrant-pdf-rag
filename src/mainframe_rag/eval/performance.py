@@ -27,7 +27,6 @@ def gate_verdict_l3(
     headers, environment mismatches, or p95 regressions beyond tolerance."""
     reasons: list[str] = []
 
-    # 1. Request errors and missing headers under load
     for ep in ("search", "answer"):
         ep_data = report.get(ep, {})
         errors = ep_data.get("errors", 0)
@@ -37,13 +36,13 @@ def gate_verdict_l3(
         if missing_timings > 0:
             reasons.append(f"{ep}: {missing_timings} response(s) missing Server-Timing header")
 
-    # 2. Baseline missing check: accumulated errors/header regressions MUST NOT be dropped
+    # Without a baseline, accumulated errors and header regressions must still hold.
     if baseline is None:
         if reasons:
             return ("hold", reasons)
         return ("baseline", ["no baseline recorded"])
 
-    # 3. Environment mismatch check (PR 71 failure class prevention)
+    # A baseline captured in another environment is not comparable: hold before latencies.
     recorded_env = (baseline.get("_meta") or {}).get("env") or {}
     live_env = report.get("env") or {}
     for key in _ENV_GATE_KEYS:
@@ -64,7 +63,6 @@ def gate_verdict_l3(
     if any("baseline env mismatch" in r for r in reasons):
         return ("hold", reasons)
 
-    # 4. Check total latency p95
     for ep in ("search", "answer"):
         cur_p95 = _get_nested(report, f"{ep}.latency_ms.p95")
         base_p95 = _get_nested(baseline, f"agent.{ep}.latency_ms.p95")
@@ -75,7 +73,6 @@ def gate_verdict_l3(
                     f"{ep}.latency_ms.p95: {cur_p95}ms > {base_p95}ms x{tolerance} (limit {round(limit, 2)}ms)"
                 )
 
-        # 5. Check stage latencies p95 and missing stages (header regression check)
         cur_stages = report.get(ep, {}).get("stages", {})
         base_stages = _get_nested(baseline, f"agent.{ep}.stages") or {}
         for sname, base_metrics in base_stages.items():

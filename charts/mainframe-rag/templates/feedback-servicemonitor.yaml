@@ -1,5 +1,5 @@
 {{- /*
-ServiceMonitor for the feedback service /metrics (issue #804). Same two-flag
+ServiceMonitor for the feedback service /metrics. Same two-flag
 decision as the agent monitor (serviceMonitorEnabled), and only while the
 service renders. The scrape authenticates with the service bearer token from
 the same operator Secret.

@@ -1,4 +1,4 @@
-"""Retrieval-miss triage (issue #1383): where does each retrieval miss lose
+"""Retrieval-miss triage: where does each retrieval miss lose
 its gold chunk, and does the gold chunk name its own subject?
 
 Read-only. Three steps, run where the inputs live:
@@ -15,30 +15,8 @@ Read-only. Three steps, run where the inputs live:
             verdicts and chunk types). No question, chunk text, heading,
             doc id or chunk id leaves.
 
-Selected rows: answer rows the taxonomy (scripts/answer_taxonomy.py) judged
-failing with primary class retrieval_miss or a "=not_retrieved" gold gap,
-repeat 1 only. Row-level buckets come first:
-
-  D  corpus/label: the row's coverage is "none", or no stored chunk is gold
-  E  identifier: the captured query_kind is "identifier"
-  unknown_no_final_hits: the row has no final_hits (buffered transport or a
-     malformed hit list); fix the input and rerun
-  unknown_no_pool: no pool record for the row's query (or a capture error)
-
-Otherwise each missing target (a not_retrieved gold gap; the whole row when
-there is none) is bucketed on its own gold chunks (a doc:X target on doc X
-only), and the row takes the most upstream target bucket:
-
-  A  recall: no target gold chunk in any leg of the pool
-  B  ordering: in a dense or sparse leg of the pool but not in final_hits
-     (beyond_prefetch: its best rank is past the served prefetch)
-  C  answer stage: a target gold chunk is in the served final_hits
-  D  only when no missing target has a stored gold chunk
-
-Gold is the row's gold_chunk_ids when set; otherwise every stored chunk of
-expected_doc_ids that is_relevant_hit accepts (heading substring), on
-expected_page when set, narrowed by gold_must_contain when set (any string in
-the chunk text: a heuristic, recorded in gold_basis).
+Selected rows, buckets and the gold rule: docs/eval.md, Retrieval-miss
+triage (`select_rows`, `classify_row` and `gold_set` implement them).
 
     python -m mainframe_rag.eval.miss_triage classify --golden G \
         --pools pools-50.jsonl --report report.json --taxonomy taxonomy.json \
@@ -95,7 +73,6 @@ class TriageError(RuntimeError):
     """A refused input. The message is fixed text plus row ids at most."""
 
 
-# ---------------------------------------------------------------- inputs
 def load_json(path: Path | str) -> dict[str, Any]:
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     if not isinstance(data, dict):
@@ -175,7 +152,6 @@ def pool_index(records: Iterable[dict[str, Any]], collection: str,
     return out
 
 
-# ---------------------------------------------------------------- gold
 def doc_points(client: QdrantReader, collection: str, doc_ids: Sequence[str]) -> Iterator[Any]:
     """Every stored point of these doc ids (doc_id is a keyword-indexed field)."""
     from qdrant_client import models
@@ -194,7 +170,12 @@ def doc_points(client: QdrantReader, collection: str, doc_ids: Sequence[str]) ->
 
 def gold_set(client: QdrantReader, collection: str,
              record: dict[str, Any]) -> tuple[dict[str, str], str]:
-    """(gold chunk id -> its doc id, basis) for one golden record."""
+    """(gold chunk id -> its doc id, basis) for one golden record.
+
+    Gold is the row's gold_chunk_ids when set; otherwise every stored chunk
+    of expected_doc_ids that is_relevant_hit accepts, on expected_page when
+    set, narrowed by gold_must_contain when set (any string in the chunk
+    text: a heuristic, recorded in the basis)."""
     from pydantic import ValidationError
 
     from mainframe_rag.eval.datasets import GoldenEntry
@@ -231,7 +212,6 @@ def gold_set(client: QdrantReader, collection: str,
     return gold, basis
 
 
-# ---------------------------------------------------------------- buckets
 def leg_ranks(record: dict[str, Any], chunk_ids: Iterable[str]) -> dict[str, int]:
     """Best 1-based rank of any of these chunks per side, across every leg."""
     wanted = set(chunk_ids)
@@ -346,7 +326,6 @@ def served_prefetch_depth(settings: Any) -> int:
     return _prefetch_limit_for(settings, bool(settings.rerank_enabled))
 
 
-# ---------------------------------------------------------------- reader
 def show_blocks(client: QdrantReader, collection: str, args: Sequence[str]) -> Iterator[str]:
     """Stored chunks as the reader judges them: the embedded string
     (build_embed_text over the stored payload, unclipped). A plain argument
@@ -373,7 +352,6 @@ def show_blocks(client: QdrantReader, collection: str, args: Sequence[str]) -> I
                    f"p.{pl.get('page_label') or '-'}\n{embedded}\n")
 
 
-# ---------------------------------------------------------------- export
 def parse_reading(lines: Iterable[str]) -> dict[str, tuple[str, str]]:
     """reading.tsv: row id, verdict, chunk type, reason (the reason stays in
     the gap). Errors name the line number, never its content."""
@@ -460,7 +438,6 @@ def build_export(rows: Sequence[dict[str, Any]], reading: dict[str, tuple[str, s
     }
 
 
-# ---------------------------------------------------------------- CLI
 def _client_and_settings() -> tuple[Any, Any]:
     from qdrant_client import QdrantClient
 
@@ -468,7 +445,7 @@ def _client_and_settings() -> tuple[Any, Any]:
     from mainframe_rag.eval.datasets import require_rc_for_collection
 
     settings = load_settings()
-    # Venue rule (issue #268): the real-corpus collection is RC-only. In the
+    # Venue rule: the real-corpus collection is RC-only. In the
     # agent pod the configured key is the read-only serving key.
     require_rc_for_collection(settings.qdrant_collection)
     client = QdrantClient(url=settings.qdrant_url, api_key=settings.qdrant_api_key,

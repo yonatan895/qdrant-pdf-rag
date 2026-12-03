@@ -1,5 +1,5 @@
 #!/bin/sh
-# CONNECTED SIDE (issue #15): pack a green public-main SHA into one sneakernet
+# CONNECTED SIDE: pack a green public-main SHA into one sneakernet
 # tarball: git bundle + oci-archive image members + MANIFEST + member checksums.
 #
 #   sh scripts/tools/run-task.sh airgap:pack              # or: sh scripts/airgap/pack.sh
@@ -25,14 +25,14 @@ git rev-parse --is-inside-work-tree >/dev/null 2>&1 || die "run from a git clone
 [ "$IMAGE_SHA" = "$(git rev-parse HEAD)" ] || \
     die "IMAGE_SHA=$IMAGE_SHA is not the checked-out commit ($(git rev-parse HEAD)). Pack at the SHA whose GHCR tags exist; the bundle is always of HEAD. Usual cause: a stale IMAGE_SHA in ./airgap.env — explicit env beats the file, or update the file."
 
-# The MANIFEST binds exactly one vendored Qdrant chart (issue #272).
+# The MANIFEST binds exactly one vendored Qdrant chart.
 _chart_count=0
 for _c in charts/qdrant-*.tgz; do
     if [ -f "$_c" ]; then _chart_count=$((_chart_count + 1)); fi
 done
 [ "$_chart_count" -eq 1 ] || die "exactly one vendored Qdrant chart is required (charts/qdrant-*.tgz); found $_chart_count"
 
-# Third-party license record (issue #376): fail closed on an unrecorded or changed
+# Third-party license record (docs/licensing.md): fail closed on an unrecorded or changed
 # dependency, image pin, vendored asset or notice file, before any image is pulled.
 # Unresolved owner decisions are reported, not hidden; they do not block packing.
 command -v python3 >/dev/null 2>&1 || die "python3 is required for the license inventory check"
@@ -43,7 +43,7 @@ LICENSE_SUMMARY=$(python3 -I "$REPO_ROOT/scripts/license_inventory.py" --root "$
 printf '%s\n' "$LICENSE_SUMMARY" | sed -n '$p'
 LICENSE_STATUS=$(printf '%s\n' "$LICENSE_SUMMARY" | sed -n '$p' | sed 's/^license-inventory: //')
 
-# Packaging provenance (#1030): the shipped Containerfile FROM digests must equal
+# Packaging provenance: the shipped Containerfile FROM digests must equal
 # the approved pin in images.txt and the lock (the SBOM labels the base from
 # images.txt, so an off-pin FROM would otherwise be attested as the pin).
 python3 -I "$REPO_ROOT/scripts/image_inventory.py" --root "$REPO_ROOT" --check-containerfiles >/dev/null ||
@@ -71,18 +71,14 @@ fi
 INGEST_IMAGE="${APP_REGISTRY}/qdrant-pdf-rag-ingest:${IMAGE_SHA}"
 AGENT_IMAGE="${APP_REGISTRY}/qdrant-pdf-rag-agent:${IMAGE_SHA}"
 
-# Third-party pins come from images.txt (name column); digest applies when recorded.
 QDRANT_REF=$(pin_from_images_txt qdrant)
-
-# ADR-0006 trace/metrics backend (#956): OpenObserve OSS and the stateless
-# otelcol-contrib scraper, same pin discipline.
 OPENOBSERVE_REF=$(pin_from_images_txt openobserve)
 OTELCOL_REF=$(pin_from_images_txt opentelemetry-collector-contrib)
 
-# Operator console (ADR-0004): bundle the oauth-proxy sidecar image only once
-# the connected host recorded a real digest — sha256:PENDING is skipped here
-# (the CI pack job has no Red Hat registry credentials); deploying with
-# AGENT_ROUTE=true fails closed until the digest is recorded and packed.
+# Optional images (the console's oauth-proxy, ADR-0004; Open WebUI, ADR-0007)
+# are bundled only once images.txt records a real digest: sha256:PENDING is
+# skipped (the CI pack job has no Red Hat registry credentials), and deploying
+# with the feature on fails closed until the digest is recorded and packed.
 OAUTH_PROXY_REF=""
 OAUTH_TAR=""
 if pin_recorded oauth-proxy; then
@@ -92,9 +88,6 @@ else
     echo "==> oauth-proxy pin is sha256:PENDING: not bundled (agent console Route stays unavailable until recorded)"
 fi
 
-# Optional docs front end (ADR-0007, #1074): the hardened Open WebUI image is
-# bundled only once its digest is recorded (#1073); while it is sha256:PENDING
-# the member is skipped and deploying with OPENWEBUI_ENABLED=true fails closed.
 OPENWEBUI_REF=""
 OPENWEBUI_TAR=""
 if pin_recorded qdrant-pdf-rag-openwebui; then
@@ -103,8 +96,7 @@ if pin_recorded qdrant-pdf-rag-openwebui; then
 else
     echo "==> Open WebUI pin is sha256:PENDING: not bundled (OPENWEBUI_ENABLED stays unavailable until recorded)"
 fi
-# The allow-list proxy sidecar of the same pod (ADR-0007 E1) travels with the
-# Open WebUI image: bundled exactly when that member is.
+# The pod's allow-list proxy (ADR-0007 E1) is bundled exactly when Open WebUI is.
 OPENWEBUI_PROXY_REF=""
 OPENWEBUI_PROXY_TAR=""
 if [ -n "$OPENWEBUI_TAR" ]; then
@@ -148,12 +140,11 @@ git bundle create "$DIST/repo.bundle" HEAD --all
 git bundle verify "$DIST/repo.bundle" >/dev/null
 
 echo "==> Reference docs (pinned upstream doc sets + project docs; GH#1174)"
-# Every set in reference-docs.json is read from AIRGAP_REFDOCS_CACHE (archives
-# named by sha256; no download at all when it is set, like AIRGAP_TASK_ARCHIVE)
-# or from .tools/cache/reference-docs, else downloaded from its pinned URL; each
-# archive must equal its pinned sha256, and only the kept subset plus its licence
-# files is copied. Nothing is built or rendered. The project docs come from the
-# packed commit itself.
+# Every set in reference-docs.json is read from AIRGAP_REFDOCS_CACHE (no
+# download at all when it is set, like AIRGAP_TASK_ARCHIVE) or from
+# .tools/cache/reference-docs, else downloaded from its pinned URL
+# (reference_docs.py checks each sha256). The project docs come from the packed
+# commit itself.
 REFDOCS_CACHE=${AIRGAP_REFDOCS_CACHE:-$REPO_ROOT/.tools/cache/reference-docs}
 if [ -n "${AIRGAP_REFDOCS_CACHE:-}" ] && [ ! -d "$AIRGAP_REFDOCS_CACHE" ]; then
     die "AIRGAP_REFDOCS_CACHE is not a directory: $AIRGAP_REFDOCS_CACHE"
@@ -173,7 +164,7 @@ extra_args="${SKOPEO_ARGS:-}"
 if [ "${INSECURE_REGISTRY:-false}" = "true" ]; then
     extra_args="$extra_args --src-tls-verify=false"
 fi
-# Image members are oci-archive (#1066). --preserve-digests stores the
+# Image members are oci-archive. --preserve-digests stores the
 # registry's platform manifest, config and compressed layer blobs byte-for-byte
 # (skopeo fails rather than convert or recompress), so third-party layers keep
 # their upstream compression and the app images keep the gzip layers the
@@ -196,13 +187,10 @@ if [ -n "$OAUTH_TAR" ]; then
     skopeo copy $extra_args --remove-signatures --preserve-digests "docker://$OAUTH_PROXY_REF" "oci-archive:$DIST/$OAUTH_TAR"
 fi
 if [ -n "$OPENWEBUI_TAR" ]; then
-    # Same OCI-archive contract as the other members (#1066): keep the
-    # registry manifest and compressed layers byte-for-byte.
     # shellcheck disable=SC2086
     skopeo copy $extra_args --preserve-digests "docker://$OPENWEBUI_REF" "oci-archive:$DIST/$OPENWEBUI_TAR"
 fi
 if [ -n "$OPENWEBUI_PROXY_TAR" ]; then
-    # Same OCI-archive contract as the other members (#1066).
     # shellcheck disable=SC2086
     skopeo copy $extra_args --preserve-digests "docker://$OPENWEBUI_PROXY_REF" "oci-archive:$DIST/$OPENWEBUI_PROXY_TAR"
 fi
@@ -213,8 +201,8 @@ echo "==> Image digests (bound into MANIFEST, verified on load)"
 # registry serves. A manifest-list pin in images.txt therefore differs from its
 # *_digest by construction. MANIFEST keeps both: the ref line carries the
 # requested pin, the *_digest line the bundled bytes that load re-verifies.
-# Image config digests (issue #272) are what deploy/ingest verify the registry
-# against before any cluster change.
+# Image config digests are what deploy/ingest verify the registry against
+# before any cluster change.
 IMAGE_MANIFESTS="$TASK_TMP/image-manifests"
 mkdir "$IMAGE_MANIFESTS"
 INGEST_DIGEST=$(archive_manifest "$DIST/app-ingest-$IMAGE_SHA.tar" "$IMAGE_MANIFESTS/ingest")
@@ -266,9 +254,9 @@ CHART_SHA256=$(sha256sum charts/qdrant-*.tgz | awk '{print $1}')
     echo "task_binary_sha256: $TASK_BINARY_SHA256"
     echo "task_license_sha256: $TASK_LICENSE_SHA256"
     echo "date: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-    # Signed format declaration (#1066): load refuses any other value, so a
-    # bundle never mixes formats and a pre-#1066 docker-archive bundle is
-    # refused with a fixed message instead of being half-loaded.
+    # Signed format declaration: load refuses any other value, so a bundle
+    # never mixes formats and an older docker-archive bundle is refused with a
+    # fixed message instead of being half-loaded.
     echo "image_format: oci-archive"
     echo "qdrant: $QDRANT_REF"
     echo "qdrant_digest: $QDRANT_DIGEST"
@@ -315,9 +303,9 @@ CHART_SHA256=$(sha256sum charts/qdrant-*.tgz | awk '{print $1}')
     else
         echo "signed: ephemeral"
     fi
-    # Release origin (#1118 F2): the live-stage guard and bootstrap verify the
-    # signature with the trust anchor for this origin only. The gap pack (F6)
-    # writes `origin: gap`.
+    # Release origin: the live-stage guard and bootstrap verify the signature
+    # with the trust anchor for this origin only (ADR-0009); the gap release
+    # packer writes `origin: gap`.
     echo "origin: upstream"
 } > "$DIST/MANIFEST.txt"
 cat "$DIST/MANIFEST.txt"

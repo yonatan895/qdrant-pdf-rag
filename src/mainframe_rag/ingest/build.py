@@ -9,32 +9,30 @@ from dataclasses import dataclass
 from mainframe_rag.ingest.catalog import decode_catalog_summary
 from mainframe_rag.ingest.seal import decode_content_seal
 
-# 2: mandatory content seal; 3: mandatory source catalog summary (issue #827).
+# 2: mandatory content seal; 3: mandatory source catalog summary.
 # Older receipts stay readable: their builds serve, they just have no catalog.
 BUILD_SCHEMA = 3
 _SUPPORTED_SCHEMAS = (1, 2, BUILD_SCHEMA)
 
-# Phases a build's retirement tombstone records (issue #1373; the tombstone
-# schema is ingest/retirement.py). A tombstone decides the phase whatever the
-# aliases say: `retiring` is written while both immutable aliases still
-# resolve, `retired` once the data collection is gone. Neither is readable.
+# Phases a build's retirement tombstone records (schema: ingest/retirement.py).
+# A tombstone decides the phase whatever the aliases say: `retiring` is written
+# while both immutable aliases still resolve, `retired` once the data
+# collection is gone. Neither is readable.
 PHASE_RETIRING = "retiring"
 PHASE_RETIRED = "retired"
 RETIREMENT_PHASES = (PHASE_RETIRING, PHASE_RETIRED)
 # The alias-derived phases a reader may serve, absent a tombstone.
 READABLE_PHASES = ("published", "retained")
 
-# Reader awareness of retirement tombstones (issue #1373). Data disposal
-# writes a `retiring` tombstone before it removes the data build alias; a
-# reader that did not refuse a tombstoned build whose two immutable aliases
-# are both still present would leave that window fail-open (an exact read
-# would still serve a build the contract calls retired). True since the agent
-# refuses such a build (agent/evidence.py, `_refuse_tombstoned`); while it is
-# not True the data-disposal command refuses `--execute`. It states what the
-# code of THIS release does, so it is set in code only, together with that
-# reader, and never read from the environment, a flag or a file. It cannot
-# know which release the deployed agent runs: the deploy order in
-# docs/ingest.md (data disposal) owns that.
+# Whether this release's readers refuse a tombstoned build (agent/evidence.py,
+# `_refuse_tombstoned`). Data disposal writes a `retiring` tombstone before it
+# removes the data build alias; a reader that served a tombstoned build whose
+# two immutable aliases still resolve would leave that window fail-open.
+# While this is not True the data-disposal command refuses `--execute`. It
+# states what the code of THIS release does, so it is set in code only,
+# together with that reader, and never read from the environment, a flag or
+# a file. It cannot know which release the deployed agent runs: the deploy
+# order in docs/ingest.md (data disposal) owns that.
 READERS_REFUSE_TOMBSTONED_BUILDS = True
 
 

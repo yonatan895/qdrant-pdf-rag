@@ -33,7 +33,7 @@ must_not violations are gated to zero within the top-5 window.
 Exit codes: 0 green (or no gate requested); 1 regressions or query
 failures; 2 an explicitly requested gate could not be applied (baseline
 file missing, collection/embed-mode mismatch, or a collection the agent would
-not serve under these settings — a skip is not a pass, issue #159), or a
+not serve under these settings — a skip is not a pass), or a
 baseline was requested from such a collection.
 
 Dataset/scoring owners live in :mod:`mainframe_rag.eval.datasets` and
@@ -121,7 +121,6 @@ def label_draft(collection: str, settings, docs: int) -> list[_LabelDraft]:
                 "expected_heading": leaf.lower(),
                 "note": f"heading of {title[:50]} - EDIT the query to read naturally",
             })
-    # de-duplicate identical queries, keep first
     seen, unique = set(), []
     for d in drafts:
         if d["query"].lower() not in seen:
@@ -162,7 +161,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.update_baseline is True:
         args.update_baseline = baseline_default
     try:
-        # Venue rule (issue #268): the frozen holdout and the real-corpus
+        # Venue rule: the frozen holdout and the real-corpus
         # collection are RC-only instruments.
         require_rc_for_golden([args.golden])
         require_rc_for_collection(settings.qdrant_collection)
@@ -187,7 +186,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     generated = has_generated_entries(entries)
     if generated:
-        # Generated rows are text-free, 0600 and outside git (#1317): refuse a
+        # Generated rows are text-free, 0600 and outside git: refuse a
         # report path that git could track before any query runs.
         for report_path in (args.out, args.summary):
             refusal = refuse_generated_report_path(report_path)
@@ -263,10 +262,8 @@ def main(argv: list[str] | None = None) -> int:
                     regressions.append("baseline has no applicable comparison rule; requested gate unavailable")
                     gate_skipped = True
     if args.update_baseline and report["failures"] > 0:
-        # A baseline must describe a healthy run: failed queries would poison
-        # the recorded recall@k numbers (issue #1213). The refusal withholds
-        # only this write — the report, summary and run manifest below still
-        # record the failed run, and its failures still decide the exit code.
+        # A baseline must describe a healthy run. Only this write is refused:
+        # the report, summary and manifest still record the failed run.
         print(
             "FAIL: refusing to record a baseline from a run with query "
             f"failures ({report['failures']} failed)",
@@ -339,9 +336,7 @@ def main(argv: list[str] | None = None) -> int:
     if report["failures"] > 0:
         return 1
     if gate_skipped:
-        # An explicitly requested gate that could not be applied is not a
-        # pass: a skipped verdict must be distinguishable from green (issue
-        # #159). Query failures above already exit 1.
+        # A requested gate that could not be applied is not a pass.
         return 2
     return 0
 

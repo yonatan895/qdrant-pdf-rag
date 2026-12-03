@@ -128,7 +128,7 @@ def test_write_run_manifest_appends_valid_json(tmp_path, monkeypatch):
     assert record["run_type"] == "eval"
     assert record["metrics"]["recall@1"] == 0.833
 
-    # Issue #596: run parameters ride the manifest when supplied, else None.
+    # Run parameters ride the manifest when supplied, else None.
     with_params = write_run_manifest("eval_answers", settings, {}, runs_dir=tmp_path,
                                      params={"temperature": 0.0})
     assert with_params["params"] == {"temperature": 0.0}

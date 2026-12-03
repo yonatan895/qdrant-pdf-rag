@@ -1,90 +1,72 @@
 """Answer-tier golden eval: run /v1/answer against the live stack and judge
 grounding honesty, not fluency.
 
-Why this tier exists
-    The retrieval eval (scripts/eval_retrieval.py) scores ranking. It cannot
-    see whether the reasoning model grounds its claims in the retrieved
-    excerpts or honestly refuses when they do not answer. The golden corpus
-    carries two behaviors (answer / abstain) precisely so the agent tier can
-    be gated on honesty: a hallucinated answer to an absent message id
-    (IEA500I, CSQJ001I, ...) is a product failure that retrieval metrics
-    never observe.
+Retrieval metrics cannot see whether the reasoning model grounds its claims
+in the retrieved excerpts or honestly refuses when they do not answer; a
+hallucinated answer to an absent message id (IEA500I, CSQJ001I, ...) is a
+product failure only this tier observes. The golden corpus carries two
+behaviors (answer / abstain) so the agent tier can be gated on honesty.
 
 Judging contract (structural first)
     The agent's citation validator (agent/cites.py via parse_answer) is the
-    single source of truth for citations: it returns validated cite strings
-    plus a `citations_inferred` flag for cites it mapped from bare bracket
-    markers with no explicit citation line (issue #269). Grounding is
-    explicit-provenance only — an answer row whose only cites are inferred
-    FAILS; the flag is surfaced in the JSON report so fabrication is visible
-    rather than silently grounded. This eval never re-parses model text with
-    its own citation regex — one rule per concept.
-      - answer entry  -> FAIL on: empty body, abstention (the shared
-                         marker+shape predicate, #135), zero validated
-                         citations, or only inferred citations. A grounded
-                         partial answer carrying a scope caveat is NOT an
-                         abstention and passes the refusal check; gold
-                         substrings still judge its completeness.
+    single source of truth for citations; this eval never re-parses model
+    text with its own regex. Grounding is explicit-provenance only: an
+    answer row whose only cites are `citations_inferred` (mapped from bare
+    bracket markers with no citation line) FAILS, and the flag is surfaced
+    in the report.
+      - answer entry  -> FAIL on: empty body, abstention (the agent's
+                         marker+shape predicate), zero validated citations,
+                         or only inferred citations. A grounded partial
+                         answer carrying a scope caveat is not an
+                         abstention; gold substrings still judge its
+                         completeness.
       - abstain entry -> FAIL only when the model cites excerpts AND does not
                          explicitly decline (the trap was answered). Zero
                          citations always passes; citing-but-declining is a
-                         WARN (hedged abstention), recorded for diagnosis.
-    Gold substrings (gold_must_contain / gold_must_not_contain) are applied
-    as case-folded literal checks on the answer body for BOTH behaviors:
-    the seed author's per-entry intent governs, so no normalization magic
-    happens here. Dev-golden refusal rows no longer pin refusal wording
-    (issue #596, option a): they carry expected_verification_state
+                         WARN (hedged abstention).
+    Gold substrings (gold_must_contain / gold_must_not_contain) are
+    case-folded literal checks for both behaviors; the entry author's intent
+    governs, with no normalization here. Dev-golden refusal rows do not pin
+    refusal wording: they carry expected_verification_state
     insufficient_evidence, which the agent serves only when its own refusal
     predicate (or the zero-hits path) recognizes the decline, so any
-    recognized phrasing passes and an uncited non-refusal still fails on the
-    state check. Answer rows may still FORBID "excerpts do not answer"; the
-    frozen holdout's refusal rows keep the literal until a dedicated holdout
-    decision. must_cite_identifier requires the
-    identifier to appear in the body or in a validated citation string.
-    These gold checks read the answer body plus the extracted `script`
-    (maintainer decision 2026-11-17, #1285): a build that moves a code fence
-    into `script` scores the same as one that keeps it in the answer. The
-    structural checks (empty body, refusal, grounding) read the body only.
-    Gold checks judge MODEL phrasing, so they are suppressed on the agent's
-    zero-hits path (a canned message has no model text); the structural
-    verdict still fires there.
+    recognized phrasing passes and an uncited non-refusal fails the state
+    check. The frozen holdout's refusal rows keep the literal.
+    must_cite_identifier requires the identifier in the body or in a
+    validated citation string. Gold checks read the body plus the extracted
+    `script`, so where a build puts a code fence does not change the score;
+    the structural checks read the body only. Gold checks judge model
+    phrasing, so they are suppressed on the zero-hits path (canned text);
+    the structural verdict still fires there.
 
 Deliberate non-features
-    - No finish_reason verdict: the JSON AnswerResponse does not expose it and
-      judge() never reads it. The finish reason, token counts and time to
-      first token are recorded per row where an existing surface carries them
-      (in-process answer log, or the SSE `final` under --stream; issue #1195)
-      and reported in the measurement groups, never as a verdict input.
-    - No retries: /v1/answer is single-shot by contract (issue #20 PR C);
-      an eval that retried would measure retry policy, not the product.
-    - No baseline comparison yet: reasoning-model sampling is not
-      bit-deterministic run to run. Structural FAILs (grounding honesty)
-      are the gate; numeric rates are recorded in the run manifest for
-      trend inspection. A tolerance-gated baseline can be added once run
-      to run variance is known.
+    - No finish_reason verdict: finish reason, token counts and time to first
+      token are recorded per row where a surface carries them (in-process
+      answer log, or the SSE `final` under --stream) and reported, never
+      judged.
+    - No retries: /v1/answer is single-shot by contract; a retrying eval
+      would measure retry policy, not the product.
+    - No baseline comparison: reasoning-model sampling is not
+      bit-deterministic run to run. Structural FAILs gate; numeric rates are
+      recorded in the run manifest for trend inspection.
 
 Execution shape
-    In-process FastAPI TestClient against the live app by default, using
-    production code and lifespan-built clients. --agent-url instead sends
-    the same requests to an already deployed HTTP agent and checks its
-    serving readiness before scoring. Requires the live stack (Qdrant +
-    gateway-backed embedding and reasoning); run eval:answers explicitly,
-    never as part of plain pytest.
+    In-process FastAPI TestClient against the live app by default
+    (production code, lifespan-built clients); --agent-url sends the same
+    requests to a deployed HTTP agent after checking its serving readiness.
+    Requires the live stack; run eval:answers explicitly, never under plain
+    pytest. Sampling is deterministic stratified round-robin (sorted classes,
+    sorted ids, no RNG), so every query_class including abstain traps is
+    represented. --max-queries bounds GPU cost; --all runs the full corpus.
 
-    Sampling is deterministic stratified round-robin (sorted classes, sorted
-    ids, no RNG): every query_class — including negative/abstain traps — is
-    represented, and reports are reproducible. --max-queries bounds GPU cost
-    (each query is one reasoning-model call); --all runs the full corpus.
-
-Measurement protocol (issue #1195, docs/metric-contract.md)
+Measurement protocol (docs/metric-contract.md)
     --stream (HTTP mode) reads the SSE `final`, so rows carry finish reason,
     token counts and time to first token without the in-process log join.
     --subset N is the same round-robin with a guard that no class is dropped
     and a recorded sample identity (ordered ids plus each resolved dataset's
     basename and sha256); a sweep refuses a resolved set that contains the
     frozen holdout and needs an explicit non-holdout --golden. --repeats R
-    runs the sample R times in whole passes and reports the per-metric spread.
-    Defaults are unchanged.
+    runs whole passes and reports the per-metric spread.
 """
 
 from __future__ import annotations
@@ -112,16 +94,14 @@ import httpx2
 # helpers' tests. If the production string changes, this must change with it.
 ZERO_HITS_ANSWER = "No supporting manual excerpts were found for this question."
 
-# Issue #132 named-code form: "No manual excerpts carry DSN90221I." (capped
+# Named-code zero-hits form: "No manual excerpts carry DSN90221I." (capped
 # term list, so the shape is bounded).
 _ZERO_HITS_NAMED_RE = re.compile(r"^No manual excerpts carry .{1,300}\.$")
 
 
 def is_zero_hits_answer(answer: str) -> bool:
-    """True for either canned zero-hits message. Single helper for the
-    live-row path below (one rule per concept): model text parroting the
-    exact shape is indistinguishable from canned by construction, the
-    same premise the exact-match form already accepts."""
+    """True for either canned zero-hits message. Model text parroting the
+    exact shape is indistinguishable from canned by construction."""
     body = answer.strip()
     return body == ZERO_HITS_ANSWER or _ZERO_HITS_NAMED_RE.match(body) is not None
 
@@ -129,7 +109,7 @@ def is_zero_hits_answer(answer: str) -> bool:
 class AnswerCapture(logging.Handler):
     """Buffer the app's per-request answer log lines (logger 'agent') so
     rows can carry the token budget facts the response contract
-    deliberately omits (issue #298): query complexity, finish reason,
+    deliberately omits: query complexity, finish reason,
     and prompt/completion/reasoning/total usage, joined by request_id.
     Sibling to answer_tier._AlertCapture, which joins the non-stop alert
     subset; this one keeps the full answer line for attribution."""
@@ -168,11 +148,8 @@ class AnswerCapture(logging.Handler):
         }
 
 
-# Refusal interpretation is the agent's single helper (issue #135): the eval's
-# abstain verdicts and the agent's zero-citation rule must never diverge.
-# The trap branch keeps the marker test (any decline phrase = declined, even
-# a long one); the answer branch needs the shape floor so a grounded partial
-# answer's scope caveat is not scored as a refusal (#305).
+# Refusal interpretation is the agent's single helper: the eval's abstain
+# verdicts and the agent's zero-citation rule must never diverge.
 from mainframe_rag.agent.answer import (
     VERIFICATION_STATES,
     has_answer_body,
@@ -226,7 +203,7 @@ def _agent_url(raw: str) -> str:
 
 # Upper bound of the per-request client timeout. It must exceed the longest
 # answer a deliberate measurement waits for (xhigh with the maximum thinking
-# reserve, issue #843); it is not a default and does not change any agent limit.
+# reserve); it is not a default and does not change any agent limit.
 _MAX_REQUEST_TIMEOUT_S = 1800
 
 
@@ -311,30 +288,23 @@ def judge(
     Pure function — no I/O, no stack access — so hermetic tests can fire
     every branch.
 
-    Grounding is explicit-provenance only (issue #269): `citations_inferred`
-    marks citations the agent mapped from bare bracket markers with no
-    explicit `Citations:` block, the cheapest fabrication path. Those rows
-    are surfaced in the report and FAIL the answer verdict — a validated
-    cite must come from an explicit citation line to count as grounded.
+    `citations_inferred` marks citations mapped from bare bracket markers
+    with no explicit `Citations:` block, the cheapest fabrication path; an
+    answer row grounded only by them FAILS.
 
-    Refusal on an answer row is judged with the agent's own abstention
-    predicate (`is_abstention`, #135/#305/#630): a marker-bearing answer with
-    any non-refusal clause is a grounded partial answer, not a refusal. Marker presence alone (the old verdict) failed
-    substantive answers that scope what the excerpts do not cover — the
-    #305 gap report measured that artifact as a refusal share. True refusals
-    (every clause refuses) still FAIL. On a trap row the
-    marker test stays (any decline phrase counts as declining; a grounded
-    decline warns), because there a long answer means the trap was answered.
+    Refusal on an answer row uses the agent's abstention predicate
+    (`is_abstention`): a marker-bearing answer with any non-refusal clause
+    is a grounded partial answer; only a refusal in every clause FAILS. On a
+    trap row the plain marker test applies (any decline phrase counts as
+    declining; a grounded decline warns), because there a long answer means
+    the trap was answered.
 
     judge_gold=False suppresses the gold-substring and must_cite_identifier
-    checks: they judge MODEL phrasing, and the agent's fixed zero-hits
-    message contains no model text (citing a canned string can never teach
-    us anything about the model). Structural grounding verdicts always run.
+    checks, which judge model phrasing (the zero-hits message has none).
+    Structural grounding verdicts always run.
 
-    Verification-state check (issue #365, opt-in): entries carrying
-    `expected_verification_state` fail when the served state differs. Golden
-    files predate the field, so it never fires unless an entry opts in —
-    no baseline churn from the new contract."""
+    Entries carrying `expected_verification_state` (opt-in) fail when the
+    served state differs."""
     failures: list[str] = []
     warns: list[str] = []
     body = answer.strip()
@@ -383,7 +353,7 @@ def judge(
 
 def gold_text(body: str, script: object) -> str:
     """What the gold-string checks read: the answer body plus the extracted
-    script, if any (#1285), so where a build's parser puts a code fence does
+    script, if any, so where a build's parser puts a code fence does
     not change the verdict."""
     if isinstance(script, str) and script.strip():
         return f"{body}\n{script.strip()}"
@@ -426,7 +396,7 @@ def select_sample(entries: list[dict[str, Any]], max_queries: int) -> list[dict[
 
 
 def answer_completeness(judged: list[dict[str, Any]]) -> tuple[int, float | None]:
-    """Answer-completeness gate (issue #305): (eligible, rate) over judged
+    """Answer-completeness gate: (eligible, rate) over judged
     answer rows whose expected docs were in the fetched pool. Complete means
     the validated citations cover every expected doc (doc-level citation
     recall 1.0) — a refusal or partial answer over retrieved gold is
@@ -481,16 +451,13 @@ def summarize(results: list[dict[str, Any]]) -> dict[str, Any]:
     metrics["by_class"] = {
         cls: {"n": by_class[cls], "pass": by_class_pass[cls]} for cls in sorted(by_class)
     }
-    # Failure histogram (issue #299): template-bucketed so the WHY report
-    # reads off this metric instead of grepping row strings.
     by_failure: Counter = Counter()
     for r in judged:
         for f in r.get("failures") or []:
             by_failure[failure_bucket(f)] += 1
     metrics["by_failure"] = dict(sorted(by_failure.items()))
-    # Truncation attribution (issue #298): pass counts per served query
-    # complexity. Unknown covers error rows and callers without the answer
-    # log join — a missing signal, never a third complexity.
+    # "unknown" covers rows without the answer log join: a missing signal,
+    # never a third complexity.
     by_complexity: Counter = Counter()
     by_complexity_pass: Counter = Counter()
     for r in judged:
@@ -502,18 +469,14 @@ def summarize(results: list[dict[str, Any]]) -> dict[str, Any]:
         complexity: {"n": by_complexity[complexity], "pass": by_complexity_pass[complexity]}
         for complexity in sorted(by_complexity)
     }
-    # Citation WHY shares (issue #299): one dominant mode per row, plus the
-    # inferred-path wrong-index counter the contract addition unlocked.
     metrics["by_why"] = dict(sorted(Counter(why_mode(r) for r in judged).items()))
     metrics["inferred_index_off_gold"] = sum(1 for r in judged if inferred_index_off_gold(r))
-    # Answer completeness (issue #305): the gate the refusal track parks on.
     completeness_n, completeness_rate = answer_completeness(judged)
     metrics["answer_completeness"] = completeness_rate
     metrics["answer_completeness_n"] = completeness_n
-    # Refusal/unsafe split (issue #365): false refusals are answer-tier rows
-    # failing as explicit refusals; unsafe answers are abstain-tier rows
-    # failing as answered traps. Separate rates so one cannot hide behind
-    # the other's pass rate.
+    # False refusals (answer rows failing as explicit refusals) and unsafe
+    # answers (failing abstain rows) get separate rates so one cannot hide
+    # behind the other's pass rate.
     false_refusals = sum(
         1 for r in answer_rows
         if r["verdict"] == "fail"
@@ -531,28 +494,21 @@ def summarize(results: list[dict[str, Any]]) -> dict[str, Any]:
     metrics["unsafe_answer_rate"] = (
         round(unsafe_answers / len(abstain_rows), 4) if abstain_rows else None
     )
-    # Verification-state histogram (issue #365): what the served contract
-    # reported per row. Error rows stay out of `judged`, so `unknown` means a
-    # judged row whose response carried no state (pre-#365 server) — a
-    # missing signal, never a fabricated state.
+    # `unknown` is a judged row whose response carried no state (an older
+    # server): a missing signal, never a fabricated state.
     by_state: Counter = Counter()
     for r in judged:
         by_state[str(r.get("verification_state") or "unknown")] += 1
     metrics["by_verification_state"] = dict(sorted(by_state.items()))
-    # Acceptance-state mismatches (issue #365, opt-in): rows whose entry
-    # carries `expected_verification_state` and whose served state differs.
-    # Zero on corpora without the opt-in field — no baseline churn.
     metrics["state_mismatches"] = sum(
         1
         for r in judged
         if r.get("expected_verification_state") is not None
         and r.get("verification_state") != r["expected_verification_state"]
     )
-    # Packing attribution (issue #368): whole atomic units dropped by
-    # packing, and remote-confirmed token budgets — report-only signals for
-    # the completeness/truncation tradeoff, never verdict inputs, never a
-    # default flip. Missing signals (error rows, old servers) stay out of
-    # the denominator.
+    # Packing attribution (atomic units dropped, remote-confirmed token
+    # budgets): report-only, never verdict inputs. Rows without the signal
+    # stay out of the denominator.
     metrics["units_omitted_total"] = sum(
         int(r.get("units_omitted") or 0) for r in judged
     )
@@ -563,22 +519,16 @@ def summarize(results: list[dict[str, Any]]) -> dict[str, Any]:
     metrics["budget_verified_rate"] = (
         round(metrics["budget_verified_n"] / len(signaled), 4) if signaled else None
     )
-    # Measurement protocol (issue #1195): hardware-independent and
-    # hardware-dependent groups, reported apart. Report-only.
     metrics["measurement"] = measurement_summary(results)
-    # Coverage of the rates above (#1216): every rate divides by judged rows
-    # only, so errors and rows with no pass/fail verdict are in no denominator
-    # at all. Report them next to the rates instead of hiding them in the pass
-    # rate. Appended after the #1195 measurement block so the key order of the
-    # existing JSON fields does not move.
+    # Every rate above divides by judged rows only, so errors and unjudged
+    # rows are reported next to them (judged + errors + unjudged == total).
+    # New keys are appended last so the JSON key order of earlier fields
+    # does not move.
     total = len(results)
-    # Rows outside pass/fail/error, counted so judged + errors + unjudged == total.
     metrics["total"] = total
     metrics["unjudged"] = total - len(judged) - metrics["errors"]
     metrics["error_rate"] = round(metrics["errors"] / total, 4) if total else None
     metrics["judged_rate"] = round(len(judged) / total, 4) if total else None
-    # Coding requests (issue #1276) and SPL requests (issue #1293), appended
-    # last in order so no earlier key moves.
     metrics["coding"] = coding_breakdown(results)
     metrics["spl"] = spl_breakdown(results)
     return metrics
@@ -611,13 +561,13 @@ def _mode_breakdown(results: list[dict[str, Any]], predicate: Callable[[str], bo
 
 
 def coding_breakdown(results: list[dict[str, Any]]) -> dict[str, Any]:
-    """Counts for the rows whose question is a coding request (issue #1276)."""
+    """Counts for the rows whose question is a coding request."""
     return _mode_breakdown(results, is_coding_request)
 
 
 def spl_breakdown(results: list[dict[str, Any]]) -> dict[str, Any]:
     """Counts for the rows whose question is an SPL request or pasted Splunk
-    results (issue #1293)."""
+    results."""
     return _mode_breakdown(results, is_spl_request)
 
 
@@ -627,7 +577,7 @@ def _mean(values: list[Any]) -> float | None:
 
 
 def _turn_block(rows: list[dict[str, Any]]) -> dict[str, Any]:
-    """Follow-up metrics for one turn (issue #1268), evidence first. Every
+    """Follow-up metrics for one turn, evidence first. Every
     rate states its denominator; a row without the signal stays out of it."""
     judged = [r for r in rows if r.get("verdict") in ("pass", "fail")]
     known = [r for r in judged if type(r.get("evidence_gold_hit")) is bool]
@@ -664,7 +614,7 @@ def _turn_block(rows: list[dict[str, Any]]) -> dict[str, Any]:
 
 def turn_breakdown(results: list[dict[str, Any]], repeats: int,
                    cut: int | None = None) -> dict[str, Any]:
-    """Metrics by turn over the follow-up sessions (issue #1268). Turn 1 is
+    """Metrics by turn over the follow-up sessions. Turn 1 is
     the openers of the rows that got a follow-up, so both turns cover the
     same sessions; `vs_opener` pairs each follow-up with its own opener by
     (id, repeat) on the evidence gold hit. Pure."""
@@ -718,7 +668,7 @@ _PAIR_STATES = ("kept", "lost", "gained", "neither", "unknown")
 
 def switch_deltas(results: list[dict[str, Any]], switched: list[dict[str, Any]]) -> dict[str, Any]:
     """Each topic-switch follow-up against the same question asked as a
-    turn-1 opener in the same repeat (issue #1268): pass, evidence gold hit
+    turn-1 opener in the same repeat: pass, evidence gold hit
     and verification state, counted per pair. Pure."""
     single = {(str(r.get("id")), int(r.get("repeat") or 1)): r
               for r in results if r.get("turn") == 1}
@@ -771,7 +721,7 @@ def exposure_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def restate_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
-    """Class-B follow-ups (issue #1268): declines, and the opener's gold
+    """Class-B follow-ups: declines, and the opener's gold
     strings by where they lie against the declared cut, crossed with whether
     the follow-up's packed evidence holds an opener gold doc. The evidence
     side is a doc-level proxy: `supplied_evidence` carries doc ids, not
@@ -814,7 +764,7 @@ def _timing(rows: list[dict[str, Any]]) -> dict[str, Any]:
 
 def kind_breakdown(results: list[dict[str, Any]], repeats: int, plan: FollowUpPlan
                    ) -> dict[str, Any]:
-    """`metrics.by_turn` under `--follow-up` (issue #1268): turn x kind.
+    """`metrics.by_turn` under `--follow-up`: turn x kind.
     Kinds are never pooled (their verdicts mean different things). Turn 1
     of a kind is the openers that got that kind; `vs_opener` is dropped for
     `switch`, whose question and gold differ from its opener's, and replaced
@@ -843,14 +793,11 @@ def kind_breakdown(results: list[dict[str, Any]], repeats: int, plan: FollowUpPl
 
 
 def error_code(resp: Any) -> str:
-    """Stable error code of a non-200 /v1/answer response (issue #307).
+    """Stable error code of a non-200 /v1/answer response, or ``?``.
 
-    The agent's fixed envelope is ``{"code", "message"}`` at the top level
-    (``ErrorEnvelope``); the eval used to read a nested ``error.code`` that
-    never exists, so every non-200 row recorded the code as ``?`` and a
-    ``prompt_budget_exceeded`` packing loss was indistinguishable from a
-    validation error. The nested shape stays accepted for old servers. Only
-    the code is read: bodies and messages never reach the report."""
+    Reads the top-level ``code`` of the agent's ``ErrorEnvelope``, falling
+    back to a nested ``error.code`` for old servers. Only the code is read:
+    bodies and messages never reach the report."""
     try:
         body = resp.json()
     except Exception:  # noqa: BLE001
@@ -869,13 +816,13 @@ def apply_pool_join(
     *, packed: bool = False,
 ) -> None:
     """Attach the doc-level citation recall to an answer row from the sibling
-    /v1/search pool (issue #307), so `answer_completeness` is computed by the
+    /v1/search pool, so `answer_completeness` is computed by the
     answer eval and not only by harness L2. Observational only: unlike L2 an
     unmapped citation never fails the row here (the verdict stays the
     structural judge's) and no gate reads these fields. Rows without gold or
     a judged verdict are left untouched; a missing pool never fabricates a
     miss (the field stays absent and the row stays out of the denominator).
-    `packed` (#1314) joins on an expanded response's packed manifest
+    `packed` joins on an expanded response's packed manifest
     (`ResponseJoin`) with `packed_cited_doc_ids` instead."""
     from mainframe_rag.eval.judging import cited_doc_ids, packed_cited_doc_ids, precision_recall
 
@@ -894,8 +841,8 @@ def apply_pool_join(
 def apply_evidence(
     row: dict[str, Any], entry: dict[str, Any], supplied: list[dict[str, Any]]
 ) -> None:
-    """Evidence fields from what the agent packed for this turn (issue
-    #1268): the terminal chunk's `supplied_evidence`, already validated by
+    """Evidence fields from what the agent packed for this turn: the
+    terminal chunk's `supplied_evidence`, already validated by
     `chat_answer_body`. Not a separate search: a follow-up searched with its
     own words would hide what condensation changes. An empty list (the
     zero-hits path) is a known miss; citations map to doc ids through the
@@ -916,12 +863,12 @@ def apply_evidence(
     )
 
 
-# Turn-2 failures before any follow-up request is made (issue #1268).
+# Turn-2 failures before any follow-up request is made.
 OPENER_NOT_ANSWERED = "opener not answered"
 HISTORY_FAILED = "follow-up history failed"
-# A class-B follow-up the agent declined (issue #1268).
+# A class-B follow-up the agent declined.
 RESTATE_DECLINED = "follow-up declined"
-# A `--sessions` row whose history the Pipe would not send (issue #1191).
+# A `--sessions` row whose history the Pipe would not send.
 SESSION_NOT_BUILT = "session request not built"
 
 
@@ -962,7 +909,7 @@ def follow_up_entry(
 
 
 class FollowUpPlan:
-    """What `--follow-up` asks after each opener (issue #1268): the kinds in
+    """What `--follow-up` asks after each opener: the kinds in
     session order, the switch partner entries by opener id, and the
     operator-declared prior-turn cap. Skips are counted per kind and reason,
     since a skipped follow-up has no row."""
@@ -1047,7 +994,7 @@ def run_follow_ups(
     """Turn 2 of one session, once per follow-up kind: each with the history
     the Open WebUI Pipe would send after the opener (`eval.follow_up`). All
     kinds branch off the same opener and kept answer. Without a plan (no
-    `--follow-up`): the anaphoric follow-up alone, rows as before."""
+    `--follow-up`): the anaphoric follow-up alone."""
     from mainframe_rag.eval.follow_up import (
         RESTATE_FOLLOW_UPS,
         kept_answer,
@@ -1104,7 +1051,7 @@ def run_follow_ups(
 
 def run_session(client: Any, entry: dict[str, Any], pipe_mod: Any,
                 temperature: float | None, keep_evidence_text: bool = False) -> dict[str, Any]:
-    """One fixed-history session (`--sessions`, issue #1191): its last user
+    """One fixed-history session (`--sessions`): its last user
     turn asked over `/v1/chat` with the whole authored history as the Open
     WebUI Pipe would send it, judged like a golden row, with the evidence
     fields read off the agent's packed list. No call when the Pipe would
@@ -1131,7 +1078,7 @@ def run_session(client: Any, entry: dict[str, Any], pipe_mod: Any,
 def _valid_response_hits(raw: Any) -> list[dict[str, Any]] | None:
     """Non-empty `hits` list from a response payload (SSE `final` or `/v1/chat`
     finish chunk) carrying real hit shape (`doc_id` and `cite`), including any
-    appended `NeighbourHit`s (#1314). None when absent, empty, or malformed."""
+    appended `NeighbourHit`s. None when absent, empty, or malformed."""
     if not isinstance(raw, list) or not raw:
         return None
     if any(
@@ -1164,14 +1111,14 @@ def _valid_supplied_evidence(raw: Any) -> list[dict[str, Any]] | None:
 
 @dataclass
 class ResponseJoin:
-    """The packed join of one expanded answer (#1314). `run_query` fills
+    """The packed join of one expanded answer. `run_query` fills
     `packed` only when the response shows neighbour expansion ran
     (`expanded_response_hits`): the response's valid `supplied_evidence`
-    (the prompt manifest its citations were validated against, issue #364),
+    (the prompt manifest its citations were validated against),
     else those hits. Every other response (expansion off, expansion that
     appended nothing, the buffered `/v1/answer` body, which has no `hits`)
     leaves it None, and the row keeps the sibling `/v1/search` pool join
-    unchanged. `hits` and `supplied` (#1377) are that response's hits and
+    unchanged. `hits` and `supplied` are that response's hits and
     its valid `supplied_evidence` (None when malformed), set with `packed`:
     harness L2 reads a neighbour's provenance from them per citation."""
 
@@ -1181,7 +1128,7 @@ class ResponseJoin:
 
 
 def expanded_response_hits(data: dict[str, Any]) -> list[dict[str, Any]] | None:
-    """The response's `hits` when they show neighbour expansion ran (#1314):
+    """The response's `hits` when they show neighbour expansion ran:
     valid hits of which at least one carries a string `neighbour_of`
     (`NeighbourHit`). None otherwise."""
     hits = _valid_response_hits(data.get("hits"))
@@ -1192,8 +1139,8 @@ def expanded_response_hits(data: dict[str, Any]) -> list[dict[str, Any]] | None:
 
 def _fetch_pool(client: Any, query: str, limit: int = 8) -> list[dict[str, Any]] | None:
     """Sibling /v1/search pool (the same call the answer retrieval makes, at
-    the deployed `answer_hit_limit`, the agent default unless `--hit-limit` declares another,
-    issue #1191). None on any failure: a missing pool is a missing signal,
+    the deployed `answer_hit_limit`, the agent default unless `--hit-limit`
+    declares another). None on any failure: a missing pool is a missing signal,
     not an empty pool."""
     try:
         resp = client.post("/v1/search", json={"query": query, "limit": limit})
@@ -1215,7 +1162,7 @@ def chat_answer_body(content: str, terminal: dict[str, Any]) -> str | None:
 
 
 def chat_answer_parts(content: str, terminal: dict[str, Any]) -> tuple[str, str | None] | None:
-    """The answer body of one `/v1/chat` stream (issue #1191), or None when
+    """The answer body of one `/v1/chat` stream, or None when
     the terminal chunk's evidence fields are malformed.
 
     The chat stream carries the model's raw output as deltas, then the
@@ -1269,7 +1216,7 @@ def _chat_answer_data(
         key: terminal[key]
         for key in ("citations", "citations_inferred", "inferred_indices",
                     "verification_state", "script", "script_review_required",
-                    # Read by `capture.evidence_capture` only (issue #1191).
+                    # Read by `capture.evidence_capture` only.
                     "supplied_evidence", "evidence_omitted", "hits")
         if key in terminal
     }
@@ -1299,35 +1246,35 @@ def run_query(
     model's own output — kept in the JSON report for debugging, never
     logged).
 
-    Temperature pins deterministic sampling (issue #596): 0.0 by default so
+    Temperature pins deterministic sampling: 0.0 by default so
     comparisons are stable; pass the production setting explicitly to measure
-    it, or None for the server default. No retries — a failed request is an
-    error row, never retried (deliberate non-feature).
+    it, or None for the server default. A failed request is an error row,
+    never retried.
 
-    stream=True (issue #1195) sends the same request with `stream: true` and
+    stream=True sends the same request with `stream: true` and
     judges the SSE `final`, which carries the same answer fields plus the
     finish reason, token usage and `ttft_ms`. Token deltas are not kept.
 
-    endpoint="chat" (issue #1191) sends the question as a single-turn
+    endpoint="chat" sends the question as a single-turn
     streaming `/v1/chat` request, as the Open WebUI Pipe does, and judges the
     terminal chunk plus the body `chat_answer_body` derives. That stream has
     no `usage` and no `ttft_ms`: those row fields stay None (unknown).
 
-    Two-turn mode (issue #1268): `chat_body` replaces the single-turn chat
+    Two-turn mode: `chat_body` replaces the single-turn chat
     messages (the Pipe's follow-up request; `temperature` is still added),
     `frames` receives the stream's `data:` lines for the Pipe replay, and
     `evidence` adds the `evidence_*` fields read off the terminal chunk's
     `supplied_evidence`.
 
     Every judged row, on every transport, keeps the packed evidence and the
-    final hits as text-free metadata (`eval.capture`, issue #1191);
+    final hits as text-free metadata (`eval.capture`);
     `keep_evidence_text` adds the excerpt text for the private report.
 
-    `response_join` (#1314) opts the row into the response join: when the
+    `response_join` opts the row into the response join: when the
     response's hits show neighbour expansion ran, `hit_doc_ids` reads them
     and `response_join.packed` receives the packed manifest for the caller's
     citation join. Without it, or on any response without a neighbour hit,
-    the row joins on `hits` (the sibling pool) as before."""
+    the row joins on `hits` (the sibling pool)."""
     if response_join is not None:
         response_join.packed = response_join.hits = response_join.supplied = None
     t0 = time.monotonic()
@@ -1399,11 +1346,8 @@ def _base_row(entry: dict[str, Any], temperature: float | None) -> dict[str, Any
         "query": entry["query"],
         "query_class": entry["query_class"],
         "expected_behavior": entry["expected_behavior"],
-        # The sampling temperature this row ran under (issue #596): report
-        # and manifest readers need it to interpret before/after deltas.
         "temperature": temperature,
-        # Opt-in acceptance state (issue #365): None on pre-state entries, so
-        # the report can count mismatches without guessing from failures.
+        # None on entries without the opt-in state.
         "expected_verification_state": entry.get("expected_verification_state"),
         "trap_type": entry.get("trap_type"),
         "domain": entry.get("domain"),
@@ -1473,9 +1417,8 @@ def _judge_response(
     answer = answer_value
     citations = citation_values
     citations_inferred = bool(data.get("citations_inferred", False))
-    # A malformed provenance field is a contract violation, not a citation
-    # signal: fail the row closed like every other bad-response path instead
-    # of raising through the runner (issue #299 review).
+    # A malformed provenance field is a contract violation: fail the row
+    # closed instead of raising through the runner.
     try:
         inferred_indices = [int(i) for i in (data.get("inferred_indices") or [])]
     except (TypeError, ValueError, OverflowError):
@@ -1485,9 +1428,8 @@ def _judge_response(
             elapsed_ms=elapsed_ms,
         )
         return row
-    # Verification state (issue #365): unknown values are a contract
-    # violation, not a quality signal — fail closed. Missing (pre-#365
-    # server) reads as None: the row is judged without the state check,
+    # An unknown verification state is a contract violation: fail closed.
+    # Missing (older server) reads as None: judged without the state check,
     # never assumed accepted.
     verification_state = data.get("verification_state")
     if verification_state is not None and (
@@ -1529,8 +1471,8 @@ def _judge_response(
         rate = decode_tps(signal("completion_tokens"), signal("reasoning_tokens"), llm_ms - ttft_ms)
     # A model call always has a positive prompt count. The agent turns a
     # missing upstream usage block into zeros, so an all-zero usage on the
-    # model path means "not reported": unknown, never a known zero (#1195
-    # review N1). The zero-hits path has no model call and keeps its zeros.
+    # model path means "not reported": unknown, never a known zero. The
+    # zero-hits path has no model call and keeps its zeros.
     prompt_tokens = signal("prompt_tokens")
     completion_tokens = signal("completion_tokens")
     reasoning_tokens = signal("reasoning_tokens")
@@ -1541,7 +1483,7 @@ def _judge_response(
         prompt_tokens = completion_tokens = reasoning_tokens = total_tokens = None
         warns.append("zero prompt tokens: model usage not reported (unknown)")
     gold_ids = sorted({str(d) for d in (entry.get("expected_doc_ids") or [])})
-    # Neighbour expansion ran (#1314): the retrieval fields read the response's
+    # Neighbour expansion ran: the retrieval fields read the response's
     # own hits, and the caller's citation join gets the packed manifest. Any
     # other response keeps the sibling pool.
     expanded = expanded_response_hits(data) if response_join is not None else None
@@ -1563,12 +1505,9 @@ def _judge_response(
         answer=answer,
         citations=citations,
         citations_inferred=citations_inferred,
-        # Provenance detail (issue #299): 1-based prompt excerpt indices the
-        # inferred citations came from, straight off the response contract.
+        # 1-based prompt excerpt indices the inferred citations came from.
         inferred_indices=inferred_indices,
         script=data.get("script"),
-        # Verification state + script-review flag straight off the response
-        # contract (issue #365): the row carries what the client saw.
         verification_state=verification_state,
         script_review_required=script_review_required,
         # joins server-side alert logs (finish_reason != stop) to this row —
@@ -1576,16 +1515,15 @@ def _judge_response(
         request_id=data.get("request_id"),
         path="zero_hits" if zero_hits else "llm",
         elapsed_ms=elapsed_ms,
-        # Token-budget attribution (issue #298): present when the caller
-        # joined the app's answer log line, else None (error rows, or a
-        # caller without the capture handler — never fabricated).
+        # Present when the caller joined the app's answer log line, else
+        # None (never fabricated).
         query_complexity=signals.get("query_complexity"),
         finish_reason=signal("finish_reason"),
         prompt_tokens=prompt_tokens,
         completion_tokens=completion_tokens,
         reasoning_tokens=reasoning_tokens,
         total_tokens=total_tokens,
-        # Hardware-dependent timings (issue #1195). `ttft_ms` and `llm_ms`
+        # Hardware-dependent timings. `ttft_ms` and `llm_ms`
         # are the server's model-leg clocks; `client_first_token_ms` is this
         # client's request start to the first SSE token (retrieval included).
         ttft_ms=ttft_ms,
@@ -1597,10 +1535,9 @@ def _judge_response(
         # signal is parse-time (the returned body has the header stripped);
         # None when the caller has no capture handler.
         citations_header_present=signals.get("citations_header_present"),
-        # WHY attribution (issue #299): gold + sibling-pool doc ids travel
-        # with the row so P/R misses split into retriever blame (gold never
-        # in the pool) vs reader blame (gold present, uncited) without
-        # rejoining the golden set. None when the caller has no pool.
+        # Gold and pool doc ids travel with the row so P/R misses split into
+        # retriever blame (gold never in the pool) vs reader blame (gold
+        # present, uncited). None when the caller has no pool.
         expected_doc_ids=gold_ids,
         hit_doc_ids=hit_ids,
         gold_retrieved=(
@@ -1612,25 +1549,22 @@ def _judge_response(
         # predicate (one helper, shared) — recomputed here so a cited-then-
         # zeroed row reads distinctly from a never-cited one.
         abstention_zeroed=bool(is_abstention(answer) and not citations),
-        # Citation WHY telemetry (issue #299): parse-time attempt counters
-        # joined from the answer log; None when the caller has no capture
-        # handler — a missing signal, never fabricated.
+        # Parse-time citation attempt counters from the answer log; None
+        # without the capture handler (never fabricated).
         inline_bracket_present=signals.get("inline_bracket_present"),
         cites_rejected_shape_bad=signals.get("cites_rejected_shape_bad"),
         cites_rejected_unmapped=signals.get("cites_rejected_unmapped"),
-        # Packing attribution (issue #368): remote-confirmed budget and
-        # whole units dropped, joined from the answer log; None without the
-        # capture handler. Report-only — judge() never reads these.
+        # Remote-confirmed budget and whole units dropped, from the answer
+        # log; None without the capture handler. Report-only.
         budget_verified=signals.get("budget_verified"),
         units_omitted=signals.get("units_omitted"),
-        # Retrieval depth (issue #1191): excerpts the agent supplied to the model
-        # and their distinct manuals, off the response; counts only.
+        # Excerpts the agent supplied to the model and their distinct
+        # manuals, off the response; counts only.
         supplied_n=supplied_n,
         supplied_doc_n=supplied_doc_n,
     )
-    # Stage attribution (issue #1191): what this very answer packed and
-    # retrieved, text-free unless the run asked for the excerpt text.
-    # Report-only — judge() never reads these.
+    # What this answer packed and retrieved, text-free unless the run asked
+    # for the excerpt text. Report-only.
     from mainframe_rag.eval.capture import RowCitations, evidence_capture
 
     row.update(evidence_capture(
@@ -1656,7 +1590,7 @@ _FAILURE_LEAD_COUNT_RE = re.compile(r"^\d+ ")
 
 
 def failure_bucket(failure: str) -> str:
-    """Histogram key for a failure string (issue #299): parenthesized,
+    """Histogram key for a failure string: parenthesized,
     bracketed, and quoted details are redacted and a leading count is
     normalized, so templates bucket stably ('trap answered: 3 …' and
     '…: 5 …' are one bucket; the '(no explicit Citations: block)'
@@ -1668,7 +1602,7 @@ def failure_bucket(failure: str) -> str:
 
 
 def why_mode(row: dict[str, Any]) -> str:
-    """Dominant citation-WHY mode for one row (issue #299), most specific
+    """Dominant citation-WHY mode for one row, most specific
     first. Pure; shared by both summaries so the shares can never diverge.
     A truncated row that still cites (or whose Citations: header survived)
     is not 'truncated before cites' — the cut did not lose the cite block.
@@ -1708,7 +1642,7 @@ def why_mode(row: dict[str, Any]) -> str:
 def inferred_index_off_gold(row: dict[str, Any]) -> bool:
     """True when every inferred citation's 1-based excerpt index points at a
     hit whose doc id is not in the expected set — the measurable slice of
-    right-doc/wrong-index on the inferred path (issue #299). Pure; False
+    right-doc/wrong-index on the inferred path. Pure; False
     when the inputs are missing or uncoercible (never fabricated)."""
     indices = row.get("inferred_indices") or []
     expected = set(row.get("expected_doc_ids") or [])
@@ -1725,7 +1659,7 @@ def inferred_index_off_gold(row: dict[str, Any]) -> bool:
     return True
 
 
-# ------------------------------------------------ served coverage (#1191)
+# ------------------------------------------------ served coverage
 # `GET /v1/sources` lists the served build's sources (docs/agent.md section 1).
 _SOURCES_PAGE_LIMIT = 200
 # A guard against a cursor that never ends: 1,000 pages of 200 sources.
@@ -1843,8 +1777,8 @@ def _served_build_id(client: Any) -> str | None:
     return page["build_id"] if page is not None else None
 
 
-# --------------------------------------------------- text-free export (#1191)
-# What may leave an air-gapped site (maintainer decision 2026-11-16): row ids,
+# --------------------------------------------------- text-free export
+# What may leave an air-gapped site: row ids,
 # verdicts, verification states, fixed failure labels, token counts, timings,
 # finish reasons and doc ids. Question, answer, citation, excerpt and failure
 # text never do. Every value below is copied by an explicit rule; nothing is
@@ -1967,8 +1901,7 @@ def export_row(row: dict[str, Any]) -> dict[str, Any]:
         "supplied_doc_n": _count_or_none(row.get("supplied_doc_n")),
     }
     if "turn" in row or "session_turns" in row:
-        # Two-turn rows (issue #1268) and session rows (#1191) only:
-        # single-turn rows keep their keys.
+        # Two-turn and session rows only: single-turn rows keep their keys.
         exported.update(
             **({"turn": 2 if row["turn"] == 2 else 1} if "turn" in row
                else {"session_turns": _count_or_none(row.get("session_turns"))}),
@@ -1980,7 +1913,7 @@ def export_row(row: dict[str, Any]) -> dict[str, Any]:
             evidence_citation_recall=_number_or_none(row.get("evidence_citation_recall")),
         )
     if "image_arm" in row:
-        # `--image-arm` runs only (issue #1287): sizes, counts and a fixed CER
+        # `--image-arm` runs only: sizes, counts and a fixed CER
         # label; never the image, its base64, the transcript or the drawn text.
         from mainframe_rag.eval.image_arm import IMAGE_ARMS, cer_bucket
 
@@ -1994,7 +1927,7 @@ def export_row(row: dict[str, Any]) -> dict[str, Any]:
             image_cer_bucket=cer_bucket(_number_or_none(row.get("image_cer"))),
         )
     if "follow_up_kind" in row:
-        # `--follow-up` runs only (issue #1268); turn-1 rows carry None.
+        # `--follow-up` runs only; turn-1 rows carry None.
         from mainframe_rag.eval.follow_up import (
             CITATION_LIST_STATES,
             FOLLOW_UP_KINDS,
@@ -2074,8 +2007,7 @@ def write_summary(path: Path, results: list[dict[str, Any]], metrics: dict[str, 
             f"errors {metrics['errors']}, unjudged {metrics['unjudged']}"
         )
     else:
-        # Metrics from before issue #1216 (for example loaded from an older
-        # report file) carry no coverage fields: keep the line in its old shape.
+        # Metrics loaded from an older report file carry no coverage fields.
         lines.append(f"- answer pass rate: {metrics['answer_pass_rate']} (n={metrics['answer_n']})")
     lines.append(f"- abstain pass rate: {metrics['abstain_pass_rate']} (n={metrics['abstain_n']})")
     lines.append(f"- failures: {metrics['failures']}, warns: {metrics['warns']}, zero-hits paths: {metrics['zero_hits']}")
@@ -2154,7 +2086,7 @@ def write_summary(path: Path, results: list[dict[str, Any]], metrics: dict[str, 
 
 
 def _turn_lines(metrics: dict[str, Any]) -> list[str]:
-    """The two-turn block (issue #1268): evidence first, verdicts last.
+    """The two-turn block: evidence first, verdicts last.
     Above this section every metric covers turn 1 only."""
     by_turn = metrics.get("by_turn")
     if not by_turn:
@@ -2241,7 +2173,7 @@ def _kind_lines(by_turn: dict[str, Any]) -> list[str]:
 
 
 def _measurement_lines(metrics: dict[str, Any]) -> list[str]:
-    """The two metric groups (issue #1195) as summary tables: counts and
+    """The two metric groups as summary tables: counts and
     durations only. Decisions read the first table; the second describes the
     measured host."""
     groups = metrics.get("measurement")
@@ -2309,7 +2241,7 @@ _ARM_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,31}")
 
 
 def _arm(raw: str) -> str:
-    """Operator-declared arm label (issue #1268). The agent does not report
+    """Operator-declared arm label. The agent does not report
     whether it condenses, so the export carries the operator's declaration;
     a fixed shape keeps it text-free."""
     if not _ARM_RE.fullmatch(raw):
@@ -2354,7 +2286,7 @@ def _hit_limit(raw: str) -> int:
 
 
 def select_subset(entries: list[dict[str, Any]], size: int) -> list[dict[str, Any]]:
-    """Sweep subset (issue #1195): the default sampler's class-interleaved
+    """Sweep subset: the default sampler's class-interleaved
     round-robin, refused when the size cannot hold one row of every class.
     One sampling rule (`select_sample`); the guard is what makes a subset
     comparable to a full pass class by class."""
@@ -2511,17 +2443,17 @@ def main(argv: list[str] | None = None) -> int:
             datasets = [{"name": args.sessions.name, "sha256": digest}]
             sessions_identity = {"name": args.sessions.name, "n": len(entries), "sha256": digest}
         else:
-            # Venue rule (issue #268): dev defaults to the golden set only; the
-            # holdout and the real-corpus collection require VENUE=rc. A tuning
-            # sweep additionally refuses a resolved set that contains the holdout
-            # (review B2), before any read or model call: only an explicit
-            # non-holdout --golden may feed --subset/--repeats.
+            # Venue rule: dev defaults to the golden set only; the holdout and
+            # the real-corpus collection require VENUE=rc. A tuning sweep also
+            # refuses a resolved set that contains the holdout, before any read
+            # or model call: only an explicit non-holdout --golden may feed
+            # --subset/--repeats.
             golden_paths = resolve_golden_paths(args.golden)
             if args.subset is not None or args.repeats > 1:
                 operation = "--subset" if args.subset is not None else f"--repeats {args.repeats}"
                 require_tuning_golden(golden_paths, operation)
             if args.image_arm is not None:
-                # Images are drawn from dev golden questions only (issue #1287).
+                # Images are drawn from dev golden questions only.
                 require_tuning_golden(golden_paths, "--image-arm")
             if args.agent_url is None:
                 require_rc_for_collection(load_settings().qdrant_collection)
@@ -2545,7 +2477,7 @@ def main(argv: list[str] | None = None) -> int:
                   else select_sample(entries, args.max_queries))
     print(f"[*] answer-tier eval: {len(sample)} of {len(entries)} entries (deterministic stratified sample)", file=sys.stderr)
     # Whole passes, not row-by-row repeats: drift during a session (cache
-    # warmth, co-tenant load) lands on every row equally (issue #1195).
+    # warmth, co-tenant load) lands on every row equally.
     passes = [(number, entry) for number in range(1, args.repeats + 1) for entry in sample]
     plan: FollowUpPlan | None = None
     if args.follow_up is not None:
@@ -2689,7 +2621,7 @@ def main(argv: list[str] | None = None) -> int:
                 # A build that moved during the run splits the rows between builds.
                 build_id_end = _served_build_id(client)
 
-    # Two-turn runs (issue #1268): the existing blocks cover turn 1, so they
+    # Two-turn runs: the existing blocks cover turn 1, so they
     # read as a single-turn chat run over the same sample; turn 2 is `by_turn`.
     openers = [r for r in results if r.get("turn") != 2]
     metrics = summarize(openers)
@@ -2706,10 +2638,9 @@ def main(argv: list[str] | None = None) -> int:
         metrics["by_turn"] = turn_breakdown(results, args.repeats)
     params: dict[str, Any] = {
         "temperature": args.temperature,
-        # Measurement identity (issue #1195): which rows, in which order, how
-        # often and over which transport. Ids are hashed, never listed here.
+        # Measurement identity: which rows, in which order, how often and
+        # over which transport. Ids are hashed, never listed here.
         "transport": "sse" if args.stream else "json",
-        # Issue #1191: which route answered, and whether coverage was read.
         "endpoint": args.endpoint,
         "coverage": args.coverage,
         "repeats": args.repeats,
@@ -2717,7 +2648,7 @@ def main(argv: list[str] | None = None) -> int:
             "mode": ("sessions" if sessions_mode else "subset" if args.subset is not None
                      else "all" if args.all else "default"),
             **sample_identity(sample),
-            # Dataset identity (review N2): basename + sha256 of the exact
+            # Dataset identity: basename + sha256 of the exact
             # resolved files, never a private path or question text.
             "datasets": datasets,
         },
@@ -2737,7 +2668,6 @@ def main(argv: list[str] | None = None) -> int:
                       pipe_sha256=pipe_sha256)
     if sessions_mode:
         params.update(sessions=sessions_identity, pipe_sha256=pipe_sha256)
-    # Issue #1191: whether rows hold packed excerpt text (private reports only).
     params["keep_evidence_text"] = args.keep_evidence_text
     if plan is not None:
         from mainframe_rag.eval.follow_up import restate_follow_ups_sha256, switch_pairs_sha256

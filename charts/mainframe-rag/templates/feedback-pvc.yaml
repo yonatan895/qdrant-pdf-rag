@@ -1,5 +1,5 @@
 {{- /*
-Feedback store claim (issue #804, ADR-0005). Standalone and kept, not
+Feedback store claim (ADR-0005). Standalone and kept, not
 volumeClaimTemplates: a StatefulSet's templates are immutable (a size change
 would fail helm upgrade) and template-created claims never enter the
 ownership preflight inventory. Single-node RWO block volume; NFS refused by

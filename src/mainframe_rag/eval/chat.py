@@ -1,33 +1,25 @@
 """Multi-turn session A/B for follow-up query condensation (ADR-0004 / M5).
 
-Why this exists
-    The chat routes condense a follow-up turn into a standalone search query
-    only when CHAT_CONDENSE_ENABLED is on (default off). The retrieval eval
-    (scripts/eval_retrieval.py) scores single queries and cannot see the
-    follow-up case: "How do I resolve this?" retrieves nothing on its own,
-    while the same turn after an identifier question should retrieve the same
-    manual section the first turn did. This harness measures both arms
-    against the dev golden set:
+The chat routes condense a follow-up turn into a standalone search query
+only when CHAT_CONDENSE_ENABLED is on (default off). Single-query retrieval
+evals cannot see that case: "How do I resolve this?" retrieves nothing alone,
+but after an identifier question it should retrieve the opener's manual
+section. Two arms over the dev golden set:
 
-      literal   - retrieve the follow-up text as-is (the no-condense product
-                  behavior while the flag is off)
-      condensed - rewrite the follow-up with the agent's own condense prompt
-                  through the live reasoning model, then retrieve
+  literal   - retrieve the follow-up text as-is (product behavior with the
+              flag off)
+  condensed - rewrite the follow-up with the agent's condense prompt through
+              the live reasoning model, then retrieve
 
-    Per-arm recall@k / MRR come from eval_retrieval.score_entry so the
-    relevance rule cannot diverge between the two instruments. Condense and
-    retrieval latencies are reported; the report is the evidence base for a
-    future, separate decision to flip CHAT_CONDENSE_ENABLED (default flips
-    are not feature-PR work, AGENTS.md).
+Per-arm recall@k / MRR come from `eval.retrieval.score_entry` so the
+relevance rule cannot diverge between instruments. Flipping the flag is a
+separate default-change decision (AGENTS.md).
 
-Execution shape
-    Live stack only (Qdrant + embedding model + reasoning model), golden dev
-    set only (the frozen holdout is never iterated against). Exit 0 unless a
-    query fails; no baseline gate yet. Run via `sh scripts/tools/run-task.sh eval:chat`.
-
-    LLM_BASE_URL + LLM_MODEL_REASONING select the reasoning model (direct
-    vLLM locally, or the platform gateway on RC); QDRANT_* / EMBED_* come
-    from Settings like every other eval.
+Live stack only (Qdrant + embedding model + reasoning model) and the golden
+dev set only, never the frozen holdout. Exit 1 when a query fails; no
+baseline gate. Run via `sh scripts/tools/run-task.sh eval:chat`.
+LLM_BASE_URL + LLM_MODEL_REASONING select the reasoning model; QDRANT_* /
+EMBED_* come from Settings.
 """
 
 from __future__ import annotations
@@ -49,7 +41,7 @@ from mainframe_rag.eval.datasets import (
     require_rc_for_collection,
     require_rc_for_golden,
 )
-from mainframe_rag.eval.follow_up import (  # noqa: F401 — one owner (issue #1268); re-exported
+from mainframe_rag.eval.follow_up import (  # noqa: F401 — one owner; re-exported
     DEFAULT_FOLLOW_UP,
     FOLLOW_UPS,
     follow_up_for,

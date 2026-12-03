@@ -1,6 +1,6 @@
 {{/*
 Shared helpers for mainframe-rag.
-Keep this file small: no general-purpose PodSpec framework (stop condition).
+Keep this file small: no general-purpose PodSpec framework.
 Protected implementation defaults (selectors, ports, probes, keys) stay in
 the resource templates, not in values.
 */}}
@@ -76,8 +76,7 @@ or nothing receives).
 {{/*
 Platform (cross-namespace) scrape of the agent: the UWM ServiceMonitor and the
 monitoring namespaces' ingress to the agent port. Off while z/OS dataset reads
-are on (maintainer decision 2026-11-28 on PR #1399, ADR-0012 D3(c) amendment):
-that port also serves /v1/chat and /v1/answer, which plan reads. /metrics stays
+are on (ADR-0012 D3(c) amendment): that port also serves /v1/chat and /v1/answer, which plan reads. /metrics stays
 on for in-namespace scrapes (the bundled collector). "true" or nothing.
 */}}
 {{- define "mainframe-rag.agentPlatformScrape" -}}
@@ -85,7 +84,7 @@ on for in-namespace scrapes (the bundled collector). "true" or nothing.
 {{- end -}}
 
 {{/*
-Feedback service (issue #804, ADR-0005). Default off; "true" or nothing, like
+Feedback service (ADR-0005). Default off; "true" or nothing, like
 the helpers above. The content store's ingress limit is the agent-only
 NetworkPolicy, so enabling the service without that policy would leave the
 bearer token as the only control: refuse at render, before any mutation.
@@ -103,17 +102,16 @@ true
 {{- end -}}
 
 {{/*
-Open WebUI docs front end (ADR-0007, #1074). Default on (maintainer decision 2026-10-26); "true" or nothing.
+Open WebUI docs front end (ADR-0007, ADR-0008). Default on; "true" or nothing.
 The schema checks shapes only. Missing site inputs fail the render here with
 one fixed message that names the missing values and the opt-out, so a
 half-configured front end never renders. Also refused: no enforced retention
-window, no repository-owned docs Pipe (#1072).
+window, no repository-owned docs Pipe.
 */}}
 {{/*
-Open WebUI ratings (#1255), the one owner of the switch: "true" or nothing.
+Open WebUI ratings, the one owner of the switch: "true" or nothing.
 openwebui.ratings.enabled when it is a boolean (an explicit false stays off:
-Helm's `default` would read false as unset), else feedback.enabled (#1274: on
-wherever the feedback store is on). An explicit true without the store fails
+Helm's `default` would read false as unset), else feedback.enabled. An explicit true without the store fails
 in mainframe-rag.openwebuiEnabled.
 */}}
 {{- define "mainframe-rag.openwebuiRatings" -}}
@@ -186,11 +184,11 @@ true
 {{/*
 The Open WebUI allow-list proxy config (ADR-0007 E1): the repository file
 files/openwebui/proxy.nginx.conf verbatim when ratings and chat images are
-on. Without ratings, the file loses the rating Action block (#1255), so the
-default allow-list admits no /api/chat/actions path. Without chat images, it
-loses the completions body-cap location (#1287), so the default render is the
-pre-#1287 file byte for byte. Tests pin that each block occurs exactly once in
-the file.
+on. Without ratings, the file loses the rating Action block, so the default
+allow-list admits no /api/chat/actions path. Without chat images, it loses the
+completions body-cap location. `replace` removes each block by exact text:
+the define below must stay byte-identical to the block in the file, and tests
+pin that each block occurs exactly once there.
 */}}
 {{- define "mainframe-rag.openwebuiProxyConf" -}}
 {{- $conf := .Files.Get "files/openwebui/proxy.nginx.conf" -}}
@@ -204,7 +202,7 @@ the file.
 {{- end -}}
 
 {{/*
-Pasted images in Open WebUI temporary chats (#1287), the one owner of the
+Pasted images in Open WebUI temporary chats, the one owner of the
 switch: "true" or nothing. True when models.reasoning.chatImagesEnabled is
 true (it also renders the agent's CHAT_IMAGES_ENABLED) and Open WebUI is
 enabled. Every Open WebUI template reads it: the image caps, the banner and
@@ -253,12 +251,12 @@ true
 
 
 {{/*
-Team-tool gateways (ADR-0010, #1075). One helper per gateway decides and
+Team-tool gateways (ADR-0010). One helper per gateway decides and
 validates its switch ("true" or nothing, like the helpers above); every
 missing input fails the render with one fixed message naming keys, never
 values. mainframe-rag.teamGateways lists the enabled gateways as JSON specs,
 which the shared templates (team-gateways.yaml, the Open WebUI environment and
-NetworkPolicy) range over, so a later gateway (GitLab, #1078) adds one spec.
+NetworkPolicy) range over, so a later gateway adds one spec.
 */}}
 {{- define "mainframe-rag.splunkGatewayConfigPath" -}}/etc/mainframe-rag/splunk-gateway{{- end -}}
 
@@ -296,7 +294,7 @@ NetworkPolicy) range over, so a later gateway (GitLab, #1078) adds one spec.
 {{- fail (printf "Team-tool settings must not be empty or null: %s (a null port would open the egress rule to every TCP port)." (join ", " $shape)) -}}
 {{- end -}}
 {{- /* ADR-0010 TD3: the Team model reads Open WebUI's own per-leg key, never the
-shared key or another leg's (maintainer decision on #1374, 2026-11-25). */ -}}
+shared key or another leg's. */ -}}
 {{- if has ($model.apiKeySecretKey | default "") (compact (list .Values.gateway.apiKeySecretKey "llm-api-key" "embed-api-key" "rerank-api-key" "context-llm-api-key")) -}}
 {{- fail "teamTools.model.apiKeySecretKey must name Open WebUI's own LiteLLM key (ADR-0010 TD3), not the shared gateway.apiKeySecretKey or another model leg's key" -}}
 {{- end -}}
@@ -395,16 +393,16 @@ team group by id; empty grants are admin-only.
 {{- end -}}
 
 {{/*
-Read-only z/OS dataset reads (ADR-0012, #1294): "true" or nothing, like the
+Read-only z/OS dataset reads (ADR-0012): "true" or nothing, like the
 helpers above. The one owner of the render refusals; every message is fixed
 and names keys, never values. D3 guard (b): every Open WebUI sign-in and admin
 role is an approved role (an admin role alone signs a user in). D3 guard (c):
 no reader outside signed-in team members (console Route, agent policy off,
 extra namespaces). D4: the bridge renders only with its bearer Secret and its
 own NetworkPolicy (zos-bridge.yaml renders both whenever this is true).
-#1400: reads also need the Pipe secret, in a Secret of its own.
+Reads also need the Pipe secret, in a Secret of its own.
 D5: the transport is pinned, no default and no fallback. D7: the tool subset.
-FEEDBACK_ENABLED=true is not refused (D6, Option 7A).
+FEEDBACK_ENABLED=true is not refused (D6).
 */}}
 {{- define "mainframe-rag.zosBridgeCaPath" -}}/etc/mainframe-rag/mcp-ftp{{- end -}}
 
@@ -422,8 +420,8 @@ FEEDBACK_ENABLED=true is not refused (D6, Option 7A).
 {{- fail (printf "zosRead.enabled=true refused with networkPolicy.allowedNamespaces set (AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES): %s" $guard) -}}
 {{- end -}}
 {{- if .Values.openwebui.enabled -}}
-{{- /* ADR-0012 D3(d): the shipped docs Pipe must carry the audit-tag code
-(#1397): its "RAG_ZOS_AUDIT_TAG" string literal is the marker. Without it the
+{{- /* ADR-0012 D3(d): the shipped docs Pipe must carry the audit-tag code:
+its "RAG_ZOS_AUDIT_TAG" string literal is the marker. Without it the
 Pipe ignores the two variables below and reads would be unattributed. */ -}}
 {{- if not (contains "\"RAG_ZOS_AUDIT_TAG\"" (.Files.Get "files/openwebui/docs_pipe.py")) -}}
 {{- fail "zosRead.enabled=true refused: the docs Pipe this chart ships has no z/OS audit tag (ADR-0012 D3(d)), so reads would be unattributed. z/OS reads need a release whose Pipe carries it (#1397); until then keep z/OS reads off (ZOS_READ_ENABLED=false in airgap.env)" -}}
@@ -456,7 +454,7 @@ Pipe ignores the two variables below and reads would be unattributed. */ -}}
 {{- if or (eq (toString $token.secretName) (toString $z.secretName)) (eq (toString $token.secretName) (toString (($z.auditKey | default dict).secretName))) -}}
 {{- fail "zosRead.bridgeToken.secretName must differ from zosRead.secretName and zosRead.auditKey.secretName: the bearer has its own Secret, rotation and readers" -}}
 {{- end -}}
-{{- /* #1400: the agent plans a read only for a request that carries the docs
+{{- /* The agent plans a read only for a request that carries the docs
 Pipe's secret; the agent and Open WebUI both reference this Secret. Required
 whenever reads are on (a dry run without Open WebUI then needs a direct caller
 holding it). */ -}}

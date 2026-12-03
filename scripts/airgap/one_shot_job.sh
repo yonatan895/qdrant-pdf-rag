@@ -2,15 +2,15 @@
 # ingest.sh and generations.sh; needs common.sh, KC and NAMESPACE).
 #
 # watch_one_shot_job JOB TIMEOUT TASK MODE
-#   Waits for job/JOB to complete, with the quota fail-fast (#1378) and the
-#   bounded, interruptible removal of a refused Job (#1385). MODE follow
+#   Waits for job/JOB to complete, with the quota fail-fast and the
+#   bounded, interruptible removal of a refused Job. MODE follow
 #   streams each pod's log while waiting (ingest); MODE collect does not,
 #   ends the wait as soon as the Job fails (a refusal is a routine outcome
 #   with backoffLimit 0) and prints the Job's log once at the end. Returns 0
 #   when the Job completed; exits non-zero otherwise. Cleanup owns only the
 #   local observer processes, never the cluster Job, except the refused Job.
 
-# Quota refusal (#1378). The Job controller's FailedCreate event message
+# Quota refusal. The Job controller's FailedCreate event message
 # carries the quota name and its requested/used/limited figures; it is read
 # here and never echoed. Prints the INGEST_* keys the refused resources map
 # to, "other" for a quota resource those keys do not size, and nothing when
@@ -67,7 +67,7 @@ report_one_shot_quota_refusal() {
 # it is gone. The caller ignores TERM and INT first. One `wait` is not
 # enough: under bash a stop that arrived while an earlier stop was being
 # handled makes the next `wait` return at once (status above 128) with the
-# child still alive, and the child would outlive the launcher (F1, #1387).
+# child still alive, and the child would outlive the launcher.
 # 127 means the shell no longer has that child; the loop then ends.
 reap_owned_child() {
     kill "$1" 2>/dev/null || true
@@ -90,18 +90,17 @@ watch_one_shot_job() {
     QUOTA_PID=""
     FAILED_PID=""
     cancelled=0
-    # Quota fail-fast (#1378): a namespace ResourceQuota that cannot take the
+    # Quota fail-fast: a namespace ResourceQuota that cannot take the
     # Job's pod leaves the Job controller retrying FailedCreate until the
     # timeout. The check reads only this run's events: the Job name is reused
     # and a deleted Job's events outlive it, so it is scoped to the new Job's
     # UID and stays off when the UID or the events cannot be read (the wait
-    # alone then decides, as before).
+    # alone then decides).
     QUOTA_MARKER=dist/$_osj_job-quota-refused
     FAILED_MARKER=dist/$_osj_job-failed
     rm -f "$QUOTA_MARKER" "$FAILED_MARKER"
     OSJ_JOB_UID=$($KC -n "$NAMESPACE" get job "$_osj_job" -o jsonpath='{.metadata.uid}' 2>/dev/null) || OSJ_JOB_UID=""
     stop_job_observers() {
-        # Cleanup owns only these local processes, never the cluster Job.
         trap '' TERM INT
         for observer_pid in "$WAIT_PID" "$LOGS_PID" "$QUOTA_PID" "$FAILED_PID"; do
             [ -n "$observer_pid" ] || continue
@@ -205,7 +204,7 @@ watch_one_shot_job() {
             # TERM and INT before it kills and reaps the probe. The parent
             # stops its observers twice (signal handler, then exit handler);
             # a reap here could be interrupted by the second stop and the
-            # probe would outlive the launcher (F1, #1387).
+            # probe would outlive the launcher.
             [ "$stopping" = false ] || exit 0
             probe_pid=""
             if [ "$probe_result" -eq 0 ]; then
@@ -240,7 +239,7 @@ watch_one_shot_job() {
                 refused=$(one_shot_quota_keys "$probe_file")
                 if [ -n "$refused" ]; then
                     # "Never had a pod" needs both views: the Job's counters
-                    # lag pod creation and finished pods (review F1), and a
+                    # lag pod creation and finished pods, and a
                     # pod list misses pods already removed. Any read failure
                     # counts as "a pod may exist".
                     pods_seen=""
@@ -295,15 +294,13 @@ watch_one_shot_job() {
     if [ "$wait_result" -ne 0 ] && [ -s "$QUOTA_MARKER" ]; then
         report_one_shot_quota_refusal "$QUOTA_MARKER" "$_osj_job" "$_osj_task"
         rm -f "$QUOTA_MARKER"
-        # Maintainer decision (#1385): a
-        # refused Job left behind could start by itself when quota frees and
+        # A refused Job left behind could start by itself when quota frees and
         # ingest and publish with nobody watching, so it is removed. The check
         # found no pod; a pod created since goes with the Job, and the run
-        # still reports failure.
-        # stop_job_observers ignored TERM/INT; the delete must stay
-        # interruptible (review B1). It runs in the background so a trap can
-        # end it at once; --request-timeout bounds each stalled API request
-        # and --timeout the wait for the deletion.
+        # still reports failure. stop_job_observers ignored TERM/INT but the
+        # delete must stay interruptible: it runs in the background so a trap
+        # can end it at once; --request-timeout bounds each stalled API
+        # request and --timeout the wait for the deletion.
         DELETE_PID=""
         interrupt_refused_job_delete() {
             trap '' TERM INT

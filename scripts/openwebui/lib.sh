@@ -111,7 +111,7 @@ PKI_REGENERATED=0
 pki() {
     d="$STATE/pki"
     if [ -f "$d/ca.crt" ] && [ -f "$d/owui-svc.crt" ]; then
-        # A CA from before the name constraints (N2 of #1095) is replaced: it could
+        # A CA without name constraints is replaced: it could
         # vouch for any name, and the dev docs advise importing it into a browser.
         if openssl x509 -in "$d/ca.crt" -noout -text | grep -q "X509v3 Name Constraints"; then return 0; fi
         say "local CA has no name constraints; creating a constrained CA and new certificates"
@@ -172,8 +172,8 @@ render_chart() {  # render_chart OUTDIR VALUES_TEMPLATE
         set -- "$@" --show-only "templates/openwebui-$t.yaml"
     done
     if [ -n "${TEAM_VALUES:-}" ]; then
-        # Team-tools phase (#1077): the gateway objects too, and the IdP CA inside the
-        # complete bundle gateway.caConfigMapName names (decision 5 on #1374), as at a site.
+        # Team-tools phase: the gateway objects too, and the IdP CA inside the
+        # complete bundle gateway.caConfigMapName names, as at a site.
         set -- "$@" --show-only templates/team-gateways.yaml -f "$TEAM_VALUES"
     else
         set -- "$@" --show-only templates/openwebui-idp-ca-configmap.yaml --set-file openwebui.oidc.caBundle="$STATE/pki/ca.crt"
@@ -222,7 +222,6 @@ render_support() {  # render_support OUT NODE_IP DEX_CONFIG_SHA  (Dex, router st
 }
 
 route_for_router() {  # route_for_router ROUTE_JSON HOST CA_OUT: check the stored Route, write its CA, print its timeout
-    # Operator lane: the router stand-in is configured from the Route the operator deploy stored.
     "${PY:-python3}" -I - "$1" "$2" "$3" <<'EOF'
 import json, re, sys
 route = json.load(open(sys.argv[1]))

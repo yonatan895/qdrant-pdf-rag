@@ -1,4 +1,4 @@
-"""Embeddings behind the Embedder protocol (issue #20 PR A).
+"""Embeddings behind the Embedder protocol.
 
 Two implementations, dispatched ONCE by build_embedder():
 - VllmEmbedder: dense via the internal vLLM endpoint (OpenAI-compatible),
@@ -45,7 +45,7 @@ def build_embed_text(
     context: str | None = None,
 ) -> str:
     """Embed this string, not the body alone (architecture.md section 4.2).
-    The optional contextual prefix (issue #78) sits between the heading path
+    The optional contextual prefix sits between the heading path
     and the body so the chunk's own terms keep the tail position."""
     header = " ".join(p for p in (product, version, doc_id) if p)
     return "\n".join(p for p in (header, title, heading_path, context, body) if p)
@@ -64,7 +64,6 @@ def chunk_embed_text(
     )
 
 
-# ------------------------------------------------------- hash implementation
 def _token_counts(text: str) -> dict[str, int]:
     counts: dict[str, int] = {}
     for tok in _TOKEN_RE.findall(text):
@@ -122,10 +121,9 @@ class HashEmbedder:
         return self.sparse(queries)
 
 
-# ------------------------------------------------------- vLLM implementation
 def embed_request_groups(texts: list[str], max_chars: int, max_inputs: int) -> list[list[str]]:
     """Split texts, in order, into dense embed requests of at most max_inputs
-    texts and max_chars total characters (issue #1406). A text longer than
+    texts and max_chars total characters. A text longer than
     max_chars on its own is sent alone: never truncated, never skipped (the
     model's window is bounded separately by embed_max_input_chars)."""
     groups: list[list[str]] = []
@@ -152,7 +150,7 @@ def _bm25_model(model_name: str, cache_dir: str | None):
 class VllmEmbedder:
     """Prod implementer: dense from the internal vLLM endpoint, sparse from
     local BM25. One shared httpx2.Client per instance. Endpoint/model resolve
-    lazily via require_embed — the agent's startup fail-fast (PR D) validates
+    lazily via require_embed — the agent's startup fail-fast validates
     them before listening; ingest workers validate on first use."""
 
     def __init__(self, settings: Settings, client: httpx2.Client | None = None) -> None:
@@ -179,7 +177,7 @@ class VllmEmbedder:
     def dense(self, texts: list[str]) -> list[list[float]]:
         if not texts:
             return []
-        # Size bound (issue #374): refuse BEFORE the POST; never truncate.
+        # Size bound: refuse BEFORE the POST; never truncate.
         # The one remote-embed boundary, so ingest batches and agent queries
         # are both covered whatever called here.
         require_embed_inputs_within(texts, self._settings.embed_max_input_chars)
@@ -189,7 +187,7 @@ class VllmEmbedder:
             self._settings.embed_request_max_chars,
             self._settings.embed_request_max_inputs,
         )
-        # Request diagnostics (issue #1406): counts and timings only, never
+        # Request diagnostics: counts and timings only, never
         # text. A failed or slow request (over half the client timeout) logs
         # at WARNING; a call split into several requests logs one summary.
         slow_s = self._settings.embed_timeout_s / 2
@@ -246,7 +244,7 @@ class VllmEmbedder:
         return [(doc.indices.tolist(), doc.values.tolist()) for doc in model.embed(texts)]
 
     def sparse_query(self, queries: list[str]) -> list[SparseVector]:
-        """BM25 query encoding (issue #836): each distinct query term at
+        """BM25 query encoding: each distinct query term at
         weight 1, and Qdrant applies IDF. `sparse` is the document encoder
         (term-frequency saturation, length normalization) and must never
         encode a query."""
@@ -262,7 +260,7 @@ class VllmEmbedder:
 def build_embedder(settings: Settings, client: httpx2.Client | None = None) -> Embedder:
     """The single dispatch point for embed_mode. Never branch on embed_mode
     anywhere else. Construction is cheap and side-effect free; env fail-fast
-    happens on first use (preserving current request-time behavior)."""
+    happens on first use."""
     if settings.embed_mode == "hash":
         return HashEmbedder()
     return VllmEmbedder(settings, client)
@@ -277,7 +275,7 @@ def embed_batch(
     contexts: dict[str, str] | None = None,
 ) -> list[tuple[list[float], SparseVector]]:
     """Dense + sparse vectors for a batch of chunks, aligned by index. The
-    contextual prefix (issue #78) feeds the DENSE leg only — sparse BM25
+    contextual prefix feeds the DENSE leg only — sparse BM25
     must keep matching the raw terms operators type, never LLM prose."""
     dense_texts = [
         chunk_embed_text(

@@ -1,4 +1,4 @@
-"""OTel span tests (issue #83). Hermetic: InMemorySpanExporter only — the
+"""OTel span tests. Hermetic: InMemorySpanExporter only — the
 OTLP exporter is faked at the tracing-module boundary, so no test ever
 opens a network connection. Spans are asserted on names, parent-child
 structure, and bounded attributes — never on timing values.
@@ -113,10 +113,10 @@ def _assert_root_join(events, root, request_id):
     ("cancel", "admission", "console", True),
     ("cancel", "retrieval", "search", False),
     ("cancel", "retrieval", "chat", False),
-    # The console retrieves before the stream opens, as /v1/chat does (#985).
+    # The console retrieves before the stream opens, as /v1/chat does.
     ("cancel", "retrieval", "console", True),
     ("cancel", "retrieval", "console", False),
-    # Every route, the console stream included (#985), fails before headers.
+    # Every route, the console stream included, fails before headers.
     ("failure", None, "search", False),
     ("failure", None, "answer", True),
     ("failure", None, "console", False),
@@ -278,7 +278,7 @@ def test_stream_cancellation_finishes_root_and_closes_owned_io(
                 if operation.startswith("disconnect"):
                     await (sending if operation == "disconnect_send" else entered).wait()
                     return {"type": "http.disconnect"}
-                await asyncio.Event().wait()  # never set: blocks until cancelled
+                await asyncio.Event().wait()
                 raise AssertionError("receive() must block until cancelled")
 
             async def send(message):
@@ -446,7 +446,7 @@ def test_condense_failure_terminal_log_joins_root(terminal_telemetry, monkeypatc
     async def fail_condense(*args, **kwargs):
         raise RuntimeError("synthetic escaped condense failure")
 
-    # The chat routes reach condensation through answer_core.plan_search (#1268).
+    # The chat routes reach condensation through answer_core.plan_search.
     monkeypatch.setattr(answer_core_mod, "resolve_search_query", fail_condense)
     response = _post_terminal(client, path, stream)
     assert response.status_code == 502
@@ -803,8 +803,6 @@ def test_setup_tracing_builds_provider_and_appends_traces_path(monkeypatch):
 
 
 def test_settings_knobs_reach_batch_processor(monkeypatch):
-    """Review fix (PR #137): the documented Settings bounds must actually
-    tune the exporter — dead Settings are a bug, not a contract."""
     captured: dict[str, object] = {}
     real = tracing_mod.BatchSpanProcessor
 
@@ -914,9 +912,8 @@ def client(monkeypatch, servable_representation_gate):
         env={"OTEL_EXPORTER_OTLP_ENDPOINT": ""},
     ) as c:
         monkeypatch.setattr(app_mod, "tracer", provider.get_tracer("test"))
-        # answer_core owns prompt.build/llm.chat now; its import-time proxy
-        # tracer only resolves to a globally registered provider, and these
-        # tests never register one (same pattern as retrieve.query above).
+        # answer_core's import-time proxy tracer (prompt.build/llm.chat) only
+        # resolves to a globally registered provider, which these tests never set.
         monkeypatch.setattr(answer_core_mod, "tracer", provider.get_tracer("test"))
         yield c, exporter
 
@@ -929,7 +926,7 @@ def test_search_request_renders_one_root_span(client):
     assert "v1.search" in names
     root = _spans(exporter)["v1.search"][0]
     assert root.attributes["http.request_id"] == resp.json()["request_id"]
-    # Issue #529 OBS-1A: raw query text never enters span attributes.
+    # Raw query text never enters span attributes.
     assert "rag.query" not in root.attributes
     assert root.attributes["rag.query_kind"] == "identifier"
 
@@ -948,7 +945,7 @@ def test_answer_json_trace_tree(client):
     assert llm.attributes["llm.model"] == "test-reasoning-model"
     assert llm.attributes["llm.finish_reason"] == "stop"
     assert llm.attributes["llm.total_tokens"] >= 0
-    # OBS-1B: admitted HTTP work is a SERVER root; outbound legs are CLIENT
+    # Admitted HTTP work is a SERVER root; outbound legs are CLIENT
     # children of it; local stages stay INTERNAL.
     prompt = _spans(exporter)["prompt.build"][0]
     assert root.kind == trace.SpanKind.SERVER
@@ -958,10 +955,6 @@ def test_answer_json_trace_tree(client):
 
 
 def test_chat_caller_model_ignored_on_span_and_response(client):
-    """Issue #323: a caller-supplied `model` is accepted-and-ignored — the
-    `llm.chat` span and the response both report the reasoning model that
-    actually ran. Fails before the fix (the span echoed the caller value
-    while the response reported the reasoning model)."""
     c, exporter = client
     resp = c.post(
         "/v1/chat/completions",
@@ -994,7 +987,7 @@ def test_answer_stream_same_trace_id(client):
 
 
 class ExplodingStreamLLM:
-    """Streams a token, then fails mid-stream (review fix, PR #137): the SSE
+    """Streams a token, then fails mid-stream: the SSE
     error path must END the root span, not leave the trace open until TTL."""
 
     def chat_stream(self, messages, reasoning_effort=None, temperature=None):
@@ -1039,8 +1032,7 @@ def test_disabled_tracing_records_nothing(client, monkeypatch):
 
 
 def test_unhandled_error_handler_marks_current_span():
-    """The 500 handler records on whatever span is current (issue #83):
-    pinned directly — the route-level 502 path is covered by
+    """Pinned directly; the route-level 502 path is
     test_retrieval_failure_marks_span_error."""
     from types import SimpleNamespace
 
@@ -1091,9 +1083,7 @@ def test_search_stage_tree_identifier_bypass():
     root = by_name["retrieve.search"][0]
     assert root.attributes["rag.rerank_bypass_reason"] == "identifier"
     assert root.attributes["rag.rerank_active"] is False
-    # Issue #529 OBS-1A: raw query text never enters span attributes.
     assert "rag.query" not in root.attributes
-    # parent-child: every stage hangs off retrieve.search
     for name in ("retrieve.embed", "retrieve.prefetch", "retrieve.rrf", "retrieve.diversify"):
         assert by_name[name][0].parent.span_id == root.context.span_id
     prefetch = by_name["retrieve.prefetch"][0]
@@ -1119,7 +1109,7 @@ def test_search_stage_tree_nl_with_rerank():
     root = by_name["retrieve.search"][0]
     assert root.attributes["rag.rerank_active"] is True
     assert "rag.rerank_bypass_reason" not in root.attributes
-    # OBS-1B: embed/prefetch/rerank are CLIENT legs under the INTERNAL search stage.
+    # Embed/prefetch/rerank are CLIENT legs under the INTERNAL search stage.
     assert root.kind == trace.SpanKind.INTERNAL
     for name in ("retrieve.embed", "retrieve.prefetch", "retrieve.rerank"):
         assert by_name[name][0].kind == trace.SpanKind.CLIENT
@@ -1127,7 +1117,7 @@ def test_search_stage_tree_nl_with_rerank():
 
 
 def test_search_stage_tree_split_reports_paths_and_mode():
-    """Issue #214: rag.split_paths/mode are emitted (not just allowed) on
+    """rag.split_paths/mode are emitted (not just allowed) on
     both twins — comparative NL splits 2/comparative with flags on,
     flags-off stays 1/single."""
 
@@ -1213,7 +1203,7 @@ def test_search_stage_tree_trap_bypass():
 
 
 def test_async_search_stage_tree_matches_sync():
-    """Drift-guard extension (issue #83): identical span tree for both twins
+    """Drift guard: identical span tree for both twins
     on identical fakes — same names, same bypass attr, same parentage."""
     query = "IEA500I rejected"
     embedder = FakeEmbedder()
@@ -1238,10 +1228,8 @@ def test_async_search_stage_tree_matches_sync():
 
 
 def test_span_attributes_bounded():
-    """No span carries free text (issue #529 OBS-1A): raw queries, document
-    identifiers, and exception bodies are out; only the enumerated bounded
-    keys below exist. The query text driving this search must appear in no
-    attribute of any finished span."""
+    """No span carries free text (raw queries, document identifiers, exception
+    bodies); only the enumerated bounded keys below exist."""
     fake = _qdrant()
     (_hits, _kind, _timings), exporter = _run_and_collect(
         search, fake, FakeEmbedder(), "mainframe_manuals", "IEA500I rejected", limit=5
@@ -1258,8 +1246,7 @@ def test_span_attributes_bounded():
             assert key in allowed, f"unexpected span attribute {key!r} on {span.name}"
         blob = json.dumps({k: v for k, v in span.attributes.items() if isinstance(v, str)})
         assert "IEA500I rejected" not in blob
-    # The new fallback signal is a bounded bool, never free text: non-empty
-    # filtered results must not have fallen back.
+    # rag.filter_fallback is a bounded bool; non-empty filtered results did not fall back.
     root = next(s for s in exporter.get_finished_spans() if s.name == "retrieve.search")
     assert root.attributes["rag.filter_fallback"] is False
 
@@ -1320,7 +1307,7 @@ def _remote_context(ctx):
     ],
 )
 def test_parent_context_headers(headers, expect_valid, expect_ids):
-    # A bad header never raises: it degrades to today's new-root behavior.
+    # A bad header never raises: it degrades to a new root.
     remote = _remote_context(tracing_mod.parent_context(headers))
     assert remote.is_valid == expect_valid
     if expect_ids:
@@ -1441,11 +1428,11 @@ def test_bearer_headers_carry_traceparent_only_inside_span_and_trim_key():
     assert bearer_auth_headers("   ") == {}
 
 
-# ---------------------------------------------------------------- OBS-1B tree
+# ---------------------------------------------------------------- span tree
 
 
 def test_search_root_covers_length_rejection(client):
-    """OBS-1B §4.3: the SERVER span starts before the fail-fast gates, so a
+    """The SERVER span starts before the fail-fast gates, so a
     422 rejection is covered by the trace and ends unset (client fault)."""
     c, exporter = client
     resp = c.post("/v1/search", json={"query": "Q" * 2001})
@@ -1457,7 +1444,7 @@ def test_search_root_covers_length_rejection(client):
 
 
 def test_serving_refusal_marks_server_span(client, monkeypatch):
-    """OBS-1B §4.3: a 5xx-class gate failure marks the SERVER span; the
+    """A 5xx-class gate failure marks the SERVER span; the
     error handler still records the single terminal observation."""
     from mainframe_rag.agent.app import AppError
 
@@ -1477,7 +1464,6 @@ def test_serving_refusal_marks_server_span(client, monkeypatch):
 
 
 def test_final_logs_join_the_trace(client):
-    """OBS-1B: final JSON/SSE logs carry the root span's trace id."""
     import io
     import logging
 
@@ -1515,9 +1501,8 @@ def test_final_logs_join_the_trace(client):
 
 
 def test_lifespan_cycle_rebinds_without_duplicates(monkeypatch):
-    """OBS-1B lifecycle: shutdown clears the provider (pinned); a re-setup
-    rebinds module tracers so spans keep flowing, and a repeat setup
-    without shutdown reuses the provider instead of stacking exporters."""
+    """Shutdown clears the provider; a re-setup rebinds module tracers so spans
+    keep flowing; a repeat setup without shutdown reuses the provider."""
     import mainframe_rag.agent.live_state as live_state_mod
 
     saved = {

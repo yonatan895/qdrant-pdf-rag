@@ -93,7 +93,7 @@ def test_cli_answer_counts_the_same_effort_as_completion_near_window(effort, que
             return httpx2.Response(200, json={"count": 3963 if selected == effort else 3975})
         assert request.url.path == "/v1/chat/completions"
         completed.append(body)
-        # Issue #868: a buffered answer is read from the streamed wire.
+        # A buffered answer is read from the streamed wire.
         assert body["stream"] is True
         content = "Original guidance.\n\nCitations:\n" + hit.cite
         frames = [{"choices": [{"delta": {"content": content}}]}, {"choices": [{"delta": {}, "finish_reason": "stop"}]}]
@@ -124,7 +124,7 @@ def test_cli_answer_counts_the_same_effort_as_completion_near_window(effort, que
 def test_main_cli_answer_json_carries_verification_contract(
     mock_qdrant, mock_chat, mock_embed, mock_search, tmp_path: Path
 ):
-    """Issue #365: dev-tool JSON bundles carry the same contract labels as
+    """Dev-tool JSON bundles carry the same contract labels as
     the API — a fluent-no-cite answer exports as unverified_draft, and a
     fenced script exports flagged for review."""
     from scripts.query_demo import answer_export_payload, render_answer_text
@@ -181,8 +181,6 @@ def test_main_cli_answer_json_carries_verification_contract(
 def test_main_cli_answer_mode_zero_hits_renders_gracefully(
     mock_qdrant, mock_chat, mock_embed, mock_search, tmp_path: Path, capsys
 ):
-    # Issue #181: the empty-hits path returned a dict while renderers expect
-    # ParsedAnswer attributes — answer mode crashed instead of rendering.
     mock_search.return_value = ([], "nl", {"embed_ms": 2, "qdrant_ms": 8})
     out_file = tmp_path / "empty.json"
 
@@ -236,7 +234,7 @@ def test_resolve_runtime_settings_probes_send_gateway_keys(monkeypatch):
     with patch("httpx2.get", side_effect=mock_get), patch("httpx2.post", side_effect=mock_post):
         settings = resolve_runtime_settings()
         assert settings.embed_mode == "vllm"
-        # #777: the 4096 default never stands in for the discovered server's
+        # The 4096 default never stands in for the discovered server's
         # native dimension; only an operator-set DENSE_DIM skips the probe.
         assert settings.dense_dim == 1024
 
@@ -259,7 +257,7 @@ def _vllm_1024_mocks():
 
 
 def test_resolve_runtime_settings_explicit_dense_dim_mismatch_fails_closed(monkeypatch):
-    # Issue #180: an explicit --dense-dim disagreeing with the server's
+    # An explicit --dense-dim disagreeing with the server's
     # native dim must exit nonzero, never silently search at native dim.
     monkeypatch.delenv("EMBED_MODE", raising=False)
     monkeypatch.delenv("EMBED_BASE_URL", raising=False)
@@ -298,7 +296,7 @@ def test_execute_query_emits_v1_search_span():
     search_spans = [s for s in spans if s.name == "v1.search"]
     assert len(search_spans) == 1
     root = search_spans[0]
-    # Issue #529 OBS-1A: raw query text never enters span attributes.
+    # Raw query text never enters span attributes.
     assert "rag.query" not in root.attributes
     assert root.attributes["rag.query_kind"] == "identifier"
     assert root.attributes["rag.hits"] == 1

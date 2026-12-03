@@ -92,12 +92,12 @@ flip a fallback pin into a success pin.
 
 Double fidelity includes client-side defaults the production call relies
 on: a Qdrant `retrieve` double returns vectors only when `with_vectors=True`
-(issue #391 F5 — a double that always returned them hid a missing vector
+(a double that always returned them hid a missing vector
 projection against every real server, and only the disposable-Qdrant lane
 caught it). A double for a store that upserts must overwrite same-id points
-(issue #391 F2 — a duplicated manifest point reads back as the stale first,
+(a duplicated manifest point reads back as the stale first,
 so a pending contract looked committed in unit tests but not against a
-server). Alias resolution is part of that fidelity (issue #391 F4):
+server). Alias resolution is part of that fidelity:
 `AliasQdrant` scripts `get_aliases` plus per-physical
 `<physical>__completions` payloads so the gate's resolution and its metadata
 read are pinned to the same generation, and `servable_representation_gate`
@@ -137,7 +137,7 @@ Parser / citation / fence / grounding changes need the cases that broke last tim
 - Parentheses noise must not become excerpt indexes (`z/OS (3.1)`).
 - Unlabeled vs language-tagged fences; do not use `len > N` as a script signal.
 - Out-of-bounds `[99]`.
-- Retrieved-but-omitted cites are rejected (issue #364): assert the actual outgoing prompt so the fixture cannot accidentally pack every hit; the tail's example cite is not evidence, and `[n]` inside a dropped thinking/extracted script fence is not promoted.
+- Retrieved-but-omitted cites are rejected: assert the actual outgoing prompt so the fixture cannot accidentally pack every hit; the tail's example cite is not evidence, and `[n]` inside a dropped thinking/extracted script fence is not promoted.
 - e2e `/v1/answer` fails on zero citations or “no supporting excerpts”.
 - Queried identifiers (`IEA500I`, `LFAREA`, …) must exist in the synthetic `build()` fixture, otherwise the gate cannot fail for the right reason.
 
@@ -147,7 +147,7 @@ Collection-dimension logic: missing, matching, and mismatched (named `dense` dic
 ## Tiers
 
 <a id="local-verification"></a>
-### Local verification (`sh scripts/tools/run-task.sh qa:local`, #796)
+### Local verification (`sh scripts/tools/run-task.sh qa:local`)
 
 With no arguments it selects from the diff against `origin/main` plus dirty
 paths (`scripts/local_selection.py`), prints the selection, runs T0 (ruff and
@@ -184,7 +184,7 @@ at a per-test directory, so they neither serialize across processes nor fail whi
 real Colab run holds `/tmp/mainframe-rag-colab-<uid>/assignment.lock`.
 
 <a id="advisory-coverage"></a>
-### Advisory branch coverage (`sh scripts/tools/run-task.sh qa:coverage`, `.github/workflows/coverage.yml`, #587)
+### Advisory branch coverage (`sh scripts/tools/run-task.sh qa:coverage`, `.github/workflows/coverage.yml`)
 
 Runs the unit selection under `coverage` with `branch = true` over the
 `mainframe_rag` package (`[tool.coverage.*]` in `pyproject.toml`; no `omit`, no
@@ -237,7 +237,7 @@ PY
 #### Branch-coverage baseline (2026-10-17)
 
 Run [39058640133](https://github.com/yonatan895/qdrant-pdf-rag/actions/runs/39058640133)
-(`coverage.yml`, pull request #800) at `cb0b3f5098bb8970b885a59e7006d809fe2d9d87`;
+(`coverage.yml`) at `cb0b3f5098bb8970b885a59e7006d809fe2d9d87`;
 full unit selection on one `ubuntu-latest` runner, 37 minutes, subprocesses
 traced. **Overall: 4168 of 4844 branches, 86.0%** (statements 93.0%) over the
 90 files of `src/mainframe_rag`. Three timing-sensitive tests failed under
@@ -284,7 +284,7 @@ A per-package ratchet or delta check is deliberately not part of this baseline;
 it follows the maintainer's review of these numbers.
 
 <a id="reference-build"></a>
-### Reference build (`sh scripts/build_reference.sh <dir>`, `.github/workflows/pages.yml` job `reference-build`, #1320)
+### Reference build (`sh scripts/build_reference.sh <dir>`, `.github/workflows/pages.yml` job `reference-build`)
 
 Pull requests touching `src/`, `site-src/`, the script or the workflow run the warnings-as-errors Sphinx build (docs-only hash lock, about a minute; GitHub-only, not an acceptance producer). Modules are imported with third-party dependencies mocked, so module import must not read attributes of a mocked class (for example `Settings.model_fields`).
 
@@ -298,12 +298,12 @@ The canonical 5-stage deployment pipeline (`airgap:validate` -> `airgap:load` ->
 
 ### Golden corpus (dev/holdout)
 
-`evals/golden.jsonl` is the dev set; `evals/holdout.jsonl` is **frozen** (sha256-pinned at `evals/holdout.jsonl.sha256`). Tune against dev only; `sh scripts/tools/run-task.sh eval:holdout` runs on release candidates only. Every eval/harness entry point defaults to the dev venue (`evals/golden.jsonl` only); the frozen holdout and the `real_manuals` collection fail closed with exit code 2 across all 8 eval and harness entry points (`scripts/eval_retrieval.py`, `mainframe_rag.eval.answers`, `mainframe_rag.eval.chat`, `scripts/harness.py`, `scripts/harness_l2.py`, `scripts/harness_l3.py`, `scripts/harness_l4.py`, `scripts/capture_pool.py`) unless `VENUE=rc` is declared in the environment (`mainframe_rag.eval.datasets`, issue #268). Missing `VENUE=rc` prints `FAIL: ...` to stderr and terminates with exit 2 (`sh scripts/tools/run-task.sh eval:holdout` declares itself, harness tiers require `VENUE=rc` from the operator). Both files are mechanically verified by `sh scripts/tools/run-task.sh eval:verify-golden` (0 FAIL required; rebuild via `scripts/build_golden_corpus.py` from `evals/expert_golden_seed.jsonl` + payload mining). Entries carry `query_class` (message_id/doc_number/syntax/diagnostic/comparative/version/negative/table), `expected_behavior` (answer/abstain), `must_not_retrieve`/`must_not_message_ids` (gated hard-zero within top-5; a chunk co-carrying the query's own message id is the same documented page, not a violation — same sibling-allowance as the builder's trap assertion), `expected_page` (diagnostic), and answer-tier gold fields for the answer eval. Abstain entries carry no `expected_doc_ids` and stay out of recall/MRR denominators. Loading new vendor books (new domains/editions) triggers a re-bind: re-run `scripts/build_golden_corpus.py` (domain entries flip abstain→answer automatically when their identifiers bind), re-author for the new domains, `sh scripts/tools/run-task.sh eval:verify-golden` 0 FAIL, then re-freeze the holdout (new sha) and re-record baselines in one dedicated commit.
+`evals/golden.jsonl` is the dev set; `evals/holdout.jsonl` is **frozen** (sha256-pinned at `evals/holdout.jsonl.sha256`). Tune against dev only; `sh scripts/tools/run-task.sh eval:holdout` runs on release candidates only. Every eval/harness entry point defaults to the dev venue (`evals/golden.jsonl` only); the frozen holdout and the `real_manuals` collection fail closed with exit code 2 across all 8 eval and harness entry points (`scripts/eval_retrieval.py`, `mainframe_rag.eval.answers`, `mainframe_rag.eval.chat`, `scripts/harness.py`, `scripts/harness_l2.py`, `scripts/harness_l3.py`, `scripts/harness_l4.py`, `scripts/capture_pool.py`) unless `VENUE=rc` is declared in the environment (`mainframe_rag.eval.datasets`). Missing `VENUE=rc` prints `FAIL: ...` to stderr and terminates with exit 2 (`sh scripts/tools/run-task.sh eval:holdout` declares itself, harness tiers require `VENUE=rc` from the operator). Both files are mechanically verified by `sh scripts/tools/run-task.sh eval:verify-golden` (0 FAIL required; rebuild via `scripts/build_golden_corpus.py` from `evals/expert_golden_seed.jsonl` + payload mining). Entries carry `query_class` (message_id/doc_number/syntax/diagnostic/comparative/version/negative/table), `expected_behavior` (answer/abstain), `must_not_retrieve`/`must_not_message_ids` (gated hard-zero within top-5; a chunk co-carrying the query's own message id is the same documented page, not a violation — same sibling-allowance as the builder's trap assertion), `expected_page` (diagnostic), and answer-tier gold fields for the answer eval. Abstain entries carry no `expected_doc_ids` and stay out of recall/MRR denominators. Loading new vendor books (new domains/editions) triggers a re-bind: re-run `scripts/build_golden_corpus.py` (domain entries flip abstain→answer automatically when their identifiers bind), re-author for the new domains, `sh scripts/tools/run-task.sh eval:verify-golden` 0 FAIL, then re-freeze the holdout (new sha) and re-record baselines in one dedicated commit.
 
 <a id="simulation-tier"></a>
 ### Simulation tier (marker `integration`, `sh scripts/tools/run-task.sh qa:sim`)
 
-Real PDFs → real ingest into a docker Qdrant (`images.txt` pin, or `QDRANT_SIM_URL`) → agent endpoints over the real app. `scripts/mock_vllm.py` is the only stand-in. No retrieval/LLM code is monkeypatched. Docker-only, loopback-only, corpus generated at runtime. Plain `pytest` deselects it (`-m 'not integration'`). The sim lane excludes both `tests/test_load_tier.py` and `tests/test_ha_cluster.py` (`--ignore` in the Task command and the CI `sim` job); those files run only in the load lane and the `qa:ha` lane respectively, so the three lanes cover every `integration`-marked node with no overlap. The review selector adds the `simulation` lane when `tests/helpers_ingest_crash_worker.py`, `tests/helpers_publication_lifecycle.py` or `tests/helpers_builder.py` change (`SIMULATION_TEST_INPUTS`), because the sim tier is a consumer the unit suites do not fully cover. The unit tier never pulls an image (#1118 A5): the real-nginx proxy battery `tests/test_openwebui_proxy_nginx.py` is sim-tier, the CI `sim` job prepares the `images.txt` nginx digest explicitly, the fixture starts it with `--pull=never` and fails without it, and that file and `proxy.nginx.conf` are also `SIMULATION_TEST_INPUTS`. CI `sim` job is **fail-closed**: missing docker, any skipped test, or zero passes fails the job. Fetched BM25 weights verify against `bm25-weights.sha256`. Synthetic documents must differ in **body text**, not just metadata. Never pin top-1 across potentially equal-text chunks; assert scoping + presence + within-run determinism.
+Real PDFs → real ingest into a docker Qdrant (`images.txt` pin, or `QDRANT_SIM_URL`) → agent endpoints over the real app. `scripts/mock_vllm.py` is the only stand-in. No retrieval/LLM code is monkeypatched. Docker-only, loopback-only, corpus generated at runtime. Plain `pytest` deselects it (`-m 'not integration'`). The sim lane excludes both `tests/test_load_tier.py` and `tests/test_ha_cluster.py` (`--ignore` in the Task command and the CI `sim` job); those files run only in the load lane and the `qa:ha` lane respectively, so the three lanes cover every `integration`-marked node with no overlap. The review selector adds the `simulation` lane when `tests/helpers_ingest_crash_worker.py`, `tests/helpers_publication_lifecycle.py` or `tests/helpers_builder.py` change (`SIMULATION_TEST_INPUTS`), because the sim tier is a consumer the unit suites do not fully cover. The unit tier never pulls an image: the real-nginx proxy battery `tests/test_openwebui_proxy_nginx.py` is sim-tier, the CI `sim` job prepares the `images.txt` nginx digest explicitly, the fixture starts it with `--pull=never` and fails without it, and that file and `proxy.nginx.conf` are also `SIMULATION_TEST_INPUTS`. CI `sim` job is **fail-closed**: missing docker, any skipped test, or zero passes fails the job. Fetched BM25 weights verify against `bm25-weights.sha256`. Synthetic documents must differ in **body text**, not just metadata. Never pin top-1 across potentially equal-text chunks; assert scoping + presence + within-run determinism.
 
 <a id="load-tier"></a>
 ### Load tier (marker `integration`, `sh scripts/tools/run-task.sh qa:load`, PR-gated by `.github/workflows/load.yml` on agent/retrieve/ingest/mock paths; nightly on main, not per push)
@@ -323,7 +323,7 @@ Operator-phrased queries whose answers exist in the synthetic corpus WITHOUT the
 <a id="answer-tier"></a>
 ### Answer tier (`sh scripts/tools/run-task.sh eval:answers`, live GPU stack, in-process TestClient)
 
-/v1/answer` grounding honesty — answer entries must produce ≥1 explicit (non-inferred) validated citation and must not abstain (the agent's shared marker + shape predicate, #135/#305); abstain/trap entries must not be answered (zero validated citations). Gold substrings judge model phrasing and are suppressed on the canned zero-hits path. The judge never re-parses citations (the agent's validator is the single source of truth). No retries, no finish_reason checks (not in the response contract; the app alerts non-stop per request). Deterministic stratified round-robin sample (`N=24` default, `N=all` full run); reasoning sampling is not run-deterministic — structural FAILs gate, rates are trend data in the manifest.
+/v1/answer` grounding honesty — answer entries must produce ≥1 explicit (non-inferred) validated citation and must not abstain (the agent's shared marker + shape predicate); abstain/trap entries must not be answered (zero validated citations). Gold substrings judge model phrasing and are suppressed on the canned zero-hits path. The judge never re-parses citations (the agent's validator is the single source of truth). No retries, no finish_reason checks (not in the response contract; the app alerts non-stop per request). Deterministic stratified round-robin sample (`N=24` default, `N=all` full run); reasoning sampling is not run-deterministic — structural FAILs gate, rates are trend data in the manifest.
 
 <a id="benchmarks"></a>
 ### Bench (`sh scripts/tools/run-task.sh eval:bench`; `.github/workflows/bench.yml`; GitHub-only; never a PR gate)
@@ -350,7 +350,7 @@ Bench baselines must be captured in the gate's own environment (CI runners) via 
 
 ### Layered harness (`sh scripts/tools/run-task.sh eval:harness:gate` / `eval:harness:baseline`; RC-only, GPU stack; never a PR gate, never GitLab)
 
-L1 retrieval per class — recall@1/@5/@8 (recall@1 enters the per-class regression check only where the baseline records it; a baseline without the key reads as missing, never 0, and recall@1 is not a paired-CI primary metric, #837), MRR@8, doc-level nDCG@8 (per-doc deduped, gains: doc +1/heading +1/page +1; never aggregate-only), trap precision absolute (one must_not violation fails; sibling allowance shared with the retrieval eval via `must_not_violations`). Gate verdict: zero P0 trap failures AND no per-class recall@1/recall@5/MRR regression beyond the baseline's `class_regression_floor` (0.05 default) AND ≥1 primary metric (recall@5, MRR) improving with a paired-bootstrap 95% CI excluding zero. Determinism is pinned: mode-keyed baselines store PER-QUERY values (retrieval is deterministic against the snapshot-pinned index — proven byte-stable), bootstrap is seeded (stdlib `random.Random`), Qdrant pin = exactly one snapshot whose server-assigned name + points count live in the baseline `_meta` (recover ≈30s per 840k points; drift-only restore by default, always by the RECORDED name; gate runs fail closed when the baseline or pin is missing — never pin live state; a drifted record run creates a NEW snapshot of the current state and prunes the old pin (re-adoption happens only under the skip path's exact fingerprint match). L2 (`sh scripts/tools/run-task.sh eval:harness:l2`; answer tier, live GPU stack, same venue rules): reuses the answer-tier eval's runner (one judging path) and adds citation precision/recall vs `expected_doc_ids` (doc-level, citations mapped to hits by exact cite-string match — the sibling `/v1/search` pool asks for the answer's `answer_hit_limit` hits (#1377; 8 before, recorded as `pool_depth`), so no regex guessing; L2 must run on the L1-pinned collection — unenforced in code, operator discipline, and any citation that does not map back to the fetched pool FAILS the row — P/R over a silently-wrong join is worse than no measurement; precision averages rows with ≥1 citation while recall includes zero-cite rows at 0), a temp-0 NLI faithfulness judge over the cited excerpts (unparseable judge output is a structural FAIL; label distribution is trend data; the judge never sees citation markers), truncation rate joined from the app's `answer_alert` log lines by request_id (a missing request_id fails the row — a silent false would undercount), and `syntax_pattern` gold (authored per syntax entry in `build_golden_corpus.py`; keyword-presence by design — echo-able, so a pass means the construct was NAMED, not that valid syntax was produced; a miss is a structural FAIL). Structural fails gate the exit code; all rates are trend data (sampling is not run-deterministic). The L2 gate is standing red on known product debt (4096-window truncation, the MQ trap) until those are fixed — an RC debt signal, not a broken target; the suffix-less doc-number filter gap closed at retrieval in #270 (L2 re-run pending). L3 (`sh scripts/tools/run-task.sh eval:harness:l3` / `eval:harness:l3-baseline`; performance & latency tier, live GPU stack, same venue rules): per-stage p50/p95 latency (`embed_ms`, `qdrant_ms`, `llm_ms`, `ttft_ms`) captured from `Server-Timing` headers, Time To First Token (TTFT) via reasoning-model SSE chunk streaming on first content token (agent server must be started with `LLM_STREAM=true`, e.g. via `sh scripts/tools/run-task.sh local:agent`; default production `llm_stream=False`), and VRAM footprint via `nvidia-smi` under concurrent load (`loadtest.py`) reported as trend data. Uses dedicated mode-keyed baselines (`benchmarks/harness-l3-vllm.json` / `benchmarks/harness-l3.json`), NEVER the CI bench file `benchmarks/baseline.json`. `benchmarks/harness-l3-vllm.json` was recorded 2026-09-11 on the RC stand-in host (RTX 5060 Laptop, 24 vCPU, 8 GB); `_meta.env` pins the exact tier. The hash file `benchmarks/harness-l3.json` was recorded 2026-09-12 against `real_manuals_hash` (see `docs/eval.md`); recording a replacement is a dedicated baseline PR, never a drive-by in a random PR. Gating fails closed on env mismatch (`cpu_count`, `embed_mode`, `qdrant_image`, `gpu_name`, `concurrency`), requires 0 request errors, 0 missing `Server-Timing` headers, all baseline stages present, and p95 stage latencies within baseline limit (×3). `CONCURRENCY`/`DURATION`/`REQUEST_TIMEOUT` are Task inputs (recorded in `_meta.env`; concurrency is gated) — a slow reasoning model under load needs `REQUEST_TIMEOUT` above the 30s client default. Baselines refuse to record from broken runs (errors > 0 or missing_timings > 0).
+L1 retrieval per class — recall@1/@5/@8 (recall@1 enters the per-class regression check only where the baseline records it; a baseline without the key reads as missing, never 0, and recall@1 is not a paired-CI primary metric), MRR@8, doc-level nDCG@8 (per-doc deduped, gains: doc +1/heading +1/page +1; never aggregate-only), trap precision absolute (one must_not violation fails; sibling allowance shared with the retrieval eval via `must_not_violations`). Gate verdict: zero P0 trap failures AND no per-class recall@1/recall@5/MRR regression beyond the baseline's `class_regression_floor` (0.05 default) AND ≥1 primary metric (recall@5, MRR) improving with a paired-bootstrap 95% CI excluding zero. Determinism is pinned: mode-keyed baselines store PER-QUERY values (retrieval is deterministic against the snapshot-pinned index — proven byte-stable), bootstrap is seeded (stdlib `random.Random`), Qdrant pin = exactly one snapshot whose server-assigned name + points count live in the baseline `_meta` (recover ≈30s per 840k points; drift-only restore by default, always by the RECORDED name; gate runs fail closed when the baseline or pin is missing — never pin live state; a drifted record run creates a NEW snapshot of the current state and prunes the old pin (re-adoption happens only under the skip path's exact fingerprint match). L2 (`sh scripts/tools/run-task.sh eval:harness:l2`; answer tier, live GPU stack, same venue rules): reuses the answer-tier eval's runner (one judging path) and adds citation precision/recall vs `expected_doc_ids` (doc-level, citations mapped to hits by exact cite-string match — the sibling `/v1/search` pool asks for the answer's `answer_hit_limit` hits (recorded as `pool_depth`), so no regex guessing; L2 must run on the L1-pinned collection — unenforced in code, operator discipline, and any citation that does not map back to the fetched pool FAILS the row — P/R over a silently-wrong join is worse than no measurement; precision averages rows with ≥1 citation while recall includes zero-cite rows at 0), a temp-0 NLI faithfulness judge over the cited excerpts (unparseable judge output is a structural FAIL; label distribution is trend data; the judge never sees citation markers), truncation rate joined from the app's `answer_alert` log lines by request_id (a missing request_id fails the row — a silent false would undercount), and `syntax_pattern` gold (authored per syntax entry in `build_golden_corpus.py`; keyword-presence by design — echo-able, so a pass means the construct was NAMED, not that valid syntax was produced; a miss is a structural FAIL). Structural fails gate the exit code; all rates are trend data (sampling is not run-deterministic). The L2 gate is standing red on known product debt (4096-window truncation, the MQ trap) until those are fixed — an RC debt signal, not a broken target; the suffix-less doc-number filter gap closed at retrieval (L2 re-run pending). L3 (`sh scripts/tools/run-task.sh eval:harness:l3` / `eval:harness:l3-baseline`; performance & latency tier, live GPU stack, same venue rules): per-stage p50/p95 latency (`embed_ms`, `qdrant_ms`, `llm_ms`, `ttft_ms`) captured from `Server-Timing` headers, Time To First Token (TTFT) via reasoning-model SSE chunk streaming on first content token (agent server must be started with `LLM_STREAM=true`, e.g. via `sh scripts/tools/run-task.sh local:agent`; default production `llm_stream=False`), and VRAM footprint via `nvidia-smi` under concurrent load (`loadtest.py`) reported as trend data. Uses dedicated mode-keyed baselines (`benchmarks/harness-l3-vllm.json` / `benchmarks/harness-l3.json`), NEVER the CI bench file `benchmarks/baseline.json`. `benchmarks/harness-l3-vllm.json` was recorded 2026-09-11 on the RC stand-in host (RTX 5060 Laptop, 24 vCPU, 8 GB); `_meta.env` pins the exact tier. The hash file `benchmarks/harness-l3.json` was recorded 2026-09-12 against `real_manuals_hash` (see `docs/eval.md`); recording a replacement is a dedicated baseline PR, never a drive-by in a random PR. Gating fails closed on env mismatch (`cpu_count`, `embed_mode`, `qdrant_image`, `gpu_name`, `concurrency`), requires 0 request errors, 0 missing `Server-Timing` headers, all baseline stages present, and p95 stage latencies within baseline limit (×3). `CONCURRENCY`/`DURATION`/`REQUEST_TIMEOUT` are Task inputs (recorded in `_meta.env`; concurrency is gated) — a slow reasoning model under load needs `REQUEST_TIMEOUT` above the 30s client default. Baselines refuse to record from broken runs (errors > 0 or missing_timings > 0).
 
 L4 (`sh scripts/tools/run-task.sh eval:harness:l4`; same venue rules, `VENUE=rc` for the holdout/corpus)
 repeats the L2 sample K times and adds the answer-relevance judge.
@@ -372,21 +372,20 @@ gate-l1/L1 checks stay the PR gate.
 <a id="evidence-design"></a>
 ## Counterexamples, evidence and consolidation
 
-**Policy authority:** #411 (Increment A), #397 (15 September 2026); broader
-consolidation is #388, and general CI enforcement is #370. Required commands and
-merge evidence remain in [live-stack](live-stack.md#verification-minimums).
+**Policy authority:** required commands and merge evidence are in
+[live-stack](live-stack.md#verification-minimums).
 
 **CI claims discipline:** A documented merge obligation is not automatically
-enforced CI: do not claim checks are automated in CI unless implemented. Under Increment B
-(#411 / #370), PR CI enforces deterministic lint and type checking (`ci.yml` `lint` job running
+enforced CI: do not claim checks are automated in CI unless implemented.
+PR CI enforces deterministic lint and type checking (`ci.yml` `lint` job running
 `ruff check src tests` plus the `CI_LINT_SCRIPTS` list in `taskfiles/quality.yml`, `mypy src`, and `mypy --follow-imports=silent` over the same scripts), safe PR concurrency cancellation, and profile-selected
 review environments with runtime manifests (`candidate-manifest.json`). The reviewer job gates its
 machine-readable result with `scripts/review_tooling.py validate-review --require-payload
 --check-git`: a missing, malformed, or mis-attributed payload fails the job, while a valid
 `changes_required` verdict remains a successful review execution. Candidate acceptance summaries
 (`scripts/review_tooling.py summarize-acceptance`) are implemented and unit-tested but are not yet
-wired as a required check or an always-scheduled PR workflow; that gating is the tracked follow-up
-to this increment and must not be claimed as enforcement until the maintainer configures the check.
+wired as a required check or an always-scheduled PR workflow; that gating must not be claimed
+as enforcement until the maintainer configures the check.
 
 **Review profile selection:** `scripts/review_tooling.py profile` is the executable projection of
 [verification minimums](live-stack.md#verification-minimums), not a second policy language. It maps
@@ -533,7 +532,7 @@ A test earns its place:
    top-placed, missing-blank-line and case-folded forms where meaningful.
 4. **Deletion is a coverage event.** Map `old case → retained behavior and
    owner` or justify retiring an implementation-only pin, and re-cover or
-   justify each newly uncovered line (advisory, per #587). Never delete or weaken a
+   justify each newly uncovered line (advisory). Never delete or weaken a
    failing product test to get green; removing a forbidden-behavior pin needs contract
    authority.
 5. **No suites for test tools.** Mocks and simulators are proven by the lanes
@@ -554,7 +553,7 @@ follows [review and handoff](agent-workflow.md#review-handoff); historical
 green runs are not current evidence.
 
 <a id="executable-specs"></a>
-### E. Executable specs (#1211)
+### E. Executable specs
 
 `tests/specs/` holds explicit-state models of hidden state machines, checked
 exhaustively and against real-code traces; its `__init__.py` owns the practice. A change
@@ -579,11 +578,11 @@ releases continue to use their own bundled scripts.
 | OpenObserve backend | `test_openobserve_backend_contract`: image, probes, ports, resource limits, volume mounts, storage and egress policy; identity checks in `test_openshift_identities.py` |
 | ServiceMonitor parity | `test_servicemonitor_contract`: selector, HTTP port/path, interval, timeout and disabled state |
 | Ingest and maintenance parity | `test_ingest_job_contract_normal`, `test_ingest_job_contract_maintenance_with_tricky_revision`: complete typed environment, writer key, resources, read-only corpus, scratch, exact argument arrays and per-leg Secret references |
-| Feedback service (#804) | `test_helm_chart_contracts.py::test_feedback_*`: default-off byte identity, exact pod env/command/probes/resources, kept claim, agent-only policy semantics, monitor, schema and NetworkPolicy refusals; the hardening and read-only-roots tests cover every workload kind including the StatefulSet. Operator path: `test_map_values.py`, `test_airgap_validate_sh.py`, `test_airgap_deploy_sh.py` (next ordinary deploy, disable then re-enable, protected Route, rollout and image identity), `test_check_pod_images.py` |
-| Feedback export/import (#805) | `test_feedback_exchange.py`: records via the real service; byte-identical export-import-export and sha256; next ordinary operations and purge after import; conflict refusal leaves the target unchanged, `--keep-existing`, rating newest-wins/tie; tamper matrix with no sentinel text in output; 0600/`O_EXCL`/git/tty refusals; `mode=ro` URI, failing writes, an unblocked concurrent writer, store released before output and a truncating purge afterwards; `import` refused while a subprocess holds the store |
-| Feedback report (#805) | `test_feedback_report.py`: hand-keyed counts from a generated export; a sentinel in every text field and in a non-allow-listed telemetry key never reaches md/json/stdout; determinism and 0600; closed vocabularies pinned to their owners, capped identity labels; empty/unrated/stale/queue bound; the import tamper codes; input/output path refusals (permissions, `O_EXCL`, symlink, git work tree); stdin subprocess. Task: `test_taskfile_contracts.py::test_feedback_report_task_*` |
-| z/OS FTP bridge and the docs Pipe's audit-tag inputs (#1294 PR 3) | `test_helm_chart_contracts.py` `test_zos_*`: default-off identity, exact workload, Secret references, kubelet expansion of the allowlist, the bridge policy, Open WebUI's `RAG_ZOS_AUDIT_*`, the ADR-0012 refusals. Operator path: `test_map_values.py` `test_zos_*` (with the mapper-to-helm-to-bridge round trip and the rule pins against `mcp/bridge.py`), `test_airgap_operator_config.py`, `test_airgap_validate_sh.py`, `test_airgap_deploy_sh.py`, `test_check_pod_images.py`. Kind: `test_openwebui_acceptance.py` zos-read phase ([lane](openwebui-dev.md#zos-read-lane)) |
-| Splunk gateway and Open WebUI team-tool registration (#1077) | `test_helm_chart_contracts.py` `test_team_tools_*`, `test_splunk_gateway_*`, `test_open_webui_*`, `test_oidc_mode_*`, `test_tool_server_*`, `test_the_shipped_example_configuration_fits_the_chart`: default-off identity, exact workload, Secret references, the bearer key's kubelet expansion into `TOOL_SERVER_CONNECTIONS`, grants, policies, refusals. Operator path: `test_map_values.py`, `test_airgap_operator_config.py`, `test_airgap_validate_sh.py`, `test_airgap_deploy_sh.py`, `test_check_pod_images.py` |
+| Feedback service | `test_helm_chart_contracts.py::test_feedback_*`: default-off byte identity, exact pod env/command/probes/resources, kept claim, agent-only policy semantics, monitor, schema and NetworkPolicy refusals; the hardening and read-only-roots tests cover every workload kind including the StatefulSet. Operator path: `test_map_values.py`, `test_airgap_validate_sh.py`, `test_airgap_deploy_sh.py` (next ordinary deploy, disable then re-enable, protected Route, rollout and image identity), `test_check_pod_images.py` |
+| Feedback export/import | `test_feedback_exchange.py`: records via the real service; byte-identical export-import-export and sha256; next ordinary operations and purge after import; conflict refusal leaves the target unchanged, `--keep-existing`, rating newest-wins/tie; tamper matrix with no sentinel text in output; 0600/`O_EXCL`/git/tty refusals; `mode=ro` URI, failing writes, an unblocked concurrent writer, store released before output and a truncating purge afterwards; `import` refused while a subprocess holds the store |
+| Feedback report | `test_feedback_report.py`: hand-keyed counts from a generated export; a sentinel in every text field and in a non-allow-listed telemetry key never reaches md/json/stdout; determinism and 0600; closed vocabularies pinned to their owners, capped identity labels; empty/unrated/stale/queue bound; the import tamper codes; input/output path refusals (permissions, `O_EXCL`, symlink, git work tree); stdin subprocess. Task: `test_taskfile_contracts.py::test_feedback_report_task_*` |
+| z/OS FTP bridge and the docs Pipe's audit-tag inputs | `test_helm_chart_contracts.py` `test_zos_*`: default-off identity, exact workload, Secret references, kubelet expansion of the allowlist, the bridge policy, Open WebUI's `RAG_ZOS_AUDIT_*`, the ADR-0012 refusals. Operator path: `test_map_values.py` `test_zos_*` (with the mapper-to-helm-to-bridge round trip and the rule pins against `mcp/bridge.py`), `test_airgap_operator_config.py`, `test_airgap_validate_sh.py`, `test_airgap_deploy_sh.py`, `test_check_pod_images.py`. Kind: `test_openwebui_acceptance.py` zos-read phase ([lane](openwebui-dev.md#zos-read-lane)) |
+| Splunk gateway and Open WebUI team-tool registration | `test_helm_chart_contracts.py` `test_team_tools_*`, `test_splunk_gateway_*`, `test_open_webui_*`, `test_oidc_mode_*`, `test_tool_server_*`, `test_the_shipped_example_configuration_fits_the_chart`: default-off identity, exact workload, Secret references, the bearer key's kubelet expansion into `TOOL_SERVER_CONNECTIONS`, grants, policies, refusals. Operator path: `test_map_values.py`, `test_airgap_operator_config.py`, `test_airgap_validate_sh.py`, `test_airgap_deploy_sh.py`, `test_check_pod_images.py` |
 | Schema, no hooks/Qdrant ownership, numeric SHA, retained PVC, positive operator ranges | Retained chart contract tests; source/template inventory assertions accompany successful real renders |
 | Four deploy overlay-source pins (Qdrant key, revision token, gateway comment block, endpoint-order token) | Rendered chart contracts and launcher's mutation/refusal/round-trip tests; token spellings and comment layout have no runtime contract |
 | Three ingest overlay-source pins (Qdrant key, policy placeholders, gateway comment block) | Explicit Job contracts and `test_airgap_ingest_sh.py` policy, key-refusal and model/key rendering cases |
@@ -596,7 +595,7 @@ scripts separately exercise live adoption, upgrade/failure/rollback, readiness
 and retained storage. Render tests cannot establish OpenShift admission or
 internal GitLab/Quay/site qualification; missing runs stay explicit in PR evidence.
 
-### Critical historical hazard sensitivity (#482 V2)
+### Critical historical hazard sensitivity
 
 `tests/hazards/critical.json` maps ten existing historical regressions to concrete
 wrong implementations: omitted vector projection, append-only same-ID fake
@@ -606,7 +605,7 @@ using a later non-user turn, dropping an explicit operator false, and executing
 a new bundle through an old workspace. The same-ID mutation changes the faithful
 boundary fake, preserving the independent lifecycle assertions. The other
 mutations change source only inside the isolated copy. Exact-reference and
-revocation cases remain owned by #405 until their product contract is implemented.
+revocation cases stay out of the catalogue until their product contract is implemented.
 
 After explicit environment/tool preparation, run:
 
@@ -639,7 +638,7 @@ install dependencies, launch services or rewrite expected results.
 The output directory must be new. It contains the candidate SHA, runner/catalogue
 hashes, expected tests/assertions, exit codes, observed classification, XML and
 logs. `--hazard ID` supports focused diagnosis but marks the report as a partial
-catalogue; it cannot prove the complete V2 gate. Every selected hazard must be
+catalogue; it cannot prove the complete catalogue gate. Every selected hazard must be
 killed by its intended assertion. A surviving non-equivalent mutation blocks
 that claim; fix the owning regression or implementation in its existing suite
 instead of weakening the catalogue. An interrupted/incomplete report is not a
@@ -653,7 +652,7 @@ real collection that the four shards are disjoint and complete and load only
 GitHub's producer plugins. Its probe names a module installed in the
 interpreter's site-packages and reports any other module under the checkout by
 path, so the proof holds with a worktree's own `.venv` and still reports a
-plugin that loads only from the checkout (#1388). It runs the sim tier against the mirrored Qdrant
+plugin that loads only from the checkout. It runs the sim tier against the mirrored Qdrant
 service. Every shard and sim reject skipped and xfailed tests
 through their JUnit report, and sim omits only `tests/test_qdrant_auth.py` and
 `tests/test_openwebui_proxy_nginx.py`, which need a local Docker daemon. The
@@ -666,13 +665,13 @@ request and tag pipelines run every lane; branch pipelines run the lanes the
 
 The GitHub `hazards` job and offline GitLab `hazards` job run the full catalogue
 and retain its synthetic evidence. The scheduled acceptance consumer requires it
-when selected; #411 owns maintainer enforcement.
+when selected.
 
 <a id="native-ci-execution-evidence"></a>
 ## Native CI execution evidence
 
 PR CI runs on the merge ref, not the PR head. GitHub builds that ref on the
-base tip it last merged, which can differ from the payload's `base.sha` (#1118).
+base tip it last merged, which can differ from the payload's `base.sha`.
 `ci_evidence.py` `identity()` requires two parents with the event head second,
 else it fails with `checkout does not bind the event head`. It records the first
 parent as `base_sha` and the payload base as `event_base_sha`. Acceptance alone
@@ -687,7 +686,7 @@ native receipt regression cases. It exercises real temporary Git merge histories
 child processes, and independently specified native API records and ZIP bytes. It rejects wrong producer/run/attempt/candidate identities, empty, skipped or
 xfail test reports, changed raw results, unsafe ZIP entries, and incomplete
 pagination. These local cases establish parser and attribution behavior, not a deployed
-acceptance check, human review, or merge-rule enforcement; #411's real PR trials do.
+acceptance check, human review, or merge-rule enforcement; real PR trials do.
 
 The consumer cases also execute file pagination with both rename paths. Legacy
 review-parser tests retain optional diagnostic compatibility; native technical
@@ -728,7 +727,7 @@ to merge.
 
 
 <a id="unit-coverage"></a>
-### Required unit collection and shard union (#482 R488-1)
+### Required unit collection and shard union
 
 Native unit receipts use `ci_evidence.py` with the `unit` job's shard flags, not an arbitrary
 pytest command. `unit_evidence.run_shard` starts an independent collect-only

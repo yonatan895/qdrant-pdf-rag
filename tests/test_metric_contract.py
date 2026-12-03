@@ -1,11 +1,9 @@
-"""Metric/trace contract pins for docs/metric-contract.md (#529 OBS-3 slice).
+"""Metric contract pins for docs/metric-contract.md.
 
-The contract map was captured from the live dev stack; these tests pin its
-source-of-truth side in CI so a silent instrument rename, unit change, label
-addition, or bucket edit fails here before the shipped PromQL in
-observability/queries/request-investigation.promql goes stale. Jaeger
-lookups cannot execute in CI (no Jaeger); live execution is recorded in
-the contract doc.
+A silent instrument rename, unit change, label addition or bucket edit fails
+here before the shipped PromQL in
+observability/queries/request-investigation.promql goes stale. Jaeger lookups
+cannot run in CI; the contract doc records their live execution.
 """
 
 import re

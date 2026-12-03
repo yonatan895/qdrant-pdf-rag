@@ -1,4 +1,4 @@
-# Artifact tasks — issue #402 increment B1.
+# Artifact tasks.
 #
 # Preparation/freshness belongs to dependency_lock.py and fetch_bm25_weights.py.
 # Task transports inputs; owners verify content and publish completion records.

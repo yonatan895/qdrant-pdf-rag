@@ -1,4 +1,4 @@
-"""Open WebUI rating Action (#1255): thumbs up/down on a Rosetta answer, stored
+"""Open WebUI rating Action: thumbs up/down on a Rosetta answer, stored
 only by the agent's feedback store (ADR-0005), never in Open WebUI's database.
 
 The Action runs inside Open WebUI, so these tests drive it through the

@@ -1,5 +1,5 @@
-"""Exact-evidence service (issue #405 E1): references, read-only exact reads,
-and source listing from the publish-time catalog (issue #828).
+"""Exact-evidence service: references, read-only exact reads, and source
+listing from the publish-time catalog.
 
 One shared, async, LLM-free use case that HTTP (`GET /v1/evidence/{reference}`,
 references on `POST /v1/search` hits) and the downstream knowledge MCP adapter
@@ -19,11 +19,11 @@ from another build.
 What it does not do (see the contract's status table): the full `e1.` profile
 needs a byte-to-page location map the ingest path does not retain, so this
 profile reports the stored chunk page span only; and a build that data
-disposal has tombstoned (`retiring` or `retired`, issue #1373) is
-"unavailable" like an unknown build, never a distinct "retired" outcome.
+disposal has tombstoned (`retiring` or `retired`) is "unavailable" like
+an unknown build, never a distinct "retired" outcome.
 
-Source listing (#828) reads only the pinned build's catalog entries
-(`ingest/catalog.py`, #827) from its control collection: one filtered,
+Source listing reads only the pinned build's catalog entries
+(`ingest/catalog.py`) from its control collection: one filtered,
 projected `scroll` per page, never chunk text or the data collection.
 
 Read-only by construction: the service touches only `get_aliases`,
@@ -104,7 +104,7 @@ PUBLIC_FAILURES: dict[FailureKind, tuple[int, str, str]] = {
     "upstream": (502, "upstream_error", "evidence read failed"),
 }
 
-# The source listing's own table (#828): same shape, listing wording. A cursor
+# The source listing's own table: same shape, listing wording. A cursor
 # for an unknown or no-longer-retained build is 404; missing catalog,
 # redirected controls or a malformed visible entry is 503 (same code).
 SOURCES_PUBLIC_FAILURES: dict[FailureKind, tuple[int, str, str]] = {
@@ -121,7 +121,7 @@ SOURCES_CURSOR_PREFIX = "ls1."
 _CURSOR_BYTES = 16 + 16
 _CURSOR_LEN = len(SOURCES_CURSOR_PREFIX) + (_CURSOR_BYTES * 4 + 2) // 3
 SOURCES_LIMIT_MAX = 200
-# Bounds (#828 D4): catalog records examined per request, and serialized
+# Bounds: catalog records examined per request, and serialized
 # entries per page (the first entry is always included).
 SOURCES_SCAN_CAP = 200
 SOURCES_PAGE_BYTES = 256 * 1024
@@ -137,14 +137,11 @@ class EvidenceFailure(Exception):
         self.reason = reason
 
 
-# ---------------------------------------------------------------- access port
-
-
 @dataclass(frozen=True)
 class TrustedCaller:
     """Caller identity established by the approved ingress, never by request
     fields, filters or session ids. `principal=None` is the shared-corpus
-    caller of a deployment whose ingress authenticates upstream (#373)."""
+    caller of a deployment whose ingress authenticates upstream."""
 
     principal: str | None = None
 
@@ -181,19 +178,17 @@ class EvidenceAccess(Protocol):
 
 
 class SharedCorpusAccess:
-    """Today's deployment mode: any caller that reached the API may read the
-    shared corpus. It is explicit here so the service never has an implicit
-    allow-all; per-source entitlement is #373 and replaces this object, not the
-    service. Evidence is never cached, so there is no cached permission."""
+    """Shared-corpus mode: any caller that reached the API may read the corpus.
+
+    Explicit so the service never has an implicit allow-all; per-source
+    entitlement would replace this object, not the service. Evidence is never
+    cached, so there is no cached permission."""
 
     async def authorize(self, caller: TrustedCaller, scope: EvidenceScope) -> AccessGrant | None:
         return AccessGrant(policy_version="shared-corpus")
 
     async def current_version(self) -> str:
         return "shared-corpus"
-
-
-# ------------------------------------------------------------ envelope / ref
 
 
 @dataclass(frozen=True)
@@ -302,7 +297,7 @@ def parse_sources_cursor(token: object) -> tuple[str, str]:
 class SourceEntry:
     """One published source revision of the pinned build (catalog entry).
     Pages are one-based physical, like exact reads; labels are printed
-    labels, None where no honest label exists (#271)."""
+    labels, None where no honest label exists."""
 
     source_revision: str
     source_sha256: str
@@ -500,9 +495,6 @@ def build_evidence(binding: BuildBinding, chunk_id: str, payload: Mapping[str, A
     )
 
 
-# --------------------------------------------------------------------- service
-
-
 def _control_of(physical: str) -> str:
     return physical + "__completions"
 
@@ -517,15 +509,13 @@ class EvidenceService:
         self._settings = settings
         self._access = access
 
-    # -- storage reads (each is a real await boundary on the async client)
-
     async def _aliases(self) -> dict[str, str]:
         listing = await self._client.get_aliases()
         return {a.alias_name: a.collection_name for a in listing.aliases}
 
     async def _binding(self, physical: str) -> tuple[BuildBinding, bool] | None:
         """The build binding and whether its receipt binds a source catalog
-        (build schema 3, #827); `decode_build_binding` validates both."""
+        (build schema 3); `decode_build_binding` validates both."""
         control = _control_of(physical)
         if not await self._client.collection_exists(control):
             return None
@@ -542,8 +532,6 @@ class EvidenceService:
         except (ValueError, TypeError) as exc:
             raise EvidenceFailure("corrupt", "control_binding") from exc
 
-    # -- minting (search side)
-
     async def mint_references(
         self, generation: ServingGeneration, chunk_ids: Sequence[str]
     ) -> dict[str, str]:
@@ -554,9 +542,9 @@ class EvidenceService:
         request. An exact read re-resolves the build through its immutable
         aliases, so a build retired after validation is refused there, never
         read from a successor. Empty when the generation is not servable, has
-        no build binding, or binds
-        another logical corpus. A chunk whose stored payload cannot form a
-        complete envelope is skipped, never given a partial reference."""
+        no build binding, or binds another logical corpus. A chunk whose
+        stored payload cannot form a complete envelope is skipped, never given
+        a partial reference."""
         ids = list(dict.fromkeys(chunk_ids))
         binding = generation.binding
         if (
@@ -576,8 +564,6 @@ class EvidenceService:
             except (EvidenceFailure, ValueError):
                 log.warning("evidence reference not minted: reason=payload_incomplete")
         return minted
-
-    # -- exact read
 
     async def read_evidence(
         self,
@@ -636,8 +622,6 @@ class EvidenceService:
         if await self._current_version() != grant.policy_version:
             await self._authorize(caller, scope)
         return evidence
-
-    # -- source listing (#828)
 
     async def list_sources(
         self,
@@ -774,21 +758,19 @@ class EvidenceService:
         return binding, physical
 
     async def _refuse_tombstoned(self, control: str, build_id: str, logical: str) -> None:
-        """Refuse a build that data disposal has tombstoned (issue #1373).
+        """Refuse a build that data disposal has tombstoned.
 
         The tombstone is written into the build's control collection before
         anything is deleted, while both immutable aliases still resolve, and
         it is never removed. This check is what
         `build.READERS_REFUSE_TOMBSTONED_BUILDS` asserts: a `retiring` or
-        `retired` build is the unavailable outcome (maintainer decision
-        2026-11-26: 404, no distinct retired code). A point at the tombstone
-        id that is not this build's valid tombstone is storage damage, and
-        refuses as well."""
+        `retired` build is the unavailable outcome (404, no distinct retired
+        code). A point at the tombstone id that is not this build's valid
+        tombstone is storage damage, and refuses as well."""
         if not await self._client.collection_exists(control):
             # The alias listing has just resolved the control alias to this
             # collection: an answer that it does not exist is missing controls,
-            # never "no tombstone" (review of #1398). No documented procedure
-            # leaves a build alias on a missing control collection.
+            # never "no tombstone".
             raise EvidenceFailure("corrupt", "control_missing")
         records = await self._client.retrieve(
             control, ids=[tombstone_point_id(control)], with_payload=True,

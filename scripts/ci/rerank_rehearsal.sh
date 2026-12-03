@@ -1,5 +1,5 @@
 #!/bin/sh
-# Configured rerank leg THROUGH real LiteLLM from the application pod (issue #815).
+# Configured rerank leg THROUGH real LiteLLM from the application pod.
 # The agent was deployed with RERANK_ENABLED=true, the stand-in gateway route and
 # the minted per-leg rerank-api-key Secret entry. Proves wiring, refusal, order,
 # fallback, the causal gateway call count and fail-closed behavior; it says
