@@ -19,8 +19,10 @@ Ingest run ``R`` (``run_ingest._run_publish_locked`` -> ``_run_impl``):
             resumes the recorded staging or clones live (data, and live's
             markers, which name live: ``anc`` here).
   plan      ``_plan``: ``load_inventory`` (latest record per path), the
-            lineage map ``lineage_by_path`` (``source_rev`` of the latest
-            record, whatever its status), ``should_skip`` plus
+            lineage map ``lineage_by_path`` (``inventory.refresh_lineage``:
+            the latest record's ``source_rev``, whatever its status, plus
+            every revision a complete record of the path stamped,
+            ``complete_revision_history``), ``should_skip`` plus
             ``record.source_rev``, then the bound skip (``find_completion``
             for this staging + ``verify_doc``/``verify_doc_points``) or the
             carry (``carry_marker`` + ``verify_marker``; only while
@@ -57,7 +59,7 @@ the previous build by hand.
 Ledger status vocabulary (``InventoryRecord.status``) and who reads it:
 ``VOCABULARY`` below. Every consumer that decides "complete" accepts exactly
 ``upserted`` and ``skipped`` (``dry`` only in a dry run); the lineage map
-reads every status. The model's planner, worker loop, coverage and residue
+reads the latest record whatever its status, plus the complete history. The model's planner, worker loop, coverage and residue
 decisions read that table.
 
 Abstractions (what the model cannot express)
@@ -71,10 +73,9 @@ Abstractions (what the model cannot express)
   its own configuration), and two progress directories for one alias are
   excluded only by operator discipline (``publish_lock_path``). Coexisting
   same-doc_id siblings, duplicate elections and lineage across two paths
-  (sibling sweeps, orphan markers) are not modelled. Nor is another
-  document's own stuck state: a changed other document whose failure record
-  erases its lineage keeps the shared build refused, which the abstract
-  other actor cannot express (conformance pins it as a disagreement);
+  (sibling sweeps, orphan markers, ``refresh_lineage``'s cross-path guard)
+  are not modelled, nor is another document's own stuck state: the abstract
+  other actor never blocks the shared build;
 - the code refuses a changed corpus while a build is recorded, until the
   operator removes its sidecar (publish.py ``resolve_publish_staging``);
   the model edits only with no build recorded, so that refusal is no state,
@@ -101,9 +102,8 @@ Abstractions (what the model cannot express)
   residue audit and the source catalog's revision-to-marker match);
 - the cutover is one step (no swap/sidecar crash windows, no live-moved
   refusal: corpus edits and hand moves happen only with no build recorded);
-- ``State.recorded`` is a history variable: the ledger's older complete
-  lines, which ``load_inventory`` discards and no modelled action reads;
-  only the lineage probes in the test file read it;
+- ``State.recorded`` is the ledger's complete history of the path (older
+  lines ``load_inventory`` discards); the planner's lineage reads it;
 - retirement (``--retire-doc``, ``commit_retired_inventory``) is not
   modelled; its vocabulary rows are checked against the code.
 
@@ -135,7 +135,8 @@ VOCABULARY: dict[str, tuple[str, frozenset[str]]] = {
     "residue": ("publish.audit_unmarked_residue valid_pairs", COMPLETE),
     "approvals": ("publish._inventory_approvals (--retire-doc authority)", COMPLETE),
     "retire_commit": ("publish.commit_retired_inventory", COMPLETE),
-    "lineage": ("run_ingest._plan lineage_by_path (source_rev of the latest record)", frozenset(STATUSES)),
+    "lineage": ("run_ingest._plan lineage_by_path (latest record's source_rev, plus the complete history)",
+                frozenset(STATUSES)),
 }
 
 
@@ -158,7 +159,7 @@ class Rec(NamedTuple):
 
 class Run(NamedTuple):
     pc: str
-    lineage: tuple[int, ...] = ()  # the revisions lineage names (code: at most one)
+    lineage: tuple[int, ...] = ()  # the revisions lineage names
     outcome: str | None = None  # skip | carry | upserted | skipped | error | empty
     stamped: int | None = None  # source_rev of the record the worker returns
     dels: tuple[int, ...] = ()
@@ -242,12 +243,13 @@ def _should_skip(cfg: Config, rec: Rec | None, r: int) -> bool:
 
 
 def lineage(s: State) -> tuple[int, ...]:
-    """``lineage_by_path``: the source_rev of the path's latest record,
-    whatever its status (None for a parse-stage failure)."""
+    """``lineage_by_path`` (``refresh_lineage``): the source_rev of the
+    path's latest record, whatever its status (none for a parse-stage
+    failure), plus every revision a complete record of the path stamped."""
     rec = s.ledger
-    if rec is None or rec.status not in VOCABULARY["lineage"][1] or rec.stamped is None:
-        return ()
-    return (rec.stamped,)
+    latest = {rec.stamped} if rec is not None and rec.status in VOCABULARY["lineage"][1] \
+        and rec.stamped is not None else set()
+    return tuple(sorted(s.recorded | latest))
 
 
 def _refresh_deletes(cfg: Config, s: State, b: Build, r: int, lineage: tuple[int, ...]) -> tuple[int, ...]:
@@ -544,10 +546,6 @@ WITNESSES = {
     "dry-record": lambda s: s.ledger is not None and s.ledger.status == "dry",
 }
 
-# On main the refresh lineage is the latest ledger record's source_rev,
-# whatever its status: a failed, empty, dry or rolled-back record of a
-# changed document drops the old revision from lineage.
-_LINEAGE = "lineage read from the latest record of any status"
 
 CONFIGS = {
     # Edits, reverts and changes elsewhere; a crash after every step.
@@ -557,17 +555,16 @@ CONFIGS = {
                               "cutover-after-edit")),
     # A reissue prints a new form number: lineage crosses doc_ids.
     "reissue": Config("reissue", max_revs=3, reissue=True, witnesses=("reissue-replaced", "cutover-after-edit")),
-    # Worker and storage faults and another failing document. Expected on
-    # main: the failure record of a changed document replaces the lineage
-    # the next run needs (a parse failure stamps no source_rev; a storage
-    # failure before the lineage delete stamps the new one), so the old
-    # revision stays as a committed sibling and coverage refuses every rerun.
+    # Worker and storage faults and another failing document. The failure
+    # record of a changed document names the new revision or none; the
+    # complete history keeps the old one in lineage, so the next run
+    # replaces it.
     "faults": Config("faults", parse_faults=True, store_faults=("u0", "u1", "u2", "u3", "u4", "u5"),
-                     other_failures=True, abandon=True, expected=(("NextIngestCutsOver", _LINEAGE),),
+                     other_failures=True, abandon=True,
                      witnesses=("error-record", "error-record-without-revision", "resume-after-other-failure",
                                 "planner-skip", "upserted")),
-    # A zero-chunk revision, then an edit that fixes it: the same violation.
-    "empty": Config("empty", max_revs=3, empty_revs=True, abandon=True, expected=(("NextIngestCutsOver", _LINEAGE),),
+    # A zero-chunk revision, then an edit that fixes it.
+    "empty": Config("empty", max_revs=3, empty_revs=True, abandon=True,
                     witnesses=("empty-record", "lineage-replaced")),
     # An operator loses the progress file; marker invalidation may fail.
     # NextIngestCutsOver does not apply: a lineage-less run adds revisions,
@@ -576,14 +573,14 @@ CONFIGS = {
                           skip=frozenset({"NextIngestCutsOver"}),
                           witnesses=("lost-ledger-refresh", "residue-swept", "error-record")),
     # A hand rollback of the alias, then the ordinary ingest of the current
-    # corpus: the record names a revision the new build lacks, so the served
-    # one is never replaced. The same violation.
-    "rollback": Config("rollback", rollback=True, expected=(("NextIngestCutsOver", _LINEAGE),),
+    # corpus: the latest record names a revision the new build lacks; the
+    # history names the served one, which the refresh replaces.
+    "rollback": Config("rollback", rollback=True,
                        witnesses=("rolled-back",)),
     # A dry run with the same progress file between an edit and the real run
-    # (no lock, no fault): its ``dry`` record names the new revision. The
-    # same violation; kept out of the flag configurations.
-    "dry": Config("dry", max_revs=3, max_epoch=1, dry_runs=True, expected=(("NextIngestCutsOver", _LINEAGE),),
+    # (no lock, no fault): its ``dry`` record names the new revision; the
+    # history still names the old one. Kept out of the flag configurations.
+    "dry": Config("dry", max_revs=3, max_epoch=1, dry_runs=True,
                   witnesses=("dry-record", "carry", "upserted")),
 }
 
