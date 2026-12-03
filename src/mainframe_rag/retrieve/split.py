@@ -1,9 +1,9 @@
-"""Deterministic multi-path query splitting (issue #214).
+"""Deterministic multi-path query splitting.
 
-Single home for comparative / diagnostic decomposition (one rule per concept).
-No LLM, no network, no model to vendor. Splitting never alters filters,
-identifiers, or the returned query_kind on the operator's original query —
-sub-queries feed the embed + prefetch legs only.
+Single home for comparative / diagnostic decomposition. No LLM, no network.
+Splitting never alters filters, identifiers, or the returned query_kind on
+the operator's original query: sub-queries feed the embed + prefetch legs
+only.
 
 Firing rules (in order, first match wins):
 
@@ -20,7 +20,7 @@ Firing rules (in order, first match wins):
   tokens plus a compare word — bare ``or``/``and`` in diagnostics must not
   shred the query). Slash pairs (``A/B``) deliberately do NOT split: the
   slash is ambiguous (``DSALIMIT/EDSALIMIT: which values`` means joint
-  "both", not "versus") and measured negative on holdout. First marker
+  "both", not "versus") and measured negative. First marker
   only: three-entity queries still cap at two retrievals. Sub-queries are
   built by *removal* (original minus the marker minus the other entity),
   so shared context is verbatim, never reconstructed.
@@ -301,7 +301,7 @@ def _mirrored_context_spans(
     profiles vs z/OS ACF2 dataset profiles`` and ``SMF type 30 vs SMF type 70
     records`` pair an entity with its own qualifiers on both sides. The
     adjacent-pair heuristic cuts these unevenly and leaves the other entity in
-    a leg (issue #1025). Take the largest window of ``n`` words ending at the
+    a leg. Take the largest window of ``n`` words ending at the
     marker and the ``n`` words after it that share a prefix and/or a suffix
     yet differ somewhere: each window is one side's whole phrase, so removal
     yields one phrase plus the verbatim shared context. When no window
@@ -309,7 +309,7 @@ def _mirrored_context_spans(
     right entity, ``RACF group profiles`` vs ``ACF2 rule sets``), the left
     phrase starts at the entity before its span and the right phrase takes the
     same number of words. Returns None when the shape does not apply, leaving
-    the adjacent-pair spans (and the pinned WLM shared-prefix behavior) alone.
+    the adjacent-pair spans (and the WLM shared-prefix shape) alone.
     """
     if left_ent is None or right_ent is None:
         return None
@@ -412,9 +412,8 @@ def _identifier_spans(query: str) -> list[tuple[int, int]]:
             spans.append((m.start(), m.end()))
     # Also catch lowercase-typed codes: parse_query unions the uppercased
     # copy, so match those spans too (word-char class is case-stable).
-    # Members likewise via the query-side pattern: a lowercase-typed
-    # member (issue #133) strips at the same span its folded form
-    # filters on.
+    # Members likewise via the query-side pattern, so a lowercase-typed
+    # member strips at the same span its folded form filters on.
     for rx in (DOCNO_RE, MSG_RE):
         for m in rx.finditer(query.upper()):
             spans.append((m.start(), m.end()))
@@ -444,18 +443,17 @@ def split_query(
     diagnostic_enabled: bool,
 ) -> tuple[list[str], str]:
     """Decompose into 1–2 retrieval paths. Gated entirely by flags +
-    query shape; trap and bypass rules live here so both twins inherit
-    them from one call (one rule per concept)."""
+    query shape; trap and bypass rules live here so every caller inherits
+    them."""
     if not query or not query.strip():
         return ([query], "single")
     if screen_query(query) == "trap":
         return ([query], "single")
     identifiers = parse_query(query)
     # Exact anchors (doc numbers, message ids) keep the single exact-code
-    # path: the cross-encoder/rerank lesson (#117) applies — splitting an
-    # exact-code comparison shreds the anchor. Member mentions alone do
-    # not block: they are filter context shared verbatim by both legs
-    # (filters always come from the original query), not the anchor.
+    # path: splitting an exact-code comparison shreds the anchor. Member
+    # mentions alone do not block: they are filter context shared verbatim
+    # by both legs (filters always come from the original query).
     if comparative_enabled and not (identifiers.doc_ids or identifiers.message_ids):
         subs = _comparative_paths(query)
         if subs:

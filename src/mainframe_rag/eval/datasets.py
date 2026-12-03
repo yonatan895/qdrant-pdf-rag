@@ -1,4 +1,4 @@
-"""Dataset identity, loading, venue and pinned-set access (issue #508 C2).
+"""Dataset identity, loading, venue and pinned-set access.
 
 Canonical owner for ``eval_retrieval.GoldenEntry``, golden loaders,
 ``venue.py`` rules and mode-keyed baseline selection. Protected holdout
@@ -11,13 +11,10 @@ entry points resolve them identically from the workspace root supplied by
 CLI composition; the package never guesses a parent count via
 ``Path(__file__).parents[N]``.
 
-Holdout identity is filename-based (resolved name included) so the frozen
-holdout stays protected across source/installed entry points and
-symlink/path aliases. This is fail-closed hardening versus the old
-absolute ``REPO/evals/holdout.jsonl`` comparison: a copy or symlink alias
-named ``holdout.jsonl`` (or resolving to one) is still the frozen holdout
-and still requires ``VENUE=rc``. Ordinary ``golden.jsonl`` paths are
-unaffected.
+Holdout identity is filename-based (literal or resolved name), so a copy or
+symlink alias named ``holdout.jsonl`` (or resolving to one) is still the
+frozen holdout and still requires ``VENUE=rc``, from source and installed
+entry points alike.
 """
 
 from __future__ import annotations
@@ -45,7 +42,7 @@ QUERY_CLASSES = (
     "table",
 )
 
-# Status vocabulary for generated passage-level gold rows (#1317).
+# Status vocabulary for generated passage-level gold rows.
 # "candidate" and "rejected" are refused by every golden reader;
 # "adjudicated" (individually reviewed and accepted) and "spot_checked"
 # (batch passed a human spot-check threshold) may be loaded for private evals,
@@ -76,7 +73,7 @@ class GoldenEntry(BaseModel):
     id: str | None = None
     source: str | None = None
     note: str | None = None
-    # Passage-level gold fields (#1317 PR 2): optional, backward compatible.
+    # Passage-level gold fields (optional).
     # gold_chunk_ids[0] is the source chunk; gold_chunk_ids[1:] are section siblings.
     gold_chunk_ids: list[str] = Field(default_factory=list)
     gold_chunk_ids_truncated: bool = False
@@ -123,12 +120,12 @@ class GoldenEntry(BaseModel):
 
 
 def is_generated_source(value: object) -> bool:
-    """True for the ``generated`` source marker in any case or surrounding space (#1317)."""
+    """True for the ``generated`` source marker in any case or surrounding space."""
     return isinstance(value, str) and value.strip().casefold() == "generated"
 
 
 def has_generated_entries(entries: Sequence[GoldenEntry]) -> bool:
-    """True when any entry carries source ``generated``, in any case (#1317)."""
+    """True when any entry carries source ``generated``, in any case."""
     return any(is_generated_source(entry.source) for entry in entries)
 
 
@@ -280,7 +277,7 @@ def _parse_json_object(line: str) -> dict[str, Any] | None:
 
 
 def is_candidate_record(line: str) -> bool:
-    """Content identity of a generated gold candidate (issue #1317): a JSON
+    """Content identity of a generated gold candidate: a JSON
     object whose ``status`` is ``"candidate"``. The status alone decides,
     whatever the file is called and whichever other fields the row keeps."""
     if '"candidate"' not in line and "\\u" not in line and "\\U" not in line:
@@ -379,7 +376,7 @@ def refusal_for_golden_text(text: str) -> str | None:
 
 def _refuse_candidate_rows(text: str) -> None:
     """Refuse a dataset holding any candidate, rejected, or review record
-    (#806/#1317: a row needs human adjudication before it enters an eval set).
+    (a row needs human adjudication before it enters an eval set).
     Every golden reader calls this on the content it acquired, before parsing
     or scoring a row."""
     refusal = refusal_for_golden_text(text)
@@ -514,8 +511,8 @@ def resolve_harness_golden_paths(
     """L1 harness defaults for the caller's normalized Settings mode.
 
     The synthetic/hash venue uses dev golden only, even under RC. The
-    vLLM venue uses the existing venue-controlled set. Explicit selections
-    retain the ordinary holdout authorization rule. Other evaluators keep
+    vLLM venue uses the venue-controlled set. Explicit selections keep
+    the ordinary holdout authorization rule. Other evaluators keep
     their own defaults through ``resolve_golden_paths``.
     """
     if not explicit and embed_mode != "vllm":
@@ -530,7 +527,7 @@ def read_golden_bytes(path: Path | str) -> bytes:
     single SHA256 record identifies the target basename, either alone or
     with the historical ``evals/`` prefix; it never redirects the read.
     The pin travels with the approved dataset, including installed usage.
-    Ordinary dev datasets retain their existing unpinned read semantics.
+    Ordinary dev datasets are read unpinned.
     Returns the exact file bytes, so a dataset identity hashes the same
     bytes its pin (or an independent `sha256sum`) names.
     """
@@ -559,13 +556,12 @@ def read_golden_bytes(path: Path | str) -> bytes:
         data = target.read_bytes()
         if hashlib.sha256(data).hexdigest() != match[1].lower():
             raise DatasetPinError("frozen holdout sha256 mismatch")
-        # Validate the text encoding here, as the old text reader did, so an
-        # invalid protected dataset still fails as DatasetPinError rather than
-        # raising a decode error later. The bytes remain the identity source.
+        # Decode here so an invalid protected dataset fails as DatasetPinError,
+        # not as a later decode error. The bytes remain the identity source.
         text = data.decode("utf-8")
     except (OSError, UnicodeError, ValueError) as exc:
         raise DatasetPinError("frozen holdout or its sha256 pin is unavailable or invalid") from exc
-    # After the venue and pin checks, so their order and messages are unchanged.
+    # After the venue and pin checks, so their refusals take precedence.
     _refuse_candidate_rows(text)
     return data
 
@@ -576,8 +572,8 @@ def read_golden_text(path: Path | str) -> str:
 
 
 def read_dev_only_bytes(path: Path | str) -> bytes:
-    """A dev-only dataset with no holdout route (the fixed-history sessions,
-    issue #1191): the frozen holdout and the release set are refused by name
+    """A dev-only dataset with no holdout route (the fixed-history sessions):
+    the frozen holdout and the release set are refused by name
     before any read, at every venue, and by content after it."""
     if _is_holdout(path) or _is_release_set(path):
         raise DatasetError(

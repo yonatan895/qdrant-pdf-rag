@@ -1,26 +1,23 @@
-"""Follow-up turns for the two-turn evals (issue #1268): the one owner of the
+"""Follow-up turns for the two-turn evals: the one owner of the
 follow-up questions, and the chat history the Open WebUI Pipe would send.
 
 Follow-ups
-    One question per golden query class, read by both the condense
-    retrieval A/B (`eval.chat`) and the two-turn site answer eval
-    (`eval.answers --turns 2`). Each refers back to the opener without
-    naming its identifier: `condense_query` bypasses the rewrite when the
-    latest turn carries a message id, member name or abend code, so a
-    follow-up that names one measures nothing (a test pins this with the
-    agent's own predicates).
+    One question per golden query class, read by the condense retrieval A/B
+    (`eval.chat`) and the two-turn site answer eval (`eval.answers --turns 2`).
+    None names the opener's identifier: `condense_query` bypasses the rewrite
+    when the latest turn carries a message id, member name or abend code, so
+    such a follow-up would measure nothing (a test pins this with the agent's
+    own predicates).
 
 History
     The second turn's body is what the Pipe would send after Open WebUI kept
-    the first answer. The Pipe is loaded from the evaluator's own checkout
-    (integrations/openwebui/docs_pipe.py) and run on the recorded first-turn
-    frames, so the stored assistant text is the Pipe's own output, not a
-    copy of its filter: model prose without the model's own citations
-    section, followed by the agent's validated `**Citations:**` list (the
-    Pipe keeps that list in the content; its source events go to the
-    emitter, not the message). The second-turn request is the Pipe's
-    `build_request` and `fit_request` over [question, kept answer,
-    follow-up].
+    the first answer. The Pipe from the evaluator's checkout
+    (integrations/openwebui/docs_pipe.py) runs on the recorded first-turn
+    frames, so the kept assistant text is the Pipe's own output: model prose
+    without its own citations section, then the agent's validated
+    `**Citations:**` list (source events go to the emitter, not the message).
+    The second-turn request is the Pipe's `build_request` and `fit_request`
+    over [question, kept answer, follow-up].
 
 Follow-up kinds (`eval.answers --follow-up`)
     `anaphoric` is the class follow-up above (refers back, needs new
@@ -31,12 +28,12 @@ Follow-up kinds (`eval.answers --follow-up`)
 
 History as the agent sees it
     The agent strips each prior message, drops a pasted excerpts block and
-    cuts what is left to `chat_max_prior_turn_chars`, keeping the head
+    keeps the head up to `chat_max_prior_turn_chars`
     (`agent.answer.build_chat_messages`). The evaluator cannot read the
-    deployed value, so the cap is the operator's declaration
-    (`--prior-cap`); `history_view`, `history_exposure` and `gold_positions`
-    apply it to the assistant message of the fitted request, the history as
-    sent. A test pins `history_view` to the agent's own prompt builder."""
+    deployed value, so the cap is the operator's declaration (`--prior-cap`);
+    `history_view`, `history_exposure` and `gold_positions` apply it to the
+    assistant message of the fitted request. A test pins `history_view` to
+    the agent's own prompt builder."""
 
 from __future__ import annotations
 
@@ -248,7 +245,7 @@ class SessionError(ValueError):
 
 
 def parse_sessions(raw: bytes) -> list[dict[str, Any]]:
-    """Fixed-history sessions (issue #1191, graded follow-up rows): one JSON
+    """Fixed-history sessions (graded follow-up rows): one JSON
     object per line with `id`, `query_class`, `expected_behavior`, optional
     `expected_doc_ids` and judge fields, and `turns`: user and assistant turns
     alternating, first and last a user turn, every content non-blank. The

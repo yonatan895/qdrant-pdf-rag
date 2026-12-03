@@ -13,7 +13,7 @@ is never read, and the only strings that reach the output are those labels. The 
 are the 12-hex request ids of `bad` ratings (the trace join key, ADR-0005).
 
 This is a monitoring view, not an evaluation: feedback rows have seen system
-output, so no figure here is a pass rate, a gate or a release input (#806 D6).
+output, so no figure here is a pass rate, a gate or a release input.
 Output is deterministic for a given file except the two flags that compare the
 export (and the oldest queue entry) with the clock at run time.
 """
@@ -53,7 +53,7 @@ COMPLEXITIES = ("simple", "complex")
 FINISH_REASONS = ("stop", "length", "content_filter", "tool_calls", "function_call")
 # Identity labels (release, rules version) are not a vocabulary: accept only
 # 6-40 lowercase hex characters, keep the most frequent few, bucket the rest.
-# Model names are deliberately not reported (the approved proposal lists none).
+# Model names are deliberately not reported.
 _HEX_RE = re.compile(r"[0-9a-f]{6,40}")
 _UNKNOWN = "\0unknown"
 _NUMERIC_KEYS = ("elapsed_ms", "ttft_ms", "prompt_tokens", "completion_tokens", "total_tokens")

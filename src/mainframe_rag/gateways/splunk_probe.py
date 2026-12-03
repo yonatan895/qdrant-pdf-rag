@@ -1,37 +1,29 @@
-"""Read-only Splunk site probe for the Splunk gateway (#1077, ADR-0015).
+"""Read-only Splunk site probe for the Splunk gateway (ADR-0015).
 
-`python -m mainframe_rag.gateways.splunk --site-probe [--receipt FILE]` runs in the
-gateway pod with the gateway's own configuration and client (`build_gateway`,
-the POST-only `SplunkMcpClient`, `tool_check`, `compose_spl`) and answers the
-items the Splunk documentation leaves open. It prints two things:
+`python -m mainframe_rag.gateways.splunk --site-probe [--receipt FILE]` runs in
+the gateway pod with the gateway's own configuration and client and answers
+what the Splunk documentation leaves open. It prints:
 
 - a text-free receipt (`mainframe_rag.probe_receipt`), one JSON line per check:
-  - `splunk.initialize`: the negotiated protocol version, whether a session id
-    was issued and whether initialize was answered as JSON or an event stream;
-  - `splunk.startup_check`: the gateway's start-up verdict (the run-query tool
-    and its arguments);
-  - `splunk.macros`: the start-up macro check (ADR-0015 D9): counts in the
-    receipt; per allowlisted macro, readable or not, the verdict code and the
-    nesting depth on the site-private line, never a definition;
+  - `splunk.initialize`: negotiated protocol, whether a session id was
+    issued, and whether initialize was answered as JSON or an event stream;
+  - `splunk.startup_check`: the gateway's start-up verdict on the run-query tool;
+  - `splunk.macros`: the start-up macro check, as counts;
   - `splunk.result_shape`: whether `| makeresults count=1` returns rows where
-    `result_source` and `result_path` look, and whether the tool answered as
-    JSON or an event stream;
-  - `splunk.comment`: the same search with the TD5 comment, against that control;
+    `result_source` and `result_path` look, and the answer kind;
+  - `splunk.comment`: the same search with the attribution comment;
   - `splunk.search_prefix`: one count over the first allowed index with and
-    without a leading `search` keyword, so the site learns whether the tool adds
-    its own;
-  - `splunk.composed_search`: a search composed exactly as a tool call composes
-    one (index clause, time bounds, `| head 1`, comment as configured);
-- one line `{"probe": "splunk", "site_private_detail": {...}}` after the receipt: the
-  server's name and version, the listed tool names, the run-query tool's
-  input (and output) schema, and the key and JSON-type shape of the
-  makeresults result. It holds no result value, row or token, but the schema
-  is the server's own text and may carry site names in enums or defaults:
-  keep it at the site.
+    without a leading `search`, so the site learns whether the tool adds one;
+  - `splunk.composed_search`: a search composed exactly as a tool call does;
+- then one line `{"probe": "splunk", "site_private_detail": {...}}`: server name
+  and version, tool names, the run-query and macro tools' schemas, per-macro
+  verdicts (never a definition) and the key/type shape of the makeresults
+  result. No result value, row or token, but schemas are the server's text and
+  may name site things: keep it at the site.
 
 The receipt never holds a value, index name, query or token. An unexpected
-exception ends the run with the receipt still whole (the unfinished checks
-`inconclusive probe_error`, exit 3).
+exception leaves the receipt whole (unfinished checks `inconclusive
+probe_error`, exit 3).
 """
 
 from __future__ import annotations

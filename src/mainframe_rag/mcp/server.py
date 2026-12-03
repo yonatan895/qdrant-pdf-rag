@@ -1,33 +1,31 @@
 """MCP framing for the FTP bridge: JSON-RPC dispatch, tool schemas, transports.
 
-Supported methods: `initialize`, `notifications/initialized` (no reply),
-`ping`, `tools/list`, `tools/call`. Anything else is -32601. Tool input
-failures are -32602; tool *execution* failures ride the MCP `isError`
-result shape (bridge.py), never protocol errors.
+Methods: `initialize`, `notifications/initialized` (no reply), `ping`,
+`tools/list`, `tools/call`; anything else is -32601. Tool input failures
+are -32602; tool execution failures are MCP `isError` results (bridge.py),
+never protocol errors.
 
-Transports: newline-delimited JSON-RPC on stdio (logs go to stderr only),
-and unary JSON-RPC POSTs at `/mcp` over HTTP (plain JSON replies are
-spec-legal for non-streaming tools). Blocking FTP I/O in HTTP mode is
-offloaded via `asyncio.to_thread` (#1302) so slow FTP calls never stall
-uvicorn's event loop.
+Transports: newline-delimited JSON-RPC on stdio (logs to stderr only) and
+unary JSON-RPC POSTs at `/mcp` over HTTP (plain JSON replies are
+spec-legal for non-streaming tools). HTTP mode runs the blocking FTP I/O in
+`asyncio.to_thread` so slow FTP calls never stall the event loop.
 
 Security controls (ADR-0012):
-- `tools/list` and `tools/call` expose only `config.enabled_tools` (D7).
+- `tools/list` and `tools/call` expose only `config.enabled_tools`.
 - Pre-connect policy validation rejects off-allowlist targets before any FTP
-  connection is opened (D2).
+  connection opens.
 - `LogonBreaker` bounds FTP logons under concurrency: at most `threshold`
   failing logons in flight, and after an FTP 530 trip no logon reaches the
-  server until cooldown elapses or an operator resets it via
-  `POST /admin/reset-logon-breaker` (D9). Reads are not serialized.
-- Optional/required bearer-secret caller authentication on HTTP endpoints
-  (except `/healthz`), matching the feedback service pattern (D4 point 2).
+  server until cooldown elapses or `POST /admin/reset-logon-breaker` resets
+  it. Reads are not serialized.
+- Bearer-secret caller authentication on HTTP endpoints when configured
+  (the CLI requires it for live HTTP), except `GET /healthz`.
 
-Tracing: the HTTP transport joins the caller's trace (W3C traceparent
-extracted per request, `tools.call` span as its child); stdio carries no
-headers, so stdio-served calls are trace-discontinuous by construction
-(new roots, never joined). Tracing is default-off and fail-open exactly
-like the agent: no endpoint means no-op spans, a dead collector means
-log-and-drop, and telemetry never gates serving.
+Tracing: HTTP joins the caller's trace (W3C traceparent per request,
+`tools.call` span as its child); stdio carries no headers, so its calls
+start new roots. Tracing is default-off and fail-open: no endpoint means
+no-op spans, a dead collector means log-and-drop, and telemetry never gates
+serving.
 """
 
 from __future__ import annotations
@@ -138,7 +136,7 @@ def _run_tool(
         return policy_error
 
     # Only session setup (connect + logon) holds a breaker slot; the read
-    # below runs outside it, so concurrent reads stay concurrent (D9).
+    # below runs outside it, so concurrent reads stay concurrent.
     try:
         if breaker is None:
             ftp = connect(config)
@@ -170,8 +168,8 @@ def _run_tool(
     raise KeyError(name)
 
 
-# Closed four-tool registry (ADR-0003); active tools are filtered by
-# `config.enabled_tools` (ADR-0012 D7).
+# Closed four-tool registry; `config.enabled_tools` selects the active ones
+# (ADR-0012 D7).
 TOOL_SCHEMAS: dict[str, dict] = {
     "dataset_read": {
         "description": "Read an allowlisted z/OS sequential dataset or PDS member "
@@ -372,11 +370,11 @@ def create_app(
 ) -> FastAPI:
     """Streamable-HTTP transport: unary JSON-RPC POSTs at /mcp.
 
-    - Offloads synchronous `handle_request` (blocking ftplib I/O) to a worker
-      thread via `asyncio.to_thread` (#1302).
-    - Enforces constant-time bearer caller authentication when `auth_token` is
-      configured (ADR-0012 D4 point 2), keeping `GET /healthz` open for probes.
-    - Exposes `POST /admin/reset-logon-breaker` (bearer-protected) for D9.
+    - Runs synchronous `handle_request` (blocking ftplib I/O) in a worker
+      thread.
+    - With `auth_token`, enforces constant-time bearer authentication on
+      every path except `GET /healthz` (open for probes).
+    - `POST /admin/reset-logon-breaker` resets the logon breaker.
     - Lifespan owns the tracer; W3C parents are extracted per request.
     """
     expected_auth: bytes | None = None

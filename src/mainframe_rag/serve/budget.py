@@ -1,21 +1,19 @@
-"""Portable vLLM serving budgets (serving-budget track, PR-A).
+"""Portable vLLM serving budgets.
 
 Sizes per-server vLLM launch arguments (gpu-memory-utilization, max-model-len,
 runner/convert, eager vs compiled) from DECLARED model facts plus generic
 rules — the same resolve path for a local 8GB card and the air-gapped
-OpenShift hosts. Nothing is probed: VRAM totals and model facts are inputs,
-so every path is hermetic and unit-testable with no GPU, no network, and no
-model files.
+OpenShift hosts. Nothing is probed: VRAM totals and model facts are inputs.
 
 Semantics: footprints are conservative UPPER bounds (weights + KV pool at the
 full window + engine margin), calibrated against the 8GB co-residency soak
-(PR #100 artifact: 6977 MiB measured peak). The arithmetic proves fit on
-paper; per-profile soak runs (PR-D load tier) prove it empirically. When the
-two disagree, the soak wins and the declared table gets re-calibrated.
+(6977 MiB measured peak). The arithmetic proves fit on paper; soak runs prove
+it empirically. When the two disagree, the soak wins and the declared table
+gets re-calibrated.
 
-This module never deploys anything: this repo does not install or operate
-vLLM (platform team's job). PR-B wires `resolve` into scripts/run_local_vllm.sh;
-the OPENSHIFT_PROD profile emits sizing REQUIREMENTS for handoff, not deployments.
+This module never deploys anything (the platform team operates vLLM).
+scripts/run_local_vllm.sh consumes `resolve`; the OPENSHIFT_PROD profile
+emits sizing REQUIREMENTS for handoff, not deployments.
 """
 
 from __future__ import annotations
@@ -80,8 +78,8 @@ class ModelSpec(BaseModel):
     # (2 x layers x kv_heads x head_dim x dtype_bytes); 0 for pooling models,
     # which hold no KV cache.
     kv_bytes_per_token: float = Field(ge=0.0)
-    # Required --max-model-len. Never silently shrunk by resolve (issue #99
-    # review rule): to change a window, change the declared spec.
+    # Required --max-model-len. Never silently shrunk by resolve: to change a
+    # window, change the declared spec.
     context_need: int = Field(gt=0, le=131072)
     max_num_seqs: int = Field(default=1, ge=1)
     # Optional override for the compiled-generate workspace margin (default:
@@ -93,7 +91,7 @@ class ModelSpec(BaseModel):
     compiled_margin_mib: float | None = Field(default=None, ge=0.0)
     # vLLM prefix caching (KV reuse across shared prompt prefixes). A launch
     # flag like runner/convert/eager, not sizing: off unless the profile
-    # enables it; issue #80 measures the hit rate before enabling anywhere.
+    # enables it.
     prefix_cache: bool = False
     # Opt-in experiment controls; existing profiles retain their declared facts.
     enforce_eager: bool = False
@@ -105,7 +103,7 @@ class ModelSpec(BaseModel):
     gpu_memory_utilization: float | None = Field(default=None, gt=0.0, le=MAX_UTIL)
     # Host-RAM cap (MiB) for the LOCAL launcher's container (`--memory`), not
     # a GPU number and not used by resolve's fit arithmetic. Measured steady
-    # RSS + startup peak + 15% (issue #580); None means no declared cap
+    # RSS + startup peak + 15%; None means no declared cap
     # (platform-owned profiles), so the launcher then requires HOST_MEM_MB.
     host_mem_mb: int | None = Field(default=None, gt=0)
 
@@ -209,7 +207,7 @@ class DeploymentPlan(BaseModel):
 
 def _compiled_margin(spec: ModelSpec) -> float:
     """Per-model override when declared (measured basis only), else the
-    floor+fraction formula. One helper so the two use sites cannot diverge."""
+    floor+fraction formula."""
     if spec.compiled_margin_mib is not None:
         return spec.compiled_margin_mib
     return max(COMPILED_MARGIN_FLOOR_MIB, COMPILED_MARGIN_WEIGHT_FRACTION * spec.weight_mib)
@@ -251,7 +249,7 @@ def resolve(profile: ProfileBundle) -> DeploymentPlan:
         notes: list[str] = []
         if spec.runner == "pooling":
             # No decode phase: torch.compile + CUDA-graph workspace is pure
-            # overhead on single-shot prefill (issue #99 embed branch).
+            # overhead on single-shot prefill.
             eager = True
             margin = POOLING_EAGER_MARGIN_MIB
             batched: int | None = spec.context_need

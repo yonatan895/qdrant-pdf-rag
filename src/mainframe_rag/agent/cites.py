@@ -4,7 +4,7 @@ The agent must emit citations as:
     SA22-7592-05 z/OS MVS Initialization and Tuning Reference, IEASYSxx > LFAREA, p. 1-17
 (doc number, title, heading path, page). The page is the printed page label,
 or `PDF n` / `PDF n–m` physical pages when printed labels cannot locate the
-chunk (issue #271); both share the `, p. <page>` tail. LLM output is filtered
+chunk; both share the `, p. <page>` tail. LLM output is filtered
 to citations that match the format AND appear in the retrieved hit set.
 
 The doc identifier is the IBM doc number when ingest found one, otherwise
@@ -19,18 +19,17 @@ from __future__ import annotations
 import re
 from collections.abc import Set as AbstractSet
 
-# docno, title, heading path, page (printed label or `PDF n[–m]`, issue #271)
+# docno, title, heading path, page (printed label or `PDF n[–m]`)
 CITATION_LINE_RE = re.compile(
     r"^\s*(?P<doc_id>[A-Z]{2,4}\d{2}-\d{4}(?:-\d{2})?)\s+(?P<title>.+?),\s+"
     r"(?P<heading>.+?),\s+p\.\s+(?P<page>.+?)\s*$"
 )
 
-# Horizontal whitespace only (`[^\S\r\n]`): with `\s*` around a MULTILINE `^`
-# the scan was polynomial in the number of newlines (a 2 KB reply of "\n" cost
-# 12 s, #1010). Every alternative is confined to one line, so the search is
+# Horizontal whitespace only (`[^\S\r\n]`): `\s*` around a MULTILINE `^`
+# makes the scan polynomial in the number of newlines (ReDoS on a reply of
+# newlines). Every alternative is confined to one line, so the search is
 # linear; the optional `#` run is one group so two whitespace stars are never
-# adjacent (they backtracked quadratically on space floods). A header on a later
-# line still matches at that line's own `^`.
+# adjacent (they backtrack quadratically on space floods).
 CITATIONS_HEADER_RE = re.compile(
     r"^[^\S\r\n]*(?:#{1,6}[^\S\r\n]*)?[*_`]*Citations?[*_`]*:[*_`]*[^\S\r\n]*$",
     re.IGNORECASE | re.MULTILINE,
@@ -43,14 +42,13 @@ _CITATION_ALIAS_HEADER_RE = re.compile(
 # List markers as a discrete prefix (bullet/space or number + [.)] + space),
 # never a greedy char-set lstrip: "- **cite**" must strip only "- " so the
 # enclosing markup peels as whole pairs afterwards. Prose like "3.5 inches"
-# survives untouched. The "))(" paren form and the bullet set are a deliberate
-# extension of the pre-PR-C list parser.
+# survives untouched.
 _MARKER_RE = re.compile(r"^(?:[-*•]\s+|\d+[.)]\s+|\[\d+\]:?\s*)+")
 
 # Enclosing markup peeled pairwise (with repetition, so **x** and __x__
 # resolve cleanly): bold, italic/underscore, inline code, quotes.
 _WRAP_CHARS = "`\"'*_"
-# Curly quotes wrap as open/close pairs (#877), unlike the symmetric chars.
+# Curly quotes wrap as open/close pairs, unlike the symmetric chars.
 _WRAP_PAIRS = {"\u201c": "\u201d", "\u2018": "\u2019"}
 
 # Pasted heading-path fragments: the model sometimes copies excerpt
@@ -64,8 +62,7 @@ _DOCNO_LED_RE = re.compile(r"^[A-Z]{2,4}\d{2}-\d{4}(?:-\d{2})?\s+\S")
 
 # A generic filename-stem identity (`tss-messages`, `evil_messages.v2`) that was
 # NOT supplied: one token joined by -, _ or . followed by the citation tail.
-# Prose does not start with such a token followed by `title, heading, p. <page>`
-# (#997).
+# Prose does not start with such a token followed by `title, heading, p. <page>`.
 _GENERIC_STEM_LED_RE = re.compile(r"^[A-Za-z0-9]+(?:[-_.][A-Za-z0-9]+)+\s+")
 
 # CITATION_LINE_RE after its doc id: title, heading path, page.
@@ -101,15 +98,15 @@ def _is_docno_led_fragment(candidate: str, doc_ids: AbstractSet[str]) -> bool:
 
 
 def normalize_citation_line(line: str) -> str:
-    """One normalizer for both citation paths (the Citations: list parser and
+    """Peel wrappers off a line to the bare citation candidate.
+
+    One normalizer for both citation paths (the Citations: list parser and
     the answer-body scanner) so a wrapped fabricated cite can never be clean
-    in one path and leaked by the other. Supported wrappers, each peeled
-    cleanly to the bare citation: list markers (bullet or number + [.)]),
-    blockquote '>', enclosing pairs (** __ * ` " ' and curly quotes), angle brackets <...>,
-    markdown links [x](url), and parentheses. Only CITATION_LINE_RE matches
-    act, and the body scanner keeps the original line in the output."""
+    in one path and leaked by the other. Peels list markers, blockquote '>',
+    enclosing pairs (** __ * ` " ' and curly quotes), angle brackets,
+    markdown links [x](url) and parentheses."""
     candidate = line.strip()
-    # Peel to a fixed point (#876): a fixed depth let a 7-deep wrapped cite
+    # Peel to a fixed point: a fixed depth would let a deeply wrapped cite
     # escape. Every pass that changes the line removes characters, so the
     # line's length bounds the loop.
     for _ in range(len(candidate) + 1):
@@ -265,11 +262,10 @@ def split_unauthorized_citations(
 def strip_unauthorized_citations(
     text: str, allowed: AbstractSet[str], doc_ids: AbstractSet[str] = frozenset()
 ) -> str:
-    """Remove citation-shaped lines from the answer body that are not in the
-    retrieved hit set. The trailing Citations: list is validated separately;
-    this closes the same hole for a fabricated cite quoted mid-answer —
-    including wrapped forms (markup, blockquote, quotes) via the shared
-    normalizer."""
+    """Remove standalone citation-shaped lines not in the retrieved hit set.
+
+    Covers a fabricated cite quoted in the answer body, wrapped or not; the
+    trailing Citations: list is validated separately."""
     return split_unauthorized_citations(text, allowed, doc_ids)[0]
 
 

@@ -10,13 +10,12 @@ from typing import Any
 from mainframe_rag.eval.statistics import ci95_paired, ci_excludes_zero
 
 PRIMARY_METRICS = ("recall@5", "mrr")
-# Per-class regression metrics. recall@1 (#837) is compared only where the
+# Per-class regression metrics. recall@1 is compared only where the
 # baseline records it; it is deliberately not a paired-CI primary metric.
 CLASS_REGRESSION_METRICS = ("recall@1", "recall@5", "mrr")
 DEFAULT_CLASS_FLOOR = 0.05
 
 
-# --------------------------------------------------------------- gate verdict
 def gate_verdict(
     candidate: dict[str, Any],
     baseline: dict[str, Any] | None,

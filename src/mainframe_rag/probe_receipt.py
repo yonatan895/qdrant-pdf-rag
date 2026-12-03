@@ -1,4 +1,4 @@
-"""Text-free receipts for the read-only site probes (#1343).
+"""Text-free receipts for the read-only site probes.
 
 A probe (the z/OS bridge's `--site-probe`, the GitLab gateway's
 `--site-probe`, `sign_vault.py vault-probe`) records one JSON line per

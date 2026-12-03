@@ -1,4 +1,4 @@
-"""`python -m mainframe_rag.ops` entry point (issue #172)."""
+"""`python -m mainframe_rag.ops` entry point."""
 
 from mainframe_rag.ops.cli import main
 

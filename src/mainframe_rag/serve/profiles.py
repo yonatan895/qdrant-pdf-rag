@@ -1,13 +1,13 @@
-"""Declared serving profiles (serving-budget track, PR-A).
+"""Declared serving profiles.
 
 The declared table: every number here is an input to the generic rules in
 budget.py, validated empirically, never probed at resolve time.
 
-LOCAL_RT_8GB reproduces today's run_local_vllm.sh operating points
-(reasoning 0.65 / embed 0.33, embed pooling + eager) within calibration
-slack; tests/test_budget.py pins the relationship. Weight and KV figures are
+LOCAL_RT_8GB matches run_local_vllm.sh's operating points (reasoning 0.65 /
+embed 0.33, embed pooling + eager) within calibration slack;
+tests/test_budget.py pins the relationship. Weight and KV figures are
 conservative estimates — replace with measured arch facts / nvidia-smi deltas
-when available; the soak backstop (PR-D load tier) catches drift.
+when available.
 
 OPENSHIFT_PROD is sizing REQUIREMENTS for the platform team (this repo never
 deploys vLLM): gemma-4-31B reasoning plus bigger embedding and ranking
@@ -21,8 +21,8 @@ from mainframe_rag.serve.budget import HostSpec, ModelSpec, ProfileBundle
 
 # Qwen3-Embedding-0.6B: 0.6B params in bf16 ~= 1150 MiB resident. Pooling
 # runner holds no KV cache (kv 0); the 4096 window is pinned by
-# tests/test_embed_budget.py (issue #99 sweep measured 2043 worst-case
-# tokens, rejecting a 2048 window).
+# tests/test_embed_budget.py (measured worst case 2043 tokens; a 2048 window
+# was rejected).
 QWEN3_EMBED_06B = ModelSpec(
     model_id="Qwen/Qwen3-Embedding-0.6B",
     role="embed",
@@ -34,7 +34,7 @@ QWEN3_EMBED_06B = ModelSpec(
     max_num_seqs=1,
     # Host memory: 3221 MiB unreclaimable (cgroup anon + shmem + kernel) on
     # vLLM v0.28.0 after load and one 4096-token request (2026-11-22), + 15%.
-    # The old 2600 (issue #580, 2.0 GB steady) was OOM-killed while loading.
+    # A 2600 cap was OOM-killed while loading.
     host_mem_mb=3700,
 )
 
@@ -42,10 +42,9 @@ QWEN3_EMBED_06B = ModelSpec(
 # bound). KV figure is a representative 4B-class GQA shape
 # (2 x 24 layers x 8 kv_heads x 128 dim x 2 B); replace with measured arch
 # facts. Single-query local dev, hence max_num_seqs=1 (matches the launcher).
-# prefix_cache is pinned ON (issue #80): vLLM v0.28.0 already caches by
-# default (live :8000 showed hits with no flag in args), so the explicit
-# flag documents effective state and guards against an upstream default
-# flip — it changes no code path. Measured hit rate lives in the #80 PR.
+# prefix_cache is pinned ON: vLLM v0.28.0 already caches by default, so the
+# explicit flag documents effective state and guards against an upstream
+# default flip — it changes no code path.
 GEMMA4_E4B_QAT = ModelSpec(
     model_id="google/gemma-4-E4B-it-qat-mobile-ct",
     role="reasoning",
@@ -56,8 +55,8 @@ GEMMA4_E4B_QAT = ModelSpec(
     max_num_seqs=1,
     prefix_cache=True,
     # UNMEASURED estimate for the 4B QAT model: the 0.5B server measured
-    # 3.8 GB host RSS (issue #580); add the ~1.7 GB weight difference and
-    # 15%. Issue #580 asks for a re-measure; replace this with the result.
+    # 3.8 GB host RSS; add the ~1.7 GB weight difference and 15%. Replace with
+    # a measurement.
     host_mem_mb=6400,
 )
 
@@ -90,8 +89,8 @@ QWEN2_5_05B = ModelSpec(
     context_need=4096,
     max_num_seqs=4,
     compiled_margin_mib=500.0,
-    # Host RSS: 3.8 GB measured, OOM-killed under a 3 GB cap (issue #580);
-    # +15% for the startup peak.
+    # Host RSS: 3.8 GB measured, OOM-killed under a 3 GB cap; +15% for the
+    # startup peak.
     host_mem_mb=4500,
 )
 
@@ -139,7 +138,7 @@ BGE_RERANKER_V2_M3 = ModelSpec(
 
 # Local launcher copy: carries the host-RAM cap without touching the
 # OPENSHIFT_PROD sizing. Host RSS: 4.1 GB steady, startup peak above 3.5 GB
-# (OOM-killed under a 3.5 GB cap; issue #580); +15% over the steady figure.
+# (OOM-killed under a 3.5 GB cap); +15% over the steady figure.
 BGE_RERANKER_LOCAL = BGE_RERANKER_V2_M3.model_copy(update={"host_mem_mb": 4700})
 
 OPENSHIFT_PROD = ProfileBundle(

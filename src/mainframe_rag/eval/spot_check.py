@@ -1,9 +1,9 @@
-"""Human spot-check and adjudication workflow for generated gold candidates (#1317, PR 2).
+"""Human spot-check and adjudication workflow for generated gold candidates.
 
-Bridges ``eval.gold_candidates`` (PR 1, unadjudicated candidates refused by
-every golden reader) and private passage-level evaluation sets without ever
-violating #806 (human review before any row enters an eval set) or #1317's
-privacy and baseline boundaries:
+Bridges ``eval.gold_candidates`` (unadjudicated candidates refused by
+every golden reader) and private passage-level evaluation sets: no row enters
+an eval set without human review, and the candidates' privacy and baseline
+boundaries hold:
 
 - ``export``: draw a deterministic sample stratified across query classes and
   lexical-overlap bands, bound to the candidate file's exact ``rows_sha256``,
@@ -20,7 +20,7 @@ privacy and baseline boundaries:
   fewer rows than the minimum sample is ``too_small`` and can never pass.
 - ``promote``: write a private eval JSONL + manifest (mode 0600, outside git)
   ONLY when the spot-check report passes. Default ``--mode adjudicated``
-  (#806) emits only individually reviewed-and-accepted rows
+  emits only individually reviewed-and-accepted rows
   (``status: "adjudicated"``); explicit ``--mode spot-checked`` emits
   accepted rows as ``"adjudicated"``, excludes all rejected rows, and marks
   remaining unreviewed batch rows ``"spot_checked"`` with batch provenance
@@ -157,7 +157,6 @@ def _sha256_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-# --------------------------------------------------------------- path guards
 def refuse_protected_input(path: Path) -> None:
     """Refuse holdout/release_set inputs regardless of VENUE."""
     try:
@@ -237,7 +236,6 @@ def _write_private(path: Path, data: bytes) -> None:
         raise Refused("output") from None
 
 
-# ------------------------------------------------------ loading & validation
 def load_candidates(path: Path) -> tuple[list[dict[str, Any]], str]:
     """Read and validate a candidate JSONL file once; return ``(rows, sha256)``."""
     refuse_protected_input(path)
@@ -392,7 +390,6 @@ def serialize_review(header: dict[str, Any], items: Sequence[dict[str, Any]]) ->
     ).encode("utf-8")
 
 
-# --------------------------------------------------------------- core steps
 def stratified_spot_sample(
     rows: Sequence[dict[str, Any]], *, sample: int, seed: int
 ) -> list[dict[str, Any]]:
@@ -712,7 +709,6 @@ def build_promoted_rows(
     return promoted, report
 
 
-# ----------------------------------------------------------------------- CLI
 def _positive_int(raw: str) -> int:
     value = int(raw)
     if value < 1:

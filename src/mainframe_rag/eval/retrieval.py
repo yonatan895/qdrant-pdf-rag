@@ -1,9 +1,8 @@
-"""Retrieval scoring and L1 aggregation (issue #508 C2).
+"""Retrieval scoring and L1 aggregation.
 
 Canonical owner for the retrieval-eval machinery (same ``retrieve_search``,
 same golden schema, same must_not sibling allowance) plus the harness L1
-metric set. The retrieval CLI and promotion harness consume this shared
-scoring/aggregation owner: no metric, default, gate or label change.
+metric set, shared by the retrieval CLI and the promotion harness.
 
 Per-class/trap/paired-query semantics stay explicit; there is exactly one
 relevance implementation (``is_relevant_hit``), one sibling allowance
@@ -40,16 +39,15 @@ MUST_NOT_WINDOW = 5  # must_not violations are gated inside the top-5
 
 L1_LIMIT = 8  # recall@8 headroom; matches the answer path's retrieval depth
 # Reported per class, overall and per query. The promotion gate reads only
-# its own metrics (eval.promotion); recall@1 is reported here (#837) and
+# its own metrics (eval.promotion); recall@1 is reported here and
 # gates only once a recorded baseline carries it.
 L1_KEYS = ("recall@1", "recall@5", "recall@8", "mrr", "ndcg@8")
 
-# Passage-level gold constants (#1317 PR 2).
 # Lexical overlap bands stratify results because passage-written questions
 # favour the lexical leg (docs/eval.md section 7.1).
 OVERLAP_BAND_BOUNDS: tuple[float, float] = (0.3, 0.6)
 OVERLAP_BANDS: tuple[str, ...] = ("low", "medium", "high")
-# #1310 retrieval-miss attribution buckets: exact source hit, sibling in final
+# Retrieval-miss attribution buckets: exact source hit, sibling in final
 # hits (a), source in prefetch pool below the cut (b), source absent from
 # pool (c), or unclassifiable (no gold_chunk_ids or abstain row).
 ATTRIBUTION_BUCKETS: tuple[str, ...] = ("hit", "a", "b", "c", "unclassifiable")
@@ -200,7 +198,7 @@ def attribute_entry(
     pool_ids: set[str],
     entry: GoldenEntry,
 ) -> dict[str, Any]:
-    """Text-free #1310 attribution for one row at a given cut:
+    """Text-free retrieval-miss attribution for one row at a given cut:
 
     - ``hit``: source chunk (``gold_chunk_ids[0]``) is in ``hits``
     - ``a``: source chunk missed ``hits``, but a section sibling is in ``hits``
@@ -256,7 +254,7 @@ def summarize_attribution(
     failures: int = 0,
     unmatched: int = 0,
 ) -> dict[str, Any]:
-    """Aggregate text-free #1310 attribution rows for one cut."""
+    """Aggregate text-free retrieval-miss attribution rows for one cut."""
     def bucket_counts(sub: list[dict[str, Any]]) -> dict[str, int]:
         counts = {b: sum(1 for r in sub if r["bucket"] == b) for b in ATTRIBUTION_BUCKETS}
         counts["a_also_in_pool"] = sum(
@@ -320,15 +318,10 @@ def is_relevant_hit(hit_doc_id: str, hit_heading: str, entry: GoldenEntry) -> bo
 def must_not_violations(hits: list[SearchHit], entry: GoldenEntry) -> list[dict]:  # type: ignore[valid-type]
     """Collect must_not violations inside the top-5 window.
 
-    Sibling-precision allowance (same rule as the corpus builder's trap
-    assertion): a chunk that carries a bait message id ALONGSIDE the query's
-    own id is one page documenting adjacent messages (e.g. IOS207I and
-    IOS208I share a page in both editions of System Messages Vol 8) — not a
-    wrong-sibling answer. Only sibling-only chunks violate. Without this,
-    the chunk-level gate is stricter than the trap's documented intent and
-    every adjacent-message page in a multi-edition corpus trips it. Shared
-    by the retrieval eval and the harness L1 so the allowance cannot
-    diverge between the two gates."""
+    Applies the sibling-precision allowance (``is_sibling_exception``, the
+    corpus builder's trap rule); without it every adjacent-message page in a
+    multi-edition corpus trips the gate. Shared by the retrieval eval and the
+    harness L1 so the allowance cannot diverge between the two gates."""
     query_ids = set(find_message_ids(entry.query))
     violations: list[dict] = []
     for rank, hit in enumerate(hits[:MUST_NOT_WINDOW], 1):
@@ -400,9 +393,8 @@ def score_entry(hits: list[SearchHit], entry: GoldenEntry) -> dict:  # type: ign
     Abstain entries produce no recall/MRR keys (excluded from the
     denominators) and record their top scores for calibration. must_not
     violations are collected inside the MUST_NOT_WINDOW window for both
-    doc IDs and message-ID payloads, with the sibling-precision allowance:
-    a chunk co-carrying the query's own message id is the same documented
-    page, never a wrong-sibling answer. expected_page feeds the page_hit@5
+    doc IDs and message-ID payloads, with the sibling-precision allowance.
+    expected_page feeds the page_hit@5
     diagnostic (doc-restricted; never a hard gate)."""
     expected = set(entry.expected_doc_ids)
     abstain = entry.expected_behavior == "abstain"
@@ -542,10 +534,7 @@ EVAL_GATED_METRICS = {
 
 # Absolute floors, independent of the recorded baseline: identifier and
 # message-ID lookups are safety-critical, so 1.0 means 1.0 (AGENTS.md).
-# The 1.0 floor encodes the synthetic venue's saturation; a real-corpus
-# baseline (venue.RC_ONLY_COLLECTIONS) is itself below 1.0 by construction,
-# so there the same dotted metrics gate as "no drop vs the recorded value"
-# (issue #286) — an always-red gate would mask the real signal.
+# The 1.0 floor applies to the synthetic venue only (``_absolute_floors_apply``).
 EVAL_ABSOLUTE_GATED_METRICS = {
     "identifier.recall@1": 1.0,
     "classes.message_id.recall@1": 1.0,
@@ -560,12 +549,13 @@ EVAL_ZERO_GATED_METRICS = (
 
 
 def _absolute_floors_apply(baseline: dict) -> bool:
-    """Strict 1.0 floors apply to the synthetic instrument only (issue #286).
+    """Strict 1.0 floors apply to the synthetic instrument only.
 
-    The real-corpus holdout baseline records identifier recall below 1.0
-    (real manuals, real queries); applying the saturated floor there made
-    every gated holdout run red at its own baseline. Baselines without a
-    venue meta keep the strict floors (dev/CI and ad-hoc callers).
+    A real-corpus baseline (venue.RC_ONLY_COLLECTIONS) records identifier
+    recall below 1.0 by construction, so there the same metrics gate as "no
+    drop vs the recorded value": an always-red gate would mask the real
+    signal. Baselines without a venue meta keep the strict floors (dev/CI and
+    ad-hoc callers).
     """
     meta = baseline.get("_meta")
     collection = meta.get("collection") if isinstance(meta, dict) else None
@@ -678,7 +668,7 @@ def update_baseline(report: dict, baseline_path: Path) -> None:
 def text_free_report(report: dict) -> dict:
     """Copy of an eval report carrying row ids, scores, counts and classes only.
 
-    Used for sets with generated rows (#1317): each row's ``query`` becomes its
+    Used for sets with generated rows: each row's ``query`` becomes its
     row id (or ``row-N``) so renderers keep working, and an error becomes the
     fixed code ``query_error``; no question text, heading or upstream message
     survives. The input is not mutated.
@@ -885,8 +875,8 @@ def aggregate(rows: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def serving_generation(client, settings):
-    """The serving gate's own verdict on the configured collection (issue
-    #391 F3/F4): representation contract (embed model/revision/dim,
+    """The serving gate's own verdict on the configured collection:
+    representation contract (embed model/revision/dim,
     extraction rules, sparse model) and immutable publication, through the
     one sync-to-async boundary. Evals reuse it so they measure exactly what
     the agent would serve."""
@@ -916,7 +906,7 @@ def evaluate(golden: list[GoldenEntry], settings) -> dict:
         limits=qdrant_pool_limits(settings.qdrant_url),
     )
     embedder = build_embedder(settings)
-    # Representation gate (issues #124, #391): the agent serves only a
+    # Representation gate: the agent serves only a
     # generation whose stored contract matches these settings. A servable
     # generation is measured through its validated physical name, as
     # serving binds requests; any other outcome still yields trend numbers

@@ -1,4 +1,4 @@
-"""Bounded request text for the HTTP request models (issues #1011, #1013).
+"""Bounded request text for the HTTP request models.
 
 Separate from `chat_turn` because the validator needs the application's one
 Settings object: the app imports this module, so that import stays deferred and
