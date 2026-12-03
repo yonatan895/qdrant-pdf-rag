@@ -605,6 +605,14 @@
             "secretName": { "type": "string", "maxLength": 253, "pattern": "^$|^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$" }
           }
         },
+        "pipeSecret": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Operator-created Secret holding the docs Pipe's secret (key pipe-secret), referenced by the agent and Open WebUI (#1400); never its value.",
+          "properties": {
+            "secretName": { "type": "string", "maxLength": 253, "pattern": "^$|^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$" }
+          }
+        },
         "auditKey": {
           "type": "object",
           "additionalProperties": false,

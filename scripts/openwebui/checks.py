@@ -564,7 +564,8 @@ def check_team_network(probes: dict[str, int]) -> Verdict:
 # ------------------------------------------------------------------ z/OS dataset reads (#1294, ADR-0012)
 ZOS_MARKER = "[z/OS observation]"  # live_state.ZOS_OBSERVATION_MARKER (pinned equal by test)
 ZOS_MOCK_DIR = "/etc/mainframe-rag/zos-mock"  # acceptance.sh's lane-only fixture mount
-ZOS_AGENT_ENV = ("ZOWE_MCP_ENABLED", "ZOWE_MCP_BASE_URL", "ZOWE_MCP_AUTH_TOKEN", "ZOWE_MCP_DRY_RUN")
+ZOS_AGENT_ENV = ("ZOWE_MCP_ENABLED", "ZOWE_MCP_BASE_URL", "ZOWE_MCP_AUTH_TOKEN", "ZOWE_MCP_DRY_RUN",
+                 "ZOWE_MCP_PIPE_SECRET")
 ZOS_DENIED_TEXT = "the target is not on the approved list. This answer uses the manuals only."
 
 
@@ -575,14 +576,17 @@ def zos_fixture_key(items: dict[str, str], target: str) -> str:
     return next(key for key, path in items.items() if path == want)
 
 
-def _zos_turn_ok(turn: dict) -> bool:
+def _zos_turn_ok(turn: dict, secret: str = "file") -> bool:
+    """A completed, cited 200 stream that zos_chat.py sent with the Pipe-secret mode SECRET (#1400)."""
     return (turn.get("status") == 200 and turn.get("done") is True and bool(turn.get("finish_reason"))
-            and int(turn.get("citations") or 0) >= 1)
+            and int(turn.get("citations") or 0) >= 1 and turn.get("pipe_secret") == secret
+            and not turn.get("error"))
 
 
 def _zos_turn_detail(turn: dict) -> dict:
     obs = turn.get("zos_observation") or {}
-    return {"status": turn.get("status"), "done": turn.get("done"), "finish_reason": turn.get("finish_reason"),
+    return {"status": turn.get("status"), "error": turn.get("error"), "pipe_secret": turn.get("pipe_secret"),
+            "done": turn.get("done"), "finish_reason": turn.get("finish_reason"),
             "citations": turn.get("citations"), "outcome": obs.get("outcome"), "code": obs.get("code"),
             "bytes": obs.get("bytes"), "feedback_suppressed": turn.get("feedback_suppressed"),
             "marker_in_content": turn.get("marker_in_content")}
@@ -628,10 +632,26 @@ def check_zos_ordinary(turn: dict) -> Verdict:
     return _v("zos-next-ordinary", ok, content_chars=turn.get("content_chars"), **_zos_turn_detail(turn))
 
 
+ZOS_BYPASS_MODES = {"none": "zos-bypass-no-secret", "wrong": "zos-bypass-wrong-secret"}
+
+
+def check_zos_bypass(turn: dict, secret: str) -> Verdict:
+    """The allowlisted read question with the run's audit tag but without the Pipe's secret (SECRET "none":
+    no header; "wrong": a value of the right shape that is not the secret, #1400): the agent answers exactly
+    as with reads off, a normal cited manuals answer with no z/OS line, observation, feedback suppression,
+    observation marker or fixture text (check_zos_audit separately requires no live_fetch line for it)."""
+    ok = (secret in ZOS_BYPASS_MODES and _zos_turn_ok(turn, secret) and int(turn.get("content_chars") or 0) > 0
+          and not turn.get("first_line") and turn.get("zos_observation") is None
+          and turn.get("feedback_suppressed") is None and turn.get("marker_in_content") is False
+          and not turn.get("fixture_seen"))
+    return _v(ZOS_BYPASS_MODES.get(secret, "zos-bypass"), ok, content_chars=turn.get("content_chars"),
+              fixture_seen=len(turn.get("fixture_seen") or []), **_zos_turn_detail(turn))
+
+
 def check_zos_audit(log_text: str, tag: str, read_target: str, denied_target: str, read_bytes: int) -> Verdict:
     """The agent's live_fetch audit lines carrying this run's audit tag (ADR-0012 D3(d)): exactly the read
     (dataset_read; its bytes are the bridge's framed reply, so at least the member's) and the denied read
-    (no tool used, 0 bytes, denied); the ordinary request made none."""
+    (no tool used, 0 bytes, denied); the ordinary request and the turns without the Pipe's secret made none."""
     records = []
     for line in log_text.splitlines():
         try:

@@ -128,6 +128,8 @@ case "$*" in
     printf '%s' "${{SPLUNK_BEARER_B64:-}}" ;;
   *'get secret '*"jsonpath={{.data['bridge-token']}}"*)
     printf '%s' "${{FAKE_BRIDGE_TOKEN_B64:-}}" ;;
+  *'get secret '*"jsonpath={{.data['pipe-secret']}}"*)
+    printf '%s' "${{FAKE_PIPE_SECRET_B64:-}}" ;;
   *'exec deploy/rag-openwebui '*)
     # The mount check (#1252): runs the deploy's own hash code against a stand-in
     # mount. The first $OWUI_MOUNT_STALE reads see $OWUI_MOUNT_STALE_DIR (the old
@@ -3821,6 +3823,7 @@ def test_release_running_image_check_binds_the_gateway_to_the_agent_digest(tree,
 # ------------------------------------------- read-only z/OS bridge (#1294)
 
 ZOS_TOKEN = "Zq7_-" * 8  # 40 characters of the allowed set
+ZOS_PIPE_SECRET = "Pq4-_" * 9  # 45 characters of the allowed set (#1400)
 ZOS_OBJECTS = [
     ("apps/v1", "Deployment", "rag-mcp-ftp"),
     ("v1", "Service", "rag-mcp-ftp"),
@@ -3838,16 +3841,17 @@ def _zos_deploy(tree, *extra, pipe_text=ZOS_PIPE, **env):
     selected = {
         "ZOS_READ_ENABLED": "true", "ZOS_READ_SECRET": "zos-read", "ZOS_READ_APPROVED_ROLES": "staff,docs-admins",
         "ZOS_READ_AUDIT_SECRET": "zos-audit", "ZOS_BRIDGE_TOKEN_SECRET": "zos-bridge",
+        "ZOS_READ_PIPE_SECRET": "zos-pipe",
         "ZOS_READ_DATASET_ALLOWLIST": "SYS1.PARMLIB(IEASYS00)", "ZOS_FTP_HOST": "192.0.2.44",
         "ZOS_FTP_PASSIVE_PORTS": "50000-50100", "ZOS_FTP_TRANSPORT_MODE": "plain", "ZOS_FTP_PLAIN_ACCEPTED": "true",
-        "FAKE_BRIDGE_TOKEN_B64": b64(ZOS_TOKEN), **env,
+        "FAKE_BRIDGE_TOKEN_B64": b64(ZOS_TOKEN), "FAKE_PIPE_SECRET_B64": b64(ZOS_PIPE_SECRET), **env,
     }
     return _owui_deploy(tree, *selected.items(), *extra, pipe_text=pipe_text)
 
 
 def _assert_token_never_shown(tree, r, value=ZOS_TOKEN):
     for text in (r.stdout, r.stderr, _helm_log(tree)):
-        assert value not in text
+        assert value not in text and ZOS_PIPE_SECRET not in text
 
 
 def test_zos_reads_are_off_by_default_and_the_deploy_is_unchanged(tree):
@@ -3857,7 +3861,7 @@ def test_zos_reads_are_off_by_default_and_the_deploy_is_unchanged(tree):
     assert "rag-mcp-ftp" not in (tree[0] / "dist" / "agent-rendered.yaml").read_text()
     assert "zosRead" not in (tree[0] / "dist" / "mainframe-rag-release-values.yaml").read_text()
     log = _helm_log(tree)
-    assert "rag-mcp-ftp" not in log and "bridge-token" not in log
+    assert "rag-mcp-ftp" not in log and "bridge-token" not in log and "pipe-secret" not in log
 
 
 def test_zos_reads_deploy_checks_the_secret_renders_and_waits(tree):
@@ -3889,6 +3893,14 @@ def test_zos_reads_deploy_checks_the_secret_renders_and_waits(tree):
     assert env["RAG_ZOS_AUDIT_TAG"]["value"] == "true"
     assert env["RAG_ZOS_AUDIT_KEY"]["valueFrom"]["secretKeyRef"] == {"name": "zos-audit", "key": "audit-key"}
     assert flat.index("jsonpath={.data['bridge-token']}") < flat.index("upgrade")
+    # #1400: the Pipe secret, in its own Secret: key and shape before the release; both pods reference it.
+    assert 'get secret zos-pipe -o go-template={{if index .data "pipe-secret"}}' in flat
+    assert flat.index('"pipe-secret"') < flat.index("upgrade")
+    assert "get secret zos-pipe -o jsonpath={.data['pipe-secret']}" in flat
+    assert flat.index("jsonpath={.data['pipe-secret']}") < flat.index("upgrade")
+    pipe_ref = {"name": "zos-pipe", "key": "pipe-secret"}
+    assert env["RAG_ZOS_PIPE_SECRET"]["valueFrom"]["secretKeyRef"] == pipe_ref
+    assert agent_env["ZOWE_MCP_PIPE_SECRET"]["valueFrom"]["secretKeyRef"] == pipe_ref
     # The bridge is waited for after the release, at most 180 s.
     assert log.index("deploy/rag-mcp-ftp\n--timeout=180s") > log.index("upgrade")
     _assert_token_never_shown(tree, r)
@@ -3914,7 +3926,7 @@ def test_a_bridge_that_is_not_ready_fails_with_the_off_switch_named(tree):
     _assert_token_never_shown(tree, r)
 
 
-@pytest.mark.parametrize("key", ["ftp-user", "ftp-password", "bridge-token", "audit-key"])
+@pytest.mark.parametrize("key", ["ftp-user", "ftp-password", "bridge-token", "audit-key", "pipe-secret"])
 def test_missing_zos_read_secret_key_blocks_before_mutation(tree, key):
     r = _zos_deploy(tree, ("MISSING_KEY", key))
     assert r.returncode != 0
@@ -3936,6 +3948,23 @@ def test_invalid_bridge_token_refuses_before_mutation_without_showing_it(tree, r
     assert "upgrade" not in _helm_log(tree)
     _assert_token_never_shown(tree, r)
     assert "short-token-7731" not in r.stdout + r.stderr + _helm_log(tree)
+
+
+@pytest.mark.parametrize("raw", [
+    b"short-pipe-7731",
+    ZOS_PIPE_SECRET.encode() + b"\n",
+    ZOS_PIPE_SECRET.encode() + b" x",
+    b"",
+], ids=["short", "trailing-newline", "blank-inside", "unreadable"])
+def test_invalid_pipe_secret_refuses_before_mutation_without_showing_it(tree, raw):
+    """#1400: the docs Pipe's secret is shaped like the bearer, checked on a pipe, never shown."""
+    r = _zos_deploy(tree, FAKE_PIPE_SECRET_B64=b64(raw.decode()) if raw else "")
+    assert r.returncode != 0
+    assert ("E_ZOS_PIPE_SECRET: Secret zos-pipe key pipe-secret must be at least 32 characters, each A-Z, "
+            "a-z, 0-9, '_' or '-' (no newline); the value is not shown") in r.stderr
+    assert "upgrade" not in _helm_log(tree)
+    _assert_token_never_shown(tree, r)
+    assert "short-pipe-7731" not in r.stdout + r.stderr + _helm_log(tree)
 
 
 def test_zos_reads_refuse_a_release_whose_pipe_has_no_audit_tag(tree):

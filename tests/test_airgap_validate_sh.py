@@ -2352,6 +2352,7 @@ def test_validate_live_splunk_gateway_off_reads_no_gateway_secret(tree):
 # ------------------------------------------- read-only z/OS bridge (#1294, ADR-0012)
 
 ZOS_GOOD_TOKEN = "Zq7_-" * 7  # 35 characters of the allowed set
+ZOS_GOOD_PIPE = "Pq4-_" * 8  # 40 characters of the allowed set (#1400)
 ZOS_KUBECTL = """#!/bin/sh
 case "$*" in
   'api-resources -o name') echo routes.route.openshift.io ;;
@@ -2360,6 +2361,7 @@ case "$*" in
     case "$*" in *"\"${MISSING_KEY:-none}\""*) exit 0 ;; esac
     echo present ;;
   *'get secret zos-bridge '*'jsonpath='*) printf '%s' "${TOKEN_B64:-}" ;;
+  *'get secret zos-pipe '*'jsonpath='*) printf '%s' "${PIPE_B64:-}" ;;
   *'get secret zos-read'*)
     case "${ZR_SECRET:-ok}" in
       notfound) echo 'Error from server (NotFound): secrets "zos-read" not found' >&2; exit 1 ;;
@@ -2378,7 +2380,8 @@ def _zos_validate(tree, **env):
         "ZOS_READ_APPROVED_ROLES": "staff,docs-admins", "ZOS_READ_AUDIT_SECRET": "zos-audit",
         "ZOS_BRIDGE_TOKEN_SECRET": "zos-bridge", "ZOS_READ_DATASET_ALLOWLIST": "SYS1.PARMLIB(IEASYS00)",
         "ZOS_FTP_HOST": "192.0.2.44", "ZOS_FTP_PASSIVE_PORTS": "50000-50100", "ZOS_FTP_TRANSPORT_MODE": "plain",
-        "ZOS_FTP_PLAIN_ACCEPTED": "true", "TOKEN_B64": _b64(ZOS_GOOD_TOKEN.encode()), **env,
+        "ZOS_FTP_PLAIN_ACCEPTED": "true", "TOKEN_B64": _b64(ZOS_GOOD_TOKEN.encode()),
+        "ZOS_READ_PIPE_SECRET": "zos-pipe", "PIPE_B64": _b64(ZOS_GOOD_PIPE.encode()), **env,
     }
     return _run(tree, selected)
 
@@ -2411,6 +2414,10 @@ def test_validate_reports_the_zos_read_selection(tree):
      "ZOS_FTP_CA_FILE is unreadable"),
     ({"ZOS_READ_ENABLED_TOOLS": "dataset_read,uss_read"}, "ZOS_READ_ENABLED_TOOLS must be a subset"),
     ({"ZOS_BRIDGE_TOKEN_SECRET": "zos-read"}, "ZOS_BRIDGE_TOKEN_SECRET must differ from ZOS_READ_SECRET"),
+    ({"ZOS_READ_PIPE_SECRET": ""}, "ZOS_READ_ENABLED=true refused without ZOS_READ_PIPE_SECRET"),
+    ({"ZOS_READ_PIPE_SECRET": "zos-audit"}, "ZOS_READ_PIPE_SECRET must differ from ZOS_READ_SECRET"),
+    ({"ZOS_READ_PIPE_SECRET": "", "OPENWEBUI_ENABLED": "false", "ZOS_READ_DRY_RUN": "true",
+      "ZOS_READ_AUDIT_SECRET": ""}, "ZOS_READ_ENABLED=true refused without ZOS_READ_PIPE_SECRET"),
     ({"OPENWEBUI_ENABLED": "false"},
      "ZOS_READ_ENABLED=true with OPENWEBUI_ENABLED=false is accepted only with ZOS_READ_DRY_RUN=true"),
     # Review of #1399 (N1): a misspelt key refuses, it does not warn.
@@ -2451,7 +2458,7 @@ def test_validate_live_verifies_the_zos_read_secret(tree):
     r = _zos_validate(tree, AIRGAP_DRYRUN="0")
     assert r.returncode == 0, r.stderr
     assert "z/OS read Secret 'zos-read' has the keys the bridge and the agent read" in r.stdout
-    assert ZOS_GOOD_TOKEN not in r.stdout + r.stderr
+    assert ZOS_GOOD_TOKEN not in r.stdout + r.stderr and ZOS_GOOD_PIPE not in r.stdout + r.stderr
 
 
 @pytest.mark.parametrize(("env", "message"), [
@@ -2463,6 +2470,14 @@ def test_validate_live_verifies_the_zos_read_secret(tree):
     ({"MISSING_KEY": "audit-key"}, "required Secret key is missing or empty: audit-key"),
     ({"TOKEN_B64": _b64(b"short-token-7731")}, "E_ZOS_BRIDGE_TOKEN"),
     ({"TOKEN_B64": _b64(ZOS_GOOD_TOKEN.encode() + b"\n")}, "E_ZOS_BRIDGE_TOKEN"),
+    # #1400: the docs Pipe's secret, present and shaped like the bearer.
+    ({"MISSING_KEY": "pipe-secret"}, "required Secret key is missing or empty: pipe-secret"),
+    ({"PIPE_B64": _b64(b"short-pipe-7731")},
+     ("E_ZOS_PIPE_SECRET: Secret zos-pipe key pipe-secret must be at least 32 characters, each A-Z, a-z, 0-9, "
+      "'_' or '-' (no newline); the value is not shown")),
+    ({"PIPE_B64": _b64(ZOS_GOOD_PIPE.encode() + b"\n")}, "E_ZOS_PIPE_SECRET"),
+    ({"PIPE_B64": _b64(ZOS_GOOD_PIPE.encode() + b" x")}, "E_ZOS_PIPE_SECRET"),
+    ({"PIPE_B64": ""}, "E_ZOS_PIPE_SECRET"),
 ])
 def test_validate_live_zos_read_secret_problems_fail(tree, env, message):
     r = _zos_validate(tree, AIRGAP_DRYRUN="0", **env)
@@ -2470,3 +2485,4 @@ def test_validate_live_zos_read_secret_problems_fail(tree, env, message):
     assert message in r.stderr
     out = r.stdout + r.stderr
     assert ZOS_GOOD_TOKEN not in out and "short-token-7731" not in out
+    assert ZOS_GOOD_PIPE not in out and "short-pipe-7731" not in out

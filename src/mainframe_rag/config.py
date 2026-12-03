@@ -842,6 +842,11 @@ class Settings(BaseSettings):
     zowe_mcp_enabled: bool = False
     zowe_mcp_base_url: str | None = None
     zowe_mcp_auth_token: str | None = None
+    # The docs Pipe's read secret (ADR-0012 D3(e), #1400): a Secret
+    # reference. A Docs request plans a read only when it presents this value
+    # (and an audit tag); unset or not 32+ of A-Z a-z 0-9 _ - after stripping
+    # surrounding whitespace, no request reads. Never logged.
+    zowe_mcp_pipe_secret: str | None = None
     zowe_mcp_timeout_s: float = Field(default=15.0, gt=0.0, le=120.0)
     zowe_mcp_max_bytes: int = Field(default=262144, ge=1000, le=1000000)
     zowe_mcp_dry_run: bool = False

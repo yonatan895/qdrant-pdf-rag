@@ -194,6 +194,13 @@ spec:
                 secretKeyRef:
                   key: bridge-token
                   name: {{ .Values.zosRead.bridgeToken.secretName }}
+            # #1400: a read is planned only for a request whose
+            # X-Zos-Pipe-Secret header equals this value (the docs Pipe's).
+            - name: ZOWE_MCP_PIPE_SECRET
+              valueFrom:
+                secretKeyRef:
+                  key: pipe-secret
+                  name: {{ .Values.zosRead.pipeSecret.secretName }}
             - name: ZOWE_MCP_DRY_RUN
               value: {{ .Values.zosRead.dryRun | default false | toString | quote }}
             {{- end }}

@@ -279,7 +279,7 @@ if [ "$ZOS_READ_ENABLED" = "true" ]; then
     probe $KC get namespace "$NAMESPACE"
     case "$PROBE" in
         notfound)
-            echo "    Notice: namespace '$NAMESPACE' does not exist yet — create Secret '$ZOS_READ_SECRET' (keys ftp-user, ftp-password) and Secret '$ZOS_BRIDGE_TOKEN_SECRET' (key bridge-token) there before 'sh scripts/tools/run-task.sh airgap:deploy'"
+            echo "    Notice: namespace '$NAMESPACE' does not exist yet — create Secret '$ZOS_READ_SECRET' (keys ftp-user, ftp-password), Secret '$ZOS_BRIDGE_TOKEN_SECRET' (key bridge-token) and Secret '${ZOS_READ_PIPE_SECRET:-}' (key pipe-secret) there before 'sh scripts/tools/run-task.sh airgap:deploy'"
             ;;
         ok|forbidden)
             probe $KC -n "$NAMESPACE" get secret "$ZOS_READ_SECRET"

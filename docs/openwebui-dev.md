@@ -112,15 +112,18 @@ working tree with `zosRead` on (plain FTP accepted, a documentation-range z/OS a
 patches the deployed Deployment into `--mock` mode with the synthetic fixtures in
 `kind-zos.yaml`, keeping its label, so the chart's own Service and NetworkPolicy are what the
 lane proves; the chart never renders mock mode. The agent gets its `ZOWE_MCP_*` entries exactly as
-rendered. A client pod calls the agent's `/v1/chat` in the Pipe's request shape, so the docs
-Pipe and its audit tag are not exercised here (#1397). The lane's default-deny egress policy
+rendered. A client pod calls the agent's `/v1/chat` in the Pipe's request shape, holding the
+Pipe's read secret from the lane's `rag-zos-pipe` Secret as a mounted file (#1400, ADR-0012
+D3(e); never in argv or output), so the docs Pipe itself and its audit tag are not exercised
+here (#1397). The lane's default-deny egress policy
 excludes the bridge pod. Limit: the bridge's two "blocked" egress probes (to the agent and the
 API server) use Service names, count a name-resolution failure as blocked, and have no positive
 control from the bridge, so on their own they do not prove the bridge's egress rule (parked on
 #588: probe by IP with a DNS control). Since the chart refuses reads while its docs Pipe lacks the
 #1397 audit tag, this phase renders only on a tree that contains #1397. Checks: an allowlisted read (outcome `complete`, byte count equal to the
 fixture), an off-list read (`denied`, no fixture text), the next ordinary request (a cited answer
-with no z/OS fields), the bridge's 401 without the bearer or with a wrong one, and both
+with no z/OS fields), the allowlisted read without the Pipe secret and with a wrong one (answered
+as with reads off: no z/OS fields, no fixture text, no audit line), the bridge's 401 without the bearer or with a wrong one, and both
 NetworkPolicy directions.
 
 Not automated (site checks, [deploy.md step 9](deploy.md#splunk-gateway-deploy)): the admin UI

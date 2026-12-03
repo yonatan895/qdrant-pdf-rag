@@ -1309,12 +1309,13 @@ def test_open_webui_pin_and_install_header():
     assert "requirements" not in fields
     imports = set(re.findall(r"^(?:from|import) (\w+)", source, flags=re.MULTILINE))
     # `os` reads only the chart's switches (RAG_ANSWER_REFERENCE #1255,
-    # RAG_CHAT_IMAGES #1287, RAG_ZOS_AUDIT_TAG and its key #1294); `hashlib`
-    # and `hmac` (standard library) compute the z/OS audit tag (#1294).
+    # RAG_CHAT_IMAGES #1287, RAG_ZOS_AUDIT_TAG and its key #1294, the read
+    # secret #1400); `hashlib` and `hmac` (standard library) compute the
+    # z/OS audit tag (#1294).
     assert imports <= {"__future__", "collections", "hashlib", "hmac", "json", "os", "re",
                        "typing", "httpx", "pydantic"}
     assert set(re.findall(r"os\.environ\.get\((\w+)", source)) == {
-        "REFERENCE_ENV", "IMAGES_ENV", "ZOS_AUDIT_ENV", "ZOS_AUDIT_KEY_ENV"}
+        "REFERENCE_ENV", "IMAGES_ENV", "ZOS_AUDIT_ENV", "ZOS_AUDIT_KEY_ENV", "ZOS_PIPE_SECRET_ENV"}
 
 
 # --- Answer reference for Open WebUI ratings (#1255) -------------------------
@@ -2123,6 +2124,8 @@ def test_round_trip_an_image_turn_reads_at_the_lowest_effort_and_answers_at_the_
 # --- z/OS audit tag and observation banner (ADR-0012 D3(d), #1294) -----------
 
 AUDIT_KEY = "site-audit-key-0123456789abcdefghij"
+# The read secret (#1400): an operator Secret value, 32+ of A-Z a-z 0-9 _ -.
+PIPE_SECRET = "site-pipe-secret_0123456789-ABCDEFGHIJ"
 USER_ID = "3f2b8c1e-7a4d-4e9b-a6c5-0d1e2f3a4b5c"
 # printf '%s' "$USER_ID" | openssl dgst -sha256 -hmac "$AUDIT_KEY"
 USER_TAG = "c826ae5169c6643170d2455138adba002d0d18320f068e029b497e18ab6b475a"
@@ -2160,8 +2163,10 @@ def audit_on(monkeypatch):
 def test_requests_are_byte_identical_while_the_audit_switch_is_off(monkeypatch, switch, key):
     """Dataset reads off (the default): the request is the one recorded before
     the audit tag existed, header for header and byte for byte, also with the
-    key present. Only the exact value true turns the tag on."""
-    for name, value in (("RAG_ZOS_AUDIT_TAG", switch), ("RAG_ZOS_AUDIT_KEY", key)):
+    key and the read secret (#1400) present. Only the exact value true turns
+    the tag and the secret on."""
+    for name, value in (("RAG_ZOS_AUDIT_TAG", switch), ("RAG_ZOS_AUDIT_KEY", key),
+                        ("RAG_ZOS_PIPE_SECRET", key and PIPE_SECRET)):
         if value is None:
             monkeypatch.delenv(name, raising=False)
         else:
@@ -2211,6 +2216,57 @@ def test_audit_on_adds_only_the_tag_header_and_no_identity(audit_on, monkeypatch
         assert secret.encode() not in wire
         assert secret not in shown
     assert USER_TAG not in shown
+
+
+@pytest.mark.parametrize("secret", [PIPE_SECRET, f"  {PIPE_SECRET}\n", f"\t{PIPE_SECRET} "])
+@pytest.mark.parametrize("stream", [True, False])
+def test_audit_on_sends_the_read_secret_after_the_tag_and_shows_it_nowhere(
+    audit_on, monkeypatch, caplog, secret, stream
+):
+    """ADR-0012 D3(e), #1400: with the switch on, the one more thing on the
+    wire is X-Zos-Pipe-Secret, the Secret's value with surrounding whitespace
+    (a trailing newline) stripped, as the agent strips its copy. The body is
+    the recorded one, and the value is in no answer text, event or log."""
+    monkeypatch.setenv("RAG_ZOS_PIPE_SECRET", secret)
+    caplog.set_level(logging.DEBUG)
+    fake = FakeAgent()
+    content, events = run_pipe(fake, user=AUDIT_USER, stream=stream)
+    (request,) = fake.requests
+    recorded = _recorded_headers()
+    assert request.headers.raw == [
+        *recorded[:5], (b"X-Zos-Audit-Tag", USER_TAG.encode()),
+        (b"X-Zos-Pipe-Secret", PIPE_SECRET.encode()), *recorded[5:]]
+    assert request.content == RECORDED_BODY
+    shown = content + json.dumps(events) + "\n".join(r.getMessage() for r in caplog.records)
+    assert PIPE_SECRET not in shown and AUDIT_KEY not in shown
+
+
+@pytest.mark.parametrize("secret", [None, "", "   ", "s" * 31, PIPE_SECRET + "!", PIPE_SECRET[:20] + " " + PIPE_SECRET,
+                                    "é" * 40, PIPE_SECRET + "\nX-Other: 1"])
+def test_audit_on_with_an_unusable_read_secret_sends_only_the_tag(audit_on, monkeypatch, secret):
+    """A read secret that is missing or not 32+ of A-Z a-z 0-9 _ - once
+    stripped is never sent: the call carries the tag alone, so the agent
+    answers as with reads off (no read, no error text from the Pipe)."""
+    if secret is None:
+        monkeypatch.delenv("RAG_ZOS_PIPE_SECRET", raising=False)
+    else:
+        monkeypatch.setenv("RAG_ZOS_PIPE_SECRET", secret)
+    fake = FakeAgent()
+    content, _ = run_pipe(fake, user=AUDIT_USER)
+    (request,) = fake.requests
+    recorded = _recorded_headers()
+    assert request.headers.raw == [*recorded[:5], (b"X-Zos-Audit-Tag", USER_TAG.encode()), *recorded[5:]]
+    assert content != AUDIT_UNAVAILABLE
+
+
+def test_the_read_secret_never_replaces_the_audit_key(audit_on, monkeypatch):
+    """The secret is not the audit key: with the key missing the Pipe still
+    makes no agent call, whatever secret it holds (no read without a tag)."""
+    monkeypatch.setenv("RAG_ZOS_PIPE_SECRET", PIPE_SECRET)
+    monkeypatch.delenv("RAG_ZOS_AUDIT_KEY")
+    fake = FakeAgent()
+    assert run_pipe(fake, user=AUDIT_USER)[0] == AUDIT_UNAVAILABLE
+    assert fake.requests == []
 
 
 def test_audit_tag_differs_per_user_and_per_key(audit_on, monkeypatch):

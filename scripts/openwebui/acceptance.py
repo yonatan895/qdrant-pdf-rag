@@ -63,6 +63,8 @@ ZOS_DENIED = "LANEZOS.NOTES(HIDDEN)"
 ZOS_FIXTURE_KEYS = {ZOS_TARGET: "opsnote", ZOS_DENIED: "hidden"}
 ZOS_CHAT = os.path.join(HERE, "zos_chat.py")
 ZOS_CLIENT = "pod/zos-read-client"
+# kind-zos.yaml's read-only mount of Secret rag-zos-pipe in the client pod (the Pipe's secret, #1400).
+ZOS_PIPE_SECRET_FILE = "/etc/mainframe-rag/zos-pipe/pipe-secret"
 # Inside the agent pod (the one pod the bridge admits): the bearer is read from the agent's own env.
 ZOS_AUTH_CODE = (
     "import json, os, urllib.error, urllib.request\n"
@@ -607,9 +609,11 @@ class Acceptance:
     # -------------------------------------------------------------- z/OS dataset reads (#1294, ADR-0012)
     def zos_read(self) -> bool:
         """After acceptance.sh zos-read: the chart's bridge in mock mode and the agent with the chart's
-        ZOWE_MCP_*. Three Docs-path turns through the deployed agent from a pod outside it (an allowlisted
-        read, a denied read, the next ordinary request), the agent's audit lines, the bridge's bearer and
-        both NetworkPolicy directions, and no secret or fixture text in any log."""
+        ZOWE_MCP_*. Docs-path turns through the deployed agent from a pod outside it: the allowlisted read
+        without the Pipe's secret (#1400), then with it an allowlisted read, a denied read and the next
+        ordinary request, then the allowlisted read with a wrong secret; the agent's audit lines (none for
+        the turns without the secret), the bridge's bearer and both NetworkPolicy directions, and no secret
+        or fixture text in any log."""
         render = os.path.join(self.state, "render-zos")
         rendered = json.loads(read_text(os.path.join(render, "bridge-deployment.json")))
         ready = kc("rollout", "status", "deploy/rag-mcp-ftp", "--timeout=60s").returncode == 0
@@ -630,9 +634,12 @@ class Acceptance:
         fixture_bytes = len(fixtures[ZOS_FIXTURE_KEYS[ZOS_TARGET]].encode("utf-8"))
         tag = secrets.token_hex(32)
         ask = f"{QUESTION[:-1]} and compare it with {{}}."
+        # Before any authorized read (a fresh agent) and after them (no state left by the reads).
+        self.add(checks.check_zos_bypass(self.zos_chat(ask.format(ZOS_TARGET), tag, markers, "none"), "none"))
         self.add(checks.check_zos_read(self.zos_chat(ask.format(ZOS_TARGET), tag, markers), ZOS_TARGET, fixture_bytes))
         self.add(checks.check_zos_denied(self.zos_chat(ask.format(ZOS_DENIED), tag, markers), ZOS_DENIED))
         self.add(checks.check_zos_ordinary(self.zos_chat(QUESTION, tag, markers)))
+        self.add(checks.check_zos_bypass(self.zos_chat(ask.format(ZOS_TARGET), tag, markers, "wrong"), "wrong"))
         self.add(checks.check_zos_audit(agent_logs(), tag, ZOS_TARGET, ZOS_DENIED, fixture_bytes))
         self.add(checks.check_zos_bridge_auth(self.zos_auth()))
         self.add(checks.check_zos_network(self.zos_probes()))
@@ -644,8 +651,11 @@ class Acceptance:
         self.add(self.zos_log_scan(markers))
         return checks.overall(self.verdicts)
 
-    def zos_chat(self, question: str, tag: str, markers: list[str]) -> dict:
-        args = json.dumps({"question": question, "tag": tag, "markers": markers})
+    def zos_chat(self, question: str, tag: str, markers: list[str], secret: str = "file") -> dict:
+        """One zos_chat.py turn in the client pod; SECRET is its Pipe-secret mode (file, none, wrong): the
+        value stays in the pod's mount, never in argv or this process."""
+        args = json.dumps({"question": question, "tag": tag, "markers": markers, "secret": secret,
+                           "secret_file": ZOS_PIPE_SECRET_FILE})
         proc = kc("exec", "-i", ZOS_CLIENT, "--", "python3", "-", args, stdin=read_bytes(ZOS_CHAT))
         for line in proc.stdout.decode("utf-8", "replace").splitlines():
             if line.startswith("ZOS_CHAT "):
@@ -684,10 +694,11 @@ class Acceptance:
         }
 
     def zos_log_scan(self, markers: list[str]) -> checks.Verdict:
-        """No bridge token, FTP password or audit key, and no fixture text, in the agent, bridge or client logs."""
+        """No bridge token, FTP password, audit key or Pipe secret, and no fixture text, in the agent, bridge
+        or client logs."""
         zos = os.path.join(self.state, "zos")
         canaries = {name: read_text(os.path.join(zos, name)).strip()
-                    for name in ("bridge-token", "ftp-password", "audit-key")}
+                    for name in ("bridge-token", "ftp-password", "audit-key", "pipe-secret")}
         canaries.update({f"fixture-{i}": marker for i, marker in enumerate(markers)})
         logs, unread = {}, []
         targets = [(f"agent-{i}", pod) for i, pod in enumerate(current_pods("rag-agent", "app=rag-agent"))]

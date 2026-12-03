@@ -700,6 +700,9 @@ def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
     token_secret = values.get("ZOS_BRIDGE_TOKEN_SECRET", "")
     if token_secret and (len(token_secret) > 253 or _DNS_SUBDOMAIN.fullmatch(token_secret) is None):
         raise ValueError("ZOS_BRIDGE_TOKEN_SECRET must be a DNS-subdomain Secret name")
+    pipe_secret = values.get("ZOS_READ_PIPE_SECRET", "")
+    if pipe_secret and (len(pipe_secret) > 253 or _DNS_SUBDOMAIN.fullmatch(pipe_secret) is None):
+        raise ValueError("ZOS_READ_PIPE_SECRET must be a DNS-subdomain Secret name")
     audit_key = values.get("ZOS_READ_AUDIT_SECRET_KEY", "") or ZOS_DEFAULT_AUDIT_KEY
     if len(audit_key) > 253 or re.fullmatch(r"[-._a-zA-Z0-9]+", audit_key) is None:
         raise ValueError("ZOS_READ_AUDIT_SECRET_KEY must be a Secret data key (letters, digits, '-', '_', '.')")
@@ -788,6 +791,15 @@ def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
     if token_secret in (secret, audit_secret):
         raise ValueError("ZOS_BRIDGE_TOKEN_SECRET must differ from ZOS_READ_SECRET and ZOS_READ_AUDIT_SECRET: the "
                          "bearer has its own Secret, rotation and readers")
+    # #1400: the agent plans a read only for a request carrying the docs Pipe's
+    # secret; the agent and Open WebUI reference it (also in a dry run).
+    if not pipe_secret:
+        raise ValueError("ZOS_READ_ENABLED=true refused without ZOS_READ_PIPE_SECRET: the agent reads z/OS only for "
+                         "requests that carry the docs Pipe's secret (ADR-0012 D3(e), #1400). Create the Secret (key "
+                         "pipe-secret) and set it, or keep ZOS_READ_ENABLED=false")
+    if pipe_secret in (secret, token_secret, audit_secret):
+        raise ValueError("ZOS_READ_PIPE_SECRET must differ from ZOS_READ_SECRET, ZOS_BRIDGE_TOKEN_SECRET and "
+                         "ZOS_READ_AUDIT_SECRET: the Pipe secret has its own Secret, rotation and readers")
     if not mode:
         raise ValueError(mode_message)
     ca_file = values.get("ZOS_FTP_CA_FILE", "")
@@ -822,6 +834,7 @@ def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
         "secretName": secret,
         "auditKey": {"secretName": audit_secret, "key": audit_key},
         "bridgeToken": {"secretName": token_secret},
+        "pipeSecret": {"secretName": pipe_secret},
         "approvedRoles": approved,
         "datasetAllowlist": allowlist,
         "enabledTools": tools,

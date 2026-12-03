@@ -3022,9 +3022,19 @@ repeats the refusals for a direct `helm` render in
   (`files/openwebui/docs_pipe.py`) contains the string literal
   `"RAG_ZOS_AUDIT_TAG"` that #1397 defines; without that code the Pipe would
   ignore both variables and the reads would be unattributed.
+- The Pipe secret (#1400), in a Secret of its own (`ZOS_READ_PIPE_SECRET`,
+  `zosRead.pipeSecret.secretName`, data key `pipe-secret`): Open WebUI (when
+  on) gets it as `RAG_ZOS_PIPE_SECRET` and the agent as
+  `ZOWE_MCP_PIPE_SECRET`, both by Secret reference to the same key. The Pipe
+  sends it on each agent call; the agent plans a read (live or dry run) only
+  for a request that carries it, and any other request is answered exactly
+  as with reads off. The value is at least 32 characters, each
+  `A-Z a-z 0-9 _ -`, like the bridge bearer. Its readers are the two pods, the
+  readers of the Secret and Open WebUI admins (Functions run code).
 - The agent gets `ZOWE_MCP_ENABLED=true`,
   `ZOWE_MCP_BASE_URL=http://rag-mcp-ftp:8081`, `ZOWE_MCP_AUTH_TOKEN` (the same
-  `bridge-token` reference, from `ZOS_BRIDGE_TOKEN_SECRET`) and `ZOWE_MCP_DRY_RUN` (`ZOS_READ_DRY_RUN`). It
+  `bridge-token` reference, from `ZOS_BRIDGE_TOKEN_SECRET`), `ZOWE_MCP_PIPE_SECRET`
+  (above) and `ZOWE_MCP_DRY_RUN` (`ZOS_READ_DRY_RUN`). It
   never references the Secret that holds the z/OS ID.
 - The chart does **not** render the `EgressIP` (`k8s.ovn.org/v1`, cluster
   scoped). Cluster-admin creates exactly one, with its `podSelector` scoped to
@@ -3064,6 +3074,14 @@ addresses and paths are never shown):
   `ZOS_READ_SECRET` has `ftp-user` and `ftp-password`, that
   `ZOS_BRIDGE_TOKEN_SECRET` has `bridge-token`, and that `bridge-token` is
   at least 32 characters of `A-Z a-z 0-9 _ -` (`E_ZOS_BRIDGE_TOKEN`).
+- #1400: no `ZOS_READ_PIPE_SECRET` whenever reads are on (Open WebUI off and
+  dry runs included: a dry run without Open WebUI then needs a direct caller
+  that holds the secret), or one equal to `ZOS_READ_SECRET`,
+  `ZOS_BRIDGE_TOKEN_SECRET` or `ZOS_READ_AUDIT_SECRET` (each pod references
+  only what it needs, and the secret has its own rotation and readers).
+  `validate.sh` and `deploy.sh` check that it has `pipe-secret` and that
+  the value is at least 32 characters of `A-Z a-z 0-9 _ -` with no newline
+  (`E_ZOS_PIPE_SECRET`); the value is never shown.
 - A `ZOS_*` name in `airgap.env` or the environment that is not one of the
   keys in `airgap.env.example` (`E_ZOS_UNKNOWN_KEY`, validate and deploy):
   a misspelt `ZOS_READ_DRY_RUN` must not leave a planned dry run live.
@@ -3104,7 +3122,10 @@ probes do: `--probe` connects without a logon, `--site-probe` logs on once.
    and, for the docs Pipe's audit tag, a key of printable ASCII only (hex or base64 of at least
    32 random bytes; raw random bytes make the Pipe fail closed for every Docs answer), created so
    the value never appears in git, argv or shell history:
-   `openssl rand -hex 32 | oc -n <ns> create secret generic zos-audit --from-file=audit-key=/dev/stdin`.
+   `openssl rand -hex 32 | oc -n <ns> create secret generic zos-audit --from-file=audit-key=/dev/stdin`;
+   and the Pipe secret (#1400) in a third Secret, without the trailing newline that the
+   preflight refuses:
+   `openssl rand -hex 32 | tr -d '\n' | oc -n <ns> create secret generic zos-pipe --from-file=pipe-secret=/dev/stdin`.
 3. Set the `ZOS_*` keys (see `airgap.env.example`), with
    `ZOS_READ_DRY_RUN=true` first. Then run `airgap:validate` and `airgap:deploy`.
    `deploy.sh` waits up to 180 s for `deploy/rag-mcp-ftp`. The bridge connects
@@ -3115,16 +3136,38 @@ probes do: `--probe` connects without a logon, `--site-probe` logs on once.
    (`--site-probe --dataset <allowlisted member> --receipt /tmp/receipt.jsonl`).
    The site probe makes one logon per run. Record the receipt (ids, codes and
    counts only) and set `ZOS_FTP_ENCODING` from `zos.stat_sbdataconn`.
-5. With the dry run still on, ask one Docs question that names the member, and
-   check that the agent logs a planned read. Then set `ZOS_READ_DRY_RUN=false`,
+5. With the dry run still on, ask one Docs question that names the member in
+   Open WebUI (through the docs Pipe), and check that the agent logs a planned
+   read (a `live_fetch` line with `degraded: dry_run` and an `audit_tag`). A
+   question sent to the agent directly, without the Pipe secret and an audit
+   tag, plans nothing and logs no `live_fetch` line (#1400): use that as the
+   check that the gate is on. Without Open WebUI (a dry run only), the caller
+   sends both `X-Zos-Pipe-Secret` (read from the Secret inside the
+   namespace, never typed or put in argv) and a 64-hex `X-Zos-Audit-Tag`. Then set `ZOS_READ_DRY_RUN=false`,
    redeploy, and make the first live read of an allowlisted member **on a test
    LPAR** (D8(c)). Record ids, the outcome and bytes only.
 6. Runbook rule (D3(c)): Open WebUI admins do not share chats that carry z/OS
    observations. Reads stay with signed-in team members.
 
+**Rotating the Pipe secret** (#1400). Both pods read it from their
+environment at start, so a new value takes effect only after a restart:
+1. Replace the value (same shape, no newline), for example
+   `openssl rand -hex 32 | tr -d '\n' | oc -n <ns> create secret generic zos-pipe --from-file=pipe-secret=/dev/stdin --dry-run=client -o yaml | oc -n <ns> apply -f -`.
+2. `oc -n <ns> rollout restart deploy/rag-agent deploy/rag-openwebui`, then wait
+   for both (`oc -n <ns> rollout status deploy/rag-agent` and
+   `oc -n <ns> rollout status deploy/rag-openwebui`).
+
+Between the two restarts the values differ, so no read is planned: Docs
+answers continue as with reads off, and nothing is refused or logged. In that
+window a follow-up in a chat that already carries a z/OS observation also
+gets the reads-off answer, without the observation marker line; such a turn
+is still kept out of the feedback store while its history holds the marker,
+but if later trimming drops the marked turns, a following turn can be
+recorded, as with reads off. The order does not matter; keep the gap short.
+
 **Rollback.** `ZOS_READ_ENABLED=false` and `airgap:deploy`: the release
 prunes the bridge objects (four with ftps, three with plain; none holds data), the agent's `ZOWE_MCP_*`
-settings and Open WebUI's `RAG_ZOS_AUDIT_*` settings. `ZOS_READ_DRY_RUN=true` stops live calls but keeps the bridge running
+settings and Open WebUI's `RAG_ZOS_AUDIT_*` and `RAG_ZOS_PIPE_SECRET` settings. `ZOS_READ_DRY_RUN=true` stops live calls but keeps the bridge running
 for the probes.
 
 **Evidence.** Render and refusal tests are in

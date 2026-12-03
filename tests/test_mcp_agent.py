@@ -761,3 +761,99 @@ def test_agent_neutralizes_delimiter_lines_a_bridge_left_in_the_text() -> None:
     assert block.upper().count("END UNTRUSTED Z/OS OBSERVATION") == 1
     assert block.count("[neutralized-observation-marker]") == 2
     assert "OTHER.DATA.SET" not in block and block.endswith("B=2\n--- END UNTRUSTED Z/OS OBSERVATION ---")
+
+
+# ------------------------------------------------------------------ Docs read gate (ADR-0012 D3(e), #1400)
+
+_SECRET = "pipe-secret_0123456789-ABCDEFGHIJKLmn"
+_TAG = "ab" * 32
+
+
+def _gate(headers: list[tuple[bytes, bytes]], **overrides) -> str | None:
+    return live_state.docs_read_tag(_settings(**{"zowe_mcp_pipe_secret": _SECRET, **overrides}), headers)
+
+
+def _pipe(secret: bytes = _SECRET.encode(), tag: bytes = _TAG.encode()) -> list[tuple[bytes, bytes]]:
+    return [(b"x-zos-pipe-secret", secret), (b"x-zos-audit-tag", tag)]
+
+
+def test_the_pipe_secret_and_one_tag_open_a_read_and_return_the_tag() -> None:
+    assert _gate(_pipe()) == _TAG
+    # Header names are matched case-blind (ASGI servers lower-case them).
+    assert _gate([(b"X-Zos-Pipe-Secret", _SECRET.encode()), (b"X-Zos-Audit-Tag", _TAG.encode())]) == _TAG
+    # Any well-formed tag: its value is never compared (D3(d), non-authorizing).
+    assert _gate(_pipe(tag=b"0" * 64)) == "0" * 64
+
+
+@pytest.mark.parametrize("configured", [f"  {_SECRET}\n", f"\t{_SECRET} "])
+def test_surrounding_whitespace_is_not_part_of_the_configured_secret(configured) -> None:
+    assert _gate(_pipe(), zowe_mcp_pipe_secret=configured) == _TAG
+
+
+@pytest.mark.parametrize("headers", [
+    [],
+    [(b"x-zos-audit-tag", _TAG.encode())],
+    _pipe(secret=b""),
+    _pipe(secret=_SECRET[:-1].encode()),
+    _pipe(secret=_SECRET.encode() + b"x"),
+    _pipe(secret=_SECRET.lower().encode()),
+    _pipe(secret=b" " + _SECRET.encode()),
+    _pipe(secret=_SECRET.encode() + b"\xe9"),
+    _pipe(secret=b"\xff" * 64),
+    _pipe(secret=b"s" * 100000),
+    [*_pipe(), (b"x-zos-pipe-secret", _SECRET.encode())],
+    [(b"x-zos-pipe-secret", _SECRET.encode())],
+    _pipe(tag=b""),
+    _pipe(tag=_TAG.upper().encode()),
+    _pipe(tag=_TAG.encode()[:-1]),
+    _pipe(tag=_TAG.encode() + b" "),
+    _pipe(tag="é".encode() * 32),
+    [*_pipe(), (b"x-zos-audit-tag", _TAG.encode())],
+])
+def test_anything_but_exactly_the_secret_and_one_tag_reads_nothing(headers) -> None:
+    """Missing, wrong, malformed, duplicated: None (the reads-off path), and
+    nothing raises whatever bytes arrive."""
+    assert _gate(headers) is None
+
+
+@pytest.mark.parametrize("configured", [None, "", "   ", "s" * 31, "s" * 40 + "!", "s" * 20 + " " + "s" * 20,
+                                        "é" * 40])
+def test_no_usable_configured_secret_means_no_request_reads(configured) -> None:
+    """Fail closed: reads on without a usable secret reads for nobody, not
+    even a caller presenting the configured (unusable) value or nothing."""
+    presented = (configured or "").strip().encode("utf-8")
+    assert _gate(_pipe(secret=presented), zowe_mcp_pipe_secret=configured) is None
+    assert _gate(_pipe(secret=b""), zowe_mcp_pipe_secret=configured) is None
+    assert live_state.usable_pipe_secret(configured) is None
+
+
+def test_reads_off_never_reads_even_with_the_secret() -> None:
+    assert _gate(_pipe(), zowe_mcp_enabled=False) is None
+
+
+def test_the_secret_is_compared_in_constant_time_over_fixed_length_digests(monkeypatch) -> None:
+    """hmac.compare_digest on SHA-256 digests of both sides: the timing
+    depends on neither the secret nor the presented length."""
+    import hashlib
+    import hmac
+
+    calls: list[tuple[bytes, bytes]] = []
+    real = hmac.compare_digest
+
+    def spy(a, b):
+        calls.append((a, b))
+        return real(a, b)
+
+    monkeypatch.setattr(live_state.hmac, "compare_digest", spy)
+    assert _gate(_pipe(secret=b"x")) is None and _gate(_pipe()) == _TAG
+    assert calls == [(hashlib.sha256(b"x").digest(), hashlib.sha256(_SECRET.encode()).digest()),
+                     (hashlib.sha256(_SECRET.encode()).digest(), hashlib.sha256(_SECRET.encode()).digest())]
+
+
+def test_the_gate_logs_nothing(caplog) -> None:
+    import logging
+
+    caplog.set_level(logging.DEBUG)
+    for headers in (_pipe(), _pipe(secret=b"w" * 40), []):
+        _gate(headers)
+    assert caplog.records == []
