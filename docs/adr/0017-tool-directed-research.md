@@ -327,7 +327,7 @@
      the agent writes before the first model token, lists every call with
      source, tool, target where the source defines one, `acquired_at` and
      outcome, failed and refused calls included.
-   - The console (frozen fallback) and `/v1/answer` get no mode field.
+   - The operator console (retired by [ADR-0018](0018-retire-operator-console.md)) and `/v1/answer` get no mode field.
    *Alternatives considered:* raising the global deadline (rejected: it
    changes every request); a named SSE event for progress (rejected: a
    client that reads only `data:` lines would parse it as a chunk);
