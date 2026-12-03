@@ -34,22 +34,22 @@ from tests.specs.dispose_launcher import (
 # Distinct states and BFS depth of each fixed configuration. A change here
 # is a change of the model: say why in the PR (a collapse hides behaviour).
 EXPECTED = {
-    "core": (2981, 36),
-    "publish": (25022, 43),
-    "hand-scale": (5926, 40),
-    "template-edit": (8370, 47),
-    "restore-race": (16459, 47),
-    "restore-window": (8941, 41),
-    "deploy-during-job": (10021, 41),
-    "two-launchers": (4396, 47),
-    "two-launchers-jobs": (4396, 47),
+    "core": (3841, 38),
+    "publish": (30951, 47),
+    "hand-scale": (6634, 41),
+    "template-edit": (9724, 48),
+    "restore-race": (19460, 48),
+    "scale-before-start": (10524, 42),
+    "deploy-during-job": (11570, 42),
+    "two-launchers": (4377, 49),
+    "two-launchers-jobs": (4377, 49),
 }
 # The expected violations on main and the last step of their shortest trace.
 EXPECTED_TRACES: dict[tuple[str, str], tuple[int, str]] = {
-    ("restore-race", "ReadersStoppedWhileJobMayDelete"): (10, "L: Job created"),
-    ("deploy-during-job", "ReadersStoppedWhileJobMayDelete"): (10, "E: deploy.sh of another release"),
+    ("restore-race", "ReadersStoppedWhileJobMayDelete"): (12, "L: Job started (patch conditional on its uid)"),
+    ("deploy-during-job", "ReadersStoppedWhileJobMayDelete"): (12, "E: deploy.sh of another release"),
     ("deploy-during-job", "NoUnawareReaderWhileJobRuns"): (11, "kube: agent rolls out on O"),
-    ("two-launchers", "ReadersStoppedWhileJobMayDelete"): (28, "L1: Job created"),
+    ("two-launchers", "ReadersStoppedWhileJobMayDelete"): (31, "L1: Job started (patch conditional on its uid)"),
 }
 
 
@@ -176,13 +176,19 @@ def test_a_removed_guard_is_caught(probe: str, monkeypatch: pytest.MonkeyPatch) 
     assert catches in report.violations and catches not in fixed.violations, report.summary()
 
 
-def test_the_recheck_is_load_bearing(monkeypatch: pytest.MonkeyPatch) -> None:
-    # With no write between the recheck and the create (the window restore-race
-    # pins), a scale earlier in the run is refused by the recheck alone; the
-    # check after the create comes too late (the Job exists by then).
-    assert "ReadersStoppedWhileJobMayDelete" not in _fixed("restore-window").violations
-    monkeypatch.setattr(dispose_launcher, "_still_held", lambda a, run: True)
-    assert "ReadersStoppedWhileJobMayDelete" in check(spec(CONFIGS["restore-window"])).violations
+def test_the_final_check_before_the_start_is_load_bearing(monkeypatch: pytest.MonkeyPatch) -> None:
+    # With no write between the final check and the start (the window
+    # restore-race pins), a scale in the run is refused before the Job starts.
+    # The final check repeats the recheck's read, so it alone covers a scale
+    # before the recheck too; without it a scale between the recheck and the
+    # create starts the Job beside readers.
+    assert "ReadersStoppedWhileJobMayDelete" not in _fixed("scale-before-start").violations
+    with monkeypatch.context() as m:
+        m.setattr(dispose_launcher, "_still_held", lambda a, run: True)
+        assert "ReadersStoppedWhileJobMayDelete" not in check(spec(CONFIGS["scale-before-start"])).violations
+    monkeypatch.setattr(dispose_launcher, "_unchanged_after_create", lambda a, run: True)
+    trace = check(spec(CONFIGS["scale-before-start"])).violations["ReadersStoppedWhileJobMayDelete"].trace
+    assert trace[-1] == "L: Job started (patch conditional on its uid)"
 
 
 def test_the_stop_patch_condition_is_load_bearing(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -201,7 +207,7 @@ def test_the_unconditional_restore_patch_also_restores_an_edited_template() -> N
     # The same defect as restore_patch_unconditional, reached by a template edit
     # between the restore's read and its patch instead of a scale: another
     # release's agent beside a Job whose delete was accepted.
-    cfg = replace(CONFIGS["restore-window"], hand_scale="", template_edit=True, restore_window_edits=True,
+    cfg = replace(CONFIGS["scale-before-start"], hand_scale="", template_edit=True, restore_window_edits=True,
                   witnesses=())
     assert not check(spec(cfg)).violations
     broken = replace(cfg, broken=frozenset({"restore_patch_unconditional"}))
@@ -229,7 +235,12 @@ NEW_PATHS = {
                       "L0: a job/generations this run did not create is unfinished; agent held; exit 1",
                       "L1: refuse (another job/generations was created after the check)"),
     "core": ("fault: L the create returns no usable uid",
-             "L: a job/generations this run did not create is unfinished; agent held; exit 1"),
+             "L: a job/generations this run did not create is unfinished; agent held; exit 1",
+             "fault: L start patch fails; not applied", "fault: L start patch applied; not confirmed",
+             "L: start not confirmed; nothing deleted; agent held; exit 1",
+             "fault: L never-started Job's delete request fails; restore",
+             "L: refuse (an earlier job/generations suspended)",
+             "O: delete the suspended job/generations by hand"),
 }
 
 
