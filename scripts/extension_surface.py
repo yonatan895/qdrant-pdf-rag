@@ -388,15 +388,21 @@ def _owners(category: str, item: str) -> tuple[str, ...]:
 
 
 def _names(text: str, category: str, item: str) -> bool:
-    """`text` names the item, as `item` or `category:item`, or names a dotted parent of a chart
-    value (`images.oauthProxy` covers `images.oauthProxy.tag`), each as a whole token."""
+    """`text` names the item, as `item`, `category:item` or its bare name without the scope
+    (`sbom.json` for `member sbom.json`), or names a dotted parent of a chart value
+    (`images.oauthProxy` covers `images.oauthProxy.tag`), each as a whole token. A chart path
+    counts only with at least two segments: a bare `route` names nothing."""
     if token(item, text) or token(f"{category}:{item}", text):
         return True
+    scope, name = _split(category, item)
+    if category in ("bundle_layout", "script_flags"):
+        return token(name, text)
     if category != "chart_values":
         return False
-    scope, name = _split(category, item)
     parts = name.split(".")
-    for parent in (".".join(parts[:n]) for n in range(1, len(parts))):
+    for parent in (".".join(parts[:n]) for n in range(1, len(parts) + 1)):
+        if not re.search(r"[.\[]", parent):  # One segment: a plain word, not a path.
+            continue
         for form in (parent, scope + parent, f"{category}:{scope}{parent}"):
             # A parent is a whole path: `images.oauthProxy.digest` does not name `images.oauthProxy`.
             if re.search(r"(?<![A-Za-z0-9_.-])" + re.escape(form) + r"(?![A-Za-z0-9_-]|\.[A-Za-z0-9_])", text):
