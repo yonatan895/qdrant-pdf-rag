@@ -456,7 +456,6 @@ async def test_research_stops_on_model_done_and_search_limit_and_no_new_hits(tra
     tracer, exporter = trace_capture
     h1, h2 = _hit("c1", "First excerpt."), _hit("c2", "Second excerpt.")
 
-    # Model says done on round 1.
     llm = FakeLLM(['{"done": true}', f"Done. [1]\n\nCitations:\n- {h1.cite}"])
     ret = FakeRetriever([RetrievalResult([h1], "nl", {})])
     deps = AnswerCoreDeps(settings=_research_settings(), llm=llm, retrieve=ret, tokenizer=FallbackTokenizer())

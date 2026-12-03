@@ -1,7 +1,5 @@
-"""Ingest-side code-entry splitting: an entry opens on a line that is exactly a
-code, followed within two lines by description text rather than another bare
-code (which excludes index runs).
-"""
+"""Ingest-side code-entry splitting: an entry opens on a line that is exactly a code, followed
+within two lines by description text rather than another bare code (which excludes index runs)."""
 
 import re
 
@@ -22,7 +20,6 @@ def test_code_entries_split_into_atomic_entries() -> None:
     assert len(result) == 3
     assert all(item[1] for item in result)
     assert [item[0][:3] for item in result] == ["0C4", "0C5", "0C6"]
-    # A blank line before the description still opens an entry.
     blank = _code_entries("0C4\n\nData exception")
     assert blank is not None
     assert [(t[:3], atomic) for t, atomic in blank] == [("0C4", True)]
@@ -39,12 +36,10 @@ def test_index_runs_and_code_like_words_are_not_entries() -> None:
     assert _code_entries("0C4\n0C5\n0C6\n0C7") is None
     assert _code_entries("This is a regular paragraph with no codes.") is None
     assert _code_entries("The value is 0C4 in hex.") is None
-    # An index run followed by a description: only the last code opens an entry.
     run = _code_entries("0C4\n0C5\n0C6\nData exception")
     assert run is not None
     assert [(t[:3], atomic) for t, atomic in run][-1] == ("0C6", True)
     assert run[0][1] is False
-    # Description must follow within two lines.
     assert _is_code_entry_start("0C4\n\nData exception".splitlines(), 0) is True
     assert _is_code_entry_start("0C4\n\n\nData exception".splitlines(), 0) is False
 
@@ -52,13 +47,11 @@ def test_index_runs_and_code_like_words_are_not_entries() -> None:
 def test_every_entry_code_is_recorded_not_just_the_first() -> None:
     text = "0C4\nProtection exception.\n\n0C5\nOperator intervention.\n\n0C7\nData exception."
     assert _extract_system_codes(text) == ["0C4", "0C5", "0C7"]
-    # The chunk need not open with an entry for later entries to be recorded.
     text = "Chapter overview paragraph.\n\n0C4\nProtection exception.\n\n0C5\nOperator intervention."
     assert _extract_system_codes(text) == ["0C4", "0C5"]
     assert _extract_system_codes("0C4\n0C5\n0C6\n0C7") == []  # index run
     # Ingest stores the form the query parser emits.
     assert _extract_system_codes("U4038\nUser abend raised by the Language Environment.") == ["U4038"]
-    # Bare 3-hex is a completion code except in a wait-state section.
     wait = "064\nAn address that is being waited on."
     assert _extract_system_codes(wait, wait_state=True) == ["W064"]
     assert _extract_system_codes(wait, wait_state=False) == ["064"]
@@ -92,8 +85,6 @@ CODE_MANUAL = (
 
 
 def test_make_chunks_records_every_entry_without_touching_text():
-    """The system_codes filter can select any entry the chunk holds; the
-    operator alias is never injected and unit spans stay aligned with the text."""
     chunks = _make_chunks(CODE_MANUAL, "System completion codes")
     recorded = {code for c in chunks for code in c.system_codes}
     assert {"0C4", "0C5", "0C7"} <= recorded
@@ -110,9 +101,8 @@ def test_make_chunks_records_every_entry_without_touching_text():
 
 
 def test_query_and_payload_agree_on_every_code_family():
-    """The query parser's string must equal what ingest stores, and the filter
-    must key on the field ingest writes, or MatchAny never matches and the
-    whole family silently falls back."""
+    """The parser's string must equal what ingest stores and the filter must key on the stored
+    field, or MatchAny never matches and the whole family silently falls back."""
     from mainframe_rag.retrieve.filters import build_filter, parse_query, query_kind
 
     cases = {
@@ -143,10 +133,8 @@ _ENTRY_CODES = ["001", "806", "064", "0C4"]
 
 
 def _entry_pages(n_pages: int = 12) -> list[str]:
-    """Generated multi-page code manual. Each page ends in a range footer, a
-    running chapter footer and a folio; entry code lines land at the page top
-    and the page middle, and the labels land at varying line offsets (a label
-    at the same edge position on most pages would be a real running header)."""
+    """Generated multi-page code manual with range footer, chapter footer and folio. Labels land
+    at varying offsets: a label at the same edge on most pages would be a real running header."""
     leads = [6, 0, 8, 3, 10, 5, 9, 7, 1, 12, 4, 11]
     pages = []
     for i in range(n_pages):
@@ -185,7 +173,6 @@ def test_strip_chrome_keeps_entry_lines_and_strips_only_chrome():
         assert "Chapter 2. Generated codes" not in page
         assert "\u2022" not in page  # the range footer
         assert not any(ln.isdigit() and len(ln) <= 2 for ln in lines)  # folios
-    # A running header is stripped while the entry labels stay.
     for page in strip_chrome([f"Generated Codes Manual\n{p}" for p in pages]):
         assert "Generated Codes Manual" not in page
         assert "Explanation:" in page
@@ -231,9 +218,6 @@ def _parsed(toc: tuple, n_pages: int):
     )
 
 
-# Generated three-chapter code manual: labelled entries (one of them a family
-# entry whose sub-codes carry a description but no label of their own), a
-# code-to-module table, and back-of-book index pages.
 _CODES_CHAPTER = (
     "0C1\nExplanation:\nA program interruption occurred. The code identifies its kind:\n"
     "0C4\nA protection exception occurred.\n"
@@ -256,9 +240,8 @@ def _three_chapter_chunks():
 
 
 def test_code_section_gate_records_labelled_sections_only():
-    """0C4 and 0C7 sit in the 0C1 family entry with no label of their own, so
-    the gate is per section, not per entry. A module table and index pages have
-    code-shaped lines but no labelled entry: no codes, no atomic code split."""
+    """0C4/0C7 sit unlabelled in the 0C1 family entry, so the gate is per section, not per entry.
+    Module tables and index pages have code-shaped lines but no labelled entry: no codes."""
     chunks = _three_chapter_chunks()
     codes = {c for ch in chunks if ch.heading_path.startswith("Chapter 2") for c in ch.system_codes}
     assert codes == {"0C1", "0C4", "0C7", "806"}
@@ -285,10 +268,8 @@ def test_label_opening_the_next_page_confirms_the_section():
     assert "0C4" in {c for ch in chunks for c in ch.system_codes}
 
 
-# A dump listing shaped like an LE/C dump report: a bare decimal value line,
-# a field path, a type. One 3-digit value opens a code "entry"; the values
-# after it are 1-2 digits, not code-shaped, so nothing closes it until the
-# paragraph ends, which would overflow the embed window without the cap.
+# An LE/C dump listing: one 3-digit value opens a code "entry" and the 1-2 digit values after
+# it never close it, so without the cap it would overflow the embed window.
 _DUMP_LINES = ["255"]
 for _i in range(240):
     _DUMP_LINES += [f"*.*.C(SAMPLE{_i:03d}):>field_{_i}", "signed int", str(_i % 90)]
@@ -305,9 +286,7 @@ def test_dump_listing_outside_a_code_section_stays_within_the_cap():
 
 
 def test_oversize_entry_in_a_code_section_is_cut_at_line_boundaries():
-    """A real code section can hold a very long entry: it is cut at line
-    boundaries so no chunk overflows the embed window, the code stays
-    recorded, and no line is lost or sliced."""
+    """No chunk overflows the embed window, and the code stays recorded."""
     from mainframe_rag.ingest.chunk import (
         SECTION_MAX_CHARS,
         SPLIT_OVERLAP_CHARS,
@@ -330,10 +309,8 @@ def test_oversize_entry_in_a_code_section_is_cut_at_line_boundaries():
     assert "0C4" in {code for c in chunks for code in c.system_codes}
 
 
-# `derandomize=True` makes the example set a pure function of the test,
-# `database=None` stops Hypothesis writing into the working tree, and
-# `deadline=None` holds because the examples are pure string functions
-# bounded by the example count (about 1 ms each), not by wall-clock noise.
+# derandomize + database=None: deterministic, nothing written to the tree; deadline=None: pure
+# string functions (about 1 ms each), so wall-clock noise must not fail them.
 _PROPERTY = settings(max_examples=200, derandomize=True, database=None, deadline=None)
 
 _HEX_CODES = st.text(alphabet="0123456789ABCDEF", min_size=3, max_size=3)
@@ -344,7 +321,6 @@ _STORED_FORM = re.compile(r"U\d{4}|W?[0-9A-F]{3}")
 
 
 def _stored_codes(code: str, wait_state: bool) -> list[str]:
-    """What ingest records for a labelled entry whose first line is `code`."""
     return _extract_system_codes(f"{code}\nExplanation:\nSomething happened.\n", wait_state=wait_state)
 
 
@@ -353,10 +329,7 @@ def _stored_codes(code: str, wait_state: bool) -> list[str]:
 @example("U4038", True)
 @example("064", True)
 def test_canonical_code_is_a_stable_stored_form(code, wait_state):
-    """The stored form is a fixed point of canonicalization (a re-run over
-    stored codes never rewrites them), has one of the three shapes the query
-    parser emits, is case-insensitive in its input, and only a bare 3-hex
-    entry is ever W-prefixed."""
+    """A fixed point: a re-run over stored codes never rewrites them."""
     stored = _canonical_code(code, wait_state)
     assert _STORED_FORM.fullmatch(stored), stored
     assert _canonical_code(stored, False) == stored
@@ -389,9 +362,8 @@ def test_query_and_stored_completion_codes_agree(code, template, lower):
 @_PROPERTY
 @given(_LETTER_HEX_CODES, st.sampled_from(["abend {}", "abend S{}", "completion code {}", "system code S{}"]))
 def test_query_and_stored_all_letter_codes_agree_after_a_code_phrase(code, template):
-    """An all-letter code (AFB) reads as an ordinary word, so the query parser
-    accepts it only uppercase and right after a code phrase; there it must
-    still agree with what ingest stores."""
+    """An all-letter code (AFB) reads as a word, so the parser accepts it only uppercase right
+    after a code phrase; there it must still agree with what ingest stores."""
     from mainframe_rag.retrieve.filters import parse_query
 
     assert parse_query(template.format(code)).system_codes == _stored_codes(code, wait_state=False)

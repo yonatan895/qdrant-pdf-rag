@@ -1,7 +1,6 @@
-"""Neighbour expansion on the answer path: after retrieval (and candidate
-selection), a hit's reading-order neighbours within two pages are appended as
-separate hits. Every expected list is written out by label ("heading#ordinal"),
-never recomputed."""
+"""Neighbour expansion on the answer path: after retrieval (and selection), a hit's
+reading-order neighbours within two pages are appended as separate hits. Expected lists
+are written out by label ("heading#ordinal"), never recomputed."""
 
 from __future__ import annotations
 
@@ -31,8 +30,7 @@ IDENTIFIER_Q = "IEA500I rejected"
 CANARY = "storage-secret-detail"
 TIMINGS = {"embed_ms": 1, "qdrant_ms": 2}
 
-# The generated manual of the real-chunker tests below, as the chunker cuts
-# it: (section, page_start, ordinal) in output order.
+# The real-chunker manual below as the chunker cuts it: (section, page_start, ordinal).
 _LP = "Long procedure"
 _MANUAL_SHAPE = [
     ("Widget guide", 0, 0), (_LP, 1, 0), (_LP, 1, 1), (_LP, 2, 2), (_LP, 3, 3), (_LP, 3, 4),
@@ -61,11 +59,9 @@ def _settings(**overrides) -> Settings:
 
 
 class Corpus:
-    """Stored points of synthetic manuals. A section is (heading, chunks) and
-    a chunk (page_start, page_end) or (page_start, page_end, ordinal); the
-    ordinal defaults to the chunk's position, as the chunker assigns it. A
-    chunk's label and stored text are "heading#ordinal" ("@page" is added
-    when a section repeats an ordinal)."""
+    """Stored points of synthetic manuals. A section is (heading, chunks), a chunk
+    (page_start, page_end[, ordinal]) with the ordinal defaulting to its position. Label and
+    text are "heading#ordinal" ("@page" added when a section repeats an ordinal)."""
 
     def __init__(self) -> None:
         self.payloads: dict[str, dict] = {}
@@ -200,8 +196,6 @@ async def test_a_hits_reading_run_is_appended_in_reading_order(
 
 @pytest.mark.anyio
 async def test_a_neighbour_is_its_own_hit_built_from_the_stored_payload():
-    """Own id, cite, text and page span from the stored point; the parent's
-    score and id."""
     corpus = Corpus().add(_SPANNING)
     retrieved, found, _, _ = await _expand(corpus, ["A#0"], answer_expand_per_hit=1)
     [parent], [neighbour] = retrieved, found.hits[1:]
@@ -217,8 +211,6 @@ async def test_a_neighbour_is_its_own_hit_built_from_the_stored_payload():
 
 @pytest.mark.anyio
 async def test_the_lookup_is_one_identity_read_and_one_window_scroll_per_hit():
-    """The retrieve reads identity fields only (no text); each scroll filters
-    on source_rev and page_start in [p-2, p+2] with a bounded limit."""
     corpus = Corpus().add([("A", [(3, 3), (3, 3)])]).add([("B", [(0, 0), (1, 1)])], rev="rev-b")
     retrieved, _, _, reader = await _expand(corpus, ["A#0", "B#1"])
     lookup, *scrolls = reader.calls
@@ -245,9 +237,7 @@ async def test_the_lookup_is_one_identity_read_and_one_window_scroll_per_hit():
 async def test_the_budget_drops_the_farthest_neighbours_of_the_lowest_ranked_hits_first(
     budget, per_hit, neighbours, cut
 ):
-    """Slots go by distance from the hit first and by the hit's rank second,
-    not "fill the top hit first" (that would pack X#1 X#2 X#3 at 3). The
-    packed order is still parent rank, then reading order."""
+    """The packed order is still parent rank, then reading order."""
     corpus = Corpus().add([("X", [(3, 3)] * 4)]).add([("Y", [(3, 3)] * 4)], rev="rev-b")
     retrieved, found, attributes, _ = await _expand(
         corpus, ["X#0", "Y#0"], answer_expand_budget=budget, answer_expand_per_hit=per_hit)
@@ -269,8 +259,7 @@ async def test_the_budget_drops_the_farthest_neighbours_of_the_lowest_ranked_hit
                  id="a-chunk-between-two-hits-goes-to-whoever-is-nearer-then-higher-ranked"),
 ])
 async def test_a_chunk_is_packed_once(hits, neighbours):
-    """A retrieved hit or another hit's neighbour is not added again, but
-    still counts as a step of the walk."""
+    """A de-duplicated chunk still counts as a step of the walk."""
     corpus = Corpus().add([("A", [(3, 3)] * 4)])
     retrieved, found, attributes, reader = await _expand(corpus, hits)
     assert found.hits[:2] == retrieved
@@ -283,8 +272,6 @@ async def test_a_chunk_is_packed_once(hits, neighbours):
 
 @pytest.mark.anyio
 async def test_a_chunk_already_packed_still_counts_toward_the_per_hit_cap():
-    """Cap 1: A#1's one neighbour, A#2, is already a hit, so A#1 gains nothing
-    and A#0 is not taken in its place."""
     corpus = Corpus().add([("A", [(3, 3)] * 4)])
     retrieved, found, attributes, _ = await _expand(
         corpus, ["A#1", "A#2"], answer_expand_per_hit=1)
@@ -299,9 +286,8 @@ def _carrying(**ids_by_label) -> dict:
     return {label: {"message_ids": ids} for label, ids in ids_by_label.items()}
 
 
-# One message section on one page: the entry before, the hit's entry in two
-# chunks (M#1 and its continuation M#2), the entry after, and a later chunk
-# that names the hit's id again.
+# One page: the entry before, the hit's entry in two chunks (M#1, M#2), the entry after,
+# and a later chunk naming the hit's id again.
 _ENTRIES = _carrying(**{"M#0": ["IEA499I"], "M#1": ["IEA500I"], "M#2": ["IEA500I"],
                         "M#3": ["IEA501I"], "M#4": ["IEA501I", "IEA500I"]})
 
@@ -327,9 +313,8 @@ _ENTRIES = _carrying(**{"M#0": ["IEA499I"], "M#1": ["IEA500I"], "M#2": ["IEA500I
 async def test_an_identifier_turn_packs_only_neighbours_carrying_a_named_identifier(
     query, anchor, per_hit, neighbours, skipped
 ):
-    """A hit for one message id packs a chunk carrying that id, not adjacent
-    entries for other ids. A skipped neighbour does not stop the walk, takes
-    no budget slot and is counted, text-free, only when the rule was in force."""
+    """A skipped neighbour does not stop the walk or take a budget slot, and is counted,
+    text-free, only when the rule was in force."""
     corpus = Corpus().add([("M", [(3, 3)] * 5)], scope=_ENTRIES)
     retrieved, found, attributes, _ = await _expand(
         corpus, ["M#1"], query=query, anchor=anchor, answer_expand_per_hit=per_hit)
@@ -343,10 +328,6 @@ async def test_an_identifier_turn_packs_only_neighbours_carrying_a_named_identif
 
 @pytest.mark.anyio
 async def test_a_skipped_neighbour_takes_no_budget_slot_but_counts_toward_the_per_hit_cap():
-    """Budget 1: the chunk after the hit (M#3, another entry) is skipped and
-    its slot goes to the chunk before it (M#1); M#4 is then cut by the
-    budget and M#0 skipped. Per-hit cap 1: the one neighbour is M#3, and
-    nothing farther is taken in its place (as for a de-duplicated chunk)."""
     corpus = Corpus().add([("M", [(3, 3)] * 5)], scope=_ENTRIES)
     _, found, attributes, _ = await _expand(
         corpus, ["M#2"], query=IDENTIFIER_Q, answer_expand_budget=1)
@@ -374,9 +355,7 @@ async def test_a_skipped_neighbour_takes_no_budget_slot_but_counts_toward_the_pe
 async def test_the_identifier_rule_reads_the_three_stored_fields_with_retrievals_parsing(
     query, stored, neighbours, skipped
 ):
-    """Identifiers come from parse_query over the searched text, compared with
-    a neighbour's message_ids, members and system_codes. A turn naming only a
-    document number names nothing in those fields, so nothing is packed."""
+    """A turn naming only a document number names none of those fields: nothing is packed."""
     corpus = Corpus().add([("A", [(3, 3)] * 3)], scope=stored)
     _, found, attributes, _ = await _expand(corpus, ["A#1"], query=query)
     assert _texts(found.hits[1:]) == neighbours
@@ -461,8 +440,8 @@ async def _never_answer() -> None:
     ("scroll", _never_answer, "timeout"),
 ])
 async def test_a_lookup_failure_leaves_the_hits_exactly_as_they_were(op, action, reason, caplog):
-    """A lookup error or the stage deadline is not a retrieval failure: hits
-    pass on unchanged under a fixed label, and no log carries upstream text."""
+    """Not a retrieval failure: hits pass unchanged under a fixed label; no log carries
+    upstream text."""
     corpus = Corpus().add([("A", [(3, 3)] * 3)]).add([("B", [(3, 3)] * 3)], rev="rev-b")
     reader = StoredChunksFake(corpus.payloads, before=_Failing(op, action))
     with caplog.at_level(logging.INFO):
@@ -513,8 +492,7 @@ async def test_expansion_with_nothing_to_do_reads_nothing(hits, overrides, reade
 
 
 class _SelectingLLM(_AnswerLLM):
-    """Answers the candidate-selection call (told apart by its candidate
-    list) with 'reply'; every other call is the answer generation."""
+    """Replies 'reply' to the selection call (told apart by its candidate list)."""
 
     def __init__(self, reply: str):
         super().__init__()
@@ -534,12 +512,9 @@ class _SelectingLLM(_AnswerLLM):
                  id="an-identifier-turn-bypasses-selection-and-is-still-expanded"),
 ])
 async def test_expansion_runs_after_selection_on_the_final_list(query, select_calls, packed):
-    """Neighbours are those of the hits selection kept, in that list's order;
-    an identifier turn (selection bypassed) is expanded like any other."""
     corpus = Corpus()
     for name, rev in (("A", "rev-a"), ("B", "rev-b"), ("C", "rev-c")):
-        # Every chunk carries the identifier the identifier turn names, so
-        # the identifier rule (below) leaves the stage order visible.
+        # Every chunk carries the turn's id, so the identifier rule leaves the order visible.
         corpus.add([(name, [(3, 3)] * 2)], rev=rev,
                    scope={f"{name}#{n}": {"message_ids": ["IEA500I"]} for n in range(2)})
     llm = _SelectingLLM("[3, 1]")
@@ -563,8 +538,6 @@ class _LimitedSearch(_Search):
 
 
 class _Untouchable:
-    """A stored-chunk reader the stage must never call."""
-
     async def retrieve(self, *args, **kwargs):
         raise AssertionError("stored chunks read with the stage off")
 
@@ -574,8 +547,6 @@ class _Untouchable:
 @pytest.mark.anyio
 @pytest.mark.parametrize("stream", [False, True])
 async def test_the_packed_prompt_labels_retrieved_hits_first_then_neighbours(stream):
-    """The prompt labels, evidence manifest and supplied projection carry the
-    neighbours with their own ids, on the buffered and the streamed path."""
     from mainframe_rag.agent.answer_core import execute_answer_core_stream
 
     corpus = Corpus().add([("A", [(3, 3)] * 3)])
@@ -591,8 +562,7 @@ async def test_the_packed_prompt_labels_retrieved_hits_first_then_neighbours(str
     assert _texts(out.hits) == ["A#1", "A#0", "A#2"]
     assert [(e.prompt_index, e.chunk_id) for e in out.evidence.entries] == [
         (1, corpus.ids["A#1"]), (2, corpus.ids["A#0"]), (3, corpus.ids["A#2"])]
-    # The projection's handle is the prompt label; same-page neighbours of one
-    # section repeat their hit's cite string, which the flag declares.
+    # Same-page neighbours of a section repeat their hit's cite, as duplicate_citation declares.
     assert [(s.index, s.text, s.citation, s.duplicate_citation) for s in out.supplied] == [
         (n, text, "SYN-0001-00 Synthetic Reference, A, p. 4", True)
         for n, text in enumerate(["A#1", "A#0", "A#2"], 1)]
@@ -606,7 +576,6 @@ def _single(query: str) -> AnswerCoreInput:
 
 
 def _follow_up(query: str) -> AnswerCoreInput:
-    """An anchored follow-up: both legs are searched and fused."""
     from mainframe_rag.ports import ChatMessage
 
     return AnswerCoreInput(query=query, is_chat=True, messages=[
@@ -622,9 +591,6 @@ def _follow_up(query: str) -> AnswerCoreInput:
 async def test_expansion_off_never_reads_stored_chunks_and_changes_nothing(
     select, query, source, monkeypatch
 ):
-    """On a first turn and an anchored follow-up, with selection on or off,
-    the hits, timings, prompt and span attributes equal those of a turn with
-    no reader at all."""
     from mainframe_rag.agent import answer_expand
 
     async def never(*args, **kwargs):
@@ -654,10 +620,8 @@ async def test_expansion_off_never_reads_stored_chunks_and_changes_nothing(
     assert not any(key.startswith("rag.expand") for key in attributes)
 
 
-# From here the chunker itself assigns sections, pages and ordinals, the ingest
-# writer stores the points, and the stage reads them back through the
-# sync-to-async adapter over qdrant-client's local store, so the filter, limit
-# and next-page offset are the client's own.
+# From here the real chunker and ingest writer store the points in qdrant-client's local store,
+# so the filter, limit and next-page offset are the client's own.
 
 _STEP = "Step {n}: set the widget dial to {n} and wait for the lamp. "
 _MESSAGES_PAGE = (
@@ -673,9 +637,8 @@ def _procedure_page(first: int) -> str:
 
 @pytest.fixture(scope="module")
 def stored_manual():
-    """(chunks in the chunker's order, sync client, collection) for one
-    generated manual: an overview page, a procedure whose chunks run over
-    three pages, a page of three bookmarked messages, a last message."""
+    """(chunks in chunker order, sync client, collection) for a generated manual: an overview,
+    a three-page procedure, a page of three bookmarked messages, a last message."""
     from pathlib import Path
 
     from qdrant_client import QdrantClient, models
@@ -724,8 +687,6 @@ def _shape(chunks) -> list[tuple[str, int, int]]:
 
 
 def test_the_generated_manual_has_the_shapes_the_order_rules_meet(stored_manual):
-    """A section whose chunks span pages with ordinals past 0, and one page
-    three sections share."""
     assert _shape(stored_manual[0]) == _MANUAL_SHAPE
 
 
@@ -743,8 +704,6 @@ async def test_stored_points_of_the_real_chunker_expand_in_the_chunkers_order(
 
 @pytest.mark.anyio
 async def test_recovered_order_never_disagrees_with_the_chunkers_own_order(stored_manual):
-    """Whichever chunk is the hit, the hit and its neighbours are one unbroken
-    run of the chunker's output order, listed in that order."""
     chunks = stored_manual[0]
     order = [chunk.chunk_id for chunk in chunks]
     wrong, found = [], 0
@@ -761,9 +720,6 @@ async def test_recovered_order_never_disagrees_with_the_chunkers_own_order(store
 
 @pytest.mark.anyio
 async def test_on_the_real_chunker_only_chunks_whose_own_text_names_the_id_are_packed():
-    """A long message entry is cut into three chunks and only the first and
-    last name the id: an identifier turn on the first packs only the last;
-    a plain turn packs all three neighbours."""
     from pathlib import Path
 
     from mainframe_rag.ingest.chunk import make_chunks

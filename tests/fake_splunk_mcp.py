@@ -1,12 +1,7 @@
-"""A fake Splunk MCP Server (ADR-0015), shared by the unit tests and the Kind lane.
+"""A fake Splunk MCP Server (ADR-0015) for the unit tests and the Kind `openwebui` lane.
 
-tests/test_gateway_splunk.py drives it in process through httpx2.MockTransport;
-the Kind `openwebui` lane serves the same class over HTTPS in a pod
-(scripts/ci/fake_splunk_mcp_server.py) behind the deployed gateway. It can be
-told to misbehave (see the attributes). Every name, index and row is synthetic.
-
-Only the standard library and httpx2 are imported here: the agent image that
-runs the pod has no pytest, hypothesis or jwt.
+The Kind lane serves it from the agent image (scripts/ci/fake_splunk_mcp_server.py), which has
+no pytest, hypothesis or jwt: import only the standard library and httpx2. All data is synthetic.
 """
 
 from __future__ import annotations
@@ -47,11 +42,9 @@ def _default_result(query: str) -> dict[str, object]:
 
 
 class FakeSplunkMcp:
-    """A Splunk MCP Server double that follows the 2025-06-18 Streamable
-    HTTP rules: initialize, then notifications/initialized (202), then
-    requests carrying MCP-Protocol-Version (400 when missing or wrong) and
-    the session id when one was issued (400 when missing, 404 once
-    expired)."""
+    """Splunk MCP Server double following 2025-06-18 Streamable HTTP: initialize, then
+    notifications/initialized (202), then requests with MCP-Protocol-Version (else 400) and
+    the issued session id (400 when missing, 404 once expired)."""
 
     def __init__(self, *, protocol: str = "2025-06-18", session: bool = True, sse: bool = False,
                  tools: list[dict[str, Any]] | None = None, page_size: int | None = None) -> None:
@@ -186,11 +179,10 @@ class FakeSplunkMcp:
         nl = "\r\n" if self.crlf else "\n"
         events: list[str] = []
         if self.notify_first:
-            # A notification, then a server request that reuses our id: neither is the answer.
+            # Decoys first: a notification, a ping reusing our id, our id as str or bool.
             events.append(json.dumps({"jsonrpc": "2.0", "method": "notifications/progress",
                                       "params": {"progress": 1}}))
             events.append(json.dumps({"jsonrpc": "2.0", "id": msg_id, "method": "ping"}))
-            # Decoys with our id as a string or a boolean, answering wrongly.
             decoy = {"content": [], "isError": True, "protocolVersion": "1999-01-01"}
             events.append(json.dumps({"jsonrpc": "2.0", "id": str(msg_id), "result": decoy}))
             events.append(json.dumps({"jsonrpc": "2.0", "id": msg_id, "method": "x/y", "result": decoy}))
@@ -215,6 +207,5 @@ class FakeSplunkMcp:
 
 
 def _split_lines(event: str) -> list[str]:
-    """A JSON event split over several data: lines (indented JSON breaks
-    lines only between tokens, never inside a string)."""
+    # Indented JSON breaks lines only between tokens, never inside a string.
     return json.dumps(json.loads(event), indent=1).splitlines()

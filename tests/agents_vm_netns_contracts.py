@@ -1,15 +1,8 @@
 """The gap VM egress fence against real nftables in a rootless namespace.
 
-Not a unit test (the file name keeps it out of default collection): it needs
-unprivileged user and network namespaces with a subuid range (`unshare --map-auto`),
-nft, ip, nsenter and setpriv, which CI runners do not offer. No real root, VM or
-container is used. Run it after any change to scripts/devkit/agents_vm.py's fence,
-proof or start:
-
-  flock ~/.cache/agent-tmp/mainframe-rag-heavy.lock mfr-pytest -m 1500 <worktree> tests/agents_vm_netns_contracts.py
-
-Without those prerequisites it skips, and a skip is not a pass.
-"""
+Not collected by default: needs user+net namespaces with a subuid range, nft, ip, nsenter and
+setpriv (absent on CI); otherwise it skips, and a skip is not a pass. Run after changing the
+fence, proof or start in scripts/devkit/agents_vm.py, with mfr-pytest -m 1500 under the heavy lock."""
 from __future__ import annotations
 
 import json
@@ -50,8 +43,7 @@ def _rootless_netns() -> str | None:
 
 
 def test_fence_in_a_rootless_netns_limits_only_the_agents_uid_and_start_fails_closed():
-    """Fenced, the agents uid reaches only GitLab, LiteLLM and DNS; other uids and root
-    are untouched, including IPv6 to a fresh neighbour (a solicitation has no socket owner)."""
+    # IPv6 to a fresh neighbour matters: its solicitation has no socket owner.
     unavailable = _rootless_netns()
     if unavailable:
         pytest.skip(f"rootless user+net namespace: {unavailable}")
@@ -84,8 +76,7 @@ def test_fence_in_a_rootless_netns_limits_only_the_agents_uid_and_start_fails_cl
     assert connected(b["root"]) == everything, b["root"]
     assert (b["proof"], b["proof_fence_off"]) == (0, 1)
     assert b["start"]["rc"] == 0 and b["start"]["podman_run"] == 1
-    # The old `meta skuid != uid accept` shape drops the solicitation for every uid:
-    # these probes see it, so the pass above is not vacuous.
+    # The old `meta skuid != uid accept` rule must fail here, so the pass above is not vacuous.
     for who in ("other", "root"):
         assert x[who]["ipv6-gitlab-fresh-neighbour"] != "connected", x[who]
         assert connected(x[who]) == everything - {"ipv6-gitlab-fresh-neighbour"}, x[who]

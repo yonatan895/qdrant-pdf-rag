@@ -21,8 +21,7 @@ def prepare_simulator(root: Path, log: Path) -> dict[str, str]:
     bindir = root / "bin"
     bindir.mkdir(parents=True, exist_ok=True)
     path = bindir / "docker"
-    # The recorder runs on this test's interpreter: os.defpath need not hold a python3
-    # (the dev kit image has only python3.14 in /usr/bin).
+    # This interpreter, not os.defpath: the dev kit image has only python3.14 in /usr/bin.
     path.write_text(
         '#!/bin/sh\n'
         f'{shlex.quote(sys.executable)} - "$RECORDER_LOG" "tool-docker" "$@" <<\'PYEOF\'\n'

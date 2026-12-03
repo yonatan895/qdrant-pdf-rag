@@ -34,7 +34,6 @@ _CALLS = [
 
 
 class RecordingFeedback:
-    """FeedbackClient double: records what the agent hands over."""
 
     instances: ClassVar[list[RecordingFeedback]] = []
 
@@ -529,8 +528,7 @@ def test_console_js_vocabulary_matches_the_store():
 
 @pytest.mark.anyio
 async def test_client_and_service_agree_over_real_http(tmp_path, monkeypatch):
-    """Real client against the real service on loopback HTTP, proven by the
-    stored content; a wrong token is a counted failure."""
+    """Proven by the stored content; a wrong token is a counted failure."""
     import socket
     import threading
     import time
