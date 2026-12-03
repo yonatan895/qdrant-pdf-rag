@@ -12,10 +12,9 @@ Keep unrelated rehearsal clusters stopped while both real models run.
 Never query a hash collection with real embeddings. Reranking stays explicitly
 disabled for the two-model 8 GiB GPU pack.
 
-The separate [Colab model playground](colab-playground.md) consumes this
-retained Qdrant and corpus owner with explicit native-4096 model overrides.
-Its CPU transport rehearsal and GPU commissioning do not replace this
-runbook's published-bundle and full-corpus acceptance.
+The 4096-dimension corpus the retired Colab lane built is frozen: off-site work
+on it replays captured pools, and new pools are captured at the site
+([ADR-0019](adr/0019-retire-colab-pipeline.md)).
 
 ## 1. Establish the candidate, data and resource budget
 
@@ -183,17 +182,6 @@ reuse: a same-build retry skips verified documents, while any other state is a
 fresh forced build that re-embeds everything into staging. Unset, empty or `0`
 keeps the default; other values refuse before any service starts. Leave it unset
 afterwards: a later forced run deliberately rebuilds the whole corpus.
-
-The Colab lane requires corpus/representation-keyed state under
-`COLAB_DATA_STATE`; never reuse a
-checkpoint to claim compatibility with changed
-weights, rules, dimensions or recipes. Reuse the selected persistent Kind/Helm
-Qdrant service through `COLAB_NAMESPACE` and `COLAB_QDRANT_SERVICE`; a reachable ephemeral simulation
-container does not qualify for production-corpus acceptance. A deadline must
-interrupt the build before cutover rather than certify a partial subset. The
-existing same-build resume and full-coverage publication gates remain authoritative.
-These are operating requirements for the playground; GPU teardown and actual
-persistent-volume restart still need its recorded live acceptance.
 
 After a successful first build, perform the next ordinary operation without forcing
 another re-embed:

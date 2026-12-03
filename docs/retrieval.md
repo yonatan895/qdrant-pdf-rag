@@ -243,7 +243,7 @@ MRR 0.655→0.643, overall r@5 0.873→0.857, overall MRR 0.700→0.697
   0.763→0.766, r@1 unchanged; comparative class r@5 0.833→0.917, MRR
   0.514→0.542 (CMP-06 r@5 0→1; CMP-10/11/17 rank 4→3); no row worse;
   section probes unchanged. The frozen holdout's comparative rows were not
-  used and are measured live once in the next G4 session.
+  used; their one live measurement runs at the site.
 - Diagnostic (identifier query + failure/recovery signal words, excluding
   pure `what does X mean` factoids): symptom leg (original text, identifier
   weights) + cause leg (identifiers stripped, NL weights), merged 2:1

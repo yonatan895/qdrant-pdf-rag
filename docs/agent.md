@@ -821,7 +821,7 @@ The builders receive `spl=True` only from the executors when it fires, so with
 the setting off or for any non-SPL turn every prompt keeps its exact bytes.
 
 - Defaults (sized for Qwen3.8-27B at a 32768-token window, the
-  Colab stand-in's; the window default is 262144, which assumes
+  retired Colab stand-in's; the window default is 262144, which assumes
   the served model's window is at least that, and the excerpt caps and reserves below keep that sizing; effort
   basis in
   [eval.md](eval.md)): `medium` effort on both paths; complex adds the extended system prompt. Temperature
@@ -1652,7 +1652,7 @@ Accepted residuals:
 - A decline whose coverage note mentions an excerpt index, inline or at the
   start of a line ("[2] covers only ..."), falls to the whole-response rule.
 
-The G4 measurement of this wording records how often either occurs.
+How often either occurs has not been measured.
 
 Body presence is shared with the answer eval: empty `Answer` headings,
 citation labels (including inline labels followed only by bracket indices or
