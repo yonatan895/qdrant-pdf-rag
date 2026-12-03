@@ -22,8 +22,8 @@ requestQueueWaitSeconds: 30  # 0..300
 requestMaxBodyBytes: 25165824      # 1048576..268435456 (24 MiB)
 requestBodyBudgetBytes: 134217728  # 1048576..4294967296 (128 MiB)
 
-# Image tags are the full git SHA (empty/HEAD refused); the generator sets the
-# full repository path, e.g. registry.example.internal/mainframe-rag/qdrant-pdf-rag-agent.
+# The agent and ingest tags are the full git SHA the generator sets from IMAGE_SHA
+# (empty/HEAD refused); the generator sets every full repository path, e.g. registry.example.internal/mainframe-rag/qdrant-pdf-rag-agent.
 # The other images' digests are pinned in images.txt and enforced at pack/load.
 images:
   agent:
@@ -122,7 +122,8 @@ openobserve:
     size: 10Gi
 
 metrics:
-  # True serves /metrics and renders the UWM ServiceMonitor; false: 404, no monitor.
+  # True serves /metrics and renders the UWM ServiceMonitor (none while zosRead is
+  # on); false: 404, no monitor.
   enabled: false
   collector:
     # otelcol -> OpenObserve. Null follows metrics.enabled with the bundled
@@ -146,8 +147,8 @@ route:
   destinationCA: ""
 
 # Agent ingress NetworkPolicy, default on: the unauthenticated 8080 is reachable
-# only from this namespace, monitoring (when metrics.enabled) and allowedNamespaces
-# (DNS-1123 names); 8443 also from the router. Policies are additive, so site
+# only from this namespace, monitoring (when metrics.enabled and zosRead is off) and
+# allowedNamespaces (DNS-1123 names); 8443 (route.enabled) also from the router. Policies are additive, so site
 # policies may widen it. Ingress only, agent pods only. enabled=false requires an
 # empty allowedNamespaces.
 networkPolicy:
@@ -290,7 +291,8 @@ zosRead:
   jesJobnamePrefixes: []
   jesOwnerPrefixes: []
   ftp:
-    # Host name or IPv4, plus the one IPv4 behind it for the egress rule.
+    # host: name or IPv4 the bridge connects to; hostIp: the one IPv4 behind it, for
+    # the egress rule (a policy cannot match a name).
     host: ""
     port: 21
     hostIp: ""
@@ -313,8 +315,8 @@ zosRead:
       cpu: 500m
       memory: 512Mi
 
-# RWO block storage class for OpenObserve, ingest scratch and feedback; NFS is
-# refused by preflight and schema.
+# RWO block storage class for OpenObserve, ingest scratch, feedback and the Open
+# WebUI SQLite claim; NFS is refused by preflight and schema.
 storage:
   className: standard
 
