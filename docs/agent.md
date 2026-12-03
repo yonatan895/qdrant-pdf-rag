@@ -414,8 +414,9 @@ retention: [observability](observability.md#data-tiers).
   ([Open WebUI ratings](#openwebui-ratings)). The rating contract (the
   `UiFeedbackRequest` body, the outcome-to-status mapping and the fixed texts)
   lives in [`feedback/rating.py`](../src/mainframe_rag/feedback/rating.py);
-  `/v1/feedback` and the console routes import it from there, so the rating
-  route never loads the console module. An htmx request gets the
+  `/v1/feedback` and the console routes import it from there. The contract
+  itself imports without the console module or its template engine; the agent
+  still mounts the console router while the console exists. An htmx request gets the
   result text for the form's status slot, always status 200 like the `/ui/chat`
   banner (htmx 1.9 never swaps a 4xx/5xx); the form stays, so a failed rating
   can be retried. A native post without JS opens in a new tab, so the console
