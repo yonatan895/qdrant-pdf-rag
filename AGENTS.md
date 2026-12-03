@@ -37,7 +37,7 @@ owns required verification.
 
 Parallelize large tasks across subagents: [parallel work](docs/agent-workflow.md#parallel-work).
 
-Start from value: link the [active tracker](docs/agent-workflow.md#process-budget) or a
+Start from value: link the active tracker or a
 robustness item a task moves, with baseline and expected direction, or link an
 escaped defect or maintainer request. Process changes (agent instructions,
 CI/verifier/acceptance, workflow docs) need the same link and stay word-neutral
