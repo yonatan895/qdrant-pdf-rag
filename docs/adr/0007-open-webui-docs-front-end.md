@@ -11,6 +11,10 @@
   (maintainer decisions 2026-11-17: V1, V2, V3, E1, S2, S4).
   [ADR-0013](0013-research-mode.md) (proposed, not in effect) would add one
   docs Pipe entry that is not an answer depth (V2).
+  Amended by [ADR-0017](0017-tool-directed-research.md) (accepted
+  2026-12-03, enables nothing): the framework reading below, one more docs
+  Pipe entry (V2), and the audit tag's use for each tool of its stage (V2,
+  R3).
   Accepting this record does not enable anything: the chart component stays
   off by default (superseded by ADR-0008: default on), and a site enables it only after every condition below
   passes. Amends [ADR-0004](0004-operator-console-htmx.md) and
@@ -383,6 +387,15 @@ the pilot. The console remains the only supported front end.
   (V1, V2), as with OpenObserve (ADR-0006). Amended by
   [ADR-0010](0010-team-tools-on-open-webui.md): Open WebUI's built-in tool
   loop is on for Team models only, under the limits its table lists.
+  Amended by [ADR-0017](0017-tool-directed-research.md) (maintainer decision
+  2026-12-03): the rule forbids a general-purpose orchestration dependency
+  or layer; it does not forbid one fixed stage of this repository's own code
+  on the answer path. That stage stays within pinned limits: one module and
+  one loop of fixed shape; no new dependency, tool registry or dynamic
+  loading; no model-chosen endpoint, parallel call, sub-agent, cross-request
+  memory or background work; every ceiling a constant in code; and no change
+  to a request that does not ask for it. Changing a limit is a new decision
+  record.
 
 ## Where a customization goes
 

@@ -15,6 +15,17 @@
   answer-reference rules, and R3), as "Amendments and unchanged clauses" lists.
   Accepting it turns nothing on: the bridge is not deployed, `fetch_live` has
   no caller, and the pilot still needs the reactivation gate (D8).
+  Amended by [ADR-0017](0017-tool-directed-research.md) (accepted
+  2026-12-03, enables nothing): in its stage only, the model may name a
+  target, which must still pass D2 (D1); the Pipe-held secret gates every
+  source read the agent makes (D3(e)); the audit line and the feedback
+  suppression generalise to every tool call (D3(d), D6). The deterministic
+  read of D1 is unchanged for every other request and runs first in that
+  stage. *Accepted 2026-12-03:* that record's "Amendment:
+  role-tiered capabilities" (T10) lets the bridge serve a capability
+  tier while the ordinary read is off, under the tier's guards and secret
+  instead of D3(b) and D3(e); the ordinary read and the one RACF scope are
+  unchanged.
 - **Context:**
   - The maintainer ranks read-only access to the site's z/OS as the most
     useful next capability (2026-11-18), starting with **dataset reads** of
@@ -54,7 +65,9 @@
    routes), planned by the existing deterministic planner
    (`src/mainframe_rag/agent/live_state.py`). The model never chooses a read,
    and manual, retrieved or model text never names one: the target comes from
-   the user's question and must pass D2. The Docs model stays tool-free
+   the user's question and must pass D2. *(Amended by
+   [ADR-0017](0017-tool-directed-research.md) D1 and D3: in its stage only,
+   the model may name a target, checked by the same D2.)* The Docs model stays tool-free
    (ADR-0010 TD1).
 2. **D2, target scope: operator allowlists, exact targets and DD scoping.**
    - **`dataset_read` (default):** the operator maintains an allowlist of exact
