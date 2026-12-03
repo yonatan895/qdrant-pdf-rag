@@ -17,7 +17,17 @@
   maintainer 2026-11-25 in session; accepted by merging): the Splunk gateway
   searches through the site's Splunk MCP Server with an MCP-only token (TD7's
   credential and go-live input 3), with an off switch for TD5's comment and
-  a bearer mode (B2, approved as a named exception).
+  a bearer mode (B2, approved as a named exception). Amended by
+  [ADR-0017](0017-tool-directed-research.md) (accepted 2026-12-03, enables
+  nothing): the rejection of a repository-owned tool loop and the
+  framework-reading row are replaced for one bounded stage on the Docs
+  answer path, under the limits that record pins; TD1 holds as written
+  (nothing is attached to the Docs model in Open WebUI), and Team models are
+  unchanged. *Accepted 2026-12-03:* that record's
+  "Amendment: role-tiered capabilities" makes a stored model grant the
+  control between capability tiers on the Docs path (the trust-model
+  sentence on access grants) and takes TD7's "new decision" for groups with
+  different entitlements; Team models stay as written.
   Status note 2026-11-25: the Splunk gateway's deployment pull request
   does T4 registration for the Splunk gateway only, default off
   ([deploy](../deploy.md#splunk-gateway-deploy)); GitLab registration is
@@ -196,7 +206,10 @@ Unchanged, and checked by the T4 acceptance checks:
   NetworkPolicy as the only Vault control.** Rejected (TD6): one token would
   be valid at every listed gateway and at Vault.
 - **A repository-owned tool loop.** Rejected: it would be a new orchestration
-  layer in this repository.
+  layer in this repository. *(Reversed for one stage by
+  [ADR-0017](0017-tool-directed-research.md), maintainer decision 2026-12-03:
+  one module, one fixed-shape loop, a closed source table, no dependency or
+  registry, ceilings in code.)*
 - **Separate gateway images.** Rejected for now: extra pins, factory jobs and
   licence scope with no isolation gain over separate Deployments.
 - **A gateway-side token store for GitLab, or raw UPNs in SPL.** Rejected in
@@ -206,7 +219,8 @@ Unchanged, and checked by the T4 acceptance checks:
 
 - One instance carries both tracks. A Team-model defect is rolled back by
   disabling `teamTools` (the Docs model is unaffected); the console stays the
-  docs HA path.
+  docs HA path. *(Amendment, [ADR-0018](0018-retire-operator-console.md) (accepted 2026-12-03):
+  the console is retired and there is no docs HA path.)*
 - **Tool output lands in chat storage.** Splunk events and GitLab content
   returned by a tool are kept in Open WebUI chats, under the 30-day purge (S2)
   and the PVC and backup rules (S3); ADR-0005's scope now names it (table
