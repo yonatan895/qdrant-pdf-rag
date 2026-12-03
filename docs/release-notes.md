@@ -27,7 +27,7 @@ newest last; never rewrite a published entry.
   - `refusal` in another owner: a fixed refusal line naming both names
     (see ADR-0009 §9).
 - `retired by ADR-NNNN` removes an item with no successor; the ADR must be
-  accepted. A retired task needs nothing else. Any other retired item is an
+  accepted and name the item (a dotted parent names a chart value). A retired task needs nothing else. Any other retired item is an
   input, so its owner keeps an executable fixed refusal naming it, and a test
   names it (ADR-0009 §9).
 - `tests/test_extension_surface.py` checks every line against the code. An
