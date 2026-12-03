@@ -137,7 +137,7 @@ def verify_entry(entry: GoldenEntry, facts: CorpusFacts) -> tuple[list[str], lis
             if expected_docs and not any(msg in doc.message_ids for doc in expected_docs):
                 fails.append(f"message id {msg!r} from query not present in expected docs' payloads")
 
-    # Issue #591: a code lookup is bound to the stored payload the prefilter
+    # A code lookup is bound to the stored payload the prefilter
     # reads, and its page to a chunk that actually carries the code. Lookup
     # rows only, as for message ids: a diagnostic question may mention a code
     # while its answer lives in a book that discusses it in prose.
@@ -204,7 +204,7 @@ def load_entries(path: Path) -> tuple[list[GoldenEntry], list[str]]:
     text = path.read_text(encoding="utf-8")
     refusal = refusal_for_golden_text(text)
     if refusal is not None:
-        # Generated, unadjudicated, rejected or review rows are not golden entries (#1317):
+        # Generated, unadjudicated, rejected or review rows are not golden entries:
         # the whole file is refused before a row is parsed or echoed.
         print(f"FAIL [{path.name}] {refusal}", file=sys.stderr)
         return [], [refusal]

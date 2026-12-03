@@ -1,4 +1,4 @@
-"""Deterministic test selection for local verification (#796 G4/G5).
+"""Deterministic test selection for local verification.
 
 A pure function of the repository tree and the changed paths. Every rule only
 adds tests:
@@ -36,7 +36,7 @@ SOURCE_TREES = ('src/mainframe_rag', 'scripts', 'tests')
 INTERNAL_ROOTS = ('mainframe_rag', 'scripts', 'tests')
 BROAD_PATTERNS = sorted(SHARED_TEST_INPUTS) + [
     'pyproject.toml', 'requirements*.txt', 'locks/**', 'Taskfile.yml', 'taskfiles/**', 'scripts/tools/**']
-# The two modules that take ~60% of unit time in CI (#796); they run when affected.
+# The two modules that take ~60% of unit time in CI; they run when affected.
 SLOW_MODULES = ('tests/test_colab.py', 'tests/test_ingest_publish.py')
 # The runner's own tests spawn nested qa:local/pytest runs and shared state;
 # concurrent or per-worktree invocations can collide, and CI/isolated pytest

@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Host-headroom guard for heavy commands run by parallel agents.
 
-The workflow lets agents fan out, but the host does not grow with them. This
-wrapper makes the shared limit mechanical instead of hand-managed:
+Makes the shared host memory limit mechanical:
 
 - Refuse to start when `/proc/meminfo` MemAvailable is below a floor
   (default 1024 MiB) so a new command cannot eat the last headroom.

@@ -33,7 +33,7 @@ def identity() -> dict:
     base = event_base
     if pr and execution != head:
         # GitHub builds refs/pull/N/merge on the base tip it last merged, which
-        # can differ from the payload's base.sha in either direction (#1118).
+        # can differ from the payload's base.sha in either direction.
         # Record the base this tree was actually built on. The consumer binds
         # it to the live default-branch tip through the commit API, so a stale
         # test merge reads as stale there, never as current evidence.

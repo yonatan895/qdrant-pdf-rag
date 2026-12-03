@@ -4,7 +4,7 @@
 Run on the CONNECTED host only (sh scripts/tools/run-task.sh artifacts:bm25). The output directory is
 copied into the ingest and agent images so the air-gap never downloads.
 
-Runtime-fetched artifacts are pinned by content (AGENTS.md section 6):
+Runtime-fetched artifacts are pinned by content (docs/deploy.md#deployment-policy):
 `--verify-manifest bm25-weights.sha256` fails closed when any downloaded
 file's sha256 differs from the in-repo manifest, or when upstream adds or
 removes files. A manifest update is a dedicated PR.

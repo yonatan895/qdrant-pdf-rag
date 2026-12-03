@@ -1,4 +1,4 @@
-"""In-pod OpenObserve checks for the kind-observability lane (issue #956, ADR-0006).
+"""In-pod OpenObserve checks for the kind-observability lane (ADR-0006).
 
 Runs inside the agent pod (`kubectl exec -i deploy/rag-agent -- python3 - CANARY...`) so
 it uses the credential the chart already gave the agent (OTEL_EXPORTER_OTLP_HEADERS);

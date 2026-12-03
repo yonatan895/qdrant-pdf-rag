@@ -8,7 +8,7 @@ address and forwards each connection unchanged to the agent:
 
 Only the listed peers (the dev Kind node) may connect; any other peer is
 closed at once. There is no idle timeout: an answer may think for minutes with
-no bytes on the wire (the Windows console relay lesson, 2026-10-03). Logs carry
+no bytes on the wire. Logs carry
 counts and peer addresses only, never payload.
 """
 from __future__ import annotations

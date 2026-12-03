@@ -128,7 +128,7 @@ def _dedupe(urls: list[str]) -> list[str]:
 def _expected_peers(args, policy: PlacementPolicy, authoritative_count: int) -> int:
     """Validate the expected peer count against the selected claim.
 
-    `--production` pins the owner decision's three peers and
+    `--production` pins the production policy's three peers and
     `--expect-single-node` pins one; neither can be redefined by
     `--expect-peers`. Any other claim needs at least as many peers as the
     replication factor, otherwise the claim can never be satisfied.

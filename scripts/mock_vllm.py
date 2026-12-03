@@ -15,7 +15,7 @@ parse_answer's hit-set validation. /tokenize is served at the origin root
 (vLLM shape, prompt or messages) for the agent's token accounting. Never a
 product path; never in the air gap.
 
-Realism knobs for the load tier (all default-off; zeros = today's instant,
+Realism knobs for the load tier (all default-off; zeros = an instant,
 byte-identical server):
     MOCK_TTFT_MS         sleep before the first chat byte (stream and non-stream)
     MOCK_TOKEN_INTERVAL_MS  sleep between streamed chunks (one chunk per piece)
@@ -28,7 +28,7 @@ byte-identical server):
 Scope: chat only. Embeddings, /tokenize, /healthz and /models stay instant
 and infallible so eval/sim determinism never depends on load noise.
 
-Slow-model stand-in for the Open WebUI operator lane (#1118; default off):
+Slow-model stand-in for the Open WebUI operator lane (default off):
     MOCK_PACED_MARKER     a word (8-64 letters/digits); only a chat request whose
                           last user message contains it is paced, so every other
                           request in the same lane stays instant and byte-identical;
@@ -40,7 +40,7 @@ Slow-model stand-in for the Open WebUI operator lane (#1118; default off):
                           long (non-stream adds it to its single sleep)
 The reply body is that of an unpaced request.
 
-Rerank stand-in (issue #815, CI gateway lane only): POST .../score (vLLM
+Rerank stand-in (CI gateway lane only): POST .../score (vLLM
 `text_1`/`text_2` shape) and POST .../rerank (Cohere/TEI `query`/`documents`
 shape). Its one opinion is positional: candidate i of n scores (i+1)/n, so
 reranking exactly reverses the order the agent hands over. That proves the
@@ -51,7 +51,7 @@ pair) and search batches. MOCK_RERANK_FAULT: score_unavailable (the score
 route answers 404, like a gateway without the vLLM-only route) or
 unavailable (both routes answer 503).
 
-Gateway backend-cut stand-in (issue #1406; default off):
+Gateway backend-cut stand-in (default off):
     MOCK_EMBED_MAX_INPUTS  a positive integer: an embeddings request with more
                            inputs answers 504, as the site gateway does when a
                            request outlives its backend timeout; 0 = off
@@ -109,20 +109,15 @@ if PACED_MARKER and not re.fullmatch(r"[A-Za-z0-9]{8,64}", PACED_MARKER):
 if not all(math.isfinite(v) and v >= 0 for v in (PACED_TTFT_MS, PACED_STREAM_MS)):
     raise ValueError("MOCK_PACED_TTFT_MS and MOCK_PACED_STREAM_MS must be finite and >= 0")
 
-# Seeded draws (jitter + failure decisions) under one lock: same seed from a
-# fresh process replays the same timing noise and failure pattern. Jitter and
-# failures never touch response bytes — determinism is structural, not lucky.
+# Seeded draws under one lock: the same seed in a fresh process replays the same
+# jitter and failure pattern. Neither ever touches response bytes.
 _rng = random.Random(SEED)
 _rng_lock = threading.Lock()
 
-# Slept-milliseconds observability (load-tier assertions + knob tests):
-# X-Mock-Sleep-Ms carries the exact paced total on non-stream chat;
-# X-Mock-Ttft-Ms carries the exact first-byte pace on streams (interval
-# pacing happens live, so only TTFT is knowable up front). Seeded replay
-# reproduces these strings exactly — pacing is pinned without wall-clock
-# assertions.
+# X-Mock-Sleep-Ms (non-stream paced total) and X-Mock-Ttft-Ms (stream first-byte
+# pace) let tests pin pacing without wall-clock assertions.
 
-# Rerank request counters (issue #815): requests received per route, split
+# Rerank request counters: requests received per route, split
 # into the agent's /healthz probe and real search batches. Counted before any
 # fault is applied, so a faulted attempt still shows as an attempt.
 _rerank_stats = {route: {"search": 0, "probe": 0} for route in ("score", "rerank")}
@@ -224,13 +219,10 @@ def _chat_content(messages: list) -> str:
     )
 
 
-# Candidate selection (#1309; on by default since #1368): the agent's
-# selection call is told apart by the first sentence of its system prompt
-# (answer_select.SELECT_SYSTEM_PROMPT; a test pins the two). The stand-in
-# chooses the first `limit` candidates in the order listed, so the packed hits
-# are the retrieval order (what a fallback packs) and the stage runs end to end
-# without moving any answer. A selection call is never paced: the slow-model
-# stand-in paces the answer call only.
+# The agent's candidate-selection call is recognised by the first sentence of
+# its system prompt (answer_select.SELECT_SYSTEM_PROMPT; a test pins the two).
+# The stand-in keeps the first `limit` candidates in order, so packing stays in
+# retrieval order, and never paces a selection call.
 _SELECT_PROMPT_PREFIX = "You choose which manual excerpts will be used to answer a question."
 _SELECT_LIMIT_RE = re.compile(r"at most (\d+)\.")
 _CANDIDATE_RE = re.compile(r"(?:excerpts:\n|\n\n)\[(\d+)\] ")
@@ -374,7 +366,7 @@ class Handler(BaseHTTPRequestHandler):
         }
         paced = select_limit is None and _paced(messages)
         if req.get("stream"):
-            ttft_ms = 0.0 if paced else _pace(TTFT_MS)  # first-byte latency, before any chunk
+            ttft_ms = 0.0 if paced else _pace(TTFT_MS)
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Cache-Control", "no-cache")
@@ -386,15 +378,14 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.flush()
                 time.sleep(PACED_TTFT_MS / 1000.0)
             abort = CHAT_FAULT == "truncated" or _should_fail()
-            # Stream-only completion-shape faults (issue #365): the upstream
+            # Stream-only completion-shape faults: the upstream
             # attempt fails but still terminates with [DONE], the exact
             # counterexample the application parser must reject.
             error_frame = CHAT_FAULT == "error_frame"
             no_finish = CHAT_FAULT == "no_finish"
             # One SSE chunk per piece with per-chunk flush: real TTFT plus
-            # observable inter-token pacing (the old two-chunk split is
-            # gone; reassembly is still byte-exact). Pieces keep their
-            # whitespace so concatenation == content.
+            # observable inter-token pacing; reassembly is byte-exact. Pieces
+            # keep their whitespace so concatenation == content.
             pieces = re.findall(r"\S+\s*|\s+", content) or [""]
             paced_gap_s = PACED_STREAM_MS / 1000.0 / max(len(pieces) - 1, 1)
             for i, piece in enumerate(pieces):
@@ -522,9 +513,7 @@ class Handler(BaseHTTPRequestHandler):
         req = self._read_json()
         if req is None:
             return
-        # vLLM /tokenize accepts either {"prompt": str} or {"messages": [...]}
-        # (the message form is chat-template aware — what the agent's
-        # verification loop uses).
+        # vLLM /tokenize accepts {"prompt": str} or chat-template-aware {"messages": [...]}.
         msgs = req.get("messages")
         if isinstance(msgs, list):
             text = " ".join(
@@ -532,11 +521,8 @@ class Handler(BaseHTTPRequestHandler):
             )
         else:
             text = str(req.get("prompt") or "")
-        # Stable across processes (issue #160): Python's hash() is salted
-        # per process, so token ids varied run to run. blake2b matches
-        # _embed's spirit; case is preserved (unlike _embed's lowering) so
-        # ids lose only the salt, nothing else. Still mock ids, never real
-        # vLLM BPE ids — see docs/eval.md §9.
+        # blake2b, not the per-process salted hash(), keeps ids stable across
+        # processes; case is preserved. Mock ids, never vLLM BPE ids (docs/eval.md §9).
         tokens = [
             int.from_bytes(hashlib.blake2b(w.encode(), digest_size=8).digest(), "big") % 10000 + 1
             for w in text.split()
