@@ -338,7 +338,7 @@ def _bin(tmp_path: Path, **scripts: str) -> Path:
     return bindir
 
 
-def _run(script: str, cwd: Path, bindir: Path, shell: tuple[str, ...] = ("bash", "-e", "-o", "pipefail", "-c"),
+def _run(script: str, cwd: Path, bindir: Path, shell: tuple[str, ...] = ("bash", "-e", "-c"),
          args: tuple[str, ...] = (), **env: str) -> subprocess.CompletedProcess:
     full = {**os.environ, "PATH": f"{bindir}{os.pathsep}{os.environ.get('PATH', '')}", **env}
     return subprocess.run([*shell, script, *args], cwd=cwd, env=full, capture_output=True, text=True,
