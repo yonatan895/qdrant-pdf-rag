@@ -1,4 +1,4 @@
-"""Authoring kit for the independent release set (issue #367).
+"""Authoring kit for the independent release set.
 
 Tooling only: this module never contains rows or questions. The maintainer
 authors the set outside the repository; ``check`` validates a draft against the
@@ -25,7 +25,7 @@ from mainframe_rag.eval.datasets import (
 )
 
 PILOT_ANSWER, PILOT_ABSTAIN = 24, 6
-RELEASE_MIN_ANSWER, RELEASE_ABSTAIN = 100, 40  # D1 (about 130 rows) and D4
+RELEASE_MIN_ANSWER, RELEASE_ABSTAIN = 100, 40
 DEV_SETS = ("golden.jsonl", "paraphrase.jsonl")  # pinned holdout is checked by the RC validator
 DEFAULT_PRIVATE_DIR = Path.home() / ".config" / "mainframe-rag" / "release-set"
 

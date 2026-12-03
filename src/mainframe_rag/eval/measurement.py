@@ -1,4 +1,4 @@
-"""Measurement protocol helpers for the answer eval (issue #1195).
+"""Measurement protocol helpers for the answer eval.
 
 Two metric groups, reported separately (docs/metric-contract.md):
 
@@ -12,7 +12,7 @@ Every value here is a count, a duration or an identifier. No question,
 answer or reasoning text enters a field this module produces: the SSE reader
 keeps only the terminal `final` object (which the caller already receives on
 the JSON path) and drops token deltas after noting when the first arrived.
-The chat reader (issue #1191) hands its concatenated deltas to the caller's
+The chat reader hands its concatenated deltas to the caller's
 judge instead, because the chat stream has no other answer field; the
 summaries below never read them.
 
@@ -232,8 +232,8 @@ def read_chat_stream(
     though `[DONE]` follows it. Content deltas are concatenated into
     `content` because the chat stream has no other answer field; the
     terminal chunk carries no `usage` and no `ttft_ms`. A `frames` list
-    receives every `data:` line as read (issue #1268: the two-turn eval
-    replays them through the Open WebUI Pipe)."""
+    receives every `data:` line as read (the two-turn eval replays them
+    through the Open WebUI Pipe)."""
     started = clock()
     first_token_ms: int | None = None
     parts: list[str] = []

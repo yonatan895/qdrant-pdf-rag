@@ -1,5 +1,4 @@
-"""What the agent packed and retrieved for one answer, kept on the eval row
-(issue #1191, graded eval PR 1).
+"""What the agent packed and retrieved for one answer, kept on the eval row.
 
 The answer contract already carries the packed excerpts (`supplied_evidence`,
 `evidence_omitted`; docs/agent.md) and, on the streamed routes, the final
@@ -54,10 +53,9 @@ class RowCitations:
     indices: list[int]
 
     def cites(self, item: dict[str, Any]) -> bool | None:
-        """Whether the answer cited this packed excerpt (spec review F1,
-        #1279). A validated citation names a citation line, and the agent and
-        the Open WebUI Pipe map it to every excerpt carrying that line, so
-        excerpts sharing a line (`duplicate_citation`) are cited together.
+        """Whether the answer cited this packed excerpt. A validated citation
+        names a citation line, and the agent and the Open WebUI Pipe map it
+        to every excerpt carrying that line, so excerpts sharing a line (`duplicate_citation`) are cited together.
         Inferred citations count by prompt index (`inferred_indices`), but the
         agent records an index only when its line is not listed yet, so an
         excerpt whose line is listed under another index is unknown. None
