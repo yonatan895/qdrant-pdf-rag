@@ -31,7 +31,7 @@ EXPECTED = {
     "dispose-read": (233, 12),
     "hand-alias-move": (192, 12),
 }
-EXPECTED_TRACES = {("hand-alias-move", "ServingNeverWritten"): 3}
+EXPECTED_TRACES: dict[tuple[str, str], int] = {}
 
 
 @cache
