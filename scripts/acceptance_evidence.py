@@ -6,6 +6,7 @@ This normalizer does not publish checks or establish human review approval.
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import io
 import json
@@ -13,6 +14,7 @@ import re
 import stat
 import xml.etree.ElementTree as ET
 import zipfile
+import zlib
 from dataclasses import dataclass
 from typing import Any
 
@@ -108,21 +110,50 @@ def _witness_base_name(name: Any) -> Any:
     return name
 
 
+# zipfile caps inflated output per read only for deflate; other methods inflate a whole chunk at once.
+_BOUNDED_METHODS = frozenset({zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED})
+_READ_CHUNK = 1024 * 1024
+
+
+def _bounded_member(archive: zipfile.ZipFile, item: zipfile.ZipInfo) -> bytes:
+    """Inflate one member in chunks; refuse as soon as it passes min(declared size, MEMBER_LIMIT).
+
+    zipfile silently truncates a stream at the declared size, so the reader asks for one byte more
+    (two past the bound, so zipfile's own end-of-member check does not fire first) and refuses it itself.
+    """
+    require(item.compress_type in _BOUNDED_METHODS)
+    bound = min(item.file_size, MEMBER_LIMIT)
+    probe = copy.copy(item)
+    probe.file_size = bound + 2
+    parts, size = [], 0
+    with archive.open(probe) as stream:
+        while chunk := stream.read(min(_READ_CHUNK, bound + 1 - size)):
+            size += len(chunk)
+            require(size <= bound)
+            parts.append(chunk)
+    require(size == item.file_size)
+    return b''.join(parts)
+
+
 def artifact_members(raw: bytes, digest: str) -> dict[str, bytes]:
     require(len(raw) <= LIMIT and digest == 'sha256:' + hashlib.sha256(raw).hexdigest())
-    with zipfile.ZipFile(io.BytesIO(raw)) as archive:
-        entries = archive.infolist()
-        require(1 <= len(entries) <= 3)
-        require(sum(item.file_size for item in entries) <= MEMBER_LIMIT)
-        result = {}
-        for item in entries:
-            require(item.filename in {'evidence.json', 'tests.xml', 'results.json'})
-            require(item.filename not in result and not item.is_dir())
-            require(not stat.S_ISLNK(item.external_attr >> 16))
-            require(not item.flag_bits & 1)
-            result[item.filename] = archive.read(item)
-        require('evidence.json' in result)
-        return result
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            entries = archive.infolist()
+            require(1 <= len(entries) <= 3)
+            require(sum(item.file_size for item in entries) <= MEMBER_LIMIT)
+            result = {}
+            for item in entries:
+                require(item.filename in {'evidence.json', 'tests.xml', 'results.json'})
+                require(item.filename not in result and not item.is_dir())
+                require(not stat.S_ISLNK(item.external_attr >> 16))
+                require(not item.flag_bits & 1)
+                result[item.filename] = _bounded_member(archive, item)
+            require('evidence.json' in result)
+            return result
+    except (ValueError, zipfile.BadZipFile, zlib.error, EOFError, OSError, NotImplementedError):
+        # A malformed archive is the fixed policy refusal, never zipfile, zlib or codec text.
+        raise ValueError('native evidence identity or execution does not satisfy policy') from None
 
 
 def validate_hazard_report(report: dict[str, Any], execution: str, policy: dict[str, Any] | None) -> None:

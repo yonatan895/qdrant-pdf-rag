@@ -13,16 +13,19 @@ import pathlib
 import re
 import shlex
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
 import textwrap
+import tracemalloc
 import unittest
 import urllib.parse
 import uuid
 import warnings
 import xml.etree.ElementTree as ET
 import zipfile
+import zlib
 from typing import ClassVar
 from unittest.mock import patch
 
@@ -1341,6 +1344,36 @@ class TestNativeExecutionEvidence(unittest.TestCase):
                 self.assertEqual(ci_evidence.main(), 1)
                 self.assertFalse(json.loads((root / 'out/evidence.json').read_text())['passed'])
 
+def crafted_member_archive(compressed: bytes, *, declared: int, crc: int, method: int = zipfile.ZIP_DEFLATED,
+                           name: str = "evidence.json") -> bytes:
+    """One-member zip whose headers declare `declared` bytes whatever `compressed` inflates to."""
+    encoded = name.encode()
+    local = struct.pack("<4s5H3L2H", b"PK\x03\x04", 20, 0, method, 0, 0, crc, len(compressed), declared,
+                        len(encoded), 0) + encoded
+    central = struct.pack("<4s6H3L5H2L", b"PK\x01\x02", 20, 20, 0, method, 0, 0, crc, len(compressed), declared,
+                          len(encoded), 0, 0, 0, 0, 0, 0) + encoded
+    end = struct.pack("<4s4H2LH", b"PK\x05\x06", 0, 0, 1, 1, len(central), len(local) + len(compressed), 0)
+    return local + compressed + central + end
+
+
+def inflation_archive(stream_bytes: int, *, declared: int, crc_of_prefix: bool) -> bytes:
+    """A raw deflate stream of `stream_bytes` zeros behind a header that declares `declared` bytes."""
+    deflate = zlib.compressobj(9, zlib.DEFLATED, -15)
+    block = bytes(1024 * 1024)
+    parts, crc = [], zlib.crc32(bytes(declared))
+    if not crc_of_prefix:
+        crc = 0
+    for _ in range(stream_bytes // len(block)):
+        parts.append(deflate.compress(block))
+        if not crc_of_prefix:
+            crc = zlib.crc32(block, crc)
+    parts.append(deflate.flush())
+    return crafted_member_archive(b"".join(parts), declared=declared, crc=crc)
+
+
+POLICY_REFUSAL = "native evidence identity or execution does not satisfy policy"
+
+
 class TestNativeEvidenceConsumer(unittest.TestCase):
     def test_four_native_job_receipts_require_the_complete_raw_junit_union(self):
         for balanced in (False, True):
@@ -1994,6 +2027,56 @@ class TestNativeEvidenceConsumer(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         artifact_members(raw, digest)
 
+    def assert_refused_with_bounded_memory(self, raw, peak_limit=32 * 1024 * 1024):
+        digest = "sha256:" + hashlib.sha256(raw).hexdigest()
+        refused: Exception | None = None
+        tracemalloc.start()
+        try:
+            try:
+                artifact_members(raw, digest)
+            except (ValueError, zipfile.BadZipFile, zlib.error, EOFError, OSError) as exc:
+                refused = exc  # the exact type and text are asserted below
+            _current, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        self.assertLess(peak, peak_limit)
+        # The fixed policy message only: never zipfile, zlib or bz2 text.
+        self.assertIs(type(refused), ValueError)
+        self.assertEqual(str(refused), POLICY_REFUSAL)
+
+    def test_member_inflating_past_its_declared_size_is_refused_with_bounded_memory(self):
+        # 300 MiB of zeros deflate to about 300 KiB, inside the archive LIMIT; the header declares 1 KiB.
+        # Whether the CRC covers the whole stream or only the declared prefix, the read stops at the bound.
+        from scripts.acceptance_evidence import LIMIT
+        for crc_of_prefix in (False, True):
+            with self.subTest(crc_of_prefix=crc_of_prefix):
+                raw = inflation_archive(300 * 1024 * 1024, declared=1024, crc_of_prefix=crc_of_prefix)
+                self.assertLessEqual(len(raw), LIMIT)
+                self.assert_refused_with_bounded_memory(raw)
+
+    def test_malformed_or_unbounded_member_encodings_are_refused_with_the_fixed_message(self):
+        body = json.dumps({"schema_version": 1}).encode()
+        deflate = zlib.compressobj(9, zlib.DEFLATED, -15)
+        stream = deflate.compress(body) + deflate.flush()
+        crc = zlib.crc32(body)
+        bzip2 = zipfile.ZIP_BZIP2
+        cases = {
+            "garbage deflate data": crafted_member_archive(b"\xff" * 64, declared=len(body), crc=crc),
+            "truncated deflate stream": crafted_member_archive(stream[:-4], declared=len(body), crc=crc),
+            "broken CRC": crafted_member_archive(stream, declared=len(body), crc=crc ^ 1),
+            "short of its declared size": crafted_member_archive(stream, declared=len(body) + 1, crc=crc),
+            # zipfile bounds only deflate output per read; other methods inflate a whole chunk at once.
+            "bzip2 member": crafted_member_archive(stream, declared=len(body), crc=crc, method=bzip2),
+            "not a zip": b"PK" + bytes(64),
+        }
+        for label, raw in cases.items():
+            with self.subTest(label=label):
+                self.assert_refused_with_bounded_memory(raw)
+        # The next ordinary read of a well-formed deflate member still returns its exact bytes.
+        valid = crafted_member_archive(stream, declared=len(body), crc=crc)
+        self.assertEqual(artifact_members(valid, "sha256:" + hashlib.sha256(valid).hexdigest()),
+                         {"evidence.json": body})
+
 
 class TestAcceptanceSnapshot(unittest.TestCase):
 
@@ -2282,7 +2365,7 @@ class TestAcceptancePendingPublication(unittest.TestCase):
 
     def scenario(self, *, run_status, started="2026-10-26T12:00:05Z", head_sha="a" * 40,
                  job_conclusion=None, success=False, corrupt=False, twin=False,
-                 extra_active_run=False, pull_request_number=None):
+                 extra_active_run=False, pull_request_number=None, rewrite=None):
 
         with tempfile.TemporaryDirectory() as directory:
             root = pathlib.Path(directory)
@@ -2310,6 +2393,10 @@ class TestAcceptancePendingPublication(unittest.TestCase):
                 archive, digest, size = self.context_archive(base, tested_sha)
                 if corrupt:
                     archive += b"tampered"
+                if rewrite is not None:
+                    # Malformed bytes under their own matching digest: the digest check cannot catch them.
+                    archive = rewrite(archive)
+                    digest, size = "sha256:" + hashlib.sha256(archive).hexdigest(), len(archive)
                 jobs = [{"id": 456, "run_id": 123, "run_attempt": 2, "head_sha": "a" * 40,
                          "name": "check-context", "status": "completed", "conclusion": "success"}]
                 artifacts = [{"id": 789, "expired": False, "size_in_bytes": size, "digest": digest,
@@ -2453,6 +2540,25 @@ class TestAcceptancePendingPublication(unittest.TestCase):
         patches = self.patch_payloads(writes)
         self.assertEqual([patch["status"] for patch in patches], ["completed"])
         self.assertEqual([patch["conclusion"] for patch in patches], ["success"])
+
+    def test_malformed_member_marks_only_its_lane_unverified(self):
+        cases = {
+            # Stored receipt bytes changed after the CRC was computed.
+            "broken CRC": lambda raw: raw.replace(b'"schema_version"', b'"schema_versioN"', 1),
+            "inflates past its declared size": lambda raw: inflation_archive(
+                64 * 1024 * 1024, declared=1024, crc_of_prefix=False),
+        }
+        for label, rewrite in cases.items():
+            with self.subTest(label=label):
+                result, writes = self.scenario(run_status="completed", success=True, rewrite=rewrite)
+                self.assertNotIn("error", result)
+                self.assertEqual(self.lane(result)["status"], "unverified")
+                self.assertFalse(result["all_prerequisites_met"])
+                self.assert_failure_patch(writes)
+        # The next ordinary evaluation of a well-formed artifact succeeds.
+        result, writes = self.scenario(run_status="completed", success=True)
+        self.assertEqual(self.lane(result)["status"], "success")
+        self.assertTrue(result["all_prerequisites_met"])
 
     def test_completed_stale_run_claiming_current_execution_fails(self):
         result, writes = self.scenario(run_status="completed", success=True,
