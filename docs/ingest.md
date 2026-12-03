@@ -150,7 +150,7 @@ PyMuPDF is the only parser. `parse_pdf` returns a frozen, slots `ParsedDoc`.
   maximal context prefix fit the embed window (`tests/test_embed_budget.py`):
   a body is not capped at `SECTION_MAX_CHARS + SPLIT_OVERLAP_CHARS` (an
   oversize code statement or table row is emitted whole), so the check uses
-  the longest measured real body, 4,594 chars (full-corpus census; the worst
+  the longest measured real body, 4,594 chars (measured census; the worst
   real embed input measured 4,678 chars), plus 15%: 200 + 512 + 500 + 5,283
   plus header is about 6,520 chars, under the 6,809-char budget.
   A page label is decoded,

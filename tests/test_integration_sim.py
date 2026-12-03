@@ -960,7 +960,8 @@ def test_migration_scope_proof_blocks_unmarked_point_on_real_server(
 def test_revision_less_point_refuses_without_deletion_on_real_server(
     qdrant_url, corpus, tmp_path, monkeypatch
 ):
-    """The point survives byte-for-byte and the alias does not move."""
+    """Pre-revision data is unsupported (no legacy bridge): the point survives byte-for-byte and
+    the alias does not move."""
     from qdrant_client import QdrantClient, models
 
     from mainframe_rag.config import HASH_EMBED_DIM, Settings

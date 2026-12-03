@@ -14,10 +14,13 @@
 #
 # dispose --execute stops the readers: it proves the deployed agent is this
 # release's reader-aware image, records its replica count on the Deployment,
-# scales it to 0, runs the Job and restores the count from the exit trap on
-# every outcome (INT, TERM, HUP and PIPE included). The record is honoured only
-# while the agent is held at 0; a rerun restores after a killed run. The
-# launcher must come from the release the deployed agent runs.
+# scales it to 0, runs the Job and restores the count from the exit trap
+# (INT, TERM, HUP and PIPE included). The agent stays at 0 with its record while
+# a disposal Job may still delete (its delete failed, or an earlier run's Job is
+# unfinished or unreadable: stop_own_job and the exit trap) or when the agent
+# image changed after the stop (restore_agent). The record is honoured only while the
+# agent is held at 0; a rerun restores after a killed run. The launcher must
+# come from the release the deployed agent runs.
 
 . "$(dirname -- "$0")/common.sh"
 . "$(dirname -- "$0")/image_identity.sh"
@@ -449,8 +452,8 @@ if [ "$GEN_COMMAND" = dispose ] && [ "$DISPOSE_EXECUTE" = false ] && read_agent_
     echo "::warning::deployment/$AGENT_DEPLOYMENT is held at 0 by an interrupted data disposal (recorded count $AGENT_PRIOR); rerun the disposal with --execute to finish it and restore the agent" >&2
 fi
 
-# Replace a finished earlier Job before any reader stop, so only the held-at-0
-# recheck sits between the stop and the apply.
+# Replace a finished earlier Job before any reader stop, so only the agent-pod
+# wait, the render and the held-at-0 recheck sit between the stop and the apply.
 $KC -n "$NAMESPACE" delete job generations --ignore-not-found --cascade=foreground --wait=true \
     --timeout=300s --request-timeout=30s >/dev/null || die "could not remove the earlier job/generations; delete it with: $KC -n $NAMESPACE delete job generations"
 

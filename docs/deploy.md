@@ -435,7 +435,8 @@ Compatibility and lifecycle decisions:
     with the claim's protection and expire it no later than the retention
     window, otherwise purged text survives in the backup. A restore can bring
     back records and ratings made after the backup; the startup purge re-expires
-    anything past the window. Portable export/import is not implemented.
+    anything past the window. Portable export/import:
+    [install and operations](install_and_ops.md#exporting-and-importing-feedback-records-adr-0005).
   - Sizing is unmeasured: 10Gi, 50m/64Mi requests and 250m/256Mi limits are the
     maintainer's accepted starting defaults; measure real bytes per
     record before relying on them. Not proven by this repository, and site-gated:
@@ -2059,9 +2060,10 @@ The bastion, dev and runner-job pods run that image from
 [isolation proof](#workspace-isolation-proof) records their
 isolation. Gap releases follow the
 [gap release runbook](runbooks/gap-release.md) and build nothing: every base
-image layer is reused byte for byte; only when the tagged commit changes `src/`
-or image-bound `scripts/` does `scripts/gap/image_layers.py` rewrite those two
-layers from its git objects
+image layer is reused byte for byte, except that `scripts/gap/image_layers.py`
+rewrites whichever of the `src/` and image-bound `scripts/` layers the tagged
+commit changed, from that commit's git objects, after rebuilding the base
+release's two layers byte for byte
 ([layer replacement](runbooks/gap-release.md#layer-replacement), ADR-0009 §5).
 
 <a id="trace-backend"></a>
