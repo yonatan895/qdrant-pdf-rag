@@ -93,6 +93,9 @@ Abstractions (what the model cannot express)
 - u1's two deletes and u2's per-revision deletes are one step each; a
   marker bound to neither the staging nor its ancestor is dropped at clone
   (it certifies nothing);
+- the clone (sidecar, data copy, completions copy) is one step, and the
+  gate is one residue guard where the code has two (the coverage gate's
+  residue audit and the source catalog's revision-to-marker match);
 - the cutover is one step (no swap/sidecar crash windows, no live-moved
   refusal: corpus edits and hand moves happen only with no build recorded);
 - ``State.recorded`` is a history variable: the ledger's older complete
@@ -100,6 +103,9 @@ Abstractions (what the model cannot express)
   only the lineage probes in the test file read it;
 - retirement (``--retire-doc``, ``commit_retired_inventory``) is not
   modelled; its vocabulary rows are checked against the code.
+
+Trace conformance: tests/specs/completion_conformance.py records the real
+run against this model (tests/test_specs_completion_conformance.py).
 
 A change to a modelled function updates this model, its Broken flags and
 their tests in the same PR (docs/testing.md, executable specs).
