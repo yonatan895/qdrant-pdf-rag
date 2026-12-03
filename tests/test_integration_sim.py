@@ -23,11 +23,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 from tests import live_agent_probes as native_probes
-from tests import test_colab_production
 from tests.test_load_tier import _spawn_agent, _stop_agent
 
 pytestmark = pytest.mark.integration
-original_inputs = test_colab_production.original_inputs
 model_server = native_probes.model_server
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -291,80 +289,88 @@ def test_pinned_qdrant_outlives_the_agent_pool_keepalive(qdrant_url):
     assert QDRANT_CLIENT_KEEPALIVE_EXPIRY_S + 1.0 < idle_close <= QDRANT_SERVER_KEEPALIVE_S + 1.0
 
 
-def test_fresh_binding_then_native_publication_and_next_ingest_on_real_server(
-        qdrant_url, original_inputs, tmp_path, monkeypatch):
+def _original_corpus(root: Path) -> Path:
+    """Two one-line original PDFs under a path with a space, a pipe and a non-ASCII letter."""
+    import pymupdf
+
+    corpus = root / "original corpus | α"
+    books = corpus / "original books"
+    books.mkdir(parents=True)
+    for name, text in (("a", "Original alpha fixture."), ("b", "Original beta fixture.")):
+        with pymupdf.open() as document:
+            document.new_page().insert_text((72, 72), text)
+            document.save(books / f"manual {name}.pdf")
+    return corpus
+
+
+def test_fresh_alias_publication_at_4096_then_next_ingest_on_real_server(
+        qdrant_url, tmp_path, monkeypatch):
+    """A fresh logical name's first alias publication at the production dimension, then the
+    next ordinary ingest on the same progress file: points and payloads stay identical, and a
+    collection that only shares the logical name's prefix is never touched."""
     from qdrant_client import QdrantClient, models
 
+    from mainframe_rag.config import Settings
     from mainframe_rag.ingest import run_ingest
-    from mainframe_rag.serve import colab_production as production
-    from tests import test_colab_production as fixtures
+    from mainframe_rag.ingest.completion import acquire_publish_lock, release_run_lock
 
-    config, profile, arguments, _ = original_inputs
-    logical = "sim-colab-fresh-" + uuid.uuid4().hex
+    corpus = _original_corpus(tmp_path)
+    logical = "sim-fresh-" + uuid.uuid4().hex
     legacy = logical + "-legacy1024"
-    arguments["settings"] = arguments["settings"].model_copy(update={
-        "qdrant_collection": logical, "bm25_cache_dir": _bm25_cache_dir(), "ingest_alias_publish": True})
-    fixtures._complete(original_inputs)
-    (Path(config["data_state"]) / production.LEDGER_FILENAME).unlink()
-    proof = {"namespace": config["namespace"], "claim_uid": "fixture-claim", "pv_uid": "fixture-pv",
-             "storage_path": "/qdrant/storage"}
-    with monkeypatch.context() as patch:
-        patch.setenv("MOCK_DIM", "4096")
-        mod = importlib.util.module_from_spec(MOCK_SPEC)
-        MOCK_SPEC.loader.exec_module(mod)
-    server = mod.ThreadingHTTPServer(("127.0.0.1", 0), mod.Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    state = tmp_path / "retained-data"
+    state.mkdir(mode=0o700)
+    progress = state / "ingest.jsonl"
+    # An earlier owner's released publish lock stays in the progress directory; it must not block.
+    release_run_lock(acquire_publish_lock(progress, logical))
+    defaults = Settings.model_fields
+    environment = {
+        "QDRANT_URL": qdrant_url, "QDRANT_COLLECTION": logical, "INGEST_ALIAS_PUBLISH": "true",
+        "EMBED_MODE": "vllm", "EMBED_MODEL": "mock-embed", "EMBED_MODEL_REVISION": "mock-rev",
+        "DENSE_DIM": "4096", "BM25_CACHE_DIR": _bm25_cache_dir(),
+        "BM25_MODEL": str(defaults["bm25_model"].default),
+        "BM25_WEIGHTS_REVISION": str(defaults["bm25_weights_revision"].default),
+        "DENSE_QUERY_PREFIX": "Original: ", "ACRONYM_EXPANSION_ENABLED": "false",
+        "COMPARATIVE_SPLIT_ENABLED": "true", "DIAGNOSTIC_DUALPATH_ENABLED": "false",
+        "CONTEXTUAL_EMBED_ENABLED": "false",
+        "CONTEXT_MAX_CHARS": str(defaults["context_max_chars"].default),
+        "EMBED_MAX_INPUT_CHARS": "0", "INGEST_MAX_PDF_BYTES": "0", "INGEST_MAX_DOC_PAGES": "0",
+        "INGEST_MAX_DOC_CHUNKS": "0", "QUERY_MAX_CHARS": "2000",
+    }
+    for name, value in environment.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.delenv("CONTEXT_LLM_MODEL", raising=False)
     client = QdrantClient(url=qdrant_url, timeout=10)
     try:
-        client.create_collection(legacy, vectors_config={"dense": models.VectorParams(size=1024, distance=models.Distance.COSINE)})
-        client.upsert(legacy, points=[models.PointStruct(id=1, vector={"dense": [1.0] + [0.0] * 1023},
-                                                        payload={"text": "Original preserved legacy fixture."})], wait=True)
-
-        def read(path, body):
-            response = httpx2.request("GET" if body is None else "POST", qdrant_url + path, json=body, timeout=5)
-            response.raise_for_status()
-            return response.json()
-
-        initialized = production.initialize_fresh_binding(
-            config, profile, collection=logical, storage_proof=proof,
-            census_producer={"development_sha": "6" * 40, "source_sha256": "7" * 64},
-            read_qdrant=read, recheck_producer=lambda: None, **arguments)
-        assert initialized["acceptance_certified"] is False
-        state = tmp_path / "ordinary-after-initialization"
-        state.mkdir(mode=0o700)
-        prepared = production.prepare_production(config, profile, state=state,
-            census_producer={"development_sha": "6" * 40, "source_sha256": "7" * 64}, **arguments)
-        progress = Path(production.verify_retained_target(prepared, proof))
-        for name, value in prepared.environment.items():
-            monkeypatch.setenv(name, value)
-        for name in prepared.unset_environment:
-            monkeypatch.delenv(name, raising=False)
-        monkeypatch.setenv("QDRANT_URL", qdrant_url)
-        monkeypatch.setenv("EMBED_BASE_URL", f"http://127.0.0.1:{server.server_address[1]}/v1")
-        previous = run_ingest._worker_qdrant
-        if previous is not None:
-            previous.close()
-        monkeypatch.setattr(run_ingest, "_worker_qdrant", None)
-        monkeypatch.setattr(run_ingest, "_worker_embedder", None)
-        argv = ["--src", config["corpus"], "--progress", str(progress), "--workers", "1"]
-        assert run_ingest.main(argv) == 0
-        points, offset = client.scroll(logical, limit=10, with_payload=True, with_vectors=True)
-        assert offset is None and len(points) == 2
-        assert {point.payload["text"] for point in points} == {"Original alpha fixture.", "Original beta fixture."}
-        assert all(len(point.vector["dense"]) == 4096 for point in points)
-        hit = client.query_points(logical, query=points[0].vector["dense"], using="dense", limit=1, with_payload=True)
-        assert hit.points[0].payload["text"] == points[0].payload["text"]
-        before = {point.id: point.payload for point in points}
-        # Ordinary steady-state operation reuses the same ledger/progress/build.
-        assert run_ingest.main(argv) == 0
+        client.create_collection(legacy, vectors_config={
+            "dense": models.VectorParams(size=1024, distance=models.Distance.COSINE)})
+        client.upsert(legacy, points=[models.PointStruct(
+            id=1, vector={"dense": [1.0] + [0.0] * 1023},
+            payload={"text": "Original preserved legacy fixture."})], wait=True)
+        with _serve_mock(MOCK_DIM="4096") as url:
+            monkeypatch.setenv("EMBED_BASE_URL", f"{url}/v1")
+            previous = run_ingest._worker_qdrant
+            if previous is not None:
+                previous.close()
+            monkeypatch.setattr(run_ingest, "_worker_qdrant", None)
+            monkeypatch.setattr(run_ingest, "_worker_embedder", None)
+            argv = ["--src", str(corpus), "--progress", str(progress), "--workers", "1"]
+            assert run_ingest.main(argv) == 0
+            points, offset = client.scroll(logical, limit=10, with_payload=True, with_vectors=True)
+            assert offset is None and len(points) == 2
+            assert {point.payload["text"] for point in points} == {
+                "Original alpha fixture.", "Original beta fixture."}
+            assert all(len(point.vector["dense"]) == 4096 for point in points)
+            hit = client.query_points(logical, query=points[0].vector["dense"], using="dense",
+                                      limit=1, with_payload=True)
+            assert hit.points[0].payload["text"] == points[0].payload["text"]
+            before = {point.id: point.payload for point in points}
+            # The next ordinary run reuses the same progress file and publication.
+            assert run_ingest.main(argv) == 0
         after, _ = client.scroll(logical, limit=10, with_payload=True)
         assert {point.id: point.payload for point in after} == before
         assert client.retrieve(legacy, ids=[1], with_payload=True)[0].payload == {
             "text": "Original preserved legacy fixture."}
     finally:
-        server.shutdown()
-        server.server_close()
         aliases = [models.DeleteAliasOperation(delete_alias=models.DeleteAlias(alias_name=row.alias_name))
                    for row in client.get_aliases().aliases if row.alias_name.startswith(logical)]
         if aliases:

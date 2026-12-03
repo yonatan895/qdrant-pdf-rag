@@ -18,7 +18,8 @@
     (§3); **Q9**, the issue snapshot refreshes with each kit (§7).
   - 2026-10-27: "the air-gapped environment is production"; the namespace
     answer (open question 1, §2); the extension surface is a public API
-    (open question 2, §9).
+    (open question 2, §9). 2026-12-03: an accepted ADR may retire an item
+    with no successor (§9, Retirement).
   - 2026-10-28 and 29, the F9 + F5 amendment (§2, §3, §8): the bastion
     toolchain, isolation before the fresh install, the operator workstation
     facts, and decisions D-1 to D-10, each stated where it is cited. This
@@ -884,6 +885,13 @@ The names the gap builds on are a **public API**, limited to this list:
 
   A task or flag left under its old name only to refuse is a rename too. An
   added item needs only a snapshot refresh.
+- **Retirement.** An item may be removed with no successor when an accepted
+  ADR retires it; its release note reads
+  `` - removed `<category>:<item>`; retired by ADR-NNNN ``. A retired task
+  needs nothing more: invoking it already fails. Every other category is an
+  input an operator, a values file or the gap can still supply, so its owner
+  keeps an executable fixed refusal naming the old item, and a test names
+  it. Helm schema text alone does not count.
 - **Migration evidence** is in the category's owner file, never in a note:
   - a key: its `RETIRED_KEYS` entry;
   - a task or flag: its refusing stub in the taskfile or script;

@@ -9,8 +9,7 @@ Apply these repository-specific interpretations where it differs:
 - Owner contracts decide convergence: the
   [identity](../../../docs/ingest.md#identity-contract) and
   [publication](../../../docs/ingest.md#publication-contract) contracts for ingest,
-  publication, completion and retirement; the
-  [Colab playground](../../../docs/colab-playground.md) for run state and cleanup.
+  publication, completion and retirement.
   UUID5 chunk-key identity is protected; convergence work never changes it
   without its dedicated approved concern.
 - Repository precedence: treat a leftover as stale only on the evidence its owner

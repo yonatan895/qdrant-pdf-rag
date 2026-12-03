@@ -24,8 +24,8 @@ SOURCE_TREES = ('src/mainframe_rag', 'scripts', 'tests')
 INTERNAL_ROOTS = ('mainframe_rag', 'scripts', 'tests')
 BROAD_PATTERNS = sorted(SHARED_TEST_INPUTS) + [
     'pyproject.toml', 'requirements*.txt', 'locks/**', 'Taskfile.yml', 'taskfiles/**', 'scripts/tools/**']
-# The two modules that take ~60% of unit time in CI; they run when affected.
-SLOW_MODULES = ('tests/test_colab.py', 'tests/test_ingest_publish.py')
+# A slow unit module; it runs only when affected.
+SLOW_MODULES = ('tests/test_ingest_publish.py',)
 # Spawn nested qa:local/pytest runs that collide when concurrent; never auto-selected, not even in T2.
 HARNESS_TESTS = frozenset({'tests/test_local_verify.py'})
 GUARDED_PATTERNS = ['src/**', 'scripts/**']

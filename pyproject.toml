@@ -57,8 +57,8 @@ relative_files = true
 patch = ["subprocess"]
 
 [tool.coverage.report]
-# Repository code only: tests copy the package to tmp dirs (e.g. Colab run
-# snapshots) and subprocess tracing would otherwise count those copies.
+# Repository code only: tests may copy the package to tmp dirs, and subprocess
+# tracing would otherwise count those copies.
 include = ["src/mainframe_rag/*"]
 precision = 1
 sort = "Cover"
@@ -163,9 +163,6 @@ module = [
     "mainframe_rag.serve.__main__",
     "mainframe_rag.serve.budget",
     "mainframe_rag.serve.cli",
-    "mainframe_rag.serve.colab_corpus",
-    "mainframe_rag.serve.colab_production",
-    "mainframe_rag.serve.colab_profiles",
     "mainframe_rag.serve.profiles",
     "mainframe_rag.webui",
 ]

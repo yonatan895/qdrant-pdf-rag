@@ -195,8 +195,9 @@ in `run_local_gateway.sh` (gateway/Postgres), `run_local_openobserve.sh` (creden
 An existing gateway container makes the supervisor fail closed; resolve ownership
 before stopping it. The native gateway arms cleanup before Postgres readiness
 and removes only containers carrying its fresh run label, by verified full ID.
-Colab recovery reuses that owner and the exact created network ID after a killed
-process group; pre-existing resources and the key-store volume are preserved.
+`run_local_gateway.sh transport-release` reuses that owner and the exact created
+network ID after a killed process group; pre-existing resources and the
+key-store volume are preserved.
 The gateway's container log is
 `${XDG_STATE_HOME:-~/.local/state}/mainframe-rag/<name>.log` (mode 600; the
 previous run rotates to `.1`; `GATEWAY_LOG` overrides). An explicit gateway
@@ -396,7 +397,7 @@ docker stop qdrant-restore-test && docker rm qdrant-restore-test
 
 ## 5. GPU rules (8 GB box)
 
-- Application defaults: a 262144-token window (which assumes the served model's window is at least that) with excerpt caps and reserves sized for Qwen3.8-27B; the local lane serves 4096. `local:stack`, `local:query` and `local:ask` source `scripts/local_lane_budget.sh`, which pins this lane's budget (4096 window, 1536 answer and 0/1000 thinking reserves, `low`/`high` efforts, 4096-era excerpt caps) for every key the caller left unset, unless the caller declares `LLM_MAX_MODEL_LEN`, as the Colab lane does.
+- Application defaults: a 262144-token window (which assumes the served model's window is at least that) with excerpt caps and reserves sized for Qwen3.8-27B; the local lane serves 4096. `local:stack`, `local:query` and `local:ask` source `scripts/local_lane_budget.sh`, which pins this lane's budget (4096 window, 1536 answer and 0/1000 thinking reserves, `low`/`high` efforts, 4096-era excerpt caps) for every key the caller left unset, unless the caller declares `LLM_MAX_MODEL_LEN`.
 - Co-residency budget is tight by design (reasoning 0.64 + embed 0.33). Never launch a third server alongside the `LOCAL_RT_8GB` pair: stop `:8000` before serving anything else (e.g. the reranker on `:8002`) — or run the `TRIPLE_8GB` pack (0.5B reasoning stand-in + embed + rerank) when the third leg is required. Restore afterwards with `sh scripts/tools/run-task.sh local:llm`, verify `/v1/models`.
 - Reranker recipe (vLLM pooling, offline weights): mirror the embed container flags with `--runner pooling` and **no** `--convert` (v0.28 auto-detects sequence-classification); serve `/v1/score`; smoke-test discrimination (relevant vs irrelevant score gap, correct direction) before any A/B.
 - Crashed vLLM inits can leak VRAM across container restarts; repeated launch failures with shrinking headroom mean stop retrying — a host reboot is the reset. Do §4 first.
@@ -504,8 +505,8 @@ when testing a host gateway fix with an older published agent image.
 
 Regenerates the project-site demo (`site/media/demo.mp4`, `demo.webm`,
 `poster.jpg`, at most 3 MB together) on the Synthetic Corp corpus. Local tooling
-only: never CI, never the air gap, never a real corpus. Run it only when no
-Colab/G4 session uses the host, under the heavy-job guard.
+only: never CI, never the air gap, never a real corpus. Run it under the
+heavy-job guard.
 
 1. Generate the corpus outside git:
    `python3 scripts/make_synthetic_pdf.py --synthetic-corp --out "$SCRATCH_DIR/corp"`.

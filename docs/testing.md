@@ -156,8 +156,8 @@ mypy on changed files within CI's lint scope), then the tests:
 - **T1:** test modules whose imports reach a changed module, tests whose string
   literals name a changed file (path, module name, or script/asset basename),
   and the context map's evidence suites for a changed boundary.
-- **T2:** all unit modules except `test_colab`, `test_ingest_publish` and the
-  harness self-test (see below; the former two run only when selected),
+- **T2:** all unit modules except `test_ingest_publish` and the harness
+  self-test (see below; the former runs only when selected),
   required when a shared test input, dependency lock or Task file changes, or
   forced with `--t2`.
 - **Unmapped:** a changed `src/` or `scripts/` file with no selected test refuses
@@ -169,19 +169,14 @@ mypy on changed files within CI's lint scope), then the tests:
   or CI, where those invocations are isolated.
 
 It refuses (exit 2) when the interpreter imports another tree's `src`, the run
-directory is inside the repository or RAM-backed, the Colab assignment lock is
-held, or pytest already runs from this tree. The environment comes from an
+directory is inside the repository or RAM-backed, or pytest already runs from
+this tree. The environment comes from an
 allowlist; `--pass-env` adds a named variable and is recorded. The receipt
 (`$XDG_STATE_HOME/mainframe-rag/local-verify/<run>/receipt.json`, also home of
 `TMPDIR` and basetemp) covers the selection only. A skip is incomplete, a dirty
 tree is "uncommitted, not evidence", and the CI `unit_tests` lane remains the
 authority for the full suite. Dynamic dispatch the static rules cannot see is
 the known gap.
-
-The `test_colab*` modules do not use the host-wide assignment lock: `tests/conftest.py`
-points `COLAB_ASSIGNMENT_LOCK_DIR` (read by `scripts/colab.py`, unset in production)
-at a per-test directory, so they neither serialize across processes nor fail while a
-real Colab run holds `/tmp/mainframe-rag-colab-<uid>/assignment.lock`.
 
 <a id="advisory-coverage"></a>
 ### Advisory branch coverage (`sh scripts/tools/run-task.sh qa:coverage`, `.github/workflows/coverage.yml`)
