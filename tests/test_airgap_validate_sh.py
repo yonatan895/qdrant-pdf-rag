@@ -309,8 +309,9 @@ def _write_empty_env_file(tree):
 
 
 def test_explicit_env_beats_env_file(tree):
-    # Each file value would fail on its own, so exit 0 proves the environment won on all keys;
-    # the secret name is valid either way, so its winner is pinned by echo.
+    # The file's NFS class, non-http URL and non-integer dim would each fail, so exit 0 proves
+    # the environment won those keys; the secret name and revision are valid either way, so
+    # their winners are pinned by echo.
     r = _run(
         tree,
         {
@@ -586,7 +587,7 @@ def _guard_tree(tree, *, commit=False):
 
 
 def test_checkout_guard_dryrun_keeps_the_notice_with_a_mismatched_checkout(tree):
-    """Preview renders nothing, so dry-run stays notice-only with a mismatched checkout."""
+    """Preview applies nothing, so dry-run stays notice-only with a mismatched checkout."""
     _guard_tree(tree, commit=True)
     r = _guard_run(tree, "dist/MANIFEST.txt", {"AIRGAP_DRYRUN": "1"})
     assert r.returncode == 0, r.stderr
@@ -938,7 +939,8 @@ def test_checkout_guard_ignores_an_object_directory_that_forges_the_release(appr
 def test_checkout_guard_parent_bundle_layout_is_verified(tmp_path):
     """Unpack-next-to-the-clone: ../MANIFEST.txt is trusted only through ../SHA256SUMS(.sig);
     a ../SHA256SUMS naming MANIFEST.txt is bundle evidence even without it, while an unrelated
-    one (a downloads folder) is not, so connected development there keeps the notice."""
+    one (a downloads folder) is not, so connected development there (under the opt-out) keeps
+    the notice."""
     (tmp_path / "ws").mkdir()
     ws = _make_approved(tmp_path / "ws")
     bundle = tmp_path

@@ -287,7 +287,7 @@ def require_current_base(api: GitHub, pr: dict[str, Any], candidate: dict[str, A
         raise StaleBase(branch, candidate['base_sha'], live)
 
 
-# A run in these states has no jobs or artifacts yet, so its lanes are pending, not missing.
+# GitHub's nonterminal run states: a lane such a run has not produced yet is pending, not missing.
 ACTIVE_RUN_STATUSES = frozenset({'queued', 'in_progress', 'requested', 'waiting', 'pending'})
 RUN_STATUSES = ACTIVE_RUN_STATUSES | {'completed'}
 
@@ -386,8 +386,8 @@ def verification_inputs(root: Path) -> dict[str, str]:
     return {path: hashlib.sha256((root / path).read_bytes()).hexdigest() for path in paths}
 
 
-# GitHub's "Re-run failed jobs" copies every job into the new attempt with these fields kept, but
-# only the rerun jobs execute and upload evidence there.
+# GitHub's "Re-run failed jobs" lists every job in the new attempt; a job copied unchanged keeps these
+# fields, but only the rerun jobs execute and upload evidence there.
 CARRIED_JOB_FIELDS = ('name', 'head_sha', 'status', 'conclusion', 'started_at', 'completed_at')
 
 
@@ -547,7 +547,8 @@ def collect_native(api: GitHub, pr: dict[str, Any], approved_root: Path) -> dict
                 tested_sha = report['execution_sha']
                 require(isinstance(tested_sha, str) and re.fullmatch('[a-f0-9]{40}', tested_sha) is not None)
                 if not current and tested_sha == candidate['execution_sha']:
-                    # Only a receipt naming a merge with identical parents/tree (content twin) escapes this.
+                    # A run created before the current test merge cannot claim its execution SHA; only a
+                    # receipt naming another merge with identical parents/tree (content twin) escapes this.
                     record['status'] = 'stale'
                     native.append(record)
                     continue

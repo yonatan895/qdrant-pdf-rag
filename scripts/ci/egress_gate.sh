@@ -1,7 +1,8 @@
 #!/bin/sh
 # CI-only egress gate for the Kind handoff rehearsal, using kernel packet filters:
 #   host    `run` commands get a dedicated group; iptables owner-match allows only loopback and
-#           --allow CIDRs (DNS included). Group-scoped because the GitHub runner must keep its network.
+#           --allow CIDRs and REJECTs the rest, DNS included (even to an allowed CIDR).
+#           Group-scoped because the GitHub runner must keep its network.
 #   nodes   DOCKER-USER REJECTs forwarded traffic leaving a Kind network (--block-source CIDR).
 #
 # Subcommands (root via `sudo -n`):

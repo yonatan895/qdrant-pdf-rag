@@ -1666,7 +1666,7 @@ def _quiet_after_first_line(request: httpx2.Request) -> httpx2.Response:
 
 
 def test_stream_tail_body_going_quiet_past_the_read_timeout_returns_what_was_read():
-    # Per-read timeout (0.2 s) below the deadline (1 s): a quiet body ends as "what was
+    # Per-read timeout (0.2 s) below the deadline (5 s): a quiet body ends as "what was
     # read", not a timeout, without waiting for the deadline.
     started = time.monotonic()
     read = _stream_tail(httpx2.MockTransport(_quiet_after_first_line), timeout_s=0.2, deadline_s=5.0)

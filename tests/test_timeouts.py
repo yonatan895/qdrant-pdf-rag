@@ -25,7 +25,7 @@ def _settings(**kw) -> Settings:
 
 def _spy_transport(monkeypatch) -> dict:
     """Capture HTTPTransport / AsyncHTTPTransport kwargs without reaching into httpx2 internals
-    (`_pool._retries` is private and breaks on version bumps)."""
+    (`_pool._retries` is private and may break on version bumps)."""
     captured: dict = {}
     real = httpx2.HTTPTransport
     real_async = httpx2.AsyncHTTPTransport

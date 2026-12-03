@@ -1,7 +1,8 @@
 """FTP MCP bridge tests (ADR-0003, ADR-0012).
 
-Hermetic: FakeFTP replaces the mainframe wire; FTPS and probe tests use a real
-loopback TLS socket with an ephemeral openssl CA in tmp_path. No external network.
+Hermetic: FakeFTP (or WireFTP, the real ftplib over fake sockets) replaces the mainframe
+wire; FTPS tests and some probe tests use a real loopback server (_MiniFTPSServer), TLS
+certificates from an ephemeral openssl CA in tmp_path. No external network.
 """
 
 from __future__ import annotations
@@ -602,8 +603,8 @@ def test_text_reads_pin_notrailingblanks_before_type_a() -> None:
     ],
 )
 def test_site_strip_unconfirmed_reply_proceeds_and_is_marked(reply: list[str], monkeypatch, capsys) -> None:
-    # An unconfirmed strip is a capacity loss, not a security failure: the read proceeds
-    # and only the reply code is logged and set on the span.
+    # An unconfirmed strip is a capacity loss, not a security failure: the read proceeds,
+    # the reply code is logged, the span names the SITE operand, and no reply text leaks.
     from mainframe_rag.mcp import server as server_mod
 
     provider, exporter = _test_tracer()
@@ -966,7 +967,8 @@ def test_spool_over_cap_keeps_head_and_tail(factor: int | None) -> None:
 
 def test_spool_secret_straddling_cut_never_leaks() -> None:
     # (1) A tail partial-first-line value whose key fell in the gap drops with that line.
-    # (2) A key just before the tail window is redacted: screening covers the lookbehind.
+    # (2) A value on the tail window's first line, keyed just before it, is redacted: screening
+    # covers the lookbehind.
     # Latin-1 high bytes push the screened text over B while the raw read stays contiguous.
     high = (b"\xe9" * 39 + b"\n") * 24  # 960 raw bytes, 1896 in UTF-8
     straddle = high + b"PASSWORD=" + b"S" * 30 + b"TAILSECRET\n" + _lines("TAIL", 60)
@@ -1066,7 +1068,7 @@ def test_spool_value_after_key_at_the_tail_ring_start_never_leaks(width: int) ->
 
 
 def test_spool_value_after_a_long_record_key_never_leaks() -> None:
-    # A ~9.5 KB record ending in ' PASSWORD=': the ring starts inside it, so the key
+    # A record of 9.5 KB or more ending in ' PASSWORD=': the ring starts inside it, so the key
     # is on the dropped partial first line.
     filler = _pad(5000 * 80, "F")
     trail = _pad(2400 * 80, "T") + b"LAST LINE\n"
@@ -1321,8 +1323,8 @@ def test_spool_read_through_the_receive_never_leaks_a_secret(data: st.DataObject
 
 
 def test_whole_text_screen_covers_these_secret_shapes() -> None:
-    # Pins which families the z/OS screen redacts; families not covered are discarded
-    # by the spool and dataset properties, so a property cannot go silently vacuous.
+    # Pins which families the z/OS screen redacts, so a property cannot go silently vacuous:
+    # the spool and dataset properties discard a family not covered here.
     covered = props.screen_coverage(lambda raw: bridge.screen_zos_text(raw.decode("latin-1")))
     assert covered == {name: "LWR" for name in props.FAMILIES} | {"kv_spaced": "", "url_credentials": ""}
 
@@ -1540,7 +1542,7 @@ def test_dataset_read_stays_head_only() -> None:
 
 
 def test_spool_stream_settings_are_validated_and_read_from_env(monkeypatch) -> None:
-    # The time budget must stay below the agent's per-call timeout; the byte ceiling >= cap.
+    # The time budget must stay below the agent's default per-call timeout; byte ceiling >= cap.
     from mainframe_rag.config import Settings
     from mainframe_rag.mcp.__main__ import _config_from_env
 

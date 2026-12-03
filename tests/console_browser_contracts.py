@@ -1,7 +1,8 @@
-"""Shipped console.js/index.html in real Chrome against the real routes, asserted on the DOM.
+"""Shipped console.js/index.html in real Chrome against the real routes, asserted on the DOM,
+browser storage and accessibility tree.
 
 Needs an installed Chrome for Testing + chromedriver; nothing is downloaded; without one it SKIPS.
-Not named test_*.py so default CI collection skips it: `pytest -m browser <this file>`.
+Not named test_*.py so default CI collection never picks it up: `pytest -m browser <this file>`.
 Not covered: docs/console-contracts.md."""
 
 from __future__ import annotations
@@ -585,7 +586,7 @@ INSECURE_HOST = "console.test"
 
 @pytest.fixture
 def insecure_page(console):
-    """Plain http from a non-localhost name: not a secure context, so there is no Clipboard API."""
+    """Plain http from a non-localhost name: not a secure context, so no async Clipboard API."""
     console.llm.reset()
     assert RUNTIME is not None
     b = Browser(*RUNTIME, extra_args=(f"--host-resolver-rules=MAP {INSECURE_HOST} 127.0.0.1",))

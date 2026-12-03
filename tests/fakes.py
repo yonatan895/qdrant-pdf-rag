@@ -217,8 +217,8 @@ class StreamResp:
 
 
 class TokenizerPostFake:
-    """Capturing POST double for VllmTokenizer tests: answers {"count": N}; status/exc/payload
-    override it for downgrade pins; `capture` records url/json/headers."""
+    """Capturing POST double for VllmTokenizer tests: answers {"count": N}; `status_code`,
+    `raises` and `extra` override it for downgrade pins; `capture` records url/json/headers."""
 
     def __init__(
         self,
