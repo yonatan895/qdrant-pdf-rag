@@ -5,13 +5,13 @@ Working agreement for this repository. Read technical detail on demand through
 in the same PR as a behavior change; add a root rule only for repository-wide
 policy. Historical outcomes belong in issues, PRs, and dated records; code,
 tests and docs explain defects and rules by behavior, ADRs and owner files,
-not issue/PR references.
+not issue, PR or review-finding references.
 
 ## Start and scope
 
 Read this guide, the assigned issue and relevant comments, then the task's
 contract owners selected through docs/agent-workflow.md. Read relevant
-ROADMAP/ADR entries, not every historical entry by default.
+ROADMAP/ADR entries, not every historical entry.
 
 Confirm repository, base commit, branch/worktree, and working-tree status.
 Do not discard another contributor's changes. Use an isolated branch or
@@ -37,7 +37,7 @@ owns required verification.
 
 Parallelize large tasks across subagents: [parallel work](docs/agent-workflow.md#parallel-work).
 
-Start from value: link the open `tracker`-labelled issue or a
+Start from value: link the [active tracker](docs/agent-workflow.md#process-budget) or a
 robustness item a task moves, with baseline and expected direction, or link an
 escaped defect or maintainer request. Process changes (agent instructions,
 CI/verifier/acceptance, workflow docs) need the same link and stay word-neutral
