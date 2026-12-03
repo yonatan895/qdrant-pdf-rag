@@ -7,9 +7,6 @@ from mainframe_rag.ingest.classify import classify
 
 
 def test_message_families_beyond_classic():
-    """The anchored detector covers the MSG_RE families CICS
-    DFH cards, IMS DFS codes (severity optional), and 4-letter prefixes —
-    still line-anchored, still the fixed `message` value (no new vocab)."""
     text = "IEA500I BEFORE IOS IOSCMDS COMMAND REJECTED, REASON=yy\n\nExplanation: fixture text."
     assert classify(text) == "message"
     assert classify("DFHAC2006 CICS TRANSACTION FAILED") == "message"
@@ -21,8 +18,6 @@ def test_message_families_beyond_classic():
 
 
 def test_message_buried_after_explanation():
-    """1-2 explanation lines above the anchored id card still
-    classify as message; a bare mid-line mention never does."""
     buried = (
         "This message appears during initialization.\n"
         "Check the operator console for details.\n"
@@ -30,8 +25,7 @@ def test_message_buried_after_explanation():
     )
     assert classify(buried) == "message"
     assert classify("The manual mentions IEA500I in passing among words.") == "narrative"
-    # Anchored code past the scan window stays narrative (precision over
-    # recall: the window is MESSAGE_SCAN_LINES, not the whole chunk).
+    # Precision over recall: only the first MESSAGE_SCAN_LINES lines are scanned.
     from mainframe_rag.ingest.classify import MESSAGE_SCAN_LINES
 
     deep = "\n".join(f"Filler prose line {i}." for i in range(MESSAGE_SCAN_LINES + 1))
@@ -49,21 +43,15 @@ def test_syntax_table_and_narrative():
 
 
 def test_bare_angle_bracket_parameter_alone_classifies_as_syntax():
-    """`<parm>` placeholders are an independent syntax signal. The sample
-    has no `::=`, no box characters, no railroad tokens and no column layout, so
-    only the bare `<parm>` branch can classify it as syntax."""
     sample = "Issue the command with the <volume> operand to select the target."
     assert "::=" not in sample
     assert classify(sample) == "syntax"
-    # Control: the same prose without the placeholder is narrative.
     assert classify("Issue the command with the volume operand to select the target.") == "narrative"
 
 
 @pytest.mark.parametrize("page_count", [128, 384, 200])
 def test_chrome_lines_find_alternating_footers_at_any_page_count(page_count):
-    """Book layouts put the running footer on alternate pages; a footer on
-    odd pages only is found at page counts (128, 384) where a fixed-step
-    sample of 64 pages would see only even pages."""
+    """At 128 and 384 pages a fixed 64-page-step sample would see only even pages."""
     pages = [
         f"Entry {i} heading\nbody line {i}\n" + ("Synthetic Guide: Data Areas" if i % 2 else f"Chapter {i // 40 + 1}. Part")
         for i in range(page_count)
@@ -74,12 +62,9 @@ def test_chrome_lines_find_alternating_footers_at_any_page_count(page_count):
 
 
 def test_chrome_lines_skip_labels_that_also_repeat_in_page_bodies():
-    """Structural labels ("Explanation:", "Return code", "Offset") can sit at
-    a page edge on many pages, but unlike a running footer they also appear
-    in page bodies, so they stay content."""
     def page(i: int) -> str:
         filler = [f"Detail line {i}.{j} of the entry text." for j in range(5)]
-        top = ["Explanation:"] if i % 2 else []  # a continued entry starts the page
+        top = ["Explanation:"] if i % 2 else []
         return "\n".join([*top, f"Entry {i}", *filler, "Explanation:", *filler, "Synthetic Messages Guide"])
 
     pages = [page(i) for i in range(40)]
@@ -90,11 +75,8 @@ def test_chrome_lines_skip_labels_that_also_repeat_in_page_bodies():
 
 
 def test_strip_page_drops_copyright_notices_at_page_edges():
-    """A copyright notice prints on chapter-opening pages only
-    (18-35% of pages in small manuals), under the frequency threshold. At a
-    page edge, a line shaped like a notice (an optional copyright sign,
-    "copyright" and a year) is chrome; in the body, and without a year, it
-    stays."""
+    """Notices print on chapter-opening pages only, under the frequency threshold, so a
+    notice-shaped line with a year is chrome at a page edge; in the body or yearless it stays."""
     body = "\n".join(f"Generated body line {i}." for i in range(6))
     for notice in ("© Copyright IBM Corp. 1990, 2017", "(C) Copyright Synthetic Corp 2026",
                    " Copyright Example Corporation 1988, 2015", "Copyright Synthetic Corp. 2001"):
@@ -107,8 +89,6 @@ def test_strip_page_drops_copyright_notices_at_page_edges():
 
 
 def test_strip_page_keeps_roman_letter_words():
-    """Words made only of roman-numeral letters ("XML", "civil", "dim") are
-    not page numbers; only strict numerals may be dropped."""
     chrome: set[str] = set()
     page = "XML samples\nxml\ncivil\ndim\nmid\nlid\nxiv\nXII\n12\n12-34"
     out = strip_page(page, chrome)
@@ -119,33 +99,25 @@ def test_strip_page_keeps_roman_letter_words():
 
 
 def test_strip_page_drops_bare_page_numbers_at_page_edges():
-    """Page-number stripping is per-line and does not depend on chrome detection.
-    Roman footers take the same trailing punctuation as decimal ones — front
-    matter renders as "iv." as often as "iv" (one concept, one rule). Folios
-    are recognized only in the page's edge lines: the same
-    numbers in the page body are content, and a header-edge number next to a
-    footer folio is content too (a page has one folio)."""
+    """A page has one folio, so a header-edge number beside a footer folio is content."""
     page = "body\n1234\niv.\nxii.\nXIV-"
     assert strip_page(page, set()) == "body"
     interior = "intro\n7\ntext a\ntext b\ntext c\ntext d\ntext e"
     assert strip_page(interior + "\nxii.", set()) == interior
     body = "body a\nbody b\nbody c\nbody d"
-    assert strip_page(f"7\n{body}", set()) == body  # header folio, no footer folio
-    assert strip_page(f"7\n{body}\n8", set()) == f"7\n{body}"  # the footer folio wins
+    assert strip_page(f"7\n{body}", set()) == body
+    assert strip_page(f"7\n{body}\n8", set()) == f"7\n{body}"
 
 
 def test_strip_page_drops_entry_range_headers_above_a_footer_folio():
-    """Message manuals print the page's first and last entry as a header
-    ("ICH408I • ICH409I") above a footer folio. Unlike a header-edge folio,
-    which stays content beside a footer folio, a range is never body text,
-    so it goes at either edge."""
+    """An entry-range header ("ICH408I • ICH409I") is never body text, so unlike a header
+    folio it goes at either edge."""
     body = "\n".join(f"Generated entry text line {i}." for i in range(8))
     for header in ("ICH408I \u2022 ICH409I", "IRRA001I \u2022 IRRA009I", "U901 \u2022 U902"):
         assert strip_page(f"{header}\n{body}\n17", set()) == body
     # Code families with a lowercase placeholder and all-letter hex codes.
     for footer in ("0BB \u2022 0Cx", "EC7 \u2022 FFx", "AC8 \u2022 AFB", "805 \u2022 806"):
         assert strip_page(f"{body}\n{footer}\n17", set()) == body
-
 
     # Bullet pairs that are not entry ranges stay content.
     for line in ("Yes \u2022 No", "TSO \u2022 ISPF", "Return Code=4 \u2022 Return Code=8"):
@@ -156,8 +128,7 @@ def test_strip_page_drops_entry_range_headers_above_a_footer_folio():
 
 
 def test_strip_page_keeps_blank_lines_and_inner_dot_numbers():
-    """Blank lines are never page numbers. A standalone "1.2" is a section
-    number, not a page footer; dash-between stays a page range."""
+    """A standalone "1.2" is a section number; "12-34" is still a page range."""
     assert strip_page("body\n\n   \n\t\n7", set()) == "body\n\n   \n\t"
     out = strip_page("intro\n1.2\n2.10\n12-34", set())
     assert "1.2" in out and "2.10" in out
@@ -165,9 +136,7 @@ def test_strip_page_keeps_blank_lines_and_inner_dot_numbers():
 
 
 def test_chunk_type_vocabulary_is_frozen():
-    """AGENTS.md hard boundaries: no new chunk_type values. The Literal annotation
-    makes mypy reject a new return; this pins the exact vocabulary and fires
-    classify() on each member."""
+    """No new chunk_type values (AGENTS.md hard boundary)."""
     from typing import get_args
 
     from mainframe_rag.ingest.classify import ChunkType, classify

@@ -71,8 +71,6 @@ def test_ensure_collection_creates_schema_and_indexes_before_load():
     assert vectors["dense"].quantization_config.scalar.always_ram is True
     assert sparse["bm25"].modifier == models.Modifier.IDF
     assert client.created["on_disk_payload"] is True
-    # Unset policy reproduces server-default creation exactly: no
-    # shard/replication/consistency keys travel.
     for key in ("shard_number", "replication_factor", "write_consistency_factor"):
         assert key not in client.created
     by_name = dict(client.indexes)
@@ -107,8 +105,7 @@ def test_ensure_collection_existing_policy_is_examined_never_recreated():
     matching = RecordingClient(exists=True, vector_size=768, live_params=live)
     ensure_collection(matching, _settings(768, **_POLICY))
     assert matching.created is None
-    # Unset keys are not examined: selecting only replication does not fail on
-    # the shard count the server chose.
+    # Unset keys are not examined: the shard count the server chose never fails a check.
     partial = RecordingClient(
         exists=True, vector_size=768, live_params={**live, "shard_number": 99}
     )
@@ -125,13 +122,11 @@ def test_ensure_collection_existing_mismatch_fails_closed_without_mutation():
     client = RecordingClient(exists=True, vector_size=768, live_params=live)
     with pytest.raises(CollectionPolicyMismatchError, match="snapshot-gated"):
         ensure_collection(client, _settings(768, **_POLICY))
-    assert client.created is None  # never recreated
+    assert client.created is None
     assert client.indexes == []  # refused before index reconciliation
 
 
 def test_upsert_chunks_payload_is_slimmed_without_embed_text():
-    """PointStruct payloads must store text and metadata without duplicating
-    text into embed_text (halving write bytes and storage)."""
     from mainframe_rag.ingest.chunk import Chunk
     from mainframe_rag.ingest.ibm_pdf import ParsedDoc
     from mainframe_rag.ingest.qdrant_io import upsert_chunks
@@ -178,17 +173,12 @@ def test_upsert_chunks_payload_is_slimmed_without_embed_text():
     assert payload["text"] == "This is the main body text of the chunk."
     assert payload["heading_path"] == "Chapter 1 > Overview"
     assert "embed_text" not in payload, "embed_text must not be stored in point payload"
-    # Revision identity travels with the point (normalized labels + content hash);
-    # the indexed code field exists on every point, code-bearing or not.
     assert payload["source_rev"] == "ibm|z/os|3.2|abc123"
-    assert payload["system_codes"] == []
+    assert payload["system_codes"] == []  # the indexed field exists even on code-free points
 
 
 
 def test_physical_page_span_round_trips_payload_to_citation():
-    """Round trip: make_chunks -> upsert payload -> retrieval projection ->
-    citation -> validator. An unlabeled spanning chunk cites its whole physical
-    span; a labeled chunk keeps its printed range."""
     from mainframe_rag.agent.cites import valid_citations
     from mainframe_rag.ingest.chunk import make_chunks
     from mainframe_rag.ingest.ibm_pdf import ParsedDoc
@@ -225,13 +215,8 @@ def test_physical_page_span_round_trips_payload_to_citation():
 
 
 def test_completion_code_round_trips_ingest_to_query_filter():
-    """Round trip: make_chunks -> upsert payload -> query filter.
-
-    An indexed field that is never written into the point payload passes
-    every unit test while every code query's must-filter matches nothing.
-    Only this hop — chunk to stored payload to filter value — proves
-    the identifier is transported, so it is asserted as one round trip.
-    """
+    """Only this hop (chunk -> stored payload -> filter value) proves the code is transported:
+    an indexed field never written to the payload matches nothing."""
     from mainframe_rag.ingest.chunk import make_chunks
     from mainframe_rag.ingest.ibm_pdf import ParsedDoc
     from mainframe_rag.ingest.qdrant_io import upsert_chunks
@@ -266,16 +251,14 @@ def test_completion_code_round_trips_ingest_to_query_filter():
     stored = {code for p in client.upserted_points for code in p.payload["system_codes"]}
     assert {"0C4", "0C7"} <= stored
 
-    # The filter a code query builds must select exactly those stored values.
     for query in ("What does abend S0C4 mean?", "abend 0C4", "abend 0C7"):
         ids = parse_query(query)
         assert query_kind(ids) == "identifier"
         clause = next(c for c in build_filter(ids).must if c.key == "system_codes")
         assert set(clause.match.any) & stored, f"{query!r} filter cannot match stored codes"
 
-    # The same code-shaped lines in an unlabelled section (an index page, a
-    # return-code table) reach the payload as nothing, so the prefilter cannot
-    # admit them.
+    # The same code-shaped lines in an unlabelled section (an index page, a return-code
+    # table) store nothing, so the prefilter cannot admit them.
     unlabelled = ParsedDoc(
         path="SA99-0001-00.pdf", doc_id="SA99-0001-00", sha256="ef" * 32,
         vendor="unknown", title="Synthetic Guide",
@@ -315,8 +298,7 @@ def _worst_point(i: int, dim: int, nnz: int = 64) -> models.PointStruct:
 
 
 def _request_bytes(batch: list[models.PointStruct]) -> int:
-    """The client's own REST body for an upsert of batch (qdrant-client's
-    encoder for PointsList), as UTF-8 bytes on the wire."""
+    """qdrant-client's own REST body for an upsert of batch, as UTF-8 wire bytes."""
     from qdrant_client.http.api.points_api import jsonable_encoder
 
     return len(jsonable_encoder(models.PointsList(points=batch)).encode("utf-8"))
@@ -345,14 +327,12 @@ def test_byte_budget_batches_stay_under_budget_in_order(dim):
         if index < len(batches) - 1:  # greedy: the next point did not fit
             nxt = batches[index + 1][0]
             assert sum(estimate_point_bytes(p) for p in batch) + estimate_point_bytes(nxt) > budget - 1024
-    # At 32 dimensions the whole page is one request; at 1024 and 4096 it splits.
     assert (len(batches) == 1) == (dim == 32)
 
 
 def test_default_copy_budget_splits_a_4096_dim_scan_page_under_the_server_limit():
-    """One 1000-point scan page at 4096 dimensions is one request of about
-    52 MB. Under the default budget every request of that page stays below
-    Qdrant's default 32 MiB limit with a margin."""
+    """A 1000-point page at 4096 dimensions is ~52 MB of JSON; every request under the default
+    budget stays below Qdrant's default 32 MiB limit with a margin."""
     from mainframe_rag.ingest.qdrant_io import byte_bounded_batches, estimate_point_bytes
 
     settings = _settings(dim=4096)
@@ -378,8 +358,6 @@ def test_a_point_over_the_copy_budget_fails_closed_before_any_batch():
 
 
 class _CopyClient:
-    """Scroll by offset over src; records every dst upsert (size, wait)."""
-
     def __init__(self, points, dim, trailing_empty_page=False):
         self.points = points
         self.dim = dim
@@ -414,10 +392,8 @@ class _CopyClient:
 @pytest.mark.parametrize(("count", "trailing_empty_page"), [(250, False), (200, True)])
 @pytest.mark.parametrize("policy", [(1, 1, 1), (6, 3, 2)])
 def test_clone_sizes_each_request_by_bytes_and_keeps_the_barrier(policy, count, trailing_empty_page):
-    """Pages are read at ingest_scan_page_size and written in byte-bounded
-    requests; 1/1/1 pipelines all but the final barrier (including a
-    single-point barrier after an empty trailing page), any other policy waits
-    on every request; the id-set check still covers the copy."""
+    """1/1/1 pipelines all but the final barrier (also a single-point barrier after an empty
+    trailing page); any other policy waits on every request."""
     from mainframe_rag.ingest.qdrant_io import clone_collection
 
     dim = 4096

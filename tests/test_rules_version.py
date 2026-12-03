@@ -1,12 +1,4 @@
-"""Extraction-rules versioning tests.
-
-Unversioned extraction rules let a retrieval-side change (e.g. widening
-MSG_RE) desync queries (new rules) from payloads (old rules), because
-content-unchanged docs never re-ingest. The version must be computed (never
-hand-bumped), gate both skip layers, and fail closed on collection mismatch.
-
-Hermetic: no Qdrant, no network — fakes for the port, temp files for the
-hash seam."""
+"""Extraction-rules versioning: computed, gating both skip layers, failing closed on mismatch."""
 
 import json
 from pathlib import Path
@@ -22,16 +14,13 @@ from mainframe_rag.ingest.rules_version import (
 )
 from tests.helpers_builder import staging_builder  # noqa: F401 — fixture
 
-# Real runs are alias publications; these tests cover the builder against a
-# fixed collection through tests/helpers_builder.py.
 pytestmark = pytest.mark.usefixtures("staging_builder")
 
 
-# ---------------------------------------------------------------- version
 def test_version_is_stable_and_covers_all_payload_producers() -> None:
     v1 = extraction_rules_version()
     assert v1 == extraction_rules_version()
-    int(v1, 16)  # hex
+    int(v1, 16)
     names = {p.name for p in rule_module_paths()}
     assert names == {
         "regexes.py", "ibm_pdf.py", "chrome.py", "chunk.py", "classify.py",
@@ -39,11 +28,6 @@ def test_version_is_stable_and_covers_all_payload_producers() -> None:
     }
 
 
-# The version is the bytes of the rule modules, so ANY edit to one (even an
-# exception rename) marks every stored corpus reembed_required. A real
-# extraction change updates this pin deliberately under its own approved
-# concern (AGENTS.md: no silent baseline changes); unrelated code belongs
-# outside rule modules.
 RULES_VERSION_PIN = "6930569f7b0057a9"
 
 
@@ -56,8 +40,6 @@ def test_rules_version_changes_only_deliberately() -> None:
 
 
 def _package_imports(path) -> set[str]:
-    """Every `mainframe_rag.*` module a source file imports, at any depth
-    (function-local and TYPE_CHECKING imports included: conservative)."""
     import ast
 
     found: set[str] = set()
@@ -70,10 +52,6 @@ def _package_imports(path) -> set[str]:
 
 
 def test_rule_modules_import_only_rule_modules() -> None:
-    """The hashed set is closed under package imports. A rule module that
-    imports payload-shaping code from outside the set lets that code change
-    stored payloads without changing the version: the silent desync the version
-    exists to prevent."""
     import importlib.util
 
     rules = {p.resolve() for p in rule_module_paths()}
@@ -88,10 +66,6 @@ def test_rule_modules_import_only_rule_modules() -> None:
 
 
 def test_stored_payload_is_owned_by_a_rule_module(monkeypatch) -> None:
-    """upsert_chunks stores exactly point_payload's mapping (carrying rules_v),
-    and that mapping, like the contextual-prefix normalization recipe, lives in
-    a hashed module: adding or deriving a stored field anywhere else would
-    bypass the version."""
     import inspect
     from types import SimpleNamespace
 
@@ -101,9 +75,8 @@ def test_stored_payload_is_owned_by_a_rule_module(monkeypatch) -> None:
     hashed = {p.resolve() for p in rule_module_paths()}
     assert Path(inspect.getfile(point_payload)).resolve() in hashed
     assert Path(inspect.getfile(normalize_context)).resolve() in hashed
-    # context.normalize_context is exactly a call-time delegation to the hashed
-    # recipe (deferred import): any other statement, argument change or
-    # pre/post-processing would change stored prefixes without moving rules_v.
+    # context.normalize_context must stay a bare deferred delegation to the hashed recipe:
+    # anything else changes stored prefixes without moving rules_v.
     import ast
     import textwrap
 
@@ -117,8 +90,6 @@ def test_stored_payload_is_owned_by_a_rule_module(monkeypatch) -> None:
     ).body[0]
     assert ast.dump(wrapper) == ast.dump(delegation)
     client, parsed, chunk = _upsert_one({"c1": "situating gist"})
-    # Both contextual call sites normalize through the rule module's recipe at
-    # call time (the import is deferred there), never a local copy.
     seen: list[str] = []
 
     def recording(text: str, max_chars: int) -> str:
@@ -158,54 +129,36 @@ def test_hash_changes_when_rules_change(tmp_path) -> None:
     assert hash_rule_files((b,)) != h1
 
 
-# ---------------------------------------------------------------- inventory skip
 def test_should_skip_gates_on_rules_version() -> None:
     rec = InventoryRecord(path="x.pdf", sha256="a" * 64, status="upserted", rules_version="v1")
     assert should_skip(rec, "a" * 64, rules_version="v1") is True
-    # Rules changed since the record was written: re-ingest despite the
-    # identical file bytes.
     assert should_skip(rec, "a" * 64, rules_version="v2") is False
-    # Pre-versioning records carry no field and never skip (fail closed).
+    # Pre-versioning records carry no field and never skip.
     old = InventoryRecord(path="x.pdf", sha256="a" * 64, status="upserted")
     assert should_skip(old, "a" * 64, rules_version="v1") is False
-    # Sha mismatch still refuses regardless of version.
     assert should_skip(rec, "b" * 64, rules_version="v1") is False
-    # --reingest never skips; the same record skips without the flag.
     assert should_skip(rec, "a" * 64, rules_version="v1", force_reingest=True) is False
     assert should_skip(rec, "a" * 64, rules_version="v1", force_reingest=False) is True
 
 
 def test_should_skip_treats_latest_skipped_like_upserted() -> None:
-    # A document whose latest ledger status is "skipped" already satisfies the
-    # same gates as "upserted" (it carries the identical sha256/
-    # doc_id/rules_version and passed the completion check when written), so
-    # re-marking it skipped must not count as a reason to re-parse it next run.
     skipped = InventoryRecord(path="x.pdf", sha256="a" * 64, status="skipped", rules_version="v1")
     upserted = InventoryRecord(path="x.pdf", sha256="a" * 64, status="upserted", rules_version="v1")
     assert should_skip(skipped, "a" * 64, rules_version="v1") is True
     assert should_skip(upserted, "a" * 64, rules_version="v1") is True
-    # Same secondary gates as "upserted": a rules bump or sha mismatch requeues.
     assert should_skip(skipped, "a" * 64, rules_version="v2") is False
     assert should_skip(skipped, "b" * 64, rules_version="v1") is False
-    # A pre-versioning skipped record carries no field and never skips (fail closed).
     old = InventoryRecord(path="x.pdf", sha256="a" * 64, status="skipped")
     assert should_skip(old, "a" * 64, rules_version="v1") is False
-    # --reingest never skips, whatever the status.
     assert should_skip(skipped, "a" * 64, rules_version="v1", force_reingest=True) is False
-    # Every other status still re-processes (fail closed). These are the real
-    # vocabulary the ledger writes (see inventory.py: pending | upserted |
-    # skipped | dry | error | empty | retired); only "upserted" and "skipped"
-    # above, and "dry" below, may skip.
     for status in ("pending", "error", "empty", "retired"):
         rec = InventoryRecord(path="x.pdf", sha256="a" * 64, status=status, rules_version="v1")
         assert should_skip(rec, "a" * 64, rules_version="v1") is False
-    # A real run never skips on a prior "dry"; only a dry run may (allow_dry).
     dry = InventoryRecord(path="x.pdf", sha256="a" * 64, status="dry", rules_version="v1")
     assert should_skip(dry, "a" * 64, rules_version="v1") is False
     assert should_skip(dry, "a" * 64, rules_version="v1", allow_dry=True) is True
 
 
-# ---------------------------------------------------------------- payload
 def _upsert_one(contexts=None):
     from types import SimpleNamespace
 
@@ -242,7 +195,6 @@ def _settings():
     return Settings(_env_file=None)
 
 
-# ---------------------------------------------------------------- ingest gate
 def _walked_source_rev(path) -> str:
     from mainframe_rag.ingest.ibm_pdf import parse_pdf
     from mainframe_rag.ingest.identity import source_rev_key
@@ -252,11 +204,7 @@ def _walked_source_rev(path) -> str:
 
 
 def _seed_stale_doc(fake, collection, doc_id, sha, rules_v, source_rev, n=3):
-    """Materialize stale-rules points of a current-format revision: the
-    fake's seeded sampling marker models the startup-gate sample only —
-    doc-level reads observe stored points, so stale-payload tests store
-    real ones. Points without a source revision are unsupported data and
-    refuse instead (test_ingest_revisions.py)."""
+    """Store real points: the fake's seeded sampling marker models only the startup-gate sample."""
     from qdrant_client import models
 
     fake._points.setdefault(collection, []).extend([
@@ -278,10 +226,7 @@ def _main_collection():
 
 
 def _seed_current_manifest(fake) -> None:
-    """Commit the current run contract into the fake's completions: the
-    representation preflight passes, so tests below the gate (rules,
-    skips) exercise their claimed path instead of the unversioned-target
-    refusal."""
+    """Without a current manifest the preflight refuses before the rules gate is reached."""
     from mainframe_rag.config import Settings as _Settings
     from mainframe_rag.ingest.completion import completion_collection_name
     from mainframe_rag.ingest.representation import write_manifest
@@ -292,9 +237,6 @@ def _seed_current_manifest(fake) -> None:
         extraction_rules_version(),
     )
 def test_reingest_flag_reextracts_matching_sha(tmp_path, synthetic_pdf, monkeypatch, capsys):
-    """--reingest after a rules change: the startup gate passes, the
-    qdrant sha-equal early return is bypassed, and the doc is deleted and
-    re-upserted (same file bytes, stale payloads)."""
     from mainframe_rag.ingest import run_ingest
     from mainframe_rag.ingest.ibm_pdf import sha256_file
     from tests.test_run_ingest import _FakeQdrant
@@ -319,7 +261,6 @@ def test_reingest_flag_reextracts_matching_sha(tmp_path, synthetic_pdf, monkeypa
     assert any(json.loads(l).get("action") == "done" for l in done)
 
 
-# ---------------------------------------------------------------- manifest
 def test_manifest_records_rules_version(tmp_path, monkeypatch) -> None:
     from mainframe_rag.config import Settings
     from mainframe_rag.manifest import write_run_manifest
@@ -334,11 +275,7 @@ def test_manifest_records_rules_version(tmp_path, monkeypatch) -> None:
     assert line["extraction_rules_version"] == manifest["extraction_rules_version"]
 
 
-# ---------------------------------------------------------------- qdrant skip
 def test_qdrant_skip_gates_on_rules_version(tmp_path, synthetic_pdf, monkeypatch, capsys) -> None:
-    """The third skip layer: a sha-equal doc whose stored rules_v differs must
-    be deleted and re-upserted by a plain rerun — same file bytes, stale
-    payloads."""
     from mainframe_rag.ingest import run_ingest
     from mainframe_rag.ingest.ibm_pdf import sha256_file
     from tests.test_run_ingest import _FakeQdrant
@@ -347,18 +284,14 @@ def test_qdrant_skip_gates_on_rules_version(tmp_path, synthetic_pdf, monkeypatch
     monkeypatch.delenv("DENSE_DIM", raising=False)
     sha = sha256_file(synthetic_pdf)
 
-    # Mixed collection (startup sample reads current, the doc itself is
-    # rules-stale — exactly the state a partially-interrupted stamp run
-    # leaves): NOT skipped — delete + re-upsert. The manifest matches the
-    # current contract (crashed-migration state, not pre-manifest data),
-    # so the representation preflight passes and the rules gate fires.
+    # Mixed collection, as an interrupted stamp run leaves it: the startup sample reads current,
+    # the doc is rules-stale, and the current manifest lets the rules gate fire.
     fake = _FakeQdrant(stored_sha=sha, stored_rules_v="",
                        sample_rules_v=extraction_rules_version())
     _seed_current_manifest(fake)
     _seed_stale_doc(fake, _main_collection(), "SA22-0000-00", sha, "",
                     _walked_source_rev(synthetic_pdf))
-    # A current-rules point from another doc: the startup sample (limit 1,
-    # no filter) must observe the mixed collection as current-gated.
+    # A current-rules point from another doc makes the unfiltered startup sample read current.
     _seed_stale_doc(fake, _main_collection(), "OTHER-DOC", "f" * 64,
                     extraction_rules_version(), "|||" + "f" * 64)
     # Order matters: the gate samples the first stored point.

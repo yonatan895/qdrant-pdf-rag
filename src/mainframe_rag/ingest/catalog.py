@@ -1,18 +1,8 @@
 """Publish-time source catalog: one entry per published source revision.
 
-Built from what the staging build already stores: completion markers bound to
-the staging physical, plus each chunk's identity labels and physical page span
-(`page_start`/`page_end`, 0-based inclusive) and printed `page_label`. No chunk
-payload field is added, so the extraction rules version and stored vectors are
-unchanged. Entries live in the build's control collection, are written before
-the publication receipt (so the content seal covers them), and the receipt
-binds their count and digest (`build_schema` 3).
-
-Entries nest their fields under `entry` and carry no top-level `doc_id`,
-`source_rev` or other completion keys: control readers treat a top-level
-`doc_id` as a completion marker (`stale_completion_markers`). Never stores
-manual text, headings, paths or vectors beyond the receipt-style dummies.
-"""
+Built from stored completion markers and chunk identity/page labels only, so no payload
+field, rules version or vector changes; the publication receipt binds count and digest.
+Entries nest under `entry`: control readers take a top-level `doc_id` for a marker."""
 
 from __future__ import annotations
 
@@ -30,8 +20,7 @@ if TYPE_CHECKING:
 CATALOG_SCHEMA = 1
 CATALOG_RECORD_TYPE = "source-catalog-entry"
 
-# The one projection the catalog reads from data points: identity labels and
-# page location only, never text, headings or context.
+# Identity labels and page location only: the catalog never reads chunk text.
 DATA_FIELDS = ("source_rev", "doc_id", "sha256", "title", "product", "version",
                "page_start", "page_end", "page_label")
 
@@ -48,7 +37,6 @@ class SourceCatalogError(RuntimeError):
 
 
 def catalog_point_id(control: str, source_rev: str) -> str:
-    """Deterministic per build and revision, like `completion_point_id`."""
     return str(uuid.uuid5(uuid.NAMESPACE_URL, f"source-catalog|{control}|{source_rev}"))
 
 
@@ -78,9 +66,8 @@ def decode_catalog_summary(value: object) -> dict:
 
 
 def _edge_label(label: object, side: int) -> str | None:
-    """The printed label of one end of a chunk's span, only when it is
-    unambiguous: a single label, or one side of exactly one `a–b` range.
-    '' (no honest label) and anything else read as None."""
+    """Printed label of one end of a span: a single label or one side of one `a–b`
+    range; '' and anything ambiguous read as None."""
     if not isinstance(label, str) or not label:
         return None
     parts = label.split(_LABEL_RANGE)
@@ -102,7 +89,7 @@ def _indexed_pages(spans: set[tuple[int, int]]) -> int:
 
 
 def _bound_markers_from_records(records: list[Any], physical: str) -> dict[str, Any]:
-    """Extract completion markers certifying `physical` from prefetched control records."""
+    """Only markers targeting `physical`: inherited ancestor markers are not this build's."""
     from pydantic import ValidationError
 
     from mainframe_rag.ingest.completion import CompletionRecord
@@ -132,8 +119,6 @@ def _bound_markers(
     page_size: int = _PAGE_SIZE,
     control_records: list[Any] | None = None,
 ) -> dict[str, Any]:
-    """Completion markers that certify this physical (inherited ancestor
-    markers certify their own target and are not sources of this build)."""
     if control_records is not None:
         return _bound_markers_from_records(control_records, physical)
     records_all: list[Any] = []
@@ -241,8 +226,7 @@ def build_source_catalog(
 
 def _pick_edge(current: tuple[int, str | None] | None, candidate: tuple[int, str | None],
                *, lower: bool) -> tuple[int, str | None]:
-    """The extreme physical page; among chunks sharing it, one agreed label
-    or None (chunks that disagree on a page's printed label locate nothing)."""
+    """The extreme physical page; its label only when every chunk on it agrees."""
     if current is None:
         return candidate
     if candidate[0] != current[0]:
@@ -305,11 +289,9 @@ def _span_ok(value: object, kind: type) -> bool:
 
 
 def decode_catalog_point(control: str, point_id: object, payload: object) -> dict:
-    """One stored catalog point, validated exactly as the writer produces it:
-    the three payload keys, the schema, every entry field's type, a sane page
-    span, and the point id bound to `(control, source_revision)`. Returns the
-    entry; anything else raises SourceCatalogError. Shared by publication
-    readback and the serving-side listing."""
+    """One stored catalog point validated exactly as the writer produces it, including the
+    point id bound to `(control, source_revision)`. Returns the entry; raises
+    SourceCatalogError otherwise."""
     if not isinstance(payload, dict) or set(payload) != {"record_type", "catalog_schema", "entry"}:
         raise SourceCatalogError("a stored source catalog entry is malformed")
     entry = payload["entry"]
