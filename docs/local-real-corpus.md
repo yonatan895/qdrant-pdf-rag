@@ -132,7 +132,7 @@ figure nor a brief healthy sample establishes full-run fit.
 The protected operator inputs also declare the served reasoning window and
 its budget (`LLM_MAX_MODEL_LEN=4096` with the reserves of the
 [deploy recipe](release-verification.md#deploy-candidate)): the application
-default assumes a 262144-token window (#1274).
+default assumes a 262144-token window.
 
 From the exact release checkout with protected `AIRGAP_ENV`, the release trust
 anchor `SNEAKERNET_TRUSTED_PUB` exported (live stages refuse without it,
@@ -185,7 +185,7 @@ keeps the default; other values refuse before any service starts. Leave it unset
 afterwards: a later forced run deliberately rebuilds the whole corpus.
 
 The Colab lane requires corpus/representation-keyed state under
-`COLAB_DATA_STATE` (controller admission belongs to #706 WP5); never reuse a
+`COLAB_DATA_STATE`; never reuse a
 checkpoint to claim compatibility with changed
 weights, rules, dimensions or recipes. Reuse the selected persistent Kind/Helm
 Qdrant service through `COLAB_NAMESPACE` and `COLAB_QDRANT_SERVICE`; a reachable ephemeral simulation
@@ -224,7 +224,7 @@ For pronoun-only follow-ups such as "What is the purpose of that parameter?",
 explicitly set `CHAT_CONDENSE_ENABLED=true` in this local profile's protected
 operator inputs and redeploy. Helm maps it to
 `models.reasoning.condenseEnabled`. The application/chart default remains false.
-With it off, a follow-up is searched as written and, by default since #1274,
+With it off, a follow-up is searched as written and, by default,
 also as the previous user message (`CHAT_FOLLOWUP_ANCHOR_ENABLED`, no model
 call). Setting condensation true with the anchor unset turns anchoring off;
 setting both true is refused. Enabling condensation adds a

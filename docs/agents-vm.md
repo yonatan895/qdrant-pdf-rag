@@ -1,24 +1,17 @@
 # Agents on the gap orchestration VM
 
 Contract / scope: the coding agents of the air gap (herdr-core plus OpenCode), the
-offline settings they need, and the VM that runs them (#1172).
+offline settings they need, and the VM that runs them.
 Status: implemented in the dev kit image and `scripts/devkit/agents_vm.py`, with unit
 evidence. The site steps (preflight, load, fence, proof, start) are **required, not yet
 run** on the VM. The trials ran on the connected host in Docker and in rootless Podman
-5.7.0 ([Podman trial](https://github.com/yonatan895/qdrant-pdf-rag/issues/1172#issuecomment-6548398452));
-SELinux labels, linger, delegation on a fresh account and the nftables fence were not
+5.7.0; SELinux labels, linger, delegation on a fresh account and the nftables fence were not
 exercised there. The nftables layer, `install-fence`, the host-side proof and `start`'s
 fence check run against real nftables in a rootless user+net namespace with
-`tests/agents_vm_netns_contracts.py` (#1181; not a unit test, since CI runners have no
+`tests/agents_vm_netns_contracts.py` (not a unit test, since CI runners have no
 such namespaces, so run it after a fence change; a skip is not a pass). The systemd
 layer needs real privilege and was not run.
-Source of authority: #1172 design and decisions of 2026-10-31
-([VM design](https://github.com/yonatan895/qdrant-pdf-rag/issues/1172#issuecomment-6546764341),
-[rootless Podman](https://github.com/yonatan895/qdrant-pdf-rag/issues/1172#issuecomment-6546800917),
-[pins and trust](https://github.com/yonatan895/qdrant-pdf-rag/issues/1172#issuecomment-6547202945),
-[site inputs](https://github.com/yonatan895/qdrant-pdf-rag/issues/1172#issuecomment-6547220239),
-[trial verdict](https://github.com/yonatan895/qdrant-pdf-rag/issues/1172#issuecomment-6548130709)),
-and the dev kit of [ADR-0009 §8](adr/0009-gap-fork.md#8-dev-workspace-image-and-dev-kit-d3).
+Source of authority: this file and the dev kit of [ADR-0009 §8](adr/0009-gap-fork.md#8-dev-workspace-image-and-dev-kit-d3).
 Decision owners: `images/devkit/agents/` (pins, licences, config, build verifier),
 `images/devkit/bin/mfr-opencode` and `mfr-agent-workers`, `scripts/devkit/agents_vm.py`
 (fence, proof, container, viewer), and this file.
@@ -33,8 +26,7 @@ Decision owners: `images/devkit/agents/` (pins, licences, config, build verifier
 | Hardened config | `/etc/opencode/opencode.json`, OpenCode's managed config on Linux: root-owned, highest precedence | `images/devkit/agents/opencode.json` |
 | Wrappers | `mfr-opencode`, `mfr-agent-workers`, `mfr-test` | `images/devkit/bin/` |
 
-Trust is HTTPS plus the pinned sha256 (maintainer decision: neither project signs its
-releases). The connected-side image build downloads each pinned origin in its
+Trust is HTTPS plus the pinned sha256 (neither project signs its releases). The connected-side image build downloads each pinned origin in its
 `agent-tools` stage; `install_agent_tools.py` refuses the archive, the binary, a
 licence or the notices when a digest differs, and checks `--version`, before anything
 is installed. Nothing is piped to a shell, and nothing is downloaded at run time or in
@@ -70,12 +62,11 @@ Also set: `autoupdate: false`, `share: disabled`, `webfetch` and `websearch` den
 `enabled_providers` only the site LiteLLM, and `OPENCODE_DISABLE_AUTOUPDATE=1` and
 `OPENCODE_DISABLE_LSP_DOWNLOAD=1`. The provider is the site LiteLLM at
 `MFR_LLM_BASE_URL` with the model `MFR_LLM_MODEL`, and its key is read from the Podman
-secret `/run/secrets/mfr-dev-litellm`: the **separate dev LiteLLM key** of the CI
-namespace decision, never a production key. The image holds no key. Model limits are a
+secret `/run/secrets/mfr-dev-litellm`: the **separate dev LiteLLM key**, never a
+production key. The image holds no key. Model limits are a
 conservative 32,000-token context and 12,000-token output: 4,096 and 8,192 were too
 small for OpenCode's own compaction summary, which then ends the run, and OpenCode
-sends prompts of up to about 18,000 tokens, so 12,000 still fits the context
-([#1196](https://github.com/yonatan895/qdrant-pdf-rag/issues/1196)).
+sends prompts of up to about 18,000 tokens, so 12,000 still fits the context.
 
 Probed on v2.2.5 in a container, not on the VM: with the managed file in place, a config
 named by `OPENCODE_CONFIG` that holds only `instructions` and `tools` is loaded as well
@@ -157,7 +148,7 @@ sudo python3 scripts/devkit/agents_vm.py install-fence
   established traffic, DNS, GitLab and LiteLLM are accepted, and everything else is
   counted and dropped. A packet with no socket owner (IPv6 neighbour discovery, kernel
   sockets of NFS, iSCSI or WireGuard) cannot match `meta skuid`, so it stays under the
-  base chain's accept: other users and the kernel are unaffected (#1181). Rootless
+  base chain's accept: other users and the kernel are unaffected. Rootless
   Podman's network helper (pasta or slirp4netns) runs as `agents`, so container traffic
   is caught too. That includes the
   VM's own services: pasta lets a container reach the host's loopback and addresses as
@@ -170,7 +161,7 @@ sudo python3 scripts/devkit/agents_vm.py install-fence
 - **Which loopback each layer governs.** The systemd filter is cgroup eBPF: it applies
   to the slice's sockets in every network namespace, the container's included. Without
   `localhost` it would cut the container's own `127.0.0.1`, over which every
-  `opencode run --standalone` reaches its child server (#1181), so workers and the
+  `opencode run --standalone` reaches its child server, so workers and the
   warm-up would fail. The nftables table lives in the host's namespace only, where
   pasta's host-side sockets and the `agents` shell are; it has no loopback accept. So
   the host's loopback is refused to `agents` by nftables alone, and the proof's
@@ -282,7 +273,7 @@ begin with `@`. `start` refuses a name that already has a worktree or a brief, b
 writes anything, so a repeated id never changes the brief of a worker that is running.
 
 Rules from running a hosted flash-class model, not the site model, on real fixes in this
-repository ([#1196](https://github.com/yonatan895/qdrant-pdf-rag/issues/1196)):
+repository:
 
 - **One behaviour and its tests per worker.** A brief with four parts ended with nothing
   committed; the same work as single parts completed. Split "write the failing test"
@@ -303,11 +294,9 @@ repository ([#1196](https://github.com/yonatan895/qdrant-pdf-rag/issues/1196)):
 - **A run that ends in a compaction error is retried as it is**; one that repeats the
   same reads for an hour is stopped and its task split.
 
-In one measurement on 12 scoped fixes with a hosted
-flash-class model, not the site model
-([#1196](https://github.com/yonatan895/qdrant-pdf-rag/issues/1196)), a full brief
-solved 23 of 24 runs (12 at each of two reasoning settings) and a title and path only
-solved 6 of 12. For scoped fixes use the model's default reasoning setting; the higher
+In one measurement on 12 scoped fixes with a hosted flash-class model, not the site
+model, a full brief solved 23 of 24 runs (12 at each of two reasoning settings) and a
+title and path only solved 6 of 12. For scoped fixes use the model's default reasoning setting; the higher
 one did not solve more in that measurement.
 
 <a id="windows-viewer"></a>

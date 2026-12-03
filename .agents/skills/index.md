@@ -31,7 +31,7 @@ owns their source pin, license and allowlist.
 
 ## Verification loop
 
-Repository-owned entry points for pinned `pstack` copies, selected in #1403 for a
+Repository-owned entry points for pinned `pstack` copies, selected for a
 self-sustaining test, iterate and verify loop; the same
 [provenance](../pstack-skills-provenance.md) record owns them.
 

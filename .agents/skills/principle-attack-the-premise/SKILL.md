@@ -15,6 +15,6 @@ Apply these repository-specific interpretations where it differs:
 - Record the written premise, the observation that tested it and its result in the
   issue or PR record with the evidence location.
 - When the gate is a paid or long run, test the premise offline first whenever it
-  can be tested offline. Issue #762 is the local example: two sessions failed on
+  can be tested offline. Local example: two sessions failed on
   the premise that the Qdrant forward only needed supervision, and an offline
   idle-reuse sweep refuted it.

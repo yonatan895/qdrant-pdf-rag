@@ -1,4 +1,4 @@
-# Bounded Colab playground (#706)
+# Bounded Colab playground
 
 This is connected development tooling. The application, persistent Qdrant,
 ingestion, real pinned LiteLLM gateway, gateway Postgres and OpenObserve stay local;
@@ -14,7 +14,7 @@ GPU fit, full-corpus quality, deployment acceptance or production parity.
 | `COLAB_CPU_TRANSPORT` | CPU | Tiny health servers; no inference install or model download |
 | `COLAB_G4_BF16` | RTX PRO 6000 Blackwell, 96 GB | Primary two-model reference, measured commissioning required |
 | `COLAB_A100_80GB_BF16` | A100, 80 GB | Separate reduced-concurrency commissioning; never an automatic fallback |
-| `COLAB_G4_RERANK_8B`, `COLAB_G4_RERANK_4B` | RTX PRO 6000 Blackwell, 96 GB | Retrieval-only reranker measurement (#862): Qwen3-Embedding-8B plus one Qwen3-Reranker, no reasoning model; synthetic dataset only |
+| `COLAB_G4_RERANK_8B`, `COLAB_G4_RERANK_4B` | RTX PRO 6000 Blackwell, 96 GB | Retrieval-only reranker measurement: Qwen3-Embedding-8B plus one Qwen3-Reranker, no reasoning model; synthetic dataset only |
 
 The BF16 reference pins `Qwen/Qwen3.8-27B` at
 `1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0` and
@@ -59,7 +59,7 @@ it. These facts do not establish wheel/import/CUDA compatibility; the inference
 stage still verifies the installed environment. Collect metadata in this native
 preflight/runtime path: Colab can reject a second active SSH connection.
 
-## Reranker measurement lane (#862)
+## Reranker measurement lane
 
 A reranker earns its serving cost only if it beats rerank-off on the production
 retrieval profile. An 8B reranker cannot co-reside with the 27B, so
@@ -154,9 +154,8 @@ checks. No command below installs or replaces it.
 
 ## CPU transport before paid GPU
 
-WP5 must be merged before the approved live CPU rehearsal. Choose a fresh private
-run directory outside every checkout, and the gateway owner's existing digest
-pin. Preparation writes local private files only; it does not allocate a runtime.
+Choose a fresh private run directory outside every checkout, and the gateway
+owner's existing digest pin. Preparation writes local private files only; it does not allocate a runtime.
 
 ```sh
 export COLAB_STATE="$HOME/.cache/mainframe-rag/colab/cpu-run-unique"
@@ -246,7 +245,7 @@ unmet. CPU skips this stage. Actual target-library execution and GPU fit still
 require the separately approved live run; unit packets prove integration only.
 
 <a id="measurement-inputs"></a>
-## Measurement inputs (#1195)
+## Measurement inputs
 
 The [measurement protocol](eval.md#measurement-protocol) varies the reasoning
 server, the agent's settings and the gateway shape. All three are `prepare`
@@ -272,9 +271,9 @@ gateway configuration to their digests at `c5259460`).
 | `--reasoning-model` | `Qwen/Qwen3.8-27B` | A Hugging Face `owner/name` id |
 | `--reasoning-revision` | the reference pin | 40-hex commit. Required with any other model: the reference pin is never reused |
 | `--reasoning-max-model-len` | `32768` | 4096–131072 (the ceiling of `serve.budget`, within `LLM_MAX_MODEL_LEN`'s 262144) |
-| `--reasoning-max-num-seqs` | `2` (`1` on the A100 profile) | 1–64 (above 16 for a small chat model's many short sequences, e.g. contextual gists, #1358/#300; fit stays vLLM's admission) |
+| `--reasoning-max-num-seqs` | `2` (`1` on the A100 profile) | 1–64 (above 16 for a small chat model's many short sequences, e.g. contextual gists; fit stays vLLM's admission) |
 | `--reasoning-parser` | `qwen3` | A vLLM parser name, or `none` to serve without `--reasoning-parser` |
-| `--agent-env NAME=VALUE` (repeatable) | none | Any agent setting: effort defaults (`LLM_REASONING_EFFORT_SIMPLE`, `LLM_REASONING_EFFORT_COMPLEX`, `LLM_REASONING_EFFORTS`), reserves, an agent window below the served one, a request-body extra. At most 32; lane-owned names are refused (gateway legs and routing, any `*_URL` or `*_ENDPOINT`, `QDRANT_*`, `EMBED_*`, `RERANK_*`, credentials, `ALLOW_HASH_MODE`, interpreter paths, and the test-only `COLAB_TEST_*` time-scale prefix, #1299). Names that are agent settings are validated against the settings model at `prepare` |
+| `--agent-env NAME=VALUE` (repeatable) | none | Any agent setting: effort defaults (`LLM_REASONING_EFFORT_SIMPLE`, `LLM_REASONING_EFFORT_COMPLEX`, `LLM_REASONING_EFFORTS`), reserves, an agent window below the served one, a request-body extra. At most 32; lane-owned names are refused (gateway legs and routing, any `*_URL` or `*_ENDPOINT`, `QDRANT_*`, `EMBED_*`, `RERANK_*`, credentials, `ALLOW_HASH_MODE`, interpreter paths, and the test-only `COLAB_TEST_*` time-scale prefix). Names that are agent settings are validated against the settings model at `prepare` |
 | `--gateway-shape` | `local` | `site`: no `/tokenize` pass-through and no argument allow-list (below) |
 
 Only a reasoning profile (`COLAB_G4_BF16`, `COLAB_A100_80GB_BF16`) takes them.
@@ -315,7 +314,7 @@ ingest or the agent: a quality run cannot silently proceed through a gateway
 that rejects the agent's request.
 
 A quality run requires a probe that reaches `/v1/answer` with a judged row.
-#1193's argument probe records whether the actual site's gateway forwards,
+The argument probe (`probe_gateway.py --probe-args`) records whether the actual site's gateway forwards,
 drops or rejects `reasoning_effort`; that record is a prerequisite before any
 arm is used as a baseline. Keys, routing, `/v1/score` and the strict-finish
 handler are the same in both shapes.
@@ -329,7 +328,7 @@ gateway shape); arms that differ only in agent settings also need their own
 
 ## Sandbox lane (daily iteration)
 
-The sandbox (#742) keeps both models up for one owned G4 session while you start,
+The sandbox keeps both models up for one owned G4 session while you start,
 stop and restart the local stack from your own checkout. A stack crash costs one
 rerun, not the session. Sandbox results are iteration evidence, not acceptance;
 the production lane below is unchanged.
@@ -362,14 +361,14 @@ CORPUS_DIR="$PRODUCTION_CORPUS_DIR" INGEST_WORKERS=3 \
 
 Ctrl-C stops the stack; its traps remove the gateway it started. After a hard
 kill, `sh scripts/tools/run-task.sh local:gateway:down` removes leftovers before
-the next start. Resume an interrupted build with `LOCAL_INGEST_REINGEST=1`
-(#737). Keep the same Qdrant volume and progress path across sessions, and leave
-the option unset afterwards. `SIM_QDRANT_VOLUME` is opt-in; the default simulator
+the next start. Resume an interrupted build with `LOCAL_INGEST_REINGEST=1`.
+Keep the same Qdrant volume and progress path across sessions, and leave the
+option unset afterwards. `SIM_QDRANT_VOLUME` is opt-in; the default simulator
 stays ephemeral. Remove its data deliberately with `docker volume rm`.
 
 A full 4096-dimensional index needs several GiB, and the simulator container has
 no memory cap. To reuse the retained, memory-capped Kind Qdrant instead, run the
-supervised forward in its own terminal (#751). Then point the stack at it with
+supervised forward in its own terminal. Then point the stack at it with
 `QDRANT_URL=http://127.0.0.1:16333`, the role keys from the namespace Secret and
 the frozen representation settings of its build:
 
@@ -382,7 +381,7 @@ sh scripts/tools/run-task.sh local:qdrant:forward \
 It binds `127.0.0.1` only, so the Service stays ClusterIP. It restarts
 `kubectl port-forward` with bounded backoff when the forward exits or `/readyz`
 keeps failing. The agent then recovers within seconds instead of staying
-`qdrant_unready`. Clients reach kubectl through a loopback relay (#762). Qdrant
+`qdrant_unready`. Clients reach kubectl through a loopback relay. Qdrant
 closes idle keep-alive connections after 5 s, and through a forward the client
 never sees that close, so reusing the connection near 5 s would fail the request.
 The relay keeps the client connection but drops its forwarded stream once it
@@ -398,7 +397,7 @@ and removes the gateway resources it owns. Ctrl-C in terminal 1 remains an
 interruption (status 130) with the same cleanup. The controller's tunnel and
 budget checks still end the session on transport loss or CU limits.
 A running CU poll that fails or times out (for example, a WSL DNS blip) is
-counted in `cu_poll_failures` and does not end the session (#746). This applies
+counted in `cu_poll_failures` and does not end the session. This applies
 only while the last successful observation includes the owned assignment and is
 under two minutes old. That observation's rate already bounds the work deadline
 by the CU cap and floor. Output that cannot be parsed, a stale observation, or a
@@ -435,7 +434,7 @@ handoff; see [the local credential contract](live-stack.md#full-local-simulation
 | `COLAB_NAMESPACE`, `COLAB_QDRANT_SERVICE` | Retained PVC-backed Qdrant service, not an ephemeral container |
 | `COLAB_INFERENCE_LOCK`, `COLAB_TRANSPORT_RECEIPT` | Approved wheel lock and prior CPU transport proof |
 | `COLAB_PROFILE`, `COLAB_DATASET` | Named profile and explicit `production`/`synthetic` selection |
-| `COLAB_EMBEDDING_MAX_LEN` | Measured supported input window; default 8192 matches the production embedding server (#777). A changed window needs renewed census admission; document checkpoints are unchanged |
+| `COLAB_EMBEDDING_MAX_LEN` | Measured supported input window; default 8192 matches the production embedding server. A changed window needs renewed census admission; document checkpoints are unchanged |
 | `COLAB_DEADLINE_SECONDS`, `COLAB_CU_CAP`, `COLAB_CU_FLOOR` | Defaults 7200 seconds, 20 CU, 10 CU retained floor |
 | `COLAB_INGEST_REINGEST` | Optional `--ingest-reingest`; production only, `1` freezes an explicit ingest `--reingest` for this run |
 
@@ -565,7 +564,7 @@ Each model shares its existing 1,200-second startup window across health/alias
 readiness and first inference, bounded by the absolute run deadline. Warmup
 receives the remaining window to allow cold kernel compilation; a late response
 cannot certify readiness. A diagnostics poll that exceeds its 10-second command
-bound counts as not ready (#746), still within that readiness bound.
+bound counts as not ready, still within that readiness bound.
 HTTP socket timeouts still rely on the independent
 controller and outer guard for the absolute run deadline.
 Production startup also checks the actually installed tokenizer/runtime versions,
@@ -621,7 +620,7 @@ Exhausted diagnostic capture still permits bounded stop and absence checks.
 At the post-exit grace boundary, a bounded nonblocking probe checks pending EOF
 before classifying incomplete pipes; it adds no wait or output allowance.
 A drain thread scheduled late on a loaded host gets up to one extra second to
-finish, plus one second after a forced stop, before the command fails (#755).
+finish, plus one second after a forced stop, before the command fails.
 
 These stream limits do not constrain arbitrary workload files, CLI downloads
 or Docker daemon writes. Colab freezes an explicit native gateway envelope at
@@ -639,7 +638,7 @@ Export uses one bounded window: at most 20 seconds, ending at least 30 seconds
 stop-marker upload gets at most half of what remains; the artifact download gets
 the rest. An upload timeout or failure (`artifact_stop_signal_failed`) never
 skips the download. Without the stop signal the runtime packages nothing, so the
-download fails, cleanup stays incomplete and no CPU receipt is issued (#740).
+download fails, cleanup stays incomplete and no CPU receipt is issued.
 
 After export, cleanup/recovery gives final account usage a command timeout of at
 most five seconds and a quarter of the remaining cleanup window, followed by the
@@ -675,7 +674,7 @@ Gateway recovery retains its separate five-second window after VM release.
 
 Stop only the exact recorded session. A failed `stop` or session listing, or a
 session still listed after `stop`, repeats stop plus the absence check every five
-seconds until the hard deadline (`release_retries`, #746). Ownership refusals
+seconds until the hard deadline (`release_retries`). Ownership refusals
 are not retried. Follow the session-specific recovery
 command printed by the controller if automatic cleanup cannot confirm release;
 verify that exact session is absent from the explicit OAuth session listing.
