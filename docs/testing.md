@@ -15,9 +15,6 @@ Jump list: [hermetic](#unit-tests-are-hermetic) ·
 [bench](#benchmarks) ·
 [harness](#harness-invariants-all-harness-tiers-l1l2l3l4) · [reports](#reports)
 
-Read sections relevant to the actual impact, including affected unchanged
-consumers and interaction tests; unrelated expensive tiers are not useful.
-
 `pytest` is the gate. `sh scripts/tools/run-task.sh qa:check` runs CI's lint scope (`ruff check` and both
 `mypy` passes, listed under CI claims below) and the unit suite. Ruff runs its default rule set plus the B, SIM and RET families (`extend-select` in `pyproject.toml`).
 Modules listed in the `[[tool.mypy.overrides]]` block of `pyproject.toml` are held `--strict` clean; add a module there when it goes clean.
@@ -43,7 +40,6 @@ guarantee equal duration; measure every shard job before claiming a speedup.
 
 Reproduce CI shard N with that job's three `--unit-*` flags:
 `sh scripts/tools/run-task.sh qa:unit -- -p tests.ci_shard --unit-shards=8 --unit-shard=N --unit-durations=tests/unit-durations.json`.
-Without `--unit-durations` the plugin uses round-robin, a different partition.
 Invalid shard numbers and empty selections fail through pytest.
 Without the option, local and air-gapped GitLab runs retain the full suite.
 
@@ -149,10 +145,6 @@ IPC / worker changes: round-trip the error record through `pickle.dumps`.
 Collection-dimension logic: missing, matching, and mismatched (named `dense` dict **and** single-vector schemas), including `--skip-ingest`.
 
 ## Tiers
-
-Required tier selection and commands are maintained only in
-[live-stack](live-stack.md#verification-minimums), one row per change category. The sections below describe
-how those instruments work and what their results can establish.
 
 <a id="local-verification"></a>
 ### Local verification (`sh scripts/tools/run-task.sh qa:local`, #796)
@@ -560,6 +552,14 @@ configuration precedence and both render paths. Read-only contracts assert no
 writes. Context-tool tests use temporary trees and mocked subprocesses. Evidence
 follows [review and handoff](agent-workflow.md#review-handoff); historical
 green runs are not current evidence.
+
+<a id="executable-specs"></a>
+### E. Executable specs (#1211)
+
+`tests/specs/` holds explicit-state models of hidden state machines, checked
+exhaustively and against real-code traces; its `__init__.py` owns the practice. A change
+to a modelled machine updates its model, Broken flags and tests in the same PR;
+a violation the model finds on main is reported, not fixed in the model.
 
 <a id="helm-coverage"></a>
 ## Helm deployment coverage
