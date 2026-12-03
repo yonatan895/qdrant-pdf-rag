@@ -22,6 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
+from scripts import devkit_key
 from scripts import license_inventory as li
 from scripts.devkit import agents_vm as vm
 
@@ -2087,8 +2088,9 @@ def test_each_kit_command_provider_is_installed_by_the_image_recipe():
         elif kind == "kit-bin":
             ok = (REPO / "images/devkit/bin" / name).is_file()
         elif kind == "app-root":
-            ok = re.search(r"^FROM registry\.access\.redhat\.com/ubi9/python-314-minimal@sha256:[0-9a-f]{64}",
-                           recipe, re.MULTILINE) is not None
+            # The recipe's base, followed through the pinned RPM image when it starts FROM it.
+            ok = re.fullmatch(r"registry\.access\.redhat\.com/ubi9/python-314-minimal@sha256:[0-9a-f]{64}",
+                              devkit_key.kit_base(REPO)) is not None
         else:
             ok = False
         if not ok:

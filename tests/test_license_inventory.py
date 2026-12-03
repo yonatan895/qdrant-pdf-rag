@@ -669,7 +669,8 @@ def kit_tree(tmp_path):
     copy_license_inputs(tmp_path)
     copy_task_tools(tmp_path)
     for relative in ("requirements.lock.txt", "requirements.dev.lock.txt", "images/devkit-packages.txt",
-                     "images/Containerfile.devkit", "images/devkit/agents/herdr-core-LICENSE",
+                     "images/Containerfile.devkit", "images/Containerfile.devkit-rpms", "images/devkit-rpms-pin.txt",
+                     "images/devkit/agents/herdr-core-LICENSE",
                      "images/devkit/agents/opencode-LICENSE", *(li.kit_pin_path(pin) for _, pin in li.KIT_TOOL_PINS)):
         (tmp_path / relative).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(REPO / relative, tmp_path / relative)
@@ -686,7 +687,8 @@ def _edit(path, old, new):
 
 @pytest.mark.parametrize("change, message", [
     # The image's base moves without a shared record for the new digest.
-    (lambda t: _edit(t / "images/Containerfile.devkit", "@sha256:30a3131d", "@sha256:0000001d"),
+    # The kit recipe starts FROM the pinned RPM image, so its base is that image's recipe's.
+    (lambda t: _edit(t / "images/Containerfile.devkit-rpms", "@sha256:30a3131d", "@sha256:0000001d"),
      "devkit: the base image of images/Containerfile.devkit has no shared license record with its digest"),
     # A tool is re-pinned: its license must be re-reviewed.
     (lambda t: _edit(t / "scripts/tools/helm-pin.txt", "version: v4.3.0", "version: v4.3.1"),

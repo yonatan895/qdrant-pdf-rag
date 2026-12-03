@@ -2,8 +2,9 @@
 # image pins (ADR-0009 §8). Red Hat serves only the latest build of each package, so a
 # pinned NEVRA can vanish between kit builds; this shows it before the next real build
 # fails. It downloads each line of images/devkit-packages.txt, one at a time, inside the
-# recipe's pinned base with the recipe's repository flags. It builds nothing and pushes
-# nothing. A red run means: re-resolve images/devkit-packages.txt in a pin PR.
+# pinned UBI base of the RPM image recipe (images/Containerfile.devkit-rpms) with that
+# recipe's repository flags. It builds nothing and pushes nothing. A red run means:
+# re-resolve images/devkit-packages.txt in a pin PR.
 #
 # Its own workflow, not a devkit.yml job: a schedule runs on main, where it would share
 # the publish run's concurrency group and could replace a pending publish.
@@ -72,8 +73,8 @@ jobs:
           persist-credentials: false
       - name: Download every pinned NEVRA in the pinned base, without building
         run: |
-          BASE="$(sed -n 's/^FROM \([^ ]*@sha256:[0-9a-f]\{64\}\) AS rpms$/\1/p' images/Containerfile.devkit)"
-          [ -n "$BASE" ] && [ "$(printf '%s\n' "$BASE" | wc -l)" = 1 ] || { echo "no pinned rpms base in the recipe" >&2; exit 1; }
+          BASE="$(sed -n 's/^FROM \([^ ]*@sha256:[0-9a-f]\{64\}\)$/\1/p' images/Containerfile.devkit-rpms)"
+          [ -n "$BASE" ] && [ "$(printf '%s\n' "$BASE" | wc -l)" = 1 ] || { echo "no pinned base in the RPM image recipe" >&2; exit 1; }
           docker pull -q "$BASE" >/dev/null 2>&1 ||
             { echo 'devkit-rpms: cannot pull the pinned base image; no NEVRA was checked' >&2; exit 2; }
           docker run --rm --pull=never --user 0 -v "$PWD/images/devkit-packages.txt:/devkit-packages.txt:ro" "$BASE" \
