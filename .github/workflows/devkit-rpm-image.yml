@@ -1,0 +1,139 @@
+# Dev workspace RPM image factory (ADR-0009 §8). Builds images/Containerfile.devkit-rpms
+# (the pinned UBI base plus the exact RPM set in images/devkit-packages.txt) with
+# BuildKit pinned by digest.
+#
+#   pull_request (RPM inputs changed)   build and smoke-test; nothing is pushed
+#   push to main (same paths), dispatch push ghcr.io/<owner>/qdrant-pdf-rag-devkit-rpms
+#                                       by digest and set the :<RPM key> tag once, only
+#                                       when that tag does not exist yet
+#
+# An existing tag means the RPMs for this key are already frozen, so main builds nothing
+# and fetches nothing from the UBI repositories (they serve only the latest builds). The
+# job summary carries the RPM key and the image reference for the pin PR that records
+# them in scripts/tools/devkit-rpms-pin.txt and starts images/Containerfile.devkit FROM
+# that image; this workflow never edits either. It is not an acceptance producer.
+name: devkit-rpm-image
+
+on:
+  pull_request:
+    paths:
+      - images/Containerfile.devkit-rpms
+      - images/devkit-packages.txt
+      - scripts/devkit_key.py
+      - .github/workflows/devkit-rpm-image.yml
+  push:
+    branches: [main]
+    paths:
+      - images/Containerfile.devkit-rpms
+      - images/devkit-packages.txt
+      - scripts/devkit_key.py
+      - .github/workflows/devkit-rpm-image.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: devkit-rpm-image-${{ github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # The same BuildKit pin as devkit.yml and e2e.yml.
+  BUILDKIT_IMAGE: moby/buildkit:v0.33.1@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+  # The arbitrary non-root UID in group 0 that OpenShift restricted-v2 assigns.
+  SMOKE_USER: "1000770000:0"
+  # Runs inside the image as SMOKE_USER: the listed NEVRAs are exactly what the base
+  # gained, and the requested tools run.
+  SMOKE: |
+    rpm -qa --qf '%{NAME}-%{EPOCHNUM}:%{VERSION}-%{RELEASE}.%{ARCH}\n' | LC_ALL=C sort > /tmp/rpm-now
+    missing=$(grep -v -e '^#' -e '^$' /opt/devkit/devkit-packages.txt | LC_ALL=C comm -13 /tmp/rpm-now -)
+    [ -z "$missing" ]
+    skopeo --version; git --version; openssl version; tar --version >/dev/null; cmp --version >/dev/null
+
+jobs:
+  build:
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Build the RPM image without pushing it
+        run: |
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct -- images/Containerfile.devkit-rpms images/devkit-packages.txt)"
+          export SOURCE_DATE_EPOCH
+          docker buildx create --name devkit-rpms --driver docker-container --use --driver-opt image="$BUILDKIT_IMAGE" >/dev/null
+          docker buildx build --builder devkit-rpms -f images/Containerfile.devkit-rpms --provenance=false --sbom=false \
+            --build-arg SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" --output "type=docker,name=devkit-rpms:ci,rewrite-timestamp=true" .
+      - name: Smoke-test the RPM image as an arbitrary UID
+        run: docker run --rm --user "$SMOKE_USER" --network none devkit-rpms:ci sh -euc "$SMOKE"
+
+  publish:
+    # Only main publishes: a tag is set once, so a branch build must never claim a key.
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    concurrency:
+      group: devkit-rpm-image-publish
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: write
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Reuse the tagged RPM image, or build, push by digest, read back, smoke-test and tag it once
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          OWNER_LC="$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr 'A-Z' 'a-z')"
+          IMAGE="ghcr.io/${OWNER_LC}/qdrant-pdf-rag-devkit-rpms"
+          KEY="$(python3 scripts/devkit_key.py --rpms)"
+          printf '%s\n' "$KEY" | grep -Eqx '[0-9a-f]{64}' || { echo "no RPM key" >&2; exit 1; }
+          echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          echo "### Dev workspace RPM image" >> "$GITHUB_STEP_SUMMARY"
+          # An existing key tag is final: these RPMs are frozen, so nothing is built or fetched.
+          # Only a registry "not found" builds; any other inspect failure stops the job.
+          if INSPECT="$(docker buildx imagetools inspect "$IMAGE:$KEY" --format '{{json .Manifest.Digest}}' 2>&1)"; then
+            PINNED="$(printf '%s' "$INSPECT" | tr -d '"')"
+            printf '%s\n' "$PINNED" | grep -Eqx 'sha256:[0-9a-f]{64}' || { echo "unreadable digest for :$KEY" >&2; exit 1; }
+            echo "- RPM key \`$KEY\` is already published; nothing built (left alone: :$KEY at $PINNED)" >> "$GITHUB_STEP_SUMMARY"
+            echo "- for the scripts/tools/devkit-rpms-pin.txt pin PR: \`key: $KEY\`, \`image: $IMAGE@$PINNED\`" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          elif ! printf '%s' "$INSPECT" | grep -qi 'not found'; then
+            echo "cannot tell whether :$KEY exists; refusing to build or tag" >&2; exit 1
+          fi
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct -- images/Containerfile.devkit-rpms images/devkit-packages.txt)"
+          export SOURCE_DATE_EPOCH
+          docker buildx create --name devkit-rpms --driver docker-container --use --driver-opt image="$BUILDKIT_IMAGE" >/dev/null
+          # Push by digest only: no tag is written by the push itself.
+          docker buildx build --builder devkit-rpms -f images/Containerfile.devkit-rpms --provenance=false --sbom=false \
+            --build-arg SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" --metadata-file "$RUNNER_TEMP/devkit-rpms-metadata.json" \
+            --output "type=image,name=$IMAGE,push-by-digest=true,push=true,rewrite-timestamp=true" .
+          DIGEST="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["containerimage.digest"])' "$RUNNER_TEMP/devkit-rpms-metadata.json")"
+          printf '%s\n' "$DIGEST" | grep -Eqx 'sha256:[0-9a-f]{64}' || { echo "no manifest digest" >&2; exit 1; }
+          echo "- RPM key \`$KEY\`; pushed by digest \`$IMAGE@$DIGEST\`" >> "$GITHUB_STEP_SUMMARY"
+          READBACK="$(docker buildx imagetools inspect "$IMAGE@$DIGEST" --format '{{json .Manifest.Digest}}' | tr -d '"')"
+          [ "$READBACK" = "$DIGEST" ] || { echo "registry readback differs from the pushed digest" >&2; exit 1; }
+          docker pull -q "$IMAGE@$DIGEST" >/dev/null
+          docker run --rm --user "$SMOKE_USER" --network none "$IMAGE@$DIGEST" sh -euc "$SMOKE"
+          # Checked again just before tagging: a tag that appeared meanwhile is left alone.
+          if INSPECT="$(docker buildx imagetools inspect "$IMAGE:$KEY" --format '{{json .Manifest.Digest}}' 2>&1)"; then
+            PINNED="$(printf '%s' "$INSPECT" | tr -d '"')"
+            TAGSTATE="left alone: :$KEY appeared at $PINNED"
+          elif printf '%s' "$INSPECT" | grep -qi 'not found'; then
+            # --prefer-index=false: tag the pushed manifest itself, not a new index wrapping it.
+            docker buildx imagetools create --prefer-index=false -t "$IMAGE:$KEY" "$IMAGE@$DIGEST"
+            PINNED="$(docker buildx imagetools inspect "$IMAGE:$KEY" --format '{{json .Manifest.Digest}}' | tr -d '"')"
+            [ "$PINNED" = "$DIGEST" ] || { echo "key tag readback differs from the pushed digest" >&2; exit 1; }
+            TAGSTATE="set: :$KEY did not exist"
+          else
+            echo "cannot tell whether :$KEY exists; refusing to tag" >&2; exit 1
+          fi
+          echo "- for the scripts/tools/devkit-rpms-pin.txt pin PR: \`key: $KEY\`, \`image: $IMAGE@$PINNED\` (key tag $TAGSTATE)" >> "$GITHUB_STEP_SUMMARY"

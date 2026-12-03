@@ -117,7 +117,7 @@ SIGNING_CLOSURE = (
     'charts/mainframe-rag/files/openwebui/rating_action.py',
     'charts/mainframe-rag/values.yaml', 'deploy/workspace/bastion.template.yaml', 'docs/adr/0009-gap-fork.md',
     'docs/runbooks/devkit-windows.md', 'images.txt', 'images/Containerfile.devkit',
-    'images/devkit-packages.txt', 'images/devkit/agents/herdr-core-pin.txt',
+    'images/Containerfile.devkit-rpms', 'images/devkit-packages.txt', 'images/devkit/agents/herdr-core-pin.txt',
     'images/devkit/agents/opencode-pin.txt', 'licenses/inventory.json', 'locks/cp314-linux-x86_64.json',
     'pyproject.toml', 'requirements.build.lock.txt', 'requirements.dev.lock.txt', 'requirements.lock.txt',
     'scripts/__init__.py', 'scripts/airgap/bootstrap.sh', 'scripts/airgap/check_app_ownership.py',

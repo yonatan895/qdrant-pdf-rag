@@ -779,6 +779,30 @@ refreshed with each kit (Q9).
     pipeline uses the kit for its own lock.
   - **A stale pin** (D-8) is refused at kit pack time and by the release
     gate. A dependency PR does not have to re-pin.
+- **RPM image.** The UBI repositories serve only the latest build of each
+  package, so a rebuild from the exact NEVRA list fails as soon as one of
+  them moves. The RPM stage is therefore its own image,
+  `qdrant-pdf-rag-devkit-rpms`, built from `images/Containerfile.devkit-rpms`
+  (the pinned UBI base plus the exact list) by
+  `.github/workflows/devkit-rpm-image.yml`.
+  - Its RPM key (`scripts/devkit_key.py --rpms`) covers that recipe and
+    `images/devkit-packages.txt` under its own domain prefix. Main pushes
+    the image by digest and sets `:<RPM key>` once; while that tag exists,
+    main builds and fetches nothing.
+  - The kit recipe starts `FROM` that image by digest. One pin PR, after
+    the factory publishes, records the reference and its RPM key in
+    `scripts/tools/devkit-rpms-pin.txt` and in that `FROM`; the recipe
+    then checks offline that the image's package list equals the
+    repository's. Until that pin exists, the kit recipe resolves the RPMs
+    itself in a stage identical to the RPM recipe.
+  - `devkit_key.py --check` refuses a stale RPM pin (D-8, as for the kit
+    pin) and a kit recipe that starts from another image. The base-pin check
+    admits exactly the pinned reference, for the kit recipe only. The licence
+    binding and the kit SBOM follow the base through the RPM image to its
+    UBI digest.
+  - A kit is then reproducible from the pinned RPM image rather than from
+    the live repositories, and an RPM security update is a deliberate
+    re-resolve of the list.
 - **Built connected-side only.** The connected factory builds the image, as
   it builds product images. The gap only verifies the kit and copies the
   image into the site registry. Gap releases (§5) are the only builds

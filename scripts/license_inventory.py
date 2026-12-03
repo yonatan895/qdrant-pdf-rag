@@ -42,11 +42,14 @@ from pathlib import Path
 
 try:
     from scripts import dependency_lock as locks
-except ModuleNotFoundError:  # run as a file (python3 -I): the sibling, searched after the standard library
+    from scripts import devkit_key
+except ModuleNotFoundError:  # run as a file (python3 -I): the siblings, searched after the standard library
     sys.path.append(str(Path(__file__).resolve().parent))
     import dependency_lock as _local_locks
+    import devkit_key as _local_devkit_key
 
     locks = _local_locks
+    devkit_key = _local_devkit_key
 
 INVENTORY = "licenses/inventory.json"
 # GH#1174: the pinned doc sets of the bundle's reference-docs member. Every set
@@ -667,8 +670,12 @@ def kit_rpm_lines(root: Path) -> list[str] | None:
 
 
 def kit_base_digest(root: Path) -> str | None:
-    path = root / KIT_CONTAINERFILE
-    match = re.search(r"(?m)^FROM\s+\S+@(sha256:[0-9a-f]{64})", path.read_text(encoding="utf-8")) if path.is_file() else None
+    """Digest of the kit's base image, followed through the pinned RPM image to its recipe."""
+    try:
+        reference = devkit_key.kit_base(root)
+    except devkit_key.DevkitKeyError:
+        return None
+    match = re.fullmatch(r"\S+@(sha256:[0-9a-f]{64})", reference)
     return match[1] if match else None
 
 

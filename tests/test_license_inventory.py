@@ -712,6 +712,22 @@ def test_kit_pin_changes_need_a_license_re_review(kit_tree, change, message):
     assert any(p.startswith(message) for p in problems), problems
 
 
+def test_kit_base_licence_binding_follows_the_pinned_rpm_image_to_its_ubi_base(kit_tree):
+    """Once the kit recipe starts FROM the pinned RPM image, the shared base record binds the
+    UBI digest that image's recipe starts from; an unpinned image binds nothing."""
+    from scripts import devkit_key
+    image = "ghcr.io/example/qdrant-pdf-rag-devkit-rpms@sha256:" + "e" * 64
+    shutil.copy(REPO / "images/Containerfile.devkit-rpms", kit_tree / "images/Containerfile.devkit-rpms")
+    recipe = kit_tree / "images/Containerfile.devkit"
+    recipe.write_text(re.sub(r"(?m)^FROM \S+ AS rpms$", f"FROM {image} AS rpms", recipe.read_text(), count=1))
+    base = "devkit: the base image of images/Containerfile.devkit has no shared license record with its digest"
+    assert any(p.startswith(base) for p in kit_problems(real_inventory(), kit_tree)[0])
+    (kit_tree / devkit_key.RPM_PIN).write_text(f"key: {devkit_key.rpm_key(kit_tree)}\nimage: {image}\n")
+    assert kit_problems(real_inventory(), kit_tree)[0] == []
+    _edit(kit_tree / "images/Containerfile.devkit-rpms", "@sha256:30a3131d", "@sha256:0000001d")
+    assert any(p.startswith(base) for p in kit_problems(real_inventory(), kit_tree)[0])
+
+
 def test_every_tool_pin_the_devkit_image_reads_is_a_kit_tool_pin():
     """A tool added to the image recipe cannot ship without a kit license record: the
     scripts/tools pins the recipe names and every pin the agent-tools stage reads."""

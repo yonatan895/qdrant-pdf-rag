@@ -13,6 +13,7 @@ from pathlib import Path, PurePosixPath
 
 try:
     from scripts import dependency_lock as locks
+    from scripts import devkit_key as kit
     from scripts.airgap import image_manifest as oci
 except ModuleNotFoundError:
     # Run as a file (python3 -I, or the SBOM step's import): the siblings, searched
@@ -22,9 +23,11 @@ except ModuleNotFoundError:
     _HERE = Path(__file__).resolve().parent
     sys.path += [str(_HERE), str(_HERE / 'airgap')]
     import dependency_lock as _local_locks
+    import devkit_key as _local_kit
     import image_manifest as _local_oci
 
     locks = _local_locks
+    kit = _local_kit
     oci = _local_oci
 
 RECEIPT = 'opt/rag-locks/installed-inventory.json'
@@ -167,6 +170,9 @@ def check_containerfile_bases(root: Path) -> None:
     The pin is locks.BASE_IMAGE; images.txt (what pack.sh labels the SBOM with)
     and the lock's base_image reference must agree with it, and each Containerfile
     FROM (a later stage may start FROM an earlier stage alias) must be exactly it.
+    The one exception is the dev workspace recipe, which may also start FROM the exact
+    RPM image reference scripts/tools/devkit-rpms-pin.txt records; that image's own
+    recipe is one of the files checked here, so its base is the approved pin too.
     Fixed diagnostics only.
     """
     digest = locks.BASE_IMAGE.rpartition('@')[2]
@@ -179,10 +185,17 @@ def check_containerfile_bases(root: Path) -> None:
     manifest = locks.read_json(root / locks.MANIFEST)
     if manifest.get('base_image', {}).get('reference') != locks.BASE_IMAGE:
         raise locks.LockError('lock base image differs from the approved base pin')
+    try:
+        rpm_pin = kit.read_rpm_pin(root)
+    except kit.DevkitKeyError:
+        raise locks.LockError('dev workspace RPM image pin is malformed') from None
     files = sorted((root / 'images').glob('Containerfile.*'))
     if not files:
         raise locks.LockError('no images/Containerfile.* to verify')
     for path in files:
+        approved = {locks.BASE_IMAGE}
+        if rpm_pin is not None and path.relative_to(root).as_posix() == kit.RECIPE:
+            approved.add(rpm_pin[1])
         stages: set[str] = set()
         bases = 0
         for line in path.read_text().replace('\\\n', ' ').splitlines():
@@ -196,9 +209,9 @@ def check_containerfile_bases(root: Path) -> None:
                 continue
             reference, alias = match.groups()
             if reference not in stages:
-                if reference != locks.BASE_IMAGE and reference.partition('@')[0] == repository:
+                if reference not in approved and reference.partition('@')[0] == repository:
                     raise locks.LockError('Containerfile base digest differs from the approved base pin')
-                if reference != locks.BASE_IMAGE:
+                if reference not in approved:
                     raise locks.LockError('Containerfile base is not the approved digest-pinned base')
                 bases += 1
             if alias:
