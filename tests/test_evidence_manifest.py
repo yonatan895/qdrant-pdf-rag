@@ -1,5 +1,6 @@
 """Evidence-manifest citation validation: the allowlist and [n] -> excerpt map come from the
-final supplied-evidence manifest, never retrieval; bracket inference reads the fenced surface.
+final supplied-evidence manifest, never retrieval; bracket inference reads the answer after fence
+processing (markers inside dropped or extracted fences are not provenance).
 """
 
 from __future__ import annotations

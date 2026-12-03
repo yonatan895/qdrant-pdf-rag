@@ -98,7 +98,8 @@ def warmup_embedding(server: dict, *, http=request_json, timeout: float = 30) ->
 
 def warmup_rerank(server: dict, *, http=request_json, timeout: float = 30) -> None:
     """Score a relevant and an unrelated document via `/v1/score`; vLLM 0.28.0 applies the score template
-    only when configured, so a misordered pair means the Qwen3-Reranker overrides are not in effect."""
+    only when configured, so a misordered pair means the Qwen3-Reranker overrides or score template are not in
+    effect."""
     result = http(f"http://127.0.0.1:{server['port']}/v1/score", {
         "model": server["model_id"], "text_1": "What is the capital of France?",
         "text_2": ["Paris is the capital and largest city of France.",
