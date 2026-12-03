@@ -11,6 +11,7 @@ tests/test_specs_publication.py); practice: tests/specs/__init__.py.
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 from functools import cache
 from typing import Any
 
@@ -33,22 +34,23 @@ from tests.specs.dispose_launcher import (
 # Distinct states and BFS depth of each fixed configuration. A change here
 # is a change of the model: say why in the PR (a collapse hides behaviour).
 EXPECTED = {
-    "core": (2132, 33),
-    "publish": (17170, 40),
-    "hand-scale": (4786, 36),
-    "template-edit": (6677, 42),
-    "restore-race": (14381, 42),
-    "deploy-during-job": (7458, 36),
-    "two-launchers": (4260, 40),
+    "core": (2297, 36),
+    "publish": (18886, 42),
+    "hand-scale": (5246, 39),
+    "template-edit": (7334, 46),
+    "restore-race": (16765, 46),
+    "deploy-during-job": (8202, 39),
+    "two-launchers": (6437, 43),
 }
 # The expected violations on main and the last step of their shortest trace.
 EXPECTED_TRACES: dict[tuple[str, str], tuple[int, str]] = {
-    ("restore-race", "SiteCountKept"): (9, "L: agent restored to 2; record removed; exit"),
-    ("restore-race", "NoUnawareReaderWhileJobRuns"): (14, "kube: agent rolls out on O"),
-    ("deploy-during-job", "ReadersStoppedWhileJobMayDelete"): (9, "E: deploy.sh of another release"),
-    ("deploy-during-job", "NoUnawareReaderWhileJobRuns"): (10, "kube: agent rolls out on O"),
-    ("two-launchers", "ReadersStoppedWhileJobMayDelete"): (15, "L1: agent restored to 2; record removed; exit"),
-    ("two-launchers", "JobsDeletedOnlyByTheirRunOrFinished"): (16, "L1: unfinished Job delete accepted"),
+    ("restore-race", "SiteCountKept"): (10, "L: agent restored to 2; record removed; exit"),
+    ("restore-race", "NoUnawareReaderWhileJobRuns"): (15, "kube: agent rolls out on O"),
+    ("restore-race", "ReadersStoppedWhileJobMayDelete"): (10, "L: Job applied"),
+    ("deploy-during-job", "ReadersStoppedWhileJobMayDelete"): (10, "E: deploy.sh of another release"),
+    ("deploy-during-job", "NoUnawareReaderWhileJobRuns"): (11, "kube: agent rolls out on O"),
+    ("two-launchers", "ReadersStoppedWhileJobMayDelete"): (17, "L1: agent restored to 2; record removed; exit"),
+    ("two-launchers", "JobsDeletedOnlyByTheirRunOrFinished"): (12, "L1: job/generations deleted (unfinished)"),
 }
 
 
@@ -136,7 +138,10 @@ def test_signals_take_the_restore_path_and_are_ignored_inside_it() -> None:
         signals = [st for st in dispose_launcher.successors(cfg, state)
                    if st.kind == ENV and ("SIGPIPE" in st.label or "INT/TERM/HUP" in st.label)]
         if run.pc in BODY:
-            assert len(signals) == 2 and all(st.target.runs[0].pc == "f_job" for st in signals)
+            assert len(signals) == 2
+            for st in signals:
+                after = st.target.runs[0]
+                assert after is not None and after.pc == "f_job"
         else:
             assert not signals
 
@@ -158,8 +163,6 @@ PROBES: dict[str, tuple[str, str, Callable[..., Any], str]] = {
     # A changed template is restored: another release's agent beside a Job
     # whose delete was accepted.
     "restore-any-image": ("template-edit", "_restorable", lambda a: True, "NoUnawareReaderWhileJobRuns"),
-    # No held-at-0 recheck before the apply.
-    "no-recheck": ("restore-race", "_still_held", lambda a, run: True, "ReadersStoppedWhileJobMayDelete"),
     # The module does not compare the plan digest.
     "no-digest-compare": ("publish", "_digest_matches", lambda job: True, "DeletesOnlyUnderAMatchingDigest"),
 }
@@ -168,9 +171,20 @@ PROBES: dict[str, tuple[str, str, Callable[..., Any], str]] = {
 @pytest.mark.parametrize("probe", sorted(PROBES))
 def test_a_removed_guard_is_caught(probe: str, monkeypatch: pytest.MonkeyPatch) -> None:
     config, attr, mutant, catches = PROBES[probe]
+    fixed = _fixed(config)  # cached: compute it before the guard is removed
     monkeypatch.setattr(dispose_launcher, attr, mutant)
     report = check(spec(CONFIGS[config]))
-    assert catches in report.violations and catches not in _fixed(config).violations, report.summary()
+    assert catches in report.violations and catches not in fixed.violations, report.summary()
+
+
+def test_the_recheck_is_load_bearing(monkeypatch: pytest.MonkeyPatch) -> None:
+    # With no write between the recheck and the apply (the window restore-race
+    # pins), a scale earlier in the run is refused by the recheck alone.
+    cfg = replace(CONFIGS["restore-race"], hand_scale="outside-apply", template_edit=False, expected=(),
+                  witnesses=())
+    assert "ReadersStoppedWhileJobMayDelete" not in check(spec(cfg)).violations
+    monkeypatch.setattr(dispose_launcher, "_still_held", lambda a, run: True)
+    assert "ReadersStoppedWhileJobMayDelete" in check(spec(cfg)).violations
 
 
 def test_the_stop_patch_condition_is_load_bearing(monkeypatch: pytest.MonkeyPatch) -> None:
