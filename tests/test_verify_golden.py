@@ -1,8 +1,10 @@
 """Unit tests for scripts/verify_golden.py pure logic (no Qdrant/network)."""
 
 import json
+from collections import Counter, defaultdict
 from pathlib import Path
 
+from scripts.build_golden_corpus import must_not_message_errors
 from scripts.verify_golden import (
     CorpusFacts,
     DocFacts,
@@ -130,6 +132,54 @@ def test_verify_entry_nonexistent_sibling_trap_fails():
     )
     fails, _ = verify_entry(entry, _facts())
     assert any("does not exist" in f for f in fails)
+
+
+def _builder_msg_docs() -> defaultdict[str, Counter]:
+    """The builder's payload map: message id -> Counter of doc ids carrying it."""
+    msg_docs: defaultdict[str, Counter] = defaultdict(Counter)
+    msg_docs["IEF450I"]["DOC-B"] += 1
+    msg_docs["IEF450I"]["DOC-S"] += 1
+    msg_docs["IEF451I"]["DOC-A"] += 1
+    msg_docs["IEF451I"]["DOC-S"] += 1
+    return msg_docs
+
+
+def _builder_entry(id_: str, docs: list[str], must_not: list[str], query: str = "What does IEF450I report?") -> dict:
+    return {"id": id_, "query": query, "expected_doc_ids": docs, "must_not_message_ids": must_not}
+
+
+def test_builder_reports_trap_inside_expected_doc_without_query_id():
+    """Broken: DOC-A carries the trap IEF451I but not the query's own IEF450I."""
+    msg_docs = _builder_msg_docs()
+    errors = must_not_message_errors(_builder_entry("SYN-1", ["DOC-A"], ["IEF451I"]), msg_docs)
+    assert errors == [
+        ("SYN-1: must_not id IEF451I present inside expected doc DOC-A which does not carry "
+         "the query's own message id; trap is broken")
+    ]
+    assert sorted(msg_docs) == ["IEF450I", "IEF451I"]  # the lookups insert no stray keys
+
+
+def test_builder_allows_same_volume_sibling_and_unrelated_expected_doc():
+    msg_docs = _builder_msg_docs()
+    # DOC-S carries both the query's id and the trap: one page documenting adjacent messages.
+    assert must_not_message_errors(_builder_entry("SYN-2", ["DOC-S"], ["IEF451I"]), msg_docs) == []
+    # DOC-B does not carry the trap at all.
+    assert must_not_message_errors(_builder_entry("SYN-3", ["DOC-B"], ["IEF451I"]), msg_docs) == []
+    assert sorted(msg_docs) == ["IEF450I", "IEF451I"]
+
+
+def test_builder_query_id_absent_from_corpus_leaves_later_absent_trap_checks_intact():
+    """A query id the corpus lacks is not inserted, so a later entry naming it as a trap is still absent."""
+    msg_docs = _builder_msg_docs()
+    first = must_not_message_errors(_builder_entry("SYN-4", ["DOC-A"], ["IEF451I"], "What does IEF452I report?"),
+                                    msg_docs)
+    assert first == [
+        ("SYN-4: must_not id IEF451I present inside expected doc DOC-A which does not carry "
+         "the query's own message id; trap is broken")
+    ]
+    assert "IEF452I" not in msg_docs
+    later = must_not_message_errors(_builder_entry("SYN-5", ["DOC-B"], ["IEF452I"]), msg_docs)
+    assert later == ["SYN-5: must_not message id IEF452I absent from corpus"]
 
 
 def test_find_duplicate_queries():
