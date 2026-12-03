@@ -306,9 +306,10 @@ issue first — this section records what exists so agents stop re-proposing it.
   default-off with its A/B recorded (`sh scripts/tools/run-task.sh eval:chat`); `AGENT_ROUTE=true`
   renders the `openshift-ui` oauth-proxy overlay + reencrypt Route; new runtime
   deps `jinja2` + `python-multipart`.
-- **Console retirement (proposed):** [ADR-0018](docs/adr/0018-retire-operator-console.md)
-  proposes removing the console, its OAuth Route and its tests. Not in force
-  until accepted; ADR-0004 and ADR-0008 item 5 govern until then.
+- **Console retirement (ADR-0018, accepted 2026-12-03):**
+  [ADR-0018](docs/adr/0018-retire-operator-console.md) retires the console,
+  its OAuth Route and its tests in five ordered removal steps. Do not extend
+  the console; the code stays until those steps ship.
 
 ---
 

@@ -99,6 +99,11 @@
      WebUI admins are bound by E3's premise and a pilot runbook rule against
      sharing observation-bearing chats (bounded by the admin role limit,
      ADR-0007 S3).
+     *Amendment ([ADR-0018](0018-retire-operator-console.md) (accepted 2026-12-03)):*
+     the console Route is retired. When its removal ships there is no
+     `AGENT_ROUTE` to refuse; the Route exposure check, which refuses any
+     Route to the agent Service, and the two remaining refusals forbid the
+     same reader, and E3 and G2 read accordingly.
      *Amendment (maintainer decision 2026-11-28):* a fourth
      cross-namespace path, `METRICS_ENABLED=true` admitting the monitoring
      namespaces (`network.openshift.io/policy-group: monitoring` and

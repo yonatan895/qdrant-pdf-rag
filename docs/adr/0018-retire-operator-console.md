@@ -1,7 +1,11 @@
 # ADR-0018: Retire the operator console
 
-- **Status:** proposed (2026-12-03). Not in force until the maintainer accepts
-  it. On acceptance it supersedes
+- **Status:** accepted (maintainer, 2026-12-03), with decisions D1 to D6
+  decided as recommended (see "Maintainer decisions"). Accepting it removes
+  nothing by itself: the console stays in the tree, and ADR-0004's rules
+  describe it, until each removal step ships. One release gate is open: the
+  site's `AGENT_ROUTE` state is confirmed before the Route removal ships
+  (D2). It supersedes
   [ADR-0004](0004-operator-console-htmx.md) and amends
   [ADR-0003](0003-zowe-mcp-read.md),
   [ADR-0005](0005-answer-feedback-data-boundary.md),
@@ -9,8 +13,9 @@
   [ADR-0008](0008-open-webui-main-docs-platform.md),
   [ADR-0010](0010-team-tools-on-open-webui.md),
   [ADR-0012](0012-zos-dataset-read-pilot.md) and
-  [ADR-0013](0013-research-mode.md) as listed under "Amendments". This file
-  changes no code, chart, root rule or other ADR.
+  [ADR-0013](0013-research-mode.md) as listed under "Amendments"; each of
+  those records carries a note. The record changes no code, chart or root
+  rule.
 - **Context:** Open WebUI is the main docs platform (ADR-0008). ADR-0008
   item 5 kept the console as the "supported fallback and HA path", frozen to
   fixes, and said retiring it needs its own ADR. The maintainer's direction of
@@ -98,6 +103,34 @@ Each of these is a choice, not a deletion.
    `localStorage`. It is not migrated. Open WebUI chats are separate and
    unaffected.
 
+## Maintainer decisions (2026-12-03)
+
+All six were decided as recommended. The alternatives stay recorded.
+
+- **D1. No UI fallback.** After the removal there is no second front end,
+  also when an Open WebUI gate fails ("High availability"). *Alternatives
+  considered:* keep the console frozen; keep `/ui` in-cluster only.
+- **D2. The site's Route state is a release gate, not an assumption.** The
+  repository does not record whether a site runs `AGENT_ROUTE=true`. The
+  upgrade is safe in both states, and the Route removal (step 3) is not
+  promoted to a site until the maintainer has recorded that site's
+  `AGENT_ROUTE` state in the release evidence. *Alternative considered:*
+  assume the Route is off because the example sets it off.
+- **D3. A leftover `rag-agent-oauth-cookie` Secret is refused.**
+  `validate.sh` and `deploy.sh` refuse before any mutation while it exists
+  and name the delete command. *Alternatives considered:* deploy deletes an
+  operator-created object; a notice that leaves the Secret in place.
+- **D4. `AGENT_ROUTE` and `UI_ENABLED` become strict retired keys.** Any
+  non-empty value is refused, so every site edits `airgap.env` once.
+  *Alternative considered:* tolerate `false`, which needs a second,
+  value-dependent retirement mechanism.
+- **D5. `deploy.sh` deletes `rag-agent-tls` after the release.** That the
+  Secret outlives the Service annotation is not yet proven; step 3 proves it
+  on a cluster with a service CA before it is declared ready.
+  *Alternative considered:* a runbook step for the operator.
+- **D6. One release.** Removal steps 3, 4 and 5 ship in the same release, so
+  a site is refused once. *Alternative considered:* one release per step.
+
 ## Rules carried forward from ADR-0004
 
 ADR-0004 also recorded rules that do not depend on the console. Superseding
@@ -125,8 +158,8 @@ CSP.
 ## Site impact and upgrade
 
 The repository does not record whether a site runs with `AGENT_ROUTE=true`.
-The upgrade is therefore designed to be safe in both states, and the
-maintainer confirms the site state before the Route change ships.
+The upgrade is therefore designed to be safe in both states, and confirming
+the site state is a release gate for the Route removal (D2).
 
 | Object or input | Owner | On upgrade |
 | --- | --- | --- |
@@ -142,8 +175,8 @@ Nothing in this table leaves a public path: the Route is gone before the
 release changes, and any other Route to the agent or Qdrant is still refused.
 Release notes and the upgrade runbook state the two operator actions (remove
 the keys, delete the cookie Secret) before the first release without the
-console. Removal steps 3 and 4 below ship in the same release, so a site is
-refused for both keys once, not in two successive upgrades.
+console. Removal steps 3 to 5 below ship in the same release (D6), so a site
+is refused for both keys once, not in two successive upgrades.
 
 This contract lives in `validate.sh` and `deploy.sh`. If
 [ADR-0016](0016-argo-cd-pinned-to-signed-release.md) (proposed) is accepted,
@@ -168,7 +201,11 @@ this ADR **there is no UI fallback.**
 - Front-end HA is the Open WebUI HA ADR that ADR-0008 item 7 already
   requires. This ADR does not bring it forward.
 
-## Amendments on acceptance
+## Amendments
+
+Each amended record carries a dated note that points here. The notes say
+what changes when the removal steps ship; until then the amended text still
+describes the tree.
 
 - **ADR-0004:** status becomes "superseded by ADR-0018". "Rules carried
   forward from ADR-0004" above lists what stays in force and what lapses.
@@ -220,7 +257,7 @@ One concern each; tests leave with the code they test.
 5. **Dependencies.** `jinja2`, `python-multipart`, locks, wheelhouse,
    licence inventory.
 
-The amendment notes above land with acceptance of this ADR. Taskfile edits in
+The amendment notes above landed with this record. Taskfile edits in
 steps 2 to 4 are proposed to the Verifier, not made by the removal PRs.
 
 ## Considered options
@@ -242,9 +279,9 @@ steps 2 to 4 are proposed to the Verifier, not made by the removal PRs.
 - No browser lane; console behaviours such as the no-JavaScript path and the
   strict console CSP are no longer product behaviours.
 - An Open WebUI outage is a UI outage until its own HA decision.
-- Every site acts once on upgrade (two keys, one Secret), provided removal
-  steps 3 and 4 ship in one release. A site that skips the step is refused
-  before any change.
+- Every site acts once on upgrade (two keys, one Secret), because removal
+  steps 3 to 5 ship in one release (D6). A site that skips the step is
+  refused before any change.
 - Verification of the removal steps follows the packaging/deploy,
   HTTP/lifecycle and release rows of
   [live-stack](../live-stack.md#verification-minimums).

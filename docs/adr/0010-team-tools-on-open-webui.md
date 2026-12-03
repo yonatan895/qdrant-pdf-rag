@@ -206,7 +206,8 @@ Unchanged, and checked by the T4 acceptance checks:
 
 - One instance carries both tracks. A Team-model defect is rolled back by
   disabling `teamTools` (the Docs model is unaffected); the console stays the
-  docs HA path.
+  docs HA path. *(Amendment, [ADR-0018](0018-retire-operator-console.md) (accepted 2026-12-03):
+  the console is retired and there is no docs HA path.)*
 - **Tool output lands in chat storage.** Splunk events and GitLab content
   returned by a tool are kept in Open WebUI chats, under the 30-day purge (S2)
   and the PVC and backup rules (S3); ADR-0005's scope now names it (table
