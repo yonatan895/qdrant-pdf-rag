@@ -2,7 +2,8 @@
 
 The pinned LiteLLM's otel callback puts message content, metadata keys and exception text on spans, and no
 flag covers all of it, so each span is rebuilt here from an allowlist; unknown attributes are dropped.
-Export is batched with a bounded queue: LiteLLM's SimpleSpanProcessor would block every request on a POST.
+Export is batched with a bounded queue: LiteLLM's SimpleSpanProcessor would block every request on a POST,
+and the bound caps gateway memory when the collector is slow or down.
 """
 from collections.abc import Sequence
 

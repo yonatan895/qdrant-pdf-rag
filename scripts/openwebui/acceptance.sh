@@ -1,7 +1,8 @@
 #!/bin/sh
 # Open WebUI acceptance lane (ADR-0007): deploys the working tree's chart and Rosetta Pipe beside
 # the agent an e2e Kind lane runs, then runs scripts/openwebui/acceptance.py. Owner doc:
-# docs/openwebui-dev.md. Nothing outside the named cluster is touched.
+# docs/openwebui-dev.md. No cluster but KIND_NAME is touched; images also pulls and tags local
+# Docker images.
 #
 #   sh scripts/openwebui/acceptance.sh images     before the egress boundary closes
 #   ... deploy      test IdP, router stand-in, chart objects
@@ -16,7 +17,9 @@
 #   ... operator admin     after the first deploy: Route served, no Pipe yet, admin-api-key stored
 #   ... operator run       groups and the model grant, then the checks
 #   ... operator record|off|on   before rollback; after OPENWEBUI_ENABLED=false / =true + airgap:deploy
-#   ... operator copy-out|copy-later|restore|restored   docs/deploy.md blocks run as written
+#   ... operator copy-out|restore   docs/deploy.md blocks run as written
+#   ... operator copy-later|restored   acceptance.py checks after the copy-out's next deploy /
+#                                      after the restore
 #   ... operator paced     CI stand-in models only: browser, API-chat and API-stream paths at once
 #                          against mock_vllm.py MOCK_PACED_*
 #
@@ -26,8 +29,9 @@
 #   OWUI_STATE  private state directory (mode 700): passwords, keys, certificates, logs
 #   OWUI_WORKSPACE  (operator) bootstrapped workspace; its chart's docs_pipe.py is the compared Pipe
 #   KIND_BIN KUBECTL HELM  tool paths (default: PATH); PY (default python3)
-#   OWUI_PORT   router stand-in port (default 8443; operator mode: 443, since the chart renders
-#               https://$OWUI_HOST without a port), DEX_PORT (default 5556)
+#   OWUI_PORT   router stand-in port (default 8443; operator mode requires 443, which the caller must
+#               be allowed to bind, since the chart renders https://$OWUI_HOST without a port),
+#               DEX_PORT (default 5556)
 set -eu
 
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)

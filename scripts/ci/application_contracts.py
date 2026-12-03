@@ -71,7 +71,7 @@ def check_stream(text: str, *, openai: bool, failure: bool) -> None:
         assert final['citations'] and not final['citations_inferred']
 
 
-# The failing step as a fixed id, so the failure line never echoes response bodies.
+# The failing step as a fixed id (healthz adds only allowlisted readiness fields), so the failure line never echoes response bodies.
 STEP = ['start']
 HEALTH_FIELDS = ('status', 'qdrant', 'embed', 'representation', 'rerank')
 

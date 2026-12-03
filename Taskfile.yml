@@ -1,8 +1,10 @@
 # Repository command entry: YAML owns dispatch and order; scripts own validation
-# and lifecycle. Callers without Task use scripts/tools/run-task.sh.
+# and lifecycle. CI and offline callers use scripts/tools/run-task.sh, which runs the
+# checksum-verified pinned .tools/bin/task.
 # Safety rules (docs/task-runner.md#safety-boundaries) are enforced here: no global
 # dynamic `sh:` vars, `dotenv:` or remote includes, so `task --list` needs nothing
-# and modifies nothing; verification never installs into .venv (qa:deps excepted);
+# and modifies nothing; verification never installs into .venv (qa:deps alone installs,
+# into a temporary venv it removes);
 # caller values pass through `env:` and quoted "$VAR", never template re-parsing.
 version: '3'
 
