@@ -157,8 +157,9 @@ jobs:
           printf '%s\n' "$KEY" | grep -Eqx '[0-9a-f]{64}' || { echo "no kit key" >&2; exit 1; }
           printf '%s\n' "$DIGEST" | grep -Eqx 'sha256:[0-9a-f]{64}' || { echo "no pinned digest" >&2; exit 1; }
           # main sets :<key> once, after building that key's inputs: the pin must name that image.
-          PUBLISHED="$(docker buildx imagetools inspect "$IMAGE:$KEY" --format '{{json .Manifest.Digest}}' | tr -d '"')"
-          [ "$PUBLISHED" = "$DIGEST" ] || { echo "devkit: the pinned digest is not the image published for the kit key" >&2; exit 1; }
+          INSPECT="$(docker buildx imagetools inspect "$IMAGE:$KEY" --format '{{json .Manifest.Digest}}')" ||
+            { echo "devkit: cannot read :$KEY from the registry" >&2; exit 1; }
+          [ "$(printf '%s' "$INSPECT" | tr -d '"')" = "$DIGEST" ] || { echo "devkit: the pinned digest is not the image published for the kit key" >&2; exit 1; }
           docker pull -q "$IMAGE@$DIGEST" >/dev/null
           docker tag "$IMAGE@$DIGEST" devkit:ci
       - name: Smoke-test the image as an arbitrary UID

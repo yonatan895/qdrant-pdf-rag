@@ -413,6 +413,9 @@ def test_a_pr_reuses_the_pinned_image_only_when_the_key_equals_the_pin(tmp_path,
     assert result.returncode != 0
     assert "devkit: the pinned digest is not the image published for the kit key" in result.stderr
     assert "pull" not in log.read_text()
+    result = _run(pull["run"], root, bindir, **{**common, "INSPECT_MODE": "error"})
+    assert result.returncode != 0 and f"devkit: cannot read :{current} from the registry" in result.stderr
+    assert "pull" not in log.read_text()
 
 
 def test_a_reused_image_gets_the_same_checks_as_a_built_one():
