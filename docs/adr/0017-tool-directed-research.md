@@ -599,7 +599,11 @@ belongs to. No open point remains.
 - **Tier entry:** the one docs Pipe entry of a tier (for example "Rosetta +
   Splunk"). It asks for the mode, at the standard effort (D10).
 - **Tier audience:** the IdP group names whose members are meant to reach
-  the tier entry, plus every Open WebUI admin role (T6).
+  the tier entry, plus every Open WebUI admin role (T6). "Role" in the
+  maintainer's direction is an IdP group here. Sign-in and the admin check
+  read the roles claim; model grants follow the groups claim. That both
+  claims are issued from the same directory groups is a site fact
+  ([deploy](../deploy.md#docs-front-end)), recorded with the premise (T4).
 - **Profile:** at a gateway, one source credential with its own allowlists
   and limits. A tier names at most one profile per source.
 - **Ordinary entries:** the depth entries and the ADR-0013 entry. They belong
@@ -610,9 +614,9 @@ belongs to. No open point remains.
 1. **T1, a tier is a Pipe entry that Open WebUI grants to groups, and the
    repository states plainly that Open WebUI decides who gets it.** Each
    tier has one entry, listed only while the tier is configured. A
-   registration step grants the entry to the tier's groups and to nobody
-   else; an entry with no stored grant is visible to admins only, as a Team
-   model is before its admin step.
+   registration step creates the tier's Open WebUI groups under the names
+   the IdP sends (group creation from claims stays off) and grants the entry
+   to those groups and to nobody else.
    - *This is a real change of trust.* ADR-0010 says "Open WebUI model and
      tool access grants are user experience and defence in depth only",
      because there the gateway verifies the user's token itself. On the Docs
@@ -623,13 +627,16 @@ belongs to. No open point remains.
      member of another. The maintainer is asked to accept that for the Docs
      path, as a bridge (point 1).
    - *What is checked and what is not.* The chart keeps model access control
-     on (`BYPASS_MODEL_ACCESS_CONTROL=false`, already fixed) and users
-     cannot create API keys (already fixed). That v0.13.4 refuses a
-     Function entry the user has no grant for before the Pipe runs, when the
-     request names the entry id directly, is **a gating build check**: the
-     Kind lane observed that refusal (400 "Model not found") for a Team
-     model, not yet for a Pipe entry. If it does not hold, this amendment
-     cannot be built as written.
+     on (`BYPASS_MODEL_ACCESS_CONTROL=false`, already fixed). By default
+     users cannot create API keys or workspace models; both are default
+     permissions that an admin can widen for a group (T6). Three facts are
+     **gating build checks** on the pinned image, because the Kind lane has
+     observed them for a Team model only, not for a Pipe entry: a tier
+     entry with no stored grant is visible to admins only; a user without
+     the grant who names the entry id directly is refused before the Pipe
+     runs (400 "Model not found"); and a non-admin cannot reach a tier entry
+     through a model of their own that wraps it. If one does not hold, this
+     amendment cannot be built as written.
    *Alternatives considered:* one Open WebUI instance per tier (rejected:
    ADR-0010 TD1's cost, doubled per tier); one entry, with the tier chosen
    from a role string (rejected, see "Rejected alternatives").
@@ -666,8 +673,9 @@ belongs to. No open point remains.
    names are the build's; the content is fixed here. Per tier: a name
    (lower-case letters, digits and hyphens, at most 24), the entry's display
    text (operator configuration, never source output), the audience's group
-   names, the tool list, the tier's Pipe Secret, and per source it uses the
-   agent's caller credential for that tier (T5). Render and deploy refuse:
+   names, the approved-admin list (the admin roles the site has confirmed
+   for this tier, T6), the tool list, the tier's Pipe Secret, and per source
+   it uses the agent's caller credential for that tier (T5). Render and deploy refuse:
    - a tier with no group, no tool, or a tool whose own switch is off or
      whose source has no caller credential and profile for this tier;
    - a tier while the mode switch is off, or more than 4 tiers;
@@ -676,7 +684,8 @@ belongs to. No open point remains.
    - any tier while a caller path of ADR-0012 D3(c) is open (`AGENT_ROUTE`,
      the agent NetworkPolicy off, extra `allowedNamespaces`, the
      monitoring-namespace rule);
-   - chat sharing or sharing with all users switched on in chart values
+   - the workspace-models permission, chat sharing or sharing with all
+     users switched on in chart values
      while any tier is configured (T7; folder sharing is already fixed
      off, ADR-0007 S2);
    - a duplicated or reused secret (T2).
@@ -723,7 +732,15 @@ belongs to. No open point remains.
    admin can grant any entry to any group or user, change a group's members
    and permissions, see every entry without a grant, read chats through the
    database or a Function (ADR-0007 S3), and install a Function that reads every tier secret from
-   the pod. No repository control prevents any of these. Therefore:
+   the pod. An admin can also widen a group's default permissions (API
+   keys, workspace models, sharing). No repository control prevents any of
+   these. What an admin cannot do from Open WebUI: add a tier or a tool,
+   turn a switch on, widen a profile's source credential, index list,
+   project list or dataset allowlist, raise a limit or a bound of D2, or
+   make the agent call anything outside the tier's catalogue. Those are
+   operator and source-owner state, behind the render and deploy refusals.
+   So the most an admin can do is let more people, or themselves, read what
+   an existing profile already returns. Therefore:
    - every admin is in every tier's audience, and T4's premise must hold for
      them: an admin role is approved for every tier or tiers are refused
      (T3). A site that cannot say this of its admins cannot use tiers;
@@ -845,7 +862,7 @@ Quoted from 5af1d20a; an effect applies only if the amendment is accepted.
 | A7 | ADR-0012 D3(b) | "render and deploy refuse enabling reads unless every value in `OPENWEBUI_OIDC_ALLOWED_ROLES` and `OPENWEBUI_OIDC_ADMIN_ROLES` is in an approved-roles setting for z/OS reads" | Unchanged for the ordinary read. **Amended** for a bridge deployed only for tiers: the tier guards apply instead (T10) |
 | A8 | ADR-0012 D3(e) | "Open WebUI admins (functions run code in that pod), all inside E3's premise" | Relied on and **extended**: admins hold every tier secret, inside every tier's premise (T6) |
 | A9 | ADR-0007 V2 | "the Pipe never declares `__oauth_token__`" | Confirmed. The Pipe gains no parameter; it selects one of several held secrets by entry |
-| A10 | ADR-0010 TD1 | "Each tool set is offered only through its own \"Team\" model, visible to the team group." | Confirmed for Team models. Tier entries are Docs Pipe entries with no tool attached in Open WebUI |
+| A10 | ADR-0010 TD1 | "Each tool set is offered only through its own "Team" model, visible to the team group." | Confirmed for Team models. Tier entries are Docs Pipe entries with no tool attached in Open WebUI |
 
 ### Rejected alternatives
 
