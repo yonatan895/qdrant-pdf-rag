@@ -8,14 +8,14 @@ reachable state a goal stays reachable through ordinary steps"), each with a
 shortest counterexample trace. Witness predicates guard against a vacuous
 model. Specs run in the ordinary unit shards.
 
-Map: `publication.py` models the publication lifecycle (publish, seal,
-swap, sidecar, data and snapshot disposal, the exact reader) with 22 named
-properties (14 invariants, 5 step invariants, 3 recoverability goals) plus
-deadlock; `tests/test_specs_publication.py` checks it. `doc_completion.py`
-models one walked document's points, completion marker and ledger record
-across runs, crashes, faults and edits, with the ledger status vocabulary
-its consumers read (5 properties: 2 invariants, 2 step invariants, 1
-recoverability goal); `tests/test_specs_doc_completion.py` checks it.
+Map (each `tests/test_specs_<model>.py` checks its model): `publication.py`
+models the publication lifecycle (publish, seal, swap, sidecar, data and
+snapshot disposal, the exact reader) with 22 named properties plus deadlock.
+`doc_completion.py` models one walked document's points, completion marker
+and ledger record across runs, crashes, faults and edits, with the ledger
+status vocabulary its consumers read (5 properties). `serving_gate.py` runs
+model 1's steps beside agent pods' TTL caches, probes and requests (6
+properties).
 
 Trace conformance: `conformance.py` records the real publish and dispose code
 (a test-side recorder around the storage client's writes, the sidecar and the
