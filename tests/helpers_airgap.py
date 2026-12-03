@@ -194,7 +194,8 @@ def copy_license_inputs(tmp_path: Path) -> None:
         for p in (REPO / "licenses").rglob("*")
         if p.is_file() and p.name != "inventory.json"
     )
-    for relative in ("licenses/inventory.json", *notices, "scripts/license_inventory.py", "pyproject.toml", "LICENSE",
+    for relative in ("licenses/inventory.json", *notices, "scripts/license_inventory.py", "scripts/devkit_key.py",
+                     "pyproject.toml", "LICENSE",
                      "LICENSE.qdrant-skills", "NOTICE.qdrant-skills",
                      "LICENSE.mattpocock-skills", "NOTICE.mattpocock-skills",
                      ".agents/mattpocock-skills.sha256",

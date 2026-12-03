@@ -4,8 +4,8 @@
 #
 #   pull_request (RPM inputs changed)   build and smoke-test; nothing is pushed
 #   push to main (same paths), dispatch push ghcr.io/<owner>/qdrant-pdf-rag-devkit-rpms
-#                                       by digest and set the :<RPM key> tag once, only
-#                                       when that tag does not exist yet
+#                                       by digest and set the :<RPM key> tag once, unless
+#                                       that tag can already be read
 #
 # An existing tag means the RPMs for this key are already frozen, so main builds nothing
 # and fetches nothing from the UBI repositories (they serve only the latest builds). The
@@ -99,15 +99,14 @@ jobs:
           echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           echo "### Dev workspace RPM image" >> "$GITHUB_STEP_SUMMARY"
           # An existing key tag is final: these RPMs are frozen, so nothing is built or fetched.
-          # Only a registry "not found" builds; any other inspect failure stops the job.
+          # Anything but a readable tag builds: before the first push the package does not exist
+          # and GHCR answers 403, not "not found". Tagging below stays fail-closed.
           if INSPECT="$(docker buildx imagetools inspect "$IMAGE:$KEY" --format '{{json .Manifest.Digest}}' 2>&1)"; then
             PINNED="$(printf '%s' "$INSPECT" | tr -d '"')"
             printf '%s\n' "$PINNED" | grep -Eqx 'sha256:[0-9a-f]{64}' || { echo "unreadable digest for :$KEY" >&2; exit 1; }
             echo "- RPM key \`$KEY\` is already published; nothing built (left alone: :$KEY at $PINNED)" >> "$GITHUB_STEP_SUMMARY"
             echo "- for the scripts/tools/devkit-rpms-pin.txt pin PR: \`key: $KEY\`, \`image: $IMAGE@$PINNED\`" >> "$GITHUB_STEP_SUMMARY"
             exit 0
-          elif ! printf '%s' "$INSPECT" | grep -qi 'not found'; then
-            echo "cannot tell whether :$KEY exists; refusing to build or tag" >&2; exit 1
           fi
           SOURCE_DATE_EPOCH="$(git log -1 --format=%ct -- images/Containerfile.devkit-rpms images/devkit-packages.txt)"
           export SOURCE_DATE_EPOCH

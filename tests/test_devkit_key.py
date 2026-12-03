@@ -540,6 +540,8 @@ elif args[:3] == ["buildx", "imagetools", "inspect"]:
         print(json.dumps("sha256:" + "a" * 64))
     elif os.environ["STUB_MODE"] == "error":
         sys.exit("ERROR: unauthorized: authentication required")
+    elif os.environ["STUB_MODE"] == "first" and not (state / "pushed").exists():
+        sys.exit("ERROR: failed to authorize: failed to fetch anonymous token: 403 Forbidden")
     else:
         sys.exit("ERROR: " + ref + ": not found")
 elif args[:3] == ["buildx", "imagetools", "create"]:
@@ -547,13 +549,15 @@ elif args[:3] == ["buildx", "imagetools", "create"]:
 elif args[:2] == ["buildx", "build"]:
     meta = args[args.index("--metadata-file") + 1]
     Path(meta).write_text(json.dumps({"containerimage.digest": "sha256:" + "b" * 64}))
+    (state / "pushed").write_text("")
 """
 
 
-@pytest.mark.parametrize("mode", ["exists", "missing", "error"])
+@pytest.mark.parametrize("mode", ["exists", "missing", "first", "error"])
 def test_rpm_image_publish_reuses_an_existing_key_tag_and_builds_only_on_not_found(tmp_path, mode):
     """The publish step's own run text against a stub registry: an existing :<RPM key> builds
-    and fetches nothing, "not found" builds, pushes by digest and tags once, anything else refuses."""
+    and fetches nothing; "not found" builds, pushes by digest and tags once; any other inspect
+    error (GHCR answers 403 before the package exists) still builds, but tags nothing."""
     publish = _rpm_workflow()["jobs"]["publish"]
     run = next(step["run"] for step in publish["steps"] if "run" in step)
     bindir, state = tmp_path / "bin", tmp_path / "state"
@@ -578,7 +582,7 @@ def test_rpm_image_publish_reuses_an_existing_key_tag_and_builds_only_on_not_fou
         assert result.returncode == 0, result.stderr
         assert not built and not any(line.startswith(("buildx create", "buildx imagetools create")) for line in log)
         assert f"image: {image}@sha256:{'a' * 64}" in summary.read_text()
-    elif mode == "missing":
+    elif mode in ("missing", "first"):
         assert result.returncode == 0, result.stderr
         assert len(built) == 1 and "push-by-digest=true,push=true" in built[0]
         digest = "sha256:" + "b" * 64
@@ -586,5 +590,5 @@ def test_rpm_image_publish_reuses_an_existing_key_tag_and_builds_only_on_not_fou
         assert f"image: {image}@{digest}` (key tag set: :{key} did not exist)" in summary.read_text()
     else:
         assert result.returncode == 1
-        assert "cannot tell whether" in result.stderr and "refusing to build or tag" in result.stderr
-        assert not built
+        assert "cannot tell whether" in result.stderr and "refusing to tag" in result.stderr
+        assert len(built) == 1 and not any(line.startswith("buildx imagetools create") for line in log)
