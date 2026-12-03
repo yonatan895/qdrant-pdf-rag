@@ -99,6 +99,31 @@ def test_data_disposal_conforms_to_the_model(tmp_path, monkeypatch, stop):
     assert final == ("retired", False, 1)
 
 
+def test_a_hand_alias_move_onto_the_planned_target_before_s1_conforms(tmp_path, monkeypatch):
+    # Without S1's serving-alias re-read the tombstone upsert has no model step.
+    from mainframe_rag.ingest import disposal
+
+    td, store, recorded = _disposal_world(tmp_path, monkeypatch)
+    with recorded as conformance:
+        digest = td.digest_of(td.dry(store, tmp_path, td.G1)[1])
+        verify_kept = disposal._verify_kept
+
+        def move_after_the_kept_scans(*args):
+            verify_kept(*args)
+            conformance.environment("hand alias move", lambda: store.aliases.__setitem__(td.ALIAS, td.P1))
+
+        with monkeypatch.context() as patched:
+            patched.setattr(disposal, "_verify_kept", move_after_the_kept_scans)
+            assert td.execute(store, tmp_path, td.G1, digest)[0] == td.gen.EXIT_REFUSED
+        assert td.tombstone(store) is None
+        conformance.environment("hand alias move back", lambda: store.aliases.__setitem__(td.ALIAS, td.P3))
+        rc, lines = td.execute(store, tmp_path, td.G1, digest)
+        assert rc == 0, lines
+    print("\n".join(conformance.trace))
+    (final,) = {(s.builds[0].tomb, s.builds[0].data, s.builds[0].audit) for s in conformance.candidates}
+    assert final == ("retired", False, 1)
+
+
 def test_a_disposal_that_audits_before_the_retired_tombstone_does_not_conform(tmp_path, monkeypatch):
     # A reorder no product guard refuses (an S1/S2 swap is refused by delete_safe).
     from mainframe_rag.ingest import disposal
