@@ -1,11 +1,7 @@
-"""Hermetic check of the one fixture behavior the `qa:ha` verdict depends on.
+"""Hermetic check of the fixture behavior the `qa:ha` verdict depends on.
 
-The disposable multi-peer fixture is test infrastructure; its behavior is
-proven by `tests/test_ha_cluster.py` (integration, `qa:ha`). The pinned
-image attestation and the readiness/placement waits stay here: without them
-`qa:ha` could pass against an unpinned image, a partial membership, or replicas
-that are present but not ACTIVE.
-"""
+Image attestation and the readiness/placement waits stay here: without them `qa:ha` could pass
+against an unpinned image, a partial membership, or replicas present but not ACTIVE."""
 
 from __future__ import annotations
 
@@ -134,11 +130,8 @@ def test_main_up_reports_cluster_failure_with_exit_one(monkeypatch, capsys):
 
 @pytest.fixture
 def rejoining_pair(monkeypatch):
-    """Exercise the HA scenario's actual writes/reads with delayed replica data.
-
-    Placement is already ACTIVE while one peer still serves its old records.
-    The virtual clock makes delayed recovery and permanent loss deterministic.
-    """
+    # Placement is already ACTIVE while one peer still serves old records; the virtual clock
+    # makes delayed recovery and permanent loss deterministic.
     from copy import deepcopy
 
     from tests import test_ha_cluster as ha

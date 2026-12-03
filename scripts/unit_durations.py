@@ -1,10 +1,7 @@
 """Build tests/unit-durations.json from the raw JUnit of a green ci run's unit shards.
 
 Usage: python scripts/unit_durations.py DIR_OR_TESTS_XML... > tests/unit-durations.json
-
-Each argument is a tests.xml from an `evidence-unit-N-attempt-M` artifact or a
-directory searched for them. Tests faster than MIN_MS are left out and weigh
-`default_ms` in the balanced shard rule (docs/testing.md).
+Tests faster than MIN_MS are left out and weigh `default_ms` in the shard rule (docs/testing.md).
 """
 from __future__ import annotations
 
@@ -21,11 +18,7 @@ DEFAULT_MS = 5
 
 
 def latest_attempts(files: list[Path]) -> list[Path]:
-    """Keep one file per shard: the highest attempt of `evidence-unit-N-attempt-M`.
-
-    A CI re-run uploads attempt-2 artifacts beside attempt-1; reading both would
-    list every node twice. Files outside that naming are kept unchanged.
-    """
+    """One file per shard: the highest attempt of `evidence-unit-N-attempt-M` (a re-run uploads both)."""
     best: dict[str, tuple[int, Path]] = {}
     others: list[Path] = []
     for file in files:

@@ -23,8 +23,7 @@ def test_env_loads(monkeypatch):
 
 
 def test_collection_policy_env_override(monkeypatch):
-    """An explicit distribution policy loads from the environment; unset keeps
-    the server default (None)."""
+    """Unset keeps the server default (None)."""
     s = Settings(_env_file=None)
     assert s.collection_distribution_kwargs() == {}
     monkeypatch.setenv("QDRANT_SHARD_NUMBER", "6")
@@ -55,7 +54,6 @@ def test_peer_endpoints_env_override(monkeypatch):
 
 
 def test_collection_policy_rejects_non_positive(monkeypatch):
-    """Zero/negative values are never a policy: fail closed at settings load."""
     monkeypatch.setenv("QDRANT_REPLICATION_FACTOR", "0")
     with pytest.raises(ValidationError):
         Settings(_env_file=None)
@@ -65,8 +63,7 @@ def test_collection_policy_rejects_non_positive(monkeypatch):
 
 
 def test_alias_publication_is_the_only_ingest_mode(monkeypatch):
-    """In-place ingest was retired: an explicit opt-out fails closed instead of
-    being silently ignored."""
+    """In-place ingest was retired: an explicit opt-out fails closed, never ignored."""
     assert Settings(_env_file=None).ingest_alias_publish is True
     monkeypatch.setenv("INGEST_ALIAS_PUBLISH", "true")
     assert Settings(_env_file=None).ingest_alias_publish is True
@@ -76,8 +73,7 @@ def test_alias_publication_is_the_only_ingest_mode(monkeypatch):
 
 
 def test_require_context_llm_fails_closed():
-    """Enabled without an endpoint configured is a startup error, never a
-    silent fallback to header-only embeddings."""
+    """Never a silent fallback to header-only embeddings."""
     s = Settings(
         _env_file=None,
         contextual_embed_enabled=True,
@@ -116,9 +112,8 @@ def test_served_efforts_parse_in_vocabulary_order(monkeypatch, efforts, simple, 
 
 
 @pytest.mark.parametrize(("overrides", "field"), [
-    # A served domain without a selected effort must not start, on either path.
-    # medium is the default and in every shipped domain, so the counterexample
-    # selects xhigh explicitly.
+    # A served domain without a selected effort must not start; medium is the default
+    # and in every shipped domain, so the counterexample selects xhigh explicitly.
     ({"llm_reasoning_efforts": "low,medium,high", "llm_reasoning_effort_simple": "xhigh"},
      "LLM_REASONING_EFFORT_SIMPLE"),
     ({"llm_reasoning_efforts": "low,medium,high", "llm_reasoning_effort_simple": "low",
@@ -151,8 +146,7 @@ def test_reasoning_effort_validation():
 
 
 def test_rerank_endpoint_order_validation():
-    """Anything but the two known legs fails at startup, never as a silent
-    score-first at request time."""
+    """Fails at startup, never as a silent score-first at request time."""
     from pydantic import ValidationError
 
     assert Settings(_env_file=None, rerank_endpoint_order="rerank_first").rerank_endpoint_order == "rerank_first"
@@ -161,8 +155,7 @@ def test_rerank_endpoint_order_validation():
 
 
 def test_otel_bounds_are_enforced():
-    """The exporter queue/timeout and the sample ratio are bounded so a dead
-    collector cannot grow the heap."""
+    """Bounded so a dead collector cannot grow the heap."""
     with pytest.raises(ValidationError):
         Settings(_env_file=None, otel_sample_ratio=1.5)  # type: ignore[arg-type]
     with pytest.raises(ValidationError):
@@ -204,9 +197,8 @@ def test_request_body_bounds_are_enforced():
     ("answer_expand_budget", 0, 32), ("answer_expand_per_hit", 1, 8),
 ])
 def test_answer_depth_bounds_are_enforced(field, low, high):
-    """The retrieval depth inputs accept exactly their documented range (the
-    air-gap mapper and chart schema mirror it); the neighbour-expansion bounds
-    are Settings-only."""
+    """The air-gap mapper and chart schema mirror these ranges; neighbour-expansion
+    bounds are Settings-only."""
     for value in (low, high):
         assert getattr(Settings(_env_file=None, **{field: value}), field) == value
     for value in (low - 1, high + 1):
@@ -215,8 +207,7 @@ def test_answer_depth_bounds_are_enforced(field, low, high):
 
 
 def test_bearer_auth_headers_matrix():
-    """Single auth helper for every model leg: unset/empty/whitespace-only
-    keys yield no header (never `Bearer None`); a pasted key is stripped."""
+    """Blank keys yield no header (never `Bearer None`); a pasted key is stripped."""
     from mainframe_rag.config import bearer_auth_headers
 
     assert bearer_auth_headers(None) == {}
@@ -254,8 +245,7 @@ def test_gateway_api_keys_load_from_env(monkeypatch):
 
 
 def test_model_validation_error_hides_secret_input(monkeypatch):
-    """A model-level failure must not echo validated settings, whose repr
-    contains gateway keys."""
+    """A model-level failure must not echo the settings repr, which holds gateway keys."""
     key = "synthetic-key-abcdefghijklmnop"
     monkeypatch.setenv("LLM_API_KEY", key)
     for name in ("LLM_REASONING_EFFORT_SIMPLE", "LLM_REASONING_EFFORT_COMPLEX"):
@@ -276,10 +266,8 @@ def test_field_validation_error_hides_input_value(monkeypatch):
     assert "not-a-number" not in str(caught.value)
 
 
-# AGENTS.md: no silent default changes. Every Settings field must appear
-# here with its exact default, so a changed or added field fails CI instead of
-# depending on reviewer vigilance. `ingest_workers` is host-dependent and pins
-# its factory instead of a value (asserted separately).
+# AGENTS.md: no silent default changes. Every Settings field is pinned here so a change
+# fails CI; host-dependent `ingest_workers` pins its factory (asserted separately).
 PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "qdrant_url": "http://localhost:6333",
     "qdrant_api_key": None,
@@ -339,7 +327,7 @@ PINNED_SETTING_DEFAULTS: dict[str, object] = {
     "answer_expand_enabled": True,
     "answer_expand_budget": 16,
     "answer_expand_per_hit": 4,
-    "research_mode_enabled": False,  # ADR-0013: default off
+    "research_mode_enabled": False,
     "research_max_rounds": 2,
     "research_max_searches": 3,
     "research_stage_budget_s": 30.0,
@@ -454,8 +442,6 @@ _MODEL_ARG_KEYS = ("LLM_EXTRA_BODY", "LLM_EFFORT_TRANSPORT")
 
 @pytest.mark.parametrize("from_env", [False, True])
 def test_model_request_arguments_round_trip_configuration(monkeypatch, from_env):
-    """The JSON text reaches the shared request arguments unchanged in
-    structure, from the environment as from a field."""
     for name in _MODEL_ARG_KEYS:
         monkeypatch.delenv(name, raising=False)
     raw = '{"top_k": 20, "chat_template_kwargs": {"enable_thinking": false, "nested": {"a": [1, 2.5, null]}}}'
@@ -487,7 +473,6 @@ def test_model_request_arguments_round_trip_configuration(monkeypatch, from_env)
     ({"llm_extra_body": '{"chat_template_kwargs": {"reasoning_effort": "low"}}'}, "LLM_EFFORT_TRANSPORT=none"),
     ({"llm_extra_body": '{"chat_template_kwargs": {"reasoning_effort": "low"}}',
       "llm_effort_transport": "chat_template"}, "LLM_EFFORT_TRANSPORT=none"),
-    # Shape.
     ({"llm_extra_body": '{"chat_template_kwargs": "private-text"}'}, "chat_template_kwargs must be a JSON object"),
     ({"llm_extra_body": '["private-text"]'}, "one JSON object"),
     ({"llm_extra_body": '"private-text"'}, "one JSON object"),
@@ -500,8 +485,7 @@ def test_model_request_arguments_round_trip_configuration(monkeypatch, from_env)
     ({"llm_effort_transport": "private-text"}, "top_level"),
 ])
 def test_refused_model_request_arguments_stop_startup(monkeypatch, overrides, named):
-    """Fail closed at Settings validation, never per request; the message
-    names the field, not the supplied text."""
+    """The message names the field, never the supplied text."""
     from pydantic import ValidationError
 
     for name in _MODEL_ARG_KEYS:
@@ -551,7 +535,6 @@ def test_every_setting_default_is_pinned(tmp_path, monkeypatch):
     for name, want in PINNED_SETTING_DEFAULTS.items():
         got = fields[name].get_default()
         assert got == want, f"{name} default changed: {got!r} != pinned {want!r}"
-    # Host-dependent by design: pin the factory, not the machine's core count.
     # Without a cgroup quota the default stays CPU-1.
     monkeypatch.setattr(config, "_CGROUP_ROOT", tmp_path)
     monkeypatch.setattr(config, "_PROC_CGROUP", tmp_path / "absent")
@@ -591,8 +574,6 @@ def _cgroup(root, files):
 def test_available_cpus_takes_the_lowest_of_quota_and_affinity(
     tmp_path, monkeypatch, files, affinity, expected
 ):
-    """The cgroup CPU quota (v2 cpu.max or v1 cfs quota/period) and the
-    process affinity both bound the CPUs ingest may use."""
     import os
 
     from mainframe_rag.config import available_cpus
@@ -606,8 +587,7 @@ def test_available_cpus_takes_the_lowest_of_quota_and_affinity(
 
 
 def test_two_cpu_quota_bounds_the_default_not_an_explicit_count(tmp_path, monkeypatch):
-    """An explicit INGEST_WORKERS above the quota is used as given: the
-    operator may oversubscribe a network-bound ingest."""
+    """The operator may oversubscribe a network-bound ingest."""
     import multiprocessing
     import os
 
@@ -628,9 +608,8 @@ def test_two_cpu_quota_bounds_the_default_not_an_explicit_count(tmp_path, monkey
 
 @pytest.mark.parametrize("source", ["env", "kwargs"])
 def test_explicit_condensation_turns_the_anchor_default_off(monkeypatch, source):
-    """Anchoring is on by default, so a deployment that sets only
-    CHAT_CONDENSE_ENABLED=true keeps starting and condenses: the anchor default
-    yields. Only an explicit pair is refused."""
+    """So a deployment that sets only CHAT_CONDENSE_ENABLED=true keeps starting; only an
+    explicit pair is refused."""
     monkeypatch.delenv("CHAT_FOLLOWUP_ANCHOR_ENABLED", raising=False)
     if source == "env":
         monkeypatch.setenv("CHAT_CONDENSE_ENABLED", "true")
@@ -644,7 +623,6 @@ def test_explicit_condensation_turns_the_anchor_default_off(monkeypatch, source)
     monkeypatch.setenv("CHAT_FOLLOWUP_ANCHOR_ENABLED", "false")
     settings = Settings(_env_file=None)
     assert (settings.chat_condense_enabled, settings.chat_followup_anchor_enabled) == (True, False)
-    # Condense explicitly off leaves the anchor default on.
     monkeypatch.setenv("CHAT_CONDENSE_ENABLED", "false")
     monkeypatch.delenv("CHAT_FOLLOWUP_ANCHOR_ENABLED")
     settings = Settings(_env_file=None)
@@ -652,7 +630,6 @@ def test_explicit_condensation_turns_the_anchor_default_off(monkeypatch, source)
 
 
 def test_explicit_condensation_from_an_env_file_turns_the_anchor_default_off(tmp_path, monkeypatch):
-    """The same rule through the dotenv source (a local profile's file)."""
     monkeypatch.delenv("CHAT_CONDENSE_ENABLED", raising=False)
     monkeypatch.delenv("CHAT_FOLLOWUP_ANCHOR_ENABLED", raising=False)
     env = tmp_path / ".env"
@@ -680,8 +657,7 @@ def test_spl_mode_is_off_by_default_and_one_env_line_toggles_it(monkeypatch, raw
 
 
 def test_condensation_and_anchoring_cannot_both_be_enabled(monkeypatch):
-    """Both explicitly on refuses at startup with a fixed message (the mapper
-    and chart refuse the same pair before a pod starts)."""
+    """The mapper and chart refuse the same pair before a pod starts."""
     from pydantic import ValidationError
 
     assert Settings(_env_file=None).chat_followup_anchor_enabled is True
@@ -720,8 +696,7 @@ def test_image_token_reserve_bounds_match_the_operator_key(monkeypatch, raw, acc
     ("xhigh,medium", "xhigh", "medium"),
 ])
 def test_chat_images_start_with_any_offered_effort_list(monkeypatch, efforts, default, lowest):
-    """The transcription call takes the quick depth's effort, the lowest offered,
-    so there is no separate read effort to mismatch, even without `low`."""
+    """The read takes the lowest offered effort, so there is no read effort to mismatch."""
     monkeypatch.setenv("CHAT_IMAGES_ENABLED", "true")
     monkeypatch.setenv("LLM_REASONING_EFFORTS", efforts)
     monkeypatch.setenv("LLM_REASONING_EFFORT_SIMPLE", default)
@@ -763,14 +738,13 @@ def test_research_stage_budget_bounds(bad_budget):
 
 
 def test_research_mode_requires_request_deadline_and_strict_overrun_margin():
-    """ADR-0013 D4: research mode needs request_deadline_s set, with stage
-    budget + one search overrun strictly below it."""
+    """ADR-0013 D4."""
     assert Settings(_env_file=None).research_mode_enabled is False
     with pytest.raises(ValidationError, match="REQUEST_DEADLINE_S"):
         Settings(_env_file=None, research_mode_enabled=True, request_deadline_s=0.0)
 
-    # Default overrun without rerank: embed_timeout_s (60) + qdrant_timeout_s (30) = 90s.
-    # Stage budget 30s + 90s = 120s: exact equality MUST fail (strictly below).
+    # Default overrun without rerank: embed 60 s + qdrant 30 s = 90 s; budget 30 + 90 = 120 s
+    # must fail (strictly below).
     with pytest.raises(ValidationError, match="RESEARCH_STAGE_BUDGET_S"):
         Settings(
             _env_file=None,

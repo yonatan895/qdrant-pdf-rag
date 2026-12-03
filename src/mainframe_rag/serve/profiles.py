@@ -1,28 +1,16 @@
-"""Declared serving profiles.
+"""Declared serving profiles: inputs to budget.py's rules, never probed.
 
-The declared table: every number here is an input to the generic rules in
-budget.py, validated empirically, never probed at resolve time.
-
-LOCAL_RT_8GB matches run_local_vllm.sh's operating points (reasoning 0.65 /
-embed 0.33, embed pooling + eager) within calibration slack;
-tests/test_budget.py pins the relationship. Weight and KV figures are
-conservative estimates — replace with measured arch facts / nvidia-smi deltas
-when available.
-
-OPENSHIFT_PROD is sizing REQUIREMENTS for the platform team (this repo never
-deploys vLLM): gemma-4-31B reasoning plus bigger embedding and ranking
-servers on an 80GB host. SKU weights are illustrative until the platform team
-confirms them; the resolve rules are what this profile exercises.
+Weight and KV figures are conservative estimates. OPENSHIFT_PROD states sizing
+requirements for the platform team (this repo never deploys vLLM); its SKU
+weights are illustrative until the platform confirms them.
 """
 
 from __future__ import annotations
 
 from mainframe_rag.serve.budget import HostSpec, ModelSpec, ProfileBundle
 
-# Qwen3-Embedding-0.6B: 0.6B params in bf16 ~= 1150 MiB resident. Pooling
-# runner holds no KV cache (kv 0); the 4096 window is pinned by
-# tests/test_embed_budget.py (measured worst case 2043 tokens; a 2048 window
-# was rejected).
+# The 4096 window is pinned by tests/test_embed_budget.py (measured worst
+# case 2043 tokens; a 2048 window was rejected).
 QWEN3_EMBED_06B = ModelSpec(
     model_id="Qwen/Qwen3-Embedding-0.6B",
     role="embed",
@@ -32,19 +20,13 @@ QWEN3_EMBED_06B = ModelSpec(
     kv_bytes_per_token=0.0,
     context_need=4096,
     max_num_seqs=1,
-    # Host memory: 3221 MiB unreclaimable (cgroup anon + shmem + kernel) on
-    # vLLM v0.28.0 after load and one 4096-token request (2026-11-22), + 15%.
-    # A 2600 cap was OOM-killed while loading.
+    # Measured 3221 MiB unreclaimable on vLLM v0.28.0 + 15%; a 2600 cap was
+    # OOM-killed while loading.
     host_mem_mb=3700,
 )
 
-# gemma-4-E4B-it-qat-mobile-ct: 4B-class QAT weights (~2.7 GiB resident upper
-# bound). KV figure is a representative 4B-class GQA shape
-# (2 x 24 layers x 8 kv_heads x 128 dim x 2 B); replace with measured arch
-# facts. Single-query local dev, hence max_num_seqs=1 (matches the launcher).
-# prefix_cache is pinned ON: vLLM v0.28.0 already caches by default, so the
-# explicit flag documents effective state and guards against an upstream
-# default flip — it changes no code path.
+# KV figure is a representative 4B-class GQA shape (2 x 24 x 8 x 128 x 2 B).
+# prefix_cache pins vLLM's current default against an upstream default flip.
 GEMMA4_E4B_QAT = ModelSpec(
     model_id="google/gemma-4-E4B-it-qat-mobile-ct",
     role="reasoning",
@@ -54,51 +36,36 @@ GEMMA4_E4B_QAT = ModelSpec(
     context_need=4096,
     max_num_seqs=1,
     prefix_cache=True,
-    # UNMEASURED estimate for the 4B QAT model: the 0.5B server measured
-    # 3.8 GB host RSS; add the ~1.7 GB weight difference and 15%. Replace with
-    # a measurement.
+    # UNMEASURED: the 0.5B server's 3.8 GB RSS + ~1.7 GB weight delta + 15%.
     host_mem_mb=6400,
 )
 
-# Local 8GB card (nvidia-smi reports 8151 MiB). Order is allocation order:
-# the reasoning server claims first, matching the launcher's default flow.
+# nvidia-smi reports 8151 MiB on the local 8GB card.
 LOCAL_RT_8GB = ProfileBundle(
     name="LOCAL_RT_8GB",
     host=HostSpec(total_vram_mib=8151.0),
     servers=[GEMMA4_E4B_QAT, QWEN3_EMBED_06B],
 )
 
-# Qwen2.5-0.5B-Instruct: sub-billion reasoning stand-in so all three legs
-# (reasoning + embed + rerank) co-reside on one 8GB card — the 4B reasoning
-# server leaves no room for a third. Weights ~= 1.0 GiB fp16 resident; KV
-# figure is the arch shape (2 x 24 layers x 2 kv_heads x 128 dim x 2 B).
-# Compiled margin is a measured override (live 2026-09-06: 0.08 GiB graph
-# resident, 1.27 GiB total server at 0.20 util): the 2 GiB floor would price
-# this server off the card it demonstrably fits. Single-query dev smoke and
-# rerank A/B plumbing only — answers are weak; answer-quality sessions
-# time-share the 4B server back in. No prefix cache (unmeasured here).
+# Sub-billion reasoning stand-in so all three legs fit one 8GB card; answers
+# are weak. Compiled margin is measured (0.08 GiB graph resident); the 2 GiB
+# floor would price it off a card it fits.
 QWEN2_5_05B = ModelSpec(
     model_id="Qwen/Qwen2.5-0.5B-Instruct",
     role="reasoning",
     runner="generate",
     weight_mib=1000.0,
     kv_bytes_per_token=24576.0,
-    # 4096, not 2048: live 2026-09-06 proved a 2048 window 400s real RAG
-    # prompts (system + 3 excerpts), so the smaller window cannot serve the
-    # answer tier at all. Footprint still fits the triple (see TRIPLE_8GB).
+    # A 2048 window 400s real RAG prompts (system + 3 excerpts).
     context_need=4096,
     max_num_seqs=4,
     compiled_margin_mib=500.0,
-    # Host RSS: 3.8 GB measured, OOM-killed under a 3 GB cap; +15% for the
-    # startup peak.
+    # Measured 3.8 GB RSS (OOM-killed under a 3 GB cap) + 15%.
     host_mem_mb=4500,
 )
 
-# Illustrative 31B-class reasoning server (bf16 ~= 59 GiB resident upper
-# bound) at an 8k window with production concurrency. KV shape is a
-# representative large-GQA layout (2 x 48 x 8 x 128 x 2 B); confirm SKUs
-# with the platform team before treating the explain output as a purchase
-# order.
+# Illustrative 31B-class figures (KV 2 x 48 x 8 x 128 x 2 B); confirm SKUs
+# with the platform team before treating explain output as a purchase order.
 GEMMA4_31B = ModelSpec(
     model_id="google/gemma-4-31B-it",
     role="reasoning",
@@ -109,7 +76,6 @@ GEMMA4_31B = ModelSpec(
     max_num_seqs=8,
 )
 
-# Bigger embedding server (4B-class, bf16 ~= 8 GiB resident upper bound).
 QWEN3_EMBED_4B = ModelSpec(
     model_id="Qwen/Qwen3-Embedding-4B",
     role="embed",
@@ -121,11 +87,8 @@ QWEN3_EMBED_4B = ModelSpec(
     max_num_seqs=32,
 )
 
-# Ranking server served via the pooling runner (score path); cross-encoders
-# hold no KV cache. 2k window: query+passage pairs over SECTION_MAX_CHARS
-# bodies overflow 1k (measured live 2026-09-06: 23/70 holdout queries 400d
-# at 1024) — the pooling margin is calibrated through 4096, so the window
-# bump needs no margin change.
+# 2k window: query+passage pairs overflow 1k (23/70 holdout queries 400d at
+# 1024).
 BGE_RERANKER_V2_M3 = ModelSpec(
     model_id="BAAI/bge-reranker-v2-m3",
     role="rerank",
@@ -136,9 +99,8 @@ BGE_RERANKER_V2_M3 = ModelSpec(
     max_num_seqs=32,
 )
 
-# Local launcher copy: carries the host-RAM cap without touching the
-# OPENSHIFT_PROD sizing. Host RSS: 4.1 GB steady, startup peak above 3.5 GB
-# (OOM-killed under a 3.5 GB cap); +15% over the steady figure.
+# Local copy carries a host-RAM cap without touching OPENSHIFT_PROD: 4.1 GB
+# steady RSS (OOM-killed under 3.5 GB) + 15%.
 BGE_RERANKER_LOCAL = BGE_RERANKER_V2_M3.model_copy(update={"host_mem_mb": 4700})
 
 OPENSHIFT_PROD = ProfileBundle(
@@ -147,23 +109,16 @@ OPENSHIFT_PROD = ProfileBundle(
     servers=[GEMMA4_31B, QWEN3_EMBED_4B, BGE_RERANKER_V2_M3],
 )
 
-# Triple-leg local pack: small reasoning first (allocation order), then the
-# unchanged embed + rerank specs. Resolves 0.20 / 0.33 / 0.34 on 8151 MiB
-# with ~0.9 GiB slack; validated live 2026-09-06 (all three 200, 5777 MiB
-# resident with the 4k reasoning window). Run with BUDGET_PROFILE=TRIPLE_8GB
-# (ROLE=rerank included — LOCAL_RT_8GB fails that role closed by design).
+# Validated live: all three legs 200 at 5777 MiB resident. LOCAL_RT_8GB fails
+# ROLE=rerank closed by design; use this profile for it.
 TRIPLE_8GB = ProfileBundle(
     name="TRIPLE_8GB",
     host=HostSpec(total_vram_mib=8151.0),
     servers=[QWEN2_5_05B, QWEN3_EMBED_06B, BGE_RERANKER_LOCAL],
 )
 
-# Retrieval-only pack: embed first (allocation order — rerank scores the
-# embed leg's candidates), no reasoning server. For rerank A/B and gate
-# evals with --rerank where no LLM VRAM is wanted; answers are served by
-# hash-mode abstention only in this shape. Resolves 0.33 / 0.34 on 8151
-# MiB with wide slack; validated live 2026-09-06 (both 200 alongside the
-# triple's reasoning server, which this bundle simply omits).
+# Retrieval-only pack for rerank A/B without LLM VRAM; answers fall back to
+# hash-mode abstention in this shape.
 RANK_EMBED_8GB = ProfileBundle(
     name="RANK_EMBED_8GB",
     host=HostSpec(total_vram_mib=8151.0),

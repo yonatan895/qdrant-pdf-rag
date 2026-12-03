@@ -1,15 +1,8 @@
-"""Embeddings behind the Embedder protocol.
+"""Embeddings behind the Embedder protocol, dispatched once by build_embedder().
 
-Two implementations, dispatched ONCE by build_embedder():
-- VllmEmbedder: dense via the internal vLLM endpoint (OpenAI-compatible),
-  sparse via local FastEmbed Qdrant/bm25 (weights baked into the image).
-  Prod path; requires EMBED_BASE_URL / EMBED_MODEL (fail fast at build).
-- HashEmbedder: deterministic in-process hashing (blake2b bag of words,
-  HASH_EMBED_DIM dense + sparse counts). CI/dev only — never in prod.
-
-Air-gap rules preserved: no Qdrant Cloud Document(model=...) inference, no
-runtime weight downloads, no network in hash mode. architecture.md 4.4.
-"""
+VllmEmbedder (prod): dense via the internal vLLM endpoint, sparse via local FastEmbed bm25
+with weights baked into the image. HashEmbedder: deterministic hashing, CI/dev only.
+No Qdrant Cloud inference and no runtime weight downloads."""
 
 from __future__ import annotations
 
@@ -117,15 +110,13 @@ class HashEmbedder:
         return hash_sparse_embed(texts)
 
     def sparse_query(self, queries: list[str]) -> list[SparseVector]:
-        # Identical to sparse, like dense_query: the hash baselines stay put.
+        # Same as sparse: a separate query encoding would move the hash baselines.
         return self.sparse(queries)
 
 
 def embed_request_groups(texts: list[str], max_chars: int, max_inputs: int) -> list[list[str]]:
-    """Split texts, in order, into dense embed requests of at most max_inputs
-    texts and max_chars total characters. A text longer than
-    max_chars on its own is sent alone: never truncated, never skipped (the
-    model's window is bounded separately by embed_max_input_chars)."""
+    """Split texts, in order, into requests of at most max_inputs texts and max_chars chars.
+    A longer text goes alone, never truncated or skipped (embed_max_input_chars bounds it)."""
     groups: list[list[str]] = []
     current: list[str] = []
     size = 0
@@ -148,10 +139,8 @@ def _bm25_model(model_name: str, cache_dir: str | None):
 
 
 class VllmEmbedder:
-    """Prod implementer: dense from the internal vLLM endpoint, sparse from
-    local BM25. One shared httpx2.Client per instance. Endpoint/model resolve
-    lazily via require_embed — the agent's startup fail-fast validates
-    them before listening; ingest workers validate on first use."""
+    """Prod implementer: dense from the internal vLLM endpoint, sparse from local BM25.
+    Endpoint/model resolve lazily: agent startup validates them, ingest workers on first use."""
 
     def __init__(self, settings: Settings, client: httpx2.Client | None = None) -> None:
         self._settings = settings
@@ -177,9 +166,7 @@ class VllmEmbedder:
     def dense(self, texts: list[str]) -> list[list[float]]:
         if not texts:
             return []
-        # Size bound: refuse BEFORE the POST; never truncate.
-        # The one remote-embed boundary, so ingest batches and agent queries
-        # are both covered whatever called here.
+        # The one remote-embed boundary: refuse oversize input before the POST, never truncate.
         require_embed_inputs_within(texts, self._settings.embed_max_input_chars)
         base_url, model = self._resolve()
         groups = embed_request_groups(
@@ -187,9 +174,7 @@ class VllmEmbedder:
             self._settings.embed_request_max_chars,
             self._settings.embed_request_max_inputs,
         )
-        # Request diagnostics: counts and timings only, never
-        # text. A failed or slow request (over half the client timeout) logs
-        # at WARNING; a call split into several requests logs one summary.
+        # Counts and timings only, never text; "slow" is over half the client timeout.
         slow_s = self._settings.embed_timeout_s / 2
         started = time.monotonic()
         slowest = 0.0

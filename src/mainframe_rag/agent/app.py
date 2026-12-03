@@ -1,15 +1,8 @@
 """Agent API (v1): /healthz, /v1/search, /v1/answer. In-cluster only.
 
-/v1/search never calls an LLM. /v1/answer retrieves, then calls the reasoning
-model with retrieved chunks and validates its citations against the hit set.
-Errors return a stable JSON shape {"code", "message"} — never a stack trace.
-Logs: request_id, query_kind, hit count, timings. Never the query text.
-
-SSE contract (?stream=true): zero or more `event: token` deltas, then exactly
-one terminal `event: final` carrying the same verified citations/script as the
-JSON mode (schema is identical for the empty-hits path too). A mid-stream
-failure emits `event: error` and the stream ends WITHOUT a final event —
-clients must treat "stream ended with no final" as failure.
+/v1/search never calls an LLM. Errors are a stable {"code", "message"}; logs never carry query text.
+SSE (?stream=true): `token` deltas, then exactly one terminal `final`; a mid-stream failure sends
+`error` and no `final`, so a stream ending without `final` is a failure.
 """
 
 from __future__ import annotations
@@ -202,34 +195,26 @@ embedder: Embedder
 llm: LLMClient
 tokenizer: Tokenizer
 reranker: Reranker | None = None
-# Last rerank readiness outcome as (monotonic timestamp, up). Reset at
-# lifespan startup so one lifespan's verdict never leaks into the next.
+# Last rerank readiness (monotonic ts, up); reset per lifespan so verdicts never leak.
 rerank_health: tuple[float, bool] | None = None
 zowe_mcp: ZoweMCP | None = None
-# Built in lifespan only when FEEDBACK_ENABLED; None means no record and no
-# call on any path.
+# Built in lifespan only when FEEDBACK_ENABLED; None means no record on any path.
 feedback: FeedbackClient | None = None
-# Created in lifespan from Settings, or injected by tests before startup
-# (never overwritten then).
+# Built in lifespan from Settings unless a test injected one first.
 serving_gate: ServingGate | None = None
-# Rebuilt from Settings in lifespan; the import-time instance is unlimited,
-# so anything that runs without a lifespan is unbounded.
+# Rebuilt in lifespan; the import-time instance is unlimited.
 admission: AdmissionController = AdmissionController()
 body_budget: BodyBudget = BodyBudget()
-# Exact-evidence entitlement authority. SharedCorpusAccess is the explicit
-# shared-corpus mode; per-source entitlement would replace this object.
+# Exact-evidence entitlement: shared-corpus mode; per-source entitlement would replace it.
 evidence_access: EvidenceAccess = SharedCorpusAccess()
-# Proxy tracer (no-op until a real provider is installed); lifespan
-# reassigns it when tracing is enabled.
+# No-op proxy tracer until lifespan installs a provider.
 tracer: trace.Tracer = trace.get_tracer("mainframe-rag.agent")
 bind_module_tracer(__name__, "tracer", "mainframe-rag.agent")
 
 
 def _span_error(span: trace.Span, exc: Exception) -> None:
-    """Record a failure on the active span. Observability only — never on
-    the client response path. Type only: the SDK's record_exception would
-    export the exception message and stack text, which routinely carry query
-    text, URLs, or file paths."""
+    """Record the failure type on the active span; never record_exception, whose
+    message/stack text can carry query text, URLs or paths."""
     span.add_event("exception", {"exception.type": error_type(exc)})
     span.set_status(Status(StatusCode.ERROR, error_type(exc)))
 
@@ -267,8 +252,7 @@ class _RequestSpan:
     def end(self):
         if not self.ended:
             self.ended = True
-            # Exactly-once slot release on every terminal path (normal
-            # completion, error, deadline, disconnect, stream close).
+            # Exactly-once slot release on every terminal path.
             ticket, self.ticket = self.ticket, None
             try:
                 if ticket is not None:
@@ -324,9 +308,8 @@ class _SpanStream:
             try:
                 return await self.source.__anext__()
             except StopAsyncIteration:
-                # The response still owns its closing ASGI body send.
-                # Its finally closes the source/span/ticket after delivery,
-                # timeout or cancellation of that final send.
+                # The response owns its closing body send; its finally closes source/span/ticket
+                # after delivery, timeout or cancellation.
                 raise
             except BaseException:
                 await self.aclose()
@@ -355,9 +338,8 @@ class _RequestStreamingResponse(StreamingResponse):
             budget = owner.remaining()
             if budget is None:
                 return await send(message)
-            # A producer deadline may already have made a terminal error.
-            # Give that frame a bounded delivery opportunity; a stalled
-            # receiver cannot hold admission beyond it.
+            # A producer deadline may already have made a terminal error: give it a bounded
+            # delivery chance, so a stalled receiver cannot hold admission beyond it.
             if owner.deadline_terminal:
                 assert owner.terminal_delivery_until is not None
                 budget = owner.terminal_delivery_until - time.monotonic()
@@ -432,10 +414,8 @@ class AppError(Exception):
 
 
 def _require_query_length(request_id: str, query: str) -> None:
-    """Fail closed on overlong, blank or control-character /v1/search
-    queries before any embed or retrieval work. Code and message match the
-    pydantic body-validation failure (such a query IS one). The query is only
-    inspected, never normalised, and never logged."""
+    """Refuse overlong, blank or control-character /v1/search queries before embed or
+    retrieval, with the body-validation code; the query is never normalised or logged."""
     if is_unsearchable_query(query):
         log.warning(json_log(request_id, "query_unsearchable", chars=len(query)))
         raise AppError(422, "invalid_request", "request body failed validation")
@@ -448,15 +428,8 @@ def _require_query_length(request_id: str, query: str) -> None:
 def _require_message(
     request_id: str, message: str, splunk_context: str | None, *extra: str | None
 ) -> None:
-    """Admit an answer-path message. Blank and control-character
-    messages are refused as on search. Length is refused only by the
-    request-size guard (`chat_max_body_chars` over the message plus the other
-    caller text), with a fixed message that states the limit. `splunk_context`
-    counts at no more than `splunk_context_max_chars`, the part that can reach
-    the prompt, so a caller with a large context stays accepted. A message over
-    `query_max_chars` is answered: retrieval gets the derived query, never the
-    raw text, and the embed-input bound is checked on that query. Counts are
-    logged, never text."""
+    """Admit an answer-path message: blank/control text is refused as on search; length only by
+    the request-size guard (splunk_context counted up to its prompt cap). Logs counts, not text."""
     if is_unsearchable_query(message):
         log.warning(json_log(request_id, "query_unsearchable", chars=len(message)))
         raise AppError(422, "invalid_request", "request body failed validation")
@@ -480,12 +453,8 @@ def _retrieval_query(request_id: str, message: str) -> None:
 
 
 def _require_embed_input(request_id: str, query: str) -> None:
-    """Embed-input bound on the query path, checked before any model call
-    (condensation, embedding, rerank): the exact dense text is the query
-    prefix plus the query. 0 = unbounded. A refusal is the
-    same fixed 422 as every other request-body failure, never a truncation.
-    The effective query (acronym expansion, split legs, condensation output)
-    can still exceed this; the embedder re-checks each text it would send."""
+    """Refuse a query over the embed-input bound (prefix + query; 0 = unbounded) with the fixed 422
+    before any model call; the embedder re-checks each effective text it sends."""
     limit = settings.embed_max_input_chars
     if limit <= 0:
         return
@@ -513,8 +482,7 @@ def prepare_chat_request(
     return turn
 
 
-# Fixed client text for the two lifecycle refusals: stable code, fixed
-# message, never upstream/exception text.
+# Fixed client text for the two lifecycle refusals.
 _OVERLOADED = "the service is at capacity; retry later"
 _DEADLINE_EXCEEDED = "request deadline exceeded"
 
@@ -525,15 +493,9 @@ class RequestDeadlineExceeded(Exception):
 
 
 async def _admit(owner: _RequestSpan) -> None:
-    """Admission + deadline start for one product request: the first await
-    of every product handler, before the serving gate and any model work. On
-    `/v1/chat*` it also precedes the body read and all validation; on the
-    other product routes FastAPI has already read and validated the (small)
-    body by then. Takes a slot (queueing within the bounded queue and never
-    beyond the remaining deadline) or refuses with the stable 503
-    `overloaded` + Retry-After. The slot is released exactly once by
-    `owner.end()` — when the handler returns for buffered responses, when
-    the response closes for SSE."""
+    """Take an admission slot and start the deadline: the first await of every product handler.
+
+    Refuses with the stable 503 `overloaded` + Retry-After; `owner.end()` releases the slot once."""
     request_id = owner.request.state.request_id
     owner.deadline_s = settings.request_deadline_s or None
     try:
@@ -575,13 +537,9 @@ def _deadline_error(owner: _RequestSpan) -> AppError:
 
 
 async def _within_deadline(owner: _RequestSpan, work: Awaitable):
-    """Await `work` inside what is left of the request deadline. On expiry
-    the awaiting task is cancelled (async legs — Qdrant, reasoning model —
-    stop and release their connections); sync legs already running in a
-    worker thread (embed, BM25, rerank, prompt build) cannot be interrupted
-    and finish within their own per-leg timeouts, but nothing waits for them
-    and the slot is released. Only expiry of THIS deadline becomes the 504;
-    any other TimeoutError is not ours to reinterpret."""
+    """Await `work` within the remaining request deadline; on expiry cancel it and raise the 504.
+
+    Sync legs already in a worker thread run on unwaited; other TimeoutErrors propagate as-is."""
     budget = owner.remaining()
     if budget is None:
         return await work
@@ -595,10 +553,8 @@ async def _within_deadline(owner: _RequestSpan, work: Awaitable):
 
 
 async def _deadline_iter(owner: _RequestSpan, events: AsyncIterator) -> AsyncGenerator:
-    """Yield `events` items, each awaited within the remaining deadline; on
-    expiry raise RequestDeadlineExceeded (the caller's mid-stream failure
-    path emits the terminal error frame). The timeout scope never spans a
-    yield, so it is always entered and left within one task step."""
+    """Yield `events` items, each within the remaining deadline, else RequestDeadlineExceeded.
+    The timeout scope never spans a yield."""
     iterator = events.__aiter__()
     while True:
         budget = owner.remaining()
@@ -618,10 +574,7 @@ async def _deadline_iter(owner: _RequestSpan, events: AsyncIterator) -> AsyncGen
 
 
 def resources() -> AgentResources:
-    """Snapshot what the lifespan published, once per request. Handlers pass
-    this view explicitly; a request that captured it keeps those clients even
-    if the module names are replaced mid-flight (tests swap them), and nothing
-    here ever closes a client — the lifespan is the only owner."""
+    """Snapshot the lifespan-published clients per request; closes nothing (lifespan owns them)."""
     return AgentResources(
         settings=settings, qdrant=qdrant, embedder=embedder, reranker=reranker,
         llm=llm, tokenizer=tokenizer, search=retrieve_search,
@@ -629,9 +582,8 @@ def resources() -> AgentResources:
 
 
 def core_deps(res: AgentResources | None = None) -> AnswerCoreDeps:
-    """Shared answer-core deps over a resource view (default: the current
-    snapshot). Prompt builders are read from this module at call time, so a
-    monkeypatched app_mod drives the core through the production seam."""
+    """Answer-core deps over a resource view; prompt builders are read from this module at call
+    time, so a monkeypatched app_mod drives the production seam."""
     return replace(
         (res or resources()).core_deps(),
         build_messages_fn=build_messages,
@@ -640,17 +592,13 @@ def core_deps(res: AgentResources | None = None) -> AnswerCoreDeps:
     )
 
 
-# One fixed refusal for every non-servable generation state; the outcome and
-# physical name go to the log only (error contract: stable code + message,
-# never internals).
+# One fixed refusal for every non-servable state; outcome and physical go to the log only.
 _REPRESENTATION_UNAVAILABLE = "the retrieval generation is not available"
 
 
 async def serving_generation() -> ServingGeneration:
-    """The one serving boundary: resolve the configured
-    alias through the TTL-cached gate and return the validated, servable
-    generation. Raises the stable 503 before any retrieval or stream opens —
-    an unverified or incompatible generation is never queried."""
+    """Resolve the configured alias through the TTL-cached gate to a servable generation,
+    else raise the stable 503 before any retrieval or stream opens."""
     assert serving_gate is not None, "lifespan must initialize the serving gate"
     try:
         generation = await serving_gate.generation(qdrant, settings, extraction_rules_version())
@@ -694,9 +642,7 @@ async def serving_deps(rsc: AgentResources | None = None) -> AnswerCoreDeps:
 def _timing_parts(
     timings: dict, llm_ms: int | None = None, ttft_ms: int | None = None
 ) -> list[str]:
-    """Server-Timing parts shared by /v1/search and every /v1/answer path
-    (JSON, empty-hits, SSE headers): retrieval legs always, LLM legs only on
-    the non-streaming answer path that measured them."""
+    """Server-Timing parts: retrieval legs always, LLM legs only on the non-streaming answer."""
     parts = []
     if timings.get("embed_ms") is not None:
         parts.append(f"embed;dur={timings['embed_ms']}")
@@ -721,10 +667,8 @@ def _answer_span_attrs(
     return {
         "rag.query_kind": kind,
         "rag.hits": len(hits),
-        # Supplied excerpts: counts only, never cite text. The gap between
-        # rag.hits and rag.evidence is packing/trim omission. Per-document
-        # identifiers stay out of span attributes; request_id joins logs to
-        # traces.
+        # Counts only, never cite text (rag.hits - rag.evidence = packing omission);
+        # no per-document ids in span attributes.
         "rag.evidence": evidence,
         "rag.citations": citations,
         "rag.has_script": has_script,
@@ -734,14 +678,8 @@ def _answer_span_attrs(
 def _output_log_fields(
     output: AnswerCoreOutput, kind: str, timings: dict, started: float, *, stream: bool
 ) -> dict:
-    """Finalized answer log fields shared by the JSON and SSE finals: identical
-    keys so log consumers see one shape; stream=True only marks the SSE one.
-    The citation-attempt counters split zero-cite rows into malformed vs
-    fabricated vs never-attempted without putting model output on the wire.
-    `evidence` is the supplied-excerpt count from the final prompt manifest.
-    `budget_verified` marks remote-tokenizer-confirmed window compliance;
-    `units_omitted` counts whole atomic units dropped by packing. Counts and
-    labels only, never text."""
+    """Finalized answer log fields, one key set for the JSON and SSE finals (stream=True marks SSE).
+    Counts and labels only, never text."""
     fields: dict = {
         "query_kind": kind,
         "query_complexity": output.complexity,
@@ -779,11 +717,8 @@ def _unpublish_feedback() -> None:
     feedback = None
 
 
-# `ZOS_OBSERVATION_MARKER` (owned by agent/live_state.py, ADR-0012) marks
-# z/OS observations. Any turn flagged via `request.state.feedback_suppressed`,
-# carrying this marker in prior chat history, or emitting it in the answer is
-# suppressed from `_record_feedback` so z/OS data never enters the feedback
-# store or `feedback/exchange.py` exports.
+# z/OS observation turns (flagged, marker in history or in the answer) are kept out of
+# _record_feedback, so z/OS data never enters the feedback store or its exports.
 
 
 def _messages_carry_zos_observation(messages: Sequence[ChatMessage]) -> bool:
@@ -791,9 +726,8 @@ def _messages_carry_zos_observation(messages: Sequence[ChatMessage]) -> bool:
 
 
 def _zos_read_tag(request: Request) -> str | None:
-    """The request's audit tag when it may plan a z/OS read
-    (`live_state.docs_read_tag`), else None. Decided once per request, so
-    the read and the response fields agree. None takes the reads-off path."""
+    """The request's z/OS read audit tag (`live_state.docs_read_tag`), decided once so the read and
+    the response fields agree; None takes the reads-off path."""
     state = request.state
     if not getattr(state, "zos_read_decided", False):
         state.zos_read_tag = docs_read_tag(settings, request.scope.get("headers") or ())
@@ -804,17 +738,9 @@ def _zos_read_tag(request: Request) -> str | None:
 async def _attach_zos_observation(
     owner: _RequestSpan, core_input: AnswerCoreInput, question: str
 ) -> None:
-    """The Docs routes' z/OS dataset read (ADR-0012; /v1/answer and
-    /v1/chat*, never the console). With ZOWE_MCP_ENABLED off, or for a
-    request without the docs Pipe's secret and an audit tag, this
-    does nothing. Otherwise a turn that retrieved excerpts and whose own question
-    names an exact dataset gets one read: its observation rides the core
-    input, and the turn is kept out of the feedback store whatever the
-    outcome. A follow-up in an observation-bearing chat carries the marker
-    forward, so the chat stays marked when its first turns are trimmed.
-
-    `question` is the user's own text for this turn: never the searched,
-    condensed or image-read text, Splunk context or history."""
+    """The Docs routes' z/OS dataset read (ADR-0012; never the console): one read when enabled and
+    allowed, excerpts were retrieved and `question` (the user's own text) names an exact dataset.
+    Such a turn, and its follow-ups via the carried marker, stay out of the feedback store."""
     request = owner.request
     tag = _zos_read_tag(request)
     if tag is None:
@@ -832,11 +758,8 @@ async def _attach_zos_observation(
 
 
 def _zos_fields(request: Request, output: AnswerCoreOutput) -> dict:
-    """Response fields of a z/OS observation turn (ADR-0012): the observation
-    facts, and `feedback_suppressed` so the docs Pipe omits its answer
-    reference. Empty on every other turn, whenever ZOWE_MCP_ENABLED is off
-    and for a request that may not read, so those responses keep
-    the reads-off bytes."""
+    """Response fields of a z/OS observation turn (ADR-0012), including `feedback_suppressed`;
+    empty on every other turn, so those keep the reads-off bytes."""
     if _zos_read_tag(request) is None:
         return {}
     fields: dict = {}
@@ -862,10 +785,7 @@ def _json_with(response: Response | None, body: BaseModel, extra: dict):
 def _record_feedback(
     request: Request, endpoint: FeedbackEndpoint, output: AnswerCoreOutput, fields: dict
 ) -> None:
-    """Hand one finalized answer to the feedback client. The
-    query is the one this request's core input carried (request.state, set by
-    the route); telemetry is the finalized log fields (scalars only) plus the
-    model identities. Best-effort: nothing here may slow or fail the answer."""
+    """Hand one finalized answer to the feedback client; best-effort, never slows or fails it."""
     client = feedback
     query = getattr(request.state, "feedback_query", None)
     if client is None or not isinstance(query, str):
@@ -897,10 +817,7 @@ def _record_feedback(
 
 
 def _alert_finish_reason_non_stop(request_id: str, finish_reason: str) -> None:
-    """Per-request alert when the reasoning model stops abnormally: the JSON
-    warning is the real, worker-safe log signal; the countable signal is the
-    OTel rag.requests counter (single uvicorn worker only, see metrics.py).
-    Shared by the JSON and SSE finals so the alert cannot diverge copies."""
+    """Warn per request when the reasoning model stops abnormally; shared by JSON and SSE finals."""
     if finish_reason != "stop":
         log.warning(
             json_log(
@@ -921,11 +838,8 @@ def _record_stream_abort(
     hits: int | None,
     span: trace.Span,
 ) -> None:
-    """Client disconnect or cancellation before a terminal frame:
-    partial tokens already left the server as provisional output, so the only
-    honest state is `generation_incomplete`. No frame can follow a disconnect;
-    the countable signals are the alert log and the RED outcome. Counts only —
-    never response text."""
+    """Record a disconnect or cancellation before a terminal frame as `generation_incomplete`;
+    counts only, never response text."""
     span.set_attribute("rag.stream_aborted", True)
     log.warning(
         json_log(
@@ -948,9 +862,7 @@ def _record_stream_abort(
 
 
 async def _close_client(client: object) -> None:
-    """Close one lifespan-created client: `aclose`, else `close`; awaited when
-    the result is awaitable (sync doubles keep working). `close()` never nulls
-    a pool, so a post-shutdown call raises instead of silently rebuilding."""
+    """Close one lifespan-created client: `aclose`, else `close`, awaited when awaitable."""
     closer = getattr(client, "aclose", None) or getattr(client, "close", None)
     if closer is None:
         return
@@ -964,9 +876,7 @@ async def lifespan(_app: FastAPI):
     global serving_gate, admission, body_budget, feedback
     settings = load_settings()
     configure_logging(settings.log_level)
-    # Startup fail-fast: the agent refuses to listen on a
-    # misconfigured embed path rather than failing per-request. Hash mode is
-    # CI/dev only and must be explicitly allowed.
+    # Startup fail-fast on a misconfigured embed path; hash mode is CI/dev only and opt-in.
     if settings.embed_mode not in ("hash", "vllm"):
         raise RuntimeError(f"EMBED_MODE={settings.embed_mode!r} is not one of hash|vllm")
     if settings.embed_mode == "hash" and not settings.allow_hash_mode:
@@ -976,9 +886,7 @@ async def lifespan(_app: FastAPI):
     if settings.embed_mode == "vllm":
         settings.require_dense_dim()
         settings.require_embed()
-        # Operator attestation: a mutable gateway alias
-        # is not a model identity. Fail fast here (config error, before any
-        # client is built) like every other embed-path misconfiguration.
+        # A mutable gateway alias is not a model identity: fail fast before any client is built.
         require_attested_revision(settings)
     async with AsyncExitStack() as owned:
         http_limits = httpx2.Limits(
@@ -992,9 +900,7 @@ async def lifespan(_app: FastAPI):
         )
         owned.push_async_callback(_close_client, http_client)
         http = http_client
-        # Sync pool for the retrieval leg: the Embedder/Reranker/Tokenizer
-        # protocols are sync, so their calls run in asyncio.to_thread off the
-        # event loop.
+        # Sync pool: Embedder/Reranker/Tokenizer calls run in asyncio.to_thread off the loop.
         http_sync_client = httpx2.Client(
             timeout=settings.embed_timeout_s,
             transport=httpx2.HTTPTransport(retries=settings.http_connect_retries),
@@ -1002,48 +908,37 @@ async def lifespan(_app: FastAPI):
         )
         owned.push_async_callback(_close_client, http_sync_client)
         http_sync = http_sync_client
-        # One dispatch point for embed_mode; the reasoning-model client owns its
-        # own connection pool with its own (long) timeout. LLM env stays
-        # request-time fail-fast (assert_reasoning_model in /v1/answer).
+        # One dispatch point for embed_mode; the reasoning-model client has its own pool and
+        # timeout. LLM env stays request-time fail-fast (assert_reasoning_model).
         embedder = build_embedder(settings, http_sync)
-        # Off the event loop: LLM_TOKEN_COUNT_SOURCE=auto runs its startup
-        # count check here (warn-only, never a refusal to start).
+        # Off-loop: LLM_TOKEN_COUNT_SOURCE=auto runs its warn-only startup count check here.
         tokenizer = await asyncio.to_thread(build_tokenizer, settings, http_sync)
         reranker = build_reranker(settings, http_sync)
         rerank_health = None
         if reranker is not None:
-            # Best-effort reachability ping (warn-only): a mispointed
-            # RERANK_BASE_URL should surface as one loud startup line, not as
-            # per-request failures. Never fail-closed here — rerank is opt-in
-            # and must not keep the agent from listening at startup.
+            # Warn-only rerank ping: a mispointed RERANK_BASE_URL logs once at startup; rerank is
+            # opt-in and must never keep the agent from listening.
             probe_error = await asyncio.to_thread(probe_reranker, reranker)
             if probe_error is not None:
                 log.warning(json_log("lifespan", "reranker_unreachable", error=probe_error[:200]))
-        # Live z/OS state (ADR-0003): default-off, built only when enabled.
-        # Warn-only probe like the reranker: a dead bridge must not keep the
-        # agent from listening.
+        # Live z/OS state (ADR-0003), default-off; warn-only probe so a dead bridge never blocks.
         zowe_mcp = build_zowe_mcp(settings)
         if zowe_mcp is not None:
             owned.push_async_callback(_close_client, zowe_mcp)
             probe_error = await asyncio.to_thread(probe_zowe_mcp, zowe_mcp)
             if probe_error is not None:
                 log.warning(json_log("lifespan", "zowe_mcp_unreachable", error=probe_error[:200]))
-        # Ownership: `owned` closes exactly the objects THIS lifespan created —
-        # on startup failure, shutdown and cancellation, once each — never a test
-        # double that later replaced a published name.
+        # `owned` closes exactly what THIS lifespan created, once each, never a test double that
+        # later replaced a published name.
         llm_client = HttpxLLMClient(settings)
         owned.push_async_callback(_close_client, llm_client)
         llm = llm_client
 
-        # Production always gets AsyncQdrantClient. No runtime sniffing of the
-        # module attribute: a swapped class (test double) is used as-is and sync
-        # doubles keep working through ports.maybe_await.
+        # No runtime class sniffing: a swapped test double is used as-is (sync via maybe_await).
         import qdrant_client
 
-        # Uncompressed responses: Qdrant answers a gzip request as a chunked
-        # body written after its headers, which costs a ~40 ms delayed-ACK
-        # stall on most payload-carrying reads.
-        # Own limits: idle connections expire before Qdrant closes them.
+        # Uncompressed: Qdrant sends a gzip response as a chunked body after headers (~40 ms
+        # delayed-ACK stall). Own limits: idle connections expire before Qdrant closes them.
         qdrant_client_inst = qdrant_client.AsyncQdrantClient(
             url=settings.qdrant_url,
             api_key=settings.qdrant_api_key,
@@ -1057,26 +952,20 @@ async def lifespan(_app: FastAPI):
         )
         owned.push_async_callback(_close_client, qdrant_client_inst)
         qdrant = qdrant_client_inst
-        # Fresh per lifespan so no slot or waiter from a previous lifespan can
-        # leak into this one. All limits default to 0 = unlimited.
+        # Fresh per lifespan so no slot or waiter leaks across lifespans; 0 = unlimited.
         admission = AdmissionController(
             settings.request_max_concurrent,
             settings.request_queue_max,
             settings.request_queue_wait_s,
         )
         body_budget = BodyBudget(settings.request_body_budget_bytes)
-        # One gate per process (a test-injected one is kept); the cache is
-        # invalidated at every startup so a previous lifespan's validation
-        # never leaks into this one.
+        # One gate per process (a test-injected one is kept), invalidated at every startup.
         if serving_gate is None:
             serving_gate = ServingGate(settings.representation_cache_ttl_s)
         else:
             serving_gate.invalidate()
-        # Startup gate: refuse to listen when the RESOLVED physical generation is
-        # known-incompatible (drift, legacy, or a pending migration). An
-        # unreachable store reports unknown and the process starts; every
-        # request still passes the same gate, so an unverifiable state is
-        # refused (503) rather than served. /healthz re-evaluates per scrape.
+        # Refuse to listen on a known-incompatible RESOLVED generation; an unreachable store starts
+        # as unknown and every request still passes the gate (503).
         try:
             generation = await serving_gate.generation(
                 qdrant, settings, extraction_rules_version(), fresh=True
@@ -1105,9 +994,7 @@ async def lifespan(_app: FastAPI):
                     details=",".join(generation.details),
                 )
             )
-        # OTel tracing: OFF unless OTEL_EXPORTER_OTLP_ENDPOINT is set. The
-        # provider/exporter live for the process; flush + shutdown at lifespan
-        # exit so in-flight spans land even on graceful shutdown.
+        # OTel tracing only when OTEL_EXPORTER_OTLP_ENDPOINT is set; flushed at lifespan exit.
         global tracer
         tracer = setup_tracing(
             settings.otel_exporter_otlp_endpoint,
@@ -1116,12 +1003,9 @@ async def lifespan(_app: FastAPI):
             export_timeout_ms=settings.otel_export_timeout_ms,
         )
         owned.callback(shutdown_tracing)
-        # Prometheus metrics: process-global provider + reader for UWM scrapes
-        # of GET /metrics. Pull model — nothing to flush, so no shutdown step;
-        # idempotent across lifespan re-entry.
+        # Process-global Prometheus provider for GET /metrics: pull model, idempotent on re-entry.
         setup_metrics(settings.metrics_enabled)
-        # Feedback: last in, first out — the bounded drain runs before the
-        # shared clients close on shutdown.
+        # Feedback last in, first out: its bounded drain runs before shared clients close.
         feedback = None
         if settings.feedback_enabled:
             feedback_client = FeedbackClient(settings)
@@ -1134,8 +1018,7 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="mainframe-rag agent", version="0.1.0", lifespan=lifespan)
-# ADR-0004 operator console: same process, same image, same Route. The router
-# fails closed (stable 404 envelope) while Settings.ui_enabled is False.
+# Operator console (ADR-0004); fails closed (stable 404) while ui_enabled is False.
 app.include_router(webui_router)
 
 
@@ -1249,8 +1132,7 @@ class AnswerRequest(BoundedRequestText):
     version: str | None = None
     splunk_context: str | None = None
     stream: bool = False
-    # None keeps Settings.llm_temperature. Bounded like it so client input
-    # errors 422 before retrieval instead of surfacing as upstream 502s.
+    # None keeps llm_temperature; bounded so bad input is a 422, not an upstream 502.
     temperature: float | None = Field(default=None, ge=0.0, le=2.0, allow_inf_nan=False)
 
 
@@ -1258,28 +1140,20 @@ class AnswerResponse(BaseModel):
     request_id: str
     answer: str
     citations: list[str]
-    # True when every citation was mapped from bare bracket markers with no
-    # explicit citation line.
+    # True when every citation came from bare bracket markers.
     citations_inferred: bool = False
-    # 1-based supplied [n] prompt labels the inferred citations came from
-    # (final evidence manifest, never the retrieval list); empty otherwise.
+    # 1-based evidence-manifest [n] labels of inferred citations; empty otherwise.
     inferred_indices: list[int] = Field(default_factory=list)
     script: str | None
     script_lang: str | None = None
-    # insufficient_evidence | unverified_draft | generation_incomplete |
-    # accepted. Closed default (never `accepted`): every route passes the
-    # core-computed label.
+    # insufficient_evidence | unverified_draft | generation_incomplete | accepted; closed default.
     verification_state: str = "unverified_draft"
-    # True whenever a script fence was extracted: scripts pass through
-    # unvalidated, so a surfaced script is a human-review-required draft.
+    # True whenever a script was extracted: scripts are unvalidated human-review drafts.
     script_review_required: bool = False
-    # The excerpts actually shipped in the final prompt, bounded (never the
-    # retrieval list); `evidence_omitted` counts retrieved excerpts that did
-    # not survive packing. See docs/agent.md.
+    # Excerpts shipped in the final prompt, bounded; see docs/agent.md.
     supplied_evidence: list[SuppliedExcerpt] = Field(default_factory=list)
     evidence_omitted: int = 0
-    # Characters of the user's message left out of the prompt to fit the
-    # model window: a count only, never text.
+    # Characters of the user's message left out to fit the model window (count only).
     message_omitted_chars: int = 0
 
 
@@ -1297,21 +1171,14 @@ class ChatRequest(BoundedRequestText):
     splunk_context: str | None = None
     product: str | None = None
     version: str | None = None
-    # One of LLM_REASONING_EFFORTS, sent to the model verbatim; omitted keeps
-    # the configured simple/complex effort. Same refusal as the console.
+    # One of LLM_REASONING_EFFORTS, sent verbatim; omitted keeps the configured effort.
     reasoning_effort: ReasoningEffort | None = None
-    # Symbolic answer depth, resolved by Settings.reasoning_depth_effort.
-    # Exclusive with reasoning_effort: both at once is the fixed
-    # invalid_request 422.
+    # Symbolic depth (Settings.reasoning_depth_effort); with reasoning_effort it is a 422.
     reasoning_depth: ReasoningDepth | None = None
-    # Research mode opt-in (ADR-0013; /v1/chat* only, separate from
-    # reasoning_depth / reasoning_effort). An explicit null is absent; any
-    # boolean while RESEARCH_MODE_ENABLED is off fails closed with 422
-    # research_mode_disabled before retrieval or any model call.
+    # Research mode opt-in (ADR-0013, /v1/chat* only); null is absent; any boolean while
+    # RESEARCH_MODE_ENABLED is off is a 422 before retrieval.
     research_mode: StrictBool | None = None
-    # The latest user message's validated images, split out of its content
-    # parts before the text model validates; empty with CHAT_IMAGES_ENABLED
-    # off, where a content list is a 422.
+    # Validated images of the latest user message; a content list is a 422 with images off.
     _images: tuple[TurnImage, ...] = PrivateAttr(default=())
 
     @model_validator(mode="wrap")
@@ -1371,15 +1238,10 @@ class HealthzResponse(BaseModel):
     status: str = "ok"
     qdrant: bool
     embed: bool | None = None
-    # Stored-representation readiness: compatible |
-    # record_only_drift | empty (servable) vs reembed_required | legacy |
-    # unknown (degraded — smoke.sh fails closed on degraded). Lifespan
-    # refuses the hard cases at startup; this is the live per-scrape
-    # signal for stores that change under a running agent.
+    # compatible | record_only_drift | empty are servable; reembed_required | legacy | unknown
+    # are degraded (smoke.sh fails closed). Live per-scrape signal.
     representation: str | None = None
-    # Rerank-leg readiness: `None` when rerank is disabled,
-    # else whether the configured endpoint(s) answered a 1x1 score probe
-    # within the TTL cache window. `false` degrades readiness.
+    # None when rerank is disabled, else whether the 1x1 score probe answered; false degrades.
     rerank: bool | None = None
 
 
@@ -1402,17 +1264,13 @@ def _too_large_body_message(limit: int) -> str:
     return f"request body exceeds the {limit}-byte limit"
 
 
-# Routes whose handler takes the body budget itself, after admission, then
-# reads and parses the body. Every other body-bearing request
-# takes it in RequestBodyMiddleware before the framework reads the body.
+# Routes taking the body budget in the handler after admission; others take it in middleware.
 _ADMIT_FIRST_BODY_PATHS = frozenset({"/v1/chat", "/v1/chat/completions"})
 _BODYLESS_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
 
 class _BodyGate:
-    """One request's body accounting: its declared length (None
-    when it has none, so the cap is reserved), the budget lease, taken at most
-    once, and the bytes streamed so far."""
+    """One request's body accounting: declared length (None reserves the cap), lease, bytes read."""
 
     __slots__ = ("charge", "lease", "received", "refusal")
 
@@ -1420,14 +1278,12 @@ class _BodyGate:
         self.charge = cap if declared is None else declared
         self.lease: BodyLease | None = None
         self.received = 0
-        # (status, code, message, log reason) once the middleware refuses the
-        # body mid-read; the framework's reaction is then replaced by it.
+        # (status, code, message, log reason) set when the middleware refuses mid-read.
         self.refusal: tuple[int, str, str, str] | None = None
 
     async def take(self) -> None:
-        """Reserve this body's bytes, waiting at most REQUEST_QUEUE_WAIT_S;
-        raises AdmissionRejected(body_budget). Reads the module globals per
-        request: the lifespan and tests replace them."""
+        """Reserve this body's bytes within REQUEST_QUEUE_WAIT_S, else raise AdmissionRejected.
+        Reads the module globals per request (lifespan and tests replace them)."""
         if self.lease is None:
             self.lease = await body_budget.acquire(self.charge, settings.request_queue_wait_s)
 
@@ -1438,9 +1294,8 @@ class _BodyGate:
 
 
 def _declared_body(headers) -> tuple[bool, int | None]:
-    """(has a body, declared length). HTTP/1.1 framing: a request carries a
-    body only with Content-Length > 0 or Transfer-Encoding. An unparsable
-    length counts as undeclared (the server has already refused it)."""
+    """(has a body, declared length): a body needs Content-Length > 0 or Transfer-Encoding;
+    an unparsable length counts as undeclared."""
     length: int | None = None
     chunked = False
     for name, value in headers:
@@ -1458,13 +1313,8 @@ def _declared_body(headers) -> tuple[bool, int | None]:
 
 async def _refuse_body(scope, send, status: int, code: str, message: str, reason: str,
                        headers: dict[str, str] | None = None) -> None:
-    """Send a fixed envelope from the middleware (the framework never saw the
-    request, or its reaction was discarded) with the one RED record. The
-    connection stays open: after the response uvicorn reads and discards
-    the rest of the body (h11 Data events once the response is done are
-    dropped, never buffered), so a client still uploading receives the
-    envelope. Closing instead would reset a socket with unread data, and
-    the client would see a reset rather than the envelope."""
+    """Send a fixed envelope from the middleware with the one RED record. The connection stays open
+    (uvicorn discards the rest of the body): closing with unread data would reset the client."""
     request = Request(scope)
     request_id = getattr(request.state, "request_id", "unknown")
     log.warning(json_log(request_id, "request_body", outcome=code, reason=reason,
@@ -1483,11 +1333,8 @@ async def _no_receive():  # pragma: no cover - buffered responses never receive
 
 
 def _body_read_until(scope) -> float | None:
-    """When a non-chat body read must end: the request deadline counted from
-    arrival, so a stalled upload cannot hold its budget bytes past it. The
-    framework reads these bodies before the handler, whose own deadline
-    still starts at handler entry. `/v1/chat*` reads its
-    body inside its handler deadline instead. None when no deadline is set."""
+    """End of a non-chat body read: the request deadline from arrival, so a stalled upload cannot
+    hold budget bytes past it (/v1/chat* reads inside its handler). None without a deadline."""
     if scope["path"] in _ADMIT_FIRST_BODY_PATHS or settings.request_deadline_s <= 0:
         return None
     arrived = scope.get("state", {}).get("started", time.monotonic())
@@ -1495,26 +1342,9 @@ def _body_read_until(scope) -> float | None:
 
 
 class RequestBodyMiddleware:
-    """Bound request-body memory before any parse.
-
-    - A declared length above REQUEST_MAX_BODY_BYTES is refused before the
-      app runs; a body without one is counted as it streams and refused once
-      it passes the cap (fixed 413 `invalid_request`, never a parse).
-    - Every body takes its bytes from the per-replica budget before its first
-      read and holds them until the response ends (SSE: the stream closes).
-      A request that cannot get them waits without reading (uvicorn stops
-      reading the socket at its 64 KiB buffer) for at most
-      REQUEST_QUEUE_WAIT_S, then gets the fixed 503 `overloaded`.
-    - `/v1/chat*` takes the budget in its handler after admission, so the
-      admission queue keeps its immediate refusals; its receive still
-      counts and takes the budget if nothing did. Its read runs inside the
-      handler's request deadline.
-    - Other routes' body reads end at the request deadline counted from
-      arrival (when one is set): a stalled upload gets the fixed 504
-      `deadline_exceeded` and returns its bytes.
-    Requests without a body (probes, GETs) pass straight through. Pure ASGI:
-    send is awaited directly, with no body queue (see RequestIdentityMiddleware).
-    """
+    """Bound request-body memory before any parse: an over-cap body gets the fixed 413; every body
+    holds per-replica budget bytes (waiting unread up to REQUEST_QUEUE_WAIT_S, then 503) until its
+    response ends. `/v1/chat*` takes the budget in its handler; stalled reads end at the deadline."""
 
     def __init__(self, app):
         self.app = app
@@ -1551,8 +1381,7 @@ class RequestBodyMiddleware:
                 nonlocal body_done
                 await gate.take()
                 if read_until is None or body_done:
-                    # After the last body message a receive only waits for
-                    # the disconnect (streaming responses): never bounded.
+                    # After the last body message a receive only awaits disconnect: never bounded.
                     message = await receive()
                 else:
                     try:
@@ -1584,9 +1413,8 @@ class RequestBodyMiddleware:
 
 
 class RequestIdentityMiddleware:
-    """Attach correlation state without interposing a response-body queue.
-    The stream lifetime owner must await the actual ASGI send for its deadline
-    and cleanup to include receiver backpressure."""
+    """Attach correlation state without a response-body queue, so stream deadlines and cleanup
+    include receiver backpressure."""
 
     def __init__(self, app):
         self.app = app
@@ -1599,8 +1427,7 @@ class RequestIdentityMiddleware:
         await self.app(scope, receive, send)
 
 
-# Order: identity is outermost (added last), so the body middleware's refusals
-# carry the request id and arrival time.
+# Identity is outermost (added last), so body-middleware refusals carry the request id.
 app.add_middleware(RequestBodyMiddleware)
 app.add_middleware(RequestIdentityMiddleware)
 
@@ -1609,12 +1436,8 @@ _framework_openapi = app.openapi
 
 
 def _openapi_with_chat_body() -> dict:
-    """The framework schema plus the /v1/chat* request body: those handlers
-    read and validate `ChatRequest` themselves after admission, so the
-    framework sees no body parameter. The body, its
-    schemas and the 422 response come from FastAPI's own generator (a probe
-    app with `ChatRequest` as a body parameter), so the published document
-    is exactly what a body parameter produces."""
+    """The framework schema plus the /v1/chat* body, which those handlers validate themselves;
+    generated by FastAPI from a probe app, so it matches a real body parameter."""
     if app.openapi_schema is not None:
         return app.openapi_schema
     spec = _framework_openapi()
@@ -1638,20 +1461,15 @@ app.openapi = _openapi_with_chat_body  # type: ignore[method-assign]
 
 
 def _record_handler_error(request: Request, code: str, *, body_refusal: bool = False) -> None:
-    """RED outcome for every error-handler response. Non-product paths
-    (scrapes, probes, unknown routes) map to no endpoint and are skipped;
-    so is a request whose endpoint already recorded a richer series before
-    raising, so each request counts exactly once. query_class is unknown
-    here: the retrieval leg may never have started."""
+    """RED outcome for every error-handler response, once per request: non-product paths and
+    endpoints that already recorded are skipped."""
     if getattr(request.state, "red_recorded", False):
         return
-    # A body refused mid-read: the framework's reaction is replaced
-    # by the middleware's envelope, which is the one recorded.
+    # A body refused mid-read: the middleware's envelope replaces the framework's.
     gate = getattr(request.state, "body_gate", None)
     if gate is not None and gate.refusal is not None and not body_refusal:
         return
-    # getattr, not attribute access: the handler also serves synthetic
-    # requests (tests) that carry no URL — telemetry degrades to skipping.
+    # getattr: synthetic requests (tests) carry no URL; telemetry then skips.
     url = getattr(request, "url", None)
     path = getattr(url, "path", "") if url is not None else ""
     endpoint = endpoint_for_path(path)
@@ -1675,9 +1493,8 @@ def _record_endpoint(
     llm_model: str | None = None,
     verification_state: str | None = None,
 ) -> None:
-    """RED record for endpoint-leg outcomes (success and raised errors).
-    Marks the request so the error handler does not double-count the
-    AppError that follows a recorded raise."""
+    """RED record for endpoint-leg outcomes; marks the request so the error handler does not
+    double-count the AppError that follows."""
     if getattr(request.state, "red_recorded", False):
         return
     request.state.red_recorded = True
@@ -1705,12 +1522,9 @@ async def app_error_handler(request: Request, exc: AppError) -> JSONResponse:
 
 @app.exception_handler(StarletteHTTPException)
 async def http_exception_handler(request: Request, exc: StarletteHTTPException) -> JSONResponse:
-    # Fixed message on purpose: nothing in src/ raises HTTPException, this
-    # only fires from framework internals, and exc.detail must never reach a
-    # client body (the "no internals" rule is structural, not incidental).
+    # Fixed message: exc.detail comes from framework internals and must never reach a client.
     if exc.status_code == 400:
-        # Starlette's body-parse failure (invalid UTF-8): the
-        # same fixed envelope as every other malformed body, never `detail`.
+        # Starlette's body-parse failure (invalid UTF-8): same fixed envelope, never `detail`.
         _record_handler_error(request, "invalid_request")
         return JSONResponse(
             status_code=422,
@@ -1726,12 +1540,8 @@ async def http_exception_handler(request: Request, exc: StarletteHTTPException) 
 
 
 def _validation_refusal(errors) -> tuple[str, str]:
-    """(code, message) of a body-validation failure. The request-size guard
-    states its limit: the configured number only, read off the typed
-    refusal, never any input text. A refused pasted image has its own stable
-    code and fixed per-reason text, which states only the configured limit.
-    Shared by the framework's handler and /v1/chat*, which validates its own
-    body after admission."""
+    """(code, message) of a body-validation failure, shared by the framework handler and /v1/chat*;
+    messages state configured limits only, never input text."""
     for error in errors:
         cause = (error.get("ctx") or {}).get("error")
         if isinstance(cause, RequestTooLarge):
@@ -1767,8 +1577,7 @@ async def unhandled_error_handler(request: Request, exc: Exception) -> JSONRespo
     )
 
 
-# Router-level 404/405 raise Starlette's HTTPException, which the FastAPI
-# subclass handler does not cover — key these by status code.
+# Router 404/405 raise Starlette's HTTPException, missed by the FastAPI handler: key by status.
 @app.exception_handler(404)
 async def not_found_handler(request: Request, _exc: Exception) -> JSONResponse:
     _record_handler_error(request, "not_found")
@@ -1806,12 +1615,8 @@ async def metrics() -> Response:
 
 
 async def probe_rerank_health() -> bool:
-    """Rerank-leg readiness. The probe is the startup 1x1 score
-    ping (`probe_reranker`, so endpoint order and fallback are the serving
-    ones), run off the event loop and bounded by `health_rerank_timeout_s`.
-    Both outcomes are cached for `health_rerank_ttl_s`: a kubelet tick must
-    not become a GPU request, and one slow answer is cached as down only for
-    that window. Only the error type is logged, never upstream text."""
+    """Rerank-leg readiness via the startup 1x1 score probe, off-loop, bounded by its timeout.
+    Both outcomes are cached for health_rerank_ttl_s so a kubelet tick is not a GPU request."""
     global rerank_health
     now = time.monotonic()
     cached = rerank_health
@@ -1834,21 +1639,14 @@ async def probe_rerank_health() -> bool:
 
 
 async def evaluate_healthz() -> tuple[HealthzResponse, int]:
-    """Readiness evaluation shared by GET /healthz and the console badge:
-    returns (body, HTTP status). A degraded body is an HTTP failure:
-    Kubernetes HTTP probes treat 200-399 as success, so a degraded 200
-    would never make a pod unready. `empty` stays ready on purpose: the
-    deploy -> ingest sequence waits for the agent before any data exists,
-    and requests are still refused by the serving gate while empty."""
+    """Readiness for GET /healthz and the console badge: (body, status). Degraded is non-2xx since
+    Kubernetes probes treat 200-399 as success; `empty` stays ready so deploy can precede ingest."""
     qdrant_ok = False
     embed_ok: bool | None = None
     try:
         base = settings.qdrant_url.rstrip("/")
-        # The pooled async client from lifespan only — no sync-call fallback:
-        # a blocking GET on the event loop would stall every in-flight
-        # request. The shared pool keeps the 5 s default expiry, so this
-        # probe never leaves a Qdrant connection idle in it: each scrape
-        # opens its own and closes it.
+        # Pooled async client only (a sync GET would stall the loop); each scrape opens and closes
+        # its own connection, so none idles in the shared pool.
         resp = await http.get(
             f"{base}/readyz",
             timeout=settings.health_qdrant_timeout_s,
@@ -1856,8 +1654,7 @@ async def evaluate_healthz() -> tuple[HealthzResponse, int]:
         )
         qdrant_ok = resp.status_code == 200 and resp.text.strip().lower() == "all shards are ready"
         if not qdrant_ok:
-            # Upstream response bodies stay out of logs and client bodies
-            # alike; the status code is the diagnosis.
+            # Upstream bodies stay out of logs and client bodies; the status code is the diagnosis.
             log.warning(json_log("healthz", "health", qdrant_status=resp.status_code))
     except Exception as exc:
         log.warning(json_log("healthz", "health", error=error_type(exc)))
@@ -1876,9 +1673,7 @@ async def evaluate_healthz() -> tuple[HealthzResponse, int]:
             embed_ok = False
             log.warning(json_log("healthz", "health", embed_error=error_type(exc)))
 
-    # Readiness is the live, uncached evaluation: probe scrapes must see
-    # an alias rollback or a degraded contract immediately, not a cached
-    # generation. Request paths keep the TTL cache for cost.
+    # Uncached: probes must see an alias rollback or a degraded contract immediately.
     representation = "unknown"
     try:
         assert serving_gate is not None, "lifespan must initialize the serving gate"
@@ -1889,9 +1684,8 @@ async def evaluate_healthz() -> tuple[HealthzResponse, int]:
     except Exception as exc:  # noqa: BLE001 — exotic doubles report unknown
         log.warning(json_log("healthz", "health", representation_error=type(exc).__name__))
 
-    # Rerank fails search closed on exhaustion, so an enabled-but-down leg
-    # makes the pod unready even though identifier lookups (which bypass
-    # rerank) would still serve; disabled leaves readiness untouched.
+    # Rerank fails search closed on exhaustion, so an enabled-but-down leg makes the pod unready;
+    # disabled leaves readiness untouched.
     rerank_ok: bool | None = None
     if settings.rerank_enabled and reranker is not None:
         rerank_ok = await probe_rerank_health()
@@ -1934,8 +1728,6 @@ async def livez() -> dict[str, str]:
 async def v1_search(request: Request, req: SearchRequest, response: Response) -> SearchResponse:
     request_id = request.state.request_id
     started = time.monotonic()
-    # One SERVER span per request, created before the fail-fast gates so
-    # rejections share the trace of admitted work.
     root_span = start_span(
         tracer,
         "v1.search",
@@ -1954,8 +1746,6 @@ async def _search_response(req, response, owner):
     request_id = request.state.request_id
     started = owner.started
     _require_query_length(request_id, req.query)
-    # Gate before any retrieval work: 503 when the resolved generation is not
-    # validated; otherwise bind to its physical.
     rsc = resources()
     generation = await serving_generation()
     bound = bound_settings(generation)
@@ -2003,19 +1793,14 @@ async def _search_response(req, response, owner):
 
 
 def evidence_service() -> EvidenceService:
-    """The shared exact-evidence service over the module's read-only client,
-    built at call time so tests and the lifespan swap seams the same way as
-    core_deps()."""
+    """The exact-evidence service, built at call time so seams swap as for core_deps()."""
     return EvidenceService(qdrant, settings, evidence_access)
 
 
 async def _mint_references(
     request_id: str, generation: ServingGeneration, hits: list[SearchHit]
 ) -> dict[str, str]:
-    """Best-effort exact-read references for the hits just served from the
-    validated generation. A fault here costs the references, never the
-    search: the response then carries `reference: null` and the log the
-    error type only."""
+    """Best-effort exact-read references for served hits; a fault yields `reference: null`."""
     try:
         return await evidence_service().mint_references(generation, [h.chunk_id for h in hits])
     except Exception as exc:  # noqa: BLE001
@@ -2121,8 +1906,7 @@ async def v1_sources(
 async def _sources_response(owner, limit, cursor, product, version):
     request = owner.request
     request_id, started = request.state.request_id, owner.started
-    # The first page lists the build the serving gate validated; a cursor
-    # page never consults the serving alias (the cursor pins its build).
+    # The first page lists the gate-validated build; a cursor page is pinned to its own build.
     served = None
     if cursor is None:
         generation = await serving_generation()
@@ -2149,17 +1933,13 @@ async def _sources_response(owner, limit, cursor, product, version):
         next_cursor=page.next_cursor,
     )
 
-# Orchestration shared by /v1/answer and /v1/chat. Each helper owns one step
-# both routes perform identically; the endpoint label and the log action
-# names are the only per-route parameters, so a gate, terminal frame or
-# observation cannot be fixed on one route and forgotten on the other.
+# Orchestration shared by /v1/answer and /v1/chat: only the endpoint label and log action
+# names differ, so a gate or terminal frame cannot be fixed on one route only.
 
 
 def _require_reasoning_model(request_id: str, action: str) -> None:
-    """Fail fast before any retrieval: the reasoning model (and its endpoint)
-    must be configured; nothing else is callable. Config errors get a fixed
-    client message; the exception text stays in the log. The error handler
-    records the single terminal observation."""
+    """Fail fast before retrieval unless the reasoning model is configured; fixed client message,
+    exception text to the log only."""
     try:
         assert_reasoning_model(settings)
     except RuntimeError as exc:
@@ -2168,9 +1948,8 @@ def _require_reasoning_model(request_id: str, action: str) -> None:
 
 
 def require_offered_effort(effort: ReasoningEffort | None) -> None:
-    """Refuse an effort the served template does not accept before any
-    retrieval or model call, so it is never reported as a model outage.
-    Shared by /v1/chat* and the console routes."""
+    """Refuse an effort the served template does not accept before any retrieval or model call,
+    so it is never reported as a model outage."""
     if effort is not None and effort not in settings.reasoning_efforts():
         raise AppError(
             422, "unsupported_reasoning_effort", "the reasoning effort is not offered by this deployment"
@@ -2178,9 +1957,8 @@ def require_offered_effort(effort: ReasoningEffort | None) -> None:
 
 
 def require_research_mode(requested: bool | None) -> None:
-    """Refuse a /v1/chat* request carrying `research_mode` while
-    RESEARCH_MODE_ENABLED is off (ADR-0013) before retrieval or
-    any model call — never a silent ordinary answer."""
+    """Refuse `research_mode` while RESEARCH_MODE_ENABLED is off (ADR-0013), before any
+    retrieval or model call."""
     if requested is not None and not settings.research_mode_enabled:
         raise AppError(
             422, "research_mode_disabled", "research mode is not enabled on this deployment"
@@ -2188,9 +1966,7 @@ def require_research_mode(requested: bool | None) -> None:
 
 
 def _embed_input_refusal(owner: _RequestSpan, endpoint: str, exc: Exception) -> AppError | None:
-    """The embedder refused an over-bound input before calling the model:
-    a request-body fault, not an upstream one — the same fixed
-    422 as the early query-path check. None for any other exception."""
+    """The fixed 422 when the embedder refused an over-bound input pre-model, else None."""
     if not isinstance(exc, EmbedInputTooLarge):
         return None
     _record_endpoint(owner.request, endpoint, "invalid_request", owner.started)
@@ -2207,9 +1983,8 @@ def _embed_input_refusal(owner: _RequestSpan, endpoint: str, exc: Exception) -> 
 
 
 def _retrieval_failed(owner: _RequestSpan, endpoint: str, action: str, exc: Exception) -> AppError:
-    """Terminal observation for a failed retrieval leg: the same fault maps to
-    the same code+message on every endpoint ("retrieval failed", as on
-    /v1/search). The caller raises the returned error from `exc`."""
+    """Terminal observation for a failed retrieval leg; returns the same "retrieval failed" error
+    on every endpoint, for the caller to raise from `exc`."""
     refused = _embed_input_refusal(owner, endpoint, exc)
     if refused is not None:
         return refused
@@ -2235,10 +2010,8 @@ async def _execute_core_or_raise(
     kind: str,
     hit_count: int,
 ):
-    """Run the shared core for a JSON response. A model failure maps to
-    "answer failed" (never a retrieval code); an irreducible prompt-budget
-    overflow maps to the explicit 422 budget contract — never
-    silent, never a model call; a prompt-build failure stays an internal 500."""
+    """Run the shared core for a JSON response: a model failure is "answer failed", a prompt-budget
+    overflow the 422 budget contract, a prompt-build failure an internal 500."""
     root_span = owner.span
     request_id = owner.request.state.request_id
     try:
@@ -2331,12 +2104,8 @@ def _record_answered(
 def _record_stream_failure(
     owner: _RequestSpan, endpoint: str, action: str, kind: str, hit_count: int, exc: Exception
 ) -> None:
-    """Terminal observation of a stream that failed after headers were sent.
-    The wire frame is the caller's (it is the only per-route part): the
-    fault is labeled budget for a pre-token prompt-budget overflow, else
-    upstream. Truncation observability: the partial prefix already went out
-    as token events, so the answer_alert carries the fixed reason label
-    only — never response text or the exception body."""
+    """Terminal observation of a stream that failed after headers (budget for a pre-token budget
+    overflow, else upstream); the alert carries a fixed reason label, never response text."""
     request_id = owner.request.state.request_id
     _span_error(owner.span, exc)
     budget = isinstance(exc, PromptBudgetExceeded)
@@ -2374,9 +2143,8 @@ def _record_stream_failure(
 
 
 def stream_error_fields(exc: BaseException) -> tuple[str, str]:
-    """Fixed (code, message) of a stream's terminal error frame: a model wait
-    that expired is `model_timeout`; every other fault keeps the
-    generic stream failure. Never derived from exception text."""
+    """Fixed (code, message) of a stream's terminal error frame: `model_timeout` for an expired
+    model wait, else the generic failure; never exception text."""
     if is_model_timeout(exc):
         return MODEL_TIMEOUT_CODE, MODEL_TIMEOUT_MESSAGE
     return SSE_ERROR_CODE, SSE_ERROR_MESSAGE
@@ -2395,15 +2163,8 @@ async def _stream_answer_core(
     final_frames: Callable[[AnswerCoreOutput], Iterator[str]],
     error_frames: Callable[[str, str], Iterable[str]],
 ) -> AsyncIterator[str]:
-    """The one SSE generator behind /v1/answer and /v1/chat. The route
-    supplies only the wire mapping (token frame, the final frames with their
-    side effects, the terminal error frames); the core loop, the terminal
-    failure observation and the core close are shared.
-
-    A final or error frame is terminal. If the generator is closed before
-    one is produced, the client saw only provisional tokens: the root-span
-    owner records the abort as generation_incomplete. A handled error
-    counts as terminal — its frame already carries the incomplete state."""
+    """The one SSE generator behind /v1/answer and /v1/chat; the route supplies the wire frames.
+    Closed before a final or error frame, the turn is recorded as generation_incomplete."""
     core_events = execute_answer_core_stream(core_input, deps, parent_span=owner.span)
     bounded = _deadline_iter(owner, core_events)
     try:
@@ -2484,11 +2245,8 @@ async def v1_answer(
     request_id = request.state.request_id
     started = time.monotonic()
     is_stream = stream if stream is not None else req.stream
-    # One SERVER span per request: the root span starts before the cheap
-    # fail-fast gates and lives until the
-    # response body is produced, so early rejections share the admitted
-    # trace. For SSE it is ended inside the generator so the LLM stage (the
-    # longest leg) is a child of the same trace, not a detached one.
+    # One SERVER span per request, started before the fail-fast gates so rejections share the
+    # trace; for SSE it ends inside the generator so the LLM stage stays its child.
     root_span = start_span(
         tracer,
         "v1.answer",
@@ -2508,24 +2266,17 @@ async def _answer_response(req, response, is_stream, owner):
     started = owner.started
     _require_message(request_id, req.query, req.splunk_context, req.product, req.version)
     _require_reasoning_model(request_id, "answer")
-    # Serving gate before retrieval and before the root stream opens: the
-    # request binds to the validated physical generation.
     rsc = resources()
     bound = await serving_settings()
     llm_model = settings.require_reasoning_model()
 
-    # Retrieval and LLM legs are guarded separately: the same fault must map
-    # to the same code+message on every endpoint — a retrieval failure reads
-    # "retrieval failed" here exactly as it does on /v1/search, and a model or
-    # parse failure must not be mislabeled as a retrieval fault.
+    # Retrieval and LLM legs guarded separately: one fault maps to one code on every endpoint.
     deps = replace(core_deps(rsc), settings=bound)
     try:
-        # retrieve.* stage spans must land under this request's trace, so the
-        # root is made current for the retrieval leg (the root span itself is
-        # not created "as current" — the SSE generator outlives this block).
+        # Make the root current for the retrieval leg so retrieve.* spans join this trace (it is
+        # not created as current: the SSE generator outlives this block).
         with use_span(root_span, end_on_exit=False):
-            # One literal search of the derived retrieval query, then the
-            # answer-path stage owner (candidate selection when enabled).
+            # One literal search of the derived query, then the answer-path stage owner.
             found = await retrieve_for_answer(
                 SearchPlan("literal", derive_retrieval_query(req.query, bound)),
                 AnswerCoreInput(query=req.query, product=req.product, version=req.version),
@@ -2655,16 +2406,11 @@ async def chat_completions(request: Request, response: Response):
     answer core.
 
     """
-    # The body is read only after admission and the body budget, then parsed
-    # and validated off the event loop; the raw bytes and the parsed JSON are
-    # dropped once the validated request exists. Refusals keep the
-    # framework's envelopes. (A comment because the docstring is the
-    # published /openapi.json description.)
+    # Body read after admission and the body budget, parsed off-loop; raw bytes dropped once
+    # validated. A comment because the docstring is the published OpenAPI description.
     request_id = getattr(request.state, "request_id", uuid.uuid4().hex[:12])
     started = getattr(request.state, "started", time.monotonic())
 
-    # One SERVER span per request, created before turn validation and the
-    # fail-fast gates so rejections share the trace.
     root_span = start_span(
         tracer,
         "v1.chat",
@@ -2684,10 +2430,8 @@ async def _chat_from_body(request: Request, response: Response, owner: _RequestS
 
 
 async def _read_chat_request(request: Request, owner: _RequestSpan) -> ChatRequest:
-    """Body budget, read and validation of one admitted chat, inside its
-    slot and deadline. The bytes are collected locally, never
-    cached on the Request (which lives as long as the response), and parsed
-    in a worker thread."""
+    """Body budget, read and validation of one admitted chat in its slot and deadline; bytes stay
+    local (never cached on the long-lived Request) and parse in a worker thread."""
     gate = getattr(request.state, "body_gate", None)
     if gate is not None:
         try:
@@ -2733,10 +2477,7 @@ def _is_json_content_type(value: str | None) -> bool:
 
 
 def _parse_chat_body(body: bytearray, content_type: str | None) -> ChatRequest:
-    """The framework's JSON-body handling for `ChatRequest`, with the same
-    refusals: an empty, non-JSON or undecodable body is the fixed
-    `invalid_request` 422, and a validation failure maps through
-    `_validation_refusal` exactly as the exception handler does."""
+    """The framework's JSON-body handling for `ChatRequest`, with the same fixed 422 refusals."""
     if not body or not _is_json_content_type(content_type):
         raise AppError(422, "invalid_request", "request body failed validation")
     try:
@@ -2751,9 +2492,7 @@ def _parse_chat_body(body: bytearray, content_type: str | None) -> ChatRequest:
 
 
 def _with_image_fields(fields: dict, images: TurnImages | None) -> dict:
-    """An image turn's finalized log fields add the image counts (the
-    feedback record's telemetry reads `image_count`): never bytes, hashes or
-    transcript text. Other turns keep their exact keys."""
+    """Add image counts to an image turn's log fields; never bytes, hashes or transcripts."""
     if images is not None:
         fields.update(images.log_fields())
     return fields
@@ -2762,9 +2501,7 @@ def _with_image_fields(fields: dict, images: TurnImages | None) -> dict:
 def _chat_json(
     images: TurnImages | None, body: ChatCompletionsResponse, extra: dict | None = None
 ):
-    """A buffered chat response; an image turn's body adds `image_reads`,
-    a z/OS observation turn's its fields (ADR-0012), and other
-    turns return the model unchanged."""
+    """A buffered chat response, plus `image_reads` or z/OS fields (ADR-0012) on those turns."""
     if images is None:
         return _json_with(None, body, extra or {})
     return JSONResponse(
@@ -2780,10 +2517,8 @@ def _chat_final_frames(
     output: AnswerCoreOutput,
     images: TurnImages | None = None,
 ) -> Iterator[str]:
-    """The terminal OpenAI chunks of a chat stream (citations delta, the
-    finish chunk carrying the answer metadata, then [DONE]), with their
-    terminal side effects performed in their fixed order. An image turn's
-    finish chunk also carries `image_reads`."""
+    """The terminal OpenAI chunks of a chat stream (citations, finish with metadata, [DONE]),
+    with their side effects in fixed order."""
     root_span = owner.span
     request_id = owner.request.state.request_id
     if not output.hits:
@@ -2831,31 +2566,16 @@ async def prepare_chat_core(
     images: tuple[TurnImage, ...] = (),
     research_mode: bool = False,
 ) -> tuple[AnswerCoreInput, AnswerCoreDeps, str]:
-    """One chat turn up to the answer core, shared by /v1/chat* and both
-    console routes so the same fault maps to the same code, outcome and log
-    level on each: turn validation, the reasoning-model gate, the serving
-    gate, condensation and retrieval. Returns the core input
-    carrying the retrieved hits, the bound deps and the reasoning model.
+    """One chat turn up to the answer core, shared by /v1/chat* and the console so faults map alike.
 
-    `images` (/v1/chat only) are the latest user message's validated
-    images: each is read once by the reasoning model after the serving gate,
-    and the reads join what retrieval searches; the question stays the
-    user's own words.
-
-    The turn's RED endpoint is `owner.endpoint`. A retrieval-leg failure
-    (condensation included) is recorded here and raised as the stable
-    AppError; earlier refusals are AppErrors the terminal owner records."""
+    `images` (/v1/chat only) are each read once after the serving gate and join what retrieval
+    searches. A retrieval-leg failure is recorded here (`owner.endpoint`) and raised as AppError."""
     request_id = owner.request.state.request_id
     turn = prepare_chat_request(request_id, messages, splunk_context)
     _require_reasoning_model(request_id, owner.endpoint)
-    # The response `model` reports what actually ran: inference is always
-    # the reasoning model, so the caller-supplied OpenAI-compat
-    # field stays accepted-and-ignored, exactly like `max_tokens`.
+    # `model` reports what ran (always the reasoning model); the caller field is ignored.
     llm_model = settings.require_reasoning_model()
 
-    # Serving gate before the stream opens: bind the request to the
-    # validated physical generation or refuse with the stable 503. The error
-    # handler records the single terminal observation.
     rsc = resources()
     deps = await serving_deps(rsc)
 
@@ -2877,14 +2597,12 @@ async def prepare_chat_core(
         reasoning_effort=reasoning_effort,
         research_mode=research_mode,
     )
-    # An image turn searches the typed text plus what was read from each
-    # image: the plan reads that text as the active message, so
-    # condensation, anchoring and the identifier bypass all see it.
+    # An image turn searches typed text plus image reads, as the active message, so
+    # condensation, anchoring and the identifier bypass see it.
     search_input = core_input
     if turn_images is not None:
         core_input.images = turn_images
-        # The body cap counts the caller's text only: the search turn gets
-        # whatever room the history leaves, which always holds the typed text.
+        # The body cap counts caller text only; the search turn gets the room history leaves.
         room = settings.chat_max_body_chars - chat_body_chars(list(turn.history), splunk_context)
         searched = turn_images.search_text(room)
         if searched and searched != turn.query:
@@ -2911,11 +2629,8 @@ async def prepare_chat_core(
 async def _read_turn_images(
     owner: _RequestSpan, deps: AnswerCoreDeps, images: tuple[TurnImage, ...], question: str,
 ) -> TurnImages:
-    """Read the turn's images: one reasoning-model call per
-    distinct image, inside this request's slot and deadline. Logs and spans
-    carry counts and fixed labels only. A turn with typed text continues when
-    a read fails (the final frame says so); an image-only turn with nothing
-    read fails with the stable model codes, since there is nothing to search."""
+    """Read each distinct image once with the reasoning model, in the slot and deadline. A failed
+    read is tolerated when the turn has typed text; an image-only turn with nothing read fails."""
     request_id = owner.request.state.request_id
     turn = TurnImages(images=images, typed="" if question == IMAGE_ONLY_QUESTION else question)
 
@@ -3002,10 +2717,8 @@ async def _chat_response(req, response, owner):
             ), _zos_fields(owner.request, output))
 
         content = output.answer
-        # parse_answer moves SCRIPT_LANGS fences into `script`; a buffered
-        # chat client reads only `message.content`, so the script comes back
-        # as one fence tagged with its language, in the console's re-append
-        # format. Streams keep the raw deltas.
+        # parse_answer moves script fences into `script`; buffered chat clients read only content,
+        # so the script returns as one language-tagged fence. Streams keep raw deltas.
         if output.script is not None:
             content += f"\n\n```{output.script_lang or ''}\n{output.script}\n```"
         if output.citations:

@@ -1,26 +1,9 @@
 #!/usr/bin/env python3
 """Hermetic local verification runner with an honest receipt (#796).
 
-Local verification is a fast check of the changed behavior against exactly
-this worktree's code. CI's unit lane remains the only authority for the full
-suite; a receipt never substitutes for it. Each guarantee fails closed:
-
-- G1 right code: the prepared interpreter imports `mainframe_rag` from this
-  worktree's `src`.
-- G2 owned environment: the child environment is built from an allowlist
-  (never inherited), temp files live on disk outside the repository, and
-  memory is capped.
-- G3 no interference: no other holder of the Colab assignment lock when the
-  selection exercises scripts/colab.py, and no other pytest running from this tree.
-- G4/G5 selection: without explicit tests, scripts/local_selection.py derives
-  T1 (or T2 for broad changes) from the diff against origin/main plus dirty
-  paths, printed before running. An unmapped src/scripts change refuses unless
-  `--select` covers it; the override is recorded. T0 (ruff, mypy on changed
-  files) runs first and fails fast.
-- G6 receipt: tier, SHAs, selection, counts, exit code and the fixed list of
-  what was not verified. A dirty tree runs but is marked "not evidence".
-
-Positional test paths keep explicit mode: exactly those tests, no diff analysis.
+Fast check of the changed behavior against exactly this worktree's code; CI's unit lane
+stays the authority. Guarantees fail closed: G1 right code, G2 owned environment, G3 no
+interference, G4/G5 diff-derived selection (scripts/local_selection.py), G6 honest receipt.
 Exit codes: 0 passed, 1 failed or incomplete, 2 refused before running.
 """
 from __future__ import annotations
@@ -129,7 +112,7 @@ def check_disk_backed(path: Path, mounts: str) -> None:
 
 
 def colab_assignment_lock() -> Path:
-    # The path scripts/colab.py's assignment_lock() serializes on.
+    # Must match scripts/colab.py's assignment_lock().
     return Path('/tmp') / f'mainframe-rag-colab-{os.geteuid()}' / 'assignment.lock'
 
 
@@ -151,7 +134,6 @@ def assignment_lock_holder(lock: Path) -> str | None:
 
 def colab_lock_sensitive(tests: list[str]) -> list[str]:
     """Selected test modules that exercise scripts/colab.py, and so its host lock (G3)."""
-    # Importers take the lock in-process; test_colab* modules also drive it via subprocesses.
     importers = local_selection.importing_tests(local_selection.build_graph(ROOT), 'scripts.colab')
     selected = {t.split('::', 1)[0] for t in tests}
     return sorted(t for t in selected if t in importers or Path(t).name.startswith('test_colab'))

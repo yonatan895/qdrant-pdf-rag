@@ -1,8 +1,5 @@
-"""Serving-budget sizing.
-
-resolve() takes declared inputs, so these tests touch no GPU, network, env or
-model files. The LOCAL_RT_8GB pins reproduce run_local_vllm.sh's soak-validated
-operating points within calibration slack, not a byte-exact derivation.
+"""Serving-budget sizing from declared inputs (no GPU, network, env or model files).
+LOCAL_RT_8GB pins reproduce run_local_vllm.sh's soak-validated points within calibration slack.
 """
 
 import pytest
@@ -65,8 +62,6 @@ def test_local_allocation_order_is_not_brittle():
 
 
 def test_generate_falls_back_to_eager_when_compiled_tight():
-    """CUDA-graph workspace does not fit: eager with a note and a warning,
-    never a silent downgrade."""
     host = HostSpec(total_vram_mib=4500.0)  # free 4244: eager 3584 fits, compiled 5184 does not
     profile = ProfileBundle(name="TIGHT", host=host, servers=[LOCAL_RT_8GB.servers[0]])
     plan = resolve(profile)
@@ -97,8 +92,7 @@ def test_zero_free_host_fails():
 
 
 def test_max_util_guard_fails_closed():
-    """A tiny reserve must not yield util=1.0: one server claiming past
-    MAX_UTIL refuses even when the arithmetic fits."""
+    """A tiny reserve must not yield util=1.0: past MAX_UTIL refuses even when it fits."""
     oversized = ModelSpec(
         model_id="wide/model",
         role="embed",
@@ -121,7 +115,6 @@ def test_empty_profile_rejected():
 
 
 def test_prod_profile_resolves():
-    """OPENSHIFT_PROD is requirements math for the platform team."""
     plan = resolve(OPENSHIFT_PROD)
     assert len(plan.servers) == 3
     by_role = {s.role: s for s in plan.servers}
@@ -157,8 +150,7 @@ def test_prefix_cache_flows_to_plan_and_explain():
 
 
 def test_triple_pack_fits_with_measured_operating_points():
-    """The utils are a live-validated pack (all three served at 4601 MiB
-    resident); resolve must reproduce it, not merely avoid a deficit."""
+    """The utils are live-validated (all three served at 4601 MiB resident)."""
     plan = resolve(TRIPLE_8GB)
     assert plan.profile_name == "TRIPLE_8GB"
     assert len(plan.servers) == 3
@@ -185,8 +177,7 @@ def test_triple_pack_fits_with_measured_operating_points():
 
 
 def test_big_reasoning_triple_refuses_closed():
-    """E4B + embed + rerank does not fit 8 GB (the pair alone measured 7.0 GB);
-    TRIPLE_8GB uses small reasoning instead."""
+    """E4B + embed + rerank exceeds 8 GB (the pair alone measured 7.0 GB)."""
     pack = ProfileBundle(
         name="E4B_TRIPLE",
         host=TRIPLE_8GB.host,

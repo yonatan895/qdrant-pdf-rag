@@ -1,15 +1,6 @@
-# Kind stand-ins around the chart's Open WebUI objects (the dev
-# environment and the acceptance lane share them). Never referenced by the
-# production chart or the air-gap manifests. The scripts render the
-# @PLACEHOLDERS@; every Secret is created at run time and no key, password or
-# certificate is in this file. Images are loaded into the node beforehand and
-# use imagePullPolicy: Never, so nothing is downloaded.
-#
-#   owui-idp     test IdP (Dex, HTTPS), the stand-in for the identity team's IdP
-#   owui-router  router stand-in (reencrypt, like the chart's Route), labelled
-#                as the OpenShift ingress policy group the chart's policy admits
-#   @APP_NS@     the application namespace (created elsewhere): only the Kind
-#                kubelet-probe policy lives here
+# Kind-only stand-ins (test IdP, router) around the chart's Open WebUI objects; never in
+# production or air-gap manifests. Scripts render the @PLACEHOLDERS@ and create every Secret
+# at run time; images are preloaded (imagePullPolicy: Never).
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -28,9 +19,7 @@ metadata:
     pod-security.kubernetes.io/enforce: restricted
     pod-security.kubernetes.io/enforce-version: latest
 ---
-# Kind only: kubelet probes come from the node address. OpenShift's SDN admits
-# kubelet probes without a policy (the chart relies on that); Kind's policy
-# engine is given the node address explicitly. Nothing else uses that source.
+# OpenShift's SDN admits kubelet probes without a policy; Kind needs the node address allowed.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata: {name: kind-kubelet-probes, namespace: @APP_NS@}
@@ -42,8 +31,7 @@ spec:
       ports: [{protocol: TCP, port: 8443}]
 ---
 # ------------------------------------------------------------------ test IdP
-# Dex (pinned, distroless), HTTPS with the run's local CA. Static users with a
-# groups claim; the chart reads roles from the same claim (rolesClaim: groups).
+# The chart reads roles from the static users' groups claim (rolesClaim: groups).
 apiVersion: apps/v1
 kind: Deployment
 metadata: {name: dex, namespace: owui-idp}
@@ -82,8 +70,7 @@ spec:
         - {name: tls, secret: {secretName: dex-tls}}
         - {name: tmp, emptyDir: {sizeLimit: 16Mi}}
 ---
-# One Service for both paths: pods reach it as dex.localhost (a CoreDNS rewrite
-# to this name), the browser through the node port mapped to 127.0.0.1.
+# Pods reach it as dex.localhost (CoreDNS rewrite), the browser via the node port on 127.0.0.1.
 apiVersion: v1
 kind: Service
 metadata: {name: dex, namespace: owui-idp}
@@ -93,10 +80,8 @@ spec:
   ports: [{name: https, port: @DEX_PORT@, targetPort: 5556, nodePort: 30556}]
 ---
 # ------------------------------------------------------------------ router stand-in
-# Reencrypt like the chart's Route: terminates the browser's TLS with the
-# router certificate for the Route host, verifies the pod's serving certificate
-# against the run's CA (the Route's destinationCA), keeps Host, passes
-# websockets, and uses the Route timeout (route.timeoutSeconds).
+# Reencrypt like the chart's Route: verifies the pod against the run's CA (destinationCA),
+# keeps Host, passes websockets, uses route.timeoutSeconds.
 apiVersion: v1
 kind: ConfigMap
 metadata: {name: router, namespace: owui-router}

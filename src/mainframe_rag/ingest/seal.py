@@ -1,9 +1,6 @@
 """Stored-content certificate for immutable builds; never an authorization grant.
-
-The caller holds the target writer lock and proves intended membership before
-capture. Read-back includes all payloads/vectors, not just completion metadata.
-Only the exact publication receipt ID is excluded from controls (self-reference).
-"""
+The caller holds the target writer lock; the digest covers every payload and vector,
+excluding only the control collection's own publication receipt (self-reference)."""
 
 from __future__ import annotations
 
@@ -22,7 +19,7 @@ DEFAULT_SEAL_PAGE_SIZE = 1000
 
 
 def decode_content_seal(value: object) -> dict:
-    """An absent field is handled by the caller; a present invalid field refuses."""
+    """Validate a present content seal; raises ValueError."""
     if not isinstance(value, dict) or set(value) != {"schema", "data", "control"}:
         raise ValueError("invalid content seal")
     if type(value["schema"]) is not int or value["schema"] != SEAL_SCHEMA:
@@ -39,8 +36,7 @@ def decode_content_seal(value: object) -> dict:
 
 
 def _json(value: Any) -> bytes:
-    # No Unicode normalization, float rounding, list sorting or field omission.
-    # Qdrant returns the stored numeric representation; NaN/Infinity are invalid.
+    # Exact bytes: no normalization, rounding, sorting or omission; NaN/Infinity invalid.
     return json.dumps(value, sort_keys=True, separators=(",", ":"),
                       ensure_ascii=True, allow_nan=False).encode("utf-8")
 
@@ -65,8 +61,8 @@ def _collection_digest(
     *,
     page_size: int = DEFAULT_SEAL_PAGE_SIZE,
 ) -> dict:
-    # Keep only IDs and fixed-size hashes across pages; never retain all corpus
-    # text/vectors. Sorted IDs make the certificate independent of page order.
+    # Hold only ids and fixed-size hashes, never corpus text/vectors; sorted ids make
+    # the root independent of page order.
     leaves: dict[str, bytes] = {}
     offsets: set[str] = set()
     offset = None
@@ -74,8 +70,7 @@ def _collection_digest(
         records, next_offset = client.scroll(
             collection, limit=page_size, offset=offset, with_payload=False,
         )
-        # Use the existing points port's full retrieve projection, as completion
-        # verification does. Never depend on scroll's default vector projection.
+        # Vectors via retrieve: never depend on scroll's default vector projection.
         ids: list[str] = []
         for record in records:
             if not isinstance(record.id, str):
@@ -85,7 +80,6 @@ def _collection_digest(
         if len(set(ids)) != len(ids) or sorted(str(p.id) for p in points) != sorted(ids):
             raise ValueError("incomplete content seal projection")
         for point in points:
-            # Application data/control identities are strings, never coerced.
             if not isinstance(point.id, str):
                 raise TypeError("invalid content seal point identity")
             identity = _json(point.id).decode("utf-8")
@@ -112,10 +106,8 @@ def data_seal(
     client: QdrantReader, collection: str, *, build_id: str, alias: str, physical: str,
     gen_fp: str, corpus_fp: str, page_size: int = DEFAULT_SEAL_PAGE_SIZE,
 ) -> dict:
-    """The data half of a content seal over `collection`, bound to the named
-    build. With another build's binding it answers whether `collection`
-    holds exactly that build's sealed points, vectors included (e.g. a fresh
-    clone checked against its live source's receipt)."""
+    """Data half of a content seal over `collection`, bound to the named build; with
+    another build's binding it checks `collection` holds exactly that build's points."""
     binding = [build_id, alias, physical, gen_fp, corpus_fp]
     return _collection_digest(client, collection, binding, "data", None, page_size=page_size)
 

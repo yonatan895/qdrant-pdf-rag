@@ -1,19 +1,8 @@
-# Connected-path E2E: build the real Containerfiles, push to GHCR on
-# main, and smoke-test synthetic demo PDFs against a lab OpenShift namespace.
-# Synthetic PDFs only — generated in-cluster by the ingest Job. Never upload
-# them as artifacts, never commit them (hygiene job enforces that).
-#
-# Image scheme (single source of truth):
-#   ghcr.io/<owner-lowercase>/qdrant-pdf-rag-{ingest,agent}:<full-git-sha>
-# built via `docker tag` from the artifact task local tags, pushed on
-# main/dispatch, and consumed by the chart through generated operator values.
-#
-# Prereqs (README "Connected E2E"): GHCR packages public (anonymous pull from
-# the lab cluster), OPENSHIFT_SERVER/OPENSHIFT_TOKEN secrets. curlimages/curl
-# is pulled from Docker Hub — allowed on the connected lab cluster only.
-#
-# Air-gapped GitLab deliberately has no equivalent of this workflow: no GHCR,
-# no lab cluster from the air-gap (see .gitlab-ci.yml comment).
+# Connected-path E2E: build the real Containerfiles, push to GHCR on main, and smoke-test
+# synthetic PDFs (generated in-cluster; never upload or commit them) against a lab OpenShift
+# namespace. Images: ghcr.io/<owner-lowercase>/qdrant-pdf-rag-{ingest,agent}:<full-git-sha>.
+# Prereqs: README "Connected E2E"; curlimages/curl from Docker Hub is allowed on the lab only.
+# Deliberately no GitLab equivalent: no GHCR and no lab cluster from the gap.
 name: e2e
 
 on:
@@ -21,8 +10,7 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
-  # Heavy lanes (sneakernet bundle, bundle acceptance, 12 Kind lanes, rehearsal)
-  # run nightly on main HEAD instead of on every merge. Off the hour, UTC.
+  # Heavy lanes run nightly on main HEAD, not on every merge. Off the hour, UTC.
   schedule:
     - cron: '17 2 * * *'
 
@@ -35,8 +23,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  # skopeo builds and loads the sneakernet bundle. On the pinned ubuntu-26.04 image the
-  # exact package comes from the immutable resolute Release pocket.
+  # Exact package from the immutable resolute Release pocket of the pinned ubuntu-26.04 image.
   SKOPEO_APT_VERSION: 1.21.0~pre1-2build1
   INGEST_IMAGE_LOCAL: mainframe-rag/ingest
   AGENT_IMAGE_LOCAL: mainframe-rag/agent
@@ -169,10 +156,8 @@ jobs:
           echo "$GITHUB_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
           docker push "$IMAGE"
 
-  # tests/openwebui_image_contracts.py runs the chart's ca-trust init script and the
-  # pinned get_user_role inside the pinned upstream Open WebUI image. Unit runners lack
-  # the image, so it is a separate job where a skip fails. Not on pull_request: a job
-  # cannot be path-filtered and the upstream image pull is large.
+  # Runs the chart's ca-trust init and pinned get_user_role inside the pinned upstream Open WebUI
+  # image (a skip fails). Not on pull_request: jobs cannot be path-filtered and the pull is large.
   openwebui-image-contracts:
     if: github.event_name != 'pull_request'
     concurrency:
@@ -202,11 +187,8 @@ jobs:
       - name: Refuse skipped or xfailed contracts
         run: python scripts/check_junit_clean.py "$RUNNER_TEMP/openwebui-image.xml"
 
-  # Derived Open WebUI image (ADR-0008): the unmodified upstream slim
-  # release plus one ownership layer (images/openwebui/Containerfile), no build
-  # contexts. Pushed with the commit SHA tag; the fixed version tag is created
-  # once and never moved. The manifest digest goes to the job summary for a
-  # dedicated pin PR to record in images.txt (this job never edits it).
+  # Derived Open WebUI image (ADR-0008). The version tag is created once and never moved; the
+  # digest goes to the job summary for a dedicated pin PR (this job never edits images.txt).
   image-openwebui:
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
     concurrency:
@@ -312,11 +294,8 @@ jobs:
           echo "ingest=ghcr.io/${OWNER_LC}/qdrant-pdf-rag-ingest:$GITHUB_SHA" >> "$GITHUB_OUTPUT"
           echo "agent=ghcr.io/${OWNER_LC}/qdrant-pdf-rag-agent:$GITHUB_SHA" >> "$GITHUB_OUTPUT"
 
-  # ---------------------------------------------------- sneakernet packaging
-  # The sneakernet release factory: packages the bundle and every
-  # recorded-digest pinned image (including the authenticated Red Hat
-  # oauth-proxy sidecar), generates the transfer certificate and uploads the
-  # tarball + digests as a workflow artifact.
+  # Packs the bundle and every recorded-digest pinned image (including the authenticated Red Hat
+  # oauth-proxy sidecar) plus the transfer certificate into a workflow artifact.
   airgap-package:
     concurrency:
       group: airgap-package-${{ github.ref || github.run_id }}
@@ -330,11 +309,9 @@ jobs:
       (github.event_name == 'schedule' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-26.04
     timeout-minutes: 30
-    # The signing key is an environment secret of `release-signing`
-    # (deployment branches: main only, required reviewers; docs/deploy.md).
-    # Any other ref, and the nightly schedule (no approval prompt, packs
-    # with an ephemeral key), lands in the secret-free `branch-unsigned`
-    # environment. Only a manual dispatch on main signs.
+    # The signing key exists only in the `release-signing` environment (main only, required
+    # reviewers; docs/deploy.md). Every other run, including the nightly schedule, uses the
+    # secret-free `branch-unsigned` environment.
     environment: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && 'release-signing' || 'branch-unsigned' }}
     env:
       SHARE: "false"
@@ -374,9 +351,8 @@ jobs:
       - name: airgap-pack
         env:
           IMAGE_SHA: ${{ needs.build.outputs.sha }}
-          # PEM private key (pubkey ceremony in docs/install_and_ops.md),
-          # resolved only on a dispatch on main. Empty, the run packs with an
-          # ephemeral key so the sign/verify plumbing still runs end to end.
+          # Resolved only on a dispatch on main; empty packs with an ephemeral key so the
+          # sign/verify plumbing still runs end to end.
           SNEAKERNET_SIGNING_KEY: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && secrets.SNEAKERNET_SIGNING_KEY || '' }}
         run: |
           export PATH="/usr/local/bin:$PATH"
@@ -414,12 +390,8 @@ jobs:
           compression-level: 0
           retention-days: 90
 
-  # --------------------------- air-gap handoff acceptance (black box)
-  # Consumes the sneakernet tarball EXACTLY like a bastion operator: fresh
-  # empty dir, digest verify BEFORE unpack, bootstrap.sh, then the operator
-  # runbook from the bootstrapped clone (validate + full pipeline dry-run).
-  # Every acceptance lane traverses pack -> tarball -> bootstrap.sh ->
-  # ARTDIR/MANIFEST discovery independently. This lane needs no cluster.
+  # Consumes the tarball like a bastion operator: fresh empty dir, digest verify BEFORE
+  # unpack, bootstrap.sh, then validate + pipeline dry-run from the clone. No cluster.
   airgap-acceptance:
     concurrency:
       group: airgap-acceptance-${{ github.ref || github.run_id }}
@@ -555,20 +527,10 @@ jobs:
           AIRGAP_DRYRUN=1 sh scripts/tools/run-task.sh airgap:pipeline
           grep -q "name: acceptance-pull" dist/agent-rendered.yaml
 
-  # --------------------------------------- kind full-live handoff rehearsal
-  # Consumes the sneakernet tarball in a fresh empty dir (verify, unpack,
-  # bootstrap.sh) and runs the REAL operator runbook (live validate, live
-  # pipeline: load, deploy, ingest, smoke) against an ephemeral Kind cluster
-  # with an authenticated TLS registry, proving the deployment comes up from a
-  # bootstrapped clone. Ephemeral credentials and a private CA exercise
-  # loader/node trust and the wired PULL_SECRET branch; no lab credentials.
-  # CI-only sizing (single replica, Gi sizes): a runner cannot schedule the
-  # 3x16Gi prod Qdrant, so the documented local-testing overrides apply; git
-  # prod values are untouched. Public egress is blocked at the packet filter
-  # (scripts/ci/egress_gate.sh) before the bundle is bootstrapped; bootstrap,
-  # image import, deploy, the A/repeat/B/failed-B/rollback chart sequence
-  # (lifecycle-chart lane) and the next ordinary deploy all run behind it.
-  # Contract: docs/deploy.md.
+  # The bundle from a fresh dir runs the REAL operator runbook (live validate + pipeline)
+  # against Kind with an authenticated TLS registry and ephemeral credentials. CI-only sizing:
+  # a runner cannot schedule 3x16Gi prod Qdrant. Public egress is blocked
+  # (scripts/ci/egress_gate.sh) before bootstrap. Contract: docs/deploy.md.
   kind-live-rehearsal:
     needs: [build, airgap-package]
     if: >-
@@ -668,9 +630,7 @@ jobs:
           echo "::error::sneakernet bundle missing after 3 download attempts"
           exit 1
 
-      # Rehearsal infrastructure only (test TLS, registry/gateway stand-ins, the
-      # egress gate and probe): none of this is shipped to the operator, whose
-      # workspace comes solely from the bundle, bootstrapped behind the boundary.
+      # None of this ships: the operator workspace comes solely from the bundle.
       - name: Check out rehearsal infrastructure scripts (CI helpers, not the operator workspace)
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -754,11 +714,8 @@ jobs:
           /usr/local/bin/kubectl -n local-path-storage rollout status deploy/local-path-provisioner --timeout=180s
           /usr/local/bin/kubectl get storageclass local-path
 
-      # Everything that needs the public network is finished before the boundary
-      # closes: tool installs, the Kind node image, the registry image, the
-      # provisioner and the platform stand-ins' third-party images. In a real gap
-      # these are the platform's (gateway, database, storage helper) and exist
-      # before the operator arrives. Only bundle images may be pulled afterwards.
+      # Everything that needs the public network finishes before the boundary closes; only
+      # bundle images may be pulled afterwards. In a real gap these are the platform's.
       - name: Rehearsal platform stand-ins (public images, before the boundary)
         run: |
           export PATH="/usr/local/bin:$PATH"
@@ -776,10 +733,8 @@ jobs:
           # pulled by the nodes now. Model computation arrives later from the bundle.
           sh rehearsal-infra/scripts/ci/deploy_test_gateway.sh "$NS"
 
-      # Open WebUI acceptance lane: the pushed derived image (pins.txt, by digest), the
-      # pinned test IdP and the allow-list proxy image come from the public network now and are
-      # loaded into the node by digest; the boundary closes right after, so the
-      # checks themselves run with zero public egress. Nothing here ships.
+      # Pulled and loaded by digest now: the boundary closes right after, so the checks run
+      # with zero public egress. Nothing here ships.
       - name: Open WebUI images (public images, before the boundary)
         if: matrix.lane == 'openwebui'
         env:
@@ -793,10 +748,8 @@ jobs:
           export PATH="/usr/local/bin:$PATH"
           sh rehearsal-infra/scripts/openwebui/acceptance.sh images
 
-      # Operator-deploy lane: only the stand-ins' images come from the public
-      # network (test IdP, router stand-in); Open WebUI and its proxy arrive from the bundle
-      # through airgap:load. The chart renders https://<OPENWEBUI_HOST> with no port, so the
-      # browser stand-in reaches the router stand-in on 127.0.0.1:443: allow binding it.
+      # Open WebUI and its proxy arrive from the bundle via airgap:load. The chart renders
+      # https://<OPENWEBUI_HOST> with no port, so the browser stand-in must bind 127.0.0.1:443.
       - name: Open WebUI operator lane stand-in images (public images, before the boundary)
         if: matrix.lane == 'openwebui-operator'
         env:
@@ -811,11 +764,8 @@ jobs:
           sudo sysctl -w net.ipv4.ip_unprivileged_port_start=443
           sh rehearsal-infra/scripts/openwebui/acceptance.sh operator images
 
-      # Close the boundary: from here the shipped operator flow runs under a
-      # kernel-enforced block. Outside it: the GitHub runner agent, the Docker
-      # daemon and its embedded DNS, the infrastructure steps above, and the
-      # post-mortem/teardown steps below. Nothing is mocked: every probe is a
-      # real connect() that the packet filter must reject.
+      # From here the shipped operator flow runs under a kernel-enforced block (outside it: the
+      # runner agent, Docker daemon and DNS, steps above, teardown below). Nothing is mocked.
       - name: Close the network boundary (block public egress, prove it)
         run: |
           export PATH="/usr/local/bin:$PATH"
@@ -976,11 +926,8 @@ jobs:
           fi
           grep -E "^(INTERNAL_REGISTRY|NAMESPACE|STORAGE_CLASS|IMAGE_SHA|EMBED_MODEL|EMBED_MODEL_REVISION|DENSE_DIM|EMBED_BASE_URL|CORPUS_PVC|INSECURE_REGISTRY)" airgap.env
 
-      # The site's Open WebUI inputs (airgap.env.example keys) for the stand-in IdP, then the
-      # OpenShift platform stand-ins (Route API, namespace service CA, serving certificate,
-      # restricted-v2 UID: scripts/openwebui/kind-platform.yaml), the test IdP and the
-      # operator Secret (site procedure step 2). Rehearsal infrastructure only: the chart
-      # objects come from the operator's own airgap:pipeline below.
+      # Rehearsal infrastructure only (scripts/openwebui/kind-platform.yaml stands in for Route API,
+      # service CA and restricted-v2 UID); the chart objects come from the operator's airgap:pipeline.
       - name: Open WebUI site inputs and platform stand-ins (operator lane)
         if: matrix.lane == 'openwebui-operator'
         env:
@@ -1101,8 +1048,7 @@ jobs:
           EOF
           /usr/local/bin/kubectl -n "$NS" rollout status deploy/vllm-mock --timeout=180s
 
-      # Pods and nodes: the mock pod runs a bundle image, so this probe is a real
-      # connect() from inside the cluster's own network path.
+      # The mock pod runs a bundle image: the connect() uses the cluster's own network path.
       - name: Prove node and pod egress is blocked (mock vLLM pod, real sockets)
         shell: sh rehearsal-infra/scripts/ci/egress_gate.sh run bash -e {0}
         run: |
@@ -1111,10 +1057,8 @@ jobs:
           /usr/local/bin/kubectl -n "$NS" exec -i deploy/vllm-mock -- python3 - reachable kubernetes.default.svc:443 < "$PROBE"
           /usr/local/bin/kubectl -n "$NS" exec -i deploy/vllm-mock -- python3 - blocked 1.1.1.1:443 8.8.8.8:443 9.9.9.9:443 < "$PROBE"
 
-      # Pod egress is stopped in the node by the NetworkPolicy before the host
-      # DOCKER-USER rule sees it. A node's own network namespace is
-      # outside NetworkPolicy: this connect (curl; the node image has no python)
-      # must be refused by the host rule, which is what require-hits nodes proves.
+      # The node netns is outside NetworkPolicy, so this connect must be refused by the host
+      # DOCKER-USER rule (pod egress never reaches it), which require-hits nodes proves.
       - name: Prove node egress is blocked (Kind node network namespace, real sockets)
         shell: sh rehearsal-infra/scripts/ci/egress_gate.sh run bash -e {0}
         run: |
@@ -1233,10 +1177,7 @@ jobs:
           # second push — same flag an operator re-running pipeline uses.
           sh scripts/airgap/pipeline.sh --skip-load
 
-      # The site's literal command with Open WebUI on: validate, load (the
-      # registry already holds the images; the re-push is the operator's re-run), deploy
-      # (Route-exposure preflight, service CA, chart release, Route verified, running
-      # digests), ingest, smoke. The Secret has no admin-api-key yet: site procedure step 3.
+      # The site's literal command; the Secret has no admin-api-key yet (site procedure step 3).
       - name: airgap:pipeline LIVE with Open WebUI on (operator lane, first pass)
         if: matrix.lane == 'openwebui-operator'
         env:
@@ -1305,10 +1246,8 @@ jobs:
             python3 /app/scripts/smoke_search.py \
               --url http://localhost:8080 --query "torque the widget screws" --expect "torque"
 
-      # Site procedure steps 4 and 5 on the operator deploy: the first admin signs in
-      # through the router stand-in (configured from the stored Route) and the test IdP, the
-      # lane proves no Pipe is installed yet, puts the API key into the Secret as
-      # admin-api-key, and the operator re-runs airgap:deploy, whose installer adds the Pipe.
+      # Site procedure steps 4 and 5: first admin signs in, no Pipe yet, the API key goes into the
+      # Secret as admin-api-key, and the re-run airgap:deploy installs the Pipe.
       - name: Open WebUI first admin and the second airgap:deploy (operator lane, two-pass Pipe)
         if: matrix.lane == 'openwebui-operator'
         env:
@@ -1348,10 +1287,8 @@ jobs:
           export PATH="/usr/local/bin:$PATH"
           sh rehearsal-infra/scripts/openwebui/acceptance.sh operator run
 
-      # A slow reasoning model through the whole user-facing path: router stand-in,
-      # allow-list proxy, Open WebUI, Pipe, agent, gateway. The mock paces only the marked
-      # question (MOCK_PACED_* above); the browser path, the API path for a saved chat and
-      # the API stream run it at once, and each must finish with its citation.
+      # The mock paces only the marked question (MOCK_PACED_* above); the browser path, a saved
+      # chat's API path and the API stream each must finish with its citation.
       - name: Open WebUI under a slow model (operator lane, paced stand-in)
         if: matrix.lane == 'openwebui-operator'
         env:
@@ -1367,9 +1304,8 @@ jobs:
           export PATH="/usr/local/bin:$PATH"
           sh rehearsal-infra/scripts/openwebui/acceptance.sh operator paced
 
-      # Rollback K1 (docs/deploy.md), then the next ordinary operation: OPENWEBUI_ENABLED=false
-      # and airgap:deploy remove every Open WebUI object and keep the claim; true and
-      # airgap:deploy again bring back the same claim, its chats, the grant and the Pipe.
+      # Rollback K1 (docs/deploy.md): off removes every Open WebUI object but keeps the claim;
+      # on brings back the same claim, its chats, the grant and the Pipe.
       - name: Open WebUI rollback off then on (operator lane, K1)
         if: matrix.lane == 'openwebui-operator'
         env:
@@ -1403,11 +1339,8 @@ jobs:
           fi
           $OWUI on
 
-      # Copy-out and restore across a database migration (docs/deploy.md#owui-copy-restore):
-      # the operator's two blocks from the bundle's deploy.md run as written (kubectl for oc). An
-      # airgap:deploy of the same release stands in for B (no migration happens on Kind); a chat
-      # written after the copy-out must be gone after the restore and A's airgap:deploy, every
-      # recorded chat back, and the next ordinary chat answered.
+      # docs/deploy.md#owui-copy-restore as written (kubectl for oc); a same-release airgap:deploy
+      # stands in for B (no migration on Kind). A chat written after the copy-out must be gone.
       - name: Open WebUI copy-out and restore (operator lane, deploy.md procedure)
         if: matrix.lane == 'openwebui-operator'
         env:
@@ -1441,10 +1374,8 @@ jobs:
           fi
           $OWUI restored
 
-      # The front end next to the agent this lane just deployed (mock reasoning and
-      # embedding models behind the test gateway; no hash mode, no GPU). The chart's
-      # Open WebUI objects come from this checkout, with Kind stand-ins for the
-      # route and the IdP (docs/openwebui-dev.md). Zero-egress checks run behind the gate.
+      # Mock reasoning and embedding models behind the test gateway (no hash mode, no GPU), Kind
+      # stand-ins for the route and IdP (docs/openwebui-dev.md). Zero-egress checks run behind the gate.
       - name: Open WebUI acceptance (ADR-0007 conditions, by execution)
         if: matrix.lane == 'openwebui'
         env:
@@ -1460,9 +1391,7 @@ jobs:
           sh rehearsal-infra/scripts/openwebui/acceptance.sh deploy
           sh rehearsal-infra/scripts/openwebui/acceptance.sh run
 
-      # Team tools (ADR-0010 T4): the chart's Splunk gateway in bearer mode against a fake
-      # Splunk pod (tests/fake_splunk_mcp.py on the lane's agent image), Open WebUI re-rendered with
-      # the teamTools values; the MCP handshake, a tool call, the policies and the per-user listings.
+      # Bearer-mode Splunk gateway against tests/fake_splunk_mcp.py on the lane's agent image.
       - name: Team tools acceptance (Splunk gateway, ADR-0010 T4, by execution)
         if: matrix.lane == 'openwebui'
         env:
@@ -1477,10 +1406,8 @@ jobs:
           export PATH="/usr/local/bin:$PATH"
           sh rehearsal-infra/scripts/openwebui/acceptance.sh team-tools
 
-      # z/OS dataset reads (ADR-0012): the chart's read-only FTP bridge rendered with zosRead on,
-      # in mock mode lane-side (kind-zos.yaml fixtures; the chart never renders mock mode), the agent's
-      # ZOWE_MCP_* as rendered; an allowlisted read, a denied read and the next ordinary request on the
-      # Docs path, the bridge's bearer and both NetworkPolicy directions. Last: it rolls the agent.
+      # Mock mode is lane-side only (kind-zos.yaml fixtures; the chart never renders it).
+      # Last: it rolls the agent.
       - name: z/OS dataset reads acceptance (FTP bridge, ADR-0012, by execution)
         if: matrix.lane == 'openwebui'
         env:
@@ -1629,7 +1556,6 @@ jobs:
           docker rm -f kind-registry || true
           sh rehearsal-infra/scripts/ci/egress_gate.sh remove || true
 
-  # ------------------------------------------------- secret gate (fork-safe)
   e2e-secrets-check:
     concurrency:
       group: e2e-secrets-check-${{ github.ref || github.run_id }}
@@ -1918,24 +1844,10 @@ jobs:
           test -f dist/agent-rendered.yaml
           test -f dist/ingest-rendered.yaml
 
-  # ---------------------------------------------- air-gap runbook rehearsal
-  # Rehearses the OPERATOR RUNBOOK against the lab OpenShift, so
-  # CI-green proves the air-gap deployment path works at the packed SHA:
-  #   airgap-pack -> airgap-load (INTERNAL_REGISTRY stand-in: GHCR)
-  #   -> airgap-deploy (first-party chart + separate Qdrant Helm release)
-  #   -> airgap-ingest (corpus PVC) -> airgap-smoke.
-  # CI-only stand-ins, never in git prod values (see the size knobs in
-  # scripts/airgap/deploy.sh + ingest.sh):
-  #   - GHCR plays INTERNAL_REGISTRY (node-side HTTP registry config is a
-  #     cluster-admin operation the lab does not grant).
-  #   - scripts/mock_vllm.py plays the owning team's vLLM endpoint: same API
-  #     shape, deterministic vectors — the airgap scripts refuse
-  #     EMBED_MODE=hash, so the prod embed path stays honest.
-  #   - QDRANT_STORAGE_SIZE / QDRANT_EXTRA_VALUES / INGEST_WORK_SIZE /
-  #     INGEST_EXTRA_PATCH shrink PVCs and resources for lab quota.
-  #   - PULL_SECRET (ghcr-pull) is wired into deploy/ingest: load pushes the
-  #     qdrant image to a fresh (private) GHCR package, so anonymous pull
-  #     would ImagePullBackoff.
+  # Rehearses the operator runbook (pack -> load -> deploy -> ingest -> smoke) on the lab
+  # OpenShift. CI-only stand-ins, never in git prod values: GHCR plays INTERNAL_REGISTRY (node
+  # registry config needs cluster-admin); scripts/mock_vllm.py plays vLLM (airgap scripts refuse
+  # EMBED_MODE=hash); size knobs fit lab quota; PULL_SECRET because load pushes qdrant privately.
   airgap-rehearsal:
     concurrency:
       group: airgap-rehearsal-${{ github.ref || github.run_id }}
@@ -2056,9 +1968,8 @@ jobs:
             --docker-password="$GITHUB_TOKEN"
           echo "PULL_SECRET=ghcr-pull" >> "$GITHUB_ENV"
 
-      # The mock ships as a ConfigMap: scripts/mock_vllm.py is excluded from
-      # the images (.dockerignore) so a CI-only HTTP server never ships in a
-      # prod image.
+      # A ConfigMap, because scripts/mock_vllm.py is .dockerignore'd: a CI-only server never
+      # ships in a prod image.
       - name: Deploy mock vLLM (deterministic embeddings stand-in)
         run: |
           export PATH="/usr/local/bin:$PATH"

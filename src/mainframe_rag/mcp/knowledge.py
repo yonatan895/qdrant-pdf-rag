@@ -320,12 +320,9 @@ async def handle_request(message: Any, backend: KnowledgeBackend) -> dict | None
 
 
 class RequestDispatcher:
-    """Active cancellable requests for exactly one connection/session.
+    """Active cancellable requests for one connection or session.
 
-    Completion callbacks remove only their own task, including ID reuse races.
-    HTTP callers await shielded work: losing an HTTP connection is not an MCP
-    cancellation notification. Shutdown and explicit cancellation own cleanup.
-    """
+    HTTP callers await shielded work: a lost HTTP connection is not an MCP cancellation."""
 
     def __init__(self, backend: KnowledgeBackend) -> None:
         self.backend = backend
@@ -430,13 +427,9 @@ def create_app(
     session_ttl_s: float = DEFAULT_SESSION_TTL_S,
     clock: Callable[[], float] = time.monotonic,
 ) -> FastAPI:
-    """Unary JSON-RPC POSTs. Initialization issues a session ID for explicit
-    cancellation; stateless POSTs have no cross-request cancellation.
-    Disconnect alone does not cancel upstream work. No resumption is offered.
-
-    Sessions are bounded by `max_sessions` and idle `session_ttl_s`:
-    expired idle sessions and excess oldest sessions are evicted and closed.
-    """
+    """Unary JSON-RPC POSTs; initialization issues a session ID for explicit cancellation and
+    disconnect alone cancels nothing. Sessions are bounded by `max_sessions` and idle
+    `session_ttl_s`; expired and excess oldest sessions are evicted and closed."""
     if max_sessions < 1:
         raise ValueError("max_sessions must be >= 1")
     if session_ttl_s <= 0:

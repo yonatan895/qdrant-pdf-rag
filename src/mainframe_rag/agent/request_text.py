@@ -1,8 +1,6 @@
 """Bounded request text for the HTTP request models.
 
-Separate from `chat_turn` because the validator needs the application's one
-Settings object: the app imports this module, so that import stays deferred and
-the core answer modules never reach the application singleton.
+Separate from `chat_turn` so only this module (lazily) reaches the application Settings singleton.
 """
 
 from __future__ import annotations

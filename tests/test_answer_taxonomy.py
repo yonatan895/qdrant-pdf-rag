@@ -1,9 +1,7 @@
 """Answer failure taxonomy: synthetic, hermetic cases.
 
-Answer rows come from the real ``run_query`` and ``judge`` over stub HTTP
-responses, and diagnostic rows from the real ``trace_row`` over synthetic
-hits, so the join reads what its producers actually write.
-"""
+Rows come from the real run_query/judge over stub HTTP and the real trace_row over synthetic
+hits, so the join reads what its producers actually write."""
 
 from __future__ import annotations
 
@@ -236,8 +234,6 @@ def _hit(doc: str, chunk_id: str) -> SearchHit:
 
 
 def test_cli_joins_real_producer_reports_without_any_text(tmp_path):
-    """A split answer run and a packing report from the real producers, joined
-    by the CLI; the output carries ids and classes, never text."""
     settings = Settings(**settings_kw(
         llm_max_model_len=2048,
         llm_reserved_output_tokens=128,

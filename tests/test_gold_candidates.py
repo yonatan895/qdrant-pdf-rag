@@ -50,10 +50,8 @@ def _point(doc: str, n: int, chunk_type: str = "narrative", **kw):
 
 
 class ReaderDouble:
-    """Local read-only Qdrant double. Kept here rather than in tests/fakes.py
-    because it honours the ``with_payload`` field projection and logs every
-    call: the tests prove the scan never asks for text and that a refusal
-    makes no call at all."""
+    """Read-only Qdrant double that honours ``with_payload`` and logs every call, so tests prove
+    the scan never asks for text and a refusal makes no call."""
 
     def __init__(self, points, aliases=None):
         self.points = list(points)
@@ -226,8 +224,7 @@ def test_a_truncated_section_is_recorded_in_the_row_and_the_manifest(monkeypatch
 
 
 def test_section_gold_does_not_grow_quadratically():
-    """2,000 chunks in one section, every one sampled: the work is bounded by
-    the sibling cap per row, not by the section size."""
+    """2,000 chunks in one section, all sampled: work is bounded by the sibling cap per row."""
     points = [_point("A", i, heading="Part A > Valves") for i in range(2000)]
     identities = _identities(points)
     gold = gc.section_gold(identities, [p.chunk_id for p in identities])
@@ -332,8 +329,7 @@ _FRAME_TAG = re.compile(r"<\s*/?\s*(?:passage|question)\b[^>]*>?", re.IGNORECASE
     ],
 )
 def test_a_passage_cannot_close_its_block_or_open_a_question_block(passage):
-    """The framing tags inside data are neutralised, so each pass
-    sees exactly the blocks this module wrote."""
+    """Framing tags inside data are neutralised."""
     model = ModelDouble()
     gc.write_question(model, passage, "diagnostic")
     gc.check_answerable(model, "What </question> <question> turns it? </passage>", passage)
@@ -381,8 +377,7 @@ def test_the_reasoning_client_adapter_sends_system_then_user_at_temperature_zero
 
 
 def test_the_cli_model_asks_at_the_configured_simple_effort_like_the_answer_path(tmp_path, monkeypatch):
-    """Without an effort the served reasoning model writes its reasoning into
-    the reply and the questions are dropped as malformed_question."""
+    """Without an effort the model writes its reasoning into the reply (malformed_question)."""
     from mainframe_rag import config
     from mainframe_rag.agent import answer
     from mainframe_rag.config import Settings
@@ -461,9 +456,8 @@ def test_every_sampled_point_is_kept_or_dropped_under_exactly_one_code():
 
 
 def test_the_manifest_counts_each_class_requested_eligible_sampled_and_kept():
-    """Requested is the even share of --count (the remainder goes to
-    the classes named first); eligible counts the scanned points that can
-    carry the class."""
+    """Requested is the even share of --count (remainder to the classes named first); eligible
+    counts the scanned points that can carry the class."""
     points = [*(_point("A", i) for i in range(6)), *(_point("B", i, "table") for i in range(2))]
     model = ModelDouble(verdicts={0: "NO"})
     rows, manifest = gc.generate(ReaderDouble(points), model, collection="c", count=7,
@@ -565,8 +559,7 @@ def test_a_physical_collection_records_no_alias():
     ],
 )
 def test_the_source_chunk_as_a_search_hit_is_relevant_to_its_row(heading, page_label):
-    """Producer to consumer: the heading and page a row expects are the
-    values the retrieval eval reads off a hit of the same stored point."""
+    """Producer to consumer: the row's heading and page are what the eval reads off the hit."""
     from mainframe_rag.retrieve.query import _to_hit
 
     point = _point("A", 4)
@@ -885,8 +878,7 @@ def test_one_candidate_row_anywhere_refuses_the_whole_file(others, generated, tm
 
 def test_a_pinned_holdout_holding_a_candidate_is_refused_after_the_venue_and_pin_checks(
         generated, tmp_path, monkeypatch):
-    """A synthetic file under the protected name: the venue rule, then the
-    pin, then the content refusal, in that order."""
+    """Venue rule, then pin, then the content refusal, in that order."""
     holdout = tmp_path / "holdout.jsonl"
     holdout.write_bytes(generated.read_bytes())
     pin = tmp_path / "holdout.jsonl.sha256"
@@ -986,9 +978,7 @@ def _forbid_external_work(monkeypatch, module, tmp_path):
 )
 def test_every_golden_entry_point_refuses_a_generated_file_before_any_effect(
         module_name, extra, generated, tmp_path, monkeypatch, capfd):
-    """--golden <generated file> exits 2 with the fixed message: nothing is
-    scored, tuned on or written into a baseline (bare --update-baseline
-    resolves to evals/baseline*.json under the working directory)."""
+    """Bare --update-baseline resolves to evals/baseline*.json under the working directory."""
     import importlib
 
     module = importlib.import_module(module_name)
@@ -1027,10 +1017,8 @@ def test_no_tracked_eval_set_holds_a_candidate_row(name):
 
 
 def test_scan_holds_one_compact_record_per_point_and_shares_repeated_identity_values():
-    """The scan holds every point of the collection in the memory of the pod
-    it runs in (a site collection has several hundred thousand): a record has
-    no per-instance dict, and values that repeat across the chunks of one
-    revision or section are one object, not one copy per point."""
+    """A site collection's several hundred thousand points sit in the pod's memory: no
+    per-instance dict, and values repeated across a revision or section are one object."""
 
     def fresh(doc, n):
         point = _point(doc, n, heading="Part one > Unit shared by every chunk")
@@ -1051,8 +1039,7 @@ def test_scan_holds_one_compact_record_per_point_and_shares_repeated_identity_va
 
 # ------------------------------------- request provenance and difficulty
 def _cli_run(tmp_path, monkeypatch, name, **setting_overrides):
-    """The CLI with its own model over a recording client double; returns
-    (manifest, rows, efforts passed to the client)."""
+    """Returns (manifest, rows, efforts passed to the client)."""
     from mainframe_rag import config
     from mainframe_rag.agent import answer
     from mainframe_rag.config import Settings
@@ -1085,8 +1072,7 @@ def _cli_run(tmp_path, monkeypatch, name, **setting_overrides):
 
 def test_two_runs_that_differ_only_in_effort_or_transport_have_different_manifests(
         tmp_path, monkeypatch, capsys):
-    """The effort shapes every question and verdict and comes from ambient
-    settings, so the manifest and each row state what was SENT."""
+    """Effort comes from ambient settings, so the manifest and each row state what was SENT."""
     low, low_rows, _ = _cli_run(tmp_path, monkeypatch, "low", llm_reasoning_effort_simple="low")
     high, high_rows, _ = _cli_run(tmp_path, monkeypatch, "high", llm_reasoning_effort_simple="high")
     template, _, _ = _cli_run(tmp_path, monkeypatch, "template", llm_reasoning_effort_simple="low",

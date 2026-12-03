@@ -29,8 +29,7 @@ def main() -> int:
             raise OSError
         output = os.fdopen(descriptor, "wb", buffering=0)
     except OSError:
-        # Even initial file failure must drain the pipe before returning the
-        # failure to its owner, rather than detaching a still-running daemon.
+        # Drain the pipe even on initial file failure rather than detach a running daemon.
         pass
 
     marker = b"\n[gateway log truncated]\n"
@@ -53,8 +52,7 @@ def main() -> int:
                     if output.write(suffix) != len(suffix):
                         raise OSError
             except OSError:
-                # Continue draining: a full/broken log cannot hold the Docker
-                # client or conceal its exit. The owner receives nonzero status.
+                # Keep draining: a full/broken log must not block Docker or hide its exit.
                 failed = True
     except OSError:
         failed = True

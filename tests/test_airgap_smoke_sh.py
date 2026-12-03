@@ -165,9 +165,8 @@ def test_smoke_empty_collection_reports_tracing_not_checked(smoke_tree):
     assert "Tracing:       SKIPPED (nothing ingested — no request traced yet)" in r.stdout
 
 
-# --- backend-neutral trace arrival ---------------------------------------------
-# The stub kubectl runs the real scripts/trace_arrival.py (what the agent image
-# ships) against a loopback fake, so query, auth and exit mapping are real.
+# The stub kubectl runs the real scripts/trace_arrival.py (shipped in the agent image)
+# against a loopback fake, so query, auth and exit mapping are real.
 import base64
 import sys
 

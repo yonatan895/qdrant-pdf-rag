@@ -13,12 +13,8 @@ from typing import Any
 
 from mainframe_rag.eval.judging import RELEVANCE_LABELS
 
-# Sampling-noise band for the rate reference. With the default N=24 the
-# judged rate denominators are ~15-25 rows; a single run's binomial sigma
-# is ~0.10 at p=0.5 and ~0.065 for a 3-repeat mean, so a 0.05 band flags
-# noise as regressions (measured: two metrics flipped on re-run of the same
-# tier). 0.15 is ~2.3 sigma — honest for this sample size; raise N to
-# tighten it. The reference stores the live value in _meta.tolerance.
+# ~2.3 sigma of a 3-repeat mean at N=24; a 0.05 band flagged noise as regressions
+# (docs/eval.md, Layered harness). The reference stores it in _meta.tolerance.
 DEFAULT_TOLERANCE = 0.15
 
 # (metric path in the L2 metrics dict, gate direction). Every key must be
@@ -118,9 +114,8 @@ def summarize_l4(runs: list[dict[str, Any]]) -> dict[str, Any]:
             for r in runs
         ),
         "metrics": {name: mean_metric(runs, name) for name, _ in GATED_METRICS},
-        # Verification states: report-only acceptance shape
-        # across repeats — never a threshold key (GATED_METRICS validation
-        # stays exact), so recording a reference cannot silently adopt it.
+        # Report-only, never a threshold key, so recording a reference
+        # cannot silently adopt it.
         "by_verification_state": _sum_state_histograms(runs),
         "state_mismatches": sum(r["metrics"].get("state_mismatches", 0) for r in runs),
         "per_run": [r["metrics"] for r in runs],
@@ -128,9 +123,7 @@ def summarize_l4(runs: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def _pool_depth(runs: list[dict[str, Any]]) -> int | None:
-    """The L2 citation pool depth every repeat used; None when a run
-    does not record it or the repeats disagree, so a mixed run never reads as
-    one depth."""
+    """The pool depth every repeat used; None when unrecorded or mixed."""
     depths = {r["metrics"].get("pool_depth") for r in runs}
     if len(depths) != 1:
         return None
@@ -200,9 +193,8 @@ _RELEVANCE_IDEAL = ("relevant",)
 
 
 def build_review_queue(runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Rows that are not clean in every repeat: failures, non-ideal judge
-    labels, or truncation. The queue is where a human adjudicates a hold —
-    per-repeat verdicts/labels/citations, never manual text."""
+    """Rows not clean in every repeat (failure, non-ideal label, truncation), for
+    human adjudication: per-repeat verdicts and citations, never manual text."""
     by_id: dict[str, dict[str, Any]] = {}
     for k, run in enumerate(runs, 1):
         for row in run["rows"]:

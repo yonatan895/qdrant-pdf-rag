@@ -1,17 +1,8 @@
-"""Deterministic live-state routing + fetch orchestration (ADR-0003).
+"""Deterministic live-state routing and fetch orchestration (ADR-0003, ADR-0012).
 
-classify_live_need routes manual/live/hybrid with deterministic signals;
-trap queries always route manual (injection must not steer mainframe
-reads). fetch_live executes at most 2 allowlisted tool calls with byte
-caps, audit-logs ids/counts/bytes (never content), and degrades to a
-manuals-only marker on any failure.
-
-ADR-0012 pilot: observe_docs_question is the one entry
-the Docs routes call. It plans a dataset_read from the user's own question
-only, runs it through fetch_live, and returns a ZosObservation: the typed
-observation (target, acquired_at, outcome) that renders its own delimited
-prompt block, its fixed answer notice and its response fields. Nothing is
-cached; every call is a new read.
+Traps always route manual; fetch_live makes at most 2 allowlisted calls,
+audit-logs counts (never content) and degrades on failure. observe_docs_question
+is the Docs routes' one entry: an uncached dataset_read from the user's question.
 """
 
 from __future__ import annotations
@@ -41,18 +32,14 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("agent")
 
-# Proxy tracer: upgrades via the global provider like every other module.
 tracer = trace.get_tracer("mainframe-rag.agent")
 bind_module_tracer(__name__, "tracer", "mainframe-rag.agent")
 
 _JOB_ID_RE = re.compile(r"\bJOB\d{5}\b", re.IGNORECASE)
 _JES_WORD_RE = re.compile(r"\bJES\b", re.IGNORECASE)
 _DATASET_RE = re.compile(r"'([A-Z0-9.@$#()]{2,60})'", re.IGNORECASE)
-# Bare multi-dot uppercase tokens (USER.TEST.DATA): quoted names are the
-# strong signal, but operators also type them bare. Two dots minimum —
-# single-dot tokens ("V2R5", "1.2") are version noise, not datasets.
-# A PDS member right after the name is part of the target (ADR-0012 D2: a PDS
-# without its member is refused), and with a member one dot is signal enough.
+# Bare uppercase names need two dots ("V2R5", "1.2" are version noise), or one
+# dot plus a member (ADR-0012 D2 refuses a PDS without its member).
 _BARE_MEMBER = r"\([A-Z$#@][A-Z0-9$#@]{0,7}\)"
 _BARE_DATASET_RE = re.compile(
     r"\b[A-Z$#@][A-Z0-9$#@]*\.[A-Z0-9$#@.]+\.[A-Z0-9$#@.]+\b(?:" + _BARE_MEMBER + r")?"
@@ -70,35 +57,27 @@ _HYBRID_VERBS = ("failed", "fails", "abend", "dump", "ended", "rejected", "hang"
 # Hard ceiling per fetch plan (ADR-0003: bounded calls).
 MAX_TOOL_CALLS = 2
 
-# The Docs-path target grammar (ADR-0012 D1, D2; the bridge's own qualifier
-# and member rules). Explicit ASCII classes and no IGNORECASE: a Unicode
-# look-alike can never fold into a name.
+# Docs-path target grammar (ADR-0012 D1, D2). ASCII classes, no IGNORECASE, so
+# a Unicode look-alike never folds into a name.
 _MVS_QUALIFIER = r"[A-Z#$@][A-Z0-9#$@-]{0,7}"
 _MVS_NAME_RE = re.compile(
     rf"({_MVS_QUALIFIER}(?:\.{_MVS_QUALIFIER})+)(\([A-Z#$@][A-Z0-9#$@]{{0,7}}\))?"
 )
 _MVS_DSN_MAX = 44
-# A token that is not an exact name but carries one: bare, upper-case text
-# with three qualifiers or two and an opening parenthesis; inside or beside a
-# quote, two qualifiers in any case. Such a token is refused, never trimmed.
+# A token that carries a name without being one is refused, never trimmed.
 _SHAPED_BARE_RE = re.compile(rf"{_MVS_QUALIFIER}\.{_MVS_QUALIFIER}(?:\.{_MVS_QUALIFIER}|\()")
 _ANY_CASE_QUALIFIER = r"[A-Za-z#$@][A-Za-z0-9#$@-]{0,7}"
 _SHAPED_QUOTED_RE = re.compile(rf"{_ANY_CASE_QUALIFIER}\.{_ANY_CASE_QUALIFIER}")
-# What may surround a complete name in a sentence, and nothing else: opening
-# brackets or a double quote before it; after it, sentence punctuation, a
-# closing double quote, and a closing bracket the token itself never opened.
+# The only characters allowed around a complete name in a sentence.
 _TOKEN_LEAD = '([{"'
 _SENTENCE_END = '.,;:?!"'
 _CLOSERS = {")": "(", "]": "[", "}": "{"}
 _REFUSED_SHOWN_MAX = 64
 
-# Fixed citation marker for z/OS pilot observations (ADR-0012 D6, Option 7A).
-# The agent writes it; the model is told never to cite the observation. A chat
-# message carrying it marks the chat as observation-bearing.
+# Agent-written citation for observations (ADR-0012 D6); marks a chat as observation-bearing.
 ZOS_OBSERVATION_MARKER = "[z/OS observation]"
 
-# The bridge's frame and cap strings (mcp/bridge.py; pinned equal by test).
-# The answer core must not import the bridge package, so they are mirrored.
+# Mirrors mcp/bridge.py strings (pinned by test): the answer core must not import the bridge.
 OBS_BEGIN_PREFIX = "--- BEGIN UNTRUSTED Z/OS OBSERVATION"
 OBS_END_MARKER = "--- END UNTRUSTED Z/OS OBSERVATION ---"
 TRUNCATION_SUFFIX = "\n[... truncated: output exceeded the byte cap ...]"
@@ -106,9 +85,7 @@ _OBS_BOUNDARY_RE = re.compile(
     r"(?i)(---\s*(?:BEGIN|END)\s+UNTRUSTED\s+Z/OS\s+OBSERVATION[^\n]*)"
 )
 
-# The observation's share of the window left after the fixed prompt content
-# and the previous turn: the rest stays with the question and the excerpts,
-# so a large member is cut (outcome `truncated`) and never fails the answer.
+# Observation's share of the remaining window; a large member is cut (`truncated`), never fatal.
 ZOS_WINDOW_SHARE = 0.25
 ZOS_PROMPT_CUT_MARKER = "[... z/OS observation cut to fit the model window ...]"
 
@@ -124,10 +101,8 @@ SYSTEM_PROMPT_ZOS_EXTENSION = (
     "and never present its content as coming from a manual.\n"
 )
 
-# Closed map from a fetch_live code to the ADR-0003 outcome and the fixed
-# client text (ADR-0012 amends decision 6 with `logon_failed`). A code not
-# listed here reads as `unavailable` / `upstream_error`: upstream text never
-# reaches a client.
+# fetch_live code -> (ADR-0003 outcome, fixed client text); unlisted codes read
+# as `unavailable`/`upstream_error`, so upstream text never reaches a client.
 _OUTCOMES: dict[str, tuple[str, str]] = {
     "not_found": ("not_found", "the target was not found"),
     "denied": ("denied", "the target is not on the approved list"),
@@ -149,10 +124,10 @@ ZOS_HISTORY_NOTICE = (
 
 
 def classify_live_need(query: str) -> str:
-    """Route manual/live/hybrid. Conservative by design: unknown phrasing
-    stays manual (an MCP call costs mainframe I/O + latency), and traps
-    never leave the manuals path. Identifiers alone do not imply live —
-    only job/dataset/USS signals or past-tense failure language do."""
+    """Route manual/live/hybrid; unknown phrasing and traps stay manual.
+
+    Only job/dataset/USS signals or past-tense failure language imply live.
+    """
     if screen_query(query) == "trap":
         return "manual"
     lowered = query.lower()
@@ -178,9 +153,8 @@ def classify_live_need(query: str) -> str:
 
 @dataclass(frozen=True, slots=True)
 class LiveResult:
-    """One fetch plan outcome. texts are capped excerpts (untrusted data —
-    screening happens at the call site, never here). degraded names
-    the fallback path (dry_run/timeout/tool_error/...) or None when live."""
+    """One fetch plan outcome: capped untrusted texts (screened by the caller);
+    `degraded` names the fallback path, None when live."""
 
     route: str
     texts: tuple[str, ...] = ()
@@ -188,8 +162,7 @@ class LiveResult:
     degraded: str | None = None
     tools_used: tuple[str, ...] = ()
     notes: tuple[str, ...] = field(default_factory=tuple)
-    # Exact planned targets, in plan order, and the agent clock when the
-    # bridge replied (ADR-0003 decision 5); None when no call was made.
+    # Planned targets and the reply time (ADR-0003 decision 5); None without a call.
     targets: tuple[str, ...] = ()
     acquired_at: str | None = None
 
@@ -203,10 +176,8 @@ def _truncate(text: str, max_bytes: int) -> tuple[str, bool]:
 
 
 def _plan_calls(query: str) -> list[tuple[str, dict[str, str]]]:
-    """Deterministic tool plan (max 2, precedence: status → spool →
-    dataset → USS). A job failure without an explicit spool id assumes
-    spool file 2 (job log, highest single-file value) and says so in the
-    result notes — never silently."""
+    """Tool plan, max 2 (status, spool, dataset, USS). A job failure without a
+    spool id reads spool file 2 (the job log) and says so in the notes."""
     plan: list[tuple[str, dict[str, str]]] = []
     job_match = _JOB_ID_RE.search(query)
     dataset_match = _DATASET_RE.search(query)
@@ -219,8 +190,7 @@ def _plan_calls(query: str) -> list[tuple[str, dict[str, str]]]:
     lowered = query.lower()
     wants_spool = "spool" in lowered or bool(job_match)
 
-    # ADR-0003: job_status needs an exact job id. A bare "JES" mention must
-    # never plan an unscoped listing of every job (empty filters mean "*").
+    # ADR-0003: exact job id only; empty filters would list every job.
     if job_match:
         plan.append(("job_status", {"job_id": job_match.group(0).upper()}))
     if wants_spool and len(plan) < MAX_TOOL_CALLS:
@@ -239,9 +209,7 @@ def _audit(
     request_id: str, route: str, tools: list[str], byte_count: int, degraded: str | None,
     *, targets: tuple[str, ...] = (), audit_tag: str | None = None,
 ) -> None:
-    """The audit record (ADR-0012 D3(d)): request id, tool and target names,
-    outcome code, byte count and the caller's non-authorizing audit tag. Never
-    source text."""
+    """The ADR-0012 D3(d) audit record: ids, names, outcome, bytes, tag; never source text."""
     record: dict[str, Any] = {
         "request_id": request_id,
         "action": "live_fetch",
@@ -256,13 +224,8 @@ def _audit(
     log.info(json.dumps(record))
 
 
-# The Docs-path read gate (ADR-0012 D3). The agent has no login, so with
-# reads on a Docs request plans a read only when it presents the secret the
-# docs Pipe holds (an operator Secret both pods reference) and exactly one
-# audit tag. The secret gates the read and nothing else; the tag is never
-# trusted, but a read without one would be unattributed, so its absence also
-# means no read. Every refusal is silent: the request takes the reads-off
-# path byte for byte, and nothing is logged, traced or counted, so a caller
+# Docs-path read gate (ADR-0012 D3): a read needs the docs Pipe's secret and one
+# audit tag. Refusals are silent (reads-off path, nothing logged) so a caller
 # never learns a read was possible.
 PIPE_SECRET_HEADER = b"x-zos-pipe-secret"
 AUDIT_TAG_HEADER = b"x-zos-audit-tag"
@@ -271,21 +234,16 @@ _AUDIT_TAG_RE = re.compile(rb"[0-9a-f]{64}")
 
 
 def usable_pipe_secret(raw: str | None) -> bytes | None:
-    """The configured secret's bytes, or None when it is unset or not at
-    least 32 of A-Z a-z 0-9 _ - once surrounding whitespace is stripped (the
-    docs Pipe applies the same rule to its copy)."""
+    """The stripped secret's bytes, or None unless 32+ of [A-Za-z0-9_-] (the Pipe's rule too)."""
     value = (raw or "").strip()
     return value.encode("ascii") if _PIPE_SECRET_RE.fullmatch(value) else None
 
 
 def docs_read_tag(settings: Settings, headers: Iterable[tuple[bytes, bytes]]) -> str | None:
-    """The audit tag of a Docs request that may plan a read, else None.
+    """The audit tag of a Docs request that may plan a read, else None; never raises or logs.
 
-    `headers` are the request's raw ASGI header pairs. Allowed only with reads
-    on, a usable configured secret, exactly one presented secret equal to it
-    (SHA-256 of each side, then a constant-time compare, so neither the value
-    nor its length shapes the timing) and exactly one tag of 64 lower-case
-    hex. Never raises and never logs."""
+    Secrets compare as SHA-256 digests in constant time, hiding value and length.
+    """
     if not settings.zowe_mcp_enabled:
         return None
     configured = usable_pipe_secret(settings.zowe_mcp_pipe_secret)
@@ -313,7 +271,6 @@ def _utc_now() -> str:
 
 
 def _plan_targets(plan: list[tuple[str, dict[str, str]]]) -> tuple[str, ...]:
-    """The exact target each planned call names (a dataset, a path, a job id)."""
     return tuple(
         args.get("dataset") or args.get("path") or args.get("job_id") or "" for _, args in plan
     )
@@ -329,12 +286,10 @@ def fetch_live(
     plan: list[tuple[str, dict[str, str]]] | None = None,
     audit_tag: str | None = None,
 ) -> LiveResult:
-    """Execute the fetch plan for a live/hybrid query. Every exit path —
-    success, dry-run, tool error, transport error, misconfiguration —
-    returns a LiveResult and audit-logs it; nothing here raises. A plan with
-    no exact target degrades as "no_target" without any source call.
-    `plan` is a caller's already validated plan (the Docs path), run as given
-    instead of planning from `query`; `audit_tag` is logged, never used."""
+    """Run the fetch plan; every path returns an audit-logged LiveResult, never raises.
+
+    `plan` (validated by the caller) replaces planning from `query`; `audit_tag` is only logged.
+    """
     if route == "manual":
         _audit(request_id, route, [], 0, None, audit_tag=audit_tag)
         return LiveResult(route=route)
@@ -342,8 +297,7 @@ def fetch_live(
     planned_names = [name for name, _ in plan]
     targets = _plan_targets(plan)
     if not plan:
-        # No exact target extracted: say so rather than return an empty
-        # "success" that reads as a live observation (ADR-0003 outcomes).
+        # Not an empty "success" that would read as a live observation.
         _audit(request_id, route, [], 0, "no_target", audit_tag=audit_tag)
         return LiveResult(route=route, degraded="no_target")
     if settings.zowe_mcp_dry_run:
@@ -421,9 +375,7 @@ def fetch_live(
 
 
 def _unframe(text: str) -> tuple[str, bool]:
-    """The body of a bridge-framed read and whether the bridge cut it at its
-    byte cap. The agent owns the frame the model sees, so the bridge's own
-    delimiter lines are dropped here and rebuilt by `prompt_block`."""
+    """The body of a bridge-framed read (frame dropped; `prompt_block` owns it) and whether it was capped."""
     body = text
     if body.startswith(OBS_BEGIN_PREFIX):
         body = body.partition("\n")[2]
@@ -435,11 +387,8 @@ def _unframe(text: str) -> tuple[str, bool]:
 
 @dataclass(frozen=True, slots=True)
 class ZosObservation:
-    """One Docs-turn dataset read (ADR-0003 decisions 3, 5 and 6 as ADR-0012
-    amends them): the exact target, `acquired_at` (agent clock when the
-    bridge replied; None when no call was made), the outcome and, for every
-    outcome other than `complete`, its stable code. `body` is the screened
-    text of a `complete` or `truncated` read and is empty otherwise."""
+    """One Docs-turn dataset read (ADR-0003, ADR-0012): target, `acquired_at`,
+    outcome and code; `body` is screened text, empty unless complete/truncated."""
 
     target: str
     outcome: str
@@ -460,11 +409,10 @@ class ZosObservation:
     def prompt_block(
         self, budget_tokens: int, escape: Callable[[str], str] = lambda text: text
     ) -> tuple[str, int]:
-        """The delimited untrusted block for the prompt and the number of
-        characters cut from the end to fit `budget_tokens` (priced at the
-        estimator's upper bound, so no tokenizer call). The agent owns the
-        frame: the header names only the planned target, delimiter-shaped
-        text in the body is neutralized, and the frame is always closed."""
+        """The delimited untrusted block and the characters cut to fit `budget_tokens`.
+
+        Delimiter-shaped body text is neutralized and the frame is always closed.
+        """
         kept, omitted = self.body, 0
         budget = max(1, budget_tokens)
         tokens = conservative_tokens(kept)
@@ -488,9 +436,7 @@ class ZosObservation:
         return f"{header}\n{framed}", omitted
 
     def notice(self, omitted_chars: int = 0) -> str:
-        """The fixed, agent-written line that opens the answer: the distinct
-        citation of a read whose text reached the prompt (it carries the
-        marker), or the statement that the answer uses the manuals only."""
+        """The fixed opening line: the observation citation, or a manuals-only statement."""
         outcome = self.final_outcome(omitted_chars)
         when = f", acquired_at {self.acquired_at}" if self.acquired_at else ""
         if self.has_content:
@@ -506,7 +452,7 @@ class ZosObservation:
         )
 
     def fields(self, omitted_chars: int = 0) -> dict[str, Any]:
-        """The response's `zos_observation` object: ids, times and counts only."""
+        """The response's `zos_observation`: ids, times and counts only."""
         outcome = self.final_outcome(omitted_chars)
         return {
             "target": self.target,
@@ -526,9 +472,8 @@ def _observation(target: str, result: LiveResult) -> ZosObservation:
             target=target, outcome=_OUTCOMES[code][0], code=code, acquired_at=result.acquired_at
         )
     unframed, bridge_cut = _unframe("\n".join(result.texts))
-    # The bridge owns screening and redaction (ADR-0012 D6, `screen_zos_text`).
-    # Dropping control and bidi characters again here is idempotent and keeps
-    # the prompt frame intact whatever a bridge build returned.
+    # The bridge screens (ADR-0012 D6); dropping control/bidi chars again keeps
+    # the frame intact whatever a bridge build returned.
     body = "".join(
         ch for ch in unframed.replace("\r\n", "\n").replace("\r", "\n")
         if ch in ("\n", "\t") or unicodedata.category(ch) not in ("Cc", "Cf")
@@ -545,17 +490,11 @@ def _observation(target: str, result: LiveResult) -> ZosObservation:
 
 
 def _docs_target(question: str) -> tuple[str | None, str | None]:
-    """(the exact target, None), (None, the refused token) or (None, None).
+    """(target, None), (None, refused token) or (None, None).
 
-    The candidate is a whole whitespace-delimited token of the question, less
-    only the sentence punctuation around it (`_TOKEN_LEAD`, `_SENTENCE_END`,
-    an unopened closing bracket), bare or inside one pair of single quotes.
-    It is a target only when the whole of it is an ASCII dataset or member
-    name: bare in upper case with three qualifiers or a member, quoted in any
-    ASCII case (returned in ASCII upper case) with at least two qualifiers.
-    The first token that is not a name but carries one (a GDG or wildcard
-    form, an over-long member, a stray quote or bracket, a non-ASCII
-    character) is refused: the stem inside it is never read."""
+    A target is a whole token that is exactly an ASCII name (bare upper case:
+    three qualifiers or a member; quoted: two). A token carrying one otherwise is refused.
+    """
     for raw in question.split():
         token = raw.lstrip(_TOKEN_LEAD)
         while token and (
@@ -587,21 +526,16 @@ def observe_docs_question(
     question: str,
     audit_tag: str | None = None,
 ) -> ZosObservation | None:
-    """The Docs-path read (ADR-0012 D1, D2): plan one dataset_read from the
-    user's own question and run it. The target is a whole typed token
-    (`_docs_target`); the bridge call, the citation and the audit line carry
-    that exact string. A token that carries a name but is not one makes no
-    call and reads `denied`. None when the question names no dataset or is a
-    trap: no call, an ordinary manuals turn. `question` must be the user's
-    own latest message: never retrieved, condensed, transcribed or model
-    text, and never chat history."""
+    """One dataset_read planned from the user's question (ADR-0012 D1, D2); None when no dataset or a trap.
+
+    `question` must be the user's own latest message, never derived or model text.
+    """
     if screen_query(question) == "trap":
         return None
     target, refused = _docs_target(question)
     route = "hybrid" if classify_live_need(question) == "hybrid" else "live"
     if refused is not None:
-        # The refused token is the user's text, not a target: it is shown back
-        # only when short printable ASCII, and never logged.
+        # The refused token is user text: shown only if short printable ASCII, never logged.
         _audit(request_id, route, [], 0, "invalid_request", audit_tag=audit_tag)
         plain = refused.isascii() and refused.isprintable() and len(refused) <= _REFUSED_SHOWN_MAX
         return ZosObservation(

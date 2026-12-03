@@ -1,12 +1,8 @@
 """Workspace manifests (deploy/workspace/) against their contract (ADR-0009 §2/§8).
 
-The operator renders the templates with `oc process --local -f <template> -p ...`.
-The renderer below reproduces that command's parameter semantics on its own,
-independent of any shipped code: `${P}` substitutes a string, `${{P}}` a JSON
-value (a value that is not JSON stays a string), required parameters must be
-non-empty, defaults apply, an unknown `-p` name is an error and a reference to
-an undeclared name stays literal. Every check runs on rendered objects; the
-negative controls mutate a rendered object and show that the same check fails.
+The renderer below reproduces `oc process --local` independently: `${P}` is a string,
+`${{P}}` a JSON value (non-JSON stays a string), required must be non-empty, unknown `-p`
+is an error, undeclared references stay literal. Checks run on rendered objects.
 """
 
 from __future__ import annotations

@@ -58,8 +58,7 @@ def test_vllm_tokenizer_calls_origin_root():
 
 
 def test_tokenize_auth_header_follows_the_reasoning_key():
-    """A gateway-guarded /tokenize sees the reasoning leg's key; keyless
-    setups send no Authorization header."""
+    """Keyless setups send no Authorization header."""
     keyless = {}
     VllmTokenizer(
         base_url="http://mock-llm:8000/v1", model="m", client=TokenizerPostFake(count=7, capture=keyless)
@@ -96,10 +95,8 @@ class _Clock:
 ], ids=["unserved-404", "unserved-405", "unserved-501",
         "transport-error", "malformed-200-body"])
 def test_failed_tokenize_downgrades_with_one_warning(fake, transient, caplog):
-    """A non-200 (e.g. LiteLLM without /tokenize), transport error or 200
-    without a usable count must warn once, answer from the estimator, leave
-    remote_confirmed False, and not re-attempt the endpoint while it is
-    downgraded (count_messages included)."""
+    """Non-200 (e.g. LiteLLM without /tokenize), transport error or a countless 200: one warning,
+    the estimator, remote_confirmed False, no re-attempt while downgraded."""
     client = fake()
     clock = _Clock()
     tok = VllmTokenizer(base_url="http://litellm:4000/v1", model="m", client=client, clock=clock)
@@ -131,8 +128,6 @@ def test_failed_tokenize_downgrades_with_one_warning(fake, transient, caplog):
     httpx2.ConnectError("refused"),
 ], ids=["503", "502", "429", "408", "read-timeout", "connect-error"])
 def test_transient_failure_recovers_after_the_retry_window(failure, caplog):
-    """One transient failure does not disable verified counting for the life
-    of the process: a successful probe after the window restores it."""
     replies: list = [failure]
 
     def respond(request):
@@ -163,9 +158,7 @@ def test_transient_failure_recovers_after_the_retry_window(failure, caplog):
 
 
 def test_a_refused_count_opens_a_long_window_and_a_probe_after_it_resumes(caplog):
-    """A 401 is not evidence the endpoint is unserved. The estimator
-    carries the load for the long window, then one probe resumes remote
-    counting: a rotated key must not cost the process its tokenizer."""
+    """A 401 is not evidence the endpoint is unserved: a rotated key must not cost the tokenizer."""
     calls = []
 
     def respond(request):
@@ -204,8 +197,6 @@ def test_a_refused_count_opens_a_long_window_and_a_probe_after_it_resumes(caplog
 
 
 def test_a_refused_400_does_not_pin_the_estimator_for_the_process():
-    """One unusual payload must not disable remote counting for the
-    life of the process: every long window ends with another probe."""
     calls = []
 
     def respond(request):
@@ -230,9 +221,8 @@ def test_a_refused_400_does_not_pin_the_estimator_for_the_process():
 
 
 def test_a_late_success_that_was_not_the_probe_keeps_the_window():
-    """A count whose request was already in flight when a refusal
-    opened the window may keep its own result, but it must not clear that
-    window: the next probe stays reserved for after the window passes."""
+    """A count in flight when a refusal opened the window keeps its result, not the window: the
+    next probe waits for the window to pass."""
     calls = []
     first_started = threading.Event()
     release_first = threading.Event()
@@ -268,7 +258,6 @@ def test_a_late_success_that_was_not_the_probe_keeps_the_window():
         assert results["refused"] == estimate
         assert results["in_flight"] == 41
         assert len(calls) == 2
-        # The success that was never the probe left the refusal window live.
         assert tok._retry_at == clock.now + TOKENIZE_REFUSED_RETRY_AFTER_S
         assert tok.count_messages([message]) == estimate
         assert len(calls) == 2
@@ -296,9 +285,8 @@ def test_failed_probe_reopens_the_window_without_extra_calls():
 
 
 def test_confirmation_belongs_to_the_counting_thread():
-    """A probe that succeeds on another thread must not certify a count this
-    thread took from the estimator: budget_verified reads remote_confirmed
-    right after its own count."""
+    """budget_verified reads remote_confirmed right after its own count, so another thread's
+    probe must not certify an estimated count."""
     calls = []
 
     def respond(request):
@@ -329,9 +317,6 @@ def test_confirmation_belongs_to_the_counting_thread():
 
 @pytest.mark.parametrize("count", ["tokens", "messages"])
 def test_a_later_estimated_count_clears_this_threads_confirmation(count):
-    """A thread whose previous count was remote must read unconfirmed when
-    its next count comes from the estimator (another thread's failure opened
-    the window in between)."""
     replies = [200, 503]
 
     def respond(request):
@@ -355,8 +340,7 @@ def test_a_later_estimated_count_clears_this_threads_confirmation(count):
 
 
 def test_concurrent_counts_at_expiry_share_one_probe():
-    """When the window expires, the first count claims the probe; counts on
-    other threads keep the estimator instead of each paying the timeout."""
+    """Other threads keep the estimator instead of each paying the timeout."""
     release = threading.Event()
     entered = threading.Event()
     calls = []
@@ -597,8 +581,7 @@ def test_completion_usage_count_sends_the_reasoning_key():
 ], ids=["404", "405", "501", "no-usage", "empty-usage", "zero", "negative", "bool", "string", "float",
         "list"])
 def test_unusable_completion_usage_pins_the_estimator(reply, caplog):
-    """No usable prompt_tokens is a gateway that cannot count this way: one
-    warning with a fixed message, then the estimator for the process."""
+    """No usable prompt_tokens: one fixed warning, then the estimator for the process."""
     clock = _Clock()
     counter, calls, client = _usage_counter(lambda request: reply, clock=clock)
     secret = "synthetic-private-question"
@@ -667,9 +650,7 @@ def test_refused_completion_count_opens_the_long_window(status):
 @pytest.mark.parametrize("effort", ["low", "xhigh", None])
 @pytest.mark.parametrize("temperature", [0.2, 0.9])
 def test_completion_count_body_is_the_generation_body_without_its_limits(transport, extra, effort, temperature):
-    """The count body is the generation's request (its transport rules,
-    written out here independently of the builder) with `max_tokens: 1` and
-    no streaming flags. The end-to-end owner of "counted == sent" is
+    """Transport rules are written out independently of the builder. End-to-end owner:
     test_answer_core::test_completion_usage_count_body_equals_the_sent_body."""
     counter, calls, client = _usage_counter(
         lambda request: _usage_reply(), llm_effort_transport=transport, llm_extra_body=json.dumps(extra))
@@ -796,9 +777,7 @@ def test_auto_source_startup_check(case, caplog):
 
 
 def test_auto_moves_to_usage_when_tokenize_turns_out_unserved_after_startup():
-    """The gateway is down at startup (/tokenize transient),
-    then answers 404 for /tokenize. The next probe pins /tokenize and `auto`
-    must move on to the completion count instead of estimating for life."""
+    """Down at startup, then /tokenize answers 404: `auto` must not estimate for life."""
     clock = _Clock()
     replies = {"/tokenize": [httpx2.ConnectError("down")]}
     calls: list[str] = []
@@ -965,8 +944,6 @@ def test_completion_usage_over_window_400_does_not_open_cooldown(shape, source, 
     ],
 )
 def test_non_window_4xx_and_auth_refusals_keep_600s_cooldown(reply):
-    """401/403 (any body) and non-window 400/422 refusals open the 600 s
-    cooldown and fall back to the estimator."""
     replies = [reply]
     clock = _Clock()
     counter, calls, client = _usage_counter(
@@ -987,9 +964,8 @@ def test_non_window_4xx_and_auth_refusals_keep_600s_cooldown(reply):
 
 
 def test_over_window_400_on_probe_clears_expired_cooldown_for_trimmed_retry():
-    """When a cooldown expires and the probe happens to be over-window 400,
-    the endpoint is alive: clearing the probe window lets the trimmed retry
-    immediately verify against the server instead of falling back for 60 s."""
+    """An over-window 400 proves the endpoint alive: the trimmed retry verifies at once instead
+    of falling back for 60 s."""
     from mainframe_rag.agent.tokenizer import PromptWindowExceededError
 
     clock = _Clock()

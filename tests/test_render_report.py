@@ -171,9 +171,7 @@ def test_compare_bench_throughput_collapse_is_a_regression_but_a_modest_drop_is_
 
 
 def test_compare_eval_mixed_directional_change_regression(tmp_path: Path):
-    """Mixed directional change (e.g. improved recall@5 but reduced MRR) must NOT
-    be masked as improved; regression gate must catch query-level degradation even
-    when aggregate report metrics improve or stay flat."""
+    # Query-level degradation must fail even when aggregate metrics improve or stay flat.
     base = _eval_report()
     cur = _eval_report()
 
@@ -185,7 +183,6 @@ def test_compare_eval_mixed_directional_change_regression(tmp_path: Path):
     # Query 0 improves recall@5 but regresses MRR.
     cur["rows"][0]["recall@5"] = 1.0
     cur["rows"][0]["mrr"] = 0.2
-    # Keep aggregate metrics equal or improved (recall@5 improved, mrr equal)
     cur["recall@5"] = 1.0
     cur["mrr"] = 0.75
 
@@ -268,12 +265,8 @@ def test_module_tasks_execute_checkout_with_foreign_editable(report_workspace, o
     (environment / "bin/python").unlink()
     venv.EnvBuilder(with_pip=False).create(environment)
     site = Path(sysconfig.get_path("purelib", vars={"base": str(environment), "platbase": str(environment)}))
-    # Supported interpreters are the pinned uv CPython and a dev:setup venv
-    # built from the host's /usr/bin/python3. Debian-family CPythons ship
-    # /usr/lib/pythonX/sitecustomize.py, which shadows a foreign editable's
-    # sitecustomize reached through sys.path; the uv interpreter has none.
-    # Register the trace from the editable .pth that site always executes,
-    # and keep sitecustomize as the second route where nothing shadows it.
+    # Debian-family CPythons ship a sitecustomize.py that shadows a foreign editable's, so the
+    # trace registers from the editable .pth that site always executes; sitecustomize is backup.
     trace_hook = '''
 import atexit, json, os, sys
 from pathlib import Path
@@ -402,7 +395,6 @@ def test_report_bundle_defaults_require_explicit_opt_in(tmp_path, monkeypatch, c
     base.parent.mkdir()
     base.write_text(json.dumps(baseline))
     output = bundle / f"{family}-report.html"
-    # Explicit CLI: the baseline is optional and HTML goes to stdout.
     assert main([family, "--report", str(report), "--format", "html"]) == 0
     assert "<!DOCTYPE html>" in capsys.readouterr().out
     assert not output.exists()

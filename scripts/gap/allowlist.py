@@ -1,26 +1,10 @@
 #!/usr/bin/env python3
-"""Gap release path allow-list and classifier (ADR-0009 §5).
+"""Gap release path allow-list and classifier (ADR-0009 §5; docs/runbooks/gap-release.md).
 
-Every gap release is judged on its cumulative delta against its base upstream
-release (`git diff --no-renames --name-only <gap_base> <tagged_sha>`). Every
-changed path must match the allow-list; anything else is refused. A path is on
-the list only when it feeds no image build step and no member copied from the
-base bundle.
-
-Patterns are root-anchored (`/path`) like GitLab CODEOWNERS so static signing
-closure scanners know they are match patterns, never files opened from the
-checkout.
-
-Verdicts per path:
-  - ``allowed-no-layer``: safe for gap release and does not enter the app
-    images' ``src/`` or ``scripts/`` layers (packed from the checkout or the base).
-  - ``requires-layer-replacement``: an allowed change to ``src/**`` or non-ignored
-    ``scripts/**``; pack replaces the app images' tree layers with ones rebuilt
-    from the tagged commit (``image_layers.py``).
-  - ``refused``: feeds an image build step, a member copied from the base, or
-    is not shown to be safe for gap release; goes upstream instead.
-
-Standard library only (runs under ``python3 -I``).
+Verdicts for each path of `git diff --no-renames --name-only <gap_base> <tagged_sha>`:
+allowed-no-layer, requires-layer-replacement (src/** or non-ignored scripts/**; see image_layers.py),
+or refused. Patterns are root-anchored like CODEOWNERS so signing-closure scanners never open them
+as files. Standard library only (runs under ``python3 -I``).
 """
 from __future__ import annotations
 
@@ -52,7 +36,6 @@ ALLOWED_TOP_LEVEL_FILES: frozenset[str] = frozenset({
     "/airgap.env.example",
 })
 
-# Whole top-level directories allowed without image layer impact.
 ALLOWED_NO_LAYER_DIRS: frozenset[str] = frozenset({
     "/.claude",
     "/.gitlab",
@@ -70,12 +53,9 @@ ALLOWED_NO_LAYER_SUBTREES: tuple[str, ...] = (
     "/charts/mainframe-rag/",
 )
 
-# Refused inside the allowed chart subtree (fail-closed): a nested/vendored
-# subchart or lock file brings third-party chart code, with its own image
-# references, into the deployed chart with no licence or provenance record.
-# The allow-list sees paths only, so a
-# `dependencies:` edit in Chart.yaml is not visible here; without a
-# charts/ member or Chart.lock it cannot render offline.
+# Refused inside the allowed chart subtree: a nested subchart or Chart.lock brings third-party chart
+# code and image references with no licence or provenance record (a Chart.yaml `dependencies:` edit
+# is not visible here, but cannot render offline without one).
 CHART_SUBTREE_EXCLUSIONS: tuple[tuple[str, str], ...] = (
     ("/charts/mainframe-rag/charts", "nested or vendored subchart enters the deployed chart without licence or provenance record"),
     ("/charts/mainframe-rag/Chart.lock", "pins vendored chart dependencies"),
@@ -97,10 +77,8 @@ AGENTS_EXCLUSIONS: tuple[tuple[str, str], ...] = (
 # (COPY src/ /app/src/ and COPY scripts/ /app/scripts/).
 LAYER_DIRS: frozenset[str] = frozenset({"/src", "/scripts"})
 
-# Exclusions inside /src/** that MUST be refused: the vendored third-party
-# assets are licence-tracked (licenses/inventory.json); their licence record
-# and THIRD-PARTY-NOTICES.txt are copied from the base, so a changed asset would
-# ship without its licence check (runbook prerequisite of layer replacement).
+# Refused inside /src/**: vendored assets are licence-tracked (licenses/inventory.json) and their
+# licence records are copied from the base, so a changed asset would ship without its licence check.
 SRC_EXCLUSIONS: tuple[tuple[str, str], ...] = (
     ("/src/mainframe_rag/webui/static/vendor/*", "vendored third-party asset: its licence record and notices are copied from the base"),
 )
@@ -124,10 +102,8 @@ DOCKERIGNORED_SCRIPT_PREFIXES: tuple[str, ...] = (
     "/scripts/gateway/",
 )
 
-# Every tracked top-level entry that is refused (or partially refused, like
-# /charts), with its documented reason. Upstream tests assert every tracked
-# top-level entry in the repository is explicitly decided here or in the
-# allowed sets.
+# Every refused (or partly refused, like /charts) top-level entry with its reason; tests require
+# every tracked top-level entry to be decided here or in the allowed sets.
 REFUSED_TOP_LEVEL: dict[str, str] = {
     "/.dockerignore": "Containerfile build context filter affects image layers",
     "/.gitattributes": "repository git metadata not shown safe for gap releases",

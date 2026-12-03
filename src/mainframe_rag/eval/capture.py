@@ -1,22 +1,8 @@
 """What the agent packed and retrieved for one answer, kept on the eval row.
 
-The answer contract already carries the packed excerpts (`supplied_evidence`,
-`evidence_omitted`; docs/agent.md) and, on the streamed routes, the final
-retrieval hits. The graded eval needs them per row to say where an expected
-fact was lost: not retrieved, not packed, trimmed, or packed but unused.
-
-Rows keep a text-free projection: doc id, physical pages (1-based, the
-`pdf_page_start` convention), the printed page label, the character range and
-trim flags, scores, a sha256 of each excerpt's text, and whether the answer
-cited each excerpt (`cited`). Headings, titles,
-citation strings and hit text are manual-derived and are never copied. The
-excerpt text itself is kept only on request (`--keep-evidence-text`), in the
-private report, for a later grounding check; the text-free export copies none
-of these fields (`answers.export_row` is an allow-list).
-
-Absent fields (an older agent, the buffered `/v1/answer` body, which has no
-hits) and malformed ones are unknown (None), never an empty list: the capture
-is observational and never changes a verdict."""
+Rows keep a text-free projection (ids, 1-based pages, ranges, scores, text sha256);
+excerpt text only with `--keep-evidence-text`. Absent or malformed fields are None,
+never an empty list: the capture is observational and never changes a verdict."""
 
 from __future__ import annotations
 
@@ -44,22 +30,16 @@ def _number(value: Any) -> bool:
 
 @dataclass(frozen=True)
 class RowCitations:
-    """The row's citations as the judge read them: the validated citation
-    lines, whether they were inferred from bracket indices, and those
-    indices."""
+    """The row's citations as the judge read them."""
 
     lines: list[str]
     inferred: bool
     indices: list[int]
 
     def cites(self, item: dict[str, Any]) -> bool | None:
-        """Whether the answer cited this packed excerpt. A validated citation
-        names a citation line, and the agent and the Open WebUI Pipe map it
-        to every excerpt carrying that line, so excerpts sharing a line (`duplicate_citation`) are cited together.
-        Inferred citations count by prompt index (`inferred_indices`), but the
-        agent records an index only when its line is not listed yet, so an
-        excerpt whose line is listed under another index is unknown. None
-        (unknown) also for an excerpt without a citation line."""
+        """Whether the answer cited this excerpt; excerpts sharing a citation line are
+        cited together. None when unknown: no citation line, or an inferred index
+        the agent did not record because the line was already listed."""
         if self.inferred and item["index"] in self.indices:
             return True
         citation = item.get("citation")
@@ -94,8 +74,7 @@ def _excerpt_meta(item: Any, citations: RowCitations | None = None) -> dict[str,
 
 
 def _hit_meta(item: Any) -> dict[str, Any] | None:
-    """One retrieval hit; its 0-based page span (`SearchHit.page_start`)
-    becomes the 1-based supplied-evidence convention."""
+    """One retrieval hit, its 0-based page span converted to 1-based."""
     if not isinstance(item, dict):
         return None
     chunk_id, doc_id, chunk_type, label = (
@@ -125,11 +104,9 @@ def _all_or_none(items: Any, project: Any) -> list[dict[str, Any]] | None:
 
 def evidence_capture(data: dict[str, Any], keep_text: bool = False,
                      citations: RowCitations | None = None) -> dict[str, Any]:
-    """Row fields from one answer object (the JSON body, the SSE `final`,
-    or the chat finish chunk): `supplied_evidence_meta`, `evidence_omitted`,
-    `final_hits`, and with `keep_text` also `supplied_evidence_text`.
-    `citations` is the judge's own read of the row's citations; without it
-    every excerpt's `cited` is None (unknown)."""
+    """Row capture fields from one answer object (JSON body, SSE `final` or chat
+    finish chunk); `supplied_evidence_text` only with `keep_text`. Without
+    `citations` every excerpt's `cited` is None."""
     supplied = data.get("supplied_evidence")
     meta = _all_or_none(supplied, partial(_excerpt_meta, citations=citations))
     omitted = data.get("evidence_omitted")

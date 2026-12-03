@@ -1,7 +1,5 @@
-"""Hermetic tests for scripts/capture_pool.py, with the shared Qdrant/embedder fakes.
-
-Rows emitted by ``record_to_rows`` must carry the exact shapes ``replay_pool``
-requires (ranked id lists, chunk table, optional finite CE).
+"""Hermetic tests for scripts/capture_pool.py with the shared Qdrant/embedder fakes;
+``record_to_rows`` rows must carry the exact shapes ``replay_pool`` requires.
 """
 
 import json
@@ -438,9 +436,8 @@ def test_capture_explicit_cli_and_empty_inputs(capture_workspace):
 
 
 def test_capture_retry_records_the_pool_search_prefetches():
-    """An empty exact code lookup retries under a scope-keeping filter that
-    still excludes a known-wrong sibling; capture records that pool, never an
-    unfiltered one."""
+    """An empty exact code lookup retries under a scope-keeping filter; capture records that
+    pool, never an unfiltered one."""
     from types import SimpleNamespace
 
     from qdrant_client.local.payload_filters import check_filter
@@ -474,9 +471,8 @@ def test_capture_retry_records_the_pool_search_prefetches():
 
 
 def test_current_behaviour_capture_truncates_previous_pool_on_open(in_process_capture, tmp_path, monkeypatch):
-    """Pins current behaviour: the output is opened in "w" mode before any
-    query runs, so a run that fails on its first query has already destroyed
-    the previous pool."""
+    """Pins current behaviour: --out opens in "w" mode before any query, so a run failing on
+    its first query has already destroyed the previous pool."""
     from scripts import capture_pool
 
     _, golden = in_process_capture
@@ -493,9 +489,7 @@ def test_current_behaviour_capture_truncates_previous_pool_on_open(in_process_ca
     def fail_first_query(client, embedder, collection, query, *args, **kwargs):
         if query != "first question":
             return real(client, embedder, collection, query, *args, **kwargs)
-        # Sample the file while this query is still in flight: a capture that
-        # opens --out only after the loop (or renames a side file over it)
-        # still holds the previous pool at this point.
+        # Mid-query: a capture opening --out after the loop (or renaming over it) keeps the old pool.
         pool_during_first_query.append(out.read_text(encoding="utf-8"))
         raise RuntimeError("capture leg blew up on the first query")
 

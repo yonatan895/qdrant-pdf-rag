@@ -1,27 +1,8 @@
-"""Replica-placement evaluation for the HA acceptance command.
+"""Read-only replica-placement evaluation for the HA acceptance command.
 
-Read-only judgement over actual cluster observations: configured
-shard/replication/write-consistency policy, per-shard authoritative active
-copies on reachable peers, transfers/recovery states, and cluster
-membership. Pure evaluation (no I/O) except `resolve_alias_binding`, which
-captures the configured alias -> physical generation binding together with
-the physical corpus collection and its paired control collection through the
-existing naming owner.
-
-Authoritative placement observations come only from direct peer endpoints
-(`--peer-url`), each of which is bound to the member set the cluster reports
-about itself. The entry endpoint (`QDRANT_URL`, possibly a load-balanced
-Service) is used for inventory/alias/binding checks, never as a peer
-identity: a Service that alternates backends must not become an extra
-replica or combine changing identities. Replicas named outside the accepted
-membership are refused, never counted.
-
-The production policy (owner decision) is 3 Qdrant peers, 6 logical shards,
-replication factor 3, write consistency 2, applied to corpus and completion
-collections. `1/1/1` is the explicit non-HA single-node profile and never
-production qualification. Unknown live metadata is unverifiable — never
-green. Nothing here mutates; moving replicas is a separate migration.
-"""
+Placement is judged only from direct `--peer-url` endpoints bound to the cluster's own
+membership; the entry endpoint (maybe a load-balanced Service) never counts as a peer.
+Unknown live metadata is unverifiable, never green. Policy: docs/deploy.md#collection-policy."""
 
 from __future__ import annotations
 
@@ -40,14 +21,12 @@ POLICY_KEYS = (
     "QDRANT_WRITE_CONSISTENCY_FACTOR",
 )
 
-# Owner decision for the air-gapped production topology and the explicit
-# single-node profile (both checked in: scripts/airgap/collection-policy.env
-# and the explicit rehearsal profiles in .github/workflows/e2e.yml).
+# Owner decision; mirrored in scripts/airgap/collection-policy.env and .github/workflows/e2e.yml.
 PRODUCTION_POLICY = (6, 3, 2)
 SINGLE_NODE_POLICY = (1, 1, 1)
 PRODUCTION_PEERS = 3
 
-# Outcomes, worst first for aggregation.
+# Worst last: aggregation takes the max.
 _STATE_RANK = {
     "healthy": 0,
     "degraded": 1,
@@ -56,10 +35,8 @@ _STATE_RANK = {
     "unverifiable": 4,
 }
 
-# Replica states that are not serving reads. Anything but ACTIVE is a reason
-# to refuse a healthy verdict with a precise cause: a transfer in progress, a
-# stale/dead copy, or a deliberately non-serving topology (ActiveRead serves
-# reads but not writes, so it cannot stand in for an active copy).
+# Qdrant replica states other than ACTIVE; ActiveRead serves reads but not writes,
+# so it cannot stand in for an active copy.
 _NON_SERVING_DETAIL = {
     "INITIALIZING": "initializing",
     "RECOVERY": "recovering",
@@ -141,14 +118,9 @@ def _parse_policy(values: tuple[int | None, int | None, int | None]) -> Placemen
 def selected_policy(
     settings: Settings, *, production: bool, single_node: bool
 ) -> PlacementPolicy | None:
-    """Resolve the operator's explicit claim.
-
-    `--production` pins the owner decision 6/3/2 and refuses anything else.
-    `--expect-single-node` declares the explicit 1/1/1 non-HA profile; live
-    configured values must still match it. With neither flag, only a complete
-    explicit tuple establishes a claim; no tuple means no claim (the caller
-    refuses rather than assuming the live configuration is the claim).
-    """
+    """Resolve the operator's explicit claim: 6/3/2 for `production`, 1/1/1 for
+    `single_node`, else a complete tuple or None (no claim; never the live config).
+    Raises PolicyClaimError on a contradictory, incomplete or mismatched claim."""
     if production and single_node:
         raise PolicyClaimError(
             "--production and --expect-single-node are contradictory claims"
@@ -188,9 +160,7 @@ def selected_policy(
 def configured_policy_problems(
     collection: str, params: models.CollectionParams, expected: PlacementPolicy
 ) -> tuple[str, ...]:
-    """Configured S/RF/W must match the expected tuple exactly. Unknown
-    (unreadable/None) live values are unverifiable, never green; a mismatch
-    names the migration requirement instead of suggesting a downgrade."""
+    """Problems where configured S/RF/W differ from `expected` or are unreadable."""
     problems: list[str] = []
     for attr, want in (
         ("shard_number", expected.shard_number),
@@ -219,12 +189,8 @@ def _replica_state_name(state: object) -> str:
 
 @dataclass(frozen=True)
 class CollectionObservation:
-    """One peer endpoint's authoritative view of one collection.
-
-    `local_shards` is what this peer says about its own copies; only these
-    count as observed copies. `remote_shards` is other peers' topology as
-    this peer remembers it (informational; never counted).
-    """
+    """One peer endpoint's view of one collection. Only `local_shards` count as
+    copies; `remote_shards` is this peer's memory of others, cross-checked only."""
 
     collection: str
     endpoint: str
@@ -269,14 +235,8 @@ class ClusterVerdict:
 
 @dataclass(frozen=True)
 class PeerClusterView:
-    """One authoritative direct peer endpoint's own control-plane view.
-
-    `reachable` means the endpoint answered a read. A reachable endpoint whose
-    own membership/consensus is missing or empty is unverifiable, never a
-    supported lost member: only an endpoint that failed every read can
-    positively establish a single-peer loss. Membership is what the endpoint
-    reports about the whole cluster, not about itself alone.
-    """
+    """One direct peer endpoint's control-plane view. `reachable`: it answered a read;
+    only an endpoint that failed every read can establish a single-peer loss."""
 
     endpoint: str
     reachable: bool
@@ -288,11 +248,8 @@ class PeerClusterView:
 
 @dataclass(frozen=True)
 class AliasBinding:
-    """The configured alias and the physical generation it resolved to when
-    the inventory was captured. `target is None` means no alias exists and
-    the configured name is the physical collection itself (in-place layout);
-    such a verification covers that physical pair, not a current-alias
-    certification."""
+    """The alias and the generation it resolved to at inventory capture. `target is
+    None`: the configured name is the physical collection (no alias certification)."""
 
     alias: str
     target: str | None
@@ -313,18 +270,9 @@ def evaluate_collection_placement(
     *,
     accepted_peers: tuple[int, ...],
 ) -> CollectionVerdict:
-    """Judge actual placement from authoritative local-shard reports.
-
-    Every shard needs `expected.replication_factor` ACTIVE copies on distinct
-    peers. Deduplication is by `(collection, shard_id, peer_id)` — a replica
-    reported by several peers is still one copy, and a remote report is not an
-    observation of that copy's state. Only peer ids inside the cluster's own
-    reported member set count: an endpoint or remote reference outside
-    `accepted_peers` is a foreign topology and makes the verdict
-    unverifiable. Local shards outside the declared shard set are refused
-    rather than silently ignored. A pending, stale, or under-replicated state
-    is never healthy; an unknown shard count is unverifiable.
-    """
+    """Judge placement from local-shard reports: each shard needs RF ACTIVE copies on
+    distinct peers in `accepted_peers`; anything foreign, unknown or contradictory
+    is unverifiable, never healthy."""
     if expected.shard_number < 1:
         raise ValueError(f"shard_number must be >= 1, got {expected.shard_number}")
     if not accepted_peers:
@@ -421,10 +369,8 @@ def evaluate_collection_placement(
         for shard_id, state in view.local_shards:
             local.setdefault(shard_id, {})[view.peer_id] = state
         transfers.extend(view.transfers)
-    # Cross-check remote reports against the peers' own reports: a copy one
-    # peer believes is on another reachable peer, but that peer's own report
-    # omits or contradicts, is an incomplete/contradictory observation —
-    # never a copy and never healthy.
+    # A remote report that a reachable peer's own report omits or contradicts is
+    # incomplete evidence, never a copy.
     reached = {view.peer_id for view in present if view.peer_id is not None}
     for view in present:
         for shard_id, peer_id, state in view.remote_shards:
@@ -619,16 +565,9 @@ def evaluate_cluster(
     expected_peers: int,
     views: Iterable[PeerClusterView],
 ) -> ClusterVerdict:
-    """Cluster membership bound to the observed endpoint identities.
-
-    Every expected peer must be provided as its own direct endpoint; each one
-    must report its own peer id, the same cluster membership, and a working
-    consensus thread. Observed identities must be exactly the reported member
-    set. Only a single known member missing with every other check coherent is
-    positively established degraded (the supported one-peer-loss state);
-    missing/contradictory control-plane evidence is unverifiable, never
-    degraded.
-    """
+    """Judge membership from one direct endpoint per expected peer. Only one known
+    member missing with everything else coherent is degraded; other missing or
+    contradictory evidence is unverifiable."""
     if expected_peers < 1:
         raise ValueError(f"expected_peers must be >= 1, got {expected_peers}")
     provided = tuple(views)
@@ -805,8 +744,6 @@ class VerificationReport:
     @property
     def state(self) -> str:
         if self.single_node:
-            # The explicit non-HA profile verifies only when every observed
-            # shard has exactly one ACTIVE copy and nothing is unknown.
             ranks = [_STATE_RANK[self.cluster.state]]
             ranks.extend(_STATE_RANK[verdict.state] for verdict in self.collections)
             if self.configured_problems or self.alias_conflicts:
@@ -886,17 +823,8 @@ def evidence_lines(
 
 
 def resolve_alias_binding(client: QdrantReader, configured: str) -> AliasBinding:
-    """Capture the alias -> physical generation binding together with the
-    durable pair the active generation needs: the resolved physical corpus
-    collection plus its paired control collection (the same pair the serving
-    path reads).
-
-    Read-only. The caller re-reads this binding after observing placement and
-    refuses (or retries) when it moved: resolving the alias and inspecting the
-    collections must be one consistent observation, never a stale generation
-    certified while publication already cut over. `target is None` means the
-    configured name is the physical collection itself.
-    """
+    """Read the alias binding and its corpus/control pair. Callers re-read it after
+    observing placement and refuse if it moved, so a cut-over is never certified stale."""
     target: str | None = None
     for desc in client.get_aliases().aliases:
         if desc.alias_name == configured:
@@ -915,12 +843,8 @@ def observe_collection(
     endpoint: str,
     fetch: Callable[[str], models.CollectionClusterInfo],
 ) -> CollectionObservation:
-    """Call a peer's collection_cluster_info and normalize the payload.
-
-    `fetch` performs the I/O (per-endpoint client) so tests can inject
-    synthetic observations; an exception becomes an unreachable observation
-    with the exact error text, never a false zero-copy report.
-    """
+    """Normalize one peer's collection_cluster_info (`fetch` does the I/O); an
+    exception becomes an unreachable observation, never a false zero-copy report."""
     try:
         info = fetch(collection)
     except Exception as exc:  # noqa: BLE001 - reported, never swallowed

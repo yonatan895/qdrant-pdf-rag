@@ -52,9 +52,8 @@ from tests.helpers_task_artifact import (
     task_archive,
 )
 
-# Stub skopeo: materialize every oci-archive:DEST from the fixture member of
-# the same role (real OCI layouts written by the test); pack reads each
-# archive itself, so it never needs `skopeo inspect`.
+# Stub skopeo: materialize each oci-archive:DEST from the same role's fixture
+# member; pack reads each archive itself, so it never needs `skopeo inspect`.
 STUB_SKOPEO = skopeo_stub("a", materialize=True).replace(
     "printf 'stub-image-tar\\n' > \"$dest\"",
     'n=$(basename "$dest"); case "$n" in app-ingest-*) n=app-ingest.tar ;; app-agent-*) n=app-agent.tar ;; esac\n'
@@ -67,10 +66,7 @@ THIRD_PARTY_MEMBERS = ("qdrant-image", "openobserve-image", "otelcol-image", "oa
 
 def write_pack_images(root, app_files=None) -> dict[str, tuple[str, str]]:
     """Fixture registry images; returns {member stem: (manifest digest, config digest)}.
-
-    App images carry the shipped Python inventory plus a role layer, so every
-    image has its own config digest.
-    """
+    App images add a role layer so every image has its own config digest."""
     images = root / "pack-images"
     images.mkdir(exist_ok=True)
     raws = {stem: oci_archive(images / f"{stem}.tar", f"config-{stem}".encode(), [f"layer-{stem}".encode()],
@@ -83,9 +79,8 @@ def write_pack_images(root, app_files=None) -> dict[str, tuple[str, str]]:
             for stem, raw in raws.items()}
 
 
-# Hermetic tool PATH: every external pack.sh needs, symlinked from the host.
-# skopeo is intentionally absent unless the stub below adds it — CI runners
-# ship a real skopeo in /usr/bin, so relying on its absence there is red.
+# Hermetic tool PATH symlinked from the host. skopeo is absent unless the stub adds
+# it: CI runners ship a real skopeo in /usr/bin.
 TOOLS = (
     "sh",
     "dirname",
@@ -162,8 +157,7 @@ def pack_tree(tmp_path):
     p.chmod(0o755)
 
     write_pack_images(tmp_path)
-    # Throwaway signing key (mirrors the rehearsal flow: pack signs, the
-    # bundle carries the derived pub, verification is self-consistent).
+    # Throwaway signing key: pack signs and the bundle carries the derived pub.
     key = gen_sign_keypair(tmp_path)
     return tmp_path, skopeo_log, head, key
 
@@ -416,14 +410,12 @@ def test_pack_success_builds_verified_tarball(pack_tree):
             "sneakernet-signing.pub", "SHA256SUMS", "SHA256SUMS.sig",
         }
         notices = archive.extractfile("THIRD-PARTY-NOTICES.txt").read().decode()
-    # Signed, readable offline, complete: actual notice texts and the open decisions.
     assert "THIRD-PARTY-NOTICES.txt" in (dist / "SHA256SUMS").read_text()
     assert "Apache License" in notices and "Zero-Clause BSD" in notices and "MIT License" in notices
     assert "Components awaiting owner decision: 0" in notices
     assert "pymupdf==" not in notices.split("COMPONENTS")[0]
-    # The approval line states the packed inventory's own approval state. The fixture rebinds
-    # image pins, so the release approval copied from the repository (current there) is stale
-    # here, exactly as `license_inventory check` judges that tree.
+    # The approval line states the packed inventory's own state: the fixture rebinds image pins,
+    # so the repository's release approval is stale here, as `license_inventory check` judges it.
     from scripts import license_inventory as li
     assert li.run_check(tmp_path, li.load_inventory(tmp_path), None, False)[2] == "stale"
     assert "Owner approval of this inventory: stale\n" in notices
@@ -469,11 +461,8 @@ def assert_reference_docs(tree, head, unpacked):
 
 
 def test_packed_origin_is_signed_and_the_real_guard_accepts_it_with_both_anchors(pack_tree, tmp_path_factory):
-    """The real pack writes exactly one `origin: upstream` line
-    inside the signed MANIFEST, and the exact archive it produced bootstraps
-    and passes the real live-stage guard with both anchors exported (the
-    hermetic proof that the packer and the guard agree). The gap key in the
-    upstream role is refused."""
+    """The real pack writes one signed `origin: upstream` line and its exact archive passes the
+    real live-stage guard with both anchors; the gap key in the upstream role is refused."""
     from tests.helpers_airgap import gap_release_anchor
 
     tmp_path, _skopeo_log, head, key = pack_tree
@@ -513,8 +502,6 @@ def test_packed_origin_is_signed_and_the_real_guard_accepts_it_with_both_anchors
 
 
 def test_pack_bundles_oauth_proxy_once_digest_recorded(pack_tree):
-    """Once the connected host records a digest, the sidecar image joins the
-    bundle, MANIFEST, SBOM and member checksums."""
     tmp_path, skopeo_log, head, _key = pack_tree
     set_oauth_proxy_pin(tmp_path, "sha256:" + "b" * 64)
     # The recorded pin is committed state: the pack tree must be clean.
@@ -599,9 +586,7 @@ fi
 
 
 def test_pack_bundles_openwebui_once_digest_recorded(pack_tree):
-    """ADR-0007: a recorded Open WebUI pin joins the bundle, MANIFEST,
-    SBOM, packing record and member checksums, and the packed archive's own
-    bootstrap accepts the optional member."""
+    """ADR-0007: the packed archive's own bootstrap accepts the optional member."""
     tmp_path, skopeo_log, head, _key = pack_tree
     pin = "sha256:" + "e" * 64
     set_openwebui_pin(tmp_path, pin)
@@ -774,11 +759,8 @@ def test_pack_refuses_unreviewed_license_change_before_any_image_call(pack_tree,
 
 @pytest.mark.parametrize("form", ["py", "pyc"])
 def test_pack_runs_no_stdlib_shadow_a_group_only_change_adds(pack_tree, tmp_path_factory, form):
-    """A group-only change could add a module that shadows the standard library
-    next to a script pack.sh runs with the signing key set (scripts/argparse.py,
-    scripts/airgap/tarfile.py, a sourceless .pyc, a root json.py for the SBOM
-    heredoc). Every host-side python3 runs isolated (-I) and sibling imports
-    append their directory, so the standard library resolves first."""
+    """Planted stdlib shadows (scripts/argparse.py, airgap/tarfile.py, a .pyc, a root json.py)
+    never run while the signing key is set: host-side python3 runs with -I."""
     root = pack_tree[0]
     marker = tmp_path_factory.mktemp("shadow") / "ran.log"
     python = shutil.which("python3", path=str(root / "bin"))
@@ -813,12 +795,8 @@ def _workflow_jobs():
 
 
 def test_signing_secret_and_trusted_flag_only_on_protected_release_path():
-    """No PR-triggerable or non-main path can read the key or claim trust.
-
-    Same-repo PR workflows get repository secrets, so the secret must live in
-    a protected GitHub environment (deployment branches limited to main), and
-    every read and the trusted flag must be gated on the main ref as well.
-    """
+    """Same-repo PR workflows get repository secrets, so the secret lives in a protected
+    environment (main only) and every read and the trusted flag are gated on the main ref."""
     seen = 0
     for wf, name, job in _workflow_jobs():
         steps = job.get("steps") or []
@@ -1008,9 +986,8 @@ def test_reference_docs_builder_refuses_an_unsafe_archive(tmp_path, entries, nee
                                   "del\x7f.go", "new\nline.go"],
                          ids=["ellipsis", "non-ascii", "c1-control", "backslash", "del", "newline"])
 def test_reference_docs_builder_ignores_an_unusual_name_outside_the_kept_subset(tmp_path, name):
-    """The pinned ruff archive holds U+2026 names only in test
-    snapshots it does not keep. The bundle name rule binds what ships, so a discarded
-    member's characters neither refuse the set nor reach the output in any form."""
+    """The pinned ruff archive has U+2026 names only in unkept test snapshots: a discarded
+    member's characters neither refuse the set nor reach the output."""
     entries = [*GOOD_DOC_ENTRIES, tar_file(f"{DOC_ROOT}/crates/snapshots/{name}", b"discarded\n")]
     result, out = _refdocs_build(tmp_path, entries)
     assert result.returncode == 0, result.stderr

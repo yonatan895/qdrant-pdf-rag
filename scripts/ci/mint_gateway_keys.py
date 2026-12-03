@@ -48,9 +48,8 @@ def main():
         key = call('/key/generate', master, {'models': [model]})['key']
         call('/v1/models', key)
         keys[leg + '-api-key'] = key
-    # Shared-gateway lane: one key for both mock models proves the
-    # GATEWAY_API_KEY_SECRET_KEY path live; the per-leg keys above serve the
-    # explicit-URL lanes.
+    # Shared-gateway lane: one key for both mock models proves the GATEWAY_API_KEY_SECRET_KEY
+    # path live; the per-leg keys above serve the explicit-URL lanes.
     shared = call('/key/generate', master, {'models': ['mock-reasoning', 'mock-embed']})['key']
     call('/v1/models', shared)
     keys['api-key'] = shared

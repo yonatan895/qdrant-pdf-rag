@@ -1,13 +1,8 @@
 """Scheduled retention purge for the feedback service (ADR-0005).
 
-The service is the single SQLite writer, so it also schedules the purge: one
-asyncio task started with the app, calling the same `FeedbackStore.purge` as
-`POST /v1/purge`. Only `wal_truncated: true` counts as success;
-`wal_truncated: false` (a concurrent read snapshot kept pre-delete page images
-in the WAL) and an exception (e.g. `database is locked` from a foreign writer)
-are retried on the ladder below. Every attempt re-runs the same idempotent
-delete and checkpoint, so retries and restarts converge. Logs carry counts, the
-boolean and the exception type only; metrics carry bounded outcome labels.
+Only `wal_truncated: true` counts as success; a deferred checkpoint or an
+exception is retried on the ladder below. Attempts are idempotent, so retries
+and restarts converge.
 """
 
 from __future__ import annotations
@@ -29,9 +24,8 @@ log = logging.getLogger("feedback")
 OUTCOMES: Final = ("truncated", "deferred", "error")
 ROW_KINDS: Final = ("answers", "ratings")
 
-# Protected defaults (ADR-0005): a restore or a re-enable purges before data
-# ages further, the daily cadence is `Settings.feedback_purge_interval_s`, and
-# the retry ladder is a code constant so a site cannot configure a tight loop.
+# Protected defaults (ADR-0005): the ladder is a code constant so a site cannot
+# configure a tight loop.
 FIRST_DELAY_S: Final = 30.0
 RETRY_DELAYS_S: Final = (60.0, 300.0, 900.0)
 CATCH_UP_INTERVAL_S: Final = 3600.0
@@ -39,8 +33,7 @@ CATCH_UP_INTERVAL_S: Final = 3600.0
 
 class FeedbackMetrics:
     """The service's own registry: purge outcomes only, no request- or
-    content-derived labels. `prometheus_client` directly (no OTel setup); one
-    process, so the per-process registry is the whole truth."""
+    content-derived labels."""
 
     def __init__(self) -> None:
         self.registry = CollectorRegistry()
@@ -62,8 +55,7 @@ class FeedbackMetrics:
 
 
 class PurgeRunner:
-    """One purge attempt: the single place that classifies, counts and logs a
-    result, shared by the scheduler and `POST /v1/purge`."""
+    """One purge attempt, shared by the scheduler and `POST /v1/purge`."""
 
     def __init__(self, store: FeedbackStore, retention_days: int, metrics: FeedbackMetrics,
                  *, clock: Callable[[], float] = time.time) -> None:
@@ -73,8 +65,8 @@ class PurgeRunner:
         self._clock = clock
 
     def run(self) -> tuple[str, dict[str, int | bool]]:
-        """Blocking attempt. Returns (outcome, store result); an exception is
-        counted as outcome `error`, logged by type only, and re-raised."""
+        """Blocking attempt returning (outcome, store result); an exception is
+        counted as `error` and re-raised."""
         try:
             result = self._store.purge(retention_days=self._retention_days)
         except Exception as exc:
@@ -106,10 +98,8 @@ async def run_schedule(
     *,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
 ) -> None:
-    """Purge forever: first attempt after `first_delay_s`, then every
-    `interval_s`. A cycle that never reaches `truncated` ends failed and the
-    loop switches to one attempt per `catch_up_interval_s` until it does. The
-    blocking store call runs in the threadpool, off the event loop."""
+    """Purge every `interval_s` after `first_delay_s`; a cycle that never
+    reaches `truncated` retries every `catch_up_interval_s` until it does."""
 
     async def attempt() -> bool:
         try:

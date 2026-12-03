@@ -1,20 +1,8 @@
 """Request admission: bounded active slots and a bounded FIFO wait queue.
 
-One controller per process (the agent runs a single uvicorn worker). It
-decides only *whether and when* a product request may start; the caller owns
-the slot for the whole response and releases it exactly once through the
-returned `AdmissionTicket`. `max_active == 0` means no limit: every request
-is admitted immediately and nothing is counted.
-
-Invariants (tests/test_admission.py):
-- active slots never exceed `max_active`; waiters never exceed `max_queue`;
-- a refused request holds nothing and never starts model work;
-- release is idempotent, so disconnect/timeout/error/normal completion paths
-  can all call it without double-freeing a slot;
-- a waiter that is cancelled or times out while a slot is being handed to it
-  gives the slot back instead of leaking it;
-- FIFO: a slot freed with waiters queued goes to the longest waiter, never to
-  a newly arriving request.
+One controller per process (single uvicorn worker). The caller holds the slot for
+the whole response and releases it via `AdmissionTicket` (idempotent, so every
+exit path may call it). `max_active == 0` means no limit. Invariants: tests/test_admission.py.
 """
 
 from __future__ import annotations
@@ -107,8 +95,7 @@ class AdmissionController:
         return AdmissionTicket(self, True, loop.time() - started)
 
     def _release(self) -> None:
-        # Transfer the slot to the longest live waiter (active count is
-        # unchanged), else free it.
+        # Hand the slot to the longest live waiter (active count unchanged), else free it.
         while self._waiters:
             fut = self._waiters.popleft()
             if not fut.done():
@@ -135,19 +122,10 @@ class BodyLease:
 
 
 class BodyBudget:
-    """Per-replica in-flight request-body bytes.
+    """Per-replica in-flight request-body bytes, reserved before the first body read until the response ends.
 
-    A request reserves the bytes its body may occupy before the first body
-    read and holds them until its response ends. One that does not fit waits
-    FIFO (never overtaken by a smaller late arrival, so a large body cannot
-    starve) for at most `wait_s`, then is refused with `AdmissionRejected`
-    (`body_budget`). The waiter reads nothing meanwhile: the server stops
-    reading its socket. Invariants (tests/test_request_bounds.py): bytes in use
-    never exceed `capacity`; release is idempotent; a waiter that leaves,
-    by timeout or cancellation, while bytes are handed to it gives them back,
-    and one leaving the head of the queue lets the waiters behind it in.
-    `capacity == 0` is unlimited (the import-time instance; lifespan builds
-    the configured one).
+    A request that does not fit waits strict FIFO (so a large body cannot starve) for at most
+    `wait_s`, then `AdmissionRejected` (`body_budget`). `capacity == 0` is unlimited.
     """
 
     def __init__(self, capacity: int = 0) -> None:

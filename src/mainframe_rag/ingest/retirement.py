@@ -1,16 +1,8 @@
-"""Retirement tombstone: the persistent record data disposal writes into a
-build's control collection before anything of that build is deleted (owner
-contract: docs/ingest.md, Data disposal).
-
-One point per control collection, at a deterministic id, beside the
-publication receipt. `retiring` is written first and read back; `retired`
-replaces it only after the data collection is confirmed absent. Nothing else
-rewrites or removes a tombstone: retired stays retired. The record carries
-ids, names, counts, sizes and times only, never manual text, keys or peer
-credentials. It has a `record_type` and no `doc_id`, so no completion-marker,
-catalog or receipt scan reads it as one of theirs. It is inside the build's
-control seal on purpose: a tombstoned build never passes a seal check again.
-"""
+"""Retirement tombstone data disposal writes into a build's control collection before
+deleting anything (contract: docs/ingest.md#data-disposal). `retiring` is written and
+read back first; `retired` replaces it once the data collection is gone; nothing removes it.
+It has no `doc_id` (marker/catalog/receipt scans skip it) and sits inside the control
+seal on purpose, so a tombstoned build never passes a seal check again."""
 
 from __future__ import annotations
 
@@ -28,7 +20,6 @@ from mainframe_rag.ports import QdrantReader
 
 TOMBSTONE_RECORD_TYPE = "retirement-tombstone"
 TOMBSTONE_SCHEMA = 1
-# The stored states are the two retirement phases readers refuse (build.py).
 STATE_RETIRING = PHASE_RETIRING
 STATE_RETIRED = PHASE_RETIRED
 _DIGEST = re.compile(r"[0-9a-f]{64}")
@@ -43,8 +34,7 @@ _SNAPSHOT_FIELDS = frozenset({"peer", "name", "size", "checksum", "creation_time
 
 
 class InvalidTombstone(RuntimeError):
-    """A point sits at the tombstone id but is not a valid tombstone of this
-    control collection. Fail closed: never treated as absent."""
+    """A point at the tombstone id that is not a valid tombstone: never read as absent."""
 
 
 def tombstone_point_id(control: str) -> str:
@@ -92,9 +82,6 @@ def decode_tombstone(payload: object, control: str) -> dict[str, Any]:
             raise ValueError("keep")
         for kept in keep["kept_build_ids"]:
             canonical_build_id(kept)
-        # Written with the `retired` update only: the run that finished, its
-        # own reader-stop attestation, and any kept build that no longer
-        # verified when a resumed run finished.
         completion = payload["completion"]
         if (payload["state"] == STATE_RETIRED) != isinstance(completion, dict):
             raise ValueError("completion")
@@ -114,8 +101,7 @@ def decode_tombstone(payload: object, control: str) -> dict[str, Any]:
 
 
 def read_tombstone(client: QdrantReader, control: str) -> dict[str, Any] | None:
-    """The tombstone stored in `control`, None when there is none (or no such
-    collection). A point at the tombstone id that does not decode raises."""
+    """The tombstone in `control`, None when absent; an undecodable one raises."""
     if not client.collection_exists(control):
         return None
     points = client.retrieve(control, ids=[tombstone_point_id(control)], with_payload=True)
@@ -125,9 +111,8 @@ def read_tombstone(client: QdrantReader, control: str) -> dict[str, Any] | None:
 
 
 def holds_tombstone(client: QdrantReader, control: str) -> bool:
-    """Whether any point sits at the tombstone id of `control`, valid or not.
-    The publication guards use this: an undecodable tombstone still marks a
-    control collection that must never be removed or reused."""
+    """Whether any point, valid or not, sits at the tombstone id: an undecodable
+    tombstone still marks a control collection that must never be removed or reused."""
     if not client.collection_exists(control):
         return False
     return bool(client.retrieve(control, ids=[tombstone_point_id(control)], with_payload=False))

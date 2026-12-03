@@ -1,35 +1,10 @@
 #!/usr/bin/env python3
 """Sweep production ranking configs over recorded prefetch pools.
 
-Record side: ``scripts/capture_pool.py`` (live, RC/gap). This is the offline
-side: rebuild each recorded pool, run the production ranking chain
-(per-leg ``rrf_fuse`` → split merge → optional recorded-CE rerank →
-``diversify_hits``), and score doc-level recall/MRR against a golden set
-for a grid of candidate configs. Hermetic: no GPU, no network.
-
-Approximation (why adoption needs the live eval): pools record ids, ranks,
-chunk_type, page labels, the physical first page (the live diversification
-bucket), and CE scores only — no headings, message_ids, or text (log
-contract). Scoring is therefore doc-level (``expected_doc_ids``
-plus top-5 ``must_not_retrieve``) unless ``--headings-from`` joins the
-captured ids to a local collection: chunk ids are UUID5 over
-``source_rev|heading_path|page|ordinal``, so an id that resolves locally
-carries the captured heading, and ``expected_heading`` then scores with
-the shared ``is_relevant_hit``. The join fails closed when any captured id
-is missing locally or its doc/page disagree (a different ingest). Page
-expectations and trap message-id checks stay with ``eval_retrieval.py``
-and the frozen holdout. A gain found here is a candidate, never a verdict.
-
-Usage:
-    .venv/bin/python scripts/replay_sweep.py \
-        --pools bundles/pools-20260912.jsonl --golden evals/golden.jsonl
-
-    # every candidate config; --json writes the full per-query rows
-    .venv/bin/python scripts/replay_sweep.py --pools p.jsonl --golden g.jsonl --json out.json
-
-    # section-level relevance via a local collection ingested from the same sources
-    .venv/bin/python scripts/replay_sweep.py --pools p.jsonl \
-        --golden evals/sections.jsonl --headings-from manuals_current
+Offline side of ``scripts/capture_pool.py``: replays the production ranking chain over recorded pools
+and scores doc-level recall/MRR per candidate config. Hermetic: no GPU, no network. Pools carry no
+headings or text, so section-level scoring needs ``--headings-from`` (a local collection; the join
+fails closed on any id or doc/page mismatch). A gain found here is a candidate, never a verdict.
 """
 
 from __future__ import annotations
@@ -65,8 +40,7 @@ from mainframe_rag.eval.retrieval import (
     write_generated_report,
 )
 
-# Production prefetch depth for the non-rerank path (query.PREFETCH_LIMIT):
-# pools may be captured deeper, so replays that mimic production must trim.
+# Production non-rerank prefetch depth (query.PREFETCH_LIMIT); deeper captures must be trimmed.
 PREFETCH_LIMIT = 40
 MUST_NOT_WINDOW = 5
 
@@ -104,9 +78,6 @@ class HeadingJoinError(ValueError):
 
 
 def _ranking_settings(settings, config: SweepConfig):
-    """Settings with the config's fusion overrides applied, so every
-    production ranking function reads them exactly as it reads live
-    Settings (per-leg weights, rrf_fuse k, the split merges' k)."""
     update = {
         key: value
         for key, value in (
@@ -120,8 +91,7 @@ def _ranking_settings(settings, config: SweepConfig):
 
 
 def _recorded_depth(record: dict[str, Any]) -> int:
-    """Per-leg depth the pool was captured at. Every capture records it; a
-    pool without one predates depth recording and is refused."""
+    """Raises when the pool predates depth recording."""
     depth = (record.get("_meta") or {}).get("depth")
     if type(depth) is not int:
         raise ValueError(
@@ -131,11 +101,7 @@ def _recorded_depth(record: dict[str, Any]) -> int:
 
 
 def unsupported_reason(records: list[dict], config: SweepConfig) -> str | None:
-    """Why a config cannot replay these pools (None when it can).
-
-    An explicit ``prefetch_limit`` asks for a pool depth every pool must
-    have recorded. Default configs use the production depth, which every
-    capture records."""
+    """Why a config cannot replay these pools (None when it can)."""
     if config.prefetch_limit is None:
         return None
     for record in records:
@@ -150,14 +116,8 @@ def unsupported_reason(records: list[dict], config: SweepConfig) -> str | None:
 def replay_record(
     record: dict[str, Any], config: SweepConfig, settings, headings: dict[str, str] | None = None
 ) -> list:
-    """Run the production ranking chain over one recorded pool.
-
-    Per-leg pools are trimmed to the production prefetch depth for the
-    config's path (40 without rerank, ``rerank_candidates`` with it) so a
-    deep capture cannot simulate a deeper production fetch. Legs merge by
-    the recorded ``_meta.split_mode`` (single / comparative / diagnostic);
-    CE-less or bypassed recordings stay RRF-only exactly like production.
-    """
+    """Run the production ranking chain over one recorded pool, trimmed to the production prefetch depth
+    so a deep capture cannot simulate a deeper fetch; CE-less recordings stay RRF-only like production."""
     from mainframe_rag.retrieve.query import (
         SPLIT_MERGE_DIAGNOSTIC,
         _type_boosts,
@@ -248,12 +208,8 @@ def replay_pool_ids(record: dict[str, Any], config: SweepConfig, settings) -> se
 
 
 def score_hits(hits: list, entry: GoldenEntry, *, section_level: bool = False) -> dict | None:
-    """Relevance row for one replayed query (None for non-answer).
-
-    Doc-level by default; ``section_level`` (headings joined) applies the
-    shared ``is_relevant_hit``, so ``expected_heading`` must match too.
-    Entries carrying ``gold_chunk_ids`` also receive chunk- and section-level
-    metrics from ``score_passage_hits`` without requiring a heading join."""
+    """Relevance row for one replayed query (None for non-answer). Doc-level unless ``section_level``;
+    entries with ``gold_chunk_ids`` also get chunk/section metrics without a heading join."""
     expected = set(entry.expected_doc_ids)
     if entry.expected_behavior != "answer" or not expected:
         return None
@@ -336,7 +292,6 @@ def run_config(
         hits = replay_record(record, config, settings, headings)
         row = score_hits(hits, entry, section_level=headings is not None)
         if row is not None:
-            # The captured query kind (identifier / nl), the live eval's split.
             row["kind"] = str(record.get("query_kind") or "")
             rows.append(row)
     return {
@@ -418,9 +373,8 @@ RRF_GRID_SPARSE_WEIGHT = (1.0, 2.0, 3.0, 5.0)
 
 
 def rrf_grid_configs(settings) -> list[SweepConfig]:
-    """The rrf grid: rrf_k x sparse weight, swept separately for NL and
-    identifier queries (the other kind keeps its production weight). Dev
-    pools only; adoption goes through a dedicated default-change concern."""
+    """rrf_k x sparse weight, swept separately for NL and identifier queries. Dev pools only; adoption
+    goes through a dedicated default-change concern."""
     base = SweepConfig(
         label="production",
         max_per_page=settings.retrieve_max_chunks_per_page,
@@ -441,12 +395,8 @@ RERANK_GRID_ALPHA = (0.0, 0.25, 0.5, 0.75, 1.0)
 
 
 def rerank_grid_configs(settings) -> list[SweepConfig]:
-    """The rerank grid: rrf_k x candidate depth x rerank_fusion_alpha over
-    pools that carry cross-encoder scores, plus a rerank-off baseline per
-    rrf_k. The reranker axis is the pool file: capture once per arm and
-    replay each arm separately. Depth is both the per-leg prefetch and the
-    fused set the cross-encoder reorders (RERANK_CANDIDATES), never above 50.
-    Identifier and trap queries stay CE-less in the pools and so unchanged."""
+    """rrf_k x candidate depth (per-leg prefetch and CE set, never above 50) x rerank_fusion_alpha, plus
+    a rerank-off baseline per rrf_k. The reranker is the pool file: capture and replay one per arm."""
     base = SweepConfig(
         label="production",
         max_per_page=settings.retrieve_max_chunks_per_page,
@@ -558,8 +508,7 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     try:
-        # Venue rule: the frozen holdout is an RC-only
-        # instrument, even for offline replays. Verify before parsing or scoring.
+        # The frozen holdout is RC-only even offline: verify before parsing or scoring.
         require_rc_for_golden([args.golden])
         if args.headings_from is not None:
             require_rc_for_collection(args.headings_from)
@@ -570,7 +519,6 @@ def main(argv: list[str] | None = None) -> int:
 
     generated = has_generated_entries(entries)
     if generated and refuse_generated_report_path(args.json):
-        # Generated rows: report 0600 and outside git; refuse before any work.
         print(f"FAIL: {GENERATED_REPORT_OUTPUT_REFUSAL}", file=sys.stderr)
         return 2
 

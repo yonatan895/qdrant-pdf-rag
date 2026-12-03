@@ -1,28 +1,9 @@
 #!/usr/bin/env python3
 """Layered harness orchestrator: snapshot pin -> L1 -> promotion gate.
 
-The promotion gate (pure logic in gate_verdict, hermetically tested):
-  1. Zero P0 trap failures — every must_not violation is absolute; traps
-     are never averaged into a rate that could pass.
-  2. No per-class regression — any class whose recall@5 or MRR drops more
-     than the baseline's class_regression_floor (absolute, default 0.05)
-     fails, so an aggregate gain cannot hide a class collapse.
-  3. Improvement beats CI overlap — at least one primary metric
-     (recall@5, MRR) must improve with a 95% paired-bootstrap CI whose
-     interval excludes zero on the improvement side. A CI straddling zero
-     is noise and does not merge.
-
-Baselines are mode-keyed (hash vs vllm) like the eval baselines and store
-PER-QUERY metric values: retrieval is deterministic against the pinned
-snapshot, so the gate joins candidate and baseline rows by entry id and
-bootstraps paired deltas — measuring the change, not sampling noise.
-
-Snapshot pinning guarantees the index is identical across runs: the
-harness keeps one named snapshot per collection, restores it before a run
-(drift-only by default: the restore is skipped when the live fingerprint
-matches the pin, since L1 never mutates the index; --restore always
-forces it), and refuses to run when the fingerprint cannot be verified —
-a silently drifted index would make every CI lie.
+Gate (gate_verdict): zero P0 trap failures; no per-class recall@5/MRR drop beyond the
+baseline's class_regression_floor; a primary metric improves with a 95% paired-bootstrap CI
+excluding zero. Baselines are mode-keyed per-query rows; an unverifiable snapshot refuses the run.
 """
 
 from __future__ import annotations
@@ -55,7 +36,6 @@ from mainframe_rag.eval.promotion import DEFAULT_CLASS_FLOOR, gate_verdict
 from mainframe_rag.eval.retrieval import refuse_generated_report_path, write_generated_report
 
 
-# ------------------------------------------------------------------ baseline
 def baseline_path_for(repo: Path, embed_mode: str) -> Path:
     return repo / "benchmarks" / ("harness.json" if embed_mode != "vllm" else "harness-vllm.json")
 
@@ -154,11 +134,8 @@ def save_baseline(
     path.write_text(json.dumps(doc, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
-# ------------------------------------------------------------- snapshot pin
-# Qdrant names snapshots itself ({collection}-{checksum}-{ts}.snapshot) and
-# they are large (~7.8GB at 840k points), so keep exactly ONE per collection and
-# restore from the name recorded in the baseline. The fingerprint (points count
-# + pin name) is a cheap drift guard, not proof of identical vectors.
+# Qdrant names snapshots itself and they are large (~7.8GB at 840k points): keep ONE per
+# collection, restore by recorded name. The fingerprint is a cheap drift guard, not vector proof.
 
 def snapshot_fingerprint(client: Any, collection: str, prefer_name: str | None = None) -> dict[str, Any] | None:
     """Points count + snapshot names oldest-first by creation_time (names lead
@@ -183,14 +160,9 @@ def resolve_snapshot_action(
     restore: str,
     record_mode: bool,
 ) -> tuple[str, Any]:
-    """Pure snapshot policy: (action, payload) where action is one of
-    "skip" | "restore" | "pin" | "fail" and the payload is the snapshot
-    name to restore or the fail reason.
-
-    Fail-closed rules: a gate run NEVER pins live
-    state — a deleted pin plus a mutated collection would otherwise be
-    promoted as the pin; restore always targets the RECORDED pin name from
-    the baseline, never whichever snapshot happens to be listed first."""
+    """Pure snapshot policy -> (action, payload): "skip" | "restore" | "pin" | "fail" with the
+    snapshot name or fail reason. A gate run never pins live state, and restore always targets
+    the RECORDED pin name, never the first listed snapshot."""
     recorded_name = (recorded or {}).get("snapshot_name")
     recorded_points = (recorded or {}).get("points_count")
     live_names = fp["snapshot_names"]
@@ -204,7 +176,6 @@ def resolve_snapshot_action(
         if recorded_name not in live_names:
             return "fail", f"recorded pin {recorded_name!r} no longer exists on the server"
         return "restore", recorded_name
-    # drift policy (default)
     if (
         recorded_name
         and live_names
@@ -245,9 +216,7 @@ def pin_snapshot(
 ) -> dict[str, Any]:
     """Pin the LIVE collection state for a baseline run; never called on a gate run.
 
-    Re-adopts the pin only on the skip path's exact fingerprint match; otherwise
-    snapshots the current state and prunes everything else, including the old
-    pin, which could never reproduce the metrics this run measured."""
+    Re-adopts only on an exact fingerprint match; otherwise snapshots and prunes all others."""
     fp = snapshot_fingerprint(client, collection, prefer_name=keep)
     if fp is None:
         raise RuntimeError(f"collection {collection!r} unreachable; refusing to pin a snapshot blind")
@@ -276,11 +245,10 @@ def restore_snapshot(
     snapshots_dir: str = "/qdrant/snapshots",
     expected_points: int | None = None,
 ) -> dict[str, Any]:
-    """Restore the RECORDED pin snapshot and verify the post-restore fingerprint.
+    """Restore the RECORDED pin snapshot and verify the post-restore fingerprint; raises on mismatch.
 
-    The file URL assumes the compose snapshot path (Settings.qdrant_snapshots_dir
-    overrides it). `expected_points` must match afterwards: recover can report
-    success without rolling back. Raises on any mismatch."""
+    Assumes the compose snapshot path; `expected_points` is checked because recover can report
+    success without rolling back."""
     fp = snapshot_fingerprint(client, collection, prefer_name=snapshot_name)
     if fp is None or snapshot_name not in fp["snapshot_names"]:
         raise RuntimeError(f"pin snapshot {snapshot_name!r} missing; run `sh scripts/tools/run-task.sh eval:harness:baseline` to re-pin")
@@ -300,7 +268,6 @@ def restore_snapshot(
     return {"points_count": post["points_count"], "snapshot_name": snapshot_name}
 
 
-# --------------------------------------------------------------------- main
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Layered harness: L1 retrieval + promotion gate")
     parser.add_argument("--golden", type=Path, action="append", default=None,
@@ -341,7 +308,6 @@ def main(argv: list[str] | None = None) -> int:
         print(f"FAIL: {GENERATED_REPORT_OUTPUT_REFUSAL}", file=sys.stderr)
         return 2
     baseline = load_baseline(baseline_path)
-    # Fail closed before anything runs: only --update-baseline records a baseline.
     if baseline is None and not args.update_baseline:
         print(f"FAIL: no baseline at {baseline_path}; a gate run never creates one. "
               "Record it first: sh scripts/tools/run-task.sh eval:harness:baseline", file=sys.stderr)

@@ -1,35 +1,10 @@
 #!/usr/bin/env python3
-"""Offline AD FS OIDC claims check for the site bastion.
+"""Offline AD FS OIDC claims check for the site bastion (stdlib only; run with python3 -I).
 
-Stdlib only; run as ``python3 -I scripts/openwebui/adfs_claims_check.py``.
-It runs the authorization-code flow against the AD FS client registered for
-Open WebUI and reports which claims the ID token carries.
-
-Two modes. Baseline mode (default) expects the IdP to issue a constant baseline
-value plus role values. Role-list mode (``--allowed-roles``/``--admin-roles``) is
-for an IdP that can only issue LDAP attributes: the roles claim is the group
-claim itself, and the check predicts the Open WebUI v0.13.4 outcome (admin, user
-or refused) from the configured role lists. A refusal is a 403 inside Open WebUI; the
-browser gets a redirect to /auth?error=... and no session cookie.
-
-Output rules: claim NAMES, a roles-claim JSON type and value COUNT, the ID token
-size, yes/no answers and, in role-list mode, the CONFIGURED role values that
-matched. Tokens, the client secret, other claim values, group names and user
-identity are never printed. Error text from the network, TLS or the server is
-never printed either; every failure is one fixed line.
-
-Access-token mode (``--access-token``) reports on the
-ACCESS token of the same token response instead: the token Open WebUI forwards to
-the team-tool gateways. It prints one fixed verdict code (ACCESS_VERDICTS), most
-severe first; ``userinfo_audience`` means AD FS issued the token for
-urn:microsoft:userinfo, which every gateway refuses. It prints claim names, the
-aud count with yes/no answers, the group claim's type, count and form, the
-lifetime in seconds and whether a refresh token was issued; it never prints aud,
-iss, sub or group values from the token, only the CONFIGURED gateway audience and
-team group when they match.
-
-The ID token signature is NOT verified: this is a diagnostic of what AD FS
-issues, not an authentication step. The same holds for the access token.
+Runs the authorization-code flow against Open WebUI's AD FS client and reports what the ID
+token (or, with --access-token, the access token) carries: names, counts, sizes and fixed
+verdicts only, never tokens, secrets, claim/group values or server error text. Signatures
+are NOT verified: this diagnoses what AD FS issues, it does not authenticate.
 """
 
 from __future__ import annotations
@@ -58,20 +33,13 @@ from typing import Any
 DEFAULT_SCOPES = "openid profile email allatclaims"
 MAX_BODY = 1_000_000
 
-# ID token size. The chart sets ENABLE_OAUTH_ID_TOKEN_COOKIE=false, so sign-in does not
-# pass the token through the allow-list proxy's 4 KiB header buffer. Sign-out still
-# carries it: Open WebUI v0.13.4 (routers/auths.py) sends it as id_token_hint in the
-# end_session_endpoint URL, and AD FS on http.sys limits the request line and headers
-# to 16384 bytes by default (MaxRequestBytes/MaxFieldLength; not verified here),
-# shared with the IdP's own cookies. Above this, confirm sign-out on the test client.
+# Sign-out sends the ID token as id_token_hint in the URL (Open WebUI v0.13.4), and AD FS
+# on http.sys caps request line + headers at 16384 bytes by default, shared with its cookies.
 ID_TOKEN_WARN_BYTES = 8000
 
-# Mirrors scripts/airgap/model_config.py and the chart (values.schema.json,
-# templates/_helpers.tpl): comma-separated names without spaces; never * or the
-# baseline value.
+# Mirrors scripts/airgap/model_config.py and the chart's role-list validation.
 REFUSED_ROLE_VALUES = ("*", "signed-in")
 
-# Exit codes with one fixed reason each.
 (
     EXIT_USAGE,
     EXIT_TLS,
@@ -86,23 +54,19 @@ REFUSED_ROLE_VALUES = ("*", "signed-in")
 SOCKET_TIMEOUT = 3.0  # per accepted callback connection
 
 
-# Access-token mode. AD FS issues an access token for this resource
-# when the authorize request names no other resource; no gateway accepts it.
+# AD FS issues the token for this resource when the authorize request names no other.
 USERINFO_AUDIENCE = "urn:microsoft:userinfo"
-# The gateway library's default algorithm (src/mainframe_rag/mcp/tool_auth.py); ES256
-# needs explicit gateway configuration, so the probe does not count it as ready.
+# The gateway library's default (mcp/tool_auth.py); ES256 needs explicit gateway config.
 GATEWAY_ALGS = ("RS256",)
 # The gateway library refuses longer tokens (tool_auth._MAX_TOKEN_CHARS).
 GATEWAY_MAX_TOKEN_CHARS = 32 * 1024
-# Header alg values printed as-is; anything else prints as "other".
 KNOWN_ALGS = GATEWAY_ALGS + ("ES256", "RS384", "RS512", "PS256", "PS384", "ES384", "HS256", "none")
 # Open WebUI v0.13.4 refreshes the access token 5 minutes before it expires.
 MIN_LIFETIME_S = 600
-# The gateway's clock leeway (tool_auth.GatewayAuthConfig.leeway_s default). Its
-# verifier (PyJWT) refuses int(nbf) or int(iat) > now + leeway and int(exp) <= now - leeway.
+# The gateway's clock leeway (tool_auth.GatewayAuthConfig.leeway_s default).
 GATEWAY_LEEWAY_S = 30.0
 
-# One verdict per run, most severe first. Codes and text are fixed and stable.
+# Most severe first. Codes and text are fixed and stable.
 ACCESS_VERDICTS = {
     "absent": "the token response carries no access token",
     "opaque": "the access token is not a JWT; no gateway can verify it",
@@ -196,10 +160,7 @@ def validate_claims(
     nonce: str | None,
     now: float | None,
 ) -> list[str]:
-    """Return fixed reasons for each failed standard check (empty when all pass).
-
-    A check whose expected value is None is skipped (offline analysis).
-    """
+    """Return fixed reasons for each failed check; an expected value of None skips it."""
     failed: list[str] = []
     if issuer is not None and claims.get("iss") != issuer:
         failed.append("iss does not match the discovery issuer")
@@ -220,9 +181,7 @@ def validate_claims(
 def role_values(value: Any) -> tuple[str, int, list[str]]:
     """Return (JSON type name, value count, values) for a roles claim.
 
-    Open WebUI v0.13.4 reads the roles claim as a JSON list, or as a single string
-    that it splits on ',' only (docs/deploy.md, "Register Open WebUI with AD FS").
-    Anything else yields no roles; ';' is NOT a separator for roles.
+    Open WebUI v0.13.4 splits a string roles claim on ',' only; ';' is NOT a separator.
     """
     if isinstance(value, list):
         items = [v for v in value if isinstance(v, str)]
@@ -239,9 +198,7 @@ def role_values(value: Any) -> tuple[str, int, list[str]]:
 def openwebui_roles(value: Any) -> list[Any]:
     """The roles Open WebUI v0.13.4 reads from the claim (utils/oauth.py get_user_role).
 
-    A list is taken as-is, a string is split on ',' when it holds one, an int
-    becomes its decimal string, anything else gives no roles. Values are not
-    stripped and the comparison with the configured roles is exact.
+    Values are not stripped and the comparison with the configured roles is exact.
     """
     if isinstance(value, list):
         return list(value)
@@ -296,8 +253,8 @@ def value_form(values: list[str]) -> str:
 
 
 def near_miss(role: str, values: list[str]) -> str | None:
-    """A fixed hint when a configured role differs from a claim value only by a
-    domain prefix or letter case. Only the configured role is ever printed."""
+    """A fixed hint when a configured role differs from a claim value only by domain prefix
+    or case. Only the configured role is ever printed."""
     for v in values:
         if v.casefold() == role.casefold():
             return "a claim value equals it ignoring letter case (the match is exact)"
@@ -454,7 +411,6 @@ def analyse(
 
 
 def _jwt_part(token: str, index: int) -> dict[str, Any] | None:
-    """One decoded JSON object segment of a JWT, or None when it is not one."""
     parts = token.strip().split(".")
     if len(parts) != 3 or not parts[index]:
         return None
@@ -485,12 +441,8 @@ def analyse_access_token(
 ) -> tuple[list[str], str]:
     """Return (report lines, verdict code). Lines carry no value from the token.
 
-    ``issuers`` lists (label, value) pairs the iss may equal; None (offline without
-    --expect-iss) skips the comparison and gives ``issuer_unchecked``, as a None
-    ``team_group`` gives ``team_group_unchecked``: "ok" only when every gateway check
-    ran. ``now`` is this host's clock, standing in for the gateway's.
-    ``refresh_issued`` None means the token response is unknown.
-    """
+    None for ``issuers``/``team_group`` skips that check (verdict ``*_unchecked``);
+    ``refresh_issued`` None means the token response is unknown."""
     if not token:
         return ["access token: absent"], "absent"
     header, claims = _jwt_part(token, 0), _jwt_part(token, 1)
@@ -712,7 +664,6 @@ class _Callback(http.server.BaseHTTPRequestHandler):
 
 
 def wait_for_callback(port: int, timeout: float) -> dict[str, str]:
-    """Listen once on 127.0.0.1 for /callback and return its query parameters."""
 
     class Handler(_Callback):
         result: dict[str, str] | None = None
@@ -740,9 +691,7 @@ def wait_for_callback(port: int, timeout: float) -> dict[str, str]:
 def parse_pasted_redirect(text: str, redirect_uri: str, state: str) -> str:
     """Return the authorization code from a pasted redirect URL, or raise CheckError.
 
-    Scheme, host and path must equal ``redirect_uri`` exactly (the host is compared
-    case-insensitively); extra query parameters such as session_state are ignored.
-    Nothing from ``text`` appears in any error.
+    Scheme, host and path must equal ``redirect_uri``; nothing from ``text`` appears in errors.
     """
     try:
         got = urllib.parse.urlsplit(text.strip())
@@ -898,12 +847,7 @@ def run_flow(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def suggest_claim(wanted: str, names: list[str]) -> str | None:
-    """The claim name in the token closest to ``wanted``, or None.
-
-    Tries, in order: the same name in another letter case, a URI whose last path
-    segment is the name, a name ending in it after '-', '_', '/' or ':' (an IdP
-    form may emit its rule name, such as role-<name>), then difflib similarity.
-    """
+    """The claim name in the token closest to ``wanted`` (case, URI tail, suffix, difflib), or None."""
     low = wanted.lower()
     for n in names:
         if n.lower() == low:
@@ -937,8 +881,7 @@ CLAIM_ALTERNATIVES = {
 def claim_name_lines(claims: dict[str, Any], args: argparse.Namespace) -> tuple[list[str], dict]:
     """Report each configured claim name; for a missing one, the closest name.
 
-    Returns (lines, found) where ``found`` maps each airgap.env key to the claim
-    name to use, or None when nothing in the token fits. Names only, never values.
+    Returns (lines, found): ``found`` maps each airgap.env key to a claim name or None.
     """
     names = sorted(claims)
     lines: list[str] = []
@@ -963,11 +906,7 @@ def claim_name_lines(claims: dict[str, Any], args: argparse.Namespace) -> tuple[
 
 
 def env_lines(found: dict, args: argparse.Namespace) -> list[str]:
-    """airgap.env lines matching what was found, ready to paste after review.
-
-    shlex.quote single-quotes any value with a backslash or other shell syntax,
-    so sourcing the file keeps it verbatim.
-    """
+    """airgap.env lines for what was found; shlex.quote keeps backslashes verbatim when sourced."""
     out = ["airgap.env lines for what this token carries (review, then paste):"]
     for _label, _attr, key in CLAIM_KEYS:
         name = found.get(key)

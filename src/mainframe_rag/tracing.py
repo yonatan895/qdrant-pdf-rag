@@ -1,24 +1,7 @@
-"""OpenTelemetry tracing setup.
-
-This module is the one owner of the enable/disable decision and the exporter
-lifecycle.
-
-- Default OFF: with no OTEL_EXPORTER_OTLP_ENDPOINT, `get_tracer` returns a
-  no-op tracer (the global proxy tracer) and every span call site costs one
-  context-manager call.
-- Enabled: the agent's lifespan builds a TracerProvider + BatchSpanProcessor
-  (bounded queue — a dead collector must not grow the heap) and lifespan
-  shutdown forces a final flush. Export failures log and drop; tracing is
-  never on the response path.
-- OTLP/HTTP only (no grpcio in the air-gap wheelhouse). The endpoint is the
-  collector origin; a value already ending in /v1/traces is accepted as-is,
-  anything else gets the path appended.
-
-Span attribute discipline mirrors logs.py: request ids, finite labels,
-counts, scores, timings, operator config. Raw query text, prompts,
-evidence, responses, headers, credentials, and source paths are never span
-attributes, events, or status descriptions. Never PDF/manual text, never
-secrets.
+"""OpenTelemetry tracing: off unless OTEL_EXPORTER_OTLP_ENDPOINT is set; a bounded batch
+queue so a dead collector cannot grow the heap; OTLP/HTTP only (no grpcio in the air-gap
+wheelhouse). Span attributes follow logs.py: ids, labels, counts, timings; never query,
+prompt, evidence, response, header, credential, path or manual text.
 """
 
 from __future__ import annotations
@@ -46,32 +29,23 @@ MAX_TRACESTATE_CHARS: Final = 512
 
 
 def start_as_current_span(tracer, name: str, **kwargs):
-    """Open a child span that never auto-exports exception bodies.
-
-    The SDK's context-manager exit records escaping exceptions with their
-    full message and stack text. Failure telemetry is explicit and type-only
-    (logs.error_type and the callers' span-error helpers), so the automatic
-    recording and status are disabled; ending behavior is unchanged.
-    """
+    """Open a child span that never auto-exports exception bodies: the SDK would record
+    message and stack text, while failure telemetry here is type-only (logs.error_type)."""
     kwargs.setdefault("record_exception", False)
     kwargs.setdefault("set_status_on_exception", False)
     return tracer.start_as_current_span(name, **kwargs)
 
 
 def start_span(tracer, name: str, **kwargs):
-    """Detached-span variant of start_as_current_span: same no-auto-export
-    rule for manually ended spans."""
+    """Detached-span variant of start_as_current_span, same no-auto-export rule."""
     kwargs.setdefault("record_exception", False)
     kwargs.setdefault("set_status_on_exception", False)
     return tracer.start_span(name, **kwargs)
 
 
 def use_span(span: trace.Span, *, end_on_exit: bool = False):
-    """Attach a span without automatic exception events or status text.
-
-    Attachment has its own SDK exception policy, independent of creation.
-    Callers retain type-only error classification and span lifetime ownership.
-    """
+    """Attach a span without automatic exception events or status text (attachment has
+    its own SDK exception policy, independent of creation)."""
     return trace.use_span(
         span,
         end_on_exit=end_on_exit,
@@ -82,28 +56,21 @@ def use_span(span: trace.Span, *, end_on_exit: bool = False):
 
 _provider: TracerProvider | None = None
 
-# Module-global tracers rebound across lifespans. Import-time
-# `trace.get_tracer` proxies resolve through the global provider, which the
-# API refuses to replace a second time — after a shutdown/re-setup cycle they
-# would keep emitting into the shut-down provider and silently drop every
-# non-app span. Owners register their module global here at import; setup
-# rebinds it to each fresh provider. Entries are (module, attr, tracer scope
-# name); unloaded modules are skipped, never fatal — telemetry must not break
-# the setup path.
+# (module, attr, tracer scope) of module-global tracers rebound on each setup: the API
+# refuses to replace the global provider, so after a re-setup they would emit into the
+# shut-down provider and silently drop spans.
 _tracer_bindings: list[tuple[str, str, str]] = []
 
 
 def bind_module_tracer(module_name: str, attr: str, tracer_name: str) -> None:
-    """Register a module-global tracer for lifespan re-binding (see above).
-    Idempotent for repeated imports of the same holder."""
+    """Register a module-global tracer for lifespan re-binding; idempotent."""
     entry = (module_name, attr, tracer_name)
     if entry not in _tracer_bindings:
         _tracer_bindings.append(entry)
 
 
 def _rebind_module_tracers(provider: TracerProvider) -> None:
-    # Real SDK providers only: test doubles must never permanently rebind
-    # live module globals for the rest of the session.
+    # Test doubles must never permanently rebind live module globals.
     if not isinstance(provider, TracerProvider):
         return
     for module_name, attr, tracer_name in _tracer_bindings:
@@ -117,24 +84,14 @@ def _rebind_module_tracers(provider: TracerProvider) -> None:
 
 
 def trace_enabled(endpoint: str | None) -> bool:
-    """Enabled iff an endpoint is configured. One rule, shared by lifespan
-    setup and tests."""
+    """Enabled iff an endpoint is configured."""
     return bool(endpoint and endpoint.strip())
 
 
 def parent_context(headers) -> Context:
-    """W3C ingress context for a request's root span. Returns the upstream
-    traceparent/tracestate as a parent Context so this service's trace joins
-    the caller's (gateway, orchestrator); with no (or a malformed) header
-    it returns an empty Context (a new root). Never
-    raises: a bad header must not fail the request. Composes with the
-    lifespan sampler (ParentBased): an upstream sampled flag is honored,
-    an unsampled parent stays dropped.
-
-    An inbound tracestate over MAX_TRACESTATE_CHARS (repeated headers
-    combined, as the W3C spec joins them) is discarded before the SDK
-    parses it; traceparent is kept, so the trace still joins. The value is
-    never logged."""
+    """Upstream W3C parent Context for a request's root span, or an empty Context (new
+    root) for a missing or bad header; never raises. A combined tracestate over
+    MAX_TRACESTATE_CHARS is dropped before parsing; traceparent is kept."""
     try:
         carrier: dict[str, str] = {}
         state: list[str] = []
@@ -153,14 +110,8 @@ def parent_context(headers) -> Context:
 
 
 def current_trace_ids() -> dict[str, str]:
-    """trace_id/span_id of the active span for log correlation.
-
-    Returns {} when no recording span is active (tracing off, outside any
-    span, or a valid-but-unsampled context). A dropped trace's IDs must
-    never reach logs: they are unqueryable in the backend, and printing
-    them misreports an ordinary sampling decision as backend loss. Fail-open:
-    telemetry must never break the logging path.
-    """
+    """trace_id/span_id of the active recording span for log correlation, else {}.
+    Unsampled IDs are withheld: they are unqueryable and would look like backend loss."""
     try:
         span = trace.get_current_span()
         ctx = span.get_span_context()
@@ -181,18 +132,8 @@ def setup_tracing(
     export_timeout_ms: int = 5000,
     service_name: str | None = None,
 ) -> trace.Tracer:
-    """Build the tracer for the agent's lifespan. Idempotent: the second call
-    returns a tracer on the same provider (a redeploy of config within one
-    process must not stack exporters).
-
-    service_name resolves explicit argument -> OTEL_SERVICE_NAME env ->
-    DEFAULT_SERVICE_NAME, so callers like ingest can default to their own
-    service without losing the standard operator override.
-
-    sample_ratio is the head sampler ratio: 0.0 disables span production,
-    1.0 keeps every trace. export_queue_size / export_timeout_ms bound the
-    batch processor (Settings.otel_export_queue_size / otel_export_timeout_ms).
-    """
+    """Build the lifespan tracer; idempotent so exporters never stack. service_name falls
+    back to OTEL_SERVICE_NAME, then DEFAULT_SERVICE_NAME; sample_ratio is the head ratio."""
     global _provider
     if not trace_enabled(endpoint):
         return trace.get_tracer("mainframe-rag")
@@ -200,10 +141,7 @@ def setup_tracing(
         return _provider.get_tracer("mainframe-rag")
 
     service_name = service_name or os.environ.get("OTEL_SERVICE_NAME", DEFAULT_SERVICE_NAME)
-    # Deploy identity: version is the image's IMAGE_SHA; environment is
-    # operator-set and optional. Unset values are omitted, never rendered as
-    # empty attributes. Resource.create merges OTEL_RESOURCE_ATTRIBUTES
-    # underneath these explicit keys.
+    # Unset identity values are omitted, never empty attributes.
     resource_attrs = {"service.name": service_name}
     image_sha = os.environ.get("IMAGE_SHA", "").strip()
     if image_sha:
@@ -231,26 +169,18 @@ def setup_tracing(
         )
     )
     _provider = provider
-    # Register globally so module-level proxy tracers created at import time
-    # (before the provider existed) upgrade to it at their next use. The API
-    # refuses a second set in one process.
+    # Upgrades import-time proxy tracers; the API refuses a second set per process.
     try:
         trace.set_tracer_provider(provider)
     except Exception as exc:  # noqa: BLE001
         log.warning("otel global tracer provider already set: %s", type(exc).__name__)
-    # After a shutdown/re-setup cycle the global still points at the
-    # shut-down provider, so rebind registered module tracers explicitly.
     _rebind_module_tracers(provider)
     log.info("otel tracing enabled: endpoint=%s service=%s", endpoint, service_name)
     return provider.get_tracer("mainframe-rag")
 
 
 def flush_tracing(timeout_ms: int = 5000) -> None:
-    """Force-flush pending spans from the batch processor.
-
-    For interactive CLI sessions, so spans land after each query. Errors are
-    swallowed — telemetry must not break the query path.
-    """
+    """Force-flush pending spans (interactive CLI); errors are swallowed."""
     if _provider is None:
         return
     try:
@@ -260,9 +190,7 @@ def flush_tracing(timeout_ms: int = 5000) -> None:
 
 
 def shutdown_tracing() -> None:
-    """Lifespan shutdown: flush the batch queue. Bounded by the exporter's
-    own timeout; a wedged collector cannot hang shutdown forever. Errors are
-    swallowed — telemetry must not break the shutdown path."""
+    """Flush and shut down, bounded by the exporter timeout; errors are swallowed."""
     global _provider
     if _provider is None:
         return

@@ -112,9 +112,8 @@ def test_score_entry_must_not_window_is_top5():
 
 
 def test_score_entry_must_not_allows_cocarrying_chunk():
-    # Sibling-precision allowance: a chunk that documents BOTH the query's
-    # own message id and the bait id is one adjacent-message page (e.g.
-    # IOS207I/IOS208I share a page) — never a wrong-sibling answer.
+    # Sibling-precision allowance: a chunk documenting BOTH the query's id and the bait id is
+    # one adjacent-message page (e.g. IOS207I/IOS208I), never a wrong-sibling answer.
     entry = GoldenEntry(
         query="IOS207I rejected a command",
         expected_doc_ids=["SA38-0676-70"],

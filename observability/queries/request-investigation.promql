@@ -1,15 +1,11 @@
-# Request-investigation queries (backend-independent; docs/metric-contract.md).
-# Every metric name and label key was checked against live dev-stack
-# exposition, but no engine has executed these: re-run them verbatim once a
-# qualified backend scrapes /metrics.
-# Conventions: 5m rate windows; `verification_state=""` matches unclassified
-# series (the key is always emitted); never filter on label presence.
+# Request-investigation queries (docs/metric-contract.md). Names and labels match live exposition, but
+# no engine has run these: re-run them verbatim once a backend scrapes /metrics. 5m rate windows;
+# `verification_state=""` matches unclassified series (the key is always emitted); never filter on label presence.
 
-# M1 request rate by endpoint and outcome (the countable signal; alerts build here)
+# M1 request rate by endpoint and outcome (alerts build here)
 sum by (endpoint, outcome) (rate(rag_requests_total[5m]))
 
-# M2 error share by endpoint (starts every failed-request investigation;
-# framework 422s appear here with no corresponding trace)
+# M2 error share by endpoint (framework 422s appear here with no corresponding trace)
 sum by (endpoint) (rate(rag_requests_total{outcome!="ok"}[5m]))
   / sum by (endpoint) (rate(rag_requests_total[5m]))
 

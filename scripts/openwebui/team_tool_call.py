@@ -1,13 +1,7 @@
 """Run inside the Open WebUI container by acceptance.py team-tools; stdlib and the image's own code.
 
-Open WebUI's own MCP client (open_webui.utils.mcp.client.MCPClient, the client a chat's native tool call
-uses) connects to the tool server the chart registered, with the url and the bearer key from this
-container's TOOL_SERVER_CONNECTIONS (the kubelet expanded $(MFR_SPLUNK_GATEWAY_KEY) from the Secret), lists
-the tools and calls one template. The rows travel Open WebUI -> gateway -> fake Splunk through both
-NetworkPolicies. Prints one line `TEAM_TOOL_CALL {json}`: tool names, the row count and flags; never the
-key, the search or the rows.
-
-    python3 - TOOL < team_tool_call.py
+Calls one template through Open WebUI's own MCPClient with TOOL_SERVER_CONNECTIONS, as a chat would.
+Prints one `TEAM_TOOL_CALL {json}` line; never the key, the search or the rows. Usage: python3 - TOOL < team_tool_call.py
 """
 import asyncio
 import json

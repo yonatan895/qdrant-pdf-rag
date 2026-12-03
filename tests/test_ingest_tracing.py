@@ -1,9 +1,4 @@
-"""Ingest tracing: parent-process spans only.
-
-Hermetic: setup_tracing/shutdown_tracing and the ingest body are faked — no
-Qdrant, no PDFs, no collector. Spans are asserted on name and status; the
-worker-side untraced contract is documented in AGENTS.md and architecture.
-"""
+"""Ingest tracing: parent-process spans only (parse workers stay untraced)."""
 
 from __future__ import annotations
 
@@ -36,8 +31,7 @@ def traced(monkeypatch):
 
     monkeypatch.setattr(ri, "setup_tracing", fake_setup)
     monkeypatch.setattr(ri, "shutdown_tracing", lambda: seen.__setitem__("shutdown", True))
-    # The root span wraps the whole run, whatever the mode: stub the one
-    # dispatch point inside it.
+    # The root span wraps the whole run: stub the one dispatch point inside it.
     monkeypatch.setattr(ri, "_dispatch", lambda *a, **k: 0)
     return exporter, seen
 
@@ -47,8 +41,7 @@ def traced(monkeypatch):
     [(None, "mainframe-rag-ingest"), ("custom-svc", "custom-svc")],
 )
 def test_ingest_roots_and_service_name(monkeypatch, traced, env_name, expected):
-    """OTEL_SERVICE_NAME wins; the fallback is the ingest service, never the
-    agent default (one Jaeger must not merge the two)."""
+    """The fallback is never the agent default: one Jaeger must not merge the two services."""
     exporter, seen = traced
     if env_name is None:
         monkeypatch.delenv("OTEL_SERVICE_NAME", raising=False)
@@ -79,8 +72,7 @@ def test_ingest_error_marks_root_span(monkeypatch, traced):
 
 
 def test_ingest_run_is_tracing_noop_when_disabled(monkeypatch, traced):
-    # No endpoint: setup receives None, the wrapper still roots a (non-
-    # recording) span, and nothing is exported.
+    # No endpoint: a non-recording root span, nothing exported.
     exporter, seen = traced
     monkeypatch.delenv("OTEL_EXPORTER_OTLP_ENDPOINT", raising=False)
     rc = ri.run(Path("/corpus"), Path("/tmp/p.jsonl"), None, None, False)
@@ -90,8 +82,6 @@ def test_ingest_run_is_tracing_noop_when_disabled(monkeypatch, traced):
 
 
 def _capture_ingest_root(monkeypatch):
-    """Route the ingest tracer to an in-memory exporter: the root `ingest.run`
-    span is where _finish_run records the run counters."""
     exporter = InMemorySpanExporter()
     provider = TracerProvider()
     provider.add_span_processor(SimpleSpanProcessor(exporter))
@@ -107,9 +97,6 @@ def _capture_ingest_root(monkeypatch):
 def test_root_span_counters_and_status_on_failed_and_no_task_runs(
     tmp_path, synthetic_pdf, monkeypatch
 ):
-    """Both end-of-run paths (the no-task early return and the normal end)
-    record the same counters on the root span; only document failures set an
-    ERROR status, and the exit code follows the failure count."""
     from opentelemetry.trace import StatusCode
 
     roots = _capture_ingest_root(monkeypatch)

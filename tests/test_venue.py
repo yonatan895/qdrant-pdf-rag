@@ -1,9 +1,5 @@
-"""Unit tests for the real-corpus venue rule.
-
-The contract: dev is the default; the frozen holdout and the real-corpus
-collection fail closed unless `VENUE=rc` is declared. Pure helpers, no
-stack, no environment mutation outside monkeypatch.
-"""
+"""Real-corpus venue rule: dev is the default; the frozen holdout and the real-corpus
+collection fail closed unless `VENUE=rc` is declared."""
 
 from pathlib import Path
 
@@ -68,7 +64,6 @@ def test_real_corpus_allowed_in_rc_and_dev_collections_without():
     require_rc_for_collection("mainframe_manuals", venue=DEV)
 
 
-# ------------------------------------------------------- entry-point wiring
 def test_eval_answers_refuses_holdout_without_rc(monkeypatch, capfd):
     import mainframe_rag.eval.answers as ea
     from mainframe_rag.config import Settings
@@ -131,8 +126,6 @@ def test_replay_sweep_refuses_holdout_without_rc(monkeypatch, capfd, tmp_path):
 
 
 def test_holdout_copy_elsewhere_still_requires_rc(tmp_path):
-    """Filename identity crosses installs: a holdout copy outside evals/ is
-    still the frozen holdout in dev."""
     elsewhere = tmp_path / "elsewhere" / "holdout.jsonl"
     elsewhere.parent.mkdir(parents=True)
     elsewhere.write_text("{}\n")
@@ -142,7 +135,6 @@ def test_holdout_copy_elsewhere_still_requires_rc(tmp_path):
 
 
 def test_holdout_symlink_alias_resolves_consistently(tmp_path):
-    """A symlink alias for holdout content resolves to the holdout name."""
     target = tmp_path / "holdout.jsonl"
     target.write_text("{}\n")
     alias = tmp_path / "golden-alias.jsonl"

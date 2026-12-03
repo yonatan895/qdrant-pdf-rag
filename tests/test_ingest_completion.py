@@ -1,13 +1,6 @@
 """Verified-completion regressions, revision-scoped.
 
-Deterministic UUID5s permit replay; they do not prove completeness. Each
-test below fails under single-point sampling, an inventory-only planner
-skip or zip-truncation in upsert_chunks, and passes only when the claimed
-path — completion write after verification, verified skip, explicit empty
-policy — is forced.
-
-Hermetic: faked Qdrant port, no network, no PDFs (chunks fabricated
-in-memory except where main() needs a real file).
+Deterministic UUID5s permit replay; they do not prove completeness.
 """
 
 from __future__ import annotations
@@ -35,10 +28,7 @@ from mainframe_rag.ingest.rules_version import extraction_rules_version
 from tests.helpers_builder import staging_builder  # noqa: F401 — fixture
 from tests.helpers_ingest_local import PointStore, chunks, parsed_doc, settings, vectors
 
-# Real runs are alias publications; these tests cover the builder against a
-# fixed collection through tests/helpers_builder.py.
 pytestmark = pytest.mark.usefixtures("staging_builder")
-
 
 
 _settings = settings
@@ -48,8 +38,6 @@ _vectors = vectors
 
 
 def _rev(sha="a" * 64) -> str:
-    """Source revision for the _parsed() labels (vendor v / product p /
-    version 1): the revision every helper below certifies unless told."""
     return source_rev_key("v", "p", "1", sha)
 
 
@@ -58,7 +46,6 @@ def _gen(settings, sha="a" * 64, labels="||") -> str:
 
 
 def _read(settings, fake, doc_id="DOC1", sha="a" * 64, labels="||"):
-    """Scoped completion read mirroring the skip gate (revision + generation)."""
     return read_completion(
         fake, settings, doc_id, source_rev=_rev(sha), generation_id=_gen(settings, sha, labels)
     )
@@ -73,8 +60,6 @@ def _complete(settings, fake, doc_id="DOC1", sha="a" * 64, labels="||"):
 
 
 class FailingFakeQdrant(PointStore):
-    """Shared point store with per-batch main-path failure injection."""
-
     def __init__(self, dim: int = 256):
         super().__init__(dim)
         self.main_upsert_calls = 0
@@ -118,8 +103,6 @@ def _upsert_one(monkeypatch, fake, parsed, chunks, settings=None, force_reingest
 
 
 def test_mismatched_pairs_raise_before_any_write(monkeypatch):
-    """Neither upsert_chunks nor the stage-2 seam may silently truncate a
-    mismatched pair list: both raise before any Qdrant call."""
     from types import SimpleNamespace
 
     from mainframe_rag.ingest import run_ingest
@@ -147,9 +130,6 @@ def test_mismatched_pairs_raise_before_any_write(monkeypatch):
 
 @pytest.mark.parametrize(("failed_batch", "survivors", "n"), [(2, 16, 40), (1, 0, 10)])
 def test_failed_batch_never_skips_and_retry_publishes_exact(monkeypatch, failed_batch, survivors, n):
-    """Fail the 2nd of 3 batches, or the very first: no completion is
-    written, and the retry re-publishes every chunk with exact content and no
-    duplicates, never skipping."""
     settings = _settings(batch_size=16)
     fake = FailingFakeQdrant()
     fake.fail_main_calls = {failed_batch}
@@ -173,8 +153,6 @@ def test_failed_batch_never_skips_and_retry_publishes_exact(monkeypatch, failed_
 
 
 def test_fail_after_last_batch_before_completion_recovers(monkeypatch):
-    """All batches acked but the completion write fails: retry recovers with
-    exact points and a written completion (idempotent UUID5s, no dupes)."""
     settings = _settings(batch_size=16)
     fake = FailingFakeQdrant()
     fake.fail_completion = True
@@ -194,8 +172,6 @@ def test_fail_after_last_batch_before_completion_recovers(monkeypatch):
 
 
 def test_fail_after_completion_before_inventory_skips_without_reupsert(monkeypatch):
-    """Crash between completion write and inventory append: the next attempt
-    must verify and skip — zero new main upserts, zero deletes."""
     settings = _settings(batch_size=16)
     fake = FailingFakeQdrant()
     parsed = _parsed()
@@ -205,7 +181,6 @@ def test_fail_after_completion_before_inventory_skips_without_reupsert(monkeypat
     calls_after_publish = fake.main_upsert_calls
     deletes_after_publish = fake.deletes
 
-    # No inventory record survived: same inputs again (fresh parse).
     status2, _ = _upsert_one(monkeypatch, fake, parsed, _chunks(n=7), settings)
     assert status2 == "skipped"
     assert fake.main_upsert_calls == calls_after_publish
@@ -213,7 +188,6 @@ def test_fail_after_completion_before_inventory_skips_without_reupsert(monkeypat
 
 
 def test_stale_single_point_never_skips(monkeypatch):
-    """One surviving point with matching sha/rules is residue, not proof."""
     from qdrant_client import models
 
     settings = _settings(batch_size=16)
@@ -240,8 +214,6 @@ def test_stale_single_point_never_skips(monkeypatch):
 
 
 def test_surplus_point_under_the_same_revision_never_verifies(monkeypatch):
-    """One expected chunk set plus one extra point under the same doc and
-    revision is not complete: the scroll must be able to observe the surplus."""
     from qdrant_client import models
 
     settings = _settings(batch_size=16)
@@ -259,8 +231,6 @@ def test_surplus_point_under_the_same_revision_never_verifies(monkeypatch):
 
 @pytest.mark.parametrize("field", ["sha256", "rules_v"])
 def test_one_point_with_a_foreign_sha_or_rules_version_never_verifies(monkeypatch, field):
-    """Exact point count and matching digests are not enough; each point
-    must carry the marker's sha256 and rules version."""
     settings = _settings(batch_size=16)
     fake = FailingFakeQdrant()
     status, _ = _upsert_one(monkeypatch, fake, _parsed(), _chunks(n=3), settings)
@@ -277,7 +247,6 @@ def test_zero_chunk_is_explicit_empty_never_complete(monkeypatch):
     assert status == "empty"
     assert fake.main_points(_settings().qdrant_collection, "DOC1") == []
     assert _read(_settings(), fake) is None
-    # An empty outcome must never satisfy a future skip.
     rec = InventoryRecord(path="d.pdf", sha256="a" * 64, status="empty")
     assert should_skip(rec, "a" * 64, rules_version=extraction_rules_version()) is False
 
@@ -292,15 +261,12 @@ def test_completion_tied_to_target_generation(tmp_path, monkeypatch):
     assert is_doc_complete(fake, settings_b, "DOC1", sha256="a" * 64,
                            rules_v=extraction_rules_version(), source_labels="||",
                            source_rev=_rev()) is False
-    # Same target, wrong source hash: also incomplete.
     assert is_doc_complete(fake, settings_a, "DOC1", sha256="b" * 64,
                            rules_v=extraction_rules_version(), source_labels="||",
                            source_rev=_rev("b" * 64)) is False
 
 
 class _RecordingCollectionClient:
-    """Minimal create/exists recorder for the completion constructor."""
-
     def __init__(self, exists=False, live_params=None):
         self.exists_flag = exists
         self.live_params = live_params
@@ -326,10 +292,6 @@ class _RecordingCollectionClient:
 
 
 def test_completion_collection_shares_corpus_policy_verbatim():
-    """Control state must survive the same node loss as the data it gates: the
-    selected policy applies here exactly as in the corpus constructor, unset
-    policy sends no distribution keys, and an existing mismatching collection
-    fails closed without mutation."""
     unset = _RecordingCollectionClient(exists=False)
     ensure_completion_collection(unset, _settings())
     for key in ("shard_number", "replication_factor", "write_consistency_factor"):
@@ -356,10 +318,6 @@ def test_completion_collection_shares_corpus_policy_verbatim():
 
 
 def test_refresh_failure_leaves_no_stale_completion(monkeypatch):
-    """Refresh deletes the old generation first; a mid-refresh crash must
-    leave NO valid completion (safe retry), never the old marker over
-    partial data. Lineage (the v1 revision from inventory) scopes the
-    replacement — production always passes it."""
     settings = _settings(batch_size=16)
     fake = FailingFakeQdrant()
     v1 = _parsed(sha="1" * 64)
@@ -390,9 +348,6 @@ def test_refresh_failure_leaves_no_stale_completion(monkeypatch):
 
 
 def test_unscoped_or_malformed_completions_never_gate_a_skip(monkeypatch):
-    """A completion point predating the schema never gates a skip and
-    re-ingests explicitly; a sourceless pre-manifest marker fails validation
-    and never certifies either."""
     from qdrant_client import models
 
     settings = _settings(batch_size=16)
@@ -438,9 +393,6 @@ def test_unscoped_or_malformed_completions_never_gate_a_skip(monkeypatch):
 
 
 def test_delete_completion_real_error_propagates(monkeypatch):
-    """A real Qdrant failure invalidating the marker must fail the doc —
-    never be swallowed leaving a stale marker next to a new one. The
-    refresh never starts, so a clean retry publishes exactly."""
     settings = _settings(batch_size=16)
     fake = FailingFakeQdrant()
     status, _ = _upsert_one(monkeypatch, fake, _parsed(sha="1" * 64),
@@ -452,8 +404,7 @@ def test_delete_completion_real_error_propagates(monkeypatch):
     with pytest.raises(RuntimeError, match="connection reset"):
         _upsert_one(monkeypatch, fake, _parsed(sha="2" * 64),
                     _chunks(n=4, tag="v2"), settings, lineage_rev=lineage)
-    # Refresh never started: v1 points and the v1 marker are untouched, and
-    # no v2 completion exists.
+    # The refresh never started: v1 points and the v1 marker are untouched.
     assert len(fake.main_points(settings.qdrant_collection, "DOC1")) == 3
     v1 = _read(settings, fake, sha="1" * 64)
     assert v1 is not None and v1.sha256 == "1" * 64
@@ -469,8 +420,6 @@ def test_delete_completion_real_error_propagates(monkeypatch):
 
 
 def test_delete_completion_404_race_is_tolerated(monkeypatch):
-    """Collection dropped between the exists-check and the invalidation
-    delete (404) is a safe no-op — the doc still publishes."""
     import httpx
     from qdrant_client.http.exceptions import UnexpectedResponse
 
@@ -485,8 +434,6 @@ def test_delete_completion_404_race_is_tolerated(monkeypatch):
 
 
 def test_product_override_rerun_reingests_end_to_end(tmp_path, synthetic_pdf, monkeypatch):
-    """Through the real planner path: a second run with --product set must
-    re-ingest (new chunks_upserted), never report a verified skip."""
     import json
 
     from mainframe_rag.ingest import run_ingest
@@ -519,9 +466,6 @@ def test_concurrent_run_lock_rejects_second_writer(tmp_path):
 
 
 def test_stale_inventory_never_causes_a_false_skip(tmp_path, synthetic_pdf, monkeypatch):
-    """The inventory outlives its storage: wiped points (with or without the
-    surviving completion) and legacy lines without a generation binding must
-    all re-ingest through the real planner, never report a verified skip."""
     import json
 
     from mainframe_rag.config import Settings as _Settings
@@ -550,7 +494,7 @@ def test_stale_inventory_never_causes_a_false_skip(tmp_path, synthetic_pdf, monk
     assert last_record()["status"] == "upserted"
     assert last_record()["chunks"] > 0, "wiped collection must re-ingest, never skip"
 
-    # Completion without points is equally incomplete: verify fails.
+    # A completion surviving without its points is equally incomplete.
     del fake._points[_Settings(_env_file=None).qdrant_collection]
     assert run_ingest.main(args) == 0
     assert last_record()["status"] == "upserted"
@@ -573,8 +517,6 @@ def test_stale_inventory_never_causes_a_false_skip(tmp_path, synthetic_pdf, monk
 
 
 def test_no_completion_collection_means_no_marker_and_not_complete():
-    """Before any document is certified the completion collection does not
-    exist: reads answer None/False rather than failing."""
     class _NoCompletionCollection(FailingFakeQdrant):
         def collection_exists(self, collection_name):
             return False
@@ -590,9 +532,6 @@ def test_no_completion_collection_means_no_marker_and_not_complete():
 
 @pytest.mark.parametrize("text_budget_bytes", [64 * 1024 * 1024, 1])
 def test_verification_snapshot_matches_is_doc_complete_and_fails_closed_on_tamper(text_budget_bytes):
-    """The single-pass VerificationSnapshot (both in-budget and over-budget
-    deferred fallback) agrees with is_doc_complete and rejects missing,
-    surplus, altered-text, or wrong-manifest points."""
     from mainframe_rag.ingest.completion import (
         expected_digests,
         prefetch_verification_state,
@@ -634,7 +573,6 @@ def test_verification_snapshot_matches_is_doc_complete_and_fails_closed_on_tampe
         required_manifest_digest="0" * 16,
     ) is False
 
-    # Tamper text on one stored point -> must fail closed.
     original_text = fake.collections[settings.qdrant_collection][0].payload["text"]
     fake.collections[settings.qdrant_collection][0].payload["text"] = "tampered text"
     tampered = prefetch_verification_state(fake, settings, text_budget_bytes=text_budget_bytes)
@@ -643,7 +581,6 @@ def test_verification_snapshot_matches_is_doc_complete_and_fails_closed_on_tampe
     ) is False
     fake.collections[settings.qdrant_collection][0].payload["text"] = original_text
 
-    # Surplus point for the same revision -> must fail closed.
     extra = fake.collections[settings.qdrant_collection][0].model_copy(update={"id": "extra-point"})
     fake.collections[settings.qdrant_collection].append(extra)
     surplus = prefetch_verification_state(fake, settings, text_budget_bytes=text_budget_bytes)
@@ -652,11 +589,8 @@ def test_verification_snapshot_matches_is_doc_complete_and_fails_closed_on_tampe
     ) is False
 
 
-
-
 # ------------------------------------------------------------ carry
 def _carry_setup():
-    """A staging whose clone carries the live ancestor's marker for DOC1."""
     from mainframe_rag.ingest.completion import (
         CompletionSnapshot,
         completion_record,
@@ -699,10 +633,7 @@ def _carry_setup():
 
 
 def test_carry_marker_accepts_only_an_exact_verified_ancestor_record():
-    """Per-document carry rules: the live ancestor's marker equal to the record
-    this run would write (target, timestamp and provenance aside) is carried,
-    including one that was itself carried (chained carry), and its cloned
-    points verify against it in the staging."""
+    """Equality ignores target, timestamp and provenance, so a chained carry is carried too."""
     from mainframe_rag.ingest.completion import prefetch_verification_state
 
     s = _carry_setup()
@@ -727,8 +658,6 @@ def test_carry_marker_accepts_only_an_exact_verified_ancestor_record():
     ],
 )
 def test_carry_marker_refuses_any_identity_field_difference(field, value):
-    """Each field of the expected record is part of the carry equality: a
-    marker differing in any one of them is never carried."""
     s = _carry_setup()
     bad = s.ancestor.model_copy(update={field: value})
     assert s.carry(s.snapshot(bad)) is None
@@ -737,9 +666,6 @@ def test_carry_marker_refuses_any_identity_field_difference(field, value):
 @pytest.mark.parametrize("case", ["third_collection", "two_ancestor_markers", "staging_marker",
                                   "witness_digest", "witness_missing", "no_marker"])
 def test_carry_marker_refuses_unbound_ambiguous_or_unwitnessed_markers(case):
-    """A marker bound to a third collection, two ancestor markers for one
-    revision, a staging-bound marker that failed the ordinary skip, or an
-    inventory binding that does not match the marker's digests: no carry."""
     s = _carry_setup()
     markers = [s.ancestor]
     witness = s.witness
@@ -760,8 +686,6 @@ def test_carry_marker_refuses_unbound_ambiguous_or_unwitnessed_markers(case):
 
 @pytest.mark.parametrize("damage", ["text", "missing", "surplus"])
 def test_verify_marker_refuses_tampered_cloned_points(damage):
-    """The staging's own points must match the ancestor marker's count and
-    digests; tampered text, a missing or a surplus point fail."""
     from mainframe_rag.ingest.completion import prefetch_verification_state
 
     s = _carry_setup()
@@ -777,10 +701,7 @@ def test_verify_marker_refuses_tampered_cloned_points(damage):
 
 
 def test_carried_marker_write_and_cleanup_keep_sibling_revisions():
-    """The carried marker is bound to the staging with its ancestor named,
-    the ancestor's marker for the same (doc_id, source_rev) is removed by id,
-    and a coexisting revision under the same doc_id keeps its marker. A
-    marker written without carry stores no carried_from key at all."""
+    """A marker written without carry stores no carried_from key at all."""
     from mainframe_rag.ingest.completion import completion_point_id, delete_superseded_completions
 
     s = _carry_setup()
@@ -812,8 +733,6 @@ def test_carried_marker_write_and_cleanup_keep_sibling_revisions():
 
 
 class _PreviousReleaseCompletionRecord(BaseModel):
-    """CompletionRecord as the previous release defined it (no `carried_from`)."""
-
     doc_id: str
     sha256: str
     rules_v: str
@@ -831,12 +750,8 @@ class _PreviousReleaseCompletionRecord(BaseModel):
 
 
 def test_carried_marker_round_trips_between_this_and_the_previous_release():
-    """Persisted-format compatibility: the previous release's reader ignores
-    `carried_from` (pydantic's default extra=ignore) and reads a carried marker
-    as an ordinary marker for its target; this release reads a previous-release
-    marker with carried_from None. Consequence of a rollback: the previous
-    release's forced checkpoint resume would accept a carried marker, as it
-    accepts any verified staging-bound marker."""
+    """The previous release ignores `carried_from` (pydantic extra=ignore), so after a rollback
+    its forced checkpoint resume accepts a carried marker like any verified staging-bound one."""
     from mainframe_rag.ingest.completion import CompletionRecord
 
     s = _carry_setup()

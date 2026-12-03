@@ -337,7 +337,6 @@ def resolve_runtime_settings(
     if collection:
         updates["qdrant_collection"] = collection
 
-    # 1. Resolve embedding server, model & dimension
     target_embed_mode = embed_mode or (
         os.environ.get("EMBED_MODE") if "EMBED_MODE" in os.environ else None
     )
@@ -368,9 +367,8 @@ def resolve_runtime_settings(
             if m_resp.status_code == 200:
                 chosen_embed_model = _select_served_model(m_resp.json(), embed_model, settings.embed_model)
 
-                # Only an operator-set DENSE_DIM is trusted without a probe: the
-                # 4096 default describes the production embedder, not
-                # whatever local server this tool discovered.
+                # Only an operator-set DENSE_DIM is trusted without a probe: the 4096 default
+                # describes the production embedder, not the discovered local server.
                 operator_dim = settings.dense_dim if "dense_dim" in settings.model_fields_set else None
                 resolved_dim = dense_dim or operator_dim
                 server_dim: int | None = None
@@ -392,10 +390,8 @@ def resolve_runtime_settings(
                     except (httpx2.HTTPError, OSError, ValueError, KeyError, TypeError):
                         pass
 
-                # Fail closed: the vLLM embedder returns
-                # native-dim vectors and never consults dense_dim, so an
-                # explicit --dense-dim that disagrees with the server would
-                # otherwise be silently ignored with a green exit.
+                # Fail closed: the vLLM embedder never consults dense_dim, so a disagreeing
+                # --dense-dim would otherwise be silently ignored with a green exit.
                 if dense_dim is not None and server_dim is not None and dense_dim != server_dim:
                     raise SystemExit(
                         f"error: --dense-dim {dense_dim} does not match the embedding "
@@ -436,7 +432,6 @@ def resolve_runtime_settings(
         if embed_url:
             updates["embed_base_url"] = embed_url
 
-    # 2. Resolve LLM reasoning server & model
     target_llm_url = (
         vllm_url
         or os.environ.get("LLM_BASE_URL")
@@ -464,7 +459,6 @@ def resolve_runtime_settings(
     except (httpx2.HTTPError, OSError, ValueError, KeyError, TypeError):
         pass
 
-    # 3. Resolve OpenTelemetry tracing endpoint (OpenObserve / OTLP HTTP)
     if otel_endpoint is not None:
         cleaned_otel = otel_endpoint.strip()
         if cleaned_otel.lower() in ("none", "off", "false", "0", ""):
@@ -476,9 +470,8 @@ def resolve_runtime_settings(
     elif settings.otel_exporter_otlp_endpoint:
         updates["otel_exporter_otlp_endpoint"] = settings.otel_exporter_otlp_endpoint
     else:
-        # Auto-detect the local OpenObserve (scripts/run_local_openobserve.sh) on its
-        # loopback port. Its OTLP export needs basic auth, read from the 0600 env
-        # file that script owns; without a readable credential tracing stays off.
+        # Local OpenObserve on loopback; its basic auth comes from the 0600 env file that
+        # scripts/run_local_openobserve.sh owns. No readable credential: tracing stays off.
         try:
             httpx2.get("http://127.0.0.1:5080/healthz", timeout=0.3).raise_for_status()
             if not os.environ.get("OTEL_EXPORTER_OTLP_HEADERS"):
@@ -661,11 +654,9 @@ def execute_answer(
             })
 
         reply_content = reply.content
-        # The allowlist is the prepared prompt's supplied-evidence
-        # manifest, never the retrieval list.
+        # The allowlist is the prepared prompt's evidence manifest, never the retrieval list.
         parsed = parse_answer(reply_content, prepared.evidence)
-        # The dev tool finalizes like answer_core — the state
-        # needs the transport outcome parse_answer cannot see.
+        # Finalize like answer_core: the state needs the transport outcome parse_answer cannot see.
         parsed.verification_state = verification_state_for(
             answer=parsed.answer,
             citations=parsed.citations,
@@ -866,8 +857,7 @@ def main(argv: list[str] | None = None) -> int:
 
         return 0
     except PromptBudgetExceeded as exc:
-        # Irreducible token-budget overflow: fixed message,
-        # counts only, distinct exit code for scripting.
+        # Fixed message, counts only, distinct exit code for scripting.
         print(f"Error: prompt exceeds the model token budget ({exc})", file=sys.stderr)
         return 2
     finally:

@@ -1,9 +1,7 @@
 {{- if .Values.networkPolicy.enabled }}
-# Ingress NetworkPolicy for the agent pods. Agent-only and ingress-only: Qdrant,
-# OpenObserve and the ingest Job are not selected and egress is untouched. The
-# pod selector, ports and peers track the Deployment (app: rag-agent), the
-# Service ports (http 8080, oauth 8443) and the ServiceMonitor. Kubelet probes
-# and the oauth-proxy -> 127.0.0.1:8080 hop are not pod-network ingress.
+# Agent pods only, ingress only (Qdrant, OpenObserve, the ingest Job and egress
+# are untouched). Selector, ports and peers track the Deployment, Service and
+# ServiceMonitor; kubelet probes and the oauth-proxy hop are not pod ingress.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -41,7 +39,6 @@ spec:
     {{- if include "mainframe-rag.agentPlatformScrape" . }}
     # Monitoring scrapes /metrics on 8080 (ServiceMonitor or a platform-owned
     # scrape): the policy-group label OR the user-workload namespace by name.
-    {{- /* Not rendered while z/OS dataset reads are on (ADR-0012 D3(c)). */}}
     - from:
         - namespaceSelector:
             matchLabels:

@@ -1,39 +1,8 @@
-"""Install the repository docs Pipe into Open WebUI, hash-checked (ADR-0007 V2, #1074).
+"""Converge Open WebUI's Functions to the hash-checked docs Pipe and rating Action (ADR-0007 V2).
 
-Runs inside the Open WebUI pod (deploy.sh: kubectl exec -i ... python3
-/opt/mainframe-rag/openwebui/provision_pipe.py EXPECTED_SHA256). The admin API
-key arrives on stdin, never in argv, the environment or the pod spec.
-
-  1. The mounted Pipe (the chart ConfigMap) must hash to EXPECTED_SHA256, the
-     sha256 deploy.sh computed from the repository file.
-  2. The server certificate on 127.0.0.1:8443 must be this pod's own serving
-     certificate (pinned by DER bytes) before the key is sent.
-  3. The key is proven to be an admin key, and the installed Functions are
-     listed, by the admin-only listing GET /api/v1/functions/list: its 401/403
-     can only mean the key was refused. No other Function may exist (every
-     Function can read the user's tokens).
-  3b. The Function is created when that listing does not contain it, or updated
-     when its stored content differs, and then read back: its stored content must
-     hash to EXPECTED_SHA256. Open WebUI v0.13.4 answers HTTP 401, not 404, for
-     an absent Function (routers/functions.py get_function_by_id) and also 401 for
-     an unknown or non-admin key (utils/auth.py), so presence is decided by the
-     listing, never by a 401 on the Function itself.
-  4. The Function is switched active when it is not (a toggle is applied only
-     after reading the current state, so a repeat run converges).
-  5. Ratings (#1255): when the chart mounts rating_action.py, the repository
-     rating Action is converged the same way, plus switched global (a
-     Function-backed model shows only global Actions). Its expected sha256 is
-     ACTION_SHA256 below, pinned by a test to the repository file, because
-     deploy.sh passes only the Pipe's hash. When the Action is not mounted
-     (ratings off) an installed one is deleted. Any Function outside this
-     repository set is still refused, and a repository id holding another
-     kind of Function is never adopted.
-
-Output and errors are fixed texts plus Open WebUI's HTTP status; response
-bodies, the key and the Pipe content are never printed. The Open WebUI
-endpoints are those of the pinned release (pending #1073 qualification).
-Stdlib only: the image's own interpreter runs it.
-"""
+Run in the pod by deploy.sh: provision_pipe.py EXPECTED_SHA256, the admin API key on stdin (never
+argv, environment or pod spec). Ratings install: docs/agent.md "Open WebUI ratings". Output is fixed
+text plus HTTP status; bodies, the key and Function content are never printed. Stdlib only."""
 from __future__ import annotations
 
 import hashlib
@@ -49,7 +18,7 @@ PIPE_DESCRIPTION = "Documentation corpus through the mainframe-rag agent"
 ACTION_ID = "mainframe_rag_rating"
 ACTION_NAME = "Rosetta rating"
 ACTION_DESCRIPTION = "Rate a Rosetta answer; stored by the agent's feedback store only"
-# sha256 of charts/mainframe-rag/files/openwebui/rating_action.py (a test pins it).
+# sha256 of rating_action.py (a test pins it): deploy.sh passes only the Pipe's hash.
 ACTION_SHA256 = "4bd14ee2593a28283bc3badca1565ff0d41e0fcd9d6d562ff3594eb6275f186b"
 MOUNT = Path("/opt/mainframe-rag/openwebui")
 CERT = Path("/etc/tls/private/tls.crt")
@@ -138,14 +107,9 @@ LABELS = {PIPE_ID: "Pipe", ACTION_ID: "Action"}
 
 
 def _listing(client: Client) -> dict[str, str]:
-    """List the Functions through the admin-only listing: {id: type}. The listing
-    has no not-found answer, so its 401/403 is the key's refusal (unknown key,
-    non-admin key, or API keys not allowed there).
-
-    Every Function can read the user's access and ID tokens (__oauth_token__),
-    so only the hash-checked repository Functions may exist (ADR-0007 V2): the
-    docs Pipe and, with ratings, the rating Action. Another one is refused by
-    name-free fixed text: remove it, then re-run."""
+    """{id: type} from the admin-only listing, which alone decides presence: v0.13.4 answers 401
+    for an absent Function too, but the listing's 401/403 can only be the key's refusal. Any
+    other Function is refused, since every Function can read the user's tokens (ADR-0007 V2)."""
     status, document = client.call("GET", LIST_PATH)
     if status in (401, 403):
         raise ProvisionError(f"GET {LIST_PATH} refused the admin API key (HTTP {status})")
@@ -235,6 +199,7 @@ def provision(client: Client, source: str, expected: str, action: str | None = N
         form = {"id": ACTION_ID, "name": ACTION_NAME, "content": action,
                 "meta": {"description": ACTION_DESCRIPTION, "manifest": {}}}
         done = _converge(client, ACTION_ID, form, ACTION_SHA256, listed)
+        # A Function-backed model shows only global Actions.
         _switch_on(client, ACTION_ID, "is_global", "toggle/global", "global")
         lines.append(f"rating Action {done}: Function {ACTION_ID} active and global, "
                      f"sha256 {ACTION_SHA256}")

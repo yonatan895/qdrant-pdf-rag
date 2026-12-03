@@ -1,6 +1,4 @@
-"""Trace conformance of the real publication code against the model
-(tests/specs/conformance.py). The real CLI runs against the storage
-double; a recorder checks every stored state it leaves is one the model allows."""
+"""Trace conformance (tests/specs/conformance.py) of the real CLI against the storage double."""
 
 from __future__ import annotations
 
@@ -29,9 +27,6 @@ def _first_publication(tmp_path, monkeypatch, client):
     from tests.helpers_publication_lifecycle import exercise_publication_trace
 
     exercise_publication_trace(tmp_path, monkeypatch, client, ("change",), "before", ALIAS)
-
-
-# Teeth: the real code with one step skipped or moved, in this test only.
 
 
 def test_a_publish_that_skips_its_sidecar_does_not_conform(tmp_path, monkeypatch):
@@ -70,9 +65,6 @@ def test_a_cutover_without_the_safety_snapshot_does_not_conform(tmp_path, monkey
             _first_publication(tmp_path, monkeypatch, client)
 
 
-# Data disposal through the generations CLI against the disposal double.
-
-
 def _disposal_world(tmp_path, monkeypatch):
     from tests import test_ingest_disposal as td
 
@@ -108,8 +100,7 @@ def test_data_disposal_conforms_to_the_model(tmp_path, monkeypatch, stop):
 
 
 def test_a_disposal_that_audits_before_the_retired_tombstone_does_not_conform(tmp_path, monkeypatch):
-    # A reorder no product guard refuses (swapping S1 and S2 is refused by
-    # delete_safe, a path the model allows): the retired audit line first.
+    # A reorder no product guard refuses (an S1/S2 swap is refused by delete_safe).
     from mainframe_rag.ingest import disposal
 
     td, store, recorded = _disposal_world(tmp_path, monkeypatch)

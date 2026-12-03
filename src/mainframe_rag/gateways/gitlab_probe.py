@@ -1,27 +1,8 @@
-"""Read-only GitLab site probe for the team-token gateway (ADR-0014).
-
-`python -m mainframe_rag.gateways.gitlab --site-probe [--job PROJECT:JOB_ID]
-[--issue PROJECT:IID] [--receipt FILE]` runs in the gateway pod with the
-gateway's own configuration, client and checks (`build_gateway`, the GET-only
-`GitLabClient`, `check_token_scopes`, the project allowlist resolution) and
-records the ADR's open site checks in a text-free receipt
-(`mainframe_rag.probe_receipt`):
-
-- `gitlab.version`: `GET /version`, as major/minor/patch integers (17.x passes;
-  another major is `inconclusive`, a human decides);
-- `gitlab.token_scopes`: the start-up scope check, and that the token holds
-  `read_api` alone (ADR-0014 D1: `read_repository` only once a tool needs it);
-- `gitlab.job_trace_stream`: the named job's log streamed to its end within
-  the gateway's read ceilings (bytes and chunks counted, nothing kept);
-- `gitlab.issue_notes_filter`: the named issue's first notes page with and
-  without `activity_filter=only_comments`, counting system notes in each.
-
-Job and issue checks run only for targets the operator names, inside the
-allowlists; otherwise they are `inconclusive`. Nothing from a response but
-counts, booleans, version integers and fixed codes reaches the receipt. An
-unexpected exception ends the run with the receipt still whole (exit code 3,
-see `run_gitlab_probe`).
-"""
+"""Read-only GitLab site probe (ADR-0014): `python -m mainframe_rag.gateways.gitlab
+--site-probe [--job PROJECT:JOB_ID] [--issue PROJECT:IID] [--receipt FILE]` in the gateway
+pod, with the gateway's own configuration, client and checks. The receipt holds only counts,
+booleans, version integers and fixed codes (checks: ADR-0014); job and issue checks run only
+for operator-named targets. An unexpected exception leaves the receipt whole (exit 3)."""
 
 from __future__ import annotations
 
@@ -53,7 +34,7 @@ CHECKS: tuple[str, ...] = (
 )
 EXPECTED_MAJOR = 17
 _VERSION_RE = re.compile(r"^(\d{1,4})\.(\d{1,4})\.(\d{1,4})")
-# The probe keeps only this many trailing bytes of a job log, and drops them.
+# Bytes held during the read, then dropped: the probe never keeps log text.
 JOB_TAIL_KEEP_BYTES = 1024
 NOTES_PAGE_ROWS = 100
 _PRINCIPAL = Principal(sub="site-probe", groups=frozenset())

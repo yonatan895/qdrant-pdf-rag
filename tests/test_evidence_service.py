@@ -1,10 +1,7 @@
 """Exact-evidence service and its HTTP consumer.
 
-Hermetic: an async Qdrant double that models published builds (immutable
-per-build aliases, paired control records, stored points) and records every
-call, so the read-only boundary is asserted, not assumed. Expected bytes are
-literal and computed here with hashlib/base64 only; nothing is compared with
-the implementation's own encoder output alone.
+A recording async Qdrant double asserts the read-only boundary; expected bytes are computed
+here with hashlib/base64, never only with the implementation's own encoder.
 """
 
 from __future__ import annotations
@@ -70,7 +67,6 @@ def _payload(**overrides) -> dict:
     return payload
 
 
-# Independent witness: the canonical envelope bytes written out by hand.
 def _expected_envelope(build_id: str = BUILD_A, text: str = TEXT, spans: str | None = None) -> bytes:
     spans = spans or '[{"end":16,"start":0},{"end":32,"start":18}]'
     text_json = json.dumps(text, ensure_ascii=False)
@@ -108,9 +104,7 @@ def _control_payload(build_id: str, physical: str, catalog: list | None = None) 
     return payload
 
 
-# Catalog sources: two revisions share a doc id; two products; one source
-# with no product/version and no honest page labels. Entries are the
-# catalog's stored shape (0-based pages).
+# The catalog's stored shape (0-based pages).
 SHA2, SHA3 = "b" * 64, "c" * 64
 REV2 = f"synthetic|guide|2|{SHA2}"
 REV3 = f"unknown|||{SHA3}"
@@ -128,7 +122,7 @@ SOURCES = [
     _entry(REV2, SHA2, "SYN-0001-00", "Synthetic Guide", "synthos", "2", (0, 9), ("1", "10"), 4, 10),
     _entry(REV3, SHA3, "OTHER-02", "Other Manual", None, None, (4, 4), (None, None), 1, 1),
 ]
-# Independent wire witness: one-based physical pages, labels verbatim.
+# Wire witness: one-based physical pages, labels verbatim.
 WIRE = {
     REV: {"source_revision": REV, "source_sha256": SHA, "doc_id": "SYN-0001-00",
           "title": "Synthetic Guide", "product": "synthos", "version": "1", "chunk_count": 1,
@@ -146,7 +140,6 @@ WIRE = {
 
 
 def _catalog_id(physical: str, rev: str) -> str:
-    """The catalog point id, derived here from its documented recipe."""
     return str(uuid.uuid5(uuid.NAMESPACE_URL, f"source-catalog|{physical}__completions|{rev}"))
 
 
@@ -166,8 +159,7 @@ def _matches(payload: dict, flt) -> bool:
 
 
 class EvidenceQdrant:
-    """Async read-only double. No write method exists, so any write attempt is
-    an AttributeError, and every call is recorded."""
+    """Read-only double: no write method exists, so a write raises AttributeError."""
 
     def __init__(self):
         self.aliases: dict[str, str] = {}
@@ -222,10 +214,8 @@ class EvidenceQdrant:
         return [SimpleNamespace(id=i, payload=store[i], vector=None) for i in ids if i in store]
 
     async def scroll(self, name, *, scroll_filter=None, limit=10, with_payload, offset=None):
-        """Faithful to the pinned server (verified read-only on a real build):
-        integer UUID order, inclusive offset that may name an absent or
-        non-matching id, next_page_offset = next matching id, top-level
-        payload projection."""
+        """Pinned Qdrant semantics: integer UUID order; the inclusive offset may name an absent
+        or non-matching id; next_page_offset is the next matching id; top-level projection."""
         self.calls.append("scroll")
         self.scroll_projections.append(with_payload)
         if self.before_scroll is not None:
@@ -256,7 +246,6 @@ def _service(qd, access=None, **settings_overrides):
 
 
 def _generation(qd, physical, outcome="compatible") -> ServingGeneration:
-    """What the serving gate (agent.serving) hands a search for `physical`."""
     control = physical + "__completions"
     record = qd.collections.get(control, {}).get(publication_metadata_point_id(control))
     binding = decode_build_binding(record, control) if record is not None else None
@@ -299,8 +288,7 @@ def test_reference_matches_independent_literal_envelope_bytes():
     assert got.digest == hashlib.sha256(envelope).hexdigest()
     assert got.reference == _expected_ref(BUILD_A, envelope)
     assert len(got.reference) == 90
-    # Byte offsets, not character offsets: the second item starts after the
-    # two-byte micro sign's neighbours shift it (31 chars -> 32 bytes).
+    # Byte offsets, not characters: the two-byte micro sign shifts the second span.
     assert got.atomic_spans == ((0, 16), (18, 32))
     assert got.text_bytes == 32 == len(TEXT.encode())
 
@@ -407,8 +395,7 @@ CONTROL_A = PHYSICAL_A + "__completions"
 
 
 def _tombstone(state: str, build_id: str = BUILD_A, physical: str = PHYSICAL_A) -> dict:
-    """A stored retirement tombstone, written out by hand (not taken from the
-    disposal writer) and checked against the stored schema's decoder."""
+    """A stored retirement tombstone written by hand, not by the disposal writer."""
     retired = state == "retired"
     record = {
         "record_type": "retirement-tombstone", "tombstone_schema": 1,
@@ -427,8 +414,7 @@ def _tombstone(state: str, build_id: str = BUILD_A, physical: str = PHYSICAL_A) 
     return record
 
 
-# The stored states a data disposal passes through (docs/ingest.md, data
-# disposal S1-S5), as the reader can meet them after a stop at any point.
+# Stored states of a data disposal stopped after each step (docs/ingest.md, S1-S5).
 def _after_s1(qd):  # tombstone written; both immutable aliases still resolve
     qd.collections[CONTROL_A][tombstone_point_id(CONTROL_A)] = _tombstone("retiring")
 
@@ -474,9 +460,7 @@ async def _two_builds():
     (_after_s4, "retiring_build"), (_after_s5, "retired_build"),
 ])
 async def test_a_tombstoned_build_is_unavailable_at_every_step_of_its_disposal(step, reason):
-    """A build being or already disposed of is the 404 outcome, never the 503
-    a missing control would give, even while `retiring` with both immutable
-    aliases still present, and its data is never read."""
+    """404, never the 503 of a missing control, even while `retiring`; data is never read."""
     qd, ref_a, ref_b = await _two_builds()
     assert (await _service(qd).read_evidence(CALLER, ref_a)).text == TEXT
     step(qd)
@@ -492,10 +476,8 @@ async def test_a_tombstoned_build_is_unavailable_at_every_step_of_its_disposal(s
 
 @pytest.mark.anyio
 async def test_an_old_build_id_never_resolves_to_data_recreated_under_its_name():
-    """After a disposal the data collection's name is free on the server. A
-    collection recreated under it, even with the data build alias put back
-    and a stored point whose envelope matches the old reference, is not the
-    retired build: the tombstone in the kept control decides."""
+    """A collection recreated under the freed name, alias restored and envelope matching, is
+    not the retired build: the tombstone in the kept control decides."""
     qd, ref_a, _ = await _two_builds()
     _after_s5(qd)
     qd.collections[PHYSICAL_A] = {CHUNK: _payload()}  # same bytes as the old build stored
@@ -522,8 +504,7 @@ async def test_an_old_build_id_never_resolves_to_data_recreated_under_its_name()
     lambda record: record.clear(),
 ])
 async def test_a_point_at_the_tombstone_id_that_is_not_this_builds_tombstone_still_refuses(damage):
-    """Fail closed: whatever sits at the tombstone id marks a build that must
-    not be served, as storage damage (503)."""
+    """Fail closed: anything at the tombstone id refuses, as storage damage (503)."""
     qd, ref_a, _ = await _two_builds()
     record = _tombstone("retiring")
     damage(record)
@@ -536,9 +517,8 @@ async def test_a_point_at_the_tombstone_id_that_is_not_this_builds_tombstone_sti
 
 @pytest.mark.anyio
 async def test_a_control_collection_reported_missing_once_never_serves_a_retiring_build():
-    """The alias listing has just resolved the control alias to this
-    collection, so "does not exist" means missing controls (503), never
-    "no tombstone"."""
+    """The alias listing just resolved the control alias, so "does not exist" means missing
+    controls (503), never "no tombstone"."""
     qd, ref_a, ref_b = await _two_builds()
     _after_s1(qd)
     real, lied = qd.collection_exists, []
@@ -564,8 +544,6 @@ async def test_a_control_collection_reported_missing_once_never_serves_a_retirin
     ("retrieve-raises", "upstream"), ("retrieve-hangs", "timeout"),
 ])
 async def test_a_failing_tombstone_lookup_refuses_and_never_serves(fault, kind):
-    """A fault or hang while the tombstone is looked up is the fixed
-    storage-fault or deadline outcome, never "no tombstone"."""
     qd, ref_a, _ = await _two_builds()
     _after_s1(qd)
     real, failed = qd.collection_exists, []
@@ -601,7 +579,6 @@ async def _both(seen, name, then):
 
 @pytest.mark.anyio
 async def test_a_missing_data_alias_without_a_tombstone_is_still_storage_damage():
-    """Only a tombstone turns the missing data alias into the 404 outcome."""
     qd, ref_a, _ = await _two_builds()
     del qd.aliases[build_aliases(LOGICAL, BUILD_A)[0]]
     refusal = await _refusal(_service(qd).read_evidence(CALLER, ref_a))
@@ -622,9 +599,8 @@ async def test_a_sources_cursor_of_a_tombstoned_build_is_unavailable(step):
 
 @pytest.mark.anyio
 async def test_data_disposal_is_executable_only_with_a_reader_that_refuses_a_retiring_build():
-    """The tie between `build.READERS_REFUSE_TOMBSTONED_BUILDS` and this
-    reader: while the constant lets `dispose --execute` run, a build left
-    `retiring` with both immutable aliases must be refused here."""
+    """While `build.READERS_REFUSE_TOMBSTONED_BUILDS` lets `dispose --execute` run, this reader
+    must refuse a `retiring` build that still has both immutable aliases."""
     from mainframe_rag.ingest import build
 
     assert build.READERS_REFUSE_TOMBSTONED_BUILDS is True
@@ -806,8 +782,7 @@ async def test_legacy_or_refused_or_foreign_generations_mint_nothing():
     legacy.collections["wt405_old"] = {CHUNK: _payload()}  # no control record at all
     assert await _service(legacy).mint_references(_generation(legacy, "wt405_old"), [CHUNK]) == {}
 
-    # Unpublished builds never reach minting: the serving gate refuses them
-    # (test_serving_gate.test_serving_requires_full_published_build_pair).
+    # Unpublished builds never reach minting: the serving gate refuses them (test_serving_gate).
     qd = _world(serving=True)
     refused = _generation(qd, "wt405_gen_a", outcome="unknown")
     assert await _service(qd).mint_references(refused, [CHUNK]) == {}

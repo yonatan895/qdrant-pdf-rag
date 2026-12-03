@@ -1,18 +1,8 @@
 """Seeded percentile-bootstrap confidence intervals for the harness gate.
 
-Pure stdlib (no numpy — the repo does not carry it): resampling with
-random.Random(seed) keeps CIs reproducible run-to-run, which the promotion
-gate depends on. Two shapes:
-
-    ci95(values)          -> CI of a single metric's mean
-    ci95_paired(pairs)    -> CI of the mean of paired differences
-                             (candidate - baseline, joined by entry id)
-
-Why paired deltas: retrieval is deterministic against the pinned snapshot
-(same index state + same queries -> same hits), so per-entry differences
-candidate - baseline measure the change itself, not run-to-run noise. The
-bootstrap resamples entries, not queries, so correlated per-entry shifts
-(e.g. one class improving wholesale) move the CI honestly.
+Stdlib only; random.Random(seed) keeps CIs reproducible, which the promotion gate needs.
+Paired deltas: retrieval is deterministic against the pinned snapshot, so per-entry
+candidate - baseline differences measure the change, not run-to-run noise.
 """
 
 from __future__ import annotations
@@ -61,8 +51,7 @@ def ci95(
     seed: int = DEFAULT_SEED,
     alpha: float = DEFAULT_ALPHA,
 ) -> tuple[float, float] | None:
-    """95% percentile-bootstrap CI of the mean. None for empty input (the
-    caller renders 'n/a' — an empty class must not fabricate a CI)."""
+    """95% percentile-bootstrap CI of the mean; None for empty input, never a fabricated CI."""
     if not values:
         return None
     return _bootstrap_mean(list(values), resamples, seed, alpha)
@@ -84,10 +73,7 @@ def ci95_paired(
 
 
 def ci_excludes_zero(ci: tuple[float, float], *, improvement: bool) -> bool:
-    """True when the CI clears zero on the improvement side.
-
-    improvement=True means larger is better: the CI's LOWER bound must be
-    > 0. improvement=False (lower is better): the UPPER bound must be < 0.
-    A CI straddling zero is 'within noise' — the gate does not merge on it."""
+    """True when the CI clears zero on the improvement side: lower bound > 0 when
+    larger is better (`improvement`), else upper bound < 0."""
     lo, hi = ci
     return lo > 0.0 if improvement else hi < 0.0

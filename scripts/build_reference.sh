@@ -1,11 +1,6 @@
 #!/bin/sh
-# Build the Sphinx API reference into the given output directory.
-#
-#   scripts/build_reference.sh <output-dir>
-#
-# Docs-only: needs Sphinx from site-src/reference/requirements.docs.lock.txt
-# (pip install --require-hashes --no-deps -r <that file>) on PATH or in the
-# active virtualenv. Downloads nothing. Warnings fail the build.
+# Usage: scripts/build_reference.sh <output-dir>
+# Needs Sphinx from site-src/reference/requirements.docs.lock.txt on PATH; warnings fail the build.
 set -eu
 
 if [ "$#" -ne 1 ] || [ -z "$1" ]; then
@@ -21,6 +16,5 @@ if ! command -v sphinx-build >/dev/null 2>&1; then
     exit 2
 fi
 
-# sphinx.ext.apidoc regenerates the stubs in api/ from src/ on every build.
 rm -rf "$src/api"
 sphinx-build -W --keep-going -b html "$src" "$out"

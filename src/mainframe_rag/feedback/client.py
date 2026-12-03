@@ -1,10 +1,7 @@
 """Agent-side feedback client: never on the answer's critical path.
 
-Finalized answer records go into a bounded in-memory queue drained by one
-background task. A full queue drops the record (counted, never raised) and a
-failed delivery is counted and logged by error type only: a store outage can
-neither slow nor fail an answer. Console ratings are forwarded synchronously
-because the operator waits for the outcome; they map to fixed outcomes.
+Answer records go through a bounded queue; drops and failures are counted, never
+raised. Console ratings are forwarded synchronously because the operator waits.
 """
 
 from __future__ import annotations
@@ -27,7 +24,6 @@ RateOutcome = Literal["ok", "unknown", "invalid", "unavailable"]
 
 
 def _json_object(response: Any) -> dict[str, Any]:
-    """The response's JSON object, or {} for an empty, non-JSON or non-object body."""
     try:
         body = response.json()
     except ValueError:
@@ -95,7 +91,7 @@ class FeedbackClient:
             log.warning(json_log(rating.request_id, "feedback_rating", error=error_type(exc)))
             return "unavailable"
         if response.status_code == 201:
-            labels = _json_object(response)  # metric labels only; the rating is stored
+            labels = _json_object(response)
             record_feedback_rating(rating.rating, list(rating.reasons), endpoint=str(labels.get("endpoint") or "unknown"),
                                    verification_state=labels.get("verification_state"))
             return "ok"

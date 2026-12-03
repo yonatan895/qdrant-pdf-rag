@@ -1,10 +1,8 @@
 """Metric contract pins for docs/metric-contract.md.
 
-A silent instrument rename, unit change, label addition or bucket edit fails
-here before the shipped PromQL in
-observability/queries/request-investigation.promql goes stale. Jaeger lookups
-cannot run in CI; the contract doc records their live execution.
-"""
+A silent instrument rename, unit change, label addition or bucket edit fails here before the
+shipped observability/queries/request-investigation.promql goes stale. Jaeger lookups cannot
+run in CI; the contract doc records their live execution."""
 
 import re
 from pathlib import Path
@@ -14,10 +12,8 @@ from mainframe_rag.agent import metrics as metrics_mod
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PROMQL_FILE = REPO_ROOT / "observability/queries/request-investigation.promql"
 
-# Wire rendering (OTel Prometheus exporter rule, pinned explicitly because it
-# is the contract): dots become underscores; counters gain `_total`;
-# histograms gain `_unit` except unitless (`1`) instruments, which gain
-# nothing. A unit change in metrics.py therefore renames the wire series.
+# OTel Prometheus exporter wire rule (the contract): dots become underscores, counters gain
+# `_total`, histograms gain `_unit` unless unitless (`1`); a unit change renames the series.
 INSTRUMENTS = {
     "rag.requests.total": ("rag_requests_total", "1"),
     "rag.request.duration": ("rag_request_duration_seconds", "s"),
@@ -88,8 +84,7 @@ def test_contract_label_keys(monkeypatch):
         assert got, otel_name
         for keyset in got:
             assert set(keyset) <= keys | {OPTIONAL_LABEL}, (otel_name, keyset)
-    # The known state lands on the labeled series; the unknown record stays
-    # on the unlabeled one.
+    # The known state lands on the labeled series; the unknown one on the unlabeled series.
     counts = _metrics(reader)["rag.requests.total"].data.data_points
     states = sorted(dict(p.attributes).get(OPTIONAL_LABEL, "") for p in counts)
     assert states == ["", "accepted"]

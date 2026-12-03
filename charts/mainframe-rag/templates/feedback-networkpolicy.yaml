@@ -1,11 +1,7 @@
 {{- /*
-Ingress NetworkPolicy for the feedback pods (ADR-0005). The agent
-policy selects only app: rag-agent, and a pod selected by no policy is open
-to the whole cluster, so the content store needs its own. Data peer: agent
-pods only (not the ingest Job, debug pods or allowedNamespaces). Monitoring
-is admitted to the same port only when metrics are exposed; /metrics and
-every data route still require the bearer token. Ingress only; egress is
-untouched (a site that default-denies egress must allow agent -> feedback).
+Feedback pods' own ingress policy (ADR-0005): a pod no policy selects is open to
+the cluster. Data peer: agent pods only; monitoring only while metrics are on.
+Egress untouched (a default-deny site must allow agent -> feedback).
 */ -}}
 {{- if include "mainframe-rag.feedbackEnabled" . }}
 apiVersion: networking.k8s.io/v1

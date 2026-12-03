@@ -71,7 +71,6 @@ def exercise_publication_trace(tmp_path, monkeypatch, client, operations, fault,
     monkeypatch.setenv("DENSE_DIM", "256")
     monkeypatch.setenv("EMBED_MODEL_REVISION", "")
     monkeypatch.setattr(run_ingest, "_get_qdrant", lambda settings: client)
-    # All operations go through the actual ingest CLI, planner, storage and verifier.
     def run(extra=()):
         return run_ingest.main([
             "--src", str(corpus), "--progress", str(progress), "--workers", "1", *extra,

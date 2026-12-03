@@ -60,9 +60,6 @@ def test_first_record_wins_so_a_rated_answer_is_never_rewritten(store):
 
 
 def test_rating_converges_to_one_per_answer_across_resends_and_changes(store):
-    """Idempotent submission: a resend after a lost response, or a
-    double click, must not create a second rating; changing one's mind
-    replaces it. The answer's single rating is always the latest submission."""
     store.record_answer(_record())
     first = store.add_rating(Rating(request_id=RID, rating="bad", reasons=["wrong"], comment=COMMENT))
     resend = store.add_rating(Rating(request_id=RID, rating="bad", reasons=["wrong"], comment=COMMENT))
@@ -103,7 +100,6 @@ def test_purge_removes_expired_answers_with_their_ratings_only(tmp_path):
     assert s.purge(retention_days=180) == {"answers": 1, "ratings": 1, "wal_truncated": True}
     assert s.answer("aaaaaaaaaaaa") is None and s.rating("aaaaaaaaaaaa") is None
     assert s.answer("bbbbbbbbbbbb") is not None
-    # The next ordinary operation after cleanup still works.
     assert s.record_answer(_record("cccccccccccc")) is True
     s.close()
 
@@ -142,8 +138,7 @@ def test_service_refuses_to_start_without_a_token(store):
 
 
 def test_token_round_trips_across_secret_whitespace(store):
-    """A Secret created --from-file trails a newline on both sides: the
-    agent's header and the service's expectation must normalize alike."""
+    # A Secret created --from-file trails a newline; header and expectation must normalize alike.
     from mainframe_rag.config import bearer_auth_headers
 
     client = TestClient(create_app(store, TOKEN + "\n"))
@@ -180,8 +175,7 @@ def test_schema_version_mismatch_refuses_to_open(tmp_path):
 
 
 def test_purged_and_replaced_text_does_not_survive_on_disk(tmp_path):
-    """Retention holds on disk, not only for reads: purged answers and a
-    replaced comment leave no bytes in the database file or the WAL."""
+    # Neither the database file nor the WAL may keep the purged bytes.
     now = [10_000_000.0]
     path = tmp_path / "feedback.sqlite3"
     store = FeedbackStore(path, clock=lambda: now[0])
@@ -204,10 +198,8 @@ def test_purged_and_replaced_text_does_not_survive_on_disk(tmp_path):
 
 
 def test_purge_under_a_held_reader_reports_the_wal_untruncated_fast_then_the_retry_completes(tmp_path):
-    """A concurrent read snapshot (WAL lets an export run alongside) blocks the
-    WAL truncation: purge must say so at once, not report success after
-    stalling every writer, and the next purge, once the reader is gone,
-    removes the text from disk."""
+    # A concurrent read snapshot blocks WAL truncation: purge must say so at once rather than
+    # stall every writer.
     import sqlite3
     import time
 
@@ -234,8 +226,7 @@ def test_purge_under_a_held_reader_reports_the_wal_untruncated_fast_then_the_ret
 
 
 def test_service_refuses_a_rater_field(store):
-    """No rater attribution until its provenance is proven: a token holder
-    cannot write an unverified rater."""
+    # No rater attribution until its provenance is proven.
     store.record_answer(_record())
     client = TestClient(create_app(store, TOKEN))
     response = client.post("/v1/ratings", json={"request_id": RID, "rating": "good", "rater": "someone"},
@@ -248,8 +239,7 @@ def test_service_refuses_a_rater_field(store):
 
 
 def _launch_service(tmp_path, port, extra_env):
-    """The real uvicorn command the chart will run, with only the env the
-    service needs (no FEEDBACK_ENABLED, no Qdrant or model env)."""
+    """The chart's uvicorn command with only the service env (no Qdrant or model env)."""
     import os
     import subprocess
     import sys
@@ -278,11 +268,7 @@ def _wait_until(predicate, timeout=30.0):
 
 
 def test_launch_entry_serves_records_and_purges_on_its_own_schedule(tmp_path):
-    """The real `uvicorn --factory ...:app_from_env` command with the chart's
-    env: it serves, authenticates /metrics, and its scheduler (first attempt at
-    once here) removes an expired record from the files, with the outcome
-    visible on /metrics. A broken entry point or an unwired scheduler fails
-    here, which the agent image's own CMD cannot catch."""
+    # The agent image's own CMD cannot catch a broken entry point or an unwired scheduler.
     import subprocess
     import time
 
@@ -359,8 +345,7 @@ class _Stop(Exception):
 
 
 def _drive(runner, schedule, on_sleep):
-    """Run the schedule with a sleep that records its argument and lets the
-    test act between attempts; returns the requested sleeps."""
+    """Run the schedule, acting between attempts via on_sleep; returns the requested sleeps."""
     import asyncio
 
     from mainframe_rag.feedback.purge import run_schedule
@@ -385,11 +370,7 @@ def _disk(tmp_path) -> bytes:
 
 
 def test_purge_retries_an_untruncated_wal_on_the_ladder_then_hourly_until_it_truncates(tmp_path):
-    """`wal_truncated: false` is a retry, never success: sleeps are 30 (first),
-    60, 300, 900, then hourly catch-up; the success gauge stays unset and the
-    expired text is really still on disk until the reader is gone; the next
-    attempt truncates, records success and the text leaves both files; the
-    next ordinary operations then work."""
+    # `wal_truncated: false` is a retry, never success: 30, 60, 300, 900 s, then hourly.
     import sqlite3
 
     from mainframe_rag.feedback.purge import FeedbackMetrics, PurgeRunner, PurgeSchedule
@@ -426,7 +407,6 @@ def test_purge_retries_an_untruncated_wal_on_the_ladder_then_hourly_until_it_tru
     assert _series(metrics, "rag_feedback_purge_last_success_timestamp_seconds") == 1234.5
     assert _series(metrics, "rag_feedback_purged_rows_total", kind="answers") == 1.0
     assert b"RETRY-CANARY" not in _disk(tmp_path)
-    # Next ordinary operations after the cleanup.
     assert store.record_answer(AnswerRecord(request_id="bbbbbbbbbbbb", endpoint="chat", query="q",
                                             answer="a"))
     store.add_rating(Rating(request_id="bbbbbbbbbbbb", rating="good"))
@@ -485,9 +465,6 @@ def test_a_failing_purge_is_an_error_outcome_the_loop_survives_and_logs_only_the
 
 
 def test_manual_purge_shares_the_outcome_accounting_and_metrics_hold_no_text(tmp_path, caplog):
-    """POST /v1/purge goes through the same runner as the schedule; neither
-    the logs nor the exposition ever carry question, answer or comment text,
-    also not after a deferred purge."""
     import sqlite3
 
     now = [10_000_000.0]
@@ -521,8 +498,6 @@ def test_manual_purge_shares_the_outcome_accounting_and_metrics_hold_no_text(tmp
 
 
 def test_scheduler_runs_with_the_app_and_stops_with_it(tmp_path):
-    """The lifespan owns the task: it starts a schedule on the loop and
-    cancels it on shutdown, and an app without a schedule starts none."""
     import asyncio
 
     from mainframe_rag.feedback.purge import PurgeSchedule

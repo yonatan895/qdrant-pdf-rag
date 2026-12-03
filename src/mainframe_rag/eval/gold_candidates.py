@@ -1,31 +1,8 @@
-"""Passage-level gold CANDIDATES generated from a stored collection.
+"""Passage-level gold CANDIDATES generated from a stored collection (docs/eval.md, 7.1).
 
-Samples stored points, has a model write one question per sampled passage,
-filters the result and writes private candidate rows with chunk-level gold.
-
-A row is a candidate, never an eval row: a row needs human adjudication
-before a row enters any eval set, so every row carries ``status: "candidate"``
-and an empty ``reviewers`` list, and nothing here writes a baseline, a gate
-input or a tracked file. Model-written gold is not expert gold.
-
-Privacy: questions derive from manual text. The output is refused inside any
-git work tree and under a holdout or release-set name, before any Qdrant or
-model call; it is created new with mode 0600. Logs, the manifest and stdout
-carry ids, counts and hashes only, never question or passage text. The golden
-readers of ``eval.datasets`` refuse any file holding a candidate row.
-
-Steps (each pure over its inputs, the ports passed in):
-``scan_identities`` (identity fields only, no text) -> ``stratified_sample``
--> ``fetch_texts`` (sampled ids only) -> ``write_question`` -> ``question_filter``
--> ``check_answerable`` -> ``candidate_row``; ``generate`` composes them and
-builds the manifest. Filter order is fixed (``DROP_CODES``): the cheap text
-filters run before the second model pass.
-
-Field conventions: ``expected_heading`` and ``expected_page`` are the values a
-search hit exposes (``retrieve.query._to_hit``), so ``is_relevant_hit`` accepts
-the source chunk; ``physical_page`` is 1-based (payload ``page_start`` + 1);
-``text_sha256`` is sha256 over the stored text's UTF-8 bytes, unnormalised
-(the ``eval.capture`` rule). The seed drives sampling only.
+Rows are ``status: "candidate"`` until human adjudication; nothing here writes a
+baseline, gate input or tracked file. Output is private (new, mode 0600, outside git);
+logs, manifest and stdout carry ids, counts and hashes only, never question or passage text.
 """
 
 from __future__ import annotations
@@ -102,13 +79,9 @@ MIN_QUESTION_TOKENS = 4
 MAX_QUESTION_TOKENS = 40
 HEADING_COPY_MIN_TOKENS = 3
 MIN_CONTENT_TOKENS = 2
-# Most section siblings one row lists after its source chunk. A section is a
-# heading path, and an unoutlined document is one section, so without a bound
-# a row could carry every chunk of a document.
+# Without a bound an unoutlined document (one section) puts every chunk in one row.
 MAX_SECTION_SIBLINGS = 64
-# Highest ``content_overlap`` a kept question may have (``--max-overlap``):
-# above it the question is written from the passage's own wording, and
-# finding the passage again is a lexical match rather than retrieval.
+# Above it a question reuses the passage's wording, so retrieval becomes a lexical match.
 DEFAULT_MAX_OVERLAP = 0.6
 # Drop codes in the order the checks run; a row is dropped by the first one.
 DROP_CODES = (
@@ -175,16 +148,14 @@ class ModelCallError(Exception):
 
 
 class CandidateModel(Protocol):
-    """The model port: one completion for a system and a user message.
-    Adapters raise ``ModelCallError`` on any failure."""
+    """One completion for a system and a user message; raises ``ModelCallError`` on failure."""
 
     def complete(self, system: str, user: str) -> str: ...
 
 
 @dataclass(frozen=True, slots=True)
 class PointIdentity:
-    """A stored point without its text. The scan holds one per point of the
-    collection, so it has no per-instance dict."""
+    """A stored point without its text (slots: the scan holds one per point)."""
 
     chunk_id: str
     doc_id: str
@@ -221,8 +192,7 @@ def question_prompt(query_class: str) -> str:
 
 
 def resolve_collection(client: QdrantReader, name: str) -> tuple[str | None, str]:
-    """(alias, collection): ``name`` as an alias and what it resolves to, or
-    (None, name) for a physical collection."""
+    """(alias, resolved collection), or (None, name) for a physical collection."""
     for desc in client.get_aliases().aliases:
         if desc.alias_name == name:
             return name, desc.collection_name
@@ -236,8 +206,7 @@ def _shared(values: dict[str, str], value: str) -> str:
 def scan_identities(
     client: QdrantReader, collection: str, *, page_size: int = 256
 ) -> list[PointIdentity]:
-    """Every point's identity fields (never ``text``), sorted by chunk id.
-    Points without a document id are not chunks and are skipped."""
+    """Every chunk's identity fields (never ``text``), sorted by chunk id."""
     found: list[PointIdentity] = []
     values: dict[str, str] = {}
     offset: Any = None
@@ -252,8 +221,7 @@ def scan_identities(
             if not isinstance(doc_id, str) or not doc_id:
                 continue
             page_start = payload.get("page_start")
-            # Values that repeat across a revision's or a section's chunks are
-            # kept once: a decoded response has one string object per point.
+            # Interned: a decoded response has one string object per point.
             found.append(PointIdentity(
                 chunk_id=str(record.id),
                 doc_id=_shared(values, doc_id),
@@ -285,7 +253,6 @@ def fetch_texts(
 
 
 def eligible_classes(point: PointIdentity, classes: Sequence[str]) -> list[str]:
-    """Target classes this point can carry, in the order given."""
     needs = {
         "message_id": point.has_message_ids,
         "table": point.chunk_type == "table",
@@ -297,11 +264,8 @@ def eligible_classes(point: PointIdentity, classes: Sequence[str]) -> list[str]:
 def stratified_sample(
     identities: Sequence[PointIdentity], *, count: int, classes: Sequence[str], seed: int
 ) -> list[Sample]:
-    """Up to ``count`` points, spread over documents first, then over the
-    chunk types inside each document; each gets the eligible target class
-    with the fewest rows so far (ties: the order of ``classes``). Points with
-    no eligible class are not drawn. Deterministic for a seed: the input is
-    ordered by chunk id before the seeded draw."""
+    """Up to ``count`` points spread over documents, then chunk types; each gets its eligible
+    class with the fewest rows so far. Deterministic for a seed."""
     rng = random.Random(seed)
     by_doc: dict[str, dict[str, list[PointIdentity]]] = defaultdict(lambda: defaultdict(list))
     for point in sorted(identities, key=lambda p: p.chunk_id):
@@ -337,7 +301,6 @@ def stratified_sample(
 
 @dataclass(frozen=True)
 class SectionGold:
-    """One row's chunk-level gold and the size of the section it came from."""
 
     chunk_ids: list[str]
     section_chunks: int
@@ -350,10 +313,7 @@ class SectionGold:
 def section_gold(
     identities: Sequence[PointIdentity], chunk_ids: Iterable[str]
 ) -> dict[str, SectionGold]:
-    """Gold for the given chunks only: the chunk itself first, then the other
-    chunks of its section (same source revision and heading path) in id
-    order, at most ``MAX_SECTION_SIBLINGS`` of them. Each section is sorted
-    once and each row reads at most the bound plus one of its ids."""
+    """Per chunk: itself first, then up to ``MAX_SECTION_SIBLINGS`` section siblings in id order."""
     wanted = set(chunk_ids)
     keys = {p.chunk_id: p.section_key for p in identities if p.chunk_id in wanted}
     members: dict[tuple[str, str], list[str]] = {key: [] for key in keys.values()}
@@ -372,16 +332,13 @@ def section_gold(
 
 
 def requested_per_class(count: int, classes: Sequence[str]) -> dict[str, int]:
-    """The even share of ``count`` each class is asked for; the remainder
-    goes to the classes named first. The sampler balances towards it."""
+    """Even share of ``count`` per class; the remainder goes to the classes named first."""
     share, extra = divmod(count, len(classes))
     return {c: share + (1 if i < extra else 0) for i, c in enumerate(classes)}
 
 
 def neutralize_frame_tags(text: str) -> str:
-    """``text`` with the opening bracket of every passage/question tag
-    escaped, so data cannot close its block or open another. Other text,
-    including other angle brackets, is unchanged."""
+    """Escape the opening bracket of every passage/question tag, so data cannot close its block."""
     return _FRAME_TAG_RE.sub("&lt;", text)
 
 
@@ -390,14 +347,11 @@ def _passage_block(passage: str) -> str:
 
 
 def write_question(model: CandidateModel, passage: str, query_class: str) -> str:
-    """The model's raw reply for one passage (first pass)."""
     return model.complete(question_prompt(query_class), _passage_block(passage))
 
 
 def check_answerable(model: CandidateModel, question: str, passage: str) -> bool:
-    """Second pass: answerable from the passage alone. Only a reply that is
-    exactly YES (whitespace trimmed, any case) is a yes; every other reply,
-    a qualified or two-way one included, is a no."""
+    """Answerable from the passage alone: only an exact YES (trimmed, any case) is a yes."""
     reply = model.complete(
         ANSWERABILITY_PROMPT,
         f"{_passage_block(passage)}\n<question>\n{neutralize_frame_tags(question)}\n</question>",
@@ -417,8 +371,7 @@ def _identifier_tokens(question: str) -> set[str]:
 
 
 def normalize_question(reply: str) -> str | None:
-    """The reply as one question line, or None when it is not exactly one
-    non-empty line (a preamble or several questions)."""
+    """The reply as one question line, or None unless it is exactly one non-empty line."""
     lines = [line.strip() for line in reply.splitlines() if line.strip()]
     return " ".join(lines[0].split()) if len(lines) == 1 else None
 
@@ -427,9 +380,7 @@ def question_filter(
     question: str, *, heading_path: str, query_class: str, seen: set[str],
     passage: str | None = None, max_overlap: float = DEFAULT_MAX_OVERLAP,
 ) -> str | None:
-    """The first drop code that applies to a one-line question, or None to
-    keep it. ``seen`` holds the token keys of the questions kept so far;
-    the caller adds this one's ``question_key`` when the row is kept."""
+    """The first drop code that applies, or None to keep; the caller adds kept keys to ``seen``."""
     toks = tokens(question)
     if len(toks) < MIN_QUESTION_TOKENS:
         return "too_short"
@@ -457,9 +408,7 @@ def question_key(question: str) -> str:
 
 
 def lexical_overlap(question: str, passage: str) -> float:
-    """Share of the question's distinct non-stopword tokens that occur in the
-    passage (0.0 when it has none). High overlap marks a passage-written
-    question, which favours the lexical leg; report results by it."""
+    """Share of the question's distinct non-stopword tokens found in the passage (0.0 if none)."""
     content = {t for t in tokens(question) if t not in _STOPWORDS}
     if not content:
         return 0.0
@@ -467,11 +416,8 @@ def lexical_overlap(question: str, passage: str) -> float:
 
 
 def content_overlap(question: str, passage: str) -> float:
-    """``lexical_overlap`` without the question's identifier tokens (message
-    ids, document numbers, member names, system codes): users type those, so
-    they do not count as the passage's wording. 0.0 when nothing else is
-    left; an identifier-only question is the class rule's business. The
-    overlap cap reads this value."""
+    """``lexical_overlap`` without identifier tokens, which users type themselves (0.0 if only
+    identifiers remain). The overlap cap reads this value."""
     identifiers = _identifier_tokens(question)
     content = {t for t in tokens(question) if t not in _STOPWORDS and t not in identifiers}
     if not content:
@@ -480,10 +426,8 @@ def content_overlap(question: str, passage: str) -> float:
 
 
 def describe_model_request(settings: Any) -> dict[str, Any]:
-    """What the CLI's own model sends, for the manifest: the effort as SENT
-    (None under transport ``none``), the transport, a hash of the configured
-    extra body, the configured model id and whether the endpoint lists it
-    (None when the listing fails or no endpoint is configured)."""
+    """Manifest record of the CLI model request: effort as sent, transport, extra-body hash,
+    model id and whether the endpoint lists it (None when unknown)."""
     args = settings.model_request_args()
     return {
         "reasoning_effort": (
@@ -518,8 +462,7 @@ def candidate_row(
     sample: Sample, question: str, passage: str, gold: SectionGold,
     *, model_label: str, seed: int, model_request: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """One candidate row: the GoldenEntry fields plus chunk-level gold, the
-    overlap score, the adjudication fields (empty) and provenance hashes."""
+    """GoldenEntry fields plus chunk-level gold, overlap, empty adjudication and provenance."""
     from mainframe_rag.retrieve.query import (
         CITE_HEADING_MAX_CHARS,
         clean_cite_field,
@@ -565,9 +508,7 @@ def generate(
     classes: Sequence[str], seed: int, model_label: str, page_size: int = 256,
     max_overlap: float = DEFAULT_MAX_OVERLAP, model_request: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Candidate rows and their manifest for one collection. ``model_request``
-    is ``describe_model_request`` for the CLI's own model; an injected model
-    records None rather than a claim about what it sent."""
+    """Candidate rows and their manifest; an injected model records ``model_request`` None."""
     require_rc_for_collection(collection)
     alias, physical = resolve_collection(client, collection)
     require_rc_for_collection(physical)
@@ -645,7 +586,7 @@ def _candidate(
     rows: list[dict[str, Any]], gold: SectionGold, *, model_label: str, seed: int,
     max_overlap: float = DEFAULT_MAX_OVERLAP, model_request: dict[str, Any] | None = None,
 ) -> str | None:
-    """Run one sample through the steps; append its row or return a drop code."""
+    """Append the sample's row or return a drop code."""
     if passage is None:
         return "text_unavailable"
     try:
@@ -673,11 +614,8 @@ def manifest_path(out: Path) -> Path:
 
 
 def refuse_output(path: Path) -> None:
-    """Refuse an output that git tracks or could track, that carries or
-    starts with a protected dataset name (any case), that already exists, or
-    whose directory cannot take a new file. Checked on the literal and the
-    resolved path, without a git subprocess: any ancestor holding ``.git``
-    (a directory, or a linked work tree's file) is a work tree."""
+    """Refuse a path inside a work tree (any ancestor holding ``.git``), with a protected dataset
+    name, already existing, or not creatable; checks the literal and the resolved path."""
     try:
         require_rc_for_golden([path], DEV)
         parent = path.parent.resolve(strict=True)
@@ -716,8 +654,7 @@ class _LLMModel:
 
     def __init__(self, client: Any, reasoning_effort: str | None = None) -> None:
         self._client = client
-        # None (the default, for injected clients) leaves the effort to the server. Some served models then write
-        # their reasoning into the reply, and no reply is one question line.
+        # None leaves effort to the server; some models then put reasoning in the reply.
         self._effort = reasoning_effort
 
     def complete(self, system: str, user: str) -> str:
@@ -740,7 +677,6 @@ class _LLMModel:
 
 
 def _band_counts(rows: Sequence[dict[str, Any]]) -> dict[str, int]:
-    """Kept rows per lexical-overlap band, every band listed."""
     from mainframe_rag.eval.retrieval import OVERLAP_BANDS, overlap_band
 
     counts = Counter(overlap_band(r.get("lexical_overlap")) for r in rows)
@@ -844,9 +780,7 @@ def main(
         print(REFUSALS[exc.code], file=sys.stderr)
         return 2
     print(json.dumps(manifest["counts"], sort_keys=True))
-    # A run that kept nothing (no model configured, every row filtered) is not
-    # a success and writes no file, so the same path serves the next run; its
-    # counts are on stdout.
+    # A run that kept nothing writes no file, so the same path serves the next run.
     return 0 if rows else 1
 
 

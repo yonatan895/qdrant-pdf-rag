@@ -1,9 +1,8 @@
 """Contextual retrieval prefixes: prompt, client, cache, wiring.
 
-All LLM contact is faked; the success path is forced with mocks (a test that
-only passes because the network call failed is invalid). Live-network
-validation rides `sh scripts/tools/run-task.sh eval:retrieval EMBED_MODE=vllm`, never this file.
-"""
+All LLM contact is faked with a forced success path (a test passing only because the
+network call failed is invalid). Live validation:
+`sh scripts/tools/run-task.sh eval:retrieval EMBED_MODE=vllm`."""
 
 import json
 from pathlib import Path
@@ -61,7 +60,6 @@ def _binding(chunk_sha="sha", **kw):
 
 
 def _gen(chunks, http, cache, *, model="test-gist-model", max_chars=500, sha="sha", **kw):
-    """generate_contexts through the real ContextLLMClient over a fake HTTP double."""
     client = ctx_mod.ContextLLMClient(_settings(context_llm_model=model), client=http)
     args = {
         "doc_sha256": sha,
@@ -102,10 +100,8 @@ class FakeResp:
         return {"choices": [{"message": {"content": self._content}}]}
 
 
-# Template digest per prompt version: the version rides the context cache
-# key and the representation manifest, so a template edit without a bump
-# would keep serving contexts generated under the old prompt. Bump
-# CONTEXT_PROMPT_VERSION with any change here and pin the new digest.
+# The version rides the context cache key, so any template edit must bump
+# CONTEXT_PROMPT_VERSION and pin the new digest, or old-prompt contexts keep serving.
 _PROMPT_PINS = {"v2": "d9daab45b97178cd"}
 
 
@@ -129,8 +125,7 @@ def test_prompt_template_change_requires_a_version_bump():
 
 
 def test_prompt_messages_carry_the_embed_header_fields():
-    # The digest pin above owns the template wording and its version; here the
-    # messages must carry the same identifying fields the header-only baseline embeds.
+    # The digest pin owns the wording; here the messages carry the header-only baseline's fields.
     messages = ctx_mod.build_context_messages(
         product="z/OS",
         version="3.1",
@@ -185,9 +180,6 @@ def test_cache_round_trip_last_wins_and_skips_corrupt_lines(tmp_path, caplog):
 
 
 def test_unschematized_and_malformed_records_are_misses_not_errors(tmp_path, caplog):
-    """Records without the current schema (no model/input/cap binding) and
-    malformed schema-2 records never hit and never raise; each is a skipped
-    line, and the file is left untouched."""
     chunk = _chunk()
     binding = _binding()
     good = binding.record(chunk, "Good gist.")
@@ -387,9 +379,6 @@ def test_upsert_payload_stores_context_only_when_present():
 
 
 def test_run_fails_closed_without_context_llm(monkeypatch, tmp_path):
-    """Enabled without a context LLM can never silently embed header-only
-    vectors (the hash-mode refusal is pinned in test_run_ingest's preflight
-    matrix, case contextual_on_hash)."""
     from mainframe_rag.ingest import run_ingest
 
     monkeypatch.setenv("EMBED_MODE", "vllm")
@@ -404,8 +393,6 @@ def test_run_fails_closed_without_context_llm(monkeypatch, tmp_path):
 
 
 def test_parse_one_contextual_path_end_to_end(synthetic_pdf, tmp_path, monkeypatch):
-    """Worker with the flag on: cache hit skips the LLM, miss generates, and
-    the dense vectors carry the prefix while sparse stays raw."""
     from mainframe_rag.ingest import run_ingest
     from mainframe_rag.ingest.embed import HashEmbedder
 
@@ -463,7 +450,6 @@ def test_parse_one_contextual_path_end_to_end(synthetic_pdf, tmp_path, monkeypat
 
 
 def test_dry_run_makes_no_context_calls(synthetic_pdf, tmp_path, monkeypatch):
-    """The --dry-run contract (parse + chunk only) covers the context LLM."""
     from mainframe_rag.ingest import run_ingest
 
     settings = Settings(
@@ -492,8 +478,6 @@ def test_dry_run_makes_no_context_calls(synthetic_pdf, tmp_path, monkeypatch):
 def _resume_env(
     synthetic_pdf, tmp_path, monkeypatch, *, model="model-a", max_chars=500, embedder=None
 ):
-    """Worker harness for file-level resume: real _parse_one + real sidecar
-    loader (cold worker state per call) + the parent's append path."""
     from mainframe_rag.ingest import run_ingest
     from mainframe_rag.ingest.embed import HashEmbedder
 
@@ -543,9 +527,6 @@ def _resume_env(
 
 
 def test_resume_after_model_swap_regenerates_through_worker(synthetic_pdf, tmp_path, monkeypatch):
-    """Run 1 with model A fills the sidecar. Run 2, same sidecar and same
-    chunks but model B, must call model B for every chunk and embed B's text;
-    a third run with model B is then all hits (zero calls)."""
     _, _, run_a = _resume_env(synthetic_pdf, tmp_path, monkeypatch, model="model-a")
     http_a = FakeHttpClient([FakeResp("Gist from A.")] * 100)
     chunks_a, _, ctx_a = run_a(http_a)
@@ -572,9 +553,6 @@ def test_resume_after_model_swap_regenerates_through_worker(synthetic_pdf, tmp_p
 def test_resume_with_legacy_sidecar_regenerates_without_deleting_it(
     synthetic_pdf, tmp_path, monkeypatch
 ):
-    """A user's legacy sidecar (v/doc_sha256/chunk_id/context) must neither
-    crash the worker nor be served: every chunk is regenerated, the legacy
-    lines stay on disk, and the next run is all hits."""
     _, cache_path, run = _resume_env(synthetic_pdf, tmp_path, monkeypatch)
     probe = FakeHttpClient([FakeResp("probe")] * 100)
     chunks, _, _ = run(probe, append=False)
@@ -599,8 +577,6 @@ def test_resume_with_legacy_sidecar_regenerates_without_deleting_it(
 
 
 def test_contextual_off_worker_path_is_unchanged(synthetic_pdf, tmp_path, monkeypatch):
-    """Flag off: no client, no sidecar read or write, no contexts, and the
-    header-only vectors are still produced."""
     from mainframe_rag.ingest import run_ingest
     from mainframe_rag.ingest.embed import HashEmbedder
 
@@ -626,8 +602,6 @@ def test_contextual_off_worker_path_is_unchanged(synthetic_pdf, tmp_path, monkey
 
 
 class _RecordingEmbedder:
-    """HashEmbedder that records the exact dense and sparse inputs."""
-
     def __init__(self):
         from mainframe_rag.ingest.embed import HashEmbedder
 
@@ -653,10 +627,8 @@ class _RecordingEmbedder:
 def test_model_swap_embeds_new_prefix_and_leaves_sparse_unchanged(
     synthetic_pdf, tmp_path, monkeypatch
 ):
-    """Asserts the dense input, not just the cache key. After a model
-    swap on a shared sidecar the dense text carries model B's gist and never
-    model A's; the sparse (BM25) inputs and vectors are byte-identical to the
-    model-A run and to a contextual-off run, so the swap cannot churn BM25."""
+    """Sparse (BM25) inputs and vectors stay byte-identical across the swap and to a
+    contextual-off run, so a model swap cannot churn BM25."""
     from mainframe_rag.ingest import run_ingest
 
     emb_a = _RecordingEmbedder()
@@ -695,10 +667,8 @@ def test_model_swap_embeds_new_prefix_and_leaves_sparse_unchanged(
 def test_interrupted_worker_persists_nothing_and_restart_regenerates(
     synthetic_pdf, tmp_path, monkeypatch
 ):
-    """The model fails partway through a document: the worker returns an error
-    record with no contexts (no half-embedded doc, no empty prefix), the
-    parent appends nothing, and a restarted (cold) worker regenerates every
-    chunk from a clean sidecar and then hits fully."""
+    """A mid-document model failure returns no contexts (no half-embedded doc, no empty
+    prefix) and persists nothing; a cold restart regenerates every chunk."""
     _, cache_path, run = _resume_env(synthetic_pdf, tmp_path, monkeypatch)
     probe = FakeHttpClient([FakeResp("probe")] * 100)
     chunks, _, _ = run(probe, append=False)
@@ -722,9 +692,6 @@ def test_interrupted_worker_persists_nothing_and_restart_regenerates(
 
 
 def test_live_worker_retry_reuses_only_completed_gists(synthetic_pdf, tmp_path, monkeypatch):
-    """Same worker process retries the interrupted doc: gists it already
-    completed are hits (their identity matches), the failed chunk and the rest
-    call the model once each, and the result is a complete map."""
     from mainframe_rag.ingest import run_ingest
 
     _, cache_path, run = _resume_env(synthetic_pdf, tmp_path, monkeypatch)
@@ -753,9 +720,8 @@ def test_live_worker_retry_reuses_only_completed_gists(synthetic_pdf, tmp_path, 
 
 
 def test_append_after_torn_tail_does_not_corrupt_the_new_record(tmp_path):
-    """A parent killed mid-append leaves a newline-less partial last line. The
-    next append must start on a fresh line: otherwise it is glued onto the
-    fragment and the new, valid record is lost to the loader."""
+    """A parent killed mid-append leaves a newline-less tail; the next append must start a
+    fresh line or its record is glued onto the fragment and lost."""
     path = tmp_path / "contexts.jsonl"
     c1, c2 = _chunk("c1"), _chunk("c2")
     binding = _binding()

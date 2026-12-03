@@ -1,20 +1,9 @@
 #!/usr/bin/env python3
 """Supervised loopback `kubectl port-forward` to a namespaced Service (#751).
 
-A bare port-forward exits on any pod-connection error and never returns, so a
-sandbox stack loses its retained Qdrant mid-session. This owner binds
-127.0.0.1 only, refuses an occupied port, restarts the forward with bounded
-backoff when kubectl exits or its readiness probe keeps failing (a hung
-forward), and stops its child on SIGINT/SIGTERM. The Service stays ClusterIP;
-nothing is exposed beyond loopback. Output is fixed-format, never secrets.
-
-Clients connect to a loopback relay, not to kubectl directly: through a
-port-forward a client never sees the server close an idle keep-alive
-(Qdrant/actix: 5 s), so a reused connection can send into a dead stream and
-end kubectl. The relay drops a forwarded stream idle for ``--idle-close``
-seconds since the server last sent data (below the server's keep-alive); the
-client's next request opens a fresh stream. A stream awaiting a response is
-never dropped for idleness.
+Binds 127.0.0.1 only and restarts kubectl with bounded backoff when it exits or hangs.
+Clients go through a relay: via port-forward a client never sees Qdrant close an idle keep-alive (5 s),
+so the relay drops streams idle for ``--idle-close`` (never one awaiting a response).
 """
 from __future__ import annotations
 
@@ -193,7 +182,6 @@ class Supervisor:
             child.wait(timeout=5)
 
     def supervise_once(self) -> str:
-        """Run one forward until it exits, hangs or a stop is requested."""
         a = self.args
         assert self.relay is not None
         self.relay.upstream_port = forward_port = ephemeral_port()
@@ -222,8 +210,7 @@ class Supervisor:
     def run(self) -> int:
         a = self.args
         listener = socket.socket()
-        # Relay-side closes (an ended stream, a stop) leave TIME_WAIT on this port; a
-        # prompt restart must still bind. Linux still refuses a port being listened on.
+        # Relay-side closes leave TIME_WAIT; a prompt restart must still bind.
         listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             listener.bind(("127.0.0.1", a.local_port))

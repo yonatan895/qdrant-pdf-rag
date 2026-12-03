@@ -1,12 +1,9 @@
 # mypy: disallow_untyped_defs=True, disallow_untyped_calls=True, disallow_any_generics=True, warn_return_any=True, no_implicit_reexport=True, strict_equality=True, warn_unused_ignores=True
 """Application-scoped resources, passed explicitly to request code.
 
-The lifespan in `agent/app.py` is the only OWNER of the clients (it creates and
-closes them). `AgentResources` is a read-only, per-request VIEW of what the
-lifespan published: it never closes anything, and a request that captured one
-keeps those clients even if the published names are replaced mid-flight. It
-carries no Qdrant admin/write surface beyond the existing read protocol, and it
-imports neither the application singleton nor any transport.
+The app lifespan owns (creates and closes) the clients. `AgentResources` is a read-only
+per-request view: it closes nothing, keeps its clients if names are republished mid-flight,
+and carries no Qdrant write/admin surface.
 """
 from __future__ import annotations
 
@@ -46,9 +43,8 @@ class AgentResources:
         self, query: str, *, product: str | None, version: str | None,
         settings: Settings, limit: int | None = None,
     ) -> RetrievalResult:
-        """The one retrieval wiring for /v1/search, /v1/answer, /v1/chat and the
-        console. `settings` carries the validated physical collection; without
-        an explicit `limit` the hit count is the operator's `answer_hit_limit`."""
+        """The one retrieval wiring for every route. `settings` carries the validated physical
+        collection; without `limit` the hit count is `answer_hit_limit`."""
         hits, kind, timings = await maybe_await(self.search(
             self.qdrant, self.embedder, settings.qdrant_collection, query,
             product=product, version=version,

@@ -1,17 +1,9 @@
-"""CI-only egress probe: attempt real TCP connections and judge the outcome.
+"""CI-only egress probe: attempt real TCP connections (never mocked) and judge the outcome.
 
-usage: egress_probe.py MODE HOST:PORT [HOST:PORT ...]
-
-MODE blocked        every target must FAIL to connect (name resolution
-                    failure, refusal, unreachable or timeout all count)
-     reachable      every target must connect
-     reachable-any  at least one target must connect
-
-The probe opens genuine sockets; it never mocks the network. The same file is
-run on the runner and, through `kubectl exec -i ... python3 - MODE TARGET`,
-inside pods, so a blocked result from a pod proves the pod's own egress path.
-Output names only the target and an error class, never payloads or secrets.
-Exit status: 0 expectation met, 1 expectation violated, 2 usage error.
+usage: egress_probe.py MODE HOST:PORT [HOST:PORT ...]; MODE is blocked (every target fails: resolution
+failure, refusal, unreachable or timeout), reachable (every target connects) or reachable-any (one does).
+Also run in pods via `kubectl exec -i ... python3 - MODE TARGET`, so a blocked result proves that pod's
+egress path. Output names only the target and an error class. Exit: 0 met, 1 violated, 2 usage error.
 """
 import errno
 import socket

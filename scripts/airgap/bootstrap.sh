@@ -1,11 +1,7 @@
 #!/bin/sh
-# SNEAKERNET BOOTSTRAP: single-step unpack verification,
-# git repository extraction from repo.bundle, and workspace setup.
-#
-# Run from the directory where the sneakernet tarball was extracted:
-#   sh bootstrap.sh
-#
-# Safe, idempotent, zero internet access.
+# SNEAKERNET BOOTSTRAP: verify the unpacked bundle, extract repo.bundle, set up the
+# workspace. Run from the directory the tarball was extracted to: sh bootstrap.sh
+# Idempotent; no internet access.
 
 set -eu
 
@@ -37,15 +33,12 @@ awk -v members="$MEMBERS" '
     NF != 2 || length($1) != 64 || $1 !~ /^[0-9a-f]+$/ || !($2 in wanted) || seen[$2]++ { bad=1 }
     END { for (name in wanted) if (!seen[name]) bad=1; exit bad }
 ' SHA256SUMS || { echo "FAIL: SHA256SUMS must contain exactly the required bundle members, including Task." >&2; exit 1; }
-# Trust anchors (optional here, strict when set): an inline twin of
-# check_trusted_pub in common.sh, since no clone exists yet to source it from.
-# The anchors are operator-held public keys obtained out of band. With
-# neither set this check is TOFU: it binds the members together but cannot
-# prove which key signed (every later live stage requires the anchor). With
-# either set, each must be a plain readable file outside this bundle, the two
-# must hold different keys, and the bundled key must equal the anchor for the
-# origin MANIFEST.txt declares, read only after the signed SHA256SUMS has
-# authenticated MANIFEST.txt. Messages name variables, never paths.
+# Trust anchors (optional here, strict when set): inline twin of check_trusted_pub in
+# common.sh (no clone to source yet). With neither set this is TOFU: members are bound
+# together but the signer is unproven (later live stages require the anchor). When set:
+# plain readable files outside the bundle, distinct keys, and the bundled key equal to the
+# anchor for the origin MANIFEST.txt declares (read after SHA256SUMS authenticates it).
+# Messages name variables, never paths.
 if [ -n "${SNEAKERNET_TRUSTED_PUB:-}${SNEAKERNET_GAP_TRUSTED_PUB:-}" ]; then
     [ "$(awk '$2 == "MANIFEST.txt" { print $1 }' SHA256SUMS)" = "$(sha256sum MANIFEST.txt | awk '{ print $1 }')" ] || {
         echo "FAIL: MANIFEST.txt does not match its signed SHA256SUMS entry — do not trust this bundle." >&2; exit 1;
@@ -197,14 +190,10 @@ printf '%s  %s\n' "$TASK_LICENSE_SHA256" task-LICENSE | sha256sum -c - >/dev/nul
 sh "$DEST_DIR/scripts/tools/install-task.sh" --archive "$BUNDLE_DIR/task_linux_amd64.tar.gz"
 
 echo "==> 4. Staging, verifying and committing sneakernet artifacts to ./$DEST_DIR/dist"
-# Copy into a staging directory inside dist/ (same filesystem), verify the
-# staged bytes against the signed checksum list there, and only then move
-# members into place. dist/ keeps operator files and earlier releases, so it is
-# never swapped wholesale; instead SHA256SUMS.sig, SHA256SUMS and MANIFEST.txt
-# move LAST and in that order, so any interruption leaves an old or incomplete
-# bundle that signed member-verification consumers refuse, never a mixed one
-# that verifies. An uncleanly killed run leaves the staging directory, which
-# the next run refuses (see above) instead of trusting.
+# Stage inside dist/ (same filesystem), verify the staged bytes against the signed
+# checksum list, then move members into place. SHA256SUMS.sig, SHA256SUMS and
+# MANIFEST.txt move LAST, in that order: an interruption leaves an old or incomplete
+# bundle that consumers refuse, never a mixed one that verifies.
 mkdir -p "$DEST_DIR/dist"
 mkdir "$STAGE"
 trap 'rm -rf "$STAGE"' EXIT
@@ -229,11 +218,9 @@ trap - EXIT HUP INT TERM
     || { echo "FAIL: committed dist/ does not verify against SHA256SUMS; rerun bootstrap.sh." >&2; exit 1; }
 
 echo "==> 5. Unpacking the reference docs to ./$DEST_DIR/dist/reference-docs (GH#1174)"
-# The member is signed and verified above; it is still treated as untrusted:
-# only regular files under reference-docs/ with no absolute or .. path are
-# accepted, it is unpacked into a fresh staging directory, every file must match
-# its FILES.sha256 line and no unlisted file may exist, and only then does the
-# new tree replace the previous release's one.
+# Signed, but still untrusted: only regular files under reference-docs/ without absolute
+# or .. paths, unpacked to fresh staging; every file must match FILES.sha256 and no
+# unlisted file may exist before the new tree replaces the previous one.
 DOCS_MEMBER="$DEST_DIR/dist/reference-docs.tar.gz"
 DOCS_DEST="$DEST_DIR/dist/reference-docs"
 DOCS_STAGE="$DEST_DIR/dist/.reference-docs-staging"

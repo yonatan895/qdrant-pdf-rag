@@ -1,12 +1,8 @@
 """The gap VM egress fence, run for real in a throwaway rootless user+net namespace.
 
-Run by tests/agents_vm_netns_contracts.py as root of `unshare --map-auto --map-root-user --net
---mount --fork` (no real privilege): argv is <agents_vm.py> <agents uid>. It builds a
-veth pair to a peer namespace that answers on documentation addresses (RFC 5737,
-RFC 3849), loads the fence with the real `install-fence` code path, and probes as the
-agents uid, as another uid and as root. It prints one JSON report on stdout; the test
-holds the expectations.
-"""
+Run by agents_vm_netns_contracts.py as root of `unshare --map-auto --map-root-user --net --mount
+--fork` with argv <agents_vm.py> <agents uid>; loads the fence via the real `install-fence` path,
+probes a veth peer as three uids and prints one JSON report (the test holds the expectations)."""
 from __future__ import annotations
 
 import json
@@ -57,8 +53,7 @@ print("ready", flush=True)
 threading.Event().wait()
 """
 
-# One process per uid: TCP connects to [label, host, port], UDP round-trips to
-# [label, host, port] ("udp:" labels), five-second timeouts, in parallel.
+# One process per uid probes [label, host, port] (UDP for "udp:" labels), 5 s timeouts, in parallel.
 PROBE = r"""
 import json, socket, sys, threading
 out = {}
@@ -105,7 +100,7 @@ def as_uid(uid: int, *argv: str, env: dict | None = None) -> subprocess.Complete
 
 
 def probe(uid: int) -> dict:
-    # A fresh IPv6 neighbour each time: its solicitation is a packet with no socket owner.
+    # A fresh IPv6 neighbour each time, so every probe sends a socket-less solicitation.
     sh("ip", "-6", "neigh", "flush", "dev", "v0")
     done = as_uid(uid, PY, "-I", "-c", PROBE, json.dumps(TARGETS))
     return json.loads(done.stdout) if done.returncode == 0 else {"error": done.stderr[-300:]}
@@ -210,8 +205,7 @@ MFR_VM_WORK={work}/work
         report["B_fence"] = {"install": fence(), "install_again": fence(), "loaded": loaded(),
                              "proof": proof(), "proof_fence_off": proof("--fence-off"), "start": start(),
                              "agents": probe(AGENTS), "other": probe(OTHER), "root": probe(0)}
-        # The old `meta skuid != uid accept` rule (it drops socket-less packets for every
-        # uid) on the same table, as a check that these probes see it.
+        # The old `meta skuid != uid accept` rule, to prove these probes detect it.
         sh("nft", "flush", "chain", "inet", "mfr_agents", "output")
         sh("nft", "add", "rule", "inet", "mfr_agents", "output", "meta", "skuid", "!=", str(AGENTS), "accept")
         sh("nft", "add", "rule", "inet", "mfr_agents", "output", "jump", "agents_egress")

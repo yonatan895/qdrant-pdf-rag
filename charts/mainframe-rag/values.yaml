@@ -1,416 +1,243 @@
-# Default values for mainframe-rag.
-# Operator contract: airgap.env remains the supported operator input for the
-# deployment. map_values.py produces the exact release values artifact from
-# validated operator input; this file carries only checked-in defaults. No real
-# registry hostname, credential, endpoint, corpus path or private namespace
-# belongs here.
-#
-# Values expose operator/product decisions, not an arbitrary PodSpec.
-# SecurityContext, probe semantics, selector labels, stable ports and other
-# protected implementation defaults stay in chart templates.
+# Default values for mainframe-rag. airgap.env is the operator input;
+# map_values.py produces the release values from it. No real registry
+# hostname, credential, endpoint, corpus path or private namespace belongs here.
+# SecurityContext, probes, selector labels and ports stay in the templates.
 
 # Agent replicas (rag-agent only).
 replicaCount: 3
 
-# Total request deadline in seconds for the agent (REQUEST_DEADLINE_S), kept
-# strictly below the 300 s route, client and answer timeouts: expiry is 504
-# deadline_exceeded instead of a silent route cut. 0 disables. Settings keeps
-# 0 for local/CI.
+# Total request deadline, seconds (REQUEST_DEADLINE_S); 0 disables. Kept below
+# the 300 s route/client timeouts so expiry is a 504, not a silent route cut.
 requestDeadlineSeconds: 270
 
-# Request admission (agent REQUEST_MAX_CONCURRENT / REQUEST_QUEUE_MAX /
-# REQUEST_QUEUE_WAIT_S), on in the supported deployment: excess load is an
-# immediate 503 instead of a 270 s 504. Sizing rule: requestMaxConcurrent = 2 x
-# the engine's concurrent sequence slots. Settings keeps 0 (off) for local/CI.
-# 0 is an explicit selection (wait must be > 0 while concurrency is > 0).
-# Limits are per agent replica.
+# Request admission per agent replica (REQUEST_MAX_CONCURRENT / _QUEUE_MAX /
+# _QUEUE_WAIT_S): excess load is an immediate 503. Size requestMaxConcurrent at
+# 2 x the engine's concurrent sequence slots; wait must be > 0 while it is > 0.
 requestMaxConcurrent: 4      # 0..1000
 requestQueueMax: 4           # 0..1000
 requestQueueWaitSeconds: 30  # 0..300
 
-# Request-body memory bounds (agent REQUEST_MAX_BODY_BYTES /
-# REQUEST_BODY_BUDGET_BYTES), per agent replica.
-# The cap is the largest body the agent accepts (larger: 413 before parsing);
-# the budget is the sum of bodies in flight (a request waits unread up to
-# requestQueueWaitSeconds, then 503). budget >= cap; the render refuses otherwise.
+# Per-replica body bounds: the cap is the largest accepted body (else 413), the
+# budget the sum in flight (else wait, then 503). The render refuses budget < cap.
 requestMaxBodyBytes: 25165824      # 1048576..268435456 (24 MiB)
 requestBodyBudgetBytes: 134217728  # 1048576..4294967296 (128 MiB)
 
-# Packed image identity. The tag is the full git SHA (deploy.sh and
-# values.schema.json refuse empty/HEAD). The repository is the full registry
-# path set by the generator, e.g.
-# registry.example.internal/mainframe-rag/qdrant-pdf-rag-agent.
+# Image tags are the full git SHA (empty/HEAD refused); the generator sets the
+# full repository path, e.g. registry.example.internal/mainframe-rag/qdrant-pdf-rag-agent.
+# The other images' digests are pinned in images.txt and enforced at pack/load.
 images:
   agent:
     repository: qdrant-pdf-rag-agent
     tag: "0000000000000000000000000000000000000000"
     pullPolicy: IfNotPresent
-  # One-shot ingest image. The generator sets both tags from IMAGE_SHA; a
-  # separate field so each image reference has one owner.
+  # One-shot ingest image; a separate field so each image reference has one owner.
   ingest:
     repository: qdrant-pdf-rag-ingest
     tag: "0000000000000000000000000000000000000000"
     pullPolicy: IfNotPresent
-  # OpenObserve OSS (ADR-0006), the bundled trace/metrics backend. The digest
-  # is pinned in images.txt and enforced at pack/load, never in the manifest.
+  # Bundled trace/metrics backend (ADR-0006).
   openobserve:
     repository: openobserve/openobserve
     tag: v1.1.2
     pullPolicy: IfNotPresent
-  # otelcol-contrib: scrapes the agent /metrics and forwards to OpenObserve.
+  # Scrapes the agent /metrics and forwards to OpenObserve.
   otelcol:
     repository: otel/opentelemetry-collector-contrib
     tag: 0.160.0
     pullPolicy: IfNotPresent
-  # OAuth proxy sidecar for the optional console Route (ADR-0004). Ref is the
-  # internal retag (load.sh pushes the packed image under
-  # <registry>/openshift4/ose-oauth-proxy:v4.14); digest pinned in images.txt.
+  # Console OAuth sidecar (ADR-0004); load.sh pushes it as
+  # <registry>/openshift4/ose-oauth-proxy:v4.14.
   oauthProxy:
     repository: openshift4/ose-oauth-proxy
     tag: v4.14
     pullPolicy: IfNotPresent
-  # Open WebUI docs front end (ADR-0007): the hardened derived image of the
-  # upstream slim release; digest pinned in images.txt.
+  # Hardened derivative of the upstream Open WebUI slim release (ADR-0007).
   openwebui:
     repository: qdrant-pdf-rag-openwebui
     tag: v0.13.4-slim
     pullPolicy: IfNotPresent
-  # Allow-list proxy sidecar of the Open WebUI pod (ADR-0007 E1), pinned by
-  # digest in images.txt and bundled with the Open WebUI image.
+  # Allow-list proxy sidecar of the Open WebUI pod (ADR-0007 E1).
   openwebuiProxy:
     repository: nginxinc/nginx-unprivileged
     tag: 1.30.6-alpine
     pullPolicy: IfNotPresent
 
-# Single Qdrant release owner. The chart derives the in-cluster URL
-# (http://<release>:6333) and the chart-managed Secret name
-# (<release>-apikey) from this one value so a rename cannot orphan one
-# reference. The serving data key (read-only-api-key) is a protected template
-# default, not a value.
+# Qdrant release name; the chart derives http://<release>:6333 and the Secret
+# <release>-apikey from it so a rename cannot orphan one reference. The serving
+# data key (read-only-api-key) is a template default, not a value.
 qdrantRelease: qdrant
 
+# Optional keys not shown: values.schema.json; meanings in docs/agent.md (Settings
+# catalog; Model request arguments). An absent key keeps the Settings default.
+# maxModelLen must not exceed the served window; chatImagesEnabled only after
+# probe_gateway.py --probe-image passes; over-long embed input is refused, never truncated.
 models:
   embedding:
     baseUrl: http://vllm.inference.svc.cluster.local:8000/v1
     model: ibm-granite/granite-embedding-278m-multilingual
     revision: dryrun-rev-1
     dimension: 768
-    # Embed-input bound, 1000..1000000; absent keeps the Settings
-    # default 0 (unbounded). One value for the agent and the ingest Job: a
-    # longer dense input is refused before the call, never truncated.
-    # maxInputChars: 48000  # an example, not a default
   reasoning:
-    # Explicit opt-in for pronoun-only follow-ups; application default stays off.
+    # Opt-in condensing of pronoun-only follow-ups; exclusive with followupAnchorEnabled.
     condenseEnabled: false
-    # Chat history caps; absent keys keep the Settings defaults (shown):
-    # prior messages kept, and characters kept of each prior message.
-    # chatMaxTurns: 10
-    # chatMaxPriorTurnChars: 4000
-    # Antecedent-anchored follow-up retrieval; absent keeps it on, unless
-    # condenseEnabled is true, which turns the default off.
-    # Exclusive with condenseEnabled (the schema refuses both true).
-    # followupAnchorEnabled: true
-    # Retrieval depth; absent keys keep the Settings defaults
-    # (shown): hits per answer retrieval (1..32; /v1/search keeps its own
-    # limit) and chunks kept per manual (1..10; applies to /v1/search too).
-    # answerHitLimit: 16
-    # retrieveMaxChunksPerDoc: 5
-    # Candidate selection and neighbour expansion; absent keeps the Settings
-    # defaults (on). false switches one off.
-    # answerSelectEnabled: true
-    # answerExpandEnabled: true
-    # Coding mode; absent keeps the Settings default (on). false turns off the
-    # coding-mode prompts and complexity changes for every request (the
-    # c/hlasm/asm/metalc/clist fence handling is not part of the setting).
-    # codingModeEnabled: true
-    # SPL mode; absent keeps the Settings default (off). true routes
-    # Splunk SPL requests and pasted Splunk results to the complex path and
-    # SPL prompt (taking precedence over coding mode when both match; the
-    # `spl` fence handling is not part of the setting).
-    # splModeEnabled: false
-    # Pasted images in Open WebUI temporary chats; absent keeps the
-    # Settings default (off). Turn on only after `probe_gateway.py
-    # --probe-image` passes; true also sets the Open WebUI image caps, the
-    # banner and the proxy's 55m body cap on /api/chat/completions.
-    # chatImagesEnabled: false
-    # Prompt tokens priced per pasted image (256..65536); absent keeps
-    # the Settings default (shown, an estimate). Set the image_tokens the
-    # site's `probe_gateway.py --probe-image` measured, rounded up.
-    # imageTokenReserve: 6144
-    # Pasted-image limits at the agent; absent keeps the Settings
-    # defaults (shown). The Open WebUI caps and the docs Pipe valves stay at
-    # the defaults, so in Open WebUI only a lower value takes effect.
-    # chatImageMaxBytes: 5242880   # 1024..20971520
-    # chatImageMaxCount: 3         # 1..8
-    # chatImageMaxPixels: 4194304  # 4096..33554432
     # Empty model disables /v1/answer; when set, baseUrl is required.
     baseUrl: ""
     model: ""
-    # Optional bounded app overrides; absent keys preserve Settings
-    # defaults (shown). Explicit zero thinking reserves and stream: false
-    # are retained. maxModelLen must not exceed the served model window: the
-    # 262144 default assumes the model serves at least that; set the
-    # served window when it serves less.
-    # maxModelLen: 262144
-    # reservedOutputTokens: 2560
-    # thinkingReserveTokensSimple: 8192
-    # thinkingReserveTokensComplex: 8192
-    # The efforts are set explicitly so a rendered pod carries them.
+    # Set explicitly so a rendered pod carries them; both must be in reasoningEfforts
+    # (stock Qwen3.8 template: low,medium,xhigh).
     reasoningEffortSimple: medium
     reasoningEffortComplex: medium
-    # Efforts the served template accepts; the console offers exactly these and
-    # both efforts above must be members. Stock Qwen3.8 needs low,medium,xhigh.
-    # reasoningEfforts: low,medium,xhigh
-    # stream: true
-    # Model request arguments; absent keys add nothing to the request.
-    # extraBody is merged into every chat request and may nest objects such as
-    # chat_template_kwargs. model, messages, stream and stream_options are
-    # protected; max_tokens, max_completion_tokens, temperature and
-    # reasoning_effort are refused (their own settings own them).
-    # effortTransport: top_level (reasoning_effort), chat_template
-    # (chat_template_kwargs.reasoning_effort) or none (not sent; only then may
-    # extraBody fix chat_template_kwargs.reasoning_effort). Find the arguments
-    # the served model honours with `probe_gateway.py --probe-args`.
-    # extraBody:
-    #   chat_template_kwargs:
-    #     enable_thinking: true
-    # effortTransport: top_level
-    # Where the verified prompt count comes from
-    # (docs/agent.md#token-count-sources): tokenize (default), completion_usage,
-    # auto or estimate.
-    # tokenCountSource: tokenize
   rerank:
     enabled: false
     baseUrl: ""
     model: BAAI/bge-reranker-v2-m3
     endpointOrder: score_first
 
-# Single operator-created Secret read via secretKeyRef, or empty for
-# keyless deployments. Empty apiKeySecretKey retains the per-leg data keys;
-# set it to reference one shared key for all model operations. No key material.
+# Operator-created model-key Secret (empty: keyless). Empty apiKeySecretKey keeps
+# the per-leg data keys; set, one shared key serves every model operation.
 gateway:
   apiKeySecretName: ""
   apiKeySecretKey: ""
-  # Optional complete trust bundle ConfigMap (key ca-bundle.crt) in the
-  # release namespace; empty disables the mount. Matches wire_gateway_ca.
+  # Trust-bundle ConfigMap (key ca-bundle.crt) in the release namespace; empty: no mount.
   caConfigMapName: ""
 
 tracing:
-  # Enabled with an empty endpoint renders the bundled OpenObserve and points
-  # the agent at it. A set endpoint is the generic OTLP/HTTP escape hatch: an
-  # external collector, no bundled backend. Disabled renders an empty
-  # OTEL_EXPORTER_OTLP_ENDPOINT and no backend.
+  # Empty endpoint renders the bundled OpenObserve; a set one is an external
+  # OTLP/HTTP collector. Disabled renders an empty endpoint and no backend.
   enabled: true
   endpoint: ""
-  # Optional deploy identity; empty renders an empty string (no attribute).
+  # Deploy identity attribute; empty: none.
   deploymentEnvironment: ""
-  # Optional service name; empty strips the entry entirely so the agent
-  # default stands (a blank value would override it with "").
+  # Empty drops the env entry so the agent default stands (blank would override it).
   serviceName: ""
 
-# Bundled OpenObserve. Credentials are only ever a Secret reference: keys
-# root-user-email, root-user-password, otlp-headers and metrics-auth (each
-# header value is the full "Basic <b64>" form the consumer sends).
-# The Secret must exist at deploy time (deploy.sh checks it); emptying the
-# name fails the render.
+# Bundled OpenObserve. Secret keys: root-user-email, root-user-password,
+# otlp-headers, metrics-auth (full "Basic <b64>" values); deploy.sh checks it exists.
 openobserve:
   credentialsSecretName: openobserve-credentials
-  # Null keeps the OpenShift restricted-v2 contract (the platform assigns the
-  # UID and fsGroup). The image runs as root by default, so plain Kubernetes
-  # (Kind) sets one non-root id here: it is used as runAsUser, runAsGroup and
-  # fsGroup so the data volume is writable.
+  # Null keeps OpenShift restricted-v2 (platform assigns UID/fsGroup). The image
+  # runs as root, so Kind sets a non-root id (runAsUser/Group, fsGroup) here.
   runAsId: null
   storage:
     size: 10Gi
 
 metrics:
-  # False renders METRICS_ENABLED="false" (/metrics 404s) and skips the
-  # ServiceMonitor. True serves exposition and renders the monitor for UWM.
+  # True serves /metrics and renders the UWM ServiceMonitor; false: 404, no monitor.
   enabled: false
   collector:
-    # Metrics collector (otelcol-contrib -> OpenObserve). Null follows
-    # metrics.enabled with the bundled OpenObserve; false skips it (platform
-    # forwarding); true without both prerequisites is rejected.
+    # otelcol -> OpenObserve. Null follows metrics.enabled with the bundled
+    # OpenObserve; true without both is rejected.
     enabled: null
   serviceMonitor:
-    # UWM ServiceMonitor for the agent /metrics. Null
-    # (default) follows metrics.enabled. Set false to serve exposition
-    # without the monitor (e.g. platform-UWM scrape modes); setting true
-    # while metrics.enabled is false is rejected (a monitor for a disabled
-    # endpoint). Explicit values must be booleans, not truthy strings.
+    # Null follows metrics.enabled; true with metrics off is rejected. Booleans only.
     enabled: null
 
-# Operator console selection. True renders UI_ENABLED="true" (/ui served).
-# False renders
-# UI_ENABLED="false": the application serves its stable disabled contract
-# for console form/stream/history/static entry points. Independent of
-# route.enabled below: disabling the UI never removes OAuth/TLS/access
-# controls, and turning the Route off is not a UI-off claim.
+# Console /ui (UI_ENABLED). Independent of route.enabled: turning the UI off
+# never removes OAuth/TLS/access controls.
 ui:
   enabled: true
 
-# Optional console Route via the oauth-proxy sidecar (ADR-0004).
-# False keeps ClusterIP-only installs. True wires the sidecar, ServiceAccount,
-# Service oauth port/serving-cert annotation and a reencrypt Route. The CA is
-# the namespace service-CA bundle (a non-secret generated value); the
-# cookie secret (rag-agent-oauth-cookie) is operator-created and checked by
-# deploy.sh preflight, never a chart value.
+# Optional console Route via the oauth-proxy sidecar (ADR-0004); reencrypt with
+# the namespace service CA. The cookie Secret rag-agent-oauth-cookie is
+# operator-created and checked by deploy.sh, never a chart value.
 route:
   enabled: false
   timeoutSeconds: 300
   destinationCA: ""
 
-# Ingress NetworkPolicy for the agent pods. Default ON: the
-# unauthenticated agent HTTP port (8080) is reachable only from this
-# namespace, the monitoring namespaces (when metrics.enabled) and the
-# namespaces listed in allowedNamespaces; the OAuth port (8443, route.enabled)
-# is additionally reachable from the OpenShift router. Ingress only; Qdrant,
-# OpenObserve and the ingest Job are not selected. Policies are additive: whether a
-# site's own policies widen this is site acceptance evidence, not a chart
-# claim. enabled=false renders no policy (and allowedNamespaces must be empty).
-# allowedNamespaces: DNS-1123 namespace names (matched by the immutable
-# kubernetes.io/metadata.name label) that may also reach 8080.
+# Agent ingress NetworkPolicy, default on: the unauthenticated 8080 is reachable
+# only from this namespace, monitoring (when metrics.enabled) and allowedNamespaces
+# (DNS-1123 names); 8443 also from the router. Policies are additive, so site
+# policies may widen it. Ingress only, agent pods only. enabled=false requires an
+# empty allowedNamespaces.
 networkPolicy:
   enabled: true
   allowedNamespaces: []
 
-# Answer-feedback service (ADR-0005). Default OFF: nothing below renders and
-# the agent Deployment is unchanged. True renders the feedback-* templates and
-# wires FEEDBACK_ENABLED/URL/API_KEY into the agent. secretName names an
-# operator-created Secret with data key service-token (the bearer token for
-# both sides); never a chart value. Requires networkPolicy.enabled. Disabling
-# removes the workload but KEEPS the claim rag-feedback-data and its content:
-# nothing purges while disabled until the operator deletes the claim
-# (docs/deploy.md).
+# Answer-feedback service (ADR-0005), needs networkPolicy.enabled. secretName:
+# operator Secret with data key service-token. Disabling KEEPS the claim
+# rag-feedback-data and its content until the operator deletes it (docs/deploy.md).
 feedback:
   enabled: false
   secretName: ""
   storageSize: 10Gi
   retentionDays: 180
 
-# Open WebUI docs front end (ADR-0007): the main docs platform, ON by default
-# (ADR-0008). While the required site inputs below (secretName, host,
-# oidc.providerUrl/clientId/allowedRoles/adminRoles, idpEgress.cidrs,
-# route.destinationCA) are missing the render fails closed with a fixed
-# message; opt out with `--set openwebui.enabled=false`, which renders nothing
-# from this block and leaves every other object byte-identical to a render
-# without it (ADR-0007 K1 rollback). Enabled renders the openwebui-* templates;
-# the Route's destination CA is route.destinationCA (the namespace service CA).
-# Users sign in through the identity team's OIDC client; the local login form,
-# signup and password auth are off. The answer path is the docs Pipe over the
-# agent: no model connection, no gateway key, no RAG.
-# secretName names an operator-created Secret with data keys webui-secret-key
-# and oidc-client-secret (optional admin-api-key, read only by deploy.sh to
-# install the Pipe); never a chart value.
-# retentionDays is the chat retention window (ADR-0007 S2; backups follow the
-# same window). The purge sidecar in the Open WebUI pod enforces it; an
-# explicit null fails the render.
+# Open WebUI docs front end (ADR-0007), on by default (ADR-0008). Missing site
+# inputs fail the render closed; --set openwebui.enabled=false renders nothing
+# here and leaves every other object byte-identical. See docs/deploy.md
+# (Docs front end: Open WebUI). secretName: operator Secret with data keys
+# webui-secret-key and oidc-client-secret (optional admin-api-key).
 openwebui:
   enabled: true
   secretName: ""
-  # Public Route host; the OIDC redirect URI is https://<host>/oauth/oidc/callback.
+  # Public Route host; OIDC redirect URI is https://<host>/oauth/oidc/callback.
   host: ""
+  # Chat retention, days (purge sidecar); an explicit null fails the render.
   retentionDays: 30
-  # Thumbs up/down on answers. enabled unset (the default) follows
-  # feedback.enabled: on wherever the feedback store is on.
-  # true requires feedback.enabled; false keeps ratings off beside the store.
-  # Ratings go only to the agent's POST /v1/feedback and the feedback store
-  # (ADR-0005); Open WebUI's own ratings stay off. On: the docs Pipe ends each
-  # answer with an "Answer reference" line, and deploy.sh installs the
-  # repository rating Action (hash-checked) next to the docs Pipe. Off again:
-  # the next deploy removes the Action. One helper decides for every
-  # template: mainframe-rag.openwebuiRatings.
+  # enabled unset follows feedback.enabled; an explicit false keeps ratings off.
   ratings: {}
-    # enabled: false
   storageSize: 10Gi
-  # Chat share links and temporary chats (ADR-0007 S2). Off by default;
-  # turning either on is the site's (maintainer's) decision. These set the
-  # default user permissions; an admin can still change a group's in the UI.
+  # Default user permissions (ADR-0007 S2); off unless the maintainer decides.
   chats:
-    # Share links inside this instance (USER_PERMISSIONS_CHAT_SHARE). A link opens
-    # only after sign-in, for its owner and the users or groups the owner grants;
-    # the no-sign-in grant stays off for users (ADR-0007 R3). The
-    # snapshot is purged with its chat, or once it is older than retentionDays.
+    # In-instance share links, sign-in required (USER_PERMISSIONS_CHAT_SHARE).
     share: false
-    # Let a sharer open a link to every signed-in user of the instance
-    # (USER_PERMISSIONS_CHAT_ALLOW_PUBLIC_SHARING). Needs share.
+    # Links open to every signed-in user (USER_PERMISSIONS_CHAT_ALLOW_PUBLIC_SHARING); needs share.
     shareWithAllUsers: false
-    # Temporary chats (never saved) stay available. true: non-admins cannot start a
-    # saved chat; the server refuses to create or import one; chats saved before
-    # stay until the purge (USER_PERMISSIONS_CHAT_TEMPORARY_ENFORCED).
+    # Non-admins get temporary chats only (USER_PERMISSIONS_CHAT_TEMPORARY_ENFORCED).
     temporaryEnforced: false
   oidc:
     # https://<idp>/.well-known/openid-configuration of the identity team's client.
     providerUrl: ""
     clientId: ""
-    # ID-token claim carrying group names (not SIDs); synced on every login.
+    # Claim carrying group names (not SIDs); synced on every login.
     groupClaim: groups
-    # ID-token claim carrying roles; allowedRoles may sign in, adminRoles are
-    # Open WebUI admins (comma-separated names). Both are required when enabled.
+    # Roles claim; allowedRoles may sign in, adminRoles are admins (comma-separated,
+    # both required).
     rolesClaim: roles
     allowedRoles: ""
     adminRoles: ""
-    # Space-separated scopes Open WebUI requests (OAUTH_SCOPES); must include
-    # openid. offline_access: Open WebUI refreshes the session from a refresh
-    # token; without one it deletes the session near expiry and may fall back to
-    # an older session's token. The IdP must permit every scope.
-    # AD FS: openid profile email allatclaims (docs/deploy.md).
+    # OAUTH_SCOPES, must include openid; without offline_access Open WebUI drops
+    # the session near expiry. AD FS: openid profile email allatclaims.
     scopes: openid email profile groups offline_access
-    # Claim with the user's e-mail (OAUTH_EMAIL_CLAIM): Open WebUI v0.13.4 refuses a
-    # sign-in without it. AD FS usually: upn. Top-level claim names only.
+    # OAUTH_EMAIL_CLAIM; v0.13.4 refuses a sign-in without it. AD FS usually upn.
     emailClaim: email
-    # Claim with the display name (OAUTH_USERNAME_CLAIM); missing, the e-mail is used.
-    # When the ID token lacks this or the e-mail claim, Open WebUI also calls userinfo.
+    # OAUTH_USERNAME_CLAIM; missing, the e-mail is used.
     usernameClaim: name
-    # Optional PEM bundle of the CA that issued the IdP's TLS certificate (an
-    # enterprise CA, e.g. AD FS). Empty: the image's public trust stores only. Set:
-    # rendered as ConfigMap rag-openwebui-idp-ca, and Open WebUI trusts the public
-    # stores plus this CA (SSL_CERT_FILE, REQUESTS_CA_BUNDLE). Certificates only.
+    # PEM of the CA behind the IdP's TLS (e.g. AD FS), trusted beside the public stores.
     caBundle: ""
-  # IdP back channel (discovery, token, JWKS). NetworkPolicy cannot match DNS
-  # names: list the IdP's CIDRs. Required when enabled.
+  # IdP back channel; NetworkPolicy cannot match DNS names, so list CIDRs. Required.
   idpEgress:
     cidrs: []
     port: 443
 
-# Team tools (ADR-0010): read-only gateways offered only through Team
-# models on the Open WebUI instance; the Docs model stays tool-free (TD1).
-# Every gateway is default OFF; with all of them off nothing below renders
-# and every other object is byte-identical to a render without this block.
-# Enabling one also gives Open WebUI one OpenAI-compatible connection to
-# LiteLLM, limited to models.reasoning.model (TD3; id "team.<model>", visible
-# to admins only until an admin grants the Team model, docs/deploy.md), its
-# own per-leg key from gateway.apiKeySecretName (data key model.apiKeySecretKey,
-# always, even when the shared gateway.apiKeySecretKey is set) and the gateway as
-# an MCP tool server (TOOL_SERVER_CONNECTIONS). Task calls stay off (TD8).
+# Team tools (ADR-0010): read-only gateways for Team models only; the Docs model
+# stays tool-free. All off: nothing below renders, other objects byte-identical.
+# Enabling one adds an Open WebUI LiteLLM connection limited to
+# models.reasoning.model; see docs/deploy.md (Team tools).
 teamTools:
-  # Open WebUI group id (the UUID shown in the admin UI, not the name: v0.13.4
-  # matches tool-server grants by id) granted read on every team tool server.
-  # Empty: the tool servers are admin-only.
+  # Open WebUI group UUID (not the name: v0.13.4 matches grants by id); empty: admin-only.
   groupId: ""
   model:
+    # Always this per-leg data key, even when gateway.apiKeySecretKey is set.
     apiKeySecretKey: openwebui-llm-api-key
-    # LiteLLM endpoint for Open WebUI's egress policy. NetworkPolicy cannot
-    # match DNS names: list its CIDRs. Required when a team tool is enabled.
+    # LiteLLM CIDRs (a policy cannot match names); required when a tool is on.
     egress:
       cidrs: []
       port: 443
-  # Splunk gateway (ADR-0015): python -m mainframe_rag.gateways.splunk on
-  # the agent image, one replica (its D10 caps and per-caller limits are per
-  # pod), ClusterIP Service, NetworkPolicy (ingress from Open WebUI only;
-  # egress DNS, splunkEgress and, in oidc mode, idpEgress). Inputs are site
-  # files and Secret names, never chart defaults:
-  # - config: the gateway config JSON (templates, allowed_indexes, macros);
-  #   its backend.ca_file must be /etc/mainframe-rag/splunk-gateway/ca-bundle.crt;
-  # - caBundle: PEM of the CA behind the Splunk management port;
-  # - secretName: operator Secret with splunk-mcp-token, bearer-secret
-  #   (bearer mode) and optionally token-exchange-client-secret (oidc mode).
+  # Splunk gateway (ADR-0015), one replica: its caps and per-caller limits are
+  # per pod. config's backend.ca_file must be
+  # /etc/mainframe-rag/splunk-gateway/ca-bundle.crt.
   splunk:
     enabled: false
-    # oidc (ADR-0010 caller verification) or bearer (ADR-0010 named exception B2).
+    # oidc (caller verification) or bearer (ADR-0010 exception B2).
     authMode: oidc
+    # Operator Secret: splunk-mcp-token; bearer-secret (bearer mode); optional
+    # token-exchange-client-secret (oidc mode).
     secretName: ""
+    # Gateway config JSON (templates, allowed_indexes, macros).
     config: ""
+    # PEM of the CA behind the Splunk management port.
     caBundle: ""
     # Splunk management port (MCP Server app at /services/mcp).
     splunkEgress:
@@ -428,60 +255,42 @@ teamTools:
         cpu: 500m
         memory: 512Mi
 
-# Read-only z/OS dataset reads for the Docs chat (pilot; ADR-0012).
-# Default OFF; while off nothing below renders and every other object is
-# byte-identical to a render without this block. true deploys the FTP bridge
-# rag-mcp-ftp (the agent image, python -m mainframe_rag.mcp --transport http,
-# one replica: its logon breaker is per process and the site binds one
-# EgressIP to the label app: rag-mcp-ftp, which cluster-admin creates; the
-# chart never renders an EgressIP), a ClusterIP Service and a NetworkPolicy
-# (ingress from agent pods only; egress DNS plus ftp.hostIp on ftp.port and
-# ftp.passivePorts only), and sets ZOWE_MCP_* on the agent.
-# Refused at render (ADR-0012 D3): a role in openwebui.oidc.allowedRoles or
-# adminRoles that is not in approvedRoles; route.enabled=true;
-# networkPolicy.enabled=false; any networkPolicy.allowedNamespaces.
-# secretName: operator-created Secret, never values here: data keys ftp-user
-# and ftp-password (the dedicated READ-only ID). bridgeToken.secretName: a
-# separate Secret with data key bridge-token (the bearer the agent presents to
-# the bridge; its own rotation and readers). pipeSecret.secretName: a
-# third Secret with data key pipe-secret (at least 32 characters of A-Z a-z
-# 0-9 _ -), referenced by the agent (ZOWE_MCP_PIPE_SECRET) and Open WebUI
-# (RAG_ZOS_PIPE_SECRET): the agent plans a read only for a request that
-# carries it. Required whenever reads are on; never one of the other Secrets.
-# Rotation: change the value, then restart rag-agent and Open WebUI.
-# Open WebUI off: accepted only with dryRun=true (no role list, no audit tag).
-# Open WebUI on: refused unless the shipped docs Pipe carries the audit tag.
+# Read-only z/OS dataset reads (pilot, ADR-0012); see docs/deploy.md
+# (Read-only z/OS dataset reads). Off: nothing renders. One bridge replica: its
+# logon breaker is per process and cluster-admin binds one EgressIP to
+# app: rag-mcp-ftp (the chart never renders one). Refused at render: an
+# Open WebUI role not in approvedRoles, route.enabled, networkPolicy off,
+# allowedNamespaces; Open WebUI off without dryRun, or on without the Pipe's
+# audit tag.
 zosRead:
   enabled: false
-  # true: the agent plans reads and logs them but never calls the bridge
-  # (ADR-0012 D8 dry run). The bridge still deploys, for the site probe.
+  # Plan and log reads, never call the bridge; the bridge still deploys for the probe.
   dryRun: false
+  # Operator Secret: ftp-user, ftp-password (the dedicated READ-only ID).
   secretName: ""
   bridgeToken:
+    # Separate Secret with data key bridge-token (the agent's bearer to the bridge).
     secretName: ""
   pipeSecret:
+    # Third Secret, data key pipe-secret (>= 32 chars of A-Za-z0-9_-); required.
+    # Rotation: change it, then restart rag-agent and Open WebUI.
     secretName: ""
-  # The docs Pipe's keyed audit tag (ADR-0012 D3(d)): with reads on, Open
-  # WebUI gets RAG_ZOS_AUDIT_TAG=true (always that exact string, no knob) and
-  # RAG_ZOS_AUDIT_KEY from this operator-created Secret (printable ASCII, hex
-  # or base64 of at least 32 random bytes; the Pipe refuses a shorter or
-  # binary key and then answers nothing). Required while Open WebUI is on;
-  # never the Secret above, so the Open WebUI pod never names the z/OS ID's.
+  # Docs Pipe audit key (>= 32 random bytes, printable); required while Open WebUI
+  # is on. Never the FTP Secret, so the Open WebUI pod never names the z/OS ID's.
   auditKey:
     secretName: ""
     key: audit-key
-  # Every Open WebUI sign-in and admin role must be listed (exact names).
+  # Every Open WebUI sign-in and admin role, exact names.
   approvedRoles: []
   # Exact dataset or PDS(MEMBER) names, upper case; nothing else is read.
   datasetAllowlist: []
-  # Subset of dataset_read, job_status, jes_spool_read (ADR-0012 D7); the JES
-  # tools need a prefix list and the site's JESSPOOL/JESJOBS verification.
+  # Subset of dataset_read, job_status, jes_spool_read; JES tools need prefixes
+  # and the site's JESSPOOL/JESJOBS verification.
   enabledTools: [dataset_read]
   jesJobnamePrefixes: []
   jesOwnerPrefixes: []
   ftp:
-    # Host name or IPv4 address the bridge connects to, and the one IPv4
-    # address behind it for the egress rule (a policy cannot match a name).
+    # Host name or IPv4, plus the one IPv4 behind it for the egress rule.
     host: ""
     port: 21
     hostIp: ""
@@ -489,12 +298,11 @@ zosRead:
     passivePorts:
       first: 0
       last: 0
-    # ftps (server verified against caBundle, fail closed) or plain (needs
-    # plainAccepted: the site security owner's written acceptance). Pinned by
-    # the operator: no default and no fallback (ADR-0012 D5).
+    # ftps (verified against caBundle, fail closed) or plain (needs plainAccepted:
+    # the site security owner's written acceptance). No default (ADR-0012 D5).
     transportMode: ""
     plainAccepted: false
-    # PEM certificates of the site CA; required in ftps mode.
+    # PEM of the site CA; required in ftps mode.
     caBundle: ""
     encoding: latin-1
   resources:
@@ -505,56 +313,34 @@ zosRead:
       cpu: 500m
       memory: 512Mi
 
-# RWO block storage class for OpenObserve, ingest-work scratch and the
-# feedback store. Shell preflight refuses NFS; the schema also rejects
-# nfs-looking names.
+# RWO block storage class for OpenObserve, ingest scratch and feedback; NFS is
+# refused by preflight and schema.
 storage:
   className: standard
 
-# Explicit ingest operation. Disabled by default so the steady-state
-# release never owns a completed one-shot Job whose immutable fields would
-# block later ingestion. Render explicitly, e.g.:
-# helm template <release> charts/mainframe-rag --namespace <ns> -f release-values.yaml --set ingest.enabled=true --show-only templates/ingest-job.yaml
-# then apply/replace the Job deliberately. Never a Helm hook.
+# One-shot ingest Job, off so the release never owns a completed Job whose
+# immutable fields block later ingests. Render it with --set ingest.enabled=true
+# --show-only templates/ingest-job.yaml and apply it deliberately; never a Helm hook.
 ingest:
   enabled: false
-  # Caller-supplied corpus PVC (read-only mount). Required when enabled.
+  # Corpus PVC, mounted read-only; required when enabled.
   corpusPVC: ""
   workers: 4
   workSize: 100Gi
-  # Explicit direct REST peers for placement evidence; never inferred from the Service.
-  # Comma-separated non-secret URLs. Existing runtime parser/gate owns validation.
+  # Comma-separated direct REST peer URLs for placement evidence; never inferred.
   peerUrls: ""
   reingest: false
-  # Explicit approved removals (a publication operation). Entries accept
-  # the backend alphabet (labels may carry '/', '|' and spaces); shell
-  # preflight remains the owner for malformed combinations.
+  # Approved removals; labels may carry '/', '|' and spaces.
   retireDocs: []
-  # With retireDocs only: also approve revisions the live build
-  # published and committed when the inventory lost them. Renders
-  # --authorize-from-catalog; refused without retireDocs.
+  # With retireDocs only: also approve revisions the inventory lost.
   authorizeFromCatalog: false
-  # Set only by scripts/airgap/generations.sh: a non-empty
-  # args list renders Job "generations" (retained-generation listing or
-  # snapshot-only disposal) from this template instead of the ingest Job.
+  # Set only by scripts/airgap/generations.sh: non-empty renders Job "generations".
   generations:
     args: []
   contextualEnabled: false
   contextLlmBaseUrl: ""
   contextLlmModel: ""
-  # Dense embed request bounds; absent keys keep the Settings
-  # defaults (shown). Each embed POST carries at most this many characters
-  # and inputs; one longer input is sent alone, never truncated.
-  # embedRequestMaxChars: 48000
-  # embedRequestMaxInputs: 16
-  # Ingest timeouts, seconds; absent keeps the Settings defaults
-  # (shown). embedTimeoutSeconds (10..600, decimals allowed) is the ingest
-  # embed read timeout only; qdrantIngestTimeoutSeconds is 30..600.
-  # embedTimeoutSeconds: 60
-  # qdrantIngestTimeoutSeconds: 120
-  # Collection distribution policy. Rendered as bare ints into the Job; the
-  # complete-tuple W<=RF validation is owned by validate_collection_policy in
-  # shell.
+  # Rendered as bare ints; shell validate_collection_policy owns W<=RF.
   collectionPolicy:
     shardNumber: 6
     replicationFactor: 3
@@ -572,8 +358,7 @@ pullSecret:
   name: ""
 
 resources:
-  # Agent defaults from a load measurement (image chats about 45 MiB each in
-  # flight; 512Mi was OOM-killed). Sites resize with AGENT_* keys.
+  # Image chats hold about 45 MiB each in flight; 512Mi was OOM-killed.
   agent:
     requests:
       cpu: 250m
@@ -588,7 +373,7 @@ resources:
     limits:
       cpu: 250m
       memory: 256Mi
-  # Open WebUI; sizing still pending a trial measurement.
+  # Open WebUI; sizing pending a trial measurement.
   openwebui:
     requests:
       cpu: 250m

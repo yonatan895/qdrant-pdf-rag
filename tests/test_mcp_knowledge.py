@@ -1,7 +1,6 @@
-"""Knowledge MCP adapter: typed mapping, parity with the HTTP
-service it adapts, denial/unknown/refusal outcomes, cancellation and the
-no-bypass boundary. Parity runs the REAL agent app through an ASGI transport
-over the same hermetic Qdrant double as tests/test_evidence_service.py."""
+"""Knowledge MCP adapter: typed mapping, HTTP parity, denial/unknown/refusal outcomes,
+cancellation and no bypass. Parity runs the real agent app over ASGI on the Qdrant
+double of tests/test_evidence_service.py."""
 
 from __future__ import annotations
 
@@ -42,7 +41,6 @@ def _payload_of(reply):
 
 @pytest.fixture
 def mcp(http):  # noqa: F811
-    """Backend that reaches the real agent app through ASGI (no socket)."""
     client = httpx2.AsyncClient(
         transport=httpx2.ASGITransport(app=http.app.app), base_url="http://agent"
     )
@@ -214,8 +212,7 @@ def _list_outcome(mcp, **arguments):
 
 
 def test_sources_list_matches_the_http_listing_page_for_page(mcp):
-    """The same pages, cursors and entries over both transports,
-    with the cursor and filters round-tripping through query encoding."""
+    # The cursor and filters round-trip through query encoding.
     cursor, revisions = None, []
     while True:
         args = {"limit": 1, **({"cursor": cursor} if cursor else {})}
@@ -448,8 +445,6 @@ async def test_http_shutdown_cancels_pending_work_before_closing_owned_client(mo
 
 @pytest.mark.anyio
 async def test_http_sessions_enforce_max_cap_and_idle_ttl_eviction():
-    """Evicted sessions (LRU over max_sessions, or idle past the TTL) are
-    closed and return 404; active and refreshed sessions stay alive."""
     now = [1000.0]
     upstream = _RecordingClient(body={"ok": True})
     app = knowledge.create_app(
@@ -484,8 +479,7 @@ async def test_http_sessions_enforce_max_cap_and_idle_ttl_eviction():
         assert (await client.post("/mcp", headers={"Mcp-Session-Id": s3},
                                   json={"id": 5, "method": "ping"})).status_code == 200
 
-        # Idle TTL eviction: advance past 60s -> both s1 and s3 expire (404),
-        # and a fresh session initializes and serves normally.
+        # Idle TTL: past 60s both expire (404); a fresh session still serves.
         now[0] += 61.0
         assert (await client.post("/mcp", headers={"Mcp-Session-Id": s1},
                                   json={"id": 6, "method": "ping"})).status_code == 404
@@ -497,8 +491,6 @@ async def test_http_sessions_enforce_max_cap_and_idle_ttl_eviction():
 
 
 def test_http_knowledge_propagates_traceparent_without_forwarding_auth_or_x_headers():
-    """Only W3C traceparent/tracestate reach the agent backend; caller
-    Authorization, Cookie and X-* headers are never forwarded."""
     traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
     client = _RecordingClient(body={"ok": 1})
     backend = HttpKnowledgeBackend("http://agent", client=client)

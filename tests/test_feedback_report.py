@@ -275,7 +275,6 @@ def test_huge_int_telemetry_is_refused_by_import_and_report(export_file, tmp_pat
     assert exchange.main(["import", "--in", str(bad), "--db", str(tmp_path / "d.sqlite3"),
                           "--retention-days", "180"], clock=lambda: NOW) == 2
     assert "invalid_answer_line_2" in capsys.readouterr().err
-    # defense in depth: the helper itself treats an unrepresentable int as absent
     assert report._number(10**400) is None
 
 

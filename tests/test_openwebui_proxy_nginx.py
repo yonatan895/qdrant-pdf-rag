@@ -1,26 +1,8 @@
 """The Open WebUI allow-list proxy against a real, pinned nginx (ADR-0007 E1).
 
-Runs charts/mainframe-rag/files/openwebui/proxy.nginx.conf, unchanged, in the
-image pinned in images.txt (digest, no tag), in front of a stub upstream that
-shares the container network namespace on 127.0.0.1:8080, exactly as the sidecar
-shares the pod's.
-
-Marker ``integration``: the unit tier never pulls an image, so this
-file runs in the GitHub ``sim`` lane, which prepares the pinned digest explicitly
-before collection. The fixture never pulls: it requires the prepared image by
-digest, starts it by immutable ID with ``--pull=never``, and fails (never skips)
-when Docker, openssl or the prepared image is missing. Offline GitLab has no
-local Docker daemon, so its sim job omits this file (as it omits
-tests/test_qdrant_auth.py). The unit tier keeps the hermetic config contracts in
-tests/test_helm_chart_contracts.py. Locally, prepare once and run it under the
-heavy lock:
-
-  docker pull docker.io/nginxinc/nginx-unprivileged@<images.txt digest>
-  flock ~/.cache/agent-tmp/mainframe-rag-heavy.lock mfr-pytest <worktree> -m integration tests/test_openwebui_proxy_nginx.py
-
-It proves the decision is made on nginx's decoded, normalised $uri for every
-spelling that uvicorn would route to a blocked handler, and that the request
-line is forwarded to the upstream byte for byte.
+Runs the chart's proxy.nginx.conf unchanged, in the images.txt digest, before a stub
+upstream on 127.0.0.1:8080. Marker `integration` (GitHub sim lane; offline GitLab has no
+Docker): it never pulls, and fails rather than skips without Docker, openssl or the image.
 """
 from __future__ import annotations
 
@@ -75,11 +57,8 @@ def _docker(*args: str, check: bool = True, timeout: int = 120) -> subprocess.Co
 
 
 def _prepared_image(reference: str) -> str:
-    """The immutable ID of the explicitly prepared pinned image; never pulls.
-
-    Presence of a tag is not identity: inspect by the approved repository digest
-    and require that digest in the daemon record, then launch the ID itself.
-    """
+    """The prepared pinned image's immutable ID; never pulls.
+    A tag is not identity: the approved digest must be in the daemon record."""
     probe = _docker("image", "inspect", reference, check=False, timeout=30)
     if probe.returncode != 0:
         pytest.fail(f"the pinned nginx image is not prepared; prepare it explicitly: docker pull {reference}")
@@ -127,9 +106,8 @@ def proxy(tmp_path_factory):
                 "-v", f"{conf}:/etc/nginx/proxy/nginx.conf:ro", "-v", f"{tls}:/etc/tls/private:ro", image,
                 "nginx", "-c", "/etc/nginx/proxy/nginx.conf", "-g", "daemon off;")
         port = int(_docker("port", upstream, "8443/tcp").stdout.split(":")[-1])
-        # A bare TCP connect is not readiness: Docker's port proxy accepts on the host
-        # port before nginx listens in the container, so the first real request then
-        # sees an EOF. Wait for a full TLS round trip through the proxy to the stub.
+        # A TCP connect is not readiness: Docker's port proxy accepts before nginx listens,
+        # so wait for a full TLS round trip to the stub.
         deadline = time.time() + 30
         while time.time() < deadline:
             try:
@@ -298,9 +276,8 @@ def _post_size(port: int, target: str, length: int, body_bytes: int) -> int:
 
 
 def test_completions_take_an_image_conversation_body_and_other_paths_keep_1m(proxy):
-    """The repository file is the chat-images-on render: the exact
-    completions location admits a body above the 1m cap, up to 55m; every
-    other path, /api/chat/completed included, keeps 1m and answers 413."""
+    """The chat-images-on render: completions admits a body up to 55m; every other path,
+    /api/chat/completed included, keeps 1m and answers 413."""
     two_mib = 2 * 1024 * 1024
     assert _post_size(proxy, "/api/chat/completions", two_mib, two_mib) == 200
     assert _post_size(proxy, "/api/chat/%63ompletions", two_mib, two_mib) == 200

@@ -58,10 +58,8 @@ refuse_nfs_storage
 resolve_qdrant_release_inputs
 QDRANT_URL="http://${QDRANT_RELEASE}:6333"
 
-# Registry image identity (image_identity.sh), before any cluster change and for
-# every entry path (load -> deploy, pipeline --skip-load, standalone deploy).
-# Every image the chart renders is checked: OpenObserve with tracing on
-# (ADR-0006), otelcol only with metrics on.
+# Registry image identity before any cluster change, on every entry path; every image
+# the chart renders: OpenObserve with tracing on (ADR-0006), otelcol with metrics on.
 DEPLOY_IMAGES="qdrant agent"
 [ "$OTEL_BUNDLED" != "1" ] || DEPLOY_IMAGES="$DEPLOY_IMAGES openobserve"
 [ "$OTEL_COLLECTOR" != "1" ] || DEPLOY_IMAGES="$DEPLOY_IMAGES otelcol"
@@ -102,9 +100,8 @@ if [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
     fi
 fi
 
-# Retire a disabled or confirmed incompatible owned Route before release work.
-# Early Helm/rollout failure must not preserve known direct access. A valid
-# existing OAuth Route, including operator host/certificate choices, stays.
+# Retire a disabled or incompatible owned Route first: a failed rollout must not keep
+# known direct access. A valid OAuth Route (operator host/certificate choices) stays.
 if [ "${OWNED_ROUTE_PRESENT:-0}" = "1" ] && { [ "$AGENT_ROUTE" != "true" ] || [ "${OWNED_ROUTE_INCOMPATIBLE:-0}" = "1" ]; }; then
     echo "==> Removing disabled or incompatible owned Route rag-agent before the release"
     $KC -n "$NAMESPACE" delete route.route.openshift.io/rag-agent --ignore-not-found ||
@@ -207,10 +204,8 @@ else
 fi
 [ "$OPENWEBUI_ENABLED" != "true" ] || provision_openwebui_pipe
 [ "$OPENWEBUI_ENABLED" != "true" ] || provision_openwebui_prompts
-# The Splunk gateway is waited for last, after the docs platform is complete:
-# it serves only once its start-up backend check passes (startup probe allows
-# 300 s) and may restart on a first enable until the site configuration is
-# right. Not Ready fails the deploy here, with the docs front end deployed.
+# The Splunk gateway is waited for last: it serves only once its start-up backend check
+# passes (startup probe 300 s) and may restart on a first enable until the site config is right.
 if [ "$SPLUNK_GATEWAY_ENABLED" = "true" ] && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
     if ! $KC -n "$NAMESPACE" rollout status deploy/rag-splunk-gateway --timeout=330s; then
         echo "==> Diagnostic: Splunk gateway start-up (the splunk_gateway_start line names the reason)" >&2
@@ -219,9 +214,8 @@ if [ "$SPLUNK_GATEWAY_ENABLED" = "true" ] && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; t
     fi
     verify_running_images splunk_gateway
 fi
-# The z/OS bridge connects to z/OS per call, never at start, so a bridge that
-# is not Ready is a pod or configuration fault (a refused setting exits 2 with
-# a fixed line).
+# The z/OS bridge connects per call, never at start: not Ready is a pod or config
+# fault (a refused setting exits 2 with a fixed line).
 if [ "$ZOS_READ_ENABLED" = "true" ] && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
     if ! $KC -n "$NAMESPACE" rollout status deploy/rag-mcp-ftp --timeout=180s; then
         echo "==> Diagnostic: z/OS bridge start-up (the 'mcp bridge:' line names the setting)" >&2

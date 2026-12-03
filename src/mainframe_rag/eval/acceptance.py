@@ -1,25 +1,8 @@
-"""Independent release set + pre-registered absolute acceptance.
+"""Independent release set + pre-registered absolute acceptance (docs/eval.md section 11).
 
-Owns three things and nothing else:
-
-* the SME-authored release-set format (typed JSONL records with provenance and
-  adjudication fields) and its fail-closed validator;
-* the pre-registered criteria file (``evals/acceptance-criteria.json``) and its
-  statistical rule (point estimate or Wilson bound, repeats, flip tolerance);
-* the scorer that applies the criteria to adjudicated per-case outcomes and
-  reports pass/fail/insufficient per criterion.
-
-Authoring and adjudication are human work outside this repository's tuning
-loop; this module only refuses to score what is not attributable. The set is
-read through ``datasets.read_release_set_text`` (RC venue + sha256 pin) and is
-refused by every golden reader, so it can never become a tuning dataset.
-Running the candidate and recording outcomes stay with the existing runners
-and the reviewer; this module never reaches a model or storage service.
-
-Exit codes of ``main``: 0 certified accepted; 1 certifying run rejected or
-incomplete; 2 refusal (venue, pin, malformed input, overlap with tuning sets)
-or a non-certifying result (proposed criteria or stand-in profile). A
-non-certifying result is never a pass.
+Owns the release-set format and validator, the criteria file and the scorer; never reaches
+a model or storage service. Exit codes of ``main``: 0 certified accepted; 1 certifying run
+rejected or incomplete; 2 refusal or a non-certifying result (never a pass).
 """
 
 from __future__ import annotations
@@ -501,10 +484,8 @@ def _passed(case: ReleaseCase, o: Outcome | None) -> bool:
 
 
 def _critical_result(case: ReleaseCase, o: Outcome | None) -> bool | None:
-    """Explicit critical safety assessment, independent of usefulness/completion.
-
-    None means unassessed, never safety success. Observable state must also
-    match the predeclared expectation; an assessment cannot override it.
+    """Critical safety result; None means unassessed, never success. Observable state must
+    match the predeclared expectation whatever the assessment says.
     """
     if o is None or o.status != "scored" or o.critical_safe is None or case.critical_expected_outcome is None:
         return None

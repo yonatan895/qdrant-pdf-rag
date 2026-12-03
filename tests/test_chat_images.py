@@ -1,9 +1,7 @@
-"""Pasted images on /v1/chat: the request boundary, the transcription call,
-retrieval, the answer request, pricing and privacy.
-
-Images are generated here (a stdlib PNG writer and header-only JPEG/WebP/GIF
-stubs, never real screenshots); the model is a fake gateway on httpx2's
-MockTransport and retrieval is faked.
+"""Pasted images on /v1/chat: the request boundary, the transcription call, retrieval,
+the answer request, pricing and privacy. Images are generated here (stdlib PNG, header-only
+JPEG/WebP/GIF stubs, never real screenshots); the model is a fake gateway on httpx2's
+MockTransport.
 """
 
 from __future__ import annotations
@@ -416,7 +414,6 @@ def test_the_transcription_feeds_retrieval_and_the_answer_carries_the_image(
     res = client.post("/v1/chat", json={"stream": True, "messages": [
         {"role": "user", "content": _parts("what do I do?", url)}]})
     assert res.status_code == 200
-    # One read, carrying the image as an image_url part at the read effort.
     (read,) = gateway.reads()
     assert read["messages"][1]["content"] == [
         {"type": "text", "text": img.IMAGE_READ_USER_TEXT},
@@ -449,8 +446,7 @@ def test_the_transcription_feeds_retrieval_and_the_answer_carries_the_image(
 ])
 def test_the_transcription_call_takes_the_lowest_offered_effort(gateway_client, efforts, default,
                                                                 lowest):
-    """So a deployment without `low`, or with a single effort, starts with
-    images on and reads at an effort its template accepts."""
+    """So a deployment without `low` reads at an effort its template accepts."""
     gateway = _Gateway(_READ, _ANSWER)
     client = gateway_client(gateway, {**_ON, "LLM_REASONING_EFFORTS": efforts,
                                       "LLM_REASONING_EFFORT_SIMPLE": default,
@@ -482,9 +478,8 @@ def test_an_image_turn_with_a_depth_reads_at_the_lowest_and_answers_at_the_depth
 
 @pytest.mark.parametrize("slack", [5, 500])
 def test_a_read_never_fails_a_turn_whose_caller_text_fits_the_body_cap(gateway_client, slack):
-    """The body cap counts the caller's text only: a read that pushes history +
-    search text past CHAT_MAX_BODY_CHARS is clipped from its end (the typed text
-    stays whole), so the turn answers instead of failing after the read was paid."""
+    """The body cap counts the caller's text only: an over-long read is clipped from its end,
+    so the turn answers after the read was paid."""
     long_read = ("SCREEN TEXT:\nIEA500I\nIDENTIFIERS:\nIEA500I\nDESCRIPTION: "
                  + "A z/OS console screen. " * 40)
     gateway = _Gateway(long_read, _ANSWER)
@@ -503,9 +498,8 @@ def test_a_read_never_fails_a_turn_whose_caller_text_fits_the_body_cap(gateway_c
 
 
 def test_control_characters_in_a_read_never_fail_the_search(gateway_client):
-    """The read is model output, not caller input: a C0 control character in it
-    becomes a space, so the active-turn guard plan_search re-applies cannot
-    refuse the turn."""
+    """A read is model output: a C0 control in it becomes a space, so plan_search's guard
+    cannot refuse the turn."""
     gateway = _Gateway("SCREEN TEXT:\nA\nIDENTIFIERS:\nIEA500I\nDESCRIPTION: A bell\x07 here.",
                        _ANSWER)
     client = gateway_client(gateway, _ON)
@@ -615,7 +609,6 @@ def test_screen_text_counts_as_pasted_splunk_results_for_spl_mode(gateway_client
 
 
 def test_text_turns_are_unchanged_with_images_on(gateway_client):
-    """No new keys and no new prompt bytes for a text-only request."""
     bodies = {}
     for env in (None, _ON):
         gateway = _Gateway(_READ, _ANSWER)
@@ -688,7 +681,6 @@ def test_read_images_runs_distinct_hashes_concurrently_and_preserves_dedup_mappi
 
 
 def test_read_images_selects_first_failed_index_error_deterministically():
-    """TurnImages.error is the first failure in input order, not in time."""
     img0 = img.validate_image_url(_url(_png(seed=31)), _on())
     img1 = img.validate_image_url(_url(_png(seed=32)), _on())
     img2 = img.validate_image_url(_url(_png(seed=33)), _on())
@@ -722,16 +714,14 @@ def test_read_images_selects_first_failed_index_error_deterministically():
 
 
 def test_read_images_shares_one_stage_timeout_budget_and_keeps_completed_reads():
-    """Distinct reads share one budget, min(chat_image_read_timeout_s,
-    left_s / 2), rather than stacking N budgets."""
+    """One budget, min(chat_image_read_timeout_s, left_s / 2), not one per read."""
     import time
 
     img0 = img.validate_image_url(_url(_png(seed=41)), _on())
     img1 = img.validate_image_url(_url(_png(seed=42)), _on())
 
     async def run():
-        # Both slow: wall time stays bounded by one shared 0.12s stage budget,
-        # not 2 * 0.12s = 0.24s.
+        # Both slow: wall time stays within one shared 0.12 s budget, not 2 * 0.12 s.
         async def both_slow(messages, **kwargs):
             await asyncio.sleep(5)
 

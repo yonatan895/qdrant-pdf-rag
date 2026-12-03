@@ -1,8 +1,6 @@
-# Reencrypt Route to the oauth-proxy port (ADR-0004). The destination CA is the
-# namespace service-CA bundle supplied as a non-secret value; no Helm lookup, so
-# the offline rehearsal matches the install. The cookie secret
-# (rag-agent-oauth-cookie) is operator-created and checked by deploy.sh
-# preflight, never a chart value.
+# Reencrypt Route to the oauth-proxy port (ADR-0004). destinationCA is a value,
+# not a Helm lookup, so the offline rehearsal matches the install. The cookie
+# Secret rag-agent-oauth-cookie is operator-created, never a chart value.
 {{- if .Values.route.enabled }}
 apiVersion: route.openshift.io/v1
 kind: Route

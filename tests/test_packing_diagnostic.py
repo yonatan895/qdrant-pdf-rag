@@ -1,10 +1,7 @@
-"""Packing diagnostic: synthetic, hermetic cases.
+"""Packing diagnostic: synthetic, hermetic cases over the real answer-path prompt builder.
 
-Every fixture is original synthetic text. The diagnostic drives the real
-answer-path prompt builder; these tests pin what it reports for hits whose
-packing outcome is known by construction: kept, cut by the cross-hit budget
-break (with and without room left), too large for the per-chunk cap, and
-never retrieved.
+Pins what it reports for hits whose packing outcome is known by construction: kept, cut by the
+cross-hit budget break (with and without room left), too large for the cap, never retrieved.
 """
 
 from __future__ import annotations
@@ -84,9 +81,8 @@ def _budget(hits: list[SearchHit], query: str, settings: Settings) -> int:
 
 
 def test_budget_break_drops_later_hits_even_when_a_small_one_would_fit():
-    """Rank 2 does not fit what rank 1 left; rank 3 is small and would fit,
-    but the planner stops at rank 2: reported as a budget cut that still
-    fit the leftover budget (the skip-and-continue signal)."""
+    """The planner stops at rank 2: reported as a budget cut that fit the leftover budget (the
+    skip-and-continue signal)."""
     settings = _settings(prompt_max_chunk_chars=10000)
     query = "Describe the synthetic messages."
     small = [_entry_text("ABC100I", 20)]
@@ -132,9 +128,7 @@ def test_unit_larger_than_chunk_cap_is_not_a_budget_cut():
 
 
 def test_requested_entry_later_in_a_hit_is_found_in_the_packed_range():
-    """The requested entry is the SECOND unit of a hit larger than the cap:
-    the production planner packs that unit (not the prefix), and the
-    diagnostic reports the entry as supplied."""
+    """The planner packs the requested second unit of an over-cap hit, not the prefix."""
     settings = _settings(prompt_max_chunk_chars=900)
     query = "What does ABC200E mean?"
     hit = _hit(
@@ -192,8 +186,6 @@ def test_heading_row_matches_on_heading_not_doc_alone():
 
 
 def test_packed_ranges_equal_the_answer_path_manifest():
-    """Drift guard: the diagnostic reports the manifest the answer path's own
-    prompt builder produces for the same hits and settings."""
     settings = _settings(prompt_max_chunk_chars=900)
     query = "What does ABC200E mean?"
     hits = [
@@ -261,9 +253,8 @@ def test_profiles_parse_and_apply_through_settings_validation():
 
 
 def test_requested_id_named_only_inside_other_text_is_a_mention_target():
-    """Rules older than code-entry extraction: the identifier is named in the
-    text but heads no unit. It is reported as a mention (retrieved), and an
-    identifier named in no gold-doc hit is reported as absent."""
+    """Rules older than code-entry extraction: an identifier named in text but heading no unit is
+    a mention (retrieved); one named in no gold-doc hit is absent."""
     settings = _settings(prompt_max_chunk_chars=600)
     filler = "alpha " * 60
     text = f"{filler}\n\nRunning prose says ZZQ100I is documented here."
@@ -281,9 +272,8 @@ def test_requested_id_named_only_inside_other_text_is_a_mention_target():
 
 
 def test_chapter_title_heading_is_not_an_entry_for_a_message_row():
-    """Every hit of a chapter carries the chapter title, which
-    names the range endpoint. A heading match there must not stand in for the
-    entry-headed unit of the requested id."""
+    """Every hit of a chapter carries the chapter title naming the range endpoint; that heading
+    match must not stand in for the entry-headed unit."""
     settings = _settings()
     title = "Chapter 6. ZZQ messages (ZZQ100I - ZZQ699I)"
     other = _hit("SA00-0001-01", [_entry_text("ZZQ250I", 10), f"Running header {title}"], "c1")

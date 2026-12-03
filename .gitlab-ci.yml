@@ -1,112 +1,48 @@
-# ==============================================================================
-# GitLab CI — air-gap entrypoint
+# GitLab CI: air-gap entrypoint, imported as-is into the air-gapped GitLab.
+# Mirrors the job meaning of .github/workflows/ci.yml; change both together
+# (tests/test_ci_gitlab_parity.py pins the correspondence and failure propagation).
+# Policy and setup: docs/deploy.md#ci-and-reviewer-maintenance-policy, ADR-0009 §2 and §8.
 #
-# Committed to the public GitHub mirror and imported AS-IS into the air-gapped
-# GitLab (git bundle / sneaker-net), so a clone runs pipelines with no rewrite.
-# Job meaning mirrors .github/workflows/ci.yml: hygiene, lint/types, the unit
-# suite, hazards, the simulation tier and the L1 gate. Every job fails the
-# pipeline on a non-zero exit (no allow_failure, no masked status), and unit/sim
-# reports must contain no skipped or xfailed test (scripts/check_junit_clean.py).
-# Change both CIs in the same PR; tests/test_ci_gitlab_parity.py pins the
-# correspondence and the failure propagation. Intentional differences, noted at
-# their jobs: 4 unit shards instead of 8, lane selection for branch pipelines,
-# the `gate`/`wip` runner tags, the dev kit image's environment, Task and Helm
-# used in place (GitHub prepares them from wheels and archives), and no
-# Docker-driven sim tests. Each job's timeout is at most its GitHub
-# counterpart's timeout-minutes scaled by the parallelism GitLab lacks (unit 8
-# to 4 shards, sim 3 to 1 process, hazards 4 to 1 worker). The runner runs job
-# scripts with bash (errexit, pipefail) and the kit's `sh` is bash in POSIX
-# mode, where GitHub's is dash; the parity test runs the job steps and the
-# scripts they start under both.
+# Intentional differences from GitHub: 4 unit shards (not 8), lane selection for
+# branch pipelines, the `gate`/`wip` runner tags, the dev kit image with Task and
+# Helm used in place, no Docker-driven sim tests, and hygiene on markdown-only
+# changes. Timeouts are GitHub's scaled by the parallelism GitLab lacks. Job
+# scripts run under bash (errexit, pipefail) where GitHub's sh is dash.
 #
-# GitHub product CI ignores markdown-only changes (agent-context.yml checks
-# docs/instructions); GitLab keeps hygiene/context checks on every pipeline.
+# Pipelines (GitLab 17.0 or later):
+#   Merge request and tag pipelines run every lane on `gate`. A draft merge
+#   request (title starting "Draft:", "[Draft]" or "(Draft)", any case, as
+#   Gitlab::Regex.merge_request_draft reads it; CI_MERGE_REQUEST_DRAFT is not
+#   used) runs every lane on `wip`: marking it ready starts no new pipeline.
+#   Any other or missing title fails toward `gate`.
+#   Hygiene refuses a tag pipeline whose ref is not a protected tag.
+#   Branch pipelines run on `wip` with fail-closed lane selection; lanes with no
+#   job here (packaging, load, HA, HTTP probes, semantic eval) never run in
+#   GitLab. A branch with an open merge request runs no branch pipeline.
+#   Pipeline-only variables do not reach the child pipeline: set project variables.
+#   Keep "Auto-cancel redundant pipelines" on; tag pipelines are never cancelled.
 #
-# Pipelines (ADR-0009 section 2), GitLab 17.0 or later:
-#   Merge request and tag pipelines run every lane directly on runner tag
-#   `gate` (one slot). A draft merge request runs on `wip`, so agent work
-#   never queues ahead of a merge gate. It still runs every lane: marking it
-#   ready starts no new pipeline, so its pipeline may be the one a merge rests on.
-#   A draft is a title GitLab itself reads as one: "Draft:", "[Draft]" or
-#   "(Draft)" at its start, in any case (Gitlab::Regex.merge_request_draft);
-#   CI_MERGE_REQUEST_DRAFT is not used. A missing or any other title stays on
-#   `gate`: doubt fails toward the gate, never toward fewer lanes.
-#   A release is built from an immutable tag, so hygiene refuses a tag pipeline
-#   whose ref is not protected (protect the release tag pattern in Settings >
-#   Repository > Protected tags, creation limited to release owners; a
-#   protected tag cannot be moved or deleted by developers).
-#   Branch pipelines run on `wip` (three slots) with lane selection (`select`
-#   job). An unmapped or unreadable change, or a change to this file, the
-#   generator or the JUnit gate, selects every lane. A lane with no job here
-#   (packaging, load, HA, HTTP probes, semantic eval) runs in no GitLab
-#   pipeline. A branch with an open merge request runs no branch pipeline.
-#   Set the variables below as project variables: a variable given only to one
-#   pipeline (schedule, "Run pipeline", API) is not forwarded to the child
-#   pipeline that runs a branch pipeline's lanes.
-#   A newer commit on the same ref cancels the older pipeline (needs
-#   "Auto-cancel redundant pipelines" left on in Settings > CI/CD); nothing
-#   cancels a tag pipeline.
+# Project variables (names only, no secrets):
+#   CI_APPROVED_REGISTRY  required: registry path for every job and service image; no default.
+#   CI_PYTHON_IMAGE       leave unset: defaults to the kit named by scripts/tools/devkit-pin.txt.
+#   CI_TASK_ARCHIVE       test, sim, hazards: runner path to the pinned Task archive.
+#   CI_BM25_CACHE_DIR     sim: offline BM25 cache, verified against bm25-weights.sha256.
+#   CI_RUNNER_TAG         optional: one tag for every pipeline (single-runner sites only).
+#   Retired: CI_HELM_ARCHIVE is refused; PIP_FIND_LINKS and PIP_INDEX_URL are ignored.
 #
-# GitLab admin setup (Settings > CI/CD > Variables) — names only, no secrets:
-#   CI_APPROVED_REGISTRY (required) operator-approved registry path that holds every
-#                                   job and service image, e.g. the Quay
-#                                   organization for CI tooling. There is no
-#                                   default: unset, job images do not resolve and
-#                                   every job fails to start. It is deliberately
-#                                   not derived from the GitLab registry.
-#   CI_PYTHON_IMAGE  (optional)     leave unset. The default is the dev workspace
-#                                   image (ADR-0009 §8) by the digest in
-#                                   scripts/tools/devkit-pin.txt, at
-#                                   "$CI_APPROVED_REGISTRY/qdrant-pdf-rag-devkit",
-#                                   where scripts/devkit/install.sh puts it; so each
-#                                   branch runs on the kit for its own dev lock. Its
-#                                   installed dev environment, Task and Helm are
-#                                   used in place; a Python job on any other image
-#                                   fails.
-#   CI_TASK_ARCHIVE (required for test, sim, hazards) path on the runner to the
-#                                   approved pinned linux-amd64 Task release archive
-#                                   (scripts/tools/task-pin.txt), for example the
-#                                   release bundle's copy. The kit image holds the
-#                                   Task binary only; the artifact tests and the
-#                                   doctor read this archive.
-#   CI_BM25_CACHE_DIR (required for sim) offline-prepared Qdrant/bm25 cache on the
-#                                   runner, verified against bm25-weights.sha256
-#                                   (artifacts:bm25 output); no download fallback.
-#   CI_RUNNER_TAG   (optional)      one runner tag for every pipeline. Unset, ready
-#                                   merge request and tag pipelines use `gate`, and
-#                                   draft merge request and branch pipelines `wip`
-#                                   (the two runner registrations
-#                                   of ADR-0009 section 2). A project variable wins
-#                                   over both: set it only on a single-runner site,
-#                                   where it gives up the gate/wip split.
-#   Retired (docs/release-notes.md): hygiene refuses CI_HELM_ARCHIVE. PIP_FIND_LINKS
-#   and PIP_INDEX_URL are ignored: no job installs a package (prepare_python.py
-#   --kit installs only the checkout, with --no-index and every PIP_* dropped).
-#
-# Air-gap contract: runners must not reach pypi.org, Docker Hub, or GitHub.
-# Jobs FAIL CLOSED on any image other than the dev kit built for the checkout's
-# dev lock, and on Task or Helm bytes other than their pins.
-# Do not put internal registry hostnames, URLs, or tokens in this file or in git.
-#
-# The connected-path E2E (image build to GHCR + lab OpenShift smoke) lives ONLY
-# in .github/workflows/e2e.yml: air-gap GitLab has no GHCR and no lab cluster.
-# airgap-pack runs on a connected clone; airgap-load / airgap-deploy /
-# airgap-ingest run by hand on the air-gap bastion (scripts/airgap/*.sh).
-# Do not add deploy jobs here.
-# ==============================================================================
+# Air-gap contract: no route to pypi.org, Docker Hub or GitHub; jobs fail closed on
+# any image but the kit and on Task or Helm bytes off their pins. No internal
+# hostnames, URLs or tokens here. No deploy jobs: the connected E2E lives in
+# .github/workflows/e2e.yml and air-gap deploys run by hand (scripts/airgap/*.sh).
 workflow:
-  # GitLab 17.0 or later. Cancels only interruptible jobs of an older pipeline on
-  # the same ref; every job here is interruptible, and a branch pipeline's
-  # child pipeline is cancelled with it.
+  # Cancels only interruptible jobs; every job here is, and a branch pipeline's child goes with it.
   auto_cancel:
     on_new_commit: interruptible
-  # First match wins. CI_RUNNER_TAG set here is a YAML variable, so a project
-  # CI_RUNNER_TAG overrides it (see the admin setup above).
+  # First match wins; a project CI_RUNNER_TAG overrides these YAML variables.
   rules:
     - if: '$CI_PIPELINE_SOURCE == "parent_pipeline"'
       variables:
         CI_RUNNER_TAG: "wip"
-    # Draft merge requests: every lane, on wip (see above).
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_TITLE =~ /^(\[draft\]|\(draft\)|draft:)/i'
       variables:
         CI_RUNNER_TAG: "wip"
@@ -127,39 +63,28 @@ workflow:
 stages: [hygiene, test]
 
 variables:
-  # A project-level CI_PYTHON_IMAGE overrides this (YAML variables have the
-  # lowest precedence); tests/test_ci_gitlab_parity.py keeps the digest equal to
-  # scripts/tools/devkit-pin.txt.
+  # tests/test_ci_gitlab_parity.py keeps this digest equal to scripts/tools/devkit-pin.txt.
   CI_PYTHON_IMAGE: "$CI_APPROVED_REGISTRY/qdrant-pdf-rag-devkit@sha256:7d39036b444eb3ed2c17ce5217c7a1e5c032cd9fda850318a3f06d07ecd5788a"
 
 default:
   image: $CI_PYTHON_IMAGE
   interruptible: true
-  # Variable expansion in tags: requires GitLab >= 14.1. If jobs queue forever,
-  # the tag did not expand: set the project variable CI_RUNNER_TAG to the
-  # literal runner tag. Do not hardcode an internal hostname anywhere.
+  # Jobs queuing forever mean the tag did not expand: set CI_RUNNER_TAG to the literal tag.
   tags: [$CI_RUNNER_TAG]
 
-# The lane jobs below run directly in merge request and tag pipelines. A
-# branch pipeline's child includes this file and re-enables only its selected
-# lanes by replacing their rules (scripts/gitlab_lanes.py).
+# A branch pipeline's child re-enables its selected lanes by replacing these rules (scripts/gitlab_lanes.py).
 .gate-pipeline:
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
     - if: '$CI_COMMIT_TAG'
 
-# Branch pipelines only; never inside the child pipeline that includes this file.
 .wip-pipeline:
   rules:
     - if: '$CI_PIPELINE_SOURCE == "parent_pipeline"'
       when: never
     - if: '$CI_COMMIT_BRANCH'
 
-# Lane selection (branch pipelines): the fail-closed classifier, as on GitHub;
-# scripts/gitlab_lanes.py turns its lanes into the child pipeline `lanes` runs.
-# The merge base with the default branch makes the diff cumulative, so a
-# cancelled earlier push never drops a change from selection. review_tooling.py
-# is standard library only: no install.
+# Diffing from the merge base keeps selection cumulative, so a cancelled earlier push drops no change.
 select:
   timeout: 5m
   extends: .wip-pipeline
@@ -175,10 +100,7 @@ select:
     when: always
     paths: [lanes-manifest.json, lanes.yml]
 
-# The child pipeline mirrors its status here (strategy: depend), so a failed
-# lane fails the branch pipeline. YAML variables are not forwarded: the child
-# reads this file's defaults and the project variables itself, so a project
-# CI_PYTHON_IMAGE is never shadowed by a forwarded default.
+# YAML variables are not forwarded, so a forwarded default never shadows a project CI_PYTHON_IMAGE.
 lanes:
   extends: .wip-pipeline
   stage: test
@@ -192,10 +114,7 @@ lanes:
     forward:
       yaml_variables: false
 
-# The dev kit image (ADR-0009 §8) already holds the dev lock, installed and
-# verified. prepare_python.py --kit refuses an image built for another dev lock,
-# naming the kit to request, then layers a venv with only the checkout
-# installed editable.
+# prepare_python.py --kit refuses a kit built for another dev lock, then installs only the checkout.
 .py-base:
   before_script:
     - |
@@ -207,8 +126,7 @@ lanes:
         exit 1
       fi
       python3 scripts/prepare_python.py --kit --venv "$CI_PROJECT_DIR/.venv"
-    # The base image's BASH_ENV/ENV source its activate script in every bash
-    # child, which would put the image interpreter back in front of the venv.
+    # The image's BASH_ENV/ENV would re-activate the image interpreter in every bash child.
     - unset BASH_ENV ENV
     - export PATH="$CI_PROJECT_DIR/.venv/bin:$PATH"
 
@@ -217,9 +135,8 @@ hygiene:
   extends: .gate-pipeline
   stage: hygiene
   script:
-    # Code-owner approvals stand in for the Verifier (ADR-0009 section 6):
-    # the committed .gitlab/CODEOWNERS must equal the generator output. First in
-    # the job and isolated (-I), so no group-owned file runs before or inside it.
+    # Code owners stand in for the Verifier (ADR-0009 §6). First and isolated (-I), so no
+    # group-owned file runs before or inside the check.
     - python3 -I scripts/gap_codeowners.py check
     - python3 scripts/check_agent_context.py
     - |
@@ -229,7 +146,6 @@ hygiene:
         echo "A release pipeline is built only from an immutable (protected) tag." >&2
         exit 1
       fi
-    # Helm comes from the dev kit image: a leftover CI_HELM_ARCHIVE is refused, never ignored.
     - |
       set -eu
       if [ -n "${CI_HELM_ARCHIVE:-}" ]; then
@@ -249,12 +165,8 @@ hygiene:
         exit 1
       fi
 
-# Unit suite in 4 shards (ADR-0009 section 2). tests/ci_shard.py partitions
-# the eligible collection with the duration-balanced layout GitHub uses
-# (scripts/unit_evidence.py select_nodes; GitHub runs it with 8). Each shard is
-# its own job with its own clean-JUnit gate, and any failing shard fails the
-# pipeline. `python -m pytest` puts the checkout on sys.path for the plugin,
-# as GitHub's shard producer does.
+# Same duration-balanced layout as GitHub's 8 shards (scripts/unit_evidence.py).
+# `python -m pytest` puts the checkout on sys.path for the tests.ci_shard plugin.
 test:
   timeout: 30m
   extends: [.py-base, .gate-pipeline]
@@ -268,8 +180,7 @@ test:
     - export PATH="$CI_PROJECT_DIR/.tools/bin:$PATH"
     - python scripts/agent_doctor.py --python "$(command -v python)"
     - rm -f unit-junit.xml
-    # Plugins as GitHub's unit producer (scripts/unit_evidence.py) loads them. A
-    # project variable outranks a YAML one, so the script turns autoloading off.
+    # A project variable outranks a YAML one, so autoloading is turned off in the script.
     - |
       if [ -n "${PYTEST_ADDOPTS:-}" ] || [ -n "${PYTEST_PLUGINS:-}" ]; then
         echo "FAIL: PYTEST_ADDOPTS or PYTEST_PLUGINS is set; the unit lane takes neither." >&2
@@ -278,11 +189,9 @@ test:
       fi
     - export PYTEST_DISABLE_PLUGIN_AUTOLOAD=1
     - python -m pytest -q -p anyio.pytest_plugin -p tests.ci_shard --unit-shard="$CI_NODE_INDEX" --unit-shards="$CI_NODE_TOTAL" --unit-durations=tests/unit-durations.json --junitxml=unit-junit.xml
-    # pytest's exit status alone lets skipped/xfailed tests pass; GitHub rejects
-    # them per shard, and so does each shard here.
+    # pytest's exit status alone lets skipped/xfailed tests pass.
     - python scripts/check_junit_clean.py unit-junit.xml
-  # Tests generate synthetic PDFs at runtime; the only artifact is the JUnit
-  # report (test ids and outcomes, no corpus).
+  # The only artifact is the JUnit report: no corpus.
   artifacts:
     when: always
     paths: [unit-junit.xml]
@@ -301,13 +210,8 @@ hazards:
     when: always
     paths: [dist/critical-hazards/]
 
-# Simulation tier: real ingest into a real Qdrant. GitHub starts the
-# approved image with local Docker; offline GitLab reuses the same digest as a
-# mirrored service (as gate-l1 does). tests/test_qdrant_auth.py and
-# tests/test_openwebui_proxy_nginx.py (real pinned nginx) are excluded
-# because they drive a local Docker daemon, which this runner does not provide.
-# Fail-closed like GitHub: any skipped/xfailed test, zero executed tests or a
-# missing BM25 cache fails the job.
+# The Qdrant digest runs as a mirrored service; the excluded Docker-driven tests need a
+# local Docker daemon this runner does not provide.
 sim:
   timeout: 40m
   extends: [.py-base, .gate-pipeline]
@@ -340,7 +244,6 @@ gate-l1:
   extends: [.py-base, .gate-pipeline]
   stage: test
   services:
-    # The images.txt digest, never a mutable tag.
     - name: ${CI_APPROVED_REGISTRY}/qdrant/qdrant@sha256:efb96a9425a90d2d5a1a0a474156280df1892dcdf1af3e8515bd2589b1bfd88b
       alias: qdrant
   variables:
@@ -371,8 +274,7 @@ gate-l1:
       - eval-summary.md
       - eval-delta.md
 
-# The same three commands, in the same order, as the GitHub lint job (pinned
-# by tests/test_ci_gitlab_parity.py).
+# Same commands, same order, as the GitHub lint job.
 lint:
   timeout: 10m
   extends: [.py-base, .gate-pipeline]

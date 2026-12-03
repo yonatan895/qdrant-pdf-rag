@@ -1,10 +1,8 @@
 """scripts/gap/image_layers.py: uncompressed replacement of the app images' src/ and
 scripts/ layers for gap releases.
 
-The base archives are factory-shaped and built by tests/helpers_gap_images.py, whose
-layers are listed explicitly here (the expected entries are the oracle, not the tool's
-own tree reader or .dockerignore matcher). Factory equivalence of the tar form rests on
-test_header_writers_match_factory_bytes.
+The expected layer entries are listed by hand (the oracle, not the tool's own tree
+reader); factory equivalence of the tar form rests on test_header_writers_match_factory_bytes.
 """
 from __future__ import annotations
 

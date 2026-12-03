@@ -132,7 +132,6 @@ def _raw_requirement_names(path: Path) -> set[str]:
 
 
 def _assert_no_olefile(root: Path) -> None:
-    """Fail closed if any profile selects olefile, even through a hand edit."""
     for profile, filename in locks.PROFILE_FILES.items():
         raw = _raw_requirement_names(root / filename)
         try:
@@ -279,7 +278,6 @@ def test_ci_wheelhouse_cache_is_keyed_on_the_lock_and_never_restores_a_partial_m
 
 @pytest.mark.parametrize("damage", ["corrupt", "unselected", "missing", "symlink", None])
 def test_ci_cache_hit_command_verifies_every_wheel_offline_before_any_process(locked, monkeypatch, damage):
-    """The exact cache-hit command refuses a damaged restored wheelhouse with no network or install."""
     root, _, wheels = locked
     _, hit, _ = _ci_wheel_steps()["unit"]
     argv = hit["run"].replace('"$(command -v python)"', "PYTHON").split()
@@ -619,14 +617,10 @@ def test_preparation_uses_verified_pip_and_no_isolated_build_resolution(locked, 
 
 
 def _kit_image(root: Path, *, dev_lock: bytes | None = None) -> tuple[Path, Path]:
-    """A synthetic dev kit image: /opt/devkit with its two lock files and no wheelhouse,
-    and the image's installed environment, whose dists equal the dev lock (example, pip),
-    with a scripts directory holding a native tool, a Python entry point and an
-    interpreter link.
+    """A synthetic dev kit image (two locks, no wheelhouse) whose installed dists equal the dev lock.
 
-    pip sits in a directory the image's own .pth file adds, as a real image's .pth
-    files add theirs: the kit venv must apply them, or pip is missing. The image's
-    `example` is an importable package; the checkout provides only its own package."""
+    pip sits in a directory the image's own .pth file adds: the kit venv must apply
+    image .pth files, or pip is missing."""
     kit = root / "kit-image/opt/devkit"
     for name in prepare_python.KIT_LOCK_FILES:
         (kit / "locks" / name).parent.mkdir(parents=True, exist_ok=True)
@@ -664,10 +658,8 @@ def _dist(directory: Path, name: str, version: str, *, top_level: str | None = N
 
 
 def _kit_run(monkeypatch, root: Path, image_site: Path) -> list[list[str]]:
-    """Real venv creation and real installed-set verification; pip is the one stand-in
-    (the synthetic image has no runnable pip): its editable install writes what setuptools
-    writes for `-e <checkout>` with a src/ layout, the dist-info and a static
-    `__editable__.*.pth` naming src/."""
+    """Real venv and installed-set verification; pip is the one stand-in (the image has none)
+    and writes what setuptools writes for `-e <checkout>`: dist-info and an __editable__ .pth."""
     calls: list[list[str]] = []
     real_run = subprocess.run
 
@@ -805,7 +797,6 @@ def test_kit_mode_refuses_an_unusable_target_or_image_environment_before_any_pro
 
 
 def test_kit_image_environment_is_the_running_interpreters_site_and_scripts():
-    """Unpatched: the layers are this interpreter's site directories, as `site` reports them."""
     import site
     import sysconfig
     layers, scripts = prepare_python.image_environment()
@@ -1150,9 +1141,8 @@ def _containerfile_tree(tmp_path: Path) -> Path:
 
 
 def test_containerfile_check_admits_the_devkit_tool_context_and_no_lookalike(tmp_path):
-    """The dev workspace image reads its pinned tool archives from a named build
-    context. The base check admits that name, and a lookalike, which BuildKit would
-    resolve as a Docker Hub image, stays refused."""
+    """A lookalike of the named build context stays refused: BuildKit would resolve it as a
+    Docker Hub image."""
     root = _containerfile_tree(tmp_path)
     devkit = root / "images" / "Containerfile.devkit"
     recipe = devkit.read_text()
