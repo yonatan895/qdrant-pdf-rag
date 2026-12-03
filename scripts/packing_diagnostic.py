@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline packing diagnostic (issue #811, phase 0): for golden rows, run the
+"""Offline packing diagnostic: for golden rows, run the
 real retrieval and production answer-prompt packing with NO LLM: is gold evidence lost by packing
 (retrieved but not in the prompt) or never retrieved? Uses the estimator tokenizer, so it can only
 under-report the model tokenizer's verification trims. Read-only; the report holds counts, ranks,

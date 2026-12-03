@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate and check the gap fork's GitLab CODEOWNERS (GH#1118 F4, ADR-0009 section 6).
+"""Generate and check the gap fork's GitLab CODEOWNERS (ADR-0009 section 6).
 
 The air-gapped fork has no Verifier, so GitLab code-owner approvals stand in for it: every
 path but gap/ is group-owned, and the Verifier's protected list also needs a named approver.

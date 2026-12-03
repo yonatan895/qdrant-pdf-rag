@@ -2041,12 +2041,12 @@ def main(argv: list[str] | None = None) -> int:
                         help=f"HTTP-mode request timeout in seconds (1–{_MAX_REQUEST_TIMEOUT_S}, default 300)")
     parser.add_argument("--temperature", type=float, default=0.0,
                         help="sampling temperature sent per request (default 0 for stable "
-                             "comparisons, issue #596; pass the production setting explicitly "
+                             "comparisons; pass the production setting explicitly "
                              "to measure it)")
     parser.add_argument("--stream", action="store_true",
                         help="HTTP mode: request the SSE stream and record finish reason, "
                              "token counts and time to first token from its final event "
-                             "(issue #1195; default off keeps the JSON request)")
+                             "(default off keeps the JSON request)")
     parser.add_argument("--subset", type=_subset, default=None,
                         help="sweep subset size: the class-interleaved round-robin, refused "
                              "if any class would be dropped; a resolved set that contains the "
@@ -2060,7 +2060,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--endpoint", choices=("answer", "chat"), default="answer",
                         help="answer: POST /v1/answer (default). chat: each question as a "
                              "single-turn POST /v1/chat, the route the Open WebUI Pipe calls; "
-                             "needs --stream, because the Pipe streams (issue #1191)")
+                             "needs --stream, because the Pipe streams")
     parser.add_argument("--coverage", action="store_true",
                         help="page GET /v1/sources once, record its build_id and mark per row "
                              "whether all, some or none of expected_doc_ids are served; a 503 "
@@ -2072,7 +2072,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--turns", type=int, choices=(1, 2), default=1,
                         help="2: after each answer row with gold docs, ask its class follow-up "
                              "with the history the Open WebUI Pipe would send, and score the "
-                             "follow-up from the evidence the agent packed (issue #1268; needs "
+                             "follow-up from the evidence the agent packed (needs "
                              "--endpoint chat --stream and --arm; default 1)")
     parser.add_argument("--arm", type=_arm, default=None,
                         help="with --turns 2: the operator's label for the deployed setting "
@@ -2093,15 +2093,15 @@ def main(argv: list[str] | None = None) -> int:
                              "agent does not report it): the sibling /v1/search pool asks for "
                              "that many hits; default "
                              f"{Settings.model_fields['answer_hit_limit'].default}, the agent default "
-                             "(recorded in params, issue #1191)")
+                             "(recorded in params)")
     parser.add_argument("--image-arm", choices=("text", "image", "image+ask"), default=None,
                         help="with --endpoint chat: text sends the question typed (today's "
                              "body); image sends it only as a synthetic 80-column terminal "
                              "image drawn at run time; image+ask sends that image with a short "
                              "fixed typed question. Rows add image size, read count and a "
-                             "transcript CER bucket; refuses the frozen holdout (issue #1287)")
+                             "transcript CER bucket; refuses the frozen holdout")
     parser.add_argument("--sessions", type=Path, default=None,
-                        help="fixed-history /v1/chat sessions (issue #1191): a private dev JSONL "
+                        help="fixed-history /v1/chat sessions: a private dev JSONL "
                              "of rows whose `turns` alternate user and authored assistant text; "
                              "each last turn is asked with the history the Open WebUI Pipe would "
                              "send and judged like a golden row. Replaces --golden; needs "

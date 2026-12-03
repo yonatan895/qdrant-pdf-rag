@@ -1,4 +1,4 @@
-"""Offline feedback analysis report (issue #805 PR 2, ADR-0005, decision D5).
+"""Offline feedback analysis report (ADR-0005).
 
 Reads one export via `exchange.parse_export` (never the live store). Only
 allow-listed telemetry keys are read; labels are bucketed to closed vocabularies

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Scripted ~30 s console recording on the Synthetic Corp corpus (issue #890).
+"""Scripted ~30 s console recording on the Synthetic Corp corpus.
 
 Dev tooling only (never product, CI or the air gap): drives the shipped `/ui` console in the pinned
 Chrome for Testing (CONSOLE_BROWSER_CHROME) over a DevTools pipe and encodes the screencast with

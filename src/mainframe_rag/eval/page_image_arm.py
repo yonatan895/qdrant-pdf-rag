@@ -706,7 +706,7 @@ def main(
     probe: Callable[[], bool] | None = None,
 ) -> int:
     parser = argparse.ArgumentParser(
-        description="Page-image A/B of the answer prompt on table/syntax rows (#1318).")
+        description="Page-image A/B of the answer prompt on table/syntax rows.")
     parser.add_argument("--golden", type=Path, required=True, help="dev golden JSONL path")
     parser.add_argument("--corpus-dir", type=Path, required=True,
                         help="local copy of the served corpus (PDF files), hashed once")

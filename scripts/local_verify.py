@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Hermetic local verification runner with an honest receipt (#796).
+"""Hermetic local verification runner with an honest receipt.
 
 Fast check of the changed behavior against exactly this worktree's code; CI's unit lane
 stays the authority. Guarantees fail closed: G1 right code, G2 owned environment, G3 no

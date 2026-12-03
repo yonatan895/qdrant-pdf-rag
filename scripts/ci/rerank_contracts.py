@@ -1,4 +1,4 @@
-"""CI-only checks of the configured rerank leg from the application pod (issue #815).
+"""CI-only checks of the configured rerank leg from the application pod.
 
 Run in the agent pod via stdin: the pod carries the Deployment's real
 RERANK_* settings, the per-leg Secret key and the gateway CA. Modes:

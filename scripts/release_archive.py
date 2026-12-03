@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Private release archive (#1118, decision D5); contract in docs/deploy.md#release-archive.
+"""Private release archive; contract in docs/deploy.md#release-archive.
 
 Bundles are verified against an out-of-band trusted public key before a push and after a pull
 by digest; the bundled key is never trusted on its own.

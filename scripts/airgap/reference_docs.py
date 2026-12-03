@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline reference docs member of the release bundle (GH#1174).
+"""Offline reference docs member of the release bundle.
 
 CONNECTED SIDE ONLY. ``pack.sh`` runs ``build``: every doc set pinned in
 ``scripts/airgap/reference-docs.json`` is read from a cache directory of
