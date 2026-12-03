@@ -1,18 +1,16 @@
 # ADR-0014: GitLab gateway with one read-only team token, and a bearer-mode caller exception
 
 - **Status:** proposed. The maintainer approved the design on 2026-11-21 (in
-  session; recorded on [#1078](https://github.com/yonatan895/qdrant-pdf-rag/issues/1078)).
-  The maintainer accepts this record by merging it. Tracker #1075; build
-  issue #1078; identity #1088. This record **amends**
+  session) and accepts this record by merging it. This record **amends**
   [ADR-0010](0010-team-tools-on-open-webui.md) (TD4, TD4b's scope, the trust
   model's first bullet and its V2 tool-server row, for this gateway only) and
   [ADR-0011](0011-gateway-caller-classes.md) (the GitLab user-class cell of
   the policy matrix and the shared-credentials table, which gains E4 and B1),
   as "Amendments and unchanged clauses" lists. It also supersedes the
-  per-user requirement in #1078's issue body. Accepting it deploys nothing:
+  gateway's original per-user requirement ("act as the end user"). Accepting it deploys nothing:
   the gateway ships default-off, and its chart and Open WebUI registration
-  are a later pull request. The maintainer's review-round decisions of
-  2026-11-21 (PR #1333) are part of this record:
+  are a later pull request. The maintainer's further decisions of
+  2026-11-21 are part of this record:
   - D3: a long job log is streamed and its end kept, not refused;
   - D3: a read-only tool for issue comments;
   - D4: bearer-mode limit defaults.
@@ -20,8 +18,8 @@
   - ADR-0010 TD4 gives each user their own `read_api` personal access token,
     stored in Vault and read through Vault JWT auth with the user's own
     IdP token. That needs a Vault JWT mount trusting AD FS, per-user
-    enrollment, and #1088's per-gateway token audiences (TD6). The identity
-    team has not answered #1088.
+    enrollment, and per-gateway token audiences from the site identity team
+    (TD6), which has not answered that request.
   - The site's GitLab has no built-in MCP server (its version is recorded
     off GitHub), so the gateway stays REST v4, as ADR-0010 planned.
   - The maintainer (2026-11-21): the GitLab tools serve the mainframe team,
@@ -29,7 +27,7 @@
     read-only team token is simpler than per-user tokens. Write actions are
     not wanted.
   - ADR-0011 D1 allows a shared read-only credential only as a named
-    exception whose premise is equal entitlement. ADR-0010 TD7 (Splunk, E1)
+    exception whose premise is equal entitlement. ADR-0010 TD7 (Splunk, ADR-0011 E1)
     and ADR-0012 E3 (z/OS) are the precedents. ADR-0012 D4 is the precedent
     for a bearer secret plus an ingress NetworkPolicy as caller
     authentication.
@@ -108,7 +106,7 @@
        to the team group only. The second is weaker, because Open WebUI is then
        the only control in front of GitLab: an admin who makes the model
        public exposes it. It is accepted for the pilot only.
-     *Exit:* when #1088 delivers single-audience gateway tokens, the gateway
+     *Exit:* when the identity team delivers single-audience gateway tokens, the gateway
      switches to `oidc` with no code change.
 5. **D5, deployment (later pull request).** A default-off chart Deployment
    on the agent image (TD2): `restricted-v2`, ClusterIP only, an ingress
@@ -148,13 +146,13 @@
 | ADR-0011 policy matrix, GitLab, user class | ADR-0010 TD4, the user's own token | E4 through this gateway; agent class unchanged (no access through this gateway) |
 | ADR-0011 shared credentials | No GitLab row | E4 and B1 (table above) |
 | ADR-0011 D1 ("the product acts only as the signed-in user") and G1 ("a user-class call runs as one verified user") | Every user-class gateway call carries one verified user | Unchanged in `oidc` mode. In `bearer` mode, B1 is the stated exception: calls run as `service:openwebui`, no user is verified by the gateway, and team membership rests on D4's guards (G3 above) |
-| #1078 issue body, "act as the end user, never as a shared write-capable account" | Per-user tokens | One shared **read-only** token (E4); write actions would still need per-user tokens |
+| The gateway's original requirement, "act as the end user, never as a shared write-capable account" | Per-user tokens | One shared **read-only** token (E4); write actions would still need per-user tokens |
 | ADR-0010 TD1–TD3, TD5, TD7, TD8; ADR-0011 D2–D4, G2–G6 | | Unchanged |
 
 ## Open site checks (before go-live)
 
 Items 1 and 5 and the GitLab version are answered by the read-only site
-probe (#1343), run in the gateway pod with the gateway's configuration:
+probe, run in the gateway pod with the gateway's configuration:
 
 ```sh
 python -m mainframe_rag.gateways.gitlab --site-probe \
@@ -193,7 +191,7 @@ fails).
 ## Consequences
 
 - Team members get read-only GitLab answers without Vault enrollment or
-  #1088, under one standing credential whose reach is the allowlist.
+  per-gateway token audiences, under one standing credential whose reach is the allowlist.
 - GitLab's own audit log shows the token's bot user, not the person. In
   `bearer` mode the gateway's log shows only the instance; per-person
   attribution is the Open WebUI chat history.

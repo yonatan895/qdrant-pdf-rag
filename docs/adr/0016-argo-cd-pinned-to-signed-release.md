@@ -1,12 +1,9 @@
 # ADR-0016: Deployment through the platform's Argo CD, pinned to the signed release commit
 
 - **Status:** proposed. The maintainer accepts this record by merging it.
-  Issue [#1197](https://github.com/yonatan895/qdrant-pdf-rag/issues/1197);
-  tracker #1191; prerequisite pull requests tracked in #1381 (D11). The
-  coordinator's recommendation (central controller, one set of Applications
+  Prerequisite pull requests are listed in D11. The coordinator's recommendation (central controller, one set of Applications
   per namespace, manual sync, prune off, pilot on a new namespace) was
-  accepted in principle on 2026-11-25. Maintainer decisions 2026-11-25 (in
-  session):
+  accepted in principle on 2026-11-25. Maintainer decisions 2026-11-25:
   1. **Where deployed settings live (D6).** Each Application's
      `targetRevision` is pinned to the signed release commit already in the
      fork, and the per-namespace settings live in the Application spec. The
@@ -27,10 +24,9 @@
      item 1).
   4. **The Qdrant key Secret is operator-created** by a bastion task;
      rotation is that task plus a restart (D4). D4 notes the fit with the
-     site Vault (#1209).
+     site Vault.
   5. **The pilot restores its corpus by upload through a port-forward**
-     (D10). The pilot doubles as the first cross-cluster restore rehearsal
-     (#360, #272).
+     (D10). The pilot doubles as the first cross-cluster restore rehearsal.
   6. **The Kind lane with a disposable Argo CD** is added, non-gating until
      the pilot passes (D11).
   7. **The own-instance fallback (D1)** is recorded, not approved.
@@ -48,7 +44,7 @@
   - A second dev cluster now exists and production will be a third place. One
     untracked `airgap.env` per bastion does not say which release and which
     configuration each namespace runs.
-  - #1197 named four obstacles: no controller of our own, the Qdrant chart's
+  - Four obstacles stood in the way: no controller of our own, the Qdrant chart's
     `lookup`, imperative day-2 steps, and the signed bundle as trust gate.
     The site facts below remove the first; this record decides the other three.
 
@@ -104,7 +100,7 @@
   deletes a disabled or incompatible Route), stored layout and volume sizes.
   After: rollout waits, running-image digests, Route verification, and
   provisioning of the Open WebUI Pipe and prompts.
-- O7. The F9 workspace contract forbids `app` and `app.kubernetes.io/*`
+- O7. The ADR-0009 F9 workspace contract forbids `app` and `app.kubernetes.io/*`
   labels on bastion, dev and runner pods (`deploy/workspace/contract.json`).
 - O8. The vendored chart is a packed archive, `charts/qdrant-1.19.2.tgz`,
   bound to the bundle by `chart_sha256` in the signed MANIFEST.
@@ -239,7 +235,7 @@ source read for this record.
      the existing revoked-key probe (old key 401). No pod annotation triggers
      the restart any more. Maintainer decision 4 accepts this explicit
      compatibility change.
-   - **Fit with the site Vault (#1209).** Nothing here depends on who writes
+   - **Fit with the site Vault.** Nothing here depends on who writes
      the Secret. If Vault comes to deliver credentials, it delivers this
      Secret under the same name and keys, the task's create step gives way to
      it, and rotation becomes a Vault rotation followed by the same restart
@@ -369,7 +365,7 @@ source read for this record.
      these Applications, and the prepare step refuses a namespace that still
      holds Helm release records, outside the one migration step (D10).
 7. **D7, Secrets stay out of git and out of Argo CD.** Operators create every
-   Secret with the bastion (or the site Vault, #1209) and the charts reference
+   Secret with the bastion (or the site Vault) and the charts reference
    it by name. After D4 neither render contains a Secret; a test pins that. We
    ask the platform to deny the Secret kind in the project. The prepare step
    checks presence and key names only, as `deploy.sh` does.
@@ -425,8 +421,9 @@ source read for this record.
         publication controls arrive as one generation. A data-only restore
         must be refused, as the lifecycle lane already proves.
       - **Risk:** restore on a different cluster and across three peers has
-        never been rehearsed. The #272 runbook (step 2) leaves it to the site,
-        and #360 closed with distributed restore still unproven. The pilot is
+        never been rehearsed. Step 2 of that runbook leaves it to the site, and the
+        distributed publication and recovery work closed with distributed
+        restore still unproven. The pilot is
         the first cross-cluster restore rehearsal (maintainer decision 5). If
         the upload through a port-forward cannot carry the size, the fallback
         is the maintenance Job that deployment policy already names.
@@ -519,7 +516,7 @@ source read for this record.
 | G2. Argo CD never deletes data | Prune off, no finalizer, tracking value unequal to any release name | Namespace admins; the platform (instance settings) | Until prune is chosen for a sync | Exit criterion 8; the Kind lane; kept-PVC annotations before any prune |
 | G3. Qdrant keys never change on a sync | The render holds no Secret (O3) | A release, through the chart or values | Standing | The no-Secret render test; `check_qdrant_render.py` |
 | G4. No Secret value is in git or in an Application | Secrets are operator-created and referenced by name | Operators | Standing | The no-Secret render test; the prepare step reads names only; the project denies the kind (requested) |
-| G5. Day-2 objects are neither adopted nor pruned | They carry no tracking label; nothing prunes or self-heals | Day-2 task code, through a release | Standing | Exit criteria 5 and 8; the F9 label contract |
+| G5. Day-2 objects are neither adopted nor pruned | They carry no tracking label; nothing prunes or self-heals | Day-2 task code, through a release | Standing | Exit criteria 5 and 8; the ADR-0009 F9 label contract |
 | G6. Both clusters run the same release | Each bastion verifies the same bundle against its own anchor copy | The connected side (the bundle); the anchor's custodian | Per release | The two records' MANIFEST sha and digests are compared |
 
 ## Amendments
@@ -537,7 +534,7 @@ Elsewhere the amended text stands.
 | ADR-0009 Decision and §1, "production deploys only signed releases" | The executing guard covers the apply | Unchanged for every script. For the apply itself, the MANIFEST-sha pin, the committed-manifest check and the verify step (D6, G1) |
 | ADR-0009 §2, bastion row and "only the bastion holds production authority" | The bastion is in the production namespace; no other identity writes workloads | One bastion per cluster in a tools namespace (D9). The platform's controller, as the client SA, also writes workload objects; it is platform-owned |
 | ADR-0009 §2 and §8, D-10 | `/work` is in the production namespace | In the tools namespace |
-| ADR-0009 §3, `gap/config/` | One site `airgap.env` | One directory per cluster and namespace, holding its `airgap.env` and its two Application manifests (non-secret site configuration, Q2; maintainer decision 1) |
+| ADR-0009 §3, `gap/config/` | One site `airgap.env` | One directory per cluster and namespace, holding its `airgap.env` and its two Application manifests (non-secret site configuration, ADR-0009 Q2; maintainer decision 1) |
 | ADR-0009 §5 steps 5 to 7 | Rehearse, promote and roll back with `airgap:deploy` | The D6 flow in a namespace under Argo CD; `airgap:deploy` elsewhere |
 | ADR-0009 §9 | The current surface | Adds the new tasks, keys and the per-namespace path |
 | `docs/deploy.md`, Qdrant key rotation | Chart-native: delete the Secret and redeploy | Under Argo CD: the key task and an explicit restart (D4) |

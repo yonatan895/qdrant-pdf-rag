@@ -1,16 +1,18 @@
 # ADR-0005: Answer feedback data boundary (content only in the feedback store)
 
-- **Status:** accepted (maintainer, 2026-10-17; #780)
-- **Context:** console answer feedback (#780) needs question and answer text,
+- **Status:** accepted (maintainer, 2026-10-17)
+- **Context:** console answer feedback needs question and answer text,
   ratings and a telemetry snapshot for quality analysis. Telemetry backends
-  were the obvious place to put it, and a ClickHouse-backed single pane (#529)
-  made that tempting. But OBS-1A deliberately removed content from telemetry,
+  were the obvious place to put it, and a ClickHouse-backed single pane
+  made that tempting. But the telemetry privacy rule OBS-1A (operational
+  telemetry never holds question, answer or excerpt text; see
+  [observability](../observability.md)) deliberately removed content from telemetry,
   and the platform team offers Crunchy Postgres while our serving credentials
   are read-only.
 - **Decision:** question, answer and comment text live **only** in a dedicated
   feedback store, SQLite owned by one service process on its own RWO block PVC
   with a 180-day retention window (`FEEDBACK_RETENTION_DAYS`) enforced by an
-  explicit purge (scheduled in-process by the service, #804; nothing deletes implicitly). Telemetry (metrics, traces, logs) never holds content;
+  explicit purge (scheduled in-process by the service; nothing deletes implicitly). Telemetry (metrics, traces, logs) never holds content;
   `request_id` is the only join key. Ratings surface as bounded-label metrics
   plus a periodic report from a read-only export of the store.
   *(Amendment, ADR-0007, accepted 2026-10-24: while Open WebUI is enabled, its chat
@@ -25,7 +27,8 @@
   and omit the answer reference, so the feedback store never holds them while
   manual-only turns keep recording normally.)*
 - **Consequences / rules:**
-  - No backend choice under #529 or #782 may ingest question, answer, excerpt or
+  - No observability backend choice (the SigNoz/ClickHouse or OpenObserve
+    qualification) may ingest question, answer, excerpt or
     comment text. Using content for analytics means exporting from the feedback
     store under its own access control.
   - Records carry their own telemetry snapshot, so quality analysis survives
@@ -40,7 +43,7 @@
     platform mandate.
   - Not adopted: content in SigNoz or ClickHouse, content in Qdrant (it would
     need write credentials on the serving path), and append-only files.
-- **Amends (maintainer decision, 2026-10-17, #780):** with `FEEDBACK_ENABLED`
+- **Amends (maintainer decision, 2026-10-17):** with `FEEDBACK_ENABLED`
   (default off) the agent originates exactly two kinds of stored-data write,
   both to the feedback service and nowhere else (never the corpus or Qdrant,
   never a source system). Its other outbound calls never carry feedback
@@ -66,7 +69,7 @@
     chat and console routes gain the outbound answer-record write above, but
     no new inbound operation; `/v1/search` is unchanged.
   - **ADR-0004, non-goal 2, scoped.** The feedback service is a separate
-    single-replica deployment (PR B) that the agent calls over ClusterIP. It
+    single-replica deployment that the agent calls over ClusterIP. It
     is not a Backend-for-Frontend, serves no UI, and runs no process alongside
     the agent.
   - **ADR-0004, non-goal 3, scoped.** Console question and answer text is
@@ -76,7 +79,7 @@
     preferences stay in browser `localStorage`. The agent pod keeps no
     persistent volume and no database; its existing non-persistent mounts
     (the `/tmp` emptyDir, CA, TLS and OAuth volumes) are unchanged.
-- **Amends (maintainer decision, 2026-10-18, #804):** the feedback service is
+- **Amends (maintainer decision, 2026-10-18):** the feedback service is
   deployed by the application chart as the single-replica StatefulSet
   `rag-feedback` on a kept standalone RWO claim, default off. Its purge is
   scheduled in-process by the service (first attempt 30 s after start, then every
@@ -86,8 +89,9 @@
   with metrics, still bearer-protected) plus the operator-created bearer token,
   so enabling it without the agent NetworkPolicy is refused. Disabling it keeps
   the claim and its content, unpurged until the operator deletes the claim.
-  Rater attribution stays deferred (D5).
-- **Amends (accepted, maintainer 2026-11-16, #1255): Open WebUI ratings.**
+  Rater attribution stays deferred (**D5**, the 2026-10-18 decision deferring rater
+  attribution: ratings are stored with no rater identity).
+- **Amends (accepted, maintainer 2026-11-16): Open WebUI ratings.**
   A third inbound rating route, `POST /v1/feedback`, takes the same bounded
   rating as `/ui/feedback` with the same validation, fixed codes and store call.
   It does not depend on the console (`UI_ENABLED`), so it is UI-agnostic. Open

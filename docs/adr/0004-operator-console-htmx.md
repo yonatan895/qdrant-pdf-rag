@@ -101,7 +101,7 @@
      `src/mainframe_rag/agent/answer_core.py`. This unifies input validation (`query_max_chars = 2000`),
     complexity modulation, prompt budgeting, hybrid retrieval (dense + BM25 with RRF),
     and reasoning model execution. The console also shares the `/v1/chat` transport path
-    (amended for issue #985): turn preparation and retrieval, failure classification and
+    (amended): turn preparation and retrieval, failure classification and
     the SSE loop, so the console renders only its banner and frames.
   - **Reasoning-model-only contract:** In strict adherence to ADR-0001, all conversational
     and console generation dispatches exclusively to `settings.llm_model_reasoning`.
@@ -128,7 +128,7 @@
   - **Client-side Markdown export:** Incident handover reports are assembled into
     Markdown in the browser and downloaded directly via `Blob` (`URL.createObjectURL`),
     requiring zero server roundtrips or server-side file generation.
-  - **Retention and clearing (#372):** history lives only under that key until
+  - **Retention and clearing:** history lives only under that key until
     the operator deletes an incident or uses `Clear all saved incidents`; no
     expiry or per-user isolation exists. The full policy, its open decisions and
     the executed browser contract are owned by `docs/agent.md` ("Console browser
@@ -152,7 +152,7 @@
     random secret mounted from Secret `rag-agent-oauth-cookie`.
   - **Probe bypass discipline:** Kubelet probes hit port 8080 directly and need no OAuth
     bypass. The sidecar skips authentication only for the work-free
-    `-skip-auth-regex=^/livez$` (#1018); `/healthz`, `/ui` and `/` require
+    `-skip-auth-regex=^/livez$`; `/healthz`, `/ui` and `/` require
     authentication through the Route.
   - **Route timeout configuration:** To accommodate deep reasoning deliberation by the
     underlying model without connection drops, the OpenShift Route manifest must include:
@@ -195,7 +195,7 @@
       with upstream 0BSD `LICENSE`.
     - Streaming uses the browser-native `fetch` + `ReadableStream` reader in
       `static/js/console.js` (no SSE-extension dependency; the formerly vendored
-      `sse.js` was dead weight and is removed — issue #326 P0).
+      `sse.js` was dead weight and is removed).
     - Unit tests in `tests/test_webui.py` verify file presence and SHA256 digests.
   - **Content-Security-Policy (CSP) & security headers:** All HTML responses from `/ui`
     enforce strict security headers:
