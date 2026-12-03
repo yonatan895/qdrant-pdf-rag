@@ -1154,6 +1154,24 @@ jobs:
           sh rehearsal-infra/scripts/ci/egress_gate.sh require-hits host
           sh rehearsal-infra/scripts/ci/egress_gate.sh require-hits nodes
 
+      - name: OpenObserve credentials Secret (operator-created, ADR-0006)
+        shell: sh rehearsal-infra/scripts/ci/egress_gate.sh run bash -e {0}
+        run: |
+          export PATH="/usr/local/bin:$PATH"
+          # Tracing is on by default, so every lane needs the Secret deploy.sh checks.
+          # Values come from files in a private directory, never argv; random per run.
+          D="$(mktemp -d)"; chmod 700 "$D"
+          printf 'ci@openobserve.invalid' > "$D/root-user-email"
+          # OpenObserve v1.1.2 refuses a weak root password: keep upper+lower+digit+special.
+          { od -An -N24 -tx1 /dev/urandom | tr -d ' \n'; printf 'Aa1!'; } > "$D/root-user-password"
+          B64="$(printf '%s:%s' "$(cat "$D/root-user-email")" "$(cat "$D/root-user-password")" | base64 | tr -d '\n')"
+          printf 'Authorization=Basic %s' "$B64" > "$D/otlp-headers"
+          printf 'Basic %s' "$B64" > "$D/metrics-auth"
+          /usr/local/bin/kubectl -n "$NS" create secret generic openobserve-credentials \
+            --from-file=root-user-email="$D/root-user-email" --from-file=root-user-password="$D/root-user-password" \
+            --from-file=otlp-headers="$D/otlp-headers" --from-file=metrics-auth="$D/metrics-auth"
+          rm -rf "$D"
+
       - name: airgap-validate LIVE (cluster, StorageClass, MANIFEST match)
         shell: sh rehearsal-infra/scripts/ci/egress_gate.sh run bash -e {0}
         run: |
@@ -1200,24 +1218,6 @@ jobs:
                     persistentVolumeClaim: {claimName: corpus}
           EOF
           /usr/local/bin/kubectl -n "$NS" wait --for=condition=complete job/corpus-gen --timeout=300s
-
-      - name: OpenObserve credentials Secret (operator-created, ADR-0006)
-        shell: sh rehearsal-infra/scripts/ci/egress_gate.sh run bash -e {0}
-        run: |
-          export PATH="/usr/local/bin:$PATH"
-          # Tracing is on by default, so every lane needs the Secret deploy.sh checks.
-          # Values come from files in a private directory, never argv; random per run.
-          D="$(mktemp -d)"; chmod 700 "$D"
-          printf 'ci@openobserve.invalid' > "$D/root-user-email"
-          # OpenObserve v1.1.2 refuses a weak root password: keep upper+lower+digit+special.
-          { od -An -N24 -tx1 /dev/urandom | tr -d ' \n'; printf 'Aa1!'; } > "$D/root-user-password"
-          B64="$(printf '%s:%s' "$(cat "$D/root-user-email")" "$(cat "$D/root-user-password")" | base64 | tr -d '\n')"
-          printf 'Authorization=Basic %s' "$B64" > "$D/otlp-headers"
-          printf 'Basic %s' "$B64" > "$D/metrics-auth"
-          /usr/local/bin/kubectl -n "$NS" create secret generic openobserve-credentials \
-            --from-file=root-user-email="$D/root-user-email" --from-file=root-user-password="$D/root-user-password" \
-            --from-file=otlp-headers="$D/otlp-headers" --from-file=metrics-auth="$D/metrics-auth"
-          rm -rf "$D"
 
       - name: Enforce PSA restricted on the namespace (observability lane)
         if: matrix.lane == 'observability'

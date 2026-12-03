@@ -1179,10 +1179,28 @@ cannot schedule on one node — proven).
   charset gate, plaintext `*_API_KEY` refusal in the env file (pack, load,
   deploy, ingest, and validate — not smoke), `IMAGE_SHA` not empty/`HEAD`, tool presence
   (even for dry-run), manifest cross-check (missing manifest is a notice,
-  not a failure), storage-class existence, gateway key Secret existence
-  (notice when the namespace does not exist yet), and OpenShift-detected SCC
-  advice. It probes no inference endpoint — a bad vLLM URL passes
-  validation and fails later.
+  not a failure), storage-class existence, gateway key Secret existence,
+  and OpenShift-detected SCC advice. It then runs `airgap:deploy`'s read-only
+  preflight through deploy's own `preflight.sh` functions (#1301), so it refuses
+  what deploy would refuse before its first change, with the same message:
+  exactly one vendored chart (and its packed `chart_sha256`), Helm input
+  syntax, the release values (`map_values.py`: full 40-hex `IMAGE_SHA`,
+  `OPENWEBUI_IDP_CA_FILE` PEM, every selection rule), `helm lint` and the
+  render checks, every referenced Secret key (gateway legs, `PULL_SECRET`,
+  `OPENWEBUI_SECRET`, feedback, Splunk, z/OS, cookie), the
+  `openobserve-credentials` keys and root-password rule, the namespace service
+  CA when the console Route or Open WebUI is on, object ownership (rendered and
+  disabled inventories), Route exposure, the stored Qdrant layout and the
+  Qdrant volume sizes. A missing namespace is refused wherever validate reads a
+  Secret there, since deploy reads those Secrets before it creates anything. The preflight writes only to a
+  temporary directory removed on exit, never `dist/`. Dry-run runs the static
+  part and renders a selected Route with `ROUTE_DESTINATION_CA_FILE` or the
+  dry-run stand-in `charts/mainframe-rag/ci/openwebui-route-ca.pem`.
+  Deploy-only checks, which validate does not run: the registry image read-back
+  (`airgap:load` runs after validate), the gap release stage guard (writing
+  stages only), and deploy's `IMAGE_SHA`/MANIFEST check (validate runs its own,
+  stricter comparison, in dry-run too). It probes no inference
+  endpoint — a bad vLLM URL passes validation and fails later.
   The current validator still contains legacy `anyuid` advice in its
   no-extra-values branch. Do not follow that advice: the owning production
   values remove fixed IDs and actual `restricted-v2` admission is required.
@@ -2718,8 +2736,8 @@ without them.
     another model leg's key is refused at render. When LiteLLM's
     certificate comes from the site CA (`GATEWAY_CA_CONFIGMAP`), Open WebUI trusts that
     complete bundle (`SSL_CERT_FILE`, as the agent does). `OPENWEBUI_IDP_CA_FILE` is
-    then refused when the chart renders (in `airgap:deploy`, before any cluster change;
-    `airgap:validate` does not render the chart), and the IdP CA goes into the same bundle.
+    then refused when the chart renders (in `airgap:validate` and `airgap:deploy`, before
+    any cluster change), and the IdP CA goes into the same bundle.
   - `ENABLE_TOOL_SERVERS=true` and `TOOL_SERVER_CONNECTIONS` with one MCP entry,
     `http://rag-splunk-gateway:8080/mcp`, id `splunk` (tool id `server:mcp:splunk`).
     In bearer mode it sends the bearer secret, which the chart fills in from the
