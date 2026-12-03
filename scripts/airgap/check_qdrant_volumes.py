@@ -1,16 +1,9 @@
 #!/usr/bin/env python3
-"""Refuse a Qdrant volume size the existing StatefulSet cannot take.
+"""Refuse a Qdrant volume size the existing StatefulSet cannot take, before any change.
 
-A StatefulSet's volumeClaimTemplates are immutable, so `helm upgrade` with a
-different size fails after earlier steps already changed the namespace. This
-read-only check compares the sizes the release would render with the existing
-StatefulSet and refuses a mismatch before any change.
-
-Usage: check_qdrant_volumes.py --name < helm-template-output   (print the StatefulSet's name)
-       check_qdrant_volumes.py LIVE_STATEFULSET_JSON < helm-template-output
-Exit 0: accepted (no existing StatefulSet, or equal sizes). Fixed diagnostics
-only; sizes and manifest content are never echoed.
-"""
+volumeClaimTemplates are immutable: `helm upgrade` with another size fails after earlier steps.
+Usage: --name < render (print the StatefulSet's name) | LIVE_STATEFULSET_JSON < render.
+Exit 0: no StatefulSet yet, or equal sizes. Fixed diagnostics; sizes and content never echoed."""
 from __future__ import annotations
 
 import json

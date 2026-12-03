@@ -1,8 +1,4 @@
-{{- /*
-Allow-list proxy config for the Open WebUI pod (ADR-0007 E1): the repository
-file files/openwebui/proxy.nginx.conf, verbatim, with its sha256 recorded; with
-ratings off, without the rating Action block (openwebuiProxyConf).
-*/ -}}
+{{- /* Allow-list proxy config (ADR-0007 E1), built by mainframe-rag.openwebuiProxyConf. */ -}}
 {{- if include "mainframe-rag.openwebuiEnabled" . }}
 {{- $conf := include "mainframe-rag.openwebuiProxyConf" . }}
 apiVersion: v1

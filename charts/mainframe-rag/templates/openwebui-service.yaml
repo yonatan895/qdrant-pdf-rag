@@ -1,8 +1,5 @@
-{{- /*
-Open WebUI Service. ClusterIP, TLS port only: the service-serving
-certificate (Secret rag-openwebui-tls) is the pod's server certificate and
-the Route's reencrypt destination. No plain HTTP port exists to expose.
-*/ -}}
+{{- /* TLS port only: the service-serving certificate (rag-openwebui-tls) is the
+pod's server certificate and the Route's reencrypt destination. */ -}}
 {{- if include "mainframe-rag.openwebuiEnabled" . }}
 apiVersion: v1
 kind: Service

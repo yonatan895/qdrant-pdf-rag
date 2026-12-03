@@ -1,6 +1,6 @@
-# Rehearsal-namespace egress isolation (ADR-0009 §5, step 5). Confines rehearsal workloads to their own namespace (rehearsal Qdrant, agent,
-# ingest, OpenObserve), the configured rehearsal model gateway, and openshift-dns.
-# Blocks egress to the production namespace (live Qdrant/agent) and to Vault.
+# Rehearsal-namespace egress isolation (ADR-0009 §5, step 5): rehearsal workloads reach only their own
+# namespace (rehearsal Qdrant, agent, ingest, OpenObserve), the configured rehearsal model gateway and
+# openshift-dns; never the production namespace (live Qdrant/agent) or Vault.
 apiVersion: template.openshift.io/v1
 kind: Template
 metadata:

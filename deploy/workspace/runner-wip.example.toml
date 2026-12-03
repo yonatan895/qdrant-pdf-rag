@@ -1,24 +1,13 @@
-# GitLab Runner configuration for the `wip` registration (ADR-0009 §2): three
-# slots for branch pipelines. The `gate` registration (runner-gate.example.toml)
-# differs only in name, concurrent and limit.
-#
-# Delivery: replace every ${NAME} below, store the result as the `config.toml`
-# key of a ConfigMap in the CI namespace, and name that ConfigMap in the
-# Runner resource's `config` field. Set the Runner resource's `concurrent` to
-# the same value as here; `limit` holds the slot count for this registration
-# either way. Create the runner in GitLab with the tag `wip`, untagged jobs
-# refused.
-#
-# Placeholders:
-#   CI_NAMESPACE          the CI namespace
-#   PULL_SECRET           the pull-only registry robot Secret (never the push robot)
-#   REGISTRY_PATH         the site registry path that job and service images come from
-#   DEVKIT_REPOSITORY, DEVKIT_DIGEST
-#                         the default job image, rendered <repository>@<digest>
-#   RUNNER_HELPER_REPOSITORY, RUNNER_HELPER_DIGEST
-#                         the runner helper image in the site registry, likewise
-#   JOB_*, HELPER_*, SERVICE_*  requests and limits (about 1 CPU per slot)
-#
+# GitLab Runner config for the `wip` registration (ADR-0009 §2): three slots for branch pipelines.
+# runner-gate.example.toml differs only in name, concurrent and limit.
+# Delivery: replace every ${NAME}, store the result as the `config.toml` key of a ConfigMap in the CI
+# namespace and name it in the Runner resource's `config` field. Set the Runner's `concurrent` to the
+# value here (`limit` caps this registration either way). Create the runner in GitLab with tag
+# `wip`, untagged jobs refused.
+# Placeholders: PULL_SECRET is the pull-only robot Secret (never the push robot); REGISTRY_PATH is the
+# site registry path job and service images come from; DEVKIT_* and RUNNER_HELPER_* render the job and
+# helper images as <repository>@<digest>; JOB_*, HELPER_*, SERVICE_* are requests and limits (about
+# 1 CPU per slot).
 # Jobs may override nothing: no job override setting is present.
 concurrent = 3
 

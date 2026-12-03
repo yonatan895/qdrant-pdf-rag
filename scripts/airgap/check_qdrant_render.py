@@ -1,14 +1,9 @@
 #!/usr/bin/env python3
-"""Assert the rendered Qdrant release is the private, hardened shape.
+"""Assert the rendered Qdrant release is the private, hardened shape, whatever values made it.
 
-Reads `helm template` output on stdin. Whatever values files and --set flags
-produced it, the release path must render: no Ingress/Route, only ClusterIP
-(or headless) Services, no host networking, a chart-managed API-key Secret
-carrying the writer and read-only keys, non-privileged containers with a
-read-only root filesystem, and the verified registry image.
-Usage: check_qdrant_render.py IMAGE_PREFIX [RELEASE] < rendered.yaml   (exit 0 = accepted).
-Fixed diagnostics only; manifest content is never echoed.
-"""
+No Ingress/Route, only ClusterIP or headless Services, no host networking, a chart API-key Secret
+with writer and read-only keys, non-privileged read-only-root containers on the verified image.
+Usage: check_qdrant_render.py IMAGE_PREFIX [RELEASE] < rendered.yaml (exit 0 = accepted)."""
 from __future__ import annotations
 
 import sys

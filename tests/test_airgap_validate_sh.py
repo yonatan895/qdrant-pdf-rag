@@ -29,12 +29,9 @@ from tests.helpers_airgap import (
 IMAGE_SHA = "b" * 40
 
 
-# validate runs airgap:deploy's read-only preflight, which reads the
-# Secret keys the release references, the OpenObserve credentials, the namespace
-# service CA and the Route inventory. The fixture cluster answers like a healthy
-# OpenShift namespace (every key present, a strong OpenObserve root password, no
-# Routes); a test's own stub handles what it changes and hands every other call
-# to this one (HEALTHY_FALLBACK).
+# validate runs airgap:deploy's read-only preflight (Secret keys, OpenObserve credentials,
+# service CA, Routes). The fixture answers like a healthy OpenShift namespace; a test's
+# own stub handles what it changes and hands every other call here (HEALTHY_FALLBACK).
 HEALTHY_SERVICE_CA = "-----BEGIN CERTIFICATE-----\nSEVBTFRIWS1DQQ==\n-----END CERTIFICATE-----"
 HEALTHY_KUBECTL = f"""#!/bin/sh
 case "$*" in
@@ -84,9 +81,7 @@ def _run(tree, extra_env=None):
     env = {
         "PATH": system_path(tree / 'bin'),
         "AIRGAP_DRYRUN": "1",
-        # An empty regular file (not /dev/null) keeps the
-        # environment-only shape while ignoring repo ./airgap.env. A
-        # distinct name: case.env stays owned by per-test file content.
+        # An empty regular file (not /dev/null, not case.env) ignores repo ./airgap.env.
         "AIRGAP_ENV": _write_empty_env_file(tree),
         "IMAGE_SHA": IMAGE_SHA,
         "INTERNAL_REGISTRY": "reg.internal:5000",
@@ -97,8 +92,7 @@ def _run(tree, extra_env=None):
         "EMBED_MODEL_REVISION": "rev-1",
         "EMBED_BASE_URL": "http://vllm:8000/v1",
         "OPENWEBUI_ENABLED": "false",  # default-on (ADR-0008): fixtures opt out explicitly
-        # Fixtures select the explicit single-node 1/1/1 profile;
-        # the production preset is exercised by its own test below.
+        # Explicit single-node 1/1/1 profile; the production preset has its own test.
         "QDRANT_SHARD_NUMBER": "1",
         "QDRANT_REPLICATION_FACTOR": "1",
         "QDRANT_WRITE_CONSISTENCY_FACTOR": "1",
@@ -315,10 +309,8 @@ def _write_empty_env_file(tree):
 
 
 def test_explicit_env_beats_env_file(tree):
-    # Every file value here would fail validation on its own (NFS storage,
-    # non-http URL, non-integer dim); exit 0 proves the explicit environment
-    # won on all keys. The secret name is charset-valid either way, so
-    # precedence is pinned by echoing the winner instead.
+    # Each file value would fail on its own, so exit 0 proves the environment won on all keys;
+    # the secret name is valid either way, so its winner is pinned by echo.
     r = _run(
         tree,
         {
@@ -388,10 +380,8 @@ def test_missing_explicit_env_file_fails_before_any_tool(tree):
 
 
 def test_taskfiles_do_not_load_airgap_env():
-    # No Taskfile may declare a `dotenv:` that loads the executable
-    # airgap.env file — a task-level load would silently override explicit
-    # caller values with stale file values. Scripts source the file themselves
-    # (see common.sh OPERATOR_ENV_KEYS); Task passes per-task bridges only.
+    # A Taskfile `dotenv:` loading airgap.env would override explicit caller values with
+    # stale file values; scripts source the file themselves (common.sh OPERATOR_ENV_KEYS).
     taskfiles = [REPO / "Taskfile.yml", *sorted((REPO / "taskfiles").glob("*.yml"))]
     assert len(taskfiles) >= 7, [p.name for p in taskfiles]
     offenders = [p for p in taskfiles
@@ -468,9 +458,8 @@ def test_validate_live_verifies_the_gateway_secret(tree, stub, rc, needle):
 
 
 def _git_checkout(tree, manifest_sha):
-    """Turn the fixture tree into a git checkout at a different HEAD than
-    the packed manifest: the exact IMAGE_SHA-only bypass shape.
-    Returns the checkout HEAD."""
+    """Make the tree a git checkout at a HEAD other than the packed manifest (the
+    IMAGE_SHA-only bypass shape); returns the checkout HEAD."""
     import subprocess
 
     subprocess.run(["git", "init", "-b", "main"], cwd=tree, check=True, capture_output=True)
@@ -487,9 +476,8 @@ def _git_checkout(tree, manifest_sha):
 
 
 def test_validate_live_refuses_image_sha_only_bypass(tree):
-    """Workspace HEAD=A with dist/MANIFEST from bundle B and
-    IMAGE_SHA=B must fail before any mutation — the operator setting alone
-    never establishes which code executes."""
+    """HEAD=A, dist/MANIFEST from B, IMAGE_SHA=B: fail before any mutation; the operator
+    setting alone never establishes which code executes."""
     _git_checkout(tree, IMAGE_SHA)
     r = _run(tree, {"AIRGAP_DRYRUN": "0"})
     assert r.returncode != 0
@@ -498,8 +486,6 @@ def test_validate_live_refuses_image_sha_only_bypass(tree):
 
 
 def test_validate_live_matching_checkout_passes_manifest_section(tree):
-    """The same gate stays green when the checkout resolves to the packed
-    SHA: identity established, preflight proceeds past the manifest check."""
     import subprocess
 
     dist = tree / "dist"
@@ -600,8 +586,7 @@ def _guard_tree(tree, *, commit=False):
 
 
 def test_checkout_guard_dryrun_keeps_the_notice_with_a_mismatched_checkout(tree):
-    """Preview renders nothing, so the dry-run lane keeps its notice-only
-    behavior even with a mismatched checkout."""
+    """Preview renders nothing, so dry-run stays notice-only with a mismatched checkout."""
     _guard_tree(tree, commit=True)
     r = _guard_run(tree, "dist/MANIFEST.txt", {"AIRGAP_DRYRUN": "1"})
     assert r.returncode == 0, r.stderr
@@ -616,10 +601,8 @@ def test_checkout_guard_dryrun_keeps_the_notice_with_a_mismatched_checkout(tree)
 
 
 def test_checkout_guard_refuses_unresolved_checkout_when_manifest_is_packed(tree):
-    """A packed MANIFEST claims a release. A tree whose checkout identity
-    cannot be resolved (a copied tree without .git, or no usable git) must not
-    run live under that claim just because IMAGE_SHA was set to the packed
-    SHA. Dry-run keeps its notice-only behavior."""
+    """A packed MANIFEST claims a release: an unresolvable checkout (no .git, no usable git)
+    must not run live just because IMAGE_SHA names the packed SHA. Dry-run stays notice-only."""
     _guard_tree(tree)
     r = _guard_run(tree, "dist/MANIFEST.txt")
     assert r.returncode != 0
@@ -631,12 +614,9 @@ def test_checkout_guard_refuses_unresolved_checkout_when_manifest_is_packed(tree
 
 
 def test_checkout_guard_refuses_release_evidence_without_manifest(tree):
-    """dist/SHA256SUMS is bundle evidence from bootstrap. With it present, a
-    missing dist/MANIFEST.txt must not downgrade the run to the connected
-    development notice: removing one file plus overriding IMAGE_SHA would
-    bypass identity. Without any bundle evidence the notice path stays only
-    under the connected opt-out, and the opt-out
-    never waives bundle evidence."""
+    """dist/SHA256SUMS is bundle evidence: removing MANIFEST.txt and overriding IMAGE_SHA must
+    not downgrade to the connected notice. Without evidence the notice needs the opt-out,
+    which never waives evidence."""
     (tree / "scripts" / "airgap").mkdir(parents=True, exist_ok=True)
     shutil.copy(REPO / "scripts" / "airgap" / "common.sh", tree / "scripts" / "airgap" / "common.sh")
     (tree / "dist").mkdir(exist_ok=True)
@@ -696,9 +676,8 @@ def test_checkout_guard_allows_untracked_operator_files(approved):
 
 
 def test_checkout_guard_refuses_tracked_edit_at_matching_head(approved):
-    """Equal HEAD is not enough: an edited tracked script/chart/Taskfile
-    must not run under the release claim. The refusal names no file and
-    echoes no content."""
+    """Equal HEAD is not enough: an edited tracked file is refused; the refusal names no file
+    and echoes no content."""
     path = "scripts/airgap/common.sh"
     with (approved / path).open("a") as fh:
         fh.write("\n# SECRET-EDIT-MARKER\n")
@@ -711,8 +690,6 @@ def test_checkout_guard_refuses_tracked_edit_at_matching_head(approved):
 
 
 def test_checkout_guard_next_run_passes_after_reverting_edit(approved):
-    """Lifecycle: refusal is not sticky and nothing was reset for the
-    operator; once the edit is reverted the next ordinary run passes."""
     path = approved / "scripts" / "airgap" / "common.sh"
     original = path.read_text()
     path.write_text(original + "\n# local edit\n")
@@ -730,8 +707,6 @@ def test_checkout_guard_next_run_passes_after_reverting_edit(approved):
 
 
 def test_checkout_guard_works_in_git_file_worktree(approved):
-    """A linked worktree has a `.git` file, not a directory; the guard must
-    judge it the same way (clean passes, tracked edit refuses)."""
     wt = approved.parent / "linked-wt"
     _git(approved, "worktree", "add", "--detach", str(wt))
     assert (wt / ".git").is_file()
@@ -746,8 +721,7 @@ def test_checkout_guard_works_in_git_file_worktree(approved):
 
 
 def test_checkout_guard_refuses_manifest_without_signed_bundle(approved):
-    """The guard may not read a bare dist/MANIFEST.txt: each of
-    the three chain members is required next to it."""
+    """Each of the three chain members is required next to dist/MANIFEST.txt."""
     ok = _approved_run(approved)
     assert ok.returncode == 0, ok.stderr
     for member in ("SHA256SUMS.sig", "sneakernet-signing.pub", "SHA256SUMS"):
@@ -852,11 +826,8 @@ def _edited_commit(approved):
 
 
 def test_checkout_guard_refuses_a_replace_ref_that_hides_an_edit(approved):
-    """`git replace <release> <edited>` makes HEAD name the release
-    sha while `git diff HEAD` compares the edited tree, so a plain git read
-    sees a clean checkout. The guard reads git without replace objects and
-    refuses; once the replace ref and the edit are gone the next ordinary
-    verified run passes."""
+    """`git replace <release> <edited>` makes a plain git read see a clean checkout; the guard
+    reads git without replace objects and refuses, and passes once the ref and edit are gone."""
     release = _git(approved, "rev-parse", "HEAD")
     _git(approved, "replace", release, _edited_commit(approved))
     assert _git(approved, "rev-parse", "HEAD") == release
@@ -965,12 +936,9 @@ def test_checkout_guard_ignores_an_object_directory_that_forges_the_release(appr
 
 
 def test_checkout_guard_parent_bundle_layout_is_verified(tmp_path):
-    """The documented unpack-next-to-the-clone layout: ../MANIFEST.txt is
-    trusted only through ../SHA256SUMS(.sig) like dist/ is; a ../SHA256SUMS that
-    names MANIFEST.txt (every packed bundle's list does) is bundle evidence even
-    with MANIFEST.txt removed, while an unrelated one in the parent (a downloads
-    folder) is not, so connected development there (under the opt-out) keeps
-    the notice."""
+    """Unpack-next-to-the-clone: ../MANIFEST.txt is trusted only through ../SHA256SUMS(.sig);
+    a ../SHA256SUMS naming MANIFEST.txt is bundle evidence even without it, while an unrelated
+    one (a downloads folder) is not, so connected development there keeps the notice."""
     (tmp_path / "ws").mkdir()
     ws = _make_approved(tmp_path / "ws")
     bundle = tmp_path
@@ -995,10 +963,8 @@ def test_checkout_guard_parent_bundle_layout_is_verified(tmp_path):
 
 
 def test_checkout_guard_verified_release_passes_and_so_does_the_next_run(approved):
-    """A signed MANIFEST verified against the configured anchor (a
-    file of its own, not the bundled key), HEAD equal to its sha and a clean
-    tree pass silently; the next ordinary run passes the same way and the
-    guard changed nothing in the checkout."""
+    """Anchor in a file of its own (not the bundled key), HEAD equal, clean tree: passes silently;
+    the next run passes the same way and the checkout is unchanged."""
     first = _approved_run(approved)
     assert first.returncode == 0, first.stderr
     assert first.stdout == first.stderr == ""
@@ -1071,8 +1037,6 @@ def test_checkout_guard_refuses_what_is_not_a_verified_signed_release(approved, 
 
 
 def test_checkout_guard_next_run_passes_once_the_anchor_is_set(approved):
-    """Lifecycle: the missing-anchor refusal changes nothing, and
-    the next ordinary run with the anchor exported passes."""
     refused = _guard_run(approved, "dist/MANIFEST.txt", {"SNEAKERNET_TRUSTED_PUB": None})
     assert refused.stderr == _NO_ANCHOR
     again = _approved_run(approved)
@@ -1082,9 +1046,7 @@ def test_checkout_guard_next_run_passes_once_the_anchor_is_set(approved):
 
 @pytest.mark.parametrize("ci_rehearsal", [None, "", "0", "true"])
 def test_checkout_guard_opt_out_requires_ci_rehearsal(approved, ci_rehearsal):
-    """AIRGAP_UNVERIFIED_CHECKOUT=1 without CI_REHEARSAL=1 is refused
-    with a fixed message, even on a checkout that would verify, and dry-run is
-    unchanged."""
+    """Refused with a fixed message even on a verifying checkout; dry-run unchanged."""
     extra = {"AIRGAP_UNVERIFIED_CHECKOUT": "1", "CI_REHEARSAL": ci_rehearsal}
     r = _guard_run(approved, "dist/MANIFEST.txt", extra)
     assert r.returncode == 1
@@ -1095,10 +1057,8 @@ def test_checkout_guard_opt_out_requires_ci_rehearsal(approved, ci_rehearsal):
 
 
 def test_checkout_guard_opt_out_keeps_the_pre_f1_rules(approved):
-    """With CI_REHEARSAL=1 the opt-out runs a plain tree with the
-    notice and verifies a MANIFEST on first use without an anchor, but still
-    refuses a checkout whose HEAD differs from a present MANIFEST, and a
-    configured anchor still pins the key."""
+    """The opt-out runs a plain tree with the notice and verifies a MANIFEST on first use, but
+    still refuses a HEAD mismatch, and a configured anchor still pins the key."""
     from tests.helpers_airgap import gen_other_pub
 
     tofu = _guard_run(approved, "dist/MANIFEST.txt", {**_OPT_OUT, "SNEAKERNET_TRUSTED_PUB": None})
@@ -1248,14 +1208,9 @@ def _expected_stderr(origin_case, signer, anchor_set):
 @pytest.mark.parametrize("signer", ["upstream", "gap", "third"])
 @pytest.mark.parametrize("origin_case", sorted(_ORIGIN_LINES))
 def test_checkout_guard_accepts_only_the_anchor_for_the_declared_origin(approved, third_key, origin_case, signer):
-    """The origin x signer x anchors matrix through the real guard: a
-    bundle passes only when its signer is the anchor configured for the origin
-    its signed MANIFEST declares. A gap key signing an `upstream` bundle, the
-    upstream key signing a `gap` one, a third key, a missing, repeated or
-    near-miss origin, and two anchors holding one key are each refused with
-    their fixed message (the whole stderr: no path or content). Each refused
-    cell is followed by the next ordinary run of the same checkout, which
-    passes once the bundle and the anchors are right."""
+    """Origin x signer x anchors through the real guard: passes only when the signer is the
+    anchor configured for the signed origin; every other cell is refused with its fixed
+    message (whole stderr), and the next ordinary run passes once inputs are right."""
     _sign_origin(approved, origin_case, _signer_key(signer, third_key))
     for anchor_set in _ANCHOR_SETS:
         r = _guard_run(approved, "dist/MANIFEST.txt", _anchor_env(anchor_set, approved.parent))
@@ -1322,10 +1277,8 @@ def test_checkout_guard_next_run_passes_after_each_origin_refusal(approved, case
 
 @pytest.mark.parametrize("where", ["tracked-file", "untracked-file", "bundle-directory", "link"])
 def test_checkout_guard_refuses_an_anchor_supplied_by_what_it_verifies(approved, where):
-    """An anchor inside the executing checkout (a tracked file a gap MR could
-    change, or an untracked one), inside the bundle directory, or
-    reached through a link is refused for either variable; the same bytes in
-    a /work-like directory outside both pass on the next run."""
+    """An anchor inside the checkout (tracked or untracked), inside the bundle, or via a link is
+    refused for either variable; the same bytes outside both pass on the next run."""
     from tests.helpers_airgap import gap_release_anchor, gap_release_key, release_anchor
 
     _sign_origin(approved, "gap", gap_release_key())
@@ -1363,9 +1316,8 @@ def test_checkout_guard_refuses_an_anchor_supplied_by_what_it_verifies(approved,
 
 
 def test_checkout_guard_an_edited_origin_is_refused_as_an_edit_not_an_origin(approved):
-    """The origin line is authenticated by the signed checksum list.
-    Flipping it after signing, with the signature unchanged, is refused by the
-    MANIFEST checksum check, and the message claims no origin."""
+    """The signed checksum list authenticates the origin line: a post-signing flip is refused
+    by the MANIFEST checksum check, and the message claims no origin."""
     from tests.helpers_airgap import gap_release_anchor, release_anchor
 
     env = {_UP: str(release_anchor()), _GAP: str(gap_release_anchor())}
@@ -1431,11 +1383,9 @@ def test_checkout_guard_enforces_gap_manifest_field_consistency(approved, origin
 
 
 def test_checkout_guard_opt_out_reads_a_missing_origin_as_upstream(approved, third_key):
-    """Under the connected opt-out, a MANIFEST without an origin line (packed by
-    an older pack.sh) runs with a notice and is read as upstream, so a configured
-    upstream anchor still pins the key and a gap anchor cannot vouch for it;
-    a repeated or unknown origin is refused as in a verified run. Without
-    CI_REHEARSAL the opt-out itself stays refused."""
+    """Opt-out: an origin-less MANIFEST (older pack.sh) is read as upstream with a notice, so an
+    upstream anchor still pins the key and a gap anchor cannot vouch; a repeated or unknown
+    origin is refused; without CI_REHEARSAL the opt-out itself is refused."""
     from tests.helpers_airgap import gap_release_anchor, gap_release_key, release_anchor
 
     notice = ("Notice: packed MANIFEST declares no release origin — read as upstream "
@@ -1462,8 +1412,6 @@ def test_checkout_guard_opt_out_reads_a_missing_origin_as_upstream(approved, thi
 
 
 def test_validate_live_refuses_a_plain_checkout_and_passes_with_the_opt_out(tree):
-    """Through a real launch path: live validate from a plain tree
-    stops at the guard; the connected opt-out runs it to completion."""
     plain = _run(tree, {"AIRGAP_DRYRUN": "0", "AIRGAP_UNVERIFIED_CHECKOUT": None, "CI_REHEARSAL": None})
     assert plain.returncode == 1
     assert _NO_MANIFEST in plain.stderr
@@ -1474,8 +1422,7 @@ def test_validate_live_refuses_a_plain_checkout_and_passes_with_the_opt_out(tree
 
 
 def test_checkout_guard_wired_into_all_launch_paths():
-    """deploy/ingest/validate/load and the writer-key retire_legacy.sh each
-    invoke the shared checkout guard."""
+    """Includes the writer-key retire_legacy.sh."""
     for name in ("deploy.sh", "ingest.sh", "validate.sh", "load.sh", "retire_legacy.sh"):
         text = (REPO / "scripts" / "airgap" / name).read_text()
         assert "check_checkout_sha" in text, name
@@ -1535,10 +1482,8 @@ def test_validate_file_model_budgets_fail_before_later_stages(tree, key, bad):
     assert "unsupported-private-value" not in result.stderr + result.stdout
 
 
-# One parser (model_config.parse_strict_bool) serves every key, so each key
-# appears once with a different accepted spelling. INGEST_ALIAS_PUBLISH accepts
-# only unset/true (in-place ingest is retired); its false spellings are pinned
-# by the refusal test below.
+# One parser (model_config.parse_strict_bool) serves every key, so each appears once with
+# another accepted spelling. INGEST_ALIAS_PUBLISH false spellings are pinned by the refusal test.
 _ACCEPTED_BOOLEANS = [('CONTEXTUAL_EMBED_ENABLED', 'YES'), ('LLM_STREAM', 'no')]
 
 
@@ -2141,10 +2086,7 @@ def test_validate_live_reports_the_stored_layout(tree, layout):
 
 @pytest.mark.parametrize("system_python3", [True, False], ids=["ubuntu-shape", "kit-image-shape"])
 def test_narrowed_path_keeps_the_product_python3_after_the_system_tools(tmp_path, system_python3):
-    """The narrowed PATH these tests run under still resolves the python3 that
-    common.sh's retired-key check requires. The dev kit image keeps only python3.14 in
-    /usr/bin; there the test environment's python3 follows the system directories, so a
-    system tool of the same name still wins and nothing else is put in front."""
+    """common.sh's retired-key check needs python3; see helpers_airgap.system_path."""
     system, front = tmp_path / "system", tmp_path / "front"
     system.mkdir()
     front.mkdir()

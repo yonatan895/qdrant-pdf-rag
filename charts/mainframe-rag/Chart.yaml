@@ -14,5 +14,4 @@ maintainers:
 sources:
   - https://github.com/yonatan895/qdrant-pdf-rag
 # No dependencies: Qdrant is a separate Helm release by design.
-# No Helm hooks: the ingest Job template is rendered explicitly,
-# never installed automatically on upgrade.
+# No Helm hooks: the ingest Job is rendered explicitly, never installed on upgrade.

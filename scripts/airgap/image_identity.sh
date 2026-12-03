@@ -1,18 +1,11 @@
 #!/bin/sh
-# Image identity helpers, sourced after common.sh by pack/load/deploy/ingest.
-#
-# Identity is the CONFIG digest the signed MANIFEST records per role
-# (<role>_config_digest); a registry may re-serialize the manifest, so its
-# digest is never compared blindly (docs/deploy.md, "Image identity across
-# archive and registry formats"). First-party images render as
-# repository@<registry manifest digest> after the read-back. The vendored
-# Qdrant chart cannot take a digest (it appends -unprivileged to the tag and
-# semver-compares it), so Qdrant is checked on the running pods after rollout.
+# Image identity helpers, sourced after common.sh by pack/load/deploy/ingest. Identity is
+# the per-role CONFIG digest in the signed MANIFEST: registries may re-serialize manifests
+# (docs/deploy.md, "Image identity across archive and registry formats"). The Qdrant chart
+# cannot take a digest (it appends -unprivileged to the tag), so its pods are checked after rollout.
 
-# `skopeo inspect` takes fewer options than `skopeo copy`. Reuse only the
-# registry-access options from SKOPEO_ARGS (authfile, creds, cert-dir,
-# tls-verify; a --dest- prefix is dropped) so a read-back reaches the registry
-# the same way the push did. Copy-only options are never forwarded.
+# `skopeo inspect` takes fewer options than `skopeo copy`: forward only SKOPEO_ARGS'
+# registry-access options (--dest- prefix dropped) so read-backs reach the registry like the push.
 inspect_args() {
     _ia=""
     _ia_take=0
@@ -36,10 +29,8 @@ inspect_args() {
     printf '%s' "$_ia"
 }
 
-# $1 = oci-archive member path, $2 = file that receives its verified manifest
-# bytes. Prints the archive (platform) manifest digest. Reads the layout itself
-# (index.json -> manifest -> config + every layer blob, sizes and sha256) so no
-# `skopeo inspect` has to unpack the archive into a temporary directory.
+# $1 = oci-archive member, $2 = file receiving its verified manifest bytes. Prints the
+# platform manifest digest; reads the layout itself so skopeo never unpacks the archive.
 archive_manifest() {
     _am_rc=0
     _am_digest=$(python3 -I scripts/airgap/image_manifest.py archive "$1" "$2") || _am_rc=$?
@@ -56,8 +47,7 @@ archive_config_digest() {
         die "archive manifest $(basename "$1") has no usable image config digest"
 }
 
-# Release path = a packed MANIFEST is reachable and this is not a dry-run.
-# Dry-run and connected development keep tag-only references (stated, never silent).
+# Release path: a packed MANIFEST and no dry-run; otherwise tag-only references, with a notice.
 image_identity_enforced() {
     [ -n "${MANIFEST:-}" ] && [ "${AIRGAP_DRYRUN:-0}" != "1" ]
 }
@@ -77,8 +67,7 @@ image_role_ref() {
     esac
 }
 
-# Read the registry tag back, require the packed config digest, export
-# IMAGE_DIGEST_<ROLE>=<registry manifest digest>. Fixed messages; no auth values.
+# Requires the packed config digest at the registry tag; exports IMAGE_DIGEST_<ROLE>.
 verify_registry_role() {
     _vr_role=$1
     _vr_ref=$(image_role_ref "$_vr_role")
@@ -124,8 +113,7 @@ verify_running_images() {
     image_identity_enforced || return 0
     _vp_pairs=""
     for _vp_role in "$@"; do
-        # These workloads run the agent image: each carries the agent's
-        # verified digest, bound to its own workload.
+        # These workloads run the agent image, bound to their own workload.
         _vp_src=$_vp_role
         case "$_vp_role" in feedback|splunk_gateway|zos_bridge) _vp_src=agent ;; esac
         _vp_upper=$(printf '%s' "$_vp_src" | tr 'a-z' 'A-Z')

@@ -1,25 +1,11 @@
 #!/usr/bin/env python3
 """Gap release signing helpers (ADR-0009 §5; docs/runbooks/gap-release.md).
 
-Signing NEVER runs in the bastion. These helpers run either:
-  1. Primary: on the maintainer's workstation (or, if the
-     workstation cannot reach Vault, inside an ephemeral ``sign`` pod with
-     egress to Vault + DNS only), calling Vault transit signing with
-     ``signature_algorithm=pkcs1v15``, ``hash_algorithm=sha2-256``,
-     ``prehashed=true`` on an RSA-3072 key, converting ``vault:v<n>:<base64>``
-     to raw RSASSA-PKCS1-v1_5 signature bytes identical to
-     ``openssl dgst -sha256 -sign`` and accepted by the unchanged
-     ``bootstrap.sh`` / ``common.sh`` verifier.
-  2. Fallback: inside an ephemeral zero-egress ``sign`` pod
-     with a passphrase-encrypted RSA-3072 PEM private key piped in for one
-     signing, never writing an unencrypted key to disk.
-
-``vault-probe`` checks, from where signing runs, that the transit key
-exists, is a non-exportable ``rsa-3072`` key, signs a fixed probe message
-(never a SHA256SUMS) with PKCS#1 v1.5 + SHA-256 that verifies under its
-exported public key, and prints a text-free JSON-lines receipt (the rules of
-``mainframe_rag.probe_receipt``, copied here because this file runs alone).
-
+Signing NEVER runs in the bastion. Primary: Vault transit (RSA-3072, pkcs1v15, sha2-256, prehashed)
+from the workstation or an ephemeral ``sign`` pod, converted to raw RSASSA-PKCS1-v1_5 bytes the
+unchanged bootstrap.sh / common.sh verifier accepts. Fallback: a passphrase-encrypted PEM piped into
+a zero-egress ``sign`` pod, never written unencrypted. ``vault-probe`` signs a fixed non-release
+message and prints a text-free receipt.
 Standard library only (runs under ``python3 -I``).
 """
 from __future__ import annotations
@@ -223,10 +209,8 @@ def sign_with_vault(
     timeout_s: float = 30.0,
 ) -> dict[str, str]:
     """Sign SHA256SUMS via Vault transit RSA-3072 PKCS#1 v1.5 SHA-256 (prehashed).
-
-    Returns metadata (release_identity, vault_signature_version, sig_bytes_len).
-    Never prints or returns the Vault token.
-    """
+    Returns metadata (release_identity, vault_signature_version, sig_bytes_len); never the Vault
+    token."""
     if not vault_token:
         raise SignError("STOP: Vault token is empty")
     mount, key = _validate_vault_path(transit_mount, key_name)
@@ -511,11 +495,10 @@ def probe_vault(
     ca_file: Path | None = None,
     timeout_s: float = 30.0,
 ) -> ProbeReceipt:
-    """The read-only transit checks: key read, key type, public key
-    export and a probe signature verified with ``openssl dgst -sha256 -verify``
-    (the bootstrap command). Raises SignError only for configuration errors;
-    every Vault outcome is a receipt record, and an unexpected exception is
-    recorded as probe_error (class name only, exit code 3), never raised."""
+    """The read-only transit checks: key read, key type, public key export and a probe signature
+    verified with the bootstrap's ``openssl dgst -sha256 -verify``. Raises SignError only for
+    configuration errors; Vault outcomes and unexpected exceptions (class name only, exit 3) become
+    receipt records."""
     if not vault_token:
         raise SignError("STOP: Vault token is empty")
     mount, key = _validate_vault_path(transit_mount, key_name)

@@ -1,39 +1,9 @@
 #!/usr/bin/env python3
-"""Gap release pipeline: classify, pack, assemble, verify, rehearse-check, render-role
-(ADR-0009 §5; docs/runbooks/gap-release.md). Layer replacement lives in ``image_layers.py``.
+"""Gap release pipeline: classify, pack, assemble, verify, rehearse-check, render-role.
 
-  - ``classify``: classify every path in ``gap_base..sha`` against the allow-list.
-  - ``pack``: pack an unsigned ``origin: gap`` bundle in the bastion (refuses cluster
-    token, registry auth, or signing key in the session; fetches only the tag and
-    ``origin/main`` into a bare repo with hooks disabled; checks annotated tag,
-    ``Gap-Release: GL#<n>``, first-parent merge commit on ``origin/main``,
-    ``Upstream-Release:`` ancestry, ledger proof, allow-list, OCI archive
-    consistency, and write-once member generation; copies ``reference-docs.tar.gz``
-    unchanged; reuses each base app archive byte for byte when the tagged
-    tree does not change what its ``COPY src/`` and ``COPY scripts/`` steps copy, and
-    otherwise replaces exactly those layers with uncompressed ones rebuilt from the
-    tagged commit, after rebuilding the base layers from the base commit at
-    ``diff_id`` level; prints release identity = ``sha256(SHA256SUMS)``).
-  - ``assemble``: after external signing (Vault transit on workstation or ephemeral
-    ``sign`` pod), verify ``SHA256SUMS.sig`` against ``SNEAKERNET_GAP_TRUSTED_PUB``,
-    enforce write-once ``signed.sha256`` (one release identity per tag), and write a
-    deterministic ``qdrant-pdf-rag-<sha>.tar`` + ``.sha256``.
-  - ``verify``: trusted pre-promotion verification (six ordered steps) using the
-    installed signed release's code: inventory, gap anchor signature, ``repo.bundle``
-    content identity (single ``HEAD`` ref, no unreachable objects, exact ``gap_tree``),
-    base upstream bundle verification, allow-list & ledger proof, and per-member
-    reproduction/equality checks (app archives: the manifest, config and blob set
-    rebuilt from the verified base archive and ``repo.bundle``).
-  - ``rehearse-check``: enforce the rehearsal-namespace guards on the target the deploy
-    resolves from the rehearsal workspace (separate namespace from the installed release,
-    no changed fixed-tag third-party image on a shared registry path, empty namespace).
-  - ``render-role``: render a gap-release workspace template with ``oc process --local``, refusing
-    any NetworkPolicy egress rule without peers.
-
-Signing NEVER runs in this tool or in the bastion (use ``scripts/gap/sign_vault.py``
-on the workstation or in the ephemeral ``sign`` pod).
-
-Standard library only (runs under ``python3 -I``).
+Owner doc: docs/runbooks/gap-release.md (ADR-0009 §5); layer replacement lives in ``image_layers.py``.
+Signing NEVER runs in this tool or in the bastion (``scripts/gap/sign_vault.py`` signs on the
+workstation or in the ephemeral ``sign`` pod). Standard library only (runs under ``python3 -I``).
 """
 from __future__ import annotations
 
@@ -566,11 +536,8 @@ def plan_app_layers(
     commit_ts: int,
     report: allowlist.ClassificationReport,
 ) -> dict[str, image_layers.ImagePlan | None]:
-    """Plan both app images for sha from the base archives.
-
-    None for a role means its base archive is reused byte for byte. A replaced
-    layer must be one the allow-list flagged: a layer the tool would change while
-    the allow-list says no changed path enters it is a model disagreement."""
+    """Plan both app images for sha; None for a role means its base archive is reused byte for byte.
+    A replaced layer the allow-list did not flag is refused as a model disagreement."""
     flagged = {item.path.split("/", 1)[0] for item in report.layer_replacement}
     plans: dict[str, image_layers.ImagePlan | None] = {}
     for role in APP_ROLES:
@@ -729,13 +696,9 @@ def verify_ledger_proof(repo: Path, base_sha: str, target_sha: str) -> list[str]
 
 
 def verify_repo_bundle_content(bundle_path: Path, expected_sha: str, expected_tree: str, scratch: Path) -> Path:
-    """Verify repo.bundle content identity:
-    1. Only one ref: HEAD -> expected_sha, and no prerequisite commits.
-    2. Unpack raw packfile into a fresh empty bare repo so EVERY object in the
-       bundle (reachable or not) is loaded, then prove all_objects == reachable_from_sha.
-    3. Prove expected_sha^{tree} == expected_tree.
-    Returns path to the unpacked bare repository for downstream git reads.
-    """
+    """Verify repo.bundle identity: one HEAD ref at expected_sha, no prerequisites, every object
+    (all of them unpacked into a fresh bare repo) reachable from expected_sha, and its tree ==
+    expected_tree. Returns the unpacked bare repository for downstream git reads."""
     bare = scratch / "bundle-repo.git"
     if bare.exists():
         shutil.rmtree(bare)
@@ -891,10 +854,8 @@ def render_gap_packing_record(
     optional_images: Sequence[str],
     layer_plans: Mapping[str, image_layers.ImagePlan | None] | None = None,
 ) -> str:
-    """Deterministic PACKING_RECORD.txt (no wall clock).
-
-    A release that replaces no layer gets the record without layer lines; one that
-    does lists each replaced layer's diff_id and the image timestamps left stale."""
+    """Deterministic PACKING_RECORD.txt (no wall clock): each replaced layer's diff_id and the stale
+    image timestamps, or no layer lines when no layer was replaced."""
     plans = {role: plan for role, plan in (layer_plans or {}).items() if plan is not None}
     replaced_layers = sum(len(plan.replaced) for plan in plans.values())
 
@@ -975,11 +936,10 @@ def render_gap_sbom(
     agent_digest: str,
     installed: Mapping[str, tuple[str, str]] | None = None,
 ) -> bytes:
-    """Deterministic sbom.json derived from verified base sbom.json with committer date.
-
-    installed maps a role to the (archive sha256, config sha256) of its packed app
-    archive; they replace the base's ``installed_python.<role>`` identity fields (the
-    package inventory itself is unchanged: the allow-list refuses every lock input)."""
+    """Deterministic sbom.json from the verified base sbom.json and the committer date. installed
+    maps a role to its packed (archive sha256, config sha256), replacing ``installed_python.<role>``
+    identity fields; the package inventory is unchanged (the allow-list refuses every lock
+    input)."""
     try:
         sbom = json.loads(base_sbom_bytes.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError):
@@ -1182,9 +1142,8 @@ def cmd_pack(
         require_gap_rsa3072=require_gap_rsa3072,
     )
 
-    # Scratch lives in the work directory, which is on /work: the base bundle
-    # unpacks to several GB, more than a pod's ephemeral /tmp holds. Pack owns
-    # it by name (like out.partial) and removes it on entry and exit.
+    # Scratch lives in work_dir on /work: the base bundle unpacks to several GB, more than a pod's
+    # /tmp. Pack owns it by name (like out.partial) and removes it on entry and exit.
     work_dir.mkdir(parents=True, exist_ok=True)
     scratch = work_dir / "scratch"
     if scratch.exists():
@@ -1510,10 +1469,9 @@ def cmd_verify(
     remote: str | None = None,
     scratch_dir: Path | None = None,
 ) -> dict[str, object]:
-    """Trusted pre-promotion verification, in six ordered steps.
-
-    The candidate and the base tarball are unpacked into scratch_dir (default:
-    TMPDIR); on the bastion point it at /work, not the pod's ephemeral /tmp."""
+    """Trusted pre-promotion verification, in six ordered steps. Candidate and base tarball unpack
+    into scratch_dir (default TMPDIR); on the bastion point it at /work, not the pod's ephemeral
+    /tmp."""
     # Step 1 (release guard) is enforced by scripts/gap/release.sh before invoking python3 -I.
     anchors = validate_anchors(
         upstream_pub,
@@ -1700,17 +1658,11 @@ def cmd_verify(
         }
 
 
-# The deploy's own target resolution. Sourced in a
-# subshell with $0 inside the workspace, so common.sh cds to that workspace and
-# reads its airgap.env (or AIRGAP_ENV) with the same precedence and defaults as
-# deploy.sh: process environment over the env file, then resolve_aliases, then
-# deploy.sh's KC=${KC:-$(kc)}. NAMESPACE is captured before resolve_aliases too,
-# so an unset value is refused instead of becoming deploy's mainframe-rag
-# default. HELM_KUBECONTEXT and KUBECONFIG are read as exported after airgap.env:
-# what the deploy's helm and kubectl inherit, including an
-# `export` line in the workspace's airgap.env. The packed MANIFEST is
-# common.sh's find_manifest. Fields are NUL-separated: values round-trip byte
-# for byte.
+# The deploy's own target resolution, sourced in a subshell with $0 in the workspace so common.sh
+# cds there and resolves as deploy.sh does (process env over airgap.env, resolve_aliases,
+# KC=${KC:-$(kc)}). NAMESPACE is captured before resolve_aliases so unset is refused, not defaulted;
+# HELM_KUBECONTEXT and KUBECONFIG are read as exported after airgap.env; MANIFEST is
+# find_manifest's. NUL-separated so values round-trip exactly.
 _RESOLVE_DEPLOY_TARGET_SH = r"""
 . "$1"
 _mfr_raw_namespace=${NAMESPACE:-}
@@ -1903,16 +1855,10 @@ def cmd_rehearse_check(
     namespace_objects_json: Path | None = None,
     env: Mapping[str, str] | None = None,
 ) -> dict[str, object]:
-    """Rehearsal preflight on the target the deploy will actually use.
-
-    Both workspaces are resolved by their own scripts/airgap/common.sh under this
-    process environment (see _RESOLVE_DEPLOY_TARGET_SH); the operator's typed
-    values only have to agree with that. Refused: an unresolvable workspace; the
-    installed workspace itself; everything judge_rehearsal_target refuses; any
-    typed value that differs from its effective value; a namespace that is not
-    empty, as the deploy's own KC lists it with the KUBECONFIG the rehearsal
-    workspace's deploy would use.
-    """
+    """Rehearsal preflight on the target the deploy will actually use, each workspace resolved by
+    its own common.sh. Refuses an unresolvable or the installed workspace, judge_rehearsal_target
+    refusals, typed values that differ from effective ones, and a non-empty namespace (listed with
+    the rehearsal deploy's KC)."""
     run_env = dict(os.environ if env is None else env)
     reh, live = _resolve_both(rehearsal_workspace, installed_workspace, run_env)
     changed_fixed_tags = judge_rehearsal_target(
@@ -1972,16 +1918,9 @@ def cmd_rehearse_check(
 
 
 def workspace_only_env(env: Mapping[str, str], operator_keys: str) -> dict[str, str]:
-    """`env` without any operator key.
-
-    Inside a stage no operator key in the environment can be told apart from
-    an `airgap.env` value: common.sh exports what it resolved
-    (export_operator_env), and the Task bridge and pipeline.sh export every key
-    before a stage sources the file, so a file assignment reaches the stage's
-    children as if the operator had typed it. The guard therefore resolves both
-    workspaces from their own `airgap.env` (or deploy default) only, and
-    requires the stage's own values to equal the rehearsal workspace's: an
-    operator override can only cause a refusal, never redirect a rehearsal or
+    """`env` without any operator key. In a stage an operator key cannot be told from an airgap.env
+    value (common.sh and the Task bridge export both), so both workspaces resolve from their own
+    airgap.env only: an operator override can only cause a refusal, never redirect a rehearsal or
     hide the installed target."""
     drop = set(operator_keys.split())
     return {key: value for key, value in env.items() if key not in drop}
@@ -1998,17 +1937,10 @@ def cmd_rehearse_guard(
     kc: str,
     env: Mapping[str, str],
 ) -> dict[str, object]:
-    """The deploy path's rehearsal guard: common.sh runs it in every
-    stage that writes to the cluster or the registry when the verified bundle is
-    `origin: gap` and the operator declared a rehearsal.
-
-    The executing workspace is the rehearsal workspace. Both targets are
-    resolved and judged exactly as `rehearse-check` does, from each workspace's
-    own settings (workspace_only_env); the stage's own resolved NAMESPACE,
-    INTERNAL_REGISTRY and KC must equal the rehearsal workspace's resolution,
-    and the declared kube context must be the one its KC uses. No
-    emptiness check: a repeat deploy or ingest into the same rehearsal is a
-    rehearsal row, and leftovers before the first one are rehearse-check's."""
+    """The deploy path's rehearsal guard, run by common.sh in every cluster- or registry-writing
+    stage of a declared `origin: gap` rehearsal: judged as rehearse-check does, and the stage's
+    NAMESPACE, INTERNAL_REGISTRY, KC and kube context must match the rehearsal workspace's. No
+    emptiness check: repeats are rehearsal rows."""
     reh, live = _resolve_both(repo_root, installed_workspace, env)
     if not live.manifest:
         raise ReleaseStop("rehearsal refused: the installed workspace has no packed MANIFEST")
@@ -2031,10 +1963,9 @@ def cmd_rehearse_guard(
     return {"namespace": reh.namespace, "registry": reh.registry, "context": reh.context}
 
 
-# Workspace templates the operator renders by hand: `render-role` runs
-# `oc process --local` and refuses to print a NetworkPolicy egress rule that
-# allows every destination. A JSON peer parameter such as `VAULT_CIDRS=[]`
-# renders `to: []`, which NetworkPolicy reads as "all destinations".
+# render-role runs `oc process --local` and refuses an egress rule that allows every destination: a
+# JSON peer parameter such as `VAULT_CIDRS=[]` renders `to: []`, which NetworkPolicy reads as "all
+# destinations".
 RENDER_ROLE_TEMPLATES: tuple[str, ...] = ("sign", "sign-vault", "rehearsal-egress")
 
 

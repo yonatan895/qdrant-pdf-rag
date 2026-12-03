@@ -1,23 +1,15 @@
 #!/bin/sh
-# The read-only release preflight of airgap:deploy, shared with
-# airgap:validate so validate refuses what deploy's preflight refuses, with the
-# same message. Sourced after common.sh by deploy.sh and validate.sh only: it
-# stays out of the signing closure that pack.sh, load.sh and bootstrap.sh reach
-# through common.sh (tests/test_gap_codeowners.py).
-#
-# The functions read the workspace and the cluster and write files only under
-# the work directory they are given: deploy passes dist (its release evidence
-# and later inputs), validate a temporary directory it removes on exit.
-# tests/test_airgap_validate_sh.py fails on a check of deploy's preflight that
-# validate does not reach.
+# Read-only release preflight of airgap:deploy, shared with airgap:validate so both
+# refuse the same inputs with the same message. Sourced after common.sh by deploy.sh
+# and validate.sh only, so it stays out of the signing closure. Functions write only
+# under the work directory they are given (deploy: dist; validate: a temp directory).
 
 require_qdrant_values_file() {
     [ -f charts/qdrant-openshift.values.yaml ] && [ -r charts/qdrant-openshift.values.yaml ] ||
         die "required Qdrant values file is missing or unreadable: charts/qdrant-openshift.values.yaml"
 }
 
-# The full 40-hex form is refused by map_values.py, the owner of the render
-# inputs (preflight_render), with its own fixed text.
+# map_values.py (preflight_render) checks the full 40-hex form with its own text.
 require_image_sha() {
     case "$IMAGE_SHA" in
         ""|HEAD) die "IMAGE_SHA must be the packed git SHA (see dist/MANIFEST.txt)" ;;
@@ -34,8 +26,7 @@ select_qdrant_chart() {
         _chart_count=$((_chart_count + 1))
     done
     [ "$_chart_count" -eq 1 ] || die "exactly one vendored Qdrant chart is required (charts/qdrant-*.tgz); found $_chart_count"
-    # A packed MANIFEST binds the chart bytes: the same release gate as the SHA
-    # checks (skipped in dry-run, which mutates nothing).
+    # A packed MANIFEST binds the chart bytes (skipped in dry-run, which mutates nothing).
     if [ -n "${MANIFEST:-}" ] && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
         _chart_packed=$(awk '/^chart_sha256: /{print $2}' "$MANIFEST")
         [ -n "$_chart_packed" ] || die "packed MANIFEST ($MANIFEST) has no chart_sha256 — cannot verify the vendored Qdrant chart"
@@ -48,29 +39,23 @@ select_qdrant_chart() {
     unset _c _chart_count _chart_packed _chart_actual
 }
 
-# The Qdrant release inputs every later step reads, defaulted and validated
-# before any cluster change. Sets SNAPSHOT_STORAGE_CLASS, QDRANT_TAG,
-# QDRANT_STORAGE_SIZE and QDRANT_EXTRA_VALUES.
+# Defaults and validates the Qdrant release inputs before any cluster change.
 resolve_qdrant_release_inputs() {
     SNAPSHOT_STORAGE_CLASS=${SNAPSHOT_STORAGE_CLASS:-$STORAGE_CLASS}
     # The chart appends "-unprivileged" to the tag (useUnprivilegedImage=true),
     # so strip it from the pin; set explicitly so it always matches load.sh.
     QDRANT_TAG=${QDRANT_TAG:-$(echo "${QDRANT_IMAGE:-docker.io/qdrant/qdrant:v1.19.2-unprivileged}" | sed "s/.*://; s/-unprivileged\$//")}
     validate_helm_inputs
-    # CI-rehearsal knobs (never set in the air gap): shrink PVCs / resources for
-    # the lab run WITHOUT touching the prod values in git. Empty = git values.
+    # CI-rehearsal knobs (never set in the air gap); empty keeps the git values.
     QDRANT_STORAGE_SIZE=${QDRANT_STORAGE_SIZE:-}
     QDRANT_EXTRA_VALUES=${QDRANT_EXTRA_VALUES:-}
 }
 
-# Cluster inputs read before the render: the gateway CA, the Splunk gateway
-# and z/OS bridge Secrets, the console cookie Secret, and the namespace
-# service CA (the destination CA of both reencrypt Routes, console and Open
-# WebUI), saved as $1/namespace-service-ca.crt for the render.
+# Cluster inputs read before the render; saves the namespace service CA (destination
+# CA of the console and Open WebUI reencrypt Routes) as $1/namespace-service-ca.crt.
 preflight_cluster_inputs() {
     check_gateway_ca
-    # Before the render: a missing key would otherwise surface as
-    # CreateContainerConfigError after the release.
+    # Before the render: a missing key would otherwise fail later as CreateContainerConfigError.
     require_splunk_gateway_secrets
     require_zos_read_secrets
     mkdir -p "$1"
@@ -83,15 +68,12 @@ preflight_cluster_inputs() {
     fi
 }
 
-# The application release values (map_values.py owns their refusals: IMAGE_SHA,
-# OPENWEBUI_IDP_CA_FILE, the Open WebUI, Splunk and z/OS selections), helm
-# lint, and the render checks. Writes $1/mainframe-rag-release-values.yaml,
-# $1/app-helm-render/ and $1/agent-rendered.yaml.
+# Release values (map_values.py owns their refusals), helm lint and render checks.
+# Writes $1/mainframe-rag-release-values.yaml, $1/app-helm-render/, $1/agent-rendered.yaml.
 preflight_render() {
     map_app_values --out "$1/mainframe-rag-release-values.yaml" --without-ingest-job
     helm lint charts/mainframe-rag -f "$1/mainframe-rag-release-values.yaml"
-    # Clear only this stage's generated render directory; disabled templates
-    # must not leave stale evidence from an earlier invocation.
+    # Disabled templates must not leave stale render output from an earlier run.
     rm -rf "$1/app-helm-render"
     helm template mainframe-rag charts/mainframe-rag -f "$1/mainframe-rag-release-values.yaml" \
         --namespace "$NAMESPACE" --output-dir "$1/app-helm-render"
@@ -100,8 +82,7 @@ preflight_render() {
     check_agent_qdrant_key "$1/agent-rendered.yaml" agent
 }
 
-# Operator-created OpenObserve credentials (ADR-0006), checked before any
-# mutation. Only presence of keys is read; values are never printed.
+# Operator-created OpenObserve credentials (ADR-0006): key presence; values never printed.
 require_openobserve_credentials() {
     [ "$OTEL_BUNDLED" = "1" ] && [ "${AIRGAP_DRYRUN:-0}" != "1" ] || return 0
     for _oo_key in root-user-email root-user-password otlp-headers metrics-auth; do
@@ -110,13 +91,10 @@ require_openobserve_credentials() {
         [ "$_oo_present" = present ] ||
             die "E_OPENOBSERVE_CREDENTIALS: Secret openobserve-credentials must exist with non-empty keys root-user-email, root-user-password, otlp-headers and metrics-auth"
     done
-    # OpenObserve v1.1.2 panics at startup on a weak root password (8-128
-    # characters with a lowercase, an uppercase, a digit and a special
-    # character), which would crash-loop the rollout. The value stays in a shell
-    # variable and reaches the checks on stdin, never argv or output.
+    # OpenObserve v1.1.2 panics at startup on a weak root password (crash-loop). The
+    # value stays in a shell variable and reaches the checks on stdin, never argv or output.
     _oo_pw=$(_read_oo_secret_key root-user-password) || _oo_pw=""
-    # Characters, not bytes (dash counts bytes in ${#var}): drop UTF-8
-    # continuation bytes, locale-independent.
+    # Characters, not bytes (dash's ${#var} counts bytes): drop UTF-8 continuation bytes.
     _oo_len=$(printf '%s' "$_oo_pw" | LC_ALL=C tr -d '\200-\277' | wc -c)
     _oo_len=$((_oo_len + 0))
     if [ "$_oo_len" -lt 8 ] || [ "$_oo_len" -gt 128 ] ||
@@ -130,10 +108,8 @@ require_openobserve_credentials() {
     unset _oo_pw _oo_len _oo_key _oo_present
 }
 
-# Read-only, before any change: a StatefulSet's volume claim templates are
-# immutable, so the sizes this run would render must equal the
-# existing StatefulSet's. Writes $1/qdrant-size-probe.yaml and
-# $1/qdrant-live-statefulset.json.
+# StatefulSet volume claim templates are immutable: the rendered sizes must equal the
+# existing StatefulSet's. Writes $1/qdrant-size-probe.yaml, $1/qdrant-live-statefulset.json.
 check_qdrant_volume_sizes() {
     [ "${AIRGAP_DRYRUN:-0}" != "1" ] || return 0
     _qv_dir=$1
@@ -148,14 +124,12 @@ check_qdrant_volume_sizes() {
     [ -z "$QDRANT_EXTRA_VALUES" ] || set -- "$@" -f "$QDRANT_EXTRA_VALUES"
     helm template "$QDRANT_RELEASE" "$CHART" "$@" > "$_qv_dir/qdrant-size-probe.yaml" ||
         die "cannot render the Qdrant release for the volume size check"
-    # The StatefulSet's name comes from the render (the chart's fullname logic).
     _sts=$(python3 scripts/airgap/check_qdrant_volumes.py --name < "$_qv_dir/qdrant-size-probe.yaml") ||
         die "cannot determine the Qdrant StatefulSet name from the render"
     _live=$($KC -n "$NAMESPACE" get statefulset "$_sts" -o json --ignore-not-found) ||
         die "cannot read the existing Qdrant StatefulSet"
     if [ -z "$_live" ]; then
-        # No StatefulSet is fine only on a fresh install: an existing Helm release
-        # without it must never pass silently.
+        # No StatefulSet is fine only on a fresh install, never with an existing release.
         _rel=$($KC -n "$NAMESPACE" get secret -l "owner=helm,name=$QDRANT_RELEASE" -o name) ||
             die "cannot check for an existing Qdrant release"
         [ -z "$_rel" ] || die "the Qdrant release exists but its StatefulSet was not found; refusing to guess its volume sizes"
@@ -166,35 +140,28 @@ check_qdrant_volume_sizes() {
     unset _live _assignment _sts _rel _qv_dir
 }
 
-# Cluster state read after the render: the Secret keys the release references,
-# the OpenObserve credentials, ownership of every object the render lists and
-# of the disabled legacy inventory, Route exposure, the CI-rehearsal Qdrant
-# overlay, the stored Qdrant layout and the Qdrant volume sizes. Reads
-# $1/agent-rendered.yaml; writes $1/app-*.json (deploy deletes what
-# $1/app-disabled-cleanup.json lists only after its rollouts succeed).
+# Cluster state read after the render: Secret keys, ownership of rendered and disabled
+# legacy objects, Route exposure, stored layout, volume sizes. Writes $1/app-*.json;
+# deploy deletes what $1/app-disabled-cleanup.json lists only after its rollouts succeed.
 preflight_cluster_state() {
     _pf_dir=$1
     require_gateway_secret_keys llm-api-key embed-api-key rerank-api-key
     require_openobserve_credentials
     require_secret_keys "${PULL_SECRET:-}" .dockerconfigjson
-    # Operator-created Secrets, key presence only (values never read), before
-    # any mutation.
+    # Operator-created Secrets: key presence only, values never read.
     [ "$FEEDBACK_ENABLED" != "true" ] || require_secret_keys "$FEEDBACK_SECRET" service-token
     [ "$OPENWEBUI_ENABLED" != "true" ] || require_secret_keys "$OPENWEBUI_SECRET" webui-secret-key oidc-client-secret
-    # Only first-party objects listed by this render may be adopted. Never take
-    # resources belonging to a different release/controller. All deployments
-    # in the owned namespace must be serialized by the operator.
+    # Adopt only first-party objects this render lists, never another release's or
+    # controller's. The operator serializes all deployments in the namespace.
     if [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
         $KC -n "$NAMESPACE" get -f "$_pf_dir/agent-rendered.yaml" --ignore-not-found -o json > "$_pf_dir/app-existing.json"
         python3 scripts/airgap/check_app_ownership.py "$NAMESPACE" < "$_pf_dir/app-existing.json"
 
-        # Objects omitted from the first Helm release never enter its history.
-        # Discover supported optional APIs, then inspect only the fixed legacy
-        # inventory selected for removal. Failed discovery/reads stop deployment.
+        # Objects omitted from the first Helm release never enter its history: inspect the
+        # fixed legacy inventory; failed discovery or reads stop the deploy.
         _app_apis=$($KC api-resources -o name) || die "cannot discover optional application APIs"
         set --
-        # Jaeger is retired (ADR-0006): a leftover is removed through the
-        # validated cleanup inventory (PVCs are never members).
+        # Jaeger is retired (ADR-0006); PVCs are never cleanup members.
         set -- "$@" deployment.apps/jaeger service/jaeger configmap/jaeger-config
         if [ "$AGENT_ROUTE" != "true" ]; then
             set -- "$@" serviceaccount/rag-agent
@@ -207,10 +174,8 @@ preflight_cluster_state() {
         else
             printf '%s\n' '{"apiVersion":"v1","kind":"List","items":[]}' > "$_pf_dir/app-disabled-existing.json"
         fi
-        # OpenShift's namespace admin role has no monitoring.coreos.com
-        # rights, so read the ServiceMonitor alone. A Forbidden read is a notice:
-        # the object is metrics-only (never an exposure path, unlike the Route) and
-        # this identity could not remove one anyway. Any other failure still stops.
+        # OpenShift's namespace admin role has no monitoring.coreos.com rights: Forbidden is a
+        # notice (metrics-only object this identity could not remove); other failures stop.
         # The client's text is not echoed (it can carry identities).
         if [ "$SERVICEMONITOR_DEPLOY" != "1" ] &&
             printf '%s\n' "$_app_apis" | grep -qx 'servicemonitors.monitoring.coreos.com'; then
@@ -241,9 +206,8 @@ PY
         python3 scripts/airgap/check_app_ownership.py "$NAMESPACE" --disabled \
             < "$_pf_dir/app-disabled-existing.json" > "$_pf_dir/app-disabled-cleanup.json"
 
-        # No Route other than the OAuth-protected rag-agent Route may reach the
-        # unauthenticated agent HTTP port or Qdrant, whatever AGENT_ROUTE says;
-        # rag-openwebui likewise only through its own Route. Before any mutation.
+        # Only the OAuth rag-agent Route may reach the unauthenticated agent port or Qdrant,
+        # whatever AGENT_ROUTE says; rag-openwebui only through its own Route.
         if [ "$AGENT_ROUTE" = "true" ]; then
             check_route_exposure enabled "$ROUTE_DESTINATION_CA_FILE" "${ROUTE_DESTINATION_CA_FILE:-}"
         else
@@ -257,9 +221,8 @@ PY
         [ -f "$QDRANT_EXTRA_VALUES" ] || die "QDRANT_EXTRA_VALUES file not found: $QDRANT_EXTRA_VALUES"
     fi
 
-    # Before the first cluster change: an unservable stored layout refuses here
-    # with the maintenance-window steps instead of failing at the agent rollout
-    # after Qdrant and the application were already upgraded.
+    # Before the first cluster change: an unservable stored layout refuses with the
+    # maintenance-window steps, not at the agent rollout after the upgrades.
     check_stored_layout
 
     check_qdrant_volume_sizes "$_pf_dir"

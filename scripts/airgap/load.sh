@@ -168,11 +168,9 @@ if [ -n "$OPENWEBUI_PROXY_TAR" ]; then
     check_image_digest "$OPENWEBUI_PROXY_TAR" openwebui_proxy_digest
 fi
 
-# skopeo ignores TMPDIR when it unpacks an oci-archive and uses /var/tmp unless
-# SKOPEO_ARGS carries --tmpdir. On the site bastion only a work directory may be
-# writable, so refuse before the first push unless the selected directory exists,
-# is writable and holds the largest member (and at least 0.3 GB). The flag is a
-# copy-only option: inspect_args drops it from read-backs.
+# skopeo ignores TMPDIR when unpacking an oci-archive (/var/tmp unless --tmpdir). The site
+# bastion may only have a writable work dir: before the first push, require the selected
+# directory to be writable and hold the largest member (at least 0.3 GB).
 check_skopeo_tmpdir() {
     _tmpdir=/var/tmp
     _tmpdir_next=0
@@ -222,11 +220,9 @@ check_skopeo_tmpdir() {
 }
 check_skopeo_tmpdir
 
-# `skopeo copy` exiting 0 does not prove what the tag now resolves to: read it
-# back and require the packed image by config digest and layer count (the
-# config digest, not the manifest digest, is the identity: image_identity.sh).
-# The verified registry manifest digest is printed as the immutable pin for
-# `repo@digest` references; a tag alone is never accepted.
+# `skopeo copy` exiting 0 does not prove what the tag resolves to: read it back and
+# require the packed config digest and layer count (identity: image_identity.sh). Prints
+# the verified manifest digest as the `repo@digest` pin; a tag alone is never accepted.
 verify_registry_image() {
     _vtar=$1
     _vdst=$2

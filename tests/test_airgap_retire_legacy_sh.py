@@ -1,14 +1,8 @@
-"""scripts/airgap/retire_legacy.sh + legacy_layout.py.
+"""scripts/airgap/retire_legacy.sh + legacy_layout.py against d53595e's plain collection pair.
 
-The site runs release d53595e with a plain `mainframe_manuals` collection and
-its `__completions` pair, no alias. `--stage copy` keeps a verified points-API
-copy (the rollback data) and deletes nothing; `--stage retire` takes this
-run's snapshots on every peer, binds and records them, and only then deletes.
-Both converge when re-run after a crash at any point. kubectl is a stub that
-records every call; its `exec -i deploy/rag-agent` arm runs the real in-pod
-program locally against a fake Qdrant HTTP server. The fixture tree is a plain
-copy, so live runs take the connected opt-out; the verified-release guard
-itself is tested at the end.
+`--stage copy` keeps a verified copy and deletes nothing; `--stage retire` snapshots every peer,
+binds and records them, then deletes; both converge after a crash. kubectl's `exec -i
+deploy/rag-agent` arm runs the real in-pod program against a fake Qdrant.
 """
 
 from __future__ import annotations
@@ -498,9 +492,8 @@ def test_rollback_points_the_alias_at_the_kept_copy_atomically(tree, qdrant):
 
 
 def test_rollback_without_an_agent_pod_runs_through_a_port_forward(tree, qdrant):
-    """After go-live with no running agent (new one crashlooping, d53595e
-    not yet redeployed), the rollback still runs: on the bastion, against the
-    port-forwarded Service, writer key on stdin only, never via exec."""
+    """With no running agent the rollback runs on the bastion against the port-forwarded
+    Service, writer key on stdin only, never via exec."""
     _went_live(tree, qdrant)
     refused = _run(tree, qdrant, "--rollback", "--confirm", L, EXEC_FAIL="1")
     assert refused.returncode != 0
@@ -730,11 +723,8 @@ def test_a_gap_release_without_a_declared_stage_is_refused_before_any_cluster_or
 
 
 def test_a_recorded_gap_promotion_runs_the_next_retire_legacy_without_the_export(tree, qdrant):
-    """A declared stage other than a promotion deploy records nothing (here
-    the copy stage, in a real git checkout), so the next undeclared stage
-    is refused. A promotion recorded in the untracked dist/gap-promotion.txt (as
-    a successful promotion deploy records it) keeps the checkout guard passing
-    and runs the next stage without GAP_PROMOTE_IDENTITY."""
+    """A non-promotion declared stage records nothing, so the next undeclared one is refused;
+    a promotion recorded in untracked dist/gap-promotion.txt keeps the checkout guard passing."""
     from tests.helpers_airgap import (
         gap_release_anchor,
         gap_release_key,
