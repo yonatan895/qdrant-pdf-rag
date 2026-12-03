@@ -1195,9 +1195,9 @@ thread pool.
   persistent tombstones before data deletion while retaining required controls.
   Counts, dimensions or elapsed cache TTL alone authorize neither operation.
   Data disposal of a named superseded build is the guarded command under
-  [data disposal](#data-disposal); it runs only as the module CLI on a host
-  with the ingest work volume (no site launcher yet), after the reader-aware
-  agent is deployed.
+  [data disposal](#data-disposal); at the site it runs through
+  `sh scripts/airgap/generations.sh dispose`, which proves the deployed
+  agent reader-aware, holds it at 0 replicas around the Job and restores it.
   Guarded administrative rollback remains separate L1 work. Do not delete
   retained pairs or their controls using the old manual GC recipe: a
   retained control collection, and every control collection that holds a
@@ -1272,12 +1272,17 @@ thread pool.
   `__completions` control collection (markers, manifest, receipt, catalog
   entries), its control build alias and a retirement tombstone stay, with no
   purge; the serving alias, the live pair, the sidecar and the inventory are
-  never touched. **Where it runs:** only as this module CLI, on a host that
-  mounts the ingest work volume (the inventory, the publish lock and the
-  sidecar) and holds the Qdrant writer key and every peer URL. There is no
-  site launcher: `scripts/airgap/generations.sh`, the chart and
-  `map_values.py` refuse the subcommand by name, and the launcher that stops
-  the agent, checks its image and runs the Job is separate work (#1373 PR 4).
+  never touched. **Where it runs:** at the site through
+  `sh scripts/airgap/generations.sh dispose`
+  ([deploy](deploy.md#generations-job)): the Job mounts the ingest work volume
+  (the inventory, the publish lock and the sidecar) with `--progress` fixed to
+  the ingest inventory, and holds the Qdrant writer key and every peer URL.
+  With `--execute` the launcher does the reader stop below itself and sets
+  `--readers-stopped`; the operator gives the build, `--plan-digest` and
+  `--recovery-ref`. The agent is held at 0 for the run and restored
+  afterwards: schedule it as a short serving outage
+  ([expected outage](deploy.md#data-disposal-launcher)). The module CLI on
+  a host that mounts the same volume remains the development path.
   **Reader awareness and deploy order:** the agent refuses a build with a
   `retiring` or `retired` tombstone (exact reads and source-listing cursors
   answer 404 unavailable, [error contract](agent.md#2-error-contract)), also
@@ -1286,10 +1291,18 @@ thread pool.
   code constant set together with that reader, never a flag, the environment
   or a file; `E_READERS_UNAWARE` otherwise). The constant describes the
   release that runs the command, not the agent that is deployed, so the
-  order is the operator's: (1) deploy this release's agent on every replica
-  and confirm the rollout is complete, (2) scale the agent to 0 and confirm
-  no pod is left, (3) run the dry run and then `--execute`, (4) scale the
-  agent back. An agent older than this release does not read tombstones
+  order is: (1) deploy this release's agent on every replica, (2) scale the
+  agent to 0 and confirm no pod is left, (3) run the dry run and then
+  `--execute`, (4) scale the agent back. The site launcher refuses (1) unless
+  the agent container of `deployment/rag-agent` is this release's agent image
+  by the registry digest it verified against the signed MANIFEST and every
+  running replica runs that digest, and does (2) to (4) itself
+  ([deploy](deploy.md#generations-job)); the launcher must therefore come
+  from the release the deployed agent runs. If the Job has not finished when
+  the launcher ends, it deletes the Job before (4): when the delete is
+  accepted but the Job's pod is not seen to stop within the bound, (4) runs
+  with a warning; when the delete request itself fails, the agent stays at 0
+  with its replica record and a rerun does (4) once the Job has ended. An agent older than this release does not read tombstones
   (observed 2026-11-28 on the pinned server with the cc6c5aaf agent): it
   still serves a `retiring` build whose two aliases are present, and answers
   503 instead of 404 for a `retired` one; search and answers on the live
