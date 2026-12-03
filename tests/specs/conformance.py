@@ -1,24 +1,8 @@
 """Trace conformance of the real publication code against the model.
 
-A test-side recorder wraps the storage client's mutating calls and the
-product's file writes (sidecar, audit line). After each event it reads the
-stored state back and projects it onto the model's observable fields. The
-checker carries the set of model states consistent with every observation so
-far. An event must be explained by the acting run's steps that leave the
-projection unchanged (lock, rechecks, refusals) followed by at most one step
-that produces exactly the observation. An event that changes nothing stored
-stutters. Every model state on a matched path must satisfy the invariants,
-and every step the step invariants. A run that returns must reach idle
-silently; a run that raises or exits non-zero may take a crash step. No product code changes and
-no product logging is added: the recorder only wraps real functions.
-
-Projected per build (numbered by first observation, the model's allocation
-order): data collection, control collection, publication receipt, immutable
-data and control aliases (any alias but the serving one), tombstone state,
-listed snapshots of either collection, retired audit lines; plus the serving
-alias and the alias inventory's sidecar (staging, previous). Not projected:
-point content, the lock, a sidecar's suffixed allocation, the tombstone's
-recovery reference after the start.
+A recorder wraps the real writes and projects the stored state after each onto the
+model; silent steps of the acting run plus at most one step must produce it. Not
+projected: point content, the lock, a sidecar's suffixed flag, the later recovery ref.
 """
 
 from __future__ import annotations
@@ -44,9 +28,8 @@ MUTATING = ("create_collection", "delete_collection", "upsert", "delete", "set_p
 
 
 class Disagreement(BaseException):
-    """The real code did something the model does not allow. A BaseException,
-    so a product `except Exception` around the recorded call cannot turn it
-    into an ordinary refusal."""
+    """The real code did something the model does not allow. A BaseException so a
+    product `except Exception` cannot turn it into an ordinary refusal."""
 
 
 Proj = tuple[Any, ...]
@@ -61,8 +44,7 @@ def project(s: State) -> Proj:
 
 @dataclass
 class Storage:
-    """Reads the stored state through the client's read surface (the real
-    QdrantClient or a test double) and the files beside the progress file."""
+    """Reads the stored state via the client (real or double) and the progress files."""
 
     client: Any
     alias: str
@@ -184,8 +166,7 @@ class Conformance:
         return None
 
     def _silent(self) -> dict[State, tuple[str, ...]]:
-        """Candidates plus every state the actor reaches through ordinary
-        steps that leave the projection unchanged."""
+        """Candidates plus states reached by ordinary steps that keep the projection."""
         seen = dict(self.candidates)
         todo = list(seen)
         while todo:

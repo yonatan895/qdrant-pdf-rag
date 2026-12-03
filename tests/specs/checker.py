@@ -1,28 +1,9 @@
-"""A small explicit-state model checker for executable specs.
+"""Explicit-state model checker for executable specs (practice: tests/specs/__init__.py).
 
-Stdlib only, no plugin: a spec is an immutable initial state, a successor
-function of guarded actions, and named predicates. `check` explores every
-interleaving breadth first within the spec's bounds and reports, per name,
-the shortest trace to a violation of
-
-- an invariant (a predicate every reachable state satisfies),
-- a transition invariant (a predicate over one step: before, step, after),
-- deadlock (a state with no ordinary step whose `quiescent` predicate is
-  false; crash and environment moves do not count as progress),
-- a recoverability goal (from every reachable state some goal state stays
-  reachable through ordinary steps alone: runs, reruns and refusals, never a
-  crash or an environment move; computed by backward reachability over the
-  explored graph).
-
-Recoverability is possibility, not inevitability: some schedule of ordinary
-steps, by any actor, reaches a goal. A refusal that loops back to the same
-state counts as progress for the deadlock check, so a refuse-forever state is
-caught only by a recoverability goal.
-
-Witnesses are predicates the spec claims are reachable; a witness never
-reached means the model is vacuous for what it was meant to show. Traces
-list step labels from the initial state. States must be hashable and
-successors must come out in a deterministic order (no set iteration).
+`check` explores every interleaving breadth first and reports a shortest trace per
+violation. Crash and environment moves are not progress, but a refusal looping back
+is, so only a recoverability goal (possibility, not inevitability) catches a
+refuse-forever state. Successors must come out in a deterministic order.
 """
 
 from __future__ import annotations

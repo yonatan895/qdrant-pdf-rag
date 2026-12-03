@@ -1,12 +1,8 @@
 """Data disposal of a superseded generation, hermetic lane.
 
-The fake extends the listing fake (tests/test_ingest_generations.py) with the
-writer surface the disposal uses and the pinned server's observed behaviour:
-deleting a collection removes the aliases that point at it and orphans its
-snapshot files (not listed while the name is absent, listed again when the
-name is recreated); deleting a missing alias succeeds. Expected end states
-are declared here from the disposal contract, not derived from the module.
-"""
+The fake models the pinned server: deleting a collection drops its aliases and orphans its
+snapshot files (listed again if the name is recreated); deleting a missing alias succeeds.
+Expected end states come from the disposal contract, not from the module."""
 
 from __future__ import annotations
 
@@ -101,8 +97,7 @@ def sealed(store, build_id, physical, finished_at, **kw):
 
 
 def world(peers: int = 1) -> Store:
-    """G1 < G2 retained and sealed, G3 live; P1 has two snapshots on peer 0
-    and one on every other peer."""
+    """G1 < G2 retained and sealed, G3 live; P1: two snapshots on peer 0, one on each other."""
     store = Store(peers)
     sealed(store, G1, P1, 100.0)
     sealed(store, G2, P2, 200.0)
@@ -159,8 +154,7 @@ def writes(store):
 
 
 def state(store):
-    """Everything stored, with the tombstone's two clock values and whether
-    the finishing run was a resume normalised."""
+    """Everything stored, with the tombstone's clock values and resume flag normalised."""
     collections = copy.deepcopy(store.collections)
     for points in collections.values():
         for payload in points.values():
@@ -202,9 +196,7 @@ def _no_contact(store, tmp_path, capsys, *argv):
 
 def test_a_release_whose_reader_is_unaware_refuses_execute_before_reading_or_writing_anything(
         tmp_path, capsys, monkeypatch):
-    """The guard behind `build.READERS_REFUSE_TOMBSTONED_BUILDS`: True in
-    this release (tests/test_evidence_service.py ties it to the reader), and
-    with it not True nothing is contacted. No environment switch exists."""
+    """No environment switch exists; tests/test_evidence_service.py ties the flag to the reader."""
     assert build.READERS_REFUSE_TOMBSTONED_BUILDS is True
     monkeypatch.setattr(build, "READERS_REFUSE_TOMBSTONED_BUILDS", False)
     monkeypatch.setenv("READERS_REFUSE_TOMBSTONED_BUILDS", "true")
@@ -232,10 +224,6 @@ def test_the_core_refuses_execute_too_when_called_without_the_cli(tmp_path, monk
 
 
 def test_execute_requires_a_recovery_reference_before_anything_is_read(tmp_path, capsys):
-    """A data disposal cannot be undone from the cluster, so
-    `dispose --execute` needs `--recovery-ref`. The dry run does not, and
-    the snapshot-only command keeps it optional
-    (tests/test_ingest_generations.py)."""
     store = world()
     before = state(store)
     rc, lines = dry(store, tmp_path, G1)
@@ -251,7 +239,6 @@ def test_execute_requires_a_recovery_reference_before_anything_is_read(tmp_path,
     rc, err, _ = _no_contact(store, tmp_path, capsys, "--execute", "--plan-digest", digest,
                              "--readers-stopped", STOPPED, "--recovery-ref", "bad ref")
     assert rc == gen.EXIT_REFUSED and "E_RECOVERY_REF:" in err and writes(store) == []
-    # With one, the same plan executes and the tombstone records it.
     rc, _ = execute(store, tmp_path, G1, digest)
     assert rc == 0 and tombstone(store)["recovery_ref"] == "CHG-1373"
 
@@ -271,8 +258,6 @@ def test_the_core_requires_the_recovery_reference_too(tmp_path):
 
 
 def test_a_resume_requires_its_own_recovery_reference(tmp_path, monkeypatch, capsys):
-    """The finishing run is recorded with its own reference, so a rerun of a
-    started disposal needs one as well; refusing it leaves the build retiring."""
     store = world()
     rc, lines = dry(store, tmp_path, G1)
     digest = digest_of(lines)
@@ -294,9 +279,6 @@ def test_a_resume_requires_its_own_recovery_reference(tmp_path, monkeypatch, cap
 
 
 def test_a_stop_after_the_retired_upsert_still_ends_with_one_retired_audit_line(tmp_path, monkeypatch, capsys):
-    """Killed after the S5 upsert, before its readback, the tombstone is
-    complete but the audit file has no `retired` line. The rerun records it,
-    and a further rerun adds none: exactly one per disposal."""
     store = world()
     digest = digest_of(dry(store, tmp_path, G1)[1])
     original = disposal.read_tombstone
@@ -319,7 +301,7 @@ def test_a_stop_after_the_retired_upsert_still_ends_with_one_retired_audit_line(
                 if e["event"] == "retired" and e["build_id"] == G1]
 
     assert retired_lines() == []
-    rc, lines = dry(store, tmp_path, G1)  # a dry run reports and writes nothing
+    rc, lines = dry(store, tmp_path, G1)
     assert rc == 0 and retired_lines() == []
     for _ in range(2):
         before, written = state(store), len(writes(store))
@@ -558,7 +540,7 @@ def test_a_held_publish_lock_refuses_and_the_disposal_holds_it_for_the_whole_run
     store.on_call = publisher_tries
     assert execute(store, tmp_path, G1, digest)[0] == 0
     assert held == ["upsert", "delete_alias", "delete_collection", "upsert"]
-    release_run_lock(acquire_publish_lock(path, ALIAS))  # released afterwards
+    release_run_lock(acquire_publish_lock(path, ALIAS))
 
 
 def test_the_serving_alias_is_reread_before_the_first_delete(tmp_path, capsys):
@@ -732,7 +714,6 @@ def test_every_snapshot_delete_rechecks_the_target(tmp_path, capsys, hazard):
 
 @pytest.mark.parametrize("hazard", sorted(HAZARDS))
 def test_the_collection_delete_rechecks_the_target(tmp_path, monkeypatch, capsys, hazard):
-    """Between the snapshot step and the collection delete."""
     store = world()
     digest = digest_of(dry(store, tmp_path, G1)[1])
     original = disposal.step_snapshots
@@ -769,9 +750,7 @@ def test_a_retired_record_with_the_data_back_is_reported_inconsistent(tmp_path, 
 @pytest.mark.parametrize("other", ["foreign-file", "copy-elsewhere", "symlink-elsewhere", "symlink-beside"])
 def test_an_inventory_that_is_not_the_one_the_alias_was_published_from_is_refused(
         tmp_path, capsys, command, other):
-    """The lock and the sidecar are whatever sits beside --progress. With the
-    real lock held by a publisher and the real sidecar naming the build,
-    another existing file must not let a run proceed."""
+    """Lock and sidecar are whatever sits beside --progress: another file must not pass."""
     import shutil
 
     store = world()
@@ -834,7 +813,7 @@ def test_a_stop_at_any_step_boundary_converges_on_rerun(tmp_path, monkeypatch, s
         assert partial[0] == ("upsert", C1, "retiring")
         assert listing(store, tmp_path)[G1]["phase"] in ("retiring", "retired")
     store.calls.clear()
-    rc, lines = execute(store, tmp_path, G1, digest)  # the same command again
+    rc, lines = execute(store, tmp_path, G1, digest)
     assert rc == 0, lines
     assert state(store) == expected
     assert [c for c in writes(store) if c == ("upsert", C1, "retiring")] == ([] if partial else [("upsert", C1, "retiring")])
@@ -881,8 +860,6 @@ def _stopped_after(monkeypatch, store, tmp_path, step, digest=None):
 
 @pytest.mark.parametrize("change", ["kept-seal-broken", "newer-publication", "no-kept-build-left"])
 def test_a_started_disposal_finishes_even_when_plan_time_checks_would_now_refuse(tmp_path, monkeypatch, change):
-    """Keep-N and the kept seal are plan-time checks. After the tombstone the
-    build is no rollback point whatever happens, so the rerun must finish."""
     store = world()
     digest = _stopped_after(monkeypatch, store, tmp_path, "step_alias")
     if change == "kept-seal-broken":
@@ -976,8 +953,7 @@ def test_a_snapshot_made_after_the_plan_needs_its_own_confirmation_on_resume(tmp
 
 
 def test_a_retiring_build_is_no_kept_generation_and_no_snapshot_target(tmp_path, monkeypatch, capsys):
-    """Between the tombstone and the alias delete both immutable aliases still
-    resolve: the tombstone, not the aliases, decides the phase."""
+    """Both immutable aliases still resolve: the tombstone, not the aliases, decides the phase."""
     store = world()
     sealed(store, G0, P0, 50.0)
     rc, lines = dry(store, tmp_path, G1, "--keep", "1")
@@ -1016,9 +992,8 @@ def test_a_tombstone_of_another_build_or_a_damaged_one_is_never_resume_evidence(
 
 
 def _module(tmp_path, *argv):
-    """`python -m mainframe_rag.ingest.generations`, as the chart and the docs
-    run it. Under -m the module is __main__: a refusal raised by code that
-    imported a second copy of it must still reach the handlers."""
+    """Under -m the module is __main__: a refusal raised by code that imported a second copy
+    of it must still reach the handlers."""
     import os
     import subprocess
     import sys

@@ -17,23 +17,19 @@ def test_extracts_ibm_metadata_title_and_toc(synthetic_pdf):
 
 
 def test_doc_id_tie_break_is_lexicographic():
-    """Equal-count doc numbers must break ties deterministically: an order
-    taken from set iteration depends on PYTHONHASHSEED (spawn workers
-    differ), so the doc_id would change between runs and churn the resume
-    path."""
+    """Set order depends on PYTHONHASHSEED (spawn workers differ), so an unbroken tie would
+    change doc_id between runs and churn resume."""
     from mainframe_rag.ingest.ibm_pdf import _doc_id_from_text
 
     text = "Cover: GC20-0001-00  Manual: SX26-3723-06\nGC20-0001-00 again\nSX26-3723-06 again"
-    assert _doc_id_from_text(text) == "GC20-0001-00"  # lexicographically first of the tied pair
+    assert _doc_id_from_text(text) == "GC20-0001-00"
     # A strictly-more-frequent doc number still wins outright.
     text2 = "ZZ99-9999-00\nAA11-1111-00\nAA11-1111-00"
     assert _doc_id_from_text(text2) == "AA11-1111-00"
 
 
 def test_parse_pdf_sha256_override_and_fallback(synthetic_pdf):
-    """The caller-supplied digest must land in ParsedDoc.sha256 verbatim —
-    resume (should_skip / doc_sha256) keys on this field, so a dropped or
-    altered override would silently corrupt the skip logic."""
+    """Resume skip logic keys on ParsedDoc.sha256, so the caller's digest must land verbatim."""
     from mainframe_rag.ingest.ibm_pdf import sha256_file
 
     assert parse_pdf(synthetic_pdf, sha256="ab" * 32).sha256 == "ab" * 32
@@ -43,9 +39,7 @@ def test_parse_pdf_sha256_override_and_fallback(synthetic_pdf):
 
 
 def test_walker_finds_pdfs_under_dot_parent_dir(tmp_path, synthetic_pdf):
-    """Only parts below root are filtered — a corpus root under
-    a dot-directory (or ignored dir) must still be walked, while dot-dirs
-    and ignored dirs *inside* the corpus are still skipped."""
+    """Only parts below root are filtered: a root under a dot or ignored dir is walked."""
     import shutil
 
     for parent_name in (".parent", "__MACOSX", "lost+found"):
@@ -80,10 +74,8 @@ def test_walker_ignores_pdx_and_idx(tmp_path, synthetic_pdf):
 
 
 def test_extract_page_texts_label_tree_starting_after_page_zero(tmp_path):
-    """With a /PageLabels tree whose first rule starts at page 3,
-    PyMuPDF get_label() raises IndexError on pages 0-2. Real PyMuPDF, not a
-    stub: those labels are absent (None), later pages keep theirs, and the
-    document is not lost."""
+    """PyMuPDF get_label() raises IndexError before the first /PageLabels rule; those
+    labels are absent and the document is kept."""
     import pymupdf
 
     from mainframe_rag.ingest.run_ingest import _extract_page_texts
@@ -105,11 +97,8 @@ def test_extract_page_texts_label_tree_starting_after_page_zero(tmp_path):
 
 
 def test_extract_page_texts_decodes_hex_string_label_prefixes(tmp_path):
-    """A /PageLabels prefix written as a PDF hex string comes back
-    from PyMuPDF's get_label() verbatim ("<FEFF0033002D>1"). Extraction stores
-    the printed label: UTF-16BE after a byte-order mark, PDFDocEncoding
-    otherwise, an empty <FEFF> prefix as nothing. A literal prefix is
-    untouched, and an undecodable one is absent, never guessed."""
+    """PyMuPDF returns hex-string prefixes verbatim; extraction decodes UTF-16BE after a BOM,
+    else PDFDocEncoding, keeps literal prefixes and drops undecodable labels, never guessing."""
     import pymupdf
 
     from mainframe_rag.ingest.run_ingest import _extract_page_texts
@@ -134,8 +123,7 @@ def test_extract_page_texts_decodes_hex_string_label_prefixes(tmp_path):
 
 
 def test_extract_page_texts_lives_in_a_hashed_rule_module():
-    """Payload-changing extraction (table rows) must sit in a module that
-    extraction_rules_version hashes; run_ingest only re-exports it."""
+    """Payload-changing extraction must live in a module extraction_rules_version hashes."""
     from pathlib import Path
 
     from mainframe_rag.ingest import ibm_pdf, run_ingest

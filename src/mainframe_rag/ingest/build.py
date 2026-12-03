@@ -9,30 +9,20 @@ from dataclasses import dataclass
 from mainframe_rag.ingest.catalog import decode_catalog_summary
 from mainframe_rag.ingest.seal import decode_content_seal
 
-# 2: mandatory content seal; 3: mandatory source catalog summary.
-# Older receipts stay readable: their builds serve, they just have no catalog.
+# 2 made the content seal mandatory, 3 the source catalog; older receipts still serve.
 BUILD_SCHEMA = 3
 _SUPPORTED_SCHEMAS = (1, 2, BUILD_SCHEMA)
 
-# Phases a build's retirement tombstone records (schema: ingest/retirement.py).
-# A tombstone decides the phase whatever the aliases say: `retiring` is written
-# while both immutable aliases still resolve, `retired` once the data
-# collection is gone. Neither is readable.
+# A retirement tombstone (ingest/retirement.py) decides the phase whatever the aliases
+# say; `retiring` is written while both immutable aliases still resolve. Neither is readable.
 PHASE_RETIRING = "retiring"
 PHASE_RETIRED = "retired"
 RETIREMENT_PHASES = (PHASE_RETIRING, PHASE_RETIRED)
-# The alias-derived phases a reader may serve, absent a tombstone.
 READABLE_PHASES = ("published", "retained")
 
-# Whether this release's readers refuse a tombstoned build (agent/evidence.py,
-# `_refuse_tombstoned`). Data disposal writes a `retiring` tombstone before it
-# removes the data build alias; a reader that served a tombstoned build whose
-# two immutable aliases still resolve would leave that window fail-open.
-# While this is not True the data-disposal command refuses `--execute`. It
-# states what the code of THIS release does, so it is set in code only,
-# together with that reader, and never read from the environment, a flag or
-# a file. It cannot know which release the deployed agent runs: the deploy
-# order in docs/ingest.md (data disposal) owns that.
+# Whether THIS release's readers refuse a tombstoned build (agent/evidence.py); unless
+# True, data disposal refuses `--execute`. Set in code with that reader, never from env,
+# flag or file; deploy order: docs/ingest.md#data-disposal.
 READERS_REFUSE_TOMBSTONED_BUILDS = True
 
 
@@ -73,13 +63,12 @@ class BuildBinding:
 
 
 class UnboundGenerationError(ValueError):
-    """A generation with no build binding and no build aliases: a pre-build
-    publication, which is unsupported."""
+    """A generation with no build binding or aliases: an unsupported pre-build publication."""
 
 
 def decode_build_binding(payload: dict, control: str) -> BuildBinding:
-    """Decode a publication control record's build binding. A record without
-    build fields is a pre-build (unbound) publication: unsupported."""
+    """Decode a publication control record's build binding; raises
+    UnboundGenerationError for a pre-build record, ValueError when invalid."""
     fields = {"build_schema", "build_id", "logical_alias", "data_collection"}
     if not fields.intersection(payload):
         if "content_seal" in payload:
@@ -117,11 +106,8 @@ def decode_build_binding(payload: dict, control: str) -> BuildBinding:
 def build_phase(
     binding: BuildBinding, aliases: Mapping[str, str], *, tombstone_state: str | None = None,
 ) -> str:
-    """Infer sealed/published/retained from the one atomic publication operation.
-
-    `tombstone_state` is the state of the build's own valid retirement
-    tombstone, when the caller read one: it decides the phase before any
-    alias is looked at."""
+    """Infer sealed/published/retained from the aliases; `tombstone_state`, the build's
+    own valid tombstone state when read, decides the phase before any alias."""
     if tombstone_state is not None:
         if tombstone_state not in RETIREMENT_PHASES:
             raise ValueError("invalid retirement state")

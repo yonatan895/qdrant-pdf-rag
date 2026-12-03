@@ -1,58 +1,7 @@
-"""Collection representation manifest.
+"""Collection representation manifest: the stored-vector contract and its gates.
 
-A stored collection is a contract: dense model + immutable revision,
-dimension, document-embedding recipe, sparse model/revision, extraction
-rules, and identity schema. Same-dimension-but-different-representation
-vectors must never silently mix — enforced at ingest preflight
-(`check_ingest_compatible`) and serving readiness (lifespan +
-`/healthz` via `serving_outcome`).
-
-Compatibility policy — two classes, one table
-(`compare_manifests` is the one rule; callers never open-code it):
-
-- RE-EMBED-REQUIRED: a change means the stored vectors are stale. The
-  gate rejects skips/serving until a deliberate migration re-embeds:
-  extraction rules, identity schema, embed mode/model/revision/dim,
-  contextual block (enabled, LLM id, prompt version, max chars),
-  sparse model/weights revision. Unknown schema versions count here —
-  an unreadable contract is a migration, never a pass.
-- RECORD-ONLY: a change never requires re-embedding. The manifest records
-  it for audit and evaluation attribution; a mismatch asks for
-  re-evaluation, never a re-ingest: dense query prefix (query-side only —
-  document chunks stay raw), endpoint URLs (routing, not weights — weight
-  changes ride the operator revision attestation).
-
-The query prefix is deliberately inside the manifest rather than the
-generation fingerprint: prefix drift desyncs queries from documents, which
-is an evaluation event, not a stored-vector event.
-
-Storage: one fixed-ID point in `<collection>__completions` (a Qdrant
-collection carries no metadata KV of its own). The completions collection
-rides the snapshot-clone, so publish staging inherits the live
-manifest and the inner run overwrites it with the newly converged one.
-Absent/unparseable manifest on a non-empty collection = legacy
-unversioned state — an explicit outcome (attest-and-migrate via
-`--reingest`), never a silent pass. An empty target needs no gate: the
-run opens its contract `pending` and commits it after the run verifies.
-
-Contract lifecycle: the manifest point carries an
-envelope-level `state` — `pending` is written BEFORE a migration deletes
-or re-embeds anything, `committed` only after the success-path residue
-proof shows no marker under an older contract remains. A pending contract
-is never skippable (`check_ingest_compatible`) and never servable
-(`serving_outcome`); a real run refuses `--limit`, so no partial walk can
-migrate it. Pre-state manifests read as committed.
-
-Skip paths share the contract structurally, not per document: the
-preflight proves run-level compatibility before any skip is evaluated, so
-a stale completion can never cause a skip under a drifted
-representation; `--reingest` (the deliberate migration step) bypasses
-ordinary skips and re-embeds the complete build. A retry of the same bound
-alias build can retain its strictly verified completed checkpoints. Marker
-`manifest_digest` values are audit for ordinary skips (the generation identity
-gate is the versioned fingerprint in `completion.py`); forced-build retries
-require an exact digest match. The digest also participates in the commit-time
-residue proof.
+`compare_manifests` is the one compatibility rule; the manifest lives as one fixed-ID
+point in `<collection>__completions` (docs/ingest.md section 9, #metadata-contract).
 """
 
 from __future__ import annotations
@@ -71,19 +20,13 @@ from mainframe_rag.ports import AsyncQdrantReader, QdrantPoints, QdrantReader
 
 MANIFEST_SCHEMA_VERSION = 1
 
-# Envelope-level contract state, outside the manifest model
-# so representation digests are unchanged by it. `pending` is written before
-# a migration mutates anything; only the success-path commit flips it.
+# Envelope state, kept outside the manifest model so it never changes the digest.
 STATE_PENDING = "pending"
 STATE_COMMITTED = "committed"
 
-# Identity schema carried by the manifest: destructive selectors, locks,
-# completions and the chunk key are keyed on the source revision. Older
-# manifests carry "doc_id".
+# Identity schema: selectors, locks and chunk keys key on source_rev (older manifests: "doc_id").
 IDENTITY_SCHEMA_SOURCE_REV = "source_rev"
 
-# Fixed point id per completions collection: exactly one manifest point can
-# exist, and reads need no filter (get-by-id, never a scan).
 _MANIFEST_KEY_PREFIX = "representation-manifest"
 
 
@@ -94,7 +37,6 @@ class RepresentationManifest(BaseModel):
     behind an endpoint ride the operator revision attestation."""
 
     schema_version: int = MANIFEST_SCHEMA_VERSION
-    # Re-embed-required: stored vectors are stale when any of these change.
     extraction_rules: str
     identity_schema: str = IDENTITY_SCHEMA_SOURCE_REV
     embed_mode: str
@@ -107,30 +49,21 @@ class RepresentationManifest(BaseModel):
     context_max_chars: int = 0
     sparse_model: str = ""
     sparse_weights_revision: str = ""
-    # Record-only: audit + evaluation attribution, never a re-embed trigger.
     dense_query_prefix: str = ""
 
     @field_validator("context_llm_model", mode="before")
     @classmethod
     def _blank_context_model_is_absent(cls, value: object) -> object:
-        """Blank and unset are the same contract value: the prod ingest Job renders `CONTEXT_LLM_MODEL` as an
-        empty string while the agent leaves it unset, so without this rule
-        every published generation would compare `reembed_required` on a
-        field both sides mean as "no contextual LLM". Normalizes on build
-        and on read, healing contracts already stored with ""."""
+        """Blank equals unset: the ingest Job renders CONTEXT_LLM_MODEL as "" while the
+        agent leaves it unset. Also heals contracts already stored with ""."""
         if isinstance(value, str) and not value.strip():
             return None
         return value
 
 
 def build_manifest(settings: Settings, rules_v: str) -> RepresentationManifest:
-    """Pure function of (settings, rules): identical inputs digest
-    identically on any machine, any mount, any PYTHONHASHSEED. `rules_v` is
-    a parameter (not read here) so tests pin digests without depending on
-    the tree's rule files; callers pass `extraction_rules_version()`. The
-    operator revision is stripped: whitespace-only attestation is empty
-    attestation (same rule as bearer-auth headers — never `Bearer None`,
-    never `" "` as an identity)."""
+    """Pure function of (settings, rules): identical inputs digest identically anywhere.
+    Callers pass `extraction_rules_version()` as `rules_v`."""
     try:
         dim = settings.require_dense_dim()
     except RuntimeError:
@@ -152,16 +85,12 @@ def build_manifest(settings: Settings, rules_v: str) -> RepresentationManifest:
 
 
 def manifest_digest(settings: Settings, rules_v: str) -> str:
-    """16-hex identity of the representation contract (same width idiom as
-    `rules_v`). Canonical JSON (sorted keys, compact separators) over the
-    fixed model field order — digest equality means contract equality."""
+    """16-hex digest of the wanted contract (same rule as `digest_of`)."""
     return digest_of(build_manifest(settings, rules_v))
 
 
 def digest_of(manifest: RepresentationManifest) -> str:
-    """Digest of a manifest value (stored or wanted) — one rule with
-    `manifest_digest`, so error attribution recomputes instead of
-    re-reading the store."""
+    """16-hex sha256 over the manifest's canonical JSON (sorted keys, compact)."""
     canonical = json.dumps(
         manifest.model_dump(mode="json"),
         sort_keys=True,
@@ -191,9 +120,7 @@ def write_manifest(
     *,
     state: str = STATE_COMMITTED,
 ) -> str:
-    """Upsert (idempotent overwrite) the manifest point; returns its digest
-    for the run log. No payload index needed — reads are get-by-id. The
-    state is envelope metadata: it never enters the digest."""
+    """Upsert the manifest point; returns its digest. The state never enters the digest."""
     manifest = build_manifest(settings, rules_v)
     digest = manifest_digest(settings, rules_v)
     try:
@@ -225,12 +152,8 @@ def write_manifest(
 
 
 def _record_from_payload(payload: dict) -> StoredManifest | None:
-    """One rule for parsing a stored manifest payload (sync + async readers,
-    re-key): the manifest model plus its envelope state. A payload without
-    a state reads as committed: manifests stored before the state field
-    existed were committed by construction. A non-string state is corrupt (None, the
-    legacy outcome); an unrecognized string is returned verbatim so callers
-    treat it as not-committed."""
+    """Parse a stored payload. A missing state reads as committed (pre-state manifests);
+    a non-string state or corrupt model is None (legacy); unknown states are not committed."""
     if payload.get("record_type") != _MANIFEST_KEY_PREFIX:
         return None
     manifest = payload.get("manifest")
@@ -248,10 +171,8 @@ def _record_from_payload(payload: dict) -> StoredManifest | None:
 def read_manifest_record(
     client: QdrantReader, completions_collection: str, *, validate_envelope: bool = False
 ) -> StoredManifest | None:
-    """Stored contract + state, or None when absent/legacy/unparseable.
-    Never raises on stored data: a corrupt manifest is a legacy outcome,
-    not a crash. Destructive repair opts into target/digest envelope validation;
-    ordinary legacy readers retain their existing decoding policy."""
+    """Stored contract + state, or None when absent/legacy/unparseable; never raises on
+    stored data. `validate_envelope` (repair) also checks the target and digest."""
     if not client.collection_exists(completions_collection):
         return None
     try:
@@ -276,8 +197,7 @@ def read_manifest_record(
 def read_manifest(
     client: QdrantReader, completions_collection: str
 ) -> RepresentationManifest | None:
-    """Model-only read, or None when absent/legacy/unparseable. Callers that
-    must distinguish pending from committed use `read_manifest_record`."""
+    """Model-only `read_manifest_record`; None when absent/legacy/unparseable."""
     record = read_manifest_record(client, completions_collection)
     return record.manifest if record is not None else None
 
@@ -285,19 +205,9 @@ def read_manifest(
 def begin_manifest(
     client: QdrantPoints, completions_collection: str, settings: Settings, rules_v: str
 ) -> tuple[str, str]:
-    """Open this run's contract handling; returns (digest, mode) with mode in
-    `already_current | committed | pending`.
-
-    A run that changes re-embed-required fields — or finds an absent or
-    unfinished contract — declares the wanted contract `pending` BEFORE any
-    document is deleted or re-embedded. Only the success path calls
-    `commit_manifest`, after the caller proved no marker under an older
-    contract remains, so an interrupted migration can never certify old
-    vectors as the new representation. Record-only drift commits
-    immediately: no stored vector is touched, so there is nothing to verify.
-    Idempotent: a steady-state rerun (or an interrupted rerun of the same
-    contract) stays zero-write semantically — a pending state is re-declared
-    pending, never upgraded to committed by a begin."""
+    """Open this run's contract; returns (digest, already_current|committed|pending).
+    Re-embed drift or an absent/unfinished contract is written `pending` BEFORE anything is
+    deleted or re-embedded; only `commit_manifest` commits it. Record-only drift commits now."""
     wanted = build_manifest(settings, rules_v)
     stored = read_manifest_record(client, completions_collection)
     if stored is not None and stored.state == STATE_COMMITTED:
@@ -315,19 +225,14 @@ def begin_manifest(
 def commit_manifest(
     client: QdrantPoints, completions_collection: str, settings: Settings, rules_v: str
 ) -> str:
-    """Flip this run's contract to committed (idempotent overwrite). The
-    caller has already verified every document and proved no older-contract
-    marker remains — this function checks nothing (the proof is a separate
-    rule, not a hidden precondition here)."""
+    """Flip this run's contract to committed. Checks nothing: the caller has already
+    proved that no marker under an older contract remains."""
     return write_manifest(
         client, completions_collection, settings, rules_v, state=STATE_COMMITTED
     )
 
 
-# Re-embed-required manifest fields: a change means the
-# stored vectors are stale — skips and serving stop until a deliberate
-# migration re-embeds. schema_version rides along: an unknown contract is
-# a migration, never a pass.
+# A change makes stored vectors stale; schema_version too (unknown contract = migration).
 REEMBED_FIELDS = (
     "schema_version",
     "extraction_rules",
@@ -344,9 +249,7 @@ REEMBED_FIELDS = (
     "sparse_weights_revision",
 )
 
-# Record-only manifest fields: audit + evaluation attribution, never a
-# re-embed trigger. dense_query_prefix drift asks for re-evaluation, and
-# endpoint URLs live outside the contract entirely (routing, not weights).
+# Audit and evaluation attribution only, never a re-embed trigger.
 RECORD_ONLY_FIELDS = ("dense_query_prefix",)
 
 COMPATIBLE = "compatible"
@@ -357,10 +260,7 @@ REEMBED_REQUIRED = "reembed_required"
 def compare_manifests(
     stored: RepresentationManifest, wanted: RepresentationManifest
 ) -> tuple[str, list[str]]:
-    """One rule for the compatibility policy: (outcome, changed_fields).
-    `stored=None` never reaches here — absent manifests are legacy/empty
-    outcomes decided by the caller (they need target emptiness, which
-    differs per sync/async side). Field order follows the model."""
+    """(outcome, changed_fields); absent manifests are decided by the caller."""
     reembed = [f for f in REEMBED_FIELDS if getattr(stored, f) != getattr(wanted, f)]
     if reembed:
         return REEMBED_REQUIRED, reembed
@@ -371,12 +271,8 @@ def compare_manifests(
 
 
 def require_attested_revision(settings: Settings) -> None:
-    """Operator attestation: vllm mode needs a non-blank
-    `EMBED_MODEL_REVISION` — a mutable gateway alias or a dimension is not
-    an immutable model identity, and the application must never infer
-    weights it cannot inspect. Hash mode is exempt (CI/dev only; the hash
-    recipe never changes, and mode drift is itself re-embed-required).
-    Config error, so it raises before any store contact."""
+    """Raise unless vllm mode has a non-blank EMBED_MODEL_REVISION: a gateway alias or a
+    dimension is not an immutable model identity. Hash mode (CI/dev only) is exempt."""
     if settings.embed_mode != "vllm":
         return
     if not settings.embed_model_revision.strip():
@@ -392,10 +288,8 @@ def require_attested_revision(settings: Settings) -> None:
 def reject_unversioned_target(
     client: QdrantReader, settings: Settings, completions_collection: str
 ) -> None:
-    """Refuse a target holding points but no representation contract. Every
-    build declares its contract `pending` before the first point is written
-    (`begin_manifest`), so points without one predate the manifest: that
-    data is unsupported and is never migrated, even under `--reingest`."""
+    """Raise when the target holds points but no contract: that data predates the
+    manifest and is never migrated, even under `--reingest`."""
     if read_manifest_record(client, completions_collection) is not None:
         return
     points, _ = client.scroll(settings.qdrant_collection, limit=1, with_payload=False)
@@ -413,21 +307,9 @@ def check_ingest_compatible(
     completions_collection: str,
     rules_v: str,
 ) -> tuple[str, list[str]]:
-    """Ingest preflight gate: prove the target's stored
-    representation accepts this run before any parse, delete, or upsert.
-    Returns (wanted_digest, record_drift_fields); record-only drift
-    proceeds (caller logs the re-evaluation note). Raises RuntimeError
-    with the stable remediation otherwise:
-    - unattested vllm revision → declare EMBED_MODEL_REVISION;
-    - unversioned target (points, no contract) → unsupported, build a new
-      collection (`reject_unversioned_target`, which callers also run
-      under `--reingest`);
-    - re-embed drift → `--reingest` to re-embed every doc.
-    Callers bypass the drift checks under `--reingest` (the one deliberate
-    migration step, same override idiom as the extraction-rules gate).
-    Fresh forced builds skip nothing; the publisher's same-build retry path separately proves exact
-    contract and target-bound document checkpoints before retaining work.
-    Never recreates a collection, never downgrades modes."""
+    """Ingest preflight before any parse, delete or upsert; returns (wanted_digest,
+    record_drift_fields). Raises RuntimeError on an unattested revision, an unversioned or
+    pending target, or re-embed drift; callers skip the drift checks under `--reingest`."""
     require_attested_revision(settings)
     wanted = build_manifest(settings, rules_v)
     digest = digest_of(wanted)
@@ -458,20 +340,9 @@ def check_ingest_compatible(
 def rekey_manifest(
     client: QdrantPoints, src_completions: str, dst_completions: str
 ) -> bool:
-    """Carry the manifest across a snapshot-clone (publish staging): the
-    fixed point id embeds the collection name, so a byte copy is unreadable
-    under the new name. Re-keys live's contract VERBATIM (same model, same
-    vector, same envelope state, only the id and envelope target change) —
-    never recomputes from current settings, or a drifted run would see its
-    own wanted contract and sail through its preflight; carrying the state
-    means a pending live cannot be laundered into a committed staging.
-    Returns False when the source carries no manifest (an unversioned live:
-    the inner preflight then refuses it explicitly).
-
-    The vector projection is explicit: `retrieve` defaults to
-    `with_vectors=False`, under which this would return False against every
-    real server (permissive fakes hide that). A source point without a vector is still refused — never fabricate
-    the destination contract from current settings."""
+    """Copy the source manifest point VERBATIM (model, vector, state) to dst's id; never
+    recompute from settings, or a drifted run would pass its own preflight. False when the
+    source has no manifest or vector (`retrieve` omits vectors unless asked)."""
     if not client.collection_exists(src_completions):
         return False
     points = client.retrieve(
@@ -511,13 +382,8 @@ def rekey_manifest(
 async def read_manifest_record_async(
     async_client: AsyncQdrantReader, completions_collection: str
 ) -> StoredManifest | None:
-    """Async mirror of `read_manifest_record` for the serving path (lifespan
-    + `/healthz`): stored contract + state, or None when
-    absent/legacy/unparseable. Never raises on stored content; transport
-    errors propagate so the caller can report `unknown` instead of guessing.
-    The existence check runs first, so a fresh install reads as absent, not
-    as an unreachable store. Sync test doubles resolve inline
-    through the shared shim (same discipline as the retrieval legs)."""
+    """Async `read_manifest_record` for serving. Never raises on stored content;
+    transport errors propagate so the caller reports `unknown`."""
     exists = await async_client.collection_exists(completions_collection)
     if not exists:
         return None
@@ -537,13 +403,9 @@ async def serving_outcome(
     completions_collection: str,
     rules_v: str,
 ) -> tuple[str, list[str]]:
-    """One rule for serving readiness (lifespan + `/healthz` share it):
-    (outcome, details). Outcomes: `compatible`, `record_only_drift`,
-    `reembed_required`, `legacy` (non-empty target, no contract),
-    `empty` (nothing stored yet), `pending` (an unfinished contract
-    migration, never servable), `unknown` (store unreadable
-    — a transient, never a pass and never a rejection). Attestation raises
-    like the ingest path (config error, before contact)."""
+    """Serving readiness (lifespan + `/healthz`): (outcome, details), outcome one of
+    compatible, record_only_drift, reembed_required, legacy, empty, pending, or unknown
+    (store unreadable: never a pass). Raises on a missing attestation, before contact."""
     require_attested_revision(settings)
     try:
         stored = await read_manifest_record_async(async_client, completions_collection)
@@ -564,12 +426,8 @@ async def resolve_serving_generation(
     settings: Settings,
     rules_v: str,
 ) -> tuple[str | None, str, list[str]]:
-    """Resolve the configured alias to its PHYSICAL generation and validate
-    that generation's contract: metadata is never read from
-    the alias-derived name, so a stale `<alias>__completions` cannot certify
-    another physical's vectors. Returns (physical, outcome, details) with
-    `serving_outcome`'s vocabulary; `empty` when no collection exists (fresh
-    install bootstrap). Read-only: resolution and validation never write."""
+    """Resolve the alias to its physical generation and validate that generation's own
+    contract, never the alias-derived name's. Returns (physical, outcome, details)."""
     from mainframe_rag.ingest.completion import completion_collection_for
     from mainframe_rag.ingest.qdrant_io import live_collection_from
 

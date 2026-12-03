@@ -1,9 +1,6 @@
 """Serving-generation gate: alias->physical resolution, contract validation,
-TTL binding, and refusal.
-
-Hermetic: scripted Qdrant doubles (`AliasQdrant`) and a fake clock; no
-network. The endpoint-level behavior lives in test_agent_api/test_webui,
-the real-server case in test_integration_sim.
+TTL binding, and refusal. Hermetic: scripted Qdrant doubles and a fake clock;
+endpoints live in test_agent_api/test_webui, the real server in test_integration_sim.
 """
 
 from __future__ import annotations
@@ -68,7 +65,6 @@ async def test_resolve_binds_physical_and_reads_its_own_metadata():
 
 @pytest.mark.anyio
 async def test_resolve_refuses_physical_drift_even_when_alias_metadata_is_compatible():
-    """The alias-derived collection cannot vouch for another physical."""
     s = _settings()
     alias, physical = s.qdrant_collection, f"{s.qdrant_collection}__gendrift"
     qd = AliasQdrant(
@@ -111,8 +107,6 @@ async def test_resolve_flat_legacy_empty_and_dangling():
 
 @pytest.mark.anyio
 async def test_async_manifest_read_missing_collection_is_absent_without_retrieve():
-    """A fresh install reads as absent (bootstrap `empty`), never as an
-    unreadable store — and never pays a metadata read for it."""
     s = _settings()
     qd = AliasQdrant()
     assert await read_manifest_record_async(qd, f"{s.qdrant_collection}__completions") is None
@@ -121,8 +115,6 @@ async def test_async_manifest_read_missing_collection_is_absent_without_retrieve
 
 @pytest.mark.anyio
 async def test_gate_caches_within_ttl_and_revalidates(monkeypatch):
-    """One validation serves many requests; a new resolution happens only
-    after the TTL or when explicitly requested (fresh=True)."""
     import mainframe_rag.agent.serving as serving_mod
 
     clock = {"t": 1000.0}
@@ -155,9 +147,7 @@ async def test_gate_caches_within_ttl_and_revalidates(monkeypatch):
 
 @pytest.mark.anyio
 async def test_gate_zero_ttl_validates_every_request_and_caches_refusals(monkeypatch):
-    """TTL=0 is the paranoid mode: every request revalidates. A refusal is a
-    generation too (negative caching is what TTL>0 caches), and `servable`
-    is False for every non-compatible outcome."""
+    """`servable` is False for every non-compatible outcome."""
     import mainframe_rag.agent.serving as serving_mod
 
     calls: list[int] = []
@@ -176,9 +166,8 @@ async def test_gate_zero_ttl_validates_every_request_and_caches_refusals(monkeyp
 
 
 def _faulting_gate(monkeypatch, *, ttl_s: float = 120.0):
-    """Gate plus probe bookkeeping for the failure-caching tests. The
-    resolution seam raises while `probe["state"]["faulty"]` and the clock is
-    frozen, so a probe count is the only witness of what the gate did."""
+    """The resolution seam raises while `probe["state"]["faulty"]`; the clock is frozen, so
+    the probe count is the only witness of what the gate did."""
     import mainframe_rag.agent.serving as serving_mod
 
     calls: list[int] = []
@@ -199,9 +188,6 @@ def _faulting_gate(monkeypatch, *, ttl_s: float = 120.0):
 
 @pytest.mark.anyio
 async def test_gate_caches_resolution_failure_for_the_ttl(monkeypatch):
-    """A failed resolution is recorded like a result: while it is fresh every
-    caller re-raises it without touching Qdrant again, so the fault costs one
-    probe per TTL window instead of one per request."""
     gate, s, probe = _faulting_gate(monkeypatch, ttl_s=60.0)
 
     raised: list[BaseException] = []
@@ -216,11 +202,8 @@ async def test_gate_caches_resolution_failure_for_the_ttl(monkeypatch):
 
 @pytest.mark.anyio
 async def test_gate_cached_failure_traceback_stays_bounded(monkeypatch):
-    """Re-raising the recorded failure must not grow its traceback: Python
-    appends the raising frames to an exception's `__traceback__` on every
-    raise, so a shared object would retain frames for every refusal in the
-    window (unbounded under sustained traffic within a long TTL). The class
-    and message callers see stay the same."""
+    """Python appends the raising frames to `__traceback__` on every raise, so re-raising one
+    shared exception would retain frames for every refusal in the TTL window."""
     gate, s, probe = _faulting_gate(monkeypatch, ttl_s=300.0)
 
     for _ in range(200):
@@ -234,8 +217,8 @@ async def test_gate_cached_failure_traceback_stays_bounded(monkeypatch):
 
 @pytest.mark.anyio
 async def test_gate_concurrent_misses_during_a_failure_probe_once(monkeypatch):
-    """The cached failure is read on the fast path before the lock, so callers
-    queued behind a single-flight probe never re-run the resolution."""
+    """The cached failure is read before the lock, so callers queued behind the
+    single-flight probe never re-run the resolution."""
     gate, s, probe = _faulting_gate(monkeypatch, ttl_s=120.0)
 
     outcomes = await asyncio.gather(
@@ -250,9 +233,6 @@ async def test_gate_concurrent_misses_during_a_failure_probe_once(monkeypatch):
 
 @pytest.mark.anyio
 async def test_gate_reprobes_after_ttl_and_recovers(monkeypatch):
-    """The failure expires under the same rule as a result: the first request
-    past the TTL probes again, and the success it gets is what later callers
-    are served — recovery needs no restart."""
     gate, s, probe = _faulting_gate(monkeypatch, ttl_s=30.0)
     with pytest.raises(RuntimeError):
         await gate.generation(object(), s, RULES)
@@ -270,8 +250,7 @@ async def test_gate_reprobes_after_ttl_and_recovers(monkeypatch):
 
 @pytest.mark.anyio
 async def test_gate_fresh_probe_bypasses_cached_failure(monkeypatch):
-    """`fresh=True` stays live and uncached during a fault; when it succeeds
-    the recorded failure is cleared for the requests that follow."""
+    """A successful fresh probe also clears the recorded failure."""
     gate, s, probe = _faulting_gate(monkeypatch, ttl_s=120.0)
     with pytest.raises(RuntimeError):
         await gate.generation(object(), s, RULES)
@@ -292,10 +271,7 @@ async def test_gate_fresh_probe_bypasses_cached_failure(monkeypatch):
 
 @pytest.mark.anyio
 async def test_gate_failed_fresh_probe_is_not_recorded_for_requests(monkeypatch):
-    """A failed `fresh=True` validation (readiness probe, startup gate) raises
-    to its own caller but is not recorded: one probe that meets a store blip
-    must not refuse every request for the TTL after the store is back. The
-    next request validates live and is served."""
+    """One readiness probe that meets a store blip must not refuse every request for the TTL."""
     gate, s, probe = _faulting_gate(monkeypatch, ttl_s=300.0)
     with pytest.raises(RuntimeError, match="alias lookup failed"):
         await gate.generation(object(), s, RULES, fresh=True)
@@ -308,8 +284,6 @@ async def test_gate_failed_fresh_probe_is_not_recorded_for_requests(monkeypatch)
 
 @pytest.mark.anyio
 async def test_gate_zero_ttl_does_not_cache_failures(monkeypatch):
-    """TTL=0 keeps its paranoid contract under a fault: nothing short-circuits,
-    so every request re-probes instead of re-raising a stale failure."""
     gate, s, probe = _faulting_gate(monkeypatch, ttl_s=0.0)
 
     for _ in range(3):
@@ -381,13 +355,11 @@ async def test_serving_requires_full_published_build_pair(damage, direct, schema
     if damage is None:
         assert (generation.outcome, generation.details) == ("compatible", ())
     elif damage in ("missing-record", "unbound-record"):
-        # No publication control, or one without build fields: an unbound
-        # (pre-build) generation.
         assert (generation.outcome, generation.details) == ("legacy", ("unbound_generation",))
     else:
         assert (generation.outcome, generation.details) == ("unknown", ("build_control",))
-    # Search mints exact-evidence references from this binding, so only a
-    # validated build pair may hand one out.
+    # Search mints exact-evidence references from this binding, so only a validated build
+    # pair may hand one out.
     if damage is None:
         assert generation.binding is not None
         assert (generation.binding.build_id, generation.binding.physical) == (build_id, physical)
@@ -435,9 +407,7 @@ async def test_publication_during_validation_preserves_resolved_reader(monkeypat
 
 @pytest.mark.anyio
 async def test_flat_unbound_collection_is_refused_as_legacy():
-    """The pre-publication layout (a physical collection under the configured
-    name, no alias, no build binding) is unsupported: even with a valid
-    manifest the gate refuses it as legacy and mints no references."""
+    """Even with a valid manifest the pre-publication layout mints no references."""
     from mainframe_rag.agent.serving import ServingGate
 
     s = _settings()
@@ -454,11 +424,8 @@ async def test_flat_unbound_collection_is_refused_as_legacy():
 
 
 def test_serving_read_surface_accepts_real_clients_and_rejects_writes(tmp_path):
-    """Serving holds only the read protocols. The checker used by qa:typecheck
-    accepts the real sync/async Qdrant clients (and the writer protocol)
-    wherever serving reads, and rejects a write through the agent's resources
-    or either reader. Read-only credentials stay the runtime boundary; this
-    pins the code-level one."""
+    """Read-only credentials stay the runtime boundary; this pins the code-level one that the
+    qa:typecheck checker enforces on real sync/async clients."""
     import subprocess
     import sys
 

@@ -1,36 +1,8 @@
-"""Alias publication for ingest generations.
-
-Readers must see a complete old or a complete new generation, never an
-uncommitted mix. With `INGEST_ALIAS_PUBLISH=true`, ingest converges a
-versioned staging collection — snapshot-cloned from live so the superseded
-generation stays complete behind the alias for rollback — and the
-`<collection>` alias swaps to it in one atomic call only after EVERY walked
-document verifies. The superseded physical is kept (plus a safety snapshot):
-rollback and GC are deliberate operator actions, never automatic.
-
-Completion markers are cloned too, and a marker certifies its own
-`target_collection`; the alias-steady-state path re-verifies read-only. A
-walked document is carried into a cloned staging without re-parse or
-re-embed only under the carry rule in `run_ingest`: an unforced build, a
-staging whose data still equals live's sealed content
-(`clone_matches_live_seal`), an exactly current committed contract, and a
-live marker `completion.carry_marker` accepts whose cloned points verify in
-the staging. It then gets its own staging-bound marker (`carried_from` =
-live). Anything else re-embeds; `--reingest` rebuilds everything. Live
-stays untouched until the verified swap.
-
-Staging names derive deterministically from (representation fingerprint,
-CLI source triple, corpus content): identical reruns resume the same
-recorded build, changed inputs address a new one, and a derived name equal
-to the live physical means "already published" (`resolve_publish_staging`
-owns suffixed and forced-repair allocation).
-
-Corpus deletions are NOT swept: stale-generation points survive until an
-operator removes them explicitly (`--retire-doc`; see docs/ingest.md).
-Publishing a `--limit` subset or an empty corpus is refused fail-closed by
-the caller. Contract: docs/ingest.md, "Completeness, publication and writer
-coordination".
-"""
+"""Alias publication for ingest generations: readers see a complete old or new
+generation, never a mix. Ingest builds a deterministically named staging cloned from
+live, and the alias swaps to it atomically only after every walked document verifies;
+the superseded physical is kept. Deletions are never swept (`--retire-doc`). Contract:
+docs/ingest.md, "Completeness, publication and writer coordination"."""
 
 from __future__ import annotations
 
@@ -82,10 +54,8 @@ from mainframe_rag.ports import QdrantPoints, QdrantReader
 
 
 def generation_fingerprint(settings: Settings, rules_v: str, cli_triple: str) -> str:
-    """16-hex identity of everything that changes stored vectors/payloads
-    for a fixed corpus: extraction rules + embed coordinates + CLI source
-    triple. Extensible by extension (equality is exact-match; unknown
-    segments simply address a fresh staging)."""
+    """16-hex identity of everything that changes stored points for a fixed corpus:
+    extraction rules, embed coordinates and the CLI source triple."""
     digest = hashlib.sha256()
     digest.update(representation_fingerprint(settings, rules_v).encode("utf-8"))
     digest.update(b"\0")
@@ -111,16 +81,13 @@ def staging_name_for(collection: str, gen_fp: str, corpus_fp: str) -> str:
 
 PUBLISH_STATE_VERSION = 2
 
-# Cap on suffixed staging candidates when the derived name collides with a
-# retained published generation (rollback-by-republish): collisions are rare
-# and deliberate, but allocation must still terminate fail-closed.
+# Suffix cap on collisions with a retained generation: allocation must terminate.
 _MAX_STAGING_SUFFIX_ATTEMPTS = 64
 
 
 def publish_state_path(progress: Path, alias: str) -> Path:
-    """Build-state sidecar beside the progress file: the unfinished staging
-    an interrupted run must resume. Same directory as the target lock so
-    one progress directory owns one publication."""
+    """Build-state sidecar beside the target lock, so one progress directory owns
+    one publication."""
     from mainframe_rag.ingest.completion import publish_lock_path
 
     lock_path = publish_lock_path(progress, alias)
@@ -140,11 +107,8 @@ def write_publish_state(
     previous: str | None = None,
     forced: bool = True,
 ) -> None:
-    """Record the in-flight build atomically (tmp + rename: a crash never
-    leaves a torn sidecar). Overwrites any superseded state with a log at
-    the call site. `forced` is sticky across attempts of one build: a build
-    any attempt ran with `--reingest` never carries; the default and an
-    absent field both read as forced (fail closed)."""
+    """Record the in-flight build atomically (tmp + rename). `forced` is sticky across
+    attempts of one build (a `--reingest` build never carries); absent reads as forced."""
     path = publish_state_path(progress, alias)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
@@ -176,7 +140,6 @@ def write_publish_state(
     tmp.replace(path)
 
 
-
 def _publish_state_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     """JSON objects must not hide conflicting fields through last-key-wins."""
     result: dict[str, Any] = {}
@@ -188,11 +151,8 @@ def _publish_state_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 def _validate_recorded_retirements(state: dict) -> None:
-    """Validate persisted authorization before converting revision lists to sets.
-
-    Older v1 records may omit either optional retirement field. When both
-    exist, the plan must express exactly the recorded request, never widen it.
-    """
+    """The recorded plan must express exactly the recorded request, never widen it;
+    v1 records may omit either field."""
     requests: dict[str, set[str | None]] | None = None
     if "retire_docs" in state:
         flags = state["retire_docs"]
@@ -241,8 +201,7 @@ def _validate_recorded_retirements(state: dict) -> None:
 
 
 def read_publish_state(progress: Path, alias: str) -> dict | None:
-    """Return the recorded build, None when absent. A present-but-corrupt
-    sidecar fails closed: unknown build state must never be guessed."""
+    """The recorded build, None when absent; a corrupt sidecar raises (never guess)."""
     path = publish_state_path(progress, alias)
     if not path.exists():
         return None
@@ -298,10 +257,8 @@ def commit_retired_inventory(
     inventory: dict[str, InventoryRecord],
     retire_plan: dict[str, dict[str, set[str] | bool]],
 ) -> int:
-    """Append a `retired` inventory record for every upserted/skipped record
-    the approved removal plan covers, so later runs recognize the deliberate
-    removal instead of demanding missing chunks. Returns the count.
-    """
+    """Append a `retired` record for each upserted/skipped record the plan covers, so
+    later runs do not demand its chunks. Returns the count."""
     from mainframe_rag.ingest.inventory import append_record
 
     count = 0
@@ -330,8 +287,7 @@ def commit_retired_inventory(
 
 
 def clear_publish_state(progress: Path, alias: str) -> bool:
-    """Forget the recorded build after a terminal outcome. Returns whether
-    a sidecar existed (callers log the cleanup)."""
+    """Remove the sidecar; returns whether one existed."""
     path = publish_state_path(progress, alias)
     if not path.exists():
         return False
@@ -343,7 +299,6 @@ _PUBLICATION_METADATA_PREFIX = "publication-metadata"
 
 
 def publication_metadata_point_id(completions_collection: str) -> str:
-    """Deterministic point ID for publication metadata in completions."""
     return str(
         uuid.uuid5(uuid.NAMESPACE_URL, f"{_PUBLICATION_METADATA_PREFIX}|{completions_collection}")
     )
@@ -360,13 +315,8 @@ def write_publication_metadata(
     logical_alias: str,
     source_catalog: dict,
 ) -> dict:
-    """Record publication fingerprints and the build binding on cutover, so
-    later ordinary runs recognize a successful repair generation as steady
-    state. Every receipt binds its build; unbound receipts are not written.
-    `source_catalog` is the summary of the entries already written to this
-    control collection; the seal captured here covers those entries. Returns
-    the captured content seal (unaliased from the upserted point payload)
-    for lock-held readback."""
+    """Write the receipt (fingerprints, build binding, source catalog and a freshly
+    captured content seal) to `completions_collection`. Returns the seal for readback."""
     from qdrant_client import models
 
     try:
@@ -387,8 +337,7 @@ def write_publication_metadata(
         receipt_id=publication_metadata_point_id(completions_collection),
         page_size=settings.ingest_scan_page_size,
     )
-    # Copy mutable dicts before handing them to client.upsert so an in-place
-    # transport/fake mutation can never alias the returned expected seal.
+    # Deep copies: a transport mutating the payload must not alias the returned seal.
     build_fields = {
         "build_schema": BUILD_SCHEMA,
         "build_id": canonical_build_id(build_id),
@@ -428,10 +377,8 @@ def verify_publication_receipt(
     expected_binding: BuildBinding | None = None,
     expected_catalog: dict | None = None,
 ) -> bool:
-    """Read back the persisted publication receipt under the publish lock and
-    verify it matches the seal, binding, and source catalog written by
-    `write_publication_metadata` without re-scanning all vectors. Returns
-    False when no receipt/seal is persisted; raises on any mismatch."""
+    """Check the stored receipt matches the expected seal, binding and catalog without
+    rescanning vectors. False when no sealed receipt exists; raises on mismatch."""
     payload = read_publication_record(client, completions_collection)
     if payload is None or "content_seal" not in payload:
         return False
@@ -478,12 +425,8 @@ def verify_publication_seal(
     *,
     page_size: int = DEFAULT_SEAL_PAGE_SIZE,
 ) -> bool:
-    """Compare retained content independently of surviving completions/inventory.
-
-    Schema-1 receipts (bound, unsealed) remain readable without acquiring this
-    capability. A future rollback consumer must require True, never backfill a
-    missing seal.
-    """
+    """Recompute the content seal and compare it with the receipt; False when unsealed
+    (schema 1), raises on mismatch. A rollback consumer must require True, never backfill."""
     payload = read_publication_record(client, completions_collection)
     if payload is None or "content_seal" not in payload:
         return False
@@ -502,12 +445,9 @@ def verify_publication_seal(
 def clone_matches_live_seal(
     client: QdrantReader, live: str, staging: str, *, page_size: int = DEFAULT_SEAL_PAGE_SIZE
 ) -> bool:
-    """Carry guard: True only when the staging data collection holds exactly
-    the points, payloads and vectors live's publication sealed (its data
-    digest recomputed under live's own build binding). False when live has
-    no content seal. Read-only; one full scan with vectors. A points API
-    clone reads vectors back bit-identical on the pinned server, so a fresh
-    clone of an untouched live passes."""
+    """Carry guard: True only when `staging` holds exactly the data live's receipt
+    sealed; False when live is unsealed. A points-API clone reads vectors back
+    bit-identical on the pinned Qdrant, so a fresh clone of an untouched live passes."""
     from mainframe_rag.ingest.seal import data_seal
 
     controls = completion_collection_for(live)
@@ -529,8 +469,7 @@ def verify_build_catalog(
     page_size: int = DEFAULT_CATALOG_PAGE_SIZE,
     control_records: list[Any] | None = None,
 ) -> bool:
-    """A schema-3 build's stored source catalog must equal its receipt's
-    summary. False for an older build, which has no catalog."""
+    """Check a schema-3 build's stored catalog against its receipt; False for older builds."""
     payload = read_publication_record(client, completions_collection)
     if payload is None or "source_catalog" not in payload:
         return False
@@ -567,13 +506,8 @@ def delete_publication_metadata(
     ancestor_completions: str | None = None,
     page_size: int = DEFAULT_CATALOG_PAGE_SIZE,
 ) -> None:
-    """Remove publication receipts from staging completions during preparation.
-
-    Removes the destination receipt id (if an earlier attempt left one), the
-    receipt inherited from `ancestor_completions`, and any other receipt
-    found in the collection, while leaving document completions and the
-    representation manifest untouched.
-    """
+    """Remove every publication receipt (own, inherited from `ancestor_completions`,
+    or other) from staging completions, leaving markers and the manifest."""
     from qdrant_client import models
 
     if not client.collection_exists(completions_collection):
@@ -610,8 +544,7 @@ def delete_publication_metadata(
 def _fresh_staging_candidate(
     client: QdrantReader, base: str, live: str | None, skip: frozenset[str] = frozenset()
 ) -> str:
-    """Allocate a suffixed staging name outside the live and skipped
-    generations; fails closed after _MAX_STAGING_SUFFIX_ATTEMPTS."""
+    """Suffixed staging name outside live and `skip`; raises after the attempt cap."""
     for attempt in range(1, _MAX_STAGING_SUFFIX_ATTEMPTS + 1):
         candidate = f"{base}_{attempt}"
         if (candidate != live and candidate not in skip
@@ -636,33 +569,9 @@ def resolve_publish_staging(
     has_retirements: bool = False,
     state: dict | None,
 ) -> tuple[str, bool]:
-    """Select the staging collection for this build.
-
-    Returns (staging, resumed). Same inputs always address the same build,
-    so an interrupted run resumes its unfinished staging — including a
-    suffixed allocation from the rollback-by-republish or repair path —
-    instead of allocating another suffix. A committed retained generation is
-    never taken as workspace without a record binding it to these inputs; a
-    foreign record (no fingerprint match) fails closed — only the operator
-    may clear it.
-
-    Deliberately no manifest-state check on the resume path: staging is
-    cloned from live, so an interrupted clone carries a COMMITTED manifest
-    indistinguishable from a finished build — manifest state cannot tell
-    them apart, and checking it would strand every post-clone crash retry
-    on a fresh suffix. Resume safety comes from fingerprint binding (the
-    record pins the exact intended inputs), converge re-verification of
-    every document before any swap, and never building into the serving
-    generation (a record naming live finalizes through the read-only
-    steady-state path).
-
-    A forced rebuild of the serving generation must not mutate it in place:
-    `--reingest` on a derived name equal to live allocates a distinct,
-    sidecar-recorded repair generation; the caller clones live into it and
-    swaps only after full verification, so readers keep a complete old
-    generation until the atomic cutover. A plain rerun with the same inputs
-    remains the read-only steady-state re-verify.
-    """
+    """Select (staging, resumed): same inputs resume the same recorded build; a record
+    for other inputs or an unrecorded unfinished staging raises. `--reingest` on live
+    allocates a separate repair generation, so live is never built into."""
     base = staging_name_for(settings.qdrant_collection, gen_fp, corpus_fp)
     matched = (
         state
@@ -687,16 +596,14 @@ def resolve_publish_staging(
                 "explicitly to abandon it, then rerun."
             )
         if recorded == live:
-            # The recorded build already serves: a crash between the swap
-            # and the sidecar cleanup. Returned as-is so the caller takes
-            # the read-only steady-state path — never a build into live.
+            # Crash between swap and sidecar cleanup: the caller takes the read-only
+            # steady-state path, never a build into live.
             return recorded, True
         if client.collection_exists(recorded):
+            # No manifest check: a clone carries live's COMMITTED manifest, so it cannot tell
+            # a crashed clone from a finished build; converge re-verifies every document.
             return recorded, True
-        # The recorded build was cleaned up outside the lock: rebuild at
-        # the recorded name so the sidecar stays accurate (rebuilding at
-        # the derived name would strand it and read as an unrecorded
-        # build on the next retry).
+        # Removed outside the lock: rebuild at the recorded name so the sidecar stays accurate.
         return recorded, False
     if live is not None:
         live_completions = completion_collection_for(live)
@@ -712,9 +619,7 @@ def resolve_publish_staging(
         from mainframe_rag.ingest.retirement import holds_tombstone
 
         if holds_tombstone(client, completion_collection_for(base)):
-            # The retained control collection of a retired build: the name
-            # stays reserved and the control is never "an unfinished build to
-            # remove", whatever its manifest reads.
+            # A retired build's control: its name stays reserved, whatever its manifest reads.
             return _fresh_staging_candidate(client, base, live), False
         staging_settings = settings.model_copy(update={"qdrant_collection": base})
         from mainframe_rag.ingest.representation import STATE_COMMITTED, read_manifest_record
@@ -733,31 +638,14 @@ def resolve_publish_staging(
 def ensure_staging(
     client: QdrantPoints, settings: Settings, staging_settings: Settings, live: str | None
 ) -> str:
-    """Prepare staging; returns sealed | reused | repaired | cloned | fresh.
-
-    Reuse is safe by construction: the converge pipeline re-verifies every
-    document, so partial or older staging states heal instead of
-    publishing. Cloning carries live's points AND completion markers;
-    markers certify their own target, so an inherited marker never
-    certifies a skip: a walked document re-embeds or, under the carry rule,
-    gets its own staging-bound marker after its cloned points verify.
-
-    Reuse also verifies the metadata half of preparation: a crash between
-    the data clone and the completions clone/re-key leaves a staging data
-    collection whose manifest is unreadable under the staging id. Existence
-    alone is not completed preparation — when live carries a contract, the
-    completions collection is re-copied (count-verified) from live and the
-    manifest re-keyed verbatim. An unversioned live (no
-    completions collection or no manifest point) transfers nothing: the inner
-    preflight refuses it as unsupported, never a repair. Live data and
-    metadata are never modified.
-    """
+    """Prepare staging; returns sealed | reused | repaired | cloned | fresh. Reuse is safe
+    because converge re-verifies every document; a staging missing its manifest is
+    re-copied from live. Live is never modified."""
     from mainframe_rag.ingest.qdrant_io import clone_collection
     from mainframe_rag.ingest.representation import read_manifest
 
     staging = staging_settings.qdrant_collection
-    # A verified build is immutable even if preparation is called directly.
-    # Its caller revalidates coverage/placement instead of repairing metadata.
+    # A sealed build is immutable: never repaired here.
     if read_build_binding(client, completion_collection_for(staging)) is not None:
         return "sealed"
     if client.collection_exists(staging):
@@ -778,21 +666,8 @@ def ensure_staging(
 def _transfer_staging_metadata(
     client: QdrantPoints, settings: Settings, staging_settings: Settings, live: str
 ) -> None:
-    """Clone live's completions into staging (when not already copied) and
-    re-key the manifest verbatim; verify, never assume.
-
-    When live carries a readable manifest, the staging manifest must be
-    readable and identical afterward — model AND envelope state (a pending
-    live must not be laundered into a committed staging via the copy).
-    Otherwise preparation is incomplete and the inner preflight would
-    misread inherited state as unversioned (or, worse, a publish would verify
-    against the wrong contract). An existing but unreadable staging
-    completions collection is a partial copy or a pre-re-key clone: it is
-    discarded and re-copied from live, so the transferred metadata is
-    count-verified instead of trusted. Raises with explicit remediation
-    when the transfer still cannot complete; live data and metadata are
-    never modified.
-    """
+    """Copy live's completions into staging and re-key the manifest verbatim, then verify
+    it equals live's (a pending live must not become a committed staging); raises otherwise."""
     from mainframe_rag.ingest.qdrant_io import clone_collection
     from mainframe_rag.ingest.representation import read_manifest_record, rekey_manifest
 
@@ -802,12 +677,8 @@ def _transfer_staging_metadata(
     if live_record is None:
         return  # unversioned live: refused by the inner preflight, never repaired here
     if client.collection_exists(staging_completions):
-        # Staging-only cleanup: live is the source and is never touched, and
-        # the inner run re-creates any marker it needs. A control collection
-        # that holds its own publication receipt or a retirement tombstone is
-        # a published or retired build's record, never staging workspace:
-        # judged by those two point ids, so a partial clone's inherited
-        # ancestor receipt still takes the repair path.
+        # A control holding its own receipt or a tombstone is a published/retired build,
+        # never workspace; a partial clone's inherited ancestor receipt still gets repaired.
         from mainframe_rag.ingest.retirement import holds_tombstone
 
         own_receipt = client.retrieve(
@@ -851,15 +722,9 @@ def verify_searchable_coverage(
     pending_removals: frozenset[str] = frozenset(),
     snapshot: VerificationSnapshot | None = None,
 ) -> list[str]:
-    """One read-only coverage rule: every walked document verifies and every
-    searchable point is attributable to a verified walked generation. Empty
-    means attributable. Shared by the alias-swap gate (`verify_all_complete`)
-    and the migration commit (`_commit_migration_representation`): a
-    contract may only be declared over vectors attributable to this walk.
-    `pending_removals` are points under a lock-validated `--retire-doc` plan
-    that applies before the swap audit, so the commit does not block on data
-    whose removal is already approved and enforced downstream. Never
-    deletes."""
+    """Read-only coverage rule shared by the swap gate and the migration commit: every
+    walked document verifies and every searchable point is attributable to it. Points
+    under `pending_removals` (a lock-validated retire plan) are excused. Never deletes."""
     snap = snapshot if snapshot is not None else prefetch_verification_state(client, settings)
     problems: list[str] = []
     for path_str, sha in walked:
@@ -912,11 +777,8 @@ def verify_all_complete(
     *,
     snapshot: VerificationSnapshot | None = None,
 ) -> list[str]:
-    """Paths that must block publication: missing/stale inventory, an
-    unverified staging generation, a contract that is not committed (a
-    pending migration must never be swapped into service), or searchable
-    points no walked document accounts for. Empty means publishable.
-    Read-only: problems refuse the cutover, never delete."""
+    """Problems blocking publication: stale inventory, unverified documents, an
+    uncommitted or drifted contract, or unattributable points. Empty means publishable."""
     from mainframe_rag.ingest.representation import (
         COMPATIBLE,
         RECORD_ONLY_DRIFT,
@@ -962,16 +824,9 @@ def verify_staging_distribution(
     client: QdrantReader,
     staging_settings: Settings,
 ) -> list[str]:
-    """Strict configured-distribution gate for publication cutover.
-
-    The candidate corpus collection and its paired control collection must
-    both carry the explicitly selected policy verbatim. Unlike the lenient
-    ingest compatibility check (which treats unreadable live values as
-    unknown, not mismatches), an unreadable, missing, or mismatched value
-    here refuses cutover: publication must never certify an unknown
-    topology. Read-only: problems refuse the swap, never recreate or
-    downgrade. Empty when no explicit policy is selected (dev path).
-    """
+    """Strict distribution gate for cutover: staging and its control must carry the
+    selected policy verbatim; unlike the lenient ingest check, unreadable or missing
+    values refuse. Read-only; empty when no policy is selected (dev)."""
     policy = staging_settings.collection_distribution_kwargs()
     if not policy:
         return []
@@ -1035,17 +890,13 @@ def verify_staging_distribution(
 
 
 def _cluster_info_of(client: QdrantReader, collection: str):
-    """Eagerly-bound collection_cluster_info fetch for observe_collection
-    (avoids loop-variable closures when observing several endpoints)."""
+    """Bound via partial: avoids loop-variable closures over several endpoints."""
     return client.collection_cluster_info(collection)
 
 
 def _placement_peer_view(endpoint: str, client: QdrantReader) -> PeerClusterView:
-    """One direct peer endpoint's own control-plane view for the in-process
-    gate (mirrors the verify_placement CLI reader: an unreadable view is an
-    explicit error, never a missing member). A standalone server reports no
-    peer id or membership (`{"status":"disabled"}`); that shape is carried
-    verbatim so the single-node profile can judge it on its own terms."""
+    """One peer's own control-plane view; unreadable is an explicit error, and a
+    standalone server's `{"status":"disabled"}` is carried verbatim for the 1/1/1 profile."""
     try:
         status = client.cluster_status()
     except Exception as exc:  # noqa: BLE001 - reported as unreadable membership
@@ -1065,28 +916,9 @@ def verify_staging_placement(
     clients_by_endpoint: Mapping[str, QdrantReader],
     staging_settings: Settings,
 ) -> list[str]:
-    """In-process ACTIVE-copy gate for publication cutover.
-
-    Reuses the placement evaluation owner over per-endpoint observations:
-    every required shard of the staging corpus AND its paired control
-    collection needs RF ACTIVE copies on distinct peers, and the endpoints
-    must form one healthy cluster. Degraded, recovering, unverifiable and
-    unservable all refuse cutover while the old generation keeps serving;
-    only a healthy verdict passes. Read-only: problems refuse the swap,
-    never recreate or downgrade. Empty when no explicit policy is selected
-    (dev path).
-
-    `clients_by_endpoint` maps each direct peer endpoint to a client bound
-    to it. The entry URL must never appear here as a peer identity: a
-    load-balanced Service alternating backends would masquerade as distinct
-    copies, and duplicate peer identities refuse. An empty mapping refuses
-    for any explicit policy — zero observations never certify, not even
-    1/1/1 (the single-node caller supplies its one endpoint explicitly).
-    The explicit 1/1/1 profile judges its single ACTIVE copy from collection
-    info alone: a standalone server reports no cluster peer id, so no
-    membership binding is possible there — the same trust as every other
-    single-endpoint read in the pipeline.
-    """
+    """ACTIVE-copy gate for cutover: every shard of staging and its control needs RF
+    ACTIVE copies on distinct peers of one healthy cluster; read-only, [] without a policy.
+    Keys are direct peer endpoints, never the load-balanced entry URL (fake distinct copies)."""
     policy = staging_settings.collection_distribution_kwargs()
     if not policy:
         return []
@@ -1159,10 +991,8 @@ def verify_staging_placement(
 def _verify_single_node_placement(
     endpoint: str, client: QdrantReader, staging_settings: Settings
 ) -> list[str]:
-    """Judge the explicit 1/1/1 profile through its one endpoint: the single
-    copy of every required shard must be ACTIVE with no transfers. The peer
-    id comes from the collection observation itself — standalone servers
-    report no cluster-level identity."""
+    """Explicit 1/1/1: the single copy must be ACTIVE; the peer id comes from collection
+    info because a standalone server reports no cluster identity."""
     staging = staging_settings.qdrant_collection
     expected = PlacementPolicy(1, 1, 1)
     collections = (staging, completion_collection_name(staging_settings))
@@ -1214,7 +1044,6 @@ def _is_point_retired(
     retired: frozenset[str],
     retire_plan: dict[str, dict[str, set[str] | bool]] | None,
 ) -> bool:
-    """Whether a point is covered by an approved retirement plan."""
     if not doc_id or doc_id not in retired:
         return False
     if not retire_plan or doc_id not in retire_plan:
@@ -1236,13 +1065,6 @@ def _retired_still_present(
     *,
     remaining_override: set[str | None] | None = None,
 ) -> str:
-    """Name the exact gap when an approved removal did not fully land: every
-    refusal names the operator path through, never a dead end. Named
-    revision(s) remaining outside the walked corpus mean staging changed
-    after planning (or the plan covered only part of the document) — rerun
-    to re-plan, or retire the whole document. Remaining revision-less
-    points are unsupported pre-revision data.
-    """
     from mainframe_rag.ingest.qdrant_io import stored_doc_revisions
 
     remaining = (
@@ -1277,16 +1099,9 @@ def audit_unmarked_residue(
     pending_removals: frozenset[str] = frozenset(),
     snapshot: VerificationSnapshot | None = None,
 ) -> list[str]:
-    """Read-only coverage audit: every searchable point in the
-    candidate generation must be attributable to the walked corpus. A point
-    counts as covered only when its (doc_id, source_rev) has a verified walked
-    inventory record; a point without a source revision is never covered.
-    `pending_removals` are doc_ids under a lock-validated
-    removal plan applied before the swap audit; their points are excused here
-    and enforced gone by the retired check once the plan is applied. Anything
-    else (including points for explicitly retired documents, which must already
-    be gone) is a problem, never a deletion: absence from a partial walk is not
-    a removal instruction."""
+    """Read-only audit: every searchable point must match a verified walked (doc_id,
+    source_rev); `pending_removals` are excused. Anything else is a problem, never a
+    deletion: absence from a partial walk is not a removal instruction."""
     from mainframe_rag.ingest.qdrant_io import scroll_all_points
 
     staging = staging_settings.qdrant_collection
@@ -1371,8 +1186,7 @@ def audit_unmarked_residue(
 
 
 def _parse_retire_flags(flags: tuple[str, ...]) -> dict[str, set[str | None]]:
-    """--retire-doc flags (repeatable `DOCID` or `DOCID@SOURCEREV`) by doc_id;
-    None in a set means the whole document. Malformed flags fail closed."""
+    """--retire-doc flags by doc_id; None means the whole document. Malformed flags raise."""
     requested: dict[str, set[str | None]] = {}
     for flag in flags:
         doc_id, sep, rev = flag.partition("@")
@@ -1398,15 +1212,9 @@ def plan_approved_removals(
     inventory: dict[str, InventoryRecord],
     catalog_approved: dict[str, set[str]] | None = None,
 ) -> tuple[dict[str, dict[str, set[str] | bool]], frozenset[str]]:
-    """Validate --retire-doc flags against the last approved inventory.
-    Returns (delete plan, retired doc_ids). Malformed flags, unknown
-    documents, and unapproved revisions fail closed before any mutation —
-    a missing file is never itself a removal instruction.
-
-    `catalog_approved` is set only under the explicit operator flag
-    `--authorize-from-catalog`: the revisions `catalog_retirement_approvals`
-    proved published and committed in the live build. Without it the
-    inventory is the only authority."""
+    """Validate --retire-doc flags against the inventory (plus `catalog_approved`, set only
+    under `--authorize-from-catalog`). Returns (delete plan, retired doc_ids); anything
+    unapproved raises before any mutation."""
     requested = _parse_retire_flags(flags)
     approved = _inventory_approvals(inventory)
     for doc_id, revs in (catalog_approved or {}).items():
@@ -1416,8 +1224,7 @@ def plan_approved_removals(
 
 
 class CatalogRetirementRefused(RuntimeError):
-    """A `--authorize-from-catalog` refusal: a stable `code` and a fixed
-    message carrying ids only (doc id, source revision)."""
+    """A `--authorize-from-catalog` refusal: stable `code`, fixed message with ids only."""
 
     def __init__(self, code: str, message: str) -> None:
         self.code = code
@@ -1435,13 +1242,9 @@ def catalog_retirement_approvals(
     flags: tuple[str, ...],
     inventory: dict[str, InventoryRecord],
 ) -> dict[str, set[str]]:
-    """Revisions `--authorize-from-catalog` may approve for retirement: only
-    those the local inventory does not already approve. Each must be listed
-    by the live build's sealed source catalog (the stored entries are
-    verified against the publication receipt first) AND be committed in the
-    live generation (a completion marker whose points verify there).
-    Read-only; called under the target lock, like the inventory planning it
-    extends. Refuses with a stable code otherwise."""
+    """Revisions `--authorize-from-catalog` adds beyond the inventory: each must be in the
+    live build's verified source catalog and committed in live. Read-only, under the
+    target lock; raises CatalogRetirementRefused."""
     requested = _parse_retire_flags(flags)
     have = _inventory_approvals(inventory)
     controls = completion_collection_name(live_settings)
@@ -1489,9 +1292,8 @@ def apply_approved_removals(
     staging_settings: Settings,
     plan: dict[str, dict[str, set[str] | bool]],
 ) -> dict[str, int]:
-    """Delete explicitly approved retirements from staging. Named revisions
-    go through server-side revision-filtered deletes plus their marker
-    invalidation. Returns {doc_id: deleted revision count} for the run log."""
+    """Delete approved revisions (markers and points) from staging; returns
+    {doc_id: revision count} for the run log."""
     from mainframe_rag.ingest.qdrant_io import delete_by_revision
 
     removed: dict[str, int] = {}

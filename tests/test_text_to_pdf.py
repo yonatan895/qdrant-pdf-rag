@@ -1,9 +1,7 @@
 """Text-to-PDF converter: plain-text sources through the unchanged ingest.
 
-Every input here is original text written for these tests (no IBM source).
-The round trips run the worker's own steps (run_ingest: parse_pdf,
-_extract_page_texts, strip_chrome, make_chunks) on the converter's output
-and format citations with retrieve.query.format_citation.
+Every input is original text written for these tests (no IBM source); round trips run
+the ingest worker's own steps (run_ingest.py) on the converter's output.
 """
 
 from __future__ import annotations
@@ -26,7 +24,6 @@ STEM = "SITE-MACLIB-TEST-20261117"
 
 
 def macro(name: str, body_lines: int = 0) -> str:
-    """An original assembler macro with a unique marker comment."""
     lines = [
         "         MACRO",
         f"&LABEL   {name:<6} &AREA,&LEN=80,&OPT=NONE",
@@ -76,7 +73,6 @@ def standard_members() -> dict[str, str]:
 
 
 def ingest(path: Path, corpus_root: Path | None = None):
-    """The ingest worker's parse and chunk steps (run_ingest.py)."""
     parsed = parse_pdf(path, corpus_root=corpus_root)
     doc = pymupdf.open(path)
     try:
@@ -151,10 +147,8 @@ def test_library_columns_survive_in_chunk_text(library):
 
 
 def test_blank_records_stay_paragraph_breaks(tmp_path):
-    """A blank record renders as one space, so it stays a paragraph break
-    (prose-like members split at paragraphs, not mid-line). Today's
-    make_chunks strips each paragraph, so the line after a blank record loses
-    its leading blanks: the documented exception to column preservation."""
+    """make_chunks strips each paragraph, so the line after a blank record loses its leading
+    blanks: the documented exception to column preservation."""
     text = "         MACRO\n         LA    1,0\n\n         LA    2,0\n         MEND\n"
     result = convert_library(tmp_path, {"ZZB": text})
     _, chunks = ingest(result.path)
@@ -379,8 +373,6 @@ def test_corpus_root_layout_is_checked(tmp_path):
 
 
 def test_self_check_refuses_output_ingest_would_misread(tmp_path, monkeypatch):
-    """A plan whose rendering ingest reads differently never reaches the
-    output folder (here: a forged outline title)."""
     src = write_library(tmp_path, {"ZZA": macro("ZZA")})
     plan = t2p.plan_library(src, STEM, TITLE)
     real_render = t2p.render
@@ -560,11 +552,8 @@ def word_style_pdf(path: Path) -> None:
 
 
 def test_word_style_pdf_headings_and_citations(tmp_path):
-    """Today's outline rules on a Word export (pinned, see the operator
-    section): a page belongs to the bookmarks that start on it, so text
-    continued from the previous page is filed under the next heading, a
-    parent's intro on its child's page folds into the child, and a repeated
-    child title ("Examples") does not split its page."""
+    """Pins today's outline rules: a page belongs to the bookmarks that start on it, a parent's
+    intro folds into its child, and a repeated child title does not split its page."""
     path = tmp_path / "corpus" / "site" / "docs" / "2026" / "OPS-HANDBOOK-2026.pdf"
     path.parent.mkdir(parents=True)
     word_style_pdf(path)
@@ -592,9 +581,8 @@ def test_word_style_pdf_headings_and_citations(tmp_path):
 
 
 def test_long_member_page_split_keeps_columns(tmp_path, monkeypatch):
-    """A member longer than a page is split before a column-1 line where one
-    is near the limit, so no continuation page starts with an indented
-    statement whose blanks ingest would strip."""
+    """Splits before a column-1 line, so no page starts with an indented statement whose
+    blanks ingest would strip."""
     monkeypatch.setattr(t2p, "MAX_LINES_PER_PAGE", 50)
     monkeypatch.setattr(t2p, "SPLIT_SEARCH_LINES", 20)
     lines = [f"         LA    1,{i}" if i % 45 else f"* SECTION {i}" for i in range(120)]
@@ -639,7 +627,6 @@ def test_markdown_indented_code_is_verbatim(tmp_path):
             "    //DD1     DD *\n\nAfter.\n")
     result = convert_guide(tmp_path, text, "HOUSE-AI-DRAFT-IND")
     _, chunks = ingest(result.path)
-    # Line by line, columns kept, the 4-space Markdown indent removed.
     assert chunks[0].text == "Jobs\n\nRun this:\n\n//STEP1   EXEC PGM=X\n//DD1     DD *\n\nAfter."
 
 

@@ -1,11 +1,8 @@
 """Corpus planning scan: confinement and readability around `walk_pdfs`.
 
-`walk_pdfs` (a rules-version module) is the corpus definition, but it follows
-file symlinks wherever they point and its `rglob` swallows unreadable
-directories. Publication certifies the WHOLE corpus, so the planner (not the
-walker) must refuse both before any byte is parsed. Messages carry
-corpus-relative paths and fixed text only: never absolute paths, exception
-text or manual content."""
+`walk_pdfs` (a rules-version module) follows file symlinks anywhere and its `rglob` hides
+unreadable directories; publication certifies the whole corpus, so the planner refuses both
+before any parse. Messages carry corpus-relative paths and fixed text only."""
 
 from __future__ import annotations
 
@@ -54,8 +51,7 @@ class UnreadableSubtreeError(CorpusScanError):
 
 
 class WalkedFileMovedError(CorpusScanError):
-    """Parse-time re-check failed: the walked path now resolves outside the
-    corpus root (a link swapped in after the scan). Fixed text only."""
+    """Parse-time re-check: the walked path now resolves outside the corpus root."""
 
     code = "walked_file_outside_root"
 
@@ -64,8 +60,7 @@ class WalkedFileMovedError(CorpusScanError):
 
 
 class WalkedFileChangedError(CorpusScanError):
-    """Parse-time re-check failed: the file's bytes differ from the walk-time
-    digest. Fixed text only."""
+    """Parse-time re-check: the file's bytes differ from the walk-time digest."""
 
     code = "walked_file_changed"
 
@@ -74,9 +69,7 @@ class WalkedFileChangedError(CorpusScanError):
 
 
 class ParseScratchError(RuntimeError):
-    """The private verified copy could not be written (scratch full, I/O
-    error on the scratch side). Fixed text only: no errno string, path or
-    manual text."""
+    """The private verified copy could not be written; fixed text, no errno or path."""
 
     code = "parse_scratch_failed"
 
@@ -91,14 +84,9 @@ def require_inside_root(path: Path, corpus_root: str | None) -> None:
 
 
 def private_verified_copy(path: Path, corpus_root: str, walk_sha: str, tmp_dir: str) -> tuple[Path, Path]:
-    """Copy the walked file ONCE into a private directory, hashing the same
-    bytes while copying, and refuse unless they equal the walk digest.
-    Returns (lexical private path, private root). The bytes sit at the
-    resolved target's path relative to the resolved root; when the walked
-    path is an in-root symlink, a symlink at the lexical relative path points
-    to that copy. The parser therefore sees the same layout, stem and
-    vendor-marker path as it did on the live path (labels and identity are
-    unchanged) but reads only the verified bytes."""
+    """Copy the walked file once into a private root, hashing the copied bytes; raises
+    WalkedFileChangedError unless they equal `walk_sha`. Returns (lexical path, private root),
+    with in-root symlinks recreated so the parser sees the same stem, layout and identity."""
     root = Path(corpus_root)
     try:
         resolved_rel = path.resolve().relative_to(root.resolve())
@@ -111,8 +99,7 @@ def private_verified_copy(path: Path, corpus_root: str, walk_sha: str, tmp_dir: 
     private_root = Path(tmp_dir) / "root"
     target = private_root / resolved_rel
     digest = hashlib.sha256()
-    # Only the scratch side (mkdir/open/write) becomes ParseScratchError; a
-    # source read error keeps its own type (e.g. PermissionError).
+    # Only scratch-side errors become ParseScratchError; source read errors keep their type.
     with open(path, "rb") as src:
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -144,7 +131,7 @@ def private_verified_copy(path: Path, corpus_root: str, walk_sha: str, tmp_dir: 
 @dataclass(frozen=True)
 class CorpusScan:
     entries: list[tuple[str, str]]  # (path, sha256) of readable PDFs
-    unreadable: list[str]  # paths that could not be read (per-file error records)
+    unreadable: list[str]
 
 
 def _rel(path: Path | str, root: Path) -> str:
@@ -155,9 +142,7 @@ def _rel(path: Path | str, root: Path) -> str:
 
 
 def _traversal_problems(root: Path) -> list[str]:
-    """Directories that cannot be listed, and PDF names that cannot be
-    stat'ed (a directory without search permission), found by our own
-    traversal because `rglob` hides both."""
+    """Unlistable directories and un-stat-able PDF names, both of which `rglob` hides."""
     bad: list[str] = []
 
     def onerror(exc: OSError) -> None:
@@ -170,7 +155,6 @@ def _traversal_problems(root: Path) -> list[str]:
             if name.startswith(".") or name in _IGNORED_DIRS:
                 continue
             if (here / name).is_symlink():
-                # Policy: a symlinked directory is never traversed.
                 log.info(
                     json.dumps(
                         {"action": "symlinked_dir_skipped", "path": _rel(here / name, root)}
@@ -187,14 +171,13 @@ def _traversal_problems(root: Path) -> list[str]:
             except PermissionError:
                 bad.append(_rel(here / name, root))
             except OSError:
-                pass  # dangling link etc.: not a file, as the walker already treats it
+                pass  # dangling link: not a file to the walker either
     return sorted(set(bad))
 
 
 def confined_pdfs(src: Path) -> list[Path]:
-    """`walk_pdfs(src)` minus nothing: either every walked PDF resolves
-    inside the corpus root and the tree is fully traversable, or a typed
-    `CorpusScanError` is raised."""
+    """`walk_pdfs(src)` unchanged when every PDF resolves inside the root and the tree is
+    fully traversable; otherwise raises a typed `CorpusScanError`."""
     bad_tree = _traversal_problems(src)
     if bad_tree:
         raise UnreadableSubtreeError(bad_tree)

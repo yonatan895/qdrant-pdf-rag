@@ -28,10 +28,8 @@ def test_outline_maps_sections(synthetic_pdf):
     parsed = parse_pdf(synthetic_pdf)
     sections = outline_sections(parsed)
     paths = [s.heading_path for s in sections]
-    # Front matter (Contents, Figures on early pages) is skipped.
     assert not any(p.startswith("Contents") for p in paths)
     assert any("Chapter 1 System parameters" in p for p in paths)
-    # Nested bookmark builds a > separated path.
     assert any("Chapter 1 System parameters > IEASYSxx parameters" in p for p in paths)
     assert not any("Notices" in p for p in paths)
 
@@ -51,10 +49,7 @@ def test_message_chunk_ids_members_and_page_label(synthetic_pdf):
     assert any("IEASYSxx" in c.members for c in chunks if "IEASYSxx" in c.text)
     msg = msg_chunks[0]
     assert msg.page_start == 5
-    # Deepest-section rule: the IEA500I page is chunked once
-    # under the deepest entry, not duplicated under its Chapter 2 ancestor.
-    # The section covers index page 5 only (printed 1-6; next section starts
-    # at 1-based page 7), so the label is single, not a range.
+    # Chunked once under the deepest entry; it covers index page 5 only, so the label is single.
     assert msg.heading_path == "Chapter 2 Operator messages > IEA500I"
     assert msg.page_label == "1-6"
 
@@ -82,10 +77,7 @@ def test_long_section_split_with_overlap():
     assert [c.ordinal for c in chunks] == list(range(len(chunks)))
 
 
-# Code-atomic chunking: JCL cards, REXX programs, and
-# monospaced console blocks split at statement boundaries only, never
-# mid-statement. Detector lives in chunk.py (a splitting decision, not a
-# chunk_type); the message/syntax/table/narrative vocabulary is unchanged.
+# Code-atomic chunking: JCL, REXX and console blocks split only at statement boundaries.
 
 
 def test_detect_code_region_matrix():
@@ -98,12 +90,10 @@ def test_detect_code_region_matrix():
     assert detect_code_region("  READY\n  IKJ56250I JOB DONE\n  SHOW DSN") == "console"
     assert detect_code_region("") is None
     assert detect_code_region("Plain narrative prose about system parameters.") is None
-    # Adversarial negatives: URL-heavy prose and complete /* */ mentions
-    # must not trip the detector (misses fall back to paragraph behavior).
+    # URL-heavy prose and complete /* */ mentions must not trip the detector.
     assert detect_code_region("See https://example.com/docs for details\non the layout.") is None
     assert detect_code_region("Use /*comment*/ style sparingly in prose.") is None
-    # Balanced samples with no header still detect via keyword + code signal;
-    # manual prose with lone lead words stays prose.
+    # Headerless samples detect via keyword + code signal; lone lead words stay prose.
     assert detect_code_region("X = 1\nSAY X\nDO I = 1 TO 5\nSAY I\nEND") == "rexx"
     assert detect_code_region("count = count + 1;\nSAY count;\nSAY done;") == "rexx"
     assert detect_code_region("Do not restart the system now.\nContact support.") is None
@@ -129,8 +119,7 @@ def test_jcl_statement_grouping():
         "//* a comment",
         "//STEP2 EXEC PGM=SORT",
     ]
-    # Manuals indent examples: the splitter works on lstripped cards,
-    # continuations stay glued across the indent, the unnamed op stands alone.
+    # Indented examples: continuations stay glued across the indent; the unnamed op stands alone.
     indented = (
         "    //EXJOB JOB (ACCT),'EXAMPLE',CLASS=A\n"
         "    //OUTDATA DD DSN=EXAMPLE.OUTPUT,DISP=(NEW,CATLG,DELETE),\n"
@@ -151,8 +140,7 @@ def test_jcl_statement_grouping():
     # rejoins into the true card.
     assert _split_jcl_statements("//\nASMBLR=ASMA90,") == ["//ASMBLR=ASMA90,"]
     assert _split_jcl_statements("//JOB JOB (A),\n//\nINDEX=X,") == ["//JOB JOB (A),", "//INDEX=X,"]
-    # The `=` guard: null statements, delimiters and SYSIN data after a bare
-    # `//` stay split — only wrapped parameter cards rejoin.
+    # `=` guard: after a bare `//`, only wrapped parameter cards rejoin.
     assert _split_jcl_statements("//\nSome prose here") == ["//", "Some prose here"]
     assert _split_jcl_statements("//\n//NEXT JOB") == ["//", "//NEXT JOB"]
     assert _split_jcl_statements("//\n/*") == ["//", "/*"]
@@ -204,9 +192,7 @@ def test_jcl_fixture_statements_never_split(jcl_pdf):
     full = "\n".join(texts)
     for statement in _jcl_source_statements():
         assert statement in full, f"statement split across chunks: {statement[:60]!r}"
-    # Every chunk starts at a statement boundary: the first JCL-looking
-    # line of a chunk (after stripping the manual's left pad) is always a
-    # new statement or unnamed op, never a col-16 continuation.
+    # The first JCL line of a chunk (left pad stripped) is never a col-16 continuation.
     cont_re = re.compile(r"^//\s{2,}")
     for chunk in chunks:
         first_jcl = next(
@@ -215,10 +201,9 @@ def test_jcl_fixture_statements_never_split(jcl_pdf):
         )
         if first_jcl is not None:
             assert not cont_re.match(first_jcl), f"chunk opens mid-statement: {first_jcl[:40]!r}"
-    # Manuals indent examples: the indent survives, continuations stay glued.
     assert "    //OUTDATA DD DSN=EXAMPLE.OUTPUT,DISP=(NEW,CATLG,DELETE),\n    //            UNIT=SYSDA" in full
     assert "    // EXEC PGM=IKJEFT01" in full
-    # Detector fires on the real extraction (line starts survived the PDF round-trip).
+    # Line starts survive the PDF round-trip, so the detector fires on real extraction.
     assert any(
         detect_code_region("\n".join(ln for ln in c.text.splitlines() if ln.startswith("//")))
         == "jcl"
@@ -228,7 +213,6 @@ def test_jcl_fixture_statements_never_split(jcl_pdf):
 
 
 def _chunked_pages(*pages: str):
-    """make_chunks over a TOC-less document whose body is exactly `pages`."""
     from mainframe_rag.ingest.ibm_pdf import ParsedDoc
 
     parsed = ParsedDoc(
@@ -240,10 +224,6 @@ def _chunked_pages(*pages: str):
 
 
 def test_oversize_atomic_regions_split_between_whole_units():
-    """End to end through make_chunks: a 4000-char
-    SYSIN block splits between records, oversize code only at statement
-    starts, oversize tables only at row boundaries, one oversize statement
-    stays whole, and overlap seeds back off to whole units."""
     from mainframe_rag.ingest.chunk import SECTION_MAX_CHARS, detect_table_region
 
     data = [f"RECORD-{i:04d} PAYLOAD-DATA-LINE" for i in range(200)]
@@ -255,8 +235,7 @@ def test_oversize_atomic_regions_split_between_whole_units():
     joined = "\n".join(c.text for c in chunks)
     for line in data:
         assert line in joined, f"record split: {line!r}"
-    # SYSIN data after the DD * card splits between records too, even across
-    # the page boundary; the chain ends at prose.
+    # SYSIN data splits between records, even across the page boundary.
     assert _chunked_pages("//SYSIN DD *", "REC1 DATA\nREC2 DATA", "See the manual.")[
         -1
     ].text.endswith("See the manual.")
@@ -265,8 +244,7 @@ def test_oversize_atomic_regions_split_between_whole_units():
     chunks = _chunked_pages("\n".join(statements))
     assert len(chunks) > 1
     for chunk in chunks:
-        # Overlap seeds may carry a leading separator; a sliced card would
-        # still fail this (the opening is not a statement start).
+        # lstrip: overlap seeds may carry a leading separator.
         assert chunk.text.lstrip().startswith(("//S", "//*")), "chunk opens mid-statement"
     joined = "\n".join(c.text for c in chunks)
     for statement in statements:
@@ -301,8 +279,7 @@ def test_oversize_atomic_regions_split_between_whole_units():
         for unit in units:
             assert unit in first.text or unit in second.text
 
-    # Detection: columns are a table; code wins over columns (JCL
-    # continuations carry wide indents that read as columns).
+    # Code wins over columns: JCL continuations carry wide indents that read as columns.
     jcl = "//DD1 DD DSN=X,DISP=(NEW,CATLG,DELETE),\n//            UNIT=SYSDA,SPACE=(CYL,(1,1))"
     assert detect_table_region(_table_para(4)) is True
     assert detect_table_region(jcl) is False
@@ -320,17 +297,14 @@ def test_rexx_fixture_statements_never_split(rexx_pdf):
     full = "\n".join(c.text for c in chunks)
     for statement in _split_rexx_statements("\n".join(REXX_LINES)):
         assert statement in full, f"statement split across chunks: {statement[:60]!r}"
-    # The multi-line block comment lives whole in exactly the chunks the
-    # overlap duplicates — never sliced: every occurrence is complete.
+    # The block comment is whole in every chunk the overlap duplicates it into.
     comment = "/* Open and validate; RC must be 0\n   before the summary step runs. */"
     assert comment in full
     _, again = _chunks_for(rexx_pdf)
     assert [c.chunk_id for c in chunks] == [c.chunk_id for c in again]
 
 
-# Table/syntax fidelity: atomic blocks, message detector,
-# page labels. Table rows are atomic like code statements (row-boundary
-# splits, whole-row overlap backoff); the 0.6 column rule is shared with
+# Table rows are atomic like code statements; the 0.6 column rule is shared with
 # classify.is_table_block, never redefined here.
 
 
@@ -341,8 +315,6 @@ def _table_para(n_rows: int = 120) -> str:
 
 
 def test_mixed_prose_jcl_extracts_cards():
-    """Mixed paragraph: prose stays a blob, JCL cards become atomic
-    statements; a single `//see`-style line stays prose (byte-identical)."""
     from mainframe_rag.ingest.chunk import _mixed_jcl_items
 
     para = (
@@ -360,12 +332,9 @@ def test_mixed_prose_jcl_extracts_cards():
     assert ("//STEP1 EXEC PGM=IEFBR14", True) in items
     assert ("//DD1 DD DSN=X,DISP=SHR", True) in items
     assert items[-1] == ("The job ends with condition code zero.", False)
-    # Single mention passes through untouched.
     lone = "See //see the manual for details.\nMore prose here."
     assert _mixed_jcl_items(lone) == [(lone, False)]
-    # End to end: statements stay whole; prose/code boundaries keep the
-    # paragraph double newline, code runs share one, and a cross-page
-    # accumulation spans both pages.
+    # Prose/code boundaries keep the double newline; a cross-page accumulation spans both pages.
     [block] = _chunked_pages(para)
     assert block.text == (
         "To allocate the dataset use this job.\n"
@@ -380,11 +349,8 @@ def test_mixed_prose_jcl_extracts_cards():
 
 
 def test_chunk_id_pins_uuid5_namespace_and_key():
-    """The point-id contract is UUID5(NAMESPACE_URL, "rev|heading|page|ordinal").
-    A literal expected value catches a namespace or key-format change that the
-    self-referential comparison above cannot (AGENTS.md hard boundaries).
-    The first segment is the source revision, not the printed doc_id: the
-    retired doc-keyed id must never be minted again."""
+    """A literal value catches a namespace or key-format change; the first segment is the source
+    revision, never the retired doc_id."""
     import uuid
 
     from mainframe_rag.ingest.chunk import make_chunk_id
@@ -403,8 +369,7 @@ def test_chunk_id_pins_uuid5_namespace_and_key():
 
 
 def test_fallback_sections_split_no_toc_book():
-    """No TOC: heading leads open sections instead of one whole-doc blob;
-    deterministic across runs; long headingless runs window every 10 pages."""
+    """No TOC: heading leads open sections; long headingless runs window every 10 pages."""
     from mainframe_rag.ingest.chunk import FALLBACK_MAX_PAGES, fallback_sections
 
     pages = ["Cover page words."] + [f"1.{i} Subsection topic words here." for i in range(1, 4)]
@@ -428,12 +393,6 @@ def test_fallback_sections_split_no_toc_book():
 
 
 def test_nested_outline_chunks_deepest_once_no_duplicates():
-    """Nested outline entries must not re-chunk descendant pages.
-
-    L1 > L2 > L3 across pages: each page's text appears under exactly one
-    section (the deepest covering entry) with the full heading path, and no
-    two chunks share identical text outside the 400-char overlap.
-    """
     from mainframe_rag.ingest.chunk import make_chunks, outline_sections
     from mainframe_rag.ingest.ibm_pdf import ParsedDoc
 
@@ -462,7 +421,6 @@ def test_nested_outline_chunks_deepest_once_no_duplicates():
         ("Chapter 1 > Section 1.2", 3, 4),
         ("Chapter 2", 4, 5),
     ]
-    # Every page covered exactly once, no overlap.
     covered = [i for s in sections for i in range(s.page_start, s.page_end)]
     assert sorted(covered) == [0, 1, 2, 3, 4]
 
@@ -472,9 +430,7 @@ def test_nested_outline_chunks_deepest_once_no_duplicates():
     assert len(texts) == len(set(texts))
     assert any(c.heading_path.endswith("Sub 1.1.1") for c in chunks)
 
-    # Counterexample: parent and first child starting on the same
-    # page. The parent's intro moves into the child's section, but no text
-    # may be dropped.
+    # Parent and first child on one page: the intro moves to the child, no text dropped.
     same = ParsedDoc(
         path=__import__("pathlib").Path("samepage.pdf"),
         sha256="4" * 64,
@@ -501,8 +457,6 @@ def test_nested_outline_chunks_deepest_once_no_duplicates():
 
 
 def test_skipped_child_heading_does_not_cut_parent():
-    """Skipped headings produce no section and must not
-    bound a kept section — otherwise the parent is cut and pages are lost."""
     from mainframe_rag.ingest.chunk import make_chunks, outline_sections
     from mainframe_rag.ingest.ibm_pdf import ParsedDoc
 
@@ -519,8 +473,7 @@ def test_skipped_child_heading_does_not_cut_parent():
             page_count=page_count,
         )
 
-    # 1. Titles ending in "index" match SKIP_ALWAYS_RE: the two skipped
-    # children must not end Ch 6; pages 82–87 stay covered under Ch 6.
+    # 1. Titles ending in "index" match SKIP_ALWAYS_RE; Ch 6 still covers pages 82-87.
     p1 = _parsed(
         [
             [1, "Ch 6 Alternate indexes", 80],
@@ -538,7 +491,6 @@ def test_skipped_child_heading_does_not_cut_parent():
         ("Ch 6 Alternate indexes > Maintaining data", 87, 94),
         ("Ch 7", 94, 100),
     ]
-    # Every page, including those before the first bookmark, is covered.
     assert sorted({i for s in s1 for i in range(s.page_start, s.page_end)}) == list(range(100))
     pages1 = [f"Marker page {i} unique." for i in range(100)]
     joined1 = "\n".join(c.text for c in make_chunks(p1, pages1, [str(i) for i in range(100)]))
@@ -559,8 +511,7 @@ def test_skipped_child_heading_does_not_cut_parent():
     ]
     assert sorted({i for s in s2 for i in range(s.page_start, s.page_end)}) == list(range(25))
 
-    # 3. Front-matter child (Contents@2 within limit) is skipped: Preface
-    # runs to Chapter 1, not to the skipped Contents.
+    # 3. Front matter inside the limit (Contents@2) is skipped: Preface runs to Chapter 1.
     p3 = _parsed([[1, "Preface", 1], [1, "Contents", 2], [1, "Chapter 1", 6]], 20)
     s3 = outline_sections(p3)
     assert [(s.heading_path, s.page_start, s.page_end) for s in s3] == [
@@ -578,7 +529,7 @@ def test_skipped_child_heading_does_not_cut_parent():
         ([None, "1"], ""),  # partial: the surviving label must not understate the span
         (["A-", "A-"], ""),  # repeated folio across a 2-page span locates nothing
         (["1-6"], ""),  # label list shorter than the span: missing page is unlabeled
-        (None, ""),  # no labels supplied at all
+        (None, ""),
         (["2", "1"], ""),  # restarted /PageLabels: never a backwards range
         (["1-12", "2-1"], "1-12–2-1"),  # chapter-folio boundary advances
         (["ix", "x"], "ix–x"),  # roman front matter advances
@@ -587,9 +538,7 @@ def test_skipped_child_heading_does_not_cut_parent():
     ],
 )
 def test_make_chunks_stores_physical_span_and_honest_label(labels, expected_label):
-    """Every chunk carries its physical span (page_start/page_end,
-    0-based inclusive); page_label is the printed range only when printed
-    labels locate the whole span. Identity still pins page_start."""
+    """page_start/page_end are 0-based inclusive; identity still pins page_start."""
     from mainframe_rag.ingest.chunk import make_chunk_id, make_chunks
     from mainframe_rag.ingest.ibm_pdf import ParsedDoc
     from mainframe_rag.ingest.identity import source_rev_key
@@ -615,7 +564,6 @@ def test_make_chunks_stores_physical_span_and_honest_label(labels, expected_labe
 
 
 def test_make_chunks_single_labeled_page_keeps_label():
-    """A single-page chunk keeps even a repeated folio: it locates that page."""
     from mainframe_rag.ingest.chunk import _page_label_range
 
     assert _page_label_range(["A-"]) == "A-"
@@ -628,20 +576,13 @@ def test_make_chunks_single_labeled_page_keeps_label():
     [["1", "2", "3", "1", "2"], ["3", "1", "2"], ["1", "2", "2"], ["1-3", "1-1", "1-4"]],
 )
 def test_page_label_range_is_empty_unless_every_page_advances(labels):
-    """Endpoints alone cannot prove a span. 1,2,3,1,2 ends on a
-    larger label than it starts, yet '1–2' names two pages of a five-page
-    span; every consecutive pair must advance or the citation falls back to
-    the physical pages."""
     from mainframe_rag.ingest.chunk import _page_label_range
 
     assert _page_label_range(labels) == ""
 
 
 def test_restarted_page_labels_never_store_an_inverted_range(tmp_path):
-    """Through the real parse path: two /PageLabels rules
-    (startpage 0 and 3, both decimal from 1) label the pages 1,2,3,1,2,3.
-    The chunk spanning physical pages 1-3 would read '2–1'; it must store '' and
-    cite the physical pages, while spans inside one rule keep their range."""
+    """Two /PageLabels rules label pages 1,2,3,1,2,3: a span reading '2–1' stores ''."""
     import pymupdf
 
     path = tmp_path / "WX10-0012-00_restart.pdf"
@@ -663,9 +604,7 @@ def test_restarted_page_labels_never_store_an_inverted_range(tmp_path):
     assert by_heading["Tail"].page_label == "2\u20133"
 
 
-# Realistic-shape generated PDFs through the real parse path
-# (parse_pdf -> _extract_page_texts -> strip_chrome -> make_chunks). Original
-# text only, built with PyMuPDF at test time; nothing is committed.
+# Generated PDFs through parse_pdf -> _extract_page_texts -> strip_chrome -> make_chunks.
 
 
 def _pipeline_chunks(path):
@@ -717,11 +656,7 @@ def _deep_outline_pdf(path, label_rules=None):
     ids=["no-pagelabels", "labels-start-after-page-0"],
 )
 def test_deep_outline_pdf_chunks_each_page_once_under_deepest_kept_section(tmp_path, label_rules):
-    """4 levels deep with skipped headings at depths 2, 3
-    and 4 (SKIP_ALWAYS match, empty title) plus front matter. Every body page
-    is chunked exactly once, skipped entries neither cut a parent nor
-    duplicate pages, and unlabeled/partially labeled pages never fail the
-    document or invent a label."""
+    """Unlabeled or partially labeled pages never fail the document or invent a label."""
     chunks = _pipeline_chunks(_deep_outline_pdf(tmp_path / "WX10-0010-00_deep.pdf", label_rules))
     paths = {c.heading_path for c in chunks}
     deepest = "Chapter 1 Overview > Section 1.1 Setup > Part 1.1.1 Install > Step 1.1.1.1 Unpack"
@@ -785,11 +720,8 @@ def _prose_pdf(path, toc, pages=5):
          "cover-then-contents"],
 )
 def test_partial_outline_chunks_every_body_page(tmp_path, toc, dropped, owners):
-    """Pages before the first kept bookmark are chunked too: one
-    `Appendix A -> 5` entry must not store page 5 only. Only named front
-    matter inside the front-matter limit may be skipped; every other page
-    is chunked exactly once, under the document title when no kept entry
-    covers it."""
+    """Only named front matter inside the limit is skipped; pages no kept entry covers go
+    under the document title."""
     chunks = _pipeline_chunks(_prose_pdf(tmp_path / "WX10-0011-00_partial.pdf", toc))
     for page in range(1, 6):
         holders = [c.heading_path for c in chunks if f"PG{page:02d}" in c.text]
@@ -799,8 +731,7 @@ def test_partial_outline_chunks_every_body_page(tmp_path, toc, dropped, owners):
 
 
 def _table_pdf(path):
-    """Column-major table: each column is drawn whole, so plain
-    extraction yields column lists, not rows."""
+    """Each column is drawn whole, so plain extraction yields column lists, not rows."""
     import pymupdf
 
     columns = [
@@ -840,8 +771,6 @@ def test_column_major_table_pdf_keeps_text_cells_and_location(tmp_path):
         assert head in text
     for name, _default, meaning in _TABLE_ROWS:
         assert name in text and meaning in text
-    # Every independently specified (name, default, meaning) triple is
-    # on one line, in row order, and no column list survives.
     lines = text.splitlines()
     for name, default, meaning in _TABLE_ROWS:
         assert f"{name} {default} {meaning}" in lines
@@ -851,8 +780,7 @@ def test_column_major_table_pdf_keeps_text_cells_and_location(tmp_path):
 
 
 def _change_bar_pdf(path):
-    """IBM revision bars: a margin run of bare `|` glyphs beside prose and
-    after it. Prose lines are drawn in the body column, bars at x=50."""
+    """IBM revision bars: a margin run of bare `|` glyphs at x=50 beside and after body prose."""
     import pymupdf
 
     doc = pymupdf.open()
@@ -877,7 +805,6 @@ def test_change_bar_pdf_keeps_prose_in_order(tmp_path):
     assert chunk.heading_path == "Chapter 1 Limits"
     prose = [ln for ln in chunk.text.splitlines() if ln.startswith("Revised sentence")]
     assert prose == [f"Revised sentence {i} about the widget limit." for i in range(6)]
-    # Bare '|' margin lines are not content.
     assert not [ln for ln in chunk.text.splitlines() if ln.strip() == "|"]
 
 
@@ -888,9 +815,7 @@ def _bars_beside(page, bar_x, text_x, y0, lines, leading=14):
 
 
 def test_change_bars_past_ten_percent_beside_hanging_headings_are_removed(tmp_path):
-    """Manuals that hang headings left of an indented body put the revision
-    bar just past 10% of the page width, right of the heading; such bars are
-    removed."""
+    """Hanging-heading layouts put the bar just past 10% of the page width."""
     prose = [f"Revised sentence {i} about the widget limit." for i in range(5)]
 
     def draw(page):
@@ -903,8 +828,6 @@ def test_change_bars_past_ten_percent_beside_hanging_headings_are_removed(tmp_pa
 
 
 def test_change_bars_in_a_column_gutter_are_removed(tmp_path):
-    """Two-column manuals put the bar for the right column in the gutter,
-    mid-page, not in a page margin."""
     left = [f"Left column sentence {i} stays as it was." for i in range(5)]
     right = [f"Right column sentence {i} was revised." for i in range(5)]
 
@@ -920,8 +843,6 @@ def test_change_bars_in_a_column_gutter_are_removed(tmp_path):
 
 
 def test_gutter_bars_beside_table_cells_are_kept(tmp_path):
-    """Counterexample: bars between two columns of short cells are not beside
-    prose sentences, so they stay content."""
     cells = ["LFAREA", "PROGxx", "IEASYSxx", "SMFPRMxx", "CONSOLxx"]
 
     def draw(page):
@@ -934,9 +855,6 @@ def test_gutter_bars_beside_table_cells_are_kept(tmp_path):
 
 
 def test_gutter_bars_beside_table_prose_cells_are_removed(tmp_path):
-    """Prose-cell column: when a table's description column holds
-    full sentences, bars in the whitespace beside it are revision marks, unlike
-    the short-label cells above. The key column and every sentence survive."""
     keys = ["LFAREA", "PROGxx", "IEASYSxx", "SMFPRMxx", "CONSOLxx"]
     sentences = [f"Setting {i} controls the storage limit." for i in range(5)]
 
@@ -952,9 +870,8 @@ def test_gutter_bars_beside_table_prose_cells_are_removed(tmp_path):
 
 
 def _draw_columns(page, columns, x0=72, y0=100, step=140, leading=14, wrapped=()):
-    """Column-major draw: each column whole, one text object per line. A '|'
-    inside a cell starts a continuation line; rows listed in `wrapped`
-    (0-based) reserve one extra line of height in every column."""
+    """Draw each column whole, one text object per line; '|' in a cell starts a continuation
+    line, and rows in `wrapped` (0-based) reserve one extra line in every column."""
     for c, (head, cells) in enumerate(columns):
         x = x0 + step * c
         page.insert_text((x, y0), head, fontsize=10)
@@ -978,9 +895,7 @@ def _one_page_pdf(path, draw):
 
 
 def test_column_major_wrapped_rows_and_repeated_headers(tmp_path):
-    """Row 2's meaning wraps onto a second line ('|' splits the cell); the
-    header row repeats mid-table. Triples are specified independently of the
-    drawing code."""
+    """Row 2's meaning wraps ('|' splits the cell); the header row repeats mid-table."""
     cols = [
         ("Name", ["ALPHA", "BETA", "Name", "GAMMA", "DELTA"]),
         ("Value", ["11", "22", "Value", "33", "44"]),
@@ -1007,8 +922,6 @@ def test_column_major_wrapped_rows_and_repeated_headers(tmp_path):
 
 
 def test_prose_beside_table_is_not_merged_into_rows(tmp_path):
-    """A long-line prose paragraph to the right of the table, vertically
-    overlapping it, stays prose; the table still becomes rows."""
     cols = [
         ("Key", ["K1", "K2", "K3"]),
         ("Val", ["7", "8", "9"]),
@@ -1043,8 +956,6 @@ def _plain_vs_extracted(path):
 
 
 def test_multicolumn_prose_extraction_is_byte_identical_to_plain(tmp_path):
-    """The table correction must not touch multi-column prose, drawn
-    as paragraph boxes or line by line, nor single-column prose."""
     import pymupdf
 
     doc = pymupdf.open()
@@ -1073,8 +984,6 @@ def test_multicolumn_prose_extraction_is_byte_identical_to_plain(tmp_path):
 
 
 def test_row_major_drawn_table_cells_share_a_line(tmp_path):
-    """Row-major draw order: plain extraction puts every cell on its own
-    line; the rows must come out whole too."""
     rows = [("Name", "Value", "Note"), ("A1", "1", "one"), ("B2", "2", "two"), ("C3", "3", "three")]
 
     def draw(page):
@@ -1089,7 +998,6 @@ def test_row_major_drawn_table_cells_share_a_line(tmp_path):
 
 
 def test_lone_header_pair_on_one_baseline_is_not_merged(tmp_path):
-    """Running header/footer pairs (one baseline) are not tables."""
 
     def draw(page):
         page.insert_text((72, 780), "Widget Guide", fontsize=9)
@@ -1105,7 +1013,6 @@ def test_lone_header_pair_on_one_baseline_is_not_merged(tmp_path):
      ["During normal scheduled work,", "restart is usually permitted.", "Check the approved window.", "Record the completed action."]),
 ])
 def test_short_independent_column_procedures_keep_original_sequence(tmp_path, columns):
-    """Identical baselines and short lines do not establish table cells."""
     import pymupdf
 
     from mainframe_rag.ingest.ibm_pdf import extract_page_text
@@ -1123,7 +1030,6 @@ def test_short_independent_column_procedures_keep_original_sequence(tmp_path, co
 
 
 def test_short_prose_beside_captioned_table_keeps_associations(tmp_path):
-    """A short sidebar must stay outside an admitted table's row set."""
     cols = [("Key", ["K1", "K2", "K3"]), ("Value", ["7", "8", "9"])]
     sidebar = ["If the system fails,", "do not restart it.", "First preserve the dump.", "Then call the owner."]
 
@@ -1141,7 +1047,6 @@ def test_short_prose_beside_captioned_table_keeps_associations(tmp_path):
 
 
 def test_centered_multiword_headings_keep_wrapped_row_associations(tmp_path):
-    """Real PDF shape: headings and their data have different horizontal starts."""
     columns = [
         (84, 72, "Parameter name", ["MAXJOBS", "RESVBUF", "DYNALLOC"]),
         (234, 250, "Default value", ["200", "64", "32"]),
@@ -1233,12 +1138,8 @@ def test_table_associations_round_trip_through_stored_and_queried_payload(tmp_pa
         assert hit.payload["page_start"] == hit.payload["page_end"] == 0
 
 
-# --- Same-page bookmarks: one section per bookmark --------------------------
-#
-# Message manuals bookmark every message, several per page. When the page
-# text shows their title lines in outline order, each same-page bookmark gets
-# its own character range, so a message is filed and cited under its own
-# heading; otherwise the page stays whole.
+# --- Same-page bookmarks: when page text shows their title lines in outline order, each
+# same-page bookmark gets its own character range; otherwise the page stays whole.
 
 
 def _parsed_doc(toc, page_count, name="widget-messages"):
@@ -1279,8 +1180,7 @@ def test_same_page_bookmarks_each_get_their_own_section():
     prefix = "Widget messages > WID100E to WID199E > "
     assert [(s.heading_path, s.page_start, s.page_end) for s in sections] == [
         ("Widget messages", 0, 1),
-        # The range header shares the page with its first child: it folds
-        # into WID101E; it is not split off on its own.
+        # The range header shares the page with its first child: it folds into WID101E.
         (prefix + "WID101E", 1, 2),
         (prefix + "WID102E", 1, 2),
         (prefix + "WID103E", 1, 2),
@@ -1296,8 +1196,7 @@ def test_same_page_bookmarks_each_get_their_own_section():
         chunk = by_leaf[msg]
         assert chunk.text.splitlines()[0 if msg != "WID101E" else 1] == msg
         assert chunk.page_label == "2"
-    # Each chunk defines exactly its own message; a cross-reference is not a
-    # definition and does not move the cut.
+    # A cross-reference is not a definition and does not move the cut.
     assert "WID102E" not in by_leaf["WID101E"].text
     assert "See message WID103E" in by_leaf["WID101E"].text
     assert by_leaf["WID103E"].text.startswith("WID103E\nWIDGET LIMIT REACHED")
@@ -1337,8 +1236,6 @@ def test_same_page_split_needs_page_text_and_distinct_headings():
 
 
 def test_same_page_message_bookmarks_end_to_end(tmp_path):
-    """Producer path on a generated PDF: real outline, real text extraction
-    and chrome stripping. Each message bookmark becomes its own cited chunk."""
     import pymupdf
 
     from mainframe_rag.ingest.ibm_pdf import _extract_page_texts
@@ -1377,9 +1274,7 @@ def test_same_page_message_bookmarks_end_to_end(tmp_path):
 
 
 def test_recurring_subsection_titles_do_not_open_pieces():
-    """Reference manuals bookmark the same subsection titles under every
-    entry. Those stay with their entry; only outline-unique titles cut, so
-    no tiny context-free duplicate chunks appear."""
+    """Titles repeated under every entry stay with it, avoiding tiny context-free duplicates."""
     toc = [
         [1, "Macros", 1],
         [2, "WIDGETA", 2], [3, "Restrictions", 2], [3, "Performance implications", 2],
@@ -1403,9 +1298,6 @@ def test_recurring_subsection_titles_do_not_open_pieces():
 
 
 def test_same_page_bookmarks_keep_outline_order_for_heading_paths():
-    """A deeper entry stays under its own parent when a shallower page-mate
-    follows it in the outline: sections keep outline order, so the sibling is
-    not filed beneath the deeper example."""
     toc = [
         [1, "DD statement", 1],
         [2, "DEST parameter", 2],
