@@ -320,6 +320,9 @@ main() {
         for c in $(awk '{ print $2 }' "$WORK/all.txt"); do
             git merge-base --is-ancestor "$c" "$BASE" 2>/dev/null \
                 || stop "$LEDGER names $c, which is not a commit on origin/main; fix the ledger on main through an MR, then rerun"
+            if git rev-parse -q --verify "$c^2" >/dev/null; then
+                stop "$LEDGER names $c, which is a merge commit, not a gap patch commit; fix the ledger on main through an MR, then rerun"
+            fi
         done
     fi
     # Every later ref update on the branch carries this reflog action, so
@@ -456,15 +459,14 @@ changed_paths() {
         | tr '\0' '\n' | sort -u
 }
 
-# Apply one commit's upstream-owned change to the scratch index $1: exactly,
-# else as a three-way merge, as git merged it. A change only to the site
-# layer applies nothing.
+# Apply one commit's upstream-owned change to the scratch index $1 as a
+# three-way merge, as git merged it (an exact apply first could land a hunk
+# on an identical block at its old line numbers). Needs git 2.32 or later.
+# A change only to the site layer applies nothing.
 replay() {
     git diff-tree -r -p --binary --full-index --no-renames --no-ext-diff --no-textconv --no-color \
         "$2^" "$2" -- . ':(exclude)gap' ':(exclude).gitlab' > "$3.patch" || return 1
     [ -s "$3.patch" ] || return 0
-    GIT_INDEX_FILE="$1" git -c apply.whitespace=nowarn -c apply.ignoreWhitespace=no \
-        apply --cached "$3.patch" 2>/dev/null && return 0
     GIT_INDEX_FILE="$1" git -c apply.whitespace=nowarn -c apply.ignoreWhitespace=no \
         apply --cached --3way "$3.patch" > "$3.out" 2>&1 && return 0
     cat "$3.out"

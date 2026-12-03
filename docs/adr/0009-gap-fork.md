@@ -450,7 +450,9 @@ The script runs these steps. Each refusal is a fixed `STOP:` line in it.
    equals the release with each ledgered patch replayed in ledger order (the
    same rules as the gap release proof, `verify_ledger_proof` in
    `scripts/gap/release.py`). An unledgered change on a ledgered path stops
-   here, naming the path. Then it writes
+   here, naming the path, unless step 4's revert already took it away (a
+   change that undoes part of a ledgered patch). Step 3 also refuses a
+   ledgered merge commit. Then it writes
    `$R/env-keys.diff` and `$R/release-notes.diff`.
 
 - **Success:** it ends with `IMPORT READY <SHA>` and prints the push
