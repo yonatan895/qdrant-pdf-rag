@@ -1375,7 +1375,9 @@ retrieval on an eligible chat follow-up) → retrieve
 embed/prefetch/RRF/rerank/diversify → (`answer.select` when
 [candidate selection](#candidate-selection) calls the model, or
 `answer.research_round` per round when [research mode](#research-mode) runs on
-`/v1/chat*`) → prompt build → LLM chat with
+`/v1/chat*`, or `live.fetch` for step 0 and then `answer.tool_step` per planning
+call, each with the `live.fetch` of its read, when
+[tool-directed research](#tool-directed-research) runs) → prompt build → LLM chat with
 model/effort/TTFT/finish/tokens). Span attributes carry finite labels,
 counts, and operator config only — raw query text was removed as an
 explicit telemetry-policy change; PDF text and
@@ -2099,6 +2101,7 @@ tokenizer share; a later named profile can carry its own instance.
 | Condensation | Optional reasoning call; failure returns the raw latest query, not a fabricated condensed result |
 | Candidate selection | Optional reasoning call, one attempt; failure, timeout, an empty reply or one naming no supplied candidate packs the pinned hits and then the retrieval order, cut to `answer_hit_limit`, never a fabricated selection ([candidate selection](#candidate-selection)) |
 | Research planning | Optional reasoning call per round (`research_max_rounds <= 2`, `research_max_searches <= 3`), lowest offered effort, one attempt, no retry, bounded by `research_stage_budget_s` and `request_deadline_s`; transport error, timeout, stage-budget expiry, malformed reply or screened-out query ends the loop and answers with held evidence, never a fabricated query; failed follow-up search remains `502 upstream_error` ([research mode](#research-mode)) |
+| Tool-research planning | Optional reasoning call per step (at most 6 per request), lowest offered effort, one attempt, no retry, bounded by `tool_research_stage_budget_s` and `request_deadline_s`; transport error, timeout, stage-budget expiry, a malformed reply or an action that fails validation ends the loop and answers with held evidence, never a repaired action. A read is one bridge call with no retry; its failure is an observation outcome, not a request failure ([tool-directed research](#tool-directed-research)) |
 | Admission / total deadline | Opt-in (`request_*`, default off; the body cap and budget default on): refusal is `503 overloaded` before any work (an over-cap body is the fixed 413); expiry cancels async legs and is `504 deadline_exceeded` / a terminal SSE `error` event; sync worker-thread legs are bounded by their own timeouts, not interrupted (§6a). No retry or fallback is added |
 | Tracing export | Separately bounded fail-open export; outages drop/log and must not fail request/shutdown |
 

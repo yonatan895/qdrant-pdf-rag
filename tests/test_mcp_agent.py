@@ -410,6 +410,49 @@ def test_dead_bridge_is_warn_only_and_never_blocks_agent_startup(monkeypatch, ca
     assert len(warnings) == 1 and "127.0.0.1" not in warnings[0]
 
 
+@pytest.mark.parametrize(("mode", "bridge_up", "catalogue"), [
+    ("on", True, ("dataset_read",)), ("on", False, ()), ("off", True, ()),
+])
+def test_tool_research_catalogue_is_set_by_the_real_lifespan(
+    monkeypatch, capsys, mode, bridge_up, catalogue,
+) -> None:
+    """ADR-0017 D3: fixed at start from the bridge's own tools/list; a dead bridge refuses the
+    mode and never the start; with the mode off nothing is listed or logged."""
+    from fastapi.testclient import TestClient
+
+    from mainframe_rag.agent import app as app_mod
+    from mainframe_rag.agent import zowe_mcp as zowe_mod
+
+    listed: list[int] = []
+
+    def list_tools(self) -> list[str]:
+        listed.append(1)
+        if not bridge_up:
+            raise zowe_mod.ZoweMCPError("upstream_error", "live state request failed")
+        return ["dataset_read"]
+
+    monkeypatch.setattr(zowe_mod.HttpZoweMCP, "list_tools", list_tools)
+    env = {
+        "QDRANT_URL": "http://localhost:6333", "EMBED_MODE": "hash", "ALLOW_HASH_MODE": "true",
+        "LLM_BASE_URL": "http://llm.internal/v1", "LLM_MODEL_REASONING": "test-reasoning-model",
+        "ZOWE_MCP_ENABLED": "true", "ZOWE_MCP_BASE_URL": "http://127.0.0.1:9",
+    }
+    if mode == "on":
+        env |= {"TOOL_RESEARCH_ENABLED": "true", "TOOL_RESEARCH_TOOLS": "dataset_read",
+                "REQUEST_DEADLINE_S": "270"}
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(app_mod, "tool_catalogue", ("stale",))
+    with TestClient(app_mod.app) as client:
+        assert client.get("/healthz").status_code == 503  # listening; only Qdrant is absent
+        assert app_mod.tool_catalogue == catalogue
+    lines = [x for x in capsys.readouterr().err.splitlines() if "tool_research_catalogue" in x]
+    # The existing probe lists once; the mode adds one list and its own count-only lines.
+    assert len(listed) == (2 if mode == "on" else 1)
+    assert len(lines) == {("on", True): 1, ("on", False): 2, ("off", True): 0}[(mode, bridge_up)]
+    assert all("127.0.0.1" not in line and "dataset_read" not in line for line in lines)
+
+
 def test_option_7a_record_feedback_suppression_on_zos_observation_turns(monkeypatch) -> None:
     # ADR-0012 D6.
     from types import SimpleNamespace
