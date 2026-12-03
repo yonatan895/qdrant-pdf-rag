@@ -475,13 +475,13 @@ CONFIGS = {
 @dataclass(frozen=True)
 class Broken:
     """A real past defect: the configuration that reaches it, the property that must catch it,
-    where it was found and its fix. A consequence is a recoverability goal broken only through
-    a later guard the source names."""
+    the defect and its fix, both in words. A consequence is a recoverability goal broken only
+    through a later guard the defect names."""
 
     config: str
     catches: str
-    source: str
-    fixed_in: str
+    defect: str
+    fix: str
     consequences: tuple[str, ...] = ()
     extra: frozenset[str] = field(default_factory=frozenset)
 
@@ -491,25 +491,25 @@ BROKEN = {
         "edit", "SkipHonoursCompleteLedger",
         "escaped to main: should_skip accepted only `upserted`, so a "
         "document whose latest record was `skipped` was parsed again on every run",
-        "e1b3e3a4 should_skip treats `skipped` like `upserted`"),
+        "should_skip treats `skipped` like `upserted`"),
     "lineage_only_under_new_doc_id": Broken(
         "reissue", "NextIngestCutsOver",
         "escaped to main: lineage was looked up only under the new doc_id, so a reissue "
         "kept the old revision and every ordinary publication refused as residue",
-        "1288bee8 plan_refresh_deletes deletes the lineage revision wherever it is stored"),
+        "plan_refresh_deletes deletes the lineage revision wherever it is stored"),
     "invalidation_failure_ignored": Broken(
         "lost-ledger", "MarkerCertifiesStoredPoints",
         "found before merge: _upsert_one swallowed every delete_completion failure, "
         "leaving a stale marker beside the refreshed points. The historical defect left the document's own "
         "marker, which this model cannot reach (u1 never meets one); the flag reaches the same line through "
         "the ancestor marker of a re-parsed cloned document, after a lost ledger",
-        "19741e07 only a 404 is tolerated; real failures fail the document"),
+        "only a 404 is tolerated; real failures fail the document"),
     "upsert_skip_on_any_point": Broken(
         "edit", "CountedCompleteIsStored",
         "escaped to main: a single surviving point marked a partial ingest complete; then the "
         "partial document was served. The NextIngestCutsOver consequence is today's coverage gate "
         "(verify_all_complete) refusing that build, composed with the old skip",
-        "d5c94dc0 every skip needs a valid completion marker and verified points",
+        "every skip needs a valid completion marker and verified points",
         consequences=("NextIngestCutsOver",)),
 }
 

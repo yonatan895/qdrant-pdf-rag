@@ -251,6 +251,14 @@ def test_citation_pattern_separates_citations_from_lookalikes():
         assert not _citations(text), text
 
 
+def test_spec_models_cite_no_commits():
+    # Broken flags and expected violations describe defects in words (tests/specs/__init__.py).
+    sha = re.compile(r"\b(?=[0-9a-f]*[a-f])(?=[0-9a-f]*[0-9])[0-9a-f]{7,40}\b")
+    bad = [f"{path}:{n}" for path in _tracked(ROOT, "tests/specs/")
+           for n, line in enumerate((ROOT / path).read_text(encoding="utf-8").splitlines(), 1) if sha.search(line)]
+    assert bad == []
+
+
 def test_citation_allow_lists_name_tracked_files():
     tracked = _tracked(ROOT)
     for pattern in (*CITATION_PINNED, *(path for path, _, _ in CITATION_LINES)):

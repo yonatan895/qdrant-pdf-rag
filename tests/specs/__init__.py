@@ -17,14 +17,17 @@ Rules:
 - The model header maps each step to the functions it stands for and lists
   what the model cannot express.
 - A Broken flag re-introduces one real defect, escaped to main or found in
-  review, described with its fix (`publication.BROKEN`), and must be caught by
-  exactly the property named for it, plus any declared consequence: a
-  recoverability goal broken only through a later guard the entry names.
+  review, with the defect and its fix in words (`publication.BROKEN`), and
+  must be caught by exactly the property named for it, plus any declared
+  consequence: a recoverability goal broken only through a later guard the
+  entry names.
   Never invent one; a guard mutation that is no past defect is a sensitivity
   probe in the test file.
 - A violation the model finds on main is pinned as `Config.expected` with a
   description of the defect, never fixed in the model; fixing the code flips
   the test.
+- Flags and expected violations carry no sources: issue, PR and commit
+  references go in the PR body only.
 - A change to a modelled machine updates its model, Broken flags and tests in
   the same PR.
 - A model and code disagreement found by conformance is reported, not hidden
