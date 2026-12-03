@@ -1,4 +1,4 @@
-"""Identifier-shape tests (issues #120, #591).
+"""Identifier-shape tests.
 
 The classic 3-letter form (IEA500I) missed whole vendor families on real
 corpora: CICS DFH cards without trailing severity (DFHAC2006), bare IMS
@@ -6,9 +6,9 @@ DFS codes (DFS058), and 4-letter-prefix codes (DSNA670I, TSSC001E).
 One shared regex serves ingest payloads and query parsing, so these pins
 hold on both sides by construction.
 
-Issue #591 adds system/user/wait-state completion codes: S0C4, 0C4,
-X'0C4', U4038, wait state 064 — with context gating to avoid false
-identifier routing for ordinary hex-looking words in prose.
+System/user/wait-state completion codes (S0C4, 0C4, X'0C4', U4038, wait
+state 064) are context-gated so ordinary hex-looking words in prose do not
+route as identifiers.
 """
 
 import re
@@ -70,7 +70,7 @@ def test_golden_sweep_flips_are_real_codes() -> None:
             assert expected.get(query[:95]) == new, f"{name}: {query[:95]} -> {new}"
 
 
-# Issue #591: system/user/wait-state completion codes
+# System/user/wait-state completion codes
 
 
 def test_syscode_self_contexting_forms_are_normalized() -> None:
@@ -79,7 +79,7 @@ def test_syscode_self_contexting_forms_are_normalized() -> None:
     assert find_system_codes("s0c4") == ["0C4"]
     assert find_system_codes("X'0c4'") == ["0C4"]
     assert find_system_codes("X'0C4AB'") == []  # 5-hex-digit literal is not a 3-hex code
-    # U + 4 digits is unambiguous on its own (review #603); wait state gets a W prefix.
+    # U + 4 digits is unambiguous on its own; wait state gets a W prefix.
     assert find_system_codes("U4038") == ["U4038"]
     assert find_system_codes("user completion code U4038") == ["U4038"]
     assert find_system_codes("wait state 064") == ["W064"]
@@ -92,7 +92,7 @@ def test_syscode_self_contexting_forms_are_normalized() -> None:
 
 def test_bare_code_needs_an_adjacent_code_phrase() -> None:
     """A code phrase elsewhere in the sentence does not license every hex
-    token in it (review #603); the window is one code-ish connector."""
+    token in it; the window is one code-ish connector."""
     assert find_system_codes("abend 0C4") == ["0C4"]
     assert find_system_codes("system code 0C4") == ["0C4"]
     assert find_system_codes("abend 806") == ["806"]
@@ -132,7 +132,7 @@ def test_codes_are_not_confused_with_words_models_or_doc_numbers() -> None:
 def test_all_letter_codes_need_uppercase_and_adjacency() -> None:
     """AFB/BFB/CFB/DFB/EFB are real completion codes with no digit. They are
     reachable only in uppercase right after the code phrase, so the digit
-    rule keeps excluding "safe"/"seed" and lowercase prose (review #603)."""
+    rule keeps excluding "safe"/"seed" and lowercase prose."""
     assert find_system_codes("abend AFB") == ["AFB"]
     assert find_system_codes("abend SAFB") == ["AFB"]
     assert find_system_codes("What does system completion code EFB mean?") == ["EFB"]

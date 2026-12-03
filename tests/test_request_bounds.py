@@ -1,9 +1,9 @@
-"""Request admission, total deadline and embed-input bound (issue #374).
+"""Request admission, total deadline and embed-input bound.
 
 Hermetic: the real FastAPI app is driven over raw ASGI inside one event loop
 (so a stream can be held open and a client disconnect delivered), with fake
 retrieval and model legs. No network, no GPU, no Qdrant; the body-bound
-socket tests (#1352) serve the app with uvicorn on a loopback port 0.
+socket tests serve the app with uvicorn on a loopback port 0.
 """
 
 from __future__ import annotations
@@ -50,8 +50,7 @@ class _Call:
         chunks: list[bytes | None] | None = None,
         declared: int | None = None,
     ) -> None:
-        # framing (issue #1352): None sends no length header (the pre-#1352
-        # shape of these tests), "length" a Content-Length (`declared` or the
+        # framing: None sends no length header, "length" a Content-Length (`declared` or the
         # payload size), "chunked" Transfer-Encoding with `chunks` as the
         # request messages (a trailing None: the upload stalls until
         # disconnect). `receives` counts body reads by the app.
@@ -883,7 +882,7 @@ def test_deadline_and_admission_include_the_closing_asgi_body_send(env, endpoint
     _run(main)
 
 
-# ------------------------------------------------- request-body budget (#1352)
+# -------------------------------------------------------- request-body budget
 
 MIB = 1 << 20
 TOO_LARGE_1MIB = {"code": "invalid_request", "message": f"request body exceeds the {MIB}-byte limit"}
@@ -1078,7 +1077,7 @@ def test_chat_is_admitted_before_its_body_is_read_or_budgeted(env):
 
 def test_chat_core_runs_without_the_raw_body_or_parsed_json_on_the_request(env):
     """The bytes and the parsed dict are locals of the parse, never cached on
-    the Request, which lives as long as the response (issue #1352)."""
+    the Request, which lives as long as the response."""
     _body_env(env)
     seen: list[tuple[bool, bool]] = []
     real = app_mod._chat_response
@@ -1182,7 +1181,7 @@ async def _read_http_response(reader) -> tuple[int, dict[str, str], bytes]:
 @pytest.mark.parametrize("framing", ["length", "chunked"])
 @pytest.mark.parametrize("path,payload", [SEARCH, CHAT], ids=["search", "chat"])
 def test_over_cap_upload_on_a_real_socket_gets_the_413_and_is_never_buffered(env, path, payload, framing):
-    """#1356 review: a client still uploading an over-cap body (declared or
+    """A client still uploading an over-cap body (declared or
     chunked) receives the fixed 413 envelope, not a connection reset. The
     rest of the body is discarded by the server, never buffered (traced
     allocations stay far below the upload), and the same keep-alive
@@ -1237,7 +1236,7 @@ def test_over_cap_upload_on_a_real_socket_gets_the_413_and_is_never_buffered(env
 
 @pytest.mark.parametrize("call", [SEARCH, CHAT], ids=["search", "chat"])
 def test_stalled_upload_ends_at_the_deadline_and_releases_budget_and_slot(env, call):
-    """D-A (#1356 review): an upload that stops sending holds its budget
+    """An upload that stops sending holds its budget
     bytes (and on chat its admission slot) only until the request deadline,
     then gets the fixed 504; the next ordinary request is served."""
     _body_env(env, wait="5")
@@ -1271,9 +1270,9 @@ def test_stalled_upload_ends_at_the_deadline_and_releases_budget_and_slot(env, c
 
 
 def test_openapi_describes_the_chat_request_body_as_before():
-    """The chat handler parses its own body (issue #1352); /openapi.json still
-    publishes exactly the pre-#1352 request body, schemas, 422 response and
-    description for both chat routes (pinned from origin/main)."""
+    """The chat handler parses its own body; /openapi.json still publishes
+    exactly the declared request body, schemas, 422 response and description
+    for both chat routes (pinned in fixtures/openapi-chat-body.json)."""
     pinned = json.loads((Path(__file__).parent / "fixtures" / "openapi-chat-body.json").read_text())
     app_mod.app.openapi_schema = None
     spec = app_mod.app.openapi()

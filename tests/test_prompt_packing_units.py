@@ -1,13 +1,9 @@
-"""Prompt packing preserves atomic code/table units (issue #368).
+"""Prompt packing preserves atomic code/table units.
 
-Boundary tests that fail against character-only truncation and pass after
-the fix. All fixtures are original synthetic text (no vendor material).
-
-The core counterexample: a JCL continuation statement cut mid-statement by
-a char cap ships today as `//S\\n... [truncated]` — a partial statement
-presented as a complete excerpt, with only the generic suffix as witness.
-Every test below asserts *whole units or explicit omission*, never suffix
-presence.
+All fixtures are original synthetic text (no vendor material). A char cap
+that cuts a JCL statement mid-card would ship a partial statement as a
+complete excerpt with only the generic suffix as witness, so every test
+asserts *whole units or explicit omission*, never suffix presence.
 """
 
 from __future__ import annotations
@@ -78,10 +74,10 @@ def _hit(text: str, chunk_type: str = "syntax", units=None, index: str = "c1", p
     )
 
 
-# The per-excerpt source-metadata line these (product-less) fixture hits render (issue #635).
+# The per-excerpt source-metadata line these (product-less) fixture hits render.
 _META_LEN = len("\nSource product: unknown; version: unknown")
 # The frame delimiters every prompt order adds around each excerpt and every
-# planner prices with it (issue #999).
+# planner prices with it.
 _FRAME_LEN = len("<retrieved-excerpt>\n") + len("\n</retrieved-excerpt>")
 
 
@@ -89,15 +85,13 @@ def _excerpt_body(prepared, index: int = 1) -> str:
     user_text = prepared.messages[1].content
     marker = f"[{index}]"
     start = user_text.index(marker)
-    # Each excerpt ends at its own frame close (issue #999).
+    # Each excerpt ends at its own frame close.
     end = user_text.index("\n</retrieved-excerpt>", start)
     return user_text[start:end]
 
 
-# ---------------------------------------------------------------------------
-# Per-chunk caps: whole statements or explicit omission (legacy-point path:
-# units absent -> shared fallback detector, still boundary-aware).
-# ---------------------------------------------------------------------------
+# Per-chunk caps: whole statements or explicit omission (units absent ->
+# shared fallback detector, still boundary-aware).
 
 
 def test_per_chunk_cap_never_splits_jcl_statement():
@@ -142,7 +136,7 @@ def test_chunk_too_small_for_first_unit_is_omitted():
 
 def test_narrative_keeps_character_truncation():
     """No blanket ban on safe narrative truncation: prose without atomic
-    units still takes the legacy char cut (non-goal of #368)."""
+    units still takes the character cut."""
     prose = "Background: " + "word " * 500
     prepared = build_messages(
         "q", [_hit(prose, chunk_type="narrative")], max_chunk_chars=100
@@ -166,9 +160,7 @@ def test_persisted_spans_drive_packing():
     assert (entry.units_total, entry.units_retained) == (3, 3)
 
 
-# ---------------------------------------------------------------------------
 # Total-budget remainder and tokenizer verification trims.
-# ---------------------------------------------------------------------------
 
 
 def test_budget_remainder_packs_whole_units_then_stops():
@@ -200,9 +192,7 @@ def test_budget_remainder_packs_whole_units_then_stops():
     assert shipped[2:] and all(line in lines for line in shipped[2:])
 
 
-# ---------------------------------------------------------------------------
 # Final budget compliance: raise, verify, or explicitly estimate.
-# ---------------------------------------------------------------------------
 
 
 class _HugeTokenizer:
@@ -234,7 +224,7 @@ class _RemoteOkTokenizer:
 
 
 # Packing mechanics are pinned to the budget their windows were drawn against,
-# independent of the 27B-sized application defaults (#777).
+# independent of the application defaults.
 _MECHANICS_BUDGET = {
     "llm_reserved_output_tokens": 1536,
     "llm_thinking_reserve_tokens_simple": 0,
@@ -273,9 +263,9 @@ def test_final_recount_keeps_the_selected_reasoning_template(chat, order):
 
 
 def test_budget_verification_resumes_after_a_transient_tokenize_failure():
-    """Issue #835 at the answer boundary: a request built during a /tokenize
-    outage is estimated (budget_verified false), and the next ordinary
-    request after the retry window is verified again by the remote count."""
+    """A request built during a /tokenize outage is estimated (budget_verified
+    false), and the next ordinary request after the retry window is verified
+    again by the remote count."""
     from mainframe_rag.agent.tokenizer import TOKENIZE_RETRY_AFTER_S
 
     now = [0.0]
@@ -376,9 +366,7 @@ def test_budget_verified_only_for_a_real_tokenizer_measurement():
     assert confirmed.budget_verified is True
 
 
-# ---------------------------------------------------------------------------
 # Manifest wiring: omitted units are not citation-eligible.
-# ---------------------------------------------------------------------------
 
 
 def test_wholly_omitted_chunk_is_not_citation_eligible():
@@ -425,10 +413,8 @@ def test_chat_path_matches_single_turn_on_units():
         assert prepared.evidence.entries[0].units_retained == 1, order
 
 
-# ---------------------------------------------------------------------------
 # Explicit error contract: 422 on JSON/chat, error event on streams, fixed
 # console banner — and never a model call.
-# ---------------------------------------------------------------------------
 
 
 class _NeverLLM:
@@ -510,9 +496,7 @@ def test_budget_overflow_reports_the_fixed_contract_per_surface(budget_client, s
         assert "could not complete this request" not in resp.text
 
 
-# ---------------------------------------------------------------------------
 # Ingest and storage round-trip: span emission, payload persistence, parsing.
-# ---------------------------------------------------------------------------
 
 
 def test_make_chunks_emits_unit_spans_for_structured_and_prose():
@@ -528,14 +512,12 @@ def test_make_chunks_emits_unit_spans_for_structured_and_prose():
         title="Sample Manual",
         page_count=1,
     )
-    # JCL content
     chunks_jcl = make_chunks(parsed, [JCL_TEXT], ["1-1"])
     assert len(chunks_jcl) == 1
     assert chunks_jcl[0].units is not None
     assert len(chunks_jcl[0].units) == 3
     assert all(u.kind == UNIT_ATOMIC for u in chunks_jcl[0].units)
 
-    # Narrative content
     prose = "Alpha narrative paragraph. Beta sentence here."
     chunks_prose = make_chunks(parsed, [prose], ["1-1"])
     assert len(chunks_prose) == 1
@@ -600,9 +582,7 @@ def test_upsert_chunks_persists_units_only_when_present():
     upsert_chunks(client, settings, parsed, [chunk_structured, chunk_prose], vectors)
 
     assert len(client.points) == 2
-    # Structured chunk has units persisted
     assert client.points[0].payload["units"] == [[0, len(JCL_STMT1), "atomic"]]
-    # Prose chunk has units omitted
     assert "units" not in client.points[1].payload
 
 
@@ -613,15 +593,11 @@ def test_parse_unit_spans_fail_closed():
     assert _parse_unit_spans("not a list") is None
     assert _parse_unit_spans([[0, 10, "atomic"]]) == ((0, 10, "atomic"),)
     assert _parse_unit_spans([[0, 10, "prose"]]) == ((0, 10, "prose"),)
-    # Malformed: wrong length
     assert _parse_unit_spans([[0, 10]]) is None
-    # Malformed: invalid kind
     assert _parse_unit_spans([[0, 10, "invalid"]]) is None
-    # Malformed: negative index
     assert _parse_unit_spans([[-1, 10, "atomic"]]) is None
-    # Malformed: inverted range
     assert _parse_unit_spans([[10, 5, "atomic"]]) is None
-    # Malformed: bool in place of int
+    # bool is an int subclass and is still refused.
     assert _parse_unit_spans([[True, 10, "atomic"]]) is None
 
 
@@ -636,9 +612,9 @@ class _DenseTokenizer:
 
 
 def test_estimator_drift_trims_past_four_rounds_instead_of_refusing():
-    """Issue #307 (TBL-02, 2026-10-03): eight dense excerpts planned by the
-    estimator overshoot the real window by far more than four last-excerpt
-    trims can remove. The prompt must keep shrinking while evidence remains
+    """Eight dense excerpts planned by the estimator overshoot the real
+    window by far more than four last-excerpt trims can remove. The prompt
+    must keep shrinking while evidence remains
     droppable, so PromptBudgetExceeded means 'nothing left to trim', never
     'ran out of rounds'; the surviving manifest still fits and is non-empty."""
     settings = _tokenizer_settings(
@@ -658,10 +634,7 @@ def test_estimator_drift_trims_past_four_rounds_instead_of_refusing():
     assert _DenseTokenizer().count_messages(prepared.messages) <= limit
 
 
-# ---------------------------------------------------------------------------
-# Requested-passage range selection with truthful source offsets (#632).
-# Original synthetic text only.
-# ---------------------------------------------------------------------------
+# Requested-passage range selection with truthful source offsets.
 
 
 def _entry(code: str, body_chars: int, fill: str = "alpha ") -> str:
@@ -689,8 +662,8 @@ def _message_hit(parts: list[str], index: str = "m1", units=None) -> SearchHit:
 
 def _supplied(prepared, index: int = 1) -> str:
     """Exact excerpt text the model receives (without the [i] cite header)."""
-    # Drop the `[i] cite` line and the `Source product: ...` metadata line
-    # (issue #635); what remains is the shipped body.
+    # Drop the `[i] cite` line and the `Source product: ...` metadata line;
+    # what remains is the shipped body.
     return _excerpt_body(prepared, index).split("\n", 2)[2]
 
 
@@ -906,9 +879,7 @@ def test_current_chunker_fixture_supplies_requested_code_entry():
     _assert_offsets_reconstruct(prepared, target)
 
 
-# ---------------------------------------------------------------------------
-# Supplied-evidence projection (issue #635)
-# ---------------------------------------------------------------------------
+# Supplied-evidence projection.
 
 
 def test_projection_equals_shipped_slice_non_prefix_and_omits_unsupplied():
@@ -951,18 +922,16 @@ def _depth_hits(n: int, per_doc: int, chars: int) -> list[SearchHit]:
 @pytest.mark.parametrize("complexity", ["simple", "complex"])
 @pytest.mark.parametrize("chat", [False, True])
 def test_depth_16_by_5_packs_every_excerpt_under_the_default_window(chat, complexity, window):
-    """Issue #1191: at ANSWER_HIT_LIMIT=16 and RETRIEVE_MAX_CHUNKS_PER_DOC=5
-    under the 32,768-token window (the default before #1274) and the
-    262,144-token default since, with the default reserves, sixteen excerpts at
-    the 4,000-character cap (the worst case) are all packed whole, in label
-    order 1..16, inside the verify limit; a two-digit label is cited like any
-    other. The supplied-evidence projection keeps every entry with its whole
-    text: the total bound scales with the hit limit (maintainer decision
-    2026-11-17), so no cited excerpt at 16 hits loses its text."""
+    """At ANSWER_HIT_LIMIT=16 and RETRIEVE_MAX_CHUNKS_PER_DOC=5, under a
+    32,768-token window and the 262,144-token default with the default
+    reserves, sixteen excerpts at the 4,000-character cap (the worst case) are
+    all packed whole, in label order 1..16, inside the verify limit; a
+    two-digit label is cited like any other. The supplied-evidence total
+    scales with the hit limit, so no cited excerpt at 16 hits loses its text."""
     from mainframe_rag.config import Settings
 
     settings = Settings(**settings_kw(llm_max_model_len=window))
-    assert (settings.answer_hit_limit, settings.retrieve_max_chunks_per_doc) == (16, 5)  # #1274
+    assert (settings.answer_hit_limit, settings.retrieve_max_chunks_per_doc) == (16, 5)
     chunk = settings.prompt_max_chunk_chars
     hits = _depth_hits(16, settings.retrieve_max_chunks_per_doc, chunk)
     kwargs = {
@@ -999,8 +968,8 @@ def test_depth_16_by_5_packs_every_excerpt_under_the_default_window(chat, comple
 @pytest.mark.parametrize(("hit_limit", "total"), [
     (1, 48000), (8, 48000), (9, 54000), (16, 96000), (32, 192000)])
 def test_supplied_evidence_total_scales_with_the_hit_limit(hit_limit, total):
-    """Maintainer decision 2026-11-17 (#1191): the supplied-evidence text
-    total is max(48000, 6000 x answer_hit_limit); 48,000 up to 8 hits."""
+    """The supplied-evidence text total is max(48000, 6000 x answer_hit_limit);
+    48,000 up to 8 hits."""
     from mainframe_rag.agent.answer import supplied_evidence_max_chars
 
     assert supplied_evidence_max_chars(hit_limit) == total
@@ -1011,7 +980,7 @@ def test_the_projection_total_follows_the_bound_hit_limit(hit_limit, kept_whole)
     """The bound comes from the request's Settings: with 8,000-character
     excerpts, 48,000 keeps six whole at a hit limit of 8 and 96,000 keeps
     twelve at 16; past the total every entry stays, its text empty and
-    flagged. Neighbour expansion off (on by default since #1368): with it
+    flagged. Neighbour expansion is off here (it is on by default): with it
     on, the total follows the hits offered instead (the next test)."""
     from mainframe_rag.agent.answer import SUPPLIED_EXCERPT_MAX_CHARS
     from mainframe_rag.config import Settings
@@ -1040,9 +1009,8 @@ class _DenseTokenizer:
 
 @pytest.mark.parametrize("chat", [False, True])
 def test_depth_16_trims_the_tail_when_the_server_counts_denser(chat):
-    """Issue #1191: when the served tokenizer prices 16 capped excerpts above
-    a 32,768-token window (the default before #1274; a site serving that
-    sets it), verification trims or drops from the tail only: the
+    """When the served tokenizer prices 16 capped excerpts above a
+    32,768-token window, verification trims or drops from the tail only: the
     prompt fits, the kept labels stay contiguous from 1 and every dropped
     label is listed as omitted; no budget refusal."""
     from mainframe_rag.config import Settings
@@ -1080,7 +1048,7 @@ def _with_neighbours(hits: list[SearchHit], count: int, chars: int) -> list[Sear
 def test_the_projection_total_follows_the_offered_count_with_expansion_on(
     expand, hit_limit, offered, kept_whole
 ):
-    """Issue #1314: with neighbour expansion on, the supplied-evidence total
+    """With neighbour expansion on, the supplied-evidence total
     is sized from the hits offered to packing when they exceed
     answer_hit_limit (20 offered: 120,000 characters keep fifteen
     8,000-character excerpts whole), and never from fewer than
@@ -1104,7 +1072,7 @@ def test_the_projection_total_follows_the_offered_count_with_expansion_on(
 @pytest.mark.parametrize("question", ["What does the operator do?", "What does IEA500I mean?"])
 @pytest.mark.parametrize("chat", [False, True])
 def test_a_window_trim_removes_neighbours_before_any_retrieved_hit(chat, question, order):
-    """Issue #1314: neighbours are the tail of the list and the tail is cut
+    """Neighbours are the tail of the list and the tail is cut
     first. When the served tokenizer prices 16 hits and 16 neighbours above
     the window, every retrieved hit keeps its label 1..16 and only
     neighbours (labels past 16) are dropped, in either prompt order and on
@@ -1184,10 +1152,8 @@ def test_forged_excerpt_body_is_dropped_at_the_verification_trim():
     assert forged == []
 
 
-# ---------------------------------------------------------------------------
-# Issue #1296: CompletionUsageTokenizer HTTP-400 over-window trimming (no
-# cooldown poisoning) and O(1) proportional multi-excerpt trim convergence.
-# ---------------------------------------------------------------------------
+# CompletionUsageTokenizer HTTP-400 over-window trimming (no cooldown
+# poisoning) and O(1) proportional multi-excerpt trim convergence.
 
 
 def _site_usage_gateway(
@@ -1248,7 +1214,7 @@ def _site_usage_gateway(
 
 @pytest.mark.parametrize("include_counts", [True, False], ids=["with-vllm-counts", "code-only-400"])
 def test_completion_usage_over_window_400_trims_and_keeps_next_request_verified(include_counts):
-    """#1296: an over-window HTTP 400 on CompletionUsageTokenizer trims
+    """An over-window HTTP 400 on CompletionUsageTokenizer trims
     trailing excerpts in <=3 remote calls instead of falling back to the
     estimator, AND the immediately following ordinary request still gets
     budget_verified=True (no 600 s cooldown poisoning)."""
@@ -1296,7 +1262,7 @@ def test_completion_usage_over_window_400_trims_and_keeps_next_request_verified(
 
 
 def test_completion_usage_untrimmable_over_window_400_raises_422_without_cooldown():
-    """#1296: when even zero excerpts exceed the served window (HTTP 400),
+    """When even zero excerpts exceed the served window (HTTP 400),
     build_messages raises PromptBudgetExceeded (fixed 422, no upstream text)
     and leaves the next ordinary request with budget_verified=True."""
     from mainframe_rag.agent.tokenizer import build_tokenizer
@@ -1326,7 +1292,7 @@ def test_completion_usage_untrimmable_over_window_400_raises_422_without_cooldow
 
 @pytest.mark.parametrize("chat", [False, True])
 def test_multi_excerpt_overshoot_converges_in_at_most_three_remote_calls(chat):
-    """#1296: a 16-excerpt prompt that overshoots verify_limit by >2x must
+    """A 16-excerpt prompt that overshoots verify_limit by >2x must
     converge in <=3 remote count calls via proportional multi-excerpt trimming,
     not 10-36 single-excerpt rounds."""
     from mainframe_rag.config import Settings
@@ -1368,7 +1334,7 @@ def test_multi_excerpt_overshoot_converges_in_at_most_three_remote_calls(chat):
 
 
 def test_dense_hex_planning_avoids_initial_over_window_400():
-    """#1296: 16 dense spaced-hex excerpts at a 32,768-token window (measured
+    """16 dense spaced-hex excerpts at a 32,768-token window (measured
     0.85 tokens/char per user_message.py) are bounded by conservative_tokens
     during planning so CompletionUsageTokenizer does not exceed model_len on
     the first count and converges in <=2 calls."""
@@ -1397,7 +1363,7 @@ def test_dense_hex_planning_avoids_initial_over_window_400():
 
 
 def test_chat_over_window_400_drops_older_turns_before_touching_evidence():
-    """#633 + #1296: an over-window 400 on chat drops expendable older history
+    """An over-window 400 on chat drops expendable older history
     turns before trimming or dropping current evidence."""
     from mainframe_rag.agent.tokenizer import build_tokenizer
 

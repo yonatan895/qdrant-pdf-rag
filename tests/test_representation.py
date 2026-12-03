@@ -1,10 +1,10 @@
-"""Issue #362 step 1: representation manifest, record-only.
+"""Representation manifest, record-only.
 
 The manifest defines the stored-representation contract and commits it per
-run; enforcement stays off (362B). Pins are literal (never
-digest == digest self-comparisons across the same call path — the one
-worker-vs-parent agreement test compares two independent constructions,
-which is the invariant 362B relies on).
+run; enforcement is pinned in tests/test_representation_gate.py. Pins are
+literal (never digest == digest self-comparisons across the same call path —
+the one worker-vs-parent agreement test compares two independent
+constructions, which is the invariant enforcement relies on).
 """
 
 from __future__ import annotations
@@ -28,8 +28,8 @@ from mainframe_rag.ingest.representation import (
 from mainframe_rag.ingest.rules_version import extraction_rules_version
 from tests.helpers_builder import staging_builder  # noqa: F401 — fixture
 
-# Real runs publish (in-place ingest retired, #360); these tests cover the
-# builder against a fixed collection through tests/helpers_builder.py.
+# Real runs publish; these tests cover the builder against a fixed
+# collection through tests/helpers_builder.py.
 pytestmark = pytest.mark.usefixtures("staging_builder")
 
 
@@ -87,7 +87,7 @@ def test_manifest_digest_and_point_id_literals_are_stable():
 def test_manifest_digest_sensitivity_matrix():
     """Every contracted field moves the digest — including the record-only
     query prefix (recorded for audit/evaluation, never a re-embed trigger;
-    the re-embed-vs-record-only split is enforced in 362B)."""
+    the re-embed-vs-record-only split is enforced by the representation gate)."""
     base = manifest_digest(_settings(), RULES)
     variants: list[tuple[dict, str]] = [
         ({}, "otherrules1234567"),
@@ -113,7 +113,7 @@ def test_manifest_digest_dim_fallback_never_raises():
 
 
 def test_blank_context_llm_model_is_absent():
-    """Issue #391 F1 follow-up: the prod ingest Job renders
+    """The prod ingest Job renders
     CONTEXT_LLM_MODEL as an empty string while the agent leaves it unset.
     Both mean "no contextual LLM", so the contract must be identical —
     otherwise every published generation reads reembed_required forever."""
@@ -298,7 +298,7 @@ def test_run_writes_manifest_and_logs(tmp_path, synthetic_pdf, capsys, monkeypat
     record = read_manifest_record(fake, name)
     assert record is not None
     assert record.manifest == build_manifest(settings, extraction_rules_version())
-    # Fresh target = a migration lifecycle (issue #391 F2): the run declares
+    # Fresh target = a migration lifecycle: the run declares
     # the contract pending up front, then commits it after every document.
     assert record.state == STATE_COMMITTED
     lines = [a for a in _stderr_actions(capsys) if a.get("action") == "representation"]
@@ -319,7 +319,7 @@ def test_run_writes_manifest_and_logs(tmp_path, synthetic_pdf, capsys, monkeypat
 
 def test_dry_run_record_stamps_parent_manifest_view(tmp_path, synthetic_pdf):
     """Worker-stamped inventory digest equals the parent's manifest view —
-    the agreement 362B enforcement relies on (two independent
+    the agreement representation enforcement relies on (two independent
     constructions, not one value compared to itself)."""
     from mainframe_rag.ingest import run_ingest
 
@@ -333,7 +333,7 @@ def test_dry_run_record_stamps_parent_manifest_view(tmp_path, synthetic_pdf):
     )
 
 
-# ------------------------------------------- generation fingerprint (391 F2) ---
+# ---------------------------------------------------- generation fingerprint ---
 def test_fingerprint_identity_policy():
     """The operator revision rides the fingerprint (or an A marker would
     certify re-embedded-as-B vectors), as do the dimension and extraction

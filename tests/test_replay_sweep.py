@@ -220,7 +220,7 @@ def _fusion_record(dense, sparse, text="q", kind="nl"):
 
 
 def test_replay_rrf_k_override_reaches_fusion():
-    """#845: `a` is rank 1 in one list only, `m` rank 5 in both. With k=2 the
+    """`a` is rank 1 in one list only, `m` rank 5 in both. With k=2 the
     lone rank 1 wins (1/3 > 2/7); with k=60 the double rank 5 wins (2/65 > 1/61)."""
     rec = _fusion_record(["a", "d1", "d2", "d3", "m"], ["s1", "s2", "s3", "s4", "m"])
     assert replay_record(rec, SweepConfig(label="k2", rrf_k=2), _settings())[0].chunk_id == "a"
@@ -280,7 +280,7 @@ def test_run_config_reports_identifier_and_nl_separately():
     assert [r["kind"] for r in result["rows"]] == ["nl", "identifier"]
 
 
-def test_rerank_grid_is_the_pre_registered_862_axes_against_production():
+def test_rerank_grid_is_the_pre_registered_axes_against_production():
     from scripts.replay_sweep import rerank_grid_configs
 
     configs = rerank_grid_configs(_settings())
@@ -314,7 +314,7 @@ def test_rerank_grid_depth_bounds_which_candidates_the_cross_encoder_can_promote
 
 
 def test_rerank_grid_without_ce_scored_pools_warns_with_a_fixed_message(capsys):
-    """#588: a rerank grid over pools with no CE scores replays RRF-only; say so."""
+    """A rerank grid over pools with no CE scores replays RRF-only; say so."""
     from scripts.replay_sweep import NO_CE_SCORED_WARNING, warn_if_no_ce_scored
 
     plain = _record(["a", "b"])
@@ -327,8 +327,6 @@ def test_rerank_grid_without_ce_scored_pools_warns_with_a_fixed_message(capsys):
 
 
 # ---------------------------------------------------------------- replay schema
-# (tests/test_replay.py retired into this file: one module owns the captured
-# pool's schema, its replay, and the sweep over it.)
 
 
 def _capture_row(pid: str, dense_rank: int | None = None, sparse_rank: int | None = None,
@@ -434,7 +432,7 @@ def test_main_exits_1_over_a_captured_error_row_and_still_reports(tmp_path, monk
     assert len(capsys.readouterr().out.splitlines()) == 2 + len(results)
 
 
-# ------------------------------------- passage gold & #1310 attribution (#1317)
+# ------------------------------------- passage gold & hit/a/b/c attribution
 def _passage_entry(
     row_id: str,
     query: str,
@@ -490,7 +488,7 @@ def test_replay_score_hits_and_run_config_support_gold_chunk_ids_without_heading
     assert passage["by_overlap_band"]["low"]["n"] == 1
 
 
-def test_attribution_classifies_hit_a_b_c_and_unclassifiable_across_1310_cuts():
+def test_attribution_classifies_hit_a_b_c_and_unclassifiable_across_the_depth_cuts():
     from scripts.replay_sweep import attribute_config, attribution_configs
 
     # 35 unique chunks on distinct docs/pages so RRF order equals dense order.
@@ -576,8 +574,7 @@ def test_replay_sweep_cli_attribute_mode_is_text_free_and_honors_exit_codes(tmp_
 
 
 def test_replay_sweep_refuses_a_generated_set_json_path_inside_a_git_work_tree(tmp_path, monkeypatch, capsys):
-    """The --json refusal named as uncovered in #1330: checked before any
-    replay, one fixed message, no file, for the sweep and for --attribute."""
+    """The --json refusal is checked before any replay, one fixed message, no file, for the sweep and for --attribute."""
     from mainframe_rag.eval.datasets import GENERATED_REPORT_OUTPUT_REFUSAL
 
     monkeypatch.delenv("VENUE", raising=False)
