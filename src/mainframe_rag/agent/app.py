@@ -2542,6 +2542,7 @@ def _chat_final_frames(
         cites_delta = "\n\n**Citations:**\n" + "\n".join(f"- {c}" for c in output.citations)
         yield format_openai_chunk(chat_id, llm_model, delta_content=cites_delta)
 
+    _alert_finish_reason_non_stop(request_id, output.finish_reason)
     extra_meta = {**_answer_metadata(output, hits=[h.model_dump() for h in output.hits]),
                   **_zos_fields(owner.request, output)}
     if images is not None:
