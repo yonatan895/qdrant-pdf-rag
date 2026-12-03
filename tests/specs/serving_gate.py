@@ -82,6 +82,9 @@ Not modelled
 - `evaluate_healthz` reaches the gate only after Qdrant's `/readyz` answered,
   and the console health badge is a second caller; the probe here always
   reaches the gate;
+- the readiness a probe reports for a store-fault result it does not record
+  (`evaluate_healthz` reads the returned generation, not the cache): only
+  stamped entries carry a probe's report;
 - a point at the tombstone id that is not this build's valid tombstone
   (`retirement` `invalid`): model 1 stores only valid tombstones;
 - `serving_outcome`'s `empty` for a physical whose control holds no manifest
