@@ -8,7 +8,7 @@ snapshots and sizes, and deletes the snapshots of named retained generations.
 The two commands here never delete a collection or an alias and never write
 to Qdrant other than a snapshot delete. Data disposal of one superseded build
 (`dispose`: tombstone, data build alias, snapshots, data collection) is
-`mainframe_rag.ingest.disposal` (module CLI only; no site launcher). A
+`mainframe_rag.ingest.disposal` (site launcher: scripts/airgap/generations.sh). A
 retirement tombstone, when a control collection holds one, decides the
 listed phase (`retiring`, `retired`) whatever the aliases say.
 

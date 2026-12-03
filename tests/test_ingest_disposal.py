@@ -316,8 +316,10 @@ def test_dry_run_prints_the_plan_and_digest_and_changes_nothing(tmp_path):
     assert rc == 0 and digest_of(lines)
     assert f"PLAN dispose build {G1} physical {P1}" in text and f"kept and verified: {G2}" in text
     assert sum(line.strip().startswith("DELETE snapshot") for line in lines) == 2
-    assert ("DRY RUN: nothing changed. With every reader stopped, rerun with --execute --plan-digest "
-            "<digest above> --readers-stopped <UTC time> --recovery-ref <ticket>.") in text
+    assert ("DRY RUN: nothing changed. To execute through the site launcher, rerun it with --execute "
+            "--plan-digest <digest above> --recovery-ref <ticket> (it stops the readers and sets "
+            "--readers-stopped itself); run directly, stop every reader first and add "
+            "--readers-stopped <UTC time>.") in text
     assert writes(store) == [] and state(store) == before
     assert digest_of(dry(store, tmp_path, G1)[1]) == digest_of(lines)  # stable for an unchanged plan
 

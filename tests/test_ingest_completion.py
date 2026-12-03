@@ -98,7 +98,8 @@ def _upsert_one(monkeypatch, fake, parsed, chunks, settings=None, force_reingest
     settings = settings or _settings(batch_size=16)
     monkeypatch.setattr(run_ingest, "_get_qdrant", lambda s: fake)
     return _upsert_one(parsed, chunks, _vectors(len(chunks)), settings, _DocLocks(),
-                       None, force_reingest, src_labels=src_labels, lineage_rev=lineage_rev)
+                       None, force_reingest, src_labels=src_labels,
+                       lineage_revs=frozenset({lineage_rev} if lineage_rev else ()))
 
 
 def test_mismatched_pairs_raise_before_any_write(monkeypatch):

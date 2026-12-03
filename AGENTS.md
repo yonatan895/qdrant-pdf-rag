@@ -3,13 +3,15 @@
 Working agreement for this repository. Read technical detail on demand through
 [the context map](docs/agent-workflow.md#context-map). Update the owning contract
 in the same PR as a behavior change; add a root rule only for repository-wide
-policy. Historical outcomes belong in issues, PRs, and dated records.
+policy. Historical outcomes belong in issues, PRs, and dated records; code,
+tests and docs explain defects and rules by behavior, ADRs and owner files,
+not issue, PR or review-finding references.
 
 ## Start and scope
 
 Read this guide, the assigned issue and relevant comments, then the task's
 contract owners selected through docs/agent-workflow.md. Read relevant
-ROADMAP/ADR entries, not every historical entry by default.
+ROADMAP/ADR entries, not every historical entry.
 
 Confirm repository, base commit, branch/worktree, and working-tree status.
 Do not discard another contributor's changes. Use an isolated branch or
@@ -35,7 +37,7 @@ owns required verification.
 
 Parallelize large tasks across subagents: [parallel work](docs/agent-workflow.md#parallel-work).
 
-Start from value: link the active tracker, #1118, or a
+Start from value: link the active tracker or a
 robustness item a task moves, with baseline and expected direction, or link an
 escaped defect or maintainer request. Process changes (agent instructions,
 CI/verifier/acceptance, workflow docs) need the same link and stay word-neutral
@@ -125,8 +127,7 @@ an implementation-only pin is retired.
 Before review, inspect the diff and all changed interfaces. Update the PR
 body with exact tested SHA, commands, exit codes, relevant counts, evidence
 locations, and anything not run. Separate observed results from static
-reasoning and proposed tests. Update the owning contract when behavior
-changes; add a root rule only when it is genuinely repository-wide.
+reasoning and proposed tests.
 
 ## Code Review Rules
 
@@ -137,4 +138,4 @@ state, for how long is it valid, and what forbids the counterexample? A
 documented exception that weakens a promised guarantee needs an explicit design
 decision, not a reassuring comment. A finding blocks only when it is in scope
 and changes a user-visible outcome, data integrity or a security boundary;
-record other findings in the parking-lot issue (#588).
+record other findings in the `[Parking lot]` issue.

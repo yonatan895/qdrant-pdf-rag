@@ -13,6 +13,7 @@ import json
 import re
 import time
 import uuid
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, Any
@@ -934,23 +935,22 @@ def plan_refresh_deletes(
     settings: Settings,
     doc_id: str,
     source_rev: str,
-    lineage_rev: str | None,
+    lineage_revs: Collection[str],
     *,
     ancestor: str | None = None,
 ) -> set[str]:
-    """Revisions a refresh deletes: the current one, the lineage revision under any doc_id, and
-    uncommitted residue; committed coexisting revisions (incl. `ancestor`'s) stay. Raises
-    before any delete (UnsupportedLegacyDataError on sourceless points)."""
+    """Revisions a refresh deletes: the current one, every stored lineage revision other than the
+    walked one (under any doc_id), and uncommitted residue; committed coexisting revisions (incl.
+    `ancestor`'s) stay. Raises before any delete (UnsupportedLegacyDataError on sourceless points)."""
     present = stored_doc_revisions(client, settings, doc_id)
     if None in present:
         raise UnsupportedLegacyDataError(doc_id, _stray_sha16s(client, settings, doc_id))
     named = {r for r in present if r is not None}
     dels = {source_rev} if source_rev in named else set()
-    if lineage_rev is not None:
-        if lineage_rev != source_rev and (
-            lineage_rev in named or _revision_stored(client, settings, lineage_rev)
-        ):
-            dels.add(lineage_rev)
+    if lineage_revs:
+        for rev in sorted(set(lineage_revs) - {source_rev}):
+            if rev in named or _revision_stored(client, settings, rev):
+                dels.add(rev)
         return dels
     for other in sorted(named - {source_rev}):
         if not is_revision_committed(client, settings, doc_id, other, ancestor=ancestor):
