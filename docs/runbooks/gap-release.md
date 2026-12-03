@@ -204,7 +204,9 @@ line; rerun the same command after fixing the cause.
    the tag, the allow-list and the ledger (its headings by the rule of
    ADR-0009 §3; outside `gap/` and `.gitlab/`, the tree equals the base
    except the paths `gap/patches.md` lists and, by content, equals the base
-   with each ledgered patch replayed in ledger order), and
+   with each ledgered patch replayed in ledger order as a three-way merge;
+   a ledgered merge commit is refused; the replay needs git 2.32 or later,
+   and the devkit image pins a later one), and
    plans both app images ([layer replacement](#layer-replacement)) before
    it writes anything, then writes `out/`, `out/SHA256SUMS` and
    `request.txt` (it unpacks the base
