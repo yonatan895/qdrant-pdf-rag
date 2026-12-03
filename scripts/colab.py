@@ -59,6 +59,7 @@ PIPE_DRAIN_GRACE_SECONDS = .2
 # A loaded host can schedule the drain thread late; finish() waits this long before and after
 # forcing stop, so late output is kept rather than truncated.
 PIPE_DRAIN_SCHEDULING_SECONDS = 1.0
+DRAIN_TIMEOUT_MESSAGE = "owned output drain did not stop within its bounded grace"
 SOURCE_LIMIT_BYTES = 32 * 1024 * 1024
 SOURCE_FILE_LIMIT_BYTES = 4 * 1024 * 1024
 SOURCE_ENTRY_LIMIT = 4096
@@ -286,6 +287,9 @@ class ProcessCapture:
         self.written = 0
         self.log_failed = False
         self.held_pipes = False
+        # collected: the drain loop ended (output final); stalled: finish() outlived its bound.
+        self.collected = False
+        self.stalled = False
         self.stop = threading.Event()
         self.streams = {}
         try:
@@ -366,6 +370,7 @@ class ProcessCapture:
                 if self.stop.is_set():
                     for key in selector.get_map().values():
                         self.truncated[key.data] = True
+                self.collected = True
         except OSError:
             self.log_failed = True
             self.truncated = {name: True for name in self.output}
@@ -382,7 +387,7 @@ class ProcessCapture:
             self.stop.set()
             self.thread.join(PIPE_DRAIN_SCHEDULING_SECONDS)
         if self.thread.is_alive():
-            raise LabError("owned output drain did not stop within its bounded grace")
+            raise LabError(DRAIN_TIMEOUT_MESSAGE)
 
 
 @contextmanager
@@ -1014,6 +1019,9 @@ class Run:
         self.cleanup_in_progress = False
         self.cleanup_metadata_failed = False
         self.metadata_warning_printed = False
+        # Set only for the run's work phase; see finish_capture.
+        self.drain_deferral = False
+        self.drain_timeouts = 0
         self.production: PreparedProduction | None = None
 
     def production_admission(self) -> PreparedProduction:
@@ -1125,6 +1133,25 @@ class Run:
         report["log_failed"] |= capture.log_failed or self.output_budget.unavailable
         report["descendant_pipes_incomplete"] |= capture.held_pipes
 
+    def finish_capture(self, capture: ProcessCapture) -> None:
+        """Bound one drain. In the run's work phase a drain past its bound is counted in
+        output_drain_timeouts and raised at the next drain_checkpoint, so a failure observed
+        meanwhile (a stopping runtime) stays the run's failure_reason; elsewhere it raises now."""
+        if capture.stalled:
+            return
+        try:
+            capture.finish()
+        except LabError:
+            if not self.drain_deferral:
+                raise
+            capture.stalled = True
+            self.drain_timeouts += 1
+            self.manifest["output_drain_timeouts"] = self.drain_timeouts
+
+    def drain_checkpoint(self) -> None:
+        if self.drain_timeouts:
+            raise LabError(DRAIN_TIMEOUT_MESSAGE)
+
     def capture(self, process: subprocess.Popen, paths: dict[str, Path], pool: str,
                 reserved: int, *, retain: bool) -> ProcessCapture:
         try:
@@ -1199,7 +1226,7 @@ class Run:
             try:
                 try:
                     if process.poll() is not None:
-                        capture.finish()
+                        self.finish_capture(capture)
                     observe_stdout()
                 finally:
                     self.terminate(process)
@@ -1210,6 +1237,8 @@ class Run:
         stdout, stderr = (bytes(capture.output[name]).decode("utf-8", errors="replace")
                           for name in ("stdout", "stderr"))
         result = subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)
+        if require_complete_stdout and capture.stalled and not capture.collected:
+            raise LabError(DRAIN_TIMEOUT_MESSAGE)  # identity output may be incomplete
         if require_complete_stdout and capture.truncated["stdout"]:
             raise LabError("local tool stdout exceeded its bound; partial identity is refused")
         if capture.log_failed and not cleanup:
@@ -1390,7 +1419,7 @@ class Run:
         finally:
             capture = self.captures.pop(child, None)
             if capture is not None:
-                capture.finish()
+                self.finish_capture(capture)
                 self.capture_report(capture)
 
     def free_port(self, address: str, port: int) -> None:
@@ -1560,6 +1589,7 @@ class Run:
                     raise LabError("remote runtime reported a failure")
                 if diagnostic["stage"] in ("stopping", "stopped"):
                     raise LabError("remote runtime is shutting down")
+            self.drain_checkpoint()
             self.budget()
             time.sleep(scaled_seconds(self.config["poll_seconds"], minimum=.02))
         raise LabError("remote readiness exceeded the run budget")
@@ -1926,6 +1956,7 @@ class Run:
         self.save("run_approved")
         print_diagnostic("Manual recovery: " + shlex.join(self.colab_argv("stop", "-s", self.manifest["session"])))
         status = 1
+        self.drain_deferral = True
         try:
             if self.config["dataset"] == "production":
                 from mainframe_rag.serve.colab_production import (
@@ -2024,6 +2055,7 @@ class Run:
                     raise LabError("run work deadline/CU envelope reached")
                 if tunnel.poll() is not None or runtime.poll() is not None:
                     raise LabError("owned model transport/runtime was lost")
+                self.drain_checkpoint()
                 if time.time() >= next_budget:
                     self.budget()
                     next_budget = time.time() + budget_interval
@@ -2032,6 +2064,7 @@ class Run:
             if tunnel.poll() is not None or runtime.poll() is not None:
                 raise LabError("owned model transport/runtime was lost before workload completion")
             self.check_qdrant()
+            self.drain_checkpoint()
             status = child.returncode
             self.manifest["workload_succeeded"] = status == 0
             self.save("local_workload_finished")
@@ -2047,6 +2080,8 @@ class Run:
             status = 130
             self.save("run_interrupted")
         finally:
+            # Cleanup keeps the immediate drain failure: no later checkpoint would raise it.
+            self.drain_deferral = False
             signal.signal(signal.SIGINT, signal.SIG_IGN)
             signal.signal(signal.SIGTERM, signal.SIG_IGN)
             cleanup_ok = self.cleanup()

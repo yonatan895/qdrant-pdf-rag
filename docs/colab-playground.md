@@ -620,7 +620,12 @@ Exhausted diagnostic capture still permits bounded stop and absence checks.
 At the post-exit grace boundary, a bounded nonblocking probe checks pending EOF
 before classifying incomplete pipes; it adds no wait or output allowance.
 A drain thread scheduled late on a loaded host gets up to one extra second to
-finish, plus one second after a forced stop, before the command fails.
+finish, plus one second after a forced stop. Past that bound, during the run's
+work phase the controller counts it in `output_drain_timeouts` and fails the
+run at its next checkpoint, so a failure the same poll observes (a stopping
+runtime, say) stays `failure_reason`; with no other failure the drain timeout
+is the reason. Identity-shaped output from a drain that never finished is
+refused at once, and cleanup keeps the immediate failure.
 
 These stream limits do not constrain arbitrary workload files, CLI downloads
 or Docker daemon writes. Colab freezes an explicit native gateway envelope at
