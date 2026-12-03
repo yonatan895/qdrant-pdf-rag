@@ -154,7 +154,6 @@ def _sidecar_names(s: State, d: int, i: int) -> bool:
 
 
 def _retained(s: State, i: int) -> bool:
-    """`build_phase` == retained, no tombstone, data present (`read_registry`)."""
     b = s.builds[i]
     return (b.data and b.control and b.sealed and b.dalias and b.calias and b.tomb is None
             and s.serving is not None and s.serving != i)
@@ -165,7 +164,6 @@ def _kept(cfg: Config, s: State) -> set[int]:
 
 
 def _newest(s: State, keep: int) -> set[int]:
-    """`keep_guard` / `assess`: the newest `keep` retained builds."""
     ordered = sorted((i for i in range(len(s.builds)) if _retained(s, i)), reverse=True)
     return set(ordered[:keep])
 
@@ -335,7 +333,6 @@ def operator(cfg: Config, s: State) -> Iterator[Step[State]]:
 
 
 def _start(cfg: Config, s: State, held: State, d: int, kept: set[int]) -> Iterator[Step[State]]:
-    """S0 of `dispose_data` under the lock, for each build an operator can name."""
     ref = held.op.ref
     for t, b in enumerate(s.builds):
         if any(x.tomb == RETIRING for j, x in enumerate(s.builds) if j != t):

@@ -179,8 +179,6 @@ def test_upsert_chunks_payload_is_slimmed_without_embed_text():
 
 
 def test_physical_page_span_round_trips_payload_to_citation():
-    """An unlabeled spanning chunk cites its whole physical span; a labeled chunk keeps its
-    printed range."""
     from mainframe_rag.agent.cites import valid_citations
     from mainframe_rag.ingest.chunk import make_chunks
     from mainframe_rag.ingest.ibm_pdf import ParsedDoc

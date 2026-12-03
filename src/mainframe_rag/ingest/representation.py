@@ -54,8 +54,8 @@ class RepresentationManifest(BaseModel):
     @field_validator("context_llm_model", mode="before")
     @classmethod
     def _blank_context_model_is_absent(cls, value: object) -> object:
-        """Blank equals unset: the ingest Job renders CONTEXT_LLM_MODEL as "" while the
-        agent leaves it unset. Also heals contracts already stored with ""."""
+        """The ingest Job renders CONTEXT_LLM_MODEL as "" while the agent leaves it
+        unset. Also heals contracts already stored with ""."""
         if isinstance(value, str) and not value.strip():
             return None
         return value
@@ -152,8 +152,8 @@ def write_manifest(
 
 
 def _record_from_payload(payload: dict) -> StoredManifest | None:
-    """Parse a stored payload. A missing state reads as committed (pre-state manifests);
-    a non-string state or corrupt model is None (legacy); unknown states are not committed."""
+    """A missing state reads as committed (pre-state manifests); a non-string state or
+    corrupt model is None (legacy); unknown states are not committed."""
     if payload.get("record_type") != _MANIFEST_KEY_PREFIX:
         return None
     manifest = payload.get("manifest")

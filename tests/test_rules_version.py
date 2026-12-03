@@ -40,7 +40,6 @@ def test_rules_version_changes_only_deliberately() -> None:
 
 
 def _package_imports(path) -> set[str]:
-    """Every `mainframe_rag.*` import at any depth, function-local and TYPE_CHECKING included."""
     import ast
 
     found: set[str] = set()

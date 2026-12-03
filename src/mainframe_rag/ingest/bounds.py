@@ -1,14 +1,8 @@
 """Explicit size bounds for embedding input and ingested documents.
 
-Every bound is opt-in (Settings default 0 = unbounded) and refuses; none ever
-truncates. A refused embed input or document is a typed error with a fixed
-message carrying counts only — never manual text, paths or upstream text — so
-it is safe in the inventory record, logs and client responses.
-
-Not extraction rules: nothing here changes what a chunk contains, so this
-module is outside `rules_version`. The chunker decides whether to include an
-oversized statement (whole-statement preservation); the bound only decides
-whether the embedding endpoint is called for it.
+Every bound is opt-in (0 = unbounded) and refuses, never truncates. Errors carry
+counts only (no manual text, paths or upstream text), so they are safe in records,
+logs and client responses. Not a rule module: nothing here changes chunk content.
 """
 
 from __future__ import annotations

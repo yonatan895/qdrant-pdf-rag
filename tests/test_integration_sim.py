@@ -453,8 +453,6 @@ CARRY_ALIAS = "sim-carry"
 def test_alias_publish_carries_unchanged_documents_on_real_server(
     qdrant_url, mock_url, corpus, tmp_path, monkeypatch
 ):
-    """After a corpus addition only the new document is embedded; old documents keep the retained
-    old physical's exact ids, payloads and vectors, and --reingest re-embeds everything."""
     from qdrant_client import QdrantClient
     from scripts.make_synthetic_pdf import build
 
@@ -702,8 +700,6 @@ def test_publication_by_physical_name_is_refused_on_real_server(
 def test_alias_publish_revision_migration_keeps_old_generation(
     qdrant_url, mock_url, corpus, tmp_path, monkeypatch
 ):
-    """A revision-only change re-embeds into a distinct generation; the old physical keeps its
-    points and rev-A manifest, and the agent serves the alias target's contract after rollback."""
     from qdrant_client import QdrantClient, models
 
     from mainframe_rag.config import Settings
@@ -803,8 +799,6 @@ def test_alias_publish_revision_migration_keeps_old_generation(
 def test_forced_repair_publishes_distinct_generation_on_real_server(
     qdrant_url, corpus, tmp_path, monkeypatch
 ):
-    """A forced same-contract rebuild publishes a suffixed repair generation and keeps the old
-    physical and its manifest byte-identical."""
     from qdrant_client import QdrantClient
 
     from mainframe_rag.config import Settings
@@ -876,8 +870,6 @@ def test_forced_repair_publishes_distinct_generation_on_real_server(
 def test_migration_scope_proof_blocks_unmarked_point_on_real_server(
     qdrant_url, corpus, tmp_path, monkeypatch
 ):
-    """The commit-time membership proof reads real scroll projections: an unmarked old-rules point
-    blocks the commit and survives; a complete walk afterward commits."""
     from qdrant_client import QdrantClient, models
 
     from mainframe_rag.config import HASH_EMBED_DIM
@@ -1267,7 +1259,6 @@ def test_vllm_shaped_embed_variant(qdrant_url, mock_url, corpus, tmp_path, monke
 
 
 def _dense_by_text(qdrant_url: str, alias: str) -> dict[str, list[float]]:
-    """Every stored point of the alias's live generation: chunk text -> dense vector."""
     from qdrant_client import QdrantClient
 
     client = QdrantClient(url=qdrant_url, timeout=30)
@@ -1291,8 +1282,6 @@ def _dense_by_text(qdrant_url: str, alias: str) -> dict[str, list[float]]:
 def test_bounded_embed_requests_ingest_through_the_gateway_cut(
     qdrant_url, mock_url, capped_mock_url, corpus, tmp_path, monkeypatch
 ):
-    """Behind a gateway that cuts embed requests over 2 inputs, EMBED_REQUEST_MAX_INPUTS=2 ingests;
-    stored chunks and dense vectors equal an unbounded run's against the uncut endpoint."""
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
     cache = _bm25_cache_dir()
     unbounded = {"EMBED_REQUEST_MAX_INPUTS": "256", "EMBED_REQUEST_MAX_CHARS": "1000000"}
@@ -1381,8 +1370,6 @@ def test_clone_of_4096_dim_points_fits_the_default_request_limit(qdrant_url, pol
 
 
 def test_snapshot_restore_keeps_coexisting_revisions(qdrant_url, tmp_path, monkeypatch):
-    """Two same-stem editions coexist under one printed doc_id; a snapshot restores both after the
-    collection is lost, with server-side scoping and completion re-verification intact."""
     import pymupdf
     from qdrant_client import QdrantClient, models
     from scripts.make_synthetic_pdf import build_plain
@@ -1506,7 +1493,6 @@ def test_snapshot_restore_keeps_coexisting_revisions(qdrant_url, tmp_path, monke
 
 
 def test_revision_scoped_retirement_on_real_server(qdrant_url, tmp_path, monkeypatch):
-    """Retiring revision A preserves sibling revision B across publication cutover."""
     from qdrant_client import QdrantClient
     from qdrant_client.http import models
     from scripts.make_synthetic_pdf import build as make_pdf
@@ -1719,7 +1705,6 @@ def test_forced_migration_retry_retains_verified_document_on_real_qdrant(qdrant_
 def test_bounded_publication_trace_on_real_server(
     qdrant_url, tmp_path, monkeypatch, operations, fault
 ):
-    """Same literal oracle as the unit traces, with actual clone/alias storage."""
     from qdrant_client import QdrantClient
 
     from tests.helpers_publication_lifecycle import exercise_publication_trace
@@ -1736,8 +1721,6 @@ def test_bounded_publication_trace_on_real_server(
 
 
 def test_publication_and_disposal_conform_to_the_model_on_real_server(qdrant_url, tmp_path, monkeypatch):
-    """The bounded publication trace, then disposal stopped after S2 and rerun twice: every stored
-    state is one the model (tests/specs/conformance.py) allows."""
     from qdrant_client import QdrantClient
 
     from mainframe_rag.ingest import disposal, generations
@@ -1790,7 +1773,6 @@ def test_publication_and_disposal_conform_to_the_model_on_real_server(qdrant_url
 def test_post_cutover_missing_control_preserves_retry_on_real_server(
     qdrant_url, tmp_path, monkeypatch
 ):
-    """Invalid live controls must not consume an interrupted retirement's recovery state."""
     from qdrant_client import QdrantClient, models
 
     from mainframe_rag.ingest import run_ingest
@@ -2120,7 +2102,6 @@ def test_interrupted_first_build_resumes_on_real_qdrant_only_under_reingest(
 def test_publisher_process_death_resumes_same_build(
     tmp_path, monkeypatch, qdrant_url, boundary,
 ):
-    """Real publisher death, including partial retirement and live lock ownership."""
     import signal
     import subprocess
     import sys
@@ -2293,8 +2274,6 @@ def test_retained_content_seal_detects_real_stored_content_loss(qdrant_url, tmp_
 
 
 def test_retained_snapshot_disposal_on_real_server(qdrant_url, tmp_path, monkeypatch):
-    """Kill the snapshot disposal after its first delete and rerun: live and kept snapshots,
-    collections and control records stay unchanged, and ordinary operations still succeed."""
     import time
 
     from qdrant_client import QdrantClient
@@ -2511,8 +2490,6 @@ def test_a_retire_only_publication_ranks_after_its_predecessor(qdrant_url, tmp_p
 
 
 def test_data_disposal_lifecycle_on_real_server(qdrant_url, mock_url, tmp_path, monkeypatch, capsys):
-    """Nothing in the product is patched; the process is killed after each of the first four steps
-    and rerun, and exact reads go through the real agent app at every stop."""
     import time
 
     from qdrant_client import QdrantClient, models
@@ -2569,7 +2546,6 @@ def test_data_disposal_lifecycle_on_real_server(qdrant_url, mock_url, tmp_path, 
     question = {"query": "amber reactor northern cooling channel"}
 
     def minted():
-        """Reference, chunk id and text of the live alias's amber-reactor hit, from the wire."""
         with _agent(monkeypatch, qdrant_url, mock_url, PUBLISH_ALIAS) as http:
             response = http.post("/v1/search", json=question)
             assert response.status_code == 200, response.text

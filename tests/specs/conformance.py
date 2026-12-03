@@ -2,8 +2,7 @@
 
 A recorder wraps the real writes and projects the stored state after each onto the
 model; silent steps of the acting run plus at most one step must produce it. Not
-projected: point content, the lock, a sidecar's suffixed flag, the later recovery ref.
-"""
+projected: point content, the lock, a sidecar's suffixed flag, the later recovery ref."""
 
 from __future__ import annotations
 
@@ -166,7 +165,6 @@ class Conformance:
         return None
 
     def _silent(self) -> dict[State, tuple[str, ...]]:
-        """Candidates plus states reached by ordinary steps that keep the projection."""
         seen = dict(self.candidates)
         todo = list(seen)
         while todo:
@@ -279,9 +277,8 @@ class Recorder:
 @contextmanager
 def recording(monkeypatch: pytest.MonkeyPatch, client: Any, alias: str, progress: Path, *,
               writers: Any = None, names: Iterable[str] = ()) -> Iterator[Conformance]:
-    """Record every publication and disposal run against the storage `client`
-    reads (`writers`: the instance or class whose calls write it, default the
-    client). `names`: the builds already stored, oldest first."""
+    """`writers`: the instance or class whose calls write the storage `client` reads
+    (default `client`). `names`: the builds already stored, oldest first."""
     conformance = Conformance(Storage(client, alias, progress, list(names)))
     recorder = Recorder(conformance)
     recorder.wrap_client(monkeypatch, client if writers is None else writers)

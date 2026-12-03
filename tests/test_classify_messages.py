@@ -43,7 +43,6 @@ def test_syntax_table_and_narrative():
 
 
 def test_bare_angle_bracket_parameter_alone_classifies_as_syntax():
-    """The sample has no other syntax signal, so only the bare `<parm>` branch can match."""
     sample = "Issue the command with the <volume> operand to select the target."
     assert "::=" not in sample
     assert classify(sample) == "syntax"
@@ -100,8 +99,7 @@ def test_strip_page_keeps_roman_letter_words():
 
 
 def test_strip_page_drops_bare_page_numbers_at_page_edges():
-    """Folios count only at page edges, roman ones take decimal punctuation ("iv."), and a
-    page has one folio, so a header-edge number beside a footer folio is content."""
+    """A page has one folio, so a header-edge number beside a footer folio is content."""
     page = "body\n1234\niv.\nxii.\nXIV-"
     assert strip_page(page, set()) == "body"
     interior = "intro\n7\ntext a\ntext b\ntext c\ntext d\ntext e"

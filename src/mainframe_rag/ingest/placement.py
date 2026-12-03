@@ -1,9 +1,8 @@
 """Read-only replica-placement evaluation for the HA acceptance command.
 
 Placement is judged only from direct `--peer-url` endpoints bound to the cluster's own
-membership; the entry endpoint (maybe a load-balanced Service) must never count as a
-peer. Unknown live metadata is unverifiable, never green. Policy: docs/deploy.md#collection-policy.
-"""
+membership; the entry endpoint (maybe a load-balanced Service) never counts as a peer.
+Unknown live metadata is unverifiable, never green. Policy: docs/deploy.md#collection-policy."""
 
 from __future__ import annotations
 

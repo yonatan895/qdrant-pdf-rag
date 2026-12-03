@@ -195,7 +195,7 @@ def run(store: Store, tmp_path, *argv: str, peer_urls: bool | None = None, api_k
 
 
 def progress(tmp_path):
-    """The ingest inventory with its publish lock beside it; disposal refuses one without it."""
+    """Disposal refuses an inventory without its publish lock beside it."""
     from mainframe_rag.ingest.completion import publish_lock_path
 
     path = tmp_path / "inventory.jsonl"

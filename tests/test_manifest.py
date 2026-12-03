@@ -48,7 +48,6 @@ def test_get_collection_snapshot_id_with_fake(monkeypatch):
 
 
 def _auth_fake(key):
-    """Fake Qdrant that answers 401 unless the api-key header matches."""
     seen = []
 
     def get(url, timeout=3.0, headers=None):

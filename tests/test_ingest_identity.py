@@ -94,7 +94,6 @@ _PROPERTY = settings(max_examples=200, derandomize=True, database=None, deadline
 @example("\u00df  \u0130\u00a0\u2003X")
 @example("\x1c\x85 A \x1f")
 def test_label_normalization_is_idempotent_with_a_constrained_alphabet(value):
-    """Output is case-folded, single interior ASCII spaces only, empty for a missing label."""
     label = normalize_label(value)
     assert normalize_label(label) == label
     assert label == label.casefold()
@@ -296,7 +295,6 @@ def test_filename_collision_aborts_before_any_work(tmp_path, capsys):
 
 
 def test_text_derived_collision_aborts(tmp_path):
-    """Different stems, one form number inside the text: prescan must open the PDFs."""
     from mainframe_rag.ingest.run_ingest import main
 
     _write_text_pdf(tmp_path / "alpha-manual.pdf", ["SA22-7777-77", "Alpha edition prose."])
@@ -330,7 +328,6 @@ def test_duplicate_copies_ingest_winner_once(tmp_path, capsys):
 
 
 def test_unreadable_file_neither_causes_nor_hides_collision(tmp_path):
-    """Prescan maps a corrupt twin to None; the worker still error-records it per file."""
     from mainframe_rag.ingest.run_ingest import main
 
     _write_text_pdf(tmp_path / "a" / "reference.pdf", ["Acme widget guide, healthy."])

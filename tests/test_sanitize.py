@@ -126,7 +126,6 @@ def _heading_paths(path) -> list[str]:
 
 
 def test_bookmark_heading_path_elements_are_bounded_like_titles(tmp_path) -> None:
-    """Each element is one line cut at a word boundary to the title bound."""
     from mainframe_rag.ingest.ibm_pdf import TITLE_MAX_CHARS
 
     bookmark = "Widget\nqueue " * 400

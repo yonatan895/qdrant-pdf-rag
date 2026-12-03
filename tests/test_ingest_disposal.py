@@ -97,7 +97,6 @@ def sealed(store, build_id, physical, finished_at, **kw):
 
 
 def world(peers: int = 1) -> Store:
-    """G1 < G2 retained and sealed, G3 live; P1: two snapshots on peer 0, one on each other."""
     store = Store(peers)
     sealed(store, G1, P1, 100.0)
     sealed(store, G2, P2, 200.0)
@@ -154,7 +153,6 @@ def writes(store):
 
 
 def state(store):
-    """Everything stored, with the tombstone's clock values and resume flag normalised."""
     collections = copy.deepcopy(store.collections)
     for points in collections.values():
         for payload in points.values():
@@ -181,7 +179,6 @@ def listing(store, tmp_path):
 
 
 def _no_contact(store, tmp_path, capsys, *argv):
-    """Run the CLI with a connector that records; return (rc, stderr, connections)."""
     connected: list[str] = []
 
     def connect(url):
@@ -665,7 +662,6 @@ def test_the_collection_delete_itself_requires_every_peer_to_list_no_snapshot(tm
 
 
 def _hazard(store, tmp_path, name):
-    """Something that makes the next delete unsafe, appearing mid-run."""
     control_alias = build_aliases(ALIAS, G1)[1]
     record = tombstone(store)
     if name == "live":
@@ -694,8 +690,6 @@ HAZARDS = {"live": "E_LIVE", "foreign-alias": "E_CHANGED", "control-alias-repoin
 
 @pytest.mark.parametrize("hazard", sorted(HAZARDS))
 def test_every_snapshot_delete_rechecks_the_target(tmp_path, capsys, hazard):
-    """After the alias step: the hazard appears while the first snapshot is
-    being deleted; the second snapshot and the collection must stay."""
     store = world()
     digest = digest_of(dry(store, tmp_path, G1)[1])
     seen: list[str] = []

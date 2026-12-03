@@ -157,9 +157,8 @@ def test_blank_records_stay_paragraph_breaks(tmp_path):
 
 @pytest.mark.parametrize("name", MACROS)
 def test_library_macro_and_mend_survive_chrome_stripping(library, name):
-    """MACRO and MEND open and close every member page: the chrome rules
-    delete such repeated edge lines unless the header and footer hold the
-    page edges."""
+    """MACRO and MEND open and close every member page; the chrome rules delete such repeated
+    edge lines unless the header and footer hold the page edges."""
     _, _, chunks = library
     text = "\n".join(c.text for c in chunks if c.heading_path == name)
     assert text.startswith("MACRO\n") and text.endswith("\n         MEND")
@@ -526,9 +525,8 @@ def test_cli_markdown(tmp_path, capsys):
 
 # --- Word-exported PDFs (docx_to_pdf.ps1) -----------------------------------
 def word_style_pdf(path: Path) -> None:
-    """What Word's ExportAsFixedFormat with heading bookmarks produces: a
-    /Title, nested heading bookmarks, headings that share a page (Word does
-    not break pages at headings) and a repeated heading title."""
+    """What Word's ExportAsFixedFormat with heading bookmarks produces: nested bookmarks
+    and headings that share a page (Word does not break pages at headings)."""
     doc = pymupdf.open()
     pages = [
         ["Operations handbook", "Purpose of this handbook. MARKER-PURPOSE"],
@@ -552,8 +550,6 @@ def word_style_pdf(path: Path) -> None:
 
 
 def test_word_style_pdf_headings_and_citations(tmp_path):
-    """Pins today's outline rules: a page belongs to the bookmarks that start on it, a parent's
-    intro folds into its child, and a repeated child title does not split its page."""
     path = tmp_path / "corpus" / "site" / "docs" / "2026" / "OPS-HANDBOOK-2026.pdf"
     path.parent.mkdir(parents=True)
     word_style_pdf(path)

@@ -317,7 +317,6 @@ def test_completion_collection_shares_corpus_policy_verbatim():
 
 
 def test_refresh_failure_leaves_no_stale_completion(monkeypatch):
-    """Lineage (the v1 revision from inventory) scopes the replacement; production passes it."""
     settings = _settings(batch_size=16)
     fake = FailingFakeQdrant()
     v1 = _parsed(sha="1" * 64)
@@ -733,8 +732,6 @@ def test_carried_marker_write_and_cleanup_keep_sibling_revisions():
 
 
 class _PreviousReleaseCompletionRecord(BaseModel):
-    """CompletionRecord as the previous release defined it (no `carried_from`)."""
-
     doc_id: str
     sha256: str
     rules_v: str

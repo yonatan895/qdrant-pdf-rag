@@ -147,7 +147,6 @@ async def test_gate_caches_within_ttl_and_revalidates(monkeypatch):
 
 @pytest.mark.anyio
 async def test_gate_zero_ttl_validates_every_request_and_caches_refusals(monkeypatch):
-    """`servable` is False for every non-compatible outcome."""
     import mainframe_rag.agent.serving as serving_mod
 
     calls: list[int] = []
@@ -250,7 +249,6 @@ async def test_gate_reprobes_after_ttl_and_recovers(monkeypatch):
 
 @pytest.mark.anyio
 async def test_gate_fresh_probe_bypasses_cached_failure(monkeypatch):
-    """A successful fresh probe also clears the recorded failure."""
     gate, s, probe = _faulting_gate(monkeypatch, ttl_s=120.0)
     with pytest.raises(RuntimeError):
         await gate.generation(object(), s, RULES)
@@ -407,7 +405,6 @@ async def test_publication_during_validation_preserves_resolved_reader(monkeypat
 
 @pytest.mark.anyio
 async def test_flat_unbound_collection_is_refused_as_legacy():
-    """Even with a valid manifest the pre-publication layout mints no references."""
     from mainframe_rag.agent.serving import ServingGate
 
     s = _settings()

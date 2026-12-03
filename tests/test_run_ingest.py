@@ -55,7 +55,6 @@ def _blank_pdf(path: Path) -> Path:
 
 @pytest.mark.parametrize("dry", [True, False], ids=["dry", "real"])
 def test_zero_chunk_document_fails_identically_in_dry_and_real_runs(tmp_path, monkeypatch, dry):
-    """The preflight never reports OK for a document the publication will reject."""
     from mainframe_rag.ingest import run_ingest
 
     corpus = tmp_path / "corpus"
@@ -121,7 +120,6 @@ def test_corrupt_pdf_writes_typed_error_record(tmp_path, synthetic_pdf, capsys):
 
 
 def _crash_corpus(tmp_path, monkeypatch, crash_stems):
-    """Four manuals parsed by real spawn workers; parsing a `crash_stems` file exits the worker."""
     from scripts.make_synthetic_pdf import build
 
     from mainframe_rag.ingest import run_ingest
@@ -346,9 +344,8 @@ def test_sigterm_inside_a_spawn_stops_workers_only_after_it_returns(monkeypatch)
 
 
 class _CrashSemanticsPool:
-    """In-process ProcessPoolExecutor stand-in: a listed stem fails every pending future with
-    BrokenProcessPool and the pool refuses submits; a resubmitted suspect waits before running.
-    `submissions`: per submit, (stem, is_resubmission, in-flight [(stem, is_resubmission)])."""
+    """A listed stem fails every pending future with BrokenProcessPool and refuses submits; a
+    resubmitted suspect waits. `submissions`: (stem, is_resubmission, in-flight) per submit."""
 
     crash_stems: ClassVar[frozenset[str]] = frozenset()
     submissions: ClassVar[list[tuple[str, bool, list[tuple[str, bool]]]]] = []
@@ -470,9 +467,8 @@ def _stderr_json(capsys) -> list[dict]:
 
 
 class _FakeQdrant(PointStore):
-    """Parent-side run() double: seeds the startup rules sample and counts upserts. Stored
-    collections default to CURRENT rules ("" = pre-versioning); sample_rules_v models a
-    mixed one."""
+    """Stored collections default to CURRENT rules ("" = pre-versioning); sample_rules_v
+    models a mixed one."""
 
     def __init__(self, stored_sha: str | None = None, stored_rules_v: str | None = None,
                  sample_rules_v: str | None = None):
@@ -504,7 +500,6 @@ class _FakeQdrant(PointStore):
 
 
 def test_upsert_path_counters_with_fake_qdrant(tmp_path, synthetic_pdf, capsys, monkeypatch):
-    """Counters match the points sent; a warm rerun verifies the completion and skips."""
     from mainframe_rag.ingest import run_ingest
 
     monkeypatch.setenv("EMBED_MODE", "hash")
@@ -1000,7 +995,6 @@ def test_limit_is_refused_on_every_real_run(tmp_path, synthetic_pdf, monkeypatch
 
 
 def test_unmarked_searchable_point_blocks_migration_commit(tmp_path, synthetic_pdf, monkeypatch):
-    """The scope proof checks searchable membership, not markers: an unmarked point blocks it."""
     import pytest
 
     from mainframe_rag.config import Settings
@@ -1051,7 +1045,6 @@ def test_unmarked_searchable_point_blocks_migration_commit(tmp_path, synthetic_p
 def test_upsert_failure_log_carries_error_type_not_exception_text(
     tmp_path, synthetic_pdf, capsys, monkeypatch
 ):
-    """Logs carry the exception class only, never its message text."""
     from mainframe_rag.ingest import run_ingest
 
     monkeypatch.setenv("EMBED_MODE", "hash")
@@ -1387,8 +1380,6 @@ def test_combined_in_flight_window_bounds_parse_and_upsert_work(tmp_path, monkey
 
 
 def test_synthetic_corp_manuals_ingest_dry_run(tmp_path, capsys):
-    """The demo corpus is original, parses generically (filename-stem identity) and fits
-    its pages."""
     from scripts.make_synthetic_pdf import CORP_MANUALS, build_corp_manuals
 
     corpus = tmp_path / "corp"

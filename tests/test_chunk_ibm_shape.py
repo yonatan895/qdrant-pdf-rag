@@ -780,7 +780,6 @@ def test_column_major_table_pdf_keeps_text_cells_and_location(tmp_path):
 
 
 def _change_bar_pdf(path):
-    """IBM revision bars: a margin run of bare `|` glyphs at x=50 beside and after body prose."""
     import pymupdf
 
     doc = pymupdf.open()
@@ -815,7 +814,6 @@ def _bars_beside(page, bar_x, text_x, y0, lines, leading=14):
 
 
 def test_change_bars_past_ten_percent_beside_hanging_headings_are_removed(tmp_path):
-    """Hanging-heading layouts put the bar just past 10% of the page width."""
     prose = [f"Revised sentence {i} about the widget limit." for i in range(5)]
 
     def draw(page):
@@ -870,8 +868,8 @@ def test_gutter_bars_beside_table_prose_cells_are_removed(tmp_path):
 
 
 def _draw_columns(page, columns, x0=72, y0=100, step=140, leading=14, wrapped=()):
-    """Draw each column whole, one text object per line; '|' in a cell starts a continuation
-    line, and rows in `wrapped` (0-based) reserve one extra line in every column."""
+    """'|' in a cell starts a continuation line; rows in `wrapped` (0-based) reserve one extra
+    line in every column."""
     for c, (head, cells) in enumerate(columns):
         x = x0 + step * c
         page.insert_text((x, y0), head, fontsize=10)
@@ -895,7 +893,6 @@ def _one_page_pdf(path, draw):
 
 
 def test_column_major_wrapped_rows_and_repeated_headers(tmp_path):
-    """Row 2's meaning wraps ('|' splits the cell); the header row repeats mid-table."""
     cols = [
         ("Name", ["ALPHA", "BETA", "Name", "GAMMA", "DELTA"]),
         ("Value", ["11", "22", "Value", "33", "44"]),

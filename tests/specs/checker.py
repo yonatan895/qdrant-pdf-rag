@@ -1,10 +1,8 @@
 """Explicit-state model checker for executable specs (practice: tests/specs/__init__.py).
 
-`check` explores every interleaving breadth first and reports a shortest trace per
-violation. Crash and environment moves are not progress, but a refusal looping back
-is, so only a recoverability goal (possibility, not inevitability) catches a
-refuse-forever state. Successors must come out in a deterministic order.
-"""
+Explores every interleaving breadth first; reports a shortest trace per violation. Only a
+recoverability goal catches a refuse-forever loop (crash and environment moves are not
+progress; a refusal looping back is). Successors must come out in a deterministic order."""
 
 from __future__ import annotations
 

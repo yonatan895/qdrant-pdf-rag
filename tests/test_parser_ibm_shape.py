@@ -123,7 +123,6 @@ def test_extract_page_texts_decodes_hex_string_label_prefixes(tmp_path):
 
 
 def test_extract_page_texts_lives_in_a_hashed_rule_module():
-    """Payload-changing extraction must live in a module extraction_rules_version hashes."""
     from pathlib import Path
 
     from mainframe_rag.ingest import ibm_pdf, run_ingest

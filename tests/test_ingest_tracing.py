@@ -97,7 +97,6 @@ def _capture_ingest_root(monkeypatch):
 def test_root_span_counters_and_status_on_failed_and_no_task_runs(
     tmp_path, synthetic_pdf, monkeypatch
 ):
-    """Only document failures set an ERROR status; the exit code follows the failure count."""
     from opentelemetry.trace import StatusCode
 
     roots = _capture_ingest_root(monkeypatch)

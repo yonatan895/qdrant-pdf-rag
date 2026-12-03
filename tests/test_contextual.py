@@ -2,8 +2,7 @@
 
 All LLM contact is faked with a forced success path (a test passing only because the
 network call failed is invalid). Live validation:
-`sh scripts/tools/run-task.sh eval:retrieval EMBED_MODE=vllm`.
-"""
+`sh scripts/tools/run-task.sh eval:retrieval EMBED_MODE=vllm`."""
 
 import json
 from pathlib import Path
@@ -380,7 +379,6 @@ def test_upsert_payload_stores_context_only_when_present():
 
 
 def test_run_fails_closed_without_context_llm(monkeypatch, tmp_path):
-    """The hash-mode refusal is pinned in test_run_ingest's preflight matrix."""
     from mainframe_rag.ingest import run_ingest
 
     monkeypatch.setenv("EMBED_MODE", "vllm")
@@ -452,7 +450,6 @@ def test_parse_one_contextual_path_end_to_end(synthetic_pdf, tmp_path, monkeypat
 
 
 def test_dry_run_makes_no_context_calls(synthetic_pdf, tmp_path, monkeypatch):
-    """The --dry-run contract (parse + chunk only) covers the context LLM."""
     from mainframe_rag.ingest import run_ingest
 
     settings = Settings(
@@ -481,7 +478,6 @@ def test_dry_run_makes_no_context_calls(synthetic_pdf, tmp_path, monkeypatch):
 def _resume_env(
     synthetic_pdf, tmp_path, monkeypatch, *, model="model-a", max_chars=500, embedder=None
 ):
-    """Real _parse_one, sidecar loader and parent append path; cold worker state per call."""
     from mainframe_rag.ingest import run_ingest
     from mainframe_rag.ingest.embed import HashEmbedder
 
