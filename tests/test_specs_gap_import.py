@@ -39,22 +39,22 @@ REPO = Path(__file__).resolve().parents[1]
 # Distinct states and BFS depth of each fixed configuration. A change here
 # is a change of the model: say why in the PR (a collapse hides behaviour).
 EXPECTED = {
-    "crash": (5186, 39),
-    "operator": (3319, 34),
-    "operator-stops": (5254, 39),
-    "near-miss": (2251, 37),
-    "stray": (2699, 31),
-    "rework": (9182, 49),
-    "stray-on-patch-path": (168, 29),
-    "half-absorbed": (138, 27),
-    "hidden-heading": (168, 29),
+    "crash": (5426, 39),
+    "operator": (3509, 34),
+    "operator-stops": (5494, 39),
+    "near-miss": (2371, 37),
+    "stray": (2894, 31),
+    "rework": (9566, 51),
+    "stray-on-patch-path": (186, 30),
+    "half-absorbed": (156, 28),
+    "hidden-heading": (186, 30),
 }
 # The expected violations on main and the last step of their shortest trace.
 EXPECTED_TRACES = {
-    ("stray-on-patch-path", "ReadyTreeIsUpstreamPlusReapplied"): (14, "R: summary: IMPORT READY"),
+    ("stray-on-patch-path", "ReadyTreeIsUpstreamPlusReapplied"): (16, "R: summary: IMPORT READY"),
     ("half-absorbed", "ImportConverges"): (0, ""),
-    ("hidden-heading", "NoPatchSilentlyLost"): (14, "R: summary: IMPORT READY"),
-    ("hidden-heading", "ReadyTreeIsUpstreamPlusReapplied"): (14, "R: summary: IMPORT READY"),
+    ("hidden-heading", "NoPatchSilentlyLost"): (16, "R: summary: IMPORT READY"),
+    ("hidden-heading", "ReadyTreeIsUpstreamPlusReapplied"): (16, "R: summary: IMPORT READY"),
 }
 
 
@@ -117,7 +117,7 @@ def _edges(name: str) -> list[tuple[gap_import.State, Step[gap_import.State]]]:
 def test_every_write_has_a_crash_successor() -> None:
     # A crash at a step: after the write before it.
     pcs = {step.label.removeprefix("R: crash at ") for _, step in _edges("crash") if step.kind == CRASH}
-    assert pcs == {"s0.abort", "s0.detach", "s0.branch", "s0.mark", "s0.files", "s1", "s3", "s4", "s5", "s5.commit", "s6",
+    assert pcs == {"s0.abort", "s0.detach", "s4.commit", "s6.commit", "s0.branch", "s0.mark", "s0.files", "s1", "s3", "s4", "s5", "s5.commit", "s6",
                    "s6.rec", "s6.abort", "s6.aside", "s6.note", "s7", "s7.mark", "s7.ready"}
 
 
@@ -286,3 +286,12 @@ def test_resuming_instead_of_resetting_breaks_the_order(monkeypatch: pytest.Monk
 def test_the_specs_stay_fast() -> None:
     reports = [_fixed(name) for name in CONFIGS] + [check(spec(broken_config(f))) for f in BROKEN]
     assert sum(r.seconds for r in reports) < 2, [r.summary() for r in reports]
+
+
+
+def test_the_half_absorbed_pin_comes_from_the_fate():
+    """Control for the half-absorbed pin: the same wide patch with every
+    other fate converges, so the violation comes from the fate, not from the
+    second path's bookkeeping."""
+    report = check(spec(gap_import.Config("wide-control", patches=1, wide=frozenset({0}))))
+    assert not report.violations and not report.missed, report.summary()

@@ -18,11 +18,13 @@ Map (`tests/test_specs_<model>.py` checks each):
   crashes, reruns and operators, 9 properties.
 
 Trace conformance: `conformance.py` records the real publish and dispose code
-(a test-side recorder around the storage client's writes, the sidecar and the
-audit line; no product change), projects the stored state after every event
-onto the model and requires a model step for every change.
+(test-side wrappers around its writes; no product change), projects the
+stored state after every event onto the model and requires a model step for
+every change.
 `completion_conformance.py` does the same for one tracked document against
-`doc_completion.py` (`tests/test_specs_completion_conformance.py`).
+`doc_completion.py` (`tests/test_specs_completion_conformance.py`), and
+`gap_import_conformance.py` for the real gap import shell script
+(`tests/test_specs_gap_import_conformance.py`).
 `tests/test_specs_conformance.py` runs it on the unit lane (the bounded
 publication traces with the storage double, data disposal stopped after each
 step) and `tests/test_integration_sim.py` on the pinned Qdrant. The unit lanes
