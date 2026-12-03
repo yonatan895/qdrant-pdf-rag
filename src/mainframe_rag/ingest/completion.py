@@ -34,6 +34,7 @@ import json
 import re
 import time
 import uuid
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, Any
@@ -1098,7 +1099,7 @@ def plan_refresh_deletes(
     settings: Settings,
     doc_id: str,
     source_rev: str,
-    lineage_rev: str | None,
+    lineage_revs: Collection[str],
     *,
     ancestor: str | None = None,
 ) -> set[str]:
@@ -1108,10 +1109,10 @@ def plan_refresh_deletes(
 
     - a stale current revision is always replaced (a valid one would have
       skipped already, except under --reingest);
-    - inventory lineage replaces precisely (the lineage revision, if
-      present and different) — under this doc_id or any other: lineage is
-      the path's previous source revision, and a reissue may print a new
-      form number (issue #1006);
+    - inventory lineage replaces precisely (each stored lineage revision
+      other than the walked one) — under this doc_id or any other: lineage
+      is the path's previous source revisions (`inventory.refresh_lineage`),
+      and a reissue may print a new form number (issue #1006);
     - committed coexisting revisions are left alone — replacing one needs
       its lineage (replacement without lineage would be the overwrite bug);
       a sibling the staging inherited from `ancestor` (the live generation
@@ -1125,11 +1126,10 @@ def plan_refresh_deletes(
         raise UnsupportedLegacyDataError(doc_id, _stray_sha16s(client, settings, doc_id))
     named = {r for r in present if r is not None}
     dels = {source_rev} if source_rev in named else set()
-    if lineage_rev is not None:
-        if lineage_rev != source_rev and (
-            lineage_rev in named or _revision_stored(client, settings, lineage_rev)
-        ):
-            dels.add(lineage_rev)
+    if lineage_revs:
+        for rev in sorted(set(lineage_revs) - {source_rev}):
+            if rev in named or _revision_stored(client, settings, rev):
+                dels.add(rev)
         return dels
     # No lineage: committed others are coexistence (leave); residue goes.
     for other in sorted(named - {source_rev}):

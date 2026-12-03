@@ -645,7 +645,7 @@ Collection + indexes-before-load + batched idempotent upsert, behind the
   verify (count + per-point sha/rules/revision + recomputed digests);
   refreshes invalidate the revision's markers before deleting points, so a
   failed refresh leaves no valid completion and retries safely. Every other
-  revision a refresh deletes (its lineage revision, swept residue) loses its
+  revision a refresh deletes (its lineage revisions, swept residue) loses its
   markers with its points, under whichever `doc_id` recorded them
   (`delete_revision_completions`, issue #1005): no zero-point marker is left. Zero-chunk
   docs are an explicit `empty` outcome — never published, never skippable.
@@ -848,13 +848,28 @@ thread pool.
   source-revision keys. Publication currently hashes walked path strings in
   `corpus_fingerprint`, so physical build names can change with a mount path;
   this is a distinct identity and remains a #361/#391 design question.
-- **Refresh lineage rule:** a refresh replaces precisely the revision named
-  by inventory lineage (the path's previous `source_rev`, threaded from
-  the parent plan into the upsert stage), independent of the printed
-  `doc_id`: a same-path reissue that prints a new form number deletes the
+- **Refresh lineage rule:** a refresh replaces precisely the revisions named
+  by inventory lineage (`inventory.refresh_lineage`, threaded from the parent
+  plan into the upsert stage), independent of the printed `doc_id`. A path's
+  lineage is its latest record's `source_rev` plus every revision an
+  `upserted`/`skipped` record of that path ever stamped, so a
+  failed, empty or dry latest record, or a republish after a hand alias
+  rollback, never erases the revision the path last published. A history
+  revision that another path names in its records, or whose bytes another
+  path walks in this run, is left out of the lineage (cross-path guard).
+  Ledger lines are never removed, so after a corpus relocation or a rename
+  the old path strings keep that claim. A failed first attempt there still
+  refuses as residue. Recover by removing the build's `publish-<alias>.json`
+  and rerunning with `--retire-doc DOCID@OLDREV`, which the inventory
+  approves. A
+  same-path reissue that prints a new form number deletes the
   lineage revision and its markers under the old `doc_id` before the upsert
-  (issue #1006), so the ordinary rerun cuts over. Committed coexisting revisions
-  are left alone — replacing one needs its lineage, otherwise the write
+  (issue #1006), so the ordinary rerun cuts over. A build already refused as
+  residue by a release whose lineage was the latest record alone stays
+  refused, because its walked revision is
+  complete in the recorded staging and is skipped. Remove its
+  `publish-<alias>.json` and rerun: the new build replaces the old
+  revision. Committed coexisting revisions are left alone — replacing one needs its lineage, otherwise the write
   would be the overwrite bug. A revision is committed when one of its
   markers bound to this collection, or to the live generation the staging
   was cloned from, verifies against the stored points (issue #1004). A marker
