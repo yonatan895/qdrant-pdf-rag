@@ -298,21 +298,17 @@ def _non_stop_alerts(timeline) -> list[dict]:
     ]
 
 
-def _post_stream(client: TestClient, endpoint: str):
+def _post_chat_stream(client: TestClient):
     messages = [{"role": "user", "content": "IEA500I command"}]
-    if endpoint == "console":
-        return client.post("/ui/chat/stream", json={"messages": messages})
     return client.post("/v1/chat", json={"messages": messages, "stream": True})
 
 
-@pytest.mark.parametrize("endpoint", ["chat", "console"])
 @pytest.mark.parametrize("finish", ["stop", "length", "content_filter"])
-def test_streamed_final_alerts_once_on_a_non_stop_finish(start, monkeypatch, endpoint, finish):
-    """Each SSE final with hits logs one finish_reason_non_stop alert, as the JSON finals do;
-    the alert carries the finish reason and no answer text."""
-    monkeypatch.setenv("UI_ENABLED", "true")
+def test_chat_stream_final_alerts_once_on_a_non_stop_finish(start, finish):
+    """A /v1/chat SSE final with hits logs one finish_reason_non_stop alert, as the JSON finals
+    do; the alert carries the finish reason and no answer text."""
     client, timeline = start("ok" if finish == "stop" else finish)
-    resp = _post_stream(client, endpoint)
+    resp = _post_chat_stream(client)
 
     assert resp.status_code == 200
     assert f'"finish_reason": "{finish}"' in resp.text
@@ -328,21 +324,17 @@ def test_streamed_final_alerts_once_on_a_non_stop_finish(start, monkeypatch, end
         }]
 
 
-@pytest.mark.parametrize("endpoint", ["chat", "console"])
-def test_streamed_final_without_hits_does_not_alert(start, monkeypatch, endpoint):
-    monkeypatch.setenv("UI_ENABLED", "true")
+def test_chat_stream_final_without_hits_does_not_alert(start):
     client, timeline = start("no_hits")
-    assert _post_stream(client, endpoint).status_code == 200
+    assert _post_chat_stream(client).status_code == 200
     assert _non_stop_alerts(timeline) == []
 
 
-@pytest.mark.parametrize("endpoint", ["chat", "console"])
-def test_stream_without_finish_reason_is_truncated_not_alerted(start, monkeypatch, endpoint):
+def test_chat_stream_without_finish_reason_is_truncated_not_alerted(start):
     """A stream that ends without a finish reason stays a truncation error, never this alert."""
-    monkeypatch.setenv("UI_ENABLED", "true")
     client, timeline = start("ok")
     app_mod.llm.finish = None
-    resp = _post_stream(client, endpoint)
+    resp = _post_chat_stream(client)
 
     assert resp.status_code == 200
     assert _non_stop_alerts(timeline) == []

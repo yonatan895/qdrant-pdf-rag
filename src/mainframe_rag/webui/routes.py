@@ -692,8 +692,6 @@ async def _console_stream_response(req, owner):
     hit_count = len(core_input.hits or [])
 
     def final_frames(output):
-        if output.hits:
-            app_mod._alert_finish_reason_non_stop(request_id, output.finish_reason)
         _record_console_turn(owner, kind, llm_model, output, stream=True)
         yield format_sse_event("final", output_final_payload(request_id, output, kind))
 

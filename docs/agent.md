@@ -1387,9 +1387,9 @@ Tracing ships default-off (endpoint unset → no exporter, no network),
 export is fail-open and bounded (collector outages log and drop, never fail
 a request), and setup must register the tracer provider — otherwise
 import-time proxy tracers silently no-op. Every `/v1/answer` and
-`/v1/chat` final (JSON and SSE) and every console SSE final with hits and
-a non-`stop` finish reason raises one `answer_alert` log (no counters —
-multi-worker unsafe) that the L2 harness joins by `request_id`.
+`/v1/chat` final (JSON and SSE) with hits and a non-`stop` finish reason
+raises one `answer_alert` log (no counters — multi-worker unsafe) that the
+L2 harness joins by `request_id`.
 
 <a id="ops-cli"></a>
 ## Operations CLI (`mainframe-rag-ops`)
