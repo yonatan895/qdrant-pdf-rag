@@ -23,7 +23,10 @@ PATCHES = (Patch(41, "README.md", "gap 41"), Patch(42, "src/app.py", "gap 42"), 
 LINES = {"README.md": 2, "src/app.py": 9, "lib/data.txt": 4}
 STRAY = ("README.md", "stray 5")
 EDIT = "docs/release-notes.md"  # the file the operator edits
-CRASH_POINTS = 22  # writes of a full rebuild that the snapshots see
+# Writes of a full rebuild that the snapshots see. Step 6 reads each pick's
+# changed paths (git diff-tree) right after its `reapplied` append, so that
+# append is seen on its own.
+CRASH_POINTS = 23
 
 
 @pytest.fixture(scope="module")
@@ -193,9 +196,9 @@ MUTANTS = {
                                            "", "git merge"),
     "marker before the step 7 proof": (
         False,
-        '    git diff --no-renames -z',
+        '    git diff --no-renames -z --name-only "$SHA" HEAD',
         ('    printf \'base %s\\ntip %s\\n\' "$BASE" "$(git rev-parse HEAD)" > "$MARK.tmp"\n    mv -f "$MARK.tmp" "$MARK"\n'
-         '    git diff --no-renames -z'), "mv"),
+         '    git diff --no-renames -z --name-only "$SHA" HEAD'), "mv"),
 }
 
 

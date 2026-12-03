@@ -36,6 +36,12 @@ a stash step only on `git stash`, an abort only on its `--abort`); every step
 must keep the invariants and step invariants. A run's end needs a model path to an idle state through silent
 steps whose last step is the outcome the script printed: IMPORT READY, a
 STOP, or for a killed run a crash step (or no write at all).
+
+Not recorded: no world has a wide patch, so step 6's note for a path
+upstream absorbed (a fourth append to `issue-notes.txt`, which this
+projection would read as a set-aside note) and the dropped path line are
+never seen; no world reaches step 3's heading or path-line refusals or the
+step-7 content proof's stop.
 """
 
 from __future__ import annotations

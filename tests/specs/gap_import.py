@@ -34,9 +34,13 @@ Importer run `R` (`main` in the script; the step names are its `STEP`):
   s0.mark, s0.files   `rm -f "$MARK"`; `rm -rf "$R"`.
   s1        step 1 (verify the bundle, unpack it into `$R/bundle`) and
             step 2 (find the last import), one write: `$R` exists again.
-  s3        step 3: the strict ledger check (every line that starts like a
-            heading must be exactly `## GL#NNN <sha>`), `all.txt` = the
-            exact headings in ledger order, then `git switch -c`.
+  s3        step 3: the ledger line rule (the `bad=$(awk ...)` program; the
+            same bytes rule as `_ledger_line_refusal` in
+            `scripts/gap/release.py`): a line in which a `#` comes before
+            the first ASCII letter or digit must be exactly
+            `## GL#NNN <sha>`, or the title on line 1; a `- path:` line
+            before the first heading is refused. `all.txt` = the exact
+            headings in ledger order, then `git switch -c`.
   s4        step 4: `git revert` of each parsed patch, newest first; a
             conflict is a STOP with the revert in progress.
   s4.ledger the ledger cut to the text before its first heading, staged
@@ -45,16 +49,23 @@ Importer run `R` (`main` in the script; the step names are its `STEP`):
             STOP with the merge in progress; else the merge is staged.
   s5.commit the merge commit with `Upstream-Release: <SHA>`.
   s6        step 6: `git cherry-pick` of each parsed patch in ledger order.
-  s6.rec    `reapplied <GL#> <old> <new>` appended to `reapplied.txt`.
+  s6.rec    `reapplied <GL#> <old> <new>` appended to `reapplied.txt`; then a
+            path the section lists that the patch changed and its copy no
+            longer changes goes to `$WORK/absorbed.txt` with a note to
+            `issue-notes.txt` (that note: not modelled, no property reads it).
   s6.abort  a conflicted or empty pick: `git cherry-pick --abort`.
   s6.aside, s6.note   `set-aside <GL#> <old>` to `reapplied.txt`, then the
             note to `issue-notes.txt` (two appends: a crash between them
             leaves a set-aside line without its note).
-  s6.ledger the sections of the re-applied patches appended and staged;
-            s6.commit commits them.
+  s6.ledger the sections of the re-applied patches appended, without the
+            path lines in `absorbed.txt`, and staged; s6.commit commits them.
   s7        step 7: the paths that differ from the release outside `gap/`
             and `.gitlab/` must equal the `- path:` lines of the ledger,
-            else STOP; then `env-keys.diff` and `release-notes.diff`.
+            else STOP; then by content (the `PROOF` index and `replay`; the
+            same rule as `_replay_ledger` in `release.py`): the release with
+            each patch under an exact heading of the ledger replayed in ledger
+            order as a three-way merge must equal the tree outside the site
+            layer, else STOP; then `env-keys.diff` and `release-notes.diff`.
   s7.mark   `MARK.tmp` then `mv -f` (atomic): base and tip.
   s7.ready  `summary`: IMPORT READY.
 Environment (not code): an operator who edits or commits on the unfinished
@@ -74,14 +85,22 @@ Abstractions (what the model cannot express)
   the release changes. A patch's fate on a release is one of applies,
   conflicts (upstream changed its lines), empty (upstream made the same
   change) and half-absorbed (a wide patch whose second path upstream
-  changed the same way: the pick applies, the path line stays); patches do
-  not depend on each other.
-- Ledger headings come in three forms: exact, a near miss that starts with
-  `##` (the strict check refuses it), and a `# GL#N <sha>` line, which no
-  check reads. A non-exact heading's `- path:` lines belong to the section
-  above it (the ledger rewrite copies section text).
-- Duplicate and unknown ledger shas, bundle verification, member and path
-  refusals, untracked files, the kept-name clash and the printed stash line
+  changed the same way: the pick applies, and step 6 drops that path's line
+  from the re-applied section); patches do not depend on each other, so the
+  step-7 "does not apply" stop is never reached. An unledgered change that
+  undoes part of a ledgered patch (step 4's revert takes it away) has no
+  kind.
+- Ledger headings come in four forms: exact; a near miss with `##`
+  (`##GL#`, a blank or any other byte first, `###`, CRLF); a hidden
+  `# GL#N <sha>` line with one `#`; and a text line `GL#N <sha>` with no
+  `#` before its first letter. Step 3 refuses the near miss and the hidden
+  line; no reader reads the text line as a heading: before the first exact
+  heading its path line is refused, after one its change is what step 7's
+  content proof stops on, unless upstream made that change and the section
+  above is set aside (pinned: the record is lost, the tree is right). A non-exact heading's `- path:` lines belong to
+  the section above it (the ledger rewrite copies section text).
+- Duplicate, unknown and merge-commit ledger shas, bundle verification,
+  member and path refusals, untracked files, the kept-name clash and the printed stash line
   are refusals or output with no state the properties read: not modelled.
   Releases are linear and offered in order: the ancestry refusals of steps
   0 and 3 are not modelled.
@@ -99,15 +118,14 @@ Abstractions (what the model cannot express)
   in progress outside the unfinished import" or "local changes" stops; no
   property reads the "already pushed" or "changed after IMPORT READY" stops
   (an operator commit has no tree); the stop when renaming the kept branch
-  fails is not modelled; a heading one reader refuses and the other ignores
-  (a leading Unicode blank: `release.py` strips it, the script's awk does
-  not) has no form. The stash holds the script's own conflict state as one
+  fails is not modelled. The stash holds the script's own conflict state as one
   item, however many reruns stash it. A set-aside patch's change left in
   the tree is caught by step 7 before SetAsideNeverReportedApplied reads the
-  tree. The violation configs hold the fates fixed: the step-7 stops when
-  the patch on a shared path is set aside, a hidden heading before the first
-  exact one, and a hidden patch that upstream absorbed (the record lost, the
-  tree right) are not pinned.
+  tree. The configs of an unledgered change on a patch's path, of a hidden
+  or text heading and of a half-absorbed patch hold their fates fixed: the
+  step-7 stop when the patch on a shared path is set aside is not explored,
+  and a dropped path line never meets a later release (a wide patch appears
+  only with one release).
 
 A change to the modelled script updates this model, its Broken flags and
 their tests in the same PR (docs/testing.md, executable specs).
@@ -123,7 +141,7 @@ from typing import Any, NamedTuple
 from tests.specs.checker import CRASH, ENV, STEP, Spec, Step
 
 APPLIES, CONFLICTS, EMPTY, HALF = "applies", "conflicts", "empty", "half-absorbed"
-EXACT, NEAR, HIDDEN = "exact", "near-miss", "hidden"
+EXACT, NEAR, HIDDEN, TEXT = "exact", "near-miss", "hidden", "text"
 # Where the unledgered change on main sits: its own path (step 7 stops), a
 # ledgered patch's path on other lines, that patch's lines (the revert
 # conflicts), or lines the release changes (the merge conflicts).
@@ -137,6 +155,7 @@ OWN_CONFLICT = "script"  # the stash entry that holds the script's own conflict 
 class Entry(NamedTuple):
     patch: int
     form: str = EXACT
+    absorbed: bool = False  # step 6 dropped the line of the wide patch's second path
 
 
 class Tree(NamedTuple):
@@ -275,7 +294,16 @@ def drift(s: State, t: Tree) -> frozenset[int]:
 
 def ledger_paths(s: State, ledger: tuple[Entry, ...]) -> frozenset[int]:
     """Step 7's `sed -n 's/^- path: //p'`: every section's path lines, whatever its heading."""
-    return frozenset(e.patch for e in ledger) | frozenset(WIDE + e.patch for e in ledger if e.patch in s.wide)
+    return frozenset(e.patch for e in ledger) | frozenset(
+        WIDE + e.patch for e in ledger if e.patch in s.wide and not e.absorbed)
+
+
+def replays_to_tree(s: State, b: Branch) -> bool:
+    """Step 7's content proof (`replay` into the `PROOF` index): the release
+    with each patch under an exact heading of the branch's ledger replayed
+    equals the tree."""
+    ledgered = frozenset(e.patch for e in b.ledger if e.form == EXACT)
+    return content(s, b.tree) == content(s, Tree(s.sha, ledgered, False))
 
 
 def sections(ledger: tuple[Entry, ...]) -> tuple[tuple[Entry, ...], dict[int, tuple[Entry, ...]]]:
@@ -416,8 +444,13 @@ def run_steps(cfg: Config, s: State) -> Iterator[Step[State]]:
     elif pc == "s1":
         yield Step("R: verify and unpack the bundle into $R", go(s._replace(files=Files()), "s3"))
     elif pc == "s3":
-        if any(e.form == NEAR for e in m.ledger) and "lax_ledger_heading" not in cfg.broken:
+        refused = {form for form, flag in ((NEAR, "lax_ledger_heading"), (HIDDEN, "single_hash_heading_unchecked"))
+                   if flag not in cfg.broken}
+        if any(e.form in refused for e in m.ledger):
             yield stop("a ledger line is not a ledger heading")
+            return
+        if sections(m.ledger)[0]:  # every entry carries a path line
+            yield stop("a ledger path line before the first heading")
             return
         parsed = tuple(e.patch for e in m.ledger if e.form == EXACT)
         b = Branch((), m.tree, m.ledger, True)
@@ -496,7 +529,9 @@ def run_steps(cfg: Config, s: State) -> Iterator[Step[State]]:
         assert s.branch is not None and s.files is not None
         again = {p for k, p in s.files.lines if k == "reapplied"}
         owned = sections(m.ledger)[1]
-        appended = tuple(e for p in run.parsed if p in again for e in owned[p])
+        appended = tuple(e._replace(absorbed=True) if e.patch == p and e.patch in s.wide
+                         and _fate(s, s.sha, p) == HALF and "absorbed_path_line_kept" not in cfg.broken else e
+                         for p in run.parsed if p in again for e in owned[p])
         yield Step("R: commit the re-applied sections",
                    go(s._replace(staged=False, branch=br(commits=s.branch.commits + (("reapply", 0),),
                                                          ledger=s.branch.ledger + appended)), "s7"))
@@ -504,6 +539,9 @@ def run_steps(cfg: Config, s: State) -> Iterator[Step[State]]:
         assert s.branch is not None and s.files is not None
         if drift(s, s.branch.tree) != ledger_paths(s, s.branch.ledger):
             yield stop("upstream-owned paths differ from the ledger")
+            return
+        if "path_only_step_7" not in cfg.broken and not replays_to_tree(s, s.branch):
+            yield stop("upstream-owned content differs from the release plus the ledgered gap patches")
             return
         yield Step("R: write the two diffs", go(s._replace(files=s.files._replace(done=True)), "s7.mark"))
     elif pc == "s7.mark":
@@ -743,8 +781,8 @@ WITNESSES = {
     "reworked-imported": lambda s: s.main.rel == 2 and any(e.patch >= 1 for e in s.main.ledger),
     "retired": lambda s: bool(s.retired) and s.main.rel >= 1,
     "set-aside-merged": lambda s: bool(s.accounted),
-    "hidden-ready": lambda s: ready_valid(s) and any(e.form == HIDDEN for e in s.main.ledger),
-    "stray-ready": lambda s: ready_valid(s) and s.main.tree.stray,
+    "half-absorbed-ready": lambda s: ready_valid(s) and s.branch is not None and any(
+        e.absorbed for e in s.branch.ledger),
 }
 
 
@@ -773,27 +811,29 @@ CONFIGS = {
     # Two imports in a row, merged, with a reworked and a retired patch.
     "rework": Config("rework", patches=1, max_rel=2, merge=True, rework=True, retire=True,
                      witnesses=("merged", "set-aside-merged", "reworked-imported", "retired")),
-    # Violations on main, with every patch applying.
-    "stray-on-patch-path": Config(
-        "stray-on-patch-path", patches=1, fates=(APPLIES,), strays=(PATCH_PATH,),
-        expected=(("ReadyTreeIsUpstreamPlusReapplied",
-                   ("step 7 compares path names: an unledgered change on a ledgered patch's path, on other "
-                    "lines, survives the revert, the merge and the re-apply and reaches IMPORT READY")),),
-        witnesses=("stray-ready",)),
-    "half-absorbed": Config(
-        "half-absorbed", patches=1, wide=frozenset({0}), fates=(HALF,),
-        expected=(("ImportConverges",
-                   ("a wide patch that upstream absorbed on its second path is re-applied, then step 7 stops "
-                    "on its stale path line on every rerun")),),
-        witnesses=("half-absorbed-reapplied",)),
-    "hidden-heading": Config(
-        "hidden-heading", fates=(APPLIES,), forms=(EXACT, HIDDEN),
+    # With every patch applying: an unledgered change on a ledgered patch's
+    # path, on other lines, survives the revert, the merge and the re-apply;
+    # step 7's content proof stops on it until an MR reverts it.
+    "stray-on-patch-path": Config("stray-on-patch-path", patches=1, fates=(APPLIES,), strays=(PATCH_PATH,), fix=True,
+                                  skip=frozenset({"ImportConverges"}), witnesses=("ready-after-fix",)),
+    # A wide patch that upstream absorbed on its second path: re-applied,
+    # that path's line dropped, IMPORT READY.
+    "half-absorbed": Config("half-absorbed", patches=1, wide=frozenset({0}), fates=(HALF,),
+                            witnesses=("half-absorbed-reapplied", "half-absorbed-ready")),
+    # A hidden `# GL#N <sha>` heading: step 3 stops until an MR fixes it.
+    "hidden-heading": Config("hidden-heading", fates=(APPLIES,), forms=(EXACT, HIDDEN), fix=True,
+                             skip=frozenset({"ImportConverges"}), witnesses=("ready-after-fix",)),
+    # A text line `GL#N <sha>` after an exact heading: no reader sees a
+    # heading; step 7's content proof stops on its patch's change until an
+    # MR fixes the heading, except when that change is gone (pinned).
+    "text-heading": Config(
+        "text-heading", forms=(EXACT, TEXT), fix=True, skip=frozenset({"ImportConverges"}),
         expected=(("NoPatchSilentlyLost",
-                   ("a `# GL#N <sha>` line is no heading to the strict check or to all.txt: its patch is never "
-                    "set aside, re-applied or noted, and its path lines ride in the section above")),
-                  ("ReadyTreeIsUpstreamPlusReapplied",
-                   "the hidden patch's change stays under the upstream merge and reaches IMPORT READY")),
-        witnesses=("hidden-ready",)),
+                   ("a text line `GL#N <sha>` is no heading to step 3, all.txt or step 7: when the exact patch "
+                    "above it is set aside and upstream made the text patch's change, its path lines leave with "
+                    "that section and the tree equals the release, so both step-7 proofs pass and IMPORT READY "
+                    "carries no record of the text patch")),),
+        witnesses=("ready-after-fix",)),
 }
 
 
@@ -818,8 +858,31 @@ BROKEN = {
         "escaped to main: only lines that start with `## ` were checked as headings, so a near miss "
         "(`##GL#`, a leading blank, `###`) hid its patch from the set-aside and the re-apply. The hidden "
         "patch's change stays under the upstream merge, so the READY tree breaks at the same step",
-        "step 3 checks every line that starts like a heading (blanks, then `##`) as an exact heading",
-        consequences=("ReadyTreeIsUpstreamPlusReapplied",)),
+        "step 3 refuses every line in which a `#` comes before the first letter or digit unless it is an "
+        "exact heading or the line-1 title; step 7 also proves the tree by content, which stops on the hidden "
+        "patch's change by itself",
+        consequences=("ReadyTreeIsUpstreamPlusReapplied",), extra=frozenset({"path_only_step_7"})),
+    "single_hash_heading_unchecked": Broken(
+        "hidden-heading", "NoPatchSilentlyLost",
+        "escaped to main, found by this model: step 3 checked only lines that start with blanks, then `##`, "
+        "so a `# GL#N <sha>` line was no heading to the check or to all.txt: its patch was never set aside, "
+        "re-applied or noted, its path lines rode in the section above, and its change stayed under the "
+        "upstream merge into IMPORT READY",
+        "step 3 refuses every line in which a `#` comes before the first letter or digit unless it is an "
+        "exact heading or the line-1 title; step 7's content proof also stops on the hidden patch's change by "
+        "itself",
+        consequences=("ReadyTreeIsUpstreamPlusReapplied",), extra=frozenset({"path_only_step_7"})),
+    "path_only_step_7": Broken(
+        "stray-on-patch-path", "ReadyTreeIsUpstreamPlusReapplied",
+        "escaped to main, found by this model: step 7 compared path names only, so an unledgered change on a "
+        "ledgered patch's path, on other lines, survived the revert, the merge and the re-apply into IMPORT READY",
+        "step 7 also replays each ledgered patch in ledger order onto the release in a scratch index and "
+        "requires the result to equal the tree outside the site layer"),
+    "absorbed_path_line_kept": Broken(
+        "half-absorbed", "ImportConverges",
+        "escaped to main, found by this model: a wide patch that upstream absorbed on its second path was "
+        "re-applied with its section copied whole, so step 7 stopped on the stale path line on every rerun",
+        "step 6 drops a listed path that the patch changed and its copy no longer changes, with an issue note"),
     "reset_discards_uncommitted": Broken(
         "operator", "OperatorWorkKept",
         "escaped to main: step 0 ran `git reset --hard` on the unfinished import, discarding the "
