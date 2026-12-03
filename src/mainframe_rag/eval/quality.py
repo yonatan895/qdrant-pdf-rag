@@ -109,6 +109,8 @@ def summarize_l4(runs: list[dict[str, Any]]) -> dict[str, Any]:
     return {
         "repeats": len(runs),
         "queries_per_run": runs[0]["metrics"].get("queries", 0),
+        # Citation pool depth (#1377): report-only, never a gated metric.
+        "pool_depth": _pool_depth(runs),
         "structural_fails": sum(r["metrics"]["structural_fails"] for r in runs),
         "errors": sum(r["metrics"]["errors"] for r in runs),
         "judge_errors": sum(
@@ -123,6 +125,17 @@ def summarize_l4(runs: list[dict[str, Any]]) -> dict[str, Any]:
         "state_mismatches": sum(r["metrics"].get("state_mismatches", 0) for r in runs),
         "per_run": [r["metrics"] for r in runs],
     }
+
+
+def _pool_depth(runs: list[dict[str, Any]]) -> int | None:
+    """The L2 citation pool depth every repeat used (#1377); None when a run
+    does not record it or the repeats disagree, so a mixed run never reads as
+    one depth."""
+    depths = {r["metrics"].get("pool_depth") for r in runs}
+    if len(depths) != 1:
+        return None
+    (depth,) = depths
+    return depth if isinstance(depth, int) else None
 
 
 def _sum_state_histograms(runs: list[dict[str, Any]]) -> dict[str, int]:
@@ -259,6 +272,10 @@ def write_summary(
             f"- reference: {thresholds['_meta'].get('updated')} "
             f"(venue {thresholds['_meta'].get('venue')}, tolerance {tolerance})"
         ),
+        (
+            f"- citation pool depth: {summary.get('pool_depth')} "
+            f"(reference: {thresholds['_meta'].get('pool_depth', 'not recorded; records before #1377 used 8')})"
+        ),
         f"- human-review queue: {queue_n} row(s) -> {queue_path.name}",
         f"- VERDICT: {verdict}",
         "",
@@ -313,6 +330,7 @@ def save_thresholds(path: Path, summary: dict[str, Any], settings: Any, repeats:
             "repeats": repeats,
             "queries_per_run": summary["queries_per_run"],
             "structural_fails": summary["structural_fails"],
+            "pool_depth": summary.get("pool_depth"),
         },
         "metrics": {name: round(float(value), 4) for name, value in summary["metrics"].items()},
     }
