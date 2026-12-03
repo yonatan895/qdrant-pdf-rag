@@ -23,12 +23,8 @@ def gate_verdict(
     resamples: int = 2000,
     seed: int = 0,
 ) -> tuple[str, list[str]]:
-    """Verdict for the promotion gate: "baseline" (nothing to compare),
-    "merge", or "hold" (with reasons). Pure function.
-
-    Pairing joins per-query values by entry id; entries present in only one
-    side are skipped (they still fail the per-class/P0 checks through the
-    aggregates)."""
+    """Promotion verdict: "baseline" (nothing to compare), "merge" or "hold" with
+    reasons. Pure. Pairing joins by entry id; one-sided entries are skipped."""
     if baseline is None:
         return "baseline", ["no baseline recorded; candidate stored as the first baseline"]
 

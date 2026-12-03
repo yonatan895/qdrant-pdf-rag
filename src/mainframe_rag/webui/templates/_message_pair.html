@@ -69,9 +69,7 @@
   </div>
   {% endif %}
   {% if feedback_enabled and turn.role == "assistant" and turn.request_id %}
-  {# Without JS the native post opens in a new tab so this page and its
-     conversation stay; htmx writes the result into the status slot and keeps
-     the form, so a failed rating can be retried. #}
+  {# No-JS posts open a new tab so this conversation stays; htmx keeps the form for retries. #}
   <form class="turn-feedback" method="post" action="/ui/feedback/form" target="_blank"
         hx-post="/ui/feedback/form" hx-target="find .feedback-status" hx-swap="innerHTML">
     <input type="hidden" name="request_id" value="{{ turn.request_id }}">

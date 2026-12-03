@@ -1,23 +1,8 @@
 """Operator export and import of the feedback store (issue #805, ADR-0005).
 
-`python -m mainframe_rag.feedback.exchange {export,import}` runs inside the
-boundary (the feedback pod); there is no HTTP export route. The export is a
-canonical JSONL file (format v1): a header, one `answer` line per answer, one
-`rating` line per rating (request_id order, ASCII-escaped, sorted keys), and a
-trailer with the counts and the sha256 of every preceding byte. The hash is
-integrity, not authenticity. The file holds question, answer and comment text
-and has no automatic expiry, so it is created `O_EXCL` with mode 0600, never
-inside a git work tree and never on a terminal; the operator deletes it.
-
-Export opens the store read-only and releases it before writing (store.
-read_snapshot), so it neither writes the live file nor pins a WAL snapshot
-that would defer the purge. Import validates the whole file with the live
-models before it touches the target, then applies it in one transaction
-(store.FeedbackStore.import_records). The service must be stopped first (the
-runbook scales it to 0); a lock probe refuses an import when another connection
-holds the store at that moment, but it is a point-in-time check, not a guarantee.
-The target must be empty unless `--merge`. Every refusal is a fixed code on stderr and
-exit 2; no message or count ever carries row text.
+Canonical JSONL with a sha256 trailer (integrity, not authenticity). The file
+holds answer text with no expiry, so it is private (0600, O_EXCL), never in a
+git work tree or on a terminal. Refusals are fixed codes on stderr, exit 2.
 """
 
 from __future__ import annotations
@@ -53,8 +38,7 @@ from mainframe_rag.feedback.store import (
 FORMAT = "feedback-export"
 VERSION = 1
 EXIT_REFUSED = 2
-# A timestamp may lead the importer's clock by this much (clock skew); anything
-# later would outlive the retention window (ADR-0005), so it is refused.
+# Allowed clock skew; a later timestamp would outlive the retention window.
 MAX_FUTURE_SKEW_S = 300.0
 
 _ANSWER_KEYS = frozenset({"kind", "request_id", "created_at", "endpoint", "query", "answer",
@@ -109,9 +93,8 @@ def _validate(model: type[BaseModel], fields: dict[str, Any], code: str, n: int)
 
 
 def _timestamp(value: Any, limit: float) -> float | None:
-    """The value as a finite float no later than `limit`, else None. The hash
-    is integrity, not authenticity, so a hand-edited file can carry Infinity,
-    NaN, 1e400 or 10**400: a timestamp the purge would never reach."""
+    """A finite float no later than `limit`, else None (a hand-edited file can
+    carry a timestamp the purge would never reach)."""
     if not isinstance(value, int | float) or isinstance(value, bool):
         return None
     try:
@@ -147,8 +130,7 @@ def parse_export(data: bytes, *, now: float) -> tuple[list[dict[str, Any]], list
     # A genuine export holds nothing newer than its own header, and the header
     # is as forgeable as the rows: bound records by the earlier of the two.
     limit = min(limit, header["exported_at"] + MAX_FUTURE_SKEW_S)
-    # header["retention_days"] is informational only: import applies the
-    # importer's own configured retention (run_import's argument), never this.
+    # header["retention_days"] is informational; import applies its own retention.
     if header["version"] != VERSION:
         raise Refused("unsupported_version")
     if header["store_schema"] != SCHEMA_VERSION:
@@ -170,8 +152,7 @@ def parse_export(data: bytes, *, now: float) -> tuple[list[dict[str, Any]], list
             rec = _validate(AnswerRecord, {**fields, "finalized_at": created},
                             "invalid_answer", n)
             out = {**rec.model_dump(exclude={"finalized_at"}), "created_at": created}
-            # Telemetry numbers must be finite floats or ints within signed
-            # 64 bits (a 10**400 int is not representable as float).
+            # Telemetry numbers must be finite floats or signed 64-bit ints.
             if not all(
                 (math.isfinite(v) if isinstance(v, float)
                  else -(2**63) <= v < 2**63 if isinstance(v, int) and not isinstance(v, bool) else True)
@@ -187,7 +168,6 @@ def parse_export(data: bytes, *, now: float) -> tuple[list[dict[str, Any]], list
         (answers if kind == "answer" else ratings).append(out)
     if len(answers) != trailer["answers"] or len(ratings) != trailer["ratings"]:
         raise Refused("count_mismatch")
-    # A rating may name an answer already in the target; the store decides.
     return answers, ratings
 
 
@@ -228,10 +208,8 @@ def _read_input(source: str) -> bytes:
 
 
 def _check_stdout() -> None:
-    """A redirected stdout is a file the operator chose with their umask: refuse
-    a terminal, a regular file readable by group/other, or one inside a git
-    work tree. A pipe (`oc exec ... > file` happens on the operator's side) is
-    not inspectable here; the runbook's `umask 077` covers that."""
+    """Refuse a terminal, a group/other-readable file or one in a git work tree.
+    A pipe is not inspectable here; the runbook's `umask 077` covers it."""
     if sys.stdout.isatty():
         raise Refused("output_is_terminal")
     try:

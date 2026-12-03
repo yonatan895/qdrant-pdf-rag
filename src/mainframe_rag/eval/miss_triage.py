@@ -1,29 +1,8 @@
-"""Retrieval-miss triage: where does each retrieval miss lose
-its gold chunk, and does the gold chunk name its own subject?
+"""Retrieval-miss triage: where each retrieval miss loses its gold chunk. Read-only.
 
-Read-only. Three steps, run where the inputs live:
-
-  classify  inside the agent pod (served settings, read-only Qdrant key):
-            joins the answer report(s), the failure taxonomy, a depth-50
-            capture pool (scripts/capture_pool.py) and the golden set, and
-            puts every selected row in one bucket. Writes triage rows (chunk
-            ids and ranks; they stay in the gap).
-  show      inside the agent pod: prints stored chunks (the text that is
-            embedded) to the console for the reader. Never to a file.
-  export    anywhere: the triage rows plus the reader's verdicts reduced to
-            an allowlist (row ids, bucket letters, counts, closed-set
-            verdicts and chunk types). No question, chunk text, heading,
-            doc id or chunk id leaves.
-
-Selected rows, buckets and the gold rule: docs/eval.md, Retrieval-miss
-triage (`select_rows`, `classify_row` and `gold_set` implement them).
-
-    python -m mainframe_rag.eval.miss_triage classify --golden G \
-        --pools pools-50.jsonl --report report.json --taxonomy taxonomy.json \
-        --out triage.jsonl
-    python -m mainframe_rag.eval.miss_triage show CHUNK_ID DOC_ID@PAGE_LABEL
-    python -m mainframe_rag.eval.miss_triage export --triage triage.jsonl \
-        --reading reading.tsv --out triage-export.json
+`classify` and `show` run in the agent pod (`show` prints chunks to the console, never
+a file); `export` keeps only an allowlist: no question, chunk text, heading, doc or
+chunk id leaves. Steps, buckets and the gold rule: docs/eval.md, Retrieval-miss triage.
 """
 
 from __future__ import annotations
@@ -51,8 +30,7 @@ RETRIEVAL_MISS = "retrieval_miss"
 GOLD_IDS_KEPT = 20  # gold candidates a triage row lists for the reader
 NOT_RETRIEVED = "not_retrieved"  # packing_diagnostic's target outcome (pinned by a test)
 ROW_TARGET = "row"  # the whole row's gold, for a miss with no not_retrieved gap
-# Target buckets, most upstream first; a row takes the first one any of its
-# missing targets has. "D" here is a target with no stored gold chunk.
+# Most upstream first; "D" here is a target with no stored gold chunk.
 TARGET_ORDER = ("A", "B", "C", "D")
 SCROLL_PAGE = 256
 # Payload fields the tool reads: the embedded text's parts plus locators.
@@ -94,10 +72,8 @@ def missing_targets(gold_gaps: Iterable[Any]) -> list[str]:
 
 
 def select_rows(taxonomy: dict[str, Any]) -> dict[str, list[str]]:
-    """Failing answer rows the taxonomy calls a retrieval miss, or with a gold
-    target never retrieved (a partial miss): row id -> missing targets. A row
-    with no not_retrieved gap (the served zero-hits path) gets the whole-row
-    target ROW_TARGET."""
+    """Row id -> missing targets for failing rows that are a retrieval miss or
+    have a never-retrieved gold target; no not_retrieved gap gets ROW_TARGET."""
     rows = taxonomy.get("rows")
     if not isinstance(rows, list):
         raise TriageError("taxonomy report has no rows list")
@@ -112,8 +88,7 @@ def select_rows(taxonomy: dict[str, Any]) -> dict[str, list[str]]:
 
 
 def repeat_one_rows(reports: Sequence[dict[str, Any]]) -> dict[str, dict[str, Any]]:
-    """Row id -> result row, repeat 1 only, across reports split by session.
-    A row id twice in repeat 1 refuses: each row is measured once."""
+    """Row id -> repeat-1 result row across session reports; a duplicate refuses."""
     out: dict[str, dict[str, Any]] = {}
     for report in reports:
         results = report.get("results")
@@ -132,10 +107,9 @@ def repeat_one_rows(reports: Sequence[dict[str, Any]]) -> dict[str, dict[str, An
 
 def pool_index(records: Iterable[dict[str, Any]], collection: str,
                served_prefetch: int) -> dict[str, dict[str, Any]]:
-    """Query text -> pool record. Error records (no legs) are skipped, so
-    their rows land in unknown_no_pool. A record without a depth, shallower
-    than the served prefetch, or from another collection refuses: it would
-    turn every miss into bucket A."""
+    """Query text -> pool record; error records are skipped. A record without a
+    depth, shallower than the served prefetch, or from another collection
+    refuses: it would turn every miss into bucket A."""
     out: dict[str, dict[str, Any]] = {}
     for rec in records:
         if "legs" not in rec:
@@ -170,12 +144,8 @@ def doc_points(client: QdrantReader, collection: str, doc_ids: Sequence[str]) ->
 
 def gold_set(client: QdrantReader, collection: str,
              record: dict[str, Any]) -> tuple[dict[str, str], str]:
-    """(gold chunk id -> its doc id, basis) for one golden record.
-
-    Gold is the row's gold_chunk_ids when set; otherwise every stored chunk
-    of expected_doc_ids that is_relevant_hit accepts, on expected_page when
-    set, narrowed by gold_must_contain when set (any string in the chunk
-    text: a heuristic, recorded in the basis)."""
+    """(gold chunk id -> its doc id, basis) for one golden record, by the gold
+    rule in docs/eval.md, Retrieval-miss triage."""
     from pydantic import ValidationError
 
     from mainframe_rag.eval.datasets import GoldenEntry
@@ -225,9 +195,7 @@ def leg_ranks(record: dict[str, Any], chunk_ids: Iterable[str]) -> dict[str, int
 
 
 def target_gold(target: str, gold: dict[str, str]) -> set[str]:
-    """The gold chunks one missing target stands for: a `doc:X` target is the
-    row's gold chunks in doc X; any other target (the whole row, a heading or
-    an identifier entry) is the row's whole gold set."""
+    """Gold chunks of one target: those in doc X for `doc:X`, else the whole set."""
     if target.startswith("doc:"):
         doc = target.removeprefix("doc:")
         return {cid for cid, d in gold.items() if d == doc}
@@ -237,11 +205,8 @@ def target_gold(target: str, gold: dict[str, str]) -> set[str]:
 def classify_row(row_id: str, row: dict[str, Any], record: dict[str, Any],
                  gold: dict[str, str], basis: str, served_prefetch: int,
                  targets: Sequence[str] = (ROW_TARGET,)) -> dict[str, Any]:
-    """One selected row's bucket (pure). Row level first: D (coverage none or
-    no stored gold), E (identifier query), unknown_no_final_hits. Otherwise
-    each missing target is bucketed on its own gold (C in final_hits, B in a
-    pool leg, A in neither, D nothing stored) and the row takes the most
-    upstream target bucket: A before B before C before D."""
+    """One selected row's bucket (pure), per docs/eval.md, Retrieval-miss triage:
+    row-level buckets first, else the most upstream bucket of its targets."""
     final = row.get("final_hits")
     out: dict[str, Any] = {
         "id": row_id, "query_kind": record.get("query_kind"),
@@ -279,8 +244,7 @@ def classify_row(row_id: str, row: dict[str, Any], record: dict[str, Any],
             for p in deciding)
     if bucket == "A":
         out["gold_ids"] = sorted(set().union(*(p["_chunks"] for p in deciding)))[:GOLD_IDS_KEPT]
-    # A partial row: an expected doc that is not a missing target was served
-    # (comparative rows, and rows whose expected docs are alternatives).
+    # Partial row: an expected doc that is not a missing target was served.
     missing_docs = {t.removeprefix("doc:") for t in targets if t.startswith("doc:")}
     out["partial"] = bool(missing_docs) and any(
         cid in served for cid, d in gold.items() if d not in missing_docs)
@@ -445,8 +409,7 @@ def _client_and_settings() -> tuple[Any, Any]:
     from mainframe_rag.eval.datasets import require_rc_for_collection
 
     settings = load_settings()
-    # Venue rule: the real-corpus collection is RC-only. In the
-    # agent pod the configured key is the read-only serving key.
+    # The real-corpus collection is RC-only; in the pod the key is read-only.
     require_rc_for_collection(settings.qdrant_collection)
     client = QdrantClient(url=settings.qdrant_url, api_key=settings.qdrant_api_key,
                           timeout=settings.qdrant_timeout_s,

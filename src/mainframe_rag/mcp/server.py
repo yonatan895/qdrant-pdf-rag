@@ -1,32 +1,8 @@
 """MCP framing for the FTP bridge: JSON-RPC dispatch, tool schemas, transports.
 
-Methods: `initialize`, `notifications/initialized` (no reply), `ping`,
-`tools/list`, `tools/call`; anything else is -32601. Tool input failures
-are -32602; tool execution failures are MCP `isError` results (bridge.py),
-never protocol errors.
-
-Transports: newline-delimited JSON-RPC on stdio (logs to stderr only) and
-unary JSON-RPC POSTs at `/mcp` over HTTP (plain JSON replies are
-spec-legal for non-streaming tools). HTTP mode runs the blocking FTP I/O in
-`asyncio.to_thread` so slow FTP calls never stall the event loop.
-
-Security controls (ADR-0012):
-- `tools/list` and `tools/call` expose only `config.enabled_tools`.
-- Pre-connect policy validation rejects off-allowlist targets before any FTP
-  connection opens.
-- `LogonBreaker` bounds FTP logons under concurrency: at most `threshold`
-  failing logons in flight, and after an FTP 530 trip no logon reaches the
-  server until cooldown elapses or `POST /admin/reset-logon-breaker` resets
-  it. Reads are not serialized.
-- Bearer-secret caller authentication on HTTP endpoints when configured
-  (the CLI requires it for live HTTP), except `GET /healthz`.
-
-Tracing: HTTP joins the caller's trace (W3C traceparent per request,
-`tools.call` span as its child); stdio carries no headers, so its calls
-start new roots. Tracing is default-off and fail-open: no endpoint means
-no-op spans, a dead collector means log-and-drop, and telemetry never gates
-serving.
-"""
+Unknown methods are -32601, bad tool input -32602; tool failures are MCP `isError`
+results (bridge.py). stdio logs to stderr only; HTTP runs blocking FTP I/O in
+`asyncio.to_thread`. Security controls: ADR-0012; tracing is default-off, fail-open."""
 
 from __future__ import annotations
 
@@ -123,14 +99,12 @@ def _run_tool(
     connect: ConnectFn,
     breaker: LogonBreaker | None = None,
 ) -> dict:
-    """Dispatch one tools/call. Unknown tools and malformed arg types raise
-    KeyError/ValueError, which handle_request maps to -32602. Policy denials
-    and connect/FTP failures return MCP isError tool results with stable codes."""
+    """Dispatch one tools/call: unknown tools and bad args raise KeyError/ValueError (-32602);
+    policy denials and FTP failures return isError tool results with stable codes."""
     if name not in config.enabled_tools:
         raise KeyError(name)
     parsed_args = _extract_tool_args(name, args)
 
-    # Pre-connect policy check: off-allowlist targets never open FTP or log on.
     policy_error = bridge.validate_tool_policy(name, parsed_args, config)
     if policy_error is not None:
         return policy_error
@@ -168,8 +142,7 @@ def _run_tool(
     raise KeyError(name)
 
 
-# Closed four-tool registry; `config.enabled_tools` selects the active ones
-# (ADR-0012 D7).
+# `config.enabled_tools` selects the active tools (ADR-0012 D7).
 TOOL_SCHEMAS: dict[str, dict] = {
     "dataset_read": {
         "description": "Read an allowlisted z/OS sequential dataset or PDS member "
@@ -368,15 +341,9 @@ def create_app(
     auth_token: str | None = None,
     breaker: LogonBreaker | None = None,
 ) -> FastAPI:
-    """Streamable-HTTP transport: unary JSON-RPC POSTs at /mcp.
-
-    - Runs synchronous `handle_request` (blocking ftplib I/O) in a worker
-      thread.
-    - With `auth_token`, enforces constant-time bearer authentication on
-      every path except `GET /healthz` (open for probes).
-    - `POST /admin/reset-logon-breaker` resets the logon breaker.
-    - Lifespan owns the tracer; W3C parents are extracted per request.
-    """
+    """Streamable-HTTP transport: unary JSON-RPC POSTs at /mcp, run in a worker thread.
+    With `auth_token`, constant-time bearer auth on every path but `GET /healthz`;
+    `POST /admin/reset-logon-breaker` resets the logon breaker."""
     expected_auth: bytes | None = None
     if auth_token is not None:
         if not auth_token.strip():

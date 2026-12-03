@@ -1,9 +1,8 @@
 """Explicit connected-development reference envelopes, never production defaults.
 
-These allocations are estimates, not measurements or a fit proof.
-The existing 8 GiB budget arithmetic cannot model Qwen3.8's recurrent state;
-Colab uses observed admission followed by measured co-residency instead.
-The serializable profile is the sole producer of remote model argv.
+Allocations are estimates, not a fit proof: budget arithmetic cannot model
+Qwen3.8's recurrent state, so Colab relies on observed admission. The
+serializable profile is the sole producer of remote model argv.
 """
 from __future__ import annotations
 
@@ -13,38 +12,29 @@ from typing import Any
 
 GENERATOR_MODEL = "Qwen/Qwen3.8-27B"
 GENERATOR_REVISION = "1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0"
-# Reasoning-server inputs of the measurement protocol; the defaults are the
-# reference values. The window ceiling is serve.budget.ModelSpec.context_need's
-# (131072), within Settings.llm_max_model_len's (262144); a test pins both.
+# The window ceiling is ModelSpec.context_need's (131072); a test pins it.
 REASONING_DEFAULTS = {"model_id": GENERATOR_MODEL, "revision": GENERATOR_REVISION,
                       "max_model_len": 32768, "reasoning_parser": "qwen3"}
 REASONING_WINDOW_BOUNDS = (4096, 131072)
-# 64: a small chat model on the reasoning slot (contextual gists:
-# many short sequences) needs more than the 27B's 2-16 to show where its
-# throughput saturates; KV fit is still vLLM's admission, not this bound.
+# 64 lets a small model on the reasoning slot show where throughput saturates.
 REASONING_SEQUENCE_BOUNDS = (1, 64)
 REASONING_PARSER_NONE = "none"
 _MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}/[A-Za-z0-9][A-Za-z0-9._-]{0,95}")
 _REVISION = re.compile(r"[0-9a-f]{40}")
 _PARSER = re.compile(r"[a-z0-9_]{1,32}")
 EMBEDDING_REVISION = "1d8ad4ca9b3dd8059ad90a75d4983776a23d44af"
-# Retrieval-only measurement profiles: Qwen3-Embedding-8B plus ONE
-# Qwen3-Reranker and no reasoning server (an 8B reranker cannot co-reside with
-# the 27B). Revisions are the HF commit SHAs of `main` resolved 2026-10-22.
+# Retrieval-only profiles: an 8B reranker cannot co-reside with the 27B.
 RERANKERS = {
     "COLAB_G4_RERANK_8B": ("Qwen/Qwen3-Reranker-8B", "77d193c791ed757ca307ee72715aa132723da912"),
     "COLAB_G4_RERANK_4B": ("Qwen/Qwen3-Reranker-4B", "22e683669bc0f0bd69640a1354a6d0aebcfeede5"),
 }
 COLAB_RERANK_PROFILES = tuple(RERANKERS)
 COLAB_PROFILES = ("COLAB_CPU_TRANSPORT", "COLAB_G4_BF16", "COLAB_A100_80GB_BF16", *COLAB_RERANK_PROFILES)
-# vLLM 0.28.0 docs/models/pooling_models/scoring.md: the original (not
-# seq-cls converted) Qwen3-Reranker loads only through these overrides.
+# vLLM 0.28.0 loads the original (not seq-cls) Qwen3-Reranker only this way.
 RERANK_HF_OVERRIDES = ('{"architectures":["Qwen3ForSequenceClassification"],'
                        '"classifier_from_token":["no","yes"],"is_original_qwen3_reranker":true}')
-# vLLM 0.28.0 applies a score template only when --chat-template is given
-# (entrypoints/pooling/scoring/io_processor.py), so omitting it scores the
-# bare query+document concatenation. The model repo's own pinned template is
-# the reference prompt; it is downloaded with the snapshot (*.jinja).
+# vLLM 0.28.0 applies a score template only with --chat-template; without it
+# it scores the bare query+document concatenation.
 RERANK_CHAT_TEMPLATE = "chat_template.jinja"
 RERANK_WINDOW = 8192
 RERANK_SEQUENCES = 32  # = Settings.rerank_batch_size default
@@ -60,13 +50,10 @@ def profile_server(profile: dict[str, Any], role: str) -> dict[str, Any]:
 
 
 def reasoning_inputs(name: str, overrides: dict[str, Any] | None) -> dict[str, Any]:
-    """Resolve the reasoning-server inputs of a profile, fail closed.
+    """Resolve a profile's reasoning-server inputs, fail closed.
 
-    Absent keys take the reference value. A model other than the reference
-    needs its own immutable revision: the reference pin is never reused for
-    it. Fit is not proven here (see the module docstring): the allocation
-    fractions stay the profile's, and vLLM refuses at startup a window its
-    KV pool cannot hold, which the lane reports as a failed, released run."""
+    Absent keys take the reference value; a non-reference model needs its own
+    pinned revision. Fit is left to vLLM's startup admission."""
     if name not in COLAB_PROFILES or name == "COLAB_CPU_TRANSPORT" or name in RERANKERS:
         raise ValueError("reasoning inputs need a profile with a reasoning server")
     given = dict(overrides or {})
@@ -102,10 +89,8 @@ def build_profile(name: str, *, embed_max_len: int = 8192, deadline_seconds: int
                   reasoning: dict[str, Any] | None = None) -> dict[str, Any]:
     """Produce a public reference profile; reject unknown profiles/oversize inputs.
 
-    `reasoning` carries measurement inputs for the reasoning server. Inputs
-    equal to the reference add nothing; any other input is recorded as
-    `reasoning_inputs`, so the prepared manifest, its approval and every
-    consumer that rebuilds the profile see them."""
+    Non-reference `reasoning` inputs are recorded as `reasoning_inputs` so
+    every consumer that rebuilds the profile sees them."""
     if name not in COLAB_PROFILES:
         raise ValueError(f"unknown Colab profile: {name}")
     if (type(deadline_seconds) is not int or type(embed_max_len) is not int
@@ -140,12 +125,8 @@ def build_profile(name: str, *, embed_max_len: int = 8192, deadline_seconds: int
     embedding = ("embed", "Qwen/Qwen3-Embedding-8B", EMBEDDING_REVISION, "embedding", 8001,
                  "0.22" if a100 else "0.24", embed_max_len, 1 if a100 else 8)
     if rerank:
-        # Fit estimate, never a measurement: the G4 admission floor is 90 GiB.
-        # Embedding 0.24 (21.6 GiB; 14.1 GiB weights, as in the reference
-        # profile) + reranker 0.30 (27.0 GiB; 15.3 GiB weights for 8B, 7.5 GiB
-        # for 4B; KV is 0.14 MiB/token for both) = 0.54, inside the 0.90 the
-        # 27B + 8B reference already uses. The reranker takes the first model
-        # slot (:8000) so the CPU transport receipt for ports 8000/8001 holds.
+        # Estimate: 0.24 + 0.30 stays inside the reference's 0.90. The reranker
+        # takes :8000 so the CPU transport receipt for ports 8000/8001 holds.
         model, revision = RERANKERS[name]
         models = (embedding, ("rerank", model, revision, "reranker", 8000, "0.30",
                               RERANK_WINDOW, RERANK_SEQUENCES))
@@ -181,8 +162,7 @@ def build_profile(name: str, *, embed_max_len: int = 8192, deadline_seconds: int
 
 
 def _capacity_at_least(value: Any, minimum: int) -> bool:
-    # Census emits ints/floats. Missing, textual, boolean and nonfinite evidence
-    # cannot establish capacity, even when `< minimum` happens to be false.
+    # Missing, textual, boolean and nonfinite evidence cannot establish capacity.
     return (type(value) is int or type(value) is float and math.isfinite(value)) and value >= minimum
 
 

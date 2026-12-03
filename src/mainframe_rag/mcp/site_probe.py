@@ -1,32 +1,8 @@
-"""Read-only z/OS site probe for the FTP bridge (ADR-0012 D8).
+"""Read-only z/OS site probe for the FTP bridge (checks and receipt: ADR-0012 D8).
 
-`python -m mainframe_rag.mcp --site-probe [--dataset DSN] [--job-id JOBnnnnn]
-[--receipt FILE]` runs in the bridge pod, so its traffic leaves through the
-bridge's `EgressIP` and RACF terminal binding, with the bridge's own
-configuration (`MCP_FTP_*`, the allowlists) and code: `bridge.connect` with a
-logon breaker, `FTPSession`, the SITE pin rule, the JES `LIST` parsers and
-the spool window reader. It turns the dry-run checklist into one command and
-a text-free receipt (`mainframe_rag.probe_receipt`).
-
-Read-only by construction: one session and **at most one logon attempt**
-per run, no retry (a fresh threshold-1 breaker guards the 530 path too); the
-bound is per run, not shared with the running bridge's breaker. A failed
-logon ends the run: exit 1 with the remaining checks `inconclusive`
-`not_reached`. After session setup the commands are SITE, STAT, TYPE, PASV,
-RETR, LIST, ABOR and QUIT only. `--dataset` must be an exact entry of
-`MCP_DATASET_ALLOWLIST`; JES checks run only for a job named with
-`--job-id`, after the bridge's jobname/owner prefix check, and read only that
-job's `LIST` and its `JESMSGLG`. Without a named target those checks are
-`inconclusive` (`no_dataset_named`, `no_job_named`).
-
-The matchers for server wording (`SBDATACONN_RE` over the STAT reply and the
-`JESMSGLG` record shapes) are assumptions the dry run exists to test: an
-unrecognised shape is `inconclusive`, never `fail`.
-
-An unexpected exception ends the run with the receipt still whole: finished
-checks keep their outcome, the rest are `inconclusive probe_error`, the
-summary names the exception class only, and the exit code is 3.
-"""
+Runs in the bridge pod with its config and code: one session, at most one logon, no
+retry. Server-wording matchers are assumptions under test: an unrecognised shape is
+`inconclusive`, never `fail`; an unexpected exception exits 3 with the receipt whole."""
 
 from __future__ import annotations
 
@@ -69,17 +45,15 @@ _PIN_SUFFIX = {"NOTRAILINGBLANKS": "notrailingblanks", "SBSENDEOL=CRLF": "sbsend
 SBDATACONN_RE = re.compile(
     r"(?i)SBDATACONN\b[^\n(]*\(\s*([A-Za-z0-9_.-]{1,32})\s*,\s*([A-Za-z0-9_.-]{1,32})\s*\)"
 )
-# JESMSGLG starts with the JES job log banner (spaced or not); another DD's
-# first records (JCL statements of JESJCL, allocation messages of JESYSMSG)
-# under the listed JESMSGLG id is the APAR PI98636 shift.
+# JESMSGLG starts with the JES job log banner (spaced or not); JESJCL or JESYSMSG
+# records under the listed JESMSGLG id are the APAR PI98636 shift.
 JOB_LOG_HEADER_RE = re.compile(r"(?i)J\s?E\s?S\s?[23]\s+J\s?O\s?B\s+L\s?O\s?G")
 JCL_RECORD_RE = re.compile(r"^\s*\d*\s*//")
 SYSMSG_RECORD_RE = re.compile(r"^\s*(?:IEF|IGD)[A-Z]?\d{3}I\b")
 HEADER_SCAN_LINES = 5
 
-# A dataset read counts as translated text when at least this share of its
-# bytes are printable ASCII, TAB, CR or LF (untranslated EBCDIC is mostly
-# high bytes) and it carries no other control bytes and no U+FFFD.
+# Translated text: at least this share of bytes printable ASCII, TAB, CR or LF (EBCDIC is
+# mostly high bytes), with no other control bytes and no U+FFFD.
 ASCII_TEXT_MIN_PERCENT = 90
 # The LIST of one job is a few dozen lines; past this the listing is abandoned.
 LIST_MAX_LINES = 2000
@@ -130,9 +104,7 @@ def validate_targets(
     return ProbeTargets(dataset=dsn, member=mem, job_id=jid)
 
 
-# Setup failures the bridge classifies (network, FTP replies, TLS, logon,
-# breaker); anything else during setup is unexpected and ends the run with
-# exit 3, like one after logon.
+# Setup failures the bridge classifies; anything else is unexpected and exits 3.
 _SETUP_ERRORS: tuple[type[BaseException], ...] = (
     *ftplib.all_errors,
     bridge._LogonFailed,
@@ -204,9 +176,8 @@ class _ZosRun:
     error: BaseException | None = None
 
     def put(self, check: str, status: str, **fields: Any) -> None:
-        """Record a check once; the first outcome stands, except that a pass
-        replaces an inconclusive one (a later transfer proves the passive
-        data connection a refused one could not)."""
+        """Record a check once; the first outcome stands, but a pass replaces an inconclusive
+        one (a later transfer can prove the passive data connection)."""
         earlier = self.results.get(check)
         if earlier is None or (earlier[0] == "inconclusive" and status == "pass"):
             self.results[check] = (status, fields)
@@ -527,10 +498,9 @@ def run_zos_probe(
     breaker: LogonBreaker | None = None,
     clock: Callable[[], float] = time.monotonic,
 ) -> Receipt:
-    """One session, one logon attempt, the checks in a fixed order (control
-    commands first, the dataset read, then JES with the spool read last).
-    Always returns the whole receipt: an unexpected exception after the start
-    is recorded as `probe_error` (class name only), never raised."""
+    """One session, one logon attempt, checks in a fixed order (control, dataset, JES, spool
+    last). Always returns the whole receipt: an unexpected exception is recorded as
+    `probe_error` (class name only), never raised."""
     run = _ZosRun(config, targets, clock)
     try:
         active = breaker or LogonBreaker(threshold=1, cooldown_s=config.logon_breaker_cooldown_s)

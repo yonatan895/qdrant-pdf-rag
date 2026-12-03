@@ -1,21 +1,8 @@
-"""Model request arguments.
+"""Operator-supplied model request arguments (extra body JSON, effort transport).
 
-The answer model sits behind a platform gateway, and the served model and its
-chat template can change. Nothing here names a model: an operator supplies
-extra chat-request body fields as JSON and chooses how the selected reasoning
-effort travels. One `ModelRequestArgs` value then shapes both the generation
-request (`answer._chat_body`) and the `/tokenize` count
-(`tokenizer.VllmTokenizer`), so the count renders the template the generation
-renders.
-
-`chat_request_body` is the one builder of chat-completion bodies: the
-generation (`answer._chat_body`) and the completion-usage count
-(`tokenizer.CompletionUsageTokenizer`) both call it, so the counted
-body can differ from the sent one only in `max_tokens` and the streaming flags.
-
-Validation is startup-only (`config.Settings`) and fails closed: a setting
-that would override a field the application owns never reaches a request.
-Messages name fields, never supplied values.
+One `ModelRequestArgs` shapes both the generation and the token count, so the count
+renders the template the generation renders. Validation is startup-only and fails
+closed; messages name fields, never values (docs/agent.md, model request arguments).
 """
 
 from __future__ import annotations
@@ -36,9 +23,7 @@ EXTRA_BODY_MAX_CHARS = 4096
 
 # The application builds these; no configuration may replace them.
 PROTECTED_BODY_KEYS = frozenset({"model", "messages", "stream", "stream_options"})
-# Fields with their own setting. An extra-body copy would be a second owner
-# (and an uncapped or over-window `max_tokens`), so it is refused at startup
-# instead of winning or losing silently per request.
+# Fields with their own setting; an extra-body copy would be a silent second owner.
 OWNED_BODY_KEYS: dict[str, str] = {
     "max_tokens": "LLM_RESERVED_OUTPUT_TOKENS and the thinking reserves",
     "max_completion_tokens": "LLM_RESERVED_OUTPUT_TOKENS and the thinking reserves",
@@ -71,14 +56,9 @@ def _finite(value: Any) -> bool:
 
 
 def parse_body_fields(raw: str, *, name: str, allow_owned: bool = False) -> dict[str, Any]:
-    """Parse one JSON object of chat-request body fields.
-
-    Empty text is no fields. Refused: non-objects, duplicate or empty keys,
-    non-finite numbers, an oversized value, protected keys, and (unless
-    ``allow_owned``, the probe's candidates) keys owned by another setting.
-    Nested values pass through untouched; only `chat_template_kwargs` must
-    itself be an object, because the effort and the token count merge into it.
-    """
+    """Parse one JSON object of chat-request body fields ("" is none). Raises ValueError for
+    non-objects, duplicate/empty keys, non-finite numbers, oversize, protected keys, owned
+    keys (unless ``allow_owned``) and a non-object `chat_template_kwargs`."""
     text = raw.strip()
     if not text:
         return {}
@@ -105,8 +85,7 @@ def parse_body_fields(raw: str, *, name: str, allow_owned: bool = False) -> dict
 
 @dataclass(frozen=True)
 class ModelRequestArgs:
-    """How one answer model is addressed: extra body fields plus the effort
-    transport. The default instance adds only a top-level effort field."""
+    """Extra body fields plus the effort transport; the default adds only a top-level effort."""
 
     extra_body: Mapping[str, Any] = field(default_factory=dict)
     effort_transport: EffortTransport = "top_level"
@@ -116,35 +95,27 @@ class ModelRequestArgs:
             raise ValueError("LLM_EFFORT_TRANSPORT must be top_level, chat_template or none")
         kwargs = self.extra_body.get(TEMPLATE_KWARGS_KEY, {})
         if self.effort_transport != "none" and EFFORT_KEY in kwargs:
-            # With a transport selected the application owns the effort; a
-            # fixed template effort is only meaningful when none is sent.
             raise ValueError(
                 f"LLM_EXTRA_BODY {TEMPLATE_KWARGS_KEY}.{EFFORT_KEY} requires LLM_EFFORT_TRANSPORT=none"
             )
 
     def effort_fields(self, effort: str | None) -> dict[str, Any]:
-        """Top-level effort field, or nothing for the other transports and
-        for an omitted effort."""
+        """Top-level effort field, or nothing for other transports or no effort."""
         if effort and self.effort_transport == "top_level":
             return {EFFORT_KEY: effort}
         return {}
 
     def extra_fields(self, effort: str | None) -> dict[str, Any]:
-        """The extra body as sent with a generation: a fresh copy, with the
-        effort merged into `chat_template_kwargs` on that transport."""
+        """A fresh copy of the extra body, effort merged into `chat_template_kwargs` on that
+        transport."""
         fields = json.loads(json.dumps(self.extra_body))
         if effort and self.effort_transport == "chat_template":
             fields[TEMPLATE_KWARGS_KEY] = {**fields.get(TEMPLATE_KWARGS_KEY, {}), EFFORT_KEY: effort}
         return fields
 
     def template_kwargs(self, effort: str | None) -> dict[str, Any]:
-        """Template arguments the generation renders with, for `/tokenize`.
-
-        `top_level`: the server maps the top-level effort into the template
-        and turns thinking on, so the count states both; configured template
-        arguments are what the generation also sends and win on a shared key. `chat_template` and `none`: exactly the
-        generation's own `chat_template_kwargs`.
-        """
+        """Template arguments the generation renders with, for `/tokenize`. On `top_level` the
+        server maps the effort into the template and enables thinking, so the count states both."""
         if self.effort_transport != "top_level":
             return dict(self.extra_fields(effort).get(TEMPLATE_KWARGS_KEY, {}))
         implied: dict[str, Any] = (
@@ -166,13 +137,8 @@ def chat_request_body(
     max_tokens: int | None = None,
     args: ModelRequestArgs = DEFAULT_MODEL_REQUEST_ARGS,
 ) -> dict[str, Any]:
-    """Single builder for chat-completion request bodies: model + messages,
-    optional reasoning_effort/temperature/max_tokens, the configured model
-    request arguments (the effort transport and the extra body fields,
-    validated at startup so they cannot replace a field built here), and the
-    streaming flags (stream + usage ask). Every chat path and the
-    completion-usage count funnel through here so a request-shape change
-    cannot diverge copies."""
+    """The one chat-completion body builder, shared by every chat path and the
+    completion-usage count so a request-shape change cannot diverge copies."""
     body: dict[str, Any] = {"model": model, "messages": serialized}
     body.update(args.effort_fields(reasoning_effort))
     if temperature is not None:

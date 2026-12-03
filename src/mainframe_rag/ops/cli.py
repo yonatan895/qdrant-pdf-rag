@@ -1,29 +1,7 @@
-"""Read-only operations CLI for the deployed agent API.
+"""Read-only operations CLI: an HTTP client of /healthz, /v1/search and /v1/answer only.
 
-A separate HTTP consumer of exactly three routes: ``GET /healthz``,
-``POST /v1/search`` and ``POST /v1/answer``. It never calls the Zowe/MCP
-bridge, exposes no live-state tool, adds no config-disclosure endpoint, reads
-no Qdrant, and never falls back to a local embedder or model. Search never
-calls an LLM; the CLI is only a client of that contract.
-
-Contract summary (owner: docs/agent.md, "Operations CLI"):
-
-* Base URL is explicit (``--base-url`` or ``MAINFRAME_RAG_URL``); URLs with
-  userinfo, query or fragment are refused. TLS verification cannot be turned
-  off: ``--ca-file`` supplies a complete trust bundle, otherwise the HTTP
-  client's default applies (including ``SSL_CERT_FILE``).
-* The optional bearer key comes from ``MAINFRAME_RAG_API_KEY`` or
-  ``--api-key-file`` only (never an argument, so it never reaches shell
-  history), is sent only over https or to a loopback host, and is never
-  printed.
-* Errors carry fixed codes and fixed messages; server/upstream text, request
-  text and exception text are never echoed. No retries; each request has a
-  timeout and a response-size cap.
-* An answer is reported as successful (exit 0) only when the server's
-  ``verification_state`` is ``accepted`` with a non-blank answer. Streamed
-  answers (``--stream``) print nothing unless the terminal ``final`` event
-  arrives: EOF, an ``error`` event, a malformed frame or Ctrl-C never print a
-  completed answer.
+Contract (TLS, key handling, fixed errors, exit codes): docs/agent.md,
+"Operations CLI".
 """
 
 from __future__ import annotations
@@ -69,8 +47,7 @@ MAX_TIMEOUT_S = 600.0
 VERIFICATION_STATES = frozenset(
     {"accepted", "insufficient_evidence", "unverified_draft", "generation_incomplete"}
 )
-# Server error codes (docs/agent.md section 2) that may be echoed verbatim.
-# Anything else is dropped: the CLI's own fixed code carries the outcome.
+# Server error codes that may be echoed verbatim; any other is dropped.
 KNOWN_SERVER_CODES = frozenset(
     {
         "upstream_error",
@@ -352,9 +329,7 @@ class _Session:
 
 
 def _frames(chunks: Iterator[bytes]) -> Iterator[tuple[str, dict[str, Any]]]:
-    """Parse SSE frames from byte chunks (event/data/comment lines, blank-line
-    terminated). A trailing unterminated frame is discarded: EOF mid-frame is
-    a truncated stream, never a frame."""
+    """Parse SSE frames; a trailing unterminated frame is a truncated stream and is discarded."""
     buffer = b""
     event = "message"
     data: list[str] = []
@@ -470,8 +445,7 @@ def validate_search(raw: Any) -> dict[str, Any]:
 
 
 def validate_answer(raw: Any, *, final: bool) -> dict[str, Any]:
-    """Shared by the JSON response and the SSE ``final`` event; ``final`` adds
-    the stream-only fields (finish_reason, query_kind, hits, ttft_ms, usage)."""
+    """Validate an answer body or SSE ``final`` event (``final`` adds the stream-only fields)."""
     if not isinstance(raw, dict):
         raise CliError("malformed_response")
     inferred_indices = raw.get("inferred_indices")

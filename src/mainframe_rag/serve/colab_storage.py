@@ -1,10 +1,8 @@
 """Read-only proof of the retained Kind Qdrant producer used by Colab tooling.
 
-This supports the existing chart launch and local-path filesystem volumes. It
-does not qualify production block storage. Injected reads must be bounded; live
-config reads must never log raw content (local.yaml contains credentials).
-The caller pins the returned pod for forwarding, rechecks its UID/container ID,
-and treats replacement or forward loss as refusal, never a new pod selection.
+Does not qualify production block storage. Never log raw config (local.yaml
+holds credentials). The caller treats pod replacement or forward loss as
+refusal, never a new pod selection.
 """
 from __future__ import annotations
 
@@ -45,12 +43,10 @@ def _config(text: str) -> Object:
 
 
 def _effective_config(pod: Object, container: Object, read_file: ConfigReader) -> None:
-    """Inspect live files, including the image base config, in chart load order.
+    """Inspect live files in chart load order.
 
-    ConfigMap/Secret API bytes are insufficient: these chart mounts use subPath
-    and retain their original inode after the API object changes. Accept only
-    the chart's exact initializer statements, never an arbitrary shell program.
-    """
+    API bytes are insufficient: subPath mounts keep their original inode after
+    the object changes. Accepts only the chart's exact initializer statements."""
     if (container.get("command") != ["/bin/bash", "-c"]
             or container.get("args") != ["./config/initialize.sh"]
             or container.get("workingDir", "/qdrant") != "/qdrant"
@@ -124,14 +120,8 @@ def prove_qdrant_storage(
 ) -> Object:
     """Return exact producer identities or refuse unproven/unsupported storage.
 
-    Reads do not execute source or shell: the adapter reads fixed config paths
-    from the exact pod/container. Only currently ready selected pods participate;
-    all must prove storage before deterministic selection of the forwarded pod.
-    The known image/entrypoint is trusted. Read-only root/config mounts preserve
-    its startup files, but administrator mutation can invalidate the observation.
-    This is not a lease: the caller must recheck after forwarding and monitor the
-    owned forward throughout the workload.
-    """
+    Every ready selected pod must prove storage. Not a lease: the caller must
+    recheck after forwarding and monitor the forward throughout the workload."""
     try:
         metadata = service["metadata"]
         namespace, service_name = metadata["namespace"], metadata["name"]
