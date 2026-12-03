@@ -81,8 +81,8 @@ def _budget(hits: list[SearchHit], query: str, settings: Settings) -> int:
 
 
 def test_budget_break_drops_later_hits_even_when_a_small_one_would_fit():
-    """The planner stops at rank 2: reported as a budget cut that fit the leftover budget (the
-    skip-and-continue signal)."""
+    """The planner stops at rank 2; the small rank 3 is reported as a budget cut that fit the
+    leftover budget (the skip-and-continue signal)."""
     settings = _settings(prompt_max_chunk_chars=10000)
     query = "Describe the synthetic messages."
     small = [_entry_text("ABC100I", 20)]

@@ -1675,8 +1675,9 @@ def test_openwebui_without_an_admin_key_says_the_pipe_is_not_installed(tree):
     assert "exec" not in _helm_log(tree).split()
 
 
-# Every file of ConfigMap rag-openwebui-pipe. The kubelet swaps the projection at once, so one
-# wait over all files covers a prompts.json-only release that a Pipe-only wait would miss.
+# Every file of ConfigMap rag-openwebui-pipe the deploy installs from. The kubelet swaps the
+# projection at once, so one wait over all of them covers a prompts.json-only release that a
+# Pipe-only wait would miss.
 MOUNTED_FILES = ("docs_pipe.py", "provision_pipe.py", "prompts.json", "provision_prompts.py")
 
 

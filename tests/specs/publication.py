@@ -19,8 +19,8 @@ Publisher `P<i>` (`run_ingest._run_publish` -> `_run_publish_locked`):
   finish        `commit_retired_inventory`, `clear_publish_state`, unlock
   recertify     `_certify_live`, `clear_publish_state`, unlock
 Operator `D` (`ingest.generations` CLI):
-  dispose       `disposal.dispose_data`: S0 (`require_bound_inventory`, `_publish_lock`,
-                `read_registry`, `assess`, `keep_guard`, `E_RETIRING_PENDING`, resume gate),
+  dispose       `disposal.dispose_data`: `require_bound_inventory`, `_publish_lock`, S0
+                (`read_registry`, `assess`, `keep_guard`, `E_RETIRING_PENDING`, resume gate),
                 S1..S5 `step_tombstone` (serving-alias re-read, then the write)..`step_retired`,
                 `_record_retired_once`;
                 `delete_safe` before each delete; `--recovery-ref` always required
@@ -33,7 +33,7 @@ Reader `R` (`agent.evidence` `_pinned_build` -> `_refuse_tombstoned`): aliases,
 Environment: operator snapshots of control (and, for trace conformance, data)
 collections, a hand re-point of the serving alias, a lookup fault.
 
-Not modelled
+Abstractions (simplified or not modelled)
 - more than one node: "a snapshot is listed" is one flag per collection;
 - intermediate states of the staging metadata transfer, the build, catalog+receipt;
 - the tombstone a staging clone inherits; ADR-0016's snapshot restore and

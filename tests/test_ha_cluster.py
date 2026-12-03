@@ -475,8 +475,9 @@ def _wait_points_agree(
 def test_partition_minority_writes_unacknowledged_and_majority_durable(
     cluster: QdrantCluster, seeded_pair: SeededPair
 ):
-    # A timed-out minority write may still commit after re-election, so minority points end all
-    # absent or all exact; retries must reuse identical IDs and content. Timing is never asserted.
+    # A timed-out minority write may still commit after re-election, so minority points must end
+    # the same on every peer, each present one exact; retries must reuse identical IDs and content.
+    # Timing is never asserted.
     isolated = f"{cluster.prefix}-3"
     majority_writer, majority_reader = cluster.urls[0], cluster.urls[1]
     minority_url = cluster.urls[2]

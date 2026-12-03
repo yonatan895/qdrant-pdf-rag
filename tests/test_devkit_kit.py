@@ -1264,8 +1264,8 @@ def test_hardened_opencode_config_carries_the_required_settings_and_no_secret():
     assert config["permission"]["bash"] == shell
     rules = list(shell.items())
     assert rules[0] == ("*", "ask")  # last match wins: anything unlisted asks, and a headless run rejects it
-    # Tests run only through the time-limited wrapper: bare pytest and test-running tasks fall
-    # to "*": ask, which a headless worker cannot answer.
+    # Tests run only through the time-limited wrapper: bare pytest is denied, and test-running tasks
+    # fall to "*": ask, which a headless worker cannot answer.
     assert shell["mfr-test *"] == "allow" and shell["mfr-test"] == "allow"
     tasks = {rule.removeprefix("sh scripts/tools/run-task.sh ") for rule, action in shell.items()
              if rule.startswith("sh scripts/tools/run-task.sh ") and action == "allow"}

@@ -34,7 +34,7 @@ VERIFIER_LIST = (
     '.github/workflows/agent-context.yml', '.github/workflows/agent-probes.yml', '.github/workflows/ci.yml',
     '.github/workflows/e2e.yml', '.github/workflows/ha.yml', '.github/workflows/load.yml',
 )
-# The gap's own gates (ADR-0009 section 6): signers, this generator (hygiene is only as
+# The gap's own gates (ADR-0009 section 6), including signers, this generator (hygiene is only as
 # strong as its check) and every code-owner file GitLab reads first.
 GAP_GATES = (
     '.gitlab-ci.yml',
@@ -145,7 +145,8 @@ def validate_owners(group: str, approvers: Sequence[str]) -> None:
 
 
 def group_owned(root: Path) -> tuple[str, ...]:
-    """Each tracked top-level entry except gap/, as `name/` or `name`, plus `.gitlab/`.
+    """Each tracked top-level entry except gap/, as `name/` or `name`, plus `.gitlab/`: the GitLab
+    17.0 floor has no `!` exclusion (ADR-0009 section 6).
 
     Refuses a tracked compiled Python file anywhere, gap/ included (COMPILED).
     """

@@ -4,7 +4,7 @@
 
 ARGS_JSON: question, tag (64 hex), markers, secret ("file" | "wrong" | "none"), secret_file.
 Streams one POST /v1/chat in the docs Pipe's shape and prints one ZOS_CHAT line of facts and
-counts: never the answer text or a secret value.
+counts: never a secret value, and of the answer only a first line that is a z/OS line.
 """
 import json
 import secrets

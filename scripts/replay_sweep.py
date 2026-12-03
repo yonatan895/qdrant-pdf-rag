@@ -3,7 +3,7 @@
 
 Offline side of ``scripts/capture_pool.py``: replays the production ranking chain over recorded pools
 and scores doc-level recall/MRR per candidate config. Hermetic: no GPU, no network. Pools carry no
-headings or text, so section-level scoring needs ``--headings-from`` (a local collection; the join
+headings or text, so ``expected_heading`` scoring needs ``--headings-from`` (a local collection; the join
 fails closed on any id or doc/page mismatch). A gain found here is a candidate, never a verdict.
 """
 
@@ -116,8 +116,9 @@ def unsupported_reason(records: list[dict], config: SweepConfig) -> str | None:
 def replay_record(
     record: dict[str, Any], config: SweepConfig, settings, headings: dict[str, str] | None = None
 ) -> list:
-    """Run the production ranking chain over one recorded pool, trimmed to the production prefetch depth
-    so a deep capture cannot simulate a deeper fetch; CE-less recordings stay RRF-only like production."""
+    """Run the production ranking chain over one recorded pool, trimmed to the config's prefetch depth
+    (production's by default) so a deep capture cannot simulate a deeper fetch; CE-less recordings
+    stay RRF-only like production."""
     from mainframe_rag.retrieve.query import (
         SPLIT_MERGE_DIAGNOSTIC,
         _type_boosts,
