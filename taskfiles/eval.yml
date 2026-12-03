@@ -1,18 +1,17 @@
-# Evaluation tasks — issue #402 increment B2.
+# Evaluation tasks.
 #
 # Dispatch only: every script keeps its own validation, dataset, baseline and
-# exit semantics. Mode/venue scoping mirrors Make's target-scoped exports and
-# is NEVER global: EMBED_MODE (default hash) and VENUE (default dev) are
-# bridged per task via TASK_EMBED_MODE/TASK_VENUE and bound at the command
-# boundary (`EMBED_MODE="$TASK_EMBED_MODE" VENUE="$TASK_VENUE"`) so ambient
-# caller environment variables cannot silently override CLI inputs (and
-# `holdout` unconditionally binds `VENUE=rc`). Air-gap and unrelated tasks
-# cannot inherit a hash default. the retired `make VAR=x task` (env form) and `task VAR=x`
-# (CLI form) converge; CLI wins on conflict; an explicit empty value is
-# preserved for `?=`-style inputs and fails in the script, while `$(or)`-style
-# inputs fall back to their default via shell `:-` exactly like Make.
-# L1/L3 harnesses delegate input defaults to Python; other families retain
-# their existing YAML baseline selectors during the #508 migration.
+# exit semantics. Mode/venue scoping is per task, NEVER global: EMBED_MODE
+# (default hash) and VENUE (default dev) are bridged via
+# TASK_EMBED_MODE/TASK_VENUE and bound at the command boundary
+# (`EMBED_MODE="$TASK_EMBED_MODE" VENUE="$TASK_VENUE"`), so ambient environment
+# variables cannot override CLI inputs (`holdout` always binds `VENUE=rc`) and
+# air-gap and unrelated tasks cannot inherit a hash default. CLI wins over the
+# environment; an explicit empty value is preserved for `?=`-style inputs and
+# fails in the script, while `$(or)`-style inputs fall back to their default
+# via shell `:-` (docs/task-runner.md#inputs).
+# L1/L3 harnesses delegate input defaults to Python; other families keep
+# their YAML baseline selectors.
 # Evaluations always run on request: no freshness caching.
 # Included with `dir: .` from the root Taskfile: always runs at repo root.
 version: '3'
