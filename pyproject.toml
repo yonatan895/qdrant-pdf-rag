@@ -128,6 +128,7 @@ module = [
     "mainframe_rag.eval.statistics",
     "mainframe_rag.feedback",
     "mainframe_rag.feedback.client",
+    "mainframe_rag.feedback.rating",
     "mainframe_rag.feedback.service",
     "mainframe_rag.feedback.store",
     "mainframe_rag.gateways",

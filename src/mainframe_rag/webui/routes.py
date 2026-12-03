@@ -17,22 +17,22 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, Form, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.templating import Jinja2Templates
 from opentelemetry.trace import SpanKind
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import ConfigDict, Field, ValidationError
 
 from mainframe_rag.agent.request_text import BoundedRequestText
 from mainframe_rag.agent.sse import error_payload, format_sse_event, output_final_payload
 from mainframe_rag.config import ReasoningEffort
-from mainframe_rag.feedback.store import (
-    COMMENT_MAX_CHARS,
-    RATINGS,
-    REASONS,
-    REQUEST_ID_PATTERN,
-    RatingValue,
-    Reasons,
+from mainframe_rag.feedback.rating import (
+    FEEDBACK_DISABLED_TEXT,
+    FEEDBACK_OUTCOMES,
+    UiFeedbackRequest,
+    rate,
+    rating_response,
 )
+from mainframe_rag.feedback.store import RATINGS, REASONS
 from mainframe_rag.ingest.chunk import detect_code_region
 from mainframe_rag.logs import error_type
 from mainframe_rag.ports import ChatMessage
@@ -89,29 +89,6 @@ def _require_ui() -> None:
 
 
 router = APIRouter(prefix="/ui", tags=["ui"], dependencies=[Depends(_require_ui)])
-
-
-class UiFeedbackRequest(BaseModel):
-    """Console rating of one recorded answer (issue #780). The answer itself
-    is never sent: the store attaches the rating to its own record."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    request_id: str = Field(pattern=f"^{REQUEST_ID_PATTERN}$")
-    rating: RatingValue
-    reasons: Reasons = Field(default_factory=list)
-    comment: str = Field(default="", max_length=COMMENT_MAX_CHARS)
-
-
-_FEEDBACK_DISABLED_TEXT = "feedback is not enabled on this deployment"
-# (status, code, message) per RateOutcome; "unknown" covers a record still queued
-# and one dropped or purged, so its text promises neither.
-_FEEDBACK_OUTCOMES: dict[str, tuple[int, str | None, str]] = {
-    "ok": (201, None, "Rated: {rating}"),
-    "unknown": (404, "unknown_answer", "this answer is not recorded, or not yet; it cannot be rated now"),
-    "invalid": (422, "invalid_request", "the rating is invalid"),
-    "unavailable": (503, "feedback_unavailable", "feedback is temporarily unavailable"),
-}
 
 
 class UiChatRequest(BoundedRequestText):
@@ -734,19 +711,6 @@ async def ui_feedback(request: Request, req: UiFeedbackRequest) -> Response:
     return _secure(await rating_response(_feedback_client(), req))
 
 
-async def rating_response(client: Any, req: UiFeedbackRequest) -> JSONResponse:
-    """The JSON rating outcome shared by /ui/feedback and the UI-agnostic
-    /v1/feedback: forward to the feedback store, answer with one fixed
-    status, code and message per outcome. No rater identity in either."""
-    if client is None:
-        return JSONResponse(status_code=404, content={
-            "code": "feedback_disabled", "message": _FEEDBACK_DISABLED_TEXT})
-    status, code, message = await _rate(client, req)
-    if code is None:
-        return JSONResponse(status_code=status, content={"status": "recorded"})
-    return JSONResponse(status_code=status, content={"code": code, "message": message})
-
-
 @router.post("/feedback/form", response_class=HTMLResponse)
 async def ui_feedback_form(request: Request) -> Response:
     """Fallback console rating (#780): the same validation, store call and
@@ -757,7 +721,7 @@ async def ui_feedback_form(request: Request) -> Response:
     gets a full page with the real status."""
     client = _feedback_client()
     if client is None:
-        return _feedback_result(request, _FEEDBACK_DISABLED_TEXT, 404)
+        return _feedback_result(request, FEEDBACK_DISABLED_TEXT, 404)
     form = await request.form()
     try:
         req = UiFeedbackRequest.model_validate({
@@ -766,19 +730,10 @@ async def ui_feedback_form(request: Request) -> Response:
             "comment": str(form.get("comment", "")),
         })
     except ValidationError:
-        status, _code, message = _FEEDBACK_OUTCOMES["invalid"]
+        status, _code, message = FEEDBACK_OUTCOMES["invalid"]
         return _feedback_result(request, message, status)
-    status, _code, message = await _rate(client, req)
+    status, _code, message = await rate(client, req)
     return _feedback_result(request, message, status)
-
-
-async def _rate(client: Any, req: UiFeedbackRequest) -> tuple[int, str | None, str]:
-    from mainframe_rag.feedback.store import Rating
-
-    outcome = await client.rate(Rating(request_id=req.request_id, rating=req.rating,
-                                       reasons=list(req.reasons), comment=req.comment))
-    status, code, message = _FEEDBACK_OUTCOMES[outcome]
-    return status, code, message.format(rating=req.rating) if outcome == "ok" else message
 
 
 def _feedback_result(request: Request, text: str, status: int) -> Response:
