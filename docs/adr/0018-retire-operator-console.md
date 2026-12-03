@@ -32,10 +32,10 @@ their other content.
 
 | Area | Removed whole | Mixed files that lose console lines |
 | --- | --- | --- |
-| Agent source | `src/mainframe_rag/webui/` (17 files: routes, 2 templates, JS, 2 CSS, vendored htmx, 6 IBM Plex fonts, 2 licence texts, checksums; about 3,700 text lines) | 5: the router mount and console metric guard in `agent/app.py`, `Settings.ui_enabled`, the `console` endpoint in `agent/metrics.py`, comments in `answer_core.py` and `eval/chat.py` |
+| Agent source | `src/mainframe_rag/webui/` (17 files: routes, 2 templates, JS, 2 CSS, vendored htmx, 6 IBM Plex fonts, 2 licence texts, checksums; about 3,700 text lines) | 5: the router mount and console metric guard in `agent/app.py`, `Settings.ui_enabled`, the `console` endpoint in `agent/metrics.py`, comments in `answer_core.py` and `feedback/store.py` |
 | Tests | `tests/test_webui.py`, `tests/console_browser_contracts.py`, `tests/helpers_console_browser.py` (3,044 lines) | about 50, mostly Route, sidecar and `UI_ENABLED` cases in the airgap, chart, map-values, metrics, tracing and feedback suites, plus their entries in `tests/unit-durations.json` and `tests/fixtures/extension-surface.json` |
 | Chart | `templates/route.yaml`, `templates/serviceaccount.yaml` | 7: the `oauth-proxy` sidecar, its volumes and ServiceAccount use in `agent-deployment.yaml`; port 8443 and the serving-certificate annotation in `agent-service.yaml`; the 8443 rules in `networkpolicy.yaml`; `ui.enabled`, `route.enabled` and `images.oauthProxy` in `values.yaml` and `values.schema.json`; the Route guard for z/OS reads in `_helpers.tpl` |
-| Operator layer | none | 15 files under `scripts/airgap/`: the `AGENT_ROUTE` and `UI_ENABLED` keys, the OAuth pin and cookie-Secret checks, the sidecar member in pack, load, pod-image and release checks, the "enabled" Route classification |
+| Operator layer | none | 15 files under `scripts/airgap/`: the `AGENT_ROUTE` and `UI_ENABLED` keys, the OAuth pin and cookie-Secret checks, the sidecar member in pack, load and pod-image checks, the "enabled" Route classification; also the sidecar member in `scripts/gap/release.py` and `scripts/extension_surface.py` with its fixture |
 | Other scripts | `scripts/record_demo.py` (drives `/ui`) | 6 probes that use `/ui` as a liveness signal (see "Decisions inside the removal") |
 | CI | `.github/workflows/browser.yml` | the OAuth image packaging in `e2e.yml`; `UI_ENABLED` and `AGENT_ROUTE` inputs in `taskfiles/` (Verifier-owned) |
 | Dependencies and images | the `ose-oauth-proxy` pin in `images.txt` and its licence inventory row | `jinja2` and `python-multipart` in `pyproject.toml` and both locks (no other importer in `src/`) |
@@ -64,8 +64,9 @@ their other content.
   pin. It is Open WebUI's allow-list proxy, not a console part.
 - **The agent NetworkPolicy and the unauthenticated ClusterIP port 8080.**
   Unchanged.
-- **Rule modules.** `ingest/chunk.py` and the acronym table mention console
-  output in comments. They are not edited: their bytes are the rules version.
+- **The `console` code-region kind in `ingest/chunk.py`.** It names
+  monospaced console output in manuals and is unrelated to the operator
+  console. `detect_code_region` and that vocabulary are not touched.
 - **The oauth-proxy reference-docs set.** It is corpus content, not a
   console part.
 
@@ -97,6 +98,30 @@ Each of these is a choice, not a deletion.
    `localStorage`. It is not migrated. Open WebUI chats are separate and
    unaffected.
 
+## Rules carried forward from ADR-0004
+
+ADR-0004 also recorded rules that do not depend on the console. Superseding
+it does not drop them. This ADR owns them until an owner doc restates them.
+
+- `/v1/answer`, `/v1/chat` and `/v1/chat/completions` share one answer core
+  and dispatch only to the designated reasoning model (owner:
+  `docs/agent.md`; root rule in AGENTS.md).
+- The agent pod is stateless: no database, no persistent volume, no sticky
+  sessions. The feedback service (ADR-0005) and Open WebUI (ADR-0007) keep
+  their own stores in their own pods.
+- No Node.js runtime or bundler in production images, and no Streamlit or
+  other secondary UI process beside the agent.
+- No remote assets: nothing this repository serves loads a CDN, font or
+  script from outside the cluster.
+- The agent implements no login of its own. Its port 8080 stays
+  unauthenticated, ClusterIP-only and limited by the agent NetworkPolicy;
+  Open WebUI authenticates users through OIDC (ADR-0007 R3).
+
+What lapses with the console: the `/ui` mounting and `UI_ENABLED` rules, the
+no-JavaScript path, the `localStorage` session schema, the oauth-proxy
+sidecar and Route rules, the vendored htmx and font rules and the console
+CSP.
+
 ## Site impact and upgrade
 
 The repository does not record whether a site runs with `AGENT_ROUTE=true`.
@@ -117,7 +142,16 @@ Nothing in this table leaves a public path: the Route is gone before the
 release changes, and any other Route to the agent or Qdrant is still refused.
 Release notes and the upgrade runbook state the two operator actions (remove
 the keys, delete the cookie Secret) before the first release without the
-console.
+console. Removal steps 3 and 4 below ship in the same release, so a site is
+refused for both keys once, not in two successive upgrades.
+
+This contract lives in `validate.sh` and `deploy.sh`. If
+[ADR-0016](0016-argo-cd-pinned-to-signed-release.md) (proposed) is accepted,
+its sync runs with prune off and removes nothing a release drops. The Route
+deletion and both refusals then belong to its bastion pre-sync step, and the
+dropped ServiceAccount and the `rag-agent-tls` Secret to its post-sync
+listing. Its ignore rule for the `rag-agent` Route host is retired with the
+Route.
 
 ## High availability
 
@@ -136,9 +170,8 @@ this ADR **there is no UI fallback.**
 
 ## Amendments on acceptance
 
-- **ADR-0004:** status becomes "superseded by ADR-0018". Its air-gap asset
-  rules and its "no application-level authentication" non-goal lapse with the
-  console; ADR-0007 owns Open WebUI's own rules.
+- **ADR-0004:** status becomes "superseded by ADR-0018". "Rules carried
+  forward from ADR-0004" above lists what stays in force and what lapses.
 - **ADR-0008:** item 5 and the sentences "The fallback is the console or
   `openwebui.enabled=false`" and "a single point of failure with the console
   as the HA path" are replaced by the "High availability" section above.
@@ -158,12 +191,11 @@ this ADR **there is no UI fallback.**
 ## Root-rule change (AGENTS.md)
 
 Two hard-boundary sentences name the console. Neither change weakens a
-boundary, and both stay word-neutral.
+boundary and neither adds words (11 words stay 11; 6 become 5).
 
 - "The optional console Route requires OAuth and its documented pin/Secret
-  checks." becomes "The only Route is Open WebUI's, under its documented
-  pin/Secret checks; none reaches the agent." It lands with the Route
-  removal.
+  checks." becomes "No Route reaches the agent; Open WebUI's keeps its
+  pin/Secret checks." It lands with the Route removal.
 - "answers/chat/console use the designated reasoning model" becomes
   "answers/chat use the designated reasoning model". It lands with the
   console removal.
@@ -210,8 +242,9 @@ steps 2 to 4 are proposed to the Verifier, not made by the removal PRs.
 - No browser lane; console behaviours such as the no-JavaScript path and the
   strict console CSP are no longer product behaviours.
 - An Open WebUI outage is a UI outage until its own HA decision.
-- Every site acts once on upgrade (two keys, one Secret). A site that skips
-  the step is refused before any change.
+- Every site acts once on upgrade (two keys, one Secret), provided removal
+  steps 3 and 4 ship in one release. A site that skips the step is refused
+  before any change.
 - Verification of the removal steps follows the packaging/deploy,
   HTTP/lifecycle and release rows of
   [live-stack](../live-stack.md#verification-minimums).
