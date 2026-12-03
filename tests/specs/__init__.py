@@ -8,14 +8,14 @@ reachable state a goal stays reachable through ordinary steps"), each with a
 shortest counterexample trace. Witness predicates guard against a vacuous
 model. Specs run in the ordinary unit shards.
 
-Map: `publication.py` models the publication lifecycle (publish, seal,
-swap, sidecar, data and snapshot disposal, the exact reader) with 22 named
-properties (14 invariants, 5 step invariants, 3 recoverability goals) plus
-deadlock; `tests/test_specs_publication.py` checks it. `doc_completion.py`
-models one walked document's points, completion marker and ledger record
-across runs, crashes, faults and edits, with the ledger status vocabulary
-its consumers read (5 properties: 2 invariants, 2 step invariants, 1
-recoverability goal); `tests/test_specs_doc_completion.py` checks it.
+Map (`tests/test_specs_<model>.py` checks each model):
+- `publication.py`: the publication lifecycle (publish, seal, swap, sidecar,
+  data and snapshot disposal, the exact reader), 22 properties plus deadlock;
+- `doc_completion.py`: one walked document's points, completion marker and
+  ledger record across runs, crashes, faults and edits, with the status
+  vocabulary its consumers read, 5 properties;
+- `gap_import.py`: the gap release import and its patch ledger across
+  crashes, reruns and operator actions, 9 properties.
 
 Trace conformance: `conformance.py` records the real publish and dispose code
 (a test-side recorder around the storage client's writes, the sidecar and the
@@ -35,8 +35,8 @@ Rules:
   what the model cannot express.
 - A Broken flag re-introduces one real defect, escaped to main or found in
   review, cited with its fix (`publication.BROKEN`), and must be caught by
-  exactly the property named for it, plus any declared consequence: a
-  recoverability goal broken only through a later guard the entry names.
+  exactly the property named for it, plus any consequence it declares: a
+  goal broken through a later guard, or another property the same step breaks.
   Never invent one. A guard mutation that is no past defect is a
   sensitivity probe in the test file, not a flag.
 - A violation the model finds on main is pinned as `Config.expected` with its
