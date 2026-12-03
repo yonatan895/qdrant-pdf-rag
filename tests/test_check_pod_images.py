@@ -212,19 +212,6 @@ def test_openwebui_proxy_role_is_bound_to_its_own_container_of_the_same_deployme
     assert mod.check(document, expected, "ns", "qdrant") != []
 
 
-def test_oauth_proxy_requires_its_own_container_status():
-    document = rollout("Deployment", name="rag-agent", container="agent")
-    oauth_repo = "reg.internal/openshift4/ose-oauth-proxy"
-    oauth = {"name": "oauth-proxy", "image": f"{oauth_repo}:v4.14"}
-    document["items"][0]["spec"]["template"]["spec"]["containers"].append(oauth)
-    pod = document["items"][-1]
-    pod["spec"]["containers"].append(oauth)
-    expected = {"agent": (REPO_Q, DIGEST), "oauth_proxy": (oauth_repo, OTHER)}
-    assert "oauth-proxy runs an unknown digest" in " ".join(mod.check(document, expected, "ns", "qdrant"))
-    pod["status"]["containerStatuses"].append({"name": "oauth-proxy", "imageID": f"{oauth_repo}@{OTHER}"})
-    assert mod.check(document, expected, "ns", "qdrant") == []
-
-
 @pytest.mark.parametrize(("role", "kind", "name", "container", "other_role"), [
     ("openobserve", "Deployment", "openobserve", "openobserve", None),
     ("openwebui", "Deployment", "rag-openwebui", "openwebui", None),

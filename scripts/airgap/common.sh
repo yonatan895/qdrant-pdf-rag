@@ -9,9 +9,9 @@ cd "$REPO_ROOT"
 
 # Explicit (non-empty) environment beats the env file: snapshot operator keys,
 # source the file, restore. Empty counts as unset, matching ${VAR:-default}.
-OPERATOR_ENV_KEYS="AGENT_CPU_LIMIT AGENT_CPU_REQUEST AGENT_MEMORY_LIMIT AGENT_MEMORY_REQUEST AGENT_NETWORK_POLICY AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES AGENT_ROUTE AIRGAP_APP_REGISTRY AIRGAP_BUNDLE_DIR AIRGAP_DRYRUN AIRGAP_ENV AIRGAP_TASK_ARCHIVE AIRGAP_WORKSPACE ANSWER_CODING_MODE_ENABLED ANSWER_EXPAND_ENABLED ANSWER_HIT_LIMIT ANSWER_SELECT_ENABLED ANSWER_SPL_MODE_ENABLED CHAT_CONDENSE_ENABLED CHAT_FOLLOWUP_ANCHOR_ENABLED CHAT_IMAGES_ENABLED CHAT_IMAGE_MAX_BYTES CHAT_IMAGE_MAX_COUNT CHAT_IMAGE_MAX_PIXELS CHAT_MAX_PRIOR_TURN_CHARS CHAT_MAX_TURNS CONTEXTUAL_EMBED_ENABLED CONTEXT_LLM_BASE_URL CONTEXT_LLM_MODEL CORPUS_PVC DENSE_DIM EMBED_BASE_URL EMBED_MAX_INPUT_CHARS EMBED_MODE EMBED_MODEL EMBED_MODEL_REVISION EMBED_REQUEST_MAX_CHARS EMBED_REQUEST_MAX_INPUTS EMBED_TIMEOUT_S FEEDBACK_ENABLED FEEDBACK_RETENTION_DAYS FEEDBACK_SECRET FEEDBACK_STORAGE_SIZE GATEWAY_API_KEY_SECRET GATEWAY_API_KEY_SECRET_KEY GATEWAY_BASE_URL GATEWAY_CA_CONFIGMAP GATEWAY_PROBE_MAX_TOKENS GHCR_OWNER IMAGE_SHA INGEST_ALIAS_PUBLISH INGEST_AUTHORIZE_FROM_CATALOG INGEST_CPU_LIMIT INGEST_CPU_REQUEST INGEST_EXTRA_PATCH INGEST_MEMORY_LIMIT INGEST_MEMORY_REQUEST INGEST_REINGEST INGEST_RETIRE_DOCS INGEST_TIMEOUT INGEST_WORKERS INGEST_WORK_SIZE INSECURE_REGISTRY INTERNAL_REGISTRY KC LLM_BASE_URL LLM_EFFORT_TRANSPORT LLM_EXTRA_BODY LLM_IMAGE_TOKEN_RESERVE LLM_MAX_MODEL_LEN LLM_MODEL_REASONING LLM_REASONING_EFFORTS LLM_REASONING_EFFORT_COMPLEX LLM_REASONING_EFFORT_SIMPLE LLM_RESERVED_OUTPUT_TOKENS LLM_STREAM LLM_THINKING_RESERVE_TOKENS_COMPLEX LLM_THINKING_RESERVE_TOKENS_SIMPLE LLM_TOKEN_COUNT_SOURCE METRICS_ENABLED NAMESPACE OPENOBSERVE_RUN_AS_ID OPENWEBUI_ENABLED OPENWEBUI_HOST OPENWEBUI_IDP_CA_FILE OPENWEBUI_IDP_EGRESS_CIDRS OPENWEBUI_IDP_EGRESS_PORT OPENWEBUI_OIDC_ADMIN_ROLES OPENWEBUI_OIDC_ALLOWED_ROLES OPENWEBUI_OIDC_CLIENT_ID OPENWEBUI_OIDC_EMAIL_CLAIM OPENWEBUI_OIDC_GROUP_CLAIM OPENWEBUI_OIDC_PROVIDER_URL OPENWEBUI_OIDC_ROLES_CLAIM OPENWEBUI_OIDC_SCOPES OPENWEBUI_OIDC_USERNAME_CLAIM OPENWEBUI_RATINGS_ENABLED OPENWEBUI_RETENTION_DAYS OPENWEBUI_SECRET OPENWEBUI_STORAGE_SIZE OTEL_DEPLOYMENT_ENVIRONMENT OTEL_EXPORTER_OTLP_ENDPOINT OTEL_SERVICE_NAME PULL_SECRET QDRANT_CPU_LIMIT QDRANT_CPU_REQUEST QDRANT_DATA_SIZE QDRANT_EXTRA_VALUES QDRANT_IMAGE QDRANT_INGEST_TIMEOUT_S QDRANT_MEMORY_LIMIT QDRANT_MEMORY_REQUEST QDRANT_PEER_URLS QDRANT_RELEASE QDRANT_REPLICATION_FACTOR QDRANT_SHARD_NUMBER QDRANT_SNAPSHOT_SIZE QDRANT_STORAGE_SIZE QDRANT_TAG QDRANT_WRITE_CONSISTENCY_FACTOR QUERY REQUEST_BODY_BUDGET_BYTES REQUEST_DEADLINE_S REQUEST_MAX_BODY_BYTES REQUEST_MAX_CONCURRENT REQUEST_QUEUE_MAX REQUEST_QUEUE_WAIT_S RERANK_BASE_URL RERANK_ENABLED RERANK_ENDPOINT_ORDER RERANK_MODEL RETRIEVE_MAX_CHUNKS_PER_DOC SERVICEMONITOR_ENABLED SKOPEO_ARGS SNAPSHOT_STORAGE_CLASS SNEAKERNET_GAP_TRUSTED_PUB SNEAKERNET_KEY_TRUSTED SNEAKERNET_SIGNING_KEY SNEAKERNET_TRUSTED_PUB SPLUNK_EGRESS_CIDRS SPLUNK_EGRESS_PORT SPLUNK_GATEWAY_AUTH_MODE SPLUNK_GATEWAY_CA_FILE SPLUNK_GATEWAY_CONFIG_FILE SPLUNK_GATEWAY_CPU_LIMIT SPLUNK_GATEWAY_CPU_REQUEST SPLUNK_GATEWAY_ENABLED SPLUNK_GATEWAY_IDP_EGRESS_CIDRS SPLUNK_GATEWAY_IDP_EGRESS_PORT SPLUNK_GATEWAY_MEMORY_LIMIT SPLUNK_GATEWAY_MEMORY_REQUEST SPLUNK_GATEWAY_SECRET STORAGE_CLASS TEAM_MODEL_EGRESS_CIDRS TEAM_MODEL_EGRESS_PORT TEAM_TOOLS_GROUP_ID TRACE_QUERY_PASSWORD TRACE_QUERY_URL TRACE_QUERY_USER TRACE_TIMEOUT UI_ENABLED ZOS_BRIDGE_CPU_LIMIT ZOS_BRIDGE_CPU_REQUEST ZOS_BRIDGE_MEMORY_LIMIT ZOS_BRIDGE_MEMORY_REQUEST ZOS_BRIDGE_TOKEN_SECRET ZOS_FTP_CA_FILE ZOS_FTP_ENCODING ZOS_FTP_HOST ZOS_FTP_HOST_IP ZOS_FTP_PASSIVE_PORTS ZOS_FTP_PLAIN_ACCEPTED ZOS_FTP_PORT ZOS_FTP_TRANSPORT_MODE ZOS_READ_APPROVED_ROLES ZOS_READ_AUDIT_SECRET ZOS_READ_AUDIT_SECRET_KEY ZOS_READ_DATASET_ALLOWLIST ZOS_READ_DRY_RUN ZOS_READ_ENABLED ZOS_READ_ENABLED_TOOLS ZOS_READ_JES_JOBNAME_PREFIXES ZOS_READ_JES_OWNER_PREFIXES ZOS_READ_PIPE_SECRET ZOS_READ_SECRET"
+OPERATOR_ENV_KEYS="AGENT_CPU_LIMIT AGENT_CPU_REQUEST AGENT_MEMORY_LIMIT AGENT_MEMORY_REQUEST AGENT_NETWORK_POLICY AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES AIRGAP_APP_REGISTRY AIRGAP_BUNDLE_DIR AIRGAP_DRYRUN AIRGAP_ENV AIRGAP_TASK_ARCHIVE AIRGAP_WORKSPACE ANSWER_CODING_MODE_ENABLED ANSWER_EXPAND_ENABLED ANSWER_HIT_LIMIT ANSWER_SELECT_ENABLED ANSWER_SPL_MODE_ENABLED CHAT_CONDENSE_ENABLED CHAT_FOLLOWUP_ANCHOR_ENABLED CHAT_IMAGES_ENABLED CHAT_IMAGE_MAX_BYTES CHAT_IMAGE_MAX_COUNT CHAT_IMAGE_MAX_PIXELS CHAT_MAX_PRIOR_TURN_CHARS CHAT_MAX_TURNS CONTEXTUAL_EMBED_ENABLED CONTEXT_LLM_BASE_URL CONTEXT_LLM_MODEL CORPUS_PVC DENSE_DIM EMBED_BASE_URL EMBED_MAX_INPUT_CHARS EMBED_MODE EMBED_MODEL EMBED_MODEL_REVISION EMBED_REQUEST_MAX_CHARS EMBED_REQUEST_MAX_INPUTS EMBED_TIMEOUT_S FEEDBACK_ENABLED FEEDBACK_RETENTION_DAYS FEEDBACK_SECRET FEEDBACK_STORAGE_SIZE GATEWAY_API_KEY_SECRET GATEWAY_API_KEY_SECRET_KEY GATEWAY_BASE_URL GATEWAY_CA_CONFIGMAP GATEWAY_PROBE_MAX_TOKENS GHCR_OWNER IMAGE_SHA INGEST_ALIAS_PUBLISH INGEST_AUTHORIZE_FROM_CATALOG INGEST_CPU_LIMIT INGEST_CPU_REQUEST INGEST_EXTRA_PATCH INGEST_MEMORY_LIMIT INGEST_MEMORY_REQUEST INGEST_REINGEST INGEST_RETIRE_DOCS INGEST_TIMEOUT INGEST_WORKERS INGEST_WORK_SIZE INSECURE_REGISTRY INTERNAL_REGISTRY KC LLM_BASE_URL LLM_EFFORT_TRANSPORT LLM_EXTRA_BODY LLM_IMAGE_TOKEN_RESERVE LLM_MAX_MODEL_LEN LLM_MODEL_REASONING LLM_REASONING_EFFORTS LLM_REASONING_EFFORT_COMPLEX LLM_REASONING_EFFORT_SIMPLE LLM_RESERVED_OUTPUT_TOKENS LLM_STREAM LLM_THINKING_RESERVE_TOKENS_COMPLEX LLM_THINKING_RESERVE_TOKENS_SIMPLE LLM_TOKEN_COUNT_SOURCE METRICS_ENABLED NAMESPACE OPENOBSERVE_RUN_AS_ID OPENWEBUI_ENABLED OPENWEBUI_HOST OPENWEBUI_IDP_CA_FILE OPENWEBUI_IDP_EGRESS_CIDRS OPENWEBUI_IDP_EGRESS_PORT OPENWEBUI_OIDC_ADMIN_ROLES OPENWEBUI_OIDC_ALLOWED_ROLES OPENWEBUI_OIDC_CLIENT_ID OPENWEBUI_OIDC_EMAIL_CLAIM OPENWEBUI_OIDC_GROUP_CLAIM OPENWEBUI_OIDC_PROVIDER_URL OPENWEBUI_OIDC_ROLES_CLAIM OPENWEBUI_OIDC_SCOPES OPENWEBUI_OIDC_USERNAME_CLAIM OPENWEBUI_RATINGS_ENABLED OPENWEBUI_RETENTION_DAYS OPENWEBUI_SECRET OPENWEBUI_STORAGE_SIZE OTEL_DEPLOYMENT_ENVIRONMENT OTEL_EXPORTER_OTLP_ENDPOINT OTEL_SERVICE_NAME PULL_SECRET QDRANT_CPU_LIMIT QDRANT_CPU_REQUEST QDRANT_DATA_SIZE QDRANT_EXTRA_VALUES QDRANT_IMAGE QDRANT_INGEST_TIMEOUT_S QDRANT_MEMORY_LIMIT QDRANT_MEMORY_REQUEST QDRANT_PEER_URLS QDRANT_RELEASE QDRANT_REPLICATION_FACTOR QDRANT_SHARD_NUMBER QDRANT_SNAPSHOT_SIZE QDRANT_STORAGE_SIZE QDRANT_TAG QDRANT_WRITE_CONSISTENCY_FACTOR QUERY REQUEST_BODY_BUDGET_BYTES REQUEST_DEADLINE_S REQUEST_MAX_BODY_BYTES REQUEST_MAX_CONCURRENT REQUEST_QUEUE_MAX REQUEST_QUEUE_WAIT_S RERANK_BASE_URL RERANK_ENABLED RERANK_ENDPOINT_ORDER RERANK_MODEL RETRIEVE_MAX_CHUNKS_PER_DOC SERVICEMONITOR_ENABLED SKOPEO_ARGS SNAPSHOT_STORAGE_CLASS SNEAKERNET_GAP_TRUSTED_PUB SNEAKERNET_KEY_TRUSTED SNEAKERNET_SIGNING_KEY SNEAKERNET_TRUSTED_PUB SPLUNK_EGRESS_CIDRS SPLUNK_EGRESS_PORT SPLUNK_GATEWAY_AUTH_MODE SPLUNK_GATEWAY_CA_FILE SPLUNK_GATEWAY_CONFIG_FILE SPLUNK_GATEWAY_CPU_LIMIT SPLUNK_GATEWAY_CPU_REQUEST SPLUNK_GATEWAY_ENABLED SPLUNK_GATEWAY_IDP_EGRESS_CIDRS SPLUNK_GATEWAY_IDP_EGRESS_PORT SPLUNK_GATEWAY_MEMORY_LIMIT SPLUNK_GATEWAY_MEMORY_REQUEST SPLUNK_GATEWAY_SECRET STORAGE_CLASS TEAM_MODEL_EGRESS_CIDRS TEAM_MODEL_EGRESS_PORT TEAM_TOOLS_GROUP_ID TRACE_QUERY_PASSWORD TRACE_QUERY_URL TRACE_QUERY_USER TRACE_TIMEOUT UI_ENABLED ZOS_BRIDGE_CPU_LIMIT ZOS_BRIDGE_CPU_REQUEST ZOS_BRIDGE_MEMORY_LIMIT ZOS_BRIDGE_MEMORY_REQUEST ZOS_BRIDGE_TOKEN_SECRET ZOS_FTP_CA_FILE ZOS_FTP_ENCODING ZOS_FTP_HOST ZOS_FTP_HOST_IP ZOS_FTP_PASSIVE_PORTS ZOS_FTP_PLAIN_ACCEPTED ZOS_FTP_PORT ZOS_FTP_TRANSPORT_MODE ZOS_READ_APPROVED_ROLES ZOS_READ_AUDIT_SECRET ZOS_READ_AUDIT_SECRET_KEY ZOS_READ_DATASET_ALLOWLIST ZOS_READ_DRY_RUN ZOS_READ_ENABLED ZOS_READ_ENABLED_TOOLS ZOS_READ_JES_JOBNAME_PREFIXES ZOS_READ_JES_OWNER_PREFIXES ZOS_READ_PIPE_SECRET ZOS_READ_SECRET"
 _OPERATOR_ENV_KEYS="$OPERATOR_ENV_KEYS"
-_RETIRED_ENV_KEYS="JAEGER_ENABLED JAEGER_QUERY_URL OPENSHIFT_NAMESPACE REGISTRY_INTERNAL VLLM_BASE_URL"
+_RETIRED_ENV_KEYS="AGENT_ROUTE JAEGER_ENABLED JAEGER_QUERY_URL OPENSHIFT_NAMESPACE REGISTRY_INTERNAL VLLM_BASE_URL"
 # Process-env-only opt-ins (CI_REHEARSAL, AIRGAP_UNVERIFIED_CHECKOUT, gap stage
 # declarations): the operator file travels to the gap and is copied between
 # workspaces, so their process values are captured readonly here and restored
@@ -237,7 +237,7 @@ bool_flag() {
 # before any change. Values are never printed.
 refuse_retired_keys() {
     command -v python3 >/dev/null 2>&1 || die "python3 is required for the retired-key check"
-    export REGISTRY_INTERNAL OPENSHIFT_NAMESPACE VLLM_BASE_URL JAEGER_ENABLED JAEGER_QUERY_URL OTEL_EXPORTER_OTLP_ENDPOINT
+    export REGISTRY_INTERNAL OPENSHIFT_NAMESPACE VLLM_BASE_URL JAEGER_ENABLED JAEGER_QUERY_URL AGENT_ROUTE OTEL_EXPORTER_OTLP_ENDPOINT
     python3 -I scripts/airgap/model_config.py --retired-keys || exit 1
 }
 
@@ -897,7 +897,7 @@ check_ingest_qdrant_key() {
 }
 
 # Third-party pin from images.txt (digest when recorded). $1 = needle. pack.sh and
-# the oauth-proxy/Open WebUI pin checks.
+# the Open WebUI pin checks.
 pin_from_images_txt() {
     _pin_needle=$1
     _pin_ref=""
@@ -1038,18 +1038,6 @@ require_gateway_secret_keys() {
     fi
 }
 
-# ---- Optional console Route (ADR-0004) --------------------------------------
-# Always OAuth-protected (rag-openwebui is the other external Route, checked below);
-# validate.sh and deploy.sh
-# share these checks. Nothing here prints Secret or certificate material.
-
-# Strict AGENT_ROUTE: an invalid spelling fails before mutation instead of
-# silently selecting Route-off (which would retire an existing Route).
-resolve_agent_route() {
-    AGENT_ROUTE=$(bool_flag AGENT_ROUTE false)
-    export AGENT_ROUTE
-}
-
 # Agent ingress NetworkPolicy, default ON (allow-list: model_config.network_policy).
 resolve_network_policy() {
     AGENT_NETWORK_POLICY=$(bool_flag AGENT_NETWORK_POLICY true)
@@ -1058,7 +1046,7 @@ resolve_network_policy() {
 
 describe_network_policy() {
     if [ "$AGENT_NETWORK_POLICY" = "true" ]; then
-        printf '%s' "rag-agent-ingress: agent HTTP 8080 only from this namespace, monitoring (METRICS_ENABLED) and AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES (${AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES:-none}); OAuth 8443 from the router (AGENT_ROUTE)"
+        printf '%s' "rag-agent-ingress: agent HTTP 8080 only from this namespace, monitoring (METRICS_ENABLED) and AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES (${AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES:-none})"
     else
         printf '%s' "off (AGENT_NETWORK_POLICY=false): agent HTTP 8080 is reachable from every namespace unless the site restricts it"
     fi
@@ -1231,32 +1219,6 @@ require_zos_read_secrets() {
     fi
 }
 
-# oauth-proxy pin: recorded digest, the chart's ref/tag and (with a packed
-# MANIFEST) the bundle's pin. Static, no cluster; the caller sets $MANIFEST.
-require_oauth_pin() {
-    pin_recorded oauth-proxy || die "AGENT_ROUTE=true needs the oauth-proxy digest recorded in images.txt (currently sha256:PENDING); record it on the connected host and repack"
-    _oauth_src=$(awk '$1 !~ /^#/ && $1 ~ /oauth-proxy/ {print $1; exit}' images.txt)
-    _chart_values=charts/mainframe-rag/values.yaml
-    _chart_repo=$(awk '/^[[:space:]]*oauthProxy:/{f=1;next} f&&/^[[:space:]]*repository:/{print $2;exit} f&&/^[^[:space:]]/{exit}' "$_chart_values" | tr -d "\"'")
-    _chart_tag=$(awk '/^[[:space:]]*oauthProxy:/{f=1;next} f&&/^[[:space:]]*tag:/{print $2;exit} f&&/^[^[:space:]]/{exit}' "$_chart_values" | tr -d "\"'")
-    case "$_oauth_src" in
-        *"/$_chart_repo:$_chart_tag") ;;
-        *) die "images.txt oauth-proxy pin ($_oauth_src) does not match the chart's images.oauthProxy repository/tag ($_chart_repo:$_chart_tag); change both together" ;;
-    esac
-    if [ -n "${MANIFEST:-}" ]; then
-        _packed_ref=$(awk -F': ' '$1 == "oauth_proxy" {print $2}' "$MANIFEST")
-        [ -n "$_packed_ref" ] || die "packed MANIFEST has no oauth_proxy entry: the bundle was packed without the oauth-proxy image; record the pin and repack before AGENT_ROUTE=true"
-        [ "$_packed_ref" = "$(pin_from_images_txt oauth-proxy)" ] || die "packed MANIFEST oauth_proxy pin differs from images.txt: wrong bundle for this checkout"
-    fi
-    unset _oauth_src _chart_values _chart_repo _chart_tag _packed_ref
-}
-
-# Cookie Secret key must exist and be nonempty; oauth-proxy enforces its length
-# at start (the rollout wait surfaces it), so this never reads the value.
-require_oauth_cookie_secret() {
-    require_secret_keys rag-agent-oauth-cookie cookie-secret
-}
-
 # Open WebUI pin (ADR-0007): recorded (not sha256:PENDING), equal to the chart's
 # images.openwebui repository/tag and, with a packed MANIFEST, to the bundle's.
 require_openwebui_pin() {
@@ -1301,36 +1263,31 @@ fetch_route_destination_ca() {
     grep -q -- '-----BEGIN CERTIFICATE-----' "$1" || die "namespace service CA (ConfigMap openshift-service-ca.crt key service-ca.crt) is empty or not a PEM certificate bundle"
 }
 
-# Pre-mutation Route inventory, $1 = enabled|disabled: refuse any non-owned Route
-# backing a protected Service (agent, Qdrant, rag-feedback, rag-openwebui). Sets OWNED_ROUTE_PRESENT and, given
-# the service CA in $2/$3, OWNED_ROUTE_INCOMPATIBLE/OPENWEBUI_ROUTE_INCOMPATIBLE.
-# Routes that cannot be listed cannot prove no public path: fail closed.
+# Pre-mutation Route inventory: refuse any Route that reaches the agent, Qdrant, the
+# feedback store or Open WebUI other than the chart-owned rag-openwebui Route. A
+# chart-owned rag-agent Route is the retired console Route (ADR-0018): it sets
+# OWNED_ROUTE_PRESENT and deploy deletes it before the release; a foreign one refuses.
+# Given the service CA in $1, sets OPENWEBUI_ROUTE_INCOMPATIBLE. Routes that cannot
+# be listed cannot prove no public path: fail closed.
 check_route_exposure() {
     OWNED_ROUTE_PRESENT=0
-    OWNED_ROUTE_INCOMPATIBLE=0
     OPENWEBUI_ROUTE_INCOMPATIBLE=0
     [ "${AIRGAP_DRYRUN:-0}" != "1" ] || return 0
     _route_apis=$($KC api-resources -o name) || die "cannot discover the Route API"
     if ! printf '%s\n' "$_route_apis" | grep -qx 'routes.route.openshift.io'; then
-        [ "$1" != enabled ] || die "AGENT_ROUTE=true but this cluster does not serve routes.route.openshift.io (OpenShift required)"
         [ "${OPENWEBUI_ENABLED:-false}" != "true" ] || die "OPENWEBUI_ENABLED=true but this cluster does not serve routes.route.openshift.io (OpenShift required)"
         return 0
     fi
     _route_json=$($KC -n "$NAMESPACE" get routes.route.openshift.io -o json) || die "cannot list Routes in namespace '$NAMESPACE'; without it the absence of an unauthenticated public path cannot be proven (grant namespace-scoped list on routes, not cluster-admin)"
-    if [ "${OPENWEBUI_ENABLED:-false}" = "true" ] && [ -n "${3:-}" ]; then
-        _route_owui="--openwebui=enabled:$3:${OPENWEBUI_HOST:-}"
+    if [ "${OPENWEBUI_ENABLED:-false}" = "true" ] && [ -n "${1:-}" ]; then
+        _route_owui="--openwebui=enabled:$1:${OPENWEBUI_HOST:-}"
     elif [ "${OPENWEBUI_ENABLED:-false}" = "true" ]; then
         _route_owui="--openwebui=enabled"
     else
         _route_owui="--openwebui=disabled"
     fi
-    if [ "$1" = enabled ] && [ -n "${2:-}" ]; then
-        _route_out=$(printf '%s' "$_route_json" | python3 -I scripts/airgap/check_route_exposure.py "$_route_owui" classify "$NAMESPACE" "$2" "$QDRANT_RELEASE" "${QDRANT_RELEASE}-headless" rag-feedback) || exit 1
-    else
-        _route_out=$(printf '%s' "$_route_json" | python3 -I scripts/airgap/check_route_exposure.py "$_route_owui" inventory "$NAMESPACE" "$1" "$QDRANT_RELEASE" "${QDRANT_RELEASE}-headless" rag-feedback) || exit 1
-    fi
+    _route_out=$(printf '%s' "$_route_json" | python3 -I scripts/airgap/check_route_exposure.py "$_route_owui" inventory "$NAMESPACE" "$QDRANT_RELEASE" "${QDRANT_RELEASE}-headless" rag-feedback) || exit 1
     case "$_route_out" in
-        *owned-route-incompatible*) OWNED_ROUTE_PRESENT=1; OWNED_ROUTE_INCOMPATIBLE=1 ;;
         *owned-route-present*) OWNED_ROUTE_PRESENT=1 ;;
     esac
     case "$_route_out" in
@@ -1339,24 +1296,61 @@ check_route_exposure() {
     unset _route_apis _route_json _route_out _route_owui
 }
 
-# After release: delete a readable owned OAuth-contract mismatch and fail; unknown
-# state fails without claiming verification. $1 = generated destination CA file.
-verify_agent_route() {
+# ---- Leftovers of the retired console Route (ADR-0018) -----------------------
+# Neither reads a Secret value: existence and metadata only.
+
+# Before any change. The operator-created cookie Secret rag-agent-oauth-cookie is never
+# deleted by deploy: the running release (and a rollback to it) may still mount it. While
+# the live rag-agent Deployment or any pod in the namespace mounts it, sets
+# RETIRED_COOKIE_IN_USE=1 (the first upgrade from a console-Route release, or a retry after
+# it failed with the previous release's pods still running); once nothing mounts it, its
+# presence refuses with the one delete command. An unreadable state refuses too.
+check_retired_console_cookie() {
+    RETIRED_COOKIE_IN_USE=0
     [ "${AIRGAP_DRYRUN:-0}" != "1" ] || return 0
-    _route_json=$($KC -n "$NAMESPACE" get route.route.openshift.io/rag-agent -o json) || die "Route rag-agent cannot be read after the release; exposure state is unknown and console exposure is NOT verified"
-    printf '%s' "$_route_json" | python3 -I scripts/airgap/check_app_ownership.py "$NAMESPACE" ||
-        die "Route rag-agent ownership is not established; cannot safely remove it and console exposure is NOT verified"
-    if ! printf '%s' "$_route_json" | python3 -I scripts/airgap/check_route_exposure.py verify "$NAMESPACE" "$1"; then
-        $KC -n "$NAMESPACE" delete route.route.openshift.io/rag-agent --ignore-not-found >/dev/null 2>&1 ||
-            die "Route rag-agent is not the OAuth contract AND could not be deleted: run '$KC -n $NAMESPACE delete route rag-agent' now"
-        die "Route rag-agent did not converge to the OAuth reencrypt contract; it was deleted so no unauthenticated console stays exposed. Fix the cause and re-run airgap:deploy"
+    _cookie=$($KC -n "$NAMESPACE" get secret rag-agent-oauth-cookie --ignore-not-found -o name 2>/dev/null) ||
+        die "cannot check for Secret rag-agent-oauth-cookie (the retired console Route's cookie Secret) in namespace '$NAMESPACE'; grant namespace-scoped get on secrets, not cluster-admin"
+    if [ -n "$_cookie" ]; then
+        _mounts=$($KC -n "$NAMESPACE" get deployment.apps/rag-agent --ignore-not-found \
+            -o 'jsonpath={.spec.template.spec.volumes[*].secret.secretName}' 2>/dev/null) ||
+            die "cannot read Deployment rag-agent to tell whether the running release still uses Secret rag-agent-oauth-cookie"
+        _pod_mounts=$($KC -n "$NAMESPACE" get pods \
+            -o 'jsonpath={.items[*].spec.volumes[*].secret.secretName}' 2>/dev/null) ||
+            die "cannot list pods to tell whether a running release still uses Secret rag-agent-oauth-cookie"
+        case " $_mounts $_pod_mounts " in
+            *" rag-agent-oauth-cookie "*) RETIRED_COOKIE_IN_USE=1 ;;
+            *) die "Secret rag-agent-oauth-cookie belongs to the retired console Route and no running release uses it; once this release is accepted, delete it and re-run: $KC -n $NAMESPACE delete secret rag-agent-oauth-cookie" ;;
+        esac
     fi
-    unset _route_json
-    echo "==> Route rag-agent verified: Service rag-agent port oauth, reencrypt, HTTP redirected, destination CA matches"
+    unset _cookie _mounts _pod_mounts
+}
+
+# After a successful rollout. The service CA issued rag-agent-tls for the console Route's
+# Service annotation, which the release no longer renders; the Secret outlives it. Delete it
+# only when the live Service no longer requests it and the service CA issued it for
+# rag-agent; a Secret of that name from anything else stays. A failed delete fails.
+retire_console_serving_secret() {
+    _requested=$($KC -n "$NAMESPACE" get service/rag-agent \
+        -o 'jsonpath={.metadata.annotations.service\.beta\.openshift\.io/serving-cert-secret-name}' 2>/dev/null) ||
+        die "cannot read Service rag-agent after the release; the retired serving certificate Secret rag-agent-tls was not checked"
+    [ "$_requested" != "rag-agent-tls" ] ||
+        die "Service rag-agent still requests serving certificate Secret rag-agent-tls after the release; it was not deleted. Find what re-added the annotation, then re-run airgap:deploy"
+    _tls=$($KC -n "$NAMESPACE" get secret rag-agent-tls --ignore-not-found \
+        -o 'jsonpath={.metadata.name}/{.metadata.annotations.service\.beta\.openshift\.io/originating-service-name}' 2>/dev/null) ||
+        die "cannot read Secret rag-agent-tls metadata after the release; delete it if the service CA issued it for rag-agent: $KC -n $NAMESPACE delete secret rag-agent-tls"
+    case "$_tls" in
+        "") ;;
+        rag-agent-tls/rag-agent)
+            $KC -n "$NAMESPACE" delete secret rag-agent-tls --ignore-not-found >/dev/null 2>&1 ||
+                die "cannot delete the retired console serving certificate Secret rag-agent-tls; run: $KC -n $NAMESPACE delete secret rag-agent-tls"
+            echo "==> Removed Secret rag-agent-tls (the retired console Route's serving certificate)" ;;
+        *) echo "==> Notice: Secret rag-agent-tls was not issued by the service CA for Service rag-agent; left in place" ;;
+    esac
+    unset _requested _tls
 }
 
 # After release, rag-openwebui's Route must be its reencrypt contract on
-# OPENWEBUI_HOST; same mismatch/unknown handling as verify_agent_route.
+# OPENWEBUI_HOST: a readable mismatch is deleted and fails; unknown state fails.
 verify_openwebui_route() {
     [ "${AIRGAP_DRYRUN:-0}" != "1" ] || return 0
     _route_json=$($KC -n "$NAMESPACE" get route.route.openshift.io/rag-openwebui -o json) || die "Route rag-openwebui cannot be read after the release; front-end exposure is NOT verified"

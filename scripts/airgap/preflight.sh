@@ -51,18 +51,16 @@ resolve_qdrant_release_inputs() {
     QDRANT_EXTRA_VALUES=${QDRANT_EXTRA_VALUES:-}
 }
 
-# Cluster inputs read before the render; with either reencrypt Route (console, Open WebUI) and
-# outside dry-run, saves the namespace service CA (their destination CA) as $1/namespace-service-ca.crt.
+# Cluster inputs read before the render; saves the namespace service CA (destination
+# CA of the Open WebUI reencrypt Route) as $1/namespace-service-ca.crt.
 preflight_cluster_inputs() {
     check_gateway_ca
     # Before the render: a missing key would otherwise fail later as CreateContainerConfigError.
     require_splunk_gateway_secrets
     require_zos_read_secrets
+    check_retired_console_cookie
     mkdir -p "$1"
-    if [ "$AGENT_ROUTE" = "true" ] && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
-        require_oauth_cookie_secret
-    fi
-    if { [ "$AGENT_ROUTE" = "true" ] || [ "$OPENWEBUI_ENABLED" = "true" ]; } && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
+    if [ "$OPENWEBUI_ENABLED" = "true" ] && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
         ROUTE_DESTINATION_CA_FILE=$1/namespace-service-ca.crt
         fetch_route_destination_ca "$ROUTE_DESTINATION_CA_FILE"
     fi
@@ -161,13 +159,11 @@ preflight_cluster_state() {
         # fixed legacy inventory; failed discovery or reads stop the deploy.
         _app_apis=$($KC api-resources -o name) || die "cannot discover optional application APIs"
         set --
-        # Jaeger is retired (ADR-0006); PVCs are never cleanup members.
-        set -- "$@" deployment.apps/jaeger service/jaeger configmap/jaeger-config
-        if [ "$AGENT_ROUTE" != "true" ]; then
-            set -- "$@" serviceaccount/rag-agent
-            if printf '%s\n' "$_app_apis" | grep -qx 'routes.route.openshift.io'; then
-                set -- "$@" route.route.openshift.io/rag-agent
-            fi
+        # Jaeger (ADR-0006) and the console Route's ServiceAccount and Route (ADR-0018)
+        # are retired; PVCs are never cleanup members.
+        set -- "$@" deployment.apps/jaeger service/jaeger configmap/jaeger-config serviceaccount/rag-agent
+        if printf '%s\n' "$_app_apis" | grep -qx 'routes.route.openshift.io'; then
+            set -- "$@" route.route.openshift.io/rag-agent
         fi
         if [ "$#" -gt 0 ]; then
             $KC -n "$NAMESPACE" get "$@" --ignore-not-found -o json > "$_pf_dir/app-disabled-existing.json"
@@ -206,13 +202,9 @@ PY
         python3 scripts/airgap/check_app_ownership.py "$NAMESPACE" --disabled \
             < "$_pf_dir/app-disabled-existing.json" > "$_pf_dir/app-disabled-cleanup.json"
 
-        # Only the OAuth rag-agent Route may reach the unauthenticated agent port or Qdrant,
-        # whatever AGENT_ROUTE says; rag-openwebui only through its own Route.
-        if [ "$AGENT_ROUTE" = "true" ]; then
-            check_route_exposure enabled "$ROUTE_DESTINATION_CA_FILE" "${ROUTE_DESTINATION_CA_FILE:-}"
-        else
-            check_route_exposure disabled "" "${ROUTE_DESTINATION_CA_FILE:-}"
-        fi
+        # No Route may reach the unauthenticated agent port, Qdrant or the feedback store;
+        # rag-openwebui only through its own Route.
+        check_route_exposure "${ROUTE_DESTINATION_CA_FILE:-}"
         unset _app_apis
     fi
 

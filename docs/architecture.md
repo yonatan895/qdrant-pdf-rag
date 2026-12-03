@@ -100,7 +100,7 @@ complete its answer-context integration; see the workload status table below.
 | `bm25-weights` | Baked in images | — | FastEmbed `Qdrant/bm25`; no runtime download |
 
 - **Storage Constraint:** Qdrant persistent data volume **must** be RWO Block storage (NFS and object storage are refused). Ingest work volume is also RWO Block. The corpus volume may be mounted as read-only NFS or PVC.
-- **Networking:** ClusterIP services only. No public Route to Qdrant. The agent console Route is optional (`AGENT_ROUTE=true`): when enabled, a Red Hat `oauth-proxy` sidecar terminates external ingress on 8443 (Service CA serving cert, `reencrypt` Route, `/healthz` probe bypass) while the ClusterIP 8080 API port stays available for in-cluster tools. A default-on ingress NetworkPolicy (`AGENT_NETWORK_POLICY`, agent pods only) limits 8080 to the release namespace, monitoring and operator-listed namespaces, and 8443 to the router ([deploy.md](deploy.md#agent-networkpolicy)). Inter-node Qdrant gossip is plaintext on the CNI (`config.cluster.p2p.enable_tls: false` in `values.yaml`) because cluster certificates are not mounted.
+- **Networking:** ClusterIP services only. No public Route to Qdrant. No Route reaches the agent (ADR-0018): its ClusterIP 8080 API port serves in-cluster tools, and users reach the product through the Open WebUI Route. A default-on ingress NetworkPolicy (`AGENT_NETWORK_POLICY`, agent pods only) limits 8080 to the release namespace, monitoring and operator-listed namespaces ([deploy.md](deploy.md#agent-networkpolicy)). Inter-node Qdrant gossip is plaintext on the CNI (`config.cluster.p2p.enable_tls: false` in `values.yaml`) because cluster certificates are not mounted.
 
 ### 3.2 Canonical Deployment Standard Across Environments
 
@@ -108,7 +108,7 @@ The 5-stage pipeline (`airgap:pack` -> `airgap:load` -> `airgap:deploy` -> `airg
 1. **Production (Air-Gapped OpenShift):** Full 3-replica Qdrant cluster, internal enterprise registry, `restricted-v2` SCC, cluster vLLM endpoints, sneakernet tarball verification.
 2. **Local Cluster Testing (Kind + Local Registry):** Local single-node Kind cluster using a local container registry (`localhost:5000` / `airgap-registry:5000`) and 1-replica overrides (`QDRANT_EXTRA_VALUES`). Runs the exact same packaging scripts, image archives, Helm charts, with explicit local sizing and identity overrides. Kind does not implement OpenShift SCC admission.
 3. **Continuous Integration (CI):** `sh scripts/tools/run-task.sh airgap:dryrun` validates applicable deployment changes without a cluster; product workflow path filters exclude markdown-only changes. The context workflow checks relevant docs separately. Published-bundle rehearsal runs on `main`/dispatch; enforced jobs and policy obligations are distinguished in [deploy](deploy.md#ci-policy).
-4. **Release verification (Kind with both real models):** Published-main bundles must pass [the manual release gate](release-verification.md) before production transfer: a disposable Kind cluster runs the production Helm charts against both real models behind the authenticated TLS gateway, alongside the required CI jobs on the same signed bundle. Transfer the identical tested bundle. SCC admission, OAuth/Route, Service CA and runtime isolation are first verified on the site ([site OpenShift acceptance](install_and_ops.md#site-openshift-acceptance)); production version, identity, storage, and multi-node acceptance remain separate.
+4. **Release verification (Kind with both real models):** Published-main bundles must pass [the manual release gate](release-verification.md) before production transfer: a disposable Kind cluster runs the production Helm charts against both real models behind the authenticated TLS gateway, alongside the required CI jobs on the same signed bundle. Transfer the identical tested bundle. SCC admission, Routes, Service CA and runtime isolation are first verified on the site ([site OpenShift acceptance](install_and_ops.md#site-openshift-acceptance)); production version, identity, storage, and multi-node acceptance remain separate.
 
 Application and Qdrant resources use the same release charts. Local/CI platform stand-ins, synthetic corpus generators and sizing overrides remain separate test fixtures; their success does not establish production platform acceptance.
 
@@ -223,7 +223,7 @@ Splunk remains caller-supplied context.
 [Agent HTTP/model](agent.md#http-model-contract) owns per-operation retries and
 fallbacks, Settings-bounded pools/timeouts, stable error bodies, endpoint-specific
 SSE completion and shutdown. [ADR-0004](adr/0004-operator-console-htmx.md) owns
-browser-only console state, strict CSP, local assets and external OAuth ingress;
+browser-only console state, strict CSP and local assets (ADR-0018 removed its external Route);
 [ADR-0007](adr/0007-open-webui-docs-front-end.md) and
 [ADR-0008](adr/0008-open-webui-main-docs-platform.md) amend it only for the
 Open WebUI docs platform (default on; the console stays the fallback).

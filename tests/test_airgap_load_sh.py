@@ -858,14 +858,12 @@ def test_load_dryrun_is_hermetic_and_not_release_verified(load_tree):
 
 OPENWEBUI_REF = f"{REGISTRY}/qdrant-pdf-rag-openwebui:v0.13.4-slim"
 OPENWEBUI_PROXY_REF = f"{REGISTRY}/nginxinc/nginx-unprivileged:1.30.6-alpine"
-OAUTH_REF = f"{REGISTRY}/openshift4/ose-oauth-proxy:v4.14"
 
 
 @pytest.mark.parametrize(("selection", "member", "ref", "count"), [
-    ({"oauth": True}, "oauth-proxy-image.tar", OAUTH_REF, 6),
     ({"openwebui": True}, "openwebui-image.tar", OPENWEBUI_REF, 7),
     ({"openwebui": True}, "openwebui-proxy-image.tar", OPENWEBUI_PROXY_REF, 7),
-], ids=["oauth-proxy", "openwebui", "openwebui-proxy"])
+], ids=["openwebui", "openwebui-proxy"])
 def test_load_verifies_optional_signed_member_like_the_others(load_tree, selection, member, ref, count):
     """ADR-0007: every optional signed member is digest-checked, pushed to
     the tag the chart renders and read back; a swapped registry image refuses."""
@@ -885,10 +883,24 @@ def test_load_verifies_optional_signed_member_like_the_others(load_tree, selecti
     assert f"registry image {ref} is not the packed image" in second.stderr
 
 
+def test_load_ignores_the_retired_oauth_proxy_member_of_an_older_signed_bundle(load_tree):
+    """ADR-0018: a bundle derived from a base packed with the console sidecar still lists
+    it; load verifies the rest and never pushes it, live or in dry-run."""
+    root, log = load_tree
+    artdir = root / "dist"
+    _make_artifacts(artdir, oauth=True)
+    result = _run_load(load_tree)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Loaded 5 images" in result.stdout
+    assert "ose-oauth-proxy" not in log.read_text()
+    dry = _run_load(load_tree, ("AIRGAP_DRYRUN", "1"))
+    assert dry.returncode == 0, dry.stderr
+    assert "oauth-proxy" not in dry.stdout and "Loaded 5 images" in dry.stdout
+
+
 @pytest.mark.parametrize(("selection", "member", "ref"), [
-    ({}, "oauth-proxy-image.tar", OAUTH_REF),
     ({}, "openwebui-image.tar", OPENWEBUI_REF),
-], ids=["retained-oauth-proxy", "retained-openwebui"])
+], ids=["retained-openwebui"])
 def test_load_ignores_an_unsigned_member_but_dryrun_names_it(load_tree, selection, member, ref):
     """An archive the current SHA256SUMS does not list is neither pushed nor touched;
     the dry-run names its tag."""

@@ -181,6 +181,12 @@ RETIRED_KEYS: tuple[tuple[str, str, str], ...] = (
         "d7765dc",
         "remove it; airgap:smoke reads TRACE_QUERY_URL, TRACE_QUERY_USER and TRACE_QUERY_PASSWORD",
     ),
+    (
+        "AGENT_ROUTE",
+        "RETIRING_COMMIT",
+        ("remove it; no Route reaches the agent any more (ADR-0018). Check for one first "
+         "(oc get route rag-agent): deploy deletes it before the release"),
+    ),
 )
 
 
@@ -726,9 +732,8 @@ def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
     resources = _chart_resources(values, "ZOS_BRIDGE")
     if not enabled:
         return None
-    # ADR-0012 D3 guard (c): no reader outside signed-in team members.
-    if parse_strict_bool("AGENT_ROUTE", values.get("AGENT_ROUTE", ""), False):
-        raise ValueError(f"ZOS_READ_ENABLED=true refused with AGENT_ROUTE=true: {_ZOS_GUARD_C}")
+    # ADR-0012 D3 guard (c): no reader outside signed-in team members. No Route reaches
+    # the agent (ADR-0018: the chart renders none and deploy refuses any other).
     policy_enabled, policy_namespaces = network_policy(values)
     if not policy_enabled:
         raise ValueError(f"ZOS_READ_ENABLED=true refused with AGENT_NETWORK_POLICY=false: {_ZOS_GUARD_C}")
@@ -1142,8 +1147,8 @@ def ingest_resources(values: Mapping[str, str]) -> dict[str, dict[str, str]]:
 
 
 def agent_resources(values: Mapping[str, str]) -> dict[str, dict[str, str]]:
-    """The chart's `resources.agent` (agent container only, never the oauth-proxy
-    sidecar) with the selected sizes applied over the defaults."""
+    """The chart's `resources.agent` (the agent container) with the selected sizes
+    applied over the defaults."""
     return _chart_resources(values, "AGENT")
 
 

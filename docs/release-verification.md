@@ -39,7 +39,7 @@ nginx with the stored Route's timeout) or the site IdP. Site OpenShift acceptanc
 covers those.
 
 **Not checked before transfer.** OpenShift-specific behavior (`restricted-v2`
-SCC admission and assigned identities, the OAuth console Route, Service CA and
+SCC admission and assigned identities, Route exposure, Service CA and
 reencrypt certificates, agent ingress and namespace egress NetworkPolicy and node image-pull
 isolation) has no local lane. It is verified on the site, after transfer and
 before go-live, by [site OpenShift acceptance](install_and_ops.md#site-openshift-acceptance).
@@ -533,7 +533,7 @@ SKOPEO_NATIVE=0 $OWUI images
 `SKOPEO_NATIVE=0` makes the script use its pinned Skopeo image with its own
 state mount, not the registry adapter above.
 
-No console OAuth cookie or agent Route is needed in Kind. Save the sizing files:
+No Route reaches the agent, in Kind or OpenShift (ADR-0018). Save the sizing files:
 Qdrant `$KIND_STATE/qdrant-sizing.yaml` (the volume group is a Kind-only override;
 OpenShift keeps project-assigned identities and must not receive this fixed ID):
 
@@ -574,7 +574,6 @@ LLM_MODEL_REASONING=google/gemma-4-E4B-it-qat-mobile-ct
 DENSE_DIM=1024
 EMBED_MODEL_REVISION=local:Qwen/Qwen3-Embedding-0.6B
 RERANK_ENABLED=false
-AGENT_ROUTE=false
 PULL_SECRET=rag-kind-registry-pull
 GATEWAY_API_KEY_SECRET=rag-kind-gateway-keys
 GATEWAY_CA_CONFIGMAP=rag-kind-gateway-ca

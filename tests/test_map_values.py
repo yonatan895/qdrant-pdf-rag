@@ -70,7 +70,7 @@ MAPPER_KEYS = [
     "METRICS_ENABLED", "SERVICEMONITOR_ENABLED", "AGENT_ROUTE", "ROUTE_DESTINATION_CA_FILE",
     "UI_ENABLED", "AGENT_NETWORK_POLICY", "AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES",
     "FEEDBACK_ENABLED", "FEEDBACK_SECRET", "FEEDBACK_STORAGE_SIZE", "FEEDBACK_RETENTION_DAYS",
-    "IMAGE_DIGEST_AGENT", "IMAGE_DIGEST_INGEST", "IMAGE_DIGEST_OPENOBSERVE", "IMAGE_DIGEST_OTELCOL", "IMAGE_DIGEST_OAUTH_PROXY",
+    "IMAGE_DIGEST_AGENT", "IMAGE_DIGEST_INGEST", "IMAGE_DIGEST_OPENOBSERVE", "IMAGE_DIGEST_OTELCOL",
     "STORAGE_CLASS", "CORPUS_PVC", "INGEST_WORKERS", "INGEST_WORK_SIZE",
     "EMBED_REQUEST_MAX_CHARS", "EMBED_REQUEST_MAX_INPUTS", "EMBED_MAX_INPUT_CHARS",
     "EMBED_TIMEOUT_S", "QDRANT_INGEST_TIMEOUT_S",
@@ -141,7 +141,7 @@ def test_full_mapping_table(mapper_env):
     }
     assert v["images"]["ingest"]["tag"] == IMAGE_SHA
     assert "jaeger" not in v["images"]
-    assert v["images"]["oauthProxy"]["tag"] == "v4.14"
+    assert "oauthProxy" not in v["images"]  # the retired console sidecar (ADR-0018)
     assert v["qdrantRelease"] == "qdrant"
     assert v["models"]["embedding"] == {
         "baseUrl": "http://vllm:8000/v1", "model": "embed-model",
@@ -152,7 +152,7 @@ def test_full_mapping_table(mapper_env):
     assert v["models"]["rerank"]["endpointOrder"] == "score_first"
     assert v['tracing'] == {'enabled': True, 'endpoint': '', 'deploymentEnvironment': '', 'serviceName': ''}
     assert v["metrics"] == {"enabled": False, "serviceMonitor": {"enabled": False}}
-    assert v["route"] == {"enabled": False, "timeoutSeconds": 300, "destinationCA": ""}
+    assert v["route"] == {"timeoutSeconds": 300, "destinationCA": ""}
     assert v["storage"] == {"className": "standard"}
     assert v["ingest"]["enabled"] is False  # no CORPUS_PVC
     assert v["pullSecret"] == {"name": ""}
@@ -587,19 +587,50 @@ def test_authorize_from_catalog_maps_only_with_retire_docs(monkeypatch, mapper_e
         assert "INGEST_AUTHORIZE_FROM_CATALOG requires INGEST_RETIRE_DOCS" in r.stderr
 
 
-def test_route_needs_ca_file(monkeypatch, mapper_env, tmp_path):
-    monkeypatch.setenv("AGENT_ROUTE", "true")
-    r, _ = mapper_env()
+@pytest.mark.parametrize("retired", [
+    {"route": {"timeoutSeconds": 300, "enabled": False}},
+    {"images": {"oauthProxy": {"repository": "r"}}},
+    {"images": {"oauthProxy": {"tag": "t"}}},
+    {"images": {"oauthProxy": {"pullPolicy": "IfNotPresent"}}},
+    {"images": {"oauthProxy": {"digest": "sha256:" + "0" * 64}}},
+], ids=["route.enabled", "images.oauthProxy.repository", "images.oauthProxy.tag",
+        "images.oauthProxy.pullPolicy", "images.oauthProxy.digest"])
+def test_mapper_refuses_release_values_that_set_a_retired_console_value(monkeypatch, mapper_env, retired):
+    """ADR-0018: a patched mapper (or values overlay merged into its output) that sets the
+    retired console Route or sidecar values is refused with one fixed message."""
+    from scripts.airgap import map_values
+
+    original = map_values.build_values
+
+    def patched(**kwargs):
+        values = original(**kwargs)
+        for key, block in retired.items():
+            values[key] = {**values.get(key, {}), **block}
+        return values
+
+    monkeypatch.setattr(map_values, "build_values", patched)
+    out = Path(tempfile.mkdtemp()) / "values.yaml"
+    with pytest.raises(SystemExit) as caught:
+        map_values.main(["--out", str(out)])
+    assert caught.value.code == 1
+    assert not out.exists()
+    monkeypatch.setattr(map_values, "build_values", original)
+    assert map_values.main(["--out", str(out)]) == 0
+    assert "oauthProxy" not in out.read_text() and "enabled" not in load_values(out)["route"]
+
+
+@pytest.mark.parametrize("value", ["true", "false"])
+def test_retired_agent_route_is_refused_by_the_mapper_without_echoing_it(monkeypatch, mapper_env, value):
+    """ADR-0018: no value selects a console Route any more; the mapper refuses before rendering."""
+    monkeypatch.setenv("AGENT_ROUTE", value)
+    r, out = mapper_env()
     assert r.returncode != 0
-    assert "ROUTE_DESTINATION_CA_FILE" in r.stderr
-    ca = tmp_path / "ca.crt"
-    ca.write_text("-----BEGIN CERTIFICATE-----\nFAKE\n-----END CERTIFICATE-----\n")
-    monkeypatch.setenv("ROUTE_DESTINATION_CA_FILE", str(ca))
+    assert "AGENT_ROUTE (retired in " in r.stderr and ": remove it" in r.stderr
+    assert not out.exists() or not out.read_text()
+    monkeypatch.setenv("AGENT_ROUTE", "")
     r, out = mapper_env()
     assert r.returncode == 0, r.stderr
-    route = load_values(out)["route"]
-    assert route["enabled"] is True and route["timeoutSeconds"] == 300
-    assert "FAKE" in route["destinationCA"]
+    assert load_values(out)["route"] == {"timeoutSeconds": 300, "destinationCA": ""}
 
 
 @pytest.mark.parametrize("key,val", [
@@ -1275,16 +1306,13 @@ def test_mapper_to_helm_round_trip_decoupled(mapper_env, tmp_path):
 
 def test_image_digest_env_renders_digest_per_image(monkeypatch, mapper_env):
     monkeypatch.setenv("IMAGE_DIGEST_AGENT", "sha256:" + "a" * 64)
-    monkeypatch.setenv("IMAGE_DIGEST_OAUTH_PROXY", "sha256:" + "b" * 64)
     r, out = mapper_env()
     assert r.returncode == 0, r.stderr
     images = load_values(out)["images"]
     assert images["agent"]["digest"] == "sha256:" + "a" * 64
-    assert images["oauthProxy"]["digest"] == "sha256:" + "b" * 64
     assert "digest" not in images["ingest"]
     assert images["agent"]["tag"] == IMAGE_SHA  # the tag stays informational
     monkeypatch.delenv("IMAGE_DIGEST_AGENT")
-    monkeypatch.delenv("IMAGE_DIGEST_OAUTH_PROXY")
     r, out = mapper_env()
     assert r.returncode == 0, r.stderr
     assert all("digest" not in image for image in load_values(out)["images"].values())
@@ -1445,8 +1473,8 @@ def test_openwebui_selection_round_trips_with_the_decided_defaults(monkeypatch, 
     assert values["images"]["openwebui"] == {
         "repository": "reg.internal/qdrant-pdf-rag-openwebui", "tag": "v0.13.4-slim",
         "pullPolicy": "IfNotPresent"}
-    # The namespace service CA is the destination CA while the console Route is off.
-    assert values["route"] == {"enabled": False, "timeoutSeconds": 300, "destinationCA": OWUI_CA}
+    # The namespace service CA is the Open WebUI Route's destination CA.
+    assert values["route"] == {"timeoutSeconds": 300, "destinationCA": OWUI_CA}
     digest = "sha256:" + "d" * 64
     monkeypatch.setenv("IMAGE_DIGEST_OPENWEBUI", digest)
     monkeypatch.setenv("OPENWEBUI_RETENTION_DAYS", "7")
@@ -1982,7 +2010,7 @@ def test_retired_key_table_entries_are_complete_and_fixed():
 
     assert [entry[0] for entry in RETIRED_KEYS] == [
         "REGISTRY_INTERNAL", "OPENSHIFT_NAMESPACE", "VLLM_BASE_URL",
-        "JAEGER_ENABLED", "JAEGER_QUERY_URL",
+        "JAEGER_ENABLED", "JAEGER_QUERY_URL", "AGENT_ROUTE",
     ]
     for _key, ref, message in RETIRED_KEYS:
         assert re.fullmatch(r"[0-9a-f]{7}", ref) and message
@@ -2375,7 +2403,9 @@ _ZOS_REFUSALS = [
     ({"ZOS_READ_APPROVED_ROLES": OWUI_ON["OPENWEBUI_OIDC_ADMIN_ROLES"]}, _ZOS_ROLES),
     ({"OPENWEBUI_OIDC_ALLOWED_ROLES": OWUI_ON["OPENWEBUI_OIDC_ALLOWED_ROLES"] + ",zq-contractors"}, _ZOS_ROLES),
     ({"OPENWEBUI_OIDC_ADMIN_ROLES": OWUI_ON["OPENWEBUI_OIDC_ADMIN_ROLES"] + ",zq-site-admins"}, _ZOS_ROLES),
-    ({"AGENT_ROUTE": "true"}, "ZOS_READ_ENABLED=true refused with AGENT_ROUTE=true: " + _ZOS_GUARD_C),
+    # ADR-0018: the retired-key refusal replaces the console Route guard, any value.
+    ({"AGENT_ROUTE": "true"}, "AGENT_ROUTE (retired in "),
+    ({"AGENT_ROUTE": "false"}, "AGENT_ROUTE (retired in "),
     ({"AGENT_NETWORK_POLICY": "false"}, "ZOS_READ_ENABLED=true refused with AGENT_NETWORK_POLICY=false: " + _ZOS_GUARD_C),
     ({"AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES": "zq-tools"},
      "ZOS_READ_ENABLED=true refused with AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES set: " + _ZOS_GUARD_C),

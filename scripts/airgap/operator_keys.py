@@ -119,7 +119,6 @@ _SEC_FEEDBACK = "Answer-feedback service (ADR-0005, default OFF)"
 _SEC_OWUI = "Open WebUI docs front end (ADR-0007, default ON)"
 _SEC_TEAM = "Team tools: Splunk gateway (ADR-0015)"
 _SEC_ZOS = "Read-only z/OS dataset reads for the Docs chat (pilot; ADR-0012, default OFF)"
-_SEC_AGENT_EXTRAS = "Prod agent extras"
 _SEC_INGEST = "Optional ingest (sh scripts/tools/run-task.sh airgap:ingest)"
 _SEC_POLICY = "Collection distribution policy"
 _SEC_FORBID = "Forbid list (scripts refuse these)"
@@ -146,7 +145,6 @@ SECTIONS: tuple[str, ...] = (
     _SEC_OWUI,
     _SEC_TEAM,
     _SEC_ZOS,
-    _SEC_AGENT_EXTRAS,
     _SEC_INGEST,
     _SEC_POLICY,
     _SEC_FORBID,
@@ -276,7 +274,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
     ),
     OperatorKey(
         "AGENT_CPU_REQUEST", _SEC_CLUSTER, "str", "250m",
-        "Site sizing override for the agent container CPU request (not the oauth-proxy sidecar).",
+        "Site sizing override for the agent container CPU request.",
         _EX_MAP, helm_path="resources.agent.requests.cpu",
     ),
     OperatorKey(
@@ -976,13 +974,6 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "ZOS_BRIDGE_MEMORY_LIMIT", _SEC_ZOS, "str", "512Mi",
         "Site sizing override for the bridge container memory limit (must be >= request).",
         _EX_MAP, helm_path="zosRead.resources.limits.memory",
-    ),
-
-    # --- Prod agent extras ---
-    OperatorKey(
-        "AGENT_ROUTE", _SEC_AGENT_EXTRAS, "bool", False,
-        "Render reencrypt OpenShift Route and oauth-proxy sidecar for the agent console.",
-        _EX_MAP, helm_path="route.enabled",
     ),
 
     # --- Optional ingest ---

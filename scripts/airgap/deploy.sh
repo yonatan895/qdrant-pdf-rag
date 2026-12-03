@@ -21,7 +21,6 @@ check_secret_name "${GATEWAY_API_KEY_SECRET:-}" GATEWAY_API_KEY_SECRET
 check_secret_name "${PULL_SECRET:-}" PULL_SECRET
 check_secret_name "${GATEWAY_CA_CONFIGMAP:-}" GATEWAY_CA_CONFIGMAP
 resolve_observability
-resolve_agent_route
 resolve_network_policy
 resolve_feedback
 resolve_openwebui
@@ -36,12 +35,6 @@ check_gap_release_stage "$MANIFEST"
 select_qdrant_chart
 require_kc
 command -v helm >/dev/null 2>&1 || die "helm is required on the air-gap bastion"
-
-# Operator console Route (ADR-0004).
-if [ "$AGENT_ROUTE" = "true" ]; then
-    require_oauth_pin
-    echo "==> Notice: the console Route authenticates any OpenShift user (oauth-proxy --email-domain=*, no SAR); restrict the cohort with the site's approved mechanism (issue #373)"
-fi
 
 # Optional components: the resolve_* calls above select them; map_values.py
 # refuses invalid selections before any mutation.
@@ -63,7 +56,6 @@ QDRANT_URL="http://${QDRANT_RELEASE}:6333"
 DEPLOY_IMAGES="qdrant agent"
 [ "$OTEL_BUNDLED" != "1" ] || DEPLOY_IMAGES="$DEPLOY_IMAGES openobserve"
 [ "$OTEL_COLLECTOR" != "1" ] || DEPLOY_IMAGES="$DEPLOY_IMAGES otelcol"
-[ "$AGENT_ROUTE" != "true" ] || DEPLOY_IMAGES="$DEPLOY_IMAGES oauth_proxy"
 [ "$OPENWEBUI_ENABLED" != "true" ] || DEPLOY_IMAGES="$DEPLOY_IMAGES openwebui openwebui_proxy"
 # shellcheck disable=SC2086
 verify_registry_images $DEPLOY_IMAGES
@@ -77,15 +69,12 @@ KC=${KC:-$(kc)}
 # the release values, the render and the inventories the steps below use.
 preflight_cluster_inputs dist
 preflight_render dist
-rm -f dist/openobserve-rendered.yaml dist/servicemonitor-rendered.yaml dist/agent-route.yaml
+rm -f dist/openobserve-rendered.yaml dist/servicemonitor-rendered.yaml
 if [ "$OTEL_BUNDLED" = "1" ]; then
     cat dist/app-helm-render/mainframe-rag/templates/openobserve-*.yaml > dist/openobserve-rendered.yaml
 fi
 if [ "$SERVICEMONITOR_DEPLOY" = "1" ]; then
     cp dist/app-helm-render/mainframe-rag/templates/servicemonitor.yaml dist/servicemonitor-rendered.yaml
-fi
-if [ "$AGENT_ROUTE" = "true" ]; then
-    cp dist/app-helm-render/mainframe-rag/templates/route.yaml dist/agent-route.yaml
 fi
 preflight_cluster_state dist
 
@@ -100,12 +89,12 @@ if [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
     fi
 fi
 
-# Retire a disabled or incompatible owned Route first: a failed rollout must not keep
-# known direct access. A valid OAuth Route (operator host/certificate choices) stays.
-if [ "${OWNED_ROUTE_PRESENT:-0}" = "1" ] && { [ "$AGENT_ROUTE" != "true" ] || [ "${OWNED_ROUTE_INCOMPATIBLE:-0}" = "1" ]; }; then
-    echo "==> Removing disabled or incompatible owned Route rag-agent before the release"
+# Retire the owned console Route (ADR-0018) first: a failed rollout must not keep a
+# known path to the agent.
+if [ "${OWNED_ROUTE_PRESENT:-0}" = "1" ]; then
+    echo "==> Removing the retired owned Route rag-agent before the release"
     $KC -n "$NAMESPACE" delete route.route.openshift.io/rag-agent --ignore-not-found ||
-        die "cannot remove disabled or incompatible owned Route rag-agent before the release"
+        die "cannot remove the retired owned Route rag-agent before the release"
 fi
 if [ "${OPENWEBUI_ROUTE_INCOMPATIBLE:-0}" = "1" ]; then
     echo "==> Removing incompatible owned Route rag-openwebui before the release"
@@ -152,9 +141,6 @@ run helm upgrade -i "$QDRANT_RELEASE" "$CHART" "$@"
 echo "==> Helm: mainframe-rag application release"
 run helm upgrade --install mainframe-rag charts/mainframe-rag \
     --namespace "$NAMESPACE" -f dist/mainframe-rag-release-values.yaml --take-ownership --server-side=false
-if [ "$AGENT_ROUTE" = "true" ]; then
-    verify_agent_route "${ROUTE_DESTINATION_CA_FILE:-}"
-fi
 [ "$OPENWEBUI_ENABLED" != "true" ] || verify_openwebui_route "${ROUTE_DESTINATION_CA_FILE:-}"
 [ "${METRICS_ENABLED:-false}" = "true" ] || echo "==> Metrics off: ServiceMonitor not deployed"
 [ "$OTEL_BUNDLED" = "1" ] || echo "==> OpenObserve not deployed (tracing off or external OTLP endpoint)"
@@ -201,6 +187,10 @@ else
     if [ -s dist/app-disabled-cleanup.json ]; then
         $KC -n "$NAMESPACE" delete -f dist/app-disabled-cleanup.json --ignore-not-found
     fi
+    retire_console_serving_secret
+    if [ "${RETIRED_COOKIE_IN_USE:-0}" = "1" ]; then
+        echo "==> Notice: Secret rag-agent-oauth-cookie belonged to the retired console Route and this release no longer mounts it. A rollback to the previous bundle still needs it: once this release is accepted, delete it with '$KC -n $NAMESPACE delete secret rag-agent-oauth-cookie'. The next airgap:validate or airgap:deploy refuses while it exists."
+    fi
 fi
 [ "$OPENWEBUI_ENABLED" != "true" ] || provision_openwebui_pipe
 [ "$OPENWEBUI_ENABLED" != "true" ] || provision_openwebui_prompts
@@ -223,9 +213,6 @@ if [ "$ZOS_READ_ENABLED" = "true" ] && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
         die "z/OS bridge rag-mcp-ftp is not Ready within 180s; the rest of the release is deployed. Fix the bridge configuration (docs/deploy.md#zos-read-deploy) and re-run airgap:deploy, or set ZOS_READ_ENABLED=false"
     fi
     verify_running_images zos_bridge
-fi
-if [ "$AGENT_ROUTE" = "true" ]; then
-    echo "Route rag-agent -> svc port oauth, reencrypt, timeout 300s"
 fi
 # Last step: only a completed rollout records a declared gap promotion.
 record_gap_promotion
