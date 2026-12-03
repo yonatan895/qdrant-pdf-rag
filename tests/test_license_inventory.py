@@ -601,9 +601,11 @@ AMBIGUOUS_RPMS = {"cracklib", "cracklib-dicts", "gzip", "less", "libcbor", "libd
                   "libfdisk", "libfido2", "libpwquality", "libseccomp", "libutempter", "openssh",
                   "openssh-clients", "pam", "shadow-utils-subid", "util-linux", "util-linux-core"}
 ALL_LICENCES_REF = "https://github.com/yonatan895/qdrant-pdf-rag/issues/1118#issuecomment-6543481300"
-# The kit scope approval in force; earlier kit approvals are superseded.
-KIT_SCOPE_APPROVAL_REF = "https://github.com/yonatan895/qdrant-pdf-rag/pull/1250#issuecomment-6898865253"
-APPROVED_KIT_DIGEST = "0c4f16f9a6dfee431160ab100547d2d3729a48c5dd1495068357a6f1106a2fb0"
+# The kit scope approval in force: the maintainer's decision of 2026-12-03 after the dev kit
+# RPM set was re-resolved on the same base; earlier kit approvals are superseded.
+KIT_SCOPE_APPROVAL_REF = ("maintainer decision 2026-12-03, working session: \"I approve the kit digest e8722335\""
+                          " (dev kit RPM set re-resolved on the same UBI base)")
+APPROVED_KIT_DIGEST = "e8722335ceac9bc838eb7c4ef8c2a9e0060d1618ae117fcde0492a2b8f30c806"
 
 
 def test_repository_kit_record_passes_the_enforced_gate_at_the_approved_digest():

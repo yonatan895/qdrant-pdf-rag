@@ -477,7 +477,7 @@ def _drop(group: str, key: str, value: str):
 
 @pytest.mark.parametrize("mutate, message", [
     (_drop("components", "id", "rpm:git-core"),
-     "devkit: rpm git-core-0:2.52.0-1.el9.x86_64: kit package has no license record"),
+     "devkit: rpm git-core-0:2.52.1-1.el9_9.x86_64: kit package has no license record"),
     (_drop("python", "name", "ruff"), "devkit: python:ruff: locked dev package has no kit license record"),
     (_drop("components", "id", "kit-tool:oc"), "devkit: tool scripts/tools/oc-pin.txt: kit tool has no license record"),
 ])
