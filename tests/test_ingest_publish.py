@@ -2285,6 +2285,215 @@ def test_same_path_reissue_with_a_new_form_number_cuts_over_by_lineage(tmp_path,
     assert fake.aliases[ALIAS] == live_2, "the next ordinary run is steady state"
 
 
+# --- Refresh lineage over every complete revision of a path -----------------
+#
+# A changed document's first attempt can leave a latest record that names the
+# new revision or nothing (error, empty, dry, or a republish after a hand
+# rollback). The old revision, inherited from live, must still be replaced by
+# the NEXT ORDINARY run: lineage covers every revision a complete record of the
+# path stamped, plus the latest record's.
+
+
+def _published_then_edited(tmp_path, monkeypatch):
+    """Publish DOC_A at revision A, then change the file's bytes (same doc id).
+    Returns (fake, corpus, progress, path, revision A, live generation)."""
+    from scripts.make_synthetic_pdf import build as make_pdf
+
+    from mainframe_rag.ingest.inventory import load_inventory
+
+    fake, corpus, progress = _published_one(tmp_path, monkeypatch)
+    path = corpus / "doc_a.pdf"
+    rev_a = load_inventory(progress)[str(path)].source_rev
+    assert rev_a and _revisions_in(fake, fake.aliases[ALIAS]) == {rev_a}
+    make_pdf(path, doc_id=DOC_A, title="Revised Reference")
+    return fake, corpus, progress, path, rev_a, fake.aliases[ALIAS]
+
+
+def _next_ordinary_run_cuts_over(monkeypatch, fake, corpus, progress, path, rev_old, live_old):
+    """The next ordinary run publishes the walked revision alone: the old
+    revision's points and markers are gone from the new live generation, the
+    superseded generation is retained, and one more run is steady state."""
+    from mainframe_rag.ingest.inventory import load_inventory
+
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    live = fake.aliases[ALIAS]
+    assert live != live_old
+    rev_new = load_inventory(progress)[str(path)].source_rev
+    assert rev_new and rev_new != rev_old
+    assert _revisions_in(fake, live) == {rev_new}, "the old revision's points are gone"
+    assert _marker_revisions_in(fake, live) == {rev_new}, "no orphaned marker"
+    assert rev_old in _revisions_in(fake, live_old), "superseded generation retained"
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert fake.aliases[ALIAS] == live, "the next ordinary run is steady state"
+    return live
+
+
+def test_failed_embed_of_a_changed_document_keeps_its_lineage(tmp_path, monkeypatch):
+    """The changed document's embed fails (e.g. a gateway timeout), so
+    its latest record is `error` with no source revision. The next ordinary
+    run still replaces the published revision and cuts over."""
+    from mainframe_rag.ingest import run_ingest
+    from mainframe_rag.ingest.inventory import load_inventory
+
+    fake, corpus, progress, path, rev_a, live_1 = _published_then_edited(tmp_path, monkeypatch)
+
+    def failing_embed(*args, **kwargs):
+        raise RuntimeError("injected embed failure")
+
+    with monkeypatch.context() as m:
+        m.setattr(run_ingest, "embed_batch", failing_embed)
+        assert _run_main(monkeypatch, corpus, progress) == 1
+    failed = load_inventory(progress)[str(path)]
+    assert failed.status == "error" and failed.source_rev is None
+    assert fake.aliases[ALIAS] == live_1
+    _next_ordinary_run_cuts_over(monkeypatch, fake, corpus, progress, path, rev_a, live_1)
+
+
+def test_storage_failure_before_the_lineage_delete_keeps_the_lineage(tmp_path, monkeypatch):
+    """A storage failure in the refresh, before the lineage
+    delete, records `error` stamped with the NEW revision. The next ordinary
+    run still replaces the published revision and cuts over."""
+    from mainframe_rag.ingest import run_ingest
+    from mainframe_rag.ingest.inventory import load_inventory
+
+    fake, corpus, progress, path, rev_a, live_1 = _published_then_edited(tmp_path, monkeypatch)
+
+    def failing_delete(*args, **kwargs):
+        raise RuntimeError("injected storage failure")
+
+    with monkeypatch.context() as m:
+        m.setattr(run_ingest, "delete_completion", failing_delete)
+        assert _run_main(monkeypatch, corpus, progress) == 1
+    failed = load_inventory(progress)[str(path)]
+    assert failed.status == "error" and failed.source_rev not in (None, rev_a)
+    assert fake.aliases[ALIAS] == live_1
+    _next_ordinary_run_cuts_over(monkeypatch, fake, corpus, progress, path, rev_a, live_1)
+
+
+def test_empty_revision_then_a_fixed_file_keeps_the_lineage(tmp_path, monkeypatch):
+    """The changed file is empty (no text), so its latest
+    record is `empty`. The operator abandons the refused build and fixes the
+    file; the next ordinary run replaces the published revision."""
+    import pymupdf
+
+    from mainframe_rag.ingest.inventory import load_inventory
+    from mainframe_rag.ingest.publish import publish_state_path
+
+    fake, corpus, progress, path, rev_a, live_1 = _published_then_edited(tmp_path, monkeypatch)
+    blank = pymupdf.open()
+    blank.new_page()
+    blank.save(path)
+    blank.close()
+    assert _run_main(monkeypatch, corpus, progress) == 1
+    empty = load_inventory(progress)[str(path)]
+    assert empty.status == "empty" and empty.source_rev not in (None, rev_a)
+    assert fake.aliases[ALIAS] == live_1
+    publish_state_path(progress, ALIAS).unlink()  # abandon the refused build
+
+    from scripts.make_synthetic_pdf import build as make_pdf
+
+    make_pdf(path, doc_id=DOC_A, title="Fixed Reference")
+    _next_ordinary_run_cuts_over(monkeypatch, fake, corpus, progress, path, rev_a, live_1)
+
+
+def test_dry_run_with_the_same_progress_file_keeps_the_lineage(tmp_path, monkeypatch):
+    """A --dry-run sharing the progress file records `dry`
+    for the changed document. The next real run replaces the published
+    revision and cuts over."""
+    from mainframe_rag.ingest.inventory import load_inventory
+
+    fake, corpus, progress, path, rev_a, live_1 = _published_then_edited(tmp_path, monkeypatch)
+    assert _run_main(monkeypatch, corpus, progress, "--dry-run") == 0
+    dry = load_inventory(progress)[str(path)]
+    assert dry.status == "dry" and dry.source_rev not in (None, rev_a)
+    assert fake.aliases[ALIAS] == live_1
+    _next_ordinary_run_cuts_over(monkeypatch, fake, corpus, progress, path, rev_a, live_1)
+
+
+def test_republish_after_a_hand_rollback_keeps_the_lineage(tmp_path, monkeypatch):
+    """Revision B is published, then the operator swaps the
+    alias back to A's generation by hand. The latest record names B, but the
+    next build clones A's generation: the ordinary run replaces A again."""
+    from mainframe_rag.ingest.inventory import load_inventory
+    from mainframe_rag.ingest.qdrant_io import swap_alias_to
+
+    fake, corpus, progress, path, rev_a, live_1 = _published_then_edited(tmp_path, monkeypatch)
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    live_2 = fake.aliases[ALIAS]
+    rev_b = load_inventory(progress)[str(path)].source_rev
+    assert live_2 != live_1 and _revisions_in(fake, live_2) == {rev_b}
+    swap_alias_to(fake, _settings(qdrant_collection=ALIAS), live_1, live_2)
+    assert fake.aliases[ALIAS] == live_1
+    live_3 = _next_ordinary_run_cuts_over(monkeypatch, fake, corpus, progress, path, rev_a, live_1)
+    assert live_3 != live_2, "a fresh generation, never the rolled-back one rebound"
+
+
+def test_a_build_refused_under_latest_only_lineage_recovers_by_abandoning_it(tmp_path, monkeypatch):
+    """Upgrade path: a build refused as residue under the older
+    lineage (latest record only) already holds the walked revision complete,
+    so a plain rerun still skips it and refuses. Abandoning that build (remove
+    the publish sidecar) is the documented recovery: the next ordinary run
+    replaces the old revision and cuts over."""
+    from mainframe_rag.ingest import run_ingest
+    from mainframe_rag.ingest.publish import publish_state_path
+
+    fake, corpus, progress, path, rev_a, live_1 = _published_then_edited(tmp_path, monkeypatch)
+
+    def failing_embed(*args, **kwargs):
+        raise RuntimeError("injected embed failure")
+
+    with monkeypatch.context() as m:
+        m.setattr(run_ingest, "complete_revision_history", lambda progress: {})  # latest record only
+        with monkeypatch.context() as m2:
+            m2.setattr(run_ingest, "embed_batch", failing_embed)
+            assert _run_main(monkeypatch, corpus, progress) == 1
+        with pytest.raises(RuntimeError, match="unmarked residue"):
+            _run_main(monkeypatch, corpus, progress)
+    with pytest.raises(RuntimeError, match="unmarked residue"):
+        _run_main(monkeypatch, corpus, progress)
+    assert fake.aliases[ALIAS] == live_1
+    publish_state_path(progress, ALIAS).unlink()
+    _next_ordinary_run_cuts_over(monkeypatch, fake, corpus, progress, path, rev_a, live_1)
+
+
+def test_lineage_never_takes_a_revision_another_path_serves(tmp_path, monkeypatch):
+    """Cross-path guard: path p goes A -> B, then path q is published
+    holding A's bytes (same source revision A, another doc id). When p changes
+    again, p's history must not delete q's revision A: the run cuts over with
+    q's A and p's new revision both served."""
+    import shutil
+
+    from scripts.make_synthetic_pdf import build as make_pdf
+
+    from mainframe_rag.ingest.inventory import load_inventory
+
+    fake, corpus, progress = _published_one(tmp_path, monkeypatch)
+    path = corpus / "doc_a.pdf"
+    rev_a = load_inventory(progress)[str(path)].source_rev
+    a_bytes = tmp_path / "a-copy.pdf"
+    shutil.copyfile(path, a_bytes)  # the original revision's exact bytes
+    make_pdf(path, doc_id=DOC_A, title="Revised Reference")
+    assert _run_main(monkeypatch, corpus, progress) == 0  # p publishes B
+    rev_b = load_inventory(progress)[str(path)].source_rev
+    other = corpus / f"{DOC_B}_copy.pdf"
+    shutil.copyfile(a_bytes, other)
+    assert _run_main(monkeypatch, corpus, progress) == 0  # q publishes A
+    q = load_inventory(progress)[str(other)]
+    assert q.source_rev == rev_a and q.doc_id == DOC_B
+    live_q = fake.aliases[ALIAS]
+    assert _revisions_in(fake, live_q) == {rev_a, rev_b}
+
+    make_pdf(path, doc_id=DOC_A, title="Third Reference")
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    live = fake.aliases[ALIAS]
+    rev_c = load_inventory(progress)[str(path)].source_rev
+    assert rev_c not in (rev_a, rev_b)
+    assert _revisions_in(fake, live) == {rev_a, rev_c}, "q's revision A is never p's lineage"
+    assert _marker_revisions_in(fake, live) == {rev_a, rev_c}
+    assert _run_main(monkeypatch, corpus, progress) == 0
+    assert fake.aliases[ALIAS] == live
+
+
 def test_stale_completion_markers_revision_scoped_exclusion():
     """R-REV: stale_completion_markers excuses only the retired revision,
     not retained sibling revisions of the same document."""
