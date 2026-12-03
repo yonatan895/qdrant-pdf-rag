@@ -8,8 +8,10 @@ to the physical it validated, so an alias swap never redirects an in-flight requ
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from dataclasses import dataclass
+from typing import Any
 
 from mainframe_rag.config import Settings
 from mainframe_rag.ingest.build import (
@@ -22,7 +24,15 @@ from mainframe_rag.ingest.publish import publication_metadata_point_id
 from mainframe_rag.ingest.representation import (
     resolve_serving_generation as resolve_representation_generation,
 )
+from mainframe_rag.ingest.retirement import (
+    decode_tombstone,
+    tombstone_matches,
+    tombstone_point_id,
+)
+from mainframe_rag.logs import json_log
 from mainframe_rag.ports import AsyncQdrantReader
+
+log = logging.getLogger("agent.serving")
 
 # `empty` is absent: readiness accepts it as bootstrap, but there is nothing to retrieve.
 SERVABLE_OUTCOMES = ("compatible", "record_only_drift")
@@ -32,13 +42,17 @@ SERVABLE_OUTCOMES = ("compatible", "record_only_drift")
 class ServingGeneration:
     """One validated serving target; `physical` is None when nothing is published and
     `binding` is None only when not servable. `fault` marks an `unknown` caused by a store
-    read that failed after the alias read, as opposed to a build the store answered for."""
+    read that failed after the alias read, as opposed to a build the store answered for.
+    `retirement` is set when the servable build's control holds a point at the retirement
+    tombstone id: its state (`retiring`/`retired`), or `invalid` when that point is not this
+    build's valid tombstone. It never refuses."""
 
     physical: str | None
     outcome: str
     details: tuple[str, ...] = ()
     binding: BuildBinding | None = None
     fault: bool = False
+    retirement: str | None = None
 
     @property
     def servable(self) -> bool:
@@ -56,15 +70,17 @@ async def resolve_published_generation(
     if physical is None or outcome not in SERVABLE_OUTCOMES:
         return ServingGeneration(physical, outcome, tuple(details))
     control = physical + "__completions"
+    metadata_id, tombstone_id = publication_metadata_point_id(control), tombstone_point_id(control)
     try:
         aliases = await client.get_aliases()
-        records = await client.retrieve(
-            control, ids=[publication_metadata_point_id(control)], with_payload=True,
-        )
+        # The tombstone rides on the publication read: one retrieve, records picked by id.
+        records = await client.retrieve(control, ids=[metadata_id, tombstone_id], with_payload=True)
     except Exception:  # noqa: BLE001 — a store read fault, not a verdict on the build
         return ServingGeneration(physical, "unknown", ("build_control",), fault=True)
     try:
-        payload = (records[0].payload or {}) if records else None
+        by_id = {str(record.id): record for record in records}
+        metadata = by_id.get(metadata_id)
+        payload = (metadata.payload or {}) if metadata is not None else None
         if payload is not None and payload.get("record_type") != "publication-metadata":
             raise ValueError("invalid publication control record")
         if payload is None:
@@ -79,7 +95,22 @@ async def resolve_published_generation(
                                   {a.alias_name: a.collection_name for a in aliases.aliases})
     except Exception:  # noqa: BLE001 — fixed refusal, never upstream/storage text
         return ServingGeneration(physical, "unknown", ("build_control",))
-    return ServingGeneration(physical, outcome, tuple(details), binding)
+    tombstone = by_id.get(tombstone_id)
+    retirement = None if tombstone is None else _retirement(tombstone.payload, control, binding)
+    if retirement is not None:
+        # Serve and signal (docs/agent.md, serving gate): one fixed event per validation.
+        log.warning(json_log("serving", "serving_build_tombstoned", physical=physical,
+                             build_id=binding.build_id, state=retirement))
+    return ServingGeneration(physical, outcome, tuple(details), binding, retirement=retirement)
+
+
+def _retirement(payload: Any, control: str, binding: BuildBinding) -> str:
+    """The state of this build's own tombstone; `invalid` for any other point at its id."""
+    try:
+        tombstone = decode_tombstone(payload or {}, control)
+        return str(tombstone["state"]) if tombstone_matches(tombstone, binding) else "invalid"
+    except Exception:  # noqa: BLE001 — InvalidTombstone included: a damaged point signals, never refuses
+        return "invalid"
 
 
 class ServingGate:

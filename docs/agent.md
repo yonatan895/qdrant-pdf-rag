@@ -80,7 +80,7 @@ as `chatcmpl-<request_id>`). The ops endpoints carry none: `/healthz`,
   packing/trimming omitted, and the prompt's worked example cite, are never
   accepted as grounding.
 - `GET /healthz` (readiness) — `HealthzResponse{status, qdrant, embed?,
-  representation, rerank?}`. Qdrant is checked by GET-ting the pooled client's
+  representation, rerank?, serving_warning?}`. Qdrant is checked by GET-ting the pooled client's
   `{base}/readyz` and requiring exactly `200` plus the body `all shards are
   ready` (case/space normalized); the upstream body stays out of both logs
   and client bodies, never the client. `embed` is tri-state: `None` when no embedder is configured,
@@ -109,7 +109,11 @@ as `chatcmpl-<request_id>`). The ops endpoints carry none: `/healthz`,
   `empty` stays ready on purpose: the deploy -> ingest sequence waits for
   the agent before data exists (bootstrap must not deadlock); requests are
   still refused by the serving gate. Any Qdrant exception becomes
-  `503 qdrant_unready`.
+  `503 qdrant_unready`. `serving_warning` is absent unless the validated
+  servable build carries a retirement tombstone ([serving contract](#serving-contract)); then it is the fixed
+  text `serving_build_tombstoned: the serving alias names a build that data
+  disposal tombstoned; recovery: docs/ingest.md#tombstoned-serving-build` and
+  never changes `status` or the HTTP code.
 - Through the Route, `/healthz` requires OAuth: the sidecar skips auth only
   for `/livez`. `/healthz` stays uncached and unlimited on the pod port
   (kubelet and in-cluster callers admitted by NetworkPolicy), so its upstream
@@ -128,7 +132,8 @@ as `chatcmpl-<request_id>`). The ops endpoints carry none: `/healthz`,
   `empty`) is the fixed `503 representation_unavailable` JSON envelope on
   the API and the stream endpoints (the console's HTML form keeps its
   fixed error banner). The gate is read-only — it never writes metadata or
-  repairs collections.
+  repairs collections. A tombstoned serving build is served and signalled,
+  never refused ([serving contract](#serving-contract)).
 - `POST /v1/chat` (native) and `POST /v1/chat/completions` (OpenAI-compatible
   alias) — `ChatRequest{messages (client-managed history; min 1, roles
   `system`/`user`/`assistant`, `extra="forbid"`), product?, version?,
@@ -1503,6 +1508,17 @@ physical retained: its complete immutable pair remains valid for the admitted
 reader. A subsequent fresh validation resolves the successor. A generation
 without a build binding (a pre-build publication) is refused as `legacy`
 (`unbound_generation`); no build UUID is invented for it.
+**Tombstoned serving build (serve and signal):** the publication-control retrieve
+the validation already makes also asks for the retirement tombstone id (records
+are picked by id; no added read). A point there never refuses and never makes
+readiness fail: the build stays servable, the validation logs the warning event
+`serving_build_tombstoned` once (physical, build id, and state `retiring`/`retired`,
+or `invalid` for a point that is not this build's valid tombstone; no tombstone
+payload; cached requests do not log again), and `/healthz` answers 200 `ok` with
+the fixed `serving_warning`. The signal clears on the first validation after the
+tombstone point is deleted or the serving alias moves to another build
+([recovery](ingest.md#tombstoned-serving-build)). Exact reads and source cursors of
+that build still answer 404 ([error contract](#2-error-contract)).
 
 The gate binds a request to a validated physical name, and aliases become visible
 after revalidation. A resolution failure on the request path is cached and re-raised
@@ -1542,7 +1558,10 @@ implements the build-pinned read without using the gate.
 `test_resolve_refuses_physical_drift_even_when_alias_metadata_is_compatible`,
 `test_gate_caches_within_ttl_and_revalidates`,
 `test_fresh_validation_store_fault_never_refuses_requests`,
-`test_fresh_validation_real_refusal_is_cached_for_requests`, plus endpoint refusal tests in
+`test_fresh_validation_real_refusal_is_cached_for_requests`,
+`test_a_tombstoned_serving_build_is_served_and_signalled_once_per_validation`,
+`tests/test_agent_api.py::test_a_tombstoned_serving_build_serves_and_healthz_signals_until_recovery`,
+plus endpoint refusal tests in
 `tests/test_agent_api.py`, `tests/test_chat_api.py`, `tests/test_webui.py`.
 These pin binding/refusal/cache behavior, not immutability or absence of concurrent
 mutation. Active-reader repair and warm-cache mutation remain open acceptance

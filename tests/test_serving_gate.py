@@ -555,6 +555,126 @@ async def test_flat_unbound_collection_is_refused_as_legacy():
     assert not flat.writes
 
 
+def _tombstoned(state="retiring", tombstone=None):
+    """A published serving build whose control holds a retirement tombstone (by default this
+    build's own, as disposal S1 stores it when the alias moved onto the target)."""
+    from tests.fakes import published_build, retirement_tombstone
+
+    s = _settings()
+    alias = s.qdrant_collection
+    physical = alias + "__gen_tombstoned"
+    control = physical + "__completions"
+    build_aliases, publications = published_build(alias, physical)
+    qd = AliasQdrant(
+        aliases={alias: physical, **build_aliases},
+        manifests={control: manifest_envelope(s, RULES, control)},
+        publications=publications, points={physical},
+        tombstones={control: tombstone or retirement_tombstone(alias, physical, state=state)},
+    )
+    return s, qd, control
+
+
+def _signals(caplog):
+    import json
+
+    return [json.loads(r.getMessage()) for r in caplog.records
+            if r.levelname == "WARNING" and "serving_build_tombstoned" in r.getMessage()]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("state", ["retiring", "retired"])
+async def test_a_tombstoned_serving_build_is_served_and_signalled_once_per_validation(state, caplog):
+    """Serve and signal: the tombstone rides on the control read the gate already makes, the
+    build stays servable, and each validation (not each cached request) logs one fixed event."""
+    import logging
+
+    from mainframe_rag.agent.serving import ServingGate
+
+    s, qd, control = _tombstoned(state)
+    gate = ServingGate(ttl_s=60.0)
+    with caplog.at_level(logging.WARNING):
+        served = [await gate.generation(qd, s, RULES) for _ in range(4)]
+    assert all(g.servable and g.outcome == "compatible" and g.binding is not None for g in served)
+    assert qd.retrieved == [control, control], "manifest and publication reads only, no added read"
+    signals = _signals(caplog)
+    assert len(signals) == 1, signals
+    assert signals[0]["state"] == state and signals[0]["physical"] == s.qdrant_collection + "__gen_tombstoned"
+    assert "op" not in signals[0].values() and "CHG-1" not in caplog.text, "tombstone payload leaked"
+    assert getattr(served[0], "retirement", None) == state
+    assert not qd.writes
+
+    # Recovery (the documented tombstone-point delete): the next validation clears the signal.
+    del qd.tombstones[control]
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        recovered = await gate.generation(qd, s, RULES, fresh=True)
+        following = await gate.generation(qd, s, RULES)
+    assert recovered.servable and following is recovered
+    assert getattr(recovered, "retirement", "unset") is None
+    assert _signals(caplog) == []
+
+
+@pytest.mark.anyio
+async def test_moving_the_alias_off_a_tombstoned_build_clears_the_signal(caplog):
+    import logging
+
+    from mainframe_rag.agent.serving import ServingGate
+    from tests.fakes import published_build
+
+    s, qd, _control = _tombstoned()
+    alias = s.qdrant_collection
+    successor = alias + "__gen_successor"
+    build_aliases, publications = published_build(alias, successor, "22345678-1234-4234-8234-123456789abc")
+    qd.aliases.update(build_aliases)
+    qd.publications.update(publications)
+    qd.manifests[successor + "__completions"] = manifest_envelope(s, RULES, successor + "__completions")
+    qd.points.add(successor)
+    gate = ServingGate(ttl_s=0.0)
+    with caplog.at_level(logging.WARNING):
+        tombstoned = await gate.generation(qd, s, RULES)
+        qd.aliases[alias] = successor
+        moved = await gate.generation(qd, s, RULES)
+    assert tombstoned.servable and getattr(tombstoned, "retirement", None) == "retiring"
+    assert moved.servable and moved.physical == successor
+    assert getattr(moved, "retirement", "unset") is None
+    assert [e["physical"] for e in _signals(caplog)] == [alias + "__gen_tombstoned"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("damage", ["undecodable", "another-build", "tombstone-first"])
+async def test_a_damaged_or_reordered_tombstone_point_never_refuses_serving(damage, caplog):
+    """A point at the tombstone id that is not this build's valid tombstone is still signalled
+    (exact reads refuse it as storage damage); the store may return the two records in any order."""
+    import logging
+
+    from mainframe_rag.agent.serving import ServingGate
+    from tests.fakes import retirement_tombstone
+
+    s = _settings()
+    physical = s.qdrant_collection + "__gen_tombstoned"
+    stored = {
+        "undecodable": {"record_type": "retirement-tombstone"},
+        "another-build": retirement_tombstone(s.qdrant_collection, physical,
+                                              "99345678-1234-4234-8234-123456789abc"),
+        "tombstone-first": None,
+    }[damage]
+    s, qd, _control = _tombstoned(tombstone=stored)
+    if damage == "tombstone-first":
+        retrieve = qd.retrieve
+
+        async def reversed_records(name, ids, **kwargs):
+            return list(reversed(await retrieve(name, ids, **kwargs)))
+
+        qd.retrieve = reversed_records
+    with caplog.at_level(logging.WARNING):
+        generation = await ServingGate(ttl_s=0.0).generation(qd, s, RULES)
+    assert (generation.outcome, generation.details) == ("compatible", ())
+    assert generation.servable and generation.binding is not None
+    expected = "retiring" if damage == "tombstone-first" else "invalid"
+    assert [e["state"] for e in _signals(caplog)] == [expected]
+    assert getattr(generation, "retirement", None) == expected
+
+
 def test_serving_read_surface_accepts_real_clients_and_rejects_writes(tmp_path):
     """Read-only credentials stay the runtime boundary; this pins the code-level one that the
     qa:typecheck checker enforces on real sync/async clients."""

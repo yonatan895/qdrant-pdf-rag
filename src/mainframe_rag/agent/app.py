@@ -1245,6 +1245,9 @@ class HealthzResponse(BaseModel):
     representation: str | None = None
     # None when rerank is disabled, else whether the 1x1 score probe answered; false degrades.
     rerank: bool | None = None
+    # Fixed text while the served build carries a retirement tombstone; never degrades.
+    # Absent otherwise, so the ordinary body keeps its shape.
+    serving_warning: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ErrorEnvelope(BaseModel):
@@ -1640,6 +1643,13 @@ async def probe_rerank_health() -> bool:
     return error is None
 
 
+# Served on purpose (serve and signal); the recovery is the disposal runbook's.
+_SERVING_BUILD_TOMBSTONED = (
+    "serving_build_tombstoned: the serving alias names a build that data disposal "
+    "tombstoned; recovery: docs/ingest.md#tombstoned-serving-build"
+)
+
+
 async def evaluate_healthz() -> tuple[HealthzResponse, int]:
     """Readiness for GET /healthz and the console badge: (body, status). Degraded is non-2xx since
     Kubernetes probes treat 200-399 as success; `empty` stays ready so deploy can precede ingest."""
@@ -1677,12 +1687,15 @@ async def evaluate_healthz() -> tuple[HealthzResponse, int]:
 
     # Uncached: probes must see an alias rollback or a degraded contract immediately.
     representation = "unknown"
+    serving_warning: str | None = None
     try:
         assert serving_gate is not None, "lifespan must initialize the serving gate"
         generation = await serving_gate.generation(
             qdrant, settings, extraction_rules_version(), fresh=True
         )
         representation = generation.outcome
+        if generation.servable and generation.retirement is not None:
+            serving_warning = _SERVING_BUILD_TOMBSTONED
     except Exception as exc:  # noqa: BLE001 — exotic doubles report unknown
         log.warning(json_log("healthz", "health", representation_error=type(exc).__name__))
 
@@ -1705,6 +1718,7 @@ async def evaluate_healthz() -> tuple[HealthzResponse, int]:
             embed=embed_ok,
             representation=representation,
             rerank=rerank_ok,
+            serving_warning=serving_warning,
         ),
         200 if status == "ok" else 503,
     )

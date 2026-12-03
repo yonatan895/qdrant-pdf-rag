@@ -629,15 +629,35 @@ def published_build(alias, physical, build_id="12345678-1234-4234-8234-123456789
     return aliases, {control: publication}
 
 
+def retirement_tombstone(alias, physical, build_id="12345678-1234-4234-8234-123456789abc", state="retiring"):
+    """The retirement tombstone data disposal stores in the control of the build
+    `published_build` returns, in the shape `decode_tombstone` accepts."""
+    retired = state == "retired"
+    stamp = "2026-11-28T10:00:00Z"
+    return {
+        "record_type": "retirement-tombstone", "tombstone_schema": 1,
+        "target_collection": physical + "__completions", "build_id": build_id, "logical_alias": alias,
+        "data_collection": physical, "gen_fp": "recipe", "corpus_fp": "corpus", "state": state,
+        "content_seal": None, "source_catalog": None, "data_points": 1, "snapshots": [],
+        "keep": {"n": 1, "kept_build_ids": [], "below_keep_override": False},
+        "readers_stopped_at": stamp, "recovery_ref": "CHG-1", "operator": "op", "plan_digest": "0" * 64,
+        "tool_release": None, "created_at": stamp, "retired_at": stamp if retired else None,
+        "completion": {"resumed": False, "readers_stopped_at": stamp, "operator": "op", "recovery_ref": "CHG-1",
+                       "kept_unverified": []} if retired else None,
+    }
+
+
 class AliasQdrant:
     """Async Qdrant double for the serving gate: scripted aliases, physical collections and
     `manifests` (completion collection -> payload or None); `points` names collections holding
-    points. Reads are async, like the agent's client."""
+    points; `tombstones` (control collection -> payload) are points at the tombstone id.
+    Reads are async, like the agent's client."""
 
-    def __init__(self, aliases=None, manifests=None, points=(), publications=None):
+    def __init__(self, aliases=None, manifests=None, points=(), publications=None, tombstones=None):
         self.aliases = dict(aliases or {})
         self.manifests = dict(manifests or {})
         self.publications = dict(publications or {})
+        self.tombstones = dict(tombstones or {})
         self.points = set(points)
         self.retrieved: list[str] = []
         self.writes: list[str] = []  # any mutating call records here (read-only proof)
@@ -656,10 +676,12 @@ class AliasQdrant:
     async def retrieve(self, name, ids, *, with_payload=True, with_vectors=False):
         from mainframe_rag.ingest.publish import publication_metadata_point_id
         from mainframe_rag.ingest.representation import manifest_point_id
+        from mainframe_rag.ingest.retirement import tombstone_point_id
 
         self.retrieved.append(name)
         stored = {manifest_point_id(name): self.manifests.get(name),
-                  publication_metadata_point_id(name): self.publications.get(name)}
+                  publication_metadata_point_id(name): self.publications.get(name),
+                  tombstone_point_id(name): self.tombstones.get(name)}
         return [SimpleNamespace(id=str(point_id), payload=stored[str(point_id)] if with_payload else None,
                                 vector=None)
                 for point_id in ids if stored.get(str(point_id)) is not None]

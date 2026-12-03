@@ -1362,12 +1362,16 @@ thread pool.
     the collection because a collection delete orphans its snapshot files
     (they are listed again if the name is recreated). Serving target,
     aliases, sidecar and the stored tombstone are re-read before each delete.
-  - Recovery from a `retiring` tombstone on the serving build. S1's re-read
+  - <a id="tombstoned-serving-build"></a>Recovery from a `retiring` tombstone on the serving build. S1's re-read
     and its write are two calls (Qdrant aliases have no compare-and-swap), so
     a hand move of the serving alias onto the build between them stores the
     tombstone on the serving build. S2 then refuses with `E_LIVE` and
     nothing is deleted, but the agent answers 404 for exact reads of that
-    build until one of these is done:
+    build until one of these is done. Search and answers keep serving it
+    meanwhile, and the agent signals the state: the warning log event
+    `serving_build_tombstoned` and `/healthz` `serving_warning` at 200
+    ([serving gate](agent.md#serving-contract)); both clear once
+    one of these is done:
     - The move was not meant (the disposal should go on): point the serving
       alias back at the build the dry run's `PLAN live` line named, then
       rerun the same `--execute` command. It resumes from the tombstone and

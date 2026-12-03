@@ -965,6 +965,62 @@ def test_gate_degrades_after_metadata_drift_and_recovers(client, monkeypatch):
     assert len(calls) == 2
 
 
+def test_a_tombstoned_serving_build_serves_and_healthz_signals_until_recovery(client, monkeypatch):
+    """Serve and signal: search keeps answering from the tombstoned serving build, /healthz stays
+    200 ok with the fixed detail, and the detail clears once the tombstone is gone or the alias moves."""
+    from mainframe_rag.ingest.rules_version import extraction_rules_version
+    from tests.fakes import AliasQdrant, manifest_envelope, published_build, retirement_tombstone
+
+    detail = ("serving_build_tombstoned: the serving alias names a build that data disposal "
+              "tombstoned; recovery: docs/ingest.md#tombstoned-serving-build")
+    s = app_mod.settings
+    rules = extraction_rules_version()
+    alias = s.qdrant_collection
+    physical, successor = alias + "__gen_tombstoned", alias + "__gen_successor"
+    qd = AliasQdrant(aliases={alias: physical}, points={physical, successor})
+    for name, build_id in ((physical, "12345678-1234-4234-8234-123456789abc"),
+                           (successor, "22345678-1234-4234-8234-123456789abc")):
+        build_aliases, publications = published_build(alias, name, build_id)
+        qd.aliases.update(build_aliases)
+        qd.publications.update(publications)
+        qd.manifests[name + "__completions"] = manifest_envelope(s, rules, name + "__completions")
+    control = physical + "__completions"
+    qd.tombstones[control] = retirement_tombstone(alias, physical)
+    served: list[str] = []
+
+    def recording_search(*args, **kwargs):
+        served.append(args[2])  # the collection the request is bound to
+        return ([_hit()], "nl", {})
+
+    monkeypatch.setattr(app_mod, "http", _ready_pool())
+    monkeypatch.setattr(app_mod, "qdrant", qd)
+    monkeypatch.setattr(app_mod, "retrieve_search", recording_search)
+    monkeypatch.setattr(app_mod, "serving_gate", ServingGate(0.0))
+
+    health = client.get("/healthz")
+    assert health.status_code == 200
+    body = health.json()
+    assert (body["status"], body["representation"], body.get("serving_warning")) == ("ok", "compatible", detail)
+    assert physical not in health.text and "12345678" not in health.text and "CHG-1" not in health.text
+    assert client.post("/v1/search", json={"query": "IEA500I"}).status_code == 200
+    assert served == [physical]
+
+    del qd.tombstones[control]  # the documented tombstone-point delete
+    health = client.get("/healthz")
+    assert (health.status_code, health.json()["status"]) == (200, "ok")
+    assert "serving_warning" not in health.json(), "the ordinary body keeps its shape"
+    assert client.post("/v1/search", json={"query": "IEA500I"}).status_code == 200
+
+    qd.tombstones[control] = retirement_tombstone(alias, physical)
+    assert client.get("/healthz").json().get("serving_warning") == detail
+    qd.aliases[alias] = successor  # the alias moved back off the tombstoned build
+    health = client.get("/healthz")
+    assert (health.status_code, health.json().get("serving_warning")) == (200, None)
+    assert client.post("/v1/search", json={"query": "IEA500I"}).status_code == 200
+    assert served == [physical, physical, successor]
+    assert not qd.writes
+
+
 def test_answer_chat_and_stream_refused_before_core(client, monkeypatch):
     """Same 503 JSON envelope, never a 200 SSE stream that dies later."""
     from tests.fakes import ServingGateFake
