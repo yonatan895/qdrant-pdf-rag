@@ -160,8 +160,10 @@ the Job (`deploy-during-job`; a known limit docs/deploy.md#data-disposal-launche
 states); two overlapping runs where one run's exit restore, decided on a read
 after the other run's stop, lands between that run's final held-at-0 check and
 its start patch (`two-launchers`; the same section says to run one disposal at a
-time); a hand scale in that same window (`restore-race`): the start patch is
-conditional on the Job's uid, not on the Deployment's version.
+time); a hand scale in that same window (`restore-race`): a scale after the
+final held-at-0 check, which the start patch follows at once, is the same as a
+scale during the Job, an existing documented limit (no Kubernetes write binds
+the Job to the Deployment's version).
 
 A change to a modelled step updates this model, its Broken flags and their
 tests in the same PR (docs/testing.md, executable specs).
@@ -792,12 +794,13 @@ CONFIGS = {
     # read-to-patch windows included.
     "restore-race": Config("restore-race", signals=False, hand_scale="outside-job", template_edit=True,
                            restore_window_edits=True,
-                           expected=(("ReadersStoppedWhileJobMayDelete", ("the start patch is conditional on "
-                                                                          "the Job's uid, not on the "
-                                                                          "Deployment's version: a hand scale "
-                                                                          "between the final held-at-0 check "
-                                                                          "and the start runs the Job beside "
-                                                                          "readers (known limit)")),),
+                           expected=(("ReadersStoppedWhileJobMayDelete", ("a hand scale after the final "
+                                                                          "held-at-0 check, which the start "
+                                                                          "patch follows at once, is the same "
+                                                                          "as a scale during the Job, an "
+                                                                          "existing documented limit: no "
+                                                                          "Kubernetes write binds the Job to "
+                                                                          "the Deployment's version")),),
                            witnesses=("stale-record", "retired-and-restored")),
     # The same hand scale except between the final held-at-0 check and the start
     # (the window restore-race pins): the recheck-to-create window and the
