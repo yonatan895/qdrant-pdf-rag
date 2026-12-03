@@ -1,14 +1,4 @@
-"""Unit tests for review tooling (Increment B of Issue #411).
-
-Tests:
-- Profile path classifier & service selector (R1, §5.1)
-- Candidate runtime manifest generator (R1, §5.1)
-- Review result schema version 1 validator & fail-closed logic (R3, §5.3)
-- Git candidate attribution and anti-forging overrides (R3, §5.3)
-- 5-state lane taxonomy and anti-skip enforcement (R4, §5.4)
-- Maintainer merge authority preservation (R4, §5.4)
-- CLI subcommands (profile, validate-review, summarize-acceptance)
-"""
+"""Unit tests for review tooling: profiles, review results, candidate acceptance and CI evidence."""
 from __future__ import annotations
 
 import base64
@@ -108,7 +98,7 @@ from tests.helpers_tooling_local import CI_UNIT_SOURCE, approved_repository, pac
 
 
 class TestOpencodeWorkflowContract(unittest.TestCase):
-    """The /oc comment agent runs only for trusted commenters (#588)."""
+    """The /oc comment agent runs only for trusted commenters."""
 
     def test_comment_trigger_requires_a_trusted_author_association(self):
 
@@ -125,7 +115,7 @@ class TestOpencodeWorkflowContract(unittest.TestCase):
 
 
 class TestProfileClassification(unittest.TestCase):
-    """Risk-based profile selection and service mapping (§5.1)."""
+    """Risk-based profile selection and service mapping."""
 
     def _required(self, paths):
 
@@ -208,7 +198,7 @@ class TestProfileClassification(unittest.TestCase):
                 self.assertEqual(decision.services, [])
 
     def test_every_rule_module_change_selects_the_retrieval_eval_lane(self):
-        """The lane list is derived from `_RULE_MODULES`, not hard-coded (#588)."""
+        """The lane list is derived from `_RULE_MODULES`, not hard-coded."""
 
         self.assertGreaterEqual(len(_RULE_MODULES), 8)
         for rel in _RULE_MODULES:
@@ -219,7 +209,6 @@ class TestProfileClassification(unittest.TestCase):
                 self.assertIn("eval_retrieval", lanes)
 
     def test_simulation_only_test_helpers_select_the_simulation_lane(self):
-        """#1033: helpers spawned/imported by the sim tier must select `simulation`."""
         for path in ("tests/helpers_ingest_crash_worker.py",
                      "tests/helpers_publication_lifecycle.py",
                      "tests/helpers_builder.py"):
@@ -230,7 +219,7 @@ class TestProfileClassification(unittest.TestCase):
         self.assertNotIn("simulation", self._required(["tests/helpers_helm.py"])[1])
 
     def test_real_nginx_proxy_inputs_select_the_simulation_lane(self):
-        """#1118 A5: the real-nginx battery runs only in the sim lane, so its own file and the
+        """The real-nginx battery runs only in the sim lane, so its own file and the
         config it runs must select `simulation` even though a chart change alone is `deploy`."""
         for path in ("tests/test_openwebui_proxy_nginx.py",
                      "charts/mainframe-rag/files/openwebui/proxy.nginx.conf"):
@@ -370,7 +359,7 @@ def _not_ready_review():
 
 
 class TestReviewResultValidator(unittest.TestCase):
-    """Schema v1 review result validation and fail-closed handling (§5.3)."""
+    """Schema v1 review result validation and fail-closed handling."""
 
     def _sample_valid_payload(self) -> dict:
         return _review_payload()
@@ -455,7 +444,7 @@ class TestReviewResultValidator(unittest.TestCase):
 
 
 class TestCandidateAcceptanceSummary(unittest.TestCase):
-    """5-state lane taxonomy, anti-skip enforcement, and maintainer merge authority (§5.4)."""
+    """5-state lane taxonomy, anti-skip enforcement, and maintainer merge authority."""
 
     def _sample_manifest(self, profile: str = "offline", dirty: bool = False) -> dict:
         return _review_manifest(profile, ["prose"] if profile == "offline" else [profile], dirty)
@@ -537,8 +526,6 @@ class TestCandidateAcceptanceSummary(unittest.TestCase):
 
 
 class TestReviewToolingCLI(unittest.TestCase):
-    """CLI invocations and end-to-end command exits."""
-
     def _run(self, *args, cwd=None):
         return subprocess.run([sys.executable, "scripts/review_tooling.py", *args],
                               capture_output=True, text=True, check=False, cwd=cwd)
@@ -615,7 +602,7 @@ class TestReviewToolingCLI(unittest.TestCase):
 
 
 class TestExecutionAttribution(unittest.TestCase):
-    """F3: a commit existing is not proof it was executed (pinned worktree)."""
+    """A commit existing is not proof it was executed (pinned worktree)."""
 
     def _make_two_commit_repo(self):
         tmp = tempfile.TemporaryDirectory()
@@ -703,7 +690,7 @@ class TestExecutionAttribution(unittest.TestCase):
 
 
 class TestAcceptanceUnionAndReviewerAuthority(unittest.TestCase):
-    """F5/F6: unions of risk never reduce verification; job success is not approval."""
+    """Unions of risk never reduce verification; job success is not approval."""
 
     def _manifest(self, profile, categories):
         return _review_manifest(profile, categories)
@@ -986,8 +973,8 @@ class TestTaskCiConsumers(unittest.TestCase):
         changes = ("Taskfile.yml", "taskfiles/quality.yml", "taskfiles/airgap.yml",
                    "scripts/tools/run-task.sh", "scripts/tools/task-pin.txt")
         # The pre-merge gate is unchanged for both. Post-merge, the light context
-        # lane stays on push; load runs nightly on main plus dispatch (maintainer
-        # decision 2026-10-23), so a main SHA is not individually load-tested.
+        # lane stays on push; load runs nightly on main plus dispatch, so a main
+        # SHA is not individually load-tested.
         expected = {"agent-context.yml": ("pull_request", "push"), "load.yml": ("pull_request", "schedule")}
         for workflow, events in expected.items():
             document = yaml.safe_load((self.root / ".github/workflows" / workflow).read_text())
@@ -1126,7 +1113,7 @@ class TestTaskCiConsumers(unittest.TestCase):
         script = "\n".join(commands[:gate])
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)
-            # The kit image's Task and Helm (GH#1118 F5): link-tools.sh verifies and
+            # The kit image's Task and Helm: link-tools.sh verifies and
             # links them and caches the transferred Task archive the artifact tests read.
             tool = root / "scripts/devkit/link-tools.sh"
             tool.parent.mkdir(parents=True)
@@ -1733,7 +1720,7 @@ class TestNativeEvidenceConsumer(unittest.TestCase):
             normalize_native(**args)
 
     def test_test_merge_on_a_base_that_moved_after_the_push_round_trips_and_stays_bound(self):
-        """#1118 A1: GitHub's test merge and the payload base.sha can disagree.
+        """GitHub's test merge and the payload base.sha can disagree.
 
         The producer records the base the merge was actually built on, and the
         consumer accepts that receipt only while the merge is current.
@@ -1947,7 +1934,7 @@ class TestNativeEvidenceConsumer(unittest.TestCase):
 
     def test_native_pagination_names_the_github_result_window_only_past_it(self):
 
-        # #1285: GitHub served ten full pages at total_count 1015, then page 11 as
+        # GitHub served ten full pages at total_count 1015, then page 11 as
         # total_count 0 with no runs. That is the API window, not tampering.
         def windowed(last_page, total=1015):
             def get(endpoint):
@@ -1994,7 +1981,7 @@ class TestNativeEvidenceConsumer(unittest.TestCase):
 
     def test_large_decompressed_evidence_is_read_up_to_the_member_limit(self):
         # Unit evidence grows with the suite (every collected id per shard):
-        # ~18.7 MiB per shard at ~10.6k tests (#1339) must still be read, and
+        # ~18.7 MiB per shard at ~10.6k tests must still be read, and
         # the decompressed total stays bounded by MEMBER_LIMIT.
         from scripts.acceptance_evidence import LIMIT, MEMBER_LIMIT, object_json
         for size, accepted in ((20 * 1024 * 1024, True), (MEMBER_LIMIT + 1, False)):
@@ -2232,7 +2219,7 @@ class TestAcceptanceSnapshot(unittest.TestCase):
         self.assertNotIn('issue_comment', events)
         self.assertNotIn('acceptance-review-signal', events['workflow_run']['workflows'])
         self.assertFalse((root / '.github/workflows/acceptance-review-signal.yml').exists())
-        # #1299: in_progress is the same pending state `requested` already
+        # in_progress is the same pending state `requested` already
         # published (ACTIVE_RUN_STATUSES), so only creation and completion wake
         # the publisher; the sweep for missed signals runs every 15-20 minutes.
         self.assertEqual(events['workflow_run']['types'], ['requested', 'completed'])
@@ -2714,7 +2701,7 @@ class ReviewTemplateTests(unittest.TestCase):
 def windowed_decision_runs(api, extra):
     """GitHub's filtered workflow-run list: filters apply, at most 1,000 results are served.
 
-    Past the window GitHub answers with total_count 0 and no runs (#1285).
+    Past the window GitHub answers with total_count 0 and no runs.
     """
     store = [api.run, *extra]
     api.requested = []
@@ -2867,7 +2854,7 @@ class TestVerifierUpdateDecision(unittest.TestCase):
                     validated_decision(api, api.candidate, {k: v for k, v in self.fixture().record['inputs'].items()})
 
     def test_decision_survives_regenerated_merge_only_with_identical_tree_and_parents(self):
-        # #753: the decision recorded merge c; GitHub regenerated the same content as f.
+        # The decision recorded merge c; GitHub regenerated the same content as f.
         def regenerated(fault=None):
             api = self.fixture()
             api.candidate["execution_sha"] = "f" * 40
@@ -3222,8 +3209,8 @@ class TestVerifierUpdateDecision(unittest.TestCase):
 
     def test_decision_lookup_is_bounded_to_the_candidate_base_past_1000_comment_runs(self):
 
-        # #1285: 1015 skipped comment runs on earlier main heads made the unfiltered
-        # list exceed GitHub's window, so no decision could validate on any PR.
+        # 1015 skipped comment runs on earlier main heads make the unfiltered
+        # list exceed GitHub's window, so no decision would validate on any PR.
         api = windowed_decision_runs(self.comment_fixture(), skipped_comment_runs(self.fixture(), 1015))
         inputs = api.record['inputs']
         self.assertEqual(validated_decision(api, api.candidate, inputs),
@@ -3377,7 +3364,7 @@ class TestCatalogueAnchorDecision(unittest.TestCase):
             'scope-losing-fallback', 'missing-terminal-finish', 'final-order-miscount',
             'latest-user-mismatch', 'dropped-operator-value', 'mixed-release-identity',
         ])
-        # Retain the complete current oracle, but specify both historical #718
+        # Retain the complete current oracle, but specify both earlier
         # anchor states independently of whether the repository adopted them.
         original_hazard = original['hazards'][6]
         self.assertEqual(original_hazard['occurrences'], 2)
@@ -3390,7 +3377,7 @@ class TestCatalogueAnchorDecision(unittest.TestCase):
         approved = json.dumps(original).encode()
         adopted = copy.deepcopy(original)
         hazard = adopted['hazards'][6]
-        # These are the original #718 changes, independently specified rather
+        # These are the original anchor changes, independently specified rather
         # than copied from an approval implementation's transformed output.
         hazard['before'] = '            used = tokenizer.count_messages(messages'
         hazard['after'] = (
@@ -3888,9 +3875,8 @@ class TestCatalogueAnchorDecision(unittest.TestCase):
 
 
 class TestEvalRetrievalProducer(unittest.TestCase):
-    """The eval_retrieval lane shares the single ci.yml gate-l1 producer (#1299)
-    so retrieval/rule PRs do not run scripts/gate_l1.py twice in parallel. These
-    tests pin the deduplicated workflow, receipt binding, and collection."""
+    """The eval_retrieval lane shares the single ci.yml gate-l1 producer so
+    retrieval/rule PRs do not run scripts/gate_l1.py twice in parallel."""
 
     def _gate_receipt(self, candidate, policy_sha256, producer_sha256, results):
 
@@ -4012,7 +3998,7 @@ class TestEvalRetrievalProducer(unittest.TestCase):
 
 
 class TestRerunAttemptEvidence(unittest.TestCase):
-    """A failed-jobs rerun keeps earlier successes; each job binds its own attempt (#1118).
+    """A failed-jobs rerun keeps earlier successes; each job binds its own attempt.
 
     GitHub lists every job in a rerun attempt (observed on run 40115760188):
     a job that was not rerun appears under a new id and the new attempt

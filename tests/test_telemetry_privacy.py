@@ -1,4 +1,4 @@
-"""Source-privacy canaries (issue #529 OBS-1A §4.4).
+"""Source-privacy canaries.
 
 Prohibited content — raw query text, header values, exception bodies,
 document identifiers — must be absent from every telemetry surface
@@ -192,7 +192,7 @@ def test_success_hides_canaries_from_logs_and_spans(client, caplog, monkeypatch)
 def test_follow_up_mode_is_a_text_free_root_attribute(
     client, caplog, monkeypatch, anchor, condense, active, mode
 ):
-    """Issue #1268: the chat root span names which follow-up mode ran, from a
+    """The chat root span names which follow-up mode ran, from a
     fixed vocabulary, never the follow-up or antecedent text."""
     c, exporter = client
     monkeypatch.setattr(app_mod.settings, "chat_followup_anchor_enabled", anchor)
@@ -208,7 +208,7 @@ def test_follow_up_mode_is_a_text_free_root_attribute(
     spans = exporter.get_finished_spans()
     root = next(s for s in spans if s.name == "v1.chat")
     assert root.attributes["rag.followup_mode"] == mode
-    # A first turn is no follow-up: its root span keeps its earlier shape.
+    # A first turn is no follow-up: its root span has no follow-up mode.
     exporter.clear()
     assert c.post("/v1/chat", json={"messages": messages[-1:]}).status_code == 200
     first = next(s for s in exporter.get_finished_spans() if s.name == "v1.chat")
@@ -251,7 +251,7 @@ class _SelectingLLM(FakeLLM):
 def test_candidate_selection_records_only_labels_and_counts(
     client, caplog, monkeypatch, path, stream, root_name, reply, attributes, kept
 ):
-    """Issue #1309: on every answer route the stage's outcome is a fixed
+    """On every answer route the stage's outcome is a fixed
     label and counts on the root span, with one `answer.select` child for the
     model call; no span or log carries the question, a candidate, the model's
     reply or its error text. The hit the client receives is the selection."""
@@ -317,12 +317,10 @@ _ANSWER_ROOT = ["http.request_id", "rag.citations", "rag.evidence", "rag.has_scr
 def test_neighbour_expansion_off_leaves_the_request_as_it_was(
     client, monkeypatch, path, payload, root_name, root_keys, timing, select
 ):
-    """Issue #1314: with ANSWER_EXPAND_ENABLED off (on by default since #1368) the stage's
-    code is never entered and no stored point is read, on /v1/answer and
-    /v1/chat, first turn and anchored follow-up, with candidate selection on
-    or off: one excerpt in the prompt, the root span's attribute names as
-    they were (selection adds only its own), no `answer.expand` span and the
-    Server-Timing parts of the one retrieval."""
+    """With ANSWER_EXPAND_ENABLED off (on by default) the stage is never entered
+    and no stored point is read: one excerpt in the prompt, the root span's
+    attribute names without expansion keys (selection adds only its own), no
+    `answer.expand` span and the Server-Timing parts of the one retrieval."""
     from mainframe_rag.agent import answer_expand
 
     async def never(*args, **kwargs):
@@ -371,7 +369,7 @@ class _FailingStore:
 def test_neighbour_expansion_records_only_labels_and_counts(
     client, caplog, monkeypatch, path, stream, root_name, fails, attributes, hit_count
 ):
-    """Issue #1314: on every answer route the stage's outcome is a fixed
+    """On every answer route the stage's outcome is a fixed
     label and counts on the root span, with one `answer.expand` child for
     the stored-point reads; `rag.hits` stays the number of hits offered to
     packing (neighbours included) and `rag.expand_added` says how many of
@@ -414,7 +412,7 @@ def test_neighbour_expansion_records_only_labels_and_counts(
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("depth,effort", [("quick", "low"), ("thorough", "high"), ("standard", "medium")])
 def test_answer_depth_records_only_the_resolved_effort(client, caplog, monkeypatch, stream, depth, effort):
-    """Issue #1289: a symbolic depth is recorded as the effort it resolved to,
+    """A symbolic depth is recorded as the effort it resolved to,
     in the existing prompt.build and llm.chat effort attributes; no span or
     log carries the question text."""
     c, exporter = client
@@ -474,7 +472,7 @@ def test_answer_depth_records_only_the_resolved_effort(client, caplog, monkeypat
 def test_research_mode_hides_followup_query_from_spans_logs_and_feedback(
     client, caplog, monkeypatch, stream, plan_reply, expected_root, expected_rounds
 ):
-    """ADR-0013 D8 / #1325: root span records mode/rounds/searches/stop_reason,
+    """ADR-0013 D8: root span records mode/rounds/searches/stop_reason,
     per-round child spans carry counts only, and follow-up query text never enters
     spans, logs, or the feedback record."""
     c, exporter = client
@@ -540,7 +538,6 @@ def test_research_mode_hides_followup_query_from_spans_logs_and_feedback(
         assert canary not in spans_blob, f"{canary} leaked into spans"
         assert canary not in logs_blob, f"{canary} leaked into stdout JSON"
 
-    # Feedback record keeps only the user's query, never any follow-up query text.
     assert len(recorded_feedback) == 1
     feedback_blob = repr(recorded_feedback[0])
     assert followup_canary not in feedback_blob
@@ -594,7 +591,7 @@ def test_failure_hides_canaries_but_keeps_error_type(client, caplog, monkeypatch
 def test_attachment_failures_hide_canaries(
     client, metric_reader, caplog, monkeypatch, path, stream, endpoint, failure,
 ):
-    """Issue #563: escaping failures must be private before SDK export."""
+    """Escaping failures must be private before SDK export."""
     connection, exporter = client
     calls = []
 
@@ -632,8 +629,8 @@ def test_attachment_failures_hide_canaries(
             payload = {} if endpoint == "console" else {"stream": stream}
             payload.update({"query": CANARY_QUERY} if endpoint == "answer" else {"messages": messages})
             response = connection.post(path, headers=headers, json=payload)
-    # Anchored follow-ups (#1268/#1274) launch literal and anchor retrieval
-    # legs concurrently (#1297), so both legs invoke retrieve_search before
+    # Anchored follow-ups launch literal and anchor retrieval legs
+    # concurrently, so both legs invoke retrieve_search before
     # fail-fast surfaces the single failure.
     expected_calls = (
         [failure, failure]
@@ -641,7 +638,7 @@ def test_attachment_failures_hide_canaries(
         else [failure]
     )
     assert calls == expected_calls
-    # The console retrieves before its stream opens, as /v1/chat does (#985):
+    # The console retrieves before its stream opens, as /v1/chat does:
     # the failure is the same JSON envelope, never a post-header error frame.
     if path == "/ui/chat":
         assert response.status_code == 502

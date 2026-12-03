@@ -1,4 +1,4 @@
-"""Site measurement for the answer eval (issue #1191): the `/v1/chat`
+"""Site measurement for the answer eval: the `/v1/chat`
 endpoint, served-corpus coverage, the text-free export, the RC client
 reading the 2cd8f67d agent's wire, and the corpus coverage check.
 
@@ -169,9 +169,8 @@ _HLASM = "GETMAIN R,LV=4096"
 @pytest.mark.parametrize("transport", ["json", "sse"])
 def test_answer_rows_score_a_gold_string_in_the_script_like_one_in_the_answer(
         site_eval, transport):
-    """Maintainer decision 2026-11-17 (#1285): a build whose parser moves an
-    hlasm fence into `script` (the candidate) and one that leaves it in the
-    answer (f117160c) give the same verdict on the same model output."""
+    """A build whose parser moves an hlasm fence into `script` and one that
+    leaves it in the answer give the same verdict on the same model output."""
     import httpx2
 
     def run(answer, script):
@@ -239,9 +238,8 @@ _DEPTH_SUPPLIED = [
 ])
 def test_rows_count_supplied_excerpts_and_their_manuals(site_eval, endpoint, transport, supplied,
                                                         counts):
-    """Issue #1191: each answer row carries how many excerpts the agent
-    supplied to the model and from how many distinct manuals, read off the
-    response's `supplied_evidence` (counts only), on both endpoints."""
+    """Read off the response's `supplied_evidence` (counts only), on both
+    endpoints."""
     import httpx2
 
     def respond(request):
@@ -278,10 +276,9 @@ def test_rows_count_supplied_excerpts_and_their_manuals(site_eval, endpoint, tra
 @pytest.mark.parametrize("extra,limit", [((), 16), (("--hit-limit", "8"), 8),
                                          (("--hit-limit", "16"), 16)])
 def test_hit_limit_sets_the_sibling_pool_depth_and_is_recorded(site_eval, extra, limit):
-    """Issue #1191: the sibling /v1/search pool (gold_retrieved, citation
-    recall) asks for the deployed ANSWER_HIT_LIMIT the operator declares;
-    default the agent default (16 since #1274, 8 before), and an undeclared
-    run's params are unchanged."""
+    """The sibling /v1/search pool (gold_retrieved, citation recall) asks for
+    the declared ANSWER_HIT_LIMIT, else the agent default; an undeclared limit
+    is not recorded."""
     import httpx2
 
     def respond(request):
@@ -377,9 +374,8 @@ MODEL_OUTPUTS = {
 def test_chat_and_answer_rows_agree_on_the_same_model_output(
     monkeypatch, servable_representation_gate, output,
 ):
-    """Parity through the real app: one model output streamed by /v1/answer
-    and by /v1/chat gives the same judged body, citations, state, finish
-    reason and verdict, so the two endpoints measure the same answer."""
+    """Through the real app: the same judged body, citations, state, finish
+    reason and verdict."""
     from mainframe_rag.eval.answers import run_query
     from mainframe_rag.ports import TokenUsage
     from tests.helpers_agent_local import StreamStubLLM, agent_client, agent_hit
@@ -405,18 +401,17 @@ def test_chat_and_answer_rows_agree_on_the_same_model_output(
 
 
 @pytest.mark.parametrize(("env", "gold_hit"), [
-    # Both modes off: the behaviour before #1274's default flip.
     pytest.param({"CHAT_CONDENSE_ENABLED": "false", "CHAT_FOLLOWUP_ANCHOR_ENABLED": "false"}, False,
                  id="off"),
-    # Condense on with the anchor unset (#1274): the anchor default yields.
+    # Condense on with the anchor unset: the anchor default yields.
     pytest.param({"CHAT_CONDENSE_ENABLED": "true"}, True, id="on"),
-    # Nothing set (#1274): anchored, the opener is searched as a second leg.
+    # Nothing set: anchored, the opener is searched as a second leg.
     pytest.param({}, True, id="default-anchored"),
 ])
 def test_two_turn_evidence_follows_the_real_agents_condense_setting(
     monkeypatch, servable_representation_gate, env, gold_hit,
 ):
-    """Through the real app (#1268): the agent accepts the Pipe-shaped turn-2
+    """Through the real app: the agent accepts the Pipe-shaped turn-2
     body, and the follow-up's evidence hit moves with the follow-up mode
     because it is read from what the agent packed. The search double returns
     the gold doc only for a query that names the message id; the model double
@@ -691,7 +686,7 @@ _TIMING_KEYS = ("elapsed_ms", "ttft_ms", "llm_ms", "client_first_token_ms", "dec
 def _without_timings(export: bytes) -> dict:
     """An export minus its wall-clock values: the timestamp, every row's
     timings and the timing distributions under `metrics`. Two runs of the
-    same stub agent can land either side of a millisecond boundary (#588)."""
+    same stub agent can land either side of a millisecond boundary."""
     data = json.loads(export)
     data.pop("timestamp")
     data["params"].pop("generated_at", None)
@@ -713,7 +708,7 @@ def _without_timings(export: bytes) -> dict:
 
 @pytest.mark.parametrize("endpoint", ["answer", "chat"])
 def test_single_turn_export_does_not_follow_the_prior_turn_default(site_eval, monkeypatch, endpoint):
-    """Issue #1274: the --prior-cap default follows the agent's
+    """The --prior-cap default follows the agent's
     chat_max_prior_turn_chars default (1000 -> 4000). A single-turn run
     reads neither: its requests and its export, timings aside, are the same
     under the old and the new default, and carry no prior_cap."""
@@ -737,7 +732,7 @@ def test_single_turn_export_does_not_follow_the_prior_turn_default(site_eval, mo
 
 @pytest.mark.parametrize("endpoint", ["answer", "chat"])
 def test_export_carries_the_coding_breakdown_without_the_question(site_eval, endpoint):
-    """Issue #1276: the coding class is derived from the question on the
+    """The coding class is derived from the question on the
     evaluator side and leaves the gap as counts only."""
     query = f"Write a REXX exec for {CANARIES['query']} one"
     _, report, export, _ = site_eval(
@@ -753,8 +748,7 @@ def test_export_carries_the_coding_breakdown_without_the_question(site_eval, end
 
 @pytest.mark.parametrize("endpoint", ["answer", "chat"])
 def test_export_carries_the_spl_breakdown_without_the_question(site_eval, endpoint):
-    """Issue #1293: the SPL class is derived from the question on the
-    evaluator side and leaves the gap as counts only."""
+    """Same contract as the coding breakdown."""
     query = f"Write a Splunk SPL search for {CANARIES['query']} one"
     _, report, export, _ = site_eval(
         _canary_agent(endpoint), [_entry(id="SPL1", query=query, query_class="syntax"),
@@ -883,7 +877,7 @@ def test_rc_client_reads_the_2cd8f67d_zero_hits_and_failure(site_eval, endpoint)
     assert report["results"][0]["failures"] == ["stream error (upstream_error)"]
 
 
-# ------------------------------------------------------------- two turns (#1268)
+# ------------------------------------------------------------- two turns
 
 TWO_TURN_ROW_KEYS = EXPORT_ROW_KEYS | {
     "turn", "prior_answer_chars", "evidence_doc_ids", "evidence_gold_hit",
@@ -1138,7 +1132,7 @@ def test_two_turn_health_failure_records_openers_only(site_eval):
     assert report["metrics"]["by_turn"]["2"]["n"] == 0
 
 
-# ------------------------------------------------------- follow-up kinds (#1268)
+# ------------------------------------------------------- follow-up kinds
 
 KIND_ROW_KEYS = TWO_TURN_ROW_KEYS | {
     "follow_up_kind", "switch_id", "history_over_cap", "citation_list_cut",
@@ -1217,7 +1211,7 @@ def test_every_kind_branches_off_the_same_opener_history(site_eval):
     assert timing["ttft_ms"] is None and timing["total_tokens"] is None
     params = report["params"]
     assert params["follow_up"] == ["anaphoric", "switch", "restate", "summary"]
-    assert (params["prior_cap"], params["switch_pairs_n"]) == (4000, 2)  # #1274: was 1000
+    assert (params["prior_cap"], params["switch_pairs_n"]) == (4000, 2)
     assert status == 0, [r["failures"] for r in report["results"]]
 
 
@@ -1350,7 +1344,7 @@ _KEPT_4000 = ({"n": 2, "found": 1}, {"n": 0, "found": 0})
 @pytest.mark.parametrize(("cap", "cut", "split", "citations"), [
     pytest.param(["--prior-cap", "1000"], 1000, _CUT_1000, "cut", id="cap1000"),
     pytest.param(["--prior-cap", "4000"], 4000, _KEPT_4000, "kept", id="cap4000"),
-    # #1274: the default follows the agent default, 4000 (was 1000).
+    # The default follows the agent default, 4000.
     pytest.param([], 4000, _KEPT_4000, "kept", id="default"),
 ])
 def test_restate_gold_is_split_at_the_declared_prior_turn_cut(site_eval, cap, cut, split, citations):
@@ -1531,7 +1525,7 @@ def test_a_switch_row_covers_the_docs_of_the_question_it_asked(site_eval):
     assert (rows[("B", 1)]["coverage"], rows[("B", 2)]["coverage"]) == ("all", "none")
 
 
-# ------------------------------------------------- corpus coverage check (#1191)
+# ------------------------------------------------- corpus coverage check
 # `python -m mainframe_rag.eval.coverage` compares the served catalog with the
 # wishlist and reports only wishlist items, statuses and public form numbers.
 # All numbers and titles below are synthetic.
@@ -1805,7 +1799,7 @@ def test_shipped_wishlist_is_valid_and_runs_by_default(corpus_check):
     assert {r["status"] for r in data["items"]} == {"missing"}
 
 
-# ------------------------------------------------------------- image arms (#1287)
+# ------------------------------------------------------------- image arms
 
 IMAGE_ROW_KEYS = EXPORT_ROW_KEYS | {
     "image_arm", "image_n", "image_bytes", "image_reads_n", "image_read_failed", "image_cer_bucket"}
@@ -1902,7 +1896,7 @@ def test_cer_scores_the_agents_screen_text_not_its_description():
 
 
 def test_image_arms_ask_the_same_rows_three_ways(site_eval):
-    """text: today's body; image: one PNG data URL alone; image+ask: the
+    """text: the plain chat body; image: one PNG data URL alone; image+ask: the
     same image after the fixed typed question. Panels are 80 columns wide
     whatever the question's length."""
     from mainframe_rag.eval.image_arm import IMAGE_ASK
@@ -2029,7 +2023,7 @@ def test_image_arm_refuses_the_frozen_holdout_before_any_read(tmp_path, monkeypa
     assert "--image-arm needs an explicit non-holdout --golden" in capsys.readouterr().err
 
 
-# ------------------------------------------- graded capture (#1191 PR 1)
+# ------------------------------------------- graded capture
 # Stage attribution needs what the agent packed and retrieved for this very
 # answer. Rows keep that as text-free metadata (doc, physical pages, char
 # range, a text hash); the excerpt text only on request, in the private
@@ -2135,7 +2129,7 @@ def test_excerpt_text_is_kept_only_on_request_and_never_exported(site_eval):
 
 
 def test_capture_from_an_agent_without_the_fields_is_unknown_not_empty(site_eval):
-    """A pre-#635 agent sends no supplied evidence and no hits: unknown
+    """An older agent that sends no supplied evidence and no hits: unknown
     (None), never a known empty pack."""
     import httpx2
 
@@ -2177,7 +2171,7 @@ def test_a_malformed_supplied_entry_makes_the_capture_unknown(site_eval, bad):
     assert row["supplied_evidence_meta"] is None and row["final_hits"] == [HIT_META]
 
 
-# Spec review F1 (#1279): the "Cited" stage maps the answer's citations to
+# The "Cited" stage maps the answer's citations to
 # the packed excerpts. Two excerpts can share a doc and a page under different
 # headings, so doc and page alone cannot say which one was cited; each excerpt
 # carries `cited`, never the citation line itself.
@@ -2248,7 +2242,7 @@ def test_cited_is_unknown_when_the_mapping_cannot_be_read(site_eval, supplied, f
     assert row["supplied_evidence_meta"][0]["doc_id"] == "SA22-0000-00"
 
 
-# --------------------------------- fixed-history /v1/chat sessions (#1191)
+# --------------------------------- fixed-history /v1/chat sessions
 
 
 def _session(**overrides) -> dict:
@@ -2480,9 +2474,8 @@ def test_a_history_the_pipe_cannot_fit_is_a_fixed_error_row(site_eval, tmp_path)
 
 
 def test_image_arm_and_sessions_are_refused_together(capsys):
-    """Train 2026-11-17c (#1287 x #1191): the image arm draws dev golden
-    questions and --sessions is its own dataset, so the pair is a usage
-    error before any read or request."""
+    """The image arm draws dev golden questions and --sessions is its own
+    dataset, so the pair is a usage error before any read or request."""
     from mainframe_rag.eval import answers
 
     with pytest.raises(SystemExit) as exc:
@@ -2492,12 +2485,12 @@ def test_image_arm_and_sessions_are_refused_together(capsys):
     assert "--image-arm draws dev golden questions: drop --sessions" in capsys.readouterr().err
 
 
-# ------------------------------------ neighbour expansion eval join (#1314 PR 2)
+# ------------------------------------ neighbour expansion eval join
 
 
 @pytest.mark.parametrize("transport", ["json", "sse", "chat"])
 def test_expand_on_eval_join_sees_neighbours_on_streamed_transports(site_eval, transport):
-    """#1314 PR 2: on expand-on rows, the sibling /v1/search pool only holds the
+    """On expand-on rows, the sibling /v1/search pool only holds the
     base retrieved hits while the answer response carries appended neighbours.
     SSE /v1/answer and /v1/chat carry the hits, whose 'neighbour_of' shows
     that expansion ran: hit_doc_ids, gold_retrieved, citation precision/recall,
@@ -2602,7 +2595,7 @@ def test_expand_on_eval_join_sees_neighbours_on_streamed_transports(site_eval, t
 def test_image_arm_still_joins_on_typed_search_pool(site_eval):
     """docs/eval.md: --image-arm pins gold_retrieved, hit_doc_ids, and citation
     P/R to the typed question's /v1/search pool rather than transcript hits,
-    even when those hits show expansion ran (#1314)."""
+    even when those hits show expansion ran."""
     import httpx2
 
     typed_cite = "SA22-0000-00 Typed Pool Reference, p. 1"
@@ -2633,9 +2626,7 @@ def test_image_arm_still_joins_on_typed_search_pool(site_eval):
     assert row["unmatched_citations"] == [transcript_cite]
 
 
-# Expand-off fixtures (#1314 review B1/B2): the response's hits carry no
-# 'neighbour_of', so every row keeps the sibling-pool join. Expected values
-# observed on origin/main a94cf865 with the same inputs.
+# Expected values observed on origin/main a94cf865 with the same inputs.
 _GOLD_CITE = "SA22-0000-00 Synthetic Reference, Chapter 2 > Restart, p. 6"
 _OTHER_CITE = f"{OTHER_DOC} Other Reference, Chapter 9, p. 1"
 _DEEP_CITE = "SA22-0000-00 Synthetic Reference, Chapter 3 > Verify, p. 9"
@@ -2683,10 +2674,10 @@ _POOL_JOIN_CASES: dict[str, dict] = {
 @pytest.mark.parametrize("transport", ["json", "sse", "chat"])
 @pytest.mark.parametrize("case", sorted(_POOL_JOIN_CASES))
 def test_rows_without_neighbours_keep_the_pool_join(site_eval, case, transport):
-    """#1314 review B1/B2: with no 'neighbour_of' hit in the response
-    (expansion off, or on with nothing appended), retrieval, citation and
-    inferred-index fields join on the sibling /v1/search pool exactly as
-    before, on multi-hit fixtures where the response join would differ."""
+    """With no 'neighbour_of' hit in the response (expansion off, or on with
+    nothing appended), retrieval, citation and inferred-index fields join on
+    the sibling /v1/search pool, on multi-hit fixtures where the response join
+    would differ."""
     import httpx2
 
     spec = _POOL_JOIN_CASES[case]
@@ -2726,14 +2717,10 @@ def test_rows_without_neighbours_keep_the_pool_join(site_eval, case, transport):
 def test_real_app_expand_off_keeps_the_pool_join_and_expand_on_joins_neighbours(
     monkeypatch, servable_representation_gate, stream,
 ):
-    """Real app end-to-end (#1314 PR 2): real 'retrieve_for_answer' and
-    'expand_hits' through FastAPI TestClient, then 'run_query' with a
-    'ResponseJoin' and 'apply_pool_join', as the answer eval wires them.
-    Expansion off, and on with no stored neighbour to append, two packed
-    chunks share one page's cite line: the row keeps the sibling-pool join
-    (values observed on origin/main a94cf865). Expansion on with neighbours,
-    streamed: they reach hit_doc_ids, citation recall and the inferred-index
-    lookup. Buffered, the body cannot show expansion and keeps the pool."""
+    """Real 'retrieve_for_answer' and 'expand_hits' through FastAPI TestClient,
+    then 'run_query' with a 'ResponseJoin' and 'apply_pool_join', as the answer
+    eval wires them. Expand-off values were observed on origin/main a94cf865;
+    buffered, the body cannot show expansion and keeps the pool."""
     import mainframe_rag.agent.app as app_mod
     from mainframe_rag.eval.answers import (
         ResponseJoin,
@@ -2817,7 +2804,7 @@ def test_real_app_expand_off_keeps_the_pool_join_and_expand_on_joins_neighbours(
         assert on_row["unmatched_citations"] == [next_page_cite]
         return
     assert on_join.packed is not None and len(on_join.packed) == 3
-    # #1377: the same join carries the response's hits and supplied evidence,
+    # The same join carries the response's hits and supplied evidence,
     # which harness L2 reads a neighbour's provenance from.
     assert on_join.supplied is on_join.packed and [x["index"] for x in on_join.supplied] == [1, 2, 3]
     assert on_join.hits is not None

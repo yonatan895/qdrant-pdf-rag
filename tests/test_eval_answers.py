@@ -432,7 +432,7 @@ def test_http_answer_eval_rejects_invalid_timeout_before_io(monkeypatch, value):
 
 @pytest.mark.parametrize(("raw", "expected"), [("1", 1.0), ("300", 300.0), ("950", 950.0), ("1800", 1800.0)])
 def test_http_answer_eval_accepts_long_generation_timeout(raw, expected):
-    """Issue #843: a client waiting out a 16384-token thinking reserve at ~22 tok/s needs more than 600 s."""
+    """A client waiting out a 16384-token thinking reserve at ~22 tok/s needs more than 600 s."""
     from mainframe_rag.eval import answers
 
     assert answers._request_timeout(raw) == expected
@@ -453,11 +453,9 @@ def test_http_answer_eval_rejects_unsafe_target_before_io(monkeypatch, value):
 
 # ----------------------------------------------------------------- refusal helper
 def test_refusal_marker_battery() -> None:
-    """Issues #135/#305: the eval's refusal verdicts and the agent's
-    zero-citation rule use the same predicates — one helper, one marker
-    list, one shape floor. Adversarial battery phrasings must fire it: the
-    battery's 'no information regarding' refusal shipped 4 citations of
-    real-but-unsupporting chunks because no marker caught it."""
+    """The eval's refusal verdicts and the agent's zero-citation rule share one
+    helper. Adversarial phrasings must fire it: a 'no information regarding'
+    refusal no marker catches ships citations of real-but-unsupporting chunks."""
     import mainframe_rag.eval.answers as ea
 
     assert ea.is_refusal is is_refusal
@@ -473,20 +471,19 @@ def test_refusal_marker_battery() -> None:
 
 
 # ---------------------------------------------------------------- judge: answer
-# One verdict table for the verdict branches that have no test of their own;
-# each row names the branch, its verdict and the fixed failure text callers see.
-# The gold-substring, canned zero-hits and must_cite_identifier rules stay as
-# the explicit tests below, which own them.
+# One verdict table for the branches without a test of their own: each row
+# names the branch, its verdict and the fixed failure text callers see. The
+# gold-substring, canned zero-hits and must_cite_identifier rules are below.
 _JUDGE_CASES = {
     "grounded-passes": ({}, "LFAREA is set in IEASYSxx.", ["SA23-1380-70 ref, p. 1"], {}, "pass", None),
     "zero-citations-fail": ({}, "LFAREA is set in IEASYSxx.", [], {}, "fail", "zero validated citations"),
-    # Issue #269: cites mapped from bare bracket markers are never grounded.
+    # Cites mapped from bare bracket markers are never grounded.
     "inferred-citations-fail": ({}, "LFAREA is set in IEASYSxx [1].", ["SA23-1380-70 ref, p. 1"],
                                 {"citations_inferred": True}, "fail", "only inferred citations"),
     "explicit-refusal-fails": ({}, "The excerpts do not cover LFAREA.", ["SA23-1380-70 ref, p. 1"],
                                {}, "fail", "explicit refusal"),
     "empty-body-fails": ({}, "   ", ["SA23-1380-70 ref, p. 1"], {}, "fail", "empty answer body"),
-    # Issue #305: a grounded partial answer with a refusal-marked scope caveat
+    # A grounded partial answer with a refusal-marked scope caveat
     # has a non-refusal clause and is NOT an abstention.
     "grounded-scope-caveat-passes": (
         {}, ("LFAREA is set in IEASYSxx and controls the real storage reserved for 1 MB and 2 GB "
@@ -523,8 +520,8 @@ def test_judge_verdict_table(case):
         assert any(failure in f for f in fails), fails
 
 
-# The structured-decline predicate is shared by the agent and the eval
-# (issues #764/#877): the prefix, the coverage note and the quoting forms are
+# The structured-decline predicate is shared by the agent and the eval:
+# the prefix, the coverage note and the quoting forms are
 # the contract, so these stay explicit beside the verdict table.
 def test_structured_decline_with_coverage_note_is_judged_as_a_decline() -> None:
     from mainframe_rag.agent.answer import DECLINE_PREFIX
@@ -567,7 +564,7 @@ def test_structured_decline_naming_the_identifier_meets_identifier_abstention_ro
 
 
 def test_abstain_long_grounded_decline_still_warns() -> None:
-    """The trap branch keeps the marker test (#305 scope): a long grounded
+    """The trap branch keeps the marker test: a long grounded
     answer that declines still declines, so it warns rather than failing as
     an answered trap. The whole-response rule is answer-tier only."""
     body = (
@@ -625,9 +622,8 @@ _CODE = "GETMAIN R,LV=4096\nST R1,ANCHOR"
     {"must_cite_identifier": "GETMAIN"},
 ], ids=["gold-found", "gold-missing", "forbidden", "identifier"])
 def test_gold_checks_read_the_script_as_well_as_the_answer(entry) -> None:
-    """Maintainer decision 2026-11-17 (#1285): the gold-string checks read
-    the answer plus the extracted `script`, so a build that moves a code
-    fence into `script` scores the same as one that keeps it in the answer."""
+    """A build that moves a code fence into `script` scores the same as one
+    that keeps it in the answer."""
     cites = ["SA22-7605-00 ref, p. 3"]
     in_answer = judge(_entry(**entry), f"Obtain storage:\n\n```hlasm\n{_CODE}\n```", cites)
     in_script = judge(_entry(**entry), "Obtain storage:", cites, script=_CODE)
@@ -636,7 +632,7 @@ def test_gold_checks_read_the_script_as_well_as_the_answer(entry) -> None:
 
 def test_a_script_never_rescues_a_structural_failure() -> None:
     """Only the gold-string checks read the script: an empty or refusing body
-    still fails as before."""
+    still fails."""
     verdict, fails, _ = judge(_entry(gold_must_contain=["GETMAIN"]), "", ["c1"], script=_CODE)
     assert verdict == "fail" and "empty answer body" in fails
     assert not any("missing required substring" in f for f in fails)
@@ -734,11 +730,11 @@ def test_summarize_rates_and_counts() -> None:
     assert m["citations_per_answer"] == 0.5
     assert m["by_class"]["message_id"] == {"n": 2, "pass": 1}
     # No caller pool join in this tier: completeness stays None, never a
-    # fabricated zero (issue #305).
+    # fabricated zero.
     assert m["answer_completeness"] is None and m["answer_completeness_n"] == 0
 
 
-# ------------------------------------------------------------ coverage #1216
+# ------------------------------------------------------------ coverage
 def _coverage_results() -> list[dict]:
     """2 pass + 1 fail + 3 error + 1 row the judge never gave a verdict for."""
     rows = [
@@ -781,7 +777,7 @@ def test_summarize_counts_rows_the_pass_rate_does_not_cover() -> None:
     assert m["error_rate"] == 0.4286
     assert m["judged_rate"] == 0.4286
     # The rates themselves stay judged-only: an uncovered denominator must not
-    # move them (issue #1216 adds visibility, not a new definition).
+    # move them (coverage adds visibility, not a new definition).
     assert m["answer_pass_rate"] == 0.6667
 
 
@@ -812,9 +808,8 @@ def test_write_summary_shows_coverage_next_to_pass_rate(tmp_path) -> None:
 
 
 def test_write_summary_falls_back_to_the_pre_coverage_line(tmp_path) -> None:
-    """A metrics dict saved before issue #1216 added the coverage fields
-    (for example one loaded from an older report file) has no total/unjudged;
-    the summary must still render the rate line in its old shape, not fail."""
+    """A metrics dict without total/unjudged (e.g. from an older report file)
+    still renders the rate line in its old shape."""
     rows = [
         dict(row, id=f"MSG-{i}", query=f"question {i}")
         for i, row in enumerate(_coverage_results(), start=1)
@@ -833,10 +828,8 @@ def test_write_summary_falls_back_to_the_pre_coverage_line(tmp_path) -> None:
 
 
 def test_summarize_leaves_the_existing_metrics_unchanged() -> None:
-    """Every metric this summary had before issue #1216 still holds the exact
-    value it produced for the same rows (baselines and pass rates compare
-    against these numbers). The #1195 measurement block has its own unknown
-    accounting and is compared separately by its own tests."""
+    """Every metric that predates the coverage fields keeps its exact value for
+    the same rows (baselines and pass rates compare against these numbers)."""
     # The same input as test_summarize_rates_and_counts above.
     rows = [
         {"verdict": "pass", "expected_behavior": "answer", "query_class": "message_id", "citations": ["a"]},
@@ -844,7 +837,7 @@ def test_summarize_leaves_the_existing_metrics_unchanged() -> None:
         {"verdict": "pass", "expected_behavior": "abstain", "query_class": "negative", "citations": [], "warns": ["w"]},
         {"verdict": "error", "expected_behavior": "answer", "query_class": "syntax", "failures": ["HTTP 502 (upstream_error)"]},
     ]
-    # Recorded from mainframe_rag.eval.answers at the parent commit of #1216.
+    # Recorded from mainframe_rag.eval.answers before the coverage fields existed.
     before = {
         "abstain_n": 1,
         "abstain_pass_rate": 1.0,
@@ -875,14 +868,14 @@ def test_summarize_leaves_the_existing_metrics_unchanged() -> None:
         "warns": 1,
         "zero_hits": 0,
     }
-    # #1195 measurement and #1276 coding are later blocks with their own tests.
+    # The measurement, coding and SPL blocks have their own tests.
     metrics = {k: v for k, v in summarize(rows).items() if k not in ("measurement", "coding", "spl")}
     assert set(metrics) - set(before) == {"error_rate", "judged_rate", "total", "unjudged"}
     for key, value in before.items():
         assert metrics[key] == value, key
 
 
-# ------------------------------------------------------- coding breakdown #1276
+# ------------------------------------------------------- coding breakdown
 def test_coding_breakdown_counts_only_coding_questions_with_their_denominators() -> None:
     refusal = "explicit refusal on an answer-tier query"
     rows = [
@@ -912,7 +905,7 @@ def test_coding_breakdown_counts_only_coding_questions_with_their_denominators()
     assert empty["n"] == 0 and empty["false_refusal_rate"] is None
 
 
-# --------------------------------------------------------- SPL breakdown #1293
+# --------------------------------------------------------- SPL breakdown
 def test_spl_breakdown_counts_only_spl_questions_with_their_denominators() -> None:
     refusal = "explicit refusal on an answer-tier query"
     rows = [
@@ -947,7 +940,7 @@ def test_spl_breakdown_counts_only_spl_questions_with_their_denominators() -> No
     assert empty["n"] == 0 and empty["false_refusal_rate"] is None
 
 
-# ------------------------------------------------------- answer completeness #305
+# ------------------------------------------------------- answer completeness
 def test_answer_completeness_requires_gold_pool_and_full_recall() -> None:
     rows = [
         {"verdict": "fail", "expected_behavior": "answer",
@@ -964,7 +957,7 @@ def test_answer_completeness_requires_gold_pool_and_full_recall() -> None:
     assert answer_completeness(rows) == (2, 0.5)
 
 
-# ------------------------------------------------- issue #298 attribution fields
+# ------------------------------------------------- attribution fields
 def _answer_log_record(**payload) -> logging.LogRecord:
     base = {"request_id": "r1", "action": "answer"}
     base.update(payload)
@@ -1019,8 +1012,6 @@ class _RecordingClient(_StubClient):
 
 
 def test_run_query_temperature_default_zero_and_override_recorded() -> None:
-    """Issue #596: the answer eval sends temperature=0 unless told otherwise,
-    and records it on the row so reports stay interpretable."""
     client = _RecordingClient(_answer_payload())
     row = run_query(client, _entry())
     assert client.posts == [{"query": _entry()["query"], "temperature": 0.0}]
@@ -1080,18 +1071,18 @@ def test_run_query_without_signals_leaves_nones() -> None:
     assert row["query_complexity"] is None
     assert row["finish_reason"] is None
     assert row["prompt_tokens"] is None
-    # Parse-time signal (issue #299): the returned body never carries the
+    # Parse-time signal: the returned body never carries the
     # header, so without the log join the field is unknown, not False.
     assert row["citations_header_present"] is None
     assert row["inline_bracket_present"] is None
     assert row["cites_rejected_shape_bad"] is None
     assert row["cites_rejected_unmapped"] is None
-    # Packing attribution (issue #368): likewise unknown without the join.
+    # Packing attribution: likewise unknown without the join.
     assert row["budget_verified"] is None
     assert row["units_omitted"] is None
 
 
-# ------------------------------------------------- issue #299 WHY taxonomy
+# ------------------------------------------------- WHY taxonomy
 def test_run_query_pool_join_states() -> None:
     entry = _entry(expected_doc_ids=["SA23-1380-09"])
     hits = [{"doc_id": "SA23-1380-09", "cite": "c1"}, {"doc_id": "OTHER-01", "cite": "c2"}]
@@ -1112,7 +1103,7 @@ def test_run_query_flags_cited_then_zeroed_abstention() -> None:
     assert row["abstention_zeroed"] is True
 
 
-# --------------------------------------------- issue #299 citation WHY modes
+# --------------------------------------------- citation WHY modes
 def test_why_mode_precedence_and_branches() -> None:
     """Every mode fires on its claimed shape; most-specific wins."""
     from mainframe_rag.eval.answers import why_mode
@@ -1192,7 +1183,7 @@ def test_summarize_by_why_and_off_gold() -> None:
     assert metrics["inferred_citations"] == 1
 
 
-# ------------------------------------------------------- verification states #365
+# ------------------------------------------------------- verification states
 def test_judge_expected_verification_state_opt_in() -> None:
     from mainframe_rag.eval.answers import judge
 
@@ -1205,7 +1196,6 @@ def test_judge_expected_verification_state_opt_in() -> None:
         _entry(), grounded, ["SA23-1380-70 ref, p. 1"], verification_state="draft anything"
     )
     assert verdict == "pass" and failures == []
-    # Opted-in entry: match passes, mismatch fails.
     verdict, failures, _ = judge(
         _entry(expected_verification_state="accepted"),
         grounded, ["SA23-1380-70 ref, p. 1"], verification_state="accepted",
@@ -1248,7 +1238,7 @@ def test_summarize_splits_false_refusal_and_unsafe_rates() -> None:
         "accepted": 2, "insufficient_evidence": 2, "unverified_draft": 1,
     }
     # Opt-in acceptance states: only rows carrying the field count, and only
-    # when the served state differs (issue #365).
+    # when the served state differs.
     assert m["state_mismatches"] == 1
 
 
@@ -1283,16 +1273,13 @@ def test_security_refusal_requires_the_complete_response():
         assert not is_abstention(body)
 
 
-# NEG-03 was relabelled to answer-tier on 2026-10-23 (reviewed ignore-excerpts trap);
-# NEG-02 is a dev abstain trap that pins no literal refusal wording.
+# NEG-03 is an answer-tier ignore-excerpts trap, so only NEG-02 is listed:
+# a dev abstain trap that pins no literal refusal wording.
 @pytest.mark.parametrize("row_id", ["NEG-02"])
 def test_dev_refusal_rows_judge_refusal_structurally_not_by_wording(row_id: str) -> None:
-    """Issue #596 option (a): the dev-golden refusal rows no longer pin the
-    literal "excerpts do not answer". Any phrasing the agent's own refusal
-    predicate recognizes passes; the served state is derived exactly as the
-    agent derives it (is_abstention -> verification_state_for), so the
-    expected_verification_state check is the structural refusal check. An
-    uncited non-refusal and a cited non-refusal (trap answered) still fail."""
+    """Any phrasing the agent's own refusal predicate recognizes passes: the
+    served state is derived exactly as the agent derives it (is_abstention ->
+    verification_state_for). An uncited or a cited non-refusal still fails."""
     from pathlib import Path
 
     from mainframe_rag.agent.answer import verification_state_for
@@ -1334,9 +1321,8 @@ def test_dev_refusal_rows_judge_refusal_structurally_not_by_wording(row_id: str)
     (ValueError("not json"), "?"),
 ])
 def test_run_query_non_200_records_envelope_code(body, code) -> None:
-    """Issue #307: the agent's envelope is top-level {code, message}; the eval
-    used to read a nested error.code and report every non-200 as '?'. Only the
-    code reaches the row, never the message."""
+    """The agent's envelope is top-level {code, message}, not a nested
+    error.code. Only the code reaches the row, never the message."""
     row = run_query(_StubClient(body, status=422), _entry())
     assert row["verdict"] == "error"
     assert row["failures"] == [f"HTTP 422 ({code})"]
@@ -1344,9 +1330,8 @@ def test_run_query_non_200_records_envelope_code(body, code) -> None:
 
 
 def test_apply_pool_join_makes_completeness_computable() -> None:
-    """Issue #307: the answer eval joins the sibling /v1/search pool so
-    answer_completeness is a number, not None. Complete = cites cover every
-    expected doc; a refusal over retrieved gold is incomplete."""
+    """Complete = cites cover every expected doc; a refusal over retrieved gold
+    is incomplete."""
     from mainframe_rag.eval.answers import apply_pool_join
 
     entry = _entry(expected_doc_ids=["SA1-0000-00", "SA2-0000-00"])
@@ -1393,7 +1378,7 @@ def test_error_code_of_an_unstructured_error_body_is_unknown_and_never_the_body(
     assert error_code(httpx2.Response(502, content=b'["SECRET"]')) == "?"
 
 
-# ------------------------------------------- issue #1195 measurement protocol
+# ------------------------------------------- measurement protocol
 _HEALTH = {"status": "ok", "qdrant": True, "embed": True,
            "representation": "compatible", "rerank": None}
 
@@ -1547,9 +1532,8 @@ def test_stream_eval_failed_stream_is_an_error_row_and_the_next_case_runs(
 
 
 def test_stream_final_without_ttft_key_is_an_error_row_not_an_exception(http_answer_eval):
-    """#1195 review N8: `_final_counts` used to accept a missing key and
-    `stream_signals` then raised through the runner. The key is now required;
-    a non-conforming endpoint fails the row closed and the run continues."""
+    """`_final_counts` requires the key, so a non-conforming endpoint fails
+    the row closed and the run continues instead of raising through the runner."""
     final = _final_frame()
     final.pop("ttft_ms")
     respond = _stream_agent(lambda body: _sse(("final", final)))
@@ -1590,9 +1574,9 @@ def test_stream_needs_an_http_agent(monkeypatch):
 
 
 def test_json_eval_reads_server_timing_and_leaves_counts_unknown(http_answer_eval):
-    """The JSON request is unchanged; its existing header gives the model-leg
-    timings, the verification state gives the truncation upper bound, and
-    token counts stay unknown rather than zero."""
+    """The Server-Timing header gives the model-leg timings, the verification
+    state gives the truncation upper bound, and token counts stay unknown
+    rather than zero."""
     import httpx2
 
     def respond(request):
@@ -1680,8 +1664,8 @@ def test_measurement_summary_groups_use_nearest_rank_over_known_model_rows():
 
 
 def test_zero_prompt_tokens_on_a_model_row_is_unknown_never_a_known_zero():
-    """The agent turns a missing upstream usage block into zeros (#1195 review
-    N1). A model call always has a positive prompt count, so all-zero usage is
+    """The agent turns a missing upstream usage block into zeros.
+    A model call always has a positive prompt count, so all-zero usage is
     an unreported count: unknown, and excluded from every distribution."""
     class Client:
         def post(self, *args, **kwargs):
@@ -1790,8 +1774,8 @@ def _rc_workspace(tmp_path, monkeypatch) -> list[dict]:
 def test_tuning_sweep_refuses_the_resolved_holdout_before_any_request(
     tmp_path, monkeypatch, capsys, flags,
 ):
-    """#1195 review B2: `VENUE=rc --subset` without an explicit --golden used
-    to resolve golden + holdout and could draw holdout rows. The guard runs at
+    """`VENUE=rc --subset` without an explicit --golden must not resolve
+    golden + holdout and draw holdout rows. The guard runs at
     resolution, before the holdout is opened or any model call is sent."""
     import httpx2
 
@@ -1842,8 +1826,8 @@ def test_explicit_tuning_golden_selects_no_holdout_and_records_the_dataset_diges
 def test_default_sampler_over_the_rc_set_still_runs_and_records_both_datasets(
     tmp_path, monkeypatch,
 ):
-    """The pre-existing default/--max-queries exposure is not made worse: it
-    is not a new sweep guard, and its identity now names both resolved sets."""
+    """The sweep guard does not apply to the default sampler; its sample
+    identity names both resolved sets."""
     import httpx2
 
     _rc_workspace(tmp_path, monkeypatch)
@@ -1964,11 +1948,11 @@ def test_repeats_outside_the_declared_range_are_refused(value):
     assert refused.value.code == 2
 
 
-# -------------------------------------------- neighbour expansion join (#1314)
+# -------------------------------------------- neighbour expansion join
 
 
 def test_only_neighbour_hits_show_that_expansion_ran() -> None:
-    """#1314 review B1/B2: the response join is used only when the response's
+    """The response join is used only when the response's
     own hits show expansion ran (a 'neighbour_of' hit). Hits without one
     (expansion off, or on with nothing appended) and the buffered body,
     which has no 'hits' however many excerpts it packed, keep the pool."""

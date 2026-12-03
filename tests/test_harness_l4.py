@@ -68,7 +68,6 @@ def _thresholds(tolerance=0.05, metrics=None, meta=None):
     return {"_meta": meta_doc, "metrics": refs}
 
 
-# ---------------------------------------------------------------- classify
 # ---------------------------------------------------------------- summarize
 def test_summarize_means_rates_and_sums_faults():
     runs = [
@@ -88,7 +87,7 @@ def test_summarize_means_rates_and_sums_faults():
     assert summary["judge_errors"] == 3  # faithfulness + relevance legs
     assert summary["metrics"]["grounded_rate"] == pytest.approx(0.9)
     assert summary["metrics"]["relevance.relevant"] == pytest.approx(0.85)
-    # Issue #365 acceptance shape: summed across repeats, report-only (never
+    # Summed across repeats, report-only (never
     # in GATED_METRICS, so recording a reference cannot adopt it silently).
     assert summary["by_verification_state"] == {"accepted": 22, "unverified_draft": 2}
     assert summary["state_mismatches"] == 1
@@ -170,10 +169,10 @@ def test_save_thresholds_records_mode_and_rounds(tmp_path: Path):
 
 
 def test_l4_reports_record_the_citation_pool_depth(tmp_path: Path):
-    """#1377: every L4 report carries the L2 pool depth its repeats used, so
+    """Every L4 report carries the L2 pool depth its repeats used, so
     runs at different depths are not read as like for like. It is
     report-only: never a gated metric, recorded in a new reference's _meta,
-    and a reference without it (recorded before #1377, at 8) still loads."""
+    and an older reference without it (those used depth 8) still loads."""
     from mainframe_rag.eval.quality import write_summary
 
     summary = summarize_l4([_run(pool_depth=16), _run(pool_depth=16)])
@@ -290,7 +289,7 @@ def test_l4_repeats_preserve_sample_and_judge_legs(monkeypatch):
 
 
 def test_l4_judge_reads_a_cited_neighbour_that_expansion_added(monkeypatch):
-    """#1377: L4 runs the L2 runner, so on the shipped defaults (expansion
+    """L4 runs the L2 runner, so on the shipped defaults (expansion
     on) each repeat reads the streamed final, grounds a cited neighbour by
     its recorded provenance and hands its supplied text to the faithfulness
     judge; the relevance leg still runs."""
@@ -326,7 +325,7 @@ def test_l4_judge_reads_a_cited_neighbour_that_expansion_added(monkeypatch):
         assert row["expansion_citations"] == [_NEIGHBOUR_CITE]
         assert (row["judge_label"], row["relevance_label"]) == ("entailed", "relevant")
         assert run["metrics"]["structural_fails"] == 0 and run["metrics"]["unmapped_citations"] == 0
-        assert run["metrics"]["pool_depth"] == 16  # the stub settings' answer_hit_limit (#1377)
+        assert run["metrics"]["pool_depth"] == 16  # the stub settings' answer_hit_limit
     assert summarize_l4(runs)["pool_depth"] == 16
 
 
