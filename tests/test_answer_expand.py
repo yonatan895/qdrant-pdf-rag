@@ -1,7 +1,7 @@
-"""Neighbour expansion on the answer path (issue #1314): after retrieval (and
-candidate selection), a hit's reading-order neighbours within two pages are
-appended as separate hits. Stored points are synthetic; every expected list
-is written out by label ("heading#ordinal"), never recomputed."""
+"""Neighbour expansion on the answer path: after retrieval (and candidate
+selection), a hit's reading-order neighbours within two pages are appended as
+separate hits. Every expected list is written out by label ("heading#ordinal"),
+never recomputed."""
 
 from __future__ import annotations
 
@@ -200,8 +200,8 @@ async def test_a_hits_reading_run_is_appended_in_reading_order(
 
 @pytest.mark.anyio
 async def test_a_neighbour_is_its_own_hit_built_from_the_stored_payload():
-    """Own chunk id, cite, text and page span from the stored point, through
-    retrieval's payload conversion; the parent's score and the parent's id."""
+    """Own id, cite, text and page span from the stored point; the parent's
+    score and id."""
     corpus = Corpus().add(_SPANNING)
     retrieved, found, _, _ = await _expand(corpus, ["A#0"], answer_expand_per_hit=1)
     [parent], [neighbour] = retrieved, found.hits[1:]
@@ -217,9 +217,8 @@ async def test_a_neighbour_is_its_own_hit_built_from_the_stored_payload():
 
 @pytest.mark.anyio
 async def test_the_lookup_is_one_identity_read_and_one_window_scroll_per_hit():
-    """One retrieve of the hit ids for identity fields only (no text), then
-    one scroll per hit on source_rev and page_start in [p-2, p+2] with a
-    bounded limit, all on the bound collection."""
+    """The retrieve reads identity fields only (no text); each scroll filters
+    on source_rev and page_start in [p-2, p+2] with a bounded limit."""
     corpus = Corpus().add([("A", [(3, 3), (3, 3)])]).add([("B", [(0, 0), (1, 1)])], rev="rev-b")
     retrieved, _, _, reader = await _expand(corpus, ["A#0", "B#1"])
     lookup, *scrolls = reader.calls
@@ -246,8 +245,7 @@ async def test_the_lookup_is_one_identity_read_and_one_window_scroll_per_hit():
 async def test_the_budget_drops_the_farthest_neighbours_of_the_lowest_ranked_hits_first(
     budget, per_hit, neighbours, cut
 ):
-    """Slots go by distance from the hit first and by the hit's rank second
-    (nearest neighbour of every hit, then the second nearest, ...), which is
+    """Slots go by distance from the hit first and by the hit's rank second,
     not "fill the top hit first" (that would pack X#1 X#2 X#3 at 3). The
     packed order is still parent rank, then reading order."""
     corpus = Corpus().add([("X", [(3, 3)] * 4)]).add([("Y", [(3, 3)] * 4)], rev="rev-b")
@@ -271,8 +269,8 @@ async def test_the_budget_drops_the_farthest_neighbours_of_the_lowest_ranked_hit
                  id="a-chunk-between-two-hits-goes-to-whoever-is-nearer-then-higher-ranked"),
 ])
 async def test_a_chunk_is_packed_once(hits, neighbours):
-    """A neighbour that is already a retrieved hit, or already another hit's
-    neighbour, is not added again; it still counts as a step of the walk."""
+    """A retrieved hit or another hit's neighbour is not added again, but
+    still counts as a step of the walk."""
     corpus = Corpus().add([("A", [(3, 3)] * 4)])
     retrieved, found, attributes, reader = await _expand(corpus, hits)
     assert found.hits[:2] == retrieved
@@ -285,9 +283,8 @@ async def test_a_chunk_is_packed_once(hits, neighbours):
 
 @pytest.mark.anyio
 async def test_a_chunk_already_packed_still_counts_toward_the_per_hit_cap():
-    """At a per-hit cap of 1, A#1's one neighbour is the chunk after it, A#2,
-    which is already a retrieved hit: A#1 gains nothing, and the chunk before
-    it (A#0) is not taken in its place."""
+    """Cap 1: A#1's one neighbour, A#2, is already a hit, so A#1 gains nothing
+    and A#0 is not taken in its place."""
     corpus = Corpus().add([("A", [(3, 3)] * 4)])
     retrieved, found, attributes, _ = await _expand(
         corpus, ["A#1", "A#2"], answer_expand_per_hit=1)
@@ -330,10 +327,9 @@ _ENTRIES = _carrying(**{"M#0": ["IEA499I"], "M#1": ["IEA500I"], "M#2": ["IEA500I
 async def test_an_identifier_turn_packs_only_neighbours_carrying_a_named_identifier(
     query, anchor, per_hit, neighbours, skipped
 ):
-    """Review decision 8 (#1324): a hit for one message id must not pack the
-    adjacent entries for other ids, and must pack a chunk carrying the same
-    id. A skipped neighbour does not stop the walk, takes no budget slot and
-    is counted, text-free, only when the rule was in force."""
+    """A hit for one message id packs a chunk carrying that id, not adjacent
+    entries for other ids. A skipped neighbour does not stop the walk, takes
+    no budget slot and is counted, text-free, only when the rule was in force."""
     corpus = Corpus().add([("M", [(3, 3)] * 5)], scope=_ENTRIES)
     retrieved, found, attributes, _ = await _expand(
         corpus, ["M#1"], query=query, anchor=anchor, answer_expand_per_hit=per_hit)
@@ -378,11 +374,9 @@ async def test_a_skipped_neighbour_takes_no_budget_slot_but_counts_toward_the_pe
 async def test_the_identifier_rule_reads_the_three_stored_fields_with_retrievals_parsing(
     query, stored, neighbours, skipped
 ):
-    """The named identifiers are retrieval's own parse of the searched text
-    (parse_query), compared field by field with a neighbour's stored
-    message_ids, members and system_codes. A turn that names only a document
-    number is an identifier turn that names nothing in those fields: no
-    neighbour is packed."""
+    """Identifiers come from parse_query over the searched text, compared with
+    a neighbour's message_ids, members and system_codes. A turn naming only a
+    document number names nothing in those fields, so nothing is packed."""
     corpus = Corpus().add([("A", [(3, 3)] * 3)], scope=stored)
     _, found, attributes, _ = await _expand(corpus, ["A#1"], query=query)
     assert _texts(found.hits[1:]) == neighbours
@@ -421,8 +415,6 @@ async def test_a_neighbour_outside_the_request_scope_stops_its_direction(
 
 @pytest.mark.anyio
 async def test_a_neighbour_of_another_source_revision_is_never_packed():
-    """The scroll is filtered on the hit's source_rev: the same heading and
-    page in another revision of the manual is not a neighbour."""
     corpus = Corpus().add([("A", [(3, 3)] * 2)]).add([("A", [(3, 3)] * 3)], rev="rev-b")
     _, found, _, _ = await _expand(corpus, ["A#0"])
     assert [hit.chunk_id for hit in found.hits[1:]] == [make_chunk_id(REV, "A", 3, 1)]
@@ -469,9 +461,8 @@ async def _never_answer() -> None:
     ("scroll", _never_answer, "timeout"),
 ])
 async def test_a_lookup_failure_leaves_the_hits_exactly_as_they_were(op, action, reason, caplog):
-    """Any lookup error, or the one stage deadline, is never a retrieval
-    failure: the retrieved hits pass on unchanged under a fixed label, and
-    no log carries the upstream text."""
+    """A lookup error or the stage deadline is not a retrieval failure: hits
+    pass on unchanged under a fixed label, and no log carries upstream text."""
     corpus = Corpus().add([("A", [(3, 3)] * 3)]).add([("B", [(3, 3)] * 3)], rev="rev-b")
     reader = StoredChunksFake(corpus.payloads, before=_Failing(op, action))
     with caplog.at_level(logging.INFO):
@@ -543,9 +534,8 @@ class _SelectingLLM(_AnswerLLM):
                  id="an-identifier-turn-bypasses-selection-and-is-still-expanded"),
 ])
 async def test_expansion_runs_after_selection_on_the_final_list(query, select_calls, packed):
-    """Stage order: retrieve, select (when on), expand. The neighbours are
-    those of the hits selection kept, in that list's order; an identifier
-    turn (selection bypassed) is expanded like any other."""
+    """Neighbours are those of the hits selection kept, in that list's order;
+    an identifier turn (selection bypassed) is expanded like any other."""
     corpus = Corpus()
     for name, rev in (("A", "rev-a"), ("B", "rev-b"), ("C", "rev-c")):
         # Every chunk carries the identifier the identifier turn names, so
@@ -584,9 +574,8 @@ class _Untouchable:
 @pytest.mark.anyio
 @pytest.mark.parametrize("stream", [False, True])
 async def test_the_packed_prompt_labels_retrieved_hits_first_then_neighbours(stream):
-    """The neighbours are ordinary entries after the retrieved hits: the
-    prompt labels, the evidence manifest and the supplied projection carry
-    them with their own ids, on the buffered and the streamed path."""
+    """The prompt labels, evidence manifest and supplied projection carry the
+    neighbours with their own ids, on the buffered and the streamed path."""
     from mainframe_rag.agent.answer_core import execute_answer_core_stream
 
     corpus = Corpus().add([("A", [(3, 3)] * 3)])
@@ -633,10 +622,9 @@ def _follow_up(query: str) -> AnswerCoreInput:
 async def test_expansion_off_never_reads_stored_chunks_and_changes_nothing(
     select, query, source, monkeypatch
 ):
-    """ANSWER_EXPAND_ENABLED off (on by default since #1368): the stage's code is never
-    entered and no stored chunk is read, on a first turn and an anchored
-    follow-up, with candidate selection on or off. The hits, timings, prompt
-    and span attributes equal those of a turn with no reader at all."""
+    """On a first turn and an anchored follow-up, with selection on or off,
+    the hits, timings, prompt and span attributes equal those of a turn with
+    no reader at all."""
     from mainframe_rag.agent import answer_expand
 
     async def never(*args, **kwargs):
@@ -666,14 +654,10 @@ async def test_expansion_off_never_reads_stored_chunks_and_changes_nothing(
     assert not any(key.startswith("rag.expand") for key in attributes)
 
 
-
-# --- The real chunker and a real Qdrant store --------------------------------
-#
-# The cases above mint point ids with the chunk-key function the stage also
-# uses. Here the chunker itself assigns sections, pages and ordinals, the
-# ingest writer stores the points, and the stage reads them back through the
-# sync-to-async adapter over qdrant-client's local store: the filter (exact
-# match and integer range), limit and next-page offset are the client's own.
+# From here the chunker itself assigns sections, pages and ordinals, the ingest
+# writer stores the points, and the stage reads them back through the
+# sync-to-async adapter over qdrant-client's local store, so the filter, limit
+# and next-page offset are the client's own.
 
 _STEP = "Step {n}: set the widget dial to {n} and wait for the lamp. "
 _MESSAGES_PAGE = (
@@ -740,8 +724,8 @@ def _shape(chunks) -> list[tuple[str, int, int]]:
 
 
 def test_the_generated_manual_has_the_shapes_the_order_rules_meet(stored_manual):
-    """Pins the chunker's own output for the manual: a section whose chunks
-    span pages with ordinals past 0, and one page three sections share."""
+    """A section whose chunks span pages with ordinals past 0, and one page
+    three sections share."""
     assert _shape(stored_manual[0]) == _MANUAL_SHAPE
 
 
@@ -750,8 +734,6 @@ def test_the_generated_manual_has_the_shapes_the_order_rules_meet(stored_manual)
 async def test_stored_points_of_the_real_chunker_expand_in_the_chunkers_order(
     stored_manual, hit, neighbours, stopped
 ):
-    """The neighbours of a hit, by (section, page, ordinal) as the chunker
-    assigned them, read back from a real store."""
     chunks = stored_manual[0]
     found, attributes = await _expand_stored(stored_manual, _MANUAL_SHAPE.index(hit))
     by_id = dict(zip([c.chunk_id for c in chunks], _MANUAL_SHAPE, strict=True))
@@ -761,9 +743,8 @@ async def test_stored_points_of_the_real_chunker_expand_in_the_chunkers_order(
 
 @pytest.mark.anyio
 async def test_recovered_order_never_disagrees_with_the_chunkers_own_order(stored_manual):
-    """One property over the whole manual: whichever chunk is the hit, the
-    hit and the neighbours the stage returns are one unbroken run of the
-    chunker's output order, listed in that order."""
+    """Whichever chunk is the hit, the hit and its neighbours are one unbroken
+    run of the chunker's output order, listed in that order."""
     chunks = stored_manual[0]
     order = [chunk.chunk_id for chunk in chunks]
     wrong, found = [], 0
@@ -780,11 +761,9 @@ async def test_recovered_order_never_disagrees_with_the_chunkers_own_order(store
 
 @pytest.mark.anyio
 async def test_on_the_real_chunker_only_chunks_whose_own_text_names_the_id_are_packed():
-    """Ingest fills message_ids from each chunk's own text. A long message
-    entry is cut into three chunks; only the first and the last name the id.
-    On an identifier turn the hit (the entry's first chunk) packs the last
-    one and neither the continuation that does not name it nor the next
-    entry; on a plain turn all three neighbours are packed."""
+    """A long message entry is cut into three chunks and only the first and
+    last name the id: an identifier turn on the first packs only the last;
+    a plain turn packs all three neighbours."""
     from pathlib import Path
 
     from mainframe_rag.ingest.chunk import make_chunks

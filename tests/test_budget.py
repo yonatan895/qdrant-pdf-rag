@@ -1,10 +1,8 @@
-"""Serving-budget sizing (serving-budget track, PR-A).
+"""Serving-budget sizing.
 
-Hermetic by construction: resolve() takes declared inputs, so these tests
-touch no GPU, no network, no env, and no model files. The LOCAL_RT_8GB pins
-below reproduce today's run_local_vllm.sh operating points (reasoning 0.65 /
-embed 0.33 with embed pooling + eager) within calibration slack — the claim
-is fit-within-the-soak-validated-envelope, not byte-exact derivation.
+resolve() takes declared inputs, so these tests touch no GPU, network, env or
+model files. The LOCAL_RT_8GB pins reproduce run_local_vllm.sh's soak-validated
+operating points within calibration slack, not a byte-exact derivation.
 """
 
 import pytest
@@ -27,8 +25,6 @@ from mainframe_rag.serve import (
 
 
 def test_local_profile_resolves_to_validated_operating_points():
-    """LOCAL_RT_8GB pins: same flags and windows as the launcher, utils at
-    the soak-validated operating points (deterministic given the table)."""
     plan = resolve(LOCAL_RT_8GB)
     assert plan.profile_name == "LOCAL_RT_8GB"
     assert len(plan.servers) == 2
@@ -55,10 +51,7 @@ def test_local_profile_resolves_to_validated_operating_points():
     assert plan.warnings == []
 
 
-
 def test_local_allocation_order_is_not_brittle():
-    """Reversed claim order still fits: the LOCAL pack is robust, not an
-    artifact of allocation order."""
     reversed_profile = ProfileBundle(
         name="LOCAL_RT_8GB_REVERSED",
         host=LOCAL_RT_8GB.host,
@@ -72,8 +65,8 @@ def test_local_allocation_order_is_not_brittle():
 
 
 def test_generate_falls_back_to_eager_when_compiled_tight():
-    """The success path when CUDA-graph workspace does not fit: eager with a
-    note and a warning — never a silent downgrade, never an unsafe plan."""
+    """CUDA-graph workspace does not fit: eager with a note and a warning,
+    never a silent downgrade."""
     host = HostSpec(total_vram_mib=4500.0)  # free 4244: eager 3584 fits, compiled 5184 does not
     profile = ProfileBundle(name="TIGHT", host=host, servers=[LOCAL_RT_8GB.servers[0]])
     plan = resolve(profile)
@@ -85,7 +78,6 @@ def test_generate_falls_back_to_eager_when_compiled_tight():
 
 
 def test_deficit_fails_closed_with_remedies():
-    """Even the eager footprint does not fit: refuse with concrete remedies."""
     host = HostSpec(total_vram_mib=2000.0)
     profile = ProfileBundle(name="TINY", host=host, servers=[LOCAL_RT_8GB.servers[0]])
     with pytest.raises(BudgetDeficitError) as exc_info:
@@ -97,9 +89,7 @@ def test_deficit_fails_closed_with_remedies():
     assert any("total_vram_mib" in r for r in remedies)
 
 
-
 def test_zero_free_host_fails():
-    """Reserve covering the whole host refuses before any server is sized."""
     host = HostSpec(total_vram_mib=256.0, reserve_mib=256.0)
     profile = ProfileBundle(name="NO_ROOM", host=host, servers=[LOCAL_RT_8GB.servers[1]])
     with pytest.raises(BudgetDeficitError, match="no VRAM"):
@@ -107,8 +97,8 @@ def test_zero_free_host_fails():
 
 
 def test_max_util_guard_fails_closed():
-    """A misconfigured tiny reserve must not emit util=1.0: a server alone
-    claiming past MAX_UTIL refuses even when the arithmetic fits."""
+    """A tiny reserve must not yield util=1.0: one server claiming past
+    MAX_UTIL refuses even when the arithmetic fits."""
     oversized = ModelSpec(
         model_id="wide/model",
         role="embed",
@@ -125,16 +115,13 @@ def test_max_util_guard_fails_closed():
     assert any("larger host" in r for r in exc_info.value.remedies)
 
 
-
 def test_empty_profile_rejected():
     with pytest.raises(ValidationError):
         ProfileBundle(name="EMPTY", host=HostSpec(total_vram_mib=8151.0), servers=[])
 
 
-
 def test_prod_profile_resolves():
-    """OPENSHIFT_PROD is requirements math for the platform team: it must
-    resolve with compiled reasoning and eager pooling servers."""
+    """OPENSHIFT_PROD is requirements math for the platform team."""
     plan = resolve(OPENSHIFT_PROD)
     assert len(plan.servers) == 3
     by_role = {s.role: s for s in plan.servers}
@@ -150,8 +137,6 @@ def test_prod_profile_resolves():
     for server in plan.servers:
         assert 0.0 < server.gpu_memory_utilization <= MAX_UTIL
     assert plan.slack_mib >= 0
-
-
 
 
 def test_prefix_cache_flows_to_plan_and_explain():
@@ -171,11 +156,9 @@ def test_prefix_cache_flows_to_plan_and_explain():
     assert "--enable-prefix-caching" in plan.explain()
 
 
-
 def test_triple_pack_fits_with_measured_operating_points():
-    """TRIPLE_8GB: small reasoning + embed + rerank co-reside on 8151 MiB.
-    Validated live 2026-09-06 (all three 200 at 4601 MiB resident); the
-    resolve must reproduce that pack, not merely avoid a deficit."""
+    """The utils are a live-validated pack (all three served at 4601 MiB
+    resident); resolve must reproduce it, not merely avoid a deficit."""
     plan = resolve(TRIPLE_8GB)
     assert plan.profile_name == "TRIPLE_8GB"
     assert len(plan.servers) == 3
@@ -201,12 +184,9 @@ def test_triple_pack_fits_with_measured_operating_points():
     assert plan.warnings == []
 
 
-
-
 def test_big_reasoning_triple_refuses_closed():
-    """E4B reasoning + embed + rerank demonstrably does not fit 8GB
-    (measured 7.0 GB for the pair alone): resolve must refuse, not emit an
-    OOM plan. Operators pick TRIPLE_8GB (small reasoning) instead."""
+    """E4B + embed + rerank does not fit 8 GB (the pair alone measured 7.0 GB);
+    TRIPLE_8GB uses small reasoning instead."""
     pack = ProfileBundle(
         name="E4B_TRIPLE",
         host=TRIPLE_8GB.host,

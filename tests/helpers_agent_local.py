@@ -21,7 +21,6 @@ _FALLBACK = FallbackTokenizer()
 
 _AGENT_ENV = {
     "QDRANT_URL": "http://localhost:6333",
-    # CI/dev embed profile: hash mode, explicitly allowed (PR D fail-fast).
     "EMBED_MODE": "hash",
     "ALLOW_HASH_MODE": "true",
     "LLM_BASE_URL": "http://llm.internal/v1",

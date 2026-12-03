@@ -1,4 +1,4 @@
-"""Factory-shaped app image archives for the gap layer tool tests (#1207 increment 2).
+"""Factory-shaped app image archives for the gap layer tool tests.
 
 Written independently of scripts/gap/image_layers.py: the caller lists each layer's
 entries itself (no .dockerignore matcher, no git reader here), and go_header is a
@@ -241,7 +241,7 @@ def read_image(path: Path) -> tuple[dict, bytes, bytes, dict[str, bytes]]:
 
 def archive_variants(good: Path, dest: Path) -> dict[str, Path]:
     """Archives that hold the same image as good (same manifest, config and blob names)
-    yet differ from it as bytes (#1418 review N1). Each passes the OCI consistency check."""
+    yet differ from it as bytes. Each passes the OCI consistency check."""
     with tarfile.open(good, "r:") as tf:
         members = [(m, tf.extractfile(m).read() if m.isfile() else None) for m in tf.getmembers()]  # type: ignore[union-attr]
 

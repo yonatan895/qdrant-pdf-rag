@@ -1,10 +1,10 @@
-"""The gap VM egress fence against real nftables in a rootless namespace (#1181).
+"""The gap VM egress fence against real nftables in a rootless namespace.
 
-Not a unit test (the file name keeps it out of default collection, like
-tests/openwebui_image_contracts.py): it needs unprivileged user and network
-namespaces with a subuid range (`unshare --map-auto`), nft, ip, nsenter and
-setpriv, which CI runners do not offer. No real root, VM or container is used.
-Run it after any change to scripts/devkit/agents_vm.py's fence, proof or start:
+Not a unit test (the file name keeps it out of default collection): it needs
+unprivileged user and network namespaces with a subuid range (`unshare --map-auto`),
+nft, ip, nsenter and setpriv, which CI runners do not offer. No real root, VM or
+container is used. Run it after any change to scripts/devkit/agents_vm.py's fence,
+proof or start:
 
   flock ~/.cache/agent-tmp/mainframe-rag-heavy.lock mfr-pytest -m 1500 <worktree> tests/agents_vm_netns_contracts.py
 
@@ -50,10 +50,8 @@ def _rootless_netns() -> str | None:
 
 
 def test_fence_in_a_rootless_netns_limits_only_the_agents_uid_and_start_fails_closed():
-    """The real install-fence, proof and start code against real nftables in a throwaway
-    user+net namespace (#1181 B1, B3): fenced, the agents uid reaches only GitLab,
-    LiteLLM and DNS; other uids and root are untouched, including IPv6 to a fresh
-    neighbour (a solicitation has no socket owner); start runs only while fenced."""
+    """Fenced, the agents uid reaches only GitLab, LiteLLM and DNS; other uids and root
+    are untouched, including IPv6 to a fresh neighbour (a solicitation has no socket owner)."""
     unavailable = _rootless_netns()
     if unavailable:
         pytest.skip(f"rootless user+net namespace: {unavailable}")
@@ -73,13 +71,12 @@ def test_fence_in_a_rootless_netns_limits_only_the_agents_uid_and_start_fails_cl
         return {label for label, state in results.items() if state == "connected"}
 
     a, b, x = report["A_no_fence"], report["B_fence"], report["X_old_rule"]
-    # Without the fence everything answers: the negative controls can see a path.
+    # Negative control: without the fence every probe connects.
     for who in ("agents", "other", "root"):
         assert connected(a[who]) == everything, (who, a[who])
     assert (a["proof"], a["proof_fence_off"]) == (1, 0)
     assert a["start"]["rc"] == 2 and a["start"]["podman_run"] == 0
     assert "the egress fence is not in force for this user" in a["start"]["err"]
-    # Fenced: the agents uid reaches only the allow list; everyone else is unaffected.
     assert (b["install"], b["install_again"], b["loaded"]) == (0, 0, True)
     assert connected(b["agents"]) == allowed, b["agents"]
     assert b["agents"]["udp:other-resolver"] == "failed:PermissionError"
@@ -92,12 +89,9 @@ def test_fence_in_a_rootless_netns_limits_only_the_agents_uid_and_start_fails_cl
     for who in ("other", "root"):
         assert x[who]["ipv6-gitlab-fresh-neighbour"] != "connected", x[who]
         assert connected(x[who]) == everything - {"ipv6-gitlab-fresh-neighbour"}, x[who]
-    # --remove refuses while a container (its conmon) runs, and the fence stays loaded;
-    # then it removes, converges when repeated, and start fails closed.
     assert report["C_remove_while_running"] == {"remove": 2, "loaded": True}
     c = report["C_remove"]
     assert (c["remove"], c["remove_again"], c["loaded"], c["proof_fence_off"]) == (0, 0, False, 0)
     assert c["start"]["rc"] == 2 and c["start"]["podman_run"] == 0
-    # The next ordinary operation: the fence installs again and start runs.
     d = report["D_reinstall"]
     assert (d["install"], d["proof"], d["start"]["rc"], d["start"]["podman_run"]) == (0, 0, 0, 1)
