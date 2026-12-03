@@ -33,6 +33,8 @@ from tests.specs.doc_completion import (
 
 # Distinct states and BFS depth of each fixed configuration. A change here
 # is a change of the model: say why in the PR (a collapse hides behaviour).
+# edit and lost-ledger moved with the all-complete lineage: lineage() now reads
+# State.recorded in every configuration, so the history splits more states.
 EXPECTED = {
     "edit": (18113, 75),
     "reissue": (883, 39),

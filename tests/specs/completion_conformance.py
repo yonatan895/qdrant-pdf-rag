@@ -19,6 +19,10 @@ step must be completed by the following events with no other step between:
 the model merges u1's and u2's per-revision writes, the clone (sidecar, data
 copy, completions copy) and the cutover (alias swap, sidecar clear) into one
 step each. Every matched step must keep the invariants and step invariants.
+The order of writes inside a merged step is not checked here: for the clone
+and the cutover it is owned by the publication model's conformance
+(tests/specs/conformance.py); u1's and u2's per-revision writes are
+order-insensitive.
 
 Faults and crashes. An injected fault is declared by the injecting wrapper
 (``Conformance.inject``) and moves the candidates through the model's
