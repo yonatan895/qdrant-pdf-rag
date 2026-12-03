@@ -1,5 +1,5 @@
 #!/bin/sh
-# OpenCode with the dev kit's required offline settings (#1172; docs/agents-vm.md#required-settings).
+# OpenCode with the dev kit's required offline settings (docs/agents-vm.md#required-settings).
 #
 #   mfr-opencode run "<task>"      a worker turn: opencode run --standalone "<task>"
 #   mfr-opencode [args]            the controller TUI: opencode --standalone [args]

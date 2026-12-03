@@ -1,7 +1,7 @@
 # Agent image: FastAPI retrieval + reasoning-model glue. No GPU.
-# Python 3.14 GIL (issue #5): ubi9/python-314-minimal ships python3.14 + pip.
-# Exact image pinned in images.txt (digest-only form: tag+digest combined is
-# not a valid reference; tag here was 9.8, digest is the contract).
+# Python 3.14 GIL: ubi9/python-314-minimal ships python3.14 + pip. Exact image
+# pinned in images.txt; digest-only, since tag plus digest is not a valid
+# reference.
 FROM registry.access.redhat.com/ubi9/python-314-minimal@sha256:30a3131dd35d3af85092047a9ad8cd5b292563a6755332be4d35ac73f3559b11
 
 USER root
@@ -19,7 +19,7 @@ RUN python3 /opt/rag-tools/dependency_lock.py --root /opt/rag-locks wheelhouse -
 COPY --from=bm25 / /opt/bm25/
 
 COPY src/ /app/src/
-# smoke_search.py for the connected CI E2E (issue #8); harmless in prod.
+# smoke_search.py for the connected CI E2E; harmless in prod.
 COPY scripts/ /app/scripts/
 ENV PYTHONPATH=/app/src \
     PYTHONDONTWRITEBYTECODE=1 \

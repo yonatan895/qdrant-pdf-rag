@@ -36,8 +36,8 @@ ALLOWED = {
     ('v1', 'Service', 'jaeger'),
     ('v1', 'ConfigMap', 'jaeger-config'),
     ('v1', 'PersistentVolumeClaim', 'jaeger-badger'),
-    # OpenObserve backend and otelcol collector (ADR-0006, #956): the deploy
-    # after the one that created them must find them in the live inventory.
+    # OpenObserve backend and otelcol collector (ADR-0006): the deploy after
+    # the one that created them must find them in the live inventory.
     ('apps/v1', 'Deployment', 'openobserve'),
     ('v1', 'Service', 'openobserve'),
     ('v1', 'PersistentVolumeClaim', 'openobserve-data'),
@@ -45,8 +45,7 @@ ALLOWED = {
     ('apps/v1', 'Deployment', 'otelcol'),
     ('v1', 'ConfigMap', 'otelcol-config'),
     ('networking.k8s.io/v1', 'NetworkPolicy', 'otelcol-egress'),
-    # Answer-feedback service (#804): the next ordinary deploy must find its own
-    # objects in the live inventory. None is a disabled-cleanup entry: the
+    # Answer-feedback service (ADR-0005). None is a disabled-cleanup entry: the
     # release prunes the workload, Service, policy and monitor, and the claim
     # (helm.sh/resource-policy: keep) is never deleted by any deploy path.
     ('apps/v1', 'StatefulSet', 'rag-feedback'),
@@ -54,27 +53,26 @@ ALLOWED = {
     ('v1', 'PersistentVolumeClaim', 'rag-feedback-data'),
     ('networking.k8s.io/v1', 'NetworkPolicy', 'rag-feedback-ingress'),
     ('monitoring.coreos.com/v1', 'ServiceMonitor', 'rag-feedback'),
-    # Open WebUI docs front end (#1074, ADR-0007): its own objects only; the
-    # claim (helm.sh/resource-policy: keep) is never in a cleanup inventory.
+    # Open WebUI docs front end (ADR-0007): its own objects only; the claim
+    # (helm.sh/resource-policy: keep) is never in a cleanup inventory.
     ('apps/v1', 'Deployment', 'rag-openwebui'),
     ('v1', 'Service', 'rag-openwebui'),
     ('v1', 'ConfigMap', 'rag-openwebui-pipe'),
-    # Always rendered with Open WebUI, and with OPENWEBUI_IDP_CA_FILE (#1134).
+    # Always rendered with Open WebUI, and with OPENWEBUI_IDP_CA_FILE.
     ('v1', 'ConfigMap', 'rag-openwebui-proxy'),
     ('v1', 'ConfigMap', 'rag-openwebui-idp-ca'),
     ('v1', 'PersistentVolumeClaim', 'rag-openwebui-data'),
     ('networking.k8s.io/v1', 'NetworkPolicy', 'rag-openwebui'),
     ('route.openshift.io/v1', 'Route', 'rag-openwebui'),
-    # Team tools: the Splunk gateway (#1077, ADR-0015), default off. None is a
-    # disabled-cleanup entry: SPLUNK_GATEWAY_ENABLED=false lets the release
-    # prune all four, and none holds data.
+    # Splunk gateway (ADR-0015), default off. None is a disabled-cleanup
+    # entry: SPLUNK_GATEWAY_ENABLED=false lets the release prune all four, and
+    # none holds data.
     ('apps/v1', 'Deployment', 'rag-splunk-gateway'),
     ('v1', 'Service', 'rag-splunk-gateway'),
     ('v1', 'ConfigMap', 'rag-splunk-gateway'),
     ('networking.k8s.io/v1', 'NetworkPolicy', 'rag-splunk-gateway'),
-    # The read-only z/OS FTP bridge (#1294, ADR-0012), default off: a
-    # disabled-cleanup entry; ZOS_READ_ENABLED=false lets the release prune
-    # all four (the ConfigMap exists in ftps mode only), and none holds data.
+    # Read-only z/OS FTP bridge (ADR-0012), default off. Likewise none is a
+    # disabled-cleanup entry (the ConfigMap exists in ftps mode only).
     ('apps/v1', 'Deployment', 'rag-mcp-ftp'),
     ('v1', 'Service', 'rag-mcp-ftp'),
     ('v1', 'ConfigMap', 'rag-mcp-ftp'),

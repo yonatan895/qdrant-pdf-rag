@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Operator configuration inspection and static checking (issue #1284).
+"""Operator configuration inspection and static checking.
 
 Implements `airgap:config show` and `airgap:config check`.
 Strictly stdlib-only (`python3 -I`-safe): runs on the air-gap bastion without
@@ -82,7 +82,6 @@ def scan_env_file(path: Path) -> dict[str, bool]:
         stripped = raw_line.lstrip()
         if not stripped or stripped.startswith("#"):
             continue
-        # Strip inline comment outside quotes for scanning.
         code = _strip_comment(raw_line)
         if code.count("'") % 2 == 1:
             in_single_quote = True
@@ -164,7 +163,7 @@ def render_show(
             )
             is_file = entry.name in file_keys
 
-            # Determine provenance: explicit env/CLI > file > default/preset
+            # Precedence: env/CLI > file > default/preset.
             if is_cli and raw != "":
                 source = "set (env)"
                 is_set = True
@@ -432,20 +431,18 @@ def _safe_bool(values: Mapping[str, str], key: str, default: bool) -> bool | Non
 
 
 def _check_cross_key_rules(effective: Mapping[str, str], errors: list[str]) -> None:
-    # Follow-up modes mutual exclusion (#1268)
     try:
         model_config.require_one_follow_up_mode(effective)
     except ValueError as exc:
         _add_unique(errors, str(exc))
 
-    # Reasoning overrides (efforts membership, extra body, effort transport)
     try:
         model_config.reasoning_overrides(effective)
     except ValueError as exc:
         _add_unique(errors, str(exc))
 
-    # Request bounds (deadline < route timeout, queue wait > 0 while concurrency > 0;
-    # body budget >= body cap with empty sides at the chart defaults, #1352, raised by request_overrides)
+    # request_overrides refuses the deadline and body-bound rules; queue wait > 0
+    # while concurrency > 0 is checked here, empty sides at the chart defaults.
     try:
         req = model_config.request_overrides(effective)
         conc = req.get("requestMaxConcurrent", 4)
@@ -458,52 +455,42 @@ def _check_cross_key_rules(effective: Mapping[str, str], errors: list[str]) -> N
     except ValueError as exc:
         _add_unique(errors, str(exc))
 
-    # NetworkPolicy
     try:
         model_config.network_policy(effective)
     except ValueError as exc:
         _add_unique(errors, str(exc))
 
-    # Feedback service
     try:
         model_config.feedback_config(effective)
     except ValueError as exc:
         _add_unique(errors, str(exc))
 
-    # Open WebUI (shapes, ratings vs feedback, required keys when enabled)
     try:
         model_config.openwebui_config(effective)
     except ValueError as exc:
         _add_unique(errors, str(exc))
 
-    # Team tools: the Splunk gateway (#1077; shapes, required keys and the
-    # site config/CA files when enabled), mirroring map_values.py
     try:
         model_config.team_tools_config(effective)
     except ValueError as exc:
         _add_unique(errors, str(exc))
 
-    # Read-only z/OS dataset reads (#1294; shapes, required keys, the ADR-0012
-    # refusals and the site CA file when enabled), mirroring map_values.py
     try:
         model_config.zos_read_config(effective)
     except ValueError as exc:
         _add_unique(errors, str(exc))
 
-    # Qdrant, ingest & agent sizing (shapes and limit >= request)
     for fn in (model_config.qdrant_sizing, model_config.ingest_resources, model_config.agent_resources):
         try:
             fn(effective)
         except ValueError as exc:
             _add_unique(errors, str(exc))
 
-    # INGEST_AUTHORIZE_FROM_CATALOG requires INGEST_RETIRE_DOCS (#1005)
     if _safe_bool(effective, "INGEST_AUTHORIZE_FROM_CATALOG", False) is True:
         retire = [c.strip(" \t") for c in re.split(r"[,\n]", effective.get("INGEST_RETIRE_DOCS", "")) if c.strip(" \t")]
         if not retire:
             _add_unique(errors, "INGEST_AUTHORIZE_FROM_CATALOG requires INGEST_RETIRE_DOCS")
 
-    # SERVICEMONITOR_ENABLED=true requires METRICS_ENABLED=true (#529);
     # map_values.py enables metrics only on exact `METRICS_ENABLED=true`.
     sm = _safe_bool(effective, "SERVICEMONITOR_ENABLED", False)
     metrics = effective.get("METRICS_ENABLED", "") == "true"
@@ -513,11 +500,9 @@ def _check_cross_key_rules(effective: Mapping[str, str], errors: list[str]) -> N
             "SERVICEMONITOR_ENABLED=true requires METRICS_ENABLED=true: refusing to monitor a disabled endpoint",
         )
 
-    # GATEWAY_API_KEY_SECRET_KEY requires GATEWAY_API_KEY_SECRET
     if effective.get("GATEWAY_API_KEY_SECRET_KEY", "") and not effective.get("GATEWAY_API_KEY_SECRET", ""):
         _add_unique(errors, "GATEWAY_API_KEY_SECRET_KEY requires GATEWAY_API_KEY_SECRET")
 
-    # OPENOBSERVE_RUN_AS_ID requires bundled OpenObserve (tracing on, empty endpoint)
     if effective.get("OPENOBSERVE_RUN_AS_ID", ""):
         otel = effective.get("OTEL_EXPORTER_OTLP_ENDPOINT", "")
         if otel != "":
@@ -526,7 +511,6 @@ def _check_cross_key_rules(effective: Mapping[str, str], errors: list[str]) -> N
                 "OPENOBSERVE_RUN_AS_ID requires the bundled OpenObserve (tracing on, empty OTEL_EXPORTER_OTLP_ENDPOINT)",
             )
 
-    # Collection policy completeness & W <= RF
     pol_keys = ("QDRANT_SHARD_NUMBER", "QDRANT_REPLICATION_FACTOR", "QDRANT_WRITE_CONSISTENCY_FACTOR")
     pol_vals = {k: effective.get(k, "") for k in pol_keys}
     present = [k for k, v in pol_vals.items() if v != ""]
@@ -537,11 +521,10 @@ def _check_cross_key_rules(effective: Mapping[str, str], errors: list[str]) -> N
         if int(pol_vals["QDRANT_WRITE_CONSISTENCY_FACTOR"]) > int(pol_vals["QDRANT_REPLICATION_FACTOR"]):
             _add_unique(errors, "QDRANT_WRITE_CONSISTENCY_FACTOR must not exceed QDRANT_REPLICATION_FACTOR")
 
-    # Reasoning model needs LLM_BASE_URL (or GATEWAY_BASE_URL)
+    # GATEWAY_BASE_URL already fills an empty LLM_BASE_URL in `effective`.
     if effective.get("LLM_MODEL_REASONING", "") and not effective.get("LLM_BASE_URL", ""):
         _add_unique(errors, "LLM_BASE_URL is required when LLM_MODEL_REASONING is set")
 
-    # Contextual embed needs CONTEXT_LLM_BASE_URL + CONTEXT_LLM_MODEL
     if _safe_bool(effective, "CONTEXTUAL_EMBED_ENABLED", False) is True:
         for req_key in ("CONTEXT_LLM_BASE_URL", "CONTEXT_LLM_MODEL"):
             if not effective.get(req_key, ""):
