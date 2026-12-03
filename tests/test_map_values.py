@@ -68,7 +68,7 @@ MAPPER_KEYS = [
     "LLM_EXTRA_BODY", "LLM_EFFORT_TRANSPORT", "LLM_TOKEN_COUNT_SOURCE", "CHAT_MAX_PRIOR_TURN_CHARS", "CHAT_MAX_TURNS",
     "CHAT_FOLLOWUP_ANCHOR_ENABLED", "ANSWER_HIT_LIMIT", "RETRIEVE_MAX_CHUNKS_PER_DOC", "ANSWER_CODING_MODE_ENABLED", "CHAT_IMAGES_ENABLED",
     "LLM_IMAGE_TOKEN_RESERVE", "ANSWER_SELECT_ENABLED", "ANSWER_EXPAND_ENABLED", "CHAT_IMAGE_MAX_BYTES",
-    "CHAT_IMAGE_MAX_COUNT", "CHAT_IMAGE_MAX_PIXELS",
+    "CHAT_IMAGE_MAX_COUNT", "CHAT_IMAGE_MAX_PIXELS", "RESEARCH_MODE_ENABLED",
     "REQUEST_DEADLINE_S", "REQUEST_MAX_CONCURRENT", "REQUEST_QUEUE_MAX", "REQUEST_QUEUE_WAIT_S",
     "REQUEST_MAX_BODY_BYTES", "REQUEST_BODY_BUDGET_BYTES",
     "RERANK_ENABLED", "RERANK_BASE_URL", "RERANK_MODEL", "RERANK_ENDPOINT_ORDER",
@@ -834,6 +834,15 @@ def test_chat_images_operator_mapping(monkeypatch, mapper_env, raw, want):
     assert mapped(mapper_env)["models"]["reasoning"].get("chatImagesEnabled") is want
 
 
+@pytest.mark.parametrize("raw,want", [("", None), ("false", False), ("1", True), ("true", True)])
+def test_research_mode_operator_mapping(monkeypatch, mapper_env, raw, want):
+    """ADR-0013 D5: unset writes no key (the agent and the Open WebUI render keep the
+    mode off); an explicit boolean is carried to models.reasoning.researchModeEnabled,
+    the one value both sides read."""
+    monkeypatch.setenv("RESEARCH_MODE_ENABLED", raw)
+    assert mapped(mapper_env)["models"]["reasoning"].get("researchModeEnabled") is want
+
+
 @pytest.mark.parametrize("name,field", [("ANSWER_SELECT_ENABLED", "answerSelectEnabled"),
                                         ("ANSWER_EXPAND_ENABLED", "answerExpandEnabled")])
 @pytest.mark.parametrize("raw,want", [("", None), ("false", False), ("0", False), ("true", True)])
@@ -993,6 +1002,7 @@ def test_selected_model_budgets_reach_rendered_agent(monkeypatch, mapper_env, st
     ("CHAT_FOLLOWUP_ANCHOR_ENABLED", "unsupported-private-value"),
     ("ANSWER_CODING_MODE_ENABLED", "unsupported-private-value"),
     ("CHAT_IMAGES_ENABLED", "unsupported-private-value"),
+    ("RESEARCH_MODE_ENABLED", "unsupported-private-value"),
     ("ANSWER_SELECT_ENABLED", "unsupported-private-value"),
     ("ANSWER_EXPAND_ENABLED", "unsupported-private-value"),
     ("CHAT_IMAGE_MAX_BYTES", "1023"), ("CHAT_IMAGE_MAX_BYTES", "20971521"),
@@ -1207,7 +1217,7 @@ def test_empty_model_budget_inputs_preserve_application_defaults(monkeypatch, ma
                  "CHAT_FOLLOWUP_ANCHOR_ENABLED", "ANSWER_HIT_LIMIT", "RETRIEVE_MAX_CHUNKS_PER_DOC", "ANSWER_CODING_MODE_ENABLED",
                  "CHAT_IMAGES_ENABLED", "LLM_IMAGE_TOKEN_RESERVE", "ANSWER_SELECT_ENABLED",
                  "ANSWER_EXPAND_ENABLED", "CHAT_IMAGE_MAX_BYTES", "CHAT_IMAGE_MAX_COUNT",
-                 "CHAT_IMAGE_MAX_PIXELS"):
+                 "CHAT_IMAGE_MAX_PIXELS", "RESEARCH_MODE_ENABLED"):
         monkeypatch.setenv(name, "")
     result, output = mapper_env()
     assert result.returncode == 0, result.stderr

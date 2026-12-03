@@ -62,6 +62,10 @@ ERROR_MESSAGES: dict[str, str] = {
     "unsupported_image": "Rosetta could not use this image. Paste a screenshot of an accepted "
                          "type (PNG, JPEG or WebP by default), within the size and count "
                          "limits, in your latest message and retry.",
+    # The research entry reached an agent whose switch is off (rollout skew): never a retry
+    # without the field, never an ordinary answer.
+    "research_mode_disabled": "Research mode is not available in this deployment. "
+                              "Choose another Rosetta model and retry.",
 }
 UNREACHABLE = ("The documentation service could not be reached. Retry; if it persists, "
                "contact the operators.")
@@ -95,6 +99,16 @@ DEPTHS: tuple[Depth, ...] = (
     Depth("thorough", "Rosetta \N{EN DASH} thorough"),
 )
 _DEPTH_IDS = frozenset(depth.id for depth in DEPTHS)
+
+# Research mode (ADR-0013 D5): one entry that is not an answer depth, listed last only while
+# the Open WebUI pod has RAG_RESEARCH_MODE=true (the chart sets it with the agent's switch).
+# It answers at the standard depth and adds `research_mode: true`; the agent runs the
+# follow-up searches and reports only their count, which the final banner shows.
+RESEARCH_ENV = "RAG_RESEARCH_MODE"
+RESEARCH = Depth("research", "Rosetta \N{EN DASH} research")
+RESEARCH_DEPTH = "standard"
+RESEARCH_MAX_SEARCHES = 3  # the agent's ceiling, first search included
+RESEARCH_NOTE = "Research mode"
 
 WORKING = "Searching the documentation…"
 FAILED = "Request failed"
@@ -398,6 +412,24 @@ def build_request(messages: object, user_valves: object) -> dict[str, Any] | Non
                              images_on=os.environ.get(IMAGES_ENV) == "true",
                              max_images=DEFAULT_MAX_IMAGES, max_image_bytes=DEFAULT_MAX_IMAGE_BYTES)
     return built if isinstance(built, dict) else None
+
+
+def _research_on() -> bool:
+    return os.environ.get(RESEARCH_ENV) == "true"
+
+
+def is_research(model: object) -> bool:
+    """True for model id `<Function id>.research` while the research switch is on."""
+    return (_research_on() and isinstance(model, str) and "." in model
+            and model.split(".", 1)[1] == RESEARCH.id)
+
+
+def _research_note(final: dict[str, Any]) -> str:
+    """The banner part of a research answer: the agent's search count, never query text."""
+    count = final.get("research_searches")
+    if type(count) is int and 1 <= count <= RESEARCH_MAX_SEARCHES:
+        return f"{RESEARCH_NOTE}: {count} search" + ("" if count == 1 else "es")
+    return RESEARCH_NOTE
 
 
 def selected_depth(model: object) -> str | None:
@@ -736,7 +768,8 @@ class Pipe:
         self._transport: httpx.AsyncBaseTransport | None = None
 
     def pipes(self) -> list[dict[str, str]]:
-        return [{"id": depth.id, "name": depth.name} for depth in DEPTHS]
+        entries = (*DEPTHS, RESEARCH) if _research_on() else DEPTHS
+        return [{"id": entry.id, "name": entry.name} for entry in entries]
 
     async def pipe(
         self,
@@ -757,7 +790,11 @@ class Pipe:
         request = built if isinstance(built, dict) else None
         if request is None:  # a fixed text instead of a call
             return built if isinstance(built, str) else NO_TEXT_TURN
-        if depth := selected_depth(body.get("model")):
+        research = is_research(body.get("model"))
+        if research:
+            request["reasoning_depth"] = RESEARCH_DEPTH
+            request["research_mode"] = True
+        elif depth := selected_depth(body.get("model")):
             request["reasoning_depth"] = depth
         request, trimmed = fit_request(request, self.valves.MAX_BODY_CHARS)
         if request is None:
@@ -766,7 +803,8 @@ class Pipe:
         if audit is None:
             return AUDIT_UNAVAILABLE
         answer = self._answer(request, __event_emitter__, trimmed,
-                              earlier_dropped=earlier_dropped, images_on=images_on, audit=audit)
+                              earlier_dropped=earlier_dropped, images_on=images_on, audit=audit,
+                              research=research)
         if body.get("stream") is True:
             return _chunks(answer)
         return "".join([text async for text in answer])
@@ -774,7 +812,8 @@ class Pipe:
     async def _answer(self, request: dict[str, Any], emit: Emitter | None,
                       trimmed: bool = False, *, earlier_dropped: bool = False,
                       images_on: bool = False,
-                      audit: dict[str, str] | None = None) -> AsyncIterator[str]:
+                      audit: dict[str, str] | None = None,
+                      research: bool = False) -> AsyncIterator[str]:
         async def event(payload: dict[str, Any]) -> None:
             if emit is None:
                 return
@@ -833,7 +872,9 @@ class Pipe:
             omitted = final.get("message_omitted_chars")
             shortened = type(omitted) is int and omitted > 0
             read_failed = images_on and final.get("image_read_failed") is True
-            await status(_status_text(final) + (f" · {SHORTENED}" if shortened else "")
+            await status(_status_text(final)
+                         + (f" · {_research_note(final)}" if research else "")
+                         + (f" · {SHORTENED}" if shortened else "")
                          + (f" · {IMAGE_READ_FAILED}" if read_failed else "")
                          + (f" · {EARLIER_IMAGE}" if earlier_dropped else "")
                          + (f" · {TRIMMED}" if trimmed else ""), True)

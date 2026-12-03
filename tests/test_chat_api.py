@@ -1025,10 +1025,13 @@ def test_chat_research_mode_end_to_end_and_failed_followup_is_502(
         body = resp.json()
         assert [h["chunk_id"] for h in body["hits"]] == ["r1-hit", "r2-hit"]
         assert body["citations"] == [h1.cite, h2.cite]
+        # The count the docs Pipe shows (ADR-0013 D8 pt 7): searches made, first included.
+        assert body["research_searches"] == 2
     else:
         terminal = chat_frames(resp.text)[-1]["choices"][0]
         assert [h["chunk_id"] for h in terminal["hits"]] == ["r1-hit", "r2-hit"]
         assert terminal["citations"] == [h1.cite, h2.cite]
+        assert terminal["research_searches"] == 2
 
     calls = 0
 
@@ -1051,6 +1054,56 @@ def test_chat_research_mode_end_to_end_and_failed_followup_is_502(
     )
     assert err_resp.status_code == 502
     assert err_resp.json() == {"code": "upstream_error", "message": "retrieval failed"}
+
+
+def _research_count(resp, stream: bool) -> object:
+    """The response's `research_searches` value, or the string "absent" without the key."""
+    final = chat_frames(resp.text)[-1]["choices"][0] if stream else resp.json()
+    return final.get("research_searches", "absent")
+
+
+@pytest.mark.parametrize("path", ["/v1/chat", "/v1/chat/completions"])
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("research_mode", [None, False])
+def test_chat_turn_without_research_carries_no_search_count(
+    chat_client, monkeypatch, path, stream, research_mode
+):
+    """ADR-0013 D5: with the switch on, a turn that does not ask for research keeps its
+    response keys; the search count is only ever on a research turn."""
+    monkeypatch.setattr(app_mod.settings, "research_mode_enabled", True)
+    monkeypatch.setattr(app_mod.settings, "request_deadline_s", 270.0)
+    body = {"messages": [{"role": "user", "content": "Show JCL"}], "stream": stream}
+    if research_mode is not None:
+        body["research_mode"] = research_mode
+    resp = chat_client.post(path, json=body)
+    assert resp.status_code == 200
+    assert _research_count(resp, stream) == "absent"
+
+
+@pytest.mark.parametrize("path", ["/v1/chat", "/v1/chat/completions"])
+@pytest.mark.parametrize("stream", [False, True])
+def test_research_turn_with_no_hits_reports_its_one_search(chat_client, monkeypatch, path, stream):
+    """An empty first retrieval makes no planning call (C23) and still reports the one
+    search it made, on the no-hits response shape."""
+    llm_calls: list[object] = []
+
+    class FailLLM:
+        def chat(self, *args, **kwargs):
+            llm_calls.append(args)
+            raise AssertionError("no model call on an empty first retrieval")
+
+    monkeypatch.setattr(app_mod.settings, "research_mode_enabled", True)
+    monkeypatch.setattr(app_mod.settings, "request_deadline_s", 270.0)
+    monkeypatch.setattr(app_mod, "retrieve_search", lambda *_a, **_k: ([], "nl", {}))
+    monkeypatch.setattr(app_mod, "llm", FailLLM())
+    resp = chat_client.post(path, json={
+        "messages": [{"role": "user", "content": "Diagnose IEA400I"}],
+        "stream": stream,
+        "research_mode": True,
+    })
+    assert resp.status_code == 200
+    assert llm_calls == []
+    assert _research_count(resp, stream) == 1
 
 
 def test_research_mode_not_on_answer_console_or_search(chat_client, monkeypatch):

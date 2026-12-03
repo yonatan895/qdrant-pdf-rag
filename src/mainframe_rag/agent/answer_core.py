@@ -304,9 +304,10 @@ async def retrieve_for_answer(
     failures fail the turn; `parent_span` gets fixed labels and counts, never text."""
     found = await _retrieve_selected(plan, source, deps, parent_span)
     if deps.settings.research_mode_enabled and source.research_mode:
-        found, _research = await answer_research.run_research(
+        found, research = await answer_research.run_research(
             plan, found, source, deps, parent_span, span_tracer=tracer,
         )
+        found = replace(found, research_searches=research.searches)
     if not deps.settings.answer_expand_enabled:
         return found
     ctx = trace.set_span_in_context(parent_span) if parent_span is not None else None
@@ -321,7 +322,7 @@ async def retrieve_for_answer(
         )
     if parent_span is not None:
         parent_span.set_attributes(expanded.span_attributes())
-    return RetrievalResult(hits, found.kind, found.timings)
+    return RetrievalResult(hits, found.kind, found.timings, found.research_searches)
 
 
 async def _retrieve_selected(

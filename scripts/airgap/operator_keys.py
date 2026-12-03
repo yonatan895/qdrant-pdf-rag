@@ -605,6 +605,12 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         chart_env=("CHAT_IMAGES_ENABLED",),
     ),
     OperatorKey(
+        "RESEARCH_MODE_ENABLED", _SEC_CHAT, "bool", False,
+        "Research mode (ADR-0013): the agent switch and the docs Pipe's research entry, one value.",
+        "#1326", _EX_CHART, helm_path="models.reasoning.researchModeEnabled",
+        chart_env=("RESEARCH_MODE_ENABLED", "RAG_RESEARCH_MODE"),
+    ),
+    OperatorKey(
         "LLM_IMAGE_TOKEN_RESERVE", _SEC_CHAT, "int", 6144,
         "Prompt tokens reserved per pasted chat image (256..65536).",
         "#1287", _EX_CHART, helm_path="models.reasoning.imageTokenReserve",

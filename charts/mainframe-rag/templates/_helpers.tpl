@@ -168,6 +168,14 @@ true
 {{- end -}}
 {{- end -}}
 
+{{/* The Open WebUI side of the research-mode switch (ADR-0013 D5): the same value sets the
+     agent's RESEARCH_MODE_ENABLED, so the docs Pipe lists its research entry only with it. */}}
+{{- define "mainframe-rag.researchMode" -}}
+{{- if and .Values.openwebui.enabled (eq (toString ((.Values.models).reasoning).researchModeEnabled) "true") -}}
+true
+{{- end -}}
+{{- end -}}
+
 {{- define "mainframe-rag.openwebuiChatImagesLocation" -}}
 {{- print `
         # Pasted images (#1287), rendered only while chat images are on. The

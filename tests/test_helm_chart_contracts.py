@@ -525,6 +525,8 @@ def test_chart_preserves_positive_operator_dimension_and_worker_range():
     ("codingModeEnabled", False, "ANSWER_CODING_MODE_ENABLED"),
     ("chatImagesEnabled", True, "CHAT_IMAGES_ENABLED"),
     ("chatImagesEnabled", False, "CHAT_IMAGES_ENABLED"),
+    ("researchModeEnabled", True, "RESEARCH_MODE_ENABLED"),
+    ("researchModeEnabled", False, "RESEARCH_MODE_ENABLED"),
     ("imageTokenReserve", 8192, "LLM_IMAGE_TOKEN_RESERVE"),
     ("answerSelectEnabled", False, "ANSWER_SELECT_ENABLED"),  # #1368
     ("answerSelectEnabled", True, "ANSWER_SELECT_ENABLED"),
@@ -584,6 +586,27 @@ def test_chat_images_on_reaches_the_pod_settings_and_unset_renders_nothing(monke
     assert not {key for key in rendered if key[1].startswith("rag-openwebui")}
     monkeypatch.setenv("CHAT_IMAGES_ENABLED", pod["CHAT_IMAGES_ENABLED"]["value"])
     assert Settings(_env_file=None).chat_images_enabled is True
+
+
+def test_research_mode_on_reaches_the_pod_settings_and_unset_renders_nothing(monkeypatch):
+    """ADR-0013 D5: default off renders no variable (unset manifests are unchanged); true
+    crosses the chart into Settings and passes its startup refusal with the chart's own
+    request deadline. With Open WebUI off only the agent variable renders."""
+    from mainframe_rag.config import Settings
+
+    default = env_map(run_new_template({})["Deployment", "rag-agent"])
+    assert "RESEARCH_MODE_ENABLED" not in default
+    assert Settings(_env_file=None).research_mode_enabled is False
+    rendered = run_new_template({"models": {"reasoning": {"researchModeEnabled": True}}})
+    pod = env_map(rendered["Deployment", "rag-agent"])
+    assert not {key for key in rendered if key[1].startswith("rag-openwebui")}
+    assert pod["RESEARCH_MODE_ENABLED"]["value"] == "true"
+    for name in ("RESEARCH_MODE_ENABLED", "REQUEST_DEADLINE_S", "EMBED_TIMEOUT_S", "RERANK_ENABLED"):
+        if name in pod:
+            monkeypatch.setenv(name, pod[name]["value"])
+    settings = Settings(_env_file=None)
+    assert settings.research_mode_enabled is True
+    assert settings.request_deadline_s == 270
 
 
 @pytest.mark.parametrize("field,environment,setting", [
@@ -2386,6 +2409,28 @@ def test_openwebui_chat_images_on_sets_the_caps_banner_and_pipe_switch(owui_char
     assert isinstance(banner["content"], str) and "temporary chat" in banner["content"]
     agent = env_map(docs["Deployment", "rag-agent"])
     assert agent["CHAT_IMAGES_ENABLED"]["value"] == "true"
+
+
+RESEARCH_ON = {"models": {"reasoning": {"researchModeEnabled": True}}}
+
+
+def test_openwebui_research_switch_follows_the_agents_switch(owui_chart):
+    """ADR-0013 D5 pt 13: one chart value sets the agent's switch and the Pipe's
+    RAG_RESEARCH_MODE. Off (unset or false) the Open WebUI objects render exactly as
+    before; the default entry stays the standard depth either way."""
+    default = _owui(owui_chart)
+    env = env_map(default["Deployment", "rag-openwebui"], "openwebui")
+    assert "RAG_RESEARCH_MODE" not in env
+    assert "RESEARCH_MODE_ENABLED" not in env_map(default["Deployment", "rag-agent"])
+    explicit = _owui(owui_chart, {"models": {"reasoning": {"researchModeEnabled": False}}})
+    for key in (("ConfigMap", "rag-openwebui-proxy"), ("Deployment", "rag-openwebui")):
+        assert explicit[key] == default[key], key
+    docs = _owui(owui_chart, RESEARCH_ON)
+    on = env_map(docs["Deployment", "rag-openwebui"], "openwebui")
+    assert set(on) == set(env) | {"RAG_RESEARCH_MODE"}
+    assert on["RAG_RESEARCH_MODE"]["value"] == "true"
+    assert on["DEFAULT_MODELS"]["value"] == "mainframe_rag_docs.standard"
+    assert env_map(docs["Deployment", "rag-agent"])["RESEARCH_MODE_ENABLED"]["value"] == "true"
 
 
 def test_openwebui_retention_defaults_to_30_days_and_cannot_be_unset(owui_chart):

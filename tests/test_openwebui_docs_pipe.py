@@ -1151,6 +1151,8 @@ ERROR_CASES = [
      "latest message and retry.")),
     ("unsupported_reasoning_effort", 422, ("This deployment does not offer this answer depth. "
      "Choose another Rosetta model and retry.")),
+    ("research_mode_disabled", 422, ("Research mode is not available in this deployment. "
+     "Choose another Rosetta model and retry.")),
 ]
 UNREACHABLE = ("The documentation service could not be reached. Retry; if it persists, "
                "contact the operators.")
@@ -1597,6 +1599,177 @@ def test_round_trip_every_entry_answers_where_xhigh_is_not_offered(real_agent, m
     assert content == f"Reissue the command.\n\n**Citations:**\n- {CITE_A}"
     assert _final_status(events) == "Source-matched · 1 citation"
     assert transport.efforts == [effort]
+
+
+# --- Research mode (ADR-0013 D5) ---------------------------------------------
+# One entry beyond the answer depths, listed only with RAG_RESEARCH_MODE=true.
+
+DEPTH_ENTRIES = [
+    {"id": "standard", "name": "Rosetta"},
+    {"id": "quick", "name": "Rosetta \N{EN DASH} quick"},
+    {"id": "thorough", "name": "Rosetta \N{EN DASH} thorough"},
+]
+RESEARCH_ENTRY = {"id": "research", "name": "Rosetta \N{EN DASH} research"}
+RESEARCH_MODEL = f"{FUNCTION_ID}.research"
+RESEARCH_OFF_TEXT = ("Research mode is not available in this deployment. "
+                     "Choose another Rosetta model and retry.")
+SOURCE_MATCHED = "Source-matched · 1 citation"
+
+
+@pytest.fixture
+def research_on(monkeypatch):
+    monkeypatch.setenv("RAG_RESEARCH_MODE", "true")
+
+
+def test_research_entry_is_listed_last_only_while_the_switch_is_exactly_true(monkeypatch):
+    """Last, so the default entry (chart DEFAULT_MODELS) is unchanged either way."""
+    monkeypatch.delenv("RAG_RESEARCH_MODE", raising=False)
+    assert docs_pipe.Pipe().pipes() == DEPTH_ENTRIES
+    for value in ("", "false", "1", "TRUE", "true ", "yes"):
+        monkeypatch.setenv("RAG_RESEARCH_MODE", value)
+        assert docs_pipe.Pipe().pipes() == DEPTH_ENTRIES, value
+    monkeypatch.setenv("RAG_RESEARCH_MODE", "true")
+    assert docs_pipe.Pipe().pipes() == [*DEPTH_ENTRIES, RESEARCH_ENTRY]
+
+
+def test_research_entry_sends_the_field_at_the_standard_depth(research_on, chat_request):
+    fake = FakeAgent()
+    run_pipe(fake, body_extra={"model": RESEARCH_MODEL})
+    (body,) = fake.bodies()
+    assert body["research_mode"] is True
+    assert body["reasoning_depth"] == "standard"
+    assert "reasoning_effort" not in body
+    validated = chat_request.model_validate(body)
+    assert validated.model_dump(exclude_unset=True) == body
+
+
+@pytest.mark.parametrize("model", [
+    f"{FUNCTION_ID}.standard", f"{FUNCTION_ID}.quick", f"{FUNCTION_ID}.thorough", FUNCTION_ID,
+    f"{FUNCTION_ID}.retired", f"other.{FUNCTION_ID}.research", None,
+])
+def test_the_switch_never_changes_another_entrys_request(monkeypatch, model):
+    """Every other id sends the same bytes with the switch on or off, never the field."""
+    sent: list[bytes] = []
+    for value in (None, "true"):
+        if value is None:
+            monkeypatch.delenv("RAG_RESEARCH_MODE", raising=False)
+        else:
+            monkeypatch.setenv("RAG_RESEARCH_MODE", value)
+        fake = FakeAgent()
+        run_pipe(fake, body_extra={"model": model})
+        (request,) = fake.requests
+        sent.append(request.content)
+        assert "research_mode" not in fake.bodies()[0]
+    assert sent[0] == sent[1]
+
+
+def test_switch_off_a_research_id_sends_what_an_unknown_entry_sends(monkeypatch):
+    """Off, Open WebUI does not list the entry, so a stored chat falls back to the default
+    entry before the Pipe (C28). An id that still arrives is treated like any unlisted one:
+    no field, no depth, never a research request."""
+    monkeypatch.delenv("RAG_RESEARCH_MODE", raising=False)
+    research, unknown = FakeAgent(), FakeAgent()
+    run_pipe(research, body_extra={"model": RESEARCH_MODEL})
+    run_pipe(unknown, body_extra={"model": f"{FUNCTION_ID}.retired"})
+    assert research.requests[0].content == unknown.requests[0].content
+    assert "research_mode" not in research.bodies()[0]
+
+
+@pytest.mark.parametrize("count,note", [
+    (1, "Research mode: 1 search"), (2, "Research mode: 2 searches"), (3, "Research mode: 3 searches"),
+])
+def test_research_answer_banner_shows_only_the_search_count(research_on, count, note):
+    fake = FakeAgent(_frames("Answer.", meta=_final_meta(research_searches=count)))
+    content, events = run_pipe(fake, body_extra={"model": RESEARCH_MODEL})
+    assert content == "Answer." + SHOWN_LIST_A
+    assert _final_status(events) == f"{SOURCE_MATCHED} · {note}"
+
+
+@pytest.mark.parametrize("count", [
+    pytest.param(None, id="absent"), 0, 4, -1, True, 2.0, "2",
+    pytest.param("IEASYSxx LFAREA real storage", id="text"),
+])
+def test_an_unusable_search_count_shows_the_fixed_note_without_a_number(research_on, count):
+    meta = _final_meta() if count is None else _final_meta(research_searches=count)
+    fake = FakeAgent(_frames("Answer.", meta=meta))
+    _content, events = run_pipe(fake, body_extra={"model": RESEARCH_MODEL})
+    assert _final_status(events) == f"{SOURCE_MATCHED} · Research mode"
+    assert "LFAREA" not in json.dumps(events)
+
+
+def test_a_search_count_on_another_entry_is_ignored(research_on):
+    fake = FakeAgent(_frames("Answer.", meta=_final_meta(research_searches=2)))
+    _content, events = run_pipe(fake, body_extra={"model": f"{FUNCTION_ID}.standard"})
+    assert _final_status(events) == SOURCE_MATCHED
+
+
+def test_research_refused_by_the_agent_is_a_fixed_text_after_one_call(research_on):
+    """Rollout skew (listed here, off at the agent): the fixed text, never a second call
+    without the field and never an ordinary answer."""
+    envelope = json.dumps({"code": "research_mode_disabled", "message": UPSTREAM_TEXT}).encode()
+    fake = FakeAgent(status=422, body=envelope)
+    content, events = run_pipe(fake, body_extra={"model": RESEARCH_MODEL})
+    assert content == RESEARCH_OFF_TEXT
+    assert len(fake.requests) == 1 and fake.bodies()[0]["research_mode"] is True
+    assert _final_status(events) == "Request failed"
+    assert UPSTREAM_TEXT not in json.dumps(events)
+
+
+def test_research_turns_leave_no_state_in_the_pipe(research_on):
+    """V3: the same turn twice sends the same bytes and the Pipe keeps nothing between them."""
+    pipe = docs_pipe.Pipe()
+    before = dict(vars(pipe))
+    first, second = FakeAgent(), FakeAgent()
+    run_pipe(first, pipe=pipe, body_extra={"model": RESEARCH_MODEL})
+    run_pipe(second, pipe=pipe, body_extra={"model": RESEARCH_MODEL})
+    assert first.requests[0].content == second.requests[0].content
+    assert {k: v for k, v in vars(pipe).items() if k != "_transport"} == {
+        k: v for k, v in before.items() if k != "_transport"}
+
+
+def test_round_trip_research_entry_with_the_agent_switch_off_is_the_fixed_text(
+        real_agent, research_on):
+    transport, searches = real_agent
+    content, events = run_pipe(None, transport=transport, body_extra={"model": RESEARCH_MODEL})
+    assert content == RESEARCH_OFF_TEXT
+    assert searches == [] and transport.efforts == []
+    assert _final_status(events) == "Request failed"
+
+
+def test_round_trip_research_entry_reports_the_agents_search_count(real_agent, research_on,
+                                                                   monkeypatch):
+    """The agent plans one follow-up at the lowest effort, searches it in the user's scope and
+    answers at the standard effort; the banner shows the two searches, not the query."""
+    from mainframe_rag.agent import app as app_mod
+    from mainframe_rag.ports import ChatResult, TokenUsage
+
+    monkeypatch.setattr(app_mod.settings, "research_mode_enabled", True)
+    monkeypatch.setattr(app_mod.settings, "request_deadline_s", 270.0)
+    monkeypatch.setattr(app_mod.settings, "llm_reasoning_efforts", "low,medium,high")
+    monkeypatch.setattr(app_mod.settings, "llm_reasoning_effort_simple", "medium")
+    monkeypatch.setattr(app_mod.settings, "llm_reasoning_effort_complex", "medium")
+    transport, searches = real_agent
+    answering = app_mod.llm
+    replies = ['{"query": "IEA500I recovery steps"}', '{"done": true}']
+
+    class PlanningLLM:
+        async def chat(self, messages, reasoning_effort=None, temperature=None, max_tokens=None):
+            transport.efforts.append(reasoning_effort)
+            return ChatResult(content=replies.pop(0), finish_reason="stop", usage=TokenUsage())
+
+        def chat_stream(self, *args, **kwargs):
+            return answering.chat_stream(*args, **kwargs)
+
+    monkeypatch.setattr(app_mod, "llm", PlanningLLM())
+    content, events = run_pipe(None, transport=transport, body_extra={"model": RESEARCH_MODEL},
+                               user={"id": "u1", "valves": {"product": "z/OS", "version": "3.1"}})
+    assert content == f"Reissue the command.\n\n**Citations:**\n- {CITE_A}"
+    assert searches == [{"query": QUESTION, "product": "z/OS", "version": "3.1"},
+                        {"query": "IEA500I recovery steps", "product": "z/OS", "version": "3.1"}]
+    assert transport.efforts == ["low", "medium"]
+    status = _final_status(events)
+    assert status == f"{SOURCE_MATCHED} · Research mode: 2 searches"
+    assert "recovery steps" not in json.dumps(events)
 
 
 # --- Pasted images -----------------------------------------------------------
