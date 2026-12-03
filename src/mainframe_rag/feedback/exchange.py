@@ -1,4 +1,4 @@
-"""Operator export and import of the feedback store (issue #805, ADR-0005).
+"""Operator export and import of the feedback store (ADR-0005).
 
 Canonical JSONL with a sha256 trailer (integrity, not authenticity). The file
 holds answer text with no expiry, so it is private (0600, O_EXCL), never in a

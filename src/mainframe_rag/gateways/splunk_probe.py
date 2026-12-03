@@ -1,7 +1,7 @@
 """Read-only Splunk site probe (ADR-0015): `python -m mainframe_rag.gateways.splunk
 --site-probe [--receipt FILE]` in the gateway pod, with the gateway's configuration and
 client. Prints a text-free receipt (checks: docs/team-tools.md#splunk-gateway), then one
-site-private line of schemas and shapes (never a value, row or token: keep it at the site).
+site-private line of schemas and shapes (never a result value, row or token: keep it at the site).
 An unexpected exception leaves the receipt whole (`inconclusive probe_error`, exit 3)."""
 
 from __future__ import annotations

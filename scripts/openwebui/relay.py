@@ -1,4 +1,4 @@
-"""Host TCP relay for the Open WebUI dev environment (#1070, from #1073). Dev only, stdlib.
+"""Host TCP relay for the Open WebUI dev environment. Dev only, stdlib.
 
 
 The local agent listens on 127.0.0.1 only, which a Kind pod cannot reach; this forwards

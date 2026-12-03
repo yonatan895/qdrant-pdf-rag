@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Trace-arrival check against OpenObserve (issue #956).
+"""Trace-arrival check against OpenObserve.
 
 Answers "did a trace for request X (or service S since time T) arrive?" through
 OpenObserve's search API. Messages are fixed; credentials come from the

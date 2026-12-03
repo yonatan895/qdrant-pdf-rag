@@ -708,7 +708,7 @@ def render_untrusted(
 
 def fit_text_tail(text: str, limits: Limits, *, prefix: str = "", suffix: str = "") -> str:
     """The longest line-aligned tail of `clean_text(text)` that `render_untrusted`
-    keeps whole between `prefix` and `suffix` (empty when one line is over budget).
+    keeps whole between `prefix` and `suffix` (empty when the last line alone does not fit).
     `clean_text` is idempotent, so a caller may pass text it already cleaned."""
     text = clean_text(text)
 
@@ -903,8 +903,9 @@ class UpstreamClient:
         return f"UpstreamClient(base={str(self._base)!r})"
 
     def _url(self, path: str) -> httpx2.URL:
-        """`?`, `#` and `.`/`..` segments are refused, even percent-encoded (a backend
-        that normalises them would leave the prefix); an encoded `/` (GitLab) stays."""
+        """`?` and `#` are refused (queries go in `params`); `.`/`..` segments are refused
+        even percent-encoded (a backend that normalises them would leave the prefix); an
+        encoded `/` (GitLab) stays."""
         if not path.startswith("/") or path.startswith("//") or any(c in path for c in "\\?#"):
             raise ValueError("an upstream path is absolute within the base URL")
         if any(unquote(segment) in (".", "..") for segment in path.split("/")):

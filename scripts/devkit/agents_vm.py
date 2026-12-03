@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Gap orchestration VM for the dev kit's agents (#1172; owner doc: docs/agents-vm.md).
+"""Gap orchestration VM for the dev kit's agents (owner doc: docs/agents-vm.md).
 
 Standard library only, on the VM's python3 (3.9+). Values come from the private site env
 file (default /etc/mfr-agents/site.env: KEY=VALUE, never executed, refused inside a git tree).

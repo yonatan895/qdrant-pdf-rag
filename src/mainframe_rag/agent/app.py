@@ -1032,7 +1032,7 @@ class SearchRequest(BoundedRequestText):
 
 
 class EvidenceSearchHit(SearchHit):
-    """A search hit plus the opaque exact-evidence reference (issue #405).
+    """A search hit plus the opaque exact-evidence reference.
     `reference` is null when no exact read can be promised for that hit (the
     serving generation has no build binding, or the stored payload cannot form
     a complete envelope); it is never a placeholder."""
@@ -1119,7 +1119,7 @@ class SourceItem(BaseModel):
 
 
 class SourcesResponse(BaseModel):
-    """One page of the served build's sources (#828). `next_cursor: null` is
+    """One page of the served build's sources. `next_cursor: null` is
     the only end signal; there is no total and no count of omitted sources."""
 
     request_id: str
@@ -1599,7 +1599,7 @@ async def method_not_allowed_handler(request: Request, _exc: Exception) -> JSONR
 
 @app.get("/metrics")
 async def metrics() -> Response:
-    """Prometheus text exposition for UWM scrapes (issue #187). Opt-in via
+    """Prometheus text exposition for UWM scrapes. Opt-in via
     Settings.metrics_enabled — disabled serves the stable 404 envelope, so
     scanners learn nothing about the process. Scrape failures are a fixed
     503; upstream text never reaches the client body. No trace span: scrapes
@@ -1719,7 +1719,7 @@ async def healthz(response: Response) -> HealthzResponse:
 
 @app.get("/livez")
 async def livez() -> dict[str, str]:
-    """Process liveness (issue #391 F3): always 200 while the event loop is
+    """Process liveness: always 200 while the event loop is
     serving. Data-serving readiness lives in /healthz — a non-servable
     generation must never restart an otherwise healthy process, so the
     livenessProbe points here and the readinessProbe at /healthz."""
@@ -2387,7 +2387,7 @@ async def _answer_response(req, response, is_stream, owner):
 
 @app.post("/v1/feedback", response_model=None)
 async def rate_answer(req: UiFeedbackRequest) -> JSONResponse:
-    """UI-agnostic rating of one recorded answer (#1255, ADR-0005 amendment of
+    """UI-agnostic rating of one recorded answer (ADR-0005 amendment of
     ADR-0003): Open WebUI's repository rating Action posts here, with no
     credential, like the docs Pipe's /v1/chat. Same body, validation, fixed
     codes and store call as the console's /ui/feedback, but it does not need

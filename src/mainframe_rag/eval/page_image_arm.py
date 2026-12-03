@@ -83,8 +83,8 @@ STOP_REASONS = ("few_text_failures", "few_fixed", "breaks", "mostly_not_packed")
 NO_VERDICT_REASONS = ("too_few_gradeable_rows", "nothing_scored", "incomplete_rows")
 VERDICTS = ("stop", "continue", "no_verdict")
 MIN_TEXT_FAILURES = 6
-# Row ids reach stderr and the export: a closed alphabet without line breaks, text or
-# the word VERDICT, so no row line can forge or match the verdict line.
+# Row ids reach stderr and the export: a closed alphabet without line breaks or text, and
+# never the word VERDICT (refused on load), so no row line can forge or match the verdict line.
 ROW_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,63}")
 
 REFUSALS = {
@@ -706,7 +706,7 @@ def main(
     probe: Callable[[], bool] | None = None,
 ) -> int:
     parser = argparse.ArgumentParser(
-        description="Page-image A/B of the answer prompt on table/syntax rows (#1318).")
+        description="Page-image A/B of the answer prompt on table/syntax rows.")
     parser.add_argument("--golden", type=Path, required=True, help="dev golden JSONL path")
     parser.add_argument("--corpus-dir", type=Path, required=True,
                         help="local copy of the served corpus (PDF files), hashed once")

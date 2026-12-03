@@ -800,7 +800,7 @@ def _tuning_queries(root: Path) -> list[str]:
 
 def main(argv: list[str] | None = None, *, workspace_root: Path | None = None) -> int:
     root = workspace_root if workspace_root is not None else Path.cwd()
-    p = argparse.ArgumentParser(description="Score adjudicated outcomes against pre-registered release criteria (#367)")
+    p = argparse.ArgumentParser(description="Score adjudicated outcomes against pre-registered release criteria")
     p.add_argument("--set", type=Path, required=True, help="release_set.jsonl (needs adjacent .sha256 and VENUE=rc)")
     p.add_argument("--criteria", type=Path, default=root / DEFAULT_CRITERIA_PATH)
     p.add_argument("--comparison-root", type=Path, default=root / "evals",

@@ -1335,7 +1335,7 @@ def check_sync(root: Path) -> list[str]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Air-gap operator configuration key registry (#1284).")
+    parser = argparse.ArgumentParser(description="Air-gap operator configuration key registry.")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--operator-env-keys", action="store_true", help="Print canonical common.sh OPERATOR_ENV_KEYS line.")
     group.add_argument("--taskfile-bridge", action="store_true", help="Print canonical taskfiles/airgap.yml operator_env block.")

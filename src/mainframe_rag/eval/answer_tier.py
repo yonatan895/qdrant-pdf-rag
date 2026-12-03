@@ -46,7 +46,8 @@ _INLINE_CITE_RE = re.compile(r"\[\s*\d+(?:\s*,\s*\d+)*\s*\]")
 
 
 class _AlertCapture(logging.Handler):
-    """Buffers 'agent' finish_reason != stop alerts by request_id; responses omit finish_reason."""
+    """Buffers 'agent' finish_reason != stop alerts by request_id; buffered responses omit
+    finish_reason."""
 
     def __init__(self) -> None:
         super().__init__(level=logging.WARNING)
@@ -405,7 +406,8 @@ def run_l2(
     from mainframe_rag.config import load_settings
 
     settings = load_settings()
-    # The in-process app's own retrieval depth, so every hit the answer retrieved is pooled.
+    # The in-process app's own retrieval depth; with candidate selection on, a selected hit
+    # ranked below it is still outside the pool.
     pool_depth = int(settings.answer_hit_limit)
     # With expansion on, only the streamed final records which hits expansion added.
     stream = getattr(settings, "answer_expand_enabled", False) is True

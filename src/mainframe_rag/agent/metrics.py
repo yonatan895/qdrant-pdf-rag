@@ -126,12 +126,12 @@ def create_instruments(meter: Meter | None = None) -> Instruments:
         feedback_ratings=meter.create_counter(
             "rag.feedback.ratings",
             description=("Accepted console rating submissions (re-ratings included; the store keeps the "
-                         "latest per answer) by rating, reason, endpoint and answer state (issue #780)"),
+                         "latest per answer) by rating, reason, endpoint and answer state"),
             unit="1",
         ),
         feedback_records=meter.create_counter(
             "rag.feedback.records",
-            description="Answer records sent to the feedback store, by outcome (issue #780)",
+            description="Answer records sent to the feedback store, by outcome",
             unit="1",
         ),
     )
