@@ -57,7 +57,7 @@ COMMAND_LOG_SLOTS = 32
 MAX_CAPTURED_CHILDREN = 8
 PIPE_DRAIN_GRACE_SECONDS = .2
 # A healthy drain ends within that grace once it observes the exit, but a loaded
-# host can schedule its thread late (#755). finish() waits this long before and
+# host can schedule its thread late. finish() waits this long before and
 # after forcing stop, so late output is kept rather than truncated or refused.
 PIPE_DRAIN_SCHEDULING_SECONDS = 1.0
 SOURCE_LIMIT_BYTES = 32 * 1024 * 1024
@@ -75,23 +75,20 @@ SOURCE_REQUIRED = ("scripts/colab.py", "scripts/colab_preflight.py", "scripts/co
                    "taskfiles/local.yml", "Taskfile.yml", "pyproject.toml", "requirements.lock.txt")
 TRANSPORT_TOOLS = ("colab", "ssh", "ssh_keygen", "docker")
 # The pinned google-colab-cli release whose argv and stdout this controller
-# parses (#1358). It is also part of the CPU transport receipt identity.
+# parses. It is also part of the CPU transport receipt identity.
 COLAB_CLI_VERSION = "0.8.0"
 # The controller's own bound on `colab new`; past it the CLI is killed while the
 # allocation outcome may be unknown, so automatic release then refuses.
 NEW_COMMAND_SECONDS = 180
-# CLI 0.8.0 retries POST /tun/m/assign on 502/503/504 and read timeouts, and
-# re-reads GET assign before each retry so an uncertain POST is not repeated.
-# Its defaults (3 retries, 10/20/40 s backoff) outlive NEW_COMMAND_SECONDS when
-# Colab answers 503 after about 31 s, as it did for G4 on 2026-11-22. Two
-# retries at 10/20 s end that pattern in about 130 s. The per-request read
-# timeout lets one slow allocation outlive AuthorizedSession's default and
-# stays below NEW_COMMAND_SECONDS. Only `new` receives these values.
+# CLI 0.8.0 retries POST /tun/m/assign (re-reading GET assign first). Its
+# default backoff outlives NEW_COMMAND_SECONDS when Colab answers 503 after
+# about 31 s (seen for G4 on 2026-11-22); two retries at 10/20 s end in about
+# 130 s, and the read timeout stays below NEW_COMMAND_SECONDS. Only `new` gets these.
 COLAB_NEW_ENVIRONMENT = {"COLAB_CLI_REQUEST_TIMEOUT": "150", "COLAB_CLI_ASSIGN_RETRIES": "2",
                          "COLAB_CLI_RETRY_BACKOFF": "10"}
 NETWORK_RELEASE_SECONDS = 5
 FINAL_USAGE_SECONDS = 5
-# Transient account/control-plane failures (#746). A running budget poll may go
+# Transient account/control-plane failures. A running budget poll may go
 # unobserved this long after the last observation of the owned assignment: the
 # CU cap and floor stay enforced through work_expiry from that observed rate.
 USAGE_STALE_SECONDS = 120
@@ -105,9 +102,8 @@ TERMINATE_GRACE_SECONDS = 2
 EVENT_HISTORY_LIMIT = 64
 CU_HISTORY_LIMIT = 32
 METADATA_PERSIST_SECONDS = 5
-# Test-only timing scale (#1299): unset in production (1.0). When set by the
-# test suite, scales runtime waits and command/cleanup windows proportionally
-# while keeping CLI validation, manifests, and retry/deadline state machines intact.
+# Test-only timing scale, unset (1.0) in production: scales waits and windows,
+# never validation, manifests or retry/deadline state machines.
 TEST_TIME_SCALE_ENV = "COLAB_TEST_TIME_SCALE"
 TEST_TIME_SCALE_BOUNDS = (0.01, 1.0)
 MANIFEST_LIMIT_BYTES = 64 * 1024
@@ -137,10 +133,9 @@ finally:
 """
 
 
-# Measurement inputs (#1195). Extra agent environment is frozen in the prepared
-# manifest; these names stay with their owners (gateway legs and routing, any
-# URL or endpoint, the index, credentials, the hash opt-in, the process itself)
-# and are refused.
+# Extra agent environment is frozen in the prepared manifest; names other
+# owners control (gateway, endpoints, index, credentials, hash opt-in, process)
+# are refused.
 AGENT_ENV_LIMIT = 32
 AGENT_ENV_NAME = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
 AGENT_ENV_DENIED_PREFIXES = ("GATEWAY_", "PG_", "LITELLM_", "QDRANT_", "EMBED_", "RERANK_", "PRODUCTION_",
@@ -148,13 +143,11 @@ AGENT_ENV_DENIED_PREFIXES = ("GATEWAY_", "PG_", "LITELLM_", "QDRANT_", "EMBED_",
 AGENT_ENV_DENIED_SUFFIXES = ("_KEY", "_TOKEN", "_SECRET", "_PASSWORD", "_URL", "_URLS", "_ENDPOINT")
 AGENT_ENV_DENIED = frozenset({"LLM_BASE_URL", "LLM_MODEL_REASONING", "DENSE_DIM", "ALLOW_HASH_MODE", "VENUE",
                               "PY", "PATH", "HOME", "CORPUS_DIR", "TMPDIR"})
-# Ambient answer-path settings are never approved inputs (#1195 review B1).
-# They can change prompt packing, output caps, retrieval, request limits or
-# token counts, so the workload boundary clears them before the lane's own
-# values and `config["agent_env"]` are applied. Documented caller inputs are
-# not here: Qdrant role keys and other credentials (`*_KEY` etc.), gateway leg
-# routing (`GATEWAY_*`, `PG_*`, `LITELLM_*`, `EMBED_*`, `RERANK_*`), `COLAB_*`,
-# executable overrides, `PY`/`PATH` and the local-stack/ingest inputs.
+# Ambient answer-path settings are never approved inputs: they change packing,
+# caps, retrieval or token counts, so the workload boundary clears them before
+# the lane's values and `config["agent_env"]` apply. Credentials, gateway leg
+# routing, `COLAB_*`, executable overrides and local-stack inputs are caller
+# inputs and stay out of this list.
 AMBIENT_AGENT_PREFIXES = ("LLM_", "PROMPT_", "RRF_", "RETRIEVE_MAX_", "CHAT_", "ZOWE_MCP_")
 AMBIENT_AGENT_NAMES = frozenset({
     "ACRONYM_EXPANSION_ENABLED", "ANSWER_CODING_MODE_ENABLED", "ANSWER_EXPAND_BUDGET",
@@ -189,7 +182,7 @@ class LabError(RuntimeError):
 
 
 class AssignmentBusy(LabError):
-    """Another controller holds the host assignment lock (#789)."""
+    """Another controller holds the host assignment lock."""
 
     def __init__(self, pid: int | None) -> None:
         super().__init__("another controller owns Colab on this host; no allocation attempted")
@@ -197,17 +190,15 @@ class AssignmentBusy(LabError):
 
 
 class ToolFailure(LabError):
-    """A local tool exited nonzero: possibly transient, unlike controller refusals (#746)."""
+    """A local tool exited nonzero: possibly transient, unlike controller refusals."""
 
 
-# Test-only seam (#588): a test sets this to capture the exception behind the
-# fixed refusal line. Production never sets it, so the cause stays out of every
-# user-visible stream.
+# Test-only seam for the exception behind the fixed refusal line; production
+# never sets it, so the cause stays out of every user-visible stream.
 refusal_cause_sink: Callable[[BaseException], None] | None = None
 
 
 def test_time_scale() -> float:
-    """Bounded test-only time scale; production leaves COLAB_TEST_TIME_SCALE unset (1.0)."""
     raw = os.environ.get(TEST_TIME_SCALE_ENV)
     if raw is None or raw == "":
         return 1.0
@@ -221,7 +212,6 @@ def test_time_scale() -> float:
 
 
 def scaled_seconds(seconds: float, *, minimum: float = 0.0) -> float:
-    """Scale a runtime wait or window under COLAB_TEST_TIME_SCALE; unchanged in production."""
     scale = test_time_scale()
     if scale == 1.0:
         return seconds
@@ -413,8 +403,7 @@ def assignment_lock():
     This is independent of the caller's existing host resource lock. Keep the
     inode stable: deleting a held lock would permit two concurrent owners.
     """
-    # COLAB_ASSIGNMENT_LOCK_DIR lets the test suite give each test a private
-    # lock directory; unset, the host-wide path is unchanged.
+    # Tests set COLAB_ASSIGNMENT_LOCK_DIR to a private lock directory.
     override = os.environ.get("COLAB_ASSIGNMENT_LOCK_DIR")
     directory = Path(override) if override else Path("/tmp") / f"mainframe-rag-colab-{os.geteuid()}"
     directory.mkdir(mode=0o700, exist_ok=True)
@@ -743,12 +732,8 @@ def prepare_production_admission(config: dict, profile: dict, state: Path,
 
 
 def agent_environment(pairs: list[str] | None, profile: dict) -> dict[str, str]:
-    """Validate `--agent-env NAME=VALUE` inputs for the prepared manifest.
-
-    Any agent setting may ride here (the lane names none of them), except the
-    names another owner controls. Names that are agent settings are checked
-    against the settings model now, so a bad value fails before allocation.
-    Diagnostics never echo a value."""
+    """Validate `--agent-env NAME=VALUE` pairs: names another owner controls
+    refuse, and agent settings fail before allocation. Never echoes a value."""
     values: dict[str, str] = {}
     for pair in pairs or ():
         name, separator, value = pair.partition("=")
@@ -774,7 +759,6 @@ def agent_environment(pairs: list[str] | None, profile: dict) -> dict[str, str]:
     fields.update({name.lower(): value for name, value in values.items()
                    if name.lower() in Settings.model_fields})
     try:
-        # BaseSettings supports this runtime option; the model plugin omits it.
         settings = Settings(_env_file=None, **fields)  # type: ignore[call-arg, arg-type]
     except ValidationError:
         raise LabError("agent environment fails the agent settings validation") from None
@@ -798,7 +782,7 @@ def prepare(args: argparse.Namespace, *, source_root: Path | None = None) -> int
                             deadline_seconds=args.deadline_seconds, reasoning=reasoning or None)
     agent_env = agent_environment(args.agent_env, profile)
     if args.profile in COLAB_RERANK_PROFILES and args.dataset == "production":
-        # #862: no reasoning server, so no answer lane, census admission or ingest.
+        # Rerank profiles run no reasoning server, so no answer lane, census admission or ingest.
         raise LabError("rerank measurement profiles are retrieval-only and synthetic; production needs a reasoning profile")
     if not re.fullmatch(r"[^\s]+@sha256:[0-9a-f]{64}", args.gateway_image):
         raise LabError("gateway image must be the existing gateway owner's digest pin")
@@ -841,12 +825,10 @@ def prepare(args: argparse.Namespace, *, source_root: Path | None = None) -> int
               "qdrant_port": args.qdrant_port, "cu_cap": args.cu_cap, "cu_floor": args.cu_floor,
               "namespace": args.namespace, "qdrant_service": args.qdrant_service,
               "kube_context": args.kube_context, "poll_seconds": args.poll_seconds,
-              # Frozen per run (issue #737): approval covers the choice; the
-              # ingest publisher alone decides whether checkpoints are reused.
+              # Frozen per run; the ingest publisher alone decides checkpoint reuse.
               "ingest_reingest": args.ingest_reingest}
-    # Measurement inputs (#1195) are recorded only when given, so a prepare
-    # without them writes the manifest it always wrote. Approval binds them
-    # through config_sha256; nothing is read from the environment at run time.
+    # Recorded only when given; approval binds them through config_sha256, and
+    # nothing is read from the environment at run time.
     if agent_env:
         config["agent_env"] = agent_env
     if args.gateway_shape != "local":
@@ -910,7 +892,7 @@ def prepare(args: argparse.Namespace, *, source_root: Path | None = None) -> int
         admission = prepare_production_admission(config, profile, state, state / "execution", approval)
         frozen = {name.casefold() for name in (*admission.environment, *admission.unset_environment)}
         if any(name.casefold() in frozen for name in agent_env):
-            # Refused here, before any allocation; the run re-checks (#1195).
+            # Refused here, before any allocation; the run re-checks.
             raise LabError("agent environment names a frozen production setting")
         manifest["production"] = admission.manifest
     manifest["prepared_identity"] = {
@@ -1364,7 +1346,7 @@ class Run:
         if observation is None:
             # Only a poll that failed to run is tolerated; unparseable output
             # still refuses. The last observation must include the owned
-            # assignment, or its rate cannot bound work_expiry (#746).
+            # assignment, or its rate cannot bound work_expiry.
             last = self.manifest.get("cu_summary", {}).get("last", {})
             if not last.get("assignments") or time.time() - last["time"] >= USAGE_STALE_SECONDS:
                 raise LabError("CU usage could not be observed within its bounded tolerance")
@@ -1578,7 +1560,7 @@ class Run:
                 result = self.colab("download", "-s", self.manifest["session"], "/content/colab-diagnostics.json",
                                     str(destination), seconds=poll_timeout, allow_failure=True)
             except subprocess.TimeoutExpired:
-                # One slow poll means "not ready yet" (#746): readiness stays
+                # One slow poll means "not ready yet": readiness stays
                 # bounded by `until`, and liveness/budget checks still run.
                 self.manifest["diagnostic_poll_timeouts"] = self.manifest.get("diagnostic_poll_timeouts", 0) + 1
                 result = None
@@ -1626,10 +1608,7 @@ class Run:
 
     def gateway_environment(self, bridge: str) -> dict[str, str]:
         env = self.execution_environment()
-        # Ambient answer-path settings are not in the prepared approval
-        # (#1195 review B1): an unprepared `LLM_RESERVED_OUTPUT_TOKENS` or
-        # `LLM_STREAM` would silently change prompt packing, caps and counts.
-        # Clear them before the lane's own values below; `environment()`
+        # Clear ambient answer-path settings (AMBIENT_AGENT_PREFIXES); `environment()`
         # applies `config["agent_env"]` afterwards, so prepared values win.
         for name in tuple(env):
             if ambient_agent_setting(name):
@@ -1644,11 +1623,9 @@ class Run:
                    GATEWAY_TRANSPORT_NETWORK_ID=ownership.get("network_id", ""),
                    GATEWAY_TRANSPORT_NETWORK_CREATED="1" if ownership.get("created") is True else "0")
         env.update(self.config["gateway_limits"])
-        # The gateway render is the prepared one (#1195), never the caller's
-        # ambient value: absent means the script's own default. The same
-        # holds for the other render switches (#1201 review B1): an exported
-        # GATEWAY_TOKENIZE=off would drop /tokenize, GATEWAY_REASONING=off the
-        # reasoning route; the retrieval-only lane sets its own "off" below.
+        # Render switches come from the prepared config, never ambient values
+        # (an exported GATEWAY_TOKENIZE=off would drop /tokenize); absent means
+        # the script's default.
         for name in ("GATEWAY_SHAPE", "GATEWAY_TOKENIZE", "GATEWAY_REASONING"):
             env.pop(name, None)
         if self.config.get("gateway_shape"):
@@ -1723,7 +1700,7 @@ class Run:
     def environment(self, bridge: str) -> dict[str, str]:
         env = self.gateway_environment(bridge)
         if self.profile["accelerator"] and self.profile["name"] in COLAB_RERANK_PROFILES:
-            # #862 retrieval-only sandbox: embed + rerank legs through the real
+            # Retrieval-only sandbox: embed + rerank legs through the real
             # gateway, no reasoning leg. The reranker owns the first model slot
             # (the :8000 forward), so GATEWAY_REASONING_URL, which transport
             # operations use for that slot, is not a handoff name here.
@@ -1746,13 +1723,11 @@ class Run:
                        GATEWAY_EMBED_MODEL_REVISION=profile_server(self.profile, "embed")["revision"],
                        DENSE_DIM="4096", RERANK_ENABLED="false",
                        LLM_MAX_MODEL_LEN=str(reasoning_window(self.profile)),
-                       LLM_REASONING_EFFORT_SIMPLE="medium", LLM_REASONING_EFFORT_COMPLEX="medium",  # #917
-                       LLM_REASONING_EFFORTS="low,medium,xhigh",  # Qwen3.8 template domain (#748)
+                       LLM_REASONING_EFFORT_SIMPLE="medium", LLM_REASONING_EFFORT_COMPLEX="medium",
+                       LLM_REASONING_EFFORTS="low,medium,xhigh",  # Qwen3.8 template domain
                        GATEWAY_PROBE_MAX_TOKENS="512", LITELLM_IMAGE=self.config["gateway_image"],
                        GATEWAY_ENV_FILE=str(self.state / "gateway.env"),
                        LOCAL_STACK_LOG_DIR=str(self.state))
-            # Prepared extra agent settings (#1195): effort defaults, an agent
-            # window below the served one, reserves, request-body extras.
             env.update(self.config.get("agent_env", {}))
         if self.config["dataset"] == "production":
             from mainframe_rag.serve.colab_production import verify_workload_environment
@@ -1812,7 +1787,7 @@ class Run:
             alias_cleanup + "".join(f"unset {key}\n" for key in sorted(unsets))
             + "".join(f"export {key}={shlex.quote(env[key])}\n" for key in sorted(keys)))
         if self.config["dataset"] != "production":
-            # Sandbox lane (#742): the same model routing and gateway ownership
+            # Sandbox lane: the same model routing and gateway ownership
             # for a stack started from the operator's own checkout, so the
             # interpreter and import path stay the caller's, not the snapshot's.
             sandbox = sorted(keys - {"PY", "PYTHONPATH", "PYTHONDONTWRITEBYTECODE"})
@@ -1847,9 +1822,8 @@ class Run:
                 remaining = self.expiry - time.time()
                 if remaining > 0:
                     self.expiry = time.time() + scaled_seconds(remaining, minimum=0.9)
-            # Export gets at most a third of the remaining cleanup window and
-            # at most 20 seconds. Preserve time for independent release even
-            # when its first ownership check or download stalls.
+            # Export ends within EXPORT_WINDOW_MAX_SECONDS and leaves release its
+            # reserve (at most two thirds of what remains), even if export stalls.
             remaining = max(0.0, self.expiry - time.time())
             export_max = scaled_seconds(EXPORT_WINDOW_MAX_SECONDS, minimum=1.0)
             release_reserve = scaled_seconds(EXPORT_RELEASE_RESERVE_SECONDS, minimum=1.5)
@@ -1859,10 +1833,8 @@ class Run:
                 if self.owned(cleanup=True):
                     control = self.state / "stop-control"
                     control.write_text("stop\n")
-                    # Upload and download share the bounded export window (#740):
-                    # the stop signal gets at most half, and its timeout or
-                    # failure never skips the download. Without the signal the
-                    # runtime packages nothing, so the download then fails visibly.
+                    # The stop signal gets at most half the export window and never
+                    # skips the download; without it the download fails visibly.
                     try:
                         upload = self.colab("upload", "-s", session, str(control), "/content/colab-stop",
                                             cleanup=True, seconds=max(.1, (self.cleanup_phase_expiry - time.time()) / 2),
@@ -1896,7 +1868,7 @@ class Run:
             # Export failure is isolated from the mandatory VM release attempt.
             # An unverified release keeps billing, so a failed tool call or a
             # still-active session repeats stop plus the absence check until
-            # the hard deadline (#746). Ownership refusals are never retried.
+            # the hard deadline. Ownership refusals are never retried.
             retry_seconds = scaled_seconds(RELEASE_RETRY_SECONDS, minimum=0.05)
             while True:
                 retry = True
@@ -2049,7 +2021,7 @@ class Run:
             if self.config["dataset"] == "production":
                 from mainframe_rag.serve.colab_production import verify_runtime_evidence
                 verify_runtime_evidence(self.production_admission(), diagnostic)
-            # The workload learns its private state and work deadline (#742), so
+            # The workload learns its private state and work deadline, so
             # a sandbox hold can end cleanly before the controller's deadline.
             workload_env = {**self.environment(bridge), "RAG_COLAB_STATE": str(self.state),
                             "RAG_COLAB_WORK_EXPIRY": repr(self.work_expiry)}
@@ -2134,7 +2106,7 @@ def parser() -> argparse.ArgumentParser:
     for name, default in (("colab", "colab"), ("ssh", "ssh"), ("ssh-keygen", "ssh-keygen"),
                           ("docker", "docker"), ("kubectl", "kubectl")):
         prep.add_argument("--" + name, default=default)
-    # First model slot (remote :8000): reasoning, or the reranker in the #862 profiles.
+    # First model slot (remote :8000): reasoning, or the reranker in the rerank profiles.
     prep.add_argument("--reasoning-port", type=int, default=8000)
     prep.add_argument("--embedding-port", type=int, default=8001)
     prep.add_argument("--qdrant-port", type=int, default=16333)
@@ -2145,8 +2117,8 @@ def parser() -> argparse.ArgumentParser:
     prep.add_argument("--poll-seconds", type=float, default=1)
     prep.add_argument("--ingest-reingest", action="store_true",
                       help="production only: explicit ingest --reingest, the contract's pending-build resumption")
-    # Measurement inputs (#1195): part of the prepared manifest the approval
-    # binds; omitted flags keep the reference values and today's manifest.
+    # Measurement inputs, bound by approval through the manifest; omitted flags
+    # keep the reference values.
     prep.add_argument("--reasoning-model", help="Hugging Face repository id of the reasoning model")
     prep.add_argument("--reasoning-revision", help="its 40-hex revision (required for a non-reference model)")
     prep.add_argument("--reasoning-max-model-len", type=int, help="served reasoning window (4096-131072)")

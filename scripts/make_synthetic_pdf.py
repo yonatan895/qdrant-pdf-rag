@@ -107,7 +107,7 @@ def build_plain(out_path: Path) -> Path:
     return out_path
 
 
-# JCL sample job (issue #79): cards, //* comments, in-stream SYSIN data,
+# JCL sample job: cards, //* comments, in-stream SYSIN data,
 # IF/ENDIF logic, and col-72-style continuations (// + whitespace continue
 # the open statement). Placed line by line with insert_text: textbox flow
 # would rewrap the cards and destroy the line structure under test.
@@ -198,7 +198,7 @@ def build_jcl(out_path: Path, doc_id: str = "SA22-8004-00") -> Path:
     return out_path
 
 
-# REXX sample program (issue #79): /* REXX */ header, a multi-line block
+# REXX sample program: /* REXX */ header, a multi-line block
 # comment, ;-terminated statements, quoted semicolons (must not split),
 # and a comma line-continuation.
 REXX_LINES = [
@@ -232,8 +232,6 @@ REXX_LINES = [
 
 
 def build_rexx(out_path: Path, doc_id: str = "SA22-8005-00") -> Path:
-    """REXX fixture: one program exercising header, block comments,
-    semicolons inside string literals, and comma continuations."""
     out_path.parent.mkdir(parents=True, exist_ok=True)
     doc = pymupdf.open()
     title = "Synthetic REXX Samples"
@@ -246,7 +244,7 @@ def build_rexx(out_path: Path, doc_id: str = "SA22-8005-00") -> Path:
     return out_path
 
 
-# "Synthetic Corp" demo manuals (issue #890): a small invented product family
+# "Synthetic Corp" demo manuals: a small invented product family
 # with original prose, used by the scripted console recording
 # (scripts/record_demo.py). Every fact below is made up for this fixture; there
 # is no vendor text. Each page is (heading, body); `build_corp_manual` lays one

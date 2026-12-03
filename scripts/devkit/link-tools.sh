@@ -1,5 +1,5 @@
 #!/bin/sh
-# Give a checkout inside the dev workspace image (ADR-0009 §8, GH#1118 F5) the
+# Give a checkout inside the dev workspace image (ADR-0009 §8) the
 # pinned tools that scripts/tools/run-task.sh and scripts/agent_doctor.py read
 # from <checkout>/.tools/bin. The image holds Task and Helm in /usr/local/bin,
 # each verified against its pin at build time; this links them after verifying

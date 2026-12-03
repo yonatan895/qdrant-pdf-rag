@@ -1,11 +1,11 @@
-"""One Docs-path turn for the zos-read phase (#1294, ADR-0012), run inside the lane's client pod.
+"""One Docs-path turn for the zos-read phase (ADR-0012), run inside the lane's client pod.
 
     kubectl exec -i pod/zos-read-client -- python3 - ARGS_JSON < zos_chat.py
 
 ARGS_JSON: {"question": ..., "tag": 64 hex (the docs Pipe's audit field), "markers": [...],
 "secret": "file" | "wrong" | "none", "secret_file": path (with "file")}.
 One streaming POST /v1/chat to the agent Service in the docs Pipe's request shape (messages and
-stream: true, the x-zos-audit-tag header, and the x-zos-pipe-secret header the Pipe sends, #1400):
+stream: true, the x-zos-audit-tag header, and the x-zos-pipe-secret header the Pipe sends):
 "file" sends the stripped content of the pod's read-only Secret mount at secret_file, "wrong" a
 value of the same shape generated here (never the real one), "none" no such header. An unreadable
 or empty secret file sends nothing and reports error pipe_secret_unreadable. Prints one ZOS_CHAT

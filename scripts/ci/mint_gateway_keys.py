@@ -48,10 +48,9 @@ def main():
         key = call('/key/generate', master, {'models': [model]})['key']
         call('/v1/models', key)
         keys[leg + '-api-key'] = key
-    # Shared-gateway lane (issue #551): one key authorized for both mock
-    # models, stored under the documented shared data-key name. Per-leg keys
-    # above remain for the explicit-URL lanes; this key proves the
-    # GATEWAY_API_KEY_SECRET_KEY path live without inventing prod aliases.
+    # Shared-gateway lane: one key for both mock models proves the
+    # GATEWAY_API_KEY_SECRET_KEY path live; the per-leg keys above serve the
+    # explicit-URL lanes.
     shared = call('/key/generate', master, {'models': ['mock-reasoning', 'mock-embed']})['key']
     call('/v1/models', shared)
     keys['api-key'] = shared
@@ -66,7 +65,7 @@ def main():
             raise RuntimeError('gateway accepted invalid credentials')
     # Deploy's optional key Secret references all configured fields.
     keys['context-llm-api-key'] = keys['llm-api-key']
-    # Rerank leg (issue #815): a real per-leg key scoped to the rerank stand-in
+    # Rerank leg: a real per-leg key scoped to the rerank stand-in
     # alone, so the gateway can refuse the other legs' keys on the rerank routes.
     rerank = call('/key/generate', master, {'models': ['mock-rerank']})['key']
     call('/v1/models', rerank)

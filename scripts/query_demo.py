@@ -285,7 +285,7 @@ def answer_export_payload(
     parsed: ParsedAnswer,
     hits: list[SearchHit],
 ) -> dict[str, Any]:
-    """JSON export shape for --answer --format json (issue #365): the same
+    """JSON export shape for --answer --format json: the same
     contract labels the API serves, so dev-tool bundles cannot read as
     accepted guidance what the API would call a draft."""
     return {
@@ -349,7 +349,6 @@ def resolve_runtime_settings(
     )
 
     if embed_model:
-        # Caller-supplied explicit embedding model is authoritative
         updates["embed_model"] = embed_model
 
     if dense_dim:
@@ -370,7 +369,7 @@ def resolve_runtime_settings(
                 chosen_embed_model = _select_served_model(m_resp.json(), embed_model, settings.embed_model)
 
                 # Only an operator-set DENSE_DIM is trusted without a probe: the
-                # 4096 default (#777) describes the production embedder, not
+                # 4096 default describes the production embedder, not
                 # whatever local server this tool discovered.
                 operator_dim = settings.dense_dim if "dense_dim" in settings.model_fields_set else None
                 resolved_dim = dense_dim or operator_dim
@@ -393,7 +392,7 @@ def resolve_runtime_settings(
                     except (httpx2.HTTPError, OSError, ValueError, KeyError, TypeError):
                         pass
 
-                # Fail closed (issue #180): the vLLM embedder returns
+                # Fail closed: the vLLM embedder returns
                 # native-dim vectors and never consults dense_dim, so an
                 # explicit --dense-dim that disagrees with the server would
                 # otherwise be silently ignored with a green exit.
@@ -445,7 +444,6 @@ def resolve_runtime_settings(
         or "http://localhost:8000/v1"
     )
     if model:
-        # Caller-supplied explicit reasoning model is authoritative
         updates["llm_model_reasoning"] = model
 
     if vllm_url:
@@ -663,10 +661,10 @@ def execute_answer(
             })
 
         reply_content = reply.content
-        # Issue #364: the allowlist is the prepared prompt's supplied-evidence
+        # The allowlist is the prepared prompt's supplied-evidence
         # manifest, never the retrieval list.
         parsed = parse_answer(reply_content, prepared.evidence)
-        # Issue #365: the dev tool finalizes like answer_core — the state
+        # The dev tool finalizes like answer_core — the state
         # needs the transport outcome parse_answer cannot see.
         parsed.verification_state = verification_state_for(
             answer=parsed.answer,
@@ -868,7 +866,7 @@ def main(argv: list[str] | None = None) -> int:
 
         return 0
     except PromptBudgetExceeded as exc:
-        # Irreducible token-budget overflow (issue #368): fixed message,
+        # Irreducible token-budget overflow: fixed message,
         # counts only, distinct exit code for scripting.
         print(f"Error: prompt exceeds the model token budget ({exc})", file=sys.stderr)
         return 2

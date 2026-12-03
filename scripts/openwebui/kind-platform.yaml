@@ -1,4 +1,4 @@
-# OpenShift platform stand-ins for the operator-deploy lane (#1118 B3, #1074).
+# OpenShift platform stand-ins for the operator-deploy lane.
 # Rehearsal infrastructure only: never referenced by the production chart, the
 # air-gap manifests or any operator script. On OpenShift the platform provides
 # these; on Kind `acceptance.sh operator prepare` applies this file, so the

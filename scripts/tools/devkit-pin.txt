@@ -1,4 +1,4 @@
-# Dev workspace image pin (#1118, ADR-0009 §8).
+# Dev workspace image pin (ADR-0009 §8).
 #
 # key:    python3 scripts/devkit_key.py over the kit inputs (the image's pin files,
 #         its recipe, the build scripts it runs and images/devkit/). It names the image tag and the kit,
@@ -10,6 +10,6 @@
 # the factory then publishes the image for the new key on push to main, and ONE pin
 # PR records the key and its digest together. sha256:PENDING is not a valid state.
 # `python3 scripts/devkit_key.py --check` refuses a stale key or a PENDING digest.
-# Only kit packing and the release gate run it (D-8); unit CI never checks freshness.
+# Only kit packing and the release gate run it (ADR-0009 D-8); unit CI never checks freshness.
 key: 7050fb4c36ecbcad1be7ed742956e7bcbff3fb5c2af572e7f8a8b57313506463
 digest: sha256:7d39036b444eb3ed2c17ce5217c7a1e5c032cd9fda850318a3f06d07ecd5788a

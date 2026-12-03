@@ -24,12 +24,12 @@
 # `task local:qdrant:up`) when unreachable.
 # Ctrl-C stops the agent, gateway, and an owned OpenObserve; Qdrant is left for
 # `task local:qdrant:down`.
-# Local ingest is host-RAM budgeted (issue #580): the worker count is sized from
+# Local ingest is host-RAM budgeted: the worker count is sized from
 # MemAvailable (INGEST_WORKERS overrides; LOCAL_INGEST_WORKER_MB is the per-worker
 # estimate) and the ingest is refused (exit 75) when RAM or memory/IO pressure
 # cannot take it; FORCE_START=1 skips only that refusal. This sizing is local
 # only: the ingest CLI default, production Jobs and airgap workers are untouched.
-# LOCAL_INGEST_REINGEST=1 is the explicit per-run `--reingest` (issue #737): the
+# LOCAL_INGEST_REINGEST=1 is the explicit per-run `--reingest`: the
 # ingest contract's only resumption of a pending build (docs/ingest.md §9). The
 # publisher alone decides checkpoint reuse; unset/0 keeps the default.
 # LOCAL_STACK_DRYRUN=1 prints the ordered plan and validates inputs only.
@@ -47,16 +47,14 @@ DENSE_DIM="${DENSE_DIM:-1024}"
 # the prod overlay (UI_ENABLED=true there too); set UI_ENABLED=false to
 # exercise the fail-closed route set locally.
 UI_ENABLED="${UI_ENABLED:-true}"
-# Preserve the existing full-topology default; an explicit false selects two backends.
+# Default: all three backends; RERANK_ENABLED=false selects two.
 LOCAL_RERANK_ENABLED="${RERANK_ENABLED:-true}"
 case "$LOCAL_RERANK_ENABLED" in
     true|false) ;;
     *) echo "ERROR: RERANK_ENABLED must be true or false" >&2; exit 1 ;;
 esac
-# Prometheus exposition is opt-in (metrics_enabled defaults False): set
-# METRICS_ENABLED=true to serve GET /metrics on the local agent for scrape
-# and contract capture. Dev-stack only; production stays off unless the
-# operator enables it through the chart/ServiceMonitor path.
+# METRICS_ENABLED=true serves GET /metrics on the local agent (opt-in, as in
+# production, where only the chart/ServiceMonitor path enables it).
 case "${METRICS_ENABLED:-false}" in
     true|false) ;;
     *) echo "ERROR: METRICS_ENABLED must be true or false" >&2; exit 1 ;;
@@ -85,10 +83,8 @@ REASONING_GW_URL="${GATEWAY_REASONING_URL:-http://host.docker.internal:8000/v1}"
 EMBED_GW_URL="${GATEWAY_EMBED_URL:-http://host.docker.internal:8001/v1}"
 RERANK_GW_URL="${GATEWAY_RERANK_URL:-http://host.docker.internal:8002/v1}"
 CORPUS_DIR="${CORPUS_DIR:-}"
-# Host-RAM budget for the local ingest (issue #580). The per-worker figure is a
-# conservative estimate (one 138-page document peaked near 250 MiB in a guarded
-# single-worker run; large PDFs and the embed client buffers run higher), not a
-# production sizing. /proc paths are overridable so tests can stub them.
+# Host-RAM budget for the local ingest: the per-worker figure is a conservative
+# local estimate, not production sizing. /proc paths are overridable for tests.
 INGEST_WORKERS="${INGEST_WORKERS:-}"
 LOCAL_INGEST_WORKER_MB="${LOCAL_INGEST_WORKER_MB:-1024}"
 HOST_MEM_HEADROOM_MB="${HOST_MEM_HEADROOM_MB:-2048}"
@@ -216,7 +212,7 @@ case "$LOCAL_INGEST_REINGEST" in
     *) die "LOCAL_INGEST_REINGEST must be 0 or 1, got '$LOCAL_INGEST_REINGEST'" ;;
 esac
 
-# Size the local ingest and decide admission (issue #580). Sets
+# Size the local ingest and decide admission. Sets
 # INGEST_WORKERS_CHOSEN; returns 1 (fixed message) when the host cannot take it.
 # Unset INGEST_WORKERS: min(CPU-1, (MemAvailable - headroom) / per-worker MiB),
 # at least 1. Set INGEST_WORKERS: used as given, but still admission-checked.
@@ -351,8 +347,6 @@ cleanup() {
         kill "$AGENT_PID" 2>/dev/null || true
         wait "$AGENT_PID" 2>/dev/null || true
     fi
-    # An OpenObserve this run started is stopped here; one reused because it
-    # was already answering has no O2_PID and is left alone.
     if [ -n "$O2_PID" ]; then
         kill -TERM "$O2_PID" 2>/dev/null || true
         wait "$O2_PID" 2>/dev/null || true
@@ -423,7 +417,7 @@ done
 export RERANK_ENABLED="$LOCAL_RERANK_ENABLED"
 export DENSE_DIM QDRANT_URL QDRANT_COLLECTION
 # The local 8 GB lane's reasoning budget, unless the caller declares the
-# served window (#777; one owner shared with local:query/local:ask).
+# served window (one owner shared with local:query/local:ask).
 # shellcheck source=scripts/local_lane_budget.sh
 . "$REPO_ROOT/scripts/local_lane_budget.sh"
 # Tracing is on for every process this stack starts (the local OpenObserve
@@ -435,11 +429,9 @@ export OTEL_DEPLOYMENT_ENVIRONMENT="${OTEL_DEPLOYMENT_ENVIRONMENT:-local}"
 
 step "Probing every model leg through the gateway"
 if [ "${GATEWAY_SHAPE:-local}" = "site" ]; then
-    # #1195 review B3: the site shape is a candidate venue for plumbing, not
-    # a validated quality venue. The pinned adapter has no
-    # `allowed_openai_params` for `reasoning_effort`, which the agent and this
-    # probe both send, so a probe failure is the expected signal that the
-    # shape cannot run the answer path. Stop here, before ingest or the agent.
+    # The site shape is a plumbing venue only: it does not allow
+    # `reasoning_effort`, which the agent and this probe send, so a failure
+    # means the answer path cannot run. Stop before ingest or the agent.
     if ! "$PY" "$REPO_ROOT/scripts/probe_gateway.py" --stream --max-tokens "$GATEWAY_PROBE_MAX_TOKENS"; then
         die "site-shaped gateway probe failed: the reasoning leg most likely rejects reasoning_effort (the site shape has no argument allow-list); this shape is a candidate venue for plumbing only and is not validated for quality. #1193's argument probe must record the site's actual parameter behavior before any arm is used as a baseline."
     fi

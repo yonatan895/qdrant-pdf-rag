@@ -53,7 +53,7 @@ def load_render(path: Path, label: str) -> list[dict]:
             capture_output=True, text=True, timeout=30, check=False,
         )
     except subprocess.TimeoutExpired:
-        # A stalled decoder is not malformed input: name it (#1118 A4).
+        # A stalled decoder is not malformed input: name it.
         raise RenderingInputError(f"{label}: kubectl decode exceeded its 30 s bound") from None
     if result.returncode:
         raise RenderingInputError(f"{label}: cannot decode rendered Kubernetes YAML")

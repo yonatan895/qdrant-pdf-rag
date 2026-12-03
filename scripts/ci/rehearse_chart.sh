@@ -1,5 +1,5 @@
 #!/bin/sh
-# Published-bundle H2 rehearsal. Run from the verified source checkout;
+# Published-bundle Helm lifecycle rehearsal. Run from the verified source checkout;
 # common.sh remains the operator-file/explicit-environment precedence owner.
 set -eu
 set -a

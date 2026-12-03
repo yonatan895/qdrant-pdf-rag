@@ -1,4 +1,4 @@
-"""Open WebUI acceptance (#1070, from #1073): inspect DATA_DIR for vector-store content.
+"""Open WebUI acceptance: inspect DATA_DIR for vector-store content.
 
     kubectl -n NS exec -i POD -c openwebui -- python3 - [CANARY] < inspect_data.py
 

@@ -1,4 +1,4 @@
-# ORAS CLI for the Windows operator path (#1118, ADR-0009 §8): the dev kit ships
+# ORAS CLI for the Windows operator path (ADR-0009 §8): the dev kit ships
 # oras.exe so the operator's Windows machine can push the first dev workspace
 # image (`oras.exe copy --from-oci-layout`). Windows x86_64 only; the Linux pin
 # for the release archive stays scripts/tools/oras-pin.txt (same version).

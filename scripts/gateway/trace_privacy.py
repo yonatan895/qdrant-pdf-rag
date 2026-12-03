@@ -1,4 +1,4 @@
-"""Privacy-allowlisted OTLP export for the local gateway (issue #636).
+"""Privacy-allowlisted OTLP export for the local gateway.
 
 The pinned LiteLLM's otel callback stamps request/response content
 (gen_ai.input/output.messages, raw provider request/response bodies under

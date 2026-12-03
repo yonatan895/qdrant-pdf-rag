@@ -47,7 +47,7 @@ VERIFICATION_INPUTS = (
 
 
 class GitHub:
-    """Persistent HTTP/1.1 keep-alive GitHub API client using stdlib only (#1299).
+    """Persistent HTTP/1.1 keep-alive GitHub API client using stdlib only.
 
     Auth comes from GH_TOKEN/GITHUB_TOKEN (or a single `gh auth token` lookup
     when unset) and is never echoed or forwarded on cross-origin redirects.
@@ -314,15 +314,11 @@ def current_native_run(candidate: dict[str, Any], workflow: str, run: dict[str, 
                        execution_time: datetime) -> bool:
     """Bind a run to the current candidate head, PR and test merge.
 
-    The run API exposes the pull-request head, not the test-merge SHA. Requiring
-    the run to have been created after the current execution commit was
-    generated keeps an older merge's missing lanes from reading as pending. A content-twin
-    merge can still supply successful receipts; only its *missing* lanes are not
-    current.
-
-    When GitHub supplies a non-empty ``pull_requests`` list, the run must name
-    this PR. Empty or missing metadata falls back to the head/repository/time
-    binding above; that limitation is explicit rather than inferred.
+    The run API exposes the pull-request head, not the test-merge SHA, so the run
+    must be created after the current execution commit: an older merge's missing
+    lanes must not read as pending (a content-twin merge may still supply
+    successful receipts). A non-empty ``pull_requests`` list must name this PR;
+    empty metadata falls back to the head/repository/time binding.
     """
     try:
         pull_requests = run.get('pull_requests')
@@ -643,12 +639,8 @@ def collect_native(api: GitHub, pr: dict[str, Any], approved_root: Path) -> dict
         elif (len(results) == len(required_jobs) and 'pending' in values
               and values <= {'success', 'pending'}):
             pending_lanes.add(lane)
-        # An absent workflow, shard, or artifact stays missing in the existing
-        # taxonomy: do not turn it into a reported execution failure.
-    # A workflow that has not been created yet has no run to inspect. While a
-    # current candidate run is active, its lanes are pending rather than a
-    # completed missing result. Once every current run completes, this falls
-    # back to the ordinary missing/failure taxonomy.
+        # An absent workflow, shard, or artifact stays missing, never an execution failure.
+    # A workflow not created yet: its lanes are pending while a current run is active.
     if active:
         evaluated = {record['lane'] for record in native}
         pending_lanes.update(lane_names - evaluated)

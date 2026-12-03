@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Review tooling for Increment B (Issue #411).
+"""Review tooling: profile selection, review-result validation and acceptance summaries.
 
 Provides:
-- Risk-based profile selection and candidate runtime manifest generation (R1, §5.1)
-- Review result schema version 1 parsing, fail-closed validation, and attribution checks (R3, §5.3)
-- Enforceable candidate acceptance summary with 5-state lane taxonomy and anti-skip enforcement (R4, §5.4)
+- Risk-based profile selection and candidate runtime manifest generation
+- Review result schema version 1 parsing, fail-closed validation, and attribution checks
+- Enforceable candidate acceptance summary with 5-state lane taxonomy and anti-skip enforcement
+
+Owner doc: docs/testing.md (review profile selection).
 """
 from __future__ import annotations
 
@@ -39,13 +41,13 @@ PROSE_PATTERNS = [
     ".github/pull_request_template.md",
     ".github/ISSUE_TEMPLATE/**",
     "evals/README.md",
-    "site/**",  # static project site (#888): docs-like, no service or test obligation (#588)
+    "site/**",  # static project site: docs-like, no service or test obligation
 ]
 
 def _rule_module_paths() -> list[str]:
     """Repo paths of the payload-producing rule modules, read from the owner
     tuple `_RULE_MODULES` without importing the package (this script runs
-    before any install). A module added there selects eval_retrieval (#588)."""
+    before any install). A module added there selects eval_retrieval."""
     root = pathlib.Path(__file__).resolve().parent.parent
     tree = ast.parse((root / "src/mainframe_rag/ingest/rules_version.py").read_text(encoding="utf-8"))
     for node in tree.body:
@@ -166,14 +168,10 @@ TRACING_PATTERNS = [
 INSTRUCTION_NAMES = {"AGENTS.md", "AGENTS.override.md", "CLAUDE.md", "GEMINI.md", "CONTEXT.md", "SKILL.md"}
 POLICY_DOCUMENTS = {"docs/agent-workflow.md", "docs/live-stack.md", "docs/testing.md",
                     "docs/task-runner.md", "docs/dependencies.md"}
-# These shared producers feed every selected suite. Narrow helpers retain their
-# actual deploy owner above instead of treating every tests/** file as global.
-# Helpers whose only (or additional) consumer is the simulation tier: the
-# subprocess crash worker CLI, the publication-lifecycle builders and the
-# builder seam are imported or spawned by tests/test_integration_sim.py (#1033).
-# The real-nginx proxy battery and the config it runs unchanged are sim-tier
-# only since the unit tier stopped pulling images (#1118 A5); a chart-only
-# change selects `deploy`, which has no simulation lane of its own.
+# Helpers whose only (or additional) consumer is the simulation tier
+# (tests/test_integration_sim.py imports or spawns them). The real-nginx proxy
+# battery and its config are sim-tier only because the unit tier pulls no
+# images; a chart-only change selects `deploy`, which has no simulation lane.
 SIMULATION_TEST_INPUTS = [
     "tests/helpers_ingest_crash_worker.py",
     "tests/helpers_publication_lifecycle.py",
@@ -181,6 +179,8 @@ SIMULATION_TEST_INPUTS = [
     "tests/test_openwebui_proxy_nginx.py",
     "charts/mainframe-rag/files/openwebui/proxy.nginx.conf",
 ]
+# Shared producers that feed every selected suite; narrower helpers keep their
+# deploy owner above.
 SHARED_TEST_INPUTS = {"tests/conftest.py", "tests/fakes.py", "tests/ci_shard.py", "tests/__init__.py"}
 
 
@@ -239,7 +239,7 @@ class LaneState(str, enum.Enum):
 
 
 # -----------------------------------------------------------------------------
-# Profile Selection Logic (R1, §5.1)
+# Profile Selection Logic
 # -----------------------------------------------------------------------------
 
 def _match_any(path: str, patterns: list[str]) -> bool:
@@ -248,7 +248,6 @@ def _match_any(path: str, patterns: list[str]) -> bool:
         if fnmatch.fnmatch(norm_path, pat):
             return True
         if "**" in pat:
-            # Simple recursive glob match
             prefix, _, suffix = pat.partition("/**")
             if suffix:
                 clean_suffix = suffix.lstrip("/")
@@ -366,10 +365,8 @@ def classify_paths(paths: Iterable[str]) -> ProfileDecision:
         return ProfileDecision(ProfileName.FULL, list(ALL_SERVICES), sorted_cats)
 
     if not code_categories:
-        # Strictly offline CPU: prose and/or tooling/tests only
         return ProfileDecision(ProfileName.OFFLINE, [], sorted_cats)
 
-    # Determine profile name based on active code categories
     if code_categories == {"deploy"}:
         return ProfileDecision(ProfileName.DEPLOY, sorted(services), sorted_cats)
     if code_categories == {"storage"}:
@@ -378,12 +375,11 @@ def classify_paths(paths: Iterable[str]) -> ProfileDecision:
         return ProfileDecision(ProfileName.HTTP, sorted(services), sorted_cats)
     if code_categories == {"tracing"}:
         return ProfileDecision(ProfileName.TRACING, sorted(services), sorted_cats)
-    # Cross-layer union or full
     return ProfileDecision(ProfileName.FULL, sorted(services), sorted_cats)
 
 
 # -----------------------------------------------------------------------------
-# Runtime Manifest Generation (R1, §5.1)
+# Runtime Manifest Generation
 # -----------------------------------------------------------------------------
 
 def probe_git_status() -> tuple[str, str, str, bool]:
@@ -399,7 +395,6 @@ def probe_git_status() -> tuple[str, str, str, bool]:
     base_sha = run_git("merge-base", "origin/main", "HEAD") or run_git("rev-parse", "origin/main") or head_sha
     execution_sha = head_sha
 
-    # Check uncommitted tracked changes
     porcelain = run_git("status", "--porcelain", "-uno")
     dirty = bool(porcelain)
 
@@ -464,12 +459,11 @@ def generate_candidate_manifest(
 
 
 # -----------------------------------------------------------------------------
-# Review Result Parsing and Validation (R3, §5.3)
+# Review Result Parsing and Validation
 # -----------------------------------------------------------------------------
 
 def extract_review_json(content: str) -> dict[str, Any] | None:
     content = content.strip()
-    # 1. Direct JSON parse
     if content.startswith("{") and content.endswith("}"):
         try:
             val = json.loads(content)
@@ -478,7 +472,6 @@ def extract_review_json(content: str) -> dict[str, Any] | None:
         except json.JSONDecodeError:
             pass
 
-    # 2. Extract from HTML comment markers <!-- review-result:start -->...<!-- review-result:end -->
     comment_pattern = re.compile(
         r"<!--\s*review-result:start\s*-->(.*?)<!--\s*review-result:end\s*-->",
         re.DOTALL | re.IGNORECASE,
@@ -493,7 +486,6 @@ def extract_review_json(content: str) -> dict[str, Any] | None:
         except json.JSONDecodeError:
             pass
 
-    # 3. Extract from markdown code fences: ```json ... ```
     fence_pattern = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
     for fence_match in fence_pattern.finditer(content):
         snippet = fence_match.group(1).strip()
@@ -564,8 +556,7 @@ def resolve_execution_head(cwd: pathlib.Path | str | None = None) -> str:
 
 
 def is_ancestor(ancestor_sha: str, descendant_sha: str, cwd: pathlib.Path | str | None = None) -> bool:
-    """Allowed head/execution relationship: execution equals head, or the
-    test-merge execution commit contains the PR head as an ancestor."""
+    """True when ancestor_sha equals descendant_sha or is a git ancestor of it."""
     if not ancestor_sha or not descendant_sha:
         return False
     if ancestor_sha.lower() == descendant_sha.lower():
@@ -609,12 +600,10 @@ def validate_review_payload(
             validation_errors=validation_errors,
         )
 
-    # Schema version check
     s_ver = raw_payload.get("schema_version")
     if s_ver != SCHEMA_VERSION:
         validation_errors.append(f"Invalid schema_version {s_ver!r}; expected {SCHEMA_VERSION}")
 
-    # Commit SHAs
     head_sha = str(raw_payload.get("head_sha", "")).strip()
     base_sha = str(raw_payload.get("base_sha", "")).strip()
     execution_sha = str(raw_payload.get("execution_sha", "")).strip()
@@ -626,7 +615,6 @@ def validate_review_payload(
     if not execution_sha:
         validation_errors.append("execution_sha is missing or empty")
 
-    # Enum validations
     code_raw = raw_payload.get("code_assessment")
     if code_raw in {e.value for e in CodeAssessment}:
         code_assessment = code_raw
@@ -655,7 +643,6 @@ def validate_review_payload(
         validation_errors.append(f"Invalid merge_readiness {readiness_claimed!r}")
         merge_readiness = MergeReadiness.NOT_READY.value
 
-    # Findings validation
     findings_raw = raw_payload.get("material_findings")
     material_findings: list[dict[str, Any]] = []
     has_unresolved_findings = False
@@ -693,7 +680,6 @@ def validate_review_payload(
             evidence = {}
 
     # Git attribution checks
-    # Use manifest if provided
     exp_h = expected_head or (manifest.get("head_sha") if manifest else None)
     exp_b = expected_base or (manifest.get("base_sha") if manifest else None)
     exp_e = expected_execution or (manifest.get("execution_sha") if manifest else None)
@@ -716,9 +702,8 @@ def validate_review_payload(
 
     if check_git:
         try:
-            # Check commit existence in git object database. Existence alone
-            # never proves execution: the pinned worktree HEAD binding below
-            # is what ties the claimed SHAs to the code actually checked out.
+            # Existence alone never proves execution: the worktree HEAD binding
+            # below ties the claimed SHAs to the code actually checked out.
             for sha, name in [(head_sha, "head_sha"), (base_sha, "base_sha"), (execution_sha, "execution_sha")]:
                 if sha:
                     chk = _run_git(["rev-parse", "--verify", f"{sha}^{{commit}}"], cwd=cwd)
@@ -745,8 +730,6 @@ def validate_review_payload(
                         f"head_sha ({head_sha}) nor execution_sha ({execution_sha}); a clean "
                         "checkout of another revision cannot attest the candidate"
                     )
-                # Allowed head/execution relationship: execution equals head,
-                # or execution is a test-merge commit containing head.
                 if head_sha and execution_sha and not is_ancestor(head_sha, execution_sha, cwd=cwd):
                     candidate_currentness = CandidateCurrentness.UNVERIFIED.value
                     validation_errors.append(
@@ -754,7 +737,6 @@ def validate_review_payload(
                         "execution must equal head or be a test-merge containing head"
                     )
 
-            # Recheck relevant dirty-tree state before accepting reviewer output.
             st = _run_git(["status", "--porcelain", "-uno"], cwd=cwd)
             if st.stdout.strip():
                 candidate_currentness = CandidateCurrentness.UNVERIFIED.value
@@ -762,8 +744,7 @@ def validate_review_payload(
         except OSError as e:
             validation_errors.append(f"Git check failed: {e}")
 
-    # Anti-Forging & Override Rules
-    # Overrides merge_readiness to NOT_READY if any criteria fail
+    # Anti-forging: any failed criterion forces NOT_READY whatever the reviewer claimed.
     must_be_not_ready = (
         code_assessment != CodeAssessment.ACCEPTABLE.value
         or verification != VerificationStatus.COMPLETE.value
@@ -795,7 +776,7 @@ def validate_review_payload(
 
 
 # -----------------------------------------------------------------------------
-# Enforceable Candidate Acceptance Summary (R4, §5.4)
+# Enforceable Candidate Acceptance Summary
 # -----------------------------------------------------------------------------
 
 LANE_REQUIREMENTS_BY_PROFILE: dict[str, set[str]] = {
@@ -916,7 +897,6 @@ class CandidateAcceptanceSummary:
 
 
 def required_lanes(manifest: dict[str, Any]) -> set[str]:
-    # Profile string or dict
     raw_profile = manifest.get("profile", ProfileName.FULL.value)
     if isinstance(raw_profile, dict):
         profile_name = raw_profile.get("name", ProfileName.FULL.value)
@@ -952,7 +932,7 @@ def required_lanes(manifest: dict[str, Any]) -> set[str]:
     if profile_name in {ProfileName.STORAGE.value, ProfileName.FULL.value}:
         required_lanes.add("ha")
     paths = manifest.get("changed_paths", [])
-    # Evaluation is tooling regardless of its package location (#508).
+    # Evaluation is tooling regardless of its package location.
     # Exercise its real retrieval consumers as well as unit scoring tests;
     # these synthetic lanes do not substitute for production semantic checks.
     if any(_match_any(path, ["src/mainframe_rag/eval/**", "scripts/eval_retrieval.py"])
@@ -1019,7 +999,6 @@ def build_acceptance_summary(
     all_prereqs_met = len(blocking_lanes) == 0
     verification_status = "passed" if all_prereqs_met else "incomplete"
 
-    # Build Markdown Summary
     md_lines: list[str] = [
         "## Candidate Technical Verification",
         "",
@@ -1108,7 +1087,6 @@ def changed_paths(base: str | None, head: str = "HEAD", *, cwd: pathlib.Path | N
 
 
 def cmd_profile(args: argparse.Namespace) -> int:
-    # 1. Resolve paths
     paths = args.files or changed_paths(args.base, args.head or "HEAD")
 
     decision = classify_paths(paths)
@@ -1125,7 +1103,6 @@ def cmd_profile(args: argparse.Namespace) -> int:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
-    # Handle GitHub Output
     gh_output_path = args.github_output or os.environ.get("GITHUB_OUTPUT")
     if gh_output_path and os.path.exists(os.path.dirname(os.path.abspath(gh_output_path))):
         with open(gh_output_path, "a", encoding="utf-8") as f:
@@ -1221,7 +1198,6 @@ def cmd_summarize_acceptance(args: argparse.Namespace) -> int:
         sys.stderr.write(f"Failed to parse manifest {args.manifest}: {e}\n")
         return 1
 
-    # Aggregate lane statuses
     lane_statuses: dict[str, str] = {}
     if args.ci_results:
         cr_path = pathlib.Path(args.ci_results)
@@ -1237,7 +1213,6 @@ def cmd_summarize_acceptance(args: argparse.Namespace) -> int:
                 k, _, v = item.partition(":")
                 lane_statuses[k.strip()] = v.strip()
 
-    # Process review if provided
     review: NormalizedReviewResult | None = None
     review_path = getattr(args, "review", None) or getattr(args, "review_result", None)
     if review_path:
@@ -1301,7 +1276,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     subparsers = parser.add_subparsers(dest="subcommand", required=True)
 
-    # 1. profile
     p_prof = subparsers.add_parser("profile", help="Select profile and emit candidate runtime manifest")
     p_prof.add_argument("--base", help="PR base commit SHA")
     p_prof.add_argument("--head", help="PR head commit SHA")
@@ -1312,7 +1286,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_prof.add_argument("--quiet", action="store_true", help="Do not print profile to stdout")
     p_prof.set_defaults(func=cmd_profile)
 
-    # 2. validate-review
     p_val = subparsers.add_parser("validate-review", help="Validate and normalize review result against Schema v1")
     p_val.add_argument("--review", "--input", help="Path to review JSON or Markdown file")
     p_val.add_argument("--manifest", help="Path to candidate runtime manifest JSON")
@@ -1330,7 +1303,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_val.add_argument("--quiet", action="store_true", help="Do not print normalized JSON to stdout")
     p_val.set_defaults(func=cmd_validate_review)
 
-    # 3. summarize-acceptance
     p_sum = subparsers.add_parser("summarize-acceptance", help="Evaluate PR verification obligations into summary")
     p_sum.add_argument("--manifest", required=True, help="Path to candidate-manifest.json")
     p_sum.add_argument("--review", "--review-result", help="Path to review JSON file")

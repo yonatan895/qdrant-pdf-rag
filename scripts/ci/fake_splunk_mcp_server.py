@@ -1,6 +1,6 @@
 """CI-only: serve the fake Splunk MCP Server (tests/fake_splunk_mcp.py) over HTTPS.
 
-The Kind `openwebui` lane (scripts/openwebui/acceptance.sh team-tools, #1077) runs
+The Kind `openwebui` lane (scripts/openwebui/acceptance.sh team-tools) runs
 this in a pod on the agent image, which has python3, httpx2 and uvicorn, with
 the fake module and this file mounted from a ConfigMap, as the Splunk behind
 the deployed Splunk gateway. Never shipped, never part of an operator bundle.

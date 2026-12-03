@@ -54,7 +54,7 @@ AIRGAP_TASKS = Path("taskfiles/airgap.yml")
 MAP_VALUES = Path("scripts/airgap/map_values.py")
 ROUTE_CA = Path("charts/mainframe-rag/ci/openwebui-route-ca.pem")
 IDP_CA = Path("tests/fixtures/extension-surface-idp-ca.pem")  # A loadable certificate; no key exists.
-SPLUNK_CONFIG = Path("tests/fixtures/extension-surface-splunk-gateway.json")  # Synthetic gateway config (#1077).
+SPLUNK_CONFIG = Path("tests/fixtures/extension-surface-splunk-gateway.json")
 # The files the derivation reads (tests copy exactly these).
 INPUTS = (EXAMPLE, Path("scripts/__init__.py"), Path("scripts/airgap"), Path("Taskfile.yml"),
           Path("taskfiles"), ADR, IMPORT_SCRIPT, GAP_RELEASE, ROUTE_CA, IDP_CA, SPLUNK_CONFIG, RELEASE_NOTES, SNAPSHOT)
@@ -126,7 +126,7 @@ MAXIMAL_INPUT = {
 }
 
 
-# z/OS dataset reads (#1294, ADR-0012) refuse AGENT_ROUTE=true and extra agent
+# z/OS dataset reads (ADR-0012) refuse AGENT_ROUTE=true and extra agent
 # namespaces, which MAXIMAL_INPUT selects: a second input, the maximal one with
 # those two turned off and every z/OS block selected, adds the zosRead paths.
 ZOS_INPUT = {
@@ -265,7 +265,7 @@ def task_names(root: Path, stubs: dict[tuple[str, str], tuple[str, str]]) -> lis
     return sorted(set(names))
 
 
-# Operator-supplied objects (#1193): their keys are the operator's data, not chart surface.
+# Operator-supplied objects: their keys are the operator's data, not chart surface.
 _OPAQUE_VALUES = ("models.reasoning.extraBody",)
 
 
@@ -280,10 +280,10 @@ def chart_values(root: Path) -> list[str]:
         environment = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "PYTHONPATH": str(root),
                        "ROUTE_DESTINATION_CA_FILE": str(root / ROUTE_CA),
                        "OPENWEBUI_IDP_CA_FILE": str(root / IDP_CA),
-                       # The Splunk gateway's site files (#1077): a synthetic config and a loadable CA.
+                       # The Splunk gateway's site files: a synthetic config and a loadable CA.
                        "SPLUNK_GATEWAY_CONFIG_FILE": str(root / SPLUNK_CONFIG),
                        "SPLUNK_GATEWAY_CA_FILE": str(root / IDP_CA),
-                       # The z/OS bridge's site CA (#1294): the same loadable certificate.
+                       # The z/OS bridge's site CA: the same loadable certificate.
                        "ZOS_FTP_CA_FILE": str(root / IDP_CA)}
         # A key the tree retires refuses: leave it out, as an operator would.
         retired = retired_keys(root)
@@ -400,7 +400,7 @@ def _owners(category: str, item: str) -> tuple[str, ...]:
     scope, _name = _split(category, item)
     if category == "chart_values":
         return (MAP_VALUES.as_posix(),) if scope == "mainframe-rag:" else (DEPLOY.as_posix(),)
-    if category == "bundle_layout":  # The packer, and the bundle's readers.
+    if category == "bundle_layout":
         return (*(f"scripts/airgap/{name}" for name in ("pack.sh", "bootstrap.sh", "load.sh", "common.sh")),
                 GAP_RELEASE.as_posix())
     if category == "gap_paths" or scope == "import-script ":  # The import script reads gap/.
