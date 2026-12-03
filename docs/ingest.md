@@ -1217,7 +1217,8 @@ thread pool.
   agent reader-aware, holds it at 0 replicas around the Job and restores it.
   Each stop and restore patch is conditional on the Deployment version it
   read (a refused one reads and checks again, a bounded number of times),
-  and a launcher creates its Job create-only and deletes only that Job, by
+  and a launcher creates its Job create-only and suspended, starts it (by
+  its uid) only after a final held-at-0 check, and deletes only that Job, by
   its uid ([launcher](deploy.md#data-disposal-launcher)).
   Guarded administrative rollback remains separate L1 work. Do not delete
   retained pairs or their controls using the old manual GC recipe: a
