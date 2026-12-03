@@ -1212,8 +1212,8 @@ def test_switch_pairs_are_deterministic_and_never_share_a_gold_doc(docs, expecte
 
 
 def test_switch_is_scored_against_the_same_question_asked_alone(site_eval):
-    """Harm from history: B alone passes and fails after A's history; A alone passes without its gold
-    doc and finds it after B's. A switch is compared with its asked question alone, never its opener."""
+    """Harm from history: B alone passes and fails after A's history; A alone misses its gold doc
+    and finds it after B's. A switch is compared with its asked question alone, never its opener."""
     first = _entry(id="A")
     second = _entry(id="B", query="What does IEA501I report?", expected_doc_ids=[OTHER_DOC],
                     gold_must_contain=["other"])
