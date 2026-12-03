@@ -1,4 +1,4 @@
-# ORAS CLI for the private release archive; Linux x86_64 only.
+# ORAS CLI for the private release archive (#1118, decision D5); Linux x86_64 only.
 # Archive digest: the release's oras_1.3.4_checksums.txt and the GitHub release
 # asset digest agree. Binary digest was measured after verifying that archive;
 # scripts/release_archive.py verifies the binary before every execution.
