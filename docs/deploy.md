@@ -1241,9 +1241,12 @@ cannot schedule on one node — proven).
     Job (a deploy, a GitOps controller with self-heal) is not prevented,
     only detected before the Job starts. A scale after the final check, which
     the start patch follows at once, is the same case: a scale during the
-    Job (no Kubernetes write binds the Job to the Deployment's version). Two launchers that overlap before either
-    has created its Job are not excluded: one's exit can restore the agent
-    the other holds; run one disposal at a time. Only the launcher's own restore is
+    Job (no Kubernetes write binds the Job to the Deployment's version). Two overlapping launchers are not
+    excluded, even after the first run's Job has ended: a run still in its exit
+    restore, deciding on a read taken after the second run's stop, can put the
+    agent back between the second run's final held-at-0 check and its start
+    patch, so the second run's Job runs beside readers. Run one disposal at a
+    time: start the next only after the previous run has exited. Only the launcher's own restore is
     bound to the proven image: `deploy.sh` does not check the record or an
     unfinished `job/generations`, so a deploy of another release during the
     Job brings back whatever agent it deploys, at its own replica count. An older agent (before the
