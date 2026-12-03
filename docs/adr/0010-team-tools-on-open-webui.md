@@ -23,7 +23,11 @@
   framework-reading row are replaced for one bounded stage on the Docs
   answer path, under the limits that record pins; TD1 holds as written
   (nothing is attached to the Docs model in Open WebUI), and Team models are
-  unchanged.
+  unchanged. *Proposed, not accepted (2026-12-03):* that record's
+  "Amendment: role-tiered capabilities" would make a stored model grant the
+  control between capability tiers on the Docs path (the trust-model
+  sentence on access grants) and takes TD7's "new decision" for groups with
+  different entitlements; Team models stay as written.
   Status note 2026-11-25: the Splunk gateway's deployment pull request
   does T4 registration for the Splunk gateway only, default off
   ([deploy](../deploy.md#splunk-gateway-deploy)); GitLab registration is

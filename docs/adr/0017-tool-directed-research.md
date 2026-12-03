@@ -9,6 +9,11 @@
   decision below and listed under "Decided open points".
   Accepting it enables nothing: the mode is built default-off, each tool has
   its own switch, and a default change is a later, separate concern (D10).
+  **Proposed amendment, not accepted:** "Amendment: role-tiered
+  capabilities" at the end of this record (proposed 2026-12-03) would let
+  different sign-in groups reach different tools. The acceptance above does
+  not cover it; until the maintainer accepts it, D4's all-roles rule stands
+  as written.
   It **amends** [ADR-0001](0001-baseline-decisions.md) (Splunk
   "context in, not crawl", for one caller), [ADR-0003](0003-zowe-mcp-read.md)
   (decisions 1 and 7 and two rejected alternatives),
@@ -222,6 +227,9 @@
      comment of ADR-0015 D6). This is finer than bearer mode gives a Team
      model today, where every search carries one hash. The tag still
      authorizes nothing (point 4, decided 2026-12-03).
+     *(Proposed, not accepted: under "Amendment: role-tiered capabilities"
+     the Pipe holds one secret per tier and the agent one caller credential
+     per tier and source, T2 and T5.)*
    - *Who can reach it.* On the Docs path the agent sees no group, so the
      Team-model grant of ADR-0014 D4(b) protects nothing here. Each tool
      switch is refused at render and deploy unless every sign-in and admin
@@ -229,6 +237,9 @@
      caller paths of ADR-0012 D3(c) are closed. Each premise is restated for
      this audience: E1, E3 and E4 hold only while everyone who can reach the
      mode can already read everything that tool can return.
+     *(Proposed, not accepted: "Amendment: role-tiered capabilities" replaces
+     this all-roles rule with one premise per tier, T4. Until it is accepted
+     this bullet stands as written.)*
    - *Records.* One audit line per tool call: request id, route, step,
      source, tool, outcome, code, byte count and the tag, plus the z/OS
      target name as today. Argument values for Splunk and GitLab stay in the
@@ -405,7 +416,11 @@
    it has no source state and no multi-step rows).
 10. **D10, rollout: default off, one switch per tool.** One operator switch
     for the mode and one per tool, all off; a tool switch without the mode
-    switch, or without its render guards (D4), is refused. The docs Pipe
+    switch, or without its render guards (D4), is refused. *(Proposed, not
+    accepted: with tiers configured, a tool switch is refused unless every
+    tier that lists the tool passes the tier guards of "Amendment:
+    role-tiered capabilities", T3; with no tier configured the rule above is
+    unchanged.)* The docs Pipe
     lists one extra entry only when the mode is on, by the chart-value
     mechanism of ADR-0013 D5, and the entry answers at the standard effort.
     Order of changes, each default-off and each updating its owner
@@ -549,3 +564,343 @@ belongs to. No open point remains.
 - Verification: the prose row of
   [live-stack](../live-stack.md#verification-minimums) for this record; each
   build takes the union of its affected rows.
+
+## Amendment: role-tiered capabilities
+
+- **Status:** proposed 2026-12-03, drafted on the maintainer's direction
+  ("in the future, we would like to serve capabilities based on different
+  IdP roles"). Not accepted. It enables nothing and changes no accepted
+  decision until the maintainer accepts it; "Open points of this amendment"
+  lists what he is asked to decide. If accepted it **amends** D4 ("Who can
+  reach it", the caller credential) and D10 (the switch rule) of this
+  record, [ADR-0010](0010-team-tools-on-open-webui.md) (the trust-model
+  sentence on access grants and TD7's "per-user Splunk authentication is
+  required", for the Docs path only), [ADR-0011](0011-gateway-caller-classes.md)
+  (one named exception per tier credential) and
+  [ADR-0012](0012-zos-dataset-read-pilot.md) (D3(b) and D3(e), for a tier's
+  z/OS read only). Those records carry a pointer marked proposed.
+- **Why.** D4 refuses a tool switch unless every sign-in and admin role is
+  approved for that source. That is all or nothing: one sign-in role that may
+  not see a Splunk index keeps the Splunk tool off for everyone. The end
+  state is each call under the user's own verified token, which D4 already
+  names and which is blocked on the identity team (group claims in the
+  access token, a token exchange per gateway audience, ADR-0010 TD6). This
+  amendment is a bridge to that end state, built from parts that exist:
+  Open WebUI already receives the IdP's groups at every sign-in and already
+  grants a model to a group ([deploy](../deploy.md#docs-front-end)), and the
+  agent already acts on a Pipe-held secret (ADR-0012 D3(e)).
+
+### Terms
+
+- **Tier:** an operator-named capability set: the tools of this mode that a
+  request may use, the groups it is meant for, and the credentials it reads
+  with. Tiers are independent sets, not levels; a user in two groups sees
+  two entries.
+- **Tier entry:** the one docs Pipe entry of a tier (for example "Rosetta +
+  Splunk"). It asks for the mode, at the standard effort (D10).
+- **Tier audience:** the IdP group names whose members are meant to reach
+  the tier entry, plus every Open WebUI admin role (T6).
+- **Profile:** at a gateway, one source credential with its own allowlists
+  and limits. A tier names at most one profile per source.
+- **Ordinary entries:** the depth entries and the ADR-0013 entry. They belong
+  to no tier and are unchanged.
+
+### Decisions (proposed)
+
+1. **T1, a tier is a Pipe entry that Open WebUI grants to groups, and the
+   repository states plainly that Open WebUI decides who gets it.** Each
+   tier has one entry, listed only while the tier is configured. A
+   registration step grants the entry to the tier's groups and to nobody
+   else; an entry with no stored grant is visible to admins only, as a Team
+   model is before its admin step.
+   - *This is a real change of trust.* ADR-0010 says "Open WebUI model and
+     tool access grants are user experience and defence in depth only",
+     because there the gateway verifies the user's token itself. On the Docs
+     path nothing behind Open WebUI sees a user or a group. Under D4 as
+     accepted that does not matter, because every sign-in may read
+     everything. With tiers it does: the grant, a row in Open WebUI's
+     database, is the only thing that separates a member of one tier from a
+     member of another. The maintainer is asked to accept that for the Docs
+     path, as a bridge (point 1).
+   - *What is checked and what is not.* The chart keeps model access control
+     on (`BYPASS_MODEL_ACCESS_CONTROL=false`, already fixed) and users
+     cannot create API keys (already fixed). That v0.13.4 refuses a
+     Function entry the user has no grant for before the Pipe runs, when the
+     request names the entry id directly, is **a gating build check**: the
+     Kind lane observed that refusal (400 "Model not found") for a Team
+     model, not yet for a Pipe entry. If it does not hold, this amendment
+     cannot be built as written.
+   *Alternatives considered:* one Open WebUI instance per tier (rejected:
+   ADR-0010 TD1's cost, doubled per tier); one entry, with the tier chosen
+   from a role string (rejected, see "Rejected alternatives").
+2. **T2, the agent learns the tier from the secret, and from nothing else.**
+   - Each tier has its own operator-created Secret, in the form of ADR-0012
+     D3(e) (same shape rule, never in git, values, flags, logs or traces).
+     The Open WebUI pod and the agent pod both reference it. The Pipe keeps
+     a fixed map from tier entry to that tier's secret and sends the secret
+     of the entry Open WebUI admitted, with the audit tag, in the existing
+     header pair. It sends no tier name, role, group or user field, and it
+     reads no group: **the Pipe never asserts a role.** It only repeats
+     which entry Open WebUI let the user call.
+   - The agent holds a closed table of at most 4 tiers (a constant ceiling).
+     It compares the presented secret with every configured tier's secret in
+     constant time, with no early exit. Exactly one match with a well-formed
+     tag selects that tier. Anything else on a mode request gets the same
+     fixed `422` as a deployment with the mode off (D4 "Entry").
+   - The request's catalogue is the start-up catalogue (D3) intersected
+     with the tier's tool list. A tool outside it is not in the planning
+     prompt and fails validation if the model names it. Step 0 runs only in
+     a tier that lists the z/OS read.
+   - *What separate secrets buy, and what they do not.* They do not isolate
+     tiers from each other inside Open WebUI: all of them sit in one pod and
+     one Function, and an admin can read them (T6). They buy three things:
+     no role string crosses the hop, so the agent has no code path that
+     parses an identity claim it cannot verify; one tier can be switched
+     off or rotated without touching another; and the slot the secret fills
+     is the slot a verified token fills later (T9).
+   - Secrets must differ: render refuses two tiers that name the same Secret
+     and key, deploy preflight refuses equal values (compared by digest,
+     never printed), and neither may equal the ADR-0012 Pipe secret, the
+     audit key, a bridge bearer or a gateway credential.
+3. **T3, configuration: one block per tier, refused unless complete.** Key
+   names are the build's; the content is fixed here. Per tier: a name
+   (lower-case letters, digits and hyphens, at most 24), the entry's display
+   text (operator configuration, never source output), the audience's group
+   names, the tool list, the tier's Pipe Secret, and per source it uses the
+   agent's caller credential for that tier (T5). Render and deploy refuse:
+   - a tier with no group, no tool, or a tool whose own switch is off or
+     whose source has no caller credential and profile for this tier;
+   - a tier while the mode switch is off, or more than 4 tiers;
+   - a tier that does not list every `OPENWEBUI_OIDC_ADMIN_ROLES` value in
+     its approved-admin list (T6);
+   - any tier while a caller path of ADR-0012 D3(c) is open (`AGENT_ROUTE`,
+     the agent NetworkPolicy off, extra `allowedNamespaces`, the
+     monitoring-namespace rule);
+   - chat sharing or sharing with all users switched on in chart values
+     while any tier is configured (T7; folder sharing is already fixed
+     off, ADR-0007 S2);
+   - a duplicated or reused secret (T2).
+   After deploy, the registration step writes each entry's grant from the
+   tier block and a drift check reads every tier entry's stored grants back
+   and fails on any difference; the site runbook runs it after every deploy
+   and on a schedule. **No tier configured is today's behaviour:** D4 and
+   D10 apply as accepted, with one mode entry and the all-roles guard, so
+   nothing changes for a site that sets no tier. With tiers configured, the
+   untiered mode entry is not listed.
+4. **T4, the entitlement premise is per tier, and it replaces the all-roles
+   rule.** For each tier and each source it uses, the site records, and the
+   operator confirms by naming the tier's groups: *every member of the
+   tier's audience can already read, with their own account, everything
+   that tier's profile of that source can return.* ADR-0011 D1's rule
+   ("every user who can reach that credential's data through the product has
+   the same entitlement") is applied per tier credential instead of per
+   deployment: the users who can reach a tier's credential are the tier's
+   audience. The premise is reviewed, and recorded at the site, when a tier
+   group's membership rule, a profile's scope, an allowlist or the admin
+   group changes. The repository cannot check it; it can only refuse a
+   configuration that does not state it.
+   - This is the "new decision" ADR-0010 TD7 requires when entitlements
+     differ. TD7 names per-user Splunk authentication as the answer. This
+     amendment chooses per-group credentials first, because per-user
+     authentication is blocked, and keeps TD7's answer as the end state
+     (T9). Team models are unchanged: one group, one token, TD7 as written.
+5. **T5, credentials: one caller credential per tier and source, mapped by
+   the gateway to one profile.** Instead of D4's single
+   `service:rag-agent` caller, the agent presents the tier's own bearer
+   and is the caller `service:rag-agent/<tier>`. The gateway maps that
+   caller to exactly one profile and reads with that profile's source
+   credential (for Splunk, a token whose role sees exactly the tier's
+   indexes; for GitLab, a read-only token and project allowlist for the
+   tier). A caller with no profile is refused; a profile is never chosen by
+   a request field. Each profile is its own named exception under ADR-0011
+   with T4's premise, and has its own in-flight and per-minute limits, so
+   one tier cannot spend another tier's quota (G8 holds per profile).
+   *Alternative considered:* one gateway Deployment per tier, which needs no
+   gateway change. Rejected as the design, allowed as a site layout: the
+   profile table is what T9 reuses, and a Deployment per tier would make the
+   agent, not the gateway, choose the credential.
+6. **T6, what Open WebUI admins can do, stated as trust.** An Open WebUI
+   admin can grant any entry to any group or user, change a group's members
+   and permissions, see every entry without a grant, read chats through the
+   database or a Function (ADR-0007 S3), and install a Function that reads every tier secret from
+   the pod. No repository control prevents any of these. Therefore:
+   - every admin is in every tier's audience, and T4's premise must hold for
+     them: an admin role is approved for every tier or tiers are refused
+     (T3). A site that cannot say this of its admins cannot use tiers;
+   - admins are trusted not to widen a grant. The drift check finds a
+     widened grant after the fact; it does not prevent the reads made in
+     between, and those are attributable only through the audit tag (T8);
+   - the admin role stays limited to the named owners through an IdP group
+     (ADR-0007 S3), now for this reason as well.
+   The same trust already exists in ADR-0012 D3(e) ("Open WebUI admins
+   (functions run code in that pod), all inside E3's premise"); tiers make
+   it carry more, because admins now stand between groups with different
+   entitlements.
+7. **T7, stored chats do not cross tiers.** A tier chat holds that tier's
+   observations for the retention window. Under the all-roles rule a share
+   link could show such a chat only to someone equally entitled. With tiers
+   it could show it to someone outside the tier, so chat sharing in chart
+   values is refused while any tier is configured (T3). Folder sharing is
+   already fixed off (ADR-0007 S2). An admin
+   can still switch sharing on for a group in the admin UI; that is inside
+   T6's trust and the pilot's no-share runbook rule (ADR-0012 D3(c)).
+   Feedback suppression (D4) is unchanged, so no tier turn reaches the
+   feedback store. A user who continues a tier chat on an ordinary entry
+   sends their own earlier observations to the agent as history, which is
+   the same user reading their own chat.
+8. **T8, audit.** Each audit line of D4 gains the tier name, a closed
+   operator-configured label. The gateway's decision log records the caller
+   `service:rag-agent/<tier>` and the profile, and the SPL attribution
+   comment stays the tag-derived hash (C22a). The tag still attributes and
+   authorizes nothing. Spans and metrics may carry the tier name as a
+   label, bounded by the 4-tier ceiling. No line records a group or a role,
+   since the agent never sees one.
+9. **T9, migration to the user's own token is a change of resolver, not of
+   shape.** Three things are built now so that they stay: the request
+   catalogue as an intersection (T2), the gateway's caller-to-profile map
+   (T5), and the tier label in the audit line (T8). When the identity team
+   delivers group claims in the access token and a single-audience exchange
+   per gateway (ADR-0010 TD6), a separate decision record:
+   - lets the Pipe forward the user's token, reversing ADR-0007 V2's "the
+     Pipe never declares `__oauth_token__`";
+   - has each gateway verify it with the existing caller-verification
+     library (`src/mainframe_rag/mcp/tool_auth.py`) and resolve the profile
+     from the verified group instead of from the tier bearer, or read with
+     the user's own source token where one exists (GitLab, ADR-0010 TD4);
+   - has the agent take the request's tool set from what the gateways
+     accept for that token, so tier entries can collapse into one;
+   - keeps one Pipe secret as ADR-0012 D3(e)'s "came through the Pipe"
+     gate, and retires the per-tier secrets and bearers.
+   From then on Open WebUI's grant is user experience again, as ADR-0010
+   says. z/OS does not move with it: the bridge still reads with one RACF ID
+   (T10), so its premise remains, keyed by a verified group instead of a
+   tier secret.
+10. **T10, z/OS is in a tier or not; it has one scope.** The bridge logs on
+    with one RACF ID bound to one `EgressIP` terminal alias and one
+    allowlist (ADR-0012 D3, D4). A tier cannot have a narrower or wider
+    z/OS view than another: every tier that lists a z/OS tool reads with
+    that one ID, and T4's premise for it is ADR-0012 E3's, restated for the
+    union of those tiers' audiences. A second scope is a second bridge, ID
+    and terminal binding, and a new decision record.
+    - *The ordinary read is not tiered.* ADR-0012's deterministic read on
+      the ordinary entries keeps its own switch, its own Pipe secret and its
+      all-roles guard D3(b), unchanged: every sign-in can reach an ordinary
+      entry, so its audience is every sign-in role.
+    - *What changes in ADR-0012 (point 3).* Today the bridge exists only
+      while that ordinary read is on. This amendment lets the bridge be
+      deployed for a tier's z/OS read while the ordinary read is off; then
+      D3(b)'s all-roles guard is replaced, for that deployment, by the tier
+      guards, and D3(e)'s secret by the tier's. A site whose sign-in is
+      wider than the mainframe team can then offer z/OS reads to the team
+      alone. Guards D3(a), D3(c) and D3(d) and all of D2 and D4 apply
+      unchanged.
+11. **T11, revocation windows.** Stated per state, as G2 of ADR-0012 does:
+    - *A person leaves a tier's IdP group.* Open WebUI re-syncs groups at
+      each sign-in, so the grant is lost at the next sign-in. An open
+      session lasts up to 8 hours
+      ([revocation window](../deploy.md#docs-front-end)), and for that time
+      the person keeps the tier entry. Sooner: an admin removes the person
+      from the Open WebUI group or ends the account's sessions. Whether a
+      group removal applies to the next request of an open session, and
+      whether a sign-in with no groups claim keeps the stored groups, are
+      **build checks** on the pinned image; until observed, the runbook
+      step is "end the sessions".
+    - *A tier must stop for everyone.* The operator removes or rotates the
+      tier's Pipe Secret and restarts both Deployments; until both run the
+      new value the tier gets the fixed `422`. The source owner can also
+      revoke the profile's credential at the source, which takes effect at
+      once and turns the tier's calls for that source into `unavailable`
+      observations.
+    - *What is not revoked.* Chats the person already holds keep that
+      tier's observations until the retention purge (30 days); an admin can
+      delete them. An admin's API keys keep working until the account is
+      demoted or deleted.
+
+### Caller classes (ADR-0011)
+
+| Caller | Class | Credential and premise |
+|---|---|---|
+| A tier-entry user, through the agent | User class, by a named exception per tier and source | The tier's profile credential at the gateway (Splunk, GitLab) or the one RACF ID (z/OS). Premise T4. E1, E3 and E4 keep their text for Team models and the ordinary read; each tier profile is a further exception of the same form |
+| `service:rag-agent/<tier>` at a gateway | Service-to-service caller credential, not a user and not the agent class | Checked beside the gateway's caller mode (D4). Never accepted as a user token; a user token is never accepted as it |
+| Improvement agents | Agent class | None, unchanged. No tier secret, tier bearer or profile is issued to them, and they test tiers against mock sources only |
+
+### Guarantee and what establishes it
+
+| Guarantee | State that establishes it | Who can change that state | Valid for | What forbids the counterexample |
+|---|---|---|---|---|
+| G9. A request uses a tier's tools only if Open WebUI admitted its user to that tier's entry, and reads only what that tier's audience may read | The stored grant of the tier entry; group membership as synced at sign-in; the tier secret; the gateway's caller-to-profile map; the site premise T4 | Open WebUI admins (grants, groups, Functions); the IdP (membership); the operator (tier blocks, Secrets); the source owner (profile scope) | A grant: until an admin edits it. Membership: until the next sign-in, at most 8 hours for an open session. A secret: until rotation | **Required of the build:** a user without the grant who names a tier entry id is refused before the Pipe; a request with tier A's secret never gets a tool outside tier A's list and never reaches tier B's profile; the render and preflight refusals of T3; the drift check fails on an added grant. **Not forbidden, and accepted in T6:** an admin widening a grant, or reading a secret, between two drift checks |
+
+### Clauses relied on, confirmed or amended by this amendment
+
+Quoted from 5af1d20a; an effect applies only if the amendment is accepted.
+
+| # | Where | Clause | Effect |
+|---|---|---|---|
+| A1 | This record, D4 | "Each tool switch is refused at render and deploy unless every sign-in and admin role is an approved role for that source" | **Replaced** when a tier is configured, by T3 and T4. Unchanged with no tier |
+| A2 | This record, D4 | "A call that presents it is the caller `service:rag-agent` with its own limits" | **Amended**: one caller per tier, each mapped to one profile with its own limits (T5) |
+| A3 | ADR-0010, trust model | "Open WebUI model and tool access grants are user experience and defence in depth only." | **Amended for the Docs path while tiers are the bridge**: the grant is the control between tiers (T1). Unchanged for Team models, where the gateway verifies the user |
+| A4 | ADR-0010, considered options | "Open WebUI would become the only control in front of Splunk and GitLab." | The stated risk is **accepted between tiers**, bounded by T4's premise, T6's admin rule and the drift check. Identity headers stay rejected (below) |
+| A5 | ADR-0010 TD7 | "per-user Splunk authentication is required, and that needs a new decision before the change" | **This is that decision, for the Docs path**: per-group profiles first, per-user authentication as the end state (T4, T9) |
+| A6 | ADR-0011 D1 | "every user who can reach that credential's data through the product has the same entitlement" | **Applied per tier credential** (T4). The rule's text is unchanged |
+| A7 | ADR-0012 D3(b) | "render and deploy refuse enabling reads unless every value in `OPENWEBUI_OIDC_ALLOWED_ROLES` and `OPENWEBUI_OIDC_ADMIN_ROLES` is in an approved-roles setting for z/OS reads" | Unchanged for the ordinary read. **Amended** for a bridge deployed only for tiers: the tier guards apply instead (T10) |
+| A8 | ADR-0012 D3(e) | "Open WebUI admins (functions run code in that pod), all inside E3's premise" | Relied on and **extended**: admins hold every tier secret, inside every tier's premise (T6) |
+| A9 | ADR-0007 V2 | "the Pipe never declares `__oauth_token__`" | Confirmed. The Pipe gains no parameter; it selects one of several held secrets by entry |
+| A10 | ADR-0010 TD1 | "Each tool set is offered only through its own \"Team\" model, visible to the team group." | Confirmed for Team models. Tier entries are Docs Pipe entries with no tool attached in Open WebUI |
+
+### Rejected alternatives
+
+- **The user's own token from the Pipe to the gateways, now.** The right end
+  state and T9's target. Rejected for now because it is blocked outside the
+  repository: the access token carries no group claims and no
+  single-audience exchange exists (ADR-0010 TD6, go-live input 1). Building
+  it against a multi-audience token would break TD6's hard requirement.
+- **A user or role header signed by Open WebUI** (its forwarded user-info
+  headers, or a token it signs). ADR-0010 rejected "Trusting Open WebUI's
+  identity headers or its own audience", and its trust model says
+  "`X-OpenWebUI-*` headers never authorize". Tiers also rest on Open WebUI,
+  so the difference is stated exactly: a header makes the agent parse and
+  act on identity and role claims that it cannot verify against the IdP,
+  with a signing key every admin can use, and that code would look like
+  authentication and survive as one. A tier secret carries one fact (which
+  entry was admitted), names no person and no role, and is replaced, not
+  upgraded, by a verified token.
+- **Deriving the tier in the Pipe from `__user__` groups.** Rejected: the
+  Pipe would assert a role, and a Pipe change could move a user between
+  tiers with no stored grant to audit.
+- **One agent Deployment per tier.** It would keep each tier's caller
+  credentials in separate pods. Rejected for now: every tier secret still
+  sits in the one Open WebUI pod, so the gain is small for a doubled
+  workload. It remains open if a tier's source owner requires it.
+- **Keeping the all-roles rule.** The status quo and the fallback: it stays
+  in force with no tier configured.
+
+### Build impact
+
+- **The Pipe entry, chart switches and render guards (D10 step 4)** grow:
+  the tier block and its operator keys, one entry per tier, the entry-to-
+  secret map in the Pipe (no new Pipe parameter, no state), the agent's
+  tier table and per-request catalogue, T3's refusals, the grant
+  registration and drift check, the gating check of T1, and the decoupled
+  bridge switch of T10. With no tier configured it must behave exactly as
+  the accepted step.
+- **The Splunk tool (D10 step 5)** changes shape: the caller credential is
+  per tier, the gateway gains the caller-to-profile map with per-profile
+  limits and one source token per profile, and the ADR-0015 amendment
+  covers profiles. The quota check is per profile.
+- **The GitLab tool (D10 step 6)** follows the same pattern, with a
+  read-only token and project allowlist per profile.
+- Steps 1 to 3 are unaffected, except that the audit line of step 2
+  reserves the tier field (absent with no tier).
+- New site inputs per tier: the group names, the premise record per source,
+  the profile credentials from each source owner, the tier Secrets, and the
+  admins' approval for the tier.
+
+### Open points of this amendment
+
+| Point | Asked of the maintainer | Recommendation | Alternative |
+|---|---|---|---|
+| 1 | Accept Open WebUI's stored model grant as the control between tiers on the Docs path, with admins inside every tier's premise (T1, T6; A3, A4) | Yes, as a bridge, with the drift check and the gating build check | Wait for the user's own token; the all-roles rule stays meanwhile |
+| 2 | Per-group source credentials as gateway profiles, as the "new decision" TD7 asks for (T4, T5; A5) | Yes: profiles inside each gateway, keyed by the tier caller | One gateway Deployment per tier: no gateway change, more pods, and the agent chooses the credential |
+| 3 | Let the bridge serve a tier while the ordinary z/OS read is off, with one z/OS scope for all tiers (T10; A7) | Yes; a second RACF scope stays a new record | Leave ADR-0012 untouched: z/OS stays all sign-ins or off |
+| 4 | Refuse chat sharing in chart values while any tier is configured (T7) | Yes | Allow sharing and accept the cross-tier residual under the runbook rule |
+| 5 | The revocation window: at most 8 hours for a removed group member, shortened by an admin ending the sessions, and a ceiling of 4 tiers (T2, T11) | Accept both | A shorter session for every user (a default change with its own concern); a higher ceiling |

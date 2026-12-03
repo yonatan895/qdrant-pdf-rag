@@ -21,7 +21,11 @@
   source read the agent makes (D3(e)); the audit line and the feedback
   suppression generalise to every tool call (D3(d), D6). The deterministic
   read of D1 is unchanged for every other request and runs first in that
-  stage.
+  stage. *Proposed, not accepted (2026-12-03):* that record's "Amendment:
+  role-tiered capabilities" (T10) would let the bridge serve a capability
+  tier while the ordinary read is off, under the tier's guards and secret
+  instead of D3(b) and D3(e); the ordinary read and the one RACF scope are
+  unchanged.
 - **Context:**
   - The maintainer ranks read-only access to the site's z/OS as the most
     useful next capability (2026-11-18), starting with **dataset reads** of

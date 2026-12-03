@@ -25,6 +25,9 @@
   bounded stage of repository code on the Docs answer path, and D4's
   containment is relaxed for that stage only, where one request may call
   read tools of several sources; Team models keep the separation.
+  *Proposed, not accepted (2026-12-03):* that record's "Amendment:
+  role-tiered capabilities" would apply D1's shared-credential rule per
+  capability tier, with one named exception per tier credential.
 - **Context:**
   - ADR-0010 defines the gateways for one caller, a signed-in user in a
     Team-model chat. The improvement agents of the gap (herdr-core plus
