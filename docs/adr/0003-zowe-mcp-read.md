@@ -1,4 +1,4 @@
-# ADR-0003: authorized, typed, read-only operational observations (issue #90)
+# ADR-0003: authorized, typed, read-only operational observations
 
 - **Status:** accepted on maintainer merge (decision recorded 2026-10-03;
   replaces the 2026-09 proposed text). Accepting the *contract* enables
@@ -8,7 +8,7 @@
   Amended by [ADR-0012](0012-zos-dataset-read-pilot.md) (proposed): a
   read-only z/OS pilot (`dataset_read` default; opt-in `job_status` and
   DD-scoped `jes_spool_read`; decisions 2, 3, 6, 8, the audit-record clause,
-  the "Required of #91" list, the registry pin and the gate, as its table
+  the "Required of the answer-path wiring" list, the registry pin and the gate, as its table
   lists).
 - **Context:** ADR-0001 keeps Splunk as system of record (context in, not
   crawl) and `/v1/answer` accepts caller-supplied `splunk_context`. Operators
@@ -41,8 +41,7 @@
   3. **Target and caller scope.** An observation names its exact target: the
      source system (the one configured bridge instance, one LPAR) and the job
      id. The caller is the authenticated service caller
-     ([#373](https://github.com/yonatan895/qdrant-pdf-rag/issues/373) owns
-     identity). The bridge uses one site read-only SAF credential, so z/OS
+     (identity is owned elsewhere). The bridge uses one site read-only SAF credential, so z/OS
      cannot tell callers apart: per-caller target authorization is the agent's
      job, before any source call, and a refusal is `denied` with no call.
      Manual, retrieved or model text never grants or widens scope.
@@ -74,7 +73,7 @@
      recorded risk, not site acceptance. It is bounded by the read-only SAF
      profile, secret-mounted credentials and the caps; FTPS (`use_tls`) is
      allowed where AT-TLS exists. The site security owner must accept the
-     posture in writing (#373) before a real system is contacted. z/OS 2.2 is
+     posture in writing before a real system is contacted. z/OS 2.2 is
      out of service (2020): a flagged environmental risk, reviewed periodically.
   9. **Pilot versus production.** The manual-only POC runs with live fetching
      disabled and makes zero source calls. An opt-in live pilot needs the
@@ -86,7 +85,7 @@
     registry and no tool name is a mutating verb; the agent HTTP surface has no
     PUT/PATCH/DELETE, its POST set is exactly the query routes plus the two
     console rating routes and the UI-agnostic rating route `/v1/feedback`
-    (#1255, accepted 2026-11-16; the same bounded rating, posted by Open WebUI's
+    (accepted 2026-11-16; the same bounded rating, posted by Open WebUI's
     repository rating Action) (amendment, ADR-0005: with answer feedback enabled,
     the rating routes forward a bounded rating and the answer, chat and console
     routes (never `/v1/search`) send one answer record with question and answer
@@ -96,11 +95,11 @@
     `job_status` is never planned without an exact job id; defaults are off
     (`tests/test_config.py`). Audit records carry request id, route, tool
     names, byte counts and a fixed degradation code only (ADR-0012 D3(d) adds
-    the docs Pipe's non-authorizing audit tag, sent since #1294). The bridge's
+    the docs Pipe's non-authorizing audit tag, now sent). The bridge's
     `tool_error` text stays inside the agent and never reaches a client.
     Search never calls an LLM; routing is deterministic and trap queries
     always route `manual`.
-  - *Required of #91 (not yet built):* observation text is untrusted data,
+  - *Required of the answer-path wiring (not yet built):* observation text is untrusted data,
     screened like retrieved chunks, delimited in the prompt and cited
     distinctly from manuals (it never grounds a manual citation); client
     errors use fixed messages and stable codes; the per-caller `denied` check;
@@ -111,7 +110,7 @@
 - <a id="reactivation-gate"></a>**Reactivation gate:** (a) the POC names a specific investigation that
   manuals and caller-supplied Splunk context cannot answer, and (b) the source
   owner approves the read capability and the FTP posture in writing. Only then
-  does one bounded implementation (#91) wire `job_status` into the answer
+  does one bounded implementation wire `job_status` into the answer
   path. A proposed ADR, transport code or an "accepted risk" sentence is not
   that approval.
 - **Consequences:**
@@ -122,7 +121,7 @@
     unscoped `job_status` (a bare "JES" mention used to list every job), and a
     plan with no exact target degrades as `no_target` instead of an empty
     success.
-  - Not built (handoff to #91): the typed observation record (`target`,
+  - Not built (handoff to the answer-path wiring): the typed observation record (`target`,
     `acquired_at`, `observed_at`, `outcome`, `truncated`), the per-caller
     `denied` check, `acquired_at` stamping, answer-path prompt wiring with
     screening and distinct citation, and sidecar Helm wiring (the chart does
@@ -130,7 +129,7 @@
   - Per-tool degradation when the site's FTP JES interface is limited
     (`jes_unavailable`); JES spool numbering varies by site and is verified on
     first contact, never hardcoded.
-  - The operator HTTP client (#172) is a separate consumer of
+  - The operator HTTP client is a separate consumer of
     health/search/answer; it never exposes live tools.
 - **Rejected alternatives:**
   - *Agent-side Splunk REST/SPL connector:* arbitrary SPL is an unbounded read
