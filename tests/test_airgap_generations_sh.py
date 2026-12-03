@@ -569,6 +569,8 @@ line = ' '.join(a)
 with open('operations', 'a') as f:
     f.write(line + '\n')
 env = os.environ.get
+if env('PARTITION_AFTER_CREATE') == 'true' and Path('applied').exists():
+    sys.exit(1)  # the bastion lost the API right after the create
 state_file = Path('cluster.json')
 s = json.loads(state_file.read_text())
 def save():
@@ -640,6 +642,25 @@ elif 'patch' in a and 'deployment' in a:
     save()
     if not restore and env('PAUSE_AT') == 'stop':
         pause()
+elif 'patch' in a and 'job' in a:
+    # The start: spec.suspend false, refused unless metadata.uid matches.
+    body = json.loads(flag('-p'))
+    if env('UNSUSPEND_RACE') == 'foreign' and once('raced-unsuspend'):
+        foreign_job()
+        save()
+    if env('PATCH_JOB_FAILS') == 'true':
+        print('Error from server (InternalError)', file=sys.stderr)
+        sys.exit(1)
+    if 'generations' not in s['jobs'] or body['metadata']['uid'] != uid_of('generations'):
+        print('Error from server: metadata.uid: field is immutable', file=sys.stderr)
+        sys.exit(1)
+    s['jobs']['generations'] = 'generations|'
+    s['job_pods']['generations'] = 'Running|\n'
+    s['started_uid'] = body['metadata']['uid']
+    s['agent_at_start'] = [dep['replicas'], dep['pods']]
+    save()
+    if '-o' in a:
+        print('false', end='')
 elif 'get' in a and 'pods' in a and 'app=rag-agent' in a:
     if s.get('pod_appears') is not None:
         # An agent pod shows up on the listing after the next one.
@@ -658,6 +679,9 @@ elif 'wait' in a and '--for=delete' in a and 'pod' in a:
             dep['rv'] += 1
         elif env('AFTER_STOP') == 'pod':
             s['pod_appears'] = 1
+        elif env('AFTER_STOP') == 'template':  # the template is edited during the drain
+            dep['image'] = OTHER
+            dep['rv'] += 1
         save()
     sys.exit(0 if dep['pods'] == 0 else 1)
 elif 'rollout' in a and 'status' in a:
@@ -757,8 +781,11 @@ elif 'apply' in a or 'create' in a:
         print('Error from server (AlreadyExists): jobs.batch "generations" already exists', file=sys.stderr)
         sys.exit(1)
     Path('applied').touch()
-    s['jobs']['generations'] = 'generations|'
-    s['job_pods']['generations'] = 'Running|\n'
+    suspended = 'create' in a and 'suspend: true' in Path(flag('-f')).read_text()
+    s['created_suspended'] = suspended
+    # A suspended Job gets no pod until it is started.
+    s['jobs']['generations'] = 'generations|Suspended=True,' if suspended else 'generations|'
+    s['job_pods']['generations'] = '' if suspended else 'Running|\n'
     s['job_seq'] = s.get('job_seq', 0) + 1
     uids['generations'] = '00000000-0000-4000-8000-%012d' % s['job_seq']
     s['agent_at_apply'] = [dep['replicas'], dep['pods']]
@@ -984,13 +1011,21 @@ def test_execute_stops_readers_runs_the_job_and_restores_the_recorded_count(site
     assert restore == {"metadata": {"resourceVersion": "8", "annotations": {PRIOR: None, RECORDED: None}},
                        "spec": {"replicas": 2}}
     state = _state(tree)
-    assert state["agent_at_apply"] == [0, 0]  # the Job started with no reader left
+    # The Job is created suspended and started, by a patch naming its uid,
+    # only after the final held-at-0 check: it starts with no reader left.
+    assert state["created_suspended"] is True
+    assert state["agent_at_start"] == [0, 0]
+    assert state["started_uid"] == "00000000-0000-4000-8000-000000000001"
+    rendered = (tree / "dist" / "generations-suspended.yaml").read_text()
+    assert rendered == _rendered(tree).replace("\nspec:\n", "\nspec:\n  suspend: true\n", 1)
     dep = state["deployment"]
     assert (dep["replicas"], dep["pods"], dep["annotations"]) == (2, 2, {})
     ops = _operations(tree).splitlines()
     order = [_index(ops, needle) for needle in (
-        "deployments,statefulsets,replicasets,pods", "patch deployment", "--for=delete pod", "create -f",
+        "deployments,statefulsets,replicasets,pods", "patch deployment", "--for=delete pod",
+        "create -f dist/generations-suspended.yaml", "get deployment rag-agent", "patch job generations",
         "--for=condition=complete")]
+    order[4] = next(i for i in range(order[3], len(ops)) if "get deployment rag-agent" in ops[i])
     assert order == sorted(order)
     # The finished earlier Job is replaced before the reader stop, so nothing
     # but the held-at-0 recheck sits between the stop and the apply.
@@ -1337,6 +1372,21 @@ def test_a_failed_job_delete_keeps_the_agent_at_0_until_the_job_has_ended(site, 
 FOREIGN_UID = "ffffffff-0000-4000-8000-000000000001"  # another run's Job
 
 
+def _next_ordinary_disposal_restores(tree, count):
+    """The next ordinary disposal (no injected fault) finishes and leaves the
+    agent at the site's count with no record. A hand scale's pods come up
+    first, as the Deployment controller would bring them."""
+    state = _state(tree)
+    state["deployment"]["pods"] = state["deployment"]["replicas"]
+    _set_state(tree, state)
+    for name in ("applied", "operations", "at-pause", "go"):
+        (tree / name).unlink(missing_ok=True)
+    result = _dispose(tree)
+    assert result.returncode == 0, result.stdout + result.stderr
+    dep = _state(tree)["deployment"]
+    assert (dep["replicas"], dep["pods"], dep["annotations"]) == (count, count, {})
+
+
 def _job_uid(tree, name="generations"):
     state = _state(tree)
     return state.get("job_uids", {}).get(name, "eeeeeeee-0000-4000-8000-00000000000" + str(len(name) % 10)) if name in state["jobs"] else None
@@ -1425,21 +1475,24 @@ def test_a_restore_refused_on_every_attempt_stops_at_the_bound_and_keeps_the_rec
     assert (dep["replicas"], dep["annotations"]) == (0, {PRIOR: "2", RECORDED: agent})
 
 
-def test_an_agent_scaled_between_the_recheck_and_the_job_creation_deletes_that_job_at_once(site):
+def test_an_agent_scaled_between_the_recheck_and_the_job_creation_deletes_that_job_before_it_starts(site):
     """Nothing binds the creation of the Job to the held-at-0 recheck's read:
-    the read after the creation finds the agent scaled back, so the run
-    deletes the Job it created (by its uid) before watching it, and the live
-    count stands."""
+    the final check after the creation finds the agent scaled back, so the
+    run deletes the Job it created (by its uid) while it is still suspended:
+    it never had a pod. The live count stands, and the next ordinary
+    disposal records it and finishes."""
     tree, agent, _ = site
     result = _dispose(tree, CREATE_RACE="scale")
     assert result.returncode == 1, result.stdout + result.stderr
-    assert "changed after the held-at-0 recheck" in result.stderr
+    assert "changed after the held-at-0 recheck" in result.stderr and "never started" in result.stderr
     ops = _operations(tree)
-    assert "--for=condition=complete" not in ops
+    assert "--for=condition=complete" not in ops and "patch job" not in ops
+    assert "started_uid" not in _state(tree)
     assert "delete --raw /apis/batch/v1/namespaces/test-ns/jobs/generations" in ops
     state = _state(tree)
     assert "generations" not in state["jobs"]
     assert (state["deployment"]["replicas"], state["deployment"]["annotations"]) == (2, {PRIOR: "2", RECORDED: agent})
+    _next_ordinary_disposal_restores(tree, 2)
 
 
 def test_a_second_run_refuses_while_another_runs_job_exists_and_deletes_nothing(site):
@@ -1554,3 +1607,99 @@ def test_a_stop_patch_refused_on_every_attempt_stops_at_the_bound_and_changes_no
     assert "create -f" not in _operations(tree)
     dep = _state(tree)["deployment"]
     assert (dep["replicas"], dep["annotations"]) == (2, {})
+
+
+def test_a_start_patch_for_another_uid_is_refused_and_deletes_nothing(site):
+    """Between the create and the start, this run's Job is replaced by
+    another run's Job of the same name: the start patch names this run's
+    uid and is refused. Nothing is deleted and the agent stays held with its
+    record; once the other Job has ended, the next disposal finishes."""
+    tree, agent, _ = site
+    result = _dispose(tree, UNSUSPEND_RACE="foreign")
+    assert result.returncode == 1
+    assert "could not start job/generations" in result.stderr
+    assert "nothing was deleted" in result.stderr and "agent restored" not in result.stdout
+    assert "delete --raw" not in _operations(tree)
+    state = _state(tree)
+    assert _job_uid(tree) == FOREIGN_UID and not state.get("job_deleting") and "started_uid" not in state
+    assert (state["deployment"]["replicas"], state["deployment"]["annotations"]) == (0, {PRIOR: "2", RECORDED: agent})
+
+    state["jobs"]["generations"] = "generations|Complete=True,"
+    state["job_pods"]["generations"] = "Succeeded|\n"
+    _set_state(tree, state)
+    _next_ordinary_disposal_restores(tree, 2)
+
+
+def test_a_failed_start_patch_keeps_the_hold_and_the_next_run_names_the_suspended_job(site):
+    """The start patch fails (the outcome is unknown, so the Job may run):
+    nothing is deleted and the agent stays held. The next run refuses and
+    names the suspended Job; after the operator deletes it, the next
+    disposal finishes."""
+    tree, agent, _ = site
+    result = _dispose(tree, PATCH_JOB_FAILS="true")
+    assert result.returncode == 1
+    assert "could not start job/generations" in result.stderr
+    assert "delete --raw" not in _operations(tree)
+    state = _state(tree)
+    assert state["jobs"]["generations"] == "generations|Suspended=True,"
+    assert (state["deployment"]["replicas"], state["deployment"]["annotations"]) == (0, {PRIOR: "2", RECORDED: agent})
+
+    (tree / "operations").unlink()
+    held = _dispose(tree)
+    assert held.returncode == 1
+    assert "is suspended" in held.stderr and "never ran" in held.stderr
+    assert "patch" not in _operations(tree)
+    assert _state(tree)["deployment"]["replicas"] == 0
+
+    state = _state(tree)
+    del state["jobs"]["generations"]
+    del state["job_pods"]["generations"]
+    _set_state(tree, state)
+    _next_ordinary_disposal_restores(tree, 2)
+
+
+def test_an_api_lost_after_a_hand_scale_and_the_create_never_claims_the_agent_is_held(site):
+    """A hand scale between the recheck and the create, then the bastion
+    loses the API: the final check cannot read the Deployment, and the
+    suspended Job cannot be deleted. It never started, so nothing runs; the
+    messages say what is known and never that the agent stays at 0. After
+    the API is back, the next run names the suspended Job; once it is
+    deleted, the next disposal records the live count and finishes."""
+    tree, _, _ = site
+    result = _dispose(tree, CREATE_RACE="scale", PARTITION_AFTER_CREATE="true")
+    assert result.returncode == 1
+    assert "stays at 0" not in result.stderr
+    assert "never started" in result.stderr
+    assert "cannot read job/generations, so the agent is left as it is" in result.stderr
+    state = _state(tree)
+    assert "started_uid" not in state and state["jobs"]["generations"] == "generations|Suspended=True,"
+    assert state["deployment"]["replicas"] == 2
+
+    (tree / "applied").unlink()
+    (tree / "operations").unlink()
+    held = _dispose(tree)
+    assert held.returncode == 1 and "is suspended" in held.stderr
+
+    state = _state(tree)
+    del state["jobs"]["generations"]
+    del state["job_pods"]["generations"]
+    _set_state(tree, state)
+    _next_ordinary_disposal_restores(tree, 2)
+
+
+def test_a_template_edit_during_the_drain_refuses_before_the_create(site):
+    """The held-at-0 recheck compares the image too: a template edited to
+    another release during the drain refuses before any Job exists, and the
+    hold and record stay (that image is not restored). After the documented
+    redeploy of this release's agent, the next disposal finishes."""
+    tree, agent, _ = site
+    result = _dispose(tree, AFTER_STOP="template")
+    assert result.returncode == 1
+    assert "no longer held at 0 on the proven image" in result.stderr
+    assert "create -f" not in _operations(tree)
+    state = _state(tree)
+    assert (state["deployment"]["replicas"], state["deployment"]["annotations"]) == (0, {PRIOR: "2", RECORDED: agent})
+
+    state["deployment"]["image"] = agent
+    _set_state(tree, state)
+    _next_ordinary_disposal_restores(tree, 2)

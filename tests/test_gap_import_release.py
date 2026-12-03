@@ -451,6 +451,8 @@ REFUSALS = {
     "tracks-gap": "STOP: the release tracks gap/ or .gitlab/; do not import it: report it upstream",
     "ledger-duplicate": "STOP: gap/patches.md lists gap patch {dup} twice; fix the ledger on main through an MR, "
                         "then rerun",
+    "ledger-merge": "STOP: gap/patches.md names {dup}, which is a merge commit, not a gap patch commit; fix the ledger on "
+                    "main through an MR, then rerun",
     "ledger-unknown": "STOP: gap/patches.md names {dup}, which is not a commit on origin/main; fix the ledger on main "
                       "through an MR, then rerun",
     "in-progress": "STOP: a merge, revert, cherry-pick or rebase is in progress in FORK outside an unfinished import; "
@@ -513,6 +515,19 @@ def test_refusals_change_nothing(world, case, tmp_path):
             dup = "1" * 40
         world.commit(world.fork, {"gap/patches.md": world.read("gap/patches.md") + f"## GL#62 {dup}\n"}, "Ledger")
         world.git(world.fork, "push", "-q", "origin", "main")
+        sha = world.release({"README.md": "two\n"}, "Release 2")
+    elif case == "ledger-merge":
+        world.git(world.fork, "switch", "-q", "-c", "feat")
+        world.commit(world.fork, {"src/app.py": "gap\n"}, "GL#63\n\nGap-Patch: GL#63\n")
+        world.git(world.fork, "switch", "-q", "main")
+        world.git(world.fork, "merge", "-q", "--no-ff", "-m", "Merge GL#63", "feat")
+        dup = world.git(world.fork, "rev-parse", "HEAD").strip()
+        world.commit(world.fork, {"gap/patches.md": world.read("gap/patches.md") + f"## GL#63 {dup}\n- path: src/app.py\n"},
+                     "Ledger")
+        world.git(world.fork, "push", "-q", "origin", "main")
+        with pytest.raises(release.ReleaseStop) as refused:
+            release.verify_ledger_proof(world.fork, world.r1, "origin/main")
+        assert str(refused.value) == f"STOP: gap/patches.md names {dup}, which is a merge commit, not a gap patch commit"
         sha = world.release({"README.md": "two\n"}, "Release 2")
     elif case == "in-progress":
         sha = world.release({"README.md": "two\n"}, "Release 2")
@@ -1082,6 +1097,36 @@ def test_a_patch_on_top_of_an_unledgered_change_stops_step_7_until_main_ledgers_
     assert [row.split()[:3] for row in reapplied(world, r2)] == [["reapplied", "GL#90", first],
                                                                  ["reapplied", "GL#91", p91]]
     assert world.git(world.fork, "show", f"{tip}:src/app.py") == with_line(world.up_text("src/app.py"), 5, "gap 91")
+
+
+STANZA = "- name: x\n  a: 1\n  b: 2\n  c: 3\n"
+
+
+def test_patches_from_one_base_on_repeated_stanzas_pass_both_readers(world):
+    """Two gap patches branched from one commit, merged cleanly: one adds a
+    stanza at the top, the other edits stanza 2. The gap release proof accepts
+    main as git merged it, and the import of the next release agrees."""
+    r2 = world.release({"s.yaml": "title: base\n" + STANZA * 3}, "Release 2")
+    world.create_fork(r2)
+    fork = world.git(world.fork, "rev-parse", "HEAD").strip()
+    top, edited = STANZA.replace("name: x", "name: y"), STANZA.replace("b: 2", "b: 20")
+    world.git(world.fork, "switch", "-q", "-c", "one", fork)
+    p61 = world.commit(world.fork, {"s.yaml": "title: gap\n" + top + STANZA * 3}, "GL#61\n\nGap-Patch: GL#61\n")
+    world.git(world.fork, "switch", "-q", "-c", "two", fork)
+    p62 = world.commit(world.fork, {"s.yaml": "title: base\n" + STANZA + edited + STANZA}, "GL#62\n\nGap-Patch: GL#62\n")
+    world.git(world.fork, "switch", "-q", "main")
+    world.git(world.fork, "merge", "-q", "--no-ff", "-m", "Merge GL#61", "one")
+    world.git(world.fork, "merge", "-q", "--no-ff", "-m", "Merge GL#62", "two")
+    merged = "title: gap\n" + top + STANZA + edited + STANZA
+    assert world.read("s.yaml") == merged
+    world.commit(world.fork, {"gap/patches.md": TITLE + f"## GL#61 {p61}\n- path: s.yaml\n## GL#62 {p62}\n- path: s.yaml\n"},
+                 "Ledger GL#61 and GL#62")
+    world.git(world.fork, "push", "-q", "origin", "main")
+
+    assert release.verify_ledger_proof(world.fork, r2, "origin/main") == ["s.yaml"]
+    r3 = world.release({"README.md": world.up_text("README.md") + "more\n"}, "Release 3")
+    tip = assert_ready(world, world.run(r3), r3)
+    assert world.git(world.fork, "show", f"{tip}:s.yaml") == merged
 
 
 def test_a_patch_upstream_absorbed_on_one_of_its_paths_converges_and_main_keeps_its_proof(world):

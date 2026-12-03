@@ -3,7 +3,8 @@ operator contract is docs/deploy.md#data-disposal-launcher and docs/ingest.md#da
 
 What is modelled is main's `scripts/airgap/generations.sh dispose --execute`: the reader
 proof, the replica record and the stop, the drain, the held-at-0 recheck, the
-Job, and the exit trap that deletes an unfinished Job and restores the agent;
+create-only Job and the check after it, and the exit trap that deletes this
+run's unfinished Job (by its uid) and restores the agent;
 also a rerun after a kill and the dry run that prints the plan digest. A step
 is one kubectl call (or one module storage step) wherever a kill between two
 of them leaves a different stored state. Every launcher step can be followed
@@ -14,31 +15,46 @@ Actors and the code each step stands for
 Launcher `L<i>` (generations.sh, `DISPOSE_EXECUTE=true`):
   start     argument checks (all before any change), then the EXIT/INT/TERM/HUP/PIPE
             traps (`dispose_finish`) are armed before the preflight.
-  pre       `job_unfinished ingest` / `job_unfinished generations` refusals.
-  pre_del   the bounded delete of `job/generations` (by name, before any stop): a
-            separate call, so it removes whatever Job exists by then.
-  prove     `read_agent_state` and the proof: the agent container is this release's
-            verified digest (`A` here), not paused, every running replica on it
-            (`verify_running_images`); a record next to a live count is stale and
-            dropped; a record held at 0 is kept.
+  pre       `job_unfinished ingest` / `job_unfinished generations` refusals; the
+            uid the second check judged finished is kept (`_earlier_job`, empty
+            when there was no Job).
+  pre_del   the preflight delete (before any stop): skipped when the check saw no
+            Job; else `delete_job_by_uid` conditional on the judged uid, then
+            `job_state`: a Job with another uid (created since by another run)
+            is not deleted and the run refuses.
+  prove     `read_agent_state` and the proof at the top of the stop loop: the agent
+            container is this release's verified digest (`A` here), not paused, every
+            running replica on it (`verify_running_images`); a record next to a live
+            count is stale and dropped; a record held at 0 is kept.
   stop      the merge patch conditional on the resourceVersion just read: the
             record (`disposal-prior-replicas`, `disposal-agent-image`) and
-            `spec.replicas: 0` in one call, read back.
+            `spec.replicas: 0` in one call, read back. A refused patch goes back to
+            `prove` (read and prove again) until `AGENT_PATCH_ATTEMPTS` (3)
+            attempts are used, then the run dies.
   drain     `wait --for=delete pod -l app=rag-agent` (bounded, 600 s), then
             `--readers-stopped` is that observation and the Job is rendered again.
   recheck   the held-at-0 read and the pod list after the final render.
-  apply     `JOB_APPLIED=true`, `kubectl apply` (refused while another
-            `job/generations` exists).
+  create    `OWN_JOB_UID=$(kubectl create -f ... -o jsonpath={.metadata.uid})`:
+            create-only, refused while any `job/generations` exists (the run dies
+            with `OWN_JOB_UID` empty); the uid comes from the create's own output.
+            A create whose output is no usable uid (`job_delete_options` fails)
+            leaves a Job this run cannot claim (a fault).
+  postcheck the read after the create: held at 0 with this run's record, the
+            recorded and the template image the proven one, no agent pod; else
+            the run dies and the exit deletes its Job.
   watch     `watch_one_shot_job` in a child (bounded, 3600 s).
-  f_job     `dispose_finish`: with `JOB_APPLIED` `stop_own_job` (an unfinished Job
-            is deleted; an accepted delete marks it, a failed request holds the
-            agent at 0 and exits 1); without it an unfinished earlier Job holds the
-            agent and exits 1.
-  f_read    `restore_agent`'s read: no record, or a record beside a live count
-            (stale), changes nothing; a template image other than the recorded
-            one is not restored (exit 1).
-  f_patch   the restore patch (count back, record removed; not conditional on a
-            version), read back; `rollout status` is the kube rollout step.
+  f_job     `dispose_finish`: with `OWN_JOB_UID` `stop_own_job` (this run's Job,
+            if unfinished, is deleted by a delete conditional on its uid; an accepted
+            delete marks it, a failed request holds the agent at 0 and exits 1); then
+            any other unfinished `job/generations` (an earlier or another run's, or
+            one this run could not claim) holds the agent and exits 1.
+  f_read    `restore_agent`'s read at the top of its loop: no record, or a record
+            beside a live count (stale), changes nothing; a template image other
+            than the recorded one is not restored (exit 1).
+  f_patch   the restore patch (count back, record removed) conditional on the
+            resourceVersion of that read, read back; a refused patch goes back to
+            `f_read` until `AGENT_PATCH_ATTEMPTS` attempts are used, then the record
+            stays and the run exits 1; `rollout status` is the kube rollout step.
 Job (`disposal.dispose_data` in the generations Job's pod; tests/specs/publication.py
 owns its storage steps): S0 takes the publish lock (`E_LOCK_REFUSED`), returns on
 an already retired build, compares the plan digest (`E_PLAN_CHANGED`); S1..S5 are one
@@ -57,8 +73,8 @@ command, and the documented recoveries named in the configurations.
 Environment: hand scaling of the agent, a deploy of another release, a hand
 edit of the agent template, a new snapshot of the target, a second operator,
 signals (INT/TERM/HUP, a vanished stdout reader: SIGPIPE), and faults (the
-drain, Job-wait and delete bounds, a refused restore patch, a preflight
-failure).
+drain, Job-wait and delete bounds, a restore patch refused on every attempt, a
+preflight failure, a create that returns no usable uid).
 
 The contract's invariants and the properties that state them
 - readers back at their prior count after every exit: `SiteCountKept` and
@@ -82,6 +98,21 @@ Abstractions (what the model cannot express)
   does not refuse a tombstoned build;
 - the resourceVersion is a per-run "written by someone else since my read"
   flag; the plan digest is "still equals what the module recomputes";
+- a Job's uid is its launcher index while that run lives (create-only: a new
+  Job needs the old one gone, and only the other launcher can create one in a
+  run's lifetime); the uid the preflight judged is a per-run flag that a
+  removal of the Job turns stale;
+- the stop and restore loops count their attempts, but the modelled writes
+  (one environment move, the other launcher's) never exhaust the bound: only
+  the restore fault (refused on every attempt, e.g. by status writes or API
+  errors) reaches the exhausted restore, and the exhausted stop is not reached;
+- the exit's delete, its bounded wait for the Job to go and the check for
+  another unfinished Job after it are one step; the preflight delete and its
+  wait are one step;
+- the watcher's delete of a quota-refused Job (conditional on this run's uid)
+  is not modelled: quota is not modelled;
+- a created Job may step at once: nothing orders the check after the create
+  (or the exit's delete after a failed check) before the Job pod's first step;
 - the module's storage steps, its keep-N and seal checks and the tombstone's
   contents are abstracted to the stage `d`; a new target snapshot changes the
   digest only up to S2 (later, S4's convergence refusal is not modelled);
@@ -111,10 +142,11 @@ Abstractions (what the model cannot express)
 
 Violations on main, pinned as expected: a deploy of another release during
 the Job (`deploy-during-job`; a known limit docs/deploy.md#data-disposal-launcher
-states); a second run's exit restoring an agent another run holds, and one
-run deleting another run's unfinished Job (`two-launchers`); the restore
-patch overwriting a scale or a template edit made after its read, and a
-scale between the recheck and the apply (`restore-race`).
+states); two overlapping runs where one run's exit restore, decided on a read
+after the other run's stop, lands after that run's held-at-0 recheck
+(`two-launchers`; the same section says to run one disposal at a time); a scale
+between the held-at-0 recheck and the create, which the check after the create
+detects only once the Job exists (`restore-race`).
 
 A change to a modelled step updates this model, its Broken flags and their
 tests in the same PR (docs/testing.md, executable specs).
@@ -130,13 +162,14 @@ from tests.specs.checker import CRASH, ENV, STEP, Spec, Step
 
 A, O = "A", "O"  # this release's proven agent image; another release's (not reader-aware)
 WANT = 2  # the site's agent replica count at the start
-BODY = ("pre", "pre_del", "prove", "stop", "drain", "recheck", "apply", "watch")
+BODY = ("pre", "pre_del", "prove", "stop", "drain", "recheck", "create", "postcheck", "watch")
 FINISH = ("f_job", "f_read", "f_patch")
 # Launcher exits that leave the agent at 0 by contract: a kill (nothing runs),
 # an unfinished Job that may still delete, a template that is not the proven
 # image, a refused restore patch (each prints the command to finish by hand
 # or says to rerun).
 HOLDS = frozenset({"killed", "job-unfinished", "job-undeletable", "image-changed", "restore-failed"})
+AGENT_PATCH_ATTEMPTS = 3  # generations.sh: the stop and the restore patch loops
 
 
 class Agent(NamedTuple):
@@ -148,7 +181,7 @@ class Agent(NamedTuple):
 
 
 class Job(NamedTuple):
-    owner: int  # the launcher that applied it
+    owner: int  # the launcher that created it (its uid while that run lives)
     pc: str = "pending"  # pending | del | done
     ok: bool = True  # its --plan-digest equals what the module recomputes
     marked: bool = False  # a delete was accepted (deletionTimestamp)
@@ -158,9 +191,11 @@ class Run(NamedTuple):
     pc: str = "pre"
     ok: bool = True  # the operator's digest still matches
     record: int | None = None  # the count the stop writes
-    dirty: bool = False  # the Deployment was written by someone else since the proof read
-    applied: bool = False  # JOB_APPLIED
-    created: bool = False  # the apply created this run's Job
+    dirty: bool = False  # the Deployment was written by someone else since this run's last read of it
+    attempt: int = 1  # the current patch loop's attempt (stop, restore)
+    earlier: str = "none"  # `_earlier_job`: none (no Job at the check), judged (a finished Job), gone (removed since)
+    applied: bool = False  # OWN_JOB_UID is set
+    created: bool = False  # ghost: this run's create created the Job
     restore: int | None = None  # the count f_read decided to put back
 
 
@@ -189,7 +224,8 @@ class Config:
     job_crashes: bool = True
     publisher: bool = False  # a concurrent ingest (ENV) and the next ordinary one (STEP)
     snapshots: bool = False  # an operator snapshot of the target changes the digest
-    hand_scale: str = ""  # "": none; "idle": only while no launcher runs and no Job is unfinished; "outside-job"
+    hand_scale: str = ""  # "": none; "idle": only while no launcher runs and no Job is unfinished; "outside-job";
+    # "outside-create": as "outside-job" but not in the recheck-to-create window
     template_edit: bool = False  # a hand edit of the agent template to another release while held
     restore_window_edits: bool = False  # the edit may also fall between the restore's read and its patch
     foreign_deploy: bool = False  # a deploy of another release at any time
@@ -230,6 +266,12 @@ def _write_agent(s: State, agent: Agent, by: int | None = None) -> State:
     """A write of the Deployment: every other run's proof read is now stale."""
     runs = tuple(r if r is None or i == by else r._replace(dirty=True) for i, r in enumerate(s.runs))
     return s._replace(agent=agent, runs=runs)
+
+
+def _remove_job(s: State) -> State:
+    """The Job is gone (its pods first): a run's judged uid no longer names a Job."""
+    runs = tuple(r._replace(earlier="gone") if r is not None and r.earlier == "judged" else r for r in s.runs)
+    return s._replace(job=None, lock=None if s.lock == "J" else s.lock, runs=runs)
 
 
 def _stale_digest(s: State) -> State:
@@ -273,14 +315,25 @@ def _still_held(a: Agent, run: Run) -> bool:
     return a.replicas == 0 and a.prior == run.record and a.pods is None
 
 
+def _unchanged_after_create(a: Agent, run: Run) -> bool:
+    """The read after the create: still held, and the recorded and the template
+    image the proven one."""
+    return _still_held(a, run) and a.proven == A and a.image == A
+
+
 def _stops_own_job() -> bool:
     """`stop_own_job` runs before the restore."""
     return True
 
 
 def _earlier_job_holds() -> bool:
-    """Without JOB_APPLIED an unfinished Job (an earlier run's) holds the agent."""
+    """An unfinished Job this run did not create holds the agent."""
     return True
+
+
+def _restore_refused(cfg: Config, run: Run) -> bool:
+    """The restore patch carries the resourceVersion of the restore's read."""
+    return run.dirty and "restore_patch_unconditional" not in cfg.broken
 
 
 def _restorable(a: Agent) -> bool:
@@ -311,25 +364,40 @@ def launcher_steps(cfg: Config, s: State, i: int) -> Iterator[Step[State]]:
         return Step(f"{tag}: refuse ({why})", go(s, "f_job"))
 
     pc = run.pc
+    by_name = "jobs_deleted_by_name" in cfg.broken
     if pc == "pre":
         if s.pub != "idle":
             yield refuse("job/ingest unfinished")
         elif _earlier_job_refuses(s.job):
             yield refuse("an earlier job/generations unfinished")
         else:
-            yield Step(f"{tag}: no unfinished job/generations", go(s, "pre_del"))
+            earlier = "none" if s.job is None else "judged"
+            yield Step(f"{tag}: no unfinished job/generations", go(s, "pre_del", earlier=earlier))
         if cfg.faults:
             yield Step(f"fault: {tag} preflight fails (registry, render)", go(s, "f_job"), ENV)
     elif pc == "pre_del":
-        # A separate call from the check: deletes whatever job/generations exists now.
-        if s.job is None:
-            yield Step(f"{tag}: no earlier job/generations to delete", go(s, "prove"))
-        elif s.job.pc == "done":
-            state = s._replace(job=None, lock=None if s.lock == "J" else s.lock)
-            yield Step(f"{tag}: earlier finished job/generations deleted", go(state, "prove"))
-        else:
-            yield Step(f"{tag}: job/generations deleted (unfinished)", go(s._replace(job=s.job._replace(marked=True)),
-                                                                        "prove"))
+        if by_name and s.job is not None:
+            # The defect: the delete is by name, so it removes whatever job/generations exists now.
+            if s.job.pc == "done":
+                yield Step(f"{tag}: earlier finished job/generations deleted", go(_remove_job(s), "prove",
+                                                                                  earlier="none"))
+            else:
+                yield Step(f"{tag}: job/generations deleted (unfinished)",
+                           go(s._replace(job=s.job._replace(marked=True)), "prove", earlier="none"))
+        elif run.earlier == "none" or by_name:
+            yield Step(f"{tag}: no earlier job/generations was judged; no delete", go(s, "prove"))
+        elif run.earlier == "gone":
+            # The uid-bound delete finds no Job of that uid; `job_state` judges what is there.
+            if s.job is None:
+                yield Step(f"{tag}: the judged job/generations is gone", go(s, "prove", earlier="none"))
+            else:
+                yield refuse("another job/generations was created after the check")
+        elif s.job is not None and s.job.pc == "done":
+            yield Step(f"{tag}: earlier finished job/generations deleted by its uid",
+                       go(_remove_job(s), "prove", earlier="none"))
+        elif s.job is not None:  # reachable only when the check's refusal is removed (a probe)
+            yield Step(f"{tag}: job/generations deleted by its uid (unfinished)",
+                       go(s._replace(job=s.job._replace(marked=True)), "prove", earlier="none"))
     elif pc == "prove":
         if not _proof_holds(a):
             yield refuse("the agent is not this release's proven image")
@@ -340,10 +408,13 @@ def launcher_steps(cfg: Config, s: State, i: int) -> Iterator[Step[State]]:
             yield Step(f"{tag}: agent proven; record {record}", go(s, "stop", record=record, dirty=False))
     elif pc == "stop":
         if _stop_refused(run):
-            yield refuse("the stop patch's resourceVersion changed")
+            if run.attempt < AGENT_PATCH_ATTEMPTS:
+                yield Step(f"{tag}: stop patch refused; read and prove again", go(s, "prove", attempt=run.attempt + 1))
+            else:
+                yield refuse("the stop patch was refused on every attempt")
         else:
             agent = a._replace(replicas=0, prior=run.record, proven=A)
-            yield Step(f"{tag}: record {run.record} and scale to 0", go(_write_agent(s, agent, i), "drain"))
+            yield Step(f"{tag}: record {run.record} and scale to 0", go(_write_agent(s, agent, i), "drain", attempt=1))
     elif pc == "drain":
         if a.pods is None:
             yield Step(f"{tag}: no agent pod left; readers stopped; render", go(s, "recheck"))
@@ -353,34 +424,47 @@ def launcher_steps(cfg: Config, s: State, i: int) -> Iterator[Step[State]]:
             yield Step(f"fault: {tag} agent pods still present after the bound", go(s, "f_job"), ENV)
     elif pc == "recheck":
         if _still_held(a, run):
-            yield Step(f"{tag}: still held at 0 with no pod", go(s, "apply"))
+            yield Step(f"{tag}: still held at 0 with no pod", go(s, "create"))
         else:
             yield refuse("no longer held at 0")
-    elif pc == "apply":
+    elif pc == "create":
         if s.job is None:
             job = Job(owner=i, ok=run.ok)
-            yield Step(f"{tag}: Job applied", go(s._replace(job=job), "watch", applied=True, created=True))
+            yield Step(f"{tag}: Job created", go(s._replace(job=job), "postcheck", applied=True, created=True))
+            if cfg.faults:
+                yield Step(f"fault: {tag} the create returns no usable uid",
+                           go(s._replace(job=job), "f_job", created=True), ENV)
         else:
-            yield Step(f"{tag}: apply refused (a job/generations exists)", go(s, "f_job", applied=True))
+            # The defect also set the run's Job flag before a create another Job refused.
+            yield Step(f"{tag}: create refused (a job/generations exists)", go(s, "f_job", applied=by_name))
+    elif pc == "postcheck":
+        if _unchanged_after_create(a, run):
+            yield Step(f"{tag}: still held at 0 on the proven image after the create", go(s, "watch"))
+        else:
+            yield refuse("the agent changed after the held-at-0 recheck")
     elif pc == "watch":
         if s.job is None or s.job.owner != i or s.job.pc == "done":
             yield Step(f"{tag}: Job ended", go(s, "f_job"))
         elif cfg.faults:
             yield Step(f"fault: {tag} Job wait times out", go(s, "f_job"), ENV)
     elif pc == "f_job":
-        if run.applied and _unfinished(s.job) and _stops_own_job():
+        # Own: the Job of the uid this run's create returned (by name under the defect).
+        own = run.applied and s.job is not None and (s.job.owner == i or by_name)
+        if own and _unfinished(s.job) and _stops_own_job():
             assert s.job is not None
             yield Step(f"{tag}: unfinished Job delete accepted", go(s._replace(job=s.job._replace(marked=True)),
-                                                                     "f_read"))
+                                                                     "f_read", attempt=1))
             if cfg.faults:
                 if "restore_after_failed_job_delete" in cfg.broken:
-                    yield Step(f"fault: {tag} Job delete request fails; restore anyway", go(s, "f_read"), ENV)
+                    yield Step(f"fault: {tag} Job delete request fails; restore anyway", go(s, "f_read", attempt=1),
+                               ENV)
                 else:
                     yield Step(f"fault: {tag} Job delete request fails; agent held", end(s, "job-undeletable"), ENV)
-        elif not run.applied and _unfinished(s.job) and _earlier_job_holds():
-            yield Step(f"{tag}: earlier Job unfinished; agent held; exit 1", end(s, "job-unfinished"))
+        elif not own and _unfinished(s.job) and _earlier_job_holds():
+            yield Step(f"{tag}: a job/generations this run did not create is unfinished; agent held; exit 1",
+                       end(s, "job-unfinished"))
         else:
-            yield Step(f"{tag}: no Job running", go(s, "f_read"))
+            yield Step(f"{tag}: no Job running", go(s, "f_read", attempt=1))
     elif pc == "f_read":
         if a.prior is None:
             yield Step(f"{tag}: no record; exit", end(s, "ok"))
@@ -389,14 +473,21 @@ def launcher_steps(cfg: Config, s: State, i: int) -> Iterator[Step[State]]:
         elif not _restorable(a):
             yield Step(f"{tag}: template is not the proven image; agent held; exit 1", end(s, "image-changed"))
         else:
-            yield Step(f"{tag}: restore {a.prior} decided", go(s, "f_patch", restore=a.prior))
+            yield Step(f"{tag}: restore {a.prior} decided", go(s, "f_patch", restore=a.prior, dirty=False))
     elif pc == "f_patch":
         assert run.restore is not None
-        agent = a._replace(replicas=run.restore, prior=None, proven=None)
-        yield Step(f"{tag}: agent restored to {run.restore}; record removed; exit",
-                   end(_write_agent(s, agent, i), "ok"))
+        if _restore_refused(cfg, run):
+            if run.attempt < AGENT_PATCH_ATTEMPTS:
+                yield Step(f"{tag}: restore patch refused; read again", go(s, "f_read", attempt=run.attempt + 1))
+            else:
+                yield Step(f"{tag}: restore patch refused on every attempt; agent held", end(s, "restore-failed"))
+        else:
+            agent = a._replace(replicas=run.restore, prior=None, proven=None)
+            yield Step(f"{tag}: agent restored to {run.restore}; record removed; exit",
+                       end(_write_agent(s, agent, i), "ok"))
         if cfg.faults:
-            yield Step(f"fault: {tag} restore patch refused; agent held", end(s, "restore-failed"), ENV)
+            yield Step(f"fault: {tag} restore patch refused on every attempt; agent held", end(s, "restore-failed"),
+                       ENV)
     # Signals: a trapped exit takes the restore path; inside it they are ignored.
     if cfg.signals and pc in BODY:
         yield Step(f"{tag}: INT/TERM/HUP", go(s, "f_job"), ENV)
@@ -445,8 +536,7 @@ def kube_steps(s: State) -> Iterator[Step[State]]:
     if a.replicas > 0 and a.pods != a.image:
         yield Step(f"kube: agent rolls out on {a.image}", s._replace(agent=a._replace(pods=a.image)))
     if s.job is not None and s.job.marked:
-        yield Step("kube: the deleted Job's pod stops; Job removed",
-                   s._replace(job=None, lock=None if s.lock == "J" else s.lock))
+        yield Step("kube: the deleted Job's pod stops; Job removed", _remove_job(s))
 
 
 def publisher_steps(cfg: Config, s: State) -> Iterator[Step[State]]:
@@ -495,9 +585,9 @@ def environment(cfg: Config, s: State) -> Iterator[Step[State]]:
     a = s.agent
     budget = s.env < cfg.env_budget
     if cfg.hand_scale and budget:
-        # "outside-job": also inside a launcher run, the recheck-to-apply window
-        # included; "outside-apply" (a probe's) leaves that window out.
-        inside = cfg.hand_scale == "outside-job" or cfg.hand_scale == "outside-apply" and not _at(s, "apply")
+        # "outside-job": also inside a launcher run, the recheck-to-create window
+        # included; "outside-create" leaves that window out.
+        inside = cfg.hand_scale == "outside-job" or cfg.hand_scale == "outside-create" and not _at(s, "create")
         free = not _unfinished(s.job) and (not _active(s) or inside)
         if free and (a.replicas != 1 or s.want != 1):
             yield Step("E: the agent is scaled to 1 by hand",
@@ -587,7 +677,7 @@ def _record_kept(s: State, st: Step[State]) -> bool:
 
 
 TRANSITIONS = {
-    # A launcher deletes only a finished Job or the one its own apply created.
+    # A launcher deletes only a finished Job or the one its own create created.
     "JobsDeletedOnlyByTheirRunOrFinished": _no_foreign_job_deleted,
     # A rerun never writes a new count over a record the agent is held by.
     "ResumeKeepsTheHeldRecord": _record_kept,
@@ -654,22 +744,22 @@ CONFIGS = {
     "template-edit": Config("template-edit", signals=False, template_edit=True,
                             witnesses=("image-changed-hold", "retired-and-restored")),
     # Known limits on main (docs/deploy.md#data-disposal-launcher), kept out
-    # of the flag configurations. A hand scale at any time no Job is
-    # unfinished: the restore patch is not conditional on the version its
-    # read saw.
+    # of the flag configurations. A hand scale and a template edit at any time
+    # no Job is unfinished: the restore and stop patches are conditional on the
+    # version their read saw; the recheck-to-create window is not closed.
     "restore-race": Config("restore-race", signals=False, hand_scale="outside-job", template_edit=True,
                            restore_window_edits=True,
-                           expected=(("SiteCountKept", ("the restore patch is not conditional on the "
-                                                        "resourceVersion of its read: a scale between them "
-                                                        "is overwritten")),
-                                     ("NoUnawareReaderWhileJobRuns", ("the same patch restores a template "
-                                                                      "edited after the image check, beside "
-                                                                      "a Job whose delete was accepted")),
-                                     ("ReadersStoppedWhileJobMayDelete", ("nothing ties the apply to the "
+                           expected=(("ReadersStoppedWhileJobMayDelete", ("nothing binds the create to the "
                                                                           "held-at-0 recheck's read: a scale "
-                                                                          "between them runs the Job beside "
-                                                                          "readers"))),
+                                                                          "between them is detected by the read "
+                                                                          "after the create, which ends the run "
+                                                                          "and deletes the Job, but the Job "
+                                                                          "exists beside readers until then")),),
                            witnesses=("stale-record", "retired-and-restored")),
+    # The restore race without the recheck-to-create window: a hand scale
+    # inside a launcher run, the restore's read-to-patch window included.
+    "restore-window": Config("restore-window", signals=False, hand_scale="outside-create",
+                             witnesses=("stale-record", "retired-and-restored")),
     # deploy.sh of another release at any time, also during the Job.
     "deploy-during-job": Config("deploy-during-job", signals=False, foreign_deploy=True,
                                 skip=frozenset({"DisposalFinishes"}),
@@ -681,17 +771,19 @@ CONFIGS = {
                                 witnesses=("foreign-agent",)),
     # A second operator runs the same command while the first one runs.
     "two-launchers": Config("two-launchers", launchers=2, signals=False, faults=False, job_crashes=False,
-                            expected=(("ReadersStoppedWhileJobMayDelete", ("a second run's exit restores the "
-                                                                          "agent the first run holds, after "
-                                                                          "that run's recheck passed: its "
-                                                                          "Job runs beside readers")),
-                                      ("JobsDeletedOnlyByTheirRunOrFinished", ("a run deletes another run's "
-                                                                              "unfinished Job: JOB_APPLIED is "
-                                                                              "set before a refused apply, the "
-                                                                              "exit deletes by name, and the "
-                                                                              "preflight check and delete are "
-                                                                              "two calls"))),
+                            expected=(("ReadersStoppedWhileJobMayDelete", ("two overlapping runs: one run's "
+                                                                          "exit restore, decided on a read "
+                                                                          "after the other run's stop, lands "
+                                                                          "after that run's held-at-0 recheck: "
+                                                                          "its Job runs beside readers (the "
+                                                                          "docs say to run one disposal at a "
+                                                                          "time)")),),
                             witnesses=("second-launcher", "retired-and-restored")),
+    # The same without the reader property two overlapping runs break
+    # (pinned in two-launchers): which Job a run deletes.
+    "two-launchers-jobs": Config("two-launchers-jobs", launchers=2, signals=False, faults=False,
+                                 job_crashes=False, skip=frozenset({"ReadersStoppedWhileJobMayDelete"}),
+                                 witnesses=("second-launcher", "retired-and-restored")),
 }
 
 
@@ -730,6 +822,21 @@ BROKEN = {
         "found in review: when the delete request for the run's own unfinished Job failed, the exit path "
         "restored the agent while that Job could still delete",
         "a failed or unreadable delete request keeps the agent at 0 with its record"),
+    "restore_patch_unconditional": Broken(
+        "restore-window", "SiteCountKept",
+        "escaped to main, found by this model: the restore patch was not conditional on the version its "
+        "read saw, so a hand scale between the read and the patch was overwritten (and a template edited "
+        "there was restored beside a Job whose delete was accepted)",
+        "the restore patch carries the read's resourceVersion; a refused patch reads again and repeats "
+        "every check, within the attempt bound, and the record stays when it is not restored"),
+    "jobs_deleted_by_name": Broken(
+        "two-launchers-jobs", "JobsDeletedOnlyByTheirRunOrFinished",
+        "escaped to main, found by this model and its review: a run deleted another run's unfinished Job: "
+        "the run's Job flag was set before an apply another Job refused, the exit deleted by name, and the "
+        "preflight check and delete were two calls, so the delete removed whatever Job existed by then",
+        "the Job is created, never applied, and its uid comes from the create's output; the exit and the "
+        "preflight delete only by a delete conditional on a uid (this run's, the one judged finished); "
+        "another unfinished Job holds the agent"),
 }
 
 
