@@ -2,8 +2,8 @@
 
 Hardware-independent metrics decide quality and budgets; hardware-dependent ones
 hold for the measured host only. Row signals and summaries are numbers or identifiers;
-answer text appears only in `StreamOutcome` (`final`, `content`) and the optional
-`frames` list, for the caller.
+the stream readers hand answer and upstream text back to the caller only (`StreamOutcome`,
+the optional `frames` list).
 """
 
 from __future__ import annotations
