@@ -362,7 +362,9 @@ main() {
                 "$WORK/patches.before" | sort -u > "$WORK/listed.txt"
             changed_paths "$c" > "$WORK/old.txt"
             changed_paths "$new" > "$WORK/new.txt"
-            comm -23 "$WORK/old.txt" "$WORK/new.txt" | comm -12 "$WORK/listed.txt" - > "$WORK/gone.txt"
+            awk 'FILENAME == ARGV[1] { listed[$0] = 1; next }
+                 FILENAME == ARGV[2] { now[$0] = 1; next }
+                 ($0 in listed) && !($0 in now)' "$WORK/listed.txt" "$WORK/new.txt" "$WORK/old.txt" > "$WORK/gone.txt"
             while IFS= read -r p; do
                 printf '%s %s\n' "$c" "$p" >> "$WORK/absorbed.txt"
                 printf '%s\n' "$i $c: upstream release $SHA made its change to $p; the ledger no longer lists that path" \

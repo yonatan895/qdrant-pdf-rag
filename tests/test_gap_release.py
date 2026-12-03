@@ -1603,6 +1603,23 @@ def test_ledger_proof_accepts_patches_merged_from_one_base_and_a_site_layer_only
     assert release.verify_ledger_proof(repo, base, target) == ["a.txt"]
 
 
+def test_ledger_proof_refuses_a_patch_that_needs_an_unledgered_change_until_main_ledgers_it(tmp_path: Path):
+    repo, base = _ledger_repo(tmp_path)
+    first = _edit_line(repo, "a.txt", 5, "unledgered 5", "Unledgered")
+    patch = _edit_line(repo, "a.txt", 5, "gap 5", "Gap patch\n\nGap-Patch: GL#12")
+    target = _ledger(repo, f"## GL#12 {patch}\n- path: a.txt\n".encode())
+
+    with pytest.raises(release.ReleaseStop) as refused:
+        release.verify_ledger_proof(repo, base, target)
+
+    assert str(refused.value) == (f"STOP: gap patch {patch} does not apply to gap_base plus the ledgered patches "
+                                  "before it — an unledgered change on main touches its paths: a.txt")
+    (repo / "gap/patches.md").write_text(f"# Gap patches\n## GL#11 {first}\n- path: a.txt\n"
+                                         f"## GL#12 {patch}\n- path: a.txt\n", encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "Ledger GL#11")
+    assert release.verify_ledger_proof(repo, base, _git(repo, "rev-parse", "HEAD").stdout.strip()) == ["a.txt"]
+
+
 def test_ledger_proof_reads_the_ledger_as_bytes(tmp_path: Path):
     """Free text that is not UTF-8 is free text, never a traceback."""
     repo, base = _ledger_repo(tmp_path)

@@ -1051,6 +1051,39 @@ def test_an_unledgered_change_on_a_reapplied_patch_path_stops_step_7_until_main_
     assert world.git(world.fork, "show", f"{tip}:README.md") == world.up_text("README.md")
 
 
+def test_a_patch_on_top_of_an_unledgered_change_stops_step_7_until_main_ledgers_it(world):
+    """A ledgered patch edits a line an unledgered commit changed first. The
+    path lists match and the set-aside, merge and re-apply succeed; replayed
+    on the release the patch does not apply, and both readers refuse it. Once
+    main ledgers the earlier change as its own patch, in application order,
+    the import is READY."""
+    world.create_fork(world.r1)
+    first = world.stray({"src/app.py": with_line(world.read("src/app.py"), 5, "unledgered 5")})
+    p91 = world.patch(91, {"src/app.py": with_line(world.read("src/app.py"), 5, "gap 91")}, "GL#91\n\nGap-Patch: GL#91\n")
+    with pytest.raises(release.ReleaseStop) as refused:
+        release.verify_ledger_proof(world.fork, world.r1, "origin/main")
+    assert str(refused.value) == (f"STOP: gap patch {p91} does not apply to gap_base plus the ledgered patches before "
+                                  "it — an unledgered change on main touches its paths: src/app.py")
+    r2 = world.release({"README.md": world.up_text("README.md") + "more\n"}, "Release 2")
+
+    stopped = world.run(r2)
+
+    [row] = reapplied(world, r2)
+    assert_one_stop(stopped, f"STOP: gap patch {row.split()[3]} does not apply to the release plus the ledgered gap "
+                             "patches before it (output above), so an unledgered change on main touches its paths: "
+                             "src/app.py; ledger the change or revert it on main through an MR, then rerun")
+
+    world.git(world.fork, "switch", "-q", "main")
+    world.commit(world.fork, {"gap/patches.md": TITLE + f"## GL#90 {first}\n- path: src/app.py\n"
+                                                        f"## GL#91 {p91}\n- path: src/app.py\n"}, "Ledger GL#90")
+    world.git(world.fork, "push", "-q", "origin", "main")
+    assert release.verify_ledger_proof(world.fork, world.r1, "origin/main") == ["src/app.py"]
+    tip = assert_ready(world, world.run(r2), r2)
+    assert [row.split()[:3] for row in reapplied(world, r2)] == [["reapplied", "GL#90", first],
+                                                                 ["reapplied", "GL#91", p91]]
+    assert world.git(world.fork, "show", f"{tip}:src/app.py") == with_line(world.up_text("src/app.py"), 5, "gap 91")
+
+
 def test_a_patch_upstream_absorbed_on_one_of_its_paths_converges_and_main_keeps_its_proof(world):
     """A release makes the same change as a two-path patch on one path. The
     re-applied copy changes only the other path, so its ledger section lists
