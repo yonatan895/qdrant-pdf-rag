@@ -1,4 +1,4 @@
-"""Current controller/replica imageID checks for release workloads (#272)."""
+"""Current controller/replica imageID checks for release workloads."""
 
 import copy
 import importlib.util
@@ -198,8 +198,7 @@ def test_service_container_cannot_be_replaced_by_same_named_init_container():
 
 
 def test_openwebui_proxy_role_is_bound_to_its_own_container_of_the_same_deployment():
-    """ADR-0007 E1: the nginx sidecar is verified as container `proxy` of
-    rag-openwebui, by its own digest, independently of the Open WebUI container."""
+    """ADR-0007 E1: the nginx sidecar is verified by its own digest, independently of Open WebUI."""
     document = rollout("Deployment", name="rag-openwebui", container="openwebui")
     proxy_repo = "reg.internal/nginxinc/nginx-unprivileged"
     proxy = {"name": "proxy", "image": f"{proxy_repo}:1.30.6-alpine"}
@@ -227,24 +226,16 @@ def test_oauth_proxy_requires_its_own_container_status():
     assert mod.check(document, expected, "ns", "qdrant") == []
 
 
-
-
 @pytest.mark.parametrize(("role", "kind", "name", "container", "other_role"), [
     ("openobserve", "Deployment", "openobserve", "openobserve", None),
     ("openwebui", "Deployment", "rag-openwebui", "openwebui", None),
-    # #804: the feedback pod runs the agent image but is a different workload;
-    # the Deployment-shaped agent role must not find the StatefulSet.
+    # These three run the agent image as their own workloads; the agent role must not find them.
     ("feedback", "StatefulSet", "rag-feedback", "feedback", "agent"),
-    # #1077: the Splunk gateway runs the agent image too, as its own Deployment
-    # (the chart's container name "gateway").
     ("splunk_gateway", "Deployment", "rag-splunk-gateway", "gateway", "agent"),
-    # #1294: the z/OS FTP bridge runs the agent image too (container "bridge").
     ("zos_bridge", "Deployment", "rag-mcp-ftp", "bridge", "agent"),
 ], ids=["openobserve", "openwebui", "feedback", "splunk_gateway", "zos_bridge"])
 def test_role_is_bound_to_its_own_workload_and_container(role, kind, name, container, other_role):
-    """ADR-0006/0007/0008: each role is verified through the workload kind, name
-    and container the chart declares, by its own digest; a same-image container
-    under another name, or a workload of another name, never satisfies it."""
+    """ADR-0006/0007/0008: a same-image container or workload under another name never satisfies a role."""
     document = rollout(kind, name=name, container=container)
     assert check(document, role=role) == []
     assert check(document, role=role, digest=OTHER) == [

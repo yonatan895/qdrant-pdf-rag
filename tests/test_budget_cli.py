@@ -1,9 +1,8 @@
-"""Budget resolve CLI (serving-budget track, PR-B).
+"""Budget resolve CLI, run as a subprocess.
 
-Subprocess tests against the real CLI: stdout must be exactly the KEY='v'
-assignment set (anything else breaks the script's eval), failures exit
-nonzero with diagnostics on stderr and NOTHING eval-able on stdout.
-sys.executable is the gate python (project venv), so no env/network/GPU.
+stdout must be exactly the KEY='v' assignment set (anything else breaks the
+launcher's eval); failures exit nonzero with diagnostics on stderr and nothing
+eval-able on stdout.
 """
 
 import os
@@ -40,11 +39,7 @@ def _assignments(proc: subprocess.CompletedProcess[str]) -> dict[str, str]:
     return parsed
 
 
-
-
 def test_cli_matches_library_for_every_profile_server():
-    """Drift-guard twin: the CLI must emit exactly what resolve() computes,
-    for every declared server — still true when the table changes."""
     for profile in PROFILES.values():
         for spec in profile.servers:
             parsed = _assignments(_run("resolve", "--profile", profile.name, "--role", spec.role))
@@ -77,12 +72,9 @@ def test_unknown_role_fails_closed():
     assert proc.stdout.strip() == ""
 
 
-
 def test_check_pack_refuses_unfitting_pack_that_single_resolve_emits():
-    """The reported hole, pinned: at --total-vram-mib 5000 the embed server
-    alone fits (free 4744 >= 2650) but the full LOCAL pack does not (reasoning
-    goes eager at 3584, leaving 1160 < 2650). Without --check-pack the CLI
-    emits flags happily; with it, the deficit refuses before any launch."""
+    """At 5000 MiB the embed server alone fits (free 4744 >= 2650) but the
+    LOCAL pack does not (reasoning goes eager at 3584, leaving 1160 < 2650)."""
     single = _run(
         "resolve",
         "--profile",
@@ -128,7 +120,6 @@ def test_deficit_host_override_fails_closed_with_remedies():
 
 
 def test_check_pack_on_a_fitting_pack_emits_the_same_flags_as_single_resolve():
-    """Preflight on a fitting pack must not change what the launcher evals."""
     plain = _assignments(_run("resolve", "--profile", "LOCAL_RT_8GB", "--role", "embed"))
     checked = _assignments(
         _run("resolve", "--profile", "LOCAL_RT_8GB", "--role", "embed", "--check-pack")

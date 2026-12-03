@@ -1,10 +1,7 @@
-"""Unit tests for scripts/capture_pool.py pure record helpers (hermetic).
+"""Hermetic tests for scripts/capture_pool.py, with the shared Qdrant/embedder fakes.
 
-Live ``capture_query`` runs against real Qdrant/vLLM (RC/gap only), but its
-leg plumbing is exercised here with the shared fakes — no network, no GPU.
-The capture→replay seam is pinned structurally: rows emitted by
-``record_to_rows`` carry the exact shapes ``replay_pool`` requires
-(ranked id lists, chunk table, optional finite CE).
+Rows emitted by ``record_to_rows`` must carry the exact shapes ``replay_pool``
+requires (ranked id lists, chunk table, optional finite CE).
 """
 
 import json
@@ -27,7 +24,6 @@ from tests.helpers_eval_local import point as _spoint
 
 
 def _cpoint(pid, doc, page, ctype):
-    """Shared point with a per-chunk payload (recorded-schema shapes)."""
     return _spoint(pid, doc, page_label=page, chunk_type=ctype, page_start=5)
 
 
@@ -57,9 +53,9 @@ def test_legs_to_record_shape():
 @pytest.mark.parametrize(("query", "legs", "ce", "exc"), [
     ("q", "legs", {"p1": float("nan")}, (ValueError, TypeError)),  # CE must be finite
     ("q", "legs", {"p1": "high"}, (ValueError, TypeError)),
-    ("q", [], {}, ValueError),  # no legs at all
-    ("q", [{"dense": "nope", "sparse": []}], {}, TypeError),  # a leg must be a list
-    ("", "legs", {}, ValueError),  # an empty query cannot be recorded
+    ("q", [], {}, ValueError),
+    ("q", [{"dense": "nope", "sparse": []}], {}, TypeError),
+    ("", "legs", {}, ValueError),
 ])
 def test_legs_to_record_rejects_invalid_input(query, legs, ce, exc):
     with pytest.raises(exc):
@@ -442,9 +438,9 @@ def test_capture_explicit_cli_and_empty_inputs(capture_workspace):
 
 
 def test_capture_retry_records_the_pool_search_prefetches():
-    """An empty exact code lookup retries under the filter that keeps scope
-    and still excludes a known-wrong sibling code. The capture runs search's
-    own prefetch, so it records that pool, never an unfiltered one."""
+    """An empty exact code lookup retries under a scope-keeping filter that
+    still excludes a known-wrong sibling; capture records that pool, never an
+    unfiltered one."""
     from types import SimpleNamespace
 
     from qdrant_client.local.payload_filters import check_filter
@@ -478,12 +474,9 @@ def test_capture_retry_records_the_pool_search_prefetches():
 
 
 def test_current_behaviour_capture_truncates_previous_pool_on_open(in_process_capture, tmp_path, monkeypatch):
-    """A capture opens its output in "w" mode before running any query, so the previous pool is already destroyed when the new run ends early (tracker #1211).
-
-    Current behaviour for tracker #1211: the truncation happens on open, so an
-    exception on the first query leaves the pool file without the earlier
-    capture even though no new record for it was ever written.
-    """
+    """Pins current behaviour: the output is opened in "w" mode before any
+    query runs, so a run that fails on its first query has already destroyed
+    the previous pool."""
     from scripts import capture_pool
 
     _, golden = in_process_capture
@@ -508,8 +501,7 @@ def test_current_behaviour_capture_truncates_previous_pool_on_open(in_process_ca
 
     monkeypatch.setattr(capture_pool, "capture_query", fail_first_query)
 
-    # main() catches the per-query error, writes an error row, and returns 1:
-    # the run ends early exactly like a capture host that dies on query one.
+    # main() catches the per-query error, writes an error row, and returns 1.
     assert main(["--golden", str(golden), "--out", str(out)]) == 1
 
     assert len(pool_during_first_query) == 1
@@ -529,7 +521,6 @@ def test_current_behaviour_capture_truncates_previous_pool_on_open(in_process_ca
     }, "the aborted run still replaces the pool with its own rows"
 
 
-# ---------------------------------------------- generated sets (#1317)
 def _generated_golden(path):
     """A promoted (reviewed) generated row: readable as gold, question derived from manual text."""
     path.write_text(json.dumps({
@@ -543,9 +534,8 @@ def _generated_golden(path):
 
 def test_capture_of_a_generated_set_refuses_a_pool_path_inside_a_git_work_tree(
         in_process_capture, monkeypatch, capsys):
-    """Pools hold every query's text. For a set with generated rows the pool
-    is a private file by construction, like the set's reports: refused inside
-    a work tree before any client starts, and never an overwrite."""
+    """Pools hold every query's text, so a generated set's pool is private:
+    refused inside a work tree before any client starts, and never an overwrite."""
     import qdrant_client
 
     from mainframe_rag.eval.datasets import GENERATED_REPORT_OUTPUT_REFUSAL
@@ -562,7 +552,7 @@ def test_capture_of_a_generated_set_refuses_a_pool_path_inside_a_git_work_tree(
     existing.write_text("earlier\n", encoding="utf-8")
     assert main(["--golden", str(golden), "--out", str(existing)]) == 2
     # A generated row past --max-queries still makes the set generated; an
-    # unreadable line there is not parsed for its query, as before.
+    # unreadable line there is not parsed for its query.
     mixed = root / "mixed.jsonl"
     mixed.write_text(
         json.dumps({"query": "hand-written question"}) + "\n" + golden.read_text(encoding="utf-8")
