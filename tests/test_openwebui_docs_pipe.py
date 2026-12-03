@@ -1233,7 +1233,7 @@ def test_open_webui_pin_and_install_header():
     assert fields["title"] == "Rosetta"
     assert "requirements" not in fields
     imports = set(re.findall(r"^(?:from|import) (\w+)", source, flags=re.MULTILINE))
-    # `os` reads only the chart's switches and the read secret; `hashlib` and `hmac` compute
+    # `os` reads only the chart's switches, the audit key and the read secret; `hashlib` and `hmac` compute
     # the z/OS audit tag.
     assert imports <= {"__future__", "collections", "hashlib", "hmac", "json", "os", "re",
                        "typing", "httpx", "pydantic"}
@@ -1720,7 +1720,8 @@ def test_an_image_with_images_off_is_a_fixed_notice(monkeypatch, value, last, st
                                  "https://example.invalid/x.png",
                                  "data:text/plain;base64,QQ==", "DATA:image/png;base64,QQ==", None])
 def test_an_image_that_is_not_a_data_image_url_is_a_fixed_notice(images_on, url):
-    """A saved chat's file reference cannot be read: a fixed notice, never lost with a status."""
+    """A saved chat's file reference, or any other non-data-image URL, cannot be read: a fixed notice,
+    never lost with a status."""
     fake = FakeAgent()
     content, events = run_pipe(fake, messages=[
         *_EARLIER, _image_turn(_image(PNG_URL), _image(url))])

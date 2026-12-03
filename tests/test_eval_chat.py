@@ -162,7 +162,7 @@ def test_evaluate_sessions_preserves_both_arms_and_condensation_accounting(monke
 
 @pytest.mark.parametrize("query_class", [*sorted(FOLLOW_UPS), "default", *RESTATE_FOLLOW_UPS])
 def test_follow_ups_name_no_identifier(query_class):
-    """condense_query skips the rewrite for a turn naming an identifier: it measures nothing."""
+    """condense_query skips the rewrite for a turn naming an identifier, so such a follow-up would measure nothing."""
     from mainframe_rag.agent.answer import _ABEND_RE  # the predicate condense_query applies
     from mainframe_rag.retrieve.filters import parse_query
 

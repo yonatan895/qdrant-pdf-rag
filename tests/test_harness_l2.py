@@ -763,7 +763,8 @@ def test_l2_grounds_a_cited_neighbour_that_expansion_added(monkeypatch):
         id="prefix-names-another-slot"),
 ])
 def test_l2_still_fails_a_citation_expansion_did_not_add(monkeypatch, hits, supplied):
-    """Outside the pool, anything but a recorded same-document neighbour fails without a judge call."""
+    """Outside the pool, anything but a recorded same-document neighbour of a retrieved hit fails
+    without a judge call."""
     pool = [_hit(_PARENT_CITE, "SA23-1380-70", "STEP1.")]
     citations = [f"[1] {_PARENT_CITE}", f"[2] {_NEIGHBOUR_CITE}"]
     row, metrics, prompts, requests = _run_l2_stub(
@@ -1039,7 +1040,7 @@ def test_expansion_citation_excerpts_follow_the_prompt_slot():
 
 def test_a_line_shared_with_an_unpooled_retrieved_hit_grounds_nothing():
     """Grounded only when every hit and excerpt under the line is an added neighbour or pooled;
-    the pool holding that hit restores it."""
+    pooling the retrieved hit restores it."""
     from mainframe_rag.eval.judging import expansion_citation_excerpts
 
     pool = [_response_hit("c1", _PARENT_CITE, "SA23-1380-70", "STEP1.")]

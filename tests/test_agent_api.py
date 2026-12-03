@@ -653,8 +653,7 @@ def test_livez_makes_no_upstream_call_but_healthz_does(client, monkeypatch):
 
 
 def test_healthz_representation_drift_degrades(client, monkeypatch):
-    """Runs against a SYNC Qdrant double to pin the isawaitable shim: production
-    passes the async client, test doubles ride either shape."""
+    """A drifted stored embed revision degrades /healthz to a 503 (async Qdrant double)."""
     from types import SimpleNamespace
 
     from mainframe_rag.ingest.completion import completion_collection_name
@@ -3363,7 +3362,7 @@ def test_answer_accepted_json_and_sse_agree(client, monkeypatch):
     (_script("Reissue the command after initialization completes.",
              "//STEP1 EXEC PGM=IEFBR14"),
      "unverified_draft", [], False, "//STEP1 EXEC PGM=IEFBR14"),
-    # A refusal that still ships a script keeps and flags it: a draft cannot certify.
+    # A refusal carries no citations; one that still ships a script keeps and flags it.
     (_REFUSAL, "insufficient_evidence", [], False, None),
     (_script(_REFUSAL, "// example only\nIOSCMDS LIST"),
      "insufficient_evidence", [], False, "// example only\nIOSCMDS LIST"),
@@ -3431,7 +3430,7 @@ _MATRIX = [
     ("Retry.", [_C], False, "length", False, False, "generation_incomplete"),
     ("Retry.", [], False, "stop", False, False, "unverified_draft"),
     ("Retry.", [_C], True, "stop", False, False, "unverified_draft"),
-    # Unfinished generation outranks citation outcome: cites present but cut.
+    # Unfinished generation outranks citation outcome: uncited and cut is incomplete, not a draft.
     ("Retry.", [], False, "length", False, False, "generation_incomplete"),
     # Only a real "stop" finish can reach accepted.
     ("Retry.", [_C], False, "content_filter", False, False, "generation_incomplete"),
@@ -3442,7 +3441,7 @@ _MATRIX = [
 
 @pytest.mark.parametrize("answer,citations,inferred,finish,abstained,empty_hits,state", _MATRIX)
 def test_verification_state_for_matrix(answer, citations, inferred, finish, abstained, empty_hits, state):
-    """Order matters: refusal/empty first, unfinished generation second, citation outcome last."""
+    """Order matters: empty hits, unfinished generation, refusal, then body and citations."""
     assert verification_state_for(
         answer=answer,
         citations=citations,
@@ -3842,7 +3841,7 @@ def test_is_abstention_whole_response_controls():
 
 def test_structured_decline_leads_and_partial_answers_keep_the_whole_response_rule():
     """Only rule 4's decline prefix leading the response, with a subject that names
-    something, is an abstention; anywhere else the whole-response rule decides."""
+    something, is a structured decline; anywhere else the whole-response rule decides."""
     from mainframe_rag.agent.answer import SYSTEM_PROMPT, is_structured_decline
 
     assert SYSTEM_PROMPT.count(DECLINE_PREFIX) == 1, "rule 4 anchors the exact prefix"

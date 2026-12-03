@@ -2,7 +2,8 @@
 """Run the simulation tier as N concurrent pytest processes (CI wall time).
 
 Each shard gets its own Qdrant container. Fail-closed: every collected id must be executed in the
-merged JUnit, and any shard failure or skip fails. With QDRANT_SIM_URL (one shared server) it runs unsharded.
+merged JUnit, and any non-zero shard exit fails (skips are refused by the CI step that greps the output).
+With QDRANT_SIM_URL (one shared server) it runs unsharded.
 Usage: sim_parallel.py --shards N --junit OUT.xml -- python -m pytest -m integration ...
 """
 from __future__ import annotations
