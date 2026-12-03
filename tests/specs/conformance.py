@@ -1,4 +1,4 @@
-"""Trace conformance of the real publication code against the model (#1211 phase 2).
+"""Trace conformance of the real publication code against the model.
 
 A test-side recorder wraps the storage client's mutating calls and the
 product's file writes (sidecar, audit line). After each event it reads the
