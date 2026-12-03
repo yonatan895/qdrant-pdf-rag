@@ -37,7 +37,7 @@ owns required verification.
 
 Parallelize large tasks across subagents: [parallel work](docs/agent-workflow.md#parallel-work).
 
-Start from value: link the active tracker, #1118, or a
+Start from value: link the open `tracker`-labelled issue or a
 robustness item a task moves, with baseline and expected direction, or link an
 escaped defect or maintainer request. Process changes (agent instructions,
 CI/verifier/acceptance, workflow docs) need the same link and stay word-neutral
@@ -138,4 +138,4 @@ state, for how long is it valid, and what forbids the counterexample? A
 documented exception that weakens a promised guarantee needs an explicit design
 decision, not a reassuring comment. A finding blocks only when it is in scope
 and changes a user-visible outcome, data integrity or a security boundary;
-record other findings in the parking-lot issue (#588).
+record other findings in the `[Parking lot]` issue.
