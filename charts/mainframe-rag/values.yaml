@@ -104,6 +104,10 @@ models:
     model: ibm-granite/granite-embedding-278m-multilingual
     revision: dryrun-rev-1
     dimension: 768
+    # Embed-input bound (#1413), 1000..1000000; absent keeps the Settings
+    # default 0 (unbounded). One value for the agent and the ingest Job: a
+    # longer dense input is refused before the call, never truncated.
+    # maxInputChars: 48000  # an example, not a default
   reasoning:
     # Explicit opt-in for pronoun-only follow-ups; application default stays off.
     condenseEnabled: false
@@ -554,6 +558,11 @@ ingest:
   # and inputs; one longer input is sent alone, never truncated.
   # embedRequestMaxChars: 48000
   # embedRequestMaxInputs: 16
+  # Ingest timeouts (#1413), seconds; absent keeps the Settings defaults
+  # (shown). embedTimeoutSeconds (10..600, decimals allowed) is the ingest
+  # embed read timeout only; qdrantIngestTimeoutSeconds is 30..600.
+  # embedTimeoutSeconds: 60
+  # qdrantIngestTimeoutSeconds: 120
   # Collection distribution policy (issue #360). Rendered as bare ints into
   # the Job; the complete-tuple W<=RF validation stays owned by
   # validate_collection_policy in shell (D6).

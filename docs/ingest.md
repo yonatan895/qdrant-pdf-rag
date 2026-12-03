@@ -538,7 +538,8 @@ encode documents; retrieval encodes queries only with `dense_query` and
   buckets mod 2³¹ (Qdrant applies IDF). `dense_query` is identical to
   `dense` — no prefix — and `sparse_query` to `sparse`. The hash dim is
   fixed at 256 so CI never depends on a vLLM dim.
-- vLLM leg: lazy endpoint validation; 60s client timeout with connect
+- vLLM leg: lazy endpoint validation; 60s client timeout (operator key
+  `EMBED_TIMEOUT_S`, 10..600, ingest Job only, #1413) with connect
   retries only (no POST retry); `POST {base}/embeddings` with `{model,
   input}`, results resorted by `index`.
 - **Request bound** (issue #1406): `VllmEmbedder.dense` packs its inputs,
@@ -565,7 +566,9 @@ encode documents; retrieval encodes queries only with `dense_query` and
   context-LLM or embed call (allowing `context_max_chars` for a contextual
   prefix), so the refusal is the explicit per-document error of §9, never a
   partial or falsely complete ingest. Not an extraction rule; outside
-  `rules_version` and the manifest.
+  `rules_version` and the manifest. The operator key `EMBED_MAX_INPUT_CHARS`
+  (1000..1000000, #1413) renders the same value into the ingest Job and the
+  agent; unset keeps 0.
 - The sparse BM25 model is a process-wide single (one-entry cache) loaded
   from `BM25_MODEL` (`Qdrant/bm25`); `BM25_CACHE_DIR` overrides the weight
   location (images set it to the baked `/opt/bm25`, unset = library

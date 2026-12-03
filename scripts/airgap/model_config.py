@@ -35,6 +35,19 @@ REASONING_INTEGER_FIELDS = {
 INGEST_INTEGER_FIELDS = {
     "EMBED_REQUEST_MAX_CHARS": ("embedRequestMaxChars", 1000, 1000000),
     "EMBED_REQUEST_MAX_INPUTS": ("embedRequestMaxInputs", 1, 256),
+    # Operator bounds inside the unbounded Settings field (#1413); default 120.
+    "QDRANT_INGEST_TIMEOUT_S": ("qdrantIngestTimeoutSeconds", 30, 600),
+}
+# Decimal seconds for the ingest Job (#1413): operator bounds inside the
+# unbounded Settings float (default 60); the agent's embed timeout is not keyed.
+INGEST_SECONDS_FIELDS = {
+    "EMBED_TIMEOUT_S": ("embedTimeoutSeconds", 10, 600),
+}
+# Embedding-model input bound (#1413): operator bounds inside the Settings
+# 0..1000000 (unset keeps 0 = unbounded). It decides refusal, so one value
+# renders into every pod that reads it (agent + ingest).
+EMBEDDING_INTEGER_FIELDS = {
+    "EMBED_MAX_INPUT_CHARS": ("maxInputChars", 1000, 1000000),
 }
 REASONING_EFFORT_FIELDS = {
     "LLM_REASONING_EFFORT_SIMPLE": "reasoningEffortSimple",
@@ -109,6 +122,8 @@ MODEL_CONFIG_KEYS = (
     *REASONING_ENV_KEYS,
     *REQUEST_ENV_KEYS,
     *INGEST_INTEGER_FIELDS,
+    *INGEST_SECONDS_FIELDS,
+    *EMBEDDING_INTEGER_FIELDS,
 )
 
 # Operator booleans that fail closed on any non-boolean spelling. One parser
@@ -976,8 +991,23 @@ def _bounded_integers(
 
 
 def ingest_overrides(values: Mapping[str, str]) -> dict[str, object]:
-    """Explicit ingest Job selections (#1406); unset keeps the Settings defaults."""
-    return _bounded_integers(values, INGEST_INTEGER_FIELDS)
+    """Explicit ingest Job selections (#1406, #1413); unset keeps the Settings
+    defaults. Seconds take up to three decimals; diagnostics never echo input."""
+    result = _bounded_integers(values, INGEST_INTEGER_FIELDS)
+    for name, (field, minimum, maximum) in INGEST_SECONDS_FIELDS.items():
+        raw = values.get(name, "")
+        if raw == "":
+            continue
+        if not re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]{1,3})?", raw) or not minimum <= float(raw) <= maximum:
+            raise ValueError(f"{name} must be a number from {minimum} to {maximum}")
+        result[field] = float(raw) if "." in raw else int(raw)
+    return result
+
+
+def embedding_overrides(values: Mapping[str, str]) -> dict[str, object]:
+    """Explicit models.embedding selections (#1413), read by the agent and the
+    ingest Job alike; unset keeps the Settings default (0 = unbounded)."""
+    return _bounded_integers(values, EMBEDDING_INTEGER_FIELDS)
 
 
 def reasoning_overrides(values: Mapping[str, str]) -> dict[str, object]:
@@ -1156,6 +1186,7 @@ def validate_model_config(values: Mapping[str, str]) -> None:
     reasoning_overrides(values)
     request_overrides(values)
     ingest_overrides(values)
+    embedding_overrides(values)
     for name in MODEL_CONFIG_KEYS:
         if name.endswith("BASE_URL"):
             value = values.get(name, "")

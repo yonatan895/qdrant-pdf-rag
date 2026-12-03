@@ -22,11 +22,19 @@ from pathlib import Path
 from typing import Literal
 
 try:
+    from scripts.airgap import model_config as _model_config
     from scripts.airgap.model_config import RETIRED_KEYS
 except ModuleNotFoundError:
     # Run as a file (`python3 -I`): search sibling after stdlib.
     sys.path.append(str(Path(__file__).resolve().parent))
+    import model_config as _model_config  # type: ignore[no-redef]
     from model_config import RETIRED_KEYS  # type: ignore[no-redef]
+
+# The preflight bounds tables (model_config) that must carry the registry range.
+PREFLIGHT_BOUNDS_TABLES = (
+    "REASONING_INTEGER_FIELDS", "REQUEST_INTEGER_FIELDS", "INGEST_INTEGER_FIELDS",
+    "INGEST_SECONDS_FIELDS", "EMBEDDING_INTEGER_FIELDS",
+)
 
 KeyType = Literal["bool", "int", "float", "enum", "str", "path", "secret-ref"]
 KEY_TYPES: tuple[KeyType, ...] = ("bool", "int", "float", "enum", "str", "path", "secret-ref")
@@ -332,6 +340,12 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "EMBED_MODEL_REVISION", _SEC_INFERENCE, "str", None,
         "Non-blank immutable embedding model/config revision attesting deployed weights.",
         "#362", _EX_CHART, helm_path="models.embedding.revision", chart_env=("EMBED_MODEL_REVISION",), required=True,
+    ),
+    OperatorKey(
+        "EMBED_MAX_INPUT_CHARS", _SEC_INFERENCE, "int", 0,
+        "Largest dense embed input in characters, refused before the call by the agent and ingest (1000..1000000; unset = unbounded).",
+        "#1413", _EX_CHART, helm_path="models.embedding.maxInputChars",
+        chart_env=("EMBED_MAX_INPUT_CHARS",), min_value=1000, max_value=1000000,
     ),
     OperatorKey(
         "LLM_BASE_URL", _SEC_INFERENCE, "str", "",
@@ -992,6 +1006,18 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         chart_env=("EMBED_REQUEST_MAX_INPUTS",), min_value=1, max_value=256,
     ),
     OperatorKey(
+        "EMBED_TIMEOUT_S", _SEC_INGEST, "float", 60.0,
+        "Read timeout in seconds of each dense embed request during ingest (10..600; the agent's is not keyed).",
+        "#1413", _EX_CHART, helm_path="ingest.embedTimeoutSeconds",
+        chart_env=("EMBED_TIMEOUT_S",), min_value=10.0, max_value=600.0,
+    ),
+    OperatorKey(
+        "QDRANT_INGEST_TIMEOUT_S", _SEC_INGEST, "int", 120,
+        "Timeout in seconds of the ingest and generations Jobs' Qdrant client calls (30..600).",
+        "#1413", _EX_CHART, helm_path="ingest.qdrantIngestTimeoutSeconds",
+        chart_env=("QDRANT_INGEST_TIMEOUT_S",), min_value=30, max_value=600,
+    ),
+    OperatorKey(
         "INGEST_TIMEOUT", _SEC_INGEST, "int", 3600,
         "Seconds ingest.sh waits for job/ingest completion.",
         "#15", _EX_PRE, min_value=1,
@@ -1271,6 +1297,37 @@ def check_sync(root: Path) -> list[str]:
                 f"tests/fixtures/extension-surface.json: retired_env_keys mismatch "
                 f"(missing={sorted(want_ret - have_ret)}, extra={sorted(have_ret - want_ret)})"
             )
+
+    # 5. Bounds (#1413): the chart schema and the preflight tables carry the
+    # registry range of every bounded key, so a drifted minimum fails here.
+    schema_path = root / "charts" / "mainframe-rag" / "values.schema.json"
+    if schema_path.is_file():
+        schema = json.loads(schema_path.read_text(encoding="utf-8"))
+        for entry in OPERATOR_KEYS:
+            if entry.helm_path is None or (entry.min_value is None and entry.max_value is None):
+                continue
+            node: object = schema
+            for part in entry.helm_path.split("."):
+                node = node.get("properties", {}).get(part) if isinstance(node, dict) else None
+            if not isinstance(node, dict):
+                findings.append(f"values.schema.json: no schema for {entry.helm_path} ({entry.name})")
+            elif (node.get("minimum"), node.get("maximum")) != (entry.min_value, entry.max_value):
+                findings.append(
+                    f"values.schema.json: {entry.helm_path} range {(node.get('minimum'), node.get('maximum'))}"
+                    f" != registry {(entry.min_value, entry.max_value)} ({entry.name})"
+                )
+    for table in PREFLIGHT_BOUNDS_TABLES:
+        for name, (field, minimum, maximum) in getattr(_model_config, table).items():
+            key = OPERATOR_KEYS_BY_NAME.get(name)
+            if key is None:
+                findings.append(f"model_config.{table}: {name} is not a registry key")
+            elif (minimum, maximum) != (key.min_value, key.max_value) or not (
+                key.helm_path or ""
+            ).endswith("." + field) and key.helm_path != field:
+                findings.append(
+                    f"model_config.{table}: {name} ({field}, {minimum}..{maximum}) != registry"
+                    f" ({key.helm_path}, {key.min_value}..{key.max_value})"
+                )
 
     return findings
 

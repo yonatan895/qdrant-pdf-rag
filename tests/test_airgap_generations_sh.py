@@ -221,6 +221,23 @@ def test_the_generations_job_differs_from_the_ingest_job_only_where_intended(gen
     assert gen_job == ing_job
 
 
+@pytest.mark.parametrize("timeout", ["", "45"])
+def test_the_generations_job_takes_the_qdrant_ingest_timeout_only(gen_tree, timeout):
+    """#1413: the generations module builds its Qdrant client from
+    qdrant_ingest_timeout_s, so QDRANT_INGEST_TIMEOUT_S reaches the generations
+    Job exactly (unset: absent); it never embeds, so the ingest embed keys stay
+    out of its render even when set."""
+    embed_keys = (("EMBED_TIMEOUT_S", "45.5"), ("EMBED_REQUEST_MAX_CHARS", "32000"),
+                  ("EMBED_REQUEST_MAX_INPUTS", "8"))
+    extra = (("CORPUS_PVC", "my-manuals-pvc"), *embed_keys,
+             *((("QDRANT_INGEST_TIMEOUT_S", timeout),) if timeout else ()))
+    result = _run(gen_tree, "list", extra=extra)
+    assert result.returncode == 0, result.stderr
+    env = rendered_env(_rendered(gen_tree), "ingest")
+    assert env.get("QDRANT_INGEST_TIMEOUT_S") == (timeout or None)
+    assert not {name for name, _ in embed_keys} & set(env)
+
+
 def test_dryrun_dispose_passes_execute_reference_and_operator(gen_tree):
     result = _run(gen_tree, "dispose-snapshots", "--build-id", BUILD, "--keep", "2", "--allow-below-keep",
                   "--execute", "--recovery-ref", "CHG-1373")
