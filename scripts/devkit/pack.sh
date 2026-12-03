@@ -22,7 +22,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --reuse-image) REUSE_IMAGE="${2:-}"; [ -n "$REUSE_IMAGE" ] || die "--reuse-image needs the image/ directory of an earlier kit"; shift 2 ;;
         --license-rehearsal) LICENSE_GATE=rehearsal; shift ;;
-        -h|--help) sed -n '2,32p' "$0"; exit 0 ;;
+        -h|--help) awk 'NR > 1 { if (!/^#/) exit; print }' "$0"; exit 0 ;;
         *) die "unsupported argument (usage: sh scripts/devkit/pack.sh [--reuse-image DIR] [--license-rehearsal])" ;;
     esac
 done
