@@ -1,12 +1,9 @@
 #!/usr/bin/env python3
 """Verify current release workloads, including each replica's imageIDs.
 
-stdin: kubectl get deployments,statefulsets,replicasets,pods -o json.
-argv: NAMESPACE QDRANT_RELEASE ROLE=REPOSITORY@sha256:DIGEST ...
-Roles bind to workload/container names independently of observed image values.
-Controller UIDs, selectors and current revisions exclude diagnostic Jobs and
-old rollout Pods. Successful init containers on current Pods remain relevant.
-"""
+stdin: kubectl get deployments,statefulsets,replicasets,pods -o json; argv: NAMESPACE QDRANT_RELEASE
+ROLE=REPOSITORY@sha256:DIGEST ... Roles bind to workload/container names, never observed images;
+controller UIDs, selectors and revisions exclude Jobs and old rollout Pods, not init containers."""
 from __future__ import annotations
 
 import json

@@ -1,12 +1,9 @@
 #!/usr/bin/env python3
 """Refuse to take application resources from another Helm release.
 
-Input is kubectl get -f <rendered app> --ignore-not-found -o json, never
-Secrets. Successful --ignore-not-found reads can produce empty stdout when
-no objects exist; the caller must reject a failed kubectl command first.
-The deployer must serialize app operations in its owned namespace.
-Only the fixed first-party inventory can be adopted from the old renderer.
-"""
+Input: kubectl get -f <rendered app> --ignore-not-found -o json, never Secrets; empty stdout means
+no objects, so the caller must reject a failed kubectl first, and must serialize app operations in
+its namespace. Only the fixed first-party inventory can be adopted from the old renderer."""
 import json
 import re
 import sys
@@ -45,8 +42,7 @@ ALLOWED = {
     ('apps/v1', 'Deployment', 'otelcol'),
     ('v1', 'ConfigMap', 'otelcol-config'),
     ('networking.k8s.io/v1', 'NetworkPolicy', 'otelcol-egress'),
-    # Answer-feedback service (ADR-0005). None is a disabled-cleanup entry: the
-    # release prunes the workload, Service, policy and monitor, and the claim
+    # Answer-feedback service (ADR-0005). None is a disabled-cleanup entry; the claim
     # (helm.sh/resource-policy: keep) is never deleted by any deploy path.
     ('apps/v1', 'StatefulSet', 'rag-feedback'),
     ('v1', 'Service', 'rag-feedback'),
@@ -64,9 +60,8 @@ ALLOWED = {
     ('v1', 'PersistentVolumeClaim', 'rag-openwebui-data'),
     ('networking.k8s.io/v1', 'NetworkPolicy', 'rag-openwebui'),
     ('route.openshift.io/v1', 'Route', 'rag-openwebui'),
-    # Splunk gateway (ADR-0015), default off. None is a disabled-cleanup
-    # entry: SPLUNK_GATEWAY_ENABLED=false lets the release prune all four, and
-    # none holds data.
+    # Splunk gateway (ADR-0015), default off. None is a disabled-cleanup entry
+    # (none holds data): SPLUNK_GATEWAY_ENABLED=false lets the release prune them.
     ('apps/v1', 'Deployment', 'rag-splunk-gateway'),
     ('v1', 'Service', 'rag-splunk-gateway'),
     ('v1', 'ConfigMap', 'rag-splunk-gateway'),

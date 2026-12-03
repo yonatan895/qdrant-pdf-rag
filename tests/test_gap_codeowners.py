@@ -1,16 +1,8 @@
 """scripts/gap_codeowners.py: the gap fork's GitLab CODEOWNERS (ADR-0009 section 6).
 
-The protected list must equal the Verifier's list plus the gap gates the ADR
-names, written here independently. The group section must own every tracked
-path except gap/ using only GitLab 17.0 syntax (sections and plain path
-entries; no `!` exclusion, which needs 17.10+). Generated files are checked
-line by line, owners round-trip exactly, and every weakened or hand-edited
-file, missing file and shadowing CODEOWNERS fails the real hygiene step.
-
-Under the 17.0 enumeration a new top-level name (a root CODEOWNERS included)
-matches no entry, so the hygiene step is the guard against a shadowing file:
-it must run first in its job, isolated (`python3 -I`), and execute nothing a
-group-only change can alter (run here against a simulated fork commit).
+Only GitLab 17.0 syntax (no `!` exclusion, 17.10+), so a new top-level name (a root
+CODEOWNERS included) matches no entry: the hygiene step is the guard against a
+shadowing file and must run first in its job, isolated (`python3 -I`).
 """
 
 from __future__ import annotations
@@ -111,11 +103,8 @@ def test_protected_set_is_the_verifier_list_plus_the_named_gap_gates_and_the_sig
 
 
 def test_every_file_the_signing_entry_points_run_is_protected_and_the_list_tracks_the_scripts():
-    # A group-only change to code a signer or verifier runs (common.sh
-    # holds the anchor checks and check_manifest_chain) could change what is
-    # packed, signed or accepted. The closure is derived from the scripts, and
-    # the generator's copy must equal it: a new dependency fails here until it
-    # is protected, and a dropped one leaves the list.
+    # A group-only change to code a signer or verifier runs could change what is packed,
+    # signed or accepted; a new dependency fails here until it is protected.
     signing = closure.derive(ROOT, SIGNING_ENTRY_POINTS)
     assert {'scripts/airgap/common.sh', 'scripts/airgap/image_identity.sh', 'scripts/airgap/image_manifest.py',
             'scripts/license_inventory.py', 'scripts/tools/task-artifact.sh', 'licenses/inventory.json',
@@ -394,9 +383,8 @@ def test_the_check_is_the_first_code_the_hygiene_job_runs():
 
 
 def test_every_documented_invocation_runs_isolated():
-    # Operators run write and refresh as the hygiene job runs check, so a
-    # planted module cannot alter the generated file. Found by scanning the tracked tree for a subcommand after the script
-    # name; tests drive the script through sys.executable, not as operators.
+    # Operators run write and refresh isolated, as the hygiene job runs check, so a
+    # planted module cannot alter the generated file. tests/ drives it via sys.executable.
     names = subprocess.run(['git', 'ls-files', '-z'], cwd=ROOT, capture_output=True, check=True).stdout
     found = []
     for name in names.decode().split('\0'):

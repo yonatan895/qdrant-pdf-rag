@@ -1,5 +1,4 @@
-# Agent Service (HTTP, plus the oauth port when route.enabled). ClusterIP only.
-# Selector and port names must track the Deployment, the ServiceMonitor and the
+# Selector and port names track the Deployment, the ServiceMonitor and the
 # NetworkPolicy.
 apiVersion: v1
 kind: Service

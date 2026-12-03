@@ -1,43 +1,10 @@
-"""Stored-layout check and legacy-collection retirement.
+"""Stored-layout check and legacy-collection retirement: check, copy, retire, rollback.
 
-Runs INSIDE the running agent pod (`kubectl exec -i deploy/rag-agent -- python3
--c BOOT ...`): the Qdrant image has no shell tools or Python, and Qdrant is
-ClusterIP-only, so the agent pod is the one place on the cluster network with
-Python. The old (d53595e) agent cannot import this release's package, so this
-file is stdlib-only and repeats two id derivations; tests pin them to the
-package (`publication_metadata_point_id`, `manifest_point_id`).
-
-stdin carries one line with the Qdrant key first (empty = use the pod's own
-`QDRANT_API_KEY`, the serving read-only key), then this program. The key never
-appears in argv, the environment of another process, or any output.
-
-  check   read-only. Prints one line `LAYOUT <code>`:
-          empty          no alias and no collection named L (fresh store)
-          ok             alias L -> T and T__completions holds a build-bound
-                         publication record (the agent validates the rest)
-          flat_legacy    no alias L and a collection L (pre-publication
-                         layout, release d53595e): retire it first
-          rolled_back    alias L -> the kept d53595e copy (after a rollback):
-                         re-run retire to unpoint it before upgrading again
-          unbound_alias  alias L -> T whose control has no build binding
-                         (pre-build publication): unsupported
-          unreadable     the store could not be read (exit 3): never a pass
-  copy    writer key; safe while d53595e serves. Copies L/LC to K/KC
-          through the points API (resuming a partial copy), verifies exact
-          id sets and re-keys the d53595e manifest so the d53595e agent
-          serves K. Never deletes, never snapshots.
-  retire  writer key; the maintenance window. Requires the verified copy,
-          then takes THIS run's snapshot of L and LC on every peer, binds
-          each to the collection's id set read before and after it, records
-          them in the run record collection R, and only then deletes L and
-          LC. A pre-existing snapshot is never proof: a re-run reuses only a
-          snapshot R names whose bindings still match. From the rolled-back
-          state it removes the alias L (K stays).
-  rollback writer key. One atomic alias call points L at the kept copy K.
-          Runs anywhere Qdrant is reachable (agent pod or a port-forward).
-
-Output is fixed text plus collection/snapshot names and counts: never stored
-payloads, keys or upstream error text.
+Runs inside the agent pod (the Qdrant image has no Python; Qdrant is ClusterIP-only), so it is
+stdlib-only and repeats two id derivations that tests pin to the package. stdin's first line is the
+Qdrant key (empty = the pod's read-only key): never in argv or output. `check` prints
+`LAYOUT <code>`; codes and stages: docs/install_and_ops.md "Upgrade from a legacy flat collection".
+Output is fixed text, names and counts: never payloads, keys or upstream error text.
 """
 
 from __future__ import annotations
@@ -312,12 +279,9 @@ def write_record(store: Qdrant, logical: str, entries: dict[str, dict], replicat
 
 def bound_snapshot(store: Qdrant, peer: Qdrant, peer_url: str, name: str,
                    binding: tuple[int, str], entries: dict[str, dict]) -> tuple[dict, bool]:
-    """This run's verified snapshot of `name` on `peer`. Reuse only the one the
-    run record names, still listed with the recorded checksum and size, whose
-    recorded binding equals the collection now. Otherwise create one, require
-    the listing to show exactly that name with a size and sha256, and require
-    the collection's id set to be unchanged across it (the binding). Qdrant
-    lists older snapshot files under the same name; those are never used."""
+    """This run's verified snapshot of `name` on `peer`: reuse only the one the run record names
+    whose listed checksum, size and binding still match, else create one with the id set unchanged
+    across it. Qdrant lists older snapshots under the same name; those are never used."""
     points, digest = binding
     recorded = entries.get(f"{peer_url}|{name}")
     if recorded and recorded.get("points") == points and recorded.get("ids_digest") == digest:

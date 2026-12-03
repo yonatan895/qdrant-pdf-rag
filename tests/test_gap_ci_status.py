@@ -1,9 +1,8 @@
 """Gap pipeline reader scripts/gap/ci_status.py (ADR-0009 section 2).
 
-The script runs as a real subprocess against a loopback stub of the GitLab
-API v4 endpoints it reads (projects, pipelines, jobs, bridges, merge requests,
-job artifacts), serving canned JSON and real zip archives. Expected verdicts
-come from the pipeline shapes in .gitlab-ci.yml, not from the script.
+Runs as a real subprocess against a loopback stub of the GitLab API v4 serving canned
+JSON and real zip archives. Expected verdicts come from .gitlab-ci.yml's pipeline
+shapes, not from the script.
 """
 
 from __future__ import annotations

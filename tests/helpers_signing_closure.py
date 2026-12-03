@@ -1,52 +1,10 @@
-"""The files the gap's signing, packing and verification entry points execute.
+"""The files the gap's signing, packing and verification entry points execute (ADR-0009 section 6).
 
-ADR-0009 section 6 puts the release signers and verifiers on the named-approver list. The code
-they run must be there too, or a group-only change to a sourced helper changes what is packed,
-signed or accepted. ``derive()`` follows the entry points through the repository and returns
-every tracked file they reach; ``scripts/gap_codeowners.py`` keeps the result as data
-(``SIGNING_CLOSURE``) and ``tests/test_gap_codeowners.py`` pins the two equal, so a new
-dependency fails the test until the generator lists it.
-
-Edges followed, from each reached file:
-
-- shell: ``.``/``source`` of a file; ``sh``/``bash``/``dash`` of a script, ``-c`` strings
-  (with their positional arguments) and stdin heredocs; ``python``/``python3`` of a script,
-  ``-m`` module, ``-c`` code and ``-`` heredoc; a command word that is a repository path;
-  ``eval`` strings, read as shell; calls of a WRAPPERS function, read as the command they
-  run; and every word that is exactly a tracked path (pins, manifests, files copied into
-  the bundle), except a ``git`` pathspec after ``--`` and ``tar`` member names, which name
-  commit objects and archive members, not checkout files. A path is the repository root after a variable
-  assigned ``$(cd -- "$(dirname -- "$0")/REL" && pwd)`` (with ``$0`` the executed script, also
-  inside sourced files), ``$(dirname -- "$0")``, a variable assigned such a path, a variable in
-  ROOT_VARIABLES, or a repository-relative word.
-- Python: ``import``/``from`` statements, resolved against the repository root and the
-  directory of every reached Python file, before the standard library, so a planted
-  ``json.py`` next to a script is a dependency. This is conservative: every host-side call
-  runs ``python3 -I`` and the scripts append their own directory, so at run time the standard
-  library resolves first. Every file the import system can load under a name counts: source,
-  sourceless ``.pyc``, extension modules, package ``__init__`` in any of those forms, and
-  ``__pycache__`` bytecode. Also every string literal, or ``/`` chain of literals, that names a
-  tracked file from the root or the file's own directory.
-- A reached ``.sh`` or ``.py`` file is followed as code, however it was reached.
-
-Fail closed: a host-side ``python``/``python3`` call without ``-I`` before its program
-(otherwise the script directory or cwd precedes the standard library, so a group-only
-``argparse.py`` beside a signer runs inside it), a ``sys.path.insert`` in reached Python (it
-puts a directory before the standard library even under ``-I``; append instead), a repository
-``.py`` run through its ``#!`` line, a sourced or executed reference that names no tracked file, an import that is
-neither in the repository nor in the standard library, a dynamic import or ``exec``/``eval``
-in Python, a dynamic shell command word (``$cmd``, ``eval "$cmd"``) and a file that cannot be
-read or parsed are each reported, and ``derive()`` raises ``Unresolved`` listing all of them,
-unless REVIEWED records that exact reference with its reason. An unused REVIEWED entry is
-reported too.
-
-Blind spots: data paths assembled at run time from variables, loops or string formatting
-(a ``for f in a b`` loop over names, ``ROOT / name``); a file read through a tracked
-directory rather than by name (``licenses/``: its notice files are pinned by hash in
-``licenses/inventory.json``, which is reached); the text ``eval`` sees at run time; shell
-control flow (every command of a reached file counts, reachable or not); and code a reached
-program loads from outside the repository (installed packages, the bundle members it
-verifies).
+``derive()`` follows shell source/exec edges, Python imports (repository before stdlib, every loadable
+form) and literal tracked paths; scripts/gap_codeowners.py pins the result as SIGNING_CLOSURE.
+Fail closed: python without -I, sys.path.insert, dynamic commands/imports and untracked targets raise
+``Unresolved`` unless REVIEWED records them. Blind spots: run-time-assembled paths, files read through
+a directory, text eval sees, shell control flow, code loaded from outside the repository.
 """
 from __future__ import annotations
 
@@ -593,9 +551,8 @@ class _Derivation:
             self.problems.add(f'{ctx.file}:{cmd.line}: shell reads a script from stdin')
 
     def python_invocation(self, args: list[str], cmd: _Command, ctx: _Context) -> None:
-        # Without -I the script's directory (or the cwd, for -c, -m and -)
-        # comes before the standard library and PYTHON* variables apply, so a file a
-        # group-only change adds beside a signer (argparse.py, tarfile.pyc) runs in it.
+        # Without -I the script dir/cwd precedes the stdlib, so a planted argparse.py
+        # beside a signer runs inside it.
         if not any(o[:1] == '-' and o[1:2] != '-' and 'I' in o[1:] for o in _python_options(args)):
             self.problems.add(f'{ctx.file}:{cmd.line}: python3 runs without -I')
         rest = list(args)

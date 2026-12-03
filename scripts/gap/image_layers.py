@@ -1,42 +1,11 @@
 #!/usr/bin/env python3
-"""Gap release image layer replacement (ADR-0009 §5; docs/runbooks/gap-release.md).
+"""Gap release image layer replacement (ADR-0009 §5; docs/runbooks/gap-release.md#layer-replacement).
 
-Both product images end with ``COPY src/ /app/src/`` and ``COPY scripts/ /app/scripts/``
-[images/Containerfile.agent, images/Containerfile.ingest]. A gap release whose
-tagged tree changes what those two steps copy gets new app images that differ
-from the signed base release's in exactly those layers, rebuilt here from the
-tagged commit's git objects. Nothing is built or run in the gap.
-
-- **Unchanged trees.** When the tagged commit's ``src`` and ``scripts`` trees
-  and ``.dockerignore`` equal the base commit's, the base archive is reused
-  byte for byte and no layer is read.
-- **Self-check.** Otherwise, both tree layers of the base archive are rebuilt
-  from the *base* commit, with each entry's mtime read from the base layer, and
-  every rebuilt layer must equal the base layer byte for byte (its ``diff_id``).
-  If one does not, the tool no longer models the factory build and nothing is
-  written.
-- **Replacement.** A layer whose rebuilt content (names, types, modes, bytes)
-  equals the base's keeps the base blob. A changed layer is written
-  **uncompressed**, with every entry's mtime set to the tagged commit's committer
-  time, so its blob digest equals its ``diff_id`` and depends on no compression
-  library. Only that layer's descriptor, its ``rootfs.diff_ids`` entry, the config
-  descriptor and the index entry change; every other config byte is kept. The
-  config's ``created`` and history timestamps stay the base build's and are
-  reported as stale.
-- **Refused** (fixed messages): an archive whose config and layers disagree; a
-  base image without exactly one layer per COPY step; any other layer that
-  touches ``/app/src`` or ``/app/scripts`` (it would shadow or survive a
-  replaced layer); a ``.dockerignore`` form the tool does not model (``!``
-  exceptions, unusual characters); a symbolic link, submodule or other non-regular
-  tree entry the build would copy; a non-ASCII name or one over 100 bytes (the
-  factory then writes PAX headers, which this writer does not).
-
-The tar form is the one the factory's builder writes (Go ``archive/tar`` USTAR):
-directories with a trailing ``/``, uid/gid 0, empty user and group names,
-zero device fields, entries in per-directory lexical order, and two zero blocks
-at the end with no record padding. Python's stock ``tarfile`` writer differs.
-
-Standard library only (runs under ``python3 -I``).
+Rebuilds the app images' ``COPY src/`` and ``COPY scripts/`` layers from the tagged commit's git
+objects after proving the base commit rebuilds the base layers byte for byte. Tar form is the factory
+builder's (Go ``archive/tar`` USTAR: dirs end in ``/``, uid/gid 0, empty user/group names, zero
+device fields, per-directory lexical order, two zero end blocks, no record padding); ``tarfile`` differs.
+Standard library only (runs under ``python3 -I``); nothing is built or run in the gap.
 """
 from __future__ import annotations
 

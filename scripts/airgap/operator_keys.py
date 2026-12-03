@@ -1242,10 +1242,8 @@ def check_sync(root: Path) -> list[str]:
             else:
                 findings.append("scripts/airgap/common.sh: OPERATOR_ENV_KEYS is not in canonical sorted order")
 
-    # 1b. common.sh _RETIRED_ENV_KEYS — the exported retired-key guard must
-    # match model_config.RETIRED_KEYS exactly, not a hand-kept copy: retiring
-    # a key in model_config without updating common.sh would silently stop
-    # file-only retired settings from being exported (and refused) at all.
+    # 1b. common.sh _RETIRED_ENV_KEYS must equal model_config.RETIRED_KEYS: a drift would silently
+    # stop file-only retired settings from being exported (and refused).
     m_retired = re.search(r'^_RETIRED_ENV_KEYS="([^"]+)"', common_text, re.MULTILINE)
     if not m_retired:
         findings.append("scripts/airgap/common.sh: missing _RETIRED_ENV_KEYS assignment")

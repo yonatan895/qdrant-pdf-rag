@@ -1,17 +1,10 @@
-# Bastion for the production namespace (ADR-0009 §2 and §8). The roles, names
-# and egress classes are recorded in contract.json.
-#
-# Render and apply from the operator's Windows `oc` (a parameter file avoids
-# PowerShell quoting of the JSON lists):
+# Bastion for the production namespace (ADR-0009 §2 and §8); roles, names and egress classes are in contract.json.
+# Render and apply from the operator's Windows `oc` (a parameter file avoids PowerShell quoting of the JSON lists):
 #   oc process --local -f bastion.template.yaml --param-file=bastion.env | oc apply -f -
-#
-# The policies come first in the rendered List, so the pod never starts
-# without its egress policy. A Pod is immutable: to change it, delete the pod
-# (the memory-only session directory goes with it) and apply again.
-#
-# The bastion has no RBAC, no Secret mount and no token: the operator pipes
-# session credentials into /run/mfr-session/private/ (mfr-session-login).
-# PULL_SECRET is a kubelet pull credential the container never sees.
+# Policies come first in the rendered List, so the pod never starts without its egress policy.
+# A Pod is immutable: to change it, delete it (its memory-only session directory goes too) and apply again.
+# No RBAC, Secret mount or token: the operator pipes session credentials into /run/mfr-session/private/
+# (mfr-session-login). PULL_SECRET is a kubelet pull credential the container never sees.
 apiVersion: template.openshift.io/v1
 kind: Template
 metadata:
