@@ -3,10 +3,12 @@
 `checker.py` (stdlib, breadth first) checks explicit-state models exhaustively
 within small bounds: invariants, step invariants, deadlock and recoverability
 (a goal stays reachable through ordinary steps), each with a shortest
-counterexample; witnesses guard against a vacuous model. Models:
-`publication.py` (publication lifecycle and disposal) and `doc_completion.py`
-(one walked document's points, marker and ledger record), each checked by its
-`tests/test_specs_*.py`. Trace conformance (`conformance.py`,
+counterexample; witnesses guard against a vacuous model. Models, each checked
+by its `tests/test_specs_<model>.py`: `publication.py` (publication lifecycle
+and disposal), `doc_completion.py` (one walked document's points, marker and
+ledger record),
+`dispose_launcher.py` (the site data-disposal launcher: reader proof, stop,
+Job, exit-trap restore, rerun). Trace conformance (`conformance.py`,
 `completion_conformance.py`) records the real code with a test-side recorder,
 projects the stored state after every event onto the model and requires a
 model step for every change; its unit-lane mutants (one real step skipped or
