@@ -1,10 +1,11 @@
-# herdr-core (hc) pin for the dev workspace image (ADR-0009 §8).
+# herdr-core (hc) pin for the dev workspace image (#1172, ADR-0009 §8).
 #
-# Checksum-only trust: HTTPS plus the sha256 below (herdr publishes no signature or
-# provenance), and one tested version of this young release line; a change is a
-# dedicated pin-bump PR.
+# Maintainer decisions 2026-10-31 (#1172 issuecomment-6547202945): checksum-only trust
+# (HTTPS plus the sha256 below; herdr publishes no signature or provenance), and one
+# tested version of this young release line; a change is a dedicated pin-bump PR.
 #
-# Verification on the connected host:
+# Verification performed 2026-10-31 on the connected host (#1172 trial,
+# issuecomment-6546815606 and issuecomment-6548130709):
 #   curl -fsSL -O https://releases.herdr.dev/core/0.1.15/manifest.json
 #   curl -fsSL -O https://releases.herdr.dev/core/0.1.15/herdr-core-linux-x86_64.tar.gz
 #   The archive sha256 equals the manifest's linux-x86_64 entry. tar lists herdr-core,

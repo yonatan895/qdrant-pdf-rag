@@ -1,4 +1,4 @@
-# Open WebUI product image (ADR-0007 R1, ADR-0008): the
+# Open WebUI product image (issues #1073, #1074; ADR-0007 R1, ADR-0008): the
 # unmodified upstream Open WebUI v0.13.4 SLIM release, derived only to run as
 # an arbitrary non-root UID in group 0 (OpenShift restricted-v2, no anyuid).
 #
@@ -19,7 +19,7 @@
 # Base: ghcr.io/open-webui/open-webui:v0.13.4-slim, image index digest below
 # (amd64 manifest sha256:4da3e2b46ebb1dd63f025ec1cf20a0d834094d75bd2a390762810adc76dbc641;
 # org.opencontainers.image.revision 0666e59d26a4d056e0bacee41742486badd71cf8 =
-# upstream tag v0.13.4; created 2026-11-17). Tag plus digest is not a valid
+# upstream tag v0.13.4; created 2026-11-17; #1357 import). Tag plus digest is not a valid
 # reference here, so the digest is the contract (as in Containerfile.agent).
 # The slim variant matters: it builds no vector client at import time and
 # ships no embedding, reranker or Whisper models (no second vector store).

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the project's tests for a coding worker, under a time limit.
+"""Run the project's tests for a coding worker, under a time limit (#1196).
 
     mfr-test [pytest arguments]        python3 -m pytest [pytest arguments]
 
