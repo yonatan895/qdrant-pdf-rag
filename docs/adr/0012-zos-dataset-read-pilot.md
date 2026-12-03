@@ -5,7 +5,7 @@
   maintainer 2026-11-21 (each folded into its decision below and summarised
   under "Decided open points"); record pending merge. Enables
   nothing. This record **amends** [ADR-0003](0003-zowe-mcp-read.md) (decisions 2, 3, 6
-  and 8, the audit-record clause, its list of what the first live-state implementation must provide, the registry pin
+  and 8, the audit-record clause, its "Required of the answer-path wiring" list, the registry pin
   and the reactivation gate's wording), the z/OS row of
   [ADR-0011](0011-gateway-caller-classes.md)'s policy matrix and its
   shared-credentials table,
@@ -411,7 +411,7 @@
 | ADR-0003 decision 8 | Plain FTP a recorded risk; FTPS where AT-TLS exists | D5: plain FTP is the expected pilot transport with written owner acceptance (bounded by `EgressIP` terminal binding); FTPS must verify the server; mode pinned by config, no downgrade fallback |
 | ADR-0003 security boundary, audit-record clause | Request id, route, tool names, byte counts and a fixed degradation code only | Adds a non-authorizing keyed HMAC of the Open WebUI user ID on the Docs path (D3(d), point 1) plus target name/outcome |
 | ADR-0003 security boundary, "the client allowlist equals the bridge registry" | Client allowlist and bridge registry are the same four | The bridge registers `MCP_ENABLED_TOOLS` (default `dataset_read` only; opt-in adds `job_status,jes_spool_read`; D7); the client allowlist and closed four stay as pinned; calls to unregistered tools fail closed |
-| ADR-0003 list of what the first live-state implementation must provide | Includes the per-caller `denied` check | For the pilot, replaced by D2, D3 and D4; screening, delimiting, distinct citation and fixed errors stay required (D6), built in Follow-up 5 |
+| ADR-0003 "Required of the answer-path wiring" list | Includes the per-caller `denied` check | For the pilot, replaced by D2, D3 and D4; screening, delimiting, distinct citation and fixed errors stay required (D6), built in Follow-up 5 |
 | ADR-0003 reactivation gate | One implementation (the first live-state observation in the answer flow) wires `job_status` | D8 states the pilot investigation, site prereqs (`EgressIP`, RACF terminal binding, `JESSPOOL`/`FTCHKCMD` for JES opt-in) and approvals; Follow-up 5 builds it |
 | ADR-0011 policy matrix, z/OS, user class | ADR-0003; shared credential does not qualify | `dataset_read` (default) and opt-in `job_status` / DD-scoped `jes_spool_read` through E3, pilot only. Agent class: still none; rated-case export boundary preserved by Option 7A (D6) |
 | ADR-0011 shared credentials, z/OS row | Does not qualify | Named exception E3 (table above), pilot only, strengthened by `EgressIP` RACF terminal-alias binding (D4). Per-user access stays the target (follow-up 1) |

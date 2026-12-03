@@ -740,7 +740,7 @@ refreshed with each kit (Q9).
 - **The Windows operator path** pushes the first image, since no site image
   carries `oc` and `skopeo`. The literal runbook
   (`docs/runbooks/devkit-windows.md`) runs five
-  steps (verify, extract, push, create the bastion, start the session), pushing with `oras.exe copy --from-oci-layout` and creating
+  steps (verify the kit, push the image, create the bastion, copy the kit into it, open the session and install), pushing with `oras.exe cp --from-oci-layout-path` and creating
   the bastion with `oc process --local | oc apply`.
   - **Trust anchor.**
     The kit and the release bundle each ship a `.sha256` file that the
