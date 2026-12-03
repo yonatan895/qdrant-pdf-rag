@@ -48,7 +48,7 @@ KEY=$(sed -n 's/^key: *//p' "$REPO_ROOT/scripts/tools/devkit-pin.txt")
 DIGEST=$(sed -n 's/^digest: *//p' "$REPO_ROOT/scripts/tools/devkit-pin.txt")
 printf '%s\n' "$DIGEST" | grep -Eqx 'sha256:[0-9a-f]{64}' || die "scripts/tools/devkit-pin.txt digest is malformed"
 
-# Its summary line goes into MANIFEST.
+# The kit licence gate (license_inventory.py check --kit); its summary line goes into MANIFEST.
 if [ "$LICENSE_GATE" = rehearsal ]; then
     [ "${CI_REHEARSAL:-}" = 1 ] ||
         die "--license-rehearsal needs CI_REHEARSAL=1: it packs a CI rehearsal kit that install.sh refuses; pack a kit for the gap without it (docs/licensing.md#dev-kit)"

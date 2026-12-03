@@ -855,7 +855,7 @@ def render_gap_packing_record(
     layer_plans: Mapping[str, image_layers.ImagePlan | None] | None = None,
 ) -> str:
     """Deterministic PACKING_RECORD.txt (no wall clock): each replaced layer's diff_id and the stale
-    image timestamps, or no layer lines when no layer was replaced."""
+    image timestamps; those two sections are left out when no layer was replaced."""
     plans = {role: plan for role, plan in (layer_plans or {}).items() if plan is not None}
     replaced_layers = sum(len(plan.replaced) for plan in plans.values())
 
