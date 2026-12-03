@@ -2,8 +2,8 @@
 
 How a commit on the fork's protected `main` becomes a signed gap release
 that the installed release verifies before anyone deploys it. Owner:
-[ADR-0009 §5](../adr/0009-gap-fork.md#5-gap-releases); design and decisions
-D1–D12: [#1207](https://github.com/yonatan895/qdrant-pdf-rag/issues/1207).
+[ADR-0009 §5](../adr/0009-gap-fork.md#5-gap-releases), which also records
+decisions D1–D12.
 The record each release fills in is the
 [gap release record template](../gap-release-record.md).
 
@@ -41,8 +41,7 @@ pack and again by verify (D1):
 - **Unchanged trees.** When the tagged commit's `src` and `scripts` trees
   and `.dockerignore` equal the base commit's, each base app archive is
   reused byte for byte and no layer is read: the self-check below does not
-  run, because no new bytes are written
-  ([maintainer decision, 2026-12-03](https://github.com/yonatan895/qdrant-pdf-rag/issues/1207#issuecomment-7361072467)).
+  run, because no new bytes are written.
 - **Self-check.** Otherwise the tool first rebuilds both tree layers of both
   base archives from the *base* commit's git objects, under the base's
   `.dockerignore` and with each entry's time read from the base layer, and
@@ -70,8 +69,7 @@ pack and again by verify (D1):
   the push recompresses a replaced layer: the registry's manifest digest
   then differs from the `MANIFEST.txt` `*_digest` line, while the config
   digest, the image identity [deploy](../deploy.md) checks, is unchanged
-  (observed with skopeo 1.22.2 and `registry:2` in the
-  [#1418 review](https://github.com/yonatan895/qdrant-pdf-rag/pull/1418#issuecomment-7360965613)).
+  (observed with skopeo 1.22.2 and `registry:2`).
 - **Refusals** (one fixed `STOP:` line each; release the change upstream):
   a base archive whose config and layers disagree, or without exactly one
   layer per COPY step; any other base layer that touches `/app/src` or
@@ -83,7 +81,7 @@ pack and again by verify (D1):
 - **Cost.** On the 1335a9f7 bundle with a one-line change in each tree,
   pack took 28.6 s and the Python process that ran classify, pack,
   assemble and verify peaked at 78 MB resident (`ru_maxrss`; its git
-  children at 105 MB), measured by the [#1418 review](https://github.com/yonatan895/qdrant-pdf-rag/pull/1418#issuecomment-7360965613) on
+  children at 105 MB), measured on
   2026-12-02; again 28 s and 77 MB after pack and verify began to rebuild
   each replaced archive's hash. The scratch and `out/` directories stay on
   `/work`.
@@ -131,7 +129,7 @@ passphrase or a credential that can sign (D3).
 
   It must print an RSA-3072 key and its fingerprint (`PUBKEY v<n> <sha256>`).
   Then, from where signing will run (the workstation, or the `sign-vault`
-  pod), run the read-only transit probe (#1343):
+  pod), run the read-only transit probe:
 
   ```sh
   VAULT_ADDR=https://vault.site.example VAULT_TOKEN=... \
@@ -334,7 +332,7 @@ line; rerun the same command after fixing the cause.
    `airgap:retire-legacy`) refuses a gap bundle (`origin: gap`) unless a
    rehearsal or a promotion is declared, and for a rehearsal repeats the
    resolution and refusals above in its own process, before any registry or
-   cluster write (#1338): the installed workspace itself, an unset or live
+   cluster write: the installed workspace itself, an unset or live
    `NAMESPACE`, an installed workspace that does not record its `NAMESPACE`, an unset `INTERNAL_REGISTRY`, a `KC` with arguments, no
    current context, a `HELM_KUBECONTEXT` other than that context, a changed
    fixed-tag image on the installed registry path, a stage value that differs
@@ -355,7 +353,7 @@ line; rerun the same command after fixing the cause.
    declared together with a rehearsal. Promotion runs no rehearsal guard:
    that the bundle was rehearsed is still the record's to show (D9). When
    the declared `airgap:deploy` completes its rollout, it records the
-   promotion in this workspace's `dist/gap-promotion.txt` (#1344). A failed
+   promotion in this workspace's `dist/gap-promotion.txt`. A failed
    promotion deploy, one abandoned before its rollout completed, a declared
    load, ingest or retire-legacy on its own, and a dry-run record nothing and
    never refresh an existing record. A promotion rolled back after its
@@ -374,8 +372,7 @@ line; rerun the same command after fixing the cause.
    the promotion deploy with `GAP_PROMOTE_IDENTITY` exported; its completed
    rollout rewrites the file. Never copy a promoted workspace to make a rehearsal
    workspace, and never write the file by hand. The file is an **explicit
-   exception** to "no file declares a promotion" (maintainer decision on
-   #1361, #1344 amendment): it stands in for the export and is not an
+   exception** to "no file declares a promotion": it stands in for the export and is not an
    attestation. Its basis is that the people who can write `/work` are
    exactly the people with live-namespace rights, who can export the
    identity anyway. Its residual is persistence: it covers every later
@@ -409,13 +406,11 @@ guard refuses gap fields on an `origin: upstream` MANIFEST.
 
 ## Not yet in the pipeline
 
-- For layer replacement: the registry round trip ran in the
-  [#1418 review](https://github.com/yonatan895/qdrant-pdf-rag/pull/1418#issuecomment-7360965613) with `load.sh`'s skopeo commands, not through
-  `load.sh`. A differential test against a factory build of the same tree
+- For layer replacement: the registry round trip has run only by hand
+  with `load.sh`'s skopeo commands, not through `load.sh`. A differential test against a factory build of the same tree
   and a Kind lane that rehearses a gap bundle with a visible `src/` change
   are deferred until the first gap release that replaces a layer and are
-  **required before that release is promoted**
-  ([maintainer decision, 2026-12-03](https://github.com/yonatan895/qdrant-pdf-rag/issues/1207#issuecomment-7361072467)).
+  **required before that release is promoted**.
 - The generated gate table, the upstream-after-gap check (D8: record-only
   until the first upstream import after a gap release), the promotion
   attestation (D9) and a Kind lane that rehearses a gap bundle.

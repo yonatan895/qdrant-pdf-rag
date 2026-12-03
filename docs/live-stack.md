@@ -10,7 +10,7 @@ owns context, conflicts, task/review and handoff formats.
 | Actual change | Required merge evidence | Resource boundary |
 |---|---|---|
 | **prose-only** (prose/navigation only) | `sh scripts/tools/run-task.sh qa:context`, cited-path and semantic review of claims; generated config or executable examples select their affected row too | Strictly offline/CPU: NO GPU, NO Qdrant, NO model gateway (LiteLLM/vLLM), NO OpenObserve, and NO live source |
-| **console JS/template/CSS** (`webui/static`, `webui/templates`) | `pytest -m browser tests/console_browser_contracts.py` in an environment with an offline Chrome for Testing + chromedriver (a skip is not a pass; see [console contract](agent.md#console-browser-contract-retention-and-accessibility-372)), plus `tests/test_webui.py` | one headless Chrome (~500 MB); run under the memory guard |
+| **console JS/template/CSS** (`webui/static`, `webui/templates`) | `pytest -m browser tests/console_browser_contracts.py` in an environment with an offline Chrome for Testing + chromedriver (a skip is not a pass; see [console contract](agent.md#console-browser-contract-retention-and-accessibility)), plus `tests/test_webui.py` | one headless Chrome (~500 MB); run under the memory guard |
 | **Open WebUI chart helpers** (`charts/mainframe-rag/files/openwebui/`) | `tests/test_openwebui_frontend_scripts.py`, plus `tests/openwebui_image_contracts.py` with Docker and the `images.txt` upstream Open WebUI digest present (not a unit test; a skip is not a pass); for `proxy.nginx.conf`, `-m integration tests/test_openwebui_proxy_nginx.py` with the `images.txt` nginx digest prepared (CI `sim` lane) | the image is about 1 GB; run under the heavy lock |
 | **test/tool-only** (test/tool/workflow only) | Relevant tool checks, lint/types for affected Python, focused test/selector checks (`pytest tests/test_agent_context.py tests/test_agent_doctor.py`, plus `tests/test_taskfile_contracts.py` where the agent-context lane runs it), CI workflow YAML validation; changes to a shared fixture select dependent suites | Hermetic local/CI: pure checks by default; forbid heavy services (GPU, Qdrant, LiteLLM/vLLM gateways, OpenObserve) unless the specific integration tier is under test |
 | **publication/retirement lifecycle** (publication, retirement, completion, locks, restore ordering) | [Common checks](#common-checks) including `test_ingest_publish` / `test_ingest_completion`; focused transition/fault tests; real non-dry control path against faithful fakes; read-only residue audit; retirement inventory validation; writer concurrency/locking (`publish-<alias>.lock`) and recheck verification; disposable Qdrant boundary exercise; existing inexpensive L1 plumbing gate (`sh scripts/tools/run-task.sh eval:gate-l1`) while applicable | Real storage/protocol semantics and deterministic embeddings; CPU / disposable Qdrant simulation or faithful fakes; NO GPU; NO live platform model pool; generic search success is not publication acceptance |
@@ -24,7 +24,7 @@ owns context, conflicts, task/review and handoff formats.
 **Common checks:** a `sh scripts/tools/run-task.sh qa:local` receipt for the
 tested SHA (auto selection, `evidence: true`, [local verification](testing.md#local-verification))
 plus green CI `lint_and_types` and `unit_tests` lanes on that SHA; CI alone runs
-the full unit suite (#796). In the air-gapped GitLab fork, those lanes are the
+the full unit suite. In the air-gapped GitLab fork, those lanes are the
 `lint` job and the four `test` shards of that commit's pipeline. The
 [CI inventory](deploy.md#7-ci-inventory) lists the GitLab jobs, and
 `tests/test_ci_gitlab_parity.py` pins each one to its GitHub job. Gap agents
@@ -78,10 +78,10 @@ Four separate phases:
    topology/model/corpus using the release runbooks. Historical/mock successes
    and a local `sh scripts/tools/run-task.sh qa:check` do not substitute for release evidence.
 
-For Increment A of #411 (and #397), docs need context/link/semantic review (`sh scripts/tools/run-task.sh qa:context`);
+For agent-context and workflow changes, docs need context/link/semantic review (`sh scripts/tools/run-task.sh qa:context`);
 tooling/Task/CI additions need focused tests (`pytest tests/test_agent_context.py tests/test_agent_doctor.py`)
-and `sh scripts/tools/run-task.sh qa:check`. Application behavior is outside this issue, so no GPU, Qdrant,
-model gateway, or OpenObserve services are permitted.
+and `sh scripts/tools/run-task.sh qa:check`. Application behavior is outside their scope, so they use no GPU, Qdrant,
+model gateway, or OpenObserve services.
 
 Conventions below: `$SNAPSHOT_DIR` is persistent disk outside the repo
 (e.g. `export SNAPSHOT_DIR=$HOME/qdrant-snapshots`); `$CORPUS_ROOT` is
@@ -173,8 +173,8 @@ manual/in-pod probes use `--max-tokens 512`; the air-gap pipeline carries the
 same operator input into its pod command.
 
 With `CORPUS_DIR` set, the supervisor's ingest is sized to the host's RAM
-(issue #580; the 2026-10-01 incident was a 3-worker ingest started beside
-loaded model servers on the 16 GB reference host). It passes
+(a 3-worker ingest started beside loaded model servers exhausted the 16 GB
+reference host). It passes
 `--workers min(CPU-1, (MemAvailable - HOST_MEM_HEADROOM_MB) / LOCAL_INGEST_WORKER_MB)`
 (at least 1) and logs the plan. Defaults: headroom 2048 MiB and a conservative
 1024 MiB per-worker estimate (`LOCAL_INGEST_WORKER_MB`; one 138-page document
@@ -213,7 +213,7 @@ cap must retain at least 64 bytes. Recovery ignores irrelevant startup limits.
 Historical `.1` files
 are retained without a new size claim. Docker rotation bounds retained logs,
 not total bytes written, volume/image writes or host-stack memory. The host log is never in `/tmp`,
-which is RAM-backed tmpfs on the reference WSL host (issue #590). LiteLLM
+which is RAM-backed tmpfs on the reference WSL host. LiteLLM
 `--detailed_debug` logs full request bodies (prompts with manual excerpts,
 embedding inputs), so it is off unless `GATEWAY_DEBUG=1`/`true` is set
 explicitly. Use it only for short local diagnosis; any other value fails
@@ -260,7 +260,7 @@ handoff's gateway URL/key/order, never a backend consumer URL.
 Eval/collection pairing: hash ingest → hash-dim collection → hash eval;
 vLLM ingest → vLLM-dim collection → vLLM eval. Never cross the streams:
 a collection mismatch skips the gate with a warning and exits **2** — a
-mismatch skip is not a pass (issue #159).
+mismatch skip is not a pass.
 
 ## 3. Verification ladder (run your class's rungs from §0)
 
@@ -336,7 +336,7 @@ curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8087/v1/search \
 # expect: 422 with {"code":"invalid_request","message":"request body failed validation"}
 curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8087/v1/search \
   -H 'Content-Type: application/json' -d '{"query":"   "}'
-# expect: the same 422 (whitespace-only or NUL/C0 control query, issue #579), no retrieval
+# expect: the same 422 (whitespace-only or NUL/C0 control query), no retrieval
 
 # e. multi-turn chat + console (when UI_ENABLED / the console is in scope)
 curl -s -X POST http://127.0.0.1:8087/v1/chat -H 'Content-Type: application/json' \
@@ -396,7 +396,7 @@ docker stop qdrant-restore-test && docker rm qdrant-restore-test
 
 ## 5. GPU rules (8 GB box)
 
-- Application defaults: a 262144-token window (#1274, which assumes the served model's window is at least that; 32768 before, #777) with excerpt caps and reserves sized for Qwen3.8-27B; the local lane serves 4096. `local:stack`, `local:query` and `local:ask` source `scripts/local_lane_budget.sh`, which pins this lane's budget (4096 window, 1536 answer and 0/1000 thinking reserves, `low`/`high` efforts, 4096-era excerpt caps) for every key the caller left unset, unless the caller declares `LLM_MAX_MODEL_LEN`, as the Colab lane does.
+- Application defaults: a 262144-token window (which assumes the served model's window is at least that) with excerpt caps and reserves sized for Qwen3.8-27B; the local lane serves 4096. `local:stack`, `local:query` and `local:ask` source `scripts/local_lane_budget.sh`, which pins this lane's budget (4096 window, 1536 answer and 0/1000 thinking reserves, `low`/`high` efforts, 4096-era excerpt caps) for every key the caller left unset, unless the caller declares `LLM_MAX_MODEL_LEN`, as the Colab lane does.
 - Co-residency budget is tight by design (reasoning 0.64 + embed 0.33). Never launch a third server alongside the `LOCAL_RT_8GB` pair: stop `:8000` before serving anything else (e.g. the reranker on `:8002`) — or run the `TRIPLE_8GB` pack (0.5B reasoning stand-in + embed + rerank) when the third leg is required. Restore afterwards with `sh scripts/tools/run-task.sh local:llm`, verify `/v1/models`.
 - Reranker recipe (vLLM pooling, offline weights): mirror the embed container flags with `--runner pooling` and **no** `--convert` (v0.28 auto-detects sequence-classification); serve `/v1/score`; smoke-test discrimination (relevant vs irrelevant score gap, correct direction) before any A/B.
 - Crashed vLLM inits can leak VRAM across container restarts; repeated launch failures with shrinking headroom mean stop retrying — a host reboot is the reset. Do §4 first.
@@ -454,7 +454,7 @@ re-capture in the gate's own env instead of widening tolerances.
 
 `VENUE=rc` is the operator declaration for every real-corpus row above:
 the frozen holdout and `real_manuals` fail closed without it, and dev
-runs default to `evals/golden.jsonl` only (`docs/eval.md` §10, issue #268).
+runs default to `evals/golden.jsonl` only (`docs/eval.md` §10).
 The full RC battery and its dated record live there.
 
 ## 6. Shell safety
@@ -500,7 +500,7 @@ traces do not pass. Preserve the failing original question on recheck. Record
 the exact source/chart/image/configuration identity separately, particularly
 when testing a host gateway fix with an older published agent image.
 
-## 9. Scripted demo recording (#890)
+## 9. Scripted demo recording
 
 Regenerates the project-site demo (`site/media/demo.mp4`, `demo.webm`,
 `poster.jpg`, at most 3 MB together) on the Synthetic Corp corpus. Local tooling

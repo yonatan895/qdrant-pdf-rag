@@ -6,7 +6,7 @@ A gap import diffs it between two releases. Append one section per change,
 newest last; never rewrite a published entry.
 
 ```text
-## YYYY-MM-DD GH#NNN <title>
+## YYYY-MM-DD <title>
 
 <What changed and what the operator or gap maintainer does.>
 
