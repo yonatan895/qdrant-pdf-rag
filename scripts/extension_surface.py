@@ -4,8 +4,8 @@ compare it with the committed snapshot, refresh the snapshot.
 
 Each category (env keys, retired keys, tasks, chart values, script flags, gap paths, bundle
 layout) is derived from its owner, never a hand list. An item leaving the surface needs a
-`- removed` release note whose migration (retired key, refusing stub, fixed refusal) is
-verified here. Refresh: .venv/bin/python scripts/extension_surface.py --write
+`- removed` release note whose migration (retired key, refusing stub, fixed refusal), or
+retirement by an accepted ADR, is verified here. Refresh: .venv/bin/python scripts/extension_surface.py --write
 """
 
 from __future__ import annotations
@@ -26,6 +26,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SNAPSHOT = Path("tests/fixtures/extension-surface.json")
 RELEASE_NOTES = Path("docs/release-notes.md")
 ADR = Path("docs/adr/0009-gap-fork.md")
+ADR_DIR = ADR.parent
 IMPORT_SCRIPT = Path("scripts/gap/import_release.sh")
 EXAMPLE = Path("airgap.env.example")
 MODEL_CONFIG = Path("scripts/airgap/model_config.py")
@@ -38,23 +39,29 @@ ROUTE_CA = Path("charts/mainframe-rag/ci/openwebui-route-ca.pem")
 IDP_CA = Path("tests/fixtures/extension-surface-idp-ca.pem")  # A loadable certificate; no key exists.
 SPLUNK_CONFIG = Path("tests/fixtures/extension-surface-splunk-gateway.json")
 INPUTS = (EXAMPLE, Path("scripts/__init__.py"), Path("scripts/airgap"), Path("Taskfile.yml"),
-          Path("taskfiles"), ADR, IMPORT_SCRIPT, GAP_RELEASE, ROUTE_CA, IDP_CA, SPLUNK_CONFIG, RELEASE_NOTES, SNAPSHOT)
+          Path("taskfiles"), ADR_DIR, IMPORT_SCRIPT, GAP_RELEASE, ROUTE_CA, IDP_CA, SPLUNK_CONFIG, RELEASE_NOTES, SNAPSHOT)
 CATEGORIES = ("airgap_env_keys", "retired_env_keys", "task_names", "chart_values",
               "script_flags", "gap_paths", "bundle_layout")
 REFRESH = ".venv/bin/python scripts/extension_surface.py --write"
 ADDED = "extension surface: {category} `{item}` was added; refresh the snapshot: " + REFRESH
 REMOVED = ("extension surface: {category} `{item}` was removed or renamed without a migration "
-           "and a release note; keep the old name working or refuse it with a fixed message "
-           "naming the new one, add a `- removed` line to docs/release-notes.md, then refresh "
+           "and a release note; keep the old name working, refuse it with a fixed message "
+           "naming the new one, or retire it by an accepted ADR; add a `- removed` line to "
+           "docs/release-notes.md, then refresh "
            "the snapshot (ADR-0009 §9): " + REFRESH)
 UNREFRESHED = ("extension surface: {category} `{item}` was removed with its migration and release "
                "note; refresh the snapshot: " + REFRESH)
 BROKEN = ("extension surface: the release note for {category} `{item}` names a migration the "
           "code does not provide: {reason}")
 NOTE = re.compile(r"^- removed `(?P<category>[a-z_]+):(?P<item>[^`]+)`"
-                  r"(?:; replaced by `(?P<replacement>[^`]+)`)?"
-                  r"; migration: (?P<kind>retired-key|refusal) in `(?P<evidence>[^`]+)`\s*$",
+                  r"(?:; retired by ADR-(?P<adr>\d{4})"
+                  r"|(?:; replaced by `(?P<replacement>[^`]+)`)?"
+                  r"; migration: (?P<kind>retired-key|refusal) in `(?P<evidence>[^`]+)`)\s*$",
                   re.MULTILINE)
+# A retired task fails when invoked, so it needs no refusal. Every other category is an input
+# an operator, a values file or the gap can still supply, so its retirement keeps a refusal.
+RETIRED_NEEDS_NO_REFUSAL = ("task_names",)
+_ACCEPTED = re.compile(r"^- \*\*Status:\*\* accepted\b", re.MULTILINE)
 
 # Selects every optional block of the values mapping.
 _DIGEST = "sha256:" + "0" * 64
@@ -380,9 +387,44 @@ def _owners(category: str, item: str) -> tuple[str, ...]:
     return ()
 
 
+def _accepted_adr(root: Path, number: str) -> bool:
+    found = sorted((root / ADR_DIR).glob(f"{number}-*.md"))
+    return len(found) == 1 and bool(_ACCEPTED.search(found[0].read_text(encoding="utf-8")))
+
+
+def _tested(root: Path, name: str) -> bool:
+    """A test module names the retired input, as the proof that its refusal refuses."""
+    return any(token(name, path.read_text(encoding="utf-8")) for path in sorted((root / "tests").glob("test_*.py")))
+
+
+def retirement_problem(root: Path, note: re.Match[str], current: Surface) -> str | None:
+    """Why a `retired by ADR-NNNN` note is not a valid retirement, or None."""
+    category, item = note["category"], note["item"]
+    if not _accepted_adr(root, note["adr"]):
+        return f"ADR-{note['adr']} is not an accepted record in `{ADR_DIR}`"
+    if category in RETIRED_NEEDS_NO_REFUSAL:
+        return None
+    scope, old = _split(category, item)
+    if category in ("airgap_env_keys", "retired_env_keys"):
+        refused = old in retired_keys(root)
+    elif category == "script_flags" and scope != "import-script ":
+        stub = current.stubs.get((category, item))
+        refused = stub is not None and token(old, stub[1])
+    else:
+        refused = any(token(old, message) for owner in _owners(category, item) if (root / owner).is_file()
+                      for message in _refusals(owner, (root / owner).read_text(encoding="utf-8")))
+    if not refused:
+        return f"a retired {category} input keeps an executable fixed refusal naming `{old}` in its owner"
+    if not _tested(root, old):
+        return f"no test module names the retired input `{old}`"
+    return None
+
+
 def migration_problem(root: Path, note: re.Match[str], current: Surface) -> str | None:
     """Why the owner code does not provide the migration a release note names, or None."""
     category, evidence, kind = note["category"], note["evidence"], note["kind"]
+    if note["adr"]:
+        return retirement_problem(root, note, current)
     scope, old = _split(category, note["item"])
     new = note["replacement"]
     if new and scope + new not in current[category]:

@@ -253,8 +253,8 @@ class Settings(BaseSettings):
     research_plan_excerpt_chars: int = Field(default=2000, ge=100, le=4000)
     research_plan_max_tokens: int = Field(default=8192, ge=32, le=16384)
 
-    # Effort per path, forwarded verbatim; chart, air-gap mirror and Colab profile carry the
-    # same value (test-pinned).
+    # Effort per path, forwarded verbatim; the chart and air-gap mirror carry the same value
+    # (test-pinned).
     llm_reasoning_effort_simple: ReasoningEffort = Field(default="medium")
     llm_reasoning_effort_complex: ReasoningEffort = Field(default="medium")
     # Efforts the served template accepts (stock Qwen3.8: low,medium,xhigh).
@@ -266,7 +266,7 @@ class Settings(BaseSettings):
     llm_effort_transport: EffortTransport = Field(default="top_level")
 
     # budget = max_model_len - output and thinking reserves - fixed prompt - margin; must not
-    # exceed the served window (Colab serves 32768). With a verified count the reserves also
+    # exceed the served window. With a verified count the reserves also
     # go out as max_tokens. Visible answers reached 2331 tokens.
     llm_max_model_len: int = Field(default=262144, ge=512, le=262144)
     llm_reserved_output_tokens: int = Field(default=2560, ge=128, le=16384)

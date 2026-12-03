@@ -300,8 +300,10 @@ verdict.
 - **Mode-keyed venues:** `benchmarks/harness-vllm.json` (vllm venue: **dev
   golden set only**, 127 entries, over the snapshot-pinned G4 corpus
   `colab_manuals_qwen3_8b_4096_ced400a7` — 234,610 pts, Qwen3-Embedding-8B dim
-  4096; re-recorded 2026-10-23, see the §10 row; a gate run that adds the
-  holdout under `VENUE=rc` does not match its entry set) and `benchmarks/harness.json`
+  4096; re-recorded 2026-10-23, see the §10 row; a frozen record since
+  [ADR-0019](adr/0019-retire-colab-pipeline.md),
+  not runnable off-site, its successor recorded at the site; a gate run
+  that adds the holdout under `VENUE=rc` does not match its entry set) and `benchmarks/harness.json`
   (hash venue: **dev golden set only**, `evals/golden.jsonl`, over the
   snapshot-pinned synthetic hash corpus; re-recorded 2026-10-22, see the §10 row). Python selects both the
   mode baseline and this dataset default for Task and direct invocations.
@@ -592,14 +594,15 @@ host.
 - **Decide on the first group only.** Quality and budget decisions never read
   a timing. Time at a site is predicted as tokens divided by that site's own
   measured tokens per second (its in-pod gateway probe) and then checked there.
-- **Venue.** A validated Colab G4 lane for quality. The site-shaped gateway is
+- **Venue.** Quality, effort and budget are decided on the site pod, against
+  the site's own models through its gateway
+  ([ADR-0019](adr/0019-retire-colab-pipeline.md)). The site-shaped gateway is
   a candidate venue for plumbing only: on the pinned adapter it likely rejects
   `reasoning_effort`, so `run_local_stack.sh` stops a quality lane whose
   startup probe fails. A quality run requires a probe that reaches `/v1/answer`
   with a judged row, and the argument probe (`--probe-args`) must record the actual site's
-  parameter behavior before any site-shape arm is used as a baseline
-  ([inputs](colab-playground.md#measurement-inputs)). The 8 GB local pair is
-  for plumbing and relative checks only.
+  parameter behavior before any site-shape arm is used as a baseline. The 8 GB
+  local pair and the hash-mode simulation are for plumbing and relative checks only.
 - **Method.** Sweeps run a fixed class-interleaved subset three times; a
   winner is confirmed by one full pass. The holdout is never used for tuning
   (§7).
@@ -658,8 +661,8 @@ identity:
 Rows run sequentially, so the eval itself measures single-request behaviour;
 the concurrency step varies the served `--max-num-seqs` and drives load with
 the load tools (§8), reading this eval's hardware-independent group for the
-quality side. A live Colab session has not run this protocol yet; one is
-required before it gates a change.
+quality side. This protocol has no recorded run; one is required before it
+gates a change.
 
 <a id="chat-rows"></a>
 **Chat rows (`--endpoint chat`).** The chat stream ([agent contract](agent.md),
@@ -1636,7 +1639,7 @@ cause the counts name and rerun. With n this small the
 verdict is a decision aid, not a statistic. If it does not stop, rerun at
 `--dpi 100`: equal results halve a later store.
 
-**Lanes.** The local or Colab stand-in gives a relative signal only, and only
+**Lanes.** The local stand-in gives a relative signal only, and only
 if its image probe passes. The site run decides. Not measurable off-site: the
 site model's reading of dense pages, its image token cost and per-prompt image
 limit, added latency and the site corpus's page mix.
@@ -1728,10 +1731,13 @@ measures ranking movement on real pools without needing prod models
 locally. Capture runs where the models live (RC/gap), replay runs
 anywhere (`tests/test_replay_sweep.py`, `scripts/capture_pool.py`). A single live A/B
 pair is noise (dense retrieval is nondeterministic): capture once, then
-compare configs on those pools with `replay_sweep`.
+compare configs on those pools with `replay_sweep`. Off-site, the
+production-dimension venue is Kind replay of pools already captured over the
+frozen 4096-dimension corpus, whose snapshot has a host copy recorded outside
+git; new pools, and questions that need a new query embedding or new
+extraction rules, are measured at the site ([ADR-0019](adr/0019-retire-colab-pipeline.md)).
 
-Retained runs live under the run root documented in the
-[sandbox lane](colab-playground.md#sandbox-lane-daily-iteration); the current
+Retained runs live under a private run root outside git; the current
 layout uses `data/pools-*.jsonl` for replay pools, `data/census-stored-*.jsonl`
 for stored-content censuses and `reports/l1-*.json` for gate/probe reports.
 These are private run artifacts: never commit them; shared reports carry ids,
@@ -2187,7 +2193,7 @@ the dated record under `docs/records/`.
 | 2026-10-24 | `5e8ca4c` (G4 session S7); capture/replay `170ac64` (same retrieval path) | `colab_manuals_qwen3_8b_4096_ced400a7` (rules `ced400a7`, Qwen3-Embedding-8B dim 4096); replay cells `k60d50a1` (rerank on) vs `k60-off` within one pool per arm, section-level scoring | Cross-encoder A/B, one arm per session (Qwen3-Reranker 8B, 4B): dev 127 records (51 reranked, 76 identifier rows bypassed; 117 scored, 46 natural-language), sections 17 (all reranked); pre-registered rule plus 2026-10-23 addendum; holdout not read | **No-adopt; rerank default stays off.** 8B: dev r@5 net -4 rows, CI [-8, -1] (lost CMP-06, CMP-11, TBL-05, VER-02; gained none); sections r@5 net +5, CI [+2, +9] (SEC-01/03/04/06/07); dev r@1 net -3, CI [-10, +4]; class floor 0.05 breached on dev: comparative r@1 0.333->0.25, r@5 0.917->0.75, MRR 0.583->0.451, table r@1 0.75->0.25, r@5 1.0->0.75, MRR 0.8->0.417, version r@5 1.0->0.857; latency p50/p95 off->on c1 305/635 -> 2,091/2,465 ms, c4 295/709 -> 4,723/5,649 ms, 0 errors. 4B: dev r@5 net -3, CI [-7, 0] (lost DIA-02, TBL-05, VER-02; gained none); sections r@5 net +3, CI [0, +6] (SEC-01/04/06); dev r@1 net -3, CI [-10, +4]; class floor breached on dev: comparative MRR 0.583->0.506, table r@1 0.75->0.5, r@5 1.0->0.75, MRR 0.8->0.625, version r@1 0.571->0.429, r@5 1.0->0.857, MRR 0.738->0.607; latency p50/p95 off->on c1 312/616 -> 1,558/1,941 ms, c4 293/698 -> 2,686/3,365 ms, 0 errors. Both arms: criteria 1 and 3 fail, criterion 2 passes, 0 must_not violations dev and sections; `replay.py --choose`: neither arm passes. r@1 movers on dev, 8B gained DIA-23, LEG-09, SYN-26, SYN-27, VER-12, lost CMP-10, DIA-17, LEG-02, LEG-03, SYN-31, TBL-01, TBL-02, VER-08; 4B gained CMP-07, DIA-23, LEG-09, SYN-27, VER-12, lost CMP-10, DIA-17, DIA-32, LEG-02, SYN-31, TBL-01, VER-08, VER-13. **Decision: do not ask the platform to serve a reranker on this evidence** (cross-encoders help section-level questions but cost natural-language dev rows and small classes at 5-16x p50 latency; latency was report-only). **Replay caveat:** replay fuses without the entry ids, so replay order can differ from live capture for message-id queries; both arms report `identifier_rows_unchanged: false` (identifier rows bypass the cross-encoder and should not move), most likely this caveat and not confirmed; it applies to the on and off cells alike, so each comparison stays internal to its pool and on-off deltas are never subtracted across pools. Verdicts: `verdict-8b.json`, `verdict-4b.json` (local run folders `2026-10-24-5e8ca4c-s7-{8b,4b}`). |
 | 2026-10-26 | 97e4fd8 | synthetic paraphrase hash venue (`paraphrase-manuals`, 22 entries, 15 docs, `EMBED_MODE=hash`, `ALLOW_HASH_MODE`) | `eval:paraphrase` baseline re-record (`eval_retrieval.py --suite paraphrase --update-baseline`) after the reviewed `rrf_k` 2→60 default | Committed 2026-09-03 hash baseline was stale: r@1 0.90→0.80, MRR 0.925→0.875, nDCG@8 0.932→0.895, r@5 held 0.95, 0 `must_not` violations. Only `PAR-04` (`doc_number`) and `PAR-19` (`diagnostic`) moved rank 1→2; no other row's recall/MRR changed. One-variable A/B on identical code and corpus: at 97e4fd8 `RRF_K` 60 gives 0.80/0.875 and `RRF_K` 2 gives 0.90/0.925; at baseline-era 32e8054 `RRF_K` 2 gives 0.90/0.925 and `RRF_K` 60 gives 0.80/0.875. The `rrf_k` change was pre-registered and live-confirmed for dev (r@1 0.658→0.702); gate ratios are unchanged, and the recorded baseline is now the `rrf_k` 60 anchor. Two literal check runs after the re-record are identical and green |
 
-**2026-10-23 default decision.** The maintainer adopted `medium` reasoning effort on both routes as the shipped default after the S9 medium arm (126 dev rows: 119 pass against 115 low and 88 xhigh; 0 `generation_incomplete`; latency p50 87.5 s, p95 162 s, max 232 s). This note carries no new run. The xhigh and low rows above stay as the history they measured. Live confirmation of the changed default on G4 has not been run.
+**2026-10-23 default decision.** The maintainer adopted `medium` reasoning effort on both routes as the shipped default after the S9 medium arm (126 dev rows: 119 pass against 115 low and 88 xhigh; 0 `generation_incomplete`; latency p50 87.5 s, p95 162 s, max 232 s). This note carries no new run. The xhigh and low rows above stay as the history they measured. Live confirmation of the changed default has not been run; it is a site measurement.
 
 ### Protected holdout acquisition
 

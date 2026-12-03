@@ -1,6 +1,6 @@
 # Sourced (POSIX sh), never executed: the local 8 GB vLLM lane's reasoning budget. The app
 # defaults assume a 262144-token window and this lane serves 4096, so unless LLM_MAX_MODEL_LEN is
-# declared (as the Colab lane does), pin every unset budget key here.
+# declared, pin every unset budget key here.
 if [ -z "${LLM_MAX_MODEL_LEN:-}" ]; then
     : "${LLM_MAX_MODEL_LEN:=4096}" "${LLM_RESERVED_OUTPUT_TOKENS:=1536}"
     : "${LLM_THINKING_RESERVE_TOKENS_SIMPLE:=0}" "${LLM_THINKING_RESERVE_TOKENS_COMPLEX:=1000}"

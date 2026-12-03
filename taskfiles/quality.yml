@@ -132,9 +132,9 @@ tasks:
       Runs in an allowlisted environment, on disk outside the repository,
       under a memory cap, and writes a receipt under
       $XDG_STATE_HOME/mainframe-rag/local-verify. Refuses (exit 2) when the
-      interpreter imports another tree's src, the Colab assignment lock is
-      held, or pytest already runs from this tree. Never a substitute for the
-      CI unit lane, which owns the full suite.
+      interpreter imports another tree's src, or pytest already runs from
+      this tree. Never a substitute for the CI unit lane, which owns the full
+      suite.
     cmds:
       - 'python3 -I scripts/local_verify.py {{.CLI_ARGS}}'
 

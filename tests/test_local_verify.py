@@ -1,7 +1,6 @@
 """Hermetic local verification runner: each guarantee refuses, then the next run proceeds."""
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 import shlex
@@ -13,7 +12,6 @@ from pathlib import Path
 
 import pytest
 import yaml
-from scripts import colab as controller
 from scripts import local_selection
 from scripts import local_verify as lv
 
@@ -100,25 +98,6 @@ def test_ram_backed_out_dir_refuses_by_longest_mount_prefix(tmp_path):
     lv.check_disk_backed(Path('/tmp/disk/run'), mounts)
 
 
-def test_busy_assignment_lock_names_holder_then_released_lock_proceeds(tmp_path):
-    lock = tmp_path / 'assignment.lock'
-    assert lv.assignment_lock_holder(lock) is None  # never created: nobody holds it
-    with open(lock, 'w+b') as holder:
-        holder.write(f'{os.getpid()}\n'.encode())
-        holder.flush()
-        fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        assert lv.assignment_lock_holder(lock) == f'PID {os.getpid()}'
-        holder.truncate(0)
-        assert lv.assignment_lock_holder(lock) == 'an unrecorded PID'
-    assert lv.assignment_lock_holder(lock) is None
-
-
-def test_probe_sees_the_lock_the_colab_controller_holds():
-    with controller.assignment_lock():
-        assert lv.assignment_lock_holder(lv.colab_assignment_lock()) == f'PID {os.getpid()}'
-    assert lv.assignment_lock_holder(lv.colab_assignment_lock()) is None
-
-
 def test_pytest_running_from_this_tree_refuses_then_clears(tmp_path):
     inside, outside = tmp_path / 'wt', tmp_path / 'elsewhere'
     (inside / 'tests').mkdir(parents=True)
@@ -201,8 +180,7 @@ def test_run_writes_a_receipt_for_exactly_the_selection_and_drops_ambient_env(mo
     monkeypatch.setenv('EMBED_MODE', 'dense')
     monkeypatch.setenv('PYTHONPATH', '/other/src')
     try:
-        code = lv.main(['--no-memory-cap', '--python', nested_python(tmp_path), '--out-dir', str(out), node],
-                       lock=out / 'no-lock')
+        code = lv.main(['--no-memory-cap', '--python', nested_python(tmp_path), '--out-dir', str(out), node])
         (run,) = [p for p in out.iterdir() if p.is_dir()]
         receipt = json.loads((run / 'receipt.json').read_text())
     finally:
@@ -218,12 +196,12 @@ def test_run_writes_a_receipt_for_exactly_the_selection_and_drops_ambient_env(mo
 
 
 def test_t0_targets_follow_the_ci_lint_scope():
-    changed = ['scripts/colab.py', 'scripts/review_tooling.py', 'src/mainframe_rag/config.py',
+    changed = ['scripts/kube_forward.py', 'scripts/review_tooling.py', 'src/mainframe_rag/config.py',
                'tests/test_local_verify.py', 'docs/testing.md', 'src/mainframe_rag/deleted.py']
     assert lv.t0_targets(ROOT, changed) == {
         'ruff': ['scripts/review_tooling.py', 'src/mainframe_rag/config.py', 'tests/test_local_verify.py'],
         'mypy_src': ['src'], 'mypy_scripts': ['scripts/review_tooling.py']}
-    assert lv.t0_targets(ROOT, ['scripts/colab.py']) == {'ruff': [], 'mypy_src': [], 'mypy_scripts': []}
+    assert lv.t0_targets(ROOT, ['scripts/kube_forward.py']) == {'ruff': [], 'mypy_src': [], 'mypy_scripts': []}
 
 
 def test_t0_script_scope_matches_the_ci_lint_step():
@@ -283,10 +261,10 @@ def test_unmapped_change_refuses_then_a_select_override_runs_and_is_recorded(mon
     monkeypatch.setattr(local_selection, 'select', lambda changed, force_t2=False: local_selection.Selection(
         'T1', (), {}, (), (orphan,)))
     common = ['--no-memory-cap', '--python', nested_python(tmp_path), '--out-dir', str(tmp_path / 'out')]
-    assert lv.main(common, lock=tmp_path / 'no-lock') == 2
+    assert lv.main(common) == 2
     assert f'unmapped change(s) with no test: {orphan}' in capsys.readouterr().err
     node = 'tests/test_local_selection.py::test_selection_is_deterministic_and_sorted'
-    assert lv.main([*common, '--select', node], lock=tmp_path / 'no-lock') == 0
+    assert lv.main([*common, '--select', node]) == 0
     (run,) = [p for p in (tmp_path / 'out').iterdir() if p.is_dir() and (p / 'receipt.json').exists()]
     receipt = json.loads((run / 'receipt.json').read_text())
     assert (receipt['tier'], receipt['selection']['mode'], receipt['selection']['tests']) == ('T1', 'auto', [node])
@@ -301,7 +279,7 @@ def test_auto_selection_of_only_the_runner_self_test_refuses_with_a_fixed_messag
     monkeypatch.setattr(lv, 'changed_paths', lambda root, state: [changed])
     monkeypatch.setattr(local_selection, 'select', lambda changed, force_t2=False: local_selection.Selection(
         'T1', (), {}, (), (), tuple(changed)))
-    assert lv.main(['--no-memory-cap', '--out-dir', str(tmp_path / 'out')], lock=tmp_path / 'no-lock') == 2
+    assert lv.main(['--no-memory-cap', '--out-dir', str(tmp_path / 'out')]) == 2
     err = capsys.readouterr().err
     assert f'harness self-test change(s) are owned by CI or isolated pytest: {changed}' in err
     assert 'exercises this runner; run it with pytest or CI' in err
@@ -309,26 +287,5 @@ def test_auto_selection_of_only_the_runner_self_test_refuses_with_a_fixed_messag
 
 def test_explicit_mode_rejects_auto_mode_options(tmp_path, capsys):
     args = ['--no-memory-cap', '--out-dir', str(tmp_path), '--t2', 'tests/test_local_verify.py']
-    assert lv.main(args, lock=tmp_path / 'no-lock') == 2
+    assert lv.main(args) == 2
     assert 'apply to auto mode' in capsys.readouterr().err
-
-
-def test_colab_lock_matters_only_for_selections_that_exercise_the_controller():
-    assert lv.colab_lock_sensitive(['tests/test_config.py', 'tests/test_local_selection.py']) == []
-    assert lv.colab_lock_sensitive(['tests/test_colab.py::test_x', 'tests/test_config.py']) == ['tests/test_colab.py']
-    assert 'tests/test_local_verify.py' in lv.colab_lock_sensitive(['tests/test_local_verify.py'])
-
-
-def test_held_lock_refuses_a_controller_selection_but_not_an_unrelated_one(tmp_path, capsys, disk_backed_tmp):
-    lock = tmp_path / 'assignment.lock'
-    common = ['--no-memory-cap', '--python', nested_python(tmp_path), '--out-dir', str(tmp_path / 'out')]
-    unrelated = 'tests/test_local_selection.py::test_selection_is_deterministic_and_sorted'
-    with open(lock, 'w+b') as holder:
-        holder.write(b'4242\n')
-        holder.flush()
-        fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        assert lv.main([*common, 'tests/test_colab.py::test_x'], lock=lock) == 2
-        assert 'held by PID 4242 and the selection runs tests/test_colab.py' in capsys.readouterr().err
-        assert lv.main([*common, unrelated], lock=lock) == 0
-    (run,) = [p for p in (tmp_path / 'out').iterdir() if (p / 'receipt.json').exists()]
-    assert json.loads((run / 'receipt.json').read_text())['colab_lock_checked'] is False

@@ -409,7 +409,7 @@ _LOCAL_8GB_BUDGET = {"LLM_MAX_MODEL_LEN": "4096", "LLM_RESERVED_OUTPUT_TOKENS": 
     # A caller-set key survives; the rest of the lane budget is still pinned.
     ({"LLM_REASONING_EFFORT_COMPLEX": "medium"},
      {**_LOCAL_8GB_BUDGET, "LLM_REASONING_EFFORT_COMPLEX": "medium"}),
-    # A declared window (the Colab lane) leaves every other key to Settings.
+    # A declared window leaves every other key to Settings.
     ({"LLM_MAX_MODEL_LEN": "32768"},
      {key: ("32768" if key == "LLM_MAX_MODEL_LEN" else "") for key in _BUDGET_KEYS}),
 ])
