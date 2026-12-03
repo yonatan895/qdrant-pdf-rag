@@ -6,16 +6,16 @@ within small bounds by `checker.py` (stdlib only, breadth first): named
 invariants, step invariants, deadlock, and recoverability ("from every
 reachable state a goal stays reachable through ordinary steps"), each with a
 shortest counterexample trace. Witness predicates guard against a vacuous
-model. Specs run in the ordinary unit shards.
+model. Specs run in the unit shards.
 
-Map (`tests/test_specs_<model>.py` checks each model):
+Map (`tests/test_specs_<model>.py` checks each):
 - `publication.py`: the publication lifecycle (publish, seal, swap, sidecar,
   data and snapshot disposal, the exact reader), 22 properties plus deadlock;
 - `doc_completion.py`: one walked document's points, completion marker and
   ledger record across runs, crashes, faults and edits, with the status
   vocabulary its consumers read, 5 properties;
 - `gap_import.py`: the gap release import and its patch ledger across
-  crashes, reruns and operator actions, 9 properties.
+  crashes, reruns and operators, 9 properties.
 
 Trace conformance: `conformance.py` records the real publish and dispose code
 (a test-side recorder around the storage client's writes, the sidecar and the
@@ -36,7 +36,8 @@ Rules:
 - A Broken flag re-introduces one real defect, escaped to main or found in
   review, cited with its fix (`publication.BROKEN`), and must be caught by
   exactly the property named for it, plus any consequence it declares: a
-  goal broken through a later guard, or another property the same step breaks.
+  goal broken through a later guard, or a step invariant violated on the
+  same edge.
   Never invent one. A guard mutation that is no past defect is a
   sensitivity probe in the test file, not a flag.
 - A violation the model finds on main is pinned as `Config.expected` with its

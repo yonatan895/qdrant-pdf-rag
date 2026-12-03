@@ -39,18 +39,20 @@ REPO = Path(__file__).resolve().parents[1]
 # Distinct states and BFS depth of each fixed configuration. A change here
 # is a change of the model: say why in the PR (a collapse hides behaviour).
 EXPECTED = {
-    "crash": (2629, 27),
-    "operator": (1675, 31),
-    "operator-stops": (2278, 34),
-    "near-miss": (1184, 27),
-    "stray": (1387, 22),
-    "rework": (4654, 39),
-    "stray-on-patch-path": (86, 20),
-    "hidden-heading": (86, 20),
+    "crash": (5186, 39),
+    "operator": (3319, 34),
+    "operator-stops": (5254, 39),
+    "near-miss": (2251, 37),
+    "stray": (2699, 31),
+    "rework": (9182, 49),
+    "stray-on-patch-path": (168, 29),
+    "half-absorbed": (138, 27),
+    "hidden-heading": (168, 29),
 }
 # The expected violations on main and the last step of their shortest trace.
 EXPECTED_TRACES = {
     ("stray-on-patch-path", "ReadyTreeIsUpstreamPlusReapplied"): (14, "R: summary: IMPORT READY"),
+    ("half-absorbed", "ImportConverges"): (0, ""),
     ("hidden-heading", "NoPatchSilentlyLost"): (14, "R: summary: IMPORT READY"),
     ("hidden-heading", "ReadyTreeIsUpstreamPlusReapplied"): (14, "R: summary: IMPORT READY"),
 }
@@ -72,7 +74,8 @@ def test_fixed_model_holds_every_property(name: str) -> None:
     assert set(report.violations) == set(expected), f"expected violations {expected}"
     for prop in expected:
         trace = report.violations[prop].trace
-        assert (len(trace), trace[-1]) == EXPECTED_TRACES[(name, prop)], report.violations[prop].render()
+        last = trace[-1] if trace else ""  # an unrecoverable initial state has no step
+        assert (len(trace), last) == EXPECTED_TRACES[(name, prop)], report.violations[prop].render()
     assert not report.missed, f"witnesses never reached: {sorted(report.missed)}"
     assert (report.states, report.depth) == EXPECTED[name], report.summary()
 
@@ -83,6 +86,9 @@ def test_broken_flag_is_caught_by_its_named_property(flag: str) -> None:
     assert not CONFIGS[expected.config].expected  # nothing else can explain a violation there
     report = check(spec(broken_config(flag)))
     assert set(report.violations) == {expected.catches, *expected.consequences}, report.summary()
+    # A consequence is a step invariant violated on the same edge as the named property.
+    for name in expected.consequences:
+        assert name in TRANSITIONS and report.violations[name].trace == report.violations[expected.catches].trace
     # The same properties hold without the flag in the same configuration.
     assert not set(report.violations) & set(_fixed(expected.config).violations)
 
@@ -111,10 +117,8 @@ def _edges(name: str) -> list[tuple[gap_import.State, Step[gap_import.State]]]:
 def test_every_write_has_a_crash_successor() -> None:
     # A crash at a step: after the write before it.
     pcs = {step.label.removeprefix("R: crash at ") for _, step in _edges("crash") if step.kind == CRASH}
-    assert pcs == {"s0.detach", "s0.branch", "s0.mark", "s0.files", "s1", "s3", "s4", "s5", "s5.commit", "s6",
+    assert pcs == {"s0.abort", "s0.detach", "s0.branch", "s0.mark", "s0.files", "s1", "s3", "s4", "s5", "s5.commit", "s6",
                    "s6.rec", "s6.abort", "s6.aside", "s6.note", "s7", "s7.mark", "s7.ready"}
-    operator = {step.label for _, step in _edges("operator") if step.kind == CRASH}
-    assert "R: crash at s0.abort" in operator  # after the stash
 
 
 def test_the_rerun_paths_after_import_ready_are_reachable() -> None:
@@ -218,7 +222,7 @@ def _rewrite(monkeypatch: pytest.MonkeyPatch, change) -> None:
 def test_step_7_is_load_bearing(monkeypatch: pytest.MonkeyPatch) -> None:
     # Without the path proof, an unledgered change on its own path reaches
     # IMPORT READY.
-    monkeypatch.setattr(gap_import, "drift", lambda s, t: gap_import.ledger_paths(s.branch.ledger))
+    monkeypatch.setattr(gap_import, "drift", lambda s, t: gap_import.ledger_paths(s, s.branch.ledger))
     report = check(spec(_without_witnesses("stray")))
     assert set(report.violations) == {"ReadyTreeIsUpstreamPlusReapplied"}, report.summary()
 
@@ -233,7 +237,8 @@ def test_a_set_aside_patch_recorded_as_reapplied_is_caught(monkeypatch: pytest.M
 
     _rewrite(monkeypatch, misrecord)
     report = check(spec(_without_witnesses("crash")))
-    assert "SetAsideNeverReportedApplied" in report.violations, report.summary()
+    # Step 7 then stops on the re-appended section: the import never converges.
+    assert set(report.violations) == {"SetAsideNeverReportedApplied", "ImportConverges"}, report.summary()
 
 
 def test_a_missing_issue_note_is_caught(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -244,19 +249,19 @@ def test_a_missing_issue_note_is_caught(monkeypatch: pytest.MonkeyPatch) -> None
         return step
 
     _rewrite(monkeypatch, drop_note)
-    assert "NoPatchSilentlyLost" in check(spec(_without_witnesses("crash"))).violations
+    assert set(check(spec(_without_witnesses("crash"))).violations) == {"NoPatchSilentlyLost"}
     rework = check(spec(replace(_without_witnesses("rework"), skip=frozenset({"NoPatchSilentlyLost"}))))
-    assert "MainAccountsForEveryPatch" in rework.violations, rework.summary()
+    assert set(rework.violations) == {"MainAccountsForEveryPatch"}, rework.summary()
 
 
 def test_the_no_op_test_is_load_bearing(monkeypatch: pytest.MonkeyPatch) -> None:
     # Never a no-op: a rerun on a standing IMPORT READY rebuilds it.
     monkeypatch.setattr(gap_import, "unchanged_since_ready", lambda s: False)
-    assert "RerunAfterReadyChangesNothing" in check(spec(_without_witnesses("crash"))).violations
+    assert set(check(spec(_without_witnesses("crash"))).violations) == {"RerunAfterReadyChangesNothing"}
     # A no-op that ignores origin/main: a moved main keeps a stale IMPORT READY forever.
     monkeypatch.setattr(gap_import, "unchanged_since_ready", lambda s: s.files is not None and s.files.done)
     report = check(spec(_without_witnesses("crash")))
-    assert "ImportConverges" in report.violations, report.summary()
+    assert set(report.violations) == {"ImportConverges"}, report.summary()
 
 
 def test_resuming_instead_of_resetting_breaks_the_order(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -275,7 +280,7 @@ def test_resuming_instead_of_resetting_breaks_the_order(monkeypatch: pytest.Monk
     small = replace(_without_witnesses("crash"), patches=1, fates=(gap_import.APPLIES,), main_moves=0,
                     drop_files=False, leave=False)
     report = check(spec(small))
-    assert "GapPatchesFollowTheMerge" in report.violations, report.summary()
+    assert set(report.violations) == {"GapPatchesFollowTheMerge"}, report.summary()
 
 
 def test_the_specs_stay_fast() -> None:

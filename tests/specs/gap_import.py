@@ -62,14 +62,14 @@ recorded); the next upstream release.
 
 Abstractions (what the model cannot express)
 - Content is abstract: a tree is (the release merged, the gap patches whose
-  change it holds, the unledgered change). A patch touches one path, its
-  own; the unledgered change touches its own path, a ledgered patch's path
-  on other lines, that patch's lines, or lines the release changes. A
-  patch's fate on a release is one of applies, conflicts (upstream changed
-  its lines) and empty (upstream made the same change); patches do not
-  depend on each other. A patch that upstream absorbed on one of two paths
-  is not modelled (step 7 then stops on every rerun until an MR fixes the
-  ledger).
+  change it holds, the unledgered change). A patch touches its own path,
+  and a wide patch a second one; the unledgered change touches its own
+  path, a ledgered patch's path on other lines, that patch's lines, or lines
+  the release changes. A patch's fate on a release is one of applies,
+  conflicts (upstream changed its lines), empty (upstream made the same
+  change) and half-absorbed (a wide patch whose second path upstream
+  changed the same way: the pick applies, the path line stays); patches do
+  not depend on each other.
 - Ledger headings come in three forms: exact, a near miss that starts with
   `##` (the strict check refuses it), and a `# GL#N <sha>` line, which no
   check reads. A non-exact heading's `- path:` lines belong to the section
@@ -89,6 +89,19 @@ Abstractions (what the model cannot express)
   detaches only on the unfinished import, once each. The MR is pushed only
   after IMPORT READY and merged while it is up to date with main; its body
   carries `reapplied.txt`, the record of a set-aside patch once merged.
+- Not explored or not read: no environment step reaches step 0's "operation
+  in progress outside the unfinished import" or "local changes" stops; no
+  property reads the "already pushed" or "changed after IMPORT READY" stops
+  (an operator commit has no tree); the stop when renaming the kept branch
+  fails is not modelled; a heading one reader refuses and the other ignores
+  (a leading Unicode blank: `release.py` strips it, the script's awk does
+  not) has no form. The stash holds the script's own conflict state as one
+  item, however many reruns stash it. A set-aside patch's change left in
+  the tree is caught by step 7 before SetAsideNeverReportedApplied reads the
+  tree. The violation configs hold the fates fixed: the step-7 stops when
+  the patch on a shared path is set aside, a hidden heading before the first
+  exact one, and a hidden patch that upstream absorbed (the record lost, the
+  tree right) are not pinned.
 
 A change to the modelled script updates this model, its Broken flags and
 their tests in the same PR (docs/testing.md, executable specs).
@@ -103,7 +116,7 @@ from typing import Any, NamedTuple
 
 from tests.specs.checker import CRASH, ENV, STEP, Spec, Step
 
-APPLIES, CONFLICTS, EMPTY = "applies", "conflicts", "empty"
+APPLIES, CONFLICTS, EMPTY, HALF = "applies", "conflicts", "empty", "half-absorbed"
 EXACT, NEAR, HIDDEN = "exact", "near-miss", "hidden"
 # Where the unledgered change on main sits: its own path (step 7 stops), a
 # ledgered patch's path on other lines, that patch's lines (the revert
@@ -111,6 +124,8 @@ EXACT, NEAR, HIDDEN = "exact", "near-miss", "hidden"
 OWN_PATH, PATCH_PATH, ON_PATCH, ON_RELEASE = "own-path", "patch-path", "on-patch", "on-release"
 STRAY_PATH = {OWN_PATH: 90, PATCH_PATH: 0, ON_PATCH: 0, ON_RELEASE: 91}
 UNFINISHED_COMMIT, LATE_COMMIT = 1, 2  # operator commit tokens
+WIDE = 100  # a wide patch p's second path is WIDE + p
+OWN_CONFLICT = "script"  # the stash entry that holds the script's own conflict state
 
 
 class Entry(NamedTuple):
@@ -162,11 +177,12 @@ class Run(NamedTuple):
 class State(NamedTuple):
     fates: tuple[tuple[str, ...], ...]  # fates[rel - 1][patch]
     stray: str | None  # the kind of the unledgered change (main.tree.stray: whether it is there)
+    wide: frozenset[int]  # patches that touch a second path
     main: Main
     sha: int  # the release being imported (SHA)
     branch: Branch | None  # import/<SHA>
     head: str  # branch | base (detached at origin/main) | other (another clean branch) | lost
-    inprog: str | None  # revert | merge | pick | rebase
+    inprog: str | None  # revert | merge | pick (a conflict) | pick-empty (nothing to commit) | rebase
     dirty: frozenset[str]  # operator work uncommitted in the checkout
     stash: frozenset[str]
     kept: frozenset[str]  # operator work on a kept branch, a branch the operator made, or origin
@@ -189,6 +205,7 @@ class Config:
     fates: tuple[str, ...] = (APPLIES, CONFLICTS, EMPTY)  # a patch's possible fates on each release
     forms: tuple[str, ...] = ()  # heading form per patch (default: all exact)
     strays: tuple[str, ...] = ()  # kinds of an unledgered change on main (initial states)
+    wide: frozenset[int] = frozenset()  # patches that touch a second path
     max_rel: int = 1
     crashes: bool = True
     main_moves: int = 0
@@ -226,7 +243,7 @@ def initial(cfg: Config) -> tuple[State, ...]:
         tree = Tree(0, frozenset(range(cfg.patches)), kind is not None)
         for row in itertools.product(cfg.fates, repeat=cfg.patches * cfg.max_rel):
             fates = tuple(row[r * cfg.patches:(r + 1) * cfg.patches] for r in range(cfg.max_rel))
-            states.append(State(fates, kind, Main(0, ledger, tree, 0), 1, None, "other", None, frozenset(),
+            states.append(State(fates, kind, cfg.wide, Main(0, ledger, tree, 0), 1, None, "other", None, frozenset(),
                                 frozenset(), frozenset(), None, None, False, frozenset(), frozenset(),
                                 frozenset(range(cfg.patches)), frozenset(), frozenset(), 0, None))
     return tuple(states)
@@ -243,14 +260,15 @@ def content(s: State, t: Tree) -> Tree:
 def drift(s: State, t: Tree) -> frozenset[int]:
     """Step 7's `git diff --name-only "$SHA" HEAD` outside the site layer."""
     paths = set(content(s, t).eff)
+    paths |= {WIDE + p for p in paths if p in s.wide and _fate(s, t.rel, p) != HALF}
     if t.stray and s.stray is not None:
         paths.add(STRAY_PATH[s.stray])
     return frozenset(paths)
 
 
-def ledger_paths(ledger: tuple[Entry, ...]) -> frozenset[int]:
+def ledger_paths(s: State, ledger: tuple[Entry, ...]) -> frozenset[int]:
     """Step 7's `sed -n 's/^- path: //p'`: every section's path lines, whatever its heading."""
-    return frozenset(e.patch for e in ledger)
+    return frozenset(e.patch for e in ledger) | frozenset(WIDE + e.patch for e in ledger if e.patch in s.wide)
 
 
 def sections(ledger: tuple[Entry, ...]) -> tuple[tuple[Entry, ...], dict[int, tuple[Entry, ...]]]:
@@ -342,19 +360,25 @@ def run_steps(cfg: Config, s: State) -> Iterator[Step[State]]:
             return
         yield from then("s0.stash", unfinished=unfinished, keep=keep)
     elif pc == "s0.stash":
-        if run.unfinished and s.dirty:
+        # `git status --porcelain` on the unfinished import: operator changes,
+        # or the script's own conflict or staged merge (an empty pick leaves
+        # nothing to stash).
+        own = s.inprog in ("merge", "revert", "pick")
+        if run.unfinished and (s.dirty or own):
             if "reset_discards_uncommitted" in cfg.broken:
                 yield Step("R: reset --hard discards the uncommitted changes",
                            go(s._replace(dirty=frozenset()), "s0.abort"))
             else:
                 inprog = None if s.inprog == "merge" else s.inprog
                 yield Step("R: stash the unfinished import's changes",
-                           go(s._replace(stash=s.stash | s.dirty, dirty=frozenset(), inprog=inprog), "s0.abort"))
+                           go(s._replace(stash=s.stash | s.dirty | ({OWN_CONFLICT} if own else frozenset()),
+                                         dirty=frozenset(), inprog=inprog), "s0.abort"))
         else:
             yield from then("s0.abort")
     elif pc == "s0.abort":
-        if s.inprog in ("merge", "revert", "pick"):
-            yield Step(f"R: abort the {s.inprog}", go(s._replace(inprog=None), "s0.detach"))
+        if s.inprog in ("merge", "revert", "pick", "pick-empty"):
+            what = {"pick-empty": "pick"}.get(s.inprog, s.inprog)
+            yield Step(f"R: abort the {what}", go(s._replace(inprog=None), "s0.detach"))
         elif s.inprog is not None:
             yield stop("an operation in progress outside the unfinished import")
         else:
@@ -429,14 +453,15 @@ def run_steps(cfg: Config, s: State) -> Iterator[Step[State]]:
             yield from then("s6.ledger" if any(k == "reapplied" for k, _ in s.files.lines) else "s7")
             return
         p = run.todo[0]
-        if _fate(s, s.sha, p) == APPLIES:
+        if _fate(s, s.sha, p) in (APPLIES, HALF):
             t = s.branch.tree
             yield Step(f"R: cherry-pick patch {p}",
                        go(s._replace(branch=br(commits=s.branch.commits + (("pick", p),),
                                                tree=t._replace(eff=t.eff | {p}))), "s6.rec"))
         else:
             yield Step(f"R: cherry-pick patch {p} stops ({_fate(s, s.sha, p)})",
-                       go(s._replace(inprog="pick"), "s6.abort"))
+                       go(s._replace(inprog="pick" if _fate(s, s.sha, p) == CONFLICTS else "pick-empty"),
+                          "s6.abort"))
     elif pc == "s6.rec":
         assert s.files is not None
         p = run.todo[0]
@@ -465,7 +490,7 @@ def run_steps(cfg: Config, s: State) -> Iterator[Step[State]]:
                                            ledger=s.branch.ledger + appended)), "s7"))
     elif pc == "s7":
         assert s.branch is not None and s.files is not None
-        if drift(s, s.branch.tree) != ledger_paths(s.branch.ledger):
+        if drift(s, s.branch.tree) != ledger_paths(s, s.branch.ledger):
             yield stop("upstream-owned paths differ from the ledger")
             return
         yield Step("R: write the two diffs", go(s._replace(files=s.files._replace(done=True)), "s7.mark"))
@@ -572,8 +597,11 @@ def quiescent(s: State) -> bool:
     return s.run is None
 
 
+READY_LABELS = frozenset({"R: summary: IMPORT READY", "R: unchanged since IMPORT READY: IMPORT READY"})
+
+
 def _ready(st: Step[State]) -> bool:
-    return st.label.endswith("IMPORT READY")
+    return st.label in READY_LABELS
 
 
 def expected_tree(s: State) -> Tree:
@@ -684,6 +712,9 @@ WITNESSES = {
     and {k for k, _ in s.files.lines} == {"reapplied", "set-aside"},
     "empty-pick": lambda s: _at(s, "s6.abort") and s.run is not None and _fate(s, s.sha, s.run.todo[0]) == EMPTY,
     "crash-in-pick": lambda s: s.run is None and s.inprog == "pick",
+    "conflict-stashed": lambda s: OWN_CONFLICT in s.stash,
+    "half-absorbed-reapplied": lambda s: s.files is not None and any(
+        k == "reapplied" and _fate(s, s.sha, p) == HALF for k, p in s.files.lines),
     "crash-in-merge": lambda s: s.run is None and s.inprog == "merge",
     "aside-without-note": lambda s: s.run is None and s.files is not None and any(
         k == "set-aside" and p not in s.files.notes for k, p in s.files.lines),
@@ -710,6 +741,7 @@ CONFIGS = {
     # moving, $R removed, the operator on another branch.
     "crash": Config("crash", main_moves=1, drop_files=True, leave=True,
                     witnesses=("ready", "reapplied-and-set-aside", "empty-pick", "crash-in-pick", "crash-in-merge",
+                               "conflict-stashed",
                                "aside-without-note", "rebuilt-after-main-moved", "rerun-after-removed-files")),
     # The operator edits and commits on an unfinished import; reruns keep both.
     "operator": Config("operator", patches=1, edits=True, commits=True,
@@ -717,7 +749,7 @@ CONFIGS = {
     # What step 0 refuses until the operator acts: a commit after IMPORT
     # READY, a detached HEAD on a new commit, a rebase in progress.
     "operator-stops": Config("operator-stops", patches=1, fates=(APPLIES, CONFLICTS), edits=True,
-                             after_ready=True, detached=True, rebase=True, merge=True,
+                             after_ready=True, detached=True, rebase=True, merge=True, drop_files=True,
                              skip=frozenset({"ImportConverges"}),
                              witnesses=("changed-after-ready", "lost-head-kept", "rebase", "stashed")),
     # A near-miss heading: step 3 stops until an MR fixes it.
@@ -736,6 +768,12 @@ CONFIGS = {
                    ("step 7 compares path names: an unledgered change on a ledgered patch's path, on other "
                     "lines, survives the revert, the merge and the re-apply and reaches IMPORT READY")),),
         witnesses=("stray-ready",)),
+    "half-absorbed": Config(
+        "half-absorbed", patches=1, wide=frozenset({0}), fates=(HALF,),
+        expected=(("ImportConverges",
+                   ("a wide patch that upstream absorbed on its second path is re-applied, then step 7 stops "
+                    "on its stale path line on every rerun")),),
+        witnesses=("half-absorbed-reapplied",)),
     "hidden-heading": Config(
         "hidden-heading", fates=(APPLIES,), forms=(EXACT, HIDDEN),
         expected=(("NoPatchSilentlyLost",
@@ -751,8 +789,8 @@ CONFIGS = {
 class Broken:
     """A reproduction of a real past defect: the change it undoes, the
     configuration that reaches it, the property that must catch it, where it
-    was found and how it was fixed. A consequence is another property the
-    same defect breaks, through the step the source names."""
+    was found and how it was fixed. A consequence is a step invariant the
+    defect violates on the same edge as the named property."""
 
     config: str
     catches: str
