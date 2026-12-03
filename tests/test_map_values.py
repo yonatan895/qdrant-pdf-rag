@@ -48,7 +48,7 @@ TEAM_TOOLS_KEYS = [
 ]
 ZOS_KEYS = (
     "ZOS_READ_ENABLED", "ZOS_READ_DRY_RUN", "ZOS_READ_SECRET", "ZOS_READ_AUDIT_SECRET", "ZOS_READ_AUDIT_SECRET_KEY",
-    "ZOS_READ_APPROVED_ROLES",
+    "ZOS_READ_APPROVED_ROLES", "ZOS_READ_PIPE_SECRET",
     "ZOS_READ_DATASET_ALLOWLIST", "ZOS_READ_ENABLED_TOOLS", "ZOS_READ_JES_JOBNAME_PREFIXES",
     "ZOS_READ_JES_OWNER_PREFIXES", "ZOS_FTP_HOST", "ZOS_FTP_PORT", "ZOS_FTP_HOST_IP", "ZOS_FTP_PASSIVE_PORTS",
     "ZOS_FTP_TRANSPORT_MODE", "ZOS_FTP_PLAIN_ACCEPTED", "ZOS_FTP_CA_FILE", "ZOS_FTP_ENCODING",
@@ -80,7 +80,8 @@ MAPPER_KEYS = [
     "FEEDBACK_ENABLED", "FEEDBACK_SECRET", "FEEDBACK_STORAGE_SIZE", "FEEDBACK_RETENTION_DAYS",
     "IMAGE_DIGEST_AGENT", "IMAGE_DIGEST_INGEST", "IMAGE_DIGEST_OPENOBSERVE", "IMAGE_DIGEST_OTELCOL", "IMAGE_DIGEST_OAUTH_PROXY",
     "STORAGE_CLASS", "CORPUS_PVC", "INGEST_WORKERS", "INGEST_WORK_SIZE",
-    "EMBED_REQUEST_MAX_CHARS", "EMBED_REQUEST_MAX_INPUTS",
+    "EMBED_REQUEST_MAX_CHARS", "EMBED_REQUEST_MAX_INPUTS", "EMBED_MAX_INPUT_CHARS",
+    "EMBED_TIMEOUT_S", "QDRANT_INGEST_TIMEOUT_S",
     "INGEST_CPU_REQUEST", "INGEST_MEMORY_REQUEST", "INGEST_CPU_LIMIT", "INGEST_MEMORY_LIMIT",
     "AGENT_CPU_REQUEST", "AGENT_MEMORY_REQUEST", "AGENT_CPU_LIMIT", "AGENT_MEMORY_LIMIT",
     "QDRANT_DATA_SIZE", "QDRANT_SNAPSHOT_SIZE", "QDRANT_CPU_REQUEST", "QDRANT_MEMORY_REQUEST",
@@ -447,6 +448,150 @@ def test_embed_request_bounds_reach_rendered_ingest_job(monkeypatch, mapper_env)
         bounds = {type(m).__name__: m for m in Settings.model_fields[setting].metadata}
         _field, low, high = model_config.INGEST_INTEGER_FIELDS[name]
         assert (low, high) == (bounds["Ge"].ge, bounds["Le"].le)
+
+
+@pytest.mark.parametrize("selected", ["", "1000", "8000", "1000000"])
+def test_embed_max_input_chars_reaches_agent_and_ingest_alike(monkeypatch, mapper_env, selected):
+    """Issue #1413: EMBED_MAX_INPUT_CHARS decides refusal in the agent (query
+    path) and the ingest Job (before embedding), so one value renders into
+    both pods exactly (no exponent form); unset renders in neither."""
+    from mainframe_rag.config import Settings
+
+    monkeypatch.setenv("CORPUS_PVC", "corpus-pvc")
+    monkeypatch.setenv("GATEWAY_API_KEY_SECRET", "gw-keys")
+    monkeypatch.setenv("EMBED_MAX_INPUT_CHARS", selected)
+    result, output = mapper_env()
+    assert result.returncode == 0, result.stderr
+    embedding = load_values(output)["models"]["embedding"]
+    agent, ingest = _rendered_agent_env(output), _rendered_ingest_env(output)
+    if selected == "":
+        assert "maxInputChars" not in embedding
+        assert "EMBED_MAX_INPUT_CHARS" not in agent and "EMBED_MAX_INPUT_CHARS" not in ingest
+        return
+    assert embedding["maxInputChars"] == int(selected)
+    assert agent["EMBED_MAX_INPUT_CHARS"] == ingest["EMBED_MAX_INPUT_CHARS"] == selected
+    rendered = Settings(_env_file=None, embed_max_input_chars=agent["EMBED_MAX_INPUT_CHARS"])
+    assert rendered.embed_max_input_chars == int(selected)
+
+
+@pytest.mark.parametrize("embed_timeout,qdrant_timeout", [("", ""), ("10", "30"), ("45.5", "300"), ("600", "600")])
+def test_ingest_timeouts_reach_the_ingest_job_only(monkeypatch, mapper_env, embed_timeout, qdrant_timeout):
+    """Issue #1413: EMBED_TIMEOUT_S and QDRANT_INGEST_TIMEOUT_S reach the
+    ingest Job exactly (decimal seconds kept); the agent's embed timeout is
+    not keyed, so the agent never renders either; unset renders nothing."""
+    from mainframe_rag.config import Settings
+
+    monkeypatch.setenv("CORPUS_PVC", "corpus-pvc")
+    monkeypatch.setenv("GATEWAY_API_KEY_SECRET", "gw-keys")
+    selected = {"EMBED_TIMEOUT_S": embed_timeout, "QDRANT_INGEST_TIMEOUT_S": qdrant_timeout}
+    for name, value in selected.items():
+        monkeypatch.setenv(name, value)
+    result, output = mapper_env()
+    assert result.returncode == 0, result.stderr
+    ingest_values = load_values(output)["ingest"]
+    agent, ingest = _rendered_agent_env(output), _rendered_ingest_env(output)
+    assert not set(selected) & set(agent)
+    if embed_timeout == "":
+        assert not {"embedTimeoutSeconds", "qdrantIngestTimeoutSeconds"} & set(ingest_values)
+        assert not set(selected) & set(ingest)
+        return
+    assert {name: ingest.get(name) for name in selected} == selected
+    settings = Settings(_env_file=None, embed_timeout_s=ingest["EMBED_TIMEOUT_S"],
+                        qdrant_ingest_timeout_s=ingest["QDRANT_INGEST_TIMEOUT_S"])
+    assert (settings.embed_timeout_s, settings.qdrant_ingest_timeout_s) == (float(embed_timeout), int(qdrant_timeout))
+
+
+@pytest.mark.parametrize("path,bad", [
+    *((("models", "embedding", "maxInputChars"), bad) for bad in (-1, 0, 26, 999, 1000001, 1.5, "8000")),
+    *((("ingest", "embedTimeoutSeconds"), bad) for bad in (9.5, 601, "60")),
+    *((("ingest", "qdrantIngestTimeoutSeconds"), bad) for bad in (29, 601, 120.5)),
+])
+def test_chart_schema_refuses_invalid_operator_bounds(monkeypatch, mapper_env, path, bad):
+    """Issue #1413: the chart refuses what preflight refuses, before any render."""
+    monkeypatch.setenv("CORPUS_PVC", "corpus-pvc")
+    monkeypatch.setenv("GATEWAY_API_KEY_SECRET", "gw-keys")
+    result, output = mapper_env()
+    assert result.returncode == 0, result.stderr
+    values = load_values(output)
+    node = values
+    for part in path[:-1]:
+        node = node[part]
+    node[path[-1]] = bad
+    output.write_text(yaml.safe_dump(values))
+    rendered = subprocess.run(
+        [str(REPO / ".tools/bin/helm"), "template", "app", str(CHART), "-f", str(output),
+         "--namespace", "ns", "--show-only", "templates/ingest-job.yaml"],
+        capture_output=True, text=True, check=False,
+    )
+    assert rendered.returncode != 0
+    assert path[-1] in rendered.stderr
+
+
+@pytest.mark.parametrize("name,raw,accepted", [
+    ("EMBED_MAX_INPUT_CHARS", "", True), ("EMBED_MAX_INPUT_CHARS", "1000", True),
+    ("EMBED_MAX_INPUT_CHARS", "1000000", True), ("EMBED_MAX_INPUT_CHARS", "0", False),
+    ("EMBED_MAX_INPUT_CHARS", "26", False), ("EMBED_MAX_INPUT_CHARS", "999", False),
+    ("EMBED_MAX_INPUT_CHARS", "1000001", False), ("EMBED_MAX_INPUT_CHARS", "8000.0", False),
+    ("EMBED_MAX_INPUT_CHARS", "8k", False),
+    ("EMBED_TIMEOUT_S", "10", True), ("EMBED_TIMEOUT_S", "45.5", True), ("EMBED_TIMEOUT_S", "600.000", True),
+    ("EMBED_TIMEOUT_S", "9.999", False), ("EMBED_TIMEOUT_S", "600.001", False),
+    ("EMBED_TIMEOUT_S", "60.0001", False), ("EMBED_TIMEOUT_S", "1e2", False),
+    ("QDRANT_INGEST_TIMEOUT_S", "30", True), ("QDRANT_INGEST_TIMEOUT_S", "600", True),
+    ("QDRANT_INGEST_TIMEOUT_S", "29", False), ("QDRANT_INGEST_TIMEOUT_S", "601", False),
+    ("QDRANT_INGEST_TIMEOUT_S", "120.0", False),
+])
+def test_preflight_bounds_operator_keys(name, raw, accepted):
+    """Issue #1413: validate.sh's model check (validate_model_config) applies
+    the operator range and never echoes the supplied text."""
+    from scripts.airgap import model_config
+
+    overrides = (model_config.embedding_overrides if name == "EMBED_MAX_INPUT_CHARS"
+                 else model_config.ingest_overrides)
+    if accepted:
+        tables = {**model_config.INGEST_INTEGER_FIELDS, **model_config.INGEST_SECONDS_FIELDS,
+                  **model_config.EMBEDDING_INTEGER_FIELDS}
+        expected = {tables[name][0]: float(raw) if "." in raw else int(raw)} if raw else {}
+        assert overrides({name: raw}) == expected
+        return
+    with pytest.raises(ValueError, match=f"{name} must be an? (integer|number) from") as caught:
+        model_config.validate_model_config({name: raw})
+    assert raw == "0" or raw not in str(caught.value)
+
+
+def test_bounded_operator_keys_share_one_range():
+    """Issue #1413: the registry, the preflight table and the chart schema carry
+    one range per bounded ingest/embedding key; that range lies inside the
+    Settings range, and the Settings default (the registry default) lies inside
+    it, except EMBED_MAX_INPUT_CHARS, whose 0 (unbounded) is kept by leaving the
+    key unset."""
+    from scripts.airgap import model_config
+    from scripts.airgap.operator_keys import OPERATOR_KEYS_BY_NAME
+
+    from mainframe_rag.config import Settings
+
+    schema = json.loads((CHART / "values.schema.json").read_text())
+    seconds = model_config.INGEST_SECONDS_FIELDS
+    tables = {**model_config.INGEST_INTEGER_FIELDS, **seconds, **model_config.EMBEDDING_INTEGER_FIELDS}
+    assert {"EMBED_MAX_INPUT_CHARS", "EMBED_TIMEOUT_S", "QDRANT_INGEST_TIMEOUT_S"} <= set(tables)
+    for name, (field, low, high) in tables.items():
+        key = OPERATOR_KEYS_BY_NAME[name]
+        assert key.helm_path is not None and key.helm_path.rsplit(".", 1)[-1] == field, name
+        node = schema
+        for part in key.helm_path.split("."):
+            node = node["properties"][part]
+        assert node["type"] == ("number" if name in seconds else "integer"), name
+        assert key.key_type == ("float" if name in seconds else "int"), name
+        assert (key.min_value, key.max_value) == (low, high) == (node["minimum"], node["maximum"]), name
+        setting = Settings.model_fields[name.lower()]
+        bounds = {type(m).__name__: m for m in setting.metadata}
+        settings_low = bounds["Ge"].ge if "Ge" in bounds else float("-inf")
+        settings_high = bounds["Le"].le if "Le" in bounds else float("inf")
+        assert settings_low <= low <= high <= settings_high, name
+        assert key.default == setting.default, name
+        if name == "EMBED_MAX_INPUT_CHARS":
+            assert setting.default == 0
+        else:
+            assert low <= setting.default <= high, name
 
 
 @pytest.mark.parametrize("retire", ["SA22-0000-00@ibm|zos|2.5|abc", ""])
@@ -856,6 +1001,10 @@ def test_selected_model_budgets_reach_rendered_agent(monkeypatch, mapper_env, st
     ("EMBED_REQUEST_MAX_CHARS", "999"), ("EMBED_REQUEST_MAX_CHARS", "1000001"),
     ("EMBED_REQUEST_MAX_CHARS", "48000.0"), ("EMBED_REQUEST_MAX_INPUTS", "0"),
     ("EMBED_REQUEST_MAX_INPUTS", "257"),
+    ("EMBED_MAX_INPUT_CHARS", "-1"), ("EMBED_MAX_INPUT_CHARS", "1000001"),
+    ("EMBED_MAX_INPUT_CHARS", "8000.0"), ("EMBED_MAX_INPUT_CHARS", "999"),
+    ("EMBED_TIMEOUT_S", "9.999"), ("EMBED_TIMEOUT_S", "600.001"), ("EMBED_TIMEOUT_S", "1e2"),
+    ("QDRANT_INGEST_TIMEOUT_S", "29"), ("QDRANT_INGEST_TIMEOUT_S", "601"), ("QDRANT_INGEST_TIMEOUT_S", "120.0"),
 ])
 def test_model_budget_invalid_selection_fails_without_artifact(monkeypatch, mapper_env, name, bad):
     monkeypatch.setenv(name, bad)
@@ -2205,7 +2354,7 @@ def _zos_env(monkeypatch, tmp_path, **env) -> None:
     roles = ",".join([OWUI_ON["OPENWEBUI_OIDC_ALLOWED_ROLES"], OWUI_ON["OPENWEBUI_OIDC_ADMIN_ROLES"]])
     selected = {
         "ZOS_READ_ENABLED": "true", "ZOS_READ_SECRET": "zos-read", "ZOS_READ_AUDIT_SECRET": "zos-audit",
-        "ZOS_BRIDGE_TOKEN_SECRET": "zos-bridge", "ZOS_READ_APPROVED_ROLES": roles,
+        "ZOS_BRIDGE_TOKEN_SECRET": "zos-bridge", "ZOS_READ_PIPE_SECRET": "zos-pipe", "ZOS_READ_APPROVED_ROLES": roles,
         "ZOS_READ_DATASET_ALLOWLIST": ZOS_TRICKY_ALLOWLIST, "ZOS_FTP_HOST": "192.0.2.44",
         "ZOS_FTP_PASSIVE_PORTS": "50000-50100", "ZOS_FTP_TRANSPORT_MODE": "plain", "ZOS_FTP_PLAIN_ACCEPTED": "true",
         **env,
@@ -2228,7 +2377,7 @@ def test_zos_reads_off_emit_nothing_and_write_byte_identical_values(monkeypatch,
     assert b"zosRead" not in unset
     for key, value in {
         "ZOS_READ_ENABLED": "false", "ZOS_READ_DRY_RUN": "true", "ZOS_READ_SECRET": "zos-read",
-        "ZOS_READ_APPROVED_ROLES": "nobody", "ZOS_READ_DATASET_ALLOWLIST": ZOS_TRICKY_ALLOWLIST,
+        "ZOS_READ_PIPE_SECRET": "zos-pipe", "ZOS_READ_APPROVED_ROLES": "nobody", "ZOS_READ_DATASET_ALLOWLIST": ZOS_TRICKY_ALLOWLIST,
         "ZOS_READ_ENABLED_TOOLS": "dataset_read,job_status", "ZOS_READ_JES_JOBNAME_PREFIXES": "TEAM",
         "ZOS_FTP_HOST": "zos.example.invalid", "ZOS_FTP_HOST_IP": "192.0.2.44", "ZOS_FTP_PORT": "2121",
         "ZOS_FTP_PASSIVE_PORTS": "50000-50100", "ZOS_FTP_TRANSPORT_MODE": "ftps",
@@ -2247,6 +2396,7 @@ def test_zos_reads_plain_selection_emits_the_exact_block(monkeypatch, mapper_env
         "enabled": True, "dryRun": False, "secretName": "zos-read",
         "auditKey": {"secretName": "zos-audit", "key": "audit-key"},
         "bridgeToken": {"secretName": "zos-bridge"},
+        "pipeSecret": {"secretName": "zos-pipe"},
         "approvedRoles": [*OWUI_ON["OPENWEBUI_OIDC_ALLOWED_ROLES"].split(","),
                           *OWUI_ON["OPENWEBUI_OIDC_ADMIN_ROLES"].split(",")],
         "datasetAllowlist": ZOS_CANONICAL_ALLOWLIST,
@@ -2287,6 +2437,11 @@ def test_zos_reads_accept_feedback_on(monkeypatch, mapper_env, tmp_path):
 
 
 ZOS_TOKEN_SECRET_SHARED = "ZOS_BRIDGE_TOKEN_SECRET must differ from ZOS_READ_SECRET and ZOS_READ_AUDIT_SECRET"
+ZOS_PIPE_SECRET_MISSING = ("ZOS_READ_ENABLED=true refused without ZOS_READ_PIPE_SECRET: the agent reads z/OS only for "
+                           "requests that carry the docs Pipe's secret (ADR-0012 D3(e), #1400). Create the Secret (key "
+                           "pipe-secret) and set it, or keep ZOS_READ_ENABLED=false")
+ZOS_PIPE_SECRET_SHARED = ("ZOS_READ_PIPE_SECRET must differ from ZOS_READ_SECRET, ZOS_BRIDGE_TOKEN_SECRET and "
+                          "ZOS_READ_AUDIT_SECRET: the Pipe secret has its own Secret, rotation and readers")
 _ZOS_REFUSALS = [
     ({"ZOS_READ_APPROVED_ROLES": None}, _ZOS_ROLES),
     ({"ZOS_READ_APPROVED_ROLES": OWUI_ON["OPENWEBUI_OIDC_ALLOWED_ROLES"]}, _ZOS_ROLES),
@@ -2348,6 +2503,15 @@ _ZOS_REFUSALS = [
     ({"ZOS_BRIDGE_TOKEN_SECRET": "zos-read"}, ZOS_TOKEN_SECRET_SHARED),
     ({"ZOS_BRIDGE_TOKEN_SECRET": "zos-audit"}, ZOS_TOKEN_SECRET_SHARED),
     ({"ZOS_BRIDGE_TOKEN_SECRET": "Bad_Name"}, "ZOS_BRIDGE_TOKEN_SECRET must be a DNS-subdomain Secret name"),
+    # #1400: the agent reads only for requests carrying the docs Pipe's secret, in a Secret of its own.
+    ({"ZOS_READ_PIPE_SECRET": None}, ZOS_PIPE_SECRET_MISSING),
+    ({"ZOS_READ_PIPE_SECRET": ""}, ZOS_PIPE_SECRET_MISSING),
+    ({"ZOS_READ_PIPE_SECRET": None, "OPENWEBUI_ENABLED": "false", "ZOS_READ_AUDIT_SECRET": None,
+      "ZOS_READ_DRY_RUN": "true"}, ZOS_PIPE_SECRET_MISSING),
+    ({"ZOS_READ_PIPE_SECRET": "zos-read"}, ZOS_PIPE_SECRET_SHARED),
+    ({"ZOS_READ_PIPE_SECRET": "zos-bridge"}, ZOS_PIPE_SECRET_SHARED),
+    ({"ZOS_READ_PIPE_SECRET": "zos-audit"}, ZOS_PIPE_SECRET_SHARED),
+    ({"ZOS_READ_PIPE_SECRET": "Bad_Name"}, "ZOS_READ_PIPE_SECRET must be a DNS-subdomain Secret name"),
     # Review decision: without Open WebUI (no role list, no audit tag) only a dry run is accepted.
     ({"OPENWEBUI_ENABLED": "false", "ZOS_READ_AUDIT_SECRET": None},
      "ZOS_READ_ENABLED=true with OPENWEBUI_ENABLED=false is accepted only with ZOS_READ_DRY_RUN=true"),
@@ -2445,6 +2609,10 @@ def test_zos_reads_mapper_to_helm_to_bridge_round_trip(monkeypatch, mapper_env, 
     agent = {e["name"]: e for e in docs["Deployment", "rag-agent"]["spec"]["template"]["spec"]["containers"][0]["env"]}
     assert agent["ZOWE_MCP_AUTH_TOKEN"]["valueFrom"] == env["MCP_BRIDGE_AUTH_TOKEN"]["valueFrom"] == {
         "secretKeyRef": {"name": "zos-bridge", "key": "bridge-token"}}
+    # #1400: the agent and the docs Pipe reference the same Pipe secret.
+    owui = {e["name"]: e for e in docs["Deployment", "rag-openwebui"]["spec"]["template"]["spec"]["containers"][0]["env"]}
+    assert agent["ZOWE_MCP_PIPE_SECRET"]["valueFrom"] == owui["RAG_ZOS_PIPE_SECRET"]["valueFrom"] == {
+        "secretKeyRef": {"name": "zos-pipe", "key": "pipe-secret"}}
     egress = docs["NetworkPolicy", "rag-mcp-ftp"]["spec"]["egress"][1]
     assert egress["to"] == [{"ipBlock": {"cidr": "192.0.2.44/32"}}]
 

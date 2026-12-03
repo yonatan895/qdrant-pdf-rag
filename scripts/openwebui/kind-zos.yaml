@@ -1,8 +1,8 @@
 # Kind stand-ins for the zos-read phase of the Open WebUI acceptance lane
 # (#1294, ADR-0012; scripts/openwebui/acceptance.sh zos-read). Never referenced
 # by the production chart or the air-gap manifests. The script renders the
-# @PLACEHOLDERS@ and creates the bridge Secret at run time; no token or
-# password is in this file. The image is the agent image the lane already runs
+# @PLACEHOLDERS@ and creates the Secrets at run time (before this file is
+# applied); no token, password or secret is in this file. The image is the agent image the lane already runs
 # (on the node, so nothing is pulled).
 #
 #   zos-mock-fixtures            the mock z/OS members (original synthetic text,
@@ -13,7 +13,10 @@
 #                                which OpenShift's SDN admits without a policy
 #   zos-read-client              a pod outside the agent: the Docs-path caller
 #                                (the agent admits this namespace's pods) and
-#                                the pod the bridge's NetworkPolicy must refuse
+#                                the pod the bridge's NetworkPolicy must refuse;
+#                                it holds the Pipe's secret (#1400) the way Open
+#                                WebUI does, from Secret rag-zos-pipe, as a
+#                                read-only file zos_chat.py sends as a header
 apiVersion: v1
 kind: ConfigMap
 metadata: {name: zos-mock-fixtures, namespace: @APP_NS@}
@@ -65,3 +68,11 @@ spec:
         readOnlyRootFilesystem: true
         capabilities: {drop: [ALL]}
       resources: {requests: {cpu: 10m, memory: 32Mi}, limits: {memory: 128Mi}}
+      # acceptance.py ZOS_PIPE_SECRET_FILE; readable through the pod's group 0.
+      volumeMounts: [{name: zos-pipe, mountPath: /etc/mainframe-rag/zos-pipe, readOnly: true}]
+  volumes:
+    - name: zos-pipe
+      secret:
+        secretName: rag-zos-pipe
+        items: [{key: pipe-secret, path: pipe-secret}]
+        defaultMode: 288  # 0440

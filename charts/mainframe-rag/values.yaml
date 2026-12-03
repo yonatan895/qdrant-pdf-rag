@@ -104,6 +104,10 @@ models:
     model: ibm-granite/granite-embedding-278m-multilingual
     revision: dryrun-rev-1
     dimension: 768
+    # Embed-input bound (#1413), 1000..1000000; absent keeps the Settings
+    # default 0 (unbounded). One value for the agent and the ingest Job: a
+    # longer dense input is refused before the call, never truncated.
+    # maxInputChars: 48000  # an example, not a default
   reasoning:
     # Explicit opt-in for pronoun-only follow-ups; application default stays off.
     condenseEnabled: false
@@ -456,7 +460,12 @@ teamTools:
 # secretName: operator-created Secret, never values here: data keys ftp-user
 # and ftp-password (the dedicated READ-only ID). bridgeToken.secretName: a
 # separate Secret with data key bridge-token (the bearer the agent presents to
-# the bridge; its own rotation and readers).
+# the bridge; its own rotation and readers). pipeSecret.secretName (#1400): a
+# third Secret with data key pipe-secret (at least 32 characters of A-Z a-z
+# 0-9 _ -), referenced by the agent (ZOWE_MCP_PIPE_SECRET) and Open WebUI
+# (RAG_ZOS_PIPE_SECRET): the agent plans a read only for a request that
+# carries it. Required whenever reads are on; never one of the other Secrets.
+# Rotation: change the value, then restart rag-agent and Open WebUI.
 # Open WebUI off: accepted only with dryRun=true (no role list, no audit tag).
 # Open WebUI on: refused unless the shipped docs Pipe carries the audit tag (#1397).
 zosRead:
@@ -466,6 +475,8 @@ zosRead:
   dryRun: false
   secretName: ""
   bridgeToken:
+    secretName: ""
+  pipeSecret:
     secretName: ""
   # The docs Pipe's keyed audit tag (ADR-0012 D3(d)): with reads on, Open
   # WebUI gets RAG_ZOS_AUDIT_TAG=true (always that exact string, no knob) and
@@ -554,6 +565,11 @@ ingest:
   # and inputs; one longer input is sent alone, never truncated.
   # embedRequestMaxChars: 48000
   # embedRequestMaxInputs: 16
+  # Ingest timeouts (#1413), seconds; absent keeps the Settings defaults
+  # (shown). embedTimeoutSeconds (10..600, decimals allowed) is the ingest
+  # embed read timeout only; qdrantIngestTimeoutSeconds is 30..600.
+  # embedTimeoutSeconds: 60
+  # qdrantIngestTimeoutSeconds: 120
   # Collection distribution policy (issue #360). Rendered as bare ints into
   # the Job; the complete-tuple W<=RF validation stays owned by
   # validate_collection_policy in shell (D6).

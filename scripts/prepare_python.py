@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import importlib
 import importlib.machinery
 import importlib.metadata
 import json
 import os
+import shutil
 import site
 import subprocess
 import sys
 import sysconfig
+import tempfile
 import tomllib
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -173,12 +176,67 @@ def checkout_top_level(root: Path) -> list[str]:
     return sorted(names)
 
 
+def stage_selected(root: Path, wheelhouse: Path, venv: Path) -> tuple[Path, list[str]] | None:
+    """dev:setup only (#1388): the selected wheels of a wheelhouse that also holds others.
+
+    Returns None when the wheelhouse holds no unselected wheel, so the ordinary strict
+    path runs unchanged. Otherwise links (or copies) every selected member present into
+    a new staging directory inside the owned venv directory and returns it with the
+    sorted extra names. The extras are never read, and the mixed wheelhouse is never
+    modified. The caller verifies or acquires into the staging directory with the
+    strict owner, so the install source holds exactly the selected, hash-verified set.
+    """
+    _, packages = locks.load(root, "dev")
+    selected = {entry["wheel"] for entry in packages.values()}
+    extras = sorted({path.name for path in wheelhouse.glob("*.whl")} - selected)
+    if not extras:
+        return None
+    if venv.is_symlink():
+        raise locks.LockError("refusing to prepare a symlink environment")
+    venv.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=".selected-wheels-", dir=venv))
+    try:
+        for name in sorted(selected):
+            source = wheelhouse / name
+            if source.is_symlink() or not source.is_file():
+                continue  # missing: acquired (connected) or refused by verification (offline)
+            try:
+                os.link(source, staging / name)
+            except OSError:
+                shutil.copyfile(source, staging / name)
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+    return staging, extras
+
+
 def prepare(root: Path, wheelhouse: Path, python: Path | None, venv: Path | None,
-            connected: bool, *, download_workers: int = 1) -> None:
+            connected: bool, *, download_workers: int = 1, allow_extra_wheels: bool = False) -> None:
     locks.check_target()
     locks.download_workers(download_workers)
     if not connected and download_workers != 1:
         raise locks.LockError("parallel acquisition requires explicit connected preparation")
+    if allow_extra_wheels and venv is None:
+        raise locks.LockError("--allow-extra-wheels prepares an owned environment: use --venv")
+    created = venv is not None and not os.path.lexists(venv)
+    staged = stage_selected(root, wheelhouse, venv) if allow_extra_wheels and venv is not None else None
+    if staged is None:
+        _install(root, wheelhouse, python, venv, connected, download_workers)
+        return
+    staging, extras = staged
+    try:
+        print(f"prepare-python: ignoring {len(extras)} wheel(s) the dev lock does not select; "
+              f"installing only the selected wheels: {', '.join(extras)}", file=sys.stderr, flush=True)
+        _install(root, staging, python, venv, connected, download_workers)
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+        if created and venv is not None:
+            with contextlib.suppress(OSError):
+                venv.rmdir()  # only the empty directory staging created; never a partial environment
+
+
+def _install(root: Path, wheelhouse: Path, python: Path | None, venv: Path | None,
+             connected: bool, download_workers: int) -> None:
     _, packages = locks.load(root, "dev")
     if connected:
         if download_workers == 1:
@@ -228,6 +286,9 @@ def main(argv: list[str] | None = None) -> int:
     source.add_argument("--connected", action="store_true", help="explicit acquisition from pinned public origins")
     source.add_argument("--internal-index", action="store_true", help="explicit acquisition using only PIP_INDEX_URL")
     parser.add_argument("--download-workers", type=int, default=1)
+    parser.add_argument("--allow-extra-wheels", action="store_true",
+                        help="dev:setup only: accept a --wheelhouse that also holds wheels the dev lock "
+                             "does not select; install only the selected, hash-verified wheels (#1388)")
     args = parser.parse_args(argv)
     try:
         locks.download_workers(args.download_workers)
@@ -238,13 +299,17 @@ def main(argv: list[str] | None = None) -> int:
                 raise locks.LockError("--kit is offline only: the kit image's environment is already installed")
             if args.venv is None:
                 raise locks.LockError("--kit prepares its own environment: use --venv")
+            if args.allow_extra_wheels:
+                raise locks.LockError("--allow-extra-wheels applies only to a --wheelhouse")
             prepare_kit(args.root, args.kit, args.venv)
             return 0
         wheelhouse = args.wheelhouse
+        if args.allow_extra_wheels and (args.internal_index or args.venv is None):
+            raise locks.LockError("--allow-extra-wheels requires --venv and refuses --internal-index")
         if args.internal_index:
             acquire_internal(args.root, wheelhouse)
         prepare(args.root, wheelhouse, args.python, args.venv, args.connected,
-                download_workers=args.download_workers)
+                download_workers=args.download_workers, allow_extra_wheels=args.allow_extra_wheels)
         return 0
     except locks.LockError as exc:
         print(f"prepare-python: {exc}", file=sys.stderr)

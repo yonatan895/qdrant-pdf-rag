@@ -105,7 +105,8 @@
             "dimension": {
               "type": "integer",
               "minimum": 1
-            }
+            },
+            "maxInputChars": { "type": "integer", "minimum": 1000, "maximum": 1000000 }
           }
         },
         "reasoning": {
@@ -604,6 +605,14 @@
             "secretName": { "type": "string", "maxLength": 253, "pattern": "^$|^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$" }
           }
         },
+        "pipeSecret": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Operator-created Secret holding the docs Pipe's secret (key pipe-secret), referenced by the agent and Open WebUI (#1400); never its value.",
+          "properties": {
+            "secretName": { "type": "string", "maxLength": 253, "pattern": "^$|^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$" }
+          }
+        },
         "auditKey": {
           "type": "object",
           "additionalProperties": false,
@@ -730,6 +739,8 @@
         "contextLlmModel": { "type": "string" },
         "embedRequestMaxChars": { "type": "integer", "minimum": 1000, "maximum": 1000000 },
         "embedRequestMaxInputs": { "type": "integer", "minimum": 1, "maximum": 256 },
+        "embedTimeoutSeconds": { "type": "number", "minimum": 10, "maximum": 600 },
+        "qdrantIngestTimeoutSeconds": { "type": "integer", "minimum": 30, "maximum": 600 },
         "generations": {
           "type": "object",
           "additionalProperties": false,

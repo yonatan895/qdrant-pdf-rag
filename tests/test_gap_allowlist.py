@@ -222,3 +222,43 @@ def test_classify_paths_groups_verdicts_and_cli_runs_under_python_dash_i():
     )
     assert ok.returncode == 0
     assert json.loads(ok.stdout)["all_allowed"] is True
+
+
+def _inventory_paths(node: object) -> list[str]:
+    if isinstance(node, dict):
+        return [p for k, v in node.items() for p in ([v] if k == "path" and isinstance(v, str) else _inventory_paths(v))]
+    if isinstance(node, list):
+        return [p for item in node for p in _inventory_paths(item)]
+    return []
+
+
+def test_licence_tracked_paths_in_the_replaced_layers_are_refused():
+    """Layer replacement prerequisite (runbook): a licence-tracked file under src/ or
+    scripts/ would ship in a replaced layer while its licence record and notices are
+    copied from the base, so every such path is refused."""
+    inventory = json.loads((ROOT / "licenses/inventory.json").read_text(encoding="utf-8"))
+    tracked = sorted({p for p in _inventory_paths(inventory) if p.startswith(("src/", "scripts/"))})
+    assert any(p.startswith("src/mainframe_rag/webui/static/vendor/") for p in tracked)
+    assert {p: allowlist.classify_path(p).verdict for p in tracked} == {p: "refused" for p in tracked}
+    assert allowlist.classify_path("src/mainframe_rag/webui/static/vendor/new-asset.js").verdict == "refused"
+    assert allowlist.classify_path("src/mainframe_rag/webui/static/app.css").verdict == "requires-layer-replacement"
+
+
+def test_dockerignored_scripts_lists_match_the_real_dockerignore():
+    """The allow-list's static .dockerignore model and the layer tool's matcher agree on
+    every tracked scripts/ path, so a path classified as not entering an image is one
+    the COPY scripts/ step does not copy (pack refuses a disagreement on its own too)."""
+    from scripts.gap import image_layers
+
+    patterns = image_layers.parse_dockerignore((ROOT / ".dockerignore").read_text(encoding="utf-8"))
+    tracked = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "scripts"], capture_output=True,
+                             check=True).stdout.decode().split("\0")
+    disagree = []
+    for path in filter(None, tracked):
+        verdict = allowlist.classify_path(path)
+        if verdict.verdict == "refused":
+            continue
+        by_ignore = verdict.reason == "excluded from image build context by .dockerignore"
+        if by_ignore != image_layers.is_ignored(path, patterns):
+            disagree.append(path)
+    assert disagree == []

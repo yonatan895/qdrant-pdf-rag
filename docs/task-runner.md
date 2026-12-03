@@ -134,8 +134,13 @@ runner self-test with plain `pytest`:
   `PY=python3`; the host CPython and qualified wheelhouse must be available).
   The environment then sits inside the checkout; the GitLab parity tests still
   name its installed plugins as CI does (#1388). The wheelhouse is
-  `.tools/python-wheels/dev`, shared with main through the `.tools` symlink:
-  `dev:setup` refuses while it holds wheels another lock selected.
+  `.tools/python-wheels/dev`, shared with main through the `.tools` symlink,
+  so it can hold wheels the current dev lock does not select. `dev:setup`
+  alone accepts them (`prepare_python.py --allow-extra-wheels`): it names them,
+  installs only the selected, hash-verified wheels from a staging directory
+  inside `.venv`, and never modifies that mixed wheelhouse, so a selected wheel
+  it lacks is downloaded for that run only. Every other wheelhouse consumer
+  refuses any wheel the current lock does not select.
 
 `scripts/tools/check-worktree-qa.sh` runs the focused report selection under
 both available recipes. Keep every run's evidence outside the worktree:

@@ -34,6 +34,7 @@ try:
         SIZING_ENV_KEYS,
         JsonObject,
         agent_resources,
+        embedding_overrides,
         feedback_config,
         ingest_overrides,
         ingest_resources,
@@ -59,6 +60,7 @@ except ModuleNotFoundError:
         SIZING_ENV_KEYS,
         JsonObject,
         agent_resources,
+        embedding_overrides,
         feedback_config,
         ingest_overrides,
         ingest_resources,
@@ -429,6 +431,11 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
         }
         ingest_block["peerUrls"] = env("QDRANT_PEER_URLS")
         ingest_block["generations"] = {"args": list(generations_args)}
+        # The generations module opens its Qdrant client with the ingest
+        # timeout (#1413); it never embeds, so the EMBED_* ingest keys stay out.
+        timeout = ingest_overrides(model_config).get("qdrantIngestTimeoutSeconds")
+        if timeout is not None:
+            ingest_block["qdrantIngestTimeoutSeconds"] = timeout
 
     reasoning_model = env("LLM_MODEL_REASONING")
     reasoning_base = env("LLM_BASE_URL") if reasoning_model else ""
@@ -530,6 +537,8 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
                 "model": env("EMBED_MODEL"),
                 "revision": env("EMBED_MODEL_REVISION"),
                 "dimension": dimension,
+                # One input bound for the agent and the ingest Job (#1413).
+                **embedding_overrides(model_config),
             },
             "reasoning": {"baseUrl": reasoning_base, "model": reasoning_model,
                           "condenseEnabled": strict_bool("CHAT_CONDENSE_ENABLED",

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Gap release pipeline entry point (GH#1207 Rev 2, ADR-0009 §5, Increment 1).
+# Gap release pipeline entry point (GH#1207 Rev 2, ADR-0009 §5, Increments 1 and 2).
 #
 # Runs from the installed signed release workspace on the bastion:
 #   sh scripts/gap/release.sh classify --repo <url> --tag <tag> --base-sha <sha>
@@ -21,11 +21,11 @@ RELEASE_PY="$REPO_ROOT/scripts/gap/release.py"
 
 usage() {
     cat <<'EOF'
-Gap release pipeline (ADR-0009 §5, GH#1207 Increment 1).
+Gap release pipeline (ADR-0009 §5, GH#1207 Increments 1 and 2).
 
 Subcommands:
   classify        Classify changed paths against the gap release allow-list (D2).
-  pack            Pack an unsigned origin: gap bundle in the bastion (zero replaced layers).
+  pack            Pack an unsigned origin: gap bundle in the bastion (replaces changed src/ and scripts/ image layers).
   assemble        Verify an externally-produced signature and write the deterministic tarball.
   verify          Trusted pre-promotion verification of a signed gap bundle.
   rehearse-check  Enforce D6 refusals on the rehearsal workspace's resolved deploy target.

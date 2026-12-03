@@ -11,7 +11,8 @@
 #                                                 ADR-0010 T4 checks (kind-splunk.yaml, docs/deploy.md)
 #   sh scripts/openwebui/acceptance.sh zos-read   after run: the chart's z/OS FTP bridge (#1294) in mock mode
 #                                                 lane-side, the agent's ZOWE_MCP_* as rendered, the ADR-0012
-#                                                 read, denial, next-request and bridge checks (kind-zos.yaml)
+#                                                 read, denial, next-request, Pipe-secret bypass (#1400) and
+#                                                 bridge checks (kind-zos.yaml)
 #
 # Operator-deploy lane (#1118 B3): the chart objects come from the operator's own
 # airgap:pipeline/airgap:deploy of the bootstrapped bundle, never from this script.
@@ -309,8 +310,9 @@ team_tools() {
 # zosRead on (plain FTP accepted, a documentation-range z/OS address), in mock mode lane-side (the
 # chart never renders it: the chart's command plus --mock and a fixture volume, label unchanged), and
 # the agent's ZOWE_MCP_* entries exactly as the chart renders them; then acceptance.py zos-read (an
-# allowlisted read, a denied read, the next ordinary request, the bearer and the policies, through
-# the deployed agent on the Docs path). Site procedure: docs/deploy.md.
+# allowlisted read, a denied read, the next ordinary request, the same read without and with a wrong
+# Pipe secret (#1400), the bearer and the policies, through the deployed agent on the Docs path).
+# Site procedure: docs/deploy.md.
 ZOS_ALLOWLIST='["LANEZOS.NOTES(OPSNOTE)"]'
 ZOS_FIXTURES='{"opsnote": "datasets/LANEZOS.NOTES/OPSNOTE", "hidden": "datasets/LANEZOS.NOTES/HIDDEN"}'
 ZOS_MOCK_DIR=/etc/mainframe-rag/zos-mock
@@ -334,6 +336,8 @@ print(json.dumps({
         "auditKey": {"secretName": "rag-zos-audit", "key": "audit-key"},
         # The bridge bearer, in its own Secret (separate from the z/OS ID Secret rag-mcp-ftp).
         "bridgeToken": {"secretName": "rag-zos-bridge"},
+        # The Pipe's secret (#1400), in its own Secret: kind-zos.yaml's client mounts it and sends it.
+        "pipeSecret": {"secretName": "rag-zos-pipe"},
         # values.yaml's openwebui.oidc allowedRoles and adminRoles, approved (ADR-0012 D3 guard (b)).
         "approvedRoles": ["internal-team", "docs-readers", "owui-admins"],
         "datasetAllowlist": allowlist, "enabledTools": ["dataset_read"],
@@ -362,7 +366,7 @@ with open(f"{d}/chart.yaml", encoding="utf-8") as fh:
 docs = [x for x in yaml.safe_load_all(text) if x]
 kinds = sorted(f"{x['kind']}/{x['metadata']['name']}" for x in docs)
 assert kinds == ["Deployment/rag-agent", "Deployment/rag-mcp-ftp", "NetworkPolicy/rag-mcp-ftp", "Service/rag-mcp-ftp"], kinds
-for name in ("bridge-token", "ftp-password", "audit-key"):
+for name in ("bridge-token", "ftp-password", "audit-key", "pipe-secret"):
     with open(f"{zos}/{name}", encoding="utf-8") as fh:
         assert fh.read().strip() not in text, f"the {name} value is in the render"
 assert "--mock" not in text and "MCP_MOCK_DIR" not in text, "the chart rendered mock mode"
@@ -378,7 +382,11 @@ assert policy["ingress"] == [{"from": [{"podSelector": {"matchLabels": {"app": "
 agent = next(c for c in find("Deployment", "rag-agent")["spec"]["template"]["spec"]["containers"] if c["name"] == "agent")
 zowe = [e for e in agent["env"] if e["name"].startswith("ZOWE_MCP_")]
 assert sorted(e["name"] for e in zowe) == sorted(["ZOWE_MCP_ENABLED", "ZOWE_MCP_BASE_URL", "ZOWE_MCP_AUTH_TOKEN",
-                                                   "ZOWE_MCP_DRY_RUN"]), "agent ZOWE_MCP_* entries"
+                                                   "ZOWE_MCP_DRY_RUN", "ZOWE_MCP_PIPE_SECRET"]), "agent ZOWE_MCP_* entries"
+(pipe,) = [e for e in zowe if e["name"] == "ZOWE_MCP_PIPE_SECRET"]
+ref = (pipe.get("valueFrom") or {}).get("secretKeyRef") or {}
+assert "value" not in pipe and (ref.get("name"), ref.get("key")) == ("rag-zos-pipe", "pipe-secret"), \
+    "agent ZOWE_MCP_PIPE_SECRET is not the pipe Secret's key"
 def dump(name, value):
     with open(f"{d}/{name}", "w", encoding="utf-8") as fh:
         fh.write(value)
@@ -407,23 +415,26 @@ zos_read() {
     # Site procedure: the operator Secret (files, mode 600, never argv). Mock mode never logs on. A rerun
     # keeps the values: the running pods read them only at start, so a new value would not reach them.
     ( umask 077
-      for f in bridge-token ftp-password audit-key; do
+      for f in bridge-token ftp-password audit-key pipe-secret; do
           [ -s "$zos_dir/$f" ] || $PY -I -c 'import secrets; print(secrets.token_urlsafe(32), end="")' > "$zos_dir/$f"
       done
       printf 'LANEUSR' > "$zos_dir/ftp-user" )
     zos_values "$AGENT_IMAGE" > "$zos_dir/values.json"
     render_zos "$STATE/render-zos" "$zos_dir/values.json"
     check_zos_render "$STATE/render-zos" "$zos_dir" "$AGENT_IMAGE"
-    set -- $(kind_net)
-    sed -e "s#@APP_NS@#$APP_NS#g" -e "s#@NODE_IP@#$2#g" -e "s#@AGENT_IMAGE@#$AGENT_IMAGE#g" \
-        -e "s#@CLIENT_UID@#$(uid_for zos-client)#g" "$HERE/kind-zos.yaml" > "$STATE/render/zos.yaml"
-    k apply -f "$STATE/render/zos.yaml" > "$STATE/logs/apply-zos.log"
     k -n "$APP_NS" create secret generic rag-mcp-ftp --from-file="$zos_dir/ftp-user" \
         --from-file="$zos_dir/ftp-password" --dry-run=client -o yaml | k apply -f - >/dev/null
     k -n "$APP_NS" create secret generic rag-zos-bridge --from-file="$zos_dir/bridge-token" \
         --dry-run=client -o yaml | k apply -f - >/dev/null
     k -n "$APP_NS" create secret generic rag-zos-audit --from-file="$zos_dir/audit-key" \
         --dry-run=client -o yaml | k apply -f - >/dev/null
+    # Before kind-zos.yaml: its client pod mounts this Secret (the Pipe's secret, #1400).
+    k -n "$APP_NS" create secret generic rag-zos-pipe --from-file="$zos_dir/pipe-secret" \
+        --dry-run=client -o yaml | k apply -f - >/dev/null
+    set -- $(kind_net)
+    sed -e "s#@APP_NS@#$APP_NS#g" -e "s#@NODE_IP@#$2#g" -e "s#@AGENT_IMAGE@#$AGENT_IMAGE#g" \
+        -e "s#@CLIENT_UID@#$(uid_for zos-client)#g" "$HERE/kind-zos.yaml" > "$STATE/render/zos.yaml"
+    k apply -f "$STATE/render/zos.yaml" > "$STATE/logs/apply-zos.log"
     k apply -f "$STATE/render-zos/bridge.yaml" > "$STATE/logs/apply-zos-bridge.log"
     k -n "$APP_NS" patch deploy/rag-mcp-ftp --type strategic --patch-file "$STATE/render-zos/mock-patch.json" >/dev/null
     if ! k -n "$APP_NS" rollout status deploy/rag-mcp-ftp --timeout=300s; then

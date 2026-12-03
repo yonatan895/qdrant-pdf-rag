@@ -183,6 +183,17 @@ restores the snapshot over whatever the file assigned; empty stays unset
   1024..20971520, `CHAT_IMAGE_MAX_COUNT` 1..8, `CHAT_IMAGE_MAX_PIXELS`
   4096..33554432, #1368) follow that same precedence/export path into
   `models.reasoning` and the rendered agent pod.
+  The embed-input bound `EMBED_MAX_INPUT_CHARS` (1000..1000000; unset keeps
+  the Settings 0 = unbounded, #1413) takes the same path through `model_config.embedding_overrides` into
+  `models.embedding.maxInputChars`. That one value renders into the agent
+  Deployment and the ingest Job alike, because it decides which inputs are
+  refused, and it is never scoped to one pod. After changing it, run
+  `airgap:deploy` and then `airgap:ingest`: an ingest run alone leaves the
+  deployed agent on its previous value.
+  The agent checks the dense query text, which is the default 92-character
+  `dense_query_prefix` plus the query. At 1000, a query of 909 to 2000
+  characters (`query_max_chars`) therefore gets the explicit embed-bound
+  refusal instead of being embedded.
   `model_config.reasoning_overrides` enforces the existing Settings integer bounds,
   the `low/medium/high/xhigh` effort domain, `LLM_REASONING_EFFORTS` membership
   of both efforts (explicit or default, #748) and strict streaming booleans; chart
@@ -564,7 +575,15 @@ Compatibility and lifecycle decisions under #448:
   `INGEST_WORKERS` and `INGEST_WORK_SIZE`. `EMBED_REQUEST_MAX_CHARS` (48000)
   and `EMBED_REQUEST_MAX_INPUTS` (16) bound each dense embed request the Job
   sends (#1406): lower them when the gateway's backend timeout cuts embed
-  requests (a 504), since more workers share the same embedder. CPU is whole/decimal cores or
+  requests (a 504), since more workers share the same embedder.
+  `EMBED_TIMEOUT_S` (60, 10..600 s, up to three decimals) and
+  `QDRANT_INGEST_TIMEOUT_S` (120, 30..600 s) set the Job's embed read timeout
+  and Qdrant client timeout (#1413); the agent's embed timeout is not keyed.
+  The generations Job (list, dispose-snapshots) also takes
+  `QDRANT_INGEST_TIMEOUT_S`. It never embeds, so the `EMBED_*` ingest keys
+  do not render there.
+  These are operator bounds inside the unbounded Settings fields, enforced by
+  preflight, the mapper and the chart schema; unset renders nothing. CPU is whole/decimal cores or
   millicores (`500m`); memory and sizes need a Ki/Mi/Gi/Ti unit. Each value is
   validated before any change; a limit below its request (or below the default
   request when only the limit is set) is refused, and diagnostics never echo the
@@ -1216,10 +1235,28 @@ cannot schedule on one node — proven).
   charset gate, plaintext `*_API_KEY` refusal in the env file (pack, load,
   deploy, ingest, and validate — not smoke), `IMAGE_SHA` not empty/`HEAD`, tool presence
   (even for dry-run), manifest cross-check (missing manifest is a notice,
-  not a failure), storage-class existence, gateway key Secret existence
-  (notice when the namespace does not exist yet), and OpenShift-detected SCC
-  advice. It probes no inference endpoint — a bad vLLM URL passes
-  validation and fails later.
+  not a failure), storage-class existence, gateway key Secret existence,
+  and OpenShift-detected SCC advice. It then runs `airgap:deploy`'s read-only
+  preflight through deploy's own `preflight.sh` functions (#1301), so it refuses
+  what deploy would refuse before its first change, with the same message:
+  exactly one vendored chart (and its packed `chart_sha256`), Helm input
+  syntax, the release values (`map_values.py`: full 40-hex `IMAGE_SHA`,
+  `OPENWEBUI_IDP_CA_FILE` PEM, every selection rule), `helm lint` and the
+  render checks, every referenced Secret key (gateway legs, `PULL_SECRET`,
+  `OPENWEBUI_SECRET`, feedback, Splunk, z/OS, cookie), the
+  `openobserve-credentials` keys and root-password rule, the namespace service
+  CA when the console Route or Open WebUI is on, object ownership (rendered and
+  disabled inventories), Route exposure, the stored Qdrant layout and the
+  Qdrant volume sizes. A missing namespace is refused wherever validate reads a
+  Secret there, since deploy reads those Secrets before it creates anything. The preflight writes only to a
+  temporary directory removed on exit, never `dist/`. Dry-run runs the static
+  part and renders a selected Route with `ROUTE_DESTINATION_CA_FILE` or the
+  dry-run stand-in `charts/mainframe-rag/ci/openwebui-route-ca.pem`.
+  Deploy-only checks, which validate does not run: the registry image read-back
+  (`airgap:load` runs after validate), the gap release stage guard (writing
+  stages only), and deploy's `IMAGE_SHA`/MANIFEST check (validate runs its own,
+  stricter comparison, in dry-run too). It probes no inference
+  endpoint — a bad vLLM URL passes validation and fails later.
   The current validator still contains legacy `anyuid` advice in its
   no-extra-values branch. Do not follow that advice: the owning production
   values remove fixed IDs and actual `restricted-v2` admission is required.
@@ -2755,8 +2792,8 @@ without them.
     another model leg's key is refused at render. When LiteLLM's
     certificate comes from the site CA (`GATEWAY_CA_CONFIGMAP`), Open WebUI trusts that
     complete bundle (`SSL_CERT_FILE`, as the agent does). `OPENWEBUI_IDP_CA_FILE` is
-    then refused when the chart renders (in `airgap:deploy`, before any cluster change;
-    `airgap:validate` does not render the chart), and the IdP CA goes into the same bundle.
+    then refused when the chart renders (in `airgap:validate` and `airgap:deploy`, before
+    any cluster change), and the IdP CA goes into the same bundle.
   - `ENABLE_TOOL_SERVERS=true` and `TOOL_SERVER_CONNECTIONS` with one MCP entry,
     `http://rag-splunk-gateway:8080/mcp`, id `splunk` (tool id `server:mcp:splunk`).
     In bearer mode it sends the bearer secret, which the chart fills in from the
@@ -3059,9 +3096,19 @@ repeats the refusals for a direct `helm` render in
   (`files/openwebui/docs_pipe.py`) contains the string literal
   `"RAG_ZOS_AUDIT_TAG"` that #1397 defines; without that code the Pipe would
   ignore both variables and the reads would be unattributed.
+- The Pipe secret (#1400), in a Secret of its own (`ZOS_READ_PIPE_SECRET`,
+  `zosRead.pipeSecret.secretName`, data key `pipe-secret`): Open WebUI (when
+  on) gets it as `RAG_ZOS_PIPE_SECRET` and the agent as
+  `ZOWE_MCP_PIPE_SECRET`, both by Secret reference to the same key. The Pipe
+  sends it on each agent call; the agent plans a read (live or dry run) only
+  for a request that carries it, and any other request is answered exactly
+  as with reads off. The value is at least 32 characters, each
+  `A-Z a-z 0-9 _ -`, like the bridge bearer. Its readers are the two pods, the
+  readers of the Secret and Open WebUI admins (Functions run code).
 - The agent gets `ZOWE_MCP_ENABLED=true`,
   `ZOWE_MCP_BASE_URL=http://rag-mcp-ftp:8081`, `ZOWE_MCP_AUTH_TOKEN` (the same
-  `bridge-token` reference, from `ZOS_BRIDGE_TOKEN_SECRET`) and `ZOWE_MCP_DRY_RUN` (`ZOS_READ_DRY_RUN`). It
+  `bridge-token` reference, from `ZOS_BRIDGE_TOKEN_SECRET`), `ZOWE_MCP_PIPE_SECRET`
+  (above) and `ZOWE_MCP_DRY_RUN` (`ZOS_READ_DRY_RUN`). It
   never references the Secret that holds the z/OS ID.
 - The chart does **not** render the `EgressIP` (`k8s.ovn.org/v1`, cluster
   scoped). Cluster-admin creates exactly one, with its `podSelector` scoped to
@@ -3101,6 +3148,14 @@ addresses and paths are never shown):
   `ZOS_READ_SECRET` has `ftp-user` and `ftp-password`, that
   `ZOS_BRIDGE_TOKEN_SECRET` has `bridge-token`, and that `bridge-token` is
   at least 32 characters of `A-Z a-z 0-9 _ -` (`E_ZOS_BRIDGE_TOKEN`).
+- #1400: no `ZOS_READ_PIPE_SECRET` whenever reads are on (Open WebUI off and
+  dry runs included: a dry run without Open WebUI then needs a direct caller
+  that holds the secret), or one equal to `ZOS_READ_SECRET`,
+  `ZOS_BRIDGE_TOKEN_SECRET` or `ZOS_READ_AUDIT_SECRET` (each pod references
+  only what it needs, and the secret has its own rotation and readers).
+  `validate.sh` and `deploy.sh` check that it has `pipe-secret` and that
+  the value is at least 32 characters of `A-Z a-z 0-9 _ -` with no newline
+  (`E_ZOS_PIPE_SECRET`); the value is never shown.
 - A `ZOS_*` name in `airgap.env` or the environment that is not one of the
   keys in `airgap.env.example` (`E_ZOS_UNKNOWN_KEY`, validate and deploy):
   a misspelt `ZOS_READ_DRY_RUN` must not leave a planned dry run live.
@@ -3141,7 +3196,10 @@ probes do: `--probe` connects without a logon, `--site-probe` logs on once.
    and, for the docs Pipe's audit tag, a key of printable ASCII only (hex or base64 of at least
    32 random bytes; raw random bytes make the Pipe fail closed for every Docs answer), created so
    the value never appears in git, argv or shell history:
-   `openssl rand -hex 32 | oc -n <ns> create secret generic zos-audit --from-file=audit-key=/dev/stdin`.
+   `openssl rand -hex 32 | oc -n <ns> create secret generic zos-audit --from-file=audit-key=/dev/stdin`;
+   and the Pipe secret (#1400) in a third Secret, without the trailing newline that the
+   preflight refuses:
+   `openssl rand -hex 32 | tr -d '\n' | oc -n <ns> create secret generic zos-pipe --from-file=pipe-secret=/dev/stdin`.
 3. Set the `ZOS_*` keys (see `airgap.env.example`), with
    `ZOS_READ_DRY_RUN=true` first. Then run `airgap:validate` and `airgap:deploy`.
    `deploy.sh` waits up to 180 s for `deploy/rag-mcp-ftp`. The bridge connects
@@ -3152,16 +3210,38 @@ probes do: `--probe` connects without a logon, `--site-probe` logs on once.
    (`--site-probe --dataset <allowlisted member> --receipt /tmp/receipt.jsonl`).
    The site probe makes one logon per run. Record the receipt (ids, codes and
    counts only) and set `ZOS_FTP_ENCODING` from `zos.stat_sbdataconn`.
-5. With the dry run still on, ask one Docs question that names the member, and
-   check that the agent logs a planned read. Then set `ZOS_READ_DRY_RUN=false`,
+5. With the dry run still on, ask one Docs question that names the member in
+   Open WebUI (through the docs Pipe), and check that the agent logs a planned
+   read (a `live_fetch` line with `degraded: dry_run` and an `audit_tag`). A
+   question sent to the agent directly, without the Pipe secret and an audit
+   tag, plans nothing and logs no `live_fetch` line (#1400): use that as the
+   check that the gate is on. Without Open WebUI (a dry run only), the caller
+   sends both `X-Zos-Pipe-Secret` (read from the Secret inside the
+   namespace, never typed or put in argv) and a 64-hex `X-Zos-Audit-Tag`. Then set `ZOS_READ_DRY_RUN=false`,
    redeploy, and make the first live read of an allowlisted member **on a test
    LPAR** (D8(c)). Record ids, the outcome and bytes only.
 6. Runbook rule (D3(c)): Open WebUI admins do not share chats that carry z/OS
    observations. Reads stay with signed-in team members.
 
+**Rotating the Pipe secret** (#1400). Both pods read it from their
+environment at start, so a new value takes effect only after a restart:
+1. Replace the value (same shape, no newline), for example
+   `openssl rand -hex 32 | tr -d '\n' | oc -n <ns> create secret generic zos-pipe --from-file=pipe-secret=/dev/stdin --dry-run=client -o yaml | oc -n <ns> apply -f -`.
+2. `oc -n <ns> rollout restart deploy/rag-agent deploy/rag-openwebui`, then wait
+   for both (`oc -n <ns> rollout status deploy/rag-agent` and
+   `oc -n <ns> rollout status deploy/rag-openwebui`).
+
+Between the two restarts the values differ, so no read is planned: Docs
+answers continue as with reads off, and nothing is refused or logged. In that
+window a follow-up in a chat that already carries a z/OS observation also
+gets the reads-off answer, without the observation marker line; such a turn
+is still kept out of the feedback store while its history holds the marker,
+but if later trimming drops the marked turns, a following turn can be
+recorded, as with reads off. The order does not matter; keep the gap short.
+
 **Rollback.** `ZOS_READ_ENABLED=false` and `airgap:deploy`: the release
 prunes the bridge objects (four with ftps, three with plain; none holds data), the agent's `ZOWE_MCP_*`
-settings and Open WebUI's `RAG_ZOS_AUDIT_*` settings. `ZOS_READ_DRY_RUN=true` stops live calls but keeps the bridge running
+settings and Open WebUI's `RAG_ZOS_AUDIT_*` and `RAG_ZOS_PIPE_SECRET` settings. `ZOS_READ_DRY_RUN=true` stops live calls but keeps the bridge running
 for the probes.
 
 **Evidence.** Render and refusal tests are in

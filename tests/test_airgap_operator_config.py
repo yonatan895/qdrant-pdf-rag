@@ -32,6 +32,7 @@ from tests.helpers_airgap import (
     STUB_TOOL,
     connected_checkout,
     copy_chart,
+    install_rendering_helm,
     make_bin_tree,
     run_sh,
     system_path,
@@ -403,14 +404,22 @@ def test_config_check_reports_deprecated_and_retired_keys(tmp_path):
     assert "secret-old-reg" not in r2.stdout + r2.stderr
 
 
+def _validate_tree(tmp_path):
+    make_bin_tree(tmp_path, ["common.sh", "validate.sh"])
+    copy_chart(tmp_path)
+    # validate renders the release with deploy's preflight (#1301): the Qdrant
+    # values file and the pinned Helm.
+    shutil.copy(REPO / "charts" / "qdrant-openshift.values.yaml", tmp_path / "charts")
+    for name in ("skopeo", "helm", "kubectl", "oc"):
+        write_stub(tmp_path / "bin" / name, STUB_TOOL)
+    install_rendering_helm(tmp_path)
+
+
 def test_validate_runs_config_check_as_non_fatal_warning(tmp_path):
     """Issue #1284: `airgap:validate` runs `config check` as a warning first —
     an unknown key typo in `airgap.env` emits a WARNING naming the typo and its
     suggestion, without failing `validate.sh`."""
-    make_bin_tree(tmp_path, ["common.sh", "validate.sh"])
-    copy_chart(tmp_path)
-    for name in ("skopeo", "helm", "kubectl", "oc"):
-        write_stub(tmp_path / "bin" / name, STUB_TOOL)
+    _validate_tree(tmp_path)
     env_file = tmp_path / "typo.env"
     env_file.write_text("EMBED_MODLE=typo-value\n", encoding="utf-8")
     env = {
@@ -442,10 +451,7 @@ def test_validate_runs_config_check_as_non_fatal_warning(tmp_path):
 
 def test_validate_clean_env_emits_no_config_check_warning(tmp_path):
     """A clean airgap.env emits zero `config check` warnings from validate.sh."""
-    make_bin_tree(tmp_path, ["common.sh", "validate.sh"])
-    copy_chart(tmp_path)
-    for name in ("skopeo", "helm", "kubectl", "oc"):
-        write_stub(tmp_path / "bin" / name, STUB_TOOL)
+    _validate_tree(tmp_path)
     env_file = tmp_path / "clean.env"
     env_file.write_text(
         "INTERNAL_REGISTRY=reg.internal:5000\n"
@@ -498,6 +504,7 @@ def test_operator_keys_check_detects_surface_drift(tmp_path):
         "taskfiles/airgap.yml",
         "airgap.env.example",
         "tests/fixtures/extension-surface.json",
+        "charts/mainframe-rag/values.schema.json",
     ):
         dst = tmp_path / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
@@ -521,6 +528,31 @@ def test_operator_keys_check_detects_surface_drift(tmp_path):
     )
     findings = check_sync(tmp_path)
     assert any("_RETIRED_ENV_KEYS" in f and "VLLM_BASE_URL" in f for f in findings)
+
+
+def test_check_sync_compares_schema_and_preflight_bounds(tmp_path, monkeypatch):
+    """#1413: `operator_keys.py --check` (not only pytest) fails when the chart
+    schema or a preflight bounds table drifts from the registry range."""
+    from scripts.airgap import model_config
+    from scripts.airgap.operator_keys import check_sync
+
+    for rel in ("scripts/airgap/common.sh", "taskfiles/airgap.yml", "airgap.env.example",
+                "tests/fixtures/extension-surface.json"):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(REPO / rel, tmp_path / rel)
+    schema_rel = "charts/mainframe-rag/values.schema.json"
+    (tmp_path / schema_rel).parent.mkdir(parents=True)
+    schema = (REPO / schema_rel).read_text(encoding="utf-8")
+    drifted = '"maxInputChars": { "type": "integer", "minimum": 999, "maximum": 1000000 }'
+    assert schema.count('"maxInputChars": { "type": "integer", "minimum": 1000, "maximum": 1000000 }') == 1
+    original = '"maxInputChars": { "type": "integer", "minimum": 1000, "maximum": 1000000 }'
+    (tmp_path / schema_rel).write_text(schema.replace(original, drifted), encoding="utf-8")
+    assert any("models.embedding.maxInputChars" in f and "EMBED_MAX_INPUT_CHARS" in f for f in check_sync(tmp_path))
+
+    (tmp_path / schema_rel).write_text(schema, encoding="utf-8")
+    assert check_sync(tmp_path) == []
+    monkeypatch.setitem(model_config.INGEST_SECONDS_FIELDS, "EMBED_TIMEOUT_S", ("embedTimeoutSeconds", 9, 600))
+    assert any("INGEST_SECONDS_FIELDS" in f and "EMBED_TIMEOUT_S" in f for f in check_sync(tmp_path))
 
 
 def test_config_check_catches_remaining_cross_key_and_plaintext_rules(tmp_path):
@@ -647,6 +679,7 @@ def test_config_check_mirrors_the_zos_read_refusals():
         "OPENWEBUI_ENABLED": "true", "OPENWEBUI_OIDC_ALLOWED_ROLES": "staff", "OPENWEBUI_OIDC_ADMIN_ROLES": "docs-admins",
         "ZOS_READ_ENABLED": "true", "ZOS_READ_SECRET": "zos-read", "ZOS_READ_APPROVED_ROLES": "staff,docs-admins",
         "ZOS_READ_AUDIT_SECRET": "zos-audit", "ZOS_BRIDGE_TOKEN_SECRET": "zos-bridge",
+        "ZOS_READ_PIPE_SECRET": "zos-pipe",
         "ZOS_READ_DATASET_ALLOWLIST": "SYS1.PARMLIB(IEASYS00)", "ZOS_FTP_HOST": "192.0.2.44",
         "ZOS_FTP_PASSIVE_PORTS": "50000-50100", "ZOS_FTP_TRANSPORT_MODE": "plain", "ZOS_FTP_PLAIN_ACCEPTED": "true",
     }
@@ -665,6 +698,10 @@ def test_config_check_mirrors_the_zos_read_refusals():
         ({"ZOS_FTP_TRANSPORT_MODE": "zq-auto"}, "ZOS_FTP_TRANSPORT_MODE must be ftps or plain"),
         ({"ZOS_READ_ENABLED_TOOLS": "zq_write"}, "ZOS_READ_ENABLED_TOOLS must be a subset"),
         ({"ZOS_READ_AUDIT_SECRET": ""}, "ZOS_READ_ENABLED=true refused without ZOS_READ_AUDIT_SECRET"),
+        # #1400: the docs Pipe's secret, required and in a Secret of its own.
+        ({"ZOS_READ_PIPE_SECRET": ""}, "ZOS_READ_ENABLED=true refused without ZOS_READ_PIPE_SECRET"),
+        ({"ZOS_READ_PIPE_SECRET": "zos-bridge"}, "ZOS_READ_PIPE_SECRET must differ from ZOS_READ_SECRET"),
+        ({"ZOS_READ_PIPE_SECRET": "zq_pipe"}, "ZOS_READ_PIPE_SECRET must be a DNS-subdomain Secret name"),
     ):
         errors = zos_errors({**enabled, **chosen})
         assert any(rule in e for e in errors), (chosen, errors)

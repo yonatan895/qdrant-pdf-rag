@@ -246,3 +246,17 @@ the audit tag (a release that contains #1397). With reads on and
 ServiceMonitor renders (ADR-0012 D3(c) amendment); in-namespace metrics stay.
 
 Nothing is removed from the extension surface.
+
+## 2026-12-02 GH#1400 z/OS dataset reads only for requests carrying the docs Pipe's secret
+
+With z/OS reads on, the agent now plans a read only for a request that
+carries a secret the docs Pipe holds (and its audit tag); any other caller
+gets the ordinary manuals answer (ADR-0012 D3(e)). New `airgap.env` key
+`ZOS_READ_PIPE_SECRET` (chart value `zosRead.pipeSecret.secretName`): an
+operator-created Secret with data key `pipe-secret` (at least 32 characters
+of A-Z a-z 0-9 _ -, no newline), referenced by the agent and Open WebUI. A
+site with `ZOS_READ_ENABLED=true` must create it and set the key before the
+next deploy: validate and deploy refuse reads on without it, with the key
+missing or misshapen, or when it names another z/OS Secret. Rotation and the
+recipe are in the [site procedure](deploy.md#zos-read-deploy). Nothing
+changes with reads off.

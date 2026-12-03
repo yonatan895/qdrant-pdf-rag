@@ -1227,8 +1227,8 @@ immediate 503 (row in `docs/eval.md` section 10).
 - **Propagation:** these are `Settings` fields read from the environment
   (`REQUEST_MAX_CONCURRENT`, `REQUEST_QUEUE_MAX`, `REQUEST_QUEUE_WAIT_S`,
   `REQUEST_DEADLINE_S`, `EMBED_MAX_INPUT_CHARS`, `INGEST_MAX_PDF_BYTES`,
-  `INGEST_MAX_DOC_PAGES`, `INGEST_MAX_DOC_CHUNKS`). Only the four
-  request-bound names have a typed handoff (#374): operator keys
+  `INGEST_MAX_DOC_PAGES`, `INGEST_MAX_DOC_CHUNKS`). The request-bound names
+  have a typed handoff (#374): operator keys
   `REQUEST_DEADLINE_S`, `REQUEST_MAX_CONCURRENT`, `REQUEST_QUEUE_MAX`,
   `REQUEST_QUEUE_WAIT_S` -> chart values `requestDeadlineSeconds` (default 270),
   `requestMaxConcurrent`, `requestQueueMax`, `requestQueueWaitSeconds` -> pod env.
@@ -1239,9 +1239,11 @@ immediate 503 (row in `docs/eval.md` section 10).
   integer pattern for every `REQUEST_*` integer key accepts up to 10 digits
   (it was 5); each key's own range check is unchanged.
   Empty keeps the chart state: deadline 270, admission names not rendered (no limit)
-  until the D4 run approves values; `0` is an explicit selection. The other
-  names (`EMBED_MAX_INPUT_CHARS`, `INGEST_MAX_*`) stay a local/CI experiment, not a
-  deployment change.
+  until the D4 run approves values; `0` is an explicit selection.
+  `EMBED_MAX_INPUT_CHARS` (#1413) -> `models.embedding.maxInputChars`
+  (operator range 1000..1000000) renders one value into the agent Deployment and the ingest Job;
+  unset renders nothing, and the Settings default 0 (unbounded) applies.
+  `INGEST_MAX_*` stay a local/CI experiment, not a deployment change.
 
 **Local evidence (labelled by scope):** full re-ingest on 2026-10-02 —
 452 documents / 209,501 pages / 190,440 chunks in 98 minutes at 4 workers,
@@ -1270,10 +1272,10 @@ readers:
 | Setting | Default | Read by |
 |---|---|---|
 | `qdrant_url` / `qdrant_api_key` / `qdrant_collection` / `qdrant_snapshots_dir` | `http://localhost:6333` / unset / `mainframe_manuals` / `/qdrant/snapshots` | lifespan, healthz readyZ, retrieve calls, manifests, harness snapshot restore |
-| `qdrant_timeout_s` / `qdrant_ingest_timeout_s` | 30 / 120 | query path / ingest path (split: different call shapes); the agent's client requests `Accept-Encoding: identity`, since gzip-chunked Qdrant responses stalled payload reads ~40 ms each; its pool expires idle connections after `QDRANT_CLIENT_KEEPALIVE_EXPIRY_S` (2.0 s), below Qdrant's 5 s keep-alive timeout (closes measured from 4.5 s), and the `/healthz` readyz probe (shared pool) sends `Connection: close`, so neither reuses a socket the server closed (#1128). The ingest writer, placement-peer and eval clients get the same expiry through `qdrant_pool_limits(url)` (#1131) |
+| `qdrant_timeout_s` / `qdrant_ingest_timeout_s` | 30 / 120 | query path / ingest path (split: different call shapes); the agent's client requests `Accept-Encoding: identity`, since gzip-chunked Qdrant responses stalled payload reads ~40 ms each; its pool expires idle connections after `QDRANT_CLIENT_KEEPALIVE_EXPIRY_S` (2.0 s), below Qdrant's 5 s keep-alive timeout (closes measured from 4.5 s), and the `/healthz` readyz probe (shared pool) sends `Connection: close`, so neither reuses a socket the server closed (#1128). The ingest writer, placement-peer and eval clients get the same expiry through `qdrant_pool_limits(url)` (#1131); operator key `QDRANT_INGEST_TIMEOUT_S` (30..600) reaches the ingest and generations Jobs (#1413) |
 | `embed_mode` | `vllm` (normalized lower/strip) | lifespan fail-fast, embedder dispatch, ingest |
 | `embed_base_url` / `embed_model` / `dense_dim` / `embed_api_key` | unset / unset / 4096 (Qwen3-Embedding-8B, #777) / unset (endpoint and model required in vLLM; key unset = keyless) | endpoint+model validation, healthz ping, dim check, `Authorization` on embed calls |
-| `embed_timeout_s` | 60.0 | both HTTP pools |
+| `embed_timeout_s` | 60.0 | both HTTP pools; operator key `EMBED_TIMEOUT_S` (10..600) reaches the ingest Job only, the agent's is not keyed (#1413) |
 | `embed_request_max_chars` / `embed_request_max_inputs` | 48000 (1000..1000000) / 16 (1..256) | every dense embed POST (#1406): inputs packed in order under both bounds, one longer input sent alone and whole; separate from `batch_size`, which sizes Qdrant upserts; operator keys `EMBED_REQUEST_MAX_CHARS` / `EMBED_REQUEST_MAX_INPUTS` reach the ingest Job only |
 | `dense_query_prefix` | asymmetric instruct prefix | dense query vectors only |
 | `prompt_max_context_chars` / `_complex` | 32000 / 32000 | `build_messages` by complexity (no-tokenizer fallback) |
@@ -1307,7 +1309,7 @@ readers:
 | `llm_stream` | `false` | TTFT measurement and streaming recovery policy for server-side reasoning calls (the wire is a stream either way, #868) |
 | `request_max_body_bytes` / `request_body_budget_bytes` | 25165824 (24 MiB, 1 MiB..256 MiB) / 134217728 (128 MiB, 1 MiB..4 GiB, at least the cap); the chart ships the same (#1352) | request-body cap and per-replica body budget (§6a); operator keys `REQUEST_MAX_BODY_BYTES`, `REQUEST_BODY_BUDGET_BYTES` |
 | `request_max_concurrent` / `request_queue_max` / `request_queue_wait_s` / `request_deadline_s` | 0 (unlimited) / 0 / 5.0 (used only with a queue) / 0.0 (no deadline); the chart ships 4 / 4 / 30 / 270 (#843) | request admission and total deadline (§6a); issue #374; the library default is off, the supported deployment ships admission on and the site overrides by the sizing rule |
-| `embed_max_input_chars` | 0 (unbounded) | refuse an over-bound dense embed input before the call, query path and ingest (§6a, `docs/ingest.md` §7) |
+| `embed_max_input_chars` | 0 (unbounded; 0..1000000; operator key 1000..1000000) | refuse an over-bound dense embed input before the call, query path and ingest (§6a, `docs/ingest.md` §7); operator key `EMBED_MAX_INPUT_CHARS` renders one value into the agent and the ingest Job (#1413) |
 | `http_connect_retries` / `http_max_connections` / `http_max_keepalive_connections` | 2 (connect-only) / 200 / 100 | both pools, embed/context clients; the Qdrant pool's counts |
 | `health_qdrant_timeout_s` / `health_embed_timeout_s` | 5.0 / 10.0 | healthz only |
 | `health_rerank_timeout_s` / `health_rerank_ttl_s` | 5.0 / 15.0 (ttl 0 = probe every scrape) | healthz rerank probe bound and outcome cache; only when `rerank_enabled` |
@@ -1327,7 +1329,7 @@ readers:
 | `acronym_expansion_enabled` / `comparative_split_enabled` / `diagnostic_dualpath_enabled` | `false` / `true` / `false` | rewrite + multipath (see `retrieval.md` §§3b,7) |
 | `ingest_max_pdf_bytes` / `ingest_max_doc_pages` / `ingest_max_doc_chunks` | 0 / 0 / 0 (unbounded) | per-document ingest refusal (`docs/ingest.md` §9, issue #374) |
 | ingest-only (`ingest_workers` = CPU-1, counting the cgroup quota and affinity (#840), `batch_size` 128, `ingest_upsert_streams` 4, `ingest_copy_request_bytes` 24 MiB (#1379), `ingest_bulk_load` false, `bm25_model`, `bm25_cache_dir` unset, `contextual_*` incl. `context_llm_timeout_s` 30.0 / `context_max_chars` 500 / `context_cache_path` unset) | — | ingest; see `docs/ingest.md` §§6–9 |
-| `zowe_mcp_enabled` / `zowe_mcp_base_url` / `zowe_mcp_auth_token` / `zowe_mcp_timeout_s` / `zowe_mcp_max_bytes` / `zowe_mcp_dry_run` | `false` (client not constructed unless enabled) / unset / unset / 15.0 / 262144 / `false` | live-state client (default off; on, the Docs routes plan one `dataset_read` per turn that names a dataset, and `zowe_mcp_dry_run` plans without calling; `zowe_mcp_auth_token` is a Secret reference for bridge bearer auth, never logged; contract: [source observations](#source-observations)) |
+| `zowe_mcp_enabled` / `zowe_mcp_base_url` / `zowe_mcp_auth_token` / `zowe_mcp_pipe_secret` / `zowe_mcp_timeout_s` / `zowe_mcp_max_bytes` / `zowe_mcp_dry_run` | `false` (client not constructed unless enabled) / unset / unset / unset / 15.0 / 262144 / `false` | live-state client (default off; on, the Docs routes plan one `dataset_read` per turn that names a dataset and carries the docs Pipe's read secret, and `zowe_mcp_dry_run` plans without calling; `zowe_mcp_auth_token` is a Secret reference for bridge bearer auth and `zowe_mcp_pipe_secret` one for the Pipe's read secret (unset or unusable: no request reads, #1400), both never logged; contract: [source observations](#source-observations)) |
 
 ## 8. Log and trace contract
 
@@ -2246,8 +2248,9 @@ only; the PR lints and types this file directly.
 | History trim | Open WebUI resends the whole chat each turn, so the Pipe fits the body to the agent's cap before sending, counted as the agent counts it (`chat_body_chars`: message characters plus `product` plus `version`, not JSON bytes). It drops the oldest turns first, then any leading assistant turn (history never starts with an answer to a dropped question); the last user turn is always kept. If that turn alone exceeds the cap, the Pipe returns its fixed too-long text, which states the valve's limit, and makes no agent call. When turns were dropped it emits the fixed status "Earlier messages in this chat were not sent" (no content) and appends it to the final banner. When the agent reports `message_omitted_chars` > 0 the final banner also carries the fixed note "Your message was too long for the model; its middle part was not read" (no count, no text). The agent has no turn-count cap on the request, so the character cap is the only limit. A long last turn under the cap is sent whole and unchanged; the agent answers it ([long messages](#long-messages)) |
 | Answer reference | Only with `RAG_ANSWER_REFERENCE=true` in Open WebUI's environment (the chart sets it whenever ratings are on, #1255; [install](#openwebui-ratings)): a completed answer (finish frame plus `[DONE]`) whose chunk id is the agent's `chatcmpl-<12-hex request id>` ends with the fixed line ``Answer reference: `<id>` `` after the validated list. This is the only message field Open WebUI hands the [rating Action](#openwebui-ratings). A failed or truncated answer gets none, and neither does a turn whose finish chunk carries `feedback_suppressed: true` (a z/OS observation turn, ADR-0012 D6: it has no answer record to rate). Off (the default), the answer output is unchanged. Whether the switch is on or off, the Pipe removes that exact trailing line from assistant turns when it builds a request, so the agent sees its own answer, including in chats from before ratings were turned off |
 | Tasks | Background task calls (title, tags, follow-ups, summaries), detected by `__task__`, `__metadata__["task"]`, or a `task`/`metadata.task` body key, return the fixed text `Docs question` and never call the agent |
-| z/OS audit tag (#1294, ADR-0012 D3(d)) | Off by default, and off the request is byte-identical to before #1294 (a recorded-request test pins method, URL, headers and body). On only when the Open WebUI pod has `RAG_ZOS_AUDIT_TAG=true` (exactly `true`): every agent call then carries one extra header, `X-Zos-Audit-Tag`. **Pending the maintainer's decision on PR #1397:** the separate switch (the chart is to set it exactly when dataset reads are enabled and refuse a mismatch; until then agent reads with the switch off are logged without a tag), the header name and 64-hex form, and both fail-closed cases below. **Construction:** HMAC-SHA256; key = the UTF-8 bytes of `RAG_ZOS_AUDIT_KEY` with surrounding whitespace removed (a Secret reference in the pod environment, at least 32 bytes; never a valve, a default or git). The key must be printable ASCII, for example hex or base64 of 32 or more random bytes: raw random bytes are not valid UTF-8 and fail closed for every Docs answer, and `strip()` also removes Unicode spaces that the `openssl` recipe below would keep; message = the UTF-8 bytes of the Open WebUI user id (`__user__["id"]`) exactly as given, no prefix or normalization; output = 64 lower-case hex (keyed and untruncated, unlike the team-tool gateways' `sub_hash`, a domain-separated SHA-256 cut to 16 hex). The key holder reproduces a tag with `printf '%s' "$id" \| openssl dgst -sha256 -hmac "$key"`; a test pins that vector and RFC 4231 case 2. The agent logs a well-formed tag in the `live_fetch` line of a read and never uses it ([source observations](#source-observations)): it authorizes nothing, and a missing, forged or malformed tag changes no read, prompt or response. **Fail closed:** on with no key of 32 bytes or more, or with no string user id, the Pipe makes no agent call and returns the fixed text "Rosetta cannot answer in this deployment: its z/OS audit setup is incomplete. Contact the operators." (every Docs answer, manual-only ones included, because the Pipe cannot know which turn will read; ADR-0012 does not decide either case). Calls that never reach the agent (tasks, fixed hints) are unchanged. The tag is pseudonymous, not anonymous: whoever holds the key and the Open WebUI user list can map a tag to a user, and rotating the key breaks the link to earlier tags |
-| Allowed calls | One `POST {AGENT_URL}/v1/chat` per question. No tools, no model calls, no other host, `trust_env=False` (no proxy environment), no redirects (a 3xx is the fixed "could not be reached" text), no forwarded identity headers (the user id, name, email and tokens never leave the Pipe; with dataset reads on, only the z/OS audit tag above does), no logging |
+| z/OS audit tag (#1294, ADR-0012 D3(d)) | Off by default, and off the request is byte-identical to before #1294 (a recorded-request test pins method, URL, headers and body). On only when the Open WebUI pod has `RAG_ZOS_AUDIT_TAG=true` (exactly `true`): every agent call then carries one extra header, `X-Zos-Audit-Tag`. **Pending the maintainer's decision on PR #1397:** the separate switch (the chart sets it exactly when dataset reads are enabled; since #1400 the agent never reads for a request without a tag), the header name and 64-hex form, and both fail-closed cases below. **Construction:** HMAC-SHA256; key = the UTF-8 bytes of `RAG_ZOS_AUDIT_KEY` with surrounding whitespace removed (a Secret reference in the pod environment, at least 32 bytes; never a valve, a default or git). The key must be printable ASCII, for example hex or base64 of 32 or more random bytes: raw random bytes are not valid UTF-8 and fail closed for every Docs answer, and `strip()` also removes Unicode spaces that the `openssl` recipe below would keep; message = the UTF-8 bytes of the Open WebUI user id (`__user__["id"]`) exactly as given, no prefix or normalization; output = 64 lower-case hex (keyed and untruncated, unlike the team-tool gateways' `sub_hash`, a domain-separated SHA-256 cut to 16 hex). The key holder reproduces a tag with `printf '%s' "$id" \| openssl dgst -sha256 -hmac "$key"`; a test pins that vector and RFC 4231 case 2. The agent logs the tag in the `live_fetch` line of a read and never compares or trusts it ([source observations](#source-observations)): it authorizes nothing, and any well-formed tag, forged or genuine, gives the same read, prompt and response; a request without one well-formed tag reads nothing (#1400). **Fail closed:** on with no key of 32 bytes or more, or with no string user id, the Pipe makes no agent call and returns the fixed text "Rosetta cannot answer in this deployment: its z/OS audit setup is incomplete. Contact the operators." (every Docs answer, manual-only ones included, because the Pipe cannot know which turn will read; ADR-0012 does not decide either case). Calls that never reach the agent (tasks, fixed hints) are unchanged. The tag is pseudonymous, not anonymous: whoever holds the key and the Open WebUI user list can map a tag to a user, and rotating the key breaks the link to earlier tags |
+| z/OS read secret (#1400, ADR-0012 D3(e)) | With the switch on, every agent call also carries `X-Zos-Pipe-Secret` (after the tag): the value of `RAG_ZOS_PIPE_SECRET` (a reference to the operator Secret the agent also reads, data key `pipe-secret`; never a valve, a default or git) with surrounding whitespace removed, sent only when it is then at least 32 of A-Z a-z 0-9 _ -, the agent's own rule for its copy. The agent plans a z/OS read only for a request that carries it ([who may read](#source-observations)); a caller that bypasses the Pipe gets the reads-off answer. An unusable or missing value is not sent and the call goes ahead with the tag alone, so Docs answers continue as with reads off (render and deploy refuse that configuration); the audit-key fail-closed above is unchanged. The switch off sends neither header (the recorded-request test runs with the secret set). The value is in no answer text, event or log. Holders: the agent and Open WebUI pods, readers of the Secret, and Open WebUI admins (functions run code in the Open WebUI pod), all inside ADR-0012 E3's premise |
+| Allowed calls | One `POST {AGENT_URL}/v1/chat` per question. No tools, no model calls, no other host, `trust_env=False` (no proxy environment), no redirects (a 3xx is the fixed "could not be reached" text), no forwarded identity headers (the user id, name, email and tokens never leave the Pipe; with dataset reads on, only the z/OS audit tag and the read secret above do), no logging |
 
 **Valves.** `AGENT_URL` (default `http://rag-agent:8080`, the agent Service in
 the same namespace; use `http://rag-agent.<ns>.svc:8080` across namespaces)
@@ -2255,11 +2258,12 @@ the same namespace; use `http://rag-agent.<ns>.svc:8080` across namespaces)
 `product`, `version`. Valves hold no secret: the agent port is
 unauthenticated and namespace-scoped by its
 [NetworkPolicy](deploy.md#agent-networkpolicy), so Open WebUI must run in the
-release namespace or in `AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES`. The z/OS audit key is not a valve: it
-is read from the pod environment (a Secret reference), so it is never stored in
+release namespace or in `AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES`. The z/OS audit key and read secret are not valves: they
+are read from the pod environment (Secret references), so they are never stored in
 Open WebUI's database or shown in the admin UI. Every Open WebUI user is
 anonymous to the agent (#373); with dataset reads on, each call carries the
-pseudonymous audit tag above and nothing else about the user.
+pseudonymous audit tag above and nothing else about the user (the read
+secret identifies the Pipe, not a user).
 
 **Install (admin; verify each step on the pinned version in #1073).**
 
@@ -2427,12 +2431,33 @@ trap queries stay on the manuals path.
   normal manual-only turns continue recording when `FEEDBACK_ENABLED=true`.
   A turn that planned a read sets `feedback_suppressed` whatever its outcome.
   Such a turn, and a follow-up in a chat whose history carries the marker,
-  report `feedback_suppressed: true` in the final frame, and the docs Pipe
+  report `feedback_suppressed: true` in the final frame (only for a request
+  that may read, below; any other request gets the reads-off frame, and the
+  marker-history suppression itself still applies), and the docs Pipe
   then omits its `Answer reference:` line (the feedback store refuses a
   rating for an id it holds no record of).
 - **Docs-path read (ADR-0012 D1, D6; #1294 PR 2).** Owner:
   `live_state.observe_docs_question`, called only by `/v1/answer` and
   `/v1/chat*` (`_attach_zos_observation`), never by the console.
+  - *Who may read (ADR-0012 D3(e), #1400):* the agent has no login, so with
+    reads on a request may plan a read (live or dry run) only when it
+    carries exactly one `X-Zos-Pipe-Secret` equal to `zowe_mcp_pipe_secret`
+    (`ZOWE_MCP_PIPE_SECRET`, the docs Pipe's secret from an operator Secret
+    both pods reference) and exactly one well-formed `X-Zos-Audit-Tag`.
+    Owner: `live_state.docs_read_tag`, decided once per request. The compare
+    is `hmac.compare_digest` over the SHA-256 digests of both values. The
+    configured value counts only when it is at least 32 of A-Z a-z 0-9 _ -
+    after stripping surrounding whitespace; otherwise no request reads (no
+    log line says so; render and deploy refuse that configuration). The
+    tag's value is never compared or trusted: any well-formed tag works and
+    it still authorizes nothing, but a request without one never reads, so
+    no read is unattributed. Every other request (missing, wrong, empty,
+    non-ASCII, oversized or duplicated secret; missing, malformed or
+    duplicated tag) takes the reads-off path byte for byte: the same prompt,
+    response headers and body, log lines and spans, no `zos_observation` or
+    `feedback_suppressed` field and no history notice, so a caller never
+    learns that a read was possible. The secret gates reads only: the answer
+    itself, retrieval and every other route ignore it.
   - *Plan:* deterministic, from the user's own text for this turn only (never
     history, Splunk context, the condensed or image-read search text, or
     excerpts), and only when retrieval returned excerpts. The candidate is a
@@ -2491,15 +2516,12 @@ trap queries stay on the manuals path.
   - *Limits and audit:* one call per turn, `zowe_mcp_timeout_s`, no retry beyond
     the connect phase, no polling, no cache (every asking turn is a new read). `zowe_mcp_dry_run`
     plans, logs and states `dry_run` without calling. The `live_fetch` log
-    line carries request id, route, tool, target name, code, byte count and,
-    when the caller sent a well-formed `X-Zos-Audit-Tag` (64 hex; the docs
-    Pipe's keyed HMAC, ADR-0012 D3(d); [construction](#openwebui-docs-pipe)), that tag. It
-    authorizes nothing. Logs and spans never carry source text.
-  - *Not yet built (each blocks enabling reads at a site):* chart and render
-    guards (PR 3, which also sets the Pipe's `RAG_ZOS_AUDIT_TAG` switch and its
-    key Secret reference, and refuses reads on without that key reference),
-    the D8 dry run. Until then, reads with the Pipe's switch off are logged
-    without a tag.
+    line carries request id, route, tool, target name, code, byte count and
+    the caller's `X-Zos-Audit-Tag` (64 lower-case hex; the docs Pipe's keyed
+    HMAC, ADR-0012 D3(d); [construction](#openwebui-docs-pipe)), which every
+    read now has (above). It authorizes nothing. Logs and spans never carry
+    source text, the read secret or whether a request presented it.
+  - *Not yet built (each blocks enabling reads at a site):* the D8 dry run.
 - **Gate:** enabling needs the named investigation, written source-owner and
   site-security approvals, `EgressIP` RACF terminal-alias binding, and phased
   validation (ADR-0012 D8).

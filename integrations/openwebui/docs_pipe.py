@@ -10,7 +10,8 @@ description: The documentation corpus through the agent's /v1/chat, with its val
 # Open WebUI Pipe (issue #1072): a stateless translator between Open WebUI and
 # the agent's streaming POST /v1/chat. No tools, no model calls, no network
 # call other than the configured agent URL, no logging. No identity leaves it:
-# with z/OS dataset reads on, one keyed hash of the user id does (ZOS_AUDIT_ENV).
+# with z/OS dataset reads on, one keyed hash of the user id does (ZOS_AUDIT_ENV),
+# with the read secret the agent requires before it plans a read (ZOS_PIPE_SECRET_ENV).
 # The header above is Open WebUI's function frontmatter; it deliberately has no
 # `requirements:` line, because that would make Open WebUI pip-install packages
 # at load time.
@@ -230,6 +231,17 @@ ZOS_AUDIT_ENV = "RAG_ZOS_AUDIT_TAG"
 ZOS_AUDIT_KEY_ENV = "RAG_ZOS_AUDIT_KEY"
 ZOS_AUDIT_HEADER = "X-Zos-Audit-Tag"
 ZOS_AUDIT_KEY_MIN_BYTES = 32
+# The read secret (ADR-0012 D3(e), #1400): the agent plans a z/OS read only
+# for a request that carries it (and the audit tag), so a caller that bypasses
+# this Pipe gets an ordinary manuals answer. With the switch on, every agent
+# call carries X-Zos-Pipe-Secret: RAG_ZOS_PIPE_SECRET (an operator Secret both
+# pods reference: never a valve, a default or git), surrounding whitespace
+# stripped, sent only when it is then at least 32 of A-Z a-z 0-9 _ - (the
+# agent applies the same rule to its copy). Otherwise no secret is sent and the
+# agent answers as with reads off; the switch off sends neither header.
+ZOS_PIPE_SECRET_ENV = "RAG_ZOS_PIPE_SECRET"
+ZOS_PIPE_SECRET_HEADER = "X-Zos-Pipe-Secret"
+_PIPE_SECRET = re.compile(r"[A-Za-z0-9_-]{32,}")
 AUDIT_UNAVAILABLE = ("Rosetta cannot answer in this deployment: its z/OS audit setup is "
                      "incomplete. Contact the operators.")
 # The banner part of an answer whose prompt held text read from z/OS (the
@@ -244,8 +256,9 @@ def audit_tag(key: bytes, user_id: str) -> str:
 
 
 def _audit_headers(user: object) -> dict[str, str] | None:
-    """The extra request headers: none with the switch off, the tag with it
-    on, or None when it is on and no tag can be computed (no agent call)."""
+    """The extra request headers: none with the switch off, the tag (and the
+    read secret when usable) with it on, or None when it is on and no tag can
+    be computed (no agent call)."""
     if os.environ.get(ZOS_AUDIT_ENV) != "true":
         return {}
     user_id = user.get("id") if isinstance(user, dict) else None
@@ -253,9 +266,13 @@ def _audit_headers(user: object) -> dict[str, str] | None:
         key = os.environ.get(ZOS_AUDIT_KEY_ENV, "").strip().encode("utf-8")
         if len(key) < ZOS_AUDIT_KEY_MIN_BYTES or not isinstance(user_id, str) or not user_id:
             return None
-        return {ZOS_AUDIT_HEADER: audit_tag(key, user_id)}
+        headers = {ZOS_AUDIT_HEADER: audit_tag(key, user_id)}
     except ValueError:  # an id or key that is not encodable text
         return None
+    secret = os.environ.get(ZOS_PIPE_SECRET_ENV, "").strip()
+    if _PIPE_SECRET.fullmatch(secret):
+        headers[ZOS_PIPE_SECRET_HEADER] = secret
+    return headers
 
 
 class _Failure(Exception):

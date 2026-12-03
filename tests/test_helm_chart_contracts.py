@@ -3398,7 +3398,7 @@ def _zos_values(zos: dict | None = None, ftp: dict | None = None, **top) -> dict
     values = json.loads(json.dumps(OWUI_ON))
     values["zosRead"] = {
         "enabled": True, "secretName": "zos-read", "auditKey": {"secretName": "zos-audit"},
-        "bridgeToken": {"secretName": "zos-bridge"},
+        "bridgeToken": {"secretName": "zos-bridge"}, "pipeSecret": {"secretName": "zos-pipe"},
         "approvedRoles": ["staff", "docs-admins", "docs-owners"],
         "datasetAllowlist": list(ZOS_ALLOWLIST),
         "ftp": {"host": "192.0.2.44", "hostIp": "192.0.2.44", "passivePorts": {"first": 50000, "last": 50100},
@@ -3443,10 +3443,10 @@ def test_zos_reads_enabled_adds_the_bridge_and_only_touches_the_agent(zos_chart)
     off = run_new_template(_zos_values({"enabled": False}), chart=zos_chart)
     assert set(on) - set(off) == ZOS_OBJECTS and set(off) <= set(on)
     assert {key for key in off if on[key] != off[key]} == {("Deployment", "rag-agent"), ("Deployment", "rag-openwebui")}
-    # Open WebUI changes by exactly the docs Pipe's audit-tag pair (#1397).
+    # Open WebUI changes by exactly the docs Pipe's audit-tag pair (#1397) and its Pipe secret (#1400).
     on_owui = env_map(on["Deployment", "rag-openwebui"], "openwebui")
     off_owui = env_map(off["Deployment", "rag-openwebui"], "openwebui")
-    assert set(on_owui) - set(off_owui) == {"RAG_ZOS_AUDIT_TAG", "RAG_ZOS_AUDIT_KEY"}
+    assert set(on_owui) - set(off_owui) == {"RAG_ZOS_AUDIT_TAG", "RAG_ZOS_AUDIT_KEY", "RAG_ZOS_PIPE_SECRET"}
     assert {n: e for n, e in on_owui.items() if n in off_owui} == off_owui
     # G5: the cluster-admin EgressIP is never a chart object, and nothing is a Route to the bridge.
     assert not [key for key in on if key[0] in ("EgressIP", "Route") and "mcp" in key[1]]
@@ -3517,6 +3517,13 @@ def test_zos_agent_wiring_references_only_the_bearer(zos_chart):
     assert env["ZOWE_MCP_AUTH_TOKEN"]["valueFrom"] == bridge["MCP_BRIDGE_AUTH_TOKEN"]["valueFrom"]
     agent_yaml = yaml.safe_dump(docs["Deployment", "rag-agent"])
     assert "ftp-user" not in agent_yaml and "ftp-password" not in agent_yaml
+    # #1400: the Pipe secret, the same Secret and key Open WebUI references.
+    owui = env_map(docs["Deployment", "rag-openwebui"], "openwebui")
+    assert env["ZOWE_MCP_PIPE_SECRET"] == {"name": "ZOWE_MCP_PIPE_SECRET", "valueFrom": {
+        "secretKeyRef": {"name": "zos-pipe", "key": "pipe-secret"}}}
+    assert owui["RAG_ZOS_PIPE_SECRET"] == {"name": "RAG_ZOS_PIPE_SECRET", "valueFrom": {
+        "secretKeyRef": {"name": "zos-pipe", "key": "pipe-secret"}}}
+    assert "pipe-secret" not in yaml.safe_dump(docs["Deployment", "rag-mcp-ftp"])
     # Hash mode and every other agent variable stay as they were.
     off = env_map(run_new_template(_zos_values({"enabled": False}), chart=zos_chart)["Deployment", "rag-agent"])
     assert {n: e for n, e in env.items() if not n.startswith("ZOWE_MCP_")} == off
@@ -3639,6 +3646,40 @@ ZOS_TOKEN_SHARED = "zosRead.bridgeToken.secretName must differ from zosRead.secr
 ], ids=["no-token-secret", "token-in-the-zos-id-secret", "token-in-the-audit-secret"])
 def test_zos_reads_need_the_bearer_in_its_own_secret(zos_chart, token, want):
     assert want in _zos_fail(zos_chart, {"bridgeToken": token})
+
+
+ZOS_PIPE_MISSING = ("zosRead.enabled=true refused without zosRead.pipeSecret.secretName: the agent reads z/OS only "
+                    "for requests that carry the docs Pipe's secret (ADR-0012 D3(e), #1400). Create the Secret (key "
+                    "pipe-secret) and set it, or keep z/OS reads off (ZOS_READ_ENABLED=false in airgap.env)")
+ZOS_PIPE_SHARED = ("zosRead.pipeSecret.secretName must differ from zosRead.secretName, zosRead.bridgeToken.secretName "
+                   "and zosRead.auditKey.secretName: the Pipe secret has its own Secret, rotation and readers")
+
+
+@pytest.mark.parametrize("pipe,want", [
+    ({}, ZOS_PIPE_MISSING),
+    ({"secretName": ""}, ZOS_PIPE_MISSING),
+    ({"secretName": "zos-read"}, ZOS_PIPE_SHARED),
+    ({"secretName": "zos-bridge"}, ZOS_PIPE_SHARED),
+    ({"secretName": "zos-audit"}, ZOS_PIPE_SHARED),
+], ids=["no-pipe-secret", "empty-pipe-secret", "pipe-in-the-zos-id-secret", "pipe-in-the-bearer-secret",
+        "pipe-in-the-audit-secret"])
+def test_zos_reads_need_the_pipe_secret_in_its_own_secret(zos_chart, pipe, want):
+    """#1400: refused always, with Open WebUI on, and also with it off in a dry
+    run (the agent still plans reads only for callers holding the secret)."""
+    assert want in _zos_fail(zos_chart, {"pipeSecret": pipe})
+    if pipe.get("secretName") != "zos-audit":  # without Open WebUI no audit Secret is set
+        no_owui = _zos_values({"approvedRoles": [], "auditKey": {}, "dryRun": True, "pipeSecret": pipe})
+        no_owui["openwebui"] = {"enabled": False}
+        r = _helm_template_with_values(merge_values(base_values(), no_owui))
+        assert r.returncode != 0 and want in r.stderr
+
+
+def test_zos_reads_without_open_webui_reference_the_pipe_secret_on_the_agent_only():
+    values = _zos_values({"approvedRoles": [], "auditKey": {}, "dryRun": True})
+    values["openwebui"] = {"enabled": False}
+    docs = run_new_template(values)
+    env = env_map(docs["Deployment", "rag-agent"])
+    assert env["ZOWE_MCP_PIPE_SECRET"]["valueFrom"] == {"secretKeyRef": {"name": "zos-pipe", "key": "pipe-secret"}}
 
 
 # --- ADR-0012 D3(c) amendment (maintainer decision 2026-11-28 on PR #1399):
@@ -3824,6 +3865,7 @@ def test_zos_reads_refuse_inputs_that_do_not_fit_the_render(zos_chart, zos, ftp,
     ("zosRead.mock", "/fixtures"),
     ("zosRead.auditKey.secretName", "Bad_Name"),
     ("zosRead.bridgeToken.secretName", "Bad_Name"),
+    ("zosRead.pipeSecret.secretName", "Bad_Name"),
     ("zosRead.auditKey.key", "bad key"),
 ])
 def test_zos_reads_schema_refuses_invalid_values(zos_chart, path, bad):

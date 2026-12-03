@@ -8,6 +8,7 @@ Tests validate.sh in dry-run mode against hermetic stubs:
 - Clean configuration exits 0.
 """
 
+import hashlib
 import os
 import re
 import shutil
@@ -23,6 +24,7 @@ from tests.helpers_airgap import (
     STUB_TOOL,
     connected_checkout,
     copy_chart,
+    install_rendering_helm,
     make_bin_tree,
     retired_keys_listed,
     run_sh,
@@ -35,12 +37,40 @@ from tests.helpers_airgap import (
 IMAGE_SHA = "b" * 40
 
 
+# Issue #1301: validate runs airgap:deploy's read-only preflight, which reads the
+# Secret keys the release references, the OpenObserve credentials, the namespace
+# service CA and the Route inventory. The fixture cluster answers like a healthy
+# OpenShift namespace (every key present, a strong OpenObserve root password, no
+# Routes); a test's own stub handles what it changes and hands every other call
+# to this one (HEALTHY_FALLBACK).
+HEALTHY_SERVICE_CA = "-----BEGIN CERTIFICATE-----\nSEVBTFRIWS1DQQ==\n-----END CERTIFICATE-----"
+HEALTHY_KUBECTL = f"""#!/bin/sh
+case "$*" in
+  'api-resources -o name') echo routes.route.openshift.io ;;
+  *'get routes.route.openshift.io '*) echo '{{"kind":"List","items":[]}}' ;;
+  *'get configmap openshift-service-ca.crt'*) printf '%s\\n' '{HEALTHY_SERVICE_CA}' ;;
+  *'get secret openobserve-credentials '*'jsonpath='*) printf '%s' "${{OO_PASSWORD_B64:-VGVzdC1wYXNzMQ==}}" ;;
+  *'get secret '*'go-template='*)
+    case "$*" in *"\\"${{MISSING_KEY:-@none@}}\\""*) exit 0 ;; esac
+    echo present ;;
+esac
+exit 0
+"""
+HEALTHY_FALLBACK = 'exec "$(dirname "$0")/kubectl-healthy" "$@"\n'
+
+
 @pytest.fixture
 def tree(tmp_path):
     make_bin_tree(tmp_path, ["common.sh", "validate.sh"])
     copy_chart(tmp_path)
+    shutil.copy(REPO / "charts" / "qdrant-openshift.values.yaml", tmp_path / "charts")
+    shutil.copy(REPO / "images.txt", tmp_path / "images.txt")
     for name in ("skopeo", "helm", "kubectl", "oc"):
         write_stub(tmp_path / "bin" / name, STUB_TOOL)
+    for name in ("kubectl", "kubectl-healthy"):
+        write_stub(tmp_path / "bin" / name, HEALTHY_KUBECTL)
+    # validate renders the application release with the pinned Helm (#1301).
+    install_rendering_helm(tmp_path)
     return tmp_path
 
 
@@ -54,7 +84,7 @@ def _kubectl_stub(resource, stderr_text, rc=1):
     return (
         "#!/bin/sh\nfor arg in \"$@\"; do\n"
         f"  if [ \"$arg\" = \"{resource}\" ]; then cat >&2 <<'EOT'\n{stderr_text}\nEOT\n    exit {rc}; fi\n"
-        "done\nexit 0\n"
+        "done\n" + HEALTHY_FALLBACK
     )
 
 
@@ -107,13 +137,19 @@ RECORDING_TOOL = "#!/bin/sh\nprintf '%s\\n' \"$0 $*\" >> \"$TOOL_LOG\"\nexit 0\n
 
 @pytest.mark.parametrize("value", ["true", "TRUE", "yes", "Yes"])
 def test_dryrun_spellings_are_a_dry_run_and_never_touch_the_cluster(tree, value):
-    for name in ("skopeo", "helm", "kubectl", "oc"):
+    for name in ("skopeo", "kubectl", "oc"):
         write_stub(tree / "bin" / name, RECORDING_TOOL)
     log = tree / "tool.log"
-    r = _run(tree, {"AIRGAP_DRYRUN": value, "TOOL_LOG": str(log)})
+    helm_log = tree / "helm.log"
+    r = _run(tree, {"AIRGAP_DRYRUN": value, "TOOL_LOG": str(log), "HELM_LOG": str(helm_log)})
     assert r.returncode == 0, r.stderr
     assert "(dry-run mode)" in r.stdout
     assert not log.exists(), log.read_text()
+    # #1301: the dry-run renders deploy's release locally (version, lint, template) and
+    # never calls a Helm verb that reaches the cluster.
+    verbs = {line for line in helm_log.read_text().splitlines()
+             if line in ("version", "lint", "template", "upgrade", "install", "uninstall", "rollback")}
+    assert verbs == {"version", "lint", "template"}
 
 
 @pytest.mark.parametrize("value", ["false", "0", "no"])
@@ -428,7 +464,9 @@ def test_validate_pull_secret_bad_name_fails_closed(tree):
 @pytest.mark.parametrize(("stub", "rc", "needle"), [
     (None, 0, "Gateway key Secret 'gateway-api-keys' verified"),
     ("secret", 1, "Secret 'gateway-api-keys' not found"),
-    ("namespace", 0, "does not exist yet"),
+    # #1301: deploy reads the Secret's keys before it creates anything, so a
+    # missing namespace is refused here too (it was a notice).
+    ("namespace", 1, "does not exist: airgap:deploy reads Secret 'gateway-api-keys' there"),
 ], ids=["secret-present", "secret-missing", "namespace-missing"])
 def test_validate_live_verifies_the_gateway_secret(tree, stub, rc, needle):
     if stub:
@@ -481,10 +519,13 @@ def test_validate_live_matching_checkout_passes_manifest_section(tree):
     subprocess.run(["git", "add", "."], cwd=tree, check=True)
     subprocess.run(["git", "commit", "-m", "approved checkout"], cwd=tree, check=True, capture_output=True)
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=tree, text=True).strip()
-    write_signed_manifest(dist, f"sha: {head}\n")
+    # #1301: a packed MANIFEST binds the vendored chart bytes (deploy's preflight).
+    chart_sha = hashlib.sha256(next((tree / "charts").glob("qdrant-*.tgz")).read_bytes()).hexdigest()
+    write_signed_manifest(dist, f"sha: {head}\nchart_sha256: {chart_sha}\n")
     r = _run(tree, {"AIRGAP_DRYRUN": "0", "IMAGE_SHA": head})
     assert r.returncode == 0, r.stderr
     assert "Verified matching MANIFEST" in r.stdout
+    assert "verified against packed MANIFEST" in r.stdout
 
 
 # The connected opt-out (#1118 F1): accepted only with CI_REHEARSAL=1.
@@ -1564,7 +1605,7 @@ def test_validate_live_shared_snapshot_storageclass_is_read_once(tree):
         "#!/bin/sh\n"
         'if [ "$1" = get ] && [ "$2" = storageclass ]; then\n'
         '  printf \'%s\\n\' "$3" >> storageclass-reads\n'
-        "fi\nexit 0\n",
+        "fi\n" + HEALTHY_FALLBACK,
     )
     r = _live(tree, SNAPSHOT_STORAGE_CLASS="standard")
     assert r.returncode == 0, r.stderr
@@ -1583,7 +1624,7 @@ def test_validate_live_distinct_snapshot_storageclass_probe(tree, client_error, 
         'if [ "$1" = get ] && [ "$2" = storageclass ]; then\n'
         '  printf \'%s\\n\' "$3" >> storageclass-reads\n'
         '  if [ "$3" = snapshot-tier ]; then\n'
-        f"{failure}  fi\nfi\nexit 0\n",
+        f"{failure}  fi\nfi\n" + HEALTHY_FALLBACK,
     )
     r = _live(tree, SNAPSHOT_STORAGE_CLASS="snapshot-tier")
     assert r.returncode == exit_code, r.stderr
@@ -1637,7 +1678,7 @@ def _namespace_admin_kubectl(api_error=None):
         "#!/bin/sh\nfor arg in \"$@\"; do\n"
         "  case \"$arg\" in cluster-info|storageclass|scc)\n"
         f"    echo '{FORBIDDEN}' >&2; exit 1;;\n  esac\n"
-        f"{discovery}done\nexit 0\n"
+        f"{discovery}done\n" + HEALTHY_FALLBACK
     )
 
 
@@ -1704,6 +1745,7 @@ case "$*" in
       notfound) echo 'Error from server (NotFound): secrets "fb-secret" not found' >&2; exit 1 ;;
       forbidden) echo 'Error from server (Forbidden): secrets is forbidden' >&2; exit 1 ;;
     esac ;;
+  *) exec "$(dirname "$0")/kubectl-healthy" "$@" ;;
 esac
 exit 0
 """
@@ -1758,6 +1800,7 @@ case "$*" in
       forbidden) echo 'Error from server (Forbidden): secrets is forbidden' >&2; exit 1 ;;
     esac ;;
   *'get configmap openshift-service-ca.crt'*) printf '%s\\n' "${SERVICE_CA:-}" ;;
+  *) exec "$(dirname "$0")/kubectl-healthy" "$@" ;;
 esac
 exit 0
 """
@@ -2069,6 +2112,7 @@ case "$*" in
   *'exec -i deploy/rag-agent -- python3 -c '*)
     while [ "$1" != "--" ]; do shift; done; shift
     exec env QDRANT_URL="$FAKE_QDRANT_URL" QDRANT_API_KEY="$FAKE_READ_KEY" "$@" ;;
+  *) exec "$(dirname "$0")/kubectl-healthy" "$@" ;;
 esac
 exit 0
 """
@@ -2231,6 +2275,7 @@ case "$*" in
       notfound) echo 'Error from server (NotFound): secrets "splunk-gw" not found' >&2; exit 1 ;;
       forbidden) echo 'Error from server (Forbidden): secrets is forbidden' >&2; exit 1 ;;
     esac ;;
+  *) exec "$(dirname "$0")/kubectl-healthy" "$@" ;;
 esac
 exit 0
 """
@@ -2352,6 +2397,7 @@ def test_validate_live_splunk_gateway_off_reads_no_gateway_secret(tree):
 # ------------------------------------------- read-only z/OS bridge (#1294, ADR-0012)
 
 ZOS_GOOD_TOKEN = "Zq7_-" * 7  # 35 characters of the allowed set
+ZOS_GOOD_PIPE = "Pq4-_" * 8  # 40 characters of the allowed set (#1400)
 ZOS_KUBECTL = """#!/bin/sh
 case "$*" in
   'api-resources -o name') echo routes.route.openshift.io ;;
@@ -2360,11 +2406,13 @@ case "$*" in
     case "$*" in *"\"${MISSING_KEY:-none}\""*) exit 0 ;; esac
     echo present ;;
   *'get secret zos-bridge '*'jsonpath='*) printf '%s' "${TOKEN_B64:-}" ;;
+  *'get secret zos-pipe '*'jsonpath='*) printf '%s' "${PIPE_B64:-}" ;;
   *'get secret zos-read'*)
     case "${ZR_SECRET:-ok}" in
       notfound) echo 'Error from server (NotFound): secrets "zos-read" not found' >&2; exit 1 ;;
       forbidden) echo 'Error from server (Forbidden): secrets is forbidden' >&2; exit 1 ;;
     esac ;;
+  *) exec "$(dirname "$0")/kubectl-healthy" "$@" ;;
 esac
 exit 0
 """
@@ -2378,7 +2426,8 @@ def _zos_validate(tree, **env):
         "ZOS_READ_APPROVED_ROLES": "staff,docs-admins", "ZOS_READ_AUDIT_SECRET": "zos-audit",
         "ZOS_BRIDGE_TOKEN_SECRET": "zos-bridge", "ZOS_READ_DATASET_ALLOWLIST": "SYS1.PARMLIB(IEASYS00)",
         "ZOS_FTP_HOST": "192.0.2.44", "ZOS_FTP_PASSIVE_PORTS": "50000-50100", "ZOS_FTP_TRANSPORT_MODE": "plain",
-        "ZOS_FTP_PLAIN_ACCEPTED": "true", "TOKEN_B64": _b64(ZOS_GOOD_TOKEN.encode()), **env,
+        "ZOS_FTP_PLAIN_ACCEPTED": "true", "TOKEN_B64": _b64(ZOS_GOOD_TOKEN.encode()),
+        "ZOS_READ_PIPE_SECRET": "zos-pipe", "PIPE_B64": _b64(ZOS_GOOD_PIPE.encode()), **env,
     }
     return _run(tree, selected)
 
@@ -2411,6 +2460,10 @@ def test_validate_reports_the_zos_read_selection(tree):
      "ZOS_FTP_CA_FILE is unreadable"),
     ({"ZOS_READ_ENABLED_TOOLS": "dataset_read,uss_read"}, "ZOS_READ_ENABLED_TOOLS must be a subset"),
     ({"ZOS_BRIDGE_TOKEN_SECRET": "zos-read"}, "ZOS_BRIDGE_TOKEN_SECRET must differ from ZOS_READ_SECRET"),
+    ({"ZOS_READ_PIPE_SECRET": ""}, "ZOS_READ_ENABLED=true refused without ZOS_READ_PIPE_SECRET"),
+    ({"ZOS_READ_PIPE_SECRET": "zos-audit"}, "ZOS_READ_PIPE_SECRET must differ from ZOS_READ_SECRET"),
+    ({"ZOS_READ_PIPE_SECRET": "", "OPENWEBUI_ENABLED": "false", "ZOS_READ_DRY_RUN": "true",
+      "ZOS_READ_AUDIT_SECRET": ""}, "ZOS_READ_ENABLED=true refused without ZOS_READ_PIPE_SECRET"),
     ({"OPENWEBUI_ENABLED": "false"},
      "ZOS_READ_ENABLED=true with OPENWEBUI_ENABLED=false is accepted only with ZOS_READ_DRY_RUN=true"),
     # Review of #1399 (N1): a misspelt key refuses, it does not warn.
@@ -2451,7 +2504,7 @@ def test_validate_live_verifies_the_zos_read_secret(tree):
     r = _zos_validate(tree, AIRGAP_DRYRUN="0")
     assert r.returncode == 0, r.stderr
     assert "z/OS read Secret 'zos-read' has the keys the bridge and the agent read" in r.stdout
-    assert ZOS_GOOD_TOKEN not in r.stdout + r.stderr
+    assert ZOS_GOOD_TOKEN not in r.stdout + r.stderr and ZOS_GOOD_PIPE not in r.stdout + r.stderr
 
 
 @pytest.mark.parametrize(("env", "message"), [
@@ -2463,6 +2516,14 @@ def test_validate_live_verifies_the_zos_read_secret(tree):
     ({"MISSING_KEY": "audit-key"}, "required Secret key is missing or empty: audit-key"),
     ({"TOKEN_B64": _b64(b"short-token-7731")}, "E_ZOS_BRIDGE_TOKEN"),
     ({"TOKEN_B64": _b64(ZOS_GOOD_TOKEN.encode() + b"\n")}, "E_ZOS_BRIDGE_TOKEN"),
+    # #1400: the docs Pipe's secret, present and shaped like the bearer.
+    ({"MISSING_KEY": "pipe-secret"}, "required Secret key is missing or empty: pipe-secret"),
+    ({"PIPE_B64": _b64(b"short-pipe-7731")},
+     ("E_ZOS_PIPE_SECRET: Secret zos-pipe key pipe-secret must be at least 32 characters, each A-Z, a-z, 0-9, "
+      "'_' or '-' (no newline); the value is not shown")),
+    ({"PIPE_B64": _b64(ZOS_GOOD_PIPE.encode() + b"\n")}, "E_ZOS_PIPE_SECRET"),
+    ({"PIPE_B64": _b64(ZOS_GOOD_PIPE.encode() + b" x")}, "E_ZOS_PIPE_SECRET"),
+    ({"PIPE_B64": ""}, "E_ZOS_PIPE_SECRET"),
 ])
 def test_validate_live_zos_read_secret_problems_fail(tree, env, message):
     r = _zos_validate(tree, AIRGAP_DRYRUN="0", **env)
@@ -2470,3 +2531,126 @@ def test_validate_live_zos_read_secret_problems_fail(tree, env, message):
     assert message in r.stderr
     out = r.stdout + r.stderr
     assert ZOS_GOOD_TOKEN not in out and "short-token-7731" not in out
+    assert ZOS_GOOD_PIPE not in out and "short-pipe-7731" not in out
+
+
+# ------------------------------- #1301: validate runs deploy's read-only preflight
+
+# The checks deploy.sh runs before its first cluster change that validate.sh does
+# not, each with its reason. Every other check deploy runs there must be reached
+# by validate.sh too, so a check added to deploy's preflight alone fails here
+# (put it in a preflight.sh function both call, or list it with a reason).
+DEPLOY_ONLY_PREFLIGHT = {
+    "verify_registry_images": "reads the images back from the registry, which holds them only after "
+                              "airgap:load; the pipeline runs validate before load",
+    "check_gap_release_stage": "the gap release stage guard of the stages that write (#1338); deploy refuses "
+                               "an undeclared stage before any client call, with nothing changed",
+    "check_manifest_sha": "validate.sh compares IMAGE_SHA with the packed MANIFEST itself, in dry-run too",
+    "describe_openwebui": "a report line, not a check",
+}
+DEPLOY_FIRST_CHANGE = 'echo "==> Namespace: $NAMESPACE"\n'
+
+
+def _shell_functions(text):
+    """name -> body of each top-level `name() {` ... `}` shell function."""
+    return {m[1]: m[2] for m in re.finditer(r"^([A-Za-z_]\w*)\(\) \{\n(.*?)^\}\n", text, re.MULTILINE | re.DOTALL)}
+
+
+def _shell_code(text):
+    return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+
+
+def _called(text, names):
+    code = _shell_code(text)
+    return {name for name in names if re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", code)}
+
+
+def _refusing(functions):
+    """The functions that can stop a run: their body refuses or calls one that does."""
+    refusing = {name for name, body in functions.items()
+                if re.search(r"\bdie\b|\bexit [1-9]|\|\| exit\b", _shell_code(body))}
+    while more := {name for name, body in functions.items() if name not in refusing and _called(body, refusing)}:
+        refusing |= more
+    return refusing
+
+
+def test_validate_reaches_every_check_of_the_deploy_preflight():
+    airgap = REPO / "scripts" / "airgap"
+    deploy = (airgap / "deploy.sh").read_text()
+    validate = (airgap / "validate.sh").read_text()
+    shared = {**_shell_functions((airgap / "common.sh").read_text()),
+              **_shell_functions((airgap / "image_identity.sh").read_text()),
+              **_shell_functions((airgap / "preflight.sh").read_text())}
+    assert deploy.count(DEPLOY_FIRST_CHANGE) == 1
+    preflight, after = deploy.split(DEPLOY_FIRST_CHANGE)
+    # The boundary holds: nothing before it changes the cluster.
+    for change in ("new-project", "create namespace", "helm upgrade", " delete ", " apply ", "run "):
+        assert change not in _shell_code(preflight), change
+    assert "new-project" in after
+    # Every check runs through a shared function or an inline die: a bare client
+    # or Python call there would refuse under set -e without this test seeing it.
+    for line in _shell_code(preflight).splitlines():
+        words = line.split()
+        assert not words or words[0] not in ("python3", "$KC", "helm", "oc", "kubectl", "skopeo"), line
+    checks = _called(preflight, shared)
+    assert {"preflight_cluster_inputs", "preflight_render", "preflight_cluster_state"} <= checks
+    assert _refusing(shared) & checks >= {"preflight_cluster_inputs", "preflight_render", "preflight_cluster_state"}
+    assert set(DEPLOY_ONLY_PREFLIGHT) <= checks, "an exclusion is no longer part of deploy's preflight: drop it"
+    reached = _called(validate, shared)
+    missing = sorted(checks - set(DEPLOY_ONLY_PREFLIGHT) - reached)
+    assert not missing, f"deploy's preflight runs checks validate.sh never reaches: {missing}"
+    assert not set(DEPLOY_ONLY_PREFLIGHT) & reached, "an exclusion validate now runs: drop it"
+    # The reason check_manifest_sha is excluded holds: validate's own comparison.
+    assert 'die "IMAGE_SHA=$IMAGE_SHA does not match packed MANIFEST sha ($packed_sha)"' in validate
+    # A refusal written inline in deploy's preflight is validate's too.
+    for message in re.findall(r'\bdie "([^"]*)"', _shell_code(preflight)):
+        assert message in validate, message
+    # The shared preflight writes only under the work directory its caller gives it
+    # (deploy: dist; validate: a temporary directory removed on exit).
+    for name in ("preflight_cluster_inputs", "preflight_render", "preflight_cluster_state",
+                 "check_qdrant_volume_sizes"):
+        assert not re.search(r"\bdist/", _shell_code(shared[name])), name
+    assert not re.search(r"\bdist/|mkdir -p dist", _shell_code(validate).replace("(see dist/MANIFEST.txt)", ""))
+
+
+def test_validate_runs_the_shared_preflight_in_dry_run_and_leaves_no_files(tree, monkeypatch):
+    """Dry-run renders deploy's release values and lints them like deploy's dry-run,
+    in a temporary directory that is gone afterwards; dist/ is never created."""
+    scratch = tree / "tmp"
+    scratch.mkdir()
+    helm_log = tree / "helm.log"
+    r = _run(tree, {"TMPDIR": str(scratch), "HELM_LOG": str(helm_log)})
+    assert r.returncode == 0, r.stderr
+    assert "airgap:deploy preflight: render and static checks" in r.stdout
+    assert {"lint", "template"} <= set(helm_log.read_text().splitlines())
+    assert list(scratch.iterdir()) == []
+    assert not (tree / "dist").exists()
+
+
+@pytest.mark.parametrize(("env", "needle"), [
+    ({"IMAGE_SHA": "abc1234"}, "IMAGE_SHA must be a full git SHA"),
+    ({"OPENWEBUI_IDP_CA_FILE": "private-key.pem"}, "OPENWEBUI_IDP_CA_FILE must hold only PEM certificates"),
+], ids=["image-sha-not-full", "idp-ca-not-pem"])
+def test_validate_dry_run_refuses_what_the_release_values_owner_refuses(tree, env, needle):
+    """map_values.py owns these refusals; validate reaches them through deploy's
+    render (they passed validate before #1301 and failed only at deploy)."""
+    (tree / "private-key.pem").write_text("-----BEGIN PRIVATE KEY-----\nU1lOVEhFVElD\n-----END PRIVATE KEY-----\n")
+    scratch = tree / "tmp"
+    scratch.mkdir()
+    r = _openwebui_run(_openwebui_tree(tree), TMPDIR=str(scratch), **env)
+    assert r.returncode != 0
+    assert needle in r.stderr
+    assert "U1lOVEhFVElD" not in r.stdout + r.stderr
+    assert list(scratch.iterdir()) == []
+
+
+def test_validate_dry_run_route_render_uses_the_stand_in_ca_unless_one_is_given(tree):
+    _openwebui_tree(tree)
+    r = _openwebui_run(tree)
+    assert r.returncode == 0, r.stderr
+    assert "uses the stand-in CA charts/mainframe-rag/ci/openwebui-route-ca.pem" in r.stdout
+    given = tree / "site-ca.pem"
+    given.write_text(SERVICE_CA + "\n")
+    r = _openwebui_run(tree, ROUTE_DESTINATION_CA_FILE=str(given))
+    assert r.returncode == 0, r.stderr
+    assert "stand-in CA" not in r.stdout
