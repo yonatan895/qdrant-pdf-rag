@@ -137,7 +137,7 @@ No mandatory checklist of every failure mode for a trivial change. Settle design
 
 Agents optimize what the loop measures, so the loop measures value and caps its
 own overhead. The active quality tracker is
-the open issue labelled `tracker` (currently the POC-hardening tracker); it owns the scoreboard and budget figures, while this section
+the open "POC hardening" tracker issue; it owns the scoreboard and budget figures, while this section
 owns the mechanics:
 
 - Process work (agent instructions, CI/verifier/acceptance layers, workflow docs)
