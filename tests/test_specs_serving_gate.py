@@ -24,20 +24,17 @@ from tests.specs.serving_gate import (
 EXPECTED = {
     "bootstrap": (1862, 24),
     "cutover": (2772, 24),
-    "control-faults": (2576, 19),
+    "control-faults": (984, 16),
     "two-pods": (36196, 24),
     "slow-resolution": (1794, 19),
     "disposal": (270, 17),
-    "online-disposal": (22492, 42),
-    "hand-alias-move": (59766, 36),
-    "hand-alias-move-allowed": (15958, 36),
+    "online-disposal": (24446, 42),
+    "hand-alias-move": (31478, 23),
+    "hand-alias-move-allowed": (9654, 24),
 }
 EXPECTED_TRACES = {
-    ("control-faults", "FreshValidationNeverRefusesRequests"): 3,
     ("slow-resolution", "ConvergesWithinTTL"): 11,
     ("online-disposal", "NoLateAnswerFromBadBuild"): 25,
-    ("hand-alias-move", "TombstonedServingIsSignalled"): 12,
-    ("hand-alias-move-allowed", "TombstonedServingIsSignalled"): 13,
 }
 
 
@@ -142,20 +139,25 @@ def test_a_failure_ends_at_its_ttl_or_the_next_successful_validation(monkeypatch
     assert set(report.violations) == {"PodsConverge"}
 
 
-def test_a_gate_that_signals_the_tombstone_closes_the_pinned_trace(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The decided behaviour (serve and signal) on the pinned configuration: the trace is reached
-    # on main and gone once validation reports the tombstone while it keeps serving.
-    assert "TombstonedServingIsSignalled" in _fixed("hand-alias-move-allowed").violations
-    monkeypatch.setattr(serving_gate, "_signals",
-                        lambda p, i: i is not None and p.builds[i].tomb is not None)
-    report = check(spec(CONFIGS["hand-alias-move-allowed"]))
-    assert not report.violations, report.summary()
+def test_a_faulting_probe_leaves_the_cached_result_and_failure_in_place() -> None:
+    # The fresh store-fault path is explored, and it changes nothing requests read.
+    cfg = CONFIGS["control-faults"]
+    for state in _reachable("control-faults"):
+        for k, pod in enumerate(state.pods):
+            if pod.res is None or pod.res[0] != "probe" or pod.res[1] is None or pod.result is None:
+                continue
+            faulted = [st for st in serving_gate.pod_steps(cfg, state, k) if "not recorded" in st.label]
+            assert len(faulted) == 1
+            after = faulted[0].target.pods[k]
+            assert (after.result, after.failed, after.res) == (pod.result, pod.failed, None)
+            return
+    pytest.fail("no probe met a store fault with a result cached")
 
 
 # Sensitivity probes on the gate's two decisions (what a request binds to, what it admits),
 # none a past defect: each must be caught by the property named for it.
 MUTANTS = {
-    "readiness accepts refused": ("control-faults", "_ready", lambda cfg, v: v in (*serving_gate.READY, serving_gate.REFUSED),
+    "readiness accepts refused": ("hand-alias-move", "_ready", lambda cfg, v: v in (*serving_gate.READY, serving_gate.REFUSED),
                                   "ReadyOnlyIfServableOrEmpty"),
     "a resolving request binds the current alias target": (
         "cutover", "_bind_to",

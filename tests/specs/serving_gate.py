@@ -21,11 +21,19 @@ Steps and the code they stand for (pod `A<k>`)
                A fault here raises (`fault: alias`).
   validate     the rest of `resolve_published_generation` and the stamp:
                `serving_outcome` (manifest in the physical's own control),
-               the second `get_aliases`, the publication record and
-               `require_published_binding` (`build_phase` with no tombstone:
-               both immutable build aliases decide published/retained), then
-               `_cached`/`_checked_at` written and `_failed` cleared. A fault here
-               is swallowed into the result `unknown` (`fault: control`).
+               the second `get_aliases`, the one `retrieve` of the publication
+               record and the retirement tombstone, and
+               `require_published_binding` (both immutable build aliases decide
+               published/retained), then `_cached`/`_checked_at` written and
+               `_failed` cleared. A servable build whose control holds a
+               tombstone carries `retirement` (`_signals`): it stays servable
+               and the validation logs `serving_build_tombstoned`. A store
+               read fault here is swallowed into `unknown` with
+               `ServingGeneration.fault` (`fault: control`); a request records
+               it like any result, while a fresh validation (probe, startup)
+               returns it unrecorded (`if fresh and generation.fault` in
+               `ServingGate.generation`): `_cached` and `_failed` stay as
+               they were.
   request      `app.serving_generation`: a fresh cached result binds or
                refuses; else a fresh cached failure refuses; else it takes
                the lock and resolves. A request that waits on the lock re-reads
@@ -34,10 +42,11 @@ Steps and the code they stand for (pod `A<k>`)
   answer       the retrieval on `bound_settings` (the validated physical):
                answered when that collection still holds data, else an error.
   probe        `evaluate_healthz`: `generation(fresh=True)`, which bypasses
-               the cache and replaces `_cached` with its result; a raise is
-               reported unready and not recorded.
+               the cache and replaces `_cached` with its result; a raise or a
+               store fault is reported unready and not recorded. A servable
+               result with `retirement` set reports `serving_warning`.
   startup      the lifespan: `invalidate()`, then `generation(fresh=True)`; a
-               raise starts the pod with nothing cached.
+               raise or a store fault starts the pod with nothing cached.
   expiry       `_fresh`: an entry stamped in the previous window reaches its TTL.
   boundary     a TTL window boundary passes.
 Environment: every model 1 step (cutover, data disposal S1..S5, a hand move of
@@ -55,7 +64,7 @@ record_only_drift; `refused` is unknown or legacy):
                 unknown included.
 The one difference between readiness and requests is `empty`: ready so the
 deploy-then-ingest bootstrap cannot deadlock, while every request is refused.
-A raising probe leaves a cached result in place, so a pod can report unready
+A raising or store-faulting probe leaves a cached result in place, so a pod can report unready
 while requests are still served for up to one TTL.
 
 Not modelled
@@ -73,6 +82,8 @@ Not modelled
 - `evaluate_healthz` reaches the gate only after Qdrant's `/readyz` answered,
   and the console health badge is a second caller; the probe here always
   reaches the gate;
+- a point at the tombstone id that is not this build's valid tombstone
+  (`retirement` `invalid`): model 1 stores only valid tombstones;
 - `serving_outcome`'s `empty` for a physical whose control holds no manifest
   and whose data holds no points; `require_attested_revision`'s raise (a
   configuration error, not a store fault).
@@ -174,10 +185,12 @@ def fresh_verdict(p: lifecycle.State) -> tuple[int | None, str]:
     return t, _validate(p, t)
 
 
-def _signals(p: lifecycle.State, i: int | None) -> bool:
-    """Whether validation reports the build's retirement tombstone. Main reads no tombstone; the
-    decided behaviour (serve and signal) reads it and keeps the build servable."""
-    return False
+def _signals(cfg: Config, p: lifecycle.State, i: int | None) -> bool:
+    """`ServingGeneration.retirement`: `resolve_published_generation` reads the tombstone id in
+    the publication `retrieve` and sets it for any point there; the build stays servable."""
+    if "gate_ignores_tombstone" in cfg.broken:
+        return False
+    return i is not None and p.builds[i].tomb is not None
 
 
 def _bad(p: lifecycle.State, i: int) -> bool:
@@ -297,7 +310,14 @@ def _stamp(cfg: Config, s: State, k: int) -> Iterator[Step[State]]:
     for verdict, fault in outcomes:
         wrong = None if (i, verdict) == now else (0 if fault else s.changed)
         ready = _ready(cfg, verdict) if owner == "probe" else None
-        signal = verdict == SERVABLE and _signals(s.store, i)
+        signal = verdict == SERVABLE and _signals(cfg, s.store, i)
+        if fault and owner != "request" and "fresh_fault_recorded" not in cfg.broken:
+            # `ServingGate.generation`: `if fresh and generation.fault: return generation`, the lock
+            # released with `_cached` and `_failed` untouched; the caller reports unready.
+            released = pod._replace(res=None, phase="up" if owner == "startup" else pod.phase)
+            yield Step(f"{me}: {owner} validates {i}: a read fails: unknown; not recorded",
+                       _put(s, k, released), ENV)
+            continue
         entry = Entry(i, verdict, 0, wrong, owner, fault, ready, signal)
         stamped = _stamped(pod, entry)
         if owner == "request":
@@ -454,8 +474,8 @@ WITNESSES = {
     "stale-cache-after-cutover": lambda s: any(
         p.result is not None and p.result.verdict == SERVABLE and p.result.wrong is not None for p in s.pods),
     "failure-cached": lambda s: any(p.failed is not None for p in s.pods),
-    "probe-fault-cached": lambda s: any(
-        p.result is not None and p.result.fault and p.result.by != "request" for p in s.pods),
+    "request-fault-cached": lambda s: any(
+        p.result is not None and p.result.fault and p.result.by == "request" for p in s.pods),
     "unready-while-serving": lambda s: any(
         p.phase == "up" and p.res is None and p.result is not None and p.result.verdict == SERVABLE
         for p in s.pods),
@@ -483,11 +503,6 @@ def _lc(name: str, **change: Any) -> lifecycle.Config:
     return replace(lifecycle.CONFIGS[name], crashes=False, witnesses=(), expected=(), **change)
 
 
-_NO_TOMBSTONE_SIGNAL = (
-    "the gate never reads the retirement tombstone, so a serving build that is retiring (a hand move "
-    "between S1's alias re-read and its write, or one onto a retiring build) is served with no signal; "
-    "the decided behaviour keeps serving it and signals it")
-
 CONFIGS = {
     # Nothing published yet: empty is ready, every request refused, then the first cutover.
     "bootstrap": Config("bootstrap", _lc("first-publish"),
@@ -496,13 +511,9 @@ CONFIGS = {
     "cutover": Config("cutover", _lc("publish"),
                       witnesses=("probe-result-serves-request", "bound-to-superseded", "stale-cache-after-cutover",
                                  "failure-cached", "unready-while-serving")),
-    # The swallowed fault too: a probe's unknown is stamped where requests read it.
+    # The swallowed fault too: a request's unknown is cached for the TTL; a probe's or startup's is not.
     "control-faults": Config("control-faults", _lc("publish", max_builds=2), faults=("alias", "control"),
-                             expected=(("FreshValidationNeverRefusesRequests", (
-                                 "a probe or startup validation that meets a fault after the alias read "
-                                 "stamps unknown as the cached result, refusing requests for up to the "
-                                 "TTL after the store is back; only a raised fault is kept out")),),
-                             witnesses=("probe-fault-cached",)),
+                             witnesses=("request-fault-cached",)),
     "two-pods": Config("two-pods", _lc("publish", max_builds=2), pods=2, faults=(),
                        witnesses=("pods-disagree", "bound-to-superseded")),
     # A resolution may span a window boundary: the TTL runs from the stamp, not the alias read.
@@ -527,13 +538,11 @@ CONFIGS = {
     # Hand moves of the serving alias beside disposal (model 1's own configuration).
     # With the hand moves the docs forbid too (onto a retiring or alias-less build).
     "hand-alias-move": Config("hand-alias-move", _lc("hand-alias-move"), faults=(),
-                              expected=(("TombstonedServingIsSignalled", _NO_TOMBSTONE_SIGNAL),),
                               witnesses=("retiring-target-served", "alias-less-target-refused")),
     # Only the hand moves the docs allow, with S1's re-read and write as the two calls they are:
     # a move between them still tombstones the serving build.
     "hand-alias-move-allowed": Config("hand-alias-move-allowed", _lc("hand-alias-move", s1_window=True), faults=(),
                                       forbidden_moves=False,
-                                      expected=(("TombstonedServingIsSignalled", _NO_TOMBSTONE_SIGNAL),),
                                       witnesses=("retiring-target-served",)),
 }
 
@@ -552,7 +561,7 @@ class Broken:
 
 BROKEN = {
     "readiness_ignores_outcome": Broken(
-        "control-faults", "ReadyOnlyIfServableOrEmpty",
+        "hand-alias-move", "ReadyOnlyIfServableOrEmpty",
         "escaped to main: /healthz answered HTTP 200 whatever the representation outcome (the outcome was "
         "a JSON label), so a pod stayed ready whatever it would serve. Composed here with today's request "
         "gate, which refuses that outcome, so the flag shows a ready pod refusing every request",
@@ -568,6 +577,21 @@ BROKEN = {
         "found in review before merge: a raising readiness probe or startup validation filled the failure "
         "cache requests read, refusing requests for the TTL after the store was back",
         "ServingGate.generation records a failure only when fresh is false"),
+    "fresh_fault_recorded": Broken(
+        "control-faults", "FreshValidationNeverRefusesRequests",
+        "escaped to main: a readiness probe or startup validation that met a store read fault after the "
+        "alias read stamped unknown as the cached result, refusing requests for up to the TTL after the "
+        "store was back; only a raised fault was kept out",
+        "ServingGate.generation returns a fresh validation whose result carries a store fault "
+        "(ServingGeneration.fault) without recording it; a real refusal and a request-path fault are "
+        "still cached"),
+    "gate_ignores_tombstone": Broken(
+        "hand-alias-move-allowed", "TombstonedServingIsSignalled",
+        "escaped to main: the gate never read the retirement tombstone, so a serving build that is retiring "
+        "(a hand move between S1's alias re-read and its write) was served with no signal",
+        "resolve_published_generation reads the tombstone in the publication retrieve and sets "
+        "ServingGeneration.retirement, logging serving_build_tombstoned per validation, and /healthz "
+        "carries serving_warning; the build stays servable"),
 }
 
 
