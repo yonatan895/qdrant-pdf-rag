@@ -29,7 +29,7 @@ TREE = {
     'tests/test_toolbox.py': 'NAME = "my_tool.sh"\n',
     'tests/test_static.py': 'ASSET = "app.js"\n',
     'tests/test_other.py': '',
-    'tests/test_colab.py': '',
+    'tests/test_ingest_publish.py': '',
     'tests/test_local_verify.py': '',
     'docs/agent-workflow.md': (
         '<!-- context-map:start -->\n'
@@ -77,12 +77,12 @@ def test_broad_change_escalates_to_t2_without_slow_modules(tree, broad):
     selection = ls.select([broad, 'scripts/tool.sh'], root=tree)
     assert selection.tier == 'T2' and selection.broad == (broad,)
     unit = {p for p in ls.all_unit_modules(tree)}
-    assert set(selection.tests) == unit - {'tests/test_colab.py', 'tests/test_local_verify.py'}
+    assert set(selection.tests) == unit - {'tests/test_ingest_publish.py', 'tests/test_local_verify.py'}
 
 
 def test_slow_module_runs_in_t2_when_the_change_selects_it(tree):
-    selection = ls.select(['tests/conftest.py', 'tests/test_colab.py'], root=tree)
-    assert 'tests/test_colab.py' in selection.tests
+    selection = ls.select(['tests/conftest.py', 'tests/test_ingest_publish.py'], root=tree)
+    assert 'tests/test_ingest_publish.py' in selection.tests
 
 
 def test_selection_is_deterministic_and_sorted(tree):
@@ -99,9 +99,9 @@ def repo_graph():
 
 
 @pytest.mark.parametrize('changed, required', [
-    # A Colab lock change with its Taskfile contract test.
-    (['scripts/colab.py', 'tests/test_colab.py', 'tests/test_taskfile_contracts.py', 'docs/colab-playground.md'],
-     {'tests/test_colab.py', 'tests/test_taskfile_contracts.py'}),
+    # A port-forward supervisor change with its Taskfile contract test.
+    (['scripts/kube_forward.py', 'tests/test_kube_forward.py', 'tests/test_taskfile_contracts.py'],
+     {'tests/test_kube_forward.py', 'tests/test_taskfile_contracts.py'}),
     # An answer-parser change (structured decline).
     (['src/mainframe_rag/agent/answer.py'], {'tests/test_agent_api.py', 'tests/test_eval_answers.py'}),
 ])
