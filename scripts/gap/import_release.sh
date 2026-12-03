@@ -295,14 +295,25 @@ main() {
     : > "$WORK/all.txt"
     if git cat-file -e "$BASE:$LEDGER" 2>/dev/null; then
         git show "$BASE:$LEDGER" > "$WORK/patches.before"
-        # Any line that starts like a heading must be an exact one: a near
-        # miss (##GL#, a leading blank, a tab, ###, CRLF) would otherwise
-        # hide a gap patch from the set-aside.
-        bad=$(awk '/^[[:space:]]*##/ {
-                if (!(NF == 3 && $2 ~ /^GL#[0-9]+$/ && length($3) == 40 && $3 !~ /[^0-9a-f]/ \
-                      && $0 == "## " $2 " " $3)) { print NR; exit }
-            }' "$WORK/patches.before")
-        [ -z "$bad" ] || stop "$LEDGER line $bad is not a ledger heading \"## GL#NNN <full commit sha>\"; fix the ledger on main through an MR, then rerun"
+        # The ledger heading rule, byte for byte the same in release.py
+        # (verify_ledger_proof): a line looks like a heading when a # comes
+        # before its first ASCII letter or digit. It must be an exact heading,
+        # or the title on line 1 ("# " and no other #). A near miss (##GL#, a
+        # blank or any other byte first, ###, # GL#, CRLF) would otherwise hide
+        # a gap patch from the set-aside. A path line before the first heading
+        # belongs to no patch.
+        bad=$(awk '/^[^0-9A-Za-z#]*#/ {
+                if (NF == 3 && $2 ~ /^GL#[0-9]+$/ && length($3) == 40 && $3 !~ /[^0-9a-f]/ \
+                    && $0 == "## " $2 " " $3) { headed = 1; next }
+                if (NR == 1 && $0 ~ /^# [^#]*$/) next
+                print NR, "heading"; exit
+            }
+            /^- path: / && !headed { print NR, "path"; exit }' "$WORK/patches.before")
+        case "$bad" in
+            "") ;;
+            *path) stop "$LEDGER line ${bad% *} lists a path before the first ledger heading; fix the ledger on main through an MR, then rerun" ;;
+            *) stop "$LEDGER line ${bad% *} is not a ledger heading \"## GL#NNN <full commit sha>\"; fix the ledger on main through an MR, then rerun" ;;
+        esac
         awk '/^## / { print $2, $3 }' "$WORK/patches.before" > "$WORK/all.txt"
         twice=$(awk 'seen[$2]++ { print $2; exit }' "$WORK/all.txt")
         [ -z "$twice" ] || stop "$LEDGER lists gap patch $twice twice; fix the ledger on main through an MR, then rerun"
@@ -338,10 +349,27 @@ main() {
     STEP="6 (re-apply the gap patches)"
     : > "$R/reapplied.txt"
     : > "$R/issue-notes.txt"
+    : > "$WORK/absorbed.txt"
     for c in $(awk '{ print $2 }' "$WORK/all.txt"); do
         i=$(awk -v c="$c" '$2 == c { print $1 }' "$WORK/all.txt")
         if git cherry-pick "$c"; then
-            echo "reapplied $i $c $(git rev-parse HEAD)" >> "$R/reapplied.txt"
+            new=$(git rev-parse HEAD)
+            echo "reapplied $i $c $new" >> "$R/reapplied.txt"
+            # A path its section lists that the patch changed and the copy no
+            # longer changes: the release made that change. Its path line is
+            # dropped below, so the ledger lists only what the copy changes.
+            awk -v c="$c" '/^## / { on = ($3 == c); next } on && /^- path: / { print substr($0, 9) }' \
+                "$WORK/patches.before" | sort -u > "$WORK/listed.txt"
+            changed_paths "$c" > "$WORK/old.txt"
+            changed_paths "$new" > "$WORK/new.txt"
+            awk 'FILENAME == ARGV[1] { listed[$0] = 1; next }
+                 FILENAME == ARGV[2] { now[$0] = 1; next }
+                 ($0 in listed) && !($0 in now)' "$WORK/listed.txt" "$WORK/new.txt" "$WORK/old.txt" > "$WORK/gone.txt"
+            while IFS= read -r p; do
+                printf '%s %s\n' "$c" "$p" >> "$WORK/absorbed.txt"
+                printf '%s\n' "$i $c: upstream release $SHA made its change to $p; the ledger no longer lists that path" \
+                    >> "$R/issue-notes.txt"
+            done < "$WORK/gone.txt"
         elif git rev-parse -q --verify CHERRY_PICK_HEAD >/dev/null; then
             git cherry-pick --abort
             echo "set-aside $i $c" >> "$R/reapplied.txt"
@@ -352,8 +380,10 @@ main() {
     done
     if grep -q '^reapplied ' "$R/reapplied.txt"; then
         awk 'FILENAME == ARGV[1] { if ($1 == "reapplied") new[$3] = $4; next }
-             /^## / { on = ($3 in new); if (on) print $1, $2, new[$3]; next }
-             on' "$R/reapplied.txt" "$WORK/patches.before" >> "$LEDGER"
+             FILENAME == ARGV[2] { gone[substr($0, 1, 40) SUBSEP substr($0, 42)] = 1; next }
+             /^## / { on = ($3 in new); old = $3; if (on) print $1, $2, new[$3]; next }
+             on && /^- path: / && ((old SUBSEP substr($0, 9)) in gone) { next }
+             on' "$R/reapplied.txt" "$WORK/absorbed.txt" "$WORK/patches.before" >> "$LEDGER"
         git add -- "$LEDGER"
         git commit -q -m "Re-apply gap patches after importing $SHA"
     fi
@@ -367,6 +397,20 @@ main() {
     if ! cmp -s "$WORK/drift.txt" "$WORK/patches.txt"; then
         diff "$WORK/patches.txt" "$WORK/drift.txt" || true
         stop "upstream-owned paths differ from the ledger (above: < ledgered only, > changed only); ledger the change or revert it on main through an MR, then rerun"
+    fi
+    # By content, the same rule as release.py (verify_ledger_proof): the
+    # release with each ledgered patch replayed in ledger order, in a scratch
+    # index, equals the fork outside the site layer. An unledgered change on
+    # a ledgered path, which the path lists cannot see, differs.
+    PROOF="$WORK/proof.index"
+    GIT_INDEX_FILE="$PROOF" git read-tree "$SHA"
+    for c in $(if [ -f "$LEDGER" ]; then awk '/^## / { print $3 }' "$LEDGER"; fi); do
+        replay "$PROOF" "$c" "$WORK/replay" || stop "gap patch $c does not apply to the release plus the ledgered gap patches before it (output above), so an unledgered change on main touches its paths: $(changed_paths "$c" | tr '\n' ' ' | sed 's/ $//'); ledger the change or revert it on main through an MR, then rerun"
+    done
+    replayed=$(GIT_INDEX_FILE="$PROOF" git write-tree)
+    git diff --no-renames -z --name-only "$replayed" HEAD -- . ':(exclude)gap' ':(exclude).gitlab' > "$WORK/content.z"
+    if [ -s "$WORK/content.z" ]; then
+        stop "upstream-owned content differs from the release plus the ledgered gap patches in: $(tr '\0' '\n' < "$WORK/content.z" | sort -u | tr '\n' ' ' | sed 's/ $//'); ledger the change or revert it on main through an MR, then rerun"
     fi
     git diff "$PREV" "$SHA" -- airgap.env.example > "$R/env-keys.diff"
     git diff "$PREV" "$SHA" -- docs/release-notes.md > "$R/release-notes.diff"
@@ -402,6 +446,28 @@ script_made() {
     last=$(git reflog show -n 1 --format='%H %gs' "refs/heads/$BRANCH" 2>/dev/null || true)
     [ "${last%% *}" = "$1" ] || return 1
     case "${last#* }" in "import_release $SHA: "*) return 0 ;; esac
+    return 1
+}
+
+# The upstream-owned paths one commit changes against its first parent,
+# sorted, one per line.
+changed_paths() {
+    git diff-tree -r -z --name-only --no-renames "$1^" "$1" -- . ':(exclude)gap' ':(exclude).gitlab' \
+        | tr '\0' '\n' | sort -u
+}
+
+# Apply one commit's upstream-owned change to the scratch index $1: exactly,
+# else as a three-way merge, as git merged it. A change only to the site
+# layer applies nothing.
+replay() {
+    git diff-tree -r -p --binary --full-index --no-renames --no-ext-diff --no-textconv --no-color \
+        "$2^" "$2" -- . ':(exclude)gap' ':(exclude).gitlab' > "$3.patch" || return 1
+    [ -s "$3.patch" ] || return 0
+    GIT_INDEX_FILE="$1" git -c apply.whitespace=nowarn -c apply.ignoreWhitespace=no \
+        apply --cached "$3.patch" 2>/dev/null && return 0
+    GIT_INDEX_FILE="$1" git -c apply.whitespace=nowarn -c apply.ignoreWhitespace=no \
+        apply --cached --3way "$3.patch" > "$3.out" 2>&1 && return 0
+    cat "$3.out"
     return 1
 }
 

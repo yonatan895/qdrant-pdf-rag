@@ -18,6 +18,7 @@ from functools import cache
 from pathlib import Path
 
 import pytest
+from scripts.gap import release
 
 from tests.helpers_airgap import (
     REPO,
@@ -271,6 +272,8 @@ def assert_ready(world: World, result, sha: str) -> str:
     # Step 7, computed independently: outside the site layer the fork equals
     # the release except exactly the paths the ledger lists.
     assert world.drift(sha, tip) == world.ledger_paths(tip)
+    # The gap release proof accepts the READY tip against the same release.
+    assert release.verify_ledger_proof(world.fork, sha, tip) == sorted(world.ledger_paths(tip))
     return tip
 
 
@@ -950,38 +953,55 @@ def test_a_detached_head_on_a_referenced_commit_proceeds(tmp_path, keys):
 
 
 # The documented heading is "## GL#NNN <full commit sha>"; each of these only
-# looks like one.
+# looks like one: a `#` comes before the line's first ASCII letter or digit.
+# Values: the ledger line replaced, its new text ({sha}: that line's patch) and
+# the reason both readers give.
+NOT_A_HEADING = 'gap/patches.md line {line} is not a ledger heading "## GL#NNN <full commit sha>"'
+PATH_FIRST = "gap/patches.md line {line} lists a path before the first ledger heading"
 NEAR_MISS = {
-    "no-space": "##GL#41 {sha}",
-    "leading-space": " ## GL#41 {sha}",
-    "tab": "##\tGL#41 {sha}",
-    "leading-tab": "\t## GL#41 {sha}",
-    "three-hashes": "### GL#41 {sha}",
-    "lowercase": "## gl#41 {sha}",
-    "crlf": "## GL#41 {sha}\r",
+    "no-space": (4, "##GL#41 {sha}", NOT_A_HEADING),
+    "leading-space": (4, " ## GL#41 {sha}", NOT_A_HEADING),
+    "tab": (4, "##\tGL#41 {sha}", NOT_A_HEADING),
+    "leading-tab": (4, "\t## GL#41 {sha}", NOT_A_HEADING),
+    "three-hashes": (4, "### GL#41 {sha}", NOT_A_HEADING),
+    "lowercase": (4, "## gl#41 {sha}", NOT_A_HEADING),
+    "crlf": (4, "## GL#41 {sha}\r", NOT_A_HEADING),
+    "file-separator": (4, "\x1c## GL#41 {sha}", NOT_A_HEADING),
+    "no-break-space": (4, "\u00a0## GL#41 {sha}", NOT_A_HEADING),
+    # One `#`: before the first exact heading, under a re-applied section and
+    # under a set-aside one (the release conflicts with GL#41).
+    "single-hash-before-first-heading": (4, "# GL#41 {sha}", NOT_A_HEADING),
+    "single-hash-under-reapplied": (8, "# GL#43 {sha}", NOT_A_HEADING),
+    "single-hash-under-set-aside": (6, "# GL#42 {sha}", NOT_A_HEADING),
+    "path-before-first-heading": (3, "- path: README.md", PATH_FIRST),
 }
 
 
 @pytest.mark.parametrize("case", sorted(NEAR_MISS))
 def test_a_near_miss_ledger_heading_stops_and_the_fixed_ledger_converges(tmp_path, keys, case):
     """A near-miss heading would hide its gap patch from the
-    set-aside. It stops the import before the branch exists; after the ledger
-    is fixed on main, the import matches the uninterrupted run."""
+    set-aside. It stops the import before the branch exists, and the gap
+    release proof refuses the same ledger for the same reason; after the
+    ledger is fixed on main, the import matches the uninterrupted run."""
     straight, r2, straight_tip = _straight(tmp_path, keys)
     world = World(tmp_path / "near miss", keys)
     assert _patched_world(world) == r2
     good = world.read("gap/patches.md")
-    p41 = good.splitlines()[3].split()[2]
-    world.commit(world.fork, {"gap/patches.md": with_line(good, 4, NEAR_MISS[case].format(sha=p41))}, "Near miss")
+    line, form, reason = NEAR_MISS[case]
+    words = good.splitlines()[line - 1].split()
+    near = world.commit(world.fork, {"gap/patches.md": with_line(good, line, form.format(sha=words[-1]))},
+                        "Near miss")
     world.git(world.fork, "push", "-q", "origin", "main")
     refs = world.refs(world.fork)
 
     stopped = world.run(r2)
 
-    assert_one_stop(stopped, 'STOP: gap/patches.md line 4 is not a ledger heading "## GL#NNN <full commit sha>"; '
-                             "fix the ledger on main through an MR, then rerun")
+    assert_one_stop(stopped, f"STOP: {reason.format(line=line)}; fix the ledger on main through an MR, then rerun")
     assert world.refs(world.fork) == refs
     assert world.git(world.fork, "status", "--porcelain") == ""
+    with pytest.raises(release.ReleaseStop) as refused:
+        release.verify_ledger_proof(world.fork, world.r1, near)
+    assert str(refused.value) == f"STOP: {reason.format(line=line)}"
 
     world.git(world.fork, "switch", "-q", "main")  # Step 0 left FORK detached at origin/main.
     world.commit(world.fork, {"gap/patches.md": good}, "Fix the ledger heading")
@@ -993,6 +1013,117 @@ def test_a_near_miss_ledger_heading_stops_and_the_fixed_ledger_converges(tmp_pat
     assert sha.sub("<sha>", world.git(world.fork, "show", f"{tip}:gap/patches.md")) == sha.sub(
         "<sha>", straight.git(straight.fork, "show", f"{straight_tip}:gap/patches.md"))
     assert [row.split()[:2] for row in reapplied(world, r2)] == [row.split()[:2] for row in reapplied(straight, r2)]
+
+
+# -- content, not only paths -----------------------------------------------------
+
+CONTENT_STOP = ("STOP: upstream-owned content differs from the release plus the ledgered gap patches in: {paths}; "
+                "ledger the change or revert it on main through an MR, then rerun")
+CONTENT_REFUSAL = ("upstream-owned content differs from gap_base plus the ledgered patches in: {paths} "
+                   "— ledger every upstream-owned change or revert it on main")
+
+
+@pytest.mark.parametrize("line", [15, 6], ids=["apart", "in-the-patch-context"])
+def test_an_unledgered_change_on_a_reapplied_patch_path_stops_step_7_until_main_reverts_it(world, line):
+    """The path lists match, so only the content proof sees the unledgered
+    line. Both readers refuse it; after main reverts it, the import is READY
+    with exactly the release plus the patch."""
+    world.create_fork(world.r1)
+    world.patch(31, {"src/app.py": with_line(world.read("src/app.py"), 3, "gap 31")}, "GL#31\n\nGap-Patch: GL#31\n")
+    stray = world.stray({"src/app.py": with_line(world.read("src/app.py"), line, "unledgered")})
+    with pytest.raises(release.ReleaseStop) as refused:
+        release.verify_ledger_proof(world.fork, world.r1, stray)
+    assert str(refused.value) == "STOP: " + CONTENT_REFUSAL.format(paths="src/app.py")
+    r2 = world.release({"README.md": world.up_text("README.md") + "more\n"}, "Release 2")
+
+    stopped = world.run(r2)
+
+    assert_one_stop(stopped, CONTENT_STOP.format(paths="src/app.py"))
+    assert_one_stop(world.run(r2), CONTENT_STOP.format(paths="src/app.py"))
+
+    # The remedy the STOP names, then the next ordinary run.
+    world.git(world.fork, "switch", "-q", "main")
+    world.git(world.fork, "revert", "--no-edit", stray)
+    world.git(world.fork, "push", "-q", "origin", "main")
+    assert release.verify_ledger_proof(world.fork, world.r1, "origin/main") == ["src/app.py"]
+    tip = assert_ready(world, world.run(r2), r2)
+    assert world.git(world.fork, "show", f"{tip}:src/app.py") == with_line(world.up_text("src/app.py"), 3, "gap 31")
+    assert world.git(world.fork, "show", f"{tip}:README.md") == world.up_text("README.md")
+
+
+def test_a_patch_on_top_of_an_unledgered_change_stops_step_7_until_main_ledgers_it(world):
+    """A ledgered patch edits a line an unledgered commit changed first. The
+    path lists match and the set-aside, merge and re-apply succeed; replayed
+    on the release the patch does not apply, and both readers refuse it. Once
+    main ledgers the earlier change as its own patch, in application order,
+    the import is READY."""
+    world.create_fork(world.r1)
+    first = world.stray({"src/app.py": with_line(world.read("src/app.py"), 5, "unledgered 5")})
+    p91 = world.patch(91, {"src/app.py": with_line(world.read("src/app.py"), 5, "gap 91")}, "GL#91\n\nGap-Patch: GL#91\n")
+    with pytest.raises(release.ReleaseStop) as refused:
+        release.verify_ledger_proof(world.fork, world.r1, "origin/main")
+    assert str(refused.value) == (f"STOP: gap patch {p91} does not apply to gap_base plus the ledgered patches before "
+                                  "it — an unledgered change on main touches its paths: src/app.py")
+    r2 = world.release({"README.md": world.up_text("README.md") + "more\n"}, "Release 2")
+
+    stopped = world.run(r2)
+
+    [row] = reapplied(world, r2)
+    assert_one_stop(stopped, f"STOP: gap patch {row.split()[3]} does not apply to the release plus the ledgered gap "
+                             "patches before it (output above), so an unledgered change on main touches its paths: "
+                             "src/app.py; ledger the change or revert it on main through an MR, then rerun")
+
+    world.git(world.fork, "switch", "-q", "main")
+    world.commit(world.fork, {"gap/patches.md": TITLE + f"## GL#90 {first}\n- path: src/app.py\n"
+                                                        f"## GL#91 {p91}\n- path: src/app.py\n"}, "Ledger GL#90")
+    world.git(world.fork, "push", "-q", "origin", "main")
+    assert release.verify_ledger_proof(world.fork, world.r1, "origin/main") == ["src/app.py"]
+    tip = assert_ready(world, world.run(r2), r2)
+    assert [row.split()[:3] for row in reapplied(world, r2)] == [["reapplied", "GL#90", first],
+                                                                 ["reapplied", "GL#91", p91]]
+    assert world.git(world.fork, "show", f"{tip}:src/app.py") == with_line(world.up_text("src/app.py"), 5, "gap 91")
+
+
+def test_a_patch_upstream_absorbed_on_one_of_its_paths_converges_and_main_keeps_its_proof(world):
+    """A release makes the same change as a two-path patch on one path. The
+    re-applied copy changes only the other path, so its ledger section lists
+    only that path, the issue note names the absorbed one, and main passes its
+    own proof after the merge and imports the next release."""
+    world.create_fork(world.r1)
+    p81 = world.patch(81, {"README.md": with_line(world.read("README.md"), 7, "gap 81"),
+                           "lib/data.txt": with_line(world.read("lib/data.txt"), 3, "gap 81")},
+                      "GL#81 two paths\n\nGap-Patch: GL#81\n", "Title: two paths\n")
+    r2 = world.release({"lib/data.txt": with_line(world.up_text("lib/data.txt"), 3, "gap 81")}, "Release 2")
+
+    result = world.run(r2)
+
+    tip = assert_ready(world, result, r2)
+    [row] = reapplied(world, r2)
+    assert row.split()[:3] == ["reapplied", "GL#81", p81]
+    copy = row.split()[3]
+    assert world.read("gap/patches.md") == TITLE + f"## GL#81 {copy}\n- path: README.md\nTitle: two paths\n"
+    note = f"GL#81 {p81}: upstream release {r2} made its change to lib/data.txt; the ledger no longer lists that path\n"
+    assert (world.releases / r2 / "issue-notes.txt").read_text() == note
+    assert f"  {note}" in result.stdout
+    assert world.drift(r2, tip) == {"README.md"}
+    assert world.read("lib/data.txt") == world.up_text("lib/data.txt")
+    again = world.run(r2)
+    assert_ready(world, again, r2)
+    assert "already imported and unchanged since IMPORT READY" in again.stdout
+
+    # The next ordinary operations: the MR merges, main passes its own proof
+    # against the release, and the next release imports.
+    world.git(world.fork, "push", "-q", "origin", f"import/{r2}")
+    world.git(world.fork, "switch", "-q", "-C", "main", "origin/main")
+    world.git(world.fork, "merge", "-q", "--no-ff", "-m", f"Merge branch 'import/{r2}' into 'main'", f"import/{r2}")
+    world.git(world.fork, "push", "-q", "origin", "main", f":import/{r2}")
+    assert release.verify_ledger_proof(world.fork, r2, "origin/main") == ["README.md"]
+    r3 = world.release({"src/app.py": world.up_text("src/app.py") + "more\n"}, "Release 3")
+
+    tip3 = assert_ready(world, world.run(r3), r3)
+    assert [row.split()[:3] for row in reapplied(world, r3)] == [["reapplied", "GL#81", copy]]
+    assert (world.releases / r3 / "issue-notes.txt").read_text() == ""
+    assert world.drift(r3, tip3) == {"README.md"}
 
 
 # -- round trips -----------------------------------------------------------------
