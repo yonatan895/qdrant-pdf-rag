@@ -1872,6 +1872,52 @@ def test_publication_and_disposal_conform_to_the_model_on_real_server(qdrant_url
         _drop_publish_fixture(qdrant_url)
 
 
+def test_document_completion_conforms_to_the_model_on_real_server(qdrant_url, tmp_path, monkeypatch):
+    """The per-document completion traces on the pinned server, recorded by
+    tests/specs/completion_conformance.py: an edit and its cutover, a crash
+    after the lineage delete and the reruns that recover, then a dry run and
+    the refusals that follow (the model's pinned violation)."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from qdrant_client import QdrantClient
+
+    from mainframe_rag.ingest import run_ingest
+    from tests.specs.completion_conformance import recording
+    from tests.test_specs_completion_conformance import TRACKED, World, _crash_after, _point
+
+    _drop_publish_fixture(qdrant_url)
+    monkeypatch.setenv("QDRANT_URL", qdrant_url)
+    # Parse in threads, as the unit lane does, so the recorder sees one process.
+    monkeypatch.setattr(run_ingest, "ProcessPoolExecutor",
+                        lambda max_workers, mp_context: ThreadPoolExecutor(max_workers=max_workers))
+    client = QdrantClient(url=qdrant_url, timeout=30)
+    world = World(tmp_path, monkeypatch, client=client, alias=PUBLISH_ALIAS)
+    try:
+        with recording(monkeypatch, client, PUBLISH_ALIAS, world.progress, world.corpus, TRACKED,
+                       writers=QdrantClient) as conformance:
+            world.c = conformance
+            assert world.run() == 0
+            conformance.start()
+            world.edit(1)
+            assert world.run() == 0
+            assert conformance.converged() and world.serving() == {1}
+            world.edit(2)
+            with monkeypatch.context() as patched:
+                _crash_after(patched, *_point(world, "u2"))
+                with pytest.raises(KeyboardInterrupt):
+                    world.run()
+            assert world.run() == 0
+            assert conformance.converged() and world.serving() == {2}
+            world.edit(3)
+            assert world.run("--dry-run") == 0
+            assert [world.run(), world.run()] == ["refused: residue"] * 2
+            assert conformance.stuck() and world.serving() == {2}
+        print("\n".join(conformance.trace))
+    finally:
+        client.close()
+        _drop_publish_fixture(qdrant_url)
+
+
 def test_post_cutover_missing_control_preserves_retry_on_real_server(
     qdrant_url, tmp_path, monkeypatch
 ):
