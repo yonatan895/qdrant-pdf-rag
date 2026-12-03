@@ -354,8 +354,10 @@ restore_agent() {
 # module resumes from its tombstone), by a delete conditional on the uid its own
 # create returned: a Job of the same name with another uid is never touched.
 # Returns 1 when the delete request failed (Job present, not marked for deletion,
-# or unreadable): it may still delete, so the agent stays at 0 with its record.
-# An accepted delete restores the agent; when the Job's pod cannot be confirmed
+# or unreadable) after the Job was started: it may still delete, so the agent
+# stays at 0 with its record. A never-started (suspended) Job cannot delete, so a
+# failed delete of it warns and the restore goes on. An accepted delete restores
+# the agent; when the Job's pod cannot be confirmed
 # gone it warns first.
 stop_own_job() {
     job_state generations
