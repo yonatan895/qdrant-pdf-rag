@@ -1443,7 +1443,8 @@ nullable fields; omitted fields or non-string verification states are the fixed
 `citations_inferred`, `inferred_indices`, `script`, `script_lang` and
 `script_review_required` (text mode labels scripts "REVIEW REQUIRED, NOT
 VALIDATED" and inferred citations "not grounding"); streamed finals add
-`finish_reason`, `query_kind`, `hits`, `ttft_ms`, `usage`. Text mode escapes
+`finish_reason`, `query_kind`, `hits`, `ttft_ms`, `usage`. Health adds `serving_warning` (a string,
+present only while the agent signals a tombstoned serving build; exit stays 0). Text mode escapes
 terminal control characters in server text. Error messages are fixed per code;
 server/upstream/exception text and request text are never echoed, and
 `server_code` is echoed only when it is one of the documented section 2 codes.
