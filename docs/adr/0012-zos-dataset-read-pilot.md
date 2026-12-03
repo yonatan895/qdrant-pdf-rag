@@ -103,7 +103,7 @@
      the console Route is retired. When its removal ships there is no
      `AGENT_ROUTE` to refuse; the Route exposure check, which refuses any
      Route to the agent Service, and the two remaining refusals forbid the
-     same reader, and E3 and G2 read accordingly.
+     same reader, and E3, G2 and decided point 6 read accordingly.
      *Amendment (maintainer decision 2026-11-28):* a fourth
      cross-namespace path, `METRICS_ENABLED=true` admitting the monitoring
      namespaces (`network.openshift.io/policy-group: monitoring` and

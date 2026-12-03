@@ -37,14 +37,14 @@ their other content.
 
 | Area | Removed whole | Mixed files that lose console lines |
 | --- | --- | --- |
-| Agent source | `src/mainframe_rag/webui/` (17 files: routes, 2 templates, JS, 2 CSS, vendored htmx, 6 IBM Plex fonts, 2 licence texts, checksums; about 3,700 text lines) | 5: the router mount and console metric guard in `agent/app.py`, `Settings.ui_enabled`, the `console` endpoint in `agent/metrics.py`, comments in `answer_core.py` and `feedback/store.py` |
-| Tests | `tests/test_webui.py`, `tests/console_browser_contracts.py`, `tests/helpers_console_browser.py` (3,044 lines) | about 50, mostly Route, sidecar and `UI_ENABLED` cases in the airgap, chart, map-values, metrics, tracing and feedback suites, plus their entries in `tests/unit-durations.json` and `tests/fixtures/extension-surface.json` |
-| Chart | `templates/route.yaml`, `templates/serviceaccount.yaml` | 7: the `oauth-proxy` sidecar, its volumes and ServiceAccount use in `agent-deployment.yaml`; port 8443 and the serving-certificate annotation in `agent-service.yaml`; the 8443 rules in `networkpolicy.yaml`; `ui.enabled`, `route.enabled` and `images.oauthProxy` in `values.yaml` and `values.schema.json`; the Route guard for z/OS reads in `_helpers.tpl` |
-| Operator layer | none | 15 files under `scripts/airgap/`: the `AGENT_ROUTE` and `UI_ENABLED` keys, the OAuth pin and cookie-Secret checks, the sidecar member in pack, load and pod-image checks, the "enabled" Route classification; also the sidecar member in `scripts/gap/release.py` and `scripts/extension_surface.py` with its fixture |
-| Other scripts | `scripts/record_demo.py` (drives `/ui`) | 6 probes that use `/ui` as a liveness signal (see "Decisions inside the removal") |
+| Agent source | `src/mainframe_rag/webui/` (17 files: routes, 2 templates, JS, 2 CSS, vendored htmx, 6 IBM Plex fonts, 2 licence texts, checksums; about 3,700 text lines) | 9: the router mount and console metric guard in `agent/app.py`, `Settings.ui_enabled` and two comments in `config.py`, the `console` endpoint in `agent/metrics.py`, and comments or docstrings only in `agent/answer_core.py`, `agent/answer.py`, `agent/sse.py`, `feedback/__init__.py`, `feedback/client.py` and `feedback/store.py` |
+| Tests | `tests/test_webui.py`, `tests/console_browser_contracts.py`, `tests/helpers_console_browser.py` (3,044 lines) | about 50, mostly Route, sidecar and `UI_ENABLED` cases in the airgap, chart, map-values, metrics, tracing and feedback suites, plus their entries in `tests/unit-durations.json` and `tests/fixtures/extension-surface.json`, the `_FEEDBACK_OUTCOMES` import in `tests/test_feedback_agent.py` and the `asset:ibm-plex` pin in `tests/test_license_inventory.py` |
+| Chart | `templates/route.yaml`, `templates/serviceaccount.yaml` | 7: the `oauth-proxy` sidecar, its volumes and ServiceAccount use in `agent-deployment.yaml`; port 8443 and the serving-certificate annotation in `agent-service.yaml`; the 8443 rules in `networkpolicy.yaml`; `ui.enabled`, `route.enabled` and `images.oauthProxy` in `values.yaml` and `values.schema.json`; the Route guard for z/OS reads in `_helpers.tpl`. The Kind values stub `scripts/openwebui/values.yaml` sets `images.oauthProxy` and loses it in the same step, because the schema refuses unknown image keys |
+| Operator layer | none | 15 files under `scripts/airgap/`: the `AGENT_ROUTE` and `UI_ENABLED` keys, the OAuth pin and cookie-Secret checks, the sidecar member in pack, load and pod-image checks, the "enabled" Route classification and the owned-Route exemption in `check_route_exposure.py`, the operator-layer z/OS refusal in `model_config.py`, and the internal `AGENT_ROUTE=false` that `generations.sh` and `ingest.sh` pass (they stop passing it, so the retired-key refusal never fires on the scripts themselves); also the sidecar member in `scripts/gap/release.py` and `scripts/extension_surface.py` with its fixture |
+| Other scripts | `scripts/record_demo.py` (drives `/ui`) | 6 probes that use `/ui` as a liveness signal (see "Decisions inside the removal"); the console vendor entry in `scripts/gap/allowlist.py` and the `webui` path rule in `scripts/review_tooling.py` |
 | CI | `.github/workflows/browser.yml` | the OAuth image packaging in `e2e.yml`; `UI_ENABLED` and `AGENT_ROUTE` inputs in `taskfiles/` (Verifier-owned) |
-| Dependencies and images | the `ose-oauth-proxy` pin in `images.txt` and its licence inventory row | `jinja2` and `python-multipart` in `pyproject.toml` and both locks (no other importer in `src/`) |
-| Docs | none (ADR-0004 stays as a superseded record) | about 25: the console contract in `docs/agent.md`, the Route runbook in `docs/install_and_ops.md`, Route reconciliation in `docs/deploy.md`, the console rows in `docs/live-stack.md`, `docs/architecture.md`, `docs/licensing.md`, `docs/metric-contract.md`, `README.md`, `airgap.env.example`, `AGENTS.md` |
+| Dependencies and images | the `ose-oauth-proxy` pin in `images.txt` and its licence inventory row; the `asset:htmx` and `asset:ibm-plex` licence rows | `jinja2` and `python-multipart` in `pyproject.toml` and three lock artefacts (`requirements.lock.txt`, `requirements.dev.lock.txt`, `locks/cp314-linux-x86_64.json`); `markupsafe` leaves with `jinja2`, its only requirer. No other importer in `src/`. `pyproject.toml` also loses the `browser` pytest marker and the `mainframe_rag.webui` mypy entry |
+| Docs | none (ADR-0004 stays as a superseded record) | about 25: the console contract in `docs/agent.md`, the Route runbook in `docs/install_and_ops.md`, Route reconciliation in `docs/deploy.md`, the console rows in `docs/live-stack.md`, `docs/architecture.md`, `docs/licensing.md` (oauth-proxy, htmx and Plex rows), `docs/metric-contract.md`, the context map in `docs/agent-workflow.md`, `README.md`, `airgap.env.example`, `AGENTS.md` |
 
 ## What is kept, and why
 
@@ -63,8 +63,11 @@ their other content.
   `ROUTE_DESTINATION_CA_FILE`.** The Open WebUI Route renders from them. Only
   `route.enabled` and the objects it gates go.
 - **The Route exposure check and the pre-release deletion of an owned
-  `rag-agent` Route.** They are what makes the removal fail closed (next
-  section) and they keep guarding the agent and Qdrant Services afterwards.
+  `rag-agent` Route.** They are what makes the removal fail closed and they
+  keep guarding the agent and Qdrant Services afterwards. Today the check
+  exempts the owned `rag-agent` Route; step 3 removes that exemption and its
+  "OAuth-protected" wording. The check is a snapshot taken by validate and
+  deploy (skipped in a dry run), not a render refusal.
 - **`charts/mainframe-rag/files/openwebui/proxy.nginx.conf`** and its byte
   pin. It is Open WebUI's allow-list proxy, not a console part.
 - **The agent NetworkPolicy and the unauthenticated ClusterIP port 8080.**
@@ -72,8 +75,9 @@ their other content.
 - **The `console` code-region kind in `ingest/chunk.py`.** It names
   monospaced console output in manuals and is unrelated to the operator
   console. `detect_code_region` and that vocabulary are not touched.
-- **The oauth-proxy reference-docs set.** It is corpus content, not a
-  console part.
+- **The oauth-proxy and jinja2 reference-docs sets** and their licence
+  rows. They are corpus content, not console parts; dropping one is a corpus
+  decision outside this ADR.
 
 ## Decisions inside the removal
 
@@ -92,10 +96,13 @@ Each of these is a choice, not a deletion.
    agent is up. They are retargeted to `/healthz` and a `/v1/chat` turn before
    the console leaves, so no gate goes red or silently loses its meaning.
 4. **z/OS reads guard.** ADR-0012 D3(c) refuses reads when the console Route
-   is on. With no such Route to render, what forbids the counterexample is
-   the Route exposure check, which refuses any Route to the agent Service,
-   plus the unchanged NetworkPolicy guards. The render refusal and its test
-   are replaced by a test that the chart can no longer render an agent Route.
+   is on, twice: in the chart render and in the operator layer
+   (`model_config.py`). With no such Route to render, what forbids the
+   counterexample is that the chart cannot render an agent Route, plus the
+   Route exposure check at validate and deploy time, which, once its
+   owned-Route exemption is gone, refuses any Route to the agent Service,
+   plus the unchanged NetworkPolicy guards. Both refusals and their tests are
+   replaced by a test that the chart can no longer render an agent Route.
 5. **Dependencies.** Dropping `jinja2` and `python-multipart` changes the
    locks, the wheelhouse and the licence inventory. It is its own change
    under the dependency rule, after the last importer is gone.
@@ -111,15 +118,25 @@ All six were decided as recommended. The alternatives stay recorded.
   also when an Open WebUI gate fails ("High availability"). *Alternatives
   considered:* keep the console frozen; keep `/ui` in-cluster only.
 - **D2. The site's Route state is a release gate, not an assumption.** The
-  repository does not record whether a site runs `AGENT_ROUTE=true`. The
-  upgrade is safe in both states, and the Route removal (step 3) is not
-  promoted to a site until the maintainer has recorded that site's
-  `AGENT_ROUTE` state in the release evidence. *Alternative considered:*
-  assume the Route is off because the example sets it off.
-- **D3. A leftover `rag-agent-oauth-cookie` Secret is refused.**
-  `validate.sh` and `deploy.sh` refuse before any mutation while it exists
-  and name the delete command. *Alternatives considered:* deploy deletes an
-  operator-created object; a notice that leaves the Secret in place.
+  repository does not record whether a site runs `AGENT_ROUTE=true`.
+  Gate answer (maintainer, 2026-12-03): he does not think the site currently
+  runs the console Route. That is a belief, not a verified fact, and the
+  design does not depend on it: the retired-key refusal (D4) stops validate
+  and deploy on any non-empty `AGENT_ROUTE` before anything is removed, so a
+  site that does run the Route fails closed with the fixed message. The
+  release note for step 3 tells the operator to check for an agent Route
+  (`oc get route`) before the upgrade, and the result goes into that site's
+  release evidence. *Alternative considered:* assume the Route is off
+  because the example sets it off.
+- **D3. Deploy never deletes the operator's `rag-agent-oauth-cookie`
+  Secret; the operator deletes it after the upgrade.** The first deploy
+  without the console does not refuse on it: the running pods of the previous
+  release still mount it. After a successful rollout deploy prints the exact
+  delete command. The next `validate.sh` or `deploy.sh` run refuses while
+  the Secret still exists. *Alternatives considered:* refuse before the
+  first rollout (it forces the deletion while old pods still need the Secret
+  and blocks a rollback); deploy deletes an operator-created object; a
+  notice that never becomes a refusal.
 - **D4. `AGENT_ROUTE` and `UI_ENABLED` become strict retired keys.** Any
   non-empty value is refused, so every site edits `airgap.env` once.
   *Alternative considered:* tolerate `false`, which needs a second,
@@ -166,24 +183,26 @@ the site state is a release gate for the Route removal (D2).
 | Route `rag-agent` | chart | `deploy.sh` deletes an owned Route before the first release mutation; a failed deletion blocks the release. This is today's Route-off behaviour (covered in `tests/test_airgap_deploy_sh.py`), made unconditional. A Route with foreign ownership is refused, not deleted |
 | ServiceAccount `rag-agent`, the sidecar, Service port 8443, NetworkPolicy 8443 rules | chart | No longer rendered; the release upgrade removes them |
 | Secret `rag-agent-tls` | service CA, from the chart's annotation | Outlives the annotation. `deploy.sh` deletes it after the release once the Service no longer requests it, and fails if it cannot. To be proven on a cluster with a service CA before the Route change is declared ready |
-| Secret `rag-agent-oauth-cookie` | operator | Not chart-owned, so deploy does not delete it. `validate.sh` and `deploy.sh` refuse before any mutation while it exists, with a fixed message that names the one delete command. No Secret value is read or printed |
-| `AGENT_ROUTE`, `UI_ENABLED` in `airgap.env` | operator | Become retired keys: any non-empty value is refused before mutation with a fixed migration message ("remove it"), through the existing retired-key check. The example file sets `AGENT_ROUTE=false` today, so every site edits its file once |
+| Secret `rag-agent-oauth-cookie` | operator | Not chart-owned, so deploy never deletes it (D3). The first deploy does not refuse on it; after a successful rollout it prints the exact delete command. The next validate or deploy refuses while it exists, with a fixed message that names the command. No Secret value is read or printed |
+| Rollback to the previous bundle | operator | A previous release with `AGENT_ROUTE=true` needs the cookie Secret (its preflight refuses without it) and gets `rag-agent-tls` back from the service CA once its Service annotation returns. Deleting the cookie Secret is therefore safe only once the new release is accepted; the printed command says so |
+| `AGENT_ROUTE`, `UI_ENABLED` in `airgap.env` | operator | Become retired keys: any non-empty value is refused before mutation, and before anything is removed, with a fixed migration message through the existing retired-key check. The `AGENT_ROUTE` message says to remove the key, that the deploy then removes the agent Route, and how to check for one. The example file sets `AGENT_ROUTE=false` today (`UI_ENABLED` is only commented), so every site edits its file once |
 | `oauth-proxy-image.tar`, the registry copy | bundle, operator | No longer packed or loaded. The registry copy is the site's to prune |
 | `/ui` URLs and bookmarks | users | Answer the standard 404 envelope |
 
 Nothing in this table leaves a public path: the Route is gone before the
 release changes, and any other Route to the agent or Qdrant is still refused.
-Release notes and the upgrade runbook state the two operator actions (remove
-the keys, delete the cookie Secret) before the first release without the
+Release notes and the upgrade runbook state the operator actions (check for
+an agent Route with `oc get route`, remove the keys, and delete the cookie
+Secret once the new release is accepted) before the first release without the
 console. Removal steps 3 to 5 below ship in the same release (D6), so a site
 is refused for both keys once, not in two successive upgrades.
 
 This contract lives in `validate.sh` and `deploy.sh`. If
 [ADR-0016](0016-argo-cd-pinned-to-signed-release.md) (proposed) is accepted,
 its sync runs with prune off and removes nothing a release drops. The Route
-deletion and both refusals then belong to its bastion pre-sync step, and the
-dropped ServiceAccount and the `rag-agent-tls` Secret to its post-sync
-listing. Its ignore rule for the `rag-agent` Route host is retired with the
+deletion and the retired-key refusal then belong to its bastion pre-sync
+step, and the dropped ServiceAccount, the `rag-agent-tls` Secret and the
+cookie-Secret command to its post-sync listing. Its ignore rule for the `rag-agent` Route host is retired with the
 Route.
 
 ## High availability
@@ -214,21 +233,23 @@ describes the tree.
   as the HA path" are replaced by the "High availability" section above.
 - **ADR-0007:** the same fallback and HA wording, and K1's "the agent and the
   console are untouched", read "the agent is untouched".
-- **ADR-0010:** "the console stays the fallback" when team tools are disabled
-  is removed; the Docs model is the fallback.
+- **ADR-0010:** "the console stays the docs HA path" no longer holds; there
+  is no docs HA path.
 - **ADR-0005:** the two console rating routes are retired; `/v1/feedback` is
   the only rating route; `console` stays a historical stored endpoint value.
 - **ADR-0003:** the list of routes that write answer records and forward
   ratings drops the console.
-- **ADR-0012:** D3(c) and G2 drop the `AGENT_ROUTE=true` refusal and name the
-  Route exposure check (decision 4 above).
+- **ADR-0012:** D3(c), E3, G2 and decided point 6 drop the
+  `AGENT_ROUTE=true` refusal and name the Route exposure check (decision 4
+  above).
 - **ADR-0013:** D5's "`/v1/answer` and the console" reads "`/v1/answer`". Its
   evidence table quotes the old root rule and stays as a dated record.
 
 ## Root-rule change (AGENTS.md)
 
 Two hard-boundary sentences name the console. Neither change weakens a
-boundary and neither adds words (11 words stay 11; 6 become 5).
+boundary and neither adds words (11 words stay 11; 6 stay 6, with one path
+segment fewer).
 
 - "The optional console Route requires OAuth and its documented pin/Secret
   checks." becomes "No Route reaches the agent; Open WebUI's keeps its
@@ -247,15 +268,18 @@ One concern each; tests leave with the code they test.
    `/v1/chat`.
 3. **Agent Route and OAuth sidecar.** Chart objects and values, the
    `AGENT_ROUTE` key, pack, load, validate and deploy branches, the image pin
-   and its licence row, the upgrade cleanup and refusals above, the z/OS
-   guard, the Route runbook and release notes, the first AGENTS.md sentence.
+   and its licence row, the Kind values stub, the upgrade cleanup and
+   refusals above, the exposure-check exemption, both z/OS refusals, the
+   Route runbook and release notes, the first AGENTS.md sentence.
 4. **Console application.** The `webui` package and its mount,
    `Settings.ui_enabled`, the `UI_ENABLED` key and `ui.enabled`, the console
    metric label, the console and browser tests, the browser workflow, the
-   demo recorder, the console contract in the owner docs, the second
+   demo recorder, the vendored htmx and Plex licence rows, the `browser`
+   marker and the mypy entry, the allowlist and review-tooling path rules,
+   the console contract and context-map link in the owner docs, the second
    AGENTS.md sentence.
-5. **Dependencies.** `jinja2`, `python-multipart`, locks, wheelhouse,
-   licence inventory.
+5. **Dependencies.** `jinja2`, `python-multipart`, `markupsafe`, the three
+   lock artefacts, wheelhouse, licence inventory.
 
 The amendment notes above landed with this record. Taskfile edits in
 steps 2 to 4 are proposed to the Verifier, not made by the removal PRs.
@@ -279,7 +303,8 @@ steps 2 to 4 are proposed to the Verifier, not made by the removal PRs.
 - No browser lane; console behaviours such as the no-JavaScript path and the
   strict console CSP are no longer product behaviours.
 - An Open WebUI outage is a UI outage until its own HA decision.
-- Every site acts once on upgrade (two keys, one Secret), because removal
+- Every site edits its keys once and deletes one Secret after accepting the
+  release, because removal
   steps 3 to 5 ship in one release (D6). A site that skips the step is
   refused before any change.
 - Verification of the removal steps follows the packaging/deploy,
