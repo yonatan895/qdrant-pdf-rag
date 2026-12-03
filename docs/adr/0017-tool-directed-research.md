@@ -637,9 +637,12 @@ belongs to. No open point remains.
      observed them for a Team model only, not for a Pipe entry: a tier
      entry with no stored grant is visible to admins only; a user without
      the grant who names the entry id directly is refused before the Pipe
-     runs (400 "Model not found"); and a non-admin cannot reach a tier entry
-     through a model of their own that wraps it. If one does not hold, this
-     amendment cannot be built as written.
+     runs (400 "Model not found"); and a user without the grant on a tier
+     entry cannot reach it through any stored model that wraps it, whoever
+     owns the wrapper. If the pinned image checks only the wrapper's grant,
+     the drift check fails on every wrapper of a tier entry. If the first
+     or the second fact does not hold, this amendment cannot be built as
+     written.
    *Alternatives considered:* one Open WebUI instance per tier (rejected:
    ADR-0010 TD1's cost, doubled per tier); one entry, with the tier chosen
    from a role string (rejected, see "Rejected alternatives").
@@ -692,9 +695,12 @@ belongs to. No open point remains.
      workspace-models permission are already fixed off in the chart);
    - a duplicated or reused secret (T2).
    After deploy, the registration step writes each entry's grant from the
-   tier block and a drift check reads every tier entry's stored grants back
-   and fails on any difference; the site runbook runs it after every deploy
-   and on a schedule. **No tier configured is today's behaviour:** D4 and
+   tier block and a drift check reads back, and fails on any difference in,
+   every tier entry's stored grants; any stored model whose base model is a
+   tier entry; the default and per-group permissions for chat sharing, API
+   keys and workspace models; and the installed Functions (ids and content
+   digests against the chart's). The site runbook runs it after every
+   deploy and on a schedule. **No tier configured is today's behaviour:** D4 and
    D10 apply as accepted, with one mode entry and the all-roles guard, so
    nothing changes for a site that sets no tier. With tiers configured, the
    untiered mode entry is not listed.
@@ -746,8 +752,9 @@ belongs to. No open point remains.
    - every admin is in every tier's audience, and T4's premise must hold for
      them: an admin role is approved for every tier or tiers are refused
      (T3). A site that cannot say this of its admins cannot use tiers;
-   - admins are trusted not to widen a grant. The drift check finds a
-     widened grant after the fact; it does not prevent the reads made in
+   - admins are trusted not to widen a grant, a permission or a wrapper. The
+     drift check (T3) finds those after the fact, and cannot see a secret
+     that was read; it does not prevent the reads made in
      between, and those are attributable only through the audit tag (T8);
    - the admin role stays limited to the named owners through an IdP group
      (ADR-0007 S3), now for this reason as well.
@@ -818,12 +825,15 @@ belongs to. No open point remains.
       each sign-in, so the grant is lost at the next sign-in. An open
       session lasts up to 8 hours
       ([revocation window](../deploy.md#docs-front-end)), and for that time
-      the person keeps the tier entry. Sooner: an admin removes the person
-      from the Open WebUI group or ends the account's sessions. Whether a
-      group removal applies to the next request of an open session, and
-      whether a sign-in with no groups claim keeps the stored groups, are
-      **build checks** on the pinned image; until observed, the runbook
-      step is "end the sessions".
+      the person keeps the tier entry. An admin can remove the person from
+      the Open WebUI group or end the account's sessions, but neither is
+      observed to act sooner. Whether a group removal applies to the next
+      request of an open session, whether a sign-in with no groups claim
+      keeps the stored groups, and whether ending an account's sessions
+      takes effect on the next request are **build checks** on the pinned
+      image. Until all three are observed, the established bound is the
+      8-hour session, and the only immediate stop is the tier-secret
+      rotation below, which stops the tier for everyone.
     - *A tier must stop for everyone.* The operator removes or rotates the
       tier's Pipe Secret and restarts both Deployments; until both run the
       new value the tier gets the fixed `422`. The source owner can also
@@ -847,7 +857,7 @@ belongs to. No open point remains.
 
 | Guarantee | State that establishes it | Who can change that state | Valid for | What forbids the counterexample |
 |---|---|---|---|---|
-| G9. A request uses a tier's tools only if Open WebUI admitted its user to that tier's entry, and reads only what that tier's audience may read | The stored grant of the tier entry; group membership as synced at sign-in; the tier secret; the gateway's caller-to-profile map; the site premise T4 | Open WebUI admins (grants, groups, Functions); the IdP (membership); the operator (tier blocks, Secrets); the source owner (profile scope) | A grant: until an admin edits it. Membership: until the next sign-in, at most 8 hours for an open session. A secret: until rotation | **Required of the build:** a user without the grant who names a tier entry id is refused before the Pipe; a request with tier A's secret never gets a tool outside tier A's list and never reaches tier B's profile; the render and preflight refusals of T3; the drift check fails on an added grant. **Not forbidden, and accepted in T6:** an admin widening a grant, or reading a secret, between two drift checks |
+| G9. A request uses a tier's tools only if Open WebUI admitted its user to that tier's entry, and reads only what that tier's audience may read | The stored grant of the tier entry; group membership as synced at sign-in; the tier secret; the gateway's caller-to-profile map; the site premise T4 | Open WebUI admins (grants, groups, Functions); the IdP (membership); the operator (tier blocks, Secrets); the source owner (profile scope) | A grant: until an admin edits it. Membership: until the next sign-in, at most 8 hours for an open session. A secret: until rotation | **Required of the build:** a user without the grant who names a tier entry id is refused before the Pipe; a request with tier A's secret never gets a tool outside tier A's list and never reaches tier B's profile; the render and preflight refusals of T3; the drift check fails on an added grant. **Not forbidden, and accepted in T6:** an admin widening a grant, a permission or a wrapper between two drift checks; an admin reading a secret, which leaves no state a check can see |
 
 ### Clauses relied on, confirmed or amended by this amendment
 
@@ -947,4 +957,4 @@ The maintainer decided all five on 2026-12-03, each as recommended.
 | 2 | Per-group source credentials are profiles inside each gateway, keyed by the tier caller. This is the "new decision" TD7 asks for | One gateway Deployment per tier: no gateway change, more pods, and the agent chooses the credential | T4, T5; A5 |
 | 3 | The bridge may serve a tier while the ordinary z/OS read is off, with one RACF scope for all tiers; a second scope stays a new record | Leave ADR-0012 untouched: z/OS stays all sign-ins or off | T10; A7 |
 | 4 | Chat sharing in chart values is refused while any tier is configured | Allow sharing and accept the cross-tier residual under the runbook rule | T3, T7 |
-| 5 | The revocation window is at most 8 hours for a removed group member, shortened by an admin ending the sessions, and the ceiling is 4 tiers | A shorter session for every user (a default change with its own concern); a higher ceiling | T2, T11 |
+| 5 | The revocation window is at most 8 hours for a removed group member (whether ending the sessions shortens it is a build check, T11), and the ceiling is 4 tiers | A shorter session for every user (a default change with its own concern); a higher ceiling | T2, T11 |
