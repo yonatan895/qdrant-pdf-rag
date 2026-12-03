@@ -49,10 +49,12 @@ EXPECTED = {
     "stray-on-patch-path": (427, 31),
     "half-absorbed": (186, 30),
     "hidden-heading": (245, 35),
-    "text-heading": (477, 34),
+    "text-heading": (4181, 36),
 }
 # The expected violations on main and the last step of their shortest trace.
-EXPECTED_TRACES: dict[tuple[str, str], tuple[int, str]] = {}
+EXPECTED_TRACES = {
+    ("text-heading", "NoPatchSilentlyLost"): (16, "R: summary: IMPORT READY"),
+}
 
 
 @cache

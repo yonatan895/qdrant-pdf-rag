@@ -96,7 +96,8 @@ Abstractions (what the model cannot express)
   `#` before its first letter. Step 3 refuses the near miss and the hidden
   line; no reader reads the text line as a heading: before the first exact
   heading its path line is refused, after one its change is what step 7's
-  content proof stops on. A non-exact heading's `- path:` lines belong to
+  content proof stops on, unless upstream made that change and the section
+  above is set aside (pinned: the record is lost, the tree is right). A non-exact heading's `- path:` lines belong to
   the section above it (the ledger rewrite copies section text).
 - Duplicate, unknown and merge-commit ledger shas, bundle verification,
   member and path refusals, untracked files, the kept-name clash and the printed stash line
@@ -824,9 +825,15 @@ CONFIGS = {
                              skip=frozenset({"ImportConverges"}), witnesses=("ready-after-fix",)),
     # A text line `GL#N <sha>` after an exact heading: no reader sees a
     # heading; step 7's content proof stops on its patch's change until an
-    # MR fixes the heading.
-    "text-heading": Config("text-heading", fates=(APPLIES,), forms=(EXACT, TEXT), fix=True,
-                           skip=frozenset({"ImportConverges"}), witnesses=("ready-after-fix",)),
+    # MR fixes the heading, except when that change is gone (pinned).
+    "text-heading": Config(
+        "text-heading", forms=(EXACT, TEXT), fix=True, skip=frozenset({"ImportConverges"}),
+        expected=(("NoPatchSilentlyLost",
+                   ("a text line `GL#N <sha>` is no heading to step 3, all.txt or step 7: when the exact patch "
+                    "above it is set aside and upstream made the text patch's change, its path lines leave with "
+                    "that section and the tree equals the release, so both step-7 proofs pass and IMPORT READY "
+                    "carries no record of the text patch")),),
+        witnesses=("ready-after-fix",)),
 }
 
 
