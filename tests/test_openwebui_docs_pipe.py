@@ -1146,12 +1146,12 @@ ERROR_CASES = [
      "administrator to check the Rosetta Pipe configuration.")),
     ("http_error", 400, ("The documentation service rejected the request. Ask an administrator "
      "to check the Rosetta Pipe configuration.")),
+    ("research_mode_disabled", 422, ("Research mode is not available in this deployment. "
+     "Choose another Rosetta model and retry.")),
     ("unsupported_image", 422, ("Rosetta could not use this image. Paste a screenshot of an "
      "accepted type (PNG, JPEG or WebP by default), within the size and count limits, in your "
      "latest message and retry.")),
     ("unsupported_reasoning_effort", 422, ("This deployment does not offer this answer depth. "
-     "Choose another Rosetta model and retry.")),
-    ("research_mode_disabled", 422, ("Research mode is not available in this deployment. "
      "Choose another Rosetta model and retry.")),
 ]
 UNREACHABLE = ("The documentation service could not be reached. Retry; if it persists, "
@@ -1235,12 +1235,13 @@ def test_open_webui_pin_and_install_header():
     assert fields["title"] == "Rosetta"
     assert "requirements" not in fields
     imports = set(re.findall(r"^(?:from|import) (\w+)", source, flags=re.MULTILINE))
-    # `os` reads only the chart's switches and the read secret; `hashlib` and `hmac` compute
-    # the z/OS audit tag.
+    # `os` reads only the chart's switches (research mode among them) and the read secret;
+    # `hashlib` and `hmac` compute the z/OS audit tag.
     assert imports <= {"__future__", "collections", "hashlib", "hmac", "json", "os", "re",
                        "typing", "httpx", "pydantic"}
     assert set(re.findall(r"os\.environ\.get\((\w+)", source)) == {
-        "REFERENCE_ENV", "IMAGES_ENV", "ZOS_AUDIT_ENV", "ZOS_AUDIT_KEY_ENV", "ZOS_PIPE_SECRET_ENV"}
+        "REFERENCE_ENV", "IMAGES_ENV", "RESEARCH_ENV", "ZOS_AUDIT_ENV", "ZOS_AUDIT_KEY_ENV",
+        "ZOS_PIPE_SECRET_ENV"}
 
 
 # --- Answer reference for Open WebUI ratings ---------------------------------
