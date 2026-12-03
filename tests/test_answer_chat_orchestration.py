@@ -174,6 +174,7 @@ def _scenario(monkeypatch, name: str) -> _ScriptedLLM:
     return {
         "hang": _ScriptedLLM(hang=True),
         "length": _ScriptedLLM(finish="length"),
+        "content_filter": _ScriptedLLM(finish="content_filter"),
         "runtime_error": _ScriptedLLM(stream_exc=RuntimeError("boom"), chat_exc=RuntimeError("x")),
         "truncated": _ScriptedLLM(stream_exc=TruncatedStreamError(1)),
         "llm_error": _ScriptedLLM(chat_exc=RuntimeError("upstream SECRET")),
@@ -212,7 +213,7 @@ def _observe(client, timeline, endpoint, stream):
 # /v1/chat shares /v1/answer's helpers: it pins success and the errors its wire maps differently.
 _STREAM_SCENARIOS = [
     ("answer", s) for s in ("ok", "length", "no_hits", "runtime_error", "truncated", "budget_stream")
-] + [("chat", s) for s in ("ok", "no_hits", "truncated", "budget_stream")]
+] + [("chat", s) for s in ("ok", "length", "no_hits", "truncated", "budget_stream")]
 _JSON_SCENARIOS = [
     ("answer", s) for s in ("ok", "length", "no_hits", "budget_json", "llm_error")
 ] + [("chat", s) for s in ("ok", "no_hits", "llm_error")]
@@ -286,3 +287,64 @@ async def test_close_outcome_is_pinned(start, endpoint, scenario, frames):
             "root_spans": timeline.spans("v1." + endpoint),
         },
     )
+
+
+
+def _non_stop_alerts(timeline) -> list[dict]:
+    return [
+        json.loads(event.removeprefix("LOG WARNING "))
+        for event in timeline.events
+        if event.startswith("LOG WARNING ") and '"finish_reason_non_stop"' in event
+    ]
+
+
+def _post_stream(client: TestClient, endpoint: str):
+    messages = [{"role": "user", "content": "IEA500I command"}]
+    if endpoint == "console":
+        return client.post("/ui/chat/stream", json={"messages": messages})
+    return client.post("/v1/chat", json={"messages": messages, "stream": True})
+
+
+@pytest.mark.parametrize("endpoint", ["chat", "console"])
+@pytest.mark.parametrize("finish", ["stop", "length", "content_filter"])
+def test_streamed_final_alerts_once_on_a_non_stop_finish(start, monkeypatch, endpoint, finish):
+    """Each SSE final with hits logs one finish_reason_non_stop alert, as the JSON finals do;
+    the alert carries the finish reason and no answer text."""
+    monkeypatch.setenv("UI_ENABLED", "true")
+    client, timeline = start("ok" if finish == "stop" else finish)
+    resp = _post_stream(client, endpoint)
+
+    assert resp.status_code == 200
+    assert f'"finish_reason": "{finish}"' in resp.text
+    alerts = _non_stop_alerts(timeline)
+    if finish == "stop":
+        assert alerts == []
+    else:
+        assert alerts == [{
+            "request_id": _FIXED_ID,
+            "action": "answer_alert",
+            "alert": "finish_reason_non_stop",
+            "finish_reason": finish,
+        }]
+
+
+@pytest.mark.parametrize("endpoint", ["chat", "console"])
+def test_streamed_final_without_hits_does_not_alert(start, monkeypatch, endpoint):
+    monkeypatch.setenv("UI_ENABLED", "true")
+    client, timeline = start("no_hits")
+    assert _post_stream(client, endpoint).status_code == 200
+    assert _non_stop_alerts(timeline) == []
+
+
+@pytest.mark.parametrize("endpoint", ["chat", "console"])
+def test_stream_without_finish_reason_is_truncated_not_alerted(start, monkeypatch, endpoint):
+    """A stream that ends without a finish reason stays a truncation error, never this alert."""
+    monkeypatch.setenv("UI_ENABLED", "true")
+    client, timeline = start("ok")
+    app_mod.llm.finish = None
+    resp = _post_stream(client, endpoint)
+
+    assert resp.status_code == 200
+    assert _non_stop_alerts(timeline) == []
+    assert any('"stream_truncated"' in event for event in timeline.events)
+    assert '"error"' in resp.text

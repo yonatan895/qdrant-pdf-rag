@@ -1386,8 +1386,9 @@ W3C traceparent via `bearer_auth_headers` when tracing is enabled.
 Tracing ships default-off (endpoint unset → no exporter, no network),
 export is fail-open and bounded (collector outages log and drop, never fail
 a request), and setup must register the tracer provider — otherwise
-import-time proxy tracers silently no-op. Non-`stop` finish reasons raise
-an `answer_alert` log (no counters — multi-worker unsafe) that the L2
+import-time proxy tracers silently no-op. Every final with hits and a
+non-`stop` finish reason (answer, chat and console; JSON and SSE) raises
+one `answer_alert` log (no counters — multi-worker unsafe) that the L2
 harness joins by `request_id`.
 
 <a id="ops-cli"></a>
