@@ -1,4 +1,4 @@
-"""The stdlib PNG renderer behind the image probe and the image eval (#1287)."""
+"""The stdlib PNG renderer behind the image probe and the image eval."""
 
 from __future__ import annotations
 

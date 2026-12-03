@@ -1,6 +1,6 @@
 """Retirement tombstone: the persistent record data disposal writes into a
-build's control collection before anything of that build is deleted (issue
-#1373; owner contract docs/ingest.md, Rollback / disposal).
+build's control collection before anything of that build is deleted (owner
+contract: docs/ingest.md, Data disposal).
 
 One point per control collection, at a deterministic id, beside the
 publication receipt. `retiring` is written first and read back; `retired`

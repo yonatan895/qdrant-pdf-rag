@@ -1,4 +1,4 @@
-"""Replica-placement evaluation for the HA acceptance command (issue #360).
+"""Replica-placement evaluation for the HA acceptance command.
 
 Read-only judgement over actual cluster observations: configured
 shard/replication/write-consistency policy, per-shard authoritative active
@@ -16,12 +16,11 @@ identity: a Service that alternates backends must not become an extra
 replica or combine changing identities. Replicas named outside the accepted
 membership are refused, never counted.
 
-The owner decision (issue #360 comment, 19 September 2026) is 3 Qdrant
-peers, 6 logical shards, replication factor 3, write consistency 2, applied
-to corpus and completion collections. `1/1/1` is the explicit non-HA
-single-node profile and never production qualification. Unknown live
-metadata is unverifiable — never green. Moving replicas is a later
-migration slice; nothing here mutates.
+The production policy (owner decision) is 3 Qdrant peers, 6 logical shards,
+replication factor 3, write consistency 2, applied to corpus and completion
+collections. `1/1/1` is the explicit non-HA single-node profile and never
+production qualification. Unknown live metadata is unverifiable — never
+green. Nothing here mutates; moving replicas is a separate migration.
 """
 
 from __future__ import annotations

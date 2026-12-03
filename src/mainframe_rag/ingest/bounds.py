@@ -1,15 +1,14 @@
-"""Explicit size bounds for embedding input and ingested documents (issue #374).
+"""Explicit size bounds for embedding input and ingested documents.
 
-Every bound is opt-in (Settings default 0 = unbounded, the pre-#374
-behaviour) and refuses; none ever truncates. A refused embed input or
-document is a typed error with a fixed message carrying counts only — never
-manual text, paths or upstream text — so it is safe in the inventory record,
-logs and client responses.
+Every bound is opt-in (Settings default 0 = unbounded) and refuses; none ever
+truncates. A refused embed input or document is a typed error with a fixed
+message carrying counts only — never manual text, paths or upstream text — so
+it is safe in the inventory record, logs and client responses.
 
 Not extraction rules: nothing here changes what a chunk contains, so this
-module is outside `rules_version`. The decision to *include* an
-oversized statement stays with the chunker (whole-statement preservation);
-the bound only decides whether the embedding endpoint is called for it.
+module is outside `rules_version`. The chunker decides whether to include an
+oversized statement (whole-statement preservation); the bound only decides
+whether the embedding endpoint is called for it.
 """
 
 from __future__ import annotations
@@ -42,7 +41,7 @@ class DocumentTooLarge(ValueError):
 def require_embed_inputs_within(texts: Iterable[str], limit: int, *, extra: int = 0) -> None:
     """Refuse the whole batch when any text (plus `extra` characters the
     caller will still prepend/append, e.g. a context allowance) exceeds
-    `limit`. `limit <= 0` is the unbounded legacy behaviour."""
+    `limit`. `limit <= 0` means unbounded."""
     if limit <= 0:
         return
     largest = 0
@@ -58,6 +57,6 @@ def require_embed_inputs_within(texts: Iterable[str], limit: int, *, extra: int 
 
 def require_document_within(dimension: str, actual: int, limit: int) -> None:
     """Refuse a document whose `dimension` (pdf_bytes/pages/chunks) exceeds
-    `limit`. `limit <= 0` is the unbounded legacy behaviour."""
+    `limit`. `limit <= 0` means unbounded."""
     if limit > 0 and actual > limit:
         raise DocumentTooLarge(dimension, limit, actual)

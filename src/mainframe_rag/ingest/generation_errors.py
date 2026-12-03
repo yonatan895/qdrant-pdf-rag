@@ -1,11 +1,10 @@
-"""The refusal and read-failure types of the retained-generation commands and
-their exit codes (issue #1373).
+"""Refusal and read-failure types of the retained-generation commands, and
+their exit codes.
 
-They live here, in a module that is never run as a script, because
+They live in a module that is never run as a script because
 `python -m mainframe_rag.ingest.generations` loads that file as `__main__`:
-anything it defined itself would be a different class from the one
-`mainframe_rag.ingest.disposal` raises after importing the module by name,
-and a refusal would then miss its handler (review B1 of #1393).
+a class defined there would differ from the one `mainframe_rag.ingest.disposal`
+raises after importing the module by name, and a refusal would miss its handler.
 """
 
 from __future__ import annotations

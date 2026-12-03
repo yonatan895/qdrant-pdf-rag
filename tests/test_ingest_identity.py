@@ -1,4 +1,4 @@
-"""Issue #361 step 1: source-revision identity planning gate.
+"""Source-revision identity planning gate.
 
 Fail-closed collision detection + deterministic duplicate handling, all
 before any delete/upsert. Unit pins use literal expected keys (never
@@ -96,11 +96,11 @@ def test_label_normalization_and_revision_key_identity():
 
 
 
-# Property tests (issue #817). Budget: 200 examples per property (about 1 ms
-# each, measured in the PR). `derandomize=True` makes the example set a pure
-# function of the test, `database=None` stops Hypothesis writing into the
-# working tree, and `deadline=None` is justified because the examples are pure
-# string functions bounded by the example count, not by wall-clock noise.
+# Property tests. Budget: 200 examples per property (about 1 ms each).
+# `derandomize=True` makes the example set a pure function of the test,
+# `database=None` stops Hypothesis writing into the working tree, and
+# `deadline=None` is justified because the examples are pure string functions
+# bounded by the example count, not by wall-clock noise.
 _PROPERTY = settings(max_examples=200, derandomize=True, database=None, deadline=None)
 
 
@@ -129,8 +129,8 @@ _LABEL = st.one_of(st.none(), st.text(alphabet="ab|\\ ", max_size=6))
 @example("a", "b|c", "d", "a", "b", "c|d")
 @example("\\", "", "|", "|", "\\", "")  # collides if only `|` were escaped
 def test_revision_key_is_injective_over_normalized_labels(v1, p1, r1, v2, p2, r2):
-    """#990 item 1: `|` inside a label used to read as a field delimiter, so
-    ('a|b', 'c') and ('a', 'b|c') shared one key. Labels are escaped (`\\`
+    """A `|` inside a label is not a field delimiter: ('a|b', 'c') and
+    ('a', 'b|c') get distinct keys. Labels are escaped (`\\`
     then `|`), so keys are equal exactly when the normalized labels are."""
     sha = "ab" * 32
     same = [normalize_label(x) for x in (v1, p1, r1)] == [normalize_label(x) for x in (v2, p2, r2)]
@@ -146,11 +146,9 @@ def test_revision_key_escapes_only_the_delimiter_and_escape_characters():
 
 
 def test_source_rev_is_derived_from_a_parsed_document_in_one_place():
-    """#990 item 2: payload.py and chunk.py each spelled
-    `source_rev_key(parsed.vendor, parsed.product, parsed.version,
-    parsed.sha256)`, so the stored `source_rev` and the chunk-id revision could
-    drift apart. One function owns the mapping; every package call of
-    source_rev_key goes through it."""
+    """One function maps a parsed document to its source revision, so the
+    stored `source_rev` and the chunk-id revision cannot drift apart; every
+    package call of source_rev_key goes through it."""
     import ast
 
     from mainframe_rag.ingest import identity
@@ -254,10 +252,10 @@ def test_collision_report_names_inputs_not_layout_or_text():
     assert text.endswith(_COLLISION_REMEDIATION)
 
 
-# Issue #1007 (maintainer decision C): same-doc_id volumes stay refused in
-# one walk, and the message gives only a remediation that works. Run-wide CLI
-# labels cannot separate two files of one walk, and a run that walks one
-# volume refuses the other as residue under alias publication.
+# Same-doc_id volumes stay refused in one walk, and the message gives only a
+# remediation that works. Run-wide CLI labels cannot separate two files of one
+# walk, and a run that walks one volume refuses the other as residue under
+# alias publication.
 _COLLISION_HEADER = (
     "revision collision: distinct walked inputs resolve to one doc_id with "
     "different content \u2014 ingesting would delete one revision's points "

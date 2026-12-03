@@ -1,4 +1,4 @@
-"""Qdrant I/O: ensure_collection, upsert, delete-by-doc.
+"""Qdrant I/O: ensure_collection, upsert, delete-by-revision.
 
 Collection mainframe_manuals (architecture.md section 4.3):
 - named vector 'dense'  : size=DENSE_DIM, Cosine, on_disk, HNSW m=16 ef=128, int8 scalar quant
@@ -22,7 +22,7 @@ from mainframe_rag.ports import QdrantPoints, QdrantReader, SparseVector
 
 if TYPE_CHECKING:
     # Annotation-only: ibm_pdf imports PyMuPDF, which the serving agent reaches
-    # this module through (publish/completion reads) and must not load (#1318).
+    # this module through (publish/completion reads) and must not load.
     from mainframe_rag.ingest.ibm_pdf import ParsedDoc
 
 HNSW_M = 16
@@ -45,11 +45,10 @@ def scroll_all_points(
     with_payload: bool | list[str],
     page_size: int,
 ) -> list[models.Record]:
-    """One rule for every paginated observer scan (issue #361 review): page
-    through scroll to exhaustion with the caller's filter. The page size is
-    a throughput knob (`Settings.ingest_scan_page_size`); listings never cap
-    at a fixed count — a truncated scan would miss revisions or markers and
-    mis-target deletes."""
+    """One rule for every paginated observer scan: page through scroll to
+    exhaustion with the caller's filter. The page size is a throughput knob
+    (`Settings.ingest_scan_page_size`); listings never cap at a fixed count —
+    a truncated scan would miss revisions or markers and mis-target deletes."""
     gathered: list[models.Record] = []
     offset: int | str | UUID | None = None
     while True:
@@ -86,12 +85,12 @@ _POLICY_ATTRS = (
 def check_collection_distribution(
     client: QdrantReader, collection: str, settings: Settings
 ) -> None:
-    """Read-only policy examination (issue #360): when the operator selected
+    """Read-only policy examination: when the operator selected
     an explicit distribution policy, an existing collection whose configured
     values differ fails closed — running a mismatched generation silently
     is how three Ready pods end up serving one copy. Never recreates or
-    mutates: the remediation is a snapshot-gated migration (later slice),
-    never automatic recreation. Unset policy and unreadable (None) live
+    mutates: the remediation is a snapshot-gated migration, never
+    automatic recreation. Unset policy and unreadable (None) live
     values are not mismatches — absence of evidence is not evidence."""
     policy = settings.collection_distribution_kwargs()
     if not policy:
@@ -150,7 +149,7 @@ def collection_vector_configs(
     dim: int,
 ) -> tuple[dict[str, models.VectorParams], dict[str, models.SparseVectorParams]]:
     """Named dense + BM25 sparse configs shared by the corpus collection and
-    the ingest completion collection (issue #359): one helper so the two
+    the ingest completion collection: one helper so the two
     collections cannot drift apart."""
     return {"dense": _dense_params(dim)}, {
         "bm25": models.SparseVectorParams(
@@ -188,7 +187,7 @@ def ensure_collection(client: QdrantPoints, settings: Settings) -> None:
                 "Recreate the collection or fix DENSE_DIM."
             )
         # Selected distribution policy holds for pre-existing collections
-        # too: read-only examination, never recreation (issue #360).
+        # too: read-only examination, never recreation.
         check_collection_distribution(client, collection, settings)
         # Indexes-before-load holds for pre-existing collections too: retrieve
         # filters on these payload fields; unindexed filters become scans.
@@ -209,7 +208,7 @@ def ensure_collection(client: QdrantPoints, settings: Settings) -> None:
 def stored_doc_revisions(
     client: QdrantReader, settings: Settings, doc_id: str
 ) -> set[str | None]:
-    """Distinct source revisions stored under a printed doc_id (issue #361):
+    """Distinct source revisions stored under a printed doc_id:
     the `source_rev` payload of every point, with None for legacy points
     that predate the stamp. Paginated to exhaustion (a doc_id can hold
     hundreds of chunks); the empty set means absent. Callers decide
@@ -229,9 +228,8 @@ def stored_doc_revisions(
 
 
 def stored_rules_version(client: QdrantReader, settings: Settings) -> str | None:
-    """Extraction-rules version carried by the collection's points (issue
-    #124). Returns None when the collection is EMPTY (fresh — nothing to
-    compare) and the empty string when points exist but predate versioning
+    """Extraction-rules version carried by the collection's points. Returns
+    None when the collection is EMPTY (fresh — nothing to compare) and the empty string when points exist but predate versioning
     (legacy — a mismatch, never a pass): the two must not blur, or an old
     collection would silently serve mixed-rule payloads."""
     points, _ = client.scroll(
@@ -245,7 +243,7 @@ def stored_rules_version(client: QdrantReader, settings: Settings) -> str | None
 
 
 def delete_by_revision(client: QdrantPoints, settings: Settings, source_rev: str) -> None:
-    """Delete exactly one source revision's points (issue #361): the only
+    """Delete exactly one source revision's points: the only
     destructive point selector for named revisions. Coexisting revisions
     under the same doc_id are untouched."""
     client.delete(
@@ -284,9 +282,8 @@ def resolve_live_collection(client: QdrantReader, settings: Settings) -> tuple[s
     False) when neither alias nor collection exists (first publish), and
     (name, True) when a physical collection carries the alias name with no
     alias defined (the pre-publication layout — unsupported; callers refuse
-    it). A
-    dangling alias (target deleted) resolves as absent so a fresh staging
-    can be published over it.
+    it). A dangling alias (target deleted) resolves as absent so a fresh
+    staging can be published over it.
     """
     alias = settings.qdrant_collection
     target = next(
@@ -303,9 +300,9 @@ def resolve_live_collection(client: QdrantReader, settings: Settings) -> tuple[s
 
 def snapshot_collection(client: QdrantPoints, collection: str) -> str:
     """Server-side snapshot; returns the server-assigned name. Snapshots are
-    the preservation mechanism for superseded generations (issue #359 req 5):
-    retained until an operator deletes them with the guarded snapshot-only
-    disposal (`ingest.generations`, issue #1373), never GC'd by ingest."""
+    the preservation mechanism for superseded generations: retained until
+    an operator deletes them with the guarded snapshot-only disposal
+    (`ingest.generations`), never GC'd by ingest."""
     snap = client.create_snapshot(collection, wait=True)
     if snap is None or not snap.name:
         raise RuntimeError(f"snapshot of {collection!r} returned no name — refusing to proceed.")
@@ -330,7 +327,7 @@ def _records_to_points(
     return points
 
 
-# Request sizing for bulk point copies (issue #1379). Upper bounds on the
+# Request sizing for bulk point copies. Upper bounds on the
 # JSON bytes qdrant-client's REST transport sends for one point: the longest
 # shortest-repr of a finite float64 is 24 characters
 # ("-2.2250738585072014e-308") plus its separator, and a sparse index is a u32
@@ -362,8 +359,8 @@ def _vector_json_bound(vector: Any) -> int:
 
 
 def estimate_point_bytes(point: models.PointStruct) -> int:
-    """Upper bound on one point's JSON size in an upsert request (issue
-    #1379): the named vectors from their dimensions and sparse entry counts
+    """Upper bound on one point's JSON size in an upsert request: the named
+    vectors from their dimensions and sparse entry counts
     (worst-case number formatting, not the observed values), plus the
     payload's UTF-8 bytes from the same pydantic serializer and options the
     REST transport uses (Python's json module formats some floats shorter,
@@ -380,7 +377,7 @@ def byte_bounded_batches(
     points: list[models.PointStruct], budget: int
 ) -> list[list[models.PointStruct]]:
     """Split points, in order, into upsert batches whose estimated request
-    size stays within budget bytes (issue #1379). A point that cannot fit a
+    size stays within budget bytes. A point that cannot fit a
     request on its own raises before any batch is returned: a copy never
     skips a point."""
     batches: list[list[models.PointStruct]] = []
@@ -412,7 +409,7 @@ def _upsert_each(client: QdrantPoints, dst: str, batches: list[list[models.Point
 def clone_collection(
     client: QdrantPoints, settings: Settings, src: str, dst: str
 ) -> None:
-    """Copy src -> dst through the points API, then verify (issue #360).
+    """Copy src -> dst through the points API, then verify.
 
     Every point (id, named vectors, payload) is read with scroll and written
     with upsert, so the copy covers every shard of a distributed collection;
@@ -424,7 +421,7 @@ def clone_collection(
     publish base. src is only read.
 
     Reads page by `ingest_scan_page_size`; each page is written in upsert
-    requests sized by bytes (`ingest_copy_request_bytes`, issue #1379), since
+    requests sized by bytes (`ingest_copy_request_bytes`), since
     a page of 4096-dimension points can exceed the server's request limit."""
     if client.collection_exists(dst):
         raise RuntimeError(f"copy target {dst!r} already exists — refusing to copy into it.")
@@ -450,7 +447,7 @@ def clone_collection(
     # intermediate wait=False pages. Restrict wait=False pipelining to the
     # explicit 1/1/1 policy; every other target (e.g. production 6/3/2) flushes
     # every batch with wait=True while overlapping scroll(src) with one
-    # in-flight synchronous upsert (#1298). An unset or partial policy is not
+    # in-flight synchronous upsert. An unset or partial policy is not
     # 1/1/1: the server default then creates dst, with one shard per peer on a
     # multi-peer cluster, and 1/1/1 is never inferred (deploy.md collection
     # policy).
@@ -515,16 +512,16 @@ def swap_alias_to(
     client: QdrantPoints, settings: Settings, new_physical: str, old_physical: str | None,
     *, build_id: str | None = None,
 ) -> dict[str, str | None]:
-    """Point the `<collection>` alias at a verified generation (issue #359
-    req 4/5). The delete+create pair rides one atomic alias call, so readers
+    """Point the `<collection>` alias at a verified generation. The
+    delete+create pair rides one atomic alias call, so readers
     see the complete old or the complete new generation — a failed swap
     leaves the previous live generation serving. The superseded physical is
     KEPT (plus a safety snapshot): rollback and GC are operator actions.
     Callers refuse a physical collection squatting on the alias name before
     any write, so `old_physical` is always a published alias target or None.
 
-    `old_physical` is also the predecessor the cutover was planned against
-    (issue #1019): after the safety snapshot, immediately before the atomic
+    `old_physical` is also the predecessor the cutover was planned against:
+    after the safety snapshot, immediately before the atomic
     call, the alias is re-read and must still resolve to it, or the swap
     refuses and sends nothing. A publisher overtaken during its catalog/seal
     phase (an unsupported second writer outside the target lock) can then
@@ -597,14 +594,14 @@ def upsert_chunks(
 
     Upserts are idempotent by construction — point ids are UUID5 of the chunk
     key — so a connection-level retry/replay of a batch is safe. There is no
-    application-level retry loop; the client timeout bounds each call
-    (issue #20 PR C). The contextual prefix (issue #78) is stored for
+    application-level retry loop; the client timeout bounds each call. The
+    contextual prefix is stored for
     observability when present; it is never filtered on, so it takes no
     payload index.
 
-    Pair-length contract (issue #359): chunks and vectors must align exactly;
+    Pair-length contract: chunks and vectors must align exactly;
     a mismatch raises instead of silently truncating via zip."""
-    # Deferred (#1318): the payload rule module imports ibm_pdf, hence PyMuPDF,
+    # Deferred import: the payload rule module imports ibm_pdf, hence PyMuPDF,
     # at runtime; only the ingest writer reaches this function.
     from mainframe_rag.ingest.payload import point_payload
 
