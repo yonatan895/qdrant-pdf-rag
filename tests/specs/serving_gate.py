@@ -43,7 +43,9 @@ Steps and the code they stand for (pod `A<k>`)
 Environment: every model 1 step (cutover, data disposal S1..S5, a hand move of
 the serving alias), a storage fault on one read, and the disposal launcher's
 reader stop: the agent is scaled to 0 before a disposal step and back after
-the run (`reader_stop`; without it, the unsupported online disposal).
+the run (`reader_stop`). Without it is the unsupported online disposal, which
+also covers the launcher restoring the agent with a warning while the Job's
+pod was not seen to stop (docs/ingest.md "Data disposal").
 
 Accepted-state lists, in this model's verdicts (`servable` is compatible or
 record_only_drift; `refused` is unknown or legacy):
@@ -491,12 +493,14 @@ BROKEN = {
     "readiness_ignores_outcome": Broken(
         "control-faults", "ReadyOnlyIfServableOrEmpty",
         "escaped to main: /healthz answered HTTP 200 whatever the representation outcome (the outcome was "
-        "a JSON label), so a pod whose requests were all refused stayed ready",
+        "a JSON label), so a pod stayed ready whatever it would serve. Composed here with today's request "
+        "gate, which refuses that outcome, so the flag shows a ready pod refusing every request",
         "/healthz returns 503 for every outcome outside compatible, record_only_drift and empty"),
     "request_reads_alias": Broken(
         "cutover", "AnswerFromValidatedBuild",
-        "escaped to main: validation read the alias-derived name and retrieval went through the alias, "
-        "so a request could read a generation whose contract was never checked",
+        "escaped to main: the contract check read the alias-derived name and retrieval went through the "
+        "alias, so a request could read a generation whose contract was never checked. Composed here with "
+        "today's gate: the request validates a build, then reads whatever the alias names when it answers",
         "the gate resolves the alias to its physical and every retrieval path binds to that physical"),
     "fresh_failure_recorded": Broken(
         "cutover", "FreshValidationNeverRefusesRequests",
