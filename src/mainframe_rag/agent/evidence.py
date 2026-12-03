@@ -700,7 +700,8 @@ class EvidenceService:
     async def _refuse_tombstoned(self, control: str, build_id: str, logical: str) -> None:
         """Refuse a tombstoned build (`build.READERS_REFUSE_TOMBSTONED_BUILDS`) as unavailable.
 
-        An invalid point at the tombstone id is storage damage and refuses too."""
+        An invalid point at the tombstone id is storage damage and refuses too. Disposal writes
+        the tombstone before deleting anything and never removes it (docs/ingest.md#data-disposal)."""
         if not await self._client.collection_exists(control):
             # The alias just resolved here: absent means missing controls, not "no tombstone".
             raise EvidenceFailure("corrupt", "control_missing")

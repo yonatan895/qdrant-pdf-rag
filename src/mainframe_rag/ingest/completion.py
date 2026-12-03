@@ -1,7 +1,8 @@
 """Document-generation completion markers, stored in `<collection>__completions`.
 
-Chunk UUID5s permit replay, not completeness: a marker is written only after every batch
-is acknowledged and the stored points verify; a missing or mismatched marker re-ingests.
+Chunk UUID5s permit replay, not completeness: a marker is written only after the stored points
+verify (every batch acknowledged, or cloned points for a carried marker); without a valid
+marker a document re-ingests, or is carried under the carry rule.
 Contract: docs/ingest.md, "Completeness, publication and writer coordination"."""
 
 from __future__ import annotations
