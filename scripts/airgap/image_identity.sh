@@ -1,17 +1,13 @@
 #!/bin/sh
-# Image identity helpers (issue #272). Sourced by pack/load/deploy/ingest after
-# common.sh; never executed directly.
+# Image identity helpers, sourced after common.sh by pack/load/deploy/ingest.
 #
-# Contract: the signed MANIFEST carries each packed image's CONFIG digest
-# (<role>_config_digest). The config digest pins the rootfs diffIDs and stays
-# the identity even when a registry re-serializes the manifest, so the registry
-# manifest digest is never compared blindly (docs/deploy.md, "Image identity
-# across archive and registry formats"). Before any cluster change,
-# deploy/ingest read the registry tag back, require the packed config digest and
-# a single-image manifest, and render the first-party images as
-# repository@<registry manifest digest>. The vendored Qdrant chart cannot take
-# a digest (it appends -unprivileged to the tag and semver-compares it), so its
-# digest is compared with the running pods after rollout instead.
+# Identity is the CONFIG digest the signed MANIFEST records per role
+# (<role>_config_digest); a registry may re-serialize the manifest, so its
+# digest is never compared blindly (docs/deploy.md, "Image identity across
+# archive and registry formats"). First-party images render as
+# repository@<registry manifest digest> after the read-back. The vendored
+# Qdrant chart cannot take a digest (it appends -unprivileged to the tag and
+# semver-compares it), so Qdrant is checked on the running pods after rollout.
 
 # `skopeo inspect` takes fewer options than `skopeo copy`. Reuse only the
 # registry-access options from SKOPEO_ARGS (authfile, creds, cert-dir,
@@ -43,7 +39,7 @@ inspect_args() {
 # $1 = oci-archive member path, $2 = file that receives its verified manifest
 # bytes. Prints the archive (platform) manifest digest. Reads the layout itself
 # (index.json -> manifest -> config + every layer blob, sizes and sha256) so no
-# `skopeo inspect` has to unpack the archive into a temporary directory (#1066).
+# `skopeo inspect` has to unpack the archive into a temporary directory.
 archive_manifest() {
     _am_rc=0
     _am_digest=$(python3 -I scripts/airgap/image_manifest.py archive "$1" "$2") || _am_rc=$?
@@ -128,8 +124,7 @@ verify_running_images() {
     image_identity_enforced || return 0
     _vp_pairs=""
     for _vp_role in "$@"; do
-        # The feedback workload (#804), the Splunk gateway (#1077) and the
-        # z/OS bridge (#1294) run the agent image: each carries the agent's
+        # These workloads run the agent image: each carries the agent's
         # verified digest, bound to its own workload.
         _vp_src=$_vp_role
         case "$_vp_role" in feedback|splunk_gateway|zos_bridge) _vp_src=agent ;; esac

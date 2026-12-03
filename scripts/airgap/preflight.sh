@@ -1,18 +1,15 @@
 #!/bin/sh
-# Issue #1301: the read-only release preflight of airgap:deploy, shared with
-# airgap:validate. Sourced after common.sh by deploy.sh and validate.sh only:
-# it stays out of the signing closure that pack.sh, load.sh and bootstrap.sh
-# reach through common.sh (tests/test_gap_codeowners.py).
-
-# --- The functions ---------------------------------------------------------
-# airgap:deploy runs these functions before its first cluster change, and
-# airgap:validate runs the same ones, so validate refuses what deploy's
-# preflight refuses, with the same message. They read the workspace and the
-# cluster and write files only under the work directory they are given:
-# deploy passes dist (its release evidence and later inputs), validate a
-# temporary directory it removes on exit. tests/test_airgap_validate_sh.py
-# derives deploy's preflight from deploy.sh and fails on a check validate
-# does not reach.
+# The read-only release preflight of airgap:deploy, shared with
+# airgap:validate so validate refuses what deploy's preflight refuses, with the
+# same message. Sourced after common.sh by deploy.sh and validate.sh only: it
+# stays out of the signing closure that pack.sh, load.sh and bootstrap.sh reach
+# through common.sh (tests/test_gap_codeowners.py).
+#
+# The functions read the workspace and the cluster and write files only under
+# the work directory they are given: deploy passes dist (its release evidence
+# and later inputs), validate a temporary directory it removes on exit.
+# tests/test_airgap_validate_sh.py fails on a check of deploy's preflight that
+# validate does not reach.
 
 require_qdrant_values_file() {
     [ -f charts/qdrant-openshift.values.yaml ] && [ -r charts/qdrant-openshift.values.yaml ] ||
@@ -27,8 +24,7 @@ require_image_sha() {
     esac
 }
 
-# Exactly one vendored Qdrant chart (issue #272): never pick one of several.
-# Sets CHART.
+# Exactly one vendored Qdrant chart: never pick one of several. Sets CHART.
 select_qdrant_chart() {
     CHART=""
     _chart_count=0
@@ -57,9 +53,8 @@ select_qdrant_chart() {
 # QDRANT_STORAGE_SIZE and QDRANT_EXTRA_VALUES.
 resolve_qdrant_release_inputs() {
     SNAPSHOT_STORAGE_CLASS=${SNAPSHOT_STORAGE_CLASS:-$STORAGE_CLASS}
-    # Chart appends "-unprivileged" to the tag when useUnprivilegedImage=true;
-    # values.yaml pins v1.19.2 — set it explicitly so it always matches load.sh.
-    # Strip a "-unprivileged" suffix from the pin: the chart re-adds it itself.
+    # The chart appends "-unprivileged" to the tag (useUnprivilegedImage=true),
+    # so strip it from the pin; set explicitly so it always matches load.sh.
     QDRANT_TAG=${QDRANT_TAG:-$(echo "${QDRANT_IMAGE:-docker.io/qdrant/qdrant:v1.19.2-unprivileged}" | sed "s/.*://; s/-unprivileged\$//")}
     validate_helm_inputs
     # CI-rehearsal knobs (never set in the air gap): shrink PVCs / resources for
@@ -74,12 +69,9 @@ resolve_qdrant_release_inputs() {
 # WebUI), saved as $1/namespace-service-ca.crt for the render.
 preflight_cluster_inputs() {
     check_gateway_ca
-    # Splunk gateway Secrets (#1077): key presence and the bearer secret's shape,
-    # read-only and before the render (a missing key would otherwise surface as
-    # CreateContainerConfigError after the release).
+    # Before the render: a missing key would otherwise surface as
+    # CreateContainerConfigError after the release.
     require_splunk_gateway_secrets
-    # z/OS bridge Secret (#1294): key presence and the bearer's shape, read-only
-    # and before the render.
     require_zos_read_secrets
     mkdir -p "$1"
     if [ "$AGENT_ROUTE" = "true" ] && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
@@ -108,7 +100,7 @@ preflight_render() {
     check_agent_qdrant_key "$1/agent-rendered.yaml" agent
 }
 
-# Operator-created OpenObserve credentials (ADR-0006, #956), checked before any
+# Operator-created OpenObserve credentials (ADR-0006), checked before any
 # mutation. Only presence of keys is read; values are never printed.
 require_openobserve_credentials() {
     [ "$OTEL_BUNDLED" = "1" ] && [ "${AIRGAP_DRYRUN:-0}" != "1" ] || return 0
@@ -138,8 +130,8 @@ require_openobserve_credentials() {
     unset _oo_pw _oo_len _oo_key _oo_present
 }
 
-# Issue #1070 R2 (read-only, before any change): a StatefulSet's volume claim
-# templates are immutable, so the sizes this run would render must equal the
+# Read-only, before any change: a StatefulSet's volume claim templates are
+# immutable, so the sizes this run would render must equal the
 # existing StatefulSet's. Writes $1/qdrant-size-probe.yaml and
 # $1/qdrant-live-statefulset.json.
 check_qdrant_volume_sizes() {
@@ -185,12 +177,9 @@ preflight_cluster_state() {
     require_gateway_secret_keys llm-api-key embed-api-key rerank-api-key
     require_openobserve_credentials
     require_secret_keys "${PULL_SECRET:-}" .dockerconfigjson
-    # Operator-created, never rendered: the bearer token both the service and the
-    # agent read. Checked before any mutation (a missing key would otherwise show
-    # as CreateContainerConfigError after the release).
+    # Operator-created Secrets, key presence only (values never read), before
+    # any mutation.
     [ "$FEEDBACK_ENABLED" != "true" ] || require_secret_keys "$FEEDBACK_SECRET" service-token
-    # Open WebUI (#1074): the session-signing key and the OIDC client secret are
-    # operator-created; presence only, values never read here.
     [ "$OPENWEBUI_ENABLED" != "true" ] || require_secret_keys "$OPENWEBUI_SECRET" webui-secret-key oidc-client-secret
     # Only first-party objects listed by this render may be adopted. Never take
     # resources belonging to a different release/controller. All deployments
@@ -204,8 +193,8 @@ preflight_cluster_state() {
         # inventory selected for removal. Failed discovery/reads stop deployment.
         _app_apis=$($KC api-resources -o name) || die "cannot discover optional application APIs"
         set --
-        # Jaeger is retired (ADR-0006, #956): a leftover from an earlier release is
-        # removed through the validated cleanup inventory (PVCs are never members).
+        # Jaeger is retired (ADR-0006): a leftover is removed through the
+        # validated cleanup inventory (PVCs are never members).
         set -- "$@" deployment.apps/jaeger service/jaeger configmap/jaeger-config
         if [ "$AGENT_ROUTE" != "true" ]; then
             set -- "$@" serviceaccount/rag-agent
@@ -218,7 +207,7 @@ preflight_cluster_state() {
         else
             printf '%s\n' '{"apiVersion":"v1","kind":"List","items":[]}' > "$_pf_dir/app-disabled-existing.json"
         fi
-        # Issue #680: OpenShift's namespace admin role has no monitoring.coreos.com
+        # OpenShift's namespace admin role has no monitoring.coreos.com
         # rights, so read the ServiceMonitor alone. A Forbidden read is a notice:
         # the object is metrics-only (never an exposure path, unlike the Route) and
         # this identity could not remove one anyway. Any other failure still stops.
@@ -252,11 +241,9 @@ PY
         python3 scripts/airgap/check_app_ownership.py "$NAMESPACE" --disabled \
             < "$_pf_dir/app-disabled-existing.json" > "$_pf_dir/app-disabled-cleanup.json"
 
-        # Issue #373: no Route other than the OAuth-protected rag-agent Route may
-        # reach the unauthenticated agent HTTP port or Qdrant, whatever the
-        # AGENT_ROUTE selection. Refused here, before any mutation.
-        # #1074: rag-openwebui is protected the same way; only its own Route may
-        # back it, and with the front end on an incompatible owned Route is retired.
+        # No Route other than the OAuth-protected rag-agent Route may reach the
+        # unauthenticated agent HTTP port or Qdrant, whatever AGENT_ROUTE says;
+        # rag-openwebui likewise only through its own Route. Before any mutation.
         if [ "$AGENT_ROUTE" = "true" ]; then
             check_route_exposure enabled "$ROUTE_DESTINATION_CA_FILE" "${ROUTE_DESTINATION_CA_FILE:-}"
         else
@@ -270,14 +257,11 @@ PY
         [ -f "$QDRANT_EXTRA_VALUES" ] || die "QDRANT_EXTRA_VALUES file not found: $QDRANT_EXTRA_VALUES"
     fi
 
-    # Issue #1070 (R1): the stored Qdrant layout must be one this release can
-    # serve, read before the first cluster change (namespace, Route deletes,
-    # both helm upgrades). A d53595e plain collection refuses here with the
-    # maintenance-window steps instead of failing at the agent rollout after
-    # Qdrant and the application were already upgraded.
+    # Before the first cluster change: an unservable stored layout refuses here
+    # with the maintenance-window steps instead of failing at the agent rollout
+    # after Qdrant and the application were already upgraded.
     check_stored_layout
 
-    # Kept separate from the layout preflight above.
     check_qdrant_volume_sizes "$_pf_dir"
     unset _pf_dir
 }

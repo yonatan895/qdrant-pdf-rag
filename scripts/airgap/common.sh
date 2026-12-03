@@ -1,32 +1,30 @@
 #!/bin/sh
-# Shared plumbing for scripts/airgap/*.sh (issue #15).
-# POSIX sh, set -eu. Sources airgap.env when present, resolves defaults,
-# and fail-closes on the product's hard rules. No Python packaging, no npx.
+# Shared plumbing sourced by scripts/airgap/*.sh: POSIX sh, set -eu. Loads
+# the operator env file, resolves defaults and fails closed on the product's
+# hard rules.
 
 set -eu
 
 REPO_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 cd "$REPO_ROOT"
 
-# Explicit environment wins over the env file. Snapshot every documented
-# operator key that is already (non-empty) set, source the file, then restore
-# the snapshot over whatever the file assigned — so `VAR=x sh scripts/tools/run-task.sh airgap:load`
-# beats a stale key in airgap.env instead of being silently overridden by it.
-# Empty stays unset, matching the ${VAR:-default} idiom used everywhere below.
+# Explicit environment wins over the env file: snapshot every operator key
+# already set (non-empty), source the file, then restore the snapshot, so
+# `VAR=x sh scripts/tools/run-task.sh airgap:load` beats a stale airgap.env
+# key. Empty counts as unset, matching ${VAR:-default}.
 OPERATOR_ENV_KEYS="AGENT_CPU_LIMIT AGENT_CPU_REQUEST AGENT_MEMORY_LIMIT AGENT_MEMORY_REQUEST AGENT_NETWORK_POLICY AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES AGENT_ROUTE AIRGAP_APP_REGISTRY AIRGAP_BUNDLE_DIR AIRGAP_DRYRUN AIRGAP_ENV AIRGAP_TASK_ARCHIVE AIRGAP_WORKSPACE ANSWER_CODING_MODE_ENABLED ANSWER_EXPAND_ENABLED ANSWER_HIT_LIMIT ANSWER_SELECT_ENABLED ANSWER_SPL_MODE_ENABLED CHAT_CONDENSE_ENABLED CHAT_FOLLOWUP_ANCHOR_ENABLED CHAT_IMAGES_ENABLED CHAT_IMAGE_MAX_BYTES CHAT_IMAGE_MAX_COUNT CHAT_IMAGE_MAX_PIXELS CHAT_MAX_PRIOR_TURN_CHARS CHAT_MAX_TURNS CONTEXTUAL_EMBED_ENABLED CONTEXT_LLM_BASE_URL CONTEXT_LLM_MODEL CORPUS_PVC DENSE_DIM EMBED_BASE_URL EMBED_MAX_INPUT_CHARS EMBED_MODE EMBED_MODEL EMBED_MODEL_REVISION EMBED_REQUEST_MAX_CHARS EMBED_REQUEST_MAX_INPUTS EMBED_TIMEOUT_S FEEDBACK_ENABLED FEEDBACK_RETENTION_DAYS FEEDBACK_SECRET FEEDBACK_STORAGE_SIZE GATEWAY_API_KEY_SECRET GATEWAY_API_KEY_SECRET_KEY GATEWAY_BASE_URL GATEWAY_CA_CONFIGMAP GATEWAY_PROBE_MAX_TOKENS GHCR_OWNER IMAGE_SHA INGEST_ALIAS_PUBLISH INGEST_AUTHORIZE_FROM_CATALOG INGEST_CPU_LIMIT INGEST_CPU_REQUEST INGEST_EXTRA_PATCH INGEST_MEMORY_LIMIT INGEST_MEMORY_REQUEST INGEST_REINGEST INGEST_RETIRE_DOCS INGEST_TIMEOUT INGEST_WORKERS INGEST_WORK_SIZE INSECURE_REGISTRY INTERNAL_REGISTRY KC LLM_BASE_URL LLM_EFFORT_TRANSPORT LLM_EXTRA_BODY LLM_IMAGE_TOKEN_RESERVE LLM_MAX_MODEL_LEN LLM_MODEL_REASONING LLM_REASONING_EFFORTS LLM_REASONING_EFFORT_COMPLEX LLM_REASONING_EFFORT_SIMPLE LLM_RESERVED_OUTPUT_TOKENS LLM_STREAM LLM_THINKING_RESERVE_TOKENS_COMPLEX LLM_THINKING_RESERVE_TOKENS_SIMPLE LLM_TOKEN_COUNT_SOURCE METRICS_ENABLED NAMESPACE OPENOBSERVE_RUN_AS_ID OPENWEBUI_ENABLED OPENWEBUI_HOST OPENWEBUI_IDP_CA_FILE OPENWEBUI_IDP_EGRESS_CIDRS OPENWEBUI_IDP_EGRESS_PORT OPENWEBUI_OIDC_ADMIN_ROLES OPENWEBUI_OIDC_ALLOWED_ROLES OPENWEBUI_OIDC_CLIENT_ID OPENWEBUI_OIDC_EMAIL_CLAIM OPENWEBUI_OIDC_GROUP_CLAIM OPENWEBUI_OIDC_PROVIDER_URL OPENWEBUI_OIDC_ROLES_CLAIM OPENWEBUI_OIDC_SCOPES OPENWEBUI_OIDC_USERNAME_CLAIM OPENWEBUI_RATINGS_ENABLED OPENWEBUI_RETENTION_DAYS OPENWEBUI_SECRET OPENWEBUI_STORAGE_SIZE OTEL_DEPLOYMENT_ENVIRONMENT OTEL_EXPORTER_OTLP_ENDPOINT OTEL_SERVICE_NAME PULL_SECRET QDRANT_CPU_LIMIT QDRANT_CPU_REQUEST QDRANT_DATA_SIZE QDRANT_EXTRA_VALUES QDRANT_IMAGE QDRANT_INGEST_TIMEOUT_S QDRANT_MEMORY_LIMIT QDRANT_MEMORY_REQUEST QDRANT_PEER_URLS QDRANT_RELEASE QDRANT_REPLICATION_FACTOR QDRANT_SHARD_NUMBER QDRANT_SNAPSHOT_SIZE QDRANT_STORAGE_SIZE QDRANT_TAG QDRANT_WRITE_CONSISTENCY_FACTOR QUERY REQUEST_BODY_BUDGET_BYTES REQUEST_DEADLINE_S REQUEST_MAX_BODY_BYTES REQUEST_MAX_CONCURRENT REQUEST_QUEUE_MAX REQUEST_QUEUE_WAIT_S RERANK_BASE_URL RERANK_ENABLED RERANK_ENDPOINT_ORDER RERANK_MODEL RETRIEVE_MAX_CHUNKS_PER_DOC SERVICEMONITOR_ENABLED SKOPEO_ARGS SNAPSHOT_STORAGE_CLASS SNEAKERNET_GAP_TRUSTED_PUB SNEAKERNET_KEY_TRUSTED SNEAKERNET_SIGNING_KEY SNEAKERNET_TRUSTED_PUB SPLUNK_EGRESS_CIDRS SPLUNK_EGRESS_PORT SPLUNK_GATEWAY_AUTH_MODE SPLUNK_GATEWAY_CA_FILE SPLUNK_GATEWAY_CONFIG_FILE SPLUNK_GATEWAY_CPU_LIMIT SPLUNK_GATEWAY_CPU_REQUEST SPLUNK_GATEWAY_ENABLED SPLUNK_GATEWAY_IDP_EGRESS_CIDRS SPLUNK_GATEWAY_IDP_EGRESS_PORT SPLUNK_GATEWAY_MEMORY_LIMIT SPLUNK_GATEWAY_MEMORY_REQUEST SPLUNK_GATEWAY_SECRET STORAGE_CLASS TEAM_MODEL_EGRESS_CIDRS TEAM_MODEL_EGRESS_PORT TEAM_TOOLS_GROUP_ID TRACE_QUERY_PASSWORD TRACE_QUERY_URL TRACE_QUERY_USER TRACE_TIMEOUT UI_ENABLED ZOS_BRIDGE_CPU_LIMIT ZOS_BRIDGE_CPU_REQUEST ZOS_BRIDGE_MEMORY_LIMIT ZOS_BRIDGE_MEMORY_REQUEST ZOS_BRIDGE_TOKEN_SECRET ZOS_FTP_CA_FILE ZOS_FTP_ENCODING ZOS_FTP_HOST ZOS_FTP_HOST_IP ZOS_FTP_PASSIVE_PORTS ZOS_FTP_PLAIN_ACCEPTED ZOS_FTP_PORT ZOS_FTP_TRANSPORT_MODE ZOS_READ_APPROVED_ROLES ZOS_READ_AUDIT_SECRET ZOS_READ_AUDIT_SECRET_KEY ZOS_READ_DATASET_ALLOWLIST ZOS_READ_DRY_RUN ZOS_READ_ENABLED ZOS_READ_ENABLED_TOOLS ZOS_READ_JES_JOBNAME_PREFIXES ZOS_READ_JES_OWNER_PREFIXES ZOS_READ_PIPE_SECRET ZOS_READ_SECRET"
 _OPERATOR_ENV_KEYS="$OPERATOR_ENV_KEYS"
 _RETIRED_ENV_KEYS="JAEGER_ENABLED JAEGER_QUERY_URL OPENSHIFT_NAMESPACE REGISTRY_INTERNAL VLLM_BASE_URL"
-# CI_REHEARSAL (#1014) is honored from the process environment only: the
-# operator file travels to the air gap and must never opt itself in.
-# readonly BEFORE sourcing: an operator-file assignment to it aborts the shell
-# instead of forging the opt-in (the capture cannot be overwritten or unset).
+# CI_REHEARSAL is honored from the process environment only: the operator
+# file travels to the air gap and must never opt itself in. readonly before
+# sourcing, so an operator-file assignment aborts the shell instead of forging
+# the opt-in.
 readonly _CI_REHEARSAL_PROCESS_ENV="${CI_REHEARSAL:-}"
-# AIRGAP_UNVERIFIED_CHECKOUT (#1118 F1, check_checkout_sha) is the same kind of
-# connected-only opt-out: process environment only, never the operator file.
+# The same for the connected-only opt-out (check_checkout_sha).
 readonly _AIRGAP_UNVERIFIED_CHECKOUT_PROCESS_ENV="${AIRGAP_UNVERIFIED_CHECKOUT:-}"
-# The gap release stage (#1338, check_gap_release_stage) is declared the same
-# way: process environment only, so an operator file a rehearsal workspace was
-# written from can never declare a promotion or name the installed workspace.
+# And for the gap release stage declarations (check_gap_release_stage), so an
+# operator file copied from a rehearsal workspace can never declare a
+# promotion or name the installed workspace.
 readonly _GAP_PROMOTE_IDENTITY_PROCESS_ENV="${GAP_PROMOTE_IDENTITY:-}"
 readonly _GAP_REHEARSAL_INSTALLED_WORKSPACE_PROCESS_ENV="${GAP_REHEARSAL_INSTALLED_WORKSPACE:-}"
 readonly _GAP_REHEARSAL_KUBE_CONTEXT_PROCESS_ENV="${GAP_REHEARSAL_KUBE_CONTEXT:-}"
@@ -40,12 +38,10 @@ for _k in $OPERATOR_ENV_KEYS; do
 done
 unset _k _is_set
 
-# Production collection distribution preset (issue #360): the checked-in
-# target topology (6 shards / RF 3 / W 2; scripts/airgap/collection-policy.env).
-# Lowest precedence by construction — it loads before the operator env file,
-# while explicit caller values were snapshotted above and are restored after.
-# A tree without the fragment (hermetic fixtures, one-node lanes) must select
-# its own complete policy explicitly.
+# Production collection distribution preset. Lowest precedence: it loads
+# before the operator env file, and explicit caller values are restored after.
+# A tree without it (hermetic fixtures, one-node lanes) must select a complete
+# policy explicitly.
 if [ -f scripts/airgap/collection-policy.env ]; then
     # shellcheck disable=SC1091
     . scripts/airgap/collection-policy.env
@@ -56,10 +52,10 @@ die() {
     exit 1
 }
 
-# Issue #1016: the operator file is sourced, so `export`/`readonly`/`declare`
-# lines run too. Scan its text before sourcing (any assignment prefix, even
-# chained after `;`/`&&`) and compare the key values after sourcing (any
-# syntax, including eval). Fixed message; the value is never printed.
+# The operator file is sourced, so `export`/`readonly`/`declare` lines run
+# too: its text is scanned before sourcing (any assignment prefix, even after
+# `;`/`&&`) and the key values are compared after (any syntax, incl. eval).
+# Fixed message; the value is never printed.
 _GATEWAY_KEY_VARS="LLM_API_KEY EMBED_API_KEY RERANK_API_KEY CONTEXT_LLM_API_KEY"
 _plaintext_key_die() {
     die "plaintext gateway virtual key in $1 — keys live only in the cluster Secret named by GATEWAY_API_KEY_SECRET (see airgap.env.example); delete the plaintext assignment"
@@ -79,12 +75,10 @@ _scan_env_file_keys() {
 for _k in $_GATEWAY_KEY_VARS; do
     eval "_pre_set_${_k}=\${$_k+set}; _pre_val_${_k}=\${$_k:-}"
 done
-# Issue #1070: Open WebUI role lists may hold domain-qualified group names
-# (DOMAIN\group). Sourcing the file removes a backslash outside single quotes
-# (DOMAIN\group becomes DOMAINgroup, which matches nobody), and the result
-# cannot be told apart from a bare name afterwards, so the text is checked
-# before sourcing. A role line with a backslash must be one single-quoted
-# value. Fixed message; the value is never printed.
+# Open WebUI role lists may hold DOMAIN\group names. Sourcing drops a
+# backslash outside single quotes (DOMAINgroup matches nobody) and the result
+# looks like a bare name, so the text is checked before sourcing: a role line
+# with a backslash must be one single-quoted value. The value is never printed.
 _scan_env_file_roles() {
     [ -s "$1" ] || return 0
     _rk='OPENWEBUI_OIDC_(ALLOWED|ADMIN)_ROLES'
@@ -107,12 +101,10 @@ _check_sourced_keys() {
 
 _AIRGAP_ENV_FILE=""
 if [ -n "${AIRGAP_ENV:-}" ]; then
-    # Issue #478: an explicitly selected file must load or fail closed
-    # before any mutation. A missing/unreadable selection must never
-    # silently become an environment/default-only run. Relative paths
-    # resolve from the repository root (common.sh cds there above); the
-    # diagnostic names the path only, never file contents. Unset stays
-    # optional: default ./airgap.env when present, else environment-only.
+    # An explicitly selected file must load or fail closed before any
+    # mutation, never silently become an environment-only run. Relative paths
+    # resolve from the repository root. Unset: ./airgap.env when present, else
+    # environment-only.
     if [ -f "$AIRGAP_ENV" ] && [ -r "$AIRGAP_ENV" ]; then
         _AIRGAP_ENV_FILE="$AIRGAP_ENV"
         _scan_env_file_keys "$AIRGAP_ENV"
@@ -140,12 +132,11 @@ done
 unset _k _cli_saved_keys OPERATOR_ENV_KEYS
 CI_REHEARSAL=$_CI_REHEARSAL_PROCESS_ENV
 AIRGAP_UNVERIFIED_CHECKOUT=$_AIRGAP_UNVERIFIED_CHECKOUT_PROCESS_ENV
-# The gap release stage declarations (#1338) get their process-environment
-# values back too, and only those stay exported: pipeline.sh sources this file
-# and then starts each stage as a child, so an `export GAP_...=` line in
-# airgap.env would otherwise reach every stage's process environment and
-# declare the stage (#1340 review B1). An airgap.env value is ignored; an
-# operator-file readonly on one of them is refused (it cannot be ignored).
+# Only the process-environment values of the gap stage declarations survive,
+# and only they stay exported: pipeline.sh sources this file and starts each
+# stage as a child, so an `export GAP_...=` line in airgap.env would otherwise
+# declare the stage. A readonly one in the operator file is refused (it cannot
+# be ignored).
 for _k in GAP_PROMOTE_IDENTITY GAP_REHEARSAL_INSTALLED_WORKSPACE GAP_REHEARSAL_KUBE_CONTEXT; do
     ( unset "$_k" ) 2>/dev/null ||
         die "$_k is read-only after loading the operator env file — the gap release stage is declared in the process environment only; delete that line from airgap.env"
@@ -159,12 +150,12 @@ done
 unset _k _v
 # Set only by check_manifest_chain, from the origin it authenticated.
 unset VERIFIED_RELEASE_ORIGIN
-# Set only by check_gap_release_stage for a declared promotion (#1344).
+# Set only by check_gap_release_stage for a declared promotion.
 unset _GAP_PROMOTION_DECLARED _GAP_PROMOTION_TEXT
 
-# Export every non-empty key in _OPERATOR_ENV_KEYS (and any non-empty retired
-# key so child validators refuse it) without hand-maintained export lists
-# (#1284). CI_REHEARSAL and AIRGAP_UNVERIFIED_CHECKOUT stay process-env-only.
+# Export every non-empty operator key (and any retired key, so child
+# validators refuse it). CI_REHEARSAL and AIRGAP_UNVERIFIED_CHECKOUT stay
+# process-env-only.
 export_operator_env() {
     for _eoe_k in $_OPERATOR_ENV_KEYS $_RETIRED_ENV_KEYS; do
         eval "_eoe_v=\${$_eoe_k:-}"
@@ -175,10 +166,9 @@ export_operator_env() {
     unset _eoe_k _eoe_v
 }
 
-# Issue #1015: AIRGAP_DRYRUN is a safety interlock, so it is normalized once,
-# here, and every stage compares the normalized "1"/"0". Documented spellings
-# only (true/yes/1 = preview, false/no/0/unset = live); anything else, such as
-# " 1", "1\n" or "on", is refused before any stage rather than run live.
+# AIRGAP_DRYRUN is a safety interlock: normalized once, here, to "1"/"0" for
+# every stage. Only the documented spellings are accepted; anything else
+# (" 1", "1\n", "on") is refused rather than run live.
 case "${AIRGAP_DRYRUN:-}" in
     "") AIRGAP_DRYRUN=0 ;;
     1|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]) AIRGAP_DRYRUN=1 ;;
@@ -187,23 +177,21 @@ case "${AIRGAP_DRYRUN:-}" in
 esac
 export AIRGAP_DRYRUN
 
-# Issue #1014: CI-rehearsal overrides change a manifest after (or outside) the
-# release checks, so the release path refuses them unless the caller's process
-# environment opts in with CI_REHEARSAL=1 (disposable lab only, never the air
-# gap). $1 = the override's variable name; the optional $2 names the airgap.env
-# keys that replace it (#1070).
+# CI-rehearsal overrides change a manifest outside the release checks, so the
+# release path refuses them unless the process environment sets CI_REHEARSAL=1
+# (disposable lab only). $1 = the override's variable; optional $2 = the
+# airgap.env keys a site sets instead.
 require_ci_rehearsal() {
     [ "${CI_REHEARSAL:-}" = "1" ] ||
         die "$1 is a CI-rehearsal override and is refused on the release path (set CI_REHEARSAL=1 in the process environment only in a disposable lab, never in the air gap)${2:+; a site sets $2 in airgap.env instead}"
 }
 
-# Site sizing keys (#1070 R2) that replace the CI-only overlays.
+# Site sizing keys that replace the CI-only overlays.
 QDRANT_SIZING_KEYS="QDRANT_DATA_SIZE QDRANT_SNAPSHOT_SIZE QDRANT_CPU_REQUEST QDRANT_MEMORY_REQUEST QDRANT_CPU_LIMIT QDRANT_MEMORY_LIMIT"
 INGEST_SIZING_KEYS="INGEST_CPU_REQUEST INGEST_MEMORY_REQUEST INGEST_CPU_LIMIT INGEST_MEMORY_LIMIT"
 
 require_env() {
-    # Collect every missing key before failing, so one run tells the
-    # operator everything to fill in — not one variable per attempt.
+    # Report every missing key in one run, not one per attempt.
     _missing=""
     for key in "$@"; do
         eval "val=\${$key:-}"
@@ -212,9 +200,8 @@ require_env() {
     [ -z "$_missing" ] || die "required variables unset: $_missing (copy airgap.env.example to airgap.env and edit it)"
 }
 
-# Issue #391 F1: vllm embedding mode refuses a blank attestation at ingest
-# preflight and agent startup, so whitespace-only values fail here (before
-# any cluster mutation) with the same rule for validate/deploy/ingest.
+# vllm embedding mode refuses a blank attestation at ingest preflight and
+# agent startup; whitespace-only fails here first, before any mutation.
 require_embed_revision() {
     case "${EMBED_MODEL_REVISION:-}" in
         *[![:space:]]*) ;;
@@ -222,11 +209,10 @@ require_embed_revision() {
     esac
 }
 
-# Collection distribution policy (issue #360): one complete tuple or a
-# fail-closed refusal. Positive integers only; a write-consistency factor
-# above the replication factor can never be satisfied. $1 = "required"
-# (the air-gap mutation path demands a complete policy) or "optional"
-# (read-only callers may run without a selected policy).
+# Collection distribution policy: one complete tuple of positive integers or
+# a refusal; a write-consistency factor above the replication factor could
+# never be satisfied. $1 = required (air-gap mutation path) or optional
+# (read-only callers may run without a policy).
 validate_collection_policy() {
     _mode=${1:-required}
     _missing=""
@@ -256,11 +242,10 @@ validate_collection_policy() {
     unset _key _val _missing
 }
 
-# Strict boolean parser for operator flags (issue #391 maintenance modes):
-# unset/empty keeps the default, explicit true/1/yes and false/0/no are
-# accepted, anything else fails closed before a manifest is rendered.
-# Prints true|false; called in a substitution, so a die() aborts the caller
-# under set -e. $1 = variable name, $2 = default (true|false).
+# Strict boolean for operator flags: unset/empty = $2 (the default),
+# true/1/yes or false/0/no, anything else fails before a manifest is rendered.
+# Prints true|false; called in a substitution, so a die aborts the caller
+# under set -e. $1 = variable name.
 bool_flag() {
     eval "_raw=\${$1:-}"
     case "$_raw" in
@@ -273,9 +258,9 @@ bool_flag() {
     printf '%s' "$_val"
 }
 
-# Issue #1070: keys an earlier release honoured and this one ignores refuse
-# with a fixed migration message (table: model_config.RETIRED_KEYS). Values
-# are never printed; the check runs before any cluster, registry or file change.
+# Keys an earlier release honoured and this one ignores refuse with a fixed
+# migration message (model_config.RETIRED_KEYS), before any cluster, registry
+# or file change. Values are never printed.
 refuse_retired_keys() {
     command -v python3 >/dev/null 2>&1 || die "python3 is required for the retired-key check"
     export REGISTRY_INTERNAL OPENSHIFT_NAMESPACE VLLM_BASE_URL JAEGER_ENABLED JAEGER_QUERY_URL OTEL_EXPORTER_OTLP_ENDPOINT
@@ -289,13 +274,11 @@ enforce_product_rules() {
     refuse_plaintext_gateway_keys
 }
 
-# Gateway virtual keys must arrive via an operator-created Secret
-# (GATEWAY_API_KEY_SECRET + secretKeyRef), never as plaintext in the env
-# file: the file travels on sneakernet media and lingers on bastions, while
-# the new Settings knobs (PR1) would happily send a leaked value as a
-# Bearer header. Scans the same file the sourcing above selected; commented
-# lines and empty assignments are not keys. Plaintext keys stay usable for
-# local `sh scripts/tools/run-task.sh local:ask` via process env — they just can never enter manifests.
+# Gateway virtual keys reach manifests only via an operator-created Secret
+# (GATEWAY_API_KEY_SECRET + secretKeyRef), never as plaintext in the env file,
+# which travels on sneakernet media and lingers on bastions. Scans the file
+# selected above. Process-env keys stay usable for local runs
+# (`run-task.sh local:ask`); they never enter manifests.
 refuse_plaintext_gateway_keys() {
     _env_file=""
     if [ -n "${AIRGAP_ENV:-}" ]; then
@@ -309,10 +292,9 @@ refuse_plaintext_gateway_keys() {
     unset _env_file
 }
 
-# Secret names land inside sed replacements and k8s manifests: restrict to
-# the DNS-subdomain charset so neither the render nor the apply can break
-# (a sed-active char like & would silently rewrite the manifest).
-# $1 = value, $2 = variable name for the error. Empty is allowed (opt-in).
+# Secret names land in sed replacements and k8s manifests: restrict to the
+# DNS-subdomain charset (a sed-active char like & would silently rewrite the
+# manifest). $1 = value, $2 = variable name. Empty is allowed (opt-in).
 check_secret_name() {
     case "$1" in
         "") ;;
@@ -320,14 +302,12 @@ check_secret_name() {
     esac
 }
 
-# Observability decisions (issues #83, #529 OBS-2, #568): one owner for
-# deploy / validate / smoke / ingest and the chart values — the values mapper
-# (scripts/airgap/map_values.py observability()). Sets OTEL_ENDPOINT_RESOLVED
-# (empty = the bundled OpenObserve, or tracing off), OTEL_TRACING_ENABLED, OTEL_BUNDLED
-# (1 = tracing on with the chart-rendered OpenObserve and otelcol; 0 = off or an
-# external OTLP endpoint) and SERVICEMONITOR_DEPLOY (1/0); invalid or contradictory operator input fails
-# before any manifest is rendered. The same function renders the chart's
-# explicit booleans, so the shell gates and the release can never disagree.
+# Observability decisions have one owner, map_values.py observability(),
+# which also renders the chart's explicit booleans, so the shell gates and the
+# release cannot disagree. Sets OTEL_ENDPOINT_RESOLVED (empty = the bundled
+# OpenObserve, or tracing off), OTEL_TRACING_ENABLED, OTEL_BUNDLED (1 = tracing
+# on with the chart-rendered OpenObserve and otelcol) and SERVICEMONITOR_DEPLOY
+# (1/0); invalid or contradictory input fails before any render.
 resolve_observability() {
     command -v python3 >/dev/null 2>&1 || die "python3 is required for observability decisions"
     export OTEL_EXPORTER_OTLP_ENDPOINT SERVICEMONITOR_ENABLED METRICS_ENABLED
@@ -338,11 +318,10 @@ resolve_observability() {
     export OTEL_ENDPOINT_RESOLVED OTEL_TRACING_ENABLED OTEL_BUNDLED OTEL_COLLECTOR SERVICEMONITOR_DEPLOY
 }
 
-# Trace-arrival query settings for airgap:smoke (ADR-0006, #956). With tracing
-# on, the in-cluster OpenObserve query URL is the default and the credentials
-# are read from the operator-created openobserve-credentials Secret at call
-# time (never printed, never placed on a command line). Explicit
-# TRACE_QUERY_URL/TRACE_QUERY_USER/TRACE_QUERY_PASSWORD win. Needs $KC.
+# Trace-arrival query settings for airgap:smoke (ADR-0006). With bundled
+# tracing the in-cluster OpenObserve URL is the default and the credentials
+# come from Secret openobserve-credentials at call time (never printed, never
+# on a command line); explicit TRACE_QUERY_* values win. Needs $KC.
 _read_oo_secret_key() {
     _oo_b64=$($KC -n "$NAMESPACE" get secret openobserve-credentials \
         -o "jsonpath={.data['$1']}" 2>/dev/null) || return 1
@@ -351,15 +330,13 @@ _read_oo_secret_key() {
 }
 resolve_trace_query() {
     [ "${OTEL_TRACING_ENABLED:-0}" = "1" ] || return 0
-    # External collector: there is no bundled OpenObserve to default to, so the
-    # operator's values pass through unchanged and smoke refuses empty ones with
+    # External collector: no bundled default; smoke refuses empty values with
     # its own fixed messages.
     if [ "${OTEL_BUNDLED:-1}" != "1" ]; then
         export TRACE_QUERY_URL TRACE_QUERY_USER TRACE_QUERY_PASSWORD
         return 0
     fi
-    # Bundled backend: empty counts as unset (the task runner exports every
-    # operator key, empty when not given); a non-empty operator value wins.
+    # Empty counts as unset (the task runner exports every operator key).
     TRACE_QUERY_URL=${TRACE_QUERY_URL:-http://openobserve:5080}
     export TRACE_QUERY_URL
     [ "${AIRGAP_DRYRUN:-0}" != "1" ] || return 0
@@ -422,11 +399,10 @@ refuse_nfs_storage() {
     esac
 }
 
-# Issue #1017: operator strings that become Helm values must each be exactly
-# one value. Strict syntax checks run before any render, so a comma, brace,
-# space or '=' can never split into a second chart value. $1 = variable name,
-# $2 = ERE it must fully match, $3 = what it must be (for the message). Empty
-# is skipped here (required-ness is require_env's job).
+# Operator strings that become Helm values must each be exactly one value,
+# checked before any render, so a comma, brace, space or '=' can never split
+# into a second chart value. $1 = variable name, $2 = ERE it must fully match,
+# $3 = what it must be (for the message). Empty is skipped (require_env's job).
 check_value_syntax() {
     eval "_cv=\${$1:-}"
     [ -z "$_cv" ] && { unset _cv; return 0; }
@@ -447,9 +423,8 @@ validate_helm_inputs() {
     check_value_syntax QDRANT_STORAGE_SIZE '[1-9][0-9]*(\.[0-9]+)?(Ki|Mi|Gi|Ti)' "a positive quantity with a unit (Ki, Mi, Gi or Ti), such as 100Gi"
     check_value_syntax INTERNAL_REGISTRY '[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?(/[a-z0-9]+([._-][a-z0-9]+)*)*' "host[:port][/path] with no spaces, commas or '='"
     unset _dns
-    # Site sizing (#1070 R2): refuse a malformed quantity or a limit below its
-    # request here, before any cluster change; the same check prints the
-    # assignments deploy.sh passes to the Qdrant release.
+    # Site sizing: refuse a malformed quantity or a limit below its request
+    # before any cluster change; the same check prints deploy.sh's Qdrant values.
     # shellcheck disable=SC2086
     export $QDRANT_SIZING_KEYS
     python3 -I scripts/airgap/model_config.py --qdrant-sizing >/dev/null || exit 1
@@ -469,9 +444,8 @@ find_manifest() {
     fi
 }
 
-# Strict IMAGE_SHA cross-check for deploy/ingest (silent on success, skipped
-# in dry-run). Uses $MANIFEST + $IMAGE_SHA. Validate.sh keeps its own
-# notice/verbose variant, load.sh checks $ARTDIR/MANIFEST.txt instead.
+# IMAGE_SHA must equal the packed MANIFEST sha (deploy/ingest; silent on
+# success, skipped in dry-run). validate.sh and load.sh keep their own variants.
 check_manifest_sha() {
     if [ -n "${MANIFEST:-}" ] && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
         packed_sha=$(awk '/^sha: /{print $2}' "$MANIFEST")
@@ -480,26 +454,21 @@ check_manifest_sha() {
     fi
 }
 
-# Bundle evidence next to a missing MANIFEST (issue #414). dist/SHA256SUMS is
-# what bootstrap leaves in the workspace, so its presence alone counts. The
-# parent directory is the documented "unpack next to the clone" layout
-# (find_manifest, load.sh), but an unrelated ../SHA256SUMS must not turn
-# connected development into a refusal: ../SHA256SUMS counts only when it
-# names MANIFEST.txt as a member, as every packed bundle's list does.
-# Counting evidence only ever makes the guard refuse, never pass.
+# Bundle evidence next to a missing MANIFEST. dist/SHA256SUMS (what bootstrap
+# leaves) counts alone; ../SHA256SUMS (the unpack-next-to-the-clone layout)
+# only when it lists MANIFEST.txt, so an unrelated file never blocks connected
+# development. Evidence only ever makes the guard refuse, never pass.
 has_bundle_evidence() {
     [ -f dist/SHA256SUMS ] && return 0
     [ -f ../SHA256SUMS ] && awk '$2 == "MANIFEST.txt" { f=1 } END { exit !f }' ../SHA256SUMS
 }
 
-# Release trust anchors (#1118 F1, F2): origin-tagged pairs <origin>:<variable>.
-# A packed MANIFEST declares its release origin in one signed line
-# (`origin: upstream` from pack.sh, `origin: gap` from the gap pack, F6), and
-# only the anchor named for that origin may vouch for it: the gap key can never
-# pass a bundle off as upstream, nor the upstream key one as gap. The anchors
-# are operator-held files outside every workspace and bundle (/work/anchors on
-# the bastion, ADR-0009 §8). Names, not paths: a path may hold spaces and is
-# never printed here.
+# Release trust anchors as <origin>:<variable> pairs. A packed MANIFEST
+# declares its origin in one signed line (`origin: upstream` from pack.sh,
+# `origin: gap` from the gap pack) and only that origin's anchor may vouch for
+# it, so neither release key can pass a bundle off as the other origin. Anchors
+# are operator-held files outside every workspace and bundle (ADR-0009 §8).
+# Variable names, not paths: a path may hold spaces and is never printed.
 RELEASE_TRUST_ANCHOR_VARS="upstream:SNEAKERNET_TRUSTED_PUB gap:SNEAKERNET_GAP_TRUSTED_PUB"
 
 # $1 = release origin; prints its anchor variable name.
@@ -539,11 +508,10 @@ _physical_path() {
     unset _pp_dir
 }
 
-# Every configured anchor (#1118 F2), checked on each use and never cached:
-# a readable regular file, not a link, outside the executing checkout and
-# outside the bundle directory $1 (an anchor is never supplied by the artifact
-# it verifies, G5), and no two anchors hold the same key (G4). Fixed messages
-# naming variables only.
+# Every configured anchor, checked on each use (never cached): a readable
+# regular file, not a link, outside the executing checkout and the bundle
+# directory $1 (an anchor never comes from the artifact it verifies), and no
+# two anchors hold the same key. Messages name variables only.
 check_release_anchors() {
     _ra_root=$(cd -P -- "$REPO_ROOT" && pwd -P)
     _ra_bundle=$(cd -P -- "$1" && pwd -P)
@@ -599,10 +567,9 @@ verify_release_anchor() {
     unset _anchor_path
 }
 
-# $1 = MANIFEST, $2 = verified origin (upstream or gap).
-# GH#1207 Rev 2 §3e (F6): gap metadata lines (gap_base, gap_issue, gap_tag,
-# gap_tree) must all appear exactly once with valid syntax when origin is gap,
-# and none may appear when origin is upstream. Fixed messages only.
+# $1 = MANIFEST, $2 = verified origin. A gap MANIFEST carries each of
+# gap_base, gap_issue, gap_tag and gap_tree exactly once with valid syntax; an
+# upstream one carries none. Fixed messages.
 check_manifest_gap_fields() {
     awk -v origin="$2" '
         /^gap_(base|issue|tag|tree):/ {
@@ -635,12 +602,11 @@ check_manifest_gap_fields() {
     }
 }
 
-# $1 = MANIFEST, $2 = guard mode (verified or unverified). Sets _rro_origin
-# to the MANIFEST's release origin under the guard's rules: a missing origin
-# line is refused, or read as upstream with a notice under the connected
-# opt-out only; a repeated, malformed or unknown one is refused. Shared by
-# check_manifest_chain and the dry-run read in check_gap_release_stage, so a
-# preview refuses exactly what the real run refuses (#1340 review N2).
+# $1 = MANIFEST, $2 = verified|unverified. Sets _rro_origin: a missing origin
+# line is refused (read as upstream with a notice only under the connected
+# opt-out); a repeated, malformed or unknown one is refused. Shared with the
+# dry-run read in check_gap_release_stage, so a preview refuses what the real
+# run refuses.
 read_release_origin() {
     _rro_rc=0
     _rro_origin=$(manifest_origin "$1") || _rro_rc=$?
@@ -655,23 +621,19 @@ read_release_origin() {
     unset _rro_rc
 }
 
-# Signature and checksum chain for the MANIFEST the guard is about to trust
-# (issue #414): the guard may not read a bare file. $1 = MANIFEST path; its
-# directory must hold SHA256SUMS, SHA256SUMS.sig and sneakernet-signing.pub.
-# $3 = the origins this caller accepts (default "upstream gap"). In order:
-#   1. SHA256SUMS must list MANIFEST.txt exactly once with the file's actual
-#      sha256 (first, so an edited origin line is reported as an edit, never
-#      as an origin mismatch);
-#   2. the MANIFEST declares exactly one known origin (#1118 F2, G6) that the
-#      caller accepts;
-#   3. the signature over SHA256SUMS verifies against the anchor for that
-#      origin (verify_release_anchor, #1118 F1/F2), which authenticates the
-#      origin line itself.
+# Signature and checksum chain for the MANIFEST the guard trusts. $1 =
+# MANIFEST (SHA256SUMS, SHA256SUMS.sig and sneakernet-signing.pub beside it),
+# $2 = guard mode, $3 = accepted origins (default "upstream gap"). In order:
+#   1. SHA256SUMS lists MANIFEST.txt exactly once with its actual sha256
+#      (first, so an edited origin line reads as an edit, not an origin
+#      mismatch);
+#   2. the MANIFEST declares exactly one known origin the caller accepts;
+#   3. the signature over SHA256SUMS verifies against that origin's anchor,
+#      which authenticates the origin line itself.
 # Only under the connected opt-out ($2 = unverified) is a missing anchor trust
-# on first use, like load.sh, and a missing origin read as upstream with a
-# notice; a configured anchor still pins the key for the origin. Image
-# archives are load.sh's job (sha256sum -c); only the cheap MANIFEST link is
-# rechecked here. Fixed messages: no file names or contents.
+# on first use and a missing origin read as upstream; a configured anchor
+# still pins the key. Image archives are load.sh's job (sha256sum -c). Fixed
+# messages: no file names or contents.
 check_manifest_chain() {
     _chain_dir=$(dirname -- "$1")
     for _chain_f in SHA256SUMS SHA256SUMS.sig sneakernet-signing.pub; do
@@ -697,18 +659,16 @@ check_manifest_chain() {
         verify_release_anchor "$_chain_dir" "$_chain_origin"
     fi
     check_manifest_gap_fields "$1" "$_chain_origin"
-    # The origin this chain authenticated, for check_gap_release_stage (#1338).
+    # The origin this chain authenticated, for check_gap_release_stage.
     VERIFIED_RELEASE_ORIGIN=$_chain_origin
     unset _chain_dir _chain_f _chain_want _chain_have _chain_rc _chain_origin
 }
 
-# The release guard's git reads (#1149 N1), for that command only: the
-# repository and work tree are pinned to the executing checkout ($REPO_ROOT,
-# also overriding a core.worktree setting), and the caller's variables that
-# would redirect git are removed (repository, work tree, index, object store,
-# namespace, config). GIT_NO_REPLACE_OBJECTS=1 ignores refs/replace/, which
-# would substitute an edited commit for the release sha. The rest of the stage
-# keeps its environment.
+# The release guard's git reads, for that command only (the rest of the stage
+# keeps its environment): pinned to the executing checkout (also overriding
+# core.worktree), with the caller's variables that would redirect git removed.
+# GIT_NO_REPLACE_OBJECTS=1 ignores refs/replace/, which could substitute an
+# edited commit for the release sha.
 _guard_git() {
     env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY \
         -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_COMMON_DIR -u GIT_NAMESPACE \
@@ -717,26 +677,18 @@ _guard_git() {
         GIT_NO_REPLACE_OBJECTS=1 git -C "$REPO_ROOT" --work-tree="$REPO_ROOT" "$@"
 }
 
-# Executing-checkout identity for deploy/ingest/validate/load/retire_legacy
-# (issue #414, #1118 F1). Outside dry-run the checkout must be a verified signed release:
-# a packed MANIFEST whose SHA256SUMS signature verifies against a configured
-# release trust anchor (check_manifest_chain), a git HEAD equal to its sha, and
-# no tracked staged/unstaged change against it (an edited script or chart at
-# the matching HEAD would otherwise run under the release claim). Index flags
-# that hide edits from `git diff` (assume-unchanged, skip-worktree incl. sparse
-# checkout) on any tracked file are refused too. Untracked files (airgap.env,
-# dist/, generated output) are operator-owned and stay allowed. An explicitly
-# set IMAGE_SHA alone never establishes which code executes. Everything else
-# is refused with a fixed message: no MANIFEST, bundle evidence without a
-# MANIFEST, no anchor, an unverifiable or sha-less MANIFEST, or a checkout git
-# cannot resolve. Two cases keep running with a "not release-verified" notice
-# on stderr: dry-run (preview mutates nothing) and the connected opt-out
-# AIRGAP_UNVERIFIED_CHECKOUT=1, accepted only with CI_REHEARSAL=1 in the
-# process environment. The opt-out keeps the pre-F1 rules: no MANIFEST runs
-# with the notice, and a missing anchor is trust on first use; a present
-# MANIFEST is still checked against HEAD and the tree. It is for connected
-# developers and the connected CI and Kind lanes, never the air gap. The
-# refusals never print file names or contents. Silent on success.
+# Executing-checkout identity for deploy/ingest/validate/load/retire_legacy.
+# Outside dry-run the checkout must be a verified signed release: a packed
+# MANIFEST whose chain verifies (check_manifest_chain), HEAD equal to its sha,
+# and no tracked change against it, including files hidden from `git diff` by
+# index flags (an edited script at the matching HEAD would otherwise run under
+# the release claim). Untracked files (airgap.env, dist/) are operator-owned
+# and allowed. IMAGE_SHA alone never establishes which code executes.
+# Two cases run with a "not release-verified" notice on stderr: dry-run, and
+# the connected opt-out AIRGAP_UNVERIFIED_CHECKOUT=1 with CI_REHEARSAL=1 in
+# the process environment (no MANIFEST runs; a missing anchor is trust on
+# first use; a present MANIFEST is still checked against HEAD and the tree),
+# never in the air gap. Fixed messages; silent on success.
 check_checkout_sha() {
     if [ "${AIRGAP_DRYRUN:-0}" = "1" ]; then
         echo "Notice: dry-run — checkout not release-verified" >&2; return 0
@@ -759,9 +711,8 @@ check_checkout_sha() {
         echo "Notice: no packed MANIFEST — checkout not release-verified (AIRGAP_UNVERIFIED_CHECKOUT=1, connected rehearsal only)" >&2; return 0
     fi
     check_manifest_chain "$MANIFEST" "$_checkout_mode"
-    # Every git read below goes through _guard_git (#1149 N1). Grafts
-    # (.git/info/grafts) rewrite parents only, never a commit's tree, so they
-    # cannot hide a change here.
+    # Grafts rewrite parents only, never a commit's tree, so they cannot hide
+    # a change here.
     packed_sha=$(awk '/^sha: /{print $2}' "$MANIFEST")
     [ -n "$packed_sha" ] || \
         die "packed MANIFEST names no sha — cannot establish the release; use the signed bundle's MANIFEST.txt"
@@ -774,9 +725,9 @@ check_checkout_sha() {
     _guard_git diff --quiet HEAD -- >/dev/null 2>&1 || _diff_rc=$?
     [ "$_diff_rc" -eq 0 ] || \
         die "executing checkout has tracked changes against the packed MANIFEST sha — restore them (git diff HEAD lists them; operator settings belong in the untracked airgap.env) before running a release"
-    # `git diff` trusts the index: assume-unchanged / skip-worktree files are
-    # never compared. Tags: H = normal; lowercase = assume-unchanged; S/s =
-    # skip-worktree. Anything but a plain "H " (or an unreadable index) fails.
+    # `git diff` trusts the index, which skips assume-unchanged/skip-worktree
+    # files. ls-files -v tags: H = normal, lowercase = assume-unchanged, S/s =
+    # skip-worktree; anything but "H " (or an unreadable index) fails.
     _flags=$(_guard_git ls-files -v -- ':/' 2>/dev/null) || \
         die "executing checkout index cannot be read — cannot prove no tracked file is hidden from the change check"
     printf '%s\n' "$_flags" | awk 'NF && substr($0, 1, 2) != "H " { bad=1 } END { exit bad }' || \
@@ -784,49 +735,35 @@ check_checkout_sha() {
     unset _flags
 }
 
-# The gap release stage (#1338; #1207 Rev 2 §3h, D6). Called by every stage
-# that writes to the cluster or the registry (load, deploy, ingest,
-# retire_legacy) right after check_checkout_sha, before any such write. $1 =
-# the packed MANIFEST that guard read. A bundle that is not origin: gap
-# returns at once: upstream and unpacked runs are unchanged. The origin is the
-# one check_manifest_chain authenticated; in dry-run (nothing authenticated,
-# nothing mutated) a present MANIFEST's own origin line is read with the same
-# rules (a missing or malformed one is refused, as in the real run), which can
-# only add a refusal. A gap bundle runs only in a stage the process environment
-# declares, or as a promotion deploy.sh recorded in this workspace (marker below):
+# The gap release stage, for every stage that writes to the cluster or the
+# registry (load, deploy, ingest, retire_legacy): after check_checkout_sha,
+# before any write. $1 = the packed MANIFEST. A non-gap bundle returns at once.
+# The origin is the one check_manifest_chain authenticated; in dry-run a
+# present MANIFEST's origin line is read with the same rules, which can only
+# add a refusal. A gap bundle runs only in a stage the process environment
+# declares, or as a promotion recorded in this workspace (marker below):
 #   - GAP_PROMOTE_IDENTITY: promotion (runbook step 8) of exactly the bundle
-#     whose signed SHA256SUMS has this sha256, the record's release identity;
+#     whose signed SHA256SUMS has this sha256, its release identity;
 #   - GAP_REHEARSAL_INSTALLED_WORKSPACE and GAP_REHEARSAL_KUBE_CONTEXT: a
-#     rehearsal (step 7). This workspace's release.py (rehearse-guard) resolves
-#     this workspace and the installed one with their own common.sh from their
-#     own airgap.env, judges them with rehearse-check's refusals, and requires
-#     this stage's NAMESPACE, INTERNAL_REGISTRY and KC to equal this
-#     workspace's resolution (no environment override).
-# Neither, both, or an identity naming another bundle is refused. Fixed
-# messages; the STOP line before a rehearsal refusal names the reason.
+#     rehearsal (step 7). release.py rehearse-guard resolves this and the
+#     installed workspace with their own common.sh and airgap.env, applies
+#     rehearse-check's refusals, and requires this stage's NAMESPACE,
+#     INTERNAL_REGISTRY and KC to equal this workspace's resolution.
+# Neither, both, or an identity naming another bundle is refused.
 #
-# The promotion marker (#1344): deploy.sh records a declared promotion in
-# _GAP_PROMOTION_MARKER only after its rollout of that promotion completes
-# (record_gap_promotion, its last step; #1361 review B2). No other stage, no
-# failed or abandoned promotion deploy and no dry-run writes or refreshes it,
-# so the later stages and a rollback from that workspace need no export only
-# once the bundle has actually gone live from it. With nothing declared, a
-# present marker counts as that promotion only when its bytes equal what the
-# promotion would write here and now (_gap_promotion_text): this bundle's
-# release identity (its SHA256SUMS, whose signature check_manifest_chain
-# verified against the configured anchor before this function runs; in dry-run
-# nothing is verified), this workspace's physical path and directory inode,
-# and this stage's NAMESPACE and INTERNAL_REGISTRY. A copy at another path is
-# refused on the path. The inode is a best-effort extra check only: a
-# filesystem may reuse it after a workspace is removed and restored at the same
-# path, so what holds is that only the bundle and target recorded at that path
-# can pass. Anything else is refused, naming the first field that differs,
-# never a value. A declaration always wins: the marker is not read when one is
-# made, so it never turns a declared rehearsal into a promotion. It is not an
-# attestation: whoever can write the workspace can write the right bytes. That
-# is an explicit, documented exception (docs/deploy.md §4, maintainer decision
-# on #1361): /work writers are the live-namespace rights holders; it lapses if
-# /work write access ever widens.
+# Promotion marker: deploy.sh writes it (record_gap_promotion) only after the
+# rollout of a declared promotion completes; no other stage, failed deploy or
+# dry-run writes it. It lets the later stages and a rollback from that
+# workspace run without GAP_PROMOTE_IDENTITY. With nothing declared, a present marker counts only when
+# its bytes equal what that promotion would write here and now
+# (_gap_promotion_text): the release identity, this workspace's physical path
+# and directory inode, and NAMESPACE and INTERNAL_REGISTRY. The inode is
+# best-effort (a filesystem may reuse it); what holds is that only the bundle
+# and target recorded at that path pass. A refusal names the first differing
+# field, never a value. A declaration always wins: the marker is then not read.
+# The marker is not an attestation (whoever can write the workspace can write
+# it): an accepted exception, docs/deploy.md §4, because /work writers are the
+# live-namespace rights holders; it lapses if /work write access widens.
 _GAP_PROMOTION_MARKER=dist/gap-promotion.txt  # relative to $REPO_ROOT
 
 # $1 = release identity. Prints the marker this promotion writes here, without
@@ -840,11 +777,10 @@ _gap_promotion_text() {
     unset _gpt_ws _gpt_ino
 }
 
-# $1 = the marker text. Atomic and idempotent (temporary file, then rename
-# over the marker in the same directory, which also replaces a symlink to a
-# file rather than writing through it). Returns non-zero when it cannot write,
-# including when a directory (or a link to one) sits at the marker path: mv
-# would move the file into it and the marker would still not exist.
+# $1 = the marker text. Atomic and idempotent: temporary file, then rename in
+# the same directory (which replaces a symlink rather than writing through
+# it). Non-zero when it cannot write, including when a directory (or a link to
+# one) sits at the marker path, where mv would move the file into it.
 _record_gap_promotion() {
     _rgp_path="$REPO_ROOT/$_GAP_PROMOTION_MARKER"
     _rgp_tmp="$_rgp_path.tmp.$$"
@@ -928,7 +864,7 @@ check_gap_release_stage() {
         unset _grs_origin _grs_rehearsal _grs_identity
         return 0
     fi
-    # Nothing declared and a promotion recorded in this workspace (#1344).
+    # Nothing declared and a promotion recorded in this workspace.
     if [ -z "$_grs_rehearsal" ] && { [ -e "$REPO_ROOT/$_GAP_PROMOTION_MARKER" ] || [ -L "$REPO_ROOT/$_GAP_PROMOTION_MARKER" ]; }; then
         [ -n "$_grs_identity" ] ||
             die "this gap release's SHA256SUMS cannot be read, so the gap promotion marker cannot be checked; nothing was changed"
@@ -948,7 +884,7 @@ check_gap_release_stage() {
     unset _grs_origin _grs_rehearsal _grs_identity
 }
 
-# Pack-host twin of the checkout guard (#1030): fixed messages, no file names.
+# Pack-host twin of the checkout guard: fixed messages, no file names.
 check_pack_tree_clean() {
     _msg="pack tree is not the clean checked-out commit"
     _rc=0
@@ -966,12 +902,12 @@ require_kc() {
     [ "${AIRGAP_DRYRUN:-0}" = "1" ] || command -v oc >/dev/null 2>&1 || command -v kubectl >/dev/null 2>&1 || die "oc or kubectl is required on the air-gap bastion (or set AIRGAP_DRYRUN=1 to preview)"
 }
 
-# Issue #1070 (R1): the stored Qdrant layout, read before any cluster change.
-# The logical collection name is fixed by the chart (ingest-job.yaml) and the
-# agent default. scripts/airgap/legacy_layout.py owns the rule; it runs inside
-# the running agent pod (the Qdrant image has no Python or HTTP client) over
-# `exec -i`: stdin carries one key line (empty = the pod's own read-only
-# serving key), then the program. No key reaches argv, the environment or output.
+# The stored Qdrant layout, read before any cluster change. The collection
+# name is fixed by the chart (ingest-job.yaml) and the agent default.
+# legacy_layout.py owns the rule; it runs inside the agent pod (the Qdrant
+# image has no Python or HTTP client) over `exec -i`: stdin carries one key
+# line (empty = the pod's own read-only serving key), then the program. No key
+# reaches argv, the environment or output.
 LEGACY_COLLECTION=mainframe_manuals
 LAYOUT_RUNBOOK="docs/install_and_ops.md#upgrade-from-a-legacy-flat-collection-issue-1070"
 LAYOUT_BOOT='import sys;k=sys.stdin.readline().rstrip("\n");s=sys.stdin.read();sys.argv[0]="legacy_layout.py";exec(compile(s,"legacy_layout.py","exec"),{"__name__":"__main__","QDRANT_KEY_FROM_STDIN":k})'
@@ -1000,8 +936,8 @@ check_stored_layout() {
     _sts=$($KC -n "$NAMESPACE" get "statefulset/$(qdrant_fullname)" --ignore-not-found -o name 2>/dev/null) ||
         die "E_LAYOUT_UNVERIFIED: cannot verify the stored Qdrant layout: statefulset/$(qdrant_fullname) in namespace $NAMESPACE is unreadable. Nothing was changed."
     if [ -z "$_sts" ]; then
-        # Fresh only when no Helm release exists either (the same rule as the
-        # volume-size check, #1113): a release without its StatefulSet refuses.
+        # Fresh only when no Helm release exists either (as in the volume-size
+        # check): a release without its StatefulSet refuses.
         _rel=$($KC -n "$NAMESPACE" get secret -l "owner=helm,name=$QDRANT_RELEASE" -o name 2>/dev/null) ||
             die "E_LAYOUT_UNVERIFIED: cannot verify the stored Qdrant layout: the Helm release records in namespace $NAMESPACE are unreadable. Nothing was changed."
         [ -z "$_rel" ] ||
@@ -1034,10 +970,9 @@ fail_on_placeholders() {
     fi
 }
 
-# Issue #366: the serving agent is read-only. Its rendered QDRANT_API_KEY
-# must reference the chart's `read-only-api-key` data key — never the
-# full-access `api-key`. Secret names only; values are never printed.
-# $1 = rendered agent manifest, $2 = label for the message.
+# The serving agent is read-only: its rendered QDRANT_API_KEY must reference
+# the chart's `read-only-api-key` data key, never the full-access `api-key`.
+# Key names only. $1 = rendered agent manifest, $2 = label for the message.
 check_agent_qdrant_key() {
     _qdrant_block=$(grep -A8 -- "- name: QDRANT_API_KEY" "$1" || true)
     if ! printf '%s\n' "$_qdrant_block" | grep -Eq '^[[:space:]]*key: read-only-api-key$'; then
@@ -1051,8 +986,8 @@ check_agent_qdrant_key() {
     unset _qdrant_block
 }
 
-# Issue #366 mirror: ingestion owns corpus mutation, so the rendered ingest
-# Job must keep the full-access `api-key` data key. $1 = file, $2 = label.
+# Mirror: ingestion owns corpus mutation, so the rendered ingest Job must keep
+# the full-access `api-key`. $1 = file, $2 = label.
 check_ingest_qdrant_key() {
     _qdrant_block=$(grep -A8 -- "- name: QDRANT_API_KEY" "$1" || true)
     if ! printf '%s\n' "$_qdrant_block" | grep -Eq '^[[:space:]]*key: api-key$'; then
@@ -1115,17 +1050,14 @@ pin_recorded() {
     return 1
 }
 
-# Trust anchor (optional, strict): when any release trust anchor is
-# configured (RELEASE_TRUST_ANCHOR_VARS), the bundle is refused unless its
-# bundled pub equals the anchor for the origin its MANIFEST declares, byte for
-# byte (#1118 F2). Without any anchor, signature verification is TOFU: it
-# binds the members together but cannot prove which key signed. $1 = artifact
-# dir; $2 = the origin when the caller has read it already. Otherwise it is
-# read here, a missing one as upstream: load.sh calls this before its own
-# signature check and then runs the strict guard (check_checkout_sha), which
-# refuses a missing origin outside the connected opt-out. (bootstrap.sh
-# carries an inline twin: it verifies before any clone exists to source this
-# file from.)
+# Optional, strict trust anchor: when any anchor is configured, the bundled
+# pub must equal the anchor for its MANIFEST's origin byte for byte. Without
+# one, signature verification is TOFU: it binds the members together but
+# cannot prove which key signed. $1 = artifact dir; $2 = the origin if the
+# caller has read it, else it is read here with a missing one as upstream
+# (load.sh calls this before its own signature check; check_checkout_sha
+# refuses a missing origin later). bootstrap.sh keeps an inline twin: it
+# verifies before any clone exists to source this file from.
 check_trusted_pub() {
     _tp_any=""
     for _tp_pair in $RELEASE_TRUST_ANCHOR_VARS; do
@@ -1206,8 +1138,8 @@ require_secret_keys() {
     done
 }
 
-# Shared-key deployments reference one data key from every model leg. The
-# default keeps the original per-leg references, including dormant legs.
+# Shared-key deployments reference one data key from every model leg;
+# otherwise each leg's own key, dormant legs included.
 require_gateway_secret_keys() {
     if [ -n "${GATEWAY_API_KEY_SECRET_KEY:-}" ]; then
         require_secret_keys "${GATEWAY_API_KEY_SECRET:-}" "$GATEWAY_API_KEY_SECRET_KEY"
@@ -1216,10 +1148,10 @@ require_gateway_secret_keys() {
     fi
 }
 
-# ---- Optional console Route (ADR-0004, issue #373) --------------------------
+# ---- Optional console Route (ADR-0004) --------------------------------------
 # The Route is the only external ingress and must always be OAuth-protected.
-# validate.sh and deploy.sh share these checks so preflight and deploy cannot
-# disagree. Nothing here prints Secret or certificate material.
+# validate.sh and deploy.sh share these checks so they cannot disagree.
+# Nothing here prints Secret or certificate material.
 
 # Strict AGENT_ROUTE: an invalid spelling fails before mutation instead of
 # silently selecting Route-off (which would retire an existing Route).
@@ -1228,8 +1160,8 @@ resolve_agent_route() {
     export AGENT_ROUTE
 }
 
-# Agent ingress NetworkPolicy (issue #373), default ON. Strict boolean; the
-# namespace allow-list is validated by model_config.network_policy (one owner).
+# Agent ingress NetworkPolicy, default ON. The namespace allow-list is
+# validated by model_config.network_policy.
 resolve_network_policy() {
     AGENT_NETWORK_POLICY=$(bool_flag AGENT_NETWORK_POLICY true)
     export AGENT_NETWORK_POLICY
@@ -1245,11 +1177,10 @@ describe_network_policy() {
     fi
 }
 
-# Answer-feedback service (issue #804, ADR-0005), default OFF. Strict boolean;
-# the rest of the selection (Secret name, size, retention, the NetworkPolicy
-# requirement) is validated by model_config.feedback_config (one owner), run by
-# validate_model_config (validate.sh) and map_values.py (deploy.sh), before any
-# mutation. The Secret's value is never read; only its key is checked.
+# Answer-feedback service (ADR-0005), default OFF. The rest of the selection
+# (Secret name, size, retention, NetworkPolicy requirement) is validated by
+# model_config.feedback_config, via validate_model_config and map_values.py,
+# before any mutation. Only the Secret's key is checked, never its value.
 resolve_feedback() {
     FEEDBACK_ENABLED=$(bool_flag FEEDBACK_ENABLED false)
     export FEEDBACK_ENABLED
@@ -1264,9 +1195,9 @@ describe_feedback() {
     fi
 }
 
-# Issue #1074 (ADR-0007): the Open WebUI docs front end, default ON (ADR-0008); OPENWEBUI_ENABLED=false opts out.
-# Shapes and required keys are validated by map_values.py (openwebui_config)
-# before any mutation; this only selects the stages and the Secret name.
+# Open WebUI docs front end (ADR-0007), default ON (ADR-0008). Shapes and
+# required keys are validated by map_values.py (openwebui_config) before any
+# mutation; this only selects the stages and the Secret name.
 resolve_openwebui() {
     OPENWEBUI_ENABLED=$(bool_flag OPENWEBUI_ENABLED true)
     export OPENWEBUI_ENABLED
@@ -1281,11 +1212,10 @@ describe_openwebui() {
     fi
 }
 
-# Issue #1077 (ADR-0015): team tools, the Splunk gateway behind Open WebUI,
-# default OFF. Shapes, required keys and the site's gateway config and Splunk
-# CA files are validated by model_config.team_tools_config (one owner), run by
-# validate_model_config (validate.sh) and map_values.py (deploy.sh) before any
-# mutation; this only selects the stages, the auth mode and the Secret name.
+# Team tools: the Splunk gateway behind Open WebUI (ADR-0015), default OFF.
+# Shapes, keys and the site's gateway config and CA files are validated by
+# model_config.team_tools_config, via validate_model_config and map_values.py,
+# before any mutation; this only selects the stages, auth mode and Secret.
 # SPLUNK_GATEWAY_ENABLED=false is the rollback: the release prunes the
 # gateway's Deployment, Service, ConfigMap and NetworkPolicy (none holds data).
 resolve_splunk_gateway() {
@@ -1310,12 +1240,11 @@ describe_splunk_gateway() {
     fi
 }
 
-# The operator-created Secrets the gateway and Open WebUI's team model
-# connection read, checked before any mutation. Key presence only, except the
-# bearer secret's shape: Open WebUI places it in a JSON string (its tool-server
-# connection), so it must be at least 32 characters of A-Z a-z 0-9 _ -. Its
-# bytes go from the client to the check on a pipe, never into argv, a file or
-# output; a trailing newline or any other byte refuses.
+# The Secrets the gateway and Open WebUI's team model connection read, checked
+# before any mutation: key presence, plus the bearer secret's shape (Open WebUI
+# places it in a JSON string, so at least 32 characters of A-Z a-z 0-9 _ -).
+# Its bytes go to the check on a pipe, never into argv, a file or output; a
+# trailing newline or any other byte refuses.
 require_splunk_gateway_secrets() {
     [ "${SPLUNK_GATEWAY_ENABLED:-false}" = "true" ] || return 0
     if [ "${SPLUNK_GATEWAY_AUTH_MODE:-oidc}" = "bearer" ]; then
@@ -1323,8 +1252,8 @@ require_splunk_gateway_secrets() {
     else
         require_secret_keys "${SPLUNK_GATEWAY_SECRET:-}" splunk-mcp-token
     fi
-    # Open WebUI's own LiteLLM key for the team model (teamTools.model.apiKeySecretKey),
-    # always, never the shared GATEWAY_API_KEY_SECRET_KEY (ADR-0010 TD3; #1374 decision).
+    # Open WebUI's own LiteLLM key for the team model, never the shared
+    # GATEWAY_API_KEY_SECRET_KEY (ADR-0010 TD3).
     if [ "${AIRGAP_DRYRUN:-0}" != "1" ] && [ -n "${GATEWAY_API_KEY_SECRET:-}" ]; then
         _own_key=$($KC -n "$NAMESPACE" get secret "$GATEWAY_API_KEY_SECRET" \
             -o "go-template={{if index .data \"openwebui-llm-api-key\"}}present{{end}}") || die "required Secret cannot be read"
@@ -1341,14 +1270,12 @@ require_splunk_gateway_secrets() {
     fi
 }
 
-# Issue #1294 (ADR-0012): read-only z/OS dataset reads, the FTP bridge
-# rag-mcp-ftp, default OFF. Shapes, required keys, the site CA file and the
-# deploy refusals (approved roles, AGENT_ROUTE, AGENT_NETWORK_POLICY, extra
-# namespaces, pinned transport) are owned by model_config.zos_read_config, run
-# by validate_model_config (validate.sh) and map_values.py (deploy.sh) before
-# any mutation; this only selects the stages and the Secret name.
-# ZOS_READ_ENABLED=false is the rollback: the release prunes the bridge's
-# Deployment, Service, NetworkPolicy and CA ConfigMap (none holds data).
+# Read-only z/OS dataset reads via the FTP bridge rag-mcp-ftp (ADR-0012),
+# default OFF. Shapes, keys, the site CA file and the deploy refusals are
+# owned by model_config.zos_read_config, via validate_model_config and
+# map_values.py, before any mutation; this only selects the stages and Secret
+# names. ZOS_READ_ENABLED=false is the rollback: the release prunes the
+# bridge's Deployment, Service, NetworkPolicy and CA ConfigMap (none holds data).
 resolve_zos_read() {
     ZOS_READ_ENABLED=$(bool_flag ZOS_READ_ENABLED false)
     export ZOS_READ_ENABLED
@@ -1359,13 +1286,11 @@ resolve_zos_read() {
     check_secret_name "${ZOS_READ_PIPE_SECRET:-}" ZOS_READ_PIPE_SECRET
 }
 
-# Review of #1399 (N1): a misspelt z/OS key (ZOS_READ_DRYRUN for
-# ZOS_READ_DRY_RUN) would silently leave its default, which can turn a planned
-# dry run into live reads. Any ZOS_* name assigned in airgap.env, or any
-# ZOS_READ_*, ZOS_FTP_* or ZOS_BRIDGE_* name in the environment (the key
-# families; other ZOS_* variables of the shell are not ours), that is not an
-# operator key refuses, before any mutation, whether reads are on or off. Key
-# names only; values are never read or shown.
+# A misspelt z/OS key (ZOS_READ_DRYRUN for ZOS_READ_DRY_RUN) would silently
+# keep its default and could turn a planned dry run into live reads. Any ZOS_*
+# name assigned in airgap.env, or ZOS_READ_*/ZOS_FTP_*/ZOS_BRIDGE_* in the
+# environment (other ZOS_* shell variables are not ours), that is not an
+# operator key refuses, whether reads are on or off. Names only, never values.
 refuse_unknown_zos_keys() {
     _uz_out=$(python3 -I - "${_AIRGAP_ENV_FILE:-}" "$_OPERATOR_ENV_KEYS" <<'PY'
 import difflib, os, re, sys
@@ -1392,7 +1317,7 @@ describe_zos_read() {
         _zr_dry=""
         [ "$(bool_flag ZOS_READ_DRY_RUN false)" != "true" ] || _zr_dry=", DRY RUN (the agent plans reads, never calls)"
         printf '%s' "on: Deployment rag-mcp-ftp (1 replica, agent image), ${ZOS_FTP_TRANSPORT_MODE:-?} transport, tools ${ZOS_READ_ENABLED_TOOLS:-dataset_read}, Secret ${ZOS_READ_SECRET:-?}$_zr_dry; reached only from agent pods; egress only to DNS and ZOS_FTP_HOST_IP on ZOS_FTP_PORT and ZOS_FTP_PASSIVE_PORTS"
-        # ADR-0012 D3(c) amendment (maintainer decision 2026-11-28, PR #1399).
+        # While z/OS reads are on, the platform scrape of the agent is off (ADR-0012 D3(c)).
         [ "${METRICS_ENABLED:-false}" != "true" ] ||
             printf '%s' ". Notice: the platform (UWM) scrape of the agent is disabled while z/OS reads are on: no ServiceMonitor rag-agent and no monitoring-namespace ingress to the agent port; /metrics stays on for in-namespace scrapes (the bundled collector)"
         unset _zr_dry
@@ -1410,16 +1335,16 @@ zos_secret_shape_ok() {
         python3 -I -c 'import re, sys; sys.exit(re.fullmatch(rb"[A-Za-z0-9_-]{32,}", sys.stdin.buffer.read()) is None)'
 }
 
-# The operator-created Secrets the bridge, the agent and Open WebUI read,
-# checked before any mutation: key presence only, except the shapes of the
-# bearer and the Pipe secret (#1400) (at least 32 characters of A-Z a-z 0-9 _
-# -, so a short or multi-line value never becomes the only caller check).
+# The Secrets the bridge, the agent and Open WebUI read, checked before any
+# mutation: key presence, plus the shapes of the bridge token and the Pipe
+# secret (at least 32 characters of A-Z a-z 0-9 _ -), so a short or multi-line
+# value never becomes the only caller check.
 require_zos_read_secrets() {
     [ "${ZOS_READ_ENABLED:-false}" = "true" ] || return 0
     require_secret_keys "${ZOS_READ_SECRET:-}" ftp-user ftp-password
     require_secret_keys "${ZOS_BRIDGE_TOKEN_SECRET:-}" bridge-token
-    # The docs Pipe's secret (#1400), whenever reads are on: the agent plans a
-    # read only for a request that carries it.
+    # The docs Pipe's secret, whenever reads are on: the agent plans a read
+    # only for a request that carries it.
     require_secret_keys "${ZOS_READ_PIPE_SECRET:-}" pipe-secret
     # The docs Pipe's audit-tag key (ADR-0012 D3(d)), in its own Secret, while
     # Open WebUI runs the Pipe: presence only (the Pipe enforces 32 bytes).
@@ -1462,9 +1387,9 @@ require_oauth_cookie_secret() {
     require_secret_keys rag-agent-oauth-cookie cookie-secret
 }
 
-# Optional docs front end (ADR-0007, #1074): the hardened Open WebUI pin must
-# be recorded (not sha256:PENDING, #1073), name the chart's images.openwebui
-# repository/tag, and (with a packed MANIFEST) be the pin the bundle carries.
+# Open WebUI front end (ADR-0007): its pin must be recorded (not
+# sha256:PENDING), match the chart's images.openwebui repository/tag and, with
+# a packed MANIFEST, be the pin the bundle carries.
 require_openwebui_pin() {
     pin_recorded qdrant-pdf-rag-openwebui || die "OPENWEBUI_ENABLED=true needs the Open WebUI digest recorded in images.txt (currently sha256:PENDING, pending #1073 qualification); record it on the connected host and repack, or opt out with OPENWEBUI_ENABLED=false"
     _owui_src=$(awk '$1 !~ /^#/ && $1 ~ /qdrant-pdf-rag-openwebui/ {print $1; exit}' images.txt)
@@ -1481,8 +1406,8 @@ require_openwebui_pin() {
         [ -n "$_packed_ref" ] || die "OPENWEBUI_ENABLED=true needs an openwebui entry in the packed MANIFEST: the bundle was packed without the Open WebUI image; record the pin and repack"
         [ "$_packed_ref" = "$(pin_from_images_txt qdrant-pdf-rag-openwebui)" ] || die "OPENWEBUI_ENABLED=true needs the packed MANIFEST openwebui pin to equal images.txt: wrong bundle for this checkout"
     fi
-    # ADR-0007 E1: the pod's allow-list proxy is a second image of the same
-    # front end; it gets the same three checks.
+    # The pod's allow-list proxy (ADR-0007 E1) is a second image of the same
+    # front end: the same three checks.
     pin_recorded nginx-unprivileged || die "OPENWEBUI_ENABLED=true needs the allow-list proxy digest (nginx-unprivileged) recorded in images.txt (ADR-0007 E1); record it on the connected host and repack"
     _proxy_src=$(awk '$1 !~ /^#/ && $1 ~ /nginx-unprivileged/ {print $1; exit}' images.txt)
     _proxy_repo=$(awk '/^[[:space:]]+openwebuiProxy:/{f=1;next} f&&/^[[:space:]]*repository:/{print $2;exit} f&&/^[^[:space:]]/{exit}' "$_chart_values" | tr -d "\"'")
@@ -1508,15 +1433,13 @@ fetch_route_destination_ca() {
 }
 
 # Pre-mutation Route inventory. $1 = enabled|disabled. Lists every Route in
-# the namespace (read-only) and refuses a Route other than the chart-owned
-# rag-agent one that backs the agent or Qdrant Services. Sets
-# OWNED_ROUTE_PRESENT=1 when the owned Route already exists; when $2 supplies
-# the service CA, also sets OWNED_ROUTE_INCOMPATIBLE for retirement. A deployer that
-# cannot list Routes cannot prove the absence of a public path: fail closed.
-# Issue #1074: rag-openwebui is always protected (only its own owned Route may
-# back it). With OPENWEBUI_ENABLED=true and $3 = the service CA file, an owned
-# rag-openwebui Route that differs from its contract sets
-# OPENWEBUI_ROUTE_INCOMPATIBLE=1 for retirement before the release.
+# the namespace and refuses one other than the chart-owned rag-agent Route
+# that backs the agent or Qdrant Services. Sets OWNED_ROUTE_PRESENT=1 when the
+# owned Route exists; with $2 = the service CA, also OWNED_ROUTE_INCOMPATIBLE
+# for retirement. rag-openwebui is always protected (only its own owned Route
+# may back it); with OPENWEBUI_ENABLED=true and $3 = the service CA, an owned
+# rag-openwebui Route off its contract sets OPENWEBUI_ROUTE_INCOMPATIBLE=1.
+# A deployer that cannot list Routes cannot prove no public path: fail closed.
 check_route_exposure() {
     OWNED_ROUTE_PRESENT=0
     OWNED_ROUTE_INCOMPATIBLE=0
@@ -1568,9 +1491,9 @@ verify_agent_route() {
     echo "==> Route rag-agent verified: Service rag-agent port oauth, reencrypt, HTTP redirected, destination CA matches"
 }
 
-# Issue #1074: after the release, the live rag-openwebui Route must be its
-# reencrypt contract on OPENWEBUI_HOST. A readable owned mismatch is deleted
-# and fails; unknown state fails without claiming verification.
+# After the release, the live rag-openwebui Route must be its reencrypt
+# contract on OPENWEBUI_HOST. A readable owned mismatch is deleted and fails;
+# unknown state fails without claiming verification.
 verify_openwebui_route() {
     [ "${AIRGAP_DRYRUN:-0}" != "1" ] || return 0
     _route_json=$($KC -n "$NAMESPACE" get route.route.openshift.io/rag-openwebui -o json) || die "Route rag-openwebui cannot be read after the release; front-end exposure is NOT verified"
@@ -1586,14 +1509,12 @@ verify_openwebui_route() {
 }
 
 # The rag-openwebui pod mounts the Pipe, the shared prompts and their
-# installers from the rag-openwebui-pipe ConfigMap and does not roll when that
-# ConfigMap changes. After an upgrade the kubelet keeps serving the previous
-# release's files until its next sync (51 s in the 2026-11-15 rehearsal), so
-# wait until every mounted file the deploy installs from hashes to this
-# release's file before running any installer: the installers are among them
-# (#1252). The kubelet swaps the whole projection at once, so a release that
-# changes only prompts.json is waited for too (#1259 review B1).
-# $1 = repository docs Pipe sha256.
+# installers from ConfigMap rag-openwebui-pipe and does not roll when it
+# changes; the kubelet serves the previous files until its next sync (about a
+# minute). So wait until every mounted file the deploy installs from hashes to
+# this release's file before running any installer (the installers are among
+# them). The kubelet swaps the whole projection at once, so a release that
+# changes only prompts.json is waited for too. $1 = repository docs Pipe sha256.
 wait_openwebui_pipe_mount() {
     _want=$1
     for _f in charts/mainframe-rag/files/openwebui/provision_pipe.py \
@@ -1644,11 +1565,10 @@ for name in ("docs_pipe.py", "provision_pipe.py", "prompts.json", "provision_pro
     unset _f _h _want _wait _poll _hash_py _start _said _seen _waited _read _err _out
 }
 
-# Issue #1074 (ADR-0007 V2): install the repository docs Pipe through the
-# hash-checked installer inside the Open WebUI pod. The admin API key comes
-# from the operator Secret (optional key admin-api-key) and reaches the pod on
-# stdin only. Without the key the first admin has not been set up yet: say so
-# and leave the front end without its model (no silent success).
+# Install the repository docs Pipe through the hash-checked installer in the
+# Open WebUI pod (ADR-0007 V2). The admin API key (optional Secret key
+# admin-api-key) reaches the pod on stdin only. Without it the first admin is
+# not set up yet: say so and leave the front end without its model.
 provision_openwebui_pipe() {
     [ "${AIRGAP_DRYRUN:-0}" != "1" ] || { echo "[dryrun] docs Pipe would be installed into Open WebUI"; return 0; }
     _pipe_sha=$(sha256sum charts/mainframe-rag/files/openwebui/docs_pipe.py | awk '{print $1}') ||
@@ -1667,14 +1587,11 @@ provision_openwebui_pipe() {
     unset _pipe_sha _key_b64
 }
 
-# Issue #1255: converge Open WebUI's shared prompt templates (the chat `/`
-# commands) to the repository file through the hash-checked installer inside the
-# pod, after the Pipe. Same admin key, on stdin only. The installer and
-# prompts.json ride ConfigMap rag-openwebui-pipe, whose mount can trail the
-# release (#1252): provision_openwebui_pipe has already waited for this
-# release's projection of both (wait_openwebui_pipe_mount). The installer
-# still refuses a mounted copy that is not this release's, and an absent one
-# fails the exec; either way nothing is changed and a re-run converges.
+# Converge Open WebUI's shared prompt templates (the chat `/` commands) to the
+# repository file through the hash-checked installer, after the Pipe; same
+# admin key, stdin only. provision_openwebui_pipe has already waited for this
+# release's mount; the installer still refuses a stale copy and an absent one
+# fails the exec. Either way nothing changes and a re-run converges.
 provision_openwebui_prompts() {
     [ "${AIRGAP_DRYRUN:-0}" != "1" ] || { echo "[dryrun] shared prompts would be converged in Open WebUI"; return 0; }
     _prompts_sha=$(sha256sum charts/mainframe-rag/files/openwebui/prompts.json | awk '{print $1}') ||

@@ -1,10 +1,8 @@
 #!/bin/sh
-# AIR-GAP SIDE (issue #15): pre-flight validation of environment, tools,
-# storage class, registry connectivity, and cluster security context.
+# Read-only pre-flight of environment, tools, storage classes, registry and
+# cluster access, and security context; changes no cluster state.
 #
 #   sh scripts/tools/run-task.sh airgap:validate
-#
-# Safe, read-only pre-flight inspection before modifying any cluster state.
 
 . "$(dirname -- "$0")/common.sh"
 . "$(dirname -- "$0")/preflight.sh"
@@ -16,9 +14,6 @@ echo "==> 1. Validating environment variables"
 require_env INTERNAL_REGISTRY NAMESPACE STORAGE_CLASS EMBED_MODEL DENSE_DIM EMBED_MODEL_REVISION EMBED_BASE_URL
 require_embed_revision
 refuse_nfs_storage
-# Issue #360: a partial, impossible or absent collection policy must fail
-# pre-flight, before any ingest/publication mutation. The checked-in
-# production preset supplies 6/3/2; one-node lanes select 1/1/1 explicitly.
 validate_collection_policy required
 
 case "$DENSE_DIM" in
@@ -27,8 +22,7 @@ case "$DENSE_DIM" in
 esac
 
 validate_model_config
-# Issue #1284: run static config check as a non-fatal warning first (unknown
-# key typos, deprecated keys, etc.); making it fatal is a later decision.
+# Warn-only for now: unknown or deprecated keys do not fail pre-flight.
 export_operator_env
 python3 -I scripts/airgap/config_tool.py check --env-file "${_AIRGAP_ENV_FILE:-}" --warn-only || true
 
@@ -109,21 +103,15 @@ if [ -n "$MANIFEST" ]; then
 else
     echo "    Notice: no MANIFEST.txt found in ./dist or ../ (using env IMAGE_SHA=$IMAGE_SHA)"
 fi
-# The executing checkout must be a verified signed release (issue #414,
-# #1118 F1): overriding IMAGE_SHA alone never changes which code executes.
-# No MANIFEST is refused outside dry-run unless the connected opt-out is set.
 check_checkout_sha
 
-# Issue #373: the console Route is only ever offered behind the oauth-proxy
-# sidecar. Its pin must be recorded, consistent with the chart and with the
-# packed bundle before the Route can be selected. Static: runs in dry-run.
+# Image pin checks (oauth-proxy for the console Route; Open WebUI, ADR-0007)
+# are static, so they run in dry-run too.
 if [ "$AGENT_ROUTE" = "true" ]; then
     require_oauth_pin
     echo "    oauth-proxy pin recorded; matches the chart${MANIFEST:+ and the packed bundle}"
     echo "    Notice: the console Route authenticates any OpenShift user (oauth-proxy --email-domain=*, no SAR); the cohort restriction is a site decision (issue #373)"
 fi
-# Docs front end (default on) (ADR-0007, #1074): the Open WebUI image pin must be
-# recorded and consistent with the chart and the bundle. Static: runs in dry-run.
 if [ "${OPENWEBUI_ENABLED:-true}" = "true" ]; then
     require_openwebui_pin
     echo "    Open WebUI pin recorded; matches the chart${MANIFEST:+ and the packed bundle}"
@@ -134,10 +122,8 @@ select_qdrant_chart
 echo "    Vendored chart: $CHART"
 resolve_qdrant_release_inputs
 
-# Issue #366: serving is read-only, ingest owns mutation. The prod agent
-# template must reference the chart's `read-only-api-key` data key while the
-# ingest template keeps the full-access `api-key`. Source-level gate (no
-# cluster): deploy.sh/ingest.sh re-check the rendered manifests.
+# Serving is read-only, ingest owns mutation. Source-level gate (no cluster);
+# deploy.sh/ingest.sh re-check the rendered manifests.
 AGENT_TEMPLATE=charts/mainframe-rag/templates/agent-deployment.yaml
 _agent_block=$(grep -A8 -- "- name: QDRANT_API_KEY" "$AGENT_TEMPLATE" || true)
 printf '%s\n' "$_agent_block" | grep -Eq '^[[:space:]]*key: read-only-api-key$' || \
@@ -156,10 +142,8 @@ fi
 unset _ingest_block
 echo "    Qdrant key separation verified (agent read-only, ingest write)"
 
-# Issue #1301: airgap:deploy's read-only preflight, run with deploy's own
-# functions (preflight.sh) so validate refuses what deploy would refuse before
-# its first change. Their files go to a temporary directory removed on exit,
-# never to dist/.
+# airgap:deploy's read-only preflight (preflight.sh). Its files go to a
+# temporary directory removed on exit, never to dist/.
 PREFLIGHT_DIR=$(mktemp -d) || die "cannot create a temporary directory"
 trap 'rm -rf "$PREFLIGHT_DIR"' EXIT
 trap 'exit 130' INT
@@ -208,7 +192,7 @@ probe() {
 
 echo "==> 4. Validating cluster context & StorageClass"
 # API discovery needs an authenticated identity but no namespace beyond the
-# deployer's own (#678): `cluster-info` lists kube-system Services, which a
+# deployer's own: `cluster-info` lists kube-system Services, which a
 # namespace admin cannot, and /version is readable anonymously.
 if ! $KC get --raw /api >/dev/null 2>&1; then
     die "cannot connect to Kubernetes/OpenShift API server using $KC"
@@ -332,8 +316,6 @@ if [ "$AGENT_ROUTE" = "true" ]; then
 fi
 
 echo "==> 4c. airgap:deploy read-only preflight (issue #1301)"
-# Secrets and their keys, the namespace service CA, the render, ownership,
-# Route exposure, the stored Qdrant layout (#1070) and the Qdrant volume sizes.
 run_deploy_preflight
 if [ "$AGENT_ROUTE" = "true" ] || [ "$OPENWEBUI_ENABLED" = "true" ]; then
     echo "    Namespace service CA readable (PEM bundle)"

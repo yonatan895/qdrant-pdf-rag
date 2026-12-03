@@ -1,5 +1,5 @@
 #!/bin/sh
-# SNEAKERNET BOOTSTRAP (issue #15): single-step unpack verification,
+# SNEAKERNET BOOTSTRAP: single-step unpack verification,
 # git repository extraction from repo.bundle, and workspace setup.
 #
 # Run from the directory where the sneakernet tarball was extracted:
@@ -37,10 +37,9 @@ awk -v members="$MEMBERS" '
     NF != 2 || length($1) != 64 || $1 !~ /^[0-9a-f]+$/ || !($2 in wanted) || seen[$2]++ { bad=1 }
     END { for (name in wanted) if (!seen[name]) bad=1; exit bad }
 ' SHA256SUMS || { echo "FAIL: SHA256SUMS must contain exactly the required bundle members, including Task." >&2; exit 1; }
-# Trust anchors (optional here, strict when set; #1118 F1/F2). Twin of
-# check_trusted_pub in common.sh, inlined: no clone exists yet to source.
-# SNEAKERNET_TRUSTED_PUB (upstream releases) and SNEAKERNET_GAP_TRUSTED_PUB
-# (gap releases) name operator-held public keys obtained out of band. With
+# Trust anchors (optional here, strict when set): an inline twin of
+# check_trusted_pub in common.sh, since no clone exists yet to source it from.
+# The anchors are operator-held public keys obtained out of band. With
 # neither set this check is TOFU: it binds the members together but cannot
 # prove which key signed (every later live stage requires the anchor). With
 # either set, each must be a plain readable file outside this bundle, the two
@@ -121,10 +120,9 @@ if [ -n "${SNEAKERNET_TRUSTED_PUB:-}${SNEAKERNET_GAP_TRUSTED_PUB:-}" ]; then
     }
 fi
 sha256sum -c SHA256SUMS
-# GH#1207 Rev 2 §3e (F6): unlike upstream bundles (which have the transfer-side
-# fingerprint anchor), a gap bundle is NEVER trust-on-first-use. After
-# SHA256SUMS has authenticated MANIFEST.txt, refuse origin: gap without
-# SNEAKERNET_GAP_TRUSTED_PUB and refuse gap metadata on a non-gap MANIFEST.
+# A gap bundle is never trust-on-first-use (ADR-0009 F2): with no anchor set,
+# and now that SHA256SUMS has authenticated MANIFEST.txt, refuse origin: gap
+# and refuse gap metadata on a non-gap MANIFEST.
 if [ -z "${SNEAKERNET_TRUSTED_PUB:-}${SNEAKERNET_GAP_TRUSTED_PUB:-}" ]; then
     if grep -qx 'origin: gap' MANIFEST.txt; then
         echo "FAIL: no release trust anchor is configured for the bundle's origin (gap) — set SNEAKERNET_GAP_TRUSTED_PUB to the gap release signing public key obtained out of band." >&2; exit 1;
