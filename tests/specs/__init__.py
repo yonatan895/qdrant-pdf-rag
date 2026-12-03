@@ -16,6 +16,9 @@ models one walked document's points, completion marker and ledger record
 across runs, crashes, faults and edits, with the ledger status vocabulary
 its consumers read (5 properties: 2 invariants, 2 step invariants, 1
 recoverability goal); `tests/test_specs_doc_completion.py` checks it.
+`dispose_launcher.py` models the site data-disposal launcher (reader proof,
+stop, Job, exit-trap restore, rerun) with 9 properties;
+`tests/test_specs_dispose_launcher.py` checks it.
 
 Trace conformance: `conformance.py` records the real publish and dispose code
 (a test-side recorder around the storage client's writes, the sidecar and the

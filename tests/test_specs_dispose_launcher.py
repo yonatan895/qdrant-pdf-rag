@@ -1,0 +1,183 @@
+"""Executable spec of the site data-disposal launcher (the fifth specs model).
+
+The fixed model (main's launcher) must hold every property of each
+configuration except the violations pinned as expected, and reach every
+witness; each Broken flag reproduces a real past defect and must be caught by
+exactly the property named for it. Model: tests/specs/dispose_launcher.py;
+checker: tests/specs/checker.py (its self-tests live in
+tests/test_specs_publication.py); practice: tests/specs/__init__.py.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from functools import cache
+from typing import Any
+
+import pytest
+
+from tests.specs import dispose_launcher
+from tests.specs.checker import CRASH, ENV, Report, check
+from tests.specs.dispose_launcher import (
+    BODY,
+    BROKEN,
+    CONFIGS,
+    FINISH,
+    INVARIANTS,
+    RECOVERABLE,
+    TRANSITIONS,
+    broken_config,
+    spec,
+)
+
+# Distinct states and BFS depth of each fixed configuration. A change here
+# is a change of the model: say why in the PR (a collapse hides behaviour).
+EXPECTED = {
+    "core": (2132, 33),
+    "publish": (11734, 41),
+    "hand-scale": (4786, 36),
+    "template-edit": (6677, 42),
+    "restore-race": (8634, 39),
+    "deploy-during-job": (7458, 36),
+    "two-launchers": (4260, 40),
+}
+# The expected violations on main and the last step of their shortest trace.
+EXPECTED_TRACES: dict[tuple[str, str], tuple[int, str]] = {
+    ("restore-race", "SiteCountKept"): (9, "L: agent restored to 2; record removed; exit"),
+    ("deploy-during-job", "ReadersStoppedWhileJobMayDelete"): (9, "E: deploy.sh of another release"),
+    ("deploy-during-job", "NoUnawareReaderWhileJobRuns"): (10, "kube: agent rolls out on O"),
+    ("two-launchers", "ReadersStoppedWhileJobMayDelete"): (15, "L1: agent restored to 2; record removed; exit"),
+    ("two-launchers", "JobsDeletedOnlyByTheirRunOrFinished"): (16, "L1: unfinished Job delete accepted"),
+}
+
+
+@cache
+def _fixed(name: str) -> Report:  # one exploration per configuration and session
+    return check(spec(CONFIGS[name]))
+
+
+@pytest.mark.parametrize("name", sorted(CONFIGS))
+def test_fixed_model_holds_every_property(name: str) -> None:
+    report = _fixed(name)
+    expected = dict(CONFIGS[name].expected)
+    unexpected = {k: v for k, v in report.violations.items() if k not in expected}
+    assert not unexpected, "\n".join(v.render() for v in unexpected.values())
+    # A known violation on main stays pinned until it is fixed; then this
+    # fails and the model and Config.expected change in the fix's PR.
+    assert set(report.violations) == set(expected), f"expected violations {expected}"
+    for prop in expected:
+        trace = report.violations[prop].trace
+        assert (len(trace), trace[-1]) == EXPECTED_TRACES[(name, prop)], report.violations[prop].render()
+    assert not report.missed, f"witnesses never reached: {sorted(report.missed)}"
+    assert (report.states, report.depth) == EXPECTED[name], report.summary()
+
+
+@pytest.mark.parametrize("flag", sorted(BROKEN))
+def test_broken_flag_is_caught_by_its_named_property(flag: str) -> None:
+    expected = BROKEN[flag]
+    assert not CONFIGS[expected.config].expected  # nothing else can explain a violation there
+    report = check(spec(broken_config(flag)))
+    assert set(report.violations) == {expected.catches, *expected.consequences}, report.summary()
+    assert not set(report.violations) & set(_fixed(expected.config).violations)
+
+
+def test_every_property_is_checked_by_some_configuration() -> None:
+    names = set(INVARIANTS) | set(TRANSITIONS) | set(RECOVERABLE)
+    checked = set()
+    for cfg in CONFIGS.values():
+        s = spec(cfg)
+        checked |= set(s.invariants) | set(s.transition_invariants) | set(s.recoverable)
+    assert checked == names
+    caught = {b.catches for b in BROKEN.values()} | {c for b in BROKEN.values() for c in b.consequences}
+    assert caught <= names and {b.config for b in BROKEN.values()} <= set(CONFIGS)
+
+
+def _reachable(name: str) -> list[dispose_launcher.State]:
+    cfg = CONFIGS[name]
+    seen = [dispose_launcher.initial(cfg)]
+    index = set(seen)
+    for state in seen:
+        for step in dispose_launcher.successors(cfg, state):
+            if step.target not in index:
+                index.add(step.target)
+                seen.append(step.target)
+    return seen
+
+
+def test_every_launcher_step_can_be_killed_and_every_wait_is_bounded() -> None:
+    cfg = CONFIGS["core"]
+    killed, waits = set(), {}
+    for state in _reachable("core"):
+        run = state.runs[0]
+        if run is None:
+            continue
+        steps = list(dispose_launcher.successors(cfg, state))
+        killed |= {st.label.removeprefix("L: killed at ") for st in steps if st.kind == CRASH and
+                   st.label.startswith("L: killed at ")}
+        # Every state of a run has a successor of its own: an ordinary step,
+        # or the bound of the wait it is in (an ENV timeout or fault).
+        own = [st for st in steps if st.label.startswith(("L: ", "fault: L ")) and st.kind != CRASH]
+        waits.setdefault(run.pc, []).append(bool(own))
+    assert killed == set(BODY) | set(FINISH)
+    assert waits.keys() == set(BODY) | set(FINISH) and all(all(v) for v in waits.values()), waits
+
+
+def test_signals_take_the_restore_path_and_are_ignored_inside_it() -> None:
+    cfg = CONFIGS["core"]
+    for state in _reachable("core"):
+        run = state.runs[0]
+        if run is None:
+            continue
+        signals = [st for st in dispose_launcher.successors(cfg, state)
+                   if st.kind == ENV and ("SIGPIPE" in st.label or "INT/TERM/HUP" in st.label)]
+        if run.pc in BODY:
+            assert len(signals) == 2 and all(st.target.runs[0].pc == "f_job" for st in signals)
+        else:
+            assert not signals
+
+
+# --- sensitivity probes (guards that are no past defect) ---------------------------
+
+PROBES: dict[str, tuple[str, str, Callable[..., Any], str]] = {
+    # A rerun records the live 0 over the count a killed run held.
+    "record-the-live-count": ("core", "_record_to_write", lambda cfg, a: a.replicas, "ResumeKeepsTheHeldRecord"),
+    # A rerun that refuses restores beside an earlier run's unfinished Job.
+    "restore-beside-an-earlier-job": ("core", "_earlier_job_holds", lambda: False,
+                                      "ReadersStoppedWhileJobMayDelete"),
+    # The run's own unfinished Job is not deleted before the restore.
+    "no-delete-of-the-own-job": ("core", "_stops_own_job", lambda: False, "ReadersStoppedWhileJobMayDelete"),
+    # The preflight does not refuse an unfinished earlier Job: its delete
+    # interrupts another run's disposal.
+    "delete-an-unfinished-earlier-job": ("core", "_earlier_job_refuses", lambda job: False,
+                                         "JobsDeletedOnlyByTheirRunOrFinished"),
+    # A changed template is restored: another release's agent beside a Job
+    # whose delete was accepted.
+    "restore-any-image": ("template-edit", "_restorable", lambda a: True, "NoUnawareReaderWhileJobRuns"),
+    # No held-at-0 recheck before the apply.
+    "no-recheck": ("restore-race", "_still_held", lambda a, run: True, "ReadersStoppedWhileJobMayDelete"),
+    # The module does not compare the plan digest.
+    "no-digest-compare": ("publish", "_digest_matches", lambda job: True, "DeletesOnlyUnderAMatchingDigest"),
+}
+
+
+@pytest.mark.parametrize("probe", sorted(PROBES))
+def test_a_removed_guard_is_caught(probe: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    config, attr, mutant, catches = PROBES[probe]
+    monkeypatch.setattr(dispose_launcher, attr, mutant)
+    report = check(spec(CONFIGS[config]))
+    assert catches in report.violations and catches not in _fixed(config).violations, report.summary()
+
+
+def test_the_stop_patch_condition_is_load_bearing(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Without the resourceVersion on the stop patch a scale between the proof
+    # read and the stop is overwritten by the count read before it: a shorter
+    # SiteCountKept trace than the restore race pinned in restore-race.
+    monkeypatch.setattr(dispose_launcher, "_stop_refused", lambda run: False)
+    trace = check(spec(CONFIGS["restore-race"])).violations["SiteCountKept"].trace
+    assert trace[-1] == "L: record 2 and scale to 0" and len(trace) < EXPECTED_TRACES[
+        ("restore-race", "SiteCountKept")][0]
+
+
+def test_the_specs_stay_fast() -> None:
+    reports = [_fixed(name) for name in CONFIGS] + [check(spec(broken_config(f))) for f in BROKEN]
+    assert sum(r.seconds for r in reports) < 5, [r.summary() for r in reports]
