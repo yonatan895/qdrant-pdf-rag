@@ -1768,8 +1768,8 @@
   ],
   "devkit": {
     "approval": {
-      "approval_ref": "https://github.com/yonatan895/qdrant-pdf-rag/pull/1250#issuecomment-6898865253",
-      "approved_digest": "0c4f16f9a6dfee431160ab100547d2d3729a48c5dd1495068357a6f1106a2fb0"
+      "approval_ref": "maintainer decision 2026-12-03, working session: \"I approve the kit digest e8722335\" (dev kit RPM set re-resolved on the same UBI base)",
+      "approved_digest": "e8722335ceac9bc838eb7c4ef8c2a9e0060d1618ae117fcde0492a2b8f30c806"
     },
     "components": [
       {
@@ -2084,7 +2084,7 @@
       {
         "approval_ref": "gh:yonatan895/qdrant-pdf-rag#1118 issuecomment-6480982316 (maintainer decisions 2026-10-28: GPL-licensed RPMs such as git, tar and gawk are acceptable in the workspace image)",
         "bind": {
-          "nevra": "git-core-0:2.52.0-1.el9.x86_64"
+          "nevra": "git-core-0:2.52.1-1.el9_9.x86_64"
         },
         "class": "strong-copyleft",
         "decision": {
@@ -2105,7 +2105,7 @@
         ],
         "spdx_basis": "normalized-rpm-license-tag",
         "status": "approved",
-        "version": "0:2.52.0-1.el9.x86_64"
+        "version": "0:2.52.1-1.el9_9.x86_64"
       },
       {
         "ambiguous_terms": [
@@ -2434,7 +2434,7 @@
         ],
         "approval_ref": "https://github.com/yonatan895/qdrant-pdf-rag/issues/1118#issuecomment-6543481300",
         "bind": {
-          "nevra": "openssh-0:9.9p1-16.el9_9.x86_64"
+          "nevra": "openssh-0:9.9p1-17.el9_9.x86_64"
         },
         "class": "unknown",
         "decision": {
@@ -2455,7 +2455,7 @@
         ],
         "spdx_basis": "normalized-rpm-license-tag",
         "status": "approved",
-        "version": "0:9.9p1-16.el9_9.x86_64"
+        "version": "0:9.9p1-17.el9_9.x86_64"
       },
       {
         "ambiguous_terms": [
@@ -2463,7 +2463,7 @@
         ],
         "approval_ref": "https://github.com/yonatan895/qdrant-pdf-rag/issues/1118#issuecomment-6543481300",
         "bind": {
-          "nevra": "openssh-clients-0:9.9p1-16.el9_9.x86_64"
+          "nevra": "openssh-clients-0:9.9p1-17.el9_9.x86_64"
         },
         "class": "unknown",
         "decision": {
@@ -2484,7 +2484,7 @@
         ],
         "spdx_basis": "normalized-rpm-license-tag",
         "status": "approved",
-        "version": "0:9.9p1-16.el9_9.x86_64"
+        "version": "0:9.9p1-17.el9_9.x86_64"
       },
       {
         "approval_ref": null,
@@ -2567,7 +2567,7 @@
       {
         "approval_ref": null,
         "bind": {
-          "nevra": "skopeo-2:1.22.2-9.el9_8.x86_64"
+          "nevra": "skopeo-3:1.22.2-6.el9_9.x86_64"
         },
         "class": "weak-copyleft",
         "distributed_by_repo": true,
@@ -2583,7 +2583,7 @@
         ],
         "spdx_basis": "rpm-license-tag",
         "status": "declared",
-        "version": "2:1.22.2-9.el9_8.x86_64"
+        "version": "3:1.22.2-6.el9_9.x86_64"
       },
       {
         "approval_ref": "gh:yonatan895/qdrant-pdf-rag#1118 issuecomment-6480982316 (maintainer decisions 2026-10-28: GPL-licensed RPMs such as git, tar and gawk are acceptable in the workspace image)",
@@ -2673,7 +2673,7 @@
       }
     ],
     "evidence": {
-      "rpm_licenses": "RPM License header tags read 2026-10-31 from the rpmdb of the pinned kit image ghcr.io/yonatan895/qdrant-pdf-rag-devkit@sha256:b5c03e1950517c6a8689cc2273350a99ad1643b31f45ca1c00925ec28d470c8c with rpm -qa --qf '%{NAME}-%{EPOCHNUM}:%{VERSION}-%{RELEASE}.%{ARCH}\\t%{LICENSE}\\n' (docker run --network none); all 26 NEVRAs of images/devkit-packages.txt present, and the other 116 equal licenses/ubi9-python-314-minimal.rpms.txt. Legacy Fedora abbreviations are normalized only where fedora-license-data (commit cbd8b74c) maps them to one SPDX identifier. diffutils-0:3.7-12.el9.x86_64 (#1183) added 2026-11-02: its tag GPLv3+ was read with the same rpm -qa query after microdnf resolved the full list plus diffutils in the pinned base (the other 26 NEVRAs resolved unchanged), and again from the rpmdb of a local build of images/Containerfile.devkit. Re-resolved 2026-11-14 on the UBI 9.9 base (sha256:30a3131d...) after the UBI repositories stopped serving 11 of the pinned builds: microdnf with the recipe's options added 26 NEVRAs and upgraded no base RPM (yajl left the set); their tags were read with the same rpm -qa query from that container's rpmdb (podman run), all equal to the earlier tags of the same names, and the other 116 equal licenses/ubi9-python-314-minimal.rpms.txt.",
+      "rpm_licenses": "RPM License header tags read 2026-10-31 from the rpmdb of the pinned kit image ghcr.io/yonatan895/qdrant-pdf-rag-devkit@sha256:b5c03e1950517c6a8689cc2273350a99ad1643b31f45ca1c00925ec28d470c8c with rpm -qa --qf '%{NAME}-%{EPOCHNUM}:%{VERSION}-%{RELEASE}.%{ARCH}\\t%{LICENSE}\\n' (docker run --network none); all 26 NEVRAs of images/devkit-packages.txt present, and the other 116 equal licenses/ubi9-python-314-minimal.rpms.txt. Legacy Fedora abbreviations are normalized only where fedora-license-data (commit cbd8b74c) maps them to one SPDX identifier. diffutils-0:3.7-12.el9.x86_64 (#1183) added 2026-11-02: its tag GPLv3+ was read with the same rpm -qa query after microdnf resolved the full list plus diffutils in the pinned base (the other 26 NEVRAs resolved unchanged), and again from the rpmdb of a local build of images/Containerfile.devkit. Re-resolved 2026-11-14 on the UBI 9.9 base (sha256:30a3131d...) after the UBI repositories stopped serving 11 of the pinned builds: microdnf with the recipe's options added 26 NEVRAs and upgraded no base RPM (yajl left the set); their tags were read with the same rpm -qa query from that container's rpmdb (podman run), all equal to the earlier tags of the same names, and the other 116 equal licenses/ubi9-python-314-minimal.rpms.txt. Re-resolved 2026-12-03 on the same base after the UBI repositories stopped serving 4 more pinned builds: git-core, openssh, openssh-clients and skopeo moved (skopeo's epoch from 2 to 3), no other NEVRA changed and no base RPM was upgraded; their tags were read with the same rpm -qa query from that container's rpmdb and again from the rpmdb of a local build of images/Containerfile.devkit, all equal to the recorded tags of the same names, and the other 116 equal licenses/ubi9-python-314-minimal.rpms.txt.",
       "wheels": "generate --kit --wheelhouse against the dev wheelhouse: 83 wheels, each the exact locked bytes (name, version, file name and sha256 of requirements.dev.lock.txt). Recorded 2026-10-31 from /opt/devkit/wheelhouse of the pinned image; regenerate from the factory's dev wheelhouse (python3 scripts/dependency_lock.py prepare --profile dev), which holds the same hash-locked bytes, never from installed site-packages."
     },
     "python": [
