@@ -266,3 +266,13 @@ missing or misshapen, or when it names another z/OS Secret. Rotation and the
 recipe are in the [site procedure](deploy.md#zos-read-deploy). Nothing
 changes with reads off.
 
+## 2026-12-03 ADR-0019 The four local:colab tasks are retired
+
+The Colab G4 lane is retired ([ADR-0019](adr/0019-retire-colab-pipeline.md)),
+and its four development tasks leave with no successor. They never ran in the
+gap or at the site; nothing there changes.
+
+- removed `task_names:local:colab:initialize-fresh`; retired by ADR-0019
+- removed `task_names:local:colab:prepare`; retired by ADR-0019
+- removed `task_names:local:colab:run`; retired by ADR-0019
+- removed `task_names:local:colab:stop`; retired by ADR-0019
