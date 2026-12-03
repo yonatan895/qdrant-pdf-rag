@@ -1,4 +1,4 @@
-"""Publish-time source catalog (issue #827): one entry per published source revision.
+"""Publish-time source catalog: one entry per published source revision.
 
 Built from what the staging build already stores: completion markers bound to
 the staging physical, plus each chunk's identity labels and physical page span
@@ -80,7 +80,7 @@ def decode_catalog_summary(value: object) -> dict:
 def _edge_label(label: object, side: int) -> str | None:
     """The printed label of one end of a chunk's span, only when it is
     unambiguous: a single label, or one side of exactly one `a–b` range.
-    '' (no honest label, issue #271) and anything else read as None."""
+    '' (no honest label) and anything else read as None."""
     if not isinstance(label, str) or not label:
         return None
     parts = label.split(_LABEL_RANGE)
@@ -309,7 +309,7 @@ def decode_catalog_point(control: str, point_id: object, payload: object) -> dic
     the three payload keys, the schema, every entry field's type, a sane page
     span, and the point id bound to `(control, source_revision)`. Returns the
     entry; anything else raises SourceCatalogError. Shared by publication
-    readback and the serving-side listing (#828)."""
+    readback and the serving-side listing."""
     if not isinstance(payload, dict) or set(payload) != {"record_type", "catalog_schema", "entry"}:
         raise SourceCatalogError("a stored source catalog entry is malformed")
     entry = payload["entry"]

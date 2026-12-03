@@ -1,4 +1,4 @@
-"""Document-generation completion records (issue #359).
+"""Document-generation completion records.
 
 Deterministic chunk UUID5s permit replay; they do not prove completeness.
 A single surviving point (or an unbound inventory line) must never cause a
@@ -10,19 +10,20 @@ explicit completion point in a separate collection derived from the target:
 The completion is written only after every expected batch is acknowledged
 and the stored points verify (count + chunk-ID/content digests). Every skip
 path requires a valid completion tied to the actual target generation;
-missing or mismatched completions re-ingest, never skip. Pre-revision
-(sourceless) markers and points are unsupported: markers fail validation and
-read as absent, and refresh planning refuses documents carrying such points.
+missing or mismatched completions re-ingest, never skip. Sourceless markers
+and points are unsupported: markers fail validation and read as absent, and
+refresh planning refuses documents carrying such points.
 
 A cloned publication staging may carry a walked document from its live
-ancestor (issue #1372): `carry_marker` accepts the ancestor's marker only
-when it equals the record this run would write, and the planner writes a
-staging-bound marker (`carried_from`) only after the cloned points verify.
+ancestor: `carry_marker` accepts the ancestor's marker only when it equals
+the record this run would write, and the planner writes a staging-bound
+marker (`carried_from`) only after the cloned points verify.
 
 A refresh deletes before re-upserting inside the staging generation, so a
 crash mid-refresh leaves no completion (safe retry); readers keep the old
 generation through the alias until the verified swap (`ingest/publish.py`).
-Rollback/GC are deliberate operator actions.
+Rollback/GC are deliberate operator actions. Contract: docs/ingest.md,
+"Completeness, publication and writer coordination".
 """
 
 from __future__ import annotations
@@ -58,24 +59,22 @@ from mainframe_rag.ports import QdrantPoints, QdrantReader
 
 _COMPLETION_SUFFIX = "__completions"
 
-# Completion/staging identity scheme version (issue #391 F2): the pre-391
-# fingerprint omitted operator-revision and contextual/sparse fields, so an
-# A→B revision change produced the same generation id and old markers could
-# certify stale vectors. Any future format change bumps this; old markers
-# then read as absent (one fail-closed re-ingest cycle).
+# Version of the completion/staging identity scheme (`representation_fingerprint`).
+# Any format change bumps it; old markers then read as absent (one fail-closed
+# re-ingest cycle).
 REPRESENTATION_FINGERPRINT_VERSION = 2
 
 _COMPLETION_KEYWORD_INDEXES = ("doc_id", "sha256", "rules_v", "generation_id", "target_collection")
 
-# Bound buffered chunk text during single-pass verification (#1298, #374).
-# Corpora under this cap verify every document in one data scroll; oversized
-# corpora verify remaining documents via per-document fallback scans.
+# Bound on chunk text buffered during single-pass verification. Corpora under
+# this cap verify every document in one data scroll; past it, the remaining
+# documents verify through per-document scans.
 DEFAULT_VERIFY_TEXT_BUDGET_BYTES = 64 * 1024 * 1024
 
 
 @dataclass(frozen=True)
 class CompletionSnapshot:
-    """Single-scroll snapshot of `<collection>__completions` (issue #1298)."""
+    """Single-scroll snapshot of `<collection>__completions`."""
 
     control_exists: bool
     raw_records: list[models.Record]
@@ -133,7 +132,7 @@ class _DocPointsSummary:
 
 @dataclass
 class VerificationSnapshot:
-    """Bounded-memory single-pass snapshot of control + data collections (#1298).
+    """Bounded-memory single-pass snapshot of control + data collections.
 
     Shared across migration stale-marker checks, `verify_searchable_coverage`
     (`is_doc_complete` + `audit_unmarked_residue`), `verify_all_complete`, and
@@ -184,8 +183,8 @@ class VerificationSnapshot:
     def verify_marker(self, client: QdrantReader, settings: Settings, marker: CompletionRecord) -> bool:
         """Whether this collection's stored points match one marker's
         revision, count and digests (the points half of `verify_doc`). The
-        caller chose the marker; this never looks one up, so an ancestor
-        marker (issue #1372 carry) verifies against THIS collection's points."""
+        caller chose the marker; this never looks one up, so a carried
+        ancestor marker verifies against THIS collection's points."""
         doc_id, source_rev = marker.doc_id, marker.source_rev
         sha256, rules_v = marker.sha256, marker.rules_v
         if marker.expected_chunks < 1:
@@ -337,36 +336,33 @@ class CompletionRecord(BaseModel):
     embed_mode: str = ""
     embed_model: str | None = None
     dense_dim: int | None = None
-    # Representation contract this generation was verified under (issue
-    # #362): ties the completion to the manifest. Required: pre-manifest
-    # markers fail validation and read as absent, never a pass.
-    # Skip eligibility rides the generation identity (the versioned
-    # REEMBED_FIELDS fingerprint, issue #391 F2), never this digest: a
-    # record-only query-prefix change must keep skipping. The digest is the
-    # commit-time residue proof for a representation migration.
+    # Representation contract this generation was verified under. Required:
+    # markers without it fail validation and read as absent. Skip eligibility
+    # rides `generation_id` (the REEMBED_FIELDS fingerprint), never this
+    # digest, so a record-only query-prefix change keeps skipping; the digest
+    # is the commit-time residue proof for a representation migration.
     manifest_digest: str
-    # Source revision this marker certifies (issue #361): markers are
-    # per-revision, so coexisting revisions under one doc_id verify
-    # independently. Required: sourceless markers read as absent.
+    # Source revision this marker certifies: markers are per-revision, so
+    # coexisting revisions under one doc_id verify independently. Required:
+    # sourceless markers read as absent.
     source_rev: str
     finished_at: float = Field(default_factory=time.time)
-    # Issue #1372: the live generation this marker was carried from (its
-    # cloned points verified here, nothing re-parsed or re-embedded). None
-    # for a marker this run's own upsert wrote; the key is then omitted from
-    # the stored payload, so ordinary markers keep their pre-#1372 bytes. A
-    # forced checkpoint resume never accepts a carried marker.
+    # The live generation this marker was carried from (its cloned points
+    # verified here, nothing re-parsed or re-embedded). None for a marker this
+    # run's own upsert wrote; the key is then omitted from the stored payload.
+    # A forced checkpoint resume never accepts a carried marker.
     carried_from: str | None = None
 
 
 # Fields a carry ancestor's marker may differ in from the record this run
-# would write (issue #1372 per-document rule 4): where it lives, when, and
-# its own provenance (a chained carry inherits a carried marker). Every
-# other field, manifest_digest included, must be equal.
+# would write: where it lives, when, and its own provenance (a chained carry
+# inherits a carried marker). Every other field, manifest_digest included,
+# must be equal.
 CARRY_IGNORED_FIELDS = frozenset({"target_collection", "finished_at", "carried_from"})
 
 
 def completion_collection_name(settings: Settings) -> str:
-    """Separate collection tied to the actual target (req 3)."""
+    """Completion collection of the configured target collection."""
     return completion_collection_for(settings.qdrant_collection)
 
 
@@ -376,16 +372,15 @@ def completion_collection_for(collection: str) -> str:
 
 
 def representation_fingerprint(settings: Settings, rules_v: str) -> str:
-    """Generation identity for the stored representation (issue #391 F2).
+    """Generation identity for the stored representation.
 
     Versioned digest of the manifest's REEMBED_FIELDS projection — the one
     policy tuple `compare_manifests` uses — so completion ids, staging
     names, and the compatibility gate cannot drift from one another. The
-    operator embedding revision rides inside the projection (the pre-391
-    fingerprint omitted it, which is exactly how A vectors could be skipped
-    as B after a revision-only change). Record-only fields (dense query
-    prefix) and the manifest state envelope stay out. The `rp2:` prefix
-    makes the identity scheme itself versioned: a future format change
+    operator embedding revision rides inside the projection, so a
+    revision-only change never lets A vectors skip as B. Record-only fields
+    (dense query prefix) and the manifest state envelope stay out. The
+    `rp<N>:` prefix versions the identity scheme itself: a format change
     bumps it and invalidates old markers explicitly — one fail-closed
     re-ingest cycle, never a silent pass.
     """
@@ -403,9 +398,7 @@ def doc_generation_id(settings: Settings, sha256: str, rules_v: str, source_labe
 
     source_labels is the `source_labels()` CLI triple: vendor/product/version
     overrides change point payloads AND embed headers, so a generation
-    certified under one triple must never satisfy a run under another.
-    Pre-triple markers carry a shorter id and mismatch exactly once
-    (fail-closed re-ingest, never a wrong skip)."""
+    certified under one triple must never satisfy a run under another."""
     return f"{sha256}|{representation_fingerprint(settings, rules_v)}|{source_labels}"
 
 
@@ -444,11 +437,8 @@ def completion_point_id(
 ) -> str:
     """Deterministic, idempotent completion point id (chunk UUID5 untouched).
 
-    The id scopes to the source revision (issue #361): two revisions
-    sharing a doc_id must not overwrite each other's markers. Pre-361B
-    markers used the shorter (target, doc_id, generation) key and are
-    unreachable under the new scheme — they read as absent (one re-ingest
-    cycle rewrites them), never as valid.
+    The id scopes to the source revision: two revisions sharing a doc_id
+    must not overwrite each other's markers.
     """
     rev = source_rev if source_rev is not None else ""
     key = f"completion|{target_collection}|{doc_id}|{rev}|{generation_id}"
@@ -458,7 +448,7 @@ def completion_point_id(
 def ensure_completion_collection(client: QdrantPoints, settings: Settings) -> str:
     """Create the completions collection + indexes if missing (idempotent).
 
-    Shares the corpus distribution policy (issue #360): control state must
+    Shares the corpus distribution policy: control state must
     survive the same node loss as the data it gates, so the selected policy
     applies here verbatim and the existing-collection examination is the
     same read-only check — never recreation."""
@@ -550,7 +540,7 @@ def completion_record(
 ) -> CompletionRecord:
     """The marker this run writes for one verified document generation under
     `settings` (one rule shared by `write_completion` and the carry
-    equality check, issue #1372)."""
+    equality check)."""
     try:
         dim = settings.require_dense_dim()
     except RuntimeError:
@@ -588,7 +578,7 @@ def write_completion(
     carried_from: str | None = None,
 ) -> CompletionRecord:
     """Persist the completion only after verification (caller verifies first).
-    `carried_from` names the live ancestor of a carried marker (issue #1372)."""
+    `carried_from` names the live ancestor of a carried marker."""
     name = completion_collection_name(settings)
     record = completion_record(
         settings,
@@ -628,9 +618,9 @@ def carry_marker(
     witness: tuple[str | None, str | None, str | None],
 ) -> CompletionRecord | None:
     """The live ancestor's marker a cloned staging may carry for one walked
-    document (issue #1372 per-document rules 2-5), else None. Read-only and
-    decided on markers only; the caller still verifies the cloned points
-    against the returned marker (rule 6) before writing anything.
+    document, else None. Read-only and decided on markers only; the caller
+    still verifies the cloned points against the returned marker before
+    writing anything. A marker is returned only when:
 
     - no marker bound to this staging exists for (doc_id, source_rev): such
       a marker failed the ordinary skip, so the document re-ingests;
@@ -669,10 +659,10 @@ def carry_marker(
 
 
 def delete_carried_completions(client: QdrantPoints, settings: Settings) -> int:
-    """Remove every carried marker bound to this staging (issue #1372) and
-    return how many. A build that any attempt ran forced must re-embed what
-    an earlier unforced attempt carried: once removed, those documents have
-    no staging-bound marker, so neither the ordinary skip nor a checkpoint
+    """Remove every carried marker bound to this staging and return how
+    many. A build that any attempt ran forced must re-embed what an earlier
+    unforced attempt carried: once removed, those documents have no
+    staging-bound marker, so neither the ordinary skip nor a checkpoint
     resume can keep their inherited points. Staging controls only."""
     name = completion_collection_name(settings)
     if not client.collection_exists(name):
@@ -699,11 +689,11 @@ def delete_carried_completions(client: QdrantPoints, settings: Settings) -> int:
 def delete_superseded_completions(
     client: QdrantPoints, settings: Settings, doc_id: str, source_rev: str, keep_id: str
 ) -> None:
-    """After a carried marker is written (issue #1372), remove every other
-    marker of the same (doc_id, source_rev) from this staging's control
-    collection, by point id: the ancestor's inherited marker would otherwise
-    accumulate one copy per generation. Exact pair only, so a coexisting
-    revision under the same doc_id keeps its marker (#1004)."""
+    """After a carried marker is written, remove every other marker of the
+    same (doc_id, source_rev) from this staging's control collection, by
+    point id: the ancestor's inherited marker would otherwise accumulate one
+    copy per generation. Exact pair only, so a coexisting revision under the
+    same doc_id keeps its marker."""
     name = completion_collection_name(settings)
     if not client.collection_exists(name):
         return
@@ -764,11 +754,11 @@ def delete_completion(
 
 def delete_revision_completions(client: QdrantPoints, settings: Settings, source_rev: str) -> None:
     """Invalidate every marker of one source revision, under whichever doc_id
-    it was recorded (issues #1005/#1006): the companion of `delete_by_revision`
-    for a revision this refresh deletes that is not the document being
-    written (swept residue, or a lineage revision printed under another form
-    number). Selected client-side by exact `source_rev`, deleted by point id;
-    a revision's points and markers leave together, so no zero-point marker
+    it was recorded: the companion of `delete_by_revision` for a revision
+    this refresh deletes that is not the document being written (swept
+    residue, or a lineage revision printed under another form number).
+    Selected client-side by exact `source_rev`, deleted by point id; a
+    revision's points and markers leave together, so no zero-point marker
     is left behind."""
     name = completion_collection_name(settings)
     if not client.collection_exists(name):
@@ -889,16 +879,13 @@ def is_doc_complete(
 ) -> bool:
     """Skip gate: valid completion + verified points, same revision generation.
 
-    The generation binding is the versioned REEMBED_FIELDS fingerprint
-    (issue #391 F2): a revision-only change alters `expected_gen`, so an A
-    marker can never satisfy a B run. `m.manifest_digest` deliberately does
-    NOT gate here — it covers record-only fields, and query-prefix drift
-    must keep skipping. Only the revision's own marker for the expected
-    generation certifies a skip.
+    Only the revision's own marker for the expected generation (the
+    REEMBED_FIELDS fingerprint) certifies a skip. `m.manifest_digest`
+    deliberately does NOT gate here: it covers record-only fields, and
+    query-prefix drift must keep skipping.
 
     A forced-build resume supplies required_manifest_digest: only a scoped
     checkpoint written under that exact contract can save migration work.
-    Ordinary compatible/record-only drift retains the existing policy.
     """
     expected_gen = doc_generation_id(settings, sha256, rules_v, source_labels)
     scoped = read_completion(
@@ -936,13 +923,13 @@ def is_revision_committed(
     bound to this collection or to `ancestor`, whose points verify in this
     collection. Crash residue never passes — refresh wipes markers before
     points, so partial data has no marker to validate. A marker bound to any
-    other collection never certifies (#1039).
+    other collection never certifies.
 
-    `ancestor` is the live generation a publication staging was cloned from
-    (issue #1004): the clone carries the marker a committed sibling's own
-    publication wrote for that physical, and its points are the committed
-    bytes (count, ids and content digests verify). Sweeping them as residue
-    would drop a published revision without a retirement. Skip eligibility
+    `ancestor` is the live generation a publication staging was cloned from:
+    the clone carries the marker a committed sibling's own publication wrote
+    for that physical, and its points are the committed bytes (count, ids
+    and content digests verify). Sweeping them as residue would drop a
+    published revision without a retirement. Skip eligibility
     (`is_doc_complete`) still requires a marker for this target."""
     targets = {settings.qdrant_collection} | ({ancestor} if ancestor else set())
     for m in _doc_markers(client, settings, doc_id):
@@ -969,7 +956,7 @@ def _is_marker_excluded(
     exclude_doc_ids: frozenset[str],
     retire_plan: dict[str, dict[str, set[str] | bool]] | None,
 ) -> bool:
-    """Check whether a completion marker is excused under an approved removal plan (issue #391 R-REV)."""
+    """Whether a completion marker is excused under an approved removal plan."""
     if doc_id not in exclude_doc_ids:
         return False
     if not retire_plan or doc_id not in retire_plan:
@@ -993,22 +980,23 @@ def stale_completion_markers(
     snapshot: VerificationSnapshot | None = None,
 ) -> tuple[int, list[str]]:
     """Completion markers NOT certified under `wanted_digest` — the
-    commit-time scope proof for a representation migration (issue #391 F2).
+    commit-time scope proof for a representation migration.
 
     After a migration re-embeds the walked corpus, every remaining marker
-    whose `manifest_digest` differs (or is missing) certifies vectors under another contract: those docs were not re-embedded
-    by this run (corpus deletions, retained sibling revisions, `--limit`
-    holes) and their vectors may still be searchable. The caller refuses to
-    commit while any remain. `exclude_doc_ids` and `retire_plan` name documents
-    and revisions under a lock-validated removal plan that applies before the
-    swap audit: their markers are about to be deleted explicitly, and the
-    post-removal audit refuses any remnant the plan did not actually remove.
-    Read-only, paginated; the manifest point has no `doc_id` and never counts.
-    `require_stored_points` (the migration commit, issue #1005) counts a
-    marker only while its (doc_id, source_rev) still holds a point in this
-    collection: a zero-point marker certifies no searchable vector, and the
-    coverage proof that follows independently attributes every point. A
-    marker without a source revision is unsupported data and always counts.
+    whose `manifest_digest` differs (or is missing) certifies vectors under
+    another contract: those docs were not re-embedded by this run (corpus
+    deletions, retained sibling revisions, `--limit` holes) and their
+    vectors may still be searchable. The caller refuses to commit while any
+    remain. `exclude_doc_ids` and `retire_plan` name documents and revisions
+    under a lock-validated removal plan that applies before the swap audit:
+    their markers are about to be deleted explicitly, and the post-removal
+    audit refuses any remnant the plan did not actually remove. Read-only,
+    paginated; the manifest point has no `doc_id` and never counts.
+    `require_stored_points` (the migration commit) counts a marker only
+    while its (doc_id, source_rev) still holds a point in this collection:
+    a zero-point marker certifies no searchable vector, and the coverage
+    proof that follows independently attributes every point. A marker
+    without a source revision is unsupported data and always counts.
     Returns (count, sample labels)."""
     if snapshot is not None:
         if not snapshot.completions.control_exists:
@@ -1078,11 +1066,11 @@ def _revision_stored(client: QdrantReader, settings: Settings, source_rev: str) 
 
 class UnsupportedLegacyDataError(RuntimeError):
     """Fail-closed refresh abort: a document has stored points without a
-    source revision. Pre-revision (pre-361B) data is no longer supported, so
-    nothing deletes, migrates or certifies it. The report carries the doc_id
-    and the stray content ids only — never manual text or filesystem
-    details. Defined here, not in a rule module: rule-module bytes are the
-    extraction-rules version (rules_version.py)."""
+    source revision. Pre-revision data is unsupported, so nothing deletes,
+    migrates or certifies it. The report carries the doc_id and the stray
+    content ids only — never manual text or filesystem details. Defined
+    here, not in a rule module: rule-module bytes are the extraction-rules
+    version (rules_version.py)."""
 
     def __init__(self, doc_id: str, stray_sha16s: list[str]) -> None:
         self.doc_id = doc_id
@@ -1102,20 +1090,19 @@ def plan_refresh_deletes(
     *,
     ancestor: str | None = None,
 ) -> set[str]:
-    """Delete plan for a refresh (issue #361). Returns the revisions to
-    delete. Raises BEFORE any delete — callers delete only after this
-    returns:
+    """Delete plan for a refresh. Returns the revisions to delete. Raises
+    BEFORE any delete — callers delete only after this returns:
 
     - a stale current revision is always replaced (a valid one would have
       skipped already, except under --reingest);
     - inventory lineage replaces precisely (the lineage revision, if
       present and different) — under this doc_id or any other: lineage is
       the path's previous source revision, and a reissue may print a new
-      form number (issue #1006);
+      form number;
     - committed coexisting revisions are left alone — replacing one needs
       its lineage (replacement without lineage would be the overwrite bug);
       a sibling the staging inherited from `ancestor` (the live generation
-      it was cloned from) counts as committed (issue #1004);
+      it was cloned from) counts as committed;
     - completion-less residue is deleted (crash-safe retry);
     - sourceless points under the document raise UnsupportedLegacyDataError
       (pre-revision data is unsupported; nothing is deleted or migrated).
@@ -1158,7 +1145,7 @@ def _stray_sha16s(client: QdrantReader, settings: Settings, doc_id: str) -> list
 
 
 def acquire_run_lock(progress_path: Path) -> IO[Any]:
-    """Cross-process single-writer guard (req 6): fcntl LOCK_EX|LOCK_NB.
+    """Cross-process single-writer guard: fcntl LOCK_EX|LOCK_NB.
 
     Held for the whole run; a second process sharing the progress directory
     fails closed instead of interleaving check-delete-upsert sequences.
@@ -1181,7 +1168,7 @@ def acquire_run_lock(progress_path: Path) -> IO[Any]:
 
 def release_run_lock(handle: IO[Any]) -> None:
     """Release the run lock (idempotent, never raises), including a legacy-named
-    publish lock riding on it (issue #1028)."""
+    publish lock riding on it."""
     legacy = getattr(handle, "legacy_lock", None)
     if legacy is not None:
         release_run_lock(legacy)
@@ -1192,16 +1179,15 @@ def release_run_lock(handle: IO[Any]) -> None:
 
 
 def publish_lock_path(progress_path: Path, alias: str) -> Path:
-    """Target-identified lock file (issue #405 R2): publishers for the same
-    alias serialize on one path regardless of which progress file names the
-    run. Same-alias runs must therefore share the progress directory (already
-    required for refresh lineage); different directories are operator error
-    and remain guarded only by the pre-swap live recheck. The sanitisation
-    maps the alias charset onto the lock filename. An alias the mapping
-    changes gets a short digest of the full alias appended (issue #1028), so
-    two distinct aliases that sanitize alike never share a lock or the build
-    sidecar derived from it; an alias already in the charset keeps its
-    historical file name."""
+    """Target-identified lock file: publishers for the same alias serialize
+    on one path regardless of which progress file names the run. Same-alias
+    runs must therefore share the progress directory (already required for
+    refresh lineage); different directories are operator error and remain
+    guarded only by the pre-swap live recheck. The sanitisation maps the
+    alias charset onto the lock filename. An alias the mapping changes gets
+    a short digest of the full alias appended, so two distinct aliases that
+    sanitize alike never share a lock or the build sidecar derived from it;
+    an alias already in the charset keeps its historical file name."""
     safe = _legacy_lock_stem(alias)
     if safe != alias:
         safe = f"{safe}-{hashlib.sha256(alias.encode()).hexdigest()[:12]}"
@@ -1216,24 +1202,24 @@ def _legacy_lock_stem(alias: str) -> str:
 
 
 def legacy_publish_lock_path(progress_path: Path, alias: str) -> Path | None:
-    """The pre-#1028 lock name (sanitized alias only), or None when the alias
-    is already in the charset and its lock name never changed."""
+    """The legacy lock name (sanitized alias, no digest), or None when the
+    alias is already in the charset and its lock name never changed."""
     safe = _legacy_lock_stem(alias)
     return None if safe == alias else progress_path.parent / f"publish-{safe}.lock"
 
 
 def acquire_publish_lock(progress_path: Path, alias: str) -> IO[Any]:
-    """Publication writer ownership (issue #405 R2): fcntl LOCK_EX|LOCK_NB
-    held from staging resolution through alias cutover. A second live
-    publisher for the same target fails closed here — locks are never
-    stolen, and fcntl releases on process death so a held lock always
-    means a live holder on this host. Multi-host concurrent publication
-    is unsupported (operator discipline, as with the progress lock)."""
+    """Publication writer ownership: fcntl LOCK_EX|LOCK_NB held from staging
+    resolution through alias cutover. A second live publisher for the same
+    target fails closed here — locks are never stolen, and fcntl releases on
+    process death so a held lock always means a live holder on this host.
+    Multi-host concurrent publication is unsupported (operator discipline,
+    as with the progress lock)."""
     lock_path = publish_lock_path(progress_path, alias)
     lock_path.parent.mkdir(parents=True, exist_ok=True)
-    # Upgrade compatibility (issue #1028): an alias whose lock name changed
-    # also takes the legacy-named lock, always after the new one (fixed order,
-    # no deadlock), so an older release's publisher still excludes this one.
+    # Upgrade compatibility: an alias whose lock name changed also takes the
+    # legacy-named lock, always after the new one (fixed order, no deadlock),
+    # so an older release's publisher still excludes this one.
     legacy = legacy_publish_lock_path(progress_path, alias)
     handles: list[Any] = []
     try:
@@ -1270,8 +1256,8 @@ def plan_retire_deletes(
     approved_revs: dict[str, set[str | None]],
     requested: dict[str, set[str | None]],
 ) -> dict[str, dict[str, set[str] | bool]]:
-    """Retirement delete plan for explicitly approved removals (issue #405
-    R1). `approved_revs` maps doc_id to the revisions in the last approved
+    """Retirement delete plan for explicitly approved removals.
+    `approved_revs` maps doc_id to the revisions in the last approved
     inventory; `requested` maps doc_id to the revisions named by
     --retire-doc (None in the set means the whole document). Returns
     {doc_id: {"revs": named revisions to delete, "whole": whole-document
