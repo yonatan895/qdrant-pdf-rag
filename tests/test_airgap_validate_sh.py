@@ -1,12 +1,4 @@
-"""scripts/airgap/validate.sh pre-flight validation tests (issue #15).
-
-Tests validate.sh in dry-run mode against hermetic stubs:
-- Required env vars fail-closed when unset.
-- Format checks: positive integer DENSE_DIM, http/https EMBED_BASE_URL.
-- Storage class checks: NFS-looking names refused.
-- Missing CLI tools fail-closed.
-- Clean configuration exits 0.
-"""
+"""scripts/airgap/validate.sh pre-flight validation tests, against hermetic stubs."""
 
 import hashlib
 import os
@@ -37,7 +29,7 @@ from tests.helpers_airgap import (
 IMAGE_SHA = "b" * 40
 
 
-# Issue #1301: validate runs airgap:deploy's read-only preflight, which reads the
+# validate runs airgap:deploy's read-only preflight, which reads the
 # Secret keys the release references, the OpenObserve credentials, the namespace
 # service CA and the Route inventory. The fixture cluster answers like a healthy
 # OpenShift namespace (every key present, a strong OpenObserve root password, no
@@ -69,7 +61,7 @@ def tree(tmp_path):
         write_stub(tmp_path / "bin" / name, STUB_TOOL)
     for name in ("kubectl", "kubectl-healthy"):
         write_stub(tmp_path / "bin" / name, HEALTHY_KUBECTL)
-    # validate renders the application release with the pinned Helm (#1301).
+    # validate renders the application release with the pinned Helm.
     install_rendering_helm(tmp_path)
     return tmp_path
 
@@ -92,7 +84,7 @@ def _run(tree, extra_env=None):
     env = {
         "PATH": system_path(tree / 'bin'),
         "AIRGAP_DRYRUN": "1",
-        # Issue #478: an empty regular file (not /dev/null) keeps the
+        # An empty regular file (not /dev/null) keeps the
         # environment-only shape while ignoring repo ./airgap.env. A
         # distinct name: case.env stays owned by per-test file content.
         "AIRGAP_ENV": _write_empty_env_file(tree),
@@ -105,7 +97,7 @@ def _run(tree, extra_env=None):
         "EMBED_MODEL_REVISION": "rev-1",
         "EMBED_BASE_URL": "http://vllm:8000/v1",
         "OPENWEBUI_ENABLED": "false",  # default-on (ADR-0008): fixtures opt out explicitly
-        # Issue #360: fixtures select the explicit single-node 1/1/1 profile;
+        # Fixtures select the explicit single-node 1/1/1 profile;
         # the production preset is exercised by its own test below.
         "QDRANT_SHARD_NUMBER": "1",
         "QDRANT_REPLICATION_FACTOR": "1",
@@ -145,7 +137,7 @@ def test_dryrun_spellings_are_a_dry_run_and_never_touch_the_cluster(tree, value)
     assert r.returncode == 0, r.stderr
     assert "(dry-run mode)" in r.stdout
     assert not log.exists(), log.read_text()
-    # #1301: the dry-run renders deploy's release locally (version, lint, template) and
+    # The dry-run renders deploy's release locally (version, lint, template) and
     # never calls a Helm verb that reaches the cluster.
     verbs = {line for line in helm_log.read_text().splitlines()
              if line in ("version", "lint", "template", "upgrade", "install", "uninstall", "rollback")}
@@ -235,7 +227,7 @@ def test_invalid_configuration_fails_closed(tree, extra_env, exit_code, messages
 
 @pytest.mark.parametrize(("template", "downgrade", "needle"), [
     ("agent-deployment.yaml", False, "read-only-api-key"),
-    # Issue #366 mirror: ingest owns corpus mutation, so read-only must fail too.
+    # Ingest owns corpus mutation, so read-only must fail too.
     ("ingest-job.yaml", True, "to api-key"),
     ("ingest-job.yaml", False, "read-only"),
 ], ids=["agent-write-key", "ingest-readonly", "ingest-copresent-readonly"])
@@ -263,9 +255,9 @@ def test_validate_qdrant_key_role_fails_closed(tree, template, downgrade, needle
 
 
 def test_validate_tracing_off_deploys_no_trace_backend_and_explicit_collector_passes_through(tree):
-    # OpenObserve is the only bundled backend (#956): off removes it, an
+    # OpenObserve is the only bundled backend: off removes it, an
     # explicit http(s) collector is reported as given; the retired
-    # JAEGER_ENABLED switch is refused (#1070), never silently ignored.
+    # JAEGER_ENABLED switch is refused, never silently ignored.
     off = _run(tree, {"OTEL_EXPORTER_OTLP_ENDPOINT": "off"})
     assert off.returncode == 0, off.stderr
     assert "Trace backend:     not deployed" in off.stdout
@@ -382,7 +374,7 @@ def _run_with_recording_stubs(tree, extra_env):
 
 
 def test_missing_explicit_env_file_fails_before_any_tool(tree):
-    # Issue #478: a typo'd selection must fail even when every other
+    # A typo'd selection must fail even when every other
     # required variable is valid — never silently become env-only.
     missing = str(tree / "poc-478-missing.env")
     assert not os.path.exists(missing)
@@ -396,11 +388,10 @@ def test_missing_explicit_env_file_fails_before_any_tool(tree):
 
 
 def test_taskfiles_do_not_load_airgap_env():
-    # Locks the precedence fix at its new locus (issue #402 D): no Taskfile
-    # may declare a `dotenv:` that loads the executable airgap.env file —
-    # a task-level load would silently override explicit caller values with
-    # stale file values. Scripts source the file themselves (see common.sh
-    # OPERATOR_ENV_KEYS); Task passes per-task bridges only.
+    # No Taskfile may declare a `dotenv:` that loads the executable
+    # airgap.env file — a task-level load would silently override explicit
+    # caller values with stale file values. Scripts source the file themselves
+    # (see common.sh OPERATOR_ENV_KEYS); Task passes per-task bridges only.
     taskfiles = [REPO / "Taskfile.yml", *sorted((REPO / "taskfiles").glob("*.yml"))]
     assert len(taskfiles) >= 7, [p.name for p in taskfiles]
     offenders = [p for p in taskfiles
@@ -464,8 +455,8 @@ def test_validate_pull_secret_bad_name_fails_closed(tree):
 @pytest.mark.parametrize(("stub", "rc", "needle"), [
     (None, 0, "Gateway key Secret 'gateway-api-keys' verified"),
     ("secret", 1, "Secret 'gateway-api-keys' not found"),
-    # #1301: deploy reads the Secret's keys before it creates anything, so a
-    # missing namespace is refused here too (it was a notice).
+    # deploy reads the Secret's keys before it creates anything, so a
+    # missing namespace is refused here too.
     ("namespace", 1, "does not exist: airgap:deploy reads Secret 'gateway-api-keys' there"),
 ], ids=["secret-present", "secret-missing", "namespace-missing"])
 def test_validate_live_verifies_the_gateway_secret(tree, stub, rc, needle):
@@ -478,7 +469,7 @@ def test_validate_live_verifies_the_gateway_secret(tree, stub, rc, needle):
 
 def _git_checkout(tree, manifest_sha):
     """Turn the fixture tree into a git checkout at a different HEAD than
-    the packed manifest: the exact IMAGE_SHA-only bypass shape (issue #414).
+    the packed manifest: the exact IMAGE_SHA-only bypass shape.
     Returns the checkout HEAD."""
     import subprocess
 
@@ -496,7 +487,7 @@ def _git_checkout(tree, manifest_sha):
 
 
 def test_validate_live_refuses_image_sha_only_bypass(tree):
-    """Issue #414: workspace HEAD=A with dist/MANIFEST from bundle B and
+    """Workspace HEAD=A with dist/MANIFEST from bundle B and
     IMAGE_SHA=B must fail before any mutation — the operator setting alone
     never establishes which code executes."""
     _git_checkout(tree, IMAGE_SHA)
@@ -519,7 +510,7 @@ def test_validate_live_matching_checkout_passes_manifest_section(tree):
     subprocess.run(["git", "add", "."], cwd=tree, check=True)
     subprocess.run(["git", "commit", "-m", "approved checkout"], cwd=tree, check=True, capture_output=True)
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=tree, text=True).strip()
-    # #1301: a packed MANIFEST binds the vendored chart bytes (deploy's preflight).
+    # A packed MANIFEST binds the vendored chart bytes (deploy's preflight).
     chart_sha = hashlib.sha256(next((tree / "charts").glob("qdrant-*.tgz")).read_bytes()).hexdigest()
     write_signed_manifest(dist, f"sha: {head}\nchart_sha256: {chart_sha}\n")
     r = _run(tree, {"AIRGAP_DRYRUN": "0", "IMAGE_SHA": head})
@@ -528,10 +519,10 @@ def test_validate_live_matching_checkout_passes_manifest_section(tree):
     assert "verified against packed MANIFEST" in r.stdout
 
 
-# The connected opt-out (#1118 F1): accepted only with CI_REHEARSAL=1.
+# The connected opt-out: accepted only with CI_REHEARSAL=1.
 _OPT_OUT = {"AIRGAP_UNVERIFIED_CHECKOUT": "1", "CI_REHEARSAL": "1"}
 
-# Fixed refusal messages of the verified-release guard (#1118 F1), whole.
+# Fixed refusal messages of the verified-release guard, whole.
 _NO_MANIFEST = ("FAIL: checkout is not a verified signed release (no packed MANIFEST) — run from the "
                 "checkout that bootstrap.sh creates from the signed bundle, with SNEAKERNET_TRUSTED_PUB set; "
                 "only a connected developer or CI lane may set AIRGAP_UNVERIFIED_CHECKOUT=1 with "
@@ -573,7 +564,7 @@ def _guard_probe(tree):
 
 
 def _guard_run(tree, manifest_rel, extra_env=None):
-    """Run the real guard. The release trust anchor (#1118 F1) is configured
+    """Run the real guard. The release trust anchor is configured
     unless the caller overrides it; a None value removes a key."""
     import subprocess
 
@@ -610,13 +601,13 @@ def _guard_tree(tree, *, commit=False):
 
 def test_checkout_guard_dryrun_keeps_the_notice_with_a_mismatched_checkout(tree):
     """Preview renders nothing, so the dry-run lane keeps its notice-only
-    behavior even with a mismatched checkout (issue #414)."""
+    behavior even with a mismatched checkout."""
     _guard_tree(tree, commit=True)
     r = _guard_run(tree, "dist/MANIFEST.txt", {"AIRGAP_DRYRUN": "1"})
     assert r.returncode == 0, r.stderr
     assert "not release-verified" in r.stderr
     # Connected development (no reachable MANIFEST, no bundle evidence) needs
-    # the explicit opt-out since #1118 F1; the plain run is refused.
+    # the explicit opt-out; the plain run is refused.
     shutil.rmtree(tree / "dist")
     assert _guard_run(tree, "dist/MANIFEST.txt").returncode != 0
     dev = _guard_run(tree, "dist/MANIFEST.txt", _OPT_OUT)
@@ -628,7 +619,7 @@ def test_checkout_guard_refuses_unresolved_checkout_when_manifest_is_packed(tree
     """A packed MANIFEST claims a release. A tree whose checkout identity
     cannot be resolved (a copied tree without .git, or no usable git) must not
     run live under that claim just because IMAGE_SHA was set to the packed
-    SHA (issue #414). Dry-run keeps its notice-only behavior."""
+    SHA. Dry-run keeps its notice-only behavior."""
     _guard_tree(tree)
     r = _guard_run(tree, "dist/MANIFEST.txt")
     assert r.returncode != 0
@@ -643,8 +634,8 @@ def test_checkout_guard_refuses_release_evidence_without_manifest(tree):
     """dist/SHA256SUMS is bundle evidence from bootstrap. With it present, a
     missing dist/MANIFEST.txt must not downgrade the run to the connected
     development notice: removing one file plus overriding IMAGE_SHA would
-    bypass identity (issue #414). Without any bundle evidence the notice
-    path stays only under the connected opt-out (#1118 F1), and the opt-out
+    bypass identity. Without any bundle evidence the notice path stays only
+    under the connected opt-out, and the opt-out
     never waives bundle evidence."""
     (tree / "scripts" / "airgap").mkdir(parents=True, exist_ok=True)
     shutil.copy(REPO / "scripts" / "airgap" / "common.sh", tree / "scripts" / "airgap" / "common.sh")
@@ -668,8 +659,7 @@ def _git(cwd, *args):
 
 def _make_approved(root):
     """A real git checkout whose HEAD equals the packed MANIFEST sha, with
-    tracked executable and chart content and a signed MANIFEST in dist/
-    (issue #414)."""
+    tracked executable and chart content and a signed MANIFEST in dist/."""
     (root / "scripts" / "airgap").mkdir(parents=True)
     shutil.copy(REPO / "scripts" / "airgap" / "common.sh", root / "scripts" / "airgap" / "common.sh")
     (root / "charts").mkdir()
@@ -756,7 +746,7 @@ def test_checkout_guard_works_in_git_file_worktree(approved):
 
 
 def test_checkout_guard_refuses_manifest_without_signed_bundle(approved):
-    """The guard may not read a bare dist/MANIFEST.txt (issue #414): each of
+    """The guard may not read a bare dist/MANIFEST.txt: each of
     the three chain members is required next to it."""
     ok = _approved_run(approved)
     assert ok.returncode == 0, ok.stderr
@@ -862,7 +852,7 @@ def _edited_commit(approved):
 
 
 def test_checkout_guard_refuses_a_replace_ref_that_hides_an_edit(approved):
-    """#1149 N1: `git replace <release> <edited>` makes HEAD name the release
+    """`git replace <release> <edited>` makes HEAD name the release
     sha while `git diff HEAD` compares the edited tree, so a plain git read
     sees a clean checkout. The guard reads git without replace objects and
     refuses; once the replace ref and the edit are gone the next ordinary
@@ -885,7 +875,7 @@ def test_checkout_guard_refuses_a_replace_ref_that_hides_an_edit(approved):
 def test_checkout_guard_grafts_cannot_hide_an_edit(approved):
     """A grafts file (.git/info/grafts, still honored by git) rewrites a
     commit's parents, never its tree: an edit stays a tracked change, and a
-    clean checkout under a graft still verifies (#1149 N1)."""
+    clean checkout under a graft still verifies."""
     release = _git(approved, "rev-parse", "HEAD")
     edited = _edited_commit(approved)
     (approved / ".git" / "info").mkdir(exist_ok=True)
@@ -907,7 +897,7 @@ def _restore_release(approved, release):
 
 
 def test_checkout_guard_ignores_a_git_dir_pointing_at_a_clean_clone(approved):
-    """#1149 N1: GIT_DIR/GIT_WORK_TREE naming a pristine clone of the release
+    """GIT_DIR/GIT_WORK_TREE naming a pristine clone of the release
     would make git judge that clone, not the edited checkout that executes."""
     release = _git(approved, "rev-parse", "HEAD")
     clone = approved.parent / f"{approved.name}-pristine"
@@ -921,7 +911,7 @@ def test_checkout_guard_ignores_a_git_dir_pointing_at_a_clean_clone(approved):
 
 
 def test_checkout_guard_ignores_an_index_file_that_hides_an_edit(approved):
-    """#1149 N1: GIT_INDEX_FILE naming an index whose entry carries the release
+    """GIT_INDEX_FILE naming an index whose entry carries the release
     blob with the edited file's stat data makes `git diff HEAD` trust it."""
     import hashlib
     import subprocess
@@ -951,7 +941,7 @@ def test_checkout_guard_ignores_an_index_file_that_hides_an_edit(approved):
 
 
 def test_checkout_guard_ignores_an_object_directory_that_forges_the_release(approved):
-    """#1149 N1: GIT_OBJECT_DIRECTORY naming a store whose object for the
+    """GIT_OBJECT_DIRECTORY naming a store whose object for the
     release sha holds an edited commit (git does not rehash on read) makes HEAD
     resolve to the edited tree."""
     import subprocess
@@ -1005,7 +995,7 @@ def test_checkout_guard_parent_bundle_layout_is_verified(tmp_path):
 
 
 def test_checkout_guard_verified_release_passes_and_so_does_the_next_run(approved):
-    """#1118 F1: a signed MANIFEST verified against the configured anchor (a
+    """A signed MANIFEST verified against the configured anchor (a
     file of its own, not the bundled key), HEAD equal to its sha and a clean
     tree pass silently; the next ordinary run passes the same way and the
     guard changed nothing in the checkout."""
@@ -1053,7 +1043,7 @@ def _commit_on_top(approved):
 ], ids=["no-manifest", "no-anchor", "unreadable-anchor", "bad-signature", "foreign-key", "head-differs",
         "tracked-change", "hidden-change"])
 def test_checkout_guard_refuses_what_is_not_a_verified_signed_release(approved, case, needle):
-    """#1118 F1: each way a checkout falls short of a verified signed release
+    """Each way a checkout falls short of a verified signed release
     is refused outside dry-run with its own fixed message (the whole stderr:
     no path, sha or content), and the same checkout still previews."""
     extra = {}
@@ -1081,7 +1071,7 @@ def test_checkout_guard_refuses_what_is_not_a_verified_signed_release(approved, 
 
 
 def test_checkout_guard_next_run_passes_once_the_anchor_is_set(approved):
-    """Lifecycle (#1118 F1): the missing-anchor refusal changes nothing, and
+    """Lifecycle: the missing-anchor refusal changes nothing, and
     the next ordinary run with the anchor exported passes."""
     refused = _guard_run(approved, "dist/MANIFEST.txt", {"SNEAKERNET_TRUSTED_PUB": None})
     assert refused.stderr == _NO_ANCHOR
@@ -1092,7 +1082,7 @@ def test_checkout_guard_next_run_passes_once_the_anchor_is_set(approved):
 
 @pytest.mark.parametrize("ci_rehearsal", [None, "", "0", "true"])
 def test_checkout_guard_opt_out_requires_ci_rehearsal(approved, ci_rehearsal):
-    """#1118 F1: AIRGAP_UNVERIFIED_CHECKOUT=1 without CI_REHEARSAL=1 is refused
+    """AIRGAP_UNVERIFIED_CHECKOUT=1 without CI_REHEARSAL=1 is refused
     with a fixed message, even on a checkout that would verify, and dry-run is
     unchanged."""
     extra = {"AIRGAP_UNVERIFIED_CHECKOUT": "1", "CI_REHEARSAL": ci_rehearsal}
@@ -1105,7 +1095,7 @@ def test_checkout_guard_opt_out_requires_ci_rehearsal(approved, ci_rehearsal):
 
 
 def test_checkout_guard_opt_out_keeps_the_pre_f1_rules(approved):
-    """#1118 F1: with CI_REHEARSAL=1 the opt-out runs a plain tree with the
+    """With CI_REHEARSAL=1 the opt-out runs a plain tree with the
     notice and verifies a MANIFEST on first use without an anchor, but still
     refuses a checkout whose HEAD differs from a present MANIFEST, and a
     configured anchor still pins the key."""
@@ -1130,7 +1120,7 @@ def test_checkout_guard_opt_out_keeps_the_pre_f1_rules(approved):
 
 
 def test_checkout_guard_opt_out_is_process_environment_only(approved):
-    """#1118 F1: the operator file travels to the air gap, so it can neither
+    """The operator file travels to the air gap, so it can neither
     opt out nor supply CI_REHEARSAL; a plain tree stays refused."""
     shutil.rmtree(approved / "dist")
     (approved / "airgap.env").write_text("AIRGAP_UNVERIFIED_CHECKOUT=1\nexport CI_REHEARSAL=1\n")
@@ -1150,7 +1140,7 @@ def test_checkout_guard_opt_out_refuses_an_unknown_value(approved):
                         "or unset; refusing to guess\n")
 
 
-# --- #1118 F2: the anchor for the MANIFEST's declared origin ----------------
+# --- The anchor for the MANIFEST's declared origin --------------------------
 
 _UP, _GAP = "SNEAKERNET_TRUSTED_PUB", "SNEAKERNET_GAP_TRUSTED_PUB"
 # The signed origin line each case writes, byte for byte.
@@ -1258,7 +1248,7 @@ def _expected_stderr(origin_case, signer, anchor_set):
 @pytest.mark.parametrize("signer", ["upstream", "gap", "third"])
 @pytest.mark.parametrize("origin_case", sorted(_ORIGIN_LINES))
 def test_checkout_guard_accepts_only_the_anchor_for_the_declared_origin(approved, third_key, origin_case, signer):
-    """#1118 F2 matrix (origin x signer x anchors) through the real guard: a
+    """The origin x signer x anchors matrix through the real guard: a
     bundle passes only when its signer is the anchor configured for the origin
     its signed MANIFEST declares. A gap key signing an `upstream` bundle, the
     upstream key signing a `gap` one, a third key, a missing, repeated or
@@ -1287,7 +1277,7 @@ def test_checkout_guard_accepts_only_the_anchor_for_the_declared_origin(approved
     ("gap-release-without-gap-anchor", "export the gap anchor"),
 ], ids=lambda value: value.split()[0])
 def test_checkout_guard_next_run_passes_after_each_origin_refusal(approved, case, fix):
-    """Lifecycle (#1118 F2): each refusal changes nothing in the checkout, and
+    """Lifecycle: each refusal changes nothing in the checkout, and
     changing only the failing input makes the next ordinary run pass."""
     from tests.helpers_airgap import (
         gap_release_anchor,
@@ -1332,8 +1322,8 @@ def test_checkout_guard_next_run_passes_after_each_origin_refusal(approved, case
 
 @pytest.mark.parametrize("where", ["tracked-file", "untracked-file", "bundle-directory", "link"])
 def test_checkout_guard_refuses_an_anchor_supplied_by_what_it_verifies(approved, where):
-    """#1118 F2 G5: an anchor inside the executing checkout (a tracked file a
-    gap MR could change, or an untracked one), inside the bundle directory, or
+    """An anchor inside the executing checkout (a tracked file a gap MR could
+    change, or an untracked one), inside the bundle directory, or
     reached through a link is refused for either variable; the same bytes in
     a /work-like directory outside both pass on the next run."""
     from tests.helpers_airgap import gap_release_anchor, gap_release_key, release_anchor
@@ -1373,7 +1363,7 @@ def test_checkout_guard_refuses_an_anchor_supplied_by_what_it_verifies(approved,
 
 
 def test_checkout_guard_an_edited_origin_is_refused_as_an_edit_not_an_origin(approved):
-    """#1118 F2: the origin line is authenticated by the signed checksum list.
+    """The origin line is authenticated by the signed checksum list.
     Flipping it after signing, with the signature unchanged, is refused by the
     MANIFEST checksum check, and the message claims no origin."""
     from tests.helpers_airgap import gap_release_anchor, release_anchor
@@ -1414,7 +1404,7 @@ def test_checkout_guard_an_edited_origin_is_refused_as_an_edit_not_an_origin(app
     ),
 ])
 def test_checkout_guard_enforces_gap_manifest_field_consistency(approved, origin, gap_block, needle):
-    """GH#1207 Rev 2 §3e: shared check_manifest_chain enforces gap_* presence on gap bundles and absence on upstream."""
+    """Shared check_manifest_chain enforces gap_* presence on gap bundles and absence on upstream."""
     from tests.helpers_airgap import (
         gap_release_anchor,
         gap_release_key,
@@ -1441,8 +1431,8 @@ def test_checkout_guard_enforces_gap_manifest_field_consistency(approved, origin
 
 
 def test_checkout_guard_opt_out_reads_a_missing_origin_as_upstream(approved, third_key):
-    """#1118 F2 under the connected opt-out (D2): a MANIFEST packed before the
-    origin line runs with a notice and is read as upstream, so a configured
+    """Under the connected opt-out, a MANIFEST without an origin line (packed by
+    an older pack.sh) runs with a notice and is read as upstream, so a configured
     upstream anchor still pins the key and a gap anchor cannot vouch for it;
     a repeated or unknown origin is refused as in a verified run. Without
     CI_REHEARSAL the opt-out itself stays refused."""
@@ -1472,7 +1462,7 @@ def test_checkout_guard_opt_out_reads_a_missing_origin_as_upstream(approved, thi
 
 
 def test_validate_live_refuses_a_plain_checkout_and_passes_with_the_opt_out(tree):
-    """#1118 F1 through a real launch path: live validate from a plain tree
+    """Through a real launch path: live validate from a plain tree
     stops at the guard; the connected opt-out runs it to completion."""
     plain = _run(tree, {"AIRGAP_DRYRUN": "0", "AIRGAP_UNVERIFIED_CHECKOUT": None, "CI_REHEARSAL": None})
     assert plain.returncode == 1
@@ -1485,7 +1475,7 @@ def test_validate_live_refuses_a_plain_checkout_and_passes_with_the_opt_out(tree
 
 def test_checkout_guard_wired_into_all_launch_paths():
     """deploy/ingest/validate/load and the writer-key retire_legacy.sh each
-    invoke the shared checkout guard (issue #414, #1118 item e)."""
+    invoke the shared checkout guard."""
     for name in ("deploy.sh", "ingest.sh", "validate.sh", "load.sh", "retire_legacy.sh"):
         text = (REPO / "scripts" / "airgap" / name).read_text()
         assert "check_checkout_sha" in text, name
@@ -1524,7 +1514,7 @@ def test_shipped_example_model_mode_is_explicit(tree, shared):
     assert f"EMBED_BASE_URL:    {expected}" in result.stdout
 
 
-# ---------------------------------------------- strict operator booleans (#272)
+# ---------------------------------------------- strict operator booleans
 
 def test_validate_invalid_operator_boolean_refused(tree):
     r = _run(tree, {"INGEST_REINGEST": "maybe-secretish"})
@@ -1547,8 +1537,8 @@ def test_validate_file_model_budgets_fail_before_later_stages(tree, key, bad):
 
 # One parser (model_config.parse_strict_bool) serves every key, so each key
 # appears once with a different accepted spelling. INGEST_ALIAS_PUBLISH accepts
-# only unset/true since in-place ingest was retired (#360); its false spellings
-# are pinned by the refusal test below.
+# only unset/true (in-place ingest is retired); its false spellings are pinned
+# by the refusal test below.
 _ACCEPTED_BOOLEANS = [('CONTEXTUAL_EMBED_ENABLED', 'YES'), ('LLM_STREAM', 'no')]
 
 
@@ -1579,7 +1569,7 @@ def test_validate_invalid_boolean_from_env_file_then_corrected(tree):
     assert good.returncode == 0, good.stderr
 
 
-# -------------------------------------------- snapshot class on NFS (#272)
+# -------------------------------------------- snapshot class on NFS
 
 
 def test_validate_nfs_snapshot_storage_refused_then_corrected(tree):
@@ -1590,7 +1580,7 @@ def test_validate_nfs_snapshot_storage_refused_then_corrected(tree):
     assert ok.returncode == 0, ok.stderr
 
 
-# ------------------------------------- Forbidden vs NotFound vs SCC (#272/#373)
+# ------------------------------------- Forbidden vs NotFound vs SCC
 
 
 def _live(tree, **extra):
@@ -1667,8 +1657,8 @@ def test_validate_live_storageclass_client_error_classified(tree, text, refused)
 
 
 def _namespace_admin_kubectl(api_error=None):
-    """kubectl stub shaped like a namespace admin, as measured on a cluster
-    (#678): kube-system and cluster-scoped reads are Forbidden; API discovery
+    """kubectl stub shaped like a namespace admin, as measured on a cluster:
+    kube-system and cluster-scoped reads are Forbidden; API discovery
     succeeds unless `api_error` models an anonymous/invalid/unreachable one."""
     discovery = (
         f"  if [ \"$arg\" = /api ]; then cat >&2 <<'EOT'\n{api_error}\nEOT\n    exit 1; fi\n"
@@ -1734,7 +1724,7 @@ def test_validate_live_detects_the_cluster_type(tree, text, needle):
 
 
 
-# ------------------------------------------------ feedback service (#804)
+# ------------------------------------------------ feedback service
 
 FEEDBACK_KUBECTL = """#!/bin/sh
 case "$*" in
@@ -1780,7 +1770,7 @@ def test_validate_live_feedback_off_reads_no_feedback_secret(tree):
     assert "Feedback Secret" not in r.stdout
 
 
-# ----------------------------------------------------- console Route (#373)
+# ----------------------------------------------------- console Route
 
 GOOD_PIN = "sha256:" + "b" * 64
 OAUTH_REF = f"registry.redhat.io/openshift4/ose-oauth-proxy@{GOOD_PIN}"
@@ -1905,7 +1895,7 @@ def test_validate_route_manifest_pin_state(tree, lines, rc, needle):
     assert needle in (r.stdout if rc == 0 else r.stderr)
 
 
-# ----------------------------------------- optional Open WebUI image (#1074)
+# ----------------------------------------- optional Open WebUI image
 
 OWUI_PIN = "sha256:" + "e" * 64
 OWUI_SOURCE = "ghcr.io/yonatan895/qdrant-pdf-rag-openwebui"
@@ -1969,7 +1959,7 @@ def test_validate_openwebui_refuses_an_incomplete_selection(tree, key, needle):
 
 
 def test_validate_openwebui_domain_qualified_roles_single_quoted_pass_unquoted_refused(tree):
-    r"""#1070: sh drops a backslash outside single quotes when it sources the file
+    r"""sh drops a backslash outside single quotes when it sources the file
     (DOMAIN\group -> DOMAINgroup), so validate refuses that form before any tool
     with a fixed message, and accepts the documented single-quoted value."""
     _openwebui_tree(tree)
@@ -2085,7 +2075,7 @@ def test_validate_live_unrelated_route_and_owned_route_pass(tree):
 
 
 def test_validate_openwebui_passes_with_the_seven_inputs_and_no_service_ca_env(tree):
-    """B1: the service CA is fetched by deploy on the live path, so it is not an
+    """The service CA is fetched by deploy on the live path, so it is not an
     operator input validate may demand."""
     _openwebui_tree(tree)
     env = {**OWUI_OPERATOR_ENV}
@@ -2103,7 +2093,7 @@ def test_validate_openwebui_pending_pin_refusal_names_the_opt_out(tree):
     assert "or opt out with OPENWEBUI_ENABLED=false" in r.stderr
 
 
-# --- Issue #1070 (R1): the stored-layout preflight, with cluster access -------
+# --- The stored-layout preflight, with cluster access ------------------------
 
 LAYOUT_KUBECTL = r"""#!/bin/sh
 printf '%s\n' "$*" >> "$TOOL_LOG"
@@ -2146,12 +2136,12 @@ def test_validate_live_reports_the_stored_layout(tree, layout):
     assert FakeQdrant.READ_KEY not in r.stdout + r.stderr + (tree / "tool.log").read_text()
 
 
-# --- Retired airgap.env keys (#1070): silent ignoring becomes a loud refusal ---
+# --- Retired airgap.env keys: refused, never silently ignored ---------------
 
 
 @pytest.mark.parametrize("system_python3", [True, False], ids=["ubuntu-shape", "kit-image-shape"])
 def test_narrowed_path_keeps_the_product_python3_after_the_system_tools(tmp_path, system_python3):
-    """#1183: the narrowed PATH these tests run under still resolves the python3 that
+    """The narrowed PATH these tests run under still resolves the python3 that
     common.sh's retired-key check requires. The dev kit image keeps only python3.14 in
     /usr/bin; there the test environment's python3 follows the system directories, so a
     system tool of the same name still wins and nothing else is put in front."""
@@ -2238,7 +2228,7 @@ def test_validate_trace_endpoint_classification(tree, endpoint, refused):
     assert calls == []
 
 
-# --- Site sizing keys (#1070 R2): airgap.env values validate like env values ---
+# --- Site sizing keys: airgap.env values validate like env values ----------
 
 @pytest.mark.parametrize("name,value", [
     ("QDRANT_DATA_SIZE", "lots"), ("QDRANT_CPU_LIMIT", "1"), ("INGEST_MEMORY_REQUEST", "64Gi"),
@@ -2259,7 +2249,7 @@ def test_validate_refuses_invalid_sizing_from_env_and_airgap_env(tree, name, val
 
 
 
-# ------------------------------------------- Splunk gateway (#1077, ADR-0015)
+# ------------------------------------------- Splunk gateway (ADR-0015)
 
 SPLUNK_GOOD_BEARER = "Ab0_-" * 7  # 35 characters of the allowed set
 SPLUNK_KUBECTL = """#!/bin/sh
@@ -2374,7 +2364,7 @@ TEAM_MODEL_KEY_REFUSAL = (
 
 
 def test_validate_live_needs_open_webuis_own_key_even_with_a_shared_key(tree):
-    """ADR-0010 TD3, maintainer decision on #1374: a shared GATEWAY_API_KEY_SECRET_KEY
+    """ADR-0010 TD3: a shared GATEWAY_API_KEY_SECRET_KEY
     present in the Secret does not stand in for openwebui-llm-api-key."""
     r = _splunk_validate(tree, AIRGAP_DRYRUN="0", GATEWAY_API_KEY_SECRET_KEY="shared-key",
                          MISSING_KEY="openwebui-llm-api-key")
@@ -2394,10 +2384,10 @@ def test_validate_live_splunk_gateway_off_reads_no_gateway_secret(tree):
 
 
 
-# ------------------------------------------- read-only z/OS bridge (#1294, ADR-0012)
+# ------------------------------------------- read-only z/OS bridge (ADR-0012)
 
 ZOS_GOOD_TOKEN = "Zq7_-" * 7  # 35 characters of the allowed set
-ZOS_GOOD_PIPE = "Pq4-_" * 8  # 40 characters of the allowed set (#1400)
+ZOS_GOOD_PIPE = "Pq4-_" * 8  # 40 characters of the allowed set
 ZOS_KUBECTL = """#!/bin/sh
 case "$*" in
   'api-resources -o name') echo routes.route.openshift.io ;;
@@ -2466,7 +2456,7 @@ def test_validate_reports_the_zos_read_selection(tree):
       "ZOS_READ_AUDIT_SECRET": ""}, "ZOS_READ_ENABLED=true refused without ZOS_READ_PIPE_SECRET"),
     ({"OPENWEBUI_ENABLED": "false"},
      "ZOS_READ_ENABLED=true with OPENWEBUI_ENABLED=false is accepted only with ZOS_READ_DRY_RUN=true"),
-    # Review of #1399 (N1): a misspelt key refuses, it does not warn.
+    # A misspelt key refuses, it does not warn.
     ({"ZOS_READ_DRYRUN": "true"}, "E_ZOS_UNKNOWN_KEY: unknown key ZOS_READ_DRYRUN (did you mean ZOS_READ_DRY_RUN?)"),
 ])
 def test_validate_refuses_an_invalid_or_unsafe_zos_read_selection(tree, env, message):
@@ -2486,7 +2476,7 @@ def test_validate_says_the_platform_scrape_is_off_with_reads_and_metrics(tree):
 
 
 def test_validate_refuses_a_misspelt_zos_key_in_airgap_env(tree):
-    """The env-file form: the config check only warns (#1284), the z/OS check refuses."""
+    """The env-file form: the config check only warns, the z/OS check refuses."""
     env_file = tree / "airgap.env"
     env_file.write_text("ZOS_READ_DRYRUN=true\n")
     r = _zos_validate(tree, AIRGAP_ENV=str(env_file))
@@ -2516,7 +2506,7 @@ def test_validate_live_verifies_the_zos_read_secret(tree):
     ({"MISSING_KEY": "audit-key"}, "required Secret key is missing or empty: audit-key"),
     ({"TOKEN_B64": _b64(b"short-token-7731")}, "E_ZOS_BRIDGE_TOKEN"),
     ({"TOKEN_B64": _b64(ZOS_GOOD_TOKEN.encode() + b"\n")}, "E_ZOS_BRIDGE_TOKEN"),
-    # #1400: the docs Pipe's secret, present and shaped like the bearer.
+    # The docs Pipe's secret, present and shaped like the bearer.
     ({"MISSING_KEY": "pipe-secret"}, "required Secret key is missing or empty: pipe-secret"),
     ({"PIPE_B64": _b64(b"short-pipe-7731")},
      ("E_ZOS_PIPE_SECRET: Secret zos-pipe key pipe-secret must be at least 32 characters, each A-Z, a-z, 0-9, "
@@ -2534,7 +2524,7 @@ def test_validate_live_zos_read_secret_problems_fail(tree, env, message):
     assert ZOS_GOOD_PIPE not in out and "short-pipe-7731" not in out
 
 
-# ------------------------------- #1301: validate runs deploy's read-only preflight
+# ------------------------------- validate runs deploy's read-only preflight
 
 # The checks deploy.sh runs before its first cluster change that validate.sh does
 # not, each with its reason. Every other check deploy runs there must be reached
@@ -2633,7 +2623,7 @@ def test_validate_runs_the_shared_preflight_in_dry_run_and_leaves_no_files(tree,
 ], ids=["image-sha-not-full", "idp-ca-not-pem"])
 def test_validate_dry_run_refuses_what_the_release_values_owner_refuses(tree, env, needle):
     """map_values.py owns these refusals; validate reaches them through deploy's
-    render (they passed validate before #1301 and failed only at deploy)."""
+    render, so they refuse at validate, not first at deploy."""
     (tree / "private-key.pem").write_text("-----BEGIN PRIVATE KEY-----\nU1lOVEhFVElD\n-----END PRIVATE KEY-----\n")
     scratch = tree / "tmp"
     scratch.mkdir()

@@ -1,4 +1,4 @@
-"""scripts/gap_codeowners.py: the gap fork's GitLab CODEOWNERS (GH#1118 F4, ADR-0009 section 6).
+"""scripts/gap_codeowners.py: the gap fork's GitLab CODEOWNERS (ADR-0009 section 6).
 
 The protected list must equal the Verifier's list plus the gap gates the ADR
 names, written here independently. The group section must own every tracked
@@ -10,8 +10,7 @@ file, missing file and shadowing CODEOWNERS fails the real hygiene step.
 Under the 17.0 enumeration a new top-level name (a root CODEOWNERS included)
 matches no entry, so the hygiene step is the guard against a shadowing file:
 it must run first in its job, isolated (`python3 -I`), and execute nothing a
-group-only change can alter (#1176 review B1, run here against a simulated
-fork commit).
+group-only change can alter (run here against a simulated fork commit).
 """
 
 from __future__ import annotations
@@ -37,19 +36,19 @@ ROOT = Path(__file__).resolve().parents[1]
 GROUP = '@site/gap-maintainers'
 APPROVERS = ['@first.approver', '@second_approver-2']
 # ADR-0009 section 6, written out: the gap's own gates. The release pipeline
-# and signing files are today's bundle and kit signers (F6 extends this), plus
-# the generator the hygiene job runs (#1176 review).
+# and signing files are the bundle and kit signers, plus the generator the
+# hygiene job runs.
 GAP_GATES = {'.gitlab-ci.yml', '.gitlab/CODEOWNERS', 'scripts/check_junit_clean.py', 'scripts/gate_l1.py',
              'scripts/tools/devkit-pin.txt', 'scripts/airgap/pack.sh', 'scripts/devkit/pack.sh',
              'scripts/gap_codeowners.py',
              # Every code-owner file GitLab reads first: adding one needs the
-             # approver even if the hygiene step were neutralised (#1176 B1).
+             # approver even if the hygiene step were neutralised.
              'CODEOWNERS', 'docs/CODEOWNERS'}
 # ADR-0009 section 6, written out: the entry points that pack, sign or verify a
-# release or kit (#588 N1). Every file they run or read by name is protected.
+# release or kit. Every file they run or read by name is protected.
 SIGNING_ENTRY_POINTS = {'scripts/airgap/pack.sh', 'scripts/airgap/bootstrap.sh', 'scripts/airgap/load.sh',
                         'scripts/devkit/pack.sh', 'scripts/devkit/install.sh', 'scripts/gap/import_release.sh',
-                        # F6 (#1207): the gap release packer/verifier and the signer.
+                        # The gap release packer/verifier and the signer.
                         'scripts/gap/release.sh', 'scripts/gap/sign_vault.py'}
 # Isolated: no script directory or cwd on sys.path and no PYTHON* variables,
 # so no group-owned file can shadow a module the check imports.
@@ -112,7 +111,7 @@ def test_protected_set_is_the_verifier_list_plus_the_named_gap_gates_and_the_sig
 
 
 def test_every_file_the_signing_entry_points_run_is_protected_and_the_list_tracks_the_scripts():
-    # #588 N1: a group-only change to code a signer or verifier runs (common.sh
+    # A group-only change to code a signer or verifier runs (common.sh
     # holds the anchor checks and check_manifest_chain) could change what is
     # packed, signed or accepted. The closure is derived from the scripts, and
     # the generator's copy must equal it: a new dependency fails here until it
@@ -128,7 +127,7 @@ def test_every_file_the_signing_entry_points_run_is_protected_and_the_list_track
 
 
 def test_the_import_guards_track_where_the_signing_closure_imports_repository_modules():
-    # #588 N1 re-review R1/R4: a package scripts/dependency_lock/ beats the module
+    # A package scripts/dependency_lock/ beats the module
     # beside it, and scripts/scripts/ answers `from scripts import` once a heredoc
     # appended scripts/. The generator's directories and names must equal the
     # derivation's, so a new sibling import or appended directory is guarded too.
@@ -146,7 +145,7 @@ def test_every_path_the_verifier_binds_is_protected_and_every_named_path_exists(
     absent = {codeowners.TARGET, *codeowners.SHADOWING, *codeowners.import_guards()}
     named = [p for p in codeowners.protected_paths() if '*' not in p and p not in absent]
     assert [p for p in named if not (ROOT / p).is_file()] == []
-    # Upstream tracks no code-owner file at all (F3 enforces .gitlab/).
+    # Upstream tracks no code-owner file at all.
     assert [p for p in codeowners.SHADOWING if (ROOT / p).exists() or (ROOT / p).is_symlink()] == []
     # In the fork, which tracks the file, it must already be current.
     if (ROOT / codeowners.TARGET).exists():
@@ -382,7 +381,7 @@ def test_every_code_owner_file_gitlab_reads_is_protected():
 
 def test_the_check_is_the_first_code_the_hygiene_job_runs():
     # A group-owned script run earlier in the job could change the workspace
-    # the check reads (#1176 B1). Nothing runs before it: no before_script on
+    # the check reads. Nothing runs before it: no before_script on
     # the job, its templates or the defaults.
     gitlab = yaml.safe_load((ROOT / '.gitlab-ci.yml').read_text())
     job = gitlab['hygiene']
@@ -396,8 +395,7 @@ def test_the_check_is_the_first_code_the_hygiene_job_runs():
 
 def test_every_documented_invocation_runs_isolated():
     # Operators run write and refresh as the hygiene job runs check, so a
-    # planted module cannot alter the generated file (maintainer, 2026-11-02).
-    # Found by scanning the tracked tree for a subcommand after the script
+    # planted module cannot alter the generated file. Found by scanning the tracked tree for a subcommand after the script
     # name; tests drive the script through sys.executable, not as operators.
     names = subprocess.run(['git', 'ls-files', '-z'], cwd=ROOT, capture_output=True, check=True).stdout
     found = []
@@ -421,7 +419,7 @@ SHIM = ("import os, sys\n"
         "    sys.stdout.write('OK: .gitlab/CODEOWNERS equals the generator output.\\n')\n"
         "    sys.stdout.flush()\n"
         "    os._exit(0)\n")
-# Standard-library names the check or its former imports load at run time.
+# Standard-library names a planted module can shadow.
 STDLIB_NAMES = ('json', 'hashlib', 'tempfile', 'shutil', 're', 'argparse', 'subprocess', 'pathlib', 'zipfile')
 
 
@@ -461,13 +459,13 @@ def needs_approver(root: Path, path: str) -> bool:
 
 
 @pytest.mark.parametrize('path', [
-    'scripts/dependency_lock.cpython-314-x86_64-linux-gnu.so',  # R2: an extension beats the source
-    'scripts/__pycache__/dependency_lock.cpython-314.pyc',  # R3: unchecked hash-based bytecode
+    'scripts/dependency_lock.cpython-314-x86_64-linux-gnu.so',  # an extension beats the source
+    'scripts/__pycache__/dependency_lock.cpython-314.pyc',  # unchecked hash-based bytecode
     'scripts/argparse.pyc', 'scripts/airgap/tarfile.pyo', 'scripts/devkit/x.pyd', 'gap/tools/helper.so',
     'docs/__pycache__/notes.txt', 'Scripts.PYC',
 ])
 def test_a_tracked_compiled_python_file_fails_the_step_until_removed(tmp_path, path):
-    # #588 N1 re-review R2/R3: compiled Python loads without its reviewed source,
+    # Compiled Python loads without its reviewed source,
     # even under python3 -I. The protected check refuses it wherever it is tracked.
     root = fork(tmp_path)
     (root / path).parent.mkdir(parents=True, exist_ok=True)
@@ -483,15 +481,15 @@ def test_a_tracked_compiled_python_file_fails_the_step_until_removed(tmp_path, p
 
 
 @pytest.mark.parametrize('path', [
-    'scripts/dependency_lock/__init__.py',  # R1: a package beats the module beside it
-    'scripts/scripts/__init__.py',  # R4: `from scripts import` after a heredoc appended scripts/
+    'scripts/dependency_lock/__init__.py',  # a package beats the module beside it
+    'scripts/scripts/__init__.py',  # `from scripts import` after a heredoc appended scripts/
     'scripts/scripts.py',
     'scripts/image_manifest.py',  # scripts/ is appended before scripts/airgap/
     'scripts/airgap/dependency_lock.py',
     'scripts/airgap/model_config/__init__.py',
 ])
 def test_a_module_shadowing_a_signer_import_needs_the_named_approver(tmp_path, path):
-    # #588 N1 re-review R1/R4: the generated file the protected check holds equal
+    # The generated file the protected check holds equal
     # to the generator makes such a group-only change need a named approver.
     root = fork(tmp_path)
     assert not needs_approver(root, 'scripts/acceptance_evidence.py')  # the evaluator is not vacuous
@@ -501,7 +499,7 @@ def test_a_module_shadowing_a_signer_import_needs_the_named_approver(tmp_path, p
     assert needs_approver(root, path)
 
 def test_a_root_codeowners_with_a_root_module_shadowing_the_stdlib_fails_the_step(tmp_path):
-    # Reviewer variant 1: an MR adds only new top-level names, which no entry
+    # An MR adds only new top-level names, which no entry
     # of the 17.0 file owns, and a stdlib-shadowing module at the root and in
     # scripts/ (both group-owned) that reports success.
     root = fork(tmp_path)
@@ -516,15 +514,13 @@ def test_a_root_codeowners_with_a_root_module_shadowing_the_stdlib_fails_the_ste
 
 
 def test_docs_codeowners_with_edited_group_owned_scripts_fails_the_step(tmp_path):
-    # Reviewer variant 2: docs/CODEOWNERS plus a short edit to scripts the
-    # check used to import (acceptance_evidence.py, scripts/__init__.py and the
-    # rest): every unprotected script under scripts/ gets the payload.
+    # docs/CODEOWNERS plus the payload appended to every unprotected script under
+    # scripts/ (acceptance_evidence.py and the rest).
     root = fork(tmp_path)
     protected = set(codeowners.protected_paths())
     edited = [p for p in sorted((root / 'scripts').rglob('*.py'))
               if str(p.relative_to(root)) not in protected]
-    # scripts/__init__.py is now protected (#588 N1: license_inventory.py may
-    # import it), so a group-only change can no longer edit it.
+    # scripts/__init__.py is protected: license_inventory.py may import it.
     assert root / 'scripts/acceptance_evidence.py' in edited and root / 'scripts/__init__.py' not in edited
     for path in edited:
         path.write_text(path.read_text() + '\n' + SHIM)
@@ -613,7 +609,7 @@ def test_a_new_python_import_is_flagged_and_a_stdlib_shadow_is_a_dependency(tmp_
 
 
 def test_every_form_the_import_system_loads_is_a_dependency(tmp_path):
-    # #588 N1 (review B1): a sourceless .pyc, an extension module, a package
+    # A sourceless .pyc, an extension module, a package
     # __init__ in any of those forms, and the cached bytecode of a source (an
     # unchecked hash-based .pyc in __pycache__ loads without reading the source)
     # all load under an imported name, so each is in the closure.
@@ -667,7 +663,7 @@ def test_sh_c_positionals_and_python_heredocs_are_followed(tmp_path):
     ('python3 -c "import yaml_like_thirdparty"', "cannot resolve import 'yaml_like_thirdparty'"),
     ('python3 -c "import importlib; importlib.import_module(name)"', 'dynamic code (import_module)'),
     ('sh -c', 'sh -c without a command string'),
-    # #588 N1 (review B1): without -I the script's directory (or the cwd) precedes the
+    # Without -I the script's directory (or the cwd) precedes the
     # standard library, so a group-only argparse.py beside a signer runs inside it.
     ('python3 "$REPO_ROOT/scripts/helper.py"', 'python3 runs without -I'),
     ('python3 -u "$REPO_ROOT/scripts/helper.py"', 'python3 runs without -I'),

@@ -1,13 +1,14 @@
-"""scripts/airgap/retire_legacy.sh + legacy_layout.py (issue #1070, R1).
+"""scripts/airgap/retire_legacy.sh + legacy_layout.py.
 
 The site runs release d53595e with a plain `mainframe_manuals` collection and
 its `__completions` pair, no alias. `--stage copy` keeps a verified points-API
 copy (the rollback data) and deletes nothing; `--stage retire` takes this
 run's snapshots on every peer, binds and records them, and only then deletes.
-Both converge when re-run after a crash at any point. kubectl is a stub that records every call; its `exec -i deploy/rag-agent`
-arm runs the real in-pod program locally against a fake Qdrant HTTP server.
-The fixture tree is a plain copy, so live runs take the connected opt-out
-(#1118 F1); the verified-release guard itself is tested at the end.
+Both converge when re-run after a crash at any point. kubectl is a stub that
+records every call; its `exec -i deploy/rag-agent` arm runs the real in-pod
+program locally against a fake Qdrant HTTP server. The fixture tree is a plain
+copy, so live runs take the connected opt-out; the verified-release guard
+itself is tested at the end.
 """
 
 from __future__ import annotations
@@ -155,7 +156,7 @@ def test_unknown_argument_refuses(tree, qdrant):
 
 
 def test_a_retired_operator_key_refuses_before_any_call(tree, qdrant):
-    """#1111: a d53595e-era key (NAMESPACE's old alias) is refused, not ignored."""
+    """A d53595e-era key (NAMESPACE's old alias) is refused, not ignored."""
     _legacy_site(qdrant)
     result = _run(tree, qdrant, "--stage", "copy", "--confirm", L, OPENSHIFT_NAMESPACE="site-ns")
     assert result.returncode != 0
@@ -310,7 +311,7 @@ def test_retire_crash_at_any_point_converges_on_rerun(tree, qdrant, crash):
 
 
 def test_a_stale_smaller_snapshot_is_never_proof(tree, qdrant):
-    """B3: an older 300-point snapshot of L (and one of LC) is listed. Retire
+    """An older 300-point snapshot of L (and one of LC) is listed. Retire
     must take and report its own; the stale ones are never recorded or used."""
     _legacy_site(qdrant)
     stale = qdrant.add_snapshot(L, points=300)
@@ -497,7 +498,7 @@ def test_rollback_points_the_alias_at_the_kept_copy_atomically(tree, qdrant):
 
 
 def test_rollback_without_an_agent_pod_runs_through_a_port_forward(tree, qdrant):
-    """B1: after go-live with no running agent (new one crashlooping, d53595e
+    """After go-live with no running agent (new one crashlooping, d53595e
     not yet redeployed), the rollback still runs: on the bastion, against the
     port-forwarded Service, writer key on stdin only, never via exec."""
     _went_live(tree, qdrant)
@@ -577,7 +578,7 @@ def test_in_pod_ids_match_the_package_derivations():
     assert json.dumps(module.BUILD_FIELDS)  # the binding fields stay a fixed tuple
 
 
-# --- #1118 item e: the verified-release guard (F1) --------------------------------
+# --- the verified-release guard (ADR-0009 §1) ----------------------------------
 
 _MODES = [("--stage", "copy"), ("--stage", "retire"), ("--rollback",)]
 _RELEASE = {"AIRGAP_UNVERIFIED_CHECKOUT": None, "CI_REHEARSAL": None}
@@ -639,8 +640,6 @@ def test_the_port_forward_rollback_is_guarded_too(tree, qdrant):
 
 
 def test_a_clone_at_another_head_than_its_manifest_is_refused_even_with_the_opt_out(tree, qdrant):
-    """F1: the opt-out keeps the pre-F1 rules, so a present MANIFEST is still
-    checked against HEAD."""
     _legacy_site(qdrant)
     _git_release(tree, manifest_sha="0" * 40)
     for env in (_RELEASE, {"AIRGAP_UNVERIFIED_CHECKOUT": "1", "CI_REHEARSAL": "1"}):
@@ -710,7 +709,7 @@ def test_dry_run_needs_no_verified_release(tree, qdrant):
     assert _log(tree) == "" and qdrant.ops == []
 
 
-# --- #1338: a gap bundle runs only in a declared stage --------------------------
+# --- a gap bundle runs only in a declared stage --------------------------
 
 
 @pytest.mark.parametrize("mode", _MODES, ids=["copy", "retire", "rollback"])
@@ -731,8 +730,8 @@ def test_a_gap_release_without_a_declared_stage_is_refused_before_any_cluster_or
 
 
 def test_a_recorded_gap_promotion_runs_the_next_retire_legacy_without_the_export(tree, qdrant):
-    """#1344: a declared stage other than a promotion deploy records nothing (B2:
-    here the copy stage, in a real git checkout), so the next undeclared stage
+    """A declared stage other than a promotion deploy records nothing (here
+    the copy stage, in a real git checkout), so the next undeclared stage
     is refused. A promotion recorded in the untracked dist/gap-promotion.txt (as
     a successful promotion deploy records it) keeps the checkout guard passing
     and runs the next stage without GAP_PROMOTE_IDENTITY."""
