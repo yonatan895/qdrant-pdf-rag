@@ -5,7 +5,7 @@ Run by tests/agents_vm_netns_contracts.py as root of `unshare --map-auto --map-r
 veth pair to a peer namespace that answers on documentation addresses (RFC 5737,
 RFC 3849), loads the fence with the real `install-fence` code path, and probes as the
 agents uid, as another uid and as root. It prints one JSON report on stdout; the test
-holds the expectations. #1181 B1 (socket-less packets) and B3 (fail closed).
+holds the expectations.
 """
 from __future__ import annotations
 
@@ -210,7 +210,8 @@ MFR_VM_WORK={work}/work
         report["B_fence"] = {"install": fence(), "install_again": fence(), "loaded": loaded(),
                              "proof": proof(), "proof_fence_off": proof("--fence-off"), "start": start(),
                              "agents": probe(AGENTS), "other": probe(OTHER), "root": probe(0)}
-        # The #1181 B1 shape on the same table, as a check that these probes see it.
+        # The old `meta skuid != uid accept` rule (it drops socket-less packets for every
+        # uid) on the same table, as a check that these probes see it.
         sh("nft", "flush", "chain", "inet", "mfr_agents", "output")
         sh("nft", "add", "rule", "inet", "mfr_agents", "output", "meta", "skuid", "!=", str(AGENTS), "accept")
         sh("nft", "add", "rule", "inet", "mfr_agents", "output", "jump", "agents_egress")

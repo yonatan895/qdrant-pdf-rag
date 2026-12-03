@@ -1,16 +1,15 @@
-"""Shared property tests: no secret survives a truncation cut (#1347).
+"""Shared property tests: no secret survives a truncation cut.
 
-The oracle is whole-text screening of the untruncated input. A canary that
-screening the whole text redacts must not appear in a truncated or windowed
-result, whole or as any `FRAGMENT`-character slice. A canary the whole-text
-screen leaves visible is a pattern limit, out of scope here, and is not checked.
+The oracle is whole-text screening of the untruncated input: a canary that
+screen redacts must not appear in a truncated or windowed result, whole or as
+any `FRAGMENT`-character slice. A canary it leaves visible is a pattern limit
+and is not checked.
 
-The strategies draw small structural parameters (secret family, line end,
-record width, multibyte edges, and the cut offset inside or around the
-secret), and the suites build the bytes from them so the cut lands on a drawn
-position near the key, separator and value. A uniformly random cut would
-almost never land there. The suites drive the real tool paths through their
-existing fakes (FakeFTP for the z/OS bridge, FakeGitLab for the GitLab gateway).
+The strategies draw structural parameters (secret family, line end, record
+width, multibyte edges, cut offset) so the cut lands near the key, separator
+and value; a uniformly random cut would almost never land there. The suites
+drive the real tool paths through their existing fakes (FakeFTP for the z/OS
+bridge, FakeGitLab for the GitLab gateway).
 """
 
 from __future__ import annotations
@@ -45,8 +44,6 @@ class Family:
     spans_lines: bool  # the key and the value sit on different lines
 
 
-# Key chains, z/OS operand and logon forms, space-separated values, auth
-# headers and URL credentials.
 FAMILIES: dict[str, Family] = {
     "kv_same_line": Family(b"//S1 EXEC PGM=X,PASSWORD={v}", False),
     "kv_spaced": Family(b"db_password = {v}", False),

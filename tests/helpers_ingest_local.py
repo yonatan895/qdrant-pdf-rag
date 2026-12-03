@@ -3,8 +3,8 @@
 Behavior pins stay explicit in call arguments, never in subclasses
 ([testing.md#shared-doubles](../docs/testing.md#shared-doubles-share-builders-pin-behavior)).
 A store that upserts overwrites same-id points, retrieves vectors only when
-asked, and resolves the alias map before touching a collection — the client
-semantics the production call relies on (issue #391 F2/F5, #361).
+asked, and resolves the alias map before touching a collection: the client
+semantics the production calls rely on.
 """
 
 from __future__ import annotations
@@ -102,7 +102,6 @@ class PointStore:
             and (source_rev is None or (p.payload or {}).get("source_rev") == source_rev)
         ]
 
-    # -- collection surface -------------------------------------------
     def get_aliases(self):
         return SimpleNamespace(
             aliases=[
@@ -141,7 +140,6 @@ class PointStore:
     def update_collection(self, *a, **k):
         return True
 
-    # -- points surface ------------------------------------------------
     def scroll(self, collection, *, scroll_filter=None, limit=10, with_payload=None,
                with_vectors=False, offset=None):
         stored = self._filtered(collection, scroll_filter)
@@ -156,9 +154,8 @@ class PointStore:
             SimpleNamespace(
                 id=p.id,
                 payload=p.payload,
-                # Real client default: no vector unless explicitly requested
-                # (issue #391 F5 — a double that always returns one hides a
-                # missing vector projection).
+                # Real client default: no vector unless requested (a double that
+                # always returns one hides a missing vector projection).
                 vector=getattr(p, "vector", None) if with_vectors else None,
             )
             for p in self.collections.get(self._physical(collection), [])
@@ -181,7 +178,7 @@ class PointStore:
         physical = self._physical(collection)
         ids = getattr(points_selector, "points", None)
         if ids is not None:
-            # PointIdsList (precise completion invalidation, issue #361).
+            # PointIdsList (precise completion invalidation).
             wanted = {str(i) for i in ids}
             self.collections[physical] = [
                 p

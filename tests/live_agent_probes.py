@@ -376,7 +376,7 @@ def test_live_agent_disconnect_closes_upstream_then_next_request(
                 time.sleep(0.2)
         assert len(roots) == 1
         root = roots[0]
-        # Fields verified on OpenObserve v1.0.4 and v1.1.2 (#956 re-qualification):
+        # Fields verified on OpenObserve v1.0.4 and v1.1.2:
         # attributes are flattened to underscore column names.
         assert root["trace_id"] == trace_id and root["duration"] > 0
         assert root["reference_parent_span_id"] == parent_id
