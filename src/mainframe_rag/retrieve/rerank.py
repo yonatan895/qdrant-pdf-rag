@@ -24,8 +24,8 @@ from mainframe_rag.ports import Reranker
 
 _TOKEN_RE = re.compile(r"[A-Za-z0-9]{2,}")
 
-# Server window is 2048 tokens; at the corpus worst case (1.18 chars/token) a few
-# passages overflow 3000 chars and none overflow 2000, so a 4xx batch retries at 2000.
+# Server window is 2048 tokens; at the corpus worst case (1.18 chars/token) a few 3000-char
+# passages overflow it and no 2000-char one does, so a batch every leg 4xx-rejects retries at 2000.
 RERANK_PASSAGE_MAX_CHARS = 3000
 
 RERANK_RETRY_PASSAGE_MAX_CHARS = 2000

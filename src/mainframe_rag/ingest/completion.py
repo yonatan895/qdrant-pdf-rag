@@ -306,10 +306,11 @@ class CompletionRecord(BaseModel):
     embed_mode: str = ""
     embed_model: str | None = None
     dense_dim: int | None = None
-    # Skip eligibility rides generation_id, never this digest, so a record-only query-prefix
-    # change keeps skipping; the digest is the migration's commit-time residue proof.
+    # Skip rides generation_id; this digest gates only a forced resume, so a query-prefix
+    # change keeps skipping. Also the migration's commit-time residue proof.
     manifest_digest: str
-    # Per-revision: coexisting revisions under one doc_id verify independently.
+    # Per-revision: coexisting revisions under one doc_id verify independently. Required:
+    # sourceless markers fail validation and read as absent.
     source_rev: str
     finished_at: float = Field(default_factory=time.time)
     # Live generation this marker was carried from (cloned points verified, not re-embedded);
@@ -543,7 +544,8 @@ def carry_marker(
 ) -> CompletionRecord | None:
     """The ancestor's marker a cloned staging may carry for one document, else None. Needs no
     staging-bound marker for the revision, one ancestor marker equal to this run's record outside
-    CARRY_IGNORED_FIELDS, and the inventory `witness` equal to it (no self-vouching)."""
+    CARRY_IGNORED_FIELDS, and the inventory `witness` equal to it (no self-vouching). The
+    caller must still verify the cloned points against it before writing anything."""
     markers = [m for m in snapshot.markers_by_doc.get(doc_id, ()) if m.source_rev == source_rev]
     if any(m.target_collection == settings.qdrant_collection for m in markers):
         return None
@@ -801,7 +803,8 @@ def is_revision_committed(
 ) -> bool:
     """Whether a marker for the revision, bound here or to `ancestor` (the clone's live source),
     has points that verify here. Crash residue never passes: refresh drops markers before points;
-    a cloned sibling's carried marker keeps it from being swept as residue."""
+    a sibling's ancestor-bound marker, cloned from live, keeps it from being swept as residue.
+    Not a skip gate: skipping needs a marker bound to this target (`is_doc_complete`)."""
     targets = {settings.qdrant_collection} | ({ancestor} if ancestor else set())
     for m in _doc_markers(client, settings, doc_id):
         if m.source_rev != source_rev or m.target_collection not in targets:
@@ -851,7 +854,8 @@ def stale_completion_markers(
 ) -> tuple[int, list[str]]:
     """(count, sample labels) of markers not certified under `wanted_digest`: a migration's
     commit-time proof. Plan-excluded markers are skipped; with `require_stored_points` a marker
-    counts only while its revision still has points (zero-point markers certify nothing)."""
+    with a revision counts only while it still has points (zero-point markers certify nothing);
+    a sourceless marker always counts."""
     if snapshot is not None:
         if not snapshot.completions.control_exists:
             return 0, []
@@ -939,9 +943,10 @@ def plan_refresh_deletes(
     *,
     ancestor: str | None = None,
 ) -> set[str]:
-    """Revisions a refresh deletes: the current one, every stored lineage revision other than the
-    walked one (under any doc_id), and uncommitted residue; committed coexisting revisions (incl.
-    `ancestor`'s) stay. Raises before any delete (UnsupportedLegacyDataError on sourceless points)."""
+    """Revisions a refresh deletes: the current one, then every stored lineage revision other than
+    the walked one (under any doc_id) or, with no lineage, uncommitted residue; committed coexisting
+    revisions (incl. `ancestor`'s) stay. Raises before any delete (UnsupportedLegacyDataError on
+    sourceless points)."""
     present = stored_doc_revisions(client, settings, doc_id)
     if None in present:
         raise UnsupportedLegacyDataError(doc_id, _stray_sha16s(client, settings, doc_id))
@@ -992,7 +997,7 @@ def acquire_run_lock(progress_path: Path) -> IO[Any]:
 
 
 def release_run_lock(handle: IO[Any]) -> None:
-    """Release the run lock and any legacy publish lock riding on it; never raises."""
+    """Release a run or publish lock handle and any legacy lock riding on it; never raises."""
     legacy = getattr(handle, "legacy_lock", None)
     if legacy is not None:
         release_run_lock(legacy)
@@ -1004,7 +1009,8 @@ def release_run_lock(handle: IO[Any]) -> None:
 
 def publish_lock_path(progress_path: Path, alias: str) -> Path:
     """Per-alias lock file (same-alias runs must share the progress directory). An alias that
-    sanitizing changes gets a digest suffix, so distinct aliases never share a lock or sidecar."""
+    sanitizing changes gets a digest suffix, so distinct aliases get distinct lock and sidecar
+    paths (its legacy lock may still equal another alias's lock)."""
     safe = _legacy_lock_stem(alias)
     if safe != alias:
         safe = f"{safe}-{hashlib.sha256(alias.encode()).hexdigest()[:12]}"

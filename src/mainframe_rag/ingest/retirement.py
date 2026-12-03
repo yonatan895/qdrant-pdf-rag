@@ -1,8 +1,9 @@
 """Retirement tombstone data disposal writes into a build's control collection before
 deleting anything (contract: docs/ingest.md#data-disposal). `retiring` is written and
-read back first; `retired` replaces it once the data collection is gone; nothing removes it.
-It has no `doc_id` (marker/catalog/receipt scans skip it) and sits inside the control
-seal on purpose, so a tombstoned build never passes a seal check again."""
+read back first; `retired` replaces it once the data collection is gone; no code removes it.
+Its `record_type` and missing `doc_id` keep marker/catalog/receipt scans off it; it sits inside
+the control seal on purpose, so a tombstoned build never passes a seal check again. It holds
+ids, names, counts, sizes and times only: never manual text, keys or peer credentials."""
 
 from __future__ import annotations
 

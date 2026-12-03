@@ -2,7 +2,7 @@
 
 One controller per process (single uvicorn worker). The caller holds the slot for
 the whole response and releases it via `AdmissionTicket` (idempotent, so every
-exit path may call it). `max_active == 0` means no limit. Invariants: tests/test_admission.py.
+exit path may call it). `max_active == 0` means no limit. Tests: tests/test_request_bounds.py.
 """
 
 from __future__ import annotations
@@ -166,6 +166,7 @@ class BodyBudget:
                 fut.cancel()
                 with contextlib.suppress(ValueError):
                     self._waiters.remove(entry)
+                # A departing head waiter must let the fitting waiters behind it in.
                 self._grant()
             if isinstance(exc, TimeoutError):
                 raise AdmissionRejected(REASON_BODY_BUDGET) from exc

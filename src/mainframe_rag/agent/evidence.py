@@ -60,8 +60,8 @@ FailureKind = Literal[
     "upstream",
 ]
 
-# (HTTP status, stable code, fixed message); the reason stays in logs. Denied,
-# unknown and tombstoned share one outcome so the status is the only distinction.
+# (HTTP status, stable code, fixed message); the reason stays in logs. `unavailable`
+# (denied, unknown, tombstoned) and `corrupt` share code and message: only the status differs.
 PUBLIC_FAILURES: dict[FailureKind, tuple[int, str, str]] = {
     "invalid_reference": (400, "invalid_evidence_reference", "the evidence reference is not valid"),
     "unauthenticated": (401, "authentication_required", "authentication is required"),

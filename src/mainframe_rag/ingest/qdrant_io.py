@@ -253,7 +253,8 @@ def resolve_live_collection(client: QdrantReader, settings: Settings) -> tuple[s
 
 
 def snapshot_collection(client: QdrantPoints, collection: str) -> str:
-    """Server-side snapshot; returns its name. Ingest never deletes snapshots."""
+    """Server-side snapshot; returns its name. Ingest runs never delete one; only the operator
+    disposal commands do."""
     snap = client.create_snapshot(collection, wait=True)
     if snap is None or not snap.name:
         raise RuntimeError(f"snapshot of {collection!r} returned no name — refusing to proceed.")
@@ -437,7 +438,8 @@ def swap_alias_to(
 ) -> dict[str, str | None]:
     """Point the alias at new_physical in one atomic call; the old one is kept plus a safety
     snapshot. Alias updates are not compare-and-swap, so the alias is re-read just before
-    the call and the swap refuses unless it still resolves to `old_physical`."""
+    the call and the swap refuses unless it still resolves to `old_physical`. The re-read only
+    narrows the race; the publish target lock is the primary control."""
     alias = settings.qdrant_collection
     from mainframe_rag.ingest.build import build_aliases
 

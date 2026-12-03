@@ -287,8 +287,8 @@ async def retrieve_planned(
     plan: SearchPlan, source: AnswerCoreInput, deps: AnswerCoreDeps,
     limit: int | None = None,
 ) -> RetrievalResult:
-    """Run a plan's retrieval, fused literal-first; `limit` (candidate selection
-    only) replaces `answer_hit_limit` for each leg and the fused cut."""
+    """Run a plan's retrieval, fused literal-first; `limit`, when given, replaces
+    `answer_hit_limit` for each leg and the fused cut."""
     found, anchored = await _retrieve_legs(plan, source, deps, limit)
     return _fuse_legs(found, anchored, deps.settings, limit)
 
@@ -299,9 +299,10 @@ async def retrieve_for_answer(
     deps: AnswerCoreDeps,
     parent_span: trace.Span | None = None,
 ) -> RetrievalResult:
-    """The hits one answer turn is packed from: retrieval, candidate selection, then
-    neighbour expansion, each behind its flag. Neither selection nor expansion
-    failures fail the turn; `parent_span` gets fixed labels and counts, never text."""
+    """The hits one answer turn is packed from: retrieval, candidate selection or research,
+    then neighbour expansion, each behind its flag. Neither selection nor expansion
+    failures fail the turn (a research follow-up search failure does); `parent_span` gets
+    fixed labels and counts, never text."""
     found = await _retrieve_selected(plan, source, deps, parent_span)
     if deps.settings.research_mode_enabled and source.research_mode:
         found, _research = await answer_research.run_research(
