@@ -1,43 +1,10 @@
 #!/usr/bin/env python3
 """Retrieval accuracy eval: recall@k and MRR against a golden set.
 
-This is the ruler for "increasing accuracy": retrieval changes (embedder,
-chunking, RRF constants, filters) must show their delta here before they
-merge (AGENTS.md). It runs the real pipeline - build_embedder + the retrieve
-module + a real Qdrant - directly, without the agent HTTP hop.
-
-Golden set (evals/golden.jsonl = dev, evals/holdout.jsonl = frozen holdout),
-one JSON object per line:
-    {"id": "msg-iec130i-01", "query": "...",
-     "query_class": "message_id|doc_number|syntax|diagnostic|comparative|version|negative|table",
-     "expected_behavior": "answer|abstain",
-     "expected_doc_ids": ["SA22-0000-00"],
-     "expected_heading": "optional heading substring",
-     "expected_page": "optional page_label (diagnostic page_hit@5)",
-     "must_not_retrieve": ["doc IDs that must not appear in top-5"],
-     "must_not_message_ids": ["sibling IDs that must not appear in top-5 payloads"],
-     "source": "operator-history|payload-draft", "note": "why"}
-
-Scoring is doc-level and never pins top-1 across potentially equal-text
-chunks (AGENTS.md): a hit is relevant when its doc_id is in
-expected_doc_ids AND (if given) the heading substring matches.
-Abstain entries carry no expected_doc_ids: they are excluded from the
-recall/MRR denominators, their top scores are recorded for calibration, and
-must_not violations are gated to zero within the top-5 window.
-
-    EMBED_MODE=hash QDRANT_URL=http://127.0.0.1:6333 QDRANT_COLLECTION=local-corpus \
-        python scripts/eval_retrieval.py --golden evals/golden.jsonl
-
-    python scripts/eval_retrieval.py --label-draft --docs 40   # draft candidates
-
-Exit codes: 0 green (or no gate requested); 1 regressions or query
-failures; 2 an explicitly requested gate could not be applied (baseline
-file missing, collection/embed-mode mismatch, or a collection the agent would
-not serve under these settings — a skip is not a pass), or a
-baseline was requested from such a collection.
-
-Dataset/scoring owners live in :mod:`mainframe_rag.eval.datasets` and
-:mod:`mainframe_rag.eval.retrieval`; this script owns CLI and label drafting.
+Runs the real pipeline (build_embedder, retrieve, a real Qdrant) without the agent HTTP hop. Golden
+schema and scoring live in mainframe_rag.eval.datasets / .retrieval; this script owns CLI and label drafting.
+Exit codes: 0 green or no gate; 1 regressions or query failures; 2 a requested gate could not be applied
+(a skip is not a pass) or a baseline was requested from an unservable collection.
 """
 
 from __future__ import annotations
@@ -86,9 +53,8 @@ class _LabelDraft(TypedDict):
 
 
 def label_draft(collection: str, settings, docs: int) -> list[_LabelDraft]:
-    """Mechanically true draft entries from collection payload: identifier
-    queries per doc (doc number, message ids) plus one heading-derived topic
-    query per doc. Humans edit queries; expectations are payload facts."""
+    """Draft entries from collection payload (identifier and heading-topic queries per doc); humans edit
+    the queries, the expectations are payload facts."""
     from qdrant_client import QdrantClient
 
     client = QdrantClient(
@@ -154,15 +120,13 @@ def main(argv: list[str] | None = None) -> int:
     golden_default, baseline_default = default_retrieval_paths(settings.embed_mode, args.suite)
     if args.golden is None:
         args.golden = golden_default
-    # True denotes a bare operation flag, not a missing optional gate. Resolve
-    # only after Settings normalization, and retain explicit Path values.
+        # True is a bare operation flag; resolve after Settings normalization, keep explicit Paths.
     if args.check is True:
         args.check = baseline_default
     if args.update_baseline is True:
         args.update_baseline = baseline_default
     try:
-        # Venue rule: the frozen holdout and the real-corpus
-        # collection are RC-only instruments.
+        # The frozen holdout and the real-corpus collection are RC-only instruments.
         require_rc_for_golden([args.golden])
         require_rc_for_collection(settings.qdrant_collection)
     except DatasetError as exc:
@@ -186,8 +150,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     generated = has_generated_entries(entries)
     if generated:
-        # Generated rows are text-free, 0600 and outside git: refuse a
-        # report path that git could track before any query runs.
+        # Refuse a git-trackable report path before any query runs.
         for report_path in (args.out, args.summary):
             refusal = refuse_generated_report_path(report_path)
             if refusal:
@@ -209,8 +172,7 @@ def main(argv: list[str] | None = None) -> int:
     regressions: list[str] = []
     check_path = args.check
     if check_path is None and not args.no_check and not args.update_baseline:
-        # Mode-keyed default: gate against the baseline for this embed mode
-        # when it has been recorded; a missing baseline warns, never gates.
+        # A missing mode-keyed baseline warns, never gates.
         candidate = baseline_default
         if candidate.exists():
             check_path = candidate
@@ -262,8 +224,7 @@ def main(argv: list[str] | None = None) -> int:
                     regressions.append("baseline has no applicable comparison rule; requested gate unavailable")
                     gate_skipped = True
     if args.update_baseline and report["failures"] > 0:
-        # A baseline must describe a healthy run. Only this write is refused:
-        # the report, summary and manifest still record the failed run.
+        # Only the baseline write is refused; the report and manifest still record the failed run.
         print(
             "FAIL: refusing to record a baseline from a run with query "
             f"failures ({report['failures']} failed)",
@@ -308,8 +269,6 @@ def main(argv: list[str] | None = None) -> int:
         print(payload)
 
     try:
-        # evaluate() returns a flat report; record the scored summary metrics
-        # (everything except the per-query rows) so manifests are comparable.
         metrics = {
             k: report[k]
             for k in (

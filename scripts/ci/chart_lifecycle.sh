@@ -1,47 +1,21 @@
 #!/bin/sh
-# CI-only first-party chart lifecycle rehearsal.
-#
-# Exercises the migration-required release sequence against the SAME chart
-# source + mapper-generated values and client-side apply mode used by the
-# air-gap application deployment:
-#
-#   fresh A -> unchanged A -> B -> injected failed B -> retain/recover A
-#   -> successful B -> explicit compatible redeploy A
-#
-# A and B are two generated values files that differ in one rollout-visible
-# operator mark (OTEL_DEPLOYMENT_ENVIRONMENT, caller-supplied B_MARKER); the
-# images stay identical so the data plane cannot drift between revisions.
-#
-# Data/PVC expectations: the chart release must never own a StatefulSet; the chart
-# namespace PVC identity set and the data-plane namespace PVC identity set
-# must be byte-identical before and after every mutation; serving smoke
-# (expected-substring search through the shared data plane) must pass at
-# every stable step and after recovery. No --atomic/--cleanup-on-fail:
-# application-chart rollback must never imply a data rollback.
-#
-# The caller owns cluster/registry/images and an ingested data plane
-# (Qdrant + gateway + corpus, e.g. the kind-live-rehearsal lane before this
-# step). This script owns only the isolated chart namespace plus its
-# rehearsal adapters (ExternalName services pointing at the data plane,
-# Secret/ConfigMap copies), which it removes when it created the namespace.
-# DATA_NS is read for guards/adapters only; this script never mutates it.
+# CI-only first-party chart lifecycle rehearsal, with the same chart source, mapper values and
+# client-side apply as the air-gap deploy:
+#   fresh A -> unchanged A -> B -> injected failed B -> retain/recover A -> successful B -> redeploy A
+# A and B differ only in OTEL_DEPLOYMENT_ENVIRONMENT (B_MARKER); images stay identical. The release
+# never owns a StatefulSet, PVC identity sets must not change across mutations, and serving smoke
+# passes at every stable step. No --atomic/--cleanup-on-fail: chart rollback never implies data rollback.
+# The caller owns the cluster, images and ingested data plane (DATA_NS, never mutated here); this
+# script owns only the chart namespace and its adapters, removed when it created the namespace.
 #
 # usage: chart_lifecycle.sh <namespace> <chart-dir> <values-a> <values-b>
-# Required env: DATA_NS (Qdrant + gateway namespace), B_MARKER (the
-#   OTEL_DEPLOYMENT_ENVIRONMENT value carried by values-b; absent in A).
-# Optional env: RELEASE (default chart-lifecycle), QDRANT_RELEASE (default
-#   qdrant; owns the <release>-apikey Secret in DATA_NS), QDRANT_SVC (default
-#   qdrant), GATEWAY_SVC (default test-gateway), GATEWAY_SECRET (default
-#   test-gateway-keys), GATEWAY_CA (default test-gateway-ca),
-#   PULL_SECRET_SRC (dockerconfigjson Secret in DATA_NS to copy; empty
-#   skips), BAD_TAG (default 40 zeros: schema-valid full SHA that no
-#   registry serves, so the fault fails at pull time with the release
-#   marked failed — a non-hex tag would be rejected by schema validation
-#   before any mutation, which proves nothing about rollback),
-#   TIMEOUT (default 300s), FAIL_TIMEOUT (default 150s), SCALE_VALUES
-#   (optional extra -f overlay, e.g. replicaCount for runner quota),
-#   SMOKE_QUERY/SMOKE_EXPECT (default the CI IEA500I pair),
-#   KEEP_NAMESPACE (default 0: delete the namespace when we created it).
+# Required env: DATA_NS (Qdrant + gateway namespace), B_MARKER (OTEL_DEPLOYMENT_ENVIRONMENT in B).
+# Optional env (defaults): RELEASE (chart-lifecycle), QDRANT_RELEASE (qdrant; owns <release>-apikey
+#   in DATA_NS), QDRANT_SVC (qdrant), GATEWAY_SVC (test-gateway), GATEWAY_SECRET (test-gateway-keys),
+#   GATEWAY_CA (test-gateway-ca), PULL_SECRET_SRC (dockerconfigjson Secret in DATA_NS; empty skips),
+#   BAD_TAG (40 zeros: a schema-valid SHA no registry serves, so the fault fails at pull time, not
+#   at validation), TIMEOUT (300s), FAIL_TIMEOUT (150s), SCALE_VALUES (extra -f overlay),
+#   SMOKE_QUERY/SMOKE_EXPECT (CI IEA500I pair), KEEP_NAMESPACE (0: delete a namespace we created).
 set -eu
 
 die() { echo "chart-lifecycle: $*" >&2; exit 1; }
@@ -110,10 +84,8 @@ chart_manifest_has_no_sts() {
     ! printf '%s\n' "$_manifest" | grep -q '^kind: StatefulSet'
 }
 smoke() {
-    # full: the rollout must complete (steady steps). retained: serving must
-    # persist through a failed rollout — rollout status would wedge on the
-    # failed ReplicaSet, so gate on availability instead (the search itself
-    # then proves the retained revision serves).
+    # full: the rollout must complete. retained: rollout status would wedge on the failed
+    # ReplicaSet, so gate on availability; the search then proves the retained revision serves.
     case "${1:-full}" in
         full) kubectl -n "$NS" rollout status deploy/rag-agent --timeout="$TIMEOUT" ;;
         retained) kubectl -n "$NS" wait --for=condition=Available deploy/rag-agent --timeout="$TIMEOUT" ;;
@@ -122,7 +94,6 @@ smoke() {
     kubectl -n "$NS" exec deploy/rag-agent -- python3 /app/scripts/smoke_search.py \
         --url http://localhost:8080 --query "$SMOKE_QUERY" --expect "$SMOKE_EXPECT"
 }
-# Structural guards, run after every mutation.
 guards() {
     _expect="$1"
     _have="$(pvc_uids "$NS")" || die "cannot read chart-namespace PVC identities"
@@ -182,9 +153,8 @@ copy_secret() {
 }
 copy_secret "$QDRANT_RELEASE-apikey"
 copy_secret "$GATEWAY_SECRET"
-# The bundled OpenObserve and the agent/ingest OTLP auth header read the
-# operator-created credentials Secret (ADR-0006); without it both pods stay
-# in CreateContainerConfigError in the isolated namespace.
+# The bundled OpenObserve and the agent/ingest OTLP auth header read the operator-created
+# credentials Secret (ADR-0006); without it both pods stay in CreateContainerConfigError.
 [ "${OTEL_BUNDLED:-0}" != 1 ] || copy_secret "${OPENOBSERVE_SECRET:-openobserve-credentials}"
 kubectl get configmap "$GATEWAY_CA" -n "$DATA_NS" -o yaml | sed \
     -e "s/^  namespace: .*/  namespace: $NS/" \
@@ -236,9 +206,8 @@ case "$_fault_image" in
     *) die "fault image was not admitted to the Deployment" ;;
 esac
 guards "$CHART_PVC"
-# No mark assert here: the failed upgrade rewrote the Deployment template
-# (values-A mark) while the running ReplicaSet is still B. The retained
-# smoke below is the stronger proof — only B pods can answer it.
+# No mark assert: the failed upgrade rewrote the template (A mark) while the running ReplicaSet
+# is still B. The retained smoke is stronger: only B pods can answer it.
 smoke retained
 echo "serving B retained through failed revision (smoke green)"
 

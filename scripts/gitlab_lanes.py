@@ -25,7 +25,6 @@ if __package__ in (None, ''):
 
 from scripts.review_tooling import ALL_KNOWN_LANES
 
-# review_tooling lane -> the .gitlab-ci.yml job that produces it.
 LANE_JOBS = {
     'context_check': 'hygiene',
     'lint_and_types': 'lint',
@@ -36,8 +35,7 @@ LANE_JOBS = {
 }
 # Hygiene also refuses committed binaries: every child pipeline runs it.
 ALWAYS = ('hygiene',)
-# GitLab-only inputs the classifier counts as tooling. They change how the
-# GitLab lanes themselves run, so a change selects every lane.
+# GitLab-only inputs: they change how the GitLab lanes run, so a change selects every lane.
 PIPELINE_INPUTS = frozenset({'.gitlab-ci.yml', 'scripts/gitlab_lanes.py', 'scripts/check_junit_clean.py'})
 CHILD_RULE = {'if': '$CI_PIPELINE_SOURCE == "parent_pipeline"'}
 

@@ -1,18 +1,10 @@
 #!/bin/sh
-# CI-only network egress gate for the Kind handoff rehearsal.
+# CI-only egress gate for the Kind handoff rehearsal, using kernel packet filters:
+#   host    `run` commands get a dedicated group; iptables owner-match allows only loopback and
+#           --allow CIDRs (DNS included). Group-scoped because the GitHub runner must keep its network.
+#   nodes   DOCKER-USER REJECTs forwarded traffic leaving a Kind network (--block-source CIDR).
 #
-# Blocks public egress with kernel packet-filter rules, not by mocking:
-#
-#   host    processes started through `egress_gate.sh run` run with a dedicated
-#           primary group; an iptables OUTPUT owner-match accepts only loopback
-#           (and any --allow CIDR, i.e. local Docker bridge networks) and
-#           REJECTs everything else, DNS included. Other runner processes (the
-#           GitHub runner agent, Docker daemon) keep their network: the runner
-#           must keep reporting to GitHub, so a host-wide block is not possible.
-#   nodes   a DOCKER-USER rule REJECTs forwarded traffic that leaves a Kind
-#           network (--block-source CIDR), i.e. all node and pod egress.
-#
-# Subcommands (root is obtained with `sudo -n` when needed):
+# Subcommands (root via `sudo -n`):
 #   install [--allow CIDR]... [--block-source CIDR]...
 #   run COMMAND [ARG...]     exec COMMAND under the gated group; refuses to run
 #                            when the rules are absent (fail closed)
@@ -20,8 +12,7 @@
 #   require-hits host|nodes  fail unless that rule class rejected >= 1 packet
 #   remove
 #
-# The gate is a rehearsal boundary, not a security control: a process with
-# sudo can lift it. `run` therefore sets no_new_privs on gated commands.
+# A rehearsal boundary, not a security control: sudo can lift it, so `run` sets no_new_privs.
 set -eu
 set -f
 
@@ -120,9 +111,7 @@ cmd_run() {
     [ -n "$_gid" ] || die "gate group $GROUP is missing; run install first (fail closed)"
     as_root iptables -w -C OUTPUT -m owner --gid-owner "$_gid" -m comment --comment "$TAG:reject" -j REJECT 2>/dev/null ||
         die "egress rules are not installed; refusing to run ungated (fail closed)"
-    # sudo resets the environment (sudo-rs ignores -E), so carry the caller's
-    # exported variables in a 0600 snapshot that the unprivileged shell sources
-    # and deletes before exec.
+    # sudo resets the environment (sudo-rs ignores -E): pass exports via a 0600 snapshot, deleted before exec.
     _env=$(mktemp "${TMPDIR:-/tmp}/egress-gate-env.XXXXXX")
     export -p > "$_env"
     exec sudo -n setpriv --reuid "$(id -u)" --regid "$_gid" --init-groups --no-new-privs \

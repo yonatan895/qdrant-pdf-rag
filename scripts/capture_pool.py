@@ -1,28 +1,9 @@
 #!/usr/bin/env python3
-"""Record live prefetch pools for offline replay (record side of record-replay).
+"""Record live prefetch pools (retrieve/query.py's own prefetch legs, optional CE scores) for offline replay.
 
-Reads queries from a golden jsonl file, runs the production prefetch legs
-(embed → Qdrant prefetch, same filter/split/expansion path as
-``retrieve/query.py`` async_search), optionally scores the pool with the
-resolved cross-encoder, and writes one JSON record per line shaped for
-``tests/test_replay.py`` replay (via ``record_to_rows`` below).
+Records never carry chunk text (log contract) but do carry query text, so a site's pools stay inside the gap.
 
-Records carry chunk ids, ranks, chunk_type, doc ids, page labels, the
-physical first page, and scores — never chunk text (log contract). They do
-carry the query text (`query`, each leg's `effective_text`), so a site's
-pools stay inside the gap.
-
-Single source of truth is ``retrieve/query.py``: the live path imports its
-prefetch helpers so a rename fails loudly instead of silently diverging.
-
-Usage:
-    .venv/bin/python scripts/capture_pool.py \\
-        --golden evals/golden.jsonl --out /tmp/pools.jsonl
-    .venv/bin/python scripts/capture_pool.py \\
-        --golden evals/golden.jsonl --out /tmp/pools.jsonl --no-ce --max-queries 10
-    # deeper pools for candidate-generation sweeps (CE still stops at 100/leg)
-    .venv/bin/python scripts/capture_pool.py \\
-        --golden evals/sections.jsonl --out /tmp/pools.jsonl --depth 200
+Usage: .venv/bin/python scripts/capture_pool.py --golden evals/golden.jsonl --out /tmp/pools.jsonl [--no-ce] [--depth 200]
 """
 
 from __future__ import annotations
@@ -38,8 +19,7 @@ from typing import Any
 
 REPO = Path(__file__).resolve().parents[1]
 if str(REPO / "scripts") not in sys.path:
-    # script-path imports (venue) must resolve both when run as
-    # `python scripts/capture_pool.py` and when imported as scripts.capture_pool
+    # venue must import both when run as a script and when imported as scripts.capture_pool
     sys.path.insert(0, str(REPO / "scripts"))
 
 from mainframe_rag.eval.datasets import (
@@ -51,17 +31,12 @@ from mainframe_rag.eval.datasets import (
     require_rc_for_golden,
 )
 
-# Deepest per-leg pool a capture may record (--depth): deep enough to sweep
-# candidate generation beyond the production prefetch, bounded so a capture
-# stays a bounded number of Qdrant reads.
+# Bounds a capture's Qdrant reads while still sweeping deeper than production prefetch.
 MAX_CAPTURE_DEPTH = 200
-# Cross-encoder scoring stops at this per-leg rank: replay reranks at most
-# ``rerank_candidates`` per leg and that setting's ceiling is 100
-# (config.py, ``le=100``), so deeper scores could never be replayed.
+# rerank_candidates is capped at 100 (config.py), so deeper CE scores could never be replayed.
 CE_DEPTH_MAX = 100
 
-# Live-only imports stay inside functions so unit collection never needs
-# qdrant-client, httpx2, or model weights.
+# Live-only imports stay inside functions so unit collection never needs qdrant-client or weights.
 
 
 def legs_to_record(
@@ -71,12 +46,9 @@ def legs_to_record(
     ce_by_id: dict[str, float],
     meta: dict[str, Any],
 ) -> dict[str, Any]:
-    """Serialize prefetch legs to a replayable record (pure, no I/O).
+    """Serialize prefetch legs (rank-ordered dense/sparse ScoredPoints) to a replayable record; no I/O.
 
-    ``legs`` entries carry ``effective_text``, ``filter_fallback``, and
-    ``dense``/``sparse`` ScoredPoint lists in rank order. Chunk table is
-    first-seen wins across dense-then-sparse per leg. CE scores must be
-    finite — a nan/inf score is a corrupt capture, not a tunable input.
+    Raises ValueError on a non-finite CE score (a corrupt capture).
     """
     if not isinstance(query, str) or not query:
         raise ValueError("record needs a non-empty query string")
@@ -105,8 +77,7 @@ def legs_to_record(
                         "page": str(payload.get("page_label") or ""),
                         "chunk_type": ctype,
                     }
-                    # Physical first page: live diversification buckets by it
-                    # (query._page_key), not by the printed label.
+                    # Live diversification buckets by the physical page (query._page_key), not the label.
                     page_start = payload.get("page_start")
                     if type(page_start) is int and page_start >= 0:
                         chunks[pid]["page_start"] = page_start
@@ -144,11 +115,9 @@ def _require_rank(value: Any, row_id: str, leg: str) -> int | None:
 
 
 def replay_pool(rows: list[dict[str, Any]]) -> tuple[list, list, dict[str, float | None]]:
-    """Validate recorded rows and rebuild (dense, sparse, ce_by_id) legs.
+    """Validate recorded rows and rebuild (dense, sparse, ce_by_id) legs in recorded rank order.
 
-    Leg order follows recorded rank order, like real prefetch results.
-    Fail-closed: corrupt captures raise (TypeError for wrong shapes,
-    ValueError for bad values), never silently rank.
+    Raises TypeError for wrong shapes and ValueError for bad values; never silently ranks.
     """
     from qdrant_client.http import models
 
@@ -213,8 +182,7 @@ def replay_pool(rows: list[dict[str, Any]]) -> tuple[list, list, dict[str, float
                 "chunk_type": chunk_type,
                 "message_ids": [],
                 "text": "",
-                # Legacy rows (no page_start) keep the printed-label page
-                # bucket, exactly like live points without a physical page.
+                # Legacy rows keep the printed-label bucket, like live points without page_start.
                 **({"page_start": page_start} if page_start is not None else {}),
             },
         )
@@ -233,17 +201,10 @@ def record_to_rows(
     max_rank: int | None = None,
     headings: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Convert one recorded leg to ``replay_pool`` rows (pure, no I/O).
+    """Convert one recorded leg to ``replay_pool`` rows; ranks are per-leg, so legs are never merged.
 
-    Split recordings replay per-leg: ranks are only meaningful within the
-    leg that produced them, so merging legs would corrupt the replay.
-    Chunks without a recorded CE score replay with ``ce=None`` (RRF-only
-    replay; the rerank leg refuses unscored pools fail-closed). ``max_rank``
-    trims each leg to its first N recorded ranks so a deep capture cannot
-    simulate a deeper production prefetch than the replayed config has.
-    ``headings`` (chunk id -> heading_path, from a verified local join)
-    replaces the placeholder heading so section-level relevance can score.
-    """
+    ``max_rank`` trims to the replayed config's prefetch depth; ``headings`` (chunk id -> heading_path)
+    replaces the placeholder heading. Unscored chunks get ``ce=None``."""
     if not isinstance(record, dict):
         raise TypeError("record must be a dict")
     legs = record.get("legs")
@@ -304,13 +265,9 @@ def capture_query(
     reranker=None,
     depth: int | None = None,
 ) -> dict:
-    """Run production prefetch legs for one query and serialize the pool (live).
+    """Run async_search's own prefetch legs for one query and serialize the pool; replay owns ranking.
 
-    Uses ``async_search``'s own prefetch (``_prefetch_leg_points``); fusion,
-    rerank and diversify do not run here: replay owns ranking. An explicit
-    ``reranker`` wins like the lifespan client; trap/identifier queries bypass it
-    and record CE-less pools. ``depth`` records each leg deeper than production
-    (never shallower); CE scores stop at ``CE_DEPTH_MAX`` per leg.
+    Trap/identifier queries record CE-less pools; CE scores stop at ``CE_DEPTH_MAX`` per leg.
     """
     import asyncio
 
@@ -359,11 +316,8 @@ def capture_query(
     ce_scored = False
     ce_depth = min(prefetch_limit, CE_DEPTH_MAX)
     if score_ce and rerank_active and active_reranker is not None:
-        # Score the prefetched union down to ce_depth per leg: a superset
-        # of every replayable fusion subset, so every replayed hit has a
-        # score. Fusing here would only truncate under placeholder weights;
-        # replay applies the real weights/alphas. Scores attach to the
-        # acronym-expanded question, matching rerank.
+        # Score the whole prefetched union (a superset of every replayable fusion subset), against the
+        # acronym-expanded question as rerank does; fusing here would truncate under placeholder weights.
         seen: dict[str, Any] = {}
         for leg in legs:
             for point in list(leg["dense"])[:ce_depth] + list(leg["sparse"])[:ce_depth]:
@@ -377,8 +331,6 @@ def capture_query(
             )
         ce_by_id = {hit.chunk_id: float(score) for hit, score in zip(hits, scores, strict=False)}
         ce_scored = True
-    # Else: bypassed queries (trap/identifier) and flag-off runs record
-    # CE-less pools for RRF-only replay — never fabricated scores.
 
     meta = {
         "collection": collection,
@@ -398,8 +350,7 @@ def capture_query(
 
 
 def _read_queries(golden_path: str, max_queries: int | None) -> tuple[list[str], bool]:
-    """The queries to capture, and whether ANY row of the file (not only the
-    first ``max_queries``) is generated gold."""
+    """Returns (queries, whether ANY row of the file, not only the first max_queries, is generated gold)."""
     queries: list[str] = []
     generated = False
     capped = False
@@ -408,8 +359,7 @@ def _read_queries(golden_path: str, max_queries: int | None) -> tuple[list[str],
         if not line:
             continue
         if capped:
-            # Past the cap only the marker is read; the capture never parsed
-            # these lines, so one it cannot read is not an error here.
+            # Past the cap only the marker is read, so an unparseable line is not an error here.
             try:
                 row = json.loads(line)
             except ValueError:
@@ -424,8 +374,7 @@ def _read_queries(golden_path: str, max_queries: int | None) -> tuple[list[str],
 
 
 def _open_pool(path: str, private: bool) -> Any:
-    """The pool file. A set with generated rows gets a new mode-0600 file,
-    never an overwrite or a symlink target (the path was checked before)."""
+    """A set with generated rows gets a new mode-0600 file, never an overwrite or a symlink target."""
     if not private:
         return open(path, "w", encoding="utf-8")
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
@@ -457,7 +406,6 @@ def main(argv: list[str] | None = None) -> int:
     if args.golden is None:
         args.golden = str(DEV_GOLDEN_PATH)
     if args.out is None:
-        # pools-YYYYMMDD.jsonl, resolved once per invocation.
         args.out = str(Path(args.bundle_dir) / f"pools-{time.strftime('%Y%m%d')}.jsonl")
 
     import httpx2
@@ -468,8 +416,7 @@ def main(argv: list[str] | None = None) -> int:
 
     settings = load_settings()
     try:
-        # Venue rule: the frozen holdout and the real-corpus
-        # collection are RC-only instruments; capture runs where models live.
+        # Venue rule: the frozen holdout and the real-corpus collection are RC-only instruments.
         require_rc_for_golden([args.golden])
         require_rc_for_collection(settings.qdrant_collection)
         queries, generated = _read_queries(args.golden, args.max_queries)
@@ -477,9 +424,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"FAIL: {exc}", file=sys.stderr)
         return 2
     if generated:
-        # A pool holds every query's text, and a generated question derives
-        # from manual text: the pool follows the rule of the set's
-        # reports. Checked before the bundle directory or any client exists.
+        # Pools hold query text and generated questions derive from manual text, so the set's report
+        # rule applies; checked before the bundle directory or any client exists.
         from mainframe_rag.eval.retrieval import refuse_generated_report_path
 
         refusal = refuse_generated_report_path(Path(args.out))
@@ -487,9 +433,8 @@ def main(argv: list[str] | None = None) -> int:
             print(refusal, file=sys.stderr)
             return 2
     if args.bundle_dir is not None:
-        # Dataset/venue refusal must not replace a prior capture or start clients.
-        # Only the explicitly selected bundle is prepared; arbitrary OUT parents
-        # retain their existing requirement to exist already.
+        # A refusal must not replace a prior capture or start clients; only the selected bundle is
+        # created, other OUT parents must already exist.
         Path(args.bundle_dir).mkdir(parents=True, exist_ok=True)
     client = QdrantClient(
         url=settings.qdrant_url,

@@ -36,8 +36,7 @@ INPUTS = (
     'scripts/tools/oc-pin.txt',
     'images/devkit-packages.txt',
     'images/Containerfile.devkit',
-    # Bind-mounted build scripts whose output lands in the image: a change to any of
-    # them changes the key.
+    # Build scripts whose output lands in the image.
     'scripts/dependency_lock.py',
     'scripts/tools/install-task.sh',
     'scripts/tools/task-artifact.sh',
@@ -63,8 +62,7 @@ def inputs(root: Path) -> list[str]:
     extra: list[str] = []
     if tree.exists():
         for path in tree.rglob('*'):
-            # Bytecode that running the helpers' tests leaves behind is not an input
-            # (.dockerignore keeps it out of the build context too).
+            # Test bytecode is not an input (.dockerignore keeps it out of the build context too).
             if '__pycache__' in path.relative_to(tree).parts:
                 continue
             if path.is_symlink() or not (path.is_dir() or path.is_file()):

@@ -1,16 +1,7 @@
 """CI-only: serve the fake Splunk MCP Server (tests/fake_splunk_mcp.py) over HTTPS.
 
-The Kind `openwebui` lane (scripts/openwebui/acceptance.sh team-tools) runs
-this in a pod on the agent image, which has python3, httpx2 and uvicorn, with
-the fake module and this file mounted from a ConfigMap, as the Splunk behind
-the deployed Splunk gateway. Never shipped, never part of an operator bundle.
-
-    python3 fake_splunk_mcp_server.py --port 8089 --cert CERT --key KEY [--module-dir DIR]
-
-The MCP token the fake expects is read from the file named by
-FAKE_SPLUNK_TOKEN_FILE (a Secret mount), never from argv. One JSON line per
-request on stdout: HTTP method, JSON-RPC method and status; never the token or
-the search text.
+Run by the Kind `openwebui` lane on the agent image behind the Splunk gateway; never shipped.
+The token comes from FAKE_SPLUNK_TOKEN_FILE (a Secret mount), never argv; logs never carry it or the search.
 """
 from __future__ import annotations
 

@@ -56,9 +56,8 @@ CAPTURE_POOLS = {"work": 4 * 1024 * 1024, "export": 256 * 1024, "release": 512 *
 COMMAND_LOG_SLOTS = 32
 MAX_CAPTURED_CHILDREN = 8
 PIPE_DRAIN_GRACE_SECONDS = .2
-# A healthy drain ends within that grace once it observes the exit, but a loaded
-# host can schedule its thread late. finish() waits this long before and
-# after forcing stop, so late output is kept rather than truncated or refused.
+# A loaded host can schedule the drain thread late; finish() waits this long before and after
+# forcing stop, so late output is kept rather than truncated.
 PIPE_DRAIN_SCHEDULING_SECONDS = 1.0
 SOURCE_LIMIT_BYTES = 32 * 1024 * 1024
 SOURCE_FILE_LIMIT_BYTES = 4 * 1024 * 1024
@@ -74,16 +73,13 @@ SOURCE_REQUIRED = ("scripts/colab.py", "scripts/colab_preflight.py", "scripts/co
                    "scripts/run_local_stack.sh", "scripts/run_local_gateway.sh", "scripts/probe_gateway.py",
                    "taskfiles/local.yml", "Taskfile.yml", "pyproject.toml", "requirements.lock.txt")
 TRANSPORT_TOOLS = ("colab", "ssh", "ssh_keygen", "docker")
-# The pinned google-colab-cli release whose argv and stdout this controller
-# parses. It is also part of the CPU transport receipt identity.
+# The pinned google-colab-cli release this controller parses; part of the CPU transport receipt identity.
 COLAB_CLI_VERSION = "0.8.0"
 # The controller's own bound on `colab new`; past it the CLI is killed while the
 # allocation outcome may be unknown, so automatic release then refuses.
 NEW_COMMAND_SECONDS = 180
-# CLI 0.8.0 retries POST /tun/m/assign (re-reading GET assign first). Its
-# default backoff outlives NEW_COMMAND_SECONDS when Colab answers 503 after
-# about 31 s (seen for G4 on 2026-11-22); two retries at 10/20 s end in about
-# 130 s, and the read timeout stays below NEW_COMMAND_SECONDS. Only `new` gets these.
+# CLI 0.8.0 retries POST /tun/m/assign; its default backoff outlives NEW_COMMAND_SECONDS when
+# Colab answers 503 after ~31 s (G4). Two retries at 10/20 s end in ~130 s. Only `new` gets these.
 COLAB_NEW_ENVIRONMENT = {"COLAB_CLI_REQUEST_TIMEOUT": "150", "COLAB_CLI_ASSIGN_RETRIES": "2",
                          "COLAB_CLI_RETRY_BACKOFF": "10"}
 NETWORK_RELEASE_SECONDS = 5
@@ -143,11 +139,9 @@ AGENT_ENV_DENIED_PREFIXES = ("GATEWAY_", "PG_", "LITELLM_", "QDRANT_", "EMBED_",
 AGENT_ENV_DENIED_SUFFIXES = ("_KEY", "_TOKEN", "_SECRET", "_PASSWORD", "_URL", "_URLS", "_ENDPOINT")
 AGENT_ENV_DENIED = frozenset({"LLM_BASE_URL", "LLM_MODEL_REASONING", "DENSE_DIM", "ALLOW_HASH_MODE", "VENUE",
                               "PY", "PATH", "HOME", "CORPUS_DIR", "TMPDIR"})
-# Ambient answer-path settings are never approved inputs: they change packing,
-# caps, retrieval or token counts, so the workload boundary clears them before
-# the lane's values and `config["agent_env"]` apply. Credentials, gateway leg
-# routing, `COLAB_*`, executable overrides and local-stack inputs are caller
-# inputs and stay out of this list.
+# Ambient answer-path settings (packing, caps, retrieval, token counts) are never approved inputs:
+# the workload boundary clears them before the lane's values and `config["agent_env"]` apply.
+# Credentials, leg routing, `COLAB_*`, executable overrides and local-stack inputs are caller inputs.
 AMBIENT_AGENT_PREFIXES = ("LLM_", "PROMPT_", "RRF_", "RETRIEVE_MAX_", "CHAT_", "ZOWE_MCP_")
 AMBIENT_AGENT_NAMES = frozenset({
     "ACRONYM_EXPANSION_ENABLED", "ANSWER_CODING_MODE_ENABLED", "ANSWER_EXPAND_BUDGET",
@@ -163,10 +157,7 @@ AMBIENT_AGENT_NAMES = frozenset({
 
 
 def ambient_agent_setting(name: str) -> bool:
-    """True for an answer-path setting that must never be inherited.
-
-    Case-insensitive because the settings model accepts mixed-case aliases;
-    the lane's own values are applied after the clear."""
+    """True for an answer-path setting never to inherit; case-insensitive (mixed-case aliases)."""
     upper = name.upper()
     return upper.startswith(AMBIENT_AGENT_PREFIXES) or upper in AMBIENT_AGENT_NAMES
 
@@ -227,10 +218,7 @@ def print_diagnostic(message: str, *, error: bool = False) -> None:
 class CaptureBudget:
     """Persist raw-output reservations, including live children, across recovery.
 
-    Work/export cannot spend the release pool. Exhausted or unwritable cleanup
-    logs degrade to bounded memory capture so control commands still execute.
-    These limits cover this controller's streams, not child-opened data files.
-    """
+    Work/export cannot spend the release pool; exhausted cleanup logs degrade to memory capture."""
 
     def __init__(self, state: Path):
         self.path = state / "capture-budget.json"
@@ -400,9 +388,7 @@ class ProcessCapture:
 def assignment_lock():
     """Serialize Colab ownership across run states on this host, before CU checks.
 
-    This is independent of the caller's existing host resource lock. Keep the
-    inode stable: deleting a held lock would permit two concurrent owners.
-    """
+    Keep the inode stable: deleting a held lock would permit two concurrent owners."""
     # Tests set COLAB_ASSIGNMENT_LOCK_DIR to a private lock directory.
     override = os.environ.get("COLAB_ASSIGNMENT_LOCK_DIR")
     directory = Path(override) if override else Path("/tmp") / f"mainframe-rag-colab-{os.geteuid()}"
@@ -642,7 +628,6 @@ def validate_gpu_prerequisites(manifest: dict, bridge: str, state: Path) -> None
     config = manifest["config"]
     if not config.get("inference_lock") or not config.get("transport_receipt"):
         raise LabError("GPU allocation requires the approved inference lock and released CPU transport receipt")
-    # Both import paths use the same stdlib runtime owner; no duplicate parser.
     if TYPE_CHECKING or __package__:
         from scripts.colab_runtime import validate_inference_lock
     else:

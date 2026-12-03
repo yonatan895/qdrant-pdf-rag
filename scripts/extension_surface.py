@@ -2,28 +2,10 @@
 """The upstream/gap extension surface (ADR-0009 §9): derive it from the code,
 compare it with the committed snapshot, refresh the snapshot.
 
-Every category is derived from its owner, never from a hand list:
-
-- airgap_env_keys: every key airgap.env.example assigns or shows commented out;
-- retired_env_keys: the keys in model_config.RETIRED_KEYS;
-- task_names: every task `task --list` shows (a `desc`, not internal);
-- chart_values: the leaf paths map_values.py writes for an input that selects
-  every optional block, plus the Qdrant `--set-string` paths of deploy.sh and
-  model_config.py --qdrant-sizing;
-- script_flags: the flags in the top-level argument loop of each script an
-  airgap task runs, plus the inputs of the release import script
-  (scripts/gap/import_release.sh, its INPUTS line);
-- gap_paths: the site-layer table of ADR-0009 §3;
-- bundle_layout: the tarball and member names and MANIFEST fields of pack.sh,
-  plus the gap MANIFEST fields of the gap release packer (GAP_MANIFEST_FIELDS
-  in scripts/gap/release.py).
-
-A task or flag whose definition only refuses (a stub left under the old name)
-counts as retired, not current. An item that leaves the surface needs a
-`- removed` line in docs/release-notes.md whose migration this module verifies
-in the category's owner file: a RETIRED_KEYS entry for a key, the refusing stub
-for a task or flag, or a fixed refusal line naming the old and the new name.
-Refresh: .venv/bin/python scripts/extension_surface.py --write
+Each category (env keys, retired keys, tasks, chart values, script flags, gap paths, bundle
+layout) is derived from its owner, never a hand list. An item leaving the surface needs a
+`- removed` release note whose migration (retired key, refusing stub, fixed refusal) is
+verified here. Refresh: .venv/bin/python scripts/extension_surface.py --write
 """
 
 from __future__ import annotations
@@ -55,7 +37,6 @@ MAP_VALUES = Path("scripts/airgap/map_values.py")
 ROUTE_CA = Path("charts/mainframe-rag/ci/openwebui-route-ca.pem")
 IDP_CA = Path("tests/fixtures/extension-surface-idp-ca.pem")  # A loadable certificate; no key exists.
 SPLUNK_CONFIG = Path("tests/fixtures/extension-surface-splunk-gateway.json")
-# The files the derivation reads (tests copy exactly these).
 INPUTS = (EXAMPLE, Path("scripts/__init__.py"), Path("scripts/airgap"), Path("Taskfile.yml"),
           Path("taskfiles"), ADR, IMPORT_SCRIPT, GAP_RELEASE, ROUTE_CA, IDP_CA, SPLUNK_CONFIG, RELEASE_NOTES, SNAPSHOT)
 CATEGORIES = ("airgap_env_keys", "retired_env_keys", "task_names", "chart_values",
@@ -75,9 +56,7 @@ NOTE = re.compile(r"^- removed `(?P<category>[a-z_]+):(?P<item>[^`]+)`"
                   r"; migration: (?P<kind>retired-key|refusal) in `(?P<evidence>[^`]+)`\s*$",
                   re.MULTILINE)
 
-# An input that selects every optional block of the values mapping (route,
-# Open WebUI with IdP CA, feedback, bundled tracing and metrics, ingest Job with
-# every option, reasoning and request overrides, sizing, digests).
+# Selects every optional block of the values mapping.
 _DIGEST = "sha256:" + "0" * 64
 MAXIMAL_INPUT = {
     "INTERNAL_REGISTRY": "registry.example.invalid", "NAMESPACE": "surface", "QDRANT_RELEASE": "qdrant",
@@ -126,9 +105,8 @@ MAXIMAL_INPUT = {
 }
 
 
-# z/OS dataset reads (ADR-0012) refuse AGENT_ROUTE=true and extra agent
-# namespaces, which MAXIMAL_INPUT selects: a second input, the maximal one with
-# those two turned off and every z/OS block selected, adds the zosRead paths.
+# z/OS reads (ADR-0012) refuse AGENT_ROUTE=true and extra agent namespaces, so a second
+# input turns those off and selects every z/OS block.
 ZOS_INPUT = {
     "AGENT_ROUTE": "false", "AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES": "",
     "ZOS_READ_ENABLED": "true", "ZOS_READ_DRY_RUN": "true", "ZOS_READ_SECRET": "zos",
@@ -173,8 +151,7 @@ def token(name: str, text: str) -> bool:
 
 
 def _shell_lines(text: str) -> list[tuple[str, str]]:
-    """Per line: (the code with quoted strings blanked and `#` comments removed,
-    the text of the quoted strings left in that code). One-line strings only."""
+    """Per line: (code with one-line quoted strings blanked and comments removed, the quoted text)."""
     lines = []
     for line in text.splitlines():
         strings: list[str] = []
@@ -193,9 +170,8 @@ def _shell_lines(text: str) -> list[tuple[str, str]]:
 
 
 def _stub(text: str) -> str | None:
-    """The messages of a body that only refuses (`die`, `echo ... >&2; exit N`,
-    or either inside a `{ ...; }` group), or None. A refusal behind a condition
-    or next to any other command is not a stub."""
+    """The messages of a body that only refuses, or None. A refusal behind a condition or next
+    to any other command is not a stub."""
     lines = _shell_lines(text)
     code = "\n".join(line for line, _strings in lines)
     code = re.sub(r"(^|[;\n])\s*\{(?=\s)", r"\1", code)  # A brace group is transparent.
@@ -208,10 +184,8 @@ def _stub(text: str) -> str | None:
 
 
 def _refusals(path: str, text: str) -> list[str]:
-    """The messages of each executable refusal in an owner file: a `raise` or
-    `die(...)`/`exit(...)` call in Python (comments, docstrings and bare strings
-    are not code), or a shell line that dies or exits non-zero (comments removed;
-    in the import script, `stop` too)."""
+    """The messages of each executable refusal in an owner file (Python raise/die/exit calls,
+    shell lines that die or exit non-zero; `stop` in the import script)."""
     if path.endswith(".py"):
         messages = []
         for node in ast.walk(ast.parse(text)):
@@ -231,7 +205,7 @@ def _refusals(path: str, text: str) -> list[str]:
 
 
 class Surface(dict[str, list[str]]):
-    """The derived surface, plus the refusing stubs left under old names:
+    """The derived surface, plus refusing stubs left under old names:
     {(category, item): (owner file, refusal text)}."""
 
     def __init__(self, items: dict[str, list[str]], stubs: dict[tuple[str, str], tuple[str, str]]):
@@ -285,7 +259,6 @@ def chart_values(root: Path) -> list[str]:
                        "SPLUNK_GATEWAY_CA_FILE": str(root / IDP_CA),
                        # The z/OS bridge's site CA: the same loadable certificate.
                        "ZOS_FTP_CA_FILE": str(root / IDP_CA)}
-        # A key the tree retires refuses: leave it out, as an operator would.
         retired = retired_keys(root)
         environment.update({key: value for key, value in MAXIMAL_INPUT.items() if key not in retired})
         app: set[str] = set()
@@ -384,8 +357,7 @@ def derive(root: Path = ROOT) -> Surface:
 
 
 def _split(category: str, item: str) -> tuple[str, str]:
-    """(scope, name): the name code spells, and the scope a replacement shares.
-    `pipeline.sh --dry-run` -> (`pipeline.sh `, `--dry-run`)."""
+    """(scope, name): `pipeline.sh --dry-run` -> (`pipeline.sh `, `--dry-run`)."""
     if category in ("script_flags", "bundle_layout"):
         scope, name = item.split(" ", 1)
         return scope + " ", name

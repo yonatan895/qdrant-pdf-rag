@@ -80,7 +80,6 @@ def gateway_auth():
     base = os.environ['RERANK_BASE_URL'].rstrip('/')
     model = os.environ['RERANK_MODEL']
     key, llm, embed = (os.environ.get(n, '') for n in ('RERANK_API_KEY', 'LLM_API_KEY', 'EMBED_API_KEY'))
-    # The Deployment must carry a distinct, real per-leg rerank key (not another leg's, not a placeholder).
     require(key.startswith('sk-') and key not in (llm, embed, 'sk-unused-rerank-disabled'), 'rerank key wiring')
     routes = {
         'score': (base + '/score', {'model': model, 'text_1': 'auth check', 'text_2': ['a', 'b']}, 'data'),

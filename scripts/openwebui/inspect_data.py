@@ -2,11 +2,7 @@
 
     kubectl -n NS exec -i POD -c openwebui -- python3 - [CANARY] < inspect_data.py
 
-Prints names, sizes and counts only: every file under DATA_DIR, any
-vector-store directory or file (vector_db/, chroma*, *.parquet, *.bin, extra
-SQLite files), uploads, the webui.db tables with row counts, the rows of the
-tables that would hold retrieval content, and whether a canary string occurs
-in any file's bytes (counts only, never the text). Exit 1 on vector content.
+Prints names, sizes and counts only, never text. Exit 1 on vector content.
 """
 from __future__ import annotations
 

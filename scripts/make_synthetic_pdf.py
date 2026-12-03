@@ -60,10 +60,7 @@ def build(
     title: str = "Synthetic Operating System Reference",
     message_id: str = "IEA500I",
 ) -> Path:
-    """Build the IBM-shaped fixture. doc_id/title/message_id are parameterized
-    so the simulation tier can build genuinely distinct documents — identical
-    bodies would tie in RRF and flip top-1 between runs. The defaults keep the
-    classic fixture unchanged."""
+    """Build the IBM-shaped fixture; distinct doc_id/title/message_id avoid RRF ties between documents."""
     header = f"{doc_id} {title}"
     out_path.parent.mkdir(parents=True, exist_ok=True)
     doc = pymupdf.open()
@@ -107,10 +104,7 @@ def build_plain(out_path: Path) -> Path:
     return out_path
 
 
-# JCL sample job: cards, //* comments, in-stream SYSIN data,
-# IF/ENDIF logic, and col-72-style continuations (// + whitespace continue
-# the open statement). Placed line by line with insert_text: textbox flow
-# would rewrap the cards and destroy the line structure under test.
+# Placed line by line with insert_text: textbox flow would rewrap the cards.
 JCL_BASE_LINES = [
     "//WIDGETB JOB (ACCT),'WIDGET BUILD',CLASS=A,MSGCLASS=X",
     "//*--------------------------------------------------",
@@ -142,10 +136,7 @@ JCL_BASE_LINES = [
 
 
 def _write_code_lines(doc: pymupdf.Document, lines: list[str], fontsize: int = 10, step: int = 12) -> None:
-    """One page per ~55 lines; insert_text per line so cards keep their
-    line breaks (no textbox rewrap, no clipping of short lines). Leading
-    spaces are preserved: real manuals indent examples, and the detector
-    must see them that way."""
+    """One page per ~55 lines, insert_text per line, leading spaces preserved (manuals indent examples)."""
     page = doc.new_page()
     y = 72
     for line in lines:
@@ -157,21 +148,14 @@ def _write_code_lines(doc: pymupdf.Document, lines: list[str], fontsize: int = 1
 
 
 def build_jcl(out_path: Path, doc_id: str = "SA22-8004-00") -> Path:
-    """JCL fixture: a small documented job plus a multi-page run of
-    generated steps (~6000 chars, no blank lines) that forces accumulation
-    flushes mid-region — every flush and overlap seed must still land on
-    statement boundaries. Single-paragraph oversize slicing is pinned at
-    unit level (a > SECTION_MAX_CHARS para cannot fit one PDF page)."""
+    """JCL fixture: a documented job plus ~6000 chars of generated steps that force mid-region flushes."""
     out_path.parent.mkdir(parents=True, exist_ok=True)
     doc = pymupdf.open()
     title = "Synthetic JCL Samples"
     page = doc.new_page()
     page.insert_text((72, 72), f"{title}\nz/OS V9R9\n{doc_id}", fontsize=11)
     _write_code_lines(doc, JCL_BASE_LINES)
-    # Indented example block, as IBM manuals print JCL inside running text:
-    # the detector must see lstripped cards, and continuations must stay
-    # glued to their opener across the indent. The prose lead shares the
-    # paragraph (no blank emitted) and must survive as its own unit.
+    # Indented JCL inside running text, as IBM manuals print it; the prose lead shares the paragraph.
     _write_code_lines(
         doc,
         [
@@ -198,9 +182,6 @@ def build_jcl(out_path: Path, doc_id: str = "SA22-8004-00") -> Path:
     return out_path
 
 
-# REXX sample program: /* REXX */ header, a multi-line block
-# comment, ;-terminated statements, quoted semicolons (must not split),
-# and a comma line-continuation.
 REXX_LINES = [
     "/* REXX */",
     "/* Widget inventory reporter.",
@@ -244,12 +225,8 @@ def build_rexx(out_path: Path, doc_id: str = "SA22-8005-00") -> Path:
     return out_path
 
 
-# "Synthetic Corp" demo manuals: a small invented product family
-# with original prose, used by the scripted console recording
-# (scripts/record_demo.py). Every fact below is made up for this fixture; there
-# is no vendor text. Each page is (heading, body); `build_corp_manual` lays one
-# out per PDF page and raises when a page would overflow, so a wording edit can
-# never silently clip a sentence.
+# Invented "Synthetic Corp" manuals for scripts/record_demo.py; no vendor text.
+# `build_corp_manual` raises when a page would overflow, so an edit never silently clips a sentence.
 CORP_FOOTER = "(c) Synthetic Corp 2026 - Invented demo manual, not a real product"
 
 CORP_MANUALS: dict[str, dict] = {
@@ -372,8 +349,7 @@ CORP_MANUALS: dict[str, dict] = {
 
 
 def build_corp_manual(out_path: Path, spec: dict) -> Path:
-    """One Synthetic Corp demo manual: heading plus body per page, an outline
-    from the page headings, and the fixed fixture footer."""
+    """One Synthetic Corp demo manual: a page per (heading, body), with an outline."""
     out_path.parent.mkdir(parents=True, exist_ok=True)
     doc = pymupdf.open()
     header = f"{spec['doc_id']} {spec['title']}"
@@ -398,8 +374,7 @@ def build_corp_manual(out_path: Path, spec: dict) -> Path:
 
 
 def build_corp_manuals(out_dir: Path) -> list[Path]:
-    """Write every Synthetic Corp demo manual into out_dir (filename-stem
-    identity, no vendor signals); returns the paths in name order."""
+    """Write every Synthetic Corp demo manual into out_dir; returns the paths in name order."""
     return [
         build_corp_manual(out_dir / f"{stem}.pdf", spec)
         for stem, spec in sorted(CORP_MANUALS.items())

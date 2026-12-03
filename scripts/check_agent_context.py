@@ -31,15 +31,12 @@ SKILL_PROVIDERS = (
     (Path(".agents/mattpocock-skills-provenance.md"), "mattpocock-skills"),
     (Path(".agents/pstack-skills-provenance.md"), "pstack-skills"),
 )
-# Claude Code registration: one thin wrapper per .agents/skills entry,
-# carrying only its name and description and linking the entry point, which
-# stays the single source of truth. code-review registers under a distinct
-# name so Claude Code's built-in /code-review can never shadow it.
+# One thin wrapper per .agents/skills entry; code-review registers under a distinct name so Claude
+# Code's built-in /code-review can never shadow it.
 REGISTERED = Path(".claude/skills")
 REGISTERED_NAMES = {"code-review": "repo-code-review"}
 FRONTMATTER = re.compile(r"\A---\n(.*?)\n---\n", re.DOTALL)
-# Providers whose .agents/skills entries are repository-owned entry points
-# linking local vendored copies; their links must resolve.
+# Repository-owned entry points linking vendored copies; their links must resolve.
 ENTRY_POINT_PROVIDERS = {"mattpocock-skills", "pstack-skills"}
 ALLOWLIST = re.compile(r"<!-- skills-allowlist:start -->\n(.*?)<!-- skills-allowlist:end -->", re.DOTALL)
 SHA = re.compile(r"\b[0-9a-f]{40}\b")

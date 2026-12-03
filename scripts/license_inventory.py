@@ -49,8 +49,6 @@ except ModuleNotFoundError:  # run as a file (python3 -I): the sibling, searched
     locks = _local_locks
 
 INVENTORY = "licenses/inventory.json"
-# The pinned doc sets of the bundle's reference-docs member. Every set
-# needs exactly one component record bound to the same archive and licence.
 REFERENCE_DOCS = "scripts/airgap/reference-docs.json"
 REFERENCE_DOCS_BIND = ("url", "sha256", "license_files")
 SCHEMA_VERSION = 1
@@ -59,8 +57,7 @@ SCHEMA_VERSION = 1
 # alternatives differ in class and no election is recorded.
 ORDER = ("permissive", "weak-copyleft", "strong-copyleft", "network-copyleft",
          "election-required", "proprietary", "unknown")
-# Classes that cannot rest on declared metadata alone: they need an owner
-# decision (status pending-owner-decision, excluded or approved with a reference).
+# Classes that need an owner decision, not declared metadata alone.
 RESTRICTED = frozenset(ORDER[2:])
 STATUSES = ("declared", "pending-owner-decision", "approved", "excluded")
 # decision.legal_confirmation: only "pending" blocks a release; any other value is rejected.
@@ -75,9 +72,7 @@ WEAK = {"MPL-2.0", "LGPL-2.1-only", "LGPL-2.1-or-later", "LGPL-3.0-only", "LGPL-
 STRONG = {"GPL-2.0-only", "GPL-2.0-or-later", "GPL-3.0-only", "GPL-3.0-or-later"}
 NETWORK = {"AGPL-3.0-only", "AGPL-3.0-or-later"}
 
-# Non-SPDX strings seen in artifact metadata -> SPDX, used only by ``generate``
-# to seed a new entry. The result is a recorded, reviewable value, never trusted
-# silently: ``spdx_basis`` says how it was obtained.
+# Seeds new ``generate`` entries only; ``spdx_basis`` records how the value was obtained.
 DECLARED_NORMALIZATION = {
     "MIT License": "MIT", "MIT": "MIT", "The MIT License (MIT)": "MIT",
     "Apache 2.0": "Apache-2.0", "Apache License": "Apache-2.0", "Apache-2.0": "Apache-2.0",
@@ -129,11 +124,8 @@ def id_class(identifier: str) -> str:
 
 
 def expression_class(expression: str, elected: str | None = None) -> str:
-    """Conservative class of an SPDX-style expression.
-
-    AND takes the most restrictive operand. OR takes the shared class when all
-    alternatives agree, else ``election-required`` unless an election is recorded.
-    ``X WITH exception`` is classified as X.
+    """Conservative class of an SPDX expression: AND takes the most restrictive operand;
+    OR the shared class, else ``election-required`` unless an election is recorded.
     """
     if elected:
         return expression_class(elected)
@@ -578,21 +570,12 @@ def run_check(root: Path, inventory: dict, found, release: bool) -> tuple[list[s
 
 
 # --- dev kit scope (ADR-0009 §8) ------------------------------------------
-#
-# The signed dev kit is a separate artifact with its own packing cadence (it ships
-# only when its key changes), so its records live in a separate ``devkit`` section
-# with its own approval. The release scope digest above never covers it, and the
-# kit digest covers every record the kit ships: all locked wheels (the dev profile
-# includes the runtime one), the shared release components it names, its RPMs
-# and its tools.
+# The kit ships on its own cadence, so ``devkit`` has its own approval and digest,
+# disjoint from the release scope digest.
 
 KIT_RPMS = "images/devkit-packages.txt"
 KIT_CONTAINERFILE = "images/Containerfile.devkit"
-# Every tool the kit ships, by pin file: Task, Helm and oc inside the image,
-# oras.exe and the static Linux oras beside it, and the agent tools inside the
-# image. A bare name is a file in scripts/tools/; a path is repository-relative (the
-# agent pins live in images/devkit/agents/, a kit key input). pack.sh's sbom.json reads
-# this list.
+# A bare name is a file in scripts/tools/, else repository-relative. pack.sh's sbom.json reads this list.
 KIT_TOOL_PINS = (("go-task/task", "task-pin.txt"), ("helm", "helm-pin.txt"),
                  ("openshift-client", "oc-pin.txt"), ("oras (oras.exe)", "oras-windows-pin.txt"),
                  ("oras (Linux, fallback push)", "oras-pin.txt"),
@@ -602,11 +585,8 @@ KIT_TOOL_PINS = (("go-task/task", "task-pin.txt"), ("helm", "helm-pin.txt"),
 KIT_TOOL_FIELDS = ("version", "sha256", "license", "license-sha256")
 KIT_FIX = "record it in licenses/inventory.json devkit (docs/licensing.md#dev-kit)"
 
-# Fedora legacy RPM license abbreviations that fedora-license-data maps to exactly
-# one SPDX expression (forge.fedoraproject.org/legal/fedora-license-data, commit
-# cbd8b74c, 2026-08-27). An abbreviation it maps to several identifiers ("BSD",
-# "MIT", "LGPLv2", "LGPLv2+", "GFDL", "BSD with advertising") is ambiguous and
-# becomes NOASSERTION, which classes as unknown: an owner decision, never a guess.
+# Fedora legacy abbreviations with exactly one SPDX mapping in fedora-license-data (commit cbd8b74c).
+# Ambiguous ones ("BSD", "MIT", "LGPLv2", ...) become NOASSERTION: an owner decision, never a guess.
 RPM_LEGACY = {"ASL 2.0": "Apache-2.0", "GPLv2": "GPL-2.0-only", "GPLv2+": "GPL-2.0-or-later",
               "GPLv3+": "GPL-3.0-or-later", "ISC": "ISC", "Sleepycat": "Sleepycat",
               "Public Domain": "LicenseRef-Fedora-Public-Domain"}
@@ -644,7 +624,6 @@ def rpm_name(nevra: str) -> tuple[str, str]:
 
 
 def kit_pin_path(name: str) -> str:
-    """Repository path of a KIT_TOOL_PINS entry: a bare name lives in scripts/tools/."""
     return name if "/" in name else f"scripts/tools/{name}"
 
 
@@ -717,8 +696,7 @@ def kit_findings(inventory: dict) -> tuple[str, list[str]]:
         label = entry.get("id") or f"python:{entry.get('name')}"
         if (entry.get("decision") or {}).get("legal_confirmation") == "pending":
             blockers.append(f"devkit: {label}: legal confirmation of the recorded decision is pending")
-        # Every kit record binds something the kit ships, so exclusion is never a
-        # disposition here: drop the component from its pin, or record an approval.
+        # Every kit record binds something the kit ships, so exclusion is never a disposition.
         if entry.get("status") == "excluded":
             blockers.append(f"devkit: {label}: excluded, but the kit still ships it; remove it from its pin "
                             "or record an owner approval")
@@ -826,8 +804,7 @@ def check_kit(root: Path, inventory: dict, problems: list[str],
 def run_kit_check(root: Path, inventory: dict, found) -> tuple[list[str], list[str], str]:
     """(record problems, owner-decision blockers, kit approval state).
 
-    Record problems (a kit component without a record, a record off its pin) fail
-    every kit check; owner-decision blockers fail all but a rehearsal (--rehearsal)."""
+    Record problems fail every kit check; owner-decision blockers fail all but --rehearsal."""
     problems: list[str] = []
     check_kit(root, inventory, problems, found)
     state, blockers = kit_findings(inventory)
@@ -904,8 +881,7 @@ def render_notices(root: Path, inventory: dict, bundle_dir: Path | None) -> str:
 
 
 def render_kit_notices(root: Path, inventory: dict, kit_dir: Path) -> str:
-    """THIRD-PARTY-NOTICES.txt for the dev kit: every kit component, its decision
-    state and the notice texts the repository and the kit hold."""
+    """THIRD-PARTY-NOTICES.txt for the dev kit."""
     kit = kit_section(inventory)
     if kit is None:
         raise InventoryError("the inventory has no devkit section")
@@ -1025,9 +1001,9 @@ def read_rpm_licenses(path: Path) -> dict[str, str]:
 
 
 def generate_kit(root: Path, inventory: dict, found, rpm_tags: dict[str, str] | None) -> tuple[dict, list[str]]:
-    """Re-derive the devkit dev-only wheel records and, with ``rpm_tags``, the RPM
-    records. Human fields are kept while the declared license is unchanged; a new
-    restricted-class record is seeded pending-owner-decision, never approved."""
+    """Re-derive devkit dev-only wheel records and, with ``rpm_tags``, RPM records.
+
+    Human fields survive an unchanged license; a new restricted record is seeded pending, never approved."""
     _, dev = locks.load(root, "dev")
     _, runtime = locks.load(root, "runtime")
     kit = dict(inventory.get("devkit") or {"shared": [], "python": [], "components": [],
