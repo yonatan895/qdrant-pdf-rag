@@ -226,7 +226,10 @@ Decision evidence and reopening conditions: [docs/retrieval.md](docs/retrieval.m
 
 ### PR-17 (issue #91): Read-only ops tool-calling
 > **Status: CLOSED (completed via #616 — see the merged PR for the
-> acceptance record).**
+> acceptance record).** Model-chosen tool calls on the answer path were not
+> built under this entry (the merged change it names removed exception text
+> from logs). They are proposed in
+> [ADR-0017](docs/adr/0017-tool-directed-research.md) (proposed; enables nothing).
 - **Scope:** new `agent/tools/`, feature-flagged, allowlisted tools only
 - **Implementation:** Function-calling against the #90 connector interface; every call
   audit-logged with request id; disabled by default; tool results wrapped as untrusted
