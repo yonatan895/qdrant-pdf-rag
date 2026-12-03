@@ -173,7 +173,7 @@ def _code_facts() -> CorpusFacts:
 
 
 def test_verify_entry_system_code_binds_doc_and_page():
-    """Issue #591: a code lookup is bound to the system_codes payload the
+    """A code lookup is bound to the system_codes payload the
     prefilter reads, and its page to a chunk carrying that code."""
     ok = GoldenEntry(id="SYS-01", query="What does abend SB37 mean?", query_class="message_id",
                      expected_doc_ids=["SA99-0665-00"], expected_page="401–402", source="s")

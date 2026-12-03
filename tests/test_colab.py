@@ -33,15 +33,13 @@ ROOT = Path(__file__).resolve().parents[1]
 IMAGE = "example.invalid/gateway@sha256:" + "a" * 64
 TEST_TIME_SCALE = 0.2
 # 0.2, not a deeper cut: at 0.05 the 30 s run window scales to 1.5 s, which a
-# loaded 2-core CI runner can miss on subprocess spawn overhead alone (the
-# canary and the unit 8/8 lane each observed one such timing failure while
-# the same tree passed elsewhere). 0.2 keeps every window at 4x that margin
-# and still quarters the suite's sleeps.
+# loaded 2-core CI runner can miss on subprocess spawn overhead alone. 0.2
+# keeps every window at 4x that margin and still quarters the suite's sleeps.
 
 
 @pytest.fixture(autouse=True)
 def _scaled_colab_timing(monkeypatch):
-    """Run Colab lifecycle loops at a bounded test time scale (#1299) so the
+    """Run Colab lifecycle loops at a bounded test time scale so the
     exact real subprocess/retry/deadline state machine executes without
     multi-second wall sleeps."""
     monkeypatch.setenv(controller.TEST_TIME_SCALE_ENV, str(TEST_TIME_SCALE))
@@ -350,7 +348,7 @@ def _reference_lock():
 
 
 def _run_trail(state):
-    """Fake-run outcome summary for failure reports (#588): names the cleanup
+    """Fake-run outcome summary for failure reports: names the cleanup
     substage behind an otherwise opaque nonzero exit. Never asserts."""
     try:
         manifest = json.loads((Path(state) / "manifest.json").read_text())
@@ -365,7 +363,7 @@ def _run_trail(state):
 
 
 def _print_refusal_cause(exc):
-    """Default test sink (#1118 A4): the exception behind a fixed refusal line,
+    """Default test sink: the exception behind a fixed refusal line,
     printed to the test's captured stdout (shown only for failing tests)."""
     print(f"refusal cause: {type(exc).__name__}: {exc}"
           + (f" <- {type(exc.__cause__).__name__}: {exc.__cause__}" if exc.__cause__ else ""))
@@ -374,7 +372,6 @@ def _print_refusal_cause(exc):
 def _controller_call(argv, *, source_root=None):
     previous = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)}
     previous_umask = os.umask(0o077)
-    # A test that installs its own sink keeps it; otherwise the cause is shown.
     default_sink = controller.refusal_cause_sink is None
     if default_sink:
         controller.refusal_cause_sink = _print_refusal_cause
@@ -408,13 +405,13 @@ def _prepare_new(source_state, state, *, profile="COLAB_CPU_TRANSPORT", extra=()
     return state
 
 
-# A persistent stop failure is retried until the run deadline (#746), so such a
+# A persistent stop failure is retried until the run deadline, so such a
 # test lasts one deadline. Preparing the failing run with this shorter,
 # still-ordinary deadline keeps the retry-until-deadline path under test (the
 # work window stays several times a normal run) without waiting 30 s.
 SHORT_DEADLINE_SECONDS = "12"
 # The production path admits the retained Qdrant and the gateway network before its
-# native workload starts; in a one-CPU CI slot (the dev kit lane, #1183) that alone
+# native workload starts; in a one-CPU CI slot (the dev kit lane) that alone
 # takes most of a 12 s run's 8 s work window, so its short deadline is longer.
 SHORT_PRODUCTION_DEADLINE_SECONDS = "20"
 
@@ -459,7 +456,7 @@ def _run_direct(command, state, *workload, timeout=15, cwd=None):
         return subprocess.run([*command, "run", "--state", str(state), "--approve-cu", "20", *workload],
                               capture_output=True, text=True, timeout=timeout, check=False, cwd=cwd)
     except subprocess.TimeoutExpired as exc:
-        # A stalled child must still name its stage (#1118 A4): keep the
+        # A stalled child must still name its stage: keep the
         # partial output and the run trail before the basetemp is rotated.
         def text(value):
             return value.decode(errors="replace") if isinstance(value, bytes) else value or ""
@@ -574,7 +571,7 @@ def test_unbound_allocation_with_empty_listing_remains_unverified(lab):
 def test_current_behaviour_pre_allocation_failure_leaves_cleanup_required(lab, tmp_path):
     """A run failing before allocation parks the state in cleanup_required with no path
     back to prepared: run refuses it, stop leaves it terminal, and only a fresh prepare
-    recovers (tracker #1211)."""
+    recovers."""
     root, base_state, _ = lab
     state = tmp_path / "burn-pre-alloc"
     _prepare_new(base_state, state)
@@ -598,10 +595,8 @@ def test_current_behaviour_pre_allocation_failure_leaves_cleanup_required(lab, t
         "cleanup_complete",
     ]
 
-    # stop runs the same inert cleanup: exit 0, but the phase never returns to prepared.
     assert _controller_call(["stop", "--state", str(state)]) == 0
     assert _manifest(state)["phase"] == "cleanup_required"
-    # A second run is refused at the phase gate, exit 2, and the phase is unchanged.
     assert _run_fake(state) == 2
     assert _manifest(state)["phase"] == "cleanup_required"
 
@@ -635,9 +630,8 @@ def test_fresh_run_refuses_preexisting_private_cli_store_without_any_cloud_comma
 ])
 def test_unavailable_final_usage_is_explicit_and_cannot_block_exact_release_then_next_run(
         lab, entry, mode):
-    """The final CU read is recorded when available and explicitly unavailable
-    otherwise (never invented, never blocking exact release), through both the
-    run cleanup and the named recovery command."""
+    """Holds for both the run cleanup and the named recovery command; an
+    unavailable read is recorded as such, never invented."""
     root, state, _ = lab
     available = mode == "available"
     run = _allocated_cleanup_run(lab)
@@ -902,7 +896,7 @@ PY
 
 
 def _distinct_local_ports(count):
-    """Pick `count` loopback ports in one allocation (#1118 A4): every socket
+    """Pick `count` loopback ports in one allocation: every socket
     stays bound until all are chosen, so the kernel cannot hand back a port
     this allocation just released (the controller refuses duplicate ports)."""
     with contextlib.ExitStack() as stack:
@@ -913,7 +907,7 @@ def _distinct_local_ports(count):
 
 
 def _real_ssh_keygen(binaries):
-    """The lab's ssh-keygen: the real OpenSSH tool, never a fake (#1183).
+    """The lab's ssh-keygen: the real OpenSSH tool, never a fake.
 
     OpenSSH refuses to run for a uid without an account ("No user exists for
     uid"), as in the dev kit image under an arbitrary CI uid. There the real
@@ -1803,7 +1797,6 @@ def test_snapshot_recovery_releases_owned_session_despite_changed_origin_then_ne
     root, base, command = lab
     state = _prepare_short_deadline(base, root / "short-deadline-run")
     monkeypatch.setenv("FAKE_COLAB_SCENARIO", "stop_fail")
-    # A persistent stop failure is retried until the run deadline (#746).
     failed = _run_direct(command, state, "/bin/true", timeout=60)
     assert failed.returncode == 1
     manifest = _manifest(state)
@@ -1832,7 +1825,7 @@ def test_snapshot_recovery_releases_owned_session_despite_changed_origin_then_ne
 
 @pytest.mark.parametrize("holder", ["recorded-pid", "unrecorded-pid"])
 def test_separate_run_states_share_assignment_ownership_and_allow_next_run(lab, monkeypatch, capsys, holder):
-    """#789: one account-wide assignment lock; the refusal names its holder and a
+    """One account-wide assignment lock; the refusal names its holder and a
     distinct state cannot allocate until that owner releases it."""
     root, state, _ = lab
     second = _prepare_new(state, root / "second-private-run")
@@ -1858,7 +1851,7 @@ def test_separate_run_states_share_assignment_ownership_and_allow_next_run(lab, 
 
 
 def test_slow_diagnostics_poll_is_not_ready_then_run_completes_and_next_run_works(lab, monkeypatch):
-    """#746: one readiness poll slower than its 10 s command bound means "not
+    """One readiness poll slower than its 10 s command bound means "not
     ready yet", bounded by the readiness deadline; it never fails the session."""
     root, state, _ = lab
     slow = _prepare_new(state, root / "slow-diagnostics-poll", extra=("--deadline-seconds", "60"))
@@ -1873,7 +1866,6 @@ def test_slow_diagnostics_poll_is_not_ready_then_run_completes_and_next_run_work
 
 
 def test_stopping_runtime_ends_run_immediately(lab, monkeypatch):
-    """A remote stage of "stopping" ends the readiness wait at once."""
     root, state, _ = lab
     run = _prepare_new(state, root / "stopping-run", extra=("--deadline-seconds", "60"))
     monkeypatch.setenv("FAKE_COLAB_SCENARIO", "stopping_runtime")
@@ -1888,33 +1880,29 @@ def test_stopping_runtime_ends_run_immediately(lab, monkeypatch):
 
 
 def test_stopped_runtime_ends_run_immediately(lab, monkeypatch):
-    """A remote stage of "stopped" ends the readiness wait at once."""
     root, state, _ = lab
     run = _prepare_new(state, root / "stopped-run", extra=("--deadline-seconds", "60"))
     monkeypatch.setenv("FAKE_COLAB_SCENARIO", "stopped_runtime")
     assert _run_fake(run) == 1
     assert _manifest(run)["failure_reason"] == "remote runtime is shutting down"
-    # The early exit takes the same cleanup as "failed": the owned session is released.
     manifest = _manifest(run)
     assert manifest["phase"] == "released" and manifest["released"] is True
     assert json.loads((root / "sessions.json").read_text()) == {}
 
 
 def test_failed_runtime_ends_run_with_the_failure_message(lab, monkeypatch):
-    """The pre-existing "failed" exit keeps its exact message."""
     root, state, _ = lab
     run = _prepare_new(state, root / "failed-run", extra=("--deadline-seconds", "60"))
     monkeypatch.setenv("FAKE_COLAB_SCENARIO", "failed_runtime")
     assert _run_fake(run) == 1
     assert _manifest(run)["failure_reason"] == "remote runtime reported a failure"
-    # The "failed" early exit releases the owned session.
     manifest = _manifest(run)
     assert manifest["phase"] == "released" and manifest["released"] is True
     assert json.loads((root / "sessions.json").read_text()) == {}
 
 
 def test_transient_budget_poll_failure_keeps_session_then_run_completes_and_next_run_works(lab):
-    """#746: one failed running CU poll (DNS blip) is not fatal while the last
+    """One failed running CU poll (DNS blip) is not fatal while the last
     observation of the owned assignment is fresh; it is counted and the run ends normally."""
     root, state, _ = lab
     # usage call 0 is the initial budget, 1 follows allocation, 2 is the hold loop's first poll.
@@ -1931,7 +1919,7 @@ def test_transient_budget_poll_failure_keeps_session_then_run_completes_and_next
 
 
 def test_budget_poll_failure_without_fresh_owned_observation_refuses_then_releases(lab):
-    """#746 bound: a failed poll is tolerated only when the last observation
+    """A failed poll is tolerated only when the last observation
     includes the owned assignment and is younger than USAGE_STALE_SECONDS."""
     root, state, _ = lab
     run = _allocated_cleanup_run(lab)
@@ -1962,7 +1950,7 @@ def test_failed_poll_right_after_allocation_cannot_bound_cap_and_fails_closed(la
 
 @pytest.mark.parametrize("failed", [{"stop": [0]}, {"sessions": [4, 5]}])
 def test_transient_release_failure_is_retried_until_absence_then_next_run_works(lab, failed, monkeypatch):
-    """#746: a failed stop or absence check during an outage is retried within
+    """A failed stop or absence check during an outage is retried within
     the hard deadline instead of leaving the session billing unverified."""
     root, state, _ = lab
     # The retry pause is a delay, not the behavior under test; the run is
@@ -2001,8 +1989,6 @@ def test_slow_export_cannot_consume_owned_vm_release_budget(lab, monkeypatch):
 
 @pytest.mark.parametrize("lab", ["COLAB_CPU_TRANSPORT"], indirect=True)
 def test_failed_stop_upload_still_attempts_download_and_stays_incomplete_then_next_run_works(lab, monkeypatch):
-    """#740: a failed stop-marker upload cannot skip the download attempt, and a
-    run whose archive is unavailable is never reported complete or certified."""
     root, state, _ = lab
     monkeypatch.setenv("FAKE_COLAB_SCENARIO", "upload_fail")
     assert _run_fake(state) != 0
@@ -2020,8 +2006,7 @@ def test_failed_stop_upload_still_attempts_download_and_stays_incomplete_then_ne
 
 @pytest.mark.parametrize("lab", ["COLAB_CPU_TRANSPORT"], indirect=True)
 def test_slow_stop_upload_still_exports_artifacts_and_issues_cpu_receipt_then_next_run_works(lab, monkeypatch):
-    """#740: a stop-marker upload slower than the former fixed 5 s cap uses the
-    bounded export window; the archive is still downloaded and the run certified."""
+    """A slow stop-marker upload uses the bounded export window."""
     root, base, _ = lab
     state = _prepare_new(base, root / "slow-upload-run", extra=("--deadline-seconds", "60"))
     monkeypatch.setenv("FAKE_COLAB_SCENARIO", "slow_upload")
@@ -2164,15 +2149,15 @@ def test_closed_child_pipes_overflow_after_scheduler_pause_is_capped_then_next_c
 
 
 def test_late_scheduled_drain_keeps_complete_identity_output_then_next_command_works(lab, monkeypatch):
-    """#755: on a loaded CI runner the drain thread started late, and finish()
-    gave it only 0.1 s after forcing stop, failing a pre-allocation command with
-    "owned output drain did not stop within its bounded grace"."""
+    """A drain thread scheduled late (a loaded CI runner) still gets the bounded
+    grace after a forced stop, so the command keeps its complete output instead
+    of failing with "owned output drain did not stop within its bounded grace"."""
     _, state, _ = lab
     run = controller.Run(state)
     drain = controller.ProcessCapture.drain
 
     def late_drain(self):
-        time.sleep(.6)  # Thread scheduled well past the former 0.4 s total wait.
+        time.sleep(.6)  # Thread scheduled late, past a short fixed grace.
         drain(self)
 
     with monkeypatch.context() as patch:
@@ -2373,7 +2358,7 @@ def test_previous_pinned_cli_is_refused_before_allocation(lab, monkeypatch):
 
 def test_new_bounds_cli_assignment_retries_inside_the_controller_timeout(lab, monkeypatch):
     """CLI 0.8.0 retries a 503 assign; the whole loop must end before the
-    controller kills `new` with the allocation outcome unknown (#1358)."""
+    controller kills `new` with the allocation outcome unknown."""
     root, state, _ = lab
     # Ambient values cannot widen the bounded loop.
     monkeypatch.setenv("COLAB_CLI_REQUEST_TIMEOUT", "900")
@@ -2472,7 +2457,7 @@ def test_cpu_transport_survives_delayed_listener_inside_run_deadline_then_next_r
 
 
 def test_sandbox_hold_hands_off_without_snapshot_interpreter_then_releases_and_next_run_works(lab):
-    """#742: the hold workload keeps the session until its margin, then ends a
+    """The hold workload keeps the session until its margin, then ends a
     completed run; sandbox.env carries routing/ownership, not the snapshot interpreter."""
     root, base, _ = lab
     state = _prepare_hold(base, root / "sandbox-hold")
@@ -2492,7 +2477,7 @@ def test_sandbox_hold_hands_off_without_snapshot_interpreter_then_releases_and_n
 @pytest.mark.parametrize("failure", ["workload", "download_fail", "stop_fail"])
 def test_failed_cpu_run_has_no_receipt_and_recovery_allows_a_fresh_normal_run(lab, monkeypatch, failure):
     root, state, _ = lab
-    if failure == "stop_fail":  # retried until the run deadline (#746)
+    if failure == "stop_fail":
         state = _prepare_short_deadline(state, root / "short-deadline-run")
     monkeypatch.setenv("FAKE_COLAB_SCENARIO", "success" if failure == "workload" else failure)
     assert _run_fake(state, ("/bin/false",) if failure == "workload" else ("/bin/true",)) != 0
@@ -2713,7 +2698,7 @@ def test_complete_production_admission_hands_exact_target_progress_and_native_se
         ambient.setenv("dense_query_prefix", "Unapproved changed prefix | α\n")
         ambient.setenv("context_llm_model", "unapproved-context-model")
         ambient.setenv("bm25_cache_dir", str(root / "unapproved-cache"))
-        # Issue #737: only the prepared choice may force ingest, never ambient.
+        # Only the prepared choice may force ingest, never ambient.
         ambient.setenv("LOCAL_INGEST_REINGEST", "1")
         ambient.setenv("local_ingest_reingest", "1")
         result = _production_cli(run.state)
@@ -2749,7 +2734,7 @@ def test_complete_production_admission_hands_exact_target_progress_and_native_se
     assert not (run.state / "sandbox.env").exists(), "the sandbox handoff never carries the frozen production contract"
     assert next_observed["production"]["LOCAL_INGEST_REINGEST"] == "0"
     assert json.loads((next_state / "manifest.json").read_text())["config"]["ingest_reingest"] is False
-    # Issue #737: the explicit per-run choice is frozen and reaches the native stack.
+    # The explicit per-run choice is frozen and reaches the native stack.
     selected = _prepare_production_again(run, "explicit-reingest-resume", extra=("--ingest-reingest",))
     assert json.loads((selected / "manifest.json").read_text())["config"]["ingest_reingest"] is True
     resumed = _production_cli(selected)
@@ -2806,10 +2791,8 @@ def test_production_drift_and_wrappers_refuse_before_native_workload_then_next_n
 
 def test_malformed_production_sidecar_cannot_block_exact_recovery_then_next_native_run_works(storage_lab, monkeypatch):
     root, run, _ = storage_lab
-    # A persistent stop failure is retried until the run deadline (#746). The
-    # failing run is prepared with an equally valid approval whose source-scan
-    # ceiling (it must fit inside the deadline) is lowered, so that its deadline
-    # can be the short one instead of the fixture's 30 s.
+    # The source-scan ceiling must fit inside the run deadline; lowering it in an
+    # otherwise valid approval lets the stop_fail run use the short deadline.
     approval = json.loads(Path(run.config["production_approval"]).read_text())
     approval["source_scan"]["deadline_seconds"] = 8
     short_approval = root / "short-scan-production-approval.json"
@@ -3035,7 +3018,7 @@ def test_preexisting_gateway_network_is_pinned_and_preserved(lab):
 
 
 def test_run_failure_records_only_controller_text_then_next_run_is_clean(lab, monkeypatch):
-    # #755: a failed lifecycle run must name its cause without carrying OS/upstream text.
+    # A failed lifecycle run must name its cause without carrying OS/upstream text.
     root, base, _ = lab
     check = controller.Run.check_qdrant
     for index, (raised, reason) in enumerate( ((controller.LabError("owned output drain did not stop within its bounded grace"),
@@ -3537,7 +3520,6 @@ def _sandbox_env(state):
 
 @pytest.mark.parametrize("lab", ["COLAB_G4_BF16"], indirect=True)
 def test_reasoning_profile_sandbox_handoff_keeps_its_exact_routing(lab):
-    """#862 characterization: the two-model reference's handoff is unchanged."""
     root, base, _ = lab
     state = _prepare_hold(base, root / "reasoning-hold")
     assert _run_fake(state, ("scripts/colab_hold.py",)) == 0
@@ -3567,7 +3549,7 @@ def test_reasoning_profile_sandbox_handoff_keeps_its_exact_routing(lab):
 
 @pytest.mark.parametrize("lab", ["COLAB_G4_RERANK_8B", "COLAB_G4_RERANK_4B"], indirect=True)
 def test_rerank_profile_sandbox_routes_embed_and_rerank_legs_without_a_reasoning_leg(lab):
-    """#862: the reranker is routed through the real gateway on the first model
+    """The reranker is routed through the real gateway on the first model
     slot (so the CPU receipt's :8000/:8001 transport proves it); no reasoning leg."""
     root, base, _ = lab
     state = _prepare_hold(base, root / "rerank-hold")
@@ -3589,11 +3571,9 @@ def test_rerank_profile_sandbox_routes_embed_and_rerank_legs_without_a_reasoning
     # Nothing may point a stack, gateway or consumer at a reasoning model.
     leaked = {name for name in env if "REASONING" in name or name.startswith("LLM_")} - {"GATEWAY_REASONING"}
     assert leaked == set()
-    # The transport the CPU receipt proved is unchanged: the same two forwards.
     assert [(item["local_port"], item["remote_port"]) for item in manifest["transport"]["forwards"]] == [
         (config["reasoning_port"], 8000), (config["reasoning_port"], 8000),
         (config["embedding_port"], 8001), (config["embedding_port"], 8001)]
-    # The next ordinary run still works after this one released.
     assert json.loads((root / "sessions.json").read_text()) == {}
     assert _run_fake(_prepare_new(state, root / "ordinary-after-rerank-sandbox")) == 0
 
@@ -3612,13 +3592,12 @@ def test_rerank_profiles_are_refused_for_production_and_fresh_index_initializati
     with pytest.raises(SystemExit):
         controller.main(["initialize-fresh", "--state", str(root / "fresh"), "--collection", "x",
                          "--profile", "COLAB_G4_RERANK_4B"], bootstrap=False)
-    # The ordinary profile still prepares afterwards.
     assert _prepare_new(base, root / "ordinary-after-refusal") == root / "ordinary-after-refusal"
 
 
 @pytest.mark.parametrize("lab", ["COLAB_CPU_TRANSPORT"], indirect=True)
 def test_refusal_cause_reaches_only_the_test_sink_never_the_user_message(lab, monkeypatch, capsys):
-    """#588: the fixed refusal hides the cause from users; a test can still read it."""
+    """The fixed refusal hides the cause from users; a test can still read it."""
     root, state, _ = lab
     second = _prepare_new(state, root / "second-private-run")
 
@@ -3636,7 +3615,7 @@ def test_refusal_cause_reaches_only_the_test_sink_never_the_user_message(lab, mo
     assert [str(c) for c in causes] == ["CAUSE-MARKER-xyz"]
 
 
-# ------------------------------------------ issue #1195 measurement inputs
+# ------------------------------------------------------- measurement inputs
 # `config` keys of a synthetic prepare at c5259460, before the lane took
 # measurement inputs. An unparameterised prepare must write exactly these.
 REFERENCE_CONFIG_KEYS = {
@@ -3705,11 +3684,11 @@ def test_unparameterised_prepare_writes_the_manifest_it_always_wrote(lab, monkey
 @pytest.mark.parametrize("lab", ["COLAB_G4_BF16"], indirect=True)
 @pytest.mark.parametrize("name", ["GATEWAY_TOKENIZE", "GATEWAY_REASONING"])
 def test_ambient_gateway_render_switches_never_reach_the_run(lab, monkeypatch, name):
-    """#1201 review B1: an exported `GATEWAY_TOKENIZE=off` (#1193's
-    estimator-only lane) or `GATEWAY_REASONING=off` reached
-    `run_local_gateway.sh` and changed the prepared venue (no /tokenize, so
-    estimator counts and another cap rule; or no reasoning route). The gateway
-    render depends only on prepared state, like `GATEWAY_SHAPE`."""
+    """An exported `GATEWAY_TOKENIZE=off` (the estimator-only lane) or
+    `GATEWAY_REASONING=off` must not reach `run_local_gateway.sh`: it would
+    change the prepared venue (no /tokenize, so estimator counts and another cap
+    rule; or no reasoning route). The gateway render depends only on prepared
+    state, like `GATEWAY_SHAPE`."""
     root, state, _ = lab
     monkeypatch.setenv(name, "off")
     assert _run_fake(state, (str(_env_recorder(root)),)) == 0
@@ -3721,9 +3700,9 @@ def test_ambient_gateway_render_switches_never_reach_the_run(lab, monkeypatch, n
 
 @pytest.mark.parametrize("lab", ["COLAB_G4_BF16"], indirect=True)
 def test_ambient_agent_settings_never_reach_the_workload(lab, monkeypatch):
-    """#1195 review B1: a shell value not recorded by `prepare` used to reach
-    `workload-env.json`/`sandbox.env` (observed with LLM_RESERVED_OUTPUT_TOKENS
-    and LLM_STREAM) and change caps and counts without binding approval."""
+    """A shell value not recorded by `prepare` (such as LLM_RESERVED_OUTPUT_TOKENS
+    or LLM_STREAM) never reaches `workload-env.json`/`sandbox.env`, where it
+    would change caps and counts without binding approval."""
     root, state, _ = lab
     monkeypatch.setenv("LLM_RESERVED_OUTPUT_TOKENS", "8192")
     monkeypatch.setenv("LLM_STREAM", "true")
@@ -3735,7 +3714,7 @@ def test_ambient_agent_settings_never_reach_the_workload(lab, monkeypatch):
     monkeypatch.setenv("ANSWER_SPL_MODE_ENABLED", "true")
     monkeypatch.setenv("CHAT_IMAGES_ENABLED", "true")
     monkeypatch.setenv("LLM_IMAGE_TOKEN_RESERVE", "8192")
-    monkeypatch.setenv("ANSWER_SELECT_ENABLED", "false")  # #1368
+    monkeypatch.setenv("ANSWER_SELECT_ENABLED", "false")
     monkeypatch.setenv("ANSWER_EXPAND_ENABLED", "false")
     monkeypatch.setenv("ANSWER_SELECT_CANDIDATES", "8")
     # Documented caller-only inputs survive the clear.
@@ -3754,9 +3733,8 @@ def test_ambient_agent_settings_never_reach_the_workload(lab, monkeypatch):
         # The lane's own values are applied after the clear.
         assert env["LLM_MAX_MODEL_LEN"] == "32768"
         assert env["LLM_REASONING_EFFORT_SIMPLE"] == "medium"
-    # Documented caller-only inputs are inherited by the workload. The sandbox
-    # handoff carries only values that differ from the caller's shell, so the
-    # sourcing terminal keeps supplying its own role keys.
+    # The sandbox handoff carries only values that differ from the caller's
+    # shell, so the sourcing terminal keeps supplying its own role keys.
     assert observed["QDRANT_API_KEY"] == "fixture-reader-1195"
     assert observed["EMBED_API_KEY"] == "fixture-embed-1195"
     # A prepared --agent-env value still arrives and beats the ambient value.
@@ -3817,7 +3795,6 @@ def test_prepared_measurement_inputs_reach_the_workload_exactly_and_bind_approva
     served = _prepare_g4(state, root / "served-window", "--reasoning-max-model-len", "131072")
     assert _run_fake(served, (str(_env_recorder(root)),)) == 0
     assert json.loads((root / "workload-env.json").read_text())["LLM_MAX_MODEL_LEN"] == "131072"
-    # The next ordinary run is unaffected.
     assert _run_fake(_prepare_new(state, root / "ordinary-after-measurement")) == 0
 
 
@@ -3894,8 +3871,7 @@ def test_measurement_inputs_fail_closed_at_prepare(g4_prepare_base, tmp_path, ex
 
 @pytest.mark.parametrize("invalid", ["0", "-0.1", "0.005", "1.1", "nan", "inf", "fast"])
 def test_invalid_test_time_scale_fails_closed_and_unset_keeps_production_timings(lab, monkeypatch, invalid):
-    """#1299: COLAB_TEST_TIME_SCALE is test-only, bounded in [0.01, 1.0],
-    fails closed on invalid values, and leaves production timings and manifests unchanged."""
+    """COLAB_TEST_TIME_SCALE is test-only and bounded in [0.01, 1.0]."""
     root, base, _ = lab
     monkeypatch.delenv(controller.TEST_TIME_SCALE_ENV, raising=False)
     assert controller.test_time_scale() == 1.0

@@ -102,7 +102,7 @@ def ui_disabled_client(monkeypatch, synthetic_pdf, servable_representation_gate)
 def test_ui_disabled_blocks_stream_and_history_with_zero_model_calls(
     monkeypatch, synthetic_pdf, servable_representation_gate
 ):
-    """Issue #479: with UI disabled, every console entry point — including
+    """With UI disabled, every console entry point — including
     stream and history-carrying form posts — serves the unavailable contract
     over actual HTTP and initiates zero model/retrieval calls."""
     llm = UiFakeLLM()
@@ -184,7 +184,7 @@ def test_ui_chat_form_and_htmx_render_the_answer(ui_client, htmx):
     ids=["malformed", "deep-nesting", "huge-int", "nested-extra"],
 )
 def test_ui_chat_hostile_history_degrades_to_empty_history(ui_client, raw):
-    """Issue #1032: client-owned history is untrusted; malformed JSON, recursion
+    """Client-owned history is untrusted; malformed JSON, recursion
     and int-limit failures behave like no history, never a 500."""
     resp = ui_client.post("/ui/chat", data={"message": "What is IEA500I?", "messages": raw})
     assert resp.status_code == 200
@@ -194,7 +194,7 @@ def test_ui_chat_hostile_history_degrades_to_empty_history(ui_client, raw):
 def test_console_chat_never_plans_a_zos_read(ui_client, monkeypatch):
     """ADR-0012 D1: dataset reads run on the Docs routes only. With reads
     enabled, a console turn naming a dataset plans nothing and shows no z/OS
-    notice, even with the docs Pipe's read secret and an audit tag (#1400),
+    notice, even with the docs Pipe's read secret and an audit tag,
     while the same question on /v1/answer with them reaches the planner."""
     question = "What does LFAREA in SYS1.PARMLIB(IEASYS00) mean?"
     secret = "console-test-pipe-secret_0123456789abcdef"
@@ -251,7 +251,7 @@ def test_ui_chat_stream_final_matches_answer_stream_final(ui_client):
 def test_ui_chat_and_stream_preserve_spl_fences(
     monkeypatch, synthetic_pdf, servable_representation_gate
 ):
-    """Issue #1293: ```spl fences survive both buffered /ui/chat (re-appended
+    """```spl fences survive both buffered /ui/chat (re-appended
     as a tagged ```spl block in rendered HTML) and /ui/chat/stream (script,
     script_lang='spl', script_review_required=True on the final frame)."""
     spl_code = "index=zos_smf sourcetype=smf30 earliest=-24h latest=now | stats count by host"
@@ -311,7 +311,7 @@ def test_ui_chat_stream_error_emits_error_event_without_final(
 def test_ui_chat_stream_parser_failure_carries_incomplete_state(
     monkeypatch, synthetic_pdf, servable_representation_gate
 ):
-    """Issue #365: a real client whose upstream stream fails after content
+    """A real client whose upstream stream fails after content
     (error frame then [DONE]) ends the console stream with the fixed error
     event and the incomplete state; the upstream error text never reaches
     the browser."""
@@ -372,7 +372,7 @@ def test_ui_chat_retrieval_failure_renders_fixed_banner(ui_client, monkeypatch):
 
 
 def test_ui_chat_nonstream_timeout_is_model_timeout(monkeypatch, synthetic_pdf, servable_representation_gate):
-    """#588: the non-stream console labels a model wait timeout `model_timeout`
+    """The non-stream console labels a model wait timeout `model_timeout`
     (as the stream path does), still behind the fixed banner."""
     import httpx2 as httpx
 
@@ -418,7 +418,7 @@ class _FaultLLM:
         yield {}
 
 
-# Independent expectations per fault (#985): the RED outcome, whether the
+# Independent expectations per fault: the RED outcome, whether the
 # fault is a server-side failure logged at ERROR, and the status of each
 # route. The console form keeps its fixed banner statuses (422 only for the
 # operator-correctable budget refusal); its stream matches /v1/chat's.
@@ -434,7 +434,7 @@ _FAULTS = {
 @pytest.mark.parametrize("route", ["chat", "chat_stream", "ui_form", "ui_stream"])
 @pytest.mark.parametrize("fault", list(_FAULTS))
 def test_console_classifies_each_fault_like_chat(ui_client, monkeypatch, caplog, fault, route):
-    """#985: the console runs the /v1/chat transport path, so one fault has
+    """The console runs the /v1/chat transport path, so one fault has
     one RED outcome and one log level on every chat route; the client sees
     only fixed text."""
     from mainframe_rag.ingest.bounds import EmbedInputTooLarge
@@ -486,7 +486,7 @@ def test_console_classifies_each_fault_like_chat(ui_client, monkeypatch, caplog,
 
 
 def test_ui_chat_body_cap_counts_splunk_context(ui_client, monkeypatch):
-    """Review fix: the UI cap must match /v1/chat and include the attached
+    """The UI cap must match /v1/chat and include the attached
     context, so an oversized drawer is rejected the same way."""
     monkeypatch.setattr(app_mod.settings, "chat_max_body_chars", 40)
     payload = {"message": "hi", "messages": "", "splunk_context": "x" * 60}
@@ -521,7 +521,7 @@ def test_ui_healthz_badge_reflects_agent_status(ui_client, monkeypatch):
 
 
 def test_ui_chat_refused_when_generation_not_servable(ui_client, monkeypatch):
-    """Issue #391 F3: the console is gated like the API — a non-servable
+    """The console is gated like the API — a non-servable
     generation never reaches retrieval or the LLM. The HTML form keeps its
     fixed error-banner contract; the SSE endpoint refuses with the stable
     503 JSON before the stream opens."""
@@ -591,7 +591,7 @@ def test_vendored_fonts_are_local_pinned_and_served(ui_client):
     assert shell.index("/ui/static/css/fonts.css") < shell.index("/ui/static/css/console.css")
 
 
-# ---------------------------------------------------------------- markdown (P1)
+# ---------------------------------------------------------------- markdown
 
 # One row per equivalence class of the served markdown vocabulary:
 # (id, source, must-contain, must-not-contain, exact). `exact` is the whole
@@ -609,7 +609,7 @@ _MD_ROWS: list[tuple[str, str, tuple[str, ...], tuple[str, ...], str | None]] = 
     ("ul", "* one\n* two", ("<ul>", "<li>one</li>", "<li>two</li>", "</ul>"), (), None),
     ("li-strong", "- **x:** y", ("<li><strong>x:</strong> y</li>",), (), None),
     ("ol", "1. first\n2. second", ("<ol>", "<li>first</li>", "</ol>"), (), None),
-    # Lazy continuation: a plain line under an item stays in that item, never a paragraph ahead of the list (escaped console defect).
+    # Lazy continuation: a plain line under an item stays in that item, never a paragraph ahead of the list.
     ("lazy-continuation", "1. **A:**\nbody a\n2. **B:**\n  body b",
      ("<li><strong>A:</strong> body a</li>", "<li><strong>B:</strong> body b</li>"), ("<p>",), None),
     ("list-then-paragraph", "- one\n\nafter", ("<li>one</li>\n</ul>\n<p>after</p>",), (), None),
@@ -619,9 +619,8 @@ _MD_ROWS: list[tuple[str, str, tuple[str, ...], tuple[str, ...], str | None]] = 
       ' <span class="tok-keyword">PGM</span>=IEFBR14</code></pre>',), ("```",), None),
     ("unclosed-fence", "```\ncode here", (_COPY + "<code>code here</code></pre>",), ("```",), None),
     ("code-span-protects-markup", "`**not bold**`", ("<code>**not bold**</code>",), ("<strong>",), None),
-    # Mainframe noise stays literal.
     ("mainframe-noise", "C# and a#b and 2*3", ("C# and a#b and 2*3",), ("<em>", "<strong>"), None),
-    # Issue #749: pipe tables render as a real table, alignment and inline cells intact, never swallowing the prose after.
+    # Pipe tables render as a real table, alignment and inline cells intact, never swallowing the prose after.
     ("gfm-table",
      ("The HSM category is subdivided into:\n\n| Sub-category | Description |\n|---|:---:|\n"
       "| **HSM SFF** | Named `hlq.HMIGTAPE.DATASET`. |\n| **HSM GEN** | Generated data sets, such as *VTOCDUMPs*. |\n"
@@ -650,7 +649,6 @@ _MD_ROWS: list[tuple[str, str, tuple[str, ...], tuple[str, ...], str | None]] = 
      ("&lt;script&gt;alert(1)&lt;/script&gt;", "AT&amp;T stays &amp; fine"), ("<script>", "<img", "<a ", "<a>"), None),
     ("hostile-table", "| <script>alert(1)</script> | [x](javascript:alert(2)) |\n|---|---|\n| <img src=x onerror=alert(3)> | AT&T |",
      ("<table>", "&lt;script&gt;alert(1)&lt;/script&gt;", "AT&amp;T"), ("<script>", "<img", "<a "), None),
-    # Issue #337: JCL comment, string, keyword and number spans.
     ("jcl-highlight",
      ("```jcl\n//* Clean up old datasets\n//STEP1   EXEC PGM=IEFBR14\n"
       "//DD1     DD   DSN='SYS1.PARMLIB',DISP=SHR,SPACE=(CYL,(10,5))\n```"),
@@ -659,14 +657,14 @@ _MD_ROWS: list[tuple[str, str, tuple[str, ...], tuple[str, ...], str | None]] = 
       '<span class="tok-keyword">DSN</span>', '<span class="tok-string">\'SYS1.PARMLIB\'</span>',
       '<span class="tok-keyword">DISP</span>', '<span class="tok-keyword">SHR</span>', '<span class="tok-keyword">SPACE</span>',
       '<span class="tok-keyword">CYL</span>', '<span class="tok-number">10</span>', '<span class="tok-number">5</span>'), (), None),
-    # Issue #337: an unlabeled fence is sniffed (detect_code_region); plain prose stays unclassified.
+    # An unlabeled fence is sniffed (detect_code_region); plain prose stays unclassified.
     ("sniff-jcl", "```\n//STEP1 EXEC PGM=IEFBR14\n//DD1 DD DSN='A.B',DISP=SHR\n```",
      ('<code class="language-jcl">', '<span class="tok-keyword">EXEC</span>'), (), None),
     ("sniff-rexx", "```\n/* REXX */\nsay 'hi'\n```",
      ('<code class="language-rexx">', '<span class="tok-comment">/* REXX */</span>'), (), None),
     ("sniff-console", "```\n   IKJ56228I DATA SET NOT FOUND\n   READY\n```", ('<code class="language-console">',), ("tok-",), None),
     ("sniff-prose", "```\nThis is just some plain text without any code markers.\n```", ("<code",), ("language-", "tok-"), None),
-    # Issue #337: hostile markup, unclosed or empty fences and an unknown language stay inert and classed as given.
+    # Hostile markup, unclosed or empty fences and an unknown language stay inert and classed as given.
     ("fence-hostile-markup", "```jcl\n//STEP1 EXEC PGM=TEST,PARM='<script>alert(1)</script>'\n//DD1 DD <img src=x onerror=alert(2)>\n```",
      ("&lt;script&gt;alert(1)&lt;/script&gt;", "&lt;img src=x onerror=alert("), ("<script>", "<img"), None),
     ("fence-unclosed-at-eof", "```jcl\n//STEP1 EXEC PGM=IEFBR14",
@@ -756,7 +754,6 @@ def test_ui_chat_fragment_renders_markdown_not_markers(ui_client, monkeypatch):
 
 
 def test_ui_invalid_reasoning_effort_rejected(ui_client):
-    """An unknown reasoning effort is a 422 on both the stream and form paths."""
     resp = ui_client.post(
         "/ui/chat/stream",
         json={
@@ -773,7 +770,7 @@ def test_ui_invalid_reasoning_effort_rejected(ui_client):
 
 
 def test_console_offers_only_served_efforts_and_refuses_others_before_the_model(ui_client, monkeypatch):
-    """#748: with Qwen3.8's template domain the console offers no High, refuses
+    """With Qwen3.8's template domain the console offers no High, refuses
     it with a fixed client error before any model call, and xhigh is sent
     verbatim; an omitted effort still takes the server default."""
     from mainframe_rag.webui import routes
@@ -782,7 +779,7 @@ def test_console_offers_only_served_efforts_and_refuses_others_before_the_model(
     monkeypatch.setattr(app_mod, "llm", fake_llm)
     monkeypatch.setattr(app_mod.settings, "llm_reasoning_efforts", "low,medium,xhigh")
     # A non-default simple effort, so "omitted takes the server default" is
-    # distinguishable from the explicit xhigh request below (#777).
+    # distinguishable from the explicit xhigh request below.
     monkeypatch.setattr(app_mod.settings, "llm_reasoning_effort_simple", "low")
     monkeypatch.setattr(app_mod.settings, "llm_reasoning_effort_complex", "medium")
 
@@ -813,16 +810,14 @@ def test_console_offers_only_served_efforts_and_refuses_others_before_the_model(
     default = ui_client.post("/ui/chat/stream", json={"messages": [{"role": "user", "content": "What is IEA500I?"}]})
     assert default.status_code == 200
     assert fake_llm.stream_calls[-1]["reasoning_effort"] == "low"
-    # The no-JS form forwards what it offers verbatim (#777).
+    # The no-JS form forwards what it offers verbatim.
     for effort in ("xhigh", "low"):
         form = ui_client.post("/ui/chat", data={"message": "What is IEA500I?", "messages": "",
                                                 "reasoning_effort": effort})
         assert form.status_code == 200 and fake_llm.calls[-1]["reasoning_effort"] == effort
 
 
-# ---------------------------------------------------------------------------
-# Verification-state presentation (issue #365)
-# ---------------------------------------------------------------------------
+# ---------------------------------------------------------------- verification state
 
 
 class FluentNoCiteUiLLM:
@@ -845,7 +840,7 @@ class RefusalUiLLM:
 
 def test_ui_fragment_verification_state_presentation(ui_client, monkeypatch):
     """Accepted + script (MarkdownFakeLLM): the source-matched title is
-    preserved exactly, nothing claims the citations were verified (#838), no
+    preserved exactly, nothing claims the citations were verified, no
     draft badge appears, and the script carries its review badge."""
     monkeypatch.setattr(app_mod, "llm", MarkdownFakeLLM())
     body = ui_client.post(
@@ -907,7 +902,7 @@ def test_ui_stream_retrieval_and_prompt_use_same_active_user(ui_client, monkeypa
 
 @pytest.mark.parametrize("path", ["/ui/chat/stream", "/ui/chat"])
 def test_ui_follow_up_anchoring_matches_the_chat_route(ui_client, monkeypatch, path):
-    """Issue #1268: the console shares prepare_chat_core, so an anchored
+    """The console shares prepare_chat_core, so an anchored
     follow-up searches the follow-up and the previous user message there too."""
     monkeypatch.setattr(app_mod.settings, "chat_followup_anchor_enabled", True)
     earlier = [{"role": "user", "content": "What does IEA500I mean?"},
@@ -929,9 +924,9 @@ def test_ui_follow_up_anchoring_matches_the_chat_route(ui_client, monkeypatch, p
     pytest.param([{"role": "user", "content": "a\x1bb"}], id="escape"),
 ])
 def test_ui_stream_unsearchable_question_refuses_before_work(ui_client, messages):
-    """Issue #579: no user turn, blank or control-character text is a fixed
+    """No user turn, blank or control-character text is a fixed
     422 before retrieval or a model call. Length is not a refusal below the
-    request-size guard (issue #1192)."""
+    request-size guard."""
     result = ui_client.post("/ui/chat/stream", json={"messages": messages})
     assert result.status_code == 422
     assert result.json() == {"code": "invalid_request", "message": "request body failed validation"}
@@ -941,7 +936,7 @@ def test_ui_stream_unsearchable_question_refuses_before_work(ui_client, messages
 
 @pytest.mark.parametrize("message,htmx", [("   ", False), ("a\x1bb", True)])
 def test_ui_form_unsearchable_message_refuses_before_work(ui_client, message, htmx):
-    """Issue #579: the console form shows its fixed banner and does no work."""
+    """The console form shows its fixed banner and does no work."""
     result = ui_client.post("/ui/chat", headers={"HX-Request": "true"} if htmx else {}, data={
         "message": message, "messages": "",
     })
@@ -966,11 +961,9 @@ def test_ui_form_normalizes_current_message_with_real_history(ui_client):
     assert "Question: What does IEA500I mean?\n" in prompt[-1].content
 
 
-# ---------------------------------------------------------------------------
-# Retention and accessibility structure (issue #372). Hermetic; the executed
-# behavior lives in tests/console_browser_contracts.py (real browser, skips
-# without a runtime).
-# ---------------------------------------------------------------------------
+# ---------------------------------------------------------------- retention and accessibility
+# Hermetic; the executed behavior lives in tests/console_browser_contracts.py
+# (real browser, skips without a runtime).
 
 
 def test_ui_shell_declares_retention_notice_clear_control_and_status_region(ui_client):
@@ -1003,9 +996,7 @@ def test_console_turn_text_never_reaches_server_logs(ui_client, caplog):
     assert "Reissue" not in caplog.text and "IEA500I BEFORE" not in caplog.text
 
 
-# ---------------------------------------------------------------------------
-# Supplied-excerpt view (issue #635)
-# ---------------------------------------------------------------------------
+# ---------------------------------------------------------------- supplied-excerpt view
 
 
 def _hostile_hit():
@@ -1056,11 +1047,11 @@ def test_ui_history_payload_never_carries_excerpt_text(ui_client):
     """Excerpts are current-response-only: the history the full page hands
     back to the browser is role/content only."""
     resp = ui_client.post("/ui/chat", data={"message": "IEA500I", "messages": ""})
-    assert _hit().text in resp.text  # shown in the view...
+    assert _hit().text in resp.text
     marker = 'id="history-json" value="'
     start = resp.text.index(marker) + len(marker)
     history = resp.text[start : resp.text.index('"', start)]
-    assert _hit().text not in history  # ...but not in the carried history
+    assert _hit().text not in history
 
 
 def test_console_js_keeps_excerpts_out_of_persistence():

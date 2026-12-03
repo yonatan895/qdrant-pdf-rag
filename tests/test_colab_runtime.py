@@ -1036,7 +1036,7 @@ def test_gpu_startup_uses_exact_argv_and_warms_reasoning_before_embedding(
         assert all(server.closed and server.stopped.is_set() for server in listeners)
 
 
-# --- #862 retrieval-only rerank profiles -------------------------------------
+# --- retrieval-only rerank profiles ------------------------------------------
 RERANK_NAMES = ("COLAB_G4_RERANK_8B", "COLAB_G4_RERANK_4B")
 
 
@@ -1220,7 +1220,7 @@ def test_reranker_snapshot_without_its_pinned_score_template_is_refused(tmp_path
     assert observed["metadata_sha256"]["chat_template.jinja"] == hashlib.sha256(b"{{ messages }}").hexdigest()
 
 
-# ---------------------------------------- issue #1195 reasoning-server inputs
+# ---------------------------------------------------- reasoning-server inputs
 def _relocated_reasoning_runtime(tmp_path, reasoning):
     from mainframe_rag.serve.colab_profiles import build_profile
 

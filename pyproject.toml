@@ -44,7 +44,7 @@ markers = [
     "integration: end-to-end tiers against a docker Qdrant server + loopback mocks (correctness via `sh scripts/tools/run-task.sh qa:sim`, load tier via `sh scripts/tools/run-task.sh qa:load`)",
 ]
 
-# Advisory branch coverage (#587), run only by `task qa:coverage` / coverage.yml.
+# Advisory branch coverage, run only by `task qa:coverage` / coverage.yml.
 # `source_pkgs` (not a path) because tests/conftest.py puts the worktree `src/`
 # first on sys.path; importable-but-never-imported modules still report at 0%.
 # No `omit`, no `fail_under`: nothing is silently excluded or gated.
@@ -74,11 +74,11 @@ src = ["src", "tests"]
 # (PEP 758), which is a SyntaxError before 3.14.
 [tool.ruff.per-file-target-version]
 "scripts/openwebui/adfs_claims_check.py" = "py39"
-# The gap orchestration VM's own python3 (#1172, docs/agents-vm.md).
+# The gap orchestration VM's own python3 (docs/agents-vm.md).
 "scripts/devkit/agents_vm.py" = "py39"
 
 [tool.ruff.lint]
-# extend-select (not select) keeps the default rule set; see #584.
+# extend-select (not select) keeps the default rule set.
 extend-select = ["B", "SIM", "RET"]
 
 [tool.ruff.lint.per-file-ignores]
@@ -93,7 +93,7 @@ python_version = "3.14"
 mypy_path = "src"
 ignore_missing_imports = true
 
-# Strict ratchet (#584): modules listed here are --strict clean and must stay
+# Strict ratchet: modules listed here are --strict clean and must stay
 # so. mypy's "strict = true" is global-only (inside an override it applies to
 # every module), so the per-module-capable strict flags are spelled out.
 # warn_redundant_casts and warn_unused_configs are global-only and cannot be

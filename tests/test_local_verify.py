@@ -1,4 +1,4 @@
-"""Hermetic local verification runner (#796): each guarantee refuses, then the next run proceeds."""
+"""Hermetic local verification runner: each guarantee refuses, then the next run proceeds."""
 from __future__ import annotations
 
 import fcntl

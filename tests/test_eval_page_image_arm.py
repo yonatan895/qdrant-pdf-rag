@@ -1,4 +1,4 @@
-"""Page-image A/B tool (issue #1318, PR-0): hermetic, over original synthetic
+"""Page-image A/B tool: hermetic, over original synthetic
 PDFs drawn in the test, a fake agent (search + evidence routes) and a fake
 reasoning model. No corpus, network, GPU or real model."""
 
@@ -588,7 +588,6 @@ def test_a_failing_image_probe_refuses_before_any_call(tmp_path, corpus, capsys)
     run = Run(tmp_path, corpus, [_row("T-1", 1)], probe=lambda: False).go()
     assert run.rc == 3
     assert capsys.readouterr().err.strip() == pia.REFUSALS["probe_failed"]
-    # Only the zero-hit preflight ran (one search, limit 1); no model call.
     assert [(path, body["limit"]) for path, body in run.agent.calls] == [("/v1/search", 1)]
     assert run.model.calls == []
     assert not run.out.exists() and not run.export.exists()
@@ -712,7 +711,7 @@ def test_export_stdout_stderr_and_logs_are_text_free(tmp_path, corpus, capsys, c
 @pytest.mark.parametrize(("gradeable", "rc", "verdict"), [(5, 5, "no_verdict"), (6, 0, "continue")])
 def test_no_verdict_is_printed_when_fewer_than_six_rows_could_ever_fail(
         tmp_path, corpus, capsys, gradeable, rc, verdict):
-    assert pia.MIN_GRADEABLE_ROWS == 6  # the real floor
+    assert pia.MIN_GRADEABLE_ROWS == 6
     rows = [_row(f"T-{n}", n) for n in range(1, gradeable + 1)]
     rows[0]["gold_must_not_contain"] = []
     rows += [_row("G-1", 20, gold_must_contain=[]),
@@ -747,7 +746,7 @@ def _text_fails_image_answers_row_1_only(text, images):
 
 
 @pytest.mark.parametrize(("case", "incomplete", "counts", "reason"), [
-    # The review's reproducers (PR #1391, B1): 8 gradeable gold-packed rows,
+    # 8 gradeable gold-packed rows;
     # the text arm misses the gold string on every one.
     ("model_refuses_every_image", 8, {"image_error": 8}, "nothing_scored"),
     ("seven_of_eight_image_calls_fail", 7, {"fixed": 1, "image_error": 7}, "incomplete_rows"),
@@ -755,7 +754,7 @@ def _text_fails_image_answers_row_1_only(text, images):
 ])
 def test_no_verdict_when_packed_text_failures_have_no_image_answer(
         tmp_path, corpus, capsys, case, incomplete, counts, reason):
-    assert pia.MIN_GRADEABLE_ROWS == 6  # the real floor
+    assert pia.MIN_GRADEABLE_ROWS == 6
     rows = [_row(f"T-{n}", n) for n in range(1, 9)]
     answer = (_text_fails_image_answers_row_1_only if case == "seven_of_eight_image_calls_fail"
               else _text_fails_image_never_answers)
@@ -940,7 +939,7 @@ def test_the_verdict_matches_every_completion_of_the_unplaced_rows(seed):
      ["mostly_not_packed"]),
     ({"fixed": 6, "gold_not_packed_text_fail": 5}, {"no_hits": 1}, "continue", []),
     ({"fixed": 6, "broken": 1}, {"no_hits": 3}, "continue", []),  # never a break
-    # The review's mixed case: 5 packed failures stop by the rule as written.
+    # Mixed case: 5 packed failures stop by the rule as written.
     ({"fixed": 2, "both_fail": 3}, {"no_hits": 1}, "stop", ["few_text_failures"]),
     # A stop that holds in every completion keeps its reasons.
     ({"fixed": 6, "broken": 2}, {"text_error": 4}, "stop", ["breaks"]),
@@ -972,7 +971,7 @@ def test_the_incomplete_split_must_match_the_counts():
 
 @pytest.mark.parametrize("code", ["text_error", "search_failed"])
 def test_no_verdict_when_the_text_arm_never_answered(tmp_path, corpus, capsys, code):
-    """The same defect as B1 on the other arm: an experiment that did not run
+    """As on the image arm, an experiment that did not run
     must not print a stop."""
     assert pia.MIN_GRADEABLE_ROWS == 6
 
@@ -995,7 +994,7 @@ def test_no_verdict_when_the_text_arm_never_answered(tmp_path, corpus, capsys, c
 
 
 def test_a_run_whose_search_finds_nothing_for_every_row_is_a_setup_error(tmp_path, corpus, capsys):
-    """Review of #1395, B1: zero hits for every row is a wrong collection or
+    """Zero hits for every row is a wrong collection or
     alias, not a result. Refused before the probe and any model call."""
     probed = []
     rows = [_row(f"T-{n}", n) for n in range(1, 9)]
@@ -1007,7 +1006,7 @@ def test_a_run_whose_search_finds_nothing_for_every_row_is_a_setup_error(tmp_pat
 
 
 def test_no_verdict_when_no_row_is_scored_in_both_arms(tmp_path, corpus, capsys):
-    """Review of #1395: mixed incomplete, not-packed and zero-hit rows with
+    """Mixed incomplete, not-packed and zero-hit rows with
     nothing scored give no verdict (exit 5), never a stop with exit 1."""
     assert pia.MIN_GRADEABLE_ROWS == 6
     rows = [_row(f"T-{n}", n) for n in range(1, 9)]
@@ -1028,7 +1027,7 @@ def test_no_verdict_when_no_row_is_scored_in_both_arms(tmp_path, corpus, capsys)
 
 
 def test_a_zero_hit_row_keeps_the_verdict_of_the_rule_as_written(tmp_path, corpus, capsys):
-    """Review of #1395, case 3: 2 fixed + 3 both_fail + 1 zero-hit row is a
+    """2 fixed + 3 both_fail + 1 zero-hit row is a
     stop (5 packed failures); the export shows the not-packed row."""
     rows = [_row(f"T-{n}", n) for n in range(1, 7)]
 

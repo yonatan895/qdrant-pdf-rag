@@ -1,7 +1,7 @@
 """Unit tests for the benchmark regression gate (pure functions, no docker).
 
-The round-trip test exists because a flat-keyed baseline once made the gate
-a permanent no-op against the tool's own output (review round 1, blocker 1).
+The round-trip test pins that the baseline the tool writes has the shape the
+gate reads; a flat-keyed baseline makes the gate a permanent no-op.
 """
 
 import json
@@ -38,9 +38,6 @@ def _scaled(factor: float) -> dict:
 
 
 def test_update_baseline_emits_nested_shape_that_the_gate_reads(tmp_path):
-    """The blocker regression test: update_baseline must write the SAME shape
-    check_baseline reads (nested), else the tool-written baseline gates
-    nothing forever."""
     path = tmp_path / "baseline.json"
     update_baseline(_result(), path)
     baseline = json.loads(path.read_text())
@@ -56,7 +53,6 @@ def test_update_baseline_emits_nested_shape_that_the_gate_reads(tmp_path):
 
 @pytest.fixture
 def baseline(tmp_path):
-    """The recorded reference check_baseline reads (nested shape)."""
     path = tmp_path / "baseline.json"
     update_baseline(_result(), path)
     return json.loads(path.read_text())
@@ -77,7 +73,6 @@ def test_unmeasured_metrics_refuse_required_gate(baseline):
 
 
 def test_errors_under_load_fail_the_gate(baseline):
-    """A load phase where requests fail must not look healthy."""
     broken = _result()
     _set(broken, "agent.answer.errors", 5)
     regressions = check_baseline(broken, baseline)
@@ -135,9 +130,8 @@ def test_aggregate_runs_noise_floor_policy():
 
 
 @pytest.mark.parametrize(("recorded_env", "live_env", "needle"), [
-    # A 24-core baseline gating a 4-vCPU runner must fail with an actionable
-    # env message — not a misleading `p95 > x3` that sends someone hunting for
-    # a code regression that does not exist.
+    # A 24-core baseline gating a 4-vCPU runner must fail with an env message,
+    # not a `p95 > x3` that sends someone hunting for a code regression.
     ({"cpu_count": 24}, {"cpu_count": 4}, "cpu_count 24 != runner 4"),
     ({"cpu_count": 4, "qdrant_image": "qdrant:v1.18.0"},
      {"cpu_count": 4, "qdrant_image": "qdrant:v1.19.0-unprivileged"}, "qdrant_image"),
@@ -459,11 +453,10 @@ class _FakeQdrant:
 
 
 def test_wipe_removes_the_alias_and_every_generation_of_the_bench_collection(monkeypatch):
-    """A repeated pass must start from an empty Qdrant for its collection:
-    the alias, the live generation and the completions collection all go,
-    so the next ingest does not find a live generation without inventory
-    (the 2026-11-15 `--repeats 3` re-baseline refusal). Other collections,
-    including a name that merely shares the prefix without `__`, stay."""
+    """The alias, the live generation and the completions collection all go,
+    so the next ingest does not find a live generation without inventory (a
+    `--repeats` re-baseline would refuse). A name that merely shares the
+    prefix without `__` stays."""
     from scripts import benchmark
 
     fake = _FakeQdrant("bench")

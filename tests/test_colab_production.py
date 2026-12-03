@@ -325,7 +325,7 @@ def test_complete_admission_keeps_full_metadata_private_and_binds_actual_target(
     assert prepared.manifest["kind"] == "production-census-admission"
     assert prepared.manifest["acceptance_certified"] is False
     # Two original questions exercise admission, never the live owner's
-    # initially 24–30 independently grounded production acceptance cases.
+    # independently grounded production acceptance cases.
     assert prepared.manifest["summary"]["query_count"] == 2
     assert len(json.dumps(prepared.manifest).encode()) < 64 * 1024
     assert "sources" not in prepared.manifest and "expected" not in prepared.manifest
@@ -860,7 +860,6 @@ def test_interpreter_spelling_is_preserved_even_for_a_venv_symlink(original_inpu
                                                execution_root=REPO, expected_interpreter=str(interpreter), cwd=REPO)
 
 
-# ---------------------------------------- issue #1195 reasoning-server inputs
 def test_production_admits_a_parameterised_profile_only_as_its_owner_builds_it():
     from mainframe_rag.serve.colab_production import ProductionAdmissionError, _profile
 

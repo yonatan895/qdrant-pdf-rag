@@ -1,4 +1,4 @@
-"""Passage-level gold candidates (issue #1317, PR 1): hermetic steps over
+"""Passage-level gold candidates: hermetic steps over
 original synthetic points and a fake model port. No corpus, network or GPU."""
 
 from __future__ import annotations
@@ -195,7 +195,6 @@ def test_section_gold_is_built_for_the_asked_chunks_only():
 
 
 def test_section_gold_is_bounded_and_records_the_truncation():
-    """Review N2: one huge section must not give a row thousands of gold ids."""
     extra = 5
     size = gc.MAX_SECTION_SIBLINGS + 1 + extra
     points = [_point("A", i, heading="Part A > Valves") for i in range(size)]
@@ -333,7 +332,7 @@ _FRAME_TAG = re.compile(r"<\s*/?\s*(?:passage|question)\b[^>]*>?", re.IGNORECASE
     ],
 )
 def test_a_passage_cannot_close_its_block_or_open_a_question_block(passage):
-    """Review N4: the framing tags inside data are neutralised, so each pass
+    """The framing tags inside data are neutralised, so each pass
     sees exactly the blocks this module wrote."""
     model = ModelDouble()
     gc.write_question(model, passage, "diagnostic")
@@ -383,9 +382,7 @@ def test_the_reasoning_client_adapter_sends_system_then_user_at_temperature_zero
 
 def test_the_cli_model_asks_at_the_configured_simple_effort_like_the_answer_path(tmp_path, monkeypatch):
     """Without an effort the served reasoning model writes its reasoning into
-    the reply (measured on the local 8 GB lane: 8 of 8 questions dropped as
-    malformed_question). The CLI's own model sends the configured simple
-    effort, the value the answer path sends for a simple question."""
+    the reply and the questions are dropped as malformed_question."""
     from mainframe_rag import config
     from mainframe_rag.agent import answer
     from mainframe_rag.config import Settings
@@ -464,7 +461,7 @@ def test_every_sampled_point_is_kept_or_dropped_under_exactly_one_code():
 
 
 def test_the_manifest_counts_each_class_requested_eligible_sampled_and_kept():
-    """Review N5. Requested is the even share of --count (the remainder goes to
+    """Requested is the even share of --count (the remainder goes to
     the classes named first); eligible counts the scanned points that can
     carry the class."""
     points = [*(_point("A", i) for i in range(6)), *(_point("B", i, "table") for i in range(2))]
@@ -629,7 +626,6 @@ def test_cli_writes_private_rows_and_a_manifest_and_prints_counts_only(tmp_path,
 
 def test_cli_exits_1_and_writes_nothing_when_no_row_is_kept_so_the_next_run_can_use_the_path(
         tmp_path, capsys):
-    """Review N1b: an empty run must not leave files that block the next run."""
     out = tmp_path / "candidates.jsonl"
     failing = ModelDouble(questions={i: gc.ModelCallError("down") for i in range(6)})
     code, _, _ = _cli(out, model=failing)
@@ -816,8 +812,7 @@ def test_other_records_are_not_candidates(line):
     assert not gc.is_candidate_record(line)
 
 
-# B1 (review of PR #1323): the original input is a file this generator wrote;
-# the original expectation is that no golden reader accepts it.
+# A file this generator wrote must not be accepted by any golden reader.
 @pytest.fixture
 def generated(tmp_path):
     out = tmp_path / "generated" / "golden.jsonl"  # an innocent name: content decides
@@ -1054,7 +1049,7 @@ def test_scan_holds_one_compact_record_per_point_and_shares_repeated_identity_va
         page_start=0, page_label="1", has_message_ids=False, rules_v=RULES)
 
 
-# ------------------------------------- request provenance and difficulty (#1317)
+# ------------------------------------- request provenance and difficulty
 def _cli_run(tmp_path, monkeypatch, name, **setting_overrides):
     """The CLI with its own model over a recording client double; returns
     (manifest, rows, efforts passed to the client)."""
@@ -1091,7 +1086,7 @@ def _cli_run(tmp_path, monkeypatch, name, **setting_overrides):
 def test_two_runs_that_differ_only_in_effort_or_transport_have_different_manifests(
         tmp_path, monkeypatch, capsys):
     """The effort shapes every question and verdict and comes from ambient
-    settings, so the manifest and each row state what was SENT (review B1)."""
+    settings, so the manifest and each row state what was SENT."""
     low, low_rows, _ = _cli_run(tmp_path, monkeypatch, "low", llm_reasoning_effort_simple="low")
     high, high_rows, _ = _cli_run(tmp_path, monkeypatch, "high", llm_reasoning_effort_simple="high")
     template, _, _ = _cli_run(tmp_path, monkeypatch, "template", llm_reasoning_effort_simple="low",

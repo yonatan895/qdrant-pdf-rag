@@ -1,4 +1,4 @@
-"""Open WebUI chart helper scripts (#1074): Pipe installer and retention purge.
+"""Open WebUI chart helper scripts: Pipe installer and retention purge.
 
 Both scripts ship in the chart ConfigMap and run with the Open WebUI image's
 own interpreter, so they are loaded here from the chart files. The installer
@@ -169,9 +169,7 @@ def _writes(state):
 
 @pytest.mark.parametrize("absent_status", [401, 404], ids=["v0.13.4-401", "404"])
 def test_installer_first_install_creates_when_the_function_is_absent(owui, absent_status):
-    """v0.13.4 answers an absent Function with 401 (routers/functions.py
-    get_function_by_id); a fresh install must create it, never read that 401 as
-    a refused key (#1107 lane finding)."""
+    """The absent Function's 401 means create it, never a refused key."""
     state, client, _ = owui
     state.absent_status = absent_status
     lines = provision.provision(client, PIPE, PIPE_SHA)
@@ -191,8 +189,8 @@ def test_installer_first_install_creates_when_the_function_is_absent(owui, absen
 
 @pytest.mark.parametrize("key", ["sk-synthetic-unknown-key", USER_KEY], ids=["unknown", "non-admin"])
 def test_installer_refuses_a_bad_key_without_creating(owui, key):
-    """An unknown key and a non-admin key are both 401 on admin routes; either is
-    the fixed refusal, never an absent Function, and nothing is written."""
+    """Either key is the fixed refusal, never an absent Function, and nothing
+    is written."""
     state, client, _ = owui
     bad = provision.Client(key, client._pinned, host="127.0.0.1", port=client._port)
     with pytest.raises(provision.ProvisionError, match=r"refused the admin API key \(HTTP 401\)"):
@@ -305,7 +303,7 @@ def test_installer_main_reads_the_key_from_stdin_only(owui, capsys, monkeypatch)
     assert KEY not in out and PIPE not in out
 
 
-# ------------------------------------------------- rating Action (#1255)
+# ------------------------------------------------- rating Action
 
 ACTION_FILE = FILES / "rating_action.py"
 ACTION = ACTION_FILE.read_text(encoding="utf-8")
@@ -313,9 +311,9 @@ ACTION_ID = "mainframe_rag_rating"
 
 
 def test_installer_pins_the_repository_rating_action_by_hash():
-    """deploy.sh passes only the Pipe's hash (scripts/airgap/common.sh, owned by
-    #1253): the Action's expected hash is a constant of the installer, which
-    ships in the same ConfigMap, and must be the repository file's."""
+    """deploy.sh passes only the Pipe's hash (scripts/airgap/common.sh): the
+    Action's expected hash is a constant of the installer, which ships in the
+    same ConfigMap, and must be the repository file's."""
     assert hashlib.sha256(ACTION_FILE.read_bytes()).hexdigest() == provision.ACTION_SHA256
     assert provision.ACTION_ID == ACTION_ID
 
@@ -498,9 +496,9 @@ def test_ca_trust_adds_every_idp_certificate_to_the_public_stores(trust_env, tmp
                                   "blank", "trailing-text", "not-base64", "base64-not-a-cert", "binary"])
 def test_ca_trust_refuses_anything_but_loadable_certificates(trust_env, tmp_path, capsys, monkeypatch,
                                                               case):
-    """The review counterexamples (#1083): a bundle that is not wholly loadable
-    certificates stops the init step with fixed text (pod not Ready) instead of
-    a Ready pod whose every sign-in fails; nothing is written, nothing echoed."""
+    """A bundle that is not wholly loadable certificates stops the init step
+    with fixed text (pod not Ready) instead of a Ready pod whose every sign-in
+    fails; nothing is written, nothing echoed."""
     public, idp, out = trust_env
     good = _ca(tmp_path, "idp-root")
     key = (tmp_path / "idp-root.key").read_text()
@@ -540,9 +538,8 @@ def test_ca_trust_main_reports_counts_only(trust_env, tmp_path, capsys, monkeypa
     assert ca_trust.main() == 1 and not out.exists()
 
 
-# The ca-trust script and the role mapping it relies on are also exercised inside
-# the pinned Open WebUI image: tests/openwebui_image_contracts.py (not a unit
-# test; it needs the image, so a dedicated CI job runs it, see that file).
+# The ca-trust script and the role mapping it relies on also run inside the
+# pinned Open WebUI image in tests/openwebui_image_contracts.py (a dedicated CI job).
 
 
 # ------------------------------------------------------------ retention purge
@@ -660,10 +657,8 @@ def _seed_shares(conn):
 
 
 def test_purge_scrubs_an_aged_snapshot_when_nothing_else_is_deleted(tmp_path):
-    """S2 (#1273 review S1): an aged share snapshot of a live chat, deleted
-    alone, arms the scrub. While a reader pins the WAL the run fails and the
-    scrub stays owed; once it can run, the snapshot text is gone from every
-    file on the claim and the next run converges."""
+    """An aged share snapshot of a live chat, deleted alone, arms the WAL
+    scrub; the snapshot text then leaves every file on the claim."""
     old = NOW - 31 * DAY
     data, db, conn = _db(tmp_path)
     conn.execute(SHARED_CHAT_DDL)
@@ -689,7 +684,7 @@ def test_purge_scrubs_an_aged_snapshot_when_nothing_else_is_deleted(tmp_path):
             assert CANARY_SNAPSHOT.encode() not in path.read_bytes(), path.name
 
 def test_purge_removes_v0123_share_snapshots_of_purged_chats_and_aged_snapshots(tmp_path):
-    """S2: a share snapshot goes with its purged chat AND when the snapshot
+    """A share snapshot goes with its purged chat AND when the snapshot
     itself is older than the window, even while its chat lives on. The live
     chat is unshared the way upstream unsharing leaves it (share_id cleared,
     its share grants removed) and its own last update is untouched."""
@@ -813,7 +808,7 @@ def test_purge_busy_database_is_a_failed_run_then_the_next_run_succeeds(tmp_path
 
 
 def test_purge_with_an_open_reader_fails_until_the_deleted_text_is_gone(tmp_path):
-    """B2: a reader pins the WAL, so the checkpoint cannot truncate it. The run
+    """A reader pins the WAL, so the checkpoint cannot truncate it. The run
     fails, and so does every later run while the content remains, even when
     there is nothing new to delete; success is reported only once the text is
     gone from the files on the claim."""
@@ -844,7 +839,7 @@ def test_purge_with_an_open_reader_fails_until_the_deleted_text_is_gone(tmp_path
 
 def test_purge_unlink_failure_is_a_failed_run_and_the_next_run_removes_the_upload(
         tmp_path, monkeypatch):
-    """B2: the upload is removed inside the transaction; if it cannot be, the
+    """The upload is removed inside the transaction; if it cannot be, the
     rows stay, the run fails, and the next run retries (never an orphaned file
     with no row left to find it)."""
     data, db, conn = _db(tmp_path)
@@ -870,10 +865,9 @@ def test_current_behaviour_one_undeletable_upload_blocks_the_whole_purge(tmp_pat
     """One upload file that cannot be unlinked makes the entire purge run fail
     and roll back every expired chat's rows on every retry until the blocking
     entry is fixed by hand, and the sibling files already unlinked inside the
-    failed transaction are lost even though their rows survive (tracker #1211)."""
+    failed transaction are lost even though their rows survive."""
     data, db, conn = _db(tmp_path)
 
-    # Two expired chats and one fresh one, each with its own upload row.
     payload = json.dumps({"messages": [{"content": CANARY_OLD}]})
     stale = NOW - 31 * DAY
     conn.executemany(
@@ -882,10 +876,9 @@ def test_current_behaviour_one_undeletable_upload_blocks_the_whole_purge(tmp_pat
          ("c-keep", json.dumps({"messages": [{"content": "fresh"}]}), NOW, NOW)],
     )
     good = _upload(data, "good.txt", "an expired chat's answer", 31)
-    # open-webui stores an upload's location verbatim in file.path, and
-    # _upload_path resolves it without stat-ing it first, so a non-empty
-    # directory recorded there makes the real unlink fail for any user
-    # (ENOTEMPTY): no monkeypatching, no root-sensitive permission trick.
+    # open-webui stores an upload's location verbatim in file.path and
+    # _upload_path does not stat it, so a non-empty directory there makes the
+    # real unlink fail (ENOTEMPTY) for any user, with no root-sensitive trick.
     blocked = data / "uploads" / "blocked"
     blocked.mkdir()
     (blocked / "part").write_text("stuck")
@@ -900,12 +893,8 @@ def test_current_behaviour_one_undeletable_upload_blocks_the_whole_purge(tmp_pat
     with pytest.raises(purge.PurgeError, match="unlink"):
         purge._unlink(blocked)  # the single undeletable upload, sanity check
 
-    # The documented shape of #1211: the unlinks happen inside the purge
-    # transaction (purge_chats.py's own comment: "a failure rolls the rows
-    # back"), so one unlink failure fails the whole run and BOTH expired
-    # chats' rows roll back untouched. The retry never converges: the blocking
-    # entry is still undeletable next run, so every purge fails until it is
-    # fixed by hand, and the data keeps accumulating.
+    # The unlinks run inside the purge transaction: every retry fails and
+    # rolls BOTH expired chats' rows back.
     for _ in range(2):
         with pytest.raises(purge.PurgeError, match="unlink"):
             purge.purge(db, data, 30, NOW)
@@ -917,14 +906,11 @@ def test_current_behaviour_one_undeletable_upload_blocks_the_whole_purge(tmp_pat
     # not purged, not marked pending: nothing about these chats was settled
     assert json.loads(conn.execute(
         "SELECT chat FROM chat WHERE id = 'c-old-1'").fetchone()[0])
-    # The rollback restores rows only. good.txt was unlinked inside the failed
-    # transaction before the blocking entry raised, and unlinking is not
-    # transactional: the row says the file exists, but it is gone for good.
+    # Unlinking is not transactional: good.txt is gone though its row survives.
     assert not good.exists()
     assert (blocked / "part").read_text() == "stuck"
 
-    # Nothing the sidecar does can converge: only clearing the blocking entry
-    # out-of-band lets the same purge complete both chats in one run.
+    # Only clearing the blocking entry by hand lets the same purge complete.
     (blocked / "part").unlink()
     blocked.rmdir()
     assert purge.purge(db, data, 30, NOW) == {
@@ -944,7 +930,7 @@ def _upload(data, name, text, age_days):
 
 
 def test_purge_removes_the_uploaded_bytes_of_purged_chats_but_keeps_shared_ones(tmp_path):
-    """Trial V1 follow-on: rows alone are not enough, the bytes in uploads/ must
+    """Rows alone are not enough, the bytes in uploads/ must
     go. A file attached to a purged chat is removed even when its own row is
     recent; a file a surviving chat still references stays."""
     data, db, conn = _db(tmp_path)
@@ -1049,7 +1035,7 @@ def _folder_ids(conn):
 
 
 def test_purge_deletes_stale_folders_until_none_is_left_and_keeps_folders_in_use(tmp_path):
-    """S2 (#1256 decision 1b): a folder goes once its own last update is older
+    """A folder goes once its own last update is older
     than the window AND no chat or other row files anything under it AND no
     child folder names it, judged after this run's chat deletions. Leaves go
     first, repeated in the same run, so a whole stale chain goes at once."""
@@ -1107,7 +1093,7 @@ def test_purge_deletes_stale_folders_until_none_is_left_and_keeps_folders_in_use
 
 
 def test_purge_runs_the_share_and_folder_rules_together_and_converges(tmp_path):
-    """Train #1255 (#1257 x #1256): both purge extensions run in one
+    """Both purge extensions (shares and folders) run in one
     transaction. An aged snapshot of a live chat goes, a folder emptied by this
     run's chat deletion goes, the live chat's folder stays; both counts arm one
     scrub, the canaries leave every file, the next run converges, and the next
@@ -1155,9 +1141,8 @@ def test_purge_runs_the_share_and_folder_rules_together_and_converges(tmp_path):
 
 
 def test_purge_scrubs_the_text_of_a_deleted_folder_when_nothing_else_is_deleted(tmp_path):
-    """Folder deletions alone arm the scrub: while a reader pins the WAL the run
-    fails and the scrub stays owed; once it can run, the name, system prompt
-    and background image of a stale folder are gone from every file on the claim."""
+    """Folder deletions alone arm the WAL scrub; a stale folder's name, system
+    prompt and background image then leave every file on the claim."""
     data, db, conn = _folder_db(tmp_path)
     _folder(conn, "stale", None, NOW - 31 * DAY, CANARY_FOLDER)
     _folder(conn, "fresh", None, NOW, "FRESH")
@@ -1181,11 +1166,10 @@ def test_purge_scrubs_the_text_of_a_deleted_folder_when_nothing_else_is_deleted(
 
 def test_purge_never_deletes_a_folder_of_unknown_age(tmp_path):
     """The v0.13.4 model declares folder.updated_at nullable (only the
-    migration makes it NOT NULL). Maintainer decision 2026-11-16 (F-b): a
-    folder of unknown age is never purged, used or not, as the chat and file
-    purges keep rows of unknown age. Its aged parent therefore keeps a child
-    and stays; an aged unused folder beside them still goes, and the next run
-    converges."""
+    migration makes it NOT NULL). A folder of unknown age is never purged,
+    used or not, as the chat and file purges keep rows of unknown age. Its
+    aged parent therefore keeps a child and stays; an aged unused folder
+    beside them still goes, and the next run converges."""
     data, db, conn = _folder_db(tmp_path, FOLDER_DDL.replace("updated_at BIGINT NOT NULL",
                                                              "updated_at BIGINT"))
     _folder(conn, "unknown", None, None)
