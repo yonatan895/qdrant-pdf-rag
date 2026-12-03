@@ -310,9 +310,7 @@ def test_a_two_page_gold_hit_gets_both_pages_and_the_count_flag_caps_them(tmp_pa
 
 def test_with_the_default_stages_on_only_the_answer_call_of_the_image_arm_gets_the_image(
         tmp_path, corpus):
-    """Candidate selection (default on) makes its own model call in the text
-    arm; the image arm reuses the text arm's hits and makes the answer call
-    only. Expansion has no stored-point reader here and falls back."""
+    """Selection makes its own model call in the text arm; the image arm reuses its hits."""
     settings = Settings(**settings_kw())
     assert settings.answer_select_enabled and settings.answer_expand_enabled
     hits = [_hit("t1", TABLE_DOC, chunk_type="table", page=2),
@@ -332,8 +330,7 @@ def test_with_the_default_stages_on_only_the_answer_call_of_the_image_arm_gets_t
 
 
 def test_the_image_budget_goes_to_the_qualifying_gold_hit_first(tmp_path, corpus):
-    """A manual can pack several chunks; the table chunk is packed last here
-    and still gets the first image."""
+    """The table chunk is packed last here and still gets the first image."""
     sha = pia.sha256_file(corpus / "table-guide.pdf")
     spans = {"n1": (sha, 1, 1), "n2": (sha, 2, 2), "t1": (sha, 3, 3)}
     hits = [_hit("n1", TABLE_DOC, page=0), _hit("n2", TABLE_DOC, page=1),
@@ -839,8 +836,7 @@ def test_rows_without_an_image_answer_are_counted_at_both_bounds(
 
 
 def _design_reasons(outcomes):
-    """Independent oracle: the four stop conditions of design section 6 over
-    one complete list of row outcomes."""
+    """Independent oracle: the four stop conditions of design section 6."""
     count = Counter(outcomes)
     failures = count["fixed"] + count["both_fail"]
     breaks = count["broken"] + count["broken_must_not"]
@@ -874,10 +870,8 @@ def _completions(known, unplaced):
 
 @pytest.mark.parametrize("seed", range(6))
 def test_the_verdict_matches_every_completion_of_the_unplaced_rows(seed):
-    """Against the oracle over all completions: no verdict when no row was
-    scored in both arms; else stop iff every completion stops (reasons:
-    those holding in every one), continue iff none does. Zero-hit rows are
-    observed not-packed rows (graded text pass or fail), never completed."""
+    """Stop iff every completion stops (with the reasons holding in all), continue iff none does.
+    Zero-hit rows are observed not-packed rows, never completed."""
     rng = random.Random(seed)
     seen = set()
     for _ in range(150):
@@ -971,8 +965,6 @@ def test_the_incomplete_split_must_match_the_counts():
 
 @pytest.mark.parametrize("code", ["text_error", "search_failed"])
 def test_no_verdict_when_the_text_arm_never_answered(tmp_path, corpus, capsys, code):
-    """As on the image arm, an experiment that did not run
-    must not print a stop."""
     assert pia.MIN_GRADEABLE_ROWS == 6
 
     def answer(text, images):
@@ -994,8 +986,7 @@ def test_no_verdict_when_the_text_arm_never_answered(tmp_path, corpus, capsys, c
 
 
 def test_a_run_whose_search_finds_nothing_for_every_row_is_a_setup_error(tmp_path, corpus, capsys):
-    """Zero hits for every row is a wrong collection or
-    alias, not a result. Refused before the probe and any model call."""
+    """A wrong collection or alias: refused before the probe and any model call."""
     probed = []
     rows = [_row(f"T-{n}", n) for n in range(1, 9)]
     run = Run(tmp_path, corpus, rows, hits=[], probe=lambda: probed.append(1) or True).go()
@@ -1006,8 +997,7 @@ def test_a_run_whose_search_finds_nothing_for_every_row_is_a_setup_error(tmp_pat
 
 
 def test_no_verdict_when_no_row_is_scored_in_both_arms(tmp_path, corpus, capsys):
-    """Mixed incomplete, not-packed and zero-hit rows with
-    nothing scored give no verdict (exit 5), never a stop with exit 1."""
+    """Exit 5, never a stop with exit 1."""
     assert pia.MIN_GRADEABLE_ROWS == 6
     rows = [_row(f"T-{n}", n) for n in range(1, 9)]
     run = Run(tmp_path, corpus, rows, answer=_text_fails_image_never_answers)
@@ -1027,8 +1017,7 @@ def test_no_verdict_when_no_row_is_scored_in_both_arms(tmp_path, corpus, capsys)
 
 
 def test_a_zero_hit_row_keeps_the_verdict_of_the_rule_as_written(tmp_path, corpus, capsys):
-    """2 fixed + 3 both_fail + 1 zero-hit row is a
-    stop (5 packed failures); the export shows the not-packed row."""
+    """2 fixed + 3 both_fail + 1 zero-hit row: a stop on 5 packed failures."""
     rows = [_row(f"T-{n}", n) for n in range(1, 7)]
 
     def answer(text, images):

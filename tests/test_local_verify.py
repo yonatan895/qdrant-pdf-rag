@@ -22,8 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 @pytest.fixture
 def disk_backed_tmp(monkeypatch, tmp_path):
-    """Declare tmp_path disk-backed: the host's /tmp may be tmpfs (Ubuntu 26.04
-    runners). The real check still runs; its refusal is pinned by
+    """The host's /tmp may be tmpfs (Ubuntu 26.04 runners); the real refusal is pinned by
     test_ram_backed_out_dir_refuses_by_longest_mount_prefix."""
     checked, real = [], lv.check_disk_backed
     def check(path, mounts):
@@ -48,13 +47,8 @@ def test_child_env_is_allowlisted_and_records_explicit_passes(tmp_path):
 
 
 def nested_python(tmp_path: Path) -> str:
-    """The current interpreter prepared for this worktree without weakening G1.
-
-    A shared main venv is an editable install of main's src; the documented
-    worktree recipe puts this checkout's src first with PYTHONPATH. Wrap that
-    recipe so local_verify's clean-environment probe and child see the same
-    interpreter contract they would under a per-worktree venv.
-    """
+    """The current interpreter wrapped in the worktree recipe (this checkout's src first on
+    PYTHONPATH), so local_verify's probe and child see a per-worktree venv's contract."""
     # Match local_verify's allowlisted probe: ambient PYTHONPATH is not evidence.
     probe = subprocess.run([sys.executable, '-c', 'import mainframe_rag; print(mainframe_rag.__file__)'],
                            env={'PATH': os.defpath}, capture_output=True, text=True, check=False)

@@ -1,18 +1,8 @@
-"""Task runner-boundary contracts for the Task-only interface.
+"""Task runner-boundary contracts: the pinned Task binary against the Taskfiles, inert recorders.
 
-Exercises the ACTUAL pinned Task binary against the Taskfiles with
-inert process-boundary recorders in temporary workspaces. Expectations below
-are hardcoded (independent of the YAML under test); the YAML is the
-implementation, the recorder log is the evidence.
-
-Needs a provisioned Task binary (scripts/tools/install-task.sh): TASK_BIN,
-then .tools/bin/task, then PATH `task`, with `task --version` matching
-scripts/tools/task-pin.txt. Without it these tests SKIP, unless
-TASK_CONTRACTS_REQUIRE_RUNNER=1 is set (designated CI lane), where a missing
-or mismatched binary FAILS instead of passing silently.
-
-Hermetic: no venv installs, no Docker/GPU/model/cluster, no network, no
-private config. Only stdlib (runnable with the system interpreter).
+Expectations are hardcoded, independent of the YAML under test. Without a Task binary matching
+scripts/tools/task-pin.txt these tests SKIP; TASK_CONTRACTS_REQUIRE_RUNNER=1 (CI) makes that FAIL.
+Hermetic and stdlib-only, so the system interpreter can run it.
 """
 from __future__ import annotations
 
@@ -134,9 +124,8 @@ class TaskContractsTests(unittest.TestCase):
         # An exported value overrides a task's `env:` binding, so an ambient
         # PYTHONPATH (worktree setups) would mask the bound one asserted here.
         env.pop("PYTHONPATH", None)
-        # Mirror the documented session-local setup (install script prints the
-        # export): the pinned binary's directory leads PATH so nested
-        # `task --list` discovery resolves to the same verified runner.
+        # As in the documented session setup: nested `task --list` discovery must resolve
+        # to the same verified runner.
         env["PATH"] = os.path.dirname(self.task_bin) + os.pathsep + env.get("PATH", "")
         if extra_env:
             env.update(extra_env)
@@ -1321,9 +1310,8 @@ class TaskContractsTests(unittest.TestCase):
             self.assertIsNone(re.search(rf"\b{name}\b", airgap), name)
 
     def test_every_example_key_crosses_the_task_cli_and_beats_the_file(self):
-        """Each airgap.env.example key (and each retired key, to its refusal)
-        reaches every operator stage from the Task CLI, and an ambient value
-        beats the file through the real common.sh snapshot."""
+        """Retired keys included (to their refusal), into every operator stage; an ambient
+        value beats the file through the real common.sh snapshot."""
         from scripts.airgap.model_config import RETIRED_KEYS
 
         keys = sorted(self.example_operator_keys())

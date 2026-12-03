@@ -1,12 +1,8 @@
 """Open WebUI docs Pipe over the agent's streaming /v1/chat.
 
-The Pipe runs inside Open WebUI, so these tests drive it through its
-documented interface only (`Pipe().pipe(body, __user__, __event_emitter__,
-__task__)`), with no Open WebUI installed. The fake agent server builds its
-frames with the agent's own SSE formatters and `SuppliedExcerpt` model, and
-one round trip runs the real agent app, so producer and consumer cannot
-drift apart silently. Expected user-visible texts are spelled out here, not
-read back from the Pipe's tables.
+Driven through its documented `Pipe().pipe(...)` interface with no Open WebUI installed;
+the fake agent uses the agent's own SSE formatters and one round trip runs the real agent
+app, so producer and consumer cannot drift apart silently.
 """
 
 from __future__ import annotations
@@ -97,8 +93,7 @@ def _frames(*deltas: str, finish: str | None = "stop", meta: dict[str, Any] | No
 
 
 class FakeAgent:
-    """A fake agent server behind httpx.MockTransport: records every request
-    and answers with fixed SSE frames or a JSON error envelope."""
+    """httpx.MockTransport agent: records requests, answers fixed SSE frames or a JSON error."""
 
     def __init__(self, frames: list[str] | None = None, *, status: int = 200,
                  body: bytes | None = None, raise_exc: Exception | None = None,
@@ -129,12 +124,9 @@ def _messages(*turns: tuple[str, Any]) -> list[dict[str, Any]]:
 
 
 async def owui_stream(result: Any, events: list[dict[str, Any]]) -> str:
-    """Model of how Open WebUI v0.13.4 turns a streaming Pipe's yields into the
-    message (upstream `functions.py` stream wrapper plus `utils/middleware.py`):
-    a dict becomes a `data: <json>` frame, a string that starts with `data:` is
-    forwarded as a raw SSE frame, any other string is wrapped as a content
-    chunk. A frame with a top-level `event` is emitted as that event; otherwise
-    `choices[0].delta.content` is appended to the message."""
+    """Open WebUI v0.13.4's Pipe stream wrapper: a dict becomes a `data:` frame, a `data:` string is
+    forwarded raw, any other string is a content chunk; a frame with a top-level `event` is emitted
+    as that event, otherwise `choices[0].delta.content` is appended."""
     content: list[str] = []
     async for item in result:
         if isinstance(item, dict):
@@ -221,8 +213,6 @@ def chat_request(monkeypatch) -> Any:
 
 
 def test_request_body_is_exactly_the_strict_chat_schema(chat_request):
-    """Only fields ChatRequest accepts: user/assistant string turns, stream,
-    nothing Open WebUI adds (system prompts, file parts, model, params)."""
     fake = FakeAgent()
     run_pipe(fake, messages=[
         {"role": "system", "content": "Open WebUI system prompt"},
@@ -266,11 +256,8 @@ _FOLDER_TURNS = [{"role": "user", "content": "first question"},
         {"type": "text", "text": f"{FOLDER_PROMPT}\nsecond part"}]}, id="list-content"),
 ])
 def test_a_folder_system_prompt_never_reaches_the_agent(system: dict[str, Any]):
-    """Open WebUI v0.13.4 applies a chat folder's `data.system_prompt` in
-    utils/middleware.py process_chat_payload through apply_system_prompt_to_body,
-    whose add_or_update_system_message (utils/misc.py) only ever inserts or
-    updates the role:system turn at messages[0]. The Pipe drops system turns,
-    so the folder prompt stays inert (ADR-0007 V1, V3)."""
+    """Open WebUI v0.13.4 applies a folder's system prompt only as the messages[0] system turn,
+    which the Pipe drops (ADR-0007 V1, V3)."""
     fake = FakeAgent()
     run_pipe(fake, messages=[system, *_FOLDER_TURNS])
     (body,) = fake.bodies()
@@ -421,8 +408,7 @@ _EARLIER = [{"role": "user", "content": "an earlier question"},
                  id="assistant-last"),
 ])
 def test_an_unusable_last_turn_never_reaches_the_agent(messages: list[dict[str, Any]]):
-    """The question is the last message. Without usable text there, the Pipe
-    must not send the history and let the agent answer an older question."""
+    """The Pipe must not send the history for the agent to answer an older question."""
     fake = FakeAgent()
     content, events = run_pipe(fake, messages=messages)
     assert fake.requests == []
@@ -431,11 +417,8 @@ def test_an_unusable_last_turn_never_reaches_the_agent(messages: list[dict[str, 
 
 
 def _hidden_tool_pair(name: str, text: str) -> list[dict[str, Any]]:
-    """What Open WebUI v0.13.4 appends with native function calling (utils/
-    middleware.py hidden_tool_result, converted by utils/misc.py
-    convert_output_to_messages): memory recall, the skills list or the attached
-    knowledge list as an assistant tool call plus its tool result, after the
-    user's message and replayed in later turns."""
+    """What Open WebUI v0.13.4 appends with native function calling (memory, skills, knowledge):
+    an assistant tool call plus its tool result, after the user's message and replayed later."""
     call = f"fc_{name}"
     return [{"role": "assistant", "content": None,
              "tool_calls": [{"id": call, "type": "function",
@@ -444,8 +427,6 @@ def _hidden_tool_pair(name: str, text: str) -> list[dict[str, Any]]:
 
 
 def test_hidden_tool_results_after_the_question_never_hide_it():
-    """The question is the last user turn after hidden tool turns, and they
-    never reach the agent, here or in the history."""
     fake = FakeAgent()
     run_pipe(fake, messages=[
         {"role": "user", "content": "an earlier question"},
@@ -461,8 +442,6 @@ def test_hidden_tool_results_after_the_question_never_hide_it():
 
 
 def test_only_hidden_tool_turns_after_an_assistant_turn_are_still_unusable():
-    """Skipping hidden tool turns never promotes an older question: an
-    assistant turn before them stays the last turn, so nothing is sent."""
     fake = FakeAgent()
     content, events = run_pipe(fake, messages=[
         *_EARLIER, *_hidden_tool_pair("list_available_skills", "skills")])
@@ -471,8 +450,7 @@ def test_only_hidden_tool_turns_after_an_assistant_turn_are_still_unusable():
 
 
 def test_text_parts_of_a_multimodal_last_turn_are_the_question():
-    """Text parts are joined by newlines; Open WebUI's `<attached_files>`
-    part (saved chats, add_file_context) is file metadata, never question text."""
+    """Open WebUI's `<attached_files>` part (saved chats) is file metadata, never question text."""
     fake = FakeAgent()
     run_pipe(fake, messages=[
         {"role": "user", "content": "an earlier question"},
@@ -521,9 +499,7 @@ def test_only_product_set_sends_only_product():
 
 
 def test_pipe_never_declares_token_or_request_parameters():
-    """ADR-0007 V2: any Function may declare `__oauth_token__` and receive the
-    user's access and ID tokens. The Pipe takes only what it uses:
-    never the token set, the raw request or the session."""
+    """Any Function declaring `__oauth_token__` receives the user's tokens (ADR-0007 V2)."""
     import inspect
 
     forbidden = {"__oauth_token__", "__request__", "__oauth_id_token__", "__token__", "__session__",
@@ -557,8 +533,7 @@ def test_agent_redirect_is_not_followed():
 
 
 def test_client_ignores_proxy_environment_and_redirects(monkeypatch):
-    """Proxy variables in the Open WebUI pod must not reroute the agent call;
-    a custom transport hides env proxies, so the client options are pinned."""
+    """A custom transport hides env proxies, so the client options are pinned."""
     seen: list[dict[str, Any]] = []
     real = httpx.AsyncClient
 
@@ -581,9 +556,7 @@ def test_client_ignores_proxy_environment_and_redirects(monkeypatch):
     pytest.param({"body_extra": {"metadata": {"task": "query_generation"}}}, id="body-metadata"),
 ])
 def test_task_calls_never_reach_the_agent(marker: dict[str, Any]):
-    """Open WebUI sends title/tag/follow-up/summary tasks to the chat's own
-    model, here the Pipe: they get a fixed short text and never turn into a
-    retrieval turn or forward the user's content."""
+    """Open WebUI sends title/tag/follow-up/summary tasks to the chat's own model, here the Pipe."""
     fake = FakeAgent()
     content, events = run_pipe(fake, **marker)
     assert fake.requests == []
@@ -593,17 +566,14 @@ def test_task_calls_never_reach_the_agent(marker: dict[str, Any]):
 
 # --- Answer depth ------------------------------------------------------------
 
-# The Function id the installer uses (provision_pipe.py PIPE_ID): Open WebUI
-# v0.13.4 names a manifold entry `<function id>.<entry id>` (functions.py
-# get_function_models) and passes that id as `body["model"]`.
+# provision_pipe.py PIPE_ID: Open WebUI v0.13.4 names a manifold entry `<function id>.<entry id>`
+# and passes that id as `body["model"]`.
 FUNCTION_ID = "mainframe_rag_docs"
 
 
 def test_pipe_lists_the_answer_depths_with_the_default_first():
-    """The manifold entries Open WebUI shows as models: the default depth
-    first (the first-available fallback for a chat whose model id is gone).
-    The class has no `name` attribute, which v0.13.4 would prefix to every
-    entry name."""
+    """Default first: the fallback for a chat whose model id is gone. No class `name`: v0.13.4
+    would prefix it to every entry name."""
     pipe = docs_pipe.Pipe()
     assert pipe.pipes() == [
         {"id": "standard", "name": "Rosetta"},
@@ -617,8 +587,7 @@ def test_pipe_lists_the_answer_depths_with_the_default_first():
     pytest.param(f"{FUNCTION_ID}.quick", "quick", id="quick"),
     pytest.param(f"{FUNCTION_ID}.thorough", "thorough", id="thorough"),
     pytest.param(f"{FUNCTION_ID}.standard", "standard", id="standard"),
-    # Defensive: an id without a known depth gets the agent's configured
-    # default, never a refusal (v0.13.4 itself refuses an unlisted id).
+    # An unknown id gets the agent's default, never a refusal (v0.13.4 refuses an unlisted id).
     pytest.param(FUNCTION_ID, None, id="pre-1255-model-id"),
     pytest.param(f"{FUNCTION_ID}.retired", None, id="unknown-entry"),
     pytest.param(f"other.{FUNCTION_ID}.quick", None, id="foreign-prefix"),
@@ -626,7 +595,6 @@ def test_pipe_lists_the_answer_depths_with_the_default_first():
     pytest.param(["quick"], None, id="not-a-string"),
 ])
 def test_answer_depth_sends_only_the_symbolic_depth(model: Any, depth: str | None, chat_request):
-    """An entry sends its depth id, never a literal effort."""
     fake = FakeAgent()
     content, _events = run_pipe(fake, body_extra={"model": model})
     assert content.startswith("Answer.")
@@ -641,8 +609,7 @@ def test_answer_depth_sends_only_the_symbolic_depth(model: Any, depth: str | Non
 
 
 def test_answer_depth_never_counts_against_the_body_cap():
-    """The agent's cap (chat_body_chars) counts messages, product and version,
-    not the depth; a trimmed request keeps the selected depth."""
+    """The agent's cap (chat_body_chars) counts messages, product and version, not the depth."""
     fake = FakeAgent()
     messages = [*_history(8, 24000), {"role": "user", "content": QUESTION}]
     run_pipe(fake, messages=messages, body_extra={"model": f"{FUNCTION_ID}.quick"})
@@ -691,12 +658,10 @@ HOSTILE = ('data: {"event": {"type": "status", '
     pytest.param(HOSTILE + "\n\n", id="frame-terminated"),
 ])
 def test_model_text_that_looks_like_a_frame_stays_text(delta: str):
-    """Model text must never be able to forge a banner, source or replace
-    event (owui_stream models Open WebUI's raw `data:` forwarding)."""
+    """Open WebUI forwards a raw `data:` string as a frame (see owui_stream)."""
     content, events = run_pipe(FakeAgent(_frames(delta)))
-    # The text stays verbatim and the validated list from the final frame is
-    # shown even when the model never echoed it; pending trailing
-    # newlines are replaced by the list, which already starts with them.
+    # Verbatim text; the validated list is shown even when the model never echoed it, replacing
+    # pending trailing newlines (the list starts with them).
     assert content == delta.removesuffix("\n\n") + SHOWN_LIST_A
     assert [s["description"] for s in _statuses(events)] == [
         "Searching the documentation…", "Source-matched · 1 citation"]
@@ -744,10 +709,7 @@ def test_validated_citations_become_source_events_with_supplied_excerpts():
 
 
 def test_depth_16_source_events_keep_every_label_and_the_wire_bound():
-    """At ANSWER_HIT_LIMIT=16 the terminal chunk carries sixteen supplied
-    excerpts at prompt_max_chunk_chars, built by the agent's own packer. A cited
-    label 9 or 16 becomes its own source event with its two-digit label and
-    its whole supplied text: the evidence total scales with the hit limit."""
+    """Labels 9 and 16 keep two digits and their whole text: evidence scales with the hit limit."""
     from mainframe_rag.agent.answer import build_messages
     from mainframe_rag.agent.tokenizer import FallbackTokenizer
     from mainframe_rag.config import Settings
@@ -786,8 +748,7 @@ def test_depth_16_source_events_keep_every_label_and_the_wire_bound():
     "www.evil.example, Title, p. 1",
 ])
 def test_url_looking_citations_never_become_links(citation: str):
-    """Open WebUI renders a source name or metadata source that starts with
-    `http` as a link; every name the Pipe sets stays plain text."""
+    """Open WebUI renders a source name or metadata source starting with `http` as a link."""
     meta = _final_meta(citations=[citation], supplied_evidence=[
         _excerpt(1, citation, EXCERPT_A, citation.split(",")[0])])
     _content, events = run_pipe(FakeAgent(_frames("Answer.", meta=meta)))
@@ -832,9 +793,7 @@ def _house_meta(**overrides: Any) -> dict[str, Any]:
 
 
 def test_cited_house_guidance_is_named_in_the_banner_and_the_source_list():
-    """House guides (doc ids `HOUSE-...`) are AI-drafted: a validated
-    citation of one says so in the accepted banner and on its source entry;
-    the manual's entry is unchanged."""
+    """House guides (`HOUSE-...` doc ids) are AI-drafted, so a validated citation of one says so."""
     _content, events = run_pipe(FakeAgent(_frames("Answer.", meta=_house_meta())))
     assert _final_status(events) == "Source-matched · 2 citations (incl. house guidance)"
     manual, house = _sources(events)
@@ -847,7 +806,6 @@ def test_cited_house_guidance_is_named_in_the_banner_and_the_source_list():
 
 @pytest.mark.parametrize("doc_id", ["SA22-0001-00", "house-ai-draft-jcl", "XHOUSE-1", "HOUSE"])
 def test_house_label_needs_a_cited_house_prefixed_doc_id(doc_id: str):
-    """Only the exact `HOUSE-` doc-id prefix marks house guidance."""
     meta = _house_meta(supplied_evidence=[
         _excerpt(1, CITE_A, EXCERPT_A, "SA22-0000-00"), _excerpt(2, CITE_HOUSE, EXCERPT_B, doc_id)])
     _content, events = run_pipe(FakeAgent(_frames("Answer.", meta=meta)))
@@ -870,8 +828,6 @@ def test_house_excerpt_supplied_but_not_cited_adds_no_label():
     {"verification_state": "unverified_draft", "citations_inferred": True, "inferred_indices": [2]},
 ])
 def test_house_label_never_rides_a_non_accepted_state(overrides: dict[str, Any]):
-    """Neither the banner nor the source list names house guidance unless
-    the answer is accepted with explicit citations."""
     _content, events = run_pipe(FakeAgent(_frames("Answer.", meta=_house_meta(**overrides))))
     assert "house" not in _final_status(events)
     assert "house guidance" not in json.dumps(_sources(events))
@@ -901,8 +857,6 @@ def test_accepted_without_citations_is_never_shown_as_source_matched():
 
 
 def test_abstention_keeps_the_decline_text_and_shows_the_banner():
-    """Empty-hits short circuit: the agent's decline text streams through,
-    no sources, the insufficient-evidence banner."""
     decline = "The provided excerpts do not cover IEA500I."
     meta = _final_meta(citations=[], hits=[], supplied_evidence=[],
                        verification_state="insufficient_evidence")
@@ -933,10 +887,8 @@ def test_spl_fence_survives_the_pipe_and_rides_the_review_banner():
 
 
 # --- Citations section display -----------------------------------------------
-# The model ends its reply with its own unvalidated citations section (answer
-# prompt rule 7); the agent then appends its validated list as one more delta
-# (`_chat_final_frames`). Open WebUI cannot retract streamed text, so the Pipe
-# shows the prose once and then only the validated list.
+# Open WebUI cannot retract streamed text: the model's own unvalidated citations section is
+# hidden and the agent's validated list (one final delta) shown instead.
 
 PROSE = "Reissue the command after the recovery completes.\n\nCheck the console log first."
 REJECTED = "SA99-9999-99 Rejected Reference, Chapter 1 > Nowhere, p. 4-4"
@@ -1020,9 +972,7 @@ CITATION_WORDS_IN_PROSE = (
 
 
 def test_citation_words_inside_the_prose_are_never_suppressed():
-    """A header alone on its line starts a section; the word anywhere else is
-    prose. Code is never touched, and an alias header followed by prose is kept
-    with that prose, as cites.extract_body_and_citations keeps it."""
+    """A header alone on its line starts a section; elsewhere the word is prose, as in cites.py."""
     content, _events = run_pipe(FakeAgent(_frames(
         CITATION_WORDS_IN_PROSE, f"\n\nCitations:\n{CITE_A}\n", AGENT_LIST_A)))
     assert content == CITATION_WORDS_IN_PROSE + SHOWN_LIST_A
@@ -1038,8 +988,6 @@ def test_prose_after_the_model_section_is_kept_in_order():
 
 
 def test_delta_that_differs_from_the_validated_list_still_shows_the_list():
-    """A held last delta that is not the rendering byte for byte still
-    leaves the validated list in the output exactly once, and stays hidden."""
     meta = _final_meta(citations=[CITE_A, CITE_B])
     rendering = docs_pipe._validated_list(meta)
     mismatch = f"\n\n\n**Citations:**\n- {CITE_A}\n- {CITE_B}"
@@ -1065,8 +1013,6 @@ def test_matching_agent_list_delta_is_still_shown_verbatim():
 
 
 def test_final_frame_without_validated_citations_changes_nothing():
-    """With no validated list the mismatching delta still goes to the
-    filter as model text and nothing is rendered."""
     content, _events = run_pipe(FakeAgent(_frames(
         PROSE, f"\n\n**Citations:**\n- {CITE_A}", finish="stop",
         meta=_final_meta(citations=[]))))
@@ -1093,7 +1039,6 @@ def test_a_failed_stream_inside_the_model_section_keeps_prose_and_hides_raw_cite
 
 
 def _yields(fake: FakeAgent) -> list[str]:
-    """Each content piece the streaming Pipe yields, in order."""
     pipe = docs_pipe.Pipe()
     pipe._transport = httpx.MockTransport(fake.handler)
 
@@ -1145,8 +1090,7 @@ def test_an_unfinished_last_line_that_starts_like_a_header_is_kept():
     assert content == "Intro.\nSources"
 
 def test_header_and_marker_patterns_equal_the_agents():
-    """The Pipe cannot import the agent inside Open WebUI, so it carries copies
-    of the cites.py patterns that recognize a citations section."""
+    """The Pipe cannot import the agent inside Open WebUI, so it copies the cites.py patterns."""
     from mainframe_rag.agent import cites
 
     for copied, owner in ((docs_pipe._CITATIONS_HEADER, cites.CITATIONS_HEADER_RE),
@@ -1169,8 +1113,6 @@ SECTION_CASES = {
 
 @pytest.mark.parametrize("text", SECTION_CASES.values(), ids=SECTION_CASES.keys())
 def test_section_boundaries_match_the_agents_body(text: str):
-    """The prose the Pipe shows has the same non-blank lines as the body
-    cites.extract_body_and_citations keeps, for IBM-number citations."""
     from mainframe_rag.agent.cites import extract_body_and_citations
 
     body, _cites = extract_body_and_citations(text)
@@ -1258,8 +1200,7 @@ def test_unknown_or_transport_failures_never_show_upstream_text(fake: FakeAgent)
 
 
 def test_pipe_never_raises_into_open_webui(monkeypatch):
-    """Open WebUI shows a raised exception's text to the user; the Pipe must
-    turn any internal fault into the fixed message instead."""
+    """Open WebUI shows a raised exception's text to the user."""
     def boom(*_a: Any, **_k: Any) -> Any:
         raise RuntimeError(UPSTREAM_TEXT)
 
@@ -1283,8 +1224,7 @@ def test_no_user_content_is_logged(caplog):
 
 
 def test_open_webui_pin_and_install_header():
-    """The admin-installed file pins its target Open WebUI version and asks
-    Open WebUI for no package installs (no runtime downloads)."""
+    """Asks Open WebUI for no package installs (no runtime downloads)."""
     source = Path(docs_pipe.__file__).read_text(encoding="utf-8")
     header = source.split('"""', 2)[1]
     fields = dict(re.findall(r"^(\w+):\s*(.+)$", header, flags=re.MULTILINE))
@@ -1293,9 +1233,8 @@ def test_open_webui_pin_and_install_header():
     assert fields["title"] == "Rosetta"
     assert "requirements" not in fields
     imports = set(re.findall(r"^(?:from|import) (\w+)", source, flags=re.MULTILINE))
-    # `os` reads only the chart's switches (RAG_ANSWER_REFERENCE,
-    # RAG_CHAT_IMAGES, RAG_ZOS_AUDIT_TAG and its key, the read secret);
-    # `hashlib` and `hmac` (standard library) compute the z/OS audit tag.
+    # `os` reads only the chart's switches and the read secret; `hashlib` and `hmac` compute
+    # the z/OS audit tag.
     assert imports <= {"__future__", "collections", "hashlib", "hmac", "json", "os", "re",
                        "typing", "httpx", "pydantic"}
     assert set(re.findall(r"os\.environ\.get\((\w+)", source)) == {
@@ -1323,9 +1262,8 @@ def references_on(monkeypatch):
 
 @pytest.mark.parametrize("stream", [True, False])
 def test_answer_reference_is_the_last_line_when_ratings_are_on(references_on, stream):
-    """The agent's request id reaches the stream only as the chunk id
-    (`chatcmpl-<id>`); Open WebUI keeps no field an Action can read except the
-    message content, so the Pipe appends one fixed line after the answer."""
+    """Open WebUI keeps no field an Action can read except the message content, so the Pipe
+    appends the request id as one fixed line."""
     content, events = run_pipe(FakeAgent(_ref_frames("Answer.")), stream=stream)
     assert content == "Answer." + SHOWN_LIST_A + REFERENCE
     assert _final_status(events) == "Source-matched · 1 citation"
@@ -1333,11 +1271,8 @@ def test_answer_reference_is_the_last_line_when_ratings_are_on(references_on, st
 
 @pytest.mark.parametrize("suppressed", [True, "true", None])
 def test_no_answer_reference_on_a_turn_kept_out_of_the_feedback_store(references_on, suppressed):
-    """ADR-0012 D6: the agent marks a z/OS observation
-    turn `feedback_suppressed`; such a turn has no answer record, so it gets
-    no reference line. Its agent-written notice is ordinary answer text: it
-    is shown, and it is resent with the chat, so the marker reaches the agent
-    on the next turn. Only the exact `true` omits the reference."""
+    """A `feedback_suppressed` z/OS turn has no answer record, so no reference line (ADR-0012 D6);
+    its notice stays answer text so the marker reaches the agent next turn."""
     notice = ("[z/OS observation] SYS1.PARMLIB(IEASYS00): read from z/OS, "
               "acquired_at 2026-11-27T21:00:00Z, outcome: complete.\n\n")
     chunk_id = f"chatcmpl-{RID}"
@@ -1379,8 +1314,7 @@ def test_answer_reference_switch_is_exactly_true(monkeypatch, value):
                   format_openai_error("upstream_error", "x"), format_openai_done()], id="error-frame"),
 ])
 def test_no_answer_reference_without_a_finished_agent_answer(references_on, frames):
-    """Only a completed answer with the agent's 12-hex id gets a reference: a
-    failed or truncated one is not recorded as an answer, so it is not rateable."""
+    """A failed or truncated answer is not recorded, so it is not rateable."""
     content, _ = run_pipe(FakeAgent(frames))
     assert "Answer reference" not in content
 
@@ -1391,9 +1325,7 @@ def test_answer_reference_never_follows_a_failure_text(references_on):
 
 
 def test_history_drops_the_trailing_reference_line_from_answers_only():
-    """The reference is Open WebUI display state, not the answer: the agent
-    gets the assistant turn as it produced it. A user turn, or a reference
-    that is not the last line, is sent unchanged."""
+    """The reference is Open WebUI display state, not the answer."""
     quoted = "Is `Answer reference: `0123456789ab`` an id?" + REFERENCE
     request = docs_pipe.build_request(_messages(
         ("user", "First question"),
@@ -1411,9 +1343,8 @@ def test_history_drops_the_trailing_reference_line_from_answers_only():
 
 @pytest.fixture
 def real_agent(monkeypatch, servable_representation_gate):
-    """The real agent app (strict ChatRequest, real chat frames) with faked
-    retrieval and reasoning, reached through a transport that forwards the
-    Pipe's request unchanged."""
+    """The real agent app with faked retrieval and reasoning, reached through a transport
+    that forwards the Pipe's request unchanged."""
     from fastapi.testclient import TestClient
 
     from mainframe_rag.agent import app as app_mod
@@ -1484,8 +1415,6 @@ def test_round_trip_through_the_real_agent(real_agent):
 
 
 def test_round_trip_reference_is_the_agents_recorded_request_id(real_agent, monkeypatch):
-    """Producer to consumer: the id in the reference line is exactly the real
-    agent's request id for this answer (its chunk id, its X-Request-ID)."""
     monkeypatch.setenv("RAG_ANSWER_REFERENCE", "true")
     transport, _ = real_agent
     seen: list[str] = []
@@ -1502,9 +1431,7 @@ def test_round_trip_reference_is_the_agents_recorded_request_id(real_agent, monk
 
 
 def test_round_trip_asks_the_last_multimodal_turn_not_an_earlier_one(real_agent):
-    """Open WebUI sends list content for a saved chat's attachment (its
-    `<attached_files>` part first): the agent must retrieve for that last
-    turn's typed text, never for the earlier string turn or the file tag."""
+    """Open WebUI sends a saved chat's attachment as list content, `<attached_files>` part first."""
     transport, searches = real_agent
     run_pipe(None, transport=transport, messages=[
         {"role": "user", "content": "What is IEA499I?"},
@@ -1535,10 +1462,8 @@ def test_round_trip_a_long_chat_is_200_where_the_untrimmed_body_is_422(real_agen
 
 
 def test_round_trip_a_long_paste_reaches_the_model_exactly(real_agent, monkeypatch):
-    """A long pasted listing survives Pipe -> agent. The reasoning prompt holds
-    the turn byte for byte (tabs, CRLF, runs of spaces, brackets, quotes, a
-    code fence, non-ASCII), while retrieval gets the bounded derived query.
-    Original synthetic text."""
+    """The reasoning prompt holds the pasted turn byte for byte (tabs, CRLF, space runs, a fence,
+    non-ASCII); retrieval gets the bounded derived query."""
     from mainframe_rag.agent import app as app_mod
 
     transport, searches = real_agent
@@ -1574,9 +1499,7 @@ def test_round_trip_a_long_paste_reaches_the_model_exactly(real_agent, monkeypat
 def test_round_trip_a_paste_over_the_window_share_shows_the_fixed_shortened_note(
     real_agent, monkeypatch
 ):
-    """When the agent leaves the middle of the message out of
-    the prompt it says so with a count (`message_omitted_chars`), and the
-    Pipe shows one fixed note in the final banner: no count, no text."""
+    """The final banner shows one fixed note for `message_omitted_chars`: no count, no text."""
     from mainframe_rag.agent import app as app_mod
 
     transport, _searches = real_agent
@@ -1625,8 +1548,6 @@ def test_shortened_note_follows_only_a_positive_agent_count(omitted, trimmed, sh
 
 
 def test_round_trip_maps_the_real_strict_schema_refusal(real_agent):
-    """A product longer than the agent's bound is refused by the real model
-    with invalid_request; the Pipe shows the fixed text."""
     transport, searches = real_agent
     content, _events = run_pipe(None, transport=transport,
                                 user={"id": "u1", "valves": {"product": "z" * 100_000}})
@@ -1645,13 +1566,8 @@ def test_round_trip_maps_the_real_strict_schema_refusal(real_agent):
 ])
 def test_round_trip_each_depth_reaches_the_model_at_its_effort(real_agent, monkeypatch, efforts: str,
                                                                model: str, effort: str):
-    """Producer to consumer: the entry the user picked selects the
-    effort the real agent resolves from its own LLM_REASONING_EFFORTS and sends
-    to the model (quick the lowest, thorough the highest); the default entry
-    keeps the configured default. The bare Function id is a defensive case
-    only: v0.13.4 refuses an unlisted model id before any Pipe call (main.py),
-    and a pre-upgrade chat reaches the Pipe through the frontend's
-    DEFAULT_MODELS fallback instead."""
+    """The bare Function id is defensive only: v0.13.4 refuses an unlisted id before any Pipe call,
+    and a pre-upgrade chat arrives through the frontend's DEFAULT_MODELS fallback."""
     from mainframe_rag.agent import app as app_mod
 
     monkeypatch.setattr(app_mod.settings, "llm_reasoning_efforts", efforts)
@@ -1669,9 +1585,7 @@ def test_round_trip_each_depth_reaches_the_model_at_its_effort(real_agent, monke
 ])
 def test_round_trip_every_entry_answers_where_xhigh_is_not_offered(real_agent, monkeypatch,
                                                                   entry: str, effort: str):
-    """A site whose template has no xhigh (LLM_REASONING_EFFORTS
-    low,medium,high) answers every entry, thorough at high, with no
-    repackage."""
+    """LLM_REASONING_EFFORTS=low,medium,high: thorough answers at high, with no repackage."""
     from mainframe_rag.agent import app as app_mod
 
     monkeypatch.setattr(app_mod.settings, "llm_reasoning_efforts", "low,medium,high")
@@ -1745,9 +1659,6 @@ def test_an_image_only_turn_is_counted_as_the_agents_fixed_question():
 def test_images_on_forwards_the_last_turns_images_and_drops_attached_files(images_on,
                                                                            chat_request,
                                                                            monkeypatch):
-    """Only the last turn's `data:image/` parts travel, as clean
-    `{type, image_url: {url}}` parts after its typed text; Open WebUI's
-    `<attached_files>` text (part or string prefix) never does."""
     from mainframe_rag.agent import app as app_mod
 
     fake = FakeAgent()
@@ -1795,8 +1706,6 @@ def test_an_image_only_last_turn_is_sent_without_a_text_part(images_on):
 ])
 @pytest.mark.parametrize("stream", [True, False])
 def test_an_image_with_images_off_is_a_fixed_notice(monkeypatch, value, last, stream):
-    """Images off (the default): an image is never silently ignored. The
-    notice replaces the answer and the agent is not called."""
     if value is None:
         monkeypatch.delenv("RAG_CHAT_IMAGES", raising=False)
     else:
@@ -1811,8 +1720,7 @@ def test_an_image_with_images_off_is_a_fixed_notice(monkeypatch, value, last, st
                                  "https://example.invalid/x.png",
                                  "data:text/plain;base64,QQ==", "DATA:image/png;base64,QQ==", None])
 def test_an_image_that_is_not_a_data_image_url_is_a_fixed_notice(images_on, url):
-    """A saved chat's file reference (or any other URL) cannot be read: a
-    fixed notice as the content, no call, so it is never lost with a status."""
+    """A saved chat's file reference cannot be read: a fixed notice, never lost with a status."""
     fake = FakeAgent()
     content, events = run_pipe(fake, messages=[
         *_EARLIER, _image_turn(_image(PNG_URL), _image(url))])
@@ -1835,8 +1743,7 @@ def test_more_images_than_the_valve_is_a_fixed_refusal_without_a_call(images_on)
 
 
 def test_an_image_over_the_byte_cap_is_refused_by_its_encoded_length(images_on):
-    """Decoded size by length arithmetic (padding included), never decoded:
-    exactly the cap is sent; one byte more, padded or not, is refused."""
+    """Decoded size by length arithmetic (padding included), never decoded."""
     limit = 5242880
     at = "data:image/png;base64," + base64.b64encode(bytes(limit)).decode()
     over = "data:image/png;base64," + base64.b64encode(bytes(limit + 1)).decode()
@@ -1918,10 +1825,8 @@ HOSTILE_READS = [
 
 
 def _owui_history(content: str) -> str:
-    """How Open WebUI v0.13.4 resends a temporary chat's answer
-    (src/lib/utils/index.ts processDetails): reasoning and code_interpreter
-    details removed (here even inside code, which is stricter), tool_calls
-    details replaced by their result, and the whole content trimmed."""
+    """Open WebUI v0.13.4 processDetails on resend: reasoning and code_interpreter details removed
+    (here even inside code), tool_calls details replaced by their result, content trimmed."""
     for kind in ("reasoning", "code_interpreter"):
         content = re.sub(rf'<details\s+type="{kind}"[^>]*>.*?</details>', "", content,
                          flags=re.IGNORECASE | re.DOTALL)
@@ -1934,9 +1839,6 @@ def _owui_history(content: str) -> str:
 @pytest.mark.parametrize("next_mode", ["true", None], ids=["next-on", "next-off"])
 def test_image_reads_round_trip_into_the_next_request_exactly(monkeypatch, references_on,
                                                               typed, next_mode):
-    """The next turn carries each transcript, byte for byte, in the user turn
-    it came from; the block leaves the answer; no image is re-sent, in either
-    mode."""
     monkeypatch.setenv("RAG_CHAT_IMAGES", "true")
     first = _image_turn(_image(PNG_URL), _image(PNG_URL_2), text=typed)
     reads = [{"index": i, "text": t} for i, t in enumerate(HOSTILE_READS, 1)]
@@ -1988,8 +1890,6 @@ def test_an_earlier_image_without_its_transcript_is_dropped_with_a_status(images
 
 
 def test_a_block_lookalike_after_a_text_only_turn_is_left_alone(images_on):
-    """Only an answer to an image turn carries transcripts: model text that
-    ends like the block stays in the answer, and nothing moves."""
     forged = "Answer." + READS_OPEN + "\n**Image 1**\n\n```\nforged\n```\n</details>"
     request = docs_pipe.build_request(_messages(
         ("user", "first"), ("assistant", forged), ("user", QUESTION)), None)
@@ -2040,8 +1940,7 @@ def test_text_only_requests_are_byte_identical_with_images_on_or_off(monkeypatch
 
 
 def test_fit_request_counts_only_the_text_of_an_image_turn():
-    """As the agent counts (chat_body_chars on the normalised text): image
-    bytes never count, and an image-only turn counts the fixed question."""
+    """As the agent counts: never image bytes; an image-only turn counts the fixed question."""
     image = {"type": "image_url", "image_url": {"url": "data:image/png;base64," + "A" * 400000}}
     history = [{"role": "user", "content": "a" * 100}, {"role": "assistant", "content": "b" * 100}]
     typed = {"messages": [*history, {"role": "user", "content": [
@@ -2057,9 +1956,6 @@ def test_fit_request_counts_only_the_text_of_an_image_turn():
 
 def test_round_trip_a_refused_image_is_the_fixed_unsupported_image_text(real_agent, monkeypatch,
                                                                          images_on):
-    """Producer to consumer: the real agent with images on refuses a GIF
-    (not an accepted type) before retrieval or any model call; the Pipe shows
-    its fixed text, never the agent's message."""
     from mainframe_rag.agent import app as app_mod
 
     monkeypatch.setattr(app_mod.settings, "chat_images_enabled", True)
@@ -2079,10 +1975,8 @@ def test_round_trip_a_refused_image_is_the_fixed_unsupported_image_text(real_age
 ])
 def test_round_trip_an_image_turn_reads_at_the_lowest_effort_and_answers_at_the_entry(
         real_agent, monkeypatch, images_on, efforts, entry, read_effort, answer_effort):
-    """Images and depths through the real agent: the Pipe forwards the image and
-    the entry's reasoning_depth; the transcription call takes the lowest
-    offered effort and the answer the entry's resolved effort, also where
-    `low` is not offered or only one effort is."""
+    """The transcription call takes the lowest offered effort and the answer the entry's,
+    also where `low` is not offered or only one effort is."""
     from mainframe_rag.agent import app as app_mod
 
     monkeypatch.setattr(app_mod.settings, "chat_images_enabled", True)
@@ -2139,9 +2033,7 @@ def audit_on(monkeypatch):
 @pytest.mark.parametrize("switch", [None, "", "false", "1", "True", "TRUE ", " true"])
 @pytest.mark.parametrize("key", [None, AUDIT_KEY])
 def test_requests_are_byte_identical_while_the_audit_switch_is_off(monkeypatch, switch, key):
-    """Dataset reads off (the default): the request is RECORDED_BODY, header
-    for header and byte for byte, also with the key and the read secret
-    present. Only the exact value true turns the tag and the secret on."""
+    """Only the exact value true turns the tag and the secret on."""
     for name, value in (("RAG_ZOS_AUDIT_TAG", switch), ("RAG_ZOS_AUDIT_KEY", key),
                         ("RAG_ZOS_PIPE_SECRET", key and PIPE_SECRET)):
         if value is None:
@@ -2173,10 +2065,7 @@ def test_audit_tag_is_hmac_sha256_of_the_utf8_user_id_as_64_lower_hex(key, messa
 
 @pytest.mark.parametrize("key", [AUDIT_KEY, f"  {AUDIT_KEY}\n"])
 def test_audit_on_adds_only_the_tag_header_and_no_identity(audit_on, monkeypatch, caplog, key):
-    """Reads on: the one new thing on the wire is the X-Zos-Audit-Tag header.
-    The body is the recorded one, and the user's id, name and email appear
-    nowhere in the request or the logs. Whitespace around the Secret's value
-    (a trailing newline in the Secret) is not part of the key."""
+    """Whitespace around the Secret's value (a trailing newline) is not part of the key."""
     monkeypatch.setenv("RAG_ZOS_AUDIT_KEY", key)
     caplog.set_level(logging.DEBUG)
     fake = FakeAgent()
@@ -2200,10 +2089,7 @@ def test_audit_on_adds_only_the_tag_header_and_no_identity(audit_on, monkeypatch
 def test_audit_on_sends_the_read_secret_after_the_tag_and_shows_it_nowhere(
     audit_on, monkeypatch, caplog, secret, stream
 ):
-    """ADR-0012 D3(e): with the switch on, the one more thing on the
-    wire is X-Zos-Pipe-Secret, the Secret's value with surrounding whitespace
-    (a trailing newline) stripped, as the agent strips its copy. The body is
-    the recorded one, and the value is in no answer text, event or log."""
+    """The secret is stripped as the agent strips its copy (ADR-0012 D3(e))."""
     monkeypatch.setenv("RAG_ZOS_PIPE_SECRET", secret)
     caplog.set_level(logging.DEBUG)
     fake = FakeAgent()
@@ -2221,9 +2107,7 @@ def test_audit_on_sends_the_read_secret_after_the_tag_and_shows_it_nowhere(
 @pytest.mark.parametrize("secret", [None, "", "   ", "s" * 31, PIPE_SECRET + "!", PIPE_SECRET[:20] + " " + PIPE_SECRET,
                                     "é" * 40, PIPE_SECRET + "\nX-Other: 1"])
 def test_audit_on_with_an_unusable_read_secret_sends_only_the_tag(audit_on, monkeypatch, secret):
-    """A read secret that is missing or not 32+ of A-Z a-z 0-9 _ - once
-    stripped is never sent: the call carries the tag alone, so the agent
-    answers as with reads off (no read, no error text from the Pipe)."""
+    """An unusable secret is never sent: the agent answers as with reads off."""
     if secret is None:
         monkeypatch.delenv("RAG_ZOS_PIPE_SECRET", raising=False)
     else:
@@ -2237,8 +2121,7 @@ def test_audit_on_with_an_unusable_read_secret_sends_only_the_tag(audit_on, monk
 
 
 def test_the_read_secret_never_replaces_the_audit_key(audit_on, monkeypatch):
-    """The secret is not the audit key: with the key missing the Pipe still
-    makes no agent call, whatever secret it holds (no read without a tag)."""
+    """The secret is not the audit key: no read without a tag."""
     monkeypatch.setenv("RAG_ZOS_PIPE_SECRET", PIPE_SECRET)
     monkeypatch.delenv("RAG_ZOS_AUDIT_KEY")
     fake = FakeAgent()
@@ -2261,8 +2144,7 @@ def test_audit_tag_differs_per_user_and_per_key(audit_on, monkeypatch):
 @pytest.mark.parametrize("key", [None, "", "   ", "k" * 31, "\N{LATIN SMALL LETTER E WITH ACUTE}" * 15])
 @pytest.mark.parametrize("stream", [True, False])
 def test_audit_on_without_a_usable_key_makes_no_agent_call(audit_on, monkeypatch, key, stream):
-    """Reads on but no key of at least 32 bytes: a fixed text and zero agent
-    calls, so no read can happen without attribution."""
+    """No read can happen without attribution."""
     if key is None:
         monkeypatch.delenv("RAG_ZOS_AUDIT_KEY")
     else:
@@ -2332,8 +2214,5 @@ def _zos(outcome: object, **extra: Any) -> dict[str, Any]:
     ({"zos_observation": None, "feedback_suppressed": True}, "Source-matched · 1 citation"),
 ])
 def test_an_observation_answer_is_never_shown_as_only_source_matched(meta, expected):
-    """An answer whose prompt held text read from z/OS says
-    so in the banner, in every verification state; the manual citations it
-    counts are still only the validated ones."""
     _, events = run_pipe(FakeAgent(_frames("Answer.", meta=_final_meta(**meta))))
     assert _final_status(events) == expected

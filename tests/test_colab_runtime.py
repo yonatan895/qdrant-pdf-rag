@@ -229,8 +229,6 @@ def test_software_probe_observes_installed_tokenizers_version(tmp_path, monkeypa
 
 
 def test_snapshot_fetch_uses_parallel_transfer_and_records_its_time(tmp_path, monkeypatch):
-    """The fixed fetch script downloads with 8 file workers, names the transfer
-    the locked hub actually uses and reports elapsed time for startup measurement."""
     destination = tmp_path / "models" / "reasoning"
     destination.mkdir(parents=True)
     files = {"model-00001-of-00001.safetensors": b"w" * 64, "config.json": b"{}",

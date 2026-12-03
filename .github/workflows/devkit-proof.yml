@@ -1,21 +1,8 @@
-# Dev kit transport proofs (ADR-0009 §8). Not an acceptance producer
-# (scripts/acceptance.py PRODUCERS) and never touches the real devkit package.
-#
-#   linux     packs a small synthetic kit with the real scripts/devkit/pack.sh (the
-#             pin is rewritten in the runner's checkout only, never pushed), pushes
-#             it with the kit's Linux oras to a TLS+auth registry:2 and reads the
-#             digest back, then runs the kit's install.sh against the same registry
-#   windows   runs the published anchor bootstrap literally in Windows PowerShell
-#             5.1 against the kit and tampered copies (extra oc.cmd, edited runbook,
-#             re-hashed sums, swapped blob, link, wrong anchor), then the runbook's
-#             blocks from the kit's own devkit-windows.md with oc.cmd/oc.bat planted
-#             in the kit (they must never run):
-#             oras.exe push to the scratch GHCR package with readback, the pinned
-#             oc.exe render through the PowerShell pipe compared with the Linux
-#             render, and the bytes a PowerShell pipe hands `oc exec -i`. A native
-#             stand-in oc.exe records the exact argv and stdin; `oc process` runs
-#             the real oc.exe
-#   session   feeds those piped bytes to the real mfr-session-login on Linux
+# Dev kit transport proofs (ADR-0009 §8); not an acceptance producer, never touches the real devkit package.
+#   linux    real pack.sh on a synthetic kit, oras push/readback via a TLS+auth registry, install.sh
+#   windows  anchor bootstrap in PowerShell 5.1 against the kit and tampered copies, then the
+#            devkit-windows.md blocks with planted oc.cmd/oc.bat (must never run)
+#   session  the piped bytes into the real mfr-session-login on Linux
 name: devkit-proof
 
 on:
