@@ -213,6 +213,8 @@ one answer call. Each decision names the alternative considered.
    routes and the docs Pipe only; `/v1/answer` and the console (frozen fallback)
    get no field in the first release. *Alternative considered:* a field on
    `/v1/answer` and the console as well.
+   *(Amendment, [ADR-0018](0018-retire-operator-console.md) (accepted 2026-12-03):
+   the console is retired; this point reads `/v1/answer` only.)*
    **Decided 2026-11-20 (maintainer, point 10):** the research entry answers at
    the `standard` effort. A Pipe entry sends one value, so research and answer
    depth do not combine in the picker. *Alternative considered:* a research

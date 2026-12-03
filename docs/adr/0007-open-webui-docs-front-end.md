@@ -15,6 +15,11 @@
   2026-12-03, enables nothing): the framework reading below, one more docs
   Pipe entry (V2), and the audit tag's use for each tool of its stage (V2,
   R3).
+  Amended by [ADR-0018](0018-retire-operator-console.md) (accepted 2026-12-03):
+  the console is retired, so it is no longer the fallback, the HA path or
+  the front end that remains after a no-go; there is no UI fallback, K1
+  yields an API-only deployment, and the ADR-0004 amendments below lapse
+  with ADR-0004.
   Accepting this record does not enable anything: the chart component stays
   off by default (superseded by ADR-0008: default on), and a site enables it only after every condition below
   passes. Amends [ADR-0004](0004-operator-console-htmx.md) and
@@ -431,7 +436,8 @@ Work down the list and stop at the first home that fits:
 ## Consequences
 
 - The front end becomes a single point of failure. The console stays the HA
-  path.
+  path. *(Amendment, ADR-0018, accepted 2026-12-03: there is no HA path and
+  no UI fallback; front-end HA needs its own ADR.)*
 - A second content store and a monthly re-qualification are recurring costs
   that P1 owns.
 - Enabling the pilot takes the packaging/deploy, HTTP/lifecycle and release
