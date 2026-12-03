@@ -1,16 +1,8 @@
-"""Splunk gateway over the Splunk MCP Server (ADR-0015): templates
-only, parameters rejected not escaped, caps in the composed SPL, the MCP
-2025-06-18 Streamable HTTP client rules, the fail-closed start-up check and
-the text-free site probe.
-
-Splunk is a fake Splunk MCP Server on httpx2.MockTransport that follows the
-2025-06-18 transport rules and can be told to answer as JSON or an event
-stream, to issue a session or not, to expire it, to negotiate another version
-and so on. It records every request and the exact SPL each tools/call
-carried; any method other than POST is a recorded violation. Expected codes,
-messages and SPL are written out from docs/team-tools.md and ADR-0015, not
-read back from the module. Each test names the mutation it kills.
-"""
+"""Splunk gateway over the Splunk MCP Server (ADR-0015): templates only, parameters rejected
+not escaped, caps in the composed SPL, MCP 2025-06-18 client rules, fail-closed start-up and
+a text-free site probe. The fake server (httpx2.MockTransport) records every request and exact
+SPL; a non-POST is a violation. Expected codes, messages and SPL come from docs/team-tools.md
+and ADR-0015, not the module. Each test names the mutation it kills."""
 
 from __future__ import annotations
 
@@ -238,9 +230,8 @@ def test_the_shipped_example_configuration_loads_and_names_only_synthetic_target
     ('host="h"\nlevel="CANARYIDX"', "must be printable ASCII"),
 ])
 def test_template_lint_refuses_text_that_could_override_the_gateway_caps(search: str, message: str):
-    """Kills: dropping any lint rule (index/time token forms, subsearch,
-    macro/comment, refused command, quote balance, ASCII); a message that
-    echoes the SPL."""
+    """Kills: dropping any lint rule (index/time forms, subsearch, macro/comment, refused command,
+    quote balance, ASCII); a message that echoes the SPL."""
     templates = [{"name": "t", "description": "d", "indexes": ["app_test"], "search": search}]
     doc = _config_doc(Path("."), templates=templates)
     with pytest.raises(common.GatewayConfigError) as caught:
@@ -285,9 +276,8 @@ def test_template_lint_refuses_text_that_could_override_the_gateway_caps(search:
     ({"search": "", "name": "Bad-Name"}, "backend.templates[0].name must be a lower-case identifier"),
 ])
 def test_template_definitions_are_checked_and_errors_name_keys_not_values(template: dict[str, Any], message: str):
-    """Kills: a string placeholder outside quotes, undeclared or unused
-    parameters, index references outside the allowlist, a snapped default
-    wider than the window, a value-bearing message."""
+    """Kills: a string placeholder outside quotes, undeclared or unused parameters, an index
+    outside the allowlist, a snapped default wider than the window, a value-bearing message."""
     base: dict[str, Any] = {"name": "t", "description": "d", "indexes": ["app_test"]}
     base.update(template)
     if base.get("indexes") is None:
@@ -322,9 +312,8 @@ def test_backend_configuration_fails_closed(backend: dict[str, Any], message: st
 
 
 def test_backend_timeout_must_end_before_the_tool_is_cancelled(tmp_path: Path):
-    """Kills: dropping the timeout_s < tool_timeout_s rule (the runtime's
-    30 s default would cancel a 50 s backend call with no fixed code of its
-    own) and the Splunk tool_timeout_s default of 60."""
+    """Kills: dropping timeout_s < tool_timeout_s (the runtime's 30 s default would cancel a 50 s
+    backend call with no fixed code) and the Splunk tool_timeout_s default of 60."""
     gateway = _gateway(tmp_path, FakeSplunkMcp(), timeout_s=50)
     assert gateway.limits.tool_timeout_s == 60.0
     doc = _config_doc(tmp_path, timeout_s=50, limits={"tool_timeout_s": 30})
@@ -349,9 +338,8 @@ def test_the_mcp_token_must_be_visible_ascii_and_is_never_echoed(tmp_path: Path,
 
 
 def test_a_call_sends_exactly_the_composed_search_with_caps_and_attribution(tmp_path: Path):
-    """Kills: dropping the index clause, the time bounds, the | head cap or
-    the TD5 comment; placing a value outside its quotes; a default not
-    applied."""
+    """Kills: dropping the index clause, time bounds, | head cap or TD5 comment; a value outside
+    its quotes; a default not applied."""
     fake = FakeSplunkMcp()
     gateway = _gateway(tmp_path, fake)
     body = _body(_run(gateway, "errors_by_host", host="web-01", earliest="-4h", rows=50), "errors_by_host")
@@ -402,9 +390,8 @@ INJECTIONS = [
 
 @pytest.mark.parametrize("value", INJECTIONS)
 def test_identifier_parameters_reject_injection_attempts_and_send_nothing(tmp_path: Path, value: str):
-    """Kills: escaping instead of rejecting; a pattern that admits quotes,
-    pipes, brackets, backticks, comment markers, '=', whitespace, control
-    characters or Unicode lookalikes (fullwidth pipe and quote)."""
+    """Kills: escaping instead of rejecting; a pattern admitting quotes, pipes, brackets, backticks,
+    comment markers, '=', whitespace, control characters or fullwidth pipe/quote lookalikes."""
     fake = FakeSplunkMcp()
     gateway = _gateway(tmp_path, fake)
     assert _error(_run(gateway, "errors_by_host", host=value)) == {
@@ -438,10 +425,8 @@ def test_identifier_parameters_reject_injection_attempts_and_send_nothing(tmp_pa
     ("errors_by_host", {"level": "ERROR"}),
 ])
 def test_every_parameter_type_rejects_values_outside_its_type(tmp_path: Path, tool: str, arguments: dict[str, Any]):
-    """Kills: an enum or index check by prefix or case-fold; an index outside
-    the allowlist; integers as strings or booleans; time values outside the
-    grammar; rows outside [1, max_rows]; free-form SPL through an unknown
-    argument; a missing required parameter."""
+    """Kills: enum/index checks by prefix, case-fold or outside the allowlist; integers as strings
+    or booleans; bad time grammar; rows outside [1, max_rows]; unknown or missing arguments."""
     fake = FakeSplunkMcp()
     gateway = _gateway(tmp_path, fake)
     assert _error(_run(gateway, tool, **arguments))["code"] == "invalid_arguments"
@@ -512,9 +497,8 @@ def test_advertised_patterns_are_anchored_like_the_gateway_check(tmp_path: Path)
 
 
 def test_the_handshake_session_and_version_headers_follow_the_spec(tmp_path: Path):
-    """Kills: no initialized notification; a session id not echoed; the
-    MCP-Protocol-Version header missing or sent on initialize; a method
-    other than POST; one handshake per call instead of one per process."""
+    """Kills: no initialized notification; an unechoed session id; MCP-Protocol-Version missing or
+    sent on initialize; a non-POST method; a handshake per call instead of per process."""
     fake = FakeSplunkMcp()
     gateway = _gateway(tmp_path, fake)
     results = _run_many(gateway, [_call("errors_by_host", n, host="h") for n in range(3)])
@@ -541,9 +525,8 @@ def test_a_server_without_sessions_gets_no_session_header(tmp_path: Path):
 
 @pytest.mark.parametrize("crlf", [False, True])
 def test_event_stream_answers_skip_notifications_and_server_requests(tmp_path: Path, crlf: bool):
-    """Kills: taking the first event as the answer; matching a server
-    request that reuses our id; failing on split chunks, multi-line data or
-    CRLF line ends."""
+    """Kills: taking the first event as the answer; matching a server request reusing our id;
+    failing on split chunks, multi-line data or CRLF line ends."""
     fake = FakeSplunkMcp(sse=True)
     fake.notify_first, fake.chunk, fake.crlf = True, 3, crlf
     gateway = _gateway(tmp_path, fake)
@@ -859,9 +842,8 @@ def test_main_names_configuration_keys_never_template_values(
 
 
 def test_a_template_or_cannot_bind_to_the_gateway_terms(tmp_path: Path):
-    """Splunk evaluates OR before the implicit AND: the template's search
-    terms are parenthesised, so 'OR' in them cannot widen the index clause or
-    the time bounds. Kills: composing the terms bare."""
+    """Splunk evaluates OR before the implicit AND, so template terms are parenthesised and cannot
+    widen the index clause or time bounds. Kills: composing the terms bare."""
     templates = [{"name": "either_host", "description": "d", "indexes": ["app_test"],
                   "search": 'host="{a}" OR host="{b}" | stats count by host',
                   "params": {"a": {"type": "identifier"}, "b": {"type": "identifier"}}}]
@@ -946,9 +928,8 @@ def test_a_failed_handshake_leaves_no_session_and_the_next_call_starts_afresh(tm
 ])
 def test_an_initialize_error_answer_is_classified_without_its_text(tmp_path: Path, error: dict[str, Any],
                                                                      reason: str):
-    """A server that does not speak the requested version answers initialize
-    with a JSON-RPC error (2025-06-18's example; -32022 in 2026-07-28).
-    Kills: reporting a version refusal as a generic protocol failure."""
+    """A server lacking the requested version answers initialize with a JSON-RPC error (-32022 in
+    2026-07-28). Kills: reporting a version refusal as a generic protocol failure."""
     fake = FakeSplunkMcp()
     fake.init_error = error
     with pytest.raises(splunk.BackendCheckError) as caught:
@@ -1080,10 +1061,8 @@ def test_verified_macros_let_the_gateway_start(tmp_path: Path):
 def test_a_macro_whose_expansion_breaks_a_template_rule_refuses_start_up(
     tmp_path: Path, rows: tuple[dict[str, Any], ...], reason: str, macro: str
 ):
-    """Kills: skipping any expansion rule (refused command, subsearch,
-    foreign, wildcard, parameter-supplied or negated index, time modifier,
-    a nested refused command, an unlisted nested macro, a cycle, a comment,
-    a pipe inside the terms). The error names the macro, never its text."""
+    """Kills: skipping any expansion rule (commands, subsearch, foreign/wildcard/parameter/negated
+    index, time modifier, nested macros, cycles, comments, pipes). Errors name the macro only."""
     fake = _macro_fake(*rows)
     with pytest.raises(splunk.BackendCheckError) as caught:
         _check(_macro_gateway(tmp_path, fake))
@@ -1112,9 +1091,8 @@ def test_a_macro_after_the_template_pipe_is_checked_in_place(tmp_path: Path, def
 
 
 def test_an_integer_parameter_cannot_choose_the_index_of_a_macro(tmp_path: Path):
-    """An index name built from a parameter (`index=app$n$`) is refused even
-    for an integer, whose stand-in no allowlist holds. Kills: standing an
-    integer as 1 (`app1` would be allowlisted)."""
+    """An index built from a parameter (`index=app$n$`) is refused even for an integer. Kills:
+    standing an integer as 1 (`app1` would be allowlisted)."""
     templates = [{"name": "pick", "description": "d", "index_from_macro": True,
                   "search": '`app_idx({n})` error', "params": {"n": {"type": "integer", "minimum": 1, "maximum": 9}}}]
     fake = _macro_fake(_macro_row("app_idx(1)", "index=app$n$", "n"))

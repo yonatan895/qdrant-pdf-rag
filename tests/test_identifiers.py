@@ -1,14 +1,8 @@
-"""Identifier-shape tests.
+"""Identifier-shape tests: one shared regex serves ingest payloads and query parsing.
 
-The classic 3-letter form (IEA500I) missed whole vendor families on real
-corpora: CICS DFH cards without trailing severity (DFHAC2006), bare IMS
-DFS codes (DFS058), and 4-letter-prefix codes (DSNA670I, TSSC001E).
-One shared regex serves ingest payloads and query parsing, so these pins
-hold on both sides by construction.
-
-System/user/wait-state completion codes (S0C4, 0C4, X'0C4', U4038, wait
-state 064) are context-gated so ordinary hex-looking words in prose do not
-route as identifiers.
+The classic 3-letter form missed DFH cards without severity, bare DFS codes and
+4-letter prefixes. Completion codes (S0C4, U4038, wait state 064) are
+context-gated so hex-looking prose words do not route as identifiers.
 """
 
 import re
@@ -21,7 +15,6 @@ CLASSIC = re.compile(r"\b([A-Z]{3}\d{2,5}[A-Z])\b")
 
 
 def test_message_id_families() -> None:
-    # Classic shape.
     assert find_message_ids("What does IEA500I mean?") == ["IEA500I"]
     assert find_message_ids("CAS2180I and CAS2181I") == ["CAS2180I", "CAS2181I"]
     # CICS DFH cards without severity; x-placeholder family bookmarks are not codes.
@@ -32,7 +25,6 @@ def test_message_id_families() -> None:
     assert find_message_ids("DFS058 alongside DFS058I") == ["DFS058", "DFS058I"]
     assert find_message_ids("DFS554 and DFS555A") == ["DFS554", "DFS555A"]
     assert find_message_ids("DFSCLMR0 called the generator") == []
-    # 4-letter prefixes.
     assert find_message_ids("What does DSNA670I mean?") == ["DSNA670I"]
     assert find_message_ids("TSSC001E security violation") == ["TSSC001E"]
     assert find_message_ids("HASP310I checkpoint") == ["HASP310I"]
@@ -51,9 +43,7 @@ def test_query_kind_flips_only_for_real_identifiers() -> None:
 
 
 def test_golden_sweep_flips_are_real_codes() -> None:
-    """Every golden/holdout/paraphrase query: the only queries gaining
-    message_ids vs the classic shape are the reviewed real codes below. Any
-    other flip is a precision regression."""
+    # Any other query gaining message_ids vs the classic shape is a precision regression.
     expected = {
         "A CICS TS 3.1 transaction abended and DFHAC2006 is in the message log. What does the message te": ["DFHAC2006"],
         "DFHAP0001 was issued on CICSP1. What does the message indicate and where are the dump/take-acti": ["DFHAP0001"],
@@ -70,9 +60,6 @@ def test_golden_sweep_flips_are_real_codes() -> None:
             assert expected.get(query[:95]) == new, f"{name}: {query[:95]} -> {new}"
 
 
-# System/user/wait-state completion codes
-
-
 def test_syscode_self_contexting_forms_are_normalized() -> None:
     # S-prefix and X'..' stripped to canonical hex; case-insensitive.
     assert find_system_codes("What does abend S0C4 mean?") == ["0C4"]
@@ -84,15 +71,13 @@ def test_syscode_self_contexting_forms_are_normalized() -> None:
     assert find_system_codes("user completion code U4038") == ["U4038"]
     assert find_system_codes("wait state 064") == ["W064"]
     assert find_system_codes("W064") == []
-    # Common letter-prefixed abends are recognised.
     assert find_system_codes("What causes abend SB37?") == ["B37"]
     assert find_system_codes("abend SD37") == ["D37"]
     assert find_system_codes("abend S80A") == ["80A"]
 
 
 def test_bare_code_needs_an_adjacent_code_phrase() -> None:
-    """A code phrase elsewhere in the sentence does not license every hex
-    token in it; the window is one code-ish connector."""
+    # A code phrase elsewhere in the sentence licenses no hex token; the window is one connector.
     assert find_system_codes("abend 0C4") == ["0C4"]
     assert find_system_codes("system code 0C4") == ["0C4"]
     assert find_system_codes("abend 806") == ["806"]
@@ -130,9 +115,7 @@ def test_codes_are_not_confused_with_words_models_or_doc_numbers() -> None:
 
 
 def test_all_letter_codes_need_uppercase_and_adjacency() -> None:
-    """AFB/BFB/CFB/DFB/EFB are real completion codes with no digit. They are
-    reachable only in uppercase right after the code phrase, so the digit
-    rule keeps excluding "safe"/"seed" and lowercase prose."""
+    # Digit-free codes: only uppercase right after the phrase keeps "safe"/"seed" out.
     assert find_system_codes("abend AFB") == ["AFB"]
     assert find_system_codes("abend SAFB") == ["AFB"]
     assert find_system_codes("What does system completion code EFB mean?") == ["EFB"]

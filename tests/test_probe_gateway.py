@@ -1,9 +1,7 @@
 """Unit tests for scripts/probe_gateway.py (LiteLLM cutover readiness).
 
-Hermetic: scripts.probe_gateway.httpx2 is swapped for a URL-keyed fake —
-no network. Success paths are forced with mocks; every failure asserted is
-a canned server answer, never a connect error accident.
-"""
+Hermetic: scripts.probe_gateway.httpx2 is a URL-keyed fake; every failure asserted is a canned
+server answer, never a connect-error accident."""
 
 import base64
 import json
@@ -55,9 +53,8 @@ class StreamCtx:
 
 
 class FakeGateway:
-    """httpx2 stand-in: first (method, substring) match wins ("ANY" matches
-    every method). Payload is a dict (JSON body) or, for the stream leg, a
-    list of SSE lines."""
+    """First (method, substring) match wins ("ANY" matches every method). Payload is a dict
+    (JSON body) or, for the stream leg, a list of SSE lines."""
 
     HTTPError = httpx2.HTTPError
 
@@ -388,18 +385,9 @@ _PRIVATE_UPSTREAM_ERROR = "PRIVATE-UPSTREAM-ERROR unknown template argument"
 
 
 class ArgumentUpstream:
-    """OpenAI-compatible chat upstream on 127.0.0.1 whose behaviour depends on
-    the request arguments, as a served chat template's does:
-
-    - `chat_template_kwargs.thinking` present: HTTP 400 with an error text
-      (a gateway refusing an argument it does not know);
-    - thinking switched off (`enable_thinking: false`): content only;
-    - otherwise reasoning deltas in a separate field, then content, with more
-      reasoning at effort `high` than at `low`;
-    - `buffered: true`: a JSON body despite the stream ask.
-
-    Usage reports `completion_tokens_details.reasoning_tokens` only when
-    `report_reasoning_tokens` is set (vLLM does not; some gateways do)."""
+    """Loopback chat upstream that reacts to arguments like a served template: 400 on
+    `chat_template_kwargs.thinking`, no reasoning when `enable_thinking` is false, more at `high`,
+    JSON when `buffered`; reasoning_tokens only with `report_reasoning_tokens` (vLLM omits them)."""
 
     def __init__(self, report_reasoning_tokens=True):
         import threading
@@ -484,9 +472,8 @@ _ROW_KEYS = {
 
 
 def test_argument_probe_reports_each_candidate_without_any_text(monkeypatch, capsys):
-    """One fixed prompt under every candidate; rows show which arguments
-    change the model's thinking, and carry no prompt, answer, reasoning,
-    key or upstream error text."""
+    """Rows show which arguments change thinking and carry no prompt, answer, reasoning, key or
+    upstream error text."""
     with ArgumentUpstream() as upstream:
         rc, rows, summary, out = _arg_probe(monkeypatch, capsys, upstream, [])
     assert [row["candidate"] for row in rows] == [
@@ -584,8 +571,7 @@ def test_argument_probe_takes_operator_candidates_from_file_and_flags(monkeypatc
 
 
 def test_argument_probe_fails_only_when_the_baseline_does_not_complete(monkeypatch, capsys):
-    """Unreachable gateway: every row is a transport label (class name only)
-    and the mode fails because `baseline` did not complete."""
+    """Unreachable gateway: every row is a transport class-name label."""
     with ArgumentUpstream() as upstream:
         dead = upstream.base_url
     _env(monkeypatch, LLM_BASE_URL=dead, GATEWAY_PROBE_MAX_TOKENS=None, LLM_EXTRA_BODY=None,
@@ -646,8 +632,8 @@ def test_candidate_options_require_the_argument_probe(monkeypatch, capsys):
     ("none", None, {}),
 ])
 def test_readiness_chat_sends_the_configured_model_arguments(monkeypatch, transport, extra, expected):
-    """The readiness chat mirrors the application's request: unset,
-    the top-level effort it always sent, in the same key order."""
+    """Unset, the readiness chat sends the top-level effort the application always sent, in the
+    same key order."""
     fake, rc = _run(monkeypatch, _healthy_routes(), LLM_EFFORT_TRANSPORT=transport, LLM_EXTRA_BODY=extra)
     assert rc == 0
     body = next(b for url, b in fake.bodies if url.endswith("/chat/completions"))
@@ -656,15 +642,11 @@ def test_readiness_chat_sends_the_configured_model_arguments(monkeypatch, transp
         assert list(body) == ["model", "messages", "temperature", "max_tokens", "reasoning_effort"]
 
 
-# ---------------------------------------------------------------------------
-# `--probe-count`: the completion-usage count on a running stack.
-# ---------------------------------------------------------------------------
+# --- `--probe-count`: the completion-usage count on a running stack ---
 
 class CountGateway(FakeGateway):
-    """A gateway without /tokenize whose 1-token completion reports
-    `usage.prompt_tokens` from the request: a deterministic function of the
-    messages, so equal requests count equal and a longer one counts more.
-    `counts` overrides the reported values in order."""
+    """No /tokenize; the 1-token completion reports `usage.prompt_tokens` as a deterministic
+    function of the messages. `counts` overrides the reported values in order."""
 
     def __init__(self, counts=None, usage=True, status=200):
         super().__init__([])
@@ -793,9 +775,7 @@ def test_count_probe_is_exclusive(monkeypatch, capsys, argv):
     assert exc.value.code == 2 and fake.calls == []
 
 
-# ---------------------------------------------------------------------------
-# `--probe-image`: does the gateway pass a pasted image through?
-# ---------------------------------------------------------------------------
+# --- `--probe-image`: does the gateway pass a pasted image through? ---
 
 def _decode_png(data):
     """Independent minimal PNG reader for the fake: (width, height, rows)."""
@@ -816,9 +796,8 @@ def _decode_png(data):
 
 
 def _read_digits(png):
-    """The fake's 'model': read the digits actually drawn in the PNG it was
-    sent by sampling each 5x7 cell against the font, so a probe that draws
-    one number and checks another cannot pass."""
+    """Reads the digits actually drawn in the PNG, so a probe that draws one number and checks
+    another cannot pass."""
     width, height, rows = _decode_png(png)
     scale = height // 13  # one text row of 9 font pixels plus a 2-pixel margin each side
     margin = 2 * scale
@@ -945,9 +924,8 @@ def test_image_probe_nonce_is_six_digits_and_new_per_run(monkeypatch, capsys):
 
 
 def test_image_probe_sends_the_application_request_shape(monkeypatch, capsys):
-    """Every call goes through the application's builder: the read effort,
-    temperature 0, the budget, the effort transport and the extra body; the
-    three calls differ only in the image part."""
+    """Every call goes through the application's builder (read effort, temperature 0, budget,
+    effort transport, extra body); the three calls differ only in the image part."""
     gateway = ImageGateway()
     rc, _row, _summary, _out = _image_probe(
         monkeypatch, capsys, gateway, ["--max-tokens", "300"], LLM_EFFORT_TRANSPORT="chat_template",

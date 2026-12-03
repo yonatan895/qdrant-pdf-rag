@@ -440,10 +440,7 @@ def test_import_refuses_while_the_store_is_in_use_and_works_after(source, tmp_pa
 
 
 def test_probe_sees_an_idle_open_connection_but_is_only_point_in_time(tmp_path):
-    """What the probe does and does not promise: the single-writer
-    rule is the runbook step (stop the service); the probe is a backstop. A WAL
-    store held open by an idle connection (no transaction) IS detected; it holds
-    nothing afterwards, so a holder that starts later is not seen at all."""
+    # The single-writer rule is the runbook step (stop the service); the probe is a backstop.
     db = tmp_path / "held.sqlite3"
     env = {**os.environ, "PYTHONPATH": str(SRC)}
     p = subprocess.Popen([sys.executable, "-c", _HOLDER, str(db)], env=env, text=True,
@@ -586,8 +583,6 @@ def test_records_later_than_the_header_exported_at_are_refused(source, tmp_path,
 
 
 def test_import_applies_the_importers_retention_not_the_forged_header(source, tmp_path, capsys):
-    """A header claiming 3650 days must not extend retention: `expired` and the
-    next purge use the importer's configured window (here 180)."""
     _good, lines = _tampered(source, tmp_path)
     forged = _write(tmp_path, _rehash(_mutate(lines, 0, retention_days=3650)))
     db2 = tmp_path / "dst.sqlite3"

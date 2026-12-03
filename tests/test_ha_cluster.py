@@ -1,20 +1,8 @@
-"""Disposable three-peer Qdrant acceptance fixture.
+"""Disposable three-peer Qdrant acceptance fixture over the pinned image.
 
-Starts the pinned image as a real three-peer cluster and exercises the
-placement verifier over actual placement: healthy, false-HA configuration,
-peer loss (degraded, reads survive), and rejoin, plus the publication
-cutover distribution gate over real staging pairs (healthy pass, false-HA
-and control-only-mismatch refusal). Each scenario creates and
-seeds its own physical corpus/control pair, so any test can run alone or in
-any order; expected point ids/payloads are declared here, independent of the
-verifier, and re-asserted through survivors after loss and on every peer
-after rejoin.
-
-Local disposable fixture only: three containers on one host prove
-distributed software behavior, not independent-worker or site tolerance.
-Requires docker and the explicitly prepared pinned image (artifacts:qdrant on a connected
-host); a missing prerequisite fails rather than silently skipping.
-"""
+Placement verifier and cutover gate through health, false-HA, peer loss and rejoin; each scenario
+seeds its own pair with expectations declared here. One host proves software behavior, not site
+tolerance; a missing docker or pinned image fails rather than skipping."""
 
 from __future__ import annotations
 
@@ -193,8 +181,7 @@ def test_real_three_peer_healthy_fixture(
     for url in cluster.urls:
         _assert_exact_payloads(url, seeded_pair)
 
-    # The exact cutover helper wired into publication passes the same real
-    # healthy 6/3/2 pair through the publisher's single-client surface.
+    # The cutover helper wired into publication passes the same pair via one client.
     client = QdrantClient(url=cluster.urls[0], timeout=60)
     try:
         assert verify_staging_distribution(client, settings) == []
@@ -203,8 +190,6 @@ def test_real_three_peer_healthy_fixture(
 
 
 def test_false_ha_configuration_refused(cluster: QdrantCluster, capsys):
-    """Three Ready peers with an RF1 corpus and control collection must be
-    rejected against the production tuple."""
     name = f"ha_false_{uuid.uuid4().hex[:8]}"
     primary = QdrantClient(url=cluster.urls[0], timeout=60)
     try:
@@ -221,8 +206,6 @@ def test_false_ha_configuration_refused(cluster: QdrantCluster, capsys):
 
 
 def test_cutover_gate_refuses_false_ha_staging_pair(cluster: QdrantCluster):
-    """An RF1 staging pair must be refused at the publication layer even
-    though every collection exists and reads succeed."""
     name = f"ha_cutover_false_{uuid.uuid4().hex[:8]}"
     client = QdrantClient(url=cluster.urls[0], timeout=60)
     try:
@@ -237,8 +220,6 @@ def test_cutover_gate_refuses_false_ha_staging_pair(cluster: QdrantCluster):
 
 
 def test_cutover_gate_refuses_control_only_mismatch(cluster: QdrantCluster):
-    """A healthy corpus with an RF1 control collection must still refuse:
-    the gate covers the pair, not just the corpus."""
     name = f"ha_cutover_ctl_{uuid.uuid4().hex[:8]}"
     control = completion_collection_for(name)
     vectors, sparse = collection_vector_configs(DIM)
@@ -284,8 +265,7 @@ def test_peer_loss_is_degraded_and_rejoins_healthy(
         subprocess.run(
             ["docker", "stop", dropped], check=True, capture_output=True, text=True
         )
-        # Degraded placement blocks the in-process cutover gate (same
-        # per-endpoint clients the publisher builds from QDRANT_PEER_URLS).
+        # Degraded placement blocks the in-process cutover gate (per-peer QDRANT_PEER_URLS clients).
         problems = verify_staging_placement(gate_clients, settings)
         assert problems
         assert any(
@@ -297,8 +277,7 @@ def test_peer_loss_is_degraded_and_rejoins_healthy(
         assert report is not None and report.state == "degraded"
         assert any("unreachable" in problem for problem in report.cluster.problems)
 
-        # The published generation stays readable, with exact identity,
-        # through the survivors.
+        # The published generation stays exactly readable through the survivors.
         for url in survivors:
             _assert_exact_payloads(url, seeded_pair)
     finally:
@@ -307,8 +286,7 @@ def test_peer_loss_is_degraded_and_rejoins_healthy(
         )
         wait_cluster_ready(cluster.urls)
 
-    # Membership alone is not catch-up: every shard must be ACTIVE on RF
-    # distinct peers again before re-qualification.
+    # Membership is not catch-up: every shard must be ACTIVE on RF distinct peers again.
     for collection in (seeded_pair.corpus, seeded_pair.control):
         wait_collection_placement(
             cluster.urls, collection, shard_number=SHARDS, replication_factor=RF
@@ -319,9 +297,7 @@ def test_peer_loss_is_degraded_and_rejoins_healthy(
     assert report is not None and report.state == "healthy"
     _wait_pair_exact(cluster.urls, seeded_pair)
 
-    # Post-rejoin convergence is not instant: ACTIVE placement returns
-    # before catch-up finishes, so the gate is waited for, not asserted
-    # once. A permanent loss times the wait out instead of passing.
+    # ACTIVE placement precedes catch-up, so the gate is waited for; a permanent loss times out.
     try:
         deadline = time.monotonic() + 120.0
         problems = ["no attempt"]
@@ -336,15 +312,13 @@ def test_peer_loss_is_degraded_and_rejoins_healthy(
             client.close()
 
 
-# New points for the write path must not collide with the seeded identity
-# (corpus 1..60, control 1001..1006).
+# Write-path ids must not collide with the seeded ids (corpus 1..60, control 1001..1006).
 WRITE_CORPUS_POINTS = tuple(range(2001, 2011))
 WRITE_CONTROL_POINTS = tuple(range(3001, 3004))
 
 
 def _write_points(client: QdrantClient, collection: str, point_ids: tuple[int, ...], prefix: str) -> None:
-    """Upsert stable-ID points; returning under wait=True is the write
-    acknowledgement this lane demonstrates."""
+    """Upsert stable-ID points; returning under wait=True is the write acknowledgement."""
     points = [
         models.PointStruct(
             id=point_id,
@@ -357,8 +331,6 @@ def _write_points(client: QdrantClient, collection: str, point_ids: tuple[int, .
 
 
 def _assert_points_exact(url: str, collection: str, point_ids: tuple[int, ...], prefix: str) -> None:
-    """Exact ID set and payloads through one endpoint: a duplicate,
-    divergent, or missing copy fails here."""
     reader = QdrantClient(url=url, timeout=30)
     try:
         records = reader.retrieve(collection, ids=list(point_ids), with_payload=True)
@@ -370,11 +342,7 @@ def _assert_points_exact(url: str, collection: str, point_ids: tuple[int, ...], 
 
 
 def test_acknowledged_writes_survive_one_peer_loss(cluster: QdrantCluster, seeded_pair: SeededPair):
-    """W=2 writes acknowledged while one peer is down must survive with
-    exact identity: written via one survivor, read back via the other, and
-    present on every peer after rejoin. Bounded synthetic RPO-0 target for
-    acknowledged writes only — unacknowledged writes are out of scope and
-    this is not a production SLA."""
+    # Bounded synthetic RPO-0 target for acknowledged writes only, not a production SLA.
     dropped = f"{cluster.prefix}-2"
     writer_url, reader_url = cluster.urls[0], cluster.urls[2]
     try:
@@ -387,10 +355,8 @@ def test_acknowledged_writes_survive_one_peer_loss(cluster: QdrantCluster, seede
             _write_points(writer, seeded_pair.control, WRITE_CONTROL_POINTS, "control")
         finally:
             writer.close()
-        # Acknowledged writes must be visible beyond the written peer.
         _assert_points_exact(reader_url, seeded_pair.corpus, WRITE_CORPUS_POINTS, "corpus")
         _assert_points_exact(reader_url, seeded_pair.control, WRITE_CONTROL_POINTS, "control")
-        # The previously published generation stays exact through survivors.
         _assert_exact_payloads(reader_url, seeded_pair)
     finally:
         subprocess.run(
@@ -401,13 +367,10 @@ def test_acknowledged_writes_survive_one_peer_loss(cluster: QdrantCluster, seede
         wait_collection_placement(
             cluster.urls, collection, shard_number=SHARDS, replication_factor=RF
         )
-    # ACTIVE placement may precede data sync on a restarted peer. Preserve
-    # the exact expectations, but require read convergence within the same
-    # bounded recovery waits used after a network partition.
+    # ACTIVE placement may precede data sync on a restarted peer: wait for read convergence.
     _wait_points_exact(cluster.urls, seeded_pair.corpus, WRITE_CORPUS_POINTS, "corpus")
     _wait_points_exact(cluster.urls, seeded_pair.control, WRITE_CONTROL_POINTS, "control")
     _wait_pair_exact(cluster.urls, seeded_pair)
-    # A fresh ordinary read after recovery must still see all retained data.
     for url in cluster.urls:
         _assert_points_exact(url, seeded_pair.corpus, WRITE_CORPUS_POINTS, "corpus")
         _assert_points_exact(url, seeded_pair.control, WRITE_CONTROL_POINTS, "control")
@@ -417,11 +380,7 @@ def test_acknowledged_writes_survive_one_peer_loss(cluster: QdrantCluster, seede
 def test_identical_id_retry_converges_without_duplicates(
     cluster: QdrantCluster, seeded_pair: SeededPair
 ):
-    """Client-observable ambiguous-write retry: overlapping identical-ID
-    batches with identical content (as if the first batch ambiguously failed
-    mid-apply) must converge to the exact expected union on every peer, with
-    no duplicates or divergent content. This exercises publisher stable-ID
-    retry semantics, not replica-level fault injection."""
+    # Publisher stable-ID retry semantics after an ambiguous failure, not replica fault injection.
     client = QdrantClient(url=cluster.urls[0], timeout=60)
     try:
         _write_points(client, seeded_pair.corpus, WRITE_CORPUS_POINTS[:5], "corpus")
@@ -446,9 +405,7 @@ def _wait_points_exact(
     *,
     timeout_s: float = 60.0,
 ) -> None:
-    """Wait until every peer serves the exact expected ID set and payloads.
-    Permanent loss or divergence times out with the last mismatch instead of
-    passing silently."""
+    """Wait until every peer serves the exact IDs and payloads; divergence times out."""
     import time
 
     deadline = time.monotonic() + timeout_s
@@ -466,7 +423,6 @@ def _wait_points_exact(
 
 
 def _wait_pair_exact(urls: tuple[str, ...], pair: SeededPair, *, timeout_s: float = 60.0) -> None:
-    """Same convergence wait for a seeded corpus/control pair."""
     import time
 
     deadline = time.monotonic() + timeout_s
@@ -491,10 +447,9 @@ def _wait_points_agree(
     *,
     timeout_s: float = 60.0,
 ) -> dict[int, str]:
-    """Wait until every peer reports the same state for the points and every
-    present record carries the exact expected payload. Which Raft winner
-    commits a timed-out minority write is timing-dependent; permanent
-    divergence or corrupt content is not — that is what fails here."""
+    """Wait until every peer agrees on the points and present records carry the exact payload.
+
+    Which Raft winner commits a timed-out minority write is timing-dependent; divergence is not."""
     import time
 
     deadline = time.monotonic() + timeout_s
@@ -520,15 +475,8 @@ def _wait_points_agree(
 def test_partition_minority_writes_unacknowledged_and_majority_durable(
     cluster: QdrantCluster, seeded_pair: SeededPair
 ):
-    """2+1 partition: writes through the isolated minority peer must never
-    acknowledge — any transport refusal (client timeout or reset, never
-    asserted which) with no false W2 success — while majority-acked writes
-    stay exact across survivors. After heal every peer converges to one exact
-    state: the majority points exact everywhere, and the timed-out minority
-    points either all absent or all exact — a timed-out write may still commit
-    later via re-election, so retries must reuse identical IDs *and* identical
-    content. No publication is attempted from the minority side. Timing is
-    bounded by client timeouts, never asserted."""
+    # A timed-out minority write may still commit after re-election, so minority points end all
+    # absent or all exact; retries must reuse identical IDs and content. Timing is never asserted.
     isolated = f"{cluster.prefix}-3"
     majority_writer, majority_reader = cluster.urls[0], cluster.urls[1]
     minority_url = cluster.urls[2]
@@ -550,9 +498,7 @@ def test_partition_minority_writes_unacknowledged_and_majority_durable(
         _assert_exact_payloads(majority_reader, seeded_pair)
         minority = QdrantClient(url=minority_url, timeout=15)
         try:
-            # Every transport failure funnels through ResponseHandlingException
-            # (observed: client timeout or connection reset); the invariant is
-            # no acknowledgement, never the refusal flavor.
+            # Any transport failure surfaces as ResponseHandlingException; only non-ack is pinned.
             with pytest.raises(ResponseHandlingException):
                 _write_points(minority, seeded_pair.corpus, PART_MINORITY_POINTS, "corpus")
         finally:
@@ -569,10 +515,7 @@ def test_partition_minority_writes_unacknowledged_and_majority_durable(
         wait_collection_placement(
             cluster.urls, collection, shard_number=SHARDS, replication_factor=RF
         )
-    # ACTIVE placement is not read convergence: a rejoined peer reports
-    # ACTIVE replicas before finishing data sync, so exact reads must be
-    # waited for, never asserted once. A permanent loss times the wait out
-    # instead of passing silently.
+    # A rejoined peer reports ACTIVE replicas before data sync: wait for exact reads.
     _wait_points_exact(
         cluster.urls, seeded_pair.corpus, PART_CORPUS_POINTS, "corpus"
     )
@@ -586,7 +529,6 @@ def test_partition_minority_writes_unacknowledged_and_majority_durable(
 
 
 def test_operator_job_peers_reach_real_placement_gate(cluster, seeded_pair, ingest_tree):
-    """Rendered operator input drives real corpus/control placement observations."""
     main_client = QdrantClient(url=cluster.urls[0], timeout=30)
     healthy = " " + ",\n\t".join(cluster.urls) + " "
     unreachable = f"http://127.0.0.1:{free_port(7900)}"
@@ -627,7 +569,6 @@ def test_operator_job_peers_reach_real_placement_gate(cluster, seeded_pair, inge
                     assert verify_staging_placement(clients, settings) == []
                 else:
                     assert verify_staging_placement(clients, settings)
-            # Closing the per-peer clients must leave the shared client usable.
             assert main_client.count(seeded_pair.corpus, exact=True).count == len(CORPUS_POINTS)
         _assert_exact_payloads(cluster.urls[0], seeded_pair)
     finally:
@@ -636,7 +577,6 @@ def test_operator_job_peers_reach_real_placement_gate(cluster, seeded_pair, inge
 
 @pytest.mark.parametrize("refuse_first", [False, True], ids=["fresh", "refuse-recover"])
 def test_operator_job_publishes_exact_corpus_on_three_peers(cluster, ingest_tree, tmp_path, refuse_first):
-    """Operator render -> image entrypoint CLI -> real 6/3/2 publication."""
     import json
     import os
     import signal
@@ -683,21 +623,18 @@ def test_operator_job_publishes_exact_corpus_on_three_peers(cluster, ingest_tree
                                          "QDRANT_WRITE_CONSISTENCY_FACTOR")] == ["6", "3", "2"]
         assert "EMBED_MODE" not in job_env and "ALLOW_HASH_MODE" not in job_env
         assert job_env["INGEST_PARSE_TMP_DIR"] == "/work/parse-tmp"
-        # Execute the checked-in image's entrypoint with the rendered arguments.
         entrypoint_line = next(line for line in (REPO / "images/Containerfile.ingest").read_text().splitlines()
                                if line.startswith("ENTRYPOINT "))
         entrypoint = json.loads(entrypoint_line.removeprefix("ENTRYPOINT "))
         assert entrypoint == ["python3", "-m", "mainframe_rag.ingest.run_ingest"]
         args = [str(corpus) if arg == "/corpus" else str(progress)
                 if arg == "/work/inventory.jsonl" else arg for arg in container["args"]]
-        # Lab adaptations only: Kubernetes service/mounts and deterministic compute.
-        # Peer/policy inputs stay exactly as emitted by the operator launcher.
+        # Lab adaptations only; peer/policy inputs stay exactly as the operator launcher emitted.
         env = {key: value for key, value in os.environ.items()
                if key in {"PATH", "HOME", "LANG", "LC_ALL", "TMPDIR"}}
         env.update({key: value for key, value in job_env.items() if isinstance(value, str)})
         env.update(QDRANT_URL=cluster.urls[0], EMBED_MODE="hash", ALLOW_HASH_MODE="true",
                    INGEST_PARSE_TMP_DIR=str(tmp_path / "work" / "parse-tmp"))
-        # Run this checkout's code, not an editable install elsewhere.
         env["PYTHONPATH"] = str(REPO / "src")
         launched += 1
         log = tmp_path / f"ingest-{launched}.log"
@@ -769,9 +706,8 @@ def test_operator_job_publishes_exact_corpus_on_three_peers(cluster, ingest_tree
                             if a.alias_name == alias) == recorded
                 assert (_records(client, recorded), _records(client, recorded + "__completions")) == frozen
             assert not state_path.exists()
-        # Update publication over the distributed live generation:
-        # staging is prepared by an API copy of live, so a changed document
-        # publishes a new 6/3/2 generation; the old one is retained untouched.
+        # Staging is an API copy of live, so a changed document publishes a new generation;
+        # the old one is retained untouched.
         _write_source(corpus, "alpha", REPLACEMENT)
         updated = run_job(healthy)
         assert updated.returncode == 0, updated.stdout + updated.stderr
@@ -809,8 +745,7 @@ def test_operator_job_publishes_exact_corpus_on_three_peers(cluster, ingest_tree
 
 
 def _as_generation(client: QdrantClient, pair: SeededPair, logical: str, build_id: str, finished_at: float) -> None:
-    """Bind a seeded pair as a published build of `logical` (schema-1 receipt,
-    one completion marker, both immutable build aliases)."""
+    """Bind a seeded pair as a published build of `logical` (schema-1 receipt, marker, aliases)."""
     from mainframe_rag.ingest.build import build_aliases
     from mainframe_rag.ingest.publish import publication_metadata_point_id
     from tests.test_ingest_generations import _marker
@@ -836,9 +771,7 @@ def _as_generation(client: QdrantClient, pair: SeededPair, logical: str, build_i
 def test_snapshot_disposal_lists_and_deletes_per_peer_and_refuses_a_missing_peer(
     cluster: QdrantCluster, capsys
 ):
-    """On three real peers: snapshots are node-local, the listing
-    reads every direct peer, a delete goes through the peer that stores it,
-    and one stopped peer refuses the disposal before any delete."""
+    # Snapshots are node-local: a delete goes through the peer that stores it.
     import json
 
     from mainframe_rag.ingest import generations
@@ -933,9 +866,7 @@ def test_snapshot_disposal_lists_and_deletes_per_peer_and_refuses_a_missing_peer
 
 def _sealed_generation(client: QdrantClient, pair: SeededPair, logical: str, build_id: str,
                        finished_at: float) -> None:
-    """A published schema-2 build of `logical` with application (string) ids:
-    data points, one completion marker, a receipt whose content seal is
-    captured from what the cluster stores, and both immutable build aliases."""
+    """A published schema-2 build with string ids; its receipt seal is read from the cluster."""
     from mainframe_rag.ingest.build import build_aliases
     from mainframe_rag.ingest.publish import publication_metadata_point_id
     from mainframe_rag.ingest.seal import capture_content_seal
@@ -966,12 +897,7 @@ def _sealed_generation(client: QdrantClient, pair: SeededPair, logical: str, bui
 def test_data_disposal_on_three_peers_deletes_every_peers_snapshots_before_the_collection(
     cluster: QdrantCluster, capsys, monkeypatch
 ):
-    """On three real peers: a stopped peer refuses the run before
-    the tombstone with nothing deleted; with every peer up, each peer's
-    snapshots of the disposed collection go through that peer before the
-    collection does, the collection is then absent on every peer, the
-    control collection and its alias stay, and recreating the name lists no
-    snapshot on any peer (a collection delete alone would orphan them)."""
+    # A collection delete alone would orphan each peer's snapshots, so they go first, per peer.
     import json
     import tempfile
 

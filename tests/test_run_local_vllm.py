@@ -1,11 +1,6 @@
-"""run_local_vllm.sh Budget integration.
-
-End-to-end through the real POSIX script with a stub `docker` on PATH that
-records its argv instead of launching a container: asserts the exact vLLM
-flags the script derives from Budget resolution, the explicit-env override
-rule, and fail-closed behavior. Hermetic: no docker, no GPU, no network —
-only the venv python resolver and /bin/sh.
-"""
+"""run_local_vllm.sh Budget integration through the real POSIX script, with a stub `docker` on
+PATH that records its argv: the exact vLLM flags derived from Budget resolution, the explicit-env
+override rule and fail-closed behavior. No docker, GPU or network."""
 
 import os
 import stat
@@ -205,9 +200,6 @@ def test_container_name_is_one_runtime_argument(tmp_path: Path):
     assert rc == 0, stderr
     assert argv[:4] == ["run", "--rm", "--name", name]
     assert not (REPO_ROOT / "SHOULD_NOT_EXIST").exists()
-
-
-# --- Host-RAM budget -------------------------------------------------------
 
 
 def _cap(argv: list[str]) -> tuple[str | None, str | None]:

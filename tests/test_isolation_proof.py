@@ -471,7 +471,6 @@ def test_clean_workspace_is_proven_with_probes_and_leaves_nothing(cluster: Clust
     assert cluster.objects() == []
     assert record["cleanup"]["remaining"] == {PROD: {"pods": 0, "configmaps": 0},
                                               CI: {"pods": 0, "configmaps": 0}}
-    # Baseline ServiceAccounts were really created (negative control) and removed.
     created = [c for c in cluster.calls() if c[0] == "create"]
     # Four role probes and the control, plus the run's owner ConfigMap per namespace.
     assert sorted(c[c.index("-n") + 1] for c in created) == [
@@ -1630,9 +1629,6 @@ def test_release_policy_that_does_not_select_the_bastion_is_ignored(cluster: Clu
 
 
 def test_bastion_to_vault_negative_probe_blocks_and_catches_unexpected_reach(cluster: Cluster) -> None:
-    """When VAULT_CIDRS is configured, the isolation proof
-    runs a negative probe proving the bastion cannot reach Vault, and flags a
-    violation if the bastion ever reaches Vault."""
     # Absent: no Vault target is probed, and the record says the class was not configured.
     code, record = cluster.run("--probe")
     assert code == 0, record["findings"]
@@ -1641,8 +1637,7 @@ def test_bastion_to_vault_negative_probe_blocks_and_catches_unexpected_reach(clu
 
     cluster.set_param("VAULT_CIDRS", '[{"ipBlock":{"cidr":"10.9.0.4/32"}}]')
     cluster.set_param("VAULT_PORT", "8200")
-    # The negative control (an unselected pod in the production namespace) reaches
-    # Vault, so a blocked probe from every workspace role counts as proven.
+    # The negative control reaches Vault, so a blocked probe from every role counts as proven.
     cluster.scenario["network"]["control"]["vault"] = "connected"
     code, record = cluster.run("--probe")
     assert code == 0, record["findings"]
@@ -1663,8 +1658,6 @@ def test_bastion_to_vault_negative_probe_blocks_and_catches_unexpected_reach(clu
 
 @pytest.mark.parametrize("value", ["", "   ", "[]"])
 def test_a_present_but_blank_or_empty_vault_peer_list_is_refused(cluster: Cluster, value: str) -> None:
-    """A VAULT_CIDRS line that is present but blank is a mistake, never "no Vault":
-    the proof refuses it instead of skipping the vault class."""
     cluster.set_param("VAULT_CIDRS", value)
     code, record = cluster.run("--probe")
     assert code == 2
@@ -1673,8 +1666,7 @@ def test_a_present_but_blank_or_empty_vault_peer_list_is_refused(cluster: Cluste
 
 
 def test_an_optional_class_a_role_names_is_required(cluster: Cluster, tmp_path: Path) -> None:
-    """Where a role's allow-list selects the vault class, an absent VAULT_CIDRS is
-    refused, not skipped."""
+    # Where a role's allow-list selects vault, an absent VAULT_CIDRS is refused, not skipped.
     contract = json.loads(CONTRACT.read_text())
     contract["roles"]["dev"]["egress"] = [*contract["roles"]["dev"]["egress"], "vault"]
     path = tmp_path / "contract-vault.json"

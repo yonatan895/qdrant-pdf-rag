@@ -1,8 +1,7 @@
 """Render + fail-closed tests for scripts/run_local_gateway.sh (local-dev only).
 
-Hermetic: rendering uses GATEWAY_DRYRUN=1 and dummy sk-test-* keys. Transport
-cases use executable Docker/curl fakes and tiny loopback HTTP servers; no daemon,
-external network, GPU, real gateway or model service is contacted.
+Hermetic: GATEWAY_DRYRUN=1, dummy sk-test-* keys, Docker/curl fakes and loopback
+HTTP servers; no daemon, external network, GPU, gateway or model service.
 """
 
 from __future__ import annotations
@@ -34,8 +33,7 @@ DUMMY_KEYS = {
 
 def _render(extra_env: dict[str, str] | None = None, *, keys: bool = True,
             drop=None) -> subprocess.CompletedProcess:
-    """Render the real script with dummy keys; `keys=False` and `drop` model a
-    caller whose environment has none of the gateway variables set."""
+    # keys=False / drop model a caller whose environment lacks the gateway variables.
     env = {key: value for key, value in os.environ.items() if not (drop and drop(key))}
     env["GATEWAY_DRYRUN"] = "1"
     if keys:
@@ -73,7 +71,7 @@ def test_render_routes_legs_and_carries_master_key_and_overrides():
 
 @pytest.fixture(autouse=True)
 def _o2_credentials(tmp_path_factory, monkeypatch):
-    """The stack reads the 0600 OpenObserve env file; tests never touch the real one."""
+    # The stack reads the 0600 OpenObserve env file; tests never touch the real one.
     path = tmp_path_factory.mktemp("o2") / "o2.env"
     path.write_text("ZO_ROOT_USER_EMAIL=r@x.invalid\nZO_ROOT_USER_PASSWORD=fixture\nO2_BASIC_AUTH=Zm9v\n")
     path.chmod(0o600)
@@ -82,10 +80,8 @@ def _o2_credentials(tmp_path_factory, monkeypatch):
 
 @pytest.mark.parametrize('endpoint', ['', 'http://host.docker.internal:4318'])
 def test_render_callbacks_and_content_logging(endpoint):
-    """The strict finish guard is always installed; the bare "otel"
-    callback (content, key hashes, hidden params) never is; the allowlisting
-    exporter only when an endpoint is set; content and key metadata logging
-    are off either way."""
+    # The finish guard is always installed and the bare "otel" callback never is; the
+    # allowlisting exporter only with an endpoint; content/key logging off either way.
     cfg = yaml.safe_load(_read_cfg(_render({'GATEWAY_OTEL_ENDPOINT': endpoint} if endpoint else None)))
     settings = cfg['litellm_settings']
     assert settings['custom_provider_map'] == [
@@ -176,12 +172,8 @@ def test_explicit_embedding_revision_survives_sourced_handoff(tmp_path, revision
     " rev:tag | 'quoted' \"$HOME\" $(touch \"$REVISION_CANARY\")\nnext \tend\n",
 ])
 def test_gateway_revision_reaches_stack_ingest_and_serving(tmp_path, revision):
-    """Real gateway producer and stack consumer; fake only external processes.
-
-    Stop after the serving process records its environment, before any app runs.
-    A pre-exported EMBED_MODEL_REVISION must not override the explicit gateway
-    revision and a correct generated string alone does not prove child export.
-    """
+    # Stops once the serving process records its environment. A pre-exported
+    # EMBED_MODEL_REVISION must not override the explicit gateway revision.
     scripts = tmp_path / "checkout" / "scripts"
     scripts.mkdir(parents=True)
     for name in ("run_local_gateway.sh", "run_local_stack.sh", "local_lane_budget.sh"):
@@ -265,8 +257,7 @@ def _gateway_args(proc: subprocess.CompletedProcess) -> list[str]:
     [(None, False), ("0", False), ("1", True)],
 )
 def test_detailed_debug_only_when_explicitly_enabled(value, debug_on):
-    """--detailed_debug logs full request bodies (manual text), so it is on
-    only for 1/true: never for the default "0" or any other non-empty value."""
+    # --detailed_debug logs full request bodies (manual text): on only for 1/true.
     proc = (_render(drop=lambda name: name == "GATEWAY_DEBUG") if value is None
             else _render({"GATEWAY_DEBUG": value}))
     args = _gateway_args(proc)[0]
@@ -276,7 +267,6 @@ def test_detailed_debug_only_when_explicitly_enabled(value, debug_on):
 
 @pytest.mark.parametrize("value", ["yes", "2"])
 def test_invalid_debug_value_fails_before_any_container(tmp_path, value):
-    """A typo must not silently pick a mode: it fails before docker is called."""
     stub_bin = tmp_path / "bin"
     stub_bin.mkdir()
     marker = tmp_path / "docker-called"
@@ -292,8 +282,7 @@ def test_invalid_debug_value_fails_before_any_container(tmp_path, value):
 
 
 def test_gateway_log_defaults_off_tmpfs_and_honors_override(tmp_path):
-    """The container log stays off /tmp (tmpfs: RAM on the reference host):
-    the default is the XDG state dir, GATEWAY_LOG overrides."""
+    # tmpfs /tmp is RAM on the reference host; the default is the XDG state dir.
     state = tmp_path / "state"
     default_log = _gateway_args(_render({"XDG_STATE_HOME": str(state)}))[1]
     assert default_log == f"log {state}/mainframe-rag/local-litellm-gateway.log"
@@ -302,8 +291,7 @@ def test_gateway_log_defaults_off_tmpfs_and_honors_override(tmp_path):
 
 
 def _load_trace_privacy(monkeypatch):
-    """Import gateway/trace_privacy.py with only the LiteLLM logger stubbed
-    (the pinned image provides it); the OpenTelemetry SDK is the real one."""
+    # Only the LiteLLM logger is stubbed (the pinned image provides it); the OTel SDK is real.
     import importlib.util
     import sys
     import types
@@ -327,9 +315,8 @@ def _load_trace_privacy(monkeypatch):
 
 
 def test_trace_export_keeps_only_allowlisted_attributes(monkeypatch):
-    """Content, key-derived metadata, hidden params, key records,
-    exception text, events and status descriptions never reach the exporter;
-    model, operation, usage and status do. Unknown future attributes drop."""
+    # Content, key metadata, exception text, events and status descriptions never reach
+    # the exporter; model, operation, usage and status do; unknown attributes drop.
     from opentelemetry.sdk.trace import Event, ReadableSpan
     from opentelemetry.sdk.trace.export import SpanExportResult
     from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
@@ -620,8 +607,7 @@ def _transport_calls(lab):
 
 
 def _collision_line(subnet: str, backend_ip: str) -> str:
-    # The exact failure line the script prints when a gateway network subnet
-    # contains a backend address.
+    # The script's exact failure line when a gateway subnet contains a backend address.
     return f"gateway network subnet {subnet} contains backend address {backend_ip}; refusing"
 
 
@@ -967,8 +953,7 @@ def test_probe_refuses_adopted_transport_network_subnet_collision_without_removi
 
 
 def _requested_subnets(lab) -> list[str | None]:
-    # Every network create in call order: its --subnet, or None for the
-    # runtime's own address pool.
+    # Each network create in call order: its --subnet, or None for the runtime's pool.
     return [argv[3] if "--subnet" in argv else None
             for argv in _transport_calls(lab) if argv[:2] == ["network", "create"]]
 
@@ -1078,7 +1063,6 @@ def test_probe_refuses_when_only_the_rerank_backend_address_collides(gateway_tra
 
 def test_serve_refuses_created_network_collision_and_starts_no_container(gateway_transport):
     root, _, urls, _ = gateway_transport
-    # The runtime accepts no requested subnet and its own pool holds the backend.
     serve = _transport_operation(gateway_transport, "serve", FAKE_GATEWAY_SUBNET="127.0.0.0/24",
                                  FAKE_GATEWAY_REFUSE_SUBNETS="all")
     assert serve.returncode != 0, serve.stdout
@@ -1274,8 +1258,7 @@ def test_reasoning_leg_is_on_by_default_and_explicit_on_is_identical(value):
 
 
 def test_tokenize_off_leaves_out_only_the_tokenize_passthrough():
-    """The platform-gateway shape (no /tokenize) for the
-    estimator-only lane; everything else renders as with the default."""
+    # The platform-gateway shape for the estimator-only lane.
     baseline = yaml.safe_load(_read_cfg(_render()))
     assert yaml.safe_load(_read_cfg(_render({"GATEWAY_TOKENIZE": "on"}))) == baseline
     without = yaml.safe_load(_read_cfg(_render({"GATEWAY_TOKENIZE": "off"})))
@@ -1378,9 +1361,8 @@ def test_site_shape_drops_exactly_the_tokenize_route_and_the_argument_allow_list
 
 
 def test_tokenize_switch_composes_with_the_site_shape():
-    """GATEWAY_TOKENIZE only removes the /tokenize route. On the
-    site shape (route already absent) either value renders the site config;
-    on the local shape `off` keeps the argument allow-list."""
+    # Site shape (route already absent): either value renders the site config;
+    # local shape `off` keeps the argument allow-list.
     site = yaml.safe_load(_read_cfg(_render({"GATEWAY_SHAPE": "site"})))
     for value in ("on", "off"):
         assert yaml.safe_load(_read_cfg(_render({"GATEWAY_SHAPE": "site", "GATEWAY_TOKENIZE": value}))) == site

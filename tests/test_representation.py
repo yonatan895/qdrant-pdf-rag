@@ -1,11 +1,4 @@
-"""Representation manifest, record-only.
-
-The manifest defines the stored-representation contract and commits it per
-run; enforcement is pinned in tests/test_representation_gate.py. Pins are
-literal (never digest == digest self-comparisons across the same call path —
-the one worker-vs-parent agreement test compares two independent
-constructions, which is the invariant enforcement relies on).
-"""
+"""Representation manifest, record-only; enforcement: tests/test_representation_gate.py."""
 
 from __future__ import annotations
 
@@ -28,8 +21,7 @@ from mainframe_rag.ingest.representation import (
 from mainframe_rag.ingest.rules_version import extraction_rules_version
 from tests.helpers_builder import staging_builder  # noqa: F401 — fixture
 
-# Real runs publish; these tests cover the builder against a fixed
-# collection through tests/helpers_builder.py.
+# These tests cover the builder against a fixed collection (tests/helpers_builder.py).
 pytestmark = pytest.mark.usefixtures("staging_builder")
 
 
@@ -76,8 +68,7 @@ def test_build_manifest_literal():
 
 
 def test_manifest_digest_and_point_id_literals_are_stable():
-    """Persisted contract identity: a drift here would make every stored
-    generation read as drifted or lose its manifest point."""
+    # Persisted identity: drift would make every stored generation read as drifted.
     assert manifest_digest(_settings(), RULES) == "efb582c923ae147d"
     assert manifest_digest(_settings(), RULES) == manifest_digest(_settings(), RULES)
     assert manifest_point_id("mainframe_manuals__completions") == "f6276259-bb0c-5705-9d2a-82cf55a3c168"
@@ -85,9 +76,7 @@ def test_manifest_digest_and_point_id_literals_are_stable():
 
 
 def test_manifest_digest_sensitivity_matrix():
-    """Every contracted field moves the digest — including the record-only
-    query prefix (recorded for audit/evaluation, never a re-embed trigger;
-    the re-embed-vs-record-only split is enforced by the representation gate)."""
+    # The record-only query prefix moves the digest too; the gate decides re-embed.
     base = manifest_digest(_settings(), RULES)
     variants: list[tuple[dict, str]] = [
         ({}, "otherrules1234567"),
@@ -105,18 +94,14 @@ def test_manifest_digest_sensitivity_matrix():
 
 
 def test_manifest_digest_dim_fallback_never_raises():
-    """vLLM mode without DENSE_DIM still digests (dim None) — dry runs in
-    unconfigured environments must not crash on provenance."""
     s = Settings(_env_file=None, embed_mode="vllm", dense_dim=None)
     assert build_manifest(s, RULES).dense_dim is None
     assert len(manifest_digest(s, RULES)) == 16
 
 
 def test_blank_context_llm_model_is_absent():
-    """The prod ingest Job renders
-    CONTEXT_LLM_MODEL as an empty string while the agent leaves it unset.
-    Both mean "no contextual LLM", so the contract must be identical —
-    otherwise every published generation reads reembed_required forever."""
+    # The prod ingest Job renders "" and the agent leaves it unset; both mean no LLM,
+    # else every published generation reads reembed_required forever.
     from mainframe_rag.ingest.representation import RepresentationManifest
 
     rendered = _settings(context_llm_model="")
@@ -132,8 +117,6 @@ def test_blank_context_llm_model_is_absent():
 
 
 class _ManifestFake:
-    """Minimal completions-collection double: upsert capture + get-by-id."""
-
     def __init__(self):
         self.points: dict[str, dict[str, object]] = {}
 
@@ -205,8 +188,7 @@ def test_manifest_write_read_roundtrip_and_unreadable_states():
     assert write_manifest(fake, name, settings, RULES) == digest
     assert len(fake.points[name]) == 1
 
-    # Absent, wrong record type, non-dict/unparsable manifest all read as
-    # legacy (None), never raise.
+    # Absent, wrong type, non-dict or unparsable manifests read as legacy (None).
     assert read_manifest(fake, "missing__completions") is None
     name = "coll__completions"
     fake.points[name] = {manifest_point_id(name): {"record_type": "nope"}}
@@ -249,8 +231,7 @@ def test_completion_record_carries_manifest_digest():
 
 
 def test_weights_revision_matches_pin_file():
-    """The bm25_weights_revision default mirrors the `revision` line in
-    bm25-weights.sha256 — bump together in a dedicated PR, never drive-by."""
+    # Mirrors the `revision` line in bm25-weights.sha256; bump together, never drive-by.
     revision = None
     for line in (REPO_ROOT / "bm25-weights.sha256").read_text().splitlines():
         if line.startswith("# revision "):
@@ -282,8 +263,6 @@ def _stderr_actions(capsys) -> list[dict]:
 
 
 def test_run_writes_manifest_and_logs(tmp_path, synthetic_pdf, capsys, monkeypatch):
-    """The claimed path: a real run commits the manifest point into the
-    completions collection and logs the contract line — enforcement off."""
     from mainframe_rag.ingest import run_ingest
 
     monkeypatch.setenv("EMBED_MODE", "hash")
@@ -318,9 +297,7 @@ def test_run_writes_manifest_and_logs(tmp_path, synthetic_pdf, capsys, monkeypat
 
 
 def test_dry_run_record_stamps_parent_manifest_view(tmp_path, synthetic_pdf):
-    """Worker-stamped inventory digest equals the parent's manifest view —
-    the agreement representation enforcement relies on (two independent
-    constructions, not one value compared to itself)."""
+    # Two independent constructions, not one value compared to itself.
     from mainframe_rag.ingest import run_ingest
 
     progress = tmp_path / "inventory.jsonl"
@@ -333,11 +310,8 @@ def test_dry_run_record_stamps_parent_manifest_view(tmp_path, synthetic_pdf):
     )
 
 
-# ---------------------------------------------------- generation fingerprint ---
 def test_fingerprint_identity_policy():
-    """The operator revision rides the fingerprint (or an A marker would
-    certify re-embedded-as-B vectors), as do the dimension and extraction
-    rules; the dense query prefix is record-only."""
+    # The operator revision rides the fingerprint, else an A marker certifies B vectors.
     from mainframe_rag.ingest.completion import doc_generation_id, representation_fingerprint
 
     base = representation_fingerprint(_settings(), RULES)
