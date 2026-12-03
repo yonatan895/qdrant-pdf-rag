@@ -139,6 +139,12 @@ new digests on 2026-11-14 ([#1228 comment](https://github.com/yonatan895/qdrant-
 kit scope digest to `0c4f16f9a6dfee431160ab100547d2d3729a48c5dd1495068357a6f1106a2fb0`;
 the maintainer approved it the same day
 ([#1250 comment](https://github.com/yonatan895/qdrant-pdf-rag/pull/1250#issuecomment-6898865253)).
+The 2026-12-03 re-resolve on the same base (the UBI repositories stopped serving 4 more
+of the pinned builds) moved `git-core`, `openssh`, `openssh-clients` and `skopeo` (epoch
+2 to 3) with unchanged `License` tags, read again from a local build of the recipe. The
+kit scope digest is now `e8722335ceac9bc838eb7c4ef8c2a9e0060d1618ae117fcde0492a2b8f30c806`,
+so `devkit.approval` is stale until the maintainer records a decision for it; the
+release scope digest did not move.
 
 The gate: `pack.sh` runs `license_inventory.py check --kit` before it pulls anything.
 `--kit` is the kit's `check --release`. It fails with fixed `FAIL` lines when:
