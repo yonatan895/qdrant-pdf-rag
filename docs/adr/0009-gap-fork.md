@@ -491,8 +491,9 @@ After `IMPORT READY`:
 
 Gap-developed code reaches production only as a signed gap release
 (follow-up F6; its design and decisions were approved on 2026-11-21). In
-this section, and as "§5 D<n>" elsewhere, D1 to D8 and D10 name those
-decisions, each stated where it is cited. AGENTS.md "No builds in the gap without an approved issue"
+this section, and as "§5 D<n>" elsewhere, D1 to D12 name those
+decisions, each stated where it is cited, and D9, D11 and D12 at the end of
+this section. AGENTS.md "No builds in the gap without an approved issue"
 stays, and it is the gate. The procedure, commands and refusals are in the
 [gap release runbook](../runbooks/gap-release.md).
 
@@ -581,6 +582,14 @@ gap patches stay ledgered. While the installed release is a gap release, an
 upstream release is promoted only if each ledgered patch is contained in it
 or released as dropped by `GL#` in the record (D8; a record row until the
 mechanical check lands, which it must before the first such import).
+
+D9: a mechanical rehearsal-before-promotion check is deferred; the release
+record shows the rehearsal, and a signed promotion attestation may follow.
+D11: this section's wording follows the decided path: no pipeline job builds
+or signs, and signing happens outside the bastion. D12: increment 1 (trust
+path, allow-list, classify, pack and verify, signing and rehearsal support)
+and increment 2 (layer replacement) ship as separate reviews in one upstream
+release.
 
 ## 6. Governance in the gap
 

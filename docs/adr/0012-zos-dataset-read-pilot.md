@@ -122,8 +122,8 @@
      *(Built in the build's Pipe slice; the [Pipe contract](../agent.md#openwebui-docs-pipe)
      owns the construction.)* Four choices of that slice are pending the maintainer's decision, not
      decided here: (a) a separate Pipe switch, `RAG_ZOS_AUDIT_TAG`, rather
-     than a tag derived from reads being on (the chart is to couple the two
-     and refuse a mismatch; since (e) the agent reads only for a request
+     than a tag derived from reads being on (the chart sets the switch
+     exactly when reads are on; since (e) the agent reads only for a request
      that carries a tag, so no read is logged without one); (b) fail closed
      (no agent call) with the switch on and no usable key; (c) fail closed
      with no user id; (d) the header name `X-Zos-Audit-Tag` and its
