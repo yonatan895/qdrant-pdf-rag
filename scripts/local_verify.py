@@ -251,7 +251,8 @@ CI_LINT_SCRIPTS = ('scripts/eval_retrieval.py', 'scripts/review_tooling.py', 'sc
                    'scripts/acceptance_evidence.py', 'scripts/devkit_key.py', 'scripts/devkit/isolation_proof.py',
                    'scripts/devkit/issue_snapshot.py', 'scripts/extension_surface.py', 'scripts/gitlab_lanes.py',
                    'scripts/release_archive.py', 'scripts/gap/ci_status.py', 'scripts/gap/release.py',
-                   'scripts/gap/allowlist.py', 'scripts/gap/sign_vault.py')
+                   'scripts/gap/allowlist.py', 'scripts/gap/sign_vault.py',
+                   'scripts/gap/image_layers.py')
 
 
 def t0_targets(root: Path, changed: list[str]) -> dict[str, list[str]]:

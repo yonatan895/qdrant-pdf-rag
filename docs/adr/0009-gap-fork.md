@@ -85,11 +85,11 @@ exists here. "Site record" items cannot be verified from this tree.
 | F8 | Owner-document updates. **Partly:** `docs/deploy.md`, `docs/task-runner.md`, `docs/live-stack.md`, `docs/licensing.md` and `docs/install_and_ops.md` carry gap content; the remaining Consequences entries are not confirmed updated here. | Those files contain the gap sections. |
 | F9 | Namespace isolation: the manifests in `deploy/workspace/` and `scripts/devkit/isolation_proof.py` exist. **Partly:** the live proof at a site is not recorded here. | The directory and script exist. |
 | F11 | GitLab CI iteration: `.gitlab-ci.yml` shards the unit job (`parallel: 4`), marks every job `interruptible` with automatic cancellation of redundant pipelines, sets the `gate` and `wip` runner tags, and selects lanes on branch pipelines through `scripts/gitlab_lanes.py`; `tests/test_ci_gitlab_parity.py` pins the pipeline shape. **Enforced by test.** Running it on a real site runner is not recorded here. | `grep -n 'F11\|interruptible\|parallel:' .gitlab-ci.yml` finds the markers; the pipeline-shape cases in `tests/test_ci_gitlab_parity.py` and `scripts/gitlab_lanes.py` cover them. |
-| F6 | Gap release pipeline (§5). **Partly, in code:** increment 1, `scripts/gap/release.sh` (classify, pack, assemble, verify) for releases that replace no image layer, `scripts/gap/sign_vault.py`, the `gap_*` MANIFEST checks in `bootstrap.sh` and the shared chain check, the [runbook](../runbooks/gap-release.md) and the [record template](../gap-release-record.md). Also the `sign` workspace role, the rehearsal egress policy, `release.sh rehearse-check` (on the rehearsal workspace's resolved deploy target) and `render-role`, and the bastion-to-Vault isolation probe. Not started: layer replacement, the generated gate table and the D8 guard; no site has run it. | The scripts and `tests/test_gap_release.py`, `tests/test_gap_allowlist.py`, `tests/test_gap_sign_vault.py` exist. |
+| F6 | Gap release pipeline (§5). **Partly, in code:** increment 1, `scripts/gap/release.sh` (classify, pack, assemble, verify), `scripts/gap/sign_vault.py`, the `gap_*` MANIFEST checks in `bootstrap.sh` and the shared chain check, the [runbook](../runbooks/gap-release.md) and the [record template](../gap-release-record.md). Also the `sign` workspace role, the rehearsal egress policy, `release.sh rehearse-check` (on the rehearsal workspace's resolved deploy target) and `render-role`, and the bastion-to-Vault isolation probe. Increment 2, `scripts/gap/image_layers.py`: uncompressed replacement of the `src/` and `scripts/` image layers; its registry round trip ran in review with `load.sh`'s skopeo commands; the factory differential and the Kind lane with a visible `src/` change are deferred until the first gap release that replaces a layer and are required before that release is promoted ([decision](https://github.com/yonatan895/qdrant-pdf-rag/issues/1207#issuecomment-7361072467)). Not started: the generated gate table and the D8 guard; no site has run it. | The scripts and `tests/test_gap_release.py`, `tests/test_gap_allowlist.py`, `tests/test_gap_image_layers.py`, `tests/test_gap_sign_vault.py` exist. |
 
-Until increment 2 exists, a gap release cannot carry a `src/` or image-bound
-`scripts/` change; such a change reaches production only through an
-upstream release. The maintainer raised F6 in priority on 2026-11-13.
+A gap release can carry a `src/` or image-bound `scripts/` change through
+layer replacement (increment 2). The maintainer raised F6 in priority on
+2026-11-13.
 
 ## 1. One-way flow and release trust
 
@@ -499,25 +499,29 @@ stays, and it is the gate. The procedure, commands and refusals are in the
    reads the printed commit and release identity and signs (D4).
 2. **No build step (D1, D2).** A gap release reuses every image layer of its
    base upstream release byte for byte; only the two layers that hold
-   `src/` and `scripts/` may be replaced, written from the tagged commit's
-   git objects (layer replacement is increment 2; increment 1 replaces none).
+   `src/` and `scripts/` may be replaced, written uncompressed from the
+   tagged commit's git objects by `scripts/gap/image_layers.py`, and only
+   after it rebuilds the base release's two layers from the base commit at
+   `diff_id` level. When the tagged trees equal the base's, the base
+   archives are reused byte for byte and that self-check does not run
+   ([maintainer decision, 2026-12-03](https://github.com/yonatan895/qdrant-pdf-rag/issues/1207#issuecomment-7361072467)).
    Nothing is executed, downloaded or pushed. The cumulative delta from the
    base release must stay inside the allow-list of
    `scripts/gap/allowlist.py`; a lock, pin, Containerfile, licence input or
    any path not shown safe is refused and goes upstream. The same holds
    for a nested `charts/mainframe-rag/charts/` subtree and any
-   `Chart.lock`. Increment 2 prerequisite: the ten licence-tracked paths
-   under `src/mainframe_rag/webui/static/vendor/` are refused, or checked
-   by the licence check on the tagged tree, before layer replacement is
-   enabled (increment 1 refuses all of `src/`).
+   `Chart.lock`, and for the licence-tracked vendored assets under
+   `src/mainframe_rag/webui/static/vendor/` (their licence record and
+   notices are copied from the base).
 3. **Pack and sign.** `scripts/gap/release.sh pack` runs in the bastion from
    the installed signed release, in a session without cluster or registry
    credentials. The bundle has the upstream layout, so the same bootstrap,
    load and deploy path runs it:
    - members copied from the verified base bundle (third-party images, Task,
      reference docs (D7), notices), `repo.bundle` holding exactly the
-     tagged history (D10), `bootstrap.sh` from the commit, and the base app
-     archives under the new sha's names;
+     tagged history (D10), `bootstrap.sh` from the commit, and the app
+     archives: the base's under the new sha's names, or with the replaced
+     layers;
    - `MANIFEST.txt` with `origin: gap` and `gap_base`, `gap_issue`,
      `gap_tag`, `gap_tree`; `PACKING_RECORD.txt` and `sbom.json` dated by the
      commit;
