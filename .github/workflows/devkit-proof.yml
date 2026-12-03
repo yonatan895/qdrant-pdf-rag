@@ -1,4 +1,4 @@
-# Dev kit transport proofs (#1118, ADR-0009 §8, D-6). Not an acceptance producer
+# Dev kit transport proofs (ADR-0009 §8). Not an acceptance producer
 # (scripts/acceptance.py PRODUCERS) and never touches the real devkit package.
 #
 #   linux     packs a small synthetic kit with the real scripts/devkit/pack.sh (the
