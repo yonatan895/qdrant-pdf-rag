@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 
 from tests.specs import dispose_launcher
-from tests.specs.checker import CRASH, ENV, Report, check
+from tests.specs.checker import CRASH, ENV, STEP, Report, check
 from tests.specs.dispose_launcher import (
     BODY,
     BROKEN,
@@ -34,16 +34,17 @@ from tests.specs.dispose_launcher import (
 # is a change of the model: say why in the PR (a collapse hides behaviour).
 EXPECTED = {
     "core": (2132, 33),
-    "publish": (11734, 41),
+    "publish": (17170, 40),
     "hand-scale": (4786, 36),
     "template-edit": (6677, 42),
-    "restore-race": (8634, 39),
+    "restore-race": (14381, 42),
     "deploy-during-job": (7458, 36),
     "two-launchers": (4260, 40),
 }
 # The expected violations on main and the last step of their shortest trace.
 EXPECTED_TRACES: dict[tuple[str, str], tuple[int, str]] = {
     ("restore-race", "SiteCountKept"): (9, "L: agent restored to 2; record removed; exit"),
+    ("restore-race", "NoUnawareReaderWhileJobRuns"): (14, "kube: agent rolls out on O"),
     ("deploy-during-job", "ReadersStoppedWhileJobMayDelete"): (9, "E: deploy.sh of another release"),
     ("deploy-during-job", "NoUnawareReaderWhileJobRuns"): (10, "kube: agent rolls out on O"),
     ("two-launchers", "ReadersStoppedWhileJobMayDelete"): (15, "L1: agent restored to 2; record removed; exit"),
@@ -104,22 +105,26 @@ def _reachable(name: str) -> list[dispose_launcher.State]:
     return seen
 
 
+BOUNDS = {"drain": "fault: L agent pods still present after the bound", "watch": "fault: L Job wait times out"}
+
+
 def test_every_launcher_step_can_be_killed_and_every_wait_is_bounded() -> None:
     cfg = CONFIGS["core"]
-    killed, waits = set(), {}
+    killed, pcs, waited = set(), set(), set()
     for state in _reachable("core"):
         run = state.runs[0]
         if run is None:
             continue
+        pcs.add(run.pc)
         steps = list(dispose_launcher.successors(cfg, state))
         killed |= {st.label.removeprefix("L: killed at ") for st in steps if st.kind == CRASH and
                    st.label.startswith("L: killed at ")}
-        # Every state of a run has a successor of its own: an ordinary step,
-        # or the bound of the wait it is in (an ENV timeout or fault).
-        own = [st for st in steps if st.label.startswith(("L: ", "fault: L ")) and st.kind != CRASH]
-        waits.setdefault(run.pc, []).append(bool(own))
-    assert killed == set(BODY) | set(FINISH)
-    assert waits.keys() == set(BODY) | set(FINISH) and all(all(v) for v in waits.values()), waits
+        if not any(st.kind == STEP and st.label.startswith("L: ") for st in steps):
+            # Only the drain and the Job wait block on others; each ends by its bound.
+            assert run.pc in BOUNDS and BOUNDS[run.pc] in {st.label for st in steps}, (run.pc, state)
+            waited.add(run.pc)
+    assert killed == pcs == set(BODY) | set(FINISH)
+    assert waited == set(BOUNDS)
 
 
 def test_signals_take_the_restore_path_and_are_ignored_inside_it() -> None:

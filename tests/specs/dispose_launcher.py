@@ -63,8 +63,9 @@ The contract's invariants and the properties that state them
   `OutageOnlyWhileDocumented` (state), `DisposalFinishes` (rerun converges);
 - nothing deleted without the proof and the digest: `ReadersStoppedWhileJobMayDelete`,
   `NoUnawareReaderWhileJobRuns`, `DeletesOnlyUnderAMatchingDigest`;
-- the outage is bounded to the documented window: `OutageOnlyWhileDocumented` (every
-  launcher wait has a bound: an ENV timeout successor; deadlock is checked);
+- the outage is bounded to the documented window: `OutageOnlyWhileDocumented`; the
+  drain and the Job wait end by their bound (a refusal when the agent was
+  scaled back, else a timeout fault), and deadlock is checked;
 - a resume never repeats a destructive step: `ResumeKeepsTheHeldRecord`; the Job's
   own steps resume from the tombstone (owned by tests/specs/publication.py);
 - a refusal leaves the system as it was: `JobsDeletedOnlyByTheirRunOrFinished`, with
@@ -82,6 +83,7 @@ Abstractions (what the model cannot express)
 - the module's storage steps, its keep-N and seal checks and the tombstone's
   contents are abstracted to the stage `d`; a new target snapshot changes the
   digest only up to S2 (later, S4's convergence refusal is not modelled);
+- the dry run is itself a `generations` Job, here one operator step;
 - the watcher child, its observers and messages are one wait; a second Ctrl-C,
   the deadline of the Job (86400 s) and the dry-run warning are not modelled;
 - a hand scale to 0 beside a stale record is not modelled (its count comes back
@@ -175,6 +177,7 @@ class Config:
     snapshots: bool = False  # an operator snapshot of the target changes the digest
     hand_scale: str = ""  # "": none; "idle": only while no launcher runs and no Job is unfinished; "outside-job"
     template_edit: bool = False  # a hand edit of the agent template to another release while held
+    restore_window_edits: bool = False  # the edit may also fall between the restore's read and its patch
     foreign_deploy: bool = False  # a deploy of another release at any time
     env_budget: int = 1
     broken: frozenset[str] = frozenset()
@@ -476,7 +479,7 @@ def environment(cfg: Config, s: State) -> Iterator[Step[State]]:
             yield Step("E: the agent is scaled to 1 by hand",
                        _write_agent(s, a._replace(replicas=1), None)._replace(want=1, env=s.env + 1), ENV)
     restoring = any(r is not None and r.pc in ("f_read", "f_patch") for r in s.runs)
-    if cfg.template_edit and budget and _held(a) and a.image == A and not restoring:
+    if cfg.template_edit and budget and _held(a) and a.image == A and (cfg.restore_window_edits or not restoring):
         yield Step("E: the agent template is edited to another release",
                    _write_agent(s, a._replace(image=O))._replace(env=s.env + 1), ENV)
     if cfg.foreign_deploy and budget and a.image == A:
@@ -615,7 +618,7 @@ CONFIGS = {
     "core": Config("core", witnesses=_CORE_WITNESSES),
     # A concurrent ingest and new snapshots of the target change the digest
     # or take the lock; the next ordinary ingest after the disposal.
-    "publish": Config("publish", crashes=False, signals=False, publisher=True, snapshots=True,
+    "publish": Config("publish", publisher=True, snapshots=True,
                       witnesses=("plan-changed", "lock-refused", "published-after", "retired-and-restored")),
     # The agent scaled by hand between runs (also after a kill): a record
     # beside a live count is stale.
@@ -629,10 +632,14 @@ CONFIGS = {
     # of the flag configurations. A hand scale at any time no Job is
     # unfinished: the restore patch is not conditional on the version its
     # read saw.
-    "restore-race": Config("restore-race", signals=False, hand_scale="outside-job",
+    "restore-race": Config("restore-race", signals=False, hand_scale="outside-job", template_edit=True,
+                           restore_window_edits=True,
                            expected=(("SiteCountKept", ("the restore patch is not conditional on the "
                                                         "resourceVersion of its read: a scale between them "
-                                                        "is overwritten")),),
+                                                        "is overwritten")),
+                                     ("NoUnawareReaderWhileJobRuns", ("the same patch restores a template "
+                                                                      "edited after the image check, beside "
+                                                                      "a Job whose delete was accepted"))),
                            witnesses=("stale-record", "retired-and-restored")),
     # deploy.sh of another release at any time, also during the Job.
     "deploy-during-job": Config("deploy-during-job", signals=False, foreign_deploy=True,
