@@ -22,8 +22,8 @@ requestQueueWaitSeconds: 30  # 0..300
 requestMaxBodyBytes: 25165824      # 1048576..268435456 (24 MiB)
 requestBodyBudgetBytes: 134217728  # 1048576..4294967296 (128 MiB)
 
-# Image tags are the full git SHA (empty/HEAD refused); the generator sets the
-# full repository path, e.g. registry.example.internal/mainframe-rag/qdrant-pdf-rag-agent.
+# The agent and ingest tags are the full git SHA the generator sets from IMAGE_SHA
+# (empty/HEAD refused); the generator sets every full repository path, e.g. registry.example.internal/mainframe-rag/qdrant-pdf-rag-agent.
 # The other images' digests are pinned in images.txt and enforced at pack/load.
 images:
   agent:
