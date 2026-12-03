@@ -11,7 +11,11 @@ model. Specs run in the ordinary unit shards.
 Map: `publication.py` models the publication lifecycle (publish, seal,
 swap, sidecar, data and snapshot disposal, the exact reader) with 22 named
 properties (14 invariants, 5 step invariants, 3 recoverability goals) plus
-deadlock; `tests/test_specs_publication.py` checks it.
+deadlock; `tests/test_specs_publication.py` checks it. `doc_completion.py`
+models one walked document's points, completion marker and ledger record
+across runs, crashes, faults and edits, with the ledger status vocabulary
+its consumers read (5 properties: 2 invariants, 2 step invariants, 1
+recoverability goal); `tests/test_specs_doc_completion.py` checks it.
 
 Trace conformance: `conformance.py` records the real publish and dispose code
 (a test-side recorder around the storage client's writes, the sidecar and the
@@ -29,8 +33,9 @@ Rules:
   what the model cannot express.
 - A Broken flag re-introduces one real defect, escaped to main or found in
   review, cited with its fix (`publication.BROKEN`), and must be caught by
-  exactly the property named for it. Never invent one. A guard mutation that
-  is no past defect is a sensitivity probe in the test file, not a flag.
+  exactly the property named for it, plus any consequence it declares.
+  Never invent one. A guard mutation that is no past defect is a
+  sensitivity probe in the test file, not a flag.
 - A violation the model finds on main is pinned as `Config.expected` with its
   issue, never fixed in the model; fixing the code flips the test.
 - A change to a modelled machine updates its model, Broken flags and tests in
