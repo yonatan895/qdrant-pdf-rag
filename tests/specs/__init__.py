@@ -17,7 +17,7 @@ across runs, crashes, faults and edits, with the ledger status vocabulary
 its consumers read (5 properties: 2 invariants, 2 step invariants, 1
 recoverability goal); `tests/test_specs_doc_completion.py` checks it.
 `serving_gate.py` runs model 1's steps beside agent pods' caches, probes
-and requests (6 properties); `tests/test_specs_serving_gate.py` checks it.
+and requests (7 properties); `tests/test_specs_serving_gate.py` checks it.
 
 Trace conformance: `conformance.py` records the real publish and dispose code
 (a test-side recorder around the storage client's writes, the sidecar and the

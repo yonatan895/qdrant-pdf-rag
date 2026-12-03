@@ -14,6 +14,7 @@ from tests.specs.serving_gate import (
     CONFIGS,
     INVARIANTS,
     RECOVERABLE,
+    TRANSITIONS,
     broken_config,
     spec,
 )
@@ -26,16 +27,17 @@ EXPECTED = {
     "control-faults": (2576, 19),
     "two-pods": (36196, 24),
     "slow-resolution": (1794, 19),
-    "disposal": (272, 17),
-    "online-disposal": (23394, 42),
-    "hand-alias-move": (51398, 36),
-    "hand-alias-move-allowed": (17932, 35),
+    "disposal": (436, 17),
+    "online-disposal": (39010, 43),
+    "hand-alias-move": (74844, 36),
+    "hand-alias-move-allowed": (21634, 36),
 }
 EXPECTED_TRACES = {
     ("control-faults", "FreshValidationNeverRefusesRequests"): 3,
     ("slow-resolution", "ConvergesWithinTTL"): 11,
-    ("online-disposal", "NoLateAnswerFromBadBuild"): 24,
-    ("hand-alias-move-allowed", "NoLateAnswerFromBadBuild"): 12,
+    ("online-disposal", "NoLateAnswerFromBadBuild"): 25,
+    ("hand-alias-move", "TombstonedServingIsSignalled"): 12,
+    ("hand-alias-move-allowed", "TombstonedServingIsSignalled"): 13,
 }
 
 
@@ -67,7 +69,7 @@ def test_broken_flag_is_caught_by_its_named_property(flag: str) -> None:
 
 
 def test_every_property_is_checked_by_some_configuration() -> None:
-    names = set(INVARIANTS) | set(RECOVERABLE)
+    names = set(INVARIANTS) | set(TRANSITIONS) | set(RECOVERABLE)
     checked = {n for cfg in CONFIGS.values() for n in names if n not in cfg.skip}
     assert checked == names
     assert {b.catches for b in BROKEN.values()} <= names
@@ -140,18 +142,47 @@ def test_a_failure_ends_at_its_ttl_or_the_next_successful_validation(monkeypatch
     assert set(report.violations) == {"PodsConverge"}
 
 
-def test_a_gate_that_reads_the_tombstone_closes_the_late_answer(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Sensitivity probe for the pinned violation: the refusal the exact reader already makes.
-    validate = serving_gate._validate
-
-    def reads_tombstone(p: publication.State, i: int | None) -> str:
-        if i is not None and p.builds[i].tomb is not None:
-            return serving_gate.REFUSED
-        return validate(p, i)
-
-    monkeypatch.setattr(serving_gate, "_validate", reads_tombstone)
+def test_a_gate_that_signals_the_tombstone_closes_the_pinned_trace(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The decided behaviour (serve and signal) on the pinned configuration: the trace is reached
+    # on main and gone once validation reports the tombstone while it keeps serving.
+    assert "TombstonedServingIsSignalled" in _fixed("hand-alias-move-allowed").violations
+    monkeypatch.setattr(serving_gate, "_signals",
+                        lambda p, i: i is not None and p.builds[i].tomb is not None)
     report = check(spec(CONFIGS["hand-alias-move-allowed"]))
-    assert "NoLateAnswerFromBadBuild" not in report.violations
+    assert not report.violations, report.summary()
+
+
+# Sensitivity probes on the gate's two decisions (what a request binds to, what it admits),
+# none a past defect: each must be caught by the property named for it.
+MUTANTS = {
+    "readiness accepts refused": ("control-faults", "_ready", lambda cfg, v: v in (*serving_gate.READY, serving_gate.REFUSED),
+                                  "ReadyOnlyIfServableOrEmpty"),
+    "a resolving request binds the current alias target": (
+        "cutover", "_bind_to",
+        lambda cfg, store, e, cached: e.build if cached else serving_gate._target(store),
+        "BindsOnlyAValidatedBuild"),
+    "a cached bind uses the current alias target": (
+        "cutover", "_bind_to",
+        lambda cfg, store, e, cached: serving_gate._target(store) if cached else e.build,
+        "BindsOnlyAValidatedBuild"),
+    "the request gate admits empty": ("bootstrap", "_admits",
+                                      lambda v, cached: v in (serving_gate.SERVABLE, serving_gate.EMPTY),
+                                      "BindsOnlyAValidatedBuild"),
+    "a cached refusal binds": ("control-faults", "_admits", lambda v, cached: cached or v == serving_gate.SERVABLE,
+                               "BindsOnlyAValidatedBuild"),
+    "a resolved refusal binds": ("control-faults", "_admits",
+                                 lambda v, cached: not cached or v == serving_gate.SERVABLE,
+                                 "BindsOnlyAValidatedBuild"),
+}
+
+
+@pytest.mark.parametrize("mutant", sorted(MUTANTS))
+def test_a_mutated_gate_decision_is_caught(mutant: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    config, name, replacement, catches = MUTANTS[mutant]
+    monkeypatch.setattr(serving_gate, name, replacement)
+    report = check(spec(CONFIGS[config]))
+    known = dict(CONFIGS[config].expected)
+    assert set(report.violations) - set(known) == {catches}, report.summary()
 
 
 @cache

@@ -69,12 +69,18 @@ Not modelled
 - more than one request in flight per pod (one that waits on the lock
   re-reads the cache, the same as arriving after the lock);
 - the cached exception object (its traceback growth is not a state);
-- outside `slow-resolution`, a resolution ends in the window it began.
+- outside `slow-resolution`, a resolution ends in the window it began;
+- `evaluate_healthz` reaches the gate only after Qdrant's `/readyz` answered,
+  and the console health badge is a second caller; the probe here always
+  reaches the gate;
+- `serving_outcome`'s `empty` for a physical whose control holds no manifest
+  and whose data holds no points; `require_attested_revision`'s raise (a
+  configuration error, not a store fault).
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
 from typing import Any, NamedTuple
 
@@ -83,6 +89,7 @@ from tests.specs.checker import ENV, STEP, Spec, Step
 
 SERVABLE, EMPTY, REFUSED = "servable", "empty", "refused"
 READY = (SERVABLE, EMPTY)
+ALIAS = -1  # a request that carries the alias name, not a validated physical (Broken flag only)
 EXPIRED = 2  # window boundaries after its stamp by which an entry is gone
 LATE = 2  # window boundaries after which more than one TTL has passed
 
@@ -96,6 +103,8 @@ class Entry(NamedTuple):
     wrong: int | None = None  # boundaries since it stopped matching a fresh resolution
     by: str = "request"  # request | probe | startup
     fault: bool = False  # the stamping resolution met a storage fault
+    ready: bool | None = None  # what the probe that stamped it reported
+    signal: bool = False  # the build is tombstoned and the entry says so
 
 
 class Failure(NamedTuple):
@@ -112,12 +121,14 @@ class Pod(NamedTuple):
     res: tuple[str, int | None] | None = None  # the lock holder and the physical its alias read named
     req: str = "idle"  # idle | resolving | bound
     bound: int | None = None
+    signal: bool = False  # the bound request carries the tombstone signal
 
 
 class State(NamedTuple):
     store: lifecycle.State
     pods: tuple[Pod, ...]
-    bad: tuple[int | None, ...]  # per build: boundaries since it became retiring, retired or alias-less
+    bad: tuple[int | None, ...]  # per build: boundaries since it lost an immutable build alias
+    tombed: tuple[int | None, ...]  # per build: boundaries since its retirement tombstone was stored
     changed: int  # boundaries since a fresh resolution's answer last changed (slow-resolution only)
     ghosts: frozenset[str]
 
@@ -150,7 +161,7 @@ def _target(p: lifecycle.State) -> int | None:
 
 def _validate(p: lifecycle.State, i: int | None) -> str:
     """The manifest in the physical's own control, the publication record and both
-    immutable build aliases; the retirement tombstone is not read."""
+    immutable build aliases; the retirement tombstone only through `_signals`."""
     if i is None:
         return EMPTY
     b = p.builds[i]
@@ -163,19 +174,32 @@ def fresh_verdict(p: lifecycle.State) -> tuple[int | None, str]:
     return t, _validate(p, t)
 
 
+def _signals(p: lifecycle.State, i: int | None) -> bool:
+    """Whether validation reports the build's retirement tombstone. Main reads no tombstone; the
+    decided behaviour (serve and signal) reads it and keeps the build servable."""
+    return False
+
+
 def _bad(b: lifecycle.Build) -> bool:
-    return b.published and (b.tomb is not None or not (b.dalias and b.calias))
+    """Alias-less: S2 deleted its data build alias (retired builds are alias-less too)."""
+    return b.published and not (b.dalias and b.calias)
 
 
-def _bad_ages(p: lifecycle.State, before: tuple[int | None, ...]) -> tuple[int | None, ...]:
+def _tombed(b: lifecycle.Build) -> bool:
+    return b.published and b.tomb is not None
+
+
+def _ages(p: lifecycle.State, before: tuple[int | None, ...], marked: Callable[[lifecycle.Build], bool],
+          ) -> tuple[int | None, ...]:
     return tuple(
-        ((before[i] if i < len(before) and before[i] is not None else 0) if _bad(b) else None)
+        ((before[i] if i < len(before) and before[i] is not None else 0) if marked(b) else None)
         for i, b in enumerate(p.builds))
 
 
 def initial(cfg: Config) -> State:
     store = lifecycle.initial(cfg.lifecycle)
-    return State(store, tuple(Pod() for _ in range(cfg.pods)), _bad_ages(store, ()), 0, frozenset())
+    return State(store, tuple(Pod() for _ in range(cfg.pods)), _ages(store, (), _bad), _ages(store, (), _tombed),
+                 0, frozenset())
 
 
 # --- the store moves (model 1) --------------------------------------------------
@@ -192,8 +216,8 @@ def _rejudge(pod: Pod, verdict: tuple[int | None, str]) -> Pod:
 def _moved(cfg: Config, s: State, store: lifecycle.State) -> State:
     verdict = fresh_verdict(store)
     changed = s.changed if verdict == fresh_verdict(s.store) or not cfg.slow_resolution else 0
-    return State(store, tuple(_rejudge(pod, verdict) for pod in s.pods), _bad_ages(store, s.bad),
-                 changed, s.ghosts)
+    return State(store, tuple(_rejudge(pod, verdict) for pod in s.pods), _ages(store, s.bad, _bad),
+                 _ages(store, s.tombed, _tombed), changed, s.ghosts)
 
 
 def _agent_down(s: State) -> bool:
@@ -245,6 +269,21 @@ def _alias_read(cfg: Config, s: State, k: int, owner: str) -> Iterator[Step[Stat
                    _put(s, k, pod._replace(phase="up")), ENV)
 
 
+def _admits(verdict: str, cached: bool) -> bool:
+    """`ServingGeneration.servable`: the request gate's accepted list."""
+    return verdict == SERVABLE
+
+
+def _bind_to(cfg: Config, store: lifecycle.State, entry: Entry, cached: bool) -> int | None:
+    """`bound_settings`: the request keeps the physical its entry validated."""
+    return ALIAS if "request_reads_alias" in cfg.broken else entry.build
+
+
+def _ready(cfg: Config, verdict: str) -> bool:
+    """`evaluate_healthz`'s accepted list."""
+    return verdict in READY or "readiness_ignores_outcome" in cfg.broken
+
+
 def _stamp(cfg: Config, s: State, k: int) -> Iterator[Step[State]]:
     pod, me = s.pods[k], f"A{k}"
     assert pod.res is not None
@@ -255,18 +294,17 @@ def _stamp(cfg: Config, s: State, k: int) -> Iterator[Step[State]]:
     now = fresh_verdict(s.store)
     for verdict, fault in outcomes:
         wrong = None if (i, verdict) == now else (0 if fault else s.changed)
-        stamped = _stamped(pod, Entry(i, verdict, 0, wrong, owner, fault))
-        ghost = None
+        ready = _ready(cfg, verdict) if owner == "probe" else None
+        signal = verdict == SERVABLE and _signals(s.store, i)
+        entry = Entry(i, verdict, 0, wrong, owner, fault, ready, signal)
+        stamped = _stamped(pod, entry)
         if owner == "request":
-            stamped = (stamped._replace(req="bound", bound=i) if verdict == SERVABLE
-                       else stamped._replace(req="idle"))
-        elif owner == "probe":
-            ready = verdict in READY or "readiness_ignores_outcome" in cfg.broken
-            ghost = "ready-unservable" if ready and verdict not in READY else None
-        else:
+            stamped = (stamped._replace(req="bound", bound=_bind_to(cfg, s.store, entry, False), signal=signal)
+                       if _admits(verdict, False) else stamped._replace(req="idle"))
+        elif owner == "startup":
             stamped = stamped._replace(phase="up")
         how = "a read fails: unknown" if fault else verdict
-        yield Step(f"{me}: {owner} validates {i}: {how}; stamped", _put(s, k, stamped, ghost),
+        yield Step(f"{me}: {owner} validates {i}: {how}; stamped", _put(s, k, stamped),
                    ENV if fault else STEP)
 
 
@@ -279,8 +317,9 @@ def _request(cfg: Config, s: State, k: int) -> Iterator[Step[State]]:
     pod, me = s.pods[k], f"A{k}"
     e, f = pod.result, pod.failed
     if e is not None:
-        if e.verdict == SERVABLE:
-            yield Step(f"{me}: request bound to cached {e.build}", _put(s, k, pod._replace(req="bound", bound=e.build)))
+        if _admits(e.verdict, True):
+            bound = _bind_to(cfg, s.store, e, True)
+            yield Step(f"{me}: request bound to cached {e.build}", _put(s, k, pod._replace(req="bound", bound=bound, signal=e.signal)))
         else:
             ghost = "refused-by-fresh-fault" if e.fault and e.by != "request" else None
             yield Step(f"{me}: request refused from cached {e.verdict}", _put(s, k, pod, ghost))
@@ -293,16 +332,16 @@ def _request(cfg: Config, s: State, k: int) -> Iterator[Step[State]]:
 
 def _answer(cfg: Config, s: State, k: int) -> Iterator[Step[State]]:
     pod, me = s.pods[k], f"A{k}"
-    i = s.store.serving if "request_reads_alias" in cfg.broken else pod.bound
-    done = pod._replace(req="idle", bound=None)
+    i = s.store.serving if pod.bound == ALIAS else pod.bound
+    done = pod._replace(req="idle", bound=None, signal=False)
     if i is None or not s.store.builds[i].data:
         yield Step(f"{me}: data of {i} gone: error", _put(s, k, done))
         return
     ghost = None
-    if i != pod.bound:
-        ghost = "answered-unvalidated"
-    elif (age := s.bad[i]) is not None and age >= LATE:
+    if (age := s.bad[i]) is not None and age >= LATE:
         ghost = "answered-bad-late"
+    elif (age := s.tombed[i]) is not None and age >= LATE and i == s.store.serving and not pod.signal:
+        ghost = "answered-tombstoned-unsignalled"
     yield Step(f"{me}: request answered from {i}", _put(s, k, done, ghost))
 
 
@@ -342,6 +381,7 @@ def _boundary(cfg: Config, s: State) -> State:
     return s._replace(
         pods=tuple(_aged(pod) for pod in s.pods),
         bad=tuple(None if a is None else min(a + 1, LATE) for a in s.bad),
+        tombed=tuple(None if a is None else min(a + 1, LATE) for a in s.tombed),
         changed=min(s.changed + 1, LATE) if cfg.slow_resolution else 0)
 
 
@@ -361,15 +401,33 @@ def quiescent(s: State) -> bool:
 
 
 INVARIANTS = {
-    # Retiring, retired or without an immutable build alias for more than one TTL.
+    # Without an immutable build alias (data going or gone) for more than one TTL.
     "NoLateAnswerFromBadBuild": lambda s: "answered-bad-late" not in s.ghosts,
-    "AnswerFromValidatedBuild": lambda s: "answered-unvalidated" not in s.ghosts,
+    # Serve and signal: a tombstoned serving build is served only with its signal, beyond one TTL.
+    "TombstonedServingIsSignalled": lambda s: "answered-tombstoned-unsignalled" not in s.ghosts,
     # docs/agent.md: a failed fresh validation never refuses requests by itself.
     "FreshValidationNeverRefusesRequests": lambda s: "refused-by-fresh-fault" not in s.ghosts,
-    # Readiness and the request gate differ only by the stated empty bootstrap.
-    "ReadyOnlyIfServableOrEmpty": lambda s: "ready-unservable" not in s.ghosts,
+    # Readiness and the request gate differ only by the stated empty bootstrap: a probe
+    # reports ready only for an entry requests would be served from, or for empty.
+    "ReadyOnlyIfServableOrEmpty": lambda s: all(
+        p.result is None or p.result.ready is not True or p.result.verdict in ("servable", "empty")
+        for p in s.pods),
     # No usable entry disagrees with a fresh resolution later than one TTL after the store changed.
     "ConvergesWithinTTL": lambda s: all(pod.result is None or pod.result.wrong != LATE for pod in s.pods),
+}
+
+def _binds_validated(s: State, st: Step[State]) -> bool:
+    """A request that becomes bound holds the build its own cache entry validated as servable."""
+    for before, after in zip(s.pods, st.target.pods, strict=True):
+        if after.req == "bound" and before.req != "bound":
+            e = after.result
+            if e is None or e.verdict != "servable" or e.build != after.bound:
+                return False
+    return True
+
+
+TRANSITIONS = {
+    "BindsOnlyAValidatedBuild": _binds_validated,
 }
 
 RECOVERABLE = {
@@ -383,7 +441,7 @@ RECOVERABLE = {
 
 def _bound(s: State) -> Iterator[tuple[Pod, lifecycle.Build]]:
     for pod in s.pods:
-        if pod.req == "bound" and pod.bound is not None:
+        if pod.req == "bound" and pod.bound not in (None, ALIAS):
             yield pod, s.store.builds[pod.bound]
 
 
@@ -423,10 +481,10 @@ def _lc(name: str, **change: Any) -> lifecycle.Config:
     return replace(lifecycle.CONFIGS[name], crashes=False, witnesses=(), expected=(), **change)
 
 
-_GATE_IGNORES_TOMBSTONE = (
-    "the gate never reads the retirement tombstone, so a serving alias that names a retiring build "
-    "(S1 stored while the alias was moved onto the target, or a hand move onto a retiring build) is "
-    "answered for as long as it stays the alias target; only exact reads refuse it")
+_NO_TOMBSTONE_SIGNAL = (
+    "the gate never reads the retirement tombstone, so a serving build that is retiring (a hand move "
+    "between S1's alias re-read and its write, or one onto a retiring build) is served with no signal; "
+    "the decided behaviour keeps serving it and signals it")
 
 CONFIGS = {
     # Nothing published yet: empty is ready, every request refused, then the first cutover.
@@ -465,14 +523,15 @@ CONFIGS = {
                                   "tombstone; the launcher stops the readers for this reason")),),
                               witnesses=("answering-retiring", "answering-alias-less", "bound-to-retired")),
     # Hand moves of the serving alias beside disposal (model 1's own configuration).
-    # Skipped: the docs forbid a hand move onto a retiring build, so serving it is the operator's.
+    # With the hand moves the docs forbid too (onto a retiring or alias-less build).
     "hand-alias-move": Config("hand-alias-move", _lc("hand-alias-move"), faults=(),
-                              skip=frozenset({"NoLateAnswerFromBadBuild"}),
+                              expected=(("TombstonedServingIsSignalled", _NO_TOMBSTONE_SIGNAL),),
                               witnesses=("retiring-target-served", "alias-less-target-refused")),
-    # Only the hand moves the docs allow: S1 still tombstones a build the alias was moved onto.
-    "hand-alias-move-allowed": Config("hand-alias-move-allowed", _lc("hand-alias-move"), faults=(),
+    # Only the hand moves the docs allow, with S1's re-read and write as the two calls they are:
+    # a move between them still tombstones the serving build.
+    "hand-alias-move-allowed": Config("hand-alias-move-allowed", _lc("hand-alias-move", s1_window=True), faults=(),
                                       forbidden_moves=False,
-                                      expected=(("NoLateAnswerFromBadBuild", _GATE_IGNORES_TOMBSTONE),),
+                                      expected=(("TombstonedServingIsSignalled", _NO_TOMBSTONE_SIGNAL),),
                                       witnesses=("retiring-target-served",)),
 }
 
@@ -497,10 +556,10 @@ BROKEN = {
         "gate, which refuses that outcome, so the flag shows a ready pod refusing every request",
         "/healthz returns 503 for every outcome outside compatible, record_only_drift and empty"),
     "request_reads_alias": Broken(
-        "cutover", "AnswerFromValidatedBuild",
+        "cutover", "BindsOnlyAValidatedBuild",
         "escaped to main: the contract check read the alias-derived name and retrieval went through the "
         "alias, so a request could read a generation whose contract was never checked. Composed here with "
-        "today's gate: the request validates a build, then reads whatever the alias names when it answers",
+        "today's gate: the request validates a build, then carries the alias name to the read",
         "the gate resolves the alias to its physical and every retrieval path binds to that physical"),
     "fresh_failure_recorded": Broken(
         "cutover", "FreshValidationNeverRefusesRequests",
@@ -517,6 +576,7 @@ def spec(cfg: Config) -> Spec[State]:
         successors=lambda s: successors(cfg, s),
         invariants={k: v for k, v in INVARIANTS.items() if k not in cfg.skip},
         quiescent=quiescent,
+        transition_invariants={k: v for k, v in TRANSITIONS.items() if k not in cfg.skip},
         recoverable={k: v for k, v in RECOVERABLE.items() if k not in cfg.skip},
         witnesses={k: WITNESSES[k] for k in cfg.witnesses},
         max_states=cfg.max_states,
