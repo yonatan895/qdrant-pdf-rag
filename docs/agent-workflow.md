@@ -164,7 +164,7 @@ large task to as many agents as it needs to finish quickly.
 - Run the pieces in parallel subagents; integrate and verify centrally, and
   batch the resulting PRs as merge trains.
 - Shared limits still bind: host RAM and the heavy lock, the serialized test
-  runner, one G4 session at a time, and the trusted/Verifier steps. Parallelism
+  runner and the trusted/Verifier steps. Parallelism
   never bypasses them or the [branch workflow](#git-workflow) authority rules.
 
 `scripts/parallel_guard.py` wraps a command with a host-memory floor and a

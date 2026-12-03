@@ -4,7 +4,7 @@
   decided as recommended (see "Maintainer decisions"). One gate is open: the
   snapshot export of D3 precedes removal step 3.
   Accepting it deletes nothing: the Colab lane stays in the tree, and
-  [`docs/colab-playground.md`](../colab-playground.md) describes it, until
+  `docs/colab-playground.md` describes it, until
   each removal step ships. Accepting it does end one obligation at once (D1):
   a change to a source the Colab production admission digests no longer
   carries a rebuild note or a rebuild. It amends no other ADR, changes no

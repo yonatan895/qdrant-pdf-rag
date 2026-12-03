@@ -245,10 +245,6 @@
       "local:agent",
       "local:ask",
       "local:check",
-      "local:colab:initialize-fresh",
-      "local:colab:prepare",
-      "local:colab:run",
-      "local:colab:stop",
       "local:embed",
       "local:gateway:down",
       "local:gateway:up",
@@ -585,7 +581,12 @@
   "removed": {
     "airgap_env_keys": [],
     "retired_env_keys": [],
-    "task_names": [],
+    "task_names": [
+      "local:colab:initialize-fresh",
+      "local:colab:prepare",
+      "local:colab:run",
+      "local:colab:stop"
+    ],
     "chart_values": [],
     "script_flags": [],
     "gap_paths": [],

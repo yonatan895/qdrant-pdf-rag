@@ -4,7 +4,7 @@
 # per-leg keys, native /rerank and a /v1/score pass-through (LiteLLM has no /v1/score).
 #
 #   GATEWAY_MASTER_KEY=$(openssl rand -hex 16) sh scripts/tools/run-task.sh local:gateway:up
-#   sh scripts/run_local_gateway.sh transport-probe    # connected Colab transport only
+#   sh scripts/run_local_gateway.sh transport-probe    # connected transport check only
 #   sh scripts/run_local_gateway.sh transport-release  # exact owned resources
 # The probe returns GATEWAY_TRANSPORT_NETWORK_ID and GATEWAY_TRANSPORT_NETWORK_CREATED; pass
 # both to the later launch. It proves reachability only, reports a fixed error class (never a

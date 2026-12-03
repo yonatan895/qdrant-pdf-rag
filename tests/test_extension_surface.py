@@ -344,3 +344,66 @@ def test_a_shell_comment_is_not_a_refusal(tree, evidence):
                "migration: refusal in `scripts/airgap/deploy.sh`")
 
     assert_refused(tree, "chart_values", "qdrant:imagePullSecrets[0].name")
+
+
+# An accepted ADR may retire an item with no successor (ADR-0009 §9). A retired task fails
+# when invoked; a retired input keeps an executable fixed refusal that a test names.
+def _write_test_naming(root: Path, name: str) -> None:
+    (root / "tests").mkdir(exist_ok=True)
+    (root / "tests" / "test_retired_fixture.py").write_text(f'RETIRED = "{name}"\n', encoding="utf-8")
+
+
+def test_a_task_retired_by_an_accepted_adr_passes_with_no_refusal(tree):
+    _rename_pipeline_task(tree)
+    note(tree, "- removed `task_names:airgap:pipeline`; retired by ADR-0019")
+
+    assert surface.UNREFRESHED.format(category="task_names", item="airgap:pipeline") in surface.compare(tree)
+    assert_refreshes(tree, "task_names", "airgap:pipeline")
+
+
+@pytest.mark.parametrize("line", [
+    "- removed `task_names:airgap:pipeline`; retired by ADR-9999",
+    "- removed `task_names:airgap:pipeline`; retired by ADR-0016",
+    "- removed `task_names:airgap:pipeline`; retired by ADR-0019; replaced by `airgap:run`",
+], ids=["no such ADR", "ADR not accepted", "malformed note"])
+def test_a_retirement_without_an_accepted_adr_fails(tree, line):
+    _rename_pipeline_task(tree)
+    note(tree, line)
+
+    assert_refused(tree, "task_names", "airgap:pipeline")
+
+
+def _retire_pull_secret_value(root: Path) -> str:
+    edit(root / surface.DEPLOY, '"imagePullSecrets[0].name=$PULL_SECRET"', '"imagePullSecrets[0].ref=$PULL_SECRET"')
+    return "imagePullSecrets[0].name"
+
+
+def _refuse_pull_secret_value(root: Path) -> None:
+    edit(root / surface.DEPLOY, "_sizing=$(",
+         '[ -z "${QDRANT_VALUES_OLD:-}" ] || die "imagePullSecrets[0].name is retired"\n_sizing=$(')
+
+
+def _retire_example_key(root: Path) -> str:
+    edit(root / surface.EXAMPLE, example_line(root, EXAMPLE_KEY), "")
+    return EXAMPLE_KEY
+
+
+def _refuse_example_key(root: Path) -> None:
+    edit(root / surface.MODEL_CONFIG, "RETIRED_KEYS: tuple[tuple[str, str, str], ...] = (\n",
+         f'RETIRED_KEYS: tuple[tuple[str, str, str], ...] = (\n    ("{EXAMPLE_KEY}", "0000000", "remove it"),\n')
+
+
+@pytest.mark.parametrize(("mutate", "refuse", "category", "item"), [
+    (_retire_pull_secret_value, _refuse_pull_secret_value, "chart_values", "qdrant:imagePullSecrets[0].name"),
+    (_retire_example_key, _refuse_example_key, "airgap_env_keys", EXAMPLE_KEY),
+], ids=["chart value", "airgap.env key"])
+def test_a_retired_input_needs_its_refusal_and_a_test(tree, mutate, refuse, category, item):
+    old = mutate(tree)
+    note(tree, f"- removed `{category}:{item}`; retired by ADR-0019")
+    assert_refused(tree, category, item)  # no refusal
+
+    refuse(tree)
+    assert_refused(tree, category, item)  # a refusal, but no test names it
+
+    _write_test_naming(tree, old)
+    assert_refreshes(tree, category, item)

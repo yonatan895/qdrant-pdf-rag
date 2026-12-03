@@ -10,7 +10,7 @@ Apply these repository-specific interpretations where it differs:
   baselines follow [benchmarks and harness invariants](../../../docs/testing.md#benchmarks):
   one gate, one baseline, one environment; a re-baseline is a dedicated PR; never
   compare across environments or merge GPU numbers into runner baselines.
-- Local, Kind and Colab-sandbox runs produce lab numbers. Report the venue, models,
+- Local and Kind runs produce lab numbers. Report the venue, models,
   precision and concurrency with every number; none of them is a production or
   site latency claim.
 - Stay inside the resource boundary of the applicable

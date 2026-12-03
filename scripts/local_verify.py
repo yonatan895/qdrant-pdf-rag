@@ -9,7 +9,6 @@ Exit codes: 0 passed, 1 failed or incomplete, 2 refused before running.
 from __future__ import annotations
 
 import argparse
-import fcntl
 import itertools
 import json
 import os
@@ -109,35 +108,6 @@ def check_disk_backed(path: Path, mounts: str) -> None:
     kind = filesystem_type(path, mounts)
     if kind in RAM_FILESYSTEMS:
         raise Refusal(f'{path} is on {kind} (RAM); choose an --out-dir on disk')
-
-
-def colab_assignment_lock() -> Path:
-    # Must match scripts/colab.py's assignment_lock().
-    return Path('/tmp') / f'mainframe-rag-colab-{os.geteuid()}' / 'assignment.lock'
-
-
-def assignment_lock_holder(lock: Path) -> str | None:
-    """G3: probe the Colab assignment lock without taking it for longer than the probe."""
-    try:
-        descriptor = os.open(lock, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
-    except FileNotFoundError:
-        return None
-    with os.fdopen(descriptor, 'rb') as handle:
-        try:
-            fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
-        except BlockingIOError:
-            recorded = handle.read(32).strip()
-            return f'PID {recorded.decode()}' if recorded.isdigit() else 'an unrecorded PID'
-        fcntl.flock(handle, fcntl.LOCK_UN)
-    return None
-
-
-def colab_lock_sensitive(tests: list[str]) -> list[str]:
-    """Selected test modules that exercise scripts/colab.py, and so its host lock (G3)."""
-    # Importers take the lock in-process; test_colab* modules also drive it via subprocesses.
-    importers = local_selection.importing_tests(local_selection.build_graph(ROOT), 'scripts.colab')
-    selected = {t.split('::', 1)[0] for t in tests}
-    return sorted(t for t in selected if t in importers or Path(t).name.startswith('test_colab'))
 
 
 def _ancestors() -> set[int]:
@@ -279,7 +249,7 @@ def result_of(code: int, counts: dict | None, t0: dict | None = None, ran: bool 
 def build_receipt(*, state: dict, tier: str, selection: dict, command: list[str], env: dict[str, str],
                   dropped: list[str], passed: list[str], memory_max: int | None, code: int,
                   counts: dict | None, started: float, finished: float, t0: dict | None = None,
-                  ran: bool = True, colab_lock_checked: bool = True) -> dict:
+                  ran: bool = True) -> dict:
     result = result_of(code, counts, t0, ran)
     evidence = result == 'passed' and not state['dirty'] and state['head'] is not None
     return {
@@ -296,7 +266,6 @@ def build_receipt(*, state: dict, tier: str, selection: dict, command: list[str]
                         'set': {k: env[k] for k in ('TMPDIR', 'TASK_CONTRACTS_REQUIRE_RUNNER',
                                                      'PYTEST_DISABLE_PLUGIN_AUTOLOAD')}},
         'memory_max_mib': memory_max,
-        'colab_lock_checked': colab_lock_checked,
         'command': command,
         'exit_code': code,
         'counts': counts,
@@ -307,7 +276,7 @@ def build_receipt(*, state: dict, tier: str, selection: dict, command: list[str]
     }
 
 
-def main(argv: list[str] | None = None, *, lock: Path | None = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n', 1)[0])
     parser.add_argument('--out-dir', type=Path, default=default_out_dir(dict(os.environ)),
                         help='run directory root, outside the repository '
@@ -324,10 +293,9 @@ def main(argv: list[str] | None = None, *, lock: Path | None = None) -> int:
     parser.add_argument('--t2', action='store_true', help='auto mode: force T2')
     parser.add_argument('selectors', nargs='*', help='explicit mode: run exactly these tests')
     args = parser.parse_args(argv)
-    lock = lock or colab_assignment_lock()
     try:
         if not sys.platform.startswith('linux'):
-            raise Refusal('the process and lock checks need Linux /proc')
+            raise Refusal('the process checks need Linux /proc')
         if any(not ENV_NAME.fullmatch(name) for name in args.pass_env):
             raise Refusal('--pass-env takes variable names only')
         if args.selectors and (args.select or args.t2):
@@ -364,11 +332,6 @@ def main(argv: list[str] | None = None, *, lock: Path | None = None) -> int:
         dropped = sorted(set(os.environ) - set(env))
         python = args.python
         check_interpreter(ROOT, python, env)
-        lock_sensitive = colab_lock_sensitive(tests)
-        holder = assignment_lock_holder(lock) if lock_sensitive else None
-        if holder:
-            raise Refusal(f'Colab assignment lock is held by {holder} and the selection runs '
-                          f'{", ".join(lock_sensitive)}; stop that run first')
         strays = stray_pytest(ROOT)
         if strays:
             raise Refusal(f'pytest already running from this tree: PID {", ".join(map(str, strays))}')
@@ -403,8 +366,7 @@ def main(argv: list[str] | None = None, *, lock: Path | None = None) -> int:
     finished = time.time()
     receipt = build_receipt(state=state, tier=tier, selection=selection, command=command, env=env,
                             dropped=dropped, passed=args.pass_env, memory_max=memory_max, code=code,
-                            counts=counts, started=started, finished=finished, t0=t0, ran=ran,
-                            colab_lock_checked=bool(lock_sensitive))
+                            counts=counts, started=started, finished=finished, t0=t0, ran=ran)
     (run / 'receipt.json').write_text(json.dumps(receipt, indent=2) + '\n')
     print(f'local verification: {receipt["result"]} ({receipt["label"]})')
     print(f'receipt: {run / "receipt.json"}')
