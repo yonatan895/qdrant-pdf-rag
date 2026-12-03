@@ -5,6 +5,11 @@
   folded into its decision below and listed under "Decided open points".
   Accepting it enables nothing by itself: the mode is built default-off, and a
   default change is a later, separate concern (D9).
+  Amended by [ADR-0017](0017-tool-directed-research.md) (accepted
+  2026-12-03, enables nothing): a sibling stage owns bounded tool reads on
+  the Docs path (D10's "tools beyond search"). It is exclusive with this
+  mode per request, and this stage's prompt, bounds and measurements are
+  unchanged.
   **Dependency (settled):** `ROADMAP.md` closed corrective retrieval with "do
   not re-propose" (C20). The **re-measurement change** (`0f7eb07c`, a
   `ROADMAP.md` and `docs/retrieval.md` change) recorded the profile on which
@@ -208,6 +213,8 @@ one answer call. Each decision names the alternative considered.
    routes and the docs Pipe only; `/v1/answer` and the console (frozen fallback)
    get no field in the first release. *Alternative considered:* a field on
    `/v1/answer` and the console as well.
+   *(Amendment, [ADR-0018](0018-retire-operator-console.md) (accepted 2026-12-03):
+   the console is retired; this point reads `/v1/answer` only.)*
    **Decided 2026-11-20 (maintainer, point 10):** the research entry answers at
    the `standard` effort. A Pipe entry sends one value, so research and answer
    depth do not combine in the picker. *Alternative considered:* a research
