@@ -1,32 +1,9 @@
-"""Corpus coverage check: which wishlist documents does the
-deployed corpus serve?
+"""Corpus coverage check: which wishlist documents does the deployed corpus serve?
 
     python -m mainframe_rag.eval.coverage --agent-url URL [--wishlist PATH] [--out FILE]
 
-Reads the served build's catalog through `GET /v1/sources` (the answer
-eval's `fetch_coverage`, every page of one build) and matches each wishlist
-item (evals/corpus-wishlist.json) against it. Read-only: no search, model or
-storage write.
-
-What leaves the process (docs/eval.md, Corpus coverage check): wishlist ids,
-titles, categories and priorities, a status per item, the doc ids that
-matched a wishlist form number, and title-matched doc ids of a Redbook or
-Redpaper number (`SG24-6366-02`, `sg246366`, `REDP-5123`). Any other
-title-matched doc id is only counted (`other_matches`). Catalog titles,
-unmatched doc ids, the build id and catalog sizes are never printed or
-written, so the site's private documents stay in the gap.
-
-Matching: a doc id, hyphens dropped, that is a wishlist form number plus an
-optional two-digit edition is `present`. Otherwise every keyword of one title
-group must occur as a whole word (case-insensitive) in a catalog title,
-optionally only on doc ids starting with one of `doc_id_prefixes`: one
-document family (editions count once) is `present` for a `match: title`
-item, several are `ambiguous` unless it sets `expect_many`, and a numbered
-item found only by title is `ambiguous` (a sibling book or a renumbered
-edition). Nothing matched: `missing`.
-
-Exit status: 0 on a completed run whatever the statuses, 1 when the catalog
-cannot be read (no partial output), 2 on a usage or wishlist error.
+Read-only over `GET /v1/sources`. Matching, the output allowlist (catalog titles and
+unmatched doc ids never leave) and exit codes: docs/eval.md, Corpus coverage check.
 """
 
 from __future__ import annotations
@@ -57,11 +34,8 @@ _ITEM_KEYS = frozenset({"id", "category", "title", "priority", "match", "doc_num
 _ID_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 _NUMBER_RE = re.compile(r"[A-Z]{2,4}\d{2}-\d{4}")  # a form number, no edition suffix
 _PREFIX_RE = re.compile(r"[A-Za-z0-9]{1,8}")
-# A title-matched doc id is reported by name only as a Redbook or Redpaper
-# number. A generic form-number shape is not enough: ingest derives it from
-# any site filename (`OPS01-0042.pdf`) or vendor PDF, so such ids stay a
-# count. A number hit is the wishlist's own number by construction and is
-# always reported.
+# Only Redbook/Redpaper title hits are named: ingest derives a form-number shape
+# from any site filename (`OPS01-0042.pdf`), so other title hits stay a count.
 _PUBLIC_ID_RE = re.compile(r"(?i:SG24|REDP)-?\d{4}(?:-?\d{2})?")
 # The family of an id: hyphens dropped, edition removed (REDP first, so its
 # edition is not read as part of the number).
@@ -74,8 +48,7 @@ class WishlistError(ValueError):
 
 
 def _normalize(text: str) -> str:
-    """Case-folded, typographic apostrophes unified then dropped, whitespace
-    collapsed: "User’s Guide" and "users  guide" compare equal."""
+    """Case-folded, apostrophes dropped, whitespace collapsed."""
     return " ".join(text.replace("’", "'").replace("'", "").casefold().split())
 
 
@@ -181,8 +154,7 @@ def match_item(item: dict[str, Any], catalog: dict[str, list[str]]) -> dict[str,
         if hits:
             matched_by = "title"
             families = {_family(d) for d in hits}
-            # A numbered item found only by title may be another book (a
-            # sibling guide) or a renumbered edition: the maintainer decides.
+            # Maybe a sibling guide or a renumbered edition: the maintainer decides.
             single = len(families) == 1 or item["expect_many"]
             status = "present" if single and item["match"] == "title" else "ambiguous"
     return _row(item, status, matched_by, hits, [d for d in hits if _PUBLIC_ID_RE.fullmatch(d)])

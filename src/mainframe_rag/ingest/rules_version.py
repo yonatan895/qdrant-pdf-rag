@@ -1,23 +1,8 @@
-"""Extraction-rules version.
-
-The payload content of every point — identifier regexes, chrome
-stripping, chunk boundaries, classify labels, source labels and revision
-keys, and the stored field mapping itself — is produced by the rule
-modules below. Ingest skips unchanged files on file sha alone, so without
-a version a rules change (say a widened identifier regex) would leave
-payloads on the old rules while queries use the new ones, with no error.
-The version is sha256 over the source bytes of exactly the modules that
-produce payload content, never a hand-bumped string. A rules change always
-changes the version; a version match proves identical rules, which is what
-the resume skip and the collection-level gate both key on.
-
-Included files are the payload producers only — embed models, prompts,
-and retrieval constants do not change what is stored, so they do not
-belong here (model_ids/settings_hash cover those in the run manifest).
-The set is closed under package imports: a rule module may import only
-other rule modules, so no payload-shaping code can sit outside the hash
-(tests/test_rules_version.py enforces the closure).
-"""
+"""Extraction-rules version: sha256 over the exact source bytes of the payload-producing
+rule modules, never a hand-bumped string. Ingest skips unchanged files on file sha alone,
+so a rules change must change this version or payloads silently keep the old rules.
+The set is closed under package imports (a rule module imports only rule modules);
+tests/test_rules_version.py enforces the closure."""
 
 from __future__ import annotations
 
@@ -38,9 +23,7 @@ _RULE_MODULES: tuple[str, ...] = (
 
 
 def rule_module_paths() -> tuple[Path, ...]:
-    """Absolute paths of the payload-producing rule modules (test seam:
-    tests pin the set; hashing is over bytes, so any packaging layout
-    works as long as every module resolves)."""
+    """Absolute paths of the rule modules; raises RuntimeError when one is missing."""
     pkg_root = Path(__file__).resolve().parent.parent  # .../mainframe_rag
     paths = []
     for rel in _RULE_MODULES:
@@ -52,8 +35,8 @@ def rule_module_paths() -> tuple[Path, ...]:
 
 
 def hash_rule_files(paths: tuple[Path, ...]) -> str:
-    """Stable sha256 (first 16 hex) over (relative name, file bytes) pairs.
-    The name is folded in so a module swap between paths cannot collide."""
+    """sha256 (first 16 hex) over (name, bytes) pairs; the name is folded in so a
+    module swap between paths cannot collide."""
     digest = hashlib.sha256()
     for p in sorted(paths, key=lambda x: x.name):
         digest.update(p.name.encode("utf-8"))
@@ -64,8 +47,6 @@ def hash_rule_files(paths: tuple[Path, ...]) -> str:
 
 @lru_cache(maxsize=1)
 def extraction_rules_version() -> str:
-    """Version of the payload-extraction rules currently on disk. Cached
-    per process: workers spawn fresh processes and re-read, so a mid-run
-    tree switch is still caught by the shell-safety rule, not by this
-    cache."""
+    """Version of the rules on disk, cached per process; a mid-run tree switch is
+    caught by the shell-safety rule, not by this cache."""
     return hash_rule_files(rule_module_paths())

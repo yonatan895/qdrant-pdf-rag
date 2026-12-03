@@ -1,18 +1,8 @@
 """Operator console (ADR-0004): server-rendered HTMX UI mounted at /ui.
 
-One service with the agent: every conversational turn runs through the shared
-answer_core engine with the same retrieval, budgeting, and citation validation
-as /v1/answer and /v1/chat. Dialogue state lives entirely in the browser
-(localStorage); the server keeps none. Fail-closed: ``ui_enabled=False``
-answers the standard 404 envelope on every /ui path without disclosing route
-existence.
-
-Routes:
-    GET  /ui                      page shell (Jinja2, browser-owned history)
-    POST /ui/chat                 plain form -> full page, HTMX -> fragment
-    POST /ui/chat/stream          JSON -> SSE token/final (console.js)
-    GET  /ui/healthz              status badge fragment (HTMX poll)
-    GET  /ui/static/{path}        vendored CSS/JS, path-traversal guarded
+Turns run through the shared answer_core engine like /v1/chat; dialogue state
+lives only in the browser. With ``ui_enabled=False`` every /ui path answers
+the standard 404 envelope without disclosing route existence.
 """
 
 from __future__ import annotations
@@ -76,9 +66,7 @@ _EFFORT_ERROR_TEXT = (
     "This deployment does not offer the selected reasoning effort. "
     "Reload the console and choose another level."
 )
-# The form's fixed banner and page status by stable code: an operator-correctable
-# refusal (budget overflow, unoffered effort) has its own text and a 422; every
-# other failure is the generic banner with a 502.
+# Operator-correctable refusals get their own text and a 422; others the generic banner and a 502.
 _FAILURE_BANNERS: dict[str, tuple[str, int]] = {
     "prompt_budget_exceeded": (_BUDGET_ERROR_TEXT, 422),
     "unsupported_reasoning_effort": (_EFFORT_ERROR_TEXT, 422),
@@ -93,9 +81,7 @@ def _offered_efforts() -> tuple[ReasoningEffort, ...]:
 
 
 def _require_ui() -> None:
-    """Fail closed on every /ui path while the console is disabled. The
-    import is lazy: app.py imports this router, so a module-level import of
-    the app would be circular."""
+    # Lazy import: app.py imports this router.
     from mainframe_rag.agent.app import AppError, settings
 
     if not settings.ui_enabled:
@@ -118,10 +104,8 @@ class UiFeedbackRequest(BaseModel):
 
 
 _FEEDBACK_DISABLED_TEXT = "feedback is not enabled on this deployment"
-# One fixed console response per client outcome (status, code, message; ok
-# carries no code and its message is built from the rating); a test pins the
-# keys to RateOutcome. The unknown text covers both a record still queued and
-# one dropped or purged, so it promises neither.
+# (status, code, message) per RateOutcome; "unknown" covers a record still queued
+# and one dropped or purged, so its text promises neither.
 _FEEDBACK_OUTCOMES: dict[str, tuple[int, str | None, str]] = {
     "ok": (201, None, "Rated: {rating}"),
     "unknown": (404, "unknown_answer", "this answer is not recorded, or not yet; it cannot be rated now"),
@@ -150,15 +134,13 @@ def _secure(response: Response) -> Response:
 
 
 def _parse_history(raw: str | None) -> list[ChatMessage]:
-    """The hidden form field carries the browser's history as JSON; malformed
-    input degrades to an empty history (the browser owns the state)."""
+    """Malformed browser history degrades to an empty history (the browser owns the state)."""
     if not raw:
         return []
     try:
         parsed = json.loads(raw)
     except (ValueError, RecursionError):
-        # JSONDecodeError, Python's int-digit limit and deep nesting: the
-        # browser owns this field, so all degrade alike.
+        # JSONDecodeError, the int-digit limit and deep nesting all degrade alike.
         return []
     if not isinstance(parsed, list):
         return []
@@ -177,21 +159,11 @@ def _assistant_content(answer: str, citations: list[str]) -> str:
     return answer
 
 
-# Safe markdown subset for assistant turns. The reasoning model speaks
-# markdown but the console must never execute it: the whole input is
-# HTML-escaped FIRST and only our own generated tags exist in the output
-# (spool dumps / retrieved chunks may carry hostile markup; CSP is the
-# backstop, escaping is the guarantee). Subset, deliberately small:
-# ATX headings (#–####, space required), **bold**, *italic*, `code`,
-# fenced code blocks (``` + optional language, unclosed closes at EOF),
-# unordered (-/*) and ordered (1./1)) lists. A plain line directly under a
-# list item continues that item (CommonMark lazy continuation). GFM pipe
-# tables: a header row, then a delimiter row with the same cell count, then
-# body rows; cells carry the inline subset and ragged rows are
-# padded/truncated to the header. No links, images or raw HTML: anything
-# outside the subset renders as inert text.
-# console.js implements the same subset for the streaming path; keep the two
-# in step (tests pin the server side only; CI has no JS runtime).
+# Safe markdown subset for assistant turns: the whole input is HTML-escaped
+# first and only our own tags reach the output (retrieved text may carry hostile
+# markup; CSP is the backstop). No links, images or raw HTML.
+# console.js implements the same subset for streaming; keep the two in step
+# (tests pin the server side only; CI has no JS runtime).
 _MD_HEADING_RE = re.compile(r"^(#{1,4})\s+(.*?)\s*$")
 _MD_FENCE_RE = re.compile(r"^ {0,3}```([\w+-]*)\s*$")
 _MD_UL_RE = re.compile(r"^ {0,3}[-*]\s+(.*)$")
@@ -202,9 +174,7 @@ _MD_BOLD_RE = re.compile(r"\*\*(.+?)\*\*")
 _MD_ITALIC_RE = re.compile(r"(?<!\*)\*([^*\n]+?)\*(?!\*)")
 
 
-# Minimal JCL and REXX tokenizers: spans for comments, strings, keywords, and
-# numbers. Other languages keep the language class with no spans. Keywords are
-# sorted longest first to build the alternation.
+# Keywords sort longest first so the regex alternation prefers the longest match.
 _JCL_KEYWORD_TEXT = """
     COMMAND CNTL DD ELSE ENDCNTL ENDIF EXEC IF INCLUDE JCLLIB JOB OUTPUT PEND PROC SET THEN
     XMIT AVGREC BLKSIZE CATLG CLASS COND CONTIG COPIES CYL DATACLAS DCB DELETE DEST DISP DSN
@@ -247,12 +217,7 @@ _REXX_TOKEN_RE = re.compile(
 
 
 def _tokenize_code(code: str, lang: str) -> str:
-    """Tokenize JCL or REXX code into safe HTML spans.
-
-    Every slice of source code is HTML-escaped; tokens are wrapped in
-    .tok-{comment|string|keyword|number} spans. Unrecognized languages or
-    plain code are returned escaped with no spans.
-    """
+    """Escaped code with .tok-{kind} spans for JCL/REXX; other languages escaped without spans."""
     regex = _JCL_TOKEN_RE if lang == "jcl" else (_REXX_TOKEN_RE if lang == "rexx" else None)
     if regex is None:
         return html.escape(code, quote=False)
@@ -273,8 +238,7 @@ def _tokenize_code(code: str, lang: str) -> str:
 
 
 def _md_inline(escaped: str) -> str:
-    """Inline subset over already-escaped text. Code spans are extracted to
-    placeholders first so `**`/`*` inside code stay literal."""
+    # Code spans go to placeholders first so emphasis markers inside code stay literal.
     spans: list[str] = []
 
     def stash(match: re.Match) -> str:
@@ -372,9 +336,7 @@ def render_markdown_subset(text: str) -> str:
                 if lang in ("jcl", "rexx")
                 else html.escape(raw_code, quote=False)
             )
-            # Static label: the only words this renderer emits are our own.
-            # console.js copies from the sibling <code> node, so no payload
-            # travels in attributes.
+            # Static label: console.js copies from the sibling <code>; no payload in attributes.
             out.append(
                 '<pre><button class="copy-btn" type="button">Copy</button>'
                 f"<code{cls}>{code_html}</code></pre>"
@@ -450,23 +412,16 @@ def _turn(
         "citations": citations or [],
         "splunk_context": splunk_context,
         "history_content": history_content if history_content is not None else content,
-        # UTC instant; the template prints HH:MM UTC and console.js upgrades
-        # it to the operator's local time on load.
+        # UTC; console.js converts to the operator's local time on load.
         "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
-        # Rendered as a badge and a state-driven citations title; persisted
-        # in browser history so a reload cannot promote a draft to accepted.
-        # None for user turns.
+        # Persisted in browser history so a reload cannot promote a draft to accepted.
         "verification_state": verification_state,
         "citations_inferred": citations_inferred,
         "script_review_required": script_review_required,
-        # Supplied-excerpt view: this response only, rendered once by the
-        # fragment; never part of history_json or browser state.
+        # This response only; never part of history_json or browser state.
         "supplied_evidence": supplied_evidence,
         "evidence_omitted": evidence_omitted,
     }
-    # Assistant turns render the safe markdown subset; operator turns stay
-    # plain <pre> (the operator's own keystrokes, never model output).
-    # history_content keeps the raw text for the LLM either way.
     if role == "assistant":
         turn["content_html"] = render_markdown_subset(content)
     return turn
@@ -512,7 +467,6 @@ _FEEDBACK_LABELS = {
 
 
 def _feedback_context() -> dict[str, Any]:
-    """Template inputs for the rating controls, from the store's vocabulary."""
     return {
         "feedback_enabled": _feedback_client() is not None,
         "feedback_ratings": [(value, _FEEDBACK_LABELS[value]) for value in RATINGS],
@@ -540,8 +494,7 @@ def _render_pair(
     )
     if error:
         body += f'<div class="error-banner" role="alert">{error}</div>'
-    # The form's hidden history must advance with the fragment, swapped out
-    # of band so a later plain POST (no-JS) still carries the conversation.
+    # Out-of-band history swap so a later plain (no-JS) POST still carries the conversation.
     body += (
         '<input type="hidden" id="history-json" name="messages" '
         f'value="{html.escape(history_json, quote=True)}" hx-swap-oob="true">'
@@ -550,9 +503,7 @@ def _render_pair(
 
 
 def _record_console_turn(owner, kind: str, llm_model: str, output, *, stream: bool) -> None:
-    """Terminal side effects of a finalized console turn: the RED record
-    (the chat route's shared recorders), the log line and the feedback
-    record."""
+    """Record a finalized console turn: RED metrics, the log line and the feedback record."""
     from mainframe_rag.agent import app as app_mod
 
     request = owner.request
@@ -575,10 +526,8 @@ def _record_console_turn(owner, kind: str, llm_model: str, output, *, stream: bo
 
 
 async def _run_turn(req: UiChatRequest, owner):
-    """One console form turn on the /v1/chat transport path: the shared turn
-    preparation and retrieval leg, then the core's JSON failure mapping. Every failure is an AppError (or an unhandled fault)
-    whose terminal observation is already owned; the caller only renders
-    the fixed banner."""
+    """Run one console form turn on the /v1/chat path. Failures are already observed
+    by their owner when raised; the caller only renders the fixed banner."""
     from mainframe_rag.agent import app as app_mod
 
     app_mod.require_offered_effort(req.reasoning_effort)
@@ -632,8 +581,7 @@ async def ui_chat(
 
     started = time.monotonic()
     request_id = getattr(request.state, "request_id", "ui")
-    # One SERVER span per turn: created before turn validation and the
-    # serving gate so rejections share the trace.
+    # Span opens before validation and the serving gate so rejections share the trace.
     root_span = start_span(
         app_mod.tracer,
         "ui.chat",
@@ -653,9 +601,7 @@ async def ui_chat(
     }
     is_htmx = request.headers.get("HX-Request") == "true"
 
-    # The terminal owner logs, spans and records a failure exactly as it does
-    # for /v1/chat; this route only replaces the JSON envelope with the fixed
-    # banner, as the API's exception handlers render theirs.
+    # The owner observes failures as for /v1/chat; this route only renders the fixed banner.
     try:
         with app_mod._request_span(request, root_span, "console", started) as owner:
             try:
@@ -670,9 +616,6 @@ async def ui_chat(
                 raise app_mod.AppError(
                     422, "invalid_request", "request body failed validation"
                 ) from exc
-            # Same admission slot and total deadline as the API routes; a
-            # refusal renders the fixed banner like any other console
-            # failure, with the stable code in RED.
             await app_mod._admit(owner)
             output = await app_mod._within_deadline(owner, _run_turn(req, owner))
     except Exception as exc:  # noqa: BLE001 — fixed banner to the operator, detail to logs
@@ -690,9 +633,7 @@ async def ui_chat(
 
     assistant_content = output.answer
     if output.script:
-        # Tagged script fences (JCL/REXX/…) leave the answer body during
-        # citation parsing; the console renders them with their threaded
-        # language tag, falling back to unlabeled when None.
+        # Citation parsing moved script fences out of the answer; re-append them for rendering.
         tag = output.script_lang or ""
         assistant_content += f"\n\n```{tag}\n{output.script}\n```"
     assistant_turn = _turn(
@@ -707,7 +648,6 @@ async def ui_chat(
         evidence_omitted=len(output.evidence.omitted_indices),
     )
     if _feedback_client() is not None:
-        # The fallback fragment's rating form attaches to this record.
         assistant_turn["request_id"] = request_id
     turns.append(assistant_turn)
     if is_htmx:
@@ -739,9 +679,7 @@ async def _console_stream_response(req, owner):
 
     request_id = owner.request.state.request_id
     app_mod.require_offered_effort(req.reasoning_effort)
-    # Every refusal and retrieval fault before the stream opens (the serving
-    # gate included) is the same stable JSON envelope /v1/chat returns, never
-    # an SSE error frame after a committed 200.
+    # Faults before the stream opens get the /v1/chat JSON envelope, never an SSE frame after a 200.
     core_input, deps, llm_model = await app_mod.prepare_chat_core(
         owner,
         req.messages,
@@ -762,9 +700,7 @@ async def _console_stream_response(req, owner):
     headers["Cache-Control"] = "no-cache"
     headers["X-Accel-Buffering"] = "no"
 
-    # The one SSE loop behind /v1/answer and /v1/chat: the
-    # console supplies only its frames; the deadline, the terminal failure
-    # observation and the core close are shared.
+    # Shared SSE loop of /v1/answer and /v1/chat; the console supplies only its frames.
     return owner.stream(
         app_mod._stream_answer_core(
             core_input,
@@ -837,7 +773,6 @@ async def ui_feedback_form(request: Request) -> Response:
 
 
 async def _rate(client: Any, req: UiFeedbackRequest) -> tuple[int, str | None, str]:
-    """Submit the rating and resolve the client's outcome to its one fixed response."""
     from mainframe_rag.feedback.store import Rating
 
     outcome = await client.rate(Rating(request_id=req.request_id, rating=req.rating,

@@ -1,20 +1,13 @@
 # Shared watcher for one-shot Jobs launched from the bastion (sourced by
 # ingest.sh and generations.sh; needs common.sh, KC and NAMESPACE).
 #
-# watch_one_shot_job JOB TIMEOUT TASK MODE
-#   Waits for job/JOB to complete, with the quota fail-fast and the
-#   bounded, interruptible removal of a refused Job. MODE follow
-#   streams each pod's log while waiting (ingest); MODE collect does not,
-#   ends the wait as soon as the Job fails (a refusal is a routine outcome
-#   with backoffLimit 0) and prints the Job's log once at the end. Returns 0
-#   when the Job completed; exits non-zero otherwise. Cleanup owns only the
-#   local observer processes, never the cluster Job, except the refused Job.
+# watch_one_shot_job JOB TIMEOUT TASK MODE: waits for job/JOB, with quota fail-fast and
+#   bounded removal of a refused Job. MODE follow streams pod logs (ingest); collect ends
+#   on Job failure (backoffLimit 0) and prints the log once. Returns 0 on completion,
+#   exits non-zero otherwise. Cleanup never touches the cluster Job, except a refused one.
 
-# Quota refusal. The Job controller's FailedCreate event message
-# carries the quota name and its requested/used/limited figures; it is read
-# here and never echoed. Prints the INGEST_* keys the refused resources map
-# to, "other" for a quota resource those keys do not size, and nothing when
-# no line is a quota refusal.
+# Reads FailedCreate quota messages (never echoed: they carry cluster figures). Prints the
+# INGEST_* keys the refused resources map to, "other" for unsized ones, nothing if none.
 one_shot_quota_keys() {
     awk '
         /forbidden: failed quota: / { print "other"; next }
@@ -90,12 +83,9 @@ watch_one_shot_job() {
     QUOTA_PID=""
     FAILED_PID=""
     cancelled=0
-    # Quota fail-fast: a namespace ResourceQuota that cannot take the
-    # Job's pod leaves the Job controller retrying FailedCreate until the
-    # timeout. The check reads only this run's events: the Job name is reused
-    # and a deleted Job's events outlive it, so it is scoped to the new Job's
-    # UID and stays off when the UID or the events cannot be read (the wait
-    # alone then decides).
+    # Quota fail-fast: a full ResourceQuota leaves the controller retrying FailedCreate until
+    # the timeout. Scoped to the new Job's UID (the name is reused and old events outlive
+    # their Job); off when the UID or events cannot be read (the wait alone decides).
     QUOTA_MARKER=dist/$_osj_job-quota-refused
     FAILED_MARKER=dist/$_osj_job-failed
     rm -f "$QUOTA_MARKER" "$FAILED_MARKER"
@@ -122,9 +112,8 @@ watch_one_shot_job() {
     }
     # Flag first, then check after assigning each $!: cancellation during
     # child setup must not lose ownership of a just-created process.
-    # The handler also stops the owned observers: a signal whose trap runs
-    # after the last check but before `wait` would otherwise block until the
-    # Job wait ends (up to INGEST_TIMEOUT), losing the operator's Ctrl-C.
+    # The handler also stops the observers: a trap between the last check and `wait`
+    # would otherwise block until the Job wait ends, losing the operator's Ctrl-C.
     interrupt_job_observers() {
         for observer_pid in "$WAIT_PID" "$LOGS_PID" "$QUOTA_PID" "$FAILED_PID"; do
             [ -n "$observer_pid" ] || continue
@@ -294,13 +283,9 @@ watch_one_shot_job() {
     if [ "$wait_result" -ne 0 ] && [ -s "$QUOTA_MARKER" ]; then
         report_one_shot_quota_refusal "$QUOTA_MARKER" "$_osj_job" "$_osj_task"
         rm -f "$QUOTA_MARKER"
-        # A refused Job left behind could start by itself when quota frees and
-        # ingest and publish with nobody watching, so it is removed. The check
-        # found no pod; a pod created since goes with the Job, and the run
-        # still reports failure. stop_job_observers ignored TERM/INT but the
-        # delete must stay interruptible: it runs in the background so a trap
-        # can end it at once; --request-timeout bounds each stalled API
-        # request and --timeout the wait for the deletion.
+        # A refused Job left behind could start when quota frees and publish unwatched, so
+        # it is removed (a pod created since goes with it; the run still fails). The delete
+        # runs in the background so a trap can end it; --request-timeout and --timeout bound it.
         DELETE_PID=""
         interrupt_refused_job_delete() {
             trap '' TERM INT

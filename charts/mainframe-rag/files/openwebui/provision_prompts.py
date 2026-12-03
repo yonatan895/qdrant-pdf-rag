@@ -1,41 +1,8 @@
-"""Converge Open WebUI's shared prompt templates to the repository file (#1255).
+"""Converge Open WebUI's shared prompt templates (chat `/` commands) to the repository file.
 
-The templates are the workspace Prompts that every signed-in user can insert in
-chat with a `/` command. They are repository-owned: users cannot create, import
-or edit a prompt (the chart pins USER_PERMISSIONS_WORKSPACE_PROMPTS_ACCESS and
-_IMPORT to false; stored XSS through prompts was CVE-2025-64495), and the Route
-reaches no prompt write path (ADR-0007 E1: those paths are admitted only from
-the pod's loopback, where this installer runs).
-
-Runs inside the Open WebUI pod (deploy.sh: kubectl exec -i ... python3
-/opt/mainframe-rag/openwebui/provision_prompts.py PROMPTS_SHA256 INSTALLER_SHA256).
-The admin API key arrives on stdin, never in argv, the environment or the pod spec.
-
-  1. This installer and the mounted prompts.json must hash to the sha256 that
-     deploy.sh computed from the repository files. A ConfigMap mount trails the
-     release by up to a minute (#1252), so a mismatch is refused with a re-run
-     message before the key is sent anywhere.
-  2. The file is validated: an object {"prompts": [...]}, each entry exactly
-     {command, name, content}; commands are lowercase words joined by hyphens,
-     unique, and not one of the chat's built-in `/` commands; content holds no
-     markup ('<') and no control characters other than newline and tab.
-  3. The key is sent only to this pod's own serving certificate on
-     127.0.0.1:8443, and proven an admin key on the admin-only Function listing.
-  4. Every prompt is listed (all pages). A prompt is repository-managed when its
-     meta carries "mainframe_rag_managed": true. A repository command held by an
-     unmanaged prompt is refused before any write: the installer never adopts,
-     changes or deletes a prompt it does not manage.
-  5. Managed prompts are created (with grants: public read only), updated
-     (name and content through the update route; grants, when they drifted,
-     only through the access route, the one place v0.12.4 and later change
-     sharing), re-activated, or deleted when the repository no longer lists
-     them. An unchanged prompt is not written (a text update adds a history row
-     upstream). The result is listed again and must equal the repository set.
-
-Output and errors are fixed texts plus Open WebUI's HTTP status and counts;
-response bodies, the key and the template text are never printed. Endpoints
-are those of the pinned release v0.13.4 (routers/prompts.py). Stdlib only.
-"""
+Run in the pod by deploy.sh: provision_prompts.py PROMPTS_SHA256 INSTALLER_SHA256, admin key on
+stdin. Manages only prompts marked "mainframe_rag_managed"; contract: docs/deploy.md "Shared
+prompts". Output: fixed text, HTTP status and counts; never bodies, key or template text."""
 from __future__ import annotations
 
 import hashlib
@@ -180,6 +147,7 @@ def load_prompts(raw: bytes) -> list[dict]:
             raise bad(f"{where} content must be 1 to {MAX_CONTENT} characters")
         if not _text_ok(content, newlines=True):
             raise bad(f"{where} content holds a control character")
+        # Plain text only: stored XSS through prompts was CVE-2025-64495.
         if "<" in content or "<" in name:
             raise bad(f"{where} holds markup ('<'); templates are plain text")
     return [dict(entry) for entry in entries]
@@ -289,6 +257,7 @@ def provision(client: Client, raw: bytes, expected: str) -> list[str]:
         if status != 200:
             raise ProvisionError(f"cannot create a shared prompt (HTTP {status})")
     for pid, item, want in updates:
+        # Upstream adds a history row per text update: write only when the text changed.
         if (item.get("name"), item.get("content"), _managed(item)) != (want["name"], want["content"], True):
             status, _ = client.call("POST", f"/api/v1/prompts/id/{pid}/update", _form(want))
             if status != 200:
@@ -340,6 +309,7 @@ def main(argv: list[str]) -> int:
             raw = (MOUNT / "prompts.json").read_bytes()
         except OSError:
             raise ProvisionError(f"the mounted prompts.json is missing; nothing was changed: {RERUN}") from None
+        # Both hashes are checked before the key is read or sent anywhere.
         key = sys.stdin.readline().strip()
         if not key:
             raise ProvisionError("no admin API key on stdin")

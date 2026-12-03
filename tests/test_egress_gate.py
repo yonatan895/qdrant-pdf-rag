@@ -1,11 +1,8 @@
 """Hermetic contract for the Kind rehearsal's network egress gate.
 
-The kernel packet filter cannot run in unit tests, so the shell script is run
-against stub iptables/sudo/setpriv that keep real rule state; the probe is run
-with genuine loopback sockets; and the workflow is parsed to prove that every
-operator step after the boundary goes through the gate. The live proof that
-the rules actually reject packets is the lane's own probe steps in e2e.yml.
-"""
+The script runs against stub iptables/sudo/setpriv that keep real rule state, the probe on real
+loopback sockets, and the parsed workflow must gate every operator step after the boundary; the
+live rejection proof is the lane's own probe steps in e2e.yml."""
 import json
 import os
 import re
@@ -306,10 +303,8 @@ def test_every_operator_step_after_the_boundary_runs_through_the_gate():
     assert set(ungated) == UNGATED_AFTER_BOUNDARY, sorted(set(ungated) ^ UNGATED_AFTER_BOUNDARY)
 
 
-# The gate's uid/gid owner rule filters the operator's own processes; the docker
-# daemon makes network calls (pull, push, build, run) as root, outside that rule,
-# so it cannot be gated. The only docker verb a gated step may use is `exec`
-# into a Kind node (the probe that proves the boundary), never a daemon fetch.
+# The gate's uid/gid owner rule cannot see the docker daemon, which fetches as root, so a gated
+# step may only `docker exec` into a Kind node (the boundary probe), never a daemon fetch.
 DOCKER_VERB = re.compile(r'(?:^|[\s;&|(`])(?:/usr/(?:local/)?bin/)?docker(?:\s+-\S+)*\s+([a-z][a-z-]*)')
 
 
@@ -322,7 +317,6 @@ def test_gated_steps_never_reach_the_docker_daemon_except_node_exec():
         if verbs:
             offenders[step['name']] = sorted(verbs)
     assert offenders == {}, offenders
-    # The matcher itself: refuses daemon verbs, tolerates the probe's exec.
     for run in ('docker pull x', 'sudo docker -H u run x', '/usr/bin/docker build .', 'a && docker push i',
                 'docker\tload -i f'):
         assert DOCKER_VERB.search(run), run
@@ -353,10 +347,8 @@ def test_the_boundary_step_denies_pod_egress_inside_the_cluster():
     # The host rules were seen to miss a leaked pod SYN; kindnet enforces this policy in the node.
     policy = boundary_policy()
     assert policy['kind'] == 'NetworkPolicy'
-    # Everything but the Open WebUI front end, the Splunk gateway and the z/OS bridge, whose egress
-    # is the chart's policies alone: none allows a public address (the runner's gate refuses those
-    # too), and the openwebui lane's team-tools and zos-read steps prove their in-cluster blocked
-    # targets with real sockets.
+    # Everything but Open WebUI, the Splunk gateway and the z/OS bridge, whose egress is the
+    # chart's policies alone (no public address); the openwebui lane proves those with sockets.
     assert policy['spec']['podSelector'] == {
         'matchExpressions': [{'key': 'app', 'operator': 'NotIn',
                               'values': ['rag-openwebui', 'rag-splunk-gateway', 'rag-mcp-ftp']}]}

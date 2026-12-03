@@ -30,8 +30,7 @@ def _percentile(sorted_ms: list[float], p: float) -> float:
 
 
 def parse_server_timing(header_val: str | None) -> dict[str, float]:
-    """Parse W3C Server-Timing header (e.g. 'embed;dur=12, qdrant;dur=34, llm;dur=56, ttft;dur=45').
-    Returns a dict with timing values in ms, e.g. {'embed_ms': 12.0, 'qdrant_ms': 34.0, ...}."""
+    """W3C Server-Timing header -> `{name}_ms` durations in milliseconds."""
     if not header_val:
         return {}
     timings: dict[str, float] = {}
@@ -51,8 +50,7 @@ def parse_server_timing(header_val: str | None) -> dict[str, float]:
 
 
 def query_vram_mb() -> dict[str, float] | None:
-    """Query NVIDIA GPU VRAM used/total in MB via nvidia-smi.
-    Returns None if nvidia-smi is unavailable (e.g. CPU-only or CI)."""
+    """GPU VRAM used/total in MB via nvidia-smi; None when unavailable."""
     try:
         proc = subprocess.run(
             ["nvidia-smi", "--query-gpu=memory.used,memory.total", "--format=csv,noheader,nounits"],
@@ -74,7 +72,7 @@ def query_vram_mb() -> dict[str, float] | None:
 
 
 def query_gpu_name() -> str | None:
-    """Query NVIDIA GPU model name via nvidia-smi. Returns None if unavailable."""
+    """GPU model name via nvidia-smi; None when unavailable."""
     try:
         proc = subprocess.run(
             ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"],
@@ -99,12 +97,9 @@ def run_load(
     limit: int = 8,
     request_timeout_s: float = 30.0,
 ) -> dict[str, Any]:
-    """Run the load and return the metrics dict. Thread-per-worker, each with
-    its own connection pool; round-robin over the deterministic query set.
-    Captures overall latency, per-stage timings from Server-Timing headers,
-    and VRAM footprint. ``request_timeout_s`` bounds one request: reasoning
-    answers under concurrency can legitimately exceed 30s on a small GPU, and
-    a client-side give-up is a recordable fault, not a latency sample."""
+    """Run the load (thread per worker, round-robin queries) and return metrics.
+    ``request_timeout_s`` bounds one request: reasoning answers under load can
+    exceed 30s on a small GPU, and a give-up is a fault, not a latency sample."""
     path = "/v1/search" if endpoint == "search" else "/v1/answer"
     url = f"{base_url.rstrip('/')}{path}"
     latencies: list[float] = []

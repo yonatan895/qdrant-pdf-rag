@@ -1,11 +1,8 @@
 """scripts/gap/import_release.sh: the ADR-0009 §4 release import.
 
-Every case runs the real script, from the fork checkout as an operator does,
-on throwaway repositories: an upstream repository, signed release bundles that
-the real bootstrap.sh accepts, a bare repository standing in for GitLab, and a
-fork clone with a gap/ site layer and ledgered gap patches. Expected results
-are computed independently of the script: trees are compared blob by blob, and
-the ledger and the commit messages are compared byte for byte.
+Runs the real script from the fork checkout on throwaway repositories (upstream, signed
+bundles the real bootstrap.sh accepts, a bare GitLab stand-in, a fork clone). Expected
+trees, ledger and commit messages are computed independently and compared exactly.
 """
 
 from __future__ import annotations
@@ -756,11 +753,8 @@ DIRTY = "STOP: {fork} has local changes (listed above); commit or remove them, o
 
 @pytest.mark.parametrize("where", ["import-branch", "other-branch"])
 def test_step_0_stops_before_setting_anything_aside_then_stashes_and_converges(tmp_path, keys, where):
-    """An untracked file next to a tracked edit stops step 0
-    before the edit is touched. Once the untracked file is gone, the edit is
-    stashed under a printed name (recoverable), never discarded, and the
-    import ends as the uninterrupted run did. On another branch any change
-    stops the run; nothing there is ever set aside."""
+    """The edit is stashed under a printed name, never discarded; on another branch any
+    change stops the run and nothing is set aside."""
     straight, r2, straight_tip = _straight(tmp_path, keys)
     world = World(tmp_path / "interrupted", keys)
     assert _patched_world(world) == r2
@@ -1056,10 +1050,8 @@ def _gap_anchor(world: World, tmp_path: Path) -> tuple[Path, Path]:
     ("upstream", REFUSALS["other-key"]),
 ], ids=["gap-release", "gap-key-signs-upstream"])
 def test_a_gap_signed_bundle_is_never_imported_and_the_upstream_rerun_imports(world, tmp_path, origin, stop):
-    """With BOTH anchors exported, a gap release (origin: gap,
-    gap key) and a gap-signed bundle that claims origin: upstream each stop
-    at step 1 and change nothing. The rerun with the upstream-signed bundle of
-    the same sha, the gap anchor still exported, reaches IMPORT READY."""
+    """With both anchors exported, a gap release and a gap-signed bundle claiming
+    origin: upstream each stop at step 1 and change nothing."""
     world.create_fork(world.r1)
     gap_key, gap_anchor = _gap_anchor(world, tmp_path)
     extra = {"SNEAKERNET_GAP_TRUSTED_PUB": str(gap_anchor)}
@@ -1114,14 +1106,9 @@ AGREEMENT = [
 
 @pytest.mark.parametrize(("case", "fail"), AGREEMENT, ids=[case for case, _ in AGREEMENT])
 def test_import_step_1_and_the_live_guard_agree_with_both_anchors_set(world, tmp_path, case, fail):
-    """Step 1 keeps SNEAKERNET_GAP_TRUSTED_PUB set, so it applies
-    every anchor rule of the live guard (one key per role, a plain readable
-    file): with the operator's anchors, a bundle signed and declared
-    `origin: upstream` stops at step 1 exactly when the live guard refuses it,
-    with the guard's FAIL line, and changes nothing. The counterexample is
-    both variables at the gap key and a gap-signed bundle claiming upstream.
-    The next ordinary run (upstream-signed bundle, distinct anchors) passes
-    both the guard and the whole import."""
+    """Step 1 keeps SNEAKERNET_GAP_TRUSTED_PUB set, so it applies every anchor rule of the
+    live guard: an `origin: upstream` bundle stops at step 1 exactly when the guard refuses
+    it. Counterexample: both variables at the gap key and a gap-signed bundle."""
     world.create_fork(world.r1)
     gap_key, gap_anchor = _gap_anchor(world, tmp_path)
     trust = world.root / "trust"

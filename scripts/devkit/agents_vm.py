@@ -1,46 +1,10 @@
 #!/usr/bin/env python3
 """Gap orchestration VM for the dev kit's agents (#1172; owner doc: docs/agents-vm.md).
 
-Runs on the VM's own python3 (3.9 or later), standard library only. Every value
-comes from the private site env file (default /etc/mfr-agents/site.env), which stays
-outside git: the GitLab, LiteLLM and DNS addresses are site inputs, never repository
-content. The file is read as KEY=VALUE lines and never executed.
-
-  render-fence  --site-env F --out DIR [--uid N]
-        Render the egress fence for the agents user: an nftables table whose output
-        chain jumps to its fence chain on `meta skuid <agents>` only (primary layer: it
-        also catches the rootless-Podman network helper, pasta or slirp4netns, which runs
-        as that user; it has no loopback accept, since pasta reaches the VM's own
-        services as that user) and a systemd drop-in for user-<uid>.slice with
-        IPAddressDeny=any plus IPAddressAllow of localhost and the same addresses
-        (second layer). Writes DIR/mfr-agents.nft and
-        DIR/user-<uid>.slice.d/50-mfr-agents-egress.conf.
-  install-fence --site-env F [--uid N] [--root DIR] [--remove]
-        As root: render, check with `nft -c`, load the table, read the live table back,
-        install the drop-in and reload systemd. --remove deletes both (the proof's
-        fence-off negative control) and refuses while a container of the agents user
-        runs. Both converge when repeated.
-  proof         --site-env F [--fence-off] [--where host|container|both] [--output FILE]
-        As the agents user: probe GitLab, LiteLLM and DNS (must connect) and every
-        MFR_VM_BLOCKED target (production Qdrant, the agent, the OpenShift API, the
-        internet; must fail) from the host shell and from inside a kit container. With
-        --fence-off (after install-fence --remove) the blocked targets must CONNECT,
-        which proves the probes can see a working path. Exit 0 only on a pass.
-  preflight     --site-env F [--uid N] [--root DIR]
-        Fail clearly unless the agents user has a subuid/subgid range, cgroups v2 with
-        cpu, memory and pids delegated to user@<uid>.service, and linger. start and the
-        container proof run it first.
-  start         --site-env F
-        As the agents user, and only while every MFR_VM_BLOCKED target is refused to
-        this uid: run the kit image as the long-lived container mfr-agents under
-        rootless Podman with --init, keep-id onto the kit's uid 1000770000:0, and the
-        resource figures set in this module.
-  observe
-        The forced command of a view-only SSH key: `hc attach --observe <terminal>`
-        inside mfr-agents for the terminal named in SSH_ORIGINAL_COMMAND, or `hc ls`.
-
-Messages are fixed text plus labels and states; addresses appear only in the rendered
-files and the proof's --output record, which belong in the private install record.
+Standard library only, on the VM's python3 (3.9+). Values come from the private site env
+file (default /etc/mfr-agents/site.env: KEY=VALUE, never executed, refused inside a git tree).
+Subcommands render-fence, install-fence, proof, preflight, start and observe: see the owner doc.
+Messages are fixed text plus labels; addresses appear only in the rendered files and --output.
 """
 from __future__ import annotations
 
@@ -67,13 +31,11 @@ DROPIN = "50-mfr-agents-egress.conf"
 REQUIRED = ("MFR_VM_AGENTS_USER", "MFR_VM_DNS", "MFR_VM_GITLAB", "MFR_VM_GITLAB_PORTS", "MFR_VM_GITLAB_HOST",
             "MFR_VM_LITELLM", "MFR_VM_LITELLM_PORTS", "MFR_VM_LITELLM_BASE_URL", "MFR_VM_LLM_MODEL",
             "MFR_VM_BLOCKED", "MFR_VM_KIT_IMAGE", "MFR_VM_KIT_DIGEST", "MFR_VM_WORK")
-# The negative controls: each must be refused by the fence. The host itself is one:
-# pasta carries container traffic as the agents uid, so a container reaches the host's
-# loopback services and its own addresses unless the fence refuses them too.
+# Negative controls the fence must refuse. pasta carries container traffic as the agents uid,
+# so the host's loopback and own addresses are among them.
 BLOCKED_LABELS = ("qdrant", "agent", "openshift-api", "internet", "host-loopback", "host-address")
-# The kit image runs as an OpenShift-style arbitrary uid in group 0. Rootless Podman's
-# default user namespace cannot map it (it lies outside the subuid range); keep-id maps
-# the agents user to it, so the user's own files are the container user's without :U.
+# The kit's OpenShift-style arbitrary uid (group 0) lies outside the subuid range; keep-id maps
+# the agents user onto it, so the user's files are the container user's without :U.
 KIT_UID = 1000770000
 USERNS = f"--userns=keep-id:uid={KIT_UID},gid=0"
 RUN_USER = f"--user={KIT_UID}:0"
@@ -81,9 +43,8 @@ RUN_USER = f"--user={KIT_UID}:0"
 # the pids limit are silently unenforced.
 DELEGATED = ("cpu", "memory", "pids")
 VOLUME_LABELS = {"Z": ":Z", "z": ":z", "none": ""}
-# Agent overhead for 1 controller plus 3 workers, as measured on a trial VM:
-# requests 2 CPU / 2 GiB, limits 4 CPU / 4 GiB. The agents' own tools (pytest, task)
-# come on top of the limits: MFR_VM_TOOL_CPUS and MFR_VM_TOOL_MEMORY_MIB.
+# Agent overhead for 1 controller + 3 workers, measured on a trial VM; the agents' own tools
+# come on top (MFR_VM_TOOL_CPUS, MFR_VM_TOOL_MEMORY_MIB).
 REQUEST_CPUS, REQUEST_MIB, LIMIT_CPUS, LIMIT_MIB = 2, 2048, 4, 4096
 DEFAULT_TOOL_CPUS, DEFAULT_TOOL_MIB = 2, 4096
 USER = re.compile(r"[a-z_][a-z0-9_-]{0,31}")
@@ -268,10 +229,8 @@ def render_nft(site: Site, uid: int) -> str:
             if members:
                 lines.append(f"    set {name}{family} {{ type {kind}; flags interval; "
                              f"elements = {{ {', '.join(members)} }}; }}")
-    # Dispatch on a positive uid match only. A packet without a socket owner (IPv6
-    # neighbour discovery, kernel NFS, iSCSI or WireGuard sockets) cannot match
-    # `meta skuid` at all: with `skuid != uid accept` it would fall through to the drop
-    # for every user; here it stays in the base chain and its accept policy.
+    # Positive uid match only: socketless packets (IPv6 ND, kernel NFS, WireGuard) cannot match
+    # `meta skuid` and must stay in the base chain's accept policy instead of reaching the drop.
     lines += ["    chain output {", "        type filter hook output priority filter; policy accept;",
               f"        meta skuid {uid} jump {NFT_FENCE_CHAIN}", "    }",
               f"    chain {NFT_FENCE_CHAIN} {{",
@@ -304,8 +263,8 @@ def render_dropin(site: Site, uid: int) -> str:
              "# matches this uid in the host's namespace, where pasta's host-side sockets live.",
              "[Slice]", "IPAddressDeny=any", "IPAddressAllow=localhost", f"IPAddressAllow={allowed}"]
     if site.ssh_clients:
-        # The filter applies in both directions: let the viewers' SSH sessions in. The
-        # nftables layer still refuses agents-owned connections to these addresses.
+        # Both directions are filtered: admit the viewers' SSH sessions (nftables still refuses
+        # agents-owned connections to them).
         lines.append("IPAddressAllow=" + " ".join(str(n) for n in site.ssh_clients))
     return "\n".join(lines) + "\n"
 
@@ -410,12 +369,9 @@ def install_fence(site: Site, uid: int, root: Path, remove: bool) -> None:
 
 # --- proof -------------------------------------------------------------------
 
-# Runs unchanged on the host's python3 and inside the kit image (python3 -I -c).
-# argv[1] is JSON: {"connect": [[label, host, port], ...], "resolve": [label, name] or
-# null, "loopback": label or null}. The connects run in parallel (a dropped one waits
-# out its 5 s timeout). "loopback" is a listener on the probe's own 127.0.0.1 and one
-# byte each way: in a container, the path OpenCode's --standalone client takes to its
-# child server.
+# Runs unchanged on the host's python3 and in the kit image. argv[1] is JSON {connect: [[label,
+# host, port], ...], resolve: [label, name]|null, loopback: label|null}; connects run in parallel
+# (5 s timeout). loopback is the 127.0.0.1 path OpenCode's --standalone client takes.
 PROBE = r"""
 import json, socket, sys, threading
 spec = json.loads(sys.argv[1])
@@ -462,10 +418,8 @@ LOOPBACK_LABEL = "container:loopback"
 def probe_spec(site: Site, place: str = "host") -> tuple[dict, list[str], list[str]]:
     """(spec, labels that must connect, labels that must fail with the fence on).
 
-    In a container, 127.0.0.1 is the container's own loopback; the host's loopback is
-    reached through pasta as host.containers.internal, so that is the target there.
-    The container's own loopback must work, fenced or not (OpenCode's workers use it);
-    on the host the agents uid's loopback is the host-loopback negative control."""
+    In a container the host's loopback is host.containers.internal (via pasta), and the
+    container's own loopback must work fenced or not (OpenCode's workers use it)."""
     connect = []
     allowed = []
     for name, nets, port_list in (("gitlab", site.gitlab, site.gitlab_ports),
@@ -622,12 +576,10 @@ def preflight(site: Site, root: Path = Path("/"), uid: int | None = None) -> Non
 
 
 def fence_leaks(site: Site) -> list[str]:
-    """Labels of the negative controls this uid can reach right now, from the host.
+    """Labels of the negative controls this uid can reach now, from the host.
 
-    The agents uid cannot read the nftables ruleset (netlink needs CAP_NET_ADMIN), so
-    `start` checks the fence by its effect: every MFR_VM_BLOCKED target must be refused.
-    That holds only while those targets answer without the fence, which the fence-off
-    proof establishes; host-loopback (the VM's own sshd) is refused by nftables alone."""
+    The agents uid cannot read the ruleset (needs CAP_NET_ADMIN), so the fence is checked by its
+    effect; valid only because the fence-off proof shows the targets answer without it."""
     spec, _, blocked_labels = probe_spec(site, "host")
     spec = {"connect": [item for item in spec["connect"] if item[0] in blocked_labels]}
     results = run_probe([sys.executable, "-I", "-c", PROBE, json.dumps(spec)])
@@ -644,7 +596,6 @@ def start(site: Site) -> int:
         raise Refused("podman is not on PATH; the VM runs the kit under rootless Podman")
     leaks = fence_leaks(site)
     if leaks:
-        # Fail closed: no fence installed, a removed fence, or a broken one.
         raise Refused("the egress fence is not in force for this user: " + ", ".join(leaks) +
                       " connected (or gave no result); the admin runs install-fence "
                       "(docs/agents-vm.md#egress-fence-as-the-admin)")
@@ -680,9 +631,8 @@ def observe() -> int:
     else:
         print("observe: name one terminal (for example w-1) or nothing to list them", file=sys.stderr)
         return 2
-    # Rootless Podman finds its containers through HOME and XDG_RUNTIME_DIR; keep the
-    # account's own (a short hc HOME elsewhere makes podman exec miss the container).
-    # sshd sets HOME; a uid with no passwd entry (a kit CI job) keeps whatever it has.
+    # Rootless Podman finds containers via HOME and XDG_RUNTIME_DIR: keep the account's own
+    # (sshd sets HOME; a uid with no passwd entry keeps whatever it has).
     env = dict(os.environ)
     if "HOME" not in env:
         with contextlib.suppress(KeyError):

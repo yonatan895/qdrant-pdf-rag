@@ -1,9 +1,5 @@
-"""Representation enforcement (ingest preflight + serving).
-
-Same-dimension-but-different-representation vectors must never silently
-mix. Every test forces the claimed path: re-embed drift fails closed, and
-record-only drift still proceeds. Hash mode throughout (the gate is
-mode-agnostic; vllm attestation is pinned separately).
+"""Representation enforcement (ingest preflight + serving): same-dimension vectors of a
+different representation never silently mix. Hash mode throughout (the gate is mode-agnostic).
 """
 
 from __future__ import annotations
@@ -79,10 +75,8 @@ def _completions(settings):
     return completion_collection_name(settings)
 
 
-# ---------------------------------------------------------------- compare ----
-# One independent drift value per REEMBED_FIELDS member. Hard-coded, not
-# derived from the product tuple, so a field dropped from REEMBED_FIELDS flips
-# its row red and a newly added field fails the coverage assertion below.
+# Hard-coded, not derived from REEMBED_FIELDS: a dropped field flips its row red and a
+# newly added field fails the coverage assertion below.
 _REEMBED_DRIFT = {
     "schema_version": 2,
     "extraction_rules": "0" * 16,
@@ -121,9 +115,8 @@ def test_compare_manifests_compatible_and_record_only():
     s = _settings()
     wanted = build_manifest(s, RULES)
     assert compare_manifests(build_manifest(s, RULES), wanted) == (COMPATIBLE, [])
-    # The ingest Job's empty-string CONTEXT_LLM_MODEL and the agent's unset
-    # value are one contract value; without normalization a published
-    # generation would read reembed_required forever.
+    # The ingest Job's "" CONTEXT_LLM_MODEL and the agent's unset value are one contract
+    # value; otherwise a published generation reads reembed_required forever.
     assert compare_manifests(
         build_manifest(_settings(context_llm_model=""), RULES),
         build_manifest(_settings(context_llm_model=None), RULES),
@@ -137,7 +130,6 @@ def test_compare_manifests_compatible_and_record_only():
     assert "embed_model_revision" in fields
 
 
-# -------------------------------------------------------------- attestation --
 @pytest.mark.parametrize("rev", ["", "   "])
 def test_attestation_rejects_a_blank_revision_before_store_contact(rev):
     s = _settings(embed_mode="vllm", embed_model="m", dense_dim=64,
@@ -156,7 +148,6 @@ def test_attestation_accepts_a_declared_revision_and_exempts_hash_mode():
     require_attested_revision(_settings())
 
 
-# --------------------------------------------------------------- preflight ---
 def test_preflight_proceeds_for_empty_compatible_and_record_only_targets():
     s = _settings()
     digest, drift = check_ingest_compatible(PointStore(), s, _completions(s), RULES)
@@ -208,7 +199,6 @@ def test_preflight_legacy_or_corrupt_manifest_rejects_with_attest_path():
         check_ingest_compatible(store, s, _completions(s), RULES)
 
 
-# ------------------------------------------------------------------- rekey ---
 def test_rekey_carries_contract_to_staging_id():
     from qdrant_client import models
 
@@ -241,10 +231,8 @@ def test_rekey_carries_contract_to_staging_id():
 
 
 def test_rekey_inherits_live_state_verbatim():
-    """Staging inherits live's contract verbatim: nothing is recomputed from
-    current settings (a drifted run must still fail its preflight, otherwise
-    cloning would launder a migration into a pass), a pending live is not
-    laundered into a committed staging, and an absent source writes nothing."""
+    # Nothing is recomputed from settings: cloning must not launder a drifted run or a
+    # pending live into a pass.
     s = _settings()
     store = PointStore()
     assert rekey_manifest(store, "live__completions", "staging__completions") is False
@@ -266,7 +254,6 @@ def test_rekey_inherits_live_state_verbatim():
     assert read_manifest_record(store, pending_staging).state == STATE_PENDING
 
 
-# ----------------------------------------------------------------- serving ---
 @pytest.mark.anyio
 async def test_serving_outcome_per_stored_contract():
     s = _settings()
@@ -292,16 +279,13 @@ async def test_serving_outcome_per_stored_contract():
         await outcome(ServingManifestQdrant(explode=True), unattested)
 
 
-# --------------------------------------------------------------- lifecycle ---
 def _point(doc_id: str = "D"):
     return SimpleNamespace(id=f"p-{doc_id}", payload={"doc_id": doc_id}, vector=None)
 
 
 class _SameIdOverwriteStore:
-    """Local boundary fake for the lifecycle test: a same-id upsert replaces
-    the prior control state, so the read after a commit sees
-    the committed envelope, never the stale pending first. Only the surface
-    begin/commit/read need is modeled here."""
+    """A same-id upsert replaces the prior control state, so a read after commit sees the
+    committed envelope, never the stale pending one."""
 
     def __init__(self):
         self._points: dict[str, list] = {}
@@ -328,9 +312,8 @@ class _SameIdOverwriteStore:
 
 
 def test_begin_commit_lifecycle():
-    """A contract change opens as pending BEFORE any document work and only
-    the explicit commit flips it; a pending re-declaration stays pending
-    (resume), and a committed same-contract begin is zero-write."""
+    # Pending opens before any document work and only commit flips it; a committed
+    # same-contract begin is zero-write.
     s = _settings()
     store = _SameIdOverwriteStore()
     comp = _completions(s)
@@ -349,8 +332,7 @@ def test_begin_commit_lifecycle():
 
 
 def test_begin_record_only_drift_commits_inline():
-    """Query-prefix drift touches no stored vector, so there is nothing to
-    verify: it commits immediately, never via a pending window."""
+    # Query-prefix drift touches no stored vector: nothing to verify.
     s = _settings()
     store = PointStore()
     comp = _completions(s)
@@ -363,8 +345,7 @@ def test_begin_record_only_drift_commits_inline():
 
 
 def test_preflight_pending_contract_rejects_with_resume_path():
-    """An interrupted A->B migration must never look compatible: the stored
-    pending state refuses skips until `--reingest` resumes."""
+    # An interrupted migration must never look compatible until `--reingest` resumes.
     s = _settings()
     store = PointStore()
     comp = _completions(s)

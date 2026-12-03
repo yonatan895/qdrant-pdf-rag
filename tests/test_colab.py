@@ -32,22 +32,16 @@ gateway_transport = test_local_gateway_sh.gateway_transport
 ROOT = Path(__file__).resolve().parents[1]
 IMAGE = "example.invalid/gateway@sha256:" + "a" * 64
 TEST_TIME_SCALE = 0.2
-# 0.2, not a deeper cut: at 0.05 the 30 s run window scales to 1.5 s, which a
-# loaded 2-core CI runner can miss on subprocess spawn overhead alone. 0.2
-# keeps every window at 4x that margin and still quarters the suite's sleeps.
+# 0.2: at 0.05 the 30 s run window becomes 1.5 s, which a loaded 2-core CI runner can
+# miss on subprocess spawn overhead alone.
 
 
 @pytest.fixture(autouse=True)
 def _scaled_colab_timing(monkeypatch):
-    """Run Colab lifecycle loops at a bounded test time scale so the
-    exact real subprocess/retry/deadline state machine executes without
-    multi-second wall sleeps."""
     monkeypatch.setenv(controller.TEST_TIME_SCALE_ENV, str(TEST_TIME_SCALE))
 
-# Output and auto-allocation semantics follow google-colab-cli v0.8.0
-# commands/session.py, commands/usage.py and commands/ssh.py. The fake SSH
-# really binds the four requested local sockets; Docker's host-gateway fake
-# probes those sockets rather than declaring them reachable by fiat.
+# Fake output follows google-colab-cli v0.8.0. The fake SSH really binds the four local
+# sockets, which Docker's host-gateway fake probes rather than assumes reachable.
 FAKE = r'''
 import json, os, pathlib, sys, time
 root=pathlib.Path(os.environ['FAKE_COLAB_ROOT'])
@@ -348,8 +342,7 @@ def _reference_lock():
 
 
 def _run_trail(state):
-    """Fake-run outcome summary for failure reports: names the cleanup
-    substage behind an otherwise opaque nonzero exit. Never asserts."""
+    """Fake-run summary naming the cleanup substage behind a nonzero exit; never asserts."""
     try:
         manifest = json.loads((Path(state) / "manifest.json").read_text())
     except (OSError, ValueError):
@@ -363,8 +356,6 @@ def _run_trail(state):
 
 
 def _print_refusal_cause(exc):
-    """Default test sink: the exception behind a fixed refusal line,
-    printed to the test's captured stdout (shown only for failing tests)."""
     print(f"refusal cause: {type(exc).__name__}: {exc}"
           + (f" <- {type(exc.__cause__).__name__}: {exc.__cause__}" if exc.__cause__ else ""))
 
@@ -405,14 +396,11 @@ def _prepare_new(source_state, state, *, profile="COLAB_CPU_TRANSPORT", extra=()
     return state
 
 
-# A persistent stop failure is retried until the run deadline, so such a
-# test lasts one deadline. Preparing the failing run with this shorter,
-# still-ordinary deadline keeps the retry-until-deadline path under test (the
-# work window stays several times a normal run) without waiting 30 s.
+# A persistent stop failure retries until the run deadline: this shorter deadline keeps
+# that path under test without waiting 30 s.
 SHORT_DEADLINE_SECONDS = "12"
-# The production path admits the retained Qdrant and the gateway network before its
-# native workload starts; in a one-CPU CI slot (the dev kit lane) that alone
-# takes most of a 12 s run's 8 s work window, so its short deadline is longer.
+# Production admits the retained Qdrant and gateway network first; on a one-CPU CI slot
+# that takes most of a 12 s run's 8 s work window.
 SHORT_PRODUCTION_DEADLINE_SECONDS = "20"
 
 
@@ -451,7 +439,6 @@ def _run_fake(state, workload=("/bin/true",)):
 
 
 def _run_direct(command, state, *workload, timeout=15, cwd=None):
-    """The real `scripts/colab.py` in a child process: the executable boundary."""
     try:
         return subprocess.run([*command, "run", "--state", str(state), "--approve-cu", "20", *workload],
                               capture_output=True, text=True, timeout=timeout, check=False, cwd=cwd)
@@ -487,7 +474,6 @@ def _seed_owned_assignment(run, root, *, unrelated=None):
 
 
 def _allocated_cleanup_run(lab):
-    """Actual pinned CLI creation/ownership, without model or transport setup."""
     root, state, _ = lab
     run = controller.Run(state)
     run.expiry = time.time() + 30
@@ -569,9 +555,7 @@ def test_unbound_allocation_with_empty_listing_remains_unverified(lab):
 
 
 def test_current_behaviour_pre_allocation_failure_leaves_cleanup_required(lab, tmp_path):
-    """A run failing before allocation parks the state in cleanup_required with no path
-    back to prepared: run refuses it, stop leaves it terminal, and only a fresh prepare
-    recovers."""
+    """Run refuses it, stop leaves it terminal; only a fresh prepare recovers."""
     root, base_state, _ = lab
     state = tmp_path / "burn-pre-alloc"
     _prepare_new(base_state, state)
@@ -630,8 +614,7 @@ def test_fresh_run_refuses_preexisting_private_cli_store_without_any_cloud_comma
 ])
 def test_unavailable_final_usage_is_explicit_and_cannot_block_exact_release_then_next_run(
         lab, entry, mode):
-    """Holds for both the run cleanup and the named recovery command; an
-    unavailable read is recorded as such, never invented."""
+    """Holds for both the run cleanup and the named recovery command."""
     root, state, _ = lab
     available = mode == "available"
     run = _allocated_cleanup_run(lab)
@@ -696,8 +679,6 @@ def test_native_gateway_pg_readiness_interruption_and_recovery_preserve_foreign_
     gateway_root, gateway_env, urls, _ = gateway_transport
     for key, value in gateway_env.items():
         monkeypatch.setenv(key, value)
-    # The exact probed endpoints remain tiny loopback handlers. The prepared
-    # controller uses the same explicit Docker owner and configuration.
     ports = [url.rsplit(":", 1)[1].split("/", 1)[0] for url in urls]
     state = _prepare_new(original, root / "native-owned-cleanup", extra=(
         "--docker", gateway_env["GATEWAY_DOCKER_BIN"], "--reasoning-port", ports[0],
@@ -733,8 +714,6 @@ def test_native_gateway_pg_readiness_interruption_and_recovery_preserve_foreign_
         assert containers[owned_id]["name"] == run.config["gateway_name"] + "-pg"
         assert child.poll() is None
         if interruption == "terminate":
-            # Exercise the real controller's TERM then finite KILL policy,
-            # rather than manually invoking a new cleanup helper.
             run.terminate(child)
             assert json.loads(container_file.read_text()) == foreign, "owned daemon PG survived controller TERM"
             assert run.cleanup() is True
@@ -779,8 +758,8 @@ def test_native_gateway_pg_readiness_interruption_and_recovery_preserve_foreign_
 
 @functools.lru_cache(maxsize=1)
 def _production_fixture_paths():
-    # Only the native admission/import/recipe closure, with explicit finite
-    # fixture bounds. No checkout, environment, corpus or model-tree copy.
+    # Only the native admission/import/recipe closure: no checkout, environment, corpus or
+    # model-tree copy.
     names = {
         "mainframe_rag.serve.colab_production", "mainframe_rag.serve.colab_corpus",
         "mainframe_rag.ingest.run_ingest", "mainframe_rag.ingest.ibm_pdf",
@@ -896,9 +875,8 @@ PY
 
 
 def _distinct_local_ports(count):
-    """Pick `count` loopback ports in one allocation: every socket
-    stays bound until all are chosen, so the kernel cannot hand back a port
-    this allocation just released (the controller refuses duplicate ports)."""
+    """Every socket stays bound until all `count` are chosen, so no port repeats (the
+    controller refuses duplicate ports)."""
     with contextlib.ExitStack() as stack:
         sockets = [stack.enter_context(socket.socket()) for _ in range(count)]
         for sock in sockets:
@@ -907,12 +885,8 @@ def _distinct_local_ports(count):
 
 
 def _real_ssh_keygen(binaries):
-    """The lab's ssh-keygen: the real OpenSSH tool, never a fake.
-
-    OpenSSH refuses to run for a uid without an account ("No user exists for
-    uid"), as in the dev kit image under an arbitrary CI uid. There the real
-    tool runs under nss_wrapper with a private account for this uid; elsewhere
-    the controller resolves it from PATH as an operator's run does."""
+    """The real OpenSSH ssh-keygen. OpenSSH refuses a uid without an account (the dev kit
+    image under an arbitrary CI uid); there it runs under nss_wrapper."""
     try:
         pwd.getpwuid(os.getuid())
         return []
@@ -1241,9 +1215,7 @@ def _write_fake_binaries(binaries: Path) -> Path:
 
 @pytest.fixture(scope="module")
 def _cpu_proof_cache(tmp_path_factory):
-    """Cache one genuinely executed CPU-transport proof per source-closure variant
-    so GPU/storage test setup reuses a real transport-receipt.json without
-    repeating identical CPU runs."""
+    """One executed CPU-transport proof per source-closure variant, reused by GPU/storage setup."""
     cache = {}
     roots = []
     try:
@@ -1825,8 +1797,7 @@ def test_snapshot_recovery_releases_owned_session_despite_changed_origin_then_ne
 
 @pytest.mark.parametrize("holder", ["recorded-pid", "unrecorded-pid"])
 def test_separate_run_states_share_assignment_ownership_and_allow_next_run(lab, monkeypatch, capsys, holder):
-    """One account-wide assignment lock; the refusal names its holder and a
-    distinct state cannot allocate until that owner releases it."""
+    """One account-wide assignment lock; the refusal names its holder."""
     root, state, _ = lab
     second = _prepare_new(state, root / "second-private-run")
     entered = []
@@ -1851,8 +1822,8 @@ def test_separate_run_states_share_assignment_ownership_and_allow_next_run(lab, 
 
 
 def test_slow_diagnostics_poll_is_not_ready_then_run_completes_and_next_run_works(lab, monkeypatch):
-    """One readiness poll slower than its 10 s command bound means "not
-    ready yet", bounded by the readiness deadline; it never fails the session."""
+    """A poll slower than its 10 s command bound means "not ready yet", bounded by the
+    readiness deadline."""
     root, state, _ = lab
     slow = _prepare_new(state, root / "slow-diagnostics-poll", extra=("--deadline-seconds", "60"))
     monkeypatch.setenv("FAKE_COLAB_SCENARIO", "slow_diagnostics")
@@ -1902,8 +1873,7 @@ def test_failed_runtime_ends_run_with_the_failure_message(lab, monkeypatch):
 
 
 def test_transient_budget_poll_failure_keeps_session_then_run_completes_and_next_run_works(lab):
-    """One failed running CU poll (DNS blip) is not fatal while the last
-    observation of the owned assignment is fresh; it is counted and the run ends normally."""
+    """A failed CU poll (DNS blip) is tolerated while the last owned observation is fresh."""
     root, state, _ = lab
     # usage call 0 is the initial budget, 1 follows allocation, 2 is the hold loop's first poll.
     (root / "fail-calls.json").write_text(json.dumps({"usage": [2]}))
@@ -1919,8 +1889,7 @@ def test_transient_budget_poll_failure_keeps_session_then_run_completes_and_next
 
 
 def test_budget_poll_failure_without_fresh_owned_observation_refuses_then_releases(lab):
-    """A failed poll is tolerated only when the last observation
-    includes the owned assignment and is younger than USAGE_STALE_SECONDS."""
+    """Fresh: includes the owned assignment and is younger than USAGE_STALE_SECONDS."""
     root, state, _ = lab
     run = _allocated_cleanup_run(lab)
     (root / "fail-calls.json").write_text(json.dumps({"usage": [2, 3]}))
@@ -1950,11 +1919,9 @@ def test_failed_poll_right_after_allocation_cannot_bound_cap_and_fails_closed(la
 
 @pytest.mark.parametrize("failed", [{"stop": [0]}, {"sessions": [4, 5]}])
 def test_transient_release_failure_is_retried_until_absence_then_next_run_works(lab, failed, monkeypatch):
-    """A failed stop or absence check during an outage is retried within
-    the hard deadline instead of leaving the session billing unverified."""
+    """Retried within the hard deadline instead of leaving the session billing unverified."""
     root, state, _ = lab
-    # The retry pause is a delay, not the behavior under test; the run is
-    # in-process, so a short pause exercises the same retry-until-absence loop.
+    # A short pause runs the same in-process retry-until-absence loop.
     monkeypatch.setattr(controller, "RELEASE_RETRY_SECONDS", .2)
     # sessions calls 0-2 precede/prove allocation and transport, 3 is export
     # ownership, so 4 and 5 are the release's ownership and absence checks.
@@ -2078,9 +2045,7 @@ def _assert_process_not_live(pid: int) -> None:
 
 
 def test_closed_child_pipes_overflow_after_scheduler_pause_is_capped_then_next_command_works(lab, monkeypatch):
-    """A scheduler pause past the drain grace must still cap captured output
-    at the limit (reading only one overflow byte), flag the truncation and
-    leave the controller able to run the next command."""
+    """Capped at the limit (reading one overflow byte) and flagged as truncated."""
     _, state, _ = lab
     run = controller.Run(state)
     stdout = "complete | ordinary α\n".encode()
@@ -2149,9 +2114,8 @@ def test_closed_child_pipes_overflow_after_scheduler_pause_is_capped_then_next_c
 
 
 def test_late_scheduled_drain_keeps_complete_identity_output_then_next_command_works(lab, monkeypatch):
-    """A drain thread scheduled late (a loaded CI runner) still gets the bounded
-    grace after a forced stop, so the command keeps its complete output instead
-    of failing with "owned output drain did not stop within its bounded grace"."""
+    """A late-scheduled drain (loaded CI runner) still gets the bounded grace after a forced
+    stop, instead of failing "owned output drain did not stop"."""
     _, state, _ = lab
     run = controller.Run(state)
     drain = controller.ProcessCapture.drain
@@ -2457,8 +2421,7 @@ def test_cpu_transport_survives_delayed_listener_inside_run_deadline_then_next_r
 
 
 def test_sandbox_hold_hands_off_without_snapshot_interpreter_then_releases_and_next_run_works(lab):
-    """The hold workload keeps the session until its margin, then ends a
-    completed run; sandbox.env carries routing/ownership, not the snapshot interpreter."""
+    """sandbox.env carries routing/ownership, not the snapshot interpreter."""
     root, base, _ = lab
     state = _prepare_hold(base, root / "sandbox-hold")
     assert _run_fake(state, ("scripts/colab_hold.py",)) == 0
@@ -2617,9 +2580,8 @@ print(json.dumps({'qdrant':s.qdrant_url,'embedding':s.embed_base_url,'reasoning'
                   'reranking':s.rerank_base_url,'reranking_model':s.rerank_model,
                   'reranking_key_owned':s.rerank_api_key=='sk-original-reranking'}))
 """
-    # The owner's generated gateway file exports these canonical names before
-    # the native consumer starts. Original fake leg values preserve that shell
-    # boundary without rendering or starting a gateway and without real keys.
+    # The owner's generated gateway file exports these canonical names first; fake leg values
+    # keep that shell boundary without a gateway or real keys.
     leg_exports = """
 export LLM_BASE_URL=http://localhost:40127/v1 LLM_MODEL_REASONING="$3" LLM_API_KEY=sk-original-reasoning
 export EMBED_BASE_URL=http://localhost:40127/v1 EMBED_API_KEY=sk-original-embedding
@@ -3597,7 +3559,6 @@ def test_rerank_profiles_are_refused_for_production_and_fresh_index_initializati
 
 @pytest.mark.parametrize("lab", ["COLAB_CPU_TRANSPORT"], indirect=True)
 def test_refusal_cause_reaches_only_the_test_sink_never_the_user_message(lab, monkeypatch, capsys):
-    """The fixed refusal hides the cause from users; a test can still read it."""
     root, state, _ = lab
     second = _prepare_new(state, root / "second-private-run")
 
@@ -3640,7 +3601,6 @@ def _prepare_g4(source_state, state, *extra, expect=0):
 
 
 def _env_recorder(root):
-    """A private workload that records the environment it was actually given."""
     script = root / "record-env"
     script.write_text(f"#!{sys.executable}\n"
                       "import json, os, pathlib\n"
@@ -3684,11 +3644,8 @@ def test_unparameterised_prepare_writes_the_manifest_it_always_wrote(lab, monkey
 @pytest.mark.parametrize("lab", ["COLAB_G4_BF16"], indirect=True)
 @pytest.mark.parametrize("name", ["GATEWAY_TOKENIZE", "GATEWAY_REASONING"])
 def test_ambient_gateway_render_switches_never_reach_the_run(lab, monkeypatch, name):
-    """An exported `GATEWAY_TOKENIZE=off` (the estimator-only lane) or
-    `GATEWAY_REASONING=off` must not reach `run_local_gateway.sh`: it would
-    change the prepared venue (no /tokenize, so estimator counts and another cap
-    rule; or no reasoning route). The gateway render depends only on prepared
-    state, like `GATEWAY_SHAPE`."""
+    """Exported GATEWAY_TOKENIZE=off or GATEWAY_REASONING=off would change the prepared venue;
+    the gateway render depends only on prepared state."""
     root, state, _ = lab
     monkeypatch.setenv(name, "off")
     assert _run_fake(state, (str(_env_recorder(root)),)) == 0
@@ -3700,9 +3657,8 @@ def test_ambient_gateway_render_switches_never_reach_the_run(lab, monkeypatch, n
 
 @pytest.mark.parametrize("lab", ["COLAB_G4_BF16"], indirect=True)
 def test_ambient_agent_settings_never_reach_the_workload(lab, monkeypatch):
-    """A shell value not recorded by `prepare` (such as LLM_RESERVED_OUTPUT_TOKENS
-    or LLM_STREAM) never reaches `workload-env.json`/`sandbox.env`, where it
-    would change caps and counts without binding approval."""
+    """An unprepared shell value (LLM_RESERVED_OUTPUT_TOKENS, LLM_STREAM) would change caps
+    and counts without binding approval."""
     root, state, _ = lab
     monkeypatch.setenv("LLM_RESERVED_OUTPUT_TOKENS", "8192")
     monkeypatch.setenv("LLM_STREAM", "true")

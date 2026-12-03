@@ -29,12 +29,8 @@ SYSTEM_DIRS = ("/usr/bin", "/bin")
 def system_path(*front: str | os.PathLike[str], system_dirs: tuple[str, ...] = SYSTEM_DIRS) -> str:
     """A narrowed PATH: the `front` directories, then only the system tool directories.
 
-    The product scripts still need the operator's `python3` (common.sh refuses
-    without it). Ubuntu keeps it in /usr/bin; the dev kit image keeps only
-    python3.14 there and `python3` in /opt/app-root/bin. When the
-    system directories hold no `python3`, the directory of the one the test
-    environment resolves follows them, so a system tool still wins.
-    """
+    common.sh needs `python3`; the dev kit image has it only in /opt/app-root/bin,
+    so when the system dirs lack it, the test interpreter's dir follows them."""
     dirs = [os.fspath(path) for path in front] + list(system_dirs)
     if shutil.which("python3", path=os.pathsep.join(system_dirs)) is None:
         interpreter = shutil.which("python3")
@@ -128,9 +124,8 @@ def make_bin_tree(tmp_path: Path, scripts: list[str]) -> Path:
     return tmp_path
 
 
-# A stdlib-shadowing module a group-only change could add next to a protected
-# script. It records that it ran, then hands over to the
-# real module so the run otherwise behaves normally. The record is the finding.
+# A stdlib shadow a group-only change could plant next to a protected script:
+# records that it ran, then hands over to the real module.
 STDLIB_SHADOW = """\
 import os as _os, sys as _sys
 with open({marker!r}, "a") as _log:
@@ -151,10 +146,7 @@ def plant_stdlib_shadows(tree: Path, places: dict[str, tuple[str, ...]], marker:
                          python: str) -> list[str]:
     """Write a recording shadow of each named stdlib module into each directory.
 
-    `form` is "py" (source) or "pyc" (a sourceless .pyc compiled by `python`,
-    the interpreter the scripts under test run). Returns the planted paths,
-    relative to `tree`.
-    """
+    `form` is "py" or "pyc" (sourceless, compiled by `python`). Returns paths relative to `tree`."""
     planted = []
     for directory, names in places.items():
         for name in names:
@@ -207,10 +199,7 @@ def copy_license_inputs(tmp_path: Path) -> None:
 
 
 def tar_gz(entries: list[tuple[tarfile.TarInfo, bytes | None]]) -> bytes:
-    """A gzip tar of exactly these entries (regular files get their bytes).
-
-    Byte-stable for the same entries: the gzip header mtime is 0, not the clock,
-    so a pin computed from one call matches the next."""
+    """A gzip tar of exactly these entries; byte-stable (gzip mtime 0) so pins match across calls."""
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w") as archive:
         for info, data in entries:
@@ -305,12 +294,9 @@ def symlink_tools(tmp_path: Path, tools: tuple[str, ...]) -> None:
 
 
 def write_git_identity_stub(tree: Path, sha: str) -> None:
-    """Hermetic executing-checkout identity for fixtures that claim a packed
-    release (a MANIFEST present, not dry-run): common.sh::check_checkout_sha
-    fails closed on an unresolvable checkout, so such fixtures say
-    which commit is checked out and that it is clean. Real-git cases live in
-    the checkout_guard tests; everything but those reads (HEAD, diff, the
-    index-flag listing) is real git."""
+    """Stub HEAD/diff/index-flag git reads for fixtures that claim a packed release:
+    common.sh::check_checkout_sha fails closed on an unresolvable checkout.
+    Everything else is real git."""
     import shlex
 
     real = shutil.which("git")
@@ -383,13 +369,9 @@ GAP_MANIFEST_LINES = (
 
 def write_signed_manifest(dist: Path, content: str, *, origin: str | None = "upstream",
                           key: Path | None = None, gap_fields: bool = True) -> None:
-    """Write dist/MANIFEST.txt plus a real signature chain for it: SHA256SUMS
-    listing exactly MANIFEST.txt, SHA256SUMS.sig and sneakernet-signing.pub
-    (throwaway RSA key, reused per process). The guard verifies this chain
-    before trusting the MANIFEST. `origin` appends the signed `origin:` line
-    pack.sh writes (None leaves it out), and `key` signs instead of the
-    upstream release key. When `origin == "gap"` and `gap_fields` is True,
-    appends valid gap_* metadata lines."""
+    """Write dist/MANIFEST.txt plus a real SHA256SUMS/.sig/.pub chain over it.
+    `origin` adds the signed `origin:` line (None omits it), `key` replaces the
+    upstream key, and `gap_fields` with origin "gap" adds valid gap_* lines."""
     key = key or release_key()
     if origin is not None:
         content = content + ("" if content.endswith("\n") or not content else "\n") + f"origin: {origin}\n"
@@ -403,16 +385,9 @@ def write_signed_manifest(dist: Path, content: str, *, origin: str | None = "ups
 
 
 def connected_checkout(env: dict, explicit=()) -> dict:
-    """Give a live (non-dry-run) fixture the connected opt-out.
-
-    These hermetic trees are plain copies, not verified signed releases, so a
-    live run of load/deploy/ingest/validate would be refused before the
-    behavior under test. They take AIRGAP_UNVERIFIED_CHECKOUT=1 with
-    CI_REHEARSAL=1, which keeps the unverified-checkout rules (no-MANIFEST notice,
-    trust on first use). Dry-run gets nothing; a key the caller names in
-    `explicit` (set or removed) keeps the caller's choice. The verified-release
-    path and the opt-out itself are tested in tests/test_airgap_validate_sh.py
-    (checkout_guard tests)."""
+    """Set AIRGAP_UNVERIFIED_CHECKOUT=1 + CI_REHEARSAL=1 on a live fixture: plain-copy
+    trees are not signed releases and would be refused first. Dry-run gets
+    nothing; keys named in `explicit` keep the caller's choice."""
     dryrun = env.get("AIRGAP_DRYRUN", "").lower() in ("1", "true", "yes")
     if not dryrun:
         for key in ("AIRGAP_UNVERIFIED_CHECKOUT", "CI_REHEARSAL"):
@@ -471,11 +446,7 @@ def gen_other_pub(tmp_path: Path, name: str = "other") -> Path:
 
 
 def skopeo_stub(digest_char: str, materialize: bool = False) -> str:
-    """Canned `inspect` digest + optional oci-archive materialization.
-
-    pack.sh needs the materialize arm (it "pulls" into tar files);
-    load.sh only needs inspect + arg logging.
-    """
+    """Canned `inspect` digest + optional oci-archive materialization (pack.sh "pulls" into tars)."""
     digest = "sha256:" + digest_char * 64
     materialize_arm = ""
     if materialize:
@@ -545,9 +516,7 @@ def rendered_env(rendered: str, name: str) -> dict:
 class FakeHttpServer:
     """Loopback HTTP server for trace-backend and Qdrant tests; records every request.
 
-    `respond(request) -> (status, json_body)`, where request is a dict with
-    method, path, query (parse_qs), headers and body (decoded JSON or None).
-    """
+    `respond(request) -> (status, json_body)`; request has method, path, query, headers, body."""
 
     def __init__(self, respond):
         import http.server
@@ -593,19 +562,11 @@ class FakeHttpServer:
 
 
 class FakeQdrant:
-    """In-memory Qdrant REST fake for the layout check and the retire step,
-    faithful to the observed 1.19 behaviour the scripts rely on:
-    `GET /aliases`; `exists` is true for an alias name as well as a
-    collection; `DELETE` of an absent or alias name answers `result: false`
-    and changes nothing; reads of an absent collection are 404; collection
-    snapshot listings exist only while the collection does.
-
-    Keys: the read key may only read; every write needs the writer key.
-    `faults` maps an operation label (`"<op>:<collection>"` or `"<op>"`) to
-    the number of upcoming matching requests that fail with HTTP 500, which
-    simulates a crash at that point. `bad_snapshots` lists snapshot
-    collections whose listing omits the checksum.
-    """
+    """In-memory Qdrant REST fake matching observed 1.19 behaviour: `exists` is true for
+    aliases too; `DELETE` of an absent/alias name answers `result: false`; absent reads 404;
+    snapshot listings vanish with the collection. Writes need the writer key.
+    `faults` maps `"<op>[:<collection>]"` to a count of upcoming HTTP 500s (a crash there);
+    `bad_snapshots` lists collections whose snapshot listing omits the checksum."""
 
     READ_KEY = "reader-key-0123456789abcdef"
     WRITE_KEY = "writer-key-fedcba9876543210"
@@ -834,11 +795,8 @@ def release_identity(bundle_dir: Path) -> str:
 
 
 def record_gap_promotion(tree: Path, identity: str, namespace: str, registry: str) -> None:
-    """Record a promotion of `tree` as a successful promotion deploy records it:
-    the tree's own common.sh marker functions, its path and inode, the
-    given NAMESPACE and INTERNAL_REGISTRY. For suites whose fixture cannot run
-    deploy.sh; test_airgap_deploy_sh proves deploy.sh writes these bytes only
-    after its rollout succeeds."""
+    """Record a promotion of `tree` the way a successful promotion deploy does (common.sh
+    markers, path/inode, NAMESPACE, INTERNAL_REGISTRY), for suites that cannot run deploy.sh."""
     probe = tree / "scripts" / "airgap" / "record-promotion-probe.sh"
     probe.write_text('. "$(dirname -- "$0")/common.sh"\n'
                      '_record_gap_promotion "$(_gap_promotion_text "$1")"\n')

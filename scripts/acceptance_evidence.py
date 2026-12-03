@@ -20,10 +20,7 @@ from scripts.ci_evidence import junit_bytes
 from scripts.unit_evidence import validate as validate_unit_coverage
 
 LIMIT = 16 * 1024 * 1024
-# Decompressed evidence members and the JSON parsed from them. Unit evidence
-# lists every collected test id per shard, so it grows with the suite: it
-# passed 16 MiB (about 18.7 MiB per shard) once the suite reached ~10.6k
-# tests. Downloads and compressed archives stay under LIMIT.
+# Unit evidence lists every test id per shard and grows with the suite (~18.7 MiB/shard at ~10.6k tests).
 MEMBER_LIMIT = 64 * 1024 * 1024
 
 
@@ -40,8 +37,7 @@ class NativeProducer:
     receipt_lane: str | None = None
 
 
-# These are native job names, including each independently executed unit shard.
-# They do not replace review_tooling's impact/required-lane policy.
+# Native job names; they do not replace review_tooling's required-lane policy.
 PRODUCERS = (
     NativeProducer('agent-context.yml', 'check-context', 'check-context', 'context_check', 'context', 'execution', True),
     NativeProducer('ci.yml', 'lint', 'lint', 'lint_and_types', 'lint', 'execution'),
@@ -65,9 +61,7 @@ def require(condition: bool) -> None:
         raise ValueError('native evidence identity or execution does not satisfy policy')
 
 
-# GitHub serves at most 1,000 results for a filtered list (workflow runs with
-# event, branch, head_sha, actor, status, created or check_suite_id); a later
-# page reports total_count 0 and no rows.
+# GitHub serves at most 1,000 results for a filtered list; a later page reports total_count 0.
 API_WINDOW = 1000
 WINDOW_REPORT = 'list exceeds the GitHub 1000-result API window; evidence is incomplete'
 
@@ -108,11 +102,7 @@ def object_json(raw: bytes) -> dict[str, Any]:
 
 
 def _witness_base_name(name: Any) -> Any:
-    """Strip pytest's trailing ``[params]`` so a parametrized witness still matches.
-
-    Plain test function names cannot contain brackets, so a trailing ``[...]``
-    segment is always parametrization, never part of the defined name.
-    """
+    """Strip pytest's trailing ``[params]`` so a parametrized witness still matches."""
     if isinstance(name, str) and name.endswith(']') and '[' in name:
         return name.split('[', 1)[0]
     return name
@@ -142,8 +132,7 @@ def validate_hazard_report(report: dict[str, Any], execution: str, policy: dict[
     catalogue_bytes = policy['catalogue']
     approved_bytes = policy.get('approved_catalogue', catalogue_bytes)
     if approved_bytes != catalogue_bytes:
-        # Trust is established by the caller's native decision validation.
-        # Recheck the structural boundary here before consuming candidate data.
+        # Recheck the structural boundary before consuming candidate data.
         from scripts.verifier_approval import allowed_anchor_change
 
         allowed_anchor_change(approved_bytes, catalogue_bytes)
@@ -187,9 +176,7 @@ def validate_hazard_report(report: dict[str, Any], execution: str, policy: dict[
 def require_same_merge(candidate: dict[str, Any], current: dict[str, Any], other: dict[str, Any]) -> None:
     """Accept another test-merge commit only as the current one's content twin.
 
-    GitHub can regenerate a test merge with a different timestamp/SHA.
-    Parent names alone do not prove the executed source: compare trees from
-    independently fetched commit records, never a receipt- or record-supplied tree.
+    GitHub regenerates test merges with new SHAs; compare independently fetched trees, never supplied ones.
     """
     require(current['sha'] == candidate['execution_sha'])
     parents = [candidate['base_sha'], candidate['head_sha']]
@@ -210,12 +197,8 @@ def normalize_native(
 ) -> dict[str, Any]:
     """Reject stale/misattributed receipts before returning a native lane result.
 
-    run is the attempt of the latest selected run that executed job: the
-    latest attempt, or the earlier attempt whose record a failed-jobs rerun
-    carried forward unchanged. job comes from that attempt's jobs endpoint.
-    Hashes identify the approved producer code, not artifact claims.
-    Selection, API pagination, actor authorization and rechecking currentness
-    immediately before publication remain the caller's responsibilities.
+    `run` is the attempt that executed `job` (a failed-jobs rerun may carry an earlier one forward).
+    Selection, pagination, actor authorization and the pre-publication currentness recheck stay the caller's.
     """
     require(hashlib.sha256(workflow_source).hexdigest() == workflow_digest)
     require(run['event'] == 'pull_request')
@@ -252,8 +235,7 @@ def normalize_native(
     require(all(type(report.get(key)) is type(value) and report.get(key) == value
                 for key, value in expected.items()))
     require(report['passed'] is True and type(report['exit_code']) is int and report['exit_code'] == 0)
-    # Native API head_sha is the PR head, whereas checkout/workflow SHA is the
-    # merge revision. The commit API, not the receipt, establishes its parents.
+    # API head_sha is the PR head, the checkout SHA the merge; the commit API, not the receipt, gives parents.
     require(report['execution_sha'] == execution_commit['sha'])
     require_same_merge(candidate, candidate_commit, execution_commit)
     parents = [candidate['base_sha'], candidate['head_sha']]
@@ -266,19 +248,13 @@ def normalize_native(
         require(all(type(counts.get(key)) is int and counts[key] == 0
                     for key in ('failed', 'errors', 'skipped')))
         if producer.lane == 'context_check':
-            # The dependency-free unittest producer counts its actual result;
-            # its approved code is the authority, not a JUnit file it never emits.
+            # The unittest producer emits no JUnit: its approved code is the authority.
             require('tests.xml' not in files)
         else:
             require(junit_bytes(files['tests.xml']) == counts)
             if producer.lane == 'agent_probes':
-                # Counts alone cannot substitute unrelated passing tests for
-                # live transport, traced execution and cancellation witnesses.
-                # Pytest renders each parametrized case as ``name[params]``,
-                # so group by the defined base name: covering more endpoints
-                # must not read as a missing witness. Multiple records for one
-                # witness are only accepted as distinct parametrized cases;
-                # exact duplicates or plain-name multiples stay rejected.
+                # Counts cannot stand in for named witnesses. Group by base name; several records
+                # for one witness pass only as distinct parametrized cases, never exact duplicates.
                 groups: dict[tuple[Any, Any], list[Any]] = {}
                 for case in ET.fromstring(files['tests.xml']).iter('testcase'):
                     key = (case.get('classname'), _witness_base_name(case.get('name')))

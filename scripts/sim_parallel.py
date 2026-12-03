@@ -1,19 +1,8 @@
 #!/usr/bin/env python3
 """Run the simulation tier as N concurrent pytest processes (CI wall time).
 
-The tier is one pytest selection whose cost is dominated by serial process
-spawns (ingest pool, publisher crash workers). Each shard is a separate pytest
-process with its OWN disposable Qdrant container (the `qdrant_url` fixture
-starts one per process), so shards share no collections, aliases or ports.
-
-Fail-closed, like the single-process run:
-  * the node ids are collected once with the exact selection given;
-  * every collected id must appear as an executed testcase in the merged
-    JUnit (a shard that dies early cannot hide tests);
-  * any shard exit code, failure, error or skip fails the run.
-With QDRANT_SIM_URL set (one shared server, GitLab service) sharding would
-make shards collide on that server, so the selection runs as a single process.
-
+Each shard gets its own Qdrant container. Fail-closed: every collected id must be executed in the
+merged JUnit, and any shard failure or skip fails. With QDRANT_SIM_URL (one shared server) it runs unsharded.
 Usage: sim_parallel.py --shards N --junit OUT.xml -- python -m pytest -m integration ...
 """
 from __future__ import annotations

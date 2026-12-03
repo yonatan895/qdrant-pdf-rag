@@ -34,8 +34,7 @@ def test_hash_embedder_is_deterministic_normalized_and_offline():
 
 
 def test_vllm_mode_with_base_url_dispatches_to_vllm_embedder_not_hash():
-    """vllm settings (even with embed_base_url set) must build the real
-    VllmEmbedder, never HashEmbedder; construction needs no network."""
+    """Construction needs no network even with embed_base_url set."""
     from mainframe_rag.ingest.embed import HashEmbedder, VllmEmbedder
 
     s = Settings(embed_mode="vllm", embed_base_url="http://embed.invalid/v1",
@@ -56,10 +55,8 @@ def test_hash_mode_needs_no_dense_dim_and_rejects_vllm_requirement():
 
 
 def test_vllm_embedder_encodes_queries_and_documents_with_their_own_bm25_encoder(monkeypatch):
-    """FastEmbed BM25 has a document encoder (term-frequency
-    saturation, length normalization) and a query encoder (each distinct
-    term at weight 1). Ingest keeps the document encoder; a query must never
-    go through it, or a repeated query term is weighted like a document's."""
+    """FastEmbed's BM25 document encoder saturates term frequency; a query must use the query
+    encoder (each distinct term at weight 1), or a repeated term is weighted like a document's."""
     from types import SimpleNamespace
 
     import numpy as np
@@ -92,14 +89,12 @@ def test_vllm_embedder_encodes_queries_and_documents_with_their_own_bm25_encoder
 
 
 def test_hash_sparse_query_matches_sparse_so_hash_baselines_hold():
-    """The hash leg has one sparse encoding for both sides, like dense_query."""
     embedder = build_embedder(_hash_settings())
     text = "torque the widget screws; torque specs"
     assert embedder.sparse_query([text]) == embedder.sparse([text]) == hash_sparse_embed([text])
 
 
 def _header_capturing_embedder(api_key):
-    """VllmEmbedder double recording the headers kwarg of its /embeddings POST."""
     from types import SimpleNamespace
 
     from mainframe_rag.ingest.embed import VllmEmbedder
@@ -138,7 +133,6 @@ def test_vllm_embedder_auth_header_present_only_when_key_set():
 
 
 def _counting_vllm_embedder(**overrides):
-    """VllmEmbedder over a fake HTTP client that counts /embeddings POSTs."""
     from types import SimpleNamespace
 
     from mainframe_rag.ingest.embed import VllmEmbedder
@@ -168,8 +162,7 @@ def _counting_vllm_embedder(**overrides):
 
 
 def test_embed_bound_refuses_before_the_post_and_never_truncates():
-    """An over-bound input is refused with counts only — the
-    endpoint is never called for the batch (not even for its in-bound
+    """Refused with counts only: the endpoint is never called for the batch (not even its in-bound
     members) and nothing is truncated. The bound counts the query prefix."""
     import pytest
 
@@ -195,16 +188,14 @@ def test_embed_bound_refuses_before_the_post_and_never_truncates():
 
 
 def test_embed_bound_default_is_unbounded_legacy_behaviour():
-    """With no bound selected, a 43k-character input is still embedded whole."""
     embedder, posts = _counting_vllm_embedder()
     embedder.dense(["J" * 43301])
     assert posts == [["J" * 43301]]
 
 
 def _recording_vllm_embedder(**overrides):
-    """VllmEmbedder over a fake endpoint that records each POST's inputs and
-    answers with text-derived vectors in reversed index order, so a test can
-    prove the caller re-sorts by index and keeps results aligned to inputs."""
+    """Answers with text-derived vectors in reversed index order, so a test proves the caller
+    re-sorts by index and keeps results aligned to inputs."""
     from types import SimpleNamespace
 
     from mainframe_rag.ingest.embed import VllmEmbedder
@@ -234,9 +225,7 @@ def _recording_vllm_embedder(**overrides):
 
 
 def test_dense_requests_stay_within_the_char_and_input_bounds_in_order():
-    """One dense call is sent as several POSTs, each within the
-    character and input bounds, packed in input order; the vectors come back
-    aligned to the inputs across request boundaries."""
+    """The vectors come back aligned to the inputs across request boundaries."""
     embedder, posts = _recording_vllm_embedder(
         embed_request_max_chars=1000, embed_request_max_inputs=3
     )
@@ -251,8 +240,6 @@ def test_dense_requests_stay_within_the_char_and_input_bounds_in_order():
 
 
 def test_an_input_over_the_request_char_bound_is_sent_alone_and_whole():
-    """The request bound never truncates or drops an input; one
-    longer than the bound goes in a request of its own."""
     embedder, posts = _recording_vllm_embedder(
         embed_request_max_chars=1000, embed_request_max_inputs=16
     )
@@ -263,8 +250,7 @@ def test_an_input_over_the_request_char_bound_is_sent_alone_and_whole():
 
 
 def test_default_request_bounds_split_a_full_ingest_batch():
-    """The default bounds (48,000 chars, 16 inputs) split a 128-chunk ingest
-    batch of site-sized chunks (~3,100 chars) into several requests."""
+    """Defaults: 48,000 chars and 16 inputs per request; site-sized chunks are ~3,100 chars."""
     embedder, posts = _recording_vllm_embedder()
     embedder.dense(["x" * 3100] * 128)
     assert [len(p) for p in posts] == [15] * 8 + [8]
@@ -282,9 +268,7 @@ def _log_events(caplog, level):
 
 
 def test_embed_request_diagnostics_log_counts_never_text(caplog):
-    """A call split into several requests logs one INFO summary
-    of counts and timings; a single-request call (an agent query) logs none;
-    no log line carries input text."""
+    """A split call logs one INFO summary; a single-request call (an agent query) logs none."""
     import logging
 
     caplog.set_level(logging.INFO, logger="embed")
@@ -303,9 +287,8 @@ def test_embed_request_diagnostics_log_counts_never_text(caplog):
 
 
 def test_failed_and_slow_embed_requests_warn_with_shape_and_status(caplog):
-    """A request the gateway cuts (504) logs a WARNING with its
-    shape, status and error type, then the error propagates unchanged (no
-    retry); a request slower than half the client timeout warns as slow."""
+    """A gateway-cut request (504) warns, then its error propagates unchanged (no retry); slow
+    means over half the client timeout."""
     import logging
 
     import httpx2

@@ -1,6 +1,3 @@
-# Agent Deployment with optional OAuth sidecar when route.enabled.
-# Protected defaults (selectors, ports, probes, read-only Qdrant key,
-# oauth args/ports/volumes, resource defaults) stay here, not in values.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -108,8 +105,8 @@ spec:
               value: {{ index $.Values $field | toString | quote }}
             {{- end }}
             {{- end }}
-            {{- /* Byte bounds render through int64 (a values-file integer is a float64 and
-                 toString would print 2.5165824e+07); the schema requires both, so they always render. */}}
+            {{- /* Byte bounds go through int64 too (a values-file integer is a float64);
+                 the schema requires both, so they always render. */}}
             {{- if lt (int64 .Values.requestBodyBudgetBytes) (int64 .Values.requestMaxBodyBytes) }}
             {{- fail "requestBodyBudgetBytes must be at least requestMaxBodyBytes (REQUEST_BODY_BUDGET_BYTES >= REQUEST_MAX_BODY_BYTES)" }}
             {{- end }}
@@ -166,7 +163,6 @@ spec:
                   name: {{ .Values.gateway.apiKeySecretName }}
             {{- end }}
             {{- if include "mainframe-rag.feedbackEnabled" . }}
-            # Emitted only when the feedback service renders.
             - name: FEEDBACK_ENABLED
               value: "true"
             - name: FEEDBACK_URL

@@ -1,26 +1,14 @@
-# OpenShift platform stand-ins for the operator-deploy lane.
-# Rehearsal infrastructure only: never referenced by the production chart, the
-# air-gap manifests or any operator script. On OpenShift the platform provides
-# these; on Kind `acceptance.sh operator prepare` applies this file, so the
-# operator's own airgap:pipeline/airgap:deploy run unchanged:
-#
-#   Route API          the route.openshift.io/v1 CRD the Route-exposure preflight
-#                      discovers and the chart's Route is stored in. No router
-#                      reads it: the lane's router stand-in is configured from the
-#                      stored Route (acceptance.sh operator admit).
-#   restricted-v2 UID  a MutatingAdmissionPolicy that assigns the pod a namespace-
-#                      range UID in group 0 at admission, as the SCC does. Only the
-#                      Open WebUI pod (the pod the UID check judges) and the copy-out
-#                      and restore helper pod rag-openwebui-copy (docs/deploy.md
-#                      #owui-copy-restore, which reads and writes the same claim) are
-#                      mutated; the Deployment the chart rendered is never changed.
-#
-# The namespace service CA (ConfigMap openshift-service-ca.crt) and the serving
-# certificate Secret (rag-openwebui-tls) hold certificates, so the script
-# creates them at run time from the run's name-constrained CA (lib.sh pki).
-# Needs the Kind cluster to serve admissionregistration.k8s.io/v1alpha1 with
-# the MutatingAdmissionPolicy feature gate (Kubernetes 1.33; e2e.yml enables
-# both for this lane only). @PLACEHOLDERS@ are rendered by the script.
+# OpenShift platform stand-ins for the operator-deploy lane (rehearsal only: never referenced by
+# the production chart, air-gap manifests or operator scripts). `acceptance.sh operator prepare`
+# applies it on Kind so airgap:pipeline/airgap:deploy run unchanged:
+#   Route API          the route.openshift.io/v1 CRD; no router reads it (the router stand-in is
+#                      configured from the stored Route by acceptance.sh operator admit).
+#   restricted-v2 UID  a MutatingAdmissionPolicy assigning a namespace-range UID in group 0, as the
+#                      SCC does, only to the Open WebUI pod and the rag-openwebui-copy helper pod;
+#                      the rendered Deployment is never changed.
+# The service CA ConfigMap and rag-openwebui-tls Secret are created at run time from the run's CA.
+# Needs admissionregistration.k8s.io/v1alpha1 with the MutatingAdmissionPolicy feature gate
+# (Kubernetes 1.33; e2e.yml enables both for this lane). @PLACEHOLDERS@ are rendered by the script.
 apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:

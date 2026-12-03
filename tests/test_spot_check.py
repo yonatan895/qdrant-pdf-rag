@@ -452,8 +452,7 @@ def test_export_with_passages_refuses_real_corpus_collection_and_alias_outside_r
 
 
 def test_export_and_report_show_the_band_of_each_row_and_of_the_whole_batch(tmp_path, capsys):
-    """A reviewer and a reader of the report see how close to its passage each
-    question is, and whether the batch is one band only."""
+    """The band says how close to its passage each question is."""
     cands, _ = _make_candidates(tmp_path)
     rows = [json.loads(line) for line in cands.read_text(encoding="utf-8").splitlines()]
     expected = {band: 0 for band in ret.OVERLAP_BANDS}
@@ -507,9 +506,7 @@ def _batch(tmp_path: Path, rows: int) -> Path:
                          [(1, "too_small", 1, 2), (19, "too_small", 1, 2), (20, "passed", 0, 0)])
 def test_a_batch_smaller_than_the_minimum_sample_never_passes_however_it_is_reviewed(
         tmp_path, capsys, rows, verdict, report_rc, promote_rc):
-    """The overlap cap makes small batches normal: a set must not be trusted
-    on fewer reviewed rows than --min-sample, so a smaller batch is too_small
-    even with every row accepted, and promote refuses it."""
+    """The overlap cap makes small batches normal, so this holds even with every row accepted."""
     cands = _batch(tmp_path, rows)
     review = tmp_path / "review.jsonl"
     assert sc.main(["export", "--candidates", str(cands), "--out", str(review),
@@ -532,8 +529,7 @@ def test_a_batch_smaller_than_the_minimum_sample_never_passes_however_it_is_revi
 
 
 def test_a_smaller_batch_needs_the_reviewer_to_lower_the_minimum_on_the_record(tmp_path, capsys):
-    """--min-sample is the stated floor: a 19-row batch reviewed whole passes
-    only when the command says 19, and the report records that number."""
+    """--min-sample is the stated floor, and the report records it."""
     cands = _batch(tmp_path, 19)
     review = tmp_path / "review.jsonl"
     assert sc.main(["export", "--candidates", str(cands), "--out", str(review),

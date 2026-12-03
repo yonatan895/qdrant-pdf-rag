@@ -1,19 +1,8 @@
-"""Retrieval scoring and L1 aggregation.
+"""Retrieval scoring and L1 aggregation, shared by the retrieval CLI and the promotion harness.
 
-Canonical owner for the retrieval-eval machinery (same ``retrieve_search``,
-same golden schema, same must_not sibling allowance) plus the harness L1
-metric set, shared by the retrieval CLI and the promotion harness.
-
-Per-class/trap/paired-query semantics stay explicit; there is exactly one
-relevance implementation (``is_relevant_hit``), one sibling allowance
-(``is_sibling_exception``), one graded nDCG (``ndcg_at_k``).
-
-Pure module: no live imports, no I/O, no ``sys.path`` mutation, no global
-environment changes at import. Product hit types are referenced under
-``TYPE_CHECKING`` only; ``find_message_ids`` (shared identifier regexes) is
-the single import-time product dependency and is itself pure. Measurement
-(``evaluate``/``collect_rows``) imports clients and retrieval only when called.
-CLI, label drafting and simulator/snapshot orchestration remain in scripts.
+Owns the one relevance rule (``is_relevant_hit``), sibling allowance
+(``is_sibling_exception``) and graded nDCG (``ndcg_at_k``). Pure at import: no I/O;
+measurement (``evaluate``/``collect_rows``) imports clients only when called.
 """
 
 from __future__ import annotations
@@ -38,18 +27,13 @@ SEARCH_LIMIT = 8  # headroom for recall@5
 MUST_NOT_WINDOW = 5  # must_not violations are gated inside the top-5
 
 L1_LIMIT = 8  # recall@8 headroom; matches the answer path's retrieval depth
-# Reported per class, overall and per query. The promotion gate reads only
-# its own metrics (eval.promotion); recall@1 is reported here and
-# gates only once a recorded baseline carries it.
+# recall@1 gates only once a recorded baseline carries it (eval.promotion).
 L1_KEYS = ("recall@1", "recall@5", "recall@8", "mrr", "ndcg@8")
 
 # Lexical overlap bands stratify results because passage-written questions
 # favour the lexical leg (docs/eval.md section 7.1).
 OVERLAP_BAND_BOUNDS: tuple[float, float] = (0.3, 0.6)
 OVERLAP_BANDS: tuple[str, ...] = ("low", "medium", "high")
-# Retrieval-miss attribution buckets: exact source hit, sibling in final
-# hits (a), source in prefetch pool below the cut (b), source absent from
-# pool (c), or unclassifiable (no gold_chunk_ids or abstain row).
 ATTRIBUTION_BUCKETS: tuple[str, ...] = ("hit", "a", "b", "c", "unclassifiable")
 
 
@@ -81,11 +65,8 @@ def score_passage_hits(
     *,
     ks: tuple[int, ...] = (1, 3, 5, 8),
 ) -> dict[str, Any] | None:
-    """Chunk- and section-level retrieval metrics for entries carrying
-    ``gold_chunk_ids`` (None for doc/page-only or abstain entries).
-
-    Shared by ``score_entry`` and ``scripts/replay_sweep.score_hits`` so both
-    live evaluation and offline pool replay use one definition."""
+    """Chunk- and section-level metrics for entries with ``gold_chunk_ids``, else None.
+    Shared by live evaluation and offline pool replay (``scripts/replay_sweep``)."""
     if entry.expected_behavior == "abstain" or not entry.gold_chunk_ids:
         return None
     source_id = entry.gold_chunk_ids[0]
@@ -198,14 +179,8 @@ def attribute_entry(
     pool_ids: set[str],
     entry: GoldenEntry,
 ) -> dict[str, Any]:
-    """Text-free retrieval-miss attribution for one row at a given cut:
-
-    - ``hit``: source chunk (``gold_chunk_ids[0]``) is in ``hits``
-    - ``a``: source chunk missed ``hits``, but a section sibling is in ``hits``
-    - ``b``: source chunk missed ``hits`` (no sibling in ``hits``), but source
-      chunk is in ``pool_ids`` below the cut
-    - ``c``: source chunk absent from ``pool_ids`` and no sibling in ``hits``
-    - ``unclassifiable``: abstain row or entry lacks ``gold_chunk_ids``
+    """Miss bucket for one row at a cut: ``hit``; ``a`` sibling in hits; ``b`` source in
+    ``pool_ids`` below the cut; ``c`` source absent; ``unclassifiable`` (abstain, no gold chunks).
     """
     base: dict[str, Any] = {
         "id": entry.id,
@@ -298,17 +273,13 @@ def summarize_attribution(
 
 
 def is_sibling_exception(query_ids: set[str], doc_message_ids) -> bool:
-    """Sibling-precision allowance, shared by must_not_violations (retrieval
-    eval + harness L1) and verify_golden: a chunk/doc that carries a bait
-    message id ALONGSIDE the query's own id is one page documenting adjacent
-    messages (e.g. IOS207I and IOS208I share a page) — not a wrong-sibling
-    answer. Only sibling-only payloads violate."""
+    """True when a bait message id appears ALONGSIDE the query's own id: one page documenting
+    adjacent messages, not a wrong-sibling answer. Only sibling-only payloads violate."""
     return bool(set(query_ids) & set(doc_message_ids or ()))
 
 
 def is_relevant_hit(hit_doc_id: str, hit_heading: str, entry: GoldenEntry) -> bool:
-    """Doc-level relevance, shared by score_entry and harness L1: doc_id in
-    the expected set AND heading substring (if given)."""
+    """doc_id in the expected set AND heading substring (if given)."""
     if hit_doc_id not in set(entry.expected_doc_ids):
         return False
     heading = (entry.expected_heading or "").lower()
@@ -316,12 +287,7 @@ def is_relevant_hit(hit_doc_id: str, hit_heading: str, entry: GoldenEntry) -> bo
 
 
 def must_not_violations(hits: list[SearchHit], entry: GoldenEntry) -> list[dict]:  # type: ignore[valid-type]
-    """Collect must_not violations inside the top-5 window.
-
-    Applies the sibling-precision allowance (``is_sibling_exception``, the
-    corpus builder's trap rule); without it every adjacent-message page in a
-    multi-edition corpus trips the gate. Shared by the retrieval eval and the
-    harness L1 so the allowance cannot diverge between the two gates."""
+    """must_not violations inside the top-5 window, with the sibling-precision allowance."""
     query_ids = set(find_message_ids(entry.query))
     violations: list[dict] = []
     for rank, hit in enumerate(hits[:MUST_NOT_WINDOW], 1):
@@ -350,12 +316,8 @@ def gain(hit_doc_id: str, hit_heading: str, hit_page: str, entry: GoldenEntry) -
 
 
 def ndcg_at_k(hits: Sequence[Any], entry: GoldenEntry, k: int = SEARCH_LIMIT) -> float | None:
-    """Doc-level nDCG@k against the entry's own ideal (every expected doc at
-    its achievable max gain, bounded by k). The hit list is DEDUPLICATED per
-    doc_id (best-ranked chunk wins) — otherwise N chunks of one expected doc
-    each contribute gain and DCG can exceed IDCG (nDCG > 1), which is
-    meaningless. Doc-level ranking matches the doc-level gold. None when the
-    entry has no expected docs (abstain rows)."""
+    """Doc-level nDCG@k against the entry's own ideal; None without expected docs.
+    Hits are deduplicated per doc_id (best rank wins), else nDCG could exceed 1."""
     expected_n = len(entry.expected_doc_ids)
     if expected_n == 0:
         return None
@@ -387,15 +349,8 @@ def ndcg_at_k(hits: Sequence[Any], entry: GoldenEntry, k: int = SEARCH_LIMIT) ->
 
 
 def score_entry(hits: list[SearchHit], entry: GoldenEntry) -> dict:  # type: ignore[valid-type]
-    """Score one entry against retrieved hits.
-
-    Relevance = doc_id in expected set AND heading substring (if given).
-    Abstain entries produce no recall/MRR keys (excluded from the
-    denominators) and record their top scores for calibration. must_not
-    violations are collected inside the MUST_NOT_WINDOW window for both
-    doc IDs and message-ID payloads, with the sibling-precision allowance.
-    expected_page feeds the page_hit@5
-    diagnostic (doc-restricted; never a hard gate)."""
+    """Score one entry against retrieved hits. Abstain entries record top scores and no
+    recall/MRR keys; expected_page feeds the page_hit@5 diagnostic, never a gate."""
     expected = set(entry.expected_doc_ids)
     abstain = entry.expected_behavior == "abstain"
 
@@ -452,10 +407,7 @@ def summarize(
     embed_mode: str,
     collection: str,
 ) -> dict:
-    """Pure aggregation over scored rows (unit-testable; no I/O).
-
-    Answer rows carry recall/mrr keys; abstain rows carry top_scores and are
-    excluded from the recall/MRR denominators by construction."""
+    """Aggregate scored rows; abstain rows stay out of the recall/MRR denominators."""
     scored = [r for r in rows if "recall@1" in r]
 
     def mean_over(sub: list[dict], key: str) -> float | None:
@@ -532,31 +484,22 @@ EVAL_GATED_METRICS = {
     "ndcg@8": 0.95,
 }
 
-# Absolute floors, independent of the recorded baseline: identifier and
-# message-ID lookups are safety-critical, so 1.0 means 1.0 (AGENTS.md).
-# The 1.0 floor applies to the synthetic venue only (``_absolute_floors_apply``).
+# Identifier and message-ID lookups are safety-critical: 1.0 floors, independent of the
+# baseline, on the synthetic venue only (``_absolute_floors_apply``).
 EVAL_ABSOLUTE_GATED_METRICS = {
     "identifier.recall@1": 1.0,
     "classes.message_id.recall@1": 1.0,
 }
 
-# Absolute invariants: must be exactly zero whenever baseline checking runs,
-# regardless of the recorded baseline (a wrong doc or sibling message ID
-# surfacing in the top-5 is a failure even if it happened at baseline time).
+# Must be exactly zero whenever baseline checking runs, whatever the baseline recorded.
 EVAL_ZERO_GATED_METRICS = (
     "must_not.violations",
 )
 
 
 def _absolute_floors_apply(baseline: dict) -> bool:
-    """Strict 1.0 floors apply to the synthetic instrument only.
-
-    A real-corpus baseline (venue.RC_ONLY_COLLECTIONS) records identifier
-    recall below 1.0 by construction, so there the same metrics gate as "no
-    drop vs the recorded value": an always-red gate would mask the real
-    signal. Baselines without a venue meta keep the strict floors (dev/CI and
-    ad-hoc callers).
-    """
+    """Strict floors apply unless the baseline is a real-corpus one, whose identifier recall
+    is below 1.0 by construction and gates as "no drop" (an always-red gate hides signal)."""
     meta = baseline.get("_meta")
     collection = meta.get("collection") if isinstance(meta, dict) else None
     return collection not in RC_ONLY_COLLECTIONS
@@ -586,7 +529,6 @@ def check_baseline(report: dict, baseline: dict | None) -> list[str]:
         if require_number(dotted) and _get(report, dotted) != 0:
             regressions.append(f"{dotted}: {_get(report, dotted)} != 0 (absolute gate: must_not hits in the top-{MUST_NOT_WINDOW})")
 
-    # Baseline classes define coverage, not new per-class quality thresholds.
     # Negative/abstain classes can intentionally have zero scored recall rows.
     for cls, expected in baseline.get("classes", {}).items():
         prefix = f"classes.{cls}"
@@ -666,12 +608,8 @@ def update_baseline(report: dict, baseline_path: Path) -> None:
 
 
 def text_free_report(report: dict) -> dict:
-    """Copy of an eval report carrying row ids, scores, counts and classes only.
-
-    Used for sets with generated rows: each row's ``query`` becomes its
-    row id (or ``row-N``) so renderers keep working, and an error becomes the
-    fixed code ``query_error``; no question text, heading or upstream message
-    survives. The input is not mutated.
+    """Copy of a report with row ids, scores, counts and classes only: ``query`` becomes the
+    row id (or ``row-N``), errors the code ``query_error``. The input is not mutated.
     """
     out = dict(report)
     rows = []
@@ -807,8 +745,7 @@ def summary_markdown(report: dict, baseline: dict | None = None) -> str:
 
 
 def score_row(hits: Sequence[Any], entry: GoldenEntry) -> dict[str, Any]:
-    """Per-entry L1 metrics. Pure function (hits in, dict out) so hermetic
-    tests can fire every branch."""
+    """Per-entry L1 metrics."""
     abstain = entry.expected_behavior == "abstain"
     row: dict[str, Any] = {
         "id": entry.id,
@@ -842,9 +779,7 @@ def _mean(rows: list[dict], key: str) -> float | None:
 
 
 def aggregate(rows: list[dict[str, Any]]) -> dict[str, Any]:
-    """Per-class + overall L1 summary. Aggregates are reported NEXT TO the
-    per-class breakdown and per-query values (paired-delta inputs for the
-    gate), never instead of them."""
+    """Per-class and overall L1 summary, next to the per-query values the gate pairs."""
     scored = [r for r in rows if "recall@5" in r]
     trap_failed = [r["id"] for r in rows if r.get("violations")]
 
@@ -875,11 +810,8 @@ def aggregate(rows: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def serving_generation(client, settings):
-    """The serving gate's own verdict on the configured collection:
-    representation contract (embed model/revision/dim,
-    extraction rules, sparse model) and immutable publication, through the
-    one sync-to-async boundary. Evals reuse it so they measure exactly what
-    the agent would serve."""
+    """The serving gate's verdict on the configured collection (representation contract,
+    immutable publication), so evals measure exactly what the agent would serve."""
     import asyncio
 
     from mainframe_rag.agent.serving import resolve_published_generation
@@ -906,11 +838,8 @@ def evaluate(golden: list[GoldenEntry], settings) -> dict:
         limits=qdrant_pool_limits(settings.qdrant_url),
     )
     embedder = build_embedder(settings)
-    # Representation gate: the agent serves only a
-    # generation whose stored contract matches these settings. A servable
-    # generation is measured through its validated physical name, as
-    # serving binds requests; any other outcome still yields trend numbers
-    # (the configured name), but a gate or baseline never accepts them.
+    # A servable generation is measured through its validated physical name, as serving
+    # binds; any other outcome yields trend numbers a gate or baseline never accepts.
     generation = serving_generation(client, settings)
     if not generation.servable:
         print(
@@ -964,8 +893,7 @@ def evaluate(golden: list[GoldenEntry], settings) -> dict:
 def collect_rows(
     entries: list[GoldenEntry], qdrant, embedder, collection: str, settings
 ) -> list[dict]:
-    """Retrieve (limit=8, same depth as the answer path) and score every
-    entry. Live-stack tier; pure helpers above are unit-tested without it."""
+    """Retrieve (limit=8, the answer path's depth) and score every entry."""
     from mainframe_rag.retrieve.query import search as retrieve_search
 
     rows: list[dict] = []

@@ -58,7 +58,6 @@ class DoctorTests(TestCase):
             path = self.root/name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(value)
-        # A small independent lock fixture exercises the same full-profile format.
         entries = {name: {"version": version, "wheel": f"{name.replace('-', '_')}-{version}-py3-none-any.whl",
                           "sha256": "a" * 64}
                    for name, version in {"qdrant-client": "1.19.0", "pytest": "9", "ruff": "1", "mypy": "1"}.items()}
@@ -443,7 +442,6 @@ class DoctorTests(TestCase):
 
     def test_dev_kit_built_for_another_lock_refuses_and_names_the_kit(self):
         self.install_kit()
-        # The kit factory's own naming command, run on this checkout.
         named = subprocess.run([sys.executable, str(REPO/'scripts/devkit_key.py'), '--root', str(self.root)],
                                capture_output=True, text=True, check=True).stdout.strip()
         self.assertRegex(named, r'^[0-9a-f]{64}$')
@@ -477,7 +475,6 @@ class DoctorTests(TestCase):
             code, report = self.kit_report()
         self.assertEqual(code, 2, report)
         self.assertIn(refusal, report)
-        # A missing key input is the same: the refusal stands with the fixed text.
         (self.root/'images/devkit-packages.txt').unlink()
         code, report = self.kit_report()
         self.assertEqual(code, 2, report)
@@ -565,11 +562,8 @@ CONNECTED_FETCH = 'curl -fsSL --retry 3 --retry-all-errors -o "$ARCHIVE"'
 
 
 class ConnectedPreparationRetryTests(TestCase):
-    """Connected installs retry transport failures only; a checksum mismatch is fatal.
-
-    Real curl against a loopback server: the first responses fail, then the
-    pinned bytes or tampered bytes are served.
-    """
+    """Connected installs retry transport failures only; a checksum mismatch is fatal. Real curl
+    against a loopback server that fails first, then serves the pinned or tampered bytes."""
 
     TOOLS: ClassVar[dict[str, tuple[str, str, str]]] = {'helm': ('linux-amd64/helm', 'printf "v4.3.0+fixture\\n"', 'v4.3.0'),
              'oras': ('oras', 'printf "Version: 1.3.4\\n"', 'v1.3.4')}

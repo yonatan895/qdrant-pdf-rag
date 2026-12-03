@@ -1,12 +1,6 @@
-# Feedback export/import/report tasks (ADR-0005).
-#
-# Dispatch only: mainframe_rag.feedback.exchange owns validation, the file
-# format, refusals and exit codes. These run the CLI against a LOCAL store file
-# (a scratch copy or a restored volume); the in-cluster export is the `oc exec`
-# runbook in docs/install_and_ops.md. Caller values reach the module through
-# `env:` bridges and quoted expansion. No input has a default: DB, OUT and IN
-# are required and an empty value fails in the module (missing --db/--out).
-# Included with `dir: .` from the root Taskfile: always runs at repo root.
+# Feedback export/import/report (ADR-0005), dispatch only: mainframe_rag.feedback.exchange
+# owns validation and exit codes. Runs against a LOCAL store file; the in-cluster export
+# is the `oc exec` runbook in docs/install_and_ops.md.
 version: '3'
 
 tasks:

@@ -102,8 +102,6 @@ def test_expected_failure_rejects_false_success():
 
 
 def test_failed_readiness_names_its_step_and_components_without_echoing_text():
-    """A degraded /healthz names the failing step and the agent's own
-    readiness components; free text from the response is never echoed."""
     class Degraded(AppClient):
         def get(self, path):
             return httpx2.Response(503, json={'status': 'degraded', 'qdrant': True, 'embed': True,

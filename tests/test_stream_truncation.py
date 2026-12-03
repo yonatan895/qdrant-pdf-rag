@@ -1,15 +1,7 @@
-"""Incomplete upstream chat completions must never surface as complete
-answers.
+"""Incomplete upstream chat completions must never surface as complete answers.
 
-A connection that dies mid-stream (first chunk, clean close, no [DONE]) has
-non-empty content, so the empty-content recovery never fires; the partial
-answer must still not ship as finish_reason "stop". Contract (docs/agent.md):
-a mid-stream failure emits event: error and ends WITHOUT final. The same
-shared parser rejects an upstream `error` frame, a malformed frame, and
-[DONE] without an explicit finish reason: a completion is successful only
-with an explicit terminal finish and no failure frame.
-
-Hermetic: fake transports / fake LLMs, no network, no Qdrant.
+A completion succeeds only with an explicit terminal finish and no failure frame;
+a mid-stream failure emits event: error and no final (docs/agent.md). Hermetic.
 """
 
 import asyncio
@@ -60,8 +52,7 @@ _COMPLETE_PAYLOAD = {
 _CONTENT_LINE = 'data: {"choices": [{"delta": {"content": "Partial "}}]}'
 _FINISH_LINE = 'data: {"choices": [{"delta": {}, "finish_reason": "stop"}]}'
 _DONE_LINE = "data: [DONE]"
-# A fixed sentinel the client must never echo: upstream error text is not a
-# client response, a log field, or an exception message.
+# Sentinel the client must never echo in a response, log field or exception message.
 _ERROR_FRAME = 'data: {"error": {"message": "SECRET-UPSTREAM-TEXT", "code": 500}}'
 
 
@@ -77,8 +68,6 @@ def _settings_kwargs(**overrides):
 )
 @pytest.mark.anyio
 async def test_buffered_stream_discards_partial_and_recovers_via_one_post(lines, sync):
-    """Buffered content is discarded; one POST supplies the complete answer,
-    over the async and the sync transport alike."""
     fake = HttpxStreamFake(lines=lines, payload=_COMPLETE_PAYLOAD)
     llm = HttpxLLMClient(Settings(**_settings_kwargs(llm_stream=True)), client=fake)
     messages = [ChatMessage(role="user", content="hi")]
@@ -98,9 +87,6 @@ async def test_buffered_stream_discards_partial_and_recovers_via_one_post(lines,
 @pytest.mark.parametrize("finish", ["length"])
 @pytest.mark.anyio
 async def test_chat_stream_explicit_non_stop_finish_is_classified_not_truncated(finish):
-    """An explicitly finished stream terminates properly ([DONE] + non-null
-    finish_reason): it must NOT raise — stop/length/content_filter stay
-    classified by the downstream verification state, not by this parser."""
     fake = HttpxStreamFake(
         lines=[
             'data: {"choices": [{"delta": {"content": "Cut "}}]}',
@@ -110,14 +96,12 @@ async def test_chat_stream_explicit_non_stop_finish_is_classified_not_truncated(
     )
     llm = HttpxLLMClient(Settings(**_settings_kwargs()), client=fake)
     items = [item async for item in llm.chat_stream([ChatMessage(role="user", content="hi")])]
-    assert fake.post_bodies == []  # no recovery POST on a terminated stream
+    assert fake.post_bodies == []
     assert items[-1]["type"] == "done" and items[-1]["finish_reason"] == finish
 
 
 @pytest.mark.anyio
 async def test_chat_stream_error_frame_text_never_reaches_logs(caplog):
-    """Client errors and logs carry fixed messages only: the
-    upstream error body must not leak through the recovery log line."""
     fake = HttpxStreamFake(lines=[_ERROR_FRAME, _DONE_LINE], payload=_COMPLETE_PAYLOAD)
     llm = HttpxLLMClient(Settings(**_settings_kwargs()), client=fake)
     with caplog.at_level(logging.WARNING, logger="mainframe_rag.agent.answer"):
@@ -154,8 +138,6 @@ async def test_chat_stream_error_frame_text_never_reaches_logs(caplog):
 )
 @pytest.mark.anyio
 async def test_chat_stream_failure_after_content_raises_without_replay(lines, reason, deltas):
-    """After visible content, protocol failures never replay or emit a done item
-    only fixed reasons escape the parser."""
     fake = HttpxStreamFake(lines=lines, payload=_COMPLETE_PAYLOAD)
     llm = HttpxLLMClient(Settings(**_settings_kwargs()), client=fake)
     items = []
@@ -171,8 +153,6 @@ async def test_chat_stream_failure_after_content_raises_without_replay(lines, re
 
 @pytest.mark.anyio
 async def test_every_malformed_frame_shape_fails_closed_after_content():
-    """Each structurally wrong frame shape is rejected with the fixed label,
-    never folded into the answer (same outcome as the invalid-json case)."""
     for frame in (
         'data: ["not-a-dict"]',
         'data: {"choices": ["not-a-dict"]}',
@@ -206,10 +186,6 @@ _MALFORMED_FIRST = (
                  REASON_UPSTREAM_ERROR, id="malformed-first-failed-fallback"),
 ])
 async def test_pre_output_failure_with_failed_fallback_fails_closed(api, lines, payload, reason):
-    """A pre-output failure recovers through exactly one POST; when that
-    fallback is itself incomplete, the request fails closed with the fixed
-    reason — no synthesized "stop", no done item, no retry loop and no
-    upstream text in the exception."""
     fake = HttpxStreamFake(lines=lines, payload=payload)
     llm = HttpxLLMClient(Settings(**_settings_kwargs(llm_stream=True)), client=fake)
     items = []
@@ -248,9 +224,6 @@ async def test_pre_output_failure_with_failed_fallback_fails_closed(api, lines, 
     ],
 )
 def test_buffered_payload_requires_explicit_finish(payload, reason):
-    """The non-streaming parser (all fallback legs) rejects missing and
-    misshapen terminal shapes, top-level errors, and non-string content with
-    fixed labels."""
     with pytest.raises(TruncatedStreamError) as excinfo:
         _chat_result_from_response(payload)
     assert excinfo.value.reason == reason
@@ -271,8 +244,6 @@ def test_buffered_payload_requires_explicit_finish(payload, reason):
 )
 @pytest.mark.anyio
 async def test_chat_stream_pre_output_failure_recovers_via_one_post(lines, answer):
-    """Before any visible token, one independent POST may recover; rejected
-    stream content must never be emitted."""
     fake = HttpxStreamFake(
         lines=lines,
         payload={
@@ -292,8 +263,6 @@ async def test_chat_stream_pre_output_failure_recovers_via_one_post(lines, answe
 
 @pytest.mark.anyio
 async def test_chat_stream_malformed_first_frame_failed_fallback_fails_closed():
-    """A pre-output malformed frame whose fallback also fails
-    fails closed without recursion or retry."""
     malformed_first_line = (
         'data: {"choices": [{"delta": {"content": "not emitted"}, "finish_reason": 42}]}'
     )
@@ -309,7 +278,7 @@ async def test_chat_stream_malformed_first_frame_failed_fallback_fails_closed():
     with pytest.raises(TruncatedStreamError) as excinfo:
         async for item in llm.chat_stream([ChatMessage(role="user", content="hi")]):
             items.append(item)
-    assert len(fake.post_bodies) == 1  # exactly one fallback attempt, no retry loop
+    assert len(fake.post_bodies) == 1
     assert excinfo.value.reason == REASON_UPSTREAM_ERROR
     assert "SECRET-UPSTREAM-TEXT" not in str(excinfo.value)
     assert all(i.get("type") != "done" for i in items)
@@ -329,8 +298,6 @@ def test_buffered_payload_rejects_every_other_misshapen_terminal():
 
 
 def test_buffered_payload_preserves_explicit_finish():
-    """Explicit terminal finishes stay literally classified: the parser
-    never rewrites a real value."""
     for finish in ("stop", "length", "content_filter"):
         result = _chat_result_from_response(
             {"choices": [{"message": {"content": "x"}, "finish_reason": finish}]}
@@ -345,8 +312,6 @@ def _client(monkeypatch, _synthetic_pdf, llm):
 
 
 def _search_stub():
-    """One synthetic hit through the patched retrieval leg: tests drive the
-    stream machinery, not retrieval."""
     hit = agent_hit(text="IEA500I BEFORE IOS IOSCMDS COMMAND REJECTED, REASON=yy")
 
     class StubSearch:
@@ -357,8 +322,7 @@ def _search_stub():
 
 
 class HangingLLM(StreamStubLLM):
-    """Streams one token then never finishes, so a test can close the
-    response generator the way a client disconnect does."""
+    """Streams one token then hangs, so a test can close it like a client disconnect."""
 
     def __init__(self):
         super().__init__(({"type": "token", "delta": "Partial ", "token": "Partial ",
@@ -389,9 +353,8 @@ _BODY_SURFACES = [
     ("/v1/chat/completions", False, False),
     ("/v1/chat/completions", True, True),
 ]
-# Every surface proves the two decisive outcomes (citations-only body is an
-# incomplete draft; an in-body "References:" list is kept and accepted); the
-# remaining body-shape classes run on one buffered and one streaming surface.
+# Every surface pins the two decisive outcomes; other body shapes run on one buffered
+# and one streaming surface.
 _BODY_COMMON = [
     ("\n**Citations:**\n- {cite}", "", "generation_incomplete", None),
     (("Set LFAREA.\n\nReferences:\n- Restart the system with CLPA\n- Check IEASYSxx\n"
@@ -470,13 +433,11 @@ def test_answer_body_state_real_client_all_surfaces(
         assert data["citations_inferred"] is False
         assert data["script"] == script
         assert data["script_review_required"] is (script is not None)
-        # Every model call is read from the streamed wire.
         assert len(transport.stream_bodies) == 1
         assert len(transport.post_bodies) == 0
 
 
-# Adversarial model outputs through the real HttpxLLMClient and
-# every answer/chat surface. Outcomes only: state, kept body, citations.
+# Adversarial model outputs through the real HttpxLLMClient; outcomes only.
 _ADVERSARIAL_SURFACES = [
     ("/v1/answer", True, True),
     ("/v1/chat", False, False),
@@ -484,9 +445,9 @@ _ADVERSARIAL_SURFACES = [
 
 
 def _drive_surface(client, path, stream):
-    """POST one surface; return (final, error). `final` is the normalized
-    terminal outcome (answer is None where the wire carries it only as token
-    deltas) and `error` the fixed error payload, exactly one of them set."""
+    """POST one surface; return (final, error), exactly one set.
+
+    `final.answer` is None where the wire carries the answer only as token deltas."""
     if path == "/v1/answer":
         response = client.post(path + ("?stream=true" if stream else ""),
                                json={"query": "IEA500I"})
@@ -536,10 +497,7 @@ def _adversarial_llm(monkeypatch, synthetic_pdf, lines, payload, llm_stream):
 def test_reasoning_only_empty_content_never_reads_as_an_answer(
     monkeypatch, synthetic_pdf, servable_representation_gate, path, stream, llm_stream,
 ):
-    """Reasoning channel only, empty content channel, finish `stop`. Buffered
-    surfaces report an empty incomplete answer (200); streaming surfaces take the
-    one empty-content recovery POST, then fail with the fixed error and no
-    success terminal. Nothing accepted, nothing cited."""
+    # Streaming surfaces take the one empty-content recovery POST, then fail with the fixed error.
     lines = [
         "data: " + json.dumps({"choices": [{"delta": {"reasoning_content": "Thinking it over"}}]}),
         _FINISH_LINE,
@@ -550,8 +508,7 @@ def test_reasoning_only_empty_content_never_reads_as_an_answer(
     transport, clients = _adversarial_llm(monkeypatch, synthetic_pdf, lines, payload, llm_stream)
     for client in clients:
         final, error = _drive_surface(client, path, stream)
-    # The `llm_stream` opt-in keeps the empty-`stop` recovery POST; a buffered
-    # caller reads the stream and has no recovery.
+    # The `llm_stream` opt-in keeps the empty-`stop` recovery POST; a buffered caller has none.
     assert len(transport.post_bodies) == int(llm_stream)
     assert len(transport.stream_bodies) == 1
     if stream:
@@ -569,9 +526,6 @@ def test_reasoning_only_empty_content_never_reads_as_an_answer(
 def test_length_finish_mid_citation_keeps_body_drops_fragment(
     monkeypatch, synthetic_pdf, servable_representation_gate, path, stream, llm_stream,
 ):
-    """`finish_reason=length` while the model was writing its Citations block:
-    the prose survives, the cut fragment is neither kept in the body nor
-    accepted as a citation, and the state is incomplete (never accepted)."""
     cut = ("Reissue the command.\n\nCitations:\n"
            "- SA22-0000-00 Synthetic Reference, Chapter 2 > IEA5")
     lines = [
@@ -605,8 +559,6 @@ def _real_llm_client(monkeypatch, synthetic_pdf, lines, payload):
 
 @pytest.fixture
 def error_frame_client(monkeypatch, synthetic_pdf, servable_representation_gate):
-    """Real client whose stream carries a content token, the upstream error
-    frame, then [DONE]."""
     yield from _real_llm_client(
         monkeypatch, synthetic_pdf, [_CONTENT_LINE, _ERROR_FRAME, _DONE_LINE],
         _COMPLETE_PAYLOAD,
@@ -615,8 +567,7 @@ def error_frame_client(monkeypatch, synthetic_pdf, servable_representation_gate)
 
 @pytest.fixture
 def missing_finish_client(monkeypatch, synthetic_pdf, servable_representation_gate):
-    """Real client whose stream ends with [DONE] but no finish frame, and
-    whose non-streaming fallback payload also lacks a finish reason."""
+    # The non-streaming fallback payload also lacks a finish reason.
     yield from _real_llm_client(
         monkeypatch, synthetic_pdf, [_CONTENT_LINE, _DONE_LINE],
         {"choices": [{"message": {"content": "fallback body"}}]},
@@ -624,8 +575,6 @@ def missing_finish_client(monkeypatch, synthetic_pdf, servable_representation_ga
 
 
 def test_v1_answer_real_client_error_frame_emits_fixed_error_without_leak(error_frame_client):
-    """Parser-level failure reaches the wire as the fixed error event and no
-    final; the upstream error text never appears in the response."""
     resp = error_frame_client.post(
         "/v1/answer?stream=true", json={"query": "IEA500I command"}
     )
@@ -643,9 +592,6 @@ def test_v1_answer_real_client_error_frame_emits_fixed_error_without_leak(error_
 
 @pytest.mark.parametrize("failure", ["error-frame", "missing-finish"])
 def test_v1_chat_stream_real_client_failure_is_incomplete_no_success_chunk(request, failure):
-    """Chat SSE: a parser-level failure ends with the fixed OpenAI error
-    object + [DONE]; no chunk claims the failed generation completed and no
-    upstream error text reaches the response."""
     client = request.getfixturevalue(
         "error_frame_client" if failure == "error-frame" else "missing_finish_client"
     )
@@ -669,13 +615,7 @@ def test_v1_chat_stream_real_client_failure_is_incomplete_no_success_chunk(reque
 
 
 def test_v1_answer_real_client_missing_finish_both_legs_is_502(missing_finish_client):
-    """Both buffered JSON legs cannot synthesize success from a stream and a
-    fallback that both lack an explicit finish: the fixed 502 envelope, never
-    an answer body carrying a manufactured finish_reason.
-
-    tests/hazards/critical.json (missing-terminal-finish) pins this exact
-    node, so it stays one unparameterized case covering both legs.
-    """
+    # tests/hazards/critical.json pins this exact node: keep it one unparameterized case.
     messages = [{"role": "user", "content": "IEA500I command"}]
     for path, body in (
         ("/v1/answer", {"query": "IEA500I command"}),
@@ -688,7 +628,6 @@ def test_v1_answer_real_client_missing_finish_both_legs_is_502(missing_finish_cl
 
 @pytest.fixture
 def buffered_error_client(monkeypatch, synthetic_pdf, servable_representation_gate):
-    """Client configured with a non-streaming mock returning a top-level error."""
     monkeypatch.setattr(app_mod, "retrieve_search", _search_stub().search)
     llm = HttpxLLMClient(
         Settings(**_settings_kwargs(llm_stream=False)),
@@ -706,8 +645,6 @@ def buffered_error_client(monkeypatch, synthetic_pdf, servable_representation_ga
 
 
 def test_v1_chat_json_real_client_buffered_error_is_502(buffered_error_client):
-    """Buffered chat completions with top-level error fail closed as 502
-    upstream_error without leaking private error text."""
     resp = buffered_error_client.post(
         "/v1/chat",
         json={"messages": [{"role": "user", "content": "IEA500I command"}]},
@@ -718,8 +655,7 @@ def test_v1_chat_json_real_client_buffered_error_is_502(buffered_error_client):
 
 
 def _scope(path: str) -> dict:
-    """Minimal ASGI scope for a direct route call: middleware normally
-    stamps request_id/started, so the test does."""
+    """Minimal ASGI scope; the test stamps request_id/started as middleware would."""
     import time
 
     return {
@@ -739,9 +675,7 @@ def _scope(path: str) -> dict:
 
 
 def _chat_request(payload: dict, request: Request | None = None) -> Request:
-    """A direct /v1/chat call: the handler reads and validates its own JSON
-    body after admission, so the request carries the body.
-    `request` supplies the scope (path, headers, state) when given."""
+    """A direct /v1/chat call carrying its JSON body (the handler reads it after admission)."""
     base = request.scope if request is not None else _scope("/v1/chat")
     body = json.dumps(payload).encode()
     scope = {**base, "headers": [*base["headers"], (b"content-type", b"application/json")]}
@@ -750,7 +684,7 @@ def _chat_request(payload: dict, request: Request | None = None) -> Request:
     async def receive():
         if pending:
             return pending.pop()
-        await asyncio.Event().wait()  # never disconnects on its own
+        await asyncio.Event().wait()
         return {"type": "http.disconnect"}
 
     return Request(scope, receive)
@@ -761,11 +695,7 @@ def _chat_request(payload: dict, request: Request | None = None) -> Request:
 async def test_stream_disconnect_records_generation_incomplete(
     hang_client, monkeypatch, caplog, route
 ):
-    """A client disconnect before any terminal frame cannot receive a frame
-    (GeneratorExit at the yield), but is observable server-side
-    on both streaming routes: alert log with the incomplete state plus a
-    client_disconnect outcome."""
-
+    # GeneratorExit at the yield: the client gets no frame, but the server logs and records it.
     recorded: list[tuple] = []
     monkeypatch.setattr(
         app_mod,
@@ -803,11 +733,7 @@ async def test_stream_disconnect_records_generation_incomplete(
 async def test_answer_disconnect_after_error_frame_is_not_a_second_abort(
     trunc_client, monkeypatch, caplog
 ):
-    """Terminal frames count even when the client disappears during delivery:
-    closing after the error frame must not record a second
-    client_disconnect — the upstream_error outcome already stands."""
-
-
+    # A terminal frame counts even if the client disappears during its delivery.
     recorded: list[tuple] = []
     monkeypatch.setattr(
         app_mod,
@@ -835,9 +761,6 @@ async def test_answer_disconnect_after_error_frame_is_not_a_second_abort(
 async def test_chat_stream_disconnect_records_generation_incomplete(
     hang_client, monkeypatch, caplog
 ):
-    """Chat mirror of the answer disconnect."""
-
-
     recorded: list[tuple] = []
     monkeypatch.setattr(
         app_mod,
@@ -863,10 +786,7 @@ async def test_chat_stream_disconnect_records_generation_incomplete(
 
 
 def test_truncation_alert_detail_is_fixed_vocabulary():
-    """Shared with the load-tier contract: the stream_truncated answer_alert
-    names the missing terminator via the fixed reason label plus the error
-    type — never the exception body (which carries the chunk count) or
-    response text."""
+    # The alert must never carry the exception body (it holds the chunk count) or response text.
     from mainframe_rag.agent.answer import REASON_MISSING_DONE, truncation_alert_detail
 
     exc = TruncatedStreamError(7, REASON_MISSING_DONE)
@@ -885,8 +805,6 @@ def test_truncation_alert_detail_is_fixed_vocabulary():
 
 @pytest.fixture
 def truncating_client(monkeypatch, synthetic_pdf, servable_representation_gate):
-    """Streams one token, then the upstream connection ends without [DONE]
-    (the typed TruncatedStreamError), on every streaming route."""
     monkeypatch.setenv("UI_ENABLED", "true")
     monkeypatch.setattr(app_mod, "retrieve_search", _search_stub().search)
     yield from _client(monkeypatch, synthetic_pdf, truncation_after_token(REASON_MISSING_DONE))
@@ -896,10 +814,6 @@ def truncating_client(monkeypatch, synthetic_pdf, servable_representation_gate):
 def test_truncated_stream_alerts_once_with_one_terminal_frame(
     truncating_client, monkeypatch, caplog, path
 ):
-    """Every streaming route, the console included, observes a
-    truncated upstream the same way: one fixed-vocabulary stream_truncated
-    answer_alert, one RED record carrying the retrieval's class and hit
-    count, and exactly one terminal frame (the error, never a final)."""
     recorded = []
     real = app_mod.record_request
 
@@ -935,10 +849,6 @@ def test_truncated_stream_alerts_once_with_one_terminal_frame(
 
 @pytest.fixture
 def blast_client(monkeypatch, synthetic_pdf, servable_representation_gate):
-    """LLM stream yields tokens, then raises a generic (non-truncation)
-    error after headers are committed: the wire shape is a fixed error event,
-    never a final, and the request leaves exactly one terminal observation
-    without a `stream_truncated` alert (that alert is truncation-only)."""
     monkeypatch.setattr(app_mod, "retrieve_search", _search_stub().search)
     llm = StreamStubLLM(
         ({"type": "token", "delta": "Partial ", "token": "Partial ", "ttft_ms": 12},),
@@ -948,11 +858,7 @@ def blast_client(monkeypatch, synthetic_pdf, servable_representation_gate):
 
 
 def test_v1_answer_stream_post_header_exception_single_observation(blast_client, monkeypatch, caplog):
-    """A generic exception after headers yields error-without-final
-    with a fixed error frame and no `stream_truncated` alert (that alert is
-    reserved for typed truncation). The single terminal observation rides the
-    same terminal/red_recorded path the truncation legs prove under load; the
-    SERVER span ends ERROR carrying only the error type."""
+    # The stream_truncated alert is reserved for typed truncation; the span carries only the type.
     import json as json_mod
 
     from opentelemetry.sdk.trace import TracerProvider
@@ -972,8 +878,7 @@ def test_v1_answer_stream_post_header_exception_single_observation(blast_client,
     assert "token" in kinds
     assert "error" in kinds
     assert "final" not in kinds
-    # Tokens already sent are provisional output; the terminal error frame
-    # itself carries only the fixed contract (no response text).
+    # Sent tokens are provisional; the terminal error frame carries no response text.
     error_data = [data for kind, data in events if kind == "error"]
     assert len(error_data) == 1
     assert "Partial" not in json.dumps(error_data[0])
@@ -988,12 +893,8 @@ def test_v1_answer_stream_post_header_exception_single_observation(blast_client,
     )
 
 
-# ---------------------------------------------------------------------------
-# The answer path has one model-leg budget and never re-asks a
-# generation that already ended or already ran out of time. A real-socket
-# upstream stands in for the gateway so abandonment is observable as a closed
-# connection, which is what the model server sees.
-# ---------------------------------------------------------------------------
+# One model-leg budget, never re-asking an ended or timed-out generation. A real-socket
+# upstream stands in for the gateway so abandonment shows as a closed connection.
 
 _BUDGET_SURFACES = [
     pytest.param("/v1/answer", False, id="answer-buffered"),
@@ -1021,7 +922,6 @@ def _post_surface(client, path, stream):
 
 
 def _stream_error(path, text):
-    """The one terminal error object of a stream, in each surface's shape."""
     if path == "/v1/answer":
         events = _answer_sse_events(text)
         assert [kind for kind, _ in events][-1] == "error"
@@ -1039,10 +939,7 @@ def _stream_error(path, text):
 @pytest.mark.anyio
 @pytest.mark.parametrize("sync", [False, True], ids=["achat", "chat"])
 async def test_length_without_content_is_final_and_not_reasked(sync):
-    """A stream that ended with an explicit `length` finish and only
-    reasoning text is a complete (incomplete-generation) result, over the
-    async and the sync entry point alike. Asking again would run the same
-    generation to the same cut, so there is no recovery POST."""
+    # Asking again would run the same generation to the same cut, so no recovery POST.
     with SlowOpenAIUpstream(stream="length_reasoning_only", post="stall") as upstream:
         llm = _socket_llm(upstream, llm_stream=True, answer_timeout_s=2.0)
         if sync:
@@ -1069,9 +966,7 @@ async def test_chat_stream_length_without_content_ends_with_length_done():
 def test_length_with_reasoning_only_is_incomplete_not_a_gateway_failure(
     monkeypatch, synthetic_pdf, servable_representation_gate, path, stream,
 ):
-    """xhigh reasoning consumes the whole output
-    cap, the model finishes `length` with empty content. Every surface reports
-    an incomplete generation (never 502), after exactly one model request."""
+    # xhigh reasoning can consume the whole output cap: incomplete, never 502.
     monkeypatch.setattr(app_mod, "retrieve_search", _search_stub().search)
     with SlowOpenAIUpstream(stream="length_reasoning_only", post="stall") as upstream:
         llm = _socket_llm(upstream, llm_stream=True, answer_timeout_s=2.0)
@@ -1090,9 +985,6 @@ def test_length_with_reasoning_only_is_incomplete_not_a_gateway_failure(
 def test_model_wait_expiry_is_model_timeout_and_closes_the_connection(
     monkeypatch, synthetic_pdf, servable_representation_gate, path, stream, llm_stream,
 ):
-    """answer_timeout_s expiry is a stable `model_timeout` (504 on JSON, the
-    terminal error on a stream), never `upstream_error`; the model server sees
-    the disconnect, and the timed-out request is not asked a second time."""
     monkeypatch.setattr(app_mod, "retrieve_search", _search_stub().search)
     script = "token_then_stall" if stream else "stall"
     with SlowOpenAIUpstream(stream=script, post="stall") as upstream:
@@ -1114,9 +1006,6 @@ def test_model_wait_expiry_is_model_timeout_and_closes_the_connection(
 def test_request_deadline_expiry_closes_the_model_connection(
     monkeypatch, synthetic_pdf, servable_representation_gate, path, stream,
 ):
-    """The documented total budget (`request_deadline_s`) abandons the model
-    request by closing its connection, on JSON and stream, answer and chat,
-    with a stable `deadline_exceeded` — never asked a second time."""
     monkeypatch.setattr(app_mod, "retrieve_search", _search_stub().search)
     monkeypatch.setenv("REQUEST_DEADLINE_S", "0.4")
     script = "token_then_stall" if stream else "stall"
@@ -1134,16 +1023,13 @@ def test_request_deadline_expiry_closes_the_model_connection(
     assert len(upstream.requests) == 1
 
 
-# ---------------------------------------------------------------------------
-# Buffered callers: abandonment must reach the engine through a
-# gateway that forwards a disconnect only for streamed requests.
-# ---------------------------------------------------------------------------
+# Buffered callers: abandonment must reach the engine through a gateway that forwards a
+# disconnect only for streamed requests.
 
 
 @pytest.mark.anyio
 async def test_gateway_fake_does_not_propagate_a_buffered_disconnect():
-    """Control: the fake gateway does not forward a plain buffered POST's
-    disconnect, so the tests below prove the client's behavior, not the fake's."""
+    # Control: proves the tests below pin the client's behavior, not the fake's.
     with SlowOpenAIUpstream(stream="stall", post="stall") as upstream, NonPropagatingGateway(upstream) as gateway:
         async with httpx2.AsyncClient(timeout=0.3) as http:
             with pytest.raises(httpx2.ReadTimeout):
@@ -1166,7 +1052,6 @@ async def test_buffered_call_expiry_reaches_the_engine_through_the_gateway(llm_s
 
 @pytest.mark.anyio
 async def test_buffered_call_cancellation_reaches_the_engine_through_the_gateway():
-    """The request-deadline path: the awaiting task is cancelled."""
     with SlowOpenAIUpstream(stream="stall", post="stall") as upstream, NonPropagatingGateway(upstream) as gateway:
         llm = _socket_llm(gateway, answer_timeout_s=60.0)
         task = asyncio.ensure_future(llm.achat(_HI))
@@ -1180,9 +1065,8 @@ async def test_buffered_call_cancellation_reaches_the_engine_through_the_gateway
 
 @pytest.mark.anyio
 async def test_buffered_call_keeps_a_total_wait_while_frames_trickle():
-    """A buffered POST receives no byte until done, so `answer_timeout_s`
-    bounds the whole generation. Over the stream, reasoning frames renew httpx's per-read
-    timeout; the total bound must survive, as the same timeout class."""
+    # A buffered POST gets no byte until done, but stream reasoning frames renew httpx's
+    # per-read timeout; the total bound must survive as the same timeout class.
     with SlowOpenAIUpstream(stream="trickle", step_s=0.05) as upstream:
         llm = _socket_llm(upstream, answer_timeout_s=0.4)
         started = asyncio.get_running_loop().time()
@@ -1261,10 +1145,7 @@ async def test_buffered_call_length_without_content_is_the_result_and_empty_stop
         assert fake.post_bodies == []
 
 
-# ---------------------------------------------------------------------------
-# An endpoint that ignores `stream: true` and
-# answers application/json keeps working for buffered callers.
-# ---------------------------------------------------------------------------
+# An endpoint that ignores `stream: true` and answers application/json still works.
 
 _JSON_ANSWER = {
     "choices": [{"message": {"content": "Complete answer"}, "finish_reason": "stop"}],
@@ -1312,8 +1193,6 @@ async def test_json_only_backend_payload_is_still_validated():
 
 @pytest.mark.anyio
 async def test_buffered_usage_absent_matches_the_buffered_payload_default():
-    """A buffered payload without `usage` reports zeros; so does the
-    assembled stream."""
     posts: list = []
     no_usage = {"choices": [{"message": {"content": "a"}, "finish_reason": "stop"}]}
     async with httpx2.AsyncClient(transport=_json_only_backend(no_usage, posts)) as http:
@@ -1336,8 +1215,7 @@ async def test_json_only_backend_read_keeps_the_total_wait():
             await llm.achat(_HI)
 
 
-# The bytes that cross a real socket, through the real httpx
-# serializer. The expected bodies are written out by hand.
+# Bytes that cross a real socket through the real httpx serializer, written out by hand.
 _WIRE_LEGACY_STREAM = (
     b'{"model":"trial-reasoning-model","messages":[{"role":"user","content":"hi"}],'
     b'"reasoning_effort":"low","temperature":0.2,"max_tokens":64,'
@@ -1359,8 +1237,6 @@ _WIRE_ARGUMENTS_STREAM = (
       "llm_effort_transport": "chat_template"}, _WIRE_ARGUMENTS_STREAM),
 ], ids=["unset", "arguments"])
 async def test_request_bytes_on_the_socket(entry, overrides, wire, monkeypatch):
-    """Unset model arguments put the `_WIRE_LEGACY_*` bytes on the wire; configured
-    ones arrive merged, nested object intact, on every entry point."""
     for name in ("LLM_EXTRA_BODY", "LLM_EFFORT_TRANSPORT"):
         monkeypatch.delenv(name, raising=False)
     with SlowOpenAIUpstream(stream="answer", post="stall") as upstream:

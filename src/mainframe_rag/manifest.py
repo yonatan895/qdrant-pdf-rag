@@ -1,8 +1,4 @@
-"""Run manifest logging for eval and bench iterations.
-
-Appends one JSON manifest line per eval/bench execution to
-evals/runs/{run_type}_runs.jsonl so iterations are comparable across runs.
-"""
+"""Append one JSON manifest line per eval/bench run to evals/runs/{run_type}_runs.jsonl."""
 
 from __future__ import annotations
 
@@ -43,20 +39,15 @@ def compute_settings_hash(settings: Settings) -> str:
 
 
 def _auth_kwargs(api_key: str | None) -> dict[str, Any]:
-    """Header kwargs for an authenticated Qdrant; empty when no key is set.
-
-    The key is only ever sent on the request: it is never returned, logged or
-    placed in the manifest (failures fall back to fixed values)."""
+    """Qdrant api-key header kwargs; the key is never logged or put in the manifest."""
     return {"headers": {"api-key": api_key}} if api_key else {}
 
 
 def get_qdrant_version(
     qdrant_url: str, timeout_s: float = 3.0, api_key: str | None = None
 ) -> str:
-    """Queries Qdrant server version via REST API root endpoint.
-
-    Returns "unknown" when Qdrant is unreachable — never the pinned server
-    version, which would forge comparability between run manifests."""
+    """Qdrant server version, or "unknown" when unreachable (never the pinned version,
+    which would forge comparability between manifests)."""
     try:
         resp = httpx2.get(
             qdrant_url.rstrip("/") + "/", timeout=timeout_s, **_auth_kwargs(api_key)
@@ -125,14 +116,10 @@ def write_run_manifest(
         "git_sha": git_sha,
         "settings_hash": settings_hash,
         "model_ids": model_ids,
-        # Which identifier-regex / chunk / classify rules produced the scored
-        # payloads. Eval numbers are only comparable across equal values: a
-        # mismatch can hide a silent recall loss.
+        # Eval numbers are only comparable across equal rules versions.
         "extraction_rules_version": extraction_rules_version(),
         "qdrant_version": qdrant_ver,
         "collection_snapshot_id": snapshot_id,
-        # Run parameters that change what the numbers mean (e.g. the eval
-        # sampling temperature); None when the caller passes none.
         "params": params,
         "metrics": metrics,
     }

@@ -1,8 +1,5 @@
-"""Offline candidate-lock verification for dependency refreshes.
-
-Refusal and argument units use a fake process/venv boundary: no wheel is
-installed and no network is touched.
-"""
+"""Offline candidate-lock verification for dependency refreshes, through a fake process/venv
+boundary: no wheel is installed and no network is touched."""
 from __future__ import annotations
 
 import hashlib

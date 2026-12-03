@@ -1,10 +1,8 @@
 """The upstream/gap extension surface contract (ADR-0009 §9).
 
-The committed snapshot must equal the surface derived from the code. A removed
-or renamed item, including one left behind as a refusing stub, needs a release
-note whose migration its owner file provides; an added item needs only a
-snapshot refresh. The counterexamples run the real derivation and refresh on a
-copy of the input files.
+The committed snapshot must equal the surface derived from the code. A removed or
+renamed item (a refusing stub included) needs a release note whose migration its
+owner file provides; an added item needs only a snapshot refresh.
 """
 
 from __future__ import annotations

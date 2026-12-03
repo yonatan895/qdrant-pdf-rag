@@ -1,35 +1,8 @@
 """Human spot-check and adjudication workflow for generated gold candidates.
 
-Bridges ``eval.gold_candidates`` (unadjudicated candidates refused by
-every golden reader) and private passage-level evaluation sets: no row enters
-an eval set without human review, and the candidates' privacy and baseline
-boundaries hold:
-
-- ``export``: draw a deterministic sample stratified across query classes and
-  lexical-overlap bands, bound to the candidate file's exact ``rows_sha256``,
-  and write a private review sheet (mode 0600, outside git, never holdout or
-  release-set names). Optionally fetches and SHA-256-verifies stored passage
-  text through ``QdrantReader``.
-- ``record``: record one human ``accept`` or ``reject`` verdict (named
-  reviewer, ISO date ``YYYY-MM-DD``, optional reason) atomically in the
-  private review sheet.
-- ``report``: verify candidate/review binding, compute the accept rate
-  overall, per class and per overlap band, and deliver a text-free verdict
-  (``passed`` / ``incomplete`` / ``failed`` / ``too_small``) against the minimum
-  sample size (default 20) and minimum accept rate (default 0.85). A batch with
-  fewer rows than the minimum sample is ``too_small`` and can never pass.
-- ``promote``: write a private eval JSONL + manifest (mode 0600, outside git)
-  ONLY when the spot-check report passes. Default ``--mode adjudicated``
-  emits only individually reviewed-and-accepted rows
-  (``status: "adjudicated"``); explicit ``--mode spot-checked`` emits
-  accepted rows as ``"adjudicated"``, excludes all rejected rows, and marks
-  remaining unreviewed batch rows ``"spot_checked"`` with batch provenance
-  and ``reviewed_by: None``. Every emitted row preserves
-  ``source: "generated"``, so model-written gold is never presented as expert
-  gold and is refused by every ``--update-baseline`` entry point.
-
-Stdout, stderr, logs and reports carry IDs, counts, rates, reviewer names,
-dates and SHA-256 hashes only — never query text, passage text or headings.
+Steps export/record/report/promote: docs/eval.md, Generated gold candidates. No row enters
+an eval set without human review; promoted rows keep ``source: "generated"``. Output
+carries ids, counts, rates, reviewers, dates and hashes only, never query or passage text.
 """
 
 from __future__ import annotations
@@ -393,8 +366,7 @@ def serialize_review(header: dict[str, Any], items: Sequence[dict[str, Any]]) ->
 def stratified_spot_sample(
     rows: Sequence[dict[str, Any]], *, sample: int, seed: int
 ) -> list[dict[str, Any]]:
-    """Deterministic sample stratified over query_class, then lexical overlap
-    band inside each class. Input-order independent (sorted by id first)."""
+    """Deterministic, input-order independent sample stratified by class, then overlap band."""
     rng = random.Random(seed)
     by_class: dict[str, dict[str, list[dict[str, Any]]]] = defaultdict(lambda: defaultdict(list))
     for row in sorted(rows, key=lambda r: str(r["id"])):
@@ -653,11 +625,7 @@ def build_promoted_rows(
     min_accept_rate: float = DEFAULT_MIN_ACCEPT_RATE,
     min_sample: int = DEFAULT_MIN_SAMPLE,
 ) -> tuple[list[dict[str, Any]] | None, dict[str, Any]]:
-    """Promote reviewed candidates ONLY when the spot-check passes.
-
-    Returns ``(rows, report)`` where ``rows`` is ``None`` if the spot-check
-    verdict is not ``"passed"``.
-    """
+    """``(rows, report)``; ``rows`` is ``None`` unless the spot-check verdict is ``"passed"``."""
     if mode not in PROMOTE_MODES:
         raise Refused("invalid_review")
     report = evaluate_spot_check(

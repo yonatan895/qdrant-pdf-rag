@@ -1,21 +1,8 @@
-"""Privacy-allowlisted OTLP export for the local gateway.
+"""Privacy-allowlisted OTLP export for the local gateway (local/CI hook only).
 
-The pinned LiteLLM's otel callback stamps request/response content
-(gen_ai.input/output.messages, raw provider request/response bodies under
-llm.<provider>.*), every request-metadata key (metadata.user_api_key_hash and
-the rest), hidden_params, key-management records (response.*), exception text
-and log events onto exported spans. No configuration flag of the pinned image
-covers all of them, so filtering happens at the export boundary instead: each
-finished span is rebuilt from an allowlist of operational attributes — what
-ran, against which model, how long, how many tokens, which status — before it
-leaves the process. Anything not listed, including attributes a future image
-adds, is dropped. Events, links and status descriptions never leave.
-
-Export is batched in a background thread with a bounded queue: LiteLLM wraps
-a custom exporter in a synchronous SimpleSpanProcessor, which would otherwise
-block every gateway request on an OTLP POST, and the bound caps gateway memory
-when the collector is slow or down. The endpoint comes from the standard
-OTEL_EXPORTER_OTLP_ENDPOINT the launcher sets. Local/CI hook only.
+The pinned LiteLLM's otel callback puts message content, metadata keys and exception text on spans, and no
+flag covers all of it, so each span is rebuilt here from an allowlist; unknown attributes are dropped.
+Export is batched with a bounded queue: LiteLLM's SimpleSpanProcessor would block every request on a POST.
 """
 from collections.abc import Sequence
 
@@ -56,8 +43,7 @@ MAX_QUEUED_SPANS = 2048
 
 
 def scrub(span: ReadableSpan) -> ReadableSpan:
-    """The span with only allowlisted attributes, no events or links, and a
-    bare status code (descriptions can carry upstream error text)."""
+    """Allowlisted attributes only, no events or links, bare status code (descriptions carry upstream text)."""
     attributes = {k: v for k, v in (span.attributes or {}).items() if k in SAFE_ATTRIBUTES}
     return ReadableSpan(
         name=span.name,

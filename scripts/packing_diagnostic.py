@@ -1,39 +1,9 @@
 #!/usr/bin/env python3
 """Offline packing diagnostic (issue #811, phase 0): for golden rows, run the
-real retrieval and the real answer-prompt packing with NO LLM and record what
-was retrieved, what the planner packed, what it dropped and why.
-
-It answers one question per row: is the gold evidence lost by packing
-(retrieved but not in the prompt), or never retrieved? That decides whether
-coverage-first packing (phase 1) is justified.
-
-Production code paths only, nothing reimplemented:
-  * retrieval is ``mainframe_rag.retrieve.query.search`` at the answer path's
-    depth (``SEARCH_LIMIT`` = 8) with settings from the environment;
-  * packing is ``answer_core._build_prepared_prompt`` (the one prompt-build
-    owner of the JSON, stream and chat surfaces) over an estimator-only
-    tokenizer, i.e. ``_build_prompt`` -> ``_plan_packed_excerpts``;
-  * a spy on ``_plan_packed_excerpts`` records the exact budget and plan;
-  * a hit's drop reason is decided by re-running the same planner on that
-    hit alone with an unbounded budget: no result means no unit fits the
-    per-chunk cap; a result means only the cross-hit budget break dropped it.
-
-The verification step in production counts tokens with the model server's
-tokenizer and may trim further than the estimator; this tool uses the
-estimator, so it can only under-report trims (trimmed hits are flagged).
-
-Read-only against Qdrant. The report holds counts, ranks, offsets and
-identifiers only: no chunk text, no headings, no answers.
-
-    VENUE=rc QDRANT_URL=http://127.0.0.1:16333 QDRANT_COLLECTION=manuals_current \\
-    EMBED_MODE=vllm EMBED_BASE_URL=http://127.0.0.1:8001/v1 \\
-    EMBED_MODEL=Qwen/Qwen3-Embedding-0.6B DENSE_DIM=1024 \\
-        python scripts/packing_diagnostic.py --classes CMP,TBL,SYS \\
-        --profile target --profile w16384:llm_max_model_len=16384 \\
-        --out report.json --markdown report.md
-
-Each --profile re-packs the same retrieved hits under a named planner variant
-(window, reserves, chunk caps); the default is one `env` profile.
+real retrieval and production answer-prompt packing with NO LLM: is gold evidence lost by packing
+(retrieved but not in the prompt) or never retrieved? Uses the estimator tokenizer, so it can only
+under-report the model tokenizer's verification trims. Read-only; the report holds counts, ranks,
+offsets and identifiers only. Each --profile name[:key=int,...] re-packs the same hits (default `env`).
 """
 
 from __future__ import annotations
@@ -78,7 +48,7 @@ from mainframe_rag.retrieve.query import SearchHit
 
 DEFAULT_CLASSES = ("CMP", "TBL", "SYS")
 
-# Drop reasons (a hit absent from the final prompt has exactly one).
+# A hit absent from the final prompt has exactly one drop reason.
 NO_UNIT_FITS_CAP = "no_unit_fits_cap"  # _select_range returned None for the hit
 BUDGET_BREAK = "budget_break"  # cut by the break at answer.py's budget check
 TRIMMED_AFTER_PLAN = "trimmed_after_plan"  # planned, then removed by verification
@@ -118,20 +88,13 @@ class HitTrace:
 
 @dataclass
 class TargetTrace:
-    # doc | heading | entry-heading (a unit headed by the requested identifier) |
-    # entry-mention (only named inside other text: rules older than code-entry
-    # extraction) | entry-none (named in no gold-doc hit)
+    # doc | heading | entry-heading | entry-mention (named only inside other text) | entry-none
     kind: str
     key: str  # doc id, identifier, or "heading"
     outcome: str
     hit_ranks: list[int] = field(default_factory=list)  # hits that carry the target
-    # For a retrieved_dropped target: which phase-1 mechanisms would have put
-    # it in the prompt. skip_and_continue: a budget-dropped carrier fits the
-    # budget left after the real plan. coverage_pass: an identifier carrier
-    # fits an otherwise empty budget (packed first). prioritize_doc_only: the
-    # same for a doc/heading target, which the phase-1 design does not cover.
-    # Empty = neither (the carrier is larger than the whole budget, or it is
-    # packed but its unit was cut).
+    # retrieved_dropped only: skip_and_continue = a budget-dropped carrier fits the leftover budget;
+    # coverage_pass / prioritize_doc_only = it fits an empty budget (identifier vs doc/heading target).
     recovered_by: list[str] = field(default_factory=list)
 
 
@@ -150,8 +113,6 @@ class RowTrace:
     targets: list[TargetTrace]
     hits: list[HitTrace]
     query_kind: str = ""
-    # Requested identifiers (from the query) whose entry heading unit is in a
-    # gold-doc hit that was retrieved / that is inside the packed range.
     requested_retrieved: int = 0
     requested_in_prompt: int = 0
 
@@ -164,9 +125,6 @@ def _requested_id_list(query: str) -> list[str]:
 def _ids_matching_anchors(
     text: str, spans: Sequence[Any], requested: re.Pattern[str] | None, ids: Sequence[str]
 ) -> list[tuple[str, Any]]:
-    """(identifier, anchor span) for every anchor heading in `text`. Anchors
-    come from the production ``_entry_anchors``; this only labels which
-    identifier each anchor line starts with."""
     out: list[tuple[str, Any]] = []
     for span in _entry_anchors(text, tuple(spans), requested):
         first = text[span.start : span.end].lstrip("\n").split("\n", 1)[0]
@@ -327,10 +285,7 @@ def _drop_reason(
     planned: dict[int, PackedExcerpt],
     trace: HitTrace,
 ) -> str:
-    """Why `hit` is absent from the final prompt. A hit the plan kept but the
-    verification trim removed is flagged; otherwise the real planner is
-    re-run on this hit alone with an unbounded budget to tell a unit that
-    cannot fit the per-chunk cap from a hit the cross-hit budget cut."""
+    """Trimmed after plan, else re-plan the hit alone unbounded: no unit fits the cap vs budget break."""
     if rank in planned:
         return TRIMMED_AFTER_PLAN
     solo = answer_mod._plan_packed_excerpts(
@@ -361,8 +316,6 @@ def _target(
         if any(t.fits_remaining_budget for t in cut):
             recovered_by.append("skip_and_continue")
         if any(t.est_tokens_alone is not None and t.est_tokens_alone <= budget_tokens for t in cut):
-            # Fits an empty budget, so packing it first would work: the phase-1 coverage
-            # pass for identifiers; for doc/heading targets a wider design, reported apart.
             recovered_by.append("coverage_pass" if kind.startswith("entry-") else "prioritize_doc_only")
     return TargetTrace(kind, key, outcome, [t.rank for t in rel], recovered_by)
 
@@ -370,21 +323,7 @@ def _target(
 def _targets(
     entry: GoldenEntry, query: str, ids: list[str], traces: list[HitTrace], budget_tokens: int
 ) -> list[TargetTrace]:
-    """The gold evidence a good answer needs, at the level the row can name.
-
-    * heading row   -> one target: a gold-doc hit whose heading matches. A row
-                       that also requests a message id needs a unit headed by
-                       it: a heading shared by a whole chapter
-                       matches every hit, so it stands in for the entry only
-                       when the heading names no requested id, and a mention
-                       alone does not satisfy the entry target;
-    * comparison    -> one target per expected doc plus one per requested
-                       identifier (the cross-hit coverage premise of phase 1);
-    * other row with a requested identifier -> one target per identifier
-                       (a gold-doc hit with a unit headed by it, else one
-                       naming it; the packed range must cover that text);
-    * otherwise     -> one target per expected doc.
-    """
+    """Heading rows need a unit headed by a requested id; comparisons: per doc and id; else per id/doc."""
     gold = set(entry.expected_doc_ids)
     is_cmp = (entry.id or "").startswith("CMP") or entry.query_class == "comparative"
     heading = (entry.expected_heading or "").lower()
@@ -418,8 +357,6 @@ def _targets(
             seen = [t for t in pool if ident in t.mention_ids]
             covered = [t for t in seen if ident in t.mention_ids_in_prompt]
             if need_head and seen:
-                # Named only inside other text, e.g. a running header: the
-                # entry itself was never retrieved.
                 out.append(TargetTrace("entry-mention", ident, NOT_RETRIEVED, [t.rank for t in seen]))
                 continue
             out.append(
@@ -534,10 +471,7 @@ def select_entries(
 
 
 def _representation(client: Any, settings: Settings) -> dict[str, Any]:
-    """The serving gate's verdict, recorded rather than enforced: a refusal
-    (or a gate that cannot run) is evidence about the corpus, not a reason to
-    stop a packing diagnostic. `physical` is set only for a servable
-    generation; retrieval otherwise uses the configured collection name."""
+    """Serving-gate verdict, recorded not enforced: a refusal is evidence about the corpus, not a stop."""
     from mainframe_rag.eval.retrieval import serving_generation
 
     try:
@@ -649,8 +583,6 @@ def main(argv: list[str] | None = None) -> int:
         url=settings.qdrant_url, api_key=settings.qdrant_api_key, timeout=settings.qdrant_timeout_s
     )
     embedder = build_embedder(settings)
-    # Record representation drift; never bypass it silently. Retrieval runs
-    # against the physical collection when servable, else the configured name.
     representation = _representation(client, settings)
     collection = representation["physical"] or settings.qdrant_collection
     if not representation["servable"]:

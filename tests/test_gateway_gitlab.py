@@ -1,14 +1,8 @@
-"""GitLab read-only gateway (ADR-0014): the team-token scope check,
-both caller modes, the project allowlist, GET-only REST and bounded,
-redacted, framed output.
-
-GitLab is a fake REST v4 server on httpx2.MockTransport: it records every
-request, and any method other than GET is recorded as a violation. Caller
-tokens are signed with real keys (PyJWT and cryptography) and verified
-against a pinned JWKS file, so nothing reaches a network. Expected codes,
-messages and frames are written out from docs/team-tools.md and ADR-0014,
-not read back from the module.
-"""
+"""GitLab read-only gateway (ADR-0014): team-token scope check, caller modes, project
+allowlist, GET-only REST, and bounded, redacted, framed output. GitLab is a fake REST v4
+server (httpx2.MockTransport) that records every request and flags any non-GET; tokens are
+verified against a pinned JWKS, so nothing reaches a network. Expected codes, messages and
+frames are written out from docs/team-tools.md and ADR-0014, not read back from the module."""
 
 from __future__ import annotations
 
@@ -56,8 +50,7 @@ NOTES = [
 
 
 class FakeGitLab:
-    """REST v4 double. Routes are keyed by the raw (still percent-encoded)
-    path; every request is recorded with its method and headers."""
+    """REST v4 double; routes are keyed by the raw (still percent-encoded) path."""
 
     def __init__(self, scopes: list[str] | None = None) -> None:
         self.requests: list[httpx2.Request] = []
@@ -226,7 +219,6 @@ def _hint(result: dict[str, object], tool: str) -> str | None:
 
 
 def _more(tool: str, noun: str, start: int, count: str = "") -> str:
-    """The continuation line, written out from docs/team-tools.md."""
     return (f"[gateway: {count}more {noun} not shown; call {tool} again with start={start}"
             " and the other arguments unchanged]")
 
@@ -330,8 +322,8 @@ def test_bearer_mode_admits_only_the_shared_secret(tmp_path: Path, caplog: pytes
 
 @pytest.mark.parametrize(("limits", "admitted"), [({}, 4), ({"max_concurrent_per_user": 1}, 1)])
 def test_bearer_mode_limits_cover_the_whole_instance(tmp_path: Path, limits: dict[str, int], admitted: int):
-    """ADR-0014 D4: in bearer mode every Open WebUI user is one caller. The
-    instance-wide default is 4 calls in flight; a configuration that sets the limit keeps its own value."""
+    """ADR-0014 D4: in bearer mode every Open WebUI user is one caller; the default is 4 calls
+    in flight instance-wide, and a configured limit keeps its own value."""
     fake = FakeGitLab()
 
     async def run() -> tuple[list[dict[str, object]], dict[str, object]]:
@@ -404,7 +396,6 @@ def test_oidc_mode_is_the_default_and_fixes_a_single_audience(tmp_path: Path):
         return _post(gateway.app, [tools_list], {"Authorization": f"Bearer {token}"})[0].status_code
 
     assert status(_user_token()) == 200
-    # The file says require_single_audience=false; the entry point overrides it.
     assert status(_user_token(aud=[AUDIENCE, "urn:team-tools:splunk"])) == 401
     assert status(_user_token(aud="urn:team-tools:splunk")) == 401
     assert status(_user_token(groups=["other-team"])) == 403
@@ -561,9 +552,8 @@ def test_read_file_refusals(tmp_path: Path, arguments: dict[str, object], code: 
 
 
 # --- job logs: streamed, the end kept ---
-# Expected texts are written out by hand from docs/team-tools.md: the last
-# whole lines within the tail, a "[gateway: ...]" marker line before them, and
-# a closing marker when the end of the log was not read.
+# Expected: the last whole lines within the tail after a "[gateway: ...]" marker line, and a
+# closing marker when the end of the log was not read.
 
 OMITTED = "[gateway: about {} of earlier log omitted]\n"
 UNREAD = "[gateway: the end of the log was not read; reading stopped after about {}]\n"
@@ -729,10 +719,8 @@ _KEY_ORACLE = re.compile(rb"-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----.*?(?:----
 
 @pytest.mark.parametrize("chunk", [1, 999, 8192, 40_000, 1 << 20])
 def test_private_key_spans_match_the_whole_stream_redaction_at_any_chunking(chunk: int):
-    # Keys at offsets that straddle the scanner's 32 KiB batches and 8 KiB
-    # carry, a stray END first, an END followed at once by a BEGIN, and a key
-    # still open at the end; the expected spans come from one regex over the
-    # whole stream (clean_text's rule), not from the scanner.
+    # Keys straddling the scanner's 32 KiB batches and 8 KiB carry, a stray END, END then BEGIN,
+    # and a key open at the end; expected spans come from one whole-stream regex, not the scanner.
     filler = b"".join(_lines(3000, 30))  # 90 KB
     stream = (b"-----END PRIVATE KEY-----\n" + filler[:30_000] + KEY + filler[:2_700]
               + b"-----BEGIN EC PRIVATE KEY-----\nAAAA\n-----END EC PRIVATE KEY-----"
@@ -770,9 +758,8 @@ def test_job_log_lines_that_look_like_gateway_markers_are_neutralised(tmp_path: 
 
 
 def test_job_log_begin_line_with_no_end_redacts_everything_after_it(tmp_path: Path):
-    # A BEGIN line with no END after it in what was read opens a key that runs
-    # to the end, so an echoed BEGIN header far before the window blanks the
-    # whole tail.
+    # A BEGIN with no END in what was read opens a key that runs to the end, so an echoed BEGIN
+    # header far before the window blanks the whole tail.
     log = b"echo '-----BEGIN PRIVATE KEY-----'\n" + b"".join(_lines(200, 30))
     text = _job_log(FakeGitLab(), tmp_path, _stream(log, 1000), tail_bytes=1024)
     assert text == OMITTED.format("5 KiB") + "[REDACTED]\n"
@@ -1005,8 +992,7 @@ def test_issue_notes_refuse_projects_outside_the_allowlist(tmp_path: Path, proje
 # --- continuation over a busy issue ---
 
 def _paged_notes(notes: list[dict[str, object]], *, honour_filter: bool = True):
-    """GitLab's notes endpoint over `notes`: page, per_page, sort,
-    activity_filter, x-next-page and x-total, as GitLab pages offsets."""
+    """GitLab's notes endpoint: page, per_page, sort, activity_filter, x-next-page, x-total."""
 
     def route(request: httpx2.Request) -> httpx2.Response:
         params = request.url.params
@@ -1139,9 +1125,8 @@ def test_every_paged_list_names_the_next_start(tmp_path: Path, tool: str, args: 
 
 
 # --- no secret survives a truncation cut (shared property helper) ---
-# Whole-text screening (ANSI strip, then clean_text) is the oracle
-# (tests/helpers_redaction_props.py); each example places the window start,
-# the read ceiling or the clip at a drawn byte of a secret.
+# Oracle: whole-text screening (ANSI strip, then clean_text); each example puts the window
+# start, the read ceiling or the clip at a drawn byte of a secret.
 
 _PROP_CEILING = 6000
 
@@ -1202,16 +1187,14 @@ def _check_job_log_property(tmp_path: Path, secrets) -> None:
 
 
 def test_job_log_window_or_stop_never_leaks_a_private_key(tmp_path: Path):
-    """Keys with any label, colour escapes around the markers, no END line,
-    the window start or the read ceiling anywhere in or around the key, chunks
-    from 7 bytes up, logs short and over the key scan's 32 KiB batch."""
+    """Any key label, colour escapes, no END line, window start or read ceiling anywhere around
+    the key, chunks from 7 bytes, logs short and over the 32 KiB key-scan batch."""
     _check_job_log_property(tmp_path, lambda eol: props.pem_secrets(eol, ansi=True))
 
 
 def test_job_log_window_or_stop_never_leaks_a_key_value_secret(tmp_path: Path):
-    """Key/value, auth-header and URL-credential secrets, the value on the
-    key's line or on a later one (clean_text's separator spans a line end),
-    so the window can start on the value line with the key just before it."""
+    """Key/value, auth-header and URL-credential secrets with the value on the key's line or a
+    later one (clean_text's separator spans a line end)."""
     families = [name for name in props.FAMILIES if not name.startswith(("zos_", "tso_", "space_"))]
     _check_job_log_property(tmp_path, lambda eol: props.kv_secrets(families, eol, props.SHORT_LEADS))
 
@@ -1221,10 +1204,8 @@ def test_job_log_window_or_stop_never_leaks_a_key_value_secret(tmp_path: Path):
     [b"Authorization:\n  ", b"db_password\n= ", b"api_key:\n\n  ", b"HDR Bearer\n"],
 )
 def test_job_log_window_on_the_value_line_of_an_earlier_key(tmp_path: Path, key: bytes) -> None:
-    """The window starts at the value line, or a few bytes either side, of a
-    key whose name or separator is on an earlier line: the header name, the
-    name with its separator on the next line, a blank line in between, an
-    auth scheme. Cleaning the whole log redacts the value; so must the tail."""
+    """The key's name or separator sits on an earlier line than the value where the window
+    starts; cleaning the whole log redacts the value, so the tail must too."""
     fake = FakeGitLab()
     gw = _bearer_gateway(tmp_path, fake, max_job_log_read_bytes=1_000_000)
     value = b"QXJZQXJZqxjzQXJZ"
@@ -1244,10 +1225,8 @@ def test_job_log_window_on_the_value_line_of_an_earlier_key(tmp_path: Path, key:
 
 
 def test_whole_text_screen_covers_these_secret_shapes() -> None:
-    """Pins which shared families the GitLab screen redacts (L LF, W CRLF,
-    R CR), so a property cannot go silently vacuous: a family not covered
-    here is discarded by the job-log properties. z/OS-only shapes are
-    pattern limits, not leaks."""
+    """Pins which shared families the screen redacts (L LF, W CRLF, R CR), so a property cannot
+    go silently vacuous: an uncovered family is discarded by the job-log properties."""
     covered = props.screen_coverage(lambda raw: _whole_cleaned(raw))
     assert covered == {
         "kv_same_line": "LWR",
@@ -1282,11 +1261,8 @@ def test_whole_text_screen_covers_these_secret_shapes() -> None:
     ],
 )
 def test_job_log_lookbehind_starting_on_a_key(tmp_path: Path, key: bytes, pad: bytes) -> None:
-    """The window starts on a value line and the lookbehind (read bytes
-    before it, JOB_LOG_LOOKBEHIND_BYTES, counted raw) starts at, inside or
-    just around the key, which a run of bytes cleaning removes (CR, ANSI,
-    zero-width) or blank lines keep ~4 KiB from its value. Where cleaning
-    the whole log redacts the value, the tail must not show it."""
+    """The lookbehind (JOB_LOG_LOOKBEHIND_BYTES, counted raw) starts at, in or around a key kept
+    ~4 KiB from its value by bytes cleaning removes (CR, ANSI, zero-width) or by blank lines."""
     fake = FakeGitLab()
     gw = _bearer_gateway(tmp_path, fake, max_job_log_read_bytes=1_000_000)
     value = b"QXJZQXJZqxjzQXJZ"
@@ -1297,9 +1273,8 @@ def test_job_log_lookbehind_starting_on_a_key(tmp_path: Path, key: bytes, pad: b
     suffix += b"z" * (size - 5 - len(suffix)) + b"LAST\n"
     in_scope = 0
     for units in range((4096 - len(key)) // len(pad) - 2, (4096 + 4) // len(pad) + 2):
-        # The window (tail_bytes + 1 bytes) starts at the key line's last
-        # newline; the lookbehind starts len(key) + units * len(pad) - 4096
-        # bytes after the key's first byte.
+        # The window starts at the key line's last newline; the lookbehind starts
+        # len(key) + units * len(pad) - 4096 bytes after the key's first byte.
         log = b"".join(_lines(200, 30)) + key + pad * units + b"\n" + value_line + suffix
         if value.decode() in _whole_cleaned(log):
             continue
@@ -1612,8 +1587,7 @@ def _crash_trace(request: httpx2.Request) -> httpx2.Response:
 
 
 def test_site_probe_unexpected_exception_keeps_a_whole_receipt_and_exits_3(tmp_path: Path, monkeypatch, capsys):
-    """An exception other than GatewayError ends the run with the finished
-    checks kept, the rest probe_error, the class name only, exit 3."""
+    """Finished checks are kept, the rest become probe_error, and only the class name is shown."""
     fake = _probe_fake(**{"projects/7/jobs/41/trace": _crash_trace})
     env = _env(tmp_path, "bearer", _config_doc(tmp_path, auth=False, max_job_log_read_bytes=1_000_000))
     for name, value in env.items():

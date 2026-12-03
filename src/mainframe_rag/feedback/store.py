@@ -1,15 +1,8 @@
 """Feedback store (ADR-0005): SQLite in WAL mode, one process the sole writer.
 
-Two tables. `answers` holds one row per finalized answer, keyed by the agent's
-server-minted request_id (12 lowercase hex); the first record wins, so a
-replayed or duplicated delivery cannot rewrite what was rated. `ratings`
-holds at most one human rating per answer (re-rating replaces it), attached to
-an existing answer row only: a rating can never carry or invent answer text. Question and answer text live here and
-nowhere else (never in logs or traces); the volume is the protected store.
-
-SQL stays portable (standard `ON CONFLICT DO NOTHING`, JSON as text) and the
-public methods are the whole interface, so a later Postgres backend is a
-backend swap, not a redesign.
+The first answer record per request_id wins, so a replay cannot rewrite what was
+rated; a rating attaches only to an existing answer. Question and answer text
+live here and nowhere else (never in logs or traces).
 """
 
 from __future__ import annotations
@@ -73,11 +66,10 @@ class AnswerRecord(BaseModel):
     # Citations of the excerpts actually supplied to the model, so analysis
     # can tell a retrieval miss from a reader miss.
     supplied: list[str] = Field(default_factory=list)
-    # Numeric/label telemetry only (the agent's finalized log fields plus
-    # effort and identities): never text, so the shape stays log-safe.
+    # Numeric/label telemetry only, never text, so the shape stays log-safe.
     telemetry: dict[str, Scalar] = Field(default_factory=dict)
-    # When the agent finalized the answer (epoch seconds, agent clock); the
-    # retention window counts from it. None falls back to receipt time.
+    # Epoch seconds (agent clock) the retention window counts from; None means
+    # receipt time.
     finalized_at: float | None = None
 
     @field_validator("request_id")
@@ -166,13 +158,10 @@ def _rating_row(row: tuple[Any, ...]) -> dict[str, Any]:
 
 def read_snapshot(path: Path, *, connect: Any = None) -> tuple[list[dict[str, Any]],
                                                                          list[dict[str, Any]]]:
-    """Every answer and rating as one consistent snapshot, for export.
+    """Every answer and rating as one consistent snapshot, ordered by request_id.
 
-    Opens the file read-only (`mode=ro`: it cannot alter a live store, take
-    the write lock or run the constructor's WAL/schema writes), reads inside a
-    single transaction into memory, and closes the connection before returning,
-    so no read snapshot outlives the call and pins the WAL (the purge needs
-    that, ADR-0005). Rows are ordered by request_id; ratings carry no local id."""
+    Read-only, and closed before returning so no read snapshot pins the WAL and
+    defers the purge."""
     db = (connect or sqlite3.connect)(f"file:{quote(str(path))}?mode=ro", uri=True, isolation_level=None,
                  timeout=_BUSY_TIMEOUT_MS / 1000)
     try:
@@ -193,13 +182,8 @@ def read_snapshot(path: Path, *, connect: Any = None) -> tuple[list[dict[str, An
 def store_in_use(path: Path) -> bool:
     """True when another connection holds the store file right now.
 
-    Probes for an exclusive lock without waiting; it writes nothing. A WAL
-    database keeps a lock for as long as a connection is open, so a running
-    service is detected even when idle (no transaction). Limits: it is a
-    point-in-time check, not a lock held during the import; a service started
-    after the probe is not seen; and file locks are not reliable across hosts
-    or on NFS. It supports the single-writer rule (stop the service first,
-    docs/install_and_ops.md); it is not a replacement for it."""
+    A point-in-time, non-writing lock probe (unreliable across hosts or on NFS);
+    it supports, never replaces, stopping the service first."""
     db = sqlite3.connect(str(path), isolation_level=None, timeout=0)
     try:
         db.execute("PRAGMA locking_mode=EXCLUSIVE")
@@ -241,8 +225,7 @@ class FeedbackStore:
             self._db.close()
 
     def record_answer(self, record: AnswerRecord) -> bool:
-        """Insert once. Returns False when the request_id is already recorded
-        (the first record wins; a rated answer is never rewritten)."""
+        """Insert once. Returns False when the request_id is already recorded."""
         with self._lock:
             cursor = self._db.execute(
                 "INSERT INTO answers (request_id, created_at, endpoint, query, answer, script,"
@@ -257,9 +240,8 @@ class FeedbackStore:
             return cursor.rowcount == 1
 
     def add_rating(self, rating: Rating) -> int:
-        """Attach the answer's rating; refuses unknown request ids. One rating
-        per answer: a resend converges and a change replaces it (latest wins),
-        keeping the same id, so retries and double submits are idempotent."""
+        """Attach or replace the answer's single rating, keeping its id; raises
+        UnknownAnswerError for an unknown request id."""
         with self._lock:
             known = self._db.execute(
                 "SELECT 1 FROM answers WHERE request_id = ?", (rating.request_id,)
@@ -307,16 +289,10 @@ class FeedbackStore:
 
     def import_records(self, answers: list[dict[str, Any]], ratings: list[dict[str, Any]], *,
                        keep_existing: bool = False, retention_days: int = 180) -> dict[str, int]:
-        """Restore validated export rows in one transaction, preserving
-        created_at. Mirrors the live rules: an answer already present is never
-        rewritten (identical is a duplicate, different is a conflict); a rating
-        that differs is replaced when newer, kept when older, and a conflict at
-        equal created_at. Any conflict refuses the whole import unless
-        `keep_existing`, which keeps the target's rows and skips the incoming
-        ones (ratings of a conflicting answer included). A rating must name an
-        answer in the target or the batch. All or nothing; the result is
-        counts only. `expired` counts inserted answers already past retention
-        (the next purge removes them)."""
+        """Restore validated export rows all-or-nothing, mirroring the live rules.
+
+        Any conflict raises ImportConflictError unless `keep_existing` (target rows
+        win); a newer differing rating replaces. Returns counts only."""
         counts = {"inserted": 0, "duplicate": 0, "conflict": 0, "superseded": 0, "expired": 0}
         cutoff = self._clock() - retention_days * 86400
         with self._lock:
@@ -387,11 +363,10 @@ class FeedbackStore:
         return row[0], state if isinstance(state, str) else None
 
     def purge(self, *, retention_days: int) -> dict[str, int | bool]:
-        """Delete answers (and, by cascade, their ratings) older than the
-        retention window, then fold the WAL into the zeroed file and truncate
-        it. Explicit operator action, never implicit, and idempotent: a purge
-        that met a concurrent reader reports `wal_truncated: false` at once
-        (no busy wait that would stall writers) and the next purge completes."""
+        """Delete answers (cascading ratings) past retention, then truncate the WAL.
+
+        Idempotent: a concurrent reader yields `wal_truncated: false` at once,
+        without a busy wait that would stall writers."""
         if retention_days < 1:
             raise ValueError("retention_days must be at least 1")
         cutoff = self._clock() - retention_days * 86400

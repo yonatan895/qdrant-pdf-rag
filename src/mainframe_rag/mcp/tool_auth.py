@@ -1,14 +1,8 @@
-"""Team-tool caller verification.
+"""Team-tool caller verification (contract: docs/team-tools.md).
 
-Every team-tool MCP server (Splunk, GitLab, mail) verifies its caller itself:
-an IdP-issued OIDC JWT, checked against the IdP's JWKS for signature, issuer,
-audience, expiry and not-before, then group membership from a configured
-claim. Headers set by Open WebUI never authorize on their own. An optional
-RFC 8693 token exchange turns the token Open WebUI forwards into one
-addressed to this gateway. `ServiceBearerMiddleware` is the named exception
-of ADR-0014: one caller service with a shared secret, no user.
-Contract: docs/team-tools.md.
-"""
+Each team-tool server verifies an IdP OIDC JWT (JWKS signature, claims, groups);
+Open WebUI headers never authorize. `ServiceBearerMiddleware` is the ADR-0014
+exception: one caller service with a shared secret, no user."""
 
 from __future__ import annotations
 
@@ -39,9 +33,8 @@ _ERRORS: Final[dict[str, tuple[int, str]]] = {
     FORBIDDEN: (403, "the caller is not authorized for this tool"),
 }
 
-# Asymmetric signature algorithms this library can verify, with the JWK key
-# type (and curve) each one requires. Symmetric (HS*) and `none` are absent
-# on purpose: a gateway only ever holds the IdP's public keys.
+# Asymmetric algorithms only, with the JWK kty (and curve) each requires; HS* and
+# `none` are absent on purpose: a gateway only holds the IdP's public keys.
 _KEY_TYPES: Final[dict[str, tuple[str, str | None]]] = {
     "RS256": ("RSA", None),
     "ES256": ("EC", "P-256"),
@@ -85,8 +78,7 @@ class Principal:
 
 
 def _str_set(name: str, value: object) -> frozenset[str]:
-    """A set of non-empty strings. A bare str is refused: frozenset("team")
-    would silently become {"t", "e", "a", "m"}."""
+    """Non-empty strings; a bare str is refused (it would split into characters)."""
     if isinstance(value, (str, bytes)) or not isinstance(value, Iterable):
         raise ValueError(f"{name} must be a set of strings, not a single string")  # noqa: TRY004 - config errors are ValueError
     items = frozenset(value)
@@ -109,11 +101,9 @@ def _https(name: str, value: object) -> None:
 
 @dataclass(frozen=True)
 class GatewayAuthConfig:
-    """Per-gateway verification policy. Exactly one JWKS source: an https
-    `jwks_url` (the only URL ever fetched) or a pinned `jwks_file`. An empty
-    `allowed_groups` (the default) denies every caller. `accepted_audiences`
-    adds other names for this gateway to `audience`; an `aud` list naming any
-    of them is accepted unless `require_single_audience`."""
+    """Per-gateway verification policy: exactly one JWKS source (https `jwks_url` or
+    pinned `jwks_file`). Empty `allowed_groups` denies every caller; an `aud` naming
+    `audience` or any `accepted_audiences` passes unless `require_single_audience`."""
 
     gateway: str
     issuer: str
@@ -172,8 +162,7 @@ async def _read_capped(response: httpx2.Response, cap: int) -> bytes | None:
 
 
 def _parse_jwks(document: object) -> dict[str, dict[str, Any]]:
-    """kid -> JWK. Keys without a string kid are unusable; a kid listed twice
-    is ambiguous and dropped (fail closed) rather than first-wins."""
+    """kid -> JWK; kid-less keys are skipped and a duplicated kid is dropped (fail closed)."""
     if not isinstance(document, dict) or not isinstance(document.get("keys"), list):
         raise TypeError("JWKS document must be an object with a keys list")
     keys: dict[str, dict[str, Any]] = {}
@@ -215,18 +204,9 @@ def _bind_key(jwk: dict[str, Any], alg: str) -> Any:
 
 
 class JwksCache:
-    """The IdP signing keys for one gateway.
-
-    URL mode fetches only `config.jwks_url`: redirects are never followed,
-    `jwks_timeout_s` applies per request whatever the client's defaults, a
-    response for any other URL is refused, and token-supplied `jku`/`x5u`
-    are never read. The set is kept for `jwks_ttl_s`, refetched early on an
-    unknown kid or a failed fetch at most once per `jwks_min_refetch_s`, and
-    always replaced by a successful fetch. A failed fetch keeps the last-good
-    set until it is `jwks_max_stale_s` older than its successful fetch, then
-    fails closed (0: at once). File mode loads the pinned JWKS once at
-    construction and never touches the network.
-    """
+    """The IdP signing keys for one gateway (refresh rules: docs/team-tools.md).
+    URL mode fetches only `jwks_url` (no redirects, never token `jku`/`x5u`) and keeps
+    the last-good set until `jwks_max_stale_s`; file mode loads once, no network."""
 
     def __init__(
         self,
@@ -284,9 +264,8 @@ class JwksCache:
         async with self._lock:
             if not self._due(kid):
                 return
-            # Concurrent callers wait on the lock and re-check, so they see
-            # the outcome; a failed fetch is due again at the refetch floor
-            # measured from that attempt, and a success ends the retrying.
+            # Waiters re-check after the lock; a failed fetch is due again at the
+            # refetch floor measured from that attempt.
             fetched = await self._fetch()
             now = self._clock()
             self._fetched_at = now
@@ -422,11 +401,7 @@ def _groups(claims: dict[str, Any], claim: str) -> frozenset[str]:
 async def verify_token(token: str, config: GatewayAuthConfig, jwks: JwksCache) -> Principal:
     """Verify an IdP-issued JWT and the caller's group membership.
 
-    Raises AuthError: `unauthenticated` (malformed, unknown key, bad signature,
-    disallowed alg, wrong issuer/audience, not yet valid, missing exp/sub),
-    `token_expired` (signature valid, `exp` passed; checked before iss/aud), or
-    `forbidden` (verified, but in no allowed group).
-    """
+    Raises AuthError `unauthenticated`, `token_expired` (checked before iss/aud) or `forbidden`."""
     if not isinstance(token, str) or not token or len(token) > _MAX_TOKEN_CHARS:
         raise AuthError(UNAUTHENTICATED)
     try:
@@ -492,13 +467,9 @@ def _log_decision(gateway: str, sub: str | None, decision: str) -> None:
 
 
 class GatewayAuthMiddleware:
-    """ASGI middleware: authenticate every http/websocket request from its
-    single `Authorization: Bearer` header (exchanged first when an
-    `exchanger` is given), then hand the app a scope carrying the Principal
-    (read it with `principal_from_scope`). Nothing else in the request is
-    consulted, and `X-OpenWebUI-*` headers are removed before the app unless
-    `strip_openwebui_headers=False`. `exempt_paths` are exact paths (e.g. a
-    kubelet health probe) that skip verification and receive no Principal."""
+    """ASGI middleware: verify the single `Authorization: Bearer` header (exchanged first
+    with an `exchanger`) and pass the Principal in scope; `X-OpenWebUI-*` headers are
+    stripped unless disabled. `exempt_paths` skip verification and get no Principal."""
 
     def __init__(
         self,
@@ -572,13 +543,9 @@ SERVICE_SUB_PREFIX: Final = "service:"
 
 
 class ServiceBearerMiddleware:
-    """ASGI middleware for a gateway's bearer mode (ADR-0014): one trusted
-    caller service (Open WebUI) presents one shared secret, compared in
-    constant time. It hands the app a Principal whose `sub` is
-    `service:<caller>` and whose groups are empty: the gateway learns no user,
-    so per-user limits and the decision log apply to the whole caller.
-    `X-OpenWebUI-*` headers are removed, exactly as GatewayAuthMiddleware does,
-    and never authorize. `exempt_paths` behave as there."""
+    """Bearer mode (ADR-0014): one caller service's shared secret, compared in constant time,
+    yields Principal `service:<caller>` with no groups, so limits apply to the whole caller.
+    Strips `X-OpenWebUI-*` headers and honours `exempt_paths` as GatewayAuthMiddleware does."""
 
     def __init__(
         self,

@@ -15,8 +15,7 @@ try:
     from scripts import dependency_lock as locks
     from scripts.airgap import image_manifest as oci
 except ModuleNotFoundError:
-    # Run as a file (python3 -I, or the SBOM step's import): the siblings, searched
-    # after the standard library, so no file beside them can shadow a stdlib module.
+    # Siblings are searched after the stdlib, so no file beside them can shadow a stdlib module.
     import sys
 
     _HERE = Path(__file__).resolve().parent
@@ -53,8 +52,6 @@ def inventory(root: Path, image: Path) -> dict:
     retained: dict[str, bytes] = {}
     links: set[str] = set()
     with tarfile.open(image, 'r:') as outer:
-        # The bundle's OCI reader verifies the single image's manifest,
-        # config and every layer blob against its descriptor first.
         try:
             image_layout = oci.read_archive(outer)
         except oci.BlobMismatch:
@@ -73,8 +70,7 @@ def inventory(root: Path, image: Path) -> dict:
             stream = oci.open_blob(outer, image_layout, name)
             magic = stream.read(2)
             stream.seek(0)
-            # Registry layers are gzip (the factory's push) or plain tar;
-            # diff_ids always bind the uncompressed tar bytes.
+            # diff_ids bind the uncompressed tar bytes, whether the layer is gzip or plain.
             decoded = gzip.GzipFile(fileobj=stream) if magic == b'\x1f\x8b' else stream
             layer_hash = hashlib.sha256()
             while block := decoded.read(1024 * 1024):
@@ -151,9 +147,7 @@ def inventory(root: Path, image: Path) -> dict:
 FROM_LINE = re.compile(r'^\s*FROM\s+(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?\s*$', re.IGNORECASE)
 
 
-# Named build contexts the release build supplies (docker build --build-context);
-# they are directories, not registry images. devkit-tools holds the pinned Task,
-# Helm and oc archives of the dev workspace image (.github/workflows/devkit.yml).
+# Named build contexts (docker build --build-context): directories, not registry images.
 BUILD_CONTEXTS = frozenset({'wheelhouse', 'bm25', 'devkit-tools'})
 
 # `COPY --from=X`, `ADD --from=X` and `RUN --mount=...,from=X`: X must be an earlier
@@ -162,12 +156,9 @@ FROM_SOURCE = re.compile(r'(?:--from=|--mount=[^\s]*?\bfrom=|(?<=,)from=)([^\s,]
 
 
 def check_containerfile_bases(root: Path) -> None:
-    """Every images/Containerfile.* FROM must be the approved base pin.
+    """Every images/Containerfile.* FROM (or earlier stage alias) must be locks.BASE_IMAGE.
 
-    The pin is locks.BASE_IMAGE; images.txt (what pack.sh labels the SBOM with)
-    and the lock's base_image reference must agree with it, and each Containerfile
-    FROM (a later stage may start FROM an earlier stage alias) must be exactly it.
-    Fixed diagnostics only.
+    images.txt and the lock's base_image must agree with it. Fixed diagnostics only.
     """
     digest = locks.BASE_IMAGE.rpartition('@')[2]
     repository = locks.BASE_IMAGE.rpartition('@')[0]

@@ -1,9 +1,5 @@
-# Artifact tasks.
-#
-# Preparation/freshness belongs to dependency_lock.py and fetch_bm25_weights.py.
-# Task transports inputs; owners verify content and publish completion records.
-# Verification tasks never cache: they re-verify on request.
-# Included with `dir: .` from the root Taskfile: always runs at repo root.
+# Preparation/freshness belongs to dependency_lock.py and fetch_bm25_weights.py; Task only
+# transports inputs. Verification tasks never cache.
 version: '3'
 
 tasks:

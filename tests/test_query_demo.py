@@ -124,9 +124,7 @@ def test_cli_answer_counts_the_same_effort_as_completion_near_window(effort, que
 def test_main_cli_answer_json_carries_verification_contract(
     mock_qdrant, mock_chat, mock_embed, mock_search, tmp_path: Path
 ):
-    """Dev-tool JSON bundles carry the same contract labels as
-    the API — a fluent-no-cite answer exports as unverified_draft, and a
-    fenced script exports flagged for review."""
+    # A fluent-no-cite answer exports as unverified_draft; a fenced script exports flagged.
     from scripts.query_demo import answer_export_payload, render_answer_text
 
     from mainframe_rag.agent.answer import ParsedAnswer
@@ -206,8 +204,7 @@ def test_resolve_runtime_settings_fallback_to_hash(monkeypatch):
 
 
 def test_resolve_runtime_settings_probes_send_gateway_keys(monkeypatch):
-    """Gateway-guarded discovery probes (/models, /embeddings) must carry
-    the matching leg's virtual key so auto-detect works through LiteLLM."""
+    # Gateway-guarded probes carry the leg's virtual key so auto-detect works through LiteLLM.
     monkeypatch.delenv("DENSE_DIM", raising=False)
     monkeypatch.delenv("EMBED_MODE", raising=False)
     monkeypatch.delenv("EMBED_BASE_URL", raising=False)
@@ -257,8 +254,6 @@ def _vllm_1024_mocks():
 
 
 def test_resolve_runtime_settings_explicit_dense_dim_mismatch_fails_closed(monkeypatch):
-    # An explicit --dense-dim disagreeing with the server's
-    # native dim must exit nonzero, never silently search at native dim.
     monkeypatch.delenv("EMBED_MODE", raising=False)
     monkeypatch.delenv("EMBED_BASE_URL", raising=False)
     monkeypatch.delenv("LLM_BASE_URL", raising=False)

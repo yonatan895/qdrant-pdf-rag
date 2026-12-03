@@ -1,14 +1,8 @@
 {{- /*
-Docs Pipe for Open WebUI (ADR-0007 V2). The repository files are the only
-Function source: the Pipe module and its installer ship in this ConfigMap with
-their sha256 recorded in annotations. deploy.sh runs the installer inside the
-Open WebUI pod, which refuses a mounted Pipe whose hash differs from the
-repository file and verifies the stored Function content by hash after the
-install. The same ConfigMap carries the chat-purge sidecar's script and the
-shared prompt templates with their installer, both hash-checked the same way.
-With ratings on (mainframe-rag.openwebuiRatings) it also carries the rating
-Action; the installer installs it only when it is mounted (its hash is the
-installer's ACTION_SHA256) and removes it when it is not.
+The repository files are the only Function source (ADR-0007 V2): each ships with
+its sha256 annotation and the installers refuse a mounted file whose hash
+differs. The rating Action is mounted only with ratings on; the installer
+removes it when it is not.
 */ -}}
 {{- if include "mainframe-rag.openwebuiEnabled" . }}
 {{- $pipe := .Files.Get "files/openwebui/docs_pipe.py" }}

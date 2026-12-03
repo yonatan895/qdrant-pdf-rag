@@ -1,10 +1,5 @@
-"""Layer-boundary protocols.
-
-These are the only types layers may use to talk to each other for embed,
-Qdrant points, and LLM access. Implementations: VllmEmbedder / HashEmbedder
-(ingest.embed), qdrant_client.QdrantClient (satisfies QdrantPoints and QdrantReader
-structurally — parameter names/returns mirror the real client), HttpxLLMClient
-(agent.answer), HttpZoweMCP (agent.zowe_mcp, ADR-0003).
+"""Layer-boundary protocols: the only types layers use for embed, Qdrant and LLM access.
+Qdrant protocols mirror qdrant_client parameter names so the real client satisfies them.
 """
 
 from __future__ import annotations
@@ -23,10 +18,7 @@ SparseVector = tuple[list[int], list[float]]
 
 
 async def maybe_await[T](value: T | Awaitable[T]) -> T:
-    """The one sync/async compatibility rule: production clients return
-    awaitables, sync tooling and test doubles return values. Awaited when
-    awaitable, returned as-is otherwise; cancellation and errors propagate
-    unchanged."""
+    """Await `value` if awaitable (production clients), else return it (sync tooling, doubles)."""
     if inspect.isawaitable(value):
         return await value
     return value
@@ -41,11 +33,8 @@ class ChatMessage(BaseModel):
 
 @runtime_checkable
 class Embedder(Protocol):
-    """Dense + sparse text embedding. Two implementations: VllmEmbedder
-    (prod) and HashEmbedder (CI/dev only). Callers never branch on
-    embed_mode — dispatch happens once in build_embedder(). `dense` and
-    `sparse` encode documents; retrieval encodes queries with `dense_query`
-    and `sparse_query` only."""
+    """Dense + sparse embedding, chosen once in build_embedder(). `dense`/`sparse` encode
+    documents; retrieval uses only `dense_query`/`sparse_query`."""
 
     def dense(self, texts: list[str]) -> list[list[float]]: ...
 
@@ -58,22 +47,15 @@ class Embedder(Protocol):
 
 @runtime_checkable
 class Reranker(Protocol):
-    """Relevance scoring protocol for candidate chunks. Implementations:
-    HttpReranker (prod vLLM/TEI), HashReranker (CI/dev)."""
+    """Relevance scores for candidate chunks."""
 
     def score(self, query: str, texts: list[str]) -> list[float]: ...
 
 
 @runtime_checkable
 class QdrantReader(Protocol):
-    """The read-only Qdrant surface: alias and collection
-    lookup, scroll/retrieve, dense/sparse queries and cluster inspection. Serving
-    consumers (retrieval, the serving gate, the evidence service, the agent's
-    resources) are typed against this protocol, so the type checker rejects a
-    write through them; read-only Qdrant credentials remain the runtime
-    boundary. Unit tests fake it, which is why the query_points signature
-    (query_filter, not filter) stays honest. Parameter names mirror
-    qdrant_client.QdrantClient so the real client satisfies it structurally."""
+    """Read-only Qdrant surface: serving consumers are typed against it so the type checker
+    rejects writes; read-only credentials remain the runtime boundary."""
 
     def collection_exists(self, collection_name: str) -> bool: ...
 
@@ -128,9 +110,7 @@ class QdrantReader(Protocol):
 
 @runtime_checkable
 class QdrantPoints(QdrantReader, Protocol):
-    """The full Qdrant surface ingest/publication uses: the read surface plus
-    collection/alias/snapshot administration and point writes. Only the
-    writer (ingest and admin tooling) holds it."""
+    """Read surface plus collection/alias/snapshot administration and point writes; writer only."""
 
     def create_collection(
         self,
@@ -200,11 +180,8 @@ class QdrantPoints(QdrantReader, Protocol):
 
 @runtime_checkable
 class QdrantSnapshotReader(QdrantReader, Protocol):
-    """The read surface plus collection enumeration and the per-peer
-    snapshot listing: what the retained-generation listing
-    reads. A snapshot listing is node-local (Qdrant v1.19.2 lists only the
-    snapshots stored on the peer that answers), so callers hold one client
-    per direct peer endpoint. A read-only key may list."""
+    """Read surface plus collection and snapshot listing. Snapshot lists are node-local
+    (Qdrant v1.19.2), so callers hold one client per direct peer endpoint."""
 
     def get_collections(self) -> models.CollectionsResponse: ...
 
@@ -213,9 +190,8 @@ class QdrantSnapshotReader(QdrantReader, Protocol):
 
 @runtime_checkable
 class QdrantSnapshotAdmin(QdrantSnapshotReader, Protocol):
-    """Snapshot-only disposal: the listing surface plus one
-    snapshot delete, addressed to the peer that stores it. Needs the writer
-    key; nothing here deletes a collection or an alias."""
+    """Listing surface plus one snapshot delete on its storing peer; writer key, no
+    collection or alias deletes."""
 
     def delete_snapshot(
         self, collection_name: str, snapshot_name: str, *, wait: bool = True
@@ -224,10 +200,8 @@ class QdrantSnapshotAdmin(QdrantSnapshotReader, Protocol):
 
 @runtime_checkable
 class AsyncQdrantReader(Protocol):
-    """The async read surface for agent endpoints: the
-    same reads as `QdrantReader`, plus close. Mirrors
-    qdrant_client.AsyncQdrantClient. Nothing in the async serving path
-    writes, so no async write surface exists."""
+    """Async `QdrantReader` plus close, mirroring qdrant_client.AsyncQdrantClient; serving
+    never writes, so no async write surface exists."""
 
     async def collection_exists(self, collection_name: str) -> bool: ...
 
@@ -276,13 +250,8 @@ class AsyncQdrantReader(Protocol):
 
 
 class AsyncReaderAdapter:
-    """The one sync-to-async boundary for Qdrant reads: an
-    `AsyncQdrantReader` view over a sync `QdrantReader`. Serving awaits only
-    async readers; sync tooling (`retrieve.query.search`, evals, scripts)
-    and tests holding a sync client reach it through this adapter. Calls run
-    inline, so it belongs only where a sync client already blocks — never in
-    the agent, whose client is async. `close` leaves the wrapped client to
-    its owner."""
+    """`AsyncQdrantReader` view over a sync `QdrantReader` for sync tooling. Calls block
+    inline, so never use it in the agent; `close` leaves the wrapped client to its owner."""
 
     def __init__(self, reader: QdrantReader) -> None:
         self._reader = reader
@@ -364,13 +333,8 @@ class ChatResult(BaseModel):
 
 @runtime_checkable
 class Tokenizer(Protocol):
-    """Token counting for context budgeting. Implementations: VllmTokenizer
-    (one /tokenize RPC per call — reserve it for whole-prompt verification,
-    never per-chunk counting), CompletionUsageTokenizer (one 1-token
-    chat completion per `count_messages`, estimator-only `count_tokens`; it
-    also takes the request's `temperature`, declared by
-    `counts_request_temperature`) and FallbackTokenizer (in-process
-    estimator). LLM_TOKEN_COUNT_SOURCE selects one (agent.tokenizer)."""
+    """Token counting for context budgeting; server-backed counts cost one RPC per call, so
+    use them for whole prompts, never per chunk (docs/agent.md#token-count-sources)."""
 
     def count_tokens(self, text: str) -> int: ...
 
@@ -381,10 +345,8 @@ class Tokenizer(Protocol):
 
 @runtime_checkable
 class ZoweMCP(Protocol):
-    """Read-only live z/OS state over the MCP bridge (ADR-0003).
-    Implementation: HttpZoweMCP (agent.zowe_mcp, Streamable HTTP). Sync by
-    protocol — callers offload with asyncio.to_thread like the reranker.
-    Tool results are untrusted data; screening happens at the call site."""
+    """Read-only live z/OS state over MCP (ADR-0003); sync, so callers use asyncio.to_thread.
+    Tool results are untrusted; the call site screens them."""
 
     def call_tool(self, name: str, arguments: dict[str, str]) -> dict: ...
 
@@ -393,17 +355,9 @@ class ZoweMCP(Protocol):
 
 @runtime_checkable
 class LLMClient(Protocol):
-    """Reasoning-model chat (answer path only). Implementations fail closed
-    when no reasoning model is configured. May return ChatResult or Awaitable[ChatResult].
-
-    Implementations may additionally expose ``async chat_stream(messages, ...)
-    -> AsyncIterator[dict]`` (yielding {"type": "token", ...} then a terminal
-    {"type": "done", ...} item); /v1/answer streaming duck-types this
-    capability via hasattr and falls back to non-streaming chat otherwise.
-    There is deliberately no separate async-chat protocol: HttpxLLMClient's
-    chat() resolves to a coroutine when called on a running loop, and every
-    consumer funnels through as_chat_result / maybe_await.
-    """
+    """Reasoning-model chat returning ChatResult or an awaitable of it. An optional
+    `chat_stream` (token items, then a terminal "done") is duck-typed via hasattr;
+    without it streaming falls back to chat()."""
 
     def chat(
         self,
@@ -415,10 +369,8 @@ class LLMClient(Protocol):
 
 @runtime_checkable
 class QdrantGenerationAdmin(QdrantSnapshotAdmin, Protocol):
-    """What data disposal of a superseded generation adds: the
-    tombstone write into the retained control collection, the delete of the
-    data build alias, and the delete of the data collection. Writer key
-    only; every call is made under the publish lock."""
+    """Generation disposal: tombstone upsert, build-alias delete and collection delete.
+    Writer key only; every call is made under the publish lock."""
 
     def upsert(
         self,

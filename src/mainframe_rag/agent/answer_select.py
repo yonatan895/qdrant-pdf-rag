@@ -1,15 +1,9 @@
 # mypy: disallow_untyped_defs=True, disallow_untyped_calls=True, disallow_any_generics=True, warn_return_any=True, no_implicit_reexport=True, strict_equality=True, warn_unused_ignores=True
 """Candidate selection for the answer path.
 
-One low-effort call to the reasoning model picks which of one retrieval's
-candidates are packed for the answer. The model sees a numbered list (cite,
-heading, a bounded prefix of the text) and returns numbers only; a number
-that names no supplied candidate selects nothing, so the stage can only
-reorder and cut what retrieval returned. It never rewrites the query and
-never retrieves. Pinned hits (the head of an identifier antecedent's leg on
-an anchored follow-up) are packed first on every path and never offered.
-`answer_core.retrieve_for_answer` owns when it runs.
-"""
+One low-effort reasoning-model call picks, by number only, which retrieved candidates are
+packed; it can only reorder and cut, never rewrite or retrieve. Pinned hits are packed first and
+never offered. `answer_core.retrieve_for_answer` owns when it runs."""
 from __future__ import annotations
 
 import json
@@ -33,8 +27,7 @@ type SelectReason = Literal[
     "identifier", "trap", "few_candidates", "model_error", "invalid_output", "research_mode",
 ]
 
-# Characters of each candidate shown to the model. The prefix bounds the
-# selection prompt at about 40 x 1,000 characters at the widest list.
+# Per-candidate text prefix; bounds the prompt near 40 x 1,000 characters at the widest list.
 CANDIDATE_TEXT_CHARS = 600
 CANDIDATE_LABEL_CHARS = 200
 
@@ -50,11 +43,9 @@ SELECT_SYSTEM_PROMPT = (
 
 @dataclass(frozen=True)
 class SelectOutcome:
-    """What the stage did on one turn, text-free: fixed labels and counts.
-    `candidates` is the number of hits the stage held (pinned ones
-    included); `selected` the number of packed hits the model chose (pinned,
-    fill and fallback hits excluded); `pinned` the number packed without
-    being offered to the model."""
+    """What the stage did on one turn, text-free. `candidates`: hits held (pinned included);
+    `selected`: packed hits the model chose (pinned, fill and fallback excluded); `pinned`:
+    hits packed without being offered."""
 
     mode: SelectMode
     candidates: int
@@ -75,12 +66,9 @@ class SelectOutcome:
 
 
 def bypass_reason(query: str, anchor: str | None = None) -> SelectReason | None:
-    """Why a turn is packed in retrieval order with no model call, decided
-    from the searched text alone, before retrieval: the turn's own query
-    names an identifier (the condensation and anchoring predicate,
-    `names_identifier`), or a searched text (the query or an anchored
-    antecedent) screens as a trap. An antecedent that names an identifier
-    is not a bypass: its leg is pinned (`pins_anchor`)."""
+    """Why a turn is packed in retrieval order with no model call, from the searched text alone:
+    its own query names an identifier, or a searched text screens as a trap. An antecedent
+    naming an identifier is pinned (`pins_anchor`), not bypassed."""
     if names_identifier(query):
         return "identifier"
     if any(screen_query(text) == "trap" for text in (query, anchor) if text is not None):
@@ -89,19 +77,16 @@ def bypass_reason(query: str, anchor: str | None = None) -> SelectReason | None:
 
 
 def pins_anchor(anchor: str | None) -> bool:
-    """Whether a turn that is not bypassed pins its antecedent leg: an
-    anchored follow-up whose antecedent names an identifier (its own query
-    does not, or `bypass_reason` would have bypassed the turn)."""
+    """Whether a non-bypassed turn pins its antecedent leg: an anchored follow-up whose
+    antecedent names an identifier."""
     return anchor is not None and names_identifier(anchor)
 
 
 def pinned_hits(
     fused: list[SearchHit], anchor_leg: list[SearchHit], limit: int,
 ) -> list[SearchHit]:
-    """The antecedent leg's hits that the fused list places within `limit`
-    (what a turn with the stage off packs from that leg), in the leg's rank
-    order, at most `limit // 2`. A chunk both legs found counts once, as
-    the fused list holds it."""
+    """The antecedent leg's hits within the fused list's first `limit`, in leg rank order, at
+    most `limit // 2`; a chunk both legs found counts once."""
     head = {hit.chunk_id: hit for hit in fused[:limit]}
     in_leg_order = dict.fromkeys(hit.chunk_id for hit in anchor_leg if hit.chunk_id in head)
     return [head[chunk_id] for chunk_id in in_leg_order][: limit // 2]
@@ -114,9 +99,8 @@ def _clip(text: str, limit: int) -> str:
 def build_select_messages(
     query: str, anchor: str | None, candidates: list[SearchHit], limit: int,
 ) -> list[ChatMessage]:
-    """The selection prompt: the searched question (and, on an anchored
-    follow-up, the earlier question it was searched with) and each candidate
-    as `[n] cite`, its heading and a bounded prefix of its text."""
+    """The selection prompt: the searched question (plus the anchoring earlier question) and
+    each candidate as `[n] cite`, heading and a bounded text prefix."""
     listed = "\n\n".join(
         f"[{number}] {_clip(hit.cite, CANDIDATE_LABEL_CHARS)}\n"
         f"{_clip(hit.heading, CANDIDATE_LABEL_CHARS)}\n"
@@ -137,11 +121,9 @@ def build_select_messages(
 
 
 def parse_selection(content: str, count: int) -> list[int]:
-    """Zero-based positions of the supplied candidates the reply names, in
-    its order. The reply must be one JSON array; in it only an integer from
-    1 to `count` counts, once. Anything else (other text, another JSON
-    shape, a boolean, a string, a non-integer number, an unknown or repeated
-    number) selects nothing, so the result may be empty."""
+    """Zero-based positions of the candidates the reply names, in its order. Only one JSON array
+    counts, and in it only each integer from 1 to `count`, once; anything else selects nothing,
+    so the result may be empty."""
     try:
         parsed = json.loads(content)
     except (ValueError, RecursionError):
@@ -159,10 +141,8 @@ def order_selection(
     candidates: list[SearchHit], picked: list[int], limit: int,
     pinned: Sequence[SearchHit] = (),
 ) -> list[SearchHit]:
-    """The one ordering rule: the pinned hits, then the model's choices in
-    the model's order, then the remaining candidates in retrieval order
-    until `limit` are packed. `candidates` are the offered (unpinned) hits
-    and `picked` positions in them. Change the packed order here only."""
+    """The one ordering rule: pinned hits, the model's picks in its order, then the remaining
+    `candidates` (the unpinned offered hits) in retrieval order up to `limit`."""
     chosen = [candidates[position] for position in picked]
     rest = [hit for position, hit in enumerate(candidates) if position not in set(picked)]
     return ([*pinned] + chosen + rest)[:limit]
@@ -172,12 +152,9 @@ async def select_candidates(
     llm: AnswerModel, settings: Settings, query: str, anchor: str | None,
     candidates: list[SearchHit], pinned: Sequence[SearchHit] = (),
 ) -> tuple[list[SearchHit], SelectOutcome]:
-    """Pack `answer_hit_limit` of the candidates: the `pinned` ones first,
-    never offered to the model, then its choice among the others for the
-    slots left. No call when no slot is left or there are no more unpinned
-    candidates than slots. Any failure of the one call (transport, timeout,
-    empty or unusable reply) packs the pinned hits and the retrieval order
-    of the rest instead; cancellation propagates."""
+    """Pack `answer_hit_limit` hits: `pinned` first, then the model's choice among the rest. No
+    call when no slot or choice is left. Any failure of the call packs the pinned hits plus the
+    retrieval order of the rest; cancellation propagates."""
     limit = settings.answer_hit_limit
     count = len(candidates)
     held = {hit.chunk_id for hit in pinned}

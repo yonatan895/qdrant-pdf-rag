@@ -23,10 +23,8 @@ _PLAN_STEP = re.compile(r"^\[plan\] (?P<number>\d+)\. (?P<stage>[a-z]+):")
 
 
 def _plan_step(stdout: str, stage: str) -> str:
-    """The documented `[plan] N. <stage>:` line, matched exactly.
-
-    A checkout path or argument that merely contains the stage word (e.g.
-    `.../uvicorn-json-logs/...`) is never selected as that step."""
+    """The documented `[plan] N. <stage>:` line, matched exactly; a path or argument that only
+    contains the stage word is never selected."""
     matches = [
         line for line in stdout.splitlines()
         if (m := _PLAN_STEP.match(line)) and m.group("stage") == stage
@@ -50,8 +48,6 @@ def _run(extra_env: dict[str, str] | None = None) -> subprocess.CompletedProcess
 
 
 def test_dryrun_plan_orders_stages():
-    """Dry-run plan keeps the prod topology order (backends, Qdrant, OpenObserve,
-    gateway, probe, ingest, agent)."""
     r = _run()
     assert r.returncode == 0, r.stderr
     stages = ["backends", "qdrant", "openobserve", "gateway", "probe", "ingest", "agent"]
@@ -65,8 +61,6 @@ def test_dryrun_plan_orders_stages():
 
 
 def test_plan_step_matcher_ignores_stage_words_in_paths_and_arguments():
-    """Selecting a step by substring mistakes a checkout path or argument
-    for the label. Only the `[plan] N. <stage>:` prefix may select a line."""
     stdout = (
         "[plan] 1. backends: check http://127.0.0.1:8000/v1/models "
         "(uvicorn probe; checkout /checkout/989-uvicorn-json-logs)\n"
@@ -341,8 +335,7 @@ def test_unsafe_qdrant_role_inputs_refuse_before_service_children(tmp_path, cred
     assert all(value not in result.stdout + result.stderr for value in credentials.values())
 
 
-# One row per fail-closed input: numeric range, bare hostname, repo-owned env
-# file, missing corpus and an invalid rerank flag all die before stack work.
+# Each fail-closed input dies before any stack work.
 @pytest.mark.parametrize(("extra", "message"), [
     ({"GATEWAY_PORT": "not-a-number"}, "GATEWAY_PORT must be"),
     ({"DENSE_DIM": "0"}, "DENSE_DIM must be"),
@@ -374,9 +367,7 @@ def test_two_backend_live_path_preserves_flag_after_gateway_handoff(tmp_path):
 
 
 def test_site_shape_probe_failure_stops_before_ingest_with_the_quality_guard(tmp_path):
-    """The site shape is a candidate venue for plumbing only.
-    A probe failure (the likely unsupported reasoning_effort) must stop the
-    stack before ingest or the agent, with the fixed quality-venue message."""
+    """The likely site-shape probe failure is an unsupported reasoning_effort."""
     result, calls = _live(
         tmp_path, _host(tmp_path), {"GATEWAY_SHAPE": "site"},
         python="#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$CALLS\"\n"
@@ -423,9 +414,8 @@ _LOCAL_8GB_BUDGET = {"LLM_MAX_MODEL_LEN": "4096", "LLM_RESERVED_OUTPUT_TOKENS": 
      {key: ("32768" if key == "LLM_MAX_MODEL_LEN" else "") for key in _BUDGET_KEYS}),
 ])
 def test_local_lane_budget_is_pinned_unless_the_window_is_declared(tmp_path, caller, expected):
-    """Application defaults are sized for a 32k Qwen3.8-27B window; the
-    agent the local stack starts must never price that against the 4k local
-    vLLM lane, while a caller that declares the served window keeps them."""
+    """Defaults are sized for a 32k window; the local stack must not price them against the 4k
+    local vLLM lane unless the caller declares the served window."""
     result, calls = _live(
         tmp_path, _host(tmp_path), {"RERANK_ENABLED": "false", **caller}, drop=_BUDGET_KEYS,
         gateway="#!/bin/sh\nprintf 'export RERANK_ENABLED=false\\n' > \"$GATEWAY_ENV_FILE\"\n",
@@ -507,13 +497,9 @@ def test_invalid_ingest_workers_fails_closed(tmp_path, bad):
 def _live(tmp_path: Path, host: dict[str, str], extra: dict[str, str] | None = None, *,
           gateway: str | None = None, python: str | None = None, curl: str | None = None,
           openobserve: str | None = None, drop: tuple[str, ...] = ()):
-    """Run the live path from an isolated checkout with stub gateway/curl/docker/
-    python up to the first stub failure; returns its result and recorded calls.
-
-    Defaults record every python call; the agent health check then sees a 200 and
-    the script stops, so the run ends right after the ingest. The trace-backend
-    owner script is absent unless `openobserve` installs a stub for it, which
-    only matters on the owned-start path; reused backends never call it."""
+    """Run the live path from an isolated checkout with stub gateway/curl/docker/python up to the
+    first stub failure; returns (result, calls). By default the run ends right after the ingest;
+    the trace-backend owner script exists only when `openobserve` stubs it."""
     scripts = tmp_path / "checkout" / "scripts"
     scripts.mkdir(parents=True)
     for name in (SCRIPT.name, "local_lane_budget.sh"):
@@ -635,11 +621,8 @@ def test_missing_host_files_skip_checks_with_notice(tmp_path):
     assert "skipping the memory pressure check" in r.stderr
 
 
-# Stand-in for run_local_openobserve.sh. Started with no argument it serves the
-# trace backend: records its own PID (the process run_local_stack.sh owns via
-# O2_PID) in backend.pid, writes an up-marker that it removes when it exits,
-# and loops until signalled. With "stop" it stops the recorded backend, like
-# the real owner script does.
+# Stand-in for run_local_openobserve.sh: with no argument it records its PID (O2_PID) in
+# backend.pid and an up-marker removed on exit, then loops; "stop" stops the recorded backend.
 _O2_STUB = """#!/bin/sh
 D=${LOCAL_OPENOBSERVE_DATA_DIR:?}
 mkdir -p "$D"

@@ -1,13 +1,8 @@
 """GitLab quality-gate parity with GitHub CI, and proof that failures propagate.
 
-Hermetic: both CI definitions are parsed, the GitLab job scripts are executed
-with stub tools under each shell a GitLab job can meet (JOB_SHELLS), and every
-static rule has negative controls (mutated copies of the real definition must
-be rejected). Pipeline shape is evaluated from the real workflow and job rules;
-the select job runs for real against synthetic git histories, and the unit
-shards are checked against a real collection. A real GitLab pipeline run is
-still required to prove runner, image, service, child-pipeline and auto-cancel
-behavior.
+Hermetic: job scripts run with stub tools under each JOB_SHELLS shell and every static rule
+has negative controls. A real GitLab pipeline run is still required to prove runner, image,
+service, child-pipeline and auto-cancel behavior.
 """
 import copy
 import importlib.util
@@ -33,10 +28,8 @@ GITHUB = yaml.safe_load((ROOT / '.github/workflows/ci.yml').read_text())
 REQUIRED_JOBS = {'hygiene', 'lint', 'test', 'hazards', 'sim', 'gate-l1'}
 SELECTION_JOBS = {'select', 'lanes'}
 UNIT_SHARDS = 4
-# The only selection options the unit lane may pass: the shard plugin with
-# GitLab's parallel index/total and the GitHub durations file.
-# Plugin loading is GitHub's unit producer's (scripts/unit_evidence.py run_shard):
-# autoloading off, AnyIO and the shard plugin explicit, ambient options refused.
+# The unit lane's only selection options. Plugin loading mirrors scripts/unit_evidence.py
+# run_shard: autoloading off, AnyIO and the shard plugin explicit, ambient options refused.
 UNIT_PLUGIN_ARGS = ['-p', 'anyio.pytest_plugin', '-p', 'tests.ci_shard']
 UNIT_SHARD_ARGS = [*UNIT_PLUGIN_ARGS, '--unit-shard=$CI_NODE_INDEX', '--unit-shards=$CI_NODE_TOTAL',
                    '--unit-durations=tests/unit-durations.json']
@@ -72,10 +65,8 @@ NARROWING_FLAGS = ('-k', '-m', '-o', '-p', '--ignore', '--ignore-glob', '--desel
                    '--ff', '--co', '--collect-only', '--unit-shard', '--unit-shards', '--unit-durations',
                    '--pyargs', '--continue-on-collection-errors')
 MASKS = (r'\|\|\s*(true|:|exit\s+0)\b', r';\s*(true|:)\s*$', r'\bset\s+\+e\b', r'\bexit\s+0\b')
-# Jobs run on the dev workspace image (ADR-0009 section 8) by the digest its pin
-# records, under the documented Quay role path (docs/deploy.md), and use its
-# installed environment (prepare_python.py --kit) and its Task and Helm
-# (scripts/devkit/link-tools.sh) instead of wheels and archives.
+# Jobs run on the pinned dev workspace image (ADR-0009 section 8) and use its environment,
+# Task and Helm instead of wheels and archives.
 KIT_PIN = ROOT / 'scripts/tools/devkit-pin.txt'
 KIT_REPOSITORY = '$CI_APPROVED_REGISTRY/qdrant-pdf-rag-devkit'
 KIT_PYTHON = 'python3 scripts/prepare_python.py --kit --venv "$CI_PROJECT_DIR/.venv"'

@@ -1,8 +1,7 @@
-"""Tests for the gap release pipeline (ADR-0009 §5):
-  - scripts/gap/release.py & scripts/gap/release.sh
-  - end-to-end classify -> pack -> external Vault sign -> assemble -> verify -> bootstrap.sh
-  - write-once crash recovery, two-fetch repo.bundle content identity
-  - every refusal + next ordinary run after refusal
+"""Gap release pipeline (ADR-0009 §5): scripts/gap/release.py and release.sh.
+
+End-to-end classify -> pack -> external Vault sign -> assemble -> verify -> bootstrap.sh,
+write-once crash recovery, and every refusal with the next ordinary run after it.
 """
 from __future__ import annotations
 
@@ -149,11 +148,10 @@ def keypairs(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
 def _build_fixture(
     tmp_path: Path, keypairs: dict[str, Path], *, factory_images: bool = False
 ) -> dict[str, Path | str]:
-    """Build a complete upstream base bundle + downstream GitLab fork remote with a clean
-    gap merge commit + annotated tag gap-release-1.
+    """An upstream base bundle and a GitLab fork remote tagged gap-release-1 on a gap merge.
 
-    factory_images: the base app archives have the factory's shape (their COPY src/ and
-    COPY scripts/ layers hold the base commit's trees), so layer replacement can run."""
+    factory_images: base app archives have the factory's COPY src/ and scripts/ layers,
+    so layer replacement can run."""
     remote = tmp_path / "gitlab-remote"
     remote.mkdir()
     _git(remote, "init", "-b", "main")
@@ -265,7 +263,6 @@ def _build_fixture(
         encoding="utf-8",
     )
 
-    # Create fork init commit with Upstream-Release trailer + site layer.
     (remote / "gap").mkdir(exist_ok=True)
     (remote / "gap/README.md").write_text("# Gap fork\n", encoding="utf-8")
     (remote / "gap/patches.md").write_text("# Gap patches\n", encoding="utf-8")
@@ -1504,10 +1501,8 @@ def test_pack_and_verify_refuse_the_same_image_in_other_archive_bytes(tmp_path: 
 def test_verify_refuses_a_class_a_release_whose_app_archive_is_not_the_base_bytes(
     tmp_path: Path, keypairs: dict[str, Path], monkeypatch: pytest.MonkeyPatch
 ):
-    """Class A (no layer replaced): verify requires the signed base bytes for each app
-    archive. The bundle here is otherwise self-consistent (MANIFEST, sbom and packing
-    record were derived from the foreign member by pack itself and re-signed), so this
-    guard is the only check that refuses it."""
+    """The bundle is otherwise self-consistent (pack derived MANIFEST, sbom and packing
+    record from the foreign member, re-signed), so this guard is the only refusal."""
     fx = _build_fixture(tmp_path, keypairs, factory_images=True)
     base_dir, base_sha = Path(fx["base_dir"]), str(fx["base_sha"])
     rc, payload = release.cmd_classify(repo=str(fx["remote"]), tag="gap-release-1", sha=None, base_sha=base_sha)

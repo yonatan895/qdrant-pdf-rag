@@ -1,21 +1,9 @@
 {{- /*
-Read-only z/OS FTP bridge for the Docs chat pilot (ADR-0012). Rendered
-only when mainframe-rag.zosReadEnabled accepts the values: a one-replica
-Deployment on the agent image running
-`python -m mainframe_rag.mcp --transport http`, a ClusterIP Service and its
-NetworkPolicy (plus the site CA ConfigMap in ftps mode). No Route, and no
-EgressIP: cluster-admin owns that object and scopes it to the label
-app: rag-mcp-ftp (ADR-0012 D4), so the label is part of the site contract.
-
-One replica, Recreate: the logon-failure breaker (ADR-0012 D9) is per process and the
-RACF ID is bound to one egress address; a rollout never runs two pods.
-Hardening as the agent (restricted-v2: no fixed IDs). Credentials are Secret
-references only: the READ-only ID (zosRead.secretName) and, in a Secret of its
-own (zosRead.bridgeToken.secretName), the bearer the agent presents.
-
-The NetworkPolicy is rendered whenever the bridge is: ingress only from agent
-pods; egress only to cluster DNS and the one z/OS address on the control port
-and the passive port range. Needs an enforcing CNI (site evidence).
+Read-only z/OS FTP bridge (ADR-0012). No Route and no EgressIP: cluster-admin
+scopes the EgressIP to the label app: rag-mcp-ftp (D4), so the label is site
+contract. One replica, Recreate: the logon breaker (D9) is per process and the
+RACF ID is bound to one egress address. The NetworkPolicy always renders with
+the bridge; needs an enforcing CNI.
 */ -}}
 {{- if include "mainframe-rag.zosReadEnabled" . }}
 {{- $z := .Values.zosRead }}

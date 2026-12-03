@@ -1,10 +1,7 @@
 """Hermetic lifecycle rehearsal: A/A/B/failed-B/rollback/B/redeploy-A.
 
-scripts/ci/chart_lifecycle.sh must prove the migration-required release
-sequence with structural guards, not merely helm exit codes. A stub-only
-pass while PVC identities change, a StatefulSet appears, smoke fails, or
-the fault injection unexpectedly succeeds would each hide a data/serving
-regression, so every trip is pinned here with stubbed helm/kubectl.
+scripts/ci/chart_lifecycle.sh must prove the release sequence with structural
+guards, not helm exit codes alone; every trip is pinned here with stubbed helm/kubectl.
 """
 import json
 import os

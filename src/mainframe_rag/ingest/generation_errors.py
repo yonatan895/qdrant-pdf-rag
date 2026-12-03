@@ -1,11 +1,6 @@
-"""Refusal and read-failure types of the retained-generation commands, and
-their exit codes.
-
-They live in a module that is never run as a script because
-`python -m mainframe_rag.ingest.generations` loads that file as `__main__`:
-a class defined there would differ from the one `mainframe_rag.ingest.disposal`
-raises after importing the module by name, and a refusal would miss its handler.
-"""
+"""Refusals, read failures and exit codes of the retained-generation commands.
+Not in `generations`: `python -m` loads that as `__main__`, so its classes would
+differ from the ones `disposal` imports and a refusal would miss its handler."""
 
 from __future__ import annotations
 
@@ -16,8 +11,8 @@ EXIT_REFUSED = 4
 
 
 class Refused(Exception):
-    """A fixed, operator-facing refusal (exit 4). Nothing further changes."""
+    """A fixed operator-facing refusal (exit 4); nothing further changes."""
 
 
 class Unreadable(Exception):
-    """Qdrant or a peer could not be read (exit 3). Fixed text only."""
+    """Qdrant or a peer could not be read (exit 3); fixed text only."""

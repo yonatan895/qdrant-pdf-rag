@@ -1,9 +1,5 @@
-"""Shared builders for the review-tooling, acceptance and verifier tests.
-
-The collectors read an approved-main tree, packed evidence archives and a
-GitHub API double. Builders here pin only that shape; each test still passes
-its own verdict-bearing data explicitly.
-"""
+"""Shape-only builders for the review-tooling, acceptance and verifier tests; each test
+passes its own verdict-bearing data."""
 from __future__ import annotations
 
 import hashlib
@@ -35,11 +31,7 @@ def approved_repository(root: Path, *, policy: bytes = b"approved policy",
                         verifier_input: bytes = b"approved verifier input",
                         extras: dict[str, bytes] | None = None) -> str:
     """Materialize the approved-main tree the collectors read; return its SHA.
-
-    ``extras`` wins over the per-workflow defaults and over ``verifier_input``
-    for the named paths, so a test can adopt a candidate catalogue or a wider
-    unit shard while everything else stays approved.
-    """
+    ``extras`` wins over the per-workflow defaults and ``verifier_input`` for its paths."""
     (root / "scripts").mkdir(parents=True, exist_ok=True)
     (root / "scripts/review_tooling.py").write_bytes(policy)
     (root / "scripts/ci_evidence.py").write_bytes(producer)

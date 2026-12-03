@@ -1,8 +1,6 @@
-"""Tests for scripts/gap/sign_vault.py: a Vault transit signature (vault:v1:<base64>)
-converts to the raw RSASSA-PKCS1-v1_5 bytes `openssl dgst -sha256 -sign` writes and
-passes the verify command bootstrap.sh runs; RSA-PSS is refused; a fake Vault server
-checks the request parameters, token header and expected identity; the encrypted-key
-fallback (`key-sign`) leaves no plaintext key behind.
+"""scripts/gap/sign_vault.py: a Vault transit signature (vault:v1:<base64>) converts to
+the raw RSASSA-PKCS1-v1_5 bytes `openssl dgst -sha256 -sign` writes and bootstrap.sh
+verifies; RSA-PSS is refused; the encrypted-key fallback leaves no plaintext key behind.
 """
 from __future__ import annotations
 

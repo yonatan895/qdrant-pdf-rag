@@ -41,8 +41,7 @@ def _hits(observation, label):
 
 
 def compare(on, off):
-    """Rerank on versus off for the same scoped query. The stand-in scores candidate i of n
-    as (i+1)/n, so the only explanation for the 'on' order is the scores it returned."""
+    """Rerank on vs off for one query; the stand-in scores candidate i of n as (i+1)/n."""
     if on['scope'] != off['scope'] or on['query'] != off['query']:
         raise CheckFailed('on/off observations are not the same scoped query')
     if on['query_kind'] != 'nl' or off['query_kind'] != 'nl':

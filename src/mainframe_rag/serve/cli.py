@@ -1,9 +1,7 @@
 """Budget resolve CLI.
 
-Single consumer: scripts/run_local_vllm.sh evals the stdout assignments, so
-stdout carries ONLY KEY='value' lines — diagnostics go to stderr. Every value
-is charset-validated before emission, so an unsafe table value fails closed
-instead of injecting into a shell eval.
+scripts/run_local_vllm.sh evals stdout, so stdout carries only charset-validated
+KEY='value' lines; diagnostics go to stderr.
 """
 
 from __future__ import annotations
@@ -130,11 +128,8 @@ def cmd_resolve(args: argparse.Namespace) -> int:
         return 2
     try:
         if args.check_pack:
-            # Preflight the whole co-resident pack in declared order: the
-            # per-server fit check runs sequentially, so a pack that does
-            # not fit refuses here instead of failing at the second
-            # server's startup. Utils are order-invariant, so the selected
-            # server's flags come from the full plan directly.
+            # Resolve the whole pack so a misfit refuses here, not at the
+            # second server's startup.
             plan = resolve(profile)
             # Role is unique here: several same-role servers already exit 2 above.
             (server_plan,) = [s for s in plan.servers if s.role == args.role]

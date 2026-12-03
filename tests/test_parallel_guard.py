@@ -1,10 +1,6 @@
-"""Unit tests for scripts/parallel_guard.py.
-
-Hermetic: `/proc/meminfo` and `systemd-run` are faked on disk. The fake
-systemd-run records the argv it receives, so exact forwarding, the memory cap
-and exit propagation are asserted without a user systemd manager or any heavy
-child process.
-"""
+"""Unit tests for scripts/parallel_guard.py: `/proc/meminfo` and a fake `systemd-run` that
+records its argv are on disk, so forwarding, the memory cap and exit propagation are asserted
+without a user systemd manager or a heavy child process."""
 
 import json
 import sys

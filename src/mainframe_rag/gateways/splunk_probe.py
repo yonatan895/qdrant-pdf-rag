@@ -1,30 +1,8 @@
-"""Read-only Splunk site probe for the Splunk gateway (ADR-0015).
-
-`python -m mainframe_rag.gateways.splunk --site-probe [--receipt FILE]` runs in
-the gateway pod with the gateway's own configuration and client and answers
-what the Splunk documentation leaves open. It prints:
-
-- a text-free receipt (`mainframe_rag.probe_receipt`), one JSON line per check:
-  - `splunk.initialize`: negotiated protocol, whether a session id was
-    issued, and whether initialize was answered as JSON or an event stream;
-  - `splunk.startup_check`: the gateway's start-up verdict on the run-query tool;
-  - `splunk.macros`: the start-up macro check, as counts;
-  - `splunk.result_shape`: whether `| makeresults count=1` returns rows where
-    `result_source` and `result_path` look, and the answer kind;
-  - `splunk.comment`: the same search with the attribution comment;
-  - `splunk.search_prefix`: one count over the first allowed index with and
-    without a leading `search`, so the site learns whether the tool adds one;
-  - `splunk.composed_search`: a search composed exactly as a tool call does;
-- then one line `{"probe": "splunk", "site_private_detail": {...}}`: server name
-  and version, tool names, the run-query and macro tools' schemas, per-macro
-  verdicts (never a definition) and the key/type shape of the makeresults
-  result. No result value, row or token, but schemas are the server's text and
-  may name site things: keep it at the site.
-
-The receipt never holds a value, index name, query or token. An unexpected
-exception leaves the receipt whole (unfinished checks `inconclusive
-probe_error`, exit 3).
-"""
+"""Read-only Splunk site probe (ADR-0015): `python -m mainframe_rag.gateways.splunk
+--site-probe [--receipt FILE]` in the gateway pod, with the gateway's configuration and
+client. Prints a text-free receipt (checks: docs/team-tools.md#splunk-gateway), then one
+site-private line of schemas and shapes (never a value, row or token: keep it at the site).
+An unexpected exception leaves the receipt whole (`inconclusive probe_error`, exit 3)."""
 
 from __future__ import annotations
 
@@ -67,8 +45,7 @@ _PRINCIPAL = Principal(sub="site-probe", groups=frozenset())
 
 
 def _clean(value: object) -> object:
-    """A schema with every string cleaned (control and format characters
-    dropped, secret-shaped values redacted)."""
+    """A schema with every string cleaned (`clean_text`)."""
     if isinstance(value, str):
         return clean_text(value)[:2048]
     if isinstance(value, dict):
@@ -191,9 +168,8 @@ class _Probe:
         return False
 
     async def macros(self) -> None:
-        """Per allowlisted macro, on the site-private line: whether its
-        definitions were readable, the check's verdict code and the deepest
-        nesting; never a definition. The receipt holds counts."""
+        """Per-macro verdicts for the site-private line, never a definition; the receipt
+        holds counts."""
         check = "splunk.macros"
         backend = self.backend
         source = backend.macro_source

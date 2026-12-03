@@ -212,7 +212,7 @@ def main():
     result = subprocess.run(kubectl + ['get', 'job', 'ingest', '-o', 'json'],
                             check=True, text=True, capture_output=True)
     job = maintenance_job(json.loads(result.stdout), args.namespace)
-    # Create a unique job; never adopt/delete a pre-existing maintenance workload.
+    # Never adopt/delete a pre-existing maintenance workload.
     subprocess.run(kubectl + ['create', '-f', '-'], input=json.dumps(job), check=True, text=True)
     name = 'job/' + job['metadata']['name']
     try:

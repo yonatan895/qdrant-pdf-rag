@@ -1,9 +1,7 @@
 """CI-only view of the rerank stand-in behind the gateway's Service.
 
-Run in the test-gateway pod via stdin: that pod already reaches the stand-in
-Service, and the application pod is not asked to. `stats` prints the request
-counters; `wait <fault>` returns once the stand-in reports that fault state.
-Counters hold request counts and the fault name only, never request content.
+Run in the test-gateway pod via stdin. `stats` prints the request counters;
+`wait <fault>` returns once the stand-in reports that fault state.
 """
 import json
 import sys

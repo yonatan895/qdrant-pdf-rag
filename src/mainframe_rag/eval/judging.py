@@ -1,8 +1,5 @@
 """L2 judge prompts, call parameters, labels and cited-evidence measurement.
-
-The L2 runner owns live execution; L4 owns repeated quality decisions.
-Importing this module performs no model, storage, or application setup.
-"""
+Importing it performs no model, storage, or application setup."""
 from __future__ import annotations
 
 import json
@@ -11,8 +8,7 @@ from typing import Any
 
 from mainframe_rag.ports import ChatMessage
 
-# Evidence bound for the judge prompt: 8 chunk-capped excerpts can exceed
-# 25k chars; the judge needs the claims' context, not the whole pool.
+# The judge needs the claims' context, not the pool (8 capped excerpts can exceed 25k chars).
 JUDGE_MAX_EVIDENCE_CHARS = 6000
 
 CITE_PREFIX_RE = re.compile(r"^\s*\[\d+\]\s*")
@@ -20,10 +16,8 @@ JUDGE_LABELS = ("entailed", "neutral", "contradiction")
 RELEVANCE_LABELS = ("relevant", "partial", "irrelevant")
 JSON_BLOCK_RE = re.compile(r"\{.*\}", re.DOTALL)
 
-# Judge calls run at temp 0 with an explicit low reasoning effort: at the
-# server-default effort the judge spent 1200+ reasoning tokens on long answers
-# and put its chain-of-thought in the content channel, so no JSON label
-# appeared. A judge that flips with server defaults is not an instrument.
+# Temp 0 + explicit low effort: at the server default the judge spent 1200+ reasoning tokens
+# and put its chain of thought in the content channel, so no JSON label appeared.
 JUDGE_REASONING_EFFORT = "low"
 
 
@@ -32,16 +26,12 @@ class JudgeError(RuntimeError):
 
 
 def judge_chat(client: Any, messages: list[ChatMessage]) -> Any:
-    """One judge call shape: temperature 0 + bounded reasoning effort. Every
-    judge leg (faithfulness, relevance) funnels through here so the call
-    parameters cannot diverge between the two labels."""
+    """The one judge call shape (temperature 0, bounded effort) for every judge leg."""
     return client.chat(messages, temperature=0.0, reasoning_effort=JUDGE_REASONING_EFFORT)
 
 
 def citation_to_hit(citation: str, hits: list[dict[str, Any]]) -> dict[str, Any] | None:
-    """Map a validated citation string (`[n] {hit.cite}`) back to its hit by
-    exact cite match. None when the hit is not in the fetched search rows —
-    the caller records it rather than guessing a doc id with a regex."""
+    """The hit behind a validated citation by exact cite match; None when absent (never guessed)."""
     cite = CITE_PREFIX_RE.sub("", citation)
     for h in hits:
         if h.get("cite") == cite:
@@ -50,8 +40,7 @@ def citation_to_hit(citation: str, hits: list[dict[str, Any]]) -> dict[str, Any]
 
 
 def cited_doc_ids(citations: list[str], hits: list[dict[str, Any]]) -> tuple[set[str], list[str]]:
-    """Doc ids behind validated citations, plus any citation that could not
-    be mapped (recorded for diagnosis; never guessed)."""
+    """Doc ids behind validated citations, plus the citations that map to none."""
     docs: set[str] = set()
     unmatched: list[str] = []
     for c in citations:
@@ -64,21 +53,15 @@ def cited_doc_ids(citations: list[str], hits: list[dict[str, Any]]) -> tuple[set
 
 
 def _packed_cite(item: dict[str, Any]) -> str | None:
-    """Cite line of a packed entry: `citation` on a SuppliedExcerpt, `cite` on
-    a response hit (retrieved or NeighbourHit)."""
+    """`citation` of a SuppliedExcerpt or `cite` of a response hit; None unless a string."""
     raw = item.get("citation") if "citation" in item else item.get("cite")
     return raw if isinstance(raw, str) else None
 
 
 def packed_citation_hits(citation: str, packed: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Every packed entry behind a validated citation, for rows whose response
-    shows neighbour expansion ran (`answers.ResponseJoin`). Same-page
-    neighbours repeat their parent's cite line, so a bare citation maps to
-    every entry carrying it, as the agent and the Pipe map it
-    (`capture.RowCitations.cites`). A `[n]` prefix whose prompt slot (an
-    explicit `index`, else the 1-based position) carries the cite selects
-    that slot alone. Never used on the sibling-pool join, which keeps
-    `citation_to_hit`'s first match."""
+    """Every packed entry carrying a citation's cite line (neighbours repeat their parent's);
+    a `[n]` prefix whose slot carries the line selects that slot alone. Expanded responses
+    only: the sibling-pool join keeps `citation_to_hit`."""
     match = CITE_PREFIX_RE.match(citation)
     cite = citation[match.end():] if match is not None else citation
     if match is not None:
@@ -97,9 +80,7 @@ def packed_citation_hits(citation: str, packed: list[dict[str, Any]]) -> list[di
 def packed_cited_doc_ids(
     citations: list[str], packed: list[dict[str, Any]]
 ) -> tuple[set[str], list[str]]:
-    """`cited_doc_ids` over the packed join of an expanded response:
-    the doc ids of every entry `packed_citation_hits` maps, plus the
-    citations that map to none."""
+    """`cited_doc_ids` over an expanded response's packed join (`packed_citation_hits`)."""
     docs: set[str] = set()
     unmatched: list[str] = []
     for c in citations:
@@ -122,9 +103,8 @@ def _expansion_added(
     cite: str, hits: list[dict[str, Any]], supplied: list[dict[str, Any]],
     pool: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    """Supplied excerpts under `cite` that neighbour expansion added, or
-    none when the response does not account for the whole line (the rule of
-    `expansion_citation_excerpts`)."""
+    """Supplied excerpts under `cite` that expansion added; [] unless the response accounts
+    for the whole line."""
     pooled = {h["chunk_id"] for h in pool if isinstance(h.get("chunk_id"), str)}
     retrieved = {h["chunk_id"]: h.get("doc_id") for h in hits
                  if isinstance(h.get("chunk_id"), str) and "neighbour_of" not in h}
@@ -134,9 +114,7 @@ def _expansion_added(
         return (isinstance(parent, str) and isinstance(doc_id, str) and bool(doc_id)
                 and retrieved.get(parent) == doc_id)
 
-    # Fail closed on the line: a response hit under it that is neither an
-    # added neighbour nor pooled (a retrieved hit beyond the pool's depth)
-    # could be what the answer cited.
+    # Fail closed: an unpooled retrieved hit under the line could be what the answer cited.
     if any(h.get("cite") == cite and not added_by_expansion(h)
            and not (isinstance(h.get("chunk_id"), str) and h["chunk_id"] in pooled)
            for h in hits):
@@ -160,35 +138,17 @@ def expansion_citation_excerpts(
     citation: str, hits: list[dict[str, Any]], supplied: list[dict[str, Any]],
     pool: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    """The supplied excerpts behind a validated citation that neighbour
-    expansion added, for harness L2/L4 on a streamed final. An
-    excerpt counts only with its provenance recorded in that final: its
-    prompt slot `index` is response hit `index` (packing labels the offered
-    hits 1..n), that hit carries the cite line, the excerpt's `doc_id` and a
-    string `neighbour_of`, and `neighbour_of` is the `chunk_id` of a
-    retrieved hit (one without the key) of the same `doc_id` in the same
-    response.
-
-    The line is decided as a whole and fails closed: every
-    response hit and every supplied excerpt carrying it must be such a
-    neighbour or a chunk the sibling `pool` holds (by `chunk_id`). A
-    retrieved hit the pool lacks under the same line (two chunks of one
-    page, one beyond the pool's depth) leaves the line ungrounded, as does
-    a supplied entry under it that does not map to its response hit.
-
-    A bare citation maps to every added excerpt under the line; a `[n]`
-    prefix to the added excerpt in slot `n` and to nothing else. Empty for
-    anything else: a retrieved hit is never grounded here, so the
-    sibling-pool join keeps deciding it."""
+    """Supplied excerpts behind a citation that neighbour expansion added (recorded slot, cite,
+    doc_id, and a retrieved same-doc `neighbour_of` parent); the whole line fails closed to [].
+    A bare citation maps every added excerpt, `[n]` only slot n; retrieved hits never."""
     cite, slot = _split_citation(citation)
     added = _expansion_added(cite, hits, supplied, pool)
     return added if slot is None else [item for item in added if item["index"] == slot]
 
 
 def precision_recall(cited: set[str], gold: set[str]) -> tuple[float | None, float | None]:
-    """Doc-level citation precision/recall. None denominators (no citations
-    / no gold) stay None so abstain rows and zero-hit paths never dilute
-    the averages."""
+    """Doc-level citation precision/recall; an empty denominator stays None so abstain rows
+    and zero-hit paths never dilute the averages."""
     if not gold:
         return None, None
     if not cited:
@@ -198,10 +158,7 @@ def precision_recall(cited: set[str], gold: set[str]) -> tuple[float | None, flo
 
 
 def judge_messages(answer: str, evidence: str) -> list[ChatMessage]:
-    """NLI-style claim-vs-excerpt prompt. The judge sees evidence text and
-    the answer body — never citation markers (the validator owns those).
-    Returns ChatMessage rows so the production HttpxLLMClient can send them
-    unmodified (one client shape, no second serializer)."""
+    """NLI claim-vs-excerpt prompt; the judge never sees citation markers (validator-owned)."""
     return [
         ChatMessage(
             role="system",
@@ -221,12 +178,7 @@ def judge_messages(answer: str, evidence: str) -> list[ChatMessage]:
 
 
 def relevance_messages(question: str, answer: str) -> list[ChatMessage]:
-    """Answer-relevance prompt: does the ANSWER address the QUESTION.
-
-    Separate from faithfulness by design (one label per prompt): relevance
-    needs no excerpts, so the judge never sees manual text or citation
-    markers here. Returns ChatMessage rows for the production client.
-    """
+    """Answer-relevance prompt, apart from faithfulness: no excerpts, no citation markers."""
     return [
         ChatMessage(
             role="system",
@@ -245,8 +197,7 @@ def relevance_messages(question: str, answer: str) -> list[ChatMessage]:
 
 
 def _parse_label(text: str, labels: tuple[str, ...]) -> str:
-    """Extract one label from the judge's JSON reply (tolerates fences/prose
-    around the object; anything else fails closed)."""
+    """One label from the judge's JSON reply (fences/prose tolerated); otherwise JudgeError."""
     m = JSON_BLOCK_RE.search(text)
     if m:
         try:
@@ -269,9 +220,7 @@ def parse_relevance_label(text: str) -> str:
 
 
 def evidence_for_citations(citations: list[str], hits: list[dict[str, Any]]) -> tuple[str, list[str]]:
-    """Excerpt text behind the cited hits (deterministic retrieval makes the
-    /v1/search rows the same pool the agent answered from), bounded for the
-    judge prompt. Returns (evidence, unmapped citations)."""
+    """Bounded excerpt text behind the cited hits, plus the unmapped citations."""
     texts: list[str] = []
     unmapped: list[str] = []
     for c in citations:
@@ -294,17 +243,9 @@ def evidence_for_expanded_citations(
     citations: list[str], pool: list[dict[str, Any]],
     hits: list[dict[str, Any]], supplied: list[dict[str, Any]],
 ) -> tuple[str, list[str]]:
-    """`evidence_for_citations` for a row whose streamed final shows
-    neighbour expansion ran: the judge reads the evidence that was
-    supplied. Per citation: a `[n]` prefix naming an excerpt expansion
-    added (`expansion_citation_excerpts`' rule) reads that excerpt's
-    supplied text alone. Otherwise a citation in the sibling pool reads the
-    pool hit's text, exactly as there, and a bare one also every added
-    excerpt carrying its line (a same-page neighbour repeats its parent's
-    line, and the agent returns bare lines), except the excerpt of that
-    pool hit's own chunk: a pooled chunk expansion added again is read once.
-    A citation outside the pool reads its added
-    excerpts, and is unmapped when there are none."""
+    """`evidence_for_citations` for an expanded streamed final: a `[n]` naming an added excerpt
+    reads it alone; a pooled cite reads the pool hit plus (bare) its added excerpts, its own chunk
+    once; an unpooled cite reads its added excerpts, or is unmapped without any."""
     texts: list[str] = []
     unmapped: list[str] = []
     for c in citations:

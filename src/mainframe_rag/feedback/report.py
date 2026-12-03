@@ -1,21 +1,9 @@
 """Offline feedback analysis report (issue #805 PR 2, ADR-0005, decision D5).
 
-`python -m mainframe_rag.feedback.report --in FILE [--out FILE|-] [--format md|json]`
-reads one export file (canonical JSONL v1) and prints counts and bounded labels.
-It never opens the live store and calls no model. The input goes through the
-same parser as `exchange import` (`exchange.parse_export`), so it refuses
-exactly what import refuses, with the same fixed codes.
-
-Only allow-listed telemetry keys are read. Every label is bucketed against a
-closed vocabulary or a hex pattern of at most 40 characters (anything else is
-`other`, an absent value `unknown`), so a new telemetry key or a free-text field
-is never read, and the only strings that reach the output are those labels. The only per-record values printed
-are the 12-hex request ids of `bad` ratings (the trace join key, ADR-0005).
-
-This is a monitoring view, not an evaluation: feedback rows have seen system
-output, so no figure here is a pass rate, a gate or a release input.
-Output is deterministic for a given file except the two flags that compare the
-export (and the oldest queue entry) with the clock at run time.
+Reads one export via `exchange.parse_export` (never the live store). Only
+allow-listed telemetry keys, bucketed to closed vocabularies or short hex, reach
+the output, plus the request ids of `bad` ratings. A monitoring view, not an
+evaluation: no figure here is a pass rate, gate or release input.
 """
 
 from __future__ import annotations
@@ -51,9 +39,7 @@ VERIFICATION_STATES = ("insufficient_evidence", "unverified_draft", "generation_
 QUERY_KINDS = ("identifier", "nl")
 COMPLEXITIES = ("simple", "complex")
 FINISH_REASONS = ("stop", "length", "content_filter", "tool_calls", "function_call")
-# Identity labels (release, rules version) are not a vocabulary: accept only
-# 6-40 lowercase hex characters, keep the most frequent few, bucket the rest.
-# Model names are deliberately not reported.
+# Identity labels: 6-40 lowercase hex only; model names are deliberately not reported.
 _HEX_RE = re.compile(r"[0-9a-f]{6,40}")
 _UNKNOWN = "\0unknown"
 _NUMERIC_KEYS = ("elapsed_ms", "ttft_ms", "prompt_tokens", "completion_tokens", "total_tokens")

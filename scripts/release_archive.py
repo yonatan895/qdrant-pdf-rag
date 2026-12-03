@@ -1,12 +1,8 @@
 #!/usr/bin/env python3
 """Private release archive (#1118, decision D5); contract in docs/deploy.md#release-archive.
 
-Keeps the newest site releases' signed sneakernet bundles (loose members, as
-the site receives them) as private GHCR OCI artifacts pinned by digest, for the
-previous-release -> new-release upgrade lane. release-archive.txt is the one
-owner record. Every bundle is verified against an out-of-band trusted public
-key before a push and again after a pull by digest; the bundled key is never
-trusted on its own.
+Bundles are verified against an out-of-band trusted public key before a push and after a pull
+by digest; the bundled key is never trusted on its own.
 """
 
 from __future__ import annotations
@@ -96,13 +92,9 @@ def _manifest_field(text: str, name: str) -> str:
 
 
 def verify_bundle(bundle: Path, release_sha: str, trusted_pub: Path) -> Bundle:
-    """Fail closed unless `bundle` is exactly the signed release `release_sha`.
-
-    The bundled public key must equal the trusted key byte for byte, the
-    signature over SHA256SUMS must verify with the trusted key, SHA256SUMS must
-    list every other regular file exactly once (nothing unsigned rides along),
-    every member must match its checksum, and MANIFEST must name the release.
-    """
+    """Fail closed unless `bundle` is exactly the signed release `release_sha`: the bundled key equals
+    the trusted key, SHA256SUMS verifies and lists every other file once with matching checksums,
+    and MANIFEST names the release."""
     if not SHA_RE.fullmatch(release_sha):
         raise ArchiveError("release SHA must be a full lowercase 40-hex commit SHA")
     if not trusted_pub.is_file():
@@ -302,14 +294,12 @@ class Tools:
     # ---------------------------------------------- resumable blob download
 
     def _token(self, challenge: str) -> str:
-        """Registry bearer token from a `WWW-Authenticate: Bearer` challenge."""
         fields = dict(re.findall(r'(\w+)="([^"]*)"', challenge))
         if not challenge.lower().startswith("bearer ") or "realm" not in fields:
             raise ArchiveError("registry sent an unsupported authentication challenge")
         realm = fields.pop("realm")
-        # The gh token goes only to the pinned registry's own token endpoint
-        # (https://ghcr.io/token): a challenge naming any other origin is refused
-        # before anything is sent.
+        # The gh token goes only to the pinned registry's own token endpoint: a challenge naming
+        # another origin is refused before anything is sent.
         if _origin(realm) != _origin(self.registry_url):
             raise ArchiveError("registry token realm is not on the registry origin; credentials not sent")
         request = urllib.request.Request(realm + "?" + urllib.parse.urlencode(fields))
@@ -327,8 +317,7 @@ class Tools:
         return token
 
     def _open_blob(self, url: str, offset: int) -> http.client.HTTPResponse:
-        """GET with Range from `offset`. Redirects are followed by hand, and the
-        Authorization header never goes to another origin (blob storage)."""
+        """GET with Range from `offset`; redirects are followed by hand so Authorization never leaves the origin."""
         current, same_origin, refreshed = url, True, False
         for _ in range(5):
             request = urllib.request.Request(current)
@@ -510,8 +499,7 @@ def cmd_push(args: argparse.Namespace, tools: Tools) -> int:
     else:
         with tempfile.TemporaryDirectory(prefix="release-archive-push-") as scratch:
             exported = Path(scratch) / "manifest.json"
-            # No org.opencontainers.image.source: linking the package to the
-            # public repository must not be able to change its visibility.
+            # No org.opencontainers.image.source: linking to the public repo could change visibility.
             tools.run_oras(
                 "push", "--no-tty", f"{tools.repository}:{bundle.sha}",
                 "--artifact-type", ARTIFACT_TYPE,
@@ -546,8 +534,7 @@ def cmd_pull(args: argparse.Namespace, tools: Tools) -> int:
     tools.login()
     layers = _layers(tools.fetch_manifest(row.digest))
     out.mkdir(parents=True, exist_ok=True)
-    # Resume: the directory may hold only members of this artifact (an earlier
-    # interrupted pull); a member already matching its layer digest is kept.
+    # Resume: only members of this artifact may be present; one matching its layer digest is kept.
     entries = list(out.iterdir())
     if not {entry.name for entry in entries} <= set(layers) or any(
             entry.is_symlink() or not entry.is_file() for entry in entries):
@@ -559,8 +546,7 @@ def cmd_pull(args: argparse.Namespace, tools: Tools) -> int:
         target = out / title
         if target.is_file() and target.stat().st_size == size and _sha256_file(target) == digest:
             continue
-        # Named by digest: a stale partial of another artifact's same-named member
-        # can never be resumed into this one.
+        # Named by digest: another artifact's same-named partial can never be resumed into this one.
         staged = partial_dir / f"{digest}.partial"
         tools.fetch_blob(title, digest, size, staged, args.attempts, args.backoff)
         os.replace(staged, target)

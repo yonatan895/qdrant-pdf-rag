@@ -85,7 +85,6 @@ def test_every_image_input_change_changes_the_key(tmp_path, change):
 
 
 def test_every_build_script_the_recipe_runs_is_a_key_input():
-    """A script whose output lands in the image must change the key."""
     recipe = (REPO / "images/Containerfile.devkit").read_text()
     mounted_files = {s for s in re.findall(r"--mount=type=bind,source=([^,\s]+)", recipe)
                      if (REPO / s).is_file()}

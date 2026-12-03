@@ -1,57 +1,33 @@
 #!/bin/sh
-# Open WebUI acceptance lane (#1070, #1073; ADR-0007 conditions). Deploys the
-# working tree's chart (Open WebUI objects) and Rosetta Pipe next to the agent an
-# e2e Kind lane already runs, then executes scripts/openwebui/acceptance.py.
+# Open WebUI acceptance lane (ADR-0007): deploys the working tree's chart and Rosetta Pipe beside
+# the agent an e2e Kind lane runs, then runs scripts/openwebui/acceptance.py. Owner doc:
+# docs/openwebui-dev.md. Nothing outside the named cluster is touched.
 #
 #   sh scripts/openwebui/acceptance.sh images     before the egress boundary closes
-#   sh scripts/openwebui/acceptance.sh deploy     test IdP, router stand-in, chart objects
-#   sh scripts/openwebui/acceptance.sh run        port-forwards, provision, the checks
-#   sh scripts/openwebui/acceptance.sh team-tools after run: the Splunk gateway (#1077) against a fake
-#                                                 Splunk pod, Open WebUI re-rendered with teamTools, the
-#                                                 ADR-0010 T4 checks (kind-splunk.yaml, docs/deploy.md)
-#   sh scripts/openwebui/acceptance.sh zos-read   after run: the chart's z/OS FTP bridge (#1294) in mock mode
-#                                                 lane-side, the agent's ZOWE_MCP_* as rendered, the ADR-0012
-#                                                 read, denial, next-request, Pipe-secret bypass (#1400) and
-#                                                 bridge checks (kind-zos.yaml)
+#   ... deploy      test IdP, router stand-in, chart objects
+#   ... run         port-forwards, provision, the checks
+#   ... team-tools  after run: Splunk gateway vs a fake Splunk, ADR-0010 T4 (kind-splunk.yaml)
+#   ... zos-read    after run: the z/OS FTP bridge in mock mode, ADR-0012 checks (kind-zos.yaml)
 #
-# Operator-deploy lane (#1118 B3): the chart objects come from the operator's own
-# airgap:pipeline/airgap:deploy of the bootstrapped bundle, never from this script.
-# These steps stand in only for the OpenShift platform and the site's people:
+# Operator-deploy lane: chart objects come from the operator's airgap:pipeline/airgap:deploy;
+# these steps stand in only for OpenShift and the site's people (site steps: docs/deploy.md):
+#   ... operator images|site-env  stand-in images; OPENWEBUI_* airgap.env lines for the test IdP
+#   ... operator prepare   platform stand-ins (kind-platform.yaml), test IdP, operator Secret
+#   ... operator admin     after the first deploy: Route served, no Pipe yet, admin-api-key stored
+#   ... operator run       groups and the model grant, then the checks
+#   ... operator record|off|on   before rollback; after OPENWEBUI_ENABLED=false / =true + airgap:deploy
+#   ... operator copy-out|copy-later|restore|restored   docs/deploy.md blocks run as written
+#   ... operator paced     CI stand-in models only: browser, API-chat and API-stream paths at once
+#                          against mock_vllm.py MOCK_PACED_*
 #
-#   ... operator images    before the boundary: the test IdP and router stand-in images
-#   ... operator site-env  print the OPENWEBUI_* airgap.env lines for the stand-in IdP
-#   ... operator prepare   Route API, service CA, serving-certificate Secret, restricted-v2 UID
-#                          (kind-platform.yaml); the test IdP; the operator Secret (site step 2)
-#   ... operator admin     after the first deploy: serve the stored Route from the router
-#                          stand-in, prove no Pipe yet, put the first admin API key into the
-#                          Secret as admin-api-key (site step 4; the next airgap:deploy installs)
-#   ... operator run       groups and the model grant (site step 5), then the checks
-#   ... operator record    before the K1 rollback: the chats and the claim
-#   ... operator off       after OPENWEBUI_ENABLED=false + airgap:deploy: objects gone, claim kept
-#   ... operator on        after OPENWEBUI_ENABLED=true + airgap:deploy: same claim, chats, Pipe
-#   ... operator copy-out  after record: the copy-out block of the workspace's docs/deploy.md
-#                          (#owui-copy-out), run as written; the copy matches the pod, mode 0600
-#   ... operator copy-later after the next airgap:deploy (B's stand-in): a chat the copy lacks
-#   ... operator restore   the restore block (#owui-restore), run as written; webui.db matches
-#   ... operator restored  after A's airgap:deploy: as `on`, and the copy-later chat is gone
-#   ... operator paced     CI stand-in models only: one marked question on the browser, API-chat
-#                          and API-stream paths at once against the slow-model stand-in
-#                          (scripts/mock_vllm.py MOCK_PACED_*): complete, cited, and timed
-#
-#   OWUI_WORKSPACE  (operator mode) the bootstrapped workspace the deploy runs from; its
-#                   chart's docs_pipe.py is the Pipe the checks compare against
-#   The chart renders https://$OWUI_HOST with no port, so operator mode forwards the router
-#   on 127.0.0.1:443 (the caller allows binding it) and OWUI_PORT must stay 443.
-#
-# Inputs (no defaults for the first three, so a typo cannot touch another cluster):
-#   KIND_NAME   the Kind cluster to use (its node container is $KIND_NAME-control-plane)
-#   APP_NS      the namespace of the running agent (Service rag-agent on 8080)
+# Inputs (KIND_NAME, APP_NS, OWUI_STATE have no defaults, so a typo cannot touch another cluster):
+#   KIND_NAME   Kind cluster (node container $KIND_NAME-control-plane)
+#   APP_NS      namespace of the running agent (Service rag-agent on 8080)
 #   OWUI_STATE  private state directory (mode 700): passwords, keys, certificates, logs
-#   KIND_BIN KUBECTL HELM  tool paths (default: from PATH); PY (default python3)
-#   OWUI_PORT   local port of the router stand-in (default 8443), DEX_PORT (default 5556)
-#
-# Everything is created by this script in the named cluster; nothing outside it
-# is touched. Owner doc: docs/openwebui-dev.md.
+#   OWUI_WORKSPACE  (operator) bootstrapped workspace; its chart's docs_pipe.py is the compared Pipe
+#   KIND_BIN KUBECTL HELM  tool paths (default: PATH); PY (default python3)
+#   OWUI_PORT   router stand-in port (default 8443; operator mode: 443, since the chart renders
+#               https://$OWUI_HOST without a port), DEX_PORT (default 5556)
 set -eu
 
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -127,9 +103,8 @@ stop_forwards() {  # end every forward and wait for it, so the next phase can bi
 }
 
 forward() {  # forward NAMESPACE SERVICE LOCAL REMOTE
-    # kubectl itself, not the k() function: a backgrounded function is a subshell under dash, and
-    # killing it left kubectl running and holding the port, so a later phase's forward could not
-    # bind and the old one died with the router pod it pointed at.
+    # kubectl itself, not k(): under dash a backgrounded function is a subshell, and killing it
+    # left kubectl holding the port.
     "$KUBECTL" --context "kind-$KIND_NAME" -n "$1" port-forward --address 127.0.0.1 "svc/$2" "$3:$4" \
         > "$STATE/logs/forward-$2.log" 2>&1 &
     PF_PIDS="$PF_PIDS $!"
@@ -159,11 +134,8 @@ run() {
 }
 
 # ------------------------------------------------------------------ team tools
-# After deploy and run: the chart's Splunk gateway (bearer mode, ADR-0015 exception B2) against a fake Splunk
-# pod, Open WebUI re-rendered with the team-tools values, then acceptance.py team-tools
-# (the gateway start-up check, Open WebUI's MCP handshake and a tool call through the
-# NetworkPolicies, a pod outside Open WebUI refused, and ADR-0010 T4 as far as Kind
-# automates it). Site procedure: docs/deploy.md#splunk-gateway-deploy.
+# After deploy and run: the chart's Splunk gateway (bearer mode, ADR-0015 exception B2) against a
+# fake Splunk pod, then acceptance.py team-tools. Site procedure: docs/deploy.md#splunk-gateway-deploy.
 TEAM_GROUP=internal-team  # team-user's IdP group (client.py USERS)
 
 team_pki() {  # team_pki DIR: the fake Splunk's serving certificate from the run's CA (it admits .svc names)
@@ -184,8 +156,7 @@ team_inputs() {  # team_inputs DIR: the Secret values (files, mode 600, never ar
       $PY -I -c 'import secrets; print(secrets.token_hex(24), end="")' > "$1/splunk-mcp-token"
       $PY -I -c 'import secrets; print(secrets.token_urlsafe(32), end="")' > "$1/bearer-secret"
       k -n "$APP_NS" get secret test-gateway-keys -o 'jsonpath={.data.llm-api-key}' | base64 -d > "$1/openwebui-llm-api-key"
-      # Stands in for a shared GATEWAY_API_KEY_SECRET_KEY: no LiteLLM key at all, so a Team model that
-      # read it could not answer.
+      # Stands in for a shared GATEWAY_API_KEY_SECRET_KEY: not a LiteLLM key, so a Team model reading it fails.
       printf 'sk-lane-shared-key-not-a-litellm-key' > "$1/api-key"
       k -n "$APP_NS" get configmap test-gateway-ca -o 'jsonpath={.data.ca-bundle\.crt}' > "$1/ca-bundle.crt" )
     [ -s "$1/openwebui-llm-api-key" ] || die "Secret test-gateway-keys has no llm-api-key"
@@ -306,13 +277,8 @@ team_tools() {
 }
 
 # ------------------------------------------------------------------ z/OS dataset reads
-# After run: the chart's read-only FTP bridge (ADR-0012) rendered from this working tree with
-# zosRead on (plain FTP accepted, a documentation-range z/OS address), in mock mode lane-side (the
-# chart never renders it: the chart's command plus --mock and a fixture volume, label unchanged), and
-# the agent's ZOWE_MCP_* entries exactly as the chart renders them; then acceptance.py zos-read (an
-# allowlisted read, a denied read, the next ordinary request, the same read without and with a wrong
-# Pipe secret, the bearer and the policies, through the deployed agent on the Docs path).
-# Site procedure: docs/deploy.md.
+# After run: the chart's read-only FTP bridge (ADR-0012), mock mode applied lane-side only (the chart
+# never renders it), and the agent's ZOWE_MCP_* as rendered; then acceptance.py zos-read.
 ZOS_ALLOWLIST='["LANEZOS.NOTES(OPSNOTE)"]'
 ZOS_FIXTURES='{"opsnote": "datasets/LANEZOS.NOTES/OPSNOTE", "hidden": "datasets/LANEZOS.NOTES/HIDDEN"}'
 ZOS_MOCK_DIR=/etc/mainframe-rag/zos-mock
@@ -412,8 +378,7 @@ zos_read() {
     k -n "$APP_NS" rollout status deploy/rag-agent --timeout=300s
     AGENT_IMAGE=$(k -n "$APP_NS" get deploy rag-agent -o 'jsonpath={.spec.template.spec.containers[0].image}')
     [ -n "$AGENT_IMAGE" ] || die "cannot read the image of deploy/rag-agent"
-    # Site procedure: the operator Secret (files, mode 600, never argv). Mock mode never logs on. A rerun
-    # keeps the values: the running pods read them only at start, so a new value would not reach them.
+    # Operator Secret files (mode 600, never argv). A rerun keeps the values: pods read them only at start.
     ( umask 077
       for f in bridge-token ftp-password audit-key pipe-secret; do
           [ -s "$zos_dir/$f" ] || $PY -I -c 'import secrets; print(secrets.token_urlsafe(32), end="")' > "$zos_dir/$f"
@@ -441,7 +406,7 @@ zos_read() {
         k -n "$APP_NS" logs deploy/rag-mcp-ftp --tail=20 >&2 || true
         die "the z/OS bridge is not Ready in mock mode"
     fi
-    # The agent's ZOWE_MCP_* entries as rendered (strategic merge by name; the rest of the agent is the lane's).
+    # Strategic merge by name; the rest of the agent is the lane's.
     k -n "$APP_NS" patch deploy/rag-agent --type strategic --patch-file "$STATE/render-zos/agent-patch.json" >/dev/null
     k -n "$APP_NS" rollout status deploy/rag-agent --timeout=300s
     k -n "$APP_NS" wait --for=condition=Ready pod/zos-read-client --timeout=300s >/dev/null
@@ -494,7 +459,6 @@ operator_images() {
 }
 
 operator_site_env() {
-    # The site's OPENWEBUI_* keys (airgap.env.example) with the stand-in IdP's values.
     cat <<EOF
 OPENWEBUI_ENABLED=true
 OPENWEBUI_SECRET=rag-openwebui
@@ -573,9 +537,8 @@ operator_admin() {
     echo "==> admin-api-key added to Secret rag-openwebui; the next airgap:deploy installs the docs Pipe"
 }
 
-# Copy-out and restore: the operator's own blocks from the workspace's docs/deploy.md,
-# run as written in a separate `sh -e` with kubectl for oc, the lane's namespace as NAMESPACE
-# and a private directory under $STATE as A's workspace (the copy holds chat text; never upload it).
+# The operator's own docs/deploy.md blocks, run as written in `sh -e` with kubectl for oc; the copy
+# holds chat text: never upload it.
 COPY_DIR="$STATE/owui-copy"
 docs_block() {  # docs_block ANCHOR: the first sh fence after <a id="ANCHOR"></a> in the workspace's deploy.md
     awk -v a="<a id=\"$1\"></a>" '$0 == a {f = 1; next} f && !p && /^<a id=/ {exit} f && $0 == "```sh" {p = 1; next} p && $0 == "```" {exit} p' \

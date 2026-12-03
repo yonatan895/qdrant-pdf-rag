@@ -1,17 +1,11 @@
 #!/usr/bin/env python3
 """Harness L3 — performance & latency tier: per-stage p50/p95, TTFT, VRAM.
 
-Drives concurrent load against the running agent's /v1/search and /v1/answer
-endpoints, captures per-stage latency percentiles (embed_ms, qdrant_ms,
-llm_ms, ttft_ms) from Server-Timing headers, measures VRAM footprint via
-nvidia-smi (trend data), and gates regressions against the baseline JSON.
+Gates Server-Timing stage percentiles (embed_ms, qdrant_ms, llm_ms, ttft_ms) from concurrent
+/v1/search and /v1/answer load against the baseline JSON; nvidia-smi VRAM is trend data only.
 
-Usage:
-    # Run and gate vs baseline:
     python scripts/harness_l3.py --url http://127.0.0.1:8080 --gate \
         --baseline benchmarks/harness-l3-vllm.json --out bundles/harness-l3-report.json
-
-    # Update baseline:
     python scripts/harness_l3.py --url http://127.0.0.1:8080 --update-baseline \
         --baseline benchmarks/harness-l3-vllm.json
 """
@@ -62,8 +56,7 @@ def env_snapshot(**run: Any) -> dict[str, Any]:
         "qdrant_image": pin,
         "gpu_name": query_gpu_name(),
     }
-    # Run-shape provenance (concurrency is gated; duration/timeout document
-    # the load window a p95 was recorded under).
+    # Concurrency is gated; duration/timeout record the load window a p95 came from.
     snapshot.update({key: value for key, value in run.items() if value is not None})
     return snapshot
 
@@ -90,8 +83,7 @@ def main(argv: list[str] | None = None) -> int:
     from mainframe_rag.config import load_settings
 
     try:
-        # Venue rule: the real-corpus collection is an RC-only
-        # instrument even for the perf tier.
+        # Venue rule: the real-corpus collection is RC-only, even for the perf tier.
         require_rc_for_collection(load_settings().qdrant_collection)
     except VenueError as exc:
         print(f"FAIL: {exc}", file=sys.stderr)

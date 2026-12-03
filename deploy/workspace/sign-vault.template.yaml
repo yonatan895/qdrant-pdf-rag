@@ -1,11 +1,8 @@
-# Ephemeral Vault-signing pod, for when the signer's workstation cannot reach
-# Vault directly (docs/runbooks/gap-release.md).
-#
-# Invariants:
-#   - Egress ONLY to Vault and openshift-dns (default-deny + mfr-sign-vault-egress).
-#   - No RBAC, no ServiceAccount token automount, no Secret mount.
-#   - No /work PVC mount (only a memory-backed /run/mfr-session emptyDir).
-#   - Operator pipes a short-lived Vault token in for one call, then deletes the pod.
+# Ephemeral Vault-signing pod, for when the signer's workstation cannot reach Vault directly
+# (docs/runbooks/gap-release.md). Invariants: egress ONLY to Vault and openshift-dns (default-deny +
+# mfr-sign-vault-egress); no RBAC, ServiceAccount token automount or Secret mount; no /work PVC (only a
+# memory-backed /run/mfr-session emptyDir). The operator pipes in a short-lived Vault token for one call,
+# then deletes the pod.
 apiVersion: template.openshift.io/v1
 kind: Template
 metadata:

@@ -53,8 +53,6 @@ def _run_isolated_py(script: Path, *args: str, env: dict[str, str] | None = None
 
 
 def test_registry_and_config_tool_are_stdlib_only_under_python_I():
-    """Bastion scripts must execute under `python3 -I` with zero third-party or
-    `mainframe_rag` imports."""
     for script in (REGISTRY, CONFIG_TOOL):
         r = _run_isolated_py(script, "--help")
         assert r.returncode == 0, f"{script.name} failed under python3 -I: {r.stderr}"
@@ -88,8 +86,6 @@ def test_registry_entries_are_complete_and_well_typed():
 
 
 def test_registry_matches_common_sh_taskfile_example_and_extension_surface():
-    """Every registry key reaches all declared surfaces and no surface carries
-    an unregistered key."""
     from scripts.airgap.model_config import RETIRED_KEYS
     from scripts.airgap.operator_keys import (
         OPERATOR_KEYS,
@@ -131,8 +127,6 @@ def test_registry_matches_common_sh_taskfile_example_and_extension_surface():
 
 
 def test_registry_mapper_helm_paths_match_extension_surface_chart_values():
-    """Every registry key declaring a `mapper` surface names a Helm value path
-    that `map_values.py` actually emits (or an opaque/root block thereof)."""
     from scripts.airgap.operator_keys import OPERATOR_KEYS
 
     ext = json.loads((REPO / "tests" / "fixtures" / "extension-surface.json").read_text(encoding="utf-8"))
@@ -148,11 +142,8 @@ def test_registry_mapper_helm_paths_match_extension_surface_chart_values():
 
 
 def test_every_operator_env_key_from_airgap_env_file_only_reaches_map_values_and_model_config(tmp_path):
-    """Setting EVERY key in OPERATOR_ENV_KEYS only inside
-    `airgap.env` (never exported in caller process env) must reach both
-    `map_app_values` (`map_values.py`) and `validate_model_config` (`model_config.py`),
-    while process-env-only keys (`CI_REHEARSAL`, `AIRGAP_UNVERIFIED_CHECKOUT`)
-    assigned in `airgap.env` are never exported or honored."""
+    """Process-env-only keys (CI_REHEARSAL, AIRGAP_UNVERIFIED_CHECKOUT) assigned in
+    airgap.env are never honored."""
     from scripts.airgap.operator_keys import operator_env_keys
 
     make_bin_tree(tmp_path, ["common.sh"])
@@ -227,9 +218,8 @@ def _run_config_sh(tmp_path: Path, env: dict[str, str], *args: str) -> subproces
 
 
 def test_config_show_groups_by_section_marks_default_vs_set_and_protects_secrets(tmp_path):
-    """`airgap:config show` prints effective config grouped by registry section,
-    with CLI/env > file > default precedence, secret-ref shown by Secret name
-    only, and sensitive values redacted."""
+    """CLI/env > file > default precedence; secret refs shown by Secret name only;
+    sensitive values redacted."""
     make_bin_tree(tmp_path, ["common.sh", "config.sh"])
     env_file = tmp_path / "site.env"
     env_file.write_text(
@@ -262,7 +252,6 @@ def test_config_show_groups_by_section_marks_default_vs_set_and_protects_secrets
     assert "QDRANT_RELEASE = qdrant" in out
     assert "[default]" in out
 
-    # Secret ref shown by name only; sensitive values redacted; ambient API keys never printed
     assert "GATEWAY_API_KEY_SECRET = site-gw-secret (secret-ref)" in out
     assert "TRACE_QUERY_PASSWORD = <redacted>" in out
     assert "super-secret-trace-pw" not in out + r.stderr
@@ -348,9 +337,8 @@ def test_config_check_catches_type_bound_mutual_exclusion_and_deprecated_issues(
 @pytest.mark.parametrize("key", ["GAP_PROMOTE_IDENTITY", "GAP_REHEARSAL_INSTALLED_WORKSPACE",
                                  "GAP_REHEARSAL_KUBE_CONTEXT"])
 def test_config_check_names_the_gap_stage_declarations_process_environment_only(tmp_path, key):
-    """The gap release stage is declared
-    in the process environment only (common.sh ignores an airgap.env value), so
-    config check names such a line for what it is instead of an unknown key."""
+    """common.sh ignores an airgap.env stage declaration; config check names it as such,
+    not as an unknown key."""
     make_bin_tree(tmp_path, ["common.sh", "config.sh"])
     env_file = tmp_path / "gap.env"
     env_file.write_text(f"OPENWEBUI_ENABLED=false\n{key}='declared-in-file'\n", encoding="utf-8")
@@ -397,9 +385,7 @@ def _validate_tree(tmp_path):
 
 
 def test_validate_runs_config_check_as_non_fatal_warning(tmp_path):
-    """`airgap:validate` runs `config check` as a warning first —
-    an unknown key typo in `airgap.env` emits a WARNING naming the typo and its
-    suggestion, without failing `validate.sh`."""
+    """An unknown-key typo emits a WARNING with its suggestion without failing validate.sh."""
     _validate_tree(tmp_path)
     env_file = tmp_path / "typo.env"
     env_file.write_text("EMBED_MODLE=typo-value\n", encoding="utf-8")
@@ -460,8 +446,6 @@ def test_validate_clean_env_emits_no_config_check_warning(tmp_path):
 
 
 def test_registry_chart_env_declarations_exist_in_chart_templates():
-    """Every registry key declaring `chart_env` names env vars that actually
-    exist in `charts/mainframe-rag/templates/*.yaml`."""
     from scripts.airgap.operator_keys import OPERATOR_KEYS
 
     templates_text = "\n".join(
@@ -509,8 +493,8 @@ def test_operator_keys_check_detects_surface_drift(tmp_path):
 
 
 def test_check_sync_compares_schema_and_preflight_bounds(tmp_path, monkeypatch):
-    """`operator_keys.py --check` (not only pytest) fails when the chart
-    schema or a preflight bounds table drifts from the registry range."""
+    """`operator_keys.py --check` itself (not only pytest) catches chart schema or
+    preflight bounds drift."""
     from scripts.airgap import model_config
     from scripts.airgap.operator_keys import check_sync
 
@@ -607,9 +591,8 @@ def test_config_check_refuses_agent_sizing_like_the_deploy_path():
 
 
 def test_config_check_mirrors_the_splunk_gateway_refusals(tmp_path):
-    """airgap:config check refuses what map_values.py refuses (one owner,
-    team_tools_config), with the same fixed text and no value echoed; a valid
-    enabled selection and the default (off) pass."""
+    """Same refusals and fixed text as map_values.py (one owner, team_tools_config), no value
+    echoed; a valid enabled selection and the default (off) pass."""
     from scripts.airgap.config_tool import check_config
 
     config = tmp_path / "splunk-gateway.json"
@@ -646,10 +629,8 @@ def test_config_check_mirrors_the_splunk_gateway_refusals(tmp_path):
 
 
 def test_config_check_mirrors_the_zos_read_refusals():
-    """airgap:config check refuses what map_values.py refuses (one owner,
-    zos_read_config), ADR-0012's unsafe combinations included, with the same
-    fixed text and no value echoed; a valid enabled selection and the default
-    (off) pass."""
+    """Same refusals and fixed text as map_values.py (one owner, zos_read_config), ADR-0012's
+    unsafe combinations included, no value echoed; valid enabled and default (off) pass."""
     from scripts.airgap.config_tool import check_config
 
     enabled = {
@@ -698,8 +679,6 @@ def test_config_sh_help_and_argument_errors(tmp_path):
 
 
 def test_airgap_config_task_runs_show_and_check_with_cli_precedence(tmp_path):
-    """End-to-end Task runner check: `run-task.sh airgap:config -- show|check`
-    preserves CLI > file > default precedence."""
     env_file = tmp_path / "task.env"
     env_file.write_text(
         "INTERNAL_REGISTRY=reg.task.internal/rag\n"
@@ -746,9 +725,7 @@ def test_airgap_config_task_runs_show_and_check_with_cli_precedence(tmp_path):
 
 
 def test_unchanged_airgap_env_renders_byte_identical_values_and_manifests(tmp_path):
-    """Proves unchanged `airgap.env` inputs produce byte-identical release values
-    and rendered Helm manifests whether supplied via `airgap.env` (file-only,
-    non-exported) or via exported process environment."""
+    """Same inputs via airgap.env (file-only) or exported env: identical values and manifests."""
     from tests.helpers_airgap import install_rendering_helm
 
     def _render_pair(workdir: Path, *, via_file: bool) -> dict[str, bytes]:
@@ -809,10 +786,8 @@ def test_unchanged_airgap_env_renders_byte_identical_values_and_manifests(tmp_pa
 
 
 def test_registry_defaults_match_values_yaml_and_settings(tmp_path):
-    """Every mapped registry default must match the actual
-    deployed default — `charts/mainframe-rag/values.yaml` when the chart sets
-    a value, or `Settings()` when the chart omits the key so the pod inherits
-    its runtime default (e.g. LLM_STREAM=False)."""
+    """values.yaml when the chart sets the key, else `Settings()` (the pod inherits its
+    runtime default)."""
     import yaml
     from scripts.airgap.operator_keys import OPERATOR_KEYS, OPERATOR_KEYS_BY_NAME
 
@@ -876,7 +851,6 @@ def test_registry_defaults_match_values_yaml_and_settings(tmp_path):
                 f"{entry.name}: registry default {entry.default!r} != Settings().{field_name}={runtime_val!r}"
             )
 
-    # End-to-end `config.sh show` with unset LLM_STREAM reports false [default].
     make_bin_tree(tmp_path, ["common.sh", "config.sh"])
     empty = tmp_path / "empty.env"
     empty.write_text("", encoding="utf-8")
@@ -886,9 +860,8 @@ def test_registry_defaults_match_values_yaml_and_settings(tmp_path):
 
 
 def test_config_check_matches_map_values_for_metrics_enabled_spelling(tmp_path):
-    """`map_values.py` enables metrics only on exact
-    `METRICS_ENABLED=true`. `config check` must reject `METRICS_ENABLED=1` with
-    `SERVICEMONITOR_ENABLED=true` just like `validate.sh` / `deploy.sh`."""
+    """map_values.py enables metrics only on exact `true`; config check rejects
+    METRICS_ENABLED=1 with SERVICEMONITOR_ENABLED=true like validate.sh/deploy.sh."""
     make_bin_tree(tmp_path, ["common.sh", "config.sh"])
     bad_file = tmp_path / "metrics_one.env"
     bad_file.write_text(

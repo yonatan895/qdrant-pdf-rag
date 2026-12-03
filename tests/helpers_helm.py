@@ -103,9 +103,8 @@ def base_values() -> dict:
         "openobserve": {"credentialsSecretName": "openobserve-credentials"},
         "metrics": {"enabled": False},
         "ui": {"enabled": True},
-        # Open WebUI is default-on (ADR-0008) and fails closed without site
-        # inputs; the shared base is an explicit opt-out, tests that exercise
-        # the front end override it with their own inputs.
+        # Open WebUI is default-on and fails closed without site inputs; front-end
+        # tests override this opt-out with their own.
         "openwebui": {"enabled": False},
         "networkPolicy": {"enabled": True, "allowedNamespaces": []},
         "route": {"enabled": False, "timeoutSeconds": 300, "destinationCA": ""},
@@ -153,8 +152,7 @@ def run_new_template(extra_values: dict, namespace: str = "ns", *, job_only: boo
     r = _helm_template_with_values(values, ns, job_only=job_only, chart=chart)
     assert r.returncode == 0, f"helm template failed: {r.stderr}"
     if not job_only:
-        # The deploy gate's placeholder form (fail_on_placeholders); Python
-        # dunders in the Open WebUI ConfigMap are not placeholders.
+        # fail_on_placeholders' form; Open WebUI ConfigMap Python dunders are not placeholders.
         assert not re.search(r"__[A-Z][A-Z0-9_]*__", r.stdout), "placeholder leaked through chart render"
     docs = [d for d in yaml.safe_load_all(r.stdout) if d]
     if job_only:
@@ -169,8 +167,7 @@ def env_map(deployment: dict, container: str = "agent") -> dict:
     containers = deployment["spec"]["template"]["spec"]["containers"]
     c = next(x for x in containers if x["name"] == container)
     names = [e["name"] for e in c.get("env", [])]
-    # Kubernetes keeps the last of two same-named entries, so a duplicate would
-    # silently override a pin (two merges both adding one name).
+    # Kubernetes keeps the last same-named entry, so a duplicate silently overrides a pin.
     duplicates = sorted({n for n in names if names.count(n) > 1})
     assert not duplicates, f"duplicate env names in {container}: {duplicates}"
     return {e["name"]: e for e in c.get("env", [])}

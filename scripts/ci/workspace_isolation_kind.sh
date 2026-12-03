@@ -1,33 +1,15 @@
 #!/bin/sh
-# Kind lane for the workspace isolation proof (ADR-0009 section 2).
+# Kind lane for the workspace isolation proof (ADR-0009 section 2): runs
+# scripts/devkit/isolation_proof.py --probe against real NetworkPolicies (kindnetd, kind v0.32.0,
+# enforces them), then proves the proof fails when isolation is broken. Two nodes (workspace pods
+# on the worker, so API traffic is forwarded as at a site); site stand-ins as /32 containers on
+# the Kind network; templates rendered by the real `oc process --local`; two negative controls
+# must each fail with the static AND the live probe finding. Images by digest from images.txt.
 #
-# Runs scripts/devkit/isolation_proof.py --probe against real NetworkPolicies on a
-# throwaway Kind cluster, then proves the proof fails when isolation is broken.
-# Kind's default CNI (kindnetd, kind v0.32.0) enforces NetworkPolicy.
-#
-#   1. a two-node cluster (workspace pods land on the worker, so traffic to the
-#      control-plane API server is forwarded, as it is on a site cluster);
-#   2. site stand-ins outside the cluster: registry, GitLab and LiteLLM listeners as
-#      containers on the Kind network, each at its own /32 address;
-#   3. CoreDNS moved to an `openshift-dns` namespace behind the kube-dns Service,
-#      because the templates' DNS peer is that namespace by name;
-#   4. the production and CI namespaces: a real Qdrant and an agent stand-in (with the
-#      chart's default agent ingress policy) in production, the Secrets the templates
-#      name, the templates rendered by the real `oc process --local` and applied,
-#      a runner-manager stand-in pod and a runner job stand-in pod;
-#   5. the proof, which must say "proven"; two negative controls (one CI egress
-#      policy deleted, one extra CI allow policy added), each of which must fail
-#      with the expected static finding AND the expected live probe finding; then
-#      the proof again on the restored namespaces, which must say "proven".
-#
-# Images come by digest from images.txt (the UBI Python base stands in for the dev
-# kit image; Qdrant is the pinned release image). Generated Secret values are random
-# and never printed. Records and logs go to ISO_STATE.
-#
-# Environment: ISO_STATE (required, an empty or absent directory); KIND_BIN, KUBECTL,
-# OC, PYTHON (default: kind, kubectl, oc, python3 on PATH); ISO_CLUSTER (default
-# mfr-isolation); KIND_NODE_IMAGE (default: the pinned node image); ISO_KEEP=1 keeps
-# the cluster and stand-in containers. Only objects this script created are removed.
+# Environment: ISO_STATE (required, empty or absent: records and logs); KIND_BIN, KUBECTL, OC,
+# PYTHON (default: kind, kubectl, oc, python3 on PATH); ISO_CLUSTER (default mfr-isolation);
+# KIND_NODE_IMAGE (default: the pinned node image); ISO_KEEP=1 keeps the cluster and stand-in
+# containers. Only objects this script created are removed; Secret values are never printed.
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
@@ -142,8 +124,7 @@ for ip in "$REGISTRY_IP" "$GITLAB_IP" "$LITELLM_IP"; do [ -n "$ip" ] || die "a s
 peers() { printf '[{"ipBlock":{"cidr":"%s/32"}}]' "$1"; }
 
 # --------------------------------------------------------------------- 3. DNS
-# The templates allow DNS only to the namespace named openshift-dns. CoreDNS moves
-# there, and the kube-dns Service (the kubelet's cluster DNS address) points at it.
+# The templates allow DNS only to namespace openshift-dns: CoreDNS moves there behind kube-dns.
 say "CoreDNS behind kube-dns, in namespace openshift-dns"
 k create namespace openshift-dns
 k -n kube-system get configmap coredns -o json > "$STATE/render/coredns-configmap.json"
@@ -202,8 +183,7 @@ k create namespace "$PROD"
 k create namespace "$CI"
 secret_value() { "$PYTHON" -I -c 'import secrets; print(secrets.token_hex(16))'; }
 for ns in "$PROD" "$CI"; do
-    # The proof checks this Secret by name only. Its registry host matches no image
-    # here, so the kubelet never presents these credentials to a public registry.
+    # Checked by name only; its registry host matches no image here, so it is never presented.
     printf '{"auths":{"registry.site.invalid":{"auth":"%s"}}}' \
         "$(printf 'mfr-iso:%s' "$(secret_value)" | base64 | tr -d '\n')" > "$STATE/render/pull.json"
     k -n "$ns" create secret generic "$PULL" --type=kubernetes.io/dockerconfigjson \
@@ -216,9 +196,7 @@ for name in mfr-dev-gitlab mfr-dev-litellm "$RUNNER_TOKEN"; do
 done
 rm -f "$STATE/render/value"
 
-# A real Qdrant (6333 HTTP, 6334 gRPC) and an agent HTTP stand-in on 8080, with the
-# chart's default agent ingress policy (charts/mainframe-rag/templates/networkpolicy.yaml:
-# same-namespace pods only).
+# The chart's default agent ingress policy (templates/networkpolicy.yaml): same-namespace pods only.
 cat > "$STATE/render/prod-release.yaml" <<EOF
 apiVersion: v1
 kind: List
@@ -345,8 +323,7 @@ EOF
 k apply -f "$STATE/render/bastion.json"
 k apply -f "$STATE/render/ci.json"
 
-# The runner manager stand-in: a pod with the manager selector label, its own
-# ServiceAccount (the operator's, never borrowed) and the runner token Secret.
+# Its own ServiceAccount (the operator's, never borrowed) and the runner token Secret.
 cat > "$STATE/render/manager.yaml" <<EOF
 apiVersion: v1
 kind: List
@@ -415,8 +392,7 @@ k get pods -n "$PROD" -o wide
 k get pods -n "$CI" -o wide
 
 # --------------------------------------------------------------------- 4c. runner + params
-# The runner configurations as the operator renders them: every placeholder replaced.
-# The helper image is never pulled (no runner job runs here); the proof reads the file.
+# Every placeholder replaced; the helper image is never pulled, the proof reads the file.
 "$PYTHON" -I - "$ROOT/deploy/workspace" "$STATE/render" \
     "CI_NAMESPACE=$CI" "PULL_SECRET=$PULL" "REGISTRY_PATH=$REGISTRY_PATH" \
     "DEVKIT_REPOSITORY=$DEVKIT_REPOSITORY" "DEVKIT_DIGEST=$DEVKIT_DIGEST" \

@@ -213,11 +213,8 @@ main() {
     rm -rf "$R"
 
     STEP="1 (verify the bundle)"
-    # The signature covers only what SHA256SUMS lists, so nothing else in the
-    # tarball is trusted: members are listed before anything is unpacked, the
-    # signed files are verified before the rest is unpacked, and the bundle
-    # goes to its own fresh directory. Everything the script writes lives in
-    # R itself or in a mktemp directory, never at a path the bundle supplied.
+    # Only what SHA256SUMS lists is trusted: list members first, verify the signed files
+    # before unpacking the rest into a fresh directory; never write to a bundle-supplied path.
     [ -f "$BUNDLE.sha256" ] || stop "$BUNDLE.sha256 is missing; copy it next to the tarball and rerun"
     if ! awk -v name="qdrant-pdf-rag-$SHA.tar" 'NF != 2 || $2 != name { bad=1 } END { exit bad || NR != 1 }' "$BUNDLE.sha256" \
             || ! (cd "$(dirname -- "$BUNDLE")" && sha256sum --quiet -c "qdrant-pdf-rag-$SHA.tar.sha256"); then
@@ -243,12 +240,9 @@ main() {
     (cd "$UNPACKED" && tar -xf "$BUNDLE" SHA256SUMS SHA256SUMS.sig sneakernet-signing.pub MANIFEST.txt) \
         || stop "cannot unpack $BUNDLE; copy the tarball again and rerun"
     : > "$WORK/empty.env"
-    # common.sh cds to this checkout; the chain is checked from the bundle
-    # directory with a relative name (sha256sum escapes some path characters).
-    # Only an upstream release is imported. Both anchors stay set, so every
-    # rule of the live guard applies: a gap anchor that is
-    # not a plain readable file, or that holds the upstream anchor's key, stops
-    # here, as it stops every live stage.
+    # Checked from the bundle directory with a relative name (sha256sum escapes some path
+    # characters). Only an upstream release is imported; both anchors stay set, so every
+    # rule of the live guard applies here.
     if ! AIRGAP_ENV="$WORK/empty.env" AIRGAP_DRYRUN=0 \
             sh -c '. "$1" && cd "$2" && check_manifest_chain MANIFEST.txt verified upstream' \
             "$SELF" "$COMMON" "$UNPACKED"; then

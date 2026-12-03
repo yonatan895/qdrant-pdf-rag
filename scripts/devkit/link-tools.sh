@@ -1,18 +1,9 @@
 #!/bin/sh
-# Give a checkout inside the dev workspace image (ADR-0009 §8) the
-# pinned tools that scripts/tools/run-task.sh and scripts/agent_doctor.py read
-# from <checkout>/.tools/bin. The image holds Task and Helm in /usr/local/bin,
-# each verified against its pin at build time; this links them after verifying
-# each binary's sha256 against the binary-sha256 of task-pin.txt and
-# helm-pin.txt again, so a checkout whose pins differ from the image's is
-# refused. Nothing is downloaded or built.
-#
-# --task-archive FILE also caches a transferred Task release archive, verified
-# against the sha256 of task-pin.txt, in .tools/cache/: the image holds the Task
-# binary only, and the artifact tests and the doctor read that archive.
-#
-# Idempotent: a rerun verifies again and changes nothing. Messages are fixed
-# text; they never echo an argument.
+# Link the dev workspace image's pinned Task and Helm (ADR-0009 §8) into <checkout>/.tools/bin,
+# re-verifying each binary's sha256 against task-pin.txt / helm-pin.txt so a checkout whose
+# pins differ is refused. --task-archive FILE also caches a verified Task release archive in
+# .tools/cache/ (the artifact tests and doctor read it). Nothing is downloaded; idempotent;
+# messages never echo an argument.
 #
 # usage: sh scripts/devkit/link-tools.sh [--task-archive FILE] [--from DIR]
 set -eu
@@ -43,8 +34,7 @@ printf '%s\n' "$HELM_BINARY_SHA256" | grep -Eqx '[0-9a-f]{64}' ||
 KIT_FIX="run this in the dev kit image that scripts/tools/devkit-pin.txt names for this checkout"
 digest() { sha256sum "$1" | awk '{print $1}'; }
 
-# Check everything before writing anything, so every refusal leaves .tools/ as it was:
-# each image binary's digest and version, the archive, and the checkout's .tools/.
+# Check everything before writing anything, so every refusal leaves .tools/ as it was.
 verify() {  # name expected
     [ -f "$FROM/$1" ] && [ ! -L "$FROM/$1" ] && [ -x "$FROM/$1" ] ||
         die "the image has no executable $1; $KIT_FIX"
@@ -64,8 +54,7 @@ if [ -n "$TASK_ARCHIVE" ]; then
         die "the --task-archive file does not match the sha256 in scripts/tools/task-pin.txt"
 fi
 
-# Write only into this checkout's own .tools/: through a linked .tools, .tools/bin or
-# .tools/cache this would replace pinned tools that another checkout shares.
+# Only this checkout's own .tools/: through a link it would replace another checkout's tools.
 for dir in .tools .tools/bin .tools/cache; do
     [ ! -L "$ROOT/$dir" ] || die "$dir is a symlink; link-tools writes only a checkout-owned .tools/ (remove the link and rerun)"
 done
@@ -80,8 +69,7 @@ link() {  # name
         echo "link-tools: .tools/bin/$1 already links the verified image $1"
         return
     fi
-    # Replace atomically (rename, never follow an existing link) so a concurrent
-    # run-task.sh never sees a missing or partial tool.
+    # Atomic rename, never following a link, so a concurrent run-task.sh never sees a partial tool.
     tmp="$BIN/.$1.link.$$"
     rm -f "$tmp"
     ln -s "$target" "$tmp"

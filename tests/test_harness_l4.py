@@ -1,10 +1,7 @@
-"""Unit tests for harness L4 (answer-quality gate) — pure functions, no stack.
+"""Harness L4 (answer-quality gate) unit tests: pure functions, no stack.
 
-The contract under test: structural faults fail unconditionally in any
-repeat; rates are repeat means gated against a committed reference with a
-tolerance band (inside the band holds for human review, outside fails); an
-uncomputed metric fails rather than disappearing; the reference fails
-closed when missing, malformed, or from another tier.
+Structural faults always fail; rate means gate against a committed reference with a
+tolerance band; an uncomputed metric or bad reference fails closed.
 """
 
 import json
@@ -68,7 +65,6 @@ def _thresholds(tolerance=0.05, metrics=None, meta=None):
     return {"_meta": meta_doc, "metrics": refs}
 
 
-# ---------------------------------------------------------------- summarize
 def test_summarize_means_rates_and_sums_faults():
     runs = [
         _run(grounded_rate=0.8, structural_fails=1, errors=1,
@@ -93,7 +89,6 @@ def test_summarize_means_rates_and_sums_faults():
     assert summary["state_mismatches"] == 1
 
 
-# ---------------------------------------------------------------- gate
 def test_gate_structural_fault_dominates_healthy_rates():
     summary = summarize_l4([_run(structural_fails=2), _run()])
     verdict, reasons, _ = gate_l4(summary, _thresholds())
@@ -136,7 +131,6 @@ def test_gate_verdict_bands(runs, verdict, queue, reason):
         assert any(all(text in r for text in reason) for r in reasons), reasons
 
 
-# ---------------------------------------------------------------- reference file
 def test_load_thresholds_missing_or_malformed_fails_closed(tmp_path: Path):
     with pytest.raises(ThresholdError):
         load_thresholds(tmp_path / "nope.json")
@@ -169,10 +163,8 @@ def test_save_thresholds_records_mode_and_rounds(tmp_path: Path):
 
 
 def test_l4_reports_record_the_citation_pool_depth(tmp_path: Path):
-    """Every L4 report carries the L2 pool depth its repeats used, so
-    runs at different depths are not read as like for like. It is
-    report-only: never a gated metric, recorded in a new reference's _meta,
-    and an older reference without it (those used depth 8) still loads."""
+    """Report-only: never gated, recorded in a new reference's _meta, and an older reference
+    without it (depth 8) still loads."""
     from mainframe_rag.eval.quality import write_summary
 
     summary = summarize_l4([_run(pool_depth=16), _run(pool_depth=16)])
@@ -221,7 +213,6 @@ def test_record_blockers_reject_broken_measurement(broken, needle):
     assert any(needle in b for b in blockers), blockers
 
 
-# ---------------------------------------------------------------- review queue
 def _row(rid, **over):
     row = {
         "id": rid,
@@ -254,7 +245,6 @@ def test_review_queue_selects_weak_rows_only():
     assert queue[3]["failures"] == ["run 1: syntax pattern missed"]
 
 
-# ---------------------------------------------------------------- entry point
 def test_main_exit_2_when_reference_missing(tmp_path: Path, monkeypatch, capfd):
     from scripts.harness_l4 import main as l4_main
 
@@ -289,10 +279,7 @@ def test_l4_repeats_preserve_sample_and_judge_legs(monkeypatch):
 
 
 def test_l4_judge_reads_a_cited_neighbour_that_expansion_added(monkeypatch):
-    """L4 runs the L2 runner, so on the shipped defaults (expansion
-    on) each repeat reads the streamed final, grounds a cited neighbour by
-    its recorded provenance and hands its supplied text to the faithfulness
-    judge; the relevance leg still runs."""
+    """On shipped defaults (expansion on) each repeat grounds a neighbour by provenance."""
     from scripts import harness_l4
 
     from tests.test_harness_l2 import (
