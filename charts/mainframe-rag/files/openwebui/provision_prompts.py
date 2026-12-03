@@ -309,7 +309,8 @@ def main(argv: list[str]) -> int:
             raw = (MOUNT / "prompts.json").read_bytes()
         except OSError:
             raise ProvisionError(f"the mounted prompts.json is missing; nothing was changed: {RERUN}") from None
-        # Both hashes are checked before the key is read or sent anywhere.
+        # Installer hash checked above; provision() checks the prompts.json hash before the
+        # key is sent anywhere.
         key = sys.stdin.readline().strip()
         if not key:
             raise ProvisionError("no admin API key on stdin")

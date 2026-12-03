@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Report, or wait on, a commit's GitLab pipeline (GH#1118 F5, ADR-0009 section 2).
+"""Report, or wait on, a commit's GitLab pipeline (ADR-0009 section 2).
 
 The gap agents' `gh run watch`: find the commit's merge request pipeline, else
 its branch or tag pipeline, follow a branch pipeline's `lanes` bridge into the

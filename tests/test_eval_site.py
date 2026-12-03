@@ -1212,8 +1212,8 @@ def test_switch_pairs_are_deterministic_and_never_share_a_gold_doc(docs, expecte
 
 
 def test_switch_is_scored_against_the_same_question_asked_alone(site_eval):
-    """Harm from history: B alone passes and loses after A's history; A alone misses and gains
-    after B's. A switch is compared with its asked question alone, never its opener."""
+    """Harm from history: B alone passes and fails after A's history; A alone misses its gold doc
+    and finds it after B's. A switch is compared with its asked question alone, never its opener."""
     first = _entry(id="A")
     second = _entry(id="B", query="What does IEA501I report?", expected_doc_ids=[OTHER_DOC],
                     gold_must_contain=["other"])
@@ -1307,7 +1307,8 @@ _KEPT_4000 = ({"n": 2, "found": 1}, {"n": 0, "found": 0})
     pytest.param([], 4000, _KEPT_4000, "kept", id="default"),
 ])
 def test_restate_gold_is_split_at_the_declared_prior_turn_cut(site_eval, cap, cut, split, citations):
-    """One gold string before the declared cut, one past it: the restatement has only the first."""
+    """One gold string at the opener's head, one ~1,200 chars in: the restatement has only the first, and
+    the split follows the declared cut (only cap 1000 cuts between them)."""
     from mainframe_rag.eval.follow_up import RESTATE_FOLLOW_UPS
 
     opener = _entry(gold_must_contain=["rejected", "lategold"])
@@ -1843,7 +1844,7 @@ def test_cer_scores_the_agents_screen_text_not_its_description():
 
 
 def test_image_arms_ask_the_same_rows_three_ways(site_eval):
-    """text: plain body; image: one PNG data URL alone; image+ask: it after the typed question.
+    """text: plain body; image: one PNG data URL alone; image+ask: it after the fixed IMAGE_ASK question.
     Panels are 80 columns wide whatever the question's length."""
     from mainframe_rag.eval.image_arm import IMAGE_ASK
 

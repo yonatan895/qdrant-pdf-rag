@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Host-headroom guard for heavy commands run by parallel agents.
 
-Refuses below a MemAvailable floor, runs argv (no shell) in a `systemd-run --user --scope` capped at
-MemoryMax with swap off, and exits with the child's code (2 when the guard refuses).
+Refuses (exit 2) below a MemAvailable floor, or when `systemd-run --user` is unusable without
+--no-memory-cap. Otherwise runs argv (no shell) in a `systemd-run --user --scope` capped at MemoryMax with
+swap off (`$` kept literal: --expand-environment=no, or `$$` on older systemd), and exits with the child's
+code (128+N on signal N). An unexecutable command gives 127/126 uncapped, systemd-run's status capped.
 """
 
 from __future__ import annotations

@@ -26,7 +26,7 @@ require_kc
 refuse_nfs_storage
 KC=${KC:-$(kc)}
 check_gateway_ca
-# Before any cluster change; the Job then renders the image as repository@digest.
+# Before any cluster change; on the release path the Job then renders the image as repository@digest.
 verify_registry_images ingest
 
 QDRANT_URL="http://${QDRANT_RELEASE}:6333"
@@ -65,7 +65,7 @@ fi
 
 echo "==> Helm: explicit ingest Job (corpus PVC: $CORPUS_PVC)"
 # Opt out of deploy-owned parts: the Route, Open WebUI (its Route needs the service CA
-# only deploy fetches) and its team tools (Splunk gateway, z/OS bridge), which need it.
+# only deploy fetches), the Splunk gateway (needs Open WebUI) and z/OS reads (live reads need it).
 AGENT_ROUTE=false OPENWEBUI_ENABLED=false SPLUNK_GATEWAY_ENABLED=false ZOS_READ_ENABLED=false map_app_values --out dist/mainframe-rag-ingest-values.yaml
 helm template mainframe-rag charts/mainframe-rag -f dist/mainframe-rag-ingest-values.yaml \
     --namespace "$NAMESPACE" --show-only templates/ingest-job.yaml > dist/ingest-rendered.yaml

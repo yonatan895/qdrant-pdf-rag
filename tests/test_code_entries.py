@@ -268,8 +268,8 @@ def test_label_opening_the_next_page_confirms_the_section():
     assert "0C4" in {c for ch in chunks for c in ch.system_codes}
 
 
-# An LE/C dump listing: one 3-digit value opens a code "entry" and the 1-2 digit values after
-# it never close it, so without the cap it would overflow the embed window.
+# An LE/C dump listing (a 3-digit value line, field paths, 1-2 digit values): with no labelled
+# entry it is not a code section, so no code entry opens, no code is recorded, and the cap bounds it.
 _DUMP_LINES = ["255"]
 for _i in range(240):
     _DUMP_LINES += [f"*.*.C(SAMPLE{_i:03d}):>field_{_i}", "signed int", str(_i % 90)]

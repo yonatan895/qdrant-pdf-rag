@@ -115,7 +115,8 @@ class ModelRequestArgs:
 
     def template_kwargs(self, effort: str | None) -> dict[str, Any]:
         """Template arguments the generation renders with, for `/tokenize`. On `top_level` the
-        server maps the effort into the template and enables thinking, so the count states both."""
+        server maps the effort into the template and enables thinking unless the effort is
+        `none`, so the count states both."""
         if self.effort_transport != "top_level":
             return dict(self.extra_fields(effort).get(TEMPLATE_KWARGS_KEY, {}))
         implied: dict[str, Any] = (

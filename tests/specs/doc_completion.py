@@ -1,117 +1,38 @@
-"""Executable model of per-document completion (the second specs model; the contract
-is docs/ingest.md "Completeness, publication and writer coordination").
+"""Model of one walked path's points, completion marker and latest ledger record (main's code).
 
-What is modelled is main's code. The machine
-is one walked path's three stored facts: its points in the build being
-written, the completion marker that certifies them, and the latest JSONL
-ledger record (``inventory.jsonl``) that every later run reads first. A step
-is one storage call or one ledger append wherever a crash between two of
-them leaves a different stored state. Every step of a run can be followed by
-a crash (no record is appended, the run lock is released), and an injected
-fault can follow the steps that call storage or a worker.
-
-Actors and the code each step stands for
-----------------------------------------
-Ingest run ``R`` (``run_ingest._run_publish_locked`` -> ``_run_impl``):
-  start     ``acquire_run_lock`` and the publish lock; inputs equal to
-            live's are the read-only steady rerun (no step: nothing the
-            model distinguishes is read or written); else ``ensure_staging``
-            resumes the recorded staging or clones live (data, and live's
-            markers, which name live: ``anc`` here).
-  plan      ``_plan``: ``load_inventory`` (latest record per path), the
-            lineage map ``lineage_by_path`` (``inventory.refresh_lineage``:
-            the latest record's ``source_rev``, whatever its status, plus
-            every revision a complete record of the path stamped,
-            ``complete_revision_history``), ``should_skip`` plus
-            ``record.source_rev``, then the bound skip (``find_completion``
-            for this staging + ``verify_doc``/``verify_doc_points``) or the
-            carry (``carry_marker`` + ``verify_marker``; only while
-            ``_carry_ancestor``'s seal guard holds: staging data unchanged).
-  carry     ``_write_carries``: ``write_completion(carried_from=...)``, then
-            ``delete_superseded_completions`` (two steps).
-  work      the worker phase starts; the other changed documents of this
-            corpus are written (only the effect on the carry guard is kept).
-  parse     ``_parse_one`` in the process pool (parse, chunk, embed); its
-            failure is an ``error`` record without ``source_rev``.
-  u0..u5    ``_upsert_one`` under the revision lock: u0 ``is_doc_complete``
-            (and the ``empty`` policy) then ``plan_refresh_deletes``
-            (``stored_doc_revisions``, ``_revision_stored``,
-            ``is_revision_committed``); u1 ``delete_completion`` +
-            ``delete_revision_completions``; u2 ``delete_by_revision``; u3/u4
-            ``upsert_chunks`` (first batch, the rest); u5 ``verify_doc_points``
-            + ``write_completion``. A failure keeps the parsed record's
-            ``source_rev``; its status becomes ``error``.
-  append    the worker loop's ``append_record`` (the parent alone appends).
-  end       rc 1 on any failed document; else the coverage gate
-            ``verify_all_complete`` (``verify_searchable_coverage``: the
-            walked path's latest record, its status, its marker and points;
-            ``audit_unmarked_residue``: every stored revision must be the
-            record's), then the cutover. The cutover (snapshot, swap,
-            sidecar) is ONE step here; ``tests/specs/publication.py`` owns it.
-Environment (not code): an edit of the walked file (a new revision, a
-reissue printed under another form number, a zero-chunk revision, or a
-revert to an earlier one), a change elsewhere in the corpus (a new build
-whose other documents are written), another document failing, an injected
-storage or worker fault, an operator losing the progress file, a dry run
-with the same progress file, and an operator re-pointing the alias back to
-the previous build by hand.
-
-Ledger status vocabulary (``InventoryRecord.status``) and who reads it:
-``VOCABULARY`` below. Every consumer that decides "complete" accepts exactly
-``upserted`` and ``skipped`` (``dry`` only in a dry run); the lineage map
-reads the latest record whatever its status, plus the complete history. The model's planner, worker loop, coverage and residue
-decisions read that table.
-
-Abstractions (what the model cannot express)
-- one walked path; other documents are one abstract actor (their failure
-  fails the run, their writes disable carry on a resume). Sound for one
-  document's stored facts written by real runs: the run lock admits one run
-  per progress directory, the identity gate gives a walk distinct doc_ids
-  and revisions (``_gate_planned_entries``), ``_DocLocks`` serializes one
-  revision, and only a run's parent appends. Two limits: a dry run takes no
-  lock and appends ``dry`` records (modelled as one environment step, in
-  its own configuration), and two progress directories for one alias are
-  excluded only by operator discipline (``publish_lock_path``). Coexisting
-  same-doc_id siblings, duplicate elections and lineage across two paths
-  (sibling sweeps, orphan markers, ``refresh_lineage``'s cross-path guard)
-  are not modelled, nor is another document's own stuck state: the abstract
-  other actor never blocks the shared build;
-- the code refuses a changed corpus while a build is recorded, until the
-  operator removes its sidecar (publish.py ``resolve_publish_staging``);
-  the model edits only with no build recorded, so that refusal is no state,
-  and ``abandon`` stands for the operator's removal. For an empty revision
-  NextIngestCutsOver means "the run recorded it ``empty``", not a cutover;
-- no rules version, representation contract, label triple or forced build
-  (``--reingest``, checkpoint resume, carry revocation); generation identity
-  is the revision; content is not modelled, so verification fails only on
-  missing or partial points or a missing marker. Hence u1 never meets the
-  document's own marker (own and complete means u0 already said
-  ``skipped``): a refresh over an own marker that no longer verifies is not
-  explored, and the invalidation_failure_ignored flag reaches its defect through the inherited
-  ancestor marker instead;
-- the seal guard (``changed``), the own/ancestor split at the clone and
-  the no-lineage residue sweep are modelled but no property depends on
-  them: markers bound to a foreign build, the carry's seal-guard safety and
-  the "never overwrite a committed
-  sibling" rule are not checked here;
-- u1's two deletes and u2's per-revision deletes are one step each; a
-  marker bound to neither the staging nor its ancestor is dropped at clone
-  (it certifies nothing);
-- the clone (sidecar, data copy, completions copy) is one step, and the
-  gate is one residue guard where the code has two (the coverage gate's
-  residue audit and the source catalog's revision-to-marker match);
-- the cutover is one step (no swap/sidecar crash windows, no live-moved
-  refusal: corpus edits and hand moves happen only with no build recorded);
-- ``State.recorded`` is the ledger's complete history of the path (older
-  lines ``load_inventory`` discards); the planner's lineage reads it;
-- retirement (``--retire-doc``, ``commit_retired_inventory``) is not
-  modelled; its vocabulary rows are checked against the code.
-
-Trace conformance: tests/specs/completion_conformance.py records the real
-run against this model (tests/test_specs_completion_conformance.py).
-
-A change to a modelled function updates this model, its Broken flags and
-their tests in the same PR (docs/testing.md, executable specs).
+Contract: docs/ingest.md "Completeness, publication and writer coordination". A step is one
+storage call or ledger append where a crash between two leaves a different stored state.
+Run ``R`` (``run_ingest._run_publish_locked`` -> ``_run_impl``):
+  start   ``acquire_run_lock``, publish lock, ``ensure_staging`` (resume or clone live; live's
+          markers then name the ancestor, ``anc``); live's inputs are the steady rerun (no step)
+  plan    ``_plan``: ``load_inventory``, ``lineage_by_path``, ``should_skip``, then the bound skip
+          (``find_completion`` + ``verify_doc``/``verify_doc_points``) or the carry (``carry_marker``
+          + ``verify_marker``, only while ``_carry_ancestor``'s seal guard holds)
+  carry   ``_write_carries``: ``write_completion(carried_from=...)``, ``delete_superseded_completions``
+  work    worker phase; other documents written (only the carry-guard effect is kept)
+  parse   ``_parse_one``; a failure is an ``error`` record without ``source_rev``
+  u0..u5  ``_upsert_one``: u0 ``is_doc_complete``/``empty`` + ``plan_refresh_deletes``; u1
+          ``delete_completion`` + ``delete_revision_completions``; u2 ``delete_by_revision``; u3/u4
+          ``upsert_chunks`` batches; u5 ``verify_doc_points`` + ``write_completion``; failure: ``error``
+  append  ``append_record`` (parent only)
+  end     rc 1 on a failed document, else ``verify_all_complete`` then the cutover (one step;
+          tests/specs/publication.py owns it)
+Not modelled:
+- other documents beyond one abstract actor that never blocks the build (sound: one run per
+  progress directory, ``_gate_planned_entries``, ``_DocLocks``, parent-only appends); same-doc_id
+  siblings, duplicate elections, cross-path lineage; two progress directories for one alias
+  (operator discipline, ``publish_lock_path``); a dry run is one lock-free environment step;
+- the changed-corpus refusal (``resolve_publish_staging``): edits happen only with no build
+  recorded and ``abandon`` is the sidecar removal; for an empty revision NextIngestCutsOver
+  means "recorded ``empty``";
+- rules version, label triple, forced builds and content: verification fails only on missing
+  points or marker, so u1 never meets the own marker and invalidation_failure_ignored acts
+  through the ancestor marker;
+- no property checks the safety of the seal guard, the own/ancestor split or the no-lineage
+  residue sweep;
+- u1/u2 deletes, clone and cutover are one step each (no swap/sidecar crash windows, no
+  live-moved refusal); the gate is one residue guard where the code has two;
+- retirement (``--retire-doc``); its vocabulary rows are checked against the code.
 """
 
 from __future__ import annotations
@@ -126,8 +47,7 @@ NONE, PART, FULL = 0, 1, 2  # points of one revision in one build
 
 STATUSES = ("upserted", "skipped", "dry", "error", "empty", "retired")
 COMPLETE = frozenset({"upserted", "skipped"})
-# Consumer -> (the code, the statuses it accepts). The "complete" consumers
-# agree; the lineage map is the one that reads every status.
+# Consumer -> (the code, the statuses it accepts); only the lineage map reads every status.
 VOCABULARY: dict[str, tuple[str, frozenset[str]]] = {
     "should_skip": ("inventory.should_skip (planner; dry only when allow_dry)", COMPLETE),
     "worker_binding": ("run_ingest worker loop: bind the generation, count files_ok", COMPLETE),
@@ -159,7 +79,7 @@ class Rec(NamedTuple):
 
 class Run(NamedTuple):
     pc: str
-    lineage: tuple[int, ...] = ()  # the revisions lineage names
+    lineage: tuple[int, ...] = ()
     outcome: str | None = None  # skip | carry | upserted | skipped | error | empty
     stamped: int | None = None  # source_rev of the record the worker returns
     dels: tuple[int, ...] = ()
@@ -192,9 +112,9 @@ class Config:
     name: str
     max_revs: int = 2
     reissue: bool = False  # an edit may print a new form number (new doc_id)
-    empty_revs: bool = False  # an edit may yield a zero-chunk revision
-    reverts: bool = False  # an edit may restore an earlier revision's bytes
-    max_epoch: int = 0  # changes elsewhere in the corpus
+    empty_revs: bool = False
+    reverts: bool = False
+    max_epoch: int = 0
     crashes: bool = True
     parse_faults: bool = False
     store_faults: tuple[str, ...] = ()  # pcs whose storage call may fail
@@ -205,7 +125,7 @@ class Config:
     abandon: bool = False  # the operator removes a recorded build's sidecar
     broken: frozenset[str] = frozenset()
     skip: frozenset[str] = frozenset()
-    # Known violations on main: property -> what tracks the fix.
+    # Known violations on main: property -> a description of the defect.
     expected: tuple[tuple[str, str], ...] = ()
     witnesses: tuple[str, ...] = ()
     max_states: int = 200_000
@@ -222,18 +142,13 @@ def initial(cfg: Config) -> State:
                  frozenset({0}), None)
 
 
-# --- what the code reads -------------------------------------------------------
-
-
 def _complete(b: Build, r: int) -> bool:
-    """``is_doc_complete`` / ``verify_doc``: a marker bound to this build
-    whose points verify."""
+    """``is_doc_complete`` / ``verify_doc``: a marker bound to this build whose points verify."""
     return b[r].own and b[r].points == FULL
 
 
 def _committed(b: Build, r: int) -> bool:
-    """``is_revision_committed``: a marker bound to the build or its
-    ancestor whose points verify (committed siblings)."""
+    """``is_revision_committed``: a marker bound to the build or its ancestor whose points verify."""
     return (b[r].own or b[r].anc) and b[r].points == FULL
 
 
@@ -243,9 +158,8 @@ def _should_skip(cfg: Config, rec: Rec | None, r: int) -> bool:
 
 
 def lineage(s: State) -> tuple[int, ...]:
-    """``lineage_by_path`` (``refresh_lineage``): the source_rev of the
-    path's latest record, whatever its status (none for a parse-stage
-    failure), plus every revision a complete record of the path stamped."""
+    """``lineage_by_path``: the latest record's source_rev, whatever its status (none for a
+    parse-stage failure), plus every revision a complete record of the path stamped."""
     rec = s.ledger
     latest = {rec.stamped} if rec is not None and rec.status in VOCABULARY["lineage"][1] \
         and rec.stamped is not None else set()
@@ -268,8 +182,7 @@ def _refresh_deletes(cfg: Config, s: State, b: Build, r: int, lineage: tuple[int
 
 
 def _gate(s: State) -> bool:
-    """``verify_all_complete`` on the staging: coverage of the walked path
-    (its latest record, the record's marker and points) and no residue."""
+    """``verify_all_complete`` on the staging: the walked path's record, marker and points, no residue."""
     rec, b = s.ledger, s.staging
     assert b is not None
     if rec is None or rec.hashed != s.file or rec.status not in VOCABULARY["coverage"][1] or rec.stamped is None:
@@ -280,16 +193,13 @@ def _gate(s: State) -> bool:
 
 
 def _clone(live: Build) -> Build:
-    """``ensure_staging`` + ``_transfer_staging_metadata``: live's markers
-    now name the ancestor; markers bound elsewhere certify nothing (dropped)."""
+    """``ensure_staging`` + ``_transfer_staging_metadata``: live's markers now name the ancestor;
+    markers bound elsewhere certify nothing (dropped)."""
     return tuple(Slot(slot.points, own=False, anc=slot.own) for slot in live)
 
 
 def _inputs(s: State) -> Inputs:
     return (s.file, s.epoch)
-
-
-# --- the ingest run ---------------------------------------------------------------
 
 
 def run_steps(cfg: Config, s: State) -> Iterator[Step[State]]:
@@ -411,9 +321,6 @@ def run_steps(cfg: Config, s: State) -> Iterator[Step[State]]:
         yield Step(f"R: crash at {run.pc}", s._replace(run=None), CRASH)
 
 
-# --- environment -----------------------------------------------------------------
-
-
 def environment(cfg: Config, s: State) -> Iterator[Step[State]]:
     if s.run is not None:
         return
@@ -456,9 +363,6 @@ def successors(cfg: Config, s: State) -> Iterator[Step[State]]:
     yield from environment(cfg, s)
 
 
-# --- properties --------------------------------------------------------------------
-
-
 def quiescent(s: State) -> bool:
     return s.run is None
 
@@ -472,13 +376,10 @@ def _serves_exactly(b: Build, r: int) -> bool:
 
 
 INVARIANTS = {
-    # Every marker in every build certifies points that are all stored: a
-    # refresh invalidates before it deletes, and writes the marker last
-    # ("a failed refresh must leave NO valid completion").
+    # A refresh invalidates before it deletes and writes the marker last.
     "MarkerCertifiesStoredPoints": lambda s: all(
         not (slot.own or slot.anc) or slot.points == FULL for b in _builds(s) for slot in b),
-    # A document the run counts complete (planner skip, carry, upsert-stage
-    # skipped, upserted) has all its points and a marker bound to this build.
+    # Planner skip, carry, upsert-stage skipped and upserted all need full points and an own marker.
     "CountedCompleteIsStored": lambda s: s.run is None or s.run.outcome not in (
         "skip", "carry", "skipped", "upserted") or (s.staging is not None and _complete(s.staging, s.file)),
 }
@@ -490,15 +391,12 @@ def _planned_parse(s: State, st: Step[State]) -> bool:
 
 
 TRANSITIONS = {
-    # The planner honours what the writer counted complete: a record the
-    # worker loop binds as ok for these bytes, over a completion this build
+    # A record the worker loop binds as ok for these bytes, over a completion this build
     # holds or may carry, is never parsed again.
     "SkipHonoursCompleteLedger": lambda s, st: not _planned_parse(s, st) or not (
         s.ledger is not None and s.ledger.status in VOCABULARY["worker_binding"][1]
         and s.ledger.hashed == s.file and s.ledger.stamped is not None and s.staging is not None
         and (_complete(s.staging, s.file) or (not s.changed and _committed(s.staging, s.file)))),
-    # An ordinary step that changes what serves installs exactly the walked
-    # revision, complete and certified.
     "CutoverServesWalkedRevision": lambda s, st: st.kind != STEP or st.target.live == s.live or (
         _serves_exactly(st.target.live, s.file)),
 }
@@ -513,7 +411,6 @@ def converged(s: State) -> bool:
     return quiescent(s) and s.staging is None and s.live_inputs == _inputs(s) and _serves_exactly(s.live, s.file)
 
 
-# After any crash, fault or edit, ordinary runs alone cut over to the walked revision.
 RECOVERABLE = {"NextIngestCutsOver": converged}
 
 
@@ -548,38 +445,28 @@ WITNESSES = {
 
 
 CONFIGS = {
-    # Edits, reverts and changes elsewhere; a crash after every step.
     "edit": Config("edit", max_revs=3, reverts=True, max_epoch=1,
                    witnesses=("planner-skip", "carry", "upserted", "upsert-stage-skipped",
                               "marker-without-record", "lineage-replaced", "partial-points",
                               "cutover-after-edit")),
     # A reissue prints a new form number: lineage crosses doc_ids.
     "reissue": Config("reissue", max_revs=3, reissue=True, witnesses=("reissue-replaced", "cutover-after-edit")),
-    # Worker and storage faults and another failing document. The failure
-    # record of a changed document names the new revision or none; the
-    # complete history keeps the old one in lineage, so the next run
-    # replaces it.
+    # A failure record names the new revision or none; the history keeps the old one in lineage.
     "faults": Config("faults", parse_faults=True, store_faults=("u0", "u1", "u2", "u3", "u4", "u5"),
                      other_failures=True, abandon=True,
                      witnesses=("error-record", "error-record-without-revision", "resume-after-other-failure",
                                 "planner-skip", "upserted")),
-    # A zero-chunk revision, then an edit that fixes it.
     "empty": Config("empty", max_revs=3, empty_revs=True, abandon=True,
                     witnesses=("empty-record", "lineage-replaced")),
-    # An operator loses the progress file; marker invalidation may fail.
-    # NextIngestCutsOver does not apply: a lineage-less run adds revisions,
-    # and the documented recovery is an operator's (docs/ingest.md).
+    # No NextIngestCutsOver: a lineage-less run adds revisions; recovery is the operator's
+    # (docs/ingest.md).
     "lost-ledger": Config("lost-ledger", max_epoch=1, lost_ledger=True, store_faults=("u1",),
                           skip=frozenset({"NextIngestCutsOver"}),
                           witnesses=("lost-ledger-refresh", "residue-swept", "error-record")),
-    # A hand rollback of the alias, then the ordinary ingest of the current
-    # corpus: the latest record names a revision the new build lacks; the
-    # history names the served one, which the refresh replaces.
+    # The latest record names a revision the new build lacks; the history names the served one.
     "rollback": Config("rollback", rollback=True,
                        witnesses=("rolled-back",)),
-    # A dry run with the same progress file between an edit and the real run
-    # (no lock, no fault): its ``dry`` record names the new revision; the
-    # history still names the old one. Kept out of the flag configurations.
+    # The ``dry`` record names the new revision; the history still names the old one.
     "dry": Config("dry", max_revs=3, max_epoch=1, dry_runs=True,
                   witnesses=("dry-record", "carry", "upserted")),
 }
@@ -587,15 +474,14 @@ CONFIGS = {
 
 @dataclass(frozen=True)
 class Broken:
-    """A reproduction of a real past defect: the change it undoes, the
-    configuration that reaches it, the property that must catch it, where it
-    was found and fixed. A consequence is a recoverability goal the defect
-    also breaks only through a later guard, which the source names."""
+    """A real past defect: the configuration that reaches it, the property that must catch it,
+    the defect and its fix, both in words. A consequence is a recoverability goal broken only
+    through a later guard the defect names."""
 
     config: str
     catches: str
-    source: str
-    fixed_in: str
+    defect: str
+    fix: str
     consequences: tuple[str, ...] = ()
     extra: frozenset[str] = field(default_factory=frozenset)
 
@@ -605,25 +491,25 @@ BROKEN = {
         "edit", "SkipHonoursCompleteLedger",
         "escaped to main: should_skip accepted only `upserted`, so a "
         "document whose latest record was `skipped` was parsed again on every run",
-        "e1b3e3a4 should_skip treats `skipped` like `upserted`"),
+        "should_skip treats `skipped` like `upserted`"),
     "lineage_only_under_new_doc_id": Broken(
         "reissue", "NextIngestCutsOver",
         "escaped to main: lineage was looked up only under the new doc_id, so a reissue "
         "kept the old revision and every ordinary publication refused as residue",
-        "1288bee8 plan_refresh_deletes deletes the lineage revision wherever it is stored"),
+        "plan_refresh_deletes deletes the lineage revision wherever it is stored"),
     "invalidation_failure_ignored": Broken(
         "lost-ledger", "MarkerCertifiesStoredPoints",
         "found before merge: _upsert_one swallowed every delete_completion failure, "
         "leaving a stale marker beside the refreshed points. The historical defect left the document's own "
         "marker, which this model cannot reach (u1 never meets one); the flag reaches the same line through "
         "the ancestor marker of a re-parsed cloned document, after a lost ledger",
-        "19741e07 only a 404 is tolerated; real failures fail the document"),
+        "only a 404 is tolerated; real failures fail the document"),
     "upsert_skip_on_any_point": Broken(
         "edit", "CountedCompleteIsStored",
         "escaped to main: a single surviving point marked a partial ingest complete; then the "
         "partial document was served. The NextIngestCutsOver consequence is today's coverage gate "
         "(verify_all_complete) refusing that build, composed with the old skip",
-        "d5c94dc0 every skip needs a valid completion marker and verified points",
+        "every skip needs a valid completion marker and verified points",
         consequences=("NextIngestCutsOver",)),
 }
 

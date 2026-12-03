@@ -577,8 +577,8 @@ def test_word_style_pdf_headings_and_citations(tmp_path):
 
 
 def test_long_member_page_split_keeps_columns(tmp_path, monkeypatch):
-    """Splits before a column-1 line, so no page starts with an indented statement whose
-    blanks ingest would strip."""
+    """Splits before a column-1 line (or after a blank one) found within SPLIT_SEARCH_LINES of the
+    limit, so no continuation page starts with an indented statement whose blanks ingest would strip."""
     monkeypatch.setattr(t2p, "MAX_LINES_PER_PAGE", 50)
     monkeypatch.setattr(t2p, "SPLIT_SEARCH_LINES", 20)
     lines = [f"         LA    1,{i}" if i % 45 else f"* SECTION {i}" for i in range(120)]

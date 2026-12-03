@@ -1,9 +1,12 @@
 """Stored-layout check and legacy-collection retirement: check, copy, retire, rollback.
 
-Runs inside the agent pod (the Qdrant image has no Python; Qdrant is ClusterIP-only), so it is
-stdlib-only and repeats two id derivations that tests pin to the package. stdin's first line is the
-Qdrant key (empty = the pod's read-only key): never in argv or output. `check` prints
-`LAYOUT <code>`; codes and stages: docs/install_and_ops.md "Upgrade from a legacy flat collection".
+Runs inside the agent pod (the Qdrant image has no Python; Qdrant is ClusterIP-only); rollback may
+run on the host through a loopback port-forward. The old d53595e agent cannot import this release's
+package, so it is stdlib-only and repeats two id derivations that tests pin to the package.
+stdin's first line is the Qdrant key, never in argv or output: empty means the pod's read-only key
+for `check`; copy, retire and rollback refuse an empty key. `check` prints `LAYOUT <code>`
+(empty, ok, flat_legacy, rolled_back, unbound_alias; unreadable exits 3); stages:
+docs/install_and_ops.md "Upgrade from a legacy flat collection".
 Output is fixed text, names and counts: never payloads, keys or upstream error text.
 """
 

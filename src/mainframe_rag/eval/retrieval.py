@@ -26,7 +26,7 @@ if TYPE_CHECKING:
 SEARCH_LIMIT = 8  # headroom for recall@5
 MUST_NOT_WINDOW = 5  # must_not violations are gated inside the top-5
 
-L1_LIMIT = 8  # recall@8 headroom; matches the answer path's retrieval depth
+L1_LIMIT = 8  # recall@8 headroom; the answer path's `answer_hit_limit` defaults to 16
 # recall@1 gates only once a recorded baseline carries it (eval.promotion).
 L1_KEYS = ("recall@1", "recall@5", "recall@8", "mrr", "ndcg@8")
 
@@ -485,7 +485,7 @@ EVAL_GATED_METRICS = {
 }
 
 # Identifier and message-ID lookups are safety-critical: 1.0 floors, independent of the
-# baseline, on the synthetic venue only (``_absolute_floors_apply``).
+# baseline, unless the baseline is an RC_ONLY_COLLECTIONS one (``_absolute_floors_apply``).
 EVAL_ABSOLUTE_GATED_METRICS = {
     "identifier.recall@1": 1.0,
     "classes.message_id.recall@1": 1.0,
@@ -608,7 +608,7 @@ def update_baseline(report: dict, baseline_path: Path) -> None:
 
 
 def text_free_report(report: dict) -> dict:
-    """Copy of a report with row ids, scores, counts and classes only: ``query`` becomes the
+    """Copy of a report without question text or upstream messages: ``query`` becomes the
     row id (or ``row-N``), errors the code ``query_error``. The input is not mutated.
     """
     out = dict(report)
@@ -893,7 +893,7 @@ def evaluate(golden: list[GoldenEntry], settings) -> dict:
 def collect_rows(
     entries: list[GoldenEntry], qdrant, embedder, collection: str, settings
 ) -> list[dict]:
-    """Retrieve (limit=8, the answer path's depth) and score every entry."""
+    """Retrieve ``L1_LIMIT`` (8) hits per entry and score every entry."""
     from mainframe_rag.retrieve.query import search as retrieve_search
 
     rows: list[dict] = []

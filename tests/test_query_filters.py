@@ -52,7 +52,7 @@ def test_parse_query_members_fold_to_canonical_case():
 
 def test_parse_query_expands_docno_families():
     # The expansion lets the exact keyword filter hit edition-suffixed doc_ids; it is
-    # query-side, so DOCNO_RE (a rules-version input) is not involved.
+    # query-side and leaves DOCNO_RE (a rules-version input) unchanged.
     family = sorted(["SC23-6858"] + [f"SC23-6858-{n:02d}" for n in range(100)])
     partial = sorted(["SC23-6858"] + [f"SC23-6858-0{n}" for n in range(10)])
 
@@ -430,7 +430,7 @@ def test_dense_search_params_ride_the_filter_fallback_retry(embedder):
 
 
 def test_search_filter_fallback_recovers_unfiltered_hits(embedder):
-    # The exact stem SC23-6862 matches no stored SC23-6862-00 point.
+    # The fake empties every filtered prefetch; only the unfiltered retry returns hits.
     fake = FilterAwareFakeQdrant(dense=[_point("d1")], sparse=[_point("s1")])
     hits, kind, timings = search(fake, embedder, "mainframe_manuals", "Identify SC23-6862", limit=5)
     assert kind == "identifier"
@@ -555,7 +555,7 @@ def test_search_filter_fallback_adversarial_wrappings(embedder, wrapped):
 
 
 def test_search_fails_closed_inside_running_loop():
-    # Nesting asyncio.run deadlocks: a directing error beats a hang.
+    # asyncio.run cannot nest in a running loop: search() raises a directing error instead.
     import pytest
 
     from mainframe_rag.retrieve.query import search
@@ -878,7 +878,7 @@ _REAL_COLLECTION_KW = {
 
 
 def test_scope_retention_against_real_local_qdrant_filter_semantics(embedder):
-    # The hazard fakes hand-roll filter matching; the in-memory client evaluates real filters.
+    # The fakes stand in for the client's query path; the in-memory client runs it for real.
     from qdrant_client import QdrantClient
 
     client = QdrantClient(":memory:")

@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Single-image OCI validation shared by pack, load and the SBOM inventory.
+"""Single-image OCI/Docker v2 validation for the archive and registry checks (pack, load, deploy
+image identity, SBOM inventory, gap release, dev kit).
 
 Exit 3: archive manifest checksum mismatch; 4: invalid single-image structure; 5: image mismatch;
-6: an archive blob differs from its descriptor. Manifest bytes are the registry's (pack copies with
-`--preserve-digests`), so the archive digest is the platform manifest digest."""
+6: an archive blob differs from its descriptor. Archives pack.sh copies with `--preserve-digests`
+keep the registry's manifest bytes, so their digest is the platform manifest digest; a gap
+release's replaced app archive does not (load compares config digests)."""
 from __future__ import annotations
 
 import hashlib

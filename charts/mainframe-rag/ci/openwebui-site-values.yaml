@@ -1,4 +1,4 @@
-# Test-only, obviously fake site inputs for the default-on Open WebUI (ADR-0008); consumers: docs/deploy.md.
+# Test-only, obviously fake site inputs for the default-on Open WebUI (ADR-0008); consumers: the helm lint/template tasks and tests (docs/deploy.md).
 # Never merge into values.yaml: the bare default render must keep failing closed.
 # `airgap:dryrun` pairs route.destinationCA below with openwebui-route-ca.pem (ROUTE_DESTINATION_CA_FILE).
 openwebui:

@@ -51,8 +51,8 @@ resolve_qdrant_release_inputs() {
     QDRANT_EXTRA_VALUES=${QDRANT_EXTRA_VALUES:-}
 }
 
-# Cluster inputs read before the render; saves the namespace service CA (destination
-# CA of the console and Open WebUI reencrypt Routes) as $1/namespace-service-ca.crt.
+# Cluster inputs read before the render; with either reencrypt Route (console, Open WebUI) and
+# outside dry-run, saves the namespace service CA (their destination CA) as $1/namespace-service-ca.crt.
 preflight_cluster_inputs() {
     check_gateway_ca
     # Before the render: a missing key would otherwise fail later as CreateContainerConfigError.
@@ -152,7 +152,7 @@ preflight_cluster_state() {
     [ "$FEEDBACK_ENABLED" != "true" ] || require_secret_keys "$FEEDBACK_SECRET" service-token
     [ "$OPENWEBUI_ENABLED" != "true" ] || require_secret_keys "$OPENWEBUI_SECRET" webui-secret-key oidc-client-secret
     # Adopt only first-party objects this render lists, never another release's or
-    # controller's. The operator serializes all deployments in the namespace.
+    # controller's. Nothing here locks: the operator must serialize deployments in the namespace.
     if [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
         $KC -n "$NAMESPACE" get -f "$_pf_dir/agent-rendered.yaml" --ignore-not-found -o json > "$_pf_dir/app-existing.json"
         python3 scripts/airgap/check_app_ownership.py "$NAMESPACE" < "$_pf_dir/app-existing.json"

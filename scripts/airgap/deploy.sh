@@ -59,7 +59,7 @@ resolve_qdrant_release_inputs
 QDRANT_URL="http://${QDRANT_RELEASE}:6333"
 
 # Registry image identity before any cluster change, on every entry path; every image
-# the chart renders: OpenObserve with tracing on (ADR-0006), otelcol with metrics on.
+# the chart renders: OpenObserve with bundled tracing (ADR-0006), otelcol when also metrics on.
 DEPLOY_IMAGES="qdrant agent"
 [ "$OTEL_BUNDLED" != "1" ] || DEPLOY_IMAGES="$DEPLOY_IMAGES openobserve"
 [ "$OTEL_COLLECTOR" != "1" ] || DEPLOY_IMAGES="$DEPLOY_IMAGES otelcol"
@@ -204,7 +204,7 @@ else
 fi
 [ "$OPENWEBUI_ENABLED" != "true" ] || provision_openwebui_pipe
 [ "$OPENWEBUI_ENABLED" != "true" ] || provision_openwebui_prompts
-# The Splunk gateway is waited for last: it serves only once its start-up backend check
+# The Splunk gateway is waited for after the docs platform: it serves only once its start-up backend check
 # passes (startup probe 300 s) and may restart on a first enable until the site config is right.
 if [ "$SPLUNK_GATEWAY_ENABLED" = "true" ] && [ "${AIRGAP_DRYRUN:-0}" != "1" ]; then
     if ! $KC -n "$NAMESPACE" rollout status deploy/rag-splunk-gateway --timeout=330s; then

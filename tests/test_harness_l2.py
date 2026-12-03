@@ -763,7 +763,8 @@ def test_l2_grounds_a_cited_neighbour_that_expansion_added(monkeypatch):
         id="prefix-names-another-slot"),
 ])
 def test_l2_still_fails_a_citation_expansion_did_not_add(monkeypatch, hits, supplied):
-    """Outside the pool, anything but a recorded same-document neighbour fails without a judge call."""
+    """Outside the pool, anything but a recorded same-document neighbour of a retrieved hit fails
+    without a judge call."""
     pool = [_hit(_PARENT_CITE, "SA23-1380-70", "STEP1.")]
     citations = [f"[1] {_PARENT_CITE}", f"[2] {_NEIGHBOUR_CITE}"]
     row, metrics, prompts, requests = _run_l2_stub(
@@ -994,7 +995,7 @@ def test_l2_pool_depth_follows_answer_hit_limit(monkeypatch, tmp_path, expand_en
     assert metrics["pool_depth"] == hit_limit
     write_summary(tmp_path / "l2.md", rows, metrics)
     assert (f"- citation pool depth: {hit_limit} (sibling /v1/search hits, the answer's "
-            "answer_hit_limit; records before #1377 used 8)") in (tmp_path / "l2.md").read_text().splitlines()
+            "answer_hit_limit; older records used 8)") in (tmp_path / "l2.md").read_text().splitlines()
     if grounded:
         assert row["verdict"] == "pass", row["failures"]
         assert row["unmatched_citations"] == [] and row["cited_doc_ids"] == [cited["doc_id"]]
@@ -1039,7 +1040,7 @@ def test_expansion_citation_excerpts_follow_the_prompt_slot():
 
 def test_a_line_shared_with_an_unpooled_retrieved_hit_grounds_nothing():
     """Grounded only when every hit and excerpt under the line is an added neighbour or pooled;
-    the pool holding that hit restores it."""
+    pooling the retrieved hit restores it."""
     from mainframe_rag.eval.judging import expansion_citation_excerpts
 
     pool = [_response_hit("c1", _PARENT_CITE, "SA23-1380-70", "STEP1.")]

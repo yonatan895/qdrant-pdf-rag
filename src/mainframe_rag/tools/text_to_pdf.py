@@ -734,7 +734,7 @@ def _check_main(paths: Sequence[Path]) -> int:
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m mainframe_rag.tools.text_to_pdf",
-        description="Render plain-text sources as PDFs for the existing ingest (#1277).",
+        description="Render plain-text sources as PDFs for the existing ingest.",
     )
     sub = parser.add_subparsers(dest="kind", required=True)
     common = argparse.ArgumentParser(add_help=False)

@@ -16,5 +16,6 @@ if ! command -v sphinx-build >/dev/null 2>&1; then
     exit 2
 fi
 
+# sphinx.ext.apidoc regenerates api/ from src/ on every build.
 rm -rf "$src/api"
 sphinx-build -W --keep-going -b html "$src" "$out"

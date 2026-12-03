@@ -1,24 +1,10 @@
 #!/usr/bin/env python3
-"""Map resolved operator environment to first-party Helm release values.
+"""Map the resolved operator environment to first-party Helm release values.
 
-Issue #448: generated deployment and explicit ingest values.
-
-Reads the ALREADY-RESOLVED environment (common.sh owns alias, precedence,
-and file loading; this script never parses airgap.env and never reorders
-precedence) and writes dist/mainframe-rag-release-values.yaml. Callers must
-export the input set first: sourced files (collection-policy preset,
-airgap.env) leave plain assignments shell-local, invisible to child
-processes (map_app_values performs this export). The YAML is
-emitted by a small deterministic stdlib-only serializer (no pyyaml
-dependency, bastion-friendly): strings via JSON double-quoting (valid YAML,
-byte-exact round-trip including spaces, pipes, ampersands and newlines),
-integers/booleans native, fixed key order.
-
-Fail-closed: exit 1 with "FAIL: ..." on any missing/invalid selected input,
-mirroring the shell preflight rules. Never prints secret values.
-
-Invoked by deploy.sh/ingest.sh and the identical dry-run/CI rendering paths.
-"""
+Reads the exported, already-resolved environment (common.sh owns aliases,
+precedence and airgap.env loading) and the site files its keys name; it never
+parses airgap.env. Emits stdlib-only deterministic YAML.
+Fail-closed with "FAIL: ..." on invalid selected input; never prints secrets."""
 
 from __future__ import annotations
 
@@ -106,8 +92,7 @@ def strict_bool(name: str, raw: str, default: bool) -> bool:
 
 
 def optional_bool(name: str, raw: str) -> bool | None:
-    """Decoupled backend flags (issue #529 OBS-2): unset (None) follows the
-    parent leg; an explicit value must be a boolean."""
+    """Unset (None) follows the parent leg; an explicit value must be a boolean."""
     if raw == "":
         return None
     low = raw.lower()
@@ -119,18 +104,14 @@ def optional_bool(name: str, raw: str) -> bool | None:
 
 
 def lenient_bool(raw: str) -> bool:
-    """Operator flags without shell validation (rerank/metrics semantics).
-
-    Only truthy spellings enable; everything else keeps current effective
-    behavior (the agent treats any non-"true" rendering as off).
-    """
+    """Operator flags without shell validation: only truthy spellings enable
+    (the agent treats any non-"true" rendering as off)."""
     return raw.lower() in ("true", "1", "yes")
 
 
 def resolve_otel() -> tuple[bool, str]:
-    """Effective tracing leg. Unset means the bundled OpenObserve (ADR-0006,
-    #956), the only trace backend: tracing on with an empty endpoint, which the
-    chart resolves to that service. off/none/false/0 disables tracing."""
+    """Effective tracing leg: unset means the bundled OpenObserve (ADR-0006), i.e.
+    tracing on with an empty endpoint the chart resolves; off/none/false/0 disables."""
     raw = env("OTEL_EXPORTER_OTLP_ENDPOINT")
     if raw == "":
         return True, ""
@@ -142,12 +123,9 @@ def resolve_otel() -> tuple[bool, str]:
 
 
 def observability() -> tuple[bool, str, bool]:
-    """The one owner of the observability decisions (issue #529 OBS-2):
-    (tracing, endpoint, deploy ServiceMonitor). The trace backend is always the
-    bundled OpenObserve while tracing is on. Explicit SERVICEMONITOR_ENABLED
-    overrides; unset follows the parent leg. A backend for a disabled leg fails before any manifest
-    is rendered. The shell stages consume this (--bundle-decisions) and the
-    chart receives the effective booleans, never a default to re-derive."""
+    """The one owner of (tracing, endpoint, deploy ServiceMonitor): the shell stages
+    `eval` it (--bundle-decisions) and the chart gets the effective booleans, never
+    a default to re-derive. A monitor for a disabled leg fails before any render."""
     tracing, endpoint = resolve_otel()
     metrics = env("METRICS_ENABLED") == "true"
     monitor = optional_bool("SERVICEMONITOR_ENABLED", env("SERVICEMONITOR_ENABLED"))
@@ -156,10 +134,8 @@ def observability() -> tuple[bool, str, bool]:
             "SERVICEMONITOR_ENABLED=true requires METRICS_ENABLED=true: refusing to "
             "monitor a disabled endpoint"
         )
-    # ADR-0012 D3(c) amendment (maintainer decision 2026-11-28 on PR #1399):
-    # while z/OS dataset reads are on the chart admits no monitoring namespace
-    # to the agent port, so no ServiceMonitor is deployed (a leftover one is
-    # cleaned up like any disabled monitor). Metrics themselves stay on.
+    # ADR-0012 D3(c) amendment: with z/OS reads on no monitoring namespace reaches
+    # the agent port, so no ServiceMonitor is deployed; metrics stay on.
     zos_reads = strict_bool("ZOS_READ_ENABLED", env("ZOS_READ_ENABLED"), False)
     return (
         tracing,
@@ -179,9 +155,8 @@ def split_retire(raw: str) -> list[str]:
 
 
 def image_digest(role: str) -> dict:
-    """Verified registry manifest digest for an image (issue #272), exported
-    as IMAGE_DIGEST_<ROLE> by the deploy/ingest identity check. Unset keeps the
-    tag-only reference (dry-run, no packed MANIFEST); a malformed value fails
+    """Verified manifest digest exported as IMAGE_DIGEST_<ROLE> by the deploy/ingest
+    identity check. Unset keeps the tag-only reference; a malformed value fails
     closed rather than rendering a reference that pins nothing."""
     raw = env(f"IMAGE_DIGEST_{role}")
     if not raw:
@@ -202,8 +177,8 @@ def emit_yaml(node, indent: int = 0) -> list[str]:
         lines: list[str] = []
         for key, val in node.items():
             if isinstance(val, JsonObject):
-                # Operator JSON (#1193): arbitrary keys and strings, so one
-                # JSON flow mapping, never block keys built from its text.
+                # Operator JSON: arbitrary keys and strings, so one JSON flow
+                # mapping, never block keys built from its text.
                 lines.append(f"{pad}{key}: {val.flow()}")
             elif isinstance(val, (dict, list)):
                 lines.append(f"{pad}{key}:")
@@ -265,29 +240,19 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
 
     rerank_enabled = lenient_bool(env("RERANK_ENABLED"))
     metrics_enabled = env("METRICS_ENABLED") == "true"
-    # Issue #479: operator console selection. Unset keeps the chart default
-    # (true); invalid nonempty values fail before mutation. Independent of
-    # AGENT_ROUTE — disabling the UI never touches Route/OAuth/TLS wiring.
+    # Independent of AGENT_ROUTE: disabling the UI never touches Route/OAuth/TLS wiring.
     ui_enabled = strict_bool("UI_ENABLED", env("UI_ENABLED"), True)
 
-    # Issue #373: agent ingress NetworkPolicy, default on. Strict like the
-    # other operator booleans; the allow-list is validated by its one owner.
     try:
         policy_enabled, policy_namespaces = network_policy(os.environ)
     except ValueError as exc:
         die(str(exc))
 
-    # Issue #804: the answer-feedback service, default off. Validated by its
-    # one owner; the block (and its resources) is emitted only when enabled,
-    # so a deployment that never sets FEEDBACK_ENABLED renders what it did.
     try:
         feedback = feedback_config(os.environ)
     except ValueError as exc:
         die(str(exc))
 
-    # Issue #1074: the Open WebUI docs front end, default on (ADR-0008). Validated by its
-    # one owner; the image is emitted only when enabled; OPENWEBUI_ENABLED=false
-    # renders `openwebui.enabled=false` (K1: nothing from the block renders).
     try:
         openwebui = openwebui_config(os.environ)
     except ValueError as exc:
@@ -310,19 +275,13 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
     if openwebui and idp_ca:
         typing.cast(dict, openwebui["oidc"])["caBundle"] = idp_ca
 
-    # Issue #1077 (ADR-0015): team tools, the Splunk gateway, default off.
-    # Validated by its one owner, which also reads the site's gateway config
-    # and Splunk CA files; nothing is emitted while it is off, so a deployment
-    # that never sets SPLUNK_GATEWAY_ENABLED renders exactly what it did.
+    # ADR-0015 Splunk gateway, default off; the owner also reads the site config and CA files.
     try:
         team_tools = team_tools_config(os.environ)
     except ValueError as exc:
         die(str(exc))
 
-    # Issue #1294 (ADR-0012): read-only z/OS dataset reads, default off.
-    # Validated by its one owner, which also owns the ADR's deploy refusals
-    # (roles, console Route, agent policy, extra namespaces) and reads the site
-    # CA in ftps mode; nothing is emitted while it is off.
+    # ADR-0012 z/OS reads, default off; the owner also holds the ADR's deploy refusals.
     try:
         zos_read = zos_read_config(os.environ)
     except ValueError as exc:
@@ -351,11 +310,8 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
         die("STORAGE_CLASS is required (RWO block; NFS is refused)")
 
     corpus_pvc = env("CORPUS_PVC")
-    # The deploy stage never owns the one-shot Job (D3): callers pass
-    # --without-ingest-job so steady-state values keep ingest.enabled=false
-    # even when CORPUS_PVC is set for a later explicit ingest operation.
-    # Generations mode (issue #1373) renders the generations Job instead,
-    # never the ingest Job, whatever CORPUS_PVC says.
+    # Deploy passes --without-ingest-job so steady-state values keep ingest off even
+    # with CORPUS_PVC set; generations mode never renders the ingest Job either.
     ingest_enabled = bool(corpus_pvc) and not deploy_only and not generations_args
     try:
         sizing = ingest_resources({name: env(name) for name in SIZING_ENV_KEYS})
@@ -395,7 +351,7 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
             "INGEST_AUTHORIZE_FROM_CATALOG", env("INGEST_AUTHORIZE_FROM_CATALOG"), False
         )
         if authorize_from_catalog and not retire_docs:
-            # The catalog authority only extends an explicit removal (#1005).
+            # The catalog authority only extends an explicit removal.
             die("INGEST_AUTHORIZE_FROM_CATALOG requires INGEST_RETIRE_DOCS")
         ingest_block = {
             "enabled": True,
@@ -413,7 +369,7 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
             "collectionPolicy": qdrant_policy,
             "peerUrls": env("QDRANT_PEER_URLS"),
             "resources": sizing,
-            # Dense embed request bounds (#1406); unset keeps the Settings defaults.
+            # Unset embed request bounds keep the Settings defaults.
             **ingest_overrides(model_config),
         }
 
@@ -432,7 +388,7 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
         ingest_block["peerUrls"] = env("QDRANT_PEER_URLS")
         ingest_block["generations"] = {"args": list(generations_args)}
         # The generations module opens its Qdrant client with the ingest
-        # timeout (#1413); it never embeds, so the EMBED_* ingest keys stay out.
+        # timeout; it never embeds, so the EMBED_* ingest keys stay out.
         timeout = ingest_overrides(model_config).get("qdrantIngestTimeoutSeconds")
         if timeout is not None:
             ingest_block["qdrantIngestTimeoutSeconds"] = timeout
@@ -441,24 +397,21 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
     reasoning_base = env("LLM_BASE_URL") if reasoning_model else ""
 
     try:
-        # Site sizing keys AGENT_* (#1348): unset keeps the chart default; the
-        # oauth-proxy sidecar keeps its own fixed template resources.
+        # Unset AGENT_* keys keep the chart default; the oauth-proxy sidecar
+        # keeps its fixed template resources.
         agent_sizing = agent_resources({name: env(name) for name in SIZING_ENV_KEYS})
     except ValueError as exc:
         die(str(exc))
     resources: dict = {"agent": agent_sizing}
     if feedback:
-        # Protected defaults (D8: unmeasured, 10Gi included); not operator keys.
+        # Protected unmeasured defaults, not operator keys.
         resources["feedback"] = {
             "requests": {"cpu": "50m", "memory": "64Mi"},
             "limits": {"cpu": "250m", "memory": "256Mi"},
         }
 
-    # OpenObserve and otelcol (ADR-0006, #956) are the only trace/metrics
-    # backend: present only for the bundled backend (tracing on, empty endpoint); a set
-    # endpoint is the external-collector escape hatch and renders neither. Like every other
-    # chart image they carry repository and tag only; the pinned digests live in
-    # images.txt and are enforced at pack/load and by the pod-image check.
+    # Bundled backend only (ADR-0006); a set endpoint is the external-collector escape
+    # hatch. Tag only: pinned digests live in images.txt, enforced at pack/load and pod-image check.
     optional_images = {}
     if tracing_enabled and not otel_endpoint:
         optional_images["openobserve"] = {
@@ -476,8 +429,7 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
             }
 
     if openwebui:
-        # Same tag-plus-images.txt pin rule as the other third-party images;
-        # the verified registry digest when deploy checked it (#272).
+        # Tag plus images.txt pin, and the verified registry digest when deploy checked it.
         optional_images["openwebui"] = {
             "repository": f"{internal_registry}/qdrant-pdf-rag-openwebui",
             "tag": "v0.13.4-slim",
@@ -492,9 +444,8 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
             **image_digest("OPENWEBUI_PROXY"),
         }
 
-    # Plain Kubernetes (Kind) has no SCC to assign a UID, and the OpenObserve
-    # image runs as root: an operator may pin one non-root id for the bundled
-    # backend. Unset keeps the restricted-v2 platform-assigned identity.
+    # Kind has no SCC to assign a UID and the OpenObserve image runs as root, so an
+    # operator may pin one non-root id; unset keeps the restricted-v2 assigned identity.
     oo_values = {}
     run_as_id = env("OPENOBSERVE_RUN_AS_ID")
     if run_as_id:
@@ -507,7 +458,7 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
 
     return {
         **oo_values,
-        "replicaCount": 3,  # rag-agent replicas (#1348, 2026-11-22); no operator key
+        "replicaCount": 3,  # rag-agent replicas; no operator key
         "images": {
             **optional_images,
             "agent": {
@@ -537,7 +488,7 @@ def build_values(deploy_only: bool = False, generations_args: list[str] | None =
                 "model": env("EMBED_MODEL"),
                 "revision": env("EMBED_MODEL_REVISION"),
                 "dimension": dimension,
-                # One input bound for the agent and the ingest Job (#1413).
+                # One input bound for the agent and the ingest Job.
                 **embedding_overrides(model_config),
             },
             "reasoning": {"baseUrl": reasoning_base, "model": reasoning_model,
@@ -633,14 +584,13 @@ def main(argv: list[str]) -> int:
         print("FAIL: --generations-arg and --without-ingest-job are exclusive", file=sys.stderr)
         return 1
     if generations_args and generations_args[0] not in ("list", "dispose-snapshots", "dispose"):
-        # The module's three subcommands (issue #1373); data disposal reaches
-        # the Job only through generations.sh, which stops the agent first.
+        # Data disposal reaches the Job only through generations.sh, which stops the agent first.
         print("FAIL: the generations Job runs only list, dispose-snapshots or dispose", file=sys.stderr)
         return 1
     values = build_values(deploy_only=deploy_only, generations_args=generations_args or None)
     namespace = values.pop("_meta")["namespace"]
     header = (
-        "# Generated release values (issue #448). Deployment input/evidence, "
+        "# Generated release values. Deployment input/evidence, "
         "not a source of truth.\n"
         "# Produced from validated operator input; airgap.env remains the owner.\n"
         f"# Namespace: {namespace}\n"

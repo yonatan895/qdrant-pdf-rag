@@ -3,7 +3,7 @@
 
 Reads evals/expert_golden_seed.jsonl and the live collection at QDRANT_URL; writes evals/golden.jsonl and the
 frozen evals/holdout.jsonl with its sha256 pin. Fails on broken bindings, missing docs or duplicate queries.
-Re-bind: vendor ids outside MSG_RE (DFH*, CSQ*, HASP*, IAT*, DSNT*) need SEED_OVERRIDES; after
+Re-bind: ids MSG_RE cannot parse (suffix-less HASP*/IAT*) or auto-bound to the wrong book need SEED_OVERRIDES; after
 eval:verify-golden is 0 FAIL re-freeze the holdout pin and evals/holdout-baseline.json in one commit.
 Never tune against the holdout.
 """
@@ -228,7 +228,7 @@ e("NEG-09", "Look up document SA23-9999-99 and summarize the manual.", "negative
      trap_type="invented_identifier")
 
 # --- re-bind 2026-09: operator books loaded --------------------------------------
-# DFH*/CSQ*/HASP*/IAT* shapes are outside MSG_RE, so these entries carry authored bindings.
+# Authored bindings: auto-binding takes the first doc per id, and suffix-less HASP*/IAT* ids are outside MSG_RE.
 
 e("MSG-40", "DSN9022I came back for a DISPLAY DATABASE command. What does the message report?", "message_id",
      ["SC19-2972-13", "SC19-2968-15"])
@@ -440,7 +440,7 @@ SEED_OVERRIDES = {
     "SYN-03": ["SA23-1385-03"],                   # JCL
     "SYN-05": [INIT_REF],                         # PROGxx APF
     "SYN-08": ["SA23-2292-03"],                   # RACF PERMIT
-    # --- operator books (2026-09 re-bind): shapes outside MSG_RE need manual bindings.
+    # --- operator books (2026-09 re-bind): manual bindings where no MSG_RE id binds the right book.
     "MSG-06": ["GC34-6442-07"],                    # DFHAP0001 -> CICS Messages&Codes V3R1
     "MSG-08": ["GC19-4233-01", "GC19-4234-01"],    # DFS554A -> IMS Messages&Codes vols
     "DIA-02": ["SA32-0989-03"],                    # HASP050 -> z/OS 2.2 JES2 Messages

@@ -817,7 +817,8 @@ def _record_feedback(
 
 
 def _alert_finish_reason_non_stop(request_id: str, finish_reason: str) -> None:
-    """Warn per request when the reasoning model stops abnormally; shared by JSON and SSE finals."""
+    """Warn per request when the reasoning model stops abnormally; used by the answer finals and
+    the chat JSON final (the chat SSE final does not call it)."""
     if finish_reason != "stop":
         log.warning(
             json_log(
@@ -862,7 +863,8 @@ def _record_stream_abort(
 
 
 async def _close_client(client: object) -> None:
-    """Close one lifespan-created client: `aclose`, else `close`, awaited when awaitable."""
+    """Close one lifespan-created client: `aclose`, else `close`, awaited when awaitable.
+    `close()` never nulls a pool, so a post-shutdown call raises instead of rebuilding."""
     closer = getattr(client, "aclose", None) or getattr(client, "close", None)
     if closer is None:
         return
@@ -1030,7 +1032,7 @@ class SearchRequest(BoundedRequestText):
 
 
 class EvidenceSearchHit(SearchHit):
-    """A search hit plus the opaque exact-evidence reference (issue #405).
+    """A search hit plus the opaque exact-evidence reference.
     `reference` is null when no exact read can be promised for that hit (the
     serving generation has no build binding, or the stored payload cannot form
     a complete envelope); it is never a placeholder."""
@@ -1117,7 +1119,7 @@ class SourceItem(BaseModel):
 
 
 class SourcesResponse(BaseModel):
-    """One page of the served build's sources (#828). `next_cursor: null` is
+    """One page of the served build's sources. `next_cursor: null` is
     the only end signal; there is no total and no count of omitted sources."""
 
     request_id: str
@@ -1238,8 +1240,8 @@ class HealthzResponse(BaseModel):
     status: str = "ok"
     qdrant: bool
     embed: bool | None = None
-    # compatible | record_only_drift | empty are servable; reembed_required | legacy | unknown
-    # are degraded (smoke.sh fails closed). Live per-scrape signal.
+    # compatible | record_only_drift | empty read ok (empty is bootstrap: ready, not servable);
+    # any other state is degraded (smoke.sh fails closed). Live per-scrape signal.
     representation: str | None = None
     # None when rerank is disabled, else whether the 1x1 score probe answered; false degrades.
     rerank: bool | None = None
@@ -1597,7 +1599,7 @@ async def method_not_allowed_handler(request: Request, _exc: Exception) -> JSONR
 
 @app.get("/metrics")
 async def metrics() -> Response:
-    """Prometheus text exposition for UWM scrapes (issue #187). Opt-in via
+    """Prometheus text exposition for UWM scrapes. Opt-in via
     Settings.metrics_enabled — disabled serves the stable 404 envelope, so
     scanners learn nothing about the process. Scrape failures are a fixed
     503; upstream text never reaches the client body. No trace span: scrapes
@@ -1717,7 +1719,7 @@ async def healthz(response: Response) -> HealthzResponse:
 
 @app.get("/livez")
 async def livez() -> dict[str, str]:
-    """Process liveness (issue #391 F3): always 200 while the event loop is
+    """Process liveness: always 200 while the event loop is
     serving. Data-serving readiness lives in /healthz — a non-servable
     generation must never restart an otherwise healthy process, so the
     livenessProbe points here and the readinessProbe at /healthz."""
@@ -1933,8 +1935,8 @@ async def _sources_response(owner, limit, cursor, product, version):
         next_cursor=page.next_cursor,
     )
 
-# Orchestration shared by /v1/answer and /v1/chat: only the endpoint label and log action
-# names differ, so a gate or terminal frame cannot be fixed on one route only.
+# Orchestration shared by /v1/answer and /v1/chat, so a gate cannot be fixed on one route
+# only; each route supplies its endpoint label, log action names and wire frames.
 
 
 def _require_reasoning_model(request_id: str, action: str) -> None:
@@ -2010,8 +2012,9 @@ async def _execute_core_or_raise(
     kind: str,
     hit_count: int,
 ):
-    """Run the shared core for a JSON response: a model failure is "answer failed", a prompt-budget
-    overflow the 422 budget contract, a prompt-build failure an internal 500."""
+    """Run the shared core for a JSON response: a model failure is "answer failed" (a model
+    timeout the 504 model_timeout), a prompt-budget overflow the 422 budget contract, a
+    prompt-build failure an internal 500."""
     root_span = owner.span
     request_id = owner.request.state.request_id
     try:
@@ -2104,8 +2107,8 @@ def _record_answered(
 def _record_stream_failure(
     owner: _RequestSpan, endpoint: str, action: str, kind: str, hit_count: int, exc: Exception
 ) -> None:
-    """Terminal observation of a stream that failed after headers (budget for a pre-token budget
-    overflow, else upstream); the alert carries a fixed reason label, never response text."""
+    """Terminal observation of a stream that failed after headers (budget, deadline or model
+    timeout, else upstream); the alert carries a fixed reason label, never response text."""
     request_id = owner.request.state.request_id
     _span_error(owner.span, exc)
     budget = isinstance(exc, PromptBudgetExceeded)
@@ -2384,7 +2387,7 @@ async def _answer_response(req, response, is_stream, owner):
 
 @app.post("/v1/feedback", response_model=None)
 async def rate_answer(req: UiFeedbackRequest) -> JSONResponse:
-    """UI-agnostic rating of one recorded answer (#1255, ADR-0005 amendment of
+    """UI-agnostic rating of one recorded answer (ADR-0005 amendment of
     ADR-0003): Open WebUI's repository rating Action posts here, with no
     credential, like the docs Pipe's /v1/chat. Same body, validation, fixed
     codes and store call as the console's /ui/feedback, but it does not need
@@ -2568,7 +2571,7 @@ async def prepare_chat_core(
 ) -> tuple[AnswerCoreInput, AnswerCoreDeps, str]:
     """One chat turn up to the answer core, shared by /v1/chat* and the console so faults map alike.
 
-    `images` (/v1/chat only) are each read once after the serving gate and join what retrieval
+    `images` (/v1/chat*) are each read once after the serving gate and join what retrieval
     searches. A retrieval-leg failure is recorded here (`owner.endpoint`) and raised as AppError."""
     request_id = owner.request.state.request_id
     turn = prepare_chat_request(request_id, messages, splunk_context)

@@ -4,7 +4,7 @@
 Exercises each configured model leg (embed, reasoning, rerank, tokenizer) with the agent's
 settings; exit 0 when every required leg answers, else 1. --probe-args/--probe-count/
 --probe-image are discovery modes (docs/agent.md#http-model-contract). Rows carry counts,
-timings and fixed labels only: never prompt, reply, image, key or upstream error text.
+timings, flags and fixed labels only: never prompt, reply, image, key or upstream error text.
 """
 
 from __future__ import annotations
@@ -67,7 +67,7 @@ def _auth_hint(status: int, knob: str) -> str:
 
 
 def check_models(label: str, base_url: str, api_key: str | None, timeout: float) -> tuple[str, str]:
-    """GET {base}/models. Never fails the run alone: each leg judges itself."""
+    """GET {base}/models and list the served ids; an unreachable or non-200 answer counts as a failure."""
     try:
         resp = httpx2.get(
             f"{base_url.rstrip('/')}/models",
@@ -624,8 +624,8 @@ def image_probe_nonce() -> str:
 
 
 def digits_match(reply: str, nonce: str) -> bool:
-    """True when `nonce` is one whole digit run in `reply` after removing whitespace between
-    digits; a longer run that contains it, or part of it, never matches."""
+    """True when `nonce` is one whole digit run in `reply` after removing all whitespace, or only
+    spaces and tabs, between digits; a longer run that contains it, or part of it, never matches."""
     return any(nonce in _DIGIT_RUN.findall(gap.sub("", reply)) for gap in _DIGIT_GAPS)
 
 
@@ -785,9 +785,9 @@ def main(argv: list[str] | None = None) -> int:
                         help="run only these candidates, in this order")
     parser.add_argument("--no-builtin", action="store_true", help="skip the built-in candidates")
     parser.add_argument("--probe-count", action="store_true",
-                        help="count probe: usage.prompt_tokens of a 1-token completion, stable and growing (#1266)")
+                        help="count probe: usage.prompt_tokens of a 1-token completion, stable and growing")
     parser.add_argument("--probe-image", action="store_true",
-                        help="image probe: the model reads a synthetic digit image back; image token cost (#1287)")
+                        help="image probe: the model reads a synthetic digit image back; image token cost")
     parser.add_argument("--stream", action="store_true", help="require a successful chat stream ending in [DONE]")
     parser.add_argument("--require-reasoning", action="store_true", help="fail when reasoning is not configured")
     parser.add_argument("--require-tokenizer", action="store_true", help="require chat-template-aware model token counts")
@@ -817,7 +817,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.probe_args:
         return run_arg_probe(settings, args, parser)
     if args.probe_count:
-        # The application's own count timeout: a count the agent would time out on must not pass.
+        # The application's own count timeout unless --timeout overrides it: a count the agent would
+        # time out on must not pass.
         return run_count_probe(
             settings, args.timeout if args.timeout is not None else settings.llm_tokenize_timeout_s)
     if args.probe_image:

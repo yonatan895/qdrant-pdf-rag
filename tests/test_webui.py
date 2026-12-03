@@ -882,7 +882,8 @@ def test_ui_follow_up_anchoring_matches_the_chat_route(ui_client, monkeypatch, p
     pytest.param([{"role": "user", "content": "a\x1bb"}], id="escape"),
 ])
 def test_ui_stream_unsearchable_question_refuses_before_work(ui_client, messages):
-    """Length is not a refusal below the request-size guard."""
+    """No user turn, blank or control-character text is a fixed 422 before retrieval or a model
+    call. Length is not a refusal below the request-size guard."""
     result = ui_client.post("/ui/chat/stream", json={"messages": messages})
     assert result.status_code == 422
     assert result.json() == {"code": "invalid_request", "message": "request body failed validation"}

@@ -1,6 +1,6 @@
 #!/bin/sh
-# Read-only pre-flight of environment, tools, storage classes, registry and
-# cluster access, and security context; changes no cluster state.
+# Read-only pre-flight of environment, tools, storage classes, cluster access
+# and security context; probes no registry and changes no cluster state.
 #
 #   sh scripts/tools/run-task.sh airgap:validate
 
@@ -174,7 +174,7 @@ if [ "${AIRGAP_DRYRUN:-0}" = "1" ]; then
 fi
 
 # Sets PROBE to ok|notfound|forbidden|error from the client's "(Forbidden)"/"(NotFound)"
-# reason token, not exit status; the client's text is never echoed (it can carry identities).
+# reason token, not exit status alone; the client's text is never echoed (it can carry identities).
 probe() {
     if _probe_err=$("$@" 2>&1 >/dev/null); then
         PROBE=ok

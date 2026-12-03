@@ -1,4 +1,5 @@
-"""SSE event builders for /v1/answer streaming: pure constructors, no spans, logs or state.
+"""SSE event builders for answer, chat and console streams: pure constructors, no spans,
+logs or state.
 
 Both `final` call sites build here, so the schema matches on normal and empty-hits paths.
 """

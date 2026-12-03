@@ -335,7 +335,7 @@ def test_answer_not_configured_records_once(client, monkeypatch):
 
 
 def test_record_request_failure_log_leaks_no_exception_text(monkeypatch, caplog):
-    # A metrics fault is swallowed (fail-open).
+    # A metrics fault is swallowed (fail-open); its debug log names the error type, never the message.
     import logging
     import types
 

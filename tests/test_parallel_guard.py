@@ -1,4 +1,4 @@
-"""Unit tests for scripts/parallel_guard.py: `/proc/meminfo` and a fake `systemd-run` that
+"""Unit tests for scripts/parallel_guard.py: a fake `/proc/meminfo` and a fake `systemd-run` that
 records its argv are on disk, so forwarding, the memory cap and exit propagation are asserted
 without a user systemd manager or a heavy child process."""
 

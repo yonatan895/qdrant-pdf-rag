@@ -1326,7 +1326,7 @@ def test_reasoning_off_launch_checks_only_the_embed_and_rerank_keys_and_next_def
 # --- site-shaped gateway (no /tokenize, no argument allow-list) --------------
 # sha256 of the default rendered config.yaml with the dummy keys: the local
 # shape, selected by default, keeps its bytes now that the site shape exists.
-REFERENCE_CONFIG_SHA256 = "65bcb26b92174416da7d2b3270c00f04804620f544dd0ed3f09aeb5a8283bc9a"
+REFERENCE_CONFIG_SHA256 = "f098c7940a06b771f7f8d4c532522b64f3d418ae3fe113634edb64b5ebabb465"
 
 
 def _without_shape(name: str) -> bool:

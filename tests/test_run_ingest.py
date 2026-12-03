@@ -344,8 +344,9 @@ def test_sigterm_inside_a_spawn_stops_workers_only_after_it_returns(monkeypatch)
 
 
 class _CrashSemanticsPool:
-    """A listed stem fails every pending future with BrokenProcessPool and refuses submits; a
-    resubmitted suspect waits. `submissions`: (stem, is_resubmission, in-flight) per submit."""
+    """A listed stem simulates a worker crash: every pending future fails with BrokenProcessPool
+    and the pool refuses later submits; a resubmitted suspect waits. `submissions`: (stem,
+    is_resubmission, in-flight) per submit."""
 
     crash_stems: ClassVar[frozenset[str]] = frozenset()
     submissions: ClassVar[list[tuple[str, bool, list[tuple[str, bool]]]]] = []
@@ -572,7 +573,7 @@ def test_embed_failfast_upserts_nothing(tmp_path, synthetic_pdf, monkeypatch):
     progress = tmp_path / "inventory.jsonl"
     rc = main(["--src", str(synthetic_pdf.parent), "--progress", str(progress), "--workers", "1"])
     assert rc == 1
-    # The run-level representation manifest still commits; a doc-point upsert never happens.
+    # The run-level representation manifest is still written (pending); no doc point is upserted.
     from mainframe_rag.config import Settings as _Settings
 
     main_collection = _Settings(_env_file=None).qdrant_collection
@@ -1390,7 +1391,7 @@ def test_synthetic_corp_manuals_ingest_dry_run(tmp_path, capsys):
 
 
 def test_parse_one_opens_pdf_once_and_matches_parse_pdf(synthetic_pdf, plain_pdf, tmp_path, monkeypatch):
-    """One open document serves metadata and pages; no hashed rule module is touched."""
+    """One open document serves metadata and pages, and the parsed fields match parse_pdf."""
     import shutil
 
     import pymupdf

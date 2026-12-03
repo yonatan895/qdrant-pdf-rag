@@ -1,4 +1,4 @@
-"""CI-only runner-side judgements for the rerank rehearsal (issue #815).
+"""CI-only runner-side judgements for the rerank rehearsal.
 
 Inputs are small JSON observations written by rerank_contracts.py and the
 stand-in's request counters: chunk ids, scores and counts, never passage text

@@ -42,9 +42,9 @@ OBS_END_MARKER = "--- END UNTRUSTED Z/OS OBSERVATION ---"
 # blanks, pin CRLF record ends (the spool window cuts on them). Unverified on site: D8.
 TEXT_FORMAT_SITES: tuple[str, ...] = ("NOTRAILINGBLANKS", "SBSENDEOL=CRLF")
 
-# Spool window: the framed result fits max_bytes, so the agent's head-only cap never drops
-# the tail or END delimiter. After FRAME_RESERVE_BYTES, 1/SPOOL_HEAD_DIVISOR goes to the
-# head (job identity) and the rest to the tail (completion codes, abends).
+# Spool window: the framed result fits max_bytes, so the agent's head-only cap of the same
+# size never drops the tail or END delimiter. After FRAME_RESERVE_BYTES, 1/SPOOL_HEAD_DIVISOR
+# goes to the head (job identity) and the rest to the tail (completion codes, abends).
 FRAME_RESERVE_BYTES = 1024
 SPOOL_HEAD_DIVISOR = 4
 # Extra tail bytes so `_tail_start` usually lies before the last T bytes; safety does not
@@ -84,8 +84,8 @@ _FORBIDDEN_NAME_CHARS = frozenset("'\"*?%/\\")
 _PEM_PRIVATE_KEY_RE = re.compile(
     r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"
 )
-# Open-ended keys (after complete blocks): a BEGIN cut off by the byte cap redacts to
-# the text end; an END without its BEGIN redacts from the text start.
+# Open-ended keys (after complete blocks): a BEGIN whose END the byte cap cut off redacts
+# to the text end; an END without its BEGIN redacts from the text start.
 _PEM_OPEN_BEGIN_RE = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*\Z")
 _PEM_OPEN_END_RE = re.compile(r"\A[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----")
 # One BEGIN or END line of those patterns, for tracking a key across a read.
@@ -173,7 +173,8 @@ def _has_disallowed_chars(value: str) -> bool:
 def parse_dataset_target(dataset: str, member: str | None = None) -> tuple[str, str | None]:
     """Validate and canonicalize an exact MVS dataset or PDS(MEMBER) target.
 
-    Refuses quotes, wildcards, relative GDGs, control/non-ASCII, whitespace, double members."""
+    Refuses quotes, wildcards, relative GDGs, control/non-ASCII, internal whitespace and
+    double members."""
     if not isinstance(dataset, str) or _has_disallowed_chars(dataset):
         raise _InvalidParamsError("dataset contains invalid characters")
     raw_dsn = dataset.strip(" ")
@@ -494,8 +495,8 @@ def connect(
     breaker: LogonBreaker | None = None,
     progress: list[str] | None = None,
 ) -> Any:
-    """Open one FTP/FTPS session for a tool call, inside the breaker's logon slot; always
-    passive (mandatory behind OpenShift EgressIP SNAT). `ftps` completes verified `AUTH TLS`
+    """Open one FTP/FTPS session for a tool call, inside `breaker`'s logon slot when given;
+    always passive (mandatory behind OpenShift EgressIP SNAT). `ftps` completes verified `AUTH TLS`
     before login, never falls back, and sends `PROT P`."""
     stages: list[str] = [] if progress is None else progress
     if breaker is None:
@@ -698,7 +699,7 @@ def _capped_retr(ftp: ftplib.FTP, command: str, max_bytes: int) -> tuple[bytes, 
 
 def _spool_budget(max_bytes: int) -> tuple[int, int, int]:
     """(body B, head H, tail T) UTF-8 byte budgets; B leaves FRAME_RESERVE_BYTES of max_bytes
-    for the frame (half the cap when the cap is smaller)."""
+    for the frame (half the cap when the cap is under twice the reserve)."""
     body = max_bytes - min(FRAME_RESERVE_BYTES, max_bytes // 2)
     head = body // SPOOL_HEAD_DIVISOR
     return body, head, body - head

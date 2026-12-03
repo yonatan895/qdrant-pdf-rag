@@ -8,8 +8,8 @@ description: The documentation corpus through the agent's /v1/chat, with its val
 """
 
 # Open WebUI Pipe: a stateless translator to the agent's streaming POST /v1/chat; no
-# tools, model calls, logging or other network. Only a keyed hash of the user id and the
-# read secret leave it, with z/OS reads on. The frontmatter has no `requirements:` line:
+# tools, model calls, logging or other network. No identity leaves it: with z/OS reads on,
+# only a keyed hash of the user id does (ZOS_AUDIT_ENV), plus the read secret. The frontmatter has no `requirements:` line:
 # Open WebUI would pip-install at load time. Contract: docs/agent.md#openwebui-docs-pipe.
 
 from __future__ import annotations
@@ -523,8 +523,9 @@ def _validated_list(final: dict[str, Any]) -> str | None:
 async def _deltas(lines: AsyncIterator[str], final: dict[str, Any],
                   agent_list: list[str]) -> AsyncIterator[str]:
     """Content deltas of a chat stream; `final` gets the terminal choice. Error, malformed,
-    unfinished or [DONE]-less streams raise _Failure. A held delta that equals the agent's
-    validated list goes to `agent_list`, not model text."""
+    unfinished or [DONE]-less streams raise _Failure. At the terminal frame a held delta equal
+    to the agent's validated list goes to `agent_list`, not model text; otherwise the list's
+    rendering, if any, is added there."""
     finished = False
     held: str | None = None
     async for line in lines:

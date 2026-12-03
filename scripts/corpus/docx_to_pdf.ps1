@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Convert Word documents (.docx, .doc) to PDFs with heading bookmarks for the corpus (#1277).
+    Convert Word documents (.docx, .doc) to PDFs with heading bookmarks for the corpus.
 
 .DESCRIPTION
     Runs on a Windows machine inside the gap that has Microsoft Word. For each
