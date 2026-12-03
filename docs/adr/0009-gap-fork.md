@@ -790,22 +790,26 @@ refreshed with each kit (Q9).
   `.github/workflows/devkit-rpm-image.yml`.
   - Its RPM key (`scripts/devkit_key.py --rpms`) covers that recipe and
     `images/devkit-packages.txt` under its own domain prefix. Main pushes
-    the image by digest and sets `:<RPM key>` once; while that tag exists,
-    main builds and fetches nothing.
-  - The kit recipe starts `FROM` that image by digest. One pin PR, after
-    the factory publishes, records the reference and its RPM key in
-    `images/devkit-rpms-pin.txt` and in that `FROM`; the recipe
-    then checks offline that the image's package list equals the
-    repository's. Until that pin exists, the kit recipe resolves the RPMs
-    itself in a stage identical to the RPM recipe.
-  - `devkit_key.py --check` refuses a stale RPM pin (D-8, as for the kit
-    pin) and a kit recipe that starts from another image. The base-pin check
-    admits exactly the pinned reference, for the kit recipe only. The licence
-    binding and the kit SBOM follow the base through the RPM image to its
-    UBI digest.
-  - A kit is then reproducible from the pinned RPM image rather than from
-    the live repositories, and an RPM security update is a deliberate
-    re-resolve of the list.
+    the image by digest. It reads `:<RPM key>` first, and while that tag
+    can be read, builds and fetches nothing. It creates the tag only on
+    the registry's exact "not found" answer, so an existing tag never
+    moves. A PR whose RPM key equals the pin smoke-tests the pinned image
+    instead of building.
+  - Until `images/devkit-rpms-pin.txt` exists, the kit recipe resolves the
+    RPMs itself in a stage identical to the RPM recipe. One pin PR, after
+    the factory publishes, records the reference and its RPM key there and
+    starts the kit recipe `FROM` that reference, with an offline check
+    that the image's package list equals the repository's.
+  - With that pin, `devkit_key.py --check` refuses a stale RPM pin (D-8,
+    as for the kit pin) and a kit recipe that starts from another image.
+    The base-pin check admits exactly the pinned reference, for the kit
+    recipe only. The licence binding and the kit SBOM read the base from
+    the RPM image's recipe. That the pinned digest was built from that
+    recipe rests on the factory's set-once key tag; no kit check reads the
+    tag yet.
+  - Once switched, a kit is reproducible from the pinned RPM image rather
+    than from the live repositories, and an RPM security update is a
+    deliberate re-resolve of the list.
 - **Built connected-side only.** The connected factory builds the image, as
   it builds product images. The gap only verifies the kit and copies the
   image into the site registry. Gap releases (§5) are the only builds

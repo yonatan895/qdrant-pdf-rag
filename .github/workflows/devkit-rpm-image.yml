@@ -2,10 +2,13 @@
 # (the pinned UBI base plus the exact RPM set in images/devkit-packages.txt) with
 # BuildKit pinned by digest.
 #
-#   pull_request (RPM inputs changed)   build and smoke-test; nothing is pushed
+#   pull_request (RPM inputs changed)   build and smoke-test; nothing is pushed. When the
+#                                       RPM key equals images/devkit-rpms-pin.txt, pull
+#                                       the pinned image and smoke-test it instead
 #   push to main (same paths), dispatch push ghcr.io/<owner>/qdrant-pdf-rag-devkit-rpms
 #                                       by digest and set the :<RPM key> tag once, unless
-#                                       that tag can already be read
+#                                       that tag can already be read; the tag is created
+#                                       only on the registry's exact "not found" answer
 #
 # An existing tag means the RPMs for this key are already frozen, so main builds nothing
 # and fetches nothing from the UBI repositories (they serve only the latest builds). The
@@ -62,13 +65,53 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Compare the RPM key with the RPM image pin
+        id: pin
+        # Only an exact match reuses the pinned image; no pin, a stale or a malformed pin builds.
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          from scripts.devkit_key import DevkitKeyError, read_rpm_pin, rpm_key
+          current = rpm_key(Path.cwd())
+          try:
+              pin = read_rpm_pin(Path.cwd())
+          except DevkitKeyError:
+              pin = None
+          reuse = pin is not None and pin[0] == current
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out:
+              out.write(f'key={current}\nreuse={str(reuse).lower()}\n' + (f'image={pin[1]}\n' if reuse else ''))
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as summary:
+              summary.write(f'- RPM key `{current}` equals the pin: nothing built; the smoke test runs on `{pin[1]}`\n'
+                            if reuse else f'- RPM key `{current}` has no current pin: built from the recipe\n')
+          PY
       - name: Build the RPM image without pushing it
+        if: steps.pin.outputs.reuse != 'true'
         run: |
           SOURCE_DATE_EPOCH="$(git log -1 --format=%ct -- images/Containerfile.devkit-rpms images/devkit-packages.txt)"
           export SOURCE_DATE_EPOCH
           docker buildx create --name devkit-rpms --driver docker-container --use --driver-opt image="$BUILDKIT_IMAGE" >/dev/null
           docker buildx build --builder devkit-rpms -f images/Containerfile.devkit-rpms --provenance=false --sbom=false \
             --build-arg SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" --output "type=docker,name=devkit-rpms:ci,rewrite-timestamp=true" .
+      - name: Pull the pinned RPM image instead (the RPM key equals the pin)
+        if: steps.pin.outputs.reuse == 'true'
+        env:
+          KEY: ${{ steps.pin.outputs.key }}
+          PINNED_IMAGE: ${{ steps.pin.outputs.image }}
+        run: |
+          OWNER_LC="$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr 'A-Z' 'a-z')"
+          IMAGE="ghcr.io/${OWNER_LC}/qdrant-pdf-rag-devkit-rpms"
+          printf '%s\n' "$KEY" | grep -Eqx '[0-9a-f]{64}' || { echo "no RPM key" >&2; exit 1; }
+          [ "${PINNED_IMAGE%@*}" = "$IMAGE" ] || { echo "devkit-rpms: the pin names another repository" >&2; exit 1; }
+          DIGEST="${PINNED_IMAGE#*@}"
+          printf '%s\n' "$DIGEST" | grep -Eqx 'sha256:[0-9a-f]{64}' || { echo "no pinned digest" >&2; exit 1; }
+          # main sets :<RPM key> once, after building that key's inputs: the pin must name that image.
+          INSPECT="$(docker buildx imagetools inspect "$IMAGE:$KEY" --format '{{json .Manifest.Digest}}')" ||
+            { echo "devkit-rpms: cannot read :$KEY from the registry" >&2; exit 1; }
+          [ "$(printf '%s' "$INSPECT" | tr -d '"')" = "$DIGEST" ] ||
+            { echo "devkit-rpms: the pinned digest is not the image published for the RPM key" >&2; exit 1; }
+          docker pull -q "$IMAGE@$DIGEST" >/dev/null
+          docker tag "$IMAGE@$DIGEST" devkit-rpms:ci
       - name: Smoke-test the RPM image as an arbitrary UID
         run: docker run --rm --user "$SMOKE_USER" --network none devkit-rpms:ci sh -euc "$SMOKE"
 
@@ -122,11 +165,13 @@ jobs:
           [ "$READBACK" = "$DIGEST" ] || { echo "registry readback differs from the pushed digest" >&2; exit 1; }
           docker pull -q "$IMAGE@$DIGEST" >/dev/null
           docker run --rm --user "$SMOKE_USER" --network none "$IMAGE@$DIGEST" sh -euc "$SMOKE"
-          # Checked again just before tagging: a tag that appeared meanwhile is left alone.
+          # Checked again just before tagging: a tag that appeared meanwhile is left alone, and
+          # only the registry's exact answer for a missing tag (GHCR's wording, as buildx prints
+          # it) creates one, so no other error can move an existing tag.
           if INSPECT="$(docker buildx imagetools inspect "$IMAGE:$KEY" --format '{{json .Manifest.Digest}}' 2>&1)"; then
             PINNED="$(printf '%s' "$INSPECT" | tr -d '"')"
             TAGSTATE="left alone: :$KEY appeared at $PINNED"
-          elif printf '%s' "$INSPECT" | grep -qi 'not found'; then
+          elif [ "$INSPECT" = "ERROR: $IMAGE:$KEY: not found" ]; then
             # --prefer-index=false: tag the pushed manifest itself, not a new index wrapping it.
             docker buildx imagetools create --prefer-index=false -t "$IMAGE:$KEY" "$IMAGE@$DIGEST"
             PINNED="$(docker buildx imagetools inspect "$IMAGE:$KEY" --format '{{json .Manifest.Digest}}' | tr -d '"')"

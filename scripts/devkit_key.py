@@ -163,8 +163,9 @@ def kit_base(root: Path = ROOT) -> str:
     """The base image the kit's RPMs and Python sit on.
 
     The recipe's own first FROM, or, when that is the pinned RPM image, the first FROM
-    of the RPM image's recipe. Any other reference is returned as it is, for the base-pin
-    and licence checks to refuse."""
+    of the RPM image's recipe. That the pinned digest was built from that recipe rests on
+    the factory's set-once :<RPM key> tag, which this function does not read. Any other
+    reference is returned as it is, for the base-pin and licence checks to refuse."""
     reference = first_from(root, RECIPE)
     pin = read_rpm_pin(root)
     if pin is not None and reference == pin[1]:

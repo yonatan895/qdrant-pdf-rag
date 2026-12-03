@@ -537,8 +537,12 @@ elif args[:3] == ["buildx", "imagetools", "inspect"]:
         print(json.dumps("sha256:" + "a" * 64))
     elif os.environ["STUB_MODE"] == "error":
         sys.exit("ERROR: unauthorized: authentication required")
-    elif os.environ["STUB_MODE"] == "first" and not (state / "pushed").exists():
+    elif os.environ["STUB_MODE"] in ("first", "appeared") and not (state / "pushed").exists():
         sys.exit("ERROR: failed to authorize: failed to fetch anonymous token: 403 Forbidden")
+    elif os.environ["STUB_MODE"] == "appeared":
+        print(json.dumps("sha256:" + "a" * 64))
+    elif os.environ["STUB_MODE"] == "flaky":
+        sys.exit("ERROR: failed to do request: Head " + ref + ": manifest not found in upstream cache")
     else:
         sys.exit("ERROR: " + ref + ": not found")
 elif args[:3] == ["buildx", "imagetools", "create"]:
@@ -550,13 +554,7 @@ elif args[:2] == ["buildx", "build"]:
 """
 
 
-@pytest.mark.parametrize("mode", ["exists", "missing", "first", "error"])
-def test_rpm_image_publish_reuses_an_existing_key_tag_and_builds_only_on_not_found(tmp_path, mode):
-    """The publish step's own run text against a stub registry: an existing :<RPM key> builds
-    and fetches nothing; "not found" builds, pushes by digest and tags once; any other inspect
-    error (GHCR answers 403 before the package exists) still builds, but tags nothing."""
-    publish = _rpm_workflow()["jobs"]["publish"]
-    run = next(step["run"] for step in publish["steps"] if "run" in step)
+def _stub_env(tmp_path: Path, mode: str) -> tuple[dict[str, str], Path]:
     bindir, state = tmp_path / "bin", tmp_path / "state"
     bindir.mkdir()
     state.mkdir()
@@ -567,8 +565,26 @@ def test_rpm_image_publish_reuses_an_existing_key_tag_and_builds_only_on_not_fou
     summary = tmp_path / "summary.md"
     env = {**os.environ, "PATH": f"{bindir}{os.pathsep}{os.environ.get('PATH', '')}",
            "STUB_STATE": str(state), "STUB_MODE": mode, "GITHUB_STEP_SUMMARY": str(summary),
+           "GITHUB_OUTPUT": str(tmp_path / "output"),
            "RUNNER_TEMP": str(tmp_path), "GITHUB_REPOSITORY_OWNER": "YonaTan895",
            "GITHUB_ACTOR": "actor", "GITHUB_TOKEN": "token", "SMOKE_USER": "1000770000:0", "SMOKE": "true"}
+    return env, state
+
+
+def _step(job: str, name_part: str) -> str:
+    steps = _rpm_workflow()["jobs"][job]["steps"]
+    return next(step["run"] for step in steps if name_part in step.get("name", "") and "run" in step)
+
+
+@pytest.mark.parametrize("mode", ["exists", "missing", "first", "appeared", "flaky", "error"])
+def test_rpm_image_publish_reuses_an_existing_key_tag_and_builds_only_on_not_found(tmp_path, mode):
+    """The publish step's own run text against a stub registry: an existing :<RPM key> builds
+    and fetches nothing; "not found" builds, pushes by digest and tags once; any other inspect
+    error (GHCR answers 403 before the package exists) still builds, but only the registry's
+    exact "not found" answer creates the tag, so an existing tag is never moved."""
+    run = _step("publish", "Reuse the tagged RPM image")
+    env, state = _stub_env(tmp_path, mode)
+    summary = tmp_path / "summary.md"
     result = subprocess.run(["bash", "-e", "-c", run], cwd=REPO, env=env, capture_output=True, text=True,
                             timeout=60, check=False)
     log = (state / "log").read_text().splitlines()
@@ -585,7 +601,68 @@ def test_rpm_image_publish_reuses_an_existing_key_tag_and_builds_only_on_not_fou
         digest = "sha256:" + "b" * 64
         assert f"buildx imagetools create --prefer-index=false -t {image}:{key} {image}@{digest}" in log
         assert f"image: {image}@{digest}` (key tag set: :{key} did not exist)" in summary.read_text()
+    elif mode == "appeared":
+        # The tag appeared during the build: left alone, whatever it names.
+        assert result.returncode == 0, result.stderr
+        assert len(built) == 1 and not any(line.startswith("buildx imagetools create") for line in log)
+        assert f"left alone: :{key} appeared at sha256:{'a' * 64}" in summary.read_text()
     else:
+        # A registry error, even one whose text says "not found", never creates the tag.
         assert result.returncode == 1
         assert "cannot tell whether" in result.stderr and "refusing to tag" in result.stderr
         assert len(built) == 1 and not any(line.startswith("buildx imagetools create") for line in log)
+
+
+def test_ghcr_missing_tag_wording_is_the_one_the_publish_step_matches():
+    """Observed anonymously on the public kit package: buildx prints exactly
+    `ERROR: <reference>: not found` for a tag that does not exist."""
+    run = _step("publish", "Reuse the tagged RPM image")
+    assert 'elif [ "$INSPECT" = "ERROR: $IMAGE:$KEY: not found" ]; then' in run
+    assert "grep -qi 'not found'" not in run
+
+
+@pytest.mark.parametrize("pin", ["fresh", "none", "stale", "malformed"])
+def test_rpm_pr_job_reuses_the_pinned_image_only_when_the_rpm_key_equals_the_pin(tmp_path, pin):
+    root = _rpm_tree(tmp_path / "tree")
+    (root / "scripts/__init__.py").write_text("")
+    shutil.copy(REPO / "scripts/devkit_key.py", root / "scripts/devkit_key.py")
+    pin_path = root / devkit_key.RPM_PIN
+    if pin == "none":
+        pin_path.unlink()
+    elif pin == "stale":
+        pin_path.write_text(f"key: {'a' * 64}\nimage: {RPM_REF}\n")
+    elif pin == "malformed":
+        pin_path.write_text("image: " + RPM_REF + "\n")
+    env, _ = _stub_env(tmp_path, "exists")
+    env["GITHUB_STEP_SUMMARY"] = str(tmp_path / "summary.md")
+    result = subprocess.run(["bash", "-e", "-c", _step("build", "Compare the RPM key")], cwd=root, env=env,
+                            capture_output=True, text=True, timeout=60, check=False)
+    assert result.returncode == 0, result.stderr
+    out = dict(line.split("=", 1) for line in (tmp_path / "output").read_text().splitlines())
+    assert out["key"] == devkit_key.rpm_key(root)
+    if pin == "fresh":
+        assert out["reuse"] == "true" and out["image"] == RPM_REF
+    else:
+        assert out["reuse"] == "false" and "image" not in out
+
+
+@pytest.mark.parametrize("case", ["match", "other-digest", "other-repository", "unreadable"])
+def test_rpm_pr_job_pull_requires_the_key_tag_to_name_the_pinned_digest(tmp_path, case):
+    image = "ghcr.io/yonatan895/qdrant-pdf-rag-devkit-rpms"
+    pinned = {"match": f"{image}@sha256:{'a' * 64}", "other-digest": f"{image}@sha256:{'e' * 64}",
+              "other-repository": f"ghcr.io/attacker/qdrant-pdf-rag-devkit-rpms@sha256:{'a' * 64}",
+              "unreadable": f"{image}@sha256:{'a' * 64}"}[case]
+    env, state = _stub_env(tmp_path, "error" if case == "unreadable" else "exists")
+    env.update(KEY="c" * 64, PINNED_IMAGE=pinned)
+    result = subprocess.run(["bash", "-e", "-c", _step("build", "Pull the pinned RPM image")], cwd=tmp_path, env=env,
+                            capture_output=True, text=True, timeout=60, check=False)
+    log = (state / "log").read_text().splitlines() if (state / "log").exists() else []
+    pulled = [line for line in log if line.startswith(("pull", "tag"))]
+    if case == "match":
+        assert result.returncode == 0, result.stderr
+        assert pulled == [f"pull -q {image}@sha256:{'a' * 64}", f"tag {image}@sha256:{'a' * 64} devkit-rpms:ci"]
+    else:
+        assert result.returncode == 1 and not pulled
+        assert {"other-digest": "is not the image published for the RPM key",
+                "other-repository": "the pin names another repository",
+                "unreadable": "cannot read :"}[case] in result.stderr
