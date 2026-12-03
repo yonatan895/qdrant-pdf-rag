@@ -210,7 +210,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(
                     f"warn: baseline collection {meta['collection']!r} != run collection "
                     f"{settings.qdrant_collection!r}; skipping gate (different corpora) — "
-                    "exit 2 so a skip cannot read as pass",
+                    "exit 2 so a skip cannot read as pass (issue #159)",
                     file=sys.stderr,
                 )
                 baseline = None

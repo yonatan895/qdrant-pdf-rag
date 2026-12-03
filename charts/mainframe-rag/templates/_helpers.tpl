@@ -140,7 +140,7 @@ the rejected value (a pasted key included). */ -}}
 {{- fail "openwebui.retentionDays is required when openwebui.enabled=true: the purge sidecar enforces the chat retention window (ADR-0007 S2)" -}}
 {{- end -}}
 {{- if not (.Files.Get "files/openwebui/docs_pipe.py") -}}
-{{- fail "openwebui.enabled=true needs the repository-owned docs Pipe at charts/mainframe-rag/files/openwebui/docs_pipe.py; refusing a front end without its only model" -}}
+{{- fail "openwebui.enabled=true needs the repository-owned docs Pipe (#1072) at charts/mainframe-rag/files/openwebui/docs_pipe.py; refusing a front end without its only model" -}}
 {{- end -}}
 true
 {{- end -}}
@@ -353,7 +353,7 @@ never values. Admin roles are checked too: an admin role alone signs a user in.
 {{- /* ADR-0012 D3(d): the Pipe's "RAG_ZOS_AUDIT_TAG" literal marks the audit-tag
 code; without it reads would be unattributed. */ -}}
 {{- if not (contains "\"RAG_ZOS_AUDIT_TAG\"" (.Files.Get "files/openwebui/docs_pipe.py")) -}}
-{{- fail "zosRead.enabled=true refused: the docs Pipe this chart ships has no z/OS audit tag (ADR-0012 D3(d)), so reads would be unattributed. z/OS reads need a release whose Pipe carries it; until then keep z/OS reads off (ZOS_READ_ENABLED=false in airgap.env)" -}}
+{{- fail "zosRead.enabled=true refused: the docs Pipe this chart ships has no z/OS audit tag (ADR-0012 D3(d)), so reads would be unattributed. z/OS reads need a release whose Pipe carries it (#1397); until then keep z/OS reads off (ZOS_READ_ENABLED=false in airgap.env)" -}}
 {{- end -}}
 {{- $audit := $z.auditKey | default dict -}}
 {{- if not $audit.secretName -}}
@@ -386,7 +386,7 @@ code; without it reads would be unattributed. */ -}}
 {{- /* Required even for a dry run without Open WebUI (a direct caller holds it). */ -}}
 {{- $pipe := $z.pipeSecret | default dict -}}
 {{- if not $pipe.secretName -}}
-{{- fail "zosRead.enabled=true refused without zosRead.pipeSecret.secretName: the agent reads z/OS only for requests that carry the docs Pipe's secret (ADR-0012 D3(e)). Create the Secret (key pipe-secret) and set it, or keep z/OS reads off (ZOS_READ_ENABLED=false in airgap.env)" -}}
+{{- fail "zosRead.enabled=true refused without zosRead.pipeSecret.secretName: the agent reads z/OS only for requests that carry the docs Pipe's secret (ADR-0012 D3(e), #1400). Create the Secret (key pipe-secret) and set it, or keep z/OS reads off (ZOS_READ_ENABLED=false in airgap.env)" -}}
 {{- end -}}
 {{- if has (toString $pipe.secretName) (list (toString $z.secretName) (toString $token.secretName) (toString (($z.auditKey | default dict).secretName))) -}}
 {{- fail "zosRead.pipeSecret.secretName must differ from zosRead.secretName, zosRead.bridgeToken.secretName and zosRead.auditKey.secretName: the Pipe secret has its own Secret, rotation and readers" -}}

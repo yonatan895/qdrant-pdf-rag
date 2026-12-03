@@ -32,7 +32,7 @@ case "${1:-}" in
         exit 0
         ;;
     sign)
-        echo "STOP: signing never runs in the bastion (ADR-0009 §5 D3) — sign SHA256SUMS on the maintainer workstation with Vault transit or in the ephemeral sign pod (docs/runbooks/gap-release.md)." >&2
+        echo "STOP: signing never runs in the bastion (ADR-0009 §5, Rev 2 D3) — sign SHA256SUMS on the maintainer workstation with Vault transit or in the ephemeral sign pod (docs/runbooks/gap-release.md)." >&2
         exit 1
         ;;
     classify|rehearse-check|render-role)

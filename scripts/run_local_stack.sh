@@ -377,7 +377,7 @@ step "Probing every model leg through the gateway"
 if [ "${GATEWAY_SHAPE:-local}" = "site" ]; then
     # The site shape allows no reasoning_effort, which the agent sends: stop before ingest.
     if ! "$PY" "$REPO_ROOT/scripts/probe_gateway.py" --stream --max-tokens "$GATEWAY_PROBE_MAX_TOKENS"; then
-        die "site-shaped gateway probe failed: the reasoning leg most likely rejects reasoning_effort (the site shape has no argument allow-list); this shape is a candidate venue for plumbing only and is not validated for quality. The gateway argument probe (scripts/probe_gateway.py) must record the site's actual parameter behavior before any arm is used as a baseline."
+        die "site-shaped gateway probe failed: the reasoning leg most likely rejects reasoning_effort (the site shape has no argument allow-list); this shape is a candidate venue for plumbing only and is not validated for quality. #1193's argument probe must record the site's actual parameter behavior before any arm is used as a baseline."
     fi
 else
     "$PY" "$REPO_ROOT/scripts/probe_gateway.py" --stream --max-tokens "$GATEWAY_PROBE_MAX_TOKENS"

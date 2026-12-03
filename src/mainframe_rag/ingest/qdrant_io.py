@@ -90,7 +90,7 @@ def check_collection_distribution(
         raise CollectionPolicyMismatchError(
             f"Collection '{collection}' {attr} is {live}, selected policy wants "
             f"{policy[kwarg]}. Refusing to run against a mismatched generation: "
-            "migrate with a snapshot-gated replica operation or "
+            "migrate with a snapshot-gated replica operation (issue #360) or "
             "align the policy — never auto-recreate a populated collection."
         )
 

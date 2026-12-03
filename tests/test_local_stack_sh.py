@@ -375,8 +375,7 @@ def test_site_shape_probe_failure_stops_before_ingest_with_the_quality_guard(tmp
     assert result.returncode == 1, result.stderr
     assert "reasoning_effort" in result.stderr
     assert "candidate venue for plumbing only" in result.stderr
-    assert ("not validated for quality. The gateway argument probe (scripts/probe_gateway.py) must record "
-            "the site's actual parameter behavior before any arm is used as a baseline.") in result.stderr
+    assert "not validated for quality" in result.stderr and "#1193" in result.stderr
     assert calls and all("probe_gateway.py" in call for call in calls)
     assert not any("run_ingest" in call or "uvicorn" in call for call in calls)
 

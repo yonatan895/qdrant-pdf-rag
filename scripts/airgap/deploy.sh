@@ -40,7 +40,7 @@ command -v helm >/dev/null 2>&1 || die "helm is required on the air-gap bastion"
 # Operator console Route (ADR-0004).
 if [ "$AGENT_ROUTE" = "true" ]; then
     require_oauth_pin
-    echo "==> Notice: the console Route authenticates any OpenShift user (oauth-proxy --email-domain=*, no SAR); restrict the cohort with the site's approved mechanism"
+    echo "==> Notice: the console Route authenticates any OpenShift user (oauth-proxy --email-domain=*, no SAR); restrict the cohort with the site's approved mechanism (issue #373)"
 fi
 
 # Optional components: the resolve_* calls above select them; map_values.py

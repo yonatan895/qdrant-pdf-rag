@@ -110,7 +110,7 @@ check_checkout_sha
 if [ "$AGENT_ROUTE" = "true" ]; then
     require_oauth_pin
     echo "    oauth-proxy pin recorded; matches the chart${MANIFEST:+ and the packed bundle}"
-    echo "    Notice: the console Route authenticates any OpenShift user (oauth-proxy --email-domain=*, no SAR); the cohort restriction is a site decision"
+    echo "    Notice: the console Route authenticates any OpenShift user (oauth-proxy --email-domain=*, no SAR); the cohort restriction is a site decision (issue #373)"
 fi
 if [ "${OPENWEBUI_ENABLED:-true}" = "true" ]; then
     require_openwebui_pin
@@ -127,9 +127,9 @@ resolve_qdrant_release_inputs
 AGENT_TEMPLATE=charts/mainframe-rag/templates/agent-deployment.yaml
 _agent_block=$(grep -A8 -- "- name: QDRANT_API_KEY" "$AGENT_TEMPLATE" || true)
 printf '%s\n' "$_agent_block" | grep -Eq '^[[:space:]]*key: read-only-api-key$' || \
-    die "prod agent template must wire QDRANT_API_KEY to read-only-api-key"
+    die "prod agent template must wire QDRANT_API_KEY to read-only-api-key (issue #366)"
 if printf '%s\n' "$_agent_block" | grep -Eq '^[[:space:]]*key: api-key$'; then
-    die "prod agent template wires QDRANT_API_KEY to the full-access key (serving must use read-only-api-key)"
+    die "prod agent template wires QDRANT_API_KEY to the full-access key (issue #366)"
 fi
 unset _agent_block
 INGEST_TEMPLATE=charts/mainframe-rag/templates/ingest-job.yaml
@@ -137,7 +137,7 @@ _ingest_block=$(grep -A8 -- "- name: QDRANT_API_KEY" "$INGEST_TEMPLATE" || true)
 printf '%s\n' "$_ingest_block" | grep -Eq '^[[:space:]]*key: api-key$' || \
     die "ingest template must wire QDRANT_API_KEY to api-key (ingest owns corpus mutation)"
 if printf '%s\n' "$_ingest_block" | grep -Eq '^[[:space:]]*key: read-only-api-key$'; then
-    die "ingest template wires a read-only Qdrant key into the ingest path (ingest must keep api-key)"
+    die "ingest template wires a read-only Qdrant key into the ingest path (issue #366)"
 fi
 unset _ingest_block
 echo "    Qdrant key separation verified (agent read-only, ingest write)"
@@ -313,7 +313,7 @@ if [ "$AGENT_ROUTE" = "true" ]; then
     esac
 fi
 
-echo "==> 4c. airgap:deploy read-only preflight"
+echo "==> 4c. airgap:deploy read-only preflight (issue #1301)"
 run_deploy_preflight
 if [ "$AGENT_ROUTE" = "true" ] || [ "$OPENWEBUI_ENABLED" = "true" ]; then
     echo "    Namespace service CA readable (PEM bundle)"

@@ -3082,7 +3082,7 @@ def test_legacy_plain_collection_refuses_before_any_mutation(tree, qdrant):
     assert result.returncode != 0
     assert "E_LEGACY_COLLECTION" in result.stderr
     assert "retire_legacy.sh --stage copy --confirm mainframe_manuals" in result.stderr
-    assert "(docs/install_and_ops.md#upgrade-from-a-legacy-flat-collection)." in result.stderr
+    assert "install_and_ops.md#upgrade-from-a-legacy-flat-collection-issue-1070" in result.stderr
     _first_mutation_free(tree)
     assert _mutations(tree) == []
     # Read-only probe with the pod's serving key; no key in any output.

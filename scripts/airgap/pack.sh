@@ -139,7 +139,7 @@ echo "==> Git bundle of the checked-out commit"
 git bundle create "$DIST/repo.bundle" HEAD --all
 git bundle verify "$DIST/repo.bundle" >/dev/null
 
-echo "==> Reference docs (pinned upstream doc sets + project docs)"
+echo "==> Reference docs (pinned upstream doc sets + project docs; GH#1174)"
 # Reference-doc sets come from AIRGAP_REFDOCS_CACHE (no download when set) or
 # .tools/cache/reference-docs, else their pinned URL; reference_docs.py checks each sha256.
 REFDOCS_CACHE=${AIRGAP_REFDOCS_CACHE:-$REPO_ROOT/.tools/cache/reference-docs}

@@ -1049,7 +1049,7 @@ OPERATOR_KEYS: tuple[OperatorKey, ...] = (
         "INGEST_ALIAS_PUBLISH", _SEC_INGEST, "bool", True,
         "Deprecated alias-publication switch (in-place ingest was retired; unset or true only).",
         _BASE | frozenset({"preflight"}),
-        deprecated="in-place ingest was retired; alias publication is always on — remove INGEST_ALIAS_PUBLISH",
+        deprecated="in-place ingest was retired (#360); alias publication is always on — remove INGEST_ALIAS_PUBLISH",
     ),
     OperatorKey(
         "INGEST_EXTRA_PATCH", _SEC_INGEST, "path", "",

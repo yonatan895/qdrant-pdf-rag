@@ -29,7 +29,7 @@ PUBLICATION_PREFIX = "publication-metadata"
 BUILD_FIELDS = ("build_schema", "build_id", "logical_alias", "data_collection")
 PAGE = 256
 CHECKSUM_RE = re.compile(r"[0-9a-f]{64}")
-RUNBOOK = "docs/install_and_ops.md#upgrade-from-a-legacy-flat-collection"
+RUNBOOK = "docs/install_and_ops.md#upgrade-from-a-legacy-flat-collection-issue-1070"
 EXIT_REFUSED = 4  # distinct from a failed kubectl exec (1)
 EXIT_UNREADABLE = 3
 

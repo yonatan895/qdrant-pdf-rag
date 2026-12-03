@@ -211,7 +211,7 @@ def run_gate(
         if not baseline_path.exists():
             msg = (
                 f"FAIL: baseline {baseline_path} missing; the gate cannot be applied — "
-                "re-record it via `sh scripts/tools/run-task.sh eval:baseline` in a dedicated PR"
+                "re-record it via `sh scripts/tools/run-task.sh eval:baseline` in a dedicated PR (issue #267)"
             )
             print(msg, file=sys.stderr)
             return 2, f"## Retrieval Evaluation Gate (L1)\n\n**ERROR:** {msg}\n"
@@ -220,14 +220,14 @@ def run_gate(
             msg = (
                 f"FAIL: baseline {baseline_path} is not a hash-mode baseline "
                 f"(embed_mode={baseline_meta.get('embed_mode')!r}); this gate runs hash mode "
-                "and the numbers would not be comparable"
+                "and the numbers would not be comparable (issue #267)"
             )
             print(msg, file=sys.stderr)
             return 2, f"## Retrieval Evaluation Gate (L1)\n\n**ERROR:** {msg}\n"
 
     golden_error = _verify_golden_sha(golden_path)
     if golden_error is not None:
-        msg = f"FAIL: {golden_error}"
+        msg = f"FAIL: {golden_error} (issue #267)"
         print(msg, file=sys.stderr)
         return 2, f"## Retrieval Evaluation Gate (L1)\n\n**ERROR:** {msg}\n"
 

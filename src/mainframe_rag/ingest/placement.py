@@ -176,7 +176,7 @@ def configured_policy_problems(
         elif live != want:
             problems.append(
                 f"{collection}: configured {attr}={live} != selected {want} "
-                "(snapshot-gated replica/rebuild migration) — "
+                "(snapshot-gated replica/rebuild migration, issue #360) — "
                 "never lower the production policy to hide it"
             )
     return tuple(problems)

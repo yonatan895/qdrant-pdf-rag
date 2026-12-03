@@ -494,7 +494,7 @@ class Settings(BaseSettings):
     def _in_place_retired(cls, v: bool) -> bool:
         if not v:
             raise ValueError(
-                "in-place ingest was retired: alias publication is the only "
+                "in-place ingest was retired (#360): alias publication is the only "
                 "ingest mode; unset INGEST_ALIAS_PUBLISH"
             )
         return v

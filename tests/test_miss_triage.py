@@ -218,7 +218,7 @@ def test_old_report_without_final_hits_refuses_with_a_fixed_message():
         run_triage(results=old)
     assert str(exc.value) == mt.NO_FINAL_HITS
     # the buffered transport (every final_hits null) is refused the same way
-    with pytest.raises(mt.TriageError, match="the report predates final_hits recording or was run without --stream"):
+    with pytest.raises(mt.TriageError, match="predates #1191"):
         run_triage(results=[{**r, "final_hits": None} for r in RESULTS])
 
 
