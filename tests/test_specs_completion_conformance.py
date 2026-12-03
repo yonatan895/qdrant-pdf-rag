@@ -33,19 +33,21 @@ def write_tracked(corpus, revision: int, pages: int = 40) -> None:
 class World:
     c: Conformance  # set by the fixture once recording starts
 
-    def __init__(self, tmp_path, monkeypatch, client=None):
+    def __init__(self, tmp_path, monkeypatch, client=None, alias: str = ALIAS):
         from mainframe_rag.ingest import run_ingest
 
         self.client = client if client is not None else PublishFake()
+        self.alias = alias
         self.corpus = tmp_path / "corpus"
         self.corpus.mkdir()
         self.progress = tmp_path / "inventory.jsonl"
         self.monkeypatch = monkeypatch
         for key, value in (("EMBED_MODE", "hash"), ("ALLOW_HASH_MODE", "true"), ("INGEST_ALIAS_PUBLISH", "true"),
-                           ("QDRANT_COLLECTION", ALIAS), ("DENSE_DIM", "256"), ("EMBED_MODEL_REVISION", ""),
+                           ("QDRANT_COLLECTION", alias), ("DENSE_DIM", "256"), ("EMBED_MODEL_REVISION", ""),
                            ("BATCH_SIZE", "16")):
             monkeypatch.setenv(key, value)
-        monkeypatch.setattr(run_ingest, "_get_qdrant", lambda settings: self.client)
+        if client is None:
+            monkeypatch.setattr(run_ingest, "_get_qdrant", lambda settings: self.client)
         write_tracked(self.corpus, 0)
         _write_source(self.corpus, "beta", TEXTS["beta"])
 
@@ -73,8 +75,10 @@ class World:
     def serving(self) -> set[int]:
         """The tracked revisions the alias serves (independent of the projection's slot levels)."""
         shas = self.c.storage.shas
-        return {shas.index(p.payload["sha256"]) for p in self.client.collections[self.client.aliases[ALIAS]]
-                if (p.payload or {}).get("sha256") in shas}
+        return {shas.index(p["sha256"]) for p in self.c.storage._scroll(self.target()) if p.get("sha256") in shas}
+
+    def target(self) -> str:
+        return {a.alias_name: a.collection_name for a in self.client.get_aliases().aliases}[self.alias]
 
 
 @pytest.fixture
@@ -234,8 +238,27 @@ def test_a_fault_at_each_step_conforms_and_the_model_predicts_the_rerun(world, m
         assert world.c.converged()
 
 
+def test_another_documents_lost_lineage_is_outside_the_model(world, monkeypatch):
+    # A changed other document whose failure record erases its own lineage
+    # keeps the shared build refused as residue (the same defect, on another
+    # path). The model's abstract other actor cannot block the gate, so
+    # conformance reports the refusal as a run that ends without the step the
+    # model requires (doc_completion header, "cannot express").
+    from mainframe_rag.ingest import run_ingest
+
+    world.edit(1)
+    world.change_other("The blue reactor now uses the eastern cooling channel during regular operation.")
+    with monkeypatch.context() as patched:
+        _fail_at(patched, world, "other", run_ingest, "embed_batch",
+                 lambda chunks, *a, **k: any("blue reactor" in c.text for c in chunks))
+        assert world.run() == 1
+    with pytest.raises(Disagreement, match="^run ended where the model cannot finish silently"):
+        world.run()
+
+
 def _other_failure(world, monkeypatch):
-    # A new document (no lineage of its own to lose) fails once beside the edit.
+    # A new document fails once beside the edit: it has no lineage to lose, so
+    # its failure is the model's other-document fault and nothing more.
     from mainframe_rag.ingest import run_ingest
 
     world.edit(1)
@@ -268,11 +291,10 @@ def test_a_hand_rollback_then_ordinary_runs_conform_and_stay_refused(world):
     from mainframe_rag.config import Settings
     from mainframe_rag.ingest.qdrant_io import swap_alias_to
 
-    first = world.client.aliases[ALIAS]
+    first = world.target()
     world.edit(1)
     assert world.run() == 0
-    swap_alias_to(world.client, Settings(_env_file=None, qdrant_collection=ALIAS), first,
-                  world.client.aliases[ALIAS])
+    swap_alias_to(world.client, Settings(_env_file=None, qdrant_collection=ALIAS), first, world.target())
     assert world.serving() == {0}
     assert [world.run(), world.run()] == ["refused: residue"] * 2
     assert world.c.stuck()
@@ -299,14 +321,18 @@ def test_a_lost_progress_file_conforms(world):
     world.progress.unlink()
     world.c.environment("operator loses the progress file")
     world.edit(2)
-    outcome = world.run()
-    assert world.c.stuck() == (outcome == "refused: residue")
+    # Without lineage the refresh keeps the committed revision 1 beside 2
+    # (it never overwrites a committed sibling): refused, and the model agrees
+    # no ordinary run recovers (its lost-ledger configuration skips the goal:
+    # the recovery is the operator's, docs/ingest.md).
+    assert world.run() == "refused: residue"
+    assert world.c.stuck() and world.serving() == {1}
 
 
 # The event each mutant must fail on (the real step it changes in brackets).
 NO_STEP = "the model has no step to the observed state"
 MUTANT = {
-    "clone": "^run stopped inside a multi-write step",  # ensure_staging without the completions copy
+    "clone": f"^delete: {NO_STEP}",  # the completions copy loses the tracked marker
     "plan": f"^append_record: {NO_STEP}",  # should_skip never skips: the re-parse records `skipped`
     "carry": f"^delete: {NO_STEP}",  # _write_carries drops the ancestor marker first
     "u0": f"^delete: {NO_STEP}",  # is_doc_complete never true: the refresh drops a valid marker
@@ -322,11 +348,24 @@ MUTANT = {
 # --- teeth: the real code with one step changed, in this test only ------------------
 
 
-def test_a_clone_without_its_completion_markers_does_not_conform(world, monkeypatch):
+def test_a_clone_that_loses_the_tracked_marker_does_not_conform(world, monkeypatch):
+    from qdrant_client import models
+
     from mainframe_rag.ingest import publish
 
-    world.edit(1)
-    monkeypatch.setattr(publish, "_transfer_staging_metadata", lambda *a, **k: None)
+    transfer = publish._transfer_staging_metadata
+
+    def lossy(client, settings, staging_settings, live):
+        transfer(client, settings, staging_settings, live)
+        control = staging_settings.qdrant_collection + "__completions"
+        ids = [p.id for p in client.scroll(control, limit=256, with_payload=True)[0]
+               if (p.payload or {}).get("doc_id") == "alpha"]
+        client.delete(control, points_selector=models.PointIdsList(points=ids), wait=True)
+
+    # Only another document changes: the tracked one must be carried. (Were it
+    # edited, the lost marker would be indistinguishable from its refresh.)
+    world.change_other("The blue reactor now uses the eastern cooling channel during regular operation.")
+    monkeypatch.setattr(publish, "_transfer_staging_metadata", lossy)
     with pytest.raises(Disagreement, match=MUTANT["clone"]):
         world.run()
 

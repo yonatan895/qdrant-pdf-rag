@@ -71,7 +71,10 @@ Abstractions (what the model cannot express)
   its own configuration), and two progress directories for one alias are
   excluded only by operator discipline (``publish_lock_path``). Coexisting
   same-doc_id siblings, duplicate elections and lineage across two paths
-  (sibling sweeps, orphan markers) are not modelled;
+  (sibling sweeps, orphan markers) are not modelled. Nor is another
+  document's own stuck state: a changed other document whose failure record
+  erases its lineage keeps the shared build refused, which the abstract
+  other actor cannot express (conformance pins it as a disagreement);
 - the code refuses a changed corpus while a build is recorded, until the
   operator removes its sidecar (publish.py ``resolve_publish_staging``);
   the model edits only with no build recorded, so that refusal is no state,

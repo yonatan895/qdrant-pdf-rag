@@ -26,7 +26,9 @@ Faults and crashes. An injected fault is declared by the injecting wrapper
 ``KeyboardInterrupt`` (the test's crash, raised right after a real step
 returns) may take a model crash step. A run that returns, with any exit code,
 or raises anything else must reach idle through ordinary silent steps (the
-rc 1 and coverage-refusal steps). A stop inside a pending step is a
+rc 1 and coverage-refusal steps), and a run where the model must start (a
+recorded build, changed inputs) must take at least one step. Fault and
+crash targets keep the invariants too. A stop inside a pending step is a
 disagreement. At the end of each run the stored state is read again.
 
 Projection (per tracked revision, numbered by the first observation of the
@@ -258,6 +260,7 @@ class Conformance:
     last: Proj | None = None
     trace: list[str] = field(default_factory=list)  # matched model steps, for the report
     events: int = 0
+    moved: bool = False  # the current run has taken a model step
     closed: bool = True  # before start() and after the recording block: wrappers only learn
 
     def start(self) -> None:
@@ -330,7 +333,7 @@ class Conformance:
                 judge(s, step, (*path, step.label))
         if not matched and not pending:
             self._fail(f"{what}: the model has no step to the observed state", why)
-        self.candidates, self.pending, self.last = matched, pending, obs
+        self.candidates, self.pending, self.last, self.moved = matched, pending, obs, True
         if matched:
             self.trace.append(f"{self.actor} {what} ~ {min(matched.values(), key=len)[-1]}")
 
@@ -353,12 +356,16 @@ class Conformance:
             for step in model.run_steps(self.cfg, s):
                 other = step.label == "fault: another document fails"
                 if step.kind == ENV and step.label.startswith("fault:") and (
-                        other if pc == "other" else (not other and s.run is not None and s.run.pc == pc)):
+                        other if pc == "other" else (not other and s.run is not None and s.run.pc == pc)) \
+                        and self._check(s, step) is None:
                     chosen.setdefault(step.target, (*path, step.label))
         if not chosen:
             self._fail(f"fault at {pc}: the model has no such fault here")
-        self.candidates = chosen
+        self.candidates, self.moved = chosen, True
         self.trace.append(f"{self.actor} fault at {pc}")
+
+    def begin(self) -> None:
+        self.moved = False
 
     def end(self, crashed: bool) -> None:
         self.event("end-of-run reread")
@@ -366,12 +373,27 @@ class Conformance:
             self._fail("run stopped inside a multi-write step")
         if self.actor == "ENV":
             return
-        reach = self._silent()
-        done = {s: p for s, p in reach.items() if s.run is None}
-        if crashed:
-            for s, path in reach.items():
+        # Ordinary silent steps from the candidates, remembering whether the
+        # run has stepped at all: a state where the model must start a run
+        # (a recorded build to resume, or changed inputs) is no end state for
+        # a run that took no step.
+        reach = {(s, self.moved): p for s, p in self.candidates.items()}
+        todo = list(reach)
+        while todo:
+            s, moved = node = todo.pop()
+            for step in model.run_steps(self.cfg, s):
+                nxt = (step.target, True)
+                if step.kind == STEP and nxt not in reach and project(step.target) == project(s) \
+                        and self._check(s, step) is None:
+                    reach[nxt] = (*reach[node], step.label)
+                    todo.append(nxt)
+        done: dict[State, tuple[str, ...]] = {}
+        for (s, moved), path in reach.items():
+            if s.run is None and (moved or not any(model.run_steps(self.cfg, s))):
+                done.setdefault(s, path)
+            if crashed:
                 for step in model.run_steps(self.cfg, s):
-                    if step.kind == CRASH:
+                    if step.kind == CRASH and self._check(s, step) is None:
                         done.setdefault(step.target, (*path, step.label))
         if not done:
             self._fail("run ended where the model cannot " + ("stop" if crashed else "finish silently"))
@@ -406,6 +428,7 @@ class Recorder:
                 return fn(argv)
             # A dry run takes no lock and is the model's environment step.
             self.c.actor = "ENV" if "--dry-run" in (argv or ()) else "R"
+            self.c.begin()
             try:
                 try:
                     result = fn(argv)
@@ -423,12 +446,13 @@ class Recorder:
             return result
         return wrapped
 
-    def install(self, monkeypatch: pytest.MonkeyPatch, client: Any) -> None:
+    def install(self, monkeypatch: pytest.MonkeyPatch, writers: Any) -> None:
+        """`writers`: the client instance, or the class of the clients the CLI connects."""
         from mainframe_rag.ingest import run_ingest
 
         for name in MUTATING:
-            if hasattr(client, name):
-                monkeypatch.setattr(client, name, self._after(name, getattr(client, name)))
+            if hasattr(writers, name):
+                monkeypatch.setattr(writers, name, self._after(name, getattr(writers, name)))
         for name in ("write_publish_state", "clear_publish_state", "append_record"):
             monkeypatch.setattr(run_ingest, name, self._after(name, getattr(run_ingest, name)))
         storage = self.c.storage
@@ -450,14 +474,15 @@ class Recorder:
 
 @contextmanager
 def recording(monkeypatch: pytest.MonkeyPatch, client: Any, alias: str, progress: Path, corpus: Path,
-              tracked: str) -> Iterator[Conformance]:
+              tracked: str, *, writers: Any = None) -> Iterator[Conformance]:
     """Record every ingest run against `client` for the tracked file of
     `corpus` (which must exist). The first publication runs unchecked (the
     wrappers only learn chunk counts and revisions); ``start()`` begins the
-    check at the model's initial state."""
+    check at the model's initial state. `writers`: the instance or class whose
+    calls write the store (default `client`, which the recorder also reads)."""
     conformance = Conformance(Storage(client, alias, progress, corpus, tracked))
     conformance.storage.file_index()
-    Recorder(conformance).install(monkeypatch, client)
+    Recorder(conformance).install(monkeypatch, client if writers is None else writers)
     try:
         yield conformance
     finally:
