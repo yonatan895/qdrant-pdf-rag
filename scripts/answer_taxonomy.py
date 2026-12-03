@@ -3,12 +3,7 @@
 the packing diagnostic's per-row attribution so every golden row gets exactly one
 primary class (first match wins; a row absent from every report is not_run). Offline:
 no Qdrant, model or agent. The report holds ids, classes and redacted buckets only, never
-query, answer or chunk text. Inputs and classes: docs/eval.md#failure-taxonomy-830.
-
-    python scripts/answer_taxonomy.py \\
-        --answers run1/answer-report.json --answers run2/answer-report.json \\
-        --packing packing/report.json --profile target \\
-        --out taxonomy.json --markdown taxonomy.md
+query, answer or chunk text. Inputs and classes: docs/eval.md, "Failure taxonomy".
 """
 
 from __future__ import annotations

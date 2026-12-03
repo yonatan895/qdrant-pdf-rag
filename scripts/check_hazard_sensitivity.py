@@ -170,7 +170,8 @@ def run_test(copy: Path, python: Path, hazard: dict, output: Path, *, baseline: 
             location.mkdir()
             env[key] = str(location)
         env['PYTEST_DEBUG_TEMPROOT'] = env['TMPDIR']
-        # Files, not pipes: a descendant cannot hold capture open, and output before a timeout survives.
+        # Files avoid a descendant holding capture pipes open after pytest
+        # exits. They also preserve output written before a timeout.
         with output.with_suffix('.log').open('w') as log:
             process = subprocess.Popen(command, cwd=copy, env=env, stdout=log,
                                        stderr=subprocess.STDOUT, start_new_session=True)
@@ -185,7 +186,8 @@ def run_test(copy: Path, python: Path, hazard: dict, output: Path, *, baseline: 
         detail = {'exit_code': process.returncode, 'seconds': round(time.monotonic() - start, 3),
                   'source_drift': drift, 'process_group_drained': drained}
         if not drained:
-            # Never advance or delete the tree while an owned process may still be writing.
+            # Never advance to the next test or delete its tree while an
+            # owned process may still be writing.
             raise HazardError('owned test process group could not be drained')
         if timed_out or leaked or drift:
             cause = ('test deadline exceeded' if timed_out else
@@ -286,7 +288,8 @@ def run(root: Path, output: Path, python: Path, selected: list[str] | None = Non
         report['results'].append(result)
         print(hazard['id'] + ': ' + result['mutation']['status'], flush=True)
         (output / 'report.json').write_text(json.dumps(report, indent=2, sort_keys=True) + '\n')
-    # On any exception above, snapshots are retained: only the drained path removes them.
+    # On any exception above, retain snapshots rather than deleting potentially
+    # live owned inputs; only the successfully drained path removes them.
     shutil.rmtree(scratch)
     report['passed'] = bool(report['results']) and all(
         r['mutation']['status'] == 'killed_by_behavior' for r in report['results'])
