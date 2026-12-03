@@ -1,10 +1,8 @@
-"""Issue #361 step 2: revision-keyed selectors, locks, completions, chunk ids.
+"""Revision-keyed selectors, locks, completions and chunk ids.
 
 Two source revisions sharing a printed doc_id coexist; refresh replaces by
-inventory lineage; crash residue is swept; revision-less (pre-revision)
-points refuse the refresh. Every destructive test asserts the untouched sibling, not
-just the changed revision.
-"""
+inventory lineage; crash residue is swept; revision-less points refuse the
+refresh. Every destructive test also asserts the untouched sibling."""
 
 from __future__ import annotations
 
@@ -91,7 +89,7 @@ def fake_point_rev(fake, collection, pid):
 
 @pytest.mark.parametrize("first", ["a", "b"])
 def test_two_vendors_coexist_either_order(monkeypatch, first):
-    """Acceptance: distinct revisions never delete each other merely because
+    """Distinct revisions never delete each other merely because
     the printed doc_id matches — in either ingest order, with no lineage
     (separate runs / fresh inventory)."""
     settings = _settings()
@@ -138,7 +136,7 @@ def test_two_vendors_coexist_either_order(monkeypatch, first):
 
 
 def test_update_one_revision_leaves_other_untouched(monkeypatch):
-    """Acceptance: refreshing A by lineage replaces exactly A's points and
+    """Refreshing A by lineage replaces exactly A's points and
     markers; B's ids, content, and completion are byte-identical."""
     settings = _settings()
     fake = RevisionFake()
@@ -184,7 +182,7 @@ def test_update_one_revision_leaves_other_untouched(monkeypatch):
 
 
 def test_lineage_replaces_a_revision_printed_under_another_doc_id(monkeypatch):
-    """Issue #1006 (S2-6): lineage is the path's previous source revision,
+    """Lineage is the path's previous source revision,
     independent of the printed doc_id. A reissue that prints a new form
     number deletes exactly that revision, points and markers, and leaves a
     coexisting revision of the old document untouched."""
@@ -215,8 +213,6 @@ def _gen_id(settings, sha, labels="||"):
 
 
 def test_refresh_without_lineage_adds_and_leaves_committed(monkeypatch):
-    """The lineage rule, documented: without inventory lineage a committed
-    sibling is coexistence (left alone) — replacement needs lineage."""
     settings = _settings()
     fake = RevisionFake()
     _upsert_one(monkeypatch, fake, _parsed(sha=SHA_A1, vendor="vendor-a",
@@ -237,7 +233,7 @@ def test_refresh_without_lineage_adds_and_leaves_committed(monkeypatch):
 
 
 def test_inherited_committed_sibling_is_left_alone(monkeypatch):
-    """Issue #1004 (S2-4): staging is cloned from live, so a committed sibling
+    """Staging is cloned from live, so a committed sibling
     revision's marker targets the live physical. Its points still verify in
     staging; without lineage it is coexistence, never residue to sweep."""
     live = _settings(qdrant_collection="gen_live")
@@ -286,7 +282,7 @@ def test_crash_residue_without_completion_is_swept(monkeypatch):
 
 
 def test_swept_residue_revision_takes_its_markers(monkeypatch):
-    """Issue #1005 (S2-5): a sibling whose marker no longer verifies (a point
+    """A sibling whose marker no longer verifies (a point
     is missing) is residue and is swept. Its markers go with its points, so
     the sweep never leaves a zero-point marker behind to block a later
     representation migration."""
@@ -516,7 +512,7 @@ def test_history_lineage_never_names_a_revision_another_path_claims(tmp_path, cl
 
 
 def test_foreign_target_marker_never_certifies_a_revision(monkeypatch):
-    """#1039: a marker whose target_collection is another collection must not
+    """A marker whose target_collection is another collection must not
     certify this target's points; refresh still plans the delete."""
     from mainframe_rag.ingest.completion import plan_refresh_deletes
 
@@ -565,10 +561,9 @@ def test_triple_variant_refresh_retires_old_marker(monkeypatch):
 
 
 def test_marker_listing_paginates_past_old_cap():
-    """Review fix: marker reads paginate to exhaustion — 150 markers under
-    one doc_id are all visible with a 100-point page, and a revision delete
-    removes exactly its own marker (a fixed 100-cap silently dropped both
-    reads and invalidations)."""
+    """Marker reads paginate to exhaustion: 150 markers under one doc_id are
+    all visible with a 100-point page, and a revision delete removes exactly
+    its own marker."""
     from mainframe_rag.ingest.completion import (
         _doc_markers,
         delete_completion,
@@ -592,11 +587,10 @@ def test_marker_listing_paginates_past_old_cap():
 
 
 def _keyword_matches(payload: dict, flt) -> bool:
-    """Qdrant keyword-filter semantics over one stored payload (issue #361
-    closure): MatchValue needs equality, MatchAny needs membership (or any
-    overlap for list payloads). The retrieval doubles return canned points
-    without applying filters, so the revision-partition assertion below
-    evaluates the real built filter against the real stored payloads."""
+    """Qdrant keyword-filter semantics over one stored payload: MatchValue needs
+    equality, MatchAny membership (or any overlap for list payloads). The
+    retrieval doubles apply no filters, so the test evaluates the real built
+    filter against the real stored payloads."""
     for cond in flt.must:
         assert isinstance(cond, models.FieldCondition), type(cond)
         value = (payload or {}).get(cond.key)
@@ -617,10 +611,10 @@ def _keyword_matches(payload: dict, flt) -> bool:
 
 
 def test_coexisting_revisions_filter_by_exact_product_version(monkeypatch):
-    """Acceptance (#361 req 1 + proposed version-filter test): two editions
-    sharing one printed form identifier stay independently retrievable with
-    exact product/version filters, while the family filter still sees both
-    — and a stored point's payload formats to a valid family citation."""
+    """Two editions sharing one printed form identifier stay independently
+    retrievable with exact product/version filters, while the family filter
+    still sees both, and a stored point's payload formats to a valid family
+    citation."""
     from mainframe_rag.agent.cites import CITATION_LINE_RE
     from mainframe_rag.retrieve.filters import build_filter, parse_query
     from mainframe_rag.retrieve.query import format_citation
@@ -664,7 +658,7 @@ def test_coexisting_revisions_filter_by_exact_product_version(monkeypatch):
 
 
 def test_revision_locks_serialize_same_revision_only():
-    """#361 closure: same-revision writers share one lock (mutual exclusion,
+    """Same-revision writers share one lock (mutual exclusion,
     including across threads); coexisting revisions under one doc_id take
     different locks and never block each other. Event-ordered — no sleeps."""
     import threading
@@ -715,7 +709,7 @@ def _isolate_worker_state(monkeypatch, run_ingest) -> None:
 def _planned_and_published_revs(
     monkeypatch, root: Path, pdf: Path, progress: Path, *, labels=(None, None, None),
 ):
-    """Issues #839/#986: the source revision the build path stores for `pdf`,
+    """The source revision the build path stores for `pdf`,
     taken from its real producers (the planned task through `_parse_one`'s
     inventory record and the stored point payload, never recomputed here), and
     proof that publication derives the same key: retiring exactly that revision
@@ -740,9 +734,8 @@ def _planned_and_published_revs(
     assert chunks, "the synthetic document must produce stored points"
     stored = {point_payload(parsed, chunk, rules_v)["source_rev"] for chunk in chunks}
     assert stored == {record.source_rev}, "inventory and stored payload disagree"
-    # Issue #990: chunk ids and payloads share identity.parsed_source_rev
-    # since the rules bump folded the copies; each id must still be the
-    # documented key (docs/ingest.md §4) over the inventory's revision.
+    # Each chunk id must be the documented key (docs/ingest.md §4) over the
+    # inventory's revision.
     for chunk in chunks:
         key = f"{record.source_rev}|{chunk.heading_path}|{chunk.page_start}|{chunk.ordinal}"
         assert chunk.chunk_id == str(uuid.uuid5(uuid.NAMESPACE_URL, key)), "point id drifted"
@@ -770,11 +763,10 @@ def _planned_and_published_revs(
 def test_retirement_check_derives_the_revision_the_build_path_stores(
     monkeypatch, tmp_path, plain_pdf, case
 ):
-    """Issue #986: for the same walked file, the retirement-conflict check
-    derives the exact source revision the build path stored, under a CLI
-    label override, the four-level path layout (#849) and the unknown-vendor
-    fallback (no marker, outside the layout). Expected keys come from the
-    labelling rules, not from the code under test."""
+    """For the same walked file, the retirement-conflict check derives the
+    exact source revision the build path stored, under a CLI label override,
+    the four-level path layout and the unknown-vendor fallback. Expected keys
+    come from the labelling rules, not from the code under test."""
     import shutil
 
     from mainframe_rag.ingest.ibm_pdf import sha256_file
@@ -803,12 +795,9 @@ def test_retirement_check_derives_the_revision_the_build_path_stores(
 
 
 def test_vendor_is_resolved_below_the_corpus_root_on_both_ingest_paths(monkeypatch, tmp_path, plain_pdf):
-    """Issue #839: one file under the same corpus-relative path gets one
-    source revision whatever the mount is called, and publication computes
-    the revision the build path stored. Before the fix the build path
-    matched vendor markers against the absolute path ("precisely" in the
-    mount gave Precisely) while publication took the layout's IBM, so a
-    retirement of the walked revision went unnoticed."""
+    """One file under the same corpus-relative path gets one source revision
+    whatever the mount is called (vendor markers never match above the corpus
+    root), and publication computes the revision the build path stored."""
     import shutil
 
     revs = {}
@@ -825,11 +814,10 @@ def test_vendor_is_resolved_below_the_corpus_root_on_both_ingest_paths(monkeypat
 
 
 def test_retirement_check_keys_a_pipe_labelled_walked_file_by_its_escaped_revision(monkeypatch, tmp_path, plain_pdf):
-    """#990 item 1 (supersedes the #878 refusal): a published document whose
-    file moved under a directory containing `|` now ingests under an escaped
-    key. Retiring the old revision by name is not blocked by the moved file
-    (its key differs), the old inventory record stays untouched, and the
-    worker stores the moved file under the escaped key."""
+    """A published document whose file moved under a directory containing
+    `|` ingests under an escaped key. Retiring the old revision by name is
+    not blocked by the moved file (its key differs), the old inventory record
+    stays untouched, and the worker stores the moved file under the escaped key."""
     import shutil
 
     from mainframe_rag.ingest import run_ingest
@@ -851,8 +839,7 @@ def test_retirement_check_keys_a_pipe_labelled_walked_file_by_its_escaped_revisi
     )
     append_record(progress, old)
 
-    # _parse_one caches per-worker state in module globals; isolate them so the
-    # in-process call cannot leak a Settings/embedder into later tests.
+    # Same isolation as _isolate_worker_state.
     for name in ("_worker_settings", "_worker_embedder", "_worker_context_client",
                  "_worker_context_cache", "_worker_context_cache_path", "_worker_qdrant"):
         monkeypatch.setattr(run_ingest, name, None)

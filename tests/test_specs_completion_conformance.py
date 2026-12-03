@@ -1,9 +1,7 @@
-"""Trace conformance of the real ingest run against the per-document
-completion model (tests/specs/completion_conformance.py). The real CLI runs
-against the storage double; a recorder checks that every stored state of one
-tracked document is one the model allows, and the reruns after a fault end
-where the model predicts. The mutants at the end change one real step each,
-in that test only, and must fail on a named event."""
+"""Trace conformance of the real ingest CLI on the storage double against the per-document
+completion model (tests/specs/completion_conformance.py): every stored state of one tracked
+document is one the model allows and reruns after a fault end where it predicts. Each mutant
+changes one real step, in its test only, and must fail on a named event."""
 
 from __future__ import annotations
 
@@ -19,9 +17,7 @@ WORDS = ("amber", "reactor", "cooling", "channel", "valve", "pressure", "turbine
 
 
 def write_tracked(corpus, revision: int, pages: int = 40) -> None:
-    """An original document of about 20 chunks: they need two
-    upsert batches at BATCH_SIZE=16, so the model's u3 and u4 are distinct
-    events."""
+    """About 20 chunks: two upsert batches at BATCH_SIZE=16, so the model's u3 and u4 are distinct."""
     with fitz.open() as pdf:
         for p in range(pages):
             words = " ".join(f"{WORDS[(revision + p + i) % len(WORDS)]}{p}x{i}" for i in range(120))
@@ -233,9 +229,8 @@ def test_a_fault_at_each_step_conforms_and_the_model_predicts_the_rerun(world, m
 
 
 def test_another_changed_documents_failure_conforms_and_recovers(world, monkeypatch):
-    # A changed other document fails beside the edit. Its failure record no
-    # longer erases its own lineage (the complete history keeps it), so the
-    # rerun replaces its old revision too: the model's other-document fault.
+    # A changed other document fails beside the edit; the complete history keeps its lineage,
+    # so the rerun replaces its old revision too: the model's other-document fault.
     from mainframe_rag.ingest import run_ingest
 
     world.edit(1)
