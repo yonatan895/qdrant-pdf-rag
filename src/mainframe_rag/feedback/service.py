@@ -1,8 +1,8 @@
-"""Feedback service (issue #780, ADR-0005): the single writer of the feedback store.
+"""Feedback service (ADR-0005): the single writer of the feedback store.
 
 Agents (any replica) POST finalized answer records and forwarded console
 ratings with a dedicated bearer token. The retention window is enforced by the
-service's own scheduled purge (feedback/purge.py, #804) and, as a manual
+service's own scheduled purge (feedback/purge.py) and, as a manual
 operator action, by the authenticated `POST /v1/purge`. Client errors carry
 fixed messages and stable codes, never exception or upstream text; logs follow
 the agent's JSON-line contract and carry the request_id and counts only, never

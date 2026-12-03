@@ -1,10 +1,10 @@
-"""Read-only GitLab site probe for the team-token gateway (#1343, ADR-0014).
+"""Read-only GitLab site probe for the team-token gateway (ADR-0014).
 
 `python -m mainframe_rag.gateways.gitlab --site-probe [--job PROJECT:JOB_ID]
 [--issue PROJECT:IID] [--receipt FILE]` runs in the gateway pod with the
 gateway's own configuration, client and checks (`build_gateway`, the GET-only
 `GitLabClient`, `check_token_scopes`, the project allowlist resolution) and
-records the ADR-0014 site checks in a text-free receipt
+records the ADR's open site checks in a text-free receipt
 (`mainframe_rag.probe_receipt`):
 
 - `gitlab.version`: `GET /version`, as major/minor/patch integers (17.x passes;
@@ -19,9 +19,8 @@ records the ADR-0014 site checks in a text-free receipt
 Job and issue checks run only for targets the operator names, inside the
 allowlists; otherwise they are `inconclusive`. Nothing from a response but
 counts, booleans, version integers and fixed codes reaches the receipt. An
-unexpected exception ends the run with the receipt still whole (the
-unfinished checks `inconclusive probe_error`, the exception's class name in
-the summary, exit code 3).
+unexpected exception ends the run with the receipt still whole (exit code 3,
+see `run_gitlab_probe`).
 """
 
 from __future__ import annotations

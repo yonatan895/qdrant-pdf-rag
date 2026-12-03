@@ -1,15 +1,7 @@
 #!/bin/sh
-# AIR-GAP PIPELINE ORCHESTRATOR (issue #15): single master entrypoint
-# that runs the entire end-to-end air-gap promotion pipeline:
+# End-to-end air-gap promotion: validate, load, deploy, ingest (when
+# CORPUS_PVC is set), smoke.
 #
-#   1. Validate Environment & Prereqs (scripts/airgap/validate.sh)
-#   2. Load Images into Registry      (scripts/airgap/load.sh)
-#   3. Deploy Cluster & Agent Stack   (scripts/airgap/deploy.sh)
-#   4. Ingest Corpus (if CORPUS_PVC)  (scripts/airgap/ingest.sh)
-#   5. Verify Acceptance Smoke Test   (scripts/airgap/smoke.sh)
-#
-# Usage:
-#   sh scripts/tools/run-task.sh airgap:pipeline
 #   sh scripts/airgap/pipeline.sh [--skip-load] [--skip-ingest] [--dry-run]
 
 . "$(dirname -- "$0")/common.sh"

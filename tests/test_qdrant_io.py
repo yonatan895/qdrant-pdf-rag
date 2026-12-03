@@ -71,8 +71,8 @@ def test_ensure_collection_creates_schema_and_indexes_before_load():
     assert vectors["dense"].quantization_config.scalar.always_ram is True
     assert sparse["bm25"].modifier == models.Modifier.IDF
     assert client.created["on_disk_payload"] is True
-    # Unset policy reproduces server-default creation exactly (issue #360):
-    # no shard/replication/consistency keys travel.
+    # Unset policy reproduces server-default creation exactly: no
+    # shard/replication/consistency keys travel.
     for key in ("shard_number", "replication_factor", "write_consistency_factor"):
         assert key not in client.created
     by_name = dict(client.indexes)
@@ -186,9 +186,9 @@ def test_upsert_chunks_payload_is_slimmed_without_embed_text():
 
 
 def test_physical_page_span_round_trips_payload_to_citation():
-    """Issue #271 round trip: make_chunks -> upsert payload -> retrieval
-    projection -> citation -> validator. An unlabeled spanning chunk cites
-    its whole physical span; a labeled chunk keeps its printed range."""
+    """Round trip: make_chunks -> upsert payload -> retrieval projection ->
+    citation -> validator. An unlabeled spanning chunk cites its whole physical
+    span; a labeled chunk keeps its printed range."""
     from mainframe_rag.agent.cites import valid_citations
     from mainframe_rag.ingest.chunk import make_chunks
     from mainframe_rag.ingest.ibm_pdf import ParsedDoc
@@ -225,13 +225,11 @@ def test_physical_page_span_round_trips_payload_to_citation():
 
 
 def test_completion_code_round_trips_ingest_to_query_filter():
-    """Issue #591 round trip: make_chunks -> upsert payload -> query filter.
+    """Round trip: make_chunks -> upsert payload -> query filter.
 
-    The first two revisions passed every unit test while the feature was
-    dead: `system_codes` was added to `_KEYWORD_INDEXES` but never written
-    into the point payload, so on a real collection the keyword index read
-    `points: 0` and every code query's must-filter matched nothing and fell
-    back. Only this hop — chunk to stored payload to filter value — proves
+    An indexed field that is never written into the point payload passes
+    every unit test while every code query's must-filter matches nothing.
+    Only this hop — chunk to stored payload to filter value — proves
     the identifier is transported, so it is asserted as one round trip.
     """
     from mainframe_rag.ingest.chunk import make_chunks
@@ -275,9 +273,9 @@ def test_completion_code_round_trips_ingest_to_query_filter():
         clause = next(c for c in build_filter(ids).must if c.key == "system_codes")
         assert set(clause.match.any) & stored, f"{query!r} filter cannot match stored codes"
 
-    # Issue #621: the same code-shaped lines in an unlabelled section (an
-    # index page, a return-code table) reach the payload as nothing, so the
-    # prefilter cannot admit them.
+    # The same code-shaped lines in an unlabelled section (an index page, a
+    # return-code table) reach the payload as nothing, so the prefilter cannot
+    # admit them.
     unlabelled = ParsedDoc(
         path="SA99-0001-00.pdf", doc_id="SA99-0001-00", sha256="ef" * 32,
         vendor="unknown", title="Synthetic Guide",
@@ -292,7 +290,7 @@ def test_completion_code_round_trips_ingest_to_query_filter():
     assert all(p.payload["system_codes"] == [] for p in client.upserted_points)
 
 
-# --- bulk copy request sizing (issue #1379) ---------------------------------
+# --- bulk copy request sizing ---------------------------------
 
 # Full-precision, negative and exponent floats: the longest JSON number forms.
 _WORST_FLOATS = (-2.2250738585072014e-308, -1.2345678901234567e-05, -0.12345678901234568, 1.7976931348623157e308)
@@ -352,9 +350,9 @@ def test_byte_budget_batches_stay_under_budget_in_order(dim):
 
 
 def test_default_copy_budget_splits_a_4096_dim_scan_page_under_the_server_limit():
-    """The reported failure: one 1000-point scan page at 4096 dimensions is
-    one request of about 52 MB. Under the default budget every request of
-    that page stays below Qdrant's default 32 MiB limit with a margin."""
+    """One 1000-point scan page at 4096 dimensions is one request of about
+    52 MB. Under the default budget every request of that page stays below
+    Qdrant's default 32 MiB limit with a margin."""
     from mainframe_rag.ingest.qdrant_io import byte_bounded_batches, estimate_point_bytes
 
     settings = _settings(dim=4096)
@@ -417,9 +415,9 @@ class _CopyClient:
 @pytest.mark.parametrize("policy", [(1, 1, 1), (6, 3, 2)])
 def test_clone_sizes_each_request_by_bytes_and_keeps_the_barrier(policy, count, trailing_empty_page):
     """Pages are read at ingest_scan_page_size and written in byte-bounded
-    requests; 1/1/1 pipelines all but the final barrier (#1298, including a
-    single-point barrier after an empty trailing page), any other policy
-    waits on every request; the id-set check still covers the copy."""
+    requests; 1/1/1 pipelines all but the final barrier (including a
+    single-point barrier after an empty trailing page), any other policy waits
+    on every request; the id-set check still covers the copy."""
     from mainframe_rag.ingest.qdrant_io import clone_collection
 
     dim = 4096

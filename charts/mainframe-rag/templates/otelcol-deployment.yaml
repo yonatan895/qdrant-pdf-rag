@@ -1,7 +1,6 @@
 {{/*
-Metrics collector (issue #956, ADR-0006). Stateless: no PVC, no Service (it
-serves nothing; its own telemetry is off). Same hardening as the other pods:
-non-root, no fixed IDs, drop ALL, read-only root, seccomp RuntimeDefault.
+Metrics collector (ADR-0006). Stateless: no PVC, no Service (it serves
+nothing; its own telemetry is off).
 */}}
 {{- if include "mainframe-rag.otelcolEnabled" . }}
 apiVersion: apps/v1

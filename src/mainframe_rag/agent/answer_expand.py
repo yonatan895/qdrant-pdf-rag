@@ -1,5 +1,5 @@
 # mypy: disallow_untyped_defs=True, disallow_untyped_calls=True, disallow_any_generics=True, warn_return_any=True, no_implicit_reexport=True, strict_equality=True, warn_unused_ignores=True
-"""Neighbour expansion on the answer path (issue #1314).
+"""Neighbour expansion on the answer path.
 
 After retrieval (and candidate selection), each hit's reading-order
 neighbours within PAGE_WINDOW pages are appended as separate hits. Nothing
@@ -11,7 +11,7 @@ leaves the hits exactly as they were.
 
 On a turn whose searched text names an identifier, a neighbour is packed
 only when its stored identifier fields carry one the text names
-(named_identifiers; review decision 8 of PR #1324).
+(named_identifiers).
 
 This module owns the lookup, the order rules, the identifier rule and the
 budget rule; answer_core.retrieve_for_answer owns when it runs.
@@ -92,16 +92,14 @@ class ExpandOutcome:
 
 
 def named_identifiers(query: str, anchor: str | None) -> QueryIdentifiers | None:
-    """The one switch of the identifier rule (review decision 8 of PR #1324,
-    applied on the coordinator's recommendation): returning None always
-    turns the rule off. None when no searched text (the turn's retrieval
-    query, an anchored antecedent's) names an identifier, by the predicate
-    the selection stage and the condensation bypass use; else the message
-    ids, members and system codes those texts name, parsed as retrieval
-    parses its query (parse_query). Document numbers are left out: a
-    neighbour always shares its hit's document. The result can be empty (a
-    turn naming only a document number): the rule is in force and no
-    neighbour carries a named identifier."""
+    """The one switch of the identifier rule: None turns it off.
+
+    None when no searched text (the turn's retrieval query, an anchored
+    antecedent's) names an identifier (names_identifier); else the message
+    ids, members and system codes those texts name, as parse_query parses
+    them. Document numbers are left out: a neighbour always shares its hit's
+    document. An empty result (a turn naming only a document number) keeps
+    the rule in force, so no neighbour qualifies."""
     parsed = [parse_query(text) for text in (query, anchor)
               if text is not None and names_identifier(text)]
     if not parsed:
@@ -362,17 +360,16 @@ def _place(
     hits: Sequence[SearchHit], found: list[list[tuple[int, _Stored]]], budget: int,
     named: QueryIdentifiers | None,
 ) -> tuple[list[SearchHit], int, int, int]:
-    """The one budget and placement rule. Slots go by distance from the hit
-    first and the hit's rank second (every hit's nearest neighbour, then
-    every hit's second nearest, ...), so a full budget drops the farthest
-    neighbours of the lowest-ranked hits first. A chunk that is already a
-    retrieved hit or another hit's neighbour is skipped and takes no slot;
-    so is, with 'named' (an identifier turn), one that carries none of the
-    named identifiers, counted once per hit that reached it. The neighbours
-    are then appended after the retrieved hits, by parent rank and, within
-    a parent, in reading order. Returns the list, the number of hits that
-    gained a neighbour, the number cut and the number the identifier rule
-    left out."""
+    """The one budget and placement rule.
+
+    Slots go by distance from the hit first and the hit's rank second, so a
+    full budget drops the farthest neighbours of the lowest-ranked hits
+    first. A chunk already held (a retrieved hit or another hit's neighbour)
+    takes no slot; with 'named', neither does one carrying none of the named
+    identifiers (counted once per hit that reached it). Neighbours are
+    appended after the hits by parent rank, then reading order. Returns the
+    list, the number of hits that gained a neighbour, the number cut and the
+    number the identifier rule left out."""
     held = {hit.chunk_id for hit in hits}
     kept: list[tuple[int, int, _Stored]] = []
     cut = skipped = 0

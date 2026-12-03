@@ -1,4 +1,4 @@
-"""The signed dev kit (#1118, ADR-0009 §8): scripts/devkit/pack.sh and the
+"""The signed dev kit (ADR-0009 §8): scripts/devkit/pack.sh and the
 install.sh it ships, end to end and hermetically; and scripts/devkit/link-tools.sh,
 which gives a checkout inside the kit image its pinned .tools/bin tools.
 
@@ -372,7 +372,6 @@ def test_pack_writes_a_signed_plain_file_kit_whose_manifest_binds_the_pins(packe
     assert all(p.is_dir() or (p.is_file() and not p.is_symlink()) for p in every)
     assert not [p for p in kit.iterdir() if p.suffix in (".tar", ".zip", ".tgz", ".gz")]
     assert not [p for p in every if ":" in p.relative_to(kit).as_posix()]
-    # SHA256SUMS lists every file except the signature trio, each with its real hash.
     files = {p.relative_to(kit).as_posix() for p in every if p.is_file()}
     sums = dict(reversed(line.split("  ", 1)) for line in (kit / "SHA256SUMS").read_text().splitlines())
     assert set(sums) == files - {"SHA256SUMS", "SHA256SUMS.sig", "SHA256SUMS.sha256"}
@@ -385,7 +384,6 @@ def test_pack_writes_a_signed_plain_file_kit_whose_manifest_binds_the_pins(packe
     assert f"Trust anchor (publish on GitHub, carry separately): {fingerprint[:16]}" in stdout
     printed = stdout.split("----- anchor bootstrap -----\n", 1)[1].split("----- end anchor bootstrap -----", 1)[0]
     assert printed == fenced_after("<!-- devkit-anchor-bootstrap -->", tree / "docs/adr/0009-gap-fork.md")
-    # MANIFEST: key, digest, commit, snapshot and every kit key input's digest.
     fields = _manifest(kit)
     assert fields["key"] == expected_key
     assert fields["image_digest"] == ctx["digest"]
@@ -398,7 +396,7 @@ def test_pack_writes_a_signed_plain_file_kit_whose_manifest_binds_the_pins(packe
             if line.startswith("pin_sha256: ")]
     assert [path for _, path in pins] == expected_inputs
     assert all(hashlib.sha256((tree / path).read_bytes()).hexdigest() == digest for digest, path in pins)
-    # The extracted binaries, not their archives; the shipped copies are the sources'.
+    # The extracted binaries, not their archives.
     assert (kit / "oras.exe").read_bytes() == ORAS_EXE
     assert (kit / "oras").read_bytes() == ORAS_LINUX
     for member, source in (("install.sh", "scripts/devkit/install.sh"),
@@ -438,12 +436,10 @@ def test_kit_notices_name_every_kit_component_and_carry_the_pinned_oras_licence(
         assert f"nevra: {nevra}  RPM License tag: " in notices, nevra
     for _, pin in li.KIT_TOOL_PINS:
         assert f"pin: {li.kit_pin_path(pin)} " in notices, pin
-    # The agent tools' licence texts (#1172) are the committed, pinned ones.
     for tool in ("herdr-core", "opencode"):
         text = (REPO / f"images/devkit/agents/{tool}-LICENSE").read_text().rstrip()
         assert f"### kit-tool:{tool}: images/devkit/agents/{tool}-LICENSE\n{text}" in notices
     assert "image:ubi9-python-314-minimal" in notices and "project:mainframe-rag" in notices
-    # The texts: the oras licence from the kit, the project LICENSE and the base RPM list.
     assert f"### kit-tool:oras-windows: oras-LICENSE (kit member)\n{ORAS_LICENSE.decode().rstrip()}" in notices
     task_license = task_members()["task-LICENSE"].decode().rstrip()
     assert f"### kit-tool:task: task-LICENSE (kit member)\n{task_license}" in notices
@@ -478,7 +474,6 @@ def test_pack_refuses_a_kit_component_missing_from_the_inventory(pack_tree, muta
 
 
 def test_pack_refuses_a_stale_kit_approval(pack_tree):
-    """A record changed after the owner approved the kit digest makes the approval stale."""
     inventory = _inventory(pack_tree["tree"])
     openssl = next(e for e in inventory["devkit"]["components"] if e["id"] == "rpm:openssl")
     # A re-derived RPM header now declares more than the approved record did.
@@ -715,12 +710,9 @@ def test_install_requires_an_independent_trusted_key(packed, trust, message):
 
 @pytest.mark.parametrize("encoding", ["pem-copy", "der"])
 def test_install_refuses_an_upstream_anchor_that_is_the_gap_key(packed, encoding):
-    """#1118 F2 G4: kits are signed by the upstream release key only, so an
-    SNEAKERNET_TRUSTED_PUB holding the same key as SNEAKERNET_GAP_TRUSTED_PUB
-    is refused before any push (the gap key can never install a kit). Key
-    identity, not bytes, as the live guard compares it (#1180 N2): the same
-    key re-encoded as DER is refused too. With a distinct gap anchor exported
-    the next ordinary install passes."""
+    """Kits are signed by the upstream release key only, so the gap key as
+    SNEAKERNET_TRUSTED_PUB is refused before any push, compared by key identity
+    (a DER re-encoding too). A distinct gap anchor lets the next install pass."""
     ctx, kit, _ = packed
     same = ctx["tmp"] / "anchors" / "gap.pub"
     same.parent.mkdir()
@@ -846,7 +838,7 @@ def test_pack_refuses_a_runbook_whose_bootstrap_drifted_from_the_adr(pack_tree):
 
 @pytest.mark.parametrize("form", ["py", "pyc"])
 def test_pack_runs_no_stdlib_shadow_a_group_only_change_adds(pack_tree, tmp_path_factory, form):
-    """#588 N1 (review B1): devkit_key.py and license_inventory.py run while the
+    """devkit_key.py and license_inventory.py run while the
     kit signing key is set; a group-only stdlib shadow beside them must not run."""
     tree = pack_tree["tree"]
     marker = tmp_path_factory.mktemp("shadow") / "ran.log"
@@ -865,7 +857,7 @@ def test_pack_runs_no_stdlib_shadow_a_group_only_change_adds(pack_tree, tmp_path
     assert "argparse from " in marker.read_text()
 
 
-# ---- scripts/devkit/link-tools.sh: a checkout in the kit image gets its tools (F5) ----
+# ---- scripts/devkit/link-tools.sh: a checkout in the kit image gets its tools ---------
 #
 # The helper runs from a copy of the repository's scripts against fake pins whose
 # binary digests are those of small stand-in executables in a fake image
@@ -911,7 +903,7 @@ POSIX_SHELLS = posix_shells()
 
 
 def _sh(tree: Path, shell: str) -> str:
-    """A `sh` that is `shell`, as the kit's /bin/sh is bash (POSIX mode) and GitHub's is dash."""
+    """A `sh` that is `shell`."""
     target = shutil.which(shell)
     assert target, f"{shell} is required: link-tools.sh and run-task.sh are proven under bash and dash"
     link = tree.parent / f"sh-{shell}" / "sh"
@@ -1054,11 +1046,11 @@ def test_link_tools_rerun_is_a_no_op_and_a_stale_copy_converges(link_tree, shell
         {k: v for k, v in first.items() if k != ".tools/bin/task" and k != ".tools/bin"}
 
 
-# --- agent tools in the kit image (#1172) -------------------------------------------
+# --- agent tools in the kit image --------------------------------------------------
 # herdr-core and OpenCode are downloaded by the connected-side image build and verified
 # by images/devkit/agents/install_agent_tools.py; the hardened OpenCode config and the
-# mfr-opencode wrapper carry the trial's five required settings (#1172
-# issuecomment-6548130709). The expected digests below are the issue's, typed
+# mfr-opencode wrapper carry the five numbered required settings
+# (docs/agents-vm.md#required-settings). The expected digests below are typed
 # independently of the pin files.
 
 AGENTS = REPO / "images/devkit/agents"
@@ -1186,16 +1178,13 @@ HERDR_ASSET, OC_ASSET = "herdr-core-linux-x86_64.tar.gz", "opencode-linux-x64.ta
     # The archive itself is not the pinned one (a re-uploaded release, a mirror).
     (lambda c: _swap_archive(c, OC_ASSET, {"opencode": b"#!/bin/sh\necho 2.2.5 tampered\n"}),
      "opencode-linux-x64.tar.gz does not match the sha256 in opencode-pin.txt"),
-    # A pinned archive whose binary differs from the binary pin.
     (lambda c: _refit_archive(c, OC_ASSET, "opencode-pin.txt", {"opencode": b"#!/bin/sh\necho 2.2.5 # other\n"}),
      "opencode does not match the binary-sha256 in opencode-pin.txt"),
-    # herdr's archive licence or notices differ from their pins.
     (lambda c: _refit_archive(c, HERDR_ASSET, "herdr-core-pin.txt", {**c["herdr"], "LICENSE": b"changed\n"}),
      "the herdr-core licence does not match the license-sha256 in herdr-core-pin.txt"),
     (lambda c: _refit_archive(c, HERDR_ASSET, "herdr-core-pin.txt",
                               {**c["herdr"], "THIRD-PARTY-NOTICES": b"changed\n"}),
      "the herdr-core notices do not match the notices-sha256 in herdr-core-pin.txt"),
-    # OpenCode's committed licence text drifted from its pinned digest.
     (lambda c: (c["pins"] / "opencode-LICENSE").write_bytes(b"MIT License (edited)\n"),
      "the opencode licence does not match the license-sha256 in opencode-pin.txt"),
     # A member that is a link, or missing, is never followed or invented.
@@ -1203,7 +1192,6 @@ HERDR_ASSET, OC_ASSET = "herdr-core-linux-x86_64.tar.gz", "opencode-linux-x64.ta
      "opencode-linux-x64.tar.gz holds opencode more than once or not as a regular file"),
     (lambda c: _refit_archive(c, OC_ASSET, "opencode-pin.txt", {"other": b"x"}),
      "opencode-linux-x64.tar.gz has no member opencode"),
-    # The verified binary does not report the pinned version.
     (lambda c: (_refit_archive(c, OC_ASSET, "opencode-pin.txt", {"opencode": b"#!/bin/sh\necho 2.2.50\n"}),
                 _repin(c, "opencode-pin.txt", "binary-sha256", _sha(b"#!/bin/sh\necho 2.2.50\n"))),
      "opencode --version does not name the pinned version 2.2.5 (rc 0)"),
@@ -1244,12 +1232,11 @@ def test_hardened_opencode_config_carries_the_required_settings_and_no_secret():
     # Setting 3: explicit timeouts, 30 s each (a silently dropped LiteLLM path hung > 300 s without).
     assert {k: provider["options"][k] for k in ("timeout", "headerTimeout", "chunkTimeout")} == {
         "timeout": 30000, "headerTimeout": 30000, "chunkTimeout": 30000}
-    # The site LiteLLM with the separate dev key, read from a mounted secret; the model from site config.
     assert provider["options"]["baseURL"] == "{env:MFR_LLM_BASE_URL}"
     assert provider["options"]["apiKey"] == "{file:/run/secrets/mfr-dev-litellm}"
     assert config["model"] == "site-litellm/{env:MFR_LLM_MODEL}"
     assert list(provider["models"]) == ["{env:MFR_LLM_MODEL}"]
-    # 4,096 and 8,192 were too small for OpenCode's own compaction summary (#1196); with the
+    # 4,096 and 8,192 were too small for OpenCode's own compaction summary; with the
     # roughly 18,000-token prompts it sends, 12,000 still fits the 32,000 context.
     assert provider["models"]["{env:MFR_LLM_MODEL}"]["limit"] == {"context": 32000, "output": 12000}
     # Setting 4: an explicit shell policy (v2 renamed bash to shell; both are set alike).
@@ -1257,7 +1244,7 @@ def test_hardened_opencode_config_carries_the_required_settings_and_no_secret():
     assert config["permission"]["bash"] == shell
     rules = list(shell.items())
     assert rules[0] == ("*", "ask")  # last match wins: anything unlisted asks, and a headless run rejects it
-    # Tests run only through the time-limited wrapper (#1196): bare pytest is denied, and of the
+    # Tests run only through the time-limited wrapper: bare pytest is denied, and of the
     # task runner only the tasks that run no test are allowed (the rest fall to "*": ask, which a
     # headless worker cannot answer), so `run-task.sh test` is not a way round the limit.
     assert shell["mfr-test *"] == "allow" and shell["mfr-test"] == "allow"
@@ -1382,12 +1369,12 @@ def test_workers_get_their_own_worktrees_and_run_mfr_opencode_under_hc(workers_r
     assert done.returncode == 0, done.stdout + done.stderr
     worktrees = ctx["tmp"] / "agent-worktrees"
     calls = ctx["log"].read_text().splitlines()
-    # One serial warm-up turn on the fresh HOME before any worker starts (Podman trial).
+    # One serial warm-up turn on the fresh HOME before any worker starts.
     assert calls[0] == "mfr-opencode run Reply with the single word OK. Do not use any tool."
     briefs = worktrees / ".briefs"
     start_line = ("Carry out the task in your instructions under the heading TASK BRIEF. It is the only task. "
                   "If you lose track, re-read that block and continue. Start now.")
-    # The brief travels as instructions (sent on every step), never as the prompt (#1196); hc drops
+    # The brief travels as instructions (sent on every step), never as the prompt; hc drops
     # the caller's environment, so the per-worker config is passed through env.
     assert calls[1:] == [f"run --bg --name w-{i} --cwd {worktrees / f'w-{i}'} --no-parent -- "
                          f"env OPENCODE_CONFIG={briefs / f'w-{i}.json'} mfr-opencode run {start_line}"
@@ -1450,7 +1437,7 @@ def test_a_task_can_name_a_brief_file_with_several_lines(workers_repo):
     assert (ctx["tmp"] / "agent-worktrees/.briefs/w-fix.md").read_text() == (
         "TASK BRIEF\n\nTITLE: one\n\nPROBLEM: two\nlines\n")
     # The next ordinary operation: collect needs only the ids, so it still works after the
-    # brief's source file is gone (review of #1227).
+    # brief's source file is gone.
     (ctx["tmp"] / "fix.md").unlink()
     collected = _workers(ctx, "collect", "--tasks", str(ctx["tasks"]), "--logs", str(ctx["tmp"] / "logs"))
     assert collected.returncode == 0, collected.stdout + collected.stderr
@@ -1488,7 +1475,7 @@ def test_workers_refuse_a_malformed_tasks_file_before_any_start(workers_repo, ta
     assert not ctx["log"].exists()
 
 
-# --- gap orchestration VM: egress fence, proof, container (#1172) --------------------
+# --- gap orchestration VM: egress fence, proof, container ---------------------------
 
 # Documentation-only addresses (RFC 5737): never a site's.
 SITE_ENV = """\
@@ -1546,7 +1533,7 @@ def test_fence_renders_an_skuid_allow_list_then_drop_and_the_slice_second_layer(
         body = nft.split(f"chain {name} {{", 1)[1].split("\n    }", 1)[0]
         return [line.strip() for line in body.splitlines() if line.strip()]
 
-    # Only a positive uid match enters the fence (#1181 B1): a packet with no socket
+    # Only a positive uid match enters the fence: a packet with no socket
     # owner (IPv6 neighbour discovery, kernel NFS/iSCSI/WireGuard sockets) cannot match
     # `meta skuid`, so it must fall to the base chain's accept, never to the drop.
     assert chain("output") == [
@@ -1564,13 +1551,13 @@ def test_fence_renders_an_skuid_allow_list_then_drop_and_the_slice_second_layer(
     assert "skuid !=" not in nft and nft.count("meta skuid") == 1
     assert "elements = { 192.0.2.53/32 }" in nft and "elements = { 198.51.100.0/28 }" in nft
     # The negative controls are never allowed, nor is loopback: pasta reaches host-local
-    # services as the agents uid (Podman trial), so no blanket `oifname "lo" accept`.
+    # services as the agents uid, so no blanket `oifname "lo" accept`.
     assert "203.0.113." not in nft and "127.0.0.1" not in nft and '"lo"' not in nft
     assert nft.startswith("# Egress fence") and "table inet mfr_agents\ndelete table inet mfr_agents\n" in nft
     dropin = (out / "user-1500.slice.d/50-mfr-agents-egress.conf").read_text().splitlines()
     # The slice layer is cgroup eBPF, so it filters every network namespace of the slice:
     # without localhost it would cut the container's own loopback, over which OpenCode's
-    # --standalone client reaches its child server (#1181 B2). The host's loopback stays
+    # --standalone client reaches its child server. The host's loopback stays
     # shut by the nftables layer above, which has no loopback accept.
     assert dropin[dropin.index("[Slice]"):] == [
         "[Slice]", "IPAddressDeny=any", "IPAddressAllow=localhost",
@@ -1681,7 +1668,6 @@ def test_install_fence_checks_before_loading_and_removes_for_the_negative_contro
     assert _fence(ctx) == 0 and (nft_file.read_bytes(), dropin.read_bytes()) == installed
     assert ctx["loaded"].exists() and not staged.exists()
     _calls(ctx)
-    # A table nft rejects changes nothing.
     monkeypatch.setenv("NFT_RC", "1")
     nft_file.write_text("previous\n")
     assert _fence(ctx) == 2
@@ -1719,7 +1705,7 @@ def test_install_fence_without_nft_refuses_cleanly_and_changes_nothing(fence_hos
 
 
 @pytest.mark.parametrize("listing", [
-    _nft_listing(1500, op="!=", verdict="accept"),  # the #1181 B1 shape: socket-less packets reach the drop
+    _nft_listing(1500, op="!=", verdict="accept"),  # socket-less packets reach the drop
     _nft_listing(1501),                              # another uid
     "not json",
 ], ids=["skuid-not-equal-accept", "another-uid", "unreadable"])
@@ -1839,9 +1825,8 @@ def test_proof_refuses_to_run_as_another_user(tmp_path, capsys):
 
 
 def test_container_proof_checks_its_own_loopback_which_opencode_workers_need(tmp_path):
-    """#1181 B2: `opencode run --standalone` talks to its child server over 127.0.0.1
-    inside the container, so the container proof must see its own loopback work, fenced
-    or not. On the host the agents uid's loopback is a negative control instead."""
+    """Inside the container the proof needs its own loopback to work, fenced or not;
+    on the host the agents uid's loopback is a negative control."""
     site = vm.load_site(_site(tmp_path))
     spec, allowed, blocked = vm.probe_spec(site, "container")
     assert spec["loopback"] == "container:loopback" and "container:loopback" in allowed
@@ -1919,8 +1904,7 @@ def test_start_refuses_another_user_before_any_probe(start_host, capsys, tmp_pat
 
 
 def test_a_uid_without_a_passwd_entry_is_never_the_agents_user(start_host, capsys, tmp_path, monkeypatch):
-    """Fail closed: an account with no passwd entry (the kit's arbitrary CI uid) is not
-    `agents`, so neither the proof nor start runs; never a KeyError traceback."""
+    """Fail closed: neither the proof nor start runs, and no KeyError traceback."""
     _no_passwd_entry(monkeypatch)
     (tmp_path / "proof").mkdir()
     proof_site = _site(tmp_path / "proof", MFR_VM_AGENTS_USER="agents")
@@ -1935,12 +1919,12 @@ def test_container_runs_with_init_the_sized_limits_and_no_openshift_credentials(
     site = vm.load_site(_site(tmp_path))
     argv = vm.run_args(site)
     assert argv[:2] == ["podman", "run"] and "--init" in argv  # setting 5
-    # Rootless Podman cannot map the kit's uid with its default userns (Podman trial).
+    # Rootless Podman cannot map the kit's uid with its default userns.
     assert {"--userns=keep-id:uid=1000770000,gid=0", "--user=1000770000:0"} <= set(argv)
     assert "--volume=/home/agents/work:/work:Z" in argv
     assert "--volume=/home/agents/work:/work:z" in vm.run_args(vm.load_site(_site(tmp_path, MFR_VM_VOLUME_LABEL="z")))
     assert "--volume=/home/agents/work:/work" in vm.run_args(vm.load_site(_site(tmp_path, MFR_VM_VOLUME_LABEL="none")))
-    # Agent overhead (#1172: requests 2 CPU / 2 GiB, limits 4 CPU / 4 GiB) plus the tools' default 2 CPU / 4 GiB.
+    # Agent overhead (requests 2 CPU / 2 GiB, limits 4 CPU / 4 GiB) plus the tools' default 2 CPU / 4 GiB.
     assert {"--cpus=6", "--memory=8192m", "--memory-swap=8192m", "--memory-reservation=2048m",
             "--cpu-shares=2048"} <= set(argv)
     assert "--env=KUBECONFIG=/dev/null" in argv and "--secret=mfr-dev-litellm" in argv
@@ -1966,12 +1950,11 @@ def test_view_only_ssh_command_attaches_observe_only_or_refuses(tmp_path, reques
     if expected is None:
         assert done.returncode == 2 and done.stdout == ""
     else:
-        # Podman's own runtime dir, so podman exec finds the container (Podman trial).
+        # Podman's own runtime dir, so podman exec finds the container.
         assert done.returncode == 0 and done.stdout.splitlines() == [*expected, f"xdg=/run/user/{os.getuid()}"]
 
 
 def test_view_only_ssh_command_needs_no_passwd_entry(tmp_path):
-    """The kit's arbitrary CI uid has no passwd entry; observe still finds Podman's runtime dir."""
     fake = tmp_path / "podman"
     fake.write_text('#!/bin/sh\nprintf "%s\\n" "$@" "xdg=$XDG_RUNTIME_DIR" "home=${HOME-unset}"\n')
     fake.chmod(0o755)
@@ -2032,7 +2015,7 @@ def test_preflight_fails_clearly_without_delegation_linger_or_subids(tmp_path, c
         assert rc == 2 and err.startswith("agents-vm: preflight failed: ") and message in err
 
 
-# --- the gap scripts' commands are in the kit image (#1183) --------------------------
+# --- the gap scripts' commands are in the kit image ---------------------------------
 # GitLab CI and the bastion run the gap scripts in the kit image, so every external
 # command they call must be in it. The commands are derived from the scripts; the map
 # (tests/helpers_devkit_commands.py) says which recipe input provides each, and is
@@ -2057,11 +2040,10 @@ def test_every_command_the_gap_scripts_call_has_a_recorded_kit_provider():
     missing = {c: sorted(s) for c, s in calls.items() if c not in kitcmd.KIT_COMMANDS}
     assert missing == {}, "add each to KIT_COMMANDS with the kit input that provides it"
     assert sorted(set(kitcmd.KIT_COMMANDS) - set(calls)) == []
-    # The scan reaches the scripts the gap scripts source and the image's own helpers.
     scanned = {p.relative_to(REPO).as_posix() for p in kitcmd.script_paths()}
     assert {"scripts/tools/task-artifact.sh", "scripts/airgap/common.sh", "scripts/gap/import_release.sh",
             "scripts/devkit/install.sh", "images/devkit/bin/mfr-opencode"} <= scanned
-    # The issue's commands (#1183), named independently of the scan.
+    # Commands the gap scripts are known to call, named independently of the scan.
     assert {"cmp", "sha256sum", "python3", "git", "tar", "skopeo", "openssl", "oc", "awk"} <= set(calls)
 
 
@@ -2099,7 +2081,7 @@ def test_each_kit_command_provider_is_installed_by_the_image_recipe():
         if not ok:
             absent.append(f"{name}: {provider}")
     assert absent == [], "the kit image does not provide these gap-script commands"
-    # cmp and diff come from diffutils, which the recipe installs by exact NEVRA (#1183).
+    # cmp and diff come from diffutils, which the recipe installs by exact NEVRA.
     assert "diffutils-0:3.7-12.el9.x86_64" in (li.kit_rpm_lines(REPO) or [])
 
 

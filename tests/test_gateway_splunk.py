@@ -1,4 +1,4 @@
-"""Splunk gateway over the Splunk MCP Server (#1077, ADR-0015): templates
+"""Splunk gateway over the Splunk MCP Server (ADR-0015): templates
 only, parameters rejected not escaped, caps in the composed SPL, the MCP
 2025-06-18 Streamable HTTP client rules, the fail-closed start-up check and
 the text-free site probe.

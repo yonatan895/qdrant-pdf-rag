@@ -23,7 +23,7 @@ LIMIT = 16 * 1024 * 1024
 # Decompressed evidence members and the JSON parsed from them. Unit evidence
 # lists every collected test id per shard, so it grows with the suite: it
 # passed 16 MiB (about 18.7 MiB per shard) once the suite reached ~10.6k
-# tests (train #1339). Downloads and compressed archives stay under LIMIT.
+# tests. Downloads and compressed archives stay under LIMIT.
 MEMBER_LIMIT = 64 * 1024 * 1024
 
 
@@ -67,7 +67,7 @@ def require(condition: bool) -> None:
 
 # GitHub serves at most 1,000 results for a filtered list (workflow runs with
 # event, branch, head_sha, actor, status, created or check_suite_id); a later
-# page reports total_count 0 and no rows (#1285).
+# page reports total_count 0 and no rows.
 API_WINDOW = 1000
 WINDOW_REPORT = 'list exceeds the GitHub 1000-result API window; evidence is incomplete'
 
@@ -287,7 +287,7 @@ def normalize_native(
                     'test_live_agent_contract_and_fresh_trace',
                     'test_live_agent_fixed_overlong_envelope',
                     'test_live_agent_stream_final_matches_buffered',
-                    # A live answer made only of citations is refused (#576).
+                    # A live answer made only of citations is refused.
                     'test_live_citation_only_generation_is_not_accepted',
                     'test_live_agent_disconnect_closes_upstream_then_next_request',
                 ):

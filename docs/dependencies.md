@@ -1,6 +1,6 @@
 # Controlled Python dependency profiles
 
-Contract / scope: issue #371, #482 V0. The supported wheel target is **Linux
+The supported wheel target is **Linux
 x86_64, CPython 3.14 GIL, experimental JIT disabled, glibc >= 2.34**. Other
 architectures, free-threading, newer Python minors, musl and source builds are
 unqualified and fail closed. This is dependency-inventory reproducibility,
@@ -13,7 +13,7 @@ reviewed refresh; every other pin stays fixed.
 The `urllib3` security pin and the directly imported `pyjwt` are also explicit in
 `pyproject.toml`; their runtime/dev lock entries must agree with those project
 dependencies, and urllib3's wheel identity too.
-`hypothesis` (property tests, #817) and its `sortedcontainers` dependency are dev-profile
+`hypothesis` (property tests) and its `sortedcontainers` dependency are dev-profile
 only; they are in neither the runtime nor the build closure, nor any image.
 
 | Profile | File | Consumers |
@@ -56,7 +56,7 @@ venv, or explicitly select an owned CI interpreter with `--python`.
 The wheelhouse must contain exactly the selected profile's wheels; maintain
 separate runtime and dev directories. Missing/corrupt/incompatible/unselected
 wheels fail verification before installation. The one exception is the
-explicit `--allow-extra-wheels` opt-in that only `dev:setup` passes (#1388):
+explicit `--allow-extra-wheels` opt-in that only `dev:setup` passes:
 with `--venv` and `--wheelhouse` it names the unselected wheels, links the
 selected members into a staging directory inside the venv directory (created
 empty if absent, and removed again on refusal), verifies (or, when connected,
@@ -88,8 +88,8 @@ refuses `--connected`, `--internal-index` and `--python`.
 same kit. Outside a kit image it adds no finding.
 
 GitHub uses the same helper and manifest. GitLab jobs run on the dev kit image
-and use `--kit`, so they acquire no package; they no longer read
-`PIP_FIND_LINKS` or `PIP_INDEX_URL` (GH#1118 F5). `--internal-index` remains for
+and use `--kit`, so they acquire no package and do not read
+`PIP_FIND_LINKS` or `PIP_INDEX_URL`. `--internal-index` remains for
 an explicit preparation with an internal HTTPS `PIP_INDEX_URL`: it requires pip
 26.2.2 already in the selected interpreter, downloads only hash-approved wheels,
 ignores inherited extra indexes/configuration, and suppresses download
@@ -126,7 +126,7 @@ runtime profile plus inherited pip. They record that observed inventory under
 `/opt/rag-locks/installed-inventory.json`. Dev/build tools are not installed in
 runtime images. The final process still runs unprivileged.
 
-`pack.sh` reads each actual shipped OCI archive (#1066) through
+`pack.sh` reads each actual shipped OCI archive through
 `scripts/image_inventory.py`; it never executes an image to inspect it. The
 reader first verifies the archive's blobs against their descriptors
 (`scripts/airgap/image_manifest.py`), then the uncompressed layer identities
@@ -141,10 +141,10 @@ transport; an inventory receipt does not replace those checks.
 This Python inventory distinguishes the inherited base, chart and host tools.
 It is not a complete OS vulnerability report or a rights decision for vendored
 JS, charts, skills or model/knowledge assets. Their license inventory, bundled
-notices and open owner decisions are owned by [licensing](licensing.md) (#376);
+notices and open owner decisions are owned by [licensing](licensing.md);
 `scripts/license_inventory.py check` reconciles that record with these locks.
 
-## Trust-store inputs (#894)
+## Trust-store inputs
 
 Two locked wheels carry a CA bundle: `certifi` and `pip` (`pip/_vendor/certifi`).
 Both pins move together with the base image CA store, proven by bundle content,
@@ -157,7 +157,7 @@ ships `ca-certificates` 2026.2.92_v9.0.319-90.3.el9_8, whose bundle keeps only
 base store is now narrower than the two wheels' bundles by C1 and C3; no workaround
 is applied and the wheel pins are unchanged. Re-inspect on each base-image refresh.
 
-## FastEmbed and Pillow (#1064, #895)
+## FastEmbed and Pillow
 
 `fastembed` and `pillow` move together: FastEmbed's Python 3.14 requirement
 declared `pillow<13.0` through 0.9.0, so Pillow 13 could not be locked without
@@ -170,7 +170,7 @@ is the first patched release for GHSA-5x8w-8jj5-q52h (critical) and
 GHSA-654x-cwwv-5j9c (medium); advisory status is evidence, not an approval.
 For a fixed synthetic query and document set, `SparseTextEmbedding` produced
 byte-identical BM25 document and query vectors under fastembed 0.8.0/Pillow
-12.3.0 and 0.9.1/Pillow 13.0.0 (#895).
+12.3.0 and 0.9.1/Pillow 13.0.0.
 
 ## OpenTelemetry (GHSA-mf5v-w3w3-f6cg)
 

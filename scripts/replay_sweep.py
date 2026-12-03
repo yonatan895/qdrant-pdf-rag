@@ -83,7 +83,7 @@ class SweepConfig:
     max_per_doc: int = 3
     limit: int = 8
     prefetch_limit: int | None = None  # None -> production depth for the path
-    # Fusion overrides (issue #845); None -> the Settings value.
+    # Fusion overrides; None -> the Settings value.
     rrf_k: int | None = None
     sparse_weight_nl: float | None = None
     sparse_weight_identifier: float | None = None
@@ -346,7 +346,7 @@ def run_config(
 
 
 def attribution_configs(settings) -> list[SweepConfig]:
-    """The three #1310 cuts: default 16/5, legacy 8/3, and deep 32/5 (per-page 1)."""
+    """The three attribution cuts: default 16/5, legacy 8/3, and deep 32/5 (per-page 1)."""
     max_per_page = settings.retrieve_max_chunks_per_page
     return [
         SweepConfig(label="16/5", limit=16, max_per_doc=5, max_per_page=max_per_page),
@@ -362,7 +362,7 @@ def attribute_config(
     settings,
     headings: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Text-free #1310 attribution over recorded pools at one cut."""
+    """Text-free (a)/(b)/(c)/unclassifiable attribution over recorded pools at one cut."""
     cut = {
         "limit": config.limit,
         "max_per_doc": config.max_per_doc,
@@ -418,7 +418,7 @@ RRF_GRID_SPARSE_WEIGHT = (1.0, 2.0, 3.0, 5.0)
 
 
 def rrf_grid_configs(settings) -> list[SweepConfig]:
-    """The #845 grid: rrf_k x sparse weight, swept separately for NL and
+    """The rrf grid: rrf_k x sparse weight, swept separately for NL and
     identifier queries (the other kind keeps its production weight). Dev
     pools only; adoption goes through a dedicated default-change concern."""
     base = SweepConfig(
@@ -441,7 +441,7 @@ RERANK_GRID_ALPHA = (0.0, 0.25, 0.5, 0.75, 1.0)
 
 
 def rerank_grid_configs(settings) -> list[SweepConfig]:
-    """The #862 grid: rrf_k x candidate depth x rerank_fusion_alpha over
+    """The rerank grid: rrf_k x candidate depth x rerank_fusion_alpha over
     pools that carry cross-encoder scores, plus a rerank-off baseline per
     rrf_k. The reranker axis is the pool file: capture once per arm and
     replay each arm separately. Depth is both the per-leg prefetch and the
@@ -465,12 +465,8 @@ def rerank_grid_configs(settings) -> list[SweepConfig]:
 
 
 def join_headings(records: list[dict], client, collection: str) -> dict[str, str]:
-    """Map every captured chunk id to its local ``heading_path``.
-
-    Fail-closed (HeadingJoinError): every id must resolve in ``collection``
-    with the recorded doc_id and page label. Ids are UUID5 over the source
-    revision and heading path, so a resolved id is the captured chunk; a
-    missing id means the local ingest differs (other sources/rules)."""
+    """Map every captured chunk id to its local ``heading_path``; raise HeadingJoinError
+    unless every id resolves in ``collection`` with the recorded doc_id and page label."""
     recorded: dict[str, dict] = {}
     for record in records:
         if "error" not in record:
@@ -511,7 +507,7 @@ NO_CE_SCORED_WARNING = (
 
 
 def warn_if_no_ce_scored(grid: str, records: list[dict]) -> bool:
-    """Fixed stderr warning when the rerank grid has no CE-scored pool to act on (#588)."""
+    """Fixed stderr warning when the rerank grid has no CE-scored pool to act on."""
     if grid != "rerank" or any((r.get("_meta") or {}).get("ce_scored") is True for r in records):
         return False
     print(NO_CE_SCORED_WARNING, file=sys.stderr)
@@ -562,7 +558,7 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     try:
-        # Venue rule (issue #316): the frozen holdout is an RC-only
+        # Venue rule: the frozen holdout is an RC-only
         # instrument, even for offline replays. Verify before parsing or scoring.
         require_rc_for_golden([args.golden])
         if args.headings_from is not None:
@@ -574,7 +570,7 @@ def main(argv: list[str] | None = None) -> int:
 
     generated = has_generated_entries(entries)
     if generated and refuse_generated_report_path(args.json):
-        # Generated rows: report 0600 and outside git (#1317); refuse before any work.
+        # Generated rows: report 0600 and outside git; refuse before any work.
         print(f"FAIL: {GENERATED_REPORT_OUTPUT_REFUSAL}", file=sys.stderr)
         return 2
 

@@ -58,7 +58,6 @@ def _sample_baseline() -> dict:
 
 
 def test_gate_verdict_no_baseline_records_but_never_drops_errors():
-    """Fail-closed invariant: request errors must NOT be dropped when baseline is missing."""
     verdict, reasons = gate_verdict_l3(_sample_report(), None)
     assert verdict == "baseline"
     report = _sample_report()
@@ -108,7 +107,6 @@ def test_gate_verdict_stage_matrix(case):
 
 
 def test_gate_verdict_env_mismatch_fails_closed():
-    """PR 71 invariant: different environments refuse to gate to prevent spurious regressions."""
     report = _sample_report()
     report["env"] = {"cpu_count": 8, "embed_mode": "vllm", "qdrant_image": "pin-a"}
     baseline = _sample_baseline()

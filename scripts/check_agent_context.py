@@ -31,7 +31,7 @@ SKILL_PROVIDERS = (
     (Path(".agents/mattpocock-skills-provenance.md"), "mattpocock-skills"),
     (Path(".agents/pstack-skills-provenance.md"), "pstack-skills"),
 )
-# Claude Code registration (#787): one thin wrapper per .agents/skills entry,
+# Claude Code registration: one thin wrapper per .agents/skills entry,
 # carrying only its name and description and linking the entry point, which
 # stays the single source of truth. code-review registers under a distinct
 # name so Claude Code's built-in /code-review can never shadow it.
@@ -163,8 +163,7 @@ def check(root: Path, client_limit: int | None = None) -> tuple[list[str], list[
     if entry_size > ENTRY_BUDGET:
         errors.append(f"AGENTS.md + docs/agent-workflow.md: entry path budget requires "
                       f"1..{ENTRY_BUDGET} bytes; got {entry_size}")
-    # The moved acceptance/maintenance reference stays link-checked: it used to
-    # live in docs/agent-workflow.md, which the entry check already covered.
+    # The acceptance/maintenance references are link-checked with the entry path.
     for name in (*REQUIRED[:5], "docs/acceptance.md", "docs/agent-maintenance.md"):
         links(root / name, read(root / name))
 

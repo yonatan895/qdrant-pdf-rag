@@ -1,32 +1,26 @@
 #!/usr/bin/env python3
 """Harness L4 — answer-quality gate: L2 measurements + relevance, repeated.
 
-Where it sits
-    L2 (harness_l2.py) measures the answer tier and gates only structural
-    fails; its rates are trend data because reasoning-model sampling is not
-    run-deterministic. L4 turns those rates into an RC gate without gating
-    noise: it runs the same deterministic stratified sample K times
-    (`--repeats`, default 3) through the L2 runner (one judging path, plus
-    the answer-relevance leg), and compares the per-metric mean against a
-    committed reference (``evals/harness-l4-thresholds.json``) with a
-    tolerance band:
+L2 (harness_l2.py) rates are trend data because reasoning-model sampling is
+not run-deterministic. L4 runs the same deterministic stratified sample
+`--repeats` times (default 3) through the L2 runner with the answer-relevance
+leg, and compares each metric's mean with ``evals/harness-l4-thresholds.json``
+within a tolerance band:
 
-      * at or better than the reference  -> pass
-      * inside the band short of it      -> hold + human-review queue
-      * outside the band                 -> fail
-      * structural fails, request errors, and judge infra errors fail in
-        any repeat, unconditionally.
+  * at or better than the reference  -> pass
+  * inside the band short of it      -> hold + human-review queue
+  * outside the band                 -> fail
+  * structural fails, request errors, and judge infra errors fail in
+    any repeat, unconditionally.
 
-    The deterministic PR gate (``gate-l1``, harness L1) is untouched: L4 is
-    an RC-only tier, never a PR gate. The judge is the local reasoning
-    model over the existing stack — fully offline.
+L4 is an RC-only tier, never a PR gate; the judge is the local reasoning model
+(offline).
 
-Venue (issue #268)
+Venue
     Dev defaults to ``evals/golden.jsonl`` only; the frozen holdout and the
     ``real_manuals`` collection require ``VENUE=rc`` (``eval.datasets``).
-    The reference file is checked against the live venue/embed/reasoning
-    model before any GPU spend — a reference from a different judge tier is
-    not comparable and fails closed.
+    A reference recorded with a different venue, embed or reasoning model
+    fails closed before any GPU spend.
 
 Exit codes: 0 pass; 1 hold (borderline, queue written) or fail; 2 the
 reference cannot be applied (missing/malformed file or env mismatch) —

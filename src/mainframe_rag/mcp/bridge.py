@@ -1,41 +1,31 @@
 """FTP transport for the read-only Zowe MCP bridge (ADR-0003, ADR-0012).
 
-All approved tools speak the z/OS FTP server; nothing here opens any other
-connection. Text reads stay in TYPE A end to end (never ftplib's retrbinary,
-which switches to TYPE I), so the server translates EBCDIC on the wire; the
-received bytes are decoded with `FTPConfig.encoding` (`MCP_FTP_ENCODING`), the
-code page of the server's ASCII output (ISO8859-1, i.e. `latin-1`, which maps every
-byte to one character and never fails, unless the site's FTP.DATA SBDATACONN says
-otherwise, e.g. `MCP_FTP_ENCODING=utf-8`), not the dataset's EBCDIC page. Credentials travel only
-inside ftplib and never enter error strings, logs, or tool results.
+All tools speak only the z/OS FTP server. Text reads stay in TYPE A end to
+end (never ftplib's retrbinary, which switches to TYPE I), so the server
+translates EBCDIC on the wire; the bytes are decoded with `FTPConfig.encoding`
+(`MCP_FTP_ENCODING`), the code page of the server's ASCII output (default
+`latin-1`, which maps every byte and never fails; e.g. `utf-8` when the
+site's FTP.DATA SBDATACONN says so), not the dataset's EBCDIC page.
+Credentials stay inside ftplib and never enter error strings, logs, or tool
+results.
 
 ADR-0012 pilot controls enforced here:
-- Pinned transport mode (D5): verified FTPS (CA bundle + hostname check,
-  fail-closed, zero downgrade fallback) or explicitly owner-accepted plain FTP.
-- Explicit passive mode (`ftp.set_pasv(True)`, D4/G5), mandatory behind
-  OpenShift EgressIP SNAT.
-- Exact-name dataset allowlist (D2/G1): every qualifier and member validated
-  before any FTP command; wildcards, relative GDG references, quotes, case/
-  member tricks, and PDS-without-member NLST fallback are refused.
-- Approved tool subset (`MCP_ENABLED_TOOLS`, D1/D7): default `dataset_read`
-  only; opt-in `job_status` and DD-scoped `jes_spool_read` (`JESMSGLG` and
-  `JESYSMSG` only, verified via `LIST` against bridge-side jobname/owner
-  prefix allowlists before any `RETR`, with explicit `TYPE A`); `uss_read`
-  stays unapproved and is refused.
-- Content screening & untrusted delimiting (D6): control/bidi characters
-  stripped, password-shaped strings redacted (the forms `screen_zos_text`
-  lists), output wrapped in untrusted observation delimiters with breakout
-  neutralization. Text reads pin `SITE NOTRAILINGBLANKS` and
-  `SITE SBSENDEOL=CRLF` (unconfirmed replies proceed, marked by code).
-- Spool window (D6): `jes_spool_read` returns the first quarter and last
-  three quarters of a job log that exceeds the cap (`_spool_window`), bounded
-  by `spool_stream_max_bytes` / `spool_stream_max_s`.
-- Logon-failure breaker (D9): FTP 530 maps to `logon_failed`; at most
-  `threshold` failing logons can be in flight whatever the concurrency, and
-  once tripped no logon reaches the server until cooldown elapses or an
-  operator resets the breaker.
-- Logon-free connectivity probe (D5 point 5): tests `AUTH TLS` and certificate
-  verification without sending credentials.
+- Pinned transport: verified FTPS (CA bundle + hostname check, fail-closed,
+  no downgrade) or explicitly owner-accepted plain FTP.
+- Explicit passive mode, mandatory behind OpenShift EgressIP SNAT.
+- Exact-name dataset allowlist, validated before any FTP command; wildcards,
+  relative GDG references, quotes, case/member tricks and the
+  PDS-without-member NLST fallback are refused.
+- Approved tool subset (`MCP_ENABLED_TOOLS`): default `dataset_read`; opt-in
+  `job_status` and `jes_spool_read` (`JESMSGLG`/`JESYSMSG` only, checked via
+  `LIST` against jobname/owner prefix allowlists before any `RETR`);
+  `uss_read` is refused.
+- Content screening (`screen_zos_text`) and untrusted observation delimiters
+  with breakout neutralization.
+- Spool window: an oversized job log returns its first quarter and last three
+  quarters (`_spool_window`), bounded by the spool stream ceilings.
+- Logon-failure breaker (`LogonBreaker`): FTP 530 maps to `logon_failed`.
+- Logon-free connectivity probe (`probe_transport`).
 """
 
 from __future__ import annotations
@@ -61,11 +51,11 @@ from opentelemetry import trace
 # Closed four-tool vocabulary (ADR-0003); adding a fifth tool requires a new ADR.
 CLOSED_TOOLS: tuple[str, ...] = ("dataset_read", "uss_read", "job_status", "jes_spool_read")
 
-# ADR-0012 D1/D7: approved pilot subset; `uss_read` remains unapproved.
+# ADR-0012 D7: approved pilot subset; `uss_read` is not approved.
 PILOT_APPROVED_TOOLS: tuple[str, ...] = ("dataset_read", "job_status", "jes_spool_read")
 DEFAULT_ENABLED_TOOLS: tuple[str, ...] = ("dataset_read",)
 
-# ADR-0012 D2/Option 4A: only JESMSGLG and JESYSMSG may be read from spool.
+# ADR-0012 D2: only JESMSGLG and JESYSMSG may be read from spool.
 ALLOWED_JES_DDS: frozenset[str] = frozenset({"JESMSGLG", "JESYSMSG"})
 
 TRUNCATION_SUFFIX = "\n[... truncated: output exceeded the byte cap ...]"
@@ -77,18 +67,16 @@ OBS_END_MARKER = "--- END UNTRUSTED Z/OS OBSERVATION ---"
 # (the spool window cuts on line ends). Unverified on the site: ADR-0012 D8.
 TEXT_FORMAT_SITES: tuple[str, ...] = ("NOTRAILINGBLANKS", "SBSENDEOL=CRLF")
 
-# jes_spool_read start-and-end window (maintainer decision 2026-11-21): the
-# framed result fits max_bytes, so the agent's head-only live cap of the same
-# size never drops the tail or the END delimiter. FRAME_RESERVE_BYTES covers
-# the delimiters, the window header and the gap marker; of the rest, the first
-# 1/SPOOL_HEAD_DIVISOR goes to the head (job identity, first steps) and the
-# remainder to the tail (completion codes, abends).
+# jes_spool_read start-and-end window: the framed result fits max_bytes, so
+# the agent's head-only live cap of the same size never drops the tail or the
+# END delimiter. FRAME_RESERVE_BYTES covers the delimiters, window header and
+# gap marker; 1/SPOOL_HEAD_DIVISOR of the rest goes to the head (job identity,
+# first steps) and the remainder to the tail (completion codes, abends).
 FRAME_RESERVE_BYTES = 1024
 SPOOL_HEAD_DIVISOR = 4
-# Extra tail bytes kept before the line trim, so the tail's first safe start
-# (`_tail_start`) usually lies before the last T bytes and a key there is in
-# view of its value. Safety does not rest on this size (separators span any
-# run of whitespace): no kept line starts where a match could span.
+# Extra tail bytes kept before the line trim, so `_tail_start` usually lies
+# before the last T bytes. Safety does not rest on this size: no kept line
+# starts where a redaction match could span.
 TAIL_LOOKBEHIND_BYTES = 4096
 SPOOL_GAP_MARKER = (
     "[... z/OS bridge omitted about {n} bytes between the first and last parts"
@@ -121,7 +109,7 @@ _COMPLETION_CODE_RE = re.compile(r"^[A-Z0-9]{1,8}$")
 _LEVEL2_HEADER = ("JOBNAME", "JOBID", "OWNER", "STATUS", "CLASS")
 _FORBIDDEN_NAME_CHARS = frozenset("'\"*?%/\\")
 
-# D6 redaction patterns (applied after control/bidi stripping).
+# Redaction patterns (applied after control/bidi stripping).
 _PEM_PRIVATE_KEY_RE = re.compile(
     r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"
 )
@@ -174,9 +162,9 @@ _OBS_BOUNDARY_RE = re.compile(
 # Spool text imitating the bridge's own window markers.
 _WINDOW_MARKER_RE = re.compile(r"(?i)\[\s*\.\.\.\s*z/OS\s+bridge\b[^\n]*")
 # Every key a single-line redaction pattern can carry across a line end to its
-# value (the D6 keywords and key-value keys, TSO LOGON, the auth schemes),
-# matched where the text before a candidate tail start ends. The keys are
-# words far shorter than _KEY_SEARCH_CHARS.
+# value (password and key-value keys, TSO LOGON, the auth schemes), matched
+# where the text before a candidate tail start ends. Every key is far shorter
+# than _KEY_SEARCH_CHARS.
 _KEY_WORD_END_RE = re.compile(rf"(?i)(?:{_KV_KEY_WORDS}|logon|bearer|basic)\Z")
 _KEY_SEARCH_CHARS = 64
 # The word run at a tail ring's start, which may be the end of a key cut by the
@@ -295,11 +283,7 @@ def parse_dataset_allowlist(raw: str | Sequence[str]) -> tuple[str, ...]:
 
 
 def parse_enabled_tools(raw: str | Sequence[str]) -> tuple[str, ...]:
-    """Validate `MCP_ENABLED_TOOLS` against the ADR-0012 pilot subset.
-
-    `uss_read` remains unapproved and is refused even if named. Any tool
-    outside the closed four is refused. Empty tool lists are refused.
-    """
+    """Validate `MCP_ENABLED_TOOLS` against the ADR-0012 pilot subset (non-empty)."""
     items = _split_list(raw)
     if not items:
         raise ValueError("MCP_ENABLED_TOOLS must name at least one approved tool")
@@ -334,12 +318,11 @@ def parse_jes_prefixes(raw: str | Sequence[str]) -> tuple[str, ...]:
 
 @dataclass(frozen=True, slots=True)
 class FTPConfig:
-    """Connection + ADR-0012 policy bounds.
+    """Connection settings and ADR-0012 policy bounds.
 
-    Password arrives via env only (there is deliberately no CLI flag for it).
-    `transport_mode` is pinned by configuration: `"ftps"` (verified TLS,
-    fail-closed default) or `"plain"` (requires explicit `plain_ftp_accepted=True`
-    recording site security owner acceptance). Zero automatic downgrade.
+    The password arrives via env only (deliberately no CLI flag). `"plain"`
+    transport requires `plain_ftp_accepted=True` (site security owner
+    acceptance); there is no automatic downgrade from `"ftps"`.
     """
 
     host: str
@@ -399,17 +382,15 @@ class FTPConfig:
 
 
 class LogonBreaker:
-    """FTP 530 logon-failure circuit breaker, bounded under concurrency (D9).
+    """FTP 530 logon-failure circuit breaker, bounded under concurrency (ADR-0012 D9).
 
     Every logon runs inside `logon_slot()`, which admits a caller only while
-    `failures + in_flight < threshold`. So at most `threshold` failing logons
-    are ever in flight or recorded per closed/half-open window, however many
-    calls arrive at once (default 1, so a wrong password cannot revoke the
-    RACF ID). A caller without a slot waits, bounded by the FTP timeout, and
-    re-checks: if the in-flight logon tripped the breaker it is refused without
-    touching the server. Only the logon holds a slot; reads run concurrently.
-    Once tripped, no logon is admitted until `cooldown_s` passes or an operator
-    calls `reset()`; callers after the cooldown are bounded the same way.
+    `failures + in_flight < threshold`, so at most `threshold` failing logons
+    happen per window however many calls arrive (default 1: a wrong password
+    cannot revoke the RACF ID). A caller without a slot waits up to the FTP
+    timeout and re-checks, so a tripped breaker refuses it without touching
+    the server. Only the logon holds a slot; reads run concurrently. Once
+    tripped, no logon is admitted until `cooldown_s` passes or `reset()`.
     """
 
     def __init__(
@@ -490,12 +471,8 @@ class LogonBreaker:
 
 
 def build_verified_tls_context(ca_file: str | None = None) -> ssl.SSLContext:
-    """Strict server-verifying TLS context for FTPS (ADR-0012 D5).
-
-    Always requires certificate verification (`CERT_REQUIRED`), hostname
-    matching (`check_hostname=True`), and TLS 1.2+. Never uses ftplib's
-    unverified stdlib default context.
-    """
+    """Strict server-verifying TLS context for FTPS (ADR-0012 D5), never ftplib's
+    unverified default context."""
     ctx = ssl.create_default_context(purpose=ssl.Purpose.SERVER_AUTH, cafile=ca_file)
     ctx.verify_mode = ssl.CERT_REQUIRED
     ctx.check_hostname = True
@@ -505,7 +482,7 @@ def build_verified_tls_context(ca_file: str | None = None) -> ssl.SSLContext:
 
 @dataclass(frozen=True, slots=True)
 class TransportProbeResult:
-    """Outcome of the one-time logon-free FTP/FTPS connectivity probe (D5)."""
+    """Outcome of the one-time logon-free FTP/FTPS connectivity probe."""
 
     host: str
     port: int
@@ -521,7 +498,7 @@ def probe_transport(
     ca_file: str | None = None,
     ftp_cls: type[ftplib.FTP_TLS] | None = None,
 ) -> TransportProbeResult:
-    """Logon-free connectivity probe (ADR-0012 D5, point 5).
+    """Logon-free connectivity probe (ADR-0012 D5).
 
     Connects to the FTP control port and tests `AUTH TLS` with verified CA and
     hostname checking, then sends `QUIT`. Never sends `USER` or `PASS`.
@@ -573,15 +550,12 @@ def connect(
 ) -> Any:
     """Open one FTP/FTPS session for a single tool call.
 
-    - With a breaker, the whole session setup runs inside its logon slot, so
-      no socket is opened while the breaker is open (see `LogonBreaker`).
-    - In `ftps` mode, builds a verified TLS context (CA + hostname check),
-      completes `AUTH TLS` BEFORE `login()`, refuses any TLS failure with zero
-      downgrade fallback, and protects the data channel with `PROT P`.
-    - In `plain` mode, requires `plain_ftp_accepted=True`.
-    - Sets explicit passive mode (`ftp.set_pasv(True)`) on every session.
-    - `progress`, when given, gets each completed setup stage appended
-      (`SESSION_STAGES`), so the site probe can tell which one failed.
+    With a breaker, the whole setup runs inside its logon slot, so no socket
+    opens while the breaker is open. `ftps` mode completes a verified
+    `AUTH TLS` before `login()`, never falls back on a TLS failure, and
+    protects the data channel with `PROT P`. Every session is passive.
+    `progress`, when given, receives each completed `SESSION_STAGES` stage
+    so the site probe can tell which one failed.
     """
     stages: list[str] = [] if progress is None else progress
     if breaker is None:
@@ -650,19 +624,14 @@ def _open_session(config: FTPConfig, factory: type[ftplib.FTP], progress: list[s
 
 
 def screen_zos_text(text: str) -> str:
-    """Screen raw z/OS text before returning (ADR-0012 D6).
+    """Screen raw z/OS text before returning it (ADR-0012 D6).
 
-    - Normalizes line endings (`\\r\\n`, `\\r`, Unicode line/paragraph seps -> `\\n`).
-    - Strips C0/C1 control characters and Unicode format/bidi characters
-      (category Cc/Cf), retaining only `\\n` and `\\t`.
-    - Redacts PEM private keys, including one cut open by the byte cap (BEGIN
-      without END redacts to the end, END without BEGIN from the start);
-      RACF/TSO/JCL password and passphrase operands
-      (`PASSWORD(x)`, `PHRASE('a b')`, `PW(x)`, `PASS(x)`, `PWD(x)`, the
-      `NEW*` forms, `KEYMASKED`/`KEYENCRYPTED`/`SESSKEY`; any case, quoted or
-      bare, closed or cut open by the byte cap); TSO `LOGON user/pw[/newpw]`;
-      password/secret/token key-value assignments (`=` or `:`); space-separated
-      password values; and Bearer/Basic auth headers.
+    Normalizes line endings to `\\n` and drops control and format/bidi
+    characters (Cc/Cf) except `\\n` and `\\t`, then redacts PEM private keys
+    (including one cut open by the byte cap), RACF/TSO/JCL password and
+    passphrase operands (any case, quoted or bare, closed or cut open), TSO
+    `LOGON user/pw[/newpw]`, password/secret/token key-value assignments,
+    space-separated password values, and Bearer/Basic auth values.
     """
     return _redact_zos_text(_normalize_zos_text(text))
 
@@ -683,7 +652,7 @@ def _normalize_zos_text(text: str) -> str:
 
 
 def _redact_zos_text(cleaned: str) -> str:
-    """The D6 redactions over normalized text (see `screen_zos_text`)."""
+    """The `screen_zos_text` redactions over already-normalized text."""
     cleaned = _PEM_PRIVATE_KEY_RE.sub("[REDACTED]", cleaned)
     cleaned = _PEM_OPEN_BEGIN_RE.sub("[REDACTED]", cleaned)
     cleaned = _PEM_OPEN_END_RE.sub("[REDACTED]", cleaned)
@@ -697,7 +666,7 @@ def _redact_zos_text(cleaned: str) -> str:
 def frame_untrusted_observation(
     text: str, *, tool: str, target: str, window: str | None = None
 ) -> str:
-    """Wrap screened z/OS text in untrusted observation delimiters (D6).
+    """Wrap screened z/OS text in untrusted observation delimiters.
 
     Any embedded delimiter markers inside the payload are neutralized so
     untrusted dataset or spool lines cannot forge an early block close.
@@ -713,17 +682,12 @@ def frame_untrusted_observation(
 
 
 def _pin_text_format(ftp: Any) -> tuple[str, ...]:
-    """Send the `TEXT_FORMAT_SITES` pins before a text read; return the
-    names the server did not confirm.
+    """Send the `TEXT_FORMAT_SITES` pins; return the names not confirmed.
 
-    Confirmed means a reply starting `200` with no "unrecognized" line (z/OS
-    is recalled, not verified, to answer 200 while ignoring an operand; ADR-0012
-    D8(d) checks the wording). A 202, a 200-unrecognized or a
-    5xx (`error_perm`) is a capacity loss (trailing blanks kept), not a
-    security failure: the read proceeds and the name is marked on stderr and
-    the span with the reply code only, never the reply text. A 4xx
-    (`error_temp`) or socket error propagates. Kept out of `connect`, so a
-    SITE failure never touches the logon breaker.
+    An unconfirmed pin (see `site_reply`) is a capacity loss, not a security
+    failure: the read proceeds and the name is marked on stderr and the span
+    with the reply code only, never the reply text. Kept out of `connect`, so
+    a SITE failure never touches the logon breaker.
     """
     unconfirmed: list[str] = []
     for operand in TEXT_FORMAT_SITES:
@@ -741,8 +705,9 @@ def _pin_text_format(ftp: Any) -> tuple[str, ...]:
 def site_reply(ftp: Any, operand: str) -> tuple[str, bool]:
     """Send `SITE <operand>`; return (reply code, confirmed) without the text.
 
-    Confirmed is the `_pin_text_format` rule: a reply starting `200` with no
-    "unrecognized" line. A 5xx (`error_perm`) is an unconfirmed reply; a 4xx
+    Confirmed means a reply starting `200` with no "unrecognized" line (z/OS
+    is recalled, not verified, to answer 200 while ignoring an operand;
+    ADR-0012 D8). A 5xx (`error_perm`) is an unconfirmed reply; a 4xx
     (`error_temp`) or socket error propagates. The code is `???` when the
     reply does not start with three digits."""
     try:
@@ -1003,7 +968,7 @@ def _tail_start(text: str) -> int:
     block it starts inside is redacted from the start by the open-END rule,
     or by `_screen_tail` when its END line is missing too.
     Dropping the first line also drops a CR/LF or character split by the
-    receive. The size of the ring's lookbehind does not matter for safety.
+    receive.
     """
     lead = _LEAD_RUN_RE.match(text)
     lead_run = lead.end() if lead else 0
@@ -1343,7 +1308,7 @@ def validate_tool_policy(name: str, args: dict[str, Any], config: FTPConfig) -> 
 def dataset_read(session: FTPSession, dataset: str, member: str | None = None) -> dict:
     """Read an allowlisted sequential dataset or PDS member (TYPE A).
 
-    No PDS-without-member NLST fallback (ADR-0012 D2 point 3): a 550 from RETR
+    No PDS-without-member NLST fallback (ADR-0012 D2): a 550 from RETR
     returns `not_found` without sending NLST.
     """
     try:
@@ -1412,7 +1377,7 @@ def _parse_job_line(line: str) -> dict[str, Any] | None:
         "raw": line,
     }
     # Completion is rendered from validated tokens only, never raw line text.
-    # Wire spellings beyond RC= are unverified until the D8(c) dry run.
+    # Wire spellings beyond RC= are unverified on the site (ADR-0012 D8).
     rest = " ".join(parts[4:]).upper()
     for token in parts[4:]:
         upper = token.upper()
@@ -1441,7 +1406,7 @@ def _parse_spool_table_line(line: str) -> tuple[int, str, int | None] | None:
     """Parse one JESINTERFACELEVEL=2 spool row: (spool_id_int, ddname, byte_count).
 
     BYTE-COUNT is None when the row has none; it is only a size hint (its
-    units are unverified until the D8 dry run)."""
+    units are unverified on the site)."""
     stripped = line.strip()
     if not stripped or set(stripped) <= {"-"}:
         return None
@@ -1561,7 +1526,7 @@ def job_status(
 
 
 def jes_spool_read(session: FTPSession, job_id: str, spool_id: str) -> dict:
-    """Read one DD-scoped spool file (`JESMSGLG`/`JESYSMSG` only, Option 4A).
+    """Read one DD-scoped spool file (`JESMSGLG`/`JESYSMSG` only).
 
     Always runs `SITE FILETYPE=JES` + `LIST <JOBID>` BEFORE any `RETR` to
     verify both the job's jobname/owner against the bridge-side prefix
@@ -1589,7 +1554,6 @@ def jes_spool_read(session: FTPSession, job_id: str, spool_id: str) -> dict:
         session.ftp.retrlines(f"LIST {jid}", lines.append)
 
         if not any(_is_level2_header(line) for line in lines):
-            # JESINTERFACELEVEL=1 (or unknown) layout: columns would be misread.
             raise _JesUnavailable("LIST lacks the JESINTERFACELEVEL=2 header")
         job_info: dict[str, Any] | None = None
         spool_dds: dict[int, tuple[str, int | None]] = {}
@@ -1617,7 +1581,7 @@ def jes_spool_read(session: FTPSession, job_id: str, spool_id: str) -> dict:
         if ddname not in ALLOWED_JES_DDS:
             return _tool_error(DENIED, "requested z/OS target is not permitted")
 
-        capture = session.read_spool(f"RETR {jid}.{sid}", size_hint=byte_count)  # TYPE A
+        capture = session.read_spool(f"RETR {jid}.{sid}", size_hint=byte_count)
         body, fields, window = _spool_window(
             capture, session.config.encoding, session.config.max_bytes
         )

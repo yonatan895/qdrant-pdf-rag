@@ -119,7 +119,6 @@ def generate_synthetic_golden_corpus(
         title = f"Synthetic Reference {doc_id}"
         header = f"{doc_id} {title}"
 
-        # Cover page (page 1)
         p0 = doc.new_page()
         p0.insert_textbox(
             pymupdf.Rect(72, 72, p0.rect.width - 72, p0.rect.height - 90),
@@ -167,7 +166,6 @@ def generate_synthetic_golden_corpus(
         doc.save(out_dir / f"{doc_id}.pdf")
         doc.close()
 
-    # Distractor document for negative/abstain queries
     distractor = pymupdf.open()
     d0 = distractor.new_page()
     d0.insert_textbox(
@@ -199,7 +197,7 @@ def run_gate(
     Returns (exit_code, delta_markdown).
     """
     try:
-        # Venue rule (issue #316): the frozen holdout is an RC-only
+        # Venue rule: the frozen holdout is an RC-only
         # instrument, even through this gate. Verify before parsing or external work.
         golden_text = read_golden_text(golden_path)
     except DatasetError as exc:
@@ -221,7 +219,7 @@ def run_gate(
     if generated and any(
         refuse_generated_report_path(p) for p in (out_path, summary_path, delta_path)
     ):
-        # Generated rows: text-free, 0600, outside git (#1317); refuse before any work.
+        # Generated rows: text-free, 0600, outside git; refuse before any work.
         msg = f"FAIL: {GENERATED_REPORT_OUTPUT_REFUSAL}"
         print(msg, file=sys.stderr)
         return 2, f"## Retrieval Evaluation Gate (L1)\n\n**ERROR:** {msg}\n"
@@ -272,7 +270,6 @@ def run_gate(
         gen_time = round(time.monotonic() - t0, 2)
         print(f"[*] generated synthetic golden corpus in {gen_time}s", file=sys.stderr)
 
-        # Ingest in hash mode
         os.environ["QDRANT_URL"] = sim.url
         os.environ["QDRANT_COLLECTION"] = target_collection
         os.environ["EMBED_MODE"] = "hash"
@@ -287,7 +284,6 @@ def run_gate(
             return 1, f"## Retrieval Evaluation Gate (L1)\n\n**ERROR:** {msg}\n"
         print(f"[*] ingested synthetic corpus in {ing_time}s", file=sys.stderr)
 
-        # Evaluate
         settings = load_settings()
         if rerank:
             settings = settings.model_copy(update={"rerank_enabled": True})
@@ -330,11 +326,9 @@ def run_gate(
             baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
 
         if update_baseline_flag and report.get("failures", 0) > 0:
-            # A run with query failures must never become the new pin: an
-            # errored retrieval result is not a reference. The refusal
-            # withholds only the baseline write; the reports below still
-            # record the failed run and its failures decide the exit code
-            # (same contract as scripts/eval_retrieval.py, #1213).
+            # A run with query failures never becomes the baseline. Only the write
+            # is withheld: the reports still record the run and its failures set
+            # the exit code (same contract as scripts/eval_retrieval.py).
             print(
                 f"ERROR: --update-baseline refused: {report['failures']} query failures occurred; "
                 f"baseline file left unchanged: {baseline_path}",
@@ -347,7 +341,6 @@ def run_gate(
         elif baseline is not None:
             regressions = check_baseline(report, baseline)
 
-        # Render reports
         delta_md = render_eval(report, baseline, fmt="markdown")
 
         if generated:
@@ -386,20 +379,16 @@ def run_gate(
         return 0, delta_md
 
     finally:
-        # Cleanup collection from Qdrant
         try:
             httpx2.delete(f"{sim.url.rstrip('/')}/collections/{target_collection}", timeout=5.0)
         except (httpx2.HTTPError, OSError):
             pass
-        # Cleanup temp files
         shutil.rmtree(temp_dir, ignore_errors=True)
-        # Restore env
         for k in ("QDRANT_URL", "QDRANT_COLLECTION", "EMBED_MODE", "ALLOW_HASH_MODE"):
             if k in env_backup:
                 os.environ[k] = env_backup[k]
             else:
                 os.environ.pop(k, None)
-        # Stop simulator if we created it
         if not keep_sim:
             try:
                 sim.stop()
@@ -433,7 +422,6 @@ def main(argv: list[str] | None = None) -> int:
         keep_sim=args.keep_sim,
         rerank=args.rerank,
     )
-    # Output delta markdown to stdout for easy pipe/inspection
     print(md)
     return code
 

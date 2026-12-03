@@ -1,5 +1,5 @@
-# F9 bastion for the production namespace (ADR-0009 sections 2 and 8, GH#1118).
-# The roles, names and egress classes are recorded in contract.json.
+# Bastion for the production namespace (ADR-0009 §2 and §8). The roles, names
+# and egress classes are recorded in contract.json.
 #
 # Render and apply from the operator's Windows `oc` (a parameter file avoids
 # PowerShell quoting of the JSON lists):
@@ -11,9 +11,7 @@
 #
 # The bastion has no RBAC, no Secret mount and no token: the operator pipes
 # session credentials into /run/mfr-session/private/ (mfr-session-login).
-# The image is always <repository>@<digest>, so a tag cannot yield a runnable
-# reference. PULL_SECRET is a kubelet pull credential (imagePullSecrets) that
-# the container never sees; no Secret is mounted.
+# PULL_SECRET is a kubelet pull credential the container never sees.
 apiVersion: template.openshift.io/v1
 kind: Template
 metadata:
@@ -192,8 +190,7 @@ objects:
           volumeMounts:
             - name: work
               mountPath: /work
-            # Memory-only session directory: credentials live in its
-            # private/ subdirectory (#1144) and leave with the pod.
+            # Memory-only: credentials live in private/ and leave with the pod.
             - name: session
               mountPath: /run/mfr-session
             - name: kube-root-ca

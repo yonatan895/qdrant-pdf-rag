@@ -1,4 +1,4 @@
-"""Tests for scripts/gap/allowlist.py (GH#1207 Rev 2 §3a, D2)."""
+"""Tests for scripts/gap/allowlist.py."""
 from __future__ import annotations
 
 import json
@@ -59,7 +59,7 @@ def _pack_sh_tree_inputs(pack_sh: Path) -> list[str]:
 
 
 def test_audit_repo_coverage_passes_on_this_checkout():
-    """Rev 2 §3a: every Containerfile COPY source and pack.sh input is refused or
+    """Every Containerfile COPY source and pack.sh input is refused or
     carries a declared exception, and every tracked top-level entry is decided."""
     listed = subprocess.run(
         ["git", "-C", str(ROOT), "ls-files", "-z"],
@@ -141,7 +141,7 @@ def test_layer_replacement_paths(path):
     "scripts/tools/devkit-pin.txt",
     "scripts/airgap/reference-docs.json",
     "scripts/airgap/reference-docs-openshift.paths",
-    # Vendored/nested subcharts and chart locks inside the allowed chart subtree (M1)
+    # Vendored/nested subcharts and chart locks inside the allowed chart subtree
     "charts/mainframe-rag/charts/thirdparty-1.0.0.tgz",
     "charts/mainframe-rag/charts/sub/templates/pod.yaml",
     "charts/mainframe-rag/charts",

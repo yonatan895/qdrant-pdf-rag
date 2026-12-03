@@ -1,8 +1,7 @@
 # Observability and data boundaries
 
 Contract owner for what the system collects, where each signal lives, how
-long it is kept and how it is analyzed. Owners: #529 (observability backend and
-signals), #780 (answer feedback), #782 (backend qualification). Decisions:
+long it is kept and how it is analyzed. Decisions:
 [ADR-0002](adr/0002-otel-backend-posture.md) (sampling and exemplar rules still
 apply),
 [ADR-0006](adr/0006-openobserve-traces-metrics-backend.md) (OpenObserve OSS, the
@@ -14,9 +13,9 @@ feedback store). Maintainer decisions of 2026-10-17 unless noted.
 
 | Tier | Signals and store | Content | Retention | Used for |
 |---|---|---|---|---|
-| 1. Operational telemetry | `/metrics` (Prometheus exposition); OTLP traces; sanitized JSON logs on stdout | **Never** question, answer or excerpt text (OBS-1A, #554) | Traces per the OpenObserve retention setting (chart-owned); logs per the platform's Splunk policy | Latency, failures, root-cause analysis |
-| 2. Quality records | #780 feedback store (SQLite, protected PVC) | **The only runtime home** of question and answer text, plus ratings and comments. Each record carries its own telemetry snapshot, so quality analysis outlives trace expiry | 180 days, explicit purge | Rated-answer analysis |
-| 3. Evaluation | Private golden sets and eval reports (outside git) | Manual-derived text | Manual | #367 metrics; adjudicated `bad` ratings feed it (#780 phase 3) |
+| 1. Operational telemetry | `/metrics` (Prometheus exposition); OTLP traces; sanitized JSON logs on stdout | **Never** question, answer or excerpt text | Traces per the OpenObserve retention setting (chart-owned); logs per the platform's Splunk policy | Latency, failures, root-cause analysis |
+| 2. Quality records | Answer-feedback store (SQLite, protected PVC) | **The only runtime home** of question and answer text, plus ratings and comments. Each record carries its own telemetry snapshot, so quality analysis outlives trace expiry | 180 days, explicit purge | Rated-answer analysis |
+| 3. Evaluation | Private golden sets and eval reports (outside git) | Manual-derived text | Manual | [Eval](eval.md) metrics; adjudicated `bad` ratings feed it |
 
 **Join key.** `request_id`, the agent's server-minted 12-hex id, is the only
 link between tiers. Within trace and log retention, a rated answer leads to its
@@ -33,7 +32,7 @@ would widen access to manual text beyond the protected feedback volume.
   authority on rated answers) and `rag.feedback.records` (recorded, duplicate, dropped,
   failed) on the existing `/metrics`. Bounded labels only, never ids or text.
   Shown beside the request, latency and admission panels.
-- **Purge metrics (feedback service `/metrics`, #804):** the service schedules
+- **Purge metrics (feedback service `/metrics`):** the service schedules
   its own retention purge and exports `rag_feedback_purge_total{outcome}`
   (`truncated`, `deferred`, `error`), `rag_feedback_purge_last_success_timestamp_seconds`
   and `rag_feedback_purged_rows_total{kind}` (bearer-protected, 404 unless
@@ -46,10 +45,10 @@ would widen access to manual text beyond the protected feedback volume.
   No text, ids or request labels.
   The chart ServiceMonitor `rag-feedback` (with `metrics.enabled`, same decision
   as the agent's) scrapes with the service bearer token from the operator Secret.
-- **Periodic analysis report** (#780 phase 2, #805), from an export file of the
+- **Periodic analysis report**, from an export file of the
   feedback store (`feedback:report`; [agent.md](agent.md#answer-feedback)): counts, bounded
   labels, failure clusters and the `request_id`s of bad ratings as trace links. No
-  text and no LLM; it never produces golden or release cases (#806 D6). The report
+  text and no LLM; it never produces golden or release cases. The report
   is counts only, but the export it reads is protected content: delete it afterwards.
 - **Deferred:** an admin UI over the feedback store, until the report proves
   insufficient.
@@ -62,7 +61,7 @@ enabled. A `tracestate` longer than 512 characters (repeated headers combined,
 names matched case-insensitively) is discarded before the SDK parses it, whose
 parser is quadratic on whitespace runs (GHSA-xcq7-p3pf-p88h). `traceparent` is
 kept, so the trace still joins the caller's; shorter values propagate
-unchanged. Since OpenTelemetry 1.45.2 (GHSA-mf5v-w3w3-f6cg, #1250) the SDK
+unchanged. Since OpenTelemetry 1.45.2 (GHSA-mf5v-w3w3-f6cg) the SDK
 itself ignores a `traceparent` longer than 512 characters, so such a request
 starts a new root trace and the SDK logs one fixed warning line. Header
 contents are never logged.
@@ -79,7 +78,7 @@ stay far below it.
 | Traces | OpenObserve OSS, the only trace backend (development, CI and production). |
 | Metrics, dashboards, alerts | Prometheus exposition; the chart renders a `ServiceMonitor` for OpenShift user-workload monitoring when `metrics.enabled`. |
 | Logs | Sanitized JSON on stdout, through the platform's log forwarding to Splunk. |
-| Single-pane backend | **Accepted ([ADR-0006](adr/0006-openobserve-traces-metrics-backend.md); [2026-10-23 record](records/2026-10-23-openobserve-oss-qualification.md), #782).** OpenObserve local mode (single binary, local volume; AGPL-3.0 OSS edition; no modification of Enterprise behaviour or limits). |
+| Single-pane backend | **Accepted ([ADR-0006](adr/0006-openobserve-traces-metrics-backend.md); [2026-10-23 record](records/2026-10-23-openobserve-oss-qualification.md)).** OpenObserve local mode (single binary, local volume; AGPL-3.0 OSS edition; no modification of Enterprise behaviour or limits). |
 | SigNoz | Deprioritized: ClickHouse plus Keeper operations, version migrations, `restricted-v2` admission risk, SSO in paid editions, too heavy for CI. Reconsider only if the platform operates it. |
 
 Trace arrival is checked against OpenObserve by `scripts/trace_arrival.py`, used by

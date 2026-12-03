@@ -1,12 +1,10 @@
-"""Shared test doubles: share builders, pin behavior.
+"""Shared test doubles; never imported by src/.
 
-Pure builders (hits, points, settings, HTTP envelopes) live here and are
-safe to reuse everywhere. Behavior-pinning knobs (batch vs fallback,
-str vs ChatResult, digest chars) stay explicit via arguments — each call
-site names the path it locks so a shared-helper change cannot silently
-flip a fallback pin into a success pin.
-
-Test-only: never imported by src/.
+Pure builders (hits, points, settings, HTTP envelopes) are safe to reuse
+everywhere. Behavior-pinning knobs (batch vs fallback, str vs ChatResult,
+digest chars) stay explicit arguments, so each call site names the path it
+locks and a shared-helper change cannot silently flip a fallback pin into a
+success pin.
 """
 
 from __future__ import annotations
@@ -28,10 +26,6 @@ from qdrant_client import models
 from mainframe_rag.agent.answer import EvidenceEntry, PromptEvidence
 from mainframe_rag.retrieve.query import SearchHit
 
-# ---------------------------------------------------------------------------
-# Golden-query sweep + adversarial wrap battery (docs/testing.md matrices)
-# ---------------------------------------------------------------------------
-
 GOLDEN_FILES = ("evals/golden.jsonl", "evals/paraphrase.jsonl", "evals/holdout.jsonl")
 
 
@@ -45,11 +39,6 @@ def iter_golden_queries():
             line = line.strip()
             if line:
                 yield name, json.loads(line)["query"]
-
-
-# ---------------------------------------------------------------------------
-# Points / hits
-# ---------------------------------------------------------------------------
 
 
 def make_point(pid: str, score: float = 1.0) -> models.ScoredPoint:
@@ -97,9 +86,9 @@ def make_hit(
 
 
 def make_evidence(cites: list[str] | set[str]) -> PromptEvidence:
-    """Parser-test manifest double (issue #364): prompt labels follow the
-    given order for sequences, arbitrary for sets. Identity fields are
-    synthetic — only `cite` and `prompt_index` are read by parse_answer."""
+    """Parser-test manifest double: prompt labels follow the given order for a
+    list, sorted order for a set. Only `cite` and `prompt_index` are read by
+    parse_answer; identity fields are synthetic."""
     ordered = cites if isinstance(cites, list) else sorted(cites)
     return PromptEvidence(
         entries=tuple(
@@ -116,11 +105,6 @@ def make_evidence(cites: list[str] | set[str]) -> PromptEvidence:
             for i, cite in enumerate(ordered, 1)
         )
     )
-
-
-# ---------------------------------------------------------------------------
-# Qdrant / embedder / reranker
-# ---------------------------------------------------------------------------
 
 
 class QdrantFake:
@@ -195,11 +179,6 @@ class PromotingRerankerFake(RerankerFake):
         return [float(i) for i in range(len(texts))]
 
 
-# ---------------------------------------------------------------------------
-# HTTP envelopes (tokenizer POST, vLLM stream/post)
-# ---------------------------------------------------------------------------
-
-
 class PostResp:
     def __init__(self, payload, status_code: int = 200):
         self._payload = payload
@@ -215,9 +194,8 @@ class PostResp:
         return self._payload
 
     def __await__(self):
-        # Dual-mode: HttpxLLMClient awaits .post() on the async path and
-        # calls it plainly on the sync path. Awaiting a PostResp returns
-        # itself so one fake serves both legs.
+        # HttpxLLMClient awaits .post() on the async path and calls it plainly on
+        # the sync path; awaiting returns self so one fake serves both.
         async def _self():
             return self
 
@@ -315,7 +293,7 @@ class HttpxStreamFake:
 
 
 class SlowOpenAIUpstream:
-    """Real-socket OpenAI-compatible chat upstream on 127.0.0.1 (issue #868).
+    """Real-socket OpenAI-compatible chat upstream on 127.0.0.1.
 
     Scripted per request kind (`stream` for `"stream": true` bodies, `post`
     otherwise); each script is one of:
@@ -327,8 +305,7 @@ class SlowOpenAIUpstream:
     It records every request body (parsed, and `raw` as the bytes that
     crossed the socket) and notices when the client closes the
     connection while the script is still running, which is how a real model
-    server learns that its caller gave up. Test-only; no shared state between
-    instances."""
+    server learns that its caller gave up. No state is shared between instances."""
 
     ANSWER = (
         "Reissue the command.\n\nCitations:\n"
@@ -477,11 +454,10 @@ class SlowOpenAIUpstream:
 
 
 class NonPropagatingGateway:
-    """Real-socket stand-in for the model gateway's disconnect behavior
-    (issue #868): when the caller leaves, a streamed request is cancelled
-    upstream, a buffered (`"stream": false`) request is not - the gateway
-    keeps waiting for the engine, as the pinned LiteLLM did in the live check.
-    Forwards one request to `upstream`; test-only."""
+    """Real-socket stand-in for the model gateway's disconnect behavior: when the
+    caller leaves, a streamed request is cancelled upstream, a buffered
+    (`"stream": false`) request is not - the gateway keeps waiting for the
+    engine, as the pinned LiteLLM does. Forwards one request to `upstream`."""
 
     def __init__(self, upstream):
         import threading
@@ -566,11 +542,6 @@ class NonPropagatingGateway:
             writer.close()
 
 
-# ---------------------------------------------------------------------------
-# Representation-gate doubles (issue #362): lifespan/healthz serving checks
-# ---------------------------------------------------------------------------
-
-
 def manifest_envelope(settings, rules_v, completions, *, state=None, **manifest_overrides):
     """Stored-manifest point payload for a chosen contract. Overrides apply
     to the manifest model (e.g. embed_model_revision="rev-2" for drift);
@@ -601,7 +572,7 @@ class ServingManifestQdrant:
 
     envelope=None + points=True reads as legacy; points=False as empty;
     explode=True raises on every call (transport failure → `unknown`).
-    Each call site names the outcome it locks. Alias resolution reads the
+    Alias resolution reads the
     configured name as a flat collection (no alias defined by this double),
     so the served manifest envelope is the physical generation's own.
     """
@@ -644,10 +615,10 @@ class ServingManifestQdrant:
 
 
 class ServingGateFake:
-    """Serving-generation gate double (issues #391 F3/F4): one fixed
-    generation, or `physical=None` to bind to the configured collection
-    (flat local deployment). Gate/refusal tests use the real gate with a
-    scripted Qdrant double instead."""
+    """Serving-generation gate double: one fixed generation, or
+    `physical=None` to bind to the configured collection (flat local
+    deployment). Gate/refusal tests use the real gate with a scripted Qdrant
+    double instead."""
 
     def __init__(self, physical=None, outcome="compatible", details=(), binding=None):
         self.physical = physical
@@ -686,7 +657,7 @@ def published_build(alias, physical, build_id="12345678-1234-4234-8234-123456789
 
 
 class AliasQdrant:
-    """Async Qdrant double for the F4 gate: scripted aliases, physical
+    """Async Qdrant double for the serving gate: scripted aliases, physical
     collections, and per-completions-collection manifest payloads.
 
     `manifests` maps a completion collection name to its payload (or None),
@@ -742,8 +713,8 @@ class AliasQdrant:
 
 
 class StoredChunksFake:
-    """Async read-only double of a data collection's stored points (issue
-    #1314): `retrieve` by id with a payload projection, and `scroll` with
+    """Async read-only double of a data collection's stored points:
+    `retrieve` by id with a payload projection, and `scroll` with
     the pinned server's semantics the neighbour lookup relies on (`must`
     conditions by exact match or inclusive integer range, integer-UUID order,
     `limit`, and a `next_page_offset` when more points match). No write
@@ -796,12 +767,6 @@ class StoredChunksFake:
         page = [SimpleNamespace(id=i, payload=self._project(self.payloads[i], with_payload))
                 for i in matching[:limit]]
         return page, (matching[limit] if len(matching) > limit else None)
-
-
-
-# ---------------------------------------------------------------------------
-# Settings helper
-# ---------------------------------------------------------------------------
 
 
 def settings_kw(**overrides) -> dict:

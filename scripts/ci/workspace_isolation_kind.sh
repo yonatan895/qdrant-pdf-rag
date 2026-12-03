@@ -1,5 +1,5 @@
 #!/bin/sh
-# Kind lane for the F9 workspace isolation proof (#1118 PR-3c, ADR-0009 section 2).
+# Kind lane for the workspace isolation proof (ADR-0009 section 2).
 #
 # Runs scripts/devkit/isolation_proof.py --probe against real NetworkPolicies on a
 # throwaway Kind cluster, then proves the proof fails when isolation is broken.

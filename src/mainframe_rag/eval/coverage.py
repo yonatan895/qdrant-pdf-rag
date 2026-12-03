@@ -1,4 +1,4 @@
-"""Corpus coverage check (issue #1191): which wishlist documents does the
+"""Corpus coverage check: which wishlist documents does the
 deployed corpus serve?
 
     python -m mainframe_rag.eval.coverage --agent-url URL [--wishlist PATH] [--out FILE]
@@ -12,25 +12,18 @@ What leaves the process (docs/eval.md, Corpus coverage check): wishlist ids,
 titles, categories and priorities, a status per item, the doc ids that
 matched a wishlist form number, and title-matched doc ids of a Redbook or
 Redpaper number (`SG24-6366-02`, `sg246366`, `REDP-5123`). Any other
-title-matched doc id is only counted (`other_matches`): a form-number shape
-alone does not prove a public book, since ingest mints that shape from any
-site filename or vendor PDF. Catalog titles, unmatched doc ids,
-the build id and catalog sizes are never printed or written, so the site's
-private documents stay in the gap.
+title-matched doc id is only counted (`other_matches`). Catalog titles,
+unmatched doc ids, the build id and catalog sizes are never printed or
+written, so the site's private documents stay in the gap.
 
-Matching
-    - doc_number rule: the doc id, hyphens dropped, is the form number with
-      an optional two-digit edition (`SA22-7832-13`, `SA227832`). Any hit is
-      `present`.
-    - title rule (a `match: title` item, or a numbered item's fallback):
-      every keyword of one group occurs in a catalog title as a whole word
-      (case-insensitive), optionally only on doc ids that start with one of
-      `doc_id_prefixes`. For a `match: title` item, one document family
-      (editions of one number count once) is `present`; more than one is
-      `ambiguous` unless the item sets `expect_many` (a series). A numbered
-      item found only by title is always `ambiguous`: it may be a sibling
-      book or a renumbered edition.
-    - nothing matched: `missing`.
+Matching: a doc id, hyphens dropped, that is a wishlist form number plus an
+optional two-digit edition is `present`. Otherwise every keyword of one title
+group must occur as a whole word (case-insensitive) in a catalog title,
+optionally only on doc ids starting with one of `doc_id_prefixes`: one
+document family (editions count once) is `present` for a `match: title`
+item, several are `ambiguous` unless it sets `expect_many`, and a numbered
+item found only by title is `ambiguous` (a sibling book or a renumbered
+edition). Nothing matched: `missing`.
 
 Exit status: 0 on a completed run whatever the statuses, 1 when the catalog
 cannot be read (no partial output), 2 on a usage or wishlist error.

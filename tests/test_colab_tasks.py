@@ -57,7 +57,7 @@ class ColabTaskTests(unittest.TestCase):
         self.assertFalse(marker.exists(), "Task input was evaluated as shell source")
 
     def test_prepare_bridges_only_an_explicit_ingest_reingest_choice(self):
-        # Issue #737: production resume of a pending build is an explicit choice.
+        # Production resume of a pending build is an explicit choice.
         boundary = self.boundary
         image = "example.invalid/gateway@sha256:" + "c" * 64
         base = ["scripts/colab.py", "prepare", "--state", "/private/run", "--gateway-image", image]

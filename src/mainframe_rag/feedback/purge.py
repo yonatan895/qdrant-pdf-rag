@@ -1,16 +1,13 @@
-"""Scheduled retention purge for the feedback service (issue #804, ADR-0005).
+"""Scheduled retention purge for the feedback service (ADR-0005).
 
 The service is the single SQLite writer, so it also schedules the purge: one
-asyncio task started with the app, calling the same `FeedbackStore.purge` the
-authenticated `POST /v1/purge` calls. Only an attempt whose result carries
-`wal_truncated: true` counts as success. `wal_truncated: false` (a concurrent
-read snapshot kept pre-delete page images in the WAL) and an exception (for
-example `database is locked` from a foreign writer) are failures that are
-retried: after 60, 300 and 900 seconds within a cycle, then once an hour
-until a truncated result, then back to the daily cadence. Every attempt
-re-runs the same idempotent delete and checkpoint, so retries and restarts
-converge. Nothing here logs or exports text: logs carry counts, the boolean
-and the exception type; metrics carry three bounded outcome labels.
+asyncio task started with the app, calling the same `FeedbackStore.purge` as
+`POST /v1/purge`. Only `wal_truncated: true` counts as success;
+`wal_truncated: false` (a concurrent read snapshot kept pre-delete page images
+in the WAL) and an exception (e.g. `database is locked` from a foreign writer)
+are retried on the ladder below. Every attempt re-runs the same idempotent
+delete and checkpoint, so retries and restarts converge. Logs carry counts, the
+boolean and the exception type only; metrics carry bounded outcome labels.
 """
 
 from __future__ import annotations
@@ -32,10 +29,9 @@ log = logging.getLogger("feedback")
 OUTCOMES: Final = ("truncated", "deferred", "error")
 ROW_KINDS: Final = ("answers", "ratings")
 
-# Protected defaults (ADR-0005, maintainer decision of 2026-10-18): a restore or
-# a re-enable purges before data ages further, the daily cadence is
-# `Settings.feedback_purge_interval_s`, and the retry ladder is a code constant
-# so a site cannot configure a tight loop.
+# Protected defaults (ADR-0005): a restore or a re-enable purges before data
+# ages further, the daily cadence is `Settings.feedback_purge_interval_s`, and
+# the retry ladder is a code constant so a site cannot configure a tight loop.
 FIRST_DELAY_S: Final = 30.0
 RETRY_DELAYS_S: Final = (60.0, 300.0, 900.0)
 CATCH_UP_INTERVAL_S: Final = 3600.0

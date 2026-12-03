@@ -1,8 +1,7 @@
 # ADR-0008: Open WebUI as the main docs platform
 
 - **Status:** accepted (maintainer, 2026-10-26). The maintainer confirmed the
-  fail-closed rule (items 3 and 4) in [a #1070 comment](https://github.com/yonatan895/qdrant-pdf-rag/issues/1070#issuecomment-6420723791).
-  Tracker #1070. Supersedes
+  fail-closed rule (items 3 and 4) the same day. Supersedes
   [ADR-0007](0007-open-webui-docs-front-end.md) in part: its "optional",
   "default-off" and "pilot" framing. Every ADR-0007 condition and no-go item
   stays in force. [ADR-0004](0004-operator-console-htmx.md) and
@@ -21,8 +20,7 @@
      release that never had it.
   2. **Conditions become release gates.** Every condition in ADR-0007 as
      amended is a gate, currently C1, V1 to V3, R1 to R3, S1 to S4, L1, P1,
-     K1 and E1 (the Route-layer block of unenforced endpoints, added with
-     #1083), plus the no-go list. A condition added to ADR-0007 later is a
+     K1 and E1 (the Route-layer block of unenforced endpoints), plus the no-go list. A condition added to ADR-0007 later is a
      gate without a change here. A failed gate blocks the release or the
      site, not only a pilot. Evidence is recorded per pin import (P1) and per
      site.
@@ -74,8 +72,8 @@
 - No condition is weakened. Passing a gate means Open WebUI behaves as the
   condition states, not that a setting exists.
 - The Pipe is the only model. Open WebUI never reaches Qdrant or a gateway.
-  Read with #1255: the Pipe's answer-depth entries are its models, one
-  Function, every entry answering only through the agent.
+  The Pipe's answer-depth entries are its models: one Function, every entry
+  answering only through the agent.
   Amended by [ADR-0010](0010-team-tools-on-open-webui.md): the Pipe is the
   only Docs model, and Open WebUI reaches LiteLLM and the team-tool gateways
   only for Team models.

@@ -1,5 +1,5 @@
 #!/bin/sh
-# CI-only first-party chart lifecycle rehearsal (issue #448 H2b).
+# CI-only first-party chart lifecycle rehearsal.
 #
 # Exercises the migration-required release sequence against the SAME chart
 # source + mapper-generated values and client-side apply mode used by the
@@ -12,8 +12,7 @@
 # operator mark (OTEL_DEPLOYMENT_ENVIRONMENT, caller-supplied B_MARKER); the
 # images stay identical so the data plane cannot drift between revisions.
 #
-# Data/PVC expectations (D2/D3; #360/#391 stay authoritative for data
-# semantics): the chart release must never own a StatefulSet; the chart
+# Data/PVC expectations: the chart release must never own a StatefulSet; the chart
 # namespace PVC identity set and the data-plane namespace PVC identity set
 # must be byte-identical before and after every mutation; serving smoke
 # (expected-substring search through the shared data plane) must pass at
@@ -93,7 +92,6 @@ cleanup() {
 }
 trap 'cleanup' EXIT
 
-# Revision tracking needs python3 (already required by map_values.py).
 revision() {
     helm status "$RELEASE" -n "$NS" -o json | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])'
 }
@@ -124,9 +122,7 @@ smoke() {
     kubectl -n "$NS" exec deploy/rag-agent -- python3 /app/scripts/smoke_search.py \
         --url http://localhost:8080 --query "$SMOKE_QUERY" --expect "$SMOKE_EXPECT"
 }
-# Structural guards after every mutation: chart PVC identities stable and
-# expected, data-plane PVC identities untouched, no StatefulSet anywhere in
-# the chart release inventory or namespace.
+# Structural guards, run after every mutation.
 guards() {
     _expect="$1"
     _have="$(pvc_uids "$NS")" || die "cannot read chart-namespace PVC identities"
@@ -187,7 +183,7 @@ copy_secret() {
 copy_secret "$QDRANT_RELEASE-apikey"
 copy_secret "$GATEWAY_SECRET"
 # The bundled OpenObserve and the agent/ingest OTLP auth header read the
-# operator-created credentials Secret (ADR-0006, #956); without it both pods stay
+# operator-created credentials Secret (ADR-0006); without it both pods stay
 # in CreateContainerConfigError in the isolated namespace.
 [ "${OTEL_BUNDLED:-0}" != 1 ] || copy_secret "${OPENOBSERVE_SECRET:-openobserve-credentials}"
 kubectl get configmap "$GATEWAY_CA" -n "$DATA_NS" -o yaml | sed \

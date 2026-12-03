@@ -1,4 +1,4 @@
-/* Vendored IBM Plex faces for the operator console (ADR-0004 §4).
+/* Vendored IBM Plex faces for the operator console (ADR-0004).
    Served from /ui/static/vendor — never a remote font service; the
    CSP's default-src 'self' covers them. Source: npm @ibm/plex-sans 1.1.0 and
    @ibm/plex-mono 2.5.0 (SIL OFL 1.1, vendor/LICENSE.ibm-plex), Latin-1 split

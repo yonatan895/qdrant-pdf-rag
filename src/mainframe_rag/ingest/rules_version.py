@@ -1,16 +1,15 @@
-"""Extraction-rules version (issue #124).
+"""Extraction-rules version.
 
-The payload content of every point — identifier regexes (#120), chrome
+The payload content of every point — identifier regexes, chrome
 stripping, chunk boundaries, classify labels, source labels and revision
 keys, and the stored field mapping itself — is produced by the rule
-modules below. Nothing used to version that content: ingest skips on file sha
-alone, so a retrieval-side regex widening silently desynced queries (new
-rules) from payloads (old rules) and collapsed recall with no error
-anywhere. This module computes the version instead of asking a human to
-bump a string: sha256 over the source bytes of exactly the modules that
-produce payload content. A rules change always changes the version; a
-version match proves identical rules, which is what the resume skip and
-the collection-level gate both key on.
+modules below. Ingest skips unchanged files on file sha alone, so without
+a version a rules change (say a widened identifier regex) would leave
+payloads on the old rules while queries use the new ones, with no error.
+The version is sha256 over the source bytes of exactly the modules that
+produce payload content, never a hand-bumped string. A rules change always
+changes the version; a version match proves identical rules, which is what
+the resume skip and the collection-level gate both key on.
 
 Included files are the payload producers only — embed models, prompts,
 and retrieval constants do not change what is stored, so they do not
@@ -26,7 +25,6 @@ import hashlib
 from functools import lru_cache
 from pathlib import Path
 
-# Exactly the modules whose changes alter extracted payload content.
 _RULE_MODULES: tuple[str, ...] = (
     "regexes.py",
     "ingest/ibm_pdf.py",

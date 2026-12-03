@@ -1,8 +1,6 @@
 """Shared builders for the eval/harness/retrieval/feedback/MCP suites.
 
-Builders only: they remove literal payloads every suite copied, they never
-switch a behavior pin. Each call site still names the path it locks, so a
-change here cannot silently flip a fallback pin into a success pin
+Builders only, never a behavior pin; each call site names the path it locks
 (``docs/testing.md#shared-doubles-share-builders-pin-behavior``).
 """
 

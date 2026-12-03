@@ -1,10 +1,10 @@
 """scripts/gap/image_layers.py: uncompressed replacement of the app images' src/ and
-scripts/ layers for gap releases (GH#1207 Rev 2 §3a, D1; increment 2).
+scripts/ layers for gap releases.
 
 The base archives are factory-shaped and built by tests/helpers_gap_images.py, whose
 layers are listed explicitly here (the expected entries are the oracle, not the tool's
 own tree reader or .dockerignore matcher). Factory equivalence of the tar form rests on
-test_header_writers_match_factory_bytes and on the live reproduction recorded in the PR.
+test_header_writers_match_factory_bytes.
 """
 from __future__ import annotations
 
@@ -458,7 +458,7 @@ def test_check_candidate_refuses_anything_but_the_planned_image(tmp_path: Path, 
     with pytest.raises(il.LayerStop, match="does not hold the layers rebuilt"):
         il.check_candidate(extra, plan)
     # The same image in other archive bytes is refused too: the archive is bound byte for
-    # byte, not only its manifest, config and blob names (#1418 review N1).
+    # byte, not only its manifest, config and blob names.
     variants_dir = tmp_path / "variants"
     variants_dir.mkdir()
     for name, variant in gi.archive_variants(good, variants_dir).items():

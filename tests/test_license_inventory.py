@@ -1,4 +1,4 @@
-"""Third-party license inventory check (issue #376).
+"""Third-party license inventory check.
 
 Proves the release-visibility contract of scripts/license_inventory.py against the
 real repository record and synthetic changes: an unrecorded or changed
@@ -19,8 +19,8 @@ from scripts import license_inventory as li
 from tests.helpers_airgap import REPO, copy_chart, copy_license_inputs
 from tests.helpers_task_artifact import copy_task_tools
 
-# Open WebUI v0.13.4-slim upstream index (#1357 import) and the derived image the
-# e2e image-openwebui job pushed from it (run 45034752116, manifest digest).
+# The Open WebUI v0.13.4-slim upstream index digest and the manifest digest of the
+# derived image the e2e image-openwebui job pushed from it.
 BASE_DIGEST = "0c4439e78c24c85e3e7a41936771d3b02f0df38daf28a086cd83ca74804f7676"
 OPENWEBUI_DIGEST = "43a12b28e82d975dd042a3bac07b3f7b8e25107a65e4258286430a3ef2ff13e2"
 
@@ -81,7 +81,7 @@ def test_pymupdf_election_is_recorded_as_an_owner_decision_exception_to_legal_co
     inventory = real_inventory()
     entry = next(e for e in inventory["python"] if e["name"] == "pymupdf")
     assert entry["decision"]["owner"] == "yonatan895" and entry["decision"]["date"] == "2026-10-26"
-    # Scope restated 2026-11-27 (#1318): the election itself is unchanged.
+    # The restated scope leaves the election itself unchanged.
     assert entry["decision"]["scope"] == "ingest and operator-run offline tools"
     assert entry["elected"] == "AGPL-3.0-only"
     assert "scope restated 2026-11-27" in entry["approval_ref"]
@@ -124,12 +124,12 @@ def test_recorded_decisions_match_the_maintainer_dispositions():
                 "asset:ibm-plex", "model:bm25-sparse-weights"):
         assert by_id[cid]["status"] == "approved" and by_id[cid]["decision"]["owner"] == "yonatan895"
     assert by_id["asset:ibm-plex"]["class"] == "permissive"
-    # ADR-0006 (#956): AGPL OpenObserve is network-copyleft but approved for the
+    # ADR-0006: AGPL OpenObserve is network-copyleft but approved for the
     # unmodified binary; otelcol-contrib is permissive. Both are bound to images.txt.
     assert by_id["image:openobserve"]["class"] == "network-copyleft"
     assert by_id["image:openobserve"]["status"] == "approved" and by_id["image:openobserve"]["obligation"]
     assert by_id["image:otelcol-contrib"]["license_spdx"] == "Apache-2.0"
-    assert "image:jaeger" not in by_id  # OpenObserve is the only trace backend (#956)
+    assert "image:jaeger" not in by_id  # OpenObserve is the only trace backend (ADR-0006)
     assert by_id["image:openobserve"]["bind"]["images_txt"].endswith("openobserve:v1.1.2")
     assert by_id["image:oauth-proxy"]["decision"]["escalation"] == "maintainer -> platform team"
     assert by_id["model:bm25-sparse-weights"]["license_spdx"] == "Apache-2.0"
@@ -138,7 +138,7 @@ def test_recorded_decisions_match_the_maintainer_dispositions():
 
 
 def test_open_webui_licence_records_the_maintainer_decision_and_its_conditions():
-    """ADR-0007 L1 (#1074): both Open WebUI images.txt lines (derived bundle
+    """ADR-0007 L1: both Open WebUI images.txt lines (derived bundle
     member and upstream build base) carry a record bound to their pins, classed
     proprietary (BSD-3 plus a branding clause, non-OSI), approved by the
     2026-10-24 maintainer decision with its conditions kept in the record."""
@@ -328,7 +328,7 @@ def resolve_everything(inventory):
 
 
 def test_release_refuses_a_pending_legal_confirmation_even_when_approved_and_current():
-    """#376: pymupdf's election is approved only pending legal confirmation. Flipping its
+    """pymupdf's election is approved only pending legal confirmation. Flipping its
     status and recording a current release approval must still not release it."""
     inventory = real_inventory()
     resolve_everything(inventory)
@@ -392,7 +392,7 @@ def test_unrecorded_image_pin_is_flagged_then_passes_after_the_record_is_added(t
 
 @pytest.mark.parametrize(("old", "new", "record"), [
     ("sha256:efb96a94", "sha256:b0e04fe6", "image:qdrant"),
-    # #1074: changing the recorded Open WebUI digest must not rebind the approved entry.
+    # Changing the recorded Open WebUI digest must not rebind the approved entry.
     (OPENWEBUI_DIGEST, "d" * 64, "image:openwebui"),
 ], ids=["qdrant", "openwebui"])
 def test_changed_image_digest_requires_re_review(tree, capsys, old, new, record):
@@ -404,7 +404,7 @@ def test_changed_image_digest_requires_re_review(tree, capsys, old, new, record)
 
 
 def test_every_reference_docs_set_has_exactly_one_matching_approved_record():
-    """GH#1174: the gate covers every manifest row, bound to the same archive and licence."""
+    """The gate covers every manifest row, bound to the same archive and licence."""
     rows = json.loads((REPO / li.REFERENCE_DOCS).read_text())["sets"]
     records = [e for e in real_inventory()["components"] if e.get("kind") == "reference-docs"]
     assert sorted(r["bind"]["reference_docs"]["set"] for r in records) == sorted(row["id"] for row in rows)
@@ -450,7 +450,7 @@ def test_reference_docs_manifest_drift_fails_the_gate(tree, capsys, change):
 
 
 def test_oauth_proxy_record_names_the_upstream_mit_licence_and_the_registry_terms():
-    """The upstream openshift/oauth-proxy LICENSE is MIT (#1174 inventory A8); the image
+    """The upstream openshift/oauth-proxy LICENSE is MIT; the image
     is still pulled under Red Hat registry terms, so the record keeps both and stays
     proprietary-class."""
     entry = next(e for e in real_inventory()["components"] if e["id"] == "image:oauth-proxy")
@@ -587,7 +587,7 @@ def test_notices_carry_real_texts_and_open_decisions_and_refuse_a_missing_member
 
 
 
-# --- dev kit scope (#1118, ADR-0009 §8) -------------------------------------
+# --- dev kit scope (ADR-0009 §8) -------------------------------------------
 
 GPL_DECISION_REF = "gh:yonatan895/qdrant-pdf-rag#1118 issuecomment-6480982316"
 
@@ -598,14 +598,12 @@ def kit_problems(inventory, root=REPO):
 
 
 # The RPMs whose header tags use a Fedora legacy abbreviation with several SPDX
-# readings (read from the pinned image, 2026-10-31), approved by the maintainer.
+# readings (read from the pinned image), approved by the maintainer.
 AMBIGUOUS_RPMS = {"cracklib", "cracklib-dicts", "gzip", "less", "libcbor", "libdb", "libeconf", "libedit",
                   "libfdisk", "libfido2", "libpwquality", "libseccomp", "libutempter", "openssh",
                   "openssh-clients", "pam", "shadow-utils-subid", "util-linux", "util-linux-core"}
 ALL_LICENCES_REF = "https://github.com/yonatan895/qdrant-pdf-rag/issues/1118#issuecomment-6543481300"
-# The kit scope approval in force: the maintainer's decision of 2026-11-15 on #1250
-# (OpenTelemetry 1.45.1/0.66b1 -> 1.45.2/0.66b2). 833299c9… (#1228), 32132abe…
-# (#1181) and 854999ae… (#1118) are superseded.
+# The kit scope approval in force; earlier kit approvals are superseded.
 KIT_SCOPE_APPROVAL_REF = "https://github.com/yonatan895/qdrant-pdf-rag/pull/1250#issuecomment-6898865253"
 APPROVED_KIT_DIGEST = "0c4f16f9a6dfee431160ab100547d2d3729a48c5dd1495068357a6f1106a2fb0"
 
@@ -627,7 +625,7 @@ def test_repository_kit_record_passes_the_enforced_gate_at_the_approved_digest()
 def test_kit_approvals_are_exactly_the_maintainers_recorded_decisions():
     """GPL-only RPMs carry the 2026-10-28 decision, the ambiguous-tag RPMs the 2026-10-31
     one; nothing else is approved, and each tag stays as recorded from the RPM header.
-    diffutils (#1183, GPLv3+) entered under the GPL decision."""
+    diffutils (GPLv3+) is covered by the GPL decision."""
     kit = real_inventory()["devkit"]
     approved = {e["name"]: e for e in kit["components"] if e["status"] == "approved"}
     assert set(approved) == {"crun", "diffutils", "git-core", "tar"} | AMBIGUOUS_RPMS
@@ -696,7 +694,7 @@ def _edit(path, old, new):
     # An RPM leaves the list while its record stays.
     (lambda t: _edit(t / "images/devkit-packages.txt", "libcbor-0:0.7.0-5.el9.x86_64\n", ""),
      "devkit:rpm:libcbor: recorded RPM libcbor-0:0.7.0-5.el9.x86_64 is not in images/devkit-packages.txt"),
-    # An agent tool (#1172) is re-pinned: a pin-bump PR re-reviews its licence.
+    # An agent tool is re-pinned: a pin-bump PR re-reviews its licence.
     (lambda t: _edit(t / "images/devkit/agents/opencode-pin.txt", "version: 2.2.5", "version: 2.2.6"),
      "devkit:kit-tool:opencode: images/devkit/agents/opencode-pin.txt differs from the record"),
     # Its committed licence text drifts from the pinned, recorded bytes.
@@ -726,7 +724,7 @@ def test_every_tool_pin_the_devkit_image_reads_is_a_kit_tool_pin():
 
 def test_agent_tool_records_bind_their_pins_and_licence_texts():
     """herdr-core (Apache-2.0) and OpenCode (MIT, the v2.2.5 tag's LICENSE: the archive has
-    none) are kit tools whose licence texts the kit notices carry (#1172)."""
+    none) are kit tools whose licence texts the kit notices carry."""
     kit = {e["id"]: e for e in real_inventory()["devkit"]["components"]}
     for tool, spdx in (("herdr-core", "Apache-2.0"), ("opencode", "MIT")):
         entry = kit[f"kit-tool:{tool}"]

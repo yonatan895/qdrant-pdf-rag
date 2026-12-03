@@ -1,10 +1,10 @@
-"""Open WebUI acceptance executor (#1070, #1073): runs the checks against a live Kind deployment.
+"""Open WebUI acceptance executor: runs the checks against a live Kind deployment.
 
     python3 -I acceptance.py STATE_DIR [PHASE]   (via acceptance.sh run, or acceptance.sh operator ...)
 
-PHASE is `checks` (default: the full check list), `team-tools` (after acceptance.sh team-tools,
-#1077: the Splunk gateway and ADR-0010 T4), `zos-read` (after acceptance.sh zos-read, #1294: the
-z/OS bridge and ADR-0012 reads on the Docs path) or, in the operator-deploy lane (#1118 B3),
+PHASE is `checks` (default: the full check list), `team-tools` (after acceptance.sh team-tools:
+the Splunk gateway and ADR-0010 T4), `zos-read` (after acceptance.sh zos-read: the z/OS bridge
+and ADR-0012 reads on the Docs path) or, in the operator-deploy lane,
 `first-pass` (before the admin API key), `record`, `rollback-off` and `rollback-on` (K1), and
 `paced`: one question on the three Open WebUI paths at once against the slow-model stand-in
 (scripts/mock_vllm.py MOCK_PACED_*; CI stand-in models only).
@@ -47,7 +47,7 @@ EDIT_KEY = "JWT_EXPIRES_IN"
 EDIT_VALUE = "4w"
 PROBE = os.path.join(HERE, "..", "ci", "egress_probe.py")
 INSPECT = os.path.join(HERE, "inspect_data.py")
-# Team tools (#1077): acceptance.sh team-tools renders these (deploy/gateways/splunk-gateway.example.json).
+# Team tools: acceptance.sh team-tools renders these (deploy/gateways/splunk-gateway.example.json).
 TOOL_CALL = os.path.join(HERE, "team_tool_call.py")
 TEAM_GROUP = "internal-team"
 TEAM_REASONING_MODEL = "mock-reasoning"
@@ -56,14 +56,14 @@ TEAM_TEMPLATES = ["errors_by_host", "job_runs"]
 TEAM_PROXY_CLOSED = ("/api/v1/configs/tool_servers", "/api/v1/configs/tool_servers/verify", "/openai/config/update",
                      "/api/v1/tasks/config/update", "/api/v1/tools/id/server:mcp:splunk/specs",
                      "/api/v1/tools/id/server:mcp:splunk/mcp/app/rpc", "/api/v1/tools/create")
-# z/OS dataset reads (#1294, ADR-0012): acceptance.sh zos-read renders the bridge with this allowlist
+# z/OS dataset reads (ADR-0012): acceptance.sh zos-read renders the bridge with this allowlist
 # (ZOS_ALLOWLIST) and mounts kind-zos.yaml's fixtures; ZOS_DENIED is in the tree but not on the list.
 ZOS_TARGET = "LANEZOS.NOTES(OPSNOTE)"
 ZOS_DENIED = "LANEZOS.NOTES(HIDDEN)"
 ZOS_FIXTURE_KEYS = {ZOS_TARGET: "opsnote", ZOS_DENIED: "hidden"}
 ZOS_CHAT = os.path.join(HERE, "zos_chat.py")
 ZOS_CLIENT = "pod/zos-read-client"
-# kind-zos.yaml's read-only mount of Secret rag-zos-pipe in the client pod (the Pipe's secret, #1400).
+# kind-zos.yaml's read-only mount of Secret rag-zos-pipe in the client pod (the Pipe's secret).
 ZOS_PIPE_SECRET_FILE = "/etc/mainframe-rag/zos-pipe/pipe-secret"
 # Inside the agent pod (the one pod the bridge admits): the bearer is read from the agent's own env.
 ZOS_AUTH_CODE = (
@@ -442,7 +442,6 @@ class Acceptance:
         canaries["webui-secret-key"], canaries["oidc-client-secret"] = secret["webui"], secret["client"]
         self.add(checks.scan_logs(self.logs, canaries))
 
-    # -------------------------------------------------------------- the run
     def run(self) -> bool:
         users = self.sign_in_all()
         self.identity(users)
@@ -468,7 +467,7 @@ class Acceptance:
         return checks.check_answer(self.ask(self.canary1))
 
     def legacy_chat(self) -> checks.Verdict:
-        """#1255: a chat stored with the pre-manifold model id, continued with the model the
+        """A chat stored with the pre-manifold model id, continued with the model the
         frontend resolves for it (the served default_models)."""
         listed = self.s.whoami("docs-user").get("models", [])
         status, config = self.s.api("docs-user", "GET", "/api/config")
@@ -477,7 +476,7 @@ class Acceptance:
                            chat_models=[client.DOCS_FUNCTION])
         return checks.check_legacy_chat(listed, default, turn)
 
-    # -------------------------------------------------------------- team tools (#1077, ADR-0010 T4)
+    # -------------------------------------------------------------- team tools (ADR-0010 T4)
     def team_tools(self) -> bool:
         """After acceptance.sh team-tools re-rendered Open WebUI with the Splunk gateway (bearer mode)
         against the fake Splunk. The admin step of docs/deploy.md step 9 is done through the admin API
@@ -606,14 +605,11 @@ class Acceptance:
         verdict.name = "team-log-canary"
         return verdict
 
-    # -------------------------------------------------------------- z/OS dataset reads (#1294, ADR-0012)
+    # -------------------------------------------------------------- z/OS dataset reads (ADR-0012)
     def zos_read(self) -> bool:
-        """After acceptance.sh zos-read: the chart's bridge in mock mode and the agent with the chart's
-        ZOWE_MCP_*. Docs-path turns through the deployed agent from a pod outside it: the allowlisted read
-        without the Pipe's secret (#1400), then with it an allowlisted read, a denied read and the next
-        ordinary request, then the allowlisted read with a wrong secret; the agent's audit lines (none for
-        the turns without the secret), the bridge's bearer and both NetworkPolicy directions, and no secret
-        or fixture text in any log."""
+        """After acceptance.sh zos-read (the chart's bridge in mock mode, the agent with the chart's
+        ZOWE_MCP_*): Docs-path turns from a pod outside the agent with no, the right and a wrong Pipe
+        secret; audit lines only for authorized turns, both NetworkPolicy directions, clean logs."""
         render = os.path.join(self.state, "render-zos")
         rendered = json.loads(read_text(os.path.join(render, "bridge-deployment.json")))
         ready = kc("rollout", "status", "deploy/rag-mcp-ftp", "--timeout=60s").returncode == 0
@@ -714,7 +710,7 @@ class Acceptance:
         verdict.name = "zos-log-canary"
         return verdict
 
-    # -------------------------------------------------------------- operator lane (#1118 B3)
+    # -------------------------------------------------------------- operator lane
     def repo_sha(self) -> str:
         return read_text(os.path.join(self.state, "render", "pipe.sha256")).strip()
 
@@ -764,7 +760,7 @@ class Acceptance:
         self.add(checks.check_rollback_on(before, after, self.repo_sha(), next_chat.ok))
         return checks.overall(self.verdicts)
 
-    # -------------------------------------------------------------- copy-out and restore (#1376)
+    # -------------------------------------------------------------- copy-out and restore
     def copy_later(self) -> bool:
         """After the copy-out and the next airgap:deploy (B's stand-in): an answered chat the copy
         does not hold, kept for restored."""
@@ -786,7 +782,6 @@ class Acceptance:
         self.add(checks.check_restored(later, self.s.chat_ids("docs-user")))
         return checks.overall(self.verdicts)
 
-    # -------------------------------------------------------------- slow model (#1118)
     def paced(self) -> bool:
         """The slow-model stand-in: a first token after a long silence, then a long stream.
         The same marked question goes down the browser's path, the API path for a saved

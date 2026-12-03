@@ -110,9 +110,7 @@ class ChatStub:
 
 
 def test_search_returns_cite_fields_without_calling_llm(client):
-    """/v1/search is lexical+dense retrieval only (issue #20 PR C): cite
-    fields come back, the model is never reached, and the response carries
-    one 12-hex request id minted by the middleware."""
+    """The response also carries one 12-hex request id minted by the middleware."""
     assert app_mod.llm.calls == 0  # type: ignore[attr-defined]
     resp = client.post("/v1/search", json={"query": "IEA500I", "product": "z/OS"})
     assert resp.status_code == 200
@@ -146,12 +144,10 @@ def test_answer_validates_citations_and_script(client):
 def test_answer_hit_limit_sets_every_answer_retrieval_and_never_search(
     monkeypatch, synthetic_pdf, servable_representation_gate, env, depth
 ):
-    """Issue #1191: ANSWER_HIT_LIMIT (default 16 since #1274; 8, the former fixed constant, before)
-    is the hit count of every answer retrieval (/v1/answer, both chat routes,
-    the console and each leg of an anchored follow-up). /v1/search keeps its
-    caller's limit and its own default of 8. Candidate selection (on by
-    default since #1368) widens these retrievals, so it is set off here; its
-    own limits are pinned by test_candidate_selection_widens_answer_retrievals_only."""
+    """ANSWER_HIT_LIMIT is the hit count of every answer retrieval (/v1/answer,
+    both chat routes, the console and each leg of an anchored follow-up);
+    /v1/search keeps its caller's limit and its own default of 8. Candidate
+    selection widens these retrievals, so it is set off here."""
     limits: list[tuple[str, int]] = []
 
     def search(_qdrant, _embedder, _collection, query, *, limit, **_kwargs):
@@ -207,9 +203,9 @@ _SELECT_PLAIN_OPENER = "How do I restart the widget service?"
 def test_candidate_selection_widens_answer_retrievals_only(
     monkeypatch, synthetic_pdf, servable_representation_gate, path, payload, asked
 ):
-    """Issue #1309: with ANSWER_SELECT_ENABLED on, each answer retrieval (both
-    legs of an anchored follow-up included, whether or not its antecedent
-    names an identifier: that leg's head is pinned, not bypassed) asks for
+    """With ANSWER_SELECT_ENABLED on, each answer retrieval (both legs of an
+    anchored follow-up included, whether or not its antecedent names an
+    identifier: that leg's head is pinned, not bypassed) asks for
     ANSWER_SELECT_CANDIDATES hits; an identifier turn and /v1/search keep
     their own limits."""
     limits: list[tuple[str, int]] = []
@@ -272,10 +268,8 @@ class _NoStoredReads:
 def test_neighbour_expansion_off_keeps_every_answer_hit_as_retrieved(
     monkeypatch, servable_representation_gate, path, payload, final, select
 ):
-    """Issue #1314: with ANSWER_EXPAND_ENABLED off (on by default since #1368) no stored
-    point is read and every response hit is the retrieved hit, key for key
-    (no parent-id key), on /v1/answer and /v1/chat, first turn and anchored
-    follow-up, with candidate selection on or off."""
+    """No stored point is read; hits match key for key (no parent-id key) on
+    /v1/answer and /v1/chat, both turns, candidate selection on or off."""
     from tests.test_answer_expand import Corpus
 
     corpus = Corpus().add([("A", [(3, 3)] * 3)])
@@ -299,10 +293,10 @@ def test_neighbour_expansion_off_keeps_every_answer_hit_as_retrieved(
 def test_neighbour_expansion_on_ships_neighbours_as_their_own_hits(
     monkeypatch, servable_representation_gate, path, payload, final
 ):
-    """Issue #1314: on, the response hits are the retrieved hit (unchanged,
-    first) and then its neighbours, each with its own id and text and the
-    parent's id and score, on the stream finals and the buffered chat body
-    alike; the supplied evidence carries them under the next labels."""
+    """The retrieved hit comes first, unchanged, then its neighbours, each with
+    its own id and text and the parent's id and score, on the stream finals
+    and the buffered chat body alike; the supplied evidence carries them under
+    the next labels."""
     from mainframe_rag.eval.capture import evidence_capture
     from tests.fakes import StoredChunksFake
     from tests.test_answer_expand import Corpus
@@ -345,25 +339,22 @@ def test_neighbour_expansion_on_ships_neighbours_as_their_own_hits(
 
 
 def test_answer_surfaces_inferred_citation_provenance(client, monkeypatch):
-    """Issue #269: bracket-only cites stay validated but are flagged, so no
-    client or eval has to guess the provenance."""
-    # Bare bracket markers, no explicit Citations: block: the cheapest
-    # fabrication path (issue #269).
+    # Bare bracket markers, no Citations: block: the cheapest fabrication path.
     monkeypatch.setattr(app_mod, "llm", ChatStub("Reissue the command after initialization completes [1]."))
     resp = client.post("/v1/answer", json={"query": "IEA500I"})
     assert resp.status_code == 200
     body = resp.json()
     assert body["citations"] == [_hit().cite]
     assert body["citations_inferred"] is True
-    # Issue #299: the response carries which prompt excerpt the marker
-    # pointed at, 1-based, so right-index/wrong-index is measurable.
+    # The 1-based prompt excerpt the marker pointed at, so right-index/wrong-index
+    # is measurable.
     assert body["inferred_indices"] == [1]
 
 
 def test_answer_refuses_without_reasoning_model(monkeypatch, servable_representation_gate):
     monkeypatch.delenv("LLM_MODEL_REASONING", raising=False)
     monkeypatch.setenv("QDRANT_URL", "http://localhost:6333")
-    # CI/dev embed profile: hash mode, explicitly allowed (PR D fail-fast)
+    # Hash embeddings need the explicit dev/CI opt-in.
     monkeypatch.setenv("EMBED_MODE", "hash")
     monkeypatch.setenv("ALLOW_HASH_MODE", "true")
     with TestClient(app_mod.app) as c:
@@ -375,8 +366,7 @@ def test_answer_refuses_without_reasoning_model(monkeypatch, servable_representa
 
 
 def test_answer_strips_fabricated_body_citation(client, monkeypatch):
-    """No cite outside the hit set may reach the client — including ones the
-    model quotes mid-answer (issue #20 PR C)."""
+    """A fabricated cite the model quotes mid-answer is stripped too."""
     fabricated = "SA22-9999-99 Not Retrieved, Made Up > Path, p. 9-9"
     monkeypatch.setattr(app_mod, "llm", ChatStub(
         f"Answer text.\n{fabricated}\n{_hit().cite}\n\nCitations:\n- {_hit().cite}\n"
@@ -385,7 +375,7 @@ def test_answer_strips_fabricated_body_citation(client, monkeypatch):
     assert resp.status_code == 200
     body = resp.json()
     assert fabricated not in body["answer"]
-    assert _hit().cite in body["answer"]  # retrieved cite survives mid-answer
+    assert _hit().cite in body["answer"]
     assert body["citations"] == [_hit().cite]
 
 
@@ -404,8 +394,8 @@ def _eight_long_hits() -> list[SearchHit]:
 
 
 def test_answer_rejects_retrieved_but_unsupplied_citation(client, monkeypatch):
-    """Issue #364: a hit dropped by budget packing is not evidence, so citing
-    it is rejected even though retrieval found it."""
+    """A hit dropped by budget packing is not evidence, even though retrieval
+    found it."""
     hits = _eight_long_hits()
     monkeypatch.setattr(app_mod, "retrieve_search", lambda *a, **k: (hits, "identifier", {}))
     monkeypatch.setattr(app_mod.settings, "prompt_max_context_chars", 1000)
@@ -433,7 +423,6 @@ def test_answer_rejects_retrieved_but_unsupplied_citation(client, monkeypatch):
     body = resp.json()
     assert body["citations"] == []
     assert body["citations_inferred"] is False
-    # The prompt itself never contained excerpt 8.
     prompt = llm.messages[-1].content
     assert "[2]" in prompt and "[3]" not in prompt and "[8]" not in prompt
 
@@ -473,10 +462,8 @@ def test_answer_stream_rejects_retrieved_but_unsupplied_citation(client, monkeyp
 
 
 def test_strip_unauthorized_removes_fabricated_cites_in_every_wrapping():
-    """No cite outside the allowed set survives the body strip however it is
-    wrapped (multi-digit list markers, blockquote, backticks, quotes, parens,
-    bold/italic, markdown links, angle brackets), no half-peeled markup is
-    left behind, and the list parser normalizes the same wrappers."""
+    """No half-peeled markup is left behind, and the list parser normalizes the
+    same wrappers."""
     from mainframe_rag.agent.cites import strip_unauthorized_citations, valid_citations
 
     allowed = {_hit().cite}
@@ -514,10 +501,7 @@ def test_strip_unauthorized_removes_fabricated_cites_in_every_wrapping():
 
 
 def test_citation_unwrapping_has_no_depth_limit():
-    """Issue #876 (found by the #817 property tests): unwrapping stopped after
-    six levels, so a 7-deep wrapped fabricated cite stayed in the body while a
-    6-deep one was stripped. Normalization now reaches a fixed point at any
-    depth and is idempotent."""
+    """Normalization reaches a fixed point at any depth and is idempotent."""
     from mainframe_rag.agent.cites import normalize_citation_line, strip_unauthorized_citations
 
     allowed = {_hit().cite}
@@ -563,8 +547,6 @@ def test_strip_unauthorized_leaves_prose_and_inline_mentions():
 
 
 def test_answer_script_block_passes_through_unvalidated(client, monkeypatch):
-    """script is code: citation-shaped lines inside the fence are returned
-    verbatim (documented behavior, issue #20 PR C)."""
     monkeypatch.setattr(app_mod, "llm", ChatStub(
         "Answer text.\n\n```jcl\n// see SA22-9999-99 Not Retrieved, Made Up > Path, p. 9-9\n"
         f"IOSCMDS LIST\n```\n\nCitations:\n- {_hit().cite}\n"
@@ -578,9 +560,7 @@ def test_answer_script_block_passes_through_unvalidated(client, monkeypatch):
 
 
 def test_healthz_degraded_paths_leak_no_upstream_text(client, monkeypatch):
-    """Round-7 item 2 + issue #391 F3: a degraded /healthz is an HTTP
-    failure (503) and still must not forward Qdrant response bodies or
-    exception text to the caller."""
+    """A degraded /healthz is a 503."""
 
     class NotReady:
         status_code = 503
@@ -610,9 +590,8 @@ def test_healthz_degraded_paths_leak_no_upstream_text(client, monkeypatch):
 
 
 def test_router_and_http_exception_errors_use_fixed_envelopes(client):
-    """HTTPException.detail developer text never reaches a client body
-    (round 8); router-level 404/405 and a disabled /metrics use the same
-    stable shape (round 5, issue #187)."""
+    """HTTPException.detail developer text never reaches a client body;
+    router-level 404/405 and a disabled /metrics use the same stable shape."""
 
     @app_mod.app.get("/teapot")
     def teapot():
@@ -672,7 +651,7 @@ def test_healthz_qdrant_unready_structured(client, monkeypatch):
     assert resp.status_code == 503
     body = resp.json()
     assert body == {"code": "qdrant_unready", "message": "qdrant is not ready"}
-    assert "refused" not in resp.text  # diagnostics stay in logs
+    assert "refused" not in resp.text
 
 
 def _ready_pool():
@@ -700,11 +679,9 @@ class _UpstreamSpy:
 
 
 def test_livez_makes_no_upstream_call_but_healthz_does(client, monkeypatch):
-    """Issue #1018 criterion 1: the OAuth-bypassed /livez probe does no work.
-    Every upstream client the app holds is a recording, failing spy; repeated
-    /livez hits touch none of them and never run the readiness evaluation,
-    and the body is fixed. Positive control: /healthz DOES reach the spied
-    pool, so the spies observe the real path."""
+    """The OAuth-bypassed /livez probe touches no upstream client (each is a
+    recording, failing spy), never runs the readiness evaluation and returns a
+    fixed body."""
     touched: list[str] = []
     evaluated: list[str] = []
     real_evaluate = app_mod.evaluate_healthz
@@ -728,16 +705,14 @@ def test_livez_makes_no_upstream_call_but_healthz_does(client, monkeypatch):
     assert client.get("/healthz").status_code == 503
     assert evaluated == ["evaluate_healthz"]
     assert "http.get" in touched
-    # ...and liveness is still unaffected afterwards.
     assert client.get("/livez").json() == {"status": "alive"}
 
 
 def test_healthz_representation_drift_degrades(client, monkeypatch):
-    """Issues #362 + #391 F3: a drifted stored generation degrades /healthz
-    with the explicit outcome AND an HTTP failure (smoke fails closed,
-    K8s probes treat it as unready). The real gate runs against a SYNC
-    Qdrant double, pinning the isawaitable shim — production always passes
-    the async client, test doubles ride either shape."""
+    """A drifted stored generation degrades /healthz with the explicit outcome
+    AND an HTTP failure (smoke fails closed, K8s probes treat it as unready).
+    The gate runs against a SYNC Qdrant double to pin the isawaitable shim:
+    production passes the async client, test doubles ride either shape."""
     from types import SimpleNamespace
 
     from mainframe_rag.ingest.completion import completion_collection_name
@@ -777,8 +752,8 @@ def test_healthz_representation_drift_degrades(client, monkeypatch):
 
 def test_healthz_representation_legacy_unknown_and_pending_degrade(client, monkeypatch):
     """Legacy (points, no contract), unreadable and pending-migration stores
-    degrade with their explicit outcomes (issue #391 F2); exception text
-    never reaches the body."""
+    degrade with their explicit outcomes; exception text never reaches the
+    body."""
     from mainframe_rag.ingest.completion import completion_collection_name
     from mainframe_rag.ingest.rules_version import extraction_rules_version
     from tests.fakes import ServingManifestQdrant, manifest_envelope
@@ -816,10 +791,9 @@ def test_healthz_representation_legacy_unknown_and_pending_degrade(client, monke
 
 
 def test_cached_resolution_failure_logs_error_type_on_every_refusal(client, monkeypatch, caplog):
-    """Issue #1211: the gate caches a resolution failure for the TTL, so one
-    probe carries the fault, but every refused request still gets the fixed
-    envelope and still logs the exception class at error level (error
-    contract: `error_type` in logs, never the exception text)."""
+    """The gate caches a resolution failure for the TTL, but every refused
+    request still gets the fixed envelope and logs the exception class at error
+    level (`error_type`, never the exception text)."""
     import logging
 
     import mainframe_rag.agent.serving as serving_mod
@@ -852,10 +826,9 @@ def test_cached_resolution_failure_logs_error_type_on_every_refusal(client, monk
 
 
 def test_failed_healthz_during_a_store_blip_does_not_refuse_later_requests(client, monkeypatch):
-    """Issue #1211 / PR #1243: /healthz validates with `fresh=True`. When that
-    one validation meets a store blip, /healthz reports it, but the failure is
-    not recorded for requests: once the store is back the next request is
-    served instead of getting 503 for the rest of the TTL."""
+    """/healthz validates with `fresh=True`: a store blip it meets is reported
+    but not recorded for requests, so once the store is back the next request
+    is served instead of getting 503 for the rest of the TTL."""
     import mainframe_rag.agent.serving as serving_mod
     from mainframe_rag.ingest.rules_version import extraction_rules_version
     from tests.fakes import AliasQdrant, manifest_envelope, published_build
@@ -896,9 +869,8 @@ def test_failed_healthz_during_a_store_blip_does_not_refuse_later_requests(clien
 
 
 def test_lifespan_refuses_pending_contract(monkeypatch):
-    """Issue #391 F2: an interrupted migration blocks startup, not only the
-    live /healthz signal — the interval before a probe observes it must not
-    serve queries against a half-verified generation."""
+    """An interrupted migration blocks startup too: before a probe observes it,
+    queries must not run against a half-verified generation."""
     set_agent_env(monkeypatch)
 
     from mainframe_rag.agent.serving import ServingGeneration
@@ -919,11 +891,11 @@ def test_lifespan_refuses_pending_contract(monkeypatch):
 
 
 def test_unservable_generation_refuses_retrieval_with_fixed_503(client, monkeypatch):
-    """Issue #391 F3: a legacy (points, no contract), unreadable-metadata or
-    empty generation refuses retrieval with the stable 503 before any
-    embed/LLM work; retrieve_search is never called, the outcome and
-    transport text stay out of the body, and liveness never reflects data
-    state (an empty install is ready so deploy -> ingest cannot deadlock)."""
+    """A legacy (points, no contract), unreadable-metadata or empty generation
+    refuses retrieval with the stable 503 before any embed/LLM work; the
+    outcome and transport text stay out of the body, and liveness never
+    reflects data state (an empty install is ready so deploy -> ingest cannot
+    deadlock)."""
     from tests.fakes import AliasQdrant
 
     class ExplodingAliases(AliasQdrant):
@@ -959,10 +931,9 @@ def test_unservable_generation_refuses_retrieval_with_fixed_503(client, monkeypa
 
 
 def test_gate_degrades_after_metadata_drift_and_recovers(client, monkeypatch):
-    """Issue #391 F3 acceptance: start compatible, then introduce an
-    incompatible contract — readiness turns non-success and retrieval stops
-    without an agent restart; `retrieve_search` runs only for the verified
-    state. Restoring the contract restores service, again without a restart."""
+    """Readiness turns non-success and retrieval stops on an incompatible
+    contract without an agent restart; `retrieve_search` runs only for the
+    verified state, and restoring the contract restores service."""
     from mainframe_rag.ingest.rules_version import extraction_rules_version
     from tests.fakes import AliasQdrant, manifest_envelope, published_build
 
@@ -1015,9 +986,8 @@ def test_gate_degrades_after_metadata_drift_and_recovers(client, monkeypatch):
 
 
 def test_answer_chat_and_stream_refused_before_core(client, monkeypatch):
-    """Issues #391 F3 (+ F2 pending): every conversational path, streaming
-    included, refuses with the same 503 JSON envelope before the core opens —
-    never a 200 SSE stream that dies later."""
+    """Every conversational path, streaming included, refuses with the same 503
+    JSON envelope, never a 200 SSE stream that dies later."""
     from tests.fakes import ServingGateFake
 
     monkeypatch.setattr(app_mod, "serving_gate", ServingGateFake(outcome="pending"))
@@ -1045,10 +1015,9 @@ def test_answer_chat_and_stream_refused_before_core(client, monkeypatch):
 
 
 def test_request_binds_validated_physical_and_alias_switch_revalidates(client, monkeypatch):
-    """Issue #391 F4: retrieval is bound to the validated physical name, so
-    an alias swap cannot redirect an in-flight or cached request; after
-    revalidation the new target is served and the alias name itself is never
-    queried."""
+    """Retrieval is bound to the validated physical name, so an alias swap
+    cannot redirect an in-flight or cached request; after revalidation the new
+    target is served and the alias name itself is never queried."""
     from mainframe_rag.ingest.rules_version import extraction_rules_version
     from tests.fakes import AliasQdrant, manifest_envelope, published_build
 
@@ -1298,9 +1267,9 @@ def test_rerank_recovery_restores_readiness_and_next_search(client, rerank_leg, 
 
 
 def test_non_finite_upstream_score_fails_closed_not_500(client, rerank_leg, monkeypatch):
-    """#1012: a NaN reranker score used to flow into the response and 500 on
-    JSON encoding. Both legs spent on it now fail the call closed (502, fixed
-    body, strict JSON), and the next ordinary search works once it recovers."""
+    """A NaN reranker score on both legs fails the call closed (502, fixed
+    body, strict JSON) instead of a 500 on JSON encoding, and the next ordinary
+    search works once it recovers."""
     upstream, _ = rerank_leg
 
     def search(qdrant, embedder, collection, query, *args, reranker=None, **kwargs):
@@ -1344,10 +1313,10 @@ def _strict(text: str):
     ],
 )
 def test_non_finite_hit_score_never_emits_invalid_json(client, monkeypatch, path, body, bad):
-    """#1012: a NaN/Infinity reaching a payload must never ship as a bare
-    NaN/Infinity token or a 500/traceback. Every JSON body and every SSE
-    data frame parses under a strict parser; the outcome is either a normal
-    response or the fixed error envelope / terminal error frame."""
+    """A NaN/Infinity reaching a payload never ships as a bare token or a
+    500/traceback: every JSON body and SSE data frame parses strictly and is
+    either a normal response or the fixed error envelope / terminal error
+    frame."""
     hit = _hit().model_copy(update={"score": bad})
     monkeypatch.setattr(app_mod, "retrieve_search", lambda *a, **k: ([hit], "identifier", {}))
     resp = client.post(path, json=body)
@@ -1367,8 +1336,6 @@ def test_non_finite_hit_score_never_emits_invalid_json(client, monkeypatch, path
 
 
 def test_error_shape_is_structured(client, monkeypatch):
-    """Stable {"code", "message"} JSON — no stack traces to the client."""
-
     def boom(*_a, **_k):
         raise RuntimeError("qdrant exploded: select * from secrets")
 
@@ -1395,8 +1362,7 @@ UNSEARCHABLE_QUERIES = ["   ", "\t\n", "\x00x", "a\x1bb"]
     ids=["search", "answer", "answer-sse"],
 )
 def test_blank_or_control_query_refused_before_any_work(client, monkeypatch, path, extra):
-    """Issue #579: whitespace-only and NUL/C0-control queries get the fixed
-    422 envelope with zero retrieval (embed/Qdrant) and zero LLM calls."""
+    """Whitespace-only and NUL/C0-control queries get the fixed 422 envelope."""
     search = MagicMockSearch()
     llm = FakeLLM()
     monkeypatch.setattr(app_mod, "retrieve_search", search.search)
@@ -1420,9 +1386,6 @@ def test_padded_real_query_is_searched_unmodified(client, monkeypatch):
 
 
 def test_answer_retrieval_failure_reads_retrieval_failed(client, monkeypatch):
-    """Same fault, same code+message on every endpoint: a retrieval failure on
-    /v1/answer reads exactly like one on /v1/search."""
-
     def boom(*_a, **_k):
         raise RuntimeError("qdrant exploded: internal detail")
 
@@ -1434,8 +1397,6 @@ def test_answer_retrieval_failure_reads_retrieval_failed(client, monkeypatch):
 
 
 def test_answer_llm_failure_reads_answer_failed(client, monkeypatch):
-    """A model or parse failure is not mislabeled as a retrieval fault."""
-
     class ExplodingLLM:
         def chat(self, _messages, *args, **kwargs):
             raise RuntimeError("llm exploded: internal detail")
@@ -1448,10 +1409,10 @@ def test_answer_llm_failure_reads_answer_failed(client, monkeypatch):
 
 
 def test_parse_answer_shape_and_rejected_attempt_telemetry():
-    """Citation shape plus the issue #299 attempt counters: shape-bad vs
-    shape-valid-unmapped attempts are counted (no model text shipped), a
-    body-level fabricated standalone line is stripped and counted by the one
-    shared predicate, and abstention zeroes citations but not the attempts."""
+    """Shape-bad vs shape-valid-unmapped attempts are counted (no model text
+    shipped), a body-level fabricated standalone line is stripped and counted
+    by the one shared predicate, and abstention zeroes citations but not the
+    attempts."""
     content = (
         "Answer text.\n\nCitations:\n"
         "- SA22-0000-00 Synthetic Reference, Chapter 2 > IEA500I, p. 1-6\n"
@@ -1492,50 +1453,44 @@ def test_parse_answer_shape_and_rejected_attempt_telemetry():
 
 
 def test_parse_answer_bracketed_fallback():
-    """Item 1: [n] fallback resolves the manifest's prompt label [n] when
-    Citations: is absent (issue #364)."""
+    """[n] resolves the manifest's prompt label [n] when Citations: is absent."""
     cite1 = "SA22-0000-00 Synthetic Reference, Chapter 1 > System parameters, p. 1-3"
     cite2 = "SA22-0000-00 Synthetic Reference, Chapter 2 > IEA500I, p. 1-6"
     ordered = [cite1, cite2]
 
-    # 1. [2] only -> manifest label 2 -> cite2
     res1 = parse_answer("Details in [2].", make_evidence(ordered))
     assert res1.citations == [cite2]
     assert res1.citations_inferred is True
     assert res1.inferred_indices == [2]
 
-    # 2. Citations: exact line still wins (not inferred)
+    # An exact Citations: line wins over inference.
     res2 = parse_answer(f"Answer text based on [2].\n\nCitations:\n{cite1}", make_evidence(ordered))
     assert res2.citations == [cite1]
     assert res2.citations_inferred is False
 
-    # 3. z/OS (3.1), (2), APARs (1, 2) in parentheses with no Citations: -> zero inferred cites
+    # Parenthesized numbers are not citation markers.
     res3 = parse_answer("Runs on z/OS (3.1) with APARs (1, 2) and option (2).", make_evidence(ordered))
     assert res3.citations == []
     assert res3.citations_inferred is False
 
-    # 4. Mixed [1] and [2] and [1, 2] -> both, de-duped
     res4 = parse_answer("Points from [1] and [2], summarized in [1, 2].", make_evidence(ordered))
     assert res4.citations == [cite1, cite2]
     assert res4.citations_inferred is True
     assert res4.inferred_indices == [1, 2]
 
-    # 5. Out of bounds index [99] -> zero inferred
     res5 = parse_answer("See [99].", make_evidence(ordered))
     assert res5.citations == []
     assert res5.citations_inferred is False
-    # Issue #299: the attempt is visible through the shared inline regex
-    # even though the index resolves to nothing.
+    # The attempt stays visible through the shared inline regex.
     assert res5.inline_bracket_present is True
 
 
 def test_parse_answer_refusal_zeroes_citations():
-    """Issue #135: a correct refusal that ships the prompt-mandated
-    Citations: list must not look grounded while grounding nothing."""
+    """A refusal that ships the prompt-mandated Citations: list must not look
+    grounded while grounding nothing."""
     cite = _hit().cite
     allowed = {cite}
 
-    # 1. Refusal + trailing Citations: list of real chunks -> zeroed
     raw = (
         "No information regarding private key material is available in the "
         "excerpts.\n\nCitations:\n"
@@ -1546,7 +1501,6 @@ def test_parse_answer_refusal_zeroes_citations():
     assert parsed.citations_inferred is False
     assert "private key" in parsed.answer
 
-    # 2. Refusal + bracket inference -> zeroed, inference suppressed
     parsed2 = parse_answer(
         "The excerpts do not contain that. See [1].", make_evidence([cite])
     )
@@ -1554,16 +1508,14 @@ def test_parse_answer_refusal_zeroes_citations():
     assert parsed2.citations_inferred is False
     assert parsed2.inferred_indices == []
 
-    # 3. Canonical anchored phrasing (prompt rule 4) fires the same zeroing
+    # The prompt's rule-4 phrasing zeroes the same way.
     parsed3 = parse_answer(
         f"The excerpts do not contain the requested parameter.\n\nCitations:\n{cite}",
         make_evidence(allowed),
     )
     assert parsed3.citations == []
 
-    # 4. Non-refusal answers keep their citations — the zeroing must not
-    # over-strip (a narrative answer that mentions a marker phrase only as
-    # a refusal does).
+    # The zeroing must not over-strip a non-refusal answer.
     parsed4 = parse_answer(
         f"The procedure is documented.\n\nCitations:\n{cite}", make_evidence(allowed)
     )
@@ -1571,11 +1523,9 @@ def test_parse_answer_refusal_zeroes_citations():
 
 
 def test_parse_answer_grounded_answer_with_hedging_sentence_keeps_citations():
-    """Issue #135 live-probe regression: the LFAREA answer opens with a
-    hedging refusal-shaped sentence ("The excerpts do not contain a specific
-    value for LFAREA, as the setting depends on ...") and then answers with
-    real syntax. Marker presence alone would zero real grounding; the
-    abstention shape (small non-refusal remainder) must not."""
+    """An answer that opens with a refusal-shaped hedge and then answers with
+    real syntax keeps its citations: marker presence alone must not zero real
+    grounding."""
     cite1 = "SA22-0000-00 Synthetic Reference, Chapter 1 > System parameters, p. 1-3"
     cite2 = "SA22-0000-00 Synthetic Reference, Chapter 2 > IEA500I, p. 1-6"
     allowed = {cite1, cite2}
@@ -1597,8 +1547,7 @@ def test_parse_answer_grounded_answer_with_hedging_sentence_keeps_citations():
     assert parsed.citations == [cite1, cite2]
     assert "LFAREA" in parsed.answer
 
-    # Whole-response recognition (#630): a refusal plus an extra non-refusal
-    # clause is a mixed answer, not a complete refusal — it keeps its
+    # A refusal plus a non-refusal clause is a mixed answer: it keeps its
     # citation and is never zeroed on length alone.
     mixed = (
         "The excerpts do not contain a specific value for the LFAREA "
@@ -1610,23 +1559,19 @@ def test_parse_answer_grounded_answer_with_hedging_sentence_keeps_citations():
 
 
 def test_parse_answer_citations_positions_and_case():
-    """Citations block at top, middle, or uppercase CITATIONS: must not eat prose."""
     cite1 = "SA22-0000-00 Synthetic Reference, Chapter 1 > System parameters, p. 1-3"
     allowed = {cite1}
 
-    # 1. Top-placed Citations: without blank line before prose
     raw_top = f"Citations:\n{cite1}\nActual explanation text here."
     res_top = parse_answer(raw_top, make_evidence(allowed))
     assert res_top.citations == [cite1]
     assert res_top.answer == "Actual explanation text here."
 
-    # 2. Middle-placed Citations: without blank line before subsequent prose
     raw_mid = f"Intro paragraph.\n\nCitations:\n{cite1}\nMore operational detail."
     res_mid = parse_answer(raw_mid, make_evidence(allowed))
     assert res_mid.citations == [cite1]
     assert res_mid.answer == "Intro paragraph.\n\nMore operational detail."
 
-    # 3. Uppercase CITATIONS: header
     raw_upper = f"Intro paragraph.\n\nCITATIONS:\n{cite1}\nMore detail."
     res_upper = parse_answer(raw_upper, make_evidence(allowed))
     assert res_upper.citations == [cite1]
@@ -1638,35 +1583,31 @@ def test_parse_answer_code_fence_and_script_extraction():
     cite1 = "SA22-0000-00 Synthetic Reference, Chapter 1 > System parameters, p. 1-3"
     allowed = {cite1}
 
-    # 1. Labeled ```jcl block returns both non-empty answer and extracted script
     raw_jcl = f"To apply parameter updates:\n\n```jcl\n//JOB1 JOB ...\n//STEP1 EXEC PGM=IEFBR14\n```\n\nCitations:\n{cite1}"
     res_jcl = parse_answer(raw_jcl, make_evidence(allowed))
     assert res_jcl.citations == [cite1]
     assert res_jcl.answer == "To apply parameter updates:"
     assert res_jcl.script == "//JOB1 JOB ...\n//STEP1 EXEC PGM=IEFBR14"
 
-    # 2. Bare unlabeled fence unwraps to answer body; script is None
     raw_bare = f"```\nAll text in code fence\n```\n\nCitations:\n{cite1}"
     res_bare = parse_answer(raw_bare, make_evidence(allowed))
     assert res_bare.citations == [cite1]
     assert res_bare.answer == "All text in code fence"
     assert res_bare.script is None
 
-    # 3. Thinking block dropped, JCL script extracted, prose answer preserved
     raw_think = f"```thought\nAnalyzing parmlib member...\n```\nFinal operational guidance.\n```rexx\n/* REXX */\nSAY 'HELLO'\n```\nCitations:\n{cite1}"
     res_think = parse_answer(raw_think, make_evidence(allowed))
     assert res_think.citations == [cite1]
     assert res_think.answer == "Final operational guidance."
     assert res_think.script == "/* REXX */\nSAY 'HELLO'"
 
-    # 4. OPS rule fences are script languages too
+    # OPS rule fences are script languages too.
     res_ops = parse_answer(
         "Here is the rule:\n```ops\n)TOD 00:10,4 HOURS\n```\nDone.", make_evidence(set())
     )
     assert res_ops.script == ")TOD 00:10,4 HOURS"
     assert "```ops" not in res_ops.answer
 
-    # 5. text/markdown fences unwrap into the answer without a script
     res_text = parse_answer(
         "Here is explanation:\n```text\nSome plain text prose\n```\nAnd:\n```markdown\n* bullet point\n```\nDone.",
         make_evidence(set()),
@@ -1677,16 +1618,14 @@ def test_parse_answer_code_fence_and_script_extraction():
 
 
 def test_parse_answer_script_lang():
-    """Issue #336: the extracted script's language tag survives parsing."""
     cite1 = "SA22-0000-00 Synthetic Reference, Chapter 1 > System parameters, p. 1-3"
     allowed = {cite1}
 
-    # Uppercase tag normalizes to lowercase
     res = parse_answer(f"Fix:\n\n```JCL\n//JOB1 JOB\n```\n\nCitations:\n{cite1}", make_evidence(allowed))
     assert res.script == "//JOB1 JOB"
     assert res.script_lang == "jcl"
 
-    # Multiple scripts: bodies join, first tag wins
+    # Multiple scripts: bodies join, first tag wins.
     res_multi = parse_answer(
         f"Both:\n\n```jcl\n//JOB1 JOB\n```\n\n```rexx\nSAY 'HI'\n```\n\nCitations:\n{cite1}",
         make_evidence(allowed),
@@ -1694,19 +1633,17 @@ def test_parse_answer_script_lang():
     assert res_multi.script == "//JOB1 JOB\n\nSAY 'HI'"
     assert res_multi.script_lang == "jcl"
 
-    # Bare fence unwraps to prose: no script, no lang
     res_bare = parse_answer(f"```\nplain\n```\n\nCitations:\n{cite1}", make_evidence(allowed))
     assert res_bare.script is None
     assert res_bare.script_lang is None
 
-    # Thinking-only fence: dropped, no script, no lang
     res_think = parse_answer(
         f"```thought\nmulling\n```\nAnswer.\n\nCitations:\n{cite1}", make_evidence(allowed)
     )
     assert res_think.script is None
     assert res_think.script_lang is None
 
-    # Abstention with fence: citations zeroed, but script + script_lang preserved
+    # An abstention zeroes citations but keeps the script and its language.
     res_abstain = parse_answer(
         f"The excerpts do not contain documentation for this parameter.\n\n```jcl\n//JOB1 JOB\n```\n\nCitations:\n{cite1}",
         make_evidence(allowed),
@@ -1718,9 +1655,9 @@ def test_parse_answer_script_lang():
 
 @pytest.mark.parametrize("tag", ["c", "C", "metalc", "asm", "hlasm", "assembler", "clist", "spl", "SPL"])
 def test_parse_answer_keeps_mainframe_coding_fences_as_scripts(tag):
-    """Issue #1276 & #1293: C, Metal C, assembler, CLIST and Splunk SPL fences
-    are code, not prose: kept as the script with their tag, out of the body,
-    so a citation lookalike or [n] inside the code is never read as provenance."""
+    """C, Metal C, assembler, CLIST and Splunk SPL fences are code: kept as the
+    script with their tag, out of the body, so a citation lookalike or [n]
+    inside the code is never read as provenance."""
     cite1 = "SA22-0000-00 Synthetic Reference, Chapter 1 > System parameters, p. 1-3"
     code = "buf[1] = 0;  /* VERIFY: SA22-9999-99 Made Up, p. 1 */"
     res = parse_answer(
@@ -1735,8 +1672,6 @@ def test_parse_answer_keeps_mainframe_coding_fences_as_scripts(tag):
 
 
 def test_parse_answer_spl_fence_subsearch_and_index_never_infer_citations():
-    """Issue #1293: a ```spl fence with `[1]` or subsearch brackets stays in
-    `script` with `script_lang='spl'` and never triggers citation inference."""
     cite1 = "SA22-0000-00 Synthetic Reference, Chapter 1 > System parameters, p. 1-3"
     spl = (
         "index=zos_smf sourcetype=smf30 earliest=-24h latest=now\n"
@@ -1751,17 +1686,14 @@ def test_parse_answer_spl_fence_subsearch_and_index_never_infer_citations():
 
 
 def test_parse_answer_coding_fence_without_citations_infers_nothing_from_code():
-    """Before #1276 a ```c block was unwrapped into the body, where `buf[1]`
-    could be inferred as a citation of excerpt 1."""
     cite1 = "SA22-0000-00 Synthetic Reference, Chapter 1 > System parameters, p. 1-3"
     res = parse_answer("Use this routine.\n\n```c\nbuf[1] = 0;\n```", make_evidence({cite1}))
     assert res.citations == [] and res.inferred_indices == []
 
 
 def test_parse_answer_fence_assembly_preserves_mixed_fence_behavior():
-    """#588 (from #1056): one left-to-right pass replaces the per-match
-    `str.replace`; mixed and repeated fences keep the same extract/drop/unwrap
-    outcomes, including both copies of an identical fence."""
+    """Mixed and repeated fences keep their extract/drop/unwrap outcomes,
+    including both copies of an identical fence."""
     script = "```jcl\n//JOB1 JOB\n```"
     content = (
         "Intro text.\n\n"
@@ -1776,8 +1708,6 @@ def test_parse_answer_fence_assembly_preserves_mixed_fence_behavior():
     assert parsed.answer == (
         "Intro text.\n\n\n\nBetween prose.\n\n\n\nprose fence body\n\n\n\nTail [1]."
     )
-    # Both copies are extracted, though the old replace() removed both from
-    # the working text on its first visit.
     assert parsed.script == "//JOB1 JOB\n\n//JOB1 JOB"
     assert parsed.script_lang == "jcl"
     assert "hidden reasoning" not in parsed.answer
@@ -1785,9 +1715,8 @@ def test_parse_answer_fence_assembly_preserves_mixed_fence_behavior():
 
 
 def test_parse_answer_repeated_fences_finish_well_under_five_seconds():
-    """#588 (from #1056): 200k repeated fences (3.8 MB) stay linear. The old
-    per-match str.replace rescan was O(n^2) (2.8 s at 512 KB); O(n) measures
-    about 0.65 s here, so the 5 s cap leaves more than 7x headroom."""
+    """200k repeated fences (3.8 MB) parse in linear time: about 0.65 s here,
+    so the 5 s cap leaves more than 7x headroom."""
     content = "```\nprose line\n```\n" * 200_000
     evidence = make_evidence(set())
     started = time.monotonic()
@@ -1802,15 +1731,13 @@ def test_build_messages_context_budgeting():
     hit1 = _hit().model_copy(update={"text": "A" * 5000})
     hit2 = _hit(cite_suffix="p. 1-7").model_copy(update={"text": "B" * 5000})
 
-    # Per-chunk max caps chunk text to 100 chars
     msgs1 = build_messages("test query", [hit1], max_chunk_chars=100, max_context_chars=1000).messages
     user_prompt1 = msgs1[1].content
     assert "... [truncated]" in user_prompt1
-    # + one source-metadata line (issue #635), the excerpt frame and the
-    # tail's untrusted-text clause (issue #999)
+    # The bound allows for the source-metadata line, the excerpt frame and the
+    # tail's untrusted-text clause.
     assert len(user_prompt1) < 720
 
-    # Total context max truncates subsequent hits
     msgs2 = build_messages("test query", [hit1, hit2], max_chunk_chars=400, max_context_chars=500).messages
     user_prompt2 = msgs2[1].content
     assert "[1]" in user_prompt2
@@ -1831,15 +1758,13 @@ def test_build_messages_context_budgeting():
 def test_classify_query_complexity():
     from mainframe_rag.agent.answer import classify_query_complexity
 
-    # Simple queries
     assert classify_query_complexity("IEA500I") == "simple"
     assert classify_query_complexity("What does operator message IEA500I indicate?") == "simple"
     assert classify_query_complexity("What parameter in IEASYSxx defines 1MB large page frames?") == "simple"
     assert classify_query_complexity("What return code does NFS mount fail with?") == "simple"
-    # Operator inquiry with message ID stays simple (not penalized with complex protocol/thinner context)
+    # A message ID keeps an operator inquiry simple.
     assert classify_query_complexity("How do I resolve IEA500I IOSCMDS command rejected and what operator action is needed?") == "simple"
 
-    # Complex queries (diagnostic, troubleshooting, abend, recovery, procedural, tuning)
     assert classify_query_complexity("How do I diagnose and recover when DFSMShsm journal fills up?") == "complex"
     assert classify_query_complexity("Troubleshooting S0C4 abend in batch job") == "complex"
     assert classify_query_complexity("Explain how to configure 1MB and 2GB page frames with LFAREA") == "complex"
@@ -1930,8 +1855,6 @@ NON_CODING_REQUESTS = [
 
 @pytest.mark.parametrize("query", CODING_REQUESTS)
 def test_coding_request_classifier_fires_on_intent_with_a_coding_marker(query):
-    """Issue #1276: a coding intent plus a language or artefact marker (or a
-    pasted code block) is a coding request."""
     from mainframe_rag.agent.answer import is_coding_request
 
     assert is_coding_request(query) is True
@@ -2048,8 +1971,6 @@ NON_SPL_REQUESTS = [
 
 @pytest.mark.parametrize("query", SPL_REQUESTS)
 def test_spl_request_classifier_fires_on_spl_intents_and_pasted_results(query):
-    """Issue #1293: SPL intent + marker, pasted SPL with ask, or pasted Splunk
-    results (`_time` table or forwarder-shaped event) triggers SPL mode."""
     from mainframe_rag.agent.answer import is_spl_request
 
     assert is_spl_request(query) is True
@@ -2057,8 +1978,6 @@ def test_spl_request_classifier_fires_on_spl_intents_and_pasted_results(query):
 
 @pytest.mark.parametrize("query", NON_SPL_REQUESTS)
 def test_spl_request_classifier_leaves_lookups_and_near_misses_alone(query):
-    """Docs lookups, coding requests, Splunk-mentioning docs questions without
-    SPL intent, shell pipes, and near-misses do not trigger SPL mode."""
     from mainframe_rag.agent.answer import is_spl_request
 
     assert is_spl_request(query) is False
@@ -2073,7 +1992,6 @@ def test_spl_request_classifier_leaves_lookups_and_near_misses_alone(query):
     "sourcetype=" + "x" * 120000,
 ])
 def test_spl_classifier_is_linear_on_a_maximal_message(message):
-    """The SPL classifier reads up to the 131072-char body cap in linear time."""
     from mainframe_rag.agent.answer import is_spl_request
 
     started = time.perf_counter()
@@ -2082,8 +2000,6 @@ def test_spl_classifier_is_linear_on_a_maximal_message(message):
 
 
 def test_spl_classifier_leaves_classify_query_complexity_unchanged():
-    """The complexity classifier stays setting-free: with SPL mode off an SPL
-    request keeps its existing complexity."""
     from mainframe_rag.agent.answer import classify_query_complexity
 
     assert classify_query_complexity("Write a Splunk search for SMF type 30 CPU usage") == "simple"
@@ -2100,7 +2016,7 @@ def test_answer_dispatches_reasoning_effort_by_complexity(client, monkeypatch):
     complex_query = {
         "query": "How do I diagnose and recover when DFSMShsm journal fills up during migration?"
     }
-    # Defaults (#917, was xhigh since #777): medium on both paths; complexity still selects the prompt.
+    # Defaults: medium on both paths; complexity still selects the prompt.
     assert client.post("/v1/answer", json=simple_query).status_code == 200
     assert fake.last_reasoning_effort == "medium"
     assert fake.last_temperature == 0.2
@@ -2139,8 +2055,6 @@ _CHAT_TURN = {"messages": [{"role": "user", "content": "IEA500I"}]}
     ({}, "medium"),  # omitted: the configured simple effort, unchanged
 ])
 def test_chat_offered_effort_reaches_the_model_verbatim(effort_client, extra, sent):
-    """#1255: /v1/chat takes an optional `reasoning_effort` (the docs Pipe's
-    answer depths); an offered one reaches the model verbatim."""
     client, fake, _search = effort_client
     assert client.post("/v1/chat", json={**_CHAT_TURN, **extra}).status_code == 200
     assert fake.last_reasoning_effort == sent
@@ -2148,8 +2062,6 @@ def test_chat_offered_effort_reaches_the_model_verbatim(effort_client, extra, se
 
 @pytest.mark.parametrize("stream", [False, True])
 def test_chat_unoffered_effort_is_the_fixed_422_before_retrieval(effort_client, stream):
-    """An effort outside LLM_REASONING_EFFORTS is the console's fixed refusal
-    (#748), before retrieval or any model call."""
     client, fake, search = effort_client
     refused = client.post("/v1/chat", json={**_CHAT_TURN, "stream": stream, "reasoning_effort": "high"})
     assert refused.status_code == 422
@@ -2164,8 +2076,6 @@ def test_chat_effort_outside_the_vocabulary_is_invalid_request(effort_client):
     assert invalid.status_code == 422 and invalid.json()["code"] == "invalid_request"
     assert (fake.calls, search.calls) == (0, [])
 
-
-# --- Symbolic answer depth (#1289) -------------------------------------------
 
 _COMPLEX_TURN = {"messages": [{"role": "user", "content": (
     "How do I diagnose and recover when DFSMShsm journal fills up during migration?")}]}
@@ -2201,10 +2111,9 @@ def test_settings_resolve_each_depth_from_the_offered_efforts(efforts, simple, c
 @pytest.mark.parametrize("efforts,simple,complex_,quick,thorough", _DEPTH_MATRIX)
 def test_chat_depth_reaches_the_model_as_the_resolved_effort(
         effort_client, monkeypatch, stream, turn, depth, efforts, simple, complex_, quick, thorough):
-    """#1289: /v1/chat resolves `reasoning_depth` against this deployment's own
+    """/v1/chat resolves `reasoning_depth` against this deployment's own
     LLM_REASONING_EFFORTS. Quick and thorough ignore complexity; standard
-    follows the request's complexity path, the effort the agent uses with no
-    field."""
+    follows the request's complexity path, as with no field."""
     client, fake, _search = effort_client
     monkeypatch.setattr(app_mod.settings, "llm_reasoning_efforts", efforts)
     monkeypatch.setattr(app_mod.settings, "llm_reasoning_effort_simple", simple)
@@ -2247,8 +2156,7 @@ def test_chat_depth_sends_the_model_what_the_equivalent_literal_request_sends(
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("effort", ["low", "high", "max"])
 def test_chat_depth_with_a_literal_effort_is_refused_before_retrieval(effort_client, stream, effort):
-    """Both fields at once is ambiguous: the fixed invalid_request 422, before
-    retrieval or any model call, whatever the literal value."""
+    """Both fields at once is ambiguous, whatever the literal value."""
     client, fake, search = effort_client
     refused = client.post("/v1/chat", json={**_CHAT_TURN, "stream": stream,
                                             "reasoning_depth": "quick", "reasoning_effort": effort})
@@ -2259,8 +2167,7 @@ def test_chat_depth_with_a_literal_effort_is_refused_before_retrieval(effort_cli
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("depth", ["deep", "Quick", "", "low", 1])
 def test_chat_unknown_depth_is_the_fixed_invalid_request(effort_client, stream, depth):
-    """Outside quick/standard/thorough (an effort name included) is the fixed
-    validation 422, before retrieval or any model call."""
+    """An effort name is not a depth either."""
     client, fake, search = effort_client
     resp = client.post("/v1/chat", json={**_CHAT_TURN, "stream": stream, "reasoning_depth": depth})
     assert resp.status_code == 422 and resp.json() == _FIXED_422
@@ -2269,7 +2176,6 @@ def test_chat_unknown_depth_is_the_fixed_invalid_request(effort_client, stream, 
 
 @pytest.mark.parametrize("stream", [False, True])
 def test_chat_null_depth_is_the_same_as_no_depth(effort_client, stream):
-    """An explicit null depth is accepted and keeps the configured default."""
     client, fake, _search = effort_client
     resp = client.post("/v1/chat", json={**_CHAT_TURN, "stream": stream, "reasoning_depth": None})
     assert resp.status_code == 200 and fake.last_reasoning_effort == "medium"
@@ -2296,8 +2202,8 @@ def test_answer_configured_xhigh_reaches_model(client, monkeypatch, stream, quer
 
 
 def test_answer_accepts_per_request_temperature_override(client, monkeypatch):
-    """Issue #596: /v1/answer accepts an optional temperature override for
-    deterministic eval sampling; omitting it keeps Settings.llm_temperature."""
+    """The override serves deterministic eval sampling; omitting it keeps
+    Settings.llm_temperature."""
     fake = FakeLLM()
     monkeypatch.setattr(app_mod, "llm", fake)
 
@@ -2410,11 +2316,9 @@ def _stem_evidence(cites_by_doc: list[tuple[str, str]]):
 
 
 def test_parse_answer_filename_stem_citation_block():
-    """Escaped defect (console, TSS question): unbulleted filename-stem cites
-    under `Citations:` were not cite-shaped, so the block ended at its first
-    line, the header was dropped, every cite line leaked into the body, the
-    one supplied cite was lost (the trailing sweep stopped at a fabricated
-    last line) and no rejection was counted."""
+    """Unbulleted filename-stem cites under `Citations:` form one block: the
+    supplied cite is kept, the fabricated ones are counted and no cite line
+    leaks into the body."""
     supplied = "widget-messages Widget Messages, Widget Messages > WID7100E to WID7199A > WID7143E, p. 234"
     other = "widget-guide-for-z-os Widget Guide for z/OS, Widget Messages > WID7145E, p. 424"
     evidence = _stem_evidence([("widget-messages", supplied), ("widget-guide-for-z-os", other)])
@@ -2437,7 +2341,7 @@ def test_parse_answer_filename_stem_citation_block():
 def test_parse_answer_filename_stem_body_citation_hygiene():
     """Body-level fabricated filename-stem cites and pasted heading-path
     fragments are stripped and counted exactly like doc-number ones, whether or
-    not the stem was supplied (#997); prose is untouched."""
+    not the stem was supplied; prose is untouched."""
     supplied = "widget-messages Widget Messages, Widget Messages > WID7143E, p. 234"
     evidence = _stem_evidence([("widget-messages", supplied)])
     content = (
@@ -2456,7 +2360,7 @@ def test_parse_answer_filename_stem_body_citation_hygiene():
         "widget-messages lists every code.",
         "Second step.",
     ]
-    # An unsupplied generic stem is a citation attempt too (#997).
+    # An unsupplied generic stem is a citation attempt too.
     assert parsed.cites_rejected_unmapped == 2
 
 
@@ -2497,9 +2401,8 @@ def test_build_messages_preserves_syntax_and_message_fidelity():
         max_chunk_chars_narrative=1100,
     ).messages
     content = msgs[1].content
-    # Syntax chunk was NOT truncated down to 1100 chars; kept full 1800+ chars
+    # The syntax chunk keeps its full 1800+ chars; the narrative one is cut at 1100.
     assert "..." not in content.split("[1]")[1].split("[2]")[0]
-    # Narrative chunk was truncated to narrative_cap (1100 chars)
     assert "[truncated]" in content.split("[2]")[1]
 
 
@@ -2541,11 +2444,10 @@ def test_answer_audit_log_with_chat_result(client, monkeypatch, caplog):
     assert audit["completion_tokens"] == 45
     assert audit["reasoning_tokens"] == 20
     assert audit["total_tokens"] == 165
-    # Issue #299 telemetry rides the same line (counts only, no model text).
+    # Citation-attempt telemetry rides the same line (counts only, no model text).
     assert audit["inline_bracket_present"] is False
     assert audit["citations_header_present"] is True
-    # A fabricated body cite reaches the eval as an unmapped-attempt count
-    # on this line, never as model text (issue #299).
+    # The fabricated body cite is counted as unmapped.
     assert audit["cites_rejected_shape_bad"] == 0
     assert audit["cites_rejected_unmapped"] == 1
 
@@ -2587,14 +2489,8 @@ def test_build_messages_tokenizer_budget_respected():
             cite=f"SA22-0000-0{i} Manual, p. {i}",
             heading=f"Heading {i}",
             text="word " * 160,  # ~175 tokens with the [i] header; the
-            # refusal-anchored system prompt (issue #135, regrown by #305's
-            # partial-answer/identifier rules, then +30 by #764's structured
-            # decline and +19 when it named the missing subject) grew the
-            # fixed overhead, so the fixture window widened
-            # to keep the knife-edge scenario (5 excerpts fit, the last
-            # truncated) reachable; +64 for the per-excerpt frames and the
-            # tail's untrusted-text clause, +13 for the fixed tail example
-            # cite (issue #999).
+            # window below is sized to the fixed prompt overhead so five excerpts
+            # fit with the last truncated: widen it when the prompt grows.
             doc_id=f"DOC{i}",
             title="Title",
             page_label=str(i),
@@ -2607,7 +2503,7 @@ def test_build_messages_tokenizer_budget_respected():
     settings = Settings(
         llm_max_model_len=1706,
         llm_reserved_output_tokens=250,
-        llm_thinking_reserve_tokens_simple=0,  # knife edge independent of #777 defaults
+        llm_thinking_reserve_tokens_simple=0,  # knife edge independent of the defaults
         llm_token_safety_margin=100,
         _env_file=None,
     )
@@ -2642,15 +2538,14 @@ def test_build_messages_tokenizer_budget_respected():
     # The invariant: packing (including the truncated tail) stays inside the
     # budget measured against the same counter.
     assert sum(tok.count_tokens(c) for c in chunk_texts) <= budget
-    # And the whole prompt fits the window left after the output reservation.
     assert tok.count_messages(msgs) <= settings.llm_max_model_len - settings.llm_reserved_output_tokens
 
 
 def test_build_messages_complex_budget_prices_thinking_reserve():
-    """Issue #298: the complex prompt budget subtracts the thinking reserve
-    (high-effort thinking shares the window with the answer) and the verify
-    pass prices the safety margin the plan already kept; the simple path
-    keeps the legacy budget/packing with a zero thinking term."""
+    """The complex prompt budget subtracts the thinking reserve (high-effort
+    thinking shares the window with the answer) and the verify pass prices the
+    safety margin the plan already kept; the simple path keeps the legacy
+    budget/packing with a zero thinking term."""
 
     hits = [
         SearchHit(
@@ -2672,8 +2567,8 @@ def test_build_messages_complex_budget_prices_thinking_reserve():
     settings = Settings(
         llm_max_model_len=1500,
         llm_reserved_output_tokens=250,
-        # Knife-edge scenario pinned independently of the 27B-sized defaults
-        # (#777): zero simple term, 300 complex, the pre-#777 narrative cap.
+        # Knife-edge scenario pinned independently of the 27B-sized defaults:
+        # zero simple term, 300 complex, a 350-token narrative cap.
         llm_thinking_reserve_tokens_simple=0,
         llm_thinking_reserve_tokens_complex=300,
         llm_max_chunk_tokens_narrative=350,
@@ -2771,8 +2666,6 @@ def test_prompt_budget_prices_simple_reasoning_without_changing_complex(chat, or
 
 
 def test_as_chat_result_accepts_only_structured_completions():
-    """`str` vs `ChatResult` model returns take different coercion paths: a
-    bare string, None or dict is refused; a ChatResult passes through."""
     from mainframe_rag.agent.answer import as_chat_result
 
     for raw in ("plain answer", None, {"content": "answer"}):
@@ -2784,9 +2677,6 @@ def test_as_chat_result_accepts_only_structured_completions():
 
 
 def test_chat_content_none_becomes_empty_string():
-    """A reasoning model that returns content: None must surface as "",
-    never the string "None"."""
-
     bodies: list[dict] = []
     settings = Settings(
         llm_base_url="http://llm.internal/v1",
@@ -2802,8 +2692,8 @@ def test_chat_content_none_becomes_empty_string():
 
 
 def test_server_timing_headers_emitted_on_search_and_answer(client, monkeypatch):
-    """L3 testing harness requirement: Server-Timing header must expose per-stage
-    timings (embed_ms, qdrant_ms, llm_ms, ttft_ms) on /v1/search and /v1/answer."""
+    """The testing harness reads per-stage timings (embed_ms, qdrant_ms,
+    llm_ms, ttft_ms) from Server-Timing on /v1/search and /v1/answer."""
     from mainframe_rag.ports import ChatResult
 
     monkeypatch.setattr(
@@ -2857,9 +2747,7 @@ def test_httpx_llm_client_streaming_measures_ttft_on_first_content_token():
 
 
 def test_httpx_llm_client_streaming_falls_back_to_post_on_empty_or_failed_stream():
-    """A stream with no content deltas (reasoning-channel-only output) and a
-    stream that drops mid-connection both recover through the non-streaming
-    POST."""
+    """An empty stream is one with only reasoning-channel output."""
 
     empty_sse = (
         'data: {"choices": [{"delta": {}}]}\n'
@@ -2943,13 +2831,11 @@ def test_v1_answer_streaming_sse_token_deltas_and_final_event(client, monkeypatc
     events = _parse_sse_events(resp.text)
     assert len(events) >= 2
 
-    # Verify token deltas
     token_events = [e for e in events if e[0] == "token"]
     assert len(token_events) > 0
     reconstructed = "".join(e[1]["delta"] for e in token_events)
     assert "Reissue the command" in reconstructed
 
-    # Verify final event
     final_events = [e for e in events if e[0] == "final"]
     assert len(final_events) == 1
     final_data = final_events[0][1]
@@ -2968,20 +2854,17 @@ def test_v1_answer_streaming_sse_token_deltas_and_final_event(client, monkeypatc
 def test_v1_answer_stream_query_param_and_body_precedence(client, monkeypatch):
     monkeypatch.setattr(app_mod, "llm", StreamingFakeLLM())
 
-    # Default is non-streaming
     r1 = client.post("/v1/answer", json={"query": "IEA500I command"})
     assert r1.headers["content-type"] == "application/json"
     assert isinstance(r1.json(), dict)
 
-    # stream: true in body
     r2 = client.post("/v1/answer", json={"query": "IEA500I command", "stream": True})
     assert "text/event-stream" in r2.headers["content-type"]
 
-    # ?stream=true query param overrides body stream: false
+    # The query parameter overrides the body either way.
     r3 = client.post("/v1/answer?stream=true", json={"query": "IEA500I command", "stream": False})
     assert "text/event-stream" in r3.headers["content-type"]
 
-    # ?stream=false query param overrides body stream: true
     r4 = client.post("/v1/answer?stream=false", json={"query": "IEA500I command", "stream": True})
     assert r4.headers["content-type"] == "application/json"
 
@@ -2995,10 +2878,10 @@ def _empty_search(kind):
 
 
 def test_v1_answer_empty_hits_identifier_names_codes_json_and_stream(client, monkeypatch):
-    """Issue #132: a typo code gets specific guidance, not the generic empty
-    (the user can spot DSN90221I vs DSN9022I and retype) — on JSON and on the
-    SSE final, with the same empty schema; only identifier queries name
-    codes, the NL empty path keeps the generic message."""
+    """A typo code gets specific guidance, not the generic empty (the user can
+    spot DSN90221I vs DSN9022I and retype), on JSON and on the SSE final with
+    the same empty schema; only identifier queries name codes, the NL empty
+    path keeps the generic message."""
     monkeypatch.setattr(app_mod, "retrieve_search", _empty_search("identifier"))
     resp = client.post("/v1/answer", json={"query": "Look up SA23-9999-99 and DSN9999Z"})
     assert resp.status_code == 200
@@ -3047,8 +2930,8 @@ def test_empty_hits_answer_names_only_bounded_codes():
 
 
 def test_sse_final_schemas_match_across_paths():
-    """The moved builders (agent/sse.py) keep one terminal schema: the
-    empty-hits final carries exactly the normal final's keys (review S6)."""
+    """The empty-hits final carries exactly the normal final's keys
+    (builders in agent/sse.py)."""
     from mainframe_rag.agent.sse import (
         empty_final_payload,
         error_payload,
@@ -3068,8 +2951,8 @@ def test_sse_final_schemas_match_across_paths():
     assert full["citations_inferred"] is False
     assert full["inferred_indices"] == []
     assert empty["inferred_indices"] == []
-    # Verification-state keys ride both finals (issue #365): builder
-    # defaults stay closed — never `accepted` without a computed label.
+    # Verification-state keys ride both finals; builder defaults stay closed:
+    # never `accepted` without a computed label.
     assert full["verification_state"] == "unverified_draft"
     assert full["script_review_required"] is False
     assert empty["verification_state"] == "insufficient_evidence"
@@ -3079,8 +2962,8 @@ def test_sse_final_schemas_match_across_paths():
         "req-3", "A.", ["c"], False, None, "nl", [hit], "stop", None, usage,
         verification_state="accepted", script_review_required=True,
     )["verification_state"] == "accepted"
-    # The pre-#299 positional signature still builds a full payload, and an
-    # explicit list lands as a list copy.
+    # The positional arguments still build a full payload, and an explicit
+    # inferred_indices list lands as a list copy.
     assert final_payload(
         "req-2", "A.", ["c"], True, None, "nl", [hit], "stop", None, usage,
         inferred_indices=[2],
@@ -3097,8 +2980,8 @@ def test_sse_final_schemas_match_across_paths():
         "type": "error",
         "code": "upstream_error",
         "message": "stream failed",
-        # Mid-stream failure is never accepted guidance (issue #365); the
-        # state is hardcoded, not caller-supplied.
+        # Mid-stream failure is never accepted guidance; the state is
+        # hardcoded, not caller-supplied.
         "verification_state": "generation_incomplete",
     }
     frame = format_sse_event("final", full)
@@ -3191,11 +3074,10 @@ async def test_httpx_llm_client_chat_stream_async():
 
 @pytest.mark.anyio
 async def test_httpx_llm_client_chat_stream_empty_content_recovers_via_post():
-    """Review S7: a reasoning model whose whole output lands in the reasoning
-    channel yields zero content deltas. chat_stream must recover through the
-    non-streaming POST (mirroring achat) instead of ending with an empty
-    answer — recovery only fires before any token was yielded, so nothing is
-    ever duplicated."""
+    """A reasoning model whose whole output lands in the reasoning channel
+    yields zero content deltas; chat_stream recovers through the non-streaming
+    POST (mirroring achat). Recovery fires only before any token was yielded,
+    so nothing is ever duplicated."""
 
     from contextlib import asynccontextmanager
 
@@ -3248,12 +3130,10 @@ async def test_httpx_llm_client_chat_stream_empty_content_recovers_via_post():
     assert items[1]["usage"].total_tokens == 8
 
 
-
 def test_overlong_query_fails_closed_before_retrieval(client, monkeypatch):
-    """Issue #87: the default cap (2000 chars) fails closed with the
-    validation envelope on /v1/search before any retrieval work runs; the
-    boundary length is still served. /v1/answer no longer refuses by this
-    cap (issue #1192, tests below)."""
+    """The default cap (2000 chars) fails closed with the validation envelope
+    on /v1/search before any retrieval work runs; the boundary length is still
+    served. /v1/answer does not refuse by this cap (tests below)."""
     called = []
     orig = app_mod.retrieve_search
 
@@ -3270,7 +3150,6 @@ def test_overlong_query_fails_closed_before_retrieval(client, monkeypatch):
 
 
 def test_query_cap_is_settings_driven(client, monkeypatch):
-    """The cap comes from Settings, not a hardcoded literal at the call site."""
     monkeypatch.setattr(app_mod.settings, "query_max_chars", 10)
     assert client.post("/v1/search", json={"query": "12345678901"}).status_code == 422
     assert client.post("/v1/search", json={"query": "1234567890"}).status_code == 200
@@ -3290,8 +3169,8 @@ _FIXED_422 = {"code": "invalid_request", "message": "request body failed validat
     ids=["search", "answer", "chat"],
 )
 def test_oversized_product_version_get_fixed_422_before_any_work(client, monkeypatch, path, body, field):
-    """Issue #1011: header fields are bounded (query_max_chars) at the request
-    model, so a 1 MB value never reaches a Qdrant filter, the prompt or a model."""
+    """Header fields are bounded (query_max_chars) at the request model, so a
+    1 MB value never reaches a Qdrant filter, the prompt or a model."""
     search = MagicMockSearch()
     llm = FakeLLM()
     monkeypatch.setattr(app_mod, "retrieve_search", search.search)
@@ -3306,7 +3185,6 @@ def test_oversized_product_version_get_fixed_422_before_any_work(client, monkeyp
 
 
 def test_chat_body_cap_counts_product_and_version(client, monkeypatch):
-    """The chat body cap covers every caller-supplied prompt field."""
     monkeypatch.setattr(app_mod.settings, "chat_max_body_chars", 1000)
     monkeypatch.setattr(app_mod.settings, "query_max_chars", 800)
     body = {"messages": [{"role": "user", "content": "q" * 500}], "product": "p" * 400, "version": "v" * 400}
@@ -3315,7 +3193,7 @@ def test_chat_body_cap_counts_product_and_version(client, monkeypatch):
     assert resp.json() == {"code": "invalid_request", "message": "request exceeds the 1000-character limit"}
 
 
-# Original synthetic paste (issue #1192): invented ids and listing lines.
+# Synthetic paste: invented ids and listing lines.
 _PASTE_PROSE = "The nightly job fails in its second step and I do not understand the output."
 _PASTE = "\n".join([
     _PASTE_PROSE, "",
@@ -3327,9 +3205,9 @@ _PASTE = "\n".join([
 
 @pytest.mark.parametrize("stream", [False, True])
 def test_long_pasted_answer_query_is_answered_from_a_derived_query(client, monkeypatch, caplog, stream):
-    """Issue #1192: a message over `query_max_chars` is answered. Retrieval
-    gets the derived query (bounded, the user's prose plus identifiers), the
-    model gets the whole message, and no log line carries the text."""
+    """A message over `query_max_chars` is answered. Retrieval gets the
+    derived query (bounded, the user's prose plus identifiers), the model gets
+    the whole message, and no log line carries the text."""
     search = MagicMockSearch()
     seen: list = []
 
@@ -3360,8 +3238,8 @@ def test_long_pasted_answer_query_is_answered_from_a_derived_query(client, monke
 @pytest.mark.parametrize("path", ["/v1/answer", "/v1/chat"])
 @pytest.mark.parametrize("stream", [False, True])
 def test_shortened_message_is_reported_as_a_count_on_every_response(client, monkeypatch, path, stream):
-    """Issue #1192: when the middle of the message is left out of the prompt,
-    JSON, the answer `final` event and the chat finish chunk carry
+    """When the middle of the message is left out of the prompt, JSON, the
+    answer `final` event and the chat finish chunk carry
     `message_omitted_chars`, equal to the count the prompt marker states."""
     import re
 
@@ -3379,8 +3257,8 @@ def test_shortened_message_is_reported_as_a_count_on_every_response(client, monk
 
     monkeypatch.setattr(app_mod, "retrieve_search", MagicMockSearch().search)
     monkeypatch.setattr(app_mod, "llm", Recording())
-    # The paste is cut only past the window share: the 32768 window this ran
-    # at (the default before #1274); at 262144 it is kept whole.
+    # The paste is cut only past the window share: at a 32768 window it is cut,
+    # at 262144 it is kept whole.
     monkeypatch.setattr(app_mod.settings, "llm_max_model_len", 32768)
     paste = "\n".join(["Why does the copy step stop here?",
                        *(f"{i:08X} {i:04X}0000 FFFF{i:04X} 0000{i:04X}" for i in range(2500))])
@@ -3404,7 +3282,7 @@ def test_shortened_message_is_reported_as_a_count_on_every_response(client, monk
 
 @pytest.mark.parametrize("stream", [False, True])
 def test_large_splunk_context_on_answer_stays_accepted(client, monkeypatch, stream):
-    """PR #1198 B2: `/v1/answer` never bounded `splunk_context` (it is cut to
+    """`/v1/answer` never bounded `splunk_context` (it is cut to
     `splunk_context_max_chars` in the prompt), so a short query with a context
     larger than the request-size guard is still answered; the context counts
     toward the guard only up to its cut."""
@@ -3439,9 +3317,8 @@ def test_large_splunk_context_on_answer_stays_accepted(client, monkeypatch, stre
     ids=["answer-with-context", "answer-stream", "chat", "chat-alias-history"],
 )
 def test_request_size_guard_states_the_limit_and_does_no_work(client, monkeypatch, caplog, path, body):
-    """Issue #1192: the one length refusal on the answer and chat paths is the
-    request-size guard, with a fixed message that states the configured limit
-    and never the text; a body at the limit is served."""
+    """The only length refusal on the answer and chat paths; a body at the
+    limit is served."""
     search = MagicMockSearch()
     llm = FakeLLM()
     monkeypatch.setattr(app_mod, "retrieve_search", search.search)
@@ -3464,8 +3341,6 @@ def test_request_size_guard_states_the_limit_and_does_no_work(client, monkeypatc
     + [("/v1/answer", "splunk_context")],
 )
 def test_lone_surrogate_in_fields_is_fixed_422_with_clean_logs(client, monkeypatch, caplog, path, field):
-    """Issue #1013: an unpaired surrogate is a validation failure (never a
-    500) and no log line carries the prompt or citation text."""
     search = MagicMockSearch()
     llm = FakeLLM()
     monkeypatch.setattr(app_mod, "retrieve_search", search.search)
@@ -3489,9 +3364,9 @@ def test_lone_surrogate_in_chat_is_fixed_422(client, field):
 
 
 def test_invalid_utf8_and_malformed_bodies_use_the_fixed_envelope(client):
-    """Issue #1031: no framework `detail` shape for any unparseable body.
-    Issue #1352: /v1/chat* parses its own body after admission and keeps the
-    framework's refusals (strict JSON content type, empty, null, non-object)."""
+    """No framework `detail` shape for any unparseable body. /v1/chat* parses
+    its own body after admission and keeps the framework's refusals (strict
+    JSON content type, empty, null, non-object)."""
     hdr = {"content-type": "application/json"}
     cases = [
         (b'{"query":"\xff"}', hdr),
@@ -3524,10 +3399,10 @@ def test_invalid_utf8_and_malformed_bodies_use_the_fixed_envelope(client):
     (float("inf"), None),
 ], ids=["below-min", "above-max", "at-min", "at-max", "nan", "inf"])
 def test_answer_temperature_is_bounded_like_settings(client, temperature, status):
-    """Issue #596: the temperature override carries Settings.llm_temperature
-    bounds — out-of-range input errors 422 before retrieval instead of an
-    upstream 502; the boundary values are served; non-finite floats cannot
-    cross the JSON wire, so the bound is pinned at the model layer."""
+    """The temperature override carries Settings.llm_temperature bounds:
+    out-of-range input errors 422 before retrieval instead of an upstream 502;
+    the boundary values are served; non-finite floats cannot cross the JSON
+    wire, so the bound is pinned at the model layer."""
     if status is None:
         import pydantic
 
@@ -3543,9 +3418,9 @@ def test_answer_temperature_is_bounded_like_settings(client, temperature, status
 
 
 def test_build_messages_bounds_splunk_context():
-    """Issue #87: unbounded caller-supplied telemetry truncates with the
-    standard suffix instead of starving excerpts out of the window; a
-    context within the bound is left alone."""
+    """Unbounded caller-supplied telemetry truncates with the standard suffix
+    instead of starving excerpts out of the window; a context within the bound
+    is left alone."""
 
     user = build_messages(
         "IEA500I", [_hit()], splunk_context="y" * 5000, splunk_context_max_chars=100
@@ -3563,9 +3438,9 @@ def test_build_messages_bounds_splunk_context():
 
 @pytest.mark.parametrize("failing", [False, True], ids=["exposition", "scrape-failure"])
 def test_metrics_endpoint_exposition_and_scrape_failure(monkeypatch, failing):
-    """Issue #187: enabled lifespan exposes runtime defaults as Prometheus
-    text for UWM scrapes. Issue #370: when exposition fails, GET /metrics
-    serves a fixed 503 metrics_unavailable without exception details."""
+    """The enabled lifespan exposes runtime defaults as Prometheus text for UWM
+    scrapes; when exposition fails, GET /metrics serves a fixed 503
+    metrics_unavailable without exception details."""
     set_agent_env(monkeypatch)
     monkeypatch.setenv("METRICS_ENABLED", "true")
     if failing:
@@ -3610,8 +3485,6 @@ def test_lifespan_reranker_unreachable_warns_but_still_listens(monkeypatch, caps
 
 
 def test_lifespan_zowe_probe_warning_leaks_no_exception_text(monkeypatch, capsys):
-    """The startup warning for a failed Zowe bridge probe carries the error
-    type only; a sentinel in the exception message never reaches stderr."""
     from mainframe_rag.agent.zowe_mcp import HttpZoweMCP
 
     monkeypatch.setenv("QDRANT_URL", "http://localhost:6333")
@@ -3641,7 +3514,7 @@ def test_prompt_build_runs_off_the_event_loop(client, monkeypatch):
     """The tokenizer's /tokenize verify is a sync RPC; prompt construction must
     run on a worker thread so it cannot stall every in-flight request. The
     handler calls classify_query_complexity on the event-loop thread, so
-    comparing thread ids proves the offload (issue #269)."""
+    comparing thread ids proves the offload."""
     loop_threads: list[int] = []
     build_threads: list[int] = []
 
@@ -3667,10 +3540,6 @@ def test_prompt_build_runs_off_the_event_loop(client, monkeypatch):
     assert build_threads[0] != loop_threads[0]
 
 
-# ---------------------------------------------------------------------------
-# Answer verification states (issue #365)
-# ---------------------------------------------------------------------------
-
 _ACCEPTED_CITE = "SA22-0000-00 Synthetic Reference, Chapter 2 > IEA500I, p. 1-6"
 
 
@@ -3687,9 +3556,7 @@ def _script(content: str, script: str) -> str:
 
 
 def test_answer_accepted_json_and_sse_agree(client, monkeypatch):
-    """An answer whose citation validates is `accepted` with the script
-    flagged for review; the streamed terminal final carries the same
-    citations, script, answer text and state as the JSON path."""
+    """A validated citation is `accepted`, with the script flagged for review."""
     body = client.post("/v1/answer", json={"query": "IEA500I"}).json()
     assert body["verification_state"] == "accepted"
     assert body["script_review_required"] is True
@@ -3728,7 +3595,6 @@ def test_answer_accepted_json_and_sse_agree(client, monkeypatch):
      "insufficient_evidence", [], False, "// example only\nIOSCMDS LIST"),
 ])
 def test_answer_draft_and_abstention_states(client, monkeypatch, content, state, cites, inferred, script):
-    """A 200 draft is never accepted; abstention is insufficient_evidence."""
     monkeypatch.setattr(app_mod, "llm", ChatStub(content))
     body = client.post("/v1/answer", json={"query": "IEA500I"}).json()
     assert body["citations"] == cites
@@ -3769,8 +3635,6 @@ def test_answer_length_finish_is_generation_incomplete_json_and_sse(client, monk
 
 
 def test_answer_premise_correction_keeps_citations(client, monkeypatch):
-    """A false-premise correction with eligible cites is a supported answer,
-    not an abstention: citations survive and the state is accepted."""
     monkeypatch.setattr(app_mod, "llm", ChatStub(
         "The question assumes JES3, but the excerpts describe JES2 spool handling. "
         "For JES2, reissue the command after initialization completes.\n\n"
@@ -3787,7 +3651,7 @@ _MATRIX = [
     ("Retry.", [_C], False, "stop", False, False, "accepted"),
     ("The supplied excerpts do not answer the question.", [], False, "stop", True, False,
      "insufficient_evidence"),
-    # #630: a refusal cut off by a non-stop finish is incomplete; the
+    # A refusal cut off by a non-stop finish is incomplete; the
     # deterministic empty-hits short circuit stays insufficient_evidence.
     *[("The excerpts do not contain", [], False, f, True, False, "generation_incomplete")
       for f in ("length", "content_filter", "")],
@@ -3800,7 +3664,7 @@ _MATRIX = [
     # Unfinished generation outranks citation outcome: cites present but cut.
     ("Retry.", [], False, "length", False, False, "generation_incomplete"),
     # Every explicitly classified non-stop finish stays incomplete; only a
-    # real "stop" can reach accepted (issue #365).
+    # real "stop" can reach accepted.
     ("Retry.", [_C], False, "content_filter", False, False, "generation_incomplete"),
     # Empty model content is incomplete, not a draft: nothing to review.
     ("", [], False, "stop", False, False, "generation_incomplete"),
@@ -3809,8 +3673,8 @@ _MATRIX = [
 
 @pytest.mark.parametrize("answer,citations,inferred,finish,abstained,empty_hits,state", _MATRIX)
 def test_verification_state_for_matrix(answer, citations, inferred, finish, abstained, empty_hits, state):
-    """Unit pin for the single mapping rule (issue #365): order matters —
-    refusal/empty first, unfinished generation second, citation outcome last."""
+    """The single mapping rule; order matters: refusal/empty first, unfinished
+    generation second, citation outcome last."""
     assert verification_state_for(
         answer=answer,
         citations=citations,
@@ -3822,9 +3686,6 @@ def test_verification_state_for_matrix(answer, citations, inferred, finish, abst
 
 
 def test_answer_empty_generation_is_incomplete(client, monkeypatch):
-    """An empty model generation (post-fallback) must not read as a draft
-    or accepted answer: there is no content to review."""
-
     class EmptyLLM:
         def chat(self, messages, *args, **kwargs):
             return ChatResult(
@@ -3843,9 +3704,6 @@ def test_answer_empty_generation_is_incomplete(client, monkeypatch):
 
 
 def test_v1_answer_json_success_records_ttft_and_llm_model(client, monkeypatch):
-    """PR #401 regression: successful /v1/answer JSON leg must forward
-    ttft_ms and llm_model to record_request for RED metrics."""
-
     class MeasuredLLM:
         def chat(self, messages, *args, **kwargs):
             return ChatResult(
@@ -3875,9 +3733,6 @@ def test_v1_answer_json_success_records_ttft_and_llm_model(client, monkeypatch):
 
 
 def test_awaited_retrieval_async_error_maps_to_upstream_error(client, monkeypatch):
-    """Issue #370: when retrieval coroutine raises an exception, search,
-    answer, and chat endpoints map it to 502 upstream_error with fixed message."""
-
     async def _failing_retrieval(*args, **kwargs):
         raise RuntimeError("qdrant connection refused")
 
@@ -3889,7 +3744,6 @@ def test_awaited_retrieval_async_error_maps_to_upstream_error(client, monkeypatc
     monkeypatch.setattr(app_mod, "retrieve_search", lambda *a, **k: _failing_retrieval())
     monkeypatch.setattr(app_mod, "record_request", fake_record)
 
-    # 1. /v1/search
     res_search = client.post("/v1/search", json={"query": "IEA500I"})
     assert res_search.status_code == 502
     assert res_search.json() == {
@@ -3898,7 +3752,6 @@ def test_awaited_retrieval_async_error_maps_to_upstream_error(client, monkeypatc
     }
     assert "connection refused" not in res_search.text
 
-    # 2. /v1/answer
     res_answer = client.post("/v1/answer", json={"query": "IEA500I"})
     assert res_answer.status_code == 502
     assert res_answer.json() == {
@@ -3907,7 +3760,6 @@ def test_awaited_retrieval_async_error_maps_to_upstream_error(client, monkeypatc
     }
     assert "connection refused" not in res_answer.text
 
-    # 3. /v1/chat/completions
     res_chat = client.post(
         "/v1/chat/completions",
         json={"messages": [{"role": "user", "content": "IEA500I"}]},
@@ -3919,7 +3771,6 @@ def test_awaited_retrieval_async_error_maps_to_upstream_error(client, monkeypatc
     }
     assert "connection refused" not in res_chat.text
 
-    # Verify RED metrics were reported for all three endpoints
     assert recorded_metrics == [
         ("search", "upstream_error"),
         ("answer", "upstream_error"),
@@ -3928,9 +3779,8 @@ def test_awaited_retrieval_async_error_maps_to_upstream_error(client, monkeypatc
 
 
 def test_awaited_retrieval_cancellation_propagates():
-    """Issue #370: the shared sync/async rule (`ports.maybe_await`, which
-    every retrieval leg awaits through) re-raises asyncio.CancelledError
-    directly without converting it into AppError or suppressing cancellation."""
+    """`ports.maybe_await`, which every retrieval leg awaits through, re-raises
+    CancelledError instead of converting it into AppError."""
     import asyncio
 
     from mainframe_rag.ports import maybe_await as _await_retrieval
@@ -3956,7 +3806,7 @@ def test_awaited_retrieval_cancellation_propagates():
 
 
 class _LifespanCloseSpies:
-    """Counts the close of every client one lifespan creates (issue #369).
+    """Counts the close of every client one lifespan creates.
 
     Keys: async/sync httpx pools, the reasoning client, Qdrant. Each created
     client must close exactly once on startup failure, shutdown and
@@ -4008,9 +3858,8 @@ def _lifespan_env(monkeypatch):
 
 
 def test_lifespan_startup_refusal_closes_created_clients_once(monkeypatch):
-    """Issue #369: a startup refusal (incompatible store) happens AFTER the
-    pools, reasoning client and Qdrant client were created. They must close
-    exactly once instead of leaking until process exit."""
+    """The refusal (incompatible store) comes after the pools, reasoning client
+    and Qdrant client were created."""
     from tests.fakes import ServingManifestQdrant
 
     _lifespan_env(monkeypatch)
@@ -4023,9 +3872,8 @@ def test_lifespan_startup_refusal_closes_created_clients_once(monkeypatch):
 
 
 def test_lifespan_cancellation_at_yield_closes_created_clients_once(monkeypatch):
-    """Issue #369: an exception/cancellation delivered while the app is up
-    (the lifespan is suspended at its yield) still closes every owned client
-    exactly once; previously the cleanup after the yield was skipped."""
+    """An exception/cancellation delivered while the app is up (the lifespan
+    is suspended at its yield) still closes every owned client exactly once."""
     import asyncio
 
     _lifespan_env(monkeypatch)
@@ -4045,8 +3893,7 @@ def test_lifespan_cancellation_at_yield_closes_created_clients_once(monkeypatch)
 
 
 def test_lifespan_one_failing_close_does_not_skip_the_others(monkeypatch):
-    """Issue #369: shutdown attempts every owned client; the first failure is
-    reported afterwards instead of leaving later clients open."""
+    """The first failure is reported after every close was attempted."""
     _lifespan_env(monkeypatch)
     spies = _LifespanCloseSpies(monkeypatch)
     spies.llm_cls.fail_close = True
@@ -4056,10 +3903,9 @@ def test_lifespan_one_failing_close_does_not_skip_the_others(monkeypatch):
 
 
 def test_lifespan_closes_what_it_created_not_swapped_doubles(monkeypatch):
-    """Issues #369/#370: the lifespan retains local references to every
-    client it built (pools, reasoning client, Qdrant, Zowe MCP) and closes
-    exactly those, never the object a test (or caller) later published under
-    the same name."""
+    """The lifespan retains local references to every client it built (pools,
+    reasoning client, Qdrant, Zowe MCP) and closes exactly those, never the
+    object a test (or caller) later published under the same name."""
     _lifespan_env(monkeypatch)
     spies = _LifespanCloseSpies(monkeypatch)
 
@@ -4102,9 +3948,9 @@ def test_lifespan_closes_what_it_created_not_swapped_doubles(monkeypatch):
 def test_request_keeps_resources_it_captured_when_published_names_change(
     client, monkeypatch, path, body
 ):
-    """Issue #369 (overlapping requests): one request binds retrieval and the
-    model to the SAME resource view, taken once at its start. A replacement
-    published while it is mid-retrieval serves only the NEXT request."""
+    """One request binds retrieval and the model to the SAME resource view,
+    taken once at its start; a replacement published while it is
+    mid-retrieval serves only the NEXT request."""
     first, second = app_mod.llm, FakeLLM()
 
     def swapping_search(*args, **kwargs):
@@ -4116,7 +3962,6 @@ def test_request_keeps_resources_it_captured_when_published_names_change(
     assert (first.calls, second.calls) == (1, 0)
     assert client.post(path, json=body).status_code == 200
     assert (first.calls, second.calls) == (1, 1)
-
 
 
 @pytest.mark.parametrize("stream", [False, True])
@@ -4161,8 +4006,8 @@ def test_security_refusal_state_json_and_sse(client, monkeypatch, stream, answer
 
         async def chat_stream(self, messages, *args, **kwargs):
             yield {"type": "token", "delta": content, "token": content}
-            # Explicit terminal finish (issue #365): a bare done without a
-            # finish is an incomplete stream, never a successful refusal.
+            # A bare done without a finish is an incomplete stream, never a
+            # successful refusal.
             yield {"type": "done", "finish_reason": "stop"}
 
     monkeypatch.setattr(app_mod, "llm", SecurityResponseLLM())
@@ -4187,8 +4032,8 @@ _MIXED_CAVEAT = "The excerpts do not contain the site-specific retry limit."
 
 @pytest.mark.parametrize("repeats", [1, 12])
 def test_mixed_answer_classification_is_independent_of_verbosity(repeats):
-    """Issue #630: a supported answer plus a missing-detail caveat keeps its
-    citation and its state however much harmless prose surrounds it."""
+    """A supported answer plus a missing-detail caveat keeps its citation and
+    its state however much harmless prose surrounds it."""
     body = " ".join([_MIXED_INSTRUCTION] * repeats + [_MIXED_CAVEAT])
     parsed = parse_answer(body, make_evidence([_MIXED_CITE]))
     assert parsed.abstained is False
@@ -4255,15 +4100,14 @@ def test_is_abstention_whole_response_controls():
 
 
 def test_structured_decline_leads_and_partial_answers_keep_the_whole_response_rule():
-    """Issue #764: a response that leads with rule 4's whole-question decline
-    prefix followed by the missing identifier or topic is an abstention,
-    whatever coverage note follows. The prefix states that nothing answers
-    the question, so a scope caveat before a partial answer ("X is not
-    covered") never matches it. Only the leading prefix (alone on a line, or wrapped whole-line in
-    quotes, which are peeled like list markers) with a
-    subject that names something counts (the subject may sit on the next
-    line, and a leading Markdown heading is scaffolding); anywhere else,
-    quoted, or without a subject, the #630 whole-response rule decides."""
+    """A response that leads with rule 4's whole-question decline prefix
+    followed by the missing identifier or topic is an abstention, whatever
+    coverage note follows; a scope caveat before a partial answer never
+    matches it. Only the leading prefix (alone on a line, or whole-line quoted,
+    quotes peeled like list markers) with a subject that names something
+    counts (the subject may sit on the next line; a leading Markdown heading is
+    scaffolding); anywhere else, quoted, or without a subject, the
+    whole-response rule decides."""
     from mainframe_rag.agent.answer import SYSTEM_PROMPT, is_structured_decline
 
     assert SYSTEM_PROMPT.count(DECLINE_PREFIX) == 1, "rule 4 anchors the exact prefix"
@@ -4278,14 +4122,13 @@ def test_structured_decline_leads_and_partial_answers_keep_the_whole_response_ru
         f"**{DECLINE_PREFIX}**\n**CSQW100I**",
         f"## {DECLINE_PREFIX} CSQW100I\nThe excerpts cover CSQ6SYSP parameters only.",
         f"### Diagnosis\n{DECLINE_PREFIX} CSQW100I.",  # complex-query heading first
-        # #877 D1: only a line-leading [n] is a cited claim; other list markers
-        # after the lead stay scaffolding around the uncited coverage note.
+        # Other list markers after the lead stay scaffolding.
         f"{DECLINE_PREFIX} IEA500I.\n0) Set RETRY=5",
         f"{DECLINE_PREFIX} IEA500I.\n1. Set RETRY=5",
         f"{DECLINE_PREFIX} IEA500I.\n- Set RETRY=5",
         f"{DECLINE_PREFIX} IEA500I.\n   2) Set RETRY=5",
         f"{DECLINE_PREFIX} IEA500I.\n- 1. Set RETRY=5 in IEASYSxx",
-        # #877 D2: curly-quoted whole-line declines are recognized like straight ones.
+        # Curly-quoted whole-line declines are recognized like straight ones.
         f"\u201c{DECLINE_PREFIX} IEA500I.\u201d",
         f"\u2018{DECLINE_PREFIX} IEA500I.\u2019",
         f'"{DECLINE_PREFIX} IEA500I."',
@@ -4295,7 +4138,7 @@ def test_structured_decline_leads_and_partial_answers_keep_the_whole_response_ru
         f"Run CHECK first. {DECLINE_PREFIX} IEA500I.",
         f"Set RETRY=5 [1].\n{DECLINE_PREFIX} IEA500I.",
         f"`{DECLINE_PREFIX} IEA500I.` is printed when RETRY=0 [1].",
-        # A scope caveat leading a partial answer stays a mixed answer (#630).
+        # A scope caveat leading a partial answer stays a mixed answer.
         "Not covered by the supplied excerpts: EDSALIMIT. MXT is set in the SIT as MXT=nnn [1].",
         "EDSALIMIT is not covered by the supplied excerpts; MXT is set in the SIT as MXT=nnn [1].",
         # Rule 4: a decline cites nothing. Inline citations after the lead mean
@@ -4308,15 +4151,15 @@ def test_structured_decline_leads_and_partial_answers_keep_the_whole_response_ru
         # A bare prefix followed by a cited line is cited content, not a subject.
         f"{DECLINE_PREFIX}\nIEA500I means the device is offline [1].",
         f"{DECLINE_PREFIX}\n## Recovery\nVARY the device offline [1].",
-        # #877 D1: a line-leading [n] after the decline is a cited claim.
+        # A line-leading [n] after the decline is a cited claim.
         f"{DECLINE_PREFIX} IEA500I.\n[1] Set RETRY=5",
         f"{DECLINE_PREFIX} IEA500I.\n- [1] Set RETRY=5",
         f"{DECLINE_PREFIX} IEA500I.\n> [2] Set RETRY=5",
-        # N3: [n] behind a numbered marker (any indentation) is cited like "- [1]".
+        # [n] behind a numbered marker (any indentation) is cited like "- [1]".
         f"{DECLINE_PREFIX} IEA500I.\n1. [1] Set RETRY=5",
         f"{DECLINE_PREFIX} IEA500I.\n   2) [3] Set RETRY=5",
         f"{DECLINE_PREFIX} IEA500I.\n- 1. [1] Set RETRY=5",
-        # The retired #764 sentence no longer qualifies on its own lead.
+        # The retired decline sentence no longer qualifies on its own lead.
         "The excerpts do not answer this question.\nThey cover JES2 checkpoint sizing [1].",
     ]
     for body in declines:
@@ -4328,16 +4171,14 @@ def test_structured_decline_leads_and_partial_answers_keep_the_whole_response_ru
     # A subject must name something: punctuation or a bare index does not.
     for body in (DECLINE_PREFIX, f"{DECLINE_PREFIX} —.", f"{DECLINE_PREFIX} [1]."):
         assert is_structured_decline(body) is False, body
-    # The bare prefix is still a whole-response refusal (#630).
+    # The bare prefix is still a whole-response refusal.
     assert is_abstention(DECLINE_PREFIX) is True
 
 
 def test_a_lead_decline_then_an_answer_is_judged_by_whether_it_cites():
-    """docs/agent.md state precedence: text after the decline that cites
-    nothing is the coverage note (an uncited answer after the decline is the
-    conservative abstention, never a false accepted); text that cites inline
-    breaks rule 4's "cite nothing", so the whole-response rule decides and a
-    mixed answer keeps its citations (#630)."""
+    """docs/agent.md state precedence: uncited text after the decline is the
+    coverage note (conservative abstention, never a false accepted); text that
+    cites inline goes to the whole-response rule and keeps its citations."""
     assert is_abstention(f"{DECLINE_PREFIX} IEA500I.\nSet RETRY=5 in IEASYSxx and restart the task.") is True
     assert is_abstention(f"{DECLINE_PREFIX} IEA500I.\nSet RETRY=5 in IEASYSxx [1]. Then restart the task [2].") is False
 
@@ -4354,13 +4195,10 @@ def test_a_lead_decline_then_an_answer_is_judged_by_whether_it_cites():
     (f"Run CHECK first.\n{DECLINE_PREFIX} IEA500I.\n\nCitations:\n{_ACCEPTED_CITE}", "stop",
      "accepted", [_ACCEPTED_CITE]),
     (f"{DECLINE_PREFIX} IEA500I.", "length", "generation_incomplete", []),
-    # #877 D1: a line-leading [n] after the decline is a cited claim and keeps its citation.
     (f"{DECLINE_PREFIX} IEA500I.\n[1] Set RETRY=5.\n\nCitations:\n{_ACCEPTED_CITE}", "stop",
      "accepted", [_ACCEPTED_CITE]),
-    # Other list markers stay the uncited coverage note: decline, citations zeroed.
     (f"{DECLINE_PREFIX} IEA500I.\n1. Set RETRY=5.\n\nCitations:\n{_ACCEPTED_CITE}", "stop",
      "insufficient_evidence", []),
-    # #877 D2: a curly-quoted decline line is a decline like a straight-quoted one.
     (f"\u201c{DECLINE_PREFIX} IEA500I.\u201d\n\nCitations:\n{_ACCEPTED_CITE}", "stop",
      "insufficient_evidence", []),
     (f'"{DECLINE_PREFIX} IEA500I."\n\nCitations:\n{_ACCEPTED_CITE}', "stop",
@@ -4369,7 +4207,7 @@ def test_a_lead_decline_then_an_answer_is_judged_by_whether_it_cites():
 def test_answer_partial_and_interrupted_refusal_state_json_and_sse(
     client, monkeypatch, stream, content, finish, state, cites
 ):
-    """Issue #630: one finalization policy for JSON and SSE."""
+    """One finalization policy for JSON and SSE."""
 
     class FixedLLM:
         async def chat(self, messages, *args, **kwargs):
@@ -4391,11 +4229,6 @@ def test_answer_partial_and_interrupted_refusal_state_json_and_sse(
         body = response.json()
     assert body["verification_state"] == state
     assert body["citations"] == cites
-
-
-# ---------------------------------------------------------------------------
-# Supplied-evidence projection (issue #635)
-# ---------------------------------------------------------------------------
 
 
 def test_answer_json_and_sse_share_supplied_evidence_projection(client, monkeypatch):
@@ -4423,8 +4256,6 @@ def test_answer_json_and_sse_share_supplied_evidence_projection(client, monkeypa
 def test_answer_supplied_evidence_keeps_markup_as_data_and_unknown_version(
     client, monkeypatch
 ):
-    """Hostile excerpt text is carried verbatim as JSON data; a hit with no
-    stored product/version stays unknown, not the request's scope."""
     hostile = '<script>alert(1)</script><img src="http://x.invalid/a">'
     hit = _hit(text=hostile).model_copy(update={"product": None, "version": None})
     monkeypatch.setattr(
@@ -4463,14 +4294,11 @@ def test_answer_same_display_citation_two_versions_stay_distinct(client, monkeyp
     assert "Source product: z/OS; version: 2.0" in prompt
 
 
-# --- Property tests (issue #817) ---------------------------------------------
-# Hypothesis generates the inputs; each property pins an invariant the example
-# tests above only sample. Budget: 200 examples per property (about 1 ms each,
-# measured in the PR); `derandomize=True` makes the example set a pure function
-# of the test, `database=None` keeps Hypothesis from writing into the working
-# tree, and `deadline=None` is justified because the examples are pure string
-# functions whose cost is bounded by the example count, not by wall-clock noise
-# on a shared runner.
+# Hypothesis property tests: 200 examples each (about 1 ms apiece);
+# `derandomize=True` makes the example set a pure function of the test,
+# `database=None` keeps Hypothesis from writing into the working tree, and
+# `deadline=None` because the examples are pure string functions whose cost is
+# bounded by the example count, not by wall-clock noise on a shared runner.
 _PROPERTY = settings(max_examples=200, derandomize=True, database=None, deadline=None)
 
 _SUPPLIED_CITES = (
@@ -4515,14 +4343,14 @@ def test_parse_answer_never_raises_and_grounds_citations_in_supplied_evidence(co
     """parse_answer takes free-form model output: it never raises, every
     citation it returns (listed or inferred from [n]) is one of the supplied
     excerpts' citations, and no standalone citation-shaped line outside that
-    set survives in the answer body (#364, #299)."""
+    set survives in the answer body."""
     evidence = make_evidence(supplied)
     parsed = parse_answer(content, evidence)
     assert set(parsed.citations) <= set(supplied)
     assert len(set(parsed.citations)) == len(parsed.citations)
     assert parsed.citations_inferred == bool(parsed.inferred_indices)
     assert all(evidence.cite_for_index(i) in parsed.citations for i in parsed.inferred_indices)
-    if parsed.abstained:  # an abstention ships no citations (#135)
+    if parsed.abstained:  # an abstention ships no citations
         assert parsed.citations == [] and not parsed.citations_inferred
     doc_ids = frozenset(e.doc_id for e in evidence.entries)
     for line in parsed.answer.splitlines():
@@ -4536,12 +4364,11 @@ _NESTING_WRAPPERS = st.sampled_from(["*{}*", "**{}**", "`{}`", "({})", "> {}", "
 
 @_PROPERTY
 @given(st.sampled_from(_SUPPLIED_CITES + _FABRICATED_CITES), st.lists(_NESTING_WRAPPERS, max_size=16))
-@example(_FABRICATED_CITES[0], ["*{}*"] * 7)  # #876: the seventh level survived
+@example(_FABRICATED_CITES[0], ["*{}*"] * 7)
 def test_citation_normalization_is_idempotent_at_any_nesting_depth(cite, wrappers):
-    """normalize_citation_line reaches a fixed point (#817 property, #876):
-    normalizing twice equals normalizing once, and wrapping a citation in
-    any stack of emphasis, code, parenthesis or quote markers unwraps to the
-    bare citation, so depth cannot smuggle a fabricated cite past the strip."""
+    """Normalizing twice equals normalizing once, and any stack of emphasis,
+    code, parenthesis or quote markers unwraps to the bare citation, so depth
+    cannot smuggle a fabricated cite past the strip."""
     line = cite
     for wrapper in wrappers:
         line = wrapper.format(line)
@@ -4552,10 +4379,6 @@ def test_citation_normalization_is_idempotent_at_any_nesting_depth(cite, wrapper
 
 @pytest.mark.parametrize("wrap", ['"{}"', "\u201c{}\u201d", "\u2018{}\u2019"])
 def test_quoted_citations_are_handled_identically_for_straight_and_curly_quotes(wrap):
-    """#877 D2 side effect: normalize_citation_line (used by the Citations: list
-    parser, the trailing-citation scan, the body scanner and the prose check)
-    treats curly pairs exactly like straight quotes: a quoted supplied cite is
-    accepted, a quoted fabricated cite is stripped from the body."""
     evidence = make_evidence([_SUPPLIED_CITES[1]])
     good = wrap.format(_SUPPLIED_CITES[1])
     bad = wrap.format(_FABRICATED_CITES[0])
@@ -4584,8 +4407,8 @@ _LEAD_WORDS = st.text(alphabet=st.characters(categories=("Lu", "Ll")), max_size=
 @given(_DECLINE_LEADS, _DECLINE_SUBJECTS, _SEPARATORS, _PROSE)
 def test_uncited_structured_decline_is_recognized_whatever_note_follows(lead, subject, sep, note):
     """Positive control for the two negative properties below: the generated
-    shape really is a decline when it cites nothing (#764), so the negatives
-    cannot pass by never producing a decline."""
+    shape really is a decline when it cites nothing, so the negatives cannot
+    pass by never producing a decline."""
     body = f"{lead} {subject}.{sep}{note}"
     assert is_structured_decline(body) is True, body
     assert is_abstention(body) is True, body
@@ -4597,9 +4420,6 @@ def test_uncited_structured_decline_is_recognized_whatever_note_follows(lead, su
 def test_structured_decline_followed_by_an_inline_index_is_never_a_decline(
     lead, subject, sep, word, before, marker, after
 ):
-    """Rule 4's decline cites nothing: an inline [n] anywhere after the lead
-    (same line or any later prose line) means cited claims, so the response is
-    not a structured decline whatever surrounds the marker (#764)."""
     body = f"{lead} {subject}.{sep}{word}{before} {marker} {after}"
     assert is_structured_decline(body) is False, body
 
@@ -4608,8 +4428,6 @@ def test_structured_decline_followed_by_an_inline_index_is_never_a_decline(
 @given(_WORDS, _ONE_LINE, st.sampled_from(['"{}"', "`{}`", "\u201c{}\u201d", "'{}'"]), _DECLINE_LEADS, _DECLINE_SUBJECTS, _ONE_LINE)
 @example("The", " log said", '"{}"', DECLINE_PREFIX, "IEA500I", " when RETRY=0")
 def test_a_decline_quoted_inside_a_sentence_is_never_recognized(word, middle, quote, lead, subject, tail):
-    """Only a leading, unquoted prefix declines: the same text quoted inside a
-    sentence is quoted text, not the response declining (#630, #764)."""
     body = f"{word}{middle} " + quote.format(f"{lead} {subject}.") + f" {tail}"
     assert is_structured_decline(body) is False, body
 
@@ -4619,8 +4437,6 @@ def test_a_decline_quoted_inside_a_sentence_is_never_recognized(word, middle, qu
        st.sampled_from(["", "- ", "> ", "1. ", "2) ", "  3. ", "- 1. ", "1. - "]))
 @example(DECLINE_PREFIX, "IEA500I", "\n", "[1]", "wSet", " RETRY=5", "1. ")
 def test_a_line_leading_index_after_the_decline_is_a_cited_claim(lead, subject, sep, marker, word, rest, prefix):
-    """#877 D1: a line-leading [n] is a citation marker, not a list marker, so
-    the decline followed by it is not a structured decline."""
     body = f"{lead} {subject}.\n{prefix}{marker} {word}{rest}"
     assert is_structured_decline(body) is False, body
 
@@ -4628,8 +4444,6 @@ def test_a_line_leading_index_after_the_decline_is_a_cited_claim(lead, subject, 
 @_PROPERTY
 @given(_DECLINE_LEADS, _DECLINE_SUBJECTS, st.sampled_from(["0)", "1.", "-", "*", "12)", "- 1.", "1. -", "  2)"]), _LEAD_WORDS)
 def test_other_list_markers_after_the_decline_stay_scaffolding(lead, subject, marker, word):
-    """#877 D1: only [n] is a citation marker; numbered and bullet markers
-    around the uncited coverage note keep the decline."""
     body = f"{lead} {subject}.\n{marker} {word}"
     assert is_structured_decline(body) is True, body
 
@@ -4637,14 +4451,13 @@ def test_other_list_markers_after_the_decline_stay_scaffolding(lead, subject, ma
 @_PROPERTY
 @given(st.sampled_from(["\u201c{}\u201d", "\u2018{}\u2019", '"{}"', "'{}'", "`{}`"]), _DECLINE_SUBJECTS, st.sampled_from(["", "\nNote words"]))
 def test_a_whole_line_quoted_decline_is_recognized_in_every_quote_style(quote, subject, tail):
-    """#877 D2: wrapper peeling treats curly and straight quotes alike."""
     body = quote.format(f"{DECLINE_PREFIX} {subject}.") + tail
     assert is_structured_decline(body) is True, body
 
 
 def test_parse_answer_unsupplied_generic_stem_citation_is_not_a_body():
-    """#997: a fabricated filename-stem citation whose stem was never supplied
-    is a citation attempt, not prose. As the only body it leaves the answer
+    """A fabricated filename-stem citation whose stem was never supplied is a
+    citation attempt, not prose: as the only body it leaves the answer
     incomplete and is counted; IBM-number and supplied-stem controls agree."""
     supplied = "widget-messages Widget Messages, Recovery > WID001I, p. 2"
     evidence = _stem_evidence([("widget-messages", supplied)])
@@ -4672,7 +4485,6 @@ def test_parse_answer_unsupplied_generic_stem_citation_is_not_a_body():
     assert parsed.answer == "[1]"
     assert parsed.cites_rejected_unmapped == 1
     assert not has_answer_body(parsed.answer, parsed.citations)
-    # Prose that merely starts with a hyphenated word is untouched.
     prose = "well-known behavior applies, but only when SMS is active, see below."
     assert is_citation_shaped(prose) is False
     assert parse_answer(prose, evidence).answer == prose
@@ -4680,7 +4492,6 @@ def test_parse_answer_unsupplied_generic_stem_citation_is_not_a_body():
 
 @pytest.mark.parametrize("digits", [4300, 5000, 50_000])
 def test_parse_answer_huge_bracket_digits_do_not_raise(digits):
-    """#1009: a bracket of thousands of digits resolves to no excerpt."""
     cite = "SA22-0000-00 Synthetic Reference, Chapter 1 > System parameters, p. 1-3"
     content = "Reissue the command.\n[" + "9" * digits + "]"
     parsed = parse_answer(content, make_evidence([cite]))
@@ -4705,8 +4516,6 @@ def test_answer_huge_bracket_returns_fixed_state_not_500(client, monkeypatch):
 
 
 def test_citations_header_regex_is_linear_in_newlines():
-    """#1010: the header search over a newline-only reply is bounded (it took
-    12 s at 2,000 newlines) and parse_answer of the same reply stays fast."""
     from mainframe_rag.agent.cites import CITATIONS_HEADER_RE
 
     cite = "SA22-0000-00 Synthetic Reference, Chapter 1 > System parameters, p. 1-3"
@@ -4720,14 +4529,11 @@ def test_citations_header_regex_is_linear_in_newlines():
     parsed = parse_answer(spaced + "Citations:\n" + cite, make_evidence([cite]))
     assert time.perf_counter() - t0 < 2.0
     assert parsed.citations == [cite] and parsed.citations_header_present is True
-    # A header after blank lines, with markup, still matches.
     assert CITATIONS_HEADER_RE.search("a\n\n\n## **Citations**:\n- x")
 
 
 def test_citations_header_regex_is_linear_in_horizontal_whitespace():
-    """#1010: adjacent horizontal-whitespace runs around an optional `#` run
-    backtracked quadratically (16,000 spaces cost 1.3 s in the regex, 7 s in
-    parse_answer); whole-reply parsing of a 128k space/tab flood stays fast."""
+    """Adjacent whitespace runs around an optional `#` run must not backtrack."""
     from mainframe_rag.agent.cites import CITATIONS_HEADER_RE
 
     for ws in (" ", "\t", " \t"):
@@ -4740,13 +4546,11 @@ def test_citations_header_regex_is_linear_in_horizontal_whitespace():
         t0 = time.perf_counter()
         parse_answer(text, make_evidence([]))
         assert time.perf_counter() - t0 < 2.0, repr(ws)
-    # Indented and marked headers still match.
     for header in ("Citations:", "  Citations:", "\t## Citations:", "###   **Citations**:  "):
         assert CITATIONS_HEADER_RE.search("a\n" + header + "\n- x"), header
 
 
 def test_livez_responsive_while_hostile_reply_is_finalized(client, monkeypatch):
-    """#1010: /livez answers promptly while a 2 KB newline reply is processed."""
     content = "Reissue the command.\n" + "\n" * 2000
 
     class HostileLLM:
@@ -4766,12 +4570,8 @@ def test_livez_responsive_while_hostile_reply_is_finalized(client, monkeypatch):
 def test_answer_completion_usage_400_trims_and_untrimmable_422_without_cooldown(
     monkeypatch, synthetic_pdf, servable_representation_gate, capsys
 ):
-    """#1296 end-to-end HTTP contract: on a site gateway without /tokenize,
-    an over-window 400 from CompletionUsageTokenizer trims trailing excerpts
-    and returns 200 (never 502), an untrimmable over-window 400 returns the
-    fixed 422 prompt_budget_exceeded envelope (never leaking upstream 400
-    body text, zero generation calls), and the next ordinary request still
-    gets remote verified counting (no 600 s cooldown)."""
+    """End to end on a site gateway without /tokenize, where an over-window 400
+    from CompletionUsageTokenizer is the budget signal."""
     from mainframe_rag.agent.tokenizer import build_tokenizer
 
     upstream_secret = "UPSTREAM-400-BODY-LEAK-MARKER"

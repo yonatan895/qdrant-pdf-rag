@@ -17,7 +17,7 @@ Optional structured model-review artifacts are diagnostic only and cannot grant
 or revoke technical verification or a human decision. Historical findings remain
 visible for the maintainer to assess; CI does not parse comment history as votes.
 
-## Native evidence and consumer rollout (#411)
+## Native evidence and consumer rollout
 
 `scripts/ci_evidence.py` records the actual native job invocation and its PR
 head, tested base and execution identity ([merge ref](testing.md#native-ci-execution-evidence)). Test lanes count actual test
@@ -40,7 +40,7 @@ fetched commit records also have identical valid Git tree IDs. Matching parents
 alone cannot authorize a different merge tree; receipt-supplied tree claims are
 not trusted. Native records and the check summary retain the actual tested SHA,
 and hazard results must bind that tested execution. Maintainer verifier decisions
-accept a regenerated test merge by this same rule (#753).
+accept a regenerated test merge by this same rule.
 ZIP members are read in memory; they are never extracted, imported, or executed.
 
 The approved base supplies the Verifier-owned bytes (`verification_inputs` in
@@ -108,7 +108,7 @@ was recorded; the acceptance check determines whether it can be used.
 The publisher validates the native
 run, attempt, actor, successful job, artifact digest and contents against current
 API state. Only decision runs on `main` at the candidate's base SHA are listed
-(GitHub's filtered run list serves at most 1,000 results, #1285); a decision on a
+(GitHub's filtered run list serves at most 1,000 results); a decision on a
 later main head means the base moved, which is refused as `candidate_base_not_current`.
 Among them the newest decision for this PR is authoritative; a pending, failed,
 cancelled, expired, malformed or **revoke** decision blocks fallback to an older
@@ -150,7 +150,7 @@ obtain a new exact-candidate decision; old approvals do not transfer.
 
 ## Approving catalogue anchors
 
-#718: only the human maintainer runs **Verifier update decision** on **main**
+Only the human maintainer runs **Verifier update decision** on **main**
 with **kind: catalogue-anchors** and **approve** or **revoke**. Receipts bind exact
 repository/base/head/test-merge, raw catalogue hashes and changed IDs. Only
 nonempty, distinct `before`/`after` strings may change; all other typed fields,
@@ -225,7 +225,7 @@ of the four named transport/lifecycle tests exactly once: live contracts and a
 fresh trace, fixed overlong error, buffered/streamed final integrity, and upstream
 cancellation followed by a successful ordinary request. Scripted refusal checks
 propagation and citation labeling, not semantic model security or quality.
-`eval_retrieval` shares the single `ci.yml` `gate-l1` producer (#1299),
+`eval_retrieval` shares the single `ci.yml` `gate-l1` producer,
 which runs `scripts/gate_l1.py` once (synthetic fixtures, disposable Qdrant,
 hash-mode pipeline integrity: ingest, indexing, prefetch filters, RRF, scoring —
 not live-model semantic quality) and supplies the structured per-class report
@@ -233,7 +233,7 @@ receipt for both `gate_l1` and `eval_retrieval`. A review comment never supplies
 execution evidence or waives a lane.
 
 Evaluation code under `src/mainframe_rag/eval/` is tooling, including code moved
-from the evaluation scripts under #508. Package and `scripts/eval_retrieval.py`
+from the evaluation scripts. Package and `scripts/eval_retrieval.py`
 changes (including retired delegate paths) select context, lint/types,
 unit/hazard evidence, simulation and
 the synthetic L1 gate. Package Markdown alone does not select service lanes.
@@ -254,8 +254,8 @@ The separate missing real-model producer remains unresolved for changes that
 actually select `eval_retrieval`.
 
 `acceptance.yml` schedules on PR metadata, native workflow `requested`/`completed`
-events and base pushes, with 15-minute periodic reconciliation for missed signals
-(#1299). `scripts/acceptance.py` uses stdlib HTTP/1.1 keep-alive and memoizes
+events and base pushes, with 15-minute periodic reconciliation for missed signals.
+`scripts/acceptance.py` uses stdlib HTTP/1.1 keep-alive and memoizes
 only immutable 40-hex-SHA commit/blob reads within one run. Review/comment activity
 is not an input to technical verification. Both publisher paths check out `main`
 explicitly with no persisted git
@@ -318,7 +318,7 @@ when they change. Link a bounded follow-up to the appropriate fixture/tooling/de
 Do not log credentials, private paths or corpus content.
 
 A pre-existing failure is not automatically a new PR defect, but it is also not a passing required test.
-Use the approved #411 verification policy for any equivalent evidence/exception and obtain an authorized
+Use the approved verification policy for any equivalent evidence/exception and obtain an authorized
 decision where required. No blanket skip, xfail, widened ignore, arbitrary dependency install, or
 fabricated all-green assessment.
 

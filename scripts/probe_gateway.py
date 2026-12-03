@@ -1,85 +1,39 @@
 #!/usr/bin/env python3
 """Gateway readiness probe for the LiteLLM cutover.
 
-Reads Settings from the environment (the same keys the agent and ingest
-use, including the `*_API_KEY` knobs) and exercises each configured model
-leg directly: embed (`/models` + `/embeddings` dimension check), reasoning
-(`/models` + `/chat/completions`, streaming optional), rerank (`/v1/score`
-vs `/v1/rerank` reachability — prints the recommended
-`RERANK_ENDPOINT_ORDER`), tokenizer (chat-template-aware `/tokenize`; `--require-tokenizer` makes
-an absent or malformed route fail acceptance rather than allow estimation).
-
-Response shapes mirror the client contracts they diagnose (`embed.py`,
-`answer.py`, `rerank.py`, `tokenizer.py` own the parsing; this script only
-asks "does the leg answer usably"). 401/403 answers name the missing
-virtual-key knob explicitly.
+Reads Settings from the environment (the agent's and ingest's keys, including
+the `*_API_KEY` knobs) and exercises each configured model leg directly:
+embed (`/models` + `/embeddings` dimension check), reasoning (`/models` +
+`/chat/completions`, streaming optional), rerank (`/v1/score` vs
+`/v1/rerank`; prints the recommended `RERANK_ENDPOINT_ORDER`) and tokenizer
+(`/tokenize`; `--require-tokenizer` makes an absent or malformed route fail
+rather than allow estimation). The client modules (`embed.py`, `answer.py`,
+`rerank.py`, `tokenizer.py`) own the parsing; this script only asks whether a
+leg answers usably. 401/403 answers name the missing virtual-key knob.
 
 Exit 0 when every required leg answers (embed always; reasoning when
-`LLM_MODEL_REASONING` is set; rerank when `RERANK_ENABLED=true`); exit 1
-otherwise. Run from inside the cluster, on the same network as the agent:
+`LLM_MODEL_REASONING` is set; rerank when `RERANK_ENABLED=true`), else 1.
+Run in the agent pod:
 
     kubectl -n mainframe-rag exec deploy/rag-agent -- \
-        python3 /app/scripts/probe_gateway.py
+        python3 /app/scripts/probe_gateway.py [--probe-args | --probe-count | --probe-image]
 
-Argument probe (`--probe-args`, issue #1193): the served model and its chat
-template are platform-owned, so which request arguments make it think more
-or less is discovered on the running site instead of assumed. One fixed
-synthetic prompt is sent once under each candidate argument set (built-in
-candidates, plus `--candidates-file` / `--candidate NAME=JSON`), and one
-JSON row per candidate reports the HTTP status, finish reason, prompt /
-completion / reasoning tokens, whether a separate reasoning field came
-back, time to first token, decode tokens per second and elapsed time. A
-row never carries the prompt, the answer, reasoning text, a key or
-upstream error text: only counts, timings, fixed labels and the candidate's
-own arguments. A candidate the gateway refuses is a finding (its status),
-not a probe failure; the mode exits 1 only when the `baseline` candidate
-(no extra arguments, a reserved name) ran and did not complete. The winning arguments go into
-`LLM_EXTRA_BODY` / `LLM_EFFORT_TRANSPORT`.
+Discovery modes (contract: docs/agent.md#http-model-contract):
 
-    kubectl -n mainframe-rag exec deploy/rag-agent -- \
-        python3 /app/scripts/probe_gateway.py --probe-args
+- `--probe-args`: one fixed synthetic prompt per candidate argument set
+  (built-in, `--candidates-file`, `--candidate NAME=JSON`), one JSON row each.
+  A refused candidate is a finding; exit 1 only when `baseline` (no extra
+  arguments) ran and did not complete. Winners go into `LLM_EXTRA_BODY` /
+  `LLM_EFFORT_TRANSPORT`.
+- `--probe-count`: whether a 1-token completion's `usage.prompt_tokens` can
+  count prompts (`LLM_TOKEN_COUNT_SOURCE=completion_usage`); exit 0 only when
+  the count is present, stable and grows with one more turn.
+- `--probe-image`: whether a pasted image reaches the reasoning model and what
+  it costs in prompt tokens; exit 0 only when the reply holds the image's
+  per-run nonce (a 200 without it is `accepted-but-not-read`).
 
-Count probe (`--probe-count`, issue #1266): whether this gateway can count
-a prompt through a 1-token completion's `usage.prompt_tokens`
-(`LLM_TOKEN_COUNT_SOURCE=completion_usage`). One fixed synthetic prompt of
-about 10k tokens (25k characters), led by a per-run nonce so the first count is cold, is
-counted with the application's own count body (model, effort transport,
-extra body, temperature, `max_tokens` 1) three times: twice unchanged (the
-cold and the warm count, timed) and once with one more turn. It prints one
-JSON row of numbers and flags and a summary line, and exits 0 only when the
-count is present, stable and grows with the extra turn. Never prompt text,
-completion text, a key or upstream error text. Each count waits at most
-LLM_TOKENIZE_TIMEOUT_S, the application's count timeout (`--timeout`
-overrides).
-
-    kubectl -n mainframe-rag exec deploy/rag-agent -- \
-        python3 /app/scripts/probe_gateway.py --probe-count
-
-Image probe (`--probe-image`, issue #1287): whether this gateway passes a
-pasted image through to the reasoning model, and what an image costs in
-prompt tokens. Each run draws a per-run 6-digit nonce, black on white, into a
-synthetic PNG of 400x130 pixels (`mainframe_rag.synthetic_png`, no real
-image) and asks the model to read it back with the application's own chat
-body (model, the transcription effort, the lowest `LLM_REASONING_EFFORTS`
-offers, through the effort transport, extra body, temperature 0,
-`--max-tokens`, default 1024). Three calls differ only in the image part:
-the image, the same text without it (the token difference) and the image at
-twice the scale; then `/tokenize` counts the first two
-message lists, to learn whether the tokenize count source prices images.
-It prints one JSON row of numbers and flags (`status`, `finish_reason`,
-`digits_match`, `prompt_tokens_image`, `prompt_tokens_text`, `image_tokens`,
-`image_tokens_2x`, `tokenize_status`, `tokenize_image_tokens`,
-`tokenize_counts_image`, `ms`) and a summary line: `PASS`, or `FAIL` with a
-fixed label (`not-configured`, `unreachable`, `refused <status>`, `no-reply`,
-`accepted-but-not-read`). Never the nonce, the reply, the image, a key or
-upstream error text. Exit 0 only when the image call answers 200 with the
-nonce as a whole digit run; a 200 without it is `accepted-but-not-read` (a
-gateway can drop the image and still answer). Each call waits at most
-CHAT_IMAGE_READ_TIMEOUT_S, the application's image-read timeout (`--timeout`
-overrides).
-
-    kubectl -n mainframe-rag exec deploy/rag-agent -- \
-        python3 /app/scripts/probe_gateway.py --probe-image
+Rows carry counts, timings, flags and fixed labels only: never the prompt,
+reply, reasoning, image, a key or upstream error text.
 """
 
 from __future__ import annotations
@@ -109,7 +63,7 @@ PROBE_TIMEOUT_S = 30.0
 PROBE_MAX_TOKENS = 16
 PROBE_MAX_TOKENS_CAP = 4096
 
-# Argument probe (#1193). The prompt is original, fixed and needs a few
+# Argument probe. The prompt is original, fixed and needs a few
 # reasoning steps, so a thinking argument shows up in tokens and timing.
 ARG_PROBE_PROMPT = (
     "A batch window opens at 06:10 and one job starts every 45 minutes from then. "
@@ -204,8 +158,8 @@ def check_chat(
     base_url, model = settings.llm_base_url, settings.llm_model_reasoning
     headers = bearer_auth_headers(settings.llm_api_key)
     # Match the application's simple-query reasoning contract, including the
-    # configured effort transport and extra body fields (#1193): unset, this
-    # is the top-level `reasoning_effort` it always sent.
+    # configured effort transport and extra body fields: unset, this
+    # is the top-level `reasoning_effort`.
     request_args = settings.model_request_args()
     effort = settings.llm_reasoning_effort_simple
     body: dict[str, Any] = {
@@ -523,7 +477,6 @@ class _ArgObservation:
 def probe_candidate(
     settings: Settings, name: str, fields: dict[str, Any], timeout: float, max_tokens: int,
 ) -> dict[str, Any]:
-    """Send the fixed prompt once under one candidate; return its row."""
     body: dict[str, Any] = {
         "model": settings.llm_model_reasoning,
         "messages": [{"role": "user", "content": ARG_PROBE_PROMPT}],
@@ -633,7 +586,7 @@ def run_arg_probe(settings: Settings, args: argparse.Namespace, parser: argparse
     return 1 if failed else 0
 
 
-# Count probe (#1266): original fixed text of about 10k tokens (250 lines of
+# Count probe: original fixed text of about 10k tokens (250 lines of
 # about 100 characters; 400 lines counted 16037 on a Gemma tokenizer).
 COUNT_PROBE_LINES = 250
 COUNT_PROBE_LINE = (
@@ -711,7 +664,7 @@ def run_count_probe(settings: Settings, timeout: float) -> int:
     return 0 if passed else 1
 
 
-# Image probe (#1287): a synthetic digit image the model must read back.
+# Image probe: a synthetic digit image the model must read back.
 IMAGE_PROBE_TEXT = "Read the digits in the image. Reply with the digits only."
 IMAGE_PROBE_SCALE = 10  # 6 digits: 400x130 pixels; the second call doubles it
 IMAGE_PROBE_MAX_TOKENS = 1024  # room for a reasoning model's low-effort thinking
@@ -936,8 +889,7 @@ def main(argv: list[str] | None = None) -> int:
         return run_count_probe(
             settings, args.timeout if args.timeout is not None else settings.llm_tokenize_timeout_s)
     if args.probe_image:
-        # The application's image-read timeout unless overridden: a read the
-        # agent would time out on must not pass here.
+        # Likewise the application's image-read timeout.
         return run_image_probe(
             settings, args.timeout if args.timeout is not None else settings.chat_image_read_timeout_s,
             args.max_tokens if args.max_tokens is not None else IMAGE_PROBE_MAX_TOKENS)

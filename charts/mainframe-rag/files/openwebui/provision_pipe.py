@@ -256,7 +256,7 @@ def main(argv: list[str]) -> int:
         try:
             source = (MOUNT / "docs_pipe.py").read_text(encoding="utf-8")
             pinned = leaf_der(CERT.read_text(encoding="ascii"))
-            # Mounted only with openwebui.ratings.enabled (#1255).
+            # Mounted only with openwebui.ratings.enabled.
             action_file = MOUNT / "rating_action.py"
             action = action_file.read_text(encoding="utf-8") if action_file.exists() else None
         except (OSError, UnicodeDecodeError, ValueError):

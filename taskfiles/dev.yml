@@ -1,4 +1,4 @@
-# Development environment tasks — issue #402 increment A.
+# Development environment tasks.
 #
 # `dev:setup` is the only task here that installs anything, and only when the
 # caller explicitly requests it. `dev:doctor` is read-only diagnostics.

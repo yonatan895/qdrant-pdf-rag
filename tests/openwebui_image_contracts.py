@@ -1,21 +1,13 @@
-"""Open WebUI contracts that run inside the pinned upstream image (#1074, #1083).
+"""Open WebUI contracts that run inside the pinned upstream image.
 
-Not a unit test (the file name keeps it out of default collection, like
-tests/console_browser_contracts.py): it needs Docker and the Open WebUI image
-pinned in images.txt (the ghcr.io/open-webui/open-webui upstream line, by
-digest). CI runs it in its own job, which pulls that digest first and refuses
-any skip (scripts/check_junit_clean.py). Locally, with the image present, run
-it under the heavy lock:
+Not a unit test (the file name keeps it out of default collection): it needs
+Docker and the Open WebUI image pinned by digest in images.txt. CI runs it in
+its own job, which pulls that digest first and refuses any skip. Locally, with
+the image present, run it under the heavy lock:
 
   flock ~/.cache/agent-tmp/mainframe-rag-heavy.lock mfr-pytest <worktree> tests/openwebui_image_contracts.py
 
 Without Docker or the image it skips (never pulled here, about 1 GB).
-
-- The shipped ca-trust init script (charts/mainframe-rag/files/openwebui/
-  ca_trust.py) as the pod runs it: a corrupt bundle stops the init step; a good
-  one makes httpx and aiohttp TLS to the IdP work.
-- The v0.13.4 role mapping (utils/oauth.py get_user_role) that the AD FS
-  procedure in docs/deploy.md relies on for revocation.
 """
 from __future__ import annotations
 
@@ -51,7 +43,7 @@ def _cert(tmp_path, name):
 
 
 def _drop_line(pem):
-    """One full 64-character body line missing: still valid base64 (review #1083 B1)."""
+    """One full 64-character body line missing: still valid base64."""
     lines = pem.splitlines(keepends=True)
     body = [i for i, line in enumerate(lines) if len(line.strip()) == 64]
     assert len(body) > 3
@@ -106,10 +98,9 @@ asyncio.run(main())
 
 
 def test_ca_trust_in_the_pinned_image_refuses_a_corrupt_bundle_and_makes_tls_work(tmp_path):
-    """The shipped script, as the init step runs it (read-only root, arbitrary
-    UID, no network): a dropped-line bundle exits 1 with the fixed text; a good
-    one exits 0, and httpx (sign-in) and aiohttp (refresh) then complete TLS to
-    a server whose certificate the IdP CA signed."""
+    """As the init step runs it (read-only root, arbitrary UID, no network): a
+    dropped-line bundle exits 1 with the fixed text; with a good one httpx
+    (sign-in) and aiohttp (refresh) complete TLS to a server the IdP CA signed."""
     image = _owui_image()
     ca_dir, trust, probe = tmp_path / "idp-ca", tmp_path / "trust", tmp_path / "probe"
     for d in (ca_dir, trust, probe):
@@ -179,7 +170,7 @@ asyncio.run(main())
 def test_pinned_role_mapping_needs_a_roles_claim_on_every_sign_in(tmp_path):
     """docs/deploy.md (AD FS) relies on this v0.13.4 behaviour of
     utils/oauth.py get_user_role, which the sign-in callback runs for an
-    existing user on every sign-in (review #1083 B2):
+    existing user on every sign-in:
     - no roles claim: an existing user KEEPS the stored role (an admin stays
       admin); a new user is pending;
     - a roles claim with no allowed or admin value (the always-issued baseline

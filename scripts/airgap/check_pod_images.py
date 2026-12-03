@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify current release workloads, including each replica's imageIDs (#272).
+"""Verify current release workloads, including each replica's imageIDs.
 
 stdin: kubectl get deployments,statefulsets,replicasets,pods -o json.
 argv: NAMESPACE QDRANT_RELEASE ROLE=REPOSITORY@sha256:DIGEST ...
@@ -19,17 +19,14 @@ ROLE_TARGETS = {
     "openobserve": ("Deployment", "openobserve", "openobserve"),
     "otelcol": ("Deployment", "otelcol", "otelcol"),
     "oauth_proxy": ("Deployment", "rag-agent", "oauth-proxy"),
-    # Optional docs front end (ADR-0007, #1074): the hardened Open WebUI image.
+    # Optional docs front end (ADR-0007): the hardened Open WebUI image.
     "openwebui": ("Deployment", "rag-openwebui", "openwebui"),
     # Its allow-list proxy sidecar (ADR-0007 E1): same Deployment, own container.
     "openwebui_proxy": ("Deployment", "rag-openwebui", "proxy"),
-    # The feedback service runs the agent image (#804): same repository and
-    # digest as the "agent" role, its own workload.
+    # The feedback service, Splunk gateway and z/OS FTP bridge run the agent
+    # image: same repository and digest as the "agent" role, own workloads.
     "feedback": ("StatefulSet", "rag-feedback", "feedback"),
-    # The Splunk gateway (#1077) runs the agent image too: agent digest, its
-    # own Deployment and container.
     "splunk_gateway": ("Deployment", "rag-splunk-gateway", "gateway"),
-    # The z/OS FTP bridge (#1294, ADR-0012) runs the agent image too.
     "zos_bridge": ("Deployment", "rag-mcp-ftp", "bridge"),
 }
 REVISION = "deployment.kubernetes.io/revision"

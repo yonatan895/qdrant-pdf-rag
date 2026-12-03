@@ -1,4 +1,4 @@
-"""Retrieval-miss triage (issue #1383): buckets, the final_hits re-check,
+"""Retrieval-miss triage: buckets, the final_hits re-check,
 repeat handling, refusals, read-only Qdrant access, and the export allowlist.
 
 Synthetic data only: pools come from capture_pool's own record builder and
@@ -356,7 +356,7 @@ def test_show_prints_the_embedded_text_to_the_console_only(monkeypatch, capsys):
 
 
 def test_real_client_entry_keeps_the_venue_rule_and_constructs_the_client(monkeypatch, capsys):
-    # limits= is pinned src-wide by test_timeouts (#1131); this runs the real entry once.
+    # limits= is pinned src-wide by test_timeouts; this runs the real entry once.
     # Construction may probe the server version (a read, failing offline); nothing is written.
     from mainframe_rag import config
 
@@ -408,7 +408,7 @@ def test_export_never_copies_unlisted_row_fields():
 
 
 
-# ---------------------------------------------------------------- partial misses (B1)
+# ---------------------------------------------------------------- partial misses
 def comparative(gaps, final, pool_dense, *, docs=("DOCP", "DOCQ")):
     """One comparative row: the taxonomy reports gaps; DOCP is served."""
     entry = golden("CMP-1", "q cmp", list(docs), query_class="comparative")
@@ -449,7 +449,7 @@ def test_a_missing_doc_that_reached_final_hits_is_still_c():
     assert row["bucket"] == "C" and row["partial"] is True
 
 
-# ---------------------------------------------------------------- boundaries (review R-N1)
+# ---------------------------------------------------------------- boundaries
 def test_scroll_reads_every_page(monkeypatch):
     client = QdrantClient(":memory:")
     client.create_collection(COLL, vectors_config=models.VectorParams(size=2, distance=models.Distance.COSINE))

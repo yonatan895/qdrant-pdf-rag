@@ -4,8 +4,8 @@
 Measures, against a real Qdrant server (docker, the images.txt pin) and a
 real agent (uvicorn, hash embedder):
 
-- ingest: wall time, docs/s, chunks, peak single-process RSS (the max RSS
-  across reaped children/descendants — a floor for the tree total)
+- ingest: wall time, docs/s, chunks, peak single-process RSS (a floor for
+  the tree total)
 - Qdrant: container memory/CPU (docker stats), storage disk footprint
 - agent endpoints: latency percentiles under concurrent load. /v1/answer is
   measured against the DETERMINISTIC MOCK LLM (no real model exists) — every
@@ -254,7 +254,7 @@ def run_agent_phase(qdrant_url: str, collection: str, concurrency: int,
             "ALLOW_HASH_MODE": "true",
             "LLM_BASE_URL": f"{mock_url}/v1",
             "LLM_MODEL_REASONING": "mock-reasoning",
-            # The window this lane ran at before #1274 raised the default.
+            # Pinned to the window this lane's baseline was recorded at, not the default.
             "LLM_MAX_MODEL_LEN": "32768",
         }
         with tempfile.TemporaryFile(mode="w+") as log:
@@ -309,15 +309,12 @@ def _wait_agent(agent: subprocess.Popen, log, timeout_s: float = 30.0) -> str:
 
 
 def wipe_collection(url: str, collection: str) -> list[str]:
-    """Remove everything an earlier pass's ingest left for `collection`.
+    """Remove everything an earlier pass's ingest left for `collection`; returns
+    the collections deleted.
 
-    Ingest publishes a generation (`<collection>__gen…`) behind the alias
-    `<collection>` plus `<collection>__completions`; `run_ingest` also deletes
-    the inventory. Deleting only `<collection>` misses the alias and the live
-    generation, so the next pass finds a live generation with no inventory and
-    ingest refuses it ("fails verification ... operator intervention
-    required"), as the first `--repeats 3` re-baseline did on 2026-11-15.
-    Returns the collections deleted."""
+    Ingest publishes a generation (`<collection>__gen…`) behind the alias plus
+    `<collection>__completions`. Deleting only the alias name leaves a live
+    generation without inventory, which the next ingest refuses."""
     aliases = httpx2.get(f"{url}/aliases", timeout=10.0).json()["result"]["aliases"]
     actions = [
         {"delete_alias": {"alias_name": a["alias_name"]}}
@@ -337,9 +334,8 @@ def measure_once(
     sim: QdrantSim, collection: str, corpus_root: Path,
     concurrency: int, search_s: float, answer_s: float,
 ) -> dict:
-    """One clean measurement pass: wipe the collection (a stale bench
-    collection from an earlier pass would inflate the disk/RAM footprint
-    being measured), ingest, snapshot Qdrant footprints, run the load."""
+    """One clean measurement pass; the wipe keeps an earlier pass's collection
+    out of the measured disk/RAM footprint."""
     wipe_collection(sim.url, collection)
     ingest = run_ingest(corpus_root, sim.url, collection)
     qdrant = qdrant_stats(sim, collection)
@@ -353,14 +349,10 @@ _AGG_MAX_KEYS = {"errors", "rps", "docs_per_s"}
 def aggregate_runs(runs: list[dict]) -> dict:
     """Noise-floor aggregation over repeated measurement passes (--repeats).
 
-    Latency and footprints take the MIN: wall time on a contended shared
-    runner is noise, not signal, and the minimum across passes approaches
-    the code's true cost. Throughput and error counts take the MAX: a pass
-    where the agent failed under load must not average away. Non-numeric
-    leaves come from the first pass. peak_rss_mb is a process-level
-    high-water (RUSAGE_CHILDREN monotonic), so its min across passes
-    degrades to the first pass's reading — documented, not fixable
-    in-process."""
+    Latency and footprints take the MIN (shared-runner wall time is noise);
+    throughput and error counts take the MAX (a failing pass must not average
+    away); non-numeric leaves come from the first pass. peak_rss_mb is a
+    monotonic high-water, so its min is effectively the first pass's reading."""
     if len(runs) == 1:
         return runs[0]
 
@@ -436,10 +428,8 @@ def check_baseline(result: dict, baseline: dict | None) -> list[str]:
                 "in the gate's own environment"
             )
     if regressions:
-        # A p95 ratio across mismatched environments is noise, not signal —
-        # report only the actionable mismatch instead of a misleading
-        # `p95 > x3` that sends someone hunting for a code regression that
-        # does not exist.
+        # A p95 ratio across mismatched environments is noise: report only the
+        # mismatch, not a misleading latency regression.
         return regressions
     for dotted, tolerance in GATED_METRICS.items():
         current = _get(result, dotted)

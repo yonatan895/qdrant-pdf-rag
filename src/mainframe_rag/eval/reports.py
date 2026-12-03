@@ -15,7 +15,6 @@ from typing import Any
 from mainframe_rag.eval.dotted import dotted_get as _get
 
 
-# ---------------------------------------------------------------- helpers
 def _load_json(path: Path | str) -> dict[str, Any]:
     p = Path(path)
     if not p.exists():
@@ -55,7 +54,6 @@ def _md_esc(val: Any) -> str:
     return s.replace("\r", "").replace("\n", " ").replace("|", "\\|")
 
 
-# ---------------------------------------------------------------- HTML Styles
 BASE_HTML_STYLE = """
 <style>
   :root {
@@ -124,7 +122,6 @@ BASE_HTML_STYLE = """
 """
 
 
-# ---------------------------------------------------------------- Eval Rendering
 def render_eval(report: dict[str, Any], baseline: dict[str, Any] | None, fmt: str) -> str:
     n = report.get("n", 0)
     failures = report.get("failures", 0)
@@ -293,7 +290,6 @@ def render_eval(report: dict[str, Any], baseline: dict[str, Any] | None, fmt: st
         ]
         return "\n".join(lines) + "\n"
 
-    # Default text/terminal
     lines = [
         "============================================================",
         f" RETRIEVAL EVALUATION REPORT ({coll}, mode: {mode})",
@@ -314,7 +310,6 @@ def render_eval(report: dict[str, Any], baseline: dict[str, Any] | None, fmt: st
     return "\n".join(lines) + "\n"
 
 
-# ---------------------------------------------------------------- Bench Rendering
 def render_bench(report: dict[str, Any], baseline: dict[str, Any] | None, fmt: str) -> str:
     env = report.get("env", {})
     ingest = report.get("ingest", {})
@@ -425,7 +420,6 @@ def render_bench(report: dict[str, Any], baseline: dict[str, Any] | None, fmt: s
             lines.append(f"| {_md_esc(label)} | {_md_esc(cur)} | {_md_esc(base) if base is not None else '-'} | {badge} |")
         return "\n".join(lines) + "\n"
 
-    # Default text
     lines = [
         "============================================================",
         " BENCHMARK PERFORMANCE REPORT",
@@ -439,7 +433,6 @@ def render_bench(report: dict[str, Any], baseline: dict[str, Any] | None, fmt: s
     return "\n".join(lines) + "\n"
 
 
-# ---------------------------------------------------------------- Compare Evaluations
 def compare_eval(base: dict[str, Any], current: dict[str, Any], fmt: str) -> tuple[str, bool]:
     metrics = ["recall@1", "recall@3", "recall@5", "recall@8", "mrr", "ndcg@8"]
     base_rows = {r.get("query"): r for r in base.get("rows", []) if "query" in r}
@@ -478,7 +471,6 @@ def compare_eval(base: dict[str, Any], current: dict[str, Any], fmt: str) -> tup
         else:
             unchanged.append(q)
 
-    # Check overall metrics for regression
     global_regression = False
     for m in ["recall@1", "recall@5", "recall@8", "mrr", "ndcg@8"]:
         b_val = base.get(m)
@@ -658,7 +650,6 @@ def compare_eval(base: dict[str, Any], current: dict[str, Any], fmt: str) -> tup
                 lines.append(f"- `{_md_esc(q)}`")
         return "\n".join(lines) + "\n", has_regression
 
-    # Text output
     lines = [
         "============================================================",
         " EVALUATION COMPARISON",
@@ -707,7 +698,6 @@ def compare_eval(base: dict[str, Any], current: dict[str, Any], fmt: str) -> tup
     return "\n".join(lines) + "\n", has_regression
 
 
-# ---------------------------------------------------------------- Compare Benchmarks
 def compare_bench(base: dict[str, Any], current: dict[str, Any], fmt: str) -> tuple[str, bool]:
     bench_metrics = [
         ("ingest.peak_rss_mb", "Ingest Peak RSS (MB)", False, 1.5),
@@ -803,7 +793,6 @@ def compare_bench(base: dict[str, Any], current: dict[str, Any], fmt: str) -> tu
             lines.append(f"| {_md_esc(label)} | {_md_esc(b_val) if b_val is not None else '-'} | {_md_esc(c_val) if c_val is not None else '-'} | {badge} |")
         return "\n".join(lines) + "\n", has_regression
 
-    # Default text
     lines = [
         "============================================================",
         " BENCHMARK PERFORMANCE COMPARISON",
@@ -826,7 +815,6 @@ def compare_bench(base: dict[str, Any], current: dict[str, Any], fmt: str) -> tu
     return "\n".join(lines) + "\n", has_regression
 
 
-# ---------------------------------------------------------------- CLI Main
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)

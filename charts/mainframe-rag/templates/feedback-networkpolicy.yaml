@@ -1,5 +1,5 @@
 {{- /*
-Ingress NetworkPolicy for the feedback pods (issue #804, ADR-0005). The agent
+Ingress NetworkPolicy for the feedback pods (ADR-0005). The agent
 policy selects only app: rag-agent, and a pod selected by no policy is open
 to the whole cluster, so the content store needs its own. Data peer: agent
 pods only (not the ingest Job, debug pods or allowedNamespaces). Monitoring

@@ -1,11 +1,10 @@
 {{- /*
-Open WebUI NetworkPolicy (ADR-0007 R2/R3, #1074). Ingress: the OpenShift router
+Open WebUI NetworkPolicy (ADR-0007 R2/R3). Ingress: the OpenShift router
 only, TLS port only (kubelet probes are not pod-network ingress). Egress: the
 agent pods on 8080, cluster DNS by namespace name, and the IdP back channel on
-the listed CIDRs and port; nothing else, never the internet. Rendered whenever
-Open WebUI is, independent of networkPolicy.enabled: this policy is the
-front end's zero-egress control, not the offline settings. Needs an enforcing
-CNI (site evidence).
+the listed CIDRs and port; nothing else. Rendered whenever Open WebUI is,
+independent of networkPolicy.enabled: this policy, not the offline settings, is
+the front end's zero-egress control. Needs an enforcing CNI (site evidence).
 */ -}}
 {{- if include "mainframe-rag.openwebuiEnabled" . }}
 apiVersion: networking.k8s.io/v1

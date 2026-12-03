@@ -27,7 +27,7 @@ def test_parse_query_identifiers():
 
 
 def test_parse_query_case_folds_codes_and_docnos():
-    """Issue #130: operators type lowercase. Message codes and doc numbers
+    """Operators type lowercase. Message codes and doc numbers
     are canonical-uppercase on both sides, so lowercase input normalizes
     to the payload form."""
     ids = parse_query("what does dfhac2006 mean?")
@@ -45,25 +45,24 @@ def test_parse_query_case_folds_codes_and_docnos():
 
 
 def test_parse_query_members_fold_to_canonical_case():
-    """Issue #133 (the documented follow-up above, now implemented):
-    operators type lowercase, payloads hold a single canonical form
-    (zero case variance over 435k real-corpus points), so query members
-    fold — exact `IEASYSxx` still matches AND lowercase/all-caps fold
-    to it. Ingest is untouched: the fold lives query-side only."""
+    """Payloads hold a single canonical member form, so query members fold to
+    it: exact `IEASYSxx` still matches and lowercase/all-caps fold to it.
+    The fold is query-side only."""
     assert "IEASYSxx" in parse_query("IEASYSxx LFAREA").members
     assert parse_query("ieasysxx setting").members == ["IEASYSxx"]
     assert parse_query("IEASYSXX LFAREA").members == ["IEASYSxx"]
     assert parse_query("IEASYSxx and ieasysxx").members == ["IEASYSxx"]
-    # Digit-ending tokens were always case-stable; still identifiers.
+    # Digit-ending tokens are case-stable identifiers.
     assert parse_query("abc10 tuning").members == ["ABC10"]
 
 
 def test_parse_query_expands_docno_families():
-    """Issue #270: a suffix-less or wildcard form number expands to its
+    """A suffix-less or wildcard form number expands to its
     edition family so the exact-shaped keyword filter can hit
     edition-suffixed `doc_id`s; a partial tail narrows the family, a full
     edition stays exact, and only an over-long compound tail is dropped.
-    `DOCNO_RE` is untouched (no rules_version / re-ingest)."""
+    The expansion is query-side, so `DOCNO_RE` (a rules-version input) is
+    not involved."""
     family = sorted(["SC23-6858"] + [f"SC23-6858-{n:02d}" for n in range(100)])
     partial = sorted(["SC23-6858"] + [f"SC23-6858-0{n}" for n in range(10)])
 
@@ -162,7 +161,7 @@ def test_search_nl_weights_equal(embedder):
 
 
 def _leading_title_point(pid: str, doc_id: str) -> models.ScoredPoint:
-    """A document's leading title section (#1001): page 0, heading == title."""
+    """A document's leading title section: page 0, heading == title."""
     return _payload_point(pid, doc_id, title="z/OS BatchPipes", heading_path="z/OS BatchPipes",
                           page_label="1-2", page_start=0)
 
@@ -208,7 +207,7 @@ _RRF_TIE_CASES = {
     # Timsort stability for two tied chunks in one list (k=2).
     "stable-leg-order": ([_point("chunk-1"), _point("chunk-2")],
                          [_point("chunk-2"), _point("chunk-1")], 2, ["chunk-1", "chunk-2"]),
-    # Issue #1100: each leg ranks a different chunk first. The exact tie must
+    # Each leg ranks a different chunk first. The exact tie must
     # put the cross-document body section at the head and still retrieve the
     # other document's leading title section at rank 2 (title/cover queries).
     "exact-cross-document-tie": ([_TITLE, _section_point("dense-2", "SA23-1379-02")],
@@ -217,11 +216,11 @@ _RRF_TIE_CASES = {
     # Scope guard: a tie inside one document keeps RRF order.
     "same-document-tie": ([_TITLE], [_section_point("body", "SA23-1376-00")], 60,
                           ["title-section", "body"]),
-    # Review R1100-B1 (synthetic J): heading == title past page 0 is body.
+    # heading == title past page 0 is body.
     "no-outline-body": ([_no_outline_body_point("no-outline-body", "ZZ11-1111-01")],
                         [_section_point("other-section", "ZZ22-2222-02")], 60,
                         ["no-outline-body", "other-section"]),
-    # Review R1100-B1 (synthetic E): the predicate, not the page number alone.
+    # The leading predicate decides, not the page number alone.
     "page0-section": ([_section_point("page0-section", "ZZ22-2222-02",
                                       heading_path="z/OS BatchPipes > Scope", page_start=0)],
                       [_section_point("other-section", "ZZ33-3333-03")], 60,
@@ -241,7 +240,6 @@ _RRF_TIE_DOCS = {
 
 @pytest.mark.parametrize("case", sorted(_RRF_TIE_CASES))
 def test_rrf_fuse_tie_order_is_deterministic(case):
-    """Tied RRF scores must produce stable, deterministic ordering."""
     dense, sparse, k, order = _RRF_TIE_CASES[case]
     hits = rrf_fuse(dense, sparse, weights=(1.0, 1.0), k=k, limit=max(4, len(dense)))
     assert hits[0].score == hits[1].score
@@ -264,7 +262,7 @@ def test_rrf_fuse_title_chunk_keeps_rank_one_when_its_evidence_wins():
 
 
 def test_rrf_fuse_type_boosts_promote_syntax_on_sparse_leg():
-    """Issue #216 claimed path: a syntax boost multiplies the BM25 leg only.
+    """Claimed path: a syntax boost multiplies the BM25 leg only.
     Without boosts the narrative dense hit wins; with syntax x3 the sparse
     syntax hit takes rank 1. Control: a syntax hit seen ONLY on the dense
     leg is unmoved, proving leg-specificity (not a global reweight)."""
@@ -286,7 +284,7 @@ def test_rrf_fuse_type_boosts_promote_syntax_on_sparse_leg():
 
 
 def test_rrf_fuse_no_boosts_is_byte_identical():
-    """None and {} both reproduce legacy fusion exactly (flag-off safety)."""
+    """None and {} both reproduce unboosted fusion exactly."""
     dense = [_typed_point("a", "table", "1-1"), _typed_point("b", "narrative", "1-2")]
     sparse = [_typed_point("b", "narrative", "1-2")]
     base = [h.model_dump() for h in rrf_fuse(dense, sparse, weights=(1.0, 1.0))]
@@ -328,7 +326,7 @@ def test_diversify_hits_prevents_page_monopoly():
 
 @pytest.mark.anyio
 async def test_async_search_offloads_blocking_embed_from_event_loop():
-    """Review S1: the sync embed calls (HTTP POST / CPU-bound BM25) must run
+    """The sync embed calls (HTTP POST / CPU-bound BM25) must run
     off the event-loop thread, or one slow embed stalls every request."""
     import threading
 
@@ -356,7 +354,7 @@ async def test_async_search_offloads_blocking_embed_from_event_loop():
 
 @pytest.mark.parametrize("query", ["IEA500I rejected", "compare JES2 and JES3 checkpoint"])
 def test_bm25_prefetch_carries_the_query_encoding_never_the_document_one(query):
-    """Issue #836: every retrieval leg's BM25 prefetch is the query encoder's
+    """Every retrieval leg's BM25 prefetch is the query encoder's
     vector; reaching the document encoder for a query fails the search."""
 
     class QueryOnlySparse(FakeEmbedder):
@@ -397,7 +395,6 @@ class FilterAwareFakeQdrant(FakeQdrant):
                 {"using": req.using, "filter": req.filter, "with_payload": req.with_payload}
             )
             self.batch_requests.append(req)
-        # Return per-leg points: dense leg gets dense, sparse leg gets sparse.
         return [
             SimpleNamespace(points=list(self._dense)),
             SimpleNamespace(points=list(self._sparse)),
@@ -417,7 +414,7 @@ def _expected_dense_params() -> models.SearchParams:
 
 
 def test_dense_search_params_are_sent_on_every_dense_query_and_only_there(embedder):
-    """#842: the dense request carries the pinned SearchParams; the BM25
+    """The dense request carries the pinned SearchParams; the BM25
     request carries none (HNSW/quantization do not apply to a sparse leg)."""
     fake = FakeQdrant(dense=[_point("d1")], sparse=[_point("s1")])
     search(fake, embedder, "mainframe_manuals", "sample query", limit=5,
@@ -428,8 +425,8 @@ def test_dense_search_params_are_sent_on_every_dense_query_and_only_there(embedd
 
 
 def test_default_settings_pin_the_measured_dense_search_params(embedder):
-    """The shipped defaults (ef 128, rescore on, oversampling 2.0 - the
-    2026-10-22 record) reach the wire without any override."""
+    """The shipped defaults (ef 128, rescore on, oversampling 2.0; see
+    docs/records/2026-10-22-search-params.md) reach the wire without any override."""
     fake = FakeQdrant(dense=[_point("d1")], sparse=[_point("s1")])
     search(fake, embedder, "mainframe_manuals", "sample query", limit=5, settings=_settings())
     assert fake.batch_requests[0].params == models.SearchParams(
@@ -607,7 +604,7 @@ def test_search_filter_fallback_adversarial_wrappings(embedder, wrapped):
     the filter (which then empties) nor from the fallback that recovers it."""
     ids = parse_query(wrapped)
     # Case folding + inline/non-anchored extraction must still find the stem
-    # and expand its edition family (issue #270).
+    # and expand its edition family.
     assert "SC23-6862" in ids.doc_ids, wrapped
     assert f"SC23-6862-{99:02d}" in ids.doc_ids, wrapped
     assert len(ids.doc_ids) == 101, wrapped
@@ -621,7 +618,7 @@ def test_search_filter_fallback_adversarial_wrappings(embedder, wrapped):
 
 
 def test_search_fails_closed_inside_running_loop():
-    """Slice 3: nesting asyncio.run deadlocks, so search() inside a running
+    """Nesting asyncio.run deadlocks, so search() inside a running
     loop raises a directing error instead of hanging."""
     import pytest
 
@@ -674,7 +671,7 @@ _SCOPE_POOL = [
 
 
 def test_search_filter_fallback_retains_explicit_scope_and_excludes_out_of_scope(embedder):
-    """Invariant D1, also the `scope-losing-fallback` hazard target
+    """The `scope-losing-fallback` hazard target
     (tests/hazards/critical.json): when an identifier matches 0 points, the
     fallback drops identifier clauses but retains explicit caller scope
     (product, version). Out-of-scope records must never be returned."""
@@ -711,7 +708,7 @@ def test_search_filter_fallback_retains_explicit_scope_and_excludes_out_of_scope
 
 
 @pytest.mark.parametrize(("pool", "scope", "kept", "projected"), [
-    # Invariant D1: the identifier clause is dropped, the caller's scope is not.
+    # The identifier clause is dropped, the caller's scope is not.
     (_SCOPE_POOL, {"product": "z/OS", "version": "3.1"}, {"zos-31"}, {("z/OS", "3.1")}),
     # Scope given as only product or only version survives exactly: the one
     # supplied key is retained, no other key is invented.
@@ -750,13 +747,13 @@ def test_search_pure_scope_filter_zero_matches_no_redundant_fallback(embedder):
         limit=5,
     )
     assert kind == "nl"
-    assert fake.batch_calls == 1  # No redundant retry
+    assert fake.batch_calls == 1
     assert hits == []
 
 
 
 # ---------------------------------------------------------------------------
-# Physical page fallback and per-physical-page diversification (issue #271)
+# Physical page fallback and per-physical-page diversification
 # ---------------------------------------------------------------------------
 
 
@@ -809,11 +806,10 @@ def test_to_hit_projects_physical_page_span():
         assert broken.cite == "WX10-0001-00 Widget Guide, Chapter 1. Widgets"
 
 
-# Issue #998 (serving side): stored title / heading_path / page_label are
-# untrusted PDF metadata. The crafted values from the red-team repro must not
-# let the served cite name a document number or page that was never ingested
-# from the structured doc_id / page fields, and stored corpora are protected
-# without re-ingest (the payload is read as-is).
+# Stored title / heading_path / page_label are untrusted PDF metadata. Crafted
+# values must not let the served cite name a document number or page that was
+# never ingested from the structured doc_id / page fields, and stored corpora
+# are protected without re-ingest (the payload is read as-is).
 _DOCNO_TOKEN_RE = re.compile(r"[A-Z]{2,4}\d{2}-\d{4}(?:-\d{2})?")
 _CRAFTED_TITLE = "Manual, SC23-9999-99 Fake Manual, Fake Heading, p. 9-9"
 _CRAFTED_LABEL = "1-6, Fake Heading, p. 9-9"
@@ -830,7 +826,7 @@ def _stored_point(title: str, heading: str, label: str, page_start: int = 5):
 @pytest.mark.parametrize(
     ("title", "heading", "label"),
     [
-        (_CRAFTED_TITLE, "Chapter 2 > IEA500I", _CRAFTED_LABEL),  # the issue's repro
+        (_CRAFTED_TITLE, "Chapter 2 > IEA500I", _CRAFTED_LABEL),  # crafted title and label
         (_CRAFTED_TITLE, _CRAFTED_TITLE, ""),  # outline-less doc: heading = title
         ("Manual", "Chapter 2 > IEA500I, P. 9-9", "1-6 p. 9-9"),  # case/comma-less variants
         ("Manual\uff0c p. 9-9 SC23-9999-99", "Chapter 2 > IEA500I", "SC23-9999-99"),
@@ -856,9 +852,9 @@ def test_crafted_metadata_cannot_fabricate_a_doc_number_or_page(title, heading, 
 
 
 def test_stored_metadata_whitespace_controls_and_length_are_bounded():
-    """A newline, control or bidi character in a stored title made the cite
-    multi-line, so no model copy could ever match the exact allowlist; a 60 KB
-    title made a 120 KB cite (issue #1008). Both are bounded at serving."""
+    """A newline, control or bidi character in a stored title would make the
+    cite multi-line, so no model copy could match the exact allowlist; a 60 KB
+    title would make a 120 KB cite. Both are bounded at serving."""
     from mainframe_rag.agent.cites import valid_citations
     from mainframe_rag.retrieve.query import (
         CITE_HEADING_MAX_CHARS,
@@ -886,11 +882,10 @@ def test_stored_metadata_whitespace_controls_and_length_are_bounded():
 
 
 def test_diversify_buckets_by_physical_page_not_printed_label():
-    """Unlabeled pages ('') and repeated folios ('A-') used to share one
-    bucket per document, so max_per_page silently became max_per_doc and a
-    lower-ranked competing document took the slots. Physical pages keep
-    distinct pages distinct; hits without a physical page keep the label
-    bucket (legacy behavior)."""
+    """Bucketing by printed label would put a document's unlabeled pages ('')
+    and repeated folios ('A-') in one bucket, turning max_per_page into
+    max_per_doc. Physical pages keep distinct pages distinct; hits without a
+    physical page keep the label bucket."""
     from mainframe_rag.retrieve.query import _to_hit, diversify_hits
 
     hits = [
@@ -1014,7 +1009,7 @@ def test_async_scope_retention_against_real_local_qdrant(embedder):
     assert [h.chunk_id for h in hits] == ["1"]
 
 
-# --- Entry-headed ranking inside the message_ids path (issue #922) ----------
+# --- Entry-headed ranking inside the message_ids path ----------------------
 
 _RUNNING_HEADER = "Chapter 6. ZZQ messages (ZZQ100I - ZZQ699I)"
 
@@ -1088,13 +1083,13 @@ def test_search_other_ids_of_the_chapter_keep_their_order(embedder):
 
 
 # ---------------------------------------------------------------------------
-# Concurrent serving I/O legs (issue #1297)
+# Concurrent serving I/O legs
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.anyio
 async def test_async_search_embeds_dense_and_sparse_concurrently_in_batch():
-    """Issue #1297: async_search runs dense_query(eff_legs) concurrently with
+    """async_search runs dense_query(eff_legs) concurrently with
     sparse_query(eff_legs) in one batch per leg type and matches sequential
     per-leg embedding byte-for-byte."""
     import threading
@@ -1168,7 +1163,7 @@ async def test_async_search_embeds_dense_and_sparse_concurrently_in_batch():
     ],
 )
 async def test_async_search_prefetches_split_legs_concurrently_preserving_order(query, settings_kw):
-    """Issue #1297: per-leg query_batch_points (and empty-filtered fallback
+    """Per-leg query_batch_points (and empty-filtered fallback
     retries) execute concurrently while preserving exact eff_legs ordering
     even when leg 1 completes before leg 0."""
     import asyncio
@@ -1269,7 +1264,7 @@ async def test_async_search_prefetches_split_legs_concurrently_preserving_order(
 
 @pytest.mark.anyio
 async def test_async_search_batch_dense_preserves_embed_max_input_chars_refusal():
-    """Issue #1297: when any split leg exceeds embed_max_input_chars, batched
+    """When any split leg exceeds embed_max_input_chars, batched
     dense_query refuses the entire batch before posting to vLLM or touching Qdrant."""
     from mainframe_rag.ingest.bounds import EmbedInputTooLarge
     from mainframe_rag.ingest.embed import VllmEmbedder

@@ -1,4 +1,4 @@
-# Repository command entry — issue #402.
+# Repository command entry.
 #
 # All command families delegate to their existing script/module owners.
 # CI and offline callers use scripts/tools/run-task.sh with the verified local

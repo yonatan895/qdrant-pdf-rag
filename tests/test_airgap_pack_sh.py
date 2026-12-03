@@ -1,11 +1,7 @@
-"""scripts/airgap/pack.sh factory tests (issue #15).
+"""scripts/airgap/pack.sh against a stubbed skopeo and a real throwaway git repo.
 
-Hermetic tests: pack.sh against a stubbed skopeo and a real throwaway git
-repo — no GHCR, no network. Covers the fail-closed gates (SHA==HEAD, git
-repo present, skopeo present, signing key present) and the happy path:
-bundle + oci-archive image members + MANIFEST (with image digests) + sbom.json +
-offline signature + member checksums + tarball digest, with the bundle
-clone-traversable (the airgap-package CI check, hermetically).
+No GHCR, no network: the fail-closed gates and the happy path (a signed,
+checksummed, clone-traversable bundle with oci-archive image members).
 """
 
 import gzip
@@ -58,7 +54,7 @@ from tests.helpers_task_artifact import (
 
 # Stub skopeo: materialize every oci-archive:DEST from the fixture member of
 # the same role (real OCI layouts written by the test); pack reads each
-# archive itself (#1066), so it never needs `skopeo inspect`.
+# archive itself, so it never needs `skopeo inspect`.
 STUB_SKOPEO = skopeo_stub("a", materialize=True).replace(
     "printf 'stub-image-tar\\n' > \"$dest\"",
     'n=$(basename "$dest"); case "$n" in app-ingest-*) n=app-ingest.tar ;; app-agent-*) n=app-agent.tar ;; esac\n'
@@ -138,7 +134,7 @@ def pack_tree(tmp_path):
     copy_chart(tmp_path)
     shutil.copytree(REPO / "images", tmp_path / "images")
     write_reference_docs_fixture(tmp_path)
-    # Project docs that pack.sh archives from the packed commit (GH#1174).
+    # Project docs that pack.sh archives from the packed commit.
     for relative, text in (("AGENTS.md", "# Agents\n"), ("docs/architecture.md", "# Architecture\n"),
                            ("docs/adr/0001-fixture.md", "# ADR\n"), (".agents/qdrant-skills-provenance.md", "provenance\n"),
                            (".agents/skills/qdrant-sizing/SKILL.md", "# Sizing\n")):
@@ -197,8 +193,8 @@ def test_pack_sha_mismatch_fails_closed(pack_tree):
 
 @pytest.mark.parametrize("role", ["agent", "ingest", "devkit"])
 def test_pack_refuses_a_containerfile_base_digest_off_the_pin(pack_tree, role):
-    """#1030: the shipped Containerfile FROM must equal images.txt and the lock.
-    The dev workspace image (#1118) is covered too: its recipe ships in the repo."""
+    """The shipped Containerfile FROM must equal images.txt and the lock.
+    The dev workspace image is covered too: its recipe ships in the repo."""
     root, skopeo_log, _head, _key = pack_tree
     containerfile = root / "images" / f"Containerfile.{role}"
     good = containerfile.read_text()
@@ -221,7 +217,7 @@ def test_pack_refuses_a_containerfile_base_digest_off_the_pin(pack_tree, role):
     "COPY --from=missingstage \\\n    / /x",
 ], ids=["copy-external", "copy-digest-not-in-images", "mount-external", "mount-unknown", "continued"])
 def test_pack_refuses_a_containerfile_that_reads_from_an_external_image(pack_tree, directive):
-    """#1030: a non-FROM image reference is as unpinned as an off-pin FROM."""
+    """A non-FROM image reference is as unpinned as an off-pin FROM."""
     root, skopeo_log, _head, _key = pack_tree
     containerfile = root / "images" / "Containerfile.agent"
     good = containerfile.read_text()
@@ -237,7 +233,7 @@ def test_pack_refuses_a_containerfile_that_reads_from_an_external_image(pack_tre
 
 @pytest.mark.parametrize("dirt", ["modified", "assume-unchanged", "skip-worktree", "staged"])
 def test_pack_refuses_a_dirty_tree_before_signing(pack_tree, dirt):
-    """#1030: `git bundle` records clean HEAD, so a dirty tree must not be signed."""
+    """`git bundle` records clean HEAD, so a dirty tree must not be signed."""
     root, _skopeo_log, _head, _key = pack_tree
     readme = root / "README.md"
 
@@ -321,7 +317,6 @@ def test_pack_success_builds_verified_tarball(pack_tree):
     assert r.returncode == 0, r.stderr
     dist = tmp_path / "dist"
 
-    # All members + tarball + tarball digest.
     for name in (
         "bootstrap.sh",
         "repo.bundle",
@@ -381,7 +376,7 @@ def test_pack_success_builds_verified_tarball(pack_tree):
     assert "sha256:PENDING: not bundled" in r.stdout
     assert not (dist / "oauth-proxy-image.tar").exists()
     assert "oauth_proxy" not in manifest
-    # The optional Open WebUI image (#1074) is skipped while its pin is pending.
+    # The optional Open WebUI image is skipped while its pin is pending.
     assert "Open WebUI pin is sha256:PENDING: not bundled" in r.stdout
     assert not (dist / "openwebui-image.tar").exists()
     assert "openwebui" not in manifest and "openwebui" not in (dist / "SHA256SUMS").read_text()
@@ -405,7 +400,6 @@ def test_pack_success_builds_verified_tarball(pack_tree):
     assert qdrant_refs
     assert all(re.fullmatch(r"docker\.io/qdrant/qdrant@sha256:[0-9a-f]{64}", r) for r in qdrant_refs), qdrant_refs
 
-    # sbom.json enumerates the pinned inputs as valid JSON.
     sbom = json.loads((dist / "sbom.json").read_text())
     assert sbom["image_sha"] == head
     assert {img["name"] for img in sbom["images"]} == {"qdrant", "openobserve", "otelcol", "app-ingest", "app-agent"}
@@ -434,7 +428,7 @@ def test_pack_success_builds_verified_tarball(pack_tree):
     assert li.run_check(tmp_path, li.load_inventory(tmp_path), None, False)[2] == "stale"
     assert "Owner approval of this inventory: stale\n" in notices
     assert "Third-party notices: THIRD-PARTY-NOTICES.txt" in (dist / "PACKING_RECORD.txt").read_text()
-    # GH#1174: the reference docs member is signed, bound in MANIFEST and the SBOM, and every
+    # The reference docs member is signed, bound in MANIFEST and the SBOM, and every
     # set is in the notices with its licence texts' place in the member.
     member_sha = sha256_bytes((dist / "reference-docs.tar.gz").read_bytes())
     assert f"{member_sha}  reference-docs.tar.gz\n" in (dist / "SHA256SUMS").read_text()
@@ -470,12 +464,12 @@ def assert_reference_docs(tree, head, unpacked):
     assert f"Packed from commit `{head}`" in index
     assert "| demo-guide | Fixture demo-guide | 1.0 | fixture/demo-guide@0123abc | MIT | `sets/demo-guide/` | 3 |" in index
     assert "| demo-site | Fixture demo-site | 1.0 | fixture/demo-site@0123abc | BSD-2-Clause | `sets/demo-site/` | 2 |" in index
-    # The unlicensed upstream manuals are not shipped (maintainer decision on GH#1174); the index says so.
+    # The unlicensed upstream manuals are not shipped; the index says so.
     assert "OpenObserve (openobserve.ai/docs) are not included: upstream publishes them with no licence." in index
 
 
 def test_packed_origin_is_signed_and_the_real_guard_accepts_it_with_both_anchors(pack_tree, tmp_path_factory):
-    """#1118 F2: the real pack writes exactly one `origin: upstream` line
+    """The real pack writes exactly one `origin: upstream` line
     inside the signed MANIFEST, and the exact archive it produced bootstraps
     and passes the real live-stage guard with both anchors exported (the
     hermetic proof that the packer and the guard agree). The gap key in the
@@ -523,7 +517,7 @@ def test_pack_bundles_oauth_proxy_once_digest_recorded(pack_tree):
     bundle, MANIFEST, SBOM and member checksums."""
     tmp_path, skopeo_log, head, _key = pack_tree
     set_oauth_proxy_pin(tmp_path, "sha256:" + "b" * 64)
-    # The recorded pin is committed state: the pack tree must be clean (#1030).
+    # The recorded pin is committed state: the pack tree must be clean.
     subprocess.run(["git", "commit", "-qam", "record oauth-proxy pin"], cwd=tmp_path, check=True)
     head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=tmp_path, check=True,
                           capture_output=True, text=True).stdout.strip()
@@ -566,7 +560,6 @@ fi
         "oauth-proxy",
     }
 
-    # Offline signature verifies against the derived pubkey.
     sig = subprocess.run(
         ["openssl", "dgst", "-sha256", "-verify", "sneakernet-signing.pub",
          "-signature", "SHA256SUMS.sig", "SHA256SUMS"],
@@ -577,13 +570,11 @@ fi
     )
     assert sig.returncode == 0, sig.stdout + sig.stderr
 
-    # Member checksums verify inside dist/.
     sums = subprocess.run(
         ["sha256sum", "-c", "SHA256SUMS"], cwd=dist, capture_output=True, text=True, check=False
     )
     assert sums.returncode == 0, sums.stdout + sums.stderr
 
-    # Tarball digest verifies.
     outer = subprocess.run(
         ["sha256sum", "-c", f"qdrant-pdf-rag-{head}.tar.sha256"],
         cwd=dist,
@@ -608,7 +599,7 @@ fi
 
 
 def test_pack_bundles_openwebui_once_digest_recorded(pack_tree):
-    """ADR-0007 (#1074): a recorded Open WebUI pin joins the bundle, MANIFEST,
+    """ADR-0007: a recorded Open WebUI pin joins the bundle, MANIFEST,
     SBOM, packing record and member checksums, and the packed archive's own
     bootstrap accepts the optional member."""
     tmp_path, skopeo_log, head, _key = pack_tree
@@ -723,7 +714,7 @@ def test_pack_rejects_actual_inventory_drift_before_signing(pack_tree, corruptio
 
 @pytest.mark.parametrize("damage", ["tampered blob", "docker-archive"])
 def test_pack_refuses_an_image_member_that_is_not_a_verified_oci_archive(pack_tree, damage):
-    """#1066: pack binds digests only from a verified OCI layout, before signing."""
+    """Pack binds digests only from a verified OCI layout, before signing."""
     root = pack_tree[0]
     member = root / "pack-images" / "otelcol-image.tar"
     if damage == "docker-archive":
@@ -752,7 +743,7 @@ def _break_license_record(tree, mutate):
 @pytest.mark.parametrize("change", ["image-digest", "unrecorded-dependency", "license-text-change"])
 def test_pack_refuses_unreviewed_license_change_before_any_image_call(pack_tree, change):
     """A synthetic missing notice or unreviewed dependency/image change blocks the
-    transfer bundle, then the next ordinary pack passes once it is reverted (#376)."""
+    transfer bundle, then the next ordinary pack passes once it is reverted."""
     root, skopeo_log, _head, _key = pack_tree
     saved = {}
     if change == "missing-notice":
@@ -783,12 +774,11 @@ def test_pack_refuses_unreviewed_license_change_before_any_image_call(pack_tree,
 
 @pytest.mark.parametrize("form", ["py", "pyc"])
 def test_pack_runs_no_stdlib_shadow_a_group_only_change_adds(pack_tree, tmp_path_factory, form):
-    """#588 N1 (review B1): a group-only change can add a module that shadows the
-    standard library next to a script pack.sh runs while the signing key is set
-    (scripts/argparse.py, scripts/airgap/tarfile.py, a sourceless .pyc, a root
-    json.py for the SBOM heredoc). Every host-side python3 runs isolated (-I) and
-    the sibling imports append their directory, so the standard library resolves
-    first and the signed bundle is the one the protected code built."""
+    """A group-only change could add a module that shadows the standard library
+    next to a script pack.sh runs with the signing key set (scripts/argparse.py,
+    scripts/airgap/tarfile.py, a sourceless .pyc, a root json.py for the SBOM
+    heredoc). Every host-side python3 runs isolated (-I) and sibling imports
+    append their directory, so the standard library resolves first."""
     root = pack_tree[0]
     marker = tmp_path_factory.mktemp("shadow") / "ran.log"
     python = shutil.which("python3", path=str(root / "bin"))
@@ -807,7 +797,7 @@ def test_pack_runs_no_stdlib_shadow_a_group_only_change_adds(pack_tree, tmp_path
     assert "argparse from " in marker.read_text()
 
 
-# --- #1000: the release signing key is reachable only from the protected path
+# --- the release signing key is reachable only from the protected path
 
 _SIGNING_ENV = "release-signing"
 _MAIN_REF = "refs/heads/main"
@@ -872,7 +862,7 @@ def _eval_gha(expr: str, event: str, ref: str, secret: str = "SECRET") -> str:
 
 
 def test_only_manual_main_dispatch_signs_and_nightly_packs_ephemeral():
-    """#1051: schedule on main packs with the ephemeral key (no approval prompt);
+    """Schedule on main packs with the ephemeral key (no approval prompt);
     only workflow_dispatch on main reaches release-signing, the secret and trust."""
     import yaml
 
@@ -925,7 +915,7 @@ def test_openwebui_product_image_is_the_pinned_upstream_plus_one_ownership_layer
     assert derived.partition(":")[2] == upstream.partition(":")[2]
 
 
-# --- reference docs builder (GH#1174): archives are untrusted, pins fail closed -------------
+# --- reference docs builder: archives are untrusted, pins fail closed -------------------------
 
 REFDOCS_TOOL = REPO / "scripts" / "airgap" / "reference_docs.py"
 DOC_ROOT = "doc-set-0123abc"
@@ -971,9 +961,8 @@ def test_reference_docs_builder_keeps_the_subset_and_licence_only(tmp_path, monk
             "reference-docs/project/docs/a.md", "reference-docs/sets/doc-set/LICENSE",
             "reference-docs/sets/doc-set/docs/index.md"]
         assert archive.extractfile("reference-docs/sets/doc-set/docs/index.md").read() == b"# Index\n"
-    # Deterministic: the same pins and commit give the same bytes, also when the
-    # second build starts in a later second (GH#1185: a clock-stamped fixture
-    # changed the pin, so INDEX.md differed whenever the builds straddled a second).
+    # Deterministic: the same pins and commit give the same bytes, even a day
+    # later (a fixture archive carrying the build time would change its pin).
     first = out.read_bytes()
     out.unlink()
     later = time.time() + 86400
@@ -990,8 +979,8 @@ def test_reference_docs_builder_keeps_the_subset_and_licence_only(tmp_path, monk
     ([*GOOD_DOC_ENTRIES, tar_file(f"{DOC_ROOT}/docs/caf\u00e9.md", b"x")], "absolute, escapes or is unusual"),
     ([*GOOD_DOC_ENTRIES, tar_file(f"{DOC_ROOT}/docs/c1\u0085control.md", b"x")], "absolute, escapes or is unusual"),
     ([*GOOD_DOC_ENTRIES, tar_file(f"{DOC_ROOT}/docs/back\\slash.md", b"x")], "absolute, escapes or is unusual"),
-    # RC run 41451915308: the same character rule still holds for a kept path (ruff ships
-    # U+2026 names only outside its kept subset), and for a licence file it keeps.
+    # The same character rule holds for a kept path (ruff ships U+2026 names
+    # only outside its kept subset) and for a licence file it keeps.
     ([*GOOD_DOC_ENTRIES, tar_file(f"{DOC_ROOT}/docs/snap\u2026shot.md", b"x")], "absolute, escapes or is unusual"),
     # Structural refusals cover every member, kept or not (src/ is outside docs/**).
     ([*GOOD_DOC_ENTRIES, tar_file(f"{DOC_ROOT}/src/../../escape.go", b"x")], "absolute, escapes or is unusual"),
@@ -1019,7 +1008,7 @@ def test_reference_docs_builder_refuses_an_unsafe_archive(tmp_path, entries, nee
                                   "del\x7f.go", "new\nline.go"],
                          ids=["ellipsis", "non-ascii", "c1-control", "backslash", "del", "newline"])
 def test_reference_docs_builder_ignores_an_unusual_name_outside_the_kept_subset(tmp_path, name):
-    """RC run 41451915308: the pinned ruff archive holds U+2026 names only in test
+    """The pinned ruff archive holds U+2026 names only in test
     snapshots it does not keep. The bundle name rule binds what ships, so a discarded
     member's characters neither refuse the set nor reach the output in any form."""
     entries = [*GOOD_DOC_ENTRIES, tar_file(f"{DOC_ROOT}/crates/snapshots/{name}", b"discarded\n")]
@@ -1079,7 +1068,7 @@ def test_reference_docs_builder_refuses_a_cached_archive_with_other_bytes(tmp_pa
     ({"license": "NOASSERTION"}, "every set needs an upstream redistribution licence"),
 ], ids=["no-licence-files", "unlicensed", "unlicensed-with-files"])
 def test_reference_docs_manifest_refuses_a_set_without_a_licence(tmp_path, kwargs, needle):
-    """Maintainer decision (GH#1174): a doc set with no upstream licence is never shipped."""
+    """A doc set with no upstream licence is never shipped."""
     result, out = _refdocs_build(tmp_path, GOOD_DOC_ENTRIES, **kwargs)
     assert result.returncode == 1
     assert needle in result.stderr

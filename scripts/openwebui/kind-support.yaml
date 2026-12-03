@@ -1,4 +1,4 @@
-# Kind stand-ins around the chart's Open WebUI objects (#1070; the dev
+# Kind stand-ins around the chart's Open WebUI objects (the dev
 # environment and the acceptance lane share them). Never referenced by the
 # production chart or the air-gap manifests. The scripts render the
 # @PLACEHOLDERS@; every Secret is created at run time and no key, password or

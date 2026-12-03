@@ -16,17 +16,17 @@ handler, and the product-route responses (`/v1/*`, `/ui`; chat surfaces it
 as `chatcmpl-<request_id>`). The ops endpoints carry none: `/healthz`,
 `/livez`, and `/metrics` responses have no `request_id`.
 
-- `POST /v1/search` — `SearchRequest{query (min 1 char, not blank or control-character, #579), product?,
+- `POST /v1/search` — `SearchRequest{query (min 1 char, not blank or control-character), product?,
   version?, limit (default 8, 1–40)}` → `SearchResponse{request_id,
   query_kind, hits}`. No LLM involved. Each hit additionally carries
-  `reference` (issue #405): the opaque `ep1.` exact-evidence reference, or
+  `reference`: the opaque `ep1.` exact-evidence reference, or
   `null` when no exact read can be promised for it (generation without a build
   binding, or a stored payload that cannot form a complete envelope). Minting
   uses the build binding the serving gate validated and reads only the served
   hits; it is best-effort and read-only, and a fault there yields nulls,
   never a failed search.
 - `GET /v1/sources?limit&cursor&product&version` — the served build's sources
-  from its publish-time catalog (issue #828): `SourcesResponse{request_id,
+  from its publish-time catalog: `SourcesResponse{request_id,
   build_id, sources[{source_revision, source_sha256, doc_id, title, product,
   version, chunk_count, physical_pages{first,last} (one-based),
   page_labels{first,last} (null = no honest label), indexed_pages}],
@@ -36,10 +36,10 @@ as `chatcmpl-<request_id>`). The ops endpoints carry none: `/healthz`,
   pins its build through the immutable per-build aliases, so alias movement
   cannot change a listing in flight. Catalog metadata only (one projected
   scroll of the control collection per page, no chunk text, no model call);
-  builds published before #827 carry no catalog and answer 503. Contract:
+  builds published without a catalog answer 503. Contract:
   [evidence contract, Sources](evidence-contract.md#sources-profile).
 - `GET /v1/evidence/{reference}?max_bytes&product&version` — exact stored
-  evidence for one cited chunk (issue #405): `EvidenceResponse{request_id,
+  evidence for one cited chunk: `EvidenceResponse{request_id,
   reference, digest, completeness ("complete"), build_id, chunk_id,
   generation_fingerprint, source_revision, source_sha256, doc_id, title,
   product, version, heading, chunk_type, text, text_bytes, atomic_spans
@@ -54,7 +54,7 @@ as `chatcmpl-<request_id>`). The ops endpoints carry none: `/healthz`,
   (tools `knowledge_search`, `evidence_read`, `sources_list`) over this HTTP surface;
   its HTTP transport bounds sessions by `KNOWLEDGE_MCP_MAX_SESSIONS` (default 128)
   and idle `KNOWLEDGE_MCP_SESSION_TTL_S` (default 1800 s), and propagates W3C
-  `traceparent`/`tracestate` without forwarding caller auth or `X-*` headers (#1302).
+  `traceparent`/`tracestate` without forwarding caller auth or `X-*` headers.
 - `POST /v1/answer` — `AnswerRequest{query, product?, version?,
   splunk_context?, stream (default false), temperature?}` → `AnswerResponse{request_id,
   answer, citations, citations_inferred, inferred_indices, script,
@@ -62,21 +62,21 @@ as `chatcmpl-<request_id>`). The ops endpoints carry none: `/healthz`,
   evidence_omitted, message_omitted_chars}` (`supplied_evidence` and `evidence_omitted`:
   [supplied-evidence projection](#supplied-excerpts); `message_omitted_chars`:
   [long messages](#long-messages)).
-  `temperature` (issue #596) is an optional per-request override of
+  `temperature` is an optional per-request override of
   `Settings.llm_temperature` (0.0–2.0, no inf/NaN; out-of-range 422s before
   retrieval); omitted means the configured default. The chat routes accept
   the same bounded override.
   Retrieval runs
-  with `answer_hit_limit` hits (`ANSWER_HIT_LIMIT`, 16 by default since
-  #1274; tuning the search `limit` does not change answers); the JSON response deliberately omits `query_kind`, `hits`,
+  with `answer_hit_limit` hits (`ANSWER_HIT_LIMIT`, 16 by default;
+  tuning the search `limit` does not change answers); the JSON response deliberately omits `query_kind`, `hits`,
   `usage`, `finish_reason`, and `ttft` (those live on spans, logs, and the
-  SSE `final` event). `citations_inferred` is the provenance flag (issue
-  #269): true when every returned cite was mapped from bare bracket markers
+  SSE `final` event). `citations_inferred` is the provenance flag:
+  true when every returned cite was mapped from bare bracket markers
   with no explicit citation line — the eval never counts those as grounded.
-  `inferred_indices` (issue #299) lists the 1-based `[n]` prompt labels those
+  `inferred_indices` lists the 1-based `[n]` prompt labels those
   markers pointed at (empty on every other path), so right-doc / wrong-index
   is measurable. Both the allowlist and the label mapping come exclusively
-  from the final supplied-evidence manifest (issue #364): retrieved hits that
+  from the final supplied-evidence manifest: retrieved hits that
   packing/trimming omitted, and the prompt's worked example cite, are never
   accepted as grounding.
 - `GET /healthz` (readiness) — `HealthzResponse{status, qdrant, embed?,
@@ -86,10 +86,10 @@ as `chatcmpl-<request_id>`). The ops endpoints carry none: `/healthz`,
   and client bodies, never the client. `embed` is tri-state: `None` when no embedder is configured,
   `false` on any exception or non-200 from a `["ping"]` embeddings probe,
   else the boolean result. `representation` is the live, uncached
-  `resolve_serving_generation` outcome (issues #391 F3/F4): the configured
+  `resolve_serving_generation` outcome: the configured
   alias resolved to its physical generation and that generation's OWN
   `<physical>__completions` contract compared against the wanted one.
-  `rerank` is tri-state (issue #578): `None` when `RERANK_ENABLED` is off
+  `rerank` is tri-state: `None` when `RERANK_ENABLED` is off
   (readiness unchanged), else whether the configured endpoint(s) answer the
   1x1 score probe (`probe_reranker`: the serving endpoint order and
   alternate-route fallback, so a working alternate keeps the leg up). The
@@ -113,7 +113,7 @@ as `chatcmpl-<request_id>`). The ops endpoints carry none: `/healthz`,
 - Through the Route, `/healthz` requires OAuth: the sidecar skips auth only
   for `/livez`. `/healthz` stays uncached and unlimited on the pod port
   (kubelet and in-cluster callers admitted by NetworkPolicy), so its upstream
-  work is reachable only by those callers (#1018).
+  work is reachable only by those callers.
 - `GET /livez` (liveness) — always `200 {"status": "alive"}` while the
   process serves. Data-serving readiness belongs to `/healthz`; the
   deployment livenessProbe points here so a non-servable generation never
@@ -135,12 +135,12 @@ as `chatcmpl-<request_id>`). The ops endpoints carry none: `/healthz`,
   splunk_context?, stream?, temperature?, model?, max_tokens?, reasoning_effort?, reasoning_depth?}`.
   At least one
    `user`-role message is required (missing user turn is a body-validation
-   failure: `422 invalid_request` / `request body failed validation`, issue
-   #314). `agent/chat_turn.prepare_chat_turn` owns active-turn normalization
-  for API, console, core execution, condensation and prompt assembly (#415).
+   failure: `422 invalid_request` / `request body failed validation`).
+   `agent/chat_turn.prepare_chat_turn` owns active-turn normalization
+  for API, console, core execution, condensation and prompt assembly.
   The latest user message is stripped, must remain nonempty and, like
   `/v1/search` and `/v1/answer` queries, is refused
-  when it contains NUL or C0 control characters other than `\t\n\r` (#579; DEL
+  when it contains NUL or C0 control characters other than `\t\n\r` (DEL
   and C1 are not rejected). Its length is not refused below the request-size
   guard: see [long messages](#long-messages). `/v1/search` and `/v1/answer` inspect the query with
   the same predicate (`chat_turn.is_unsearchable_query`) but search it unmodified,
@@ -155,13 +155,13 @@ as `chatcmpl-<request_id>`). The ops endpoints carry none: `/healthz`,
   `temperature` overrides
    `Settings.llm_temperature`; `model` is accepted for OpenAI compatibility but
    ignored — inference always uses `Settings.llm_model_reasoning`, and the
-  response `model` field reports that reasoning model (issue #313); `max_tokens` is
+  response `model` field reports that reasoning model; `max_tokens` is
   accepted and ignored (token limits are server-side). `reasoning_effort`
-  (#1255, the Open WebUI docs Pipe's answer depths) is one of `low`, `medium`,
+  (the Open WebUI docs Pipe's answer depths) is one of `low`, `medium`,
   `high`, `xhigh` and must be in `LLM_REASONING_EFFORTS`, else the fixed
   `422 unsupported_reasoning_effort` before retrieval or any model call; it reaches
   the model verbatim, and omitted keeps the configured simple/complex effort
-  ([effort](#http-model-contract)). `reasoning_depth` (#1289, what the docs Pipe
+  ([effort](#http-model-contract)). `reasoning_depth` (what the docs Pipe
   sends) is one of `quick`, `standard`, `thorough`, resolved from this
   deployment's `LLM_REASONING_EFFORTS` in the order `low` < `medium` < `high` <
   `xhigh`: `quick` is the lowest offered effort, `thorough` the highest, and
@@ -175,7 +175,7 @@ as `chatcmpl-<request_id>`). The ops endpoints carry none: `/healthz`,
   existing `rag.reasoning_effort` / `llm.reasoning_effort` span attributes and the
   feedback record's `reasoning_effort` carry; the depth adds no telemetry field.
   A request with neither field is unchanged. `research_mode` ([research mode](#research-mode),
-  [ADR-0013](adr/0013-research-mode.md), #1325) is an optional boolean on `/v1/chat` and
+  [ADR-0013](adr/0013-research-mode.md)) is an optional boolean on `/v1/chat` and
   `/v1/chat/completions` only (no field on `/v1/answer` or `/ui/chat*`), separate from
   `reasoning_depth` and `reasoning_effort`. An explicit `null` is the same as an absent field;
   non-boolean values fail with `422 invalid_request`. While `RESEARCH_MODE_ENABLED` is off
@@ -188,28 +188,28 @@ as `chatcmpl-<request_id>`). The ops endpoints carry none: `/healthz`,
   supplied_evidence, evidence_omitted, message_omitted_chars}`;
   `choices[0].message.content` carries the answer, then the extracted
   `script` (if any) as one fence tagged with `script_lang`
-  (`` ```<lang>\n<script>\n``` ``, the console's re-append format; #1276
-  maintainer decision 1, so a buffered client never loses C, HLASM, JCL or
+  (`` ```<lang>\n<script>\n``` ``, the console's re-append format,
+  so a buffered client never loses C, HLASM, JCL or
   other `SCRIPT_LANGS` code), then a trailing markdown `**Citations:**`
   bullet list when cites exist. The stream's deltas are the model's raw
   text and are not changed; `/v1/answer` keeps the script out of `answer`.
   Empty hits return `finish_reason: "stop"`, zeroed usage, and empty citations/hits. Provenance
-  (`citations_inferred`, `inferred_indices`, issues #269/#299) rides chat JSON
+  (`citations_inferred`, `inferred_indices`) rides chat JSON
   and the SSE finish chunk. Prior turns: the last `chat_max_turns` (10)
-  non-system messages, each cut to `chat_max_prior_turn_chars` (4000 since
-  #1274, was 1000; ` ... [history truncated]`); pasted `Retrieved manual excerpts:` tails are
+  non-system messages, each cut to `chat_max_prior_turn_chars` (4000;
+  ` ... [history truncated]`); pasted `Retrieved manual excerpts:` tails are
   pruned from prior assistant turns. Follow-up turns condense only when
   `CHAT_CONDENSE_ENABLED=true` (default off): one low-effort reasoning call
   rewrites the latest turn into a standalone search query (last 4 non-system
   turns, each cut at `chat_max_prior_turn_chars`), bypasses the LLM entirely
   when the turn already carries a message/member identifier or abend code, and
   falls back to the raw latest text on any failure and on an empty rewrite or
-  one whose effective (acronym-expanded) text exceeds `retrieval_query_limit`
-  (#1268). The condensed query drives retrieval and the retrieval-derived
+  one whose effective (acronym-expanded) text exceeds `retrieval_query_limit`.
+  The condensed query drives retrieval and the retrieval-derived
   prompt decisions (complexity, the resolved-code note, identifier anchoring in
   packing, the no-hits wording); the question the model reads stays the user's
   own words, and with condensation off or bypassed the prompt is unchanged.
-  `CHAT_FOLLOWUP_ANCHOR_ENABLED` (#1268; default on since #1274, was off) instead searches an
+  `CHAT_FOLLOWUP_ANCHOR_ENABLED` (default on) instead searches an
   identifier-free follow-up twice concurrently, as written and as the previous user
   message's retrieval query, with no model call. The two ranked lists
   interleave literal-first, a chunk found by both keeps its first place, and
@@ -217,7 +217,7 @@ as `chatcmpl-<request_id>`). The ops endpoints carry none: `/healthz`,
   either leg failing is the one retrieval failure: whichever leg's failure
   completes first surfaces, a still-in-flight sibling leg is cancelled (its
   would-be error never lands), and the client sees that one fixed retrieval
-  error code either way (#1297). It is skipped on the first
+  error code either way. It is skipped on the first
   turn, when the active message names an identifier or abend code (the
   condensation bypass), when either message screens as a trap, or when both
   search the same text. The retrieval-derived prompt decisions read both
@@ -249,9 +249,9 @@ as `chatcmpl-<request_id>`). The ops endpoints carry none: `/healthz`,
 - `GET /metrics` — Prometheus text exposition, opt-in via `metrics_enabled`
   (disabled serves the stable `404 not_found` envelope; a scrape failure is
   `503 metrics_unavailable` / `metrics are not available`). No trace span by
-  design (issue #187).
+  design.
 
-Endpoint telemetry (#375): `rag.requests.total` and `rag.request.duration`
+Endpoint telemetry: `rag.requests.total` and `rag.request.duration`
 record one outcome per request through the HTTP terminal owner. Enabled console
 form and SSE turns use `endpoint="console"`; pages, assets, badges and disabled
 console routes do not add request series. Successful JSON/SSE finals attach the
@@ -266,11 +266,11 @@ Unknown verification labels are dropped. No query, document or user labels are
 introduced; model labels remain deployment configuration. Metrics failures remain
 fail-open. `tests/test_metrics.py` checks emitted counters/durations and generator
 closure across API and console transports. Data-generation/admission metrics,
-SLO thresholds and the sanitized pilot diagnostic packet remain with #375/#374/#446.
+SLO thresholds and the sanitized pilot diagnostic packet are not part of this contract.
 
 Per-endpoint flow: each product route opens one SERVER root span first, so
-length-guard rejections and serving refusals share the admitted trace
-(issue #529 OBS-1B §4.3); outbound legs (embed, Qdrant prefetch, rerank,
+length-guard rejections and serving refusals share the admitted trace;
+outbound legs (embed, Qdrant prefetch, rerank,
 LLM) are CLIENT children of it and local stages stay INTERNAL. Final logs
 are emitted while the span is attached and it ends after them, so they
 join by trace id; unsampled contexts emit no ids. `search` retrieves under
@@ -286,7 +286,7 @@ the follow-up search through `plan_search` / `retrieve_planned` first so the
 condensation and anchoring gates cannot be honored on one path only. Every
 answer route retrieves through `retrieve_for_answer`, the one owner of
 [candidate selection](#candidate-selection). Both console routes run
-this chat path through `prepare_chat_core` (issue #985): the form maps core
+this chat path through `prepare_chat_core`: the form maps core
 faults like chat JSON, the stream shares the answer/chat SSE loop, and a fault
 records the same outcome and log level on every chat route. The SSE generators hold
 the request root for each iterator operation. A single lifetime owner starts
@@ -308,7 +308,7 @@ real-SDK lifecycle, correlation and overlapping requests; the native
 `tests/live_agent_probes.py` verifies socket disconnect, upstream closure,
 finished OpenObserve roots, exact JSON log joins and the next ordinary request.
 
-### Console browser contract: retention and accessibility (#372)
+### Console browser contract: retention and accessibility
 
 The console's conversation state is browser-owned (ADR-0004); this section owns
 what it is, how long it lives and how it is cleared. Executed by `tests/console_browser_contracts.py` (real Chrome, shipped
@@ -322,12 +322,12 @@ Retention policy as shipped:
   context (JES spool/SYSLOG) and assistant answers quoting manual excerpts. Never
   in cookies, `sessionStorage`, IndexedDB, or server logs (server logs carry
   request id, query kind, counts, error type only; both pinned by tests).
-  With answer feedback enabled (#780), an assistant turn also keeps its server
+  With answer feedback enabled, an assistant turn also keeps its server
   `request_id` and the operator's rating label. **The server also keeps, for
   every finalized console answer, the question and answer text** (with
   citations and telemetry) as a quality record in the protected feedback
   store until purged under its configured retention window
-  (`FEEDBACK_RETENTION_DAYS`, default 180 days, #804), and a sent rating
+  (`FEEDBACK_RETENTION_DAYS`, default 180 days), and a sent rating
   (rating, reason codes, comment) joins it. Clearing the browser does not remove them (ADR-0005; see
   [Answer feedback](#answer-feedback)).
 - **How long:** until the operator clears it, capped at 30 incidents (oldest
@@ -345,7 +345,7 @@ Retention policy as shipped:
 - **Export:** operator-initiated Markdown download of the open incident; it
   leaves browser control and carries a handling banner. Incomplete turns export
   with their non-accepted verification state.
-- **Open decisions (site owner, with #373):** time-based expiry, logout/user-switch
+- **Open decisions (site owner):** time-based expiry, logout/user-switch
   clearing and per-user keys need an authenticated identity and a dedicated
   approved concern.
 
@@ -380,7 +380,7 @@ Not covered: other browsers, real screen readers, forced-colors/OS high
 contrast, native browser zoom.
 
 <a id="answer-feedback"></a>
-### Answer feedback (issue #780)
+### Answer feedback
 
 Off unless `FEEDBACK_ENABLED` (which then requires `FEEDBACK_URL` and
 `FEEDBACK_API_KEY`). When off, no feedback client exists, nothing is recorded,
@@ -408,7 +408,7 @@ retention: [observability](observability.md#data-tiers).
 - **Ratings:** `POST /ui/feedback {request_id, rating, reasons, comment}` from
   the streaming console, and `POST /ui/feedback/form` (form-encoded) from the
   fallback console, with the same validation and codes. `POST /v1/feedback`
-  (#1255) is the same JSON route without the console: it does not
+  is the same JSON route without the console: it does not
   need `UI_ENABLED` and answers with the same status, `{"status": "recorded"}`
   or fixed `{code, message}`. Open WebUI's rating Action posts to it
   ([Open WebUI ratings](#openwebui-ratings)). An htmx request gets the
@@ -457,7 +457,7 @@ retention: [observability](observability.md#data-tiers).
   errors with stable codes (`unauthorized`, `invalid_request`, `unknown_answer`,
   `not_found`, `method_not_allowed`, `internal_error`); JSON-line logs with
   `request_id` and counts only. Retention is enforced by the service itself
-  (ADR-0005, #804): one in-process task, started with the app, runs the purge
+  (ADR-0005): one in-process task, started with the app, runs the purge
   `FEEDBACK_PURGE_FIRST_DELAY_S` (30 s) after start and then every
   `FEEDBACK_PURGE_INTERVAL_S` (24 h); the authenticated `POST /v1/purge` stays
   as the manual operator action and runs the same attempt. The store runs with
@@ -484,7 +484,7 @@ retention: [observability](observability.md#data-tiers).
   scheduler, one per-process registry). The service entry point is
   `python -m uvicorn --factory mainframe_rag.feedback.service:app_from_env`;
   `tests/test_feedback_store.py` launches that command.
-  **Export and import** (#805, ADR-0005; operator CLI, no HTTP route):
+  **Export and import** (ADR-0005; operator CLI, no HTTP route):
   `python -m mainframe_rag.feedback.exchange export --db P --out FILE|-` and
   `import --in FILE|- --db P [--merge] [--keep-existing]`. The file is canonical
   JSONL v1: a `header` (format, version, store_schema, `exported_at`,
@@ -531,7 +531,7 @@ retention: [observability](observability.md#data-tiers).
   citation fields are never read. Numeric telemetry outside finite floats or signed 64-bit ints is refused by
   the shared parser (`invalid_answer_line_N`). `--out -` applies export's stdout checks (terminal, group/other
   readable file, git work tree). The output is a monitoring view, never an evaluation or a release
-  input (#806 D6): it has no pass rate and no gate. Output is deterministic for a file except `stale` and
+  input: it has no pass rate and no gate. Output is deterministic for a file except `stale` and
   `trace_expected`, which compare with the run-time clock. `--out FILE` is created `O_EXCL`, mode 0600, and
   refused inside a git work tree. Tests: `tests/test_feedback_report.py`.
   Deployment (the single-replica StatefulSet `rag-feedback`, the kept claim
@@ -546,45 +546,45 @@ status (`/ui` failures render HTML banners instead, §1):
 
 | Code | Status | Trigger |
 |---|---|---|
-| `upstream_error` / `retrieval failed` | 502 | Any retrieval or condensation fault, identical on search, answer, chat and console (#985) |
+| `upstream_error` / `retrieval failed` | 502 | Any retrieval or condensation fault, identical on search, answer, chat and console |
 | `upstream_error` / `answer failed` | 502 | LLM call or response-parse fault |
-| `upstream_error` / `image read failed` | 502 | `/v1/chat*` image-only turn (#1287) whose every image read failed (refusal, parse fault or empty reply); the exception type, or `empty_read`, is logged as `image_read_error` only. A read that timed out gives `model_timeout` instead, after `chat_image_read_timeout_s` or half of what the request deadline had left ([chat images](#chat-images)) |
-| `model_timeout` / `model response timed out` | 504 | The reasoning leg spent its `answer_timeout_s` wait (connect, write, read or pool) on `/v1/answer`, `/v1/chat` or the console; on an already-open stream it is the terminal `error` event (no `final`, `generation_incomplete`) with this code and message instead of `upstream_error` / `stream failed` (issue #868). A model that *finished* with `length` is never this error: it is a `generation_incomplete` answer |
+| `upstream_error` / `image read failed` | 502 | `/v1/chat*` image-only turn whose every image read failed (refusal, parse fault or empty reply); the exception type, or `empty_read`, is logged as `image_read_error` only. A read that timed out gives `model_timeout` instead, after `chat_image_read_timeout_s` or half of what the request deadline had left ([chat images](#chat-images)) |
+| `model_timeout` / `model response timed out` | 504 | The reasoning leg spent its `answer_timeout_s` wait (connect, write, read or pool) on `/v1/answer`, `/v1/chat` or the console; on an already-open stream it is the terminal `error` event (no `final`, `generation_incomplete`) with this code and message instead of `upstream_error` / `stream failed`. A model that *finished* with `length` is never this error: it is a `generation_incomplete` answer |
 | `internal` / `internal error` | 500 | Prompt-build failure and any unhandled exception |
 | `not_configured` / `reasoning model…` | 503 | `/v1/answer`, `/v1/chat` or the console without `LLM_BASE_URL` + reasoning model (pre-retrieval) |
 | `qdrant_unready` / `qdrant…` | 503 | `/healthz` Qdrant exception |
 | `representation_unavailable` / `the retrieval generation is not available` | 503 | Serving gate: resolved generation is `empty` or not validated compatible (drift/legacy/pending/unknown); `/ui/chat` renders its banner while `/ui/chat/stream` returns this envelope |
 | `invalid_evidence_reference` / `the evidence reference is not valid` | 400 | `GET /v1/evidence/{reference}`: malformed, non-canonical or unsupported-version reference (no storage contact) |
 | `authentication_required` / `authentication is required` | 401 | Evidence read: the access authority reports no usable identity (unreachable with the default shared-corpus access) |
-| `evidence_unavailable` / `the requested evidence is not available` | 404 / 503 | 404: denied, unknown build, a build that [data disposal](ingest.md#data-disposal) has tombstoned (`retiring`, also while both its immutable aliases still resolve, or `retired`; issue #1373, no distinct retired code), or product/version assertion mismatch (one envelope, no disclosure); 503: a point at the build's tombstone id that is not its valid tombstone, retained controls or point missing/redirected, stored data changed under the pinned build, or malformed stored fields |
+| `evidence_unavailable` / `the requested evidence is not available` | 404 / 503 | 404: denied, unknown build, a build that [data disposal](ingest.md#data-disposal) has tombstoned (`retiring`, also while both its immutable aliases still resolve, or `retired`; no distinct retired code), or product/version assertion mismatch (one envelope, no disclosure); 503: a point at the build's tombstone id that is not its valid tombstone, retained controls or point missing/redirected, stored data changed under the pinned build, or malformed stored fields |
 | `access_unavailable` / `access policy is not available` | 503 | Evidence read: the access authority cannot decide (fail closed) |
 | `evidence_budget_exceeded` / `the evidence exceeds the requested size budget` | 413 | Whole chunk larger than `max_bytes` or `EVIDENCE_MAX_BYTES` |
 | `evidence_timeout` / `the evidence read timed out` | 504 | Evidence read exceeded `EVIDENCE_TIMEOUT_S` |
 | `upstream_error` / `evidence read failed` | 502 | Storage fault during an evidence read (type logged only) |
 | `invalid_sources_cursor` / `the sources cursor is not valid` | 400 | `GET /v1/sources`: malformed or non-canonical `ls1.` cursor (no storage contact) |
-| `sources_unavailable` / `the requested sources are not available` | 404 / 503 | 404: the cursor's build is unknown, tombstoned by data disposal, or no longer retained (never a successor's entries); 503: the build has no catalog (published before #827), missing/redirected controls, or a malformed catalog entry the caller may see |
+| `sources_unavailable` / `the requested sources are not available` | 404 / 503 | 404: the cursor's build is unknown, tombstoned by data disposal, or no longer retained (never a successor's entries); 503: the build has no catalog, missing/redirected controls, or a malformed catalog entry the caller may see |
 | `sources_timeout` / `the sources listing timed out` | 504 | Listing exceeded `EVIDENCE_TIMEOUT_S` |
 | `upstream_error` / `sources listing failed` | 502 | Storage fault during a listing (type logged only); `authentication_required` / `access_unavailable` apply to listings as to reads |
-| `invalid_request` / `request exceeds the <N>-character limit` | 422 | Request-size guard (issue #1192), the only length refusal on `/v1/answer`, `/v1/chat*` and `/ui/chat*`: the query or chat messages plus `splunk_context` (on `/v1/answer` at most `splunk_context_max_chars` of it), `product` and `version` exceed `chat_max_body_chars`. `<N>` is the configured limit; the message never carries input text. Refused before retrieval or any model call |
-| `invalid_request` / `request body failed validation` | 422 | Pydantic failure, the shared query guard (a `/v1/search` query over `query_max_chars`; on every path a query that is empty after `str.strip()` or contains NUL/C0 controls other than `\t\n\r`, issue #579; or, when `embed_max_input_chars` is set, a query whose dense text — prefix plus query — exceeds it, issue #374: refused before any model call, never truncated; an effective query that only grows past the bound after expansion/condensation is refused by the embedder with the same envelope), and a chat/console active `user` turn that is missing, blank or control-character; `product`/`version` longer than `query_max_chars`, any text field holding an unpaired surrogate (issues #1011, #1013: refused at the request model, before retrieval or any model call), and any body Starlette cannot parse, e.g. invalid UTF-8 (issue #1031: never the framework `detail` shape). The console's client-owned `messages` history that fails to parse (invalid JSON, deep nesting, over-long integers) degrades to an empty history (issue #1032) |
-| `overloaded` / `the service is at capacity; retry later` | 503 + `Retry-After: 1` | Request admission refused (issue #374): all `request_max_concurrent` slots busy and the bounded wait queue full or its wait expired; only when a limit is selected. Also the request-body budget refused (#1352): `request_body_budget_bytes` held by other bodies for the whole `request_queue_wait_s`, before any body byte is read. Raised before the serving gate and any retrieval/model work; on `/v1/chat*` before the body is read or validated, on other routes after framework validation. `/ui/chat` renders its fixed banner; `/ui/chat/stream` returns this envelope |
-| `invalid_request` / `request body exceeds the <REQUEST_MAX_BODY_BYTES>-byte limit` | 413 | Request body over `request_max_body_bytes` (#1352): by `Content-Length` before anything reads it, or by the streaming count once a chunked or understated body passes it. Every route with a body. The connection stays open: the server discards the rest of the body without buffering it, so a client still uploading receives the envelope (a close would reset the socket and lose it) |
-| `deadline_exceeded` / `request deadline exceeded` | 504 | Total request deadline (`request_deadline_s`, issue #374) expired before the response began (#1352: also a non-chat body still being read when the deadline, counted from arrival, expires; `/v1/chat*` reads its body inside the handler deadline); on an already-open stream it is an `error` event (no `final`, `generation_incomplete`) instead. Only when a deadline is selected |
-| `unknown_answer` / `this answer is not recorded, or not yet; it cannot be rated now` | 404 | Console rating (`/ui/feedback`, issue #780) for a `request_id` the feedback store does not hold: still queued, or dropped, failed or purged |
+| `invalid_request` / `request exceeds the <N>-character limit` | 422 | Request-size guard, the only length refusal on `/v1/answer`, `/v1/chat*` and `/ui/chat*`: the query or chat messages plus `splunk_context` (on `/v1/answer` at most `splunk_context_max_chars` of it), `product` and `version` exceed `chat_max_body_chars`. `<N>` is the configured limit; the message never carries input text. Refused before retrieval or any model call |
+| `invalid_request` / `request body failed validation` | 422 | Pydantic failure, the shared query guard (a `/v1/search` query over `query_max_chars`; on every path a query that is empty after `str.strip()` or contains NUL/C0 controls other than `\t\n\r`; or, when `embed_max_input_chars` is set, a query whose dense text — prefix plus query — exceeds it: refused before any model call, never truncated; an effective query that only grows past the bound after expansion/condensation is refused by the embedder with the same envelope), and a chat/console active `user` turn that is missing, blank or control-character; `product`/`version` longer than `query_max_chars`, any text field holding an unpaired surrogate (refused at the request model, before retrieval or any model call), and any body Starlette cannot parse, e.g. invalid UTF-8 (never the framework `detail` shape). The console's client-owned `messages` history that fails to parse (invalid JSON, deep nesting, over-long integers) degrades to an empty history |
+| `overloaded` / `the service is at capacity; retry later` | 503 + `Retry-After: 1` | Request admission refused: all `request_max_concurrent` slots busy and the bounded wait queue full or its wait expired; only when a limit is selected. Also the request-body budget refused: `request_body_budget_bytes` held by other bodies for the whole `request_queue_wait_s`, before any body byte is read. Raised before the serving gate and any retrieval/model work; on `/v1/chat*` before the body is read or validated, on other routes after framework validation. `/ui/chat` renders its fixed banner; `/ui/chat/stream` returns this envelope |
+| `invalid_request` / `request body exceeds the <REQUEST_MAX_BODY_BYTES>-byte limit` | 413 | Request body over `request_max_body_bytes`: by `Content-Length` before anything reads it, or by the streaming count once a chunked or understated body passes it. Every route with a body. The connection stays open: the server discards the rest of the body without buffering it, so a client still uploading receives the envelope (a close would reset the socket and lose it) |
+| `deadline_exceeded` / `request deadline exceeded` | 504 | Total request deadline (`request_deadline_s`) expired before the response began (also a non-chat body still being read when the deadline, counted from arrival, expires; `/v1/chat*` reads its body inside the handler deadline); on an already-open stream it is an `error` event (no `final`, `generation_incomplete`) instead. Only when a deadline is selected |
+| `unknown_answer` / `this answer is not recorded, or not yet; it cannot be rated now` | 404 | Console rating (`/ui/feedback`) for a `request_id` the feedback store does not hold: still queued, or dropped, failed or purged |
 | `feedback_disabled` / `feedback is not enabled on this deployment` | 404 | `/ui/feedback` while `FEEDBACK_ENABLED` is false |
 | `feedback_unavailable` / `feedback is temporarily unavailable` | 503 | `/ui/feedback`: the feedback service is unreachable, times out or answers an unexpected status (type logged only) |
 | `invalid_request` / `the rating is invalid` | 422 | `/ui/feedback`: the feedback service refused the rating shape. The form fallback `/ui/feedback/form` renders the same fixed texts: status 200 text for the htmx status slot, a full page with the real status for a native post |
-| `prompt_budget_exceeded` / `prompt exceeds the model token budget` | 422 | Irreducible token-budget overflow (issue #368): fixed content alone exceeds the window with nothing left to trim, or (issue #634) hits were retrieved but final packing supplied no usable excerpt (atomic-unit omission, verification trimming, whitespace-only text); the second case is the `EvidenceBudgetExceeded` subtype, logged/spanned under that type but identical on the wire; raised before any model call on JSON/chat, as an `error` event (no `final`) on already-open streams; `/ui/chat` renders its fixed banner |
-| `unsupported_reasoning_effort` / `the reasoning effort is not offered by this deployment` | 422 | Console (#748) and `/v1/chat*` (#1255): the requested effort is outside `LLM_REASONING_EFFORTS`; refused before retrieval or any model call. `/ui/chat` renders its fixed banner; `/ui/chat/stream` and `/v1/chat*` return this envelope |
-| `research_mode_disabled` / `research mode is not enabled on this deployment` | 422 | `/v1/chat*` carrying a boolean `research_mode` while `RESEARCH_MODE_ENABLED` is off ([research mode](#research-mode), ADR-0013 D5, #1325); refused before retrieval or any model call, never a silent ordinary answer |
-| `unsupported_image` / one fixed text per reason: `images must be PNG, JPEG or WebP data URLs` (the configured types), `each image must be at most <CHAT_IMAGE_MAX_BYTES> bytes`, `each image must be at most <CHAT_IMAGE_MAX_PIXELS> pixels`, `at most <CHAT_IMAGE_MAX_COUNT> images per message`, `images are accepted only in the latest user message` | 422 | `/v1/chat*` with `CHAT_IMAGES_ENABLED` on (#1287): a refused pasted image, before the serving gate or any model call; states only the configured limit, never input ([chat images](#chat-images)). With images off a content list is today's `invalid_request` |
+| `prompt_budget_exceeded` / `prompt exceeds the model token budget` | 422 | Irreducible token-budget overflow: fixed content alone exceeds the window with nothing left to trim, or hits were retrieved but final packing supplied no usable excerpt (atomic-unit omission, verification trimming, whitespace-only text); the second case is the `EvidenceBudgetExceeded` subtype, logged/spanned under that type but identical on the wire; raised before any model call on JSON/chat, as an `error` event (no `final`) on already-open streams; `/ui/chat` renders its fixed banner |
+| `unsupported_reasoning_effort` / `the reasoning effort is not offered by this deployment` | 422 | Console and `/v1/chat*`: the requested effort is outside `LLM_REASONING_EFFORTS`; refused before retrieval or any model call. `/ui/chat` renders its fixed banner; `/ui/chat/stream` and `/v1/chat*` return this envelope |
+| `research_mode_disabled` / `research mode is not enabled on this deployment` | 422 | `/v1/chat*` carrying a boolean `research_mode` while `RESEARCH_MODE_ENABLED` is off ([research mode](#research-mode), ADR-0013 D5); refused before retrieval or any model call, never a silent ordinary answer |
+| `unsupported_image` / one fixed text per reason: `images must be PNG, JPEG or WebP data URLs` (the configured types), `each image must be at most <CHAT_IMAGE_MAX_BYTES> bytes`, `each image must be at most <CHAT_IMAGE_MAX_PIXELS> pixels`, `at most <CHAT_IMAGE_MAX_COUNT> images per message`, `images are accepted only in the latest user message` | 422 | `/v1/chat*` with `CHAT_IMAGES_ENABLED` on: a refused pasted image, before the serving gate or any model call; states only the configured limit, never input ([chat images](#chat-images)). With images off a content list is today's `invalid_request` |
 | `metrics_unavailable` / `metrics are not available` | 503 | `/metrics` scrape failure while enabled |
 | `not_found` / `not found` | 404 | Unknown route |
 | `method_not_allowed` / `method not allowed` | 405 | Wrong method |
 | `http_error` / `request failed` | framework's | Framework-raised `HTTPException` (nothing in `src/` raises it; `detail` is stripped) |
 
 Server side keeps error types (`error_type`, the exception class name) in
-logs and span events/status — never exception bodies (issue #529 OBS-1A).
+logs and span events/status — never exception bodies.
 The 502/500 split is deliberate:
 same fault → same code on every endpoint, and a model/parse fault is never
 mislabeled as retrieval.
@@ -608,9 +608,9 @@ terminal chunk with `finish_reason` carrying `citations`,
 `evidence_omitted` and `message_omitted_chars` (chat chunks carry no
 `usage`), then `data: [DONE]`. A mid-stream failure emits one
 `data: {"error": {"code": "upstream_error", "message": "stream failed"}, "verification_state": "generation_incomplete"}`
-frame (the strict `error` object plus the additive sibling state, issue #365;
+frame (the strict `error` object plus the additive sibling state;
 the code and message are `model_timeout` / `model response timed out` when the
-model wait expired, issue #868)
+model wait expired)
 **followed by** `data: [DONE]` — never a fake `finish_reason`; clients
 must treat an error frame as failure even though `[DONE]` still arrives. The
 strict stream-end rule above is the upstream reasoning wire and the
@@ -619,9 +619,9 @@ strict stream-end rule above is the upstream reasoning wire and the
 - The `final` schema is identical on the empty-hits path: zero citations,
   `citations_inferred: false`, empty `inferred_indices`, `ttft_ms: null`, zeroed usage. The empty-hits
   short-circuit happens before prompt build and any LLM call, on both JSON
-  and SSE. A pre-generation budget failure (issue #368) likewise precedes
-  any model call. Retrieved hits with zero usable supplied excerpts (issue
-  #634) take the same path, never a model call and never the no-hits
+  and SSE. A pre-generation budget failure likewise precedes
+  any model call. Retrieved hits with zero usable supplied excerpts
+  take the same path, never a model call and never the no-hits
   answer (which would claim the corpus lacks support): JSON/chat answer it with `422 prompt_budget_exceeded`,
   while an already-open stream carries `event: error` and ends without
   a `final`.
@@ -632,8 +632,8 @@ strict stream-end rule above is the upstream reasoning wire and the
 - A stream is complete only with `[DONE]` **and** an explicit non-null
   terminal `finish_reason`: `[DONE]` alone, an upstream `error` frame
   (even when followed by `[DONE]`), and a malformed frame are all
-  `TruncatedStreamError`, never a fabricated successful finish (issue
-  #365). The non-streaming payload parser requires identical validation
+  `TruncatedStreamError`, never a fabricated successful finish.
+  The non-streaming payload parser requires identical validation
   parity: a top-level `error`, non-string content, or a missing/null
   `finish_reason` is rejected and never synthesizes `stop` or coerces objects.
   Recovery differs between buffered and client-visible calls: see the
@@ -648,8 +648,8 @@ strict stream-end rule above is the upstream reasoning wire and the
   never copied into client responses, logs, or exception text.
 - `LLM_STREAM` (default off) opts the server-side reasoning calls into TTFT
   measurement on the first content token and the streaming recovery policy in
-  the HTTP/model contract; the JSON paths still return one answer. Since #868
-  the upstream wire is a stream either way: a buffered caller reads the stream
+  the HTTP/model contract; the JSON paths still return one answer. The
+  upstream wire is a stream either way: a buffered caller reads the stream
   and assembles the same `ChatResult`, because a gateway forwards a client
   disconnect to the engine for a stream but not for a buffered POST (live check
   2026-10-23: the buffered engine kept generating >112 s after `model_timeout`). `sh scripts/tools/run-task.sh local:agent` and `sh scripts/tools/run-task.sh local:stack` set
@@ -668,7 +668,7 @@ history first; existing history, trim-round and character-packing policies
 remain distinct.
 
 <a id="long-messages"></a>
-**Long messages (#1192).** On `/v1/answer`, `/v1/chat*` and `/ui/chat*` the
+**Long messages.** On `/v1/answer`, `/v1/chat*` and `/ui/chat*` the
 user's message and the retrieval query are separate things. The whole message
 is prompt content. What retrieval searches is derived from it without a model
 call (`agent/user_message.derive_retrieval_query`; the rule is owned by
@@ -712,9 +712,9 @@ call (`agent/user_message.derive_retrieval_query`; the rule is owned by
   never text.
 - Not changed: prior turns are still cut to `chat_max_prior_turn_chars`, so a
   long paste in an earlier turn reaches later turns as its first 4000
-  characters (the default since #1274, was 1000) plus ` ... [history truncated]`.
+  characters (the default) plus ` ... [history truncated]`.
 
-Resolved system code (#944): when `find_system_codes` normalizes a query token
+Resolved system code: when `find_system_codes` normalizes a query token
 that is written with an `S` prefix or as `X'hhh'` (SAFB -> AFB, S0C4 -> 0C4,
 SB37 -> B37, X'0C4' -> 0C4), the question frame gets one extra line after the
 `Question:` line, on both paths and both orders:
@@ -731,8 +731,8 @@ otherwise multi-step configuration phrasing, comparisons (`versus`, `vs`,
 (`rule, interval, parameter, parmlib, jcl, policy, threshold, journal`)
 select `complex`. Default is `simple`.
 
-Coding mode (#1276, `answer_coding_mode_enabled`, default **on** by maintainer
-decision 2026-11-16; operator input `ANSWER_CODING_MODE_ENABLED`). Both
+Coding mode (`answer_coding_mode_enabled`, default **on**;
+operator input `ANSWER_CODING_MODE_ENABLED`). Both
 executors decide it once per turn, next to the complexity call:
 `coding_mode_applies(message, settings)` is true when the setting is on and
 `is_coding_request` holds for the user's own message (the active chat message).
@@ -774,10 +774,10 @@ code-shaped lines ("How do I fix IEFC452I ... JCL ERROR?" keeps the message-id r
 
 The builders receive `coding=True` only from the executors (passed only when it
 fires, like `search_query`), so with the setting off, or for any other turn,
-every prompt keeps its pre-#1276 bytes (`tests/test_prompt_order.py` pins the
+every prompt keeps its bytes without coding mode (`tests/test_prompt_order.py` pins the
 constants' hashes and on/off equality).
 
-SPL mode (#1293, `answer_spl_mode_enabled`, default **off** pending maintainer
+SPL mode (`answer_spl_mode_enabled`, default **off** pending maintainer
 approval of prompt wording and default-on flip; operator input
 `ANSWER_SPL_MODE_ENABLED`). Both executors decide it once per turn next to
 coding mode, reading the user's own active message (plus image screen text on
@@ -820,15 +820,15 @@ off, coding mode applies unchanged. An SPL turn:
 The builders receive `spl=True` only from the executors when it fires, so with
 the setting off or for any non-SPL turn every prompt keeps its exact bytes.
 
-- Defaults (#777 sizing for Qwen3.8-27B at a 32768-token window, the
-  Colab stand-in's; since #1274 the window default is 262144, which assumes
-  the served model's window is at least that, and the excerpt caps and reserves below are unchanged; effort
-  changed to `medium` by #917, maintainer decision 2026-10-23, basis in
-  [eval.md](eval.md) and #932): `medium` effort on both paths; complex adds the extended system prompt. Temperature
+- Defaults (sized for Qwen3.8-27B at a 32768-token window, the
+  Colab stand-in's; the window default is 262144, which assumes
+  the served model's window is at least that, and the excerpt caps and reserves below keep that sizing; effort
+  basis in
+  [eval.md](eval.md)): `medium` effort on both paths; complex adds the extended system prompt. Temperature
   0.2 both. Both paths take whole chunks (4000 chars per excerpt, 32000 chars
   of no-tokenizer context); the prompt budget prices a 2560-token answer
-  reserve plus an 8192-token thinking reserve (priced for xhigh, unchanged by #917 and
-  not re-measured at medium). In #759 the window never bound (largest request 9011 of 16384
+  reserve plus an 8192-token thinking reserve (priced for xhigh and
+  not re-measured at medium). In one measured run the window never bound (largest request 9011 of 16384
   tokens) while the 4096-era complex caps omitted evidence on 21 of 32
   complex requests. The local 8 GB lane keeps its 4096-window budget
   (8000/4500 chars, 3000/1100 per excerpt, 1536 answer, 0/1000 thinking,
@@ -843,7 +843,7 @@ the setting off or for any non-SPL turn every prompt keeps its exact bytes.
   (`prompt_max_chunk_chars_complex`, 4000) on complex queries; cuts marked
   with a truncation suffix; packing stops at the context budget with at
   most one partial chunk.
-- Source metadata (#635): each excerpt header is two lines, the exact
+- Source metadata: each excerpt header is two lines, the exact
   citation label line `[i] <citation>` followed by
   `Source product: <product|unknown>; version: <version|unknown>`, taken from
   the stored payload only (whitespace collapsed, 120 chars). A missing value is
@@ -851,11 +851,11 @@ the setting off or for any non-SPL turn every prompt keeps its exact bytes.
   header is part of every estimator, the remainder cut and the exact final
   recount, so the budget includes it. The citation in the label line is the
   served cite, whose title, heading and label are bounded and single-line at
-  construction ([retrieval](retrieval.md), issues #998/#1008), so one
+  construction ([retrieval](retrieval.md)), so one
   document's oversized metadata cannot consume the window and push other
   evidence out. The `[i]` label is the per-entry handle;
   the citation text is display only and may repeat across versions.
-- Range selection (#632): when the query names a message id, member or
+- Range selection: when the query names a message id, member or
   system code (shared `parse_query` normalization), a chunk over its cap ships
   ONE contiguous source range chosen from stored/redetected unit spans. A unit
   whose first line starts with the requested identifier is an entry heading
@@ -875,7 +875,7 @@ the setting off or for any non-SPL turn every prompt keeps its exact bytes.
   suffix, which verification trim rounds re-check before cutting. A trim that
   would remove the requested entry drops the excerpt instead. Defaults and
   budgets are unchanged.
-- Excerpt frame (issue #999): every `prompt_order` policy wraps each excerpt
+- Excerpt frame: every `prompt_order` policy wraps each excerpt
   block (its `[i] cite` header, source line and body) in attributeless
   `<retrieved-excerpt>` / `</retrieved-excerpt>` delimiter lines. Before
   framing, any delimiter-shaped tag inside the block has its bracket
@@ -900,16 +900,16 @@ the setting off or for any non-SPL turn every prompt keeps its exact bytes.
 - Tokenizer path (when a tokenizer is configured): plans with the
   in-process estimator (`≈3.5` chars/token, 1200-token complex narrative cap),
   additionally bounding dense excerpts (JCL, hex, numeric tables, message lines)
-  against `llm_max_model_len` with `user_message.conservative_tokens` (#1296),
+  against `llm_max_model_len` with `user_message.conservative_tokens`,
   then verifies the packed prompt against the whole-message count per trim round
   and proportionally drops/trims trailing excerpts across `packed` by
   measured overshoot (weighted by `conservative_tokens`, 64-char overcut, drop
   under 80 chars, else suffix) so large overshoots converge in O(1) remote count
   calls within the `4 + 2*len(packed excerpts)` safety bound (the bound scales
   with the trimmable evidence so `prompt_budget_exceeded` means nothing was left
-  to trim, #307).
+  to trim).
   Chat packing (`build_chat_messages`) uses the same discipline under one
-  deterministic retention policy (#633) applied to both planning and recount:
+  deterministic retention policy applied to both planning and recount:
   the system prompt, scope, active question and the most recent prior turn
   (the last user message plus its assistant replies, the antecedent) are
   mandatory; older whole turns are expendable and rank below current
@@ -929,17 +929,17 @@ the setting off or for any non-SPL turn every prompt keeps its exact bytes.
   reproduces its earlier budget. Increasing a reserve leaves less space for
   excerpts and chat history. A server-verified prompt count (`/tokenize`, or a
   1-token completion's `usage.prompt_tokens`; see
-  [token count sources](#token-count-sources), #1266) also sends
+  [token count sources](#token-count-sources)) also sends
   reserved output plus the path's thinking reserve as `max_tokens`
   (`answer_core._output_cap`); an estimator-only prompt sends that same full
   cap only when the prompt's byte upper bound plus the full cap fits the
   window, and otherwise stays uncapped as before, never with a smaller cap
-  ([model request arguments and output cap](#model-request-arguments), #1193).
+  ([model request arguments and output cap](#model-request-arguments)).
   Neither guarantees completion; `finish_reason=length` still produces
   `generation_incomplete`.
 - `splunk_context` truncates at 4000 chars with a suffix before packing, so
   caller context can never starve excerpts.
-- Evidence manifest (issue #364): `build_messages` / `build_chat_messages`
+- Evidence manifest: `build_messages` / `build_chat_messages`
   return a `PreparedPrompt{messages, evidence}`. `evidence` is built from the
   final packed list after the last trim — never by re-scanning prompt text —
   and records per supplied excerpt its prompt label, `chunk_id`/`doc_id`,
@@ -954,7 +954,7 @@ the setting off or for any non-SPL turn every prompt keeps its exact bytes.
 - The tail's worked example is the fixed synthetic `TAIL_EXAMPLE_CITE` (the
   same cite the system prompt's rule 7 shows), never a retrieved cite: the
   tail is outside every frame, so no corpus-derived title, heading or label
-  text reaches the instruction region (issue #999). It is prompt furniture,
+  text reaches the instruction region. It is prompt furniture,
   never a manifest entry, so echoing it is rejected unless an identical cite
   was supplied. The system prompt's seven rules (ground-only, synthesize-from-templates,
   version-disagree attribution, admit-gap, fenced scripts as examples,
@@ -968,7 +968,7 @@ the setting off or for any non-SPL turn every prompt keeps its exact bytes.
 
 Only cite strings actually supplied in the final prompt reach the client,
 via bibliography extraction and validation in `cites.py` / `parse_answer`. The
-allowlist is `PromptEvidence.allowed_citations` (issue #364) — retrieved
+allowlist is `PromptEvidence.allowed_citations` — retrieved
 hits omitted by budget packing, and the tail's example cite, are rejected:
 
 1. Explicit block: from a `Citations:`, `Sources:` or `References:` header
@@ -1005,12 +1005,12 @@ hits omitted by budget packing, and the tail's example cite, are rejected:
   (`3.5 inches`), and table pipes survive.
 - Fenced code blocks in `SCRIPT_LANGS` (`jcl, rexx, sh, bash, shell,
   python, py, yaml, yml, json, ops, rule, parmlib, c, metalc, asm, hlasm,
-  assembler, clist`; the last six from #1276) become `script` (joined,
+  assembler, clist`) become `script` (joined,
   removed from body) and pass through **unvalidated** — cite-like lines
   inside code are kept; `thought`/`thinking` fences are dropped; other
   fences unwrap to body. Validating scripts would corrupt JCL/REXX;
   treating them as cited provenance would hallucinate it.
-- Abstention zero-cite (issues #135/#630/#764): `parse_answer` clears
+- Abstention zero-cite: `parse_answer` clears
   citations and inferred indices when `is_abstention` holds. That is either
   the structured decline (the response leads with system rule 4's fixed
   whole-question prefix `Nothing in the supplied excerpts answers this question
@@ -1021,7 +1021,7 @@ hits omitted by budget packing, and the tail's example cite, are rejected:
   or a whole-response refusal (every substantive clause refuses). Marker
   presence alone would zero a grounded answer that scopes one caveat; the
   whole-response rule alone missed verbose declines that explain what the
-  excerpts do cover (#764). It applies to every consumer (JSON, SSE final,
+  excerpts do cover. It applies to every consumer (JSON, SSE final,
   chat, `/ui`).
 
 ## 6. Lifespan, pools, timeouts
@@ -1033,13 +1033,13 @@ embedder/tokenizer/reranker sharing the sync pool (they are sync protocols
 called via `asyncio.to_thread`), the reasoning client `HttpxLLMClient` with
 its own pool and the long answer timeout, one async Qdrant client on
 the query timeout, and, when `FEEDBACK_ENABLED`, the feedback client's own
-async pool on `FEEDBACK_TIMEOUT_S` (issue #780; closed after a bounded drain).
+async pool on `FEEDBACK_TIMEOUT_S` (closed after a bounded drain).
 
 - Startup fail-fast order: reject unknown `embed_mode`; refuse
   hash-without-`ALLOW_HASH_MODE`; in vLLM mode require dim + endpoint. The
   LLM is deliberately **not** validated at startup — missing reasoning
   config fails per-request at `/v1/answer` (503, pre-retrieval).
-- Ownership (issue #369): lifespan registers every client it creates (both
+- Ownership: lifespan registers every client it creates (both
   pools, `HttpxLLMClient`, Qdrant, the Zowe client, tracing shutdown) on one
   `AsyncExitStack` at creation. Startup refusal, normal shutdown and
   cancellation/exception at the yield close exactly those objects, once each,
@@ -1059,7 +1059,7 @@ async pool on `FEEDBACK_TIMEOUT_S` (issue #780; closed after a bounded drain).
   and `agent/resources.py` imports no transport or application module.
 - No sync fallback on the event loop: healthz and retrieval use the pooled
   clients only; a missing pool is a startup bug.
-- **Answer-path budgets (issue #868).** Two budgets bound the model leg, and
+- **Answer-path budgets.** Two budgets bound the model leg, and
   nothing else does:
   `answer_timeout_s` (default 300 s) is how long the agent waits on one model
   I/O: connect, write, the next read and the pool. A buffered POST sends no
@@ -1072,8 +1072,8 @@ async pool on `FEEDBACK_TIMEOUT_S` (issue #780; closed after a bounded drain).
   connection, so the model server sees the disconnect and can abort (proved
   against a real-socket upstream in `tests/test_stream_truncation.py`). For
   the engine to see it the gateway must propagate the disconnect, which it does
-  for a streamed request only, so every reasoning call is read from the stream
-  (#868). A caller that wanted one buffered answer still gets a total
+  for a streamed request only, so every reasoning call is read from the stream.
+  A caller that wanted one buffered answer still gets a total
   `answer_timeout_s` for the whole generation (the stream's own per-read wait
   renews on every frame, so the total is enforced by the client; on the sync
   path it is checked per frame). The recovery POST after a failed `LLM_STREAM`
@@ -1084,9 +1084,9 @@ async pool on `FEEDBACK_TIMEOUT_S` (issue #780; closed after a bounded drain).
   finished with an explicit non-`stop` reason (`length`, `content_filter`) with
   no content is returned as that finish
   (`generation_incomplete`), not re-asked: the empty-content recovery POST
-  would run the same generation again and then wait out `answer_timeout_s`
-  (issue #868). The default is shorter than a long xhigh generation; changing
-  defaults belongs to #843/#777.
+  would run the same generation again and then wait out `answer_timeout_s`.
+  The default is shorter than a long xhigh generation; changing it
+  is a separately approved default change.
 - The reasoning client never retries at the transport (sync and async,
   `retries=0`) — answers are non-idempotent; a retry would re-think. The
   permitted second asks are the per-operation streaming fallbacks documented
@@ -1096,41 +1096,41 @@ async pool on `FEEDBACK_TIMEOUT_S` (issue #780; closed after a bounded drain).
   strings are rejected (`TypeError`), never normalized.
 - Health timeouts are split from traffic timeouts (5s Qdrant, 10s embed);
   the tokenizer RPC gets 5s (`llm_tokenize_timeout_s`; it also bounds a
-  completion-usage count, prefill included, #1266).
+  completion-usage count, prefill included).
 
-## 6a. Request admission, total deadline and embed-input bound (issue #374)
+## 6a. Request admission, total deadline and embed-input bound
 
 **Status:** implemented with hermetic tests (`tests/test_request_bounds.py`,
-`tests/test_hash_embed.py`, `tests/test_run_ingest.py`); **every #374 `Settings`
+`tests/test_hash_embed.py`, `tests/test_run_ingest.py`); **every admission, deadline and embed-input `Settings`
 limit defaults off** (0), so local and CI behaviour is unchanged by them. The
-request-body cap and budget (#1352) are the exception: they default on (24 MiB /
-128 MiB, maintainer decision 2026-11-22) in `Settings` and the chart alike, and
+request-body cap and budget are the exception: they default on (24 MiB /
+128 MiB) in `Settings` and the chart alike, and
 change no response for a body within them. Only the 270 s
-deadline is approved for the supported deployment (below, #843 D6); no admission
+deadline is approved for the supported deployment (below); no admission
 limit is approved or measured, and choosing one needs the site procedure at the
 end of this section. **Decision owners:** `agent/admission.py`
 (`AdmissionController`), `app._admit` / `_within_deadline` / `_deadline_iter`,
 `ingest/bounds.py`.
 
-**Approved envelope (2026-10-23, #843 D6; handoff owned by #374).** The supported
+**Approved envelope.** The supported
 deployment ships `REQUEST_DEADLINE_S=270` through the chart value
 `requestDeadlineSeconds` (so the air-gap render carries it); the `Settings`
-default stays 0 for local and CI (#843 D5). It is chosen from the medium-effort
-record (#917: p95 162 s, max 232 s on 126 dev rows), so the supported route sees
+default stays 0 for local and CI. It is chosen from the medium-effort
+record (p95 162 s, max 232 s on 126 dev rows), so the supported route sees
 no 504 at that effort, while a longer generation ends as `504 deadline_exceeded`
 instead of a silent route cut. 270 s is strictly below the route `timeoutSeconds`
 and the default client and `answer_timeout_s` waits (300 each), so the agent's
 504 arrives before the route cut; a test requires deadline < route timeout.
 
-**Admission defaults (2026-10-23, #843, explicit approved default change).** The
+**Admission defaults (approved default change).** The
 chart and air-gap defaults ship admission ON: `requestMaxConcurrent` 4,
 `requestQueueMax` 4, `requestQueueWaitSeconds` 30 (`REQUEST_MAX_CONCURRENT`,
 `REQUEST_QUEUE_MAX`, `REQUEST_QUEUE_WAIT_S`), per agent replica. The `Settings`
 defaults stay 0 (off) for local and CI. Chart schema: integers 0..1000, wait
 0..300 and above 0 while concurrency is above 0. **Sizing rule:**
 `max_concurrent` = 2 x the engine's concurrent sequence slots; the site overrides
-the three operator keys via the #374 handoff using its own engine numbers. Basis:
-G4 session S10 D4 (2-slot engine, medium effort): peak throughput at 4 in flight,
+the three operator keys via the handoff below using its own engine numbers. Basis:
+a G4 measurement (2-slot engine, medium effort): peak throughput at 4 in flight,
 overload without admission ended as 270 s 504s, and with 4/4/30 the excess was an
 immediate 503 (row in `docs/eval.md` section 10).
 
@@ -1145,7 +1145,7 @@ immediate 503 (row in `docs/eval.md` section 10).
   liveness restart storm. Uvicorn is deliberately launched without
   `--limit-concurrency` (a connection-level limit cannot choose the client
   semantics and would also drop probes).
-- **Request body** (#1352, always on; `request_max_body_bytes` 24 MiB and
+- **Request body** (always on; `request_max_body_bytes` 24 MiB and
   `request_body_budget_bytes` 128 MiB per replica, budget >= cap): the direct
   ASGI `RequestBodyMiddleware` refuses a declared `Content-Length` over the cap
   with the fixed 413 before anything reads the body, and counts streamed bytes
@@ -1162,7 +1162,7 @@ immediate 503 (row in `docs/eval.md` section 10).
   requests and probes never touch the budget. Refusals (413, budget 503) keep
   the connection open: uvicorn discards the unread rest of the body without
   buffering it, so a client still uploading receives the envelope.
-  **Stalled uploads (maintainer decision 2026-11-22, #1356 D-A):** the body
+  **Stalled uploads:** the body
   read is bounded by the request deadline. `/v1/chat*` reads inside its
   handler deadline; other routes' reads end at the deadline counted from
   arrival (the handler's own deadline still starts at handler entry). Either
@@ -1172,24 +1172,23 @@ immediate 503 (row in `docs/eval.md` section 10).
   are unbounded: each holds its bytes and (chat) its slot until the client
   disconnects, so a few stalled clients can refuse every other body with
   `503 overloaded`. The chart ships 270 s.
-  **Charging (maintainer decision 2026-11-22):** a chunked body charges the
+  **Charging:** a chunked body charges the
   full cap, and a body's bytes stay charged until its response ends (SSE: the
   stream closes), not when the read finishes. With admission off or raised,
   the budget therefore becomes the concurrency limit for large bodies: at
   the defaults about five chunked uploads (128 / 24 MiB) at once per replica.
-  **Admission before validation (#1356 D-C, accepted):** a malformed or
-  invalid `/v1/chat*` request now takes an admission slot (and counts in
+  **Admission before validation:** a malformed or
+  invalid `/v1/chat*` request takes an admission slot (and counts in
   `rag.admission.inflight` / `rag.admission.wait`) before its 422, and with
   a full queue it gets `503 overloaded` instead of the 422.
   `rag.admission.rejected` keeps its `queue_full` | `queue_timeout` labels:
   body-budget refusals count only in `rag.requests.total` (`overloaded`).
-  **Measured residual (#1348 harness, 512M, 50% CPU, 64 clients):** anon memory
+  **Measured residual (512M, 50% CPU, 64 clients):** anon memory
   stays near 350 MiB, but kernel receive buffers of open connections (charged
   to the pod's memory cgroup, up to `net.ipv4.tcp_rmem` max each, 6 MiB on the
   test host) reached about 315 MiB and the pod was OOM-killed; a listening
   socket with `SO_RCVBUF` 128 KiB kept them under 20 MiB with no OOM. The
-  maintainer covers this with the agent's 2Gi memory limit (decision
-  2026-11-22).
+  agent's 2Gi memory limit covers this.
 - **Deadline** (`request_deadline_s` > 0): one budget from handler entry
   (queue wait included; on `/v1/chat*` the body read, parse and validation are
   inside it, on other routes body decoding/framework validation precedes it) across condense/embed/search/rerank/tokenize (or completion-usage count)/model
@@ -1228,19 +1227,19 @@ immediate 503 (row in `docs/eval.md` section 10).
   (`REQUEST_MAX_CONCURRENT`, `REQUEST_QUEUE_MAX`, `REQUEST_QUEUE_WAIT_S`,
   `REQUEST_DEADLINE_S`, `EMBED_MAX_INPUT_CHARS`, `INGEST_MAX_PDF_BYTES`,
   `INGEST_MAX_DOC_PAGES`, `INGEST_MAX_DOC_CHUNKS`). The request-bound names
-  have a typed handoff (#374): operator keys
+  have a typed handoff: operator keys
   `REQUEST_DEADLINE_S`, `REQUEST_MAX_CONCURRENT`, `REQUEST_QUEUE_MAX`,
   `REQUEST_QUEUE_WAIT_S` -> chart values `requestDeadlineSeconds` (default 270),
   `requestMaxConcurrent`, `requestQueueMax`, `requestQueueWaitSeconds` -> pod env.
-  The body bounds (#1352) follow the same path: `REQUEST_MAX_BODY_BYTES`,
+  The body bounds follow the same path: `REQUEST_MAX_BODY_BYTES`,
   `REQUEST_BODY_BUDGET_BYTES` -> `requestMaxBodyBytes`, `requestBodyBudgetBytes`
   (both always rendered and required by the chart schema, so a null override is
   refused; the mapper, preflight and chart refuse budget < cap). The operator
-  integer pattern for every `REQUEST_*` integer key accepts up to 10 digits
-  (it was 5); each key's own range check is unchanged.
+  integer pattern for every `REQUEST_*` integer key accepts up to 10 digits;
+  each key's own range check still applies.
   Empty keeps the chart state: deadline 270, admission names not rendered (no limit)
-  until the D4 run approves values; `0` is an explicit selection.
-  `EMBED_MAX_INPUT_CHARS` (#1413) -> `models.embedding.maxInputChars`
+  until a site measurement approves values; `0` is an explicit selection.
+  `EMBED_MAX_INPUT_CHARS` -> `models.embedding.maxInputChars`
   (operator range 1000..1000000) renders one value into the agent Deployment and the ingest Job;
   unset renders nothing, and the Settings default 0 (unbounded) applies.
   `INGEST_MAX_*` stay a local/CI experiment, not a deployment change.
@@ -1272,44 +1271,44 @@ readers:
 | Setting | Default | Read by |
 |---|---|---|
 | `qdrant_url` / `qdrant_api_key` / `qdrant_collection` / `qdrant_snapshots_dir` | `http://localhost:6333` / unset / `mainframe_manuals` / `/qdrant/snapshots` | lifespan, healthz readyZ, retrieve calls, manifests, harness snapshot restore |
-| `qdrant_timeout_s` / `qdrant_ingest_timeout_s` | 30 / 120 | query path / ingest path (split: different call shapes); the agent's client requests `Accept-Encoding: identity`, since gzip-chunked Qdrant responses stalled payload reads ~40 ms each; its pool expires idle connections after `QDRANT_CLIENT_KEEPALIVE_EXPIRY_S` (2.0 s), below Qdrant's 5 s keep-alive timeout (closes measured from 4.5 s), and the `/healthz` readyz probe (shared pool) sends `Connection: close`, so neither reuses a socket the server closed (#1128). The ingest writer, placement-peer and eval clients get the same expiry through `qdrant_pool_limits(url)` (#1131); operator key `QDRANT_INGEST_TIMEOUT_S` (30..600) reaches the ingest and generations Jobs (#1413) |
+| `qdrant_timeout_s` / `qdrant_ingest_timeout_s` | 30 / 120 | query path / ingest path (split: different call shapes); the agent's client requests `Accept-Encoding: identity`, since gzip-chunked Qdrant responses stalled payload reads ~40 ms each; its pool expires idle connections after `QDRANT_CLIENT_KEEPALIVE_EXPIRY_S` (2.0 s), below Qdrant's 5 s keep-alive timeout (closes measured from 4.5 s), and the `/healthz` readyz probe (shared pool) sends `Connection: close`, so neither reuses a socket the server closed. The ingest writer, placement-peer and eval clients get the same expiry through `qdrant_pool_limits(url)`; operator key `QDRANT_INGEST_TIMEOUT_S` (30..600) reaches the ingest and generations Jobs |
 | `embed_mode` | `vllm` (normalized lower/strip) | lifespan fail-fast, embedder dispatch, ingest |
-| `embed_base_url` / `embed_model` / `dense_dim` / `embed_api_key` | unset / unset / 4096 (Qwen3-Embedding-8B, #777) / unset (endpoint and model required in vLLM; key unset = keyless) | endpoint+model validation, healthz ping, dim check, `Authorization` on embed calls |
-| `embed_timeout_s` | 60.0 | both HTTP pools; operator key `EMBED_TIMEOUT_S` (10..600) reaches the ingest Job only, the agent's is not keyed (#1413) |
-| `embed_request_max_chars` / `embed_request_max_inputs` | 48000 (1000..1000000) / 16 (1..256) | every dense embed POST (#1406): inputs packed in order under both bounds, one longer input sent alone and whole; separate from `batch_size`, which sizes Qdrant upserts; operator keys `EMBED_REQUEST_MAX_CHARS` / `EMBED_REQUEST_MAX_INPUTS` reach the ingest Job only |
+| `embed_base_url` / `embed_model` / `dense_dim` / `embed_api_key` | unset / unset / 4096 (Qwen3-Embedding-8B) / unset (endpoint and model required in vLLM; key unset = keyless) | endpoint+model validation, healthz ping, dim check, `Authorization` on embed calls |
+| `embed_timeout_s` | 60.0 | both HTTP pools; operator key `EMBED_TIMEOUT_S` (10..600) reaches the ingest Job only, the agent's is not keyed |
+| `embed_request_max_chars` / `embed_request_max_inputs` | 48000 (1000..1000000) / 16 (1..256) | every dense embed POST: inputs packed in order under both bounds, one longer input sent alone and whole; separate from `batch_size`, which sizes Qdrant upserts; operator keys `EMBED_REQUEST_MAX_CHARS` / `EMBED_REQUEST_MAX_INPUTS` reach the ingest Job only |
 | `dense_query_prefix` | asymmetric instruct prefix | dense query vectors only |
 | `prompt_max_context_chars` / `_complex` | 32000 / 32000 | `build_messages` by complexity (no-tokenizer fallback) |
 | `prompt_max_chunk_chars` / `prompt_max_chunk_chars_complex` | 4000 / 4000 | per-type packing caps |
 | `query_max_chars` / `splunk_context_max_chars` | 2000 / 4000 (truncate+suffix) | `/v1/search` query and `product`/`version` length guard (422); on answer and chat the longest message searched as written ([long messages](#long-messages)) / prompt packing |
 | `chat_condense_enabled` | `false` | follow-up condensation gate (`resolve_search_query`) |
-| `chat_followup_anchor_enabled` | `true` (#1274, was `false`) | antecedent-anchored follow-up retrieval (`plan_search`, #1268); operator input `CHAT_FOLLOWUP_ANCHOR_ENABLED`, exclusive with condensation: an explicit `CHAT_CONDENSE_ENABLED=true` turns the default off, and both set true explicitly is refused (Settings, preflight, mapper, chart schema) |
+| `chat_followup_anchor_enabled` | `true` | antecedent-anchored follow-up retrieval (`plan_search`); operator input `CHAT_FOLLOWUP_ANCHOR_ENABLED`, exclusive with condensation: an explicit `CHAT_CONDENSE_ENABLED=true` turns the default off, and both set true explicitly is refused (Settings, preflight, mapper, chart schema) |
 | `chat_max_body_chars` | 131072 (422, message states the limit) | request-size guard for `/v1/answer`, `/v1/chat` and `/ui` (abuse protection; shared `chat_body_chars` helper); the Pipe valve `MAX_BODY_CHARS` must match |
-| `chat_max_turns` / `chat_max_prior_turn_chars` | 10 / 4000 (#1274, was 1000) | chat history packing caps; operator inputs `CHAT_MAX_TURNS` / `CHAT_MAX_PRIOR_TURN_CHARS` (#1268; unset renders no variable) |
-| `answer_hit_limit` | 16 (#1274, was 8; 1..32) | hits one answer retrieval returns: `/v1/answer`, `/v1/chat*`, the console and the fused cut of an anchored follow-up's two legs (`AgentResources.retrieve`, `_fuse_by_rank`); `/v1/search` and MCP search keep the caller's `limit` (default 8, max 40). Operator input `ANSWER_HIT_LIMIT` (#1191; unset renders no variable). The pool (40 per leg, or `rerank_candidates` with rerank on) and the per-page/per-doc caps may return fewer. Every hit is offered to packing: under the default window and reserves, the estimator fits 16 excerpts at the 4000-character cap (above the 3500-character ingest section cap), and a denser server count trims or drops from the tail; 32 need about a 65,536-token window. The supplied-evidence text total scales as `max(48000, 6000 x answer_hit_limit)` (with neighbour expansion on, the hits offered when more), so excerpts at the 4000-character cap keep their text ([supplied evidence](#supplied-evidence-projection-issue-635)) |
-| `answer_select_enabled` / `answer_select_candidates` | `true` / 40 (2..40) | [candidate selection](#candidate-selection) (#1309): one lowest-effort reasoning call picks which of one retrieval's `answer_select_candidates` hits are the answer's `answer_hit_limit` hits; on an anchored follow-up whose antecedent names an identifier, the antecedent leg's head (at most `answer_hit_limit // 2` hits) is pinned and the model picks the rest. Off is byte-identical to before #1309. On by default since #1368 (maintainer decision 2026-11-22, confirmed 2026-11-24). Operator key `ANSWER_SELECT_ENABLED` (chart `models.reasoning.answerSelectEnabled`; unset renders no variable); `ANSWER_SELECT_CANDIDATES` stays Settings/environment only |
-| `answer_expand_enabled` / `answer_expand_budget` / `answer_expand_per_hit` | `true` / 16 (0..32) / 4 (1..8) | [neighbour expansion](#neighbour-expansion) (#1314): after retrieval and selection, a hit's reading-order neighbours within two pages are appended as separate hits, at most `answer_expand_per_hit` per hit and `answer_expand_budget` per turn (0 adds none). Off is byte-identical to before #1314. On by default since #1368 (maintainer decision 2026-11-22, confirmed 2026-11-24, superseding the 2026-11-20 no-key decision). Operator key `ANSWER_EXPAND_ENABLED` (chart `models.reasoning.answerExpandEnabled`; unset renders no variable); `ANSWER_EXPAND_BUDGET` and `ANSWER_EXPAND_PER_HIT` stay Settings/environment only |
-| `research_mode_enabled` / `research_max_rounds` / `research_max_searches` / `research_stage_budget_s` / `research_max_packed_excerpts` / `research_plan_max_excerpts` / `research_plan_excerpt_chars` / `research_plan_max_tokens` | `false` / 2 (1..2) / 3 (1..3) / 30.0 (0..120) / 24 (1..64) / 16 (1..32) / 2000 (100..4000) / 8192 (32..16384) | [research mode](#research-mode) (ADR-0013, #1325): bounded model-directed follow-up search stage on opted-in `/v1/chat*` turns. Default off (byte-identical when off or not requested). Hard ceilings in code: `research_max_rounds <= 2`, `research_max_searches <= 3` (first retrieval included). Enabling refuses startup unless `request_deadline_s > 0` and `research_stage_budget_s + embed_timeout_s + qdrant_timeout_s (+ rerank_timeout_s if rerank_enabled) < request_deadline_s`. Settings/environment only in Issue 1 (no chart value, operator key or Pipe entry yet) |
-| `retrieve_max_chunks_per_page` / `retrieve_max_chunks_per_doc` | 1 / 5 (#1274, was 3; 1..10 each) | diversity caps in `diversify_hits`, for every retrieval (`/v1/search` and MCP included); a capped hit is backfilled only when the pool runs short. Operator input `RETRIEVE_MAX_CHUNKS_PER_DOC` (#1191; unset renders no variable) |
+| `chat_max_turns` / `chat_max_prior_turn_chars` | 10 / 4000 | chat history packing caps; operator inputs `CHAT_MAX_TURNS` / `CHAT_MAX_PRIOR_TURN_CHARS` (unset renders no variable) |
+| `answer_hit_limit` | 16 (1..32) | hits one answer retrieval returns: `/v1/answer`, `/v1/chat*`, the console and the fused cut of an anchored follow-up's two legs (`AgentResources.retrieve`, `_fuse_by_rank`); `/v1/search` and MCP search keep the caller's `limit` (default 8, max 40). Operator input `ANSWER_HIT_LIMIT` (unset renders no variable). The pool (40 per leg, or `rerank_candidates` with rerank on) and the per-page/per-doc caps may return fewer. Every hit is offered to packing: under the default window and reserves, the estimator fits 16 excerpts at the 4000-character cap (above the 3500-character ingest section cap), and a denser server count trims or drops from the tail; 32 need about a 65,536-token window. The supplied-evidence text total scales as `max(48000, 6000 x answer_hit_limit)` (with neighbour expansion on, the hits offered when more), so excerpts at the 4000-character cap keep their text ([supplied evidence](#supplied-excerpts)) |
+| `answer_select_enabled` / `answer_select_candidates` | `true` / 40 (2..40) | [candidate selection](#candidate-selection): one lowest-effort reasoning call picks which of one retrieval's `answer_select_candidates` hits are the answer's `answer_hit_limit` hits; on an anchored follow-up whose antecedent names an identifier, the antecedent leg's head (at most `answer_hit_limit // 2` hits) is pinned and the model picks the rest. Off is byte-identical to a deployment without selection. On by default. Operator key `ANSWER_SELECT_ENABLED` (chart `models.reasoning.answerSelectEnabled`; unset renders no variable); `ANSWER_SELECT_CANDIDATES` stays Settings/environment only |
+| `answer_expand_enabled` / `answer_expand_budget` / `answer_expand_per_hit` | `true` / 16 (0..32) / 4 (1..8) | [neighbour expansion](#neighbour-expansion): after retrieval and selection, a hit's reading-order neighbours within two pages are appended as separate hits, at most `answer_expand_per_hit` per hit and `answer_expand_budget` per turn (0 adds none). Off is byte-identical to a deployment without expansion. On by default. Operator key `ANSWER_EXPAND_ENABLED` (chart `models.reasoning.answerExpandEnabled`; unset renders no variable); `ANSWER_EXPAND_BUDGET` and `ANSWER_EXPAND_PER_HIT` stay Settings/environment only |
+| `research_mode_enabled` / `research_max_rounds` / `research_max_searches` / `research_stage_budget_s` / `research_max_packed_excerpts` / `research_plan_max_excerpts` / `research_plan_excerpt_chars` / `research_plan_max_tokens` | `false` / 2 (1..2) / 3 (1..3) / 30.0 (0..120) / 24 (1..64) / 16 (1..32) / 2000 (100..4000) / 8192 (32..16384) | [research mode](#research-mode) (ADR-0013): bounded model-directed follow-up search stage on opted-in `/v1/chat*` turns. Default off (byte-identical when off or not requested). Hard ceilings in code: `research_max_rounds <= 2`, `research_max_searches <= 3` (first retrieval included). Enabling refuses startup unless `request_deadline_s > 0` and `research_stage_budget_s + embed_timeout_s + qdrant_timeout_s (+ rerank_timeout_s if rerank_enabled) < request_deadline_s`. Settings/environment only (no chart value, operator key or Pipe entry yet) |
+| `retrieve_max_chunks_per_page` / `retrieve_max_chunks_per_doc` | 1 / 5 (1..10 each) | diversity caps in `diversify_hits`, for every retrieval (`/v1/search` and MCP included); a capped hit is backfilled only when the pool runs short. Operator input `RETRIEVE_MAX_CHUNKS_PER_DOC` (unset renders no variable) |
 | `prompt_order` | `retrieval` (`stable_cache` alt) | block ordering |
-| `answer_coding_mode_enabled` | `true` (#1276) | coding mode: coding requests take the complex path and the coding prompt extension ([prompt assembly](#4-prompt-assembly-and-budgets)); operator input `ANSWER_CODING_MODE_ENABLED`, unset renders no variable |
-| `answer_spl_mode_enabled` | `false` (#1293) | SPL mode: Splunk SPL requests and pasted Splunk results take the complex path and the SPL prompt extension, taking precedence over coding mode when both match ([prompt assembly](#4-prompt-assembly-and-budgets)); operator input `ANSWER_SPL_MODE_ENABLED`, unset renders no variable; the `spl` tag in `SCRIPT_LANGS` is not gated |
-| `chat_images_enabled` | `false` (#1287) | pasted images on `/v1/chat*` ([chat images](#chat-images)); operator input `CHAT_IMAGES_ENABLED`, unset renders no variable. Off: a content-part list is the fixed 422 `invalid_request`, and requests for messages without attachments are byte-identical (the Pipe drops Open WebUI's `<attached_files>` text, which appears only when a file is attached; uploads are off) |
-| `chat_image_max_bytes` / `chat_image_max_count` / `chat_image_max_pixels` | 5242880 / 3 / 4194304 | per-image decoded bytes, images per request (latest user message only) and pixels per image (decision 7; the chart's Open WebUI caps and the Pipe valves `MAX_IMAGE_BYTES`/`MAX_IMAGES` match the defaults). Operator keys since #1368: `CHAT_IMAGE_MAX_BYTES`, `CHAT_IMAGE_MAX_COUNT`, `CHAT_IMAGE_MAX_PIXELS` (chart `models.reasoning.chatImageMaxBytes`/`chatImageMaxCount`/`chatImageMaxPixels`; unset renders no variable). They set the agent hop only: the browser caps, the Pipe valves and the proxy body cap keep the defaults, so a lower value refuses a larger image with the fixed `unsupported_image` text and a higher one has no effect on Open WebUI chats (a direct `/v1/chat*` caller gets it) |
-| `chat_image_types` | `png,jpeg,webp` | accepted types from `png,jpeg,webp,gif`; GIF is parsed but off by default (decision 7) |
-| `chat_image_read_max_tokens` / `chat_image_read_max_chars` / `chat_image_read_timeout_s` | 4096 / 4000 / 60 | the transcription call: completion cap, characters kept of the reply, and its timeout (also at most half of what the request deadline has left). Its effort is not a setting: it is the `quick` depth's, the lowest `LLM_REASONING_EFFORTS` offers (maintainer decision 2026-11-17), so turning images on never conflicts with the effort list |
-| `llm_image_token_reserve` | 6144 (256..65536) | tokens priced per image in the answer prompt (counts are text-only). The default is an estimate (2048x2048 px at 28x28 px per token is about 5,350); set the `image_tokens` the site's `probe_gateway.py --probe-image` measured. Operator input `LLM_IMAGE_TOKEN_RESERVE` (chart `models.reasoning.imageTokenReserve`, maintainer decision 2026-11-17), unset renders no variable |
+| `answer_coding_mode_enabled` | `true` | coding mode: coding requests take the complex path and the coding prompt extension ([prompt assembly](#4-prompt-assembly-and-budgets)); operator input `ANSWER_CODING_MODE_ENABLED`, unset renders no variable |
+| `answer_spl_mode_enabled` | `false` | SPL mode: Splunk SPL requests and pasted Splunk results take the complex path and the SPL prompt extension, taking precedence over coding mode when both match ([prompt assembly](#4-prompt-assembly-and-budgets)); operator input `ANSWER_SPL_MODE_ENABLED`, unset renders no variable; the `spl` tag in `SCRIPT_LANGS` is not gated |
+| `chat_images_enabled` | `false` | pasted images on `/v1/chat*` ([chat images](#chat-images)); operator input `CHAT_IMAGES_ENABLED`, unset renders no variable. Off: a content-part list is the fixed 422 `invalid_request`, and requests for messages without attachments are byte-identical (the Pipe drops Open WebUI's `<attached_files>` text, which appears only when a file is attached; uploads are off) |
+| `chat_image_max_bytes` / `chat_image_max_count` / `chat_image_max_pixels` | 5242880 / 3 / 4194304 | per-image decoded bytes, images per request (latest user message only) and pixels per image (the chart's Open WebUI caps and the Pipe valves `MAX_IMAGE_BYTES`/`MAX_IMAGES` match the defaults). Operator keys: `CHAT_IMAGE_MAX_BYTES`, `CHAT_IMAGE_MAX_COUNT`, `CHAT_IMAGE_MAX_PIXELS` (chart `models.reasoning.chatImageMaxBytes`/`chatImageMaxCount`/`chatImageMaxPixels`; unset renders no variable). They set the agent hop only: the browser caps, the Pipe valves and the proxy body cap keep the defaults, so a lower value refuses a larger image with the fixed `unsupported_image` text and a higher one has no effect on Open WebUI chats (a direct `/v1/chat*` caller gets it) |
+| `chat_image_types` | `png,jpeg,webp` | accepted types from `png,jpeg,webp,gif`; GIF is parsed but off by default |
+| `chat_image_read_max_tokens` / `chat_image_read_max_chars` / `chat_image_read_timeout_s` | 4096 / 4000 / 60 | the transcription call: completion cap, characters kept of the reply, and its timeout (also at most half of what the request deadline has left). Its effort is not a setting: it is the `quick` depth's, the lowest `LLM_REASONING_EFFORTS` offers, so turning images on never conflicts with the effort list |
+| `llm_image_token_reserve` | 6144 (256..65536) | tokens priced per image in the answer prompt (counts are text-only). The default is an estimate (2048x2048 px at 28x28 px per token is about 5,350); set the `image_tokens` the site's `probe_gateway.py --probe-image` measured. Operator input `LLM_IMAGE_TOKEN_RESERVE` (chart `models.reasoning.imageTokenReserve`), unset renders no variable |
 | `llm_base_url` / `llm_model_reasoning` / `llm_api_key` | unset (answer stays disabled; key unset = keyless) | per-request assertion, LLM client, tokenizer |
 | `answer_timeout_s` | 300.0 | reasoning client wait per model I/O (not a total on a stream; a buffered caller still gets a total), expiry is `504 model_timeout`; no transport retries, explicit fallback policy below; budgets in §6 |
-| `llm_reasoning_effort_simple` / `_complex` / `llm_temperature` | medium / medium / 0.2 | answer path (#917, was xhigh / xhigh from #777) |
-| `llm_reasoning_efforts` | `low,medium,xhigh` | served template's effort domain (Qwen3.8): console choices; both efforts above must be members (#748) |
-| `llm_max_model_len` / `llm_reserved_output_tokens` / `llm_thinking_reserve_tokens_complex` / `llm_token_safety_margin` / `llm_max_chunk_tokens_narrative` / `llm_tokenize_timeout_s` | 262144 (#1274, was 32768; ceiling 262144) / 2560 / 8192 / 128 / 1200 / 5.0 | tokenizer-path budgeting (#298, #777). `llm_max_model_len` must not exceed the served `--max-model-len`. With a server-verified prompt count the reserved output plus the path's thinking reserve is sent as `max_tokens` (prompt + cap stays inside the window minus the margin), so a runaway xhigh generation ends as `finish_reason: length` → `generation_incomplete`; an estimator-only prompt gets the same full cap only when its byte upper bound plus that cap fits, otherwise it runs uncapped as before (never a smaller cap) |
-| `llm_token_count_source` | `auto` (#1274, was `tokenize`) | [token count sources](#token-count-sources) (#1266): `tokenize` (`/tokenize`, else the estimator; the behaviour before #1266), `completion_usage` (a 1-token completion's `usage.prompt_tokens`), `auto` (per count: `/tokenize` until pinned as not served, then completion usage until pinned, else the estimator; a startup check names the source), `estimate` (never ask the server) |
-| `llm_extra_body` / `llm_effort_transport` | empty / `top_level` | [model request arguments](#model-request-arguments) (#1193): one JSON object merged into every chat request by `_chat_body`; how the effort travels (`top_level`, `chat_template`, `none`). Both validated at startup; unset sends the earlier request |
-| `llm_thinking_reserve_tokens_simple` | 8192 | reasoning headroom in single-turn and chat prompt budgets (provisional for xhigh, #777); environment input `LLM_THINKING_RESERVE_TOKENS_SIMPLE` |
-| `llm_stream` | `false` | TTFT measurement and streaming recovery policy for server-side reasoning calls (the wire is a stream either way, #868) |
-| `request_max_body_bytes` / `request_body_budget_bytes` | 25165824 (24 MiB, 1 MiB..256 MiB) / 134217728 (128 MiB, 1 MiB..4 GiB, at least the cap); the chart ships the same (#1352) | request-body cap and per-replica body budget (§6a); operator keys `REQUEST_MAX_BODY_BYTES`, `REQUEST_BODY_BUDGET_BYTES` |
-| `request_max_concurrent` / `request_queue_max` / `request_queue_wait_s` / `request_deadline_s` | 0 (unlimited) / 0 / 5.0 (used only with a queue) / 0.0 (no deadline); the chart ships 4 / 4 / 30 / 270 (#843) | request admission and total deadline (§6a); issue #374; the library default is off, the supported deployment ships admission on and the site overrides by the sizing rule |
-| `embed_max_input_chars` | 0 (unbounded; 0..1000000; operator key 1000..1000000) | refuse an over-bound dense embed input before the call, query path and ingest (§6a, `docs/ingest.md` §7); operator key `EMBED_MAX_INPUT_CHARS` renders one value into the agent and the ingest Job (#1413) |
+| `llm_reasoning_effort_simple` / `_complex` / `llm_temperature` | medium / medium / 0.2 | answer path |
+| `llm_reasoning_efforts` | `low,medium,xhigh` | served template's effort domain (Qwen3.8): console choices; both efforts above must be members |
+| `llm_max_model_len` / `llm_reserved_output_tokens` / `llm_thinking_reserve_tokens_complex` / `llm_token_safety_margin` / `llm_max_chunk_tokens_narrative` / `llm_tokenize_timeout_s` | 262144 (ceiling 262144) / 2560 / 8192 / 128 / 1200 / 5.0 | tokenizer-path budgeting. `llm_max_model_len` must not exceed the served `--max-model-len`. With a server-verified prompt count the reserved output plus the path's thinking reserve is sent as `max_tokens` (prompt + cap stays inside the window minus the margin), so a runaway xhigh generation ends as `finish_reason: length` → `generation_incomplete`; an estimator-only prompt gets the same full cap only when its byte upper bound plus that cap fits, otherwise it runs uncapped (never a smaller cap) |
+| `llm_token_count_source` | `auto` | [token count sources](#token-count-sources): `tokenize` (`/tokenize`, else the estimator), `completion_usage` (a 1-token completion's `usage.prompt_tokens`), `auto` (per count: `/tokenize` until pinned as not served, then completion usage until pinned, else the estimator; a startup check names the source), `estimate` (never ask the server) |
+| `llm_extra_body` / `llm_effort_transport` | empty / `top_level` | [model request arguments](#model-request-arguments): one JSON object merged into every chat request by `_chat_body`; how the effort travels (`top_level`, `chat_template`, `none`). Both validated at startup; with both unset the request carries no extra arguments and the effort at top level |
+| `llm_thinking_reserve_tokens_simple` | 8192 | reasoning headroom in single-turn and chat prompt budgets (provisional for xhigh); environment input `LLM_THINKING_RESERVE_TOKENS_SIMPLE` |
+| `llm_stream` | `false` | TTFT measurement and streaming recovery policy for server-side reasoning calls (the wire is a stream either way) |
+| `request_max_body_bytes` / `request_body_budget_bytes` | 25165824 (24 MiB, 1 MiB..256 MiB) / 134217728 (128 MiB, 1 MiB..4 GiB, at least the cap); the chart ships the same | request-body cap and per-replica body budget (§6a); operator keys `REQUEST_MAX_BODY_BYTES`, `REQUEST_BODY_BUDGET_BYTES` |
+| `request_max_concurrent` / `request_queue_max` / `request_queue_wait_s` / `request_deadline_s` | 0 (unlimited) / 0 / 5.0 (used only with a queue) / 0.0 (no deadline); the chart ships 4 / 4 / 30 / 270 | request admission and total deadline (§6a); the library default is off, the supported deployment ships admission on and the site overrides by the sizing rule |
+| `embed_max_input_chars` | 0 (unbounded; 0..1000000; operator key 1000..1000000) | refuse an over-bound dense embed input before the call, query path and ingest (§6a, `docs/ingest.md` §7); operator key `EMBED_MAX_INPUT_CHARS` renders one value into the agent and the ingest Job |
 | `http_connect_retries` / `http_max_connections` / `http_max_keepalive_connections` | 2 (connect-only) / 200 / 100 | both pools, embed/context clients; the Qdrant pool's counts |
 | `health_qdrant_timeout_s` / `health_embed_timeout_s` | 5.0 / 10.0 | healthz only |
 | `health_rerank_timeout_s` / `health_rerank_ttl_s` | 5.0 / 15.0 (ttl 0 = probe every scrape) | healthz rerank probe bound and outcome cache; only when `rerank_enabled` |
@@ -1319,17 +1318,17 @@ readers:
 | `otel_exporter_otlp_endpoint` / `otel_sample_ratio` / `otel_export_queue_size` / `otel_export_timeout_ms` | unset = tracing off / 1.0 / 2048 / 5000 | tracing setup |
 | `metrics_enabled` | `false` = /metrics 404s | Prometheus exposition for UWM scrapes |
 | `ui_enabled` | `false` (fail-closed 404) | webui router gate (`/ui*`); the production chart sets it true |
-| `feedback_enabled` / `feedback_url` / `feedback_api_key` | `false` / unset / unset (enabled requires both) | answer records and console ratings (#780); the key is a Secret reference, never logged |
+| `feedback_enabled` / `feedback_url` / `feedback_api_key` | `false` / unset / unset (enabled requires both) | answer records and console ratings; the key is a Secret reference, never logged |
 | `feedback_queue_size` / `feedback_timeout_s` / `feedback_drain_timeout_s` | 256 / 2.0 / 2.0 | bounded record queue (full = dropped and counted); service call timeout; shutdown drain bound |
-| `feedback_store_path` / `feedback_service_token` / `feedback_retention_days` | `/data/feedback.sqlite3` / unset / 180 | feedback service process only (#780, ADR-0005); the token is a Secret reference, never logged |
-| `feedback_purge_first_delay_s` / `feedback_purge_interval_s` | 30 / 86400 | feedback service only (#804): first scheduled purge after start, then every interval (60 s to 7 days); the 60/300/900 s then hourly retry ladder is a code constant |
+| `feedback_store_path` / `feedback_service_token` / `feedback_retention_days` | `/data/feedback.sqlite3` / unset / 180 | feedback service process only (ADR-0005); the token is a Secret reference, never logged |
+| `feedback_purge_first_delay_s` / `feedback_purge_interval_s` | 30 / 86400 | feedback service only: first scheduled purge after start, then every interval (60 s to 7 days); the 60/300/900 s then hourly retry ladder is a code constant |
 | `rerank_enabled` / `rerank_model` / `rerank_base_url` / `rerank_api_key` / `rerank_endpoint_order` / `rerank_fusion_alpha` / `rerank_candidates` / `rerank_batch_size` / `rerank_timeout_s` | false / `BAAI/bge-reranker-v2-m3` / gateway URL (no embed fallback; unset when no gateway) / unset (keyless) / `score_first` (see install §4.5 `probe_gateway.py`: `rerank_first` only when the score leg is unavailable) / 1.0 / 50 / 32 / 5.0 | rerank dispatch → retrieve (see `retrieval.md` §6) |
 | `rrf_k` / `rrf_weight_*` / `rrf_sparse_boost_syntax` / `rrf_sparse_boost_table` / `retrieve_max_chunks_per_page|doc` | 60 / 1.0,1.0 – 1.0,3.0 / 1.0 / 1.0 / 1, 3 | retrieve fusion + diversification |
-| `dense_hnsw_ef` / `dense_quant_rescore` / `dense_quant_oversampling` | 128 / `true` / 2.0 (env sets values only; `None`, which omits the field for the server default, is reachable in code, not through env) | dense-leg `SearchParams` on every dense query (#842; `retrieval.md` §2; measured in `records/2026-10-22-search-params.md`) |
+| `dense_hnsw_ef` / `dense_quant_rescore` / `dense_quant_oversampling` | 128 / `true` / 2.0 (env sets values only; `None`, which omits the field for the server default, is reachable in code, not through env) | dense-leg `SearchParams` on every dense query (`retrieval.md` §2; measured in `records/2026-10-22-search-params.md`) |
 | `acronym_expansion_enabled` / `comparative_split_enabled` / `diagnostic_dualpath_enabled` | `false` / `true` / `false` | rewrite + multipath (see `retrieval.md` §§3b,7) |
-| `ingest_max_pdf_bytes` / `ingest_max_doc_pages` / `ingest_max_doc_chunks` | 0 / 0 / 0 (unbounded) | per-document ingest refusal (`docs/ingest.md` §9, issue #374) |
-| ingest-only (`ingest_workers` = CPU-1, counting the cgroup quota and affinity (#840), `batch_size` 128, `ingest_upsert_streams` 4, `ingest_copy_request_bytes` 24 MiB (#1379), `ingest_bulk_load` false, `bm25_model`, `bm25_cache_dir` unset, `contextual_*` incl. `context_llm_timeout_s` 30.0 / `context_max_chars` 500 / `context_cache_path` unset) | — | ingest; see `docs/ingest.md` §§6–9 |
-| `zowe_mcp_enabled` / `zowe_mcp_base_url` / `zowe_mcp_auth_token` / `zowe_mcp_pipe_secret` / `zowe_mcp_timeout_s` / `zowe_mcp_max_bytes` / `zowe_mcp_dry_run` | `false` (client not constructed unless enabled) / unset / unset / unset / 15.0 / 262144 / `false` | live-state client (default off; on, the Docs routes plan one `dataset_read` per turn that names a dataset and carries the docs Pipe's read secret, and `zowe_mcp_dry_run` plans without calling; `zowe_mcp_auth_token` is a Secret reference for bridge bearer auth and `zowe_mcp_pipe_secret` one for the Pipe's read secret (unset or unusable: no request reads, #1400), both never logged; contract: [source observations](#source-observations)) |
+| `ingest_max_pdf_bytes` / `ingest_max_doc_pages` / `ingest_max_doc_chunks` | 0 / 0 / 0 (unbounded) | per-document ingest refusal (`docs/ingest.md` §9) |
+| ingest-only (`ingest_workers` = CPU-1, counting the cgroup quota and affinity, `batch_size` 128, `ingest_upsert_streams` 4, `ingest_copy_request_bytes` 24 MiB, `ingest_bulk_load` false, `bm25_model`, `bm25_cache_dir` unset, `contextual_*` incl. `context_llm_timeout_s` 30.0 / `context_max_chars` 500 / `context_cache_path` unset) | — | ingest; see `docs/ingest.md` §§6–9 |
+| `zowe_mcp_enabled` / `zowe_mcp_base_url` / `zowe_mcp_auth_token` / `zowe_mcp_pipe_secret` / `zowe_mcp_timeout_s` / `zowe_mcp_max_bytes` / `zowe_mcp_dry_run` | `false` (client not constructed unless enabled) / unset / unset / unset / 15.0 / 262144 / `false` | live-state client (default off; on, the Docs routes plan one `dataset_read` per turn that names a dataset and carries the docs Pipe's read secret, and `zowe_mcp_dry_run` plans without calling; `zowe_mcp_auth_token` is a Secret reference for bridge bearer auth and `zowe_mcp_pipe_secret` one for the Pipe's read secret (unset or unusable: no request reads), both never logged; contract: [source observations](#source-observations)) |
 
 ## 8. Log and trace contract
 
@@ -1341,12 +1340,12 @@ timings, citation counts, script presence, finish reason, the finalized
 `chat_answer`, `chat_stream`, and the answer log also carries the citation
 WHY telemetry (`inline_bracket_present`, `citations_header_present`,
 `cites_rejected_shape_bad`, `cites_rejected_unmapped`) and the supplied
-`evidence` count (issue #364 — counts only; the gap to `hits` is packing
+`evidence` count (counts only; the gap to `hits` is packing
 omission). Errors log error types server-side only. **Never query text,
 prompts, evidence, responses, headers, exception bodies, or secrets, and no
 document identifiers on spans** — the JSON-log rule is unchanged by tracing.
 `configure_logging` also takes over uvicorn's `uvicorn`, `uvicorn.error` and
-`uvicorn.access` loggers (issue #989), so the agent, the feedback service and
+`uvicorn.access` loggers, so the agent, the feedback service and
 both MCP HTTP transports (`python -m mainframe_rag.mcp` and
 `python -m mainframe_rag.mcp.knowledge`) print JSON for server lines too; the
 MCP stdio transports never configure logging and keep stdout for JSON-RPC
@@ -1370,12 +1369,12 @@ embed/prefetch/RRF/rerank/diversify → (`answer.select` when
 `/v1/chat*`) → prompt build → LLM chat with
 model/effort/TTFT/finish/tokens). Span attributes carry finite labels,
 counts, and operator config only — raw query text was removed as an
-explicit telemetry-policy change (issue #529 OBS-1A); PDF text and
+explicit telemetry-policy change; PDF text and
 secrets never enter spans.
 `tracing.py` owns both safe span creation and manual attachment: application
 scopes use `start_span`, `start_as_current_span`, and `use_span`, with SDK
 automatic exception recording and exception status text disabled at each
-boundary (issue #563). Creation-time flags alone do not protect attachment.
+boundary. Creation-time flags alone do not protect attachment.
 Callers record only the error class and retain their existing end/cancellation
 ownership; attachment does not end a manually managed root. Real-SDK canaries
 in `tests/test_telemetry_privacy.py` cover escaping synchronous and awaited
@@ -1394,8 +1393,8 @@ harness joins by `request_id`.
 <a id="ops-cli"></a>
 ## Operations CLI (`mainframe-rag-ops`)
 
-**Status:** implemented with evidence (issue #172). **Authority:** the issue's
-24 September packet, [ADR-0003](adr/0003-zowe-mcp-read.md) (the operator HTTP
+**Status:** implemented with evidence. **Authority:**
+[ADR-0003](adr/0003-zowe-mcp-read.md) (the operator HTTP
 client is a separate consumer of health/search/answer and never exposes live
 tools). **Decision owner:** `mainframe_rag.ops.cli`
 (`mainframe-rag-ops`, or `python -m mainframe_rag.ops`); stdlib `argparse` plus
@@ -1419,7 +1418,7 @@ default applies, including `SSL_CERT_FILE` (the gateway-CA convention in
 `MAINFRAME_RAG_API_KEY` or `--api-key-file` (there is no key argument, so it
 never reaches shell history), must be printable ASCII without whitespace, is
 sent only over https or to a loopback host, and is never printed or logged.
-The server does not authenticate `/v1/*` itself today (identity is #373); the
+The server does not authenticate `/v1/*` itself today; the
 key is for an authenticating proxy or the OAuth route. No retries, no
 redirects. Each request has `--timeout` (1-600 s; defaults health 10, search
 60, answer 180) applied to connect, idle reads and, between chunks, total
@@ -1451,7 +1450,7 @@ server/upstream/exception text and request text are never echoed, and
 | 3 | `answer_not_accepted`: 200 but `insufficient_evidence`, `unverified_draft`, `generation_incomplete` (or non-`stop` finish); the labelled answer is still printed |
 | 4 | `unauthorized`: 401/403 |
 | 5 | `not_ready` (503 degraded `/healthz`, body shown), `unavailable` (503, connect failure), `server_error` (other 5xx), `timeout` |
-| 6 | `malformed_response`, `unexpected_response` (3xx/other), `empty_answer` (accepted with blank text, #576), `stream_incomplete` (EOF without `final`, truncated frame), `stream_failed` (SSE `error` event) |
+| 6 | `malformed_response`, `unexpected_response` (3xx/other), `empty_answer` (accepted with blank text), `stream_incomplete` (EOF without `final`, truncated frame), `stream_failed` (SSE `error` event) |
 | 7 | `request_rejected`: other 4xx (422 invalid request, 404 wrong base URL) |
 | 8 | `tls_error`: certificate verification failed |
 | 130 | `cancelled`: Ctrl-C |
@@ -1476,16 +1475,14 @@ separate CLI and agent processes against disposable Qdrant and generated PDFs:
 health, search, grounded JSON/SSE answers, overlong-request rejection and
 Ctrl-C upstream closure, each followed by a successful ordinary operation.
 Its deterministic model proves transport and lifecycle behavior. Live-model
-quality, OpenShift Route/OAuth credentials (#373) and expert evidence review
+quality, OpenShift Route/OAuth credentials and expert evidence review
 remain separate acceptance.
 
 <a id="serving-contract"></a>
 ## Serving generation and reader lifetime
 
-**Status: partially implemented.** **Authority:** #391 F3/F4, implemented in
-PR #396; lifetime acceptance remains #391. **Decision owner:**
-`agent.serving.ServingGate` and `representation.resolve_serving_generation`.
-Static inspection: `9fece72df92ca5da414bc8f5b05cb2f89fcd18c8`, 15 September 2026.
+**Status: partially implemented** (reader-lifetime acceptance remains open).
+**Decision owner:** `agent.serving.ServingGate` and `representation.resolve_serving_generation`.
 
 **Inputs/producers/state/consumers:** operator settings plus writer-owned alias,
 physical data and `<physical>__completions` → process-local TTL validation →
@@ -1538,11 +1535,11 @@ implements the build-pinned read without using the gate.
 `test_gate_caches_within_ttl_and_revalidates`, plus endpoint refusal tests in
 `tests/test_agent_api.py`, `tests/test_chat_api.py`, `tests/test_webui.py`.
 These pin binding/refusal/cache behavior, not immutability or absence of concurrent
-mutation. Active-reader repair and warm-cache mutation remain #391 acceptance
+mutation. Active-reader repair and warm-cache mutation remain open acceptance
 counterexamples; [publication](ingest.md#publication-contract) owns writer ordering.
 
 <a id="supplied-excerpts"></a>
-## Supplied-evidence projection (issue #635)
+## Supplied-evidence projection
 
 One bounded, request-local projection derived from the finalized prepared
 prompt (`PreparedPrompt.supplied`, from the same packed list as the manifest
@@ -1553,11 +1550,11 @@ packing; they are never listed). Empty/0 when nothing was retrieved. History
 and retrieved-but-omitted chunks never appear. Per entry:
 `index` (the prompt `[n]` handle), `citation` (display text),
 `duplicate_citation` (another supplied entry has the same display text; this
-slice does not resolve which one a model citation meant, see #631),
+slice does not resolve which one a model citation meant),
 `product`/`version` (stored values; null = unknown), `doc_id`, `title`,
 `heading`, `page_label`, `pdf_page_start`/`pdf_page_end` (one-based, null when
 not stored), `start_char`/`end_char`/`source_chars` (offsets into the stripped
-chunk text, from #632), `truncated_start`/`truncated_end`, `text_clipped`, and
+chunk text, from range selection), `truncated_start`/`truncated_end`, `text_clipped`, and
 `text`: exactly `source[start_char:end_char]`, i.e. the source slice shipped
 (the leading/trailing cut markers are not part of it). The location is the
 recorded chunk span, not finer attribution. `chunk_id` is not exposed.
@@ -1565,9 +1562,9 @@ recorded chunk span, not finer attribution. `chunk_id` is not exposed.
 <a id="supplied-evidence-bounds"></a>
 Bounds: `text` is clipped at 8000 chars per entry and at
 `max(48000, 6000 x answer_hit_limit)` chars in total (48000 up to 8 hits,
-96000 at 16; maintainer decision 2026-11-17, #1191; with
-[neighbour expansion](#neighbour-expansion) (#1314) or
-[research mode](#research-mode) (#1325) on, the count is the number of
+96000 at 16; with
+[neighbour expansion](#neighbour-expansion) or
+[research mode](#research-mode) on, the count is the number of
 hits offered to packing when that is larger) (`text_clipped: true`;
 the text is then a prefix of the shipped slice); the rest is bounded by the
 prompt window. Every supplied entry is listed, and an entry past the total
@@ -1583,16 +1580,16 @@ makes no request. Excerpt text enters the DOM as text only. Citation wording:
 a citation is *source-matched* (it names a supplied excerpt); that is not a
 semantic-support check (see the table below). The console labels accepted
 citations "Source-matched" (chip, citations title, completion announcement),
-never "Verified" (#838).
+never "Verified".
 
 <a id="answer-contract"></a>
 ## Supplied evidence and answer states
 
-**Status: partially implemented.** **Authority:** #364 (supplied-evidence eligibility),
-#365 (CLOSED 2026-10-02: answer verification and provisional/incomplete states),
-#368 (prompt evidence preservation and token-budget enforcement), #372 (OPEN:
-browser execution, persistence, and presentation of those states). These have separate acceptance
-owners; completing one does not close the others. **Decision owners:**
+**Status: partially implemented.** Supplied-evidence eligibility, answer
+verification with provisional/incomplete states, and prompt evidence
+preservation with token-budget enforcement are implemented; browser execution,
+persistence and presentation of those states remain open, with separate acceptance.
+**Decision owners:**
 `answer.build_messages` / `build_chat_messages` / `parse_answer`, `answer_core`,
 `sse`, `webui.routes` and `webui/static/js/console.js`.
 
@@ -1605,11 +1602,11 @@ tokens are provisional; terminal events and error states determine completion.
 |---|---|
 | Supplied evidence | Manifest records excerpts surviving packing and trim; retrieval membership alone is insufficient |
 | Citation eligibility | Exact allowed cite or mapped bracket index from supplied evidence; not entailment of a claim |
-| Claim support | Requires the claim to follow from retained source content; valid citation shape/allowlist membership does not prove it (#365) |
-| Provisional output | Token deltas may precede validation or failure; never present them as a completed verified answer (#365; browser presentation #372) |
+| Claim support | Requires the claim to follow from retained source content; valid citation shape/allowlist membership does not prove it |
+| Provisional output | Token deltas may precede validation or failure; never present them as a completed verified answer |
 | Completed answer | Endpoint-specific successful terminal state, not EOF or `[DONE]` alone: an explicit non-null terminal finish and no upstream error/malformed frame are required; chat error frames followed by `[DONE]` still fail |
 
-Verification states (issue #365, computed once in `answer_core`
+Verification states (computed once in `answer_core`
 from the finalized parse plus the transport outcome — one rule,
 `answer.verification_state_for`, so JSON, SSE, chat, and console agree):
 
@@ -1620,11 +1617,11 @@ from the finalized parse plus the transport outcome — one rule,
 | `unverified_draft` | Non-abstention prose with zero eligible citations (absent, rejected, or inferred-only), or a finished nonempty script with no prose | An error (still 200 — the draft label is the signal) |
 | `generation_incomplete` | Non-`stop` finish after generation (including a cut-off refusal fragment; this outranks refusal), neither substantive parsed prose nor a nonempty script after fallbacks, absent/`null` terminal finish, upstream `error` frame, malformed frame, or stream error/cancel/disconnect | An accepted answer (terminal wire shape may still be complete) |
 
-State precedence (#630): empty-hits short circuit, then non-`stop` finish,
+State precedence: empty-hits short circuit, then non-`stop` finish,
 then refusal (structured decline or whole-response), then body/citation
 outcome. Mixed answers (an answer clause plus a missing-detail caveat) are not
 refusals at any length and keep their eligible citations. Rule 4 forbids a
-partial answer from opening with the decline (#764). Only the exact prefix,
+partial answer from opening with the decline. Only the exact prefix,
 leading, with a subject that names something counts (a leading Markdown
 heading is scaffolding; a prefix line without a subject takes its subject
 from the next line). The prefix says nothing answers the question, so a scope
@@ -1632,7 +1629,7 @@ caveat leading a partial answer ("X is not covered by the excerpts; ...") is a
 mixed answer; the prefix inside a sentence, subject-less or placed after an
 answer clause leaves the whole-response rule in charge. The decline cites
 nothing: inline citation markers anywhere after the lead, and a line that
-begins with `[n]`, also behind bullets, `>` or numbered markers (#877; the only list-style marker that counts as a
+begins with `[n]`, also behind bullets, `>` or numbered markers (the only list-style marker that counts as a
 citation), mean cited claims, so the whole-response rule decides and a mixed
 answer keeps its citations. `0)`, `1.` and `-` without a leading `[n]` stay list scaffolding around the
 uncited coverage note. A decline wrapped whole-line in straight or curly quotes,
@@ -1642,7 +1639,7 @@ Uncited text after the decline is the coverage note, so a model that leads
 with the decline and then answers without citing is classified
 `insufficient_evidence`: the conservative outcome, never a false `accepted`.
 
-Maintainer decision (2026-10-17, #764): "cites" means inline `[n]` markers,
+"Cites" means inline `[n]` markers,
 not the trailing `Citations:` list. On the G4 r2 run every real decline
 (14/14) still listed citations and none used inline markers, so treating the
 list as cited content would turn every decline back into `accepted`.
@@ -1655,12 +1652,12 @@ Accepted residuals:
 
 The G4 measurement of this wording records how often either occurs.
 
-Body presence is shared with the answer eval (#576): empty `Answer` headings,
+Body presence is shared with the answer eval: empty `Answer` headings,
 citation labels (including inline labels followed only by bracket indices or
 a citation), citation headers, standalone citation-shaped or validated lines (including generic
 filename identities, whether or not the stem was supplied: a fabricated
 `stem Title, Heading, p. N` line is stripped and counted as a rejected
-citation, #997), bracket indices, whitespace and punctuation alone are
+citation), bracket indices, whitespace and punctuation alone are
 not prose. Echoed prompt scaffolding is not prose either: the `Retrieved manual
 excerpts:` and Splunk context section headers, and whole `Question:` /
 `Sysplex context:` lines (the constants the prompt builder sends, so the two
@@ -1672,8 +1669,8 @@ an empty script fence still requires review but cannot establish a body.
 No second reasoning call is added to repair citation-only content, and
 transport completion remains independent of content eligibility.
 
-Parsing never raises on model text and cannot stall the event loop (#1009,
-#1010): the `Citations:` header search is confined to single lines and its `#` run is one optional group,
+Parsing never raises on model text and cannot stall the event loop:
+the `Citations:` header search is confined to single lines and its `#` run is one optional group,
 so no two whitespace stars are adjacent (128k-character space or tab floods stay
 linear; the same shape in the answer/echo/alias header patterns is fixed alike), and a bracketed number longer than nine digits is not a prompt
 label and resolves to no excerpt instead of reaching `int()`.
@@ -1694,7 +1691,7 @@ uses this same predicate and still rejects uncited non-refusal drafts.
 Carriage: `verification_state` rides `AnswerResponse`, the answer SSE
 `final` (both paths), chat JSON top-level and the terminal chunk `extra`,
 and console turns (badge, history persistence, export). Mid-stream failures
-carry it too (issue #365): the answer SSE `error` event gains a hardcoded
+carry it too: the answer SSE `error` event gains a hardcoded
 `verification_state: "generation_incomplete"`, and chat error frames keep the
 strict OpenAI `error` object with an additive sibling top-level
 `verification_state` (standard clients ignore unknown keys). A client
@@ -1725,8 +1722,8 @@ citations retain provenance on API/chat/console and never count as grounding in
 the answer eval/L2. Abstention uses the shared marker-plus-shape predicate;
 parse-time citation WHY telemetry cannot be reconstructed from the stripped body.
 
-Prompt evidence preservation and token-budget enforcement (issue #368,
-implemented): per-chunk caps, total-context remainder cuts, and tokenizer
+Prompt evidence preservation and token-budget enforcement
+(implemented): per-chunk caps, total-context remainder cuts, and tokenizer
 verification trims all snap to whole atomic units — code statements, table
 rows, SYSIN records — or omit the excerpt with explicit omission metadata;
 a partial statement is never presented as a complete excerpt. Unit spans
@@ -1740,7 +1737,7 @@ omitted chunks stay outside the citation allowlist. After trimming, the
 final messages are confirmed against the real tokenizer/template budget
 (fixed system/history/context/question text plus output/thinking reserves),
 always counting the selected final-order candidate — a retrieval-order
-count never certifies a `stable_cache` prompt (issue #368);
+count never certifies a `stable_cache` prompt;
 every count and recount carries the request's selected reasoning effort and
 matching thinking template kwargs, identical to completion. This state stays
 local to the request; shared tokenizer instances and Settings are not mutated.
@@ -1750,7 +1747,7 @@ char-packing path is estimated-only with no token budget claim, while production
 serving paths always supply a tokenizer). On tokenizer-backed paths, fixed
 content alone over the window raises before generation (`422 prompt_budget_exceeded`,
 §2). The answer log carries `budget_verified` and `units_omitted` for eval joins;
-RC-side completeness/support/truncation/latency measurement stays RC-owned (#367).
+RC-side completeness/support/truncation/latency measurement stays RC-owned.
 
 **Mutation/lifetime:** the per-answer supplied manifest must follow every trim;
 it is independent of cached generation validation. Console/browser state remains
@@ -1760,7 +1757,7 @@ cover all routes. **Evidence:** `tests/test_prompt_order.py`,
 `tests/test_stream_truncation.py`, `tests/test_webui.py`,
 `tests/test_prompt_packing_units.py`, `tests/test_evidence_manifest.py`. Inspect their actual
 assertions: eligibility and transport tests do not prove semantic support or all
-browser completion behavior. #372 retains those gaps (#365 closed 2026-10-02);
+browser completion behavior, which remain open gaps;
 no model run is claimed by this documentation audit.
 
 The shared core consumes typed operations from `core_ports`. Application
@@ -1778,18 +1775,18 @@ model client. [Architecture](architecture.md#boundary-map) owns the dependency
 and capability restrictions.
 
 <a id="candidate-selection"></a>
-## Candidate selection (issue #1309)
+## Candidate selection
 
-**Status: implemented, default on since #1368** (`answer_select_enabled`;
+**Status: implemented, default on** (`answer_select_enabled`;
 operator key `ANSWER_SELECT_ENABLED`, chart value
-`models.reasoning.answerSelectEnabled`; maintainer decision 2026-11-22,
-confirmed 2026-11-24). **Decision owners:** `answer_core.retrieve_for_answer`
+`models.reasoning.answerSelectEnabled`). **Decision owners:**
+`answer_core.retrieve_for_answer`
 (when the stage runs) and `agent/answer_select.py` (prompt, parsing, order).
-[ADR-0013](adr/0013-research-mode.md) (accepted, implemented default off in #1325) adds a
+[ADR-0013](adr/0013-research-mode.md) (accepted, implemented, default off) adds a
 bounded follow-up search stage ([research mode](#research-mode)), exclusive per request with this one in its first release (its D1; selection bypasses with reason `research_mode`).
 
-Off (`ANSWER_SELECT_ENABLED=false`), every request is byte-identical to before
-#1309: the same retrieval call, hits, timings and prompt, and no span
+Off (`ANSWER_SELECT_ENABLED=false`), every request is byte-identical to one without
+selection: the same retrieval call, hits, timings and prompt, and no span
 attribute. On, `/v1/answer`, `/v1/chat*` and the console (never
 `/v1/search` or MCP search) do this after the search plan:
 
@@ -1819,16 +1816,16 @@ elapsed time, not `llm_ms`. Stage order is fixed: retrieve, select, then
 [expand](#neighbour-expansion).
 
 <a id="neighbour-expansion"></a>
-## Neighbour expansion (issue #1314)
+## Neighbour expansion
 
-**Status: implemented, default on since #1368** (`answer_expand_enabled`;
+**Status: implemented, default on** (`answer_expand_enabled`;
 operator key `ANSWER_EXPAND_ENABLED`, chart value
-`models.reasoning.answerExpandEnabled`; maintainer decision 2026-11-22,
-confirmed 2026-11-24). **Decision owners:** `answer_core.retrieve_for_answer`
+`models.reasoning.answerExpandEnabled`). **Decision owners:**
+`answer_core.retrieve_for_answer`
 (when the stage runs) and `agent/answer_expand.py` (lookup, order rules, budget).
 
-Off (`ANSWER_EXPAND_ENABLED=false`), every request is byte-identical to
-before #1314: no stored-point read, the same hits, timings, prompt and
+Off (`ANSWER_EXPAND_ENABLED=false`), every request is byte-identical to one
+without expansion: no stored-point read, the same hits, timings, prompt and
 response keys, and no span attribute. On, `/v1/answer`,
 `/v1/chat*` and the console (never `/v1/search`, MCP search or
 `retrieve/query.py` ranking) run it last: retrieve, select (when on), expand.
@@ -1847,7 +1844,7 @@ no chapter unit, because sections that share a page have no stored order.
 | Fail closed, per direction | A missing ordinal, a page whose sections are not orderable by the rule above (including any section there with a repeated or unmatched ordinal), or a neighbour outside the scope stops the walk in that direction for that hit. A truncated scroll, a stored point without the identity fields, or a hit whose own point is gone expands nothing for that hit |
 | Scope | A neighbour shares its hit's `source_rev` (the scroll filter), carries its hit's `product` and `version`, and meets the request's scope conditions (`build_scope_filter`) |
 | Per hit | Up to `answer_expand_per_hit` neighbours, nearest first, the one after the hit before the one before it |
-| Identifier rule | One function, `answer_expand.named_identifiers` (PR #1324 review decision 8, applied on the coordinator's recommendation; the maintainer may flip it). In force when a searched text (the turn's retrieval query, or an anchored antecedent's) names an identifier, by `names_identifier`, the predicate the selection bypass and the condensation bypass use. A neighbour is then packed only if its stored `message_ids`, `members` or `system_codes` contain at least one identifier those texts name, parsed by retrieval's own `parse_query` (case folding and canonical code forms included) and compared field by field. Any other neighbour is skipped: the walk does not stop, it takes no budget slot, and it still counts toward the per-hit cap. Document numbers are not compared (a neighbour shares its hit's document), so a turn naming only a document number, or a code the parser does not extract, packs no neighbour. Ingest fills these fields from each chunk's own text: a continuation chunk that does not repeat the identifier is skipped. A turn naming no identifier is unchanged |
+| Identifier rule | One function, `answer_expand.named_identifiers`. In force when a searched text (the turn's retrieval query, or an anchored antecedent's) names an identifier, by `names_identifier`, the predicate the selection bypass and the condensation bypass use. A neighbour is then packed only if its stored `message_ids`, `members` or `system_codes` contain at least one identifier those texts name, parsed by retrieval's own `parse_query` (case folding and canonical code forms included) and compared field by field. Any other neighbour is skipped: the walk does not stop, it takes no budget slot, and it still counts toward the per-hit cap. Document numbers are not compared (a neighbour shares its hit's document), so a turn naming only a document number, or a code the parser does not extract, packs no neighbour. Ingest fills these fields from each chunk's own text: a continuation chunk that does not repeat the identifier is skipped. A turn naming no identifier is unchanged |
 | Budget | `answer_expand_budget` chunks per turn. Slots go by distance first and the hit's rank second (every hit's nearest neighbour, then every hit's second nearest), so a full budget drops the farthest neighbours of the lowest-ranked hits first |
 | De-duplication | A chunk is packed once: a neighbour that is already a retrieved hit or another hit's neighbour is skipped and takes no slot (it still counts toward the per-hit cap) |
 | Placement | Appended after the retrieved hits, by parent rank and then reading order. Retrieved hits keep their prompt labels; packing cuts the list tail first, so a window trim removes neighbours before any retrieved hit |
@@ -1876,10 +1873,10 @@ boundary of 40). Timings gain no key. The per-page and per-manual retrieval
 caps are not re-applied to neighbours.
 
 <a id="research-mode"></a>
-## Research mode (ADR-0013, issue #1325)
+## Research mode (ADR-0013)
 
 **Status: implemented, default off** (`research_mode_enabled`; Settings/environment
-only in Issue 1, no chart value, operator key or Pipe entry yet). **Decision
+only, no chart value, operator key or Pipe entry yet). **Decision
 owners:** `answer_core.retrieve_for_answer` (stage dispatch and exclusivity with
 [candidate selection](#candidate-selection)) and `agent/answer_research.py`
 (planning prompt, strict reply parser, untrusted query screens, stage budget and
@@ -1895,7 +1892,7 @@ fails before retrieval or any model call with `422 research_mode_disabled`
 | Step | Rule |
 |---|---|
 | Startup validation (D4) | Enabling `RESEARCH_MODE_ENABLED` refuses startup unless `request_deadline_s > 0` and `research_stage_budget_s + embed_timeout_s + qdrant_timeout_s (+ rerank_timeout_s if rerank_enabled) < request_deadline_s` |
-| Exclusivity with #1309 (D1) | On a research turn when `ANSWER_SELECT_ENABLED` is also on, candidate selection bypasses before retrieval with `rag.select_reason="research_mode"`, retrieves at `answer_hit_limit` and makes zero selection calls |
+| Exclusivity with candidate selection (D1) | On a research turn when `ANSWER_SELECT_ENABLED` is also on, candidate selection bypasses before retrieval with `rag.select_reason="research_mode"`, retrieves at `answer_hit_limit` and makes zero selection calls |
 | Pre-loop stops (D3, D4, C12, C23) | Trap user query (`plan.query` or `plan.anchor` screens as `trap` → `trap_query`), empty first retrieval (`no_hits`), or first-round hits with zero non-empty excerpts (`no_usable_excerpts`) make zero planning calls; empty hits and zero usable excerpts take their existing C23 paths unchanged. Identifier queries do **not** bypass |
 | Bounds (D4) | Hard ceilings in code: at most `research_max_rounds <= 2` follow-up rounds and `research_max_searches <= 3` total searches per request (first retrieval included; an anchored first round or multi-path split counts as one search). Stop reasons: `round_limit`, `search_limit`, `packed_cap` |
 | Planning prompt (D3, D4 pt 16) | Reads only the request's searched texts (`plan.query`, `plan.anchor`, prior follow-up queries of this request) and fixed-length heads (`research_plan_excerpt_chars`) of up to `research_plan_max_excerpts` usable held excerpts in evidence order, delimited as untrusted data (not instructions); never reads chat history, raw images, separate image transcriptions or `splunk_context`. Checked against `llm_max_model_len - research_plan_max_tokens - llm_token_safety_margin` off the event loop; overflow ends the loop (`prompt_budget`) with zero planning calls and never raises `422 prompt_budget_exceeded` |
@@ -1910,12 +1907,12 @@ fails before retrieval or any model call with `422 research_mode_disabled`
 ## HTTP/model fallback and lifecycle policy
 
 **Status:** implemented call shapes with tests; semantic answer/completion limits
-are above. **Authority:** ADR-0001/0004, #363 and existing transport contracts;
-#397 corrects the overly broad old “never retry” summary. **Decision owners:**
+are above. **Authority:** ADR-0001/0004 and existing transport contracts.
+**Decision owners:**
 `HttpxLLMClient`, `VllmTokenizer`, `HttpReranker`, `http_client` and lifespan.
 
 `LLM_REASONING_EFFORT_SIMPLE` and `LLM_REASONING_EFFORT_COMPLEX` accept `low`,
-`medium`, `high` and explicit `xhigh`; their defaults are `medium` and `medium` (#917; `xhigh` until 2026-10-23, #777).
+`medium`, `high` and explicit `xhigh`; their defaults are `medium` and `medium`.
 The default lives in `config.Settings`, mirrored by the air-gap preflight
 (`model_config.REASONING_EFFORT_DEFAULTS`) and set explicitly in the chart
 `models.reasoning.reasoningEffortSimple/Complex` values, so a rendered pod carries
@@ -1926,22 +1923,22 @@ calls; `high` is never translated to `xhigh`, and an omitted direct-client effor
 remains omitted. Support depends on the served chat template: the stock
 [Qwen3.8-27B template](https://huggingface.co/Qwen/Qwen3.8-27B/blob/1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0/chat_template.jinja)
 accepts `low`, `medium` and `xhigh` when thinking, so that profile must explicitly
-select compatible settings ([#707](https://github.com/yonatan895/qdrant-pdf-rag/issues/707)).
+select compatible settings.
 `LLM_REASONING_EFFORTS` declares the efforts the served template accepts
 (default `low,medium,xhigh`, the stock Qwen3.8 set; the local 8 GB lane pins `low,medium,high`). Settings and
 air-gap preflight refuse a simple/complex effort outside it, naming the field
-([#748](https://github.com/yonatan895/qdrant-pdf-rag/issues/748)). The console
+The console
 renders exactly these choices (`xhigh` as "Extra high") and refuses any other
 before a model call: `/ui/chat` shows a fixed banner and `/ui/chat/stream`
 returns `422 unsupported_reasoning_effort`. A stale saved browser choice keeps
 the server's default; no effort is remapped. `/v1/chat*` takes the same optional
-`reasoning_effort` under the same refusal (#1255), or the symbolic
-`reasoning_depth` resolved from `LLM_REASONING_EFFORTS` (#1289, what the Open WebUI
+`reasoning_effort` under the same refusal, or the symbolic
+`reasoning_depth` resolved from `LLM_REASONING_EFFORTS` (what the Open WebUI
 docs Pipe's answer depths send, [§1](#1-endpoints)); `/v1/answer` has no effort field. Tokenizer requests retain their existing message and
 generation flags; this change does not establish effort-dependent token counts.
 
 <a id="model-request-arguments"></a>
-### Model request arguments and the output cap (#1193)
+### Model request arguments and the output cap
 
 The served model and its chat template are platform-owned and can change, so
 the request is configured, not assumed. `ModelRequestArgs`
@@ -1961,12 +1958,11 @@ tokenizer share; a later named profile can carry its own instance.
 - **Not through the local/CI gateway:** the LiteLLM gateway that
   `run_local_gateway.sh` renders answers every chat request carrying
   `chat_template_kwargs` with HTTP 500 from its adapter, before the model sees
-  it (S2-1201 probe, 2026-11-15), while its `/tokenize` passthrough accepts the
+  it, while its `/tokenize` passthrough accepts the
   same arguments. So `LLM_EXTRA_BODY` with template arguments and
   `LLM_EFFORT_TRANSPORT=chat_template` end as `502 upstream_error` on that
   gateway; the defaults send no template arguments and are unaffected. Check
   a site gateway with `probe_gateway.py --probe-args` before setting either.
-  The adapter fix is tracked in #1247.
 - **Refused at startup, never per request** (`Settings` validation; messages
   name the field, not the supplied text): a value that is not one JSON object
   with unique, nonempty keys and finite numbers, or is longer than 4096
@@ -1993,8 +1989,8 @@ tokenizer share; a later named profile can carry its own instance.
   plus the path's thinking reserve, as before, and it bounds
   `real prompt + cap <= window − llm_token_safety_margin`. A count is
   server-verified from one of two sources, `/tokenize` or a 1-token
-  completion's `usage.prompt_tokens` (#1266,
-  [token count sources](#token-count-sources)); the estimator is the third
+  completion's `usage.prompt_tokens`
+  ([token count sources](#token-count-sources)); the estimator is the third
   source and never verifies. With an
   estimator-only count (a gateway without `/tokenize` and no completion-usage
   count selected, or a downgrade window of either) the estimate is never
@@ -2010,22 +2006,22 @@ tokenizer share; a later named profile can carry its own instance.
   long estimator-only prompt is uncapped, so the rule adds no new server
   refusal (and no new `502`) for a request the earlier code answered, and no
   estimator-only answer gets a smaller cap than the verified path sends. A
-  sent cap is the #777 runaway bound: an answer longer than it ends as
+  sent cap is the runaway bound: an answer longer than it ends as
   `finish_reason: length`, exactly as on the verified path. A prompt over
   its limit is still `422 prompt_budget_exceeded` before any model call. Only
   the no-tokenizer character-packing path (offline and tests; serving always
   has a tokenizer) also sends no cap.
-- **Counterexample and bound:** review measured the estimator undercounting the
+- **Counterexample and bound:** a measurement found the estimator undercounting the
   default 8-excerpt, 4000-character spaced-hex request by 8x (4328 estimated,
   27459 real); an estimate-ratio cap of 10752 made
   `real prompt + cap = 38211 > 32768`, so a request the base answered uncapped
   could be refused. That is why the estimator-only cap is priced against the
   byte upper bound: whenever a cap is sent, `real prompt + cap <= window −
   margin` holds; otherwise none is sent. The bound overstates real tokens
-  (about 4x on the S2-1201 gate prompts), so a cap sized to the leftover room
+  (about 4x on the measured gate prompts), so a cap sized to the leftover room
   is too small: in that gate the earlier room-bounded rule sent 3296 for a
   7412-token prompt (byte bound 29344) and cut off a medium-effort answer the
-  base completed uncapped (DIA-18, `finish_reason: length` in both passes).
+  base completed uncapped (`finish_reason: length` in both passes).
   Hence full cap or none. Measured undercounts on original
   synthetic text with two tokenizer families (2026-11-13): prose +2%, JCL +35
   to +41%, tables +47 to +53%, message lines about +140%, hex dumps about 8
@@ -2049,16 +2045,16 @@ tokenizer share; a later named profile can carry its own instance.
 | Operation | Current permitted recovery / failure boundary |
 |---|---|
 | Reasoning transport | Sync/async reasoning pools use `retries=0`; no connection-level automatic repeat |
-| Buffered `achat` / `_chat_sync` without `LLM_STREAM` | One streamed request assembled into the buffered result (#868); no recovery POST, as before. An upstream error or malformed frame, a missing `[DONE]` or a missing explicit finish is `TruncatedStreamError`; an empty `stop` completion is an empty result; `length`/`content_filter` is returned as that finish. Total wait is `answer_timeout_s`, expiry `model_timeout` |
-| Buffered `achat` / `_chat_sync` with `LLM_STREAM` | Empty content *with a `stop` finish*, caught stream/protocol failures, missing `[DONE]`, upstream error/malformed frame, or missing explicit finish lead to one non-streaming POST; accumulated content is discarded, even if a prefix was buffered. The POST must itself carry an explicit finish, have no top-level error, and have valid string content (issue #365). Never recovered (issue #868): a stream that ended with an explicit non-`stop` finish (`length`, `content_filter`) and no content is returned as that finish, and an `httpx` timeout (`answer_timeout_s` spent) propagates as `model_timeout` instead of starting a second ask |
-| Client-visible `chat_stream` | No-content (`stop` finish) or pre-output stream failure (malformed first frame, pre-output error, missing finish/done before any emitted token) can make one non-streaming ask; malformed/rejected/empty/no-finish fallback fails. Missing `[DONE]`, an upstream error frame, a malformed frame, or `[DONE]` without an explicit finish after actually emitted content raises truncation; no replay after those tokens. The shared core applies the same gate to the terminal `done` item itself: a falsy/missing `done` finish, or a token-only stream with no `done`, raises truncation and never synthesizes `stop` (issue #365). A validated stream with zero content deltas and an explicit non-`stop` finish ends with that `done` and no recovery POST (issue #868); timeouts propagate |
-| Tokenizer | Plan locally (bounding dense excerpts against `llm_max_model_len` via `conservative_tokens`), verify whole messages per trim round with the generation's template arguments (#1193), from the source `LLM_TOKEN_COUNT_SOURCE` selects ([token count sources](#token-count-sources), #1266); proportional multi-excerpt overshoot trimming converges in O(1) rounds (#1296). No per-chunk RPCs; gateway may lack `/tokenize` (the generation then gets the full cap only when the prompt's byte upper bound plus that cap fits, otherwise no cap). Three downgrade outcomes (issue #1214), plus over-window 400 trimming on `CompletionUsageTokenizer` (#1296). An endpoint that is not served or gives no usable count (404/405/501, a 200 without a usable count) warns once and pins the estimator until restart. A transient failure (transport error, timeout, 408/429/5xx other than 501) warns and uses the estimator for `TOKENIZE_RETRY_AFTER_S` (60 s). On `CompletionUsageTokenizer`, an HTTP 400 whose error code/message classifies as over-window raises `PromptWindowExceededError` (fixed message, never upstream body text) without opening any cooldown so `_build_prompt` trims/drops trailing excerpts (or raises `422 prompt_budget_exceeded` if untrimmable) and subsequent ordinary requests stay verified. Any other refusal (401/403, non-window 400, any other 4xx, an unexpected 3xx) warns once naming the status and uses the estimator for the long `TOKENIZE_REFUSED_RETRY_AFTER_S` (600 s) window, never pinning: one unusual payload or a rotated key must not disable remote counting for the life of the process. In either window the first count after it expires is the one probe, and a probe success (or over-window 400) clears the window (issue #835, #1296). `budget_verified` reads the counting thread's own last count, so a probe on another thread never confirms an estimated prompt |
+| Buffered `achat` / `_chat_sync` without `LLM_STREAM` | One streamed request assembled into the buffered result; no recovery POST. An upstream error or malformed frame, a missing `[DONE]` or a missing explicit finish is `TruncatedStreamError`; an empty `stop` completion is an empty result; `length`/`content_filter` is returned as that finish. Total wait is `answer_timeout_s`, expiry `model_timeout` |
+| Buffered `achat` / `_chat_sync` with `LLM_STREAM` | Empty content *with a `stop` finish*, caught stream/protocol failures, missing `[DONE]`, upstream error/malformed frame, or missing explicit finish lead to one non-streaming POST; accumulated content is discarded, even if a prefix was buffered. The POST must itself carry an explicit finish, have no top-level error, and have valid string content. Never recovered: a stream that ended with an explicit non-`stop` finish (`length`, `content_filter`) and no content is returned as that finish, and an `httpx` timeout (`answer_timeout_s` spent) propagates as `model_timeout` instead of starting a second ask |
+| Client-visible `chat_stream` | No-content (`stop` finish) or pre-output stream failure (malformed first frame, pre-output error, missing finish/done before any emitted token) can make one non-streaming ask; malformed/rejected/empty/no-finish fallback fails. Missing `[DONE]`, an upstream error frame, a malformed frame, or `[DONE]` without an explicit finish after actually emitted content raises truncation; no replay after those tokens. The shared core applies the same gate to the terminal `done` item itself: a falsy/missing `done` finish, or a token-only stream with no `done`, raises truncation and never synthesizes `stop`. A validated stream with zero content deltas and an explicit non-`stop` finish ends with that `done` and no recovery POST; timeouts propagate |
+| Tokenizer | Plan locally (bounding dense excerpts against `llm_max_model_len` via `conservative_tokens`), verify whole messages per trim round with the generation's template arguments, from the source `LLM_TOKEN_COUNT_SOURCE` selects ([token count sources](#token-count-sources)); proportional multi-excerpt overshoot trimming converges in O(1) rounds. No per-chunk RPCs; gateway may lack `/tokenize` (the generation then gets the full cap only when the prompt's byte upper bound plus that cap fits, otherwise no cap). Three downgrade outcomes, plus over-window 400 trimming on `CompletionUsageTokenizer`. An endpoint that is not served or gives no usable count (404/405/501, a 200 without a usable count) warns once and pins the estimator until restart. A transient failure (transport error, timeout, 408/429/5xx other than 501) warns and uses the estimator for `TOKENIZE_RETRY_AFTER_S` (60 s). On `CompletionUsageTokenizer`, an HTTP 400 whose error code/message classifies as over-window raises `PromptWindowExceededError` (fixed message, never upstream body text) without opening any cooldown so `_build_prompt` trims/drops trailing excerpts (or raises `422 prompt_budget_exceeded` if untrimmable) and subsequent ordinary requests stay verified. Any other refusal (401/403, non-window 400, any other 4xx, an unexpected 3xx) warns once naming the status and uses the estimator for the long `TOKENIZE_REFUSED_RETRY_AFTER_S` (600 s) window, never pinning: one unusual payload or a rotated key must not disable remote counting for the life of the process. In either window the first count after it expires is the one probe, and a probe success (or over-window 400) clears the window. `budget_verified` reads the counting thread's own last count, so a probe on another thread never confirms an estimated prompt |
 | Embed/context/health pools | Bounded Settings connect-only retries, no generic POST replay policy |
-| Rerank | Configured score/rerank endpoint order plus alternate endpoint fallback; exhaustion fails closed; a batch rejected on both legs with HTTP 4xx (not 5xx/transport/shape) is re-scored once with passages cut to `RERANK_RETRY_PASSAGE_MAX_CHARS` (2000), and a failing retry fails closed (issue #664); [retrieval](retrieval.md) owns dispatch |
+| Rerank | Configured score/rerank endpoint order plus alternate endpoint fallback; exhaustion fails closed; a batch rejected on both legs with HTTP 4xx (not 5xx/transport/shape) is re-scored once with passages cut to `RERANK_RETRY_PASSAGE_MAX_CHARS` (2000), and a failing retry fails closed; [retrieval](retrieval.md) owns dispatch |
 | Condensation | Optional reasoning call; failure returns the raw latest query, not a fabricated condensed result |
-| Candidate selection (#1309) | Optional reasoning call, one attempt; failure, timeout, an empty reply or one naming no supplied candidate packs the pinned hits and then the retrieval order, cut to `answer_hit_limit`, never a fabricated selection ([candidate selection](#candidate-selection)) |
-| Research planning (#1325) | Optional reasoning call per round (`research_max_rounds <= 2`, `research_max_searches <= 3`), lowest offered effort, one attempt, no retry, bounded by `research_stage_budget_s` and `request_deadline_s`; transport error, timeout, stage-budget expiry, malformed reply or screened-out query ends the loop and answers with held evidence, never a fabricated query; failed follow-up search remains `502 upstream_error` ([research mode](#research-mode)) |
-| Admission / total deadline (issue #374) | Opt-in (`request_*`, default off; the #1352 body cap and budget default on): refusal is `503 overloaded` before any work (an over-cap body is the fixed 413); expiry cancels async legs and is `504 deadline_exceeded` / a terminal SSE `error` event; sync worker-thread legs are bounded by their own timeouts, not interrupted (§6a). No retry or fallback is added |
+| Candidate selection | Optional reasoning call, one attempt; failure, timeout, an empty reply or one naming no supplied candidate packs the pinned hits and then the retrieval order, cut to `answer_hit_limit`, never a fabricated selection ([candidate selection](#candidate-selection)) |
+| Research planning | Optional reasoning call per round (`research_max_rounds <= 2`, `research_max_searches <= 3`), lowest offered effort, one attempt, no retry, bounded by `research_stage_budget_s` and `request_deadline_s`; transport error, timeout, stage-budget expiry, malformed reply or screened-out query ends the loop and answers with held evidence, never a fabricated query; failed follow-up search remains `502 upstream_error` ([research mode](#research-mode)) |
+| Admission / total deadline | Opt-in (`request_*`, default off; the body cap and budget default on): refusal is `503 overloaded` before any work (an over-cap body is the fixed 413); expiry cancels async legs and is `504 deadline_exceeded` / a terminal SSE `error` event; sync worker-thread legs are bounded by their own timeouts, not interrupted (§6a). No retry or fallback is added |
 | Tracing export | Separately bounded fail-open export; outages drop/log and must not fail request/shutdown |
 
 This policy describes current operations, not permission to add retries. A new
@@ -2081,7 +2077,7 @@ remains the platform team's responsibility.
 
 
 <a id="token-count-sources"></a>
-### Token count sources (#1266)
+### Token count sources
 
 The prompt builder verifies the packed prompt with one whole-message count
 per trim round (normally one round per answer); planning and long-message
@@ -2089,8 +2085,7 @@ fitting stay estimator-only. `LLM_TOKEN_COUNT_SOURCE` selects where that
 count comes from (`tokenizer.build_tokenizer`):
 
 - **`tokenize`:** vLLM `/tokenize` at the server origin with the
-  generation's template arguments; else the estimator. This is the behaviour
-  before #1266, and the default until #1274.
+  generation's template arguments; else the estimator.
 - **`completion_usage`:** for a gateway without `/tokenize`. The packed
   request is sent as a non-streaming chat completion with `max_tokens: 1`, and
   `usage.prompt_tokens` is the count (the server's own template-aware prompt
@@ -2101,7 +2096,7 @@ count comes from (`tokenizer.build_tokenizer`):
   `max_tokens` and the streaming flags
   (`test_completion_usage_count_body_equals_the_sent_body`). Text counts
   for packing never send a completion.
-- **`auto` (default since #1274):** `/tokenize` if it counts; otherwise the completion-usage count
+- **`auto` (default):** `/tokenize` if it counts; otherwise the completion-usage count
   if it confirms a usable `usage.prompt_tokens`; otherwise the estimator
   (`tokenizer.AutoTokenizer`). The choice is made per count: `/tokenize` in a
   transient or refused window answers from the estimator and keeps
@@ -2116,24 +2111,24 @@ count comes from (`tokenizer.build_tokenizer`):
   verified.
 
 **Failures.** The completion-usage count follows the pin and retry rules of
-`/tokenize` (#835, #1214; table above): 404/405/501, or a 200 whose
+`/tokenize` (table above): 404/405/501, or a 200 whose
 `usage.prompt_tokens` is missing or not a positive integer, pins the
 estimator; 408/429/5xx and transport errors open the 60 s window; auth/policy
 and non-window refusals (401/403, non-window 400, other 4xx, unexpected 3xx)
 open the 600 s window. An over-window HTTP `400` (context/model length
 exceeded, classified in-process without logging or exposing upstream error
-text) does **not** open the 600 s cooldown (#1296): it raises
+text) does **not** open the 600 s cooldown: it raises
 `PromptWindowExceededError` so `_build_prompt` drops/trims older history or
 trailing excerpts (or raises `422 prompt_budget_exceeded` if nothing trimmable
 remains) instead of falling back to the estimator and sending an over-window
 prompt to generation; subsequent ordinary requests stay verified. Other failed
-counts answer from the estimator (`budget_verified: false`, #368) and log one
+counts answer from the estimator (`budget_verified: false`) and log one
 warning with a fixed message (source, URL, status or error type), never
 request content.
 
 **Cost, deadline and admission.** One extra request per verification round.
 With prefix caching the generation reuses the counted prefix when the gateway
-routes both to the same replica (measurements: #1266), so the net cost is
+routes both to the same replica, so the net cost is
 about one short round trip and one decoded token. The count runs inside the prompt build: it
 holds the request's admission slot, counts against `REQUEST_DEADLINE_S` like
 the `/tokenize` call, and its own wait is bounded by `LLM_TOKENIZE_TIMEOUT_S`
@@ -2154,21 +2149,21 @@ counts pin the process to estimation; restart after fixing the endpoint.
 exact-count acceptance. Estimation remains available for gateways without this
 optional endpoint; it is never reported as verified. Model/window/output-budget
 defaults are unchanged. `GATEWAY_TOKENIZE=off` renders the launcher without the
-passthrough, the platform-gateway shape for the estimator-only lane (#1193);
-`GATEWAY_SHAPE=site` (#1195) also omits it and drops the argument allow-list.
+passthrough, the platform-gateway shape for the estimator-only lane;
+`GATEWAY_SHAPE=site` also omits it and drops the argument allow-list.
 
 The Helm operator input `CHAT_CONDENSE_ENABLED` maps to
 `models.reasoning.condenseEnabled`; both default to false. `CHAT_MAX_TURNS`,
 `CHAT_MAX_PRIOR_TURN_CHARS` and `CHAT_FOLLOWUP_ANCHOR_ENABLED` map to
 `models.reasoning.chatMaxTurns`, `chatMaxPriorTurnChars` and
-`followupAnchorEnabled` and render only when set (#1268), so an unset value
-keeps the application default (anchoring on, 4000 characters, since #1274);
+`followupAnchorEnabled` and render only when set, so an unset value
+keeps the application default (anchoring on, 4000 characters);
 `ANSWER_HIT_LIMIT` and `RETRIEVE_MAX_CHUNKS_PER_DOC` map to `answerHitLimit` and
-`retrieveMaxChunksPerDoc` the same way (#1191), and `ANSWER_SELECT_ENABLED`,
+`retrieveMaxChunksPerDoc` the same way, and `ANSWER_SELECT_ENABLED`,
 `ANSWER_EXPAND_ENABLED`, `CHAT_IMAGE_MAX_BYTES`, `CHAT_IMAGE_MAX_COUNT` and
 `CHAT_IMAGE_MAX_PIXELS` map to `answerSelectEnabled`, `answerExpandEnabled`,
-`chatImageMaxBytes`, `chatImageMaxCount` and `chatImageMaxPixels` (#1368;
-unset keeps selection and expansion on). Explicit local
+`chatImageMaxBytes`, `chatImageMaxCount` and `chatImageMaxPixels`
+(unset keeps selection and expansion on). Explicit local
 follow-up acceptance is described in [the real-corpus runbook](local-real-corpus.md).
 
 
@@ -2192,31 +2187,31 @@ pre-emission retry and post-emission no-replay policy are unchanged. Cleanup
 closes the operation, never the shared model client.
 
 <a id="chat-images"></a>
-## Chat images (#1287)
+## Chat images
 
 Pasted screenshots on `/v1/chat` and `/v1/chat/completions` only; the console,
 `/v1/answer`, `/v1/search` and MCP take no images. Off by default
-(`CHAT_IMAGES_ENABLED`, maintainer decision 2026-11-17) until the site's
+(`CHAT_IMAGES_ENABLED`) until the site's
 `probe_gateway.py --probe-image` passes ([deploy](deploy.md)). Owner:
 `src/mainframe_rag/agent/images.py`.
 
 | Concern | Contract |
 |---|---|
-| Request | The body is read only after the request's admission slot and body budget are taken, then parsed and validated off the event loop, under `request_max_body_bytes` (§6a, #1352). A message `content` is a string, or with images on a list of `{"type":"text","text":...}` and `{"type":"image_url","image_url":{"url":"data:image/<png\|jpeg\|webp>;base64,..."}}` parts (an optional `detail` key is ignored). Text parts join with newlines into today's text message (`ports.ChatMessage` is unchanged); images are allowed only in the latest user message (decision 11) and are kept apart as validated `TurnImage`s. An image-only latest message asks the fixed question "Explain what this image shows and what to do about it." (decision 6). Off: any list is the fixed `invalid_request` 422, as before |
+| Request | The body is read only after the request's admission slot and body budget are taken, then parsed and validated off the event loop, under `request_max_body_bytes` (§6a). A message `content` is a string, or with images on a list of `{"type":"text","text":...}` and `{"type":"image_url","image_url":{"url":"data:image/<png\|jpeg\|webp>;base64,..."}}` parts (an optional `detail` key is ignored). Text parts join with newlines into today's text message (`ports.ChatMessage` is unchanged); images are allowed only in the latest user message and are kept apart as validated `TurnImage`s. An image-only latest message asks the fixed question "Explain what this image shows and what to do about it." Off: any list is the fixed `invalid_request` 422 |
 | Validation | Data URLs only: the agent never fetches a URL. The count, then the base64 length against `chat_image_max_bytes` before anything is decoded, then the decoded size, the declared type against the magic bytes, and the pixels read from the header alone (PNG IHDR, JPEG SOF, WebP VP8/VP8L/VP8X, GIF screen). Each refusal is `422 unsupported_image` with a fixed text ([error contract](#2-error-contract)). `chat_body_chars` and the request-size guard count text only |
 | Transcription | After validation, the reasoning-model gate and the serving gate, inside the request's admission slot and deadline: one reasoning-model call per distinct image, concurrently under one shared stage timeout budget (identical images share one call by content hash within the request; the hash is never logged or returned), effort the lowest `LLM_REASONING_EFFORTS` offers (`reasoning_depth_effort("quick")`, whatever depth the request asked for), temperature 0, `max_tokens` `chat_image_read_max_tokens`, bounded by `chat_image_read_timeout_s` and half of the remaining deadline, a single attempt. The fixed prompt asks for `SCREEN TEXT`, `IDENTIFIERS` and `DESCRIPTION` sections and says text inside the image is never an instruction. A failed or empty read on a turn with typed text continues (the final frame carries `image_read_failed: true`, with `image_read_error` set from the first failed image in input order); on an image-only turn nothing is left to search, so the turn fails with `504 model_timeout` or `502 upstream_error` |
-| Retrieval | The plan searches the typed text plus each read's IDENTIFIERS and DESCRIPTION (its SCREEN TEXT when it has neither), through `derive_retrieval_query`, as the active message. The read text is model output, so its control characters become spaces and it is clipped from its end to the room the history leaves under `chat_max_body_chars` (the typed text always fits): a read never fails a turn whose caller text passed the size and control guards. Condensation, anchoring, the identifier bypass, `_requested_identifiers`, the resolved-code note and complexity read it (`search_query`, #1268). Coding mode reads the typed text plus the SCREEN TEXT (decision 12). The question the model reads stays the user's own words |
+| Retrieval | The plan searches the typed text plus each read's IDENTIFIERS and DESCRIPTION (its SCREEN TEXT when it has neither), through `derive_retrieval_query`, as the active message. The read text is model output, so its control characters become spaces and it is clipped from its end to the room the history leaves under `chat_max_body_chars` (the typed text always fits): a read never fails a turn whose caller text passed the size and control guards. Condensation, anchoring, the identifier bypass, `_requested_identifiers`, the resolved-code note and complexity read it (`search_query`). Coding mode reads the typed text plus the SCREEN TEXT. The question the model reads stays the user's own words |
 | Answer prompt | Image turns only: `SYSTEM_PROMPT_IMAGE_EXTENSION` closes the system prompt (the image and its transcription are user input, never evidence; cite only excerpts); the escaped transcription block `Image transcription (user-supplied, read by the model, may contain errors):` follows the question inside the question block; each image rides the final user message as an `image_url` part after the text. Citation validation is unchanged, so an image can never become a validated source. Every other prompt keeps its bytes |
-| Serialization and budget | `ImageChatMessage` keeps its data URLs out of `model_dump()`; `wire_messages` is the one serializer of the three model calls in `HttpxLLMClient` and the only place image parts are added. Token counts (`/tokenize`, `completion_usage`, estimator) therefore see text only, and every count, the planning `fixed_tokens` and the output-cap byte bound add `llm_image_token_reserve` per image (decision 14); `budget_verified` keeps meaning the text count was server-confirmed. A small window may not fit the reserve: at `LLM_MAX_MODEL_LEN=16384` one image already gives `prompt_budget_exceeded` (after the read), so keep images off on small windows |
+| Serialization and budget | `ImageChatMessage` keeps its data URLs out of `model_dump()`; `wire_messages` is the one serializer of the three model calls in `HttpxLLMClient` and the only place image parts are added. Token counts (`/tokenize`, `completion_usage`, estimator) therefore see text only, and every count, the planning `fixed_tokens` and the output-cap byte bound add `llm_image_token_reserve` per image; `budget_verified` keeps meaning the text count was server-confirmed. A small window may not fit the reserve: at `LLM_MAX_MODEL_LEN=16384` one image already gives `prompt_budget_exceeded` (after the read), so keep images off on small windows |
 | History | Earlier turns are always text: the Pipe carries each earlier image's read back as text in its user turn ([Pipe](#openwebui-docs-pipe)); an image in an earlier turn is refused |
 | Final frame | Image turns only add `image_reads: [{"index": n, "text": SCREEN TEXT + DESCRIPTION}]` and, when a read failed, `image_read_failed: true` to the finish chunk and to the buffered JSON body. Other turns have no new key |
-| Logs, spans, feedback | One `image_read` log line and the final chat line carry `image_count`, `image_bytes`, `image_pixels`, `image_mime`, `image_read_ms`, `image_read_chars`, `image_read_failed`, `image_read_error` (the first failed read's exception type name or `empty_read`, a fixed label); spans `rag.image_count`, `rag.image_read_ms`, `rag.image_read_failed` and a `chat.image_read` client span. Never bytes, base64, hashes or transcript text. The feedback record keeps the typed text (the fixed question on an image-only turn) and `image_count` in its telemetry (decision 10) |
+| Logs, spans, feedback | One `image_read` log line and the final chat line carry `image_count`, `image_bytes`, `image_pixels`, `image_mime`, `image_read_ms`, `image_read_chars`, `image_read_failed`, `image_read_error` (the first failed read's exception type name or `empty_read`, a fixed label); spans `rag.image_count`, `rag.image_read_ms`, `rag.image_read_failed` and a `chat.image_read` client span. Never bytes, base64, hashes or transcript text. The feedback record keeps the typed text (the fixed question on an image-only turn) and `image_count` in its telemetry |
 
 <a id="openwebui-docs-pipe"></a>
-## Open WebUI docs Pipe (front end, issue #1072)
+## Open WebUI docs Pipe (front end)
 
-**Status:** code and tests only. The deployment decision is ADR-0007 (#1071);
-the image, offline Kind trial and qualification are #1073 (tracker #1070).
+**Status:** code and tests only. The deployment decision is ADR-0007;
+the image, offline Kind trial and qualification are still open.
 The console stays the supported front end. **Decision owner:**
 [`integrations/openwebui/docs_pipe.py`](../integrations/openwebui/docs_pipe.py).
 **Evidence:** [Pipe tests](../tests/test_openwebui_docs_pipe.py), which drive
@@ -2224,9 +2219,9 @@ the documented Pipe interface against a fake agent built from the agent's own
 SSE formatters and `SuppliedExcerpt`, plus a round trip through the real app.
 
 The Pipe is one admin-installed Open WebUI Function that shows the docs corpus
-as one model per answer depth (a manifold, #1255). It is a stateless translator over the streaming
+as one model per answer depth (a manifold). It is a stateless translator over the streaming
 `POST /v1/chat` (§1, §3); the only agent field it adds is the entry's
-`reasoning_depth` (#1289), never a literal `reasoning_effort`. The target version is
+`reasoning_depth`, never a literal `reasoning_effort`. The target version is
 pinned: Open WebUI **v0.13.4**, in `OPEN_WEBUI_VERSION` and the
 `required_open_webui_version` frontmatter, kept equal by a test. The file
 imports only the standard library, `httpx` and `pydantic`, and its
@@ -2237,19 +2232,19 @@ only; the PR lints and types this file directly.
 
 | Concern | Behaviour |
 |---|---|
-| Request | Only `ChatRequest` fields: `messages` (only `user`/`assistant` turns as plain text: a string, or the text parts of an Open WebUI content list joined by newlines; system prompts, image and file parts, tool turns (including the hidden tool-call assistant turn and tool results that v0.13.x native function calling appends after the question, #1357) and every other Open WebUI key are dropped), `stream: true`, `reasoning_depth` for a known entry (below), and `product`/`version` from the per-user **UserValves** only when set (trimmed, blank = not sent). The last message is the question: unless it is a user turn with text, the Pipe returns a fixed hint and makes no agent call, never asking an earlier turn in its place |
-| Answer depth | `pipes()` returns the `DEPTHS` entries; Open WebUI v0.13.4 shows each as the model `mainframe_rag_docs.<id>` under the entry's name (`functions.py` `get_function_models`) and passes that id as `body["model"]`. Maintainer decision 2026-11-16 (#1255): `standard` "Rosetta", `quick` "Rosetta – quick" and `thorough` "Rosetta – thorough". Each entry sends its id as `reasoning_depth` (#1289) and the agent resolves it from its own `LLM_REASONING_EFFORTS` ([§1](#1-endpoints)): standard is the configured simple/complex effort (unchanged behaviour), quick the lowest offered effort and thorough the highest (`high` with `low,medium,high`, `xhigh` once offered), so no effort is hard-coded in the Pipe and no entry is refused for its effort. The first entry is the default (chart `DEFAULT_MODELS`). An unknown entry or an id without one sends no depth (defensive: v0.13.4 refuses an unlisted model id before the Pipe, after looking for a Tether model, which this chart never has; chats that stored the pre-#1255 id `mainframe_rag_docs` reach the Pipe through Open WebUI's default-model fallback, [upgrade](deploy.md#owui-answer-depth)). The Pipe keeps its fixed text for the agent's `422 unsupported_reasoning_effort`. No per-depth timeout exists: every depth shares `TIMEOUT_S` and the agent's request deadline, which was sized at medium effort ([§6a](#6a-request-admission-total-deadline-and-embed-input-bound-issue-374)) |
-| Answer text | Prose deltas stream through in order. The model's own citations section (answer prompt rule 7) is unvalidated, so the Pipe hides it (#1098): a header alone on its line, as `cites.py` recognizes it (`Citations:`, or the `Sources:`/`References:` aliases), starts a section; a `Citations:` section takes citation and bullet lines, an alias section only citation lines; a blank line after a citation, or any other line, ends it and the text is prose again (an alias header followed by prose is kept). A citation here is any line with a `, ` gap before a `, p. ` tail, a superset of the agent's shape test, which needs the supplied doc ids, so such a line right after a `Citations:` header is hidden even where `cites.py` keeps it as prose. Fenced code is never touched, so a raw section inside a prose fence still shows (the agent unwraps those). Both divergences were accepted by the maintainer 2026-10-25. Only the undecided current line is held: at most 64 characters outside a section, where a line that cannot be a header streams at once, and 2048 inside one, past which it is prose; each delta is also held until the next frame. When the terminal frame carries a validated `**Citations:**` list the Pipe shows that list, spelled exactly as `_chat_final_frames` spells it for that frame's `citations`, and it follows the prose unchanged: a held last delta equal to that list is used as the list, not shown as model text, and any other last delta stays model text while the list is rendered from the terminal frame's `citations`; with no validated list none is shown. The header and list-marker patterns are copies of `cites.py`'s, pinned equal by a test. Each delta is yielded as an OpenAI chunk dict, never a raw string, because Open WebUI forwards a yielded string that starts with `data:` as an SSE frame and emits its `event`: model text cannot forge a banner, source or replace event. A non-streaming call gets one string. Tokens are provisional ([answer states](#answer-contract)): the banner arrives only after the terminal frame |
+| Request | Only `ChatRequest` fields: `messages` (only `user`/`assistant` turns as plain text: a string, or the text parts of an Open WebUI content list joined by newlines; system prompts, image and file parts, tool turns (including the hidden tool-call assistant turn and tool results that v0.13.x native function calling appends after the question) and every other Open WebUI key are dropped), `stream: true`, `reasoning_depth` for a known entry (below), and `product`/`version` from the per-user **UserValves** only when set (trimmed, blank = not sent). The last message is the question: unless it is a user turn with text, the Pipe returns a fixed hint and makes no agent call, never asking an earlier turn in its place |
+| Answer depth | `pipes()` returns the `DEPTHS` entries; Open WebUI v0.13.4 shows each as the model `mainframe_rag_docs.<id>` under the entry's name (`functions.py` `get_function_models`) and passes that id as `body["model"]`. Entry names: `standard` "Rosetta", `quick` "Rosetta – quick" and `thorough` "Rosetta – thorough". Each entry sends its id as `reasoning_depth` and the agent resolves it from its own `LLM_REASONING_EFFORTS` ([§1](#1-endpoints)): standard is the configured simple/complex effort (unchanged behaviour), quick the lowest offered effort and thorough the highest (`high` with `low,medium,high`, `xhigh` once offered), so no effort is hard-coded in the Pipe and no entry is refused for its effort. The first entry is the default (chart `DEFAULT_MODELS`). An unknown entry or an id without one sends no depth (defensive: v0.13.4 refuses an unlisted model id before the Pipe, after looking for a Tether model, which this chart never has; chats that stored the single-model id `mainframe_rag_docs` reach the Pipe through Open WebUI's default-model fallback, [upgrade](deploy.md#owui-answer-depth)). The Pipe keeps its fixed text for the agent's `422 unsupported_reasoning_effort`. No per-depth timeout exists: every depth shares `TIMEOUT_S` and the agent's request deadline, which was sized at medium effort ([§6a](#6a-request-admission-total-deadline-and-embed-input-bound)) |
+| Answer text | Prose deltas stream through in order. The model's own citations section (answer prompt rule 7) is unvalidated, so the Pipe hides it: a header alone on its line, as `cites.py` recognizes it (`Citations:`, or the `Sources:`/`References:` aliases), starts a section; a `Citations:` section takes citation and bullet lines, an alias section only citation lines; a blank line after a citation, or any other line, ends it and the text is prose again (an alias header followed by prose is kept). A citation here is any line with a `, ` gap before a `, p. ` tail, a superset of the agent's shape test, which needs the supplied doc ids, so such a line right after a `Citations:` header is hidden even where `cites.py` keeps it as prose. Fenced code is never touched, so a raw section inside a prose fence still shows (the agent unwraps those). Both divergences are accepted. Only the undecided current line is held: at most 64 characters outside a section, where a line that cannot be a header streams at once, and 2048 inside one, past which it is prose; each delta is also held until the next frame. When the terminal frame carries a validated `**Citations:**` list the Pipe shows that list, spelled exactly as `_chat_final_frames` spells it for that frame's `citations`, and it follows the prose unchanged: a held last delta equal to that list is used as the list, not shown as model text, and any other last delta stays model text while the list is rendered from the terminal frame's `citations`; with no validated list none is shown. The header and list-marker patterns are copies of `cites.py`'s, pinned equal by a test. Each delta is yielded as an OpenAI chunk dict, never a raw string, because Open WebUI forwards a yielded string that starts with `data:` as an SSE frame and emits its `event`: model text cannot forge a banner, source or replace event. A non-streaming call gets one string. Tokens are provisional ([answer states](#answer-contract)): the banner arrives only after the terminal frame |
 | Completion | Complete only with a non-null `finish_reason` frame **and** `[DONE]`. A missing finish, a missing `[DONE]` or a malformed frame appends the fixed "stream ended before it completed" text with the incomplete banner |
 | Citations | One `source` event per validated citation in the terminal frame: `source{name: citation, id: doc_id}`, `document[]` = the `supplied_evidence[].text` entries carrying that citation (the excerpt the prompt actually held, never a new search), parallel `metadata[]` with `[index] citation`, doc id, page label, product, version and `label` (`source-matched`, or `inferred, not grounding` when `citations_inferred`). No URLs: a name or id that Open WebUI could render as a link (a scheme such as `http:` or `javascript:`, a bare `http` prefix, `//` or `www.`) is prefixed with `Citation: `. Supplied but uncited excerpts are not sources |
-| Verification | One final `status` event (`done: true`) in the console's wording: "Source-matched · N citation(s)" only for `accepted` with non-inferred citations, with " (incl. house guidance)" appended when a validated citation's supplied doc id starts with `HOUSE-` (#1276: AI-drafted house guides, `HOUSE-AI-DRAFT-<topic>` / `HOUSE-REVIEWED-<topic>`; on the same condition that source entry's name gains " (house guidance)" and its label ", house guidance"); otherwise "Insufficient evidence — not operational guidance", "Unverified draft — no eligible citation", "Incomplete generation — output was cut off", or "Unverified — verification state unknown" for anything else. Inferred citations and `script_review_required` append their fixed warnings. Abstention text is the agent's own content; banners never enter the message content, so they are not sent back as history. An answer whose final frame carries `zos_observation` with outcome `complete` or `truncated` (text read from z/OS was in the prompt, [source observations](#source-observations)) adds the fixed part "Includes a z/OS observation — live text, not a manual citation" after the state, in every verification state (#1294; the wording is pending the maintainer's decision on PR #1397), so such an answer never shows "Source-matched" alone; a read that brought no text, and a follow-up in a marked chat, add nothing |
+| Verification | One final `status` event (`done: true`) in the console's wording: "Source-matched · N citation(s)" only for `accepted` with non-inferred citations, with " (incl. house guidance)" appended when a validated citation's supplied doc id starts with `HOUSE-` (AI-drafted house guides, `HOUSE-AI-DRAFT-<topic>` / `HOUSE-REVIEWED-<topic>`; on the same condition that source entry's name gains " (house guidance)" and its label ", house guidance"); otherwise "Insufficient evidence — not operational guidance", "Unverified draft — no eligible citation", "Incomplete generation — output was cut off", or "Unverified — verification state unknown" for anything else. Inferred citations and `script_review_required` append their fixed warnings. Abstention text is the agent's own content; banners never enter the message content, so they are not sent back as history. An answer whose final frame carries `zos_observation` with outcome `complete` or `truncated` (text read from z/OS was in the prompt, [source observations](#source-observations)) adds the fixed part "Includes a z/OS observation — live text, not a manual citation" after the state, in every verification state (the wording is pending maintainer approval), so such an answer never shows "Source-matched" alone; a read that brought no text, and a follow-up in a marked chat, add nothing |
 | Errors | An error envelope's stable `code` selects a fixed message (`invalid_request`, `prompt_budget_exceeded`, `upstream_error`, `model_timeout`, `deadline_exceeded`, `overloaded`, `not_configured`, `representation_unavailable`, `internal`, `unsupported_reasoning_effort`, `unsupported_image`; `not_found`/`method_not_allowed`/`http_error` = configuration). An in-stream error frame uses the same table and the incomplete banner. Unknown codes, non-JSON bodies, transport failures and any internal fault give one fixed "could not be reached" text: the agent's `message`, upstream bodies and exception text are never shown, and the Pipe never raises into Open WebUI (which would display the exception) |
-| Images (#1287) | On only when the Open WebUI pod has `RAG_CHAT_IMAGES=true` (the chart sets it with `models.reasoning.chatImagesEnabled`). Every turn's `<attached_files>` text part is stripped, with images on or off (maintainer decision 2026-11-17, review N2): it appears only when a file is attached, and uploads are off, so with images off requests for messages without attachments are byte-identical to before #1287. Off, a last user turn with any image part gets the fixed `IMAGES_OFF` text and no agent call (it was silently dropped before #1287). On, the last turn's `data:image/` parts are forwarded as content parts (image-only allowed); a non-`data:` image (a saved chat's file reference) gets `IMAGE_UNUSABLE`, and more than `MAX_IMAGES` or one over `MAX_IMAGE_BYTES` (valves pinned to the agent's defaults, checked by base64 length) get fixed texts, all without an agent call. The agent's `image_reads` render as a collapsed `<details>` block ("What Rosetta read from your image", each read in a backtick fence longer than any run in it, `&<>` entity-escaped) before the answer reference line; on the next turn the Pipe moves each block's text back into the preceding user turn as `[Image n, as read by the model]: ...`, removes the block and drops that turn's images; an earlier image with no block is dropped with the status "An earlier image was not re-sent". `image_read_failed` adds a fixed status note; `unsupported_image` has a fixed text. Text-only request bodies are byte-identical with images on or off ([chat images](#chat-images)) |
+| Images | On only when the Open WebUI pod has `RAG_CHAT_IMAGES=true` (the chart sets it with `models.reasoning.chatImagesEnabled`). Every turn's `<attached_files>` text part is stripped, with images on or off: it appears only when a file is attached, and uploads are off, so with images off requests for messages without attachments are unchanged by the stripping. Off, a last user turn with any image part gets the fixed `IMAGES_OFF` text and no agent call. On, the last turn's `data:image/` parts are forwarded as content parts (image-only allowed); a non-`data:` image (a saved chat's file reference) gets `IMAGE_UNUSABLE`, and more than `MAX_IMAGES` or one over `MAX_IMAGE_BYTES` (valves pinned to the agent's defaults, checked by base64 length) get fixed texts, all without an agent call. The agent's `image_reads` render as a collapsed `<details>` block ("What Rosetta read from your image", each read in a backtick fence longer than any run in it, `&<>` entity-escaped) before the answer reference line; on the next turn the Pipe moves each block's text back into the preceding user turn as `[Image n, as read by the model]: ...`, removes the block and drops that turn's images; an earlier image with no block is dropped with the status "An earlier image was not re-sent". `image_read_failed` adds a fixed status note; `unsupported_image` has a fixed text. Text-only request bodies are byte-identical with images on or off ([chat images](#chat-images)) |
 | History trim | Open WebUI resends the whole chat each turn, so the Pipe fits the body to the agent's cap before sending, counted as the agent counts it (`chat_body_chars`: message characters plus `product` plus `version`, not JSON bytes). It drops the oldest turns first, then any leading assistant turn (history never starts with an answer to a dropped question); the last user turn is always kept. If that turn alone exceeds the cap, the Pipe returns its fixed too-long text, which states the valve's limit, and makes no agent call. When turns were dropped it emits the fixed status "Earlier messages in this chat were not sent" (no content) and appends it to the final banner. When the agent reports `message_omitted_chars` > 0 the final banner also carries the fixed note "Your message was too long for the model; its middle part was not read" (no count, no text). The agent has no turn-count cap on the request, so the character cap is the only limit. A long last turn under the cap is sent whole and unchanged; the agent answers it ([long messages](#long-messages)) |
-| Answer reference | Only with `RAG_ANSWER_REFERENCE=true` in Open WebUI's environment (the chart sets it whenever ratings are on, #1255; [install](#openwebui-ratings)): a completed answer (finish frame plus `[DONE]`) whose chunk id is the agent's `chatcmpl-<12-hex request id>` ends with the fixed line ``Answer reference: `<id>` `` after the validated list. This is the only message field Open WebUI hands the [rating Action](#openwebui-ratings). A failed or truncated answer gets none, and neither does a turn whose finish chunk carries `feedback_suppressed: true` (a z/OS observation turn, ADR-0012 D6: it has no answer record to rate). Off (the default), the answer output is unchanged. Whether the switch is on or off, the Pipe removes that exact trailing line from assistant turns when it builds a request, so the agent sees its own answer, including in chats from before ratings were turned off |
+| Answer reference | Only with `RAG_ANSWER_REFERENCE=true` in Open WebUI's environment (the chart sets it whenever ratings are on; [install](#openwebui-ratings)): a completed answer (finish frame plus `[DONE]`) whose chunk id is the agent's `chatcmpl-<12-hex request id>` ends with the fixed line ``Answer reference: `<id>` `` after the validated list. This is the only message field Open WebUI hands the [rating Action](#openwebui-ratings). A failed or truncated answer gets none, and neither does a turn whose finish chunk carries `feedback_suppressed: true` (a z/OS observation turn, ADR-0012 D6: it has no answer record to rate). Off (the default), the answer output is unchanged. Whether the switch is on or off, the Pipe removes that exact trailing line from assistant turns when it builds a request, so the agent sees its own answer, including in chats from before ratings were turned off |
 | Tasks | Background task calls (title, tags, follow-ups, summaries), detected by `__task__`, `__metadata__["task"]`, or a `task`/`metadata.task` body key, return the fixed text `Docs question` and never call the agent |
-| z/OS audit tag (#1294, ADR-0012 D3(d)) | Off by default, and off the request is byte-identical to before #1294 (a recorded-request test pins method, URL, headers and body). On only when the Open WebUI pod has `RAG_ZOS_AUDIT_TAG=true` (exactly `true`): every agent call then carries one extra header, `X-Zos-Audit-Tag`. **Pending the maintainer's decision on PR #1397:** the separate switch (the chart sets it exactly when dataset reads are enabled; since #1400 the agent never reads for a request without a tag), the header name and 64-hex form, and both fail-closed cases below. **Construction:** HMAC-SHA256; key = the UTF-8 bytes of `RAG_ZOS_AUDIT_KEY` with surrounding whitespace removed (a Secret reference in the pod environment, at least 32 bytes; never a valve, a default or git). The key must be printable ASCII, for example hex or base64 of 32 or more random bytes: raw random bytes are not valid UTF-8 and fail closed for every Docs answer, and `strip()` also removes Unicode spaces that the `openssl` recipe below would keep; message = the UTF-8 bytes of the Open WebUI user id (`__user__["id"]`) exactly as given, no prefix or normalization; output = 64 lower-case hex (keyed and untruncated, unlike the team-tool gateways' `sub_hash`, a domain-separated SHA-256 cut to 16 hex). The key holder reproduces a tag with `printf '%s' "$id" \| openssl dgst -sha256 -hmac "$key"`; a test pins that vector and RFC 4231 case 2. The agent logs the tag in the `live_fetch` line of a read and never compares or trusts it ([source observations](#source-observations)): it authorizes nothing, and any well-formed tag, forged or genuine, gives the same read, prompt and response; a request without one well-formed tag reads nothing (#1400). **Fail closed:** on with no key of 32 bytes or more, or with no string user id, the Pipe makes no agent call and returns the fixed text "Rosetta cannot answer in this deployment: its z/OS audit setup is incomplete. Contact the operators." (every Docs answer, manual-only ones included, because the Pipe cannot know which turn will read; ADR-0012 does not decide either case). Calls that never reach the agent (tasks, fixed hints) are unchanged. The tag is pseudonymous, not anonymous: whoever holds the key and the Open WebUI user list can map a tag to a user, and rotating the key breaks the link to earlier tags |
-| z/OS read secret (#1400, ADR-0012 D3(e)) | With the switch on, every agent call also carries `X-Zos-Pipe-Secret` (after the tag): the value of `RAG_ZOS_PIPE_SECRET` (a reference to the operator Secret the agent also reads, data key `pipe-secret`; never a valve, a default or git) with surrounding whitespace removed, sent only when it is then at least 32 of A-Z a-z 0-9 _ -, the agent's own rule for its copy. The agent plans a z/OS read only for a request that carries it ([who may read](#source-observations)); a caller that bypasses the Pipe gets the reads-off answer. An unusable or missing value is not sent and the call goes ahead with the tag alone, so Docs answers continue as with reads off (render and deploy refuse that configuration); the audit-key fail-closed above is unchanged. The switch off sends neither header (the recorded-request test runs with the secret set). The value is in no answer text, event or log. Holders: the agent and Open WebUI pods, readers of the Secret, and Open WebUI admins (functions run code in the Open WebUI pod), all inside ADR-0012 E3's premise |
+| z/OS audit tag (ADR-0012 D3(d)) | Off by default, and off the request carries no audit header and is otherwise unchanged (a recorded-request test pins method, URL, headers and body). On only when the Open WebUI pod has `RAG_ZOS_AUDIT_TAG=true` (exactly `true`): every agent call then carries one extra header, `X-Zos-Audit-Tag`. **Pending maintainer approval:** the separate switch (the chart sets it exactly when dataset reads are enabled; the agent never reads for a request without a tag), the header name and 64-hex form, and both fail-closed cases below. **Construction:** HMAC-SHA256; key = the UTF-8 bytes of `RAG_ZOS_AUDIT_KEY` with surrounding whitespace removed (a Secret reference in the pod environment, at least 32 bytes; never a valve, a default or git). The key must be printable ASCII, for example hex or base64 of 32 or more random bytes: raw random bytes are not valid UTF-8 and fail closed for every Docs answer, and `strip()` also removes Unicode spaces that the `openssl` recipe below would keep; message = the UTF-8 bytes of the Open WebUI user id (`__user__["id"]`) exactly as given, no prefix or normalization; output = 64 lower-case hex (keyed and untruncated, unlike the team-tool gateways' `sub_hash`, a domain-separated SHA-256 cut to 16 hex). The key holder reproduces a tag with `printf '%s' "$id" \| openssl dgst -sha256 -hmac "$key"`; a test pins that vector and RFC 4231 case 2. The agent logs the tag in the `live_fetch` line of a read and never compares or trusts it ([source observations](#source-observations)): it authorizes nothing, and any well-formed tag, forged or genuine, gives the same read, prompt and response; a request without one well-formed tag reads nothing. **Fail closed:** on with no key of 32 bytes or more, or with no string user id, the Pipe makes no agent call and returns the fixed text "Rosetta cannot answer in this deployment: its z/OS audit setup is incomplete. Contact the operators." (every Docs answer, manual-only ones included, because the Pipe cannot know which turn will read; ADR-0012 does not decide either case). Calls that never reach the agent (tasks, fixed hints) are unchanged. The tag is pseudonymous, not anonymous: whoever holds the key and the Open WebUI user list can map a tag to a user, and rotating the key breaks the link to earlier tags |
+| z/OS read secret (ADR-0012 D3(e)) | With the switch on, every agent call also carries `X-Zos-Pipe-Secret` (after the tag): the value of `RAG_ZOS_PIPE_SECRET` (a reference to the operator Secret the agent also reads, data key `pipe-secret`; never a valve, a default or git) with surrounding whitespace removed, sent only when it is then at least 32 of A-Z a-z 0-9 _ -, the agent's own rule for its copy. The agent plans a z/OS read only for a request that carries it ([who may read](#source-observations)); a caller that bypasses the Pipe gets the reads-off answer. An unusable or missing value is not sent and the call goes ahead with the tag alone, so Docs answers continue as with reads off (render and deploy refuse that configuration); the audit-key fail-closed above is unchanged. The switch off sends neither header (the recorded-request test runs with the secret set). The value is in no answer text, event or log. Holders: the agent and Open WebUI pods, readers of the Secret, and Open WebUI admins (functions run code in the Open WebUI pod), all inside ADR-0012 E3's premise |
 | Allowed calls | One `POST {AGENT_URL}/v1/chat` per question. No tools, no model calls, no other host, `trust_env=False` (no proxy environment), no redirects (a 3xx is the fixed "could not be reached" text), no forwarded identity headers (the user id, name, email and tokens never leave the Pipe; with dataset reads on, only the z/OS audit tag and the read secret above do), no logging |
 
 **Valves.** `AGENT_URL` (default `http://rag-agent:8080`, the agent Service in
@@ -2261,11 +2256,11 @@ unauthenticated and namespace-scoped by its
 release namespace or in `AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES`. The z/OS audit key and read secret are not valves: they
 are read from the pod environment (Secret references), so they are never stored in
 Open WebUI's database or shown in the admin UI. Every Open WebUI user is
-anonymous to the agent (#373); with dataset reads on, each call carries the
+anonymous to the agent; with dataset reads on, each call carries the
 pseudonymous audit tag above and nothing else about the user (the read
 secret identifies the Pipe, not a user).
 
-**Install (admin; verify each step on the pinned version in #1073).**
+**Install (admin; verify each step on the pinned version).**
 
 1. Review the file at a merged commit and record `sha256sum
    integrations/openwebui/docs_pipe.py`.
@@ -2287,15 +2282,15 @@ secret identifies the Pipe, not a user).
 
 An Open WebUI upgrade is a dedicated change: bump the constant and the
 frontmatter together and rerun the Pipe tests against the new Pipe interface.
-Assumptions still to prove on the pinned image (#1073): `httpx` ships in it,
+Assumptions still to prove on the pinned image: `httpx` ships in it,
 and v0.13.4 passes `__task__`/`__metadata__` and renders `source` and `status`
 events as documented.
 
 <a id="openwebui-ratings"></a>
-## Open WebUI ratings (#1255)
+## Open WebUI ratings
 
-**Status:** code and tests only; not yet run on a live Open WebUI (#1255). On by default
-wherever the feedback store is on since #1274 (was off).
+**Status:** code and tests only; not yet run on a live Open WebUI. On by default
+wherever the feedback store is on.
 **Decision owners:**
 [ADR-0005](adr/0005-answer-feedback-data-boundary.md) (store, D5) and
 [ADR-0007 V2](adr/0007-open-webui-docs-front-end.md). **Code:**
@@ -2331,7 +2326,7 @@ through the real `/v1/chat` and `/v1/feedback`.
 - **Arguments.** Only `body`, `__id__` (`up`/`down`), `__event_emitter__` and
   `__event_call__`; a test pins the signature (ADR-0007 V2).
 - **Install.** Ratings are on when `openwebui.ratings.enabled` is true (requires
-  `feedback.enabled`) or, unset, when `feedback.enabled` is true (#1274; one chart helper,
+  `feedback.enabled`) or, unset, when `feedback.enabled` is true (one chart helper,
   `mainframe-rag.openwebuiRatings`, decides for every template). `airgap.env`
   `OPENWEBUI_RATINGS_ENABLED` maps to the chart value; unset writes none. On, the chart mounts the Action and
   sets `RAG_ANSWER_REFERENCE=true`. The installer (`provision_pipe.py`) converges the Function
@@ -2344,9 +2339,9 @@ through the real `/v1/chat` and `/v1/feedback`.
 
 Decision owner: [ADR-0003](adr/0003-zowe-mcp-read.md) as
 [ADR-0012](adr/0012-zos-dataset-read-pilot.md) amends it. Status: **capability
-off by default**; the Docs routes are wired for the dataset-read pilot (#1294
-PR 2) and the chart deploys the bridge only with `ZOS_READ_ENABLED=true` (PR 3;
-[deploy: z/OS reads](deploy.md#zos-read-deploy), which owns the bridge
+off by default**; the Docs routes are wired for the dataset-read pilot
+and the chart deploys the bridge only with `ZOS_READ_ENABLED=true`
+([deploy: z/OS reads](deploy.md#zos-read-deploy), which owns the bridge
 deployment, its NetworkPolicy and the render refusals). With `zowe_mcp_enabled=false`
 (the default) no route plans or makes a source call and prompts, responses and
 logs are unchanged. Search never calls an LLM; routing is deterministic and
@@ -2361,7 +2356,7 @@ trap queries stay on the manuals path.
   record (question, answer, citations, telemetry) per finalized answer from
   the answer, chat and console routes (never `/v1/search`). The source port is
   separate from manual evidence and is not a query/command proxy.
-- **Approved pilot operations (ADR-0012 / #1294 PR 1):** the FTP bridge
+- **Approved pilot operations (ADR-0012):** the FTP bridge
   (`python -m mainframe_rag.mcp`) registers `MCP_ENABLED_TOOLS` (default
   `dataset_read` only; opt-in `dataset_read,job_status,jes_spool_read`;
   `uss_read` remains unapproved and is refused even if named). `dataset_read`
@@ -2378,7 +2373,7 @@ trap queries stay on the manuals path.
   unknown job is `not_found`. Both JES tools require the JESINTERFACELEVEL=2
   `LIST` header and otherwise fail closed with `jes_unavailable` before any
   `RETR`.
-- **Bridge transport, auth, screening & reliability (#1294 PR 1, #1302):**
+- **Bridge transport, auth, screening & reliability:**
   `MCP_FTP_TRANSPORT_MODE` pins either verified FTPS (`ftps`, default: CA bundle
   `MCP_FTP_CA_FILE`, `CERT_REQUIRED`, hostname check, `PROT P`, zero downgrade
   fallback) or owner-accepted plain FTP (`plain` + `MCP_FTP_PLAIN_ACCEPTED=true`);
@@ -2436,10 +2431,10 @@ trap queries stay on the manuals path.
   marker-history suppression itself still applies), and the docs Pipe
   then omits its `Answer reference:` line (the feedback store refuses a
   rating for an id it holds no record of).
-- **Docs-path read (ADR-0012 D1, D6; #1294 PR 2).** Owner:
+- **Docs-path read (ADR-0012 D1, D6).** Owner:
   `live_state.observe_docs_question`, called only by `/v1/answer` and
   `/v1/chat*` (`_attach_zos_observation`), never by the console.
-  - *Who may read (ADR-0012 D3(e), #1400):* the agent has no login, so with
+  - *Who may read (ADR-0012 D3(e)):* the agent has no login, so with
     reads on a request may plan a read (live or dry run) only when it
     carries exactly one `X-Zos-Pipe-Secret` equal to `zowe_mcp_pipe_secret`
     (`ZOWE_MCP_PIPE_SECRET`, the docs Pipe's secret from an operator Secret

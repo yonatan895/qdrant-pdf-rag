@@ -1,5 +1,5 @@
 # Kind stand-ins for the zos-read phase of the Open WebUI acceptance lane
-# (#1294, ADR-0012; scripts/openwebui/acceptance.sh zos-read). Never referenced
+# (ADR-0012; scripts/openwebui/acceptance.sh zos-read). Never referenced
 # by the production chart or the air-gap manifests. The script renders the
 # @PLACEHOLDERS@ and creates the Secrets at run time (before this file is
 # applied); no token, password or secret is in this file. The image is the agent image the lane already runs
@@ -14,7 +14,7 @@
 #   zos-read-client              a pod outside the agent: the Docs-path caller
 #                                (the agent admits this namespace's pods) and
 #                                the pod the bridge's NetworkPolicy must refuse;
-#                                it holds the Pipe's secret (#1400) the way Open
+#                                it holds the Pipe's secret the way Open
 #                                WebUI does, from Secret rag-zos-pipe, as a
 #                                read-only file zos_chat.py sends as a header
 apiVersion: v1

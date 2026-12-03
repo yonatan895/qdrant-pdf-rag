@@ -1,4 +1,4 @@
-"""Contextual retrieval prefixes (issue #78).
+"""Contextual retrieval prefixes.
 
 An LLM-generated 1-2 sentence situating context per chunk, embedded WITH the
 chunk. Active only when CONTEXTUAL_EMBED_ENABLED=true (default off); the
@@ -6,7 +6,7 @@ generating model is a cheap chat model configured separately from the
 reasoning model (CONTEXT_LLM_BASE_URL / CONTEXT_LLM_MODEL) because per-chunk
 gist generation is a short, high-volume workload — never an answer.
 
-Cache discipline (issue #416): a cached context is reusable only when every
+Cache discipline: a cached context is reusable only when every
 input that determined it is unchanged. `ContextBinding` is the ONE owner of
 that identity: prompt template version, doc sha256, chunk id, the contextual
 model name, the `max_chars` normalization cap, and a digest of the exact
@@ -40,7 +40,7 @@ log = logging.getLogger("ingest")
 
 def normalize_context(text: str, max_chars: int) -> str:
     """The stored-prefix recipe, owned by the payload rule module (hashed into
-    the extraction-rules version) and resolved at call time. Deferred (#1318):
+    the extraction-rules version) and resolved at call time. Deferred import:
     payload imports ibm_pdf, hence PyMuPDF, and the serving agent imports this
     module (for CONTEXT_PROMPT_VERSION) but must not load PyMuPDF."""
     from mainframe_rag.ingest import payload
@@ -50,16 +50,13 @@ def normalize_context(text: str, max_chars: int) -> str:
 
 # Prompt template version. Bumped ONLY with the template text below; the
 # version rides the cache key, so a template change invalidates every cached
-# context automatically (stale contexts would embed under a new semantic).
+# context automatically.
 #
-# v2 (issue #78 reviewer sequence): v1 asked the model to name the manual and
-# section, which duplicated the already-indexed header and invited
-# instruction echo ("The user wants me to...") on small models. v2 forbids
-# restating anything the header carries and demands only the passage gist.
-# Wording is deliberately imperative with no enumerated list — an enumerated
-# "facts, parameters, values, actions" draft made the model mirror it back
-# as section headers ("Key Facts:", "Parameters:", ...). Validated live
-# against Qwen2.5-0.5B-Instruct on message/syntax/narrative passages.
+# The template forbids restating anything the header carries: the header is
+# already indexed, and asking the model to name the manual and section invited
+# instruction echo on small models. Wording is deliberately imperative with no
+# enumerated list: an enumerated draft made the model mirror the list back as
+# section headers ("Key Facts:", "Parameters:", ...).
 CONTEXT_PROMPT_VERSION = "v2"
 
 CONTEXT_SYSTEM_PROMPT = (
@@ -103,7 +100,7 @@ def build_context_messages(
 
 
 # Sidecar record schema. Bumped only when the identity fields below change.
-# Records without it (the pre-#416 `v`/`doc_sha256`/`chunk_id`/`context` shape)
+# Older records without it (`v`/`doc_sha256`/`chunk_id`/`context` only)
 # carry no model/input/cap binding and are treated as misses.
 CONTEXT_CACHE_SCHEMA = 2
 

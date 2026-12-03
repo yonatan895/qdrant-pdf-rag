@@ -1,8 +1,7 @@
-"""scripts/airgap/load.sh fail-close and operability tests (issue #15).
+"""scripts/airgap/load.sh fail-closed and operability tests, hermetic.
 
-Hermetic tests: tests artifact discovery (dist, parent, AIRGAP_BUNDLE_DIR),
-checksum verification, MANIFEST sha validation, skopeo copy invocations,
-and SKOPEO_ARGS / INSECURE_REGISTRY flag propagation without network or live registries.
+Artifact discovery, signature and checksum checks, OCI member verification,
+skopeo copy flags and post-push identity read-back, with a stub registry.
 """
 
 import hashlib
@@ -206,8 +205,8 @@ def _make_artifacts(artdir: Path, sha: str = IMAGE_SHA, corrupt: bool = False, o
 
 def _sign_artifacts(artdir: Path, key: Path | None = None) -> None:
     """The throwaway release key + offline signature, mirroring pack.sh output.
-    One key per process, so release_anchor() is its trust anchor (#1118 F1);
-    `key` signs instead (the gap release key, #1118 F2)."""
+    One key per process, so release_anchor() is its trust anchor; `key` signs
+    instead (the gap release key)."""
     shutil.copy(key or release_key(), artdir / "signing.key")
     (artdir / "sneakernet-signing.pub").unlink(missing_ok=True)
     sign_sums(artdir)
@@ -240,7 +239,7 @@ def _run_load(tree, *extra_env, cwd=None):
         "SKOPEO_STATE": str(tmp_path / "skopeo-state"),
         "IMAGE_SHA": IMAGE_SHA,
         "INTERNAL_REGISTRY": "reg.internal:5000",
-        # The release trust anchor (#1118 F1): every fixture bundle is signed
+        # The release trust anchor: every fixture bundle is signed
         # by release_key(), so a load is a verified signed release.
         "SNEAKERNET_TRUSTED_PUB": str(release_anchor()),
     }
@@ -369,7 +368,7 @@ def test_load_refuses_manifest_config_digest_that_is_not_the_archives(load_tree)
     assert not _copies(skopeo_log)
 
 
-# --- OCI archive members (#1066) --------------------------------------------
+# --- OCI archive members ----------------------------------------------------
 # A validly signed bundle (pack bug or key holder) must still not push bytes
 # that differ from the archive's own descriptors or from the MANIFEST, and a
 # bundle of another format is refused as a whole before any push.
@@ -443,8 +442,8 @@ def test_load_refuses_consistent_archive_of_another_image(load_tree):
 
 @pytest.mark.parametrize("declared", [None, "docker-archive"])
 def test_load_refuses_docker_archive_bundle_then_loads_the_next_oci_bundle(load_tree, declared):
-    """Rollback decision (#1066): a pre-#1066 docker-archive bundle is refused with
-    a fixed message before any registry call; its own release loads it."""
+    """A docker-archive bundle (the format before OCI archive members) is refused
+    with a fixed message before any registry call; its own release loads it."""
     tmp_path, skopeo_log = load_tree
     artdir = tmp_path / "dist"
     _make_artifacts(artdir)
@@ -555,7 +554,7 @@ def test_load_refuses_member_that_is_not_one_oci_image_before_any_push(load_tree
 def test_load_trusted_pub_mismatch_refuses(load_tree, tmp_path_factory):
     tmp_path, _ = load_tree
     _make_artifacts(tmp_path / "dist", sha=IMAGE_SHA)
-    # The bundled key's bytes, copied outside the checkout and the bundle (#1118 F2).
+    # The bundled key's bytes, copied outside the checkout and the bundle.
     outside = tmp_path_factory.mktemp("work-anchors")
     shutil.copy(tmp_path / "dist" / "sneakernet-signing.pub", outside / "upstream.pub")
     pinned = _run_load(load_tree, ("SNEAKERNET_TRUSTED_PUB", str(outside / "upstream.pub")))
@@ -566,14 +565,14 @@ def test_load_trusted_pub_mismatch_refuses(load_tree, tmp_path_factory):
     assert "does not match SNEAKERNET_TRUSTED_PUB" in r.stderr
 
 
-# --- #1118 F2: load pins the bundled key to the declared origin's anchor ----
+# --- load pins the bundled key to the declared origin's anchor (ADR-0009 §1) -
 
 _BOTH = (("SNEAKERNET_TRUSTED_PUB", str(release_anchor())),
          ("SNEAKERNET_GAP_TRUSTED_PUB", str(gap_release_anchor())))
 
 
 def test_load_refuses_a_gap_key_signing_an_upstream_bundle_then_loads_the_next(load_tree):
-    """#1118 F2 spot row through load.sh: a bundle that says origin: upstream
+    """Through load.sh: a bundle that says origin: upstream
     but is signed by the gap key is refused before any push, with both
     anchors configured; re-signed by the upstream key, the next ordinary load
     pushes."""
@@ -592,7 +591,7 @@ def test_load_refuses_a_gap_key_signing_an_upstream_bundle_then_loads_the_next(l
 
 
 def test_load_accepts_a_gap_release_only_with_the_gap_anchor(load_tree):
-    """#1118 F2: a gap release (origin: gap, gap key) loads with both anchors
+    """A gap release (origin: gap, gap key) loads with both anchors
     and is refused before any push when only the upstream anchor is set."""
     tmp_path, skopeo_log = load_tree
     dist = tmp_path / "dist"
@@ -608,11 +607,11 @@ def test_load_accepts_a_gap_release_only_with_the_gap_anchor(load_tree):
     assert refused.returncode == 1
     assert "no release trust anchor is configured for the bundle's origin (gap)" in refused.stderr
     assert not _copies(skopeo_log)
-    # A gap bundle loads only in a declared stage (#1338): here its promotion.
+    # A gap bundle loads only in a declared stage: here its promotion.
     ok = _run_load(load_tree, *_BOTH, ("GAP_PROMOTE_IDENTITY", release_identity(dist)))
     assert ok.returncode == 0, ok.stderr
     assert _copies(skopeo_log)
-    # #1344 B2: a declared load only stages images; it records no promotion
+    # A declared load only stages images; it records no promotion
     # (only a promotion deploy that rolls out does), so the next undeclared
     # load is refused before any push.
     assert not (tmp_path / "dist" / "gap-promotion.txt").exists()
@@ -644,7 +643,7 @@ def test_load_signed_missing_task_member_refuses_before_push(load_tree):
     assert not log.exists()
 
 
-# --- Post-load image identity (issue #272, item 3) -------------------------
+# --- Post-load image identity -----------------------------------------------
 # After each push, load must read the registry tag back and prove that the
 # image the cluster will pull has the packed archive's config (image ID), not
 # merely that `skopeo copy` exited 0.
@@ -703,7 +702,7 @@ def test_load_success_proves_registry_serves_packed_config(load_tree):
 
 @pytest.mark.parametrize("form", ["py", "pyc"])
 def test_load_runs_no_stdlib_shadow_next_to_the_verifier(load_tree, tmp_path_factory, form):
-    """#588 N1 (review B1): image_manifest.py decides the digests load.sh accepts.
+    """image_manifest.py decides the digests load.sh accepts.
     A group-only scripts/airgap/tarfile.py or hashlib.py (or a sourceless .pyc)
     must not run inside the verifier: every host-side python3 runs isolated."""
     root, _ = load_tree
@@ -843,7 +842,7 @@ def test_load_refuses_a_skopeo_tmpdir_before_any_push(load_tree, missing_dir, ne
 
 
 def test_load_counts_optional_openwebui_member_in_skopeo_tmpdir_space(load_tree):
-    """#1074 + #1068: the Open WebUI member can be the largest, so the preflight
+    """The Open WebUI member can be the largest, so the preflight
     must size it too and refuse before any push when the tmpdir cannot hold it."""
     root, log = load_tree
     _make_artifacts(root / "dist", openwebui=True)
@@ -893,7 +892,7 @@ OAUTH_REF = f"{REGISTRY}/openshift4/ose-oauth-proxy:v4.14"
     ({"openwebui": True}, "openwebui-proxy-image.tar", OPENWEBUI_PROXY_REF, 7),
 ], ids=["oauth-proxy", "openwebui", "openwebui-proxy"])
 def test_load_verifies_optional_signed_member_like_the_others(load_tree, selection, member, ref, count):
-    """ADR-0007 (#1074): every optional signed member is digest-checked, pushed to
+    """ADR-0007: every optional signed member is digest-checked, pushed to
     the tag the chart renders and read back; a swapped registry image refuses."""
     root, log = load_tree
     artdir = root / "dist"
@@ -947,7 +946,7 @@ def test_load_preserves_layer_count_requirement(load_tree):
     assert "is not the packed image" in result.stderr
 
 
-# --- #1338: a gap rehearsal's load refuses the live registry before any push --
+# --- a gap rehearsal's load refuses the live registry before any push --
 
 
 def _gap_load(tree, rehearsal_registry: str):
@@ -971,7 +970,7 @@ def _gap_load(tree, rehearsal_registry: str):
 
 
 def test_gap_rehearsal_load_refuses_a_changed_fixed_tag_on_the_live_registry(load_tree):
-    """load pushes third-party images under fixed tags (#1336): from a rehearsal
+    """load pushes third-party images under fixed tags: from a rehearsal
     of a bundle that changes one, the installed release's registry path is
     refused before any push, as is an undeclared stage; the rehearsal's own
     registry path then loads."""

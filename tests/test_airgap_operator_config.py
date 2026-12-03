@@ -1,18 +1,9 @@
-"""Operator configuration key registry and airgap:config show/check contracts (issue #1284).
+"""Operator key registry (`scripts/airgap/operator_keys.py`) and airgap:config show/check.
 
-Covers:
-- Single-source stdlib-only operator key registry (`scripts/airgap/operator_keys.py`,
-  `python3 -I`-safe).
-- Exact sync between the registry and `scripts/airgap/common.sh` (`OPERATOR_ENV_KEYS`),
-  `taskfiles/airgap.yml` (`TASK_OP_KEYS` and `TASK_*`), `airgap.env.example`, and
-  `tests/fixtures/extension-surface.json`.
-- `airgap.env`-file-only (non-exported) propagation of every `OPERATOR_ENV_KEYS`
-  entry into `map_values.py` and `model_config.py` via `common.sh`, while keeping
-  `CI_REHEARSAL`, `AIRGAP_UNVERIFIED_CHECKOUT` and the gap release stage
-  declarations (`GAP_*`, #1344) process-env-only.
-- `airgap:config show` and `airgap:config check` (`scripts/airgap/config_tool.py`
-  and `scripts/airgap/config.sh`), plus non-fatal warning integration in
-  `scripts/airgap/validate.sh`.
+The registry stays in exact sync with common.sh, taskfiles/airgap.yml,
+airgap.env.example and the extension-surface fixture. Every OPERATOR_ENV_KEYS
+entry set only in airgap.env reaches map_values.py and model_config.py, while
+CI_REHEARSAL, AIRGAP_UNVERIFIED_CHECKOUT and GAP_* stay process-env-only.
 """
 
 from __future__ import annotations
@@ -58,7 +49,7 @@ def _run_isolated_py(script: Path, *args: str, env: dict[str, str] | None = None
     )
 
 
-# ------------------------------------------------------------------ Step 1: Registry & Sync
+# ------------------------------------------------------------------ Registry & Sync
 
 
 def test_registry_and_config_tool_are_stdlib_only_under_python_I():
@@ -109,13 +100,11 @@ def test_registry_matches_common_sh_taskfile_example_and_extension_surface():
         task_bridge_keys,
     )
 
-    # 1. common.sh OPERATOR_ENV_KEYS
     common_text = (REPO / "scripts" / "airgap" / "common.sh").read_text(encoding="utf-8")
     m = re.search(r'^OPERATOR_ENV_KEYS="([^"]+)"', common_text, re.MULTILINE)
     assert m is not None
     assert m.group(1).split() == list(operator_env_keys())
 
-    # 2. taskfiles/airgap.yml TASK_OP_KEYS and TASK_* lines
     taskfile_text = (REPO / "taskfiles" / "airgap.yml").read_text(encoding="utf-8")
     m_task = re.search(r'^\s+TASK_OP_KEYS:\s*"([^"]+)"', taskfile_text, re.MULTILINE)
     assert m_task is not None
@@ -125,7 +114,6 @@ def test_registry_matches_common_sh_taskfile_example_and_extension_surface():
         "taskfiles/airgap.yml operator_env block drifted from operator_keys.render_taskfile_bridge()"
     )
 
-    # 3. airgap.env.example keys and section headers
     example_text = (REPO / "airgap.env.example").read_text(encoding="utf-8")
     found_example_keys = set(re.findall(r"(?m)^#?[ \t]*([A-Z][A-Z0-9_]*)=.*", example_text))
     expected_example_keys = set(example_keys()) | set(ci_only_example_keys(REPO))
@@ -137,7 +125,6 @@ def test_registry_matches_common_sh_taskfile_example_and_extension_surface():
         if "example" in entry.surfaces:
             assert entry.section in example_sections, (entry.name, entry.section)
 
-    # 4. tests/fixtures/extension-surface.json
     ext = json.loads((REPO / "tests" / "fixtures" / "extension-surface.json").read_text(encoding="utf-8"))
     assert set(ext["current"]["airgap_env_keys"]) == expected_example_keys
     assert set(ext["current"]["retired_env_keys"]) == {k for k, _, _ in RETIRED_KEYS}
@@ -161,7 +148,7 @@ def test_registry_mapper_helm_paths_match_extension_surface_chart_values():
 
 
 def test_every_operator_env_key_from_airgap_env_file_only_reaches_map_values_and_model_config(tmp_path):
-    """Issue #1284 contract: setting EVERY key in OPERATOR_ENV_KEYS only inside
+    """Setting EVERY key in OPERATOR_ENV_KEYS only inside
     `airgap.env` (never exported in caller process env) must reach both
     `map_app_values` (`map_values.py`) and `validate_model_config` (`model_config.py`),
     while process-env-only keys (`CI_REHEARSAL`, `AIRGAP_UNVERIFIED_CHECKOUT`)
@@ -172,7 +159,6 @@ def test_every_operator_env_key_from_airgap_env_file_only_reaches_map_values_and
     write_stub(tmp_path / "bin" / "helm", "#!/bin/sh\necho v4.3.0+g0000000\n")
     keys = list(operator_env_keys())
 
-    # Replace map_values.py and model_config.py with recorders capturing os.environ
     map_log = tmp_path / "map_env.json"
     mc_log = tmp_path / "mc_env.json"
     (tmp_path / "scripts" / "airgap" / "map_values.py").write_text(
@@ -184,8 +170,7 @@ def test_every_operator_env_key_from_airgap_env_file_only_reaches_map_values_and
         encoding="utf-8",
     )
 
-    # Write every OPERATOR_ENV_KEYS entry into airgap.env (plain unexported assignments),
-    # plus process-env-only keys that must NOT be honored from the file.
+    # Plain unexported assignments, plus process-env-only keys the file must not set.
     expected = {k: f"from-file-{k}" for k in keys}
     expected["AIRGAP_DRYRUN"] = "0"
     expected["AIRGAP_ENV"] = str(tmp_path / "airgap.env")
@@ -204,7 +189,7 @@ def test_every_operator_env_key_from_airgap_env_file_only_reaches_map_values_and
         "map_app_values\n",
         encoding="utf-8",
     )
-    # Clean caller env: NONE of OPERATOR_ENV_KEYS are set in caller env!
+    # Clean caller env: no OPERATOR_ENV_KEYS entry is exported.
     env = {"PATH": system_path(tmp_path / "bin")}
     r = run_sh(harness, env, tmp_path)
     assert r.returncode == 0, f"probe failed: {r.stderr}\n{r.stdout}"
@@ -213,7 +198,7 @@ def test_every_operator_env_key_from_airgap_env_file_only_reaches_map_values_and
     map_seen = json.loads(map_log.read_text(encoding="utf-8"))
     for k, want in expected.items():
         if k == "AIRGAP_ENV":
-            # AIRGAP_ENV inside airgap.env is sourced as a variable; verify it reaches child too
+            # AIRGAP_ENV assigned inside airgap.env still reaches both children.
             assert mc_seen.get(k) == want, f"model_config missed {k}"
             assert map_seen.get(k) == want, f"map_values missed {k}"
         else:
@@ -227,7 +212,7 @@ def test_every_operator_env_key_from_airgap_env_file_only_reaches_map_values_and
     assert map_seen.get("AIRGAP_UNVERIFIED_CHECKOUT", "") == ""
 
 
-# ------------------------------------------------------------------ Step 2: airgap:config show & check
+# ------------------------------------------------------------------ airgap:config show & check
 
 
 def _run_config_sh(tmp_path: Path, env: dict[str, str], *args: str) -> subprocess.CompletedProcess[str]:
@@ -266,12 +251,10 @@ def test_config_show_groups_by_section_marks_default_vs_set_and_protects_secrets
     assert r.returncode == 0, r.stderr
     out = r.stdout
 
-    # Grouped by registry section headers
     assert "[Internal registry (push from air-gap, pulled in-cluster)]" in out
     assert "[Target namespace / cluster]" in out
     assert "[Gateway API key (LiteLLM, all model legs)]" in out
 
-    # Precedence & set vs default markers
     assert "NAMESPACE = cli-override-ns" in out
     assert "[set (env)]" in out
     assert "INTERNAL_REGISTRY = reg.site.internal/rag" in out
@@ -365,7 +348,7 @@ def test_config_check_catches_type_bound_mutual_exclusion_and_deprecated_issues(
 @pytest.mark.parametrize("key", ["GAP_PROMOTE_IDENTITY", "GAP_REHEARSAL_INSTALLED_WORKSPACE",
                                  "GAP_REHEARSAL_KUBE_CONTEXT"])
 def test_config_check_names_the_gap_stage_declarations_process_environment_only(tmp_path, key):
-    """#1344 (maintainer decision 5 on #1340): the gap release stage is declared
+    """The gap release stage is declared
     in the process environment only (common.sh ignores an airgap.env value), so
     config check names such a line for what it is instead of an unknown key."""
     make_bin_tree(tmp_path, ["common.sh", "config.sh"])
@@ -382,7 +365,6 @@ def test_config_check_names_the_gap_stage_declarations_process_environment_only(
 
 def test_config_check_reports_deprecated_and_retired_keys(tmp_path):
     make_bin_tree(tmp_path, ["common.sh", "config.sh"])
-    # Deprecated key with true => warning (exit 0 when otherwise valid)
     dep_file = tmp_path / "deprecated.env"
     dep_file.write_text(
         "INGEST_ALIAS_PUBLISH=true\n"
@@ -394,7 +376,6 @@ def test_config_check_reports_deprecated_and_retired_keys(tmp_path):
     assert r.returncode == 0, r.stdout + r.stderr
     assert "WARNING:" in r.stdout + r.stderr and "INGEST_ALIAS_PUBLISH" in r.stdout + r.stderr
 
-    # Retired key => error (exit nonzero), never echoes value
     ret_file = tmp_path / "retired.env"
     ret_file.write_text("REGISTRY_INTERNAL=secret-old-reg\nOPENWEBUI_ENABLED=false\n", encoding="utf-8")
     env["AIRGAP_ENV"] = str(ret_file)
@@ -407,7 +388,7 @@ def test_config_check_reports_deprecated_and_retired_keys(tmp_path):
 def _validate_tree(tmp_path):
     make_bin_tree(tmp_path, ["common.sh", "validate.sh"])
     copy_chart(tmp_path)
-    # validate renders the release with deploy's preflight (#1301): the Qdrant
+    # validate renders the release with deploy's preflight: the Qdrant
     # values file and the pinned Helm.
     shutil.copy(REPO / "charts" / "qdrant-openshift.values.yaml", tmp_path / "charts")
     for name in ("skopeo", "helm", "kubectl", "oc"):
@@ -416,7 +397,7 @@ def _validate_tree(tmp_path):
 
 
 def test_validate_runs_config_check_as_non_fatal_warning(tmp_path):
-    """Issue #1284: `airgap:validate` runs `config check` as a warning first —
+    """`airgap:validate` runs `config check` as a warning first —
     an unknown key typo in `airgap.env` emits a WARNING naming the typo and its
     suggestion, without failing `validate.sh`."""
     _validate_tree(tmp_path)
@@ -450,7 +431,6 @@ def test_validate_runs_config_check_as_non_fatal_warning(tmp_path):
 
 
 def test_validate_clean_env_emits_no_config_check_warning(tmp_path):
-    """A clean airgap.env emits zero `config check` warnings from validate.sh."""
     _validate_tree(tmp_path)
     env_file = tmp_path / "clean.env"
     env_file.write_text(
@@ -496,7 +476,6 @@ def test_registry_chart_env_declarations_exist_in_chart_templates():
 
 
 def test_operator_keys_check_detects_surface_drift(tmp_path):
-    """Mutating any synced surface causes `operator_keys.check_sync` to fail."""
     from scripts.airgap.operator_keys import check_sync
 
     for rel in (
@@ -512,7 +491,6 @@ def test_operator_keys_check_detects_surface_drift(tmp_path):
 
     assert check_sync(tmp_path) == []
 
-    # Drop a key from OPERATOR_ENV_KEYS in common.sh
     common = tmp_path / "scripts/airgap/common.sh"
     common.write_text(common.read_text(encoding="utf-8").replace(" UI_ENABLED", ""), encoding="utf-8")
     findings = check_sync(tmp_path)
@@ -531,7 +509,7 @@ def test_operator_keys_check_detects_surface_drift(tmp_path):
 
 
 def test_check_sync_compares_schema_and_preflight_bounds(tmp_path, monkeypatch):
-    """#1413: `operator_keys.py --check` (not only pytest) fails when the chart
+    """`operator_keys.py --check` (not only pytest) fails when the chart
     schema or a preflight bounds table drifts from the registry range."""
     from scripts.airgap import model_config
     from scripts.airgap.operator_keys import check_sync
@@ -595,7 +573,7 @@ def test_config_check_catches_remaining_cross_key_and_plaintext_rules(tmp_path):
 
 
 def test_config_check_refuses_body_budget_below_cap_with_chart_defaults():
-    """#1352: budget >= cap; an empty side counts as its chart default (24 MiB / 128 MiB)."""
+    """Budget >= cap; an empty side counts as its chart default (24 MiB / 128 MiB)."""
     from scripts.airgap.config_tool import check_config
 
     rule = "REQUEST_BODY_BUDGET_BYTES must be at least REQUEST_MAX_BODY_BYTES"
@@ -614,7 +592,6 @@ def test_config_check_refuses_body_budget_below_cap_with_chart_defaults():
 
 
 def test_config_check_refuses_agent_sizing_like_the_deploy_path():
-    """#1348: the preflight runs the same agent sizing check as map_values."""
     from scripts.airgap.config_tool import check_config
 
     base = {"OPENWEBUI_ENABLED": "false", "EMBED_MODEL": "m", "EMBED_BASE_URL": "http://e/v1"}
@@ -630,7 +607,7 @@ def test_config_check_refuses_agent_sizing_like_the_deploy_path():
 
 
 def test_config_check_mirrors_the_splunk_gateway_refusals(tmp_path):
-    """#1077: airgap:config check refuses what map_values.py refuses (one owner,
+    """airgap:config check refuses what map_values.py refuses (one owner,
     team_tools_config), with the same fixed text and no value echoed; a valid
     enabled selection and the default (off) pass."""
     from scripts.airgap.config_tool import check_config
@@ -669,7 +646,7 @@ def test_config_check_mirrors_the_splunk_gateway_refusals(tmp_path):
 
 
 def test_config_check_mirrors_the_zos_read_refusals():
-    """#1294: airgap:config check refuses what map_values.py refuses (one owner,
+    """airgap:config check refuses what map_values.py refuses (one owner,
     zos_read_config), ADR-0012's unsafe combinations included, with the same
     fixed text and no value echoed; a valid enabled selection and the default
     (off) pass."""
@@ -698,7 +675,7 @@ def test_config_check_mirrors_the_zos_read_refusals():
         ({"ZOS_FTP_TRANSPORT_MODE": "zq-auto"}, "ZOS_FTP_TRANSPORT_MODE must be ftps or plain"),
         ({"ZOS_READ_ENABLED_TOOLS": "zq_write"}, "ZOS_READ_ENABLED_TOOLS must be a subset"),
         ({"ZOS_READ_AUDIT_SECRET": ""}, "ZOS_READ_ENABLED=true refused without ZOS_READ_AUDIT_SECRET"),
-        # #1400: the docs Pipe's secret, required and in a Secret of its own.
+        # The docs Pipe's secret, required and in a Secret of its own.
         ({"ZOS_READ_PIPE_SECRET": ""}, "ZOS_READ_ENABLED=true refused without ZOS_READ_PIPE_SECRET"),
         ({"ZOS_READ_PIPE_SECRET": "zos-bridge"}, "ZOS_READ_PIPE_SECRET must differ from ZOS_READ_SECRET"),
         ({"ZOS_READ_PIPE_SECRET": "zq_pipe"}, "ZOS_READ_PIPE_SECRET must be a DNS-subdomain Secret name"),
@@ -784,7 +761,6 @@ def test_unchanged_airgap_env_renders_byte_identical_values_and_manifests(tmp_pa
         install_rendering_helm(workdir)
         shutil.copy2(REPO / "images.txt", workdir / "images.txt")
         shutil.copy2(REPO / "charts/qdrant-openshift.values.yaml", workdir / "charts/qdrant-openshift.values.yaml")
-        # Copy vendored qdrant chart tgz stub
         for tgz in (REPO / "charts").glob("qdrant-*.tgz"):
             shutil.copy2(tgz, workdir / "charts" / tgz.name)
         cfg = {
@@ -833,7 +809,7 @@ def test_unchanged_airgap_env_renders_byte_identical_values_and_manifests(tmp_pa
 
 
 def test_registry_defaults_match_values_yaml_and_settings(tmp_path):
-    """Issue #1284 B1: every mapped registry default must match the actual
+    """Every mapped registry default must match the actual
     deployed default — `charts/mainframe-rag/values.yaml` when the chart sets
     a value, or `Settings()` when the chart omits the key so the pod inherits
     its runtime default (e.g. LLM_STREAM=False)."""
@@ -857,11 +833,11 @@ def test_registry_defaults_match_values_yaml_and_settings(tmp_path):
         "EMBED_MODEL_REVISION",
         "AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES",
         "OPENWEBUI_IDP_EGRESS_CIDRS",
-        # Comma-separated strings in airgap.env, lists in values.yaml (#1077).
+        # Comma-separated strings in airgap.env, lists in values.yaml.
         "TEAM_MODEL_EGRESS_CIDRS",
         "SPLUNK_EGRESS_CIDRS",
         "SPLUNK_GATEWAY_IDP_EGRESS_CIDRS",
-        # Comma-separated strings in airgap.env, lists or a FIRST-LAST object in values.yaml (#1294).
+        # Comma-separated strings in airgap.env, lists or a FIRST-LAST object in values.yaml.
         "ZOS_READ_APPROVED_ROLES",
         "ZOS_READ_DATASET_ALLOWLIST",
         "ZOS_READ_ENABLED_TOOLS",
@@ -910,7 +886,7 @@ def test_registry_defaults_match_values_yaml_and_settings(tmp_path):
 
 
 def test_config_check_matches_map_values_for_metrics_enabled_spelling(tmp_path):
-    """Issue #1284 B2: `map_values.py` enables metrics only on exact
+    """`map_values.py` enables metrics only on exact
     `METRICS_ENABLED=true`. `config check` must reject `METRICS_ENABLED=1` with
     `SERVICEMONITOR_ENABLED=true` just like `validate.sh` / `deploy.sh`."""
     make_bin_tree(tmp_path, ["common.sh", "config.sh"])

@@ -1,9 +1,9 @@
-"""Budget resolve CLI (serving-budget track, PR-B).
+"""Budget resolve CLI.
 
 Single consumer: scripts/run_local_vllm.sh evals the stdout assignments, so
 stdout carries ONLY KEY='value' lines — diagnostics go to stderr. Every value
-is charset-validated before emission; a future table edit producing an
-unsafe value fails closed instead of injecting into a shell eval.
+is charset-validated before emission, so an unsafe table value fails closed
+instead of injecting into a shell eval.
 """
 
 from __future__ import annotations

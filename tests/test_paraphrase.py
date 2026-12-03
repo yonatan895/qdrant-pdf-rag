@@ -1,4 +1,4 @@
-"""Paraphrase retrieval instrument (issue #78 sequence): generator behavior and
+"""Paraphrase retrieval instrument: generator behavior and
 file validity. All hermetic — PDFs are generated at runtime, never committed."""
 
 import json

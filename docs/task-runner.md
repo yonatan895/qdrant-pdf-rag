@@ -133,7 +133,7 @@ runner self-test with plain `pytest`:
 - a per-worktree `.venv` from `sh scripts/tools/run-task.sh dev:setup` (default
   `PY=python3`; the host CPython and qualified wheelhouse must be available).
   The environment then sits inside the checkout; the GitLab parity tests still
-  name its installed plugins as CI does (#1388). The wheelhouse is
+  name its installed plugins as CI does. The wheelhouse is
   `.tools/python-wheels/dev`, shared with main through the `.tools` symlink,
   so it can hold wheels the current dev lock does not select. `dev:setup`
   alone accepts them (`prepare_python.py --allow-extra-wheels`): it names them,
@@ -337,19 +337,18 @@ run during discovery, and there are no remote or optional includes.
 <a id="shim-exit"></a>
 ## Older command names
 
-Task is the canonical documented interface. #402 increments C/D supplied the
-offline handoff and removed the Make adapter: no runtime Make dependency or
+Task is the canonical documented interface: no runtime Make dependency or
 Task → Make delegation remains in supported workflows. The old Make → Task map
 is retired and was not one-for-one: `local-jaeger`, `query-demo`, `run-agent`,
 `chart` and `loadtest` changed shape or name (for example `local:openobserve:*`,
 `local:query`/`local:agent`, `artifacts:chart-*`, `eval:load`). Use `--list` and
 `<task> --summary`, not a copied table. Dated evidence and old signed bundles
 retain their original command spelling and their own bundled interface.
-Tasks added since the map (#1070/#1074) are `airgap:retire-legacy`,
+Tasks added since the map are `airgap:retire-legacy`,
 `artifacts:openwebui-image` and `local:openwebui:{dev-up,dev-dry-run,dev-down,acceptance}`;
 they wrap `retire_legacy.sh`, `images/openwebui/Containerfile` and
 `scripts/openwebui/dev.sh`/`acceptance.sh`, and take script flags after `--`.
-`airgap:config` (#1284) joins them: `show`/`check` over the operator-key
+`airgap:config` joins them: `show`/`check` over the operator-key
 registry's surfaces, wrapped by `scripts/airgap/config.sh`.
 
 ### Retained local Helm acceptance and maintenance
@@ -372,7 +371,7 @@ a container. Omitting it retains the existing anonymous container behavior.
 ### Historical hazard proof
 
 `qa:hazards OUT=/new/evidence/directory` runs the committed candidate through
-[the critical catalogue](testing.md#critical-historical-hazard-sensitivity-482-v2).
+[the critical catalogue](testing.md#critical-historical-hazard-sensitivity).
 Its `PY` default is `.venv/bin/python`; an explicit path selects a prepared CI
 interpreter. `OUT` is required and must not exist. Both values pass as literal
 arguments, including spaces. The runner performs the prerequisite check and

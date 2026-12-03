@@ -1,4 +1,4 @@
-"""Run inside the Open WebUI container by acceptance.py team-tools (#1077); stdlib and the image's own code.
+"""Run inside the Open WebUI container by acceptance.py team-tools; stdlib and the image's own code.
 
 Open WebUI's own MCP client (open_webui.utils.mcp.client.MCPClient, the client a chat's native tool call
 uses) connects to the tool server the chart registered, with the url and the bearer key from this

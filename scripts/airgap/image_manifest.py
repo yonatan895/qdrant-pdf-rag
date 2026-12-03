@@ -3,16 +3,16 @@
 
 Stage callers own registry access and fixed diagnostics. Exit 3 means archive
 manifest checksum mismatch, 4 invalid single-image structure, 5 image mismatch,
-6 an archive blob that differs from its descriptor (#1066).
+6 an archive blob that differs from its descriptor.
 
-Bundle image members are `oci-archive` tars (#1066). `read_archive` is the one
+Bundle image members are `oci-archive` tars. `read_archive` is the one
 reader of that layout for pack, load and the SBOM inventory: `oci-layout`
 version, an `index.json` naming exactly one single-image manifest, and every
 manifest, config and layer blob present once with the size and sha256 its
 descriptor names. The manifest bytes are the registry's (pack copies with
 `--preserve-digests`), so the archive digest is the platform manifest digest.
 
-The dev kit (#1118) ships its image as an OCI layout directory instead (the
+The dev kit ships its image as an OCI layout directory instead (the
 transfer rule forbids archives): `read_layout` runs the same reader over the
 directory's regular files and refuses links and other special files.
 """
@@ -34,8 +34,8 @@ IMAGE_MANIFEST_TYPES = frozenset({
     "application/vnd.oci.image.manifest.v1+json",
     "application/vnd.docker.distribution.manifest.v2+json",
 })
-# Config and layer media types are part of the same family as the manifest
-# (#1066 review N1). A registry that rejects OCI manifests makes skopeo convert
+# Config and layer media types are part of the same family as the manifest.
+# A registry that rejects OCI manifests makes skopeo convert
 # on push; a member whose own descriptors disagree must be refused before any
 # bytes are pushed. Compressed and plain tar layers are accepted; zstd is not,
 # because pack never produces it and the site's skopeo support is unverified.
@@ -245,7 +245,7 @@ def main(argv: list[str]) -> int:
             Path(argv[2]).write_bytes(image.manifest_raw)
             print(image.digest)
         elif len(argv) == 3 and argv[0] == "layout":
-            # The directory form of "archive" (#1118 dev kit).
+            # The directory form of "archive" (the dev kit's OCI layout).
             image = read_layout(Path(argv[1]))
             Path(argv[2]).write_bytes(image.manifest_raw)
             print(image.digest)

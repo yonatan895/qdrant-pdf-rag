@@ -1,11 +1,11 @@
 #!/bin/sh
 # Local OpenObserve trace + metrics backend for `sh scripts/tools/run-task.sh local:stack`
-# (local-dev only; ADR-0006, issue #956). Replaces the retired Jaeger script.
+# (local-dev only; ADR-0006).
 #
 # One loopback port serves the UI, the search API and OTLP/HTTP (:5080). Data
-# lives in a named docker volume, so local traces survive a restart (unlike the
-# retired in-memory Jaeger). Same image digest the air-gap pack mirrors
-# (images.txt); telemetry, GeoIP download and model pricing are off.
+# lives in a named docker volume, so local traces survive a restart. Same image
+# digest the air-gap pack mirrors (images.txt); telemetry, GeoIP download and
+# model pricing are off.
 #
 # Credentials: the root user comes from a mode-0600 env file (created with a
 # random password on first start; never on a command line, never printed).
@@ -96,7 +96,6 @@ if curl -s -m 2 -o /dev/null "$BASE/" 2>/dev/null; then
     die "port $O2_PORT is serving something that is not OpenObserve — free it or set O2_PORT"
 fi
 
-# Credentials file: create once with a random password, then only verify.
 if [ ! -e "$O2_ENV_FILE" ]; then
     mkdir -p "$(dirname "$O2_ENV_FILE")"
     ( umask 077

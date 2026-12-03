@@ -1,4 +1,4 @@
-"""Executed real-browser contracts for the operator console (issue #372).
+"""Executed real-browser contracts for the operator console.
 
 These tests run the SHIPPED `console.js` and `index.html` in a real Chrome
 against the real FastAPI console routes, with a scripted gateway-shaped LLM
@@ -63,9 +63,6 @@ def page(console, browser):
     browser.get(console.url)
     browser.wait("return !!document.querySelector('#messages .empty-state')", what="console boot")
     return browser
-
-
-# -- helpers -----------------------------------------------------------------
 
 
 def store(b: Browser) -> dict:
@@ -450,9 +447,7 @@ def test_cross_tab_writes_are_reconciled_not_overwritten(console, page):
 
 
 def test_list_item_continuation_lines_render_inside_their_item(console, page):
-    """Escaped defect: a plain line under a list item was emitted as a
-    paragraph ahead of the still-open list, so items showed as empty headings
-    below their own bodies. Streamed and reloaded renders keep source order."""
+    """Streamed and reloaded renders both keep source order."""
     answer = (
         "Depends on the reason.\n\n"
         "1. **If revoked:**\nRemove the suspension.\n"
@@ -482,8 +477,8 @@ def test_list_item_continuation_lines_render_inside_their_item(console, page):
 
 
 def test_pipe_tables_render_identically_to_the_server_subset(console, page):
-    """Issue #749: streamed and reloaded GFM tables match the server renderer
-    block for block, including alignment, inline cells and inert hostile text."""
+    """Streamed and reloaded GFM tables match the server renderer block for
+    block, including alignment, inline cells and inert hostile text."""
     from mainframe_rag.webui.routes import render_markdown_subset
 
     answer = (
@@ -635,7 +630,6 @@ def read_clipboard(b: Browser) -> str:
 
 @pytest.mark.parametrize("refused,label", [(False, "Copied"), (True, "Copy failed")], ids=["copied", "refused"])
 def test_copy_on_a_plain_http_origin_falls_back_or_reports_the_refusal(console, insecure_page, refused, label):
-    # No async Clipboard API outside a secure context; a refusal is announced, never swallowed.
     assert insecure_page.eval("return [window.isSecureContext, typeof navigator.clipboard]") == [False, "undefined"]
     console.llm.queue(("token", "Reissue the command after initialization."), ("done",))
     send(insecure_page, "What is IEA500I?")
@@ -852,7 +846,7 @@ def test_reasoning_effort_choice_reaches_the_model_and_survives_reload(console, 
 
 
 def test_console_offers_only_served_efforts_and_explains_a_refused_stale_choice(console, browser, monkeypatch):
-    """#748: Qwen3.8's template accepts low/medium/xhigh. A stale saved High keeps
+    """Qwen3.8's template accepts low/medium/xhigh. A stale saved High keeps
     the server default, Extra high reaches the model verbatim, and a choice the
     deployment stopped offering after page load shows its own fixed message."""
     from mainframe_rag.agent import app as app_mod
@@ -1376,13 +1370,11 @@ def test_clear_all_erases_previous_persisted_data_after_memory_fallback(console,
     wait_state(page, "complete")
 
 
-# -- supplied-excerpt view (issue #635) ------------------------------------------
+# -- supplied-excerpt view --------------------------------------------------------
 
 
 def test_supplied_excerpts_expand_as_data_for_current_response_only(console, page, monkeypatch):
-    """The current response's excerpts expand/collapse, render hostile markup
-    as text, show unknown version and omission status, never reach
-    localStorage or the export, and become unavailable after a reload."""
+    """Excerpts render hostile markup as text and show unknown version and omission status."""
     from mainframe_rag.agent import app as app_mod
 
     hostile = '<script>window.__pwned=1</script><img src="http://x.invalid/a">'
@@ -1430,7 +1422,7 @@ def test_supplied_excerpts_expand_as_data_for_current_response_only(console, pag
     assert "not available" in text(page, ".evidence-unavailable")
 
 
-# -- answer feedback (#780) ----------------------------------------------------
+# -- answer feedback -------------------------------------------------------------
 
 
 class _RecordingFeedback:
@@ -1587,11 +1579,10 @@ def test_a_rebuild_during_an_in_flight_rating_keeps_the_live_box_truthful(consol
 
 
 def test_keyboard_send_keeps_focus_in_its_box_through_failure_and_success(console, browser, monkeypatch):
-    """The lock never drops focus on failure; a successful retry leaves focus on the rated box."""
     feedback = _answered(console, browser, monkeypatch, outcome="unavailable", rating="bad")
     feedback.gate.clear()
     browser.eval("document.querySelector(arguments[0]+' .feedback-submit').focus()", FIRST_RATING)
-    browser.keys("ENTER")  # keyboard send
+    browser.keys("ENTER")
     _in_flight(browser, FIRST_RATING)
     on_submit = "return document.activeElement === document.querySelector(arguments[0]+' .feedback-submit')"
     assert browser.eval(on_submit, FIRST_RATING) is True  # the lock never drops focus
@@ -1682,7 +1673,7 @@ def test_focus_on_a_rated_box_survives_a_rebuild_and_unrated_boxes_take_no_focus
     browser.keys("ENTER")
     browser.wait("return document.querySelector(arguments[0]).textContent === 'Rated: good'", FIRST_RATING,
                  what="rated")
-    console.llm.release("second")  # completion rebuilds every article
+    console.llm.release("second")
     wait_state(browser, "complete", 2)
     assert browser.eval("return document.activeElement === document.querySelector(arguments[0])",
                         FIRST_RATING) is True

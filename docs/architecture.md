@@ -93,10 +93,10 @@ complete its answer-context integration; see the workload status table below.
 | `qdrant` | StatefulSet (vendored chart) | 3 | Cluster mode, P2P 6335 (TLS off), HTTP 6333, gRPC 6334, `restricted-v2` SCC |
 | `rag-agent` | Deployment | 2 | FastAPI, unprivileged, no GPU |
 | `ingest` | One-Shot Job | 1 | High CPU, worker pool, RWO scratch |
-| `zowe-mcp` | Proposed sidecar (ADR-0003); absent from the current Helm chart | Not deployed | Bridge, client and Docs-route wiring exist (#1294 PR 1, PR 2); deployment wiring remains (PR 3). Default-off; enabling requires the ADR-0003 reactivation gate, separate site credentials and written site acceptance |
+| `zowe-mcp` | Proposed sidecar (ADR-0003); absent from the current Helm chart | Not deployed | Bridge, client and Docs-route wiring exist; the read-only FTP bridge renders as its own Deployment `rag-mcp-ftp` under `zosRead` (ADR-0012). Default-off; enabling requires the ADR-0003 reactivation gate, separate site credentials and written site acceptance |
 | `openobserve` | Deployment (default on; `off` sentinel disables; disabling only the backend needs an explicit collector endpoint or `off`) | 1 | OpenObserve, local mode, RWO block PVC, tracing backend |
-| `feedback` | Single-replica StatefulSet `rag-feedback` (ADR-0005, #804), rendered only with `FEEDBACK_ENABLED` (default off; [deploy.md](deploy.md#feedback-service)) | Deployed when enabled | Single SQLite writer for answer-quality records on its own kept RWO block PVC `rag-feedback-data` (never NFS); bearer token from an operator-created Secret; ClusterIP only, ingress limited to agent pods by `rag-feedback-ingress`; purges its own retention window in-process and exports purge outcomes on a bearer-protected `/metrics`; agents send to it best-effort when `FEEDBACK_ENABLED` (default off). Not console session state, which stays in browser `localStorage` (ADR-0004) |
-| `open-webui` | Accepted (ADR-0007, #1070); absent from the current Helm chart | Not deployed | Optional docs front end behind a default-off flag: one replica, OIDC login, chats in SQLite on a kept RWO block PVC (never NFS) with a 30-day retention purge. It reaches the corpus only through a repository-owned Pipe over the agent's `/v1/chat`, with no model connection or gateway key. Its built-in RAG and vector store are off and proven empty, and egress is limited to the agent, DNS and the IdP. The console stays the fallback and HA path |
+| `feedback` | Single-replica StatefulSet `rag-feedback` (ADR-0005), rendered only with `FEEDBACK_ENABLED` (default off; [deploy.md](deploy.md#feedback-service)) | Deployed when enabled | Single SQLite writer for answer-quality records on its own kept RWO block PVC `rag-feedback-data` (never NFS); bearer token from an operator-created Secret; ClusterIP only, ingress limited to agent pods by `rag-feedback-ingress`; purges its own retention window in-process and exports purge outcomes on a bearer-protected `/metrics`; agents send to it best-effort when `FEEDBACK_ENABLED` (default off). Not console session state, which stays in browser `localStorage` (ADR-0004) |
+| `open-webui` | Accepted (ADR-0007); absent from the current Helm chart | Not deployed | Optional docs front end behind a default-off flag: one replica, OIDC login, chats in SQLite on a kept RWO block PVC (never NFS) with a 30-day retention purge. It reaches the corpus only through a repository-owned Pipe over the agent's `/v1/chat`, with no model connection or gateway key. Its built-in RAG and vector store are off and proven empty, and egress is limited to the agent, DNS and the IdP. The console stays the fallback and HA path |
 | `bm25-weights` | Baked in images | — | FastEmbed `Qdrant/bm25`; no runtime download |
 
 - **Storage Constraint:** Qdrant persistent data volume **must** be RWO Block storage (NFS and object storage are refused). Ingest work volume is also RWO Block. The corpus volume may be mounted as read-only NFS or PVC.
@@ -136,14 +136,14 @@ consumers. A filename list cannot establish that a change is isolated.
 At each row ask: **What false implementation could satisfy our current local
 assertion?** A complete inventory does not prove complete searchable coverage;
 a physical name does not prove immutability; a local progress lock does not
-prove publication serialization. These are outstanding #391 proof boundaries.
+prove publication serialization. These are outstanding proof boundaries.
 
-The [exact-evidence design](evidence-contract.md#evidence-contract) owns M1/A0's
+The [exact-evidence design](evidence-contract.md#evidence-contract) owns the
 proposed build/reference identity, immutable publication, access, retention and
 compatibility decisions. Its state tables explicitly separate existing behavior
-from later #405/#391/#373/#360 implementation and platform acceptance.
+from later implementation and platform acceptance.
 
-M1/A1 narrows the existing core boundaries: transports call shared use cases;
+The answer core keeps narrow boundaries: transports call shared use cases;
 core consumes typed retrieval/model ports; adapters own concrete storage and
 sync/async compatibility. Serving read capabilities remain separate from
 publication/admin writes. Core cannot depend on `agent.app`, console routes,
@@ -152,7 +152,7 @@ imports and the operations available to a consumer, not infer read-only authorit
 from a protocol annotation alone. Runtime credentials remain independently
 read-only. Stream token/terminal/error types must preserve buffered recovery and
 post-emission no-replay behavior, along with cancellation and client ownership.
-`AnswerCoreDeps` now receives `Retriever` and `AnswerModel` operations and typed
+`AnswerCoreDeps` receives `Retriever` and `AnswerModel` operations and typed
 prompt builders; it has no raw Qdrant/embedder/admin handle. `ModelAdapter`
 adapts sync/async calls with structured `ChatResult` completions and token/done
 mappings. Bare strings are rejected; finish/usage metadata is never invented. Errors
@@ -164,7 +164,7 @@ it created (`AsyncExitStack`: startup failure, shutdown, cancellation); requests
 use an `AgentResources` view that never closes anything.
 
 Retrieval SDK dispatch is unchanged. Beneath it, serving holds only the async
-read protocol `ports.AsyncQdrantReader` (#369): retrieval, the serving gate,
+read protocol `ports.AsyncQdrantReader`: retrieval, the serving gate,
 the evidence service and `AgentResources` await it and cannot write through
 their handle. Sync tooling enters through `ports.AsyncReaderAdapter` (the
 `retrieve.query.search` wrapper), and only ingest/admin code holds the writer
@@ -179,9 +179,7 @@ The three core modules carry their strict mypy options inline; ordinary
 `qa:typecheck` enforces them without changing shared pytest/verifier configuration.
 `tests/test_answer_core.py` checks forbidden imports, rejects storage injection and
 write use through the actual core operation, and exercises model parity and
-stream cleanup followed by the next operation. Low-level SDK protocol assignment
-pins are retired with the removed SDK-interface rewrite; existing retrieval
-client behavior tests remain unchanged.
+stream cleanup followed by the next operation.
 
 ### 4.1 Document Ingest & Chunking
 
@@ -216,8 +214,9 @@ citation eligibility, abstention, provisional/completed output and limitations.
 Answer/chat/console share `answer_core`. Search never invokes an LLM. Answering
 uses the configured reasoning model; citation eligibility alone is not semantic
 support or script validation. ADR-0003 live-state routing/fetch helpers exist
-behind a default-off flag, but endpoint prompt wiring is still required under
-ROADMAP #90/#91. Splunk remains caller-supplied context.
+behind a default-off flag, but endpoint prompt wiring is still required
+(ROADMAP: agent-initiated live-state retrieval and read-only ops tool-calling).
+Splunk remains caller-supplied context.
 
 ### 4.5 Outbound HTTP, Agent Lifespan & API Contracts
 
@@ -263,8 +262,8 @@ src/mainframe_rag/
     representation.py # Stored contract, migration state, reader compatibility
     completion.py     # Per-document verification and progress lock
     publish.py        # Staging and final publication checks
-    catalog.py        # Publish-time source catalog, one entry per published revision (issue #827)
-    bounds.py         # Opt-in embed-input and per-document size bounds; refuse, never truncate (issue #374)
+    catalog.py        # Publish-time source catalog, one entry per published revision
+    bounds.py         # Opt-in embed-input and per-document size bounds; refuse, never truncate
     inventory.py      # Ingest progress tracking
     embed.py          # vLLM dense & FastEmbed BM25 embedder; embed-text builder
     qdrant_io.py      # Collection creation & upsert batching
@@ -272,7 +271,7 @@ src/mainframe_rag/
     run_ingest.py     # Ingest CLI worker orchestration
     build.py          # Versioned immutable build binding
     placement.py      # Replica-placement evaluation for HA acceptance
-    rules_version.py  # Extraction-rules version (issue #124)
+    rules_version.py  # Extraction-rules version
     seal.py           # Stored-content certificate for immutable builds
   retrieve/
     query.py          # Batched prefetch, weighted RRF fusion, diversification (sync + async)
@@ -287,8 +286,8 @@ src/mainframe_rag/
     answer.py         # Reasoning LLM client (sync/async/SSE), prompt construction, condensation & citation grounding
     answer_core.py    # Shared engine: retrieval(optional), prompt budget, LLM, citation parse
     serving.py        # Read-only physical-generation gate and TTL cache
-    evidence.py       # Exact-evidence service: references, exact reads, source listing (issues #405, #828)
-    admission.py      # Bounded request admission slots and FIFO wait queue (issue #374)
+    evidence.py       # Exact-evidence service: references, exact reads, source listing
+    admission.py      # Bounded request admission slots and FIFO wait queue
     sse.py            # SSE payloads: /v1/answer events + OpenAI chat chunks/errors/[DONE]
     tokenizer.py      # vLLM /tokenize counting with estimator fallback
     cites.py          # Citation shape validation & extraction
@@ -296,15 +295,15 @@ src/mainframe_rag/
     live_state.py     # Zowe live-state routing/fetch and the Docs-path observation (ADR-0003, ADR-0012, default-off)
     zowe_mcp.py       # Zowe MCP client (read-only tools; mock backend for sim)
     chat_turn.py      # One active-user boundary for chat routes, retrieval and prompts
-    user_message.py   # Long messages: derived retrieval query, token-budgeted prompt text (#1192)
+    user_message.py   # Long messages: derived retrieval query, token-budgeted prompt text
     core_ports.py     # Typed operations supplied to the answer use case
     model_adapter.py  # Normalizes legacy chat/stream seams; never owns the shared client
     resources.py      # Per-request read-only view of lifespan-owned clients; retrieval wiring + core deps
-  feedback/           # Answer feedback (issue #780, ADR-0005)
+  feedback/           # Answer feedback (ADR-0005)
     store.py          # SQLite store and vocabulary owner: answers, one rating per answer, purge
     service.py        # Single-writer HTTP service over the store (bearer token, fixed error codes)
-    exchange.py       # Operator CLI: canonical JSONL export (read-only snapshot) and import (#805)
-    report.py         # Offline report from an export file: counts and bounded labels, no text (#805)
+    exchange.py       # Operator CLI: canonical JSONL export (read-only snapshot) and import
+    report.py         # Offline report from an export file: counts and bounded labels, no text
     client.py         # Agent-side best-effort client: bounded queue, counted drops, console ratings
   webui/
     routes.py         # Operator console routes (/ui): fail-closed gate, HTMX form/SSE, CSP
@@ -314,7 +313,7 @@ src/mainframe_rag/
   eval/               # Evaluation measurement core: datasets, retrieval scoring, answers/answer-tier, judging, chat A/B, performance/quality gates, promotion verdicts, reports, statistics, load
   mcp/
     server.py         # MCP framing: JSON-RPC dispatch, tool schemas, transports
-    knowledge.py      # Read-only knowledge MCP adapter over the agent's search, evidence and sources routes (issue #405)
+    knowledge.py      # Read-only knowledge MCP adapter over the agent's search, evidence and sources routes
     bridge.py         # FTP transport for the read-only Zowe MCP bridge (ADR-0003)
     mock.py           # Filesystem-backed mock z/OS backend (test-only)
   config.py           # Pydantic Settings & environment validation
@@ -331,5 +330,4 @@ src/mainframe_rag/
 This file states the design; the deep contracts, rationale and constants live
 with their owners. The machine-checked
 [context map](agent-workflow.md#context-map) is the current contract-to-owner
-index (one fact, one owner) and is verified by `qa:context`; it replaces the
-hand-maintained list that used to sit here.
+index (one fact, one owner) and is verified by `qa:context`.

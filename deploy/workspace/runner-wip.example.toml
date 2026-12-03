@@ -1,6 +1,6 @@
-# GitLab Runner configuration for the `wip` registration (ADR-0009 section 2,
-# GH#1118): three slots for branch pipelines. The `gate` registration
-# (runner-gate.example.toml) differs only in name, concurrent and limit.
+# GitLab Runner configuration for the `wip` registration (ADR-0009 §2): three
+# slots for branch pipelines. The `gate` registration (runner-gate.example.toml)
+# differs only in name, concurrent and limit.
 #
 # Delivery: replace every ${NAME} below, store the result as the `config.toml`
 # key of a ConfigMap in the CI namespace, and name that ConfigMap in the

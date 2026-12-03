@@ -1,26 +1,25 @@
 # ADR-0015: Splunk gateway over the site's Splunk MCP Server, templates only
 
-- **Status:** approved by the maintainer 2026-11-25 (in session); accepted by
-  merging. The maintainer set the direction on 2026-11-25 (in session): the
+- **Status:** approved by the maintainer 2026-11-25; accepted by
+  merging. The maintainer set the direction on 2026-11-25: the
   site runs Splunk's own MCP Server app, it accepts raw SPL, and its token
   user reads exactly the indexes every team member can read. The same day
   the maintainer approved bearer mode as named exception B2 (D7), allowlisted
-  macros with a start-up check (D9) and gateway-wide caps (D10). Tracker #1075; build
-  issue #1077; identity #1088. This record **amends**
+  macros with a start-up check (D9) and gateway-wide caps (D10). This record **amends**
   [ADR-0010](0010-team-tools-on-open-webui.md) (TD5's form, TD7's credential
   and go-live input 3) and [ADR-0011](0011-gateway-caller-classes.md) (the
   E1 row of the shared-credentials table, which also gains B2), as
   "Amendments and unchanged clauses" lists. It also supersedes the "Splunk
-  REST only, no Splunk-side install" requirement and the escaping wording in
-  #1077's issue body. Accepting it deploys nothing: the gateway ships
+  REST only, no Splunk-side install" requirement and the escaping wording of
+  the gateway's original build plan. Accepting it deploys nothing: the gateway ships
   default-off, and its chart and Open WebUI registration are a later pull
   request, as for GitLab ([ADR-0014](0014-gitlab-team-token-gateway.md) D5).
-  Status note 2026-11-25: the deployment pull request (#1077 part 2) adds
+  Status note 2026-11-25: a later deployment change adds
   the default-off chart objects, NetworkPolicy and Open WebUI registration
   for this gateway ([deploy](../deploy.md#splunk-gateway-deploy)). The
   decisions above are unchanged.
 - **Context:**
-  - #1077 planned a gateway that calls Splunk REST (`/services/search/jobs`)
+  - The original build plan was a gateway that calls Splunk REST (`/services/search/jobs`)
     with a read-only service token and no Splunk-side install.
   - The site's platform team installed Splunk's MCP Server app (Splunkbase
     7931, version 1.0.5 at the site) on the Splunk management port at
@@ -88,11 +87,11 @@ documentation.
    stream the server keeps open cannot hold a call), echoes a session id
    when one is issued, and renews an expired session once per call. One
    session serves the process.
-2. **D2, templates only.** The model never writes SPL (#1077 and ADR-0010
-   unchanged). Each site template becomes one tool with typed parameters.
+2. **D2, templates only.** The model never writes SPL (the original plan and
+   ADR-0010 unchanged). Each site template becomes one tool with typed parameters.
    The gateway composes the search:
    `search index="…" earliest=… latest=… (<template terms>) <template pipeline> | head <rows>`,
-   then the TD5 comment (D6). The template's search terms are
+   then the attribution comment (D6). The template's search terms are
    parenthesised because Splunk evaluates `OR` before the implicit `AND`: an
    `OR` in a template cannot bind to the gateway's own terms.
    The index clause comes from the template's fixed indexes or one
@@ -137,7 +136,7 @@ documentation.
    configuration) with its D9 verdict. The probe never prints the token, a
    row, a field value, an index name, a query or a macro definition; its
    only numbers from site data are 0-or-1 event counts.
-6. **D6, TD5 attribution as an SPL comment, with an off switch.** Each
+6. **D6, ADR-0010 TD5 attribution as an SPL comment, with an off switch.** Each
    search ends with an SPL inline comment (Splunk's triple-backtick syntax)
    holding `mfr sub_hash=<16 hex> req=<request id>`. Whether the run-query guardrail accepts a comment
    is a site check. If it refuses one, `attribution_comment: false` drops
@@ -147,12 +146,11 @@ documentation.
 7. **D7, caller authentication by switch: `SPLUNK_AUTH_MODE=oidc|bearer`.**
    `oidc` (default) is ADR-0010's caller verification, with
    `require_single_audience=True` fixed by the entry point. `bearer` is
-   named exception **B2**, approved by the maintainer on 2026-11-25 (in
-   session), the Splunk twin of ADR-0014 B1. One shared secret
+   named exception **B2**, approved by the maintainer on 2026-11-25, the Splunk twin of ADR-0014 B1. One shared secret
    (`SPLUNK_GATEWAY_BEARER_SECRET`) is held only by Open WebUI, with the same
    deployment guards as ADR-0014 D4 (a) and (b). In bearer mode the caller is
    `service:openwebui`: the per-caller limits cover the whole instance, and
-   the TD5 hash is the same for every search, so per-person attribution is
+   the attribution hash is the same for every search, so per-person attribution is
    only Open WebUI's chat history. The bearer-mode per-caller defaults are 3
    searches in flight and 60 a minute, unless the configuration sets them.
    `oidc` mode keeps the runtime's per-user defaults. Both modes also apply
@@ -169,7 +167,7 @@ documentation.
    names): `` `name` `` or `` `name(arg,…)` ``, where an argument is a
    parameter placeholder, a literal token or a double-quoted literal with no
    placeholder. Parameters still never carry a backtick (D3). Any other
-   backtick span, a comment included, is refused; the gateway's own TD5
+   backtick span, a comment included, is refused; the gateway's own attribution
    comment is the only exception, and the gateway appends it after the
    checks. When the configuration loads, each call is parsed and checked
    against the allowlist. Before serving, the gateway reads the definitions
@@ -232,7 +230,7 @@ documentation.
 | Credential | Class | What it reaches, and the premise |
 |---|---|---|
 | E1. Splunk encrypted MCP token (ADR-0010 TD7, this record D1) | Named exception | MCP calls as one Splunk user whose role holds `mcp_tool_execute` and the team's index role, read-only. The token cannot call Splunk REST. Premise: every team-group member can search the same indexes with their own account (confirmed by the maintainer, 2026-11-25). Splunk recommends per-user tokens; the exception holds only while the premise does. If it fails, per-user tokens are required, and that needs a new decision first |
-| B2. Splunk gateway bearer secret (D7) | Service-to-service caller credential, named exception approved by the maintainer 2026-11-25 (in session) | Calls the gateway's template tools as `service:openwebui`. Premise: one caller service, Open WebUI, holds it; the NetworkPolicy admits only that service (ADR-0014 D4 guards (a) and (b) applied to this gateway); attribution is shared, one hash for every search. If the premise fails, the gateway runs in `oidc` mode |
+| B2. Splunk gateway bearer secret (D7) | Service-to-service caller credential, named exception approved by the maintainer 2026-11-25 | Calls the gateway's template tools as `service:openwebui`. Premise: one caller service, Open WebUI, holds it; the NetworkPolicy admits only that service (ADR-0014 D4 guards (a) and (b) applied to this gateway); attribution is shared, one hash for every search. If the premise fails, the gateway runs in `oidc` mode |
 
 ## Guarantees and what establishes them
 
@@ -254,10 +252,10 @@ documentation.
 | ADR-0010 TD7 | One read-only Splunk service token | One encrypted Splunk MCP token (E1), MCP-only, for a user with `mcp_tool_execute` and the team's index role. Premise unchanged |
 | ADR-0010 TD5 | The hash and request id in an SPL comment | Unchanged by default. The site may turn the comment off when the guardrail refuses it (D6); in bearer mode (B2) the hash names the instance |
 | ADR-0010 go-live input 3 | Search-head URL and CA, a read-only role and service token, egress, templates | The MCP Server's management-port URL and CA, the token user (`mcp_tool_execute` plus the team's index role, no write capabilities), the encrypted token as a Secret, egress to the management port, templates and `allowed_indexes`, and the site-probe receipt |
-| ADR-0010 amendments table and ADR-0014's V2 row (`auth_type`) | A static bearer key for the GitLab gateway in bearer mode (B1) | Also for the Splunk gateway in bearer mode (B2), approved 2026-11-25 |
+| ADR-0010 amendments table and ADR-0014's V2 row (`auth_type`) | A static bearer key for the GitLab gateway in bearer mode (ADR-0014 B1) | Also for the Splunk gateway in bearer mode (B2), approved 2026-11-25 |
 | ADR-0011 shared credentials | E1 a read-only Splunk service token | E1 as above; adds B2 |
-| ADR-0011 D1 and G1 | Every user-class call carries one verified user | Unchanged in `oidc` mode. In `bearer` mode, B2 is the stated exception, as B1 is for GitLab |
-| #1077 issue body | Splunk REST only, no Splunk-side install; values "validated and escaped"; a fake Splunk REST server | The Splunk MCP Server app the platform installed (REST is impossible with an MCP-only token); values validated and rejected, never escaped; a fake Splunk MCP Server |
+| ADR-0011 D1 and G1 | Every user-class call carries one verified user | Unchanged in `oidc` mode. In `bearer` mode, B2 is the stated exception, as ADR-0014 B1 is for GitLab |
+| The gateway's original build plan | Splunk REST only, no Splunk-side install; values "validated and escaped"; a fake Splunk REST server | The Splunk MCP Server app the platform installed (REST is impossible with an MCP-only token); values validated and rejected, never escaped; a fake Splunk MCP Server |
 | ADR-0010 TD1 to TD4, TD6, TD8; ADR-0011 D2 to D4, G2 to G6; ADR-0014 | | Unchanged |
 
 ## Open site checks (before go-live)
@@ -273,7 +271,7 @@ Receipt checks: `splunk.initialize` (negotiated version, session issued,
 JSON or event stream), `splunk.startup_check` (D4's verdict),
 `splunk.result_shape` (`| makeresults count=1` returns rows where
 `result_source` and `result_path` look), `splunk.comment` (the same search
-with the TD5 comment, against that control), `splunk.search_prefix` (one
+with the attribution comment, against that control), `splunk.search_prefix` (one
 count over the first allowed index with and without a leading `search`;
 counts only), `splunk.composed_search` (a search composed as a tool call
 composes one), and `splunk.macros` (D9's verdict, with counts). Exit codes are the shared probe codes. The site-private block
@@ -304,7 +302,7 @@ defaults: keep it at the site.
 
 - Team members get templated Splunk answers through the platform's own MCP
   Server, with no REST credential and no search-job lifecycle in the gateway.
-- Splunk's audit shows the token user. Per-person attribution is the TD5
+- Splunk's audit shows the token user. Per-person attribution is the D6
   comment plus the gateway's decision log, or only Open WebUI's chat history
   in bearer mode.
 - A Splunk MCP upgrade that drops 2025-06-18 and 2025-03-26 (for example a

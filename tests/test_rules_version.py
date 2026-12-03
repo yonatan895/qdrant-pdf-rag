@@ -1,10 +1,9 @@
-"""Extraction-rules versioning tests (issue #124).
+"""Extraction-rules versioning tests.
 
-The #120 failure: a retrieval-side MSG_RE widening desynced queries (new
-rules) from payloads (old rules) because nothing versioned the extraction
-rules and content-unchanged docs never re-ingest. The version must be
-computed (never hand-bumped), gate both skip layers, and fail closed on
-collection mismatch.
+Unversioned extraction rules let a retrieval-side change (e.g. widening
+MSG_RE) desync queries (new rules) from payloads (old rules), because
+content-unchanged docs never re-ingest. The version must be computed (never
+hand-bumped), gate both skip layers, and fail closed on collection mismatch.
 
 Hermetic: no Qdrant, no network — fakes for the port, temp files for the
 hash seam."""
@@ -23,8 +22,8 @@ from mainframe_rag.ingest.rules_version import (
 )
 from tests.helpers_builder import staging_builder  # noqa: F401 — fixture
 
-# Real runs publish (in-place ingest retired, #360); these tests cover the
-# builder against a fixed collection through tests/helpers_builder.py.
+# Real runs are alias publications; these tests cover the builder against a
+# fixed collection through tests/helpers_builder.py.
 pytestmark = pytest.mark.usefixtures("staging_builder")
 
 
@@ -41,16 +40,10 @@ def test_version_is_stable_and_covers_all_payload_producers() -> None:
 
 
 # The version is the bytes of the rule modules, so ANY edit to one (even an
-# exception rename) marks every stored corpus reembed_required. #776 did that
-# silently (94d7c565 -> ef1c7f19, restored here). A real extraction change
-# updates this pin deliberately under its own approved concern (AGENTS.md:
-# no silent baseline changes); unrelated code belongs outside rule modules.
-# #839 (vendor resolved below the corpus root) moved it 94d7c565 -> 765dfe66;
-# #849 (path layout only at exactly four levels) moved it -> c47352b2.
-# The #990 rules bump (#1001 pre-outline pages, #1020 advancing label ranges,
-# #998 metadata sanitizing and heading_path bounds, #1007 collision
-# remediation text, #990 `|` escaping and one source_rev mapping) moved it
-# ced400a7 -> 6930569f.
+# exception rename) marks every stored corpus reembed_required. A real
+# extraction change updates this pin deliberately under its own approved
+# concern (AGENTS.md: no silent baseline changes); unrelated code belongs
+# outside rule modules.
 RULES_VERSION_PIN = "6930569f7b0057a9"
 
 
@@ -79,9 +72,8 @@ def _package_imports(path) -> set[str]:
 def test_rule_modules_import_only_rule_modules() -> None:
     """The hashed set is closed under package imports. A rule module that
     imports payload-shaping code from outside the set lets that code change
-    stored payloads without changing the version, the silent desync #124
-    exists to prevent (walk.py labels, identity.py keys and the payload
-    mapping in qdrant_io.py were outside it)."""
+    stored payloads without changing the version: the silent desync the version
+    exists to prevent."""
     import importlib.util
 
     rules = {p.resolve() for p in rule_module_paths()}
@@ -96,10 +88,10 @@ def test_rule_modules_import_only_rule_modules() -> None:
 
 
 def test_stored_payload_is_owned_by_a_rule_module(monkeypatch) -> None:
-    """upsert_chunks stores exactly point_payload's mapping (carrying
-    rules_v), and that mapping, like the contextual-prefix normalization
-    recipe (review of #701), lives in a hashed module: adding or deriving a
-    stored field anywhere else would bypass the version."""
+    """upsert_chunks stores exactly point_payload's mapping (carrying rules_v),
+    and that mapping, like the contextual-prefix normalization recipe, lives in
+    a hashed module: adding or deriving a stored field anywhere else would
+    bypass the version."""
     import inspect
     from types import SimpleNamespace
 
@@ -110,7 +102,7 @@ def test_stored_payload_is_owned_by_a_rule_module(monkeypatch) -> None:
     assert Path(inspect.getfile(point_payload)).resolve() in hashed
     assert Path(inspect.getfile(normalize_context)).resolve() in hashed
     # context.normalize_context is exactly a call-time delegation to the hashed
-    # recipe (deferred import, #1318): any other statement, argument change or
+    # recipe (deferred import): any other statement, argument change or
     # pre/post-processing would change stored prefixes without moving rules_v.
     import ast
     import textwrap
@@ -126,7 +118,7 @@ def test_stored_payload_is_owned_by_a_rule_module(monkeypatch) -> None:
     assert ast.dump(wrapper) == ast.dump(delegation)
     client, parsed, chunk = _upsert_one({"c1": "situating gist"})
     # Both contextual call sites normalize through the rule module's recipe at
-    # call time (the import is deferred there, #1318), never a local copy.
+    # call time (the import is deferred there), never a local copy.
     seen: list[str] = []
 
     def recording(text: str, max_chars: int) -> str:
@@ -171,21 +163,21 @@ def test_should_skip_gates_on_rules_version() -> None:
     rec = InventoryRecord(path="x.pdf", sha256="a" * 64, status="upserted", rules_version="v1")
     assert should_skip(rec, "a" * 64, rules_version="v1") is True
     # Rules changed since the record was written: re-ingest despite the
-    # identical file bytes — the whole point of the fix.
+    # identical file bytes.
     assert should_skip(rec, "a" * 64, rules_version="v2") is False
     # Pre-versioning records carry no field and never skip (fail closed).
     old = InventoryRecord(path="x.pdf", sha256="a" * 64, status="upserted")
     assert should_skip(old, "a" * 64, rules_version="v1") is False
     # Sha mismatch still refuses regardless of version.
     assert should_skip(rec, "b" * 64, rules_version="v1") is False
-    # Issue #179: --reingest never skips; the same record skips without the flag.
+    # --reingest never skips; the same record skips without the flag.
     assert should_skip(rec, "a" * 64, rules_version="v1", force_reingest=True) is False
     assert should_skip(rec, "a" * 64, rules_version="v1", force_reingest=False) is True
 
 
 def test_should_skip_treats_latest_skipped_like_upserted() -> None:
-    # Issue #1215: a document whose latest ledger status is "skipped" already
-    # satisfies the same gates as "upserted" (it carries the identical sha256/
+    # A document whose latest ledger status is "skipped" already satisfies the
+    # same gates as "upserted" (it carries the identical sha256/
     # doc_id/rules_version and passed the completion check when written), so
     # re-marking it skipped must not count as a reason to re-parse it next run.
     skipped = InventoryRecord(path="x.pdf", sha256="a" * 64, status="skipped", rules_version="v1")
@@ -198,7 +190,7 @@ def test_should_skip_treats_latest_skipped_like_upserted() -> None:
     # A pre-versioning skipped record carries no field and never skips (fail closed).
     old = InventoryRecord(path="x.pdf", sha256="a" * 64, status="skipped")
     assert should_skip(old, "a" * 64, rules_version="v1") is False
-    # Issue #179: --reingest never skips, whatever the status.
+    # --reingest never skips, whatever the status.
     assert should_skip(skipped, "a" * 64, rules_version="v1", force_reingest=True) is False
     # Every other status still re-processes (fail closed). These are the real
     # vocabulary the ledger writes (see inventory.py: pending | upserted |
@@ -344,9 +336,9 @@ def test_manifest_records_rules_version(tmp_path, monkeypatch) -> None:
 
 # ---------------------------------------------------------------- qdrant skip
 def test_qdrant_skip_gates_on_rules_version(tmp_path, synthetic_pdf, monkeypatch, capsys) -> None:
-    """The third skip layer (live-found on the real_manuals re-stamp): a
-    sha-equal doc whose stored rules_v differs must be deleted and
-    re-upserted by a plain rerun — same file bytes, stale payloads."""
+    """The third skip layer: a sha-equal doc whose stored rules_v differs must
+    be deleted and re-upserted by a plain rerun — same file bytes, stale
+    payloads."""
     from mainframe_rag.ingest import run_ingest
     from mainframe_rag.ingest.ibm_pdf import sha256_file
     from tests.test_run_ingest import _FakeQdrant

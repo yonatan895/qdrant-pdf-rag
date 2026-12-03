@@ -90,7 +90,7 @@ def main(argv: list[str] | None = None) -> int:
     from mainframe_rag.config import load_settings
 
     try:
-        # Venue rule (issue #268): the real-corpus collection is an RC-only
+        # Venue rule: the real-corpus collection is an RC-only
         # instrument even for the perf tier.
         require_rc_for_collection(load_settings().qdrant_collection)
     except VenueError as exc:

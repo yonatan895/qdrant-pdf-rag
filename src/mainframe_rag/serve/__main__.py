@@ -1,4 +1,4 @@
-"""`python -m mainframe_rag.serve` entry point (serving-budget track, PR-B)."""
+"""`python -m mainframe_rag.serve` entry point."""
 
 from mainframe_rag.serve.cli import main
 

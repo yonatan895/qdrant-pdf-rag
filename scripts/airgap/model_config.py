@@ -1,4 +1,9 @@
-"""Pure validation of resolved nonsecret model configuration for air-gap launchers."""
+"""Pure validation of resolved nonsecret model configuration for air-gap launchers.
+
+network_policy and the *_config validators are the one owner of their rules,
+shared by validate.sh (this module's main), airgap:config check
+(config_tool.py) and map_values.py.
+"""
 
 from __future__ import annotations
 
@@ -17,33 +22,32 @@ REASONING_INTEGER_FIELDS = {
     "LLM_RESERVED_OUTPUT_TOKENS": ("reservedOutputTokens", 128, 16384),
     "LLM_THINKING_RESERVE_TOKENS_SIMPLE": ("thinkingReserveTokensSimple", 0, 16384),
     "LLM_THINKING_RESERVE_TOKENS_COMPLEX": ("thinkingReserveTokensComplex", 0, 16384),
-    # Chat history caps (#1268): prior turns kept, characters kept per prior turn.
+    # Chat history caps: prior turns kept, characters kept per prior turn.
     "CHAT_MAX_TURNS": ("chatMaxTurns", 1, 50),
     "CHAT_MAX_PRIOR_TURN_CHARS": ("chatMaxPriorTurnChars", 200, 5000),
-    # Retrieval depth (#1191): hits per answer, chunks kept per manual.
+    # Retrieval depth: hits per answer, chunks kept per manual.
     "ANSWER_HIT_LIMIT": ("answerHitLimit", 1, 32),
     "RETRIEVE_MAX_CHUNKS_PER_DOC": ("retrieveMaxChunksPerDoc", 1, 10),
-    # Tokens priced per pasted image (#1287): config.Settings bounds.
+    # Tokens priced per pasted image, then pasted-image limits (only the agent
+    # hop reads them): config.Settings bounds.
     "LLM_IMAGE_TOKEN_RESERVE": ("imageTokenReserve", 256, 65536),
-    # Pasted-image limits at the agent (#1287 decision 7; operator keys since
-    # #1368): config.Settings bounds. Only the agent hop reads them.
     "CHAT_IMAGE_MAX_BYTES": ("chatImageMaxBytes", 1024, 20971520),
     "CHAT_IMAGE_MAX_COUNT": ("chatImageMaxCount", 1, 8),
     "CHAT_IMAGE_MAX_PIXELS": ("chatImageMaxPixels", 4096, 33554432),
 }
-# Dense embed request bounds for the ingest Job (#1406): config.Settings bounds.
+# Dense embed request bounds for the ingest Job: config.Settings bounds.
 INGEST_INTEGER_FIELDS = {
     "EMBED_REQUEST_MAX_CHARS": ("embedRequestMaxChars", 1000, 1000000),
     "EMBED_REQUEST_MAX_INPUTS": ("embedRequestMaxInputs", 1, 256),
-    # Operator bounds inside the unbounded Settings field (#1413); default 120.
+    # Operator bounds inside the unbounded Settings field; default 120.
     "QDRANT_INGEST_TIMEOUT_S": ("qdrantIngestTimeoutSeconds", 30, 600),
 }
-# Decimal seconds for the ingest Job (#1413): operator bounds inside the
+# Decimal seconds for the ingest Job: operator bounds inside the
 # unbounded Settings float (default 60); the agent's embed timeout is not keyed.
 INGEST_SECONDS_FIELDS = {
     "EMBED_TIMEOUT_S": ("embedTimeoutSeconds", 10, 600),
 }
-# Embedding-model input bound (#1413): operator bounds inside the Settings
+# Embedding-model input bound: operator bounds inside the Settings
 # 0..1000000 (unset keeps 0 = unbounded). It decides refusal, so one value
 # renders into every pod that reads it (agent + ingest).
 EMBEDDING_INTEGER_FIELDS = {
@@ -54,12 +58,12 @@ REASONING_EFFORT_FIELDS = {
     "LLM_REASONING_EFFORT_COMPLEX": "reasoningEffortComplex",
 }
 REASONING_EFFORTS = ("low", "medium", "high", "xhigh")
-# Mirrors config.Settings defaults; tests pin both sides (#748).
+# Mirrors config.Settings defaults; tests pin both sides.
 REASONING_EFFORT_DEFAULTS = {"LLM_REASONING_EFFORT_SIMPLE": "medium", "LLM_REASONING_EFFORT_COMPLEX": "medium",
                              "LLM_REASONING_EFFORTS": "low,medium,xhigh"}
-# Model request arguments (#1193). Mirrors mainframe_rag.model_args, which the
+# Model request arguments. Mirrors mainframe_rag.model_args, which the
 # bastion preflight cannot import; tests pin the constants and the refusals of
-# both sides in step. Empty keeps the application default (the earlier request).
+# both sides in step. Empty keeps the application default.
 EXTRA_BODY_KEY = "LLM_EXTRA_BODY"
 EXTRA_BODY_MAX_CHARS = 4096
 EXTRA_BODY_PROTECTED_KEYS = ("model", "messages", "stream", "stream_options")
@@ -72,40 +76,38 @@ EXTRA_BODY_OWNED_KEYS = {
 EFFORT_TRANSPORT_KEY = "LLM_EFFORT_TRANSPORT"
 EFFORT_TRANSPORTS = ("top_level", "chat_template", "none")
 MODEL_ARGUMENT_ENV_KEYS = (EXTRA_BODY_KEY, EFFORT_TRANSPORT_KEY)
-# Prompt-count source (#1266). Mirrors config.TOKEN_COUNT_SOURCES; a test pins
-# both sides. Empty keeps the application default (auto since #1274).
+# Prompt-count source. Mirrors config.TOKEN_COUNT_SOURCES; a test pins both
+# sides. Empty keeps the application default (auto).
 TOKEN_COUNT_SOURCE_KEY = "LLM_TOKEN_COUNT_SOURCE"
 TOKEN_COUNT_SOURCES = ("tokenize", "completion_usage", "auto", "estimate")
-# Antecedent-anchored follow-up retrieval (#1268): optional boolean, exclusive
+# Antecedent-anchored follow-up retrieval: optional boolean, exclusive
 # with CHAT_CONDENSE_ENABLED. The refusal mirrors config.CHAT_FOLLOWUP_MODES_CONFLICT
 # (a test pins both sides).
 FOLLOWUP_ANCHOR_KEY = "CHAT_FOLLOWUP_ANCHOR_ENABLED"
 CHAT_FOLLOWUP_MODES_CONFLICT = (
     "CHAT_CONDENSE_ENABLED and CHAT_FOLLOWUP_ANCHOR_ENABLED are mutually exclusive; enable at most one"
 )
-# Coding mode (#1276): optional boolean, default on in Settings; empty keeps it.
+# Optional booleans; empty keeps the Settings default (coding mode, candidate
+# selection and neighbour expansion on; SPL mode and pasted images off).
 CODING_MODE_KEY = "ANSWER_CODING_MODE_ENABLED"
-# SPL mode (#1293): optional boolean, default off in Settings; empty keeps it.
 SPL_MODE_KEY = "ANSWER_SPL_MODE_ENABLED"
-# Pasted chat images (#1287): optional boolean, default off in Settings; empty keeps it.
 CHAT_IMAGES_KEY = "CHAT_IMAGES_ENABLED"
-# Candidate selection (#1309) and neighbour expansion (#1314): optional
-# booleans, default on in Settings since #1368; empty keeps it.
 SELECT_KEY = "ANSWER_SELECT_ENABLED"
 EXPAND_KEY = "ANSWER_EXPAND_ENABLED"
 REASONING_ENV_KEYS = (*REASONING_INTEGER_FIELDS, *REASONING_EFFORT_FIELDS, "LLM_REASONING_EFFORTS", "LLM_STREAM",
                       *MODEL_ARGUMENT_ENV_KEYS, TOKEN_COUNT_SOURCE_KEY, FOLLOWUP_ANCHOR_KEY, CODING_MODE_KEY,
                       SPL_MODE_KEY, CHAT_IMAGES_KEY, SELECT_KEY, EXPAND_KEY)
 
-# Request admission and total deadline (#374 handoff, #843 D1). Empty keeps the
-# chart default (deadline 270; admission 4/4/30, #843; body cap/budget 24/128 MiB, #1352); zero is an explicit selection. Limits match config.Settings and the
-# chart schema. The route timeout is the mapper's fixed 300 s.
+# Request admission and total deadline. Empty keeps the chart default
+# (deadline 270; admission 4/4/30; body cap/budget 24/128 MiB); zero is an
+# explicit selection. Limits match config.Settings and the chart schema. The
+# route timeout is the mapper's fixed 300 s.
 ROUTE_TIMEOUT_SECONDS = 300
 REQUEST_INTEGER_FIELDS = {
     "REQUEST_DEADLINE_S": ("requestDeadlineSeconds", 0, 3600),
     "REQUEST_MAX_CONCURRENT": ("requestMaxConcurrent", 0, 1000),
     "REQUEST_QUEUE_MAX": ("requestQueueMax", 0, 1000),
-    # Request-body bounds (#1352), bytes per agent replica; budget >= cap.
+    # Request-body bounds, bytes per agent replica; budget >= cap.
     "REQUEST_MAX_BODY_BYTES": ("requestMaxBodyBytes", 1048576, 268435456),
     "REQUEST_BODY_BUDGET_BYTES": ("requestBodyBudgetBytes", 1048576, 4294967296),
 }
@@ -137,7 +139,7 @@ OPERATOR_BOOL_KEYS = (
     "ZOS_READ_ENABLED", "ZOS_READ_DRY_RUN", "ZOS_FTP_PLAIN_ACCEPTED",
 )
 
-# Agent ingress NetworkPolicy (issue #373): default ON; the allow-list names
+# Agent ingress NetworkPolicy: default ON; the allow-list names
 # extra namespaces that may reach the agent HTTP port.
 NETWORK_POLICY_KEY = "AGENT_NETWORK_POLICY"
 NETWORK_POLICY_NAMESPACES_KEY = "AGENT_NETWORK_POLICY_ALLOWED_NAMESPACES"
@@ -157,8 +159,8 @@ def parse_strict_bool(name: str, raw: str, default: bool) -> bool:
     raise ValueError(f"{name} must be true/false")
 
 
-# Operator keys that earlier releases honoured and the current code ignores
-# (#1070). Ignoring them silently would let an upgrade run with a different
+# Operator keys that earlier releases honoured and the current code ignores.
+# Ignoring them silently would let an upgrade run with a different
 # registry, namespace, embedding origin or tracing than the operator wrote, so
 # any non-empty value refuses. (key, retiring commit, fixed migration text).
 RETIRED_KEYS: tuple[tuple[str, str, str], ...] = (
@@ -185,7 +187,7 @@ RETIRED_KEYS: tuple[tuple[str, str, str], ...] = (
 
 # d53595e's example pointed OTEL_EXPORTER_OTLP_ENDPOINT at the bundled Jaeger
 # Service. Any set endpoint now means an external collector (no OpenObserve),
-# so that value would drop every trace silently (#1070).
+# so that value would drop every trace silently.
 OTEL_ENDPOINT_KEY = "OTEL_EXPORTER_OTLP_ENDPOINT"
 _RETIRED_JAEGER_HOST = re.compile(r"jaeger(\.[a-z0-9-]+\.svc(\.[a-z0-9.-]*)?)?")
 _JAEGER_ENDPOINT_MESSAGE = (
@@ -224,7 +226,7 @@ def require_no_retired_keys(values: Mapping[str, str]) -> None:
 
 
 def require_in_place_retired(raw: str) -> None:
-    """In-place ingest was retired (#360): INGEST_ALIAS_PUBLISH may be unset
+    """In-place ingest was retired: INGEST_ALIAS_PUBLISH may be unset
     or true, and an explicit false fails closed instead of being ignored."""
     if not parse_strict_bool("INGEST_ALIAS_PUBLISH", raw, True):
         raise ValueError(
@@ -258,10 +260,9 @@ def network_policy(values: Mapping[str, str]) -> tuple[bool, list[str]]:
     return enabled, names
 
 
-# Answer-feedback service (issue #804, ADR-0005), default OFF. The enabled flag
+# Answer-feedback service (ADR-0005), default OFF. The enabled flag
 # is a strict boolean; the secret is the operator-created Secret holding the
-# bearer token; size and retention are the operator's data decisions. One
-# validation owner for validate.sh and map_values.py, like network_policy.
+# bearer token; size and retention are the operator's data decisions.
 FEEDBACK_DEFAULT_STORAGE_SIZE = "10Gi"
 FEEDBACK_DEFAULT_RETENTION_DAYS = 180  # ADR-0005; Settings bounds 1..3650
 _DNS_SUBDOMAIN = re.compile(r"[a-z0-9](?:[-a-z0-9.]*[a-z0-9])?")
@@ -303,8 +304,8 @@ def feedback_config(values: Mapping[str, str]) -> dict[str, object] | None:
     return {"enabled": True, "secretName": secret, "storageSize": size, "retentionDays": days}
 
 
-# Optional Open WebUI docs front end (#1074, ADR-0007). Retention: maintainer
-# decision 2026-10-24 (30 days); the chart's purge sidecar enforces it.
+# Optional Open WebUI docs front end (ADR-0007). Default retention 30 days; the
+# chart's purge sidecar enforces it.
 OPENWEBUI_DEFAULT_RETENTION_DAYS = 30
 OPENWEBUI_DEFAULT_STORAGE_SIZE = "10Gi"
 _HOSTNAME = re.compile(r"[a-z0-9](?:[-a-z0-9]*[a-z0-9])?(?:\.[a-z0-9](?:[-a-z0-9]*[a-z0-9])?)+")
@@ -405,9 +406,8 @@ def openwebui_config(values: Mapping[str, str]) -> dict[str, object] | None:
     raw_port = values.get("OPENWEBUI_IDP_EGRESS_PORT", "") or "443"
     if re.fullmatch(r"[0-9]{1,5}", raw_port) is None or not 1 <= int(raw_port) <= 65535:
         raise ValueError("OPENWEBUI_IDP_EGRESS_PORT must be a TCP port from 1 to 65535")
-    # Ratings (#1255): unset writes no chart value, so the chart follows
-    # feedback.enabled (#1274: on wherever the feedback store is on); an
-    # explicit spelling is carried, false included. True needs the store
+    # Ratings: unset writes no chart value, so the chart follows
+    # feedback.enabled; an explicit spelling is carried, false included. True needs the store
     # (the chart refuses it too).
     raw_ratings = values.get("OPENWEBUI_RATINGS_ENABLED", "")
     ratings = (None if raw_ratings == ""
@@ -450,10 +450,8 @@ def openwebui_config(values: Mapping[str, str]) -> dict[str, object] | None:
     }
 
 
-# Team tools (#1077 part 2, ADR-0015): the Splunk gateway behind Open WebUI,
-# default OFF. One validation owner for validate.sh (model_config main),
-# airgap:config check and map_values.py, like openwebui_config. The chart
-# mounts the site's gateway configuration and Splunk CA from one ConfigMap at
+# Team tools (ADR-0015): the Splunk gateway behind Open WebUI, default OFF.
+# The chart mounts the site's gateway configuration and Splunk CA from one ConfigMap at
 # a fixed path, so the configuration must name that path; the gateway's own
 # start-up checks (timeout ordering, auth in oidc mode, the token-exchange
 # variable) are repeated here so a refusal stops before any cluster change
@@ -604,10 +602,8 @@ def team_tools_config(values: Mapping[str, str]) -> dict[str, object] | None:
     }
 
 
-# Read-only z/OS dataset reads for the Docs chat (pilot; ADR-0012, #1294 PR 3),
-# default OFF. One validation owner for validate.sh (model_config main),
-# airgap:config check and map_values.py, like team_tools_config. It also owns
-# the deploy-side refusals ADR-0012 decides (D3 guards (b) and (c), D5, D7);
+# Read-only z/OS dataset reads for the Docs chat (pilot; ADR-0012), default
+# OFF. Owns the deploy-side refusals ADR-0012 decides (D3 guards (b) and (c), D5, D7);
 # the chart repeats them for a direct helm render. FEEDBACK_ENABLED=true is
 # not refused (D6, Option 7A: the agent suppresses observation turns instead).
 # The bastion cannot import the bridge, so its name, prefix and tool rules are
@@ -764,8 +760,6 @@ def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
     # ADR-0012 D3 guard (b): every sign-in and admin role is approved (an admin
     # role alone signs a user in). The lists are the ones Open WebUI renders.
     if parse_strict_bool("OPENWEBUI_ENABLED", values.get("OPENWEBUI_ENABLED", ""), True):
-        # ADR-0012 D3(d), #1397: the docs Pipe tags every agent call with a keyed
-        # audit tag and fails closed (no Docs answer at all) without its key.
         if not audit_secret:
             raise ValueError("ZOS_READ_ENABLED=true refused without ZOS_READ_AUDIT_SECRET: the docs Pipe tags every "
                              "agent call with a keyed audit tag (ADR-0012 D3(d)) and answers nothing without its "
@@ -791,8 +785,7 @@ def zos_read_config(values: Mapping[str, str]) -> dict[str, object] | None:
     if token_secret in (secret, audit_secret):
         raise ValueError("ZOS_BRIDGE_TOKEN_SECRET must differ from ZOS_READ_SECRET and ZOS_READ_AUDIT_SECRET: the "
                          "bearer has its own Secret, rotation and readers")
-    # #1400: the agent plans a read only for a request carrying the docs Pipe's
-    # secret; the agent and Open WebUI reference it (also in a dry run).
+    # Required in a dry run too: the agent and Open WebUI both reference it.
     if not pipe_secret:
         raise ValueError("ZOS_READ_ENABLED=true refused without ZOS_READ_PIPE_SECRET: the agent reads z/OS only for "
                          "requests that carry the docs Pipe's secret (ADR-0012 D3(e), #1400). Create the Secret (key "
@@ -863,7 +856,7 @@ def validate_operator_booleans(values: Mapping[str, str]) -> None:
 
 
 def require_one_follow_up_mode(values: Mapping[str, str]) -> None:
-    """Condensation and anchoring are exclusive arms (#1268); the pod would
+    """Condensation and anchoring are exclusive arms; the pod would
     refuse the pair at startup, so preflight and the mapper refuse it first."""
     if (parse_strict_bool("CHAT_CONDENSE_ENABLED", values.get("CHAT_CONDENSE_ENABLED", ""), False)
             and parse_strict_bool(FOLLOWUP_ANCHOR_KEY, values.get(FOLLOWUP_ANCHOR_KEY, ""), False)):
@@ -934,7 +927,7 @@ def _finite_json(value: object) -> bool:
 
 
 def model_argument_overrides(values: Mapping[str, str]) -> dict[str, object]:
-    """Model request arguments (#1193) as chart values; empty is omitted.
+    """Model request arguments as chart values; empty is omitted.
 
     The same rules as mainframe_rag.model_args, so a refused selection stops
     at preflight instead of at pod startup. Diagnostics name the field or the
@@ -1004,7 +997,7 @@ def _bounded_integers(
 
 
 def ingest_overrides(values: Mapping[str, str]) -> dict[str, object]:
-    """Explicit ingest Job selections (#1406, #1413); unset keeps the Settings
+    """Explicit ingest Job selections; unset keeps the Settings
     defaults. Seconds take up to three decimals; diagnostics never echo input."""
     result = _bounded_integers(values, INGEST_INTEGER_FIELDS)
     for name, (field, minimum, maximum) in INGEST_SECONDS_FIELDS.items():
@@ -1018,7 +1011,7 @@ def ingest_overrides(values: Mapping[str, str]) -> dict[str, object]:
 
 
 def embedding_overrides(values: Mapping[str, str]) -> dict[str, object]:
-    """Explicit models.embedding selections (#1413), read by the agent and the
+    """Explicit models.embedding selections, read by the agent and the
     ingest Job alike; unset keeps the Settings default (0 = unbounded)."""
     return _bounded_integers(values, EMBEDDING_INTEGER_FIELDS)
 
@@ -1039,7 +1032,7 @@ def reasoning_overrides(values: Mapping[str, str]) -> dict[str, object]:
             raise ValueError(f"{name} must be low/medium/high/xhigh")
         result[field] = raw
     # The served template's effort domain; both efforts, explicit or default,
-    # must be members so the console and complex path never send another (#748).
+    # must be members so the console and complex path never send another.
     raw = values.get("LLM_REASONING_EFFORTS", "")
     parts = [part.strip() for part in (raw or REASONING_EFFORT_DEFAULTS["LLM_REASONING_EFFORTS"]).split(",")]
     if any(part not in REASONING_EFFORTS for part in parts) or len(set(parts)) != len(parts):
@@ -1076,7 +1069,7 @@ def request_overrides(values: Mapping[str, str]) -> dict[str, int | float]:
     """Explicit request-bound selections as chart values; empty is omitted.
 
     A nonzero deadline must stay strictly below the route timeout so the
-    agent's 504 fires before the route cut (#843 D2). Diagnostics name the
+    agent's 504 fires before the route cut. Diagnostics name the
     field, never the value.
     """
     result: dict[str, int | float] = {}
@@ -1101,7 +1094,7 @@ def request_overrides(values: Mapping[str, str]) -> dict[str, int | float]:
     return result
 
 
-# Site sizing (#1070 R2, agent #1348): a quota-bound site fits the release
+# Site sizing: a quota-bound site fits the release
 # into its namespace quota with these keys, not with free-form overlays (those
 # stay CI-only). Unset keeps the chart default, so the default render is
 # unchanged. SIZING_DEFAULTS mirrors charts/qdrant-openshift.values.yaml and
@@ -1111,11 +1104,10 @@ SIZING_DEFAULTS = {
     "QDRANT": {"requests": {"cpu": "4", "memory": "16Gi"}, "limits": {"cpu": "8", "memory": "32Gi"}},
     "INGEST": {"requests": {"cpu": "4", "memory": "8Gi"}, "limits": {"cpu": "16", "memory": "32Gi"}},
     "AGENT": {"requests": {"cpu": "250m", "memory": "512Mi"}, "limits": {"cpu": "2", "memory": "2Gi"}},
-    # The Splunk gateway container (#1077, teamTools.splunk.resources): same
-    # rules, applied by team_tools_config only while the gateway is enabled.
+    # Splunk gateway (teamTools.splunk.resources) and z/OS FTP bridge
+    # (zosRead.resources) containers: same rules, applied by team_tools_config
+    # and zos_read_config only while each is enabled.
     "SPLUNK_GATEWAY": {"requests": {"cpu": "50m", "memory": "128Mi"}, "limits": {"cpu": "500m", "memory": "512Mi"}},
-    # The z/OS FTP bridge container (#1294, zosRead.resources): applied by
-    # zos_read_config only while z/OS reads are enabled.
     "ZOS_BRIDGE": {"requests": {"cpu": "50m", "memory": "128Mi"}, "limits": {"cpu": "500m", "memory": "512Mi"}},
 }
 SIZING_PREFIXES = ("QDRANT", "INGEST", "AGENT")
@@ -1191,7 +1183,7 @@ def ingest_resources(values: Mapping[str, str]) -> dict[str, dict[str, str]]:
 
 def agent_resources(values: Mapping[str, str]) -> dict[str, dict[str, str]]:
     """The chart's `resources.agent` (agent container only, never the oauth-proxy
-    sidecar) with the selected sizes applied over the defaults (#1348)."""
+    sidecar) with the selected sizes applied over the defaults."""
     return _chart_resources(values, "AGENT")
 
 

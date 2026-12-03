@@ -1,4 +1,4 @@
-"""One logging config: single-line JSON objects (issue #20 PR D)."""
+"""One logging config: single-line JSON objects."""
 
 import json
 import logging
@@ -45,14 +45,14 @@ def test_exception_goes_into_payload_one_line():
     assert "\n" not in line
     payload = json.loads(line)
     assert payload["error_type"] == "ValueError"
-    # Issue #529 OBS-1A: the exception body never enters telemetry — only
+    # The exception body never enters telemetry — only
     # the type and frame locations (no message, no source text).
     assert "boom" not in line
     assert "trace" in payload and "test_logs.py" in payload["trace"]
 
 
 def test_rendered_traceback_in_a_plain_message_keeps_type_and_frames_only():
-    """Issue #989: uvicorn logs a failed lifespan as Starlette's
+    """Uvicorn logs a failed lifespan as Starlette's
     `traceback.format_exc()` text with no exc_info; the line keeps the type
     and frame locations, never the message or source lines."""
     import traceback
@@ -103,7 +103,7 @@ _MCP_CANARY = "SECRET-CANARY-588 manual excerpt text"
 def test_mcp_http_launch_routes_uvicorn_crashes_through_the_json_handler(
     service, monkeypatch, tmp_path, capsys
 ):
-    """#588 (from the #989 review): both MCP HTTP entry points configure the
+    """Both MCP HTTP entry points configure the
     JSON handler before uvicorn starts. Seeding uvicorn's default plain-text
     handler makes the counterexample real: a log config installed after ours,
     or no adoption at all, prints the rendered traceback instead."""
@@ -152,7 +152,7 @@ def test_mcp_http_launch_routes_uvicorn_crashes_through_the_json_handler(
     assert [p["error_type"] for p in crashes] == ["RuntimeError"]
     assert crashes[0]["message"] == "rendered traceback withheld" and crashes[0]["trace"]
     # The requested warning level suppresses INFO access lines, and uvicorn's
-    # loggers now reach root with no handlers of their own.
+    # loggers reach root with no handlers of their own.
     assert not [p for p in payloads if p.get("logger") == "uvicorn.access"]
     error = logging.getLogger("uvicorn.error")
     assert (error.handlers, error.propagate) == ([], True)
@@ -162,7 +162,7 @@ def test_mcp_http_launch_routes_uvicorn_crashes_through_the_json_handler(
 
 
 def test_trace_ids_follow_the_active_span_and_caller_values_win():
-    """Issue #185: a line inside a span carries its ids (joining logs to
+    """A line inside a span carries its ids (joining logs to
     traces); no span means no new keys; an explicit caller value is never
     overwritten by the ambient span."""
     from opentelemetry import trace as trace_api
@@ -186,7 +186,7 @@ def test_trace_ids_follow_the_active_span_and_caller_values_win():
     assert "trace_id" not in bare and "span_id" not in bare
 
 
-# Issue #989: uvicorn's default LOGGING_CONFIG gives its own loggers plain-text
+# Uvicorn's default LOGGING_CONFIG gives its own loggers plain-text
 # handlers, and Starlette re-raises an unhandled fault after the 500 so the
 # server can log it. Run each service exactly as its image does
 # (`python -m uvicorn ...`, default log config) with a fault carrying a canary.
@@ -244,7 +244,7 @@ def _free_port(attempts: int = 20) -> int:
 
     Only a transient bind error is retried here; the close->child-bind race
     itself is handled by `_launch_ready`, which restarts the launch on a fresh
-    port when the child reports a bind failure (#991)."""
+    port when the child reports a bind failure."""
     import socket
 
     for _ in range(attempts):
@@ -261,7 +261,7 @@ def _launch(tmp_path, probe: str, extra: list[str], env: dict[str, str]):
     """`python -m uvicorn probe_app:app` with uvicorn's default log config, as
     the images launch the services. Python `warnings` output (e.g.
     qdrant-client's version-check UserWarning against the unreachable probe
-    Qdrant) is not the logging path and stays out of scope (#989), so the
+    Qdrant) is not the logging path and stays out of scope, so the
     child ignores warnings to keep the JSON-only assertion deterministic."""
     import os
     import subprocess
@@ -421,7 +421,7 @@ def test_lifespan_failure_after_logging_is_configured_withholds_the_traceback(tm
 
 
 def test_probe_cleanup_kills_and_reaps_a_child_that_ignores_terminate():
-    """#588: cleanup escalates to kill, so a wedged server surfaces as the
+    """Cleanup escalates to kill, so a wedged server surfaces as the
     failing logging assertion rather than a TimeoutExpired from the fixture."""
     import signal
     import subprocess
@@ -450,7 +450,7 @@ def test_probe_cleanup_kills_and_reaps_a_child_that_ignores_terminate():
 
 
 def test_bind_failure_retries_launch_with_a_fresh_port(tmp_path, monkeypatch):
-    """#588/#991 F-minor: the port can be taken between `_free_port` returning
+    """The port can be taken between `_free_port` returning
     it and the child binding it. That window is closed by retrying the whole
     launch on a fresh port, not by retrying `sock.bind(("127.0.0.1", 0))`."""
     import socket
@@ -481,8 +481,8 @@ def test_bind_failure_retries_launch_with_a_fresh_port(tmp_path, monkeypatch):
 
 
 def test_non_bind_startup_failure_fails_once_with_child_output(tmp_path, monkeypatch):
-    """#588: only a child bind failure is retried. Any other early exit keeps
-    today's immediate failure and surfaces the child output."""
+    """Only a child bind failure is retried. Any other early exit fails at
+    once and surfaces the child output."""
     import sys
 
     calls = []

@@ -1,5 +1,5 @@
 {{- /*
-Open WebUI Service (#1074). ClusterIP, TLS port only: the service-serving
+Open WebUI Service. ClusterIP, TLS port only: the service-serving
 certificate (Secret rag-openwebui-tls) is the pod's server certificate and
 the Route's reencrypt destination. No plain HTTP port exists to expose.
 */ -}}

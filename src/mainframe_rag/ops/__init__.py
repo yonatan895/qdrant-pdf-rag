@@ -1,1 +1,1 @@
-"""Read-only operations client for the supported agent HTTP API (issue #172)."""
+"""Read-only operations client for the supported agent HTTP API."""

@@ -1,9 +1,8 @@
-"""Issue #362 step 2: representation enforcement (ingest preflight + serving).
+"""Representation enforcement (ingest preflight + serving).
 
 Same-dimension-but-different-representation vectors must never silently
-mix. Every test forces the claimed path: drift fixtures that the old
-record-only code would have sailed through must now fail closed, and
-record-only drift must still proceed. Hash mode throughout (the gate is
+mix. Every test forces the claimed path: re-embed drift fails closed, and
+record-only drift still proceeds. Hash mode throughout (the gate is
 mode-agnostic; vllm attestation is pinned separately).
 """
 
@@ -81,7 +80,7 @@ def _completions(settings):
 
 
 # ---------------------------------------------------------------- compare ----
-# One independent drift value per REEMBED_FIELDS member (#1035). Hard-coded, not
+# One independent drift value per REEMBED_FIELDS member. Hard-coded, not
 # derived from the product tuple, so a field dropped from REEMBED_FIELDS flips
 # its row red and a newly added field fails the coverage assertion below.
 _REEMBED_DRIFT = {
@@ -122,9 +121,9 @@ def test_compare_manifests_compatible_and_record_only():
     s = _settings()
     wanted = build_manifest(s, RULES)
     assert compare_manifests(build_manifest(s, RULES), wanted) == (COMPATIBLE, [])
-    # Issue #391 F1 follow-up: the ingest Job's empty-string CONTEXT_LLM_MODEL
-    # and the agent's unset value are one contract value; without
-    # normalization a published generation read reembed_required forever.
+    # The ingest Job's empty-string CONTEXT_LLM_MODEL and the agent's unset
+    # value are one contract value; without normalization a published
+    # generation would read reembed_required forever.
     assert compare_manifests(
         build_manifest(_settings(context_llm_model=""), RULES),
         build_manifest(_settings(context_llm_model=None), RULES),
@@ -293,14 +292,14 @@ async def test_serving_outcome_per_stored_contract():
         await outcome(ServingManifestQdrant(explode=True), unattested)
 
 
-# --------------------------------------------- lifecycle (issue #391 F2) ---
+# --------------------------------------------------------------- lifecycle ---
 def _point(doc_id: str = "D"):
     return SimpleNamespace(id=f"p-{doc_id}", payload={"doc_id": doc_id}, vector=None)
 
 
 class _SameIdOverwriteStore:
     """Local boundary fake for the lifecycle test: a same-id upsert replaces
-    the prior control state (issue #391 F2), so the read after a commit sees
+    the prior control state, so the read after a commit sees
     the committed envelope, never the stale pending first. Only the surface
     begin/commit/read need is modeled here."""
 

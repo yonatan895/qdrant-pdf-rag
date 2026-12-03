@@ -1,5 +1,5 @@
 {{- /*
-Feedback Service (issue #804). ClusterIP only; never a Route (the Route
+Feedback Service. ClusterIP only; never a Route (the Route
 exposure preflight treats rag-feedback as a protected Service). Selector and
 port name track the StatefulSet, the NetworkPolicy and the ServiceMonitor.
 */ -}}
