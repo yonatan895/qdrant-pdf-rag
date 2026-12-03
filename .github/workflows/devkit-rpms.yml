@@ -29,12 +29,17 @@ env:
   SERVED: |
     dnf() { microdnf --disablerepo='*' --enablerepo=ubi-9-baseos-rpms --enablerepo=ubi-9-appstream-rpms "$@"; }
     q='%{NAME}-%{EPOCHNUM}:%{VERSION}-%{RELEASE}.%{ARCH}'
+    nevras=
+    if [ -f "$1" ] && [ -r "$1" ]; then nevras="$(grep -v -e '^#' -e '^$' "$1" || true)"; fi
+    if [ -z "$nevras" ]; then
+      echo 'devkit-rpms: the NEVRA list is missing, unreadable or empty; no NEVRA was checked' >&2; exit 2
+    fi
     work="$(mktemp -d)"
     if ! dnf makecache >"$work/log" 2>&1; then
       echo 'devkit-rpms: cannot read the UBI repositories; no NEVRA was checked' >&2; exit 2
     fi
     missing=
-    for nevra in $(grep -v -e '^#' -e '^$' "$1"); do
+    for nevra in $nevras; do
       rm -rf "$work/dl"; mkdir "$work/dl"
       if ! (cd "$work/dl" && dnf download "$nevra") >"$work/log" 2>&1; then
         echo "devkit-rpms: the download of $nevra failed; cannot tell whether it is served" >&2; exit 2
@@ -69,5 +74,7 @@ jobs:
         run: |
           BASE="$(sed -n 's/^FROM \([^ ]*@sha256:[0-9a-f]\{64\}\) AS rpms$/\1/p' images/Containerfile.devkit)"
           [ -n "$BASE" ] && [ "$(printf '%s\n' "$BASE" | wc -l)" = 1 ] || { echo "no pinned rpms base in the recipe" >&2; exit 1; }
-          docker run --rm --user 0 -v "$PWD/images/devkit-packages.txt:/devkit-packages.txt:ro" "$BASE" \
+          docker pull -q "$BASE" >/dev/null 2>&1 ||
+            { echo 'devkit-rpms: cannot pull the pinned base image; no NEVRA was checked' >&2; exit 2; }
+          docker run --rm --pull=never --user 0 -v "$PWD/images/devkit-packages.txt:/devkit-packages.txt:ro" "$BASE" \
             sh -euc "$SERVED" sh /devkit-packages.txt

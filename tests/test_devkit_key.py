@@ -253,7 +253,8 @@ def _workflow() -> dict:
 
 def test_factory_triggers_on_exactly_the_kit_inputs_and_stays_out_of_acceptance():
     workflow = _workflow()
-    expected = {*FIXED, "images/devkit/**", "scripts/devkit_key.py", ".github/workflows/devkit.yml"}
+    expected = {*FIXED, "images/devkit/**", "scripts/devkit_key.py", "scripts/tools/devkit-pin.txt",
+                ".github/workflows/devkit.yml"}
     assert set(workflow["on"]["pull_request"]["paths"]) == expected
     assert set(workflow["on"]["push"]["paths"]) == expected and workflow["on"]["push"]["branches"] == ["main"]
     assert "workflow_dispatch" in workflow["on"]
@@ -490,15 +491,43 @@ def test_nevra_check_runs_in_the_recipes_pinned_base_with_its_repositories(tmp_p
     (job,) = _rpms_workflow()["jobs"].values()
     step = next(step["run"] for step in job["steps"] if "run" in step)
     log = tmp_path / "docker.log"
-    bindir = _bin(tmp_path, docker='printf "%s\\n" "$@" > "$DOCKER_LOG"\n')
+    bindir = _bin(tmp_path, docker='printf "%s\\n" "$@" "--" >> "$DOCKER_LOG"\n')
     result = _run(step, REPO, bindir, DOCKER_LOG=str(log), SERVED="true")
     assert result.returncode == 0, result.stderr
-    argv = log.read_text().splitlines()
-    assert argv == ["run", "--rm", "--user", "0", "-v", f"{REPO}/images/devkit-packages.txt:/devkit-packages.txt:ro",
-                    base, "sh", "-euc", "true", "sh", "/devkit-packages.txt"]
+    calls = log.read_text().split("--\n")
+    assert calls[0].splitlines() == ["pull", "-q", base]
+    assert calls[1].splitlines() == ["run", "--rm", "--pull=never", "--user", "0", "-v",
+                                     f"{REPO}/images/devkit-packages.txt:/devkit-packages.txt:ro",
+                                     base, "sh", "-euc", "true", "sh", "/devkit-packages.txt"]
     # The check enables exactly the repositories the recipe installs from.
     flags = re.search(r"microdnf (--disablerepo=\S+ --enablerepo=\S+ --enablerepo=\S+) ", recipe)[1]
     assert f'microdnf {flags} "$@"' in _rpms_workflow()["env"]["SERVED"]
+
+
+def test_nevra_check_maps_a_base_pull_failure_to_its_fixed_message(tmp_path):
+    (job,) = _rpms_workflow()["jobs"].values()
+    step = next(step["run"] for step in job["steps"] if "run" in step)
+    log = tmp_path / "docker.log"
+    bindir = _bin(tmp_path, docker='echo "$1" >> "$DOCKER_LOG"\n[ "$1" != pull ] || { echo "Error response from daemon" >&2; exit 125; }\n')
+    result = _run(step, REPO, bindir, DOCKER_LOG=str(log), SERVED="true")
+    assert result.returncode == 2
+    assert result.stderr == "devkit-rpms: cannot pull the pinned base image; no NEVRA was checked\n"
+    assert log.read_text().splitlines() == ["pull"]
+
+
+@pytest.mark.parametrize("listing", ["empty", "directory", "missing"])
+def test_nevra_check_fails_closed_without_a_nevra_list(tmp_path, listing):
+    path = tmp_path / "devkit-packages.txt"
+    if listing == "empty":
+        path.write_text("# header only\n\n")
+    elif listing == "directory":
+        path.mkdir()  # what docker mounts when the -v source does not exist
+    bindir = _bin(tmp_path, microdnf=MICRODNF, rpm=RPM)
+    result = _run(_rpms_workflow()["env"]["SERVED"], tmp_path, bindir, shell=("sh", "-euc"), args=("sh", str(path)),
+                  DNF_LOG=str(tmp_path / "dnf.log"), TMPDIR=str(tmp_path), SERVED_SET="")
+    assert result.returncode == 2
+    assert result.stderr == "devkit-rpms: the NEVRA list is missing, unreadable or empty; no NEVRA was checked\n"
+    assert not (tmp_path / "dnf.log").exists()
 
 
 # microdnf as the pinned base behaves: download exits 0 on "No packages matched".

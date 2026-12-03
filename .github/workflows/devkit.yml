@@ -13,8 +13,10 @@
 #                                       exists (exercises the build steps; the tag is
 #                                       left alone)
 #
-# Edits to the trigger paths that are not key inputs (scripts/devkit_key.py, this
-# file) therefore build nothing. devkit-rpms.yml checks weekly that the UBI
+# Edits to the trigger paths that are not key inputs (scripts/devkit_key.py, the pin,
+# this file) therefore build nothing; a pin-only PR still meets the registry check.
+# Accepted: a build-only edit here (BUILDKIT_IMAGE, build flags) is first exercised by
+# a manual dispatch on main, not by its PR. devkit-rpms.yml checks weekly that the UBI
 # repositories still serve every pinned NEVRA, so retention drift shows before the
 # next real build.
 #
@@ -39,6 +41,7 @@ on:
       - scripts/tools/task-artifact.sh
       - scripts/tools/install-helm.sh
       - scripts/devkit_key.py
+      - scripts/tools/devkit-pin.txt
       - .github/workflows/devkit.yml
   push:
     branches: [main]
@@ -56,6 +59,7 @@ on:
       - scripts/tools/task-artifact.sh
       - scripts/tools/install-helm.sh
       - scripts/devkit_key.py
+      - scripts/tools/devkit-pin.txt
       - .github/workflows/devkit.yml
   workflow_dispatch:
 
