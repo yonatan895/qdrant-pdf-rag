@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Gap release image layer replacement (ADR-0009 §5; docs/runbooks/gap-release.md#layer-replacement).
 
-Rebuilds the app images' ``COPY src/`` and ``COPY scripts/`` layers from the tagged commit's git
-objects after proving the base commit rebuilds the base layers byte for byte. Tar form is the factory
+Reuses the base app archive unchanged when the tagged src/, scripts/ and .dockerignore equal the base's;
+otherwise rebuilds the app images' ``COPY src/`` and ``COPY scripts/`` layers from the tagged commit's
+git objects after proving the base commit rebuilds the base layers byte for byte. Tar form is the factory
 builder's (Go ``archive/tar`` USTAR: dirs end in ``/``, uid/gid 0, empty user/group names, zero
 device fields, per-directory lexical order, two zero end blocks, no record padding); ``tarfile`` differs.
 Standard library only (runs under ``python3 -I``); nothing is built or run in the gap.

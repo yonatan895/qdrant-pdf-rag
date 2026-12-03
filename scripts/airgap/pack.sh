@@ -77,7 +77,7 @@ OTELCOL_REF=$(pin_from_images_txt opentelemetry-collector-contrib)
 
 # Optional images (the console's oauth-proxy, ADR-0004; Open WebUI, ADR-0007)
 # are bundled only once images.txt records a real digest: sha256:PENDING is
-# skipped (the CI pack job has no Red Hat registry credentials), and deploying
+# skipped (oauth-proxy: the CI pack job has no Red Hat registry credentials), and deploying
 # with the feature on fails closed until the digest is recorded and packed.
 OAUTH_PROXY_REF=""
 OAUTH_TAR=""

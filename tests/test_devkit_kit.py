@@ -336,6 +336,32 @@ def run_install(ctx, kit: Path, *args, **env):
                           capture_output=True, text=True, env=full, check=False)
 
 
+def _header_comment(script: Path) -> list[str]:
+    """The comment block after the shebang, up to the first line that is not a comment."""
+    lines = script.read_text(encoding="utf-8").splitlines()[1:]
+    end = next(i for i, line in enumerate(lines) if not line.startswith("#"))
+    return lines[:end]
+
+
+@pytest.mark.parametrize("script", ["scripts/devkit/install.sh", "scripts/devkit/pack.sh"])
+def test_help_prints_the_header_comment_only_and_names_every_option(script, tmp_path):
+    path = REPO / script
+    empty_env = tmp_path / "airgap.env"
+    empty_env.write_text("")
+    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "AIRGAP_ENV": str(empty_env)}
+    result = subprocess.run(["sh", str(path), "--help"], cwd=REPO, capture_output=True, text=True,
+                            env=env, check=False)
+    assert result.returncode == 0, result.stderr
+    printed = result.stdout.splitlines()
+    assert printed == _header_comment(path)
+    assert printed and all(line.startswith("#") for line in printed)
+    labels = re.findall(r"^ {8}(-[-a-z|]+)\)", path.read_text(encoding="utf-8"), re.MULTILINE)
+    options = {opt for label in labels for opt in label.split("|")} - {"-h", "--help"}
+    assert options, labels
+    for option in sorted(options):
+        assert option in result.stdout, option
+
+
 @pytest.fixture
 def packed(pack_tree):
     done = run_pack(pack_tree)

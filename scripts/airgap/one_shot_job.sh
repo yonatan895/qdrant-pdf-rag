@@ -285,7 +285,8 @@ watch_one_shot_job() {
         rm -f "$QUOTA_MARKER"
         # A refused Job left behind could start when quota frees and publish unwatched, so
         # it is removed (a pod created since goes with it; the run still fails). The delete
-        # runs in the background so a trap can end it; --request-timeout and --timeout bound it.
+        # runs in the background so a trap can end it (stop_job_observers left TERM/INT ignored, so they
+# are re-armed here); --request-timeout and --timeout bound it.
         DELETE_PID=""
         interrupt_refused_job_delete() {
             trap '' TERM INT

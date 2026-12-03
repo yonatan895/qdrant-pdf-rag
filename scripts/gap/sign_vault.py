@@ -209,7 +209,7 @@ def sign_with_vault(
     timeout_s: float = 30.0,
 ) -> dict[str, str]:
     """Sign SHA256SUMS via Vault transit RSA-3072 PKCS#1 v1.5 SHA-256 (prehashed).
-    Returns metadata (release_identity, vault_signature_version, sig_bytes_len); never the Vault
+    Returns metadata (release_identity, signature_sha256, signature_bytes); never the Vault
     token."""
     if not vault_token:
         raise SignError("STOP: Vault token is empty")
