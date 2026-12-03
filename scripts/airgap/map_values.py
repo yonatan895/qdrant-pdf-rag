@@ -589,7 +589,7 @@ def main(argv: list[str]) -> int:
     values = build_values(deploy_only=deploy_only, generations_args=generations_args or None)
     namespace = values.pop("_meta")["namespace"]
     header = (
-        "# Generated release values (issue #448). Deployment input/evidence, "
+        "# Generated release values. Deployment input/evidence, "
         "not a source of truth.\n"
         "# Produced from validated operator input; airgap.env remains the owner.\n"
         f"# Namespace: {namespace}\n"

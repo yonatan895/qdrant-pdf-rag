@@ -1382,7 +1382,7 @@ OWUI_ENV_NAMES = {
     "USER_PERMISSIONS_WORKSPACE_TOOLS_ACCESS", "UVICORN_WORKERS", "VECTOR_DB", "WEBUI_AUTH",
     "WEBUI_SECRET_KEY", "WEBUI_URL", "WHISPER_MODEL_AUTO_UPDATE",
 }
-OWUI_PIPE = "class Pipe:\n    \"\"\"Synthetic stand-in for the #1072 docs Pipe.\"\"\"\n"
+OWUI_PIPE = "class Pipe:\n    \"\"\"Synthetic stand-in for the docs Pipe.\"\"\"\n"
 OWUI_ON = {
     "route": {"destinationCA": FAKE_CA},
     "openwebui": {

@@ -162,6 +162,7 @@ NOT_CITATION = (
     re.compile(r"\brepos/[\w.-]+/[\w.-]+/issues/\d+"),         # GitHub REST API path
     re.compile(r"\b(?:Verifier|Catalogue anchors) PR \d+:"),  # workflow display title
     re.compile(r"--[\w-]+:\s*#[0-9A-Fa-f]{3,8}\b"),            # CSS custom property colour
+    re.compile(r"#\d+-[a-z][\w-]*"),                          # numbered heading anchor
 )
 CITATION_SCOPE = ("src/", "scripts/", "tests/", "charts/", "docs/", "AGENTS.md", "airgap.env.example")
 # Dated records and vendored or generated data keep the references they were written with.
@@ -192,6 +193,8 @@ CITATION_PINNED = {
 CITATION_LINES = (
     ("charts/mainframe-rag/templates/_helpers.tpl", r"# Pasted images \(|# The repository rating Action",
      "text that replace removes from the pinned proxy.nginx.conf, so it must equal those lines"),
+    ("tests/test_helm_chart_contracts.py", r"# Pasted images \(|# The repository rating Action",
+     "pins the _helpers.tpl lines that mirror the pinned proxy.nginx.conf"),
     ("scripts/colab_runtime.py", r"^\"\"\"Private #\d+ inline producer body",
      "POOLING_PROBE source: its sha256 is the producer identity in Colab receipts"),
     ("scripts/build_golden_corpus.py", r'^\s+"DOC-03": ',
@@ -243,7 +246,8 @@ def test_citation_pattern_separates_citations_from_lookalikes():
         assert _citations(text), text
     for text in ("${#var}", "x=${#parts[@]}", "--border: #334155;", "--accent: #0284c7;", "--bg: #000000;",
                  "&#8250;_", "&#9679; &#8230;", "refs/pull/3/merge", "/api/v4/projects/7/issues/5/notes",
-                 "repos/synthetic/repository/issues/3/comments", "Verifier PR 3: approve", "#15", "ADR-0012 D3"):
+                 "repos/synthetic/repository/issues/3/comments", "Verifier PR 3: approve", "#15", "ADR-0012 D3",
+                 "[section 3.10](#310-managing-collections--real-world-ingest)"):
         assert not _citations(text), text
 
 
