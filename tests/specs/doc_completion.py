@@ -28,7 +28,8 @@ Not modelled:
 - rules version, label triple, forced builds and content: verification fails only on missing
   points or marker, so u1 never meets the own marker and invalidation_failure_ignored acts
   through the ancestor marker;
-- no property reads the seal guard, the own/ancestor split or the no-lineage residue sweep;
+- no property checks the safety of the seal guard, the own/ancestor split or the no-lineage
+  residue sweep;
 - u1/u2 deletes, clone and cutover are one step each (no swap/sidecar crash windows, no
   live-moved refusal); the gate is one residue guard where the code has two;
 - retirement (``--retire-doc``); its vocabulary rows are checked against the code.

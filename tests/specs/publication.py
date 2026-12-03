@@ -21,7 +21,8 @@ Publisher `P<i>` (`run_ingest._run_publish` -> `_run_publish_locked`):
 Operator `D` (`ingest.generations` CLI):
   dispose       `disposal.dispose_data`: S0 (`require_bound_inventory`, `_publish_lock`,
                 `read_registry`, `assess`, `keep_guard`, `E_RETIRING_PENDING`, resume gate),
-                S1..S5 `step_tombstone`..`step_retired`, `_record_retired_once`;
+                S1..S5 `step_tombstone` (serving-alias re-read, then the write)..`step_retired`,
+                `_record_retired_once`;
                 `delete_safe` before each delete; `--recovery-ref` always required
   already retired  the `STATE_RETIRED` branch of `dispose_data`
   dispose-snapshots `generations.dispose_snapshots`: plan, `_recheck` +
@@ -363,8 +364,12 @@ def _run(cfg: Config, s: State, d: int) -> Iterator[Step[State]]:
 
     unsafe = Step(f"D: refuse before {o.pc} (delete_safe); unlock", end(s))
     if o.pc == "S1":
-        state = s if b.tomb is not None else _build(s, t, tomb=RETIRING, ref=o.ref)
-        yield Step(f"D: S1 tombstone retiring stored in control of {t}", go(state, "S2"))
+        # One step: the serving-alias re-read and the write (the gap is not compare-and-swap).
+        if b.tomb is None and s.serving in (None, t) and "tombstone_skips_serving_recheck" not in cfg.broken:
+            yield Step(f"D: S1 serving alias names {t} or nothing: refuse, no tombstone; unlock", end(s))
+        else:
+            state = s if b.tomb is not None else _build(s, t, tomb=RETIRING, ref=o.ref)
+            yield Step(f"D: S1 tombstone retiring stored in control of {t}", go(state, "S2"))
     elif o.pc == "S2":
         if not _delete_safe(s, t, d):
             yield unsafe
@@ -566,6 +571,8 @@ WITNESSES = {
     "read-of-retiring-refused": lambda s: s.rd.pc == "aliased" and s.builds[s.rd.build].tomb == RETIRING,
     "read-served-during-disposal": lambda s: s.rd.pc == "checked" and s.op.pc != "idle",
     "done-with-control-snapshot": lambda s: s.op.pc == "SNdone" and s.builds[s.op.target].csnap,
+    "serving-moved-onto-planned": lambda s: s.op.pc == "S1" and s.serving == s.op.target
+    and s.builds[s.serving].tomb is None,
     "serving-moved-onto-retiring": lambda s: (b := _serving(s)) is not None and b.tomb == RETIRING,
     "serving-moved-after-alias-delete": lambda s: (b := _serving(s)) is not None and b.tomb == RETIRING
     and not b.dalias and b.data,
@@ -598,12 +605,10 @@ CONFIGS = {
     "dispose-read": Config("dispose-read", retained=2, max_builds=3, dispose=True, reader=True, reader_faults=True,
                            witnesses=("build-retired", "read-of-retiring-refused", "read-served-during-disposal")),
     # Skipped: the docs forbid a hand move onto a retiring build, so those are the operator's.
-    # Expected: S1 does not recheck the serving alias, so a hand move tombstones what serves.
     "hand-alias-move": Config("hand-alias-move", retained=2, max_builds=3, dispose=True, hand_alias_moves=True,
                               skip=frozenset({"ServingIsSealedPublished", "ServingNotTombstoned", *_RECOVERY}),
-                              expected=(("ServingNeverWritten", "S1 tombstones a hand-moved serving alias"),),
-                              witnesses=("serving-moved-onto-retiring", "serving-moved-after-alias-delete",
-                                         "build-retired")),
+                              witnesses=("serving-moved-onto-planned", "serving-moved-onto-retiring",
+                                         "serving-moved-after-alias-delete", "build-retired")),
 }
 
 
@@ -645,6 +650,11 @@ BROKEN = {
         "on main, upgrade rehearsal of release 1335a9f7: DONE said no snapshot remained while control "
         "snapshots stayed",
         "98c67227 DONE re-lists data and control snapshots on every peer"),
+    "tombstone_skips_serving_recheck": Broken(
+        "hand-alias-move", "ServingNeverWritten",
+        "specs model review (on main): a hand move of the serving alias onto the planned target before S1 "
+        "got a retiring tombstone written into the serving build",
+        "step_tombstone re-reads the serving alias before the write (E_LIVE, no write)"),
 }
 
 

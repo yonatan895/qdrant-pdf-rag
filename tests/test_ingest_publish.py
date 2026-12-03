@@ -740,8 +740,9 @@ def _live_manifest_revision(fake, live):
 
 
 def test_publish_force_same_contract_repairs_distinct_generation(tmp_path, monkeypatch):
-    """`--reingest` builds a distinct resumable repair generation and swaps; the old
-    physical keeps its points and manifest for rollback, with no self-swap snapshot."""
+    """A forced same-contract rebuild never mutates the serving generation: `--reingest` builds a
+    distinct resumable repair generation and swaps; the old physical keeps its points and manifest
+    for rollback, with no self-swap snapshot."""
     from mainframe_rag.ingest.completion import completion_collection_for
     from mainframe_rag.ingest.representation import read_manifest_record
 
@@ -3359,9 +3360,9 @@ def test_sealed_candidate_damage_refuses_retry_without_mutation(
 
 @pytest.mark.parametrize("target_kind", ["physical", "retained", "build-alias"])
 def test_publication_refuses_a_generation_targeted_by_name(tmp_path, monkeypatch, target_kind):
-    """QDRANT_COLLECTION naming a generation's physical collection (or a
-    build alias) is a misconfiguration, never a legacy layout. The refusal
-    mutates nothing, and the next ordinary publication still succeeds."""
+    """QDRANT_COLLECTION naming a generation's physical collection (or a build alias) is a
+    misconfiguration, never a legacy layout: migrating it would delete the collection its alias
+    still serves. The refusal mutates nothing; the next ordinary publication still succeeds."""
     from copy import deepcopy
 
 

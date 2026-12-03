@@ -204,6 +204,17 @@ class Conformance:
         self.candidates, self.last = matched, obs
         self.trace.append(f"{self.actor} {what} ~ {min(matched.values(), key=len)[-1]}")
 
+    def environment(self, what: str, change: Callable[[], None]) -> None:
+        """An environment move inside the acting run (a hand alias move during a
+        disposal): the run's silent steps so far, then `change` as an ENV event."""
+        self.candidates = self._silent()
+        actor, self.actor = self.actor, "ENV"
+        try:
+            change()
+            self.event(what)
+        finally:
+            self.actor = actor
+
     def end(self, stopped: bool) -> None:
         reach = self._silent()
         done = {s: p for s, p in reach.items() if _idle(self.actor, s)}

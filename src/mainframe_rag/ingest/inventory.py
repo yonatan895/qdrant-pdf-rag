@@ -29,6 +29,8 @@ class InventoryRecord(BaseModel):
     generation_id: str | None = None
     chunk_ids_digest: str | None = None
     content_digest: str | None = None
+    # Representation contract at commit, recorded for audit; nothing reads it (the forced-resume
+    # gate compares the completion marker's digest).
     manifest_digest: str | None = None
     # Source revision: vendor|product|version|sha256 (normalized); None on older records.
     source_rev: str | None = None

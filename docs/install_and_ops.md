@@ -1994,8 +1994,9 @@ single-node Qdrant. No OpenShift or multi-peer run exists.
 
 #### Ownership and linkage
 
-Qdrant topology/placement acceptance, operational recovery, measured
-capacity and cross-environment delivery remain open outside this runbook.
+Live acceptance of Qdrant topology/placement and recovery, measured capacity
+and cross-environment delivery are still open; the procedures above are not
+site-rehearsed.
 Publication and data integrity are owned by [ingest.md](ingest.md#publication-contract).
 Site qualification (peer→pod→worker layout, failure domains, storage
 headroom, measured failover/resync/restore) is recorded in the approved
