@@ -876,7 +876,9 @@ The names the gap builds on are a **public API**, limited to this list:
   A task or flag left under its old name only to refuse is a rename too. An
   added item needs only a snapshot refresh.
 - **Retirement.** An item may be removed with no successor when an accepted
-  ADR retires it; its release note reads
+  ADR that names it (as `<item>` or `<category>:<item>`, or for a chart
+  value a dotted parent path, each as a whole token) retires it; its
+  release note reads
   `` - removed `<category>:<item>`; retired by ADR-NNNN ``. A retired task
   needs nothing more: invoking it already fails. Every other category is an
   input an operator, a values file or the gap can still supply, so its owner
