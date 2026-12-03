@@ -1768,8 +1768,8 @@
   ],
   "devkit": {
     "approval": {
-      "approval_ref": "https://github.com/yonatan895/qdrant-pdf-rag/pull/1250#issuecomment-6898865253",
-      "approved_digest": "0c4f16f9a6dfee431160ab100547d2d3729a48c5dd1495068357a6f1106a2fb0"
+      "approval_ref": "maintainer decision 2026-12-03, working session: \"I approve the kit digest e8722335\" (dev kit RPM set re-resolved on the same UBI base)",
+      "approved_digest": "e8722335ceac9bc838eb7c4ef8c2a9e0060d1618ae117fcde0492a2b8f30c806"
     },
     "components": [
       {
