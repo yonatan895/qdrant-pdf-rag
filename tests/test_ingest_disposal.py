@@ -557,6 +557,30 @@ def test_the_serving_alias_is_reread_before_the_first_delete(tmp_path, capsys):
     assert build_aliases(ALIAS, G1)[0] in store.aliases and len(store.snapshots[0][P1]) == 2
 
 
+def test_a_serving_alias_moved_onto_the_target_after_the_plan_gets_no_tombstone(tmp_path, monkeypatch, capsys):
+    store = world()
+    digest = digest_of(dry(store, tmp_path, G1)[1])
+    verify_kept = disposal._verify_kept
+
+    def repoint_after_the_kept_scans(*args):
+        verify_kept(*args)
+        store.aliases[ALIAS] = P1  # a hand rollback onto the planned target, before S1
+
+    monkeypatch.setattr(disposal, "_verify_kept", repoint_after_the_kept_scans)
+    rc, _ = execute(store, tmp_path, G1, digest)
+    assert rc == gen.EXIT_REFUSED and "E_LIVE" in capsys.readouterr().err
+    assert writes(store) == [] and tombstone(store) is None
+    assert P1 in store.collections and build_aliases(ALIAS, G1)[0] in store.aliases
+
+    monkeypatch.setattr(disposal, "_verify_kept", verify_kept)
+    store.aliases[ALIAS] = P3  # the alias is back on the build it served at plan time
+    rc, lines = execute(store, tmp_path, G1, digest)
+    assert rc == 0, lines
+    assert tombstone(store)["state"] == "retired" and P1 not in store.collections
+    assert build_aliases(ALIAS, G1)[0] not in store.aliases and not store.snapshots[0].get(P1)
+    assert store.aliases[ALIAS] == P3 and tombstone(store, C3) is None
+
+
 def test_a_snapshot_that_is_not_gone_keeps_the_collection(tmp_path, capsys):
     store = world(peers=3)
     digest = digest_of(dry(store, tmp_path, G1)[1])

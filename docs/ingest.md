@@ -1360,8 +1360,11 @@ thread pool.
     anything is read. It stays optional for `dispose-snapshots`. Online
     disposal is not supported.
   - Steps under the publish lock, each reading the stored state it would
-    produce before acting: (S1) tombstone `retiring` written into the control
-    collection and read back; (S2) aliases re-read, data build alias deleted;
+    produce before acting: (S1) the serving alias re-read (when it names the
+    build or resolves to nothing the run refuses with `E_LIVE` and writes no
+    tombstone; a rerun once the alias is back converges), then tombstone
+    `retiring` written into the control collection and read back; (S2)
+    aliases re-read, data build alias deleted;
     (S3) every snapshot deleted through the peer that stores it, then every
     peer must list none; (S4) the data collection deleted and confirmed
     absent through every peer; (S5) tombstone `retired`. Snapshots go before
