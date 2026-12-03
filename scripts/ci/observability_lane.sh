@@ -1,5 +1,5 @@
 #!/bin/sh
-# CI-only kind-observability lane assertions (issue #956, ADR-0006). The images
+# CI-only kind-observability lane assertions (ADR-0006). The images
 # arrived through the authenticated kind-registry:5000 path (airgap-load), not
 # `kind load`. Prints counts and states only.
 set -eu
@@ -15,7 +15,6 @@ _ready="$(kubectl -n "$NS" get deploy openobserve -o 'jsonpath={.status.readyRep
 [ "${_ready:-0}" -ge 1 ] || { echo "openobserve has no ready replica" >&2; exit 1; }
 _phase="$(kubectl -n "$NS" get pods -l app=openobserve -o 'jsonpath={.items[*].status.phase}')"
 [ "$_phase" = "Running" ] || { echo "openobserve pod phase: '$_phase'" >&2; exit 1; }
-# Chart templates: Deployment otelcol (otelcol-deployment.yaml), label app=otelcol.
 _collector=deploy/otelcol
 kubectl -n "$NS" rollout status "$_collector" --timeout=300s
 _cphase="$(kubectl -n "$NS" get pods -l app=otelcol -o 'jsonpath={.items[*].status.phase}')"

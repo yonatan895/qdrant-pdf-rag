@@ -1,4 +1,4 @@
-# Pins for the Open WebUI dev environment and acceptance lane (#1070). Plain
+# Pins for the Open WebUI dev environment and acceptance lane. Plain
 # KEY=VALUE, read with sed (never sourced). Product pins stay in images.txt and
 # charts/mainframe-rag/values.yaml; these are the dev/CI-only stand-ins.
 # Kind node for the local dev cluster (the e2e lanes pin their own node image).

@@ -40,7 +40,7 @@ set -eu
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 REPO=$(CDPATH= cd -- "$HERE/../.." && pwd)
 MAIN_REPO=${MAIN_REPO:-$HOME/projects/mainframe-rag}
-# The state directory of the #1073 hands-on setup is reused while it is the only one.
+# The older openwebui-trial state directory is reused while it is the only one.
 if [ -n "${OWUI_STATE:-}" ]; then STATE=$OWUI_STATE
 elif [ ! -d "$HOME/.local/share/mainframe-rag/openwebui-dev" ] && [ -d "$HOME/.local/share/mainframe-rag/openwebui-trial" ]; then
     STATE=$HOME/.local/share/mainframe-rag/openwebui-trial
@@ -506,7 +506,7 @@ status() {
         "$(curl -s -m 5 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$LOCAL_AGENT_PORT/healthz" || true)"
     for p in 8000 8001; do printf '  127.0.0.1:%s serves: %s\n' "$p" "$(served_ids "$p" | tr '\n' ' ')"; done
     echo "browser paths (from WSL):"
-    # The pipeline's status is sed's, so test health itself (N7 of #1095).
+    # The pipeline's status is sed's, so test health itself.
     if health=$($PYH health "$STATE" 2>/dev/null); then echo "  $health"
     else echo "  not reachable${health:+: $health}"; fi
     if command -v powershell.exe >/dev/null 2>&1; then
@@ -623,7 +623,7 @@ preflight() {
     fi
 }
 
-with_lock() {  # with_lock CMD...: run this script's CMD under the heavy lock; say so when it is held (N1)
+with_lock() {  # with_lock CMD...: run this script's CMD under the heavy lock; say so when it is held
     # flock -E: a held lock exits 99, which no phase returns, so it cannot be
     # mistaken for a failing phase (admission uses 75, die uses 1).
     flock -E 99 -n -o "$LOCK" sh "$0" "$@" && return 0

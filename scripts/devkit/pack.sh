@@ -57,7 +57,7 @@ git rev-parse --is-inside-work-tree >/dev/null 2>&1 || die "run from a git clone
 check_pack_tree_clean
 COMMIT=$(git rev-parse HEAD)
 
-# D-8: a stale key or an unpublished (sha256:PENDING) digest is refused here, by
+# A stale key or an unpublished (sha256:PENDING) digest is refused here, by
 # devkit_key.py --check, never by ordinary CI.
 python3 -I "$REPO_ROOT/scripts/devkit_key.py" --check >/dev/null ||
     die "the dev kit pin is stale or unpublished (devkit_key.py --check above names the fix); a kit is packed only for the pinned, published key"
@@ -65,12 +65,8 @@ KEY=$(sed -n 's/^key: *//p' "$REPO_ROOT/scripts/tools/devkit-pin.txt")
 DIGEST=$(sed -n 's/^digest: *//p' "$REPO_ROOT/scripts/tools/devkit-pin.txt")
 printf '%s\n' "$DIGEST" | grep -Eqx 'sha256:[0-9a-f]{64}' || die "scripts/tools/devkit-pin.txt digest is malformed"
 
-# The kit's licence gate (docs/licensing.md#dev-kit): the bundle's check plus the
-# kit scope. A kit component (dev wheel, RPM, tool pin, base image) without a
-# record, an open owner decision, or an absent or stale kit approval refuses the
-# pack before anything is pulled. Its summary line goes into MANIFEST.
-# The licence rehearsal is an explicit CI exception (the devkit-proof transport
-# proof): never with a custodied key, and never without the CI_REHEARSAL marker.
+# The kit's licence gate (docs/licensing.md#dev-kit, rules in the header) runs
+# before anything is pulled; its summary line goes into MANIFEST.
 if [ "$LICENSE_GATE" = rehearsal ]; then
     [ "${CI_REHEARSAL:-}" = 1 ] ||
         die "--license-rehearsal needs CI_REHEARSAL=1: it packs a CI rehearsal kit that install.sh refuses; pack a kit for the gap without it (docs/licensing.md#dev-kit)"
@@ -196,7 +192,6 @@ if [ ! -f "$TASK_SOURCE" ] && [ -z "${DEVKIT_TASK_ARCHIVE:-}" ]; then
 fi
 [ -f "$TASK_SOURCE" ] || die "DEVKIT_TASK_ARCHIVE file not found: $TASK_SOURCE"
 mkdir "$STAGE/task"
-# Verifies the archive, binary and licence against task-pin.txt or exits non-zero.
 ( task_extract_verified "$TASK_SOURCE" "$STAGE/task" ) ||
     die "$TASK_ASSET does not match scripts/tools/task-pin.txt: download it again from the pinned origin"
 cp "$STAGE/task/LICENSE" "$KIT/task-LICENSE"

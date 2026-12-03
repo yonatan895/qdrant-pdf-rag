@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build the Sphinx API reference (issue #889) into the given output directory.
+# Build the Sphinx API reference into the given output directory.
 #
 #   scripts/build_reference.sh <output-dir>
 #
