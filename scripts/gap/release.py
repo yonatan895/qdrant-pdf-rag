@@ -681,9 +681,10 @@ def _changed_upstream_paths(repo: Path, old: str, new: str) -> list[str]:
 
 def _replay_ledger(repo: Path, base_sha: str, commits: Sequence[str], target_sha: str) -> None:
     """Prove by content: base_sha with each ledgered commit's upstream-owned
-    change replayed in ledger order (exactly, else as a three-way merge, as git
-    merged it) equals target_sha outside gap/ and .gitlab/ (same rule as
-    import_release.sh step 7)."""
+    change replayed in ledger order as a three-way merge, as git merged it,
+    equals target_sha outside gap/ and .gitlab/ (same rule as
+    import_release.sh step 7). An exact apply first could land a hunk on an
+    identical block at its old line numbers. Needs git 2.32 or later."""
     apply = ("-c", "apply.whitespace=nowarn", "-c", "apply.ignoreWhitespace=no", "apply", "--cached")
     with tempfile.TemporaryDirectory(prefix="ledger-proof-") as scratch:
         index = Path(scratch) / "proof.index"
@@ -694,8 +695,6 @@ def _replay_ledger(repo: Path, base_sha: str, commits: Sequence[str], target_sha
                 "--no-textconv", "--no-color", f"{commit_sha}^", commit_sha, "--", *_UPSTREAM_OWNED,
             ).stdout
             if not patch:
-                continue
-            if _git(repo, *apply, check=False, input_bytes=patch, index_file=index).returncode == 0:
                 continue
             if _git(repo, *apply, "--3way", check=False, input_bytes=patch, index_file=index).returncode == 0:
                 continue
@@ -752,6 +751,8 @@ def verify_ledger_proof(repo: Path, base_sha: str, target_sha: str) -> list[str]
                 is_anc = _git(repo, "merge-base", "--is-ancestor", commit_sha, target_sha, check=False).returncode == 0
                 if not is_anc:
                     raise ReleaseStop(f"gap/patches.md names {commit_sha}, which is not an ancestor of {target_sha}")
+                if _git(repo, "rev-parse", "-q", "--verify", f"{commit_sha}^2", check=False).returncode == 0:
+                    raise ReleaseStop(f"gap/patches.md names {commit_sha}, which is a merge commit, not a gap patch commit")
             elif line.startswith(b"- path: "):
                 ledger_paths.add(line[len(b"- path: "):].decode("utf-8", "surrogateescape"))
 

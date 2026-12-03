@@ -7,7 +7,8 @@ reads and rewrites, the files it leaves in `$R` and its marker in the git
 directory. A step is one durable write (a ref, the index or worktree, a file
 in `$R`, the marker) or one decision that reads only; every write of a run
 can be followed by a crash, which leaves whatever git state that write left
-(a conflict in progress, a staged merge).
+(a conflict in progress, a staged merge). tests/specs/gap_import_conformance.py
+replays the real script against this model.
 
 Actors and the code each step stands for
 ----------------------------------------
@@ -20,8 +21,11 @@ Importer run `R` (`main` in the script; the step names are its `STEP`):
             rebase or `git am`. Then the no-op: finished (the marker's tip is
             the branch), the marker's base is origin/main and the four `$R`
             files exist: `summary` prints IMPORT READY and nothing changes.
-  s0.stash  `git add -u` + `git stash push` of the unfinished import's
-            uncommitted changes (it also ends a merge in progress).
+  s0.stash  `git add -u` + `git stash push` when `git status` lists anything
+            on the unfinished import: operator changes, or the script's own
+            conflict, staged merge or staged ledger. Its `reset --hard` ends
+            any merge, revert or cherry-pick in progress (an empty pick too,
+            when an operator edit makes the stash).
   s0.abort  `git merge|revert|cherry-pick --abort`; still in progress: STOP.
   s0.detach `git switch --detach "$BASE"`.
   s0.branch `git branch -D` when `script_made` (the branch's last reflog
@@ -35,7 +39,8 @@ Importer run `R` (`main` in the script; the step names are its `STEP`):
             exact headings in ledger order, then `git switch -c`.
   s4        step 4: `git revert` of each parsed patch, newest first; a
             conflict is a STOP with the revert in progress.
-  s4.ledger the ledger cut to the text before its first heading, committed.
+  s4.ledger the ledger cut to the text before its first heading, staged
+            (`git add`); s4.commit commits it.
   s5        step 5: `git merge --no-ff --no-commit "$SHA"`; a conflict is a
             STOP with the merge in progress; else the merge is staged.
   s5.commit the merge commit with `Upstream-Release: <SHA>`.
@@ -45,7 +50,8 @@ Importer run `R` (`main` in the script; the step names are its `STEP`):
   s6.aside, s6.note   `set-aside <GL#> <old>` to `reapplied.txt`, then the
             note to `issue-notes.txt` (two appends: a crash between them
             leaves a set-aside line without its note).
-  s6.ledger the sections of the re-applied patches appended, committed.
+  s6.ledger the sections of the re-applied patches appended and staged;
+            s6.commit commits them.
   s7        step 7: the paths that differ from the release outside `gap/`
             and `.gitlab/` must equal the `- path:` lines of the ledger,
             else STOP; then `env-keys.diff` and `release-notes.diff`.
@@ -196,6 +202,7 @@ class State(NamedTuple):
     used: frozenset[str]  # operator actions taken (each at most once)
     moves: int
     run: Run | None
+    staged: bool = False  # a ledger rewrite staged, not committed
 
 
 @dataclass(frozen=True)
@@ -363,16 +370,16 @@ def run_steps(cfg: Config, s: State) -> Iterator[Step[State]]:
         # `git status --porcelain` on the unfinished import: operator changes,
         # or the script's own conflict or staged merge (an empty pick leaves
         # nothing to stash).
-        own = s.inprog in ("merge", "revert", "pick")
+        own = s.inprog in ("merge", "revert", "pick") or s.staged
         if run.unfinished and (s.dirty or own):
             if "reset_discards_uncommitted" in cfg.broken:
                 yield Step("R: reset --hard discards the uncommitted changes",
                            go(s._replace(dirty=frozenset()), "s0.abort"))
             else:
-                inprog = None if s.inprog == "merge" else s.inprog
+                inprog = s.inprog if s.inprog == "rebase" else None  # only a Broken flag gets a rebase here
                 yield Step("R: stash the unfinished import's changes",
                            go(s._replace(stash=s.stash | s.dirty | ({OWN_CONFLICT} if own else frozenset()),
-                                         dirty=frozenset(), inprog=inprog), "s0.abort"))
+                                         dirty=frozenset(), inprog=inprog, staged=False), "s0.abort"))
         else:
             yield from then("s0.abort")
     elif pc == "s0.abort":
@@ -431,9 +438,12 @@ def run_steps(cfg: Config, s: State) -> Iterator[Step[State]]:
                                            tree=t._replace(eff=t.eff - {p}))), "s4", todo=run.todo[1:]))
     elif pc == "s4.ledger":
         assert s.branch is not None
-        yield Step("R: commit the ledger cut to its title",
-                   go(s._replace(branch=br(commits=s.branch.commits + (("aside", 0),),
-                                           ledger=sections(s.branch.ledger)[0])), "s5"))
+        yield Step("R: stage the ledger cut to its title", go(s._replace(staged=True), "s4.commit"))
+    elif pc == "s4.commit":
+        assert s.branch is not None
+        yield Step("R: commit the ledger cut",
+                   go(s._replace(staged=False, branch=br(commits=s.branch.commits + (("aside", 0),),
+                                                         ledger=sections(s.branch.ledger)[0])), "s5"))
     elif pc == "s5":
         assert s.branch is not None
         t = s.branch.tree
@@ -481,13 +491,15 @@ def run_steps(cfg: Config, s: State) -> Iterator[Step[State]]:
         yield Step(f"R: write the issue note of patch {p}",
                    go(s._replace(files=s.files._replace(notes=s.files.notes + (p,))), "s6", todo=run.todo[1:]))
     elif pc == "s6.ledger":
+        yield Step("R: stage the re-applied sections", go(s._replace(staged=True), "s6.commit"))
+    elif pc == "s6.commit":
         assert s.branch is not None and s.files is not None
         again = {p for k, p in s.files.lines if k == "reapplied"}
         owned = sections(m.ledger)[1]
         appended = tuple(e for p in run.parsed if p in again for e in owned[p])
         yield Step("R: commit the re-applied sections",
-                   go(s._replace(branch=br(commits=s.branch.commits + (("reapply", 0),),
-                                           ledger=s.branch.ledger + appended)), "s7"))
+                   go(s._replace(staged=False, branch=br(commits=s.branch.commits + (("reapply", 0),),
+                                                         ledger=s.branch.ledger + appended)), "s7"))
     elif pc == "s7":
         assert s.branch is not None and s.files is not None
         if drift(s, s.branch.tree) != ledger_paths(s, s.branch.ledger):
@@ -516,7 +528,7 @@ def environment(cfg: Config, s: State) -> Iterator[Step[State]]:
         return
     m, b = s.main, s.branch
     unfinished = s.head == "branch" and s.mark is None and b is not None
-    clean = s.inprog is None and not s.dirty
+    clean = s.inprog is None and not s.dirty and not s.staged
     if cfg.edits and unfinished and "edit" not in s.used:
         yield Step("E: operator edits the unfinished import",
                    s._replace(dirty=s.dirty | {"e"}, work=s.work | {"e"}, used=s.used | {"edit"}), ENV)

@@ -14,7 +14,8 @@ by its `tests/test_specs_<model>.py`:
 - `gap_import.py`: the gap release import and its patch ledger across
   crashes, reruns and operators.
 
-Trace conformance (`conformance.py`, `completion_conformance.py`) records the
+Trace conformance (`conformance.py`, `completion_conformance.py`,
+`gap_import_conformance.py` for the real gap import shell script) records the
 real code with a test-side recorder, projects the stored state after every
 event onto the model and requires a model step for every change; its unit-lane
 mutants (one real step skipped or moved) must fail on a named event. A step
