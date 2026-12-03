@@ -33,7 +33,8 @@ Rules:
   what the model cannot express.
 - A Broken flag re-introduces one real defect, escaped to main or found in
   review, cited with its fix (`publication.BROKEN`), and must be caught by
-  exactly the property named for it, plus any consequence it declares.
+  exactly the property named for it, plus any declared consequence: a
+  recoverability goal broken only through a later guard the entry names.
   Never invent one. A guard mutation that is no past defect is a
   sensitivity probe in the test file, not a flag.
 - A violation the model finds on main is pinned as `Config.expected` with its

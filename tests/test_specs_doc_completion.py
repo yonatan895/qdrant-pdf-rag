@@ -40,12 +40,14 @@ EXPECTED = {
     "empty": (992, 58),
     "lost-ledger": (2740, 50),
     "rollback": (154, 44),
+    "dry": (3893, 55),
 }
 # The expected violations on main and the last step of their shortest trace.
 EXPECTED_TRACES = {
     ("faults", "NextIngestCutsOver"): (5, "fault: parse or embed of 1 fails"),
     ("empty", "NextIngestCutsOver"): (10, "E: edit: the file becomes 2"),
     ("rollback", "NextIngestCutsOver"): (14, "E: operator re-points the alias to the previous build"),
+    ("dry", "NextIngestCutsOver"): (2, "E: a dry run records 1 dry"),
 }
 
 
@@ -164,7 +166,7 @@ def test_a_status_filter_on_the_latest_record_does_not_remove_it(monkeypatch: py
     # revision still stays as a committed sibling.
     monkeypatch.setattr(doc_completion, "lineage", lambda s: (s.ledger.stamped,) if (
         s.ledger is not None and s.ledger.status in COMPLETE and s.ledger.stamped is not None) else ())
-    for name in ("faults", "empty", "rollback"):
+    for name in ("faults", "empty", "rollback", "dry"):
         report = check(spec(replace(CONFIGS[name], witnesses=())))
         assert set(report.violations) == {"NextIngestCutsOver"}, (name, report.summary())
 

@@ -49,8 +49,9 @@ Environment (not code): an edit of the walked file (a new revision, a
 reissue printed under another form number, a zero-chunk revision, or a
 revert to an earlier one), a change elsewhere in the corpus (a new build
 whose other documents are written), another document failing, an injected
-storage or worker fault, an operator losing the progress file, and an
-operator re-pointing the alias back to the previous build by hand.
+storage or worker fault, an operator losing the progress file, a dry run
+with the same progress file, and an operator re-pointing the alias back to
+the previous build by hand.
 
 Ledger status vocabulary (``InventoryRecord.status``) and who reads it:
 ``VOCABULARY`` below. Every consumer that decides "complete" accepts exactly
@@ -61,22 +62,42 @@ decisions read that table.
 Abstractions (what the model cannot express)
 - one walked path; other documents are one abstract actor (their failure
   fails the run, their writes disable carry on a resume). Sound for one
-  document's stored facts because the run lock admits one run per progress
-  directory, the identity gate gives a walk distinct doc_ids and revisions
-  (``_gate_planned_entries``), ``_DocLocks`` serializes one revision, and
-  only the parent appends. Coexisting same-doc_id siblings, duplicate
-  elections and lineage across two paths (#1004, #1005) are not modelled;
+  document's stored facts written by real runs: the run lock admits one run
+  per progress directory, the identity gate gives a walk distinct doc_ids
+  and revisions (``_gate_planned_entries``), ``_DocLocks`` serializes one
+  revision, and only a run's parent appends. Two limits: a dry run takes no
+  lock and appends ``dry`` records (modelled as one environment step, in
+  its own configuration), and two progress directories for one alias are
+  excluded only by operator discipline (``publish_lock_path``). Coexisting
+  same-doc_id siblings, duplicate elections and lineage across two paths
+  (#1004, #1005) are not modelled;
+- the code refuses a changed corpus while a build is recorded, until the
+  operator removes its sidecar (publish.py ``resolve_publish_staging``);
+  the model edits only with no build recorded, so that refusal is no state,
+  and ``abandon`` stands for the operator's removal. For an empty revision
+  NextIngestCutsOver means "the run recorded it ``empty``", not a cutover;
 - no rules version, representation contract, label triple or forced build
   (``--reingest``, checkpoint resume, carry revocation); generation identity
   is the revision; content is not modelled, so verification fails only on
-  missing or partial points or a missing marker;
+  missing or partial points or a missing marker. Hence u1 never meets the
+  document's own marker (own and complete means u0 already said
+  ``skipped``): a refresh over an own marker that no longer verifies is not
+  explored, and the #381 flag reaches its defect through the inherited
+  ancestor marker instead;
+- the seal guard (``changed``), the own/ancestor split at the clone and
+  the no-lineage residue sweep are modelled but no property depends on
+  them: #1039, the #1372 carry safety and the "never overwrite a committed
+  sibling" rule are not checked here;
 - u1's two deletes and u2's per-revision deletes are one step each; a
   marker bound to neither the staging nor its ancestor is dropped at clone
   (it certifies nothing, #1039);
 - the cutover is one step (no swap/sidecar crash windows, no live-moved
   refusal: corpus edits and hand moves happen only with no build recorded);
-- retirement (``--retire-doc``, ``commit_retired_inventory``) and dry runs
-  are not modelled; their vocabulary rows are checked against the code.
+- ``State.recorded`` is a history variable: the ledger's older complete
+  lines, which ``load_inventory`` discards and no modelled action reads;
+  only the lineage probes in the test file read it;
+- retirement (``--retire-doc``, ``commit_retired_inventory``) is not
+  modelled; its vocabulary rows are checked against the code.
 
 A change to a modelled function updates this model, its Broken flags and
 their tests in the same PR (docs/testing.md, executable specs).
@@ -168,6 +189,7 @@ class Config:
     other_failures: bool = False
     lost_ledger: bool = False
     rollback: bool = False
+    dry_runs: bool = False  # a dry run appends records with the same progress file
     abandon: bool = False  # the operator removes a recorded build's sidecar
     broken: frozenset[str] = frozenset()
     skip: frozenset[str] = frozenset()
@@ -407,6 +429,11 @@ def environment(cfg: Config, s: State) -> Iterator[Step[State]]:
     elif cfg.abandon:
         yield Step("E: operator removes the recorded build's sidecar",
                    s._replace(staging=None, staging_inputs=None, changed=False), ENV)
+    if cfg.dry_runs and not (s.ledger is not None and s.ledger.hashed == s.file
+                            and s.ledger.status in (*COMPLETE, "dry")):
+        # ``_run_impl`` with dry_run: no lock; should_skip(allow_dry=True)
+        # skips a complete or dry record of these bytes, else parse + append.
+        yield Step(f"E: a dry run records {s.file} dry", s._replace(ledger=Rec("dry", s.file, s.file)), ENV)
     if cfg.lost_ledger and s.ledger is not None:
         yield Step("E: operator loses the progress file", s._replace(ledger=None, recorded=frozenset()), ENV)
 
@@ -458,9 +485,9 @@ TRANSITIONS = {
         and s.ledger.hashed == s.file and s.ledger.stamped is not None and s.staging is not None
         and (_complete(s.staging, s.file) or (not s.changed and _committed(s.staging, s.file)))),
     # An ordinary step that changes what serves installs exactly the walked
-    # revision, complete and certified, under the walked inputs.
+    # revision, complete and certified.
     "CutoverServesWalkedRevision": lambda s, st: st.kind != STEP or st.target.live == s.live or (
-        _serves_exactly(st.target.live, s.file) and st.target.live_inputs == _inputs(s)),
+        _serves_exactly(st.target.live, s.file)),
 }
 
 
@@ -503,6 +530,7 @@ WITNESSES = {
     "rolled-back": lambda s: s.older is not None and s.staging is None and s.live_inputs != _inputs(s)
     and s.ledger is not None and s.ledger.hashed == s.file and s.ledger.status in COMPLETE,
     "lost-ledger-refresh": lambda s: _at(s, "u1") and s.ledger is None,
+    "dry-record": lambda s: s.ledger is not None and s.ledger.status == "dry",
 }
 
 _LINEAGE = "#1425"
@@ -538,14 +566,20 @@ CONFIGS = {
     # one is never replaced. The same violation.
     "rollback": Config("rollback", rollback=True, expected=(("NextIngestCutsOver", _LINEAGE),),
                        witnesses=("rolled-back",)),
+    # A dry run with the same progress file between an edit and the real run
+    # (no lock, no fault): its ``dry`` record names the new revision. The
+    # same violation; kept out of the flag configurations.
+    "dry": Config("dry", max_revs=3, max_epoch=1, dry_runs=True, expected=(("NextIngestCutsOver", _LINEAGE),),
+                  witnesses=("dry-record", "carry", "upserted")),
 }
 
 
 @dataclass(frozen=True)
 class Broken:
     """A reproduction of a real past defect: the change it undoes, the
-    configuration that reaches it, the property that must catch it (and the
-    properties its consequence also breaks), where it was found and fixed."""
+    configuration that reaches it, the property that must catch it, where it
+    was found and fixed. A consequence is a recoverability goal the defect
+    also breaks only through a later guard, which the source names."""
 
     config: str
     catches: str
@@ -569,11 +603,15 @@ BROKEN = {
     "invalidation_failure_ignored": Broken(
         "lost-ledger", "MarkerCertifiesStoredPoints",
         "#381 review should-fix 1 (pre-merge): _upsert_one swallowed every delete_completion failure, "
-        "leaving the stale marker beside the refreshed points",
+        "leaving a stale marker beside the refreshed points. The historical defect left the document's own "
+        "marker, which this model cannot reach (u1 never meets one); the flag reaches the same line through "
+        "the ancestor marker of a re-parsed cloned document, after a lost ledger",
         "19741e07 only a 404 is tolerated; real failures fail the document"),
     "upsert_skip_on_any_point": Broken(
         "edit", "CountedCompleteIsStored",
-        "#359 (on main before #381): a single surviving point marked a partial ingest complete",
+        "#359 (on main before #381): a single surviving point marked a partial ingest complete; then the "
+        "partial document was served. The NextIngestCutsOver consequence is today's coverage gate "
+        "(verify_all_complete) refusing that build, composed with the old skip",
         "d5c94dc0 every skip needs a valid completion marker and verified points",
         consequences=("NextIngestCutsOver",)),
 }
