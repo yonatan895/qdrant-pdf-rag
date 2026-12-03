@@ -1,7 +1,7 @@
 # Team-tool gateways
 
 Read-only team tools (Splunk, GitLab, mail) reach Open WebUI through small MCP
-servers this repository owns (tracker #1075). Each gateway is its own process
+servers this repository owns. Each gateway is its own process
 and Deployment on the agent image, offered only through a Team model on the
 docs instance; the Docs model stays tool-free
 ([ADR-0010](adr/0010-team-tools-on-open-webui.md)). This document owns the
@@ -13,13 +13,13 @@ improvement agents' workload identity), is decided in
 class's.
 
 <a id="caller-verification"></a>
-## Caller verification (issue #1076)
+## Caller verification
 
 ```text
 Contract / scope: who may call a team-tool gateway
-Status: implemented with evidence (library and middleware; mounted by the GitLab gateway, #1078)
-Identity-team path: #1088 (a) token exchange or (b) extra audiences, both configurable
-Source of authority: #1076 under tracker #1075; dependency approved in #1079/#1082 (PyJWT[crypto])
+Status: implemented with evidence (library and middleware; mounted by the GitLab gateway)
+Identity-team path: (a) token exchange or (b) extra audiences, both configurable
+Source of authority: ADR-0010, ADR-0011; dependency PyJWT[crypto]
 Decision owner: src/mainframe_rag/mcp/tool_auth.py (verify_token, JwksCache, GatewayAuthMiddleware)
 Inputs and identities: the single `Authorization: Bearer` header; the IdP JWKS; GatewayAuthConfig
 Producers -> persisted state -> consumers: IdP token -> in-memory key cache -> gateway tool handlers
@@ -62,18 +62,18 @@ single characters.
    group, non-string values are ignored) must intersect `allowed_groups`. The
    default `allowed_groups` is empty, which denies every caller.
 
-**Audiences (#1088).** The accepted names are `audience` plus the optional
+**Audiences.** The accepted names are `audience` plus the optional
 `accepted_audiences` (non-empty when set), which lists other identifiers for
 *this* gateway, such as an AD FS resource URI. Never list the Open WebUI client
 there. Following RFC 7519, an `aud` list is accepted when it contains one of
-these names. This is path (b) of #1088 (extra audiences on the Open WebUI token),
+these names. This is path (b) (extra audiences on the Open WebUI token),
 where one token is valid at every gateway listed in it. `require_single_audience=True`
 refuses any multi-audience token, so a token issued for one gateway cannot be
 replayed at another; use it with token exchange. Deployed gateways fix it on
 and do not use path (b) ([ADR-0010 TD6](adr/0010-team-tools-on-open-webui.md)):
 the library keeps path (b) only as a tested configuration.
 
-**Token exchange (#1088 path a, off by default).** `TokenExchanger(TokenExchangeConfig(
+**Token exchange (path (a), off by default).** `TokenExchanger(TokenExchangeConfig(
 token_endpoint, client_id, client_secret_env, audience))` exchanges the forwarded
 token at the IdP (RFC 8693: `grant_type` token-exchange, access-token subject and
 requested types, `audience`, and `client_secret_post` credentials). The secret is
@@ -99,7 +99,7 @@ succeeds; then `jwks_ttl_s` applies again. Concurrent cold requests share one fe
 construction for air-gapped testing and never touches the network. Exactly one
 source is configured.
 
-**Stale keys (maintainer decision, 2026-10-24).** A *successful* fetch always
+**Stale keys.** A *successful* fetch always
 replaces the whole set, so a kid the IdP removed stops verifying at once. A
 *failed* fetch (transport error or timeout, non-200, redirect, or an oversized, malformed or
 too deeply nested body)
@@ -132,12 +132,12 @@ closed with code 1008.
 claims other than `sub`, headers and request content are never logged.
 
 <a id="gateway-runtime"></a>
-## Gateway runtime (#1075 T2)
+## Gateway runtime
 
 ```text
 Contract / scope: what every team-tool gateway process does around its tools
 Status: implemented with evidence (runtime; gateways below; chart and Open WebUI registration for the Splunk gateway only: deploy.md#splunk-gateway-deploy, default off)
-Source of authority: plan in #1075 comment 6548196723 (TD1-TD5); ADR-0010
+Source of authority: ADR-0010
 Decision owner: src/mainframe_rag/gateways/common.py (create_gateway_app, render_untrusted, UserLimiter, UpstreamClient, load_config)
 Inputs and identities: the verified Principal (caller verification above); GATEWAY_CONFIG_FILE; Secret-fed env vars
 Producers -> persisted state -> consumers: Open WebUI tool call -> in-memory limiter -> tool handler -> backend (read-only) -> framed text to the model
@@ -317,7 +317,7 @@ optional (`load_config(..., require_auth=False)`). Exactly one caller check is
 always mounted.
 
 <a id="gitlab-gateway"></a>
-## GitLab gateway (#1078)
+## GitLab gateway
 
 ```text
 Contract / scope: the read-only GitLab gateway process
@@ -474,7 +474,7 @@ names it fails at start-up as an unknown key.
     after about <n>]` and ends with `[gateway: reading stopped here; the end of the
     log was not read]`.
 
-  A log is no longer refused for its size.
+  A log is never refused for its size.
 - `list_issue_notes` reads `GET /projects/:id/issues/:iid/notes` with
   `order_by=created_at` and `sort=asc` (oldest first; `sort=desc` gives
   newest first, which reaches the latest comments on threads longer than
@@ -502,7 +502,7 @@ GitLab's built-in MCP server (19.5 and later) is an optional later swap; with
 it, read-only would be only a client-side filter.
 
 <a id="splunk-gateway"></a>
-## Splunk gateway (#1077)
+## Splunk gateway
 
 ```text
 Contract / scope: the read-only Splunk gateway process, templates only, over the site's Splunk MCP Server
