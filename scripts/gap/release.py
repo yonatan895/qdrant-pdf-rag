@@ -855,7 +855,7 @@ def render_gap_packing_record(
     layer_plans: Mapping[str, image_layers.ImagePlan | None] | None = None,
 ) -> str:
     """Deterministic PACKING_RECORD.txt (no wall clock): each replaced layer's diff_id and the stale
-    image timestamps, or no layer lines when no layer was replaced."""
+    image timestamps; those two sections are left out when no layer was replaced."""
     plans = {role: plan for role, plan in (layer_plans or {}).items() if plan is not None}
     replaced_layers = sum(len(plan.replaced) for plan in plans.values())
 
@@ -2026,7 +2026,7 @@ def _env_path(name: str) -> Path | None:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Gap release pipeline Increment 1: classify, pack, assemble, verify, rehearse-check."
+        description="Gap release pipeline (ADR-0009 §5): classify, pack, assemble, verify, rehearse-check."
         " rehearse-guard is the deploy path's own rehearsal guard (scripts/airgap/common.sh)."
     )
     parser.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parents[2])
@@ -2089,7 +2089,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_rg.add_argument("--kc", required=True)
     p_rg.add_argument("--operator-keys", required=True)
 
-    p_rr = sub.add_parser("render-role", help="render an F6 workspace template, refusing allow-all egress")
+    p_rr = sub.add_parser("render-role", help="render a deploy/workspace template, refusing allow-all egress")
     p_rr.add_argument("--template", required=True, choices=RENDER_ROLE_TEMPLATES)
     p_rr.add_argument("--param-file", type=Path, required=True)
     p_rr.add_argument("--oc", default="oc")

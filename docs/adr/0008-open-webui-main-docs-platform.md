@@ -52,6 +52,9 @@
   5. **The console stays the supported fallback and HA path**, frozen to
      fixes ([ADR-0007](0007-open-webui-docs-front-end.md) decision;
      ADR-0004 still owns the console). Retiring it needs its own later ADR.
+     *(Amendment, [ADR-0018](0018-retire-operator-console.md) (accepted 2026-12-03):
+     that ADR retires the console. There is no UI fallback and no HA path;
+     see its "High availability" section.)*
   6. **Scope is docs Q&A.** Team tools (Splunk, mail, GitLab) are the next
      track on the same platform and need their own ADR. Until then this
      instance holds no tool, tool server or model connection (ADR-0007 V2).
@@ -80,7 +83,8 @@
 - The agent stays the single owner of grounding, refusals, verification state
   and error codes (ADR-0007, "Where a customization goes").
 - No-go conditions now stop a release or a site. The fallback is the console
-  or `openwebui.enabled=false`.
+  or `openwebui.enabled=false`. *(Amendment, ADR-0018, accepted 2026-12-03:
+  the only fallback is `openwebui.enabled=false`, an API-only deployment.)*
 
 ## Considered options
 
@@ -96,7 +100,8 @@
 
 - Every release carries Open WebUI's recurring costs: monthly re-qualification
   (P1), the second content store under S1 to S3, and a single point of
-  failure with the console as the HA path.
+  failure with the console as the HA path. *(Amendment, ADR-0018, accepted
+  2026-12-03: a single point of failure with no HA path.)*
 - Existing sites must act once on upgrade (item 4).
 - Checks that render the chart with no site values, such as `helm lint` and
   `helm template`, must now pass a test-inputs file under

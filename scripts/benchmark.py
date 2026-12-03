@@ -3,7 +3,7 @@
 
 Measures ingest, Qdrant footprint and agent endpoint latency against a real Qdrant and agent.
 /v1/answer runs against the deterministic mock LLM: plumbing numbers, not model numbers.
---check gates RSS/disk at 1.5x and p95 at 3x baseline; --update-baseline re-records it (dedicated PR).
+--check gates ingest RSS, Qdrant memory and disk at 1.5x and p95 at 3x baseline; --update-baseline re-records it (dedicated PR).
 """
 
 from __future__ import annotations

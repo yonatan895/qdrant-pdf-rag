@@ -133,7 +133,7 @@ def pin(path: Path) -> str:
 
 def main(argv: list[str] | None = None, *, workspace_root: Path | None = None) -> int:
     root = workspace_root if workspace_root is not None else Path.cwd()
-    p = argparse.ArgumentParser(description="Release-set authoring kit (#367); prints ids and counts only")
+    p = argparse.ArgumentParser(description="Release-set authoring kit; prints ids and counts only")
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("template", help="print a placeholder manifest and row skeletons")
     for name in ("check", "pin"):

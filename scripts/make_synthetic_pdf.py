@@ -388,7 +388,7 @@ def main() -> None:
     parser.add_argument(
         "--synthetic-corp",
         action="store_true",
-        help="write the Synthetic Corp demo manuals (issue #890) into the directory --out",
+        help="write the Synthetic Corp demo manuals into the directory --out",
     )
     args = parser.parse_args()
     if args.synthetic_corp:

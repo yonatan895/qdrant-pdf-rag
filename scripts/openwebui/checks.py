@@ -188,7 +188,8 @@ def check_answer(chat: dict, name: str = "answer-citations") -> Verdict:
 
 def check_legacy_chat(listed: list[str], default_models: str | None, turn: dict) -> Verdict:
     """A pre-manifold chat names the bare Function id; v0.13.4 then selects the configured default.
-    Pass: the bare id is unlisted, the default is listed, and a turn on that chat completes with sources.
+    Pass: the bare id is unlisted, the configured default is DOCS_DEFAULT and listed, and a turn on
+    that chat completes with sources.
     Open WebUI rewrites the stored model list on the turn, so the list read afterwards does not decide."""
     default_ok = default_models == DOCS_DEFAULT and DOCS_DEFAULT in listed
     turn_ok = (turn.get("completion_status") == 200 and turn.get("chat_models_created") == [DOCS_FUNCTION]
@@ -207,8 +208,8 @@ DEADLINE_MARGIN_S = 20
 
 
 def check_paced_config(state: dict, deadline_s: float) -> Verdict:
-    """Stand-in settings (mock /healthz): first token after 2x DEFAULT_IDLE_S, a stream longer than it,
-    and the whole paced answer inside the deadline minus DEADLINE_MARGIN_S."""
+    """Stand-in settings (mock /healthz): first token after 2x DEFAULT_IDLE_S, a stream of at least
+    DEFAULT_IDLE_S, and the whole paced answer inside the deadline minus DEADLINE_MARGIN_S."""
     ttft_s = float(state.get("paced_ttft_ms") or 0) / 1000
     stream_s = float(state.get("paced_stream_ms") or 0) / 1000
     ok = (bool(state.get("paced_marker")) and ttft_s >= 2 * DEFAULT_IDLE_S and stream_s >= DEFAULT_IDLE_S
@@ -297,7 +298,8 @@ def check_function_hash(stored_sha256: str | None, repo_sha256: str) -> Verdict:
 def check_purge(old_chat_present_after: bool, fresh_chat_present_after: bool, orphan_upload_present_after: bool,
                 canary_files_after: list[str], purge_status: dict, next_chat: dict) -> Verdict:
     """S2: aged chat and orphan upload gone, fresh chat kept, and the next ordinary question works."""
-    # The sidecar may run between backdating and our run, so the claim's state decides, not the counters.
+    # The sidecar may run between backdating and our run, so the claim's state decides; the counters
+    # need only show the last run succeeded with no failures.
     counters_ok = purge_status.get("consecutive_failures") == 0 and bool(purge_status.get("last_success"))
     answered = check_answer(next_chat).ok
     ok = (not old_chat_present_after and fresh_chat_present_after and not orphan_upload_present_after
@@ -554,8 +556,8 @@ def check_zos_read(turn: dict, target: str, fixture_bytes: int) -> Verdict:
 
 
 def check_zos_denied(turn: dict, target: str) -> Verdict:
-    """A member outside the allowlist: outcome denied in the fixed line, no observation or member text,
-    and the manuals answer still served."""
+    """A member outside the allowlist: outcome denied in the fixed line and the observation (0 bytes),
+    no observation marker or member text, and the manuals answer still served."""
     obs = turn.get("zos_observation") or {}
     first = str(turn.get("first_line") or "")
     notice_ok = (first.startswith(f"z/OS read of {target} not used")

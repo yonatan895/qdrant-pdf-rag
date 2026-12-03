@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Offline third-party license inventory check for release transfer (issue #376).
+"""Offline third-party license inventory check for release transfer.
 
 ``licenses/inventory.json`` records the license basis of everything this
 repository ships: every locked runtime wheel, the pinned images, vendored chart,
 JS and Task tool, BM25 weights, Qdrant skills and every offline reference doc
-set (GH#1174). The check keeps that record reconciled with the real pins
+set. The check keeps that record reconciled with the real pins
 (``locks/``, ``images.txt``, vendored bytes, ``scripts/airgap/reference-docs.json``) so a
 new or changed dependency, image digest or notice file cannot reach a bundle
 unrecorded, and so unresolved owner decisions stay visible.
@@ -75,7 +75,8 @@ WEAK = {"MPL-2.0", "LGPL-2.1-only", "LGPL-2.1-or-later", "LGPL-3.0-only", "LGPL-
 STRONG = {"GPL-2.0-only", "GPL-2.0-or-later", "GPL-3.0-only", "GPL-3.0-or-later"}
 NETWORK = {"AGPL-3.0-only", "AGPL-3.0-or-later"}
 
-# Seeds new ``generate`` entries only; ``spdx_basis`` records how the value was obtained.
+# ``generate`` seeds an SPDX value from it for a new entry, a changed declared license or a missing value;
+# ``spdx_basis`` records how the value was obtained.
 DECLARED_NORMALIZATION = {
     "MIT License": "MIT", "MIT": "MIT", "The MIT License (MIT)": "MIT",
     "Apache 2.0": "Apache-2.0", "Apache License": "Apache-2.0", "Apache-2.0": "Apache-2.0",
@@ -573,8 +574,8 @@ def run_check(root: Path, inventory: dict, found, release: bool) -> tuple[list[s
 
 
 # --- dev kit scope (ADR-0009 §8) ------------------------------------------
-# The kit ships on its own cadence, so ``devkit`` has its own approval and digest,
-# disjoint from the release scope digest.
+# The kit ships on its own cadence, so ``devkit`` has its own approval and digest. The release
+# digest never covers kit records; the kit digest also covers the runtime wheels and shared components.
 
 KIT_RPMS = "images/devkit-packages.txt"
 KIT_CONTAINERFILE = "images/Containerfile.devkit"
@@ -1010,7 +1011,8 @@ def read_rpm_licenses(path: Path) -> dict[str, str]:
 def generate_kit(root: Path, inventory: dict, found, rpm_tags: dict[str, str] | None) -> tuple[dict, list[str]]:
     """Re-derive devkit dev-only wheel records and, with ``rpm_tags``, RPM records.
 
-    Human fields survive an unchanged license; a new restricted record is seeded pending, never approved."""
+    RPM decision fields survive only an unchanged License tag; wheel human fields are kept (a changed
+    declared license re-seeds the SPDX with a warning); a new restricted record is seeded pending, never approved."""
     _, dev = locks.load(root, "dev")
     _, runtime = locks.load(root, "runtime")
     kit = dict(inventory.get("devkit") or {"shared": [], "python": [], "components": [],

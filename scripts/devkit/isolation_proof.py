@@ -4,6 +4,7 @@
 Runs on the bastion through `oc` and checks the workspace contract (deploy/workspace/contract.json)
 against RBAC, pods, egress policies, runner configuration and, with --probe, live probe pods.
 Exit codes: 0 proven, 1 violation, 2 usage/environment error, inconclusive, or no --probe.
+Run one proof at a time: each run first deletes every run's probe pods and owner ConfigMaps.
 """
 from __future__ import annotations
 
@@ -635,7 +636,8 @@ def check_rbac(kube: Kube, contract: Contract, manager_sas: Iterable[str],
                findings: Findings) -> dict[str, Any]:
     """Each F9 ServiceAccount's `can-i --list` against EXPECTED_BASELINE.
 
-    Not a fresh ServiceAccount: a grant to `system:serviceaccounts[:<ns>]` would apply to it too.
+    The baseline is fixed, not a fresh ServiceAccount's listing: a grant to
+    `system:serviceaccounts[:<ns>]` would show there too.
     """
     namespaces = (contract.prod, contract.ci)
     accounts = []

@@ -161,8 +161,8 @@ the current entries and chunking rules; do not copy them between sessions.
 never delete, re-ingest, or gate against it from dev workflows. Its sampled
 mix is mostly narrative, with little message/syntax/table — and the dev
 venues hold no syntax/table chunks at all, so the per-type BM25 boost
-(default 1.0) cannot be measured outside the real corpus; it is measured on
-real-corpus record-replay pools (see `retrieval.md` §4 for the verdict and
+(default 1.0) cannot be measured outside the real corpus; it was measured on
+real-corpus record-replay pools and stays off (see `retrieval.md` §4 for the verdict and
 reopen gate).
 
 <a id="retrieval-eval"></a>
@@ -830,7 +830,7 @@ not usable (OAuth port; the eval refuses credentials and redirects). No
 cluster object changes.
 
 1. Bootstrap the candidate's workspace before deploying it
-   ([upgrade step 3](install_and_ops.md#upgrade-and-recovery-runbook-issue-272): fresh workspace, `bootstrap.sh`),
+   ([upgrade step 3](install_and_ops.md#upgrade-and-recovery-runbook): fresh workspace, `bootstrap.sh`),
    so the same eval runs against the old build first.
 2. Forward the agent and run the module directly, from a scratch working
    directory (the run manifest goes to `<cwd>/evals/runs/`):
@@ -1416,7 +1416,8 @@ PYTHONPATH="$WS/src" python3 -m mainframe_rag.eval.coverage \
   invalid wishlist (before any request) or an `--out` file that cannot be
   written (after the table).
 
-### Failure taxonomy (#830)
+<a id="failure-taxonomy-830"></a>
+### Failure taxonomy
 
 `scripts/answer_taxonomy.py` gives every golden row one primary failure class.
 It joins one or more answer reports (`--out` above; a run split across
@@ -1717,8 +1718,8 @@ competitors (sibling docs sharing vocabulary, intra-doc section pairs).
   arms saturated at 1.0 under current defaults) — no headroom for a gain
   and none observed, so no holdout/RC escalation. Contextual stays
   default-off. Note: both arms beat the committed `baseline-paraphrase-
-  vllm.json` (r@1 0.90), which does not reproduce under the current
-  defaults; re-recording it is a separate dedicated change.
+  vllm.json` (r@1 0.90), which did not reproduce under the defaults of
+  that A/B; re-recording it is a separate dedicated change.
 
 ### 6.1 Record-replay A/B (tune prod ranking from local)
 

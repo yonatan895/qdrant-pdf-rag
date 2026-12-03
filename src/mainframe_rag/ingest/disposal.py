@@ -1,43 +1,9 @@
-"""Data disposal of one superseded publication generation (issue #1373, PR 2).
-
-The unit is the data collection of a named build, its data build alias and
-every snapshot of that collection on every peer. The `__completions`
-control collection (markers, manifest, receipt, catalog entries), the control
-build alias and a retirement tombstone stay. The serving alias, the live
-pair, the publish sidecar, the lock and the inventory are never touched.
-
-`--execute` runs only while `build.READERS_REFUSE_TOMBSTONED_BUILDS` is True
-(set only in code, together with the agent check that refuses a tombstoned
-build), and needs the plan digest, the reader-stop attestation and a
-recovery reference. At the site it runs as Job "generations" through
-scripts/airgap/generations.sh, which proves the deployed agent is this
-release's reader-aware agent, holds it at 0 replicas around the Job, sets
-the attestation and restores the agent (docs/deploy.md, generations Job).
-
-Steps, all under the publish lock; the only resume evidence is the tombstone:
-
-  S0  read-only: sidecar, every peer, registry, eligibility, the kept set's
-      seal and catalog checks, plan digest recomputed and compared
-  S1  serving alias re-read (the target serving, or no serving target, refuses
-      with no write), then tombstone `retiring` written into the control
-      collection, read back
-  S2  aliases re-read, the data build alias deleted, absence read back
-  S3  every snapshot of the data collection deleted through the peer that
-      stores it; then every peer must list none (a collection delete would
-      orphan the files: they are listed again if the name is ever recreated)
-  S4  the data collection deleted; absence confirmed through every peer
-  S5  tombstone `retired`, read back
-
-A rerun after a stop at any point reads the tombstone and continues: each
-step first reads the stored state it would produce. Once a valid `retiring`
-tombstone exists the rerun is gated only by delete-safety (live target,
-foreign alias, sidecar, every peer answering, the lock): keep-N and the
-kept set's seal are plan-time checks and never strand a started disposal.
-While one build is `retiring` no other build can be disposed of.
-
-Output is fixed text plus ids, names, peer host:port, counts, sizes, times
-and digests. Owner contract: docs/ingest.md (Rollback / disposal).
-"""
+"""Data disposal of one superseded generation: its data collection, data build alias and every
+snapshot on every peer; the control collection, its alias and a retirement tombstone stay.
+Steps S0 (read-only plan) to S5 (tombstone `retired`) run under the publish lock; S1 re-reads the
+serving alias and refuses with no write when the target serves or nothing serves. A rerun resumes
+from the stored tombstone alone. Site launcher: scripts/airgap/generations.sh.
+Owner contract: docs/ingest.md (Rollback / disposal)."""
 
 from __future__ import annotations
 
@@ -111,8 +77,7 @@ def require_reader_awareness() -> None:
 
 def require_recovery_ref(recovery_ref: str | None) -> None:
     """A data disposal cannot be undone from the cluster, so executing one
-    needs the operator's recovery reference (maintainer decision 2026-11-28).
-    It stays optional for the snapshot-only command."""
+    needs the operator's recovery reference. It stays optional for the snapshot-only command."""
     if recovery_ref is None or not recovery_ref.strip():
         raise Refused("E_RECOVERY_REF_REQUIRED: --execute needs --recovery-ref, the ticket or decision id "
                       "that says how the deleted data could be recovered; nothing read, nothing changed")
@@ -160,13 +125,9 @@ def _sorted_snapshots(snapshots: list[SnapshotEntry], labels: dict[int, str]) ->
 
 @dataclass(frozen=True)
 class KeepGuard:
-    """The newest retained generations a data disposal must leave in place.
-    Computed from the registry alone, never from the named target: keep-N
-    refuses, it never selects. `protected` is the newest-first prefix of the
-    ordered retained generations up to and including the Nth sealed one; a
-    build without a content seal (schema 1) is protected inside that prefix
-    but does not count toward N. `kept` are the N sealed ones (fewer when
-    there are not N: then every retained generation is protected)."""
+    """Retained generations a data disposal must leave, from the registry alone (keep-N refuses,
+    never selects). `protected`: newest-first prefix up to the Nth sealed build, unsealed ones in
+    it not counted; `kept`: its sealed builds; `satisfied`: N of them exist."""
 
     kept: tuple[Generation, ...]
     protected: frozenset[str]
@@ -200,9 +161,8 @@ def _target_reasons(registry: Registry, g: Generation, guard: KeepGuard) -> list
 
 
 def _verify_kept(entry: QdrantSnapshotReader, settings: Settings, guard: KeepGuard) -> None:
-    """Each kept generation must still hold exactly the content its receipt
-    sealed, and a schema-3 build its source catalog, or the guard protects
-    nothing. One full scan with vectors per kept generation."""
+    """Each kept generation must still match its content seal (and a schema-3 build its source
+    catalog), or the guard protects nothing. One full scan with vectors per kept generation."""
     for g in guard.kept:
         try:
             sealed = verify_publication_seal(entry, g.control, page_size=settings.ingest_scan_page_size)
@@ -243,11 +203,9 @@ def _aliases(entry: QdrantSnapshotReader) -> dict[str, str]:
 
 
 def delete_safe(run: Run) -> dict[str, str]:
-    """Immediately before each destructive call: the data collection is not
-    the serving target, the serving alias resolves elsewhere, nothing but the
-    build's own immutable aliases names the pair, the control alias still
-    names the control collection, the sidecar does not name the collection,
-    and the stored tombstone is this build's `retiring` record."""
+    """Before each destructive call: the serving alias resolves to another collection, only the
+    build's own aliases name the pair (control alias intact), the sidecar does not name it, and
+    the stored tombstone is this build's `retiring` record. Returns the alias map."""
     g = run.target
     aliases = _aliases(run.entry)
     data_alias, control_alias = build_aliases(run.alias, g.build_id)
@@ -364,8 +322,8 @@ def snapshots_absent(run: Run) -> None:
 
 
 def step_collection(run: Run) -> None:
-    """S4. The collection goes only after every peer lists no snapshot of it,
-    and is then confirmed absent through every peer."""
+    """S4. The collection goes only after every peer lists no snapshot of it (a collection delete
+    would orphan the snapshot files), then is confirmed absent through every peer."""
     g = run.target
     if _exists(run.peers[0], g.physical):
         delete_safe(run)
@@ -395,22 +353,17 @@ def step_retired(run: Run) -> None:
 
 
 def data_disposal_record_path(progress: Path, alias: str) -> Path:
-    """Append-only audit record beside the publish lock: one line when an
-    executing run starts or resumes (who, the reader-stop attestation, the
-    digest, any kept build that no longer verifies) and exactly one `retired`
-    line per disposed build, written by the rerun when the run that finished
-    was stopped first. Audit only: a rerun converges from the tombstone, never from this file."""
+    """Append-only audit record beside the publish lock: one line per executing start or resume,
+    exactly one `retired` line per disposed build. Audit only: a rerun converges from the
+    tombstone, never from this file."""
     lock = publish_lock_path(progress, alias)
     stem = lock.name.removeprefix("publish-").removesuffix(".lock")
     return lock.with_name(f"data-disposal-{stem}.jsonl")
 
 
 def _record_retired_once(path: Path, build_id: str, physical: str) -> bool:
-    """Append the `retired` audit line for this build unless the file already
-    has one: exactly one per completed disposal, also when the run that
-    stored the `retired` tombstone was stopped before it could write the
-    line (review of #1398). Unparseable lines are not evidence of it.
-    True when a line was written."""
+    """Append the build's `retired` audit line unless one exists, also when the run that stored
+    the `retired` tombstone stopped first; unparseable lines do not count. True when written."""
     try:
         lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
     except (OSError, UnicodeDecodeError):
@@ -429,10 +382,8 @@ def _record_retired_once(path: Path, build_id: str, physical: str) -> bool:
 
 def kept_unverified(entry: QdrantSnapshotReader, settings: Settings, registry: Registry,
                     tombstone: dict[str, Any]) -> list[str]:
-    """The kept builds the tombstone recorded at plan time that are no longer
-    retained generations verifying against their seal and catalog. A resume
-    finishes regardless (the tombstoned build is no rollback point either
-    way); this is what it warns about and records."""
+    """Kept builds the tombstone recorded that no longer are retained generations verifying
+    against their seal and catalog. A resume warns about them and finishes regardless."""
     failed: list[str] = []
     by_id = {g.build_id: g for g in registry.generations}
     for build_id in tombstone["keep"]["kept_build_ids"]:
@@ -451,10 +402,8 @@ def kept_unverified(entry: QdrantSnapshotReader, settings: Settings, registry: R
 
 
 def _resume_digest(tombstone: dict[str, Any], unrecorded: list[dict[str, Any]]) -> str:
-    """The digest a rerun of a `retiring` build takes: the recorded plan
-    digest while every listed snapshot is in the tombstone's record;
-    otherwise a digest that also covers the unrecorded snapshots, printed by
-    the dry run, so deleting them is confirmed by whoever read that list."""
+    """The recorded plan digest while every listed snapshot is in the tombstone; otherwise one that
+    also covers the unrecorded snapshots, so deleting them needs a dry run that listed them."""
     if not unrecorded:
         return str(tombstone["plan_digest"])
     return _digest({"plan_schema": PLAN_SCHEMA, "resume_of": tombstone["plan_digest"],
@@ -567,7 +516,7 @@ def dispose_data(
                 "source_catalog": receipt.get("source_catalog"), "data_points": g.points,
                 "snapshots": plan["snapshots"], "keep": plan["keep"],
                 "readers_stopped_at": readers_stopped, "recovery_ref": recovery_ref,
-                "operator": operator or default_operator(), "plan_digest": digest,  # who planned and started it
+                "operator": operator or default_operator(), "plan_digest": digest,
                 "tool_release": os.environ.get("IMAGE_SHA", "").strip() or None,
                 "created_at": _iso(datetime.now(UTC).timestamp()), "retired_at": None, "completion": None,
             }

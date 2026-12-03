@@ -5,12 +5,17 @@
   folded into its decision below and listed under "Decided open points".
   Accepting it enables nothing by itself: the mode is built default-off, and a
   default change is a later, separate concern (D9).
+  Amended by [ADR-0017](0017-tool-directed-research.md) (accepted
+  2026-12-03, enables nothing): a sibling stage owns bounded tool reads on
+  the Docs path (D10's "tools beyond search"). It is exclusive with this
+  mode per request, and this stage's prompt, bounds and measurements are
+  unchanged.
   **Dependency (settled):** `ROADMAP.md` closed corrective retrieval with "do
   not re-propose" (C20). The **re-measurement change** (`0f7eb07c`, a
-  `ROADMAP.md` change) recorded the profile on which four closed retrieval
-  ideas, corrective retrieval and HyDE/step-back rewriting among them, were
-  measured and opened their verdicts for re-measurement at the production
-  profile. Decided 2026-11-20 (maintainer, points 1 and 14): the
+  `ROADMAP.md` and `docs/retrieval.md` change) recorded the profile on which
+  three retrieval verdicts, contextual retrieval, HyDE/step-back rewriting and
+  corrective retrieval, were measured and opened them for re-measurement at the
+  production profile. Decided 2026-11-20 (maintainer, points 1 and 14): the
   corrective-retrieval and HyDE/step-back gates are treated as covering this
   mode and are not waived inside this ADR, so the re-measurement change merged
   first and this record was accepted after that (D10). What that merge does and
@@ -208,6 +213,8 @@ one answer call. Each decision names the alternative considered.
    routes and the docs Pipe only; `/v1/answer` and the console (frozen fallback)
    get no field in the first release. *Alternative considered:* a field on
    `/v1/answer` and the console as well.
+   *(Amendment, [ADR-0018](0018-retire-operator-console.md) (accepted 2026-12-03):
+   the console is retired; this point reads `/v1/answer` only.)*
    **Decided 2026-11-20 (maintainer, point 10):** the research entry answers at
    the `standard` effort. A Pipe entry sends one value, so research and answer
    depth do not combine in the picker. *Alternative considered:* a research
@@ -361,7 +368,7 @@ ADR-0007 after line 11 (C7, C8, C9).
 | C19 | `docs/agent.md`:1252-1253 | "Span attributes carry finite labels, counts, and operator config only" | Relied on (D8) |
 | C20 | `ROADMAP.md`:163-166; `docs/retrieval.md`:364 | "**Reopening gate (all required):** a confidence signal with measured hit/miss separation plus a retry variant with measured positive headroom, both with per-query attribution on post-freeze real pools. Until then, do not re-propose." and "margin never decides re-search" | Not changed here and not waived; dependency on the re-measurement change (D10; point 1, decided 2026-11-20) |
 | C21 | `ROADMAP.md`:114-115, 118-121 | "the LLM-rewriting remainder [...] is closed unmerged" and "**Reopening gate (all required):** per-query attribution shows failures from vocabulary mismatch (query terms absent from relevant docs) on the post-[deterministic query split and table-fidelity fixes] stack; paired A/B on a post-re-ingest real corpus; beats the +1-call latency cost. Until then, do not re-propose." | Not changed here and not waived; treated as covering a model-written follow-up query (D10; point 14, decided 2026-11-20) |
-| C22 | `docs/agent.md`:539 | "Any retrieval or condensation fault, identical on search, answer, chat and console" | Confirmed (D6; point 5, decided 2026-11-20) |
+| C22 | `docs/agent.md`:539 | "Any retrieval or condensation fault, identical on search, answer, chat and console [...]" | Confirmed (D6; point 5, decided 2026-11-20) |
 | C23 | `docs/agent.md`:608-610, 611-612 | "The empty-hits short-circuit happens before prompt build and any LLM call, on both JSON and SSE." and "Retrieved hits with zero usable supplied excerpts [...] take the same path, never a model call" | Confirmed (D4, D6): no planning call without first-round evidence |
 | C24 | `docs/retrieval.md`:210-211, 234 | "decomposes comparative and diagnostic queries into at most two retrieval paths" and "first marker only, cap 2 paths." | Relied on (D4: a split query is one search) |
 | C25 | `docs/agent.md`:1098-1100 | "**Known gap:** sync legs already running via `asyncio.to_thread` (embed POST, BM25, rerank, prompt build/tokenize RPC) cannot be interrupted" | Relied on (D4 stage budget, point 12) |

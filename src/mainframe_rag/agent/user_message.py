@@ -134,7 +134,8 @@ def _select_prose(lines: list[str], room: int) -> str:
 def derive_retrieval_query(message: str, settings: Settings) -> str:
     """The message itself within `query_max_chars`; else prose plus identifiers, or its head.
 
-    Never exceeds `retrieval_query_limit`, also after acronym expansion.
+    A derived form aims to fit `retrieval_query_limit` after acronym expansion; the caller's
+    embed-bound check is the guard.
     """
     if len(message) <= settings.query_max_chars:
         return message

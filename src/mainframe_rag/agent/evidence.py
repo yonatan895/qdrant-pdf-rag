@@ -60,8 +60,8 @@ FailureKind = Literal[
     "upstream",
 ]
 
-# (HTTP status, stable code, fixed message); the reason stays in logs. Denied,
-# unknown and tombstoned share one outcome so the status is the only distinction.
+# (HTTP status, stable code, fixed message); the reason stays in logs. `unavailable`
+# (denied, unknown, tombstoned) and `corrupt` share code and message: only the status differs.
 PUBLIC_FAILURES: dict[FailureKind, tuple[int, str, str]] = {
     "invalid_reference": (400, "invalid_evidence_reference", "the evidence reference is not valid"),
     "unauthenticated": (401, "authentication_required", "authentication is required"),
@@ -700,7 +700,8 @@ class EvidenceService:
     async def _refuse_tombstoned(self, control: str, build_id: str, logical: str) -> None:
         """Refuse a tombstoned build (`build.READERS_REFUSE_TOMBSTONED_BUILDS`) as unavailable.
 
-        An invalid point at the tombstone id is storage damage and refuses too."""
+        An invalid point at the tombstone id is storage damage and refuses too. Disposal writes
+        the tombstone before deleting anything and never removes it (docs/ingest.md#data-disposal)."""
         if not await self._client.collection_exists(control):
             # The alias just resolved here: absent means missing controls, not "no tombstone".
             raise EvidenceFailure("corrupt", "control_missing")

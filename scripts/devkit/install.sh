@@ -6,9 +6,11 @@
 #       --registry <registry>/<path> [--verify-pod <pod>] [--registry-ca-dir DIR] [--kit DIR] [--rehearsal]
 #
 # Run only after the Windows trust-anchor check (devkit-windows.md step 1): the kit cannot vouch
-# for itself. Refuses, in order: a missing or in-kit trusted key; a bad SHA256SUMS signature; any
-# member missing, differing or unlisted; a MANIFEST that disagrees with the members or lacks
-# license_gate: enforced (only CI passes --rehearsal). Then skopeo-copies to <registry>/<path>:<key>
+# for itself. Refuses, in order: a missing, linked or in-kit trusted key, or one that is the gap
+# release key; a kit key or SHA256SUMS signature the trusted key does not match; any member
+# missing, differing or unlisted, or any link or special file; a MANIFEST that disagrees with the
+# members or lacks license_gate: enforced. --rehearsal (CI rehearsals only, never the gap) also
+# accepts license_gate: rehearsal, with a warning. Then skopeo-copies to <registry>/<path>:<key>
 # with the session registry auth, reads it back by digest and tag, and checks --verify-pod's imageID.
 # Repeatable.
 set -eu
@@ -30,7 +32,7 @@ while [ $# -gt 0 ]; do
         --verify-pod) POD="${2:-}"; [ -n "$POD" ] || die "--verify-pod needs a pod name"; shift 2 ;;
         --registry-ca-dir) CA_DIR="${2:-}"; [ -d "$CA_DIR" ] || die "--registry-ca-dir must name a directory of CA certificates (*.crt)"; shift 2 ;;
         --rehearsal) REHEARSAL=1; shift ;;
-        -h|--help) sed -n '2,21p' "$0"; exit 0 ;;
+        -h|--help) awk 'NR > 1 { if (!/^#/) exit; print }' "$0"; exit 0 ;;
         *) die "unsupported argument (usage: sh install.sh --registry <registry>/<path> [--verify-pod <pod>] [--registry-ca-dir DIR] [--kit DIR] [--rehearsal])" ;;
     esac
 done

@@ -1106,9 +1106,9 @@ limit defaults off** (0), so local and CI behaviour is unchanged by them. The
 request-body cap and budget are the exception: they default on (24 MiB /
 128 MiB) in `Settings` and the chart alike, and
 change no response for a body within them. Only the 270 s
-deadline is approved for the supported deployment (below); no admission
-limit is approved or measured, and choosing one needs the site procedure at the
-end of this section. **Decision owners:** `agent/admission.py`
+deadline and the chart's 4/4/30 admission (below) are approved for the supported
+deployment; a site sizes its own admission by the procedure at the end of this
+section. **Decision owners:** `agent/admission.py`
 (`AdmissionController`), `app._admit` / `_within_deadline` / `_deadline_iter`,
 `ingest/bounds.py`.
 
@@ -1237,8 +1237,8 @@ immediate 503 (row in `docs/eval.md` section 10).
   refused; the mapper, preflight and chart refuse budget < cap). The operator
   integer pattern for every `REQUEST_*` integer key accepts up to 10 digits;
   each key's own range check still applies.
-  Empty keeps the chart state: deadline 270, admission names not rendered (no limit)
-  until a site measurement approves values; `0` is an explicit selection.
+  Empty keeps the chart state: deadline 270 and admission 4/4/30; the site
+  overrides admission by the sizing rule above; `0` is an explicit selection.
   `EMBED_MAX_INPUT_CHARS` -> `models.embedding.maxInputChars`
   (operator range 1000..1000000) renders one value into the agent Deployment and the ingest Job;
   unset renders nothing, and the Settings default 0 (unbounded) applies.
@@ -1587,8 +1587,10 @@ never "Verified".
 
 **Status: partially implemented.** Supplied-evidence eligibility, answer
 verification with provisional/incomplete states, and prompt evidence
-preservation with token-budget enforcement are implemented; browser execution,
-persistence and presentation of those states remain open, with separate acceptance.
+preservation with token-budget enforcement are implemented;
+the opt-in browser suite `tests/console_browser_contracts.py` (`-m browser`,
+skipped without Chrome, not run by default CI) executes the console's presentation
+and persistence of those states in a real browser.
 **Decision owners:**
 `answer.build_messages` / `build_chat_messages` / `parse_answer`, `answer_core`,
 `sse`, `webui.routes` and `webui/static/js/console.js`.
@@ -1756,8 +1758,8 @@ cover all routes. **Evidence:** `tests/test_prompt_order.py`,
 `tests/test_answer_core.py`, `tests/test_agent_api.py`, `tests/test_chat_api.py`,
 `tests/test_stream_truncation.py`, `tests/test_webui.py`,
 `tests/test_prompt_packing_units.py`, `tests/test_evidence_manifest.py`. Inspect their actual
-assertions: eligibility and transport tests do not prove semantic support or all
-browser completion behavior, which remain open gaps;
+assertions: eligibility and transport tests do not prove semantic support (an open
+gap) or browser completion behavior (`tests/console_browser_contracts.py` executes the console's);
 no model run is claimed by this documentation audit.
 
 The shared core consumes typed operations from `core_ports`. Application
@@ -2210,9 +2212,11 @@ Pasted screenshots on `/v1/chat` and `/v1/chat/completions` only; the console,
 <a id="openwebui-docs-pipe"></a>
 ## Open WebUI docs Pipe (front end)
 
-**Status:** code and tests only. The deployment decision is ADR-0007;
-the image, offline Kind trial and qualification are still open.
-The console stays the supported front end. **Decision owner:**
+**Status:** shipped, on by default with the chart's Open WebUI
+(`openwebui.enabled: true`). The deployment decision is ADR-0007 as ADR-0008
+amends it; the image is `images/openwebui/Containerfile` and the offline Kind
+acceptance lane is `scripts/openwebui/acceptance.sh` ([openwebui-dev](openwebui-dev.md)).
+The console stays the supported fallback and HA path (ADR-0008). **Decision owner:**
 [`integrations/openwebui/docs_pipe.py`](../integrations/openwebui/docs_pipe.py).
 **Evidence:** [Pipe tests](../tests/test_openwebui_docs_pipe.py), which drive
 the documented Pipe interface against a fake agent built from the agent's own
@@ -2237,7 +2241,7 @@ only; the PR lints and types this file directly.
 | Answer text | Prose deltas stream through in order. The model's own citations section (answer prompt rule 7) is unvalidated, so the Pipe hides it: a header alone on its line, as `cites.py` recognizes it (`Citations:`, or the `Sources:`/`References:` aliases), starts a section; a `Citations:` section takes citation and bullet lines, an alias section only citation lines; a blank line after a citation, or any other line, ends it and the text is prose again (an alias header followed by prose is kept). A citation here is any line with a `, ` gap before a `, p. ` tail, a superset of the agent's shape test, which needs the supplied doc ids, so such a line right after a `Citations:` header is hidden even where `cites.py` keeps it as prose. Fenced code is never touched, so a raw section inside a prose fence still shows (the agent unwraps those). Both divergences are accepted. Only the undecided current line is held: at most 64 characters outside a section, where a line that cannot be a header streams at once, and 2048 inside one, past which it is prose; each delta is also held until the next frame. When the terminal frame carries a validated `**Citations:**` list the Pipe shows that list, spelled exactly as `_chat_final_frames` spells it for that frame's `citations`, and it follows the prose unchanged: a held last delta equal to that list is used as the list, not shown as model text, and any other last delta stays model text while the list is rendered from the terminal frame's `citations`; with no validated list none is shown. The header and list-marker patterns are copies of `cites.py`'s, pinned equal by a test. Each delta is yielded as an OpenAI chunk dict, never a raw string, because Open WebUI forwards a yielded string that starts with `data:` as an SSE frame and emits its `event`: model text cannot forge a banner, source or replace event. A non-streaming call gets one string. Tokens are provisional ([answer states](#answer-contract)): the banner arrives only after the terminal frame |
 | Completion | Complete only with a non-null `finish_reason` frame **and** `[DONE]`. A missing finish, a missing `[DONE]` or a malformed frame appends the fixed "stream ended before it completed" text with the incomplete banner |
 | Citations | One `source` event per validated citation in the terminal frame: `source{name: citation, id: doc_id}`, `document[]` = the `supplied_evidence[].text` entries carrying that citation (the excerpt the prompt actually held, never a new search), parallel `metadata[]` with `[index] citation`, doc id, page label, product, version and `label` (`source-matched`, or `inferred, not grounding` when `citations_inferred`). No URLs: a name or id that Open WebUI could render as a link (a scheme such as `http:` or `javascript:`, a bare `http` prefix, `//` or `www.`) is prefixed with `Citation: `. Supplied but uncited excerpts are not sources |
-| Verification | One final `status` event (`done: true`) in the console's wording: "Source-matched · N citation(s)" only for `accepted` with non-inferred citations, with " (incl. house guidance)" appended when a validated citation's supplied doc id starts with `HOUSE-` (AI-drafted house guides, `HOUSE-AI-DRAFT-<topic>` / `HOUSE-REVIEWED-<topic>`; on the same condition that source entry's name gains " (house guidance)" and its label ", house guidance"); otherwise "Insufficient evidence — not operational guidance", "Unverified draft — no eligible citation", "Incomplete generation — output was cut off", or "Unverified — verification state unknown" for anything else. Inferred citations and `script_review_required` append their fixed warnings. Abstention text is the agent's own content; banners never enter the message content, so they are not sent back as history. An answer whose final frame carries `zos_observation` with outcome `complete` or `truncated` (text read from z/OS was in the prompt, [source observations](#source-observations)) adds the fixed part "Includes a z/OS observation — live text, not a manual citation" after the state, in every verification state (the wording is pending maintainer approval), so such an answer never shows "Source-matched" alone; a read that brought no text, and a follow-up in a marked chat, add nothing |
+| Verification | One final `status` event (`done: true`) in the console's wording: "Source-matched · N citation(s)" only for `accepted` with non-inferred citations, with " (incl. house guidance)" appended when a validated citation's supplied doc id starts with `HOUSE-` (AI-drafted house guides, `HOUSE-AI-DRAFT-<topic>` / `HOUSE-REVIEWED-<topic>`; on the same condition that source entry's name gains " (house guidance)" and its label ", house guidance"); otherwise "Insufficient evidence — not operational guidance", "Unverified draft — no eligible citation", "Incomplete generation — output was cut off", or "Unverified — verification state unknown" for anything else. Inferred citations and `script_review_required` append their fixed warnings. Abstention text is the agent's own content; banners never enter the message content, so they are not sent back as history. An answer whose final frame carries `zos_observation` with outcome `complete` or `truncated` (text read from z/OS was in the prompt, [source observations](#source-observations)) adds the fixed part "Includes a z/OS observation — live text, not a manual citation" after the state, in every verification state, so such an answer never shows "Source-matched" alone; a read that brought no text, and a follow-up in a marked chat, add nothing |
 | Errors | An error envelope's stable `code` selects a fixed message (`invalid_request`, `prompt_budget_exceeded`, `upstream_error`, `model_timeout`, `deadline_exceeded`, `overloaded`, `not_configured`, `representation_unavailable`, `internal`, `unsupported_reasoning_effort`, `unsupported_image`; `not_found`/`method_not_allowed`/`http_error` = configuration). An in-stream error frame uses the same table and the incomplete banner. Unknown codes, non-JSON bodies, transport failures and any internal fault give one fixed "could not be reached" text: the agent's `message`, upstream bodies and exception text are never shown, and the Pipe never raises into Open WebUI (which would display the exception) |
 | Images | On only when the Open WebUI pod has `RAG_CHAT_IMAGES=true` (the chart sets it with `models.reasoning.chatImagesEnabled`). Every turn's `<attached_files>` text part is stripped, with images on or off: it appears only when a file is attached, and uploads are off, so with images off requests for messages without attachments are unchanged by the stripping. Off, a last user turn with any image part gets the fixed `IMAGES_OFF` text and no agent call. On, the last turn's `data:image/` parts are forwarded as content parts (image-only allowed); a non-`data:` image (a saved chat's file reference) gets `IMAGE_UNUSABLE`, and more than `MAX_IMAGES` or one over `MAX_IMAGE_BYTES` (valves pinned to the agent's defaults, checked by base64 length) get fixed texts, all without an agent call. The agent's `image_reads` render as a collapsed `<details>` block ("What Rosetta read from your image", each read in a backtick fence longer than any run in it, `&<>` entity-escaped) before the answer reference line; on the next turn the Pipe moves each block's text back into the preceding user turn as `[Image n, as read by the model]: ...`, removes the block and drops that turn's images; an earlier image with no block is dropped with the status "An earlier image was not re-sent". `image_read_failed` adds a fixed status note; `unsupported_image` has a fixed text. Text-only request bodies are byte-identical with images on or off ([chat images](#chat-images)) |
 | History trim | Open WebUI resends the whole chat each turn, so the Pipe fits the body to the agent's cap before sending, counted as the agent counts it (`chat_body_chars`: message characters plus `product` plus `version`, not JSON bytes). It drops the oldest turns first, then any leading assistant turn (history never starts with an answer to a dropped question); the last user turn is always kept. If that turn alone exceeds the cap, the Pipe returns its fixed too-long text, which states the valve's limit, and makes no agent call. When turns were dropped it emits the fixed status "Earlier messages in this chat were not sent" (no content) and appends it to the final banner. When the agent reports `message_omitted_chars` > 0 the final banner also carries the fixed note "Your message was too long for the model; its middle part was not read" (no count, no text). The agent has no turn-count cap on the request, so the character cap is the only limit. A long last turn under the cap is sent whole and unchanged; the agent answers it ([long messages](#long-messages)) |

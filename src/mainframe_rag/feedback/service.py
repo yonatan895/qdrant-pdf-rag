@@ -2,6 +2,7 @@
 
 Every route except `/healthz` needs the bearer token. Handlers are synchronous
 so FastAPI runs the blocking SQLite calls in its threadpool, off the event loop.
+Errors carry fixed messages and codes; logs never carry query, answer or comment text.
 """
 
 from __future__ import annotations

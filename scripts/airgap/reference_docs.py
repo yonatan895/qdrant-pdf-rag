@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline reference docs member of the release bundle (GH#1174).
+"""Offline reference docs member of the release bundle.
 
 CONNECTED SIDE ONLY. ``pack.sh`` runs ``build``: every doc set pinned in
 ``scripts/airgap/reference-docs.json`` is read from a cache directory of
@@ -327,7 +327,7 @@ def render_index(sets: list[DocSet], kept: dict[str, Kept], project: Kept, sourc
     lines = [
         "# Offline reference documentation",
         "",
-        f"Packed from commit `{source_sha}` by `scripts/airgap/pack.sh` (GH#1174). Every upstream set",
+        f"Packed from commit `{source_sha}` by `scripts/airgap/pack.sh`. Every upstream set",
         "is the raw source at a pinned commit or release archive whose sha256 was verified at pack",
         "time; only the subset below and its licence files were kept. Nothing here was built or",
         "rendered: Markdown, MDX, AsciiDoc, reStructuredText and Hugo/Docusaurus shortcodes show",

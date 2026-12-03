@@ -68,8 +68,8 @@ def agent_client(
     tokenizer=_FALLBACK,
     env: dict[str, str] | None = None,
 ):
-    """Real app lifespan over TestClient with the hermetic env. `search`/`tokenizer` are
-    patched before the lifespan builds the app, `llm` after (the lifespan owns it until then)."""
+    """Real app lifespan over TestClient with the hermetic env. `search` is patched before the
+    lifespan builds the app, `llm`/`tokenizer` after (the lifespan assigns both)."""
     set_agent_env(monkeypatch, **(env or {}))
     if search is not None:
         monkeypatch.setattr(app_mod, "retrieve_search", search)

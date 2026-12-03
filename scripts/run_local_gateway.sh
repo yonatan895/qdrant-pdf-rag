@@ -15,7 +15,8 @@
 # Charset sk- + alphanumerics/dash or fail-closed (rendered into YAML unquoted).
 # GATEWAY_RESET_KEYS=1 wipes the Postgres key store. GATEWAY_ENV_FILE also writes the leg env
 # (mode 600) for local:stack; never inside the repo. Needs Docker and the enabled backends up.
-# GATEWAY_REASONING=off: embed and rerank legs only; GATEWAY_REASONING_URL is unused.
+# GATEWAY_REASONING=off: embed and rerank legs only (no reasoning route or LLM_* exports);
+# transport-probe still probes GATEWAY_REASONING_URL.
 # GATEWAY_SHAPE=site: platform shape, no /tokenize and no argument allow-list on reasoning.
 # GATEWAY_TOKENIZE=off: no /tokenize only; the agent falls back to its estimator.
 
@@ -295,7 +296,7 @@ sys.exit(1)
 PY
 }
 
-# Such a network can never carry traffic to that backend.
+# A network whose subnet holds a backend address can never carry traffic to that backend.
 check_network_backend_collision() {
     _collision_subnets="$(gateway_docker network inspect "$1" \
         --format '{{range .IPAM.Config}}{{.Subnet}} {{end}}' 2>/dev/null)" || _collision_subnets=""
@@ -513,7 +514,7 @@ cat >> "${CFG_DIR}/config.yaml" <<EOF
       target: "${SCORE_TARGET}"
       methods: ["POST"]
 litellm_settings:
-  # Issue #636: no request/response content and no API-key-derived metadata
+  # No request/response content and no API-key-derived metadata
   # in any logging callback. Defence in depth only: the otel export below is
   # also rebuilt from an attribute allowlist (gateway/trace_privacy.py).
   turn_off_message_logging: true
@@ -585,8 +586,8 @@ if [ -n "$GATEWAY_TRANSPORT_NETWORK_ID" ]; then
     [ "$_admitted_network_id" = "$GATEWAY_TRANSPORT_NETWORK_ID" ] || die "transport network identity changed"
     GATEWAY_NETWORK_TARGET="$GATEWAY_TRANSPORT_NETWORK_ID"
 fi
-# Armed before any daemon object exists. The controller's group-KILL may interrupt it;
-# recovery uses the admitted label and exact network ID.
+# Armed before this run creates any daemon container or network. The controller's group-KILL
+# may interrupt it; recovery uses the admitted label and exact network ID.
 trap 'stop_gateway || true; stop_log_capture; rm -rf "$CFG_DIR"; [ -z "${OTEL_ENV_TMP:-}" ] || rm -f "$OTEL_ENV_TMP"' EXIT
 trap 'exit 130' INT TERM
 if [ "$GATEWAY_RESET_KEYS" = "1" ]; then

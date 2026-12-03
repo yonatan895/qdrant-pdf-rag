@@ -210,7 +210,7 @@ async def _run_core(content: str, stream: bool, finish_reason: str):
         ("Reissue the command [7].", "Reissue the command [7].", [], "unverified_draft", False),
         ("Reissue the command [1][9].", "Reissue the command [1][9].", ["{cite}"],
          "unverified_draft", True),
-        # Output cut mid-citation or mid-marker: the fragment never becomes a citation or body.
+        # Output cut mid-citation or mid-marker: the cut cite is dropped; a dangling "[" stays but grounds nothing.
         (f"Reissue the command.\nCitations:\n- {_CUT_CITE}", "Reissue the command.", [],
          "unverified_draft", False),
         ("Reissue the command [", "Reissue the command [", [], "unverified_draft", False),
@@ -812,8 +812,8 @@ _LONG_CHAT = [
 
 
 @pytest.mark.parametrize(("messages", "estimate"), [
-    (_LONG_PROSE, 21846),   # 40 prose excerpts
-    (_LONG_CHAT, 21496),    # 60 prose turns + 8 excerpts
+    (_LONG_PROSE, 21846),   # one 31000-char user message
+    (_LONG_CHAT, 21496),    # a 2000-char system message + 30 turns of 1000 chars
 ], ids=["long-prose", "long-chat"])
 def test_long_estimator_prompt_runs_uncapped_not_at_the_answer_reserve(messages, estimate):
     """A ratio rule would floor at the 2560 answer reserve; the byte bound leaves less, so no

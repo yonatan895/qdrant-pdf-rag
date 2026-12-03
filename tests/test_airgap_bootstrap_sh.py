@@ -846,7 +846,7 @@ def test_bootstrap_with_both_anchors_accepts_a_gap_release_signed_by_the_gap_key
 
 
 def test_bootstrap_without_an_anchor_never_reads_the_origin(bundle_dir):
-    """With no anchor set bootstrap is trust-on-first-use: a bundle without an
+    """With no anchor set an upstream bundle is trust-on-first-use: a bundle without an
     origin line bootstraps with output identical to one declaring origin: upstream."""
     twin = bundle_dir.parent / "twin" / "extracted"
     shutil.copytree(bundle_dir, twin)

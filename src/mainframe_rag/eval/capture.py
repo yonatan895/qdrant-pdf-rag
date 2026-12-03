@@ -1,7 +1,8 @@
 """What the agent packed and retrieved for one answer, kept on the eval row.
 
 Rows keep a text-free projection (ids, 1-based pages, ranges, scores, text sha256);
-excerpt text only with `--keep-evidence-text`. Absent or malformed fields are None,
+excerpt text only with `--keep-evidence-text`. Headings, titles, citation strings and hit
+text are never copied. Absent or malformed fields are None,
 never an empty list: the capture is observational and never changes a verdict."""
 
 from __future__ import annotations

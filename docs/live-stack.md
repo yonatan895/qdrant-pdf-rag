@@ -80,8 +80,8 @@ Four separate phases:
 
 For agent-context and workflow changes, docs need context/link/semantic review (`sh scripts/tools/run-task.sh qa:context`);
 tooling/Task/CI additions need focused tests (`pytest tests/test_agent_context.py tests/test_agent_doctor.py`)
-and `sh scripts/tools/run-task.sh qa:check`. Application behavior is outside their scope, so they use no GPU, Qdrant,
-model gateway, or OpenObserve services.
+and `sh scripts/tools/run-task.sh qa:check`. Application behavior is outside their scope, so no GPU, Qdrant,
+model gateway, or OpenObserve services are permitted.
 
 Conventions below: `$SNAPSHOT_DIR` is persistent disk outside the repo
 (e.g. `export SNAPSHOT_DIR=$HOME/qdrant-snapshots`); `$CORPUS_ROOT` is
@@ -173,7 +173,7 @@ manual/in-pod probes use `--max-tokens 512`; the air-gap pipeline carries the
 same operator input into its pod command.
 
 With `CORPUS_DIR` set, the supervisor's ingest is sized to the host's RAM
-(a 3-worker ingest started beside loaded model servers exhausted the 16 GB
+(the 2026-10-01 incident was a 3-worker ingest started beside loaded model servers on the 16 GB
 reference host). It passes
 `--workers min(CPU-1, (MemAvailable - HOST_MEM_HEADROOM_MB) / LOCAL_INGEST_WORKER_MB)`
 (at least 1) and logs the plan. Defaults: headroom 2048 MiB and a conservative

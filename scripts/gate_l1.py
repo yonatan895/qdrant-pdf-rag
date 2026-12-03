@@ -69,7 +69,8 @@ from mainframe_rag.manifest import write_run_manifest
 
 
 def _verify_golden_sha(golden_path: Path) -> str | None:
-    """Error message when the golden set violates its `<golden>.sha256` pin (unpinned custom sets pass)."""
+    """Error message when the golden set violates its `<golden>.sha256` pin; evals/golden.jsonl must have
+    one, other unpinned sets pass."""
     sha_path = Path(f"{golden_path}.sha256")
     if sha_path.exists():
         expected = sha_path.read_text(encoding="utf-8").split()[0]

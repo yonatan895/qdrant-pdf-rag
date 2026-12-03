@@ -658,8 +658,9 @@ def _dist(directory: Path, name: str, version: str, *, top_level: str | None = N
 
 
 def _kit_run(monkeypatch, root: Path, image_site: Path) -> list[list[str]]:
-    """Real venv and installed-set verification; pip is the one stand-in (the image has none)
-    and writes what setuptools writes for `-e <checkout>`: dist-info and an __editable__ .pth."""
+    """Real venv and installed-set verification; pip is the one stand-in (the synthetic image
+    has no runnable pip) and writes what setuptools writes for `-e <checkout>`: dist-info and an
+    __editable__ .pth."""
     calls: list[list[str]] = []
     real_run = subprocess.run
 

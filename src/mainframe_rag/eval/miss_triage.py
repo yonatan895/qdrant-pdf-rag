@@ -458,7 +458,7 @@ def _export(args: argparse.Namespace) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m mainframe_rag.eval.miss_triage",
-        description="Read-only retrieval-miss triage (issue #1383); see docs/eval.md.")
+        description="Read-only retrieval-miss triage; see docs/eval.md.")
     sub = parser.add_subparsers(dest="command", required=True)
     c = sub.add_parser("classify", help="bucket every selected row (agent pod; read-only Qdrant)")
     c.add_argument("--golden", required=True, help="the golden jsonl the answer run used")

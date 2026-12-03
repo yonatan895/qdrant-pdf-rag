@@ -1,7 +1,7 @@
 """scripts/airgap/smoke.sh fail-close and operability tests.
 
 Hermetic: dry-run preview, empty-collection skip (exit 3), search success and
-failure, namespace validation and trace arrival.
+failure, degraded /healthz, oc and KC selection, and trace arrival.
 """
 
 import contextlib

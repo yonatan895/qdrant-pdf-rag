@@ -1,8 +1,9 @@
 """Human spot-check and adjudication workflow for generated gold candidates.
 
 Steps export/record/report/promote: docs/eval.md, Generated gold candidates. No row enters
-an eval set without human review; promoted rows keep ``source: "generated"``. Output
-carries ids, counts, rates, reviewers, dates and hashes only, never query or passage text.
+an eval set without human review; promoted rows keep ``source: "generated"``. Stdout, logs
+and reports carry ids, counts, rates, reviewers, dates and hashes only, never query or passage
+text (the private review sheet and promoted JSONL hold it).
 """
 
 from __future__ import annotations
@@ -686,7 +687,7 @@ def _positive_int(raw: str) -> int:
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Human spot-check and adjudication workflow for generated gold candidates (#1317)."
+        description="Human spot-check and adjudication workflow for generated gold candidates."
     )
     sub = parser.add_subparsers(dest="command", required=True)
 

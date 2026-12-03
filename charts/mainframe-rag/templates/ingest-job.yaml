@@ -1,8 +1,7 @@
-# One-shot production ingest Job (issues #15, #360, #391).
+# One-shot production ingest Job.
 # Rendered ONLY when ingest.enabled is true (or as Job "generations", below),
-# and applied deliberately via an
-# explicit operation -- never installed automatically on helm upgrade, never
-# a Helm hook (D3). Example:
+# and applied deliberately via an explicit operation -- never installed
+# automatically on helm upgrade, never a Helm hook. Example:
 # helm template <release> charts/mainframe-rag --namespace <ns>
 #   -f release-values.yaml --set ingest.enabled=true
 #   --show-only templates/ingest-job.yaml
@@ -11,8 +10,8 @@
 #
 # The Job shares image/config/Secret/volume templates with the
 # rest of the deployment. Writer lock, publication modes and maintenance
-# authorization stay outside Helm (#391).
-{{- /* Generations mode (issue #1373): the same Job shape runs the
+# authorization stay outside Helm.
+{{- /* Generations mode: the same Job shape runs the
 retained-generation listing, snapshot-only disposal or data disposal
 instead of an ingest, as Job "generations", with no corpus volume and no
 retry (a refusal is a final answer). It shares the image, writer key, work
@@ -121,7 +120,7 @@ spec:
               value: {{ .Values.models.embedding.dimension | quote }}
             - name: EMBED_MODEL_REVISION
               value: {{ .Values.models.embedding.revision | quote }}
-            {{- /* Embed-input bound (#1413): the same value as the agent; absent keeps the Settings default. */}}
+            {{- /* Embed-input bound: the same value as the agent; absent keeps the Settings default. */}}
             {{- if hasKey .Values.models.embedding "maxInputChars" }}
             - name: EMBED_MAX_INPUT_CHARS
               value: {{ .Values.models.embedding.maxInputChars | int64 | toString | quote }}
@@ -144,7 +143,7 @@ spec:
             - name: INGEST_WORKERS
               value: {{ .Values.ingest.workers | quote }}
             # Private parse copies go on the sized /work scratch volume, not on
-            # node ephemeral storage (issue #1058).
+            # node ephemeral storage.
             - name: INGEST_PARSE_TMP_DIR
               value: /work/parse-tmp
             - name: CONTEXTUAL_EMBED_ENABLED
@@ -153,7 +152,7 @@ spec:
               value: {{ .Values.ingest.contextLlmBaseUrl | quote }}
             - name: CONTEXT_LLM_MODEL
               value: {{ .Values.ingest.contextLlmModel | quote }}
-            {{- /* Dense embed request bounds (#1406) and the Qdrant ingest timeout (#1413); absent keeps the Settings defaults. */}}
+            {{- /* Dense embed request bounds and the Qdrant ingest timeout; absent keeps the Settings defaults. */}}
             {{- $embedRequestEnv := dict "embedRequestMaxChars" "EMBED_REQUEST_MAX_CHARS" "embedRequestMaxInputs" "EMBED_REQUEST_MAX_INPUTS" "qdrantIngestTimeoutSeconds" "QDRANT_INGEST_TIMEOUT_S" }}
             {{- range $field, $name := $embedRequestEnv }}
             {{- if hasKey $.Values.ingest $field }}
@@ -161,7 +160,7 @@ spec:
               value: {{ index $.Values.ingest $field | int64 | toString | quote }}
             {{- end }}
             {{- end }}
-            {{- /* Ingest embed timeout (#1413), decimal seconds: toString keeps 45.5; the agent's is not keyed. */}}
+            {{- /* Ingest embed timeout, decimal seconds: toString keeps 45.5; the agent's is not keyed. */}}
             {{- if hasKey .Values.ingest "embedTimeoutSeconds" }}
             - name: EMBED_TIMEOUT_S
               value: {{ .Values.ingest.embedTimeoutSeconds | toString | quote }}

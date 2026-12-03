@@ -118,7 +118,8 @@ Never rebind an existing build alias to a new build or use a current alias to
 repair an old reference. This extends the existing alias publication operation;
 it adds no second database or general catalogue service.
 
-The publication writer uses publication sidecar version 2 and build binding schema 2
+The publication writer uses publication sidecar version 2 and build binding schema 3
+(schema 2 added the build binding and content seal, schema 3 the source catalog),
 independently of the future `e1.` per-chunk evidence envelope. The full UUID is recorded
 under the target writer lock before collection writes, then stored with logical
 corpus, physical data/control pairing and input fingerprints in the verified
@@ -437,7 +438,7 @@ exercised with synthetic 150 KB titles).
 
 ## Platform and domain input record
 
-No approved access, retention or revocation rules are available yet. They remain
+As of 25 September 2026, the maintainer confirmed that no approved access, retention or revocation rules are available yet. They remain
 explicit platform inputs; none are inferred from a successful login, issue status or local test. Record approved values and their owner before
 activating the corresponding capability; private addresses, keys and corpus text
 remain outside git.

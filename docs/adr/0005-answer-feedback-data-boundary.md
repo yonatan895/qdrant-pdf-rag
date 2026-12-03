@@ -91,6 +91,13 @@
   the claim and its content, unpurged until the operator deletes the claim.
   Rater attribution stays deferred (**D5**, the 2026-10-18 decision deferring rater
   attribution: ratings are stored with no rater identity).
+- **Amended by [ADR-0018](0018-retire-operator-console.md) (accepted 2026-12-03):**
+  the console is retired. When its removal ships, `/ui/chat` stops sending
+  answer records, `/ui/feedback` and `/ui/feedback/form` are removed and
+  `POST /v1/feedback` is the only rating route, with its body, codes and
+  store call unchanged. The stored endpoint value `console` stays valid for
+  records written before the removal. The ADR-0004 scoping notes above lapse
+  with ADR-0004; the agent pod still keeps no persistent volume or database.
 - **Amends (accepted, maintainer 2026-11-16): Open WebUI ratings.**
   A third inbound rating route, `POST /v1/feedback`, takes the same bounded
   rating as `/ui/feedback` with the same validation, fixed codes and store call.

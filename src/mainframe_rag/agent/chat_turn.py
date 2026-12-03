@@ -15,7 +15,7 @@ _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 def is_unsearchable_query(text: str) -> bool:
     """True for text blank after strip() or holding NUL/C0 controls.
 
-    A predicate only: callers search the text unmodified."""
+    A predicate only: it never rewrites the text."""
     return not text.strip() or _CONTROL_CHARS.search(text) is not None
 
 

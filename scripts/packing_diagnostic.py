@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Offline packing diagnostic (issue #811, phase 0): for golden rows, run the
+"""Offline packing diagnostic: for golden rows, run the
 real retrieval and production answer-prompt packing with NO LLM: is gold evidence lost by packing
 (retrieved but not in the prompt) or never retrieved? Uses the estimator tokenizer, so it can only
-under-report the model tokenizer's verification trims. Read-only; the report holds counts, ranks,
+under-report the model tokenizer's verification trims. Read-only against Qdrant; the report holds counts, ranks,
 offsets and identifiers only. Each --profile name[:key=int,...] re-packs the same hits (default `env`).
 """
 
@@ -323,7 +323,8 @@ def _target(
 def _targets(
     entry: GoldenEntry, query: str, ids: list[str], traces: list[HitTrace], budget_tokens: int
 ) -> list[TargetTrace]:
-    """Heading rows need a unit headed by a requested id; comparisons: per doc and id; else per id/doc."""
+    """Heading rows: a heading-match target unless it names a requested id, plus a unit headed by each id;
+    comparisons: per doc and id; else per id/doc."""
     gold = set(entry.expected_doc_ids)
     is_cmp = (entry.id or "").startswith("CMP") or entry.query_class == "comparative"
     heading = (entry.expected_heading or "").lower()

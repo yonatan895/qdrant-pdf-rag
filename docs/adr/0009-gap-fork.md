@@ -491,8 +491,9 @@ After `IMPORT READY`:
 
 Gap-developed code reaches production only as a signed gap release
 (follow-up F6; its design and decisions were approved on 2026-11-21). In
-this section, and as "§5 D<n>" elsewhere, D1 to D8 and D10 name those
-decisions, each stated where it is cited. AGENTS.md "No builds in the gap without an approved issue"
+this section, and as "§5 D<n>" elsewhere, D1 to D12 name those
+decisions, each stated where it is cited, and D9, D11 and D12 at the end of
+this section. AGENTS.md "No builds in the gap without an approved issue"
 stays, and it is the gate. The procedure, commands and refusals are in the
 [gap release runbook](../runbooks/gap-release.md).
 
@@ -571,7 +572,7 @@ stays, and it is the gate. The procedure, commands and refusals are in the
 7. **Roll back** to the previous signed release, upstream or gap. Deploy it
    from its own retained bootstrap workspace and bundle, as the
    [bootstrap guide](../install_and_ops.md) requires. Data follows the
-   [upgrade and recovery runbook](../install_and_ops.md#upgrade-and-recovery-runbook-issue-272).
+   [upgrade and recovery runbook](../install_and_ops.md#upgrade-and-recovery-runbook).
    Keep the previous release's tarball and workspace, and the base bundle of
    each kept gap release, until the new one has passed its go-live checks.
 
@@ -581,6 +582,14 @@ gap patches stay ledgered. While the installed release is a gap release, an
 upstream release is promoted only if each ledgered patch is contained in it
 or released as dropped by `GL#` in the record (D8; a record row until the
 mechanical check lands, which it must before the first such import).
+
+D9: a mechanical rehearsal-before-promotion check is deferred; the release
+record shows the rehearsal, and a signed promotion attestation may follow.
+D11: this section's wording follows the decided path: no pipeline job builds
+or signs, and signing happens outside the bastion. D12: increment 1 (trust
+path, allow-list, classify, pack and verify, signing and rehearsal support)
+and increment 2 (layer replacement) ship as separate reviews in one upstream
+release.
 
 ## 6. Governance in the gap
 
@@ -740,7 +749,7 @@ refreshed with each kit (Q9).
 - **The Windows operator path** pushes the first image, since no site image
   carries `oc` and `skopeo`. The literal runbook
   (`docs/runbooks/devkit-windows.md`) runs five
-  steps (verify, extract, push, create the bastion, start the session), pushing with `oras.exe copy --from-oci-layout` and creating
+  steps (verify the kit, push the image, create the bastion, copy the kit into it, open the session and install), pushing with `oras.exe cp --from-oci-layout-path` and creating
   the bastion with `oc process --local | oc apply`.
   - **Trust anchor.**
     The kit and the release bundle each ship a `.sha256` file that the

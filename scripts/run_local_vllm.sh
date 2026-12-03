@@ -130,7 +130,7 @@ fi
 
 # vLLM v0.28.0 replaced --task with the pooling runner plus embed converter.
 # Batched tokens follow the Budget window to bound the memory-profiling peak, and eager mode
-# keeps the CUDA-graph workspace out of the 8GB budget; a MAX_LEN override does not raise it.
+# keeps the CUDA-graph workspace out of the 8GB budget; a MAX_LEN override does not raise the batched cap.
 if [ "${BUDGET_RUNNER}" = "pooling" ]; then
     set -- "$@" --runner "${BUDGET_RUNNER}"
     if [ "${BUDGET_CONVERT}" != "none" ]; then

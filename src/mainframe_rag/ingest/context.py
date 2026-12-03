@@ -267,7 +267,8 @@ def resolve_cache_path(settings: Settings, progress: Path) -> Path:
 
 
 class ContextLLMClient:
-    """Chat client for gist generation: sync POST, own timeout, no retries."""
+    """Chat client for gist generation: sync POST, own timeout, connect-only retries (a POST is
+    never re-sent)."""
 
     def __init__(self, settings: Settings, client: httpx2.Client | None = None) -> None:
         self._settings = settings

@@ -5,7 +5,7 @@
   maintainer 2026-11-21 (each folded into its decision below and summarised
   under "Decided open points"); record pending merge. Enables
   nothing. This record **amends** [ADR-0003](0003-zowe-mcp-read.md) (decisions 2, 3, 6
-  and 8, the audit-record clause, its list of what the first live-state implementation must provide, the registry pin
+  and 8, the audit-record clause, its "Required of the answer-path wiring" list, the registry pin
   and the reactivation gate's wording), the z/OS row of
   [ADR-0011](0011-gateway-caller-classes.md)'s policy matrix and its
   shared-credentials table,
@@ -15,6 +15,17 @@
   answer-reference rules, and R3), as "Amendments and unchanged clauses" lists.
   Accepting it turns nothing on: the bridge is not deployed, `fetch_live` has
   no caller, and the pilot still needs the reactivation gate (D8).
+  Amended by [ADR-0017](0017-tool-directed-research.md) (accepted
+  2026-12-03, enables nothing): in its stage only, the model may name a
+  target, which must still pass D2 (D1); the Pipe-held secret gates every
+  source read the agent makes (D3(e)); the audit line and the feedback
+  suppression generalise to every tool call (D3(d), D6). The deterministic
+  read of D1 is unchanged for every other request and runs first in that
+  stage. *Accepted 2026-12-03:* that record's "Amendment:
+  role-tiered capabilities" (T10) lets the bridge serve a capability
+  tier while the ordinary read is off, under the tier's guards and secret
+  instead of D3(b) and D3(e); the ordinary read and the one RACF scope are
+  unchanged.
 - **Context:**
   - The maintainer ranks read-only access to the site's z/OS as the most
     useful next capability (2026-11-18), starting with **dataset reads** of
@@ -54,7 +65,9 @@
    routes), planned by the existing deterministic planner
    (`src/mainframe_rag/agent/live_state.py`). The model never chooses a read,
    and manual, retrieved or model text never names one: the target comes from
-   the user's question and must pass D2. The Docs model stays tool-free
+   the user's question and must pass D2. *(Amended by
+   [ADR-0017](0017-tool-directed-research.md) D1 and D3: in its stage only,
+   the model may name a target, checked by the same D2.)* The Docs model stays tool-free
    (ADR-0010 TD1).
 2. **D2, target scope: operator allowlists, exact targets and DD scoping.**
    - **`dataset_read` (default):** the operator maintains an allowlist of exact
@@ -99,6 +112,11 @@
      WebUI admins are bound by E3's premise and a pilot runbook rule against
      sharing observation-bearing chats (bounded by the admin role limit,
      ADR-0007 S3).
+     *Amendment ([ADR-0018](0018-retire-operator-console.md) (accepted 2026-12-03)):*
+     the console Route is retired. When its removal ships there is no
+     `AGENT_ROUTE` to refuse; the Route exposure check, which refuses any
+     Route to the agent Service, and the two remaining refusals forbid the
+     same reader, and E3, G2 and decided point 6 read accordingly.
      *Amendment (maintainer decision 2026-11-28):* a fourth
      cross-namespace path, `METRICS_ENABLED=true` admitting the monitoring
      namespaces (`network.openshift.io/policy-group: monitoring` and
@@ -122,8 +140,8 @@
      *(Built in the build's Pipe slice; the [Pipe contract](../agent.md#openwebui-docs-pipe)
      owns the construction.)* Four choices of that slice are pending the maintainer's decision, not
      decided here: (a) a separate Pipe switch, `RAG_ZOS_AUDIT_TAG`, rather
-     than a tag derived from reads being on (the chart is to couple the two
-     and refuse a mismatch; since (e) the agent reads only for a request
+     than a tag derived from reads being on (the chart sets the switch
+     exactly when reads are on; since (e) the agent reads only for a request
      that carries a tag, so no read is logged without one); (b) fail closed
      (no agent call) with the switch on and no usable key; (c) fail closed
      with no user id; (d) the header name `X-Zos-Audit-Tag` and its
@@ -411,7 +429,7 @@
 | ADR-0003 decision 8 | Plain FTP a recorded risk; FTPS where AT-TLS exists | D5: plain FTP is the expected pilot transport with written owner acceptance (bounded by `EgressIP` terminal binding); FTPS must verify the server; mode pinned by config, no downgrade fallback |
 | ADR-0003 security boundary, audit-record clause | Request id, route, tool names, byte counts and a fixed degradation code only | Adds a non-authorizing keyed HMAC of the Open WebUI user ID on the Docs path (D3(d), point 1) plus target name/outcome |
 | ADR-0003 security boundary, "the client allowlist equals the bridge registry" | Client allowlist and bridge registry are the same four | The bridge registers `MCP_ENABLED_TOOLS` (default `dataset_read` only; opt-in adds `job_status,jes_spool_read`; D7); the client allowlist and closed four stay as pinned; calls to unregistered tools fail closed |
-| ADR-0003 list of what the first live-state implementation must provide | Includes the per-caller `denied` check | For the pilot, replaced by D2, D3 and D4; screening, delimiting, distinct citation and fixed errors stay required (D6), built in Follow-up 5 |
+| ADR-0003 "Required of the answer-path wiring" list | Includes the per-caller `denied` check | For the pilot, replaced by D2, D3 and D4; screening, delimiting, distinct citation and fixed errors stay required (D6), built in Follow-up 5 |
 | ADR-0003 reactivation gate | One implementation (the first live-state observation in the answer flow) wires `job_status` | D8 states the pilot investigation, site prereqs (`EgressIP`, RACF terminal binding, `JESSPOOL`/`FTCHKCMD` for JES opt-in) and approvals; Follow-up 5 builds it |
 | ADR-0011 policy matrix, z/OS, user class | ADR-0003; shared credential does not qualify | `dataset_read` (default) and opt-in `job_status` / DD-scoped `jes_spool_read` through E3, pilot only. Agent class: still none; rated-case export boundary preserved by Option 7A (D6) |
 | ADR-0011 shared credentials, z/OS row | Does not qualify | Named exception E3 (table above), pilot only, strengthened by `EgressIP` RACF terminal-alias binding (D4). Per-user access stays the target (follow-up 1) |

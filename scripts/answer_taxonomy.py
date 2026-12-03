@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Per-row answer failure taxonomy (issue #830): join answer-eval reports with
+"""Per-row answer failure taxonomy: join answer-eval reports with
 the packing diagnostic's per-row attribution so every golden row gets exactly one
 primary class (first match wins; a row absent from every report is not_run). Offline:
 no Qdrant, model or agent. The report holds ids, classes and redacted buckets only, never

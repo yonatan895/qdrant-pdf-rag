@@ -1,4 +1,4 @@
-# GitLab Runner config for the `gate` registration (ADR-0009 §2): one slot for merge request and tag pipelines,
+# GitLab Runner config for the `gate` registration (ADR-0009 §2): one slot for non-draft merge request and tag pipelines,
 # so agent work never queues ahead of a merge gate.
 # runner-wip.example.toml differs only in name, concurrent and limit.
 # Delivery: replace every ${NAME}, store the result as the `config.toml` key of a ConfigMap in the CI

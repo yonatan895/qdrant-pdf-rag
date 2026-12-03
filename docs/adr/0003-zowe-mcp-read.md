@@ -9,7 +9,12 @@
   read-only z/OS pilot (`dataset_read` default; opt-in `job_status` and
   DD-scoped `jes_spool_read`; decisions 2, 3, 6, 8, the audit-record clause,
   the "Required of the answer-path wiring" list, the registry pin and the gate, as its table
-  lists).
+  lists). Amended by [ADR-0017](0017-tool-directed-research.md)
+  (accepted 2026-12-03, enables nothing): in its tool-directed research stage
+  only, the model may choose among the closed allowlist of read operations
+  (decision 1 and the rejected "LLM-chosen tool calls"); the per-request
+  total across sources is 4, with z/OS still at most 2 (decision 7).
+  Everywhere else the model still never chooses a read.
 - **Context:** ADR-0001 keeps Splunk as system of record (context in, not
   crawl) and `/v1/answer` accepts caller-supplied `splunk_context`. Operators
   also ask live-state questions manuals cannot answer ("why did JOB00123 fail
@@ -26,7 +31,10 @@
      manual evidence ([evidence contract](../evidence-contract.md)). They are
      never a generic query/command proxy or tool framework, and never chosen
      by the model or by manual text: a deterministic router plans, and only a
-     closed allowlist of read operations can run. Caller-supplied
+     closed allowlist of read operations can run. *(Amended by
+     [ADR-0017](0017-tool-directed-research.md) D1 and D3: on a request in
+     its stage the model chooses among that allowlist; the allowlist itself
+     and every other request are unchanged.)* Caller-supplied
      `splunk_context` is unchanged; observations are a sibling block, never a
      replacement.
   2. **First supported operation: `job_status`.** One exact `JOBnnnnn` id per
@@ -89,13 +97,17 @@
     repository rating Action) (amendment, ADR-0005: with answer feedback enabled,
     the rating routes forward a bounded rating and the answer, chat and console
     routes (never `/v1/search`) send one answer record with question and answer
-    text, both only to the feedback service, never the corpus or a source), and
+    text, both only to the feedback service, never the corpus or a source)
+    (amendment, [ADR-0018](0018-retire-operator-console.md) (accepted 2026-12-03):
+    the console and its two rating routes are retired; when its removal ships
+    the POST set is the query routes plus `/v1/feedback`, and the pinning
+    test changes in the same step), and
     no endpoint module
     references `fetch_live` (`tests/test_mcp_agent.py`);
     `job_status` is never planned without an exact job id; defaults are off
     (`tests/test_config.py`). Audit records carry request id, route, tool
     names, byte counts and a fixed degradation code only (ADR-0012 D3(d) adds
-    the docs Pipe's non-authorizing audit tag, now sent). The bridge's
+    the docs Pipe's non-authorizing audit tag, sent while z/OS reads are on). The bridge's
     `tool_error` text stays inside the agent and never reaches a client.
     Search never calls an LLM; routing is deterministic and trap queries
     always route `manual`.

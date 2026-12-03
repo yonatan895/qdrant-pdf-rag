@@ -824,7 +824,8 @@ def evidence_lines(
 
 def resolve_alias_binding(client: QdrantReader, configured: str) -> AliasBinding:
     """Read the alias binding and its corpus/control pair. Callers re-read it after
-    observing placement and refuse if it moved, so a cut-over is never certified stale."""
+    observing placement and retry (bounded) if it moved, then refuse, so a cut-over is never
+    certified stale."""
     target: str | None = None
     for desc in client.get_aliases().aliases:
         if desc.alias_name == configured:
