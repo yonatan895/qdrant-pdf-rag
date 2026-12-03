@@ -29,6 +29,7 @@ from tests.specs.gap_import import (
     INVARIANTS,
     NEAR,
     RECOVERABLE,
+    TEXT,
     TRANSITIONS,
     broken_config,
     spec,
@@ -45,17 +46,13 @@ EXPECTED = {
     "near-miss": (2251, 37),
     "stray": (2699, 31),
     "rework": (9182, 49),
-    "stray-on-patch-path": (168, 29),
-    "half-absorbed": (138, 27),
-    "hidden-heading": (168, 29),
+    "stray-on-patch-path": (381, 30),
+    "half-absorbed": (168, 29),
+    "hidden-heading": (227, 34),
+    "text-heading": (431, 33),
 }
 # The expected violations on main and the last step of their shortest trace.
-EXPECTED_TRACES = {
-    ("stray-on-patch-path", "ReadyTreeIsUpstreamPlusReapplied"): (14, "R: summary: IMPORT READY"),
-    ("half-absorbed", "ImportConverges"): (0, ""),
-    ("hidden-heading", "NoPatchSilentlyLost"): (14, "R: summary: IMPORT READY"),
-    ("hidden-heading", "ReadyTreeIsUpstreamPlusReapplied"): (14, "R: summary: IMPORT READY"),
-}
+EXPECTED_TRACES: dict[tuple[str, str], tuple[int, str]] = {}
 
 
 @cache
@@ -130,19 +127,42 @@ def test_the_rerun_paths_after_import_ready_are_reachable() -> None:
 # --- the ledger heading forms against the code -------------------------------------
 
 SHA = "a" * 40
+OTHER = "b" * 40
 HEADINGS = {
     f"## GL#7 {SHA}": EXACT,
     f"##GL#7 {SHA}": NEAR,
     f" ## GL#7 {SHA}": NEAR,
     f"\t## GL#7 {SHA}": NEAR,
+    f"\xa0## GL#7 {SHA}": NEAR,
+    f"\x1c## GL#7 {SHA}": NEAR,
     f"### GL#7 {SHA}": NEAR,
     f"##\tGL#7 {SHA}": NEAR,
     f"## GL#7 {SHA}\r": NEAR,
     f"## gl#7 {SHA}": NEAR,
     f"# GL#7 {SHA}": HIDDEN,
     f"#GL#7 {SHA}": HIDDEN,
-    f"GL#7 {SHA}": HIDDEN,
+    f"GL#7 {SHA}": TEXT,
 }
+
+
+def _ledgers(line: str, sha: str, other: str) -> list[tuple[bytes, int]]:
+    """The line as the first heading, and after an exact one: each ledger
+    with the number of the line under test."""
+    line = line.replace(SHA, sha)
+    first = f"# Gap patches\n\n{line}\n- path: a.txt\n"
+    second = f"# Gap patches\n\n## GL#1 {other}\n- path: b.txt\n{line}\n- path: a.txt\n"
+    return [(first.encode(), 3), (second.encode(), 5)]
+
+
+def _step_3(form: str, lineno: int) -> str | None:
+    """What the model's step 3 refuses for the form at that line (the line
+    and the rule), or None: EXACT is a heading, TEXT after an exact heading
+    is text."""
+    if form in (NEAR, HIDDEN):
+        return f"{lineno} heading"
+    if form == TEXT and lineno == 3:  # its path line comes before any heading
+        return f"{lineno + 1} path"
+    return None
 
 
 def _script_awk(pattern: str) -> str:
@@ -157,14 +177,16 @@ def test_ledger_heading_forms_match_the_import(tmp_path: Path) -> None:
     list_prog = _script_awk(r"awk '(?P<prog>/\^## / \{ print \$2, \$3 \})' \"\$WORK/patches\.before\"")
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LC_ALL": "C"}
     for line, form in HEADINGS.items():
-        ledger = tmp_path / "patches.md"
-        ledger.write_bytes(f"# Gap patches\n\n{line}\n- path: a.txt\n".encode())
-        refused = subprocess.run(["awk", check_prog, str(ledger)], env=env, capture_output=True, text=True,
-                                 check=True).stdout.strip()
-        listed = subprocess.run(["awk", list_prog, str(ledger)], env=env, capture_output=True, text=True,
-                                check=True).stdout.split()
-        seen = NEAR if refused else EXACT if listed == ["GL#7", SHA] else HIDDEN
-        assert seen == form, (repr(line), refused, listed)
+        for text, lineno in _ledgers(line, SHA, OTHER):
+            ledger = tmp_path / "patches.md"
+            ledger.write_bytes(text)
+            refused = subprocess.run(["awk", check_prog, str(ledger)], env=env, capture_output=True,
+                                     check=True).stdout.decode("latin-1").strip()
+            listed = subprocess.run(["awk", list_prog, str(ledger)], env=env, capture_output=True,
+                                    check=True).stdout.decode("latin-1").split()
+            assert (refused or None) == _step_3(form, lineno), (repr(line), lineno, refused)
+            if not refused:
+                assert (listed[-2:] == ["GL#7", SHA]) == (form == EXACT), (repr(line), lineno, listed)
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -176,30 +198,42 @@ def _git(repo: Path, *args: str) -> str:
 
 def test_ledger_heading_forms_match_the_gap_release_proof(tmp_path: Path) -> None:
     # The gap release pack and verify read the same ledger (verify_ledger_proof):
-    # a near miss stops them too, and a hidden heading is text to both.
+    # step 3's refusals stop them too, and a text line after an exact heading
+    # leaves its patch's change to the content proof, as at step 7.
     from scripts.gap import release
 
     repo = tmp_path / "repo"
     repo.mkdir()
     _git(repo, "init", "-q")
-    (repo / "a.txt").write_text("upstream\n")
+    for name in ("a.txt", "b.txt"):
+        (repo / name).write_text("upstream\n")
     _git(repo, "add", "-A")
     _git(repo, "commit", "-q", "-m", "release")
     base = _git(repo, "rev-parse", "HEAD").strip()
-    (repo / "a.txt").write_text("gap\n")
-    (repo / "gap").mkdir()
+    tips = []
+    for name in ("a.txt", "b.txt"):  # the patch under test, then the one ledgered before it
+        (repo / name).write_text("gap\n")
+        _git(repo, "commit", "-q", "-am", f"gap patch to {name}")
+        tips.append(_git(repo, "rev-parse", "HEAD").strip())
     for line, form in HEADINGS.items():
-        heading = line.replace(SHA, base)
-        (repo / "gap/patches.md").write_bytes(f"# Gap patches\n\n{heading}\n- path: a.txt\n".encode())
-        _git(repo, "add", "-A")
-        _git(repo, "commit", "-q", "--allow-empty", "-m", "ledger")
-        target = _git(repo, "rev-parse", "HEAD").strip()
-        try:
-            release.verify_ledger_proof(repo, base, target)
-        except release.ReleaseStop as stop:
-            assert form == NEAR and "is not a ledger heading" in str(stop), (repr(line), stop)
-        else:
-            assert form in (EXACT, HIDDEN), repr(line)
+        for (text, lineno), tip in zip(_ledgers(line, tips[0], tips[1]), tips, strict=True):
+            _git(repo, "checkout", "-q", "--detach", tip)
+            (repo / "gap").mkdir(exist_ok=True)
+            (repo / "gap/patches.md").write_bytes(text)
+            _git(repo, "add", "-A")
+            _git(repo, "commit", "-q", "-m", "ledger")
+            target = _git(repo, "rev-parse", "HEAD").strip()
+            refused = _step_3(form, lineno)
+            expected = (None if form == EXACT
+                        else "upstream-owned content differs" if refused is None
+                        else f"line {refused.split()[0]} is not a ledger heading" if refused.endswith("heading")
+                        else f"line {refused.split()[0]} lists a path before the first ledger heading")
+            try:
+                release.verify_ledger_proof(repo, base, target)
+            except release.ReleaseStop as stop:
+                assert expected is not None and expected in str(stop), (repr(line), lineno, stop)
+            else:
+                assert expected is None, (repr(line), lineno)
 
 
 # --- sensitivity probes (not past defects) ---------------------------------------------
@@ -220,9 +254,12 @@ def _rewrite(monkeypatch: pytest.MonkeyPatch, change) -> None:
 
 
 def test_step_7_is_load_bearing(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Without the path proof, an unledgered change on its own path reaches
-    # IMPORT READY.
+    # Without the path proof, the content proof still stops an unledgered
+    # change on its own path; without both, it reaches IMPORT READY.
     monkeypatch.setattr(gap_import, "drift", lambda s, t: gap_import.ledger_paths(s, s.branch.ledger))
+    report = check(spec(_without_witnesses("stray")))
+    assert not report.violations, report.summary()
+    monkeypatch.setattr(gap_import, "replays_to_tree", lambda s, b: True)
     report = check(spec(_without_witnesses("stray")))
     assert set(report.violations) == {"ReadyTreeIsUpstreamPlusReapplied"}, report.summary()
 
