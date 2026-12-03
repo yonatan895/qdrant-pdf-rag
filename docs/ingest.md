@@ -1471,7 +1471,12 @@ thread pool.
   one at a time in a fresh pool before any new file starts. Each is resubmitted
   exactly once; the one that breaks the pool alone gets a
   `BrokenProcessPool` error record and is not retried. Like any error, it
-  blocks the migration commit and exits non-zero. If
+  blocks the migration commit and exits non-zero. A worker can also die
+  between a returned parse and the parent's next submit; that submit then
+  raises `BrokenProcessPool`. The file being submitted never reached a
+  worker: it is held, not suspected, and starts after the suspects clear,
+  while the in-flight parses fail and are requeued as above. With nothing in
+  flight the pool is rebuilt at once. Neither case aborts the run. If
   `max(3, window)` documents in a row (floor `_MIN_PARSE_CRASH_LIMIT`) each kill a fresh
   pool, with no parse returning in between, the run raises unpublished,
   because the workers cannot run at all.

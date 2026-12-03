@@ -206,11 +206,56 @@ def test_parse_workers_that_keep_dying_abort_the_run_unpublished(
     assert all(r["status"] == "error" for r in records)
 
 
-def test_crashes_separated_by_returned_parses_never_reach_the_bound(tmp_path, monkeypatch):
+def test_worker_found_dead_at_submit_requeues_and_the_next_run_converges(tmp_path, monkeypatch):
+    """A worker that dies before the parent's next submit makes that submit raise
+    BrokenProcessPool. The file being submitted never reached a worker, so it waits and is not a
+    suspect. Submit 2 finds the first file's parse in flight: that file is re-parsed alone (submit
+    3). Submit 4 finds the isolation pool's idle worker dead with nothing in flight: the pool is
+    rebuilt at once. Every file publishes and the next ordinary run re-parses nothing."""
+    from mainframe_rag.ingest import run_ingest
+    from tests.helpers_ingest_crash_worker import worker_killed_before_submit
+
+    corpus, paths = _crash_corpus(tmp_path, monkeypatch, [])
+    failures: list[int] = []
+    monkeypatch.setattr(run_ingest, "ProcessPoolExecutor", worker_killed_before_submit({2, 4}, failures))
+    fake = _FakeQdrant()
+    monkeypatch.setattr(run_ingest, "_get_qdrant", lambda settings: fake)
+    monkeypatch.setenv("EMBED_MODE", "hash")
+    monkeypatch.delenv("DENSE_DIM", raising=False)
+    progress = tmp_path / "inventory.jsonl"
+    assert main(_migration_args(corpus, progress)) == 0
+    assert failures == [2, 4]
+    records = [json.loads(l) for l in progress.read_text().splitlines() if l.strip()]
+    assert sorted((r["path"], r["status"]) for r in records) == sorted(
+        (path, "upserted") for path in paths.values())
+    stored = {(p.payload or {}).get("doc_id") for pts in fake._points.values() for p in pts}
+    assert set(paths) <= stored
+
+    ledger = progress.read_text()
+    points = {name: sorted(str(p.id) for p in pts) for name, pts in fake._points.items()}
+    failures.clear()
+    assert main(_migration_args(corpus, progress)) == 0
+    assert failures == [], "the injected kills fire once"
+    # Every file skips as committed: nothing re-parsed, re-recorded or rewritten.
+    assert progress.read_text() == ledger
+    assert {name: sorted(str(p.id) for p in pts) for name, pts in fake._points.items()} == points
+
+
+@pytest.mark.parametrize("submit", ["natural", "after-settle"])
+def test_crashes_separated_by_returned_parses_never_reach_the_bound(tmp_path, monkeypatch, submit):
+    """after-settle: each submit waits for the pool's accepted parses, so a crash is usually found
+    at the next submit rather than at its future; the outcome is the same either way."""
     from scripts.make_synthetic_pdf import build
 
     from mainframe_rag.ingest import run_ingest
-    from tests.helpers_ingest_crash_worker import CRASH_PARSE_STEMS_ENV, crashing_parse_one
+    from tests.helpers_ingest_crash_worker import (
+        CRASH_PARSE_STEMS_ENV,
+        crashing_parse_one,
+        settled_submit_pool,
+    )
+
+    if submit == "after-settle":
+        monkeypatch.setattr(run_ingest, "ProcessPoolExecutor", settled_submit_pool())
 
     corpus = tmp_path / "corpus"
     stems = [f"SA22-70{n}0-00" for n in range(7)]
