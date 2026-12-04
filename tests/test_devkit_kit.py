@@ -3578,6 +3578,27 @@ def test_observe_filter_gives_up_an_unterminated_string_at_its_bound():
     assert keep.feed(b"x\x1b") == b"x" and keep.feed(b"]0;y\x07z\xc2") == b"z" and keep.feed(b"\xa9") == b"\xc2\xa9"
 
 
+REJOIN = {  # text after a removed string must not complete a sequence with a byte held before it
+    "esc-esc": b"\x1b\x1b]junk\x07]52;c;PAYLOAD\x07",
+    "esc-esc-in-string": b"\x1b]a\x1b\x1b]junk\x07]52;c;PAYLOAD\x07",
+    "esc-esc-dcs": b"\x1b\x1b_junk\x07Pq PAYLOAD\x1b\\",
+    "c2-c2": b"\xc2\xc2\x9djunk\x07\x9d52;c;PAYLOAD\x07",
+    "c2-esc": b"\xc2\x1b]junk\x07\x9d52;c;PAYLOAD\x07",
+    "esc-other": b"\x1bZ\x1b]junk\x07]52;c;PAYLOAD\x07",
+}
+
+
+@pytest.mark.parametrize("name", sorted(REJOIN))
+def test_observe_filter_never_emits_a_held_esc_or_lead_byte_alone(name):
+    data = REJOIN[name]
+    workers = _load_workers()
+    for size in range(1, len(data) + 1):
+        keep = workers.ControlStringFilter()
+        out = b"".join(keep.feed(data[i:i + size]) for i in range(0, len(data), size)) + keep.feed(b" END")
+        assert not re.search(rb"\x1b[\]P_^X]|\xc2[\x90\x98\x9d\x9e\x9f]", out), (size, out)
+        assert out.endswith(b" END") and b"\xc2" not in out and b"\x1b" not in out.replace(b"\x1b[", b""), (size, out)
+
+
 def test_observe_runs_hc_attach_observe_on_a_pty_and_filters_what_it_shows(tmp_path):
     fake = tmp_path / "hc"
     fake.write_text("#!/bin/sh\nprintf '%s|%s|' \"$*\" \"${HC_SOCKET-own}\"\n"

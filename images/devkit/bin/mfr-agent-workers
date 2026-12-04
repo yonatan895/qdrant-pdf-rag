@@ -604,6 +604,9 @@ def hc_passthrough(args: argparse.Namespace) -> int:
 # --- observe: view a terminal with worker-controlled control strings removed ----------------------
 
 STRING_INTRODUCERS = frozenset(b"]P_^X")  # after ESC: OSC, DCS, APC, PM, SOS
+# After ESC, the only sequences passed on: CSI, cursor save/restore, keypad modes, index and reverse
+# index, next line, and the G0/G1 charset designators. Any other byte drops the ESC.
+KEPT_ESCAPES = frozenset(b"[78=>MDE()")
 C1_STRINGS = frozenset((0x9D, 0x90, 0x9F, 0x9E, 0x98))  # their single-byte C1 forms
 STRING_LIMIT = 4096  # bytes of an unterminated string dropped before output resumes
 ESC, BEL, CAN, SUB, ST_C1, C1_LEAD = 0x1B, 0x07, 0x18, 0x1A, 0x9C, 0xC2
@@ -612,7 +615,9 @@ ESC, BEL, CAN, SUB, ST_C1, C1_LEAD = 0x1B, 0x07, 0x18, 0x1A, 0x9C, 0xC2
 class ControlStringFilter:
     """Remove every OSC, DCS, APC, PM and SOS string (7-bit, raw C1 and UTF-8-encoded C1 forms) from a
     terminal byte stream and keep everything else, CSI and SGR included. The state carries across
-    chunks: at most one held byte (an ESC or a UTF-8 lead byte 0xC2) between calls. A string is dropped
+    chunks: at most one held byte (an ESC or a UTF-8 lead byte 0xC2) between calls, never emitted on its
+    own (an ESC starts only CSI and a few single-character escapes; 0xC2 only a UTF-8 character). A string
+    is dropped
     up to its terminator (BEL, ESC \\, ST, or CAN/SUB, which abort it); one still open after
     STRING_LIMIT bytes is given up and output resumes, so a lost terminator cannot blank the view."""
 
@@ -650,27 +655,26 @@ class ControlStringFilter:
             elif self.string_len > self.limit:
                 self.in_string = False  # unterminated: give it up; what follows is plain output
             return
+        # A held byte is never emitted alone: once it is dropped, the next byte is parsed afresh, so text
+        # after a removed string can never complete a sequence with it.
         if self.held == bytes((ESC,)):
             self.held = b""
             if byte in STRING_INTRODUCERS:
                 self._open_string()
-            elif byte == ESC:
-                out.append(ESC)
-                self.held = bytes((ESC,))
-            else:
+            elif byte in KEPT_ESCAPES:
                 out += bytes((ESC, byte))
+            else:
+                self._byte(byte, out)  # ESC ESC: the first is dropped; any other: the ESC is dropped
             return
         if self.held == bytes((C1_LEAD,)):
             self.held = b""
+            self.utf8_left = 0
             if byte in C1_STRINGS:
                 self._open_string()
-                return
-            out.append(C1_LEAD)
-            self.utf8_left = 0
-            if not 0x80 <= byte <= 0xBF:
-                self._byte(byte, out)
+            elif 0x80 <= byte <= 0xBF:
+                out += bytes((C1_LEAD, byte))
             else:
-                out.append(byte)
+                self._byte(byte, out)  # a lead byte with no continuation is dropped
             return
         if self.utf8_left and 0x80 <= byte <= 0xBF:
             self.utf8_left -= 1
