@@ -107,7 +107,7 @@ def probe(uid: int) -> dict:
 
 
 def main() -> int:
-    sh("mount", "-t", "tmpfs", "-o", "mode=0755,size=64m", "fence-test", str(BASE))
+    sh("mount", "-t", "tmpfs", "-o", "mode=0755,size=3g,nr_inodes=200k", "fence-test", str(BASE))
     work = BASE / "t"
     for sub in ("bin", "admin-bin", "root", "home", "work", "side"):
         (work / sub).mkdir(parents=True)
@@ -174,6 +174,7 @@ MFR_VM_KIT_IMAGE=localhost/qdrant-pdf-rag-devkit:testkey
 MFR_VM_KIT_DIGEST=sha256:{'ab' * 32}
 MFR_VM_WORK={work}/work
 MFR_VM_SIDE={work}/side
+MFR_VM_MIN_FREE_GIB=2
 MFR_VM_GITLAB_REPO_URL=https://gitlab.site.example/group/project.git
 MFR_VM_GITLAB_API=https://gitlab.site.example/api/v4
 MFR_VM_GITLAB_PROJECT=group/project

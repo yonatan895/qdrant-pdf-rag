@@ -2,7 +2,8 @@
 """Start and collect OpenCode workers under herdr-core, mode (a) of #1172.
 
     mfr-agent-workers start   --repo DIR --tasks FILE [--base REF] [--prefix NAME] [--worktrees DIR]
-                              [--time-limit SECONDS]
+                              [--time-limit SECONDS] [--max-parallel N] [--stagger SECONDS]
+                              [--allow-duplicate]
     mfr-agent-workers collect --tasks FILE [--prefix NAME] [--timeout SECONDS] [--logs DIR]
                               [--repo DIR | --worktrees DIR] [--strict-decisions]
     mfr-agent-workers hc ARGS...              hc against the workers' core (read, send, kill, ls, attach)
@@ -10,6 +11,9 @@
                                               fetch a worker repository's branches into a review clone
     mfr-agent-workers git --repo DIR [--into DIR] {log,show,diff} [ARGS]
                                               the same fetch, then that git read in the review clone
+    mfr-agent-workers prune   --repo DIR [--worktrees DIR] [--older-than DAYS] [--compact] [--dry-run]
+                              [--force NAME]...  remove finished workers whose work GitLab holds
+                                              (docs/agents-vm.md#retention-and-disk)
     mfr-agent-workers observe [NAME | controller/NAME]
                                               view a terminal with OSC, DCS, APC, PM and SOS strings removed
 
@@ -17,6 +21,8 @@ The tasks file holds one worker per line, `<id><TAB><task>`; `#` lines and blank
 are skipped. An id is 1 to 32 of [a-z0-9-], starting with a letter or digit. A task
 written as `@<file>` is read from that file (relative to the tasks file), so a brief can
 span lines; a one-line task therefore cannot begin with `@`. Only start reads brief files.
+start refuses a batch in which two briefs are the same bytes (two branches, two drafts that
+conflict) unless --allow-duplicate is given.
 
 start first runs ONE serial warm-up turn (`mfr-opencode run "<warm-up>"`) when OpenCode's
 state database does not exist yet: parallel cold starts on a fresh HOME race to create
@@ -31,6 +37,15 @@ worker its own git worktree and branch (`agents/<prefix>-<id>`, from
         <python> <this script> supervise --limit <seconds> -- \
         mfr-opencode run --mfr-config <briefs>/<prefix>-<id>.json --mfr-worker <prefix>-<id> "<start line>"
 
+(the supervisor also takes the start queue's flags: --queue, --ticket, --max-parallel, --stagger,
+--ledgers). Paced starts (docs/agents-vm.md#paced-starts): every terminal starts at once, but its
+supervisor waits in a queue shared by the worktrees directory before it starts the worker. At most
+--max-parallel workers run (else MFR_AGENTS_MAX_PARALLEL, else 4; 1 to 64), two starts are at
+least --stagger seconds apart (default 20; 0 to 600), and while any ledger shows a model retry
+from the last 60 s the queued starts hold, then wait a random 0 to 10 s more. The queue is FIFO
+in start order. A worktree whose base holds scripts/tools/task-pin.txt gets .tools/bin/task, a
+link to the pinned task runner (the clone's own, else the kit's on PATH), so run-task.sh works.
+
 The brief is not the prompt. start writes it to <briefs>/<prefix>-<id>.md (<briefs> is
 `.briefs` under the worktrees directory, outside every worktree) and a small config
 beside it that loads the file as OpenCode instructions and turns off the tools a worker
@@ -39,7 +54,8 @@ as the first message is forgotten a few dozen steps in; instructions are sent ev
 step. hc run passes no environment, so mfr-opencode takes the config and the worker
 name as flags and exports OPENCODE_CONFIG and MFR_WORKER itself (an `env` wrapper in front
 made hc see the agent as "env"; with the supervisor in front hc names the
-interpreter). MFR_WORKER names the kit follower plugin's ledger,
+interpreter). start also adds `/.scratch/` to the repository's info/exclude, which its
+worktrees share, so a worker's scratch files under .scratch/ never reach a commit. MFR_WORKER names the kit follower plugin's ledger,
 /work/.mfr/ledger/<prefix>-<id>.jsonl (docs/agents-vm.md#follower-plugin). The two labels
 put the workers in herdr-app's view, space "mfr", one tab per worker. The managed
 /etc/opencode/opencode.json still applies (probed on OpenCode 2.2.5 and 2.3.0 in a
@@ -77,6 +93,10 @@ records, as before its first run or from an older kit image; `none` counts witho
 docs/agents-vm.md#test-runs),
 and `retries=<n>` before the notes: the provider retries (a rate limit, say) its run met, the end record's
 retry_total in its ledger under /work/.mfr/ledger (`unknown` without one; docs/agents-vm.md#follower-plugin).
+With --repo or --worktrees, collect then prints `overlap=<a>,<b> files=<n>` for each pair of
+workers whose committed changes touch a common file (in the controller it
+first fetches the branches into the review clone, as review does), then
+`overlaps=<n> compared=<workers whose branch and base could be read>`.
 It exits 0 only when every worker ended by exiting 0,
 and with --strict-decisions only when none is stale either. The workers keep running if
 this process, its terminal or the viewer goes away; collect again from any shell.
@@ -100,14 +120,19 @@ from __future__ import annotations
 import argparse
 import contextlib
 import datetime
+import fcntl
 import hashlib
 import json
 import os
+import random
 import re
+import shutil
 import signal
 import stat
 import subprocess
 import sys
+import tarfile
+import time
 from collections.abc import Callable
 from pathlib import Path
 from types import FrameType
@@ -152,6 +177,41 @@ TEST_RUNS_MAX = 1 << 20  # mfr-test stops its records there
 # whose own MFR_LEDGER_DIR is elsewhere. collect reads each one's tail for the end record's retry_total.
 WORKERS_LEDGER_DIR = "/work/.mfr/ledger"
 LEDGER_TAIL = 64 * 1024
+
+# Paced starts (docs/agents-vm.md#paced-starts). A simultaneous cold start of seven workers met the
+# model gateway's token-per-minute limit within a minute; one cold start costs up to about 45k input
+# tokens in its first minute, a running worker about 15k a minute after that.
+DEFAULT_MAX_PARALLEL = 4
+MAX_PARALLEL_ENV = "MFR_AGENTS_MAX_PARALLEL"
+MAX_PARALLEL_LIMIT = 64
+DEFAULT_STAGGER_S = 20
+MAX_STAGGER_S = 600
+HOLD_WINDOW_S = 60  # a model retry in a ledger this recent holds the queued starts
+JITTER_S = 10  # a start that was held waits a random 0 to 10 s more once the hold clears
+QUEUE_POLL_S = 2
+LEDGER_TAIL = 65536  # bytes read from the end of each recently written ledger
+DEFAULT_LEDGER_DIR = "/work/.mfr/ledger"
+TICKET = re.compile(r"[0-9]{20}-[0-9]{4}")
+QUEUED_LINE = "mfr-agent-workers: queued; waiting for a start slot (max-parallel {slots})"
+HELD_LINE = "mfr-agent-workers: start held: a worker met a model retry in the last 60 s"
+
+# Disk defaults the maintainer can tune (docs/agents-vm.md#retention-and-disk). start refuses while the
+# worktrees' filesystem or the container's own (/, where /tmp and pytest's files land) has under 20 GiB
+# or 100,000 inodes free; MFR_AGENT_MIN_FREE_GIB (the site key MFR_VM_MIN_FREE_GIB) replaces the
+# 20 GiB, never below the 2 GiB stop floor. supervise stops a worker, as at its time limit, when its worktree's filesystem falls under
+# 2 GiB. collect hints at prune under 20% free or past 50 worktrees. In the 2026-12-04 run of the site
+# layout a worktree of this repository was 22 MB and about 1,100 inodes.
+MIN_FREE_GIB = 20
+MAX_FREE_GIB = 1 << 20
+MIN_FREE_ENV = "MFR_AGENT_MIN_FREE_GIB"
+MIN_FREE_INODES = 100_000
+STOP_FREE_GIB = 2
+DISK_CHECK_S = 30
+DISK_RC = 125
+DISK_LINE = "mfr-agent-workers: worker stopped: under {floor} GiB free on its worktree's filesystem (worker rc {rc})"
+HINT_FREE_PCT = 20
+HINT_WORKTREES = 50
+GIB = 1 << 30
 
 
 class Refused(Exception):
@@ -350,25 +410,153 @@ def warm_up(cwd: Path) -> None:
     print("warm-up=done")
 
 
+SCRATCH = "/.scratch/"
+
+
+def exclude_scratch(repo: Path) -> None:
+    """Add SCRATCH to the info/exclude every worktree of repo reads, once."""
+    refused = Refused("the scratch directory could not be excluded from git; no worker was started")
+    done = run(["git", "-C", str(repo), "rev-parse", "--path-format=absolute", "--git-common-dir"])
+    if done.returncode != 0:
+        raise refused
+    exclude = Path(done.stdout.strip()) / "info" / "exclude"
+    try:
+        text = exclude.read_text(encoding="utf-8") if exclude.exists() else ""
+        if SCRATCH not in text.splitlines():
+            exclude.parent.mkdir(exist_ok=True)
+            with exclude.open("a", encoding="utf-8") as stream:
+                stream.write(("" if not text or text.endswith("\n") else "\n") + SCRATCH + "\n")
+    except (OSError, UnicodeDecodeError):
+        raise refused from None
+
+
+def statvfs(path: Path) -> os.statvfs_result:
+    """The filesystem holding path, or its nearest existing parent."""
+    while not path.exists() and path != path.parent:
+        path = path.parent
+    return os.statvfs(path)
+
+
+def disk(path: Path) -> tuple[int, int]:
+    """(free bytes an unprivileged writer may use, size in bytes) of the filesystem holding path."""
+    stat = statvfs(path)
+    return stat.f_bavail * stat.f_frsize, stat.f_blocks * stat.f_frsize
+
+
+def free_floor() -> int:
+    """The free bytes start requires: 20 GiB, or MFR_AGENT_MIN_FREE_GIB (the site's choice), which may
+    raise it or lower it, but not under the floor at which supervise stops a worker."""
+    raw = os.environ.get(MIN_FREE_ENV) or str(MIN_FREE_GIB)
+    if not raw.isdecimal() or not STOP_FREE_GIB <= int(raw) <= MAX_FREE_GIB:
+        raise Refused(f"{MIN_FREE_ENV} must be a whole number of GiB from {STOP_FREE_GIB} to {MAX_FREE_GIB}; "
+                      "no worker was started")
+    return int(raw) * GIB
+
+
+def disk_guard(worktrees: Path) -> None:
+    """Refuse start before it writes anything while the worktrees' filesystem or the container's own is
+    short of free space or inodes."""
+    floor = free_floor()
+    for label, path in (("the worktrees' filesystem", worktrees), ("the container's filesystem (/)", Path("/"))):
+        try:
+            stat = statvfs(path)
+        except OSError:
+            raise Refused(f"the free space of {label} could not be read; no worker was started") from None
+        free = stat.f_bavail * stat.f_frsize
+        if free < floor:
+            raise Refused(f"{label} has {free / GIB:.1f} GiB free, below its floor of {floor / GIB:.1f} GiB; "
+                          "prune finished workers (mfr-agent-workers prune) or free space; no worker was started")
+        if stat.f_files and stat.f_favail < MIN_FREE_INODES:
+            raise Refused(f"{label} has {stat.f_favail} inodes free, below its floor of {MIN_FREE_INODES}; "
+                          "prune finished workers (mfr-agent-workers prune) or free space; no worker was started")
+
+
+def tree_bytes(root: Path) -> int:
+    """Bytes allocated under root, links not followed; unreadable entries count as nothing."""
+    total = 0
+    stack = [root]
+    while stack:
+        with contextlib.suppress(OSError), os.scandir(stack.pop()) as entries:
+            for entry in entries:
+                with contextlib.suppress(OSError):
+                    info = entry.stat(follow_symlinks=False)
+                    total += info.st_blocks * 512
+                    if entry.is_dir(follow_symlinks=False):
+                        stack.append(Path(entry.path))
+    return total
+
+
+def disk_lines(worktrees: Path | None) -> list[str]:
+    """collect's report of the worktrees' filesystem and, with a worktrees directory, its worktrees."""
+    if worktrees is None and not Path("/work").is_dir():
+        return []
+    try:
+        free, size = disk(worktrees or Path("/work"))
+    except OSError:
+        return ["disk=unknown"]
+    used = 100 * (size - free) / size if size else 0.0
+    line = f"disk_free_gib={free / GIB:.1f} disk_used_pct={used:.0f}"
+    if worktrees is None or not worktrees.is_dir():
+        return [line]
+    with contextlib.suppress(OSError):
+        names = [entry for entry in worktrees.iterdir() if entry.is_dir() and not entry.is_symlink()
+                 and not entry.name.startswith(".")]
+        held = sum(tree_bytes(entry) for entry in names)
+        lines = [f"{line} worktrees={len(names)} worktrees_gib={held / GIB:.1f}"]
+        if len(names) > HINT_WORKTREES or used > 100 - HINT_FREE_PCT:
+            lines.append(f"hint: under {HINT_FREE_PCT}% free or over {HINT_WORKTREES} worktrees; "
+                         "mfr-agent-workers prune removes finished workers whose work GitLab holds")
+        return lines
+    if used > 100 - HINT_FREE_PCT:
+        return [line, (f"hint: under {HINT_FREE_PCT}% free; mfr-agent-workers prune removes finished workers "
+                       "whose work GitLab holds")]
+    return [line]
+
+
+def claim(briefs: Path, name: str, meta: dict) -> None:
+    """Claim a worker name for this start: its meta record of what the worker starts under, linked into place
+    whole and only where no record is, so of starts of one name at once exactly one claims it, and a start
+    killed after its claim leaves a record the next prune clears. Only the claimer writes the brief and
+    config or removes anything of the worker."""
+    record = briefs / f"{name}.meta.json"
+    staging = briefs / f".{name}.{os.getpid()}.{os.urandom(4).hex()}.claim"
+    try:
+        with staging.open("x", encoding="utf-8") as stream:
+            stream.write(json.dumps(meta, sort_keys=True) + "\n")
+        os.link(staging, record)
+    except FileExistsError:
+        raise Refused(f"worker {name} was already started here; use another --prefix or id") from None
+    except OSError:
+        raise Refused("a worker brief could not be written; no worker was started") from None
+    finally:
+        with contextlib.suppress(OSError):
+            staging.unlink()
+
+
 def write_brief(briefs: Path, name: str, task: str, meta: dict) -> Path:
-    """The brief, the per-worker config that loads it as instructions and the meta record of
-    what the worker started under; returns the config."""
+    """The brief and the per-worker config that loads it as instructions, for a name this start claimed;
+    returns the config."""
     brief = briefs / f"{name}.md"
     config = briefs / f"{name}.json"
-    record = briefs / f"{name}.meta.json"
     head = f"STANDING DECISIONS sha256:{meta['decisions_sha256']}\n\n" if meta["decisions_sha256"] else ""
     try:
         brief.write_text(head + "TASK BRIEF\n\n" + task + "\n", encoding="utf-8")
-        config.write_text(json.dumps({"instructions": [str(brief)],
+        # snapshot: false: a headless worker never uses undo, and each snapshot store is a git repository
+        # of the worktree under OpenCode's data directory (docs/agents-vm.md#retention-and-disk).
+        config.write_text(json.dumps({"instructions": [str(brief)], "snapshot": False,
                                       "tools": dict.fromkeys(WORKER_TOOLS_OFF, False)}) + "\n", encoding="utf-8")
-        record.write_text(json.dumps(meta, sort_keys=True) + "\n", encoding="utf-8")
     except OSError:
-        # Leave no half-written brief behind: it would read as "already started" next time.
-        for leftover in (brief, config, record):
-            with contextlib.suppress(OSError):
-                leftover.unlink()
+        # The caller drops what this start claimed: a half-written brief would read as "already started".
         raise Refused("a worker brief could not be written; no worker was started") from None
     return config
+
+
+def drop_brief(briefs: Path, name: str) -> None:
+    """The brief, config and meta record of a worker this start claimed and never started; the meta record
+    last, so a start killed here leaves a name the next prune clears."""
+    for path in (briefs / f"{name}.md", briefs / f"{name}.json", briefs / f"{name}.meta.json"):
+        with contextlib.suppress(OSError):
+            path.unlink()
 
 
 def time_limit(flag: str | None) -> int:
@@ -378,6 +566,209 @@ def time_limit(flag: str | None) -> int:
         raise Refused(f"the worker time limit (--time-limit or {TIME_LIMIT_ENV}) must be a whole number "
                       f"of seconds from 1 to {MAX_TIME_LIMIT_S}")
     return int(raw)
+
+
+def max_parallel(flag: str | None) -> int:
+    """--max-parallel, else MFR_AGENTS_MAX_PARALLEL, else the default; 1 to 64."""
+    raw = flag if flag is not None else os.environ.get(MAX_PARALLEL_ENV) or str(DEFAULT_MAX_PARALLEL)
+    if not raw.isdecimal() or not 1 <= int(raw) <= MAX_PARALLEL_LIMIT:
+        raise Refused(f"--max-parallel (or {MAX_PARALLEL_ENV}) must be a whole number from 1 to "
+                      f"{MAX_PARALLEL_LIMIT}")
+    return int(raw)
+
+
+def stagger(flag: str | None) -> int:
+    """--stagger, else the default; whole seconds 0 to 600."""
+    raw = flag if flag is not None else str(DEFAULT_STAGGER_S)
+    if not raw.isdecimal() or not 0 <= int(raw) <= MAX_STAGGER_S:
+        raise Refused(f"--stagger must be a whole number of seconds from 0 to {MAX_STAGGER_S}")
+    return int(raw)
+
+
+def refuse_duplicates(work: list[tuple[str, str]]) -> None:
+    """Two lines whose briefs hash the same would run one task twice, on two branches."""
+    seen: dict[str, str] = {}
+    for ident, task in work:
+        digest = hashlib.sha256(task.encode("utf-8")).hexdigest()
+        if digest in seen:
+            raise Refused(f"workers {seen[digest]} and {ident} have the same brief; no worker was started "
+                          "(--allow-duplicate starts both)")
+        seen[digest] = ident
+
+
+def recent_retry(ledgers: Path, now: float) -> bool:
+    """Whether a ledger in this directory holds a step record with retry above 0 dated in the last
+    HOLD_WINDOW_S seconds. Only files written in that window are read, and only their last
+    LEDGER_TAIL bytes. Ledgers are worker-written: a record dated in the future is ignored, so no
+    worker can hold the queue past the window."""
+    now_ms = now * 1000
+    try:
+        entries = sorted(ledgers.iterdir())
+    except OSError:
+        return False
+    for entry in entries:
+        if entry.suffix != ".jsonl":
+            continue
+        try:
+            fd = os.open(entry, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        except OSError:
+            continue
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_mtime < now - HOLD_WINDOW_S:
+                continue
+            os.lseek(fd, max(0, info.st_size - LEDGER_TAIL), os.SEEK_SET)
+            tail = os.read(fd, LEDGER_TAIL)
+        except OSError:
+            continue
+        finally:
+            os.close(fd)
+        for raw in tail.splitlines():
+            if b'"step"' not in raw:
+                continue
+            try:
+                record = json.loads(raw)
+            except ValueError:
+                continue
+            if not isinstance(record, dict) or record.get("k") != "step":
+                continue
+            retry, when = record.get("retry"), record.get("t")
+            if (isinstance(retry, int) and not isinstance(retry, bool) and retry > 0
+                    and isinstance(when, int | float) and not isinstance(when, bool)
+                    and now_ms - HOLD_WINDOW_S * 1000 <= when <= now_ms + 1000):
+                return True
+    return False
+
+
+class Stopped(Exception):
+    """A signal ended a queued supervisor before its worker started."""
+
+    def __init__(self, signum: int) -> None:
+        super().__init__(signum)
+        self.signum = signum
+
+
+class StartQueue:
+    """The queue a worker's supervisor waits in before it starts the worker
+    (docs/agents-vm.md#paced-starts).
+
+    Every supervisor started from one worktrees directory shares its queue directory. A waiting
+    supervisor holds an flock on `wait-<ticket>`; tickets are the start time in nanoseconds and the
+    line number, so they sort in start order across batches. Only the oldest live ticket may start
+    (a wait file whose lock can be taken belongs to a supervisor that died, and is removed). It
+    starts when no ledger shows a model retry in the last 60 s (after such a hold, it waits a
+    random 0 to 10 s more), it can lock one of `slot-0` .. `slot-<N-1>` (held until the
+    supervisor exits, so the kernel frees it however the supervisor ends), and `stagger` seconds
+    have passed since the last start recorded in `last-start`. The directory is writable by
+    worker code, so this paces well-behaved workers; it is not a boundary."""
+
+    def __init__(self, directory: Path, ticket: str, slots: int, stagger_s: int, ledgers: Path, *,
+                 clock: Callable[[], float] = time.time, sleep: Callable[[float], None] = time.sleep,
+                 jitter: Callable[[float, float], float] = random.uniform,
+                 say: Callable[[str], None] | None = None) -> None:
+        self.dir, self.ticket, self.slots, self.stagger, self.ledgers = directory, ticket, slots, stagger_s, ledgers
+        self.clock, self.sleep, self.jitter = clock, sleep, jitter
+        self.say = say or (lambda line: print(line, file=sys.stderr, flush=True))
+        self.wait_fd: int | None = None
+
+    def _enter(self) -> None:
+        self.dir.mkdir(parents=True, exist_ok=True)
+        staging = self.dir / f".enter-{self.ticket}-{os.getpid()}"
+        fd = os.open(staging, os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        # Locked before it gets its name, so no other supervisor ever sees it unlocked.
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        os.replace(staging, self.dir / f"wait-{self.ticket}")
+        self.wait_fd = fd
+
+    def _leave(self) -> None:
+        if self.wait_fd is None:
+            return
+        with contextlib.suppress(OSError):
+            os.unlink(self.dir / f"wait-{self.ticket}")
+        os.close(self.wait_fd)
+        self.wait_fd = None
+
+    def _alive(self, path: Path) -> bool:
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except OSError:
+            return False
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        except OSError:
+            return False
+        finally:
+            os.close(fd)
+        with contextlib.suppress(OSError):
+            os.unlink(path)  # its supervisor is gone
+        return False
+
+    def _head(self) -> bool:
+        mine = f"wait-{self.ticket}"
+        for name in sorted(n for n in os.listdir(self.dir) if n.startswith("wait-") and n < mine):
+            if self._alive(self.dir / name):
+                return False
+        return True
+
+    def _slot(self) -> int | None:
+        for number in range(self.slots):
+            fd = os.open(self.dir / f"slot-{number}", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return fd
+            except BlockingIOError:
+                os.close(fd)
+        return None
+
+    def _since_last_start(self) -> float | None:
+        try:
+            last = float((self.dir / "last-start").read_text(encoding="ascii").strip())
+        except (OSError, ValueError, UnicodeDecodeError):
+            return None
+        elapsed = self.clock() - last
+        return elapsed if elapsed >= 0 else None  # a time in the future is ignored
+
+    def _mark_start(self) -> None:
+        staging = self.dir / f".last-start-{self.ticket}"
+        with contextlib.suppress(OSError):
+            staging.write_text(f"{self.clock():.3f}\n", encoding="ascii")
+            os.replace(staging, self.dir / "last-start")
+
+    def wait(self) -> int:
+        """Block until this worker may start; returns the slot's descriptor, to keep open while it runs."""
+        self._enter()
+        queued = held = False
+        try:
+            while True:
+                # Every waiter sees the hold, so each one held draws its own jitter after it.
+                if recent_retry(self.ledgers, self.clock()):
+                    if not held:
+                        self.say(HELD_LINE)
+                    held = True
+                    self.sleep(QUEUE_POLL_S)
+                    continue
+                if held:
+                    held = False
+                    self.sleep(self.jitter(0, JITTER_S))
+                    continue  # the hold is looked at again after the jitter
+                slot = self._slot() if self._head() else None
+                if slot is None:
+                    if not queued:
+                        self.say(QUEUED_LINE.format(slots=self.slots))
+                        queued = True
+                    self.sleep(QUEUE_POLL_S)
+                    continue
+                elapsed = self._since_last_start()
+                if elapsed is not None and elapsed < self.stagger:
+                    os.close(slot)
+                    self.sleep(min(self.stagger - elapsed, QUEUE_POLL_S))
+                    continue
+                self._mark_start()
+                return slot
+        finally:
+            self._leave()
 
 
 def descendants(root: int) -> list[int]:
@@ -422,10 +813,29 @@ def exit_code(returncode: int) -> int:
 
 
 def supervise(args: argparse.Namespace) -> int:
-    """Run the worker under its wall-clock limit; this is the program hc runs."""
+    """Run the worker under its wall-clock limit and the disk floor; this is the program hc runs."""
     command = args.command_argv[1:] if args.command_argv[:1] == ["--"] else args.command_argv
-    if not command or not 1 <= args.limit <= MAX_TIME_LIMIT_S or args.grace < 0:
+    if not command or not 1 <= args.limit <= MAX_TIME_LIMIT_S or args.grace < 0 or args.check_every <= 0:
         raise Refused("supervise needs a limit from 1 to 86400 s and a command after --")
+    if args.queue is not None:
+        if (not TICKET.fullmatch(args.ticket or "") or not 1 <= args.max_parallel <= MAX_PARALLEL_LIMIT
+                or not 0 <= args.stagger <= MAX_STAGGER_S or args.ledgers is None):
+            raise Refused("supervise --queue needs a ticket, --max-parallel 1 to 64, --stagger 0 to 600 s "
+                          "and --ledgers")
+
+        def stop(signum: int, _frame: FrameType | None) -> None:
+            raise Stopped(signum)
+
+        for signum in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+            signal.signal(signum, stop)
+        try:
+            # The time limit counts from the worker's start, not from the queue. The slot's lock is
+            # held until this process exits; the worker does not inherit it.
+            _slot = StartQueue(args.queue, args.ticket, args.max_parallel, args.stagger, args.ledgers).wait()
+        except Stopped as stopped:
+            return 128 + stopped.signum
+        except OSError:
+            raise Refused("the start queue could not be used; the worker was not started") from None
     subreaper()
     try:
         child = subprocess.Popen(command)
@@ -438,10 +848,17 @@ def supervise(args: argparse.Namespace) -> int:
 
     for signum in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
         signal.signal(signum, forward)
-    try:
-        return exit_code(child.wait(timeout=args.limit))
-    except subprocess.TimeoutExpired:
-        pass
+    deadline = time.monotonic() + args.limit
+    stopped_rc, line = TIME_LIMIT_RC, TIME_LIMIT_LINE.format(limit=args.limit, rc="{rc}")
+    while (left := deadline - time.monotonic()) > 0:
+        try:
+            return exit_code(child.wait(timeout=min(left, args.check_every)))
+        except subprocess.TimeoutExpired:
+            pass
+        with contextlib.suppress(OSError):
+            if disk(Path.cwd())[0] < STOP_FREE_GIB * GIB:
+                stopped_rc, line = DISK_RC, DISK_LINE.format(floor=STOP_FREE_GIB, rc="{rc}")
+                break
     with contextlib.suppress(OSError):
         child.send_signal(signal.SIGTERM)
     try:
@@ -456,15 +873,21 @@ def supervise(args: argparse.Namespace) -> int:
         child.wait()
     kill_below(os.getpid())  # whatever the worker left behind, reparented here
     with contextlib.suppress(OSError):
-        print(TIME_LIMIT_LINE.format(limit=args.limit, rc=exit_code(child.returncode)), file=sys.stderr, flush=True)
-    return TIME_LIMIT_RC
+        print(line.format(rc=exit_code(child.returncode)), file=sys.stderr, flush=True)
+    return stopped_rc
 
 
 def forward_start(args: argparse.Namespace) -> int:
     """start, from the controller: the tasks and briefs go to the workers' container, and start runs there."""
     work = tasks(args.tasks)
+    if not args.allow_duplicate:
+        refuse_duplicates(work)
     if args.time_limit is not None:
         time_limit(args.time_limit)
+    if args.max_parallel is not None:
+        max_parallel(args.max_parallel)
+    if args.stagger is not None:
+        stagger(args.stagger)
     if not ID.fullmatch(args.prefix):
         raise Refused("--prefix must match the id pattern")
     if not args.base or args.base.startswith("-"):
@@ -492,21 +915,83 @@ def forward_start(args: argparse.Namespace) -> int:
         argv += ["--worktrees", str(args.worktrees)]
     if args.time_limit is not None:
         argv += ["--time-limit", args.time_limit]
+    if args.max_parallel is not None:
+        argv += ["--max-parallel", args.max_parallel]
+    if args.stagger is not None:
+        argv += ["--stagger", args.stagger]
+    if args.allow_duplicate:
+        argv.append("--allow-duplicate")
     return subprocess.run(argv, stdin=subprocess.DEVNULL, env=env, check=False).returncode
+
+
+TASK_PIN = "scripts/tools/task-pin.txt"
+
+
+def task_runner(repo: Path) -> Path | None:
+    """The pinned task runner for the worktrees: the clone's own .tools/bin/task, else the kit's task
+    on PATH (the image installs the pinned one in /usr/local/bin). run-task.sh checks its digest."""
+    own = repo / ".tools/bin/task"
+    if own.is_file() and os.access(own, os.X_OK):
+        return own.resolve()
+    found = shutil.which("task")
+    return Path(found).resolve() if found else None
+
+
+def link_task_runner(worktree: Path, runner: Path | None) -> bool:
+    """Link <worktree>/.tools/bin/task to the runner, so the documented run-task.sh checks run in a
+    fresh worktree. A real .tools directory, not a link to one: the repository ignores .tools/ only
+    as a directory, and a link would show as an untracked file a worker could commit."""
+    if runner is None:
+        return False
+    try:
+        (worktree / ".tools/bin").mkdir(parents=True, exist_ok=True)
+        (worktree / ".tools/bin/task").symlink_to(runner)
+    except OSError:
+        return False
+    return True
+
+
+def gitlab_allows(repo: Path, name: str, base: str) -> bool:
+    """Whether a worker of this name from base could push: GitLab holds no agents/<name> at commits base
+    lacks. Judged from the tracking ref; when that ref says no, GitLab is asked again (the ref of a branch
+    GitLab deleted after a merge or a closed draft stays behind): a fresh fetch moves the ref, and a fetch
+    GitLab refuses while it answers for main means the branch is gone, so the ref goes."""
+    tracking = f"refs/remotes/origin/agents/{name}"
+
+    def holds_more() -> str | None:
+        sha = git_out("-C", str(repo), "rev-parse", "--verify", "--quiet", tracking)
+        if sha is None or run(["git", "-C", str(repo), "merge-base", "--is-ancestor", sha, base]).returncode == 0:
+            return None
+        return sha
+
+    if holds_more() is None:
+        return True
+    gitlab = GitLab()
+    if isinstance(gitlab.call(repo, "fetch", "--ref", f"agents/{name}"), dict):
+        return holds_more() is None
+    stale = holds_more()
+    if stale is None or not isinstance(gitlab.call(repo, "fetch", "--ref", "main"), dict):
+        return False
+    return run(["git", "-C", str(repo), "update-ref", "-d", tracking, stale]).returncode == 0
 
 
 def start(args: argparse.Namespace) -> int:
     if workers_socket() is not None:
         return forward_start(args)
     work = tasks(args.tasks)
+    if not args.allow_duplicate:
+        refuse_duplicates(work)
     limit = time_limit(args.time_limit)
+    slots = max_parallel(args.max_parallel)
+    pause = stagger(args.stagger)
     if not ID.fullmatch(args.prefix):
         raise Refused("--prefix must match the id pattern")
     if not args.base or args.base.startswith("-"):
         raise Refused("--base must name a commit, not an option")
     repo = args.repo.resolve()
     worktrees = (args.worktrees or repo.parent / "agent-worktrees").resolve()
-    worktrees.mkdir(parents=True, exist_ok=True)
+    disk_guard(worktrees)
+    lock = work_lock(worktrees, shared=True)  # noqa: F841 - held until start returns: no prune runs beside it
     briefs = worktrees / ".briefs"
     try:
         briefs.mkdir(exist_ok=True)
@@ -518,6 +1003,11 @@ def start(args: argparse.Namespace) -> int:
         name = f"{args.prefix}-{ident}"
         if any(path.exists() for path in (worktrees / name, briefs / f"{name}.md", briefs / f"{name}.meta.json")):
             raise Refused(f"worker {name} was already started here; use another --prefix or id")
+        # A pruned name whose branch GitLab still holds: the broker pushes fast-forward only, so a new
+        # worker of that name could never push unless its base already holds that branch.
+        if not gitlab_allows(repo, name, args.base):
+            raise Refused(f"agents/{name} on GitLab holds commits --base lacks, so worker {name} could never "
+                          "push; use another --prefix or id")
     data = standing_decisions()
     # The commit the workers branch from, recorded as a hash (the worktrees still take --base
     # itself, so a remote-tracking base keeps its upstream); an unresolvable --base still fails
@@ -528,25 +1018,62 @@ def start(args: argparse.Namespace) -> int:
             "decisions_bytes": len(data) if data is not None else None,
             "started": datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "base": base}
-    configs = {ident: write_brief(briefs, f"{args.prefix}-{ident}", task, meta) for ident, task in work}
-    warm_up(repo)
+    # The check above refuses early; the claim decides, so a start that loses it writes and removes nothing.
+    claimed: list[str] = []
+    try:
+        for ident, _ in work:
+            claim(briefs, f"{args.prefix}-{ident}", meta)
+            claimed.append(f"{args.prefix}-{ident}")
+        exclude_scratch(repo)
+        configs = {ident: write_brief(briefs, f"{args.prefix}-{ident}", task, meta) for ident, task in work}
+        warm_up(repo)
+    except BaseException:
+        # No worker was started: what this start claimed goes, so the same start can run again.
+        for name in claimed:
+            drop_brief(briefs, name)
+        raise
+    # Every worker gets its hc terminal now; its supervisor waits in the start queue
+    # (docs/agents-vm.md#paced-starts). hc run passes no environment, so the queue's settings
+    # travel as flags.
+    print(f"pacing max-parallel={slots} stagger={pause}")
+    queue = briefs / "queue"
+    ledgers = Path(os.environ.get("MFR_LEDGER_DIR") or DEFAULT_LEDGER_DIR)
+    stamp = time.time_ns()
+    runner = task_runner(repo)
+    pinned = linked = 0
     failed = 0
-    for ident, _ in work:
+    for number, (ident, _) in enumerate(work):
         name = f"{args.prefix}-{ident}"
         path = worktrees / name
+        branch = f"refs/heads/agents/{name}"
+        before = git_out("-C", str(repo), "rev-parse", "--verify", "--quiet", branch)
         done = run(["git", "-C", str(repo), "worktree", "add", "-q", "-b", f"agents/{name}", str(path), args.base])
         if done.returncode != 0:
             print(f"worker={name} start=failed step=worktree rc={done.returncode}")
             failed += 1
+            if not path.exists() and not path.is_symlink():
+                # Nothing of this worker exists: its briefs go, and the branch git made for it before the
+                # step failed (at the base, so it holds nothing), so the same start can run again.
+                made = git_out("-C", str(repo), "rev-parse", "--verify", "--quiet", branch)
+                if before is None and made is not None and made == base:
+                    run(["git", "-C", str(repo), "update-ref", "-d", branch, made])
+                drop_brief(briefs, name)
             continue
+        if (path / TASK_PIN).is_file():
+            pinned += 1
+            linked += link_task_runner(path, runner)
         config = configs[ident]
         done = run([hc(), "run", "--bg", "--name", name, "--cwd", str(path), "--no-parent",
                     "--label", "herdr.space=mfr", "--label", f"herdr.tab={name}", "--",
-                    sys.executable, str(Path(__file__).resolve()), "supervise", "--limit", str(limit), "--",
+                    sys.executable, str(Path(__file__).resolve()), "supervise", "--limit", str(limit),
+                    "--queue", str(queue), "--ticket", f"{stamp:020d}-{number:04d}", "--max-parallel", str(slots),
+                    "--stagger", str(pause), "--ledgers", str(ledgers), "--",
                     WORKER, "run", "--mfr-config", str(config), "--mfr-worker", name, START])
         state = "started" if done.returncode == 0 else f"failed step=hc-run rc={done.returncode}"
         failed += done.returncode != 0
         print(f"worker={name} start={state} worktree={path}")
+    if pinned:
+        print(f"task-runner={'linked' if linked == pinned else 'absent'}")
     return 1 if failed else 0
 
 
@@ -622,15 +1149,69 @@ def last_test(name: str) -> str:
     return f"tests={len(runs)} last_test_exit={last['exit']} last_test_counts={counts}"
 
 
+def worker_base(briefs: Path | None, name: str) -> str | None:
+    """The base commit start recorded for a worker, or None."""
+    if briefs is None:
+        return None
+    try:
+        meta = json.loads((briefs / f"{name}.meta.json").read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return None
+    base = meta.get("base") if isinstance(meta, dict) else None
+    return base if isinstance(base, str) and COMMIT.fullmatch(base) else None
+
+
+def overlaps(args: argparse.Namespace, names: list[str], briefs: Path | None) -> tuple[int, list[str]] | None:
+    """How many workers' changes were read, and one `overlap=<a>,<b> files=<n>` line per pair of workers whose committed changes (their branch
+    against the base start recorded) touch a common file, or None when they cannot be read. In the
+    controller's container git refuses the workers' repository (another user's), so the branches are
+    first fetched into the review clone, as review does; in the workers' container git reads the
+    repository itself. Only worker names and counts are printed: the paths are worker-chosen text."""
+    if workers_socket() is not None:
+        if args.repo is None:
+            return None
+        source = Path.home() / "review" / args.repo.name
+        try:
+            fetch_review(args.repo, source)
+        except Refused:
+            return None
+        ref = "refs/remotes/worker/agents/{}"
+    else:
+        if args.repo is None and args.worktrees is None:
+            return None
+        source = args.repo.resolve() if args.repo is not None else None
+        ref = "refs/heads/agents/{}"
+    env = review_env()
+    changed: dict[str, set[bytes]] = {}
+    for name in names:
+        base = worker_base(briefs, name)
+        where = source if source is not None else args.worktrees.resolve() / name
+        if base is None or not where.is_dir():
+            continue
+        done = subprocess.run(["git", *REVIEW_GIT, "-C", str(where), "diff", "--name-only", "-z", "--no-renames",
+                               base, ref.format(name), "--"], stdin=subprocess.DEVNULL, capture_output=True,
+                              env=env, check=False)
+        if done.returncode == 0:
+            changed[name] = {path for path in done.stdout.split(b"\0") if path}
+    lines = []
+    for first, a in enumerate(names):
+        for b in names[first + 1:]:
+            common = changed.get(a, set()) & changed.get(b, set())
+            if common:
+                lines.append(f"overlap={a},{b} files={len(common)}")
+    return len(changed), lines
+
+
 def collect(args: argparse.Namespace) -> int:
     work = tasks(args.tasks, briefs=False)
     env = hc_env()
     logs = args.logs or (Path.home() / "agent-logs" if workers_socket() is not None else Path("agent-logs"))
     logs = logs.resolve()
     logs.mkdir(parents=True, exist_ok=True)
-    briefs = None
+    briefs = worktrees = None
     if args.worktrees or args.repo:
-        briefs = (args.worktrees or args.repo.resolve().parent / "agent-worktrees").resolve() / ".briefs"
+        worktrees = (args.worktrees or args.repo.resolve().parent / "agent-worktrees").resolve()
+        briefs = worktrees / ".briefs"
     bad = stale = 0
     problem = ""
     notes_dir = os.environ.get("MFR_NOTES_DIR") or NOTES_DIR
@@ -649,7 +1230,9 @@ def collect(args: argparse.Namespace) -> int:
         ok = state.get("ended") is True and state.get("reason") == "exit" and state.get("exit_code") == 0
         # Exit 124 alone could be the worker's own code; the supervisor's line confirms the limit.
         stopped = (" stopped=time-limit" if state.get("exit_code") == TIME_LIMIT_RC
-                   and TIME_LIMIT_LINE.split("{")[0] in read.stdout else "")
+                   and TIME_LIMIT_LINE.split("{")[0] in read.stdout else
+                   " stopped=disk" if state.get("exit_code") == DISK_RC
+                   and DISK_LINE.split("{")[0] in read.stdout else "")
         bad += not ok
         # Read after the wait, which can last an hour: the file may have changed meanwhile.
         try:
@@ -670,8 +1253,611 @@ def collect(args: argparse.Namespace) -> int:
     if problem:
         print(f"mfr-agent-workers: the standing-decisions file {problem}; its workers count as stale",
               file=sys.stderr)
+    # Two workers that changed the same file (the same task given twice, or overlapping ones) make two
+    # drafts that conflict; listed here, before the summary, so a person closes one early.
+    found = overlaps(args, [f"{args.prefix}-{ident}" for ident, _ in work], briefs)
+    if found is not None:
+        compared, pairs = found
+        for line in pairs:
+            print(line)
+        # compared: workers whose branch and recorded base could be read (one without either is left out).
+        print(f"overlaps={len(pairs)} compared={compared}")
+    for line in disk_lines(worktrees):
+        print(line)
     print(f"workers={len(work)} failures={bad} stale-decisions={stale} advisor={advisor}")
     return 1 if bad or (stale and args.strict_decisions) else 0
+
+
+# --- prune: remove finished workers whose work GitLab holds ------------------------------------
+
+# Defaults the maintainer can tune (docs/agents-vm.md#retention-and-disk).
+DEFAULT_PRUNE_DAYS = 7
+STATE_DIR_ENV = "MFR_STATE_DIR"  # /work/.mfr: ledgers, handoff, archive
+PRUNE_RECORD = "prune.json"
+SPOOL_AGE_S = 86400  # a client push bundle this old was left by a crash (the client removes its own)
+HANDOFF_RUN = re.compile(r"(?P<prefix>[a-z0-9][a-z0-9-]{0,31})-\d{8}T\d{6}Z-[0-9a-f]{8}")
+WORKER_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,64}")  # <prefix>-<id>
+SESSION_ID = re.compile(r"ses_[A-Za-z0-9]{1,64}")
+CLIENT_BUNDLE = re.compile(r"[0-9a-f]{32}\.bundle")
+STAMP = "%Y-%m-%dT%H:%M:%SZ"
+
+
+def state_dir() -> Path:
+    return Path(os.environ.get(STATE_DIR_ENV) or "/work/.mfr")
+
+
+def ledger_dir() -> Path:
+    return Path(os.environ.get("MFR_LEDGER_DIR") or state_dir() / "ledger")
+
+
+def notes_dir() -> Path:
+    return Path(os.environ.get("MFR_NOTES_DIR") or NOTES_DIR)
+
+
+def live_terminals() -> set[str] | None:
+    """Names of the workers' core's live terminals, or None when hc cannot say."""
+    done = run([hc(), "ls", "--json"], env=hc_env())
+    try:
+        listed = json.loads(done.stdout or "null")
+    except ValueError:
+        return None
+    rows = listed.get("terminals") if isinstance(listed, dict) else listed
+    if done.returncode != 0 or not isinstance(rows, list):
+        return None
+    return {str(row.get("name")) for row in rows if isinstance(row, dict) and row.get("name")}
+
+
+def processes_in(tree: Path) -> bool:
+    """Whether any process in this container has its working directory in tree."""
+    for entry in Path("/proc").iterdir():
+        if entry.name.isdecimal() and int(entry.name) != os.getpid():
+            with contextlib.suppress(OSError):
+                cwd = Path(os.readlink(entry / "cwd"))
+                if cwd == tree or tree in cwd.parents:
+                    return True
+    return False
+
+
+def database_open(db: Path) -> bool:
+    """Whether any process this user can see holds OpenCode's database (or its WAL) open: a running
+    OpenCode, worker or person's, keeps it open for its whole life."""
+    held = {str(db), f"{db}-wal"}
+    for entry in Path("/proc").iterdir():
+        if entry.name.isdecimal() and int(entry.name) != os.getpid():
+            with contextlib.suppress(OSError):
+                for fd in (entry / "fd").iterdir():
+                    with contextlib.suppress(OSError):
+                        if os.readlink(fd) in held:
+                            return True
+    return False
+
+
+def read_meta(path: Path) -> dict:
+    try:
+        meta = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return {}
+    return meta if isinstance(meta, dict) else {}
+
+
+def started_at(meta: dict) -> datetime.datetime | None:
+    try:
+        return datetime.datetime.strptime(meta["started"], STAMP).replace(tzinfo=datetime.UTC)
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def git_out(*argv: str, cwd: Path | None = None) -> str | None:
+    done = run(["git", *argv], cwd=cwd)
+    return done.stdout.strip() if done.returncode == 0 else None
+
+
+class GitLab:
+    """What GitLab holds, read through mfr-gitlab; merge requests are read at most once per prune."""
+
+    def __init__(self) -> None:
+        self.binary = os.environ.get("MFR_GITLAB_BIN") or "mfr-gitlab"
+        self.rows: list | None = None
+
+    def call(self, cwd: Path, *argv: str) -> object:
+        try:
+            done = run([self.binary, *argv], cwd=cwd, timeout=1300)
+            return json.loads(done.stdout) if done.returncode == 0 else None
+        except (OSError, subprocess.SubprocessError, ValueError):
+            return None
+
+    def holds(self, tree: Path, branch: str, head: str) -> str | None:
+        """"branch" when a fresh read of the remote branch answers head, "merge-request" when one of the
+        newest merge requests of that branch has head as its sha; None otherwise (absent, moved, failed)."""
+        fetched = self.call(tree, "fetch", "--ref", branch)
+        if isinstance(fetched, dict) and fetched.get("sha") == head:
+            return "branch"
+        if self.rows is None:
+            listed = self.call(tree, "mr-list", "--state", "all")
+            rows = listed.get("merge_requests") if isinstance(listed, dict) else None
+            self.rows = rows if isinstance(rows, list) else []
+        if any(isinstance(row, dict) and row.get("branch") == branch and row.get("sha") == head for row in self.rows):
+            return "merge-request"
+        return None
+
+
+class Kept(Exception):
+    """A removal stopped before its gate and kept the worker: its record is marked abandoned, so the next
+    prune decides afresh."""
+
+
+class Verdict:
+    """What prune decided for one worker: keep (with the reason) or remove (with the proof)."""
+
+    def __init__(self, name: str, keep: str | None = None, proof: str | None = None, head: str | None = None,
+                 record: dict | None = None, archive: Path | None = None) -> None:
+        self.name, self.keep, self.proof, self.head, self.record, self.archive = name, keep, proof, head, record, archive
+
+
+class Pruner:
+    """prune in the workers' container: verdict() decides from evidence only, remove() acts on a
+    remove verdict; each removal step converges when a crash makes the next prune repeat it."""
+
+    def __init__(self, args: argparse.Namespace) -> None:
+        self.repo = args.repo.resolve()
+        self.worktrees = (args.worktrees or self.repo.parent / "agent-worktrees").resolve()
+        self.briefs = self.worktrees / ".briefs"
+        self.archive_root = state_dir() / "archive"
+        self.days = prune_days(args.older_than)
+        self.forced = set(args.force or ())
+        self.dry_run = bool(args.dry_run)
+        self.now = datetime.datetime.now(datetime.UTC)
+        self.gitlab = GitLab()
+        self.live: set[str] = set()
+        self.pending = self.unfinished()
+
+    def unfinished(self) -> dict[str, tuple[Path, dict]]:
+        """Archives whose record says a removal began and did not finish."""
+        found: dict[str, tuple[Path, dict]] = {}
+        with contextlib.suppress(OSError):
+            for entry in sorted(self.archive_root.iterdir()):
+                record = read_meta(entry / PRUNE_RECORD)
+                if record.get("state") == "removing" and WORKER_NAME.fullmatch(str(record.get("name"))):
+                    found[record["name"]] = (entry, record)
+        return found
+
+    def names(self) -> list[str]:
+        started = {path.name[:-len(".meta.json")] for path in self.briefs.glob("*.meta.json")}
+        return sorted(name for name in started | set(self.pending) | self.forced if WORKER_NAME.fullmatch(name))
+
+    def verdict(self, name: str) -> Verdict:
+        tree = self.worktrees / name
+        meta = read_meta(self.briefs / f"{name}.meta.json")
+        started = started_at(meta)
+        pending = self.pending.get(name)
+        if pending and started is not None and pending[1].get("started") != started.strftime(STAMP):
+            pending = None  # the name was started again after that prune: another worker
+        if name in self.live or (tree.is_dir() and processes_in(tree)):
+            return Verdict(name, keep="running")
+        if pending:
+            return self.resume(name, meta, *pending)
+        return self.decide(name, tree, meta, started)
+
+    def resume(self, name: str, meta: dict, archive: Path, record: dict) -> Verdict:
+        """A removal a stopped prune began, proven again as a fresh prune proves it. The record is evidence,
+        not authority: only this name's tree and branch are touched, whatever it names."""
+        tree, branch, head = self.worktrees / name, f"agents/{name}", record.get("head")
+        record.update(worktree=str(tree), branch=branch)
+
+        def drop(reason: str) -> Verdict:
+            if not self.dry_run:  # a dry run reports the verdict and leaves the record for the real one
+                record["state"] = f"abandoned-{reason}"
+                write_record(archive, record)
+            return Verdict(name, keep=reason)
+
+        if tree.is_dir():
+            if git_out("-C", str(tree), "rev-parse", "--verify", "--quiet", "HEAD^{commit}") != head:
+                return drop("head-moved")
+            fresh = self.decide(name, tree, meta, started_at(meta))
+            if fresh.keep:
+                return drop(fresh.keep)
+            if fresh.proof == "forced" or record.get("proof") == "forced":
+                drop("superseded")  # what only the tree holds may have changed: a new archive keeps it
+                return fresh
+            record["proof"] = fresh.proof
+            return Verdict(name, proof=fresh.proof, head=head, record=record, archive=archive)
+        tip = git_out("-C", str(self.repo), "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}")
+        if tip is not None:  # the worktree went first; the branch still holds the commits
+            proof = record.get("proof")
+            if tip != head:
+                return drop("head-moved")
+            if proof == "forced":
+                if not self.holds_commits(archive, record):
+                    return drop("archive-incomplete")
+            elif proof in ("base", "no-worktree"):
+                if head != meta.get("base"):
+                    return drop("not-on-gitlab")
+            elif self.gitlab.holds(self.repo, branch, head) is None:
+                return drop("not-on-gitlab")
+        return Verdict(name, proof=record.get("proof"), head=head, record=record, archive=archive)
+
+    def decide(self, name: str, tree: Path, meta: dict, started: datetime.datetime | None) -> Verdict:
+        """The verdict of a fresh prune, from evidence only."""
+        if started is None:
+            return Verdict(name, keep="age-unknown")
+        branch = f"agents/{name}"
+        if not tree.exists() and not tree.is_symlink():
+            # A start stopped between its briefs and this worktree (killed, or an older start's failed
+            # step). Under prune's lock no start is in that window, and nothing of the worker exists
+            # beyond a branch still at its base.
+            tip = git_out("-C", str(self.repo), "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}")
+            if tip is None or tip == meta.get("base"):
+                return Verdict(name, proof="no-worktree", head=tip, record=self.record(name, tip, "no-worktree",
+                                                                                      meta, started))
+        if self.now - started < datetime.timedelta(days=self.days) and name not in self.forced:
+            return Verdict(name, keep=f"younger-than-{self.days}d")
+        # Unknown is not none: with the advisor off or down nothing proves the worker has no open notes.
+        notes = open_notes(name)
+        if notes != "0" and name not in self.forced:
+            return Verdict(name, keep="advisor-notes-unknown" if notes == "unknown" else "open-advisor-notes")
+        if not tree.is_dir() or git_out("-C", str(tree), "symbolic-ref", "-q", "HEAD") != f"refs/heads/{branch}":
+            return Verdict(name, keep="not-on-its-branch")
+        head = git_out("-C", str(tree), "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+        if not head or not COMMIT.fullmatch(head):
+            return Verdict(name, keep="not-on-its-branch")
+        proof: str | None
+        if name in self.forced:
+            proof = "forced"
+        else:
+            status = run(["git", "-C", str(tree), "status", "--porcelain", "--untracked-files=all"])
+            if status.returncode != 0 or status.stdout.strip():
+                return Verdict(name, keep="uncommitted-changes")
+            # A worker that never committed has nothing GitLab could lack.
+            proof = "base" if head == meta.get("base") else self.gitlab.holds(tree, branch, head)
+            if proof is None:
+                return Verdict(name, keep="not-on-gitlab")
+        return Verdict(name, proof=proof, head=head, record=self.record(name, head, proof, meta, started))
+
+    def record(self, name: str, head: str | None, proof: str, meta: dict, started: datetime.datetime) -> dict:
+        return {"name": name, "branch": f"agents/{name}", "head": head, "base": meta.get("base"), "proof": proof,
+                "state": "removing", "started": started.strftime(STAMP), "worktree": str(self.worktrees / name),
+                "pruned": self.now.strftime(STAMP)}
+
+    def begin(self, verdict: Verdict) -> None:
+        """The archive with its record (state "removing"), built aside and renamed into place; for a forced
+        worker also what only its tree holds: the diff, the untracked files and the commits since its base."""
+        record = verdict.record or {}
+        stem = self.archive_root / f"{verdict.name}-{record['started'].replace('-', '').replace(':', '')}"
+        target, n = stem, 1
+        while target.exists():  # an earlier attempt for the same start that was abandoned
+            n += 1
+            target = stem.with_name(f"{stem.name}-{n}")
+        staging = target.parent / f".{target.name}.{os.urandom(4).hex()}"
+        staging.mkdir(parents=True)
+        # Nothing is removed unless the archive holds it: a failed step refuses this worker, and the
+        # staging directory goes with no record left, so the next prune decides afresh.
+        incomplete = Refused(f"the archive of {verdict.name} does not hold what only its tree holds; "
+                             "nothing of it was removed")
+        try:
+            if verdict.proof == "forced":
+                tree = Path(record["worktree"])
+                diff = subprocess.run(["git", "-C", str(tree), "diff", "--binary", "HEAD"], stdin=subprocess.DEVNULL,
+                                      capture_output=True, check=False)
+                if diff.returncode != 0:
+                    raise incomplete
+                (staging / "forced.diff").write_bytes(diff.stdout)
+                untracked = run(["git", "-C", str(tree), "ls-files", "-z", "--others", "--exclude-standard"])
+                if untracked.returncode != 0:
+                    raise incomplete
+                with tarfile.open(staging / "untracked.tar.gz", "w:gz") as tar:
+                    for rel in filter(None, untracked.stdout.split("\0")):
+                        tar.add(tree / rel, arcname=rel, recursive=False)
+                if not self.under_base(record):
+                    # From the base when the repository has it, else the whole branch: either way the
+                    # bundle holds every commit the branch has beyond what stays.
+                    base = record.get("base")
+                    known = isinstance(base, str) and COMMIT.fullmatch(base) and run(
+                        ["git", "-C", str(self.repo), "cat-file", "-e", f"{base}^{{commit}}"]).returncode == 0
+                    done = run(["git", "-C", str(tree), "bundle", "create", str(staging / "commits.bundle"),
+                                f"refs/heads/{record['branch']}", *([f"^{base}"] if known else [])])
+                    if done.returncode != 0:
+                        raise incomplete
+                if not self.holds_commits(staging, record):
+                    raise incomplete
+            write_record(staging, record)
+            os.rename(staging, target)
+        except BaseException:
+            shutil.rmtree(staging, ignore_errors=True)
+            raise
+        verdict.archive = target
+
+    def under_base(self, record: dict) -> bool:
+        """Whether the record's HEAD is its base or an ancestor of it: no commit beyond the base to keep."""
+        head, base = record.get("head"), record.get("base")
+        return (isinstance(head, str) and isinstance(base, str) and COMMIT.fullmatch(head) is not None
+                and COMMIT.fullmatch(base) is not None
+                and run(["git", "-C", str(self.repo), "merge-base", "--is-ancestor", head, base]).returncode == 0)
+
+    def holds_commits(self, archive: Path, record: dict) -> bool:
+        """Whether archive keeps the commits of the record's HEAD: none beyond its base, or a commits.bundle
+        that is a regular non-empty file, that git bundle verify accepts here, and whose one ref is the
+        branch at that HEAD. Neither check reads the pack, so a bundle cut short inside it passes: the
+        exit code of git bundle create is what guards the pack."""
+        if self.under_base(record):
+            return True
+        head, bundle = record.get("head"), archive / "commits.bundle"
+        try:
+            if bundle.is_symlink() or not bundle.is_file() or bundle.stat().st_size == 0:
+                return False
+        except OSError:
+            return False
+        if run(["git", "-C", str(self.repo), "bundle", "verify", "--quiet", str(bundle)]).returncode != 0:
+            return False
+        heads = run(["git", "-C", str(self.repo), "bundle", "list-heads", str(bundle)])
+        return heads.returncode == 0 and heads.stdout.split() == [head, f"refs/heads/{record.get('branch')}"]
+
+    def remove(self, verdict: Verdict) -> int:
+        """Sessions, snapshot store, worktree, branch and finished terminal, then the evidence into the
+        archive (the meta record last); returns the sessions deleted."""
+        record, target = verdict.record or {}, verdict.archive
+        if target is None:
+            raise Refused(f"worker {verdict.name} has no archive yet; nothing was removed")
+        name, tree, branch = verdict.name, Path(record["worktree"]), f"refs/heads/{record['branch']}"
+
+        def keep(reason: str) -> Kept:
+            record["state"] = f"abandoned-{reason}"
+            write_record(target, record)
+            return Kept(reason)
+
+        # Checked again right before anything goes: the worker may have moved since the verdict, or since
+        # the run a crash stopped.
+        if tree.is_dir():
+            if git_out("-C", str(tree), "rev-parse", "--verify", "--quiet", "HEAD^{commit}") != record["head"]:
+                raise keep("head-moved")
+            status = run(["git", "-C", str(tree), "status", "--porcelain", "--untracked-files=all"])
+            if verdict.proof != "forced" and (status.returncode != 0 or status.stdout.strip()):
+                raise keep("uncommitted-changes")
+        sessions = self.delete_sessions(name, tree)
+        with contextlib.suppress(OSError):
+            key = hashlib.sha1(str(tree).encode(), usedforsecurity=False).hexdigest()
+            for project in (state_db().parent / "snapshot").iterdir():
+                if (project / key).is_dir() and not (project / key).is_symlink():
+                    shutil.rmtree(project / key)
+        if tree.exists():
+            argv = ["git", "-C", str(self.repo), "worktree", "remove", str(tree)]
+            if verdict.proof == "forced":
+                argv[5:5] = ["--force", "--force"]
+            done = run(argv)
+            if done.returncode != 0:  # the last gate: git refuses modified and untracked files
+                raise keep("git-refused")
+        run(["git", "-C", str(self.repo), "worktree", "prune"])
+        if record["head"] and git_out("-C", str(self.repo), "rev-parse", "--verify", "--quiet", branch) == record["head"]:
+            run(["git", "-C", str(self.repo), "update-ref", "-d", branch, record["head"]])
+        read = run([hc(), "read", name], env=hc_env())
+        if read.returncode == 0 and read.stdout:
+            (target / "terminal.log").write_text(read.stdout, encoding="utf-8")
+        run([hc(), "rm", name], env=hc_env())
+        for path in self.evidence(name):
+            kind = "handoff" if path.parent.parent.name == "handoff" else path.parent.name
+            (target / kind).mkdir(exist_ok=True)
+            shutil.copyfile(path, target / kind / path.name)
+        for path in sorted(self.evidence(name), key=lambda p: p.name.endswith(".meta.json")):
+            if path.parent != notes_dir():  # the advisor owns its notes; they are mounted read-only
+                with contextlib.suppress(OSError):
+                    path.unlink()
+        record["state"], record["sessions"] = "done", record.get("sessions", 0) + sessions
+        write_record(target, record)
+        return sessions
+
+    def evidence(self, name: str) -> list[Path]:
+        """Brief, config and meta record, ledger, advisor notes and the handed-over brief."""
+        paths = [self.briefs / f"{name}.md", self.briefs / f"{name}.json", ledger_dir() / f"{name}.jsonl",
+                 notes_dir() / f"{name}.md", *handoff_files(name), self.briefs / f"{name}.meta.json"]
+        return [path for path in paths if path.is_file() and not path.is_symlink()]
+
+    def delete_sessions(self, name: str, tree: Path) -> int:
+        """Delete through OpenCode the sessions both the ledger and the database tie to this worker."""
+        claimed = set()
+        with contextlib.suppress(OSError):
+            for raw in (ledger_dir() / f"{name}.jsonl").read_bytes().splitlines():
+                with contextlib.suppress(ValueError, AttributeError):
+                    session = json.loads(raw).get("s")
+                    if isinstance(session, str) and SESSION_ID.fullmatch(session):
+                        claimed.add(session)
+        ids = [ident for ident in session_ids(tree) if ident in claimed]
+        for ident in ids:
+            done = run(["mfr-opencode", "session", "delete", ident], timeout=120)
+            if done.returncode != 0:
+                raise Refused(f"OpenCode could not delete a session of {name} (rc {done.returncode}); "
+                              "the next prune continues")
+        return len(ids)
+
+    def sweep(self) -> None:
+        """What the workers' side owns beyond the workers: handoff directories with no brief left, old
+        controller ledgers from before its isolation (into the archive) and push bundles a crashed client
+        left in the broker spool."""
+        tidy_handoff()
+        horizon = (self.now - datetime.timedelta(days=self.days)).timestamp()
+        with contextlib.suppress(OSError):
+            for path in ledger_dir().glob("ctl-*.jsonl"):
+                if path.is_file() and not path.is_symlink() and path.stat().st_mtime < horizon:
+                    (self.archive_root / "controller").mkdir(parents=True, exist_ok=True)
+                    os.replace(path, self.archive_root / "controller" / path.name)
+        spool = Path(os.environ.get("MFR_GL_SOCKET") or "/run/mfr/gitlab.sock").parent / "spool"
+        with contextlib.suppress(OSError):
+            for path in spool.iterdir():
+                if CLIENT_BUNDLE.fullmatch(path.name) and path.is_file() and not path.is_symlink() \
+                        and path.stat().st_mtime < time.time() - SPOOL_AGE_S:
+                    path.unlink()
+
+
+def session_ids(tree: Path) -> list[str]:
+    """Top-level OpenCode sessions whose directory is tree, read-only from its database."""
+    import sqlite3
+    db = state_db()
+    if not db.exists():
+        return []
+    try:
+        with contextlib.closing(sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)) as conn:
+            rows = conn.execute("SELECT id FROM session_v2 WHERE directory = ? AND parent_id IS NULL",
+                                (str(tree),)).fetchall()
+    except sqlite3.Error:
+        raise Refused("OpenCode's state database could not be read; nothing more was removed") from None
+    return [row[0] for row in rows if isinstance(row[0], str) and SESSION_ID.fullmatch(row[0])]
+
+
+def handoff_files(name: str) -> list[Path]:
+    """The briefs start handed over for this worker (handoff/<prefix>-<stamp>-<hex>/<id>.md)."""
+    found = []
+    with contextlib.suppress(OSError):
+        for run_dir in (state_dir() / "handoff").iterdir():
+            match = HANDOFF_RUN.fullmatch(run_dir.name)
+            if match and name.startswith(match["prefix"] + "-"):
+                candidate = run_dir / (name[len(match["prefix"]) + 1:] + ".md")
+                if candidate.is_file() and not candidate.is_symlink():
+                    found.append(candidate)
+    return found
+
+
+def tidy_handoff() -> None:
+    """Remove handoff directories none of whose briefs are left."""
+    with contextlib.suppress(OSError):
+        for run_dir in (state_dir() / "handoff").iterdir():
+            if HANDOFF_RUN.fullmatch(run_dir.name) and not run_dir.is_symlink() and not any(run_dir.glob("*.md")):
+                with contextlib.suppress(OSError):
+                    (run_dir / "tasks.txt").unlink(missing_ok=True)
+                    run_dir.rmdir()
+
+
+def write_record(target: Path, record: dict) -> None:
+    staging = target / f".{PRUNE_RECORD}.{os.urandom(4).hex()}"
+    staging.write_text(json.dumps(record, sort_keys=True) + "\n", encoding="utf-8")
+    with open(staging, "rb") as handle:
+        os.fsync(handle.fileno())
+    os.replace(staging, target / PRUNE_RECORD)
+
+
+def compact() -> str:
+    """--compact: checkpoint the WAL and VACUUM OpenCode's database while no OpenCode process runs."""
+    import sqlite3
+    db = state_db()
+    if not db.exists():
+        return "compact=absent"
+    if database_open(db):
+        return "compact=skipped reason=database-open"
+    files = (db, Path(f"{db}-wal"))
+    before = sum(p.stat().st_size for p in files if p.exists())
+    with contextlib.suppress(OSError):
+        if disk(db)[0] < 2 * before:
+            return "compact=skipped reason=disk"
+    try:
+        with contextlib.closing(sqlite3.connect(str(db), timeout=0, isolation_level=None)) as conn:
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            conn.execute("VACUUM")
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    except sqlite3.Error:
+        return "compact=skipped reason=busy"
+    after = sum(p.stat().st_size for p in files if p.exists())
+    return f"compact=done db_bytes_before={before} db_bytes_after={after}"
+
+
+def work_lock(worktrees: Path, shared: bool):
+    """The worktrees' lock: start holds it shared, prune exclusive, so no prune runs beside a start."""
+    import fcntl
+    worktrees.mkdir(parents=True, exist_ok=True)
+    handle = open(worktrees / ".lock", "a")  # noqa: SIM115 - held for the command's life
+    try:
+        fcntl.flock(handle, (fcntl.LOCK_SH if shared else fcntl.LOCK_EX) | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        raise Refused("a prune or start is running on these worktrees; try again when it ends") from None
+    return handle
+
+
+def prune_days(raw: str | None) -> int:
+    value = raw if raw is not None else str(DEFAULT_PRUNE_DAYS)
+    if not value.isdecimal() or int(value) > 3650:
+        raise Refused("--older-than must be a whole number of days from 0 to 3650")
+    return int(value)
+
+
+def forward_prune(args: argparse.Namespace) -> int:
+    """prune, from the controller: it runs in the workers' container, where the worktrees are writable,
+    as a foreground hc terminal; then the controller drops its own copies for the pruned workers (their
+    review refs and collect logs)."""
+    prune_days(args.older_than)
+    if not args.repo.is_absolute() or (args.worktrees is not None and not args.worktrees.is_absolute()):
+        raise Refused("in the controller --repo and --worktrees are absolute paths, as the workers' container "
+                      "sees them")
+    if any(not WORKER_NAME.fullmatch(name) for name in args.force or ()):
+        raise Refused("--force names a worker (for example w-1)")
+    token = os.urandom(4).hex()
+    argv = [hc(), "run", "--name", f"mfr-prune-{token}", "--no-parent", "--cwd", str(HANDOFF.parent), "--timeout",
+            str(START_WAIT_S), "--", sys.executable, "-I", str(Path(__file__).resolve()), "prune",
+            "--repo", str(args.repo)]
+    if args.worktrees is not None:
+        argv += ["--worktrees", str(args.worktrees)]
+    if args.older_than is not None:
+        argv += ["--older-than", args.older_than]
+    for name in args.force or ():
+        argv += ["--force", name]
+    argv += ["--compact"] if args.compact else []
+    argv += ["--dry-run"] if args.dry_run else []
+    done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, env=hc_env(), check=False)
+    sys.stdout.write(done.stdout)
+    sys.stderr.write(done.stderr)
+    for line in done.stdout.splitlines():
+        found = re.fullmatch(r"worker=([a-z0-9][a-z0-9-]{0,64}) pruned=yes .*", line)
+        if found:
+            name = found.group(1)
+            (Path.home() / "agent-logs" / f"{name}.log").unlink(missing_ok=True)
+            for clone in (Path.home() / "review").glob("*/.git"):
+                run(["git", *REVIEW_GIT, "-C", str(clone.parent), "update-ref", "-d",
+                     f"refs/remotes/worker/agents/{name}"])
+    return done.returncode
+
+
+def prune(args: argparse.Namespace) -> int:
+    if workers_socket() is not None:
+        return forward_prune(args)
+    pruner = Pruner(args)
+    lock = work_lock(pruner.worktrees, shared=False)
+    try:
+        live = live_terminals()
+        if live is None:
+            raise Refused("hc could not list the workers' terminals, so no worker is known to have ended; "
+                          "nothing was removed")
+        pruner.live = live
+        pruned = kept = failed = sessions = 0
+        for name in pruner.names():
+            verdict = pruner.verdict(name)
+            if verdict.keep:
+                print(f"worker={name} pruned=no reason={verdict.keep}")
+                kept += 1
+                continue
+            if args.dry_run:
+                print(f"worker={name} pruned=would proof={verdict.proof}")
+                continue
+            # One worker's failure never stops the others: it is reported, and the next prune goes on.
+            try:
+                if verdict.archive is None:
+                    pruner.begin(verdict)
+                count = pruner.remove(verdict)
+            except Kept as stop:
+                print(f"worker={name} pruned=no reason={stop}")
+                kept += 1
+                continue
+            except (Refused, OSError) as error:
+                print(f"worker={name} pruned=no reason=failed", flush=True)
+                message = str(error) if isinstance(error, Refused) else "a file step failed; the next prune continues"
+                print(f"mfr-agent-workers: {message}", file=sys.stderr)
+                failed += 1
+                continue
+            sessions += count
+            pruned += 1
+            print(f"worker={name} pruned=yes proof={verdict.proof} sessions={count} archive={verdict.archive}")
+        if not args.dry_run:
+            pruner.sweep()
+        outcome = compact() if args.compact and not args.dry_run else "compact=off"
+        print(f"pruned={pruned} kept={kept} failed={failed} sessions={sessions} {outcome}")
+        return 1 if failed else 0
+    finally:
+        lock.close()
 
 
 def hc_passthrough(args: argparse.Namespace) -> int:
@@ -856,10 +2042,15 @@ OBSERVE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,63}")
 
 
 
-def _review_git() -> tuple[dict[str, str], Callable[..., subprocess.CompletedProcess[str]]]:
+def review_env() -> dict[str, str]:
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     env.update({"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_TERMINAL_PROMPT": "0",
                 "GIT_PAGER": "cat"})
+    return env
+
+
+def _review_git() -> tuple[dict[str, str], Callable[..., subprocess.CompletedProcess[str]]]:
+    env = review_env()
 
     def git(*git_args: str) -> subprocess.CompletedProcess[str]:
         return run(["git", *REVIEW_GIT, *git_args], env=env)
@@ -927,6 +2118,10 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--worktrees", type=Path)
     s.add_argument("--time-limit", help=f"seconds per worker (default: {TIME_LIMIT_ENV}, else "
                    f"{DEFAULT_TIME_LIMIT_S})")
+    s.add_argument("--max-parallel", help=f"workers running at once (default: {MAX_PARALLEL_ENV}, else "
+                   f"{DEFAULT_MAX_PARALLEL})")
+    s.add_argument("--stagger", help=f"seconds between two starts (default {DEFAULT_STAGGER_S})")
+    s.add_argument("--allow-duplicate", action="store_true", help="start lines whose briefs are the same")
     c = sub.add_parser("collect")
     c.add_argument("--tasks", type=Path, required=True)
     c.add_argument("--prefix", default="w")
@@ -947,9 +2142,26 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--into", type=Path)
     g.add_argument("verb", choices=GIT_READS)
     g.add_argument("git_argv", nargs=argparse.REMAINDER)
+    # No abbreviations: the controller's profile denies "--force", and --f or --fo must not slip past it.
+    p = sub.add_parser("prune", help="remove finished workers whose work GitLab holds, keeping their evidence",
+                       allow_abbrev=False)
+    p.add_argument("--repo", type=Path, required=True)
+    p.add_argument("--worktrees", type=Path)
+    p.add_argument("--older-than", help=f"days since the worker started (default {DEFAULT_PRUNE_DAYS})")
+    p.add_argument("--force", action="append", metavar="NAME",
+                   help="a person only: remove this worker without the GitLab proof, archiving its diff, "
+                   "untracked files and commits")
+    p.add_argument("--compact", action="store_true", help="then VACUUM OpenCode's database (no OpenCode may run)")
+    p.add_argument("--dry-run", action="store_true")
     v = sub.add_parser("supervise", help="internal: the program hc runs for one worker")
     v.add_argument("--limit", type=int, required=True)
     v.add_argument("--grace", type=int, default=GRACE_S)
+    v.add_argument("--queue", type=Path)
+    v.add_argument("--ticket")
+    v.add_argument("--max-parallel", type=int, default=DEFAULT_MAX_PARALLEL)
+    v.add_argument("--stagger", type=int, default=DEFAULT_STAGGER_S)
+    v.add_argument("--ledgers", type=Path)
+    v.add_argument("--check-every", type=float, default=DISK_CHECK_S)
     v.add_argument("command_argv", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
     try:
@@ -963,6 +2175,8 @@ def main(argv: list[str] | None = None) -> int:
             return git_read(args)
         if args.command == "observe":
             return observe(args)
+        if args.command == "prune":
+            return prune(args)
         return start(args) if args.command == "start" else collect(args)
     except Refused as error:
         print(f"mfr-agent-workers: {error}", file=sys.stderr)

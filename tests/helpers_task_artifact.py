@@ -5,6 +5,8 @@ import shutil
 import tarfile
 from pathlib import Path
 
+import pytest
+
 from tests.helpers_airgap import REPO, sha256_bytes
 
 TASK_ASSET = "task_linux_amd64.tar.gz"
@@ -13,8 +15,15 @@ TASK_BINARY_SHA256 = "48fc3727244d39e0fe04f99c512d0a6eaabf12be376828d96ad1545054
 TASK_LICENSE_SHA256 = "ae22882adc54d4c2cec2bb1ce5e0b252c7f3344efd55c72144738e8fcc89509b"
 
 
+# Where the archive is not provisioned (a coding worker's container) its tests skip with this fixed
+# reason; TASK_CONTRACTS_REQUIRE_RUNNER=1 (the CI unit lanes and qa:local) keeps that a failure.
+NOT_PROVISIONED = "the pinned Task archive is not provisioned here (sh scripts/tools/install-task.sh)"
+
+
 def task_archive() -> Path:
     archive = Path(os.environ.get("AIRGAP_TASK_ARCHIVE", REPO / ".tools/cache" / TASK_ASSET))
+    if not archive.is_file() and os.environ.get("TASK_CONTRACTS_REQUIRE_RUNNER") != "1":
+        pytest.skip(NOT_PROVISIONED)
     assert archive.is_file(), "Provision actual Task archive with sh scripts/tools/install-task.sh before this required artifact lane"
     assert sha256_bytes(archive.read_bytes()) == TASK_SHA256
     return archive

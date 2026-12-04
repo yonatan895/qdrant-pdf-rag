@@ -145,6 +145,30 @@ def env(tmp_path):
     shutil.rmtree(short, ignore_errors=True)
 
 
+def test_closing_the_server_stops_its_audit_flusher(env):
+    """The flusher thread ends with its server, so a test session never accumulates them."""
+    def flushers():
+        return [t for t in threading.enumerate() if t.name.endswith("(flush_audit)")]
+
+    assert flushers()
+    env["server"].shutdown()
+    env["server"].server_close()
+    for thread in flushers():
+        thread.join(timeout=5)
+    assert not flushers()
+    env["server"] = _NoServer()
+
+
+class _NoServer:
+    """Stands in for a server this test already closed, so the fixture's teardown is a no-op."""
+
+    def shutdown(self) -> None:
+        pass
+
+    def server_close(self) -> None:
+        pass
+
+
 def _serve(state, config):
     broker = gb.Broker(config)
     server = broker.server()

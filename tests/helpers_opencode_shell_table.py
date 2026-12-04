@@ -48,7 +48,7 @@ TABLE: list[tuple[str, str, str]] = [
     # Python, lint and the time-limited test wrapper, by name, absolute path, env prefix and timeout.
     ("python3 --version", ALLOW, RULE), ('python -c "print(1)"', ALLOW, RULE),
     ('/usr/bin/python3 -c "print(2)"', ALLOW, RULE), ("ruff --version", ALLOW, RULE),
-    ("mfr-test --version", ALLOW, RULE),
+    ("mfr-test --version", ALLOW, RULE), ("mfr-test --base --version", ALLOW, RULE),
     # Local git.
     ("git status --short", ALLOW, RULE), ("git diff src/config.py", ALLOW, RULE),
     ("git add src/config.py", ALLOW, RULE), ('git commit --allow-empty -m "fix push handling"', ALLOW, RULE),
@@ -103,6 +103,7 @@ TABLE: list[tuple[str, str, str]] = [
     # Denied: a test runner given a directory, which pytest clears (--basetemp) or writes its cache into
     # (--rootdir, a cache_dir override); plain mfr-test above still runs.
     ("mfr-test --basetemp=/tmp/x", DENY, RULE), ("mfr-test tests --basetemp /work/home", DENY, RULE),
+    ("mfr-test --base --basetemp=/tmp/y", DENY, RULE), ("mfr-test --base --rootdir=/tmp -q", DENY, RULE),
     ("mfr-test --rootdir=/work/home -q", DENY, RULE), ("mfr-test -o cache_dir=/work/home/c", DENY, RULE),
     ("mfr-test --override-ini=cache_dir=/tmp/c", DENY, RULE), ("python3 -m pytest --basetemp=/tmp/x", DENY, RULE),
     ("/work/w1/.venv/bin/python -m pytest --rootdir=/tmp", DENY, RULE),
@@ -212,7 +213,7 @@ DEMO_REPLAY: list[tuple[str, str]] = [
 CONTROLLER_TABLE: list[tuple[str, str]] = [
     ("mfr-agent-workers start --help", ALLOW), ("mfr-agent-workers observe --help", ALLOW),
     ("mfr-agent-workers git --help", ALLOW), ("mfr-agent-workers review --help", ALLOW),
-    ("mfr-notes --help", ALLOW), ("mfr-gitlab mr-draft --title t", ALLOW), ("mfr-gitlab pipeline --branch b", ALLOW),
+    ("mfr-agent-workers prune --help", ALLOW), ("mfr-notes --help", ALLOW), ("mfr-gitlab mr-draft --title t", ALLOW), ("mfr-gitlab pipeline --branch b", ALLOW),
     ("mfr-gitlab job-log 1", ALLOW), ("mfr-gitlab failures 1", ALLOW), ("mfr-gitlab mr-list", ALLOW),
     ("mfr-gitlab mr-show 1", ALLOW), ("mfr-gitlab mr-notes 1", ALLOW), ("mfr-gitlab issue-show 1", ALLOW),
     ("cat /work/repo/README.md", ALLOW), ("head -n 1 /work/repo/README.md", ALLOW),
@@ -233,6 +234,9 @@ CONTROLLER_TABLE: list[tuple[str, str]] = [
     ("git push origin main", DENY), ("curl --version", DENY), ("find /work -delete", DENY),
     ("find /work -fprint /tmp/found", DENY), ("find /work -exec true ;", DENY), ("rg --pre cat x /work", DENY),
     ("fd -x true", DENY), ("podman ps", DENY), ("rm -rf /work/repo", DENY),
+    # prune --force skips the proof that GitLab holds a worker's work: a person's call, never the model's.
+    ("mfr-agent-workers prune --repo /work/repo --force w-1", DENY),
+    ("mfr-agent-workers prune --repo /work/repo --force=w-1 --dry-run", DENY),
 ]
 
 

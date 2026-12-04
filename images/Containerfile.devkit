@@ -19,8 +19,8 @@
 #     /usr/share/licenses/; the hardened offline OpenCode config as the managed file
 #     /etc/opencode/opencode.json (docs/agents-vm.md#required-settings) and the follower
 #     plugin as /etc/opencode/plugins/mfr-follower.js, the controller's notes
-#     instructions as /etc/opencode/controller/AGENTS.md, and the managed search guidance
-#     as /etc/opencode/instructions/search.md;
+#     instructions as /etc/opencode/controller/AGENTS.md, and the managed search and
+#     habits guidance as /etc/opencode/instructions/search.md and habits.md;
 #   - the session and agent helpers from images/devkit/bin/ (mfr-advisor and mfr-notes among them).
 # The project itself is not installed: a checkout's source is used in place
 # (PYTHONPATH=<checkout>/src), or `prepare_python.py --kit --venv DIR` layers a small
@@ -107,9 +107,11 @@ COPY --chmod=0644 images/devkit/agents/controller-notes.md /etc/opencode/control
 # The TUI's config directory: its opencode.json makes the managed config's controller agent, with its own
 # permission profile, the default (docs/agents-vm.md#controller-profile); workers run --agent build.
 COPY --chmod=0644 images/devkit/agents/controller-opencode.json /etc/opencode/controller/opencode.json
-# The kit's search guidance (docs/agents-vm.md#search-tools), named by the managed config's instructions,
-# so every worker and the controller get it; one file into the root-owned 0755 directory made above.
+# The kit's search and worker-habits guidance (docs/agents-vm.md#search-tools, #worker-habits), named by
+# the managed config's instructions, so every worker and the controller get them; one file at a time
+# into the root-owned 0755 directory made above.
 COPY --chmod=0644 images/devkit/agents/instructions/search.md /etc/opencode/instructions/search.md
+COPY --chmod=0644 images/devkit/agents/instructions/habits.md /etc/opencode/instructions/habits.md
 COPY requirements.dev.lock.txt /opt/devkit/locks/requirements.dev.lock.txt
 COPY locks/cp314-linux-x86_64.json /opt/devkit/locks/locks/cp314-linux-x86_64.json
 # The agent image's idiom with the dev profile: verify the wheelhouse, install offline

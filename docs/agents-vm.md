@@ -37,7 +37,7 @@ this file.
 | Search and inspection tools | `rg` (ripgrep 15.2.0), `fd` 10.5.2, `ast-grep` 0.51.3 (not its `sg`, which is shadow-utils' command), `uv` and `uvx` 0.13.12, all in `/usr/local/bin` ([search tools](#search-tools)) | `images/devkit/agents/<tool>-pin.txt`: asset and binary digests, every licence text's digest |
 | Licence texts | `/usr/share/licenses/<tool>/` for each tool above | the kit records `kit-tool:<tool>` ([licensing](licensing.md#dev-kit)) |
 | Hardened config | `/etc/opencode/opencode.json`, OpenCode's managed config on Linux: root-owned, highest precedence; `/etc/opencode` mode 0755 | `images/devkit/agents/opencode.json` |
-| Search guidance | `/etc/opencode/instructions/search.md` (directory root:root 0755, file 0644), the managed config's `instructions`: every worker's and the controller's system prompt ([search tools](#search-tools)) | `images/devkit/agents/instructions/search.md` |
+| Search and habits guidance | `/etc/opencode/instructions/search.md` and `habits.md` (directory root:root 0755, files 0644), the managed config's `instructions`: every worker's and the controller's system prompt ([search tools](#search-tools), [worker habits](#worker-habits)) | `images/devkit/agents/instructions/` |
 | Kit plugin directory | `/etc/opencode/plugins/`, root:root 0755, the only place OpenCode's server loads plugins from (setting 6) | `images/Containerfile.devkit` |
 | Follower plugin | `/etc/opencode/plugins/mfr-follower.js`, root:root 0644: every OpenCode run's ledger and the standing decisions in every request ([follower plugin](#follower-plugin)) | `images/devkit/agents/plugins/mfr-follower.js` |
 | Controller directory | `/etc/opencode/controller/`, root:root 0755, holding only `AGENTS.md` (root:root 0644, the controller's instructions for the [advisor's notes](#advisor)) and `opencode.json` (root:root 0644, `default_agent` `controller`: the [controller profile](#controller-profile)): the controller TUI's working and config directory ([controller plugins](#controller-plugins)) | `images/Containerfile.devkit`, `images/devkit/agents/controller-notes.md`, `images/devkit/agents/controller-opencode.json` |
@@ -72,6 +72,36 @@ shell permission profile, not this list, decides which of these a worker may run
 `UV_PYTHON_DOWNLOADS=never`, so it uses the image's Python and fetches none; an install
 without an index fails at once (`UV_OFFLINE=1 uv pip install --no-index …`).
 
+<a id="worker-habits"></a>
+### Worker habits
+
+A headless `opencode run` rejects every `ask`, and the model sees only "Permission denied" or
+"cannot ask the user", so it tries variants. The kit's `habits.md` (beside `search.md`, under 700
+bytes together, sent with every request) names the forms the profile allows instead of the ones a
+2026-12-04 calibration saw refused:
+
+- one command per shell call, without an `MFR_` prefix: a multi-line command is refused whole
+  when one line is unlisted (lines that are each allowed pass);
+- `mfr-test` without pipes (it prints its own summary), and `mfr-test --limit <s>` instead of
+  `MFR_TEST_LIMIT_S` (the same 1 to 3600 s; the flag is read only as the first argument);
+- scratch files in `.scratch/` of the worktree, written with the edit tools: `start` adds
+  `/.scratch/` to the repository's `info/exclude`, which every worktree reads, so they never reach
+  a commit. Nothing outside the worktree is opened for it; `/tmp` stays an external directory;
+- red-before with `mfr-test --base` ([red-before](#red-before)), not `git stash` (denied).
+
+No permission changes. OpenCode 2.4.4 cannot attach a message to a refusal: a permission rule is
+`ask`, `allow` or `deny`, and a policy statement is `action`, `resource` and `effect` only, so a
+refusal cannot name the alternative; the guidance is the only hint. `tests/opencode_policy_contracts.py`
+proves the file reaches every request on the pin, and `tests/opencode_follower_contracts.py` that a
+scripted worker using these forms meets no refusal while the refused forms still are refused.
+
+The kit suite (`tests/test_devkit_kit.py`) runs clean at the base inside the workers' container
+(0 failed, 0 errors): the tests of the Task archive skip with a fixed reason where it is not
+provisioned (`TASK_CONTRACTS_REQUIRE_RUNNER=1`, set by the CI unit lanes and `qa:local`, keeps that a
+failure); the agents-account fixture accepts the container's numeric passwd name; the workers tests
+read an empty notes directory, not the live advisor's; and a killed process its parent has not reaped yet counts as stopped (a worker's own supervisor,
+which adopts it when a test's supervisor exits, reaps only at its end).
+
 <a id="required-settings"></a>
 ## Required settings
 
@@ -101,7 +131,7 @@ warm-up and 0 of 18 with one, under both runtimes. Re-measured on v2.4.4 in the 
 10 of 32 cold-start workers failed (`Standalone server exited before reporting
 readiness`, `already exists` in the log), 0 of 32 after a warm-up.
 `mfr-agent-workers start` runs one `mfr-opencode run` warm-up whenever the state
-database does not exist yet, and starts no worker if it fails.
+database does not exist yet, and starts no worker if it fails (the briefs it wrote go too).
 
 Since v2.2.6 `opencode run` waits, with no time limit, for the background jobs its
 prompt started, and since v2.3.1 a shell command that outlives its timeout (default
@@ -202,6 +232,18 @@ types a line about each new note into the controller terminal named by
 `MFR_VM_ADVISOR_CONTROLLER` (default `ctl`, an hc terminal name in the controller's own core;
 the controller's container types it). `start` refuses other
 values.
+
+`MFR_VM_MAX_PARALLEL` (optional, 1 to 64) sets how many workers run at once; `start` passes it to
+`mfr-agents` as `MFR_AGENTS_MAX_PARALLEL`, and empty keeps `mfr-agent-workers`' default of 4
+([paced starts](#paced-starts)).
+
+`MFR_VM_MIN_FREE_GIB` (optional, 2 to 1048576) is a site tunable: it replaces the free-space
+floor of 20 GiB that `start` keeps for `MFR_VM_WORK`, `MFR_VM_SIDE` and Podman's image store
+and that `mfr-agent-workers start` keeps for `/work` and the container's `/` ([retention and
+disk](#retention-and-disk)). It may raise or lower it, never under the 2 GiB at which a running
+worker is stopped; `start` refuses other values (`MFR_VM_MIN_FREE_GIB is not a whole number
+of GiB from 2 to 1048576`). The container contracts set 2, so they do not depend on the
+host's free disk.
 
 `MFR_VM_DECISIONS` (default `/etc/mfr-agents/standing-decisions.md`) names the
 [standing-decisions file](#standing-decisions). It must be an absolute path of letters,
@@ -415,10 +457,11 @@ CPU (37 to 46% on an idle container in the trial).
 `mfr-agents`, each on its own git worktree and branch, driven from the controller:
 
 ```sh
-mfr-agent-workers start --repo /work/<repo> --tasks tasks.txt   # one "<id><TAB><task>" per line
-mfr-agent-workers collect --repo /work/<repo> --tasks tasks.txt  # hc wait --json, hc read, summary
+mfr-agent-workers start --repo /work/<repo> --tasks tasks.txt   # one "<id><TAB><task>" per line; paced
+mfr-agent-workers collect --repo /work/<repo> --tasks tasks.txt  # hc wait --json, hc read, overlaps, summary
 mfr-agent-workers hc read w-1                                     # hc against the workers' core
 mfr-agent-workers review --repo /work/<repo>                      # their branches, into ~/review/<repo>
+mfr-agent-workers prune --repo /work/<repo>                       # finished workers GitLab holds (retention)
 ```
 
 In the controller `start` writes the tasks and briefs (read from the controller's files) under
@@ -432,9 +475,10 @@ is `decisions=stale` while a decisions file exists.
 
 `start` writes each brief beside the worktrees and runs `hc run --bg --name w-<id> --cwd
 <worktree> --no-parent --label herdr.space=mfr --label herdr.tab=w-<id> -- <python>
-mfr-agent-workers supervise --limit <seconds> -- mfr-opencode run --mfr-config <brief config>
---mfr-worker w-<id> "<fixed start line>"` for each line ([task briefs](#task-briefs),
-[time limit](#worker-time-limit)). `hc run` passes no environment, so `mfr-opencode` takes the
+mfr-agent-workers supervise --limit <seconds> --queue <briefs>/queue --ticket <ticket>
+--max-parallel <N> --stagger <s> --ledgers <ledger dir> -- mfr-opencode run --mfr-config <brief
+config> --mfr-worker w-<id> "<fixed start line>"` for each line ([task briefs](#task-briefs),
+[time limit](#worker-time-limit), [paced starts](#paced-starts)). `hc run` passes no environment, so `mfr-opencode` takes the
 brief config and the worker name as flags and exports `OPENCODE_CONFIG` and `MFR_WORKER`
 itself; the worker name names its [ledger](#follower-plugin). The labels put the workers in
 herdr-app's view (space `mfr`, one tab per worker). `hc wait` falls back to the process
@@ -462,7 +506,8 @@ the worker SIGTERM (OpenCode v2.4.4 cancels its background jobs and exits 143), 
 10 s SIGKILLs the worker and every process below it, prints `mfr-agent-workers: worker
 stopped at its time limit of <N> s (worker rc <rc>)` and exits 124. `collect` marks that
 worker `stopped=time-limit` (exit 124 together with that line in its log); other lines
-are unchanged. A signal sent to the supervisor (`hc kill`) is passed on to the worker,
+are unchanged. The same supervisor also stops a worker whose worktree's filesystem falls
+under 2 GiB free ([retention and disk](#retention-and-disk)). A signal sent to the supervisor (`hc kill`) is passed on to the worker,
 and the worker's own exit code is kept.
 
 Why 3300 s: in the 2026-12-03 calibration with a hosted flash-class model, the longest
@@ -473,6 +518,50 @@ slowest runs would have taken is not known. 3300 s leaves about 35% above the lo
 completed run and ends before `collect`'s default 3600 s wait, so a default `collect`
 sees the stop. With a longer limit, give `collect --timeout` more than the
 limit plus 10 s, or it reports the worker as not ended.
+
+<a id="paced-starts"></a>
+**Paced starts.** In a test of seven workers started at once on a hosted flash-class model, five
+met the gateway's token-per-minute limit in the first minute: a cold start reads the
+instructions and the code, up to about 45k input tokens in its first minute, against 8 to 17k a
+minute after that. The endpoint recovered within about 16 s, but OpenCode's backoff cost each
+of them about a minute, 18 to 47% of its run, and their retries resumed together. So `start`
+still gives every worker its hc terminal at once, but each supervisor waits in a start queue
+before it starts its worker (the time limit counts from that start):
+
+- at most `--max-parallel` workers run (else `MFR_AGENTS_MAX_PARALLEL` in the environment, set
+  for the container by the optional site key `MFR_VM_MAX_PARALLEL`; else **4**; 1 to 64), and
+  the next in line starts when one ends;
+- two starts are at least `--stagger` seconds apart (default **20**; 0 to 600);
+- while any ledger in `MFR_LEDGER_DIR` holds a `step` record with `retry` above 0 from the last
+  60 s, queued starts hold; once the hold clears, the next start waits a random 0 to 10 s more,
+  so it does not land with the retries that resumed together. A retry shows in the ledger when
+  the step after it ends, so a hold begins after the stall, not during it.
+
+The queue is first in, first out in start order, across batches started with the same
+worktrees directory: the supervisors share `.briefs/queue/` (a locked `wait-<ticket>` file per
+waiting supervisor, `slot-0` to `slot-<N-1>` locked by each running one, freed by the kernel
+however it ends, and `last-start`). A queued worker's terminal prints `mfr-agent-workers:
+queued; waiting for a start slot (max-parallel <N>)` or `mfr-agent-workers: start held: a worker
+met a model retry in the last 60 s`; `hc kill` ends it without starting the worker. `start`
+prints `pacing max-parallel=<N> stagger=<s>`. Ledger records dated in the future are ignored,
+so a worker cannot hold the queue past the window; the queue files are writable by worker
+code, so the queue paces well-behaved workers and is not a boundary. With queued workers,
+give `collect --timeout` room for a worker's wait in the queue as well as its run.
+
+Sizing, from that one test (estimates, not measurements): a key's token-per-minute limit
+allows about `TPM limit / 15k` workers in parallel and about `TPM limit / 45k` simultaneous
+cold starts; the request limit must allow about 6 a minute per worker. On the test key (about
+200k a minute) that is about 12 running and 4 starting at once.
+
+<a id="overlaps"></a>
+**Overlapping branches.** With `--repo` or `--worktrees`, `collect` prints, before its summary
+line, `overlap=<a>,<b> files=<n>` for each pair of workers whose committed changes (branch
+against the recorded base) touch a common file, then `overlaps=<n> compared=<m>` (`m` counts the
+workers whose branch and recorded base could be read; one without them is left out); only names and counts,
+since paths are worker-chosen text. In the controller's container git refuses the workers'
+repository, so `collect --repo` first fetches their branches into the review clone
+(`~/review/<repo>`), as `review` does; in `mfr-agents` it reads the repository itself.
+Overlap is not a failure: it marks two drafts that will conflict, so a person closes one early.
 
 <a id="controller-plugins"></a>
 ### Controller plugins
@@ -538,7 +627,8 @@ the default for the TUI. Its session directory is `/etc/opencode/controller`, so
 workers' profile every `/work` path asked, and so did its own commands. The agent's rules
 follow the global ones and its shell map starts with `*`, so it decides alone:
 
-- **Allowed:** `mfr-agent-workers` (start, collect, review, git, observe, hc), `mfr-notes`,
+- **Allowed:** `mfr-agent-workers` (start, collect, review, git, observe, hc, prune without
+  `--force`), `mfr-notes`,
   the `mfr-gitlab` reads and `mr-draft` (`push`, `fetch` and `clone` ask); `cat`, `head`,
   `tail`, `sed -n`, `wc`, `ls`, `find`, `rg`, `grep`, `fd`, `pwd`, `cd`, `echo`; the read
   tools and `cd`/`workdir` under `/work` (`external_directory`; `/work` is read-only there).
@@ -547,7 +637,8 @@ follow the global ones and its shell map starts with `*`, so it decides alone:
   `--no-textconv`, refusing `--output`, `--ext-diff`, `--textconv`, `--no-index`,
   `--show-signature`, `-O` and the options that run a program. There is no `status`: git
   would need the worker repository's own configuration, whose filters it runs.
-- **Denied:** every line that names `safe.directory` (the demo's `git config --global --add
+- **Denied:** `mfr-agent-workers prune --force` (a person's call: it skips the proof that
+  GitLab holds the work; [retention and disk](#retention-and-disk)), every line that names `safe.directory` (the demo's `git config --global --add
   safe.directory '*'` among them), `find -fprint`/`-fls`, the `task` tool (a subagent would
   run under the global rules), and every deny of the workers' profile.
 - **Everything else asks**, `python3`, `date` and raw `git` included.
@@ -641,6 +732,146 @@ while each runs in a control arm that uses the shared `HOME` or bypasses git's o
 the controller starts a worker, reads its tree, ledger and terminal, sends to it and ends it, and
 fetches its branch for review.
 
+<a id="retention-and-disk"></a>
+### Retention and disk
+
+Worker worktrees, OpenCode's state and the evidence under `/work/.mfr` grow with every
+worker; only the broker cleans up after itself ([GitLab broker](#gitlab-broker)). Measured in
+the 2026-12-04 run of the site layout (10 workers on this repository): a worktree is 22 MB
+and about 1,100 inodes; OpenCode's data directory 7.6 MB in all (database 2.1 MB plus an
+0.9 MB WAL for 16 sessions, snapshot stores 0.3 to 0.9 MB per worktree, 0.6 MB of shell
+output, a 0.2 MB log); herdr-core's state 0.4 MB (20 to 60 KB of screen per terminal); the
+ledgers, briefs and handoff 0.3 MB. Worktrees are what fills `/work`.
+
+**Defaults the maintainer can tune** (constants in `mfr-agent-workers` unless named):
+
+| Setting | Default | Where |
+|---|---|---|
+| `start` refuses below this free space on the worktrees' filesystem and on `/` | 20 GiB | `MIN_FREE_GIB`; the site key `MFR_VM_MIN_FREE_GIB` (2 to 1048576) replaces it ([site inputs](#site-inputs)) |
+| `start` refuses below this many free inodes on either | 100,000 | `MIN_FREE_INODES` |
+| The host `start` (`agents_vm.py`) refuses below the same floor for `MFR_VM_WORK`, `MFR_VM_SIDE` and Podman's image store | 20 GiB | `MIN_FREE_GIB` in `agents_vm.py`, replaced by the same key |
+| `supervise` stops a worker below this on its worktree's filesystem, checked every 30 s | 2 GiB | `STOP_FREE_GIB`, `DISK_CHECK_S` |
+| `collect` hints at `prune` under this free share or past this many worktrees | 20%, 50 | `HINT_FREE_PCT`, `HINT_WORKTREES` |
+| `prune` removes workers started at least this long ago | 7 days | `DEFAULT_PRUNE_DAYS`; `prune --older-than <days>` |
+| `prune` removes a client's push bundle left in the broker spool after | 1 day | `SPOOL_AGE_S` |
+
+The `start` refusal names the filesystem, its free space and the floor, and ends `no worker
+was started`; nothing is written. The floor on `/` covers the container's overlay, where
+`/tmp`, pytest's files and caches land. A worker stopped at the disk floor is stopped as at
+its [time limit](#worker-time-limit) (SIGTERM, SIGKILL after 10 s); `supervise` prints
+`mfr-agent-workers: worker stopped: under 2 GiB free on its worktree's filesystem (worker rc
+<rc>)` and exits 125, and `collect` marks it `stopped=disk`. Exit 125 is the supervisor's, not
+a test run's: `collect`'s `last_test_exit` and the advisor's C3 read the runs `mfr-test`
+recorded, and the test call the stop cut short died by its signal, which C3 treats as
+inconclusive. `collect` prints, between
+the worker lines and the summary, `disk_free_gib=<n> disk_used_pct=<n>` (with `--repo` or
+`--worktrees` also `worktrees=<n> worktrees_gib=<n>`) and, past a soft limit, a `hint:` line.
+Pruning stays manual: no timer runs it; the guard and the hint make sure a person is asked in
+time.
+
+**No snapshots for workers.** The config `start` writes for each worker sets `"snapshot":
+false`: headless workers never undo, and each snapshot store is a git repository of the
+worktree under OpenCode's data directory. Probed on 2.4.4: a worker run that writes a file
+creates a snapshot store by default and none with the setting; the managed config does not
+override it. The controller, with its own config and data directory, keeps them. OpenCode
+2.4.4 trims its own `opencode.log` when it passes 50 MiB to its last 25 MiB at the next start
+(probed with a 60 MiB log), so the log needs no cap.
+
+```sh
+mfr-agent-workers prune --repo /work/<repo> [--older-than DAYS] [--dry-run] [--compact]
+mfr-agent-workers prune --repo /work/<repo> --force <name>   # a person only, from a shell
+```
+
+From the controller, `prune` runs in `mfr-agents` as the foreground hc terminal
+`mfr-prune-<hex>` (the worktrees are read-only in the controller), then drops the
+controller's own copies for each pruned worker: `~/agent-logs/<name>.log` and
+`refs/remotes/worker/agents/<name>` in the review clones. In `mfr-agents` it takes the
+worktrees' lock exclusively (`start` takes it shared, so neither runs beside the other) and
+decides each worker that has a meta record from evidence only:
+
+- **Kept** (one line `worker=<name> pruned=no reason=<reason>`): `running` (a live hc
+  terminal of that name, or any process whose working directory is in the tree; when hc
+  cannot list its terminals nothing is removed), `age-unknown`, `younger-than-<n>d`,
+  `open-advisor-notes` (the controller's acknowledgements are not mounted in `mfr-agents`, so
+  an acknowledged note still counts there), `advisor-notes-unknown` (`mfr-notes` cannot count them because the
+  advisor is off or down: unknown is not none; with `MFR_VM_ADVISOR=off` prune keeps every
+  worker unless a person forces it), `not-on-its-branch` (HEAD is not the symbolic ref
+  `agents/<name>`), `uncommitted-changes` (modified or untracked files) and
+  `not-on-gitlab`.
+- **On GitLab** is proven by `mfr-gitlab` reads, never assumed: a fresh `fetch --ref
+  agents/<name>` answers the worktree's HEAD sha (`proof=branch`), or, when it does not (a
+  merged branch GitLab deleted answers GL011), a row of one `mr-list --state all` (the 100
+  newest merge requests) for that branch has that sha (`proof=merge-request`). A clean worker
+  whose HEAD is still its base needs no proof (`proof=base`). A name with a meta record but no
+  worktree, and no branch or one still at its base, is what a killed start left: nothing of a
+  worker exists, and under the exclusive lock no start is between its briefs and its
+  worktrees, so it goes at any age (`proof=no-worktree`). A branch that cannot be proven
+  is kept; a person can `--force` it. Each `fetch` is one of the broker's 300 reads an hour.
+- **Removal**, in order: an archive `/work/.mfr/archive/<name>-<started>/` with its record
+  `prune.json` (`state: removing`, the proof, HEAD and base) is built aside and renamed into
+  place; HEAD is checked again; the OpenCode sessions both the ledger (`s`) and the database
+  (`session_v2.directory`) tie to the worktree are deleted through `mfr-opencode session
+  delete <id>` (OpenCode's own deletion, offline in a private server); the worktree's
+  snapshot store goes; `git worktree remove` without `--force` is the last gate (it refuses
+  modified and untracked files and drops ignored ones); the branch ref is deleted only at the
+  recorded HEAD; `hc read` is saved as `terminal.log` and `hc rm` removes the finished
+  terminal; then the brief, config, ledger, advisor notes file and handed-over brief are copied
+  into the archive and the originals removed, the meta record last (the advisor's notes stay
+  where the advisor keeps them); the record becomes `state: done`. Right before the sessions
+  go, HEAD and a clean tree are checked again; a worker that moved or changed is kept
+  (`reason=head-moved` or `uncommitted-changes`, as is `git-refused` at the last gate) and
+  its record marked `abandoned-<reason>`, so the next run decides afresh. A run stopped
+  midway (a crash, a failed step) converges: the next `prune` finds the `removing` record and,
+  unless the name was started again since, proves the worker again before it continues from the
+  step it reached. The record is evidence, not authority: only its own name's worktree and branch
+  are touched. With the tree still there the fresh verdict is repeated at the recorded HEAD (a
+  forced removal needs `--force` again and gets a new archive); with only the branch left, its
+  HEAD must still be on GitLab, the base, or in the archive's checked `commits.bundle`. A worker
+  that fails is kept and the record marked `abandoned-<reason>`. One worker's
+  failure (`reason=failed`, its fixed message on stderr) never stops the others.
+- **Starting the name again.** A pruned name can start again, on a fresh branch and ledger,
+  except while GitLab still holds `agents/<name>` at commits the new `--base` lacks: the
+  broker pushes fast-forward only, so `start` refuses that name (`agents/<name> on GitLab
+  holds commits --base lacks, so worker <name> could never push; use another --prefix or
+  id`), judged from `refs/remotes/origin/agents/<name>`. When that ref holds commits `--base`
+  lacks, `start` asks GitLab again (`mfr-gitlab fetch --ref agents/<name>`): a fresh answer
+  moves the ref, and a refused fetch while `fetch --ref main` answers means GitLab deleted the
+  branch (after a merge or a closed draft), so the stale ref goes and the name starts. While
+  GitLab cannot be asked the refusal stands. Each such fetch is one of the broker's reads.
+- **`--force <name>`** skips the age, advisor-notes, proof and clean-tree checks and archives what only the
+  tree holds: `forced.diff` (`git diff --binary HEAD`), `untracked.tar.gz` and
+  `commits.bundle` (the branch from its base, or the whole branch when the meta record names no
+  base the repository has). It never skips the running check or the archive: nothing goes unless
+  `git diff`, `ls-files` and `git bundle create` exit 0 and the bundle is a non-empty file that `git
+  bundle verify` accepts and whose one ref is the branch at HEAD (a HEAD at or under its base
+  needs none). Otherwise the worker is kept (`reason=failed`, `the archive of <name> does not
+  hold what only its tree holds; nothing of it was removed` on stderr, exit 1) and no archive
+  is left, so the next prune decides afresh. It is meant for a person in a shell: the
+  controller's profile denies `mfr-agent-workers prune --force` lines and `prune` takes no
+  abbreviated options. That is a guard against the model, not a boundary: a command line
+  spelled otherwise, or `mfr-agent-workers hc` (allowed), could still reach it.
+- **Also swept:** handoff directories none of whose briefs are left, controller ledgers
+  `ctl-*.jsonl` in `/work/.mfr/ledger` older than the age (into `archive/controller/`), and
+  client push bundles older than a day in the broker spool (the broker sweeps its own
+  outgoing ones).
+- **`--compact`** (opt-in) then checkpoints the WAL and runs `VACUUM` on OpenCode's
+  database, only while no process holds it open and free space is at least twice its size
+  (`compact=skipped reason=...` otherwise). In the run above one deleted session freed 54 of
+  549 pages; the database is small next to a worktree, so pruning without it reclaims
+  nearly all the space.
+
+The summary is `pruned=<n> kept=<n> failed=<n> sessions=<n> compact=off|done ...|skipped
+...`; exit 0, 1 when a worker failed (the next run continues), 2 when `prune` refused as a
+whole (the lock held, hc unable to list its terminals, OpenCode's database unreadable).
+`--dry-run` prints `pruned=would proof=<proof>` for each worker it would remove and removes
+nothing. The advisor drops the
+ledger of a pruned worker and reads a restarted name's new ledger from its first line.
+Unit-tested in `tests/test_devkit_kit.py`; on the pinned OpenCode and herdr-core,
+`tests/opencode_follower_contracts.py` proves that after `prune` the pruned sessions are
+gone, with `--compact` the database is no larger, `collect` of the pruned ids answers at
+once, and the next ordinary `start` of the same ids works (workers that never committed;
+the GitLab proof and the advisor's side are unit-tested only).
+
 ### Task briefs
 
 A worker starts with its task text and the repository, nothing else, so the brief
@@ -658,12 +889,22 @@ The tasks file holds one task per line, `<id><TAB><task>`. A brief of several li
 in its own file, named in the tasks file as `<id><TAB>@<file>` (relative to the tasks
 file). `mfr-agent-workers start` does not send the brief as the prompt: it writes it to
 `.briefs/<name>.md` beside the worktrees and gives the worker a config that loads it as
-instructions and turns off the tools a worker does not need. OpenCode drops old turns
+instructions, turns off the tools a worker does not need and turns snapshots off
+([retention and disk](#retention-and-disk)). OpenCode drops old turns
 long before the model's limit, so a brief sent as the first message is gone a few dozen
 steps in, and the worker then makes up a task from what is left. A one-line task cannot
 begin with `@`. `start` refuses a name that already has a worktree, a brief or a meta
-record, before it writes anything, so a repeated id never changes the brief of a worker
-that is running. With a [standing-decisions file](#standing-decisions), the brief begins
+record, then claims each name by linking its meta record into place, whole and only where
+none is, before it writes anything else: of starts of one name at once one claims it, the
+others are refused as already started and touch nothing, and a repeated id never changes the
+brief of a worker that is running. A start that fails before a worker's worktree exists (a
+failed warm-up, a failed worktree step) removes the brief, config and meta record it claimed
+(the record last), and the branch git made for it at the base, so the same start runs again
+once the cause is gone; a start killed in that window leaves the meta record, and the next
+`prune` clears the name ([retention and
+disk](#retention-and-disk)). It also refuses a batch in which two briefs are the same bytes (the same
+task twice runs on two branches and makes two drafts that conflict), unless
+`--allow-duplicate` is given. With a [standing-decisions file](#standing-decisions), the brief begins
 with `STANDING DECISIONS sha256:<64 hex>`, and `.briefs/<name>.meta.json` records
 `{"decisions_sha256", "decisions_bytes", "started", "base"}` (`base` is the resolved
 commit; the two decision fields are `null` with no file).
@@ -681,7 +922,7 @@ repository:
   recheck is the `wip` pipeline at the branch's head sha, not the worker's report
   ([who marks a draft ready](#gitlab-broker)).
 - **Tests run through `mfr-test`**, which is `python3 -m pytest` under a time limit
-  (`MFR_TEST_LIMIT_S`, default 600 s; exit 124 at the limit), and records each run's exit
+  (`mfr-test --limit <s>`, else `MFR_TEST_LIMIT_S`, default 600 s; exit 124 at the limit), and records each run's exit
   and counts where a shell wrapper cannot mask them ([test runs](#test-runs)). The hardened config allows
   it, denies bare `pytest`, and of the task runner allows a worker only `--list` and the
   context, lint and typecheck tasks, which steers the model onto the limit (it is not a boundary:
@@ -689,6 +930,28 @@ repository:
   awaited forever held its worker for the rest of its hour, and on a host where test
   runs share a lock it blocked every other worker for 21 minutes. A test that is
   expected to hang on unfixed code needs its own timeout.
+- <a id="red-before"></a>**Red-before is shown with `mfr-test --base <pytest arguments>`.** A worker
+  cannot stash or reverse its own changes (the shell policy denies it), so without this no
+  ledger held a failing run of a new test before its fix. `--base` reads the base `start`
+  recorded (`.briefs/<name>.meta.json`, found beside the brief config `OPENCODE_CONFIG` names),
+  checks it out in a temporary worktree under `TMPDIR` (outside the worker's tree), copies in
+  the worker's test files (every file changed or added against the base, committed or not, under
+  a `tests/` or `test/` directory or named `test_*.py`, `*_test.py` or `conftest.py`), runs
+  the same arguments there and then in the worker's tree, each under the limit, and removes the
+  temporary worktree, also after a run stopped at the limit or a signal. It prints `mfr-test:
+  base <12 hex> exit <n>; worktree exit <n>; test files copied <n>`, appends one `base-test`
+  record to the worker's [ledger](#follower-plugin) and exits with the worker tree's code, as a
+  plain run would, so the advisor's checks read it as a test run on the head. Without a
+  recorded base it exits 2 before any test runs. A red-before is `base_exit` 1 (or 2, a new
+  test that cannot import what the fix adds) with `exit` 0. Like every ledger record it is
+  written by the worker's uid: a claim the `wip` pipeline rechecks.
+- **The task runner works in every worktree.** `start` gives each worktree whose base holds
+  `scripts/tools/task-pin.txt` a real `.tools/bin/` directory (ignored by git) with `task`, a
+  link to the clone's own `.tools/bin/task`, else to the kit's `task` on `PATH` (the image
+  installs the pinned one in `/usr/local/bin`), and prints `task-runner=linked` (`absent`
+  when neither exists). `run-task.sh` still checks the binary's digest against the pin, so the
+  allowed `sh scripts/tools/run-task.sh qa:context` runs in a fresh worktree. The lint and
+  typecheck tasks also need the worktree's `.venv`, which `start` does not provide.
 - **A run that ends in a compaction error is retried as it is**; one that repeats the
   same reads for an hour is stopped and its task split.
 
@@ -778,6 +1041,7 @@ directory loses records, not the run). Proven on the pinned binary by
   | `decisions` | `sha256`, written when the injected file's hash changes |
   | `refusal` | one per tool call OpenCode refused, after that call's `tool` records: `call`, `tool`, `kind`, `permission` (the refused permission: `shell`, `edit`, `external_directory`, …; `null` for `unavailable`), `pattern`, `subject`, `cut` when `subject` was longer, `untrusted` (`true` whenever `subject` is set) |
   | `end` | `outcome` succeeded/failed (an interrupted run, or one that ended without reporting, is failed), `head`, `commits_ahead` and `dirty_files` (always `null`: they need git, which the plugin does not run; the [advisor](#advisor) computes them from the worktree), `retry` (the provider retries after the last step only), `retry_total` (every provider retry this execution met), `refusals` (the refusals this execution met; a capped or unwritable ledger holds fewer records) |
+  | `base-test` | written by `mfr-test --base`, not the plugin ([red-before](#red-before)); `n` is `null`: `base` (the recorded base commit), `base_exit` and `exit` (pytest's exit on the base and in the worktree; 124 at the limit), `files` (test files copied) |
   | `error` | `where`, a fixed code (`decisions-unreadable`, `decisions-oversize`, `decisions-encoding`, `decisions-replaced`, `line-cap`, `worker-name`, `register-…`, …), never a message |
 
   A line is at most 4 KiB (a longer record becomes an `error` with `where` `line-cap`); at

@@ -55,6 +55,7 @@ MFR_VM_KIT_DIGEST=sha256:abababababababababababababababababababababababababababa
 MFR_VM_WORK={work}
 MFR_VM_DECISIONS={decisions}
 MFR_VM_SIDE={side}
+MFR_VM_MIN_FREE_GIB=2
 MFR_VM_GITLAB_REPO_URL=https://gitlab.site.example/group/project.git
 MFR_VM_GITLAB_API=https://gitlab.site.example/api/v4
 MFR_VM_GITLAB_PROJECT=group/project
@@ -614,7 +615,8 @@ def test_the_controller_starts_drives_and_reviews_a_worker(pair):
                          "-c user.name=S commit -q --allow-empty -m seed")
     pair.sh(pair.controller, 'printf "one\\tWrite RESULT.txt\\ntwo\\t@two.md\\n" > "$HOME/tasks.txt"; '
                              'printf "HOLD until ended\\n" > "$HOME/two.md"')
-    started = pair.workers("start", "--repo", "/work/repo", "--tasks", "/home/ctl/tasks.txt", timeout=300)
+    started = pair.workers("start", "--repo", "/work/repo", "--tasks", "/home/ctl/tasks.txt", "--stagger", "0",
+                           timeout=300)
     assert "worker=w-one start=started" in started.stdout and "worker=w-two start=started" in started.stdout
     assert "standing-decisions=sha256:" in started.stdout
     # The handoff the controller wrote through the workers' core, as the workers' uid.
