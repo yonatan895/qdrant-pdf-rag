@@ -382,3 +382,71 @@ def test_a_batch_of_six_with_max_parallel_two_never_runs_more_than_two(binary, h
     assert peak == 2, sorted(events)
     collected = (sb.work / "collect.out").read_text(encoding="utf-8").splitlines()
     assert collected[-2:] == ["workers=6 failures=0 stale-decisions=0 advisor=absent", "collect-rc=0"], collected
+
+
+# start refuses under 20 GiB free on / and the sandbox's root is a small tmpfs: the contract runs the
+# kit's script with os.statvfs reporting plenty (the guard has its own unit tests); OpenCode, hc and git
+# are the real ones.
+DISK_HARNESS = """import os, runpy, sys
+os.statvfs = lambda path: os.statvfs_result((4096, 4096, 1 << 30, 1 << 29, 1 << 29, 0, 0, 0, 0, 255))
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+
+PRUNE_SCRIPT = r"""
+mkdir -p /work/home/run && chmod 700 /work/home/run
+hc server start > /dev/null || exit 90
+W="python3 /work/disk_harness.py /opt/kit/mfr-agent-workers"
+sessions() { python3 -c 'import sqlite3, sys; c = sqlite3.connect("/work/home/.local/share/opencode/opencode.db"); print(" ".join(sorted(r[0] for r in c.execute("SELECT directory FROM session_v2 WHERE directory LIKE ?", ("/work/agent-worktrees/%",)))))'; }
+size() { python3 -c 'import os; p = "/work/home/.local/share/opencode/opencode.db"; print(sum(os.path.getsize(f) for f in (p, p + "-wal") if os.path.exists(f)))'; }
+$W start --repo /work/repo --tasks /work/tasks.txt > /work/start-1.out 2>&1 || exit 91
+hc wait w-1 --timeout 90 --json > /dev/null; hc wait w-2 --timeout 90 --json > /dev/null
+sessions > /work/sessions-before.txt; size > /work/size-before.txt
+$W prune --repo /work/repo --older-than 0 --compact > /work/prune.out 2> /work/prune.err || exit 92
+sessions > /work/sessions-after.txt; size > /work/size-after.txt
+ls /work/agent-worktrees > /work/trees-after.txt
+$W collect --tasks /work/tasks.txt --repo /work/repo --timeout 5 --logs /work/logs > /work/collect-pruned.out 2>&1
+echo "rc=$?" >> /work/collect-pruned.out
+$W start --repo /work/repo --tasks /work/tasks.txt > /work/start-2.out 2>&1 || exit 93
+hc wait w-1 --timeout 90 --json > /work/wait-2.json; hc wait w-2 --timeout 90 --json > /dev/null
+sessions > /work/sessions-again.txt
+hc server stop > /dev/null
+"""
+
+
+def test_prune_after_real_workers_frees_their_names_sessions_and_space(binary, hc_binary, tmp_path):
+    """Two workers that never commit run to their end under the pinned OpenCode and hc; prune (age 0,
+    --compact) removes both: their worktrees, branches and sessions go, the database is no larger, a
+    collect of the pruned ids answers without waiting, and the next ordinary start of the same ids works
+    (docs/agents-vm.md#retention-and-disk). The advisor's side of a restarted name is unit-tested only."""
+    sb, _ = _worker(binary, tmp_path, binds=[(hc_binary, "/opt/hc/hc")])
+    sb.env.update({"PATH": "/opt/kit:/opt/oc:/opt/hc:/usr/bin:/bin", "XDG_RUNTIME_DIR": "/work/home/run"})
+    sb.model([], final="DONE")
+    (sb.work / "disk_harness.py").write_text(DISK_HARNESS, encoding="utf-8")
+    (sb.work / "tasks.txt").write_text("1\tReply DONE\n2\tReply DONE\n", encoding="utf-8")
+    result = sb.run(PRUNE_SCRIPT, timeout=400)
+    assert result.rc == 0, result.output
+    trees = ["/work/agent-worktrees/w-1", "/work/agent-worktrees/w-2"]
+    assert (sb.work / "sessions-before.txt").read_text().split() == trees
+    lines = (sb.work / "prune.out").read_text().splitlines()
+    assert [line.split(" archive=")[0] for line in lines[:2]] == [
+        "worker=w-1 pruned=yes proof=base sessions=1", "worker=w-2 pruned=yes proof=base sessions=1"], lines
+    assert re.fullmatch(r"pruned=2 kept=0 failed=0 sessions=2 compact=done db_bytes_before=\d+ db_bytes_after=\d+", lines[-1])
+    # The pruned sessions are gone, and with --compact the database is no larger.
+    assert (sb.work / "sessions-after.txt").read_text().split() == []
+    assert int((sb.work / "size-after.txt").read_text()) <= int((sb.work / "size-before.txt").read_text())
+    assert (sb.work / "trees-after.txt").read_text().split() == []
+    # collect of the pruned ids answers at once (their terminals are gone) and says so.
+    collected = (sb.work / "collect-pruned.out").read_text().splitlines()
+    assert [line.split(" log=")[0] for line in collected if line.startswith("worker=")] == [
+        f"worker=w-{n} ended=None reason=None exit_code=None ok=no" for n in (1, 2)], collected
+    assert collected[-1] == "rc=1"
+    # The evidence survived; the names start again, on fresh ledgers, and run to their end.
+    archived = sorted((sb.work / ".mfr/archive").glob("w-1-*"))
+    assert len(archived) == 1 and (archived[0] / "ledger/w-1.jsonl").is_file()
+    assert json.loads((archived[0] / "prune.json").read_text())["state"] == "done"
+    assert json.loads((sb.work / "wait-2.json").read_text())["exit_code"] == 0
+    assert (sb.work / "sessions-again.txt").read_text().split() == trees
+    ledger = _ledger(sb)
+    assert ledger[0]["k"] == "start" and ledger[-1]["outcome"] == "succeeded"
+

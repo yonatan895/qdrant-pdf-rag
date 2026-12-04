@@ -213,7 +213,7 @@ DEMO_REPLAY: list[tuple[str, str]] = [
 CONTROLLER_TABLE: list[tuple[str, str]] = [
     ("mfr-agent-workers start --help", ALLOW), ("mfr-agent-workers observe --help", ALLOW),
     ("mfr-agent-workers git --help", ALLOW), ("mfr-agent-workers review --help", ALLOW),
-    ("mfr-notes --help", ALLOW), ("mfr-gitlab mr-draft --title t", ALLOW), ("mfr-gitlab pipeline --branch b", ALLOW),
+    ("mfr-agent-workers prune --help", ALLOW), ("mfr-notes --help", ALLOW), ("mfr-gitlab mr-draft --title t", ALLOW), ("mfr-gitlab pipeline --branch b", ALLOW),
     ("mfr-gitlab job-log 1", ALLOW), ("mfr-gitlab failures 1", ALLOW), ("mfr-gitlab mr-list", ALLOW),
     ("mfr-gitlab mr-show 1", ALLOW), ("mfr-gitlab mr-notes 1", ALLOW), ("mfr-gitlab issue-show 1", ALLOW),
     ("cat /work/repo/README.md", ALLOW), ("head -n 1 /work/repo/README.md", ALLOW),
@@ -234,6 +234,9 @@ CONTROLLER_TABLE: list[tuple[str, str]] = [
     ("git push origin main", DENY), ("curl --version", DENY), ("find /work -delete", DENY),
     ("find /work -fprint /tmp/found", DENY), ("find /work -exec true ;", DENY), ("rg --pre cat x /work", DENY),
     ("fd -x true", DENY), ("podman ps", DENY), ("rm -rf /work/repo", DENY),
+    # prune --force skips the proof that GitLab holds a worker's work: a person's call, never the model's.
+    ("mfr-agent-workers prune --repo /work/repo --force w-1", DENY),
+    ("mfr-agent-workers prune --repo /work/repo --force=w-1 --dry-run", DENY),
 ]
 
 

@@ -349,12 +349,16 @@ class Ledger:
         self.checked_at = 0.0
         self.checked_decisions: str | None = None
         self.model_at = 0.0
+        self.inode: int | None = None  # the file read so far; another inode is another worker's ledger
 
     def read(self) -> int:
         """Read what was appended since the last call; returns the number of new lines."""
         if self.offset >= LEDGER_MAX:
             return 0
         first = self.offset == 0
+        if first:
+            with contextlib.suppress(OSError):
+                self.inode = os.lstat(self.path).st_ino
         data = read_untrusted(self.path, self.cfg.ledgers, LEDGER_MAX - self.offset, self.offset)
         end = data.rfind(b"\n") if data else -1
         if end < 0:
@@ -1072,6 +1076,16 @@ class Advisor:
             names = sorted(os.listdir(self.cfg.ledgers)) if inside(self.cfg.ledgers, self.cfg.work) else []
         except OSError:
             names = []
+        # mfr-agent-workers prune archives a finished worker's ledger, and a later start of the same name
+        # begins a new file: drop a ledger whose file is gone, and read a replaced one from its start.
+        for worker, ledger in list(self.ledgers.items()):
+            try:
+                inode = os.lstat(ledger.path).st_ino
+            except OSError:
+                del self.ledgers[worker]
+                continue
+            if ledger.inode is not None and inode != ledger.inode:
+                self.ledgers[worker] = Ledger(self.cfg, worker)
         for entry in names:
             worker = entry[:-6] if entry.endswith(".jsonl") else ""
             if WORKER.fullmatch(worker) and not worker.startswith("ctl-") and worker not in self.ledgers:
