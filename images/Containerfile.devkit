@@ -18,8 +18,9 @@
 #     by install_agent_tools.py before anything is installed; their licence texts under
 #     /usr/share/licenses/; the hardened offline OpenCode config as the managed file
 #     /etc/opencode/opencode.json (docs/agents-vm.md#required-settings) and the follower
-#     plugin as /etc/opencode/plugins/mfr-follower.js, and the controller's notes
-#     instructions as /etc/opencode/controller/AGENTS.md;
+#     plugin as /etc/opencode/plugins/mfr-follower.js, the controller's notes
+#     instructions as /etc/opencode/controller/AGENTS.md, and the managed search guidance
+#     as /etc/opencode/instructions/search.md;
 #   - the session and agent helpers from images/devkit/bin/ (mfr-advisor and mfr-notes among them).
 # The project itself is not installed: a checkout's source is used in place
 # (PYTHONPATH=<checkout>/src), or `prepare_python.py --kit --venv DIR` layers a small
@@ -93,8 +94,8 @@ COPY --chmod=0644 images/devkit/agents/opencode.json /etc/opencode/opencode.json
 # root-owned, never writable by the runtime uid or group 0; plugins added here are files of mode 0644.
 # /etc/opencode/controller, root-owned and empty, is where mfr-opencode starts the controller TUI and
 # its config directory: the TUI's own plugin loader has no policy check (docs/agents-vm.md#controller-plugins).
-RUN chmod 0755 /etc/opencode && mkdir -m 0755 /etc/opencode/plugins /etc/opencode/controller \
-    && chown 0:0 /etc/opencode/plugins /etc/opencode/controller
+RUN chmod 0755 /etc/opencode && mkdir -m 0755 /etc/opencode/plugins /etc/opencode/controller /etc/opencode/instructions \
+    && chown 0:0 /etc/opencode/plugins /etc/opencode/controller /etc/opencode/instructions
 # The kit's follower plugin (docs/agents-vm.md#follower-plugin): one file into the existing directory,
 # so the directory keeps its 0755 mode.
 COPY --chmod=0644 images/devkit/agents/plugins/mfr-follower.js /etc/opencode/plugins/mfr-follower.js
@@ -103,6 +104,9 @@ COPY --chmod=0644 images/devkit/agents/plugins/mfr-follower.js /etc/opencode/plu
 # the repository, where an AGENTS.md would instruct the repository's own agents); workers start in
 # their worktrees and never load it.
 COPY --chmod=0644 images/devkit/agents/controller-notes.md /etc/opencode/controller/AGENTS.md
+# The kit's search guidance (docs/agents-vm.md#search-tools), named by the managed config's instructions,
+# so every worker and the controller get it; one file into the root-owned 0755 directory made above.
+COPY --chmod=0644 images/devkit/agents/instructions/search.md /etc/opencode/instructions/search.md
 COPY requirements.dev.lock.txt /opt/devkit/locks/requirements.dev.lock.txt
 COPY locks/cp314-linux-x86_64.json /opt/devkit/locks/locks/cp314-linux-x86_64.json
 # The agent image's idiom with the dev profile: verify the wheelhouse, install offline

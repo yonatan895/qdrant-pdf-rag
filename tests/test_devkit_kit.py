@@ -1490,20 +1490,22 @@ def test_the_managed_config_is_searchable_and_its_plugin_directory_root_owned():
     config and OpenCode ran without it; devkit_image_contracts.py checks the built image."""
     recipe = (REPO / "images/Containerfile.devkit").read_text()
     final = recipe.rsplit("\nFROM ", 1)[1]
-    line = ("RUN chmod 0755 /etc/opencode && mkdir -m 0755 /etc/opencode/plugins /etc/opencode/controller \\\n"
-            "    && chown 0:0 /etc/opencode/plugins /etc/opencode/controller")
+    line = ("RUN chmod 0755 /etc/opencode && mkdir -m 0755 /etc/opencode/plugins /etc/opencode/controller "
+            "/etc/opencode/instructions \\\n"
+            "    && chown 0:0 /etc/opencode/plugins /etc/opencode/controller /etc/opencode/instructions")
     assert line in final
     # After the managed config's COPY, as root, before the runtime user; nothing later changes /etc/opencode.
     before, after = final.split(line, 1)
     assert "COPY --chmod=0644 images/devkit/agents/opencode.json /etc/opencode/opencode.json" in before
     assert re.findall(r"(?m)^USER (\S+)", before)[-1] == "root"
     assert "USER 1001" in after
-    # Later lines may only add kit plugins and the controller's AGENTS.md, as files of mode 0644; nothing
-    # changes the modes or the config.
+    # Later lines may only add kit plugins, the controller's AGENTS.md and the managed instructions, as
+    # files of mode 0644; nothing changes the modes or the config.
     later = [ln for ln in after.splitlines() if "/etc/opencode" in ln and not ln.startswith("#")]
     notes = "COPY --chmod=0644 images/devkit/agents/controller-notes.md /etc/opencode/controller/AGENTS.md"
-    assert later[-1] == notes
-    later = later[:-1]
+    guidance = "COPY --chmod=0644 images/devkit/agents/instructions/search.md /etc/opencode/instructions/search.md"
+    assert later[-2:] == [notes, guidance]
+    later = later[:-2]
     assert all(re.fullmatch(r"COPY --chmod=0644 \S+ /etc/opencode/plugins/\S*", ln) for ln in later), later
     # Every kit plugin is copied in as a single file of its own name, never as a directory (whose COPY
     # --chmod would make /etc/opencode/plugins unsearchable).
@@ -4538,6 +4540,34 @@ def test_collect_reports_each_workers_open_notes_and_whether_the_advisor_runs(wo
     present = _workers(ctx, *collect).stdout.splitlines()
     assert f" notes=1 notes_file={notes}/w-one.md decisions=absent" in present[0]
     assert present[-1] == "workers=1 failures=0 stale-decisions=0 advisor=present"
+
+
+def test_the_search_guidance_ships_root_owned_and_the_managed_config_names_it():
+    """The managed config's instructions reach every worker and the controller, and a project, user or
+    brief config cannot drop them; opencode_policy_contracts.py proves that on the pinned binary."""
+    config = json.loads((AGENTS / "opencode.json").read_text())
+    assert config["instructions"] == ["/etc/opencode/instructions/search.md"]
+    shipped = sorted(p.name for p in (AGENTS / "instructions").iterdir())
+    assert shipped == ["search.md"]
+    text = (AGENTS / "instructions/search.md").read_bytes()
+    assert len(text) <= 600
+    for phrase in (b"grep tool", b"`rg`", b"never `grep -r`", b"glob tool", b"`fd`", b"never `find`",
+                   b"ast-grep run -p", b"read tool", b".gitignore", b"| grep x"):
+        assert phrase in text, phrase
+    # Each named file is copied as root into the root-owned 0755 directory made before it (a COPY that
+    # created the directory would make it 0644, unsearchable, and the guidance silently absent), before
+    # the runtime user.
+    final = (REPO / "images/Containerfile.devkit").read_text().rsplit("\nFROM ", 1)[1]
+    for target in config["instructions"]:
+        copy = f"COPY --chmod=0644 images/devkit/agents/instructions/{Path(target).name} {target}"
+        before, after = final.split(copy, 1)
+        made = re.findall(r"(?m)^RUN chmod 0755 /etc/opencode && mkdir -m 0755 ([^\\\n]+)", before)
+        assert made and str(Path(target).parent) in made[-1].split()
+        assert f"chown 0:0 /etc/opencode/plugins /etc/opencode/controller {Path(target).parent}" in before
+        assert re.findall(r"(?m)^USER (\S+)", before)[-1] == "root" and "USER 1001" in after
+    # Guidance only: grep and find keep their shell permission.
+    shell = config["permission"]["shell"]
+    assert shell["grep *"] == shell["find *"] == "allow" and config["permission"]["bash"] == shell
 
 
 def test_the_controller_notes_instructions_ship_only_in_the_controller_tuis_directory():
