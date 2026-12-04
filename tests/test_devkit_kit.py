@@ -2564,6 +2564,51 @@ def test_a_failed_warm_up_starts_no_worker(workers_repo):
     assert [c for c in ctx["log"].read_text().splitlines() if c.startswith("run ")] == []
 
 
+# git whose worktree step fails after it created the branch, as git does when the checkout fails.
+FAILING_WORKTREE_ADD = """#!/bin/sh
+if [ -n "$WT_FAIL" ] && [ "$3" = worktree ] && [ "$4" = add ]; then
+  "$REAL_GIT" -C "$2" branch "$7" "$9"
+  exit 128
+fi
+exec "$REAL_GIT" "$@"
+"""
+
+
+def test_a_failed_start_leaves_nothing_that_refuses_the_same_start_again(workers_repo):
+    ctx = workers_repo
+    briefs = ctx["tmp"] / "agent-worktrees/.briefs"
+    start = ("start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"]))
+    ctx["env"]["WARM_RC"] = "1"
+    warm = _workers(ctx, *start)
+    assert (warm.returncode, warm.stderr) == (
+        2, "mfr-agent-workers: the warm-up turn failed (rc 1); no worker was started\n")
+    assert sorted(p.name for p in briefs.iterdir() if p.name.startswith("w-")) == []
+    del ctx["env"]["WARM_RC"]
+    retried = _workers(ctx, *start)
+    assert retried.returncode == 0, retried.stdout + retried.stderr
+    # A worktree step that fails: the branch git made goes with the briefs; a branch that was there before stays.
+    shim = ctx["tmp"] / "git"
+    shim.write_text(FAILING_WORKTREE_ADD)
+    shim.chmod(0o755)
+    ctx["env"].update(WT_FAIL="1", REAL_GIT=shutil.which("git"))
+    held = _git(ctx["repo"], "commit-tree", "-m", "held", _git(ctx["repo"], "rev-parse", "HEAD^{tree}"))
+    _git(ctx["repo"], "branch", "agents/w-held", held)
+    ctx["tasks"].write_text("late\tLater\nheld\tHeld\n")
+    failed = _workers(ctx, *start)
+    assert failed.returncode == 1
+    assert [line for line in failed.stdout.splitlines() if line.startswith("worker=")] == [
+        "worker=w-late start=failed step=worktree rc=128", "worker=w-held start=failed step=worktree rc=128"]
+    assert sorted(p.name for p in briefs.iterdir() if p.name.startswith(("w-late", "w-held"))) == []
+    assert _git(ctx["repo"], "branch", "--list", "agents/w-late") == ""
+    assert _git(ctx["repo"], "rev-parse", "agents/w-held") == held
+    # The cause gone (and the old branch moved aside by a person), the same start starts both.
+    del ctx["env"]["WT_FAIL"]
+    _git(ctx["repo"], "branch", "-m", "agents/w-held", "kept/w-held")
+    again = _workers(ctx, *start)
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert (ctx["tmp"] / "agent-worktrees/w-late").is_dir() and (ctx["tmp"] / "agent-worktrees/w-held").is_dir()
+
+
 def test_a_task_can_name_a_brief_file_with_several_lines(workers_repo):
     ctx = workers_repo
     (ctx["tmp"] / "fix.md").write_text("TITLE: one\n\nPROBLEM: two\nlines\n")
@@ -3596,6 +3641,84 @@ def test_a_forced_prune_archives_what_only_the_tree_holds(pruning):
     assert check.split()[1] == "refs/heads/agents/w-ahead"
 
 
+# git as the forced prune's archive steps see it: the step GIT_FAIL names fails one way, every other call is the
+# real git (REAL_GIT). A bundle the step leaves behind is empty, garbage, absent, or there is none at all.
+ARCHIVE_GIT = """#!/bin/sh
+case " $* " in
+  *" bundle create "*)
+    file= take=
+    for arg in "$@"; do
+      if [ -n "$take" ]; then file=$arg; break; fi
+      [ "$arg" = create ] && take=1
+    done
+    case "$GIT_FAIL" in
+      bundle-exit) exit 1;;
+      bundle-missing) exit 0;;
+      bundle-empty) : > "$file"; exit 0;;
+      bundle-garbage) echo garbage > "$file"; exit 0;;
+    esac;;
+  *" diff --binary "*) [ "$GIT_FAIL" = diff-exit ] && exit 1;;
+  *" ls-files "*) [ "$GIT_FAIL" = ls-files-exit ] && exit 1;;
+esac
+exec "$REAL_GIT" "$@"
+"""
+
+
+@pytest.mark.parametrize("fail", ["bundle-exit", "bundle-missing", "bundle-empty", "bundle-garbage", "diff-exit",
+                                  "ls-files-exit"])
+def test_a_forced_prune_removes_nothing_its_archive_does_not_hold(pruning, fail):
+    ctx = pruning
+    tree, briefs = ctx["worktrees"] / "w-ahead", ctx["briefs"]
+    head = _git(tree, "rev-parse", "HEAD")
+    shim = ctx["tmp"] / "git"
+    shim.write_text(ARCHIVE_GIT)
+    shim.chmod(0o755)
+    ctx["env"].update(GIT_FAIL=fail, REAL_GIT=shutil.which("git"))
+    evidence = {path: path.read_bytes() for path in sorted(briefs.glob("w-ahead.*"))}
+    refused = _prune(ctx, "--force", "w-ahead")
+    assert refused.returncode == 1, refused.stdout + refused.stderr
+    assert "worker=w-ahead pruned=no reason=failed" in refused.stdout.splitlines()
+    assert refused.stderr == ("mfr-agent-workers: the archive of w-ahead does not hold what only its tree holds; "
+                              "nothing of it was removed\n")
+    # Everything is in place: the tree with its commit, the branch at it, the evidence, and no archive or record.
+    assert tree.is_dir() and _git(tree, "rev-parse", "HEAD") == head
+    assert _git(ctx["repo"], "rev-parse", "--verify", "refs/heads/agents/w-ahead") == head
+    assert {path: path.read_bytes() for path in sorted(briefs.glob("w-ahead.*"))} == evidence
+    assert [p.name for p in (ctx["state"] / "archive").iterdir() if "w-ahead" in p.name] == []
+    # The cause gone, the next ordinary forced prune archives the commit and removes the worker.
+    del ctx["env"]["GIT_FAIL"]
+    done = _prune(ctx, "--force", "w-ahead")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert any(line.startswith("worker=w-ahead pruned=yes proof=forced ") for line in done.stdout.splitlines())
+    bundle = _archive(ctx, "w-ahead") / "commits.bundle"
+    assert _git(ctx["repo"], "bundle", "list-heads", str(bundle)) == f"{head} refs/heads/agents/w-ahead"
+    assert not tree.exists()
+    # And the name starts again.
+    ctx["tasks"].write_text("ahead\tAgain\n")
+    again = _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"]))
+    assert again.returncode == 0, again.stdout + again.stderr
+
+
+def test_a_forced_prune_of_a_worker_without_a_recorded_base_bundles_its_whole_branch(pruning, tmp_path_factory):
+    ctx = pruning
+    tree = ctx["worktrees"] / "w-ahead"
+    head = _git(tree, "rev-parse", "HEAD")
+    meta = ctx["briefs"] / "w-ahead.meta.json"
+    record = json.loads(meta.read_text())
+    del record["base"]  # a record written before start recorded the base
+    meta.write_text(json.dumps(record, sort_keys=True) + "\n")
+    done = _prune(ctx, "--force", "w-ahead")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert not tree.exists()
+    # The bundle needs nothing the repository holds: an empty repository takes the commit from it alone.
+    empty = tmp_path_factory.mktemp("empty")
+    _git(empty, "init", "-q")
+    bundle = _archive(ctx, "w-ahead") / "commits.bundle"
+    _git(empty, "bundle", "verify", str(bundle))
+    _git(empty, "fetch", "-q", str(bundle), "refs/heads/agents/w-ahead:refs/heads/kept")
+    assert _git(empty, "rev-parse", "refs/heads/kept") == head
+
+
 def test_a_prune_stopped_midway_converges_on_the_next_run(pruning):
     ctx = pruning
     ctx["env"]["OC_FAIL"] = "1"  # OpenCode fails the session deletion: w-done stops after its archive
@@ -3658,6 +3781,134 @@ def test_a_worker_that_moves_its_head_during_prune_is_kept(pruning):
     assert "worker=w-done pruned=no reason=not-on-gitlab" in _prune(ctx).stdout.splitlines()
 
 
+def test_a_dry_run_leaves_a_stopped_removal_as_it_was(pruning):
+    ctx = pruning
+    ctx["env"]["OC_FAIL"] = "1"
+    assert _prune(ctx).returncode == 1
+    del ctx["env"]["OC_FAIL"]
+    archive = _archive(ctx, "w-done")
+    (ctx["worktrees"] / "w-done" / "new.txt").write_text("new\n")
+    dry = _prune(ctx, "--dry-run")
+    assert "worker=w-done pruned=no reason=uncommitted-changes" in dry.stdout.splitlines()
+    assert json.loads((archive / "prune.json").read_text())["state"] == "removing"
+    # The real run decides as the dry run said, and marks it.
+    assert "worker=w-done pruned=no reason=uncommitted-changes" in _prune(ctx).stdout.splitlines()
+    assert json.loads((archive / "prune.json").read_text())["state"] == "abandoned-uncommitted-changes"
+
+
+def test_a_removal_record_touches_only_its_own_names_tree_and_branch(pruning):
+    ctx = pruning
+    tree = ctx["worktrees"] / "w-ahead"
+    head = _git(tree, "rev-parse", "HEAD")
+    planted = ctx["state"] / "archive" / "w-zz-20261124T000000Z"
+    planted.mkdir(parents=True)
+    (planted / "prune.json").write_text(json.dumps({
+        "name": "w-zz", "state": "removing", "proof": "forced", "worktree": str(tree), "head": head,
+        "branch": "agents/w-ahead", "base": None, "started": "2026-11-24T00:00:00Z"}) + "\n")
+    done = _prune(ctx)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "worker=w-ahead pruned=no reason=not-on-gitlab" in done.stdout.splitlines()
+    assert tree.is_dir() and _git(tree, "rev-parse", "HEAD") == head
+    assert _git(ctx["repo"], "rev-parse", "--verify", "refs/heads/agents/w-ahead") == head
+
+
+def test_a_resumed_prune_proves_the_worker_again_as_a_fresh_one_would(pruning):
+    ctx = pruning
+    done_tree, ahead_tree = ctx["worktrees"] / "w-done", ctx["worktrees"] / "w-ahead"
+    ctx["env"]["OC_FAIL"] = "1"  # each removal stops after its archive, with its record "removing"
+    assert _prune(ctx, "--force", "w-ahead").returncode == 1
+    del ctx["env"]["OC_FAIL"]
+    first_done, first_ahead = _archive(ctx, "w-done"), _archive(ctx, "w-ahead")
+    # Meanwhile GitLab lost w-done's branch, and nobody forces w-ahead again.
+    _git(ctx["bare"], "update-ref", "-d", "refs/heads/agents/w-done")
+    resumed = _prune(ctx)
+    assert resumed.returncode == 0, resumed.stdout + resumed.stderr
+    lines = resumed.stdout.splitlines()
+    assert "worker=w-done pruned=no reason=not-on-gitlab" in lines
+    assert "worker=w-ahead pruned=no reason=not-on-gitlab" in lines
+    assert done_tree.is_dir() and ahead_tree.is_dir() and "ses_done0" in _session_ids(ctx)
+    for archive in (first_done, first_ahead):
+        assert json.loads((archive / "prune.json").read_text())["state"] == "abandoned-not-on-gitlab"
+    # Proven again, each goes, into a new archive: w-done once GitLab holds its HEAD, w-ahead when forced.
+    _git(done_tree, "push", "-q", str(ctx["bare"]), "agents/w-done")
+    again = _prune(ctx, "--force", "w-ahead")
+    assert again.returncode == 0, again.stdout + again.stderr
+    lines = again.stdout.splitlines()
+    assert any(line.startswith("worker=w-done pruned=yes proof=branch ") for line in lines), lines
+    assert any(line.startswith("worker=w-ahead pruned=yes proof=forced ") for line in lines), lines
+    assert not done_tree.exists() and not ahead_tree.exists()
+    assert _archive(ctx, "w-done") != first_done and _archive(ctx, "w-ahead") != first_ahead
+    assert (_archive(ctx, "w-ahead") / "commits.bundle").is_file()
+
+
+# git that kills the prune calling it at the branch deletion, after the worktree went.
+KILL_AT_BRANCH_DELETE = """#!/bin/sh
+case " $* " in
+  *" update-ref -d refs/heads/agents/"*) [ -n "$KILL_PRUNE" ] && { kill -9 "$PPID"; exit 1; };;
+esac
+exec "$REAL_GIT" "$@"
+"""
+
+
+@pytest.mark.parametrize(("name", "extra", "proof"), [("w-done", (), "branch"), ("w-ahead", ("--force", "w-ahead"),
+                                                                                   "forced")])
+def test_a_prune_killed_after_the_worktree_went_finishes_on_the_next_run(pruning, name, extra, proof):
+    ctx = pruning
+    head = _git(ctx["worktrees"] / name, "rev-parse", "HEAD")
+    shim = ctx["tmp"] / "git"
+    shim.write_text(KILL_AT_BRANCH_DELETE)
+    shim.chmod(0o755)
+    ctx["env"].update(KILL_PRUNE="1", REAL_GIT=shutil.which("git"))
+    killed = _prune(ctx, *extra)
+    assert killed.returncode == -signal.SIGKILL
+    assert not (ctx["worktrees"] / name).exists()
+    assert _git(ctx["repo"], "rev-parse", "--verify", f"refs/heads/agents/{name}") == head
+    del ctx["env"]["KILL_PRUNE"]
+    resumed = _prune(ctx)  # an ordinary prune, --force not given again
+    assert resumed.returncode == 0, resumed.stdout + resumed.stderr
+    assert any(line.startswith(f"worker={name} pruned=yes proof={proof} ") for line in resumed.stdout.splitlines())
+    assert _git(ctx["repo"], "branch", "--list", f"agents/{name}") == ""
+    assert json.loads((_archive(ctx, name) / "prune.json").read_text())["state"] == "done"
+    assert not (ctx["briefs"] / f"{name}.meta.json").exists()
+
+
+def test_a_pruned_name_starts_again_once_gitlab_no_longer_holds_its_branch(pruning):
+    ctx = pruning
+    repo, bare = ctx["repo"], ctx["bare"]
+    _git(repo, "push", "-q", str(bare), "main")  # GitLab answers for its main branch
+    # w-ahead's draft was closed unmerged and GitLab deleted its branch; its push had set the tracking ref.
+    ahead = _git(ctx["worktrees"] / "w-ahead", "rev-parse", "HEAD")
+    _git(repo, "update-ref", "refs/remotes/origin/agents/w-ahead", ahead)
+    (ctx["tmp"] / "mrs.json").write_text(json.dumps({"merge_requests": [
+        {"branch": "agents/w-ahead", "sha": ahead, "state": "closed"}]}))
+    _git(bare, "update-ref", "-d", "refs/heads/agents/w-ahead")
+    pruned = _prune(ctx)
+    lines = pruned.stdout.splitlines()
+    assert any(line.startswith("worker=w-ahead pruned=yes proof=merge-request ") for line in lines), lines
+    assert any(line.startswith("worker=w-done pruned=yes proof=branch ") for line in lines), lines
+    refusal = ("mfr-agent-workers: agents/w-done on GitLab holds commits --base lacks, so worker w-done could never "
+               "push; use another --prefix or id\n")
+    start = ("start", "--repo", str(repo), "--tasks", str(ctx["tasks"]))
+    ctx["tasks"].write_text("done\tAgain\n")
+    # GitLab still holds agents/w-done at a commit main lacks: refused, as before.
+    held = _workers(ctx, *start)
+    assert (held.returncode, held.stderr) == (2, refusal)
+    # GitLab deletes it; while GitLab cannot be asked, start still refuses.
+    _git(bare, "update-ref", "-d", "refs/heads/agents/w-done")
+    down = ctx["tmp"] / "gitlab-down"
+    down.write_text("#!/bin/sh\necho 'mfr-gitlab: GL020 the broker is not reachable' >&2\nexit 3\n")
+    down.chmod(0o755)
+    unasked = _workers({**ctx, "env": {**ctx["env"], "MFR_GITLAB_BIN": str(down)}}, *start)
+    assert (unasked.returncode, unasked.stderr) == (2, refusal)
+    # Asked, GitLab answers for main and not for the branch: both names start, and the stale refs are gone.
+    for ident in ("done", "ahead"):
+        ctx["tasks"].write_text(f"{ident}\tAgain\n")
+        again = _workers(ctx, *start)
+        assert again.returncode == 0, again.stdout + again.stderr
+        assert (ctx["worktrees"] / f"w-{ident}").is_dir()
+    assert _git(repo, "for-each-ref", "refs/remotes/origin/agents/") == ""
+
+
 def test_a_dry_run_names_what_prune_would_remove_and_removes_nothing(pruning):
     ctx = pruning
     before = sorted(p.name for p in ctx["worktrees"].iterdir())
@@ -3687,6 +3938,40 @@ def test_start_and_prune_never_run_beside_each_other(pruning):
         blocked = _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"]))
         assert blocked.returncode == 2 and "a prune or start is running" in blocked.stderr
         assert not (ctx["worktrees"] / "w-later").exists()
+
+
+def test_prune_clears_what_a_killed_start_left_and_the_name_starts_again(pruning):
+    ctx = pruning
+    fake = ctx["tmp"] / "mfr-opencode"
+    ctx["db"].rename(ctx["db"].with_name("aside.db"))  # no state database: start runs its warm-up turn
+    fake.write_text('#!/bin/sh\n: > "$WARM_STARTED"\nexec sleep 30\n')
+    marker = ctx["tmp"] / "warm-started"
+    ctx["tasks"].write_text("ghost\tGhost\n")
+    start = ("start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"]))
+    proc = subprocess.Popen([sys.executable, "-c", DISK_HARNESS, str(REPO / "images/devkit/bin/mfr-agent-workers"),
+                             *start], env={**ctx["env"], "WARM_STARTED": str(marker)}, cwd=ctx["tmp"],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            start_new_session=True)
+    deadline = time.monotonic() + 30
+    while not marker.exists():
+        assert time.monotonic() < deadline and proc.poll() is None
+        time.sleep(0.05)
+    os.killpg(proc.pid, signal.SIGKILL)  # killed in its warm-up: briefs written, no worktree, no branch
+    proc.wait()
+    fake.write_text(FAKE_MFR_OPENCODE)
+    ctx["db"].with_name("aside.db").rename(ctx["db"])
+    brief = (ctx["briefs"] / "w-ghost.md").read_bytes()
+    assert not (ctx["worktrees"] / "w-ghost").exists()
+    refused = _workers(ctx, *start)
+    assert refused.returncode == 2 and "worker w-ghost was already started here" in refused.stderr
+    done = _prune(ctx)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert any(line.startswith("worker=w-ghost pruned=yes proof=no-worktree ") for line in done.stdout.splitlines())
+    assert (_archive(ctx, "w-ghost") / ".briefs/w-ghost.md").read_bytes() == brief
+    assert not list(ctx["briefs"].glob("w-ghost.*"))
+    again = _workers(ctx, *start)
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert (ctx["worktrees"] / "w-ghost").is_dir()
 
 
 def test_compact_shrinks_the_database_only_when_asked(pruning):

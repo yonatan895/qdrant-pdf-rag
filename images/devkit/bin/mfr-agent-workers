@@ -536,6 +536,13 @@ def write_brief(briefs: Path, name: str, task: str, meta: dict) -> Path:
     return config
 
 
+def drop_brief(briefs: Path, name: str) -> None:
+    """The brief, config and meta record write_brief wrote for a worker that never started."""
+    for path in (briefs / f"{name}.md", briefs / f"{name}.json", briefs / f"{name}.meta.json"):
+        with contextlib.suppress(OSError):
+            path.unlink()
+
+
 def time_limit(flag: str | None) -> int:
     """--time-limit, else MFR_AGENT_TIME_LIMIT_S, else the default; whole seconds 1 to 86400."""
     raw = flag if flag is not None else os.environ.get(TIME_LIMIT_ENV) or str(DEFAULT_TIME_LIMIT_S)
@@ -928,6 +935,30 @@ def link_task_runner(worktree: Path, runner: Path | None) -> bool:
     return True
 
 
+def gitlab_allows(repo: Path, name: str, base: str) -> bool:
+    """Whether a worker of this name from base could push: GitLab holds no agents/<name> at commits base
+    lacks. Judged from the tracking ref; when that ref says no, GitLab is asked again (the ref of a branch
+    GitLab deleted after a merge or a closed draft stays behind): a fresh fetch moves the ref, and a fetch
+    GitLab refuses while it answers for main means the branch is gone, so the ref goes."""
+    tracking = f"refs/remotes/origin/agents/{name}"
+
+    def holds_more() -> str | None:
+        sha = git_out("-C", str(repo), "rev-parse", "--verify", "--quiet", tracking)
+        if sha is None or run(["git", "-C", str(repo), "merge-base", "--is-ancestor", sha, base]).returncode == 0:
+            return None
+        return sha
+
+    if holds_more() is None:
+        return True
+    gitlab = GitLab()
+    if isinstance(gitlab.call(repo, "fetch", "--ref", f"agents/{name}"), dict):
+        return holds_more() is None
+    stale = holds_more()
+    if stale is None or not isinstance(gitlab.call(repo, "fetch", "--ref", "main"), dict):
+        return False
+    return run(["git", "-C", str(repo), "update-ref", "-d", tracking, stale]).returncode == 0
+
+
 def start(args: argparse.Namespace) -> int:
     if workers_socket() is not None:
         return forward_start(args)
@@ -958,9 +989,7 @@ def start(args: argparse.Namespace) -> int:
             raise Refused(f"worker {name} was already started here; use another --prefix or id")
         # A pruned name whose branch GitLab still holds: the broker pushes fast-forward only, so a new
         # worker of that name could never push unless its base already holds that branch.
-        remote = run(["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/agents/{name}"])
-        if remote.returncode == 0 and run(["git", "-C", str(repo), "merge-base", "--is-ancestor",
-                                           remote.stdout.strip(), args.base]).returncode != 0:
+        if not gitlab_allows(repo, name, args.base):
             raise Refused(f"agents/{name} on GitLab holds commits --base lacks, so worker {name} could never "
                           "push; use another --prefix or id")
     exclude_scratch(repo)
@@ -974,8 +1003,18 @@ def start(args: argparse.Namespace) -> int:
             "decisions_bytes": len(data) if data is not None else None,
             "started": datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "base": base}
-    configs = {ident: write_brief(briefs, f"{args.prefix}-{ident}", task, meta) for ident, task in work}
-    warm_up(repo)
+    written: list[str] = []
+    try:
+        configs = {}
+        for ident, task in work:
+            configs[ident] = write_brief(briefs, f"{args.prefix}-{ident}", task, meta)
+            written.append(f"{args.prefix}-{ident}")
+        warm_up(repo)
+    except BaseException:
+        # No worker was started: the briefs go too, so the same start can run again.
+        for name in written:
+            drop_brief(briefs, name)
+        raise
     # Every worker gets its hc terminal now; its supervisor waits in the start queue
     # (docs/agents-vm.md#paced-starts). hc run passes no environment, so the queue's settings
     # travel as flags.
@@ -989,10 +1028,19 @@ def start(args: argparse.Namespace) -> int:
     for number, (ident, _) in enumerate(work):
         name = f"{args.prefix}-{ident}"
         path = worktrees / name
+        branch = f"refs/heads/agents/{name}"
+        before = git_out("-C", str(repo), "rev-parse", "--verify", "--quiet", branch)
         done = run(["git", "-C", str(repo), "worktree", "add", "-q", "-b", f"agents/{name}", str(path), args.base])
         if done.returncode != 0:
             print(f"worker={name} start=failed step=worktree rc={done.returncode}")
             failed += 1
+            if not path.exists() and not path.is_symlink():
+                # Nothing of this worker exists: its briefs go, and the branch git made for it before the
+                # step failed (at the base, so it holds nothing), so the same start can run again.
+                made = git_out("-C", str(repo), "rev-parse", "--verify", "--quiet", branch)
+                if before is None and made is not None and made == base:
+                    run(["git", "-C", str(repo), "update-ref", "-d", branch, made])
+                drop_brief(briefs, name)
             continue
         if (path / TASK_PIN).is_file():
             pinned += 1
@@ -1340,6 +1388,7 @@ class Pruner:
         self.archive_root = state_dir() / "archive"
         self.days = prune_days(args.older_than)
         self.forced = set(args.force or ())
+        self.dry_run = bool(args.dry_run)
         self.now = datetime.datetime.now(datetime.UTC)
         self.gitlab = GitLab()
         self.live: set[str] = set()
@@ -1369,17 +1418,66 @@ class Pruner:
         if name in self.live or (tree.is_dir() and processes_in(tree)):
             return Verdict(name, keep="running")
         if pending:
-            return Verdict(name, proof=pending[1].get("proof"), head=pending[1].get("head"), record=pending[1],
-                           archive=pending[0])
+            return self.resume(name, meta, *pending)
+        return self.decide(name, tree, meta, started)
+
+    def resume(self, name: str, meta: dict, archive: Path, record: dict) -> Verdict:
+        """A removal a stopped prune began, proven again as a fresh prune proves it. The record is evidence,
+        not authority: only this name's tree and branch are touched, whatever it names."""
+        tree, branch, head = self.worktrees / name, f"agents/{name}", record.get("head")
+        record.update(worktree=str(tree), branch=branch)
+
+        def drop(reason: str) -> Verdict:
+            if not self.dry_run:  # a dry run reports the verdict and leaves the record for the real one
+                record["state"] = f"abandoned-{reason}"
+                write_record(archive, record)
+            return Verdict(name, keep=reason)
+
+        if tree.is_dir():
+            if git_out("-C", str(tree), "rev-parse", "--verify", "--quiet", "HEAD^{commit}") != head:
+                return drop("head-moved")
+            fresh = self.decide(name, tree, meta, started_at(meta))
+            if fresh.keep:
+                return drop(fresh.keep)
+            if fresh.proof == "forced" or record.get("proof") == "forced":
+                drop("superseded")  # what only the tree holds may have changed: a new archive keeps it
+                return fresh
+            record["proof"] = fresh.proof
+            return Verdict(name, proof=fresh.proof, head=head, record=record, archive=archive)
+        tip = git_out("-C", str(self.repo), "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}")
+        if tip is not None:  # the worktree went first; the branch still holds the commits
+            proof = record.get("proof")
+            if tip != head:
+                return drop("head-moved")
+            if proof == "forced":
+                if not self.holds_commits(archive, record):
+                    return drop("archive-incomplete")
+            elif proof in ("base", "no-worktree"):
+                if head != meta.get("base"):
+                    return drop("not-on-gitlab")
+            elif self.gitlab.holds(self.repo, branch, head) is None:
+                return drop("not-on-gitlab")
+        return Verdict(name, proof=record.get("proof"), head=head, record=record, archive=archive)
+
+    def decide(self, name: str, tree: Path, meta: dict, started: datetime.datetime | None) -> Verdict:
+        """The verdict of a fresh prune, from evidence only."""
         if started is None:
             return Verdict(name, keep="age-unknown")
+        branch = f"agents/{name}"
+        if not tree.exists() and not tree.is_symlink():
+            # A start stopped between its briefs and this worktree (killed, or an older start's failed
+            # step). Under prune's lock no start is in that window, and nothing of the worker exists
+            # beyond a branch still at its base.
+            tip = git_out("-C", str(self.repo), "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}")
+            if tip is None or tip == meta.get("base"):
+                return Verdict(name, proof="no-worktree", head=tip, record=self.record(name, tip, "no-worktree",
+                                                                                      meta, started))
         if self.now - started < datetime.timedelta(days=self.days) and name not in self.forced:
             return Verdict(name, keep=f"younger-than-{self.days}d")
         # Unknown is not none: with the advisor off or down nothing proves the worker has no open notes.
         notes = open_notes(name)
         if notes != "0" and name not in self.forced:
             return Verdict(name, keep="advisor-notes-unknown" if notes == "unknown" else "open-advisor-notes")
-        branch = f"agents/{name}"
         if not tree.is_dir() or git_out("-C", str(tree), "symbolic-ref", "-q", "HEAD") != f"refs/heads/{branch}":
             return Verdict(name, keep="not-on-its-branch")
         head = git_out("-C", str(tree), "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
@@ -1396,10 +1494,12 @@ class Pruner:
             proof = "base" if head == meta.get("base") else self.gitlab.holds(tree, branch, head)
             if proof is None:
                 return Verdict(name, keep="not-on-gitlab")
-        return Verdict(name, proof=proof, head=head, record={
-            "name": name, "branch": branch, "head": head, "base": meta.get("base"), "proof": proof,
-            "state": "removing", "started": started.strftime(STAMP), "worktree": str(tree),
-            "pruned": self.now.strftime(STAMP)})
+        return Verdict(name, proof=proof, head=head, record=self.record(name, head, proof, meta, started))
+
+    def record(self, name: str, head: str | None, proof: str, meta: dict, started: datetime.datetime) -> dict:
+        return {"name": name, "branch": f"agents/{name}", "head": head, "base": meta.get("base"), "proof": proof,
+                "state": "removing", "started": started.strftime(STAMP), "worktree": str(self.worktrees / name),
+                "pruned": self.now.strftime(STAMP)}
 
     def begin(self, verdict: Verdict) -> None:
         """The archive with its record (state "removing"), built aside and renamed into place; for a forced
@@ -1412,26 +1512,67 @@ class Pruner:
             target = stem.with_name(f"{stem.name}-{n}")
         staging = target.parent / f".{target.name}.{os.urandom(4).hex()}"
         staging.mkdir(parents=True)
+        # Nothing is removed unless the archive holds it: a failed step refuses this worker, and the
+        # staging directory goes with no record left, so the next prune decides afresh.
+        incomplete = Refused(f"the archive of {verdict.name} does not hold what only its tree holds; "
+                             "nothing of it was removed")
         try:
             if verdict.proof == "forced":
                 tree = Path(record["worktree"])
                 diff = subprocess.run(["git", "-C", str(tree), "diff", "--binary", "HEAD"], stdin=subprocess.DEVNULL,
                                       capture_output=True, check=False)
+                if diff.returncode != 0:
+                    raise incomplete
                 (staging / "forced.diff").write_bytes(diff.stdout)
                 untracked = run(["git", "-C", str(tree), "ls-files", "-z", "--others", "--exclude-standard"])
+                if untracked.returncode != 0:
+                    raise incomplete
                 with tarfile.open(staging / "untracked.tar.gz", "w:gz") as tar:
                     for rel in filter(None, untracked.stdout.split("\0")):
                         tar.add(tree / rel, arcname=rel, recursive=False)
-                base = record.get("base")
-                if base and base != record["head"]:
-                    run(["git", "-C", str(tree), "bundle", "create", str(staging / "commits.bundle"),
-                         f"refs/heads/{record['branch']}", f"^{base}"])
+                if not self.under_base(record):
+                    # From the base when the repository has it, else the whole branch: either way the
+                    # bundle holds every commit the branch has beyond what stays.
+                    base = record.get("base")
+                    known = isinstance(base, str) and COMMIT.fullmatch(base) and run(
+                        ["git", "-C", str(self.repo), "cat-file", "-e", f"{base}^{{commit}}"]).returncode == 0
+                    done = run(["git", "-C", str(tree), "bundle", "create", str(staging / "commits.bundle"),
+                                f"refs/heads/{record['branch']}", *([f"^{base}"] if known else [])])
+                    if done.returncode != 0:
+                        raise incomplete
+                if not self.holds_commits(staging, record):
+                    raise incomplete
             write_record(staging, record)
             os.rename(staging, target)
         except BaseException:
             shutil.rmtree(staging, ignore_errors=True)
             raise
         verdict.archive = target
+
+    def under_base(self, record: dict) -> bool:
+        """Whether the record's HEAD is its base or an ancestor of it: no commit beyond the base to keep."""
+        head, base = record.get("head"), record.get("base")
+        return (isinstance(head, str) and isinstance(base, str) and COMMIT.fullmatch(head) is not None
+                and COMMIT.fullmatch(base) is not None
+                and run(["git", "-C", str(self.repo), "merge-base", "--is-ancestor", head, base]).returncode == 0)
+
+    def holds_commits(self, archive: Path, record: dict) -> bool:
+        """Whether archive keeps the commits of the record's HEAD: none beyond its base, or a commits.bundle
+        that is a regular non-empty file, that git bundle verify accepts here, and whose one ref is the
+        branch at that HEAD. Neither check reads the pack, so a bundle cut short inside it passes: the
+        exit code of git bundle create is what guards the pack."""
+        if self.under_base(record):
+            return True
+        head, bundle = record.get("head"), archive / "commits.bundle"
+        try:
+            if bundle.is_symlink() or not bundle.is_file() or bundle.stat().st_size == 0:
+                return False
+        except OSError:
+            return False
+        if run(["git", "-C", str(self.repo), "bundle", "verify", "--quiet", str(bundle)]).returncode != 0:
+            return False
+        heads = run(["git", "-C", str(self.repo), "bundle", "list-heads", str(bundle)])
+        return heads.returncode == 0 and heads.stdout.split() == [head, f"refs/heads/{record.get('branch')}"]
 
     def remove(self, verdict: Verdict) -> int:
         """Sessions, snapshot store, worktree, branch and finished terminal, then the evidence into the
@@ -1468,7 +1609,7 @@ class Pruner:
             if done.returncode != 0:  # the last gate: git refuses modified and untracked files
                 raise keep("git-refused")
         run(["git", "-C", str(self.repo), "worktree", "prune"])
-        if git_out("-C", str(self.repo), "rev-parse", "--verify", "--quiet", branch) == record["head"]:
+        if record["head"] and git_out("-C", str(self.repo), "rev-parse", "--verify", "--quiet", branch) == record["head"]:
             run(["git", "-C", str(self.repo), "update-ref", "-d", branch, record["head"]])
         read = run([hc(), "read", name], env=hc_env())
         if read.returncode == 0 and read.stdout:
