@@ -14,7 +14,15 @@ by its `tests/test_specs_<model>.py`:
 - `gap_import.py`: the gap release import and its patch ledger across
   crashes, reruns and operators;
 - `agent_notes.py`: the agents VM advisor's notes from candidate to relay
-  and acknowledgement (docs/agents-vm.md#advisor).
+  and acknowledgement (docs/agents-vm.md#advisor);
+- `agent_start_queue.py`: the agents VM's paced start queue, duplicate
+  detection and start's name refusals (docs/agents-vm.md#paced-starts);
+- `agent_prune.py`: prune beside live workers, its removal steps across
+  crashes and the start free-space guard (docs/agents-vm.md#retention-and-disk);
+- `agent_supervise.py`: a worker's supervisor, the processes it adopts and
+  who reaps them (docs/agents-vm.md#worker-time-limit).
+The agents VM's real-code pins of the defects these models pin on main are
+host-run, in `tests/agents_specs_pins_contracts.py`.
 
 Trace conformance (`conformance.py`, `completion_conformance.py`,
 `gap_import_conformance.py` for the real gap import shell script; the agents VM's
