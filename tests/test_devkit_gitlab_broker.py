@@ -9,6 +9,7 @@ tests/devkit_gitlab_broker_contracts.py runs the same pair across two containers
 """
 from __future__ import annotations
 
+import hashlib
 import http.server
 import importlib.machinery
 import importlib.util
@@ -17,12 +18,14 @@ import json
 import os
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import zipfile
+import zlib
 from pathlib import Path
 
 import pytest
@@ -142,14 +145,16 @@ def env(tmp_path):
 
 
 def _serve(state, config):
-    server = gb.Broker(config).server()
+    broker = gb.Broker(config)
+    server = broker.server()
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    state["server"] = server
+    state["server"], state["broker"] = server, broker
 
 
 def _restart(state):
     state["server"].shutdown()
     state["server"].server_close()
+    state["broker"].audit.flush(everything=True)  # as the daemon's SIGTERM handler does
     _serve(state, state["config"])
 
 
@@ -206,7 +211,14 @@ def _remote_sha(state, branch):
 
 
 def _audit(state):
+    state["broker"].audit.flush(everything=True)
     return [json.loads(line) for line in (state["config"].state / "audit.jsonl").read_text().splitlines()]
+
+
+def _mirror_objects(state):
+    """Every object file of the broker's mirror: loose objects, packs and leftovers such as tmp_pack_*."""
+    root = state["config"].state / "mirror.git" / "objects"
+    return sorted(str(p.relative_to(root)) for p in root.rglob("*") if p.is_file() and p.parent.name != "info")
 
 
 # --- push, draft merge request, fetch and clone ------------------------------------------
@@ -361,6 +373,199 @@ def test_bundles_that_are_too_large_invalid_or_name_another_ref_are_refused(env)
     assert git("--git-dir", str(env["remote"]), "for-each-ref", "refs/heads/agents") == ""
 
 
+def _delta_bomb(path, branch, result_size, base_size=1 << 12):
+    """A bundle whose second blob is a small delta that expands to result_size bytes."""
+    def header(kind, size):
+        first, size, out = (kind << 4) | (size & 15), size >> 4, bytearray()
+        while size:
+            out.append(first | 0x80)
+            first, size = size & 0x7F, size >> 7
+        out.append(first)
+        return bytes(out)
+
+    def varint(value):
+        out = bytearray()
+        while True:
+            out.append((value & 0x7F) | (0x80 if value >> 7 else 0))
+            value >>= 7
+            if not value:
+                return bytes(out)
+
+    def offset(value):
+        out = bytearray([value & 0x7F])
+        value >>= 7
+        while value:
+            value -= 1
+            out.insert(0, 0x80 | (value & 0x7F))
+            value >>= 7
+        return bytes(out)
+
+    base = os.urandom(base_size)
+    reps = result_size // base_size
+    delta = varint(base_size) + varint(reps * base_size) + bytes([0xA0, base_size >> 8]) * reps
+    blob = hashlib.sha1(b"blob %d\0" % (reps * base_size) + base * reps).digest()
+    tree = b"100644 z\0" + blob
+    tree_sha = hashlib.sha1(b"tree %d\0" % len(tree) + tree).hexdigest()
+    commit = f"tree {tree_sha}\nauthor w <w@example.invalid> 1 +0000\ncommitter w <w@example.invalid> 1 +0000\n\nb\n"
+    commit_sha = hashlib.sha1(b"commit %d\0" % len(commit) + commit.encode()).hexdigest()
+    first = header(3, base_size) + zlib.compress(base)
+    pack = b"PACK" + struct.pack(">II", 2, 4) + first
+    pack += header(6, len(delta)) + offset(len(first)) + zlib.compress(delta)
+    pack += header(2, len(tree)) + zlib.compress(tree) + header(1, len(commit)) + zlib.compress(commit.encode())
+    pack += hashlib.sha1(pack).digest()
+    path.write_bytes(f"# v2 git bundle\n{commit_sha} refs/heads/{branch}\n\n".encode() + pack)
+
+
+def _count_objects(state):
+    done = git("--git-dir", str(state["config"].state / "mirror.git"), "count-objects", "-v")
+    return {k: int(v) for k, v in (line.split(": ") for line in done.splitlines()) if v.isdigit()}
+
+
+def test_a_push_is_checked_in_a_quarantine_and_only_an_accepted_one_enters_the_mirror(env):
+    _commit(env)
+    git("commit", "--quiet", "--amend", "-m", "rewritten", cwd=env["work"])
+    main = _remote_sha(env, "main")
+    # Refused after indexing (not a fast-forward of the remote branch): nothing stays behind.
+    git("--git-dir", str(env["remote"]), "update-ref", "refs/heads/agents/t1", main)
+    other = env["tmp"] / "other"
+    git("clone", "--quiet", "--branch", "agents/t1", str(env["remote"]), str(other))
+    (other / "upstream").write_text("u\n")
+    git("add", "upstream", cwd=other)
+    git("commit", "--quiet", "-m", "upstream", cwd=other)
+    git("push", "--quiet", "origin", "agents/t1", cwd=other)
+    assert _client(env, "fetch").returncode == 0  # the mirror now has the remote's commits
+    before = _mirror_objects(env)
+    assert _raw(env, _req("push", branch="agents/t1", bundle=_bundle(env, "refs/heads/agents/t1")))["code"] == "GL002"
+    assert _mirror_objects(env) == before
+    assert os.listdir(env["config"].state / "quarantine") == [] and os.listdir(env["config"].state / "incoming") == []
+    # Accepted: the objects move into the mirror and its tracking ref follows.
+    git("reset", "--quiet", "--hard", "refs/remotes/origin/main", cwd=env["work"])
+    git("fetch", "--quiet", str(env["remote"]), "agents/t1", cwd=env["work"])
+    git("reset", "--quiet", "--hard", "FETCH_HEAD", cwd=env["work"])
+    git("update-ref", "refs/remotes/origin/agents/t1", "HEAD", cwd=env["work"])
+    sha = _commit(env, name="accepted")
+    assert _client(env, "push").returncode == 0
+    mirror = str(env["config"].state / "mirror.git")
+    assert git("--git-dir", mirror, "rev-parse", "refs/remotes/origin/agents/t1") == sha
+    assert git("--git-dir", mirror, "cat-file", "-t", sha) == "commit"
+    assert os.listdir(env["config"].state / "quarantine") == []
+
+
+def test_an_object_over_the_size_limit_is_refused_before_it_reaches_the_mirror(env, monkeypatch):
+    monkeypatch.setattr(gb, "OBJECT_MAX", 4096)
+    before = _mirror_objects(env)
+    _commit(env, name="big", text=os.urandom(3000).hex())
+    done = _client(env, "push")
+    assert (done.returncode, done.stderr) == (2, f"mfr-gitlab: GL008 {gb.MESSAGES['GL008']}\n")
+    assert _remote_sha(env, "agents/t1") is None and _mirror_objects(env) == before
+    assert os.listdir(env["config"].state / "quarantine") == []
+    # The total and the object count have their own limits.
+    monkeypatch.setattr(gb, "OBJECT_MAX", 1 << 20)
+    monkeypatch.setattr(gb, "PUSH_UNPACKED_MAX", 5000)
+    assert _client(env, "push").stderr == f"mfr-gitlab: GL008 {gb.MESSAGES['GL008']}\n"
+    monkeypatch.setattr(gb, "PUSH_UNPACKED_MAX", 1 << 20)
+    monkeypatch.setattr(gb, "PUSH_OBJECTS_MAX", 2)
+    assert _client(env, "push").stderr == f"mfr-gitlab: GL008 {gb.MESSAGES['GL008']}\n"
+    assert _remote_sha(env, "agents/t1") is None and _mirror_objects(env) == before
+
+
+def test_a_delta_that_expands_past_the_limit_is_refused_before_git_indexes_it(env, monkeypatch):
+    monkeypatch.setattr(gb, "OBJECT_MAX", 1 << 20)
+    before = _mirror_objects(env)
+    name = os.urandom(16).hex()
+    _delta_bomb(env["short"] / "spool" / f"{name}.bundle", "agents/bomb", 8 << 20)
+    assert _raw(env, _req("push", branch="agents/bomb", bundle=name))["code"] == "GL008"
+    # The scan alone refuses it, from the declared sizes, before any git process reads the pack.
+    _delta_bomb(env["tmp"] / "bomb.bundle", "agents/bomb", 8 << 20)
+    with pytest.raises(gb.Refusal) as refused:
+        gb.scan_bundle(env["tmp"] / "bomb.bundle", "agents/bomb")
+    assert refused.value.code == "GL008"
+    assert _remote_sha(env, "agents/bomb") is None and _mirror_objects(env) == before
+
+
+def test_the_size_measured_in_the_quarantine_counts_new_objects_only(env, monkeypatch):
+    """The measurement after indexing is the authority: with the pre-index scan off, a large new
+    object is still refused, and a base that --fix-thin copied in from the mirror is not counted."""
+    monkeypatch.setattr(gb, "scan_pack", lambda reader: None)
+    monkeypatch.setattr(gb, "OBJECT_MAX", 4096)
+    _commit(env, name="big", text=os.urandom(3000).hex())
+    assert _client(env, "push").stderr == f"mfr-gitlab: GL008 {gb.MESSAGES['GL008']}\n"
+    git("reset", "--quiet", "--hard", "refs/remotes/origin/main", cwd=env["work"])
+    # A 3000-byte file upstream, then a one-line change to it: the new blob and the base are about
+    # 3000 bytes each, under OBJECT_MAX, and only the new one counts toward the total.
+    text = "".join(f"line {i:04d} of the upstream file\n" for i in range(100))
+    other = env["tmp"] / "other"
+    git("clone", "--quiet", str(env["remote"]), str(other))
+    (other / "file").write_text(text)
+    git("add", "file", cwd=other)
+    git("commit", "--quiet", "-m", "file", cwd=other)
+    git("push", "--quiet", "origin", "main", cwd=other)
+    assert _client(env, "fetch").returncode == 0
+    git("checkout", "--quiet", "-B", "agents/t2", "refs/remotes/origin/main", cwd=env["work"])
+    sha = _commit(env, branch="agents/t2", name="file", text=text.replace("line 0050", "line 005X"))
+    monkeypatch.setattr(gb, "PUSH_UNPACKED_MAX", len(text) + 1500)
+    done = _client(env, "push")
+    assert done.returncode == 0, done.stderr
+    assert _remote_sha(env, "agents/t2") == sha
+
+
+@pytest.mark.parametrize("messages", [["fix [ci skip]"], ["[SKIP CI] fix"], ["fix\n\nbody [Ci-Skip]"], ["[skip_ci]"],
+                                      ["first [ci skip]", "second"]])
+def test_a_new_commit_that_asks_gitlab_to_skip_ci_is_refused(env, messages):
+    work = env["work"]
+    git("checkout", "--quiet", "-B", "agents/t1", cwd=work)
+    for index, message in enumerate(messages):
+        (work / f"f{index}").write_text("x\n")
+        git("add", f"f{index}", cwd=work)
+        git("commit", "--quiet", "-m", message, cwd=work)
+    done = _client(env, "push")
+    assert (done.returncode, done.stderr) == (
+        2, "mfr-gitlab: GL007 refused: a new commit message asks GitLab to skip CI ([ci skip] or [skip ci])\n")
+    assert _remote_sha(env, "agents/t1") is None
+
+
+def test_a_skip_ci_commit_already_upstream_does_not_block_a_push(env):
+    other = env["tmp"] / "other"
+    git("clone", "--quiet", str(env["remote"]), str(other))
+    git("commit", "--quiet", "--allow-empty", "-m", "release [skip ci]", cwd=other)
+    git("push", "--quiet", "origin", "main", cwd=other)
+    assert _client(env, "fetch").returncode == 0
+    git("checkout", "--quiet", "-B", "agents/t1", "refs/remotes/origin/main", cwd=env["work"])
+    sha = _commit(env)
+    assert _client(env, "push").returncode == 0
+    assert _remote_sha(env, "agents/t1") == sha
+
+
+def test_a_restart_removes_quarantines_and_private_copies_left_by_a_killed_broker(env):
+    state = env["config"].state
+    leftover = state / "quarantine" / ("a" * 32) / "pack"
+    leftover.mkdir(parents=True)
+    (leftover / "tmp_pack_x").write_bytes(b"x")
+    (state / "incoming" / ("b" * 32 + ".bundle")).write_bytes(b"x")
+    _restart(env)
+    assert os.listdir(state / "quarantine") == [] and os.listdir(state / "incoming") == []
+    _commit(env)
+    assert _client(env, "push").returncode == 0  # the next ordinary push
+
+
+def test_gc_runs_after_an_answer_once_packs_pile_up_and_never_automatically(env, monkeypatch):
+    mirror = str(env["config"].state / "mirror.git")
+    helper_env = {**os.environ, **gb.Git(env["config"]).env}
+    assert subprocess.run(["git", "--git-dir", mirror, "config", "--get", "gc.auto"], env=helper_env,
+                          capture_output=True, text=True, check=False).stdout.strip() == "0"
+    monkeypatch.setattr(gb, "GC_PACKS", 1)
+    for index in range(3):
+        _commit(env, name=f"g{index}")
+        assert _client(env, "push").returncode == 0
+    for _ in range(100):  # gc runs in the handler thread after the answer
+        if _count_objects(env)["packs"] <= 1 and _count_objects(env)["count"] == 0:
+            break
+        time.sleep(0.1)
+    assert _count_objects(env)["packs"] <= 1 and _count_objects(env)["count"] == 0
+    assert git("--git-dir", mirror, "rev-parse", "refs/remotes/origin/agents/t1") == git("rev-parse", "HEAD",
+                                                                                          cwd=env["work"])
+
+
 @pytest.mark.parametrize("title, description", [
     ("line\nbreak", None), ("", None), (" ", None), ("x" * 121, None), ("bell\x07", None), ("tab\there", None),
     ("ok", "two\nlines"), ("ok", "x" * 501), ("ok", ""), (None, None), (7, None),
@@ -388,6 +593,48 @@ def test_mr_draft_refuses_a_description_that_the_notes_suffix_takes_past_500_cha
     done = _client(env, "mr-draft", "--title", "T")
     assert done.returncode == 0, done.stderr
     assert "merge_request.description=Open advisor notes: unknown" in env["options"].read_text().splitlines()
+
+
+@pytest.mark.parametrize("title, description", [
+    ("ok", "/approve"), ("ok", "/merge"), ("ok", "/target_branch private/secret"), ("ok", "   /approve"),
+    ("ok", "\t/merge"), ("ok", "\u3000/merge"), ("ok", "Fixes the parser.\n/merge"),
+    ("ok", "Fixes the parser.\u2028/approve"), ("/merge", None), ("  /approve now", "fine"),
+])
+def test_a_title_or_description_line_that_starts_with_a_slash_is_refused(env, title, description):
+    """GitLab would run such a line as a quick action under the bot user (approve, merge, retarget)."""
+    _commit(env)
+    name = _bundle(env, "refs/heads/agents/t1")
+    args = {"branch": "agents/t1", "bundle": name, "title": title}
+    if description is not None:
+        args["description"] = description
+    assert _raw(env, _req("mr-draft", **args)) == {
+        "ok": False, "code": "GL006",
+        "message": "refused: a line of the title or description starts with / (a GitLab quick action)"}
+    assert _remote_sha(env, "agents/t1") is None
+    assert env["options"].read_text() == ""
+
+
+def test_a_description_with_a_slash_inside_a_line_reaches_the_remote(env):
+    sha = _commit(env)
+    done = _client(env, "mr-draft", "--title", "Fix a/b paths", "--description", "see docs/agents-vm.md and /tmp; a / b")
+    assert done.returncode == 0, done.stderr
+    assert _remote_sha(env, "agents/t1") == sha
+    assert ("merge_request.description=see docs/agents-vm.md and /tmp; a / b Open advisor notes: unknown"
+            in env["options"].read_text().splitlines())
+
+
+def test_a_draft_without_a_description_gets_the_fixed_default(env):
+    """Always sent, so GitLab never fills the description from a commit message, which the
+    quick-action check does not see. A raw request: the kit client always sends a description
+    (its advisor-notes suffix), so only a request that bypasses it reaches this default."""
+    _commit(env)
+    git("commit", "--quiet", "--amend", "-m", "change\n\n/approve", cwd=env["work"])
+    sha = git("rev-parse", "HEAD", cwd=env["work"])
+    name = _bundle(env, "refs/heads/agents/t1")
+    assert _raw(env, _req("mr-draft", branch="agents/t1", bundle=name, title="No description"))["ok"] is True
+    assert _remote_sha(env, "agents/t1") == sha
+    assert env["options"].read_text().splitlines()[-2:] == [
+        "merge_request.description=Draft from agents/t1.", "--"]
 
 
 @pytest.mark.parametrize("request_bytes", [
@@ -431,10 +678,68 @@ def test_refused_pushes_do_not_spend_the_push_budget(env, monkeypatch):
     for name in ("a" * 32, "b" * 32, "c" * 32):
         assert _raw(env, _req("push", branch="agents/t1", bundle=name))["code"] == "GL003"
     assert _client(env, "push").returncode == 0
-    entries = [e for e in _audit(env) if e["op"] == "push"]
-    assert [e["pushed"] for e in entries] == [False, False, False, True]
+    entries = [e for e in _audit(env) if e.get("op") == "push" or e.get("ops") == ["push"]]
+    # The three refusals spent nothing and share one coalesced line, written when its minute ends;
+    # the push has its own line at once.
+    assert sorted(((e.get("count"), e["code"], e.get("pushed")) for e in entries), key=str) == [
+        (3, "GL003", None), (None, None, True)]
     _commit(env, name="again")
     assert _client(env, "push").returncode == 4
+
+
+def test_push_budget_survives_a_flood_of_refused_requests_and_a_restart(env, monkeypatch):
+    monkeypatch.setattr(gb, "PUSHES_PER_BRANCH", 2)
+    for index in range(2):
+        _commit(env, name=f"c{index}")
+        assert _client(env, "push").returncode == 0
+    _commit(env, name="c2")
+    assert _client(env, "push").returncode == 4
+    flood = 400
+    for index in range(flood):
+        assert _raw(env, {"v": 1, "op": "merge", "worker": f"w-{index}"})["code"] == "GL004"
+    _restart(env)
+    done = _client(env, "push")
+    assert (done.returncode, done.stderr) == (4, "mfr-gitlab: GL021 the rate limit is reached\n")
+    assert _remote_sha(env, "agents/t1") != git("rev-parse", "HEAD", cwd=env["work"])
+    state = json.loads((env["config"].state / "budget.json").read_text())
+    assert [branch for _, branch in state["pushes"]] == ["agents/t1", "agents/t1"]
+    # The flood is in the audit log as counts: at most AUDIT_KEYS_MAX worker keys, then "other".
+    entries = _audit(env)
+    flooded = [e for e in entries if e.get("code") == "GL004"]
+    assert sum(e["count"] for e in flooded) == flood and len(flooded) <= 2 * (gb.AUDIT_KEYS_MAX + 1)
+    assert all(e["coalesced"] for e in flooded) and len(entries) < 100
+
+
+@pytest.mark.parametrize("content", [b"", b"{", b"[]", b"\xff", b'{"v": 2, "pushes": [], "reads": []}',
+                                     b'{"v": 1, "pushes": [[1, "main"]], "reads": []}',
+                                     b'{"v": 1, "pushes": [], "reads": ["x"]}'])
+def test_an_unreadable_rate_state_refuses_every_budgeted_request(env, content):
+    _commit(env)
+    path = env["config"].state / "budget.json"
+    path.write_bytes(content)
+    _restart(env)
+    for args in (("push",), ("issue-show", "1"), ("fetch",)):
+        done = _client(env, *args)
+        assert (done.returncode, done.stderr) == (
+            4, "mfr-gitlab: GL022 the rate-limit state is unreadable: an operator must repair it\n"), args
+    assert _remote_sha(env, "agents/t1") is None
+    assert path.read_bytes() == content
+    # Removing the file is the operator's reset.
+    path.unlink()
+    _restart(env)
+    assert _client(env, "push").returncode == 0
+
+
+def test_the_audit_log_is_rotated_by_size_and_keeps_a_fixed_number_of_files(env, monkeypatch):
+    monkeypatch.setattr(gb, "AUDIT_MAX", 2048)
+    monkeypatch.setattr(gb, "AUDIT_KEEP", 2)
+    env["stub"].route("/projects/group%2Fproject/issues/1", {"iid": 1})
+    for _ in range(40):
+        assert _client(env, "issue-show", "1").returncode == 0
+    state = env["config"].state
+    assert sorted(p.name for p in state.glob("audit.jsonl*")) == ["audit.jsonl", "audit.jsonl.1", "audit.jsonl.2"]
+    assert all(p.stat().st_size <= 2048 for p in state.glob("audit.jsonl*"))
+    assert _audit(env)[-1]["op"] == "issue-show"
 
 
 def test_a_stopped_broker_answers_gl020(env):
@@ -608,11 +913,11 @@ def test_a_site_ca_file_serves_git_and_the_api_client_and_its_absence_the_system
     config = _from_env(tmp_path, MFR_GL_CA_FILE=str(pem), MFR_GL_STATE=str(tmp_path / "state"))
     assert config.ca_file == str(pem)
     assert gb.Git(config).env["GIT_SSL_CAINFO"] == str(pem)
-    api = gb.Api(config, gb.Ledger(tmp_path / "audit.jsonl"), [0])
+    api = gb.Api(config, gb.Budget(tmp_path / "budget.json"), [0])
     assert api.context is not None and api.context.get_ca_certs()[0]["subject"] == ((("commonName", "t"),),)
     plain = _from_env(tmp_path)
     assert plain.ca_file is None and "GIT_SSL_CAINFO" not in gb.Git(plain).env
-    assert gb.Api(plain, gb.Ledger(tmp_path / "audit2.jsonl"), [0]).context is None
+    assert gb.Api(plain, gb.Budget(tmp_path / "budget2.json"), [0]).context is None
 
 
 @pytest.mark.parametrize("make", ["missing", "directory", "not-pem"])

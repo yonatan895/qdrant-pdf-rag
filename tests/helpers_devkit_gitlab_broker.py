@@ -207,7 +207,15 @@ def worker() -> int:
     Path("/work/repo/probe.txt").write_text("two\n")
     git("commit", "--quiet", "-am", "probe two", cwd="/work/repo")
     report["second_sha"] = git("rev-parse", "HEAD", cwd="/work/repo").stdout.strip()
-    report["mr_draft"] = mfr_gitlab("mr-draft", "--title", "Probe -o ci.skip", "--description", "one line")
+    report["mr_draft"] = mfr_gitlab("mr-draft", "--title", "Probe -o ci.skip", "--description",
+                                    "one line, see a/b and /tmp")
+    # A draft with no description: the broker sends its fixed default.
+    git("checkout", "--quiet", "-b", "agents/probe-2", cwd="/work/repo")
+    Path("/work/repo/probe2.txt").write_text("two\n")
+    git("add", "probe2.txt", cwd="/work/repo")
+    git("commit", "--quiet", "-m", "probe two\n\n/approve", cwd="/work/repo")
+    report["mr_draft_default"] = mfr_gitlab("mr-draft", "--title", "Probe two")
+    git("checkout", "--quiet", "agents/probe-1", cwd="/work/repo")
     report["pipeline"] = mfr_gitlab("pipeline")
     report["issue"] = mfr_gitlab("issue-show", "1")
     # Refusals, straight to the socket (the client checks some of them itself).
@@ -224,6 +232,11 @@ def worker() -> int:
     report["refuse_title"] = raw({"v": 1, "op": "mr-draft", "worker": "w",
                                   "args": {"branch": "agents/probe-1", "bundle": name,
                                            "title": "x\n-o ci.skip"}})
+    # A line that GitLab would run as a quick action, at the start, indented or on a later line.
+    report["refuse_quick_actions"] = [
+        raw({"v": 1, "op": "mr-draft", "worker": "w",
+             "args": {"branch": "agents/probe-1", "bundle": name, "title": "Probe", "description": text}})["code"]
+        for text in ("/approve", "/merge", "/target_branch private/secret", "  /approve", "Done.\n/merge")]
     git("commit", "--quiet", "--amend", "-m", "rewritten", cwd="/work/repo")
     git("update-ref", "-d", "refs/remotes/origin/agents/probe-1", cwd="/work/repo")
     report["refuse_non_fast_forward"] = mfr_gitlab("push")

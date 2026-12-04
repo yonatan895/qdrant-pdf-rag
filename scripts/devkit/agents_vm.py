@@ -15,6 +15,7 @@ import errno
 import hashlib
 import ipaddress
 import json
+import math
 import os
 import pwd
 import re
@@ -110,6 +111,8 @@ HC_CONFIG = (".config", "herdr-core", "config.toml")
 HC_NOTES = re.compile(r"""\s*(?:notes|"notes"|'notes')\s*=""")  # a top-level notes line, bare or quoted
 HC_QUIET = "notes = false\n"
 HC_FIX = "fix or remove it (docs/agents-vm.md#run-the-agents-as-agents)"
+HC_MAX_BYTES = 64 * 1024  # hc's config is a few lines; a larger file is refused unread
+HC_MAX_NOTES_LINES = 32  # lines that look like a notes key tried in a rewrite; a key after them is refused
 
 
 class Refused(Exception):
@@ -176,6 +179,9 @@ class Site:
         if self.gitlab_ca is not None and (not self.gitlab_ca.is_absolute() or work in self.gitlab_ca.parents
                                            or self.gitlab_ca == work):
             raise Refused("MFR_VM_GITLAB_CA_FILE is not an absolute path outside MFR_VM_WORK")
+        # MFR_VM_SIDE/run is mounted in mfr-agents, where worker code writes.
+        if self.gitlab_ca is not None and (self.side in self.gitlab_ca.parents or self.gitlab_ca == self.side):
+            raise Refused("MFR_VM_GITLAB_CA_FILE must lie outside MFR_VM_SIDE")
         self.gitlab_target = values.get("MFR_VM_GITLAB_TARGET") or "main"
         if (not GITLAB_TARGET.fullmatch(self.gitlab_target) or self.gitlab_target.endswith(".lock")
                 or self.gitlab_target.startswith("agents")):
@@ -872,49 +878,79 @@ def fence_leaks(site: Site) -> list[str]:
     return [label for label in blocked_labels if results.get(label, "connected") == "connected"]
 
 
+def _toml_same(value: object) -> object:
+    """A comparable form of a parsed TOML value: tables by key, and nan equal to nan."""
+    if isinstance(value, dict):
+        return ("table", tuple(sorted((key, _toml_same(item)) for key, item in value.items())))
+    if isinstance(value, list):
+        return ("array", tuple(_toml_same(item) for item in value))
+    if isinstance(value, float) and math.isnan(value):
+        return ("nan",)
+    return (type(value).__name__, value)
+
+
+def _toml_table(text: str) -> dict | None:
+    try:
+        return tomllib.loads(text)
+    except (ValueError, RecursionError):  # TOMLDecodeError is a ValueError; so is an integer over the digit limit
+        return None
+
+
 def _hc_quieted(old: str) -> str:
     """old with hc's top-level notes set to false and every other value unchanged, or Refused.
 
-    The result is checked by parsing both: tomllib.loads(result) == {**tomllib.loads(old), "notes": False}.
-    A file without a top-level notes key is never edited, only prefixed, so a line inside a multiline
-    string that looks like a notes key is kept. Before python 3.11 (no tomllib) only an absent file or
+    Decided from the parsed tables, never from the text alone: a candidate is accepted only when
+    tomllib.loads(candidate) equals {**tomllib.loads(old), "notes": False} (nan equal to nan). A file without
+    a top-level notes key is only prefixed. A file with one gets the prefix and loses one line that looks
+    like a notes key; each such line is tried in turn, so a line inside a multiline string or after a
+    multi-line array is never mistaken for the key. Before python 3.11 (no tomllib) only an absent file or
     the file this writes is accepted."""
     if tomllib is None:
         if old in ("", HC_QUIET):
             return HC_QUIET
         raise Refused("the hc config file under MFR_VM_WORK/home holds settings that this python3 cannot "
                       "check (tomllib needs python 3.11 or later); " + HC_FIX)
-    try:
-        before = tomllib.loads(old)
-    except tomllib.TOMLDecodeError:
+    before = _toml_table(old)
+    if before is None:
         raise Refused("the hc config file under MFR_VM_WORK/home is not valid TOML; " + HC_FIX) from None
     if before.get("notes") is False:
         return old
     if "notes" in before:
         lines = old.splitlines()
-        first_table = next((i for i, line in enumerate(lines) if line.lstrip().startswith("[")), len(lines))
-        kept = [line for i, line in enumerate(lines) if i >= first_table or not HC_NOTES.match(line)]
-        text = "\n".join([HC_QUIET.rstrip("\n"), *kept]) + "\n"
+        found = [i for i, line in enumerate(lines) if HC_NOTES.match(line)][:HC_MAX_NOTES_LINES]
+        candidates = ["\n".join([HC_QUIET.rstrip("\n"), *lines[:i], *lines[i + 1:]]) + "\n" for i in found]
     else:
-        text = HC_QUIET + old + ("\n" if old and not old.endswith("\n") else "")
+        candidates = [HC_QUIET + old + ("\n" if old and not old.endswith("\n") else "")]
     try:
-        after = tomllib.loads(text)
-    except tomllib.TOMLDecodeError:
-        after = None
-    if after != {**before, "notes": False}:
-        raise Refused("the hc config file under MFR_VM_WORK/home sets notes in a form start cannot rewrite; "
-                      "set notes = false at its top or remove it (docs/agents-vm.md#run-the-agents-as-agents)")
-    return text
+        want = _toml_same({**before, "notes": False})
+        for text in candidates:
+            after = _toml_table(text)
+            if after is not None and _toml_same(after) == want:
+                return text
+    except RecursionError:
+        pass
+    raise Refused("the hc config file under MFR_VM_WORK/home sets notes in a form start cannot rewrite; "
+                  "set notes = false at its top or remove it (docs/agents-vm.md#run-the-agents-as-agents)")
 
 
 def quiet_hc(work: Path) -> None:
     """Make `notes = false` hc's top-level notes setting under work/home; keep every other setting.
 
     Idempotent. Refused with a fixed message, the file untouched, when the file is not a readable regular file,
-    not valid TOML, or sets notes in a form that a parse of the rewrite does not confirm (_hc_quieted).
+    is larger than HC_MAX_BYTES, is not valid TOML, or sets notes in a form that a parse of the rewrite does not
+    confirm (_hc_quieted); and when a directory or the file cannot be created or written (nothing is left
+    staged). No OSError escapes as a traceback.
     The directories under MFR_VM_WORK are writable from the container, so this walks them by directory
     descriptor with O_NOFOLLOW: it runs on the host as the agents user and never writes where a
     symbolic link points; a link at the file itself is replaced, not followed."""
+    try:
+        _quiet_hc(work)
+    except OSError:
+        raise Refused("the hc config file under MFR_VM_WORK/home or a directory on its path cannot be written; "
+                      + HC_FIX) from None
+
+
+def _quiet_hc(work: Path) -> None:
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     fds = [os.open(work, os.O_RDONLY | os.O_DIRECTORY)]
     try:
@@ -943,7 +979,10 @@ def quiet_hc(work: Path) -> None:
                     raise Refused("the hc config file under MFR_VM_WORK/home is not a readable regular file; "
                                   + HC_FIX)
                 with os.fdopen(current, "rb", closefd=False) as stream:
-                    raw = stream.read()
+                    raw = stream.read(HC_MAX_BYTES + 1)  # bounded: a larger file is never read whole
+                if len(raw) > HC_MAX_BYTES:
+                    raise Refused(f"the hc config file under MFR_VM_WORK/home is larger than {HC_MAX_BYTES // 1024} "
+                                  "KiB; " + HC_FIX)
             finally:
                 os.close(current)
             try:
@@ -953,13 +992,21 @@ def quiet_hc(work: Path) -> None:
         text = _hc_quieted(old)
         if old == text:
             return
+        if len(text.encode("utf-8")) > HC_MAX_BYTES:  # the next start would refuse its own rewrite
+            raise Refused(f"the hc config file under MFR_VM_WORK/home is larger than {HC_MAX_BYTES // 1024} "
+                          "KiB; " + HC_FIX)
         staged = name + ".mfr-new"
         with contextlib.suppress(FileNotFoundError):
             os.unlink(staged, dir_fd=here)
         out = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=here)
-        with os.fdopen(out, "w", encoding="utf-8") as stream:
-            stream.write(text)
-        os.replace(staged, name, src_dir_fd=here, dst_dir_fd=here)
+        try:
+            with os.fdopen(out, "w", encoding="utf-8") as stream:
+                stream.write(text)
+            os.replace(staged, name, src_dir_fd=here, dst_dir_fd=here)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(staged, dir_fd=here)
+            raise
     finally:
         for fd in fds:
             os.close(fd)

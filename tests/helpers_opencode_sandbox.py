@@ -217,6 +217,8 @@ class Sandbox:
                  "--bind", str(self.work), "/work",
                  "--ro-bind", str(KIT_BIN), "/opt/kit",
                  "--ro-bind", str(self.binary), "/opt/oc/opencode",
+                 # The kit path too: the controller TUI runs only that binary, whatever MFR_OPENCODE_BIN says.
+                 "--tmpfs", "/usr/local/bin", "--ro-bind", str(self.binary), "/usr/local/bin/opencode",
                  "--ro-bind", str(self.root / "secret"), "/run/secrets/mfr-dev-litellm",
                  *[arg for host, target in self.binds for arg in ("--ro-bind", str(host), target)],
                  "--clearenv", *setenv, "--chdir", "/work/repo",

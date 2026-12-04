@@ -182,7 +182,8 @@ is relative, inside `MFR_VM_WORK` or contains it, and GitLab URLs
 (`MFR_VM_GITLAB_REPO_URL`, `MFR_VM_GITLAB_API`) that are not https on
 `MFR_VM_GITLAB_HOST` or carry credentials, a query or a fragment. The site GitLab is
 internal: when its certificate comes from a private CA, set `MFR_VM_GITLAB_CA_FILE` to a
-PEM bundle of that CA (an absolute path outside `MFR_VM_WORK`, in a file used for nothing
+PEM bundle of that CA (an absolute path outside `MFR_VM_WORK` and `MFR_VM_SIDE`, whose `run/`
+is mounted in `mfr-agents`, in a file used for nothing
 else, since it is relabelled `z` under SELinux). `start` refuses, before any container,
 when that file is missing, unreadable or not a regular file, and mounts it read-only into
 the broker container only, where git and the API client both use it; without the key the
@@ -317,11 +318,14 @@ No GitLab secret is mounted in `mfr-agents`: the token lives only in the broker 
 ([GitLab broker](#gitlab-broker)). Before the side containers and `mfr-agents` start, it makes `notes = false` hc's top-level setting in
 `MFR_VM_WORK/home/.config/herdr-core/config.toml` (keeping any other setting), so hc
 never types into an agent's terminal on its own. It parses the file and writes only a
-result whose parse is the old one with `notes = false`; it refuses, leaving the file as it
-is, when a directory on that path is a symbolic link, when the file is not a readable
-regular file (a directory, FIFO or socket) or not valid TOML, or when it sets `notes` in a
-form it cannot rewrite (a table, a dotted or escaped key, or beside a multiline string
-that holds a notes line). A link at the file is replaced, never followed. On python3
+result whose parse is the old one with `notes = false` (`nan` counts as equal to itself):
+it prefixes `notes = false` and drops the one line that looks like a notes key whose removal
+the parse confirms. It refuses with a fixed message, leaving the file as it is, when a
+directory on that path is a symbolic link, when the file is not a readable regular file (a
+directory, FIFO or socket), is larger than 64 KiB (it never reads more) or is not valid
+TOML, when it sets `notes` in a form no such rewrite confirms (a table, a dotted or escaped
+key, a value over several lines), or when a directory on the path or the file cannot be
+written (nothing is left staged). A link at the file is replaced, never followed. On python3
 before 3.11 (no `tomllib`) it accepts only an absent file or the one it writes.
 
 <a id="side-containers"></a>
@@ -451,8 +455,21 @@ those, and a plugin planted there ran in the controller. So `mfr-opencode` witho
   `OPENCODE_CONFIG_DIR` to it (that wins over `XDG_CONFIG_HOME`), and refuses to start when
   the directory is missing or writable;
 - removes every other `OPENCODE_*` variable of the caller (several name a config or code to
-  load);
-- takes only `--continue`, `--session` and `--prompt`: a directory argument would move the
+  load), and every variable that names native code, assets or startup code for the TUI, its
+  runtime or its shell: `OTUI_*` (`OTUI_ASSET_ROOT` loaded a native library from a worker's
+  directory), `OPENTUI_*`, `BUN_*`, `FFF_*`, `NODE_*`, `LD_*`, `BASH_ENV`, `ENV`, `ZDOTDIR`
+  and `CLAUDE_CONFIG_DIR` (names read in the v2.4.4 binary; only `OTUI_ASSET_ROOT` and `SHELL`
+  were run as attacks); sets `SHELL` to `/bin/bash` (`/bin/sh` without bash), which the shell
+  tool runs; and always runs the kit's `/usr/local/bin/opencode` (`MFR_OPENCODE_BIN` applies
+  to `run` only, and the TUI does not inherit it);
+- sets `OPENCODE_DISABLE_PROJECT_CONFIG=1`: `--session` can open a worker's session, whose
+  directory then becomes the private server's project, and that project's `opencode.json`
+  (a provider `file://` module, a `formatter` command), `AGENTS.md` and `instructions` ran
+  or reached the model in the controller. The controller's own `AGENTS.md` still loads, as
+  the config directory's. `OPENCODE_DISABLE_CLAUDE_CODE=1` keeps `~/.claude` instructions
+  and skills out of its prompt;
+- takes only `--continue`, `--session` and `--prompt` (and `--print-logs`, which copies
+  OpenCode's own log lines to the terminal's stderr): a directory argument would move the
   TUI into a worker-writable tree before it looks, and `--server` would hand it another
   server's plugin list.
 
@@ -462,7 +479,11 @@ in a pty: plugins planted in the repository's `.opencode/plugins/`, the shared H
 `tui.json`, an `OPENCODE_CONFIG_DIR` directory and `OPENCODE_CLI_CONFIG_CONTENT` do not
 load, a plugin in `/etc/opencode/controller/plugins/` does, the kit's server plugin loads in
 the TUI's private server, and a prompt reaches the model; through the TUI line the wrapper
-had before, every planted plugin loads. The TUI loads nothing from `/etc/opencode/plugins/`
+had before, every planted plugin loads. The same module's session proof opens a worker's
+session after the worker poisons its project and HOME: no provider module or formatter
+runs, no project or `~/.claude` instruction reaches the model, and the controller's own
+`AGENTS.md` does; without the two switches the provider and formatter run, and the
+project's `AGENTS.md` and `instructions` and a `~/.claude` skill reach the model. The TUI loads nothing from `/etc/opencode/plugins/`
 itself. Costs: the controller's session directory is `/etc/opencode/controller`, so it
 works on repositories through absolute paths and `cd` in shell commands, and TUI settings
 (theme, keybinds) are not saved, as that directory's `cli.json` cannot be written.
@@ -861,19 +882,37 @@ mfr-gitlab mr-list    mfr-gitlab mr-show <iid>    mfr-gitlab mr-notes <iid>    m
 - **Push.** The client writes the branch's commits that `refs/remotes/origin/*` lacks as a
   git bundle to `/run/mfr/spool/<uuid>.bundle`. The broker never runs git in a worker
   repository: it opens the spool entry without following links (a symlink, a FIFO or a
-  swapped spool directory is refused), copies it to its own space, verifies it, fetches it
-  with fsck into its mirror (`MFR_VM_SIDE/broker/mirror.git`) after a fresh fetch of the
-  remote, and pushes the one head, which must be `refs/heads/agents/<name>`, fast-forward
-  only, to `MFR_VM_GITLAB_REPO_URL`. Outgoing bundles (fetch, clone) are created under a
+  swapped spool directory is refused), copies it to its own space and, after a fresh fetch
+  of the remote into its mirror (`MFR_VM_SIDE/broker/mirror.git`), checks it before any of
+  it enters the mirror. It reads the bundle header (one head, which must be
+  `refs/heads/agents/<name>`) and every object's declared size, then git indexes the pack
+  with fsck into a per-request quarantine object directory with the mirror as its
+  alternate, where the fast-forward, size, CI-skip and rate checks run. Only a push that
+  GitLab accepts moves its objects into the mirror; any refusal deletes the quarantine.
+  The one head goes fast-forward only to `MFR_VM_GITLAB_REPO_URL`.
+- **Push size** (broker constants, not site keys): each new object at most 25 MiB and all
+  of them at most 200 MiB uncompressed, and at most 100,000 objects, or GL008. Source
+  changes are far below this; generated files, archives and models do not belong in a push.
+  The limits also bound memory: git holds an object, or a delta's result, whole while it
+  indexes it, so the declared sizes are checked before git reads the pack (a small bundle
+  can declare a 500 MiB blob), and the uncompressed size of the objects the mirror lacks is
+  measured again in the quarantine after indexing. Outgoing bundles (fetch, clone) are created under a
   name the broker chooses, exclusively and without following links.
 - **Draft merge requests** go through push options built by the broker from a fixed table:
   `merge_request.create`, `merge_request.draft`, `merge_request.target=<MFR_VM_GITLAB_TARGET>`,
-  `merge_request.title=Draft: <title>` and `merge_request.description`. The client ends the
-  description with `Open advisor notes: <n>` (the worker's open [advisor notes](#advisor),
-  `unknown` when the advisor is off or down; the whole description when none is given). The
-  client's text is only ever a title or description value (1 to 120 and up to 500 printable
-  characters, no newline, the suffix included: a description the suffix takes past 500 is GL005), so `ci.skip`, `ci.variable`, `auto_merge`, `target_project`
-  and every other option are impossible. GitLab creates the merge request only when the
+  `merge_request.title=Draft: <title>` and always `merge_request.description`, so GitLab never
+  fills it from a commit message. The client ends the description with `Open advisor notes: <n>`
+  (the worker's open [advisor notes](#advisor), `unknown` when the advisor is off or down; the
+  whole description when none is given); a request without one gets the fixed
+  `Draft from agents/<name>.`. The client's text is only ever a title or description value
+  (1 to 120 and up to 500 printable characters, no newline, the suffix included: a description
+  the suffix takes past 500 is GL005), so `ci.skip`, `ci.variable`, `auto_merge`, `target_project`
+  and every other option are impossible. A title or description with a line that starts
+  with `/` after leading whitespace is refused (GL006): GitLab would run it as a quick
+  action (`/approve`, `/merge`, `/target_branch`) as the bot user. A `/` elsewhere in a
+  line is plain text. A push whose new commits (those the remote lacks) carry `[ci skip]`
+  or `[skip ci]` in any case, or with `-` or `_` for the space, is refused (GL007), as
+  the `ci.skip` option would be. GitLab creates the merge request only when the
   push updates the branch: use `mr-draft` instead of `push` for the commits that should
   open it, then check with `mr-list`.
 - **Reads** are GET requests from a fixed table under `MFR_VM_GITLAB_PROJECT` (`read_api`):
@@ -889,11 +928,19 @@ mfr-gitlab mr-list    mfr-gitlab mr-show <iid>    mfr-gitlab mr-notes <iid>    m
 - **Absent by construction:** force, delete, tags, any other branch namespace, approve,
   merge, mark ready, close, comment, settings, variables, runners and tokens.
 - **Rate limits:** 6 pushes per branch and 30 in all per hour, 300 reads per hour (each
-  API request, and each fetch from GitLab, including the one before a push), counted from
-  the audit log, so a restart does not reset them. Only a push that reaches GitLab spends
-  the push budget; a refused request does not.
+  API request, and each fetch from GitLab, including the one before a push). Spent budget
+  is kept in its own state file, `MFR_VM_SIDE/broker/budget.json` (replaced atomically
+  and fsynced, charged before the request it pays for), so neither a restart nor any
+  number of refused requests resets it. Only a push that reaches GitLab spends the push
+  budget; a refused request spends nothing. A state file that cannot be read or has the
+  wrong shape refuses every budgeted request with GL022 until an operator repairs it or
+  removes it (removing it resets the limits); a missing file is a fresh start.
 - **Memory:** the broker is capped at 512 MiB; `failures` reads one JUnit archive at a time
-  (up to 16 MiB, reports up to 8 MiB). The mirror is pruned by git's automatic gc.
+  (up to 16 MiB, reports up to 8 MiB). git's automatic gc and maintenance are off; the
+  broker runs `git gc --prune=now` itself after answering a request, when the mirror holds
+  more than 16 packs or 2000 loose objects, with one pack thread, `pack.windowMemory` 64m,
+  `pack.deltaCacheSize` 16m and blobs over 16 MiB never deltified. A failed gc waits an
+  hour before the next try.
 - **Git hygiene in the broker:** `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`,
   `core.hooksPath=/dev/null`, `GIT_TERMINAL_PROMPT=0`, only the https protocol (a bundle
   file is read with `file` allowed for that one command), fsck on every transfer, and the
@@ -903,7 +950,11 @@ mfr-gitlab mr-list    mfr-gitlab mr-show <iid>    mfr-gitlab mr-notes <iid>    m
 - **Audit log:** `MFR_VM_SIDE/broker/audit.jsonl`, appended and fsynced, not mounted in
   `mfr-agents`: time, request id, operation, claimed worker, ref, old and new sha, option
   names, result (ok, refused, failed), code, HTTP status, duration, the number of reads and
-  whether a push reached GitLab. No token and no content.
+  whether a push reached GitLab. No token and no content. A request that spent no budget
+  gets no line of its own: such requests are counted in one line per claimed worker and
+  code per minute (`coalesced`, `count`, `ops`, first and last time; at most 64 workers
+  a minute, the rest as `other`), written when the minute ends or the broker stops. The
+  log rotates at 8 MiB and keeps four old files (`audit.jsonl.1` to `.4`).
 
 | Code | Message (exit code of `mfr-gitlab`) |
 |---|---|
@@ -912,11 +963,15 @@ mfr-gitlab mr-list    mfr-gitlab mr-show <iid>    mfr-gitlab mr-notes <iid>    m
 | GL003 | refused: the bundle is too large or not valid (2) |
 | GL004 | refused: that operation is not available (2) |
 | GL005 | refused: the title or description is empty, too long or has control characters (2) |
+| GL006 | refused: a line of the title or description starts with / (a GitLab quick action) (2) |
+| GL007 | refused: a new commit message asks GitLab to skip CI ([ci skip] or [skip ci]) (2) |
+| GL008 | refused: the push is too large uncompressed (an object over 25 MiB, over 200 MiB in all or over 100000 objects) (2) |
 | GL010 | GitLab did not accept the push (3) |
 | GL011 | the GitLab request failed (3) |
 | GL012 | GitLab denied access: the token lacks a scope or the role (3) |
 | GL020 | the broker is not reachable (4) |
 | GL021 | the rate limit is reached (4) |
+| GL022 | the rate-limit state is unreadable: an operator must repair it (4) |
 
 A local git step that fails exits 1. Error answers are the fixed texts above; GitLab's or
 CI's own text reaches a client only in the payloads marked untrusted. When the broker is down, `mfr-gitlab` answers GL020 and work goes on
@@ -1034,8 +1089,21 @@ pin until then.
 - A project config's `formatter` command runs after each write (executed on the pin),
   and a project or user config's provider `npm` (v1) or `package` (v2) naming a
   `file://` module imports that module (executed on the pin); no policy action covers
-  either. Both run code as the worker uid, the same class as `mfr-test`: the container,
-  the fence and the absence of credentials are the boundary.
+  either. In a worker they run as the worker uid, the same class as `mfr-test`: the
+  container, the fence and the absence of credentials are the boundary. They also ran in
+  the controller when `--session` opened a worker's session, as that session's project;
+  `OPENCODE_DISABLE_PROJECT_CONFIG` closes that ([controller plugins](#controller-plugins)).
+  A user config's provider module under the shared HOME did not run in the controller (v1
+  form, with a live control); the v2 form had no live control, so it is unproven.
+- Before the controller had its own uid and HOME these HOME routes were open to it:
+  `~/.agents/skills` descriptions reached its prompt; `--continue` picked a session a worker
+  created in `/etc/opencode/controller`, history included; a `core.fsmonitor` in
+  `~/.gitconfig` (or `GIT_CONFIG_GLOBAL`) ran when it ran git in a repository; `~/.bashrc`
+  set the operator's shell environment, `PATH` included; and OpenCode looked for executables
+  in `~/.cache/opencode/bin`. Its HOME is now `/home/ctl`, which no worker mount reaches, so
+  each of these reads the controller's own files
+  ([controller isolation](#controller-isolation)); the first four are rows of
+  `tests/agents_vm_controller_contracts.py`, the last is reasoned from the same HOME.
 - The controller's isolation ([controller isolation](#controller-isolation)) was proven under
   rootless Podman on the connected host, with the pinned hc and an older kit image carrying
   this tree's tools (OpenCode 2.2.5, without `/etc/opencode/controller`); not on the VM,
@@ -1088,3 +1156,14 @@ pin until then.
   invisible to the ledger. C2 and C4 cite committed lines: a worker with only uncommitted
   edits gets no note (dropped as having no evidence). Notes and acknowledgements are files a
   person or the controller reads; nothing blocks a push on them.
+- GitLab broker, open limits: a worker that knows the 40-hex sha of a commit on another
+  branch can name it as a parent, push it to `agents/<name>` and fetch it back (the broker
+  offers no way to learn such a sha). Workers share `/run/mfr` with the broker: one can put
+  an impostor socket or a directory at the socket path, hold all 8 connection slots or
+  remove the spool, and a directory at the socket path stops the broker's next start; the
+  uid separation of the controller-isolation track removes this. `issue-show`, `job-log`,
+  `failures` and `pipeline --sha` take any id in the project, including a confidential
+  issue the bot's role can read. A garbage bundle can answer GL011 instead of GL003, a
+  no-op push spends push budget, and an absent sha prints as `None`.
+- Whether GitLab runs quick actions from a description set by push option is not probed;
+  the broker refuses such lines either way.
