@@ -4,12 +4,21 @@
 # (HTTPS plus the sha256 below; herdr publishes no signature or provenance), and one
 # tested version of this young release line; a change is a dedicated pin-bump PR.
 #
-# Verification performed 2026-10-31 on the connected host (#1172 trial,
-# issuecomment-6546815606 and issuecomment-6548130709):
-#   curl -fsSL -O https://releases.herdr.dev/core/0.1.15/manifest.json
-#   curl -fsSL -O https://releases.herdr.dev/core/0.1.15/herdr-core-linux-x86_64.tar.gz
-#   The archive sha256 equals the manifest's linux-x86_64 entry. tar lists herdr-core,
-#   LICENSE (Apache-2.0) and THIRD-PARTY-NOTICES; their digests are below.
+# Verification performed 2026-12-04 on the connected host:
+#   curl -fsSL -O https://releases.herdr.dev/core/0.1.22/manifest.json
+#   curl -fsSL -O https://releases.herdr.dev/core/0.1.22/herdr-core-linux-x86_64.tar.gz
+#   sha256sum herdr-core-linux-x86_64.tar.gz   # equals the manifest's linux-x86_64 entry
+#   tar -tvzf herdr-core-linux-x86_64.tar.gz   # herdr-core, LICENSE, THIRD-PARTY-NOTICES
+#   tar -xzf herdr-core-linux-x86_64.tar.gz && sha256sum herdr-core LICENSE THIRD-PARTY-NOTICES
+#   ./herdr-core --version                     # hc 0.1.22
+#   LICENSE (Apache-2.0) and THIRD-PARTY-NOTICES are byte-identical to 0.1.15's.
+#
+# Why 0.1.22: Windows herdr-core accepts `hc machine add --via` from 0.1.20, and the
+# Windows viewer runs a core of the same version as this pin. 0.1.23 was not taken: a
+# core it starts on demand gives terminals the login environment instead of the
+# caller's, so workers lose the container's MFR_LLM_* settings (observed on a scratch
+# core; an explicit `hc server start` keeps them). Moving past 0.1.22 needs that
+# launch-path change first.
 #
 # The kit build downloads the archive from origin on the connected side only and
 # verifies every digest before it installs anything
@@ -17,13 +26,13 @@
 # The image installs the binary as /usr/local/bin/herdr-core with an `hc` link: the
 # remote-machine probe looks for herdr-core by that name.
 
-version: 0.1.15
+version: 0.1.22
 asset: herdr-core-linux-x86_64.tar.gz
-sha256: efbb1382da3d5053cb20c60c166a62ec34e73d8299977fb1f5abed28ddec8d66
+sha256: 3054ec3992ce80c5715d721caa9dcefa6056721d15dc113f4750afce763ba5df
 binary: herdr-core
-binary-sha256: b66176f871f8f1e0f34962a5d3d0dcb54f5a19443f601e51a38f167f829d4981
-origin: https://releases.herdr.dev/core/0.1.15/herdr-core-linux-x86_64.tar.gz
-checksum-manifest: https://releases.herdr.dev/core/0.1.15/manifest.json
+binary-sha256: b8a6ed378e1c8be04452aa23cf12ddec87f1479627d6b4f9ed7ab65abe8f619f
+origin: https://releases.herdr.dev/core/0.1.22/herdr-core-linux-x86_64.tar.gz
+checksum-manifest: https://releases.herdr.dev/core/0.1.22/manifest.json
 license: Apache-2.0
 license-member: LICENSE
 license-sha256: c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4

@@ -177,7 +177,7 @@ def stage_tool(pins: Path, pin_name: str, installed: str, links: tuple[str, ...]
                               text=True, timeout=60, env=env, cwd=home, check=False)
     except (OSError, subprocess.TimeoutExpired):
         raise Refused(f"{installed} --version did not run") from None
-    # "2.2.5", "v2.2.5" or "herdr-core 0.1.15", on stdout or stderr; never "2.2.50".
+    # "2.2.5", "v2.2.5" or "hc 0.1.22", on stdout or stderr; never "2.2.50".
     named = re.search(rf"(?<![\d.]){re.escape(pin['version'])}(?![\d.])", done.stdout + "\n" + done.stderr)
     if done.returncode != 0 or not named:
         raise Refused(f"{installed} --version does not name the pinned version {pin['version']} "

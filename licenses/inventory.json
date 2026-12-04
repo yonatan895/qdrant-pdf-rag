@@ -1902,8 +1902,8 @@
           "license": "Apache-2.0",
           "license-sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
           "pin": "images/devkit/agents/herdr-core-pin.txt",
-          "sha256": "efbb1382da3d5053cb20c60c166a62ec34e73d8299977fb1f5abed28ddec8d66",
-          "version": "0.1.15"
+          "sha256": "3054ec3992ce80c5715d721caa9dcefa6056721d15dc113f4750afce763ba5df",
+          "version": "0.1.22"
         },
         "class": "permissive",
         "distributed_by_repo": true,
@@ -1911,7 +1911,7 @@
         "kind": "tool",
         "license_declared": "Apache-2.0 (license: line of images/devkit/agents/herdr-core-pin.txt; LICENSE in the release archive)",
         "license_spdx": "Apache-2.0",
-        "name": "herdr-core 0.1.15 (linux-amd64 binary in the image, /usr/local/bin/herdr-core with an hc link)",
+        "name": "herdr-core 0.1.22 (linux-amd64 binary in the image, /usr/local/bin/herdr-core with an hc link)",
         "obligation": "Apache-2.0 section 4: the image carries the archive's LICENSE and THIRD-PARTY-NOTICES under /usr/share/licenses/herdr-core/ (both digests pinned in herdr-core-pin.txt), and the kit notices carry the LICENSE text.",
         "ships_in": [
           "dev workspace image"
