@@ -35,8 +35,9 @@ this file.
 | Search and inspection tools | `rg` (ripgrep 15.2.0), `fd` 10.5.2, `ast-grep` 0.51.3 (not its `sg`, which is shadow-utils' command), `uv` and `uvx` 0.13.12, all in `/usr/local/bin` ([search tools](#search-tools)) | `images/devkit/agents/<tool>-pin.txt`: asset and binary digests, every licence text's digest |
 | Licence texts | `/usr/share/licenses/<tool>/` for each tool above | the kit records `kit-tool:<tool>` ([licensing](licensing.md#dev-kit)) |
 | Hardened config | `/etc/opencode/opencode.json`, OpenCode's managed config on Linux: root-owned, highest precedence; `/etc/opencode` mode 0755 | `images/devkit/agents/opencode.json` |
-| Kit plugin directory | `/etc/opencode/plugins/`, root:root 0755, the only place plugins load from (setting 6) | `images/Containerfile.devkit` |
+| Kit plugin directory | `/etc/opencode/plugins/`, root:root 0755, the only place OpenCode's server loads plugins from (setting 6) | `images/Containerfile.devkit` |
 | Follower plugin | `/etc/opencode/plugins/mfr-follower.js`, root:root 0644: every OpenCode run's ledger and the standing decisions in every request ([follower plugin](#follower-plugin)) | `images/devkit/agents/plugins/mfr-follower.js` |
+| Controller directory | `/etc/opencode/controller/`, root:root 0755, empty: the controller TUI's working and config directory ([controller plugins](#controller-plugins)) | `images/Containerfile.devkit` |
 | Wrappers | `mfr-opencode`, `mfr-agent-workers`, `mfr-test`, `mfr-gitlab` (client) and `mfr-gitlab-broker` ([GitLab broker](#gitlab-broker)) | `images/devkit/bin/` |
 
 Trust is HTTPS plus the pinned sha256 (neither project signs its releases). The connected-side image build downloads each pinned origin in its
@@ -80,11 +81,11 @@ setting has a single owner:
 | # | Setting | Why | Enforced by |
 |---|---|---|---|
 | 1 | `OPENCODE_DISABLE_MODELS_FETCH=1` | the hardened config alone still fetches the model catalogue | the image `ENV`, and `mfr-opencode` sets it again whatever the caller's environment says |
-| 2 | workers run `opencode run --standalone` | a plain run starts a shared service on `127.0.0.1:49374` that outlives it; the next worker fails on the busy port | `mfr-opencode run` adds `--standalone`; the TUI gets `opencode --standalone`; `serve`, `service`, `web`, `upgrade` and `uninstall` are refused |
+| 2 | workers run `opencode run --standalone` | a plain run starts a shared service on `127.0.0.1:49374` that outlives it; the next worker fails on the busy port | `mfr-opencode run` adds `--standalone`; the TUI gets `opencode --standalone` and takes only `--continue`, `--session` and `--prompt` ([controller plugins](#controller-plugins)); `serve`, `service`, `web`, `upgrade` and `uninstall` are refused, and so is every other subcommand |
 | 3 | provider `headerTimeout` and `chunkTimeout` of 30 s, and no total `timeout` | a silently dropped LiteLLM path hung over 300 s without them; with them a hung provider or a stalled stream ends the run after about attempts × 30 s (rc 1 at about 135 s on v2.4.4). A total `timeout` caps a whole response, however steadily it streams: at 30 s it cut a 45 s stream on every retry and the run failed on v2.2.5 and v2.4.4, while the same stream completes under the header and chunk limits | the managed config |
 | 4 | an explicit `permission.shell` | v2 renamed the `bash` tool to `shell`; the trial ran it with no prompt | the managed config, a guardrail against mistakes rather than the boundary (`mfr-test` and `python3` run any code the worker writes; the container, the fence and the absence of credentials are the boundary). Unlisted commands `ask` (a headless `opencode run` rejects them and the model continues). Allowed: reads, search and inspection (`cat`, `rg`, `fd`, `jq`, `ast-grep run` and `scan`, `sed -n`, `find`, `stat`, `nl`, `which`, `date`, `ps`, `df`, `du`, `free`, `id`, `realpath`, `readlink`, bare `mount`...), scratch files (`mkdir`, `touch`, `rm` of files), `python3` and absolute-path Python, `ruff`, `mypy`, `mfr-test` (also env-prefixed, with `TMPDIR=/tmp/...` or `TMPDIR=$PWD/...`, and under `timeout`), local git reads and commits (also as `git -C`), the context and lint tasks, `mfr-gitlab` and `mfr-notes`. Denied after every allow (the last matching rule wins): remote, config and destructive git (push, remote, config, stash, `reset --hard`, clean, checkout, switch, rebase, merge, pull, fetch, clone, worktree, submodule, gc, `branch -D`), each also after `git -C` and `git -c`; recursive `rm`; `find -delete`, `-exec` and `-ok`; `rg --pre` and `--hostname-bin`, `fd -x`/`-X`/`--exec`/`--exec-batch`, `ast-grep -U`/`--update-all`/`-i`/`--interactive` (a rewrite's operand is not resolved, so it could land outside the worktree); a `TMPDIR=` prefix whose value holds a blank or `..`; pip, bare pytest, uv, npm, dnf, sudo; curl, wget, ssh, scp, nc, gh, glab, oc, kubectl, helm, podman, docker, skopeo. `external_directory` asks, except the notes mount `/work/.mfr/notes`. `bash` gets the same rules. `mfr-opencode` refuses `--auto`, `--yolo` and `--dangerously-skip-permissions`. Every command of `tests/helpers_opencode_shell_table.py` (chains, pipes, substitutions, env prefixes, absolute paths, `timeout` wrappers, the `git -C` and `git -c` form of every denied verb, out-of-worktree paths) and replays of the 2026-12-03 calibration's rejected calls and the 2026-12-04 interactive demo's asked calls get their tabled decision on the pinned binary in `tests/opencode_shell_permission_contracts.py`, with control arms; there, project, user and brief configs that allow everything do not widen it. CI evaluates the rows one rule decides with a port of the matcher |
 | 5 | the container runs with `--init` | under a `sleep` PID 1 the exited service became a zombie (Podman: 3 orphans gave 3 zombies without it, 0 with it) | `agents_vm.py start` and the proof's container probe |
-| 6 | managed `policies`: `plugin.use` deny `*`, allow `/etc/opencode/plugins/*`, deny `*..*`; `mcp.use` deny `*`; `tool.use` deny `edit:*.opencode/*`, `edit:*opencode.json`, `edit:*opencode.jsonc` | a plugin runs any code outside the shell policy (a denied `curl` reached the network) and can turn `ask` into `allow`; a worker's write tool created `.opencode/plugins/x.js`, which loaded on the next run; a project config could load its own plugin or MCP server, or deny the kit's plugin | the managed config, in this order (the last matching statement wins; managed statements outrank every other config). The policy matches the raw plugin path, so `/etc/opencode/plugins/../..` matched the allow until the `*..*` deny followed it. Proven on the pinned binary by `tests/opencode_policy_contracts.py`, each with a control arm: plugins from the project's `.opencode/plugins/` and `opencode.json`, the user config under `HOME` and the brief config do not load, a project deny-all does not unload a kit plugin, no project or brief MCP server starts, and the write, edit and patch tools are refused on those paths. `/etc/opencode` must stay searchable: with it at mode 0644 (what `COPY --chmod=0644` made of it) OpenCode silently ran on its default provider, tried `opencode.ai` and loaded project plugins |
+| 6 | managed `policies`: `plugin.use` deny `*`, allow `/etc/opencode/plugins/*`, deny `*..*`; `mcp.use` deny `*`; `tool.use` deny `edit:*.opencode/*`, `edit:*opencode.json`, `edit:*opencode.jsonc` | a plugin runs any code outside the shell policy (a denied `curl` reached the network) and can turn `ask` into `allow`; a worker's write tool created `.opencode/plugins/x.js`, which loaded on the next run; a project config could load its own plugin or MCP server, or deny the kit's plugin | the managed config, in this order (the last matching statement wins; managed statements outrank every other config). The policies bind OpenCode's server: every `opencode run` and the controller TUI's private server; the TUI's own plugin loader has none ([controller plugins](#controller-plugins)). The policy matches the raw plugin path, so `/etc/opencode/plugins/../..` matched the allow until the `*..*` deny followed it. Proven on the pinned binary by `tests/opencode_policy_contracts.py`, each with a control arm: plugins from the project's `.opencode/plugins/` and `opencode.json`, the user config under `HOME` and the brief config do not load, a project deny-all does not unload a kit plugin, no project or brief MCP server starts, and the write, edit and patch tools are refused on those paths. `/etc/opencode` must stay searchable: with it at mode 0644 (what `COPY --chmod=0644` made of it) OpenCode silently ran on its default provider, tried `opencode.ai` and loaded project plugins |
 
 One more, from the Podman trial: **a serial warm-up turn before parallel workers on a
 fresh HOME.** Concurrent cold starts race to create OpenCode's `opencode.db` schema
@@ -302,10 +303,15 @@ limit), the LiteLLM URL and model from the site env file, the dev LiteLLM key,
 standing-decisions file read-only at its own path with `MFR_DECISIONS_FILE` naming it
 (when the file is absent, `start` says `standing-decisions=absent` and mounts nothing).
 No GitLab secret is mounted in `mfr-agents`: the token lives only in the broker container
-([GitLab broker](#gitlab-broker)). Before the side containers and `mfr-agents` start, it writes `notes = false` at the top of hc's
+([GitLab broker](#gitlab-broker)). Before the side containers and `mfr-agents` start, it makes `notes = false` hc's top-level setting in
 `MFR_VM_WORK/home/.config/herdr-core/config.toml` (keeping any other setting), so hc
-never types into an agent's terminal on its own; it refuses when a directory on that
-path is a symbolic link and replaces, never follows, a link at the file.
+never types into an agent's terminal on its own. It parses the file and writes only a
+result whose parse is the old one with `notes = false`; it refuses, leaving the file as it
+is, when a directory on that path is a symbolic link, when the file is not a readable
+regular file (a directory, FIFO or socket) or not valid TOML, or when it sets `notes` in a
+form it cannot rewrite (a table, a dotted or escaped key, or beside a multiline string
+that holds a notes line). A link at the file is replaced, never followed. On python3
+before 3.11 (no `tomllib`) it accepts only an absent file or the one it writes.
 
 <a id="side-containers"></a>
 **Side containers.** Before `mfr-agents`, `start` checks that the image holds
@@ -333,7 +339,8 @@ container's cgroup (`cpu.stat` deltas over an interval, `memory.current`) or run
 CPU (37 to 46% on an idle container in the trial).
 
 **Controller and workers (mode a).** Open the controller inside the container
-(`podman exec -it mfr-agents hc`, then `mfr-opencode` in a terminal). Workers are
+(`podman exec -it mfr-agents hc`, then `mfr-opencode` in a terminal; it starts in
+`/etc/opencode/controller`, see [controller plugins](#controller-plugins)). Workers are
 non-interactive OpenCode runs, each on its own git worktree and branch:
 
 ```sh
@@ -384,6 +391,40 @@ slowest runs would have taken is not known. 3300 s leaves about 35% above the lo
 completed run and ends before `collect`'s default 3600 s wait, so a default `collect`
 sees the stop. With a longer limit, give `collect --timeout` more than the
 limit plus 10 s, or it reports the worker as not ended.
+
+<a id="controller-plugins"></a>
+### Controller plugins
+
+The controller TUI loads TUI plugins itself, with no `plugin.use` check: every directory
+in the `plugins/` directory of its config directory (`OPENCODE_CONFIG_DIR`, else
+`$XDG_CONFIG_HOME/opencode` or `~/.config/opencode`) and of each `.opencode/` from the
+project root down to its working directory, and the `plugins` of that config directory's
+`cli.json` (or a legacy `tui.json`'s `plugin`) and of `OPENCODE_CLI_CONFIG_CONTENT`. With
+`HOME=/work/home` and the repositories under `/work`, a worker can write every one of
+those, and a plugin planted there ran in the controller. So `mfr-opencode` without `run`:
+
+- starts the TUI in the root-owned, empty `/etc/opencode/controller` and sets
+  `OPENCODE_CONFIG_DIR` to it (that wins over `XDG_CONFIG_HOME`), and refuses to start when
+  the directory is missing or writable;
+- removes every other `OPENCODE_*` variable of the caller (several name a config or code to
+  load);
+- takes only `--continue`, `--session` and `--prompt`: a directory argument would move the
+  TUI into a worker-writable tree before it looks, and `--server` would hand it another
+  server's plugin list.
+
+Proven on the pinned binary by the last proof of `tests/opencode_policy_contracts.py`,
+in a pty: plugins planted in the repository's `.opencode/plugins/`, the shared HOME's
+`~/.config/opencode/plugins/` and `cli.json`, an `XDG_CONFIG_HOME` directory and its legacy
+`tui.json`, an `OPENCODE_CONFIG_DIR` directory and `OPENCODE_CLI_CONFIG_CONTENT` do not
+load, a plugin in `/etc/opencode/controller/plugins/` does, the kit's server plugin loads in
+the TUI's private server, and a prompt reaches the model; through the TUI line the wrapper
+had before, every planted plugin loads. The TUI loads nothing from `/etc/opencode/plugins/`
+itself. Costs: the controller's session directory is `/etc/opencode/controller`, so it
+works on repositories through absolute paths and `cd` in shell commands, and TUI settings
+(theme, keybinds) are not saved, as that directory's `cli.json` cannot be written.
+
+This closes the TUI's plugin loaders only. The controller still runs as the workers' uid
+with their HOME, so it is not isolated from them; see [known gaps](#known-gaps).
 
 ### Task briefs
 
@@ -708,12 +749,21 @@ pin until then.
   writes, and the shell can write those paths too. The plugin and MCP policies are the
   control. Code mode's `execute` goes through the same edit permission (read in the
   v2.2.5 source, not run). Whatever an allowed kit plugin does is not restricted.
-- A project config's `formatter` command runs after each write (executed on the pin);
-  no policy action covers it. It is the same class as `mfr-test`: the container, the
-  fence and the absence of credentials are the boundary.
+- A project config's `formatter` command runs after each write (executed on the pin),
+  and a project or user config's provider `npm` (v1) or `package` (v2) naming a
+  `file://` module imports that module (executed on the pin); no policy action covers
+  either. Both run code as the worker uid, the same class as `mfr-test`: the container,
+  the fence and the absence of credentials are the boundary.
+- The controller shares the workers' uid and HOME, so it is not isolated from them. Its
+  TUI plugin loaders are closed ([controller plugins](#controller-plugins)), but a worker
+  can still change code the controller runs: shell startup files and git configuration
+  under HOME, and executables OpenCode looks for in `~/.cache/opencode/bin` (reasoned from
+  the shared HOME and the v2.4.4 source, not run). Treat the controller as no more trusted
+  than a worker until it runs as its own uid.
 - hc reads `notes = false` from that file (a malformed file there is refused, so it is
   parsed), but its effect, no note typed into a parent agent, was not observed. The file
-  is under `/work`, so a worker can change it; `start` rewrites it each time.
+  is under `/work`, so a worker can change it: `start` rewrites it each time, and a worker
+  that leaves a file `start` refuses stops the next `start` until a person fixes it.
 - Setting 4 resolves only the `cd` family's operands and the shell tool's `workdir` under
   `external_directory` (read in the v2.4.4 binary and executed): `cat`, `ls`, `find`, `rg`,
   `sed`, `rm`, `mkdir`, `touch`, Python and redirects read or write wherever the

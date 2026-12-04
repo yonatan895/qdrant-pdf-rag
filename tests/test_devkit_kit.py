@@ -13,11 +13,13 @@ import re
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import tarfile
 import threading
 import time
+import tomllib
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -1469,8 +1471,8 @@ def test_the_managed_config_is_searchable_and_its_plugin_directory_root_owned():
     config and OpenCode ran without it; devkit_image_contracts.py checks the built image."""
     recipe = (REPO / "images/Containerfile.devkit").read_text()
     final = recipe.rsplit("\nFROM ", 1)[1]
-    line = ("RUN chmod 0755 /etc/opencode && mkdir -m 0755 /etc/opencode/plugins "
-            "&& chown 0:0 /etc/opencode/plugins")
+    line = ("RUN chmod 0755 /etc/opencode && mkdir -m 0755 /etc/opencode/plugins /etc/opencode/controller \\\n"
+            "    && chown 0:0 /etc/opencode/plugins /etc/opencode/controller")
     assert line in final
     # After the managed config's COPY, as root, before the runtime user; nothing later changes /etc/opencode.
     before, after = final.split(line, 1)
@@ -1502,8 +1504,44 @@ def test_wrapper_runs_every_worker_standalone_with_the_catalogue_fetch_off(tmp_p
     done = _run_wrapper(tmp_path, "run", "Write RESULT.txt", OPENCODE_DISABLE_MODELS_FETCH="0")
     assert done.returncode == 0, done.stderr
     assert done.stdout.splitlines() == ["fetch=1", "run", "--standalone", "Write RESULT.txt"]
-    tui = _run_wrapper(tmp_path, "/work/repo")
-    assert tui.stdout.splitlines() == ["fetch=1", "--standalone", "/work/repo"]
+
+
+TUI_ONLY = ("mfr-opencode: the controller TUI takes only --continue, --session and --prompt; it starts in "
+            "/etc/opencode/controller (docs/agents-vm.md#controller-plugins)\n")
+
+
+@pytest.mark.parametrize("args", [("/work/repo",), (".",), ("--server", "http://127.0.0.1:4096"),
+                                  ("--server=http://127.0.0.1:4096",), ("--session",), ("-c", "--prompt"),
+                                  ("--session", "s1", "/work/repo"), ("mini",), ("plugin", "list"), ("--", "/work")])
+def test_the_controller_tui_refuses_a_directory_a_server_and_other_arguments(tmp_path, args):
+    # A directory argument moves the TUI into a worker-writable tree before it looks for plugins, and
+    # --server hands it another server's plugin list (docs/agents-vm.md#controller-plugins).
+    done = _run_wrapper(tmp_path, *args)
+    assert (done.returncode, done.stdout, done.stderr) == (2, "", TUI_ONLY)
+
+
+def test_the_controller_tui_starts_in_its_root_owned_directory_without_the_callers_opencode_settings(tmp_path):
+    fake = tmp_path / "opencode"
+    fake.write_text('#!/bin/sh\npwd\nenv | grep "^OPENCODE_" | sort\nprintf "%s\\n" "$@"\n')
+    fake.chmod(0o755)
+    env = {"PATH": os.environ["PATH"], "MFR_OPENCODE_BIN": str(fake), "OPENCODE_CONFIG_DIR": "/work/cfg",
+           "OPENCODE_CLI_CONFIG_CONTENT": "{}", "OPENCODE_CONFIG": "/work/x.json", "OPENCODE_NODE_PTY_PATH": "/x",
+           "OPENCODE_DISABLE_MODELS_FETCH": "0", "XDG_CONFIG_HOME": "/work/xdg"}
+    done = subprocess.run(["sh", str(REPO / "images/devkit/bin/mfr-opencode"), "-c", "--session", "s 1",
+                           "--prompt=go"], capture_output=True, text=True, env=env, check=False,
+                          stdin=subprocess.DEVNULL)
+    controller = Path("/etc/opencode/controller")
+    if not controller.is_dir() or os.access(controller, os.W_OK):
+        # Outside the kit image (or with the directory writable) the TUI does not start at all.
+        assert (done.returncode, done.stdout) == (2, "")
+        assert done.stderr == ("mfr-opencode: /etc/opencode/controller is missing or writable; the controller "
+                               "TUI starts only in that root-owned directory (docs/agents-vm.md#controller-plugins)\n")
+        return
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.splitlines() == [
+        "/etc/opencode/controller", "OPENCODE_CONFIG_DIR=/etc/opencode/controller",
+        "OPENCODE_DISABLE_AUTOUPDATE=1", "OPENCODE_DISABLE_LSP_DOWNLOAD=1", "OPENCODE_DISABLE_MODELS_FETCH=1",
+        "--standalone", "-c", "--session", "s 1", "--prompt=go"]
 
 
 @pytest.mark.parametrize("args", [("run", "--auto", "x"), ("--yolo",), ("run", "--dangerously-skip-permissions"),
@@ -2745,7 +2783,7 @@ def test_start_quiets_hc_in_the_containers_home(start_host):
 def test_quiet_hc_keeps_other_settings_replaces_top_level_notes_and_is_idempotent(tmp_path):
     config = tmp_path / "home/.config/herdr-core/config.toml"
     config.parent.mkdir(parents=True)
-    config.write_text('wait_timeout = 120\nnotes = true\n  notes=true\nnotes_quiet = 5\n[machines.dev]\nnotes = 1\n')
+    config.write_text('wait_timeout = 120\n  notes=true\nnotes_quiet = 5\n[machines.dev]\nnotes = 1\n')
     vm.quiet_hc(tmp_path)
     want = 'notes = false\nwait_timeout = 120\nnotes_quiet = 5\n[machines.dev]\nnotes = 1\n'
     assert config.read_text() == want
@@ -2753,6 +2791,117 @@ def test_quiet_hc_keeps_other_settings_replaces_top_level_notes_and_is_idempoten
     vm.quiet_hc(tmp_path)
     assert config.read_text() == want and config.stat().st_ino == inode  # no rewrite when already quiet
     assert sorted(p.name for p in config.parent.iterdir()) == ["config.toml"]
+
+
+HC_REFUSED = r"^the hc config file under MFR_VM_WORK/home "
+HC_NOT_REGULAR = HC_REFUSED + r"is not a readable regular file; fix or remove it \(docs/agents-vm.md#run-the-agents-as-agents\)$"
+
+
+def _hc_config(root, text):
+    config = root / "home/.config/herdr-core/config.toml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(text)
+    return config
+
+
+def test_quiet_hc_rewrites_a_quoted_notes_key_hc_would_read(tmp_path):
+    # '"notes" = 9' is the same TOML key as notes: prefixing notes = false would make a duplicate key,
+    # a file hc refuses, and hc's default notes = true would come back.
+    config = _hc_config(tmp_path, 'wait_timeout = 120\n"notes" = 9\n')
+    vm.quiet_hc(tmp_path)
+    assert tomllib.loads(config.read_text()) == {"notes": False, "wait_timeout": 120}
+
+
+def test_quiet_hc_keeps_a_multiline_string_that_holds_a_notes_line(tmp_path):
+    original = 'msg = """\nnotes = true\n"""\n'
+    config = _hc_config(tmp_path, original)
+    vm.quiet_hc(tmp_path)
+    assert config.read_text() == "notes = false\n" + original
+    assert tomllib.loads(config.read_text()) == {"notes": False, "msg": "notes = true\n"}
+
+
+@pytest.mark.parametrize("text", ['msg = """\nnotes = true\n"""\nnotes = 9\n', "notes.x = 1\n", "[notes]\nx = 1\n",
+                                  '"\\u006eotes" = true\n'])
+def test_quiet_hc_refuses_a_notes_setting_it_cannot_rewrite_and_leaves_the_file(tmp_path, text):
+    config = _hc_config(tmp_path, text)
+    with pytest.raises(vm.Refused, match=HC_REFUSED + r"sets notes in a form start cannot rewrite; set notes = "
+                                         r"false at its top or remove it \(docs/agents-vm.md#run-the-agents-as-agents\)$"):
+        vm.quiet_hc(tmp_path)
+    assert config.read_text() == text
+    assert sorted(p.name for p in config.parent.iterdir()) == ["config.toml"]
+
+
+@pytest.mark.parametrize("raw", [b"notes = true\nnotes = true\n", b"wait_timeout = \n", b"a = '\xff'\n"])
+def test_quiet_hc_refuses_a_file_that_is_not_valid_toml(tmp_path, raw):
+    config = tmp_path / "home/.config/herdr-core/config.toml"
+    config.parent.mkdir(parents=True)
+    config.write_bytes(raw)
+    with pytest.raises(vm.Refused, match=HC_REFUSED + r"is not valid TOML; fix or remove it "
+                                         r"\(docs/agents-vm.md#run-the-agents-as-agents\)$") as caught:
+        vm.quiet_hc(tmp_path)
+    assert caught.value.__cause__ is None and caught.value.__suppress_context__
+    assert config.read_bytes() == raw
+
+
+def test_quiet_hc_without_tomllib_accepts_only_its_own_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(vm, "tomllib", None)  # python3 before 3.11
+    vm.quiet_hc(tmp_path)
+    config = tmp_path / "home/.config/herdr-core/config.toml"
+    assert config.read_text() == "notes = false\n"
+    vm.quiet_hc(tmp_path)
+    config.write_text("notes = false\nwait_timeout = 120\n")
+    with pytest.raises(vm.Refused, match=HC_REFUSED + r"holds settings that this python3 cannot check "):
+        vm.quiet_hc(tmp_path)
+    assert config.read_text() == "notes = false\nwait_timeout = 120\n"
+
+
+def test_quiet_hc_refuses_a_directory_at_the_file(tmp_path):
+    config = tmp_path / "home/.config/herdr-core/config.toml"
+    config.mkdir(parents=True)
+    with pytest.raises(vm.Refused, match=HC_NOT_REGULAR):
+        vm.quiet_hc(tmp_path)
+    assert config.is_dir() and not any(config.iterdir())
+
+
+def test_quiet_hc_refuses_a_socket_or_an_unreadable_file_at_the_file(tmp_path, monkeypatch):
+    config_dir = tmp_path / "home/.config/herdr-core"
+    config_dir.mkdir(parents=True)
+    monkeypatch.chdir(config_dir)  # a relative bind keeps the socket path under its length limit
+    with socket.socket(socket.AF_UNIX) as listener:
+        listener.bind("config.toml")
+        with pytest.raises(vm.Refused, match=HC_NOT_REGULAR):
+            vm.quiet_hc(tmp_path)
+        assert stat.S_ISSOCK((config_dir / "config.toml").lstat().st_mode)
+    (config_dir / "config.toml").unlink()
+    (config_dir / "config.toml").write_text("notes = true\n")
+    (config_dir / "config.toml").chmod(0o000)
+    try:
+        if os.access(config_dir / "config.toml", os.R_OK):
+            pytest.skip("running as root: an unreadable file cannot be made")
+        with pytest.raises(vm.Refused, match=HC_NOT_REGULAR):
+            vm.quiet_hc(tmp_path)
+    finally:
+        (config_dir / "config.toml").chmod(0o644)
+    assert (config_dir / "config.toml").read_text() == "notes = true\n"
+
+
+def test_quiet_hc_refuses_a_fifo_at_the_file_without_waiting(tmp_path):
+    config = tmp_path / "home/.config/herdr-core/config.toml"
+    config.parent.mkdir(parents=True)
+    os.mkfifo(config)
+    # In a child process: a blocking open would wait for a writer forever, so a regression must fail
+    # by the timeout, not hang the suite.
+    code = ("import importlib.util, pathlib, sys\n"
+            "spec = importlib.util.spec_from_file_location('vm', sys.argv[1])\n"
+            "vm = importlib.util.module_from_spec(spec); spec.loader.exec_module(vm)\n"
+            "try:\n    vm.quiet_hc(pathlib.Path(sys.argv[2]))\n"
+            "except vm.Refused as refused:\n    print(refused)\n")
+    done = subprocess.run([sys.executable, "-I", "-c", code, str(REPO / "scripts/devkit/agents_vm.py"), str(tmp_path)],
+                          capture_output=True, text=True, timeout=30, check=False, stdin=subprocess.DEVNULL)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout == ("the hc config file under MFR_VM_WORK/home is not a readable regular file; fix or "
+                           "remove it (docs/agents-vm.md#run-the-agents-as-agents)\n")
+    assert stat.S_ISFIFO(config.lstat().st_mode)
 
 
 def test_quiet_hc_never_writes_through_a_link_the_container_planted(tmp_path):

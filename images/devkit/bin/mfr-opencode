@@ -6,7 +6,8 @@
 #                                  the same, exporting OPENCODE_CONFIG=<file> and MFR_WORKER=<name>
 #                                  (how mfr-agent-workers starts a worker: hc run passes no
 #                                  environment, and an env wrapper hides the agent from hc)
-#   mfr-opencode [args]            the controller TUI: opencode --standalone [args]
+#   mfr-opencode [args]            the controller TUI: opencode --standalone [args], started
+#                                  in /etc/opencode/controller (below)
 #
 # - OPENCODE_DISABLE_MODELS_FETCH=1 (without it OpenCode fetches its model catalogue
 #   even with the hardened config), plus the autoupdate and LSP-download switches. The
@@ -17,6 +18,16 @@
 # - The flags that skip the permission policy (--auto, --yolo,
 #   --dangerously-skip-permissions) and the subcommands that run or manage that shared
 #   service or replace the binary are refused.
+# - The controller TUI loads TUI plugins with no plugin.use check: from the plugins/
+#   directory of its config directory (OPENCODE_CONFIG_DIR, else ~/.config/opencode), from
+#   every .opencode/plugins/ between the project root and its working directory, and from
+#   the "plugins" of that config directory's cli.json and of OPENCODE_CLI_CONFIG_CONTENT.
+#   Under /work and HOME a worker can write every one of those, so the TUI starts in the
+#   root-owned, empty /etc/opencode/controller with OPENCODE_CONFIG_DIR pointing there (it
+#   wins over XDG_CONFIG_HOME) and every other OPENCODE_* variable of the caller removed
+#   (several name code to load: native modules, a config). A directory argument
+#   (which moves the TUI before it looks) and --server (whose plugin list the TUI loads)
+#   are refused; it takes only --continue, --session and --prompt.
 # The hardened config itself is the managed file /etc/opencode/opencode.json, which no
 # user or project config overrides. Messages are fixed text.
 set -eu
@@ -54,5 +65,24 @@ case "${1:-}" in
     serve|service|web|upgrade|uninstall)
         die "this subcommand runs or replaces the shared OpenCode service; workers run --standalone (docs/agents-vm.md#required-settings)";;
     -v|--version|-h|--help) exec "$OPENCODE" "$1";;
-    *) exec "$OPENCODE" --standalone "$@";;
 esac
+
+CONTROLLER=/etc/opencode/controller
+value=
+for arg in "$@"; do
+    if [ -n "$value" ]; then value=; continue; fi
+    case "$arg" in
+        -c|--continue|--session=?*|--prompt=?*|--print-logs) ;;
+        -s|--session|--prompt) value=1;;
+        *) die "the controller TUI takes only --continue, --session and --prompt; it starts in $CONTROLLER (docs/agents-vm.md#controller-plugins)";;
+    esac
+done
+[ -z "$value" ] || die "the controller TUI takes only --continue, --session and --prompt; it starts in $CONTROLLER (docs/agents-vm.md#controller-plugins)"
+for name in $(env | sed -n 's/^\(OPENCODE_[A-Za-z0-9_]*\)=.*/\1/p'); do
+    unset "$name"
+done
+if [ ! -d "$CONTROLLER" ] || [ -w "$CONTROLLER" ] || ! cd "$CONTROLLER"; then
+    die "$CONTROLLER is missing or writable; the controller TUI starts only in that root-owned directory (docs/agents-vm.md#controller-plugins)"
+fi
+export OPENCODE_CONFIG_DIR="$CONTROLLER" OPENCODE_DISABLE_MODELS_FETCH=1 OPENCODE_DISABLE_AUTOUPDATE=1 OPENCODE_DISABLE_LSP_DOWNLOAD=1
+exec "$OPENCODE" --standalone "$@"

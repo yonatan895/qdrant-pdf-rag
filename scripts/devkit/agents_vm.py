@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import datetime
+import errno
 import hashlib
 import ipaddress
 import json
@@ -23,6 +24,11 @@ import subprocess
 import sys
 import urllib.parse
 from pathlib import Path
+
+try:
+    import tomllib
+except ImportError:  # python3 before 3.11: quiet_hc then accepts only the file it writes itself
+    tomllib = None  # type: ignore[assignment]
 
 DEFAULT_SITE_ENV = "/etc/mfr-agents/site.env"
 CONTAINER = "mfr-agents"
@@ -75,7 +81,9 @@ MOUNT_PATH = re.compile(r"/[A-Za-z0-9._/-]{1,255}")
 # herdr-core's settings under the container's HOME (MFR_VM_WORK/home): notes = false, so hc never
 # types into an agent's terminal on its own (no notes to parent agents, no <hc> tags).
 HC_CONFIG = (".config", "herdr-core", "config.toml")
-HC_NOTES = re.compile(r"\s*notes\s*=")
+HC_NOTES = re.compile(r"""\s*(?:notes|"notes"|'notes')\s*=""")  # a top-level notes line, bare or quoted
+HC_QUIET = "notes = false\n"
+HC_FIX = "fix or remove it (docs/agents-vm.md#run-the-agents-as-agents)"
 
 
 class Refused(Exception):
@@ -723,12 +731,49 @@ def fence_leaks(site: Site) -> list[str]:
     return [label for label in blocked_labels if results.get(label, "connected") == "connected"]
 
 
-def quiet_hc(work: Path) -> None:
-    """Make `notes = false` hc's only top-level notes setting under work/home; keep every other line.
+def _hc_quieted(old: str) -> str:
+    """old with hc's top-level notes set to false and every other value unchanged, or Refused.
 
-    Idempotent. The directories under MFR_VM_WORK are writable from the container, so this walks them
-    by directory descriptor with O_NOFOLLOW: it runs on the host as the agents user and never writes
-    where a symbolic link points; a link at the file itself is replaced, not followed."""
+    The result is checked by parsing both: tomllib.loads(result) == {**tomllib.loads(old), "notes": False}.
+    A file without a top-level notes key is never edited, only prefixed, so a line inside a multiline
+    string that looks like a notes key is kept. Before python 3.11 (no tomllib) only an absent file or
+    the file this writes is accepted."""
+    if tomllib is None:
+        if old in ("", HC_QUIET):
+            return HC_QUIET
+        raise Refused("the hc config file under MFR_VM_WORK/home holds settings that this python3 cannot "
+                      "check (tomllib needs python 3.11 or later); " + HC_FIX)
+    try:
+        before = tomllib.loads(old)
+    except tomllib.TOMLDecodeError:
+        raise Refused("the hc config file under MFR_VM_WORK/home is not valid TOML; " + HC_FIX) from None
+    if before.get("notes") is False:
+        return old
+    if "notes" in before:
+        lines = old.splitlines()
+        first_table = next((i for i, line in enumerate(lines) if line.lstrip().startswith("[")), len(lines))
+        kept = [line for i, line in enumerate(lines) if i >= first_table or not HC_NOTES.match(line)]
+        text = "\n".join([HC_QUIET.rstrip("\n"), *kept]) + "\n"
+    else:
+        text = HC_QUIET + old + ("\n" if old and not old.endswith("\n") else "")
+    try:
+        after = tomllib.loads(text)
+    except tomllib.TOMLDecodeError:
+        after = None
+    if after != {**before, "notes": False}:
+        raise Refused("the hc config file under MFR_VM_WORK/home sets notes in a form start cannot rewrite; "
+                      "set notes = false at its top or remove it (docs/agents-vm.md#run-the-agents-as-agents)")
+    return text
+
+
+def quiet_hc(work: Path) -> None:
+    """Make `notes = false` hc's top-level notes setting under work/home; keep every other setting.
+
+    Idempotent. Refused with a fixed message, the file untouched, when the file is not a readable regular file,
+    not valid TOML, or sets notes in a form that a parse of the rewrite does not confirm (_hc_quieted).
+    The directories under MFR_VM_WORK are writable from the container, so this walks them by directory
+    descriptor with O_NOFOLLOW: it runs on the host as the agents user and never writes where a
+    symbolic link points; a link at the file itself is replaced, not followed."""
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     fds = [os.open(work, os.O_RDONLY | os.O_DIRECTORY)]
     try:
@@ -742,16 +787,29 @@ def quiet_hc(work: Path) -> None:
                               "it (docs/agents-vm.md#run-the-agents-as-agents)") from error
         here, name = fds[-1], HC_CONFIG[-1]
         try:
-            current = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=here)
-        except OSError:
-            old = None  # absent, or a link: replaced below
+            # O_NONBLOCK: a FIFO planted there opens at once instead of waiting for a writer.
+            current = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=here)
+        except FileNotFoundError:
+            old = ""
+        except OSError as error:
+            if error.errno != errno.ELOOP:  # unreadable, or a socket (ENXIO)
+                raise Refused("the hc config file under MFR_VM_WORK/home is not a readable regular file; "
+                              + HC_FIX) from None
+            old = ""  # a link: replaced below, never followed
         else:
-            with os.fdopen(current, encoding="utf-8") as stream:
-                old = stream.read()
-        lines = old.splitlines() if old else []
-        first_table = next((i for i, line in enumerate(lines) if line.lstrip().startswith("[")), len(lines))
-        kept = [line for i, line in enumerate(lines) if i >= first_table or not HC_NOTES.match(line)]
-        text = "\n".join(["notes = false", *kept]) + "\n"
+            try:
+                if not stat.S_ISREG(os.fstat(current).st_mode):
+                    raise Refused("the hc config file under MFR_VM_WORK/home is not a readable regular file; "
+                                  + HC_FIX)
+                with os.fdopen(current, "rb", closefd=False) as stream:
+                    raw = stream.read()
+            finally:
+                os.close(current)
+            try:
+                old = raw.decode("utf-8")
+            except UnicodeDecodeError:
+                raise Refused("the hc config file under MFR_VM_WORK/home is not valid TOML; " + HC_FIX) from None
+        text = _hc_quieted(old)
         if old == text:
             return
         staged = name + ".mfr-new"

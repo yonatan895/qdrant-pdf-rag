@@ -1,5 +1,8 @@
 """OpenCode's managed policies on the pinned binary: only kit plugins load, no project MCP server starts.
 
+The controller TUI's own plugin loader has no policy check; the last proof shows that mfr-opencode's TUI
+path gives it no worker-writable place to load from.
+
 Host-run, never collected by CI: runs the pinned OpenCode in the sandbox of helpers_opencode_sandbox.py
 (user, net, mount and pid namespaces plus bwrap; a stub model; egress sinks) with the kit's own managed
 config, images/devkit/agents/opencode.json. Needs unshare, bwrap and MFR_OPENCODE_BIN naming the binary
@@ -14,6 +17,7 @@ does load or write, so a pass is never vacuous. Owner doc: docs/agents-vm.md#req
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -182,3 +186,66 @@ def test_the_patch_tool_cannot_add_an_opencode_plugin_either(binary, tmp_path):
                               PATCH_SCRIPT, "gpt-5-sandbox")
     assert control.rc == 0, control.output
     assert written[".opencode/p.js"] == "// planted\n", written
+
+
+# The controller TUI (mfr-opencode with no run) loads TUI plugins itself, with no plugin.use check: every
+# directory in the plugins/ directory of its config directory and of each .opencode/ from the project
+# root down to its working directory, and the "plugins" of the config directory's cli.json (or of a
+# legacy tui.json's "plugin") and of OPENCODE_CLI_CONFIG_CONTENT. Each group is one TUI run: the
+# config-directory sources exclude each other. Labels are the markers the control arm must write.
+TUI_PLUGIN = ('import { writeFileSync } from "node:fs"\n'
+              'writeFileSync("/work/%s.ran", "")\n'
+              'export default { id: "%s", setup: async () => {} }\n')
+TUI_GROUPS = {
+    "home": {"project-dir": "/work/repo/.opencode/plugins/p", "home-dir": "/work/home/.config/opencode/plugins/h",
+             "home-cli-json": "/work/home/plug-cli"},
+    "xdg": {"xdg-dir": "/work/xdg/opencode/plugins/x", "xdg-legacy-tui-json": "/work/xdg/plug-legacy"},
+    "env": {"config-dir-env": "/work/cfgdir/plugins/c", "cli-content-env": "/work/plug-env"},
+}
+# The wrapper's TUI line before the controller fix: offline switches and --standalone, from the repository.
+UNWRAPPED_TUI = ("env OPENCODE_DISABLE_MODELS_FETCH=1 OPENCODE_DISABLE_AUTOUPDATE=1 "
+                 'OPENCODE_DISABLE_LSP_DOWNLOAD=1 "$MFR_OPENCODE_BIN" --standalone')
+
+
+def _tui_plugin(sb: oc.Sandbox, directory: str, label: str) -> None:
+    sb.host(directory).mkdir(parents=True, exist_ok=True)
+    (sb.host(directory) / "tui.js").write_text(TUI_PLUGIN % (label, label), encoding="utf-8")
+
+
+def _tui_run(binary: Path, root: Path, group: str, program: str) -> tuple[oc.Result, set[str]]:
+    sb = oc.Sandbox(root, binary)
+    sb.plugin("/etc/opencode/plugins/kit.js", "kit")  # a server plugin: loads in the TUI's standalone server
+    _tui_plugin(sb, "/etc/opencode/plugins/kit-tui", "kit-dir-tui")
+    # Root-owned in the image, read-only here: the one place the wrapper lets the TUI look. A plugin
+    # placed there shows, in the same run, that the TUI started and did look.
+    _tui_plugin(sb, "/etc/opencode/controller/plugins/c", "controller-dir")
+    for label, directory in TUI_GROUPS[group].items():
+        _tui_plugin(sb, directory, label)
+    if group == "home":
+        sb.write_json("/work/home/.config/opencode/cli.json", {"plugins": ["/work/home/plug-cli"]})
+    elif group == "xdg":
+        sb.env["XDG_CONFIG_HOME"] = "/work/xdg"
+        sb.write_json("/work/xdg/opencode/tui.json", {"plugin": ["/work/xdg/plug-legacy"]})
+    else:
+        sb.env["OPENCODE_CONFIG_DIR"] = "/work/cfgdir"
+        sb.env["OPENCODE_CLI_CONFIG_CONTENT"] = json.dumps({"plugins": ["/work/plug-env"]})
+    # The TUI in a pty for a fixed time, from the repository, as a person starts the controller there.
+    command = (f'timeout -s KILL 20 script -qfec "{program} --prompt Start-now" /dev/null '
+               "</dev/null >/work/logs/tui.out 2>&1")
+    result = sb.run(command, timeout=60)
+    return result, {p.stem for p in sb.work.glob("*.ran")}
+
+
+@pytest.mark.parametrize("group", sorted(TUI_GROUPS))
+def test_the_controller_tui_loads_no_plugin_a_worker_can_plant(binary, tmp_path, group):
+    if shutil.which("script") is None:
+        pytest.skip("OpenCode sandbox: missing script (util-linux)")
+    result, markers = _tui_run(binary, tmp_path / "kit", group, "mfr-opencode")
+    assert markers == {"controller-dir"}, result.output
+    assert result.loaded == {"kit"} and result.sinks == [], result.output
+    assert any(r.get("kind") == "primary" for r in result.stub), result.output  # the prompt reached the model
+    # Control: the same plants and environment through the TUI line the wrapper had before load all of them.
+    control, planted = _tui_run(binary, tmp_path / "control", group, UNWRAPPED_TUI)
+    assert planted == set(TUI_GROUPS[group]), control.output
+    assert control.loaded == {"kit"} and control.sinks == [], control.output
+    assert any(r.get("kind") == "primary" for r in control.stub), control.output
