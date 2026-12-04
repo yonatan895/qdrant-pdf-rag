@@ -21,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import zipfile
 from pathlib import Path
 
@@ -154,7 +155,8 @@ def _restart(state):
 
 def _client(state, *args, cwd=None):
     done = subprocess.run([sys.executable, "-I", str(CLIENT), *args], cwd=cwd or state.get("work"),
-                          env={**os.environ, **GIT_ENV, "MFR_GL_SOCKET": str(state["short"] / "gitlab.sock")},
+                          env={**os.environ, **GIT_ENV, "MFR_GL_SOCKET": str(state["short"] / "gitlab.sock"),
+                               **state.get("client_env", {})},
                           capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL, timeout=120)
     state["responses"].append(done.stdout + done.stderr)
     return done
@@ -218,6 +220,17 @@ def test_clone_push_and_draft_merge_request_reach_the_remote_with_the_fixed_opti
     assert json.loads(done.stdout) == {"branch": "agents/t1", "old": None, "new": first, "merge_request": None}
     assert _remote_sha(env, "agents/t1") == first
     second = _commit(env, name="more")
+    # The description ends with the branch's open advisor notes, as mfr-notes counts them: one of two
+    # notes for this worker is acknowledged, a third belongs to another worker.
+    notes = env["tmp"] / "notes"
+    notes.mkdir()
+    (notes / "advisor.json").write_text(json.dumps({"epoch": int(time.time())}) + "\n")
+    (notes / "notes.jsonl").write_text("".join(json.dumps({"id": f"{n:016x}", "worker": w, "check": "C3",
+                                                           "text": "Heads up"}) + "\n"
+                                               for n, w in ((1, "t1"), (2, "t1"), (3, "t2"))))
+    (env["tmp"] / "acks.jsonl").write_text(json.dumps({"id": f"{2:016x}"}) + "\n")
+    env["client_env"] = {"MFR_NOTES_BIN": str(CLIENT.parent / "mfr-notes"), "MFR_NOTES_DIR": str(notes),
+                         "MFR_NOTES_ACKS": str(env["tmp"] / "acks.jsonl")}
     done = _client(env, "mr-draft", "--title", 'Fix it -o ci.skip "x" -o ci.variable=A=1',
                    "--description", "one line; -o merge_request.merge_when_pipeline_succeeds")
     assert done.returncode == 0, done.stderr
@@ -228,7 +241,8 @@ def test_clone_push_and_draft_merge_request_reach_the_remote_with_the_fixed_opti
     assert received == [[], [
         "merge_request.create", "merge_request.draft", "merge_request.target=main",
         'merge_request.title=Draft: Fix it -o ci.skip "x" -o ci.variable=A=1',
-        "merge_request.description=one line; -o merge_request.merge_when_pipeline_succeeds"], []]
+        "merge_request.description=one line; -o merge_request.merge_when_pipeline_succeeds Open advisor notes: 1"],
+        []]
     pushes = [e for e in _audit(env) if e["op"] in ("push", "mr-draft")]
     assert [(e["op"], e["result"], e["ref"], e["old_sha"], e["new_sha"]) for e in pushes] == [
         ("push", "ok", "agents/t1", None, first), ("mr-draft", "ok", "agents/t1", first, second)]
@@ -361,6 +375,19 @@ def test_titles_and_descriptions_with_control_characters_or_bad_lengths_are_refu
         "ok": False, "code": "GL005",
         "message": "refused: the title or description is empty, too long or has control characters"}
     assert _remote_sha(env, "agents/t1") is None
+
+
+def test_mr_draft_refuses_a_description_that_the_notes_suffix_takes_past_500_characters(env):
+    """The client appends "Open advisor notes: <n>" (unknown here: no advisor); the broker's 500-character
+    limit holds for the whole description, so the client refuses before any bundle leaves."""
+    _commit(env)
+    done = _client(env, "mr-draft", "--title", "T", "--description", "x" * 480)
+    assert (done.returncode, done.stderr) == (
+        2, "mfr-gitlab: GL005 refused: the title or description is empty, too long or has control characters\n")
+    assert _remote_sha(env, "agents/t1") is None
+    done = _client(env, "mr-draft", "--title", "T")
+    assert done.returncode == 0, done.stderr
+    assert "merge_request.description=Open advisor notes: unknown" in env["options"].read_text().splitlines()
 
 
 @pytest.mark.parametrize("request_bytes", [

@@ -148,7 +148,7 @@ Developer role), held on the agents VM by its GitLab broker container.
 | GitLab | Existing: ADR-0010 TD4, the user's own `read_api` token | Existing: the project's own repository with a Developer-role project token, held only by the VM's GitLab broker container: `agents/*` branches fast-forward only, draft merge requests, and a fixed table of read-only API calls ([agents-vm](../agents-vm.md#gitlab-broker)). **This ADR:** no other project |
 | Mail | Existing: ADR-0010 TD1, a separate Team model; not approved, needs its own decision | **This ADR:** none |
 | Feedback store | Existing: ADR-0005, the agent's answer-record and rating writes; no read path for users | **This ADR:** rated-case export files only, no live query: the single exception of D1. Needs the improvement loop's ADR-0005 amendment first |
-| Model gateway | Existing: per-leg keys, the agent's (AGENTS.md) and Open WebUI's own (ADR-0010 TD3). Not a data source | Existing: their own dev key ([agents-vm](../agents-vm.md#required-settings)). It carries replayed case text (D1) |
+| Model gateway | Existing: per-leg keys, the agent's (AGENTS.md) and Open WebUI's own (ADR-0010 TD3). Not a data source | Existing: their own dev key ([agents-vm](../agents-vm.md#required-settings)). It carries replayed case text (D1), and, when the advisor's model stage is on, the workers' changed hunks, briefs, command table and the standing decisions under the same dev key, the same class of content ([advisor](../agents-vm.md#advisor)) |
 
 How the agent class's identity is issued is **open (a)**.
 

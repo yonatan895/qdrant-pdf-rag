@@ -71,6 +71,13 @@ BROKER = "mfr-gitlab-broker"
 SIDE_TOOLS = ("mfr-gitlab-broker", "mfr-gitlab")
 BROKER_CPUS, BROKER_MIB, BROKER_PIDS = 1, 512, 256
 BROKER_CA = "/etc/mfr-broker/gitlab-ca.pem"
+# The advisor container (docs/agents-vm.md#advisor): /work read-only, the notes and its state
+# read-write, no GitLab secret, the dev LiteLLM key and a network only with the model stage on.
+ADVISOR = "mfr-advisor"
+ADVISOR_TOOLS = ("mfr-advisor", "mfr-notes")
+ADVISOR_CPUS, ADVISOR_MIB, ADVISOR_PIDS = 1, 1024, 256
+# Where the notes appear in mfr-agents (read-only) and in the advisor (read-write).
+NOTES_MOUNT, ADVISOR_NOTES, ADVISOR_STATE = "/work/.mfr/notes", "/srv/mfr-notes", "/srv/mfr-advisor"
 GITLAB_TARGET = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 GITLAB_PROJECT = re.compile(r"[0-9]{1,12}|[A-Za-z0-9_][A-Za-z0-9._-]*(?:/[A-Za-z0-9_][A-Za-z0-9._-]*){1,9}")
 # The maintainer's standing decisions (docs/agents-vm.md#standing-decisions): outside MFR_VM_WORK,
@@ -166,6 +173,15 @@ class Site:
         if label not in VOLUME_LABELS:
             raise Refused("MFR_VM_VOLUME_LABEL is Z (SELinux private, the default), z (shared) or none")
         self.volume_suffix = VOLUME_LABELS[label]
+        # The advisor (on by default) and its opt-in model stage and controller message.
+        self.advisor = on_off(values, "MFR_VM_ADVISOR", "on")
+        self.advisor_model = on_off(values, "MFR_VM_ADVISOR_MODEL", "off")
+        self.advisor_send = values.get("MFR_VM_ADVISOR_SEND") or "off"
+        if self.advisor_send not in ("off", "controller"):
+            raise Refused("MFR_VM_ADVISOR_SEND is off or controller")
+        self.advisor_controller = values.get("MFR_VM_ADVISOR_CONTROLLER") or "ctl"
+        if not TERMINAL.fullmatch(self.advisor_controller) or "/" in self.advisor_controller:
+            raise Refused("MFR_VM_ADVISOR_CONTROLLER is not an hc terminal name")
         loopback = self.blocked["host-loopback"][0]
         if not loopback.is_loopback:
             raise Refused("the host-loopback negative control must be a loopback address (127.0.0.1)")
@@ -239,6 +255,13 @@ def networks(values: dict[str, str], key: str, optional: bool = False) -> list:
             raise Refused(f"{key} holds a range broader than /16 (IPv4) or /48 (IPv6)")
         out.append(net)
     return out
+
+
+def on_off(values: dict[str, str], key: str, default: str) -> bool:
+    value = values.get(key) or default
+    if value not in ("on", "off"):
+        raise Refused(f"{key} is on or off")
+    return value == "on"
 
 
 def ports(values: dict[str, str], key: str) -> list[int]:
@@ -606,7 +629,7 @@ def run_args(site: Site) -> list[str]:
             f"--memory-reservation={REQUEST_MIB}m", f"--cpu-shares={REQUEST_CPUS * 1024}",
             "--pids-limit=4096", "--cap-drop=all", "--security-opt=no-new-privileges",
             USERNS, RUN_USER,
-            f"--volume={site.work}:/work{site.volume_suffix}",
+            f"--volume={site.work}:/work{work_suffix(site)}",
             # The broker's socket and spool, shared with the broker container.
             f"--volume={site.side / 'run'}:/run/mfr{shared_suffix(site)}",
             "--env=HOME=/work/home",
@@ -615,6 +638,9 @@ def run_args(site: Site) -> list[str]:
             f"--env=MFR_LLM_BASE_URL={site.base_url}", f"--env=MFR_LLM_MODEL={site.model}"]
     if site.worker_time_limit:
         argv.append(f"--env=MFR_AGENT_TIME_LIMIT_S={site.worker_time_limit}")
+    if site.advisor:
+        # The advisor's notes, read-only inside the worktree mount.
+        argv.append(f"--volume={site.side / 'notes'}:{NOTES_MOUNT}{read_only(shared_suffix(site))}")
     argv += [f"--secret={name}" for name in SECRETS]
     return argv
 
@@ -642,6 +668,36 @@ def shared_suffix(site: Site) -> str:
     """A directory two containers mount needs the shared label: with :Z each container's
     private label would lock the other out."""
     return "" if site.volume_suffix == "" else ":z"
+
+
+def work_suffix(site: Site) -> str:
+    """/work's label: shared when the advisor mounts it too, else MFR_VM_VOLUME_LABEL."""
+    return shared_suffix(site) if site.advisor else site.volume_suffix
+
+
+def read_only(suffix: str) -> str:
+    return ":ro" + ("," + suffix[1:] if suffix else "")
+
+
+def advisor_args(site: Site, decisions: list[str]) -> list[str]:
+    """The advisor: /work read-only, the notes and its state read-write, the standing decisions
+    read-only, no GitLab secret. Without the model stage it has no network and no key; hc's
+    socket under /work/home is a file, so the labels need neither."""
+    model = ["--env=MFR_ADVISOR_MODEL=on", f"--env=MFR_LLM_BASE_URL={site.base_url}",
+             f"--env=MFR_LLM_MODEL={site.model}", *[f"--secret={name}" for name in SECRETS]] \
+        if site.advisor_model else ["--network=none", "--env=MFR_ADVISOR_MODEL=off"]
+    return ["podman", "run", "-d", "--name", ADVISOR, "--init", "--pull=never", "--restart=on-failure",
+            f"--cpus={ADVISOR_CPUS}", f"--memory={ADVISOR_MIB}m", f"--memory-swap={ADVISOR_MIB}m",
+            f"--pids-limit={ADVISOR_PIDS}", "--cap-drop=all", "--security-opt=no-new-privileges",
+            USERNS, RUN_USER,
+            f"--volume={site.work}:/work{read_only(shared_suffix(site))}",
+            f"--volume={site.side / 'notes'}:{ADVISOR_NOTES}{shared_suffix(site)}",
+            f"--volume={site.side / 'advisor'}:{ADVISOR_STATE}{site.volume_suffix}",
+            *decisions,
+            f"--env=HOME={ADVISOR_STATE}/home", "--env=KUBECONFIG=/dev/null",
+            f"--env=MFR_ADVISOR_NOTES={ADVISOR_NOTES}", f"--env=MFR_ADVISOR_STATE={ADVISOR_STATE}",
+            f"--env=MFR_ADVISOR_SEND={site.advisor_send}", f"--env=MFR_ADVISOR_CONTROLLER={site.advisor_controller}",
+            *model, site.image, ADVISOR, "watch"]
 
 
 def broker_args(site: Site) -> list[str]:
@@ -675,13 +731,32 @@ def readable_file(path: Path) -> bool:
     return True
 
 
-def side_containers(site: Site, gitlab_secret: bool) -> list[tuple[str, list[str]]]:
-    """(name, full podman argv) of each side container, started before mfr-agents. The
-    advisor container joins this list in its own change (docs/agents-vm.md#side-containers)."""
+def side_containers(site: Site, gitlab_secret: bool, decisions: list[str] | None = None) -> list[tuple[str, list[str]]]:
+    """(name, full podman argv) of each side container, started before mfr-agents
+    (docs/agents-vm.md#side-containers)."""
     containers = []
     if gitlab_secret:
         containers.append((BROKER, broker_args(site)))
+    if site.advisor:
+        containers.append((ADVISOR, advisor_args(site, decisions or [])))
     return containers
+
+
+def plain_dirs(root: Path, names: tuple[str, ...]) -> None:
+    """Create root/names... without following a link: the tree under MFR_VM_WORK is the workers'."""
+    fds = [os.open(root, os.O_RDONLY | os.O_DIRECTORY)]
+    try:
+        for name in names:
+            with contextlib.suppress(FileExistsError):
+                os.mkdir(name, 0o755, dir_fd=fds[-1])
+            try:
+                fds.append(os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fds[-1]))
+            except OSError as error:
+                raise Refused("the notes mount point MFR_VM_WORK/.mfr/notes is not a plain directory; remove it "
+                              "(docs/agents-vm.md#advisor)") from error
+    finally:
+        for fd in fds:
+            os.close(fd)
 
 
 def preflight_problems(site: Site, root: Path = Path("/"), uid: int | None = None) -> list[str]:
@@ -860,15 +935,24 @@ def start(site: Site) -> int:
               "sh", "-c", probe).returncode != 0:
         raise Refused("the kit image lacks mfr-gitlab-broker or mfr-gitlab; load a kit built from this "
                       "release (docs/agents-vm.md#load-the-kit-image)")
+    if site.advisor:
+        probe = " && ".join(f"command -v {tool} >/dev/null" for tool in ADVISOR_TOOLS)
+        if podman("run", "--rm", "--pull=never", "--network=none", USERNS, RUN_USER, site.image,
+                  "sh", "-c", probe).returncode != 0:
+            raise Refused("the kit image lacks mfr-advisor or mfr-notes; load a kit built from this release, or "
+                          "set MFR_VM_ADVISOR=off (docs/agents-vm.md#load-the-kit-image)")
     gitlab_secret = podman("secret", "exists", GITLAB_SECRET).returncode == 0
     if not gitlab_secret:
         print(f"agents-vm: the Podman secret {GITLAB_SECRET} does not exist: the GitLab broker does not "
               "start and mfr-gitlab answers GL020 (docs/agents-vm.md#gitlab-broker)", file=sys.stderr)
     # quiet_hc creates work/home itself, by descriptor: a link the workers left there is refused, not followed.
-    for directory in (site.side / "run", site.side / "broker" / "home", site.work):
+    for directory in (site.side / "run", site.side / "broker" / "home", site.side / "notes",
+                      site.side / "advisor" / "home", site.work):
         directory.mkdir(parents=True, exist_ok=True)
     quiet_hc(site.work)
-    for _, argv in side_containers(site, gitlab_secret):
+    if site.advisor:
+        plain_dirs(site.work, (".mfr", "notes"))
+    for _, argv in side_containers(site, gitlab_secret, mount):
         done = subprocess.run(argv, stdin=subprocess.DEVNULL, check=False)
         if done.returncode != 0:
             return done.returncode

@@ -5,7 +5,8 @@ Checks KIT_COMMANDS and AGENT_COMMANDS against the image (test_devkit_kit.py che
 MFR_DEVKIT_IMAGE or the local devkit-pin.txt digest (never pulled), else it skips (not a pass).
 Run after changing the kit's RPMs, tools, base or /etc/opencode, or when a gap script calls a new
 command. The plugin-directory check fails on a kit pinned before that directory existed, and the
-follower-plugin checks on a kit built before that plugin was added."""
+follower-plugin checks on a kit built before that plugin was added, the advisor check on a kit built
+before mfr-advisor (MFR_DEVKIT_ADVISOR_FROM_TREE=1 proves this tree's copy on the pinned image)."""
 from __future__ import annotations
 
 import hashlib
@@ -154,7 +155,7 @@ def test_workers_record_and_check_the_standing_decisions_on_the_kit_image(tmp_pa
         assert (meta["decisions_sha256"], meta["decisions_bytes"]) == (sha, 19)
         collect = ("collect", "--tasks", "/work/tasks.txt", "--logs", "/work/logs", "--repo", "/work/repo",
                    "--strict-decisions")
-        assert workers(*collect).stdout.splitlines()[-1] == "workers=1 failures=0 stale-decisions=0"
+        assert workers(*collect).stdout.splitlines()[-1] == "workers=1 failures=0 stale-decisions=0 advisor=absent"
         with decisions.open("ab") as handle:  # in place: the read-only mount shows it
             handle.write(b"- 2026-12-04 second\n")
         stale = workers(*collect, check=False)
@@ -171,7 +172,8 @@ def test_workers_record_and_check_the_standing_decisions_on_the_kit_image(tmp_pa
 
 # Each attempt as the runtime uid; "refused" unless the write took effect.
 MANAGED_WRITES = r"""
-for d in /etc/opencode /etc/opencode/plugins /etc/opencode/plugins/mfr-follower.js /etc/opencode/controller; do
+for d in /etc/opencode /etc/opencode/plugins /etc/opencode/plugins/mfr-follower.js /etc/opencode/controller \
+    /etc/opencode/controller/AGENTS.md; do
   stat -c "%n %u:%g %a" "$d"
 done
 ls -A /etc/opencode/controller
@@ -184,20 +186,23 @@ try config-overwrite 'echo {} > /etc/opencode/opencode.json'
 try config-rename 'mv /etc/opencode/opencode.json /etc/opencode/o2'
 try controller-file 'mkdir -p /etc/opencode/controller/plugins'
 try controller-rename 'mv /etc/opencode/controller /etc/opencode/c2'
+try controller-notes 'echo x > /etc/opencode/controller/AGENTS.md'
 """
 
 
 def test_the_runtime_uid_cannot_write_the_managed_config_or_the_kit_plugin_directory(image):
     # The managed policy loads plugins only from /etc/opencode/plugins (docs/agents-vm.md#required-settings);
-    # the controller TUI looks only in the empty /etc/opencode/controller (docs/agents-vm.md#controller-plugins).
+    # the controller TUI looks only in /etc/opencode/controller, which holds only the kit's AGENTS.md
+    # (docs/agents-vm.md#controller-plugins, #advisor).
     run = subprocess.run(["docker", "run", "--rm", "--network", "none", "--user", SMOKE_USER, image,
                           "sh", "-c", MANAGED_WRITES], capture_output=True, text=True, timeout=120, check=False)
     assert run.returncode == 0, run.stderr[-2000:]
     assert run.stdout.splitlines() == [
         "/etc/opencode 0:0 755", "/etc/opencode/plugins 0:0 755", "/etc/opencode/plugins/mfr-follower.js 0:0 644",
-        "/etc/opencode/controller 0:0 755",
+        "/etc/opencode/controller 0:0 755", "/etc/opencode/controller/AGENTS.md 0:0 644", "AGENTS.md",
         "plugin-file refused", "kit-plugin-overwrite refused", "plugin-dir-rename refused", "plugin-dir-chmod refused",
-        "config-overwrite refused", "config-rename refused", "controller-file refused", "controller-rename refused"]
+        "config-overwrite refused", "config-rename refused", "controller-file refused", "controller-rename refused",
+        "controller-notes refused"]
 
 
 # A worker run as the runtime uid, offline, against the stub model inside the container: it reaches the
@@ -231,3 +236,49 @@ def test_a_worker_as_the_runtime_uid_runs_on_the_managed_config(image, tmp_path)
     # The kit's follower plugin loaded from /etc/opencode/plugins and kept the worker's ledger, named by
     # the launch line's --mfr-worker (docs/agents-vm.md#follower-plugin).
     assert json.loads(lines[1]) == [["start", "w-1", None], ["step", "w-1", None], ["end", "w-1", "succeeded"]], lines
+
+
+ADVISOR_SETUP = r"""set -e
+git init -q -b main /work/repo
+git -C /work/repo -c user.email=t@example.com -c user.name=T commit -q --allow-empty -m base
+BASE=$(git -C /work/repo rev-parse HEAD)
+git -C /work/repo worktree add -q -b agents/w-1 /work/agent-worktrees/w-1 HEAD
+mkdir -p /work/agent-worktrees/.briefs /work/.mfr/ledger /work/side
+printf 'TASK BRIEF\n\n- WHERE: docs/\n' > /work/agent-worktrees/.briefs/w-1.md
+printf '{"decisions_sha256": null, "base": "%s"}' "$BASE" > /work/agent-worktrees/.briefs/w-1.meta.json
+mkdir -p /work/agent-worktrees/w-1/src && echo 'x = 1' > /work/agent-worktrees/w-1/src/x.py
+git -C /work/agent-worktrees/w-1 add -A
+git -C /work/agent-worktrees/w-1 -c user.email=t@example.com -c user.name=T commit -q -m work
+L=/work/.mfr/ledger/w-1.jsonl
+echo '{"v":1,"t":1,"w":"w-1","s":"s","n":0,"k":"start","cwd":"/work/agent-worktrees/w-1"}' > $L
+for n in 1 2 3; do
+  echo '{"v":1,"t":1,"w":"w-1","s":"s","n":'$n',"k":"tool","phase":"after","tool":"shell","status":"error","cmd":"git push origin HEAD","exit":null}' >> $L
+done
+echo '{"v":1,"t":1,"w":"w-1","s":"s","n":4,"k":"tool","phase":"after","tool":"write","status":"completed","op":"write","path":"src/x.py"}' >> $L
+echo '{"v":1,"t":1,"w":"w-1","s":"s","n":5,"k":"end","outcome":"succeeded"}' >> $L
+"""
+
+
+def test_the_advisor_and_mfr_notes_run_on_the_kit_images_python_and_git(image):
+    """Runs the image's own mfr-advisor and mfr-notes; MFR_DEVKIT_ADVISOR_FROM_TREE=1 mounts this tree's
+    copies over them, to prove a change before the kit is rebuilt (a kit built before the advisor fails)."""
+    name = f"mfr-advisor-contract-{os.getpid()}"
+    overlay = []
+    if os.environ.get("MFR_DEVKIT_ADVISOR_FROM_TREE") == "1":
+        for tool in ("mfr-advisor", "mfr-notes"):
+            overlay += ["--volume", f"{REPO / 'images/devkit/bin' / tool}:/usr/local/bin/{tool}:ro"]
+    _docker("run", "-d", "--rm", "--name", name, "--network", "none", "--user", SMOKE_USER, "--memory", "256m",
+            "--tmpfs", "/work:rw,exec,mode=1777", "--env", "HOME=/work/home", *overlay, image, "sleep", "600")
+    try:
+        _docker("exec", name, "sh", "-c", ADVISOR_SETUP)
+        once = _docker("exec", "--env", "MFR_ADVISOR_WORK=/work", "--env", "MFR_ADVISOR_NOTES=/work/side/notes",
+                       "--env", "MFR_ADVISOR_STATE=/work/side/state", name, "mfr-advisor", "once")
+        assert once.stdout == "worker=w-1 notes=3 dropped_no_evidence=0 suppressed=0\n"
+        listed = _docker("exec", "--env", "MFR_NOTES_DIR=/work/side/notes", "--env", "MFR_NOTES_ACKS=/work/acks.jsonl",
+                         name, "mfr-notes", "list", "--worker", "w-1", "--count")
+        assert listed.stdout == "3\n"
+        rows = [json.loads(line) for line in _docker("exec", name, "cat", "/work/side/notes/notes.jsonl").stdout
+                .splitlines()]
+        assert sorted(r["check"] for r in rows) == ["C3", "C5", "C8"]
+    finally:
+        _docker("rm", "-f", name, check=False)

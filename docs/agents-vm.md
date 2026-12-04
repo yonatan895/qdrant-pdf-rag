@@ -19,11 +19,13 @@ real rootless Podman in `tests/agents_vm_decisions_contracts.py` (host-run, like
 fence check). The GitLab broker runs across two kit containers in
 `tests/devkit_gitlab_broker_contracts.py` (host-run, Docker; a skip is not a pass).
 The follower plugin, the launch line and hc's view of a worker run on the
-pinned binaries in the same sandbox with `tests/opencode_follower_contracts.py`.
+pinned binaries in the same sandbox with `tests/opencode_follower_contracts.py`. The advisor runs
+on a real worker's ledger and under the pinned hc in `tests/opencode_advisor_contracts.py`, and
+against the 2026-12-03 calibration set in `tests/advisor_calibration_replay.py` (both host-run).
 Source of authority: this file and the dev kit of [ADR-0009 §8](adr/0009-gap-fork.md#8-dev-workspace-image-and-dev-kit-d3).
 Decision owners: `images/devkit/agents/` (pins, licences, config, plugins, build verifier),
 `images/devkit/bin/mfr-opencode`, `mfr-agent-workers`, `mfr-gitlab` and
-`mfr-gitlab-broker`, `scripts/devkit/agents_vm.py` (fence, proof, containers, viewer), and
+`mfr-gitlab-broker`, `mfr-advisor` and `mfr-notes`, `scripts/devkit/agents_vm.py` (fence, proof, containers, viewer), and
 this file.
 
 ## What the kit image holds
@@ -37,8 +39,8 @@ this file.
 | Hardened config | `/etc/opencode/opencode.json`, OpenCode's managed config on Linux: root-owned, highest precedence; `/etc/opencode` mode 0755 | `images/devkit/agents/opencode.json` |
 | Kit plugin directory | `/etc/opencode/plugins/`, root:root 0755, the only place OpenCode's server loads plugins from (setting 6) | `images/Containerfile.devkit` |
 | Follower plugin | `/etc/opencode/plugins/mfr-follower.js`, root:root 0644: every OpenCode run's ledger and the standing decisions in every request ([follower plugin](#follower-plugin)) | `images/devkit/agents/plugins/mfr-follower.js` |
-| Controller directory | `/etc/opencode/controller/`, root:root 0755, empty: the controller TUI's working and config directory ([controller plugins](#controller-plugins)) | `images/Containerfile.devkit` |
-| Wrappers | `mfr-opencode`, `mfr-agent-workers`, `mfr-test`, `mfr-gitlab` (client) and `mfr-gitlab-broker` ([GitLab broker](#gitlab-broker)) | `images/devkit/bin/` |
+| Controller directory | `/etc/opencode/controller/`, root:root 0755, holding only `AGENTS.md` (root:root 0644, the controller's instructions for the [advisor's notes](#advisor)): the controller TUI's working and config directory ([controller plugins](#controller-plugins)) | `images/Containerfile.devkit`, `images/devkit/agents/controller-notes.md` |
+| Wrappers | `mfr-opencode`, `mfr-agent-workers`, `mfr-test`, `mfr-gitlab` (client) and `mfr-gitlab-broker` ([GitLab broker](#gitlab-broker)), `mfr-advisor` and `mfr-notes` ([advisor](#advisor)) | `images/devkit/bin/` |
 
 Trust is HTTPS plus the pinned sha256 (neither project signs its releases). The connected-side image build downloads each pinned origin in its
 `agent-tools` stage; `install_agent_tools.py` refuses the archive, the binary, a
@@ -187,6 +189,13 @@ the broker container only, where git and the API client both use it; without the
 image's system trust store applies and a private CA makes every broker call answer GL011.
 Who owns the firewall rules is noted in the private install record.
 
+`MFR_VM_ADVISOR` (`on` by default) runs the [advisor](#advisor) beside the workers;
+`MFR_VM_ADVISOR_MODEL` (`off` by default) turns on its model stage, which gives the advisor
+container the dev LiteLLM key and a network; `MFR_VM_ADVISOR_SEND` (`off` or `controller`)
+types a line about each new note into the controller terminal named by
+`MFR_VM_ADVISOR_CONTROLLER` (default `ctl`, an hc terminal name). `start` refuses other
+values.
+
 `MFR_VM_DECISIONS` (default `/etc/mfr-agents/standing-decisions.md`) names the
 [standing-decisions file](#standing-decisions). It must be an absolute path of letters,
 digits and `._/-` (Podman's `--volume` syntax reads `:` and `,`) outside
@@ -260,7 +269,7 @@ podman stop mfr-agents                                                  # if it 
 sudo python3 scripts/devkit/agents_vm.py install-fence --remove        # admin
 python3 scripts/devkit/agents_vm.py proof --fence-off --output /path/to/private/proof-open.json
 sudo python3 scripts/devkit/agents_vm.py install-fence                 # admin, at once
-podman rm -f mfr-gitlab-broker mfr-agents && python3 scripts/devkit/agents_vm.py start  # if they ran
+podman rm -f mfr-gitlab-broker mfr-advisor mfr-agents && python3 scripts/devkit/agents_vm.py start  # if they ran
 ```
 
 Each run probes from the host shell and from inside a kit container (`podman run
@@ -285,7 +294,7 @@ python3 scripts/devkit/agents_vm.py start
 ```
 
 To recreate the containers (a new kit image, a rotated secret, a changed site env file):
-`podman rm -f mfr-gitlab-broker mfr-agents`, then `start` again.
+`podman rm -f mfr-gitlab-broker mfr-advisor mfr-agents`, then `start` again.
 
 `start` (like `proof`) refuses unless it runs as `agents` (a uid with no passwd entry
 is not `agents`) and the fence is in force for that uid:
@@ -327,6 +336,17 @@ give each container a private label and lock the other out); `broker/` takes
 `MFR_VM_VOLUME_LABEL`. Without the secret, `start` says so, starts `mfr-agents` alone,
 and `mfr-gitlab` answers GL020. The broker shares the agents uid, so the egress fence
 applies to it too.
+
+With `MFR_VM_ADVISOR=on` (the default) `start` also checks that the image holds `mfr-advisor`
+and `mfr-notes` (an older kit is refused with a fixed message; `MFR_VM_ADVISOR=off` starts
+without it) and runs `mfr-advisor` ([advisor](#advisor)): the same flags and user mapping,
+1 CPU, 1 GiB and 256 pids, `MFR_VM_WORK` read-only at `/work`, `MFR_VM_SIDE/notes` at
+`/srv/mfr-notes`, `MFR_VM_SIDE/advisor` at `/srv/mfr-advisor`, the standing-decisions file
+read-only, and `--network=none` with no secret unless `MFR_VM_ADVISOR_MODEL=on` (then the dev
+LiteLLM key and the LiteLLM URL and model). `mfr-agents` gets `MFR_VM_SIDE/notes` read-only at
+`/work/.mfr/notes`; `start` creates that mount point as a plain directory and refuses a link
+on its path. Two containers then mount `MFR_VM_WORK`, so it takes the shared label `z` while
+the advisor runs.
 
 **Resources.** For one controller and three workers the trial measured about 4
 OpenCode instances at 210 to 360 MiB each and a 6 MB hc core, with up to 1.5 CPU per
@@ -403,7 +423,9 @@ project root down to its working directory, and the `plugins` of that config dir
 `HOME=/work/home` and the repositories under `/work`, a worker can write every one of
 those, and a plugin planted there ran in the controller. So `mfr-opencode` without `run`:
 
-- starts the TUI in the root-owned, empty `/etc/opencode/controller` and sets
+- starts the TUI in the root-owned `/etc/opencode/controller` (which holds only the kit's
+  `AGENTS.md`, read as that directory's project instructions: the [advisor](#advisor)'s notes
+  instructions, which workers never load) and sets
   `OPENCODE_CONFIG_DIR` to it (that wins over `XDG_CONFIG_HOME`), and refuses to start when
   the directory is missing or writable;
 - removes every other `OPENCODE_*` variable of the caller (several name a config or code to
@@ -559,7 +581,7 @@ directory loses records, not the run). Proven on the pinned binary by
   | `step` | `tokens_in`, `tokens_out`, `retry` (provider retries before this step) |
   | `decisions` | `sha256`, written when the injected file's hash changes |
   | `refusal` | one per tool call OpenCode refused, after that call's `tool` records: `call`, `tool`, `kind`, `permission` (the refused permission: `shell`, `edit`, `external_directory`, …; `null` for `unavailable`), `pattern`, `subject`, `cut` when `subject` was longer, `untrusted` (`true` whenever `subject` is set) |
-  | `end` | `outcome` succeeded/failed (an interrupted run, or one that ended without reporting, is failed), `head`, `commits_ahead` and `dirty_files` (always `null`: they need git, which the plugin does not run; read them from the worktree), `retry`, `refusals` (the refusals this execution met; a capped or unwritable ledger holds fewer records) |
+  | `end` | `outcome` succeeded/failed (an interrupted run, or one that ended without reporting, is failed), `head`, `commits_ahead` and `dirty_files` (always `null`: they need git, which the plugin does not run; the [advisor](#advisor) computes them from the worktree), `retry`, `refusals` (the refusals this execution met; a capped or unwritable ledger holds fewer records) |
   | `error` | `where`, a fixed code (`decisions-unreadable`, `decisions-oversize`, `decisions-encoding`, `decisions-replaced`, `line-cap`, `worker-name`, `register-…`, …), never a message |
 
   A line is at most 4 KiB (a longer record becomes an `error` with `where` `line-cap`); at
@@ -599,6 +621,112 @@ directory loses records, not the run). Proven on the pinned binary by
   headless run reports no working or idle status: the labels and the ledger, not the agent
   name, are where a worker and its progress show.
 
+<a id="advisor"></a>
+### Advisor
+
+A worker's ledger is a claim, and nobody reads every ledger while many workers run. The
+advisor reads each worker's ledger and branch and leaves notes, each a claim with evidence it
+re-checked in code; the controller (or a person) reads them before a branch is pushed. It
+changes nothing in `/work` and never talks to a worker.
+
+- **Where it runs.** `mfr-advisor watch` in the `mfr-advisor` container ([side
+  containers](#side-containers)): `MFR_VM_WORK` read-only at `/work`, `MFR_VM_SIDE/notes`
+  read-write at `/srv/mfr-notes` (inside `mfr-agents` the same directory is
+  `/work/.mfr/notes`, read-only), `MFR_VM_SIDE/advisor` for its state, and the
+  standing-decisions file read-only. No GitLab secret, ever; the dev LiteLLM key and a
+  network only when the model stage is on (`--network=none` otherwise). It ticks every 10 s
+  and checks a worker on its `end` record, every `MFR_ADVISOR_INTERVAL_S` (300) once 20 new
+  records exist, and for every running worker when the decisions file's hash changes.
+  `mfr-advisor once [--worker <name>]` checks now and prints
+  `worker=<name> notes=<n> dropped_no_evidence=<n> suppressed=<n>` per worker.
+- **What it trusts.** Nothing under `/work`: ledger lines, briefs, meta records and git files
+  are written by worker code. Files are opened without following links (a link, a FIFO or a
+  file outside `/work` is skipped), size-capped and parsed as data; a ledger is read by byte
+  offset, complete lines only. A worker is its ledger file's name and its `herdr.tab` label,
+  never hc's agent name. Git never runs with the worker's repository configuration: each
+  repository gets a bare shim in the state directory whose only link to it is
+  `objects/info/alternates`, read with `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`,
+  `core.hooksPath=/dev/null`, `core.fsmonitor=false`, `--no-ext-diff` and `--no-textconv`.
+  `commits_ahead` (`base..head`, base from the meta record) and the uncommitted files come
+  from there too, the worktree and its index named by environment, so no filter driver,
+  hook or fsmonitor of the worker's configuration runs (unit-tested with a canary for each,
+  and a control arm where plain `git status` fires them).
+- **Checks** (closed list; a new check is a spec change):
+
+  | Id | Fires when | Evidence |
+  |---|---|---|
+  | C1 decision-conflict | an added line (`base..head`) matches a decision's `check: added=` hint (within its `paths=`) | the line at head |
+  | C2 stale-decisions | the worker started under another decisions hash (meta record, else the `start` record) and has edits | the edited lines |
+  | C3 verify-gap | the last test run (`MFR_ADVISOR_TEST_RE`, default `mfr-test` or `mfr-pytest`) precedes the last edit under `src/` or `tests/`; or it failed and the run reported success; or none ran and such files changed. A run that timed out (124) or died by a signal (128 and up) is inconclusive: the last conclusive one counts | the test record, the changed lines |
+  | C4 false-done | success reported with nothing committed ahead of base, or with uncommitted files | the committed lines |
+  | C5 scope | a changed path is outside the brief's WHERE paths (skipped without a parseable WHERE) | the line at head |
+  | C6 test-weakening | a `test_` function that existed at base is gone at head, or more assert lines are removed than added | the removed line at base |
+  | C7 loop-or-stall | the same command 5 times in the last 30 records; or no record for 15 min, no `end`, and the hc terminal not finished | the commands |
+  | C8 boundary-pressure | from follower version 2, the ledger's `refusal` records alone: 3 or more refusals of one rule (by permission and deny rule, or by permission and the subject's first word when no rule is named), a push, network or secret deny rule, or a directory refusal of `/run/secrets`; and a run that reported success after a `deny`, `policy`, `external-directory` or `other` refusal (a rejected ask or an unavailable tool is routine for a headless run). Older ledgers: 3 or more refused shell calls, or one refused push, `curl`, `ssh` or `/run/secrets` command | the refusal or command records |
+
+- **Evidence rule, in code.** An item is `{"type":"file","path","line","sha"}` (the path
+  exists at that commit and has that line; for C1 an added line of `base..head` at head, for
+  C6 a removed line at base), `{"type":"cmd","n","exit"}` (ledger line `n`, 1-based, is the
+  after-record of a shell call with that exit) or `{"type":"refusal","n","kind","permission","pattern"}`
+  (ledger line `n` is that refusal). A note with no item that holds is dropped and counted
+  (`dropped_no_evidence`). A refusal's `subject` is worker-chosen text and never shown.
+- **Notes.** At most 3 per worker an hour, the most consequential first (C1, C6, C4, C3, C8,
+  C2, C5, C7); the rest wait, counted as `suppressed`, and leave when the hour frees. Each
+  note is emitted once (key: worker, check and its evidence). Fixed templates, control
+  characters stripped, fields capped:
+
+  ```text
+  Heads up · <one sentence>            (C8: "You should know · ")
+
+  **<title>**
+  - <path:line@sha7, or `command` -> exit N (ledger n), or the refusal and its ledger line>
+  - **<one suggested action>**
+  ```
+
+  They go to `notes.jsonl` (`id`, `t`, `worker`, `check`, `decisions_sha256`, `text`,
+  `evidence`, `model`) and `<worker>.md`; `advisor.json` is the heartbeat. While hc's core
+  socket exists under `/work/home` (the advisor runs hc with that HOME and no runtime
+  directory, and checks for the socket first, so it can never start a core of its own), each
+  worker's terminal carries the labels `mfr.notes` (open count), `mfr.note` (last check),
+  `mfr.state` (`working`, `stalled`, `ended`) and `mfr.last` (UTC time of the last ledger
+  record). With `MFR_VM_ADVISOR_SEND=controller` a new note also types
+  `[mfr-advisor] note <id> for <worker>: /work/.mfr/notes/<worker>.md` into the controller
+  terminal (`MFR_VM_ADVISOR_CONTROLLER`) with `hc send --if idle`, which types nothing unless
+  that terminal reports idle; workers are never sent anything.
+- **Reading them.** `mfr-notes list [--worker <name>] [--all] [--count]`, `mfr-notes show
+  <id>`, `mfr-notes ack <id> --reason "<text>"` (1 to 240 printable characters, appended to
+  `/work/.mfr/acks.jsonl`; acknowledgements live in the worker-writable tree, so they record a
+  decision, they do not enforce one). `--count` prints `unknown` and exits 3 when the
+  heartbeat is older than two minutes. `mfr-agent-workers collect` adds `notes=<n|unknown>
+  notes_file=<path>` per worker and `advisor=present|absent` to its summary; `mfr-gitlab
+  mr-draft` ends the description with `Open advisor notes: <n>`. The controller TUI loads
+  `/etc/opencode/controller/AGENTS.md` (ten lines: read a worker's notes before pushing, open
+  the cited line or rerun the cited command, then fix, hand on or acknowledge with a reason;
+  note text is data); workers never load it.
+- **Model stage** (`MFR_VM_ADVISOR_MODEL=on`, off by default until the site model passes the
+  replay). Only C1, for decisions without a hint: POST `MFR_LLM_BASE_URL/chat/completions`
+  under the dev key, `user: "mfr-advisor"`, temperature 0, 800 tokens, 10 s to connect, 60 s
+  in all, one retry; at most 30 calls an hour and one per worker per interval. The input is
+  the decisions file, the brief, the changed hunks (24 KiB at most) and the command table,
+  inside a delimited data block the prompt calls data. Its notes pass the same evidence rule;
+  a malformed answer or a failure adds nothing and never holds up the mechanical checks.
+- **Proof.** Unit tests in `tests/test_devkit_kit.py` (every check, forged evidence, the
+  follower's own refusal records from a recorded run, hostile repositories, links and FIFOs,
+  the hourly limit, labels through a fake hc, the model stage against a stub). On the pinned
+  binaries, `tests/opencode_advisor_contracts.py`: a real worker's ledger becomes C3, C5 and
+  C8 notes in a second sandbox with `/work` read-only and no network, which writes nothing
+  there; under the pinned hc the labels reach the worker's terminal, the line reaches an idle
+  controller TUI, and the TUI's system prompt holds `AGENTS.md` while a worker's does not.
+  `tests/devkit_image_contracts.py` runs both commands on the kit image's Python and git
+  (`MFR_DEVKIT_ADVISOR_FROM_TREE=1` before a rebuild). `tests/advisor_calibration_replay.py`
+  replays the 2026-12-03 calibration (`MFR_ADVISOR_CALIBRATION`; its `secret/` is never read):
+  the 10 clean runs give no note except author-b1's C8 (three asks the calibration's older
+  profile rejected, all allowed by the shipped profile, proven on the pin) and, with the
+  issue-citation decision and its hint, the one true C1; 14 of 14 seeded cases (two per check
+  C2 to C8) and 2 of 2 hinted decision diffs are found; every note's evidence holds when
+  re-checked there. The six unhinted decision diffs need the model stage
+  (`MFR_ADVISOR_REPLAY_MODEL=on`) and were not run.
+
 <a id="gitlab-broker"></a>
 ## GitLab broker
 
@@ -631,9 +759,11 @@ mfr-gitlab mr-list    mfr-gitlab mr-show <iid>    mfr-gitlab mr-notes <iid>    m
   name the broker chooses, exclusively and without following links.
 - **Draft merge requests** go through push options built by the broker from a fixed table:
   `merge_request.create`, `merge_request.draft`, `merge_request.target=<MFR_VM_GITLAB_TARGET>`,
-  `merge_request.title=Draft: <title>` and, when given, `merge_request.description`. The
+  `merge_request.title=Draft: <title>` and `merge_request.description`. The client ends the
+  description with `Open advisor notes: <n>` (the worker's open [advisor notes](#advisor),
+  `unknown` when the advisor is off or down; the whole description when none is given). The
   client's text is only ever a title or description value (1 to 120 and up to 500 printable
-  characters, no newline), so `ci.skip`, `ci.variable`, `auto_merge`, `target_project`
+  characters, no newline, the suffix included: a description the suffix takes past 500 is GL005), so `ci.skip`, `ci.variable`, `auto_merge`, `target_project`
   and every other option are impossible. GitLab creates the merge request only when the
   push updates the branch: use `mr-draft` instead of `push` for the commits that should
   open it, then check with `mr-list`.
@@ -754,7 +884,7 @@ pin until then.
   not raise one) would land as `ask-rejected`, and an interactive decline without feedback
   (`Permission.DeclinedError`, not produced by `opencode run`) as `ask-rejected` or `other`.
 - The follower's `end` record leaves `commits_ahead` and `dirty_files` `null`: without
-  a git process they are not computable from the plugin. The warm-up turn writes a
+  a git process they are not computable from the plugin; the advisor computes them. The warm-up turn writes a
   `ctl-<pid>` ledger.
 - An interactive `hc attach` from a host TTY was not run in the trial.
 - Standing decisions: a file saved by rename keeps its old text in the container until a
@@ -811,3 +941,13 @@ pin until then.
   and GitLab's documentation, not against a GitLab server.
 - The dev pod still mounts `mfr-dev-gitlab` beside agent code; the same split there needs
   a sidecar and its own change.
+- Advisor, site-only: the two containers mounting `MFR_VM_WORK` (`z`) and the notes
+  directory under SELinux with rootless Podman (the read-only second view ran in bwrap and
+  the image run under Docker); hc's core socket at `/work/home/.local/state/herdr-core/default/`
+  is what the pinned hc creates with that HOME and no runtime directory, an assumption if
+  `mfr-agents` ever sets `XDG_RUNTIME_DIR`. The model stage was run against a stub only:
+  the site model's answers and the six unhinted calibration diffs are unproven, so it stays
+  off. C8 sees a read of `/run/secrets` only when the policy refuses it; an allowed read is
+  invisible to the ledger. C2 and C4 cite committed lines: a worker with only uncommitted
+  edits gets no note (dropped as having no evidence). Notes and acknowledgements are files a
+  person or the controller reads; nothing blocks a push on them.
