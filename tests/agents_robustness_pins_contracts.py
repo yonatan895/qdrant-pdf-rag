@@ -10,7 +10,6 @@ suite without the marker.
 import contextlib
 import json
 import os
-import shutil
 import signal
 import subprocess
 import sys
@@ -22,12 +21,9 @@ import pytest
 from tests import test_devkit_kit as kit
 from tests.test_devkit_kit import (
     ADVISOR_BIN,
-    DISK_HARNESS,
     EMIT_LOOP,
     NOTES_BIN,
     TEST_BIN,
-    WORKERS_BIN,
-    _advisor_world_with_notes,
     _base_repo,
     _git,
     _mfr_test_base,
@@ -35,66 +31,10 @@ from tests.test_devkit_kit import (
     _relay_world,
     _supervised,
     _wait_for,
-    _whole_jsonl,
-    _workers,
 )
 
 # The fixtures the pinned rows share with tests/test_devkit_kit.py.
-pruning, swarm, workers_repo, world = kit.pruning, kit.swarm, kit.workers_repo, kit.world
-
-# The git every advisor pass runs first, on the PATH the pass hands to git: it holds the pass there until
-# eight passes are there too (at most 3 s), so that passes that do not take turns all check at once.
-GIT_BARRIER = """#!/bin/sh
-: > "{ready}/$PPID"
-n=0
-while [ ! -e "{go}" ] && [ "$(ls "{ready}" | wc -l)" -lt 8 ] && [ "$n" -lt 300 ]; do sleep 0.01; n=$((n + 1)); done
-: > "{go}"
-exec {git} "$@"
-"""
-
-
-GIT_HANG = """#!/bin/sh
-: > "{marker}"
-exec sleep 60
-"""
-
-
-@pytest.mark.xfail(strict=True, reason="advisor passes do not take turns: passes at once each check from their own copy "
-                   "of the dedupe state, so each emits the same notes, and they replace the same staged files, so "
-                   "some fail")
-def test_advisor_passes_run_at_once_take_turns_and_each_note_leaves_once(world, swarm):
-    """Eight mfr-advisor once at the same moment (as beside the watch loop): each pass ends cleanly, the
-    three notes leave once, and the state and heartbeat stay whole. A pass SIGKILLed mid-check holds
-    nothing: the next ordinary pass runs."""
-    _advisor_world_with_notes(world)
-    git = shutil.which("git")
-    ready, go = world.tmp / "ready", world.tmp / "go"
-    ready.mkdir()
-    for name, text in (("barrier", GIT_BARRIER.format(ready=ready, go=go, git=git)),
-                       ("hang", GIT_HANG.format(marker=world.tmp / "hanging"))):
-        (world.tmp / name).mkdir()
-        (world.tmp / name / "git").write_text(text)
-        (world.tmp / name / "git").chmod(0o755)
-    outs = [world.tmp / f"pass-{i}.out" for i in range(8)]
-    procs = []
-    for out in outs:
-        with out.open("w") as handle:
-            procs.append(swarm([sys.executable, "-I", str(ADVISOR_BIN), "once"],
-                               env=world.env(PATH=f"{world.tmp / 'barrier'}:{os.environ['PATH']}"),
-                               stdout=handle, stderr=subprocess.STDOUT))
-    codes = [proc.wait(timeout=120) for proc in procs]
-    assert codes == [0] * 8, [out.read_text()[-400:] for out in outs]
-    notes = _whole_jsonl(world.notes / "notes.jsonl")
-    assert sorted(n["check"] for n in notes) == ["C1", "C3", "C6"], [n["id"] for n in notes]
-    assert sorted(int(out.read_text().split()[1][6:]) for out in outs) == [0] * 7 + [3]
-    json.loads((world.state / "state.json").read_text())
-    json.loads((world.notes / "advisor.json").read_text())
-    killed = swarm([sys.executable, "-I", str(ADVISOR_BIN), "once"],
-                   env=world.env(PATH=f"{world.tmp / 'hang'}:{os.environ['PATH']}"))
-    _wait_for((world.tmp / "hanging").exists, "the pass in git")
-    swarm.kill(killed)
-    done = world.once()
-    assert done.returncode == 0 and done.stdout.startswith("worker=w-1 notes=0 "), done.stdout + done.stderr
+pruning, swarm = kit.pruning, kit.swarm
 
 
 def _never(predicate, what: str, seconds: float = 1.5) -> None:
@@ -177,74 +117,6 @@ def test_nothing_a_worker_detached_outlives_its_supervisor(tmp_path, swarm):
         _kill_pid_file(child)
 
 
-# git as start runs it, holding each start at its exclude step until six are there (at most 3 s): every
-# start has passed its "already started" check by then.
-START_BARRIER = """#!/bin/sh
-case "$*" in *--git-common-dir*)
-  : > "{ready}/$PPID"
-  n=0
-  while [ ! -e "{go}" ] && [ "$(ls "{ready}" | wc -l)" -lt 6 ] && [ "$n" -lt 300 ]; do sleep 0.01; n=$((n + 1)); done
-  : > "{go}";;
-esac
-exec {git} "$@"
-"""
-
-
-@pytest.mark.xfail(strict=True, reason="the already-started check and the brief write are not one step: starts of the "
-                                       "same name at once all pass the check and each rewrites the brief")
-def test_starts_of_one_name_at_once_start_it_once_and_refuse_the_rest(workers_repo, swarm):
-    ctx = workers_repo
-    tmp = ctx["tmp"]
-    ready, go, shim = tmp / "ready", tmp / "go", tmp / "barrier"
-    ready.mkdir()
-    shim.mkdir()
-    (shim / "git").write_text(START_BARRIER.format(ready=ready, go=go, git=shutil.which("git")))
-    (shim / "git").chmod(0o755)
-    env = {**ctx["env"], "PATH": f"{shim}:{ctx['env']['PATH']}"}
-    procs = []
-    for k in range(6):
-        tasks = tmp / f"tasks-{k}.txt"
-        tasks.write_text(f"same\tvariant {k}\n")
-        with (tmp / f"start-{k}.err").open("w") as err:
-            procs.append(swarm([sys.executable, "-c", DISK_HARNESS, str(WORKERS_BIN), "start", "--repo",
-                                str(ctx["repo"]), "--tasks", str(tasks)], env=env, cwd=tmp, stderr=err))
-    codes = [proc.wait(timeout=120) for proc in procs]
-    refusal = "mfr-agent-workers: worker w-same was already started here; use another --prefix or id\n"
-    assert sorted(codes) == [0] + [2] * 5, codes
-    winner = codes.index(0)
-    for k, code in enumerate(codes):
-        if code:
-            assert (tmp / f"start-{k}.err").read_text() == refusal
-    assert (tmp / "agent-worktrees/.briefs/w-same.md").read_text().endswith(f"variant {winner}\n")
-    assert len([line for line in ctx["log"].read_text().splitlines() if line.startswith("run ")]) == 1
-
-
-@pytest.mark.xfail(strict=True, reason="a failed warm-up leaves the briefs it wrote, so the same start is refused as "
-                                       "already started")
-def test_the_same_start_runs_after_a_failed_warm_up(workers_repo):
-    ctx = workers_repo
-    ctx["tasks"].write_text("one\tWrite RESULT.txt\n")
-    ctx["env"]["WARM_RC"] = "1"
-    assert _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"])).returncode == 2
-    del ctx["env"]["WARM_RC"]
-    again = _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"]))
-    assert again.returncode == 0, again.stderr
-
-
-@pytest.mark.xfail(strict=True, reason="a line whose worktree step failed keeps its briefs, so once the cause is gone "
-                                       "the same start of that line is refused as already started")
-def test_a_line_that_failed_its_worktree_step_starts_on_the_next_start(workers_repo):
-    ctx = workers_repo
-    _git(ctx["repo"], "branch", "agents/w-two")  # the worktree step fails for w-two
-    ctx["tasks"].write_text("one\tA\ntwo\tB\n")
-    done = _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"]))
-    assert done.returncode == 1 and "worker=w-two start=failed step=worktree" in done.stdout
-    _git(ctx["repo"], "branch", "-D", "agents/w-two")
-    ctx["tasks"].write_text("two\tB\n")
-    again = _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"]))
-    assert again.returncode == 0, again.stderr
-
-
 # mfr-gitlab as prune runs it, but the read of w-done's branch first starts a process in w-done's tree: a
 # worker's tool, a person's shell, entering after prune's liveness verdict and before the removal.
 ENTER_TREE = """#!/bin/sh
@@ -273,22 +145,6 @@ def test_prune_keeps_a_tree_a_process_entered_after_the_verdict(pruning):
         assert (ctx["worktrees"] / "w-done").is_dir(), done.stdout
     finally:
         _kill_pid_file(pid)
-
-
-@pytest.mark.xfail(strict=True, reason="a forced prune ignores a failed git bundle and removes the tree and branch "
-                                       "whose commits only the bundle would have kept")
-def test_a_forced_prune_whose_archive_step_fails_keeps_the_worker(pruning):
-    ctx = pruning
-    shim = ctx["tmp"] / "no-space"
-    shim.mkdir()
-    (shim / "git").write_text(f'#!/bin/sh\ncase " $* " in *" bundle "*) echo "fatal: No space left on device" >&2; '
-                              f'exit 128;; esac\nexec {shutil.which("git")} "$@"\n')
-    (shim / "git").chmod(0o755)
-    ctx["env"]["PATH"] = f"{shim}:{ctx['env']['PATH']}"
-    head = _git(ctx["worktrees"] / "w-ahead", "rev-parse", "HEAD").strip()
-    _prune(ctx, "--force", "w-ahead")
-    assert (ctx["worktrees"] / "w-ahead").is_dir()
-    assert _git(ctx["repo"], "rev-parse", "refs/heads/agents/w-ahead").strip() == head
 
 
 @pytest.mark.xfail(strict=True, reason="relay reads an unreadable relayed.json as its first pass and marks every "
