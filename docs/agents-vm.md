@@ -10,7 +10,8 @@ exercised there. The nftables layer, `install-fence`, the host-side proof and `s
 fence check run against real nftables in a rootless user+net namespace with
 `tests/agents_vm_netns_contracts.py` (not a unit test, since CI runners have no
 such namespaces, so run it after a fence change; a skip is not a pass). The managed
-policies run on the pinned OpenCode binary with `tests/opencode_policy_contracts.py`
+policies and the shell permission profile run on the pinned OpenCode binary with
+`tests/opencode_policy_contracts.py` and `tests/opencode_shell_permission_contracts.py`
 (host-run the same way: a user+net namespace and bwrap, a stub model, egress sinks;
 `tests/helpers_opencode_sandbox.py` is the reusable sandbox). The systemd
 layer needs real privilege and was not run. The standing-decisions mount runs under
@@ -58,7 +59,7 @@ setting has a single owner:
 | 1 | `OPENCODE_DISABLE_MODELS_FETCH=1` | the hardened config alone still fetches the model catalogue | the image `ENV`, and `mfr-opencode` sets it again whatever the caller's environment says |
 | 2 | workers run `opencode run --standalone` | a plain run starts a shared service on `127.0.0.1:49374` that outlives it; the next worker fails on the busy port | `mfr-opencode run` adds `--standalone`; the TUI gets `opencode --standalone`; `serve`, `service`, `web`, `upgrade` and `uninstall` are refused |
 | 3 | provider `headerTimeout` and `chunkTimeout` of 30 s, and no total `timeout` | a silently dropped LiteLLM path hung over 300 s without them; with them a hung provider or a stalled stream ends the run after about attempts × 30 s (rc 1 at about 135 s on v2.4.4). A total `timeout` caps a whole response, however steadily it streams: at 30 s it cut a 45 s stream on every retry and the run failed on v2.2.5 and v2.4.4, while the same stream completes under the header and chunk limits | the managed config |
-| 4 | an explicit `permission.shell` | v2 renamed the `bash` tool to `shell`; the trial ran it with no prompt | the managed config: unlisted commands `ask` (a headless `opencode run` rejects them and the model continues), a short allow list for git reads and commits, reads and the test and lint tools, and a deny list (push, remote and config changes, curl, wget, ssh, scp, oc, kubectl, helm, podman, docker, skopeo, pip) after it; `bash` gets the same rules. `mfr-opencode` refuses `--auto`, `--yolo` and `--dangerously-skip-permissions` |
+| 4 | an explicit `permission.shell` | v2 renamed the `bash` tool to `shell`; the trial ran it with no prompt | the managed config, a guardrail against mistakes rather than the boundary (`mfr-test` and `python3` run any code the worker writes; the container, the fence and the absence of credentials are the boundary). Unlisted commands `ask` (a headless `opencode run` rejects them and the model continues). Allowed: reads, search and inspection (`cat`, `rg`, `sed -n`, `find`, `stat`, `nl`, `which`, `date`, `ps`...), scratch files (`mkdir`, `touch`, `rm` of files), `python3` and absolute-path Python, `ruff`, `mypy`, `mfr-test` (also env-prefixed and under `timeout`), local git reads and commits (also as `git -C`), the context and lint tasks, `mfr-gitlab` and `mfr-notes`. Denied after every allow (the last matching rule wins): remote, config and destructive git (push, remote, config, stash, `reset --hard`, clean, checkout, switch, rebase, merge, pull, fetch, clone, worktree, submodule, gc, `branch -D`), each also after `git -C` and `git -c`; recursive `rm`; `find -delete`, `-exec` and `-ok`; pip, bare pytest, uv, npm, dnf, sudo; curl, wget, ssh, scp, nc, gh, glab, oc, kubectl, helm, podman, docker, skopeo. `external_directory` asks, except the notes mount `/work/.mfr/notes`. `bash` gets the same rules. `mfr-opencode` refuses `--auto`, `--yolo` and `--dangerously-skip-permissions`. Every command of `tests/helpers_opencode_shell_table.py` (chains, pipes, substitutions, env prefixes, absolute paths, `timeout` wrappers, the `git -C` and `git -c` form of every denied verb, out-of-worktree paths) and a replay of the 2026-12-03 calibration's rejected calls get their tabled decision on the pinned binary in `tests/opencode_shell_permission_contracts.py`, with control arms; there, project, user and brief configs that allow everything do not widen it. CI evaluates the rows one rule decides with a port of the matcher |
 | 5 | the container runs with `--init` | under a `sleep` PID 1 the exited service became a zombie (Podman: 3 orphans gave 3 zombies without it, 0 with it) | `agents_vm.py start` and the proof's container probe |
 | 6 | managed `policies`: `plugin.use` deny `*`, allow `/etc/opencode/plugins/*`, deny `*..*`; `mcp.use` deny `*`; `tool.use` deny `edit:*.opencode/*`, `edit:*opencode.json`, `edit:*opencode.jsonc` | a plugin runs any code outside the shell policy (a denied `curl` reached the network) and can turn `ask` into `allow`; a worker's write tool created `.opencode/plugins/x.js`, which loaded on the next run; a project config could load its own plugin or MCP server, or deny the kit's plugin | the managed config, in this order (the last matching statement wins; managed statements outrank every other config). The policy matches the raw plugin path, so `/etc/opencode/plugins/../..` matched the allow until the `*..*` deny followed it. Proven on the pinned binary by `tests/opencode_policy_contracts.py`, each with a control arm: plugins from the project's `.opencode/plugins/` and `opencode.json`, the user config under `HOME` and the brief config do not load, a project deny-all does not unload a kit plugin, no project or brief MCP server starts, and the write, edit and patch tools are refused on those paths. `/etc/opencode` must stay searchable: with it at mode 0644 (what `COPY --chmod=0644` made of it) OpenCode silently ran on its default provider, tried `opencode.ai` and loaded project plugins |
 
@@ -100,8 +101,8 @@ named by `OPENCODE_CONFIG` that holds only `instructions` and `tools` is loaded 
 false were gone). Managed `policies` outrank a project's (setting 6, executed). Re-probed
 on v2.4.4 in the sandbox: the brief's instructions and the managed `instructions` reach
 every request, and an edited managed instructions file arrives as a `<system-update>`
-message on the next step. Not verified and left to the site run: permission keys that a
-project config adds next to the managed ones. On the VM, check the delivery once: start one worker whose brief asks it to repeat
+message on the next step. Permission keys that a project, user or brief config adds do not
+widen the managed ones (setting 4, executed on v2.4.4). On the VM, check the delivery once: start one worker whose brief asks it to repeat
 a phrase. The egress fence, not the
 permission policy, is the network control.
 
@@ -627,6 +628,15 @@ pin until then.
 - hc reads `notes = false` from that file (a malformed file there is refused, so it is
   parsed), but its effect, no note typed into a parent agent, was not observed. The file
   is under `/work`, so a worker can change it; `start` rewrites it each time.
+- Setting 4 resolves only the `cd` family's operands and the shell tool's `workdir` under
+  `external_directory` (read in the v2.4.4 binary and executed): `cat`, `ls`, `find`, `rg`,
+  `sed`, `rm`, `mkdir`, `touch`, Python and redirects read or write wherever the
+  container lets them, including other workers' directories under the shared `/work`. Reads stay in
+  the worktree only for the read tool, the `workdir` argument and `cd`.
+- A shell rule's `*` spans words, so a prefix or wrapper allow matches any line that
+  contains its words: `timeout 5 git push origin mfr-test` matches `timeout * mfr-test*`
+  and is allowed, and the `git -C` read allows let `git -C . restore status.py` through
+  (the table pins both). Combined `rm` flags such as `-vrf` are not denied.
 - The policy proofs ran in bwrap, not rootless Podman, with the managed directory owned
   by the caller's uid; the root-owned directory and the runtime uid's reads are checked
   on the image by `tests/devkit_image_contracts.py`.
