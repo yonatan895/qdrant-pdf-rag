@@ -173,7 +173,8 @@ def test_workers_record_and_check_the_standing_decisions_on_the_kit_image(tmp_pa
 # Each attempt as the runtime uid; "refused" unless the write took effect.
 MANAGED_WRITES = r"""
 for d in /etc/opencode /etc/opencode/plugins /etc/opencode/plugins/mfr-follower.js /etc/opencode/controller \
-    /etc/opencode/controller/AGENTS.md /etc/opencode/instructions /etc/opencode/instructions/search.md; do
+    /etc/opencode/controller/AGENTS.md /etc/opencode/controller/opencode.json /etc/opencode/instructions \
+    /etc/opencode/instructions/search.md; do
   stat -c "%n %u:%g %a" "$d"
 done
 ls -A /etc/opencode/controller
@@ -188,23 +189,25 @@ try controller-file 'mkdir -p /etc/opencode/controller/plugins'
 try controller-rename 'mv /etc/opencode/controller /etc/opencode/c2'
 try controller-notes 'echo x > /etc/opencode/controller/AGENTS.md'
 try search-guidance 'echo x > /etc/opencode/instructions/search.md'
+try controller-profile 'echo {} > /etc/opencode/controller/opencode.json'
 """
 
 
 def test_the_runtime_uid_cannot_write_the_managed_config_or_the_kit_plugin_directory(image):
     # The managed policy loads plugins only from /etc/opencode/plugins (docs/agents-vm.md#required-settings);
-    # the controller TUI looks only in /etc/opencode/controller, which holds only the kit's AGENTS.md
-    # (docs/agents-vm.md#controller-plugins, #advisor).
+    # the controller TUI looks only in /etc/opencode/controller, which holds only the kit's AGENTS.md and the
+    # opencode.json selecting the controller profile (docs/agents-vm.md#controller-plugins, #controller-profile).
     run = subprocess.run(["docker", "run", "--rm", "--network", "none", "--user", SMOKE_USER, image,
                           "sh", "-c", MANAGED_WRITES], capture_output=True, text=True, timeout=120, check=False)
     assert run.returncode == 0, run.stderr[-2000:]
     assert run.stdout.splitlines() == [
         "/etc/opencode 0:0 755", "/etc/opencode/plugins 0:0 755", "/etc/opencode/plugins/mfr-follower.js 0:0 644",
         "/etc/opencode/controller 0:0 755", "/etc/opencode/controller/AGENTS.md 0:0 644",
-        "/etc/opencode/instructions 0:0 755", "/etc/opencode/instructions/search.md 0:0 644", "AGENTS.md",
+        "/etc/opencode/controller/opencode.json 0:0 644", "/etc/opencode/instructions 0:0 755",
+        "/etc/opencode/instructions/search.md 0:0 644", "AGENTS.md", "opencode.json",
         "plugin-file refused", "kit-plugin-overwrite refused", "plugin-dir-rename refused", "plugin-dir-chmod refused",
         "config-overwrite refused", "config-rename refused", "controller-file refused", "controller-rename refused",
-        "controller-notes refused", "search-guidance refused"]
+        "controller-notes refused", "search-guidance refused", "controller-profile refused"]
 
 
 PATH_WRITES = r"""
