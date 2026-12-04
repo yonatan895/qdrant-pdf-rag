@@ -107,7 +107,7 @@ def probe(uid: int) -> dict:
 
 
 def main() -> int:
-    sh("mount", "-t", "tmpfs", "-o", "mode=0755,size=64m", "fence-test", str(BASE))
+    sh("mount", "-t", "tmpfs", "-o", "mode=0755,size=3g,nr_inodes=200k", "fence-test", str(BASE))
     work = BASE / "t"
     for sub in ("bin", "admin-bin", "root", "home", "work", "side"):
         (work / sub).mkdir(parents=True)
