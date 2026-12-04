@@ -94,7 +94,7 @@ def test_every_build_script_the_recipe_runs_is_a_key_input():
     for script in run_scripts:
         for name in re.findall(r'^\. "\$ROOT/(scripts/tools/[\w.-]+)"', (REPO / script).read_text(), re.MULTILINE):
             sourced.add(name)
-    assert mounted_files == {"scripts/dependency_lock.py"}
+    assert mounted_files == {"scripts/dependency_lock.py", "images/devkit-packages.txt"}
     assert run_scripts == {"scripts/tools/install-task.sh", "scripts/tools/install-helm.sh"}
     assert sourced == {"scripts/tools/task-artifact.sh"}
     assert mounted_files | run_scripts | sourced <= set(devkit_key.INPUTS)
@@ -833,9 +833,11 @@ def test_nevra_check_runs_weekly_and_on_dispatch_with_read_only_pinned_steps():
 
 
 def test_nevra_check_runs_in_the_recipes_pinned_base_with_its_repositories(tmp_path):
-    recipe = (REPO / "images/Containerfile.devkit").read_text()
+    """The RPM image's recipe is the one that installs the NEVRAs, so the check runs in its
+    pinned UBI base, the base the kit follows through the RPM image pin."""
+    recipe = (REPO / "images/Containerfile.devkit-rpms").read_text()
     base = re.findall(r"^FROM (\S+)", recipe, re.MULTILINE)[0]
-    assert re.fullmatch(r"\S+@sha256:[0-9a-f]{64}", base)
+    assert re.fullmatch(r"\S+@sha256:[0-9a-f]{64}", base) and base == devkit_key.kit_base(REPO)
     (job,) = _rpms_workflow()["jobs"].values()
     step = next(step["run"] for step in job["steps"] if "run" in step)
     log = tmp_path / "docker.log"

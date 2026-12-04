@@ -1138,6 +1138,8 @@ def _containerfile_tree(tmp_path: Path) -> Path:
     (tmp_path / locks.MANIFEST).write_bytes((repo / locks.MANIFEST).read_bytes())
     for path in (repo / "images").glob("Containerfile.*"):
         (tmp_path / "images" / path.name).write_bytes(path.read_bytes())
+    # The dev workspace recipe starts FROM the RPM image this pin records.
+    (tmp_path / "images/devkit-rpms-pin.txt").write_bytes((repo / "images/devkit-rpms-pin.txt").read_bytes())
     return tmp_path
 
 
@@ -1155,7 +1157,16 @@ def test_containerfile_check_admits_the_devkit_tool_context_and_no_lookalike(tmp
         devkit.write_text(recipe.replace(f"from={context},", f"from={context[:-1]},"))
         with pytest.raises(locks.LockError, match="non-stage image"):
             check_containerfile_bases(root)
-    devkit.write_text(recipe.replace(locks.BASE_IMAGE.rpartition("@")[2], "sha256:" + "0" * 64, 1))
+    # The kit recipe starts FROM the pinned RPM image; any other digest of it is refused.
+    rpm_image = (root / "images/devkit-rpms-pin.txt").read_text().split("\nimage: ", 1)[1].split()[0]
+    assert rpm_image in recipe
+    devkit.write_text(recipe.replace(rpm_image.rpartition("@")[2], "sha256:" + "0" * 64, 1))
+    with pytest.raises(locks.LockError, match="base is not the approved digest-pinned base"):
+        check_containerfile_bases(root)
+    devkit.write_text(recipe)
+    # The RPM image's recipe holds the UBI base, held to the approved digest.
+    rpms = root / "images" / "Containerfile.devkit-rpms"
+    rpms.write_text(rpms.read_text().replace(locks.BASE_IMAGE.rpartition("@")[2], "sha256:" + "0" * 64, 1))
     with pytest.raises(locks.LockError, match="base digest differs"):
         check_containerfile_bases(root)
 
