@@ -1240,6 +1240,10 @@ def test_the_image_recipe_installs_the_agent_tools_through_the_verifier():
     assert "COPY --from=agent-tools /out/bin/ /usr/local/bin/" in recipe
     assert "COPY --from=agent-tools /out/licenses/ /usr/share/licenses/" in recipe
     assert "COPY --chmod=0644 images/devkit/agents/opencode.json /etc/opencode/opencode.json" in recipe
+    # That COPY also creates /etc/opencode as 0644, which the runtime uid cannot search, so OpenCode
+    # would silently run without the managed config; the next line restores the directory mode.
+    after_config = recipe.split("/etc/opencode/opencode.json\n", 1)[1]
+    assert re.match(r"(?:#[^\n]*\n)*RUN chmod 0755 /etc/opencode\n", after_config)
     # Setting 1 holds for any invocation in the image, not only through the wrapper.
     assert "OPENCODE_DISABLE_MODELS_FETCH=1" in re.search(r"(?m)^ENV OPENCODE_.*$", recipe)[0]
 

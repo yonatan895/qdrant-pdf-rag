@@ -84,6 +84,9 @@ COPY --from=agent-tools /out/licenses/ /usr/share/licenses/
 # The hardened offline OpenCode config (#1172) as OpenCode's managed config on Linux:
 # root-owned, highest precedence, so no user or project config overrides it.
 COPY --chmod=0644 images/devkit/agents/opencode.json /etc/opencode/opencode.json
+# COPY --chmod also gives the directory it creates mode 0644, which the runtime uid cannot search:
+# OpenCode then silently runs without the managed config (default provider, network, every plugin).
+RUN chmod 0755 /etc/opencode
 COPY requirements.dev.lock.txt /opt/devkit/locks/requirements.dev.lock.txt
 COPY locks/cp314-linux-x86_64.json /opt/devkit/locks/locks/cp314-linux-x86_64.json
 # The agent image's idiom with the dev profile: verify the wheelhouse, install offline
