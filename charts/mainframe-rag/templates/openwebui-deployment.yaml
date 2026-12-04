@@ -282,6 +282,12 @@ spec:
             - name: DEFAULT_MODEL_METADATA
               value: {{ dict "capabilities" (dict "vision" false) | toJson | quote }}
             {{- end }}
+            {{- if include "mainframe-rag.researchMode" . }}
+            # Research mode (ADR-0013 D5): the docs Pipe lists its research entry. The
+            # agent's RESEARCH_MODE_ENABLED comes from the same chart value.
+            - name: RAG_RESEARCH_MODE
+              value: "true"
+            {{- end }}
             # The docs Pipe's default answer depth (docs_pipe.py DEPTHS, first
             # entry): new chats and chats whose stored model id is gone use it.
             - name: DEFAULT_MODELS
