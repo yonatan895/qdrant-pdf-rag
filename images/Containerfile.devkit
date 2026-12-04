@@ -100,7 +100,10 @@ COPY --chmod=0644 images/devkit/agents/opencode.json /etc/opencode/opencode.json
 # OpenCode then silently runs without the managed config (default provider, network, every plugin).
 # /etc/opencode/plugins is the only directory the managed plugin.use policy loads plugins from:
 # root-owned, never writable by the runtime uid or group 0; plugins added here are files of mode 0644.
-RUN chmod 0755 /etc/opencode && mkdir -m 0755 /etc/opencode/plugins && chown 0:0 /etc/opencode/plugins
+# /etc/opencode/controller, root-owned and empty, is where mfr-opencode starts the controller TUI and
+# its config directory: the TUI's own plugin loader has no policy check (docs/agents-vm.md#controller-plugins).
+RUN chmod 0755 /etc/opencode && mkdir -m 0755 /etc/opencode/plugins /etc/opencode/controller \
+    && chown 0:0 /etc/opencode/plugins /etc/opencode/controller
 COPY requirements.dev.lock.txt /opt/devkit/locks/requirements.dev.lock.txt
 COPY locks/cp314-linux-x86_64.json /opt/devkit/locks/locks/cp314-linux-x86_64.json
 # The agent image's idiom with the dev profile: verify the wheelhouse, install offline

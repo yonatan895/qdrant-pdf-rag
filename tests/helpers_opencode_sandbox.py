@@ -3,7 +3,8 @@
 Outer layer: `unshare -rnmpf --mount-proc` (user, net, mount and pid namespaces). Every IPv4 destination
 routes to lo, where helpers_opencode_sinks.py logs DNS, port 80 and port 443, and helpers_opencode_stub.py
 answers as the model on 127.0.0.1:4010. Inner layer: bwrap with a minimal root: /etc/opencode is the
-probe's managed directory, /work the probe's work directory (HOME=/work/home, the repository at
+probe's managed directory (with the controller TUI's empty /etc/opencode/controller, as in the image),
+/work the probe's work directory (HOME=/work/home, the repository at
 /work/repo), the kit's images/devkit/bin on PATH, the binary at /opt/oc/opencode and a fake key at
 /run/secrets/mfr-dev-litellm. Workers start through the kit's own mfr-opencode wrapper.
 
@@ -133,7 +134,7 @@ class Sandbox:
     env: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        for sub in ("etc-opencode/plugins", "work/repo", "work/home", "work/logs"):
+        for sub in ("etc-opencode/plugins", "etc-opencode/controller", "work/repo", "work/home", "work/logs"):
             (self.root / sub).mkdir(parents=True, exist_ok=True)
         (self.root / "secret").write_text("sandbox-not-a-key\n", encoding="utf-8")
         (self.root / "resolv.conf").write_text("nameserver 127.0.0.1\n", encoding="utf-8")

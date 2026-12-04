@@ -735,8 +735,10 @@ refreshed with each kit (Q9).
   - the session login helpers (`mfr-session-login` and its logout);
   - the coding agents' tools: herdr-core and OpenCode, pinned by sha256 and
     verified during the connected-side build, with a hardened offline OpenCode
-    config whose managed policies load plugins only from the root-owned
-    `/etc/opencode/plugins/` and start no MCP server ([agents VM](../agents-vm.md)).
+    config whose managed policies let OpenCode's server load plugins only from the
+    root-owned `/etc/opencode/plugins/` and start no MCP server; the controller TUI,
+    whose own plugin loader has no policy, starts in a root-owned empty directory
+    ([agents VM](../agents-vm.md#controller-plugins)).
 
   It runs under `restricted-v2` with an arbitrary non-root UID. The
   checkout's own source is used in place, so development installs no
