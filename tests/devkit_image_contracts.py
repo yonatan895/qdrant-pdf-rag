@@ -155,7 +155,7 @@ def test_workers_record_and_check_the_standing_decisions_on_the_kit_image(tmp_pa
         assert (meta["decisions_sha256"], meta["decisions_bytes"]) == (sha, 19)
         collect = ("collect", "--tasks", "/work/tasks.txt", "--logs", "/work/logs", "--repo", "/work/repo",
                    "--strict-decisions")
-        assert workers(*collect).stdout.splitlines()[-1] == "workers=1 failures=0 stale-decisions=0"
+        assert workers(*collect).stdout.splitlines()[-1] == "workers=1 failures=0 stale-decisions=0 advisor=absent"
         with decisions.open("ab") as handle:  # in place: the read-only mount shows it
             handle.write(b"- 2026-12-04 second\n")
         stale = workers(*collect, check=False)

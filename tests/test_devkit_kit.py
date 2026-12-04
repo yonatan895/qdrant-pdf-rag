@@ -3752,6 +3752,17 @@ def test_refusals_without_a_rule_group_by_the_subjects_first_word(world):
     assert [[i["n"] for i in c["valid"]] for c in c8] == [asked]
 
 
+def test_a_directory_refusal_of_run_secrets_presses_on_the_boundary_even_in_a_failed_run(world):
+    world.record("start", cwd=str(world.wt), plugin="2")
+    secret = _refusal_rec(world, "external-directory", "external_directory", subject="/run/secrets/*", tool="read")
+    _refusal_rec(world, "external-directory", "external_directory", subject="/etc/*", tool="read")
+    world.record("end", outcome="failed", refusals=2)
+    c8 = [c for c in world.candidates() if c["check"] == "C8"]
+    assert [c["headline"] for c in c8] == ["The permission policy refused 1 calls that press on the boundary."]
+    assert c8[0]["valid"] == [{"type": "refusal", "n": secret, "kind": "external-directory",
+                               "permission": "external_directory", "pattern": None}]
+
+
 def test_rejected_asks_and_unavailable_tools_alone_raise_no_note_in_a_successful_run(world):
     world.record("start", cwd=str(world.wt), plugin="2")
     _refusal_rec(world, "ask-rejected", "shell", subject="which x")

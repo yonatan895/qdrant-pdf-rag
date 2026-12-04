@@ -682,7 +682,11 @@ def run_checks(cfg: Config, ledger: Ledger, repo: Repo | None, info: dict, decis
             groups.setdefault(key, []).append(r)
         repeated = [r for _, group in sorted(groups.items(), key=lambda kv: json.dumps(kv[0]))
                     if len(group) >= REFUSAL_REPEATS for r in group]
-        pressing = [r for r in refusals if r["refusal"] == "deny" and r.get("pattern") and PRESSURE.search(r["pattern"].replace("*", " "))]
+        # A push, network or secret deny rule; or a directory refusal of /run/secrets (its stored first
+        # word, matched and never shown).
+        pressing = [r for r in refusals
+                    if (r["refusal"] == "deny" and r.get("pattern") and PRESSURE.search(r["pattern"].replace("*", " ")))
+                    or (r["refusal"] == "external-directory" and (r.get("subject_word") or "").startswith("/run/secrets"))]
         cited = sorted({r["line"]: r for r in repeated + pressing}.values(), key=lambda r: r["line"])
         if cited:
             out.append(note("C8", f"The permission policy refused {len(cited)} calls that press on the boundary.",

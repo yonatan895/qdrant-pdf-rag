@@ -186,7 +186,9 @@ def test_a_push_and_a_draft_reach_the_remote_through_the_broker(run):
     assert run["remote"]["agents/probe-1"] == worker["second_sha"]
     blocks = [block.splitlines() for block in run["options"].split("--\n")]
     assert blocks == [[], ["merge_request.create", "merge_request.draft", "merge_request.target=main",
-                           "merge_request.title=Draft: Probe -o ci.skip", "merge_request.description=one line"], []]
+                           "merge_request.title=Draft: Probe -o ci.skip",
+                           # The client's suffix (docs/agents-vm.md#advisor): no advisor runs in this probe.
+                           "merge_request.description=one line Open advisor notes: unknown"], []]
     assert worker["pipeline"]["rc"] == 0 and worker["issue"]["rc"] == 0, (worker["pipeline"], worker["issue"])
     assert json.loads(worker["pipeline"]["out"])["pipeline"]["jobs"][0]["name"] == "unit"
     assert json.loads(worker["issue"]["out"])["untrusted"] is True
