@@ -44,7 +44,7 @@ from tests.helpers_airgap import (
     symlink_tools,
 )
 from tests.helpers_image_inventory import tar_bytes
-from tests.helpers_opencode_shell_table import GIT_DENIED, RULE, decide
+from tests.helpers_opencode_shell_table import CONTROLLER_TABLE, GIT_DENIED, RULE, decide
 from tests.helpers_opencode_shell_table import TABLE as SHELL_TABLE
 from tests.helpers_posix_shells import posix_shells
 from tests.helpers_task_artifact import task_archive, task_members
@@ -1452,6 +1452,89 @@ def test_no_shell_allow_has_a_star_before_a_later_word():
                 if action == "allow" and "*" in rule[:-1]] == [], tool
 
 
+def _agent_permission(name: str) -> dict:
+    return json.loads((AGENTS / "opencode.json").read_text())["agent"][name]["permission"]
+
+
+def test_the_build_agent_restates_the_whole_profile():
+    """Agent rules follow the global ones and a project or HOME config's agent.build block merges into them,
+    so the managed config pins the agent workers run (mfr-opencode run --agent build) to the same profile."""
+    config = json.loads((AGENTS / "opencode.json").read_text())
+    assert config["agent"]["build"] == {"permission": config["permission"]}
+    assert "default_agent" not in config
+
+
+def test_the_controller_profile_gives_every_row_its_tabled_decision():
+    """The controller agent's map decides alone: it starts with "*" and follows the global rules."""
+    permission = _agent_permission("controller")
+    assert permission["bash"] == permission["shell"]
+    assert next(iter(permission["shell"].items())) == ("*", "ask")
+    wrong = {command: (expected, decide(permission["shell"], command))
+             for command, expected in CONTROLLER_TABLE if decide(permission["shell"], command) != expected}
+    assert wrong == {}
+    # Every worker deny is restated after the controller's allows.
+    workers = json.loads((AGENTS / "opencode.json").read_text())["permission"]["shell"]
+    rules = list(permission["shell"].items())
+    denies = [rule for rule, action in workers.items() if action == "deny"]
+    assert all((rule, "deny") in rules for rule in denies)
+    actions = [action for _, action in rules[1:]]
+    assert "allow" not in actions[actions.index("deny"):] and len({rule for rule, _ in rules}) == len(rules)
+    assert [rule for rule, action in rules if action == "allow" and "*" in rule[:-1]] == []
+    assert permission["external_directory"] == {"*": "ask", "/work": "allow", "/work/*": "allow"}
+    assert permission["task"] == "deny"
+
+
+def test_the_controller_tui_selects_the_controller_agent_and_workers_cannot():
+    assert json.loads((AGENTS / "controller-opencode.json").read_text()) == {"default_agent": "controller"}
+    recipe = (REPO / "images/Containerfile.devkit").read_text()
+    assert ("COPY --chmod=0644 images/devkit/agents/controller-opencode.json /etc/opencode/controller/opencode.json"
+            in recipe)
+    assert json.loads((AGENTS / "opencode.json").read_text())["agent"]["controller"]["mode"] == "primary"
+
+
+def test_the_controller_tui_needs_its_profile_file(tmp_path):
+    controller = tmp_path / "controller"
+    controller.mkdir()
+    controller.chmod(0o555)
+    if os.access(controller, os.W_OK):
+        pytest.skip("running as root: a directory this user cannot write cannot be made")
+    wrapper = tmp_path / "mfr-opencode"
+    wrapper.write_text((REPO / "images/devkit/bin/mfr-opencode").read_text()
+                       .replace("CONTROLLER=/etc/opencode/controller\n", f"CONTROLLER={controller}\n"))
+    done = subprocess.run(["sh", str(wrapper), "--prompt", "go"], capture_output=True, text=True, check=False,
+                          env={"PATH": os.environ["PATH"]}, stdin=subprocess.DEVNULL)
+    assert (done.returncode, done.stdout) == (2, "")
+    assert done.stderr == (f"mfr-opencode: {controller}/opencode.json is missing; it selects the controller's "
+                           "permission profile (docs/agents-vm.md#controller-profile)\n")
+
+
+@pytest.mark.parametrize("args", [("log", "--output=/tmp/x"), ("diff", "--ext-diff"), ("show", "--textconv"),
+                                  ("diff", "--no-index", "/etc/passwd", "/dev/null"), ("log", "--show-signature"),
+                                  ("diff", "-O/tmp/order"), ("log", "--output", "/tmp/x")])
+def test_the_git_read_refuses_options_that_write_or_run(tmp_path, args, capsys):
+    workers = _load_workers()
+    code = workers.main(["git", "--repo", str(tmp_path / "repo"), "--into", str(tmp_path / "into"), *args])
+    assert code != 0 and not (tmp_path / "into").exists()
+    assert "git takes log, show or diff and no option that writes a file or runs a program" in capsys.readouterr().err
+
+
+def test_the_git_read_runs_in_the_review_clone(tmp_path, capsys):
+    repo = tmp_path / "repo"
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-C", str(repo)]
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+    (repo / "a.txt").write_text("one\n")
+    subprocess.run([*git, "add", "a.txt"], check=True)
+    subprocess.run([*git, "commit", "-q", "-m", "first"], check=True)
+    workers = _load_workers()
+    into = tmp_path / "into"
+    assert workers.main(["git", "--repo", str(repo), "--into", str(into), "log", "--format=%s", "worker/main"]) == 0
+    assert capsys.readouterr().out == ""  # git wrote to the inherited stdout, not through the capture
+    done = subprocess.run([sys.executable, str(REPO / "images/devkit/bin/mfr-agent-workers"), "git", "--repo",
+                           str(repo), "--into", str(into), "show", "--format=%s", "--stat", "worker/main"],
+                          capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL)
+    assert done.returncode == 0 and done.stdout.startswith("first\n") and "a.txt" in done.stdout, done
+
+
 def test_external_directories_ask_except_the_notes_mount():
     permission = json.loads((AGENTS / "opencode.json").read_text())["permission"]
     assert permission["external_directory"] == {
@@ -1499,12 +1582,13 @@ def test_the_managed_config_is_searchable_and_its_plugin_directory_root_owned():
     assert "COPY --chmod=0644 images/devkit/agents/opencode.json /etc/opencode/opencode.json" in before
     assert re.findall(r"(?m)^USER (\S+)", before)[-1] == "root"
     assert "USER 1001" in after
-    # Later lines may only add kit plugins and the controller's AGENTS.md, as files of mode 0644; nothing
-    # changes the modes or the config.
+    # Later lines may only add kit plugins and the controller's AGENTS.md and opencode.json, as files of mode
+    # 0644; nothing changes the modes or the config.
     later = [ln for ln in after.splitlines() if "/etc/opencode" in ln and not ln.startswith("#")]
     notes = "COPY --chmod=0644 images/devkit/agents/controller-notes.md /etc/opencode/controller/AGENTS.md"
-    assert later[-1] == notes
-    later = later[:-1]
+    profile = "COPY --chmod=0644 images/devkit/agents/controller-opencode.json /etc/opencode/controller/opencode.json"
+    assert later[-2:] == [notes, profile]
+    later = later[:-2]
     assert all(re.fullmatch(r"COPY --chmod=0644 \S+ /etc/opencode/plugins/\S*", ln) for ln in later), later
     # Every kit plugin is copied in as a single file of its own name, never as a directory (whose COPY
     # --chmod would make /etc/opencode/plugins unsearchable).
@@ -1527,7 +1611,7 @@ def test_wrapper_runs_every_worker_standalone_with_the_catalogue_fetch_off(tmp_p
     # Setting 2 (--standalone) and setting 1 (the env switch), even against the caller's env.
     done = _run_wrapper(tmp_path, "run", "Write RESULT.txt", OPENCODE_DISABLE_MODELS_FETCH="0")
     assert done.returncode == 0, done.stderr
-    assert done.stdout.splitlines() == ["fetch=1", "run", "--standalone", "Write RESULT.txt"]
+    assert done.stdout.splitlines() == ["fetch=1", "run", "--standalone", "--agent", "build", "Write RESULT.txt"]
 
 
 def test_wrapper_deletes_one_session_offline_in_a_private_server_and_nothing_else(tmp_path):
@@ -1572,6 +1656,7 @@ def test_the_controller_tui_starts_in_its_root_owned_directory_without_the_calle
         path.chmod(0o755)
     controller = tmp_path / "controller"
     controller.mkdir()
+    (controller / "opencode.json").write_text('{"default_agent": "controller"}\n')
     controller.chmod(0o555)  # not writable by this user: the stand-in for the root-owned directory
     if os.access(controller, os.W_OK):
         pytest.skip("running as root: a directory this user cannot write cannot be made")
@@ -1608,14 +1693,15 @@ def test_the_controller_tui_needs_its_root_owned_directory(tmp_path):
 def test_only_run_honours_mfr_opencode_bin(tmp_path):
     # Workers run the binary MFR_OPENCODE_BIN names (the sandbox proofs need it); the TUI, --version and
     # --help run the kit's.
-    assert _run_wrapper(tmp_path, "run", "x").stdout.splitlines() == ["fetch=1", "run", "--standalone", "x"]
+    assert _run_wrapper(tmp_path, "run", "x").stdout.splitlines() == ["fetch=1", "run", "--standalone", "--agent", "build", "x"]
     for args in (("--version",), ("-h",)):
         done = _run_wrapper(tmp_path, *args)
         assert "fetch=1" not in done.stdout, done.stdout
 
 
 @pytest.mark.parametrize("args", [("run", "--auto", "x"), ("--yolo",), ("run", "--dangerously-skip-permissions"),
-                                  ("serve",), ("service", "start"), ("upgrade",)])
+                                  ("serve",), ("service", "start"), ("upgrade",), ("run", "--agent", "controller", "x"),
+                                  ("run", "--mfr-worker", "w-1", "--agent=controller", "x")])
 def test_wrapper_refuses_permission_skips_and_the_shared_service(tmp_path, args):
     done = _run_wrapper(tmp_path, *args)
     assert done.returncode == 2 and done.stdout == ""
@@ -1624,11 +1710,11 @@ def test_wrapper_refuses_permission_skips_and_the_shared_service(tmp_path, args)
 
 @pytest.mark.parametrize(("args", "env"), [
     (("run", "--mfr-config", "/b/w-one.json", "--mfr-worker", "w-one", "Start now"),
-     ["config=/b/w-one.json", "worker=w-one", "run", "--standalone", "Start now"]),
-    (("run", "--mfr-worker", "w-one", "Start now"), ["config=", "worker=w-one", "run", "--standalone", "Start now"]),
+     ["config=/b/w-one.json", "worker=w-one", "run", "--standalone", "--agent", "build", "Start now"]),
+    (("run", "--mfr-worker", "w-one", "Start now"), ["config=", "worker=w-one", "run", "--standalone", "--agent", "build", "Start now"]),
     # A path with spaces and a task with a tab arrive exactly as given.
     (("run", "--mfr-config", "/b r/w one.json", "--mfr-worker", "w-one", "a  b\tc"),
-     ["config=/b r/w one.json", "worker=w-one", "run", "--standalone", "a  b\tc"]),
+     ["config=/b r/w one.json", "worker=w-one", "run", "--standalone", "--agent", "build", "a  b\tc"]),
 ])
 def test_wrapper_exports_the_worker_config_and_name_it_takes_as_flags(tmp_path, args, env):
     # hc run passes no environment, so the launch line carries both as flags of the wrapper itself.

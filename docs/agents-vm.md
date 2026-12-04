@@ -39,7 +39,7 @@ this file.
 | Hardened config | `/etc/opencode/opencode.json`, OpenCode's managed config on Linux: root-owned, highest precedence; `/etc/opencode` mode 0755 | `images/devkit/agents/opencode.json` |
 | Kit plugin directory | `/etc/opencode/plugins/`, root:root 0755, the only place OpenCode's server loads plugins from (setting 6) | `images/Containerfile.devkit` |
 | Follower plugin | `/etc/opencode/plugins/mfr-follower.js`, root:root 0644: every OpenCode run's ledger and the standing decisions in every request ([follower plugin](#follower-plugin)) | `images/devkit/agents/plugins/mfr-follower.js` |
-| Controller directory | `/etc/opencode/controller/`, root:root 0755, holding only `AGENTS.md` (root:root 0644, the controller's instructions for the [advisor's notes](#advisor)): the controller TUI's working and config directory ([controller plugins](#controller-plugins)) | `images/Containerfile.devkit`, `images/devkit/agents/controller-notes.md` |
+| Controller directory | `/etc/opencode/controller/`, root:root 0755, holding only `AGENTS.md` (root:root 0644, the controller's instructions for the [advisor's notes](#advisor)) and `opencode.json` (root:root 0644, `default_agent` `controller`: the [controller profile](#controller-profile)): the controller TUI's working and config directory ([controller plugins](#controller-plugins)) | `images/Containerfile.devkit`, `images/devkit/agents/controller-notes.md`, `images/devkit/agents/controller-opencode.json` |
 | Wrappers | `mfr-opencode`, `mfr-agent-workers`, `mfr-test`, `mfr-gitlab` (client) and `mfr-gitlab-broker` ([GitLab broker](#gitlab-broker)), `mfr-advisor` and `mfr-notes` ([advisor](#advisor)) | `images/devkit/bin/` |
 
 Trust is HTTPS plus the pinned sha256 (neither project signs its releases). The connected-side image build downloads each pinned origin in its
@@ -85,7 +85,7 @@ setting has a single owner:
 | 1 | `OPENCODE_DISABLE_MODELS_FETCH=1` | the hardened config alone still fetches the model catalogue | the image `ENV`, and `mfr-opencode` sets it again whatever the caller's environment says |
 | 2 | workers run `opencode run --standalone` | a plain run starts a shared service on `127.0.0.1:49374` that outlives it; the next worker fails on the busy port | `mfr-opencode run` adds `--standalone`; the TUI gets `opencode --standalone` and takes only `--continue`, `--session` and `--prompt` ([controller plugins](#controller-plugins)); `serve`, `service`, `web`, `upgrade` and `uninstall` are refused, and so is every other subcommand |
 | 3 | provider `headerTimeout` and `chunkTimeout` of 30 s, and no total `timeout` | a silently dropped LiteLLM path hung over 300 s without them; with them a hung provider or a stalled stream ends the run after about attempts × 30 s (rc 1 at about 135 s on v2.4.4). A total `timeout` caps a whole response, however steadily it streams: at 30 s it cut a 45 s stream on every retry and the run failed on v2.2.5 and v2.4.4, while the same stream completes under the header and chunk limits | the managed config |
-| 4 | an explicit `permission.shell` | v2 renamed the `bash` tool to `shell`; the trial ran it with no prompt | the managed config, a guardrail against mistakes rather than the boundary (`mfr-test` and `python3` run any code the worker writes; the container, the fence and the absence of credentials are the boundary). Unlisted commands `ask` (a headless `opencode run` rejects them and the model continues). Allowed: reads, search and inspection (`cat`, `rg`, `fd`, `ast-grep run` and `scan`, `sed -n`, `find`, `stat`, `nl`, `which`, `date`, `ps`, `df`, `du`, `free`, `id`, `realpath`, `readlink`, bare `mount`...), scratch files (`mkdir`, `touch`, `rm` of files), `python3` and `/usr/bin/python3`, `ruff`, `mypy`, `mfr-test` (it keeps its own time limit), local git reads and commits, tag listing (bare `git tag`, `git tag -l` and `--list`; git refuses a create, delete or force in list mode, and every other tag form asks), the context and lint tasks, `mfr-gitlab` and `mfr-notes`. No allow has a `*` before a later word, because a `*` spans words: `git -C * log*` would allow `git -C . config core.hooksPath /x log`. So `git -C` (a worker runs in its own worktree, where plain git does the same), a venv tool or `mfr-test` by absolute path, an `MFR_` or `TMPDIR=` prefix and a `timeout` wrapper ask. Denied after every allow (the last matching rule wins): remote, config and destructive git (push, remote, config, stash, `reset --hard`, clean, checkout, switch, rebase, merge, pull, fetch, clone, worktree, submodule, gc, `branch -D`), each also after `git -C` and `git -c`; a `git -C` tag line ending in the word `tag` after its arguments; recursive `rm`; `find -delete`, `-exec` and `-ok`; `rg --pre` and `--hostname-bin`, `fd -x`/`-X`/`--exec`/`--exec-batch`, `ast-grep -U`/`--update-all`/`-i`/`--interactive` (a rewrite's operand is not resolved, so it could land outside the worktree); a `TMPDIR=` prefix whose value holds a blank or `..`; a test runner (`mfr-test` or any `pytest` form) given `--basetemp` (pytest clears that directory first), `--rootdir` or a `cache_dir` override (pytest writes its cache there); pip, bare pytest, uv, npm, dnf, sudo; curl, wget, ssh, scp, nc, gh, glab, oc, kubectl, helm, podman, docker, skopeo. `external_directory` asks, except the notes mount `/work/.mfr/notes`. `bash` gets the same rules. `mfr-opencode` refuses `--auto`, `--yolo` and `--dangerously-skip-permissions`. Every command of `tests/helpers_opencode_shell_table.py` (chains, pipes, substitutions, env prefixes, absolute paths, `timeout` wrappers, the `git -C` and `git -c` form of every denied verb, out-of-worktree paths) and replays of the 2026-12-03 calibration's rejected calls and the 2026-12-04 interactive demo's asked calls get their tabled decision on the pinned binary in `tests/opencode_shell_permission_contracts.py`, with control arms; there, project, user and brief configs that allow everything do not widen it. CI evaluates the rows one rule decides with a port of the matcher |
+| 4 | an explicit `permission.shell` | v2 renamed the `bash` tool to `shell`; the trial ran it with no prompt | the managed config, a guardrail against mistakes rather than the boundary (`mfr-test` and `python3` run any code the worker writes; the container, the fence and the absence of credentials are the boundary). Unlisted commands `ask` (a headless `opencode run` rejects them and the model continues). Allowed: reads, search and inspection (`cat`, `rg`, `fd`, `ast-grep run` and `scan`, `sed -n`, `find`, `stat`, `nl`, `which`, `date`, `ps`, `df`, `du`, `free`, `id`, `realpath`, `readlink`, bare `mount`...), scratch files (`mkdir`, `touch`, `rm` of files), `python3` and `/usr/bin/python3`, `ruff`, `mypy`, `mfr-test` (it keeps its own time limit), local git reads and commits, tag listing (bare `git tag`, `git tag -l` and `--list`; git refuses a create, delete or force in list mode, and every other tag form asks), the context and lint tasks, `mfr-gitlab` and `mfr-notes`. No allow has a `*` before a later word, because a `*` spans words: `git -C * log*` would allow `git -C . config core.hooksPath /x log`. So `git -C` (a worker runs in its own worktree, where plain git does the same), a venv tool or `mfr-test` by absolute path, an `MFR_` or `TMPDIR=` prefix and a `timeout` wrapper ask. Denied after every allow (the last matching rule wins): remote, config and destructive git (push, remote, config, stash, `reset --hard`, clean, checkout, switch, rebase, merge, pull, fetch, clone, worktree, submodule, gc, `branch -D`), each also after `git -C` and `git -c`; a `git -C` tag line ending in the word `tag` after its arguments; recursive `rm`; `find -delete`, `-exec` and `-ok`; `rg --pre` and `--hostname-bin`, `fd -x`/`-X`/`--exec`/`--exec-batch`, `ast-grep -U`/`--update-all`/`-i`/`--interactive` (a rewrite's operand is not resolved, so it could land outside the worktree); a `TMPDIR=` prefix whose value holds a blank or `..`; a test runner (`mfr-test` or any `pytest` form) given `--basetemp` (pytest clears that directory first), `--rootdir` or a `cache_dir` override (pytest writes its cache there); pip, bare pytest, uv, npm, dnf, sudo; curl, wget, ssh, scp, nc, gh, glab, oc, kubectl, helm, podman, docker, skopeo. `external_directory` asks, except the notes mount `/work/.mfr/notes`. `bash` gets the same rules. `mfr-opencode` refuses `--auto`, `--yolo` and `--dangerously-skip-permissions`. Agent rules follow the global ones, and a project, `HOME` or markdown agent's `agent.build` permission block widened the whole profile (`curl` and `git config` ran); so the managed config restates the profile as the `build` agent's, `mfr-opencode run` adds `--agent build` and refuses `--agent` (a project's `default_agent` selected the [controller profile](#controller-profile) otherwise). Every command of `tests/helpers_opencode_shell_table.py` (chains, pipes, substitutions, env prefixes, absolute paths, `timeout` wrappers, the `git -C` and `git -c` form of every denied verb, out-of-worktree paths) and replays of the 2026-12-03 calibration's rejected calls and the 2026-12-04 interactive demo's asked calls get their tabled decision on the pinned binary in `tests/opencode_shell_permission_contracts.py`, with control arms; there, project, user and brief configs that allow everything do not widen it. CI evaluates the rows one rule decides with a port of the matcher |
 | 5 | the container runs with `--init` | under a `sleep` PID 1 the exited service became a zombie (Podman: 3 orphans gave 3 zombies without it, 0 with it) | `agents_vm.py start` and the proof's container probe |
 | 6 | managed `policies`: `plugin.use` deny `*`, allow `/etc/opencode/plugins/*`, deny `*..*`; `mcp.use` deny `*`; `tool.use` deny `edit:*.opencode/*`, `edit:*opencode.json`, `edit:*opencode.jsonc` | a plugin runs any code outside the shell policy (a denied `curl` reached the network) and can turn `ask` into `allow`; a worker's write tool created `.opencode/plugins/x.js`, which loaded on the next run; a project config could load its own plugin or MCP server, or deny the kit's plugin | the managed config, in this order (the last matching statement wins; managed statements outrank every other config). The policies bind OpenCode's server: every `opencode run` and the controller TUI's private server; the TUI's own plugin loader has none ([controller plugins](#controller-plugins)). The policy matches the raw plugin path, so `/etc/opencode/plugins/../..` matched the allow until the `*..*` deny followed it. Proven on the pinned binary by `tests/opencode_policy_contracts.py`, each with a control arm: plugins from the project's `.opencode/plugins/` and `opencode.json`, the user config under `HOME` and the brief config do not load, a project deny-all does not unload a kit plugin, no project or brief MCP server starts, and the write, edit and patch tools are refused on those paths. `/etc/opencode` must stay searchable: with it at mode 0644 (what `COPY --chmod=0644` made of it) OpenCode silently ran on its default provider, tried `opencode.ai` and loaded project plugins |
 
@@ -451,7 +451,8 @@ those, and a plugin planted there ran in the controller. So `mfr-opencode` witho
 
 - starts the TUI in the root-owned `/etc/opencode/controller` (which holds only the kit's
   `AGENTS.md`, read as that directory's project instructions: the [advisor](#advisor)'s notes
-  instructions, which workers never load) and sets
+  instructions, which workers never load, and the `opencode.json` that selects the
+  [controller profile](#controller-profile), without which it refuses to start) and sets
   `OPENCODE_CONFIG_DIR` to it (that wins over `XDG_CONFIG_HOME`), and refuses to start when
   the directory is missing or writable;
 - removes every other `OPENCODE_*` variable of the caller (several name a config or code to
@@ -492,6 +493,44 @@ This closes the TUI's plugin loaders in any container. The controller runs in it
 container with its own uid and `HOME` ([controller isolation](#controller-isolation)), so
 those loaders' other places are not the workers' to write either.
 
+<a id="controller-profile"></a>
+### Controller profile
+
+The controller TUI has its own permission profile: the managed config's agent `controller`
+(`images/devkit/agents/opencode.json`), which `/etc/opencode/controller/opencode.json` makes
+the default for the TUI. Its session directory is `/etc/opencode/controller`, so under the
+workers' profile every `/work` path asked, and so did its own commands. The agent's rules
+follow the global ones and its shell map starts with `*`, so it decides alone:
+
+- **Allowed:** `mfr-agent-workers` (start, collect, review, git, observe, hc), `mfr-notes`,
+  the `mfr-gitlab` reads and `mr-draft` (`push`, `fetch` and `clone` ask); `cat`, `head`,
+  `tail`, `sed -n`, `wc`, `ls`, `find`, `rg`, `grep`, `fd`, `pwd`, `cd`, `echo`; the read
+  tools and `cd`/`workdir` under `/work` (`external_directory`; `/work` is read-only there).
+- **Git reads:** `mfr-agent-workers git --repo /work/<repo> {log,show,diff} [args]` fetches
+  as `review` does and runs the read in the review clone with `--no-ext-diff` and
+  `--no-textconv`, refusing `--output`, `--ext-diff`, `--textconv`, `--no-index`,
+  `--show-signature`, `-O` and the options that run a program. There is no `status`: git
+  would need the worker repository's own configuration, whose filters it runs.
+- **Denied:** every line that names `safe.directory` (the demo's `git config --global --add
+  safe.directory '*'` among them), `find -fprint`/`-fls`, the `task` tool (a subagent would
+  run under the global rules), and every deny of the workers' profile.
+- **Everything else asks**, `python3`, `date` and raw `git` included.
+
+`mfr-opencode run` passes `--agent build` and refuses `--agent`, so a worker never runs this
+profile. Proven on the pinned binary in `tests/opencode_shell_permission_contracts.py`, with
+the TUI's config resolution (its environment and directory) and a plain `opencode run` in
+place of the TUI, which cannot run headless: every row of `CONTROLLER_TABLE`
+(`tests/helpers_opencode_shell_table.py`); `mfr-agent-workers start`, reading a worker's
+ledger and a `workdir` under `/work` run without asking (control: without the directory's
+`default_agent` they ask); a `HOME` `default_agent` does not switch it, and an `agent.controller` block in `HOME` or the
+TUI's config directory does not widen it (control: without the managed block the planted one
+does); a project or
+`HOME` `default_agent` leaves a worker on `build` (control: without `--agent build` it
+selects `controller`). CI checks the rows with the matcher port. The controller's own
+follower ledger is `MFR_LEDGER_DIR` (`/home/ctl/ledger/ctl-<pid>.jsonl` in its container),
+written in the same proof. Like the workers' profile it is a guardrail, not the boundary:
+the controller's container, uid and read-only `/work` are.
+
 <a id="controller-isolation"></a>
 ### Controller isolation
 
@@ -530,7 +569,8 @@ commands into the controller's TUI or shell. The controller therefore runs in it
   `GIT_CONFIG_GLOBAL=/dev/null`, `core.hooksPath=/dev/null`, `core.fsmonitor=false`, only the file
   protocol and `transfer.fsckObjects`; git's upload-pack ignores the serving repository's
   dangerous settings. Then `git log` and `git diff` in the clone, whose configuration is the
-  controller's. Read uncommitted files under `/work` directly. Never add a worker path to
+  controller's, or `mfr-agent-workers git`, which fetches and reads in one step
+  ([controller profile](#controller-profile)). Read uncommitted files under `/work` directly. Never add a worker path to
   `safe.directory`.
 - **Driving the workers.** The workers' core runs in `mfr-agents` as the kit uid: the container's
   main program keeps it running with the container's environment (`hc server start` when `hc
@@ -1072,6 +1112,12 @@ that pin PR from the summary; the maintainer merges it. Kit packing refuses the 
 pin until then.
 
 ## Known gaps
+
+- Controller profile: the TUI itself was not run with a model turn; its config resolution
+  was, through `opencode run`. `default_agent` applies when a session has no agent, so
+  `--session` on a worker's session may keep that session's `build` agent (not run), and the
+  person can switch agents in the TUI. `sed -n` scripts can still write or run (`w`, `e`),
+  as in the workers' profile.
 
 - The site run: load, fence, both proofs, start, a worker round, and the Windows viewer.
 - The systemd layer (cgroup eBPF, `IPAddressAllow=localhost`) needs real privilege; it
