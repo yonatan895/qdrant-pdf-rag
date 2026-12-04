@@ -304,6 +304,8 @@ sessions > /work/sessions-before.txt; size > /work/size-before.txt
 $W prune --repo /work/repo --older-than 0 --compact > /work/prune.out 2> /work/prune.err || exit 92
 sessions > /work/sessions-after.txt; size > /work/size-after.txt
 ls /work/agent-worktrees > /work/trees-after.txt
+$W collect --tasks /work/tasks.txt --repo /work/repo --timeout 5 --logs /work/logs > /work/collect-pruned.out 2>&1
+echo "rc=$?" >> /work/collect-pruned.out
 $W start --repo /work/repo --tasks /work/tasks.txt > /work/start-2.out 2>&1 || exit 93
 hc wait w-1 --timeout 90 --json > /work/wait-2.json; hc wait w-2 --timeout 90 --json > /dev/null
 sessions > /work/sessions-again.txt
@@ -313,8 +315,9 @@ hc server stop > /dev/null
 
 def test_prune_after_real_workers_frees_their_names_sessions_and_space(binary, hc_binary, tmp_path):
     """Two workers that never commit run to their end under the pinned OpenCode and hc; prune (age 0,
-    --compact) removes both: their worktrees, branches and sessions go, the database is no larger, and
-    the next ordinary start of the same ids works (docs/agents-vm.md#retention-and-disk)."""
+    --compact) removes both: their worktrees, branches and sessions go, the database is no larger, a
+    collect of the pruned ids answers without waiting, and the next ordinary start of the same ids works
+    (docs/agents-vm.md#retention-and-disk). The advisor's side of a restarted name is unit-tested only."""
     sb, _ = _worker(binary, tmp_path, binds=[(hc_binary, "/opt/hc/hc")])
     sb.env.update({"PATH": "/opt/kit:/opt/oc:/opt/hc:/usr/bin:/bin", "XDG_RUNTIME_DIR": "/work/home/run"})
     sb.model([], final="DONE")
@@ -327,11 +330,16 @@ def test_prune_after_real_workers_frees_their_names_sessions_and_space(binary, h
     lines = (sb.work / "prune.out").read_text().splitlines()
     assert [line.split(" archive=")[0] for line in lines[:2]] == [
         "worker=w-1 pruned=yes proof=base sessions=1", "worker=w-2 pruned=yes proof=base sessions=1"], lines
-    assert re.fullmatch(r"pruned=2 kept=0 sessions=2 compact=done db_bytes_before=\d+ db_bytes_after=\d+", lines[-1])
+    assert re.fullmatch(r"pruned=2 kept=0 failed=0 sessions=2 compact=done db_bytes_before=\d+ db_bytes_after=\d+", lines[-1])
     # The pruned sessions are gone, and with --compact the database is no larger.
     assert (sb.work / "sessions-after.txt").read_text().split() == []
     assert int((sb.work / "size-after.txt").read_text()) <= int((sb.work / "size-before.txt").read_text())
     assert (sb.work / "trees-after.txt").read_text().split() == []
+    # collect of the pruned ids answers at once (their terminals are gone) and says so.
+    collected = (sb.work / "collect-pruned.out").read_text().splitlines()
+    assert [line.split(" log=")[0] for line in collected if line.startswith("worker=")] == [
+        f"worker=w-{n} ended=None reason=None exit_code=None ok=no" for n in (1, 2)], collected
+    assert collected[-1] == "rc=1"
     # The evidence survived; the names start again, on fresh ledgers, and run to their end.
     archived = sorted((sb.work / ".mfr/archive").glob("w-1-*"))
     assert len(archived) == 1 and (archived[0] / "ledger/w-1.jsonl").is_file()

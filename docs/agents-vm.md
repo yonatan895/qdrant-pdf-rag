@@ -690,15 +690,24 @@ decides each worker that has a meta record from evidence only:
   recorded HEAD; `hc read` is saved as `terminal.log` and `hc rm` removes the finished
   terminal; then the brief, config, ledger, advisor notes file and handed-over brief are copied
   into the archive and the originals removed, the meta record last (the advisor's notes stay
-  where the advisor keeps them); the record becomes `state: done`. The name can then start
-  again, on a fresh branch and ledger. A run stopped midway converges: the next `prune`
-  finds the `removing` record and continues from the step it reached, unless the name was
-  started again since.
+  where the advisor keeps them); the record becomes `state: done`. Right before the sessions
+  go, HEAD and a clean tree are checked again; a worker that moved or changed is kept
+  (`reason=head-moved` or `uncommitted-changes`, as is `git-refused` at the last gate) and
+  its record marked `abandoned-<reason>`, so the next run decides afresh. A run stopped
+  midway (a crash, a failed step) converges: the next `prune` finds the `removing` record and
+  continues from the step it reached, unless the name was started again since. One worker's
+  failure (`reason=failed`, its fixed message on stderr) never stops the others.
+- **Starting the name again.** A pruned name can start again, on a fresh branch and ledger,
+  except while GitLab still holds `agents/<name>` at commits the new `--base` lacks: the
+  broker pushes fast-forward only, so `start` refuses that name (`agents/<name> on GitLab
+  holds commits --base lacks, so worker <name> could never push; use another --prefix or
+  id`), judged from `refs/remotes/origin/agents/<name>` as the last `mfr-gitlab` fetch left it.
 - **`--force <name>`** skips the proof and the clean-tree check and archives what only the
   tree holds: `forced.diff` (`git diff --binary HEAD`), `untracked.tar.gz` and
-  `commits.bundle` (the branch from its base). The controller's profile denies
-  `mfr-agent-workers prune --force`, and `prune` takes no abbreviated options, so only a
-  person in a shell forces.
+  `commits.bundle` (the branch from its base). It is meant for a person in a shell: the
+  controller's profile denies `mfr-agent-workers prune --force` lines and `prune` takes no
+  abbreviated options. That is a guard against the model, not a boundary: a command line
+  spelled otherwise, or `mfr-agent-workers hc` (allowed), could still reach it.
 - **Also swept:** handoff directories none of whose briefs are left, controller ledgers
   `ctl-*.jsonl` in `/work/.mfr/ledger` older than the age (into `archive/controller/`), and
   client push bundles older than a day in the broker spool (the broker sweeps its own
@@ -709,13 +718,17 @@ decides each worker that has a meta record from evidence only:
   549 pages; the database is small next to a worktree, so pruning without it reclaims
   nearly all the space.
 
-The summary is `pruned=<n> kept=<n> sessions=<n> compact=off|done ...|skipped ...`; exit 0,
-or 2 with a fixed message when a step fails (the next run continues). The advisor drops the
+The summary is `pruned=<n> kept=<n> failed=<n> sessions=<n> compact=off|done ...|skipped
+...`; exit 0, 1 when a worker failed (the next run continues), 2 when `prune` refused as a
+whole (the lock held, hc unable to list its terminals, OpenCode's database unreadable).
+`--dry-run` prints `pruned=would proof=<proof>` for each worker it would remove and removes
+nothing. The advisor drops the
 ledger of a pruned worker and reads a restarted name's new ledger from its first line.
 Unit-tested in `tests/test_devkit_kit.py`; on the pinned OpenCode and herdr-core,
-`tests/opencode_follower_contracts.py` proves that after `prune` the next ordinary
-`start` works, the pruned sessions are gone and, with `--compact`, the database is no
-larger.
+`tests/opencode_follower_contracts.py` proves that after `prune` the pruned sessions are
+gone, with `--compact` the database is no larger, `collect` of the pruned ids answers at
+once, and the next ordinary `start` of the same ids works (workers that never committed;
+the GitLab proof and the advisor's side are unit-tested only).
 
 ### Task briefs
 

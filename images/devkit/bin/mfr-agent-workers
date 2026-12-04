@@ -10,6 +10,9 @@
                                               fetch a worker repository's branches into a review clone
     mfr-agent-workers git --repo DIR [--into DIR] {log,show,diff} [ARGS]
                                               the same fetch, then that git read in the review clone
+    mfr-agent-workers prune   --repo DIR [--worktrees DIR] [--older-than DAYS] [--compact] [--dry-run]
+                              [--force NAME]...  remove finished workers whose work GitLab holds
+                                              (docs/agents-vm.md#retention-and-disk)
     mfr-agent-workers observe [NAME | controller/NAME]
                                               view a terminal with OSC, DCS, APC, PM and SOS strings removed
 
@@ -618,6 +621,13 @@ def start(args: argparse.Namespace) -> int:
         name = f"{args.prefix}-{ident}"
         if any(path.exists() for path in (worktrees / name, briefs / f"{name}.md", briefs / f"{name}.meta.json")):
             raise Refused(f"worker {name} was already started here; use another --prefix or id")
+        # A pruned name whose branch GitLab still holds: the broker pushes fast-forward only, so a new
+        # worker of that name could never push unless its base already holds that branch.
+        remote = run(["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/agents/{name}"])
+        if remote.returncode == 0 and run(["git", "-C", str(repo), "merge-base", "--is-ancestor",
+                                           remote.stdout.strip(), args.base]).returncode != 0:
+            raise Refused(f"agents/{name} on GitLab holds commits --base lacks, so worker {name} could never "
+                          "push; use another --prefix or id")
     data = standing_decisions()
     # The commit the workers branch from, recorded as a hash (the worktrees still take --base
     # itself, so a remote-tracking base keeps its upstream); an unresolvable --base still fails
@@ -829,6 +839,11 @@ class GitLab:
         return None
 
 
+class Kept(Exception):
+    """A removal stopped before its gate and kept the worker: its record is marked abandoned, so the next
+    prune decides afresh."""
+
+
 class Verdict:
     """What prune decided for one worker: keep (with the reason) or remove (with the proof)."""
 
@@ -922,8 +937,9 @@ class Pruner:
         try:
             if verdict.proof == "forced":
                 tree = Path(record["worktree"])
-                diff = run(["git", "-C", str(tree), "diff", "--binary", "HEAD"])
-                (staging / "forced.diff").write_text(diff.stdout, encoding="utf-8")
+                diff = subprocess.run(["git", "-C", str(tree), "diff", "--binary", "HEAD"], stdin=subprocess.DEVNULL,
+                                      capture_output=True, check=False)
+                (staging / "forced.diff").write_bytes(diff.stdout)
                 untracked = run(["git", "-C", str(tree), "ls-files", "-z", "--others", "--exclude-standard"])
                 with tarfile.open(staging / "untracked.tar.gz", "w:gz") as tar:
                     for rel in filter(None, untracked.stdout.split("\0")):
@@ -946,10 +962,20 @@ class Pruner:
         if target is None:
             raise Refused(f"worker {verdict.name} has no archive yet; nothing was removed")
         name, tree, branch = verdict.name, Path(record["worktree"]), f"refs/heads/{record['branch']}"
-        if tree.is_dir() and git_out("-C", str(tree), "rev-parse", "--verify", "--quiet", "HEAD^{commit}") != record["head"]:
-            record["state"] = "abandoned-head-moved"
+
+        def keep(reason: str) -> Kept:
+            record["state"] = f"abandoned-{reason}"
             write_record(target, record)
-            raise Refused(f"worker {name} moved its HEAD during prune; it was kept")
+            return Kept(reason)
+
+        # Checked again right before anything goes: the worker may have moved since the verdict, or since
+        # the run a crash stopped.
+        if tree.is_dir():
+            if git_out("-C", str(tree), "rev-parse", "--verify", "--quiet", "HEAD^{commit}") != record["head"]:
+                raise keep("head-moved")
+            status = run(["git", "-C", str(tree), "status", "--porcelain", "--untracked-files=all"])
+            if verdict.proof != "forced" and (status.returncode != 0 or status.stdout.strip()):
+                raise keep("uncommitted-changes")
         sessions = self.delete_sessions(name, tree)
         with contextlib.suppress(OSError):
             key = hashlib.sha1(str(tree).encode(), usedforsecurity=False).hexdigest()
@@ -962,8 +988,7 @@ class Pruner:
                 argv[5:5] = ["--force", "--force"]
             done = run(argv)
             if done.returncode != 0:  # the last gate: git refuses modified and untracked files
-                raise Refused(f"git refused to remove the worktree of {name} (rc {done.returncode}); "
-                              "it was kept, and the next prune decides again")
+                raise keep("git-refused")
         run(["git", "-C", str(self.repo), "worktree", "prune"])
         if git_out("-C", str(self.repo), "rev-parse", "--verify", "--quiet", branch) == record["head"]:
             run(["git", "-C", str(self.repo), "update-ref", "-d", branch, record["head"]])
@@ -1162,7 +1187,7 @@ def prune(args: argparse.Namespace) -> int:
             raise Refused("hc could not list the workers' terminals, so no worker is known to have ended; "
                           "nothing was removed")
         pruner.live = live
-        pruned = kept = sessions = 0
+        pruned = kept = failed = sessions = 0
         for name in pruner.names():
             verdict = pruner.verdict(name)
             if verdict.keep:
@@ -1172,17 +1197,29 @@ def prune(args: argparse.Namespace) -> int:
             if args.dry_run:
                 print(f"worker={name} pruned=would proof={verdict.proof}")
                 continue
-            if verdict.archive is None:
-                pruner.begin(verdict)
-            count = pruner.remove(verdict)
+            # One worker's failure never stops the others: it is reported, and the next prune goes on.
+            try:
+                if verdict.archive is None:
+                    pruner.begin(verdict)
+                count = pruner.remove(verdict)
+            except Kept as stop:
+                print(f"worker={name} pruned=no reason={stop}")
+                kept += 1
+                continue
+            except (Refused, OSError) as error:
+                print(f"worker={name} pruned=no reason=failed", flush=True)
+                message = str(error) if isinstance(error, Refused) else "a file step failed; the next prune continues"
+                print(f"mfr-agent-workers: {message}", file=sys.stderr)
+                failed += 1
+                continue
             sessions += count
             pruned += 1
             print(f"worker={name} pruned=yes proof={verdict.proof} sessions={count} archive={verdict.archive}")
         if not args.dry_run:
             pruner.sweep()
         outcome = compact() if args.compact and not args.dry_run else "compact=off"
-        print(f"pruned={pruned} kept={kept} sessions={sessions} {outcome}")
-        return 0
+        print(f"pruned={pruned} kept={kept} failed={failed} sessions={sessions} {outcome}")
+        return 1 if failed else 0
     finally:
         lock.close()
 

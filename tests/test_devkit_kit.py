@@ -2642,14 +2642,16 @@ def test_collect_reports_a_worker_stopped_at_its_time_limit_apart_from_a_failure
     hc.write_text(
         "#!/bin/sh\n"
         'case "$1:$2" in\n'
-        '  wait:w-slow|wait:w-own) code=124;; wait:w-bad) code=3;; *) code=0;;\n'
+        '  wait:w-slow|wait:w-own) code=124;; wait:w-bad) code=3;; wait:w-full) code=125;; *) code=0;;\n'
         "esac\n"
         'case "$1" in\n'
         '  wait) printf \'{"ended":true,"reason":"exit","exit_code":%s}\\n\' "$code";;\n'
         '  read) echo "DONE $2"\n'
-        '        [ "$2" = w-slow ] && echo "mfr-agent-workers: worker stopped at its time limit of 3300 s (worker rc 143)";;\n'
+        '        [ "$2" = w-slow ] && echo "mfr-agent-workers: worker stopped at its time limit of 3300 s (worker rc 143)"\n'
+        '        [ "$2" = w-full ] && echo "mfr-agent-workers: worker stopped: under 2 GiB free on its worktree\'s '
+        'filesystem (worker rc 143)";;\n'
         "esac\n")
-    ctx["tasks"].write_text("one\tx\nbad\tx\nslow\tx\nown\tx\n")
+    ctx["tasks"].write_text("one\tx\nbad\tx\nslow\tx\nown\tx\nfull\tx\n")
     done = _workers(ctx, "collect", "--tasks", str(ctx["tasks"]), "--logs", str(ctx["tmp"] / "logs"))
     lines = done.stdout.splitlines()
     assert done.returncode == 1
@@ -2658,7 +2660,9 @@ def test_collect_reports_a_worker_stopped_at_its_time_limit_apart_from_a_failure
     assert lines[2].startswith("worker=w-slow ended=True reason=exit exit_code=124 ok=no stopped=time-limit log=")
     # Exit 124 without the supervisor's line is the worker's own failure, not the limit.
     assert lines[3].startswith("worker=w-own ended=True reason=exit exit_code=124 ok=no log=")
-    assert lines[4] == "workers=4 failures=3 stale-decisions=0 advisor=absent"
+    # Exit 125 with the supervisor's disk line: stopped at the disk floor.
+    assert lines[4].startswith("worker=w-full ended=True reason=exit exit_code=125 ok=no stopped=disk-floor log=")
+    assert lines[5] == "workers=5 failures=4 stale-decisions=0 advisor=absent"
 
 
 @pytest.mark.parametrize(("disk", "floor_env", "refused"), [
@@ -2765,7 +2769,9 @@ if sys.argv[1] == "fetch":
     if done.returncode != 0:
         print("mfr-gitlab: GL011 the GitLab request failed", file=sys.stderr)
         sys.exit(3)
-    print(json.dumps({"ref": ref, "sha": done.stdout.strip()}))
+    sha = done.stdout.strip()
+    subprocess.run(["git", "update-ref", "refs/remotes/origin/" + ref, sha])  # as the real client's fetch does
+    print(json.dumps({"ref": ref, "sha": sha}))
 elif sys.argv[1] == "mr-list":
     path = os.environ["GL_MRS"]
     print(open(path).read() if os.path.exists(path) else '{"merge_requests": []}')
@@ -2900,7 +2906,7 @@ def test_prune_removes_only_workers_whose_work_gitlab_holds_and_keeps_their_evid
         # A worker that never committed has nothing GitLab could lack.
         f"worker=w-idle pruned=yes proof=base sessions=1 archive={idle}",
         "worker=w-young pruned=no reason=younger-than-7d",
-        "pruned=2 kept=3 sessions=2 compact=off"]
+        "pruned=2 kept=3 failed=0 sessions=2 compact=off"]
     # The evidence, byte for byte, in the archive with the terminal's log; the originals gone, the
     # advisor's notes left where the advisor keeps them.
     for path, data in originals.items():
@@ -2927,17 +2933,23 @@ def test_prune_removes_only_workers_whose_work_gitlab_holds_and_keeps_their_evid
         assert (ctx["worktrees"] / f"w-{kept}").is_dir() and (briefs / f"w-{kept}.md").is_file()
     # The handoff directory stays while a brief in it belongs to a kept worker.
     assert (ctx["handoff"] / "tasks.txt").is_file()
-    # The next ordinary operations: the same id starts again on a fresh branch and ledger, collect
-    # reads it, and a second prune leaves the new w-done (young) and the archive alone.
+    # The next ordinary operations. GitLab still holds agents/w-done at a commit main lacks, and the broker
+    # pushes fast-forward only, so start refuses that name from main; w-idle (never pushed) starts again on
+    # a fresh branch and ledger, collect reads it, and a second prune leaves it (young) and the archive alone.
     ctx["tasks"].write_text("done\tAgain\n")
+    refused = _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"]))
+    assert refused.returncode == 2
+    assert refused.stderr == ("mfr-agent-workers: agents/w-done on GitLab holds commits --base lacks, so worker "
+                              "w-done could never push; use another --prefix or id\n")
+    ctx["tasks"].write_text("idle\tAgain\n")
     again = _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"]))
     assert again.returncode == 0, again.stdout + again.stderr
-    assert (ctx["worktrees"] / "w-done").is_dir() and not (ctx["state"] / "ledger/w-done.jsonl").exists()
+    assert (ctx["worktrees"] / "w-idle").is_dir() and not (ctx["state"] / "ledger/w-idle.jsonl").exists()
     collected = _workers(ctx, "collect", "--tasks", str(ctx["tasks"]), "--logs", str(ctx["tmp"] / "logs"),
                          "--repo", str(ctx["repo"]))
-    assert collected.returncode == 0 and collected.stdout.startswith("worker=w-done ended=True"), collected.stdout
+    assert collected.returncode == 0 and collected.stdout.startswith("worker=w-idle ended=True"), collected.stdout
     rerun = _prune(ctx)
-    assert "worker=w-done pruned=no reason=younger-than-7d" in rerun.stdout.splitlines()
+    assert "worker=w-idle pruned=no reason=younger-than-7d" in rerun.stdout.splitlines()
     assert json.loads((archive / "prune.json").read_text())["state"] == "done"
 
 
@@ -3008,11 +3020,15 @@ def test_a_forced_prune_archives_what_only_the_tree_holds(pruning):
 
 def test_a_prune_stopped_midway_converges_on_the_next_run(pruning):
     ctx = pruning
-    ctx["env"]["OC_FAIL"] = "1"  # OpenCode fails the session deletion: the run stops after its archive
+    ctx["env"]["OC_FAIL"] = "1"  # OpenCode fails the session deletion: w-done stops after its archive
     stopped = _prune(ctx)
-    assert stopped.returncode == 2
-    assert stopped.stderr == ("mfr-agent-workers: OpenCode could not delete a session of w-done (rc 1); the next "
-                              "prune continues\n")
+    assert stopped.returncode == 1
+    # One worker's failure stops no other: w-idle is tried too and fails the same way; the sweep and the
+    # summary still run.
+    assert stopped.stderr == "".join(f"mfr-agent-workers: OpenCode could not delete a session of {name} (rc 1); the "
+                                     "next prune continues\n" for name in ("w-done", "w-idle"))
+    lines = stopped.stdout.splitlines()
+    assert "worker=w-done pruned=no reason=failed" in lines and lines[-1].startswith("pruned=0 kept=3 failed=2 ")
     archive = _archive(ctx, "w-done")
     assert json.loads((archive / "prune.json").read_text())["state"] == "removing"
     assert (ctx["worktrees"] / "w-done").is_dir() and (ctx["briefs"] / "w-done.meta.json").is_file()
@@ -3027,18 +3043,54 @@ def test_a_prune_stopped_midway_converges_on_the_next_run(pruning):
     assert "w-done" not in _prune(ctx).stdout
 
 
+def test_a_stopped_removal_decides_afresh_when_the_tree_changed_since(pruning):
+    ctx = pruning
+    ctx["env"]["OC_FAIL"] = "1"
+    assert _prune(ctx).returncode == 1
+    del ctx["env"]["OC_FAIL"]
+    (ctx["worktrees"] / "w-done" / "new.txt").write_text("new\n")  # after the verdict, before the removal
+    kept = _prune(ctx)
+    assert kept.returncode == 0, kept.stdout + kept.stderr
+    lines = kept.stdout.splitlines()
+    assert "worker=w-done pruned=no reason=uncommitted-changes" in lines
+    assert any(line.startswith("worker=w-idle pruned=yes ") for line in lines)  # the others go on
+    assert (ctx["worktrees"] / "w-done/new.txt").is_file() and "ses_done0" in _session_ids(ctx)
+    first = _archive(ctx, "w-done")
+    assert json.loads((first / "prune.json").read_text())["state"] == "abandoned-uncommitted-changes"
+    # Decided afresh: kept while the file is there, pruned (into a new archive) once it is gone.
+    assert "worker=w-done pruned=no reason=uncommitted-changes" in _prune(ctx).stdout.splitlines()
+    (ctx["worktrees"] / "w-done" / "new.txt").unlink()
+    done = _prune(ctx)
+    assert any(line.startswith("worker=w-done pruned=yes proof=branch ") for line in done.stdout.splitlines())
+    assert json.loads((_archive(ctx, "w-done") / "prune.json").read_text())["state"] == "done"
+    assert _archive(ctx, "w-done") != first
+
+
 def test_a_worker_that_moves_its_head_during_prune_is_kept(pruning):
     ctx = pruning
     ctx["env"]["OC_FAIL"] = "1"
-    assert _prune(ctx).returncode == 2
+    assert _prune(ctx).returncode == 1
     del ctx["env"]["OC_FAIL"]
     _commit(ctx["worktrees"] / "w-done", "late")  # after the verdict, before the removal
     moved = _prune(ctx)
-    assert moved.returncode == 2
-    assert moved.stderr == "mfr-agent-workers: worker w-done moved its HEAD during prune; it was kept\n"
-    assert (ctx["worktrees"] / "w-done").is_dir()
+    assert moved.returncode == 0
+    assert "worker=w-done pruned=no reason=head-moved" in moved.stdout.splitlines()
+    assert (ctx["worktrees"] / "w-done").is_dir() and "ses_done0" in _session_ids(ctx)
     # Decided afresh next time: the new commit is not on GitLab.
     assert "worker=w-done pruned=no reason=not-on-gitlab" in _prune(ctx).stdout.splitlines()
+
+
+def test_a_dry_run_names_what_prune_would_remove_and_removes_nothing(pruning):
+    ctx = pruning
+    before = sorted(p.name for p in ctx["worktrees"].iterdir())
+    done = _prune(ctx, "--dry-run")
+    assert done.returncode == 0
+    assert done.stdout.splitlines() == [
+        "worker=w-ahead pruned=no reason=not-on-gitlab", "worker=w-dirty pruned=no reason=uncommitted-changes",
+        "worker=w-done pruned=would proof=branch", "worker=w-idle pruned=would proof=base",
+        "worker=w-young pruned=no reason=younger-than-7d", "pruned=0 kept=3 failed=0 sessions=0 compact=off"]
+    assert sorted(p.name for p in ctx["worktrees"].iterdir()) == before
+    assert not (ctx["state"] / "archive").exists() and len(_session_ids(ctx)) == 6
 
 
 def test_start_and_prune_never_run_beside_each_other(pruning):
@@ -3067,7 +3119,7 @@ def test_compact_shrinks_the_database_only_when_asked(pruning):
     for name in ("w-ahead", "w-dirty"):
         assert _prune(ctx, "--force", name).returncode == 0
     compacted = _prune(ctx, "--compact")
-    found = re.fullmatch(r"pruned=0 kept=1 sessions=0 compact=done db_bytes_before=(\d+) db_bytes_after=(\d+)",
+    found = re.fullmatch(r"pruned=0 kept=1 failed=0 sessions=0 compact=done db_bytes_before=(\d+) db_bytes_after=(\d+)",
                          compacted.stdout.splitlines()[-1])
     assert found and int(found[2]) < int(found[1]) <= before, compacted.stdout
     assert ctx["db"].stat().st_size == int(found[2])
@@ -3105,7 +3157,7 @@ def test_prune_from_the_controller_runs_in_the_workers_container_and_drops_its_o
     # hc runs without the HC_* variables in the controller, so the log path is written in.
     hc.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> {ctx["log"]}\n'
                   'echo "worker=w-a pruned=yes proof=branch sessions=1 archive=/work/.mfr/archive/w-a-x"\n'
-                  'echo "pruned=1 kept=0 sessions=1 compact=off"\n')
+                  'echo "pruned=1 kept=0 failed=0 sessions=1 compact=off"\n')
     home = Path(ctx["env"]["HOME"])
     (home / "agent-logs").mkdir()
     (home / "agent-logs/w-a.log").write_text("log\n")
@@ -3118,7 +3170,7 @@ def test_prune_from_the_controller_runs_in_the_workers_container_and_drops_its_o
     ctx["env"]["MFR_WORKERS_HC_SOCKET"] = "/run/mfr-hc/hc.sock"
     done = _workers(ctx, "prune", "--repo", "/work/repo", "--force", "w-a", "--compact")
     assert done.returncode == 0, done.stderr
-    assert done.stdout.splitlines()[-1] == "pruned=1 kept=0 sessions=1 compact=off"
+    assert done.stdout.splitlines()[-1] == "pruned=1 kept=0 failed=0 sessions=1 compact=off"
     call = ctx["log"].read_text().splitlines()[0]
     assert re.fullmatch(r"run --name mfr-prune-[0-9a-f]{8} --no-parent --cwd /work/\.mfr --timeout 3600 -- \S+ -I "
                         r"\S+/mfr-agent-workers prune --repo /work/repo --force w-a --compact", call), call
