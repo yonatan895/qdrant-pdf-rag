@@ -37,6 +37,8 @@ from tests.helpers_airgap import (
     symlink_tools,
 )
 from tests.helpers_image_inventory import tar_bytes
+from tests.helpers_opencode_shell_table import GIT_DENIED, RULE, decide
+from tests.helpers_opencode_shell_table import TABLE as SHELL_TABLE
 from tests.helpers_posix_shells import posix_shells
 from tests.helpers_task_artifact import task_archive, task_members
 
@@ -1276,6 +1278,48 @@ def test_hardened_opencode_config_carries_the_required_settings_and_no_secret():
         assert all(action != "allow" for _, action in rules[rules.index((denied, "deny")) + 1:])
     assert config["permission"]["webfetch"] == "deny" and config["permission"]["websearch"] == "deny"
     assert not re.search(r"sk-[A-Za-z0-9]|Bearer|https?://(?!opencode)", raw)
+
+
+def test_the_shell_profile_gives_every_single_rule_row_its_tabled_decision():
+    """Setting 4. Rows decided by one rule, through a port of OpenCode's matcher;
+    opencode_shell_permission_contracts.py issues every row on the pinned binary, which proves the port."""
+    permission = json.loads((AGENTS / "opencode.json").read_text())["permission"]
+    assert permission["bash"] == permission["shell"]
+    wrong = {command: (expected, decide(permission["shell"], command))
+             for command, expected, how in SHELL_TABLE if how == RULE
+             and decide(permission["shell"], command) != expected}
+    assert wrong == {}
+    # Every denied git verb has its -C and -c form in the table, and the broker and advisor commands are allowed.
+    for verb in GIT_DENIED:
+        assert {(f"git -C . {verb} log", "deny"), (f"git -c a=b {verb} status", "deny")} <= {
+            (c, e) for c, e, _ in SHELL_TABLE}
+    assert permission["shell"]["mfr-gitlab *"] == permission["shell"]["mfr-notes *"] == "allow"
+
+
+def test_every_shell_deny_follows_every_allow():
+    """The last matching rule wins, so a deny placed before an allow it must beat would be dead."""
+    rules = list(json.loads((AGENTS / "opencode.json").read_text())["permission"]["shell"].items())
+    assert rules[0] == ("*", "ask")
+    actions = [action for _, action in rules[1:]]
+    assert set(actions) == {"allow", "deny"}
+    first_deny = actions.index("deny")
+    assert "allow" not in actions[first_deny:]
+    assert len({rule for rule, _ in rules}) == len(rules)
+
+
+def test_external_directories_ask_except_the_notes_mount():
+    permission = json.loads((AGENTS / "opencode.json").read_text())["permission"]
+    assert permission["external_directory"] == {
+        "*": "ask", "/work/.mfr/notes": "allow", "/work/.mfr/notes/*": "allow"}
+
+
+def test_no_project_opencode_config_is_tracked():
+    """The managed file is the one source of truth: a tracked project opencode.json or .opencode/
+    would reach every worker's checkout (the managed policies cover one a worker writes)."""
+    listed = subprocess.run(["git", "-C", str(REPO), "ls-files", "-z"], capture_output=True, check=True,
+                            stdin=subprocess.DEVNULL).stdout.decode().split("\0")
+    found = [p for p in listed if re.search(r"(^|/)\.opencode/|(^|/)opencode\.jsonc?$", p)]
+    assert found == ["images/devkit/agents/opencode.json"]
 
 
 def test_managed_policies_load_only_kit_plugins_and_no_mcp_server():
