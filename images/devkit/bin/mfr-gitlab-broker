@@ -1,0 +1,921 @@
+#!/usr/bin/env python3
+"""GitLab broker of the gap agents VM: the only process that holds the GitLab token.
+
+Runs alone in the container mfr-gitlab-broker (docs/agents-vm.md#gitlab-broker). Workers,
+the controller and people reach it through mfr-gitlab over the Unix socket
+/run/mfr/gitlab.sock, one JSON line each way:
+
+    request   {"v": 1, "op": "<verb>", "worker": "<claimed name>", "args": {...}}   (<= 8 KiB)
+    response  {"ok": true, "data": ...} or {"ok": false, "code": "GL0xx", "message": "<fixed>"}
+
+Everything that reaches the socket is untrusted: every refusal is enforced here. Commits
+arrive as a git bundle (data, never a worker repository) in /run/mfr/spool, are copied to
+private space, verified and fetched with fsck into the broker's own mirror, and pushed
+fast-forward only to agents/<name> on the one configured https URL. Push options are built
+here from a fixed table; API reads are GET requests from a fixed table under the one
+configured project. Text that people or CI configuration wrote (job logs, notes, issues, job
+and stage names, test ids) reaches a client bounded, cleaned and in payloads marked
+untrusted; error answers are fixed. The audit log holds no token and no content.
+
+Configuration (set by scripts/devkit/agents_vm.py start): MFR_GL_REPO_URL, MFR_GL_API,
+MFR_GL_PROJECT, MFR_GL_TARGET, MFR_GL_HOST; image defaults MFR_GL_BUNDLE_MAX_MIB (64),
+MFR_GL_SOCKET (/run/mfr/gitlab.sock), MFR_GL_STATE (/srv/mfr-broker) and
+MFR_GL_CREDENTIALS (/run/secrets/mfr-gitlab-credentials, a git-credential-store line).
+MFR_GL_CA_FILE, when set, is the PEM bundle of the site GitLab's CA for both git and the API
+client; without it the system trust store applies.
+Standard library only.
+"""
+from __future__ import annotations
+
+import collections
+import contextlib
+import datetime
+import errno
+import io
+import json
+import os
+import re
+import socket
+import socketserver
+import ssl
+import stat
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+import xml.etree.ElementTree as ET
+import zipfile
+from dataclasses import dataclass
+from pathlib import Path
+
+MESSAGES = {
+    "GL001": "refused: the branch must be agents/<name>",
+    "GL002": "refused: the push would not fast-forward the remote branch",
+    "GL003": "refused: the bundle is too large or not valid",
+    "GL004": "refused: that operation is not available",
+    "GL005": "refused: the title or description is empty, too long or has control characters",
+    "GL010": "GitLab did not accept the push",
+    "GL011": "the GitLab request failed",
+    "GL012": "GitLab denied access: the token lacks a scope or the role",
+    "GL020": "the broker is not reachable",
+    "GL021": "the rate limit is reached",
+}
+BRANCH = re.compile(r"agents/[a-z0-9][a-z0-9-]{0,64}")
+SPOOL_NAME = re.compile(r"[0-9a-f]{32}")
+OUT_NAME = re.compile(r"out-[0-9a-f]{32}\.bundle")
+SHA = re.compile(r"[0-9a-f]{40}")
+WORKER = re.compile(r"[A-Za-z0-9._-]{1,64}")
+TARGET = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
+PROJECT = re.compile(r"[0-9]{1,12}|[A-Za-z0-9_][A-Za-z0-9._-]*(?:/[A-Za-z0-9_][A-Za-z0-9._-]*){1,9}")
+TOKEN = re.compile(r"[\x21-\x7e]{8,1024}")
+ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[@-Z\\-_]")
+REQUEST_MAX = 8 << 10
+RESPONSE_MAX = 256 << 10
+TITLE_MAX, DESCRIPTION_MAX = 120, 500
+PUSHES_PER_BRANCH, PUSHES_TOTAL, READS_TOTAL, WINDOW_S = 6, 30, 300, 3600
+CONNECTION_TIMEOUT_S = 30
+HTTP_TIMEOUT_S = 30
+GIT_TIMEOUT_S = 900
+MAX_CONNECTIONS = 8
+JSON_LIMIT = 4 << 20
+TRACE_LIMIT, TRACE_KEEP = 64 << 20, 256 << 10
+# failures reads one archive at a time (Broker.heavy): sized for the container's 512 MiB.
+ARCHIVE_LIMIT, REPORT_LIMIT = 16 << 20, 8 << 20
+FAILED_JOBS_MAX, TESTS_MAX = 8, 200
+NOTES_MAX, NOTE_BYTES, ISSUE_BYTES = 20, 2 << 10, 16 << 10
+OUT_BUNDLE_AGE_S = 3600
+OPS = ("push", "mr-draft", "fetch", "clone", "pipeline", "job-log", "failures", "mr-list", "mr-show",
+       "mr-notes", "issue-show")
+WRITES = ("push", "mr-draft")
+
+
+class Refusal(Exception):
+    """A fixed client answer: code plus the message from MESSAGES."""
+
+    def __init__(self, code: str, http_status: int | None = None) -> None:
+        super().__init__(code)
+        self.code = code
+        self.http_status = http_status
+
+
+class ConfigError(Exception):
+    """A fixed start-up refusal of the daemon."""
+
+
+@dataclass
+class Config:
+    repo_url: str
+    api: str
+    project: str
+    target: str
+    token: str
+    socket_path: Path
+    state: Path
+    bundle_max: int
+    credentials_file: str
+    ca_file: str | None = None
+    protocol: str = "https"  # from_env allows nothing else; tests construct a file:// config directly
+
+    @classmethod
+    def from_env(cls, env: dict[str, str]) -> Config:
+        host = env.get("MFR_GL_HOST", "")
+        repo_url = https_url(env.get("MFR_GL_REPO_URL", ""), host, "MFR_GL_REPO_URL")
+        api = https_url(env.get("MFR_GL_API", ""), host, "MFR_GL_API").rstrip("/")
+        project = env.get("MFR_GL_PROJECT", "")
+        if not PROJECT.fullmatch(project) or ".." in project:
+            raise ConfigError("MFR_GL_PROJECT is not a numeric project id or a group/project path")
+        target = env.get("MFR_GL_TARGET") or "main"
+        if not TARGET.fullmatch(target) or target.endswith(".lock") or BRANCH.fullmatch(target):
+            raise ConfigError("MFR_GL_TARGET is not a plain branch name outside agents/")
+        raw_max = env.get("MFR_GL_BUNDLE_MAX_MIB") or "64"
+        if not raw_max.isdigit() or not 1 <= int(raw_max) <= 4096:
+            raise ConfigError("MFR_GL_BUNDLE_MAX_MIB is not a whole number from 1 to 4096")
+        credentials = env.get("MFR_GL_CREDENTIALS") or "/run/secrets/mfr-gitlab-credentials"
+        token = read_token(credentials, host)
+        return cls(repo_url=repo_url, api=api, project=project, target=target, token=token,
+                   socket_path=Path(env.get("MFR_GL_SOCKET") or "/run/mfr/gitlab.sock"),
+                   state=Path(env.get("MFR_GL_STATE") or "/srv/mfr-broker"),
+                   bundle_max=int(raw_max) << 20, credentials_file=credentials, ca_file=ca_file(env))
+
+
+def ca_file(env: dict[str, str]) -> str | None:
+    path = env.get("MFR_GL_CA_FILE") or None
+    if path is None:
+        return None
+    try:
+        if not stat.S_ISREG(os.stat(path).st_mode):
+            raise OSError
+        ssl.create_default_context(cafile=path)
+    except (OSError, ValueError, ssl.SSLError):
+        raise ConfigError("MFR_GL_CA_FILE is not a readable PEM bundle") from None
+    return path
+
+
+def https_url(value: str, host: str, key: str) -> str:
+    """An https URL on exactly the configured GitLab host, with no credentials, query or fragment."""
+    parts = urllib.parse.urlsplit(value)
+    if (parts.scheme != "https" or not host or (parts.hostname or "").lower() != host.lower()
+            or parts.username is not None or parts.password is not None or "@" in parts.netloc
+            or parts.query or parts.fragment or any(c.isspace() for c in value)):
+        raise ConfigError(f"{key} is not an https URL on MFR_GL_HOST (no credentials, query or fragment)")
+    return value
+
+
+def read_token(path: str, host: str) -> str:
+    """The password field of the git-credential-store line for the GitLab host."""
+    try:
+        lines = Path(path).read_text(encoding="utf-8").split()
+    except (OSError, UnicodeDecodeError):
+        raise ConfigError("the GitLab credentials secret is missing or unreadable") from None
+    for line in lines:
+        parts = urllib.parse.urlsplit(line)
+        if parts.scheme == "https" and (parts.hostname or "").lower() == host.lower() and parts.password:
+            token = urllib.parse.unquote(parts.password)
+            if TOKEN.fullmatch(token):
+                return token
+    raise ConfigError("the GitLab credentials secret holds no https line for MFR_GL_HOST")
+
+
+def clean(text: object, limit: int = 200, lines: bool = False) -> str:
+    """Printable, bounded text from a GitLab field; newlines kept only when asked."""
+    out = []
+    for c in ANSI.sub("", str(text)):
+        if (c == "\n" and lines) or c.isprintable():
+            out.append(c)
+        elif c in "\t\r":
+            out.append(" ")
+    return "".join(out)[:limit]
+
+
+def clean_bytes(text: str, limit: int) -> str:
+    data = clean(text, len(text), lines=True).encode("utf-8")[:limit]
+    return data.decode("utf-8", "ignore")
+
+
+def now_iso() -> str:
+    return datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+# --- rate limits and audit ------------------------------------------------------
+
+
+class Ledger:
+    """Audit log (appended and fsynced) and the rate windows derived from it, so a restart
+    does not reset the limits."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.lock = threading.Lock()
+        self.pushes: collections.deque = collections.deque()  # (time, branch)
+        self.reads: collections.deque = collections.deque()   # time of each upstream read
+        self._seed()
+
+    def _seed(self) -> None:
+        horizon = time.time() - WINDOW_S
+        try:
+            fd = os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        except OSError:
+            return
+        with os.fdopen(fd, "rb") as handle:
+            size = os.fstat(handle.fileno()).st_size
+            handle.seek(max(0, size - (4 << 20)))
+            tail = handle.read().decode("utf-8", "replace").splitlines()
+        for line in tail:
+            try:
+                entry = json.loads(line)
+                stamp = datetime.datetime.strptime(entry["t"], "%Y-%m-%dT%H:%M:%SZ").replace(
+                    tzinfo=datetime.UTC).timestamp()
+            except (ValueError, KeyError, TypeError):
+                continue
+            if stamp < horizon:
+                continue
+            if entry.get("op") in WRITES and entry.get("pushed"):
+                self.pushes.append((stamp, entry.get("ref")))
+            for _ in range(min(int(entry.get("reads") or 0), READS_TOTAL)):
+                self.reads.append(stamp)
+
+    def _trim(self, now: float) -> None:
+        while self.pushes and self.pushes[0][0] < now - WINDOW_S:
+            self.pushes.popleft()
+        while self.reads and self.reads[0] < now - WINDOW_S:
+            self.reads.popleft()
+
+    def take_push(self, branch: str) -> None:
+        with self.lock:
+            now = time.time()
+            self._trim(now)
+            if (len(self.pushes) >= PUSHES_TOTAL
+                    or sum(1 for _, b in self.pushes if b == branch) >= PUSHES_PER_BRANCH):
+                raise Refusal("GL021")
+            self.pushes.append((now, branch))
+
+    def take_read(self) -> None:
+        with self.lock:
+            now = time.time()
+            self._trim(now)
+            if len(self.reads) >= READS_TOTAL:
+                raise Refusal("GL021")
+            self.reads.append(now)
+
+    def write(self, entry: dict) -> None:
+        line = (json.dumps(entry, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
+        with self.lock:
+            fd = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+            try:
+                os.write(fd, line)
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+
+
+# --- GitLab API ---------------------------------------------------------------------
+
+
+class Api:
+    """GET requests from a fixed table, under the one configured project."""
+
+    def __init__(self, config: Config, ledger: Ledger, counter: list[int]) -> None:
+        self.base = config.api + "/projects/" + urllib.parse.quote(config.project, safe="")
+        self.token = config.token
+        self.ledger = ledger
+        self.counter = counter
+        self.context = ssl.create_default_context(cafile=config.ca_file) if config.ca_file else None
+
+    def _open(self, path: str, params: dict[str, str] | None):
+        self.ledger.take_read()
+        self.counter[0] += 1
+        url = self.base + path + ("?" + urllib.parse.urlencode(params) if params else "")
+        request = urllib.request.Request(url, method="GET")
+        # Unredirected: a redirect (artifacts to object storage) never carries the token.
+        request.add_unredirected_header("PRIVATE-TOKEN", self.token)
+        try:
+            return urllib.request.urlopen(request, timeout=HTTP_TIMEOUT_S, context=self.context)
+        except urllib.error.HTTPError as error:
+            error.close()
+            raise Refusal("GL012" if error.code in (401, 403) else "GL011", error.code) from None
+        except (OSError, ValueError):
+            raise Refusal("GL011") from None
+
+    def read(self, path: str, params: dict[str, str] | None = None, limit: int = JSON_LIMIT) -> bytes:
+        response = self._open(path, params)
+        try:
+            with response:
+                data = response.read(limit + 1)
+        except (OSError, ValueError):
+            raise Refusal("GL011") from None
+        if len(data) > limit:
+            raise Refusal("GL011")
+        return data
+
+    def tail(self, path: str) -> bytes:
+        """The last TRACE_KEEP bytes of a body of at most TRACE_LIMIT bytes."""
+        response = self._open(path, None)
+        kept = b""
+        total = 0
+        try:
+            with response:
+                while True:
+                    chunk = response.read(1 << 16)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > TRACE_LIMIT:
+                        break
+                    kept = (kept + chunk)[-TRACE_KEEP:]
+        except (OSError, ValueError):
+            raise Refusal("GL011") from None
+        return kept
+
+    def json(self, path: str, params: dict[str, str] | None = None):
+        try:
+            return json.loads(self.read(path, params))
+        except ValueError:
+            raise Refusal("GL011") from None
+
+    def objects(self, path: str, params: dict[str, str] | None = None) -> list[dict]:
+        items = self.json(path, {**(params or {}), "per_page": "100"})
+        if not isinstance(items, list) or not all(isinstance(i, dict) for i in items):
+            raise Refusal("GL011")
+        return items
+
+    def one(self, path: str) -> dict:
+        item = self.json(path)
+        if not isinstance(item, dict):
+            raise Refusal("GL011")
+        return item
+
+
+def as_id(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 < value < 1 << 53:
+        raise Refusal("GL004")
+    return value
+
+
+def job_row(job: dict, pipeline: int) -> dict:
+    duration = job.get("duration")
+    return {"id": job.get("id") if isinstance(job.get("id"), int) else None, "pipeline": pipeline,
+            "name": clean(job.get("name"), 100), "stage": clean(job.get("stage"), 60),
+            "status": clean(job.get("status"), 30),
+            "duration": round(float(duration), 1) if isinstance(duration, (int, float)) else None}
+
+
+def pipeline_jobs(api: Api, pipeline_id: int) -> list[dict]:
+    """Jobs of a pipeline and, one level down, of the child pipelines its bridges started."""
+    rows = [job_row(j, pipeline_id) for j in api.objects(f"/pipelines/{pipeline_id}/jobs")]
+    for bridge in api.objects(f"/pipelines/{pipeline_id}/bridges"):
+        rows.append({**job_row(bridge, pipeline_id), "bridge": True})
+        down = bridge.get("downstream_pipeline")
+        if isinstance(down, dict) and isinstance(down.get("id"), int) and not isinstance(down["id"], bool):
+            try:  # a child in another project is not visible under this project: skipped
+                rows += [job_row(j, down["id"]) for j in api.objects(f"/pipelines/{as_id(down['id'])}/jobs")]
+            except Refusal as refusal:
+                if refusal.code != "GL011":
+                    raise
+    return rows
+
+
+def test_id(case: ET.Element) -> str:
+    """file::Class::test from a pytest JUnit testcase (as scripts/gap/ci_status.py)."""
+    parts = [p for p in case.get("classname", "").split(".") if p]
+    cut = len(parts)
+    while cut > 0 and parts[cut - 1][:1].isupper():
+        cut -= 1
+    path = case.get("file") or ("/".join(parts[:cut]) + ".py" if cut else "")
+    return "::".join(p for p in (path, *parts[cut:], case.get("name", "?")) if p)
+
+
+def junit_failures(archive_bytes: bytes) -> tuple[list[str], str]:
+    found: list[str] = []
+    reports = 0
+    try:
+        with zipfile.ZipFile(io.BytesIO(archive_bytes)) as archive:
+            for info in archive.infolist():
+                if info.is_dir() or not info.filename.endswith("junit.xml"):
+                    continue
+                if info.file_size > REPORT_LIMIT:
+                    return [], "unreadable"
+                reports += 1
+                for case in ET.fromstring(archive.read(info)).iter("testcase"):
+                    if case.find("failure") is not None or case.find("error") is not None:
+                        found.append(clean(test_id(case), 400))
+    except Exception:  # noqa: BLE001 - corrupt, encrypted or unsupported archive
+        return [], "unreadable"
+    return found, ("none" if not reports else "read")
+
+
+# --- git -------------------------------------------------------------------------------
+
+
+class Git:
+    """git with no user or system config, no hooks, fsck on every transfer and one protocol."""
+
+    def __init__(self, config: Config) -> None:
+        self.config = config
+        self.mirror = config.state / "mirror.git"
+        home = config.state / "home"
+        settings = [("core.hooksPath", "/dev/null"), ("core.fsmonitor", "false"),
+                    ("protocol.allow", "never"), (f"protocol.{config.protocol}.allow", "always"),
+                    ("transfer.fsckObjects", "true"), ("fetch.fsckObjects", "true"),
+                    ("receive.fsckObjects", "true"), ("credential.helper", ""),
+                    ("credential.helper", f"store --file={config.credentials_file}"),
+                    ("http.followRedirects", "false"), ("submodule.recurse", "false"),
+                    ("gc.autoDetach", "false"), ("core.askPass", ""), ("push.followTags", "false")]
+        self.env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": str(home), "LC_ALL": "C",
+                    "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0",
+                    "GIT_ASKPASS": "", "SSH_ASKPASS": "", "GIT_CONFIG_COUNT": str(len(settings))}
+        for index, (key, value) in enumerate(settings):
+            self.env[f"GIT_CONFIG_KEY_{index}"] = key
+            self.env[f"GIT_CONFIG_VALUE_{index}"] = value
+        if config.ca_file:
+            self.env["GIT_SSL_CAINFO"] = config.ca_file
+
+    def run(self, *args: str, check: bool = True) -> subprocess.CompletedProcess:
+        try:
+            done = subprocess.run(["git", "--git-dir", str(self.mirror), *args], env=self.env,
+                                  stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                  timeout=GIT_TIMEOUT_S, check=False, cwd=str(self.config.state))
+        except (OSError, subprocess.SubprocessError):
+            raise Refusal("GL011") from None
+        if check and done.returncode != 0:
+            raise Refusal("GL011")
+        return done
+
+    def ensure(self) -> None:
+        if not (self.mirror / "HEAD").is_file():
+            (self.config.state / "home").mkdir(parents=True, exist_ok=True)
+            self.run("init", "--bare", "--quiet", str(self.mirror))
+
+    def refresh(self) -> None:
+        """The remote's branches as refs/remotes/origin/* in the mirror."""
+        self.ensure()
+        done = self.run("fetch", "--quiet", "--prune", "--no-tags", "--recurse-submodules=no",
+                        self.config.repo_url, "+refs/heads/*:refs/remotes/origin/*", check=False)
+        if done.returncode != 0:
+            raise Refusal(auth_code(done.stderr) or "GL011")
+
+    def sha(self, ref: str) -> str | None:
+        done = self.run("rev-parse", "--verify", "--quiet", ref + "^{commit}", check=False)
+        value = done.stdout.strip()
+        return value if done.returncode == 0 and SHA.fullmatch(value) else None
+
+
+def auth_code(stderr: str) -> str | None:
+    lowered = stderr.lower()
+    if any(s in lowered for s in ("returned error: 401", "returned error: 403", "authentication failed",
+                                  "access denied", "not allowed to push", "you are not allowed")):
+        return "GL012"
+    return None
+
+
+# --- the broker ----------------------------------------------------------------------
+
+
+class Broker:
+    def __init__(self, config: Config) -> None:
+        self.config = config
+        config.state.mkdir(parents=True, exist_ok=True)
+        (config.state / "incoming").mkdir(exist_ok=True)
+        self.ledger = Ledger(config.state / "audit.jsonl")
+        self.git = Git(config)
+        self.mirror_lock = threading.Lock()
+        self.heavy = threading.Lock()
+        self.slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
+        self.spool_path = config.socket_path.parent / "spool"
+
+    # The spool directory is writable by worker code: it may be replaced by a symlink, and
+    # any entry in it may be a symlink, FIFO or device. Open it, and each entry, without
+    # following links, and check the open descriptor.
+    def ensure_spool(self) -> None:
+        try:
+            info = os.lstat(self.spool_path)
+            if not stat.S_ISDIR(info.st_mode):
+                os.unlink(self.spool_path)
+                raise FileNotFoundError
+        except FileNotFoundError:
+            os.mkdir(self.spool_path, 0o700)
+
+    def spool_dir(self, code: str = "GL003") -> int:
+        try:
+            return os.open(self.spool_path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        except OSError:
+            raise Refusal(code) from None
+
+    def take_bundle(self, name: str, request_id: str) -> Path:
+        if not isinstance(name, str) or not SPOOL_NAME.fullmatch(name):
+            raise Refusal("GL003")
+        directory = self.spool_dir()
+        try:
+            try:
+                fd = os.open(name + ".bundle", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+                             dir_fd=directory)
+            except OSError:
+                raise Refusal("GL003") from None
+            private = self.config.state / "incoming" / f"{request_id}.bundle"
+            try:
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode) or info.st_size > self.config.bundle_max:
+                    raise Refusal("GL003")
+                copied = 0
+                out = os.open(private, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+                try:
+                    while True:
+                        chunk = os.read(fd, 1 << 20)
+                        if not chunk:
+                            break
+                        copied += len(chunk)
+                        if copied > self.config.bundle_max:
+                            raise Refusal("GL003")
+                        os.write(out, chunk)
+                finally:
+                    os.close(out)
+            except BaseException:
+                private.unlink(missing_ok=True)
+                raise
+            finally:
+                os.close(fd)
+            with contextlib.suppress(OSError):
+                os.unlink(name + ".bundle", dir_fd=directory)
+            return private
+        finally:
+            os.close(directory)
+
+    def give_bundle(self, source: Path) -> str:
+        """Copy a broker-made bundle into the spool under a name chosen here."""
+        directory = self.spool_dir("GL011")
+        try:
+            self.sweep(directory)
+            name = f"out-{uuid.uuid4().hex}.bundle"
+            try:
+                out = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600,
+                              dir_fd=directory)
+            except OSError:
+                raise Refusal("GL011") from None
+            try:
+                with open(source, "rb") as handle:
+                    while True:
+                        chunk = handle.read(1 << 20)
+                        if not chunk:
+                            break
+                        os.write(out, chunk)
+                os.fsync(out)
+            finally:
+                os.close(out)
+            return name
+        finally:
+            os.close(directory)
+
+    def sweep(self, directory: int) -> None:
+        """Remove this broker's own outgoing bundles that nobody collected within an hour."""
+        horizon = time.time() - OUT_BUNDLE_AGE_S
+        for name in os.listdir(directory):
+            if not OUT_NAME.fullmatch(name):
+                continue
+            try:
+                info = os.stat(name, dir_fd=directory, follow_symlinks=False)
+                if stat.S_ISREG(info.st_mode) and info.st_mtime < horizon:
+                    os.unlink(name, dir_fd=directory)
+            except OSError:
+                pass
+
+    # --- operations -------------------------------------------------------------------
+
+    def handle(self, request: object) -> tuple[dict, dict]:
+        """(response, audit fields) for one decoded request; never raises Refusal."""
+        request_id = uuid.uuid4().hex
+        audit: dict = {"t": now_iso(), "id": request_id, "op": None, "claimed_worker": None, "ref": None,
+                       "old_sha": None, "new_sha": None, "options": [], "result": "refused", "code": None,
+                       "http_status": None, "ms": 0, "reads": 0, "pushed": False}
+        started = time.monotonic()
+        counter = [0]
+        try:
+            if (not isinstance(request, dict) or request.get("v") != 1 or request.get("op") not in OPS
+                    or not isinstance(request.get("args", {}), dict)):
+                raise Refusal("GL004")
+            op = request["op"]
+            audit["op"] = op
+            worker = request.get("worker")
+            audit["claimed_worker"] = worker if isinstance(worker, str) and WORKER.fullmatch(worker) else "invalid"
+            args = request.get("args") or {}
+            api = Api(self.config, self.ledger, counter)
+            data = getattr(self, "op_" + op.replace("-", "_"))(args, audit, api, request_id)
+            audit["result"] = "ok"
+            response = {"ok": True, "data": data}
+        except Refusal as refusal:
+            audit["code"] = refusal.code
+            audit["http_status"] = refusal.http_status
+            if refusal.code in ("GL010", "GL011", "GL012"):
+                audit["result"] = "failed"
+            response = {"ok": False, "code": refusal.code, "message": MESSAGES[refusal.code]}
+        except Exception:  # noqa: BLE001 - a fixed answer, never a traceback to the client
+            audit["code"] = "GL011"
+            audit["result"] = "failed"
+            response = {"ok": False, "code": "GL011", "message": MESSAGES["GL011"]}
+        audit["ms"] = int((time.monotonic() - started) * 1000)
+        audit["reads"] = counter[0]
+        return response, audit
+
+    def op_push(self, args: dict, audit: dict, api: Api, request_id: str) -> dict:
+        return self.push(args, audit, api, request_id, draft=False)
+
+    def op_mr_draft(self, args: dict, audit: dict, api: Api, request_id: str) -> dict:
+        return self.push(args, audit, api, request_id, draft=True)
+
+    def push(self, args: dict, audit: dict, api: Api, request_id: str, draft: bool) -> dict:
+        branch = args.get("branch")
+        if not isinstance(branch, str) or not BRANCH.fullmatch(branch):
+            raise Refusal("GL001")
+        audit["ref"] = branch
+        options: list[str] = []
+        if draft:
+            title, description = args.get("title"), args.get("description")
+            if not text_ok(title, TITLE_MAX) or (description is not None and not text_ok(description,
+                                                                                         DESCRIPTION_MAX)):
+                raise Refusal("GL005")
+            # Built here from a fixed table: nothing from the client becomes an option name.
+            options = ["merge_request.create", "merge_request.draft",
+                       f"merge_request.target={self.config.target}", f"merge_request.title=Draft: {title}"]
+            if description is not None:
+                options.append(f"merge_request.description={description}")
+        if "force" in args or "delete" in args:
+            raise Refusal("GL004")
+        bundle_name = args.get("bundle")
+        if not isinstance(bundle_name, str) or not SPOOL_NAME.fullmatch(bundle_name):
+            raise Refusal("GL003")
+        with self.mirror_lock:
+            private = self.take_bundle(bundle_name, request_id)
+            quarantine = f"refs/mfr/incoming/{request_id}"
+            try:
+                # The fetch from GitLab is a read; the push budget is charged only by a push.
+                self.ledger.take_read()
+                api.counter[0] += 1
+                self.git.refresh()
+                if self.git.run("bundle", "verify", "--quiet", str(private), check=False).returncode != 0:
+                    raise Refusal("GL003")
+                heads = self.git.run("bundle", "list-heads", str(private), check=False)
+                lines = heads.stdout.split("\n")[:-1] if heads.returncode == 0 else []
+                if len(lines) != 1:
+                    raise Refusal("GL003")
+                sha, _, ref = lines[0].partition(" ")
+                if not SHA.fullmatch(sha) or ref != f"refs/heads/{branch}":
+                    raise Refusal("GL003")
+                # A bundle path is git's "file" transport: allowed for this one private file only.
+                fetched = self.git.run("-c", "protocol.file.allow=always", "fetch", "--quiet", "--no-tags",
+                                       "--recurse-submodules=no", str(private), f"{ref}:{quarantine}", check=False)
+                if fetched.returncode != 0 or self.git.sha(quarantine) != sha:
+                    raise Refusal("GL003")
+                old = self.git.sha(f"refs/remotes/origin/{branch}")
+                audit["old_sha"], audit["new_sha"] = old, sha
+                if old is not None and old != sha and self.git.run(
+                        "merge-base", "--is-ancestor", old, sha, check=False).returncode != 0:
+                    raise Refusal("GL002")
+                audit["options"] = [o.split("=", 1)[0] for o in options]
+                self.ledger.take_push(branch)
+                audit["pushed"] = True
+                pushed = self.git.run("push", "--porcelain", "--no-verify", "--recurse-submodules=no",
+                                      *[f"--push-option={o}" for o in options], self.config.repo_url,
+                                      f"{sha}:refs/heads/{branch}", check=False)
+                if pushed.returncode != 0:
+                    if "non-fast-forward" in pushed.stdout or "fetch first" in pushed.stdout:
+                        raise Refusal("GL002")
+                    raise Refusal(auth_code(pushed.stderr) or "GL010")
+                self.git.run("update-ref", f"refs/remotes/origin/{branch}", sha, check=False)
+            finally:
+                self.git.run("update-ref", "-d", quarantine, check=False)
+                private.unlink(missing_ok=True)
+        return {"branch": branch, "old": old, "new": sha, "merge_request": "requested" if draft else None}
+
+    def op_fetch(self, args: dict, audit: dict, api: Api, request_id: str) -> dict:
+        ref = args.get("ref", self.config.target)
+        if not isinstance(ref, str) or not (ref == self.config.target or BRANCH.fullmatch(ref)):
+            raise Refusal("GL001")
+        have = args.get("have")
+        if have is not None and (not isinstance(have, str) or not SHA.fullmatch(have)):
+            raise Refusal("GL004")
+        return self.bundle_out(ref, have, audit, api)
+
+    def op_clone(self, args: dict, audit: dict, api: Api, request_id: str) -> dict:
+        return self.bundle_out(self.config.target, None, audit, api)
+
+    def bundle_out(self, ref: str, have: str | None, audit: dict, api: Api) -> dict:
+        audit["ref"] = ref
+        self.ledger.take_read()
+        api.counter[0] += 1
+        with self.mirror_lock:
+            self.git.refresh()
+            tracking = f"refs/remotes/origin/{ref}"
+            sha = self.git.sha(tracking)
+            if sha is None:
+                raise Refusal("GL011")
+            audit["new_sha"] = sha
+            if have == sha:
+                return {"ref": ref, "sha": sha, "bundle": None}
+            exclude = []
+            if have and self.git.sha(have) and self.git.run("merge-base", "--is-ancestor", have, sha,
+                                                            check=False).returncode == 0:
+                exclude = [f"^{have}"]
+            private = self.config.state / "incoming" / f"out-{uuid.uuid4().hex}.bundle"
+            try:
+                self.git.run("bundle", "create", "--quiet", str(private), tracking, *exclude)
+                name = self.give_bundle(private)
+            finally:
+                private.unlink(missing_ok=True)
+        return {"ref": ref, "sha": sha, "bundle": name}
+
+    def op_pipeline(self, args: dict, audit: dict, api: Api, request_id: str) -> dict:
+        sha, branch = args.get("sha"), args.get("branch")
+        if sha is not None and branch is None and isinstance(sha, str) and SHA.fullmatch(sha):
+            params = {"sha": sha}
+        elif branch is not None and sha is None and isinstance(branch, str) and (
+                branch == self.config.target or BRANCH.fullmatch(branch)):
+            params = {"ref": branch}
+            audit["ref"] = branch
+        else:
+            raise Refusal("GL004")
+        found = [p for p in api.objects("/pipelines", {**params, "order_by": "id", "sort": "desc"})
+                 if p.get("source") != "parent_pipeline" and isinstance(p.get("id"), int)]
+        if not found:
+            return {"pipeline": None}
+        newest = max(found, key=lambda p: p["id"])
+        # Job and stage names are written in the repository's CI configuration: untrusted.
+        return {"untrusted": True, "pipeline": {"id": newest["id"], "status": clean(newest.get("status"), 30),
+                             "sha": clean(newest.get("sha"), 40), "ref": clean(newest.get("ref"), 120),
+                             "jobs": pipeline_jobs(api, newest["id"])}}
+
+    def op_job_log(self, args: dict, audit: dict, api: Api, request_id: str) -> dict:
+        job = as_id(args.get("job"))
+        tail = args.get("tail", 50)
+        if isinstance(tail, bool) or not isinstance(tail, int) or not 1 <= tail <= 200:
+            raise Refusal("GL004")
+        raw = api.tail(f"/jobs/{job}/trace").decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
+        lines = [clean(line, 1000) for line in raw.split("\n")]
+        lines = [line for line in lines if line.strip()][-tail:]
+        return {"job": job, "untrusted": True, "lines": lines}
+
+    def op_failures(self, args: dict, audit: dict, api: Api, request_id: str) -> dict:
+        pipeline = as_id(args.get("pipeline"))
+        with self.heavy:
+            return self.failures(api, pipeline)
+
+    def failures(self, api: Api, pipeline: int) -> dict:
+        failed = [j for j in pipeline_jobs(api, pipeline) if j["status"] == "failed" and not j.get("bridge")
+                  and isinstance(j["id"], int)]
+        jobs = []
+        for job in failed[:FAILED_JOBS_MAX]:
+            try:
+                archive = api.read(f"/jobs/{job['id']}/artifacts", limit=ARCHIVE_LIMIT)
+                tests, report = junit_failures(archive)
+            except Refusal as refusal:
+                if refusal.code == "GL012" or refusal.code == "GL021":
+                    raise
+                tests, report = [], "unavailable"
+            jobs.append({"job": job["id"], "name": job["name"], "report": report,
+                         "tests": tests[:TESTS_MAX], "more": max(0, len(tests) - TESTS_MAX)})
+        # Job names and test ids are written in the repository's CI configuration and tests.
+        return {"pipeline": pipeline, "untrusted": True, "jobs": jobs,
+                "more_jobs": max(0, len(failed) - FAILED_JOBS_MAX)}
+
+    def agents_request(self, request: dict) -> bool:
+        return bool(isinstance(request.get("source_branch"), str) and BRANCH.fullmatch(request["source_branch"])
+                    and request.get("source_project_id") == request.get("target_project_id"))
+
+    @staticmethod
+    def request_row(request: dict) -> dict:
+        head = request.get("head_pipeline") if isinstance(request.get("head_pipeline"), dict) else {}
+        return {"iid": request.get("iid") if isinstance(request.get("iid"), int) else None,
+                "state": clean(request.get("state"), 20), "draft": bool(request.get("draft")),
+                "branch": clean(request.get("source_branch"), 80), "target": clean(request.get("target_branch"), 100),
+                "sha": clean(request.get("sha"), 40),
+                "pipeline": ({"id": head.get("id") if isinstance(head.get("id"), int) else None,
+                              "status": clean(head.get("status"), 30)} if head else None)}
+
+    def op_mr_list(self, args: dict, audit: dict, api: Api, request_id: str) -> dict:
+        state = args.get("state", "opened")
+        if state not in ("opened", "merged", "closed", "all"):
+            raise Refusal("GL004")
+        found = api.objects("/merge_requests", {"state": state, "order_by": "updated_at", "sort": "desc"})
+        rows = [self.request_row(r) for r in found if self.agents_request(r)]
+        return {"merge_requests": rows[:100]}
+
+    def agents_mr(self, api: Api, iid: object) -> dict:
+        request = api.one(f"/merge_requests/{as_id(iid)}")
+        if not self.agents_request(request):
+            raise Refusal("GL004")
+        return request
+
+    def op_mr_show(self, args: dict, audit: dict, api: Api, request_id: str) -> dict:
+        request = self.agents_mr(api, args.get("iid"))
+        audit["ref"] = clean(request.get("source_branch"), 80)
+        return {"merge_request": self.request_row(request)}
+
+    def op_mr_notes(self, args: dict, audit: dict, api: Api, request_id: str) -> dict:
+        request = self.agents_mr(api, args.get("iid"))
+        notes = [n for n in api.objects(f"/merge_requests/{request['iid']}/notes",
+                                        {"sort": "asc", "order_by": "created_at"}) if not n.get("system")]
+        rows = []
+        for note in notes[-NOTES_MAX:]:
+            author = note.get("author") if isinstance(note.get("author"), dict) else {}
+            rows.append({"author": clean(author.get("username"), 60), "created": clean(note.get("created_at"), 40),
+                         "body": clean_bytes(str(note.get("body", "")), NOTE_BYTES)})
+        return {"iid": request["iid"], "untrusted": True, "notes": rows}
+
+    def op_issue_show(self, args: dict, audit: dict, api: Api, request_id: str) -> dict:
+        issue = api.one(f"/issues/{as_id(args.get('iid'))}")
+        return {"iid": issue.get("iid") if isinstance(issue.get("iid"), int) else None, "untrusted": True,
+                "state": clean(issue.get("state"), 20), "title": clean(issue.get("title"), 300),
+                "description": clean_bytes(str(issue.get("description") or ""), ISSUE_BYTES)}
+
+    # --- socket -----------------------------------------------------------------------
+
+    def serve_connection(self, connection: socket.socket) -> None:
+        if not self.slots.acquire(blocking=False):
+            send(connection, {"ok": False, "code": "GL021", "message": MESSAGES["GL021"]})
+            return
+        try:
+            connection.settimeout(CONNECTION_TIMEOUT_S)
+            raw = b""
+            try:
+                while b"\n" not in raw and len(raw) <= REQUEST_MAX:
+                    chunk = connection.recv(4096)
+                    if not chunk:
+                        break
+                    raw += chunk
+            except OSError:
+                return
+            line = raw.split(b"\n", 1)[0]
+            try:
+                request = json.loads(line) if b"\n" in raw and len(line) <= REQUEST_MAX else None
+            except ValueError:
+                request = None
+            response, audit = self.handle(request)
+            try:
+                self.ledger.write(audit)
+            except OSError:
+                print("mfr-gitlab-broker: the audit log cannot be written", file=sys.stderr, flush=True)
+                response = {"ok": False, "code": "GL011", "message": MESSAGES["GL011"]}
+            encoded = json.dumps(response, separators=(",", ":")).encode("utf-8")
+            if len(encoded) > RESPONSE_MAX:
+                response = {"ok": False, "code": "GL011", "message": MESSAGES["GL011"]}
+            connection.settimeout(GIT_TIMEOUT_S)
+            send(connection, response)
+        finally:
+            self.slots.release()
+
+    def server(self) -> socketserver.UnixStreamServer:
+        path = self.config.socket_path
+        try:
+            info = os.lstat(path)
+            if stat.S_ISSOCK(info.st_mode) or stat.S_ISLNK(info.st_mode) or stat.S_ISREG(info.st_mode):
+                os.unlink(path)
+        except FileNotFoundError:
+            pass
+        self.ensure_spool()
+        broker = self
+
+        class Handler(socketserver.BaseRequestHandler):
+            def handle(self) -> None:
+                broker.serve_connection(self.request)
+
+        class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+            daemon_threads = True
+
+        server = Server(str(path), Handler)
+        os.chmod(path, 0o600)
+        return server
+
+
+def text_ok(value: object, limit: int) -> bool:
+    return isinstance(value, str) and 1 <= len(value) <= limit and value.isprintable() and value.strip() != ""
+
+
+def send(connection: socket.socket, response: dict) -> None:
+    with contextlib.suppress(OSError):
+        connection.sendall(json.dumps(response, separators=(",", ":")).encode("utf-8") + b"\n")
+
+
+def main(argv: list[str] | None = None) -> int:
+    if argv:
+        print("mfr-gitlab-broker: takes no arguments; configuration comes from the environment", file=sys.stderr)
+        return 2
+    try:
+        config = Config.from_env(dict(os.environ))
+        broker = Broker(config)
+        server = broker.server()
+    except ConfigError as error:
+        print(f"mfr-gitlab-broker: {error}", file=sys.stderr)
+        return 2
+    except OSError as error:
+        print(f"mfr-gitlab-broker: cannot prepare the socket or state directory ({errno.errorcode.get(error.errno, 'error')})",
+              file=sys.stderr)
+        return 2
+    print("mfr-gitlab-broker: listening", file=sys.stderr, flush=True)
+    with server:
+        server.serve_forever()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

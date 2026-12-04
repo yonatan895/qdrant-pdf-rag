@@ -109,12 +109,13 @@ def probe(uid: int) -> dict:
 def main() -> int:
     sh("mount", "-t", "tmpfs", "-o", "mode=0755,size=64m", "fence-test", str(BASE))
     work = BASE / "t"
-    for sub in ("bin", "admin-bin", "root", "home", "work"):
+    for sub in ("bin", "admin-bin", "root", "home", "work", "side"):
         (work / sub).mkdir(parents=True)
     # install-fence --root: its /proc stays the real one, where --remove looks for conmon.
     (work / "root/proc").symlink_to("/proc")
     os.chmod(work / "home", 0o777)
     os.chmod(work / "work", 0o777)
+    os.chmod(work / "side", 0o777)
     shutil.copy(VM_SOURCE, work / "agents_vm.py")
     hosts = work / "hosts"
     hosts.write_text("127.0.0.1 localhost\n192.0.2.10 gitlab.site.example\n")
@@ -172,6 +173,10 @@ MFR_VM_BLOCKED=qdrant=203.0.113.6:6333 agent=203.0.113.7:8000 openshift-api=203.
 MFR_VM_KIT_IMAGE=localhost/qdrant-pdf-rag-devkit:testkey
 MFR_VM_KIT_DIGEST=sha256:{'ab' * 32}
 MFR_VM_WORK={work}/work
+MFR_VM_SIDE={work}/side
+MFR_VM_GITLAB_REPO_URL=https://gitlab.site.example/group/project.git
+MFR_VM_GITLAB_API=https://gitlab.site.example/api/v4
+MFR_VM_GITLAB_PROJECT=group/project
 """)
         os.chmod(site, 0o644)
         vm = str(work / "agents_vm.py")
@@ -193,7 +198,7 @@ MFR_VM_WORK={work}/work
             log = work / "home/podman.log"
             log.unlink(missing_ok=True)
             done = as_uid(AGENTS, PY, "-I", "-c", start_code, str(work), str(site), env=agents_env)
-            runs = [line for line in log.read_text().splitlines() if line.startswith("podman run")] \
+            runs = [line for line in log.read_text().splitlines() if line.startswith("podman run -d")] \
                 if log.exists() else []
             return {"rc": done.returncode, "podman_run": len(runs), "err": done.stderr.strip()[:400]}
 

@@ -21,6 +21,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import urllib.parse
 from pathlib import Path
 
 DEFAULT_SITE_ENV = "/etc/mfr-agents/site.env"
@@ -31,7 +32,8 @@ NFT_FILE = "mfr-agents.nft"
 DROPIN = "50-mfr-agents-egress.conf"
 REQUIRED = ("MFR_VM_AGENTS_USER", "MFR_VM_DNS", "MFR_VM_GITLAB", "MFR_VM_GITLAB_PORTS", "MFR_VM_GITLAB_HOST",
             "MFR_VM_LITELLM", "MFR_VM_LITELLM_PORTS", "MFR_VM_LITELLM_BASE_URL", "MFR_VM_LLM_MODEL",
-            "MFR_VM_BLOCKED", "MFR_VM_KIT_IMAGE", "MFR_VM_KIT_DIGEST", "MFR_VM_WORK")
+            "MFR_VM_BLOCKED", "MFR_VM_KIT_IMAGE", "MFR_VM_KIT_DIGEST", "MFR_VM_WORK", "MFR_VM_SIDE",
+            "MFR_VM_GITLAB_REPO_URL", "MFR_VM_GITLAB_API", "MFR_VM_GITLAB_PROJECT")
 # Negative controls the fence must refuse. pasta carries container traffic as the agents uid,
 # so the host's loopback and own addresses are among them.
 BLOCKED_LABELS = ("qdrant", "agent", "openshift-api", "internet", "host-loopback", "host-address")
@@ -55,7 +57,16 @@ TERMINAL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,63}")
 IMAGE_REF = re.compile(r"[a-z0-9][a-z0-9._/:-]{0,254}")
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 SECRETS = ("mfr-dev-litellm",)  # the separate dev LiteLLM key
-OPTIONAL_SECRETS = ("mfr-gitlab-credentials",)  # git-credential-store line for the project token
+# git-credential-store line for the project token: mounted in the broker container only, never
+# in mfr-agents, whose shell policy is not a boundary (worker code can read any file there).
+GITLAB_SECRET = "mfr-gitlab-credentials"
+BROKER = "mfr-gitlab-broker"
+# Tools the side containers run; start refuses an image without them.
+SIDE_TOOLS = ("mfr-gitlab-broker", "mfr-gitlab")
+BROKER_CPUS, BROKER_MIB, BROKER_PIDS = 1, 512, 256
+BROKER_CA = "/etc/mfr-broker/gitlab-ca.pem"
+GITLAB_TARGET = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
+GITLAB_PROJECT = re.compile(r"[0-9]{1,12}|[A-Za-z0-9_][A-Za-z0-9._-]*(?:/[A-Za-z0-9_][A-Za-z0-9._-]*){1,9}")
 # The maintainer's standing decisions (docs/agents-vm.md#standing-decisions): outside MFR_VM_WORK,
 # mounted read-only at the same path. A path Podman's --volume syntax cannot misread.
 DEFAULT_DECISIONS = "/etc/mfr-agents/standing-decisions.md"
@@ -108,6 +119,33 @@ class Site:
         if self.decisions == self.work or self.decisions.is_relative_to(self.work):
             raise Refused("MFR_VM_DECISIONS lies inside MFR_VM_WORK, where the workers can write; keep it "
                           f"outside (for example {DEFAULT_DECISIONS})")
+        # Host directory of the side containers' state (run/, broker/): never under /work,
+        # which worker code writes.
+        self.side = Path(os.path.normpath(values["MFR_VM_SIDE"]))
+        work = Path(os.path.normpath(str(self.work)))
+        if not self.side.is_absolute():
+            raise Refused("MFR_VM_SIDE is not an absolute path")
+        if self.side == work or work in self.side.parents or self.side in work.parents:
+            raise Refused("MFR_VM_SIDE must lie outside MFR_VM_WORK and must not contain it")
+        if self.decisions == self.side or self.decisions.is_relative_to(self.side):
+            raise Refused("MFR_VM_DECISIONS lies inside MFR_VM_SIDE, where the containers can write; keep it "
+                          f"outside (for example {DEFAULT_DECISIONS})")
+        self.gitlab_repo_url = gitlab_url(values["MFR_VM_GITLAB_REPO_URL"], self.gitlab_host,
+                                          "MFR_VM_GITLAB_REPO_URL")
+        self.gitlab_api = gitlab_url(values["MFR_VM_GITLAB_API"], self.gitlab_host, "MFR_VM_GITLAB_API")
+        self.gitlab_project = values["MFR_VM_GITLAB_PROJECT"]
+        if not GITLAB_PROJECT.fullmatch(self.gitlab_project) or ".." in self.gitlab_project:
+            raise Refused("MFR_VM_GITLAB_PROJECT is not a numeric project id or a group/project path")
+        # Optional PEM bundle of the site GitLab's private CA, for the broker container only.
+        ca = values.get("MFR_VM_GITLAB_CA_FILE") or ""
+        self.gitlab_ca = Path(os.path.normpath(ca)) if ca else None
+        if self.gitlab_ca is not None and (not self.gitlab_ca.is_absolute() or work in self.gitlab_ca.parents
+                                           or self.gitlab_ca == work):
+            raise Refused("MFR_VM_GITLAB_CA_FILE is not an absolute path outside MFR_VM_WORK")
+        self.gitlab_target = values.get("MFR_VM_GITLAB_TARGET") or "main"
+        if (not GITLAB_TARGET.fullmatch(self.gitlab_target) or self.gitlab_target.endswith(".lock")
+                or self.gitlab_target.startswith("agents")):
+            raise Refused("MFR_VM_GITLAB_TARGET is not a plain branch name outside agents/")
         self.tool_cpus = count(values, "MFR_VM_TOOL_CPUS", DEFAULT_TOOL_CPUS, 64)
         self.tool_mib = count(values, "MFR_VM_TOOL_MEMORY_MIB", DEFAULT_TOOL_MIB, 262144)
         self.ssh_clients = networks(values, "MFR_VM_SSH_CLIENTS", optional=True)
@@ -128,6 +166,15 @@ class Site:
             if any(address in net for net in allowed):
                 raise Refused(f"blocked target {label} lies inside an allowed address: "
                               "its negative control could never fail; fix MFR_VM_BLOCKED or the allow lists")
+
+
+def gitlab_url(value: str, host: str, key: str) -> str:
+    """An https URL on MFR_VM_GITLAB_HOST: the broker pushes and reads nowhere else."""
+    parts = urllib.parse.urlsplit(value)
+    if (parts.scheme != "https" or (parts.hostname or "").lower() != host.lower() or "@" in parts.netloc
+            or parts.query or parts.fragment or not re.fullmatch(r"https://[A-Za-z0-9.:/_~%-]+", value)):
+        raise Refused(f"{key} is not an https URL on MFR_VM_GITLAB_HOST (no credentials, query or fragment)")
+    return value
 
 
 def read_env(path: Path) -> dict[str, str]:
@@ -552,6 +599,8 @@ def run_args(site: Site) -> list[str]:
             "--pids-limit=4096", "--cap-drop=all", "--security-opt=no-new-privileges",
             USERNS, RUN_USER,
             f"--volume={site.work}:/work{site.volume_suffix}",
+            # The broker's socket and spool, shared with the broker container.
+            f"--volume={site.side / 'run'}:/run/mfr{shared_suffix(site)}",
             "--env=HOME=/work/home",
             # No OpenShift credentials anywhere on this path: the image's oc/kubectl find none.
             "--env=KUBECONFIG=/dev/null",
@@ -579,6 +628,52 @@ def decisions_args(site: Site) -> list[str]:
     if not os.access(path, os.R_OK):
         raise Refused("the agents user cannot read MFR_VM_DECISIONS; the admin gives it root:agents 0640")
     return [f"--volume={path}:{path}:ro", f"--env=MFR_DECISIONS_FILE={path}"]
+
+
+def shared_suffix(site: Site) -> str:
+    """A directory two containers mount needs the shared label: with :Z each container's
+    private label would lock the other out."""
+    return "" if site.volume_suffix == "" else ":z"
+
+
+def broker_args(site: Site) -> list[str]:
+    """The container that alone holds the GitLab token: no /work, no LiteLLM key."""
+    ca = []
+    if site.gitlab_ca is not None:
+        # Read-only; the shared label when labels are on, so the file is relabelled, never made private.
+        ca = [f"--volume={site.gitlab_ca}:{BROKER_CA}:ro{',z' if site.volume_suffix else ''}",
+              f"--env=MFR_GL_CA_FILE={BROKER_CA}"]
+    return ["podman", "run", "-d", "--name", BROKER, "--init", "--pull=never", "--restart=on-failure",
+            f"--cpus={BROKER_CPUS}", f"--memory={BROKER_MIB}m", f"--memory-swap={BROKER_MIB}m",
+            f"--pids-limit={BROKER_PIDS}", "--cap-drop=all", "--security-opt=no-new-privileges",
+            USERNS, RUN_USER,
+            f"--volume={site.side / 'run'}:/run/mfr{shared_suffix(site)}",
+            f"--volume={site.side / 'broker'}:/srv/mfr-broker{site.volume_suffix}",
+            "--env=HOME=/srv/mfr-broker/home", "--env=KUBECONFIG=/dev/null",
+            f"--env=MFR_GL_REPO_URL={site.gitlab_repo_url}", f"--env=MFR_GL_API={site.gitlab_api}",
+            f"--env=MFR_GL_PROJECT={site.gitlab_project}", f"--env=MFR_GL_TARGET={site.gitlab_target}",
+            f"--env=MFR_GL_HOST={site.gitlab_host}", *ca, f"--secret={GITLAB_SECRET}",
+            site.image, BROKER]
+
+
+def readable_file(path: Path) -> bool:
+    try:
+        if not stat.S_ISREG(os.stat(path).st_mode):
+            return False
+        with open(path, "rb") as handle:
+            handle.read(1)
+    except OSError:
+        return False
+    return True
+
+
+def side_containers(site: Site, gitlab_secret: bool) -> list[tuple[str, list[str]]]:
+    """(name, full podman argv) of each side container, started before mfr-agents. The
+    advisor container joins this list in its own change (docs/agents-vm.md#side-containers)."""
+    containers = []
+    if gitlab_secret:
+        containers.append((BROKER, broker_args(site)))
+    return containers
 
 
 def preflight_problems(site: Site, root: Path = Path("/"), uid: int | None = None) -> list[str]:
@@ -696,18 +791,31 @@ def start(site: Site) -> int:
     for name in SECRETS:
         if podman("secret", "exists", name).returncode != 0:
             raise Refused(f"the Podman secret {name} does not exist; create it from the dev LiteLLM key file")
-    argv = run_args(site)
+    if site.gitlab_ca is not None and not readable_file(site.gitlab_ca):
+        raise Refused("MFR_VM_GITLAB_CA_FILE is missing, unreadable or not a regular file; give the PEM "
+                      "bundle of the site GitLab's CA (docs/agents-vm.md#site-inputs)")
     mount = decisions_args(site)
     if not mount:
         print("start: standing-decisions=absent (no file at MFR_VM_DECISIONS); the workers start without one")
-    argv += mount
-    for name in OPTIONAL_SECRETS:
-        if podman("secret", "exists", name).returncode == 0:
-            argv += [f"--secret={name}", "--env=GIT_CONFIG_COUNT=1", "--env=GIT_CONFIG_KEY_0=credential.helper",
-                     f"--env=GIT_CONFIG_VALUE_0=store --file=/run/secrets/{name}"]
-    site.work.mkdir(parents=True, exist_ok=True)
+    probe = " && ".join(f"command -v {tool} >/dev/null" for tool in SIDE_TOOLS)
+    if podman("run", "--rm", "--pull=never", "--network=none", USERNS, RUN_USER, site.image,
+              "sh", "-c", probe).returncode != 0:
+        raise Refused("the kit image lacks mfr-gitlab-broker or mfr-gitlab; load a kit built from this "
+                      "release (docs/agents-vm.md#load-the-kit-image)")
+    gitlab_secret = podman("secret", "exists", GITLAB_SECRET).returncode == 0
+    if not gitlab_secret:
+        print(f"agents-vm: the Podman secret {GITLAB_SECRET} does not exist: the GitLab broker does not "
+              "start and mfr-gitlab answers GL020 (docs/agents-vm.md#gitlab-broker)", file=sys.stderr)
+    # quiet_hc creates work/home itself, by descriptor: a link the workers left there is refused, not followed.
+    for directory in (site.side / "run", site.side / "broker" / "home", site.work):
+        directory.mkdir(parents=True, exist_ok=True)
     quiet_hc(site.work)
-    done = subprocess.run([*argv, site.image, "sleep", "infinity"], stdin=subprocess.DEVNULL, check=False)
+    for _, argv in side_containers(site, gitlab_secret):
+        done = subprocess.run(argv, stdin=subprocess.DEVNULL, check=False)
+        if done.returncode != 0:
+            return done.returncode
+    done = subprocess.run([*run_args(site), *mount, site.image, "sleep", "infinity"], stdin=subprocess.DEVNULL,
+                          check=False)
     return done.returncode
 
 
