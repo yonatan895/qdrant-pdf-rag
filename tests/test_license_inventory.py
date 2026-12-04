@@ -664,13 +664,19 @@ def test_rpm_license_tags_with_grouping_are_kept_whole_not_reassociated():
     assert li.normalize_rpm_tag(tag) == ("NOASSERTION", "normalized-rpm-license-tag", [tag])
 
 
+# The licence texts committed beside the agent tool pins, which the kit records bind.
+AGENT_LICENCE_TEXTS = tuple(f"images/devkit/agents/{name}" for name in (
+    "herdr-core-LICENSE", "opencode-LICENSE", "rg-LICENSE", "rg-UNLICENSE", "fd-LICENSE", "fd-LICENSE-APACHE",
+    "jq-LICENSE", "jq-ONIGURUMA-COPYING", "ast-grep-LICENSE", "uv-LICENSE", "uv-LICENSE-APACHE"))
+
+
 @pytest.fixture
 def kit_tree(tmp_path):
     copy_license_inputs(tmp_path)
     copy_task_tools(tmp_path)
     for relative in ("requirements.lock.txt", "requirements.dev.lock.txt", "images/devkit-packages.txt",
-                     "images/Containerfile.devkit", "images/devkit/agents/herdr-core-LICENSE",
-                     "images/devkit/agents/opencode-LICENSE", *(li.kit_pin_path(pin) for _, pin in li.KIT_TOOL_PINS)):
+                     "images/Containerfile.devkit", *AGENT_LICENCE_TEXTS,
+                     *(li.kit_pin_path(pin) for _, pin in li.KIT_TOOL_PINS)):
         (tmp_path / relative).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(REPO / relative, tmp_path / relative)
     shutil.copytree(REPO / "locks", tmp_path / "locks")
@@ -703,6 +709,12 @@ def _edit(path, old, new):
     (lambda t: _edit(t / "images/devkit/agents/herdr-core-pin.txt",
                      "license-sha256: c71d239d", "license-sha256: 00000000"),
      "devkit:kit-tool:herdr-core: images/devkit/agents/herdr-core-pin.txt differs from the record"),
+    # A dual licence's second text is bound too: its pinned digest and its committed bytes.
+    (lambda t: _edit(t / "images/devkit/agents/fd-pin.txt", "license-also: LICENSE-APACHE=73c83c60",
+                     "license-also: LICENSE-APACHE=00000000"),
+     "devkit:kit-tool:fd: images/devkit/agents/fd-pin.txt differs from the record"),
+    (lambda t: _edit(t / "images/devkit/agents/rg-UNLICENSE", "public domain", "public-ish domain"),
+     "devkit:kit-tool:rg: licence file images/devkit/agents/rg-UNLICENSE is missing or differs"),
 ])
 def test_kit_pin_changes_need_a_license_re_review(kit_tree, change, message):
     change(kit_tree)
@@ -732,8 +744,8 @@ def test_every_tool_pin_the_devkit_image_reads_is_a_kit_tool_pin():
     read = set(re.findall(r"\$pins/([a-z0-9-]+-pin\.txt)", (REPO / "images/Containerfile.devkit").read_text()))
     assert read and read <= {pin for _, pin in li.KIT_TOOL_PINS}
     installer = (REPO / "images/devkit/agents/install_agent_tools.py").read_text()
-    pins_line = installer.split("\nPINS = ", 1)[1].split("\n", 1)[0]
-    agent_pins = {f"images/devkit/agents/{name}" for name in re.findall(r'"([a-z0-9-]+-pin\.txt)"', pins_line)}
+    pins_block = re.search(r"\nPINS = (\(.*?\)\))\n", installer, re.DOTALL)[1]
+    agent_pins = {f"images/devkit/agents/{name}" for name in re.findall(r'"([a-z0-9-]+-pin\.txt)"', pins_block)}
     on_disk = {p.relative_to(REPO).as_posix() for p in (REPO / "images/devkit/agents").glob("*-pin.txt")}
     assert agent_pins == on_disk and agent_pins <= {pin for _, pin in li.KIT_TOOL_PINS}
 
@@ -749,6 +761,21 @@ def test_agent_tool_records_bind_their_pins_and_licence_texts():
         licence = REPO / f"images/devkit/agents/{tool}-LICENSE"
         assert entry["bind"]["files"] == [{"name": "LICENSE", "notice": True, "path": licence.relative_to(REPO).as_posix(),
                                            "sha256": hashlib.sha256(licence.read_bytes()).hexdigest()}]
+    # The agents' search tools: a dual licence binds both texts; jq's static glibc awaits the owner.
+    for tool, spdx, cls, status, texts in (
+            ("rg", "MIT OR Unlicense", "permissive", "declared", ("LICENSE", "UNLICENSE")),
+            ("fd", "MIT OR Apache-2.0", "permissive", "declared", ("LICENSE", "LICENSE-APACHE")),
+            ("jq", "MIT AND ICU AND BSD-2-Clause AND BSD-3-Clause AND LGPL-2.1-or-later", "unknown",
+             "pending-owner-decision", ("LICENSE", "ONIGURUMA-COPYING")),
+            ("ast-grep", "MIT", "permissive", "declared", ("LICENSE",)),
+            ("uv", "MIT OR Apache-2.0", "permissive", "declared", ("LICENSE", "LICENSE-APACHE"))):
+        entry = kit[f"kit-tool:{tool}"]
+        assert (entry["kind"], entry["license_spdx"], entry["class"], entry["status"]) == ("tool", spdx, cls, status)
+        assert entry["bind"]["pin"] == f"images/devkit/agents/{tool}-pin.txt"
+        assert [(f["path"], f["sha256"], f["notice"]) for f in entry["bind"]["files"]] == [
+            (f"images/devkit/agents/{tool}-{name}",
+             hashlib.sha256((REPO / f"images/devkit/agents/{tool}-{name}").read_bytes()).hexdigest(), True)
+            for name in texts]
     # The kit notices render these texts: tests/test_devkit_kit.py, on a packed kit.
 
 

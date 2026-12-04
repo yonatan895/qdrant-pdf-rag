@@ -79,6 +79,18 @@ KIT_COMMANDS: dict[str, str] = {
     "wc": "rpm:coreutils-single",
 }
 
+# Commands the kit installs for the agents, not for the gap scripts (so not in KIT_COMMANDS, which
+# names exactly what the scripts call): pinned tools in /usr/local/bin (docs/agents-vm.md#search-tools).
+# None may shadow a system command; ast-grep's `sg` is shadow-utils' sg in the base image.
+AGENT_COMMANDS: dict[str, str] = {
+    "ast-grep": "tool:ast-grep",
+    "fd": "tool:fd",
+    "jq": "tool:jq",
+    "rg": "tool:rg",
+    "uv": "tool:uv",
+    "uvx": "tool:uv",
+}
+
 
 SOURCE = re.compile(r"""^\s*(?:\.|source)\s+"?(?:\$\([^)]*\)|\$\{?\w+\}?)?(/?[^"\s;$]+\.sh)"?\s*$""", re.MULTILINE)
 

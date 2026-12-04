@@ -1922,6 +1922,189 @@
       {
         "approval_ref": null,
         "bind": {
+          "files": [
+            {
+              "name": "LICENSE-MIT",
+              "notice": true,
+              "path": "images/devkit/agents/rg-LICENSE",
+              "sha256": "0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f"
+            },
+            {
+              "name": "UNLICENSE",
+              "notice": true,
+              "path": "images/devkit/agents/rg-UNLICENSE",
+              "sha256": "7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c"
+            }
+          ],
+          "license": "MIT OR Unlicense",
+          "license-also": "UNLICENSE=7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c COPYING=01c266bced4a434da0051174d6bee16a4c82cf634e2679b6155d40d75012390f",
+          "license-sha256": "0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f",
+          "pin": "images/devkit/agents/rg-pin.txt",
+          "sha256": "33e15bcf1624b25cdd2a55813a47a2f95dbe126268203e76aa6a585d1e7b149c",
+          "version": "15.2.0"
+        },
+        "class": "permissive",
+        "distributed_by_repo": true,
+        "id": "kit-tool:rg",
+        "kind": "tool",
+        "license_declared": "MIT OR Unlicense (license: line of images/devkit/agents/rg-pin.txt; COPYING, LICENSE-MIT and UNLICENSE in the release archive)",
+        "license_spdx": "MIT OR Unlicense",
+        "name": "ripgrep 15.2.0 (static x86_64 musl binary in the image, /usr/local/bin/rg)",
+        "obligation": "MIT OR Unlicense, either at the user's choice: the image carries the archive's COPYING, LICENSE-MIT and UNLICENSE under /usr/share/licenses/rg/ (digests pinned in rg-pin.txt) and the kit notices carry both licence texts. The static binary bundles Rust crates and musl libc whose notices it does not enumerate.",
+        "ships_in": [
+          "dev workspace image"
+        ],
+        "spdx_basis": "upstream-project-license",
+        "status": "declared"
+      },
+      {
+        "approval_ref": null,
+        "bind": {
+          "files": [
+            {
+              "name": "LICENSE-MIT",
+              "notice": true,
+              "path": "images/devkit/agents/fd-LICENSE",
+              "sha256": "322cfc7aa0c774d0eca3b2610f1d414de3ddbd7d8dd4b9dea941a13a6eb07455"
+            },
+            {
+              "name": "LICENSE-APACHE",
+              "notice": true,
+              "path": "images/devkit/agents/fd-LICENSE-APACHE",
+              "sha256": "73c83c60d817e7df1943cb3f0af81e4939a8352c9a96c2fd00451b1116fa635c"
+            }
+          ],
+          "license": "MIT OR Apache-2.0",
+          "license-also": "LICENSE-APACHE=73c83c60d817e7df1943cb3f0af81e4939a8352c9a96c2fd00451b1116fa635c",
+          "license-sha256": "322cfc7aa0c774d0eca3b2610f1d414de3ddbd7d8dd4b9dea941a13a6eb07455",
+          "pin": "images/devkit/agents/fd-pin.txt",
+          "sha256": "7e2d07fa2b8807642aaec67b7e2972a9fbe4db26fcb340a7372392db42b26694",
+          "version": "10.5.2"
+        },
+        "class": "permissive",
+        "distributed_by_repo": true,
+        "id": "kit-tool:fd",
+        "kind": "tool",
+        "license_declared": "MIT OR Apache-2.0 (license: line of images/devkit/agents/fd-pin.txt; LICENSE-MIT and LICENSE-APACHE in the release archive)",
+        "license_spdx": "MIT OR Apache-2.0",
+        "name": "fd 10.5.2 (static x86_64 musl binary in the image, /usr/local/bin/fd)",
+        "obligation": "MIT OR Apache-2.0, either at the user's choice: the image carries the archive's LICENSE-MIT and LICENSE-APACHE under /usr/share/licenses/fd/ (digests pinned in fd-pin.txt) and the kit notices carry both texts. The static binary bundles Rust crates and musl libc whose notices it does not enumerate.",
+        "ships_in": [
+          "dev workspace image"
+        ],
+        "spdx_basis": "upstream-project-license",
+        "status": "declared"
+      },
+      {
+        "approval_ref": null,
+        "bind": {
+          "files": [
+            {
+              "name": "COPYING",
+              "notice": true,
+              "path": "images/devkit/agents/jq-LICENSE",
+              "sha256": "ad2b4a266b2268939c1446979759706077421cf906a203aa188c6f396e8cfd74"
+            },
+            {
+              "name": "ONIGURUMA-COPYING",
+              "notice": true,
+              "path": "images/devkit/agents/jq-ONIGURUMA-COPYING",
+              "sha256": "70ba5469ea0bab6e18a32d7009068f996503168d27be57747e08da34337ff26f"
+            }
+          ],
+          "license": "MIT AND ICU AND BSD-2-Clause AND BSD-3-Clause AND LGPL-2.1-or-later",
+          "license-also": "ONIGURUMA-COPYING=70ba5469ea0bab6e18a32d7009068f996503168d27be57747e08da34337ff26f",
+          "license-sha256": "ad2b4a266b2268939c1446979759706077421cf906a203aa188c6f396e8cfd74",
+          "pin": "images/devkit/agents/jq-pin.txt",
+          "sha256": "b1c22172dd303f3be49e935aa56aa48a8b7a46e0bc838b4997d3bb451495870f",
+          "version": "1.8.2"
+        },
+        "class": "unknown",
+        "distributed_by_repo": true,
+        "id": "kit-tool:jq",
+        "kind": "tool",
+        "license_declared": "MIT AND ICU AND BSD-2-Clause AND BSD-3-Clause AND LGPL-2.1-or-later (license: line of images/devkit/agents/jq-pin.txt): COPYING at tag jq-1.8.2 (MIT, with the dtoa, decNumber ICU and BSD notices), the builtin oniguruma (BSD-2-Clause), and glibc linked statically (LGPL-2.1-or-later)",
+        "license_spdx": "MIT AND ICU AND BSD-2-Clause AND BSD-3-Clause AND LGPL-2.1-or-later",
+        "name": "jq 1.8.2 (statically linked x86_64 binary in the image, /usr/local/bin/jq)",
+        "obligation": "The release asset is the binary alone. The image carries jq's COPYING and oniguruma's COPYING under /usr/share/licenses/jq/ (digests pinned in jq-pin.txt) and the kit notices carry both. The binary links glibc statically: LGPL-2.1-or-later section 6 asks that users can relink it with a modified glibc, which the upstream static build does not offer. Owner decision: accept that for a dev-only tool, or take UBI 9 BaseOS's jq 1.6 RPM (dynamic) through an RPM-image republish.",
+        "ships_in": [
+          "dev workspace image"
+        ],
+        "spdx_basis": "upstream-project-license",
+        "status": "pending-owner-decision"
+      },
+      {
+        "approval_ref": null,
+        "bind": {
+          "files": [
+            {
+              "name": "LICENSE",
+              "notice": true,
+              "path": "images/devkit/agents/ast-grep-LICENSE",
+              "sha256": "81471889c77b2161a3e4dcdb1b2e6ca382e485766132d92d5fe1d7497e7dd2d9"
+            }
+          ],
+          "license": "MIT",
+          "license-sha256": "81471889c77b2161a3e4dcdb1b2e6ca382e485766132d92d5fe1d7497e7dd2d9",
+          "pin": "images/devkit/agents/ast-grep-pin.txt",
+          "sha256": "22803eb0c5bf83164fb7fd76d4721d355ecf0c8466ef47342c1ec7d80897ca47",
+          "version": "0.51.3"
+        },
+        "class": "permissive",
+        "distributed_by_repo": true,
+        "id": "kit-tool:ast-grep",
+        "kind": "tool",
+        "license_declared": "MIT (license: line of images/devkit/agents/ast-grep-pin.txt; repository LICENSE at tag 0.51.3, commit 22d84c44)",
+        "license_spdx": "MIT",
+        "name": "ast-grep 0.51.3 (x86_64 gnu binary in the image, /usr/local/bin/ast-grep; the archive's sg is not installed)",
+        "obligation": "MIT: keep the copyright and permission notice with copies. The release archive holds no licence file; the image carries the tag's LICENSE under /usr/share/licenses/ast-grep/ and the kit notices carry it (digest pinned in ast-grep-pin.txt). The binary bundles Rust crates and tree-sitter grammars whose notices it does not enumerate.",
+        "ships_in": [
+          "dev workspace image"
+        ],
+        "spdx_basis": "upstream-project-license",
+        "status": "declared"
+      },
+      {
+        "approval_ref": null,
+        "bind": {
+          "files": [
+            {
+              "name": "LICENSE-MIT",
+              "notice": true,
+              "path": "images/devkit/agents/uv-LICENSE",
+              "sha256": "860e3d7a86b84e6a7012c7a635fc64df475cebc6cce34dfeb73a5982ec58176c"
+            },
+            {
+              "name": "LICENSE-APACHE",
+              "notice": true,
+              "path": "images/devkit/agents/uv-LICENSE-APACHE",
+              "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+            }
+          ],
+          "license": "MIT OR Apache-2.0",
+          "license-also": "LICENSE-APACHE=c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+          "license-sha256": "860e3d7a86b84e6a7012c7a635fc64df475cebc6cce34dfeb73a5982ec58176c",
+          "pin": "images/devkit/agents/uv-pin.txt",
+          "sha256": "0161ae6528adaf5e9d4520bdbe8d55f88de35a3ee6e1ec2db6da9b0358e859f1",
+          "version": "0.13.12"
+        },
+        "class": "permissive",
+        "distributed_by_repo": true,
+        "id": "kit-tool:uv",
+        "kind": "tool",
+        "license_declared": "MIT OR Apache-2.0 (license: line of images/devkit/agents/uv-pin.txt; repository LICENSE-MIT and LICENSE-APACHE at tag 0.13.12, commit 093e301b)",
+        "license_spdx": "MIT OR Apache-2.0",
+        "name": "uv 0.13.12 (static x86_64 musl binaries in the image, /usr/local/bin/uv and /usr/local/bin/uvx)",
+        "obligation": "MIT OR Apache-2.0, either at the user's choice. The release archive holds no licence file; the image carries the tag's LICENSE-MIT (as LICENSE) and LICENSE-APACHE under /usr/share/licenses/uv/ and the kit notices carry both (digests pinned in uv-pin.txt). The static binaries bundle Rust crates and musl libc whose notices they do not enumerate.",
+        "ships_in": [
+          "dev workspace image"
+        ],
+        "spdx_basis": "upstream-project-license",
+        "status": "declared"
+      },
+      {
+        "approval_ref": null,
+        "bind": {
           "nevra": "containers-common-5:5.8-2.el9.x86_64"
         },
         "class": "permissive",

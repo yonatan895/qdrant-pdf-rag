@@ -584,9 +584,13 @@ KIT_TOOL_PINS = (("go-task/task", "task-pin.txt"), ("helm", "helm-pin.txt"),
                  ("openshift-client", "oc-pin.txt"), ("oras (oras.exe)", "oras-windows-pin.txt"),
                  ("oras (Linux, fallback push)", "oras-pin.txt"),
                  ("herdr-core (hc)", "images/devkit/agents/herdr-core-pin.txt"),
-                 ("opencode", "images/devkit/agents/opencode-pin.txt"))
-# Pin fields a kit tool record binds: any change needs a license re-review.
-KIT_TOOL_FIELDS = ("version", "sha256", "license", "license-sha256")
+                 ("opencode", "images/devkit/agents/opencode-pin.txt"),
+                 ("ripgrep (rg)", "images/devkit/agents/rg-pin.txt"), ("fd", "images/devkit/agents/fd-pin.txt"),
+                 ("jq", "images/devkit/agents/jq-pin.txt"), ("ast-grep", "images/devkit/agents/ast-grep-pin.txt"),
+                 ("uv (uv, uvx)", "images/devkit/agents/uv-pin.txt"))
+# Pin fields a kit tool record binds: any change needs a license re-review. license-also lists a
+# tool's further licence texts as NAME=sha256 (a dual licence's other text, a bundled library's).
+KIT_TOOL_FIELDS = ("version", "sha256", "license", "license-sha256", "license-also")
 KIT_FIX = "record it in licenses/inventory.json devkit (docs/licensing.md#dev-kit)"
 
 # Fedora legacy abbreviations with exactly one SPDX mapping in fedora-license-data (commit cbd8b74c).
@@ -794,11 +798,13 @@ def check_kit(root: Path, inventory: dict, problems: list[str],
                 problems.append(f"{label}: {kit_pin_path(pin_name)} differs from the record; re-review the tool license")
             if bind.get("notice_member") and not pin.get("license-sha256"):
                 problems.append(f"{label}: a notice member needs a license-sha256 in its pin")
-            # A licence text the repository holds for the tool must be the pinned one.
+            # A licence text the repository holds for the tool must be one of the pinned ones.
+            pinned = {pin.get("license-sha256")} | {
+                item.partition("=")[2] for item in (pin.get("license-also") or "").split()}
             for item in bind.get("files", []):
                 if not file_matches(root, item.get("path", ""), item.get("sha256", "")):
                     problems.append(f"{label}: licence file {item.get('path')} is missing or differs from the record")
-                elif item.get("sha256") != pin.get("license-sha256"):
+                elif item.get("sha256") not in pinned:
                     problems.append(f"{label}: licence file {item.get('path')} is not the license-sha256 of its pin")
         else:
             problems.append(f"{label}: kind must be rpm or tool")
@@ -945,8 +951,9 @@ def render_kit_notices(root: Path, inventory: dict, kit_dir: Path) -> str:
     for entry in components:
         if entry["id"] in shared:
             lines += component_lines(entry)
-    lines += ["", ("TOOLS (task, helm, oc, herdr-core/hc and opencode in the image under /usr/local/bin, their "
-                   "licence texts under /usr/share/licenses; oras.exe and oras beside it)"), "-" * 78]
+    lines += ["", ("TOOLS (task, helm, oc, herdr-core/hc, opencode, rg, fd, jq, ast-grep and uv/uvx in the image "
+                   "under /usr/local/bin, their licence texts under /usr/share/licenses; oras.exe and oras beside it)"),
+              "-" * 78]
     for entry in components:
         if entry.get("kind") == "tool" and entry["id"] not in shared:
             lines += component_lines(entry)
