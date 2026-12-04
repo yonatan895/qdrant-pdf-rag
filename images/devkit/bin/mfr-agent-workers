@@ -28,7 +28,7 @@ does not need. OpenCode drops old turns well before the model's limit, so a brie
 as the first message is forgotten a few dozen steps in; instructions are sent every
 step (#1196). hc does not pass the caller's environment on, hence `env`. The managed
 /etc/opencode/opencode.json still applies (probed on OpenCode 2.2.5 and 2.3.0 in a
-container; docs/agents-vm.md#required-settings).
+container and on 2.4.4 in a sandbox; docs/agents-vm.md#required-settings).
 
 Standing decisions (docs/agents-vm.md#standing-decisions): MFR_DECISIONS_FILE names the
 maintainer's file, mounted read-only. start hashes its bytes, prints
