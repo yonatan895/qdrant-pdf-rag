@@ -18,7 +18,7 @@ import * as nodeFs from "node:fs"
 import { isAbsolute, join, relative, resolve } from "node:path"
 import { createHash } from "node:crypto"
 
-export const VERSION = "2" // 2: refusal records and the end record's refusals count
+export const VERSION = "3" // 2: refusal records and the end record's refusals count; 3: the end record's retry_total
 export const LINE_MAX = 4096
 export const FILE_MAX = 16 * 1024 * 1024
 export const DECISIONS_MAX = 8192
@@ -219,7 +219,7 @@ export function create({ fs = nodeFs, env = process.env, work = "/work", now = D
     return out
   }
 
-  const sessions = new Map() // id -> {ended, retry, refusals}
+  const sessions = new Map() // id -> {ended, retry (since the last step), retry_total (this execution), refusals}
   const pending = new Map() // call id -> {t0, abs}
   const calls = new Map() // call id -> what a refusal record needs: {s, tool, subject, after, afterSeen, asked}
   const refused = new Set() // call ids already recorded, so a refusal is written once
@@ -231,7 +231,7 @@ export function create({ fs = nodeFs, env = process.env, work = "/work", now = D
     if (typeof s !== "string" || s === "") return null
     let state = sessions.get(s)
     if (state) return state
-    state = { ended: false, retry: 0, refusals: 0 }
+    state = { ended: false, retry: 0, retry_total: 0, refusals: 0 }
     sessions.set(s, state)
     try {
       const d = decisions()
@@ -451,7 +451,7 @@ export function create({ fs = nodeFs, env = process.env, work = "/work", now = D
     state.ended = true
     const g = git(cwd)
     emit({ k: "end", s, outcome, head: g.head, commits_ahead: null, dirty_files: null, retry: state.retry,
-           refusals: state.refusals })
+           retry_total: state.retry_total, refusals: state.refusals })
   }
 
   function event(e) {
@@ -464,6 +464,7 @@ export function create({ fs = nodeFs, env = process.env, work = "/work", now = D
           if (state) {
             state.ended = false
             state.retry = 0
+            state.retry_total = 0
             state.refusals = 0
           }
           break
@@ -484,7 +485,10 @@ export function create({ fs = nodeFs, env = process.env, work = "/work", now = D
         }
         case "session.retry.scheduled": {
           const state = session(s)
-          if (state) state.retry += 1
+          if (state) {
+            state.retry += 1
+            state.retry_total += 1 // a step resets retry, never this
+          }
           break
         }
         case "session.step.ended": {

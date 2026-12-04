@@ -437,7 +437,10 @@ mfr-agent-workers supervise --limit <seconds> -- mfr-opencode run --mfr-config <
 brief config and the worker name as flags and exports `OPENCODE_CONFIG` and `MFR_WORKER`
 itself; the worker name names its [ledger](#follower-plugin). The labels put the workers in
 herdr-app's view (space `mfr`, one tab per worker). `hc wait` falls back to the process
-exit, so `collect` needs no plugin. The workers keep running if the controller, its terminal or a viewer
+exit, so `collect` needs no plugin; with one, each worker's line also gives `retries=<n>`, the
+provider retries (a rate limit, say) its run met: the `retry_total` of the last `end` record in its
+[ledger](#follower-plugin), read as the worker's data (no link, a regular file, its last 64 KiB;
+`unknown` without such a record). The workers keep running if the controller, its terminal or a viewer
 goes away; `collect` again from any shell. The workers commit on their branches and
 push them with `mfr-gitlab` ([GitLab broker](#gitlab-broker)); the shell policy denies
 `git push`, `git remote` and `git config` to steer the model there, but the token's absence
@@ -727,12 +730,12 @@ directory loses records, not the run). Proven on the pinned binary by
 
   | `k` | Fields |
   |---|---|
-  | `start` | `cwd`, `branch`, `head` (read from `.git` files), `brief_sha256` (the brief config's first instructions file), `decisions_sha256`, `opencode` (version), `plugin` (version; from `2` the ledger has `refusal` records) |
+  | `start` | `cwd`, `branch`, `head` (read from `.git` files), `brief_sha256` (the brief config's first instructions file), `decisions_sha256`, `opencode` (version), `plugin` (version; from `2` the ledger has `refusal` records, from `3` the `end` record has `retry_total`) |
   | `tool` | `phase` before/after, `call`, `tool`; after: `status` completed/error, `ms`. Shell: `cmd` (first 512 characters, `cut` when longer), after: `exit`, `out_bytes`. write/edit/patch: `op`, `path` (relative to the worktree), before: `existed`, after: `bytes`. read: `path`. grep/glob: `pattern_len`, `path` |
-  | `step` | `tokens_in`, `tokens_out`, `retry` (provider retries before this step) |
+  | `step` | `tokens_in`, `tokens_out`, `retry` (provider retries before this step; the count starts again after each step) |
   | `decisions` | `sha256`, written when the injected file's hash changes |
   | `refusal` | one per tool call OpenCode refused, after that call's `tool` records: `call`, `tool`, `kind`, `permission` (the refused permission: `shell`, `edit`, `external_directory`, …; `null` for `unavailable`), `pattern`, `subject`, `cut` when `subject` was longer, `untrusted` (`true` whenever `subject` is set) |
-  | `end` | `outcome` succeeded/failed (an interrupted run, or one that ended without reporting, is failed), `head`, `commits_ahead` and `dirty_files` (always `null`: they need git, which the plugin does not run; the [advisor](#advisor) computes them from the worktree), `retry`, `refusals` (the refusals this execution met; a capped or unwritable ledger holds fewer records) |
+  | `end` | `outcome` succeeded/failed (an interrupted run, or one that ended without reporting, is failed), `head`, `commits_ahead` and `dirty_files` (always `null`: they need git, which the plugin does not run; the [advisor](#advisor) computes them from the worktree), `retry` (the provider retries after the last step only), `retry_total` (every provider retry this execution met), `refusals` (the refusals this execution met; a capped or unwritable ledger holds fewer records) |
   | `error` | `where`, a fixed code (`decisions-unreadable`, `decisions-oversize`, `decisions-encoding`, `decisions-replaced`, `line-cap`, `worker-name`, `register-…`, …), never a message |
 
   A line is at most 4 KiB (a longer record becomes an `error` with `where` `line-cap`); at

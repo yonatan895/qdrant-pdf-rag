@@ -1754,7 +1754,7 @@ def test_follower_ledger_holds_start_tool_step_and_end_records_from_recorded_pay
     strip = [{k: v for k, v in r.items() if k not in ("v", "t", "w", "s", "n", "ms")} for r in records]
     assert strip[0] == {"k": "start", "cwd": str(repo), "branch": "agents/w-one", "head": head,
                         "brief_sha256": _sha((follower["briefs"] / "w-one.md").read_bytes()),
-                        "decisions_sha256": _sha(b"- 2026-12-01 first\n"), "opencode": "2.4.4", "plugin": "2"}
+                        "decisions_sha256": _sha(b"- 2026-12-01 first\n"), "opencode": "2.4.4", "plugin": "3"}
     tool = lambda phase, call, name, **f: {"k": "tool", "phase": phase, "call": call, "tool": name, **f}
     done = {"status": "completed"}
     assert strip[1:] == [
@@ -1775,7 +1775,7 @@ def test_follower_ledger_holds_start_tool_step_and_end_records_from_recorded_pay
         tool("after", "call_8", "shell", status="error", cmd="curl http://x", exit=None, out_bytes=None),
         {"k": "step", "tokens_in": 100, "tokens_out": 10, "retry": 0},
         {"k": "end", "outcome": "succeeded", "head": head, "commits_ahead": None, "dirty_files": None, "retry": 0,
-         "refusals": 0},
+         "retry_total": 0, "refusals": 0},
     ]
     assert all(isinstance(r["ms"], int) for r in records if r.get("phase") == "after")
 
@@ -2043,13 +2043,24 @@ def test_without_a_valid_worker_name_the_ledger_is_named_after_the_process(follo
 
 def test_failed_interrupted_and_unreported_runs_end_failed_with_their_retries(follower):
     _, records, _ = follower["run"]([_event("started"), _event("retry"), _event("retry"), _event("failed")])
-    assert [(r["k"], r.get("outcome"), r.get("retry")) for r in records] == [
-        ("start", None, None), ("end", "failed", 2)]
+    assert [(r["k"], r.get("outcome"), r.get("retry"), r.get("retry_total")) for r in records] == [
+        ("start", None, None, None), ("end", "failed", 2, 2)]
     _, records, _ = follower["run"]([_event("started"), _event("interrupted")])
     assert records[-1]["outcome"] == "failed"
     # Killed before any terminal event: cleanup still writes the end.
     _, records, _ = follower["run"]([_event("started"), _tool("before", 0)])
     assert records[-1]["k"] == "end" and records[-1]["outcome"] == "failed"
+
+
+def test_the_end_record_counts_every_retry_of_its_execution_while_each_step_counts_its_own(follower):
+    """A step's retry is the provider retries before that step, and resets; the end's retry_total is every
+    retry the execution met, and a new execution of the session starts it again at 0."""
+    first = [_event("started"), _event("retry"), _event("retry"), _event("step"), _event("retry"), _event("step"),
+             _event("retry"), _event("succeeded")]
+    second = [_event("started"), _event("retry"), _event("succeeded")]
+    _, records, _ = follower["run"]([*first, *second])
+    assert [(r["k"], r.get("retry"), r.get("retry_total")) for r in records] == [
+        ("start", None, None), ("step", 2, None), ("step", 1, None), ("end", 1, 4), ("end", 1, 1)]
 
 
 def _run_mfr_test(tmp_path, body, *args, **env):
@@ -2546,6 +2557,29 @@ def test_collect_reports_a_worker_stopped_at_its_time_limit_apart_from_a_failure
     assert lines[3].startswith("worker=w-own ended=True reason=exit exit_code=124 ok=no log=")
     assert lines[4] == "workers=4 failures=3 stale-decisions=0 advisor=absent"
 
+
+def test_collect_reports_each_workers_provider_retries_from_its_ledgers_end_record(workers_repo):
+    """retries=<n> is the end record's retry_total; the ledger is the worker's own file, so a link, a FIFO,
+    an end without the field (a follower before version 3) or another worker's end give unknown."""
+    ctx = workers_repo
+    ledgers = ctx["tmp"] / "ledgers"
+    ledgers.mkdir()
+    ctx["env"]["MFR_WORKERS_LEDGER_DIR"] = str(ledgers)
+    end = lambda w, **f: json.dumps({"v": 1, "w": w, "s": "s", "k": "end", "outcome": "succeeded", **f}) + "\n"
+    step = json.dumps({"v": 1, "w": "w-one", "k": "step", "retry": 2}) + "\n"
+    (ledgers / "w-one.jsonl").write_text(end("w-one", retry=0, retry_total=9) + step * 2000
+                                         + end("w-one", retry=0, retry_total=3) + '{"k": "end", "w": "w-o')
+    (ledgers / "w-old.jsonl").write_text(end("w-old", retry=0))
+    (ledgers / "w-other.jsonl").write_text(end("w-one", retry=0, retry_total=5))
+    (ledgers / "w-link.jsonl").symlink_to(ledgers / "w-one.jsonl")
+    os.mkfifo(ledgers / "w-fifo.jsonl")
+    ctx["tasks"].write_text("".join(f"{i}\tx\n" for i in ("one", "old", "other", "link", "fifo", "none")))
+    assert (ledgers / "w-one.jsonl").stat().st_size > 64 * 1024  # only the tail is read
+    done = _workers(ctx, "collect", "--tasks", str(ctx["tasks"]), "--logs", str(ctx["tmp"] / "logs"))
+    lines = done.stdout.splitlines()
+    assert [line.split(" retries=", 1)[1].split()[0] for line in lines[:6]] == ["3"] + ["unknown"] * 5
+    assert lines[0].endswith(" decisions=absent")  # the line still ends in decisions=
+    assert lines[6].startswith("workers=6 failures=")
 
 # --- gap orchestration VM: egress fence, proof, container ---------------------------
 
@@ -4117,7 +4151,7 @@ def test_the_advisor_reads_the_refusal_records_the_follower_writes_from_a_record
     two directory refusals, a policy refusal, an unavailable tool) become exactly one done-despite note."""
     _, records, _ = follower["run"]([_context(), *REFUSAL_STEPS])
     start = next(r for r in records if r["k"] == "start")
-    assert start["plugin"] == "2"
+    assert start["plugin"] == "3"
     world.ledger.write_text("")
     world.n = 0
     for r in records:
