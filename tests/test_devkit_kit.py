@@ -3596,6 +3596,86 @@ def test_a_forced_prune_archives_what_only_the_tree_holds(pruning):
     assert check.split()[1] == "refs/heads/agents/w-ahead"
 
 
+# git as the forced prune's archive steps see it: the step GIT_FAIL names fails one way, every other call is the
+# real git (REAL_GIT). A bundle the step leaves behind is empty, garbage, absent, or there is none at all.
+ARCHIVE_GIT = """#!/bin/sh
+case " $* " in
+  *" bundle create "*)
+    file= take=
+    for arg in "$@"; do
+      if [ -n "$take" ]; then file=$arg; break; fi
+      [ "$arg" = create ] && take=1
+    done
+    case "$GIT_FAIL" in
+      bundle-exit) exit 1;;
+      bundle-missing) exit 0;;
+      bundle-empty) : > "$file"; exit 0;;
+      bundle-garbage) echo garbage > "$file"; exit 0;;
+    esac;;
+  *" diff --binary "*) [ "$GIT_FAIL" = diff-exit ] && exit 1;;
+  *" ls-files "*) [ "$GIT_FAIL" = ls-files-exit ] && exit 1;;
+esac
+exec "$REAL_GIT" "$@"
+"""
+
+
+@pytest.mark.xfail(strict=True, reason="the forced archive steps' exit codes and the bundle are not checked yet")
+@pytest.mark.parametrize("fail", ["bundle-exit", "bundle-missing", "bundle-empty", "bundle-garbage", "diff-exit",
+                                  "ls-files-exit"])
+def test_a_forced_prune_removes_nothing_its_archive_does_not_hold(pruning, fail):
+    ctx = pruning
+    tree, briefs = ctx["worktrees"] / "w-ahead", ctx["briefs"]
+    head = _git(tree, "rev-parse", "HEAD")
+    shim = ctx["tmp"] / "git"
+    shim.write_text(ARCHIVE_GIT)
+    shim.chmod(0o755)
+    ctx["env"].update(GIT_FAIL=fail, REAL_GIT=shutil.which("git"))
+    evidence = {path: path.read_bytes() for path in sorted(briefs.glob("w-ahead.*"))}
+    refused = _prune(ctx, "--force", "w-ahead")
+    assert refused.returncode == 1, refused.stdout + refused.stderr
+    assert "worker=w-ahead pruned=no reason=failed" in refused.stdout.splitlines()
+    assert refused.stderr == ("mfr-agent-workers: the archive of w-ahead does not hold what only its tree holds; "
+                              "nothing of it was removed\n")
+    # Everything is in place: the tree with its commit, the branch at it, the evidence, and no archive or record.
+    assert tree.is_dir() and _git(tree, "rev-parse", "HEAD") == head
+    assert _git(ctx["repo"], "rev-parse", "--verify", "refs/heads/agents/w-ahead") == head
+    assert {path: path.read_bytes() for path in sorted(briefs.glob("w-ahead.*"))} == evidence
+    assert [p.name for p in (ctx["state"] / "archive").iterdir() if "w-ahead" in p.name] == []
+    # The cause gone, the next ordinary forced prune archives the commit and removes the worker.
+    del ctx["env"]["GIT_FAIL"]
+    done = _prune(ctx, "--force", "w-ahead")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert any(line.startswith("worker=w-ahead pruned=yes proof=forced ") for line in done.stdout.splitlines())
+    bundle = _archive(ctx, "w-ahead") / "commits.bundle"
+    assert _git(ctx["repo"], "bundle", "list-heads", str(bundle)) == f"{head} refs/heads/agents/w-ahead"
+    assert not tree.exists()
+    # And the name starts again.
+    ctx["tasks"].write_text("ahead\tAgain\n")
+    again = _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"]))
+    assert again.returncode == 0, again.stdout + again.stderr
+
+
+@pytest.mark.xfail(strict=True, reason="a forced prune of a worker without a recorded base makes no bundle yet")
+def test_a_forced_prune_of_a_worker_without_a_recorded_base_bundles_its_whole_branch(pruning, tmp_path_factory):
+    ctx = pruning
+    tree = ctx["worktrees"] / "w-ahead"
+    head = _git(tree, "rev-parse", "HEAD")
+    meta = ctx["briefs"] / "w-ahead.meta.json"
+    record = json.loads(meta.read_text())
+    del record["base"]  # a record written before start recorded the base
+    meta.write_text(json.dumps(record, sort_keys=True) + "\n")
+    done = _prune(ctx, "--force", "w-ahead")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert not tree.exists()
+    # The bundle needs nothing the repository holds: an empty repository takes the commit from it alone.
+    empty = tmp_path_factory.mktemp("empty")
+    _git(empty, "init", "-q")
+    bundle = _archive(ctx, "w-ahead") / "commits.bundle"
+    _git(empty, "bundle", "verify", str(bundle))
+    _git(empty, "fetch", "-q", str(bundle), "refs/heads/agents/w-ahead:refs/heads/kept")
+    assert _git(empty, "rev-parse", "refs/heads/kept") == head
+
+
 def test_a_prune_stopped_midway_converges_on_the_next_run(pruning):
     ctx = pruning
     ctx["env"]["OC_FAIL"] = "1"  # OpenCode fails the session deletion: w-done stops after its archive
