@@ -76,8 +76,8 @@ connected checkout, fetch `origin/main` and create `feat/`, `fix/` or `docs/`
 `<issue>-<short>` from it. Preserve another task's workspace and use an isolated
 worktree: link the main checkout's `.tools`, then run `dev:setup`. In the gap branch from the GitLab fork's `main`
 ([ADR-0009](adr/0009-gap-fork.md)); do not require internet.
-Do not reuse an already-merged branch. Do not switch a tree used by running
-spawn workers. Experiments and temporary artifacts belong outside the tree.
+Do not reuse a merged branch or switch a running spawn worker's
+tree. Experiments and temporary artifacts belong outside the tree.
 
 Create every PR as a draft (`gh pr create --draft`). Only the human maintainer
 `yonatan895` marks it ready, formally requests changes, or merges; agents leave
@@ -94,9 +94,9 @@ review; no merge commits unless requested. Force-push a feature branch only
 after rebase and before review comments exist; never force-push main. Commits
 use imperative wording and explain non-obvious reasons.
 
-Update the PR/MR body in the same push as the code. Include issue, outcome,
-air-gap/copyright impact, and every changed default, constant, timeout, retry,
-limit or chunk size. Search the diff/callers for counterexamples to broad claims.
+Update the PR/MR body in each code push: issue, outcome, air-gap/copyright
+impact, and a "Defaults and constants" section (`scripts/check_defaults_diff.py`)
+naming every changed default, constant, timeout, retry, limit or chunk size. Search the diff/callers for counterexamples to broad claims.
 A stale or false acceptance claim blocks readiness. Planners/reviewers work on
 design and review; application/test/CI implementation needs the task's authority.
 New product scope requires an issue decision, not a silent expansion.
