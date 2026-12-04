@@ -2618,6 +2618,66 @@ def test_starts_of_one_name_at_once_start_it_once_and_the_others_touch_nothing(w
     assert (tmp / "agent-worktrees/w-other").is_dir()
 
 
+# git as start runs it, holding a start given HOLD_READY at the resolution of its base (after its "already
+# started" check) until HOLD_GO exists: another start runs whole in between.
+HOLD_AT_BASE = """#!/bin/sh
+case "$*" in *"^{{commit}}"*)
+  if [ -n "$HOLD_READY" ]; then
+    : > "$HOLD_READY"
+    n=0
+    while [ ! -e "$HOLD_GO" ] && [ "$n" -lt 3000 ]; do sleep 0.01; n=$((n + 1)); done
+  fi;;
+esac
+exec {git} "$@"
+"""
+
+
+def test_a_start_that_loses_a_later_name_of_its_batch_frees_the_names_it_claimed(workers_repo):
+    ctx = workers_repo
+    tmp = ctx["tmp"]
+    shim = tmp / "hold"
+    shim.mkdir()
+    (shim / "git").write_text(HOLD_AT_BASE.format(git=shutil.which("git")))
+    (shim / "git").chmod(0o755)
+    ctx["env"]["PATH"] = f"{shim}:{ctx['env']['PATH']}"
+    ready, go = tmp / "held", tmp / "go"
+    late_tasks, first_tasks = tmp / "late.txt", tmp / "first.txt"
+    late_tasks.write_text("x\tX\nsame\tLate\n")
+    first_tasks.write_text("same\tFirst\n")
+    late = subprocess.Popen([sys.executable, "-c", DISK_HARNESS, str(REPO / "images/devkit/bin/mfr-agent-workers"),
+                             "start", "--repo", str(ctx["repo"]), "--tasks", str(late_tasks)],
+                            env={**ctx["env"], "HOLD_READY": str(ready), "HOLD_GO": str(go)}, cwd=tmp,
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        deadline = time.monotonic() + 30
+        while not ready.exists():  # the late start passed its check for both names
+            assert time.monotonic() < deadline and late.poll() is None
+            time.sleep(0.02)
+        first = _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(first_tasks))
+        assert first.returncode == 0, first.stdout + first.stderr
+        go.touch()
+        _, err = late.communicate(timeout=60)
+    finally:
+        if late.poll() is None:
+            late.kill()
+            late.communicate()
+    assert (late.returncode, err) == (
+        2, "mfr-agent-workers: worker w-same was already started here; use another --prefix or id\n")
+    # The late start removed what it had claimed for w-x and nothing of w-same.
+    briefs = tmp / "agent-worktrees/.briefs"
+    assert sorted(p.name for p in briefs.iterdir() if p.name != "queue") == ["w-same.json", "w-same.md",
+                                                                             "w-same.meta.json"]
+    assert (briefs / "w-same.md").read_text() == "TASK BRIEF\n\nFirst\n"
+    assert not (tmp / "agent-worktrees/w-x").exists() and "agents/w-x" not in _git(ctx["repo"], "branch", "--list")
+    assert [line.split(" --cwd")[0] for line in ctx["log"].read_text().splitlines() if line.startswith("run ")] == [
+        "run --bg --name w-same"]
+    # The next ordinary start: the freed name starts.
+    late_tasks.write_text("x\tX\n")
+    again = _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(late_tasks))
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert (tmp / "agent-worktrees/w-x").is_dir()
+
+
 def test_a_failed_warm_up_starts_no_worker(workers_repo):
     ctx = workers_repo
     ctx["env"]["WARM_RC"] = "1"
