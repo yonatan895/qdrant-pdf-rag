@@ -152,8 +152,9 @@ class Case:
             if not 1 <= item["n"] <= len(lines):
                 return False
             rec = json.loads(lines[item["n"] - 1])
-            if item["type"] == "refusal":
-                return rec["k"] == "refusal" and rec.get("pattern") == item["pattern"]
+            if item["type"] == "refusal":  # the rule is stored as the digest of the ledger's permission and rule
+                rule = hashlib.sha256(json.dumps([rec.get("permission"), rec.get("pattern")]).encode()).hexdigest()
+                return rec["k"] == "refusal" and rule[:16] == item["rule"]
             return rec["k"] == "tool" and rec.get("phase") == "after" and rec.get("tool") == "shell" and \
                 rec.get("exit") == item["exit"]
         shown = subprocess.run([*GIT, "-C", str(self.repo), "show", f"{item['sha']}:{item['path']}"],

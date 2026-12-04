@@ -469,7 +469,7 @@ def test_the_controller_types_the_line_about_a_new_advisor_note_into_its_own_ter
     # The controller's TUI (the image's OpenCode; hc reports it idle once it has drawn): the line arrives.
     pair.sh(pair.controller, "mkdir -p /tmp/ctl-tui && cd /tmp/ctl-tui && "
                              "hc run --bg --json --name ctl --no-parent -- mfr-opencode >/dev/null")
-    line = f"[mfr-advisor] note {1:016x} for w-one: /work/.mfr/notes/w-one.md"
+    line = f"[mfr-advisor] note {1:016x} for w-one: run mfr-notes show {1:016x}"
     screen = _poll(pair, "hc read ctl", line)
     assert line in screen and "INJ_note_text_ZQ" not in screen, screen
     time.sleep(12)  # one more pass: typed once

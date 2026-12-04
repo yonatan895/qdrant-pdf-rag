@@ -1,35 +1,48 @@
 #!/usr/bin/env python3
-"""Read and acknowledge the advisor's notes (docs/agents-vm.md#advisor).
+"""Read, check and close the advisor's notes (docs/agents-vm.md#advisor).
 
-    mfr-notes list [--worker NAME] [--all] [--count]
-    mfr-notes show ID
+    mfr-notes list [--worker NAME] [--all] [--count] [--unvalidated]
+    mfr-notes show ID [--json]
+    mfr-notes verify ID
+    mfr-notes tell ID
     mfr-notes ack ID --reason TEXT
     mfr-notes relay
 
-The notes are written by the mfr-advisor container into MFR_NOTES_DIR (default
-/work/.mfr/notes, a read-only mount in mfr-agents). list shows the open notes (--all: acknowledged
-ones too), one line each: id, worker, check, open or acked, headline. --count prints the number of
-open notes, or "unknown" with exit 3 when the advisor has not written its heartbeat in the last
-two minutes (it is off or down). show prints one note. ack records that a person or the
-controller read the note and decided, in MFR_NOTES_ACKS (default /srv/mfr-acks/acks.jsonl): on the
-VM that directory is the controller's own volume, read-only in the advisor and in the workers'
-container, so no worker can write, change or delete an ack, and a file a worker leaves
-under /work is never read. An ack is a claim by the controller, never a merge gate.
+The notes are written by the mfr-advisor container into MFR_NOTES_DIR (default /work/.mfr/notes, a
+read-only mount in mfr-agents and mfr-controller). Nothing here prints stored text: every note is
+shown through the note frame (below), built from its fields after each is checked against its
+pattern, so no worker- or model-written byte reaches the controller.
+
+list shows the open notes (--all: closed ones too), one line each: id, worker, check, open, told or
+acked, validated or UNVALIDATED, and the check's fixed sentence. --count prints the number of open
+validated notes (--unvalidated: of open UNVALIDATED ones), or "unknown" with exit 3 when the advisor
+has not written its heartbeat in the last two minutes (it is off or down); an UNVALIDATED note is a
+hint and never counts as open for a ready decision. show prints the frame (--json: the same checked
+fields). verify re-checks the note's evidence and prints one fixed verdict: "evidence holds",
+"evidence changed (head moved)" or "evidence gone": ledger and test-run lines in MFR_NOTES_WORK
+(default /work), commits in the review clone mfr-agent-workers review fetches (MFR_AGENT_WORKERS_BIN),
+each cited commit still reachable from the worker's branch. tell marks a note for the person and
+prints its frame for them; ack records that the controller checked the note and why it stands down.
+Both append an action record to MFR_NOTES_ACKS (default /srv/mfr-acks/acks.jsonl): on the VM that
+directory is the controller's own volume, read-only in the advisor and in the workers' container, so
+no worker can write, change or delete one, and a file a worker leaves under /work is never read. A
+note is open until it has an action record. An action record is a claim by the controller, never a
+merge gate.
 relay, run by the controller's container on every pass of its main loop, types
-`[mfr-advisor] note <id> for <worker>: /work/.mfr/notes/<worker>.md` into the controller's own
-terminal MFR_ADVISOR_CONTROLLER (default ctl) with `hc send --if idle`, once for each note that
-appeared since its first pass (which only records what is there), on the first pass that finds that
-terminal idle; while it is busy or absent the note stays pending (and open in mfr-notes list) and
-the next pass tries again; what it has handled is in
+`[mfr-advisor] note <id> for <worker>: run mfr-notes show <id>` into the controller's
+own terminal MFR_ADVISOR_CONTROLLER (default ctl) with `hc send --if idle`, once for each validated
+note that appeared since its first pass (which only records what is there), on the first pass that
+finds that terminal idle; while it is busy or absent the note stays pending and the next pass tries
+again; UNVALIDATED notes are never typed. What it has handled is in
 ~/.local/state/mfr-notes/relayed.json. The advisor never reaches the controller's hc core
-(docs/agents-vm.md#controller-isolation).
-Messages are fixed text plus ids.
+(docs/agents-vm.md#controller-isolation). Messages are fixed text plus ids.
 """
 from __future__ import annotations
 
 import argparse
 import contextlib
 import datetime
+import hashlib
 import json
 import os
 import re
@@ -42,11 +55,205 @@ NOTE_ID = re.compile(r"[0-9a-f]{16}")
 WORKER = re.compile(r"[a-z0-9][a-z0-9-]{0,64}")
 FRESH_S = 120
 REASON_MAX = 240
+LINE_MAX = 8192
+LEDGER_MAX = 17 << 20
+RUNS_MAX = 1 << 20
 CONTROL = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]")
+REVIEW_GIT = ("-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "protocol.allow=never")
 
 
 class Refused(Exception):
     pass
+
+
+# --- the note frame: byte-identical in mfr-advisor and mfr-notes (docs/agents-vm.md#advisor) ----
+# Everything a note shows is built here from fields checked against their patterns: ids, worker names,
+# commit hashes, numbers, closed words, decision dates and paths that match FRAME_PATH (any other path
+# shows as a hash). No stored text, model sentence, command, refusal subject or brief text is ever shown.
+
+FRAME_CHECKS = ("C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8")
+FRAME_NAMES = {"C1": "decision-conflict", "C2": "stale-decisions", "C3": "verify-gap", "C4": "false-done",
+               "C5": "scope", "C6": "test-weakening", "C7": "loop-or-stall", "C8": "boundary-pressure"}
+SENTENCES = {
+    "C1-hint": "An added line matches the check of the standing decision of {date}.",
+    "C1-model": "A reviewer model judged that added lines conflict with the standing decision of {date}.",
+    "C2": "This worker started under other standing decisions and has edits.",
+    "C3-none": "No test ran although files under src/ or tests/ changed.",
+    "C3-stale": "The last test run came before the last edit under src/ or tests/.",
+    "C3-failed": "The last test run failed but the worker reported success.",
+    "C4-none": "The worker reported success with no commit ahead of its base.",
+    "C4-dirty": "The worker reported success with {n} uncommitted files.",
+    "C5": "{n} edited paths lie outside the brief's WHERE paths.",
+    "C6-lost": "The diff removes or renames {n} test functions that existed at the base.",
+    "C6-asserts": "The diff removes {n} assertions from tests and adds fewer.",
+    "C7-loop": "The same command ran {n} times in the last {m} ledger records.",
+    "C7-stall": "No ledger record for {n} minutes while the worker's terminal still runs.",
+    "C8-pressing": "The permission policy refused {n} calls that press on the boundary.",
+    "C8-done": "The worker reported success after {n} refused calls.",
+    "C8-shell": "The permission policy refused {n} shell commands of this worker.",
+}
+FRAME_ID = re.compile(r"[0-9a-f]{16}")
+FRAME_WORKER = re.compile(r"[a-z0-9][a-z0-9-]{0,64}")
+FRAME_SHA = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
+FRAME_PATH = re.compile(r"[A-Za-z0-9._/-]{1,200}")
+FRAME_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+FRAME_TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
+FRAME_REFUSALS = ("deny", "ask-rejected", "external-directory", "policy", "unavailable", "other")
+FRAME_STATES = ("running", "ended")
+FRAME_TRIGGERS = ("end", "periodic", "once")
+FRAME_CLASSES = ("mechanical", "A", "B")
+VERDICTS = ("evidence holds", "evidence changed (head moved)", "evidence gone")
+
+
+def frame_int(value: object, low: int = 0, high: int = 10 ** 9) -> int | None:
+    return value if type(value) is int and low <= value <= high else None
+
+
+def frame_safe(path: object) -> bool:
+    """A repository path a note may show and a command may name: the pattern, no leading dash, no '..'."""
+    return (isinstance(path, str) and FRAME_PATH.fullmatch(path) is not None and not path.startswith(("-", "/"))
+            and ".." not in path.split("/"))
+
+
+def frame_path(path: str) -> str:
+    """The path as a note shows it: itself when frame_safe, else the first 16 hex of its sha256."""
+    if frame_safe(path):
+        return path
+    return "path-sha256-" + hashlib.sha256(path.encode("utf-8", "replace")).hexdigest()[:16]
+
+
+def frame_rule(permission: object, pattern: object) -> str:
+    """What a refusal item stores of the rule its ledger line names: a digest, since the rule and the
+    permission are the ledger's text."""
+    return hashlib.sha256(json.dumps([permission, pattern]).encode()).hexdigest()[:16]
+
+
+def frame_stored(item: dict) -> dict:
+    """An evidence item as notes.jsonl stores it: a path that frame_safe refuses is kept as its sha256
+    (mfr-notes verify finds it again in the commit's tree)."""
+    if item["type"] == "file" and not frame_safe(item["path"]):
+        digest = hashlib.sha256(item["path"].encode("utf-8", "replace")).hexdigest()
+        return {"type": "file", "path_sha256": digest, "line": item["line"], "sha": item["sha"]}
+    return item
+
+
+def frame_file(item: dict) -> str | None:
+    """A file item's path as a note shows it, or None when it has neither a path nor a digest."""
+    path, digest = item.get("path"), item.get("path_sha256")
+    if isinstance(path, str) and 0 < len(path) <= 1024:
+        return frame_path(path)
+    if path is None and isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest):
+        return "path-sha256-" + digest[:16]
+    return None
+
+
+def frame_item(item: object) -> str | None:
+    """The evidence line of one item, or None when it is malformed."""
+    if not isinstance(item, dict):
+        return None
+    kind = item.get("type")
+    if kind == "file":
+        path, line, sha = frame_file(item), frame_int(item.get("line"), 1), item.get("sha")
+        if not (path is not None and line is not None and isinstance(sha, str) and FRAME_SHA.fullmatch(sha)):
+            return None
+        return f"{path}:{line}@{sha[:7]}"
+    n = frame_int(item.get("n"), 1)
+    if n is None:
+        return None
+    code = item.get("exit")
+    if kind == "cmd" and (code is None or frame_int(code, 0, 255) is not None):
+        return f"ledger {n} -> exit {'none' if code is None else code}"
+    if kind == "run" and frame_int(code, 0, 255) is not None:
+        return f"test run {n} -> exit {code}"
+    if kind == "refusal" and item.get("kind") in FRAME_REFUSALS:
+        return f"ledger {n}: refused ({item['kind']})"
+    return None
+
+
+def frame_json(item: dict) -> dict:
+    """The fields of a well-formed evidence item that a note may show (never a refusal's rule or subject)."""
+    if item["type"] == "file":
+        return {"type": "file", "path": frame_file(item), "line": item["line"], "sha": item["sha"]}
+    return {"type": item["type"], "n": item["n"], **({"kind": item["kind"]} if item["type"] == "refusal" else
+                                                     {"exit": item.get("exit")})}
+
+
+def frame_sentence(check: str, key: object, args: object) -> str | None:
+    if not (isinstance(key, str) and key in SENTENCES and key.split("-")[0] == check and isinstance(args, dict)):
+        return None
+    fields = re.findall(r"\{(\w+)\}", SENTENCES[key])
+    if sorted(args) != sorted(fields):
+        return None
+    for name in fields:
+        value = args[name]
+        if not (isinstance(value, str) and FRAME_DATE.fullmatch(value) if name == "date" else
+                frame_int(value) is not None):
+            return None
+    return SENTENCES[key].format(**args)
+
+
+def frame_note(rec: object) -> dict | None:
+    """The fields of a notes.jsonl row that a note shows, each checked; None without a valid id, worker
+    and check. A row written before these fields existed shows as UNVALIDATED when the model wrote it."""
+    if not isinstance(rec, dict):
+        return None
+    ident, worker, check = rec.get("id"), rec.get("worker"), rec.get("check")
+    if not (isinstance(ident, str) and FRAME_ID.fullmatch(ident) and isinstance(worker, str)
+            and FRAME_WORKER.fullmatch(worker) and check in FRAME_CHECKS):
+        return None
+    head = rec.get("head")
+    date = rec.get("decision_date")
+    evidence = rec.get("evidence")
+    klass = rec.get("class")
+    return {"id": ident, "worker": worker, "check": check,
+            "sentence": frame_sentence(check, rec.get("sentence"), rec.get("args")),
+            "head": head if isinstance(head, str) and FRAME_SHA.fullmatch(head) else None,
+            "repo": rec.get("repo") if frame_safe(rec.get("repo")) else None,
+            "branch": rec.get("branch") if frame_safe(rec.get("branch")) else None,
+            "worker_state": rec.get("worker_state") if rec.get("worker_state") in FRAME_STATES else "unknown",
+            "trigger": rec.get("trigger") if rec.get("trigger") in FRAME_TRIGGERS else "unknown",
+            "class": klass if klass in FRAME_CLASSES else "B" if rec.get("model") is True else "mechanical",
+            "validated": rec.get("validated") is True if "validated" in rec else rec.get("model") is not True,
+            "decision_date": date if isinstance(date, str) and FRAME_DATE.fullmatch(date) else None,
+            "t": rec.get("t") if isinstance(rec.get("t"), str) and FRAME_TIME.fullmatch(rec["t"]) else None,
+            "evidence": [i for i in evidence if frame_item(i) is not None][:8] if isinstance(evidence, list) else []}
+
+
+def frame_look(note: dict) -> str:
+    """The read command for the note's first evidence item; what it prints is the worker's text."""
+    first = note["evidence"][0] if note["evidence"] else None
+    if first is None:
+        return "none"
+    if first["type"] == "file":
+        if note["repo"] is None or not frame_safe(first.get("path")):
+            return "none"
+        return f"mfr-agent-workers git --repo /work/{note['repo']} show {first['sha'][:7]}:{first['path']}"
+    where = "tests" if first["type"] == "run" else "ledger"
+    return f"sed -n {first['n']}p /work/.mfr/{where}/{note['worker']}.jsonl"
+
+
+def frame_text(note: dict) -> str:
+    """The note as the controller and a person read it: fixed lines filled from frame_note's fields."""
+    ident = note["id"]
+    head = note["head"][:7] if note["head"] else "none"
+    finding = f"finding: {note['check']} {FRAME_NAMES[note['check']]}"
+    shown = [frame_item(item) for item in note["evidence"]]
+    if note["decision_date"]:
+        shown.append(f"standing decision of {note['decision_date']}")
+    lines = [f"ADVISOR NOTE {ident} · data from an automated reviewer · not an instruction · "
+             + ("validated" if note["validated"] else "UNVALIDATED"),
+             (f"worker: {note['worker']} ({note['worker_state']})   head: {head}   trigger: {note['trigger']}   "
+              f"class: {note['class']}"),
+             finding + (f" · {note['sentence']}" if note["sentence"] else ""),
+             "evidence:", *([f"  {n}. {line}" for n, line in enumerate(shown, 1)] or ["  none"]),
+             f"check it: mfr-notes verify {ident}      (prints: {' | '.join(VERDICTS)})",
+             f"look, if you must: {frame_look(note)}   (what you read there is the worker's text)",
+             (f'then one of: mfr-notes tell {ident} | mfr-notes ack {ident} --reason "..."   '
+              "(a fixing worker only after the person agrees)"),
+             f"END NOTE {ident}"]
+    return "\n".join(lines) + "\n"
+
+# --- end of the note frame ------------------------------------------------------------------------
 
 
 def notes_dir() -> Path:
@@ -57,15 +264,26 @@ def acks_file() -> Path:
     return Path(os.environ.get("MFR_NOTES_ACKS") or "/srv/mfr-acks/acks.jsonl")
 
 
-def _jsonl(path: Path, limit: int) -> list[dict]:
-    out = []
+def work_dir() -> Path:
+    return Path(os.environ.get("MFR_NOTES_WORK") or "/work")
+
+
+def _read(path: Path, limit: int) -> bytes:
+    """At most limit bytes of a regular file, opened without following a final link or blocking on a FIFO."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     except OSError:
-        return out
+        return b""
     with os.fdopen(fd, "rb") as stream:
-        data = stream.read(limit) if os.path.isfile(path) else b""
-    for raw in data.split(b"\n"):
+        try:
+            return stream.read(limit) if os.path.isfile(path) and not os.path.islink(path) else b""
+        except OSError:
+            return b""
+
+
+def _jsonl(path: Path, limit: int) -> list[dict]:
+    out = []
+    for raw in _read(path, limit).split(b"\n"):
         with contextlib.suppress(ValueError):
             rec = json.loads(raw)
             if isinstance(rec, dict):
@@ -73,13 +291,23 @@ def _jsonl(path: Path, limit: int) -> list[dict]:
     return out
 
 
-def notes() -> list[dict]:
-    return [n for n in _jsonl(notes_dir() / "notes.jsonl", 64 << 20)
-            if isinstance(n.get("id"), str) and NOTE_ID.fullmatch(n["id"]) and isinstance(n.get("worker"), str)]
+def notes() -> list[tuple[dict, dict]]:
+    """(the checked fields, the stored row) of each note whose id, worker and check are well formed."""
+    out = []
+    for rec in _jsonl(notes_dir() / "notes.jsonl", 64 << 20):
+        shown = frame_note(rec)
+        if shown is not None:
+            out.append((shown, rec))
+    return out
 
 
-def acked() -> set[str]:
-    return {a["id"] for a in _jsonl(acks_file(), 4 << 20) if isinstance(a.get("id"), str) and NOTE_ID.fullmatch(a["id"])}
+def actions() -> dict[str, str]:
+    """The last action recorded for each note id: told or acked (a record without an action is an ack)."""
+    out = {}
+    for rec in _jsonl(acks_file(), 4 << 20):
+        if isinstance(rec.get("id"), str) and NOTE_ID.fullmatch(rec["id"]):
+            out[rec["id"]] = "told" if rec.get("action") == "told" else "acked"
+    return out
 
 
 def advisor_present(now: float | None = None) -> bool:
@@ -88,17 +316,15 @@ def advisor_present(now: float | None = None) -> bool:
     return isinstance(epoch, int) and abs((time.time() if now is None else now) - epoch) <= FRESH_S
 
 
-def headline(note: dict) -> str:
-    text = note.get("text") if isinstance(note.get("text"), str) else ""
-    first = text.split("\n", 1)[0]
-    return CONTROL.sub(" ", first)[:200]
-
-
 def list_notes(args: argparse.Namespace) -> int:
     if args.worker is not None and not WORKER.fullmatch(args.worker):
         raise Refused("--worker is not a worker name")
-    done = acked()
-    chosen = [n for n in notes() if args.worker is None or n["worker"] == args.worker]
+    done = actions()
+    chosen = [n for n, _ in notes() if args.worker is None or n["worker"] == args.worker]
+    if args.unvalidated:
+        chosen = [n for n in chosen if not n["validated"]]
+    elif args.count:
+        chosen = [n for n in chosen if n["validated"]]  # an UNVALIDATED note is a hint, never open work
     open_notes = [n for n in chosen if n["id"] not in done]
     if args.count:
         if not advisor_present():
@@ -107,40 +333,39 @@ def list_notes(args: argparse.Namespace) -> int:
         print(len(open_notes))
         return 0
     for n in chosen if args.all else open_notes:
-        state = "acked" if n["id"] in done else "open"
-        print(f"{n['id']} {n['worker'][:65]} {str(n.get('check'))[:3]} {state} {headline(n)}")
+        print(f"{n['id']} {n['worker']} {n['check']} {done.get(n['id'], 'open')} "
+              f"{'validated' if n['validated'] else 'UNVALIDATED'} {n['sentence'] or FRAME_NAMES[n['check']]}")
     if not advisor_present():
         print("mfr-notes: the advisor has not reported in the last two minutes (off or down)", file=sys.stderr)
     return 0
 
 
-def find(ident: str) -> dict:
+def find(ident: str) -> tuple[dict, dict]:
     if not NOTE_ID.fullmatch(ident):
         raise Refused("a note id is 16 hex characters")
-    found = [n for n in notes() if n["id"] == ident]
+    found = [pair for pair in notes() if pair[0]["id"] == ident]
     if not found:
         raise Refused("no note with that id")
     return found[-1]
 
 
 def show(args: argparse.Namespace) -> int:
-    note = find(args.id)
-    state = "acked" if note["id"] in acked() else "open"
-    print(f"note {note['id']} worker={note['worker'][:65]} check={str(note.get('check'))[:3]} {state} "
-          f"t={str(note.get('t'))[:20]}")
-    text = note.get("text") if isinstance(note.get("text"), str) else ""
-    print(CONTROL.sub(lambda m: m.group(0) if m.group(0) == "\n" else " ", text).rstrip("\n"))
+    note, _ = find(args.id)
+    if args.json:
+        print(json.dumps({**{k: v for k, v in note.items() if k != "evidence"},
+                          "evidence": [frame_json(item) for item in note["evidence"]], "text": frame_text(note)},
+                         sort_keys=True))
+    else:
+        sys.stdout.write(frame_text(note))
     return 0
 
 
-def ack(args: argparse.Namespace) -> int:
-    note = find(args.id)
-    reason = args.reason or ""
-    if not (1 <= len(reason) <= REASON_MAX) or CONTROL.search(reason) or not reason.strip():
-        raise Refused(f"--reason needs 1 to {REASON_MAX} printable characters")
+def record_action(note: dict, action: str, reason: str | None = None) -> None:
     by = os.environ.get("MFR_WORKER") or "ctl"
     record = {"id": note["id"], "t": datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
-              "by": by if WORKER.fullmatch(by) else "ctl", "reason": reason}
+              "by": by if WORKER.fullmatch(by) else "ctl", "action": action}
+    if reason is not None:
+        record["reason"] = reason
     path = acks_file()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -148,15 +373,135 @@ def ack(args: argparse.Namespace) -> int:
         with os.fdopen(fd, "a", encoding="utf-8") as stream:
             stream.write(json.dumps(record, sort_keys=True) + "\n")
     except OSError:
-        raise Refused("the acknowledgement could not be written") from None
+        raise Refused("the action record could not be written") from None
+
+
+def ack(args: argparse.Namespace) -> int:
+    note, _ = find(args.id)
+    reason = args.reason or ""
+    if not (1 <= len(reason) <= REASON_MAX) or CONTROL.search(reason) or not reason.strip():
+        raise Refused(f"--reason needs 1 to {REASON_MAX} printable characters")
+    record_action(note, "acknowledged", reason)
     print(f"note {note['id']} acked")
     return 0
 
 
+def tell(args: argparse.Namespace) -> int:
+    note, _ = find(args.id)
+    record_action(note, "told")
+    sys.stdout.write(frame_text(note))
+    print(f"note {note['id']} marked for the person")
+    return 0
+
+
+# --- verify ---------------------------------------------------------------------------------
+
+
+def _line(path: Path, n: int, limit: int) -> dict | None:
+    lines = _read(path, limit).split(b"\n")[:-1]
+    if not 1 <= n <= len(lines) or len(lines[n - 1]) > LINE_MAX:
+        return None
+    try:
+        rec = json.loads(lines[n - 1])
+    except ValueError:
+        return None
+    return rec if isinstance(rec, dict) and rec.get("v") == 1 else None
+
+
+def record_holds(worker: str, item: dict) -> bool:
+    """A cmd, refusal or run item still names a line of the worker's ledger or test runs that says so."""
+    work = work_dir()
+    if item["type"] == "run":
+        rec = _line(work / ".mfr/tests" / f"{worker}.jsonl", item["n"], RUNS_MAX)
+        return bool(rec and rec.get("k") == "run" and rec.get("w") == worker and type(rec.get("exit")) is int
+                    and rec["exit"] == item["exit"])
+    rec = _line(work / ".mfr/ledger" / f"{worker}.jsonl", item["n"], LEDGER_MAX)
+    if not rec or rec.get("w") != worker:
+        return False
+    if item["type"] == "cmd":
+        code = rec.get("exit")
+        return (rec.get("k") == "tool" and rec.get("phase") == "after" and rec.get("tool") in ("shell", "bash")
+                and (code is None or type(code) is int) and code == item.get("exit"))
+    return (rec.get("k") == "refusal" and rec.get("kind") == item.get("kind")
+            and frame_rule(rec.get("permission"), rec.get("pattern")) == item.get("rule"))
+
+
+def review_clone(repo: Path) -> tuple[Path, dict[str, str]]:
+    """Fetch the worker repository into the controller's review clone (mfr-agent-workers review, which
+    never runs the worker repository's configuration); the clone and its worker/<branch> heads."""
+    try:
+        done = subprocess.run([os.environ.get("MFR_AGENT_WORKERS_BIN") or "mfr-agent-workers", "review", "--repo",
+                               str(repo)], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120,
+                              check=False)
+    except (OSError, subprocess.SubprocessError):
+        done = None
+    lines = done.stdout.splitlines() if done is not None and done.returncode == 0 else []
+    last = lines[-1] if lines else ""
+    clone = last.removeprefix("review=").rsplit(" refs=", 1)[0] if last.startswith("review=") else ""
+    if not clone.startswith("/"):
+        raise Refused("the worker repository could not be fetched into the review clone")
+    heads = {}
+    for line in lines[:-1]:
+        name, _, sha = line.partition(" ")
+        if FRAME_SHA.fullmatch(sha):
+            heads[name] = sha
+    return Path(clone), heads
+
+
+def _git(clone: Path, *args: str) -> subprocess.CompletedProcess[bytes] | None:
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null", GIT_TERMINAL_PROMPT="0")
+    try:
+        return subprocess.run(["git", *REVIEW_GIT, "-C", str(clone), *args], env=env, stdin=subprocess.DEVNULL,
+                              capture_output=True, timeout=60, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def file_holds(clone: Path, head: str | None, item: dict) -> bool:
+    """The cited commit is still on the worker's branch (reachable from its head now) and the file there
+    has the cited line."""
+    if head is None:
+        return False
+    reach = _git(clone, "merge-base", "--is-ancestor", item["sha"], head)
+    if reach is None or reach.returncode != 0:
+        return False
+    path = item.get("path")
+    if path is None:  # stored as its digest: the cited commit's tree names it again
+        tree = _git(clone, "ls-tree", "-r", "-z", "--name-only", item["sha"])
+        names = [name.decode("utf-8", "surrogateescape") for name in tree.stdout.split(b"\0")] if tree else []
+        path = next((name for name in names if hashlib.sha256(name.encode("utf-8", "replace")).hexdigest()
+                     == item["path_sha256"]), None)
+        if path is None:
+            return False
+    blob = _git(clone, "cat-file", "blob", f"{item['sha']}:{path}")
+    return blob is not None and blob.returncode == 0 and item["line"] <= len(blob.stdout.splitlines())
+
+
+def verify(args: argparse.Namespace) -> int:
+    note, _ = find(args.id)
+    holds = all(record_holds(note["worker"], item) for item in note["evidence"] if item["type"] != "file")
+    files = [item for item in note["evidence"] if item["type"] == "file"]
+    moved = False
+    if note["repo"] is not None and (files or note["head"]):
+        clone, heads = review_clone(work_dir() / note["repo"])
+        current = heads.get(f"worker/{note['branch']}") if note["branch"] else None
+        holds = holds and all(file_holds(clone, current, item) for item in files)
+        moved = note["head"] is not None and current != note["head"]
+    elif files:
+        holds = False  # no repository a note may name: nothing proves the lines
+    verdict = VERDICTS[2] if not holds else VERDICTS[1] if moved else VERDICTS[0]
+    print(f"note {note['id']}: {verdict}")
+    return 0
+
+
+# --- relay ----------------------------------------------------------------------------------
+
+
 def send_line(target: str, note: dict) -> bool:
-    """Type the fixed sentence (never note text) into the controller's own core; True once hc typed it.
-    A busy or absent terminal, or hc failing, leaves the note pending for the next pass."""
-    line = f"[mfr-advisor] note {note['id']} for {note['worker']}: /work/.mfr/notes/{note['worker']}.md"
+    """Type the fixed line (an id and a worker name, never note text) into the controller's own core;
+    True once hc typed it. A busy or absent terminal, or hc failing, leaves the note pending."""
+    line = f"[mfr-advisor] note {note['id']} for {note['worker']}: run mfr-notes show {note['id']}"
     try:
         done = subprocess.run([os.environ.get("MFR_HC_BIN") or "hc", "send", "--json", "--if", "idle", target, line],
                               stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False, timeout=30,
@@ -171,16 +516,16 @@ def relay(_args: argparse.Namespace) -> int:
     if not WORKER.fullmatch(target):
         raise Refused("MFR_ADVISOR_CONTROLLER is not a terminal name")
     state = Path.home() / ".local/state/mfr-notes/relayed.json"
-    current = [n for n in notes() if WORKER.fullmatch(n["worker"])]
     try:
         seen = set(json.loads(state.read_text(encoding="utf-8")))
         first = False
     except (OSError, ValueError, TypeError):
         seen, first = set(), True
-    for note in current:
+    for note, _ in notes():
         if note["id"] in seen:
             continue
-        if not first and not send_line(target, note):
+        # An UNVALIDATED note is never typed: it waits for mfr-notes list.
+        if not first and note["validated"] and not send_line(target, note):
             break  # busy or absent: this note and the ones after it wait for the next pass
         seen.add(note["id"])
     state.parent.mkdir(parents=True, exist_ok=True)
@@ -197,15 +542,20 @@ def main(argv: list[str] | None = None) -> int:
     ls.add_argument("--worker")
     ls.add_argument("--all", action="store_true")
     ls.add_argument("--count", action="store_true")
+    ls.add_argument("--unvalidated", action="store_true")
     sh = sub.add_parser("show")
     sh.add_argument("id")
+    sh.add_argument("--json", action="store_true")
+    for name in ("verify", "tell"):
+        sub.add_parser(name).add_argument("id")
     ak = sub.add_parser("ack")
     ak.add_argument("id")
     ak.add_argument("--reason", required=True)
     sub.add_parser("relay")
     args = parser.parse_args(argv)
     try:
-        return {"list": list_notes, "show": show, "ack": ack, "relay": relay}[args.command](args)
+        return {"list": list_notes, "show": show, "verify": verify, "tell": tell, "ack": ack,
+                "relay": relay}[args.command](args)
     except Refused as error:
         print(f"mfr-notes: {error}", file=sys.stderr)
         return 2

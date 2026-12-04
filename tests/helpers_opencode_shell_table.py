@@ -213,7 +213,9 @@ DEMO_REPLAY: list[tuple[str, str]] = [
 CONTROLLER_TABLE: list[tuple[str, str]] = [
     ("mfr-agent-workers start --help", ALLOW), ("mfr-agent-workers observe --help", ALLOW),
     ("mfr-agent-workers git --help", ALLOW), ("mfr-agent-workers review --help", ALLOW),
-    ("mfr-agent-workers prune --help", ALLOW), ("mfr-notes --help", ALLOW), ("mfr-gitlab mr-draft --title t", ALLOW), ("mfr-gitlab pipeline --branch b", ALLOW),
+    ("mfr-agent-workers prune --help", ALLOW), ("mfr-notes --help", ALLOW),
+    ("mfr-notes verify 0000000000000001", ALLOW), ("mfr-notes tell 0000000000000001", ALLOW),
+    ("sed -n 1p /work/.mfr/ledger/w-1.jsonl", ALLOW), ("mfr-gitlab mr-draft --title t", ALLOW), ("mfr-gitlab pipeline --branch b", ALLOW),
     ("mfr-gitlab job-log 1", ALLOW), ("mfr-gitlab failures 1", ALLOW), ("mfr-gitlab mr-list", ALLOW),
     ("mfr-gitlab mr-show 1", ALLOW), ("mfr-gitlab mr-notes 1", ALLOW), ("mfr-gitlab issue-show 1", ALLOW),
     ("cat /work/repo/README.md", ALLOW), ("head -n 1 /work/repo/README.md", ALLOW),

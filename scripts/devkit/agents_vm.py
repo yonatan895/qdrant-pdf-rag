@@ -117,6 +117,9 @@ GITLAB_PROJECT = re.compile(r"[0-9]{1,12}|[A-Za-z0-9_][A-Za-z0-9._-]*(?:/[A-Za-z
 # The maintainer's standing decisions (docs/agents-vm.md#standing-decisions): outside MFR_VM_WORK,
 # mounted read-only at the same path. A path Podman's --volume syntax cannot misread.
 DEFAULT_DECISIONS = "/etc/mfr-agents/standing-decisions.md"
+# The site's gate record for the advisor's model stage (docs/agents-vm.md#advisor): the admin's file,
+# mounted read-only into the advisor at the same path; without it the stage's notes are UNVALIDATED.
+DEFAULT_GATE = "/etc/mfr-agents/advisor-gate.json"
 MOUNT_PATH = re.compile(r"/[A-Za-z0-9._/-]{1,255}")
 
 # herdr-core's settings under the container's HOME (MFR_VM_WORK/home): notes = false, so hc never
@@ -181,6 +184,12 @@ class Site:
         if self.decisions == self.side or self.decisions.is_relative_to(self.side):
             raise Refused("MFR_VM_DECISIONS lies inside MFR_VM_SIDE, where the containers can write; keep it "
                           f"outside (for example {DEFAULT_DECISIONS})")
+        self.gate = Path(values.get("MFR_VM_ADVISOR_GATE") or DEFAULT_GATE)
+        if not MOUNT_PATH.fullmatch(str(self.gate)) or ".." in self.gate.parts:
+            raise Refused("MFR_VM_ADVISOR_GATE is not an absolute path of letters, digits and ._/- only")
+        if any(self.gate == d or self.gate.is_relative_to(d) for d in (self.work, self.side)):
+            raise Refused("MFR_VM_ADVISOR_GATE lies inside MFR_VM_WORK or MFR_VM_SIDE, where agents can write; keep "
+                          f"it outside (for example {DEFAULT_GATE})")
         self.gitlab_repo_url = gitlab_url(values["MFR_VM_GITLAB_REPO_URL"], self.gitlab_host,
                                           "MFR_VM_GITLAB_REPO_URL")
         self.gitlab_api = gitlab_url(values["MFR_VM_GITLAB_API"], self.gitlab_host, "MFR_VM_GITLAB_API")
@@ -224,10 +233,10 @@ class Site:
         if label not in VOLUME_LABELS:
             raise Refused("MFR_VM_VOLUME_LABEL is Z (SELinux private, the default), z (shared) or none")
         self.volume_suffix = VOLUME_LABELS[label]
-        # The advisor (on by default) and its opt-in model stage and controller message.
+        # The advisor, its model stage and the controller's line about a new note: all on by default.
         self.advisor = on_off(values, "MFR_VM_ADVISOR", "on")
-        self.advisor_model = on_off(values, "MFR_VM_ADVISOR_MODEL", "off")
-        self.advisor_send = values.get("MFR_VM_ADVISOR_SEND") or "off"
+        self.advisor_model = on_off(values, "MFR_VM_ADVISOR_MODEL", "on")
+        self.advisor_send = values.get("MFR_VM_ADVISOR_SEND") or "controller"
         if self.advisor_send not in ("off", "controller"):
             raise Refused("MFR_VM_ADVISOR_SEND is off or controller")
         self.advisor_controller = values.get("MFR_VM_ADVISOR_CONTROLLER") or "ctl"
@@ -811,6 +820,23 @@ def decisions_args(site: Site) -> list[str]:
     return [f"--volume={path}:{path}:ro", f"--env=MFR_DECISIONS_FILE={path}"]
 
 
+def gate_args(site: Site) -> list[str]:
+    """The read-only mount of the advisor's gate record and its path, or nothing when the file does not
+    exist (the model stage's notes are then UNVALIDATED). Like the decisions file, the admin's own."""
+    path = site.gate
+    try:
+        mode = path.stat().st_mode
+    except FileNotFoundError:
+        return []
+    except OSError:
+        raise Refused("the agents user cannot reach MFR_VM_ADVISOR_GATE; the admin keeps it in a directory "
+                      "agents can search") from None
+    if not stat.S_ISREG(mode) or not os.access(path, os.R_OK):
+        raise Refused("MFR_VM_ADVISOR_GATE is not a regular file the agents user can read; the admin gives it "
+                      "root:agents 0640")
+    return [f"--volume={path}:{path}:ro", f"--env=MFR_ADVISOR_GATE_FILE={path}"]
+
+
 def shared_suffix(site: Site) -> str:
     """A directory two containers mount needs the shared label: with :Z each container's
     private label would lock the other out."""
@@ -822,8 +848,8 @@ def read_only(suffix: str) -> str:
 
 
 def advisor_args(site: Site, decisions: list[str]) -> list[str]:
-    """The advisor: /work read-only, the notes and its state read-write, the standing decisions
-    read-only, no GitLab secret. Without the model stage it has no network and no key; the workers'
+    """The advisor: /work read-only, the notes and its state read-write, the standing decisions and the
+    gate record read-only, no GitLab secret. Without the model stage it has no network and no key; the workers'
     hc core socket is a file (read-only here), so the labels need neither. It never reaches the
     controller's core: with MFR_VM_ADVISOR_SEND=controller the controller types the line itself
     (docs/agents-vm.md#controller-isolation)."""
@@ -839,7 +865,7 @@ def advisor_args(site: Site, decisions: list[str]) -> list[str]:
             f"--volume={site.side / 'advisor'}:{ADVISOR_STATE}{site.volume_suffix}",
             f"--volume={site.side / 'hc'}:{HC_DIR}{read_only(shared_suffix(site))}",
             f"--volume={site.side / 'acks'}:{ACKS_MOUNT}{read_only(shared_suffix(site))}",
-            *decisions,
+            *decisions, *gate_args(site),
             f"--env=HOME={ADVISOR_STATE}/home", "--env=KUBECONFIG=/dev/null",
             f"--env=MFR_ADVISOR_NOTES={ADVISOR_NOTES}", f"--env=MFR_ADVISOR_STATE={ADVISOR_STATE}",
             f"--env=MFR_ADVISOR_HC_SOCKET={HC_SOCKET}", f"--env=MFR_ADVISOR_ACKS={ACKS_FILE}",
