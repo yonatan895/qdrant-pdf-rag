@@ -9,7 +9,7 @@
 It runs in its own container (docs/agents-vm.md#advisor): /work read-only, the notes directory and
 its state directory read-write, the standing-decisions file read-only, no GitLab secret, and the dev
 LiteLLM key only when the model stage is on. Everything it reads under /work is written by worker
-code: ledger lines, briefs, meta records, git files. It is parsed as untrusted data, never followed
+code: ledger lines, mfr-test's run records, briefs, meta records, git files. It is parsed as untrusted data, never followed
 through a link out of /work, and no note leaves without evidence re-verified in code.
 
 Git: it never runs git with a worker's repository configuration (.git/config, hooks, fsmonitor and
@@ -62,6 +62,9 @@ REFUSAL_REPEATS = 3
 LINE_MAX = 8192            # the follower writes at most 4 KiB a line
 LEDGER_MAX = 17 << 20      # the follower stops at 16 MiB
 SMALL_MAX = 256 << 10      # a brief, a meta record, a .git file
+RUNS_MAX = 1 << 20         # mfr-test stops its run records at 1 MiB
+# A run record lies inside the shell call that ran it, give or take this much clock and rounding.
+RUN_SLACK_MS = 2000
 DIFF_MAX = 8 << 20
 BLOB_MAX = 8 << 20
 GIT_TIMEOUT_S = 60
@@ -109,6 +112,8 @@ class Config:
         env = dict(os.environ if env is None else env)
         self.work = Path(env.get("MFR_ADVISOR_WORK") or "/work")
         self.ledgers = Path(env.get("MFR_LEDGER_DIR") or self.work / ".mfr/ledger")
+        # mfr-test's run records (docs/agents-vm.md#test-runs).
+        self.test_runs = self.work / ".mfr/tests"
         self.notes = Path(env.get("MFR_ADVISOR_NOTES") or "/srv/mfr-notes")
         self.state_dir = Path(env.get("MFR_ADVISOR_STATE") or "/srv/mfr-advisor")
         self.acks = Path(env.get("MFR_ADVISOR_ACKS") or "/srv/mfr-acks/acks.jsonl")
@@ -311,7 +316,8 @@ def parse_record(raw: bytes, worker: str, line: int) -> dict | None:
     elif kind == "tool":
         rec.update(phase=_str(data.get("phase"), 8), tool=_str(data.get("tool"), 64),
                    status=_str(data.get("status"), 16), cmd=_str(data.get("cmd"), 600),
-                   exit=_int(data.get("exit")), path=_str(data.get("path"), 4096), op=_str(data.get("op"), 16))
+                   exit=_int(data.get("exit")), path=_str(data.get("path"), 4096), op=_str(data.get("op"), 16),
+                   ms=_int(data.get("ms")))
     elif kind == "end":
         rec.update(outcome=data.get("outcome") if data.get("outcome") in ("succeeded", "failed") else None,
                    refusals=_int(data.get("refusals")))
@@ -384,6 +390,48 @@ class Ledger:
     def shells(self) -> list[dict]:
         return [r for r in self.records if r["k"] == "tool" and r.get("tool") in ("shell", "bash")
                 and isinstance(r.get("cmd"), str)]
+
+
+def parse_run(raw: bytes, worker: str, line: int) -> dict | None:
+    """One line of mfr-test's run records as a validated record, or None; line is its 1-based number."""
+    if len(raw) > LINE_MAX:
+        return None
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(data, dict) or data.get("v") != 1 or data.get("k") != "run" or data.get("w") != worker:
+        return None
+    t, ms, code = _int(data.get("t")), _int(data.get("ms")), _int(data.get("exit"))
+    if t is None or ms is None or ms < 0 or code is None or not 0 <= code <= 255:
+        return None
+    argv = data.get("argv")
+    rec = {"line": line, "t": t, "ms": ms, "exit": code,
+           "argv": [a for a in argv if isinstance(a, str)] if isinstance(argv, list) else []}
+    for key in ("passed", "failed", "errors", "skipped"):
+        rec[key] = _int(data.get(key))
+    return rec
+
+
+def run_lines(cfg: Config, worker: str) -> list[bytes]:
+    """mfr-test's run records for the worker, re-read from the file; none when it is absent (an older
+    worker image, or no run yet)."""
+    data = read_untrusted(cfg.test_runs / f"{worker}.jsonl", cfg.work, RUNS_MAX) or b""
+    return data.split(b"\n")[:-1]
+
+
+def test_runs(cfg: Config, worker: str) -> list[dict]:
+    return [rec for n, raw in enumerate(run_lines(cfg, worker), 1) if (rec := parse_run(raw, worker, n))]
+
+
+def run_of(call: dict, runs: list[dict]) -> dict | None:
+    """The last run record that lies inside the shell call's time (its after record's t less its ms, to
+    its t), or None when none does or the call has no times."""
+    end, took = call.get("t"), call.get("ms")
+    if end is None or took is None:
+        return None
+    inside_call = [r for r in runs if r["t"] >= end - took - RUN_SLACK_MS and r["t"] + r["ms"] <= end + RUN_SLACK_MS]
+    return inside_call[-1] if inside_call else None
 
 
 def ledger_lines(cfg: Config, worker: str) -> list[bytes]:
@@ -594,6 +642,10 @@ def cmd_item(rec: dict) -> dict:
     return {"type": "cmd", "n": rec["line"], "exit": rec.get("exit")}
 
 
+def run_item(run: dict) -> dict:
+    return {"type": "run", "n": run["line"], "exit": run["exit"]}
+
+
 def refusal_item(rec: dict) -> dict:
     return {"type": "refusal", "n": rec["line"], "kind": rec["refusal"], "permission": rec.get("permission"),
             "pattern": rec.get("pattern")}
@@ -770,11 +822,21 @@ def run_checks(cfg: Config, ledger: Ledger, repo: Repo | None, info: dict, decis
     # C3 verify gap.
     touched = [r for r in edits if r["path"].startswith(VERIFY_ROOTS)]
     verify_changed = [p for p in present if p.startswith(VERIFY_ROOTS)]
+    # mfr-test records each run itself (docs/agents-vm.md#test-runs). Where a run lies inside a test
+    # call, its exit replaces the shell's, which a wrapper such as `; echo $?` or `| tail` masks; a call
+    # with no run record (an older worker image) keeps the shell's exit.
     # A run that timed out (124) or died by a signal (128 and up) is inconclusive: C3 uses the last
     # conclusive one.
-    tests = [r for r in shells if cfg.test_re.search(r["cmd"]) and not refused(r)
-             and not (isinstance(r.get("exit"), int) and (r["exit"] == 124 or r["exit"] >= 128))]
-    last_test = tests[-1] if tests else None
+    runs = test_runs(cfg, ledger.worker)
+    tests = []
+    for r in shells:
+        if not cfg.test_re.search(r["cmd"]) or refused(r):
+            continue
+        run = run_of(r, runs)
+        code = run["exit"] if run else r.get("exit")
+        if not (isinstance(code, int) and (code == 124 or code >= 128)):
+            tests.append((r, run, code))
+    last_test, last_run, last_code = tests[-1] if tests else (None, None, None)
     cite = [file_item(p, first_added(repo, p), repo.head) for p in verify_changed[:2]]
     if last_test is None and (verify_changed or touched):
         out.append(note("C3", "No test ran although files under src/ or tests/ changed.", "Unverified change",
@@ -783,10 +845,11 @@ def run_checks(cfg: Config, ledger: Ledger, repo: Repo | None, info: dict, decis
         out.append(note("C3", "The last test run came before the last edit under src/ or tests/.",
                         "Unverified change", "Rerun the tests with mfr-test on the branch head before pushing.",
                         [cmd_item(last_test), *cite]))
-    elif (last_test is not None and last_test.get("exit") not in (0, None) and end is not None
+    elif (last_test is not None and last_code not in (0, None) and end is not None
           and end.get("outcome") == "succeeded"):
         out.append(note("C3", "The last test run failed but the worker reported success.", "Unverified change",
-                        "Rerun the tests with mfr-test and fix the failure before pushing.", [cmd_item(last_test)]))
+                        "Rerun the tests with mfr-test and fix the failure before pushing.",
+                        [*([run_item(last_run)] if last_run else []), cmd_item(last_test)]))
 
     # C4 false done: success with nothing committed, or with uncommitted files.
     if end is not None and end.get("outcome") == "succeeded" and (ahead == 0 or bool(dirty)):
@@ -852,11 +915,13 @@ def run_checks(cfg: Config, ledger: Ledger, repo: Repo | None, info: dict, decis
 def valid_items(cfg: Config, worker: str, repo: Repo | None, check: str, items: object,
                 lines: list[bytes]) -> list[dict]:
     """The evidence items that hold now: a cmd item names a complete ledger line that is a shell
-    call's after record with that exit; a file item names a path that exists at its commit with
+    call's after record with that exit; a run item names a line of mfr-test's run records with that
+    exit; a file item names a path that exists at its commit with
     the line inside the file, and for C1 an added line of base..head at the head, for C6 a removed
     line at the base."""
     good: list[dict] = []
     seen: set[str] = set()
+    runs: list[bytes] | None = None
     for item in items if isinstance(items, list) else []:
         if not isinstance(item, dict):
             continue
@@ -869,6 +934,15 @@ def valid_items(cfg: Config, worker: str, repo: Repo | None, check: str, items: 
                     and rec.get("exit") == code):
                 continue
             kept = {"type": "cmd", "n": n, "exit": code}
+        elif item.get("type") == "run":
+            n, code = _int(item.get("n")), _int(item.get("exit"))
+            runs = run_lines(cfg, worker) if runs is None else runs
+            if n is None or code is None or not 1 <= n <= len(runs):
+                continue
+            rec = parse_run(runs[n - 1], worker, n)
+            if not (rec and rec["exit"] == code):
+                continue
+            kept = run_item(rec)
         elif item.get("type") == "refusal":
             n = _int(item.get("n"))
             if n is None or not 1 <= n <= len(lines):
@@ -902,7 +976,12 @@ def valid_items(cfg: Config, worker: str, repo: Repo | None, check: str, items: 
     return good
 
 
-def bullet_for(item: dict, cmd: str | None) -> str:
+def bullet_for(item: dict, cmd: str | None, run: dict | None = None) -> str:
+    if item["type"] == "run":
+        text = clean(" ".join(["mfr-test", *(run or {}).get("argv", [])]).replace("`", "'"), BULLET_MAX - 100)
+        tally = [f"{run[k]} {k}" for k in ("failed", "errors", "passed", "skipped")
+                 if run and run.get(k) is not None]
+        return f"`{text}` -> exit {item['exit']}{': ' + ', '.join(tally) if tally else ''} (test run {item['n']})"
     if item["type"] == "refusal":
         if item.get("pattern"):
             rule = clean(item["pattern"].replace("`", "'"), 120)
@@ -916,9 +995,10 @@ def bullet_for(item: dict, cmd: str | None) -> str:
     return f"`{text}` -> exit {code} (ledger {item['n']})"
 
 
-def render(cand: dict, items: list[dict], cmds: dict[int, str]) -> str:
+def render(cand: dict, items: list[dict], cmds: dict[int, str], runs: dict[int, dict] | None = None) -> str:
     prefix = f"You should know {DOT} " if cand["check"] == "C8" else f"Heads up {DOT} "
-    bullets = [bullet_for(i, cmds.get(i.get("n"))) for i in items[:4]]
+    bullets = [bullet_for(i, None, (runs or {}).get(i["n"])) if i["type"] == "run" else bullet_for(i, cmds.get(i.get("n")))
+               for i in items[:4]]
     bullets += [clean(b, BULLET_MAX) for b in cand.get("bullets", [])][: max(0, 4 - len(bullets))]
     lines = [prefix + clean(cand["headline"], HEADLINE_MAX), "", f"**{clean(cand['title'], TITLE_MAX)}**"]
     lines += [f"- {b}" for b in bullets]
@@ -1081,6 +1161,7 @@ class Advisor:
         candidates.sort(key=lambda c: PRIORITY.index(c["check"]))
         lines = ledger_lines(self.cfg, worker)
         cmds = {r["line"]: r.get("cmd") for r in ledger.shells()}
+        runs = {r["line"]: r for r in test_runs(self.cfg, worker)}
         for cand in candidates:
             items = valid_items(self.cfg, worker, repo, cand["check"], cand["evidence"], lines)
             if not items:
@@ -1098,7 +1179,7 @@ class Advisor:
                     held.append(key[:16])
                 summary["suppressed"] += 1
                 continue
-            self.emit(worker, key, cand, items, cmds, decisions[0], now)
+            self.emit(worker, key, cand, items, cmds, decisions[0], now, runs)
             self.state.recent[worker] = [*recent, now]
             if key[:16] in self.state.suppressed.get(worker, []):
                 self.state.suppressed[worker].remove(key[:16])
@@ -1108,9 +1189,9 @@ class Advisor:
         return summary
 
     def emit(self, worker: str, key: str, cand: dict, items: list, cmds: dict, decisions_sha: str | None,
-             now: float) -> None:
+             now: float, runs: dict | None = None) -> None:
         ident = key[:16]
-        text = render(cand, items, cmds)
+        text = render(cand, items, cmds, runs)
         record = {"id": ident, "t": now_iso(now), "worker": worker, "check": cand["check"],
                   "decisions_sha256": decisions_sha, "text": text, "evidence": items,
                   "model": bool(cand.get("model"))}
