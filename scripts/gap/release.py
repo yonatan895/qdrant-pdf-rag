@@ -657,13 +657,17 @@ def _ledger_line_refusal(lineno: int, line: bytes, headed: bool) -> str | None:
 
     A line looks like a heading when a `#` comes before its first ASCII letter
     or digit; it must be an exact heading, or the title on line 1 (`# ` and no
-    other `#`). A `- path: ` line before the first heading belongs to no patch."""
+    other `#`). A `- path: ` line before the first heading belongs to no patch.
+    Any other line that is not blank is refused: free text would otherwise hide
+    a patch from both readers."""
     if _LEDGER_HEADING_LIKE.match(line):
         if _LEDGER_HEADING_BYTES.fullmatch(line) or (lineno == 1 and _LEDGER_TITLE.fullmatch(line)):
             return None
         return f'gap/patches.md line {lineno} is not a ledger heading "## GL#NNN <full commit sha>"'
     if line.startswith(b"- path: ") and not headed:
         return f"gap/patches.md line {lineno} lists a path before the first ledger heading"
+    if line.strip() and not line.startswith(b"- path: "):
+        return f'gap/patches.md line {lineno} is not a ledger heading "## GL#NNN <full commit sha>"'
     return None
 
 

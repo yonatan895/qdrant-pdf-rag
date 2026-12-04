@@ -90,15 +90,14 @@ Abstractions (what the model cannot express)
   step-7 "does not apply" stop is never reached. An unledgered change that
   undoes part of a ledgered patch (step 4's revert takes it away) has no
   kind.
-- Ledger headings come in four forms: exact; a near miss with `##`
-  (`##GL#`, a blank or any other byte first, `###`, CRLF); a hidden
-  `# GL#N <sha>` line with one `#`; and a text line `GL#N <sha>` with no
-  `#` before its first letter. Step 3 refuses the near miss and the hidden
-  line; no reader reads the text line as a heading: before the first exact
-  heading its path line is refused, after one its change is what step 7's
-  content proof stops on, unless upstream made that change and the section
-  above is set aside (pinned: the record is lost, the tree is right). A non-exact heading's `- path:` lines belong to
-  the section above it (the ledger rewrite copies section text).
+- Ledger heading forms are three: exact; a near miss with `##`
+  (`##GL#`, a blank or any other byte first, `###`, CRLF); and a hidden
+  `# GL#N <sha>` line with one `#`. A text line `GL#N <sha>` with no `#`
+  before its first letter, and any other non-blank line that is not a
+  `- path:` entry, is refused too. Step 3 refuses the near miss, the hidden
+  line and every bare line; no reader reads them as headings. A non-exact
+  heading's `- path:` lines belong to the section above it (the ledger rewrite
+  copies section text).
 - Duplicate, unknown and merge-commit ledger shas, bundle verification,
   member and path refusals, untracked files, the kept-name clash and the printed stash line
   are refusals or output with no state the properties read: not modelled.
@@ -122,10 +121,10 @@ Abstractions (what the model cannot express)
   item, however many reruns stash it. A set-aside patch's change left in
   the tree is caught by step 7 before SetAsideNeverReportedApplied reads the
   tree. The configs of an unledgered change on a patch's path, of a hidden
-  or text heading and of a half-absorbed patch hold their fates fixed: the
-  step-7 stop when the patch on a shared path is set aside is not explored,
-  and a dropped path line never meets a later release (a wide patch appears
-  only with one release).
+  heading and of a half-absorbed patch hold their fates fixed: the step-7
+  stop when the patch on a shared path is set aside is not explored, and a
+  dropped path line never meets a later release (a wide patch appears only
+  with one release).
 
 A change to the modelled script updates this model, its Broken flags and
 their tests in the same PR (docs/testing.md, executable specs).
@@ -445,7 +444,7 @@ def run_steps(cfg: Config, s: State) -> Iterator[Step[State]]:
         yield Step("R: verify and unpack the bundle into $R", go(s._replace(files=Files()), "s3"))
     elif pc == "s3":
         refused = {form for form, flag in ((NEAR, "lax_ledger_heading"), (HIDDEN, "single_hash_heading_unchecked"))
-                   if flag not in cfg.broken}
+                   if flag not in cfg.broken} | {TEXT}
         if any(e.form in refused for e in m.ledger):
             yield stop("a ledger line is not a ledger heading")
             return
@@ -823,16 +822,11 @@ CONFIGS = {
     # A hidden `# GL#N <sha>` heading: step 3 stops until an MR fixes it.
     "hidden-heading": Config("hidden-heading", fates=(APPLIES,), forms=(EXACT, HIDDEN), fix=True,
                              skip=frozenset({"ImportConverges"}), witnesses=("ready-after-fix",)),
-    # A text line `GL#N <sha>` after an exact heading: no reader sees a
-    # heading; step 7's content proof stops on its patch's change until an
-    # MR fixes the heading, except when that change is gone (pinned).
+    # A text line `GL#N <sha>` after an exact heading: unlike a heading, it
+    # is a bare line that step 3 refuses until an MR fixes it, so no patch
+    # can hide in text.
     "text-heading": Config(
         "text-heading", forms=(EXACT, TEXT), fix=True, skip=frozenset({"ImportConverges"}),
-        expected=(("NoPatchSilentlyLost",
-                   ("a text line `GL#N <sha>` is no heading to step 3, all.txt or step 7: when the exact patch "
-                    "above it is set aside and upstream made the text patch's change, its path lines leave with "
-                    "that section and the tree equals the release, so both step-7 proofs pass and IMPORT READY "
-                    "carries no record of the text patch")),),
         witnesses=("ready-after-fix",)),
 }
 

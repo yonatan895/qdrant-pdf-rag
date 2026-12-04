@@ -35,7 +35,7 @@ TOOLS = ("git", "openssl", "sha256sum", "tar", "awk", "sed", "sh")
 PATH = os.pathsep.join(dict.fromkeys([*(str(Path(shutil.which(t) or "/usr/bin/x").parent) for t in TOOLS),
                                       "/usr/bin", "/bin"]))
 RUN_DATE = "1800000000 +0000"
-TITLE = "# Gap patches\n\nFree text before the first section stays.\n"
+TITLE = "# Gap patches\n\n\n"
 
 
 @cache
@@ -309,13 +309,12 @@ def test_clean_import_without_gap_patches(world):
 def test_ledgered_patches_reapply_in_ledger_order_and_again_on_the_next_release(world):
     world.create_fork(world.r1)
     app = world.read("src/app.py")
-    p11 = world.patch(11, {"src/app.py": with_line(app, 3, "gap 11")}, "GL#11 change\n\nGap-Patch: GL#11\n",
-                      "Title: first\n")
+    p11 = world.patch(11, {"src/app.py": with_line(app, 3, "gap 11")}, "GL#11 change\n\nGap-Patch: GL#11\n")
     p12 = world.patch(12, {"lib/data.txt": with_line(world.read("lib/data.txt"), 2, "gap 12")},
                       "GL#12 change\n\nGap-Patch: GL#12\n")
     # GL#13 builds on GL#11: re-applied in any other order, it conflicts.
     p13 = world.patch(13, {"src/app.py": with_line(world.read("src/app.py"), 3, "gap 13")},
-                      "GL#13 change\n\nGap-Patch: GL#13\n", "Title: third\n")
+                      "GL#13 change\n\nGap-Patch: GL#13\n")
     r2 = world.release({"src/app.py": with_line(world.up_text("src/app.py"), 18, "upstream 18"),
                         "README.md": world.up_text("README.md") + "more\n"}, "Release 2")
 
@@ -334,9 +333,9 @@ def test_ledgered_patches_reapply_in_ledger_order_and_again_on_the_next_release(
         assert world.message(copy) == world.message(old)
     assert world.git(world.fork, "rev-list", "--reverse", f"{tip}~4..{tip}~1").split() == new
     assert world.read("gap/patches.md") == (
-        TITLE + f"## GL#11 {new[0]}\n- path: src/app.py\nTitle: first\n"
+        TITLE + f"## GL#11 {new[0]}\n- path: src/app.py\n"
         f"## GL#12 {new[1]}\n- path: lib/data.txt\n"
-        f"## GL#13 {new[2]}\n- path: src/app.py\nTitle: third\n")
+        f"## GL#13 {new[2]}\n- path: src/app.py\n")
     app = world.read("src/app.py").splitlines()
     assert (app[2], app[17]) == ("gap 13", "upstream 18")
 
@@ -364,7 +363,7 @@ def test_conflicting_or_empty_patch_stays_set_aside_and_the_rest_continue(world)
     p22 = world.patch(22, {"lib/data.txt": with_line(world.read("lib/data.txt"), 1, "same fix")},
                       "GL#22 upstream makes it too\n\nGap-Patch: GL#22\n")
     p23 = world.patch(23, {"src/app.py": with_line(world.read("src/app.py"), 5, "gap 23")},
-                      "GL#23 survives\n\nGap-Patch: GL#23\n", "Title: survives\n")
+                      "GL#23 survives\n\nGap-Patch: GL#23\n")
     r2 = world.release({"README.md": with_line(world.up_text("README.md"), 2, "upstream 2"),
                         "lib/data.txt": with_line(world.up_text("lib/data.txt"), 1, "same fix")}, "Release 2")
 
@@ -379,7 +378,7 @@ def test_conflicting_or_empty_patch_stays_set_aside_and_the_rest_continue(world)
     assert (world.releases / r2 / "issue-notes.txt").read_text() == notes
     for note in notes.splitlines():
         assert f"  {note}\n" in result.stdout
-    assert world.read("gap/patches.md") == TITLE + f"## GL#23 {rows[2].split()[3]}\n- path: src/app.py\nTitle: survives\n"
+    assert world.read("gap/patches.md") == TITLE + f"## GL#23 {rows[2].split()[3]}\n- path: src/app.py\n"
     assert world.read("README.md") == world.up_text("README.md")
     assert world.drift(r2, tip) == {"src/app.py"}
 
@@ -989,6 +988,10 @@ NEAR_MISS = {
     "single-hash-under-reapplied": (8, "# GL#43 {sha}", NOT_A_HEADING),
     "single-hash-under-set-aside": (6, "# GL#42 {sha}", NOT_A_HEADING),
     "path-before-first-heading": (3, "- path: README.md", PATH_FIRST),
+    # A bare line is neither a heading, the title, a path nor blank.
+    "bare-text-before-first-heading": (4, "GL#41 {sha}", NOT_A_HEADING),
+    "bare-text-under-reapplied": (8, "Notes: not a heading", NOT_A_HEADING),
+    "bare-text-under-set-aside": (6, "GL#42 {sha}", NOT_A_HEADING),
 }
 
 
@@ -1003,8 +1006,8 @@ def test_a_near_miss_ledger_heading_stops_and_the_fixed_ledger_converges(tmp_pat
     assert _patched_world(world) == r2
     good = world.read("gap/patches.md")
     line, form, reason = NEAR_MISS[case]
-    words = good.splitlines()[line - 1].split()
-    near = world.commit(world.fork, {"gap/patches.md": with_line(good, line, form.format(sha=words[-1]))},
+    sha = good.splitlines()[line - 1].split()[-1] if "{sha}" in form else ""
+    near = world.commit(world.fork, {"gap/patches.md": with_line(good, line, form.format(sha=sha))},
                         "Near miss")
     world.git(world.fork, "push", "-q", "origin", "main")
     refs = world.refs(world.fork)
@@ -1137,7 +1140,7 @@ def test_a_patch_upstream_absorbed_on_one_of_its_paths_converges_and_main_keeps_
     world.create_fork(world.r1)
     p81 = world.patch(81, {"README.md": with_line(world.read("README.md"), 7, "gap 81"),
                            "lib/data.txt": with_line(world.read("lib/data.txt"), 3, "gap 81")},
-                      "GL#81 two paths\n\nGap-Patch: GL#81\n", "Title: two paths\n")
+                      "GL#81 two paths\n\nGap-Patch: GL#81\n")
     r2 = world.release({"lib/data.txt": with_line(world.up_text("lib/data.txt"), 3, "gap 81")}, "Release 2")
 
     result = world.run(r2)
@@ -1146,7 +1149,7 @@ def test_a_patch_upstream_absorbed_on_one_of_its_paths_converges_and_main_keeps_
     [row] = reapplied(world, r2)
     assert row.split()[:3] == ["reapplied", "GL#81", p81]
     copy = row.split()[3]
-    assert world.read("gap/patches.md") == TITLE + f"## GL#81 {copy}\n- path: README.md\nTitle: two paths\n"
+    assert world.read("gap/patches.md") == TITLE + f"## GL#81 {copy}\n- path: README.md\n"
     note = f"GL#81 {p81}: upstream release {r2} made its change to lib/data.txt; the ledger no longer lists that path\n"
     assert (world.releases / r2 / "issue-notes.txt").read_text() == note
     assert f"  {note}" in result.stdout
@@ -1173,13 +1176,12 @@ def test_a_patch_upstream_absorbed_on_one_of_its_paths_converges_and_main_keeps_
 
 # -- round trips -----------------------------------------------------------------
 
-def test_names_ledger_text_and_messages_round_trip_exactly(tmp_path, keys):
+def test_names_and_messages_round_trip_exactly(tmp_path, keys):
     world = World(tmp_path / "it's $HOME & more", keys)
     world.create_fork(world.r1)
     odd = "Fix \"quoted\" & $HOME \\ back\\\\slash 'single' — ünïcödé  two  spaces"
     message = f"{odd}\n\n#not a comment\ntrailing spaces   \n\tindented\n\nGap-Patch: GL#51\n"
-    free = f"Title: {odd}  \nNotes: *star* [x](y) ~tilde $(echo never) `run`\n\n"
-    p51 = world.patch(51, {"docs/with space.md": "gap\n", "src/ünï.py": "gap\n"}, message, free)
+    p51 = world.patch(51, {"docs/with space.md": "gap\n", "src/ünï.py": "gap\n"}, message)
     p52 = world.patch(52, {"README.md": with_line(world.read("README.md"), 3, "gap 52")},
                       "GL#52 set aside\n\nGap-Patch: GL#52\n")
     r2 = world.release({"README.md": with_line(world.up_text("README.md"), 3, "upstream 3")}, "Release 2")
@@ -1192,7 +1194,7 @@ def test_names_ledger_text_and_messages_round_trip_exactly(tmp_path, keys):
     copy = row.split()[3]
     assert world.message(copy) == world.message(p51) == message.encode()
     assert world.read("gap/patches.md") == (
-        TITLE + f"## GL#51 {copy}\n- path: docs/with space.md\n- path: src/ünï.py\n{free}")
+        TITLE + f"## GL#51 {copy}\n- path: docs/with space.md\n- path: src/ünï.py\n")
     assert world.drift(r2, tip) == {"docs/with space.md", "src/ünï.py"}
 
     push = result.stdout.splitlines()[-2].strip()

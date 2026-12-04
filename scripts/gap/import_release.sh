@@ -301,14 +301,17 @@ main() {
         # or the title on line 1 ("# " and no other #). A near miss (##GL#, a
         # blank or any other byte first, ###, # GL#, CRLF) would otherwise hide
         # a gap patch from the set-aside. A path line before the first heading
-        # belongs to no patch.
+        # belongs to no patch. Any other line that is not blank is refused: free
+        # text would otherwise hide a patch from both readers.
         bad=$(awk '/^[^0-9A-Za-z#]*#/ {
                 if (NF == 3 && $2 ~ /^GL#[0-9]+$/ && length($3) == 40 && $3 !~ /[^0-9a-f]/ \
                     && $0 == "## " $2 " " $3) { headed = 1; next }
                 if (NR == 1 && $0 ~ /^# [^#]*$/) next
                 print NR, "heading"; exit
             }
-            /^- path: / && !headed { print NR, "path"; exit }' "$WORK/patches.before")
+            /^- path: / { if (!headed) { print NR, "path"; exit } next }
+            /^[[:space:]]*$/ { next }
+            { print NR, "heading"; exit }' "$WORK/patches.before")
         case "$bad" in
             "") ;;
             *path) stop "$LEDGER line ${bad% *} lists a path before the first ledger heading; fix the ledger on main through an MR, then rerun" ;;

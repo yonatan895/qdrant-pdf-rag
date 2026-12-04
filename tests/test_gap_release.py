@@ -1671,10 +1671,14 @@ def test_ledger_proof_refuses_a_ledgered_merge_commit(tmp_path: Path):
     assert release.verify_ledger_proof(repo, base, _git(repo, "rev-parse", "HEAD").stdout.strip()) == ["a.txt"]
 
 
-def test_ledger_proof_reads_the_ledger_as_bytes(tmp_path: Path):
-    """Free text that is not UTF-8 is free text, never a traceback."""
+def test_ledger_proof_refuses_a_bare_line_before_it_decodes_text(tmp_path: Path):
+    """A bare line, even one that is not UTF-8, is refused by line number
+    without decoding it."""
     repo, base = _ledger_repo(tmp_path)
     patch = _edit_line(repo, "b.txt", 1, "gap b", "Gap patch\n\nGap-Patch: GL#11")
     target = _ledger(repo, f"## GL#11 {patch}\n- path: b.txt\nNotes: ".encode() + b"caf\xe9\n")
 
-    assert release.verify_ledger_proof(repo, base, target) == ["b.txt"]
+    with pytest.raises(release.ReleaseStop) as refused:
+        release.verify_ledger_proof(repo, base, target)
+    assert str(refused.value) == (
+        'STOP: gap/patches.md line 4 is not a ledger heading "## GL#NNN <full commit sha>"')

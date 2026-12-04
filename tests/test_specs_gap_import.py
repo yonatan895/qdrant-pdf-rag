@@ -49,12 +49,10 @@ EXPECTED = {
     "stray-on-patch-path": (427, 31),
     "half-absorbed": (186, 30),
     "hidden-heading": (245, 35),
-    "text-heading": (4181, 36),
+    "text-heading": (2371, 37),
 }
 # The expected violations on main and the last step of their shortest trace.
-EXPECTED_TRACES = {
-    ("text-heading", "NoPatchSilentlyLost"): (16, "R: summary: IMPORT READY"),
-}
+EXPECTED_TRACES: dict[tuple[str, str], tuple[int, str]] = {}
 
 
 @cache
@@ -158,12 +156,10 @@ def _ledgers(line: str, sha: str, other: str) -> list[tuple[bytes, int]]:
 
 def _step_3(form: str, lineno: int) -> str | None:
     """What the model's step 3 refuses for the form at that line (the line
-    and the rule), or None: EXACT is a heading, TEXT after an exact heading
-    is text."""
-    if form in (NEAR, HIDDEN):
+    and the rule), or None: EXACT is a heading, and a blank or path line is
+    not a heading candidate."""
+    if form in (NEAR, HIDDEN, TEXT):
         return f"{lineno} heading"
-    if form == TEXT and lineno == 3:  # its path line comes before any heading
-        return f"{lineno + 1} path"
     return None
 
 
@@ -200,8 +196,8 @@ def _git(repo: Path, *args: str) -> str:
 
 def test_ledger_heading_forms_match_the_gap_release_proof(tmp_path: Path) -> None:
     # The gap release pack and verify read the same ledger (verify_ledger_proof):
-    # step 3's refusals stop them too, and a text line after an exact heading
-    # leaves its patch's change to the content proof, as at step 7.
+    # step 3's refusals stop them too, including a bare text line that is not
+    # a heading, path or blank.
     from scripts.gap import release
 
     repo = tmp_path / "repo"
