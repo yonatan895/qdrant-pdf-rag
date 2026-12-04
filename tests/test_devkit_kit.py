@@ -5022,9 +5022,14 @@ def test_the_advisor_container_reads_work_read_only_and_holds_no_gitlab_secret(t
         "/home/agents/side/advisor:/srv/mfr-advisor:Z", "/home/agents/side/hc:/run/mfr-hc:ro,z",
         "/home/agents/side/acks:/srv/mfr-acks:ro,z",
         "/etc/mfr-agents/standing-decisions.md:/etc/mfr-agents/standing-decisions.md:ro"]
-    # The controller's acknowledgements, read-only; mfr-agents has no route to them.
+    # The controller's acknowledgements, read-only here and in mfr-agents, whose mfr-gitlab mr-draft counts
+    # only the notes still open; no worker can write one.
     assert "--env=MFR_ADVISOR_ACKS=/srv/mfr-acks/acks.jsonl" in argv
-    assert not [a for a in vm.run_args(site) if "acks" in a]
+    assert [a for a in vm.run_args(site) if "acks" in a] == [
+        "--volume=/home/agents/side/acks:/srv/mfr-acks:ro,z", "--env=MFR_NOTES_ACKS=/srv/mfr-acks/acks.jsonl"]
+    assert [a for a in vm.run_args(vm.load_site(_site(tmp_path, MFR_VM_VOLUME_LABEL="none"))) if "acks" in a] == [
+        "--volume=/home/agents/side/acks:/srv/mfr-acks:ro", "--env=MFR_NOTES_ACKS=/srv/mfr-acks/acks.jsonl"]
+    assert not [a for a in vm.run_args(vm.load_site(_site(tmp_path, MFR_VM_ADVISOR="off"))) if "acks" in a.lower()]
     # The model stage is off: no key, no network, no LiteLLM address, and never a GitLab secret.
     assert _flag_values(argv, "--secret=") == [] and not [a for a in argv if "LLM" in a or "gitlab" in a.lower()]
     # The advisor reaches only the workers' hc core (labels); it never types into the controller.

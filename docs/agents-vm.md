@@ -381,7 +381,8 @@ without it) and runs `mfr-advisor` ([advisor](#advisor)): the same flags and use
 `/srv/mfr-notes`, `MFR_VM_SIDE/advisor` at `/srv/mfr-advisor`, the standing-decisions file
 read-only, and `--network=none` with no secret unless `MFR_VM_ADVISOR_MODEL=on` (then the dev
 LiteLLM key and the LiteLLM URL and model). `mfr-agents` gets `MFR_VM_SIDE/notes` read-only at
-`/work/.mfr/notes`; `start` creates that mount point as a plain directory and refuses a link
+`/work/.mfr/notes` and `MFR_VM_SIDE/acks` read-only at `/srv/mfr-acks` (`MFR_NOTES_ACKS`, so
+`mfr-gitlab mr-draft` counts only unacknowledged notes); `start` creates the notes mount point as a plain directory and refuses a link
 on its path. The advisor also mounts `MFR_VM_WORK`, read-only.
 
 <a id="controller-container"></a>
@@ -588,7 +589,7 @@ commands into the controller's TUI or shell. The controller therefore runs in it
 | hc core | its own, socket `/run/mfr-hc/hc.sock` (`MFR_VM_SIDE/hc`, `HC_SOCKET`) | its own, under `/home/ctl`; the workers' socket read-only, named by `MFR_WORKERS_HC_SOCKET` |
 | `/run/mfr` (broker) | read-write | read-write |
 | Advisor notes (`MFR_VM_SIDE/notes`) | read-only at `/work/.mfr/notes` | read-only at `/work/.mfr/notes`; `mfr-notes relay` types the line about a new note into its own terminal, retrying while the terminal is busy or absent |
-| Acknowledgements (`MFR_VM_SIDE/acks`) | not mounted | read-write at `/srv/mfr-acks` (read-only in the advisor) |
+| Acknowledgements (`MFR_VM_SIDE/acks`) | read-only at `/srv/mfr-acks` (`MFR_NOTES_ACKS`, for `mfr-gitlab mr-draft`'s count) | read-write at `/srv/mfr-acks` (read-only in the advisor) |
 | Secrets | dev LiteLLM key | dev LiteLLM key (no GitLab token) |
 
 - **Nothing the controller runs is the workers' to write.** Its `HOME` (shell startup files, git,
@@ -917,7 +918,7 @@ changes nothing in `/work` and never talks to a worker.
 - **Reading them.** `mfr-notes list [--worker <name>] [--all] [--count]`, `mfr-notes show
   <id>`, `mfr-notes ack <id> --reason "<text>"` (1 to 240 printable characters, appended to
   `/srv/mfr-acks/acks.jsonl` in the controller: `MFR_VM_SIDE/acks`, the controller's own
-  volume (`:U`, its uid), read-only in the advisor and not mounted in `mfr-agents`, so no
+  volume (`:U`, its uid), read-only in the advisor and in `mfr-agents`, so no
   worker can write, change or delete an ack, and an `acks.jsonl` a worker leaves under
   `/work` is never read; an ack records the controller's decision, it does not enforce one). `--count` prints `unknown` and exits 3 when the
   heartbeat is older than two minutes. `mfr-agent-workers collect` adds `notes=<n|unknown>

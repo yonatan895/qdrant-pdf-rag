@@ -478,9 +478,18 @@ def test_the_controller_types_the_line_about_a_new_advisor_note_into_its_own_ter
     assert (acked.returncode, acked.stdout) == (0, f"note {2:016x} acked\n"), acked.stdout + acked.stderr
     assert pair.sh(pair.controller, "stat -c %u /srv/mfr-acks /srv/mfr-acks/acks.jsonl").stdout.split() == \
         [str(vm.CONTROLLER_UID)] * 2
-    # A worker can neither reach the acks nor forge one: mfr-agents has no such mount, and an acks file it
-    # plants under /work is never read (note 1 stays open for the controller).
-    assert pair.sh(pair.agents, "ls /srv/mfr-acks 2>/dev/null; echo rc=$?").stdout.strip() == "rc=2"
+    # A worker reads the acks (its draft merge request counts only open notes) but can neither write nor
+    # forge one: the mount exists read-only in mfr-agents, and an acks file it plants under /work is never
+    # read (note 1 stays open for the controller).
+    mounts = pair.sh(pair.agents, "awk '$5 == \"/srv/mfr-acks\" {print $6}' /proc/self/mountinfo").stdout.split()
+    assert len(mounts) == 1 and "ro" in mounts[0].split(","), mounts
+    worker = pair.sh(pair.agents, "grep -c 'read it' \"$MFR_NOTES_ACKS\";"
+                     " touch /srv/mfr-acks/x 2>/dev/null; echo create=$?;"
+                     " echo y >> /srv/mfr-acks/acks.jsonl 2>/dev/null; echo change=$?;"
+                     " rm -f /srv/mfr-acks/acks.jsonl 2>/dev/null; echo delete=$?").stdout.split()
+    assert worker == ["1", "create=1", "change=1", "delete=1"], worker
+    # mfr-notes in mfr-agents (as mfr-gitlab mr-draft runs it) sees the controller's ack.
+    assert f"{2:016x} w-one C4 acked" in pair.sh(pair.agents, "mfr-notes list --all").stdout
     forged = json.dumps({"id": f"{1:016x}", "t": "2026-12-04T00:00:00Z", "by": "ctl", "reason": "forged"})
     pair.sh(pair.agents, f"mkdir -p /work/.mfr && printf '%s\\n' '{forged}' >> /work/.mfr/acks.jsonl")
     listed = _podman("exec", pair.controller, "mfr-notes", "list", "--all").stdout

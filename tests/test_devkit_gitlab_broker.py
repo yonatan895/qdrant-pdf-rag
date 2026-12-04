@@ -29,6 +29,7 @@ import zlib
 from pathlib import Path
 
 import pytest
+from scripts.devkit import agents_vm as vm
 
 REPO = Path(__file__).resolve().parents[1]
 CLIENT = REPO / "images/devkit/bin/mfr-gitlab"
@@ -224,6 +225,38 @@ def _mirror_objects(state):
 # --- push, draft merge request, fetch and clone ------------------------------------------
 
 
+def _site(tmp):
+    """An agents-VM site whose work and side directories are under tmp (RFC 5737 addresses)."""
+    path = tmp / "site.env"
+    path.write_text("\n".join([
+        "MFR_VM_AGENTS_USER=agents", "MFR_VM_DNS=192.0.2.53", "MFR_VM_GITLAB=192.0.2.10", "MFR_VM_GITLAB_PORTS=443",
+        "MFR_VM_GITLAB_HOST=gitlab.site.example", "MFR_VM_LITELLM=198.51.100.0/28", "MFR_VM_LITELLM_PORTS=443",
+        "MFR_VM_LITELLM_BASE_URL=https://litellm.site.example/v1", "MFR_VM_LLM_MODEL=site-reasoning",
+        ("MFR_VM_BLOCKED=qdrant=203.0.113.6:6333 agent=203.0.113.7:8000 openshift-api=203.0.113.8:6443 "
+         "internet=203.0.113.9:443 host-loopback=127.0.0.1:22 host-address=192.0.2.99:22"),
+        "MFR_VM_KIT_IMAGE=localhost/qdrant-pdf-rag-devkit:testkey",
+        f"MFR_VM_KIT_DIGEST=sha256:{'ab' * 32}", f"MFR_VM_WORK={tmp / 'vm-work'}", f"MFR_VM_SIDE={tmp / 'vm-side'}",
+        "MFR_VM_GITLAB_REPO_URL=https://gitlab.site.example/group/project.git",
+        "MFR_VM_GITLAB_API=https://gitlab.site.example/api/v4", "MFR_VM_GITLAB_PROJECT=group/project"]) + "\n")
+    return vm.load_site(path)
+
+
+def _env_of(argv):
+    return dict(arg.removeprefix("--env=").split("=", 1) for arg in argv if arg.startswith("--env="))
+
+
+def _host_path(argv, path):
+    """The host path a container path of argv's container reads, through the deepest --volume over it;
+    None when no volume covers it."""
+    best = None
+    for arg in argv:
+        if arg.startswith("--volume="):
+            host, target = arg.removeprefix("--volume=").split(":")[:2]
+            if (path == target or path.startswith(target + "/")) and (best is None or len(target) > len(best[1])):
+                best = (host, target)
+    return None if best is None else Path(best[0] + path[len(best[1]):])
+
+
 def test_clone_push_and_draft_merge_request_reach_the_remote_with_the_fixed_options_only(env):
     assert git("rev-parse", "HEAD", cwd=env["work"]) == _remote_sha(env, "main")
     first = _commit(env)
@@ -234,15 +267,25 @@ def test_clone_push_and_draft_merge_request_reach_the_remote_with_the_fixed_opti
     second = _commit(env, name="more")
     # The description ends with the branch's open advisor notes, as mfr-notes counts them: one of two
     # notes for this worker is acknowledged, a third belongs to another worker.
-    notes = env["tmp"] / "notes"
-    notes.mkdir()
+    # The advisor writes the notes and the controller the ack where their containers have them; the
+    # client runs with mfr-agents' environment and sees only what mfr-agents mounts.
+    site = _site(env["tmp"])
+    workers, advisor, controller = vm.run_args(site), vm.advisor_args(site, []), vm.controller_args(site)
+    notes = _host_path(advisor, _env_of(advisor)["MFR_ADVISOR_NOTES"])
+    notes.mkdir(parents=True)
     (notes / "advisor.json").write_text(json.dumps({"epoch": int(time.time())}) + "\n")
     (notes / "notes.jsonl").write_text("".join(json.dumps({"id": f"{n:016x}", "worker": w, "check": "C3",
                                                            "text": "Heads up"}) + "\n"
                                                for n, w in ((1, "t1"), (2, "t1"), (3, "t2"))))
-    (env["tmp"] / "acks.jsonl").write_text(json.dumps({"id": f"{2:016x}"}) + "\n")
-    env["client_env"] = {"MFR_NOTES_BIN": str(CLIENT.parent / "mfr-notes"), "MFR_NOTES_DIR": str(notes),
-                         "MFR_NOTES_ACKS": str(env["tmp"] / "acks.jsonl")}
+    ack = _host_path(controller, _env_of(controller)["MFR_NOTES_ACKS"])
+    ack.parent.mkdir(parents=True)
+    ack.write_text(json.dumps({"id": f"{2:016x}"}) + "\n")
+    # mfr-notes' own defaults where run_args sets no path; a path no mount covers does not exist there.
+    seen = _env_of(workers)
+    unmounted = env["tmp"] / "not-mounted-in-mfr-agents"
+    env["client_env"] = {"MFR_NOTES_BIN": str(CLIENT.parent / "mfr-notes"), **{
+        key: str(_host_path(workers, seen.get(key, default)) or unmounted)
+        for key, default in (("MFR_NOTES_DIR", "/work/.mfr/notes"), ("MFR_NOTES_ACKS", "/srv/mfr-acks/acks.jsonl"))}}
     done = _client(env, "mr-draft", "--title", 'Fix it -o ci.skip "x" -o ci.variable=A=1',
                    "--description", "one line; -o merge_request.merge_when_pipeline_succeeds")
     assert done.returncode == 0, done.stderr

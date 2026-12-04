@@ -108,7 +108,8 @@ ADVISOR_CPUS, ADVISOR_MIB, ADVISOR_PIDS = 1, 1024, 256
 # Where the notes appear in mfr-agents (read-only) and in the advisor (read-write).
 NOTES_MOUNT, ADVISOR_NOTES, ADVISOR_STATE = "/work/.mfr/notes", "/srv/mfr-notes", "/srv/mfr-advisor"
 # Acknowledgements of the advisor's notes: the controller's own volume (MFR_VM_SIDE/acks, chowned to its uid),
-# read-only in the advisor, absent from mfr-agents (docs/agents-vm.md#advisor).
+# read-only in the advisor and in mfr-agents, where mfr-gitlab mr-draft counts the open notes
+# (docs/agents-vm.md#advisor).
 ACKS_MOUNT = "/srv/mfr-acks"
 ACKS_FILE = f"{ACKS_MOUNT}/acks.jsonl"
 GITLAB_TARGET = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
@@ -757,8 +758,11 @@ def run_args(site: Site) -> list[str]:
     if site.worker_time_limit:
         argv.append(f"--env=MFR_AGENT_TIME_LIMIT_S={site.worker_time_limit}")
     if site.advisor:
-        # The advisor's notes, read-only inside the worktree mount.
-        argv.append(f"--volume={site.side / 'notes'}:{NOTES_MOUNT}{read_only(shared_suffix(site))}")
+        # The advisor's notes, read-only inside the worktree mount, and the controller's acknowledgements,
+        # read-only: a worker's draft merge request counts only the notes still open, and no worker can ack.
+        argv += [f"--volume={site.side / 'notes'}:{NOTES_MOUNT}{read_only(shared_suffix(site))}",
+                 f"--volume={site.side / 'acks'}:{ACKS_MOUNT}{read_only(shared_suffix(site))}",
+                 f"--env=MFR_NOTES_ACKS={ACKS_FILE}"]
     argv += [f"--secret={name}" for name in SECRETS]
     return argv
 
