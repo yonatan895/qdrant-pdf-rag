@@ -33,7 +33,7 @@ file (obligations, options).
 
 `licenses/inventory.json` holds one record per locked runtime wheel (66) and per
 non-Python component (21, including the three non-distributed boundaries above),
-plus one `reference-docs` record per upstream doc set (38; [below](#reference-docs)).
+plus one `reference-docs` record per upstream doc set (37; [below](#reference-docs)).
 
 - **Python wheels** are derived offline from the exact locked wheel bytes (66,
   METADATA `License-Expression`, `License` field or classifier, plus license-file
@@ -82,7 +82,8 @@ the `devkit` section of `licenses/inventory.json`, with their own approval, beca
 | Dev-only wheels (17) | `devkit.python`, bound to `requirements.dev.lock.txt` | `generate --kit --wheelhouse` on the factory's dev wheelhouse (`dependency_lock.py prepare --profile dev`; exact locked bytes) |
 | RPMs (26, `images/devkit-packages.txt`) | `devkit.components`, kind `rpm`, bound to the NEVRA | RPM `License` header tag from the pinned image's rpmdb (`devkit.evidence`) |
 | Task, Helm, oc, `oras.exe`, Linux `oras` | `devkit.components`, kind `tool`, bound to the pin's `version`, `sha256`, `license` and `license-sha256` | the pin's `license:` line; `task-LICENSE` and `oras-LICENSE` checked against their pinned digests |
-| herdr-core, OpenCode (in the image) | `devkit.components`, kind `tool`, bound to `images/devkit/agents/<tool>-pin.txt` the same way, plus the committed licence text (`bind.files`), whose digest must equal the pin's `license-sha256` | herdr-core: Apache-2.0, the archive's `LICENSE` (the build checks it equals the committed copy); OpenCode: MIT, the repository `LICENSE` at tag v2.2.5 (commit `9bbb8ce1`), because the archive has none. The image carries both texts, and herdr's `THIRD-PARTY-NOTICES`, under `/usr/share/licenses/`; the kit notices carry both licence texts |
+| herdr-core, OpenCode (in the image) | `devkit.components`, kind `tool`, bound to `images/devkit/agents/<tool>-pin.txt` the same way, plus the committed licence text (`bind.files`), whose digest must equal the pin's `license-sha256` | herdr-core: Apache-2.0, the archive's `LICENSE` (the build checks it equals the committed copy); OpenCode: MIT, the repository `LICENSE` at tag v2.4.4 (commit `5b84793f`), because the archive has none. The image carries both texts, and herdr's `THIRD-PARTY-NOTICES`, under `/usr/share/licenses/`; the kit notices carry both licence texts |
+| rg, fd, ast-grep, uv (in the image) | the same, from `images/devkit/agents/<tool>-pin.txt`; a further licence text (a dual licence's other text) is pinned in the pin's `license-also` (`NAME=sha256`), which the record binds, and each committed text in `bind.files` must equal `license-sha256` or a `license-also` digest | rg: MIT OR Unlicense, fd and uv: MIT OR Apache-2.0, each with both texts; ast-grep: MIT (tag `LICENSE`, the archive has none) |
 | UBI base, project | `devkit.shared`: the release records `image:ubi9-python-314-minimal` and `project:mainframe-rag` | the `FROM` digest of `images/Containerfile.devkit` must equal the shared base record's digest; when that recipe starts `FROM` the pinned RPM image (`images/devkit-rpms-pin.txt`), the `FROM` digest of the RPM image's recipe `images/Containerfile.devkit-rpms` must equal it instead |
 
 RPM tags are free-form. `license_declared` keeps the tag verbatim. `license_spdx`
@@ -151,7 +152,7 @@ changed tag drops that RPM's decision fields. A new restricted record is seeded
 ## Reference docs
 
 The bundle member `reference-docs.tar.gz` ([deploy](deploy.md#reference-docs))
-carries 38 upstream doc sets pinned in `scripts/airgap/reference-docs.json`. Each set
+carries 37 upstream doc sets pinned in `scripts/airgap/reference-docs.json`. Each set
 has one component record, kind `reference-docs`, id `docs:<set>`, bound by
 `bind.reference_docs` to the manifest row's `url`, archive `sha256` and
 `license_files`, with `license_spdx` equal to the row's `license`. `check` fails when
@@ -159,7 +160,7 @@ a manifest row has no record, a record names a set the manifest lacks, or the
 archive, licence files or licence differ; the records are in the scope digest, so a
 re-pin voids the release approval. Every record is `approved` under the owner's
 blanket licence approval of the reference doc sets, which names the Open WebUI licence, the AGPL-3.0 PyMuPDF and OpenObserve docs and
-the CC-BY-4.0 attribution for opentelemetry.io and Kubernetes. Classes: 31
+the CC-BY-4.0 attribution for opentelemetry.io and Kubernetes. Classes: 30
 permissive, 3 `unknown` (the CC-BY-4.0 sets: Kubernetes, opentelemetry.io and Helm;
 the checker does not class CC-BY), 2 network-copyleft (PyMuPDF, OpenObserve), 1
 weak-copyleft (Hypothesis, MPL-2.0), 1 proprietary (`LicenseRef-Open-WebUI-License`).

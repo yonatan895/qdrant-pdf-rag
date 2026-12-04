@@ -601,11 +601,11 @@ AMBIGUOUS_RPMS = {"cracklib", "cracklib-dicts", "gzip", "less", "libcbor", "libd
                   "libfdisk", "libfido2", "libpwquality", "libseccomp", "libutempter", "openssh",
                   "openssh-clients", "pam", "shadow-utils-subid", "util-linux", "util-linux-core"}
 ALL_LICENCES_REF = "https://github.com/yonatan895/qdrant-pdf-rag/issues/1118#issuecomment-6543481300"
-# The kit scope approval in force: the maintainer's decision of 2026-12-03 after the dev kit
-# RPM set was re-resolved on the same base; earlier kit approvals are superseded.
-KIT_SCOPE_APPROVAL_REF = ("maintainer decision 2026-12-03, working session: \"I approve the kit digest e8722335\""
-                          " (dev kit RPM set re-resolved on the same UBI base)")
-APPROVED_KIT_DIGEST = "e8722335ceac9bc838eb7c4ef8c2a9e0060d1618ae117fcde0492a2b8f30c806"
+# The kit scope approval in force: the maintainer's decision of 2026-12-04 after the herdr-core
+# 0.1.22 and OpenCode 2.4.4 pins; earlier kit approvals are superseded.
+KIT_SCOPE_APPROVAL_REF = ("maintainer decision 2026-12-04, working session: \"I approve the digest\""
+                          " (kit digest 13f1b4c3: ripgrep, fd, ast-grep and uv added, jq dropped)")
+APPROVED_KIT_DIGEST = "13f1b4c3da13f74f0d53b70befdd5c78d68d46525059486e074a150f24b6ceca"
 
 
 def test_repository_kit_record_passes_the_enforced_gate_at_the_approved_digest():
@@ -664,14 +664,19 @@ def test_rpm_license_tags_with_grouping_are_kept_whole_not_reassociated():
     assert li.normalize_rpm_tag(tag) == ("NOASSERTION", "normalized-rpm-license-tag", [tag])
 
 
+# The licence texts committed beside the agent tool pins, which the kit records bind.
+AGENT_LICENCE_TEXTS = tuple(f"images/devkit/agents/{name}" for name in (
+    "herdr-core-LICENSE", "opencode-LICENSE", "rg-LICENSE", "rg-UNLICENSE", "fd-LICENSE", "fd-LICENSE-APACHE",
+    "ast-grep-LICENSE", "uv-LICENSE", "uv-LICENSE-APACHE"))
+
+
 @pytest.fixture
 def kit_tree(tmp_path):
     copy_license_inputs(tmp_path)
     copy_task_tools(tmp_path)
     for relative in ("requirements.lock.txt", "requirements.dev.lock.txt", "images/devkit-packages.txt",
                      "images/Containerfile.devkit", "images/Containerfile.devkit-rpms", "images/devkit-rpms-pin.txt",
-                     "images/devkit/agents/herdr-core-LICENSE",
-                     "images/devkit/agents/opencode-LICENSE", *(li.kit_pin_path(pin) for _, pin in li.KIT_TOOL_PINS)):
+                     *AGENT_LICENCE_TEXTS, *(li.kit_pin_path(pin) for _, pin in li.KIT_TOOL_PINS)):
         (tmp_path / relative).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(REPO / relative, tmp_path / relative)
     shutil.copytree(REPO / "locks", tmp_path / "locks")
@@ -697,7 +702,7 @@ def _edit(path, old, new):
     (lambda t: _edit(t / "images/devkit-packages.txt", "libcbor-0:0.7.0-5.el9.x86_64\n", ""),
      "devkit:rpm:libcbor: recorded RPM libcbor-0:0.7.0-5.el9.x86_64 is not in images/devkit-packages.txt"),
     # An agent tool is re-pinned: a pin-bump PR re-reviews its licence.
-    (lambda t: _edit(t / "images/devkit/agents/opencode-pin.txt", "version: 2.2.5", "version: 2.2.6"),
+    (lambda t: _edit(t / "images/devkit/agents/opencode-pin.txt", "version: 2.4.4", "version: 2.4.5"),
      "devkit:kit-tool:opencode: images/devkit/agents/opencode-pin.txt differs from the record"),
     # Its committed licence text drifts from the pinned, recorded bytes.
     (lambda t: _edit(t / "images/devkit/agents/opencode-LICENSE", "MIT License", "MIT-ish License"),
@@ -705,6 +710,12 @@ def _edit(path, old, new):
     (lambda t: _edit(t / "images/devkit/agents/herdr-core-pin.txt",
                      "license-sha256: c71d239d", "license-sha256: 00000000"),
      "devkit:kit-tool:herdr-core: images/devkit/agents/herdr-core-pin.txt differs from the record"),
+    # A dual licence's second text is bound too: its pinned digest and its committed bytes.
+    (lambda t: _edit(t / "images/devkit/agents/fd-pin.txt", "license-also: LICENSE-APACHE=73c83c60",
+                     "license-also: LICENSE-APACHE=00000000"),
+     "devkit:kit-tool:fd: images/devkit/agents/fd-pin.txt differs from the record"),
+    (lambda t: _edit(t / "images/devkit/agents/rg-UNLICENSE", "public domain", "public-ish domain"),
+     "devkit:kit-tool:rg: licence file images/devkit/agents/rg-UNLICENSE is missing or differs"),
 ])
 def test_kit_pin_changes_need_a_license_re_review(kit_tree, change, message):
     change(kit_tree)
@@ -734,14 +745,14 @@ def test_every_tool_pin_the_devkit_image_reads_is_a_kit_tool_pin():
     read = set(re.findall(r"\$pins/([a-z0-9-]+-pin\.txt)", (REPO / "images/Containerfile.devkit").read_text()))
     assert read and read <= {pin for _, pin in li.KIT_TOOL_PINS}
     installer = (REPO / "images/devkit/agents/install_agent_tools.py").read_text()
-    pins_line = installer.split("\nPINS = ", 1)[1].split("\n", 1)[0]
-    agent_pins = {f"images/devkit/agents/{name}" for name in re.findall(r'"([a-z0-9-]+-pin\.txt)"', pins_line)}
+    pins_block = re.search(r"\nPINS = (\(.*?\)\))\n", installer, re.DOTALL)[1]
+    agent_pins = {f"images/devkit/agents/{name}" for name in re.findall(r'"([a-z0-9-]+-pin\.txt)"', pins_block)}
     on_disk = {p.relative_to(REPO).as_posix() for p in (REPO / "images/devkit/agents").glob("*-pin.txt")}
     assert agent_pins == on_disk and agent_pins <= {pin for _, pin in li.KIT_TOOL_PINS}
 
 
 def test_agent_tool_records_bind_their_pins_and_licence_texts():
-    """herdr-core (Apache-2.0) and OpenCode (MIT, the v2.2.5 tag's LICENSE: the archive has
+    """herdr-core (Apache-2.0) and OpenCode (MIT, the v2.4.4 tag's LICENSE: the archive has
     none) are kit tools whose licence texts the kit notices carry."""
     kit = {e["id"]: e for e in real_inventory()["devkit"]["components"]}
     for tool, spdx in (("herdr-core", "Apache-2.0"), ("opencode", "MIT")):
@@ -751,6 +762,19 @@ def test_agent_tool_records_bind_their_pins_and_licence_texts():
         licence = REPO / f"images/devkit/agents/{tool}-LICENSE"
         assert entry["bind"]["files"] == [{"name": "LICENSE", "notice": True, "path": licence.relative_to(REPO).as_posix(),
                                            "sha256": hashlib.sha256(licence.read_bytes()).hexdigest()}]
+    # The agents' search tools: a dual licence binds both texts.
+    for tool, spdx, cls, status, texts in (
+            ("rg", "MIT OR Unlicense", "permissive", "declared", ("LICENSE", "UNLICENSE")),
+            ("fd", "MIT OR Apache-2.0", "permissive", "declared", ("LICENSE", "LICENSE-APACHE")),
+            ("ast-grep", "MIT", "permissive", "declared", ("LICENSE",)),
+            ("uv", "MIT OR Apache-2.0", "permissive", "declared", ("LICENSE", "LICENSE-APACHE"))):
+        entry = kit[f"kit-tool:{tool}"]
+        assert (entry["kind"], entry["license_spdx"], entry["class"], entry["status"]) == ("tool", spdx, cls, status)
+        assert entry["bind"]["pin"] == f"images/devkit/agents/{tool}-pin.txt"
+        assert [(f["path"], f["sha256"], f["notice"]) for f in entry["bind"]["files"]] == [
+            (f"images/devkit/agents/{tool}-{name}",
+             hashlib.sha256((REPO / f"images/devkit/agents/{tool}-{name}").read_bytes()).hexdigest(), True)
+            for name in texts]
     # The kit notices render these texts: tests/test_devkit_kit.py, on a packed kit.
 
 

@@ -1,0 +1,27 @@
+# fd pin for the dev workspace image (docs/agents-vm.md#search-tools).
+#
+# Verification performed 2026-12-04 on the connected host:
+#   gh api repos/sharkdp/fd/releases/tags/v10.5.2 (the latest release) lists the asset with
+#   digest sha256:7e2d07fa…2694, equal to the downloaded archive's sha256. tar lists fd,
+#   LICENSE-MIT and LICENSE-APACHE under fd-v10.5.2-x86_64-unknown-linux-musl/ (with docs and
+#   completions, not installed). fd is a static-pie musl binary; it prints "fd 10.5.2".
+#   Licence: MIT OR Apache-2.0; the image carries both texts, and fd-LICENSE (LICENSE-MIT) and
+#   fd-LICENSE-APACHE are byte-identical copies of the archive's.
+#
+# The kit build downloads the asset from origin on the connected side only and verifies
+# every digest before it installs anything (images/devkit/agents/install_agent_tools.py, run by
+# images/Containerfile.devkit). Nothing from the asset runs except the binary's --version, after
+# its digest matches.
+
+version: 10.5.2
+asset: fd-v10.5.2-x86_64-unknown-linux-musl.tar.gz
+sha256: 7e2d07fa2b8807642aaec67b7e2972a9fbe4db26fcb340a7372392db42b26694
+archive-dir: fd-v10.5.2-x86_64-unknown-linux-musl
+binary: fd
+binary-sha256: bd664fa3c5c4919234adf2b489c4b7ec47282e8e926c012e3f67112cf9f8c182
+origin: https://github.com/sharkdp/fd/releases/download/v10.5.2/fd-v10.5.2-x86_64-unknown-linux-musl.tar.gz
+license: MIT OR Apache-2.0
+license-member: LICENSE-MIT
+license-sha256: 322cfc7aa0c774d0eca3b2610f1d414de3ddbd7d8dd4b9dea941a13a6eb07455
+license-also: LICENSE-APACHE=73c83c60d817e7df1943cb3f0af81e4939a8352c9a96c2fd00451b1116fa635c
+platforms: linux-amd64 only

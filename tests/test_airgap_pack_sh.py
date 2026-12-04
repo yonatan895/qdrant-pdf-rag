@@ -1072,7 +1072,7 @@ def test_repository_reference_docs_manifest_is_valid():
     result = subprocess.run([sys.executable, "-I", str(REFDOCS_TOOL), "check", "--manifest",
                              str(REPO / "scripts/airgap/reference-docs.json")], capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stderr
-    assert result.stdout == "reference-docs: manifest OK sets=38\n"
+    assert result.stdout == "reference-docs: manifest OK sets=37\n"
     rows = json.loads((REPO / "scripts/airgap/reference-docs.json").read_text())["sets"]
     sources = " ".join(row["url"] for row in rows)
     for unlicensed in ("qdrant/landing_page", "open-webui/docs", "openobserve/openobserve-docs"):

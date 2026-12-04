@@ -1866,9 +1866,9 @@ def test_coding_classifier_is_linear_on_a_maximal_message(message):
     """The classifier reads the whole message (up to the 131072-char body cap)."""
     from mainframe_rag.agent.answer import is_coding_request
 
-    started = time.perf_counter()
+    started = time.process_time()  # CPU time: linear-time is the property, not the runner's load
     is_coding_request(message)
-    assert time.perf_counter() - started < 1.0
+    assert time.process_time() - started < 1.0
 
 
 def test_coding_classifier_leaves_classify_query_complexity_unchanged():
@@ -1970,9 +1970,9 @@ def test_spl_request_classifier_leaves_lookups_and_near_misses_alone(query):
 def test_spl_classifier_is_linear_on_a_maximal_message(message):
     from mainframe_rag.agent.answer import is_spl_request
 
-    started = time.perf_counter()
+    started = time.process_time()  # CPU time: linear-time is the property, not the runner's load
     is_spl_request(message)
-    assert time.perf_counter() - started < 1.0
+    assert time.process_time() - started < 1.0
 
 
 def test_spl_classifier_leaves_classify_query_complexity_unchanged():

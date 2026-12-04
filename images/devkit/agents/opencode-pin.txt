@@ -5,25 +5,29 @@
 # v2 line. The trial rerun (issuecomment-6548130709) chose v2.2.5 over the 1.19.5
 # fallback, with five required settings (docs/agents-vm.md#required-settings).
 #
-# Verification performed 2026-10-31 on the connected host:
-#   gh api repos/anomalyco/opencode/releases/tags/v2.2.5 lists the asset with
-#   digest sha256:09f44302…614e, equal to the downloaded archive's sha256. tar lists one
-#   member, opencode; its digest is binary-sha256 below.
+# Pin bump to v2.4.4 on 2026-12-04, after the 2.2.5 probe set was re-run on 2.4.4
+# (docs/agents-vm.md#required-settings records which settings were re-checked).
+#
+# Verification performed 2026-12-04 on the connected host:
+#   gh api repos/anomalyco/opencode/releases/tags/v2.4.4 lists the asset with
+#   digest sha256:c70a43cb…c93c, equal to the downloaded archive's sha256. tar lists one
+#   member, opencode; its digest is binary-sha256 below, and it prints "opencode v2.4.4".
 #   The archive holds no licence file. The licence is the repository root LICENSE at the
-#   v2.2.5 tag (commit 9bbb8ce18c80f099e0e448775f59d965ead40a21, blob 6439474b), MIT,
-#   kept byte-for-byte as images/devkit/agents/opencode-LICENSE (license-sha256 below).
+#   v2.4.4 tag (commit 5b84793faccfc258d866080ae3d9bdc3586c6ae9, blob 6439474b, the same
+#   bytes as at v2.2.5), MIT, kept byte-for-byte as images/devkit/agents/opencode-LICENSE
+#   (license-sha256 below).
 #
 # The kit build downloads the archive from origin on the connected side only and
 # verifies every digest before it installs anything
 # (images/devkit/agents/install_agent_tools.py, run by images/Containerfile.devkit).
 
-version: 2.2.5
+version: 2.4.4
 asset: opencode-linux-x64.tar.gz
-sha256: 09f44302c10fd036912f59c81fd1aef5df45dd06f649197f9dfc9bbe2a79614e
+sha256: c70a43cb2fbbf9724aaba2c7fa47124f5af434f382083fab01508e08ed51c93c
 binary: opencode
-binary-sha256: 8d060e1d2fbb9bb44cf09ae6ed1f3f6a7cff070b5227e2f90970132b23a92050
-origin: https://github.com/anomalyco/opencode/releases/download/v2.2.5/opencode-linux-x64.tar.gz
+binary-sha256: fcd03c183ab007679b84b4d0ade27cc8d71c009db5a1f5f306c87b2380c0bb40
+origin: https://github.com/anomalyco/opencode/releases/download/v2.4.4/opencode-linux-x64.tar.gz
 license: MIT
-license-source: https://github.com/anomalyco/opencode/blob/9bbb8ce18c80f099e0e448775f59d965ead40a21/LICENSE
+license-source: https://github.com/anomalyco/opencode/blob/5b84793faccfc258d866080ae3d9bdc3586c6ae9/LICENSE
 license-sha256: 625f0f619133f89bbbb2abe37369613dfa1885eba1e50d02170deb62bb42cb6b
 platforms: linux-amd64 only

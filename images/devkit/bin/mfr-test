@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the project's tests for a coding worker, under a time limit (#1196).
+"""Run the project's tests for a coding worker, under a time limit (#1196), and record each run.
 
     mfr-test [pytest arguments]        python3 -m pytest [pytest arguments]
 
@@ -8,18 +8,42 @@ example "red evidence" written against unfixed code) holds the worker, and the
 container's CPU and memory allowance, until a person looks. mfr-test stops the run
 after MFR_TEST_LIMIT_S seconds (default 600, 1 to 3600), ends the whole process group
 and exits 124. Otherwise it exits with pytest's own code. The hardened OpenCode config
-allows this wrapper and denies bare pytest, so a worker cannot run tests without the
+allows this wrapper and denies bare pytest, which steers a worker onto the
 limit. Messages are fixed text.
+
+Each run of a worker (MFR_WORKER, the follower plugin's worker name) appends one JSON line
+to MFR_TEST_RUNS_DIR/<worker>.jsonl (default /work/.mfr/tests, beside the ledgers): its
+start time and duration in milliseconds, its arguments, the exit code the shell sees and
+pytest's passed, failed, errors and skipped counts from its summary line (null without
+one). A wrapper such as `mfr-test ...; echo $?` or `mfr-test ... | tail` hides the code
+from the ledger's shell record, not from this file; the advisor's verify-gap check and
+`mfr-agent-workers collect` read it (docs/agents-vm.md#test-runs). Like the ledger: one
+write per line with O_APPEND, at most 4 KiB a line, a size cap, and a run is never
+changed or failed by its record. The output passes through unchanged.
 """
 from __future__ import annotations
 
 import contextlib
+import json
 import os
+import re
 import signal
+import stat
 import subprocess
 import sys
+import threading
+import time
 
 DEFAULT_LIMIT_S = 600
+RUNS_DIR = "/work/.mfr/tests"
+WORKER = re.compile(r"[a-z0-9][a-z0-9-]{0,64}")
+LINE_MAX = 4096  # the follower's line limit
+FILE_MAX = 1 << 20  # a run that would pass it writes one cap record instead, and later runs nothing
+ARG_MAX = 512
+TAIL_MAX = 16 << 10  # output kept to find pytest's summary line
+ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+SUMMARY = re.compile(r"(?:no tests ran|\d{1,9} [a-z]+(?:, \d{1,9} [a-z]+)*) in \d+(?:\.\d+)?s(?: \(\d+:\d\d:\d\d\))?")
+COUNT = re.compile(r"(?<!\d)(\d{1,9}) (passed|failed|errors?|skipped)\b")
 
 
 def limit() -> int:
@@ -30,14 +54,108 @@ def limit() -> int:
     return int(raw)
 
 
+def pump(source: int, tail: bytearray) -> None:
+    """Copy the runner's output to ours and keep its end; a closed reader (`| head`) stops the copy,
+    never the run."""
+    copying = True
+    while True:
+        try:
+            chunk = os.read(source, 1 << 16)
+        except OSError:
+            break
+        if not chunk:
+            break
+        view = memoryview(chunk)
+        while copying and view:
+            try:
+                view = view[os.write(1, view):]
+            except OSError:
+                copying = False
+        tail += chunk
+        del tail[:-TAIL_MAX]
+    with contextlib.suppress(OSError):
+        os.close(source)
+
+
+def counts(tail: bytes) -> dict:
+    """pytest's counts from its last summary line, or nulls when there is none."""
+    for raw in reversed(ANSI.sub("", tail.decode("utf-8", "replace")).splitlines()):
+        line = raw.strip().strip("=").strip()
+        if SUMMARY.fullmatch(line):
+            found = {"passed": 0, "failed": 0, "errors": 0, "skipped": 0}
+            for number, word in COUNT.findall(line):
+                found["errors" if word.startswith("error") else word] += int(number)
+            return found
+    return {"passed": None, "failed": None, "errors": None, "skipped": None}
+
+
+def record(argv: list[str], started: float, code: int, tail: bytes) -> None:
+    """Append the run's line to the worker's file; any failure loses the line, never the run."""
+    worker = os.environ.get("MFR_WORKER", "")
+    if not WORKER.fullmatch(worker):
+        return
+    with contextlib.suppress(Exception):
+        write_record(worker, argv, started, code, tail)
+
+
+def write_record(worker: str, argv: list[str], started: float, code: int, tail: bytes) -> None:
+    head = {"v": 1, "t": int(started * 1000), "w": worker}
+    args = [a[:ARG_MAX] for a in argv[:64]]
+    line = {**head, "k": "run", "ms": max(0, int((time.time() - started) * 1000)), "exit": code,
+            **counts(tail), "argv": args}
+    if args != argv:
+        line["cut"] = True
+    data = json.dumps(line) + "\n"
+    while len(data.encode()) > LINE_MAX and line["argv"]:
+        line["argv"], line["cut"] = line["argv"][:-1], True
+        data = json.dumps(line) + "\n"
+    try:
+        directory = os.environ.get("MFR_TEST_RUNS_DIR") or RUNS_DIR
+        os.makedirs(directory, 0o755, exist_ok=True)
+        fd = os.open(os.path.join(directory, worker + ".jsonl"),
+                     os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o644)
+        try:
+            size = os.fstat(fd).st_size
+            if not stat.S_ISREG(os.fstat(fd).st_mode) or size >= FILE_MAX:
+                return
+            # Within a line of the cap, a cap line already written ends the file.
+            if size > FILE_MAX - LINE_MAX and b'"k": "cap"' in os.pread(fd, 128, size - 128).rstrip(b"\n").rsplit(
+                    b"\n", 1)[-1]:
+                return
+            if size + len(data.encode()) > FILE_MAX:
+                data = json.dumps({**head, "k": "cap"}) + "\n"
+            os.write(fd, data.encode())
+        finally:
+            os.close(fd)
+    except (OSError, ValueError):
+        pass
+
+
 def main(argv: list[str]) -> int:
     seconds = limit()
     runner = os.environ.get("MFR_TEST_PYTHON") or sys.executable
+    started = time.time()
+    read_end, write_end = os.pipe()
     try:
-        child = subprocess.Popen([runner, "-m", "pytest", *argv], stdin=subprocess.DEVNULL, start_new_session=True)
+        child = subprocess.Popen([runner, "-m", "pytest", *argv], stdin=subprocess.DEVNULL, stdout=write_end,
+                                 start_new_session=True)
     except OSError:
+        os.close(read_end)
+        os.close(write_end)
         print("mfr-test: the test runner could not be started", file=sys.stderr)
         return 2
+    os.close(write_end)
+    tail = bytearray()
+    copier = threading.Thread(target=pump, args=(read_end, tail), daemon=True)
+    copier.start()
+    code = run(child, seconds)
+    # A process that left the group can hold the pipe open: the run's end does not wait for it.
+    copier.join(timeout=5)
+    record(argv, started, code % 256, bytes(tail))
+    return code
+
+
+def run(child: subprocess.Popen, seconds: int) -> int:
     try:
         return child.wait(timeout=seconds)
     except subprocess.TimeoutExpired:

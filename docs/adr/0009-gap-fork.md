@@ -230,7 +230,8 @@ layer replacement (increment 2). The maintainer raised F6 in priority on
     site registry, runs no privileged container, and sets requests and
     limits on every container (build, helper and services).
 - **CI capacity and agent iteration (2026-10-30).** Gap agents reach the CI
-  namespace only through GitLab: they push a branch and read the result.
+  namespace only through GitLab: they push a branch and read the result (on the
+  agents VM, through its GitLab broker; see "Agents VM" under Secrets).
   The maintainer states (2026-11-13) that at the site coding agents run in the
   dev pod in the CI namespace and also on a separate agents machine outside
   OpenShift ([agents VM](../agents-vm.md)); the recorded site proofs for that
@@ -265,6 +266,19 @@ layer replacement (increment 2). The maintainer raised F6 in priority on
     `read_api` reads pipelines, job logs and test reports. The token expires
     after about 90 days and is rotated.
   - `mfr-dev-litellm`, the coding agents' own LiteLLM key (below).
+
+  **Agents VM (amended 2026-12-04).** The [agents VM](../agents-vm.md#gitlab-broker)
+  holds a project access token of the same kind: bot user, Developer role, scopes
+  `read_repository`, `write_repository` and `read_api`, never `api`. It is held by
+  the broker container `mfr-gitlab-broker` alone, never by the container where agent
+  code runs, because that code can read any file there. Agents push `agents/<name>`
+  branches, fast-forward only, and open draft merge requests through push options the
+  broker builds from a fixed table; they never approve, merge or mark ready. The
+  `wip` pipeline at the head sha is the recheck, and only a person marks a draft
+  ready. Agent-authored CI configuration and tests then reach the `wip` runners with
+  no person in the loop, so the isolation proof below must hold before agent pushes
+  are relied on. If push options do not create the draft at the site, agents push
+  only and a person opens the merge request.
 
   The runner manager holds the operator's runner token Secret. Job pods
   pull with a pull-only registry robot in the CI namespace, never the
@@ -735,7 +749,10 @@ refreshed with each kit (Q9).
   - the session login helpers (`mfr-session-login` and its logout);
   - the coding agents' tools: herdr-core and OpenCode, pinned by sha256 and
     verified during the connected-side build, with a hardened offline OpenCode
-    config ([agents VM](../agents-vm.md)).
+    config whose managed policies let OpenCode's server load plugins only from the
+    root-owned `/etc/opencode/plugins/` and start no MCP server; the controller TUI,
+    whose own plugin loader has no policy, starts in a root-owned empty directory
+    ([agents VM](../agents-vm.md#controller-plugins)).
 
   It runs under `restricted-v2` with an arbitrary non-root UID. The
   checkout's own source is used in place, so development installs no
