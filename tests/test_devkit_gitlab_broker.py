@@ -573,6 +573,9 @@ def test_titles_and_descriptions_with_control_characters_or_bad_lengths_are_refu
     ("ok", "/approve"), ("ok", "/merge"), ("ok", "/target_branch private/secret"), ("ok", "   /approve"),
     ("ok", "\t/merge"), ("ok", "\u3000/merge"), ("ok", "Fixes the parser.\n/merge"),
     ("ok", "Fixes the parser.\u2028/approve"), ("/merge", None), ("  /approve now", "fine"),
+    # Literal backslash sequences, which GitLab turns into newlines in a push-option description.
+    ("ok", r"x\n/merge"), ("ok", r"x\r\n/approve"), ("ok", r"x\r/merge"), ("ok", r"a\\n/merge"),
+    ("ok", r"x\n  /target_branch private"), (r"Fix\n/merge", None),
 ])
 def test_a_title_or_description_line_that_starts_with_a_slash_is_refused(env, title, description):
     """GitLab would run such a line as a quick action under the bot user (approve, merge, retarget)."""

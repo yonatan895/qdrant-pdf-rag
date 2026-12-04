@@ -121,12 +121,15 @@ class Site:
         # Optional PEM bundle of the site GitLab's private CA, for the broker container only.
         ca = values.get("MFR_VM_GITLAB_CA_FILE") or ""
         self.gitlab_ca = Path(os.path.normpath(ca)) if ca else None
-        if self.gitlab_ca is not None and (not self.gitlab_ca.is_absolute() or work in self.gitlab_ca.parents
-                                           or self.gitlab_ca == work):
-            raise Refused("MFR_VM_GITLAB_CA_FILE is not an absolute path outside MFR_VM_WORK")
-        # MFR_VM_SIDE/run is mounted in mfr-agents, where worker code writes.
-        if self.gitlab_ca is not None and (self.side in self.gitlab_ca.parents or self.gitlab_ca == self.side):
-            raise Refused("MFR_VM_GITLAB_CA_FILE must lie outside MFR_VM_SIDE")
+        if self.gitlab_ca is not None:
+            # Compared resolved: a leading // (which normpath keeps) or a symlink must not hide
+            # that the file lies under one of these directories.
+            real_ca, real_work, real_side = (Path(os.path.realpath(p)) for p in (self.gitlab_ca, work, self.side))
+            if not self.gitlab_ca.is_absolute() or real_work in real_ca.parents or real_ca == real_work:
+                raise Refused("MFR_VM_GITLAB_CA_FILE is not an absolute path outside MFR_VM_WORK")
+            # MFR_VM_SIDE/run is mounted in mfr-agents, where worker code writes.
+            if real_side in real_ca.parents or real_ca == real_side:
+                raise Refused("MFR_VM_GITLAB_CA_FILE must lie outside MFR_VM_SIDE")
         self.gitlab_target = values.get("MFR_VM_GITLAB_TARGET") or "main"
         if (not GITLAB_TARGET.fullmatch(self.gitlab_target) or self.gitlab_target.endswith(".lock")
                 or self.gitlab_target.startswith("agents")):
