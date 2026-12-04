@@ -34,8 +34,7 @@ limit is a temporary diagnostic option, not this repository's solution.
 Audit inventory on 15 September 2026, baseline `9fece72df92ca5da414bc8f5b05cb2f89fcd18c8`:
 only root `AGENTS.md` is present as a first-party instruction file; no nested
 AGENTS/overrides, CLAUDE/GEMINI/CONTEXT, Cursor or Copilot instructions were found.
-The GitHub opencode workflow contains an inline review prompt and a comment-agent
-entry point. Vendored skills are on-demand third-party guidance, not a replacement
+Vendored skills are on-demand third-party guidance, not a replacement
 workflow. The original root was 45,644 bytes; that creates a loading risk, not
 proof this particular conversation was truncated.
 
@@ -43,9 +42,8 @@ proof this particular conversation was truncated.
 |---|---|---|---|---|---|---|
 | Current Codex hosted session | repository root | User-supplied AGENTS excerpt and skill catalog visible; automatic loader paths unverified | Unavailable in hosted diagnostics | User-supplied excerpt is not a loader log | Entire baseline AGENTS and contract owners | Session owner must verify hosted loader; no truncation claim |
 | Local Codex CLI 0.154.0 | fresh `codex debug prompt-input` from root and `src/mainframe_rag` | Complete root AGENTS, including its tail, present byte-for-byte in model-visible input | Config limit unset; documented default 32 KiB; complete 7,246-byte entry observed in both diagnostics | No global AGENTS/override or project config found; fallback key unset | Fresh semantic exercises recorded in the implementation PR | Diagnostic exit 0 in both directories; redacted metadata only retained. This proves local CLI loading, not hosted or CI loading |
-| GitHub OpenCode 1.18.25 (workflow pin) | `github run` in workflow checkout; no working-directory override | Root AGENTS expected from root/subdirectory under the pinned discovery code; actual runner input not captured | No byte cap in pinned instruction read/assembly; effective model/request limit unverified | No tracked OpenCode config; workflow sets no instruction override and caches only the binary; runtime global/remote inputs unverified | Review prompt names this guide; ordinary Markdown links are not automatically followed | Official docs and pinned source reviewed below; CI maintainer owns remaining fresh root/subdirectory runtime audit |
 
-The OpenCode pinned-source loading audit is a dated record:
+The retired GitHub OpenCode reviewer's loading audit is a dated record:
 [OpenCode instruction-loading audit](records/2026-10-01-opencode-instruction-loading-audit.md).
 
 ### Fresh-context exercises
