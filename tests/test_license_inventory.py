@@ -601,11 +601,11 @@ AMBIGUOUS_RPMS = {"cracklib", "cracklib-dicts", "gzip", "less", "libcbor", "libd
                   "libfdisk", "libfido2", "libpwquality", "libseccomp", "libutempter", "openssh",
                   "openssh-clients", "pam", "shadow-utils-subid", "util-linux", "util-linux-core"}
 ALL_LICENCES_REF = "https://github.com/yonatan895/qdrant-pdf-rag/issues/1118#issuecomment-6543481300"
-# The kit scope approval in force: the maintainer's decision of 2026-12-03 after the dev kit
-# RPM set was re-resolved on the same base; earlier kit approvals are superseded.
-KIT_SCOPE_APPROVAL_REF = ("maintainer decision 2026-12-03, working session: \"I approve the kit digest e8722335\""
-                          " (dev kit RPM set re-resolved on the same UBI base)")
-APPROVED_KIT_DIGEST = "e8722335ceac9bc838eb7c4ef8c2a9e0060d1618ae117fcde0492a2b8f30c806"
+# The kit scope approval in force: the maintainer's decision of 2026-12-04 after the herdr-core
+# 0.1.22 and OpenCode 2.4.4 pins; earlier kit approvals are superseded.
+KIT_SCOPE_APPROVAL_REF = ("maintainer decision 2026-12-04, working session: \"Approve 55 minutes, and the new kit digest\""
+                          " (kit digest 3f73ee26: herdr-core 0.1.22 and OpenCode 2.4.4 records)")
+APPROVED_KIT_DIGEST = "3f73ee2684af00322710cbc5397d43994ae0fd2fb162b93e9c0267a2498ff4d9"
 
 
 def test_repository_kit_record_passes_the_enforced_gate_at_the_approved_digest():

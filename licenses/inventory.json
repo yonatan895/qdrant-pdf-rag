@@ -1737,8 +1737,8 @@
   ],
   "devkit": {
     "approval": {
-      "approval_ref": "maintainer decision 2026-12-03, working session: \"I approve the kit digest e8722335\" (dev kit RPM set re-resolved on the same UBI base)",
-      "approved_digest": "e8722335ceac9bc838eb7c4ef8c2a9e0060d1618ae117fcde0492a2b8f30c806"
+      "approval_ref": "maintainer decision 2026-12-04, working session: \"Approve 55 minutes, and the new kit digest\" (kit digest 3f73ee26: herdr-core 0.1.22 and OpenCode 2.4.4 records)",
+      "approved_digest": "3f73ee2684af00322710cbc5397d43994ae0fd2fb162b93e9c0267a2498ff4d9"
     },
     "components": [
       {
