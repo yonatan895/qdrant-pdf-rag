@@ -828,7 +828,13 @@ decides each worker that has a meta record from evidence only:
   id`), judged from `refs/remotes/origin/agents/<name>` as the last `mfr-gitlab` fetch left it.
 - **`--force <name>`** skips the age, advisor-notes, proof and clean-tree checks and archives what only the
   tree holds: `forced.diff` (`git diff --binary HEAD`), `untracked.tar.gz` and
-  `commits.bundle` (the branch from its base). It is meant for a person in a shell: the
+  `commits.bundle` (the branch from its base, or the whole branch when the meta record names no
+  base the repository has). It never skips the running check or the archive: nothing goes unless
+  `git diff`, `ls-files` and `git bundle create` exit 0 and the bundle is a non-empty file that `git
+  bundle verify` accepts and whose one ref is the branch at HEAD (a HEAD at or under its base
+  needs none). Otherwise the worker is kept (`reason=failed`, `the archive of <name> does not
+  hold what only its tree holds; nothing of it was removed` on stderr, exit 1) and no archive
+  is left, so the next prune decides afresh. It is meant for a person in a shell: the
   controller's profile denies `mfr-agent-workers prune --force` lines and `prune` takes no
   abbreviated options. That is a guard against the model, not a boundary: a command line
   spelled otherwise, or `mfr-agent-workers hc` (allowed), could still reach it.

@@ -1412,26 +1412,66 @@ class Pruner:
             target = stem.with_name(f"{stem.name}-{n}")
         staging = target.parent / f".{target.name}.{os.urandom(4).hex()}"
         staging.mkdir(parents=True)
+        # Nothing is removed unless the archive holds it: a failed step refuses this worker, and the
+        # staging directory goes with no record left, so the next prune decides afresh.
+        incomplete = Refused(f"the archive of {verdict.name} does not hold what only its tree holds; "
+                             "nothing of it was removed")
         try:
             if verdict.proof == "forced":
                 tree = Path(record["worktree"])
                 diff = subprocess.run(["git", "-C", str(tree), "diff", "--binary", "HEAD"], stdin=subprocess.DEVNULL,
                                       capture_output=True, check=False)
+                if diff.returncode != 0:
+                    raise incomplete
                 (staging / "forced.diff").write_bytes(diff.stdout)
                 untracked = run(["git", "-C", str(tree), "ls-files", "-z", "--others", "--exclude-standard"])
+                if untracked.returncode != 0:
+                    raise incomplete
                 with tarfile.open(staging / "untracked.tar.gz", "w:gz") as tar:
                     for rel in filter(None, untracked.stdout.split("\0")):
                         tar.add(tree / rel, arcname=rel, recursive=False)
-                base = record.get("base")
-                if base and base != record["head"]:
-                    run(["git", "-C", str(tree), "bundle", "create", str(staging / "commits.bundle"),
-                         f"refs/heads/{record['branch']}", f"^{base}"])
+                if not self.under_base(record):
+                    # From the base when the repository has it, else the whole branch: either way the
+                    # bundle holds every commit the branch has beyond what stays.
+                    base = record.get("base")
+                    known = isinstance(base, str) and COMMIT.fullmatch(base) and run(
+                        ["git", "-C", str(self.repo), "cat-file", "-e", f"{base}^{{commit}}"]).returncode == 0
+                    done = run(["git", "-C", str(tree), "bundle", "create", "--quiet", str(staging / "commits.bundle"),
+                                f"refs/heads/{record['branch']}", *([f"^{base}"] if known else [])])
+                    if done.returncode != 0:
+                        raise incomplete
+                if not self.holds_commits(staging, record):
+                    raise incomplete
             write_record(staging, record)
             os.rename(staging, target)
         except BaseException:
             shutil.rmtree(staging, ignore_errors=True)
             raise
         verdict.archive = target
+
+    def under_base(self, record: dict) -> bool:
+        """Whether the record's HEAD is its base or an ancestor of it: no commit beyond the base to keep."""
+        head, base = record.get("head"), record.get("base")
+        return (isinstance(head, str) and isinstance(base, str) and COMMIT.fullmatch(head) is not None
+                and COMMIT.fullmatch(base) is not None
+                and run(["git", "-C", str(self.repo), "merge-base", "--is-ancestor", head, base]).returncode == 0)
+
+    def holds_commits(self, archive: Path, record: dict) -> bool:
+        """Whether archive keeps the commits of the record's HEAD: none beyond its base, or a commits.bundle
+        that is a regular non-empty file, that git bundle verify accepts here, and whose one ref is the
+        branch at that HEAD (verify alone accepts a bundle cut short inside its pack)."""
+        if self.under_base(record):
+            return True
+        head, bundle = record.get("head"), archive / "commits.bundle"
+        try:
+            if bundle.is_symlink() or not bundle.is_file() or bundle.stat().st_size == 0:
+                return False
+        except OSError:
+            return False
+        if run(["git", "-C", str(self.repo), "bundle", "verify", "--quiet", str(bundle)]).returncode != 0:
+            return False
+        heads = run(["git", "-C", str(self.repo), "bundle", "list-heads", str(bundle)])
+        return heads.returncode == 0 and heads.stdout.split() == [head, f"refs/heads/{record.get('branch')}"]
 
     def remove(self, verdict: Verdict) -> int:
         """Sessions, snapshot store, worktree, branch and finished terminal, then the evidence into the

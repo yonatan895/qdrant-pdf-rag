@@ -3619,7 +3619,6 @@ exec "$REAL_GIT" "$@"
 """
 
 
-@pytest.mark.xfail(strict=True, reason="the forced archive steps' exit codes and the bundle are not checked yet")
 @pytest.mark.parametrize("fail", ["bundle-exit", "bundle-missing", "bundle-empty", "bundle-garbage", "diff-exit",
                                   "ls-files-exit"])
 def test_a_forced_prune_removes_nothing_its_archive_does_not_hold(pruning, fail):
@@ -3655,7 +3654,6 @@ def test_a_forced_prune_removes_nothing_its_archive_does_not_hold(pruning, fail)
     assert again.returncode == 0, again.stdout + again.stderr
 
 
-@pytest.mark.xfail(strict=True, reason="a forced prune of a worker without a recorded base makes no bundle yet")
 def test_a_forced_prune_of_a_worker_without_a_recorded_base_bundles_its_whole_branch(pruning, tmp_path_factory):
     ctx = pruning
     tree = ctx["worktrees"] / "w-ahead"
