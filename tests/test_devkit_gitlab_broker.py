@@ -568,6 +568,37 @@ def test_the_daemon_refuses_any_other_protocol_host_or_credential(tmp_path, over
         _from_env(tmp_path, **override)
 
 
+def _ca(tmp_path):
+    pem = tmp_path / "ca.pem"
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=t",
+                    "-keyout", str(tmp_path / "ca.key"), "-out", str(pem)], check=True, capture_output=True,
+                   stdin=subprocess.DEVNULL)
+    return pem
+
+
+def test_a_site_ca_file_serves_git_and_the_api_client_and_its_absence_the_system_store(tmp_path):
+    pem = _ca(tmp_path)
+    config = _from_env(tmp_path, MFR_GL_CA_FILE=str(pem), MFR_GL_STATE=str(tmp_path / "state"))
+    assert config.ca_file == str(pem)
+    assert gb.Git(config).env["GIT_SSL_CAINFO"] == str(pem)
+    api = gb.Api(config, gb.Ledger(tmp_path / "audit.jsonl"), [0])
+    assert api.context is not None and api.context.get_ca_certs()[0]["subject"] == ((("commonName", "t"),),)
+    plain = _from_env(tmp_path)
+    assert plain.ca_file is None and "GIT_SSL_CAINFO" not in gb.Git(plain).env
+    assert gb.Api(plain, gb.Ledger(tmp_path / "audit2.jsonl"), [0]).context is None
+
+
+@pytest.mark.parametrize("make", ["missing", "directory", "not-pem"])
+def test_the_daemon_refuses_a_ca_file_that_is_not_a_readable_pem_bundle(tmp_path, make):
+    path = tmp_path / "ca"
+    if make == "directory":
+        path.mkdir()
+    elif make == "not-pem":
+        path.write_text("not a certificate\n")
+    with pytest.raises(gb.ConfigError, match="MFR_GL_CA_FILE is not a readable PEM bundle"):
+        _from_env(tmp_path, MFR_GL_CA_FILE=str(path))
+
+
 def test_the_credential_helper_resolves_the_token_only_for_the_gitlab_host(tmp_path):
     """git under the broker's environment finds the token through its own credential helper,
     with no user or system config; the https push itself is a site step."""

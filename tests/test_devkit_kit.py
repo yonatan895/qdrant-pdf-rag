@@ -2052,6 +2052,55 @@ def test_site_refuses_a_side_directory_or_gitlab_target_the_broker_cannot_keep_a
     assert capsys.readouterr().err.startswith("agents-vm: " + message)
 
 
+@pytest.mark.parametrize("label, suffix", [("Z", ":ro,z"), ("z", ":ro,z"), ("none", ":ro")])
+def test_a_site_gitlab_ca_is_mounted_read_only_in_the_broker_container_only(tmp_path, label, suffix):
+    site = vm.load_site(_site(tmp_path, MFR_VM_GITLAB_CA_FILE="/etc/mfr-agents/gitlab-ca.pem",
+                              MFR_VM_VOLUME_LABEL=label))
+    broker = vm.broker_args(site)
+    assert f"--volume=/etc/mfr-agents/gitlab-ca.pem:/etc/mfr-broker/gitlab-ca.pem{suffix}" in broker
+    assert "--env=MFR_GL_CA_FILE=/etc/mfr-broker/gitlab-ca.pem" in broker
+    assert not [a for a in vm.run_args(site) if "gitlab-ca" in a or "CA_FILE" in a]
+    plain = vm.broker_args(vm.load_site(_site(tmp_path)))
+    assert not [a for a in plain if "gitlab-ca" in a or "CA_FILE" in a]
+
+
+@pytest.mark.parametrize("value", ["gitlab-ca.pem", "/home/agents/work/ca.pem", "/home/agents/work"])
+def test_site_refuses_a_gitlab_ca_path_that_is_relative_or_under_work(tmp_path, capsys, value):
+    assert vm.main(["render-fence", "--site-env", str(_site(tmp_path, MFR_VM_GITLAB_CA_FILE=value)), "--uid",
+                    "1500", "--out", str(tmp_path / "out")]) == 2
+    assert capsys.readouterr().err == ("agents-vm: MFR_VM_GITLAB_CA_FILE is not an absolute path outside "
+                                       "MFR_VM_WORK\n")
+
+
+@pytest.mark.parametrize("kind", ["missing", "directory", "unreadable"])
+def test_start_refuses_a_gitlab_ca_file_it_cannot_read_before_any_container(start_host, capsys, tmp_path, kind):
+    ca = tmp_path / "ca" / "gitlab-ca.pem"
+    if kind == "directory":
+        ca.mkdir(parents=True)
+    elif kind == "unreadable":
+        ca.parent.mkdir()
+        ca.write_text("pem\n")
+        ca.chmod(0)
+        if os.access(ca, os.R_OK):
+            pytest.skip("running as a user that reads mode-0 files (root)")
+    text = start_host["site"].read_text() + f"MFR_VM_GITLAB_CA_FILE={ca}\n"
+    start_host["site"].write_text(text)
+    assert vm.main(["start", "--site-env", str(start_host["site"])]) == 2
+    assert capsys.readouterr().err == (
+        "agents-vm: MFR_VM_GITLAB_CA_FILE is missing, unreadable or not a regular file; give the PEM bundle of "
+        "the site GitLab's CA (docs/agents-vm.md#site-inputs)\n")
+    assert not [line for line in start_host["log"].read_text().splitlines() if line.startswith("podman run")]
+
+
+def test_start_mounts_a_readable_gitlab_ca_into_the_broker(start_host, tmp_path):
+    ca = tmp_path / "gitlab-ca.pem"
+    ca.write_text("pem\n")
+    start_host["site"].write_text(start_host["site"].read_text() + f"MFR_VM_GITLAB_CA_FILE={ca}\n")
+    assert vm.main(["start", "--site-env", str(start_host["site"])]) == 0
+    broker, agents = [line for line in start_host["log"].read_text().splitlines() if line.startswith("podman run -d")]
+    assert f"--volume={ca}:/etc/mfr-broker/gitlab-ca.pem:ro,z" in broker and "gitlab-ca" not in agents
+
+
 @pytest.mark.parametrize("requested, expected", [
     ("", ["exec", "mfr-agents", "hc", "ls"]),
     ("w-1", ["exec", "-it", "mfr-agents", "hc", "attach", "--observe", "w-1"]),

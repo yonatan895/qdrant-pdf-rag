@@ -18,6 +18,7 @@ import os
 import pwd
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import urllib.parse
@@ -63,6 +64,7 @@ BROKER = "mfr-gitlab-broker"
 # Tools the side containers run; start refuses an image without them.
 SIDE_TOOLS = ("mfr-gitlab-broker", "mfr-gitlab")
 BROKER_CPUS, BROKER_MIB, BROKER_PIDS = 1, 512, 256
+BROKER_CA = "/etc/mfr-broker/gitlab-ca.pem"
 GITLAB_TARGET = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 GITLAB_PROJECT = re.compile(r"[0-9]{1,12}|[A-Za-z0-9_][A-Za-z0-9._-]*(?:/[A-Za-z0-9_][A-Za-z0-9._-]*){1,9}")
 
@@ -116,6 +118,12 @@ class Site:
         self.gitlab_project = values["MFR_VM_GITLAB_PROJECT"]
         if not GITLAB_PROJECT.fullmatch(self.gitlab_project) or ".." in self.gitlab_project:
             raise Refused("MFR_VM_GITLAB_PROJECT is not a numeric project id or a group/project path")
+        # Optional PEM bundle of the site GitLab's private CA, for the broker container only.
+        ca = values.get("MFR_VM_GITLAB_CA_FILE") or ""
+        self.gitlab_ca = Path(os.path.normpath(ca)) if ca else None
+        if self.gitlab_ca is not None and (not self.gitlab_ca.is_absolute() or work in self.gitlab_ca.parents
+                                           or self.gitlab_ca == work):
+            raise Refused("MFR_VM_GITLAB_CA_FILE is not an absolute path outside MFR_VM_WORK")
         self.gitlab_target = values.get("MFR_VM_GITLAB_TARGET") or "main"
         if (not GITLAB_TARGET.fullmatch(self.gitlab_target) or self.gitlab_target.endswith(".lock")
                 or self.gitlab_target.startswith("agents")):
@@ -586,6 +594,11 @@ def shared_suffix(site: Site) -> str:
 
 def broker_args(site: Site) -> list[str]:
     """The container that alone holds the GitLab token: no /work, no LiteLLM key."""
+    ca = []
+    if site.gitlab_ca is not None:
+        # Read-only; the shared label when labels are on, so the file is relabelled, never made private.
+        ca = [f"--volume={site.gitlab_ca}:{BROKER_CA}:ro{',z' if site.volume_suffix else ''}",
+              f"--env=MFR_GL_CA_FILE={BROKER_CA}"]
     return ["podman", "run", "-d", "--name", BROKER, "--init", "--pull=never", "--restart=on-failure",
             f"--cpus={BROKER_CPUS}", f"--memory={BROKER_MIB}m", f"--memory-swap={BROKER_MIB}m",
             f"--pids-limit={BROKER_PIDS}", "--cap-drop=all", "--security-opt=no-new-privileges",
@@ -595,8 +608,19 @@ def broker_args(site: Site) -> list[str]:
             "--env=HOME=/srv/mfr-broker/home", "--env=KUBECONFIG=/dev/null",
             f"--env=MFR_GL_REPO_URL={site.gitlab_repo_url}", f"--env=MFR_GL_API={site.gitlab_api}",
             f"--env=MFR_GL_PROJECT={site.gitlab_project}", f"--env=MFR_GL_TARGET={site.gitlab_target}",
-            f"--env=MFR_GL_HOST={site.gitlab_host}", f"--secret={GITLAB_SECRET}",
+            f"--env=MFR_GL_HOST={site.gitlab_host}", *ca, f"--secret={GITLAB_SECRET}",
             site.image, BROKER]
+
+
+def readable_file(path: Path) -> bool:
+    try:
+        if not stat.S_ISREG(os.stat(path).st_mode):
+            return False
+        with open(path, "rb") as handle:
+            handle.read(1)
+    except OSError:
+        return False
+    return True
 
 
 def side_containers(site: Site, gitlab_secret: bool) -> list[tuple[str, list[str]]]:
@@ -680,6 +704,9 @@ def start(site: Site) -> int:
     for name in SECRETS:
         if podman("secret", "exists", name).returncode != 0:
             raise Refused(f"the Podman secret {name} does not exist; create it from the dev LiteLLM key file")
+    if site.gitlab_ca is not None and not readable_file(site.gitlab_ca):
+        raise Refused("MFR_VM_GITLAB_CA_FILE is missing, unreadable or not a regular file; give the PEM "
+                      "bundle of the site GitLab's CA (docs/agents-vm.md#site-inputs)")
     probe = " && ".join(f"command -v {tool} >/dev/null" for tool in SIDE_TOOLS)
     if podman("run", "--rm", "--pull=never", "--network=none", USERNS, RUN_USER, site.image,
               "sh", "-c", probe).returncode != 0:

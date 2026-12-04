@@ -21,7 +21,8 @@ Configuration (set by scripts/devkit/agents_vm.py start): MFR_GL_REPO_URL, MFR_G
 MFR_GL_PROJECT, MFR_GL_TARGET, MFR_GL_HOST; image defaults MFR_GL_BUNDLE_MAX_MIB (64),
 MFR_GL_SOCKET (/run/mfr/gitlab.sock), MFR_GL_STATE (/srv/mfr-broker) and
 MFR_GL_CREDENTIALS (/run/secrets/mfr-gitlab-credentials, a git-credential-store line).
-SSL_CERT_FILE and GIT_SSL_CAINFO, when set, pass to git and urllib for a site CA.
+MFR_GL_CA_FILE, when set, is the PEM bundle of the site GitLab's CA for both git and the API
+client; without it the system trust store applies.
 Standard library only.
 """
 from __future__ import annotations
@@ -36,6 +37,7 @@ import os
 import re
 import socket
 import socketserver
+import ssl
 import stat
 import subprocess
 import sys
@@ -115,6 +117,7 @@ class Config:
     state: Path
     bundle_max: int
     credentials_file: str
+    ca_file: str | None = None
     protocol: str = "https"  # from_env allows nothing else; tests construct a file:// config directly
 
     @classmethod
@@ -136,7 +139,20 @@ class Config:
         return cls(repo_url=repo_url, api=api, project=project, target=target, token=token,
                    socket_path=Path(env.get("MFR_GL_SOCKET") or "/run/mfr/gitlab.sock"),
                    state=Path(env.get("MFR_GL_STATE") or "/srv/mfr-broker"),
-                   bundle_max=int(raw_max) << 20, credentials_file=credentials)
+                   bundle_max=int(raw_max) << 20, credentials_file=credentials, ca_file=ca_file(env))
+
+
+def ca_file(env: dict[str, str]) -> str | None:
+    path = env.get("MFR_GL_CA_FILE") or None
+    if path is None:
+        return None
+    try:
+        if not stat.S_ISREG(os.stat(path).st_mode):
+            raise OSError
+        ssl.create_default_context(cafile=path)
+    except (OSError, ValueError, ssl.SSLError):
+        raise ConfigError("MFR_GL_CA_FILE is not a readable PEM bundle") from None
+    return path
 
 
 def https_url(value: str, host: str, key: str) -> str:
@@ -267,6 +283,7 @@ class Api:
         self.token = config.token
         self.ledger = ledger
         self.counter = counter
+        self.context = ssl.create_default_context(cafile=config.ca_file) if config.ca_file else None
 
     def _open(self, path: str, params: dict[str, str] | None):
         self.ledger.take_read()
@@ -276,7 +293,7 @@ class Api:
         # Unredirected: a redirect (artifacts to object storage) never carries the token.
         request.add_unredirected_header("PRIVATE-TOKEN", self.token)
         try:
-            return urllib.request.urlopen(request, timeout=HTTP_TIMEOUT_S)
+            return urllib.request.urlopen(request, timeout=HTTP_TIMEOUT_S, context=self.context)
         except urllib.error.HTTPError as error:
             error.close()
             raise Refusal("GL012" if error.code in (401, 403) else "GL011", error.code) from None
@@ -413,9 +430,8 @@ class Git:
         for index, (key, value) in enumerate(settings):
             self.env[f"GIT_CONFIG_KEY_{index}"] = key
             self.env[f"GIT_CONFIG_VALUE_{index}"] = value
-        for name in ("SSL_CERT_FILE", "GIT_SSL_CAINFO"):
-            if os.environ.get(name):
-                self.env[name] = os.environ[name]
+        if config.ca_file:
+            self.env["GIT_SSL_CAINFO"] = config.ca_file
 
     def run(self, *args: str, check: bool = True) -> subprocess.CompletedProcess:
         try:

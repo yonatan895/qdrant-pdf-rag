@@ -127,7 +127,14 @@ negative control, and a negative control inside an allowed address (its proof co
 never fail). It also refuses an `MFR_VM_SIDE` (the side containers' state directory) that
 is relative, inside `MFR_VM_WORK` or contains it, and GitLab URLs
 (`MFR_VM_GITLAB_REPO_URL`, `MFR_VM_GITLAB_API`) that are not https on
-`MFR_VM_GITLAB_HOST` or carry credentials, a query or a fragment. Who owns the firewall rules is noted in the private install record.
+`MFR_VM_GITLAB_HOST` or carry credentials, a query or a fragment. The site GitLab is
+internal: when its certificate comes from a private CA, set `MFR_VM_GITLAB_CA_FILE` to a
+PEM bundle of that CA (an absolute path outside `MFR_VM_WORK`, in a file used for nothing
+else, since it is relabelled `z` under SELinux). `start` refuses, before any container,
+when that file is missing, unreadable or not a regular file, and mounts it read-only into
+the broker container only, where git and the API client both use it; without the key the
+image's system trust store applies and a private CA makes every broker call answer GL011.
+Who owns the firewall rules is noted in the private install record.
 
 <a id="load-the-kit-image"></a>
 ## Load the kit image (as `agents`)
@@ -245,7 +252,8 @@ refused with a fixed message) and runs `mfr-gitlab-broker` from the same image:
 `--init`, `--restart=on-failure`, `--cap-drop=all`, `no-new-privileges`, the same
 user mapping, 1 CPU, 512 MiB and 256 pids, `MFR_VM_SIDE/run` at `/run/mfr`,
 `MFR_VM_SIDE/broker` at `/srv/mfr-broker`, the GitLab site keys as `MFR_GL_*` and the
-secret `mfr-gitlab-credentials`. It has no `/work` and no LiteLLM key. The directory both
+secret `mfr-gitlab-credentials`, plus `MFR_VM_GITLAB_CA_FILE` read-only at
+`/etc/mfr-broker/gitlab-ca.pem` when set. It has no `/work` and no LiteLLM key. The directory both
 containers mount takes the shared SELinux label `z` whenever labels are on (`:Z` would
 give each container a private label and lock the other out); `broker/` takes
 `MFR_VM_VOLUME_LABEL`. Without the secret, `start` says so, starts `mfr-agents` alone,
@@ -388,8 +396,8 @@ mfr-gitlab mr-list    mfr-gitlab mr-show <iid>    mfr-gitlab mr-notes <iid>    m
 - **Git hygiene in the broker:** `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`,
   `core.hooksPath=/dev/null`, `GIT_TERMINAL_PROMPT=0`, only the https protocol (a bundle
   file is read with `file` allowed for that one command), fsck on every transfer, and the
-  credential helper `store --file=/run/secrets/mfr-gitlab-credentials` set for its own git
-  processes only. The daemon refuses to start unless both URLs are https on
+  credential helper `store --file=/run/secrets/mfr-gitlab-credentials` and, with a site CA,
+  `GIT_SSL_CAINFO` set for its own git processes only; its API client loads the same CA. The daemon refuses to start unless both URLs are https on
   `MFR_VM_GITLAB_HOST` without credentials.
 - **Audit log:** `MFR_VM_SIDE/broker/audit.jsonl`, appended and fsynced, not mounted in
   `mfr-agents`: time, request id, operation, claimed worker, ref, old and new sha, option
@@ -483,10 +491,6 @@ pin until then.
   the site GitLab with the credential-store helper (the host-run contract pushes to a TLS
   stand-in with Basic auth, under Docker); draft merge requests through push options by a
   `write_repository` project token, and their pipeline on `wip` (see the fallback above).
-- A site GitLab behind a private CA: the broker uses the kit image's system trust store
-  (as git in `mfr-agents` did before) and honours `SSL_CERT_FILE` and `GIT_SSL_CAINFO`,
-  but `start` mounts no CA. If the site needs one, every broker call answers GL011 until a
-  CA mount is decided and added.
 - `start`'s Podman arguments for the broker were checked by unit tests against a fake
   Podman only; the host-run contract runs the same pair under Docker, with the secret as a
   read-only bind mount.

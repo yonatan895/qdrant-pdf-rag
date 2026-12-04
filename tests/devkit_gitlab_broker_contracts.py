@@ -9,9 +9,11 @@ under the heavy lock:
 
 Needs Docker and the kit image (MFR_DEVKIT_IMAGE, else the digest in scripts/tools/devkit-pin.txt;
 never pulled); without them it skips, and a skip is not a pass. Three containers on an internal
-network: a GitLab stand-in (git-http-backend over TLS with a test CA, Basic auth with a canary
-token, a few API routes), the broker (the canary as a read-only file at the secret's path; Docker
-has no --secret outside swarm) and the worker (no network). When the image predates the helpers,
+network: a GitLab stand-in (git-http-backend over TLS with a private test CA, Basic auth with a
+canary token, a few API routes), the broker (the canary as a read-only file at the secret's path;
+Docker has no --secret outside swarm) and the worker (no network). The broker runs first without
+MFR_GL_CA_FILE (every call must answer GL011), then with the CA mounted read-only as
+agents_vm.py start mounts it. When the image predates the helpers,
 the checkout's mfr-gitlab and mfr-gitlab-broker are mounted read-only over /usr/local/bin and
 test_the_kit_image_ships_both_helpers fails until the kit is rebuilt.
 """
@@ -22,6 +24,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 import uuid
 from pathlib import Path
 
@@ -76,6 +79,7 @@ def run(image, tmp_path_factory):
     """Start the stand-in, the broker and the worker probe; yield what each side recorded."""
     tag = uuid.uuid4().hex[:10]
     net, server, broker = f"mfrgl-{tag}", f"mfrgl-gitlab-{tag}", f"mfrgl-broker-{tag}"
+    broker_plain = f"mfrgl-broker-noca-{tag}"
     volumes = {name: f"mfrgl-{name}-{tag}" for name in ("run", "broker", "work")}
     tmp = tmp_path_factory.mktemp("gl")
     tls = tmp / "tls"
@@ -115,19 +119,31 @@ def run(image, tmp_path_factory):
                f"--volume={tls}:/opt/mfr-test/tls:ro", f"--volume={helper}:/opt/mfr-test/helper.py:ro",
                "--tmpfs", "/srv:exec,uid=1000770000,gid=0,mode=0770", "--env", "HOME=/srv",
                image, "python3", "-I", "/opt/mfr-test/helper.py", "server", TOKEN)
-        docker("run", "-d", "--name", broker, "--network", net, *common, *mounts,
-               f"--volume={volumes['run']}:/run/mfr", f"--volume={volumes['broker']}:/srv/mfr-broker",
-               f"--volume={secret}:/run/secrets/mfr-gitlab-credentials:ro",
-               f"--volume={tls / 'ca.pem'}:/opt/mfr-test/ca.pem:ro",
-               "--env", "HOME=/srv/mfr-broker/home", "--env", "MFR_GL_HOST=gitlab.test",
-               "--env", "MFR_GL_REPO_URL=https://gitlab.test:8443/group/project.git",
-               "--env", "MFR_GL_API=https://gitlab.test:8443/api/v4", "--env", "MFR_GL_PROJECT=group/project",
-               "--env", "MFR_GL_TARGET=main", "--env", "SSL_CERT_FILE=/opt/mfr-test/ca.pem",
-               "--env", "GIT_SSL_CAINFO=/opt/mfr-test/ca.pem", image, "mfr-gitlab-broker")
-        ready = docker("run", "--rm", "--user", KIT_USER, "--network", "none", f"--volume={volumes['run']}:/run/mfr",
-                       image, "sh", "-c", "for i in $(seq 1 100); do [ -S /run/mfr/gitlab.sock ] && exit 0; "
-                       "sleep 0.2; done; exit 1", check=False)
-        assert ready.returncode == 0, docker("logs", broker, check=False).stderr[-1500:]
+        def start_broker(name: str, ca: list[str]) -> None:
+            docker("run", "-d", "--name", name, "--network", net, *common, *mounts,
+                   f"--volume={volumes['run']}:/run/mfr", f"--volume={volumes['broker']}:/srv/mfr-broker",
+                   f"--volume={secret}:/run/secrets/mfr-gitlab-credentials:ro", *ca,
+                   "--env", "HOME=/srv/mfr-broker/home", "--env", "MFR_GL_HOST=gitlab.test",
+                   "--env", "MFR_GL_REPO_URL=https://gitlab.test:8443/group/project.git",
+                   "--env", "MFR_GL_API=https://gitlab.test:8443/api/v4", "--env", "MFR_GL_PROJECT=group/project",
+                   "--env", "MFR_GL_TARGET=main", image, "mfr-gitlab-broker")
+            for _ in range(100):
+                if "mfr-gitlab-broker: listening" in docker("logs", name, check=False).stderr:
+                    return
+                time.sleep(0.2)
+            raise AssertionError(docker("logs", name, check=False).stderr[-1500:])
+
+        # The stand-in's CA is private: without MFR_GL_CA_FILE every call fails, git and API alike.
+        start_broker(broker_plain, [])
+        plain = docker("run", "--rm", "--network", "none", *common, *mounts,
+                       f"--volume={volumes['run']}:/run/mfr", f"--volume={volumes['work']}:/work", "--env",
+                       "HOME=/work", image, "sh", "-c",
+                       "cd /work; for op in 'clone /work/plain' 'issue-show 1' 'pipeline --sha " + "a" * 40 + "'; "
+                       "do mfr-gitlab $op >/dev/null 2>/work/err; echo \"$? $(cat /work/err)\"; done",
+                       check=False)
+        docker("rm", "-f", broker_plain, check=False)
+        start_broker(broker, [f"--volume={tls / 'ca.pem'}:/etc/mfr-broker/gitlab-ca.pem:ro",
+                              "--env", "MFR_GL_CA_FILE=/etc/mfr-broker/gitlab-ca.pem"])
         probe = docker("run", "--rm", "--network", "none", *common, *mounts,
                        f"--volume={volumes['run']}:/run/mfr", f"--volume={volumes['work']}:/work",
                        f"--volume={helper}:/opt/mfr-test/helper.py:ro", "--env", "HOME=/work",
@@ -137,16 +153,21 @@ def run(image, tmp_path_factory):
         for name in ("main", "agents/probe-1"):
             remote[name] = docker("exec", server, "git", "--git-dir", "/srv/repo/group/project.git", "rev-parse",
                                   "--verify", "--quiet", f"refs/heads/{name}", check=False).stdout.strip()
-        yield {"worker": json.loads(probe.stdout), "remote": remote,
+        yield {"worker": json.loads(probe.stdout), "remote": remote, "without_ca": plain.stdout.splitlines(),
                "options": docker("exec", server, "cat", "/srv/repo/push-options.log").stdout,
                "audit": docker("exec", broker, "cat", "/srv/mfr-broker/audit.jsonl").stdout,
                "broker_logs": docker("logs", broker, check=False).stdout + docker("logs", broker, check=False).stderr,
                "broker_inspect": docker("inspect", broker).stdout}
     finally:
-        docker("rm", "-f", server, broker, check=False)
+        docker("rm", "-f", server, broker, broker_plain, check=False)
         for volume in volumes.values():
             docker("volume", "rm", "-f", volume, check=False)
         docker("network", "rm", net, check=False)
+
+
+def test_without_the_site_ca_every_call_answers_gl011(run):
+    assert run["without_ca"] == ["3 mfr-gitlab: GL011 the GitLab request failed"] * 3
+    assert run["remote"]["main"]  # the stand-in itself was up
 
 
 def test_the_worker_container_cannot_read_the_token(run):
