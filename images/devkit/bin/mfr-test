@@ -2,13 +2,15 @@
 """Run the project's tests for a coding worker, under a time limit (#1196).
 
     mfr-test [pytest arguments]        python3 -m pytest [pytest arguments]
+    mfr-test --limit <s> [pytest arguments]
+                                       the same with a time limit of <s> seconds
 
 A worker has no way to notice that a test never returns: one that awaits forever (for
 example "red evidence" written against unfixed code) holds the worker, and the
 container's CPU and memory allowance, until a person looks. mfr-test stops the run
-after MFR_TEST_LIMIT_S seconds (default 600, 1 to 3600), ends the whole process group
-and exits 124. Otherwise it exits with pytest's own code. The hardened OpenCode config
-allows this wrapper and denies bare pytest, so a worker cannot run tests without the
+after --limit seconds (read only as the first argument), else MFR_TEST_LIMIT_S seconds
+(default 600; either 1 to 3600), ends the whole process group and exits 124. Otherwise it
+exits with pytest's own code. The hardened OpenCode config allows this wrapper and denies bare pytest, so a worker cannot run tests without the
 limit. Messages are fixed text.
 """
 from __future__ import annotations
@@ -22,16 +24,25 @@ import sys
 DEFAULT_LIMIT_S = 600
 
 
-def limit() -> int:
+def limit(argv: list[str]) -> tuple[int, list[str]]:
+    """The limit and the pytest arguments: a leading --limit <s> or --limit=<s>, else the environment."""
+    flag = argv[0].partition("=")[2] if argv[:1] and argv[0].startswith("--limit=") else None
+    if argv[:1] == ["--limit"]:
+        flag = argv[1] if len(argv) > 1 else ""
+    if flag is not None:
+        if not flag.isdecimal() or not 1 <= int(flag) <= 3600:
+            print("mfr-test: --limit must be a whole number of seconds from 1 to 3600", file=sys.stderr)
+            raise SystemExit(2)
+        return int(flag), argv[2:] if argv[0] == "--limit" else argv[1:]
     raw = os.environ.get("MFR_TEST_LIMIT_S", str(DEFAULT_LIMIT_S))
     if not raw.isdecimal() or not 1 <= int(raw) <= 3600:
         print("mfr-test: MFR_TEST_LIMIT_S must be a whole number of seconds from 1 to 3600", file=sys.stderr)
         raise SystemExit(2)
-    return int(raw)
+    return int(raw), argv
 
 
 def main(argv: list[str]) -> int:
-    seconds = limit()
+    seconds, argv = limit(argv)
     runner = os.environ.get("MFR_TEST_PYTHON") or sys.executable
     try:
         child = subprocess.Popen([runner, "-m", "pytest", *argv], stdin=subprocess.DEVNULL, start_new_session=True)

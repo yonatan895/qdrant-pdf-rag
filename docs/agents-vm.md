@@ -37,7 +37,7 @@ this file.
 | Search and inspection tools | `rg` (ripgrep 15.2.0), `fd` 10.5.2, `ast-grep` 0.51.3 (not its `sg`, which is shadow-utils' command), `uv` and `uvx` 0.13.12, all in `/usr/local/bin` ([search tools](#search-tools)) | `images/devkit/agents/<tool>-pin.txt`: asset and binary digests, every licence text's digest |
 | Licence texts | `/usr/share/licenses/<tool>/` for each tool above | the kit records `kit-tool:<tool>` ([licensing](licensing.md#dev-kit)) |
 | Hardened config | `/etc/opencode/opencode.json`, OpenCode's managed config on Linux: root-owned, highest precedence; `/etc/opencode` mode 0755 | `images/devkit/agents/opencode.json` |
-| Search guidance | `/etc/opencode/instructions/search.md` (directory root:root 0755, file 0644), the managed config's `instructions`: every worker's and the controller's system prompt ([search tools](#search-tools)) | `images/devkit/agents/instructions/search.md` |
+| Search and habits guidance | `/etc/opencode/instructions/search.md` and `habits.md` (directory root:root 0755, files 0644), the managed config's `instructions`: every worker's and the controller's system prompt ([search tools](#search-tools), [worker habits](#worker-habits)) | `images/devkit/agents/instructions/` |
 | Kit plugin directory | `/etc/opencode/plugins/`, root:root 0755, the only place OpenCode's server loads plugins from (setting 6) | `images/Containerfile.devkit` |
 | Follower plugin | `/etc/opencode/plugins/mfr-follower.js`, root:root 0644: every OpenCode run's ledger and the standing decisions in every request ([follower plugin](#follower-plugin)) | `images/devkit/agents/plugins/mfr-follower.js` |
 | Controller directory | `/etc/opencode/controller/`, root:root 0755, holding only `AGENTS.md` (root:root 0644, the controller's instructions for the [advisor's notes](#advisor)): the controller TUI's working and config directory ([controller plugins](#controller-plugins)) | `images/Containerfile.devkit`, `images/devkit/agents/controller-notes.md` |
@@ -71,6 +71,36 @@ shell permission profile, not this list, decides which of these a worker may run
 `uv` is for agents only: no project tooling calls it, and the image sets
 `UV_PYTHON_DOWNLOADS=never`, so it uses the image's Python and fetches none; an install
 without an index fails at once (`UV_OFFLINE=1 uv pip install --no-index …`).
+
+<a id="worker-habits"></a>
+### Worker habits
+
+A headless `opencode run` rejects every `ask`, and the model sees only "Permission denied" or
+"cannot ask the user", so it tries variants. The kit's `habits.md` (beside `search.md`, under 700
+bytes together, sent with every request) names the forms the profile allows instead of the ones a
+2026-12-04 calibration saw refused:
+
+- one command per shell call, without an `MFR_` prefix: a multi-line command is refused whole
+  when one line is unlisted (lines that are each allowed pass);
+- `mfr-test` without pipes (it prints its own summary), and `mfr-test --limit <s>` instead of
+  `MFR_TEST_LIMIT_S` (the same 1 to 3600 s; the flag is read only as the first argument);
+- scratch files in `.scratch/` of the worktree, written with the edit tools: `start` adds
+  `/.scratch/` to the repository's `info/exclude`, which every worktree reads, so they never reach
+  a commit. Nothing outside the worktree is opened for it; `/tmp` stays an external directory;
+- red-before with `mfr-test --base`, not `git stash` (denied).
+
+No permission changes. OpenCode 2.4.4 cannot attach a message to a refusal: a permission rule is
+`ask`, `allow` or `deny`, and a policy statement is `action`, `resource` and `effect` only, so a
+refusal cannot name the alternative; the guidance is the only hint. `tests/opencode_policy_contracts.py`
+proves the file reaches every request on the pin, and `tests/opencode_follower_contracts.py` that a
+scripted worker using these forms meets no refusal while the refused forms still are refused.
+
+The kit suite (`tests/test_devkit_kit.py`) runs clean at the base inside the workers' container
+(0 failed, 0 errors): the tests of the Task archive skip with a fixed reason where it is not
+provisioned (`TASK_CONTRACTS_REQUIRE_RUNNER=1`, set by the CI unit lanes and `qa:local`, keeps that a
+failure); the agents-account fixture accepts the container's numeric passwd name; the workers tests
+read an empty notes directory, not the live advisor's; and a killed process its parent has not reaped yet counts as stopped (a worker's own supervisor,
+which adopts it when a test's supervisor exits, reaps only at its end).
 
 <a id="required-settings"></a>
 ## Required settings
@@ -610,7 +640,7 @@ repository:
   recheck is the `wip` pipeline at the branch's head sha, not the worker's report
   ([who marks a draft ready](#gitlab-broker)).
 - **Tests run through `mfr-test`**, which is `python3 -m pytest` under a time limit
-  (`MFR_TEST_LIMIT_S`, default 600 s; exit 124 at the limit). The hardened config allows
+  (`mfr-test --limit <s>`, else `MFR_TEST_LIMIT_S`, default 600 s; exit 124 at the limit). The hardened config allows
   it, denies bare `pytest`, and of the task runner allows a worker only `--list` and the
   context, lint and typecheck tasks, so `run-task.sh test` is not a way round the limit. A worker cannot tell that a test never returns: one that
   awaited forever held its worker for the rest of its hour, and on a host where test

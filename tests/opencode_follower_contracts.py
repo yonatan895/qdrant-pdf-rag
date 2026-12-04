@@ -239,6 +239,38 @@ def test_every_refused_call_writes_one_refusal_record_and_the_end_counts_them(bi
         assert absent not in raw, absent
 
 
+# The forms the kit's habits guidance names (docs/agents-vm.md#worker-habits), then the refused forms of the
+# 2026-12-04 calibration they replace: an environment prefix, git stash, a /tmp write and a multi-line
+# command, which is refused whole for one unlisted line (lines that are each allowed pass, run on the pin).
+SANCTIONED = [{"tool": "shell", "args": {"command": "mkdir -p .scratch"}},
+              {"tool": "write", "args": {"path": ".scratch/notes.txt", "content": "scratch"}},
+              {"tool": "shell", "args": {"command": "mfr-test --limit 30 tests/test_none.py"}},
+              {"tool": "shell", "args": {"command": "mfr-test --base tests/test_none.py"}},
+              {"tool": "shell", "args": {"command": "git status"}}]
+REPLACED = [{"tool": "shell", "args": {"command": "MFR_TEST_LIMIT_S=30 mfr-test tests/test_none.py"}},
+            {"tool": "shell", "args": {"command": "mkdir -p .scratch\ncp README.md .scratch/r"}},
+            {"tool": "shell", "args": {"command": "git stash push -- README.md"}},
+            {"tool": "write", "args": {"path": "/tmp/opencode/notes.txt", "content": "scratch"}}]
+
+
+def test_a_worker_using_the_habits_forms_meets_no_refusal_and_the_replaced_forms_are_refused(binary, tmp_path):
+    sb, _ = _worker(binary, tmp_path)
+    mode = json.loads(sb.host("/work/stub-mode.json").read_text(encoding="utf-8"))
+    sb.write_json("/work/stub-mode.json", {**mode, "script": SANCTIONED + REPLACED})
+    (sb.repo / "README.md").write_text("readme\n", encoding="utf-8")
+    result = sb.run(LAUNCH.format(name="w-1"))
+    assert result.rc == 0, result.output
+    ledger = _ledger(sb)
+    order = [r["call"] for r in ledger if r["k"] == "tool" and r["phase"] == "before"]
+    assert len(order) == len(SANCTIONED + REPLACED), result.output
+    refused = [(order.index(r["call"]), r["kind"], r["pattern"]) for r in ledger if r["k"] == "refusal"]
+    at = len(SANCTIONED)
+    assert refused == [(at, "ask-rejected", None), (at + 1, "ask-rejected", None), (at + 2, "deny", "git stash*"),
+                       (at + 3, "external-directory", None)], refused
+    assert (sb.repo / ".scratch/notes.txt").read_text(encoding="utf-8") == "scratch"
+    assert ledger[-1]["refusals"] == len(REPLACED)
+
+
 def test_the_follower_changes_no_refusal_and_an_unwritable_ledger_changes_no_outcome(binary, tmp_path):
     # The same script with the plugin, with the plugin and a read-only ledger directory, and without it:
     # every call gets the same result, and the refused edit and write change nothing.

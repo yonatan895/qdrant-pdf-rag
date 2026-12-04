@@ -1503,9 +1503,10 @@ def test_the_managed_config_is_searchable_and_its_plugin_directory_root_owned():
     # files of mode 0644; nothing changes the modes or the config.
     later = [ln for ln in after.splitlines() if "/etc/opencode" in ln and not ln.startswith("#")]
     notes = "COPY --chmod=0644 images/devkit/agents/controller-notes.md /etc/opencode/controller/AGENTS.md"
-    guidance = "COPY --chmod=0644 images/devkit/agents/instructions/search.md /etc/opencode/instructions/search.md"
-    assert later[-2:] == [notes, guidance]
-    later = later[:-2]
+    guidance = [f"COPY --chmod=0644 images/devkit/agents/instructions/{name} /etc/opencode/instructions/{name}"
+                for name in ("search.md", "habits.md")]
+    assert later[-3:] == [notes, *guidance]
+    later = later[:-3]
     assert all(re.fullmatch(r"COPY --chmod=0644 \S+ /etc/opencode/plugins/\S*", ln) for ln in later), later
     # Every kit plugin is copied in as a single file of its own name, never as a directory (whose COPY
     # --chmod would make /etc/opencode/plugins unsearchable).
@@ -2075,14 +2076,8 @@ def test_mfr_test_stops_a_run_that_never_returns_and_its_children(tmp_path):
     assert done.returncode == 124
     assert done.stderr == "mfr-test: stopped at the 1 s limit; a test did not return\n"
     child = int(marker.read_text())
-    for _ in range(50):  # the whole process group is ended, not only the runner
-        try:
-            os.kill(child, 0)
-        except ProcessLookupError:
-            break
-        time.sleep(0.1)
-    else:
-        raise AssertionError("the hung test's child process survived the limit")
+    # The whole process group is ended, not only the runner.
+    assert _gone(child), "the hung test's child process survived the limit"
 
 
 @pytest.mark.parametrize("value", ["0", "3601", "ten", "-5", ""])
@@ -2091,6 +2086,31 @@ def test_mfr_test_refuses_a_limit_outside_its_range_before_running_anything(tmp_
     done = _run_mfr_test(tmp_path, f": > {ran}\n", MFR_TEST_LIMIT_S=value)
     assert done.returncode == 2 and not ran.exists()
     assert done.stderr == "mfr-test: MFR_TEST_LIMIT_S must be a whole number of seconds from 1 to 3600\n"
+
+
+@pytest.mark.parametrize("flag", [["--limit", "1"], ["--limit=1"]])
+def test_mfr_test_limit_flag_sets_the_limit_ahead_of_the_environment(tmp_path, flag):
+    # The flag is how a headless worker sets the limit: an environment prefix is not allowed to it.
+    done = _run_mfr_test(tmp_path, 'printf "%s\\n" "$@"\nsleep 300\n', *flag, "tests/test_x.py", "-q",
+                         MFR_TEST_LIMIT_S="3600")
+    assert done.returncode == 124
+    assert done.stdout.splitlines() == ["-m", "pytest", "tests/test_x.py", "-q"]
+    assert done.stderr == "mfr-test: stopped at the 1 s limit; a test did not return\n"
+
+
+def test_mfr_test_reads_limit_only_as_its_first_argument(tmp_path):
+    done = _run_mfr_test(tmp_path, 'printf "%s\\n" "$@"\n', "-q", "--limit", "5")
+    assert (done.returncode, done.stderr) == (0, "")
+    assert done.stdout.splitlines() == ["-m", "pytest", "-q", "--limit", "5"]
+
+
+@pytest.mark.parametrize("flag", [["--limit", "0"], ["--limit", "3601"], ["--limit=ten"], ["--limit", "-5"],
+                                  ["--limit="], ["--limit"]])
+def test_mfr_test_refuses_a_limit_flag_outside_the_same_range(tmp_path, flag):
+    ran = tmp_path / "ran"
+    done = _run_mfr_test(tmp_path, f": > {ran}\n", *flag, MFR_TEST_LIMIT_S="600")
+    assert done.returncode == 2 and not ran.exists()
+    assert done.stderr == "mfr-test: --limit must be a whole number of seconds from 1 to 3600\n"
 
 
 @pytest.fixture
@@ -2120,7 +2140,11 @@ def workers_repo(tmp_path):
     tasks.write_text("# id<TAB>task\none\tWrite RESULT.txt\nbad\tFail on purpose\n")
     home = tmp_path / "home"  # a fresh HOME: no OpenCode state database yet
     home.mkdir()
-    env = {"PATH": f"{tmp_path}:{os.environ['PATH']}", "MFR_HC_BIN": str(hc), "HC_LOG": str(log), "HOME": str(home)}
+    # An empty notes directory: in a worker's container the default one is the live advisor's.
+    notes = tmp_path / "no-notes"
+    notes.mkdir()
+    env = {"PATH": f"{tmp_path}:{os.environ['PATH']}", "MFR_HC_BIN": str(hc), "HC_LOG": str(log), "HOME": str(home),
+           "MFR_NOTES_DIR": str(notes), "MFR_NOTES_ACKS": str(tmp_path / "no-acks.jsonl")}
     return {"repo": repo, "tasks": tasks, "log": log, "env": env, "tmp": tmp_path}
 
 
@@ -2128,6 +2152,21 @@ def _workers(ctx, *args):
     return subprocess.run([sys.executable, str(REPO / "images/devkit/bin/mfr-agent-workers"), *args],
                           capture_output=True, text=True, env=ctx["env"], cwd=ctx["tmp"], check=False,
                           stdin=subprocess.DEVNULL)
+
+
+def test_start_keeps_each_workers_scratch_directory_out_of_git_once(workers_repo):
+    ctx = workers_repo
+    exclude = ctx["repo"] / ".git/info/exclude"
+    exclude.write_text("# the repository's own line, kept\nrefdocs-cache/")  # no final newline
+    for prefix in ("w", "v"):
+        done = _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"]), "--prefix", prefix)
+        assert done.returncode == 0, done.stdout + done.stderr
+    assert exclude.read_text() == "# the repository's own line, kept\nrefdocs-cache/\n/.scratch/\n"
+    tree = ctx["tmp"] / "agent-worktrees/w-one"
+    (tree / ".scratch").mkdir()
+    (tree / ".scratch/notes.txt").write_text("x\n")
+    (tree / "kept.txt").write_text("x\n")
+    assert _git(tree, "status", "--porcelain", "--untracked-files=all").splitlines() == ["?? kept.txt"]
 
 
 def test_workers_get_their_own_worktrees_and_run_mfr_opencode_under_hc(workers_repo):
@@ -2473,10 +2512,14 @@ def _supervise(tmp_path, script, *limit):
 
 
 def _gone(pid):
+    """The process no longer runs. A killed process its parent has not reaped yet (a zombie) counts as
+    gone: a run inside a worker leaves it to the worker's own supervisor, which reaps only at its end."""
     for _ in range(50):
         try:
             os.kill(pid, 0)
-        except ProcessLookupError:
+            if Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] == "Z":
+                return True
+        except (ProcessLookupError, FileNotFoundError):
             return True
         time.sleep(0.1)
     return False
@@ -2582,14 +2625,37 @@ def _site(tmp_path, text=SITE_ENV, **override):
 
 def _agents_account(monkeypatch):
     """Account name for MFR_VM_AGENTS_USER. A kit CI job runs as an arbitrary uid with no
-    passwd entry; give it one, as the VM's agents user has."""
+    passwd entry, and the workers' container gives that uid a numeric name (the uid itself);
+    either way give it an entry Site accepts, as the VM's agents user has."""
     try:
-        return pwd.getpwuid(os.getuid()).pw_name
+        name = pwd.getpwuid(os.getuid()).pw_name
     except KeyError:
-        entry = pwd.struct_passwd(("agents", "x", os.getuid(), os.getgid(), "", "/nonexistent", "/sbin/nologin"))
-        real = pwd.getpwuid
-        monkeypatch.setattr(pwd, "getpwuid", lambda uid: entry if uid == os.getuid() else real(uid))
-        return "agents"
+        name = None
+    if name is not None and vm.USER.fullmatch(name) and name != "root":
+        return name
+    entry = pwd.struct_passwd(("agents", "x", os.getuid(), os.getgid(), "", "/nonexistent", "/sbin/nologin"))
+    real = pwd.getpwuid
+    monkeypatch.setattr(pwd, "getpwuid", lambda uid: entry if uid == os.getuid() else real(uid))
+    return "agents"
+
+
+@pytest.mark.parametrize("name", ["1000770000", "root", "Agents", None, "kit_user"])
+def test_the_agents_account_fixture_gives_every_uid_a_name_start_accepts(tmp_path, monkeypatch, name):
+    real = pwd.getpwuid
+
+    def entry(uid):
+        if uid != os.getuid():
+            return real(uid)
+        if name is None:
+            raise KeyError(f"getpwuid(): uid not found: {uid}")
+        return pwd.struct_passwd((name, "x", uid, os.getgid(), "", "/work", "/bin/sh"))
+
+    monkeypatch.setattr(pwd, "getpwuid", entry)
+    account = _agents_account(monkeypatch)
+    # A plain name is kept; a numeric, root, upper-case or missing one becomes the stub entry.
+    assert account == ("kit_user" if name == "kit_user" else "agents")
+    assert pwd.getpwuid(os.getuid()).pw_name == account
+    assert vm.load_site(_site(tmp_path, MFR_VM_AGENTS_USER=account)).user == account
 
 
 def _no_passwd_entry(monkeypatch):
@@ -4546,11 +4612,12 @@ def test_the_search_guidance_ships_root_owned_and_the_managed_config_names_it():
     """The managed config's instructions reach every worker and the controller, and a project, user or
     brief config cannot drop them; opencode_policy_contracts.py proves that on the pinned binary."""
     config = json.loads((AGENTS / "opencode.json").read_text())
-    assert config["instructions"] == ["/etc/opencode/instructions/search.md"]
+    assert config["instructions"] == ["/etc/opencode/instructions/search.md", "/etc/opencode/instructions/habits.md"]
     shipped = sorted(p.name for p in (AGENTS / "instructions").iterdir())
-    assert shipped == ["search.md"]
+    assert shipped == ["habits.md", "search.md"]
+    # Sent with every request: both files together stay short.
+    assert sum(len((AGENTS / "instructions" / name).read_bytes()) for name in shipped) <= 700
     text = (AGENTS / "instructions/search.md").read_bytes()
-    assert len(text) <= 600
     for phrase in (b"grep tool", b"`rg`", b"never `grep -r`", b"glob tool", b"`fd`", b"never `find`",
                    b"ast-grep run -p", b"read tool", b".gitignore", b"| grep x"):
         assert phrase in text, phrase
@@ -4568,6 +4635,22 @@ def test_the_search_guidance_ships_root_owned_and_the_managed_config_names_it():
     # Guidance only: grep and find keep their shell permission.
     shell = config["permission"]["shell"]
     assert shell["grep *"] == shell["find *"] == "allow" and config["permission"]["bash"] == shell
+
+
+def test_the_worker_habits_name_only_forms_the_shell_profile_allows():
+    """The habits guidance (docs/agents-vm.md#worker-habits) steers a headless worker away from forms its
+    run would refuse; every form it recommends is allowed and every form it warns against is not.
+    opencode_follower_contracts.py runs both on the pinned binary."""
+    text = (AGENTS / "instructions/habits.md").read_text()
+    for phrase in ("One command per shell call", "no newlines", "VAR=x prefixes", "mfr-test unpiped",
+                   "--limit <s>", ".scratch/", "not /tmp", "mfr-test --base", "not git stash"):
+        assert phrase in text, phrase
+    shell = json.loads((AGENTS / "opencode.json").read_text())["permission"]["shell"]
+    for command in ("mfr-test --limit 900 tests/test_x.py", "mfr-test --base tests/test_x.py",
+                    "mkdir -p .scratch", "ls .scratch"):
+        assert decide(shell, command) == "allow", command
+    assert decide(shell, "MFR_TEST_LIMIT_S=900 mfr-test tests/test_x.py") == "ask"
+    assert decide(shell, "git stash push -- src/x.py") == "deny"
 
 
 def test_the_controller_notes_instructions_ship_only_in_the_controller_tuis_directory():

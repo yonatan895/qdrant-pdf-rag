@@ -37,7 +37,8 @@ as the first message is forgotten a few dozen steps in; instructions are sent ev
 step. hc run passes no environment, so mfr-opencode takes the config and the worker
 name as flags and exports OPENCODE_CONFIG and MFR_WORKER itself (an `env` wrapper in front
 made hc see the agent as "env"; with the supervisor in front hc names the
-interpreter). MFR_WORKER names the kit follower plugin's ledger,
+interpreter). start also adds `/.scratch/` to the repository's info/exclude, which its
+worktrees share, so a worker's scratch files under .scratch/ never reach a commit. MFR_WORKER names the kit follower plugin's ledger,
 /work/.mfr/ledger/<prefix>-<id>.jsonl (docs/agents-vm.md#follower-plugin). The two labels
 put the workers in herdr-app's view, space "mfr", one tab per worker. The managed
 /etc/opencode/opencode.json still applies (probed on OpenCode 2.2.5 and 2.3.0 in a
@@ -334,6 +335,26 @@ def warm_up(cwd: Path) -> None:
     print("warm-up=done")
 
 
+SCRATCH = "/.scratch/"
+
+
+def exclude_scratch(repo: Path) -> None:
+    """Add SCRATCH to the info/exclude every worktree of repo reads, once."""
+    refused = Refused("the scratch directory could not be excluded from git; no worker was started")
+    done = run(["git", "-C", str(repo), "rev-parse", "--path-format=absolute", "--git-common-dir"])
+    if done.returncode != 0:
+        raise refused
+    exclude = Path(done.stdout.strip()) / "info" / "exclude"
+    try:
+        text = exclude.read_text(encoding="utf-8") if exclude.exists() else ""
+        if SCRATCH not in text.splitlines():
+            exclude.parent.mkdir(exist_ok=True)
+            with exclude.open("a", encoding="utf-8") as stream:
+                stream.write(("" if not text or text.endswith("\n") else "\n") + SCRATCH + "\n")
+    except (OSError, UnicodeDecodeError):
+        raise refused from None
+
+
 def write_brief(briefs: Path, name: str, task: str, meta: dict) -> Path:
     """The brief, the per-worker config that loads it as instructions and the meta record of
     what the worker started under; returns the config."""
@@ -502,6 +523,7 @@ def start(args: argparse.Namespace) -> int:
         name = f"{args.prefix}-{ident}"
         if any(path.exists() for path in (worktrees / name, briefs / f"{name}.md", briefs / f"{name}.meta.json")):
             raise Refused(f"worker {name} was already started here; use another --prefix or id")
+    exclude_scratch(repo)
     data = standing_decisions()
     # The commit the workers branch from, recorded as a hash (the worktrees still take --base
     # itself, so a remote-tracking base keeps its upstream); an unresolvable --base still fails
