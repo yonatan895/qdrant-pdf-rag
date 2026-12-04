@@ -45,7 +45,7 @@ PROMOTE_MODES = ("adjudicated", "spot-checked")
 REVIEW_KIND = "gold-spot-check-review"
 PROMOTED_MANIFEST_KIND = "gold-adjudicated-manifest"
 
-_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}\Z")
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _PROTECTED_NAME_PREFIXES = (HOLDOUT_FILENAME.casefold(), RELEASE_SET_FILENAME.casefold())
 

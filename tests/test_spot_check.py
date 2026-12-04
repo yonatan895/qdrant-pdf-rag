@@ -540,3 +540,38 @@ def test_a_smaller_batch_needs_the_reviewer_to_lower_the_minimum_on_the_record(t
                     "--min-sample", "19"]) == 0
     report = json.loads(capsys.readouterr().out)
     assert (report["verdict"], report["min_sample"], report["required_sample"]) == ("passed", 19, 19)
+
+
+@pytest.mark.parametrize("trailer", ["\n", "\r", " ", "x", "\t", "\n\n"])
+def test_sha256_fields_refuse_a_digest_with_a_trailing_character(tmp_path, trailer):
+    """A digest is exactly 64 hex characters; a trailing newline is not part of it."""
+    candidates, _ = _make_candidates(tmp_path, count=4)
+    rows, _ = sc.load_candidates(candidates)
+    digest = rows[0]["provenance"]["text_sha256"]
+    assert len(digest) == 64
+
+    bad_rows = [
+        {**rows[0], "provenance": {**rows[0]["provenance"], "text_sha256": digest + trailer}},
+        *rows[1:],
+    ]
+    bad_path = tmp_path / "bad-candidates.jsonl"
+    bad_path.write_text(
+        "".join(json.dumps(row, sort_keys=True) + "\n" for row in bad_rows), encoding="utf-8"
+    )
+    with pytest.raises(sc.Refused) as candidate_refusal:
+        sc.load_candidates(bad_path)
+    assert candidate_refusal.value.code == "invalid_candidates"
+
+    header, items = sc.build_review_records(rows, candidates_sha256=digest, sample=2, seed=1)
+    with pytest.raises(sc.Refused) as header_refusal:
+        sc.parse_review_text(
+            sc.serialize_review({**header, "candidates_sha256": digest + trailer}, items).decode("utf-8")
+        )
+    assert header_refusal.value.code == "invalid_review"
+
+    bad_items = [{**items[0], "text_sha256": digest + trailer}, *items[1:]]
+    with pytest.raises(sc.Refused) as item_refusal:
+        sc.parse_review_text(sc.serialize_review(header, bad_items).decode("utf-8"))
+    assert item_refusal.value.code == "invalid_review"
+
+    sc.parse_review_text(sc.serialize_review(header, items).decode("utf-8"))
