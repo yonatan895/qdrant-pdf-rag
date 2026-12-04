@@ -245,6 +245,24 @@ def test_health_ok_json_and_text(agent):
     assert code == 0 and "status: ok" in out and "rerank: null" in out
 
 
+def test_health_shows_the_serving_warning_of_a_tombstoned_serving_build(agent):
+    """Serve and signal: the agent stays ready, and the operator view keeps its warning."""
+    warning = ("serving_build_tombstoned: the serving alias names a build that data disposal "
+               "tombstoned; recovery: docs/ingest.md#tombstoned-serving-build")
+    agent.on("GET", "/healthz", Reply(body=HealthzResponse(
+        qdrant=True, embed=True, representation="compatible", serving_warning=warning).model_dump()))
+    code, doc, _ = jrun(agent, "health")
+    assert code == 0 and doc["ok"] is True
+    assert doc["data"]["serving_warning"] == warning and doc["data"]["status"] == "ok"
+    code, out, _ = run(["health", "--base-url", agent.url])
+    assert code == 0 and f"serving_warning: {warning}" in out.splitlines()
+
+    agent.on("GET", "/healthz", Reply(body={"status": "ok", "qdrant": True, "serving_warning": 7}))
+    code, doc, _ = jrun(agent, "health")
+    assert code != 0 and doc["error"]["code"] == "malformed_response"
+    healthy(agent)
+
+
 def test_health_degraded_is_not_ready_with_state_shown(agent):
     agent.on(
         "GET",

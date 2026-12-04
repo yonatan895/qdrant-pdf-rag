@@ -426,6 +426,12 @@ def validate_health(raw: Any) -> dict[str, Any]:
     if representation is not None and not isinstance(representation, str):
         raise CliError("malformed_response")
     out["representation"] = representation
+    # Only while the served build carries a retirement tombstone; absent keeps the old shape.
+    warning = raw.get("serving_warning")
+    if warning is not None:
+        if not isinstance(warning, str):
+            raise CliError("malformed_response")
+        out["serving_warning"] = warning
     return out
 
 
@@ -599,6 +605,8 @@ def render_text(command: str, data: dict[str, Any]) -> str:
             lines.append(
                 f"{key}: {'null' if value is None else str(value).lower() if isinstance(value, bool) else _safe(str(value))}"
             )
+        if "serving_warning" in data:
+            lines.append(f"serving_warning: {_safe(data['serving_warning'])}")
     elif command == "search":
         lines.append(f"request_id: {_safe(data['request_id'])}")
         lines.append(f"query_kind: {_safe(data['query_kind'])}")
