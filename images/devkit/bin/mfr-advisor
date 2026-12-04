@@ -37,6 +37,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import datetime
+import fcntl
 import fnmatch
 import hashlib
 import json
@@ -1219,6 +1220,20 @@ def acked_ids(cfg: Config) -> set[str]:
     return out
 
 
+@contextlib.contextmanager
+def one_pass(cfg: Config):
+    """Passes take turns (docs/agents-vm.md#advisor): a watch tick or a once holds pass.lock in the state
+    directory, so two never check from the same dedupe state at once (each would emit the same notes) or
+    replace the same staged files together. The kernel frees the lock however the pass ends."""
+    cfg.state_dir.mkdir(parents=True, exist_ok=True)
+    fd = os.open(cfg.state_dir / "pass.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
 def worker_notes(cfg: Config, worker: str) -> list[dict]:
     out = []
     with contextlib.suppress(OSError):
@@ -1789,21 +1804,25 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "replay":
             return replay(args)
         cfg = Config()
-        adv = Advisor(cfg)
         if args.command == "once":
-            adv.scan()
-            decisions = read_decisions(cfg)
-            now = time.time()
-            for worker in sorted(adv.ledgers):
-                if args.worker and worker != args.worker:
-                    continue
-                got = adv.check(worker, decisions, now, trigger="once")
-                print(f"worker={worker} notes={got['emitted']} dropped_no_evidence={got['dropped']} "
-                      f"suppressed={got['suppressed']}")
-            adv.heartbeat(now)
+            with one_pass(cfg):
+                adv = Advisor(cfg)
+                adv.scan()
+                decisions = read_decisions(cfg)
+                now = time.time()
+                for worker in sorted(adv.ledgers):
+                    if args.worker and worker != args.worker:
+                        continue
+                    got = adv.check(worker, decisions, now, trigger="once")
+                    print(f"worker={worker} notes={got['emitted']} dropped_no_evidence={got['dropped']} "
+                          f"suppressed={got['suppressed']}")
+                adv.heartbeat(now)
             return 0
+        adv = Advisor(cfg)
         while True:
-            adv.tick(time.time())
+            with one_pass(cfg):
+                adv.state = State(cfg)  # a once between ticks may have saved notes since
+                adv.tick(time.time())
             time.sleep(cfg.tick)
     except Refused as error:
         print(f"mfr-advisor: {error}", file=sys.stderr)
