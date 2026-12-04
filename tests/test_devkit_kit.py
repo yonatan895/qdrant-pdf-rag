@@ -1249,9 +1249,11 @@ def test_hardened_opencode_config_carries_the_required_settings_and_no_secret():
     assert config["autoupdate"] is False and config["share"] == "disabled"
     assert config["enabled_providers"] == ["site-litellm"] and "$schema" not in config
     provider = config["provider"]["site-litellm"]
-    # Setting 3: explicit timeouts, 30 s each (a silently dropped LiteLLM path hung > 300 s without).
-    assert {k: provider["options"][k] for k in ("timeout", "headerTimeout", "chunkTimeout")} == {
-        "timeout": 30000, "headerTimeout": 30000, "chunkTimeout": 30000}
+    # Setting 3: header and chunk timeouts, 30 s each (a silently dropped LiteLLM path hung
+    # > 300 s without). No total `timeout`: it cut a healthy 45 s stream on every attempt.
+    assert {k: provider["options"][k] for k in ("headerTimeout", "chunkTimeout")} == {
+        "headerTimeout": 30000, "chunkTimeout": 30000}
+    assert "timeout" not in provider["options"]
     assert provider["options"]["baseURL"] == "{env:MFR_LLM_BASE_URL}"
     assert provider["options"]["apiKey"] == "{file:/run/secrets/mfr-dev-litellm}"
     assert config["model"] == "site-litellm/{env:MFR_LLM_MODEL}"
