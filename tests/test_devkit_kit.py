@@ -3736,6 +3736,84 @@ def test_a_worker_that_moves_its_head_during_prune_is_kept(pruning):
     assert "worker=w-done pruned=no reason=not-on-gitlab" in _prune(ctx).stdout.splitlines()
 
 
+@pytest.mark.xfail(strict=True, reason="a resumed removal takes its tree, branch and proof from the record unproven")
+def test_a_removal_record_touches_only_its_own_names_tree_and_branch(pruning):
+    ctx = pruning
+    tree = ctx["worktrees"] / "w-ahead"
+    head = _git(tree, "rev-parse", "HEAD")
+    planted = ctx["state"] / "archive" / "w-zz-20261124T000000Z"
+    planted.mkdir(parents=True)
+    (planted / "prune.json").write_text(json.dumps({
+        "name": "w-zz", "state": "removing", "proof": "forced", "worktree": str(tree), "head": head,
+        "branch": "agents/w-ahead", "base": None, "started": "2026-11-24T00:00:00Z"}) + "\n")
+    done = _prune(ctx)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "worker=w-ahead pruned=no reason=not-on-gitlab" in done.stdout.splitlines()
+    assert tree.is_dir() and _git(tree, "rev-parse", "HEAD") == head
+    assert _git(ctx["repo"], "rev-parse", "--verify", "refs/heads/agents/w-ahead") == head
+
+
+@pytest.mark.xfail(strict=True, reason="a resumed removal trusts the proof its record names")
+def test_a_resumed_prune_proves_the_worker_again_as_a_fresh_one_would(pruning):
+    ctx = pruning
+    done_tree, ahead_tree = ctx["worktrees"] / "w-done", ctx["worktrees"] / "w-ahead"
+    ctx["env"]["OC_FAIL"] = "1"  # each removal stops after its archive, with its record "removing"
+    assert _prune(ctx, "--force", "w-ahead").returncode == 1
+    del ctx["env"]["OC_FAIL"]
+    first_done, first_ahead = _archive(ctx, "w-done"), _archive(ctx, "w-ahead")
+    # Meanwhile GitLab lost w-done's branch, and nobody forces w-ahead again.
+    _git(ctx["bare"], "update-ref", "-d", "refs/heads/agents/w-done")
+    resumed = _prune(ctx)
+    assert resumed.returncode == 0, resumed.stdout + resumed.stderr
+    lines = resumed.stdout.splitlines()
+    assert "worker=w-done pruned=no reason=not-on-gitlab" in lines
+    assert "worker=w-ahead pruned=no reason=not-on-gitlab" in lines
+    assert done_tree.is_dir() and ahead_tree.is_dir() and "ses_done0" in _session_ids(ctx)
+    for archive in (first_done, first_ahead):
+        assert json.loads((archive / "prune.json").read_text())["state"] == "abandoned-not-on-gitlab"
+    # Proven again, each goes, into a new archive: w-done once GitLab holds its HEAD, w-ahead when forced.
+    _git(done_tree, "push", "-q", str(ctx["bare"]), "agents/w-done")
+    again = _prune(ctx, "--force", "w-ahead")
+    assert again.returncode == 0, again.stdout + again.stderr
+    lines = again.stdout.splitlines()
+    assert any(line.startswith("worker=w-done pruned=yes proof=branch ") for line in lines), lines
+    assert any(line.startswith("worker=w-ahead pruned=yes proof=forced ") for line in lines), lines
+    assert not done_tree.exists() and not ahead_tree.exists()
+    assert _archive(ctx, "w-done") != first_done and _archive(ctx, "w-ahead") != first_ahead
+    assert (_archive(ctx, "w-ahead") / "commits.bundle").is_file()
+
+
+# git that kills the prune calling it at the branch deletion, after the worktree went.
+KILL_AT_BRANCH_DELETE = """#!/bin/sh
+case " $* " in
+  *" update-ref -d refs/heads/agents/"*) [ -n "$KILL_PRUNE" ] && { kill -9 "$PPID"; exit 1; };;
+esac
+exec "$REAL_GIT" "$@"
+"""
+
+
+@pytest.mark.parametrize(("name", "extra", "proof"), [("w-done", (), "branch"), ("w-ahead", ("--force", "w-ahead"),
+                                                                                   "forced")])
+def test_a_prune_killed_after_the_worktree_went_finishes_on_the_next_run(pruning, name, extra, proof):
+    ctx = pruning
+    head = _git(ctx["worktrees"] / name, "rev-parse", "HEAD")
+    shim = ctx["tmp"] / "git"
+    shim.write_text(KILL_AT_BRANCH_DELETE)
+    shim.chmod(0o755)
+    ctx["env"].update(KILL_PRUNE="1", REAL_GIT=shutil.which("git"))
+    killed = _prune(ctx, *extra)
+    assert killed.returncode == -signal.SIGKILL
+    assert not (ctx["worktrees"] / name).exists()
+    assert _git(ctx["repo"], "rev-parse", "--verify", f"refs/heads/agents/{name}") == head
+    del ctx["env"]["KILL_PRUNE"]
+    resumed = _prune(ctx)  # an ordinary prune, --force not given again
+    assert resumed.returncode == 0, resumed.stdout + resumed.stderr
+    assert any(line.startswith(f"worker={name} pruned=yes proof={proof} ") for line in resumed.stdout.splitlines())
+    assert _git(ctx["repo"], "branch", "--list", f"agents/{name}") == ""
+    assert json.loads((_archive(ctx, name) / "prune.json").read_text())["state"] == "done"
+    assert not (ctx["briefs"] / f"{name}.meta.json").exists()
+
+
 def test_a_dry_run_names_what_prune_would_remove_and_removes_nothing(pruning):
     ctx = pruning
     before = sorted(p.name for p in ctx["worktrees"].iterdir())
