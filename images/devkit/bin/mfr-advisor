@@ -111,7 +111,7 @@ class Config:
         self.ledgers = Path(env.get("MFR_LEDGER_DIR") or self.work / ".mfr/ledger")
         self.notes = Path(env.get("MFR_ADVISOR_NOTES") or "/srv/mfr-notes")
         self.state_dir = Path(env.get("MFR_ADVISOR_STATE") or "/srv/mfr-advisor")
-        self.acks = Path(env.get("MFR_ADVISOR_ACKS") or self.work / ".mfr/acks.jsonl")
+        self.acks = Path(env.get("MFR_ADVISOR_ACKS") or "/srv/mfr-acks/acks.jsonl")
         self.decisions = env.get("MFR_DECISIONS_FILE") or ""
         self.hc = env.get("MFR_HC_BIN") or "hc"
         self.hc_home = Path(env.get("MFR_ADVISOR_HC_HOME") or self.work / "home")
@@ -955,10 +955,11 @@ class State:
 
 
 def acked_ids(cfg: Config) -> set[str]:
-    """Ids acknowledged with mfr-notes ack. The file is under /work, so any worker can write it:
-    an ack only clears a label count, it is never evidence."""
+    """Ids acknowledged with mfr-notes ack. On the VM the file is in the controller's volume, read-only
+    here and absent from the workers' container (docs/agents-vm.md#advisor); an ack only clears a label
+    count, it is never evidence."""
     out = set()
-    for raw in (read_untrusted(cfg.acks, cfg.work, 4 << 20) or b"").split(b"\n"):
+    for raw in (read_untrusted(cfg.acks, cfg.acks.parent, 4 << 20) or b"").split(b"\n"):
         with contextlib.suppress(ValueError):
             rec = json.loads(raw)
             if isinstance(rec, dict) and isinstance(rec.get("id"), str) and NOTE_ID.fullmatch(rec["id"]):

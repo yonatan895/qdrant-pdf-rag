@@ -357,8 +357,8 @@ on its path. The advisor also mounts `MFR_VM_WORK`, read-only.
 `MFR_VM_WORK` and `MFR_VM_SIDE/hc` read-only, `MFR_VM_SIDE/run` at `/run/mfr`, the
 standing-decisions file read-only, the LiteLLM URL, model and key, `MFR_WORKERS_HC_SOCKET`,
 `MFR_LEDGER_DIR=/home/ctl/ledger` and `KUBECONFIG=/dev/null`; no GitLab token. With the advisor
-on it also gets `MFR_VM_SIDE/notes` read-only at `/work/.mfr/notes` and `MFR_ADVISOR_SEND` and
-`MFR_ADVISOR_CONTROLLER`. Both containers' main program keeps their own hc core running, the
+on it also gets `MFR_VM_SIDE/notes` read-only at `/work/.mfr/notes`, `MFR_VM_SIDE/acks` at
+`/srv/mfr-acks` (`:U`; `MFR_NOTES_ACKS`), and `MFR_ADVISOR_SEND` and `MFR_ADVISOR_CONTROLLER`. Both containers' main program keeps their own hc core running, the
 controller's also runs `mfr-notes relay` when `MFR_VM_ADVISOR_SEND=controller`; `start` makes
 `MFR_VM_SIDE/hc` mode 0770.
 
@@ -492,7 +492,8 @@ commands into the controller's TUI or shell. The controller therefore runs in it
 | `/work` | read-write | read-only |
 | hc core | its own, socket `/run/mfr-hc/hc.sock` (`MFR_VM_SIDE/hc`, `HC_SOCKET`) | its own, under `/home/ctl`; the workers' socket read-only, named by `MFR_WORKERS_HC_SOCKET` |
 | `/run/mfr` (broker) | read-write | read-write |
-| Advisor notes (`MFR_VM_SIDE/notes`) | read-only at `/work/.mfr/notes` | read-only at `/work/.mfr/notes`; `mfr-notes relay` types the line about a new note into its own terminal |
+| Advisor notes (`MFR_VM_SIDE/notes`) | read-only at `/work/.mfr/notes` | read-only at `/work/.mfr/notes`; `mfr-notes relay` types the line about a new note into its own terminal, retrying while the terminal is busy or absent |
+| Acknowledgements (`MFR_VM_SIDE/acks`) | not mounted | read-write at `/srv/mfr-acks` (read-only in the advisor) |
 | Secrets | dev LiteLLM key | dev LiteLLM key (no GitLab token) |
 
 - **Nothing the controller runs is the workers' to write.** Its `HOME` (shell startup files, git,
@@ -729,7 +730,8 @@ changes nothing in `/work` and never talks to a worker.
   containers](#side-containers)): `MFR_VM_WORK` read-only at `/work`, `MFR_VM_SIDE/notes`
   read-write at `/srv/mfr-notes` (inside `mfr-agents` and `mfr-controller` the same directory is
   `/work/.mfr/notes`, read-only), `MFR_VM_SIDE/advisor` for its state, `MFR_VM_SIDE/hc`
-  read-only (the workers' hc core, for the labels), and the
+  read-only (the workers' hc core, for the labels), `MFR_VM_SIDE/acks` read-only at
+  `/srv/mfr-acks` (the controller's acknowledgements), and the
   standing-decisions file read-only. No GitLab secret, ever; the dev LiteLLM key and a
   network only when the model stage is on (`--network=none` otherwise). It ticks every 10 s
   and checks a worker on its `end` record, every `MFR_ADVISOR_INTERVAL_S` (300) once 20 new
@@ -794,13 +796,15 @@ changes nothing in `/work` and never talks to a worker.
   the controller's own core, which no other container reaches
   ([controller isolation](#controller-isolation)), so the controller's container types the line
   itself: `mfr-notes relay`, on each 10 s pass of its main program, reads `notes.jsonl`
-  (read-only) and sends the line once for each note that appeared since its last pass; the
-  advisor's own send stays off.
+  (read-only) and sends the line once for each note that appeared since its first pass; while
+  the terminal is busy or absent the note stays pending (and open in `mfr-notes list`) and the
+  next pass tries again. The advisor's own send stays off.
 - **Reading them.** `mfr-notes list [--worker <name>] [--all] [--count]`, `mfr-notes show
   <id>`, `mfr-notes ack <id> --reason "<text>"` (1 to 240 printable characters, appended to
-  `/work/.mfr/acks.jsonl`; acknowledgements live in the worker-writable tree, so they record a
-  decision, they do not enforce one; in the controller, whose `/work` is read-only, `ack` runs
-  the same command in `mfr-agents` with `hc run` on the workers' core). `--count` prints `unknown` and exits 3 when the
+  `/srv/mfr-acks/acks.jsonl` in the controller: `MFR_VM_SIDE/acks`, the controller's own
+  volume (`:U`, its uid), read-only in the advisor and not mounted in `mfr-agents`, so no
+  worker can write, change or delete an ack, and an `acks.jsonl` a worker leaves under
+  `/work` is never read; an ack records the controller's decision, it does not enforce one). `--count` prints `unknown` and exits 3 when the
   heartbeat is older than two minutes. `mfr-agent-workers collect` adds `notes=<n|unknown>
   notes_file=<path>` per worker and `advisor=present|absent` to its summary; `mfr-gitlab
   mr-draft` ends the description with `Open advisor notes: <n>`. The controller TUI loads
@@ -952,7 +956,9 @@ From Windows (OpenSSH client): `ssh -t agents@<vm> w-1` attaches to terminal `w-
 with `hc attach --observe` (it never types or resizes; `Ctrl+\` detaches),
 `ssh -t agents@<vm> controller/ctl` attaches the same way to the controller's terminal
 `ctl` in its own core ([controller isolation](#controller-isolation)), and
-`ssh agents@<vm>` with no name lists both cores' terminals, the workers' first. Any other request is refused, so the
+`ssh agents@<vm>` with no name lists both cores' terminals, the workers' first. Watching the
+controller is deliberate: its terminal holds no secret (the LiteLLM key is a Podman secret
+file, never typed), and the viewer is the same person who drives it. Any other request is refused, so the
 key opens no shell. Rootless Podman finds its containers through `HOME` and
 `XDG_RUNTIME_DIR`, so `observe` keeps the account's own (`/run/user/<uid>` when unset).
 
@@ -1037,7 +1043,8 @@ pin until then.
   by a model turn: OpenCode's paths and `session list` in the controller (a worker-seeded
   session is absent; the worker sees it), the interactive shell's environment, the absent
   skills directory, and git status with the planted global config; the controller's TUI ran
-  only as the relay's target. The hc client and `mfr-gitlab` read replies from servers a
+  only as the relay's target. The shared label `z` on `MFR_VM_WORK`, `MFR_VM_SIDE/hc` and
+  `MFR_VM_SIDE/acks` (`:U,z`) is unproven under SELinux. The hc client and `mfr-gitlab` read replies from servers a
   worker can replace. `hc read` strips escape sequences; whether `hc attach --observe`
   and herdr-app pass a worker's sequences to the person's terminal is not checked.
 - hc reads `notes = false` from that file (a malformed file there is refused, so it is

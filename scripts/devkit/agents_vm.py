@@ -93,6 +93,10 @@ ADVISOR_TOOLS = ("mfr-advisor", "mfr-notes")
 ADVISOR_CPUS, ADVISOR_MIB, ADVISOR_PIDS = 1, 1024, 256
 # Where the notes appear in mfr-agents (read-only) and in the advisor (read-write).
 NOTES_MOUNT, ADVISOR_NOTES, ADVISOR_STATE = "/work/.mfr/notes", "/srv/mfr-notes", "/srv/mfr-advisor"
+# Acknowledgements of the advisor's notes: the controller's own volume (MFR_VM_SIDE/acks, chowned to its uid),
+# read-only in the advisor, absent from mfr-agents (docs/agents-vm.md#advisor).
+ACKS_MOUNT = "/srv/mfr-acks"
+ACKS_FILE = f"{ACKS_MOUNT}/acks.jsonl"
 GITLAB_TARGET = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 GITLAB_PROJECT = re.compile(r"[0-9]{1,12}|[A-Za-z0-9_][A-Za-z0-9._-]*(?:/[A-Za-z0-9_][A-Za-z0-9._-]*){1,9}")
 # The maintainer's standing decisions (docs/agents-vm.md#standing-decisions): outside MFR_VM_WORK,
@@ -724,10 +728,12 @@ def advisor_args(site: Site, decisions: list[str]) -> list[str]:
             f"--volume={site.side / 'notes'}:{ADVISOR_NOTES}{shared_suffix(site)}",
             f"--volume={site.side / 'advisor'}:{ADVISOR_STATE}{site.volume_suffix}",
             f"--volume={site.side / 'hc'}:{HC_DIR}{read_only(shared_suffix(site))}",
+            f"--volume={site.side / 'acks'}:{ACKS_MOUNT}{read_only(shared_suffix(site))}",
             *decisions,
             f"--env=HOME={ADVISOR_STATE}/home", "--env=KUBECONFIG=/dev/null",
             f"--env=MFR_ADVISOR_NOTES={ADVISOR_NOTES}", f"--env=MFR_ADVISOR_STATE={ADVISOR_STATE}",
-            f"--env=MFR_ADVISOR_HC_SOCKET={HC_SOCKET}", "--env=MFR_ADVISOR_SEND=off",
+            f"--env=MFR_ADVISOR_HC_SOCKET={HC_SOCKET}", f"--env=MFR_ADVISOR_ACKS={ACKS_FILE}",
+            "--env=MFR_ADVISOR_SEND=off",
             *model, site.image, ADVISOR, "watch"]
 
 
@@ -771,7 +777,10 @@ def controller_args(site: Site) -> list[str]:
     if site.advisor:
         # The advisor's notes, read-only, where mfr-agents has them; the line about a new note is typed
         # into the controller's terminal by the controller itself (keeper, mfr-notes relay).
+        shared = shared_suffix(site).lstrip(":")
         argv += [f"--volume={site.side / 'notes'}:{NOTES_MOUNT}{ro}",
+                 f"--volume={site.side / 'acks'}:{ACKS_MOUNT}:U" + (f",{shared}" if shared else ""),
+                 f"--env=MFR_NOTES_ACKS={ACKS_FILE}",
                  f"--env=MFR_ADVISOR_SEND={site.advisor_send}",
                  f"--env=MFR_ADVISOR_CONTROLLER={site.advisor_controller}"]
     return argv + [f"--secret={name}" for name in SECRETS]
@@ -1004,7 +1013,7 @@ def start(site: Site) -> int:
               "start and mfr-gitlab answers GL020 (docs/agents-vm.md#gitlab-broker)", file=sys.stderr)
     # quiet_hc creates work/home itself, by descriptor: a link the workers left there is refused, not followed.
     for directory in (site.side / "run", site.side / "broker" / "home", site.side / "hc", site.side / "controller",
-                      site.side / "notes", site.side / "advisor" / "home", site.work):
+                      site.side / "notes", site.side / "acks", site.side / "advisor" / "home", site.work):
         directory.mkdir(parents=True, exist_ok=True)
     (site.side / "hc").chmod(0o770)  # the kit uid and group 0 (the controller); no one else
     quiet_hc(site.work)

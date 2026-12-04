@@ -4253,13 +4253,14 @@ def test_mfr_notes_lists_shows_acks_and_counts_open_notes(tmp_path):
 RELAY_HC = """#!/bin/sh
 printf '%s|HC_SOCKET=%s\\n' "$*" "${HC_SOCKET-unset}" >> "{log}"
 case "$1" in
-  run) [ -n "$FAKE_ACK_FAILS" ] && exit 1; echo "note ${12} acked" ;;
-  send) [ -e "$FAKE_BUSY" ] && { echo '{"error":{"kind":"status_mismatch"}}'; exit 10; }; echo '{"started":true}' ;;
+  send) [ -e "$FAKE_BUSY" ] && { echo '{"error":{"kind":"status_mismatch"}}'; exit 10; }
+        [ -e "$FAKE_ABSENT" ] && { echo '{"error":{"kind":"not_found"}}' >&2; exit 1; }
+        echo '{"started":true}' ;;
 esac
 """
 
 
-def test_the_controller_relays_each_new_note_line_into_its_own_terminal_and_acks_through_the_workers(tmp_path):
+def test_the_controller_relays_each_new_note_line_into_its_own_terminal_until_it_is_typed(tmp_path):
     notes = tmp_path / "notes"
     notes.mkdir()
     log = tmp_path / "hc.log"
@@ -4268,7 +4269,9 @@ def test_the_controller_relays_each_new_note_line_into_its_own_terminal_and_acks
     fake.chmod(0o755)
     home = tmp_path / "home"
     env = {"MFR_NOTES_DIR": str(notes), "MFR_HC_BIN": str(fake), "HOME": str(home), "HC_SOCKET": "/elsewhere",
-           "MFR_ADVISOR_CONTROLLER": "ctl", "FAKE_BUSY": str(tmp_path / "busy")}
+           "MFR_ADVISOR_CONTROLLER": "ctl", "FAKE_BUSY": str(tmp_path / "busy"), "FAKE_ABSENT": str(tmp_path / "absent"),
+           "MFR_NOTES_ACKS": str(tmp_path / "acks/acks.jsonl")}
+    state = home / ".local/state/mfr-notes/relayed.json"
 
     def write(*rows):
         (notes / "notes.jsonl").write_text("".join(json.dumps({"id": f"{n:016x}", "worker": w, "check": "C3",
@@ -4278,31 +4281,30 @@ def test_the_controller_relays_each_new_note_line_into_its_own_terminal_and_acks
     assert _notes_cli(env, "relay").returncode == 0 and not log.exists()
     write((1, "w-1"), (2, "w-2"), (3, "../x"))
     sent = f"send --json --if idle ctl [mfr-advisor] note {2:016x} for w-2: /work/.mfr/notes/w-2.md|HC_SOCKET=unset"
-    # A busy controller: nothing typed, the line waits for the next pass.
-    (tmp_path / "busy").touch()
+    # A busy controller, then none at all: nothing typed, the note stays pending (and open in list).
+    for cause in ("busy", "absent"):
+        (tmp_path / cause).touch()
+        assert _notes_cli(env, "relay").returncode == 0
+        (tmp_path / cause).unlink()
+        assert json.loads(state.read_text()) == [f"{1:016x}"]
+        assert f"{2:016x} w-2 C3 open" in _notes_cli(env, "list").stdout
     assert _notes_cli(env, "relay").returncode == 0
-    (tmp_path / "busy").unlink()
-    assert _notes_cli(env, "relay").returncode == 0
-    assert _notes_cli(env, "relay").returncode == 0  # once per note
+    assert _notes_cli(env, "relay").returncode == 0  # typed once
     # The fixed sentence only, into the controller's own core (no HC_SOCKET from outside), never note text.
-    assert log.read_text().splitlines() == [sent, sent]
-    assert json.loads((home / ".local/state/mfr-notes/relayed.json").read_text()) == [f"{1:016x}", f"{2:016x}"]
+    assert log.read_text().splitlines() == [sent, sent, sent]
+    assert json.loads(state.read_text()) == [f"{1:016x}", f"{2:016x}"]
     bad = _notes_cli({**env, "MFR_ADVISOR_CONTROLLER": "dev/t1"}, "relay")
     assert (bad.returncode, bad.stderr) == (2, "mfr-notes: MFR_ADVISOR_CONTROLLER is not a terminal name\n")
-    # In the controller (/work read-only) ack runs in the workers' container through their core.
+    # The controller's acknowledgement goes to its own acks file, never through hc and never under /work.
     log.unlink()
-    ctl = {**env, "MFR_WORKERS_HC_SOCKET": "/run/mfr-hc/hc.sock", "MFR_NOTES_ACKS": str(tmp_path / "ro/acks")}
-    done = _notes_cli(ctl, "ack", f"{2:016x}", "--reason", "read it")
-    assert (done.returncode, done.stdout) == (0, f"note {2:016x} acked\n")
-    call = log.read_text().splitlines()
-    assert len(call) == 1 and re.fullmatch(
-        rf"run --name mfr-ack-[0-9a-f]{{8}} --no-parent --cwd /work --timeout 60 -- mfr-notes ack {2:016x} "
-        r"--reason read it\|HC_SOCKET=/run/mfr-hc/hc\.sock", call[0]), call
-    assert not (tmp_path / "ro").exists()
-    failed = _notes_cli({**ctl, "FAKE_ACK_FAILS": "1"}, "ack", f"{2:016x}", "--reason", "read it")
-    assert (failed.returncode, failed.stderr) == (2, "mfr-notes: the acknowledgement could not be written\n")
-    unknown = _notes_cli(ctl, "ack", f"{9:016x}", "--reason", "read it")
-    assert (unknown.returncode, unknown.stderr) == (2, "mfr-notes: no note with that id\n")
+    done = _notes_cli(env, "ack", f"{2:016x}", "--reason", "read it")
+    assert (done.returncode, done.stdout) == (0, f"note {2:016x} acked\n") and not log.exists()
+    assert json.loads((tmp_path / "acks/acks.jsonl").read_text())["id"] == f"{2:016x}"
+    # By default the acks are /srv/mfr-acks/acks.jsonl (the controller's volume): a file under /work is not read.
+    source = NOTES_BIN.read_text()
+    assert source.count('"/srv/mfr-acks/acks.jsonl"') == 1 and "/work/.mfr/acks" not in source
+    default = {k: v for k, v in env.items() if k != "MFR_NOTES_ACKS"}
+    assert f"{2:016x} w-2 C3 open" in _notes_cli(default, "list").stdout
 
 
 def test_collect_reports_each_workers_open_notes_and_whether_the_advisor_runs(workers_repo):
@@ -4349,7 +4351,11 @@ def test_the_advisor_container_reads_work_read_only_and_holds_no_gitlab_secret(t
     assert _flag_values(argv, "--volume=") == [
         "/home/agents/work:/work:ro,z", "/home/agents/side/notes:/srv/mfr-notes:z",
         "/home/agents/side/advisor:/srv/mfr-advisor:Z", "/home/agents/side/hc:/run/mfr-hc:ro,z",
+        "/home/agents/side/acks:/srv/mfr-acks:ro,z",
         "/etc/mfr-agents/standing-decisions.md:/etc/mfr-agents/standing-decisions.md:ro"]
+    # The controller's acknowledgements, read-only; mfr-agents has no route to them.
+    assert "--env=MFR_ADVISOR_ACKS=/srv/mfr-acks/acks.jsonl" in argv
+    assert not [a for a in vm.run_args(site) if "acks" in a]
     # The model stage is off: no key, no network, no LiteLLM address, and never a GitLab secret.
     assert _flag_values(argv, "--secret=") == [] and not [a for a in argv if "LLM" in a or "gitlab" in a.lower()]
     # The advisor reaches only the workers' hc core (labels); it never types into the controller.
@@ -4371,7 +4377,7 @@ def test_the_advisor_container_reads_work_read_only_and_holds_no_gitlab_secret(t
     plain = vm.advisor_args(vm.load_site(_site(tmp_path, MFR_VM_VOLUME_LABEL="none")), [])
     assert _flag_values(plain, "--volume=") == ["/home/agents/work:/work:ro", "/home/agents/side/notes:/srv/mfr-notes",
                                                 "/home/agents/side/advisor:/srv/mfr-advisor",
-                                                "/home/agents/side/hc:/run/mfr-hc:ro"]
+                                                "/home/agents/side/hc:/run/mfr-hc:ro", "/home/agents/side/acks:/srv/mfr-acks:ro"]
     off = vm.load_site(_site(tmp_path, MFR_VM_ADVISOR="off"))
     assert [name for name, _ in vm.side_containers(off, True)] == ["mfr-gitlab-broker"]
     assert [name for name, _ in vm.side_containers(site, False)] == ["mfr-advisor"]
@@ -4388,7 +4394,8 @@ def test_controller_container_runs_as_its_own_uid_with_work_and_the_workers_core
     assert _flag_values(argv, "--volume=") == [
         "/home/agents/side/controller:/home/ctl:U,Z", "/home/agents/work:/work:ro,z",
         "/home/agents/side/hc:/run/mfr-hc:ro,z", "/home/agents/side/run:/run/mfr:z",
-        "/home/agents/side/notes:/work/.mfr/notes:ro,z"]
+        "/home/agents/side/notes:/work/.mfr/notes:ro,z", "/home/agents/side/acks:/srv/mfr-acks:U,z"]
+    assert "--env=MFR_NOTES_ACKS=/srv/mfr-acks/acks.jsonl" in argv
     assert {"--env=HOME=/home/ctl", "--env=KUBECONFIG=/dev/null", "--env=MFR_WORKERS_HC_SOCKET=/run/mfr-hc/hc.sock",
             "--env=MFR_LEDGER_DIR=/home/ctl/ledger", "--env=MFR_LLM_MODEL=site-reasoning"} <= set(argv)
     assert not [a for a in argv if a.startswith("--env=HC_")]

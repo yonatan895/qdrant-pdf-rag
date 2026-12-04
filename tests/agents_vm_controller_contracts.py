@@ -241,7 +241,8 @@ class Pair:
                                                      for kind in ("agents", "controller", "broker"))
         # start's own steps, in its order: the directories, hc quieted, the side container, then the two.
         for directory in (self.site.side / "run", self.site.side / "broker/home", self.site.side / "hc",
-                          self.site.side / "controller", self.site.side / "notes", self.site.work):
+                          self.site.side / "controller", self.site.side / "notes", self.site.side / "acks",
+                          self.site.work):
             directory.mkdir(parents=True, exist_ok=True)
         (self.site.side / "hc").chmod(0o770)
         vm.quiet_hc(self.site.work)
@@ -435,24 +436,42 @@ def test_the_controller_types_the_line_about_a_new_advisor_note_into_its_own_ter
     # The notes are read-only in both containers; the advisor alone writes them.
     refused = "touch /work/.mfr/notes/x 2>/dev/null; echo rc=$?"
     assert [pair.sh(c, refused).stdout.strip() for c in (pair.agents, pair.controller)] == ["rc=1", "rc=1"]
-    # The controller's main program (keeper, relay on) has recorded note 1 by now; its terminal appears, then
-    # note 2, which the next pass types into it (--if idle: only once the terminal reports idle).
-    assert '"' + f"{1:016x}" + '"' in _poll(pair, 'cat "$HOME/.local/state/mfr-notes/relayed.json"', f"{1:016x}")
-    # The controller's TUI (the image's OpenCode; hc reports it idle once it has drawn).
+    # The controller's main program (keeper, relay on) recorded the empty notes file at its start. A new
+    # note while the controller's terminal does not exist stays pending, pass after pass.
+    (notes / "notes.jsonl").write_text(json.dumps(row) + "\n" + json.dumps({**row, "id": f"{2:016x}"}) + "\n")
+    time.sleep(25)
+    assert f"{1:016x}" not in pair.sh(pair.controller, 'cat "$HOME/.local/state/mfr-notes/relayed.json"').stdout
+    # The controller's TUI (the image's OpenCode; hc reports it idle once it has drawn): the line arrives.
     pair.sh(pair.controller, "mkdir -p /tmp/ctl-tui && cd /tmp/ctl-tui && "
                              "hc run --bg --json --name ctl --no-parent -- mfr-opencode >/dev/null")
-    (notes / "notes.jsonl").write_text(json.dumps(row) + "\n" + json.dumps({**row, "id": f"{2:016x}"}) + "\n")
-    line = f"[mfr-advisor] note {2:016x} for w-one: /work/.mfr/notes/w-one.md"
+    line = f"[mfr-advisor] note {1:016x} for w-one: /work/.mfr/notes/w-one.md"
     screen = _poll(pair, "hc read ctl", line)
-    assert line in screen and f"note {1:016x}" not in screen and "INJ_note_text_ZQ" not in screen, screen
+    assert line in screen and "INJ_note_text_ZQ" not in screen, screen
     time.sleep(12)  # one more pass: typed once
     assert pair.sh(pair.controller, "hc read ctl").stdout.count(line) == 1
-    # The controller's acknowledgement is written in the workers' container (its own /work is read-only),
-    # through real hc run; the record is there for the workers' tools and the advisor.
+    # The controller's acknowledgement goes to its own volume (MFR_VM_SIDE/acks), owned by its uid.
     acked = _podman("exec", pair.controller, "mfr-notes", "ack", f"{2:016x}", "--reason", "read it", check=False)
     assert (acked.returncode, acked.stdout) == (0, f"note {2:016x} acked\n"), acked.stdout + acked.stderr
-    record = json.loads(pair.sh(pair.agents, "tail -n 1 /work/.mfr/acks.jsonl").stdout)
-    assert (record["id"], record["reason"]) == (f"{2:016x}", "read it")
+    assert pair.sh(pair.controller, "stat -c %u /srv/mfr-acks /srv/mfr-acks/acks.jsonl").stdout.split() == \
+        [str(vm.CONTROLLER_UID)] * 2
+    # A worker can neither reach the acks nor forge one: mfr-agents has no such mount, and an acks file it
+    # plants under /work is never read (note 1 stays open for the controller).
+    assert pair.sh(pair.agents, "ls /srv/mfr-acks 2>/dev/null; echo rc=$?").stdout.strip() == "rc=2"
+    forged = json.dumps({"id": f"{1:016x}", "t": "2026-12-04T00:00:00Z", "by": "ctl", "reason": "forged"})
+    pair.sh(pair.agents, f"mkdir -p /work/.mfr && printf '%s\\n' '{forged}' >> /work/.mfr/acks.jsonl")
+    listed = _podman("exec", pair.controller, "mfr-notes", "list", "--all").stdout
+    assert f"{1:016x} w-one C4 open" in listed and f"{2:016x} w-one C4 acked" in listed, listed
+    # The advisor's view (its mounts from advisor_args, as the kit uid the workers share): it reads the acks
+    # and can create, change or delete nothing there.
+    advisor = [a for a in vm.advisor_args(pair.site, []) if a.startswith("--volume=") and "acks" in a]
+    assert len(advisor) == 1 and advisor[0].startswith(f"--volume={pair.site.side / 'acks'}:/srv/mfr-acks:ro"), advisor
+    view = _podman("run", "--rm", "--network=none", "--pull=never", vm.USERNS, vm.RUN_USER, *advisor, pair.image,
+                   "sh", "-c", "grep -c 'read it' /srv/mfr-acks/acks.jsonl;"
+                   " touch /srv/mfr-acks/x 2>/dev/null; echo create=$?;"
+                   " echo y >> /srv/mfr-acks/acks.jsonl 2>/dev/null; echo change=$?;"
+                   " rm -f /srv/mfr-acks/acks.jsonl 2>/dev/null; echo delete=$?", check=False).stdout.split()
+    assert view == ["1", "create=1", "change=1", "delete=1"], view
+    assert json.loads((pair.site.side / "acks/acks.jsonl").read_text().splitlines()[-1])["reason"] == "read it"
     pair.sh(pair.controller, "hc kill ctl >/dev/null 2>&1; true")
 
 
