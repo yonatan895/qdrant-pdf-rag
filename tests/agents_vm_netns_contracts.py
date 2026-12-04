@@ -75,8 +75,9 @@ def test_fence_in_a_rootless_netns_limits_only_the_agents_uid_and_start_fails_cl
     assert connected(b["other"]) == everything, b["other"]
     assert connected(b["root"]) == everything, b["root"]
     assert (b["proof"], b["proof_fence_off"]) == (0, 1)
-    # Fenced, start runs three long-lived containers: the GitLab broker, the advisor, then mfr-agents.
-    assert b["start"]["rc"] == 0 and b["start"]["podman_run"] == 3
+    # Fenced, start runs four long-lived containers: the GitLab broker, the advisor, mfr-agents, then the
+    # controller.
+    assert b["start"]["rc"] == 0 and b["start"]["podman_run"] == 4
     # The old `meta skuid != uid accept` rule must fail here, so the pass above is not vacuous.
     for who in ("other", "root"):
         assert x[who]["ipv6-gitlab-fresh-neighbour"] != "connected", x[who]
@@ -86,4 +87,4 @@ def test_fence_in_a_rootless_netns_limits_only_the_agents_uid_and_start_fails_cl
     assert (c["remove"], c["remove_again"], c["loaded"], c["proof_fence_off"]) == (0, 0, False, 0)
     assert c["start"]["rc"] == 2 and c["start"]["podman_run"] == 0
     d = report["D_reinstall"]
-    assert (d["install"], d["proof"], d["start"]["rc"], d["start"]["podman_run"]) == (0, 0, 0, 3)
+    assert (d["install"], d["proof"], d["start"]["rc"], d["start"]["podman_run"]) == (0, 0, 0, 4)

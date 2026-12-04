@@ -4,6 +4,7 @@
     mfr-notes list [--worker NAME] [--all] [--count]
     mfr-notes show ID
     mfr-notes ack ID --reason TEXT
+    mfr-notes relay
 
 The notes are written by the mfr-advisor container into MFR_NOTES_DIR (default
 /work/.mfr/notes, a read-only mount in mfr-agents). list shows the open notes (--all: acknowledged
@@ -11,7 +12,16 @@ ones too), one line each: id, worker, check, open or acked, headline. --count pr
 open notes, or "unknown" with exit 3 when the advisor has not written its heartbeat in the last
 two minutes (it is off or down). show prints one note. ack records that a person or the
 controller read the note and decided, in MFR_NOTES_ACKS (default /work/.mfr/acks.jsonl): that
-file is under /work, so any worker can write it too; an ack is a claim, never a merge gate.
+file is under /work, so any worker can write it too; an ack is a claim, never a merge gate. In
+the controller's container (MFR_WORKERS_HC_SOCKET set; its /work is read-only) ack runs this same
+command in the workers' container through their hc core (hc run).
+relay, run by the controller's container on every pass of its main loop, types
+`[mfr-advisor] note <id> for <worker>: /work/.mfr/notes/<worker>.md` into the controller's own
+terminal MFR_ADVISOR_CONTROLLER (default ctl) with `hc send --if idle`, once for each note that
+appeared since its first pass (which only records what is there), on the first pass that finds that
+terminal idle (or absent: then mfr-notes list is where the note shows); what it has handled is in
+~/.local/state/mfr-notes/relayed.json. The advisor never reaches the controller's hc core
+(docs/agents-vm.md#controller-isolation).
 Messages are fixed text plus ids.
 """
 from __future__ import annotations
@@ -22,6 +32,8 @@ import datetime
 import json
 import os
 import re
+import secrets
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -121,7 +133,29 @@ def show(args: argparse.Namespace) -> int:
     return 0
 
 
+def hc_env(socket: str) -> dict[str, str]:
+    """hc against the given core: HC_SOCKET names it and no other HC_* variable is kept."""
+    env = {key: value for key, value in os.environ.items() if not key.startswith("HC_")}
+    env["HC_SOCKET"] = socket
+    return env
+
+
 def ack(args: argparse.Namespace) -> int:
+    socket = os.environ.get("MFR_WORKERS_HC_SOCKET")
+    if socket:
+        find(args.id)
+        argv = [os.environ.get("MFR_HC_BIN") or "hc", "run", "--name", f"mfr-ack-{secrets.token_hex(4)}",
+                "--no-parent", "--cwd", "/work", "--timeout", "60", "--", "mfr-notes", "ack", args.id,
+                "--reason", args.reason or ""]
+        try:
+            done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                  env=hc_env(socket), check=False, timeout=90)
+        except (OSError, subprocess.SubprocessError):
+            raise Refused("the acknowledgement could not be written") from None
+        if done.returncode != 0 or done.stdout.strip() != f"note {args.id} acked":
+            raise Refused("the acknowledgement could not be written")
+        print(f"note {args.id} acked")
+        return 0
     note = find(args.id)
     reason = args.reason or ""
     if not (1 <= len(reason) <= REASON_MAX) or CONTROL.search(reason) or not reason.strip():
@@ -141,6 +175,44 @@ def ack(args: argparse.Namespace) -> int:
     return 0
 
 
+def send_line(target: str, note: dict) -> bool:
+    """Type the fixed sentence (never note text) into the controller's own core; False only while the
+    terminal exists but is not idle, so the line waits for it. Any other outcome (no such terminal, hc
+    missing) settles the note: mfr-notes list still shows it."""
+    line = f"[mfr-advisor] note {note['id']} for {note['worker']}: /work/.mfr/notes/{note['worker']}.md"
+    try:
+        done = subprocess.run([os.environ.get("MFR_HC_BIN") or "hc", "send", "--json", "--if", "idle", target, line],
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False, timeout=30,
+                              env={key: value for key, value in os.environ.items() if not key.startswith("HC_")})
+    except (OSError, subprocess.SubprocessError):
+        return True
+    return done.returncode == 0 or '"status_mismatch"' not in done.stdout + done.stderr
+
+
+def relay(_args: argparse.Namespace) -> int:
+    target = os.environ.get("MFR_ADVISOR_CONTROLLER") or "ctl"
+    if not WORKER.fullmatch(target):
+        raise Refused("MFR_ADVISOR_CONTROLLER is not a terminal name")
+    state = Path.home() / ".local/state/mfr-notes/relayed.json"
+    current = [n for n in notes() if WORKER.fullmatch(n["worker"])]
+    try:
+        seen = set(json.loads(state.read_text(encoding="utf-8")))
+        first = False
+    except (OSError, ValueError, TypeError):
+        seen, first = set(), True
+    for note in current:
+        if note["id"] in seen:
+            continue
+        if not first and not send_line(target, note):
+            continue  # the terminal is not idle: the next pass tries again
+        seen.add(note["id"])
+    state.parent.mkdir(parents=True, exist_ok=True)
+    staged = state.with_suffix(".new")
+    staged.write_text(json.dumps(sorted(seen)), encoding="utf-8")
+    staged.replace(state)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="mfr-notes", description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
@@ -153,9 +225,10 @@ def main(argv: list[str] | None = None) -> int:
     ak = sub.add_parser("ack")
     ak.add_argument("id")
     ak.add_argument("--reason", required=True)
+    sub.add_parser("relay")
     args = parser.parse_args(argv)
     try:
-        return {"list": list_notes, "show": show, "ack": ack}[args.command](args)
+        return {"list": list_notes, "show": show, "ack": ack, "relay": relay}[args.command](args)
     except Refused as error:
         print(f"mfr-notes: {error}", file=sys.stderr)
         return 2

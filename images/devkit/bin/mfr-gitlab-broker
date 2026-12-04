@@ -497,6 +497,14 @@ class Broker:
                 raise FileNotFoundError
         except FileNotFoundError:
             os.mkdir(self.spool_path, 0o700)
+        # Group 0 (the agents user's group) is the controller's, which runs as its own uid
+        # (docs/agents-vm.md#controller-isolation); a spool an older broker made 0700 is opened up too.
+        with contextlib.suppress(OSError):
+            fd = os.open(self.spool_path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+            try:
+                os.fchmod(fd, 0o770)
+            finally:
+                os.close(fd)
 
     def spool_dir(self, code: str = "GL003") -> int:
         try:
@@ -550,7 +558,7 @@ class Broker:
             self.sweep(directory)
             name = f"out-{uuid.uuid4().hex}.bundle"
             try:
-                out = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600,
+                out = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o640,
                               dir_fd=directory)
             except OSError:
                 raise Refusal("GL011") from None
@@ -883,7 +891,7 @@ class Broker:
             daemon_threads = True
 
         server = Server(str(path), Handler)
-        os.chmod(path, 0o600)
+        os.chmod(path, 0o660)  # the kit uid and group 0, the controller's (docs/agents-vm.md#controller-isolation)
         return server
 
 
