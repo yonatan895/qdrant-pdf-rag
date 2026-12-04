@@ -835,8 +835,8 @@ decides each worker that has a meta record from evidence only:
   spelled otherwise, or `mfr-agent-workers hc` (allowed), could still reach it.
 - **Also swept:** handoff directories none of whose briefs are left, controller ledgers
   `ctl-*.jsonl` in `/work/.mfr/ledger` older than the age (into `archive/controller/`), and
-  client push bundles older than a day in the broker spool (the broker sweeps its own
-  outgoing ones).
+  client push bundles older than a day in the broker spool (the broker itself removes
+  spool bundles older than an hour, [GitLab broker](#gitlab-broker)).
 - **`--compact`** (opt-in) then checkpoints the WAL and runs `VACUUM` on OpenCode's
   database, only while no process holds it open and free space is at least twice its size
   (`compact=skipped reason=...` otherwise). In the run above one deleted session freed 54 of
@@ -1232,7 +1232,9 @@ mfr-gitlab mr-list    mfr-gitlab mr-show <iid>    mfr-gitlab mr-notes <iid>    m
   indexes it, so the declared sizes are checked before git reads the pack (a small bundle
   can declare a 500 MiB blob), and the uncompressed size of the objects the mirror lacks is
   measured again in the quarantine after indexing. Outgoing bundles (fetch, clone) are created under a
-  name the broker chooses, exclusively and without following links.
+  name the broker chooses, exclusively and without following links. Each time it takes or writes a
+  bundle the broker removes spool bundles older than an hour: outgoing ones nobody collected, and
+  incoming ones a client left when it died before the broker took them.
 - **Draft merge requests** go through push options built by the broker from a fixed table:
   `merge_request.create`, `merge_request.draft`, `merge_request.target=<MFR_VM_GITLAB_TARGET>`,
   `merge_request.title=Draft: <title>` and always `merge_request.description`, so GitLab never
@@ -1273,6 +1275,16 @@ mfr-gitlab mr-list    mfr-gitlab mr-show <iid>    mfr-gitlab mr-notes <iid>    m
   budget; a refused request spends nothing. A state file that cannot be read or has the
   wrong shape refuses every budgeted request with GL022 until an operator repairs it or
   removes it (removing it resets the limits); a missing file is a fresh start.
+- **Concurrency:** 16 connection slots and a listen queue of 64. With every slot in use a
+  request is answered GL023 at once. At most 4 requests hold or wait for the mirror (push,
+  mr-draft, fetch, clone), and 4 for the lock `failures` reads archives under; the next is
+  answered GL023 at once, so a hung GitLab call keeps the other slots free for reads. A busy
+  answer spends no budget; a worker retries it after a few seconds.
+- **Timeouts:** an API request has 30 s for each socket operation and a total deadline of
+  30 s (JSON) or 120 s (job traces and artifacts), however slowly the bytes come; git gives up
+  a transfer slower than 1000 bytes/s for 60 s, and any git command at 900 s. After GitLab
+  answers 429 with `Retry-After`, API reads are answered GL021 here, spending no budget and
+  never reaching GitLab, until that time (at most 300 s).
 - **Memory:** the broker is capped at 512 MiB; `failures` reads one JUnit archive at a time
   (up to 16 MiB, reports up to 8 MiB). git's automatic gc and maintenance are off; the
   broker runs `git gc --prune=now` itself after answering a request, when the mirror holds
@@ -1280,7 +1292,8 @@ mfr-gitlab mr-list    mfr-gitlab mr-show <iid>    mfr-gitlab mr-notes <iid>    m
   `pack.deltaCacheSize` 16m and blobs over 16 MiB never deltified. A failed gc waits an
   hour before the next try.
 - **Git hygiene in the broker:** `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`,
-  `core.hooksPath=/dev/null`, `GIT_TERMINAL_PROMPT=0`, only the https protocol (a bundle
+  `core.hooksPath=/dev/null`, `GIT_TERMINAL_PROMPT=0`, `http.lowSpeedLimit=1000` and
+  `http.lowSpeedTime=60`, only the https protocol (a bundle
   file is read with `file` allowed for that one command), fsck on every transfer, and the
   credential helper `store --file=/run/secrets/mfr-gitlab-credentials` and, with a site CA,
   `GIT_SSL_CAINFO` set for its own git processes only; its API client loads the same CA. The daemon refuses to start unless both URLs are https on
@@ -1291,7 +1304,9 @@ mfr-gitlab mr-list    mfr-gitlab mr-show <iid>    mfr-gitlab mr-notes <iid>    m
   whether a push reached GitLab. No token and no content. A request that spent no budget
   gets no line of its own: such requests are counted in one line per claimed worker and
   code per minute (`coalesced`, `count`, `ops`, first and last time; at most 64 workers
-  a minute, the rest as `other`), written when the minute ends or the broker stops. The
+  a minute, the rest as `other`), written when the minute ends or the broker stops. A
+  request refused for want of a slot is never read: it is counted under claimed worker
+  `null` and code GL023. The
   log rotates at 8 MiB and keeps four old files (`audit.jsonl.1` to `.4`).
 
 | Code | Message (exit code of `mfr-gitlab`) |
@@ -1310,12 +1325,13 @@ mfr-gitlab mr-list    mfr-gitlab mr-show <iid>    mfr-gitlab mr-notes <iid>    m
 | GL020 | the broker is not reachable (4) |
 | GL021 | the rate limit is reached (4) |
 | GL022 | the rate-limit state is unreadable: an operator must repair it (4) |
+| GL023 | the broker is busy: retry in a few seconds (4) |
 
 A local git step that fails exits 1. Error answers are the fixed texts above; GitLab's or
 CI's own text reaches a client only in the payloads marked untrusted. When the broker is down, `mfr-gitlab` answers GL020 and work goes on
 unpushed. A burst of workers does not read as a broker that is down: the client waits up to
-10 s for room in the socket's listen queue. When all 8 connection slots are busy the broker
-answers GL021 at once, the same code as a spent budget.
+10 s for room in the socket's listen queue. A busy broker ([concurrency](#gitlab-broker))
+answers GL023 at once, a code of its own: GL021 is a spent budget or GitLab's Retry-After.
 
 **Who marks a draft ready.** Agents push `agents/<name>` and open draft merge requests.
 The `wip` pipeline at the branch's head sha is the mechanical recheck of a worker's report,
@@ -1534,7 +1550,7 @@ pin until then.
 - GitLab broker, open limits: a worker that knows the 40-hex sha of a commit on another
   branch can name it as a parent, push it to `agents/<name>` and fetch it back (the broker
   offers no way to learn such a sha). Workers share `/run/mfr` with the broker: one can put
-  an impostor socket or a directory at the socket path, hold all 8 connection slots or
+  an impostor socket or a directory at the socket path, hold all 16 connection slots or
   remove the spool, and a directory at the socket path stops the broker's next start; the
   uid separation of the controller-isolation track removes this. `issue-show`, `job-log`,
   `failures` and `pipeline --sha` take any id in the project, including a confidential

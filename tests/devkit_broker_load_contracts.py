@@ -43,16 +43,17 @@ RAISED = {"READS_TOTAL": 1_000_000, "PUSHES_TOTAL": 1_000_000, "PUSHES_PER_BRANC
 RESULTS: dict = {"token_hits": [], "levels": {}, "faults": {}}
 
 
-def _messages() -> dict[str, str]:
+def _broker_module():
     loader = importlib.machinery.SourceFileLoader("mfr_gitlab_broker_load", str(h.BROKER))
     spec = importlib.util.spec_from_loader(loader.name, loader)
     module = importlib.util.module_from_spec(spec)
     sys.modules[loader.name] = module
     loader.exec_module(module)
-    return dict(module.MESSAGES)
+    return module
 
 
-MESSAGES = _messages()
+BROKER = _broker_module()
+MESSAGES = dict(BROKER.MESSAGES)
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -86,6 +87,15 @@ class Stack:
         answer = h.check_answer(h.client(self.broker.socket, worker, cwd, *args), MESSAGES)
         with self.lock:
             self.answers.append(answer)
+        return answer
+
+    def call_admitted(self, worker: str, cwd: Path, *args: str) -> h.Answer:
+        """call, retried while the broker answers busy (GL023), as its message asks a worker to."""
+        for _ in range(240):
+            answer = self.call(worker, cwd, *args)
+            if answer.code != "GL023":
+                return answer
+            time.sleep(0.25)
         return answer
 
     def clone(self, name: str, branch: str | None = None) -> Path:
@@ -263,7 +273,7 @@ def test_every_request_gets_one_fixed_answer_and_no_push_or_merge_request_is_dup
     assert len(moved) == len(stack.fake.updates()) - 1  # the seed's draft
     RESULTS["levels"][str(level)] = {**_latency(answers, run["wall"]), "twin": [a.code or "ok" for a in twin],
                                      "gitlab_max_concurrent": stack.fake.max_active}
-    # A busy broker may refuse (GL021); it must never look unreachable while it runs.
+    # A busy broker may refuse (GL023); it must never look unreachable while it runs.
     assert "GL020" not in RESULTS["levels"][str(level)]["codes"]
 
 
@@ -274,7 +284,8 @@ def test_the_same_draft_merge_request_sent_twice_at_once_opens_one_and_pushes_on
 
     def send(index: int) -> None:
         pair, side = divmod(index, 2)
-        answers.append(stack.call(f"pair-{pair}-{side}", pairs[pair][side], "mr-draft", "--title", f"pair {pair}"))
+        answers.append(stack.call_admitted(f"pair-{pair}-{side}", pairs[pair][side], "mr-draft", "--title",
+                                           f"pair {pair}"))
 
     _run_threads(8, send)
     assert not _bad(answers) and all(a.rc == 0 for a in answers), [a.stderr for a in answers]
@@ -296,7 +307,7 @@ def test_the_shipped_push_budget_holds_exactly_under_concurrency(stacks):
     def work(index: int) -> None:  # eight workers at once, five pushes each: 40 asked, 30 allowed
         for step in range(5 if index else 8):
             h.commit(clones[index], f"c{step}")
-            answers.append(stack.call(f"b-{index}", clones[index], "push"))
+            answers.append(stack.call_admitted(f"b-{index}", clones[index], "push"))
 
     _run_threads(8, work)
     assert not _bad(answers)
@@ -304,6 +315,7 @@ def test_the_shipped_push_budget_holds_exactly_under_concurrency(stacks):
     per_branch = Counter(u[2] for u in updates)
     budget = json.loads((stack.broker.state / "budget.json").read_text())
     assert len(updates) == len(budget["pushes"]) == 30, (len(updates), Counter(a.code for a in answers))
+    assert not any(a.code == "GL023" for a in answers)  # every busy refusal was retried to an answer
     assert max(per_branch.values()) <= 6 and per_branch["refs/heads/agents/b-0"] <= 6
     assert sum(a.rc == 0 for a in answers) == 30
     assert {a.code for a in answers if a.rc} == {"GL021"}
@@ -339,28 +351,30 @@ def _wait(predicate, seconds: float = 20.0) -> None:
         time.sleep(0.05)
 
 
-def test_gitlab_429_is_not_retried_and_answers_the_fixed_failure(stacks):
+def test_gitlab_429_is_not_retried_and_retry_after_keeps_later_reads_off_gitlab(stacks):
     stack = stacks(RAISED)
     _seed_mr(stack)
     work = stack.clone("r")
-    stack.fake.set_fault(h.Fault("status", scope="api", code=429, retry_after=60))
+    stack.fake.set_fault(h.Fault("status", scope="api", code=429, retry_after=3))
     since = time.monotonic()
+    budget_before = len(json.loads((stack.broker.state / "budget.json").read_text())["reads"])
     answers: list[h.Answer] = []
     ops = [("mr-list",), ("mr-show", "1"), ("pipeline", "--branch", "agents/r"), ("job-log", "70")]
     _run_threads(32, lambda i: answers.append(stack.call(f"r{i}", work, *ops[i % 4])))
     assert not _bad(answers)
     upstream = stack.fake.count("api", since)
-    answered_429 = [a for a in answers if a.code == "GL011"]
-    # No retry: one upstream request per answered request, and nothing more once the answers are in.
-    assert upstream == len(answered_429)
-    time.sleep(1)
-    assert stack.fake.count("api", since) == upstream
-    assert {a.code for a in answers} <= {"GL011", "GL021"}
-    # Within the Retry-After window a later request still goes to GitLab and spends a read.
-    stack.call("late", work, "mr-list")
+    # No retry: one upstream request per GL011; every other read was answered here, by the hold
+    # (GL021) or for want of a slot (GL023), without reaching GitLab.
+    assert upstream == sum(a.code == "GL011" for a in answers) >= 1
+    assert {a.code for a in answers} <= {"GL011", "GL021", "GL023"}
+    late = stack.call("late", work, "mr-list")
+    assert late.code == "GL021" and stack.fake.count("api", since) == upstream
+    spent = len(json.loads((stack.broker.state / "budget.json").read_text())["reads"]) - budget_before
+    assert spent == upstream  # held reads spend no budget
     RESULTS["faults"]["429"] = {"clients": 32, "upstream": upstream, "answers": dict(Counter(a.code for a in answers)),
-                                "upstream_after_retry_after_seen": stack.fake.count("api", since) - upstream}
+                                "reads_spent": spent}
     stack.fake.set_fault(None)
+    time.sleep(3.2)
     assert stack.call("after", work, "mr-list").rc == 0
 
 
@@ -382,7 +396,7 @@ def test_5xx_and_resets_answer_fixed_failures_and_the_broker_recovers(stacks, fa
 
     _run_threads(16, work)
     assert not _bad(answers)
-    assert {a.code for a in answers} <= {"GL010", "GL011", "GL021"} and not any(a.rc == 0 for a in answers)
+    assert {a.code for a in answers} <= {"GL010", "GL011", "GL023"} and not any(a.rc == 0 for a in answers)
     assert stack.fake.updates() == stack.fake.updates()[:1]  # the seed only
     stack.fake.set_fault(None)
     # GitLab is back: the same pushes and reads now succeed, each push landing once.
@@ -394,30 +408,41 @@ def test_5xx_and_resets_answer_fixed_failures_and_the_broker_recovers(stacks, fa
     RESULTS["faults"]["upstream-" + (str(fault.code) if fault.kind == "status" else fault.kind)] = dict(Counter(a.code for a in answers))
 
 
-@pytest.mark.xfail(strict=True, reason="a hung push holds the mirror lock; requests queued behind it hold every "
-                   "connection slot, so reads that need no mirror are refused (GL021): a decision, see the report")
-def test_a_hung_push_does_not_stall_reads_from_other_workers(stacks):
+def _finished(stack: Stack, process, worker: str, op: str, started: float) -> h.Answer:
+    out, err = process.communicate(timeout=300)
+    answer = h.check_answer(h.Answer(op, worker, process.returncode, out.decode(), err.decode(), started,
+                                     time.monotonic() - started), MESSAGES)
+    stack.answers.append(answer)
+    return answer
+
+
+def test_a_hung_push_does_not_stall_reads_and_extra_mirror_work_is_refused_at_once(stacks):
     stack = stacks(RAISED)
     _seed_mr(stack)
     clones = [stack.clone(f"p{i}") for i in range(8)]
     for clone in clones:
         h.commit(clone, "c")
     stack.fake.set_fault(h.Fault("hang", scope="git-write", seconds=120, count=1))
+    started = time.monotonic()
     first = h.spawn(stack.broker.socket, "p0", clones[0], "push")
     _wait(lambda: stack.fake.fault.hit == 1 and stack.fake.active >= 1)
     stack.snapshot_children()
-    waiting = [h.spawn(stack.broker.socket, f"p{i}", clones[i], "push") for i in range(1, 8)]
-    time.sleep(1.0)  # the seven pushes are queued on the mirror lock
+    pushes = [h.spawn(stack.broker.socket, f"p{i}", clones[i], "push") for i in range(1, 8)]
     reads: list[h.Answer] = []
     try:
+        # Up to LOCK_WAITERS_MAX - 1 pushes wait for the mirror; the others are answered busy at once.
+        _wait(lambda: sum(p.poll() is not None for p in pushes) >= 7 - (BROKER.LOCK_WAITERS_MAX - 1))
         _run_threads(4, lambda i: reads.append(stack.call(f"r{i}", clones[0], "mr-list")))
-        RESULTS["faults"]["hung_push_reads"] = dict(Counter(a.code or "ok" for a in reads))
     finally:
         stack.fake.release.set()
-        for process in [first, *waiting]:
-            process.communicate(timeout=300)
-    _no_duplicates(stack)
+    others = [_finished(stack, p, f"p{i + 1}", "push", started) for i, p in enumerate(pushes)]
+    _finished(stack, first, "p0", "push", started)
+    RESULTS["faults"]["hung_push"] = {"reads": dict(Counter(a.code or "ok" for a in reads)),
+                                      "other_pushes": dict(Counter(a.code or "ok" for a in others))}
     assert all(a.rc == 0 for a in reads), [a.stderr for a in reads]
+    assert sum(a.code == "GL023" for a in others) == 7 - (BROKER.LOCK_WAITERS_MAX - 1)
+    assert not _bad(stack.answers)
+    _no_duplicates(stack)
 
 
 def test_a_hung_git_transfer_is_cut_at_the_git_timeout_and_the_next_push_lands(stacks):
@@ -436,10 +461,8 @@ def test_a_hung_git_transfer_is_cut_at_the_git_timeout_and_the_next_push_lands(s
     RESULTS["faults"]["git_timeout_cut_s"] = answer.seconds
 
 
-@pytest.mark.xfail(strict=True, reason="HTTP_TIMEOUT_S bounds each socket read, not the request: a body that "
-                   "drips holds its slot far longer (a total deadline is a decision, see the report)")
-def test_a_dripping_api_response_is_bounded_by_the_http_timeout(stacks):
-    stack = stacks({**RAISED, "HTTP_TIMEOUT_S": 1})
+def test_a_dripping_api_response_is_cut_at_the_request_deadline(stacks):
+    stack = stacks({**RAISED, "HTTP_DEADLINE_S": 2})
     work = stack.clone("d")
     stack.fake.set_fault(h.Fault("drip", scope="api", seconds=0.5, count=1))
     timer = threading.Timer(15, stack.fake.release.set)
@@ -450,7 +473,22 @@ def test_a_dripping_api_response_is_bounded_by_the_http_timeout(stacks):
         timer.cancel()
     RESULTS["faults"]["drip_held_s"] = answer.seconds
     assert answer.code == "GL011"
-    assert answer.seconds < 3 * 1, answer.seconds
+    assert answer.seconds < 4, answer.seconds  # the deadline (2 s) plus the client's start
+
+
+def test_a_stalled_git_transfer_is_cut_by_the_low_speed_limit_long_before_the_git_timeout(stacks):
+    stack = stacks({**RAISED, "GIT_LOW_SPEED_TIME_S": 3})
+    _seed_mr(stack)
+    work = stack.clone("s")
+    h.commit(work, "c")
+    stack.fake.set_fault(h.Fault("hang", scope="git-read", seconds=120, count=1))
+    answer = stack.call("s", work, "push")
+    stack.fake.release.set()
+    stack.fake.set_fault(None)
+    RESULTS["faults"]["low_speed_cut_s"] = answer.seconds
+    assert answer.code == "GL011" and answer.seconds < 30, (answer.code, answer.seconds)
+    assert stack.call("s", work, "push").rc == 0
+    _no_duplicates(stack)
 
 
 def test_clients_killed_mid_request_do_not_wedge_the_broker(stacks):

@@ -10,6 +10,9 @@ tests/devkit_gitlab_broker_contracts.py runs the same pair across two containers
 from __future__ import annotations
 
 import contextlib
+import dataclasses
+import datetime
+import email.utils
 import hashlib
 import http.server
 import importlib.machinery
@@ -97,7 +100,7 @@ class Stub(http.server.ThreadingHTTPServer):
     """GitLab API stand-in: routes {path with query: (status, body bytes)}; records every request."""
 
     def __init__(self):
-        self.routes: dict[str, tuple[int, bytes]] = {}
+        self.routes: dict[str, tuple[int, bytes, dict[str, str]]] = {}
         self.seen: list[tuple[str, str | None]] = []
         # path: (seconds between bytes, body), sent one byte at a time until done or released
         self.drips: dict[str, tuple[float, bytes]] = {}
@@ -119,8 +122,10 @@ class Stub(http.server.ThreadingHTTPServer):
                         self.wfile.write(bytes([byte]))
                         self.wfile.flush()
                     return
-                status, body = stub.routes.get(path, stub.routes.get(path.split("?", 1)[0], (404, b"{}")))
+                status, body, headers = stub.routes.get(path, stub.routes.get(path.split("?", 1)[0], (404, b"{}", {})))
                 self.send_response(status)
+                for key, value in headers.items():
+                    self.send_header(key, value)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
@@ -130,8 +135,8 @@ class Stub(http.server.ThreadingHTTPServer):
 
         super().__init__(("127.0.0.1", 0), Handler)
 
-    def route(self, path, body, status=200):
-        self.routes[path] = (status, body if isinstance(body, bytes) else json.dumps(body).encode())
+    def route(self, path, body, status=200, headers=None):
+        self.routes[path] = (status, body if isinstance(body, bytes) else json.dumps(body).encode(), headers or {})
 
 
 @pytest.fixture
@@ -204,7 +209,8 @@ def _raw(state, request):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
         conn.settimeout(60)
         conn.connect(str(state["short"] / "gitlab.sock"))
-        conn.sendall(data)
+        with contextlib.suppress(BrokenPipeError, ConnectionResetError):  # a busy refusal comes before the read
+            conn.sendall(data)
         raw = b""
         while not raw.endswith(b"\n"):
             chunk = conn.recv(65536)
@@ -1029,7 +1035,7 @@ def test_a_full_listen_queue_that_never_drains_answers_gl020_after_the_connect_w
 
 
 def test_a_refusal_sent_before_the_client_writes_its_request_is_still_read(monkeypatch):
-    # A busy broker answers GL021 on accept and closes without reading the request. A client
+    # A busy broker answers GL023 on accept and closes without reading the request. A client
     # that writes after that close gets EPIPE, but the answer is waiting in its socket.
     short = Path(tempfile.mkdtemp(prefix="gl-"))
     path = short / "gitlab.sock"
@@ -1049,7 +1055,7 @@ def test_a_refusal_sent_before_the_client_writes_its_request_is_still_read(monke
 
     def busy():
         connection, _ = listener.accept()
-        connection.sendall(b'{"ok": false, "code": "GL021", "message": "the rate limit is reached"}\n')
+        connection.sendall(b'{"ok": false, "code": "GL023", "message": "the broker is busy: retry in a few seconds"}\n')
         connection.close()
         closed.set()
 
@@ -1064,7 +1070,7 @@ def test_a_refusal_sent_before_the_client_writes_its_request_is_still_read(monke
         answer = _call_code("mr-list")
         monkeypatch.setattr(gl.socket, "socket", plain)
         server.join(10)
-        assert answer == "GL021"
+        assert answer == "GL023"
     finally:
         listener.close()
         shutil.rmtree(short, ignore_errors=True)
@@ -1075,10 +1081,10 @@ def test_a_burst_of_clients_gets_one_answer_each_and_none_reads_the_broker_as_un
     monkeypatch.setenv("MFR_GL_WORKER", "w-1")
     env["stub"].route("/projects/group%2Fproject/merge_requests", [])
     answers = _threads(32, lambda i: _call_code("mr-list"))
-    # A busy broker refuses at once with the fixed GL021 (all connection slots in use); it never
+    # A busy broker refuses at once with the fixed GL023 (all connection slots in use); it never
     # looks unreachable while it runs.
-    assert set(map(str, answers)) <= {"{'merge_requests': []}", "GL021"}, answers
-    assert answers.count("GL021") < 32
+    assert set(map(str, answers)) <= {"{'merge_requests': []}", "GL023"}, answers
+    assert answers.count("GL023") < 32
 
 
 def _call_code(op, **args):
@@ -1110,9 +1116,18 @@ def test_a_429_is_answered_once_with_the_fixed_failure_and_never_retried(env):
     assert len(env["stub"].seen) - before == 4
 
 
-@pytest.mark.xfail(strict=True, reason="pushes queued on a hung mirror hold every connection slot, so a read "
-                   "that needs no mirror is refused (GL021): a decision on the slot model")
-def test_a_read_is_answered_while_pushes_wait_behind_a_hung_mirror_fetch(env, monkeypatch):
+def _answer(code):
+    return {"ok": False, "code": code, "message": gb.MESSAGES[code]}
+
+
+def _until(predicate, seconds=10):
+    deadline = time.monotonic() + seconds
+    while not predicate():
+        assert time.monotonic() < deadline, "timed out"
+        time.sleep(0.01)
+
+
+def test_while_a_push_hangs_on_the_mirror_reads_are_answered_and_extra_mirror_work_is_refused_at_once(env, monkeypatch):
     broker = env["broker"]
     gate, entered = threading.Event(), threading.Event()
     refresh = broker.git.refresh
@@ -1126,37 +1141,161 @@ def test_a_read_is_answered_while_pushes_wait_behind_a_hung_mirror_fetch(env, mo
     env["stub"].route("/projects/group%2Fproject/merge_requests", [])
     _commit(env)
     first = _bundle(env, "agents/t1")
-    pushes = []
+    waiting = [threading.Thread(target=_raw, args=(env, _req("push", branch="agents/t1", bundle=first)))]
     try:
-        pushes.append(threading.Thread(target=_raw, args=(env, _req("push", branch="agents/t1", bundle=first))))
-        pushes[0].start()
+        waiting[0].start()
         assert entered.wait(10)
-        for index in range(gb.MAX_CONNECTIONS - 1):
+        for index in range(gb.LOCK_WAITERS_MAX - 1):  # these wait for the mirror
             name = f"{index:032x}"
-            pushes.append(threading.Thread(target=_raw, args=(env, _req("push", branch="agents/t1", bundle=name))))
-            pushes[-1].start()
-        deadline = time.monotonic() + 10
-        while broker.slots._value and time.monotonic() < deadline:
-            time.sleep(0.01)
-        answer = _raw(env, _req("mr-list"))
+            waiting.append(threading.Thread(target=_raw, args=(env, _req("push", branch="agents/t1", bundle=name))))
+            waiting[-1].start()
+        _until(lambda: broker.mirror_waiters._value == 0)
+        started = time.monotonic()
+        refused = [_raw(env, _req("push", branch="agents/t1", bundle="f" * 32)), _raw(env, _req("fetch")),
+                   _raw(env, _req("clone")), _raw(env, _req("mr-draft", branch="agents/t1", bundle="e" * 32, title="t"))]
+        refused_in = time.monotonic() - started
+        read = _raw(env, _req("mr-list"))
     finally:
         gate.set()
-        for thread in pushes:
+        for thread in waiting:
             thread.join(30)
-    assert answer == {"ok": True, "data": {"merge_requests": []}}
+    assert refused == [_answer("GL023")] * 4 and refused_in < 2
+    assert read == {"ok": True, "data": {"merge_requests": []}}
+    # The mirror works again once the hung call returns.
+    _commit(env, name="later")
+    assert _client(env, "push").returncode == 0
 
 
-@pytest.mark.xfail(strict=True, reason="HTTP_TIMEOUT_S bounds each socket read, not the request; a total "
-                   "deadline is a decision")
-def test_an_api_response_that_drips_is_cut_near_the_http_timeout(env, monkeypatch):
-    monkeypatch.setattr(gb, "HTTP_TIMEOUT_S", 0.2)
+def test_failures_requests_beyond_the_waiters_of_the_heavy_lock_are_refused_at_once(env, monkeypatch):
+    broker = env["broker"]
+    gate = threading.Event()
+
+    def slow(api, pipeline):
+        gate.wait(30)
+        return {"pipeline": pipeline, "untrusted": True, "jobs": [], "more_jobs": 0}
+
+    monkeypatch.setattr(broker, "failures", slow)
+    env["stub"].route("/projects/group%2Fproject/merge_requests", [])
+    waiting = [threading.Thread(target=_raw, args=(env, _req("failures", pipeline=5)))
+               for _ in range(gb.LOCK_WAITERS_MAX)]
+    try:
+        for thread in waiting:
+            thread.start()
+        _until(lambda: broker.heavy_waiters._value == 0)
+        refused = _raw(env, _req("failures", pipeline=5))
+        read = _raw(env, _req("mr-list"))
+    finally:
+        gate.set()
+        for thread in waiting:
+            thread.join(30)
+    assert refused == _answer("GL023")
+    assert read["ok"] is True
+
+
+def test_a_request_refused_for_want_of_a_slot_gets_gl023_and_one_coalesced_audit_line(env):
+    broker = env["broker"]
+    for _ in range(gb.MAX_CONNECTIONS):
+        broker.slots.acquire()
+    try:
+        answers = [_raw(env, _req("mr-list")), _raw(env, b"garbage\n")]
+    finally:
+        for _ in range(gb.MAX_CONNECTIONS):
+            broker.slots.release()
+    assert answers == [_answer("GL023")] * 2
+    busy = [e for e in _audit(env) if e.get("code") == "GL023"]
+    assert len(busy) == 1 and busy[0]["count"] == 2 and busy[0]["coalesced"] is True
+    assert busy[0]["claimed_worker"] is None and busy[0]["result"] == "refused"
+
+
+def test_the_socket_queues_a_burst_of_connections_before_the_broker_accepts_them(env, tmp_path):
+    short = Path(tempfile.mkdtemp(prefix="gl-"))
+    config = dataclasses.replace(env["config"], socket_path=short / "gitlab.sock", state=tmp_path / "second")
+    server = gb.Broker(config).server()  # listening, not yet accepting
+    connections = []
+    try:
+        for _ in range(gb.LISTEN_BACKLOG):
+            connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            connections.append(connection)
+            connection.setblocking(False)
+            connection.connect(str(config.socket_path))  # BlockingIOError once the queue is full
+    finally:
+        for connection in connections:
+            connection.close()
+        server.server_close()
+        shutil.rmtree(short, ignore_errors=True)
+
+
+def test_an_api_response_that_drips_is_cut_at_the_request_deadline(env, monkeypatch):
+    monkeypatch.setattr(gb, "HTTP_DEADLINE_S", 0.5)
+    # Each byte comes well within HTTP_TIMEOUT_S; the whole body would take 2.7 s.
     env["stub"].drips["/projects/group%2Fproject/issues/1"] = (0.1, b'{"iid": 1, "title": "slow"}')
     started = time.monotonic()
     answer = _raw(env, _req("issue-show", iid=1))
     held = time.monotonic() - started
-    assert held < 1.0, held
-    assert answer == {"ok": False, "code": "GL011", "message": gb.MESSAGES["GL011"]}
+    assert answer == _answer("GL011")
+    assert 0.4 < held < 1.5, held
 
+
+def test_a_job_log_gets_the_longer_deadline_of_traces(env, monkeypatch):
+    monkeypatch.setattr(gb, "HTTP_DEADLINE_S", 0.2)
+    monkeypatch.setattr(gb, "HTTP_LONG_DEADLINE_S", 10)
+    env["stub"].drips["/projects/group%2Fproject/jobs/7/trace"] = (0.05, b"one\ntwo\n")
+    answer = _raw(env, _req("job-log", job=7, tail=5))
+    assert answer == {"ok": True, "data": {"job": 7, "untrusted": True, "lines": ["one", "two"]}}
+
+
+def test_after_a_429_api_reads_are_refused_here_until_retry_after_without_spending_budget(env):
+    issue = "/projects/group%2Fproject/issues/1"
+    env["stub"].route(issue, b'{"message": "slow down"}', status=429, headers={"Retry-After": "1"})
+    assert _raw(env, _req("issue-show", iid=1)) == _answer("GL011")
+    env["stub"].route(issue, {"iid": 1, "title": "t"})
+    seen, reads = len(env["stub"].seen), len(env["broker"].budget.reads)
+    held = _threads(4, lambda i: _raw(env, _req("issue-show", iid=1)))
+    assert held == [_answer("GL021")] * 4
+    assert (len(env["stub"].seen), len(env["broker"].budget.reads)) == (seen, reads)
+    time.sleep(1.1)
+    assert _raw(env, _req("issue-show", iid=1))["ok"] is True
+
+
+def test_a_long_retry_after_is_capped(env, monkeypatch):
+    monkeypatch.setattr(gb, "RETRY_AFTER_MAX_S", 0.3)
+    issue = "/projects/group%2Fproject/issues/1"
+    env["stub"].route(issue, b"{}", status=429, headers={"Retry-After": "86400"})
+    assert _raw(env, _req("issue-show", iid=1)) == _answer("GL011")
+    env["stub"].route(issue, {"iid": 1, "title": "t"})
+    assert _raw(env, _req("issue-show", iid=1)) == _answer("GL021")
+    time.sleep(0.4)
+    assert _raw(env, _req("issue-show", iid=1))["ok"] is True
+
+
+def test_retry_after_reads_seconds_or_an_http_date_and_ignores_the_rest():
+    future = email.utils.format_datetime(datetime.datetime.now(datetime.UTC) + datetime.timedelta(seconds=90),
+                                         usegmt=True)
+    assert gb.retry_after("120") == 120 and gb.retry_after(" 5 ") == 5
+    assert 80 < gb.retry_after(future) <= 90
+    assert gb.retry_after("999999") == gb.RETRY_AFTER_MAX_S
+    for value in (None, "", "0", "-3", "soon", "1.5", "Wed, 21 Oct 2015 07:28:00 GMT", "Wed, 21 Oct 2015 07:28:00"):
+        assert gb.retry_after(value) is None, value
+
+
+def test_git_gives_up_a_stalled_transfer_by_its_low_speed_limit(env):
+    git_env = env["broker"].git.env
+    settings = {git_env[f"GIT_CONFIG_KEY_{i}"]: git_env[f"GIT_CONFIG_VALUE_{i}"]
+                for i in range(int(git_env["GIT_CONFIG_COUNT"]))}
+    assert (settings["http.lowSpeedLimit"], settings["http.lowSpeedTime"]) == ("1000", "60")
+
+
+def test_the_spool_sweep_removes_incoming_bundles_a_dead_client_left(env):
+    spool = env["short"] / "spool"
+    hour_ago = time.time() - 3700
+    old, fresh, other = spool / f"{'a' * 32}.bundle", spool / f"{'b' * 32}.bundle", spool / "notes"
+    for path in (old, fresh, other):
+        path.write_bytes(b"x")
+    os.utime(old, (hour_ago, hour_ago))
+    os.utime(other, (hour_ago, hour_ago))
+    _commit(env)
+    assert _client(env, "push").returncode == 0
+    assert (old.exists(), fresh.exists(), other.exists()) == (False, True, True)
 
 # --- configuration of the daemon ------------------------------------------------------------
 
@@ -1202,11 +1341,11 @@ def test_a_site_ca_file_serves_git_and_the_api_client_and_its_absence_the_system
     config = _from_env(tmp_path, MFR_GL_CA_FILE=str(pem), MFR_GL_STATE=str(tmp_path / "state"))
     assert config.ca_file == str(pem)
     assert gb.Git(config).env["GIT_SSL_CAINFO"] == str(pem)
-    api = gb.Api(config, gb.Budget(tmp_path / "budget.json"), [0])
+    api = gb.Api(config, gb.Budget(tmp_path / "budget.json"), [0], gb.Hold())
     assert api.context is not None and api.context.get_ca_certs()[0]["subject"] == ((("commonName", "t"),),)
     plain = _from_env(tmp_path)
     assert plain.ca_file is None and "GIT_SSL_CAINFO" not in gb.Git(plain).env
-    assert gb.Api(plain, gb.Budget(tmp_path / "budget2.json"), [0]).context is None
+    assert gb.Api(plain, gb.Budget(tmp_path / "budget2.json"), [0], gb.Hold()).context is None
 
 
 @pytest.mark.parametrize("make", ["missing", "directory", "not-pem"])
