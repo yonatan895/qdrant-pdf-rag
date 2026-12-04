@@ -400,6 +400,18 @@ def test_the_lockdown_routes_through_the_workers_home_reach_nothing_in_the_contr
     skills = pair.sh(pair.controller, 'ls -d "$HOME/.agents" "$HOME/.claude" 2>/dev/null; grep -rl INJ_ "$HOME" '
                                       '2>/dev/null; true').stdout
     assert skills == "", skills
+    # sh and git planted where the base image's PATH looked (/opt/app-root/src/bin and .local/bin, under a
+    # directory group 0 can write) are in the workers' container only; the controller never runs them.
+    pair.sh(pair.agents, r"""for d in /opt/app-root/src/bin /opt/app-root/src/.local/bin; do mkdir -p "$d"
+        for t in sh git; do printf '#!/bin/sh
+: > "/tmp/mk-path-app-root-%s-$(id -u)"
+' "$t" > "$d/$t"; chmod 0755 "$d/$t"
+        done; done""")
+    pair.sh(pair.controller, "bash -lc 'sh -c true; git --version' >/dev/null 2>&1; "
+                             "PATH=/opt/app-root/src/bin:/opt/app-root/src/.local/bin:$PATH sh -c true 2>/dev/null; true")
+    # (The kit image this ran on still lists them on PATH: in the workers' container its own sh is now the
+    # planted one, so remove them by absolute path. The kit's PATH no longer names them.)
+    _podman("exec", pair.agents, "/bin/rm", "-rf", "/opt/app-root/src/bin", "/opt/app-root/src/.local/bin")
     git_status = "bash -ic 'cd \"$HOME\" && rm -rf g && git init -q g && git -C g status' >/dev/null 2>&1; true"
     pair.sh(pair.controller, git_status)
     assert _markers(pair, pair.controller) == []
@@ -499,6 +511,35 @@ def test_worker_output_reaches_the_controller_as_plain_text_and_each_core_lists_
     assert "ctl" in names[pair.controller] and "w-esc" not in names[pair.controller], names
     pair.sh(pair.controller, "hc kill ctl >/dev/null 2>&1; true")
     pair.sh(pair.agents, "hc kill w-esc >/dev/null 2>&1; true")
+
+
+OSC_WORKER = (r"sleep 2; printf '\033]52;c;ZWNobyBQV05FRAo=\007A \033]8;;http://evil.example/\007LINK\033]8;;\007 B "
+              r"\033]7;file://h/tmp\007C \033]1337;SetUserVar=x=eQ==\007D \033]0;EVILTITLE\007\033]2;EVILTWO\007"
+              r"\033[31mRED\033[0m done\n'; sleep 60")
+OBSERVED = r"""script -qc "timeout 8 mfr-agent-workers observe w-osc" /tmp/observed >/dev/null 2>&1
+python3 -I -c '
+import re, sys
+raw = open("/tmp/observed", "rb").read()
+print(sorted(set(m.decode() for m in re.findall(rb"\x1b\](\d+)", raw))), b"\x1b[31mRED\x1b[0m done" in raw,
+      b"ZWNobyBQV05FRAo" in raw, b"evil.example" in raw, b"EVILTITLE" in raw)
+'"""
+
+
+def test_observe_through_the_wrapper_shows_worker_text_and_colour_but_no_control_string(pair):
+    def worker(name: str) -> None:  # a fresh terminal that prints once the viewer is attached
+        pair.sh(pair.agents, f"hc kill {name} >/dev/null 2>&1; hc run --bg --json --name {name} --no-parent -- "
+                             "sh -c \"$OSC\" >/dev/null", env={"OSC": OSC_WORKER})
+    worker("w-osc")
+    filtered = pair.sh(pair.controller, OBSERVED).stdout.strip()
+    # The terminal the person attaches with still sends its own OSC queries (colours) through hc; none
+    # of the worker's reaches the person, and the text and its colour do.
+    assert filtered == "[] True False False False", filtered
+    # Control: hc attach --observe itself, outside the wrapper, passes them raw.
+    worker("w-osc-raw")
+    raw = pair.sh(pair.controller, OBSERVED.replace("mfr-agent-workers observe w-osc",
+                                                    "env HC_SOCKET=/run/mfr-hc/hc.sock hc attach --observe w-osc-raw"))
+    assert "'52'" in raw.stdout and "True True True True" in raw.stdout, raw.stdout
+    pair.sh(pair.agents, "hc kill w-osc >/dev/null 2>&1; hc kill w-osc-raw >/dev/null 2>&1; true")
 
 
 def test_git_never_runs_a_worker_repositorys_configuration_in_the_controller(pair):

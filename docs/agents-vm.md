@@ -1008,14 +1008,19 @@ Keep that copy of the scripts (`/opt/mfr-agents`, from the release commit) owned
 admin and read-only to `agents`, so no agent can change what the viewer's key runs.
 
 From Windows (OpenSSH client): `ssh -t agents@<vm> w-1` attaches to terminal `w-1`
-with `hc attach --observe` (it never types or resizes; `Ctrl+\` detaches),
+through `mfr-agent-workers observe`, which runs `hc attach --observe` filtered as below (it
+never types or resizes; `Ctrl+\` detaches),
 `ssh -t agents@<vm> controller/ctl` attaches the same way to the controller's terminal
 `ctl` in its own core ([controller isolation](#controller-isolation)), and
 `ssh agents@<vm>` with no name lists both cores' terminals, the workers' first.
-**Observe shows raw worker output; use herdr-app or hc read for untrusted workers until this
-is filtered.** A worker's OSC 52 reaches the viewer's terminal as written, and Windows Terminal
-and many others put it on the clipboard, so a later paste would type it wherever the person
-pastes (herdr-app's own handling is unchecked; `hc read` strips every sequence). Watching the
+The key runs `mfr-agent-workers observe` in the controller's container, which runs `hc attach
+--observe` on a pty of its own and removes every OSC, DCS, APC, PM and SOS string (and their
+C1 forms) from what it passes on, keeping CSI and SGR so the screen still renders; a string
+left open past 4096 bytes is given up. Raw `hc attach --observe` does not filter: a worker's
+OSC 52 reaches the viewer's terminal as written, and Windows Terminal and many others put it
+on the clipboard, so a later paste would type it wherever the person pastes. Attach through
+the wrapper; herdr-app's handling is unchecked (a site check), and `hc read` strips every
+sequence. Watching the
 controller is deliberate: its terminal holds no secret (the LiteLLM key is a Podman secret
 file, never typed), and the viewer is the same person who drives it. Any other request is refused, so the
 key opens no shell. Rootless Podman finds its containers through `HOME` and
@@ -1048,8 +1053,9 @@ clipboard write (OSC 52), colours, a DCS request and a cursor-position query (CS
 with no escape byte at all (checked with herdr-core 0.1.22, and in
 `tests/agents_vm_controller_contracts.py`). `hc attach --observe` does not filter: a
 worker's OSC 52 (clipboard write, payload intact), OSC 8 (hyperlink), OSC 7 (working
-directory), OSC 1337, and OSC 0 and 2 (window title) reached the attaching terminal raw
-([known gaps](#known-gaps)); herdr-app is unchecked.
+directory), OSC 1337, and OSC 0 and 2 (window title) reached the attaching terminal raw.
+`mfr-agent-workers observe` removes them ([Windows: view only](#windows-viewer)); herdr-app is
+unchecked.
 
 ## Kit identity and pinning
 
@@ -1110,19 +1116,27 @@ pin until then.
   each of these reads the controller's own files
   ([controller isolation](#controller-isolation)); the first four are rows of
   `tests/agents_vm_controller_contracts.py`, the last is reasoned from the same HOME.
-- The controller's isolation ([controller isolation](#controller-isolation)) was proven under
-  rootless Podman on the connected host, with the pinned hc and an older kit image carrying
-  this tree's tools (OpenCode 2.2.5, without `/etc/opencode/controller`); not on the VM,
-  under SELinux labels or the fence. The OpenCode routes were proven at the mechanism, not
-  by a model turn: OpenCode's paths and `session list` in the controller (a worker-seeded
-  session is absent; the worker sees it), the interactive shell's environment, the absent
-  skills directory, and git status with the planted global config; the controller's TUI ran
-  only as the relay's target. `hc attach --observe` (the observe command) passes a worker's
-  OSC 52, OSC 8, OSC 7, OSC 1337 and OSC 0 and 2 to the person's terminal raw (herdr-core
-  0.1.22, checked in a container); no filter exists yet, and herdr-app is unchecked. The shared label `z` on `MFR_VM_WORK`, `MFR_VM_SIDE/hc` and
-  `MFR_VM_SIDE/acks` (`:U,z`) is unproven under SELinux. The hc client and `mfr-gitlab` read replies from servers a
-  worker can replace. `hc read` strips escape sequences; whether `hc attach --observe`
-  and herdr-app pass a worker's sequences to the person's terminal is not checked.
+- The controller's isolation ([controller isolation](#controller-isolation)) was run under
+  rootless Podman on the connected host, not on the VM, under SELinux or behind the fence:
+  `tests/agents_vm_controller_contracts.py` with the pinned hc and an older kit image
+  (OpenCode 2.2.5, without `/etc/opencode/controller`, and the base image's PATH) carrying
+  this tree's tools. Its OpenCode rows are mechanism checks with no model turn: OpenCode's
+  paths and `session list` in the controller (a worker-seeded session is absent; the worker
+  sees it), the interactive shell's environment, the absent skills directory, and git status
+  with the planted global config; the controller's TUI ran there only as the relay's
+  target. Model turns through the controller's wrapper ran on the pinned OpenCode 2.4.4 in
+  `tests/opencode_policy_contracts.py` and `tests/opencode_advisor_contracts.py` (bwrap
+  sandboxes with a stub model), not in the controller's container. The `PATH` fix (no
+  directory under `/opt/app-root/src`) is a recipe test and a row of
+  `tests/devkit_image_contracts.py` that needs a kit built from this tree. The shared label
+  `z` on `MFR_VM_WORK`, `MFR_VM_SIDE/hc` and `MFR_VM_SIDE/acks` (`:U,z`) is unproven
+  under SELinux. The hc client and `mfr-gitlab` read replies from servers a worker can
+  replace.
+- Viewing: `mfr-agent-workers observe` (which the view-only key runs, in the controller's
+  container) removes every OSC, DCS, APC, PM and SOS string from what it shows (OSC 52, 8, 7,
+  1337, 0 and 2 checked in the controller contract); plain `hc attach --observe` passes them
+  to the person's terminal raw (herdr-core 0.1.22), so attach through the wrapper.
+  herdr-app's handling is unchecked: a site check before herdr-app watches untrusted workers.
 - hc reads `notes = false` from that file (a malformed file there is refused, so it is
   parsed), but its effect, no note typed into a parent agent, was not observed. The file
   is under `/work`, so a worker can change it: `start` rewrites it each time, and a worker

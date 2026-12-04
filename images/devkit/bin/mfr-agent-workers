@@ -8,6 +8,8 @@
     mfr-agent-workers hc ARGS...              hc against the workers' core (read, send, kill, ls, attach)
     mfr-agent-workers review --repo DIR [--into DIR]
                                               fetch a worker repository's branches into a review clone
+    mfr-agent-workers observe [NAME | controller/NAME]
+                                              view a terminal with OSC, DCS, APC, PM and SOS strings removed
 
 The tasks file holds one worker per line, `<id><TAB><task>`; `#` lines and blank lines
 are skipped. An id is 1 to 32 of [a-z0-9-], starting with a letter or digit. A task
@@ -599,6 +601,178 @@ def hc_passthrough(args: argparse.Namespace) -> int:
     return 127  # not reached
 
 
+# --- observe: view a terminal with worker-controlled control strings removed ----------------------
+
+STRING_INTRODUCERS = frozenset(b"]P_^X")  # after ESC: OSC, DCS, APC, PM, SOS
+C1_STRINGS = frozenset((0x9D, 0x90, 0x9F, 0x9E, 0x98))  # their single-byte C1 forms
+STRING_LIMIT = 4096  # bytes of an unterminated string dropped before output resumes
+ESC, BEL, CAN, SUB, ST_C1, C1_LEAD = 0x1B, 0x07, 0x18, 0x1A, 0x9C, 0xC2
+
+
+class ControlStringFilter:
+    """Remove every OSC, DCS, APC, PM and SOS string (7-bit, raw C1 and UTF-8-encoded C1 forms) from a
+    terminal byte stream and keep everything else, CSI and SGR included. The state carries across
+    chunks: at most one held byte (an ESC or a UTF-8 lead byte 0xC2) between calls. A string is dropped
+    up to its terminator (BEL, ESC \\, ST, or CAN/SUB, which abort it); one still open after
+    STRING_LIMIT bytes is given up and output resumes, so a lost terminator cannot blank the view."""
+
+    def __init__(self, limit: int = STRING_LIMIT) -> None:
+        self.limit = limit
+        self.held = b""          # ESC or 0xC2 awaiting the next byte
+        self.in_string = False
+        self.string_len = 0
+        self.string_esc = False  # an ESC seen inside a string
+        self.utf8_left = 0       # continuation bytes still expected outside strings
+
+    def feed(self, data: bytes) -> bytes:
+        out = bytearray()
+        for byte in data:
+            self._byte(byte, out)
+        return bytes(out)
+
+    def _open_string(self) -> None:
+        self.in_string, self.string_len, self.string_esc = True, 0, False
+
+    def _byte(self, byte: int, out: bytearray) -> None:
+        if self.in_string:
+            self.string_len += 1
+            if self.string_esc:
+                self.string_esc = False
+                self.in_string = False
+                if byte != 0x5C:  # ESC then anything but \ ends the string and starts a new sequence
+                    self.held = bytes((ESC,))
+                    self._byte(byte, out)
+                return
+            if byte in (BEL, ST_C1, CAN, SUB):
+                self.in_string = False
+            elif byte == ESC:
+                self.string_esc = True
+            elif self.string_len > self.limit:
+                self.in_string = False  # unterminated: give it up; what follows is plain output
+            return
+        if self.held == bytes((ESC,)):
+            self.held = b""
+            if byte in STRING_INTRODUCERS:
+                self._open_string()
+            elif byte == ESC:
+                out.append(ESC)
+                self.held = bytes((ESC,))
+            else:
+                out += bytes((ESC, byte))
+            return
+        if self.held == bytes((C1_LEAD,)):
+            self.held = b""
+            if byte in C1_STRINGS:
+                self._open_string()
+                return
+            out.append(C1_LEAD)
+            self.utf8_left = 0
+            if not 0x80 <= byte <= 0xBF:
+                self._byte(byte, out)
+            else:
+                out.append(byte)
+            return
+        if self.utf8_left and 0x80 <= byte <= 0xBF:
+            self.utf8_left -= 1
+            out.append(byte)
+            return
+        self.utf8_left = 0
+        if byte == ESC:
+            self.held = bytes((ESC,))
+        elif byte == C1_LEAD:
+            self.held = bytes((C1_LEAD,))
+            self.utf8_left = 1
+        elif byte in C1_STRINGS:
+            self._open_string()
+        else:
+            if 0xC3 <= byte <= 0xDF:
+                self.utf8_left = 1
+            elif 0xE0 <= byte <= 0xEF:
+                self.utf8_left = 2
+            elif 0xF0 <= byte <= 0xF4:
+                self.utf8_left = 3
+            out.append(byte)
+
+
+def filtered_pty(argv: list[str], env: dict[str, str]) -> int:
+    """Run argv on a pty of our own and copy its output through ControlStringFilter; the person's keys
+    reach it unchanged (hc attach --observe types nothing and detaches on Ctrl+\\)."""
+    import fcntl
+    import pty
+    import select
+    import termios
+    import tty
+
+    master, slave = pty.openpty()
+    stdin, stdout = sys.stdin.fileno(), sys.stdout.fileno()
+
+    def copy_size(*_: object) -> None:
+        with contextlib.suppress(OSError):
+            fcntl.ioctl(master, termios.TIOCSWINSZ, fcntl.ioctl(stdin, termios.TIOCGWINSZ, b"\0" * 8))
+
+    copy_size()
+    child = subprocess.Popen(argv, stdin=slave, stdout=slave, stderr=slave, env=env, start_new_session=True,
+                             pass_fds=(), close_fds=True)
+    os.close(slave)
+    saved = None
+    with contextlib.suppress(termios.error, OSError):
+        saved = termios.tcgetattr(stdin)
+        tty.setraw(stdin)
+    signal.signal(signal.SIGWINCH, copy_size)
+    keep = ControlStringFilter()
+    sources = [master, stdin]
+    try:
+        while True:
+            try:
+                ready, _, _ = select.select(sources, [], [])
+            except InterruptedError:
+                continue
+            if master in ready:
+                try:
+                    data = os.read(master, 65536)
+                except OSError:
+                    data = b""
+                if not data:
+                    break
+                os.write(stdout, keep.feed(data))
+            if stdin in ready:
+                data = os.read(stdin, 1024)
+                if data:
+                    os.write(master, data)
+                else:
+                    sources = [master]  # no more input; the view goes on
+    finally:
+        if saved is not None:
+            termios.tcsetattr(stdin, termios.TCSAFLUSH, saved)
+        os.close(master)
+    return child.wait()
+
+
+def observe(args: argparse.Namespace) -> int:
+    """View-only: with no name, both cores' terminal lists; with one, hc attach --observe through the
+    filter (controller/<name> in this container's own core, any other name in the workers')."""
+    own = {key: value for key, value in os.environ.items() if not key.startswith("HC_")}
+    workers = hc_env() or dict(os.environ)
+    keep = ControlStringFilter()
+    if args.name is None:
+        code = 0
+        for heading, env in (("workers:", workers), ("controller (attach as controller/<name>):", own)):
+            done = subprocess.run([hc(), "ls"], stdin=subprocess.DEVNULL, capture_output=True, env=env, check=False)
+            sys.stdout.buffer.write(heading.encode() + b"\n" + keep.feed(done.stdout))
+            sys.stdout.buffer.flush()
+            code = max(code, done.returncode)
+        return code
+    controller = args.name.startswith("controller/")
+    name = args.name.removeprefix("controller/")
+    if not OBSERVE_NAME.fullmatch(name) or ".." in name or (controller and "/" in name):
+        raise Refused("name one terminal (for example w-1) or nothing to list them")
+    return filtered_pty([hc(), "attach", "--observe", name], own if controller else workers)
+
+
+OBSERVE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,63}")
+
+
+
 def review(args: argparse.Namespace) -> int:
     """Fetch the branches of a worker repository into a review clone this user owns."""
     source = str(args.repo)
@@ -646,6 +820,8 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--strict-decisions", action="store_true")
     h = sub.add_parser("hc", help="hc against the workers' core")
     h.add_argument("hc_argv", nargs=argparse.REMAINDER)
+    o = sub.add_parser("observe", help="view one terminal, its control strings removed, or list both cores")
+    o.add_argument("name", nargs="?")
     r = sub.add_parser("review", help="fetch a worker repository's branches into a review clone")
     r.add_argument("--repo", type=Path, required=True)
     r.add_argument("--into", type=Path)
@@ -661,6 +837,8 @@ def main(argv: list[str] | None = None) -> int:
             return hc_passthrough(args)
         if args.command == "review":
             return review(args)
+        if args.command == "observe":
+            return observe(args)
         return start(args) if args.command == "start" else collect(args)
     except Refused as error:
         print(f"mfr-agent-workers: {error}", file=sys.stderr)

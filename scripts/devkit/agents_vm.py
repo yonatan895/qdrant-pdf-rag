@@ -1080,13 +1080,13 @@ def start(site: Site) -> int:
 
 
 def observe() -> int:
-    """Forced command of a view-only key: never a shell, never typing into a terminal."""
+    """Forced command of a view-only key: never a shell, never typing into a terminal. It runs
+    mfr-agent-workers observe in the controller's container (its uid is not the workers', so no worker
+    can reach the process that filters what the viewer's terminal receives)."""
     requested = os.environ.get("SSH_ORIGINAL_COMMAND", "").strip()
-    # The controller's terminals are in its own hc core, in its own container: controller/<name>.
-    container, name = (CONTROLLER, requested.removeprefix("controller/")) \
-        if requested.startswith("controller/") else (CONTAINER, requested)
+    name = requested.removeprefix("controller/")
     if requested and not (TERMINAL.fullmatch(name) and ".." not in name
-                          and (container == CONTAINER or "/" not in name)):
+                          and (name == requested or "/" not in name)):
         print("observe: name one terminal (for example w-1) or nothing to list them", file=sys.stderr)
         return 2
     # Rootless Podman finds containers via HOME and XDG_RUNTIME_DIR: keep the account's own
@@ -1096,15 +1096,8 @@ def observe() -> int:
         with contextlib.suppress(KeyError):
             env["HOME"] = pwd.getpwuid(os.getuid()).pw_dir
     env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
-    if not requested:
-        # Both cores: the workers', then the controller's.
-        codes = []
-        for heading, where in (("workers:", CONTAINER), ("controller (attach as controller/<name>):", CONTROLLER)):
-            print(heading, flush=True)
-            codes.append(subprocess.run(["podman", "exec", where, "hc", "ls"], env=env, stdin=subprocess.DEVNULL,
-                                        check=False).returncode)
-        return max(codes)
-    argv = ["podman", "exec", "-it", container, "hc", "attach", "--observe", name]
+    argv = ["podman", "exec", CONTROLLER, "mfr-agent-workers", "observe"] if not requested else \
+        ["podman", "exec", "-it", CONTROLLER, "mfr-agent-workers", "observe", requested]
     os.execvpe(argv[0], argv, env)
     return 127  # not reached
 

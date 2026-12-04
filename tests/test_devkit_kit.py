@@ -1373,6 +1373,9 @@ def test_the_image_recipe_installs_the_agent_tools_through_the_verifier():
     assert "OPENCODE_DISABLE_MODELS_FETCH=1" in re.search(r"(?m)^ENV OPENCODE_.*$", recipe)[0]
     # uv never fetches a Python in the image (the host-run search contract proves the control).
     assert re.search(r"(?m)^ENV UV_PYTHON_DOWNLOADS=never$", recipe)
+    # PATH names only directories no runtime uid can write: none under /opt/app-root/src (group 0, writable).
+    path = re.findall(r"(?m)^ENV PATH=(S+)$", recipe)
+    assert path == ["/opt/app-root/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"]
 
 
 def test_hardened_opencode_config_carries_the_required_settings_and_no_secret():
@@ -3485,11 +3488,10 @@ def test_start_mounts_a_readable_gitlab_ca_into_the_broker(start_host, tmp_path)
 
 
 @pytest.mark.parametrize("requested, expected", [
-    ("", ["workers:", "exec", "mfr-agents", "hc", "ls", f"xdg=/run/user/{os.getuid()}",
-          "controller (attach as controller/<name>):", "exec", "mfr-controller", "hc", "ls"]),
-    ("w-1", ["exec", "-it", "mfr-agents", "hc", "attach", "--observe", "w-1"]),
-    ("dev/t7", ["exec", "-it", "mfr-agents", "hc", "attach", "--observe", "dev/t7"]),
-    ("controller/ctl", ["exec", "-it", "mfr-controller", "hc", "attach", "--observe", "ctl"]),
+    ("", ["exec", "mfr-controller", "mfr-agent-workers", "observe"]),
+    ("w-1", ["exec", "-it", "mfr-controller", "mfr-agent-workers", "observe", "w-1"]),
+    ("dev/t7", ["exec", "-it", "mfr-controller", "mfr-agent-workers", "observe", "dev/t7"]),
+    ("controller/ctl", ["exec", "-it", "mfr-controller", "mfr-agent-workers", "observe", "controller/ctl"]),
     ("w-1; sh", None), ("--help", None), ("../x", None), ("controller/dev/t1", None), ("controller/", None),
 ])
 def test_view_only_ssh_command_attaches_observe_only_or_refuses(tmp_path, requested, expected):
@@ -3519,8 +3521,84 @@ def test_view_only_ssh_command_needs_no_passwd_entry(tmp_path):
                           env={"PATH": f"{tmp_path}:{os.environ['PATH']}", "SSH_ORIGINAL_COMMAND": ""},
                           capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL)
     assert (done.returncode, done.stderr) == (0, "")
-    assert done.stdout.splitlines()[:7] == ["workers:", "exec", "mfr-agents", "hc", "ls", f"xdg=/run/user/{os.getuid()}",
-                                            "home=unset"]
+    assert done.stdout.splitlines() == ["exec", "mfr-controller", "mfr-agent-workers", "observe",
+                                        f"xdg=/run/user/{os.getuid()}", "home=unset"]
+
+
+def _load_workers():
+    import importlib.machinery
+    import importlib.util
+    loader = importlib.machinery.SourceFileLoader("mfr_agent_workers", str(REPO / "images/devkit/bin/mfr-agent-workers"))
+    spec = importlib.util.spec_from_loader("mfr_agent_workers", loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+HOSTILE = (b"\x1b]52;c;ZWNobyBQV05FRAo=\x07A \x1b]8;;http://evil.example/\x07LINK\x1b]8;;\x07 "
+           b"\x1b]7;file://h/tmp\x1b\\B \x1b]1337;SetUserVar=x=eQ==\x07C \x1b]0;TITLE\x07\x1b]2;TWO\x07"
+           b"\x1bP+q544e\x1b\\\x1b_apc\x1b\\\x1b^pm\x1b\\\x1bXsos\x1b\\"
+           b"\x1b[31mRED\x1b[0m caf\xc3\xa9 \xe2\x80\xa6 \xf0\x9f\x98\x80 \x1b[6n done\n")
+KEPT = b"A LINK B C \x1b[31mRED\x1b[0m caf\xc3\xa9 \xe2\x80\xa6 \xf0\x9f\x98\x80 \x1b[6n done\n"
+
+
+@pytest.mark.parametrize("size", [1, 2, 3, 7, 64, len(HOSTILE)])
+def test_observe_filter_removes_control_strings_across_any_chunk_split_and_keeps_csi_sgr_and_utf8(size):
+    keep = _load_workers().ControlStringFilter()
+    out = b"".join(keep.feed(HOSTILE[i:i + size]) for i in range(0, len(HOSTILE), size))
+    assert out == KEPT
+
+
+def test_observe_filter_removes_the_c1_forms_raw_and_utf8_encoded():
+    workers = _load_workers()
+    for intro in (0x9D, 0x90, 0x9F, 0x9E, 0x98):
+        for prefix in (bytes((intro,)), bytes((0xC2, intro))):
+            for end in (b"\x07", b"\x9c", b"\xc2\x9c", b"\x1b\\", b"\x18"):
+                keep = workers.ControlStringFilter()
+                assert keep.feed(b"a" + prefix + b"52;c;eA==" + end + b"b") == b"ab", (prefix, end)
+    # A C1 byte that is a UTF-8 continuation byte is text: U+0450 is D1 90, U+1F61D is F0 9F 98 9D.
+    keep = workers.ControlStringFilter()
+    assert keep.feed("ѐ \U0001F61D x".encode()) == "ѐ \U0001F61D x".encode()
+
+
+def test_observe_filter_gives_up_an_unterminated_string_at_its_bound():
+    workers = _load_workers()
+    keep = workers.ControlStringFilter(limit=16)
+    # Dropped up to the bound, then output resumes: a lost terminator cannot blank the view.
+    assert keep.feed(b"x\x1b]52;c;" + b"A" * 10) == b"x"
+    assert keep.feed(b"BB") == b""  # the 16th and 17th bytes: the bound passed, the string is given up
+    assert keep.feed(b"after") == b"after"
+    assert workers.STRING_LIMIT == 4096
+    # ESC then anything but a backslash ends the string and is a new sequence: kept when it is CSI.
+    keep = workers.ControlStringFilter()
+    assert keep.feed(b"\x1b]0;t\x1b[1mbold") == b"\x1b[1mbold"
+    # A held ESC or 0xC2 at a chunk's end is decided by the next chunk.
+    assert keep.feed(b"x\x1b") == b"x" and keep.feed(b"]0;y\x07z\xc2") == b"z" and keep.feed(b"\xa9") == b"\xc2\xa9"
+
+
+def test_observe_runs_hc_attach_observe_on_a_pty_and_filters_what_it_shows(tmp_path):
+    fake = tmp_path / "hc"
+    fake.write_text("#!/bin/sh\nprintf '%s|%s|' \"$*\" \"${HC_SOCKET-own}\"\n"
+                    "[ -t 1 ] && printf 'tty|'\nprintf '\\033]52;c;eA==\\007\\033[31mRED\\033[0m\\n'\n")
+    fake.chmod(0o755)
+    env = {**os.environ, "MFR_HC_BIN": str(fake), "MFR_WORKERS_HC_SOCKET": "/run/mfr-hc/hc.sock",
+           "HC_SOCKET": "/elsewhere"}
+    script = str(REPO / "images/devkit/bin/mfr-agent-workers")
+
+    def observe(*args):
+        return subprocess.run([sys.executable, script, "observe", *args], env=env, capture_output=True,
+                              stdin=subprocess.DEVNULL, check=False, timeout=30)
+    worker = observe("w-1")
+    assert (worker.returncode, worker.stdout) == (0, b"attach --observe w-1|/run/mfr-hc/hc.sock|tty|\x1b[31mRED\x1b[0m\r\n")
+    ctl = observe("controller/ctl")
+    assert ctl.stdout == b"attach --observe ctl|own|tty|\x1b[31mRED\x1b[0m\r\n"
+    listed = observe()
+    assert listed.stdout == (b"workers:\nls|/run/mfr-hc/hc.sock|\x1b[31mRED\x1b[0m\n"
+                             b"controller (attach as controller/<name>):\nls|own|\x1b[31mRED\x1b[0m\n")
+    for bad in ("../x", "controller/dev/t1", "w-1; sh", "controller/"):
+        refused = observe(bad)
+        assert (refused.returncode, refused.stderr) == (
+            2, b"mfr-agent-workers: name one terminal (for example w-1) or nothing to list them\n"), bad
 
 
 def test_the_example_site_env_renders_once_its_kit_placeholders_are_filled(tmp_path):
