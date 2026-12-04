@@ -87,7 +87,7 @@ bytes together, sent with every request) names the forms the profile allows inst
 - scratch files in `.scratch/` of the worktree, written with the edit tools: `start` adds
   `/.scratch/` to the repository's `info/exclude`, which every worktree reads, so they never reach
   a commit. Nothing outside the worktree is opened for it; `/tmp` stays an external directory;
-- red-before with `mfr-test --base`, not `git stash` (denied).
+- red-before with `mfr-test --base` ([red-before](#red-before)), not `git stash` (denied).
 
 No permission changes. OpenCode 2.4.4 cannot attach a message to a refusal: a permission rule is
 `ask`, `allow` or `deny`, and a policy statement is `action`, `resource` and `effect` only, so a
@@ -232,6 +232,10 @@ types a line about each new note into the controller terminal named by
 `MFR_VM_ADVISOR_CONTROLLER` (default `ctl`, an hc terminal name in the controller's own core;
 the controller's container types it). `start` refuses other
 values.
+
+`MFR_VM_MAX_PARALLEL` (optional, 1 to 64) sets how many workers run at once; `start` passes it to
+`mfr-agents` as `MFR_AGENTS_MAX_PARALLEL`, and empty keeps `mfr-agent-workers`' default of 4
+([paced starts](#paced-starts)).
 
 `MFR_VM_DECISIONS` (default `/etc/mfr-agents/standing-decisions.md`) names the
 [standing-decisions file](#standing-decisions). It must be an absolute path of letters,
@@ -418,8 +422,8 @@ CPU (37 to 46% on an idle container in the trial).
 `mfr-agents`, each on its own git worktree and branch, driven from the controller:
 
 ```sh
-mfr-agent-workers start --repo /work/<repo> --tasks tasks.txt   # one "<id><TAB><task>" per line
-mfr-agent-workers collect --repo /work/<repo> --tasks tasks.txt  # hc wait --json, hc read, summary
+mfr-agent-workers start --repo /work/<repo> --tasks tasks.txt   # one "<id><TAB><task>" per line; paced
+mfr-agent-workers collect --repo /work/<repo> --tasks tasks.txt  # hc wait --json, hc read, overlaps, summary
 mfr-agent-workers hc read w-1                                     # hc against the workers' core
 mfr-agent-workers review --repo /work/<repo>                      # their branches, into ~/review/<repo>
 ```
@@ -435,9 +439,10 @@ is `decisions=stale` while a decisions file exists.
 
 `start` writes each brief beside the worktrees and runs `hc run --bg --name w-<id> --cwd
 <worktree> --no-parent --label herdr.space=mfr --label herdr.tab=w-<id> -- <python>
-mfr-agent-workers supervise --limit <seconds> -- mfr-opencode run --mfr-config <brief config>
---mfr-worker w-<id> "<fixed start line>"` for each line ([task briefs](#task-briefs),
-[time limit](#worker-time-limit)). `hc run` passes no environment, so `mfr-opencode` takes the
+mfr-agent-workers supervise --limit <seconds> --queue <briefs>/queue --ticket <ticket>
+--max-parallel <N> --stagger <s> --ledgers <ledger dir> -- mfr-opencode run --mfr-config <brief
+config> --mfr-worker w-<id> "<fixed start line>"` for each line ([task briefs](#task-briefs),
+[time limit](#worker-time-limit), [paced starts](#paced-starts)). `hc run` passes no environment, so `mfr-opencode` takes the
 brief config and the worker name as flags and exports `OPENCODE_CONFIG` and `MFR_WORKER`
 itself; the worker name names its [ledger](#follower-plugin). The labels put the workers in
 herdr-app's view (space `mfr`, one tab per worker). `hc wait` falls back to the process
@@ -472,6 +477,50 @@ slowest runs would have taken is not known. 3300 s leaves about 35% above the lo
 completed run and ends before `collect`'s default 3600 s wait, so a default `collect`
 sees the stop. With a longer limit, give `collect --timeout` more than the
 limit plus 10 s, or it reports the worker as not ended.
+
+<a id="paced-starts"></a>
+**Paced starts.** In a test of seven workers started at once on a hosted flash-class model, five
+met the gateway's token-per-minute limit in the first minute: a cold start reads the
+instructions and the code, up to about 45k input tokens in its first minute, against 8 to 17k a
+minute after that. The endpoint recovered within about 16 s, but OpenCode's backoff cost each
+of them about a minute, 18 to 47% of its run, and their retries resumed together. So `start`
+still gives every worker its hc terminal at once, but each supervisor waits in a start queue
+before it starts its worker (the time limit counts from that start):
+
+- at most `--max-parallel` workers run (else `MFR_AGENTS_MAX_PARALLEL` in the environment, set
+  for the container by the optional site key `MFR_VM_MAX_PARALLEL`; else **4**; 1 to 64), and
+  the next in line starts when one ends;
+- two starts are at least `--stagger` seconds apart (default **20**; 0 to 600);
+- while any ledger in `MFR_LEDGER_DIR` holds a `step` record with `retry` above 0 from the last
+  60 s, queued starts hold; once the hold clears, the next start waits a random 0 to 10 s more,
+  so it does not land with the retries that resumed together. A retry shows in the ledger when
+  the step after it ends, so a hold begins after the stall, not during it.
+
+The queue is first in, first out in start order, across batches started with the same
+worktrees directory: the supervisors share `.briefs/queue/` (a locked `wait-<ticket>` file per
+waiting supervisor, `slot-0` to `slot-<N-1>` locked by each running one, freed by the kernel
+however it ends, and `last-start`). A queued worker's terminal prints `mfr-agent-workers:
+queued; waiting for a start slot (max-parallel <N>)` or `mfr-agent-workers: start held: a worker
+met a model retry in the last 60 s`; `hc kill` ends it without starting the worker. `start`
+prints `pacing max-parallel=<N> stagger=<s>`. Ledger records dated in the future are ignored,
+so a worker cannot hold the queue past the window; the queue files are writable by worker
+code, so the queue paces well-behaved workers and is not a boundary. With queued workers,
+give `collect --timeout` room for a worker's wait in the queue as well as its run.
+
+Sizing, from that one test (estimates, not measurements): a key's token-per-minute limit
+allows about `TPM limit / 15k` workers in parallel and about `TPM limit / 45k` simultaneous
+cold starts; the request limit must allow about 6 a minute per worker. On the test key (about
+200k a minute) that is about 12 running and 4 starting at once.
+
+<a id="overlaps"></a>
+**Overlapping branches.** With `--repo` or `--worktrees`, `collect` prints, before its summary
+line, `overlap=<a>,<b> files=<n>` for each pair of workers whose committed changes (branch
+against the recorded base) touch a common file, then `overlaps=<n> compared=<m>` (`m` counts the
+workers whose branch and recorded base could be read; one without them is left out); only names and counts,
+since paths are worker-chosen text. In the controller's container git refuses the workers'
+repository, so `collect --repo` first fetches their branches into the review clone
+(`~/review/<repo>`), as `review` does; in `mfr-agents` it reads the repository itself.
+Overlap is not a failure: it marks two drafts that will conflict, so a person closes one early.
 
 <a id="controller-plugins"></a>
 ### Controller plugins
@@ -662,7 +711,9 @@ long before the model's limit, so a brief sent as the first message is gone a fe
 steps in, and the worker then makes up a task from what is left. A one-line task cannot
 begin with `@`. `start` refuses a name that already has a worktree, a brief or a meta
 record, before it writes anything, so a repeated id never changes the brief of a worker
-that is running. With a [standing-decisions file](#standing-decisions), the brief begins
+that is running. It also refuses a batch in which two briefs are the same bytes (the same
+task twice runs on two branches and makes two drafts that conflict), unless
+`--allow-duplicate` is given. With a [standing-decisions file](#standing-decisions), the brief begins
 with `STANDING DECISIONS sha256:<64 hex>`, and `.briefs/<name>.meta.json` records
 `{"decisions_sha256", "decisions_bytes", "started", "base"}` (`base` is the resolved
 commit; the two decision fields are `null` with no file).
@@ -687,6 +738,28 @@ repository:
   awaited forever held its worker for the rest of its hour, and on a host where test
   runs share a lock it blocked every other worker for 21 minutes. A test that is
   expected to hang on unfixed code needs its own timeout.
+- <a id="red-before"></a>**Red-before is shown with `mfr-test --base <pytest arguments>`.** A worker
+  cannot stash or reverse its own changes (the shell policy denies it), so without this no
+  ledger held a failing run of a new test before its fix. `--base` reads the base `start`
+  recorded (`.briefs/<name>.meta.json`, found beside the brief config `OPENCODE_CONFIG` names),
+  checks it out in a temporary worktree under `TMPDIR` (outside the worker's tree), copies in
+  the worker's test files (every file changed or added against the base, committed or not, under
+  a `tests/` or `test/` directory or named `test_*.py`, `*_test.py` or `conftest.py`), runs
+  the same arguments there and then in the worker's tree, each under the limit, and removes the
+  temporary worktree, also after a run stopped at the limit or a signal. It prints `mfr-test:
+  base <12 hex> exit <n>; worktree exit <n>; test files copied <n>`, appends one `base-test`
+  record to the worker's [ledger](#follower-plugin) and exits with the worker tree's code, as a
+  plain run would, so the advisor's checks read it as a test run on the head. Without a
+  recorded base it exits 2 before any test runs. A red-before is `base_exit` 1 (or 2, a new
+  test that cannot import what the fix adds) with `exit` 0. Like every ledger record it is
+  written by the worker's uid: a claim the `wip` pipeline rechecks.
+- **The task runner works in every worktree.** `start` gives each worktree whose base holds
+  `scripts/tools/task-pin.txt` a real `.tools/bin/` directory (ignored by git) with `task`, a
+  link to the clone's own `.tools/bin/task`, else to the kit's `task` on `PATH` (the image
+  installs the pinned one in `/usr/local/bin`), and prints `task-runner=linked` (`absent`
+  when neither exists). `run-task.sh` still checks the binary's digest against the pin, so the
+  allowed `sh scripts/tools/run-task.sh qa:context` runs in a fresh worktree. The lint and
+  typecheck tasks also need the worktree's `.venv`, which `start` does not provide.
 - **A run that ends in a compaction error is retried as it is**; one that repeats the
   same reads for an hour is stopped and its task split.
 
@@ -776,6 +849,7 @@ directory loses records, not the run). Proven on the pinned binary by
   | `decisions` | `sha256`, written when the injected file's hash changes |
   | `refusal` | one per tool call OpenCode refused, after that call's `tool` records: `call`, `tool`, `kind`, `permission` (the refused permission: `shell`, `edit`, `external_directory`, …; `null` for `unavailable`), `pattern`, `subject`, `cut` when `subject` was longer, `untrusted` (`true` whenever `subject` is set) |
   | `end` | `outcome` succeeded/failed (an interrupted run, or one that ended without reporting, is failed), `head`, `commits_ahead` and `dirty_files` (always `null`: they need git, which the plugin does not run; the [advisor](#advisor) computes them from the worktree), `retry`, `refusals` (the refusals this execution met; a capped or unwritable ledger holds fewer records) |
+  | `base-test` | written by `mfr-test --base`, not the plugin ([red-before](#red-before)); `n` is `null`: `base` (the recorded base commit), `base_exit` and `exit` (pytest's exit on the base and in the worktree; 124 at the limit), `files` (test files copied) |
   | `error` | `where`, a fixed code (`decisions-unreadable`, `decisions-oversize`, `decisions-encoding`, `decisions-replaced`, `line-cap`, `worker-name`, `register-…`, …), never a message |
 
   A line is at most 4 KiB (a longer record becomes an `error` with `where` `line-cap`); at

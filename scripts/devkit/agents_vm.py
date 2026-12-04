@@ -197,6 +197,11 @@ class Site:
         if self.worker_time_limit and not (self.worker_time_limit.isdecimal()
                                            and 1 <= int(self.worker_time_limit) <= 86400):
             raise Refused("MFR_VM_WORKER_TIME_LIMIT_S is not a whole number of seconds from 1 to 86400")
+        # Optional: how many workers run at once, for mfr-agent-workers, which owns the default.
+        # The site file holds MFR_VM_* keys only; the container gets it as MFR_AGENTS_MAX_PARALLEL.
+        self.max_parallel = values.get("MFR_VM_MAX_PARALLEL") or ""
+        if self.max_parallel and not (self.max_parallel.isdecimal() and 1 <= int(self.max_parallel) <= 64):
+            raise Refused("MFR_VM_MAX_PARALLEL is not a whole number from 1 to 64")
         label = values.get("MFR_VM_VOLUME_LABEL") or "Z"
         if label not in VOLUME_LABELS:
             raise Refused("MFR_VM_VOLUME_LABEL is Z (SELinux private, the default), z (shared) or none")
@@ -672,6 +677,8 @@ def run_args(site: Site) -> list[str]:
             f"--env=MFR_LLM_BASE_URL={site.base_url}", f"--env=MFR_LLM_MODEL={site.model}"]
     if site.worker_time_limit:
         argv.append(f"--env=MFR_AGENT_TIME_LIMIT_S={site.worker_time_limit}")
+    if site.max_parallel:
+        argv.append(f"--env=MFR_AGENTS_MAX_PARALLEL={site.max_parallel}")
     if site.advisor:
         # The advisor's notes, read-only inside the worktree mount.
         argv.append(f"--volume={site.side / 'notes'}:{NOTES_MOUNT}{read_only(shared_suffix(site))}")

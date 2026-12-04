@@ -2309,6 +2309,95 @@ def test_a_summary_line_with_an_overlong_number_changes_neither_the_run_nor_its_
     assert (run["exit"], run["failed"]) == (3, None)
 
 
+def _base_repo(tmp_path):
+    """A worker worktree as start leaves it: a repository, a meta record naming the base, a brief config."""
+    repo = tmp_path / "w-one"
+    (repo / "src").mkdir(parents=True)
+    (repo / "tests").mkdir()
+    (repo / "src/m.py").write_text("BROKEN\n")
+    (repo / "tests/test_old.py").write_text("old\n")
+    for args in (("init", "-q", "-b", "main"), ("add", "."),
+                 ("-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-q", "-m", "base")):
+        _git(repo, *args)
+    base = _git(repo, "rev-parse", "HEAD").strip()
+    briefs = tmp_path / ".briefs"
+    briefs.mkdir()
+    (briefs / "w-one.json").write_text("{}\n")
+    (briefs / "w-one.meta.json").write_text(json.dumps({"base": base}) + "\n")
+    # The worker's fix and its new test; the test is untracked, the fix uncommitted.
+    (repo / "src/m.py").write_text("FIXED\n")
+    (repo / "tests/test_new.py").write_text("new\n")
+    (repo / "README").write_text("not a test file\n")
+    return repo, base, briefs
+
+
+# Stands in for pytest: fails unless the source is fixed, and says where it ran and which tests it saw.
+BASE_BODY = ('echo "$PWD|$(cat tests/test_new.py 2>/dev/null)|$(test -f README && echo readme)" >> "$RUNS"\n'
+             'grep -q FIXED src/m.py\n')
+
+
+def _mfr_test_base(tmp_path, repo, briefs, *args, **env):
+    fake = tmp_path / "fake-python"
+    fake.write_text("#!/bin/sh\n" + BASE_BODY)
+    fake.chmod(0o755)
+    full = {"PATH": os.environ["PATH"], "MFR_TEST_PYTHON": str(fake), "RUNS": str(tmp_path / "runs"),
+            "OPENCODE_CONFIG": str(briefs / "w-one.json"), "MFR_WORKER": "w-one",
+            "MFR_LEDGER_DIR": str(tmp_path / "ledger"), "TMPDIR": str(tmp_path / "tmp"), **env}
+    (tmp_path / "ledger").mkdir(exist_ok=True)
+    (tmp_path / "tmp").mkdir(exist_ok=True)
+    return subprocess.run([sys.executable, str(REPO / "images/devkit/bin/mfr-test"), "--base", *args],
+                          capture_output=True, text=True, env=full, cwd=repo, check=False,
+                          stdin=subprocess.DEVNULL, timeout=60)
+
+
+def test_mfr_test_base_runs_the_new_tests_on_the_recorded_base_then_here(tmp_path):
+    repo, base, briefs = _base_repo(tmp_path)
+    done = _mfr_test_base(tmp_path, repo, briefs, "tests/test_new.py")
+    # The exit is the worker tree's, as a plain run's; both exits are printed and in the ledger.
+    assert done.returncode == 0, done.stderr
+    assert done.stderr == f"mfr-test: base {base[:12]} exit 1; worktree exit 0; test files copied 1\n"
+    base_run, here_run = (tmp_path / "runs").read_text().splitlines()
+    # The base run had the worker's new test but not its fix or other files, outside the worktree.
+    where, test, readme = base_run.split("|")
+    assert Path(where).resolve().is_relative_to((tmp_path / "tmp").resolve()) and (test, readme) == ("new", "")
+    assert here_run.split("|", 1) == [str(repo.resolve()), "new|readme"]
+    record = json.loads((tmp_path / "ledger/w-one.jsonl").read_text())
+    assert {k: record[k] for k in ("k", "w", "base", "base_exit", "exit", "files")} == {
+        "k": "base-test", "w": "w-one", "base": base, "base_exit": 1, "exit": 0, "files": 1}
+    # The temporary worktree is gone, and the worker's tree is as it was.
+    assert _git(repo, "worktree", "list", "--porcelain").count("worktree ") == 1
+    assert list((tmp_path / "tmp").iterdir()) == []
+    assert [line.strip() for line in _git(repo, "status", "--porcelain").splitlines()] == [
+        "M src/m.py", "?? README", "?? tests/test_new.py"]
+
+
+def test_mfr_test_base_refuses_without_a_recorded_base_before_any_test(tmp_path):
+    repo, _, briefs = _base_repo(tmp_path)
+    (briefs / "w-one.meta.json").write_text(json.dumps({"base": None}) + "\n")
+    done = _mfr_test_base(tmp_path, repo, briefs)
+    assert (done.returncode, done.stderr) == (
+        2, "mfr-test: --base needs the base mfr-agent-workers recorded for this worker; none was found\n")
+    assert not (tmp_path / "runs").exists() and not (tmp_path / "ledger/w-one.jsonl").exists()
+
+
+def test_mfr_test_base_cleans_up_after_a_base_run_that_never_returns(tmp_path):
+    repo, base, briefs = _base_repo(tmp_path)
+    fake_body = 'grep -q FIXED src/m.py || sleep 30\n'
+    fake = tmp_path / "fake-python"
+    (tmp_path / "tmp").mkdir()
+    fake.write_text("#!/bin/sh\n" + fake_body)
+    fake.chmod(0o755)
+    done = subprocess.run([sys.executable, str(REPO / "images/devkit/bin/mfr-test"), "--base"], capture_output=True,
+                          text=True, cwd=repo, check=False, stdin=subprocess.DEVNULL, timeout=60,
+                          env={"PATH": os.environ["PATH"], "MFR_TEST_PYTHON": str(fake), "MFR_TEST_LIMIT_S": "1",
+                               "OPENCODE_CONFIG": str(briefs / "w-one.json"), "TMPDIR": str(tmp_path / "tmp")})
+    assert done.returncode == 0
+    assert done.stderr.splitlines() == ["mfr-test: stopped at the 1 s limit; a test did not return",
+                                        f"mfr-test: base {base[:12]} exit 124; worktree exit 0; test files copied 1"]
+    assert _git(repo, "worktree", "list", "--porcelain").count("worktree ") == 1
+    assert list((tmp_path / "tmp").iterdir()) == []
+
+
 @pytest.fixture
 def workers_repo(tmp_path):
     repo = tmp_path / "repo"
@@ -2379,12 +2468,17 @@ def test_workers_get_their_own_worktrees_and_run_mfr_opencode_under_hc(workers_r
     # The brief travels as instructions (sent on every step), never as the prompt; hc run passes no
     # environment, so the wrapper takes the config and the ledger's worker name as flags, and no env
     # wrapper stands in front of it. The labels put each worker in herdr-app's view. Each worker runs
-    # under the supervisor that holds its wall-clock limit (default 3300 s).
-    supervisor = f"{sys.executable} {REPO / 'images/devkit/bin/mfr-agent-workers'} supervise --limit 3300 --"
+    # under the supervisor that holds its wall-clock limit (default 3300 s) and waits in the start queue
+    # (default 4 at once, 20 s apart); hc run passes no environment, so the queue's settings are flags.
+    supervisor = f"{sys.executable} {REPO / 'images/devkit/bin/mfr-agent-workers'} supervise --limit 3300"
+    tickets = [re.search(r" --ticket ([0-9]{20}-[0-9]{4}) ", call).group(1) for call in calls[1:]]
+    assert [t[-4:] for t in tickets] == ["0000", "0001"] and tickets[0][:20] == tickets[1][:20]
     assert calls[1:] == [f"run --bg --name w-{i} --cwd {worktrees / f'w-{i}'} --no-parent "
-                         f"--label herdr.space=mfr --label herdr.tab=w-{i} -- {supervisor} mfr-opencode run "
-                         f"--mfr-config {briefs / f'w-{i}.json'} --mfr-worker w-{i} {start_line}"
-                         for i in ("one", "bad")]
+                         f"--label herdr.space=mfr --label herdr.tab=w-{i} -- {supervisor} --queue {briefs / 'queue'} "
+                         f"--ticket {ticket} --max-parallel 4 --stagger 20 --ledgers /work/.mfr/ledger -- "
+                         f"mfr-opencode run --mfr-config {briefs / f'w-{i}.json'} --mfr-worker w-{i} {start_line}"
+                         for i, ticket in zip(("one", "bad"), tickets, strict=True)]
+    assert "pacing max-parallel=4 stagger=20" in done.stdout.splitlines()
     assert (briefs / "w-one.md").read_text() == "TASK BRIEF\n\nWrite RESULT.txt\n"
     assert json.loads((briefs / "w-one.json").read_text()) == {
         "instructions": [str(briefs / "w-one.md")],
@@ -2481,6 +2575,301 @@ def test_workers_refuse_a_malformed_tasks_file_before_any_start(workers_repo, ta
     assert done.returncode == 2 and done.stderr.startswith("mfr-agent-workers: ")
     assert not ctx["log"].exists()
 
+
+def test_start_refuses_two_lines_with_the_same_brief_unless_allowed(workers_repo):
+    ctx = workers_repo
+    (ctx["tmp"] / "same.md").write_text("Fix the quick action\n")
+    # The same brief inline and through a file: compared after the file is read.
+    ctx["tasks"].write_text("a\tFix the quick action\nb\tOther\nc\t@same.md\n")
+    hc = ctx["tmp"] / "hc-fixed"  # the controller drops HC_* before it calls hc: log to a fixed path
+    hc.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> {ctx["log"]}\n')
+    hc.chmod(0o755)
+    controller = {"MFR_WORKERS_HC_SOCKET": "/run/mfr-hc/hc.sock", "MFR_HC_BIN": str(hc)}
+    for env in ({}, controller):  # in mfr-agents, then from the controller (before any handoff file)
+        refused = _workers({**ctx, "env": {**ctx["env"], **env}}, "start", "--repo", str(ctx["repo"]),
+                           "--tasks", str(ctx["tasks"]))
+        assert refused.returncode == 2
+        assert refused.stderr == ("mfr-agent-workers: workers a and c have the same brief; no worker was started "
+                                  "(--allow-duplicate starts both)\n")
+        assert not ctx["log"].exists() and not (ctx["tmp"] / "agent-worktrees/.briefs/w-a.md").exists()
+    allowed = _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"]), "--allow-duplicate")
+    assert allowed.returncode == 0, allowed.stdout + allowed.stderr
+    assert [c.split(" --cwd")[0] for c in ctx["log"].read_text().splitlines() if c.startswith("run ")] == [
+        "run --bg --name w-a", "run --bg --name w-b", "run --bg --name w-c"]
+
+
+def test_start_forwards_the_pacing_flags_from_the_controller(workers_repo):
+    ctx = workers_repo
+    ctx["env"]["MFR_WORKERS_HC_SOCKET"] = "/run/mfr-hc/hc.sock"
+    # The controller drops every HC_* variable before it calls hc, so this hc logs to a fixed path.
+    hc = ctx["tmp"] / "hc-fixed"
+    hc.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> {ctx["log"]}\n')
+    hc.chmod(0o755)
+    ctx["env"]["MFR_HC_BIN"] = str(hc)
+    done = _workers(ctx, "start", "--repo", "/work/repo", "--tasks", str(ctx["tasks"]), "--max-parallel", "2",
+                    "--stagger", "5", "--allow-duplicate")
+    assert done.returncode == 0, done.stdout + done.stderr
+    forwarded = [c for c in ctx["log"].read_text().splitlines() if c.startswith("run --name mfr-start-")]
+    assert len(forwarded) == 1 and forwarded[0].endswith(" --max-parallel 2 --stagger 5 --allow-duplicate")
+    for flag, value in (("--max-parallel", "0"), ("--stagger", "601")):
+        ctx["log"].unlink(missing_ok=True)
+        refused = _workers(ctx, "start", "--repo", "/work/repo", "--tasks", str(ctx["tasks"]), flag, value)
+        assert refused.returncode == 2 and not ctx["log"].exists()
+
+
+def test_the_pacing_comes_from_the_flags_then_the_environment(workers_repo):
+    ctx = workers_repo
+    ctx["tasks"].write_text("one\tx\n")
+    ctx["env"]["MFR_AGENTS_MAX_PARALLEL"] = "7"
+    ctx["env"]["MFR_LEDGER_DIR"] = str(ctx["tmp"] / "ledger")
+    done = _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"]), "--stagger", "0")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "pacing max-parallel=7 stagger=0" in done.stdout.splitlines()
+    call = ctx["log"].read_text().splitlines()[-1]
+    assert " --max-parallel 7 --stagger 0 --ledgers " + str(ctx["tmp"] / "ledger") + " -- " in call
+    ctx["log"].unlink()
+    ctx["tasks"].write_text("two\tx\n")
+    assert _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"]),
+                    "--max-parallel", "2").returncode == 0
+    assert " --max-parallel 2 --stagger 20 " in ctx["log"].read_text().splitlines()[-1]
+    for flag, value, message in (
+            ("--max-parallel", "0", "--max-parallel (or MFR_AGENTS_MAX_PARALLEL) must be a whole number from 1 to 64"),
+            ("--max-parallel", "65", "--max-parallel (or MFR_AGENTS_MAX_PARALLEL) must be a whole number from 1 to 64"),
+            ("--stagger", "601", "--stagger must be a whole number of seconds from 0 to 600"),
+            ("--stagger", "-1", "--stagger must be a whole number of seconds from 0 to 600")):
+        ctx["log"].unlink(missing_ok=True)
+        ctx["tasks"].write_text("three\tx\n")
+        refused = _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"]), f"{flag}={value}")
+        assert (refused.returncode, refused.stderr) == (2, f"mfr-agent-workers: {message}\n")
+        assert not ctx["log"].exists() and not (ctx["tmp"] / "agent-worktrees/.briefs/w-three.md").exists()
+
+
+def test_start_links_the_pinned_task_runner_into_each_worktree(workers_repo):
+    ctx = workers_repo
+    repo = ctx["repo"]
+    (repo / "scripts/tools").mkdir(parents=True)
+    (repo / "scripts/tools/task-pin.txt").write_text("binary-sha256: " + "0" * 64 + "\n")
+    (repo / ".gitignore").write_text(".tools/\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "pin")
+    runner = repo / ".tools/bin/task"  # the clone's own pinned runner, ignored by git
+    runner.parent.mkdir(parents=True)
+    runner.write_text("#!/bin/sh\n")
+    runner.chmod(0o755)
+    done = _workers(ctx, "start", "--repo", str(repo), "--tasks", str(ctx["tasks"]))
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "task-runner=linked" in done.stdout.splitlines()
+    for name in ("w-one", "w-bad"):
+        tree = ctx["tmp"] / "agent-worktrees" / name
+        linked = tree / ".tools/bin/task"
+        assert linked.is_symlink() and linked.resolve() == runner.resolve()
+        # A real ignored directory, so nothing shows for a worker to commit.
+        assert not (tree / ".tools").is_symlink() and _git(tree, "status", "--porcelain") == ""
+
+
+@pytest.fixture
+def start_queue(tmp_path):
+    """The start queue with a fake clock: sleep advances it, and a hook runs on each sleep."""
+    module = _load_workers()
+    state = {"now": 1_000_000.0, "slept": [], "said": [], "hooks": []}
+
+    def sleep(seconds):
+        state["slept"].append(seconds)
+        state["now"] += seconds
+        for hook in list(state["hooks"]):
+            hook(state)
+        if len(state["slept"]) > 500:
+            raise AssertionError("the queue never started")
+
+    def make(ticket="00000000000000000002-0000", slots=2, stagger_s=0):
+        return module.StartQueue(tmp_path / "queue", ticket, slots, stagger_s, tmp_path / "ledger",
+                                 clock=lambda: state["now"], sleep=sleep, jitter=lambda lo, hi: (lo + hi) / 2,
+                                 say=state["said"].append)
+
+    (tmp_path / "ledger").mkdir()
+    return module, make, state, tmp_path
+
+
+def _locked(path):
+    import fcntl
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    return fd
+
+
+def test_the_start_queue_starts_the_oldest_live_ticket_first(start_queue):
+    module, make, state, tmp = start_queue
+    queue = tmp / "queue"
+    # A dead earlier ticket (its supervisor died, its lock with it) is removed, never waited for.
+    queue.mkdir()
+    (queue / "wait-00000000000000000001-0000").write_text("")
+    slot = make().wait()
+    assert state["slept"] == [] and not list(queue.glob("wait-*"))
+    os.close(slot)
+    # A live earlier ticket goes first: this one waits until it is gone.
+    earlier = _locked(queue / "wait-00000000000000000001-0001")
+
+    def leave(s):
+        if len(s["slept"]) == 3:
+            os.unlink(queue / "wait-00000000000000000001-0001")
+            os.close(earlier)
+
+    state["hooks"].append(leave)
+    slot = make().wait()
+    assert len(state["slept"]) == 3 and state["said"] == [module.QUEUED_LINE.format(slots=2)]
+    assert not (queue / "wait-00000000000000000002-0000").exists()
+    os.close(slot)
+
+
+def test_the_start_queue_runs_at_most_max_parallel_and_holds_the_slot(start_queue):
+    _, make, state, tmp = start_queue
+    queue = tmp / "queue"
+    running = [_locked(queue / "slot-0"), _locked(queue / "slot-1")]
+
+    def end_one(s):
+        if len(s["slept"]) == 4 and running:
+            os.close(running.pop())  # a worker ends; the kernel frees its slot
+
+    state["hooks"].append(end_one)
+    slot = make(slots=2).wait()
+    assert len(state["slept"]) == 4 and state["said"] == [
+        "mfr-agent-workers: queued; waiting for a start slot (max-parallel 2)"]
+    # The slot stays locked while the worker runs: a third start waits.
+    third = make(ticket="00000000000000000003-0000", slots=2)
+    state["hooks"] = [lambda s: (_ for _ in ()).throw(TimeoutError) if len(s["slept"]) > 6 else None]
+    with pytest.raises(TimeoutError):
+        third.wait()
+    assert not (queue / "wait-00000000000000000003-0000").exists()  # an ended waiter leaves no ticket
+    os.close(slot)
+    os.close(running[0])
+
+
+def test_the_start_queue_staggers_two_starts(start_queue):
+    _, make, state, tmp = start_queue
+    queue = tmp / "queue"
+    queue.mkdir()
+    (queue / "last-start").write_text(f"{state['now'] - 5:.3f}\n")
+    os.close(make(stagger_s=20).wait())
+    assert sum(state["slept"]) == pytest.approx(15)
+    assert float((queue / "last-start").read_text()) == pytest.approx(state["now"])
+    # A last start dated in the future (a bad clock, a worker's write) does not hold the queue.
+    state["slept"].clear()
+    (queue / "last-start").write_text(f"{state['now'] + 3600:.3f}\n")
+    os.close(make(ticket="00000000000000000003-0000", stagger_s=20).wait())
+    assert state["slept"] == []
+
+
+def test_the_start_queue_holds_after_a_model_retry_then_jitters(start_queue):
+    module, make, state, tmp = start_queue
+    ledger = tmp / "ledger/w-a.jsonl"
+    now_ms = int(state["now"] * 1000)
+    ledger.write_text(json.dumps({"v": 1, "k": "step", "t": now_ms - 10_000, "retry": 2}) + "\n")
+    slot = make().wait()
+    # Held until the retry is over 60 s old (52 s more, in 2 s polls), then the jitter (0 to 10 s; 5 here).
+    assert state["said"] == [module.HELD_LINE]
+    assert sum(state["slept"][:-1]) == pytest.approx(52) and state["slept"][-1] == 5
+    os.close(slot)
+    # No hold: a retry of 0, an old one, one dated in the future, another record kind, garbage.
+    state["said"].clear()
+    state["slept"].clear()
+    now_ms = int(state["now"] * 1000)
+    lines = [{"k": "step", "t": now_ms - 1000, "retry": 0}, {"k": "step", "t": now_ms - 61_000, "retry": 3},
+             {"k": "step", "t": now_ms + 3_600_000, "retry": 1}, {"k": "end", "t": now_ms, "retry": 4}]
+    ledger.write_text("".join(json.dumps(line) + "\n" for line in lines) + "{not json step\n")
+    os.mkfifo(tmp / "ledger/fifo.jsonl")  # a worker-made FIFO must not block the reader
+    os.close(make(ticket="00000000000000000003-0000").wait())
+    assert state["said"] == [] and state["slept"] == []
+    assert module.recent_retry(tmp / "missing", state["now"]) is False
+
+
+def test_every_waiter_held_by_a_retry_draws_its_own_jitter(start_queue):
+    module, make, state, tmp = start_queue
+    queue = tmp / "queue"
+    earlier = _locked(queue / "wait-00000000000000000001-0000")  # a waiter ahead of this one, still live
+    now_ms = int(state["now"] * 1000)
+    (tmp / "ledger/w-a.jsonl").write_text(json.dumps({"k": "step", "t": now_ms - 59_000, "retry": 1}) + "\n")
+    draws = []
+
+    def jitter(lo, hi):
+        draws.append((lo, hi))
+        return 3
+
+    def leave(s):
+        if len(s["slept"]) == 4:
+            os.unlink(queue / "wait-00000000000000000001-0000")
+            os.close(earlier)
+
+    state["hooks"].append(leave)
+    waiter = make()
+    waiter.jitter = jitter
+    os.close(waiter.wait())
+    # Held although another was ahead of it, then its own 0 to 10 s draw, then its turn.
+    assert state["said"][0] == module.HELD_LINE and draws == [(0, 10)] and 3 in state["slept"]
+
+
+def test_a_queued_supervisor_ends_on_a_signal_without_starting_the_worker(tmp_path):
+    queue = tmp_path / "queue"
+    held = [_locked(queue / "slot-0")]
+    ran = tmp_path / "ran"
+    proc = subprocess.Popen([sys.executable, str(REPO / "images/devkit/bin/mfr-agent-workers"), "supervise",
+                             "--limit", "60", "--queue", str(queue), "--ticket", "00000000000000000001-0000",
+                             "--max-parallel", "1", "--stagger", "0", "--ledgers", str(tmp_path), "--",
+                             "sh", "-c", f": > {ran}"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True)
+    import select
+    ready, _, _ = select.select([proc.stderr], [], [], 20)  # the queued line: it is waiting, with handlers set
+    assert ready, "the supervisor never reported that it is queued"
+    assert proc.stderr.readline() == "mfr-agent-workers: queued; waiting for a start slot (max-parallel 1)\n"
+    proc.send_signal(signal.SIGTERM)
+    _, err = proc.communicate(timeout=20)
+    assert proc.returncode == 143 and not ran.exists() and err == ""
+    assert not list(queue.glob("wait-*"))
+    # The next ordinary start: once the slot is free, the worker runs and its exit passes through.
+    os.close(held.pop())
+    done = subprocess.run([sys.executable, str(REPO / "images/devkit/bin/mfr-agent-workers"), "supervise",
+                           "--limit", "60", "--queue", str(queue), "--ticket", "00000000000000000002-0000",
+                           "--max-parallel", "1", "--stagger", "0", "--ledgers", str(tmp_path), "--",
+                           "sh", "-c", f": > {ran}; exit 3"], capture_output=True, text=True, timeout=30,
+                          stdin=subprocess.DEVNULL, check=False)
+    assert done.returncode == 3 and ran.exists()
+
+
+def test_collect_lists_workers_whose_branches_change_the_same_file(workers_repo, tmp_path):
+    ctx = workers_repo
+    ctx["tasks"].write_text("a\tone\nb\ttwo\nc\tthree\n")
+    assert _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"])).returncode == 0
+    for name, files in (("w-a", ("src/x.py", "tests/test_x.py")), ("w-b", ("src/x.py", "tests/test_x.py")),
+                        ("w-c", ("docs/y.md",))):
+        tree = ctx["tmp"] / "agent-worktrees" / name
+        for path in files:
+            (tree / path).parent.mkdir(parents=True, exist_ok=True)
+            (tree / path).write_text(name)
+        _git(tree, "add", ".")
+        _git(tree, "-c", "user.name=w", "-c", "user.email=w@example.invalid", "commit", "-q", "-m", name)
+    expected = ["overlap=w-a,w-b files=2", "overlaps=1 compared=3",
+                "workers=3 failures=0 stale-decisions=0 advisor=absent"]
+    here = _workers(ctx, "collect", "--tasks", str(ctx["tasks"]), "--logs", str(tmp_path / "logs"),
+                    "--repo", str(ctx["repo"]))
+    assert here.stdout.splitlines()[-3:] == expected, here.stdout + here.stderr
+    # From the controller: through the review clone, never git in the workers' repository.
+    ctx["env"]["MFR_WORKERS_HC_SOCKET"] = "/run/mfr-hc/hc.sock"
+    controller = _workers(ctx, "collect", "--tasks", str(ctx["tasks"]), "--logs", str(tmp_path / "logs"),
+                          "--repo", str(ctx["repo"]))
+    assert controller.stdout.splitlines()[-3:] == expected, controller.stdout + controller.stderr
+    clone = ctx["tmp"] / "home/review/repo"
+    assert "refs/remotes/worker/agents/w-a" in _git(clone, "for-each-ref", "--format=%(refname)")
+    # A worker whose base is not recorded is left out of the comparison, and the count says so.
+    meta = ctx["tmp"] / "agent-worktrees/.briefs/w-b.meta.json"
+    meta.write_text(json.dumps({**json.loads(meta.read_text()), "base": None}))
+    ctx["env"].pop("MFR_WORKERS_HC_SOCKET")
+    partial = _workers(ctx, "collect", "--tasks", str(ctx["tasks"]), "--logs", str(tmp_path / "logs"),
+                       "--worktrees", str(ctx["tmp"] / "agent-worktrees"))
+    assert partial.stdout.splitlines()[-2] == "overlaps=0 compared=2", partial.stdout + partial.stderr
+    # Without --repo or --worktrees nothing is listed, and the summary stays last.
+    bare = _workers(ctx, "collect", "--tasks", str(ctx["tasks"]), "--logs", str(tmp_path / "logs"))
+    assert not [line for line in bare.stdout.splitlines() if line.startswith("overlap")]
+
 DECISIONS = (b"# Standing decisions, newest last\n"
              b"- 2026-12-01 Client error messages stay byte-identical.\n"
              b"  check: added=raise HTTPException paths=src/**/*.py\n"
@@ -2519,7 +2908,9 @@ def test_start_records_the_decisions_hash_and_collect_flags_a_later_change(worke
 
     current = collect("--repo", str(ctx["repo"]), "--strict-decisions")
     assert current.returncode == 0, current.stdout + current.stderr
-    assert [line.rsplit(" ", 1)[1] for line in current.stdout.splitlines()[:-1]] == ["decisions=current"] * 2
+    # Neither worker committed anything, so no two changed the same file.
+    assert current.stdout.splitlines()[-2] == "overlaps=0 compared=2"
+    assert [line.rsplit(" ", 1)[1] for line in current.stdout.splitlines()[:-2]] == ["decisions=current"] * 2
     assert current.stdout.splitlines()[-1] == "workers=2 failures=0 stale-decisions=0 advisor=absent"
     # The maintainer adds a decision (in place): work done before it was not under it.
     with path.open("ab") as handle:
@@ -2668,7 +3059,7 @@ def test_a_decisions_file_no_worker_could_be_held_to_starts_nothing(workers_repo
 
 
 def _limits(ctx):
-    return [c.split(" supervise ")[1].split(" -- ")[0] for c in ctx["log"].read_text().splitlines()
+    return [c.split(" supervise ")[1].split(" --queue ")[0] for c in ctx["log"].read_text().splitlines()
             if c.startswith("run --bg")]
 
 
@@ -3524,6 +3915,13 @@ def test_container_runs_with_init_the_sized_limits_and_no_openshift_credentials(
     for bad in ("0", "86401", "1h"):
         with pytest.raises(vm.Refused, match="^MFR_VM_WORKER_TIME_LIMIT_S is not a whole number of seconds"):
             vm.load_site(_site(tmp_path, MFR_VM_WORKER_TIME_LIMIT_S=bad))
+    # Likewise how many workers run at once: the site key reaches mfr-agents only when set.
+    assert not [a for a in argv if "MAX_PARALLEL" in a]
+    paced = vm.run_args(vm.load_site(_site(tmp_path, MFR_VM_MAX_PARALLEL="12")))
+    assert [a for a in paced if "MAX_PARALLEL" in a] == ["--env=MFR_AGENTS_MAX_PARALLEL=12"]
+    for bad in ("0", "65", "four"):
+        with pytest.raises(vm.Refused, match="^MFR_VM_MAX_PARALLEL is not a whole number from 1 to 64"):
+            vm.load_site(_site(tmp_path, MFR_VM_MAX_PARALLEL=bad))
 
 
 def test_start_refuses_a_dangling_link_at_the_work_home_before_any_container(start_host, capsys, tmp_path):
@@ -4064,6 +4462,12 @@ def _load_advisor():
 
 
 adv = _load_advisor()
+
+
+def test_the_advisor_ignores_the_base_test_record_mfr_test_writes():
+    raw = json.dumps({"v": 1, "t": 1, "w": "w-1", "s": None, "n": None, "k": "base-test", "base": "a" * 40,
+                      "base_exit": 1, "exit": 0, "files": 1}).encode()
+    assert adv.parse_record(raw, "w-1", 1) is None
 
 
 class AdvisorWorld:
