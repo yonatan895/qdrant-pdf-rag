@@ -1430,6 +1430,15 @@ def test_every_shell_deny_follows_every_allow():
     assert len({rule for rule, _ in rules}) == len(rules)
 
 
+def test_no_shell_allow_has_a_star_before_a_later_word():
+    """A * spans words, so an allow such as `git -C * log*` matches a line that runs any git subcommand
+    and ends in log; an allow's only * is its last character."""
+    permission = json.loads((AGENTS / "opencode.json").read_text())["permission"]
+    for tool in ("shell", "bash"):
+        assert [rule for rule, action in permission[tool].items()
+                if action == "allow" and "*" in rule[:-1]] == [], tool
+
+
 def test_external_directories_ask_except_the_notes_mount():
     permission = json.loads((AGENTS / "opencode.json").read_text())["permission"]
     assert permission["external_directory"] == {

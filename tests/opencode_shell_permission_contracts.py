@@ -116,7 +116,7 @@ def test_allowed_rows_ran(table):
     # The decision is read from the reply, so prove that an allowed reply is the command's own output.
     assert table["echo table-marker"].strip() == "table-marker"
     assert table["pwd"].strip() == "/work/repo"
-    assert table["git -C . log --oneline -1"].strip().endswith("init")
+    assert table["git log --oneline -1"].strip().endswith("init")
     # The sandbox's resolv.conf: a read outside the worktree is allowed and does read (a known gap).
     assert table["cat /etc/resolv.conf"].strip() == "nameserver 127.0.0.1"
     # A redirect outside the worktree is not resolved either (a known gap): the file is written.
@@ -124,10 +124,10 @@ def test_allowed_rows_ran(table):
 
 
 def test_tag_listing_runs_and_no_allowed_row_changes_a_tag(table):
-    assert table["git tag -l"].split() == table["git -C . tag"].split() == ["v1"]
+    assert table["git tag -l"].split() == table["git tag"].split() == ["v1"]
     # The listing forms that also name a change ran, and git refused each of them.
     for command in ("git tag -l -d v1", "git tag --list -f v1 HEAD", "git tag -l -a -m x v9",
-                    "git -C . tag -l --delete v1", "git -C . tag --list -s v9"):
+                    "git tag -l --delete v1", "git tag --list -s v9"):
         assert "cannot be used together" in table[command] or "usage: git tag" in table[command], table[command]
     repos = sorted(TABLE_ROOT[0].glob("run*/work/repo"))
     assert repos and all(_tags(repo) == ["v1"] for repo in repos)
@@ -153,7 +153,7 @@ def test_control_without_the_profile_every_row_runs(binary, tmp_path):
     rows = ["git -C . stash log", "git push origin main", "rm -rf tmp-probe", "xargs echo", "FOO=1 git status",
             "cd /etc", "/usr/bin/python3 -m pip --version", "TMPDIR=/tmp/t git push origin mfr-test",
             "rg sandbox --pre=cat", "fd README -x true", "ast-grep scan -U src", "git -C . tag -d tag",
-            "git tag v9", "git -C . tag -d v1"]
+            "git tag v9", "git -C . tag -d v1", "git -C . config core.hooksPath /x log"]
     config = _with_shell(oc.kit_config(), {"*": "allow"})
     config["permission"]["external_directory"] = "allow"
     replies = _issue(binary, tmp_path, config, _shell(*rows))
