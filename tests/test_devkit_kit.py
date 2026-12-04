@@ -2564,6 +2564,52 @@ def test_a_failed_warm_up_starts_no_worker(workers_repo):
     assert [c for c in ctx["log"].read_text().splitlines() if c.startswith("run ")] == []
 
 
+# git whose worktree step fails after it created the branch, as git does when the checkout fails.
+FAILING_WORKTREE_ADD = """#!/bin/sh
+if [ -n "$WT_FAIL" ] && [ "$3" = worktree ] && [ "$4" = add ]; then
+  "$REAL_GIT" -C "$2" branch "$7" "$9"
+  exit 128
+fi
+exec "$REAL_GIT" "$@"
+"""
+
+
+@pytest.mark.xfail(strict=True, reason="a failed start leaves its briefs and branch, so the same start is refused")
+def test_a_failed_start_leaves_nothing_that_refuses_the_same_start_again(workers_repo):
+    ctx = workers_repo
+    briefs = ctx["tmp"] / "agent-worktrees/.briefs"
+    start = ("start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"]))
+    ctx["env"]["WARM_RC"] = "1"
+    warm = _workers(ctx, *start)
+    assert (warm.returncode, warm.stderr) == (2, "mfr-agent-workers: the warm-up turn failed (rc 1); no worker was "
+                                                 "started\n")
+    assert sorted(p.name for p in briefs.iterdir() if p.name.startswith("w-")) == []
+    del ctx["env"]["WARM_RC"]
+    retried = _workers(ctx, *start)
+    assert retried.returncode == 0, retried.stdout + retried.stderr
+    # A worktree step that fails: the branch git made goes with the briefs; a branch that was there before stays.
+    shim = ctx["tmp"] / "git"
+    shim.write_text(FAILING_WORKTREE_ADD)
+    shim.chmod(0o755)
+    ctx["env"].update(WT_FAIL="1", REAL_GIT=shutil.which("git"))
+    held = _git(ctx["repo"], "commit-tree", "-m", "held", _git(ctx["repo"], "rev-parse", "HEAD^{tree}"))
+    _git(ctx["repo"], "branch", "agents/w-held", held)
+    ctx["tasks"].write_text("late\tLater\nheld\tHeld\n")
+    failed = _workers(ctx, *start)
+    assert failed.returncode == 1
+    assert [line for line in failed.stdout.splitlines() if line.startswith("worker=")] == [
+        "worker=w-late start=failed step=worktree rc=128", "worker=w-held start=failed step=worktree rc=128"]
+    assert sorted(p.name for p in briefs.iterdir() if p.name.startswith(("w-late", "w-held"))) == []
+    assert _git(ctx["repo"], "branch", "--list", "agents/w-late") == ""
+    assert _git(ctx["repo"], "rev-parse", "agents/w-held") == held
+    # The cause gone (and the old branch moved aside by a person), the same start starts both.
+    del ctx["env"]["WT_FAIL"]
+    _git(ctx["repo"], "branch", "-m", "agents/w-held", "kept/w-held")
+    again = _workers(ctx, *start)
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert (ctx["tmp"] / "agent-worktrees/w-late").is_dir() and (ctx["tmp"] / "agent-worktrees/w-held").is_dir()
+
+
 def test_a_task_can_name_a_brief_file_with_several_lines(workers_repo):
     ctx = workers_repo
     (ctx["tmp"] / "fix.md").write_text("TITLE: one\n\nPROBLEM: two\nlines\n")
@@ -3841,6 +3887,41 @@ def test_start_and_prune_never_run_beside_each_other(pruning):
         blocked = _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"]))
         assert blocked.returncode == 2 and "a prune or start is running" in blocked.stderr
         assert not (ctx["worktrees"] / "w-later").exists()
+
+
+@pytest.mark.xfail(strict=True, reason="prune keeps the briefs a killed start left, so the name never starts again")
+def test_prune_clears_what_a_killed_start_left_and_the_name_starts_again(pruning):
+    ctx = pruning
+    fake = ctx["tmp"] / "mfr-opencode"
+    ctx["db"].rename(ctx["db"].with_name("aside.db"))  # no state database: start runs its warm-up turn
+    fake.write_text('#!/bin/sh\n: > "$WARM_STARTED"\nexec sleep 30\n')
+    marker = ctx["tmp"] / "warm-started"
+    ctx["tasks"].write_text("ghost\tGhost\n")
+    start = ("start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"]))
+    proc = subprocess.Popen([sys.executable, "-c", DISK_HARNESS, str(REPO / "images/devkit/bin/mfr-agent-workers"),
+                             *start], env={**ctx["env"], "WARM_STARTED": str(marker)}, cwd=ctx["tmp"],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            start_new_session=True)
+    deadline = time.monotonic() + 30
+    while not marker.exists():
+        assert time.monotonic() < deadline and proc.poll() is None
+        time.sleep(0.05)
+    os.killpg(proc.pid, signal.SIGKILL)  # killed in its warm-up: briefs written, no worktree, no branch
+    proc.wait()
+    fake.write_text(FAKE_MFR_OPENCODE)
+    ctx["db"].with_name("aside.db").rename(ctx["db"])
+    brief = (ctx["briefs"] / "w-ghost.md").read_bytes()
+    assert not (ctx["worktrees"] / "w-ghost").exists()
+    refused = _workers(ctx, *start)
+    assert refused.returncode == 2 and "worker w-ghost was already started here" in refused.stderr
+    done = _prune(ctx)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert any(line.startswith("worker=w-ghost pruned=yes proof=no-worktree ") for line in done.stdout.splitlines())
+    assert (_archive(ctx, "w-ghost") / ".briefs/w-ghost.md").read_bytes() == brief
+    assert not list(ctx["briefs"].glob("w-ghost.*"))
+    again = _workers(ctx, *start)
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert (ctx["worktrees"] / "w-ghost").is_dir()
 
 
 def test_compact_shrinks_the_database_only_when_asked(pruning):
