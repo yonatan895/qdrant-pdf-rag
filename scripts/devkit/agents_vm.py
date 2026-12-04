@@ -160,6 +160,9 @@ class Site:
         if self.gitlab_ca is not None and (not self.gitlab_ca.is_absolute() or work in self.gitlab_ca.parents
                                            or self.gitlab_ca == work):
             raise Refused("MFR_VM_GITLAB_CA_FILE is not an absolute path outside MFR_VM_WORK")
+        # MFR_VM_SIDE/run is mounted in mfr-agents, where worker code writes.
+        if self.gitlab_ca is not None and (self.side in self.gitlab_ca.parents or self.gitlab_ca == self.side):
+            raise Refused("MFR_VM_GITLAB_CA_FILE must lie outside MFR_VM_SIDE")
         self.gitlab_target = values.get("MFR_VM_GITLAB_TARGET") or "main"
         if (not GITLAB_TARGET.fullmatch(self.gitlab_target) or self.gitlab_target.endswith(".lock")
                 or self.gitlab_target.startswith("agents")):

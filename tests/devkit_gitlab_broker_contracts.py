@@ -188,7 +188,11 @@ def test_a_push_and_a_draft_reach_the_remote_through_the_broker(run):
     assert blocks == [[], ["merge_request.create", "merge_request.draft", "merge_request.target=main",
                            "merge_request.title=Draft: Probe -o ci.skip",
                            # The client's suffix (docs/agents-vm.md#advisor): no advisor runs in this probe.
-                           "merge_request.description=one line Open advisor notes: unknown"], []]
+                           "merge_request.description=one line, see a/b and /tmp Open advisor notes: unknown"],
+                      ["merge_request.create", "merge_request.draft", "merge_request.target=main",
+                       "merge_request.title=Draft: Probe two",
+                       "merge_request.description=Open advisor notes: unknown"], []]
+    assert worker["mr_draft_default"]["rc"] == 0, worker["mr_draft_default"]
     assert worker["pipeline"]["rc"] == 0 and worker["issue"]["rc"] == 0, (worker["pipeline"], worker["issue"])
     assert json.loads(worker["pipeline"]["out"])["pipeline"]["jobs"][0]["name"] == "unit"
     assert json.loads(worker["issue"]["out"])["untrusted"] is True
@@ -200,6 +204,7 @@ def test_refusals_hold_across_the_container_boundary(run):
     assert worker["refuse_traversal"]["code"] == "GL003"
     assert worker["refuse_main"]["code"] == "GL001"
     assert worker["refuse_title"]["code"] == "GL005"
+    assert worker["refuse_quick_actions"] == ["GL006"] * 5
     assert (worker["refuse_non_fast_forward"]["rc"], worker["refuse_non_fast_forward"]["err"]) == (
         2, "mfr-gitlab: GL002 refused: the push would not fast-forward the remote branch\n")
 
