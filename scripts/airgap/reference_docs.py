@@ -45,12 +45,12 @@ FILES = "FILES.sha256"
 # Every set must carry a redistribution licence: a set without one cannot be
 # expressed in the manifest.
 NO_LICENCE = frozenset({"", "NOASSERTION", "NONE"})
-SET_ID = re.compile(r"^[a-z0-9][a-z0-9.-]{0,63}$")
-SHA256 = re.compile(r"^[0-9a-f]{64}$")
+SET_ID = re.compile(r"^[a-z0-9][a-z0-9.-]{0,63}\Z")
+SHA256 = re.compile(r"^[0-9a-f]{64}\Z")
 # Printable ASCII without backslash: exactly what bootstrap.sh step 5 accepts, because
 # `LC_ALL=C tar -t` escapes anything else and bootstrap refuses escapes; failing here is at pack
 # time, not at the site. Binds every shipped name; tests/test_airgap_bootstrap_sh.py pins both sides.
-SAFE_PART = re.compile(r"^[\x20-\x5b\x5d-\x7e]+$")
+SAFE_PART = re.compile(r"^[\x20-\x5b\x5d-\x7e]+\Z")
 # Hard caps against an endless or hostile input (the pins bound the real sizes).
 MAX_DOWNLOAD_BYTES = 2 * 1024**3
 MAX_KEPT_BYTES = 1024**3
@@ -106,7 +106,7 @@ def plain_relative(name: str) -> bool:
 
 def safe_relative(name: str) -> bool:
     """Structure plus the bundle name rule: a name that may ship."""
-    return plain_relative(name) and all(SAFE_PART.match(part) for part in name.split("/"))
+    return plain_relative(name) and all(SAFE_PART.fullmatch(part) for part in name.split("/"))
 
 
 def load_manifest(path: Path) -> list[DocSet]:
@@ -122,7 +122,7 @@ def load_manifest(path: Path) -> list[DocSet]:
         if not isinstance(raw, dict) or set(raw) - set(REQUIRED) - set(OPTIONAL) or any(k not in raw for k in REQUIRED):
             raise RefDocsError("a reference docs set has missing or unknown fields")
         ident = raw["id"]
-        if not isinstance(ident, str) or not SET_ID.match(ident) or ident in seen:
+        if not isinstance(ident, str) or not SET_ID.fullmatch(ident) or ident in seen:
             raise RefDocsError("a reference docs set id is invalid or duplicated")
         seen.add(ident)
         doc = DocSet(**raw)
@@ -143,7 +143,7 @@ def set_problem(doc: DocSet) -> str | None:
         return "component, version, source and license must be one-line text without '|'"
     if not doc.url.startswith("https://"):
         return "url must be https"
-    if not SHA256.match(doc.sha256):
+    if not SHA256.fullmatch(doc.sha256):
         return "sha256 must be 64 lowercase hex digits"
     for name in ("license_files", "include", "exclude"):
         value = getattr(doc, name)
