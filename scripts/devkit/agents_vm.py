@@ -111,6 +111,11 @@ class Site:
         self.tool_cpus = count(values, "MFR_VM_TOOL_CPUS", DEFAULT_TOOL_CPUS, 64)
         self.tool_mib = count(values, "MFR_VM_TOOL_MEMORY_MIB", DEFAULT_TOOL_MIB, 262144)
         self.ssh_clients = networks(values, "MFR_VM_SSH_CLIENTS", optional=True)
+        # Optional: the per-worker wall-clock limit for mfr-agent-workers, which owns the default.
+        self.worker_time_limit = values.get("MFR_VM_WORKER_TIME_LIMIT_S") or ""
+        if self.worker_time_limit and not (self.worker_time_limit.isdecimal()
+                                           and 1 <= int(self.worker_time_limit) <= 86400):
+            raise Refused("MFR_VM_WORKER_TIME_LIMIT_S is not a whole number of seconds from 1 to 86400")
         label = values.get("MFR_VM_VOLUME_LABEL") or "Z"
         if label not in VOLUME_LABELS:
             raise Refused("MFR_VM_VOLUME_LABEL is Z (SELinux private, the default), z (shared) or none")
@@ -551,6 +556,8 @@ def run_args(site: Site) -> list[str]:
             # No OpenShift credentials anywhere on this path: the image's oc/kubectl find none.
             "--env=KUBECONFIG=/dev/null",
             f"--env=MFR_LLM_BASE_URL={site.base_url}", f"--env=MFR_LLM_MODEL={site.model}"]
+    if site.worker_time_limit:
+        argv.append(f"--env=MFR_AGENT_TIME_LIMIT_S={site.worker_time_limit}")
     argv += [f"--secret={name}" for name in SECRETS]
     return argv
 
