@@ -72,8 +72,9 @@ database does not exist yet, and starts no worker if it fails.
 Since v2.2.6 `opencode run` waits, with no time limit, for the background jobs its
 prompt started, and since v2.3.1 a shell command that outlives its timeout (default
 120 s) moves to the background instead of being stopped. A worker whose test or server
-never exits therefore keeps running: `mfr-agent-workers collect` reports it as not
-ended after `--timeout`, and a SIGTERM ends it (exit code 143 on v2.4.4).
+never exits therefore keeps running until the [worker time limit](#worker-time-limit)
+stops it, and `collect` marks it `stopped=time-limit` (a SIGTERM ends such a run with exit
+code 143 on v2.4.4).
 
 While a `--standalone` run lasts, its private `serve --stdio --port 0` child holds an
 ephemeral `127.0.0.1` listener inside the container's network namespace (a random port,
