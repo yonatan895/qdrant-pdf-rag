@@ -5701,6 +5701,128 @@ def test_ledger_lines_are_untrusted_data(world):
     assert [r.get("cmd") for r in ledger.records] == [None, "curl half"]
 
 
+# git as every advisor pass runs it first: it holds the pass until eight passes are there too (at most 3 s),
+# so that passes that do not take turns all check from the same state at once.
+ADVISOR_PASS_BARRIER = """#!/bin/sh
+: > "{ready}/$PPID"
+n=0
+while [ ! -e "{go}" ] && [ "$(ls "{ready}" | wc -l)" -lt 8 ] && [ "$n" -lt 300 ]; do sleep 0.01; n=$((n + 1)); done
+: > "{go}"
+exec {git} "$@"
+"""
+
+# git that never answers: a pass killed while it waits on it.
+ADVISOR_PASS_HANG = """#!/bin/sh
+: > "{marker}"
+exec sleep 60
+"""
+
+
+def _advisor_three_notes(world) -> None:
+    """A finished run that gives three notes: a decision conflict (C1), a weakened test (C6) and a
+    verify gap (C3)."""
+    world.decisions.write_text("- 2026-12-01 Client errors stay fixed.\n  check: added=HTTPException\n")
+    world.edit("src/a.py", "def f():\n    raise HTTPException(400)\n")
+    world.edit("tests/test_a.py", "def test_one():\n    pass\n")
+    world.commit()
+    world.record("end", outcome="succeeded")
+
+
+def _advisor_session(world, *args: str, **kwargs) -> subprocess.Popen:
+    """An mfr-advisor in a session of its own, so that a kill reaches whatever it started."""
+    env = kwargs.pop("env", None) or world.env()
+    return subprocess.Popen([sys.executable, "-I", str(ADVISOR_BIN), *args], env=env, stdin=subprocess.DEVNULL,
+                            start_new_session=True, **{"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL,
+                                                       **kwargs})
+
+
+def _end_session(proc: subprocess.Popen) -> None:
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(proc.pid, signal.SIGKILL)
+    proc.wait(timeout=30)
+
+
+def test_advisor_passes_at_once_take_turns_and_each_note_leaves_once(world):
+    """Eight mfr-advisor once at the same moment (as beside the watch loop): each pass ends cleanly, the
+    three notes leave once, and the state and heartbeat stay whole. A pass SIGKILLed mid-check holds
+    nothing: the next ordinary pass runs."""
+    _advisor_three_notes(world)
+    git = shutil.which("git")
+    ready, go = world.tmp / "ready", world.tmp / "go"
+    ready.mkdir()
+    for name, text in (("barrier", ADVISOR_PASS_BARRIER.format(ready=ready, go=go, git=git)),
+                       ("hang", ADVISOR_PASS_HANG.format(marker=world.tmp / "hanging"))):
+        (world.tmp / name).mkdir()
+        (world.tmp / name / "git").write_text(text)
+        (world.tmp / name / "git").chmod(0o755)
+    outs = [world.tmp / f"pass-{i}.out" for i in range(8)]
+    procs: list[subprocess.Popen] = []
+    try:
+        for out in outs:
+            with out.open("w") as handle:
+                procs.append(_advisor_session(world, "once", stdout=handle, stderr=subprocess.STDOUT,
+                                              env=world.env(PATH=f"{world.tmp / 'barrier'}:{os.environ['PATH']}")))
+        codes = [proc.wait(timeout=120) for proc in procs]
+        assert codes == [0] * 8, [out.read_text()[-400:] for out in outs]
+        notes = world.notes_list()
+        assert sorted(n["check"] for n in notes) == ["C1", "C3", "C6"], [n["id"] for n in notes]
+        assert len({n["id"] for n in notes}) == 3
+        assert sorted(int(out.read_text().split()[1].removeprefix("notes=")) for out in outs) == [0] * 7 + [3]
+        assert [line[:2] for line in (world.notes / "w-1.md").read_text().splitlines()].count("##") == 3
+        json.loads((world.state / "state.json").read_text())
+        json.loads((world.notes / "advisor.json").read_text())
+        # A pass killed while it checks holds nothing: the next ordinary pass runs and finds nothing new.
+        killed = _advisor_session(world, "once", env=world.env(PATH=f"{world.tmp / 'hang'}:{os.environ['PATH']}"))
+        procs.append(killed)
+        deadline = time.monotonic() + 30
+        while not (world.tmp / "hanging").exists():
+            assert time.monotonic() < deadline, "the killed pass never reached git"
+            time.sleep(0.01)
+        _end_session(killed)
+        done = world.once()
+        assert done.returncode == 0, done.stdout + done.stderr
+        assert done.stdout.startswith("worker=w-1 notes=0 "), done.stdout
+        assert len(world.notes_list()) == 3
+    finally:
+        for proc in procs:
+            if proc.poll() is None:
+                _end_session(proc)
+
+
+def test_the_watch_loop_never_emits_again_a_note_a_once_between_its_ticks_emitted(world):
+    """The watch loop checks from the dedupe state on file at each tick, not from the copy it read when it
+    started: a note a once emitted between two ticks does not leave again, and the state keeps it."""
+    beat = world.notes / "advisor.json"
+    watch = _advisor_session(world, "watch", env=world.env(MFR_ADVISOR_TICK_S="5"))
+    try:
+        deadline = time.monotonic() + 30
+        while not beat.exists():
+            assert time.monotonic() < deadline, "the watch loop's first tick"
+            time.sleep(0.01)
+        time.sleep(0.5)  # the tick has ended; the loop sleeps 5 s before the next one
+        os.kill(watch.pid, signal.SIGSTOP)  # held between its ticks while the run ends and a once checks it
+        assert world.notes_list() == []
+        _advisor_three_notes(world)
+        done = world.once()
+        assert done.returncode == 0, done.stdout + done.stderr
+        emitted = sorted(n["id"] for n in world.notes_list())
+        assert len(emitted) == 3
+        first = beat.stat().st_mtime_ns  # the once's heartbeat
+        os.kill(watch.pid, signal.SIGCONT)
+        deadline = time.monotonic() + 30
+        while beat.stat().st_mtime_ns == first:  # the next tick has checked the ended worker
+            assert watch.poll() is None, "the watch loop ended"
+            assert time.monotonic() < deadline, "the watch loop's next tick"
+            time.sleep(0.05)
+        assert sorted(n["id"] for n in world.notes_list()) == emitted
+        assert [line[:2] for line in (world.notes / "w-1.md").read_text().splitlines()].count("##") == 3
+        # The next ordinary pass agrees: nothing is new.
+        again = world.once()
+        assert again.returncode == 0 and again.stdout.startswith("worker=w-1 notes=0 "), again.stdout + again.stderr
+    finally:
+        _end_session(watch)
+
+
 def test_the_advisor_never_follows_a_link_or_blocks_on_a_fifo_under_work(world, tmp_path):
     outside = tmp_path / "outside.jsonl"
     outside.write_text(json.dumps({"v": 1, "w": "w-9", "k": "end", "outcome": "succeeded"}) + "\n")
