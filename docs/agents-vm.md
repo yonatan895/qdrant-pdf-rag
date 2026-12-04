@@ -818,8 +818,13 @@ decides each worker that has a meta record from evidence only:
   go, HEAD and a clean tree are checked again; a worker that moved or changed is kept
   (`reason=head-moved` or `uncommitted-changes`, as is `git-refused` at the last gate) and
   its record marked `abandoned-<reason>`, so the next run decides afresh. A run stopped
-  midway (a crash, a failed step) converges: the next `prune` finds the `removing` record and
-  continues from the step it reached, unless the name was started again since. One worker's
+  midway (a crash, a failed step) converges: the next `prune` finds the `removing` record and,
+  unless the name was started again since, proves the worker again before it continues from the
+  step it reached. The record is evidence, not authority: only its own name's worktree and branch
+  are touched. With the tree still there the fresh verdict is repeated at the recorded HEAD (a
+  forced removal needs `--force` again and gets a new archive); with only the branch left, its
+  HEAD must still be on GitLab, the base, or in the archive's checked `commits.bundle`. A worker
+  that fails is kept and the record marked `abandoned-<reason>`. One worker's
   failure (`reason=failed`, its fixed message on stderr) never stops the others.
 - **Starting the name again.** A pruned name can start again, on a fresh branch and ledger,
   except while GitLab still holds `agents/<name>` at commits the new `--base` lacks: the

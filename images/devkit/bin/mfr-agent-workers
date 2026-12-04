@@ -1369,8 +1369,48 @@ class Pruner:
         if name in self.live or (tree.is_dir() and processes_in(tree)):
             return Verdict(name, keep="running")
         if pending:
-            return Verdict(name, proof=pending[1].get("proof"), head=pending[1].get("head"), record=pending[1],
-                           archive=pending[0])
+            return self.resume(name, meta, *pending)
+        return self.decide(name, tree, meta, started)
+
+    def resume(self, name: str, meta: dict, archive: Path, record: dict) -> Verdict:
+        """A removal a stopped prune began, proven again as a fresh prune proves it. The record is evidence,
+        not authority: only this name's tree and branch are touched, whatever it names."""
+        tree, branch, head = self.worktrees / name, f"agents/{name}", record.get("head")
+        record.update(worktree=str(tree), branch=branch)
+
+        def drop(reason: str) -> Verdict:
+            record["state"] = f"abandoned-{reason}"
+            write_record(archive, record)
+            return Verdict(name, keep=reason)
+
+        if tree.is_dir():
+            if git_out("-C", str(tree), "rev-parse", "--verify", "--quiet", "HEAD^{commit}") != head:
+                return drop("head-moved")
+            fresh = self.decide(name, tree, meta, started_at(meta))
+            if fresh.keep:
+                return drop(fresh.keep)
+            if fresh.proof == "forced" or record.get("proof") == "forced":
+                drop("superseded")  # what only the tree holds may have changed: a new archive keeps it
+                return fresh
+            record["proof"] = fresh.proof
+            return Verdict(name, proof=fresh.proof, head=head, record=record, archive=archive)
+        tip = git_out("-C", str(self.repo), "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}")
+        if tip is not None:  # the worktree went first; the branch still holds the commits
+            proof = record.get("proof")
+            if tip != head:
+                return drop("head-moved")
+            if proof == "forced":
+                if not self.holds_commits(archive, record):
+                    return drop("archive-incomplete")
+            elif proof == "base":
+                if head != meta.get("base"):
+                    return drop("not-on-gitlab")
+            elif self.gitlab.holds(self.repo, branch, head) is None:
+                return drop("not-on-gitlab")
+        return Verdict(name, proof=record.get("proof"), head=head, record=record, archive=archive)
+
+    def decide(self, name: str, tree: Path, meta: dict, started: datetime.datetime | None) -> Verdict:
+        """The verdict of a fresh prune, from evidence only."""
         if started is None:
             return Verdict(name, keep="age-unknown")
         if self.now - started < datetime.timedelta(days=self.days) and name not in self.forced:
@@ -1508,7 +1548,7 @@ class Pruner:
             if done.returncode != 0:  # the last gate: git refuses modified and untracked files
                 raise keep("git-refused")
         run(["git", "-C", str(self.repo), "worktree", "prune"])
-        if git_out("-C", str(self.repo), "rev-parse", "--verify", "--quiet", branch) == record["head"]:
+        if record["head"] and git_out("-C", str(self.repo), "rev-parse", "--verify", "--quiet", branch) == record["head"]:
             run(["git", "-C", str(self.repo), "update-ref", "-d", branch, record["head"]])
         read = run([hc(), "read", name], env=hc_env())
         if read.returncode == 0 and read.stdout:

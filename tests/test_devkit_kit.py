@@ -3736,7 +3736,6 @@ def test_a_worker_that_moves_its_head_during_prune_is_kept(pruning):
     assert "worker=w-done pruned=no reason=not-on-gitlab" in _prune(ctx).stdout.splitlines()
 
 
-@pytest.mark.xfail(strict=True, reason="a resumed removal takes its tree, branch and proof from the record unproven")
 def test_a_removal_record_touches_only_its_own_names_tree_and_branch(pruning):
     ctx = pruning
     tree = ctx["worktrees"] / "w-ahead"
@@ -3753,7 +3752,6 @@ def test_a_removal_record_touches_only_its_own_names_tree_and_branch(pruning):
     assert _git(ctx["repo"], "rev-parse", "--verify", "refs/heads/agents/w-ahead") == head
 
 
-@pytest.mark.xfail(strict=True, reason="a resumed removal trusts the proof its record names")
 def test_a_resumed_prune_proves_the_worker_again_as_a_fresh_one_would(pruning):
     ctx = pruning
     done_tree, ahead_tree = ctx["worktrees"] / "w-done", ctx["worktrees"] / "w-ahead"
