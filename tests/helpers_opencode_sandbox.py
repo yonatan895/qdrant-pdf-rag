@@ -8,7 +8,8 @@ probe's managed directory (with the controller TUI's empty /etc/opencode/control
 /work/repo), the kit's images/devkit/bin on PATH, the binary at /opt/oc/opencode and a fake key at
 /run/secrets/mfr-dev-litellm. Workers start through the kit's own mfr-opencode wrapper. As in the
 image, the kit's plugins (images/devkit/agents/plugins/) are in /etc/opencode/plugins unless
-kit_plugins=False; extra read-only binds (a single file, as agents_vm.py mounts the decisions file)
+kit_plugins=False, and the kit's instructions files (images/devkit/agents/instructions/, which the managed
+config names) are in /etc/opencode/instructions; extra read-only binds (a single file, as agents_vm.py mounts the decisions file)
 go in binds.
 
 Used by host-run contract modules (opencode_policy_contracts.py, opencode_follower_contracts.py); CI never
@@ -35,6 +36,8 @@ PIN = REPO / "images/devkit/agents/opencode-pin.txt"
 KIT_CONFIG = REPO / "images/devkit/agents/opencode.json"
 KIT_BIN = REPO / "images/devkit/bin"
 KIT_PLUGINS = REPO / "images/devkit/agents/plugins"
+KIT_INSTRUCTIONS = REPO / "images/devkit/agents/instructions"
+KIT_CONTROLLER_CONFIG = REPO / "images/devkit/agents/controller-opencode.json"  # the image's controller/opencode.json
 PROBE_PLUGIN = TESTS / "fixtures/opencode/probe-plugin.js"
 STUB_PORT = 4010
 WORKER = 'mfr-opencode run "Start now"'
@@ -141,11 +144,15 @@ class Sandbox:
     binds: list[tuple[Path, str]] = field(default_factory=list)  # (host path, sandbox path), read-only
 
     def __post_init__(self) -> None:
-        for sub in ("etc-opencode/plugins", "etc-opencode/controller", "work/repo", "work/home", "work/logs"):
+        for sub in ("etc-opencode/plugins", "etc-opencode/controller", "etc-opencode/instructions", "work/repo",
+                    "work/home", "work/logs"):
             (self.root / sub).mkdir(parents=True, exist_ok=True)
         if self.kit_plugins:
             for plugin in sorted(KIT_PLUGINS.glob("*.js")):
                 shutil.copyfile(plugin, self.root / "etc-opencode/plugins" / plugin.name)
+        shutil.copyfile(KIT_CONTROLLER_CONFIG, self.root / "etc-opencode/controller/opencode.json")
+        for text in sorted(KIT_INSTRUCTIONS.glob("*.md")):
+            shutil.copyfile(text, self.root / "etc-opencode/instructions" / text.name)
         (self.root / "secret").write_text("sandbox-not-a-key\n", encoding="utf-8")
         (self.root / "resolv.conf").write_text("nameserver 127.0.0.1\n", encoding="utf-8")
         self.managed(kit_config())

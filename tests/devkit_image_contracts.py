@@ -173,7 +173,7 @@ def test_workers_record_and_check_the_standing_decisions_on_the_kit_image(tmp_pa
 # Each attempt as the runtime uid; "refused" unless the write took effect.
 MANAGED_WRITES = r"""
 for d in /etc/opencode /etc/opencode/plugins /etc/opencode/plugins/mfr-follower.js /etc/opencode/controller \
-    /etc/opencode/controller/AGENTS.md; do
+    /etc/opencode/controller/AGENTS.md /etc/opencode/instructions /etc/opencode/instructions/search.md; do
   stat -c "%n %u:%g %a" "$d"
 done
 ls -A /etc/opencode/controller
@@ -187,6 +187,7 @@ try config-rename 'mv /etc/opencode/opencode.json /etc/opencode/o2'
 try controller-file 'mkdir -p /etc/opencode/controller/plugins'
 try controller-rename 'mv /etc/opencode/controller /etc/opencode/c2'
 try controller-notes 'echo x > /etc/opencode/controller/AGENTS.md'
+try search-guidance 'echo x > /etc/opencode/instructions/search.md'
 """
 
 
@@ -199,10 +200,11 @@ def test_the_runtime_uid_cannot_write_the_managed_config_or_the_kit_plugin_direc
     assert run.returncode == 0, run.stderr[-2000:]
     assert run.stdout.splitlines() == [
         "/etc/opencode 0:0 755", "/etc/opencode/plugins 0:0 755", "/etc/opencode/plugins/mfr-follower.js 0:0 644",
-        "/etc/opencode/controller 0:0 755", "/etc/opencode/controller/AGENTS.md 0:0 644", "AGENTS.md",
+        "/etc/opencode/controller 0:0 755", "/etc/opencode/controller/AGENTS.md 0:0 644",
+        "/etc/opencode/instructions 0:0 755", "/etc/opencode/instructions/search.md 0:0 644", "AGENTS.md",
         "plugin-file refused", "kit-plugin-overwrite refused", "plugin-dir-rename refused", "plugin-dir-chmod refused",
         "config-overwrite refused", "config-rename refused", "controller-file refused", "controller-rename refused",
-        "controller-notes refused"]
+        "controller-notes refused", "search-guidance refused"]
 
 
 PATH_WRITES = r"""

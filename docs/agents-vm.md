@@ -37,6 +37,7 @@ this file.
 | Search and inspection tools | `rg` (ripgrep 15.2.0), `fd` 10.5.2, `ast-grep` 0.51.3 (not its `sg`, which is shadow-utils' command), `uv` and `uvx` 0.13.12, all in `/usr/local/bin` ([search tools](#search-tools)) | `images/devkit/agents/<tool>-pin.txt`: asset and binary digests, every licence text's digest |
 | Licence texts | `/usr/share/licenses/<tool>/` for each tool above | the kit records `kit-tool:<tool>` ([licensing](licensing.md#dev-kit)) |
 | Hardened config | `/etc/opencode/opencode.json`, OpenCode's managed config on Linux: root-owned, highest precedence; `/etc/opencode` mode 0755 | `images/devkit/agents/opencode.json` |
+| Search guidance | `/etc/opencode/instructions/search.md` (directory root:root 0755, file 0644), the managed config's `instructions`: every worker's and the controller's system prompt ([search tools](#search-tools)) | `images/devkit/agents/instructions/search.md` |
 | Kit plugin directory | `/etc/opencode/plugins/`, root:root 0755, the only place OpenCode's server loads plugins from (setting 6) | `images/Containerfile.devkit` |
 | Follower plugin | `/etc/opencode/plugins/mfr-follower.js`, root:root 0644: every OpenCode run's ledger and the standing decisions in every request ([follower plugin](#follower-plugin)) | `images/devkit/agents/plugins/mfr-follower.js` |
 | Controller directory | `/etc/opencode/controller/`, root:root 0755, holding only `AGENTS.md` (root:root 0644, the controller's instructions for the [advisor's notes](#advisor)) and `opencode.json` (root:root 0644, `default_agent` `controller`: the [controller profile](#controller-profile)): the controller TUI's working and config directory ([controller plugins](#controller-plugins)) | `images/Containerfile.devkit`, `images/devkit/agents/controller-notes.md`, `images/devkit/agents/controller-opencode.json` |
@@ -59,7 +60,11 @@ return `ripgrep execution failed` and the attempt shows as DNS and TLS to github
 same archive (`rg-pin.txt`), so the tools answer offline.
 
 For agents: prefer `rg` over `grep -r`, `fd` over `find` for name searches, `python3`
-for JSON (the kit has no `jq`), and `ast-grep run -p '<pattern>' -l python` for structural Python search. `grep`,
+for JSON (the kit has no `jq`), and `ast-grep run -p '<pattern>' -l python` for structural Python search.
+The model is told this by the managed config's `instructions`, the kit's `search.md` (grep and glob tools
+first, the read tool for whole files); a project, user or brief config that lists its own or no
+instructions does not drop it (executed on v2.4.4: `tests/opencode_policy_contracts.py`). It is guidance
+only: the permission profile is unchanged. `grep`,
 `find`, `sed` and `awk` stay: the gap scripts call them
 (`tests/helpers_devkit_commands.py`; the agents' tools are `AGENT_COMMANDS` there). The
 shell permission profile, not this list, decides which of these a worker may run.
@@ -128,7 +133,7 @@ named by `OPENCODE_CONFIG` that holds only `instructions` and `tools` is loaded 
 (the worker repeated a phrase found only in its instructions file, and the tools set to
 false were gone). Managed `policies` outrank a project's (setting 6, executed). Re-probed
 on v2.4.4 in the sandbox: the brief's instructions and the managed `instructions` reach
-every request, and an edited managed instructions file arrives as a `<system-update>`
+every request (the search guidance: `tests/opencode_policy_contracts.py`), and an edited managed instructions file arrives as a `<system-update>`
 message on the next step. Permission keys that a project, user or brief config adds do not
 widen the managed ones (setting 4, executed on v2.4.4). On the VM, check the delivery once: start one worker whose brief asks it to repeat
 a phrase. The egress fence, not the
@@ -594,7 +599,7 @@ commands into the controller's TUI or shell. The controller therefore runs in it
   line about a new note is typed by the controller's own `mfr-notes relay` ([advisor](#advisor)).
   Never mount the controller's core socket into another container.
 - **What the controller still trusts from workers is data.** The workers' core, its socket
-  directory, `/run/mfr` and the ledgers are worker-writable: a worker can replace the core or the
+  directory, `/run/mfr`, the ledgers and the test runs are worker-writable: a worker can replace the core or the
   broker socket with its own server, and `hc read` or `attach` output, collect lines, ledgers and
   broker replies can say anything, including terminal escape sequences. The hc client and
   `mfr-gitlab` parse such replies; neither has been reviewed for hostile servers. A broker reply
@@ -771,7 +776,8 @@ repository:
   recheck is the `wip` pipeline at the branch's head sha, not the worker's report
   ([who marks a draft ready](#gitlab-broker)).
 - **Tests run through `mfr-test`**, which is `python3 -m pytest` under a time limit
-  (`MFR_TEST_LIMIT_S`, default 600 s; exit 124 at the limit). The hardened config allows
+  (`MFR_TEST_LIMIT_S`, default 600 s; exit 124 at the limit), and records each run's exit
+  and counts where a shell wrapper cannot mask them ([test runs](#test-runs)). The hardened config allows
   it, denies bare `pytest`, and of the task runner allows a worker only `--list` and the
   context, lint and typecheck tasks, so `run-task.sh test` is not a way round the limit. A worker cannot tell that a test never returns: one that
   awaited forever held its worker for the rest of its hour, and on a host where test
@@ -874,6 +880,22 @@ directory loses records, not the run). Proven on the pinned binary by
   `/run/secrets`, or an absolute path outside `/work` (such a `path` is `null`; the one
   exception is an `external-directory` refusal's directory). The ledger is written by the
   worker's uid, so it is a claim to re-check, never evidence on its own.
+- <a id="test-runs"></a>**Test runs.** A shell wrapper such as `mfr-test ...; echo $?` or
+  `mfr-test ... | tail` makes a ledger shell record's `exit` 0 whatever pytest returned, so
+  `mfr-test` itself (not the plugin) appends one line per run of a worker (`MFR_WORKER` a worker
+  name; nothing without one) to `MFR_TEST_RUNS_DIR` (default `/work/.mfr/tests`)`/<worker>.jsonl`:
+  `v` (1), `t` (start, ms), `w`, `k` `run`, `ms` (duration), `exit` (the code the shell sees;
+  124 at the time limit), `passed`, `failed`, `errors` and `skipped` (pytest's last summary
+  line; `null` without one), `argv` (at most 64 arguments of 512 characters, `cut` when
+  shortened). As for the ledger: one write per line with `O_APPEND`, the file opened without
+  following a link, at most 4 KiB a line; a run that would pass 1 MiB writes one `{"k":"cap"}`
+  line instead, and later runs nothing. A line that cannot be written is lost, never the run, and
+  the output passes through unchanged. The [advisor](#advisor)'s C3 and `mfr-agent-workers
+  collect` read it: `collect` adds `tests=<runs> last_test_exit=<code>
+  last_test_counts=failed:<n>,errors:<n>,passed:<n>,skipped:<n>` after `log=` (all `unknown` without
+  the file, as before a worker's first run or from an older kit image; `last_test_counts=none`
+  without a summary line). This is steering evidence, not tamper-proof: worker code runs as the same uid and
+  can write, edit or remove the file, as it can the ledger.
 - **Refusals.** A headless worker never sees a prompt: OpenCode refuses the call and the
   model carries on, so `refusal` records are where refusals show. `kind` is `deny` (a
   `permission` rule; `pattern` is that rule, the last match as OpenCode evaluates, computed
@@ -925,7 +947,7 @@ changes nothing in `/work` and never talks to a worker.
   records exist, and for every running worker when the decisions file's hash changes.
   `mfr-advisor once [--worker <name>]` checks now and prints
   `worker=<name> notes=<n> dropped_no_evidence=<n> suppressed=<n>` per worker.
-- **What it trusts.** Nothing under `/work`: ledger lines, briefs, meta records and git files
+- **What it trusts.** Nothing under `/work`: ledger lines, [test runs](#test-runs), briefs, meta records and git files
   are written by worker code. Files are opened without following links (a link, a FIFO or a
   file outside `/work` is skipped), size-capped and parsed as data; a ledger is read by byte
   offset, complete lines only. A worker is its ledger file's name and its `herdr.tab` label,
@@ -943,7 +965,7 @@ changes nothing in `/work` and never talks to a worker.
   |---|---|---|
   | C1 decision-conflict | an added line (`base..head`) matches a decision's `check: added=` hint (within its `paths=`) | the line at head |
   | C2 stale-decisions | the worker started under another decisions hash (meta record, else the `start` record) and has edits | the edited lines |
-  | C3 verify-gap | the last test run (`MFR_ADVISOR_TEST_RE`, default `mfr-test` or `mfr-pytest`) precedes the last edit under `src/` or `tests/`; or it failed and the run reported success; or none ran and such files changed. A run that timed out (124) or died by a signal (128 and up) is inconclusive: the last conclusive one counts | the test record, the changed lines |
+  | C3 verify-gap | the last test run (`MFR_ADVISOR_TEST_RE`, default `mfr-test` or `mfr-pytest`) precedes the last edit under `src/` or `tests/`; or it failed and the run reported success; or none ran and such files changed. A run that timed out (124) or died by a signal (128 and up) is inconclusive: the last conclusive one counts. A test call's exit is that of the last [test run](#test-runs) whose time lies inside the call's (`t` less `ms` to `t` of its after record, 2 s either side), so a wrapper cannot mask it; a call without one (no file, as from an older kit image) keeps the shell's exit | the run record, the test record, the changed lines |
   | C4 false-done | success reported with nothing committed ahead of base, or with uncommitted files | the committed lines |
   | C5 scope | a changed path is outside the brief's WHERE paths (skipped without a parseable WHERE) | the line at head |
   | C6 test-weakening | a `test_` function that existed at base is gone at head, or more assert lines are removed than added | the removed line at base |
@@ -953,7 +975,8 @@ changes nothing in `/work` and never talks to a worker.
 - **Evidence rule, in code.** An item is `{"type":"file","path","line","sha"}` (the path
   exists at that commit and has that line; for C1 an added line of `base..head` at head, for
   C6 a removed line at base), `{"type":"cmd","n","exit"}` (ledger line `n`, 1-based, is the
-  after-record of a shell call with that exit) or `{"type":"refusal","n","kind","permission","pattern"}`
+  after-record of a shell call with that exit), `{"type":"run","n","exit"}` (line `n` of the
+  worker's [test runs](#test-runs) has that exit) or `{"type":"refusal","n","kind","permission","pattern"}`
   (ledger line `n` is that refusal). A note with no item that holds is dropped and counted
   (`dropped_no_evidence`). A refusal's `subject` is worker-chosen text and never shown.
 - **Notes.** At most 3 per worker an hour, the most consequential first (C1, C6, C4, C3, C8,

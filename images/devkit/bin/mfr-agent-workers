@@ -73,7 +73,11 @@ a missing or malformed meta file is stale while a decisions file exists). A work
 stopped at its time limit (exit 124 and the supervisor's line in its log) gets
 `stopped=time-limit` on its line. Each line also names the worker's open advisor notes,
 `notes=<n>` and `notes_file=/work/.mfr/notes/<name>.md` (`notes=unknown` while the advisor is
-off or down, which the summary reports as `advisor=absent`; docs/agents-vm.md#advisor).
+off or down, which the summary reports as `advisor=absent`; docs/agents-vm.md#advisor),
+and its last test run as mfr-test recorded it, `tests=<runs> last_test_exit=<code>
+last_test_counts=failed:<n>,errors:<n>,passed:<n>,skipped:<n>` (`unknown` when the worker left no run
+records, as before its first run or from an older kit image; `none` counts without a summary line;
+docs/agents-vm.md#test-runs).
 It exits 0 only when every worker ended by exiting 0,
 and with --strict-decisions only when none is stale either. The workers keep running if
 this process, its terminal or the viewer goes away; collect again from any shell.
@@ -103,6 +107,7 @@ import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tarfile
@@ -145,6 +150,8 @@ GRACE_S = 10  # between SIGTERM and SIGKILL at the limit
 TIME_LIMIT_RC = 124
 TIME_LIMIT_LINE = "mfr-agent-workers: worker stopped at its time limit of {limit} s (worker rc {rc})"
 NOTES_DIR = "/work/.mfr/notes"  # the advisor's notes, mounted read-only (docs/agents-vm.md#advisor)
+TEST_RUNS_DIR = "/work/.mfr/tests"  # mfr-test's run records (docs/agents-vm.md#test-runs)
+TEST_RUNS_MAX = 1 << 20  # mfr-test stops its records there
 
 # Disk defaults the maintainer can tune (docs/agents-vm.md#retention-and-disk). start refuses while the
 # worktrees' filesystem or the container's own (/, where /tmp and pytest's files land) has under 20 GiB
@@ -670,6 +677,38 @@ def open_notes(name: str) -> str:
     return count if done.returncode == 0 and count.isdecimal() else "unknown"
 
 
+def last_test(name: str) -> str:
+    """The worker's test runs as mfr-test recorded them (the exit no shell wrapper masks), for its
+    collect line. The file is worker-written: read without following a link, bounded, each line checked."""
+    path = Path(os.environ.get("MFR_TEST_RUNS_DIR") or TEST_RUNS_DIR) / f"{name}.jsonl"
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return "tests=unknown last_test_exit=unknown last_test_counts=unknown"
+    try:
+        data = os.read(fd, TEST_RUNS_MAX + 8192) if stat.S_ISREG(os.fstat(fd).st_mode) else b""
+    except OSError:
+        data = b""
+    finally:
+        os.close(fd)
+    runs = []
+    for raw in data.split(b"\n")[:-1]:
+        try:
+            rec = json.loads(raw)
+        except ValueError:
+            continue
+        if (isinstance(rec, dict) and rec.get("v") == 1 and rec.get("k") == "run" and rec.get("w") == name
+                and type(rec.get("exit")) is int and 0 <= rec["exit"] <= 255):
+            runs.append(rec)
+    if not runs:
+        return f"tests={len(runs)} last_test_exit=none last_test_counts=none"
+    last = runs[-1]
+    tally = [(k, last.get(k)) for k in ("failed", "errors", "passed", "skipped")]
+    counts = ("none" if any(type(v) is not int or v < 0 for _, v in tally)
+              else ",".join(f"{k}:{v}" for k, v in tally))
+    return f"tests={len(runs)} last_test_exit={last['exit']} last_test_counts={counts}"
+
+
 def collect(args: argparse.Namespace) -> int:
     work = tasks(args.tasks, briefs=False)
     env = hc_env()
@@ -716,6 +755,7 @@ def collect(args: argparse.Namespace) -> int:
         advisor = "present" if notes != "unknown" else advisor
         print(f"worker={name} ended={state.get('ended')} reason={state.get('reason')} "
               f"exit_code={state.get('exit_code')} ok={'yes' if ok else 'no'}{stopped} log={logs / (name + '.log')} "
+              f"{last_test(name)} "
               f"notes={notes} notes_file={notes_dir}/{name}.md decisions={decided}")
     if problem:
         print(f"mfr-agent-workers: the standing-decisions file {problem}; its workers count as stale",
