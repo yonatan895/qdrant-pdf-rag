@@ -1374,7 +1374,7 @@ def test_the_image_recipe_installs_the_agent_tools_through_the_verifier():
     # uv never fetches a Python in the image (the host-run search contract proves the control).
     assert re.search(r"(?m)^ENV UV_PYTHON_DOWNLOADS=never$", recipe)
     # PATH names only directories no runtime uid can write: none under /opt/app-root/src (group 0, writable).
-    path = re.findall(r"(?m)^ENV PATH=(S+)$", recipe)
+    path = re.findall(r"(?m)^ENV PATH=(\S+)$", recipe)
     assert path == ["/opt/app-root/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"]
 
 

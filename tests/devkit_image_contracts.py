@@ -211,9 +211,7 @@ for d in $(echo "$PATH" | tr : ' '); do
     [ -w "$d" ] && echo "$d writable" || echo "$d ok"
 done
 mkdir -p /opt/app-root/src/bin /opt/app-root/src/.local/bin 2>/dev/null
-printf '#!/bin/sh
-echo planted
-' > /opt/app-root/src/bin/sh 2>/dev/null && chmod +x /opt/app-root/src/bin/sh
+printf '#!/bin/sh\necho planted\n' > /opt/app-root/src/bin/sh 2>/dev/null && chmod +x /opt/app-root/src/bin/sh
 cp /opt/app-root/src/bin/sh /opt/app-root/src/.local/bin/git 2>/dev/null
 sh -c 'echo real'; git --version >/dev/null && echo git-real
 """

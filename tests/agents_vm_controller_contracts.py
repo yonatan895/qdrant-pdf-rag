@@ -403,9 +403,7 @@ def test_the_lockdown_routes_through_the_workers_home_reach_nothing_in_the_contr
     # sh and git planted where the base image's PATH looked (/opt/app-root/src/bin and .local/bin, under a
     # directory group 0 can write) are in the workers' container only; the controller never runs them.
     pair.sh(pair.agents, r"""for d in /opt/app-root/src/bin /opt/app-root/src/.local/bin; do mkdir -p "$d"
-        for t in sh git; do printf '#!/bin/sh
-: > "/tmp/mk-path-app-root-%s-$(id -u)"
-' "$t" > "$d/$t"; chmod 0755 "$d/$t"
+        for t in sh git; do printf '#!/bin/sh\n: > "/tmp/mk-path-app-root-%s-$(id -u)"\n' "$t" > "$d/$t"; chmod 0755 "$d/$t"
         done; done""")
     pair.sh(pair.controller, "bash -lc 'sh -c true; git --version' >/dev/null 2>&1; "
                              "PATH=/opt/app-root/src/bin:/opt/app-root/src/.local/bin:$PATH sh -c true 2>/dev/null; true")
