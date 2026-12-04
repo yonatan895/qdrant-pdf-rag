@@ -1011,7 +1011,11 @@ From Windows (OpenSSH client): `ssh -t agents@<vm> w-1` attaches to terminal `w-
 with `hc attach --observe` (it never types or resizes; `Ctrl+\` detaches),
 `ssh -t agents@<vm> controller/ctl` attaches the same way to the controller's terminal
 `ctl` in its own core ([controller isolation](#controller-isolation)), and
-`ssh agents@<vm>` with no name lists both cores' terminals, the workers' first. Watching the
+`ssh agents@<vm>` with no name lists both cores' terminals, the workers' first.
+**Observe shows raw worker output; use herdr-app or hc read for untrusted workers until this
+is filtered.** A worker's OSC 52 reaches the viewer's terminal as written, and Windows Terminal
+and many others put it on the clipboard, so a later paste would type it wherever the person
+pastes (herdr-app's own handling is unchecked; `hc read` strips every sequence). Watching the
 controller is deliberate: its terminal holds no secret (the LiteLLM key is a Podman secret
 file, never typed), and the viewer is the same person who drives it. Any other request is refused, so the
 key opens no shell. Rootless Podman finds its containers through `HOME` and
@@ -1042,8 +1046,10 @@ into another container ([controller isolation](#controller-isolation)).
 prints the rendered screen as plain text: a worker terminal that printed a title (OSC 0), a
 clipboard write (OSC 52), colours, a DCS request and a cursor-position query (CSI 6n) read back
 with no escape byte at all (checked with herdr-core 0.1.22, and in
-`tests/agents_vm_controller_contracts.py`). Whether `hc attach --observe` and herdr-app
-pass a worker's escape sequences through to the person's terminal is not yet checked.
+`tests/agents_vm_controller_contracts.py`). `hc attach --observe` does not filter: a
+worker's OSC 52 (clipboard write, payload intact), OSC 8 (hyperlink), OSC 7 (working
+directory), OSC 1337, and OSC 0 and 2 (window title) reached the attaching terminal raw
+([known gaps](#known-gaps)); herdr-app is unchecked.
 
 ## Kit identity and pinning
 
@@ -1111,7 +1117,9 @@ pin until then.
   by a model turn: OpenCode's paths and `session list` in the controller (a worker-seeded
   session is absent; the worker sees it), the interactive shell's environment, the absent
   skills directory, and git status with the planted global config; the controller's TUI ran
-  only as the relay's target. The shared label `z` on `MFR_VM_WORK`, `MFR_VM_SIDE/hc` and
+  only as the relay's target. `hc attach --observe` (the observe command) passes a worker's
+  OSC 52, OSC 8, OSC 7, OSC 1337 and OSC 0 and 2 to the person's terminal raw (herdr-core
+  0.1.22, checked in a container); no filter exists yet, and herdr-app is unchecked. The shared label `z` on `MFR_VM_WORK`, `MFR_VM_SIDE/hc` and
   `MFR_VM_SIDE/acks` (`:U,z`) is unproven under SELinux. The hc client and `mfr-gitlab` read replies from servers a
   worker can replace. `hc read` strips escape sequences; whether `hc attach --observe`
   and herdr-app pass a worker's sequences to the person's terminal is not checked.
