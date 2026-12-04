@@ -1412,8 +1412,9 @@ Windows core needs `--via` (0.1.20 or later) and should equal the kit's pinned h
 ```
 
 What a connect key gives, as run with herdr-core 0.1.22 through `connect` and real podman in
-`tests/agents_vm_controller_contracts.py` (a relay stands in for sshd; the ssh leg from
-Windows has not run, see [known gaps](#known-gaps)):
+`tests/agents_vm_controller_contracts.py` (a relay stands in for sshd), and once on the
+connected host from a Windows core 0.1.22 through Windows OpenSSH and a user-mode sshd with
+this forced command (see [known gaps](#known-gaps) for what that run did not cover):
 
 - **Full control as that container's user**, not only typing: hc's API lists, reads, types
   into and ends terminals, and also runs programs and reads and writes files there (`hc exec
@@ -1460,9 +1461,10 @@ pin until then.
   as in the workers' profile.
 
 - The site run: load, fence, both proofs, start, a worker round, and the Windows viewer.
-- herdr-app's machine rows over ssh with the connect keys (sshd's forced command, Windows
-  OpenSSH and a Windows core as the client) have not run: the connected host has no sshd.
-  The contract drives the same `connect` through a relay from a Linux core.
+- The connect keys over ssh ran once on the connected host only: a Windows core 0.1.22 and
+  Windows OpenSSH to a user-mode sshd in WSL, one throwaway container, the workers' key. Not
+  run: herdr-app's own window driving the rows, the controller's key, the VM's sshd and fence,
+  and whether herdr-app writes a worker's OSC 52 to the Windows clipboard.
 - The systemd layer (cgroup eBPF, `IPAddressAllow=localhost`) needs real privilege; it
   was reasoned from `systemd.resource-control(5)`, not executed.
 - Mode (b), an OpenCode plugin that reports OSC 7501 status, was not run on v2; the
