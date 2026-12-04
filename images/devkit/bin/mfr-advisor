@@ -1036,7 +1036,7 @@ class State:
 
 def acked_ids(cfg: Config) -> set[str]:
     """Ids acknowledged with mfr-notes ack. On the VM the file is in the controller's volume, read-only
-    here and absent from the workers' container (docs/agents-vm.md#advisor); an ack only clears a label
+    here and in the workers' container (docs/agents-vm.md#advisor); an ack only clears a label
     count, it is never evidence."""
     out = set()
     for raw in (read_untrusted(cfg.acks, cfg.acks.parent, 4 << 20) or b"").split(b"\n"):

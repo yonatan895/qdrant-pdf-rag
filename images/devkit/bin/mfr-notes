@@ -12,8 +12,8 @@ ones too), one line each: id, worker, check, open or acked, headline. --count pr
 open notes, or "unknown" with exit 3 when the advisor has not written its heartbeat in the last
 two minutes (it is off or down). show prints one note. ack records that a person or the
 controller read the note and decided, in MFR_NOTES_ACKS (default /srv/mfr-acks/acks.jsonl): on the
-VM that directory is the controller's own volume, read-only in the advisor and absent from the
-workers' container, so no worker can write, change or delete an ack, and a file a worker leaves
+VM that directory is the controller's own volume, read-only in the advisor and in the workers'
+container, so no worker can write, change or delete an ack, and a file a worker leaves
 under /work is never read. An ack is a claim by the controller, never a merge gate.
 relay, run by the controller's container on every pass of its main loop, types
 `[mfr-advisor] note <id> for <worker>: /work/.mfr/notes/<worker>.md` into the controller's own
