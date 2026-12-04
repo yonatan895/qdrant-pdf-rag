@@ -447,6 +447,12 @@ def test_the_controller_types_the_line_about_a_new_advisor_note_into_its_own_ter
     assert line in screen and f"note {1:016x}" not in screen and "INJ_note_text_ZQ" not in screen, screen
     time.sleep(12)  # one more pass: typed once
     assert pair.sh(pair.controller, "hc read ctl").stdout.count(line) == 1
+    # The controller's acknowledgement is written in the workers' container (its own /work is read-only),
+    # through real hc run; the record is there for the workers' tools and the advisor.
+    acked = _podman("exec", pair.controller, "mfr-notes", "ack", f"{2:016x}", "--reason", "read it", check=False)
+    assert (acked.returncode, acked.stdout) == (0, f"note {2:016x} acked\n"), acked.stdout + acked.stderr
+    record = json.loads(pair.sh(pair.agents, "tail -n 1 /work/.mfr/acks.jsonl").stdout)
+    assert (record["id"], record["reason"]) == (f"{2:016x}", "read it")
     pair.sh(pair.controller, "hc kill ctl >/dev/null 2>&1; true")
 
 

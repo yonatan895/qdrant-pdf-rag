@@ -2851,6 +2851,23 @@ def test_proof_probes_real_sockets_and_fails_on_a_reachable_negative_control(tmp
         litellm.close()
 
 
+def test_proof_probes_from_the_controllers_uid_too(tmp_path, monkeypatch):
+    site = vm.load_site(_site(tmp_path))
+    monkeypatch.setattr(vm, "require_agents_user", lambda *_: "agents")
+    monkeypatch.setattr(vm, "preflight", lambda *_a, **_k: None)
+    seen = []
+    monkeypatch.setattr(vm, "run_probe", lambda argv: seen.append(argv) or {})
+    vm.proof(site, False, "both")
+    host, container, controller = seen
+    assert host[0] == sys.executable
+    assert "--user=1000770000:0" in container and "--user=2000:2000" not in container
+    assert {"--user=2000:2000", "--group-add=0", "--userns=keep-id:uid=1000770000,gid=0"} <= set(controller)
+    assert controller[-1] == container[-1]  # the same container-side probe spec
+    seen.clear()
+    vm.proof(site, False, "controller")
+    assert len(seen) == 1 and "--user=2000:2000" in seen[0]
+
+
 def test_proof_refuses_to_run_as_another_user(tmp_path, capsys):
     assert vm.main(["proof", "--site-env", str(_site(tmp_path, MFR_VM_AGENTS_USER="nobody-else")),
                     "--where", "host"]) == 2
@@ -4358,6 +4375,44 @@ def test_the_advisor_container_reads_work_read_only_and_holds_no_gitlab_secret(t
     off = vm.load_site(_site(tmp_path, MFR_VM_ADVISOR="off"))
     assert [name for name, _ in vm.side_containers(off, True)] == ["mfr-gitlab-broker"]
     assert [name for name, _ in vm.side_containers(site, False)] == ["mfr-advisor"]
+
+
+def test_controller_container_runs_as_its_own_uid_with_work_and_the_workers_core_read_only(tmp_path):
+    site = vm.load_site(_site(tmp_path))
+    argv = vm.controller_args(site)
+    assert argv[:6] == ["podman", "run", "-d", "--name", "mfr-controller", "--init"]
+    assert {"--pull=never", "--cap-drop=all", "--security-opt=no-new-privileges",
+            "--userns=keep-id:uid=1000770000,gid=0", "--user=2000:2000", "--group-add=0",
+            "--cpus=2", "--memory=2048m", "--memory-swap=2048m", "--pids-limit=1024"} <= set(argv)
+    # Its own HOME (chowned to its uid), nothing of the workers' writable.
+    assert _flag_values(argv, "--volume=") == [
+        "/home/agents/side/controller:/home/ctl:U,Z", "/home/agents/work:/work:ro,z",
+        "/home/agents/side/hc:/run/mfr-hc:ro,z", "/home/agents/side/run:/run/mfr:z",
+        "/home/agents/side/notes:/work/.mfr/notes:ro,z"]
+    assert {"--env=HOME=/home/ctl", "--env=KUBECONFIG=/dev/null", "--env=MFR_WORKERS_HC_SOCKET=/run/mfr-hc/hc.sock",
+            "--env=MFR_LEDGER_DIR=/home/ctl/ledger", "--env=MFR_LLM_MODEL=site-reasoning"} <= set(argv)
+    assert not [a for a in argv if a.startswith("--env=HC_")]
+    # The dev LiteLLM key only; never the GitLab token (the broker's socket is enough).
+    assert _flag_values(argv, "--secret=") == ["mfr-dev-litellm"] and "gitlab" not in " ".join(argv).lower()
+    plain = vm.controller_args(vm.load_site(_site(tmp_path, MFR_VM_VOLUME_LABEL="none", MFR_VM_ADVISOR="off")))
+    assert _flag_values(plain, "--volume=") == ["/home/agents/side/controller:/home/ctl:U", "/home/agents/work:/work:ro",
+                                                "/home/agents/side/hc:/run/mfr-hc:ro", "/home/agents/side/run:/run/mfr"]
+    # mfr-agents shares its hc core's socket (group-writable, umask 002); the controller's core stays private.
+    run = vm.run_args(site)
+    assert "--volume=/home/agents/side/hc:/run/mfr-hc:z" in run and "--env=HC_SOCKET=/run/mfr-hc/hc.sock" in run
+    assert not [a for a in run if "/home/ctl" in a or "side/controller" in a]
+    assert vm.keeper("002")[-1].startswith("umask 002;") and vm.keeper("022")[-1].startswith("umask 022;")
+
+
+def test_start_runs_the_controller_last_with_its_keeper_and_a_private_hc_directory(start_host):
+    assert vm.main(["start", "--site-env", str(start_host["site"])]) == 0
+    site = vm.load_site(start_host["site"])
+    runs = [line for line in start_host["log"].read_text().splitlines() if line.startswith("podman run -d")]
+    agents, controller = runs[-2], runs[-1]
+    assert "--name mfr-controller " in controller and "--name mfr-agents " in agents
+    assert agents.split(site.image, 1)[1].startswith(" sh -c umask 002;")
+    assert controller.split(site.image, 1)[1].startswith(" sh -c umask 022;")
+    assert (site.side / "hc").stat().st_mode & 0o777 == 0o770 and (site.side / "controller").is_dir()
 
 
 @pytest.mark.parametrize("override, message", [
