@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import contextlib
 import importlib
 import importlib.machinery
 import importlib.metadata
@@ -219,20 +218,25 @@ def prepare(root: Path, wheelhouse: Path, python: Path | None, venv: Path | None
     if allow_extra_wheels and venv is None:
         raise locks.LockError("--allow-extra-wheels prepares an owned environment: use --venv")
     created = venv is not None and not os.path.lexists(venv)
-    staged = stage_selected(root, wheelhouse, venv) if allow_extra_wheels and venv is not None else None
-    if staged is None:
-        _install(root, wheelhouse, python, venv, connected, download_workers)
-        return
-    staging, extras = staged
+    staging = None
     try:
+        staged = stage_selected(root, wheelhouse, venv) if allow_extra_wheels and venv is not None else None
+        if staged is None:
+            _install(root, wheelhouse, python, venv, connected, download_workers)
+            return
+        staging, extras = staged
         print(f"prepare-python: ignoring {len(extras)} wheel(s) the dev lock does not select; "
               f"installing only the selected wheels: {', '.join(extras)}", file=sys.stderr, flush=True)
         _install(root, staging, python, venv, connected, download_workers)
-    finally:
-        shutil.rmtree(staging, ignore_errors=True)
+    except BaseException:
+        # A run that created this environment owns it until completion: removing the
+        # whole directory, not an empty one, keeps a partial venv from being reused.
         if created and venv is not None:
-            with contextlib.suppress(OSError):
-                venv.rmdir()  # only the empty directory staging created; never a partial environment
+            shutil.rmtree(venv, ignore_errors=True)
+        raise
+    finally:
+        if staging is not None:
+            shutil.rmtree(staging, ignore_errors=True)
 
 
 def _install(root: Path, wheelhouse: Path, python: Path | None, venv: Path | None,

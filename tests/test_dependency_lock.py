@@ -1185,6 +1185,72 @@ class _SetupRecorder:
             self.install_sources.append((source, _listing(source)))
 
 
+class _SetupFailure(_SetupRecorder):
+    """The named subprocess step raises after the boundary recorded its effect."""
+
+    def __init__(self, fail_at: int):
+        super().__init__()
+        self.fail_at = fail_at
+
+    def __call__(self, command, **kwargs):
+        super().__call__(command, **kwargs)
+        if len(self.calls) - 1 == self.fail_at:
+            raise subprocess.CalledProcessError(1, command)
+
+
+@pytest.mark.parametrize('extras', [False, True], ids=['plain', 'extras'])
+@pytest.mark.parametrize('fail_at', range(6))
+def test_a_failure_after_venv_creation_leaves_no_environment(locked, monkeypatch, extras, fail_at):
+    """Every step after `python -m venv` can fail: none may leave the half-made
+    environment for the next run to mistake for a prepared one."""
+    root, _, wheels = locked
+    if extras:
+        (wheels / EXTRA_WHEEL).write_bytes(b'wheel bytes an older lock selected')
+    before = _listing(wheels)
+    recorder = _SetupFailure(fail_at)
+    monkeypatch.setattr(prepare_python.subprocess, 'run', recorder)
+    venv = root / 'worktree-venv'
+    argv = ['--root', str(root), '--wheelhouse', str(wheels), '--venv', str(venv)]
+    assert prepare_python.main(argv + (['--allow-extra-wheels'] if extras else [])) == 2
+    assert len(recorder.calls) == fail_at + 1
+    assert not venv.exists(), 'a failed run removes the environment it created'
+    assert _listing(wheels) == before
+
+
+@pytest.mark.parametrize('failure', ['staging', 'copy'])
+def test_a_failure_while_staging_selected_wheels_leaves_no_environment(locked, monkeypatch, failure):
+    root, _, wheels = locked
+    (wheels / EXTRA_WHEEL).write_bytes(b'wheel bytes an older lock selected')
+    if failure == 'staging':
+        def refuse(**kwargs):
+            raise OSError('no staging directory available')
+        monkeypatch.setattr(prepare_python.tempfile, 'mkdtemp', refuse)
+    else:
+        def refuse(*args, **kwargs):
+            raise OSError('no staging copy available')
+        monkeypatch.setattr(prepare_python.os, 'link', refuse)
+        monkeypatch.setattr(prepare_python.shutil, 'copyfile', refuse)
+    monkeypatch.setattr(prepare_python.subprocess, 'run', lambda *a, **kw: pytest.fail('process started'))
+    venv = root / 'worktree-venv'
+    assert prepare_python.main(['--root', str(root), '--wheelhouse', str(wheels), '--venv', str(venv),
+                                '--allow-extra-wheels']) == 2
+    assert not venv.exists(), 'a failed staging run removes the environment it created'
+
+
+def test_the_next_ordinary_run_completes_after_a_failed_preparation(locked, monkeypatch):
+    root, _, wheels = locked
+    venv = root / 'worktree-venv'
+    argv = ['--root', str(root), '--wheelhouse', str(wheels), '--venv', str(venv)]
+    monkeypatch.setattr(prepare_python.subprocess, 'run', _SetupFailure(3))
+    assert prepare_python.main(argv) == 2
+    assert not venv.exists()
+    recorder = _SetupRecorder()
+    monkeypatch.setattr(prepare_python.subprocess, 'run', recorder)
+    assert prepare_python.main(argv) == 0
+    assert len(recorder.calls) == 6
+    assert (venv / 'bin/python').is_file()
+
+
 @pytest.mark.parametrize('connected', [False, True])
 def test_dev_setup_installs_only_selected_wheels_beside_extras(locked, monkeypatch, capsys, connected):
     root, _, wheels = locked
