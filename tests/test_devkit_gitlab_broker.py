@@ -69,6 +69,21 @@ def _load():
 gb = _load()
 
 
+def _load_client():
+    loader = importlib.machinery.SourceFileLoader("mfr_gitlab_client", str(CLIENT))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    module = importlib.util.module_from_spec(spec)
+    sys.dont_write_bytecode, old = True, sys.dont_write_bytecode
+    try:
+        loader.exec_module(module)
+    finally:
+        sys.dont_write_bytecode = old
+    return module
+
+
+gl = _load_client()
+
+
 def git(*args, cwd=None, check=True):
     done = subprocess.run(["git", *args], cwd=cwd, env={**os.environ, **GIT_ENV}, capture_output=True, text=True,
                           check=False, stdin=subprocess.DEVNULL)
@@ -83,12 +98,26 @@ class Stub(http.server.ThreadingHTTPServer):
     def __init__(self):
         self.routes: dict[str, tuple[int, bytes]] = {}
         self.seen: list[tuple[str, str | None]] = []
+        # path: (seconds between bytes, body), sent one byte at a time until done or released
+        self.drips: dict[str, tuple[float, bytes]] = {}
+        self.released = threading.Event()
         stub = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
                 stub.seen.append((self.path, self.headers.get("PRIVATE-TOKEN")))
                 path = self.path.split("/api/v4", 1)[-1]
+                if path.split("?", 1)[0] in stub.drips:
+                    interval, body = stub.drips[path.split("?", 1)[0]]
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    for byte in body:
+                        if stub.released.wait(interval):
+                            return
+                        self.wfile.write(bytes([byte]))
+                        self.wfile.flush()
+                    return
                 status, body = stub.routes.get(path, stub.routes.get(path.split("?", 1)[0], (404, b"{}")))
                 self.send_response(status)
                 self.send_header("Content-Length", str(len(body)))
@@ -140,6 +169,7 @@ def env(tmp_path):
     yield state
     state["server"].shutdown()
     state["server"].server_close()
+    stub.released.set()
     stub.shutdown()
     stub.server_close()
     shutil.rmtree(short, ignore_errors=True)
@@ -913,6 +943,140 @@ def test_no_response_audit_line_or_spool_file_holds_the_token(env):
     assert {e["result"] for e in entries} >= {"ok", "refused", "failed"}
     assert set(entries[0]) == {"t", "id", "op", "claimed_worker", "ref", "old_sha", "new_sha", "options", "result",
                                "code", "http_status", "ms", "reads", "pushed"}
+
+
+# --- concurrency -----------------------------------------------------------------------------
+
+
+def _threads(count, target):
+    """Run target(index) in count threads released together; return their results in order."""
+    barrier = threading.Barrier(count)
+    results = [None] * count
+
+    def body(index):
+        barrier.wait()
+        try:
+            results[index] = target(index)
+        except gl.Failed as failure:
+            results[index] = (failure.code, failure.message)
+
+    threads = [threading.Thread(target=body, args=(i,)) for i in range(count)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(60)
+    return results
+
+
+@pytest.mark.xfail(strict=True, reason="the client's connect does not wait for room in a full listen queue")
+def test_the_client_waits_for_room_in_a_full_listen_queue_instead_of_answering_gl020(monkeypatch):
+    # A burst of workers connects faster than the broker accepts. A Unix socket's full listen
+    # queue refuses a non-blocking connect at once; the client must wait within its connect window.
+    short = Path(tempfile.mkdtemp(prefix="gl-"))
+    path = short / "gitlab.sock"
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        listener.bind(str(path))
+        listener.listen(1)
+        monkeypatch.setenv("MFR_GL_SOCKET", str(path))
+        monkeypatch.setenv("MFR_GL_WORKER", "w-1")
+        results = []
+        clients = [threading.Thread(target=lambda: results.append(_call_code("mr-list"))) for _ in range(8)]
+        for thread in clients:
+            thread.start()
+        time.sleep(0.5)  # every client has tried to connect; at most two fit the queue
+        listener.settimeout(5)
+        for _ in range(8):
+            try:
+                connection, _ = listener.accept()
+            except TimeoutError:
+                break
+            with connection:
+                connection.recv(65536)
+                connection.sendall(b'{"ok": true, "data": "answered"}\n')
+        for thread in clients:
+            thread.join(30)
+        assert results == ["answered"] * 8
+    finally:
+        listener.close()
+        shutil.rmtree(short, ignore_errors=True)
+
+
+def _call_code(op, **args):
+    try:
+        return gl.call(op, args)
+    except gl.Failed as failure:
+        return failure.code
+
+
+def test_the_same_draft_merge_request_sent_twice_at_once_pushes_and_opens_it_once(env):
+    sha = _commit(env)
+    names = [_bundle(env, "agents/t1"), _bundle(env, "agents/t1")]
+    answers = _threads(2, lambda i: _raw(env, _req("mr-draft", branch="agents/t1", bundle=names[i], title="t")))
+    assert [a["ok"] for a in answers] == [True, True]
+    assert {(a["data"]["old"], a["data"]["new"]) for a in answers} == {(None, sha), (sha, sha)}
+    # The remote's hook ran once: one push carried the options; the other updated nothing.
+    blocks = env["options"].read_text().split("--\n")[:-1]
+    assert len(blocks) == 1 and "merge_request.create" in blocks[0]
+    assert _remote_sha(env, "agents/t1") == sha
+
+
+def test_a_429_is_answered_once_with_the_fixed_failure_and_never_retried(env):
+    env["stub"].route("/projects/group%2Fproject/issues/1", b'{"message": "slow down LEAK"}', status=429)
+    before = len(env["stub"].seen)
+    answers = _threads(4, lambda i: _raw(env, _req("issue-show", iid=1)))
+    assert answers == [{"ok": False, "code": "GL011", "message": gb.MESSAGES["GL011"]}] * 4
+    assert len(env["stub"].seen) - before == 4
+    time.sleep(0.2)
+    assert len(env["stub"].seen) - before == 4
+
+
+@pytest.mark.xfail(strict=True, reason="pushes queued on a hung mirror hold every connection slot, so a read "
+                   "that needs no mirror is refused (GL021): a decision on the slot model")
+def test_a_read_is_answered_while_pushes_wait_behind_a_hung_mirror_fetch(env, monkeypatch):
+    broker = env["broker"]
+    gate, entered = threading.Event(), threading.Event()
+    refresh = broker.git.refresh
+
+    def hung():
+        entered.set()
+        gate.wait(30)
+        refresh()
+
+    monkeypatch.setattr(broker.git, "refresh", hung)
+    env["stub"].route("/projects/group%2Fproject/merge_requests", [])
+    _commit(env)
+    first = _bundle(env, "agents/t1")
+    pushes = []
+    try:
+        pushes.append(threading.Thread(target=_raw, args=(env, _req("push", branch="agents/t1", bundle=first))))
+        pushes[0].start()
+        assert entered.wait(10)
+        for index in range(gb.MAX_CONNECTIONS - 1):
+            name = f"{index:032x}"
+            pushes.append(threading.Thread(target=_raw, args=(env, _req("push", branch="agents/t1", bundle=name))))
+            pushes[-1].start()
+        deadline = time.monotonic() + 10
+        while broker.slots._value and time.monotonic() < deadline:
+            time.sleep(0.01)
+        answer = _raw(env, _req("mr-list"))
+    finally:
+        gate.set()
+        for thread in pushes:
+            thread.join(30)
+    assert answer == {"ok": True, "data": {"merge_requests": []}}
+
+
+@pytest.mark.xfail(strict=True, reason="HTTP_TIMEOUT_S bounds each socket read, not the request; a total "
+                   "deadline is a decision")
+def test_an_api_response_that_drips_is_cut_near_the_http_timeout(env, monkeypatch):
+    monkeypatch.setattr(gb, "HTTP_TIMEOUT_S", 0.2)
+    env["stub"].drips["/projects/group%2Fproject/issues/1"] = (0.1, b'{"iid": 1, "title": "slow"}')
+    started = time.monotonic()
+    answer = _raw(env, _req("issue-show", iid=1))
+    held = time.monotonic() - started
+    assert held < 1.0, held
+    assert answer == {"ok": False, "code": "GL011", "message": gb.MESSAGES["GL011"]}
 
 
 # --- configuration of the daemon ------------------------------------------------------------
