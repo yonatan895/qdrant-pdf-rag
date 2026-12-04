@@ -443,8 +443,9 @@ def run_steps(cfg: Config, s: State) -> Iterator[Step[State]]:
     elif pc == "s1":
         yield Step("R: verify and unpack the bundle into $R", go(s._replace(files=Files()), "s3"))
     elif pc == "s3":
-        refused = {form for form, flag in ((NEAR, "lax_ledger_heading"), (HIDDEN, "single_hash_heading_unchecked"))
-                   if flag not in cfg.broken} | {TEXT}
+        refused = {form for form, flag in ((NEAR, "lax_ledger_heading"), (HIDDEN, "single_hash_heading_unchecked"),
+                                           (TEXT, "bare_line_unchecked"))
+                   if flag not in cfg.broken}
         if any(e.form in refused for e in m.ledger):
             yield stop("a ledger line is not a ledger heading")
             return
@@ -866,6 +867,15 @@ BROKEN = {
         "exact heading or the line-1 title; step 7's content proof also stops on the hidden patch's change by "
         "itself",
         consequences=("ReadyTreeIsUpstreamPlusReapplied",), extra=frozenset({"path_only_step_7"})),
+    "bare_line_unchecked": Broken(
+        "text-heading", "NoPatchSilentlyLost",
+        "escaped to main, found by this model: step 3 checked only heading-like lines and path lines before "
+        "the first heading, so a text line `GL#N <sha>` after an exact heading passed as free text. When the "
+        "exact patch above it was set aside and upstream made the text patch's change, its path lines left "
+        "with that section, the tree equalled the release, both step-7 proofs passed and IMPORT READY "
+        "carried no record of the text patch",
+        "step 3, and the gap release ledger proof, refuse every non-blank line that is not an exact heading, "
+        "the line-1 title or a `- path: ` line"),
     "path_only_step_7": Broken(
         "stray-on-patch-path", "ReadyTreeIsUpstreamPlusReapplied",
         "escaped to main, found by this model: step 7 compared path names only, so an unledgered change on a "

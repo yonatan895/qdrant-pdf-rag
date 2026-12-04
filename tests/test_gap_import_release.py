@@ -183,11 +183,11 @@ class World:
                     f"Create the gap fork\n\nUpstream-Release: {release}\n")
         self.git(self.fork, "push", "-q", "origin", "main")
 
-    def patch(self, issue: int, edits: dict[str, str | None], message: str, free_text: str = "") -> str:
+    def patch(self, issue: int, edits: dict[str, str | None], message: str) -> str:
         """One gap patch commit, then its ledger section in a second commit."""
         sha = self.commit(self.fork, edits, message)
         ledger = self.fork / "gap/patches.md"
-        section = f"## GL#{issue} {sha}\n" + "".join(f"- path: {p}\n" for p in edits) + free_text
+        section = f"## GL#{issue} {sha}\n" + "".join(f"- path: {p}\n" for p in edits)
         ledger.write_text(ledger.read_text(encoding="utf-8") + section, encoding="utf-8")
         self.commit(self.fork, {}, f"Ledger GL#{issue}")
         self.git(self.fork, "push", "-q", "origin", "main")
