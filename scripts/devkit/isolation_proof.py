@@ -526,7 +526,7 @@ def probe_image(contract: Contract, params: Params) -> str:
     repo_param = str(_require(names.get("repository"), str))
     digest_param = str(_require(names.get("digest"), str))
     image = f"{params.get(repo_param)}@{params.get(digest_param)}"
-    if not DIGEST_IMAGE.match(image):
+    if not DIGEST_IMAGE.fullmatch(image):
         raise ProofError("param-invalid", f"{repo_param}@{digest_param}")
     return image
 

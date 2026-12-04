@@ -25,7 +25,7 @@ def _fail(message):
 
 
 def _label(name):
-    return name if isinstance(name, str) and NAME.match(name) else '(invalid name)'
+    return name if isinstance(name, str) and NAME.fullmatch(name) else '(invalid name)'
 
 
 def _route_items(document, namespace):
