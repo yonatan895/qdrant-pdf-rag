@@ -1,0 +1,14 @@
+# Dev workspace RPM image pin (ADR-0009 §8).
+#
+# key:   python3 scripts/devkit_key.py --rpms over images/Containerfile.devkit-rpms and
+#        images/devkit-packages.txt. It names the set-once image tag
+#        ghcr.io/<owner>/qdrant-pdf-rag-devkit-rpms:<key>.
+# image: that image by the manifest digest .github/workflows/devkit-rpm-image.yml pushed
+#        for that key, copied from its job summary. images/Containerfile.devkit starts
+#        FROM exactly this reference.
+#
+# One pin PR records both, and the FROM, after the factory publishes a new key on main.
+# `python3 scripts/devkit_key.py --check` refuses a stale key or a kit recipe that starts
+# from another image; only kit packing and the release gate run it (D-8).
+key: a353d6aa128309d7c8a1329efee8a1ead8070157bea8a068d9220d394f102f96
+image: ghcr.io/yonatan895/qdrant-pdf-rag-devkit-rpms@sha256:d9edd173c7b7dc7ca6d94d8b2a9506ec2cc855c14d4ccaf85f1cc8a3ea7422f7
