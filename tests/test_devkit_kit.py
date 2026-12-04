@@ -1834,7 +1834,7 @@ def test_collect_reports_a_worker_stopped_at_its_time_limit_apart_from_a_failure
     assert lines[2].startswith("worker=w-slow ended=True reason=exit exit_code=124 ok=no stopped=time-limit log=")
     # Exit 124 without the supervisor's line is the worker's own failure, not the limit.
     assert lines[3].startswith("worker=w-own ended=True reason=exit exit_code=124 ok=no log=")
-    assert lines[4] == "workers=4 failures=3"
+    assert lines[4] == "workers=4 failures=3 stale-decisions=0"
 
 
 # --- gap orchestration VM: egress fence, proof, container ---------------------------
