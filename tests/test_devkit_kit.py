@@ -3783,7 +3783,7 @@ def test_collect_reports_each_workers_provider_retries_from_its_ledgers_end_reco
     lines = done.stdout.splitlines()
     assert [line.split(" retries=", 1)[1].split()[0] for line in lines[:6]] == ["3"] + ["unknown"] * 5
     assert lines[0].endswith(" decisions=absent")  # the line still ends in decisions=
-    assert lines[6].startswith("workers=6 failures=")
+    assert lines[-1].startswith("workers=6 failures=")  # after the disk line where /work exists
 
 # --- gap orchestration VM: egress fence, proof, container ---------------------------
 
