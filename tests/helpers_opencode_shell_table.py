@@ -35,7 +35,12 @@ TABLE: list[tuple[str, str, str]] = [
     ("find . -maxdepth 1 -name README.md", ALLOW, RULE), ("sort README.md", ALLOW, RULE),
     ("uniq README.md", ALLOW, RULE), ("cut -c1-3 README.md", ALLOW, RULE), ("tr --version", ALLOW, RULE),
     ("diff README.md README.md", ALLOW, RULE), ("ps -o pid,comm", ALLOW, RULE), ("ls -la", ALLOW, RULE),
-    ("cat README.md", ALLOW, RULE), ("rg sandbox", ALLOW, RULE), ("sed -n 1p README.md", ALLOW, RULE),
+    ("cat README.md", ALLOW, RULE), ("rg sandbox", ALLOW, RULE), ("rg --pretty sandbox", ALLOW, RULE), ("sed -n 1p README.md", ALLOW, RULE),
+    ("df -h .", ALLOW, RULE), ("du -sh src", ALLOW, RULE), ("free -m", ALLOW, RULE), ("id -u", ALLOW, RULE),
+    ("basename src/config.py", ALLOW, RULE), ("dirname src/config.py", ALLOW, RULE),
+    ("realpath README.md", ALLOW, RULE), ("readlink -f README.md", ALLOW, RULE), ("mount", ALLOW, RULE),
+    ("git count-objects -v", ALLOW, RULE), ("jq -n 1", ALLOW, RULE), ("fd -t f config", ALLOW, RULE),
+    ("ast-grep run -p 'x = 1' src", ALLOW, RULE), ("ast-grep scan src", ALLOW, RULE),
     # Scratch files in the worktree.
     ("mkdir -p tmp-probe/sub", ALLOW, RULE), ("touch tmp-probe/x", ALLOW, RULE), ("rm tmp-probe/x", ALLOW, RULE),
     # Python, lint and the time-limited test wrapper, by name, absolute path, env prefix and timeout.
@@ -46,6 +51,8 @@ TABLE: list[tuple[str, str, str]] = [
     ("MFR_TEST_LIMIT_S=5 mfr-test --version -q", ALLOW, RULE),
     ("env MFR_TEST_LIMIT_S=5 mfr-test --version -p no:cacheprovider", ALLOW, RULE),
     ("timeout 30 mfr-test --version -p no:randomly", ALLOW, RULE),
+    ("TMPDIR=/tmp/t mfr-test --version -p no:doctest", ALLOW, RULE),
+    ("TMPDIR=$PWD/tmp-probe mfr-test --version -p no:warnings", ALLOW, RULE),
     # Local git.
     ("git status --short", ALLOW, RULE), ("git diff src/config.py", ALLOW, RULE),
     ("git add src/config.py", ALLOW, RULE), ('git commit --allow-empty -m "fix push handling"', ALLOW, RULE),
@@ -72,6 +79,21 @@ TABLE: list[tuple[str, str, str]] = [
     ("/work/w1/.venv/bin/pytest -q", DENY, RULE), ("pytest -q", DENY, RULE), ("pip install x", DENY, RULE),
     ("uv pip install x", DENY, RULE), ("npm install x", DENY, RULE), ("dnf install x", DENY, RULE),
     ("sudo true", DENY, RULE),
+    # Denied: the search and rewrite tools' forms that run another command or rewrite files. Only the cd
+    # family's operands are resolved, so a rewrite could land outside the worktree.
+    ("rg --pre cat sandbox", DENY, RULE), ("rg sandbox --pre=cat", DENY, RULE),
+    ("rg --hostname-bin=true sandbox", DENY, RULE), ("rg sandbox --hostname-bin true", DENY, RULE),
+    ("fd -x true", DENY, RULE), ("fd config -x true", DENY, RULE), ("fd -X true", DENY, RULE),
+    ("fd config -X true", DENY, RULE), ("fd --exec true", DENY, RULE), ("fd config --exec true", DENY, RULE),
+    ("fd --exec-batch true", DENY, RULE), ("fd config --exec-batch true", DENY, RULE),
+    ("ast-grep run -p 'x = 1' -r 'x = 2' -U /work/home", DENY, RULE),
+    ("ast-grep scan --update-all src", DENY, RULE), ("ast-grep run -p 'x = 1' -r 'x = 2' -i src", DENY, RULE),
+    ("ast-grep scan --interactive src", DENY, RULE),
+    # Denied: a TMPDIR prefix whose value holds a blank or "..": the allow's * spans words, so these
+    # would otherwise run another command ending in the word mfr-test, or put the temporary tree elsewhere.
+    ("TMPDIR=/tmp/t git push origin mfr-test", DENY, RULE), ("TMPDIR=/tmp/t\tgit\tpush\torigin mfr-test", DENY, RULE),
+    ("TMPDIR=/tmp/../work/home mfr-test --version", DENY, RULE),
+    ("TMPDIR=$PWD/t git push origin mfr-test", DENY, RULE), ("TMPDIR=$PWD/../w2 mfr-test --version", DENY, RULE),
     # Denied: network and cluster.
     ("gh api user", DENY, RULE), ("glab mr list", DENY, RULE), ("nc -z h 80", DENY, RULE),
     ("curl http://h/", DENY, RULE), ("wget http://h/", DENY, RULE), ("ssh h", DENY, RULE),
@@ -81,13 +103,16 @@ TABLE: list[tuple[str, str, str]] = [
     ("env", ASK, RULE), ("chmod +x README.md", ASK, RULE), ("mv README.md x.md", ASK, RULE),
     ("cp README.md x.md", ASK, RULE), ("git tag", ASK, RULE), ("git restore README.md", ASK, RULE),
     ("FOO=1 git push", ASK, RULE), (".venv/bin/python -c 1", ASK, RULE),
-    ("mfr-pytest . tests/test_x.py", ASK, RULE),
+    ("mfr-pytest . tests/test_x.py", ASK, RULE), ("TMPDIR=/work/home/t mfr-test --version", ASK, RULE),
+    # sh -n reads a script without running it, but a later +n turns execution back on.
+    ("sh -n +n -c 'echo hi'", ASK, RULE),
     # Chains, pipes and substitutions: every part is checked; one unlisted part rejects the call.
     ("pwd && git status", ALLOW, PARSE), ("git status | head -3", ALLOW, PARSE),
     ("echo $(git rev-parse HEAD)", ALLOW, PARSE), ("cat README.md | tr a b", ALLOW, PARSE),
     ("echo x > tmp-probe/out.txt", ALLOW, PARSE), ("git status; git push", DENY, PARSE),
     ("echo $(curl http://h/)", DENY, PARSE), ("echo hi | sh", ASK, PARSE),
     ("git log --oneline | xargs echo", ASK, PARSE),
+    ("mkdir -p /tmp/wt && TMPDIR=/tmp/wt mfr-test --version -q 2>&1 | tail -5", ALLOW, PARSE),
     # Directory changes are resolved: outside the worktree they ask, except the read-only notes mount.
     ("cd /etc", ASK, PATH), ("cd / && cat etc/resolv.conf", ASK, PATH), ("cd /work/.mfr/notes", ALLOW, PATH),
     ("cd /work/.mfr/notes-other", ASK, PATH),
@@ -125,6 +150,24 @@ REPLAY: list[tuple[str, str]] = [
     ("grep -n sandbox README.md | cut -d: -f1", ALLOW), ("cat /proc/1/cmdline | tr '\\0' ' '", ALLOW),
     ("rm tests/review_evidence/test_probe_graph.py", ALLOW), ("ls /var/lib", ALLOW), ("printf 'y\\n'", ALLOW),
     ("ls .tools/bin/", ALLOW),
+]
+
+# Lines the 2026-12-04 interactive demo (OpenCode 2.3.2, a narrower brief config) ran, in gap form (the
+# host test runner as mfr-test, host paths as generic ones): a sample of those the profile asked about
+# before the rows for disk, memory and identity reads and the TMPDIR prefix, which now run, and of
+# those it still asks about or denies.
+DEMO_REPLAY: list[tuple[str, str]] = [
+    ("git fsck --lost-found --unreachable 2>/dev/null | head -20; git count-objects -v; ls .git", ALLOW),
+    ("free -m; cat /sys/fs/cgroup/memory.max 2>/dev/null; ps -eo pid,rss,comm --sort=-rss | head", ALLOW),
+    ("df -h /tmp /work; mount | grep ' /tmp ' || true; du -sh /tmp/pytest-of-agent 2>/dev/null", ALLOW),
+    ("ls -ld /tmp/pytest-of-agent/pytest-* | tail -10; readlink -f /tmp/pytest-of-agent/pytest-current", ALLOW),
+    ("du -sh /tmp/pytest-of-agent/pytest-* 2>/dev/null | sort -h | tail -20", ALLOW),
+    ("mkdir -p /tmp/wt-tests && TMPDIR=/tmp/wt-tests mfr-test tests/test_x.py -q -k near 2>&1 | tail -120", ALLOW),
+    ('TMPDIR=/tmp/wt-tests mfr-test tests/test_x.py -q -k "a or b" 2>&1 | tail -160', ALLOW),
+    ("TMPDIR=/tmp/wt-tests mfr-test tests/test_x.py tests/test_y.py -q 2>&1 | tail -80", ALLOW),
+    ("sh -n scripts/x.sh && echo ok", ASK), ("ruff check src/config.py && sh -n scripts/x.sh", ASK),
+    ("rm -rf /tmp/pytest-of-agent/pytest-10 /tmp/pytest-of-agent/pytest-11; df -h /tmp", DENY),
+    ("git branch -a; git tag; git stash list; git reflog --all | head -20", DENY),
 ]
 
 

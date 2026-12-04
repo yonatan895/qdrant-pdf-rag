@@ -21,7 +21,7 @@ from pathlib import Path
 import pytest
 
 from tests import helpers_opencode_sandbox as oc
-from tests.helpers_opencode_shell_table import ALLOW, ASK, DENY, REPLAY, TABLE
+from tests.helpers_opencode_shell_table import ALLOW, ASK, DEMO_REPLAY, DENY, REPLAY, TABLE
 
 BATCH = 45  # tool calls per worker run; every call is one model turn of the stub
 ASKED = "This non-interactive run cannot ask the user for permission"
@@ -122,11 +122,19 @@ def test_the_calibration_rejections_as_the_kit_now_decides_them(binary, tmp_path
     assert got == dict(REPLAY)
 
 
+def test_the_interactive_demo_asks_as_the_kit_now_decides_them(binary, tmp_path):
+    commands = [c for c, _ in DEMO_REPLAY]
+    replies = _issue(binary, tmp_path, oc.kit_config(), _shell(*commands))
+    got = {c: _decision(r) for c, r in zip(commands, replies, strict=True)}
+    assert got == dict(DEMO_REPLAY)
+
+
 def test_control_without_the_profile_every_row_runs(binary, tmp_path):
     # Control for the table: the same sandbox with an allow-all shell map and the external directory
     # allowed runs denied, asked and path rows alike, so the decisions above come from the profile.
     rows = ["git -C . stash log", "git push origin main", "rm -rf tmp-probe", "xargs echo", "FOO=1 git status",
-            "cd /etc", "/usr/bin/python3 -m pip --version"]
+            "cd /etc", "/usr/bin/python3 -m pip --version", "TMPDIR=/tmp/t git push origin mfr-test",
+            "rg sandbox --pre=cat", "fd README -x true", "ast-grep scan -U src"]
     config = _with_shell(oc.kit_config(), {"*": "allow"})
     config["permission"]["external_directory"] = "allow"
     replies = _issue(binary, tmp_path, config, _shell(*rows))
