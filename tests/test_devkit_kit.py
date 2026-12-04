@@ -1077,9 +1077,9 @@ AGENTS = REPO / "images/devkit/agents"
 INSTALLER = AGENTS / "install_agent_tools.py"
 ISSUE_PINS = {
     "herdr-core-pin.txt": {
-        "version": "0.1.15",
-        "sha256": "efbb1382da3d5053cb20c60c166a62ec34e73d8299977fb1f5abed28ddec8d66",
-        "binary-sha256": "b66176f871f8f1e0f34962a5d3d0dcb54f5a19443f601e51a38f167f829d4981",
+        "version": "0.1.22",
+        "sha256": "3054ec3992ce80c5715d721caa9dcefa6056721d15dc113f4750afce763ba5df",
+        "binary-sha256": "b8a6ed378e1c8be04452aa23cf12ddec87f1479627d6b4f9ed7ab65abe8f619f",
         "license": "Apache-2.0",
     },
     "opencode-pin.txt": {
@@ -1128,7 +1128,7 @@ def agent_archives(tmp_path):
     pins, archives = tmp_path / "pins", tmp_path / "archives"
     pins.mkdir()
     archives.mkdir()
-    herdr = {"herdr-core": b"#!/bin/sh\necho 'herdr-core 0.1.15'\n", "LICENSE": b"Apache License (test copy)\n",
+    herdr = {"herdr-core": b"#!/bin/sh\necho 'hc 0.1.22'\n", "LICENSE": b"Apache License (test copy)\n",
              "THIRD-PARTY-NOTICES": b"notices (test copy)\n"}
     opencode = {"opencode": b"#!/bin/sh\necho v2.2.5 >&2\n"}  # a "v" prefix, on stderr
     oc_licence = b"MIT License (test copy)\n"
@@ -1137,10 +1137,10 @@ def agent_archives(tmp_path):
     (pins / "opencode-LICENSE").write_bytes(oc_licence)
     (pins / "herdr-core-LICENSE").write_bytes(herdr["LICENSE"])
     (pins / "herdr-core-pin.txt").write_text(
-        "# test pin\nversion: 0.1.15\nasset: herdr-core-linux-x86_64.tar.gz\n"
+        "# test pin\nversion: 0.1.22\nasset: herdr-core-linux-x86_64.tar.gz\n"
         f"sha256: {_sha((archives / 'herdr-core-linux-x86_64.tar.gz').read_bytes())}\n"
         f"binary: herdr-core\nbinary-sha256: {_sha(herdr['herdr-core'])}\n"
-        "origin: https://releases.example/core/0.1.15/herdr-core-linux-x86_64.tar.gz\nlicense: Apache-2.0\n"
+        "origin: https://releases.example/core/0.1.22/herdr-core-linux-x86_64.tar.gz\nlicense: Apache-2.0\n"
         f"license-member: LICENSE\nlicense-sha256: {_sha(herdr['LICENSE'])}\n"
         f"notices-member: THIRD-PARTY-NOTICES\nnotices-sha256: {_sha(herdr['THIRD-PARTY-NOTICES'])}\n")
     (pins / "opencode-pin.txt").write_text(
