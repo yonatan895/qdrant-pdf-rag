@@ -318,10 +318,10 @@
     {
       "id": "herdr-core",
       "component": "herdr-core (hc)",
-      "version": "v0.1.15",
-      "source": "herdrdev/herdr-core@9e934dff8513710d3c5111fe28bc5b23564805db",
-      "url": "https://codeload.github.com/herdrdev/herdr-core/tar.gz/9e934dff8513710d3c5111fe28bc5b23564805db",
-      "sha256": "4ca16779f53045ebb396f6feaa03608f2664575c18d1d4dfdf1c17f829a9c409",
+      "version": "v0.1.22",
+      "source": "herdrdev/herdr-core@6e2984629fcd600b0165f69b2e5b0bda5985ec1c",
+      "url": "https://codeload.github.com/herdrdev/herdr-core/tar.gz/6e2984629fcd600b0165f69b2e5b0bda5985ec1c",
+      "sha256": "4dc68886784e1f8e6ad2860387c6f039f60d12b4be3d4e526ad0904f957a4f32",
       "license": "Apache-2.0",
       "license_files": [
         "LICENSE"
@@ -335,18 +335,21 @@
     {
       "id": "opencode-v2",
       "component": "OpenCode",
-      "version": "v2.2.5",
-      "source": "anomalyco/opencode@9bbb8ce18c80f099e0e448775f59d965ead40a21",
-      "url": "https://codeload.github.com/anomalyco/opencode/tar.gz/9bbb8ce18c80f099e0e448775f59d965ead40a21",
-      "sha256": "d467b24130d5ee87fa388a2fbe22129b4d074348bf923576e6f5ce5acf371f23",
+      "version": "v2.4.4",
+      "source": "anomalyco/opencode@5b84793faccfc258d866080ae3d9bdc3586c6ae9",
+      "url": "https://codeload.github.com/anomalyco/opencode/tar.gz/5b84793faccfc258d866080ae3d9bdc3586c6ae9",
+      "sha256": "e0e7c91dcdd1309eef1743c1940565d7ceb17ec5768e15ca61d9384b23f24d7f",
       "license": "MIT",
       "license_files": [
         "LICENSE"
       ],
       "include": [
-        "services/www/src/docs/content/**"
+        "services/site/src/docs/content/*.mdx",
+        "services/site/src/docs/content/build/**",
+        "services/site/src/docs/content/cli/**",
+        "services/site/src/docs/content/console/**"
       ],
-      "notes": "The v2 docs (Astro MDX)."
+      "notes": "English pages of the v2 docs (MDX sources of the services/site app); the translations in the per-language directories are not kept."
     },
     {
       "id": "opencode-v1",
