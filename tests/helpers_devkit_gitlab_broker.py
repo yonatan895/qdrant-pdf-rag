@@ -209,6 +209,13 @@ def worker() -> int:
     report["second_sha"] = git("rev-parse", "HEAD", cwd="/work/repo").stdout.strip()
     report["mr_draft"] = mfr_gitlab("mr-draft", "--title", "Probe -o ci.skip", "--description",
                                     "one line, see a/b and /tmp")
+    # A draft with no description: the broker sends its fixed default.
+    git("checkout", "--quiet", "-b", "agents/probe-2", cwd="/work/repo")
+    Path("/work/repo/probe2.txt").write_text("two\n")
+    git("add", "probe2.txt", cwd="/work/repo")
+    git("commit", "--quiet", "-m", "probe two\n\n/approve", cwd="/work/repo")
+    report["mr_draft_default"] = mfr_gitlab("mr-draft", "--title", "Probe two")
+    git("checkout", "--quiet", "agents/probe-1", cwd="/work/repo")
     report["pipeline"] = mfr_gitlab("pipeline")
     report["issue"] = mfr_gitlab("issue-show", "1")
     # Refusals, straight to the socket (the client checks some of them itself).

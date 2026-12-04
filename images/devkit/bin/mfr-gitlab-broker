@@ -943,11 +943,14 @@ class Broker:
             if not text_ok(title, TITLE_MAX) or (description is not None and not text_ok(description,
                                                                                          DESCRIPTION_MAX)):
                 raise Refusal("GL005")
-            # Built here from a fixed table: nothing from the client becomes an option name.
+            # Built here from a fixed table: nothing from the client becomes an option name. The
+            # description is always sent, so GitLab never fills it from a commit message, which
+            # the quick-action check above does not see.
+            if description is None:
+                description = f"Draft from {branch}."
             options = ["merge_request.create", "merge_request.draft",
-                       f"merge_request.target={self.config.target}", f"merge_request.title=Draft: {title}"]
-            if description is not None:
-                options.append(f"merge_request.description={description}")
+                       f"merge_request.target={self.config.target}", f"merge_request.title=Draft: {title}",
+                       f"merge_request.description={description}"]
         if "force" in args or "delete" in args:
             raise Refusal("GL004")
         bundle_name = args.get("bundle")

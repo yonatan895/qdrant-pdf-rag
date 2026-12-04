@@ -596,6 +596,19 @@ def test_a_description_with_a_slash_inside_a_line_reaches_the_remote(env):
     assert "merge_request.description=see docs/agents-vm.md and /tmp; a / b" in env["options"].read_text().splitlines()
 
 
+def test_a_draft_without_a_description_gets_the_fixed_default(env):
+    """Always sent, so GitLab never fills the description from a commit message, which the
+    quick-action check does not see."""
+    _commit(env)
+    git("commit", "--quiet", "--amend", "-m", "change\n\n/approve", cwd=env["work"])
+    sha = git("rev-parse", "HEAD", cwd=env["work"])
+    done = _client(env, "mr-draft", "--title", "No description")
+    assert done.returncode == 0, done.stderr
+    assert _remote_sha(env, "agents/t1") == sha
+    assert env["options"].read_text().splitlines()[-2:] == [
+        "merge_request.description=Draft from agents/t1.", "--"]
+
+
 @pytest.mark.parametrize("request_bytes", [
     b"not json\n", b'{"v": 2, "op": "push"}\n', b'{"v": 1, "op": "merge"}\n', b'{"v": 1, "op": "approve"}\n',
     b'{"v": 1, "op": "push", "args": []}\n', b"[]\n", b'{"v": 1, "op": "' + b"x" * 9000 + b'"}\n',

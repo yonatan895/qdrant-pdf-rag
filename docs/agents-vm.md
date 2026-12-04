@@ -381,7 +381,8 @@ mfr-gitlab mr-list    mfr-gitlab mr-show <iid>    mfr-gitlab mr-notes <iid>    m
   name the broker chooses, exclusively and without following links.
 - **Draft merge requests** go through push options built by the broker from a fixed table:
   `merge_request.create`, `merge_request.draft`, `merge_request.target=<MFR_VM_GITLAB_TARGET>`,
-  `merge_request.title=Draft: <title>` and, when given, `merge_request.description`. The
+  `merge_request.title=Draft: <title>` and always `merge_request.description` (the worker's,
+  else the fixed `Draft from agents/<name>.`, so GitLab never fills it from a commit message). The
   client's text is only ever a title or description value (1 to 120 and up to 500 printable
   characters, no newline), so `ci.skip`, `ci.variable`, `auto_merge`, `target_project`
   and every other option are impossible. A title or description with a line that starts
@@ -542,6 +543,4 @@ pin until then.
   issue the bot's role can read. A garbage bundle can answer GL011 instead of GL003, a
   no-op push spends push budget, and an absent sha prints as `None`.
 - Whether GitLab runs quick actions from a description set by push option is not probed;
-  the broker refuses such lines either way. Nor is whether GitLab, for a draft opened
-  without `--description`, fills the description from the commit message, where such a
-  line is not checked.
+  the broker refuses such lines either way.

@@ -187,7 +187,11 @@ def test_a_push_and_a_draft_reach_the_remote_through_the_broker(run):
     blocks = [block.splitlines() for block in run["options"].split("--\n")]
     assert blocks == [[], ["merge_request.create", "merge_request.draft", "merge_request.target=main",
                            "merge_request.title=Draft: Probe -o ci.skip",
-                           "merge_request.description=one line, see a/b and /tmp"], []]
+                           "merge_request.description=one line, see a/b and /tmp"],
+                      ["merge_request.create", "merge_request.draft", "merge_request.target=main",
+                       "merge_request.title=Draft: Probe two",
+                       "merge_request.description=Draft from agents/probe-2."], []]
+    assert worker["mr_draft_default"]["rc"] == 0, worker["mr_draft_default"]
     assert worker["pipeline"]["rc"] == 0 and worker["issue"]["rc"] == 0, (worker["pipeline"], worker["issue"])
     assert json.loads(worker["pipeline"]["out"])["pipeline"]["jobs"][0]["name"] == "unit"
     assert json.loads(worker["issue"]["out"])["untrusted"] is True
