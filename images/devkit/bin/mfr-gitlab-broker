@@ -10,12 +10,18 @@ the controller and people reach it through mfr-gitlab over the Unix socket
 
 Everything that reaches the socket is untrusted: every refusal is enforced here. Commits
 arrive as a git bundle (data, never a worker repository) in /run/mfr/spool, are copied to
-private space, verified and fetched with fsck into the broker's own mirror, and pushed
-fast-forward only to agents/<name> on the one configured https URL. Push options are built
+private space, and checked before anything enters the broker's own mirror: the header and
+every object's declared size are read here, then git indexes the pack with fsck into a
+per-request quarantine object directory (the mirror as its alternate), where the fast-forward,
+size, CI-skip and rate checks run. Only a push that GitLab accepts moves its objects into the
+mirror; any refusal deletes the quarantine. The push goes fast-forward only to agents/<name> on
+the one configured https URL. Push options are built
 here from a fixed table; API reads are GET requests from a fixed table under the one
 configured project. Text that people or CI configuration wrote (job logs, notes, issues, job
 and stage names, test ids) reaches a client bounded, cleaned and in payloads marked
-untrusted; error answers are fixed. The audit log holds no token and no content.
+untrusted; error answers are fixed. The audit log holds no token and no content. Spent rate
+budget lives in its own state file, so neither a restart nor a flood of refused requests
+resets it; the audit log is size-rotated and coalesces every request that spent no budget.
 
 Configuration (set by scripts/devkit/agents_vm.py start): MFR_GL_REPO_URL, MFR_GL_API,
 MFR_GL_PROJECT, MFR_GL_TARGET, MFR_GL_HOST; image defaults MFR_GL_BUNDLE_MAX_MIB (64),
@@ -27,7 +33,6 @@ Standard library only.
 """
 from __future__ import annotations
 
-import collections
 import contextlib
 import datetime
 import errno
@@ -35,6 +40,8 @@ import io
 import json
 import os
 import re
+import shutil
+import signal
 import socket
 import socketserver
 import ssl
@@ -49,8 +56,17 @@ import urllib.request
 import uuid
 import xml.etree.ElementTree as ET
 import zipfile
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
+
+# A push is measured before anything enters the mirror (docs/agents-vm.md#gitlab-broker): the
+# uncompressed size of each new object, of all of them, and their number. Sized for source
+# changes, far above them, and so that indexing stays inside the container's 512 MiB.
+OBJECT_MAX, PUSH_UNPACKED_MAX, PUSH_OBJECTS_MAX = 25 << 20, 200 << 20, 100_000
+BUNDLE_HEADER_MAX = 64 << 10
+# GitLab skips the pipeline of a push whose commit message says so.
+CI_SKIP = r"\[(ci[ _-]skip|skip[ _-]ci)\]"
 
 MESSAGES = {
     "GL001": "refused: the branch must be agents/<name>",
@@ -58,11 +74,16 @@ MESSAGES = {
     "GL003": "refused: the bundle is too large or not valid",
     "GL004": "refused: that operation is not available",
     "GL005": "refused: the title or description is empty, too long or has control characters",
+    "GL006": "refused: a line of the title or description starts with / (a GitLab quick action)",
+    "GL007": "refused: a new commit message asks GitLab to skip CI ([ci skip] or [skip ci])",
+    "GL008": (f"refused: the push is too large uncompressed (an object over {OBJECT_MAX >> 20} MiB, "
+              f"over {PUSH_UNPACKED_MAX >> 20} MiB in all or over {PUSH_OBJECTS_MAX} objects)"),
     "GL010": "GitLab did not accept the push",
     "GL011": "the GitLab request failed",
     "GL012": "GitLab denied access: the token lacks a scope or the role",
     "GL020": "the broker is not reachable",
     "GL021": "the rate limit is reached",
+    "GL022": "the rate-limit state is unreadable: an operator must repair it",
 }
 BRANCH = re.compile(r"agents/[a-z0-9][a-z0-9-]{0,64}")
 SPOOL_NAME = re.compile(r"[0-9a-f]{32}")
@@ -88,6 +109,11 @@ ARCHIVE_LIMIT, REPORT_LIMIT = 16 << 20, 8 << 20
 FAILED_JOBS_MAX, TESTS_MAX = 8, 200
 NOTES_MAX, NOTE_BYTES, ISSUE_BYTES = 20, 2 << 10, 16 << 10
 OUT_BUNDLE_AGE_S = 3600
+# Audit log: rotated by size, a fixed number of old files kept; a request that spent no budget
+# is folded into one line per claimed worker and code per minute (at most AUDIT_KEYS_MAX keys).
+AUDIT_MAX, AUDIT_KEEP, AUDIT_KEYS_MAX = 8 << 20, 4, 64
+# Explicit gc of the mirror (git's automatic gc is off), after a request has been answered.
+GC_PACKS, GC_LOOSE, GC_RETRY_S = 16, 2000, 3600
 OPS = ("push", "mr-draft", "fetch", "clone", "pipeline", "job-log", "failures", "mr-list", "mr-show",
        "mr-notes", "issue-show")
 WRITES = ("push", "mr-draft")
@@ -203,72 +229,155 @@ def now_iso() -> str:
 # --- rate limits and audit ------------------------------------------------------
 
 
-class Ledger:
-    """Audit log (appended and fsynced) and the rate windows derived from it, so a restart
-    does not reset the limits."""
+class Budget:
+    """Spent rate budget, kept in its own small state file (replaced atomically and fsynced) and
+    charged before the upstream request it pays for: a restart keeps it, and refused requests,
+    which spend none, cannot push it out. A missing file is a fresh start; an unreadable one
+    refuses every budgeted request (GL022) until an operator repairs or removes it."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
         self.lock = threading.Lock()
-        self.pushes: collections.deque = collections.deque()  # (time, branch)
-        self.reads: collections.deque = collections.deque()   # time of each upstream read
-        self._seed()
-
-    def _seed(self) -> None:
-        horizon = time.time() - WINDOW_S
+        self.pushes: list[tuple[int, str]] = []
+        self.reads: list[int] = []
+        self.broken = False
         try:
-            fd = os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
-        except OSError:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        except FileNotFoundError:
             return
-        with os.fdopen(fd, "rb") as handle:
-            size = os.fstat(handle.fileno()).st_size
-            handle.seek(max(0, size - (4 << 20)))
-            tail = handle.read().decode("utf-8", "replace").splitlines()
-        for line in tail:
-            try:
-                entry = json.loads(line)
-                stamp = datetime.datetime.strptime(entry["t"], "%Y-%m-%dT%H:%M:%SZ").replace(
-                    tzinfo=datetime.UTC).timestamp()
-            except (ValueError, KeyError, TypeError):
-                continue
-            if stamp < horizon:
-                continue
-            if entry.get("op") in WRITES and entry.get("pushed"):
-                self.pushes.append((stamp, entry.get("ref")))
-            for _ in range(min(int(entry.get("reads") or 0), READS_TOTAL)):
-                self.reads.append(stamp)
+        except OSError:
+            self.broken = True
+            return
+        try:
+            with os.fdopen(fd, "rb") as handle:
+                data = json.loads(handle.read(1 << 20))
+            valid = (isinstance(data, dict) and data.get("v") == 1 and isinstance(data.get("pushes"), list)
+                     and isinstance(data.get("reads"), list)
+                     and all(isinstance(item, list) and len(item) == 2 and _stamp(item[0])
+                             and isinstance(item[1], str) and BRANCH.fullmatch(item[1]) for item in data["pushes"])
+                     and all(_stamp(item) for item in data["reads"]))
+            if not valid:
+                raise ValueError("the rate-limit state has the wrong shape")
+            self.pushes = [(item[0], item[1]) for item in data["pushes"]]
+            self.reads = list(data["reads"])
+        except (OSError, ValueError):
+            self.pushes, self.reads, self.broken = [], [], True
 
-    def _trim(self, now: float) -> None:
-        while self.pushes and self.pushes[0][0] < now - WINDOW_S:
-            self.pushes.popleft()
-        while self.reads and self.reads[0] < now - WINDOW_S:
-            self.reads.popleft()
+    def _trim(self, now: int) -> None:
+        self.pushes = [p for p in self.pushes if p[0] > now - WINDOW_S]
+        self.reads = [r for r in self.reads if r > now - WINDOW_S]
+
+    def _save(self) -> None:
+        data = json.dumps({"v": 1, "pushes": [list(p) for p in self.pushes], "reads": self.reads},
+                          separators=(",", ":")).encode("utf-8")
+        temporary = self.path.with_name(self.path.name + ".tmp")
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        try:
+            os.write(fd, data)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(temporary, self.path)
+        directory = os.open(self.path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+
+    def _charge(self, push: str | None) -> None:
+        with self.lock:
+            if self.broken:
+                raise Refusal("GL022")
+            now = int(time.time())
+            self._trim(now)
+            if push is None:
+                if len(self.reads) >= READS_TOTAL:
+                    raise Refusal("GL021")
+                self.reads.append(now)
+            else:
+                if (len(self.pushes) >= PUSHES_TOTAL
+                        or sum(1 for _, b in self.pushes if b == push) >= PUSHES_PER_BRANCH):
+                    raise Refusal("GL021")
+                self.pushes.append((now, push))
+            try:
+                self._save()
+            except OSError:
+                # Not recorded, so not spent: the request it would pay for does not run.
+                if push is None:
+                    self.reads.pop()
+                else:
+                    self.pushes.pop()
+                print("mfr-gitlab-broker: the rate-limit state cannot be written", file=sys.stderr, flush=True)
+                raise Refusal("GL022") from None
 
     def take_push(self, branch: str) -> None:
-        with self.lock:
-            now = time.time()
-            self._trim(now)
-            if (len(self.pushes) >= PUSHES_TOTAL
-                    or sum(1 for _, b in self.pushes if b == branch) >= PUSHES_PER_BRANCH):
-                raise Refusal("GL021")
-            self.pushes.append((now, branch))
+        self._charge(branch)
 
     def take_read(self) -> None:
-        with self.lock:
-            now = time.time()
-            self._trim(now)
-            if len(self.reads) >= READS_TOTAL:
-                raise Refusal("GL021")
-            self.reads.append(now)
+        self._charge(None)
 
-    def write(self, entry: dict) -> None:
-        line = (json.dumps(entry, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
+
+def _stamp(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and 0 <= value < 1 << 40
+
+
+class Audit:
+    """Audit log, appended and fsynced, rotated by size (AUDIT_KEEP old files). A request that
+    spent no budget (refused, or failed before any upstream call) is folded into one line per
+    claimed worker and code per minute with a count, so a flood cannot grow the log."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.lock = threading.Lock()
+        self.pending: dict[tuple[object, object], dict] = {}
+
+    def record(self, entry: dict) -> None:
         with self.lock:
-            fd = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
-            try:
-                os.write(fd, line)
-                os.fsync(fd)
-            finally:
+            minute = int(time.time() // 60)
+            self._flush(minute)
+            if entry.get("pushed") or entry.get("reads"):
+                self._append(entry)
+                return
+            key = (entry.get("claimed_worker"), entry.get("code"))
+            if key not in self.pending and len(self.pending) >= AUDIT_KEYS_MAX:
+                key = ("other", entry.get("code"))
+            line = self.pending.get(key)
+            if line is None:
+                line = self.pending[key] = {"t": entry["t"], "t_last": entry["t"], "coalesced": True, "count": 0,
+                                            "claimed_worker": key[0], "code": key[1], "result": entry["result"],
+                                            "ops": [], "minute": minute}
+            line["count"] += 1
+            line["t_last"] = entry["t"]
+            if entry.get("op") not in line["ops"]:
+                line["ops"].append(entry.get("op"))
+
+    def flush(self, everything: bool = False) -> None:
+        with self.lock:
+            self._flush(None if everything else int(time.time() // 60))
+
+    def _flush(self, minute: int | None) -> None:
+        for key, line in list(self.pending.items()):
+            if minute is None or line["minute"] < minute:
+                del self.pending[key]
+                self._append({k: v for k, v in line.items() if k != "minute"})
+
+    def _append(self, entry: dict) -> None:
+        line = (json.dumps(entry, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
+        fd = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        try:
+            if os.fstat(fd).st_size + len(line) > AUDIT_MAX:
+                os.close(fd)
+                fd = -1
+                for index in range(AUDIT_KEEP - 1, 0, -1):
+                    with contextlib.suppress(FileNotFoundError):
+                        os.replace(f"{self.path}.{index}", f"{self.path}.{index + 1}")
+                os.replace(self.path, f"{self.path}.1")
+                fd = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+                             | os.O_CLOEXEC, 0o600)
+            os.write(fd, line)
+            os.fsync(fd)
+        finally:
+            if fd >= 0:
                 os.close(fd)
 
 
@@ -278,15 +387,15 @@ class Ledger:
 class Api:
     """GET requests from a fixed table, under the one configured project."""
 
-    def __init__(self, config: Config, ledger: Ledger, counter: list[int]) -> None:
+    def __init__(self, config: Config, budget: Budget, counter: list[int]) -> None:
         self.base = config.api + "/projects/" + urllib.parse.quote(config.project, safe="")
         self.token = config.token
-        self.ledger = ledger
+        self.budget = budget
         self.counter = counter
         self.context = ssl.create_default_context(cafile=config.ca_file) if config.ca_file else None
 
     def _open(self, path: str, params: dict[str, str] | None):
-        self.ledger.take_read()
+        self.budget.take_read()
         self.counter[0] += 1
         url = self.base + path + ("?" + urllib.parse.urlencode(params) if params else "")
         request = urllib.request.Request(url, method="GET")
@@ -423,7 +532,13 @@ class Git:
                     ("receive.fsckObjects", "true"), ("credential.helper", ""),
                     ("credential.helper", f"store --file={config.credentials_file}"),
                     ("http.followRedirects", "false"), ("submodule.recurse", "false"),
-                    ("gc.autoDetach", "false"), ("core.askPass", ""), ("push.followTags", "false")]
+                    ("gc.autoDetach", "false"), ("core.askPass", ""), ("push.followTags", "false"),
+                    # No automatic gc or maintenance inside a request (Broker.maintain runs gc), and
+                    # bounded memory for indexing, packing and gc: one thread, blobs over 16 MiB
+                    # streamed, never deltified.
+                    ("gc.auto", "0"), ("maintenance.auto", "false"), ("pack.threads", "1"),
+                    ("pack.windowMemory", "64m"), ("pack.deltaCacheSize", "16m"),
+                    ("core.bigFileThreshold", "16m"), ("core.deltaBaseCacheLimit", "32m")]
         self.env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": str(home), "LC_ALL": "C",
                     "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0",
                     "GIT_ASKPASS": "", "SSH_ASKPASS": "", "GIT_CONFIG_COUNT": str(len(settings))}
@@ -432,12 +547,18 @@ class Git:
             self.env[f"GIT_CONFIG_VALUE_{index}"] = value
         if config.ca_file:
             self.env["GIT_SSL_CAINFO"] = config.ca_file
+        # Set when the mirror may have gained objects (a fetch from GitLab, a migrated push):
+        # Broker.maintain looks at the mirror only then, so a flood of refusals runs no git.
+        self.changed = False
 
-    def run(self, *args: str, check: bool = True) -> subprocess.CompletedProcess:
+    def run(self, *args: str, check: bool = True, env: dict[str, str] | None = None, stdin=None,
+            input: str | None = None) -> subprocess.CompletedProcess:
+        """git on the mirror; env adds variables (a quarantine), stdin is an open file or input text."""
+        streams = {"input": input} if input is not None else {"stdin": stdin or subprocess.DEVNULL}
         try:
-            done = subprocess.run(["git", "--git-dir", str(self.mirror), *args], env=self.env,
-                                  stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                                  timeout=GIT_TIMEOUT_S, check=False, cwd=str(self.config.state))
+            done = subprocess.run(["git", "--git-dir", str(self.mirror), *args], env={**self.env, **(env or {})},
+                                  capture_output=True, text=True, timeout=GIT_TIMEOUT_S, check=False,
+                                  cwd=str(self.config.state), **streams)
         except (OSError, subprocess.SubprocessError):
             raise Refusal("GL011") from None
         if check and done.returncode != 0:
@@ -456,11 +577,187 @@ class Git:
                         self.config.repo_url, "+refs/heads/*:refs/remotes/origin/*", check=False)
         if done.returncode != 0:
             raise Refusal(auth_code(done.stderr) or "GL011")
+        self.changed = True
 
-    def sha(self, ref: str) -> str | None:
-        done = self.run("rev-parse", "--verify", "--quiet", ref + "^{commit}", check=False)
+    def quarantine(self, objects: Path) -> dict[str, str]:
+        """A new object directory for one push, with the mirror's objects as its alternate: what git
+        writes under this environment stays out of the mirror until migrate() moves it in."""
+        (objects / "pack").mkdir(parents=True)
+        return {"GIT_OBJECT_DIRECTORY": str(objects), "GIT_ALTERNATE_OBJECT_DIRECTORIES": str(self.mirror / "objects")}
+
+    def sha(self, ref: str, env: dict[str, str] | None = None) -> str | None:
+        done = self.run("rev-parse", "--verify", "--quiet", ref + "^{commit}", check=False, env=env)
         value = done.stdout.strip()
         return value if done.returncode == 0 and SHA.fullmatch(value) else None
+
+
+class PackReader:
+    """Buffered reads from an open bundle, for scan_pack."""
+
+    def __init__(self, handle) -> None:
+        self.handle = handle
+        self.buffer = b""
+        self.position = 0
+
+    def chunk(self) -> bytes:
+        """The buffered rest, else the next read; b"" at the end of the file."""
+        data = self.buffer[self.position:] if self.position < len(self.buffer) else self.handle.read(1 << 16)
+        self.buffer, self.position = b"", 0
+        return data
+
+    def unread(self, data: bytes) -> None:
+        self.buffer, self.position = data + self.buffer[self.position:], 0
+
+    def exact(self, count: int) -> bytes:
+        while len(self.buffer) - self.position < count:
+            more = self.handle.read(1 << 16)
+            if not more:
+                raise Refusal("GL003")
+            self.buffer, self.position = self.buffer[self.position:] + more, 0
+        self.position += count
+        return self.buffer[self.position - count:self.position]
+
+    def byte(self) -> int:
+        return self.exact(1)[0]
+
+
+def scan_bundle(path: Path, branch: str) -> tuple[str, int]:
+    """(head sha, offset of the pack) of a bundle whose one ref is refs/heads/<branch>, after
+    checking the declared size of every object in its pack (scan_pack)."""
+    with open(path, "rb") as handle:
+        header = handle.read(BUNDLE_HEADER_MAX)
+        end = header.find(b"\n\n")
+        if end < 0:
+            raise Refusal("GL003")
+        lines = header[:end].split(b"\n")
+        if lines[0] not in (b"# v2 git bundle", b"# v3 git bundle"):
+            raise Refusal("GL003")
+        heads = []
+        for line in lines[1:]:
+            if line.startswith(b"@"):
+                if lines[0] != b"# v3 git bundle" or line != b"@object-format=sha1":
+                    raise Refusal("GL003")
+            elif line.startswith(b"-"):
+                if not SHA.fullmatch(line[1:41].decode("latin-1")) or line[41:42] not in (b"", b" "):
+                    raise Refusal("GL003")
+            else:
+                sha, _, ref = line.partition(b" ")
+                if not SHA.fullmatch(sha.decode("latin-1")):
+                    raise Refusal("GL003")
+                heads.append((sha.decode("ascii"), ref))
+        if len(heads) != 1 or heads[0][1] != f"refs/heads/{branch}".encode():
+            raise Refusal("GL003")
+        handle.seek(end + 2)
+        scan_pack(PackReader(handle))
+    return heads[0][0], end + 2
+
+
+def scan_pack(reader: PackReader) -> None:
+    """Refuse a pack before git indexes it when an object's declared size, a delta's result size,
+    their sum or the object count is over the limits (GL008), or the pack is malformed (GL003).
+    git keeps an object below core.bigFileThreshold, and every delta result, whole in memory while
+    it indexes; this bounds both. Inflation is streamed and checked against each declared size."""
+    head = reader.exact(12)
+    if head[:4] != b"PACK" or int.from_bytes(head[4:8], "big") not in (2, 3):
+        raise Refusal("GL003")
+    count = int.from_bytes(head[8:12], "big")
+    if count > PUSH_OBJECTS_MAX:
+        raise Refusal("GL008")
+    total = 0
+    for _ in range(count):
+        byte = reader.byte()
+        kind, size, shift = (byte >> 4) & 7, byte & 15, 4
+        while byte & 0x80:
+            if shift > 60:
+                raise Refusal("GL003")
+            byte = reader.byte()
+            size |= (byte & 0x7F) << shift
+            shift += 7
+        if kind == 6:  # OFS_DELTA: a base offset
+            steps = 0
+            while reader.byte() & 0x80:
+                steps += 1
+                if steps > 9:
+                    raise Refusal("GL003")
+        elif kind == 7:  # REF_DELTA: a base object name
+            reader.exact(20)
+        elif kind not in (1, 2, 3, 4):
+            raise Refusal("GL003")
+        if size > OBJECT_MAX:
+            raise Refusal("GL008")
+        start = inflate(reader, size)
+        if kind in (6, 7):
+            _, position = varint(start, 0)
+            result, _ = varint(start, position)
+            if result > OBJECT_MAX:
+                raise Refusal("GL008")
+            size = max(size, result)
+        total += size
+        if total > PUSH_UNPACKED_MAX:
+            raise Refusal("GL008")
+    reader.exact(20)
+    if reader.chunk():
+        raise Refusal("GL003")
+
+
+def inflate(reader: PackReader, size: int) -> bytes:
+    """Inflate one zlib stream of exactly size bytes in bounded pieces; return its first 32 bytes."""
+    stream = zlib.decompressobj()
+    produced, start = 0, b""
+    while not stream.eof:
+        data = reader.chunk()
+        if not data:
+            raise Refusal("GL003")
+        while True:
+            try:
+                piece = stream.decompress(data, 1 << 20)
+            except zlib.error:
+                raise Refusal("GL003") from None
+            produced += len(piece)
+            if produced > size:
+                raise Refusal("GL003")
+            start += piece[:32 - len(start)]
+            data = stream.unconsumed_tail
+            if stream.eof or not data:
+                break
+        if stream.eof:
+            reader.unread(stream.unused_data)
+    if produced != size:
+        raise Refusal("GL003")
+    return start
+
+
+def varint(data: bytes, position: int) -> tuple[int, int]:
+    """A delta header's size: 7 bits per byte, least significant first."""
+    value, shift = 0, 0
+    while True:
+        if position >= len(data) or shift > 63:
+            raise Refusal("GL003")
+        byte = data[position]
+        position += 1
+        value |= (byte & 0x7F) << shift
+        shift += 7
+        if not byte & 0x80:
+            return value, position
+
+
+def migrate(source: Path, target: Path) -> bool:
+    """Move a quarantine's objects into the mirror's object directory: loose objects first, then
+    packs with each index last, so git never sees an index without its pack."""
+    try:
+        for entry in sorted(os.listdir(source)):
+            if re.fullmatch(r"[0-9a-f]{2}", entry):
+                (target / entry).mkdir(exist_ok=True)
+                for name in os.listdir(source / entry):
+                    if not (target / entry / name).exists():
+                        os.rename(source / entry / name, target / entry / name)
+        names = [n for n in os.listdir(source / "pack") if n.startswith("pack-") and not n.endswith(".keep")]
+        for name in sorted(names, key=lambda n: n.endswith(".idx")):
+            if not (target / "pack" / name).exists():
+                os.rename(source / "pack" / name, target / "pack" / name)
+    except OSError:
+        return False
+    return True
 
 
 def auth_code(stderr: str) -> str | None:
@@ -478,9 +775,18 @@ class Broker:
     def __init__(self, config: Config) -> None:
         self.config = config
         config.state.mkdir(parents=True, exist_ok=True)
+        # A broker that was killed mid-request leaves its private copies and quarantines: both
+        # are this process's own scratch, never part of the mirror.
+        shutil.rmtree(config.state / "quarantine", ignore_errors=True)
+        (config.state / "quarantine").mkdir()
         (config.state / "incoming").mkdir(exist_ok=True)
-        self.ledger = Ledger(config.state / "audit.jsonl")
+        for name in os.listdir(config.state / "incoming"):
+            with contextlib.suppress(OSError):
+                os.unlink(config.state / "incoming" / name)
+        self.budget = Budget(config.state / "budget.json")
+        self.audit = Audit(config.state / "audit.jsonl")
         self.git = Git(config)
+        self.gc_after = 0.0
         self.mirror_lock = threading.Lock()
         self.heavy = threading.Lock()
         self.slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
@@ -600,7 +906,7 @@ class Broker:
             worker = request.get("worker")
             audit["claimed_worker"] = worker if isinstance(worker, str) and WORKER.fullmatch(worker) else "invalid"
             args = request.get("args") or {}
-            api = Api(self.config, self.ledger, counter)
+            api = Api(self.config, self.budget, counter)
             data = getattr(self, "op_" + op.replace("-", "_"))(args, audit, api, request_id)
             audit["result"] = "ok"
             response = {"ok": True, "data": data}
@@ -632,6 +938,8 @@ class Broker:
         options: list[str] = []
         if draft:
             title, description = args.get("title"), args.get("description")
+            if quick_action(title) or quick_action(description):
+                raise Refusal("GL006")
             if not text_ok(title, TITLE_MAX) or (description is not None and not text_ok(description,
                                                                                          DESCRIPTION_MAX)):
                 raise Refusal("GL005")
@@ -647,46 +955,102 @@ class Broker:
             raise Refusal("GL003")
         with self.mirror_lock:
             private = self.take_bundle(bundle_name, request_id)
-            quarantine = f"refs/mfr/incoming/{request_id}"
+            objects = self.config.state / "quarantine" / request_id
             try:
                 # The fetch from GitLab is a read; the push budget is charged only by a push.
-                self.ledger.take_read()
+                self.budget.take_read()
                 api.counter[0] += 1
                 self.git.refresh()
-                if self.git.run("bundle", "verify", "--quiet", str(private), check=False).returncode != 0:
+                sha, offset = scan_bundle(private, branch)
+                # Everything below runs in the quarantine: the mirror gains no object until GitLab
+                # has accepted the push.
+                quarantine = self.git.quarantine(objects)
+                if self.git.run("bundle", "verify", "--quiet", str(private), check=False,
+                                env=quarantine).returncode != 0:
                     raise Refusal("GL003")
-                heads = self.git.run("bundle", "list-heads", str(private), check=False)
-                lines = heads.stdout.split("\n")[:-1] if heads.returncode == 0 else []
-                if len(lines) != 1:
+                with open(private, "rb") as handle:
+                    handle.seek(offset)
+                    indexed = self.git.run("index-pack", "--stdin", "--fix-thin", "--strict", check=False,
+                                           env=quarantine, stdin=handle)
+                if (indexed.returncode != 0 or self.git.sha(sha, quarantine) != sha
+                        or self.git.run("rev-list", "--objects", "--quiet", sha, "--not", "--all", check=False,
+                                        env=quarantine).returncode != 0):
                     raise Refusal("GL003")
-                sha, _, ref = lines[0].partition(" ")
-                if not SHA.fullmatch(sha) or ref != f"refs/heads/{branch}":
-                    raise Refusal("GL003")
-                # A bundle path is git's "file" transport: allowed for this one private file only.
-                fetched = self.git.run("-c", "protocol.file.allow=always", "fetch", "--quiet", "--no-tags",
-                                       "--recurse-submodules=no", str(private), f"{ref}:{quarantine}", check=False)
-                if fetched.returncode != 0 or self.git.sha(quarantine) != sha:
-                    raise Refusal("GL003")
+                self.measure(objects)
                 old = self.git.sha(f"refs/remotes/origin/{branch}")
                 audit["old_sha"], audit["new_sha"] = old, sha
                 if old is not None and old != sha and self.git.run(
-                        "merge-base", "--is-ancestor", old, sha, check=False).returncode != 0:
+                        "merge-base", "--is-ancestor", old, sha, check=False, env=quarantine).returncode != 0:
                     raise Refusal("GL002")
+                # A commit message can skip CI like the ci.skip push option: refused for any commit
+                # the remote does not already have.
+                if self.git.run("rev-list", "--max-count=1", "--regexp-ignore-case", "--extended-regexp",
+                                f"--grep={CI_SKIP}", sha, "--not", "--remotes=origin", env=quarantine).stdout.strip():
+                    raise Refusal("GL007")
                 audit["options"] = [o.split("=", 1)[0] for o in options]
-                self.ledger.take_push(branch)
+                self.budget.take_push(branch)
                 audit["pushed"] = True
                 pushed = self.git.run("push", "--porcelain", "--no-verify", "--recurse-submodules=no",
                                       *[f"--push-option={o}" for o in options], self.config.repo_url,
-                                      f"{sha}:refs/heads/{branch}", check=False)
+                                      f"{sha}:refs/heads/{branch}", check=False, env=quarantine)
                 if pushed.returncode != 0:
                     if "non-fast-forward" in pushed.stdout or "fetch first" in pushed.stdout:
                         raise Refusal("GL002")
                     raise Refusal(auth_code(pushed.stderr) or "GL010")
-                self.git.run("update-ref", f"refs/remotes/origin/{branch}", sha, check=False)
+                # Otherwise the next fetch from GitLab brings the objects.
+                self.git.changed = True
+                if migrate(objects, self.git.mirror / "objects"):
+                    self.git.run("update-ref", f"refs/remotes/origin/{branch}", sha, check=False)
             finally:
-                self.git.run("update-ref", "-d", quarantine, check=False)
+                shutil.rmtree(objects, ignore_errors=True)
                 private.unlink(missing_ok=True)
         return {"branch": branch, "old": old, "new": sha, "merge_request": "requested" if draft else None}
+
+    def measure(self, objects: Path) -> None:
+        """Refuse (GL008) when the quarantine's new objects, those the mirror lacks, are too large
+        uncompressed: one over OBJECT_MAX or all of them over PUSH_UNPACKED_MAX."""
+        own = {"GIT_OBJECT_DIRECTORY": str(objects)}  # the quarantine alone, without its alternate
+        listed = self.git.run("cat-file", "--batch-all-objects", "--batch-check=%(objectname) %(objectsize)",
+                              env=own)
+        sizes = {}
+        for line in listed.stdout.splitlines():
+            name, _, size = line.partition(" ")
+            if not SHA.fullmatch(name) or not size.isdigit():
+                raise Refusal("GL003")
+            sizes[name] = int(size)
+        if len(sizes) > PUSH_OBJECTS_MAX:
+            raise Refusal("GL008")
+        if not sizes:
+            return
+        # Bases that --fix-thin copied in from the mirror are not new.
+        known = self.git.run("cat-file", "--batch-check=%(objectname)", input="\n".join(sizes) + "\n")
+        present = {line for line in known.stdout.splitlines() if SHA.fullmatch(line)}
+        new = [size for name, size in sizes.items() if name not in present]
+        if any(size > OBJECT_MAX for size in new) or sum(new) > PUSH_UNPACKED_MAX:
+            raise Refusal("GL008")
+
+    def maintain(self) -> None:
+        """gc of the mirror, with the bounded settings of Git, once packs or loose objects pile up;
+        run after a request has been answered and only when the mirror is free. A failed gc waits
+        GC_RETRY_S before the next try, so it never repeats on every request."""
+        if not self.git.changed or time.time() < self.gc_after or not self.mirror_lock.acquire(blocking=False):
+            return
+        try:
+            self.git.changed = False
+            if not (self.git.mirror / "HEAD").is_file():
+                return
+            counted = self.git.run("count-objects", "-v", check=False)
+            values = dict(line.split(": ", 1) for line in counted.stdout.splitlines() if ": " in line)
+            if int(values.get("packs", "0")) <= GC_PACKS and int(values.get("count", "0")) <= GC_LOOSE:
+                return
+            if self.git.run("gc", "--quiet", "--prune=now", check=False).returncode != 0:
+                raise Refusal("GL011")
+        except (Refusal, ValueError):
+            self.gc_after = time.time() + GC_RETRY_S
+            print("mfr-gitlab-broker: gc of the mirror failed; the next try is in an hour", file=sys.stderr,
+                  flush=True)
+        finally:
+            self.mirror_lock.release()
 
     def op_fetch(self, args: dict, audit: dict, api: Api, request_id: str) -> dict:
         ref = args.get("ref", self.config.target)
@@ -702,7 +1066,7 @@ class Broker:
 
     def bundle_out(self, ref: str, have: str | None, audit: dict, api: Api) -> dict:
         audit["ref"] = ref
-        self.ledger.take_read()
+        self.budget.take_read()
         api.counter[0] += 1
         with self.mirror_lock:
             self.git.refresh()
@@ -852,7 +1216,7 @@ class Broker:
                 request = None
             response, audit = self.handle(request)
             try:
-                self.ledger.write(audit)
+                self.audit.record(audit)
             except OSError:
                 print("mfr-gitlab-broker: the audit log cannot be written", file=sys.stderr, flush=True)
                 response = {"ok": False, "code": "GL011", "message": MESSAGES["GL011"]}
@@ -878,13 +1242,30 @@ class Broker:
         class Handler(socketserver.BaseRequestHandler):
             def handle(self) -> None:
                 broker.serve_connection(self.request)
+                broker.maintain()
 
         class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
             daemon_threads = True
 
         server = Server(str(path), Handler)
         os.chmod(path, 0o600)
+        threading.Thread(target=self.flush_audit, daemon=True).start()
         return server
+
+    def flush_audit(self) -> None:
+        """Write each minute's coalesced audit lines once the minute is over."""
+        while True:
+            time.sleep(10)
+            try:
+                self.audit.flush()
+            except OSError:
+                print("mfr-gitlab-broker: the audit log cannot be written", file=sys.stderr, flush=True)
+
+
+def quick_action(value: object) -> bool:
+    """GitLab runs a description line that starts with / (after leading whitespace) as a quick
+    action, as the bot user: /approve, /merge, /target_branch and the rest."""
+    return isinstance(value, str) and any(line.lstrip().startswith("/") for line in value.splitlines())
 
 
 def text_ok(value: object, limit: int) -> bool:
@@ -911,6 +1292,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"mfr-gitlab-broker: cannot prepare the socket or state directory ({errno.errorcode.get(error.errno, 'error')})",
               file=sys.stderr)
         return 2
+    def stop(signum: int, frame: object) -> None:
+        with contextlib.suppress(OSError):
+            broker.audit.flush(everything=True)
+        sys.exit(0)
+
+    signal.signal(signal.SIGTERM, stop)
     print("mfr-gitlab-broker: listening", file=sys.stderr, flush=True)
     with server:
         server.serve_forever()

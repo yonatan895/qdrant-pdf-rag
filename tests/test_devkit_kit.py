@@ -2072,6 +2072,15 @@ def test_site_refuses_a_gitlab_ca_path_that_is_relative_or_under_work(tmp_path, 
                                        "MFR_VM_WORK\n")
 
 
+@pytest.mark.parametrize("value", ["/home/agents/side/run/ca.pem", "/home/agents/side/broker/ca.pem",
+                                   "/home/agents/side", "/home/agents/side/run/../run/ca.pem"])
+def test_site_refuses_a_gitlab_ca_path_under_the_side_directory(tmp_path, capsys, value):
+    """MFR_VM_SIDE/run is mounted in mfr-agents, so worker code could swap the broker's CA there."""
+    assert vm.main(["render-fence", "--site-env", str(_site(tmp_path, MFR_VM_GITLAB_CA_FILE=value)), "--uid",
+                    "1500", "--out", str(tmp_path / "out")]) == 2
+    assert capsys.readouterr().err == "agents-vm: MFR_VM_GITLAB_CA_FILE must lie outside MFR_VM_SIDE\n"
+
+
 @pytest.mark.parametrize("kind", ["missing", "directory", "unreadable"])
 def test_start_refuses_a_gitlab_ca_file_it_cannot_read_before_any_container(start_host, capsys, tmp_path, kind):
     ca = tmp_path / "ca" / "gitlab-ca.pem"
