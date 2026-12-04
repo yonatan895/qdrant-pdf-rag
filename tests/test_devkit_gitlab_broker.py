@@ -9,6 +9,7 @@ tests/devkit_gitlab_broker_contracts.py runs the same pair across two containers
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import http.server
 import importlib.machinery
@@ -968,7 +969,6 @@ def _threads(count, target):
     return results
 
 
-@pytest.mark.xfail(strict=True, reason="the client's connect does not wait for room in a full listen queue")
 def test_the_client_waits_for_room_in_a_full_listen_queue_instead_of_answering_gl020(monkeypatch):
     # A burst of workers connects faster than the broker accepts. A Unix socket's full listen
     # queue refuses a non-blocking connect at once; the client must wait within its connect window.
@@ -1000,6 +1000,43 @@ def test_the_client_waits_for_room_in_a_full_listen_queue_instead_of_answering_g
     finally:
         listener.close()
         shutil.rmtree(short, ignore_errors=True)
+
+
+def test_a_full_listen_queue_that_never_drains_answers_gl020_after_the_connect_window(monkeypatch):
+    short = Path(tempfile.mkdtemp(prefix="gl-"))
+    path = short / "gitlab.sock"
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    queued = []
+    try:
+        listener.bind(str(path))
+        listener.listen(0)
+        for _ in range(2):  # fill the queue; nothing is ever accepted
+            queued.append(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
+            queued[-1].setblocking(False)
+            with contextlib.suppress(BlockingIOError):
+                queued[-1].connect(str(path))
+        monkeypatch.setenv("MFR_GL_SOCKET", str(path))
+        monkeypatch.setenv("MFR_GL_WORKER", "w-1")
+        monkeypatch.setattr(gl, "CONNECT_TIMEOUT_S", 1)
+        started = time.monotonic()
+        assert _call_code("mr-list") == "GL020"
+        assert 0.8 < time.monotonic() - started < 5
+    finally:
+        for connection in queued:
+            connection.close()
+        listener.close()
+        shutil.rmtree(short, ignore_errors=True)
+
+
+def test_a_burst_of_clients_gets_one_answer_each_and_none_reads_the_broker_as_unreachable(env, monkeypatch):
+    monkeypatch.setenv("MFR_GL_SOCKET", str(env["short"] / "gitlab.sock"))
+    monkeypatch.setenv("MFR_GL_WORKER", "w-1")
+    env["stub"].route("/projects/group%2Fproject/merge_requests", [])
+    answers = _threads(32, lambda i: _call_code("mr-list"))
+    # A busy broker refuses at once with the fixed GL021 (all connection slots in use); it never
+    # looks unreachable while it runs.
+    assert set(map(str, answers)) <= {"{'merge_requests': []}", "GL021"}, answers
+    assert answers.count("GL021") < 32
 
 
 def _call_code(op, **args):

@@ -17,7 +17,8 @@ policies and the shell permission profile run on the pinned OpenCode binary with
 layer needs real privilege and was not run. The standing-decisions mount runs under
 real rootless Podman in `tests/agents_vm_decisions_contracts.py` (host-run, like the
 fence check). The GitLab broker runs across two kit containers in
-`tests/devkit_gitlab_broker_contracts.py` (host-run, Docker; a skip is not a pass).
+`tests/devkit_gitlab_broker_contracts.py` (host-run, Docker; a skip is not a pass), and under
+8 to 64 concurrent clients and injected GitLab faults in `tests/devkit_broker_load_contracts.py` (host-run).
 The follower plugin, the launch line and hc's view of a worker run on the
 pinned binaries in the same sandbox with `tests/opencode_follower_contracts.py`. The advisor runs
 on a real worker's ledger and under the pinned hc in `tests/opencode_advisor_contracts.py`, and
@@ -1312,7 +1313,9 @@ mfr-gitlab mr-list    mfr-gitlab mr-show <iid>    mfr-gitlab mr-notes <iid>    m
 
 A local git step that fails exits 1. Error answers are the fixed texts above; GitLab's or
 CI's own text reaches a client only in the payloads marked untrusted. When the broker is down, `mfr-gitlab` answers GL020 and work goes on
-unpushed.
+unpushed. A burst of workers does not read as a broker that is down: the client waits up to
+10 s for room in the socket's listen queue. When all 8 connection slots are busy the broker
+answers GL021 at once, the same code as a spent budget.
 
 **Who marks a draft ready.** Agents push `agents/<name>` and open draft merge requests.
 The `wip` pipeline at the branch's head sha is the mechanical recheck of a worker's report,

@@ -36,6 +36,7 @@ import json
 import os
 import re
 import socket
+import struct
 import subprocess
 import sys
 import uuid
@@ -50,6 +51,7 @@ MESSAGES = {
 BRANCH = re.compile(r"agents/[a-z0-9][a-z0-9-]{0,64}")
 SHA = re.compile(r"[0-9a-f]{40}")
 TIMEOUT_S = 1200
+CONNECT_TIMEOUT_S = 10
 RESPONSE_MAX = 256 << 10
 
 
@@ -97,8 +99,12 @@ def call(op: str, args: dict) -> object:
     request = json.dumps({"v": 1, "op": op, "worker": worker_name(), "args": args}).encode("utf-8") + b"\n"
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
-            conn.settimeout(10)
+            # A blocking connect with a send timeout: a Unix socket whose listen queue is full
+            # refuses a non-blocking connect at once, so a burst of workers would read GL020 from
+            # a running broker. Blocking, the connect waits for room up to CONNECT_TIMEOUT_S.
+            conn.setsockopt(socket.SOL_SOCKET, socket.SO_SNDTIMEO, struct.pack("@ll", CONNECT_TIMEOUT_S, 0))
             conn.connect(str(socket_path()))
+            conn.setsockopt(socket.SOL_SOCKET, socket.SO_SNDTIMEO, struct.pack("@ll", 0, 0))
             conn.settimeout(TIMEOUT_S)
             conn.sendall(request)
             raw = b""
