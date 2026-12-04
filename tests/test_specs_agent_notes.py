@@ -33,9 +33,12 @@ from tests.specs.checker import CRASH, Report, check
 EXPECTED = {
     "core": (16054, 23),
     "planted": (282, 13),
+    "state-lost": (1554, 16),
 }
 # The expected violations on main and the last step of their shortest trace.
-EXPECTED_TRACES: dict[tuple[str, str], tuple[int, str]] = {}
+EXPECTED_TRACES: dict[tuple[str, str], tuple[int, str]] = {
+    ("state-lost", "EveryNoteReachesTheController"): (3, "E: relayed.json becomes unreadable"),
+}
 
 
 @cache

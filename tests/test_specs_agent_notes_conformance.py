@@ -100,7 +100,8 @@ class World:
 
     @staticmethod
     def project(s: model.State) -> tuple:
-        return (s.ev, s.lines, s.saved, s.relayed, s.typed, s.acks, s.planted, s.ctl)
+        return (s.ev, s.lines, s.saved, None if s.unreadable else s.relayed, s.typed, s.acks, s.planted, s.ctl,
+                s.unreadable)
 
     def _after(self, actor: str, fn):
         def wrapped(*args, **kwargs):
@@ -128,12 +129,16 @@ class World:
         state = self.w.state / "state.json"
         saved = frozenset(self.keys.index(key) for key in json.loads(state.read_text())["emitted"]) \
             if state.is_file() else frozenset()
-        relayed = frozenset(self.ids.index(ident) for ident in json.loads(self.relay_state.read_text()))
+        try:
+            relayed: frozenset[int] | None = frozenset(self.ids.index(ident)
+                                                       for ident in json.loads(self.relay_state.read_text()))
+        except ValueError:
+            relayed = None
         typed_lines = self.typed.read_text().splitlines() if self.typed.is_file() else []
         typed = tuple(min(sum(f"note {ident} " in line for line in typed_lines), 2) for ident in self.ids)
         ctl = "busy" if self.busy.exists() else "absent" if self.absent.exists() else "idle"
         return (ev, tuple(self._ids(self.w.notes / "notes.jsonl")), saved, relayed, typed,
-                frozenset(self._ids(self.acks)), frozenset(self._ids(self.planted)), ctl)
+                frozenset(self._ids(self.acks)), frozenset(self._ids(self.planted)), ctl, relayed is None)
 
     def count(self, acks: Path) -> str:
         (self.w.notes / "advisor.json").write_text(json.dumps({"epoch": int(time.time())}))
@@ -144,7 +149,7 @@ class World:
         return out.getvalue().strip()
 
     def check_counts(self) -> None:
-        _ev, lines, _saved, _relayed, _typed, acks, _planted, _ctl = self.read()
+        _ev, lines, _saved, _relayed, _typed, acks, _planted, _ctl, _unreadable = self.read()
         want = str(sum(1 for k in lines if k not in acks))
         # The controller reads its own volume; the workers' container the same file, read-only.
         for reader, path in (("controller", self.acks), ("workers", self.reader_acks())):
@@ -212,7 +217,7 @@ class World:
             self.absent.touch()
             self.c.environment("the controller's terminal goes away")
         else:
-            self.c.event("C" if self.c.last[-1] == "busy" else "O", "the terminal is idle again")
+            self.c.event("C" if self.c.last[7] == "busy" else "O", "the terminal is idle again")
 
     def converged(self) -> bool:
         return all(model.RECOVERABLE["EveryNoteReachesTheController"](s) for s in self.c.candidates)
@@ -266,6 +271,25 @@ def test_a_kill_after_every_write_then_ordinary_runs_conform(tmp_path, monkeypat
     # The advisor writes the repository shim, the two notes (notes.jsonl and the .md each) and its
     # state; the relay types two notes.
     assert n - 1 == (6 if actor == "A" else 2), "\n".join(r.c.trace)
+
+
+def test_pinned_defect_an_unreadable_relay_state_swallows_a_waiting_note(tmp_path, monkeypatch):
+    """Pinned defect (the model's state-lost configuration): a relay pass that cannot read
+    relayed.json takes itself for the first pass and records every note on file as handled
+    without typing it, so a note that waited for a busy controller never reaches it. The fix
+    must flip this test (the note is typed once the controller is idle)."""
+    r = World(tmp_path, monkeypatch, cfg=replace(model.CONFIGS["state-lost"], name="conformance", env_budget=4))
+    r.check()
+    r.terminal("busy")
+    r.relay()  # the notes wait
+    r.relay_state.write_text('["trunc')
+    r.c.environment("relayed.json becomes unreadable")
+    r.terminal("idle")
+    r.relay()
+    r.relay()
+    assert not r.typed.exists()  # never typed
+    assert sorted(json.loads(r.relay_state.read_text())) == sorted(r.ids)  # yet recorded as handled
+    assert not r.converged()
 
 
 # --- teeth: the real code with one step changed must fail on a named event -----------

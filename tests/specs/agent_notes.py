@@ -63,7 +63,9 @@ Abstractions (what the model cannot express)
   prune and the draft treat as not none); acks of ids not on file are refused
   (`find`) and not modelled.
 
-Violations on main: none pinned. A change to a modelled step updates this model, its
+Violations on main, pinned as expected: an unreadable relayed.json makes the next
+pass a first pass, which records every waiting note as handled without typing it
+(`state-lost`). A change to a modelled step updates this model, its
 Broken flags and their tests in the same PR (docs/testing.md, executable specs).
 """
 
@@ -92,6 +94,7 @@ class State(NamedTuple):
     planted: frozenset[int]  # an acks file a worker left under /work
     env: int  # environment moves used (budget)
     kills: int  # crashes used (budget)
+    unreadable: bool = False  # relayed.json cannot be read (truncated, corrupted, removed)
 
 
 @dataclass(frozen=True)
@@ -101,6 +104,7 @@ class Config:
     evidence_moves: bool = True  # a worker rewrites the evidence a candidate cites
     terminal_moves: bool = True  # the controller's terminal turns busy or goes away
     planting: bool = False  # a worker leaves an acks file under /work
+    state_loss: bool = False  # relayed.json becomes unreadable
     env_budget: int = 2
     crash_budget: int = 1
     broken: frozenset[str] = frozenset()
@@ -191,7 +195,11 @@ def advisor(cfg: Config, s: State) -> Iterator[Step[State]]:
 
 def relay(cfg: Config, s: State) -> Iterator[Step[State]]:
     if s.rly is None:
-        if any(k not in s.relayed for k in s.lines):
+        if s.unreadable:
+            # `relay` reads an unreadable state as its first pass: it records what is there and types nothing.
+            yield Step("R: relayed.json unreadable; the pass records every note as handled",
+                       s._replace(relayed=frozenset(s.lines), unreadable=False))
+        elif any(k not in s.relayed for k in s.lines):
             yield Step("R: pass reads notes.jsonl", s._replace(rly=(s.lines, s.relayed)))
         return
     todo, seen = s.rly
@@ -232,6 +240,8 @@ def environment(cfg: Config, s: State) -> Iterator[Step[State]]:
     if cfg.evidence_moves:
         for k in range(N):
             yield Step(f"E: a worker rewrites the evidence of {k}", s._replace(ev=_flip(s.ev, k), env=spent), ENV)
+    if cfg.state_loss and not s.unreadable:
+        yield Step("E: relayed.json becomes unreadable", s._replace(unreadable=True, env=spent), ENV)
     if cfg.planting:
         for k in sorted(set(s.lines) - s.planted - s.acks):
             yield Step(f"E: a worker leaves an ack of {k} under /work", s._replace(planted=s.planted | {k},
@@ -284,11 +294,20 @@ WITNESSES = {
     "planted-ack": lambda s: bool(s.planted - s.acks),
 }
 
+STATE_LOST = ("a relay pass that cannot read relayed.json takes itself for the first pass and records every "
+              "note on file as handled without typing it: a note still waiting for a busy or absent controller "
+              "never reaches it (it stays open in mfr-notes list)")
+
 CONFIGS = {
     # Crashes of the advisor and of a relay pass, a busy or absent controller, a
     # worker rewriting the evidence a candidate cites.
     "core": Config("core", witnesses=("dropped-then-emitted", "typed-after-a-wait", "acked", "killed-before-the-save",
                                       "typed-twice")),
+    # The relay's state file becomes unreadable (a truncated write by another tool, a full
+    # disk, a hand edit) while a note waits for a busy controller.
+    "state-lost": Config("state-lost", crashes=False, evidence_moves=False, terminal_moves=True, state_loss=True,
+                         env_budget=2, expected=(("EveryNoteReachesTheController", STATE_LOST),),
+                         witnesses=("acked",)),
     # A worker leaves an acks file under /work.
     "planted": Config("planted", crashes=False, evidence_moves=False, terminal_moves=False, planting=True,
                       env_budget=1, witnesses=("planted-ack", "acked")),
