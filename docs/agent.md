@@ -80,7 +80,7 @@ as `chatcmpl-<request_id>`). The ops endpoints carry none: `/healthz`,
   packing/trimming omitted, and the prompt's worked example cite, are never
   accepted as grounding.
 - `GET /healthz` (readiness) — `HealthzResponse{status, qdrant, embed?,
-  representation, rerank?}`. Qdrant is checked by GET-ting the pooled client's
+  representation, rerank?, serving_warning?}`. Qdrant is checked by GET-ting the pooled client's
   `{base}/readyz` and requiring exactly `200` plus the body `all shards are
   ready` (case/space normalized); the upstream body stays out of both logs
   and client bodies, never the client. `embed` is tri-state: `None` when no embedder is configured,
@@ -109,7 +109,11 @@ as `chatcmpl-<request_id>`). The ops endpoints carry none: `/healthz`,
   `empty` stays ready on purpose: the deploy -> ingest sequence waits for
   the agent before data exists (bootstrap must not deadlock); requests are
   still refused by the serving gate. Any Qdrant exception becomes
-  `503 qdrant_unready`.
+  `503 qdrant_unready`. `serving_warning` is absent unless the validated
+  servable build carries a retirement tombstone ([serving contract](#serving-contract)); then it is the fixed
+  text `serving_build_tombstoned: the serving alias names a build that data
+  disposal tombstoned; recovery: docs/ingest.md#tombstoned-serving-build` and
+  never changes `status` or the HTTP code.
 - Through the Route, `/healthz` requires OAuth: the sidecar skips auth only
   for `/livez`. `/healthz` stays uncached and unlimited on the pod port
   (kubelet and in-cluster callers admitted by NetworkPolicy), so its upstream
@@ -128,7 +132,8 @@ as `chatcmpl-<request_id>`). The ops endpoints carry none: `/healthz`,
   `empty`) is the fixed `503 representation_unavailable` JSON envelope on
   the API and the stream endpoints (the console's HTML form keeps its
   fixed error banner). The gate is read-only — it never writes metadata or
-  repairs collections.
+  repairs collections. A tombstoned serving build is served and signalled,
+  never refused ([serving contract](#serving-contract)).
 - `POST /v1/chat` (native) and `POST /v1/chat/completions` (OpenAI-compatible
   alias) — `ChatRequest{messages (client-managed history; min 1, roles
   `system`/`user`/`assistant`, `extra="forbid"`), product?, version?,
@@ -1428,9 +1433,10 @@ W3C traceparent via `bearer_auth_headers` when tracing is enabled.
 Tracing ships default-off (endpoint unset → no exporter, no network),
 export is fail-open and bounded (collector outages log and drop, never fail
 a request), and setup must register the tracer provider — otherwise
-import-time proxy tracers silently no-op. Non-`stop` finish reasons raise
-an `answer_alert` log (no counters — multi-worker unsafe) that the L2
-harness joins by `request_id`.
+import-time proxy tracers silently no-op. Every `/v1/answer` and
+`/v1/chat` final (JSON and SSE) with hits and a non-`stop` finish reason
+raises one `answer_alert` log (no counters — multi-worker unsafe) that the
+L2 harness joins by `request_id`.
 
 <a id="ops-cli"></a>
 ## Operations CLI (`mainframe-rag-ops`)
@@ -1480,7 +1486,8 @@ nullable fields; omitted fields or non-string verification states are the fixed
 `citations_inferred`, `inferred_indices`, `script`, `script_lang` and
 `script_review_required` (text mode labels scripts "REVIEW REQUIRED, NOT
 VALIDATED" and inferred citations "not grounding"); streamed finals add
-`finish_reason`, `query_kind`, `hits`, `ttft_ms`, `usage`. Text mode escapes
+`finish_reason`, `query_kind`, `hits`, `ttft_ms`, `usage`. Health adds `serving_warning` (a string,
+present only while the agent signals a tombstoned serving build; exit stays 0). Text mode escapes
 terminal control characters in server text. Error messages are fixed per code;
 server/upstream/exception text and request text are never echoed, and
 `server_code` is echoed only when it is one of the documented section 2 codes.
@@ -1544,14 +1551,32 @@ physical retained: its complete immutable pair remains valid for the admitted
 reader. A subsequent fresh validation resolves the successor. A generation
 without a build binding (a pre-build publication) is refused as `legacy`
 (`unbound_generation`); no build UUID is invented for it.
+**Tombstoned serving build (serve and signal):** the publication-control retrieve
+the validation already makes also asks for the retirement tombstone id (records
+are picked by id; no added read). A point there never refuses and never makes
+readiness fail: the build stays servable, the validation logs the warning event
+`serving_build_tombstoned` once (physical, build id, and state `retiring`/`retired`,
+or `invalid` for a point that is not this build's valid tombstone; no tombstone
+payload; cached requests do not log again), and `/healthz` answers 200 `ok` with
+the fixed `serving_warning`. The signal clears on the first validation after the
+tombstone point is deleted or the serving alias moves to another build
+([recovery](ingest.md#tombstoned-serving-build)). Exact reads and source cursors of
+that build still answer 404 ([error contract](#2-error-contract)).
 
 The gate binds a request to a validated physical name, and aliases become visible
 after revalidation. A resolution failure on the request path is cached and re-raised
 for the TTL like any other result, so one probe per window carries the fault and a
 later successful resolution clears it. Requests can therefore be refused for up to
 the TTL after the store recovers; each refusal still logs the exception class as
-`error_type`. A failed fresh validation (readiness probe or startup gate) is
-reported to its caller but not recorded, so it never refuses requests by itself. See
+`error_type`. A fresh validation (readiness probe or startup gate) that raises, or
+that returns `unknown` because a store read after the alias read failed
+(`ServingGeneration.fault`: the manifest existence or record read, the
+manifest-less data scroll, or the build-control alias or record read), is reported
+to its caller but not recorded: it leaves any earlier entry or failure as it was,
+so it never refuses requests by itself, while readiness still reports the fault.
+A fresh validation the store answered for (drift, legacy, pending, or a missing,
+redirected or invalid build control) is recorded and refuses requests for the TTL.
+On the request path a store fault is cached for the TTL as described above. See
 [metadata outcomes](ingest.md#metadata-contract) for distinctions the reader
 currently collapses and publication checks that remain incomplete.
 
@@ -1574,7 +1599,12 @@ implements the build-pinned read without using the gate.
 
 **Evidence:** `tests/test_serving_gate.py::test_resolve_binds_physical_and_reads_its_own_metadata`,
 `test_resolve_refuses_physical_drift_even_when_alias_metadata_is_compatible`,
-`test_gate_caches_within_ttl_and_revalidates`, plus endpoint refusal tests in
+`test_gate_caches_within_ttl_and_revalidates`,
+`test_fresh_validation_store_fault_never_refuses_requests`,
+`test_fresh_validation_real_refusal_is_cached_for_requests`,
+`test_a_tombstoned_serving_build_is_served_and_signalled_once_per_validation`,
+`tests/test_agent_api.py::test_a_tombstoned_serving_build_serves_and_healthz_signals_until_recovery`,
+plus endpoint refusal tests in
 `tests/test_agent_api.py`, `tests/test_chat_api.py`, `tests/test_webui.py`.
 These pin binding/refusal/cache behavior, not immutability or absence of concurrent
 mutation. Active-reader repair and warm-cache mutation remain open acceptance

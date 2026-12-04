@@ -1,0 +1,31 @@
+# Dev workspace RPM image (ADR-0009 §8): the pinned UBI Python 3.14 (GIL) base plus the
+# exact RPM set in images/devkit-packages.txt, from the UBI BaseOS and AppStream
+# repositories only. Built and published by the connected factory
+# (.github/workflows/devkit-rpm-image.yml) as qdrant-pdf-rag-devkit-rpms, tagged once with
+# its RPM key (scripts/devkit_key.py --rpms: this recipe and the package list). The dev
+# workspace image starts FROM it by digest, so a kit rebuild reuses these exact RPMs
+# instead of fetching them again from repositories that serve only the latest builds.
+#
+# Until images/Containerfile.devkit starts FROM this image, its own rpms stage must stay
+# identical to this recipe (tests/test_devkit_key.py).
+FROM registry.access.redhat.com/ubi9/python-314-minimal@sha256:30a3131dd35d3af85092047a9ad8cd5b292563a6755332be4d35ac73f3559b11
+
+USER root
+COPY images/devkit-packages.txt /opt/devkit/devkit-packages.txt
+# Install exactly the listed NEVRAs. Fail when the added set differs from the list (a
+# dependency drifted) or when any base RPM was upgraded or removed.
+RUN set -eu; \
+    q='%{NAME}-%{EPOCHNUM}:%{VERSION}-%{RELEASE}.%{ARCH}\n'; \
+    rpm -qa --qf "$q" | LC_ALL=C sort > /tmp/rpm-base; \
+    grep -v -e '^#' -e '^$' /opt/devkit/devkit-packages.txt > /tmp/rpm-want; \
+    LC_ALL=C sort -c -u /tmp/rpm-want; \
+    microdnf --disablerepo='*' --enablerepo=ubi-9-baseos-rpms --enablerepo=ubi-9-appstream-rpms \
+        install -y --nodocs --setopt=install_weak_deps=0 $(cat /tmp/rpm-want); \
+    microdnf clean all; \
+    rpm -qa --qf "$q" | LC_ALL=C sort > /tmp/rpm-now; \
+    if [ -n "$(LC_ALL=C comm -23 /tmp/rpm-base /tmp/rpm-now)" ]; then \
+        echo 'devkit: a base RPM was upgraded or removed; see images/devkit-packages.txt' >&2; exit 1; fi; \
+    if [ "$(LC_ALL=C comm -13 /tmp/rpm-base /tmp/rpm-now)" != "$(cat /tmp/rpm-want)" ]; then \
+        echo 'devkit: the resolved RPM set differs from images/devkit-packages.txt; re-resolve it in a pin PR' >&2; \
+        LC_ALL=C comm -13 /tmp/rpm-base /tmp/rpm-now | LC_ALL=C comm -3 /tmp/rpm-want - >&2; exit 1; fi; \
+    rm -f /tmp/rpm-base /tmp/rpm-want /tmp/rpm-now

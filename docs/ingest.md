@@ -1208,6 +1208,11 @@ thread pool.
   [data disposal](#data-disposal); at the site it runs through
   `sh scripts/airgap/generations.sh dispose`, which proves the deployed
   agent reader-aware, holds it at 0 replicas around the Job and restores it.
+  Each stop and restore patch is conditional on the Deployment version it
+  read (a refused one reads and checks again, a bounded number of times),
+  and a launcher creates its Job create-only and suspended, starts it (by
+  its uid) only after a final held-at-0 check, and deletes only that Job, by
+  its uid ([launcher](deploy.md#data-disposal-launcher)).
   Guarded administrative rollback remains separate work. Do not delete
   retained pairs or their controls using the old manual GC recipe: a
   retained control collection, and every control collection that holds a
@@ -1362,12 +1367,16 @@ thread pool.
     the collection because a collection delete orphans its snapshot files
     (they are listed again if the name is recreated). Serving target,
     aliases, sidecar and the stored tombstone are re-read before each delete.
-  - Recovery from a `retiring` tombstone on the serving build. S1's re-read
+  - <a id="tombstoned-serving-build"></a>Recovery from a `retiring` tombstone on the serving build. S1's re-read
     and its write are two calls (Qdrant aliases have no compare-and-swap), so
     a hand move of the serving alias onto the build between them stores the
     tombstone on the serving build. S2 then refuses with `E_LIVE` and
     nothing is deleted, but the agent answers 404 for exact reads of that
-    build until one of these is done:
+    build until one of these is done. Search and answers keep serving it
+    meanwhile, and the agent signals the state: the warning log event
+    `serving_build_tombstoned` and `/healthz` `serving_warning` at 200
+    ([serving gate](agent.md#serving-contract)); both clear once
+    one of these is done:
     - The move was not meant (the disposal should go on): point the serving
       alias back at the build the dry run's `PLAN live` line named, then
       rerun the same `--execute` command. It resumes from the tombstone and
@@ -1462,7 +1471,12 @@ thread pool.
   one at a time in a fresh pool before any new file starts. Each is resubmitted
   exactly once; the one that breaks the pool alone gets a
   `BrokenProcessPool` error record and is not retried. Like any error, it
-  blocks the migration commit and exits non-zero. If
+  blocks the migration commit and exits non-zero. A worker can also die
+  between a returned parse and the parent's next submit; that submit then
+  raises `BrokenProcessPool`. The file being submitted never reached a
+  worker: it is held, not suspected, and starts after the suspects clear,
+  while the in-flight parses fail and are requeued as above. With nothing in
+  flight the pool is rebuilt at once. Neither case aborts the run. If
   `max(3, window)` documents in a row (floor `_MIN_PARSE_CRASH_LIMIT`) each kill a fresh
   pool, with no parse returning in between, the run raises unpublished,
   because the workers cannot run at all.

@@ -5,6 +5,7 @@ sizing, PULL_SECRET wiring and patches, with real Helm and stubbed cluster calls
 """
 
 import contextlib
+import json
 import re
 import shutil
 import subprocess
@@ -395,6 +396,8 @@ a=sys.argv[1:]
 with open('operations', 'a') as f: f.write(' '.join(a)+'\\n')
 if 'pvc' in a:
  print('persistentvolumeclaim/ingest-work')
+elif 'wait' in a and '--for=delete' in a:
+ pass
 elif 'delete' in a:
  # The pre-apply replacement runs before the wait; only a later delete is the refusal cleanup.
  if Path('wait-pid').exists():
@@ -436,8 +439,11 @@ QUOTA_EVENT = ('Error creating: pods "ingest-7q2xk" is forbidden: exceeded quota
                'limited: limits.cpu=12341,limits.memory=12342Gi')
 
 
+QUOTA_JOB_UID = "0b5e3c1a-0000-4000-8000-000000000001"
+
+
 def _quota_env(**overrides):
-    env = {'AIRGAP_DRYRUN': '0', 'INGEST_TIMEOUT': '3600', 'JOB_UID': 'uid-new', 'EVENT_UID': 'uid-new',
+    env = {'AIRGAP_DRYRUN': '0', 'INGEST_TIMEOUT': '3600', 'JOB_UID': QUOTA_JOB_UID, 'EVENT_UID': QUOTA_JOB_UID,
            'JOB_STATUS': '   {}', 'WAIT_SECONDS': '60', 'WAIT_FOR': '',
            'EVENT_MESSAGE': QUOTA_EVENT.format(requested='limits.cpu=7771,limits.memory=7772Gi')}
     env.update(overrides)
@@ -482,9 +488,17 @@ def test_ingest_quota_refusal_fails_fast_with_fixed_message(ingest_tree, request
     operations = (tree / "operations").read_text()
     assert "--sort-by=.lastTimestamp" not in operations  # no unscoped events dump
     deletes = [line for line in operations.splitlines() if "delete job ingest" in line]
-    assert len(deletes) == 2  # the pre-apply replacement, then the refused Job
-    assert "--cascade=foreground" in deletes[1]
-    assert "--request-timeout=30s" in deletes[1]  # a stalled API request is bounded
+    assert len(deletes) == 1  # the pre-apply replacement
+    # The refused Job is deleted only under its own uid (another Job named
+    # ingest is never removed), foreground, with the API request bounded.
+    refused = [line for line in operations.splitlines() if line.startswith("delete --raw ")]
+    assert refused == [("delete --raw /apis/batch/v1/namespaces/test-ns/jobs/ingest "
+                        "-f dist/ingest-delete-options.json --request-timeout=30s")]
+    options = json.loads((tree / "dist" / "ingest-delete-options.json").read_text())
+    assert options == {"kind": "DeleteOptions", "apiVersion": "v1", "propagationPolicy": "Foreground",
+                       "preconditions": {"uid": QUOTA_JOB_UID}}
+    assert any(line.startswith("-n test-ns wait --for=delete job/ingest --timeout=300s") for line in
+               operations.splitlines())
     pid = int((tree / "wait-pid").read_text())
     assert not Path(f"/proc/{pid}").exists(), f"owned wait child {pid} survived"
     assert not (tree / "dist" / "ingest-quota-refused").exists()
@@ -510,6 +524,7 @@ def test_ingest_quota_check_never_stops_a_progressing_job(ingest_tree, case):
     assert (tree / case['WAIT_FOR']).exists()
     operations = (tree / "operations").read_text().splitlines()
     assert sum("delete job ingest" in line for line in operations) == 1  # pre-apply replacement only
+    assert not any(line.startswith("delete --raw ") for line in operations)
 
 
 def test_ingest_quota_refusal_delete_failure_still_fails_with_instruction(ingest_tree):
@@ -575,6 +590,7 @@ def test_ingest_quota_check_is_off_without_the_job_uid(ingest_tree):
     assert " events --field-selector" not in operations
     # A timeout may leave a running ingest: the generic failure path never deletes.
     assert sum("delete job ingest" in line for line in operations.splitlines()) == 1
+    assert "delete --raw" not in operations
 
 
 @pytest.mark.parametrize("extra_env,exit_code,messages", [

@@ -42,6 +42,12 @@ not trusted. Native records and the check summary retain the actual tested SHA,
 and hazard results must bind that tested execution. Maintainer verifier decisions
 accept a regenerated test merge by this same rule.
 ZIP members are read in memory; they are never extracted, imported, or executed.
+Each member is inflated in chunks and refused as soon as it passes the smaller of
+its declared size and the member limit, so a stream that inflates past its header
+is never held whole; only stored and deflated members are accepted, because those
+are the methods whose output the reader can bound per read. A member that is
+malformed, fails its CRC, or ends short of its declared size raises the same fixed
+policy refusal, so it makes that lane `unverified` instead of aborting the run.
 
 The approved base supplies the Verifier-owned bytes (`verification_inputs` in
 `scripts/acceptance.py`): policy, producer and workflow bytes, Task dispatch

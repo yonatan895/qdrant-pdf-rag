@@ -1833,7 +1833,10 @@ by the Python dataset owner before protected parsing/scoring) are built from
 `expert_golden_seed.jsonl` plus payload mining by `build_golden_corpus.py`:
 manual bindings for out-of-pattern families, authored corrections,
 forced-abstain ids, absent-trap ids, then a deterministic ~60/40 per-class
-split (LEG entries always dev). The builder also rewrites `evals/holdout.jsonl`: run it in a
+split (LEG entries always dev). The builder refuses a `must_not_message_ids`
+trap that is absent from the corpus or that appears inside an expected doc not
+carrying the query's own message id, with the same same-volume sibling
+allowance as `verify_golden` (`is_sibling_exception`). The builder also rewrites `evals/holdout.jsonl`: run it in a
 scratch checkout and compare only the holdout sha with its pin.
 
 - `verify_golden` scrolls live payload and FAILs on missing

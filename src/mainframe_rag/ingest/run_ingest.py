@@ -1537,28 +1537,51 @@ def _execute(
     pool = ProcessPoolExecutor(max_workers=workers, mp_context=ctx)
     workers_die = _WorkersDieWithRun()
 
+    # A task taken from task_iter whose submit found the pool already broken.
+    held: ParseTask | None = None
+
+    def submit(task: ParseTask) -> concurrent.futures.Future:
+        with workers_die.spawning():
+            return pool.submit(_parse_one, task)
+
+    def submit_parses() -> None:
+        # A task leaves suspects or held only once its submit succeeds.
+        nonlocal isolated, held
+        if suspects or isolated is not None:
+            if suspects and not parse_pending:
+                isolated = submit(suspects[0])
+                parse_pending[isolated] = suspects.popleft()
+            return
+        while len(parse_pending) + len(upsert_pending) < window:
+            if held is None:
+                held = next(task_iter, None)
+                if held is None:
+                    break
+            future = submit(held)
+            parse_pending[future] = held
+            held = None
+
     def refill_parse() -> None:
-        nonlocal pool, pool_broken, isolated
+        nonlocal pool, pool_broken
         if pool_broken:
             if parse_pending:
                 return  # the broken pool's remaining futures fail promptly
             pool.shutdown(wait=True)
             pool = ProcessPoolExecutor(max_workers=workers, mp_context=ctx)
             pool_broken = False
-        if suspects or isolated is not None:
-            if suspects and not parse_pending:
-                task = suspects.popleft()
-                with workers_die.spawning():
-                    isolated = pool.submit(_parse_one, task)
-                parse_pending[isolated] = task
-            return
-        while len(parse_pending) + len(upsert_pending) < window:
-            next_task = next(task_iter, None)
-            if next_task is None:
-                break
-            with workers_die.spawning():
-                future = pool.submit(_parse_one, next_task)
-            parse_pending[future] = next_task
+        try:
+            submit_parses()
+        except BrokenProcessPool:
+            # A worker died before this submit. The task being submitted never
+            # reached a worker, so it is no suspect: it waits for the suspects.
+            # The in-flight parses fail with BrokenProcessPool and are requeued
+            # where their futures complete. With none in flight, rebuild now:
+            # only a fresh pool's manager thread, started by its first submit,
+            # marks it broken, so that submit cannot raise and this recursion
+            # ends.
+            pool_broken = True
+            if not parse_pending:
+                refill_parse()
 
     upsert_ctx = (
         ThreadPoolExecutor(max_workers=settings.ingest_upsert_streams)
@@ -2933,8 +2956,8 @@ def main(argv: list[str] | None = None) -> int:
         "--reingest",
         action="store_true",
         help="Force a complete rebuild; an interrupted alias build resumes verified document checkpoints. "
-        "required after an extraction-rules change so payloads match the "
-        "current rules (issue #124)",
+        "Required after an extraction-rules change so payloads match the "
+        "current rules.",
     )
     parser.add_argument(
         "--dry-run", action="store_true", help="Parse + chunk only; no Qdrant, no embeddings"
