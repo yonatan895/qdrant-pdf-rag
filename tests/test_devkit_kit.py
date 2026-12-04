@@ -2772,8 +2772,8 @@ def test_collect_reports_a_worker_stopped_at_its_time_limit_apart_from_a_failure
     assert lines[2].startswith("worker=w-slow ended=True reason=exit exit_code=124 ok=no stopped=time-limit log=")
     # Exit 124 without the supervisor's line is the worker's own failure, not the limit.
     assert lines[3].startswith("worker=w-own ended=True reason=exit exit_code=124 ok=no log=")
-    # Exit 125 with the supervisor's disk line: stopped at the disk floor.
-    assert lines[4].startswith("worker=w-full ended=True reason=exit exit_code=125 ok=no stopped=disk-floor log=")
+    # Exit 125 with the supervisor's disk line: stopped at the disk floor, not a test failure.
+    assert lines[4].startswith("worker=w-full ended=True reason=exit exit_code=125 ok=no stopped=disk log=")
     assert lines[5] == "workers=5 failures=4 stale-decisions=0 advisor=absent"
 
 
@@ -2783,6 +2783,8 @@ def test_collect_reports_a_worker_stopped_at_its_time_limit_apart_from_a_failure
     ("21,5000", None, None),                                      # no share of the size: 20 GiB is the floor
     ("29,100", "30", "has 29.0 GiB free, below its floor of 30.0 GiB"),   # the site raises the 20 GiB
     ("31,100", "30", None),
+    ("3,100", "2", None),                                         # the site may lower it, to 2 GiB at least
+    ("1,100", "2", "has 1.0 GiB free, below its floor of 2.0 GiB"),
     ("500,1000,99999", None, "has 99999 inodes free, below its floor of 100000"),
     ("500,1000,100000", None, None),
 ])
@@ -2818,14 +2820,14 @@ def test_start_checks_the_containers_own_filesystem_too(workers_repo):
     assert not ctx["log"].exists()
 
 
-@pytest.mark.parametrize("value", ["19", "0", "lots"])
-def test_start_refuses_a_free_space_floor_that_would_lower_the_default(workers_repo, value):
+@pytest.mark.parametrize("value", ["1", "0", "1048577", "lots"])
+def test_start_refuses_a_free_space_floor_under_the_stop_floor_or_not_a_number(workers_repo, value):
     ctx = workers_repo
     ctx["env"]["MFR_AGENT_MIN_FREE_GIB"] = value
     done = _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"]))
     assert done.returncode == 2
-    assert done.stderr == ("mfr-agent-workers: MFR_AGENT_MIN_FREE_GIB must be a whole number of GiB from 20 to "
-                           "1048576 (it only raises the free-space floor); no worker was started\n")
+    assert done.stderr == ("mfr-agent-workers: MFR_AGENT_MIN_FREE_GIB must be a whole number of GiB from 2 to "
+                           "1048576; no worker was started\n")
     assert not ctx["log"].exists()
 
 
@@ -2929,6 +2931,8 @@ def pruning(workers_repo):
     tmp = ctx["tmp"]
     state = tmp / "state"
     (tmp / "mfr-opencode").write_text(FAKE_MFR_OPENCODE)
+    (tmp / "mfr-notes").write_text("#!/bin/sh\necho 0\n")  # the advisor is up and has no open notes
+    (tmp / "mfr-notes").chmod(0o755)
     ctx["tasks"].write_text("".join(f"{ident}\tTask {ident}\n" for ident in PRUNED_IDS))
     assert _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"])).returncode == 0
     worktrees = tmp / "agent-worktrees"
@@ -3110,6 +3114,23 @@ def test_prune_keeps_a_worker_with_open_advisor_notes(pruning):
     lines = _prune(ctx).stdout.splitlines()
     assert "worker=w-done pruned=no reason=open-advisor-notes" in lines
     assert any(line.startswith("worker=w-idle pruned=yes ") for line in lines)
+
+
+def test_prune_keeps_every_worker_while_the_advisor_cannot_count_its_notes(pruning):
+    ctx = pruning
+    # Advisor off or down: mfr-notes answers unknown, which is no evidence of no open notes.
+    (ctx["tmp"] / "mfr-notes").write_text("#!/bin/sh\necho unknown\nexit 3\n")
+    done = _prune(ctx)
+    assert done.returncode == 0, done.stdout + done.stderr
+    lines = done.stdout.splitlines()
+    for name in ("w-done", "w-idle"):
+        assert f"worker={name} pruned=no reason=advisor-notes-unknown" in lines
+        assert (ctx["worktrees"] / name).is_dir()
+    assert lines[-1].startswith("pruned=0 kept=5 failed=0 ")
+    # A person's --force overrides it for the named worker only.
+    forced = _prune(ctx, "--force", "w-done").stdout.splitlines()
+    assert any(line.startswith("worker=w-done pruned=yes proof=forced ") for line in forced), forced
+    assert "worker=w-idle pruned=no reason=advisor-notes-unknown" in forced
 
 
 def test_a_forced_prune_archives_what_only_the_tree_holds(pruning):
@@ -4007,12 +4028,14 @@ def test_container_runs_with_init_the_sized_limits_and_no_openshift_credentials(
     for bad in ("0", "86401", "1h"):
         with pytest.raises(vm.Refused, match="^MFR_VM_WORKER_TIME_LIMIT_S is not a whole number of seconds"):
             vm.load_site(_site(tmp_path, MFR_VM_WORKER_TIME_LIMIT_S=bad))
-    # Likewise the free-space floor on /work: only a site that raises it passes it on.
+    # Likewise the free-space floor on /work: only a site that sets it passes it on, raised or lowered
+    # to the 2 GiB stop floor at least.
     assert not [a for a in argv if "MIN_FREE" in a]
-    raised = vm.run_args(vm.load_site(_site(tmp_path, MFR_VM_MIN_FREE_GIB="64")))
-    assert [a for a in raised if "MIN_FREE" in a] == ["--env=MFR_AGENT_MIN_FREE_GIB=64"]
-    for bad in ("19", "0", "1048577", "20G"):
-        with pytest.raises(vm.Refused, match="^MFR_VM_MIN_FREE_GIB is not a whole number of GiB from 20"):
+    for value in ("64", "2"):
+        chosen = vm.run_args(vm.load_site(_site(tmp_path, MFR_VM_MIN_FREE_GIB=value)))
+        assert [a for a in chosen if "MIN_FREE" in a] == [f"--env=MFR_AGENT_MIN_FREE_GIB={value}"]
+    for bad in ("1", "0", "1048577", "20G"):
+        with pytest.raises(vm.Refused, match="^MFR_VM_MIN_FREE_GIB is not a whole number of GiB from 2 to 1048576$"):
             vm.load_site(_site(tmp_path, MFR_VM_MIN_FREE_GIB=bad))
 
 
@@ -4035,6 +4058,11 @@ def test_start_refuses_before_any_container_while_a_place_the_containers_grow_in
     raised.write_text(ctx["site"].read_text() + "MFR_VM_MIN_FREE_GIB=32\n")
     assert vm.main(["start", "--site-env", str(raised)]) == 2
     assert "under 32 GiB free for Podman's image store;" in capsys.readouterr().err
+    # A site that lowers the floor starts with 5 GiB free where the default refused.
+    monkeypatch.setattr(vm, "free_bytes", lambda path: (5 << 30) if path == site.side else (1 << 40))
+    lowered = ctx["site"].with_name("lowered.env")
+    lowered.write_text(ctx["site"].read_text() + "MFR_VM_MIN_FREE_GIB=2\n")
+    assert vm.main(["start", "--site-env", str(lowered)]) == 0, capsys.readouterr().err
 
 
 def test_start_refuses_a_dangling_link_at_the_work_home_before_any_container(start_host, capsys, tmp_path):
@@ -4837,6 +4865,17 @@ def test_a_killed_or_timed_out_test_run_is_inconclusive_for_the_verify_gap(world
         conclusive = [n for n, (_, code) in zip(lines, runs, strict=True) if code not in (124, 137)][-1]
         assert [c["headline"] for c in c3] == ["The last test run failed but the worker reported success."]
         assert c3[0]["valid"] == [{"type": "cmd", "n": conclusive, "exit": 1}]
+
+
+def test_a_worker_stopped_at_the_disk_floor_is_no_failed_test_run_for_the_verify_gap(world):
+    """supervise stops the worker at the disk floor (exit 125, which only collect reads, as
+    stopped=disk); the test call the stop cut short died by its signal, so C3 sees the last passing run."""
+    world.edit("src/a.py", "def f():\n    return 2\n")
+    world.commit()
+    world.shell("mfr-test tests/test_a.py", 0)
+    world.shell("mfr-test", 143)
+    world.record("end", outcome="succeeded")
+    assert [c for c in world.candidates() if c["check"] == "C3"] == []
 
 
 def _masked_run(world, body=FAILING_RUN, wrapper='$MFR_TEST_CMD tests/test_a.py; echo "EXIT=$?"'):

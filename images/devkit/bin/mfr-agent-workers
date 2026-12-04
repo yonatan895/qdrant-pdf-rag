@@ -155,8 +155,8 @@ TEST_RUNS_MAX = 1 << 20  # mfr-test stops its records there
 
 # Disk defaults the maintainer can tune (docs/agents-vm.md#retention-and-disk). start refuses while the
 # worktrees' filesystem or the container's own (/, where /tmp and pytest's files land) has under 20 GiB
-# or 100,000 inodes free; MFR_AGENT_MIN_FREE_GIB (the site key MFR_VM_MIN_FREE_GIB) only raises the
-# 20 GiB. supervise stops a worker, as at its time limit, when its worktree's filesystem falls under
+# or 100,000 inodes free; MFR_AGENT_MIN_FREE_GIB (the site key MFR_VM_MIN_FREE_GIB) replaces the
+# 20 GiB, never below the 2 GiB stop floor. supervise stops a worker, as at its time limit, when its worktree's filesystem falls under
 # 2 GiB. collect hints at prune under 20% free or past 50 worktrees. In the 2026-12-04 run of the site
 # layout a worktree of this repository was 22 MB and about 1,100 inodes.
 MIN_FREE_GIB = 20
@@ -382,11 +382,12 @@ def disk(path: Path) -> tuple[int, int]:
 
 
 def free_floor() -> int:
-    """The free bytes start requires: 20 GiB, or the larger MFR_AGENT_MIN_FREE_GIB."""
+    """The free bytes start requires: 20 GiB, or MFR_AGENT_MIN_FREE_GIB (the site's choice), which may
+    raise it or lower it, but not under the floor at which supervise stops a worker."""
     raw = os.environ.get(MIN_FREE_ENV) or str(MIN_FREE_GIB)
-    if not raw.isdecimal() or not MIN_FREE_GIB <= int(raw) <= MAX_FREE_GIB:
-        raise Refused(f"{MIN_FREE_ENV} must be a whole number of GiB from {MIN_FREE_GIB} to {MAX_FREE_GIB} "
-                      "(it only raises the free-space floor); no worker was started")
+    if not raw.isdecimal() or not STOP_FREE_GIB <= int(raw) <= MAX_FREE_GIB:
+        raise Refused(f"{MIN_FREE_ENV} must be a whole number of GiB from {STOP_FREE_GIB} to {MAX_FREE_GIB}; "
+                      "no worker was started")
     return int(raw) * GIB
 
 
@@ -738,7 +739,7 @@ def collect(args: argparse.Namespace) -> int:
         # Exit 124 alone could be the worker's own code; the supervisor's line confirms the limit.
         stopped = (" stopped=time-limit" if state.get("exit_code") == TIME_LIMIT_RC
                    and TIME_LIMIT_LINE.split("{")[0] in read.stdout else
-                   " stopped=disk-floor" if state.get("exit_code") == DISK_RC
+                   " stopped=disk" if state.get("exit_code") == DISK_RC
                    and DISK_LINE.split("{")[0] in read.stdout else "")
         bad += not ok
         # Read after the wait, which can last an hour: the file may have changed meanwhile.
@@ -938,9 +939,10 @@ class Pruner:
             return Verdict(name, keep="age-unknown")
         if self.now - started < datetime.timedelta(days=self.days) and name not in self.forced:
             return Verdict(name, keep=f"younger-than-{self.days}d")
+        # Unknown is not none: with the advisor off or down nothing proves the worker has no open notes.
         notes = open_notes(name)
-        if notes not in ("0", "unknown") and name not in self.forced:
-            return Verdict(name, keep="open-advisor-notes")
+        if notes != "0" and name not in self.forced:
+            return Verdict(name, keep="advisor-notes-unknown" if notes == "unknown" else "open-advisor-notes")
         branch = f"agents/{name}"
         if not tree.is_dir() or git_out("-C", str(tree), "symbolic-ref", "-q", "HEAD") != f"refs/heads/{branch}":
             return Verdict(name, keep="not-on-its-branch")

@@ -301,6 +301,8 @@ size() { python3 -c 'import os; p = "/work/home/.local/share/opencode/opencode.d
 $W start --repo /work/repo --tasks /work/tasks.txt > /work/start-1.out 2>&1 || exit 91
 hc wait w-1 --timeout 90 --json > /dev/null; hc wait w-2 --timeout 90 --json > /dev/null
 sessions > /work/sessions-before.txt; size > /work/size-before.txt
+$W prune --repo /work/repo --older-than 0 > /work/prune-unknown.out 2>&1 || exit 94
+mkdir -p /work/.mfr/notes && python3 -c 'import json, time; print(json.dumps({"epoch": int(time.time())}))' > /work/.mfr/notes/advisor.json
 $W prune --repo /work/repo --older-than 0 --compact > /work/prune.out 2> /work/prune.err || exit 92
 sessions > /work/sessions-after.txt; size > /work/size-after.txt
 ls /work/agent-worktrees > /work/trees-after.txt
@@ -314,8 +316,9 @@ hc server stop > /dev/null
 
 
 def test_prune_after_real_workers_frees_their_names_sessions_and_space(binary, hc_binary, tmp_path):
-    """Two workers that never commit run to their end under the pinned OpenCode and hc; prune (age 0,
-    --compact) removes both: their worktrees, branches and sessions go, the database is no larger, a
+    """Two workers that never commit run to their end under the pinned OpenCode and hc; prune keeps both
+    while mfr-notes cannot count their notes (no advisor heartbeat), then, with one, (age 0, --compact)
+    removes both: their worktrees, branches and sessions go, the database is no larger, a
     collect of the pruned ids answers without waiting, and the next ordinary start of the same ids works
     (docs/agents-vm.md#retention-and-disk). The advisor's side of a restarted name is unit-tested only."""
     sb, _ = _worker(binary, tmp_path, binds=[(hc_binary, "/opt/hc/hc")])
@@ -327,6 +330,9 @@ def test_prune_after_real_workers_frees_their_names_sessions_and_space(binary, h
     assert result.rc == 0, result.output
     trees = ["/work/agent-worktrees/w-1", "/work/agent-worktrees/w-2"]
     assert (sb.work / "sessions-before.txt").read_text().split() == trees
+    # With no advisor heartbeat mfr-notes answers unknown, and unknown keeps every worker.
+    unknown = (sb.work / "prune-unknown.out").read_text().splitlines()
+    assert unknown[:2] == [f"worker=w-{n} pruned=no reason=advisor-notes-unknown" for n in (1, 2)], unknown
     lines = (sb.work / "prune.out").read_text().splitlines()
     assert [line.split(" archive=")[0] for line in lines[:2]] == [
         "worker=w-1 pruned=yes proof=base sessions=1", "worker=w-2 pruned=yes proof=base sessions=1"], lines

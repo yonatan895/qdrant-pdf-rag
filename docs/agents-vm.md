@@ -203,10 +203,13 @@ types a line about each new note into the controller terminal named by
 the controller's container types it). `start` refuses other
 values.
 
-`MFR_VM_MIN_FREE_GIB` (optional, 20 to 1048576) raises the free-space floor of 20 GiB that
-`start` keeps for `MFR_VM_WORK`, `MFR_VM_SIDE` and Podman's image store and that
-`mfr-agent-workers start` keeps for `/work` and the container's `/` ([retention and
-disk](#retention-and-disk)); it cannot lower it.
+`MFR_VM_MIN_FREE_GIB` (optional, 2 to 1048576) is a site tunable: it replaces the free-space
+floor of 20 GiB that `start` keeps for `MFR_VM_WORK`, `MFR_VM_SIDE` and Podman's image store
+and that `mfr-agent-workers start` keeps for `/work` and the container's `/` ([retention and
+disk](#retention-and-disk)). It may raise or lower it, never under the 2 GiB at which a running
+worker is stopped; `start` refuses other values (`MFR_VM_MIN_FREE_GIB is not a whole number
+of GiB from 2 to 1048576`). The container contracts set 2, so they do not depend on the
+host's free disk.
 
 `MFR_VM_DECISIONS` (default `/etc/mfr-agents/standing-decisions.md`) names the
 [standing-decisions file](#standing-decisions). It must be an absolute path of letters,
@@ -634,9 +637,9 @@ ledgers, briefs and handoff 0.3 MB. Worktrees are what fills `/work`.
 
 | Setting | Default | Where |
 |---|---|---|
-| `start` refuses below this free space on the worktrees' filesystem and on `/` | 20 GiB | `MIN_FREE_GIB`; the site key `MFR_VM_MIN_FREE_GIB` (20 to 1048576) raises it ([site inputs](#site-inputs)) |
+| `start` refuses below this free space on the worktrees' filesystem and on `/` | 20 GiB | `MIN_FREE_GIB`; the site key `MFR_VM_MIN_FREE_GIB` (2 to 1048576) replaces it ([site inputs](#site-inputs)) |
 | `start` refuses below this many free inodes on either | 100,000 | `MIN_FREE_INODES` |
-| The host `start` (`agents_vm.py`) refuses below the same floor for `MFR_VM_WORK`, `MFR_VM_SIDE` and Podman's image store | 20 GiB | `MIN_FREE_GIB` in `agents_vm.py`, raised by the same key |
+| The host `start` (`agents_vm.py`) refuses below the same floor for `MFR_VM_WORK`, `MFR_VM_SIDE` and Podman's image store | 20 GiB | `MIN_FREE_GIB` in `agents_vm.py`, replaced by the same key |
 | `supervise` stops a worker below this on its worktree's filesystem, checked every 30 s | 2 GiB | `STOP_FREE_GIB`, `DISK_CHECK_S` |
 | `collect` hints at `prune` under this free share or past this many worktrees | 20%, 50 | `HINT_FREE_PCT`, `HINT_WORKTREES` |
 | `prune` removes workers started at least this long ago | 7 days | `DEFAULT_PRUNE_DAYS`; `prune --older-than <days>` |
@@ -647,7 +650,10 @@ was started`; nothing is written. The floor on `/` covers the container's overla
 `/tmp`, pytest's files and caches land. A worker stopped at the disk floor is stopped as at
 its [time limit](#worker-time-limit) (SIGTERM, SIGKILL after 10 s); `supervise` prints
 `mfr-agent-workers: worker stopped: under 2 GiB free on its worktree's filesystem (worker rc
-<rc>)` and exits 125, and `collect` marks it `stopped=disk-floor`. `collect` prints, between
+<rc>)` and exits 125, and `collect` marks it `stopped=disk`. Exit 125 is the supervisor's, not
+a test run's: `collect`'s `last_test_exit` and the advisor's C3 read the runs `mfr-test`
+recorded, and the test call the stop cut short died by its signal, which C3 treats as
+inconclusive. `collect` prints, between
 the worker lines and the summary, `disk_free_gib=<n> disk_used_pct=<n>` (with `--repo` or
 `--worktrees` also `worktrees=<n> worktrees_gib=<n>`) and, past a soft limit, a `hint:` line.
 Pruning stays manual: no timer runs it; the guard and the hint make sure a person is asked in
@@ -676,7 +682,8 @@ decides each worker that has a meta record from evidence only:
 - **Kept** (one line `worker=<name> pruned=no reason=<reason>`): `running` (a live hc
   terminal of that name, or any process whose working directory is in the tree; when hc
   cannot list its terminals nothing is removed), `age-unknown`, `younger-than-<n>d`,
-  `open-advisor-notes`, `not-on-its-branch` (HEAD is not the symbolic ref
+  `open-advisor-notes`, `advisor-notes-unknown` (`mfr-notes` cannot count them because the
+  advisor is off or down: unknown is not none), `not-on-its-branch` (HEAD is not the symbolic ref
   `agents/<name>`), `uncommitted-changes` (modified or untracked files) and
   `not-on-gitlab`.
 - **On GitLab** is proven by `mfr-gitlab` reads, never assumed: a fresh `fetch --ref
@@ -707,7 +714,7 @@ decides each worker that has a meta record from evidence only:
   broker pushes fast-forward only, so `start` refuses that name (`agents/<name> on GitLab
   holds commits --base lacks, so worker <name> could never push; use another --prefix or
   id`), judged from `refs/remotes/origin/agents/<name>` as the last `mfr-gitlab` fetch left it.
-- **`--force <name>`** skips the proof and the clean-tree check and archives what only the
+- **`--force <name>`** skips the age, advisor-notes, proof and clean-tree checks and archives what only the
   tree holds: `forced.diff` (`git diff --binary HEAD`), `untracked.tar.gz` and
   `commits.bundle` (the branch from its base). It is meant for a person in a shell: the
   controller's profile denies `mfr-agent-workers prune --force` lines and `prune` takes no
