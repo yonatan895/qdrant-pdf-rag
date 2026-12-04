@@ -1,0 +1,29 @@
+# uv pin for the dev workspace image (docs/agents-vm.md#search-tools).
+#
+# Verification performed 2026-12-04 on the connected host:
+#   gh api repos/astral-sh/uv/releases/tags/0.13.12 (the latest release) lists the asset with
+#   digest sha256:0161ae65…59f1, equal to the downloaded archive's sha256. tar lists uv and uvx
+#   under uv-x86_64-unknown-linux-musl/ and no licence file; both are static-pie musl binaries,
+#   installed beside each other; uv prints "uv 0.13.12". Licence: MIT OR Apache-2.0, the
+#   repository LICENSE-MIT and LICENSE-APACHE at tag 0.13.12 (commit 093e301b), kept
+#   byte-for-byte as uv-LICENSE and uv-LICENSE-APACHE. uv is a tool for agents only: no project
+#   tooling calls it, and the image sets UV_PYTHON_DOWNLOADS=never.
+#
+# The kit build downloads the asset from origin on the connected side only and verifies
+# every digest before it installs anything (images/devkit/agents/install_agent_tools.py, run by
+# images/Containerfile.devkit). Nothing from the asset runs except the binary's --version, after
+# its digest matches.
+
+version: 0.13.12
+asset: uv-x86_64-unknown-linux-musl.tar.gz
+sha256: 0161ae6528adaf5e9d4520bdbe8d55f88de35a3ee6e1ec2db6da9b0358e859f1
+archive-dir: uv-x86_64-unknown-linux-musl
+binary: uv
+binary-sha256: 56bcc7c9a7ad3675665d490a366916f8154b408a60eaccf271c907cbf253b872
+binaries-also: uvx=e3fe2b5b531495989571ba6bd88319cdbb13ad4c5ad92609d77acac6e09bfa03
+origin: https://github.com/astral-sh/uv/releases/download/0.13.12/uv-x86_64-unknown-linux-musl.tar.gz
+license: MIT OR Apache-2.0
+license-source: https://github.com/astral-sh/uv/blob/093e301bd35d6fa65f4d3498389c8b13478cdd72/LICENSE-MIT
+license-sha256: 860e3d7a86b84e6a7012c7a635fc64df475cebc6cce34dfeb73a5982ec58176c
+license-also: LICENSE-APACHE=c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4
+platforms: linux-amd64 only

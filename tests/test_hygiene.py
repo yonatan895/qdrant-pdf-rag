@@ -159,7 +159,7 @@ CITATION = re.compile(
 # Spans that look like citations and are not: each pattern names its reason.
 NOT_CITATION = (
     re.compile(r"refs/pull/\d+/merge"),                        # a GitHub merge ref
-    re.compile(r"\bprojects/\d+/issues/\d+"),                  # GitLab API path
+    re.compile(r"\bprojects/(?:\d+|[\w.-]+(?:%2F[\w.-]+)+)/issues/\d+"),  # GitLab API path (id or encoded path)
     re.compile(r"\brepos/[\w.-]+/[\w.-]+/issues/\d+"),         # GitHub REST API path
     re.compile(r"\b(?:Verifier|Catalogue anchors) PR \d+:"),  # workflow display title
     re.compile(r"--[\w-]+:\s*#[0-9A-Fa-f]{3,8}\b"),            # CSS custom property colour
@@ -365,7 +365,7 @@ def test_citation_pattern_separates_citations_from_lookalikes():
     for text in (f"(#{n})", f"GH#{n} F1", f"issues/{n}", f"pull/{n}", f"issue {n}", f"Issues {n}", f"PR {n}"):
         assert _citations(text), text
     for text in ("${#var}", "x=${#parts[@]}", "--border: #334155;", "--accent: #0284c7;", "--bg: #000000;",
-                 "&#8250;_", "&#9679; &#8230;", "refs/pull/3/merge", "/api/v4/projects/7/issues/5/notes",
+                 "&#8250;_", "&#9679; &#8230;", "refs/pull/3/merge", "/api/v4/projects/7/issues/5/notes", "/api/v4/projects/group%2Fproject/issues/1",
                  "repos/synthetic/repository/issues/3/comments", "Verifier PR 3: approve", "#15", "ADR-0012 D3",
                  "[section 3.10](#310-managing-collections--real-world-ingest)"):
         assert not _citations(text), text

@@ -54,7 +54,7 @@ class Report:
     states: int
     transitions: int
     depth: int
-    seconds: float
+    seconds: float  # CPU seconds of the search (time.process_time): a runner sharing its CPU cannot fail a budget
     violations: dict[str, Violation]
     reached: frozenset[str]
     missed: frozenset[str]
@@ -74,7 +74,7 @@ class StateBoundExceeded(RuntimeError):
 
 
 def check[S: Hashable](spec: Spec[S]) -> Report:
-    started = time.monotonic()
+    started = time.process_time()
     index: dict[S, int] = {}
     states: list[S] = []
     parent: list[tuple[int, str] | None] = []
@@ -155,6 +155,6 @@ def check[S: Hashable](spec: Spec[S]) -> Report:
             record("unrecoverable", name, stuck)
     return Report(
         spec=spec.name, states=len(states), transitions=transitions, depth=max(level, default=0),
-        seconds=time.monotonic() - started, violations=violations, reached=frozenset(reached),
+        seconds=time.process_time() - started, violations=violations, reached=frozenset(reached),
         missed=frozenset(spec.witnesses) - frozenset(reached),
     )

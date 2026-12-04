@@ -3,19 +3,25 @@
 # (.github/workflows/devkit.yml); the air gap verifies and copies it, never builds it.
 #
 # Contents, each verified against its pin during the build:
-#   - the pinned UBI Python 3.14 (GIL) base, the same digest as the app images;
-#   - the exact RPM set in images/devkit-packages.txt (skopeo, git-core, openssl, tar,
-#     gzip and their dependencies), from the UBI repositories only;
+#   - the pinned RPM image from images/devkit-rpms-pin.txt (images/Containerfile.devkit-rpms,
+#     published by .github/workflows/devkit-rpm-image.yml): the pinned UBI Python 3.14
+#     (GIL) base, the same digest as the app images, plus the exact RPM set in
+#     images/devkit-packages.txt (skopeo, git-core, openssl, tar, gzip, diffutils and
+#     their dependencies) from the UBI repositories; this recipe fetches no RPM itself;
 #   - the hash-locked dev wheels (requirements.dev.lock.txt) installed into the base
 #     environment, with the two lock files at /opt/devkit/locks/. The wheels themselves
 #     are bind-mounted for the install only, so the image holds no wheelhouse (D-7);
 #   - Task, Helm 4 and oc/kubectl from scripts/tools/*-pin.txt;
-#   - the agent tools (#1172): herdr-core (with an `hc` link) and OpenCode from
+#   - the agent tools (#1172): herdr-core (with an `hc` link), OpenCode, and the agents'
+#     search and inspection tools rg, fd, ast-grep and uv/uvx from
 #     images/devkit/agents/*-pin.txt, downloaded here on the connected side and verified
 #     by install_agent_tools.py before anything is installed; their licence texts under
 #     /usr/share/licenses/; the hardened offline OpenCode config as the managed file
-#     /etc/opencode/opencode.json (docs/agents-vm.md#required-settings);
-#   - the session and agent helpers from images/devkit/bin/.
+#     /etc/opencode/opencode.json (docs/agents-vm.md#required-settings) and the follower
+#     plugin as /etc/opencode/plugins/mfr-follower.js, the controller's notes
+#     instructions as /etc/opencode/controller/AGENTS.md, and the managed search guidance
+#     as /etc/opencode/instructions/search.md;
+#   - the session and agent helpers from images/devkit/bin/ (mfr-advisor and mfr-notes among them).
 # The project itself is not installed: a checkout's source is used in place
 # (PYTHONPATH=<checkout>/src), or `prepare_python.py --kit --venv DIR` layers a small
 # venv over this environment with only the checkout installed editable.
@@ -33,27 +39,13 @@
 #
 # Runs under OpenShift restricted-v2 as an arbitrary UID in group 0: HOME and /work
 # are group-writable (g=u); the installed environment is not.
-FROM registry.access.redhat.com/ubi9/python-314-minimal@sha256:30a3131dd35d3af85092047a9ad8cd5b292563a6755332be4d35ac73f3559b11 AS rpms
-
+FROM ghcr.io/yonatan895/qdrant-pdf-rag-devkit-rpms@sha256:d9edd173c7b7dc7ca6d94d8b2a9506ec2cc855c14d4ccaf85f1cc8a3ea7422f7 AS rpms
 USER root
-COPY images/devkit-packages.txt /opt/devkit/devkit-packages.txt
-# Install exactly the listed NEVRAs. Fail when the added set differs from the list (a
-# dependency drifted) or when any base RPM was upgraded or removed.
-RUN set -eu; \
-    q='%{NAME}-%{EPOCHNUM}:%{VERSION}-%{RELEASE}.%{ARCH}\n'; \
-    rpm -qa --qf "$q" | LC_ALL=C sort > /tmp/rpm-base; \
-    grep -v -e '^#' -e '^$' /opt/devkit/devkit-packages.txt > /tmp/rpm-want; \
-    LC_ALL=C sort -c -u /tmp/rpm-want; \
-    microdnf --disablerepo='*' --enablerepo=ubi-9-baseos-rpms --enablerepo=ubi-9-appstream-rpms \
-        install -y --nodocs --setopt=install_weak_deps=0 $(cat /tmp/rpm-want); \
-    microdnf clean all; \
-    rpm -qa --qf "$q" | LC_ALL=C sort > /tmp/rpm-now; \
-    if [ -n "$(LC_ALL=C comm -23 /tmp/rpm-base /tmp/rpm-now)" ]; then \
-        echo 'devkit: a base RPM was upgraded or removed; see images/devkit-packages.txt' >&2; exit 1; fi; \
-    if [ "$(LC_ALL=C comm -13 /tmp/rpm-base /tmp/rpm-now)" != "$(cat /tmp/rpm-want)" ]; then \
-        echo 'devkit: the resolved RPM set differs from images/devkit-packages.txt; re-resolve it in a pin PR' >&2; \
-        LC_ALL=C comm -13 /tmp/rpm-base /tmp/rpm-now | LC_ALL=C comm -3 /tmp/rpm-want - >&2; exit 1; fi; \
-    rm -f /tmp/rpm-base /tmp/rpm-want /tmp/rpm-now
+# The RPM image (images/devkit-rpms-pin.txt) holds the pinned UBI base plus the exact RPM
+# set, frozen when it was published. Refuse it offline unless its package list is this
+# repository's images/devkit-packages.txt, so a kit never ships RPMs its key inputs do not name.
+RUN --mount=type=bind,source=images/devkit-packages.txt,target=/opt/devkit-build/devkit-packages.txt \
+    cmp /opt/devkit-build/devkit-packages.txt /opt/devkit/devkit-packages.txt
 
 # Verify each tool archive and binary against its pin, then stage it in /out.
 FROM rpms AS tools
@@ -80,7 +72,7 @@ RUN --mount=type=bind,source=scripts/tools,target=/opt/devkit-build/scripts/tool
     install -m 0755 /tmp/oc/oc /out/oc; \
     ln -s oc /out/kubectl
 
-# Download and verify herdr-core and OpenCode against images/devkit/agents/*-pin.txt
+# Download and verify the agent tools against images/devkit/agents/*-pin.txt
 # (archive, binary, licence and notices digests, then `--version`), and stage them in
 # /out. Only the verified files leave this stage; the downloads stay behind.
 FROM rpms AS agent-tools
@@ -96,6 +88,28 @@ COPY --from=agent-tools /out/licenses/ /usr/share/licenses/
 # The hardened offline OpenCode config (#1172) as OpenCode's managed config on Linux:
 # root-owned, highest precedence, so no user or project config overrides it.
 COPY --chmod=0644 images/devkit/agents/opencode.json /etc/opencode/opencode.json
+# COPY --chmod also gives the directory it creates mode 0644, which the runtime uid cannot search:
+# OpenCode then silently runs without the managed config (default provider, network, every plugin).
+# /etc/opencode/plugins is the only directory the managed plugin.use policy loads plugins from:
+# root-owned, never writable by the runtime uid or group 0; plugins added here are files of mode 0644.
+# /etc/opencode/controller, root-owned and empty, is where mfr-opencode starts the controller TUI and
+# its config directory: the TUI's own plugin loader has no policy check (docs/agents-vm.md#controller-plugins).
+RUN chmod 0755 /etc/opencode && mkdir -m 0755 /etc/opencode/plugins /etc/opencode/controller /etc/opencode/instructions \
+    && chown 0:0 /etc/opencode/plugins /etc/opencode/controller /etc/opencode/instructions
+# The kit's follower plugin (docs/agents-vm.md#follower-plugin): one file into the existing directory,
+# so the directory keeps its 0755 mode.
+COPY --chmod=0644 images/devkit/agents/plugins/mfr-follower.js /etc/opencode/plugins/mfr-follower.js
+# The controller's instructions for the advisor's notes (docs/agents-vm.md#advisor): one root-owned file
+# in the TUI's session directory, which OpenCode reads as that project's AGENTS.md (named otherwise in
+# the repository, where an AGENTS.md would instruct the repository's own agents); workers start in
+# their worktrees and never load it.
+COPY --chmod=0644 images/devkit/agents/controller-notes.md /etc/opencode/controller/AGENTS.md
+# The TUI's config directory: its opencode.json makes the managed config's controller agent, with its own
+# permission profile, the default (docs/agents-vm.md#controller-profile); workers run --agent build.
+COPY --chmod=0644 images/devkit/agents/controller-opencode.json /etc/opencode/controller/opencode.json
+# The kit's search guidance (docs/agents-vm.md#search-tools), named by the managed config's instructions,
+# so every worker and the controller get it; one file into the root-owned 0755 directory made above.
+COPY --chmod=0644 images/devkit/agents/instructions/search.md /etc/opencode/instructions/search.md
 COPY requirements.dev.lock.txt /opt/devkit/locks/requirements.dev.lock.txt
 COPY locks/cp314-linux-x86_64.json /opt/devkit/locks/locks/cp314-linux-x86_64.json
 # The agent image's idiom with the dev profile: verify the wheelhouse, install offline
@@ -118,8 +132,14 @@ RUN mkdir -p /work \
     && chmod g=u /work /opt/app-root/src
 
 ENV PYTHONDONTWRITEBYTECODE=1
+# The base image's PATH also lists /opt/app-root/src/bin and /opt/app-root/src/.local/bin, which do not
+# exist under a directory group 0 can write: a worker could create them and put an sh or git there. Only
+# directories no runtime uid can write (docs/agents-vm.md#controller-isolation).
+ENV PATH=/opt/app-root/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # OpenCode offline switches for any invocation; mfr-opencode sets them again itself.
 ENV OPENCODE_DISABLE_MODELS_FETCH=1 OPENCODE_DISABLE_AUTOUPDATE=1 OPENCODE_DISABLE_LSP_DOWNLOAD=1
+# uv uses the image's Python and never fetches one (without this, a missing version is downloaded).
+ENV UV_PYTHON_DOWNLOADS=never
 USER 1001
 WORKDIR /work
 CMD ["sleep", "infinity"]

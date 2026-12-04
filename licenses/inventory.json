@@ -1117,8 +1117,8 @@
             "LICENSE"
           ],
           "set": "herdr-core",
-          "sha256": "4ca16779f53045ebb396f6feaa03608f2664575c18d1d4dfdf1c17f829a9c409",
-          "url": "https://codeload.github.com/herdrdev/herdr-core/tar.gz/9e934dff8513710d3c5111fe28bc5b23564805db"
+          "sha256": "4dc68886784e1f8e6ad2860387c6f039f60d12b4be3d4e526ad0904f957a4f32",
+          "url": "https://codeload.github.com/herdrdev/herdr-core/tar.gz/6e2984629fcd600b0165f69b2e5b0bda5985ec1c"
         }
       },
       "class": "permissive",
@@ -1132,7 +1132,7 @@
       "kind": "reference-docs",
       "license_declared": "Apache-2.0 (LICENSE at the pinned source)",
       "license_spdx": "Apache-2.0",
-      "name": "Reference docs: herdr-core (hc) v0.1.15",
+      "name": "Reference docs: herdr-core (hc) v0.1.22",
       "obligation": "Raw upstream sources, kept subset only and unmodified, in reference-docs.tar.gz under reference-docs/sets/herdr-core/, with LICENSE beside them.",
       "ships_in": [
         "reference-docs.tar.gz"
@@ -1148,8 +1148,8 @@
             "LICENSE"
           ],
           "set": "opencode-v2",
-          "sha256": "d467b24130d5ee87fa388a2fbe22129b4d074348bf923576e6f5ce5acf371f23",
-          "url": "https://codeload.github.com/anomalyco/opencode/tar.gz/9bbb8ce18c80f099e0e448775f59d965ead40a21"
+          "sha256": "e0e7c91dcdd1309eef1743c1940565d7ceb17ec5768e15ca61d9384b23f24d7f",
+          "url": "https://codeload.github.com/anomalyco/opencode/tar.gz/5b84793faccfc258d866080ae3d9bdc3586c6ae9"
         }
       },
       "class": "permissive",
@@ -1161,41 +1161,10 @@
       "distributed_by_repo": true,
       "id": "docs:opencode-v2",
       "kind": "reference-docs",
-      "license_declared": "MIT (LICENSE at the pinned source)",
+      "license_declared": "MIT (root LICENSE at the pinned source, the same bytes as at v2.2.5; services/site/package.json declares MIT and services/ holds no other licence file)",
       "license_spdx": "MIT",
-      "name": "Reference docs: OpenCode v2.2.5",
+      "name": "Reference docs: OpenCode v2.4.4",
       "obligation": "Raw upstream sources, kept subset only and unmodified, in reference-docs.tar.gz under reference-docs/sets/opencode-v2/, with LICENSE beside them.",
-      "ships_in": [
-        "reference-docs.tar.gz"
-      ],
-      "spdx_basis": "license-file-text",
-      "status": "approved"
-    },
-    {
-      "approval_ref": "https://github.com/yonatan895/qdrant-pdf-rag/issues/1174#issuecomment-6548012543",
-      "bind": {
-        "reference_docs": {
-          "license_files": [
-            "LICENSE"
-          ],
-          "set": "opencode-v1",
-          "sha256": "f1585ecebdf2dae5b17d3c588741e831326d81e651c04e886b6356e0dce74b8f",
-          "url": "https://codeload.github.com/anomalyco/opencode/tar.gz/810c0eba1a7348036f8bdf61e6632d0c36c6876c"
-        }
-      },
-      "class": "permissive",
-      "decision": {
-        "date": "2026-10-31",
-        "disposition": "approved under the maintainer's blanket licence approval of every #1174 doc set (groups A, B and C)",
-        "owner": "yonatan895"
-      },
-      "distributed_by_repo": true,
-      "id": "docs:opencode-v1",
-      "kind": "reference-docs",
-      "license_declared": "MIT (LICENSE at the pinned source)",
-      "license_spdx": "MIT",
-      "name": "Reference docs: OpenCode (fallback line) v1.19.5",
-      "obligation": "Raw upstream sources, kept subset only and unmodified, in reference-docs.tar.gz under reference-docs/sets/opencode-v1/, with LICENSE beside them.",
       "ships_in": [
         "reference-docs.tar.gz"
       ],
@@ -1768,8 +1737,8 @@
   ],
   "devkit": {
     "approval": {
-      "approval_ref": "maintainer decision 2026-12-03, working session: \"I approve the kit digest e8722335\" (dev kit RPM set re-resolved on the same UBI base)",
-      "approved_digest": "e8722335ceac9bc838eb7c4ef8c2a9e0060d1618ae117fcde0492a2b8f30c806"
+      "approval_ref": "maintainer decision 2026-12-04, working session: \"I approve the digest\" (kit digest 13f1b4c3: ripgrep, fd, ast-grep and uv added, jq dropped)",
+      "approved_digest": "13f1b4c3da13f74f0d53b70befdd5c78d68d46525059486e074a150f24b6ceca"
     },
     "components": [
       {
@@ -1902,8 +1871,8 @@
           "license": "Apache-2.0",
           "license-sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
           "pin": "images/devkit/agents/herdr-core-pin.txt",
-          "sha256": "efbb1382da3d5053cb20c60c166a62ec34e73d8299977fb1f5abed28ddec8d66",
-          "version": "0.1.15"
+          "sha256": "3054ec3992ce80c5715d721caa9dcefa6056721d15dc113f4750afce763ba5df",
+          "version": "0.1.22"
         },
         "class": "permissive",
         "distributed_by_repo": true,
@@ -1911,7 +1880,7 @@
         "kind": "tool",
         "license_declared": "Apache-2.0 (license: line of images/devkit/agents/herdr-core-pin.txt; LICENSE in the release archive)",
         "license_spdx": "Apache-2.0",
-        "name": "herdr-core 0.1.15 (linux-amd64 binary in the image, /usr/local/bin/herdr-core with an hc link)",
+        "name": "herdr-core 0.1.22 (linux-amd64 binary in the image, /usr/local/bin/herdr-core with an hc link)",
         "obligation": "Apache-2.0 section 4: the image carries the archive's LICENSE and THIRD-PARTY-NOTICES under /usr/share/licenses/herdr-core/ (both digests pinned in herdr-core-pin.txt), and the kit notices carry the LICENSE text.",
         "ships_in": [
           "dev workspace image"
@@ -1933,17 +1902,162 @@
           "license": "MIT",
           "license-sha256": "625f0f619133f89bbbb2abe37369613dfa1885eba1e50d02170deb62bb42cb6b",
           "pin": "images/devkit/agents/opencode-pin.txt",
-          "sha256": "09f44302c10fd036912f59c81fd1aef5df45dd06f649197f9dfc9bbe2a79614e",
-          "version": "2.2.5"
+          "sha256": "c70a43cb2fbbf9724aaba2c7fa47124f5af434f382083fab01508e08ed51c93c",
+          "version": "2.4.4"
         },
         "class": "permissive",
         "distributed_by_repo": true,
         "id": "kit-tool:opencode",
         "kind": "tool",
-        "license_declared": "MIT (license: line of images/devkit/agents/opencode-pin.txt; repository LICENSE at tag v2.2.5, commit 9bbb8ce1)",
+        "license_declared": "MIT (license: line of images/devkit/agents/opencode-pin.txt; repository LICENSE at tag v2.4.4, commit 5b84793f)",
         "license_spdx": "MIT",
-        "name": "OpenCode 2.2.5 (linux-x64 binary in the image, /usr/local/bin/opencode)",
+        "name": "OpenCode 2.4.4 (linux-x64 binary in the image, /usr/local/bin/opencode)",
         "obligation": "MIT: keep the copyright and permission notice with copies. The release archive holds no licence file; the image carries the tag's LICENSE under /usr/share/licenses/opencode/ and the kit notices carry it (digest pinned in opencode-pin.txt). The single-file binary bundles JavaScript dependencies whose notices it does not enumerate.",
+        "ships_in": [
+          "dev workspace image"
+        ],
+        "spdx_basis": "upstream-project-license",
+        "status": "declared"
+      },
+      {
+        "approval_ref": null,
+        "bind": {
+          "files": [
+            {
+              "name": "LICENSE-MIT",
+              "notice": true,
+              "path": "images/devkit/agents/rg-LICENSE",
+              "sha256": "0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f"
+            },
+            {
+              "name": "UNLICENSE",
+              "notice": true,
+              "path": "images/devkit/agents/rg-UNLICENSE",
+              "sha256": "7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c"
+            }
+          ],
+          "license": "MIT OR Unlicense",
+          "license-also": "UNLICENSE=7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c COPYING=01c266bced4a434da0051174d6bee16a4c82cf634e2679b6155d40d75012390f",
+          "license-sha256": "0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f",
+          "pin": "images/devkit/agents/rg-pin.txt",
+          "sha256": "33e15bcf1624b25cdd2a55813a47a2f95dbe126268203e76aa6a585d1e7b149c",
+          "version": "15.2.0"
+        },
+        "class": "permissive",
+        "distributed_by_repo": true,
+        "id": "kit-tool:rg",
+        "kind": "tool",
+        "license_declared": "MIT OR Unlicense (license: line of images/devkit/agents/rg-pin.txt; COPYING, LICENSE-MIT and UNLICENSE in the release archive)",
+        "license_spdx": "MIT OR Unlicense",
+        "name": "ripgrep 15.2.0 (static x86_64 musl binary in the image, /usr/local/bin/rg)",
+        "obligation": "MIT OR Unlicense, either at the user's choice: the image carries the archive's COPYING, LICENSE-MIT and UNLICENSE under /usr/share/licenses/rg/ (digests pinned in rg-pin.txt) and the kit notices carry both licence texts. The static binary bundles Rust crates and musl libc whose notices it does not enumerate.",
+        "ships_in": [
+          "dev workspace image"
+        ],
+        "spdx_basis": "upstream-project-license",
+        "status": "declared"
+      },
+      {
+        "approval_ref": null,
+        "bind": {
+          "files": [
+            {
+              "name": "LICENSE-MIT",
+              "notice": true,
+              "path": "images/devkit/agents/fd-LICENSE",
+              "sha256": "322cfc7aa0c774d0eca3b2610f1d414de3ddbd7d8dd4b9dea941a13a6eb07455"
+            },
+            {
+              "name": "LICENSE-APACHE",
+              "notice": true,
+              "path": "images/devkit/agents/fd-LICENSE-APACHE",
+              "sha256": "73c83c60d817e7df1943cb3f0af81e4939a8352c9a96c2fd00451b1116fa635c"
+            }
+          ],
+          "license": "MIT OR Apache-2.0",
+          "license-also": "LICENSE-APACHE=73c83c60d817e7df1943cb3f0af81e4939a8352c9a96c2fd00451b1116fa635c",
+          "license-sha256": "322cfc7aa0c774d0eca3b2610f1d414de3ddbd7d8dd4b9dea941a13a6eb07455",
+          "pin": "images/devkit/agents/fd-pin.txt",
+          "sha256": "7e2d07fa2b8807642aaec67b7e2972a9fbe4db26fcb340a7372392db42b26694",
+          "version": "10.5.2"
+        },
+        "class": "permissive",
+        "distributed_by_repo": true,
+        "id": "kit-tool:fd",
+        "kind": "tool",
+        "license_declared": "MIT OR Apache-2.0 (license: line of images/devkit/agents/fd-pin.txt; LICENSE-MIT and LICENSE-APACHE in the release archive)",
+        "license_spdx": "MIT OR Apache-2.0",
+        "name": "fd 10.5.2 (static x86_64 musl binary in the image, /usr/local/bin/fd)",
+        "obligation": "MIT OR Apache-2.0, either at the user's choice: the image carries the archive's LICENSE-MIT and LICENSE-APACHE under /usr/share/licenses/fd/ (digests pinned in fd-pin.txt) and the kit notices carry both texts. The static binary bundles Rust crates and musl libc whose notices it does not enumerate.",
+        "ships_in": [
+          "dev workspace image"
+        ],
+        "spdx_basis": "upstream-project-license",
+        "status": "declared"
+      },
+      {
+        "approval_ref": null,
+        "bind": {
+          "files": [
+            {
+              "name": "LICENSE",
+              "notice": true,
+              "path": "images/devkit/agents/ast-grep-LICENSE",
+              "sha256": "81471889c77b2161a3e4dcdb1b2e6ca382e485766132d92d5fe1d7497e7dd2d9"
+            }
+          ],
+          "license": "MIT",
+          "license-sha256": "81471889c77b2161a3e4dcdb1b2e6ca382e485766132d92d5fe1d7497e7dd2d9",
+          "pin": "images/devkit/agents/ast-grep-pin.txt",
+          "sha256": "22803eb0c5bf83164fb7fd76d4721d355ecf0c8466ef47342c1ec7d80897ca47",
+          "version": "0.51.3"
+        },
+        "class": "permissive",
+        "distributed_by_repo": true,
+        "id": "kit-tool:ast-grep",
+        "kind": "tool",
+        "license_declared": "MIT (license: line of images/devkit/agents/ast-grep-pin.txt; repository LICENSE at tag 0.51.3, commit 22d84c44)",
+        "license_spdx": "MIT",
+        "name": "ast-grep 0.51.3 (x86_64 gnu binary in the image, /usr/local/bin/ast-grep; the archive's sg is not installed)",
+        "obligation": "MIT: keep the copyright and permission notice with copies. The release archive holds no licence file; the image carries the tag's LICENSE under /usr/share/licenses/ast-grep/ and the kit notices carry it (digest pinned in ast-grep-pin.txt). The binary bundles Rust crates and tree-sitter grammars whose notices it does not enumerate.",
+        "ships_in": [
+          "dev workspace image"
+        ],
+        "spdx_basis": "upstream-project-license",
+        "status": "declared"
+      },
+      {
+        "approval_ref": null,
+        "bind": {
+          "files": [
+            {
+              "name": "LICENSE-MIT",
+              "notice": true,
+              "path": "images/devkit/agents/uv-LICENSE",
+              "sha256": "860e3d7a86b84e6a7012c7a635fc64df475cebc6cce34dfeb73a5982ec58176c"
+            },
+            {
+              "name": "LICENSE-APACHE",
+              "notice": true,
+              "path": "images/devkit/agents/uv-LICENSE-APACHE",
+              "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+            }
+          ],
+          "license": "MIT OR Apache-2.0",
+          "license-also": "LICENSE-APACHE=c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+          "license-sha256": "860e3d7a86b84e6a7012c7a635fc64df475cebc6cce34dfeb73a5982ec58176c",
+          "pin": "images/devkit/agents/uv-pin.txt",
+          "sha256": "0161ae6528adaf5e9d4520bdbe8d55f88de35a3ee6e1ec2db6da9b0358e859f1",
+          "version": "0.13.12"
+        },
+        "class": "permissive",
+        "distributed_by_repo": true,
+        "id": "kit-tool:uv",
+        "kind": "tool",
+        "license_declared": "MIT OR Apache-2.0 (license: line of images/devkit/agents/uv-pin.txt; repository LICENSE-MIT and LICENSE-APACHE at tag 0.13.12, commit 093e301b)",
+        "license_spdx": "MIT OR Apache-2.0",
+        "name": "uv 0.13.12 (static x86_64 musl binaries in the image, /usr/local/bin/uv and /usr/local/bin/uvx)",
+        "obligation": "MIT OR Apache-2.0, either at the user's choice. The release archive holds no licence file; the image carries the tag's LICENSE-MIT (as LICENSE) and LICENSE-APACHE under /usr/share/licenses/uv/ and the kit notices carry both (digests pinned in uv-pin.txt). The static binaries bundle Rust crates and musl libc whose notices they do not enumerate.",
         "ships_in": [
           "dev workspace image"
         ],
@@ -4692,8 +4806,8 @@
     }
   ],
   "release_approval": {
-    "approval_ref": "https://github.com/yonatan895/qdrant-pdf-rag/pull/1404#issuecomment-7358239726",
-    "approved_digest": "ff6433745a159428ed0f4f1c374e637c2e9791c30eb6da854f36d0427b149975"
+    "approval_ref": "maintainer decision 2026-12-04, working session: \"I approve\" (release scope digest af254a88: OpenCode 2.4.4, herdr-core 0.1.22 and the agent tool reference docs)",
+    "approved_digest": "af254a8800f4953575a0448546b14cf3ac028285cb219405130ede893f8aceed"
   },
   "schema_version": 1
 }

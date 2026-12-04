@@ -1800,8 +1800,7 @@ live in `.github/workflows/e2e.yml`.
   [tool preparation](task-runner.md#installation).
 - Pinned third-party versions live in-repo (kubectl + sha256, helm, kind, node
   image); the local-path provisioner manifest is pinned to a source commit and
-  sha256-verified. The opencode reviewer workflow is GitHub-only (`gh workflow
-  disable/enable opencode.yml` pauses/restores it); its state lives in GitHub.
+  sha256-verified.
 - The local vLLM launcher resolves (never probes) flags from the `serve` Budget
   profile; values are owned by `install_and_ops.md` §3.6 and
   `src/mainframe_rag/serve/`.
@@ -3500,8 +3499,8 @@ changes together. GitLab merge-request and protected-tag pipelines run every lan
 branch pipelines run the lanes `scripts/review_tooling.py` selects, as a
 child pipeline. GitLab uses images from the operator-set CI_APPROVED_REGISTRY (never the
 GitLab registry), the `gate`/`wip` runner tags (CI_RUNNER_TAG overrides both)
-and no package source. No public network, GHCR, deploy/pack/image-build or
-opencode reviewer in GitLab.
+and no package source. No public network, GHCR or deploy/pack/image-build in
+GitLab.
 GitLab CI runs in its own CI namespace through the site's GitLab Runner Operator,
 never in the production namespace, and holds no production deploy authority or
 signing key ([ADR-0009 §2](adr/0009-gap-fork.md#2-isolation-of-development-from-the-live-release)).
@@ -3527,8 +3526,7 @@ never unpinned curl-to-shell in secret/id-token jobs. Invoke pinned tools by
 absolute path. Policy requires every job to declare least-privilege permissions,
 bounded timeouts, concurrency with a run-ID fallback, secret/fork guards where relevant,
 and third-party sharing off. Existing enforcement gaps are not permission to
-claim compliance. Reviewer install steps remain inline: local composite actions
-can re-resolve a moved checkout during post-processing.
+claim compliance.
 
 Rehearsal lanes bootstrap the same downloaded bundle in fresh directories behind the
 [egress boundary](#kind-egress-boundary); never
@@ -3541,10 +3539,6 @@ connection startup is retried within the setup deadline, never key/model request
 Streams need content, successful finish and DONE; faults/truncation fail.
 
 Connected E2E stays in `e2e.yml`, with ephemeral namespaces and always-run cleanup.
-The opencode inline prompts are repository-controlled review entry points;
-they must follow [the review contract](agent-workflow.md#review-handoff), inspect
-affected unchanged callers and classify evidence gaps honestly. Their actual
-loader/environment acceptance remains an explicit audit item.
 
 
 <a id="default-changes-1274"></a>

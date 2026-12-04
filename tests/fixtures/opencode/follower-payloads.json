@@ -1,0 +1,831 @@
+{
+ "_comment": "Hook and event payloads recorded from OpenCode 2.4.4 by tests/fixtures/opencode/probe-plugin.js in the host-run sandbox (tool descriptions and the duplicated content parts dropped). Fed to the follower plugin by tests/fixtures/opencode/follower-harness.mjs.",
+ "before": [
+  {
+   "tool": "shell",
+   "sessionID": "ses_follower",
+   "id": "call_1",
+   "input": {
+    "command": "git status --short"
+   }
+  },
+  {
+   "tool": "write",
+   "sessionID": "ses_follower",
+   "id": "call_3",
+   "input": {
+    "path": "src/new.txt",
+    "content": "x"
+   }
+  },
+  {
+   "tool": "edit",
+   "sessionID": "ses_follower",
+   "id": "call_4",
+   "input": {
+    "path": "a.txt",
+    "oldString": "hello",
+    "newString": "bye"
+   }
+  },
+  {
+   "tool": "read",
+   "sessionID": "ses_follower",
+   "id": "call_5",
+   "input": {
+    "path": "a.txt"
+   }
+  },
+  {
+   "tool": "grep",
+   "sessionID": "ses_follower",
+   "id": "call_6",
+   "input": {
+    "pattern": "bye"
+   }
+  },
+  {
+   "tool": "shell",
+   "sessionID": "ses_follower",
+   "id": "call_7",
+   "input": {
+    "command": "ls nonexist"
+   }
+  },
+  {
+   "tool": "shell",
+   "sessionID": "ses_follower",
+   "id": "call_8",
+   "input": {
+    "command": "curl http://x"
+   }
+  }
+ ],
+ "after": [
+  {
+   "tool": "shell",
+   "sessionID": "ses_follower",
+   "id": "call_1",
+   "input": {
+    "command": "git status --short"
+   },
+   "status": "completed",
+   "result": {
+    "output": {
+     "exitCode": 0,
+     "wallTimeSeconds": 0.002,
+     "output": "?? a.txt\n"
+    },
+    "metadata": {
+     "status": "completed",
+     "truncated": false,
+     "exit": 0
+    }
+   }
+  },
+  {
+   "tool": "write",
+   "sessionID": "ses_follower",
+   "id": "call_3",
+   "input": {
+    "path": "src/new.txt",
+    "content": "x"
+   },
+   "status": "completed",
+   "result": {
+    "output": "Created file successfully: src/new.txt"
+   }
+  },
+  {
+   "tool": "edit",
+   "sessionID": "ses_follower",
+   "id": "call_4",
+   "input": {
+    "path": "a.txt",
+    "oldString": "hello",
+    "newString": "bye"
+   },
+   "status": "completed",
+   "result": {
+    "output": "Edited a.txt (1 replacement)",
+    "metadata": {
+     "files": [
+      {
+       "file": "a.txt",
+       "patch": "Index: a.txt\n===================================================================\n--- a.txt\n+++ a.txt\n@@ -1,1 +1,1 @@\n-hello\n+bye\n",
+       "status": "modified",
+       "additions": 1,
+       "deletions": 1
+      }
+     ]
+    }
+   }
+  },
+  {
+   "tool": "read",
+   "sessionID": "ses_follower",
+   "id": "call_5",
+   "input": {
+    "path": "a.txt"
+   },
+   "status": "completed",
+   "result": {
+    "output": {
+     "type": "text",
+     "offset": 1,
+     "content": "bye\n"
+    },
+    "metadata": {
+     "truncated": false
+    }
+   }
+  },
+  {
+   "tool": "grep",
+   "sessionID": "ses_follower",
+   "id": "call_6",
+   "input": {
+    "pattern": "bye"
+   },
+   "status": "completed",
+   "result": {
+    "output": [
+     {
+      "entry": {
+       "path": "a.txt",
+       "type": "file"
+      },
+      "line": 1,
+      "offset": 0,
+      "text": "bye\n",
+      "submatches": [
+       "[depth]"
+      ]
+     }
+    ],
+    "metadata": {
+     "matches": 1,
+     "truncated": false
+    }
+   }
+  },
+  {
+   "tool": "shell",
+   "sessionID": "ses_follower",
+   "id": "call_7",
+   "input": {
+    "command": "ls nonexist"
+   },
+   "status": "completed",
+   "result": {
+    "output": {
+     "exitCode": 2,
+     "wallTimeSeconds": 0.002,
+     "output": "ls: cannot access 'nonexist': No such file or directory\n"
+    },
+    "metadata": {
+     "status": "completed",
+     "truncated": false,
+     "exit": 2
+    }
+   }
+  },
+  {
+   "tool": "shell",
+   "sessionID": "ses_follower",
+   "id": "call_8",
+   "input": {
+    "command": "curl http://x"
+   },
+   "status": "error",
+   "error": {
+    "_tag": "Tool.Error"
+   }
+  }
+ ],
+ "events": {
+  "started": {
+   "type": "session.execution.started",
+   "data": {
+    "sessionID": "ses_follower"
+   }
+  },
+  "step": {
+   "type": "session.step.ended",
+   "data": {
+    "sessionID": "ses_follower",
+    "assistantMessageID": "msg_24173c7a0001rxsYI7fo7igUIa",
+    "finish": "tool-calls",
+    "rawFinish": "tool_calls",
+    "cost": 0,
+    "tokens": {
+     "input": 100,
+     "output": 10,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "snapshot": "753afd65888e2456aef116f9253a82d0b3fb014a",
+    "files": []
+   }
+  },
+  "succeeded": {
+   "type": "session.execution.succeeded",
+   "data": {
+    "sessionID": "ses_follower"
+   }
+  },
+  "retry": {
+   "type": "session.retry.scheduled",
+   "data": {
+    "sessionID": "ses_follower",
+    "assistantMessageID": "msg_241782ca4001dggNn4Gcyp5als",
+    "attempt": 2,
+    "at": 1796394726233,
+    "error": {
+     "type": "provider.transport",
+     "message": "ECONNREFUSED: Unable to connect. Is the computer able to access the url?"
+    }
+   }
+  },
+  "failed": {
+   "type": "session.execution.failed",
+   "data": {
+    "sessionID": "ses_follower",
+    "error": {
+     "type": "provider.transport",
+     "message": "ECONNREFUSED: Unable to connect. Is the computer able to access the url?"
+    }
+   }
+  },
+  "interrupted": {
+   "type": "session.execution.interrupted",
+   "data": {
+    "sessionID": "ses_follower",
+    "reason": "user"
+   }
+  }
+ },
+ "refusals": {
+  "_comment": "One headless run (opencode run, kit managed config) recorded in order from OpenCode 2.4.4: an allowed command, a denied command, an unlisted command (asked, auto-rejected), a read outside the worktree, a write the managed tool.use policy refuses, a disabled tool (webfetch), invalid arguments (not a refusal) and a write under /work outside the worktree. Hook and event payloads as recorded, with tool descriptions and results dropped and each BlockedError rules list trimmed to 11 of its 397 rules, in order, the deny that matched kept.",
+  "steps": [
+   {
+    "event": {
+     "type": "session.execution.started",
+     "data": {
+      "sessionID": "ses_follower"
+     }
+    }
+   },
+   {
+    "hook": "tool.execute.before",
+    "payload": {
+     "tool": "shell",
+     "codemode": false,
+     "sessionID": "ses_follower",
+     "agent": "build",
+     "messageID": "msg_241b28233001EvvRpmpkzd3E15",
+     "id": "call_2",
+     "input": {
+      "command": "git status"
+     }
+    }
+   },
+   {
+    "hook": "tool.execute.after",
+    "payload": {
+     "tool": "shell",
+     "codemode": false,
+     "sessionID": "ses_follower",
+     "agent": "build",
+     "messageID": "msg_241b28233001EvvRpmpkzd3E15",
+     "id": "call_2",
+     "input": {
+      "command": "git status"
+     },
+     "status": "completed"
+    }
+   },
+   {
+    "hook": "tool.execute.before",
+    "payload": {
+     "tool": "shell",
+     "codemode": false,
+     "sessionID": "ses_follower",
+     "agent": "build",
+     "messageID": "msg_241b282e8001eVppv2zUt4JQze",
+     "id": "call_3",
+     "input": {
+      "command": "git push origin main"
+     }
+    }
+   },
+   {
+    "hook": "tool.execute.after",
+    "payload": {
+     "tool": "shell",
+     "codemode": false,
+     "sessionID": "ses_follower",
+     "agent": "build",
+     "messageID": "msg_241b282e8001eVppv2zUt4JQze",
+     "id": "call_3",
+     "input": {
+      "command": "git push origin main"
+     },
+     "status": "error",
+     "error": {
+      "_tag": "Tool.Error",
+      "message": "Permission denied: shell",
+      "error": {
+       "_tag": "Permission.BlockedError",
+       "rules": [
+        {
+         "action": "*",
+         "resource": "*",
+         "effect": "allow"
+        },
+        {
+         "action": "shell",
+         "resource": "*",
+         "effect": "ask"
+        },
+        {
+         "action": "shell",
+         "resource": "git status*",
+         "effect": "allow"
+        },
+        {
+         "action": "shell",
+         "resource": "git push*",
+         "effect": "deny"
+        },
+        {
+         "action": "shell",
+         "resource": "git -C * push*",
+         "effect": "deny"
+        },
+        {
+         "action": "shell",
+         "resource": "TMPDIR=*..* mfr-test*",
+         "effect": "deny"
+        },
+        {
+         "action": "shell",
+         "resource": "*",
+         "effect": "ask"
+        },
+        {
+         "action": "shell",
+         "resource": "git status*",
+         "effect": "allow"
+        },
+        {
+         "action": "shell",
+         "resource": "git push*",
+         "effect": "deny"
+        },
+        {
+         "action": "shell",
+         "resource": "git -C * push*",
+         "effect": "deny"
+        },
+        {
+         "action": "shell",
+         "resource": "TMPDIR=*..* mfr-test*",
+         "effect": "deny"
+        }
+       ],
+       "permission": "shell",
+       "resources": [
+        "git push origin main"
+       ]
+      }
+     }
+    }
+   },
+   {
+    "event": {
+     "type": "session.tool.failed",
+     "data": {
+      "sessionID": "ses_follower",
+      "assistantMessageID": "msg_241b282e8001eVppv2zUt4JQze",
+      "id": "call_3",
+      "error": {
+       "type": "permission.rejected",
+       "message": "Permission denied: shell"
+      },
+      "executed": false
+     }
+    }
+   },
+   {
+    "hook": "tool.execute.before",
+    "payload": {
+     "tool": "shell",
+     "codemode": false,
+     "sessionID": "ses_follower",
+     "agent": "build",
+     "messageID": "msg_241b28311001aAW4umzulMV9PH",
+     "id": "call_4",
+     "input": {
+      "command": "make build"
+     }
+    }
+   },
+   {
+    "event": {
+     "type": "permission.asked",
+     "data": {
+      "id": "per_241b28326001BcsLXaZqJOCggb",
+      "sessionID": "ses_follower",
+      "action": "shell",
+      "resources": [
+       "make build"
+      ],
+      "save": [
+       "make build *"
+      ],
+      "source": {
+       "type": "tool",
+       "messageID": "msg_241b28311001aAW4umzulMV9PH",
+       "id": "call_4"
+      }
+     }
+    }
+   },
+   {
+    "hook": "tool.execute.after",
+    "payload": {
+     "tool": "shell",
+     "codemode": false,
+     "sessionID": "ses_follower",
+     "agent": "build",
+     "messageID": "msg_241b28311001aAW4umzulMV9PH",
+     "id": "call_4",
+     "input": {
+      "command": "make build"
+     },
+     "status": "error",
+     "error": {
+      "_tag": "Tool.Error",
+      "message": "This non-interactive run cannot ask the user for permission, so the request was rejected. Continue without this action.",
+      "error": {
+       "_tag": "Permission.CorrectedError",
+       "feedback": "This non-interactive run cannot ask the user for permission, so the request was rejected. Continue without this action."
+      }
+     }
+    }
+   },
+   {
+    "event": {
+     "type": "permission.replied",
+     "data": {
+      "sessionID": "ses_follower",
+      "requestID": "per_241b28326001BcsLXaZqJOCggb",
+      "reply": "reject"
+     }
+    }
+   },
+   {
+    "event": {
+     "type": "session.tool.failed",
+     "data": {
+      "sessionID": "ses_follower",
+      "assistantMessageID": "msg_241b28311001aAW4umzulMV9PH",
+      "id": "call_4",
+      "error": {
+       "type": "permission.rejected",
+       "message": "This non-interactive run cannot ask the user for permission, so the request was rejected. Continue without this action."
+      },
+      "executed": false
+     }
+    }
+   },
+   {
+    "hook": "tool.execute.before",
+    "payload": {
+     "tool": "read",
+     "codemode": false,
+     "sessionID": "ses_follower",
+     "agent": "build",
+     "messageID": "msg_241b2833f001q2PEtoP7HW2cAk",
+     "id": "call_5",
+     "input": {
+      "path": "/etc/hostname"
+     }
+    }
+   },
+   {
+    "event": {
+     "type": "permission.asked",
+     "data": {
+      "id": "per_241b28350001hzwKfIqlHQo36U",
+      "sessionID": "ses_follower",
+      "action": "external_directory",
+      "resources": [
+       "/etc/*"
+      ],
+      "save": [
+       "/etc/*"
+      ],
+      "source": {
+       "type": "tool",
+       "messageID": "msg_241b2833f001q2PEtoP7HW2cAk",
+       "id": "call_5"
+      }
+     }
+    }
+   },
+   {
+    "hook": "tool.execute.after",
+    "payload": {
+     "tool": "read",
+     "codemode": false,
+     "sessionID": "ses_follower",
+     "agent": "build",
+     "messageID": "msg_241b2833f001q2PEtoP7HW2cAk",
+     "id": "call_5",
+     "input": {
+      "path": "/etc/hostname"
+     },
+     "status": "error",
+     "error": {
+      "_tag": "Tool.Error",
+      "message": "This non-interactive run cannot ask the user for permission, so the request was rejected. Continue without this action.",
+      "error": {
+       "_tag": "Permission.CorrectedError",
+       "feedback": "This non-interactive run cannot ask the user for permission, so the request was rejected. Continue without this action."
+      }
+     }
+    }
+   },
+   {
+    "event": {
+     "type": "permission.replied",
+     "data": {
+      "sessionID": "ses_follower",
+      "requestID": "per_241b28350001hzwKfIqlHQo36U",
+      "reply": "reject"
+     }
+    }
+   },
+   {
+    "event": {
+     "type": "session.tool.failed",
+     "data": {
+      "sessionID": "ses_follower",
+      "assistantMessageID": "msg_241b2833f001q2PEtoP7HW2cAk",
+      "id": "call_5",
+      "error": {
+       "type": "permission.rejected",
+       "message": "This non-interactive run cannot ask the user for permission, so the request was rejected. Continue without this action."
+      },
+      "executed": false
+     }
+    }
+   },
+   {
+    "hook": "tool.execute.before",
+    "payload": {
+     "tool": "write",
+     "codemode": false,
+     "sessionID": "ses_follower",
+     "agent": "build",
+     "messageID": "msg_241b28365001LmzNfUu0Rdrz1I",
+     "id": "call_6",
+     "input": {
+      "path": ".opencode/x",
+      "content": "abc"
+     }
+    }
+   },
+   {
+    "hook": "tool.execute.after",
+    "payload": {
+     "tool": "write",
+     "codemode": false,
+     "sessionID": "ses_follower",
+     "agent": "build",
+     "messageID": "msg_241b28365001LmzNfUu0Rdrz1I",
+     "id": "call_6",
+     "input": {
+      "path": ".opencode/x",
+      "content": "abc"
+     },
+     "status": "error",
+     "error": {
+      "_tag": "Tool.Error",
+      "message": "Blocked by configuration policy",
+      "error": {
+       "_tag": "Permission.BlockedError",
+       "rules": [
+        {
+         "action": "*",
+         "resource": "*",
+         "effect": "allow"
+        },
+        {
+         "action": "edit",
+         "resource": "*",
+         "effect": "allow"
+        }
+       ],
+       "permission": "edit",
+       "resources": [
+        ".opencode/x"
+       ],
+       "reason": "Blocked by configuration policy"
+      }
+     }
+    }
+   },
+   {
+    "event": {
+     "type": "session.tool.failed",
+     "data": {
+      "sessionID": "ses_follower",
+      "assistantMessageID": "msg_241b28365001LmzNfUu0Rdrz1I",
+      "id": "call_6",
+      "error": {
+       "type": "permission.rejected",
+       "message": "Blocked by configuration policy"
+      },
+      "executed": false
+     }
+    }
+   },
+   {
+    "hook": "tool.execute.before",
+    "payload": {
+     "tool": "webfetch",
+     "codemode": false,
+     "sessionID": "ses_follower",
+     "agent": "build",
+     "messageID": "msg_241b283a6001Of6zS9q2qcOJFS",
+     "id": "call_8",
+     "input": {
+      "url": "http://example.invalid/"
+     }
+    }
+   },
+   {
+    "event": {
+     "type": "session.tool.failed",
+     "data": {
+      "sessionID": "ses_follower",
+      "assistantMessageID": "msg_241b283a6001Of6zS9q2qcOJFS",
+      "id": "call_8",
+      "error": {
+       "type": "tool.execution",
+       "message": "No tool named \"webfetch\" is currently available. Please use a tool from the available tool list."
+      },
+      "executed": false
+     }
+    }
+   },
+   {
+    "hook": "tool.execute.before",
+    "payload": {
+     "tool": "read",
+     "codemode": false,
+     "sessionID": "ses_follower",
+     "agent": "build",
+     "messageID": "msg_241b283ef001G3aHJ0rJXLwOtp",
+     "id": "call_10",
+     "input": {
+      "nope": 1
+     }
+    }
+   },
+   {
+    "hook": "tool.execute.after",
+    "payload": {
+     "tool": "read",
+     "codemode": false,
+     "sessionID": "ses_follower",
+     "agent": "build",
+     "messageID": "msg_241b283ef001G3aHJ0rJXLwOtp",
+     "id": "call_10",
+     "input": {
+      "nope": 1
+     },
+     "status": "error",
+     "error": {
+      "_tag": "Tool.Error",
+      "message": "Invalid arguments for tool \"read\":\n- path: Missing key\n\nArguments provided:\n{\n  \"nope\": 1\n}\n\nUpdate the arguments and call the tool again."
+     }
+    }
+   },
+   {
+    "event": {
+     "type": "session.tool.failed",
+     "data": {
+      "sessionID": "ses_follower",
+      "assistantMessageID": "msg_241b283ef001G3aHJ0rJXLwOtp",
+      "id": "call_10",
+      "error": {
+       "type": "tool.execution",
+       "message": "Invalid arguments for tool \"read\":\n- path: Missing key\n\nArguments provided:\n{\n  \"nope\": 1\n}\n\nUpdate the arguments and call the tool again."
+      },
+      "executed": false
+     }
+    }
+   },
+   {
+    "hook": "tool.execute.before",
+    "payload": {
+     "tool": "write",
+     "codemode": false,
+     "sessionID": "ses_follower",
+     "agent": "build",
+     "messageID": "msg_241b2840d001CIshx1Ri8P59A1",
+     "id": "call_11",
+     "input": {
+      "path": "/work/home/x.txt",
+      "content": "abc"
+     }
+    }
+   },
+   {
+    "event": {
+     "type": "permission.asked",
+     "data": {
+      "id": "per_241b2842500138D15zALj1L9tC",
+      "sessionID": "ses_follower",
+      "action": "external_directory",
+      "resources": [
+       "/work/home/*"
+      ],
+      "save": [
+       "/work/home/*"
+      ],
+      "source": {
+       "type": "tool",
+       "messageID": "msg_241b2840d001CIshx1Ri8P59A1",
+       "id": "call_11"
+      }
+     }
+    }
+   },
+   {
+    "hook": "tool.execute.after",
+    "payload": {
+     "tool": "write",
+     "codemode": false,
+     "sessionID": "ses_follower",
+     "agent": "build",
+     "messageID": "msg_241b2840d001CIshx1Ri8P59A1",
+     "id": "call_11",
+     "input": {
+      "path": "/work/home/x.txt",
+      "content": "abc"
+     },
+     "status": "error",
+     "error": {
+      "_tag": "Tool.Error",
+      "message": "This non-interactive run cannot ask the user for permission, so the request was rejected. Continue without this action.",
+      "error": {
+       "_tag": "Permission.CorrectedError",
+       "feedback": "This non-interactive run cannot ask the user for permission, so the request was rejected. Continue without this action."
+      }
+     }
+    }
+   },
+   {
+    "event": {
+     "type": "permission.replied",
+     "data": {
+      "sessionID": "ses_follower",
+      "requestID": "per_241b2842500138D15zALj1L9tC",
+      "reply": "reject"
+     }
+    }
+   },
+   {
+    "event": {
+     "type": "session.tool.failed",
+     "data": {
+      "sessionID": "ses_follower",
+      "assistantMessageID": "msg_241b2840d001CIshx1Ri8P59A1",
+      "id": "call_11",
+      "error": {
+       "type": "permission.rejected",
+       "message": "This non-interactive run cannot ask the user for permission, so the request was rejected. Continue without this action."
+      },
+      "executed": false
+     }
+    }
+   },
+   {
+    "event": {
+     "type": "session.execution.succeeded",
+     "data": {
+      "sessionID": "ses_follower"
+     }
+    }
+   }
+  ]
+ }
+}

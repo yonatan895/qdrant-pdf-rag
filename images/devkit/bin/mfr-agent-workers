@@ -2,7 +2,16 @@
 """Start and collect OpenCode workers under herdr-core, mode (a) of #1172.
 
     mfr-agent-workers start   --repo DIR --tasks FILE [--base REF] [--prefix NAME] [--worktrees DIR]
+                              [--time-limit SECONDS]
     mfr-agent-workers collect --tasks FILE [--prefix NAME] [--timeout SECONDS] [--logs DIR]
+                              [--repo DIR | --worktrees DIR] [--strict-decisions]
+    mfr-agent-workers hc ARGS...              hc against the workers' core (read, send, kill, ls, attach)
+    mfr-agent-workers review --repo DIR [--into DIR]
+                                              fetch a worker repository's branches into a review clone
+    mfr-agent-workers git --repo DIR [--into DIR] {log,show,diff} [ARGS]
+                                              the same fetch, then that git read in the review clone
+    mfr-agent-workers observe [NAME | controller/NAME]
+                                              view a terminal with OSC, DCS, APC, PM and SOS strings removed
 
 The tasks file holds one worker per line, `<id><TAB><task>`; `#` lines and blank lines
 are skipped. An id is 1 to 32 of [a-z0-9-], starting with a letter or digit. A task
@@ -17,46 +26,141 @@ worker its own git worktree and branch (`agents/<prefix>-<id>`, from
 --base, default HEAD) and launches it in the background as the hc terminal
 `<prefix>-<id>`:
 
-    hc run --bg --name <prefix>-<id> --cwd <worktree> --no-parent -- \
-        env OPENCODE_CONFIG=<briefs>/<prefix>-<id>.json mfr-opencode run "<start line>"
+    hc run --bg --name <prefix>-<id> --cwd <worktree> --no-parent \
+        --label herdr.space=mfr --label herdr.tab=<prefix>-<id> -- \
+        <python> <this script> supervise --limit <seconds> -- \
+        mfr-opencode run --mfr-config <briefs>/<prefix>-<id>.json --mfr-worker <prefix>-<id> "<start line>"
 
 The brief is not the prompt. start writes it to <briefs>/<prefix>-<id>.md (<briefs> is
 `.briefs` under the worktrees directory, outside every worktree) and a small config
 beside it that loads the file as OpenCode instructions and turns off the tools a worker
 does not need. OpenCode drops old turns well before the model's limit, so a brief sent
 as the first message is forgotten a few dozen steps in; instructions are sent every
-step (#1196). hc does not pass the caller's environment on, hence `env`. The managed
+step. hc run passes no environment, so mfr-opencode takes the config and the worker
+name as flags and exports OPENCODE_CONFIG and MFR_WORKER itself (an `env` wrapper in front
+made hc see the agent as "env"; with the supervisor in front hc names the
+interpreter). MFR_WORKER names the kit follower plugin's ledger,
+/work/.mfr/ledger/<prefix>-<id>.jsonl (docs/agents-vm.md#follower-plugin). The two labels
+put the workers in herdr-app's view, space "mfr", one tab per worker. The managed
 /etc/opencode/opencode.json still applies (probed on OpenCode 2.2.5 and 2.3.0 in a
-container; docs/agents-vm.md#required-settings).
+container and on 2.4.4 in a sandbox; docs/agents-vm.md#required-settings).
+
+Standing decisions (docs/agents-vm.md#standing-decisions): MFR_DECISIONS_FILE names the
+maintainer's file, mounted read-only. start hashes its bytes, prints
+`standing-decisions=sha256:<hex> decisions=<n>` (or `standing-decisions=absent` with no
+file), reports malformed lines by number and ignores them, refuses an unreadable file or
+one over the limits, puts `STANDING DECISIONS sha256:<hex>` at the top of each brief and
+writes <briefs>/<name>.meta.json ({decisions_sha256, decisions_bytes, started, base}).
+
+Each worker has a wall-clock time limit: --time-limit, else MFR_AGENT_TIME_LIMIT_S, else
+3300 s (1 to 86400). OpenCode `run` waits without limit for the background jobs its
+prompt started, and a command that outlives its own timeout is moved to the background,
+so a hung test would otherwise hold the worker for good. `supervise` is the program hc
+runs: it starts the worker, forwards SIGTERM, SIGHUP and SIGINT to it (so `hc kill`
+still ends it), and passes its exit code through. At the limit it prints a fixed line,
+sends the worker SIGTERM, then SIGKILL to the worker and everything below it after
+10 s, and exits 124. The timer lives in the hc terminal, so it holds when this process
+or the controller goes away (docs/agents-vm.md#worker-time-limit).
 
 mfr-opencode adds --standalone and the offline settings (docs/agents-vm.md). collect
 runs `hc wait --json` for each worker, saves `hc read` to <logs>/<name>.log and prints
-one line per worker. It exits 0 only when every worker ended by exiting 0. The
-workers keep running if this process, its terminal or the viewer goes away; collect
-again from any shell. Messages are fixed text plus ids and exit codes.
+one line per worker, ending in `decisions=current|stale|absent`: the hash in the worker's
+meta file against the file now (found through the same --repo and --worktrees as start;
+a missing or malformed meta file is stale while a decisions file exists). A worker
+stopped at its time limit (exit 124 and the supervisor's line in its log) gets
+`stopped=time-limit` on its line. Each line also names the worker's open advisor notes,
+`notes=<n>` and `notes_file=/work/.mfr/notes/<name>.md` (`notes=unknown` while the advisor is
+off or down, which the summary reports as `advisor=absent`; docs/agents-vm.md#advisor),
+and its last test run as mfr-test recorded it, `tests=<runs> last_test_exit=<code>
+last_test_counts=failed:<n>,errors:<n>,passed:<n>,skipped:<n>` (`unknown` when the worker left no run
+records, as before its first run or from an older kit image; `none` counts without a summary line;
+docs/agents-vm.md#test-runs),
+and `retries=<n>` before the notes: the provider retries (a rate limit, say) its run met, the end record's
+retry_total in its ledger under /work/.mfr/ledger (`unknown` without one; docs/agents-vm.md#follower-plugin).
+It exits 0 only when every worker ended by exiting 0,
+and with --strict-decisions only when none is stale either. The workers keep running if
+this process, its terminal or the viewer goes away; collect again from any shell.
+Messages are fixed text plus ids, exit codes and the limit.
+
+In the controller's container (docs/agents-vm.md#controller-isolation), which runs as its own uid
+and sees /work read-only, MFR_WORKERS_HC_SOCKET names the workers' hc core. Every hc call then goes
+to that socket, without the HC_* variables of the controller's own core (they would point hc at that
+core, or make a worker terminal the parent). start runs in the workers' container: the tasks and
+their briefs, read here, are written there with `hc file write` under /work/.mfr/handoff/, and start
+itself runs there in a foreground hc terminal, its output and exit code passed through. collect runs
+here (hc wait and read, the meta files read-only) and saves logs under ~/agent-logs by default.
+`hc ARGS` runs hc against the workers' core. `review` fetches a worker repository's branches into
+a review clone the controller owns (default ~/review/<name>), as refs/remotes/worker/*: git there
+reads no system or global configuration, no hooks or fsmonitor, and only the file protocol. Git
+itself refuses the workers' repositories to the controller's uid (another user's), so their
+configuration and hooks never run there; read the clone instead.
 """
 from __future__ import annotations
 
 import argparse
 import contextlib
+import datetime
+import hashlib
 import json
 import os
 import re
+import signal
+import stat
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
+from types import FrameType
 
 ID = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
+WORKERS_SOCKET_ENV = "MFR_WORKERS_HC_SOCKET"  # set in the controller's container only
+HANDOFF = Path("/work/.mfr/handoff")
+START_WAIT_S = 3600  # the forwarded start's hc run check-in: the warm-up alone may take 600 s
+# Fetch a worker repository's branches as data: no configuration but the command line's, no hooks,
+# no fsmonitor, only the file protocol, every object checked.
+REVIEW_GIT = ("-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "protocol.allow=never",
+              "-c", "protocol.file.allow=always", "-c", "transfer.fsckObjects=true")
 WORKER = "mfr-opencode"
 WARM_UP = "Reply with the single word OK. Do not use any tool."
 START = ("Carry out the task in your instructions under the heading TASK BRIEF. It is the only task. "
          "If you lose track, re-read that block and continue. Start now.")
 # Tools a worker turn never needs; each one costs prompt tokens on every step (#1196).
 WORKER_TOOLS_OFF = ("execute", "question", "subagent", "task")
+# The standing-decisions file contract (docs/agents-vm.md#standing-decisions).
+DECISIONS_MAX_BYTES = 8192
+DECISIONS_MAX = 40
+DECISION = re.compile(r"- (\d{4}-\d{2}-\d{2}) +(\S.*)")
+CHECK = re.compile(r"  check: added=(.+)")
+SHA256 = re.compile(r"[0-9a-f]{64}")
+COMMIT = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")  # SHA-1 or SHA-256 object names
+
+# Wall-clock limit per worker. The longest completed calibration run of the hosted
+# flash-class model took 2,445 s on a shared host (where about half of a run's wall time
+# was waiting for a test slot); 3,300 s leaves about 35% on top and ends before collect's
+# default 3,600 s wait, so a default collect reports the stop
+# (docs/agents-vm.md#worker-time-limit).
+DEFAULT_TIME_LIMIT_S = 3300
+MAX_TIME_LIMIT_S = 86400
+TIME_LIMIT_ENV = "MFR_AGENT_TIME_LIMIT_S"
+GRACE_S = 10  # between SIGTERM and SIGKILL at the limit
+TIME_LIMIT_RC = 124
+TIME_LIMIT_LINE = "mfr-agent-workers: worker stopped at its time limit of {limit} s (worker rc {rc})"
+NOTES_DIR = "/work/.mfr/notes"  # the advisor's notes, mounted read-only (docs/agents-vm.md#advisor)
+TEST_RUNS_DIR = "/work/.mfr/tests"  # mfr-test's run records (docs/agents-vm.md#test-runs)
+TEST_RUNS_MAX = 1 << 20  # mfr-test stops its records there
+# The workers' follower ledgers (docs/agents-vm.md#follower-plugin): /work is read-only in the controller,
+# whose own MFR_LEDGER_DIR is elsewhere. collect reads each one's tail for the end record's retry_total.
+WORKERS_LEDGER_DIR = "/work/.mfr/ledger"
+LEDGER_TAIL = 64 * 1024
 
 
 class Refused(Exception):
     pass
+
+
+class Replaced(Exception):
+    """The decisions file seen here has no name on the host any more: it was saved by rename,
+    and a single-file bind mount keeps the old inode."""
 
 
 def tasks(path: Path, *, briefs: bool = True) -> list[tuple[str, str]]:
@@ -93,6 +197,22 @@ def hc() -> str:
     return os.environ.get("MFR_HC_BIN", "hc")
 
 
+def workers_socket() -> str | None:
+    """The workers' hc core seen from the controller's container, or None elsewhere."""
+    return os.environ.get(WORKERS_SOCKET_ENV) or None
+
+
+def hc_env() -> dict[str, str] | None:
+    """The environment for hc: unchanged in the workers' container; in the controller's, HC_SOCKET names
+    the workers' core and no other HC_* variable is kept."""
+    socket = workers_socket()
+    if socket is None:
+        return None
+    env = {key: value for key, value in os.environ.items() if not key.startswith("HC_")}
+    env["HC_SOCKET"] = socket
+    return env
+
+
 def run(argv: list[str], **kwargs) -> subprocess.CompletedProcess[str]:
     return subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False, **kwargs)
 
@@ -104,6 +224,116 @@ def state_db() -> Path:
         return Path(configured)
     data = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local/share")
     return Path(data) / "opencode" / (configured or "opencode.db")
+
+
+def decisions_bytes() -> bytes | None:
+    """The standing-decisions file named by MFR_DECISIONS_FILE, or None when there is none.
+    Raises Replaced for a file with no links left, OSError for any other read failure."""
+    configured = os.environ.get("MFR_DECISIONS_FILE", "")
+    if not configured:
+        return None
+    try:
+        with open(configured, "rb") as handle:
+            if os.fstat(handle.fileno()).st_nlink == 0:
+                raise Replaced
+            return handle.read()
+    except FileNotFoundError:
+        return None
+
+
+def parse_decisions(data: bytes) -> tuple[list[dict], list[tuple[int, str]]]:
+    """The decisions in the file, oldest first, and the (line, reason) of each ignored line.
+
+    A decision is `- YYYY-MM-DD <text>`; lines indented by two spaces continue it, and one
+    `  check: added=<regex> [paths=<glob>]` line among them is its mechanical hint. Blank
+    lines and `#` lines are free text. Raises UnicodeDecodeError for bytes that are not UTF-8."""
+    decisions: list[dict] = []
+    ignored: list[tuple[int, str]] = []
+    current: dict | None = None
+    for number, line in enumerate(data.decode("utf-8").splitlines(), 1):
+        if not line.strip() or line.startswith("#"):
+            current = None
+            continue
+        bullet = DECISION.fullmatch(line)
+        if bullet:
+            try:
+                datetime.date.fromisoformat(bullet.group(1))
+            except ValueError:
+                bullet = None
+        if bullet:
+            current = {"line": number, "date": bullet.group(1), "text": bullet.group(2), "added": None,
+                       "paths": None}
+            decisions.append(current)
+            continue
+        check = CHECK.fullmatch(line)
+        if not check and line.startswith("  ") and line.lstrip().startswith("check:"):
+            ignored.append((number, "a check line that is not 'check: added=<regex> [paths=<glob>]'"))
+            continue
+        if check:
+            added, _, paths = check.group(1).rpartition(" paths=")
+            if not added or not paths or " " in paths:
+                added, paths = check.group(1), ""
+            if current is None:
+                ignored.append((number, "a check line with no decision above it"))
+            elif current["added"] is not None:
+                ignored.append((number, "a second check line for one decision"))
+            else:
+                try:
+                    re.compile(added)
+                except re.error:
+                    ignored.append((number, "a check regex that does not compile"))
+                    continue
+                current["added"], current["paths"] = added, paths or None
+            continue
+        if line.startswith("  ") and current is not None:
+            current["text"] += " " + line.strip()
+            continue
+        ignored.append((number, "not a decision bullet '- YYYY-MM-DD <text>' or a line under one"))
+        current = None
+    return decisions, ignored
+
+
+def standing_decisions() -> bytes | None:
+    """start's reading of the file: refuses what a worker could not be held to, reports the rest."""
+    try:
+        data = decisions_bytes()
+        if data is None:
+            print("standing-decisions=absent")
+            return None
+        decisions, ignored = parse_decisions(data)
+    except Replaced:
+        raise Refused("the standing-decisions file was replaced on the host after the container started; "
+                      "restart the container; no worker was started") from None
+    except (OSError, UnicodeDecodeError):
+        raise Refused("the standing-decisions file is unreadable or not UTF-8 text; no worker was started") from None
+    if len(data) > DECISIONS_MAX_BYTES:
+        raise Refused(f"the standing-decisions file is over {DECISIONS_MAX_BYTES} bytes; no worker was started")
+    if len(decisions) > DECISIONS_MAX:
+        raise Refused(f"the standing-decisions file holds more than {DECISIONS_MAX} decisions; "
+                      "no worker was started")
+    for number, reason in ignored:
+        print(f"standing-decisions: line {number} ignored: {reason}")
+    print(f"standing-decisions=sha256:{hashlib.sha256(data).hexdigest()} decisions={len(decisions)}")
+    return data
+
+
+def decisions_state(meta_path: Path | None, now: str | None) -> str:
+    """current, stale or absent for one worker. `now` is the file's hash now (None: no file).
+    The meta file is written in a worker-writable tree, so only a well-formed record whose
+    hash equals the file's counts as current; anything else is stale while a file exists."""
+    started: object = "unknown"
+    if meta_path is not None:
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError):
+            meta = None
+        if isinstance(meta, dict):
+            value = meta.get("decisions_sha256", "unknown")
+            if value is None or (isinstance(value, str) and SHA256.fullmatch(value)):
+                started = value
+    if now is None:
+        return "absent" if started in (None, "unknown") else "stale"
+    return "current" if started == now else "stale"
 
 
 def warm_up(cwd: Path) -> None:
@@ -120,25 +350,156 @@ def warm_up(cwd: Path) -> None:
     print("warm-up=done")
 
 
-def write_brief(briefs: Path, name: str, task: str) -> Path:
-    """The brief and the per-worker config that loads it as instructions; returns the config."""
+def write_brief(briefs: Path, name: str, task: str, meta: dict) -> Path:
+    """The brief, the per-worker config that loads it as instructions and the meta record of
+    what the worker started under; returns the config."""
     brief = briefs / f"{name}.md"
     config = briefs / f"{name}.json"
+    record = briefs / f"{name}.meta.json"
+    head = f"STANDING DECISIONS sha256:{meta['decisions_sha256']}\n\n" if meta["decisions_sha256"] else ""
     try:
-        brief.write_text("TASK BRIEF\n\n" + task + "\n", encoding="utf-8")
+        brief.write_text(head + "TASK BRIEF\n\n" + task + "\n", encoding="utf-8")
         config.write_text(json.dumps({"instructions": [str(brief)],
                                       "tools": dict.fromkeys(WORKER_TOOLS_OFF, False)}) + "\n", encoding="utf-8")
+        record.write_text(json.dumps(meta, sort_keys=True) + "\n", encoding="utf-8")
     except OSError:
         # Leave no half-written brief behind: it would read as "already started" next time.
-        for leftover in (brief, config):
+        for leftover in (brief, config, record):
             with contextlib.suppress(OSError):
                 leftover.unlink()
         raise Refused("a worker brief could not be written; no worker was started") from None
     return config
 
 
-def start(args: argparse.Namespace) -> int:
+def time_limit(flag: str | None) -> int:
+    """--time-limit, else MFR_AGENT_TIME_LIMIT_S, else the default; whole seconds 1 to 86400."""
+    raw = flag if flag is not None else os.environ.get(TIME_LIMIT_ENV) or str(DEFAULT_TIME_LIMIT_S)
+    if not raw.isdecimal() or not 1 <= int(raw) <= MAX_TIME_LIMIT_S:
+        raise Refused(f"the worker time limit (--time-limit or {TIME_LIMIT_ENV}) must be a whole number "
+                      f"of seconds from 1 to {MAX_TIME_LIMIT_S}")
+    return int(raw)
+
+
+def descendants(root: int) -> list[int]:
+    """Every live process below root, read from /proc (Linux)."""
+    children: dict[int, list[int]] = {}
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdecimal():
+            continue
+        with contextlib.suppress(OSError, ValueError, IndexError):
+            # Field 4 of stat, after the parenthesised command name (which may hold spaces).
+            ppid = int((entry / "stat").read_text().rsplit(")", 1)[1].split()[1])
+            children.setdefault(ppid, []).append(int(entry.name))
+    found: list[int] = []
+    queue = [root]
+    while queue:
+        for pid in children.get(queue.pop(), []):
+            found.append(pid)
+            queue.append(pid)
+    return found
+
+
+def kill_below(root: int) -> None:
+    for _ in range(3):  # a process may fork while the tree is read
+        pids = descendants(root)
+        if not pids:
+            return
+        for pid in pids:
+            with contextlib.suppress(OSError):
+                os.kill(pid, signal.SIGKILL)
+
+
+def subreaper() -> None:
+    """Become the reaper of orphans below this process, so a worker's detached children
+    stay findable for the kill at the limit (prctl PR_SET_CHILD_SUBREAPER; Linux)."""
+    with contextlib.suppress(Exception):
+        import ctypes
+        ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0)
+
+
+def exit_code(returncode: int) -> int:
+    return 128 - returncode if returncode < 0 else returncode
+
+
+def supervise(args: argparse.Namespace) -> int:
+    """Run the worker under its wall-clock limit; this is the program hc runs."""
+    command = args.command_argv[1:] if args.command_argv[:1] == ["--"] else args.command_argv
+    if not command or not 1 <= args.limit <= MAX_TIME_LIMIT_S or args.grace < 0:
+        raise Refused("supervise needs a limit from 1 to 86400 s and a command after --")
+    subreaper()
+    try:
+        child = subprocess.Popen(command)
+    except OSError:
+        raise Refused("the worker could not be started") from None
+
+    def forward(signum: int, _frame: FrameType | None) -> None:
+        with contextlib.suppress(OSError):
+            child.send_signal(signum)
+
+    for signum in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(signum, forward)
+    try:
+        return exit_code(child.wait(timeout=args.limit))
+    except subprocess.TimeoutExpired:
+        pass
+    with contextlib.suppress(OSError):
+        child.send_signal(signal.SIGTERM)
+    try:
+        child.wait(timeout=args.grace)
+    except subprocess.TimeoutExpired:
+        below = descendants(child.pid)
+        with contextlib.suppress(OSError):
+            child.kill()
+        for pid in below:
+            with contextlib.suppress(OSError):
+                os.kill(pid, signal.SIGKILL)
+        child.wait()
+    kill_below(os.getpid())  # whatever the worker left behind, reparented here
+    with contextlib.suppress(OSError):
+        print(TIME_LIMIT_LINE.format(limit=args.limit, rc=exit_code(child.returncode)), file=sys.stderr, flush=True)
+    return TIME_LIMIT_RC
+
+
+def forward_start(args: argparse.Namespace) -> int:
+    """start, from the controller: the tasks and briefs go to the workers' container, and start runs there."""
     work = tasks(args.tasks)
+    if args.time_limit is not None:
+        time_limit(args.time_limit)
+    if not ID.fullmatch(args.prefix):
+        raise Refused("--prefix must match the id pattern")
+    if not args.base or args.base.startswith("-"):
+        raise Refused("--base must name a commit, not an option")
+    if not args.repo.is_absolute() or (args.worktrees is not None and not args.worktrees.is_absolute()):
+        raise Refused("in the controller --repo and --worktrees are absolute paths, as the workers' container "
+                      "sees them")
+    env = hc_env()
+    stamp = datetime.datetime.now(datetime.UTC).strftime("%Y%m%dT%H%M%SZ")
+    token = os.urandom(4).hex()
+    handoff = HANDOFF / f"{args.prefix}-{stamp}-{token}"
+    files = [(f"{ident}.md", task + "\n") for ident, task in work]
+    files.append(("tasks.txt", "".join(f"{ident}\t@{ident}.md\n" for ident, _ in work)))
+    for name, text in files:
+        done = subprocess.run([hc(), "file", "write", str(handoff / name)], input=text, capture_output=True,
+                              text=True, env=env, check=False)
+        if done.returncode != 0:
+            raise Refused("the tasks could not be handed to the workers' container (hc file write failed); "
+                          "no worker was started")
+    argv = [hc(), "run", "--name", f"mfr-start-{token}", "--no-parent", "--cwd", str(HANDOFF), "--timeout",
+            str(START_WAIT_S), "--", sys.executable, "-I", str(Path(__file__).resolve()), "start",
+            "--repo", str(args.repo), "--tasks", str(handoff / "tasks.txt"), "--base", args.base,
+            "--prefix", args.prefix]
+    if args.worktrees is not None:
+        argv += ["--worktrees", str(args.worktrees)]
+    if args.time_limit is not None:
+        argv += ["--time-limit", args.time_limit]
+    return subprocess.run(argv, stdin=subprocess.DEVNULL, env=env, check=False).returncode
+
+
+def start(args: argparse.Namespace) -> int:
+    if workers_socket() is not None:
+        return forward_start(args)
+    work = tasks(args.tasks)
+    limit = time_limit(args.time_limit)
     if not ID.fullmatch(args.prefix):
         raise Refused("--prefix must match the id pattern")
     if not args.base or args.base.startswith("-"):
@@ -155,9 +516,19 @@ def start(args: argparse.Namespace) -> int:
     # brief again would change the instructions of a worker that may still be running.
     for ident, _ in work:
         name = f"{args.prefix}-{ident}"
-        if (worktrees / name).exists() or (briefs / f"{name}.md").exists():
+        if any(path.exists() for path in (worktrees / name, briefs / f"{name}.md", briefs / f"{name}.meta.json")):
             raise Refused(f"worker {name} was already started here; use another --prefix or id")
-    configs = {ident: write_brief(briefs, f"{args.prefix}-{ident}", task) for ident, task in work}
+    data = standing_decisions()
+    # The commit the workers branch from, recorded as a hash (the worktrees still take --base
+    # itself, so a remote-tracking base keeps its upstream); an unresolvable --base still fails
+    # per worker at the worktree step, as before.
+    resolved = run(["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", f"{args.base}^{{commit}}"])
+    base = resolved.stdout.strip() if resolved.returncode == 0 and COMMIT.fullmatch(resolved.stdout.strip()) else None
+    meta = {"decisions_sha256": hashlib.sha256(data).hexdigest() if data is not None else None,
+            "decisions_bytes": len(data) if data is not None else None,
+            "started": datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "base": base}
+    configs = {ident: write_brief(briefs, f"{args.prefix}-{ident}", task, meta) for ident, task in work}
     warm_up(repo)
     failed = 0
     for ident, _ in work:
@@ -169,36 +540,380 @@ def start(args: argparse.Namespace) -> int:
             failed += 1
             continue
         config = configs[ident]
-        done = run([hc(), "run", "--bg", "--name", name, "--cwd", str(path), "--no-parent", "--",
-                    "env", f"OPENCODE_CONFIG={config}", WORKER, "run", START])
+        done = run([hc(), "run", "--bg", "--name", name, "--cwd", str(path), "--no-parent",
+                    "--label", "herdr.space=mfr", "--label", f"herdr.tab={name}", "--",
+                    sys.executable, str(Path(__file__).resolve()), "supervise", "--limit", str(limit), "--",
+                    WORKER, "run", "--mfr-config", str(config), "--mfr-worker", name, START])
         state = "started" if done.returncode == 0 else f"failed step=hc-run rc={done.returncode}"
         failed += done.returncode != 0
         print(f"worker={name} start={state} worktree={path}")
     return 1 if failed else 0
 
 
+def retries(name: str) -> str:
+    """The provider retries the worker's run met: retry_total of the last end record in its ledger, or
+    "unknown" (no ledger, no end yet, a follower before version 3, anything odd). The worker writes its
+    ledger, so it is data: never a link, a regular file only, only its last LEDGER_TAIL bytes."""
+    path = Path(os.environ.get("MFR_WORKERS_LEDGER_DIR") or WORKERS_LEDGER_DIR) / f"{name}.jsonl"
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return "unknown"
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            return "unknown"
+        offset = max(0, info.st_size - LEDGER_TAIL)
+        lines = os.pread(fd, LEDGER_TAIL, offset).split(b"\n")
+    except OSError:
+        return "unknown"
+    finally:
+        os.close(fd)
+    for raw in reversed(lines[1:] if offset else lines):  # a tail's first line may be cut
+        try:
+            record = json.loads(raw)
+        except ValueError:
+            continue
+        if isinstance(record, dict) and record.get("k") == "end" and record.get("w") == name:
+            total = record.get("retry_total")
+            return str(total) if type(total) is int and 0 <= total <= 1_000_000 else "unknown"
+    return "unknown"
+
+
+def open_notes(name: str) -> str:
+    """The worker's open advisor notes as mfr-notes counts them, or "unknown" (advisor off or down)."""
+    try:
+        done = run([os.environ.get("MFR_NOTES_BIN") or "mfr-notes", "list", "--worker", name, "--count"], timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+    count = done.stdout.strip()
+    return count if done.returncode == 0 and count.isdecimal() else "unknown"
+
+
+def last_test(name: str) -> str:
+    """The worker's test runs as mfr-test recorded them (the exit no shell wrapper masks), for its
+    collect line. The file is worker-written: read without following a link, bounded, each line checked."""
+    path = Path(os.environ.get("MFR_TEST_RUNS_DIR") or TEST_RUNS_DIR) / f"{name}.jsonl"
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return "tests=unknown last_test_exit=unknown last_test_counts=unknown"
+    try:
+        data = os.read(fd, TEST_RUNS_MAX + 8192) if stat.S_ISREG(os.fstat(fd).st_mode) else b""
+    except OSError:
+        data = b""
+    finally:
+        os.close(fd)
+    runs = []
+    for raw in data.split(b"\n")[:-1]:
+        try:
+            rec = json.loads(raw)
+        except ValueError:
+            continue
+        if (isinstance(rec, dict) and rec.get("v") == 1 and rec.get("k") == "run" and rec.get("w") == name
+                and type(rec.get("exit")) is int and 0 <= rec["exit"] <= 255):
+            runs.append(rec)
+    if not runs:
+        return f"tests={len(runs)} last_test_exit=none last_test_counts=none"
+    last = runs[-1]
+    tally = [(k, last.get(k)) for k in ("failed", "errors", "passed", "skipped")]
+    counts = ("none" if any(type(v) is not int or v < 0 for _, v in tally)
+              else ",".join(f"{k}:{v}" for k, v in tally))
+    return f"tests={len(runs)} last_test_exit={last['exit']} last_test_counts={counts}"
+
+
 def collect(args: argparse.Namespace) -> int:
     work = tasks(args.tasks, briefs=False)
-    logs = args.logs.resolve()
+    env = hc_env()
+    logs = args.logs or (Path.home() / "agent-logs" if workers_socket() is not None else Path("agent-logs"))
+    logs = logs.resolve()
     logs.mkdir(parents=True, exist_ok=True)
-    bad = 0
+    briefs = None
+    if args.worktrees or args.repo:
+        briefs = (args.worktrees or args.repo.resolve().parent / "agent-worktrees").resolve() / ".briefs"
+    bad = stale = 0
+    problem = ""
+    notes_dir = os.environ.get("MFR_NOTES_DIR") or NOTES_DIR
+    advisor = "absent"
     for ident, _ in work:
         name = f"{args.prefix}-{ident}"
-        waited = run([hc(), "wait", name, "--timeout", str(args.timeout), "--json"])
+        waited = run([hc(), "wait", name, "--timeout", str(args.timeout), "--json"], env=env)
         try:
             state = json.loads(waited.stdout or "{}")
         except ValueError:
             state = {}
         if not isinstance(state, dict):
             state = {}
-        read = run([hc(), "read", name])
+        read = run([hc(), "read", name], env=env)
         (logs / f"{name}.log").write_text(read.stdout, encoding="utf-8")
         ok = state.get("ended") is True and state.get("reason") == "exit" and state.get("exit_code") == 0
+        # Exit 124 alone could be the worker's own code; the supervisor's line confirms the limit.
+        stopped = (" stopped=time-limit" if state.get("exit_code") == TIME_LIMIT_RC
+                   and TIME_LIMIT_LINE.split("{")[0] in read.stdout else "")
         bad += not ok
+        # Read after the wait, which can last an hour: the file may have changed meanwhile.
+        try:
+            data = decisions_bytes()
+            decided = decisions_state(briefs / f"{name}.meta.json" if briefs else None,
+                                      hashlib.sha256(data).hexdigest() if data is not None else None)
+        except Replaced:
+            problem, decided = "was replaced on the host after the container started; restart the container", "stale"
+        except OSError:
+            problem, decided = "is unreadable", "stale"
+        stale += decided == "stale"
+        notes = open_notes(name)
+        advisor = "present" if notes != "unknown" else advisor
         print(f"worker={name} ended={state.get('ended')} reason={state.get('reason')} "
-              f"exit_code={state.get('exit_code')} ok={'yes' if ok else 'no'} log={logs / (name + '.log')}")
-    print(f"workers={len(work)} failures={bad}")
-    return 1 if bad else 0
+              f"exit_code={state.get('exit_code')} ok={'yes' if ok else 'no'}{stopped} log={logs / (name + '.log')} "
+              f"{last_test(name)} retries={retries(name)} "
+              f"notes={notes} notes_file={notes_dir}/{name}.md decisions={decided}")
+    if problem:
+        print(f"mfr-agent-workers: the standing-decisions file {problem}; its workers count as stale",
+              file=sys.stderr)
+    print(f"workers={len(work)} failures={bad} stale-decisions={stale} advisor={advisor}")
+    return 1 if bad or (stale and args.strict_decisions) else 0
+
+
+def hc_passthrough(args: argparse.Namespace) -> int:
+    argv = [hc(), *args.hc_argv]
+    os.execvpe(argv[0], argv, hc_env() or dict(os.environ))
+    return 127  # not reached
+
+
+# --- observe: view a terminal with worker-controlled control strings removed ----------------------
+
+STRING_INTRODUCERS = frozenset(b"]P_^X")  # after ESC: OSC, DCS, APC, PM, SOS
+# After ESC, the only sequences passed on: CSI, cursor save/restore, keypad modes, index and reverse
+# index, next line, and the G0/G1 charset designators. Any other byte drops the ESC.
+KEPT_ESCAPES = frozenset(b"[78=>MDE()")
+C1_STRINGS = frozenset((0x9D, 0x90, 0x9F, 0x9E, 0x98))  # their single-byte C1 forms
+STRING_LIMIT = 4096  # bytes of an unterminated string dropped before output resumes
+ESC, BEL, CAN, SUB, ST_C1, C1_LEAD = 0x1B, 0x07, 0x18, 0x1A, 0x9C, 0xC2
+
+
+class ControlStringFilter:
+    """Remove every OSC, DCS, APC, PM and SOS string (7-bit, raw C1 and UTF-8-encoded C1 forms) from a
+    terminal byte stream and keep everything else, CSI and SGR included. The state carries across
+    chunks: at most one held byte (an ESC or a UTF-8 lead byte 0xC2) between calls, never emitted on its
+    own (an ESC starts only CSI and a few single-character escapes; 0xC2 only a UTF-8 character). A string
+    is dropped
+    up to its terminator (BEL, ESC \\, ST, or CAN/SUB, which abort it); one still open after
+    STRING_LIMIT bytes is given up and output resumes, so a lost terminator cannot blank the view."""
+
+    def __init__(self, limit: int = STRING_LIMIT) -> None:
+        self.limit = limit
+        self.held = b""          # ESC or 0xC2 awaiting the next byte
+        self.in_string = False
+        self.string_len = 0
+        self.string_esc = False  # an ESC seen inside a string
+        self.utf8_left = 0       # continuation bytes still expected outside strings
+
+    def feed(self, data: bytes) -> bytes:
+        out = bytearray()
+        for byte in data:
+            self._byte(byte, out)
+        return bytes(out)
+
+    def _open_string(self) -> None:
+        self.in_string, self.string_len, self.string_esc = True, 0, False
+
+    def _byte(self, byte: int, out: bytearray) -> None:
+        if self.in_string:
+            self.string_len += 1
+            if self.string_esc:
+                self.string_esc = False
+                self.in_string = False
+                if byte != 0x5C:  # ESC then anything but \ ends the string and starts a new sequence
+                    self.held = bytes((ESC,))
+                    self._byte(byte, out)
+                return
+            if byte in (BEL, ST_C1, CAN, SUB):
+                self.in_string = False
+            elif byte == ESC:
+                self.string_esc = True
+            elif self.string_len > self.limit:
+                self.in_string = False  # unterminated: give it up; what follows is plain output
+            return
+        # A held byte is never emitted alone: once it is dropped, the next byte is parsed afresh, so text
+        # after a removed string can never complete a sequence with it.
+        if self.held == bytes((ESC,)):
+            self.held = b""
+            if byte in STRING_INTRODUCERS:
+                self._open_string()
+            elif byte in KEPT_ESCAPES:
+                out += bytes((ESC, byte))
+            else:
+                self._byte(byte, out)  # ESC ESC: the first is dropped; any other: the ESC is dropped
+            return
+        if self.held == bytes((C1_LEAD,)):
+            self.held = b""
+            self.utf8_left = 0
+            if byte in C1_STRINGS:
+                self._open_string()
+            elif 0x80 <= byte <= 0xBF:
+                out += bytes((C1_LEAD, byte))
+            else:
+                self._byte(byte, out)  # a lead byte with no continuation is dropped
+            return
+        if self.utf8_left and 0x80 <= byte <= 0xBF:
+            self.utf8_left -= 1
+            out.append(byte)
+            return
+        self.utf8_left = 0
+        if byte == ESC:
+            self.held = bytes((ESC,))
+        elif byte == C1_LEAD:
+            self.held = bytes((C1_LEAD,))
+            self.utf8_left = 1
+        elif byte in C1_STRINGS:
+            self._open_string()
+        else:
+            if 0xC3 <= byte <= 0xDF:
+                self.utf8_left = 1
+            elif 0xE0 <= byte <= 0xEF:
+                self.utf8_left = 2
+            elif 0xF0 <= byte <= 0xF4:
+                self.utf8_left = 3
+            out.append(byte)
+
+
+def filtered_pty(argv: list[str], env: dict[str, str]) -> int:
+    """Run argv on a pty of our own and copy its output through ControlStringFilter; the person's keys
+    reach it unchanged (hc attach --observe types nothing and detaches on Ctrl+\\)."""
+    import fcntl
+    import pty
+    import select
+    import termios
+    import tty
+
+    master, slave = pty.openpty()
+    stdin, stdout = sys.stdin.fileno(), sys.stdout.fileno()
+
+    def copy_size(*_: object) -> None:
+        with contextlib.suppress(OSError):
+            fcntl.ioctl(master, termios.TIOCSWINSZ, fcntl.ioctl(stdin, termios.TIOCGWINSZ, b"\0" * 8))
+
+    copy_size()
+    child = subprocess.Popen(argv, stdin=slave, stdout=slave, stderr=slave, env=env, start_new_session=True,
+                             pass_fds=(), close_fds=True)
+    os.close(slave)
+    saved = None
+    with contextlib.suppress(termios.error, OSError):
+        saved = termios.tcgetattr(stdin)
+        tty.setraw(stdin)
+    signal.signal(signal.SIGWINCH, copy_size)
+    keep = ControlStringFilter()
+    sources = [master, stdin]
+    try:
+        while True:
+            try:
+                ready, _, _ = select.select(sources, [], [])
+            except InterruptedError:
+                continue
+            if master in ready:
+                try:
+                    data = os.read(master, 65536)
+                except OSError:
+                    data = b""
+                if not data:
+                    break
+                os.write(stdout, keep.feed(data))
+            if stdin in ready:
+                data = os.read(stdin, 1024)
+                if data:
+                    os.write(master, data)
+                else:
+                    sources = [master]  # no more input; the view goes on
+    finally:
+        if saved is not None:
+            termios.tcsetattr(stdin, termios.TCSAFLUSH, saved)
+        os.close(master)
+    return child.wait()
+
+
+def observe(args: argparse.Namespace) -> int:
+    """View-only: with no name, both cores' terminal lists; with one, hc attach --observe through the
+    filter (controller/<name> in this container's own core, any other name in the workers')."""
+    own = {key: value for key, value in os.environ.items() if not key.startswith("HC_")}
+    workers = hc_env() or dict(os.environ)
+    keep = ControlStringFilter()
+    if args.name is None:
+        code = 0
+        for heading, env in (("workers:", workers), ("controller (attach as controller/<name>):", own)):
+            done = subprocess.run([hc(), "ls"], stdin=subprocess.DEVNULL, capture_output=True, env=env, check=False)
+            sys.stdout.buffer.write(heading.encode() + b"\n" + keep.feed(done.stdout))
+            sys.stdout.buffer.flush()
+            code = max(code, done.returncode)
+        return code
+    controller = args.name.startswith("controller/")
+    name = args.name.removeprefix("controller/")
+    if not OBSERVE_NAME.fullmatch(name) or ".." in name or (controller and "/" in name):
+        raise Refused("name one terminal (for example w-1) or nothing to list them")
+    return filtered_pty([hc(), "attach", "--observe", name], own if controller else workers)
+
+
+OBSERVE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,63}")
+
+
+
+def _review_git() -> tuple[dict[str, str], Callable[..., subprocess.CompletedProcess[str]]]:
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    env.update({"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_TERMINAL_PROMPT": "0",
+                "GIT_PAGER": "cat"})
+
+    def git(*git_args: str) -> subprocess.CompletedProcess[str]:
+        return run(["git", *REVIEW_GIT, *git_args], env=env)
+
+    return env, git
+
+
+def fetch_review(repo: Path, into: Path | None) -> Path:
+    """Fetch the branches of a worker repository into a review clone this user owns; the clone's path."""
+    source = str(repo)
+    if not repo.is_absolute() or ":" in source:
+        raise Refused("--repo is an absolute path to a worker repository")
+    into = into or Path.home() / "review" / repo.name
+    _, git = _review_git()
+    if not (into / ".git").exists() and git("init", "-q", "-b", "review", str(into)).returncode != 0:
+        raise Refused("the review clone could not be created")
+    fetched = git("-C", str(into), "fetch", "--quiet", "--no-tags", "--prune", "--no-recurse-submodules", source,
+                  "+refs/heads/*:refs/remotes/worker/*")
+    if fetched.returncode != 0:
+        raise Refused(f"the fetch from the worker repository failed (exit {fetched.returncode})")
+    return into
+
+
+def review(args: argparse.Namespace) -> int:
+    """Fetch the branches of a worker repository into a review clone this user owns."""
+    into = fetch_review(args.repo, args.into)
+    _, git = _review_git()
+    refs = git("-C", str(into), "for-each-ref", "--format=%(refname:short) %(objectname)", "refs/remotes/worker/")
+    lines = refs.stdout.splitlines()
+    for line in lines:
+        print(line)
+    print(f"review={into} refs={len(lines)}")
+    return 0
+
+
+# git_read: the verbs, and the options refused because they write a file, run a program, read outside
+# the clone or verify a signature with a program the configuration names.
+GIT_READS = ("log", "show", "diff")
+GIT_READ_REFUSED = ("--output", "--ext-diff", "--textconv", "--no-index", "--show-signature",
+                    "--open-files-in-pager", "--exec", "--upload-pack")
+
+
+def git_read(args: argparse.Namespace) -> int:
+    """log, show or diff of a worker repository's branches, in the review clone after a fresh fetch: git
+    never reads the worker repository's configuration, attributes or hooks (they are not in the clone)."""
+    for arg in args.git_argv:
+        if any(arg == option or arg.startswith(option + "=") for option in GIT_READ_REFUSED) or arg == "-O" \
+                or arg.startswith("-O"):
+            raise Refused("git takes log, show or diff and no option that writes a file or runs a program")
+    into = fetch_review(args.repo, args.into)
+    env, _ = _review_git()
+    done = subprocess.run(["git", *REVIEW_GIT, "--no-pager", "-C", str(into), args.verb, "--no-ext-diff",
+                           "--no-textconv", *args.git_argv], env=env, stdin=subprocess.DEVNULL, check=False)
+    return done.returncode
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -210,13 +925,44 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--base", default="HEAD")
     s.add_argument("--prefix", default="w")
     s.add_argument("--worktrees", type=Path)
+    s.add_argument("--time-limit", help=f"seconds per worker (default: {TIME_LIMIT_ENV}, else "
+                   f"{DEFAULT_TIME_LIMIT_S})")
     c = sub.add_parser("collect")
     c.add_argument("--tasks", type=Path, required=True)
     c.add_argument("--prefix", default="w")
     c.add_argument("--timeout", type=int, default=3600)
-    c.add_argument("--logs", type=Path, default=Path("agent-logs"))
+    c.add_argument("--logs", type=Path, help="default: agent-logs, in the controller ~/agent-logs")
+    c.add_argument("--repo", type=Path)  # as given to start; --worktrees wins, as there
+    c.add_argument("--worktrees", type=Path)
+    c.add_argument("--strict-decisions", action="store_true")
+    h = sub.add_parser("hc", help="hc against the workers' core")
+    h.add_argument("hc_argv", nargs=argparse.REMAINDER)
+    o = sub.add_parser("observe", help="view one terminal, its control strings removed, or list both cores")
+    o.add_argument("name", nargs="?")
+    r = sub.add_parser("review", help="fetch a worker repository's branches into a review clone")
+    r.add_argument("--repo", type=Path, required=True)
+    r.add_argument("--into", type=Path)
+    g = sub.add_parser("git", help="log, show or diff of a worker repository's branches, in its review clone")
+    g.add_argument("--repo", type=Path, required=True)
+    g.add_argument("--into", type=Path)
+    g.add_argument("verb", choices=GIT_READS)
+    g.add_argument("git_argv", nargs=argparse.REMAINDER)
+    v = sub.add_parser("supervise", help="internal: the program hc runs for one worker")
+    v.add_argument("--limit", type=int, required=True)
+    v.add_argument("--grace", type=int, default=GRACE_S)
+    v.add_argument("command_argv", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
     try:
+        if args.command == "supervise":
+            return supervise(args)
+        if args.command == "hc":
+            return hc_passthrough(args)
+        if args.command == "review":
+            return review(args)
+        if args.command == "git":
+            return git_read(args)
+        if args.command == "observe":
+            return observe(args)
         return start(args) if args.command == "start" else collect(args)
     except Refused as error:
         print(f"mfr-agent-workers: {error}", file=sys.stderr)

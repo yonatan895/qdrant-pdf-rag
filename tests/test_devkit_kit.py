@@ -11,17 +11,23 @@ import os
 import pwd
 import re
 import shutil
+import signal
 import socket
+import stat
 import subprocess
 import sys
 import tarfile
+import tempfile
 import threading
 import time
+import tomllib
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
+from scripts import devkit_key
 from scripts import license_inventory as li
 from scripts.devkit import agents_vm as vm
 
@@ -37,6 +43,8 @@ from tests.helpers_airgap import (
     symlink_tools,
 )
 from tests.helpers_image_inventory import tar_bytes
+from tests.helpers_opencode_shell_table import CONTROLLER_TABLE, GIT_DENIED, RULE, decide
+from tests.helpers_opencode_shell_table import TABLE as SHELL_TABLE
 from tests.helpers_posix_shells import posix_shells
 from tests.helpers_task_artifact import task_archive, task_members
 
@@ -457,9 +465,10 @@ def test_kit_notices_name_every_kit_component_and_carry_the_pinned_oras_licence(
         assert f"nevra: {nevra}  RPM License tag: " in notices, nevra
     for _, pin in li.KIT_TOOL_PINS:
         assert f"pin: {li.kit_pin_path(pin)} " in notices, pin
-    for tool in ("herdr-core", "opencode"):
-        text = (REPO / f"images/devkit/agents/{tool}-LICENSE").read_text().rstrip()
-        assert f"### kit-tool:{tool}: images/devkit/agents/{tool}-LICENSE\n{text}" in notices
+    for tool, name in (("herdr-core", "LICENSE"), ("opencode", "LICENSE"), ("rg", "LICENSE"), ("rg", "UNLICENSE"),
+                       ("fd", "LICENSE"), ("fd", "LICENSE-APACHE"), ("ast-grep", "LICENSE"), ("uv", "LICENSE"), ("uv", "LICENSE-APACHE")):
+        text = (REPO / f"images/devkit/agents/{tool}-{name}").read_text().rstrip()
+        assert f"### kit-tool:{tool}: images/devkit/agents/{tool}-{name}\n{text}" in notices
     assert "image:ubi9-python-314-minimal" in notices and "project:mainframe-rag" in notices
     assert f"### kit-tool:oras-windows: oras-LICENSE (kit member)\n{ORAS_LICENSE.decode().rstrip()}" in notices
     task_license = task_members()["task-LICENSE"].decode().rstrip()
@@ -1077,18 +1086,45 @@ AGENTS = REPO / "images/devkit/agents"
 INSTALLER = AGENTS / "install_agent_tools.py"
 ISSUE_PINS = {
     "herdr-core-pin.txt": {
-        "version": "0.1.15",
-        "sha256": "efbb1382da3d5053cb20c60c166a62ec34e73d8299977fb1f5abed28ddec8d66",
-        "binary-sha256": "b66176f871f8f1e0f34962a5d3d0dcb54f5a19443f601e51a38f167f829d4981",
+        "version": "0.1.22",
+        "sha256": "3054ec3992ce80c5715d721caa9dcefa6056721d15dc113f4750afce763ba5df",
+        "binary-sha256": "b8a6ed378e1c8be04452aa23cf12ddec87f1479627d6b4f9ed7ab65abe8f619f",
         "license": "Apache-2.0",
     },
     "opencode-pin.txt": {
-        "version": "2.2.5",
-        "sha256": "09f44302c10fd036912f59c81fd1aef5df45dd06f649197f9dfc9bbe2a79614e",
-        "binary-sha256": "8d060e1d2fbb9bb44cf09ae6ed1f3f6a7cff070b5227e2f90970132b23a92050",
+        "version": "2.4.4",
+        "sha256": "c70a43cb2fbbf9724aaba2c7fa47124f5af434f382083fab01508e08ed51c93c",
+        "binary-sha256": "fcd03c183ab007679b84b4d0ade27cc8d71c009db5a1f5f306c87b2380c0bb40",
         "license": "MIT",
     },
+    # The archive OpenCode 2.4.4 itself downloads when no rg is on PATH (its embedded sha256).
+    "rg-pin.txt": {
+        "version": "15.2.0",
+        "sha256": "33e15bcf1624b25cdd2a55813a47a2f95dbe126268203e76aa6a585d1e7b149c",
+        "binary-sha256": "e62198eb19b136b88c330af83647b5a962cb99b6b1f066758568f12de1974849",
+        "license": "MIT OR Unlicense",
+    },
+    "fd-pin.txt": {
+        "version": "10.5.2",
+        "sha256": "7e2d07fa2b8807642aaec67b7e2972a9fbe4db26fcb340a7372392db42b26694",
+        "binary-sha256": "bd664fa3c5c4919234adf2b489c4b7ec47282e8e926c012e3f67112cf9f8c182",
+        "license": "MIT OR Apache-2.0",
+    },
+    "ast-grep-pin.txt": {
+        "version": "0.51.3",
+        "sha256": "22803eb0c5bf83164fb7fd76d4721d355ecf0c8466ef47342c1ec7d80897ca47",
+        "binary-sha256": "9abc33cdb0e75c909bead3cefb94deccb1e4d71751392ff5f5bff7d1d09d6861",
+        "license": "MIT",
+    },
+    "uv-pin.txt": {
+        "version": "0.13.12",
+        "sha256": "0161ae6528adaf5e9d4520bdbe8d55f88de35a3ee6e1ec2db6da9b0358e859f1",
+        "binary-sha256": "56bcc7c9a7ad3675665d490a366916f8154b408a60eaccf271c907cbf253b872",
+        "license": "MIT OR Apache-2.0",
+    },
 }
+# Each dual licence's second text, committed beside the first and pinned in license-also.
+SECOND_LICENCES = {"rg": "UNLICENSE", "fd": "LICENSE-APACHE", "uv": "LICENSE-APACHE"}
 
 
 def test_agent_tool_pins_are_the_issue_digests_and_their_licences_are_pinned():
@@ -1100,10 +1136,16 @@ def test_agent_tool_pins_are_the_issue_digests_and_their_licences_are_pinned():
         licence = (AGENTS / f"{tool}-LICENSE").read_bytes()
         assert hashlib.sha256(licence).hexdigest() == pin["license-sha256"]
     # OpenCode's archive holds no licence: the tag's LICENSE is the source, by commit.
-    assert "9bbb8ce18c80f099e0e448775f59d965ead40a21/LICENSE" in li.read_pin(
+    assert "5b84793faccfc258d866080ae3d9bdc3586c6ae9/LICENSE" in li.read_pin(
         REPO, "images/devkit/agents/opencode-pin.txt")["license-source"]
     assert (AGENTS / "opencode-LICENSE").read_text().startswith("MIT License\n")
     assert "Apache License" in (AGENTS / "herdr-core-LICENSE").read_text()
+    for tool, name in SECOND_LICENCES.items():
+        also = dict(item.split("=") for item in li.read_pin(REPO, f"images/devkit/agents/{tool}-pin.txt")[
+            "license-also"].split())
+        assert hashlib.sha256((AGENTS / f"{tool}-{name}").read_bytes()).hexdigest() == also[name], tool
+    assert "Apache License" in (AGENTS / "uv-LICENSE-APACHE").read_text()
+    assert "unencumbered software released into the public domain" in (AGENTS / "rg-UNLICENSE").read_text()
 
 
 def _fake_tool_archive(path: Path, members: dict[str, bytes], *, link: str | None = None) -> None:
@@ -1122,13 +1164,65 @@ def _sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _fake_zip(path: Path, members: dict[str, bytes], *, link: str | None = None) -> None:
+    with zipfile.ZipFile(path, "w") as handle:
+        for name, data in members.items():
+            info = zipfile.ZipInfo(name)
+            info.external_attr = 0o100755 << 16
+            handle.writestr(info, data)
+        if link:
+            info = zipfile.ZipInfo(link)
+            info.external_attr = 0o120777 << 16
+            handle.writestr(info, "/etc/passwd")
+
+
+def _search_tool_fakes(pins: Path, archives: Path) -> dict[str, dict[str, bytes]]:
+    """Stand-ins for the search tools' assets in each shape: a tar under one directory with
+    two licence texts (rg, fd), a zip with an extra binary not installed
+    (ast-grep), and a tar holding two binaries and no licence (uv)."""
+    rg = {"rg": b"#!/bin/sh\necho 'ripgrep 15.2.0 (rev x)'\n", "LICENSE-MIT": b"MIT (rg test copy)\n",
+          "UNLICENSE": b"Unlicense (test copy)\n", "COPYING": b"dual (test copy)\n"}
+    fd = {"fd": b"#!/bin/sh\necho 'fd 10.5.2'\n", "LICENSE-MIT": b"MIT (fd test copy)\n",
+          "LICENSE-APACHE": b"Apache (fd test copy)\n"}
+    ast_grep = {"ast-grep": b"#!/bin/sh\necho 'ast-grep 0.51.3'\n", "sg": b"#!/bin/sh\necho sg\n",
+                "LICENSE": b"MIT (ast-grep test copy)\n"}
+    uv = {"uv": b"#!/bin/sh\necho 'uv 0.13.12 (x)'\n", "uvx": b"#!/bin/sh\necho uvx\n",
+          "LICENSE": b"MIT (uv test copy)\n", "LICENSE-APACHE": b"Apache (uv test copy)\n"}
+    _fake_tool_archive(archives / "rg.tar.gz", {f"rg-x/{k}": v for k, v in rg.items()})
+    _fake_tool_archive(archives / "fd.tar.gz", {f"fd-x/{k}": v for k, v in fd.items()})
+    _fake_zip(archives / "ast-grep.zip", {k: v for k, v in ast_grep.items() if k != "LICENSE"})
+    _fake_tool_archive(archives / "uv.tar.gz", {f"uv-x/{k}": uv[k] for k in ("uv", "uvx")})
+    for name, data in (("ast-grep-LICENSE", ast_grep["LICENSE"]), ("uv-LICENSE", uv["LICENSE"]),
+                       ("uv-LICENSE-APACHE", uv["LICENSE-APACHE"])):
+        (pins / name).write_bytes(data)
+
+    def pin(tool: str, version: str, asset: str, binary: bytes, lines: str) -> None:
+        (pins / f"{tool}-pin.txt").write_text(
+            f"version: {version}\nasset: {asset}\nsha256: {_sha((archives / asset).read_bytes())}\n"
+            f"binary-sha256: {_sha(binary)}\norigin: https://github.example/download/{asset}\n{lines}")
+
+    pin("rg", "15.2.0", "rg.tar.gz", rg["rg"],
+        f"archive-dir: rg-x\nbinary: rg\nlicense: MIT OR Unlicense\nlicense-member: LICENSE-MIT\n"
+        f"license-sha256: {_sha(rg['LICENSE-MIT'])}\n"
+        f"license-also: UNLICENSE={_sha(rg['UNLICENSE'])} COPYING={_sha(rg['COPYING'])}\n")
+    pin("fd", "10.5.2", "fd.tar.gz", fd["fd"],
+        f"archive-dir: fd-x\nbinary: fd\nlicense: MIT OR Apache-2.0\nlicense-member: LICENSE-MIT\n"
+        f"license-sha256: {_sha(fd['LICENSE-MIT'])}\nlicense-also: LICENSE-APACHE={_sha(fd['LICENSE-APACHE'])}\n")
+    pin("ast-grep", "0.51.3", "ast-grep.zip", ast_grep["ast-grep"],
+        f"format: zip\nbinary: ast-grep\nlicense: MIT\nlicense-sha256: {_sha(ast_grep['LICENSE'])}\n")
+    pin("uv", "0.13.12", "uv.tar.gz", uv["uv"],
+        f"archive-dir: uv-x\nbinary: uv\nbinaries-also: uvx={_sha(uv['uvx'])}\nlicense: MIT OR Apache-2.0\n"
+        f"license-sha256: {_sha(uv['LICENSE'])}\nlicense-also: LICENSE-APACHE={_sha(uv['LICENSE-APACHE'])}\n")
+    return {"rg": rg, "fd": fd, "ast-grep": ast_grep, "uv": uv}
+
+
 @pytest.fixture
 def agent_archives(tmp_path):
     """Generated stand-ins for both release archives and pins naming their digests."""
     pins, archives = tmp_path / "pins", tmp_path / "archives"
     pins.mkdir()
     archives.mkdir()
-    herdr = {"herdr-core": b"#!/bin/sh\necho 'herdr-core 0.1.15'\n", "LICENSE": b"Apache License (test copy)\n",
+    herdr = {"herdr-core": b"#!/bin/sh\necho 'hc 0.1.22'\n", "LICENSE": b"Apache License (test copy)\n",
              "THIRD-PARTY-NOTICES": b"notices (test copy)\n"}
     opencode = {"opencode": b"#!/bin/sh\necho v2.2.5 >&2\n"}  # a "v" prefix, on stderr
     oc_licence = b"MIT License (test copy)\n"
@@ -1137,10 +1231,10 @@ def agent_archives(tmp_path):
     (pins / "opencode-LICENSE").write_bytes(oc_licence)
     (pins / "herdr-core-LICENSE").write_bytes(herdr["LICENSE"])
     (pins / "herdr-core-pin.txt").write_text(
-        "# test pin\nversion: 0.1.15\nasset: herdr-core-linux-x86_64.tar.gz\n"
+        "# test pin\nversion: 0.1.22\nasset: herdr-core-linux-x86_64.tar.gz\n"
         f"sha256: {_sha((archives / 'herdr-core-linux-x86_64.tar.gz').read_bytes())}\n"
         f"binary: herdr-core\nbinary-sha256: {_sha(herdr['herdr-core'])}\n"
-        "origin: https://releases.example/core/0.1.15/herdr-core-linux-x86_64.tar.gz\nlicense: Apache-2.0\n"
+        "origin: https://releases.example/core/0.1.22/herdr-core-linux-x86_64.tar.gz\nlicense: Apache-2.0\n"
         f"license-member: LICENSE\nlicense-sha256: {_sha(herdr['LICENSE'])}\n"
         f"notices-member: THIRD-PARTY-NOTICES\nnotices-sha256: {_sha(herdr['THIRD-PARTY-NOTICES'])}\n")
     (pins / "opencode-pin.txt").write_text(
@@ -1150,7 +1244,7 @@ def agent_archives(tmp_path):
         "origin: https://github.example/releases/download/v2.2.5/opencode-linux-x64.tar.gz\nlicense: MIT\n"
         f"license-sha256: {_sha(oc_licence)}\n")
     return {"pins": pins, "archives": archives, "out": tmp_path / "out", "herdr": herdr, "opencode": opencode,
-            "oc_licence": oc_licence}
+            "oc_licence": oc_licence, **_search_tool_fakes(pins, archives)}
 
 
 def _install_tools(ctx):
@@ -1172,7 +1266,18 @@ def test_agent_tools_install_only_verified_bytes_with_the_hc_link(agent_archives
     assert (out / "licenses/herdr-core/LICENSE").read_bytes() == ctx["herdr"]["LICENSE"]
     assert (out / "licenses/herdr-core/THIRD-PARTY-NOTICES").read_bytes() == ctx["herdr"]["THIRD-PARTY-NOTICES"]
     assert (out / "licenses/opencode/LICENSE").read_bytes() == ctx["oc_licence"]
-    assert sorted(p.name for p in (out / "bin").iterdir()) == ["hc", "herdr-core", "opencode"]
+    # The search tools: binaries from each asset shape, never ast-grep's sg (a system command).
+    assert sorted(p.name for p in (out / "bin").iterdir()) == [
+        "ast-grep", "fd", "hc", "herdr-core", "opencode", "rg", "uv", "uvx"]
+    for name, data in (("rg", ctx["rg"]["rg"]), ("fd", ctx["fd"]["fd"]), ("ast-grep", ctx["ast-grep"]["ast-grep"]), ("uv", ctx["uv"]["uv"]), ("uvx", ctx["uv"]["uvx"])):
+        assert (out / "bin" / name).read_bytes() == data and os.access(out / "bin" / name, os.X_OK), name
+    licences = {p.relative_to(out / "licenses").as_posix(): p.read_bytes()
+                for p in (out / "licenses").rglob("*") if p.is_file()}
+    assert {k: v for k, v in licences.items() if not k.startswith(("herdr-core/", "opencode/"))} == {
+        "rg/LICENSE": ctx["rg"]["LICENSE-MIT"], "rg/UNLICENSE": ctx["rg"]["UNLICENSE"],
+        "rg/COPYING": ctx["rg"]["COPYING"], "fd/LICENSE": ctx["fd"]["LICENSE-MIT"],
+        "fd/LICENSE-APACHE": ctx["fd"]["LICENSE-APACHE"], "ast-grep/LICENSE": ctx["ast-grep"]["LICENSE"],
+        "uv/LICENSE": ctx["uv"]["LICENSE"], "uv/LICENSE-APACHE": ctx["uv"]["LICENSE-APACHE"]}
 
 
 def _swap_archive(ctx, asset: str, members: dict[str, bytes], **kw) -> None:
@@ -1220,6 +1325,27 @@ HERDR_ASSET, OC_ASSET = "herdr-core-linux-x86_64.tar.gz", "opencode-linux-x64.ta
      "herdr-core-pin.txt origin is not an https URL that names its asset"),
     (lambda c: _repin(c, "opencode-pin.txt", "sha256", "PENDING"),
      "opencode-pin.txt sha256 is not 64 lowercase hex"),
+    # The search tools' shapes: members under one directory, a second licence text, a second
+    # binary, and a zip.
+    (lambda c: _refit_archive(c, "rg.tar.gz", "rg-pin.txt", {**{f"rg-x/{k}": v for k, v in c["rg"].items()},
+                                                             "rg-x/UNLICENSE": b"changed\n"}),
+     "the rg licence UNLICENSE does not match its digest in the license-also of rg-pin.txt"),
+    (lambda c: _refit_archive(c, "rg.tar.gz", "rg-pin.txt", {k: v for k, v in c["rg"].items()}),
+     "rg.tar.gz has no member rg-x/rg"),
+    (lambda c: (c["pins"] / "uv-LICENSE-APACHE").unlink(), "uv-LICENSE-APACHE is missing"),
+    (lambda c: (c["pins"] / "uv-LICENSE-APACHE").write_bytes(b"changed\n"),
+     "the uv licence LICENSE-APACHE does not match its digest in the license-also of uv-pin.txt"),
+    (lambda c: _refit_archive(c, "uv.tar.gz", "uv-pin.txt", {"uv-x/uv": c["uv"]["uv"], "uv-x/uvx": b"other\n"}),
+     "uvx does not match its digest in the binaries-also of uv-pin.txt"),
+    (lambda c: _repin(c, "uv-pin.txt", "license-also", "LICENSE-APACHE"),
+     "uv-pin.txt license-also is not a list of NAME=sha256"),
+    (lambda c: (_fake_zip(c["archives"] / "ast-grep.zip", {"sg": b"x"}, link="ast-grep"),
+                _repin(c, "ast-grep-pin.txt", "sha256", _sha((c["archives"] / "ast-grep.zip").read_bytes()))),
+     "ast-grep.zip holds ast-grep more than once or not as a regular file"),
+    (lambda c: (_fake_zip(c["archives"] / "ast-grep.zip", {"sg": b"x"}),
+                _repin(c, "ast-grep-pin.txt", "sha256", _sha((c["archives"] / "ast-grep.zip").read_bytes()))),
+     "ast-grep.zip has no member ast-grep"),
+    (lambda c: _repin(c, "ast-grep-pin.txt", "format", "raw"), "ast-grep-pin.txt format is not one of tar, zip"),
 ])
 def test_agent_tools_refuse_any_digest_mismatch_and_install_nothing(agent_archives, damage, message):
     damage(agent_archives)
@@ -1239,8 +1365,17 @@ def test_the_image_recipe_installs_the_agent_tools_through_the_verifier():
     assert "COPY --from=agent-tools /out/bin/ /usr/local/bin/" in recipe
     assert "COPY --from=agent-tools /out/licenses/ /usr/share/licenses/" in recipe
     assert "COPY --chmod=0644 images/devkit/agents/opencode.json /etc/opencode/opencode.json" in recipe
+    # That COPY also creates /etc/opencode as 0644, which the runtime uid cannot search, so OpenCode
+    # would silently run without the managed config; the next line restores the directory mode first.
+    after_config = recipe.split("/etc/opencode/opencode.json\n", 1)[1]
+    assert re.match(r"(?:#[^\n]*\n)*RUN chmod 0755 /etc/opencode(?:\n| && )", after_config)
     # Setting 1 holds for any invocation in the image, not only through the wrapper.
     assert "OPENCODE_DISABLE_MODELS_FETCH=1" in re.search(r"(?m)^ENV OPENCODE_.*$", recipe)[0]
+    # uv never fetches a Python in the image (the host-run search contract proves the control).
+    assert re.search(r"(?m)^ENV UV_PYTHON_DOWNLOADS=never$", recipe)
+    # PATH names only directories no runtime uid can write: none under /opt/app-root/src (group 0, writable).
+    path = re.findall(r"(?m)^ENV PATH=(\S+)$", recipe)
+    assert path == ["/opt/app-root/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"]
 
 
 def test_hardened_opencode_config_carries_the_required_settings_and_no_secret():
@@ -1249,16 +1384,18 @@ def test_hardened_opencode_config_carries_the_required_settings_and_no_secret():
     assert config["autoupdate"] is False and config["share"] == "disabled"
     assert config["enabled_providers"] == ["site-litellm"] and "$schema" not in config
     provider = config["provider"]["site-litellm"]
-    # Setting 3: explicit timeouts, 30 s each (a silently dropped LiteLLM path hung > 300 s without).
-    assert {k: provider["options"][k] for k in ("timeout", "headerTimeout", "chunkTimeout")} == {
-        "timeout": 30000, "headerTimeout": 30000, "chunkTimeout": 30000}
+    # Setting 3: header and chunk timeouts, 30 s each (a silently dropped LiteLLM path hung
+    # > 300 s without). No total `timeout`: it cut a healthy 45 s stream on every attempt.
+    assert {k: provider["options"][k] for k in ("headerTimeout", "chunkTimeout")} == {
+        "headerTimeout": 30000, "chunkTimeout": 30000}
+    assert "timeout" not in provider["options"]
     assert provider["options"]["baseURL"] == "{env:MFR_LLM_BASE_URL}"
     assert provider["options"]["apiKey"] == "{file:/run/secrets/mfr-dev-litellm}"
     assert config["model"] == "site-litellm/{env:MFR_LLM_MODEL}"
     assert list(provider["models"]) == ["{env:MFR_LLM_MODEL}"]
     # 4,096 and 8,192 were too small for OpenCode's own compaction summary; with the
     # roughly 18,000-token prompts it sends, 12,000 still fits the 32,000 context.
-    assert provider["models"]["{env:MFR_LLM_MODEL}"]["limit"] == {"context": 32000, "output": 12000}
+    assert provider["models"]["{env:MFR_LLM_MODEL}"]["limit"] == {"context": 262144, "output": 12000}
     # Setting 4: an explicit shell policy (v2 renamed bash to shell; both are set alike).
     shell = config["permission"]["shell"]
     assert config["permission"]["bash"] == shell
@@ -1278,6 +1415,190 @@ def test_hardened_opencode_config_carries_the_required_settings_and_no_secret():
     assert not re.search(r"sk-[A-Za-z0-9]|Bearer|https?://(?!opencode)", raw)
 
 
+def test_the_shell_profile_gives_every_single_rule_row_its_tabled_decision():
+    """Setting 4. Rows decided by one rule, through a port of OpenCode's matcher;
+    opencode_shell_permission_contracts.py issues every row on the pinned binary, which proves the port."""
+    permission = json.loads((AGENTS / "opencode.json").read_text())["permission"]
+    assert permission["bash"] == permission["shell"]
+    wrong = {command: (expected, decide(permission["shell"], command))
+             for command, expected, how in SHELL_TABLE if how == RULE
+             and decide(permission["shell"], command) != expected}
+    assert wrong == {}
+    # Every denied git verb has its -C and -c form in the table, and the broker and advisor commands are allowed.
+    for verb in GIT_DENIED:
+        assert {(f"git -C . {verb} log", "deny"), (f"git -c a=b {verb} status", "deny")} <= {
+            (c, e) for c, e, _ in SHELL_TABLE}
+    assert permission["shell"]["mfr-gitlab *"] == permission["shell"]["mfr-notes *"] == "allow"
+
+
+def test_every_shell_deny_follows_every_allow():
+    """The last matching rule wins, so a deny placed before an allow it must beat would be dead."""
+    rules = list(json.loads((AGENTS / "opencode.json").read_text())["permission"]["shell"].items())
+    assert rules[0] == ("*", "ask")
+    actions = [action for _, action in rules[1:]]
+    assert set(actions) == {"allow", "deny"}
+    first_deny = actions.index("deny")
+    assert "allow" not in actions[first_deny:]
+    assert len({rule for rule, _ in rules}) == len(rules)
+
+
+def test_no_shell_allow_has_a_star_before_a_later_word():
+    """A * spans words, so an allow such as `git -C * log*` matches a line that runs any git subcommand
+    and ends in log; an allow's only * is its last character."""
+    permission = json.loads((AGENTS / "opencode.json").read_text())["permission"]
+    for tool in ("shell", "bash"):
+        assert [rule for rule, action in permission[tool].items()
+                if action == "allow" and "*" in rule[:-1]] == [], tool
+
+
+def _agent_permission(name: str) -> dict:
+    return json.loads((AGENTS / "opencode.json").read_text())["agent"][name]["permission"]
+
+
+def test_the_build_agent_restates_the_whole_profile():
+    """Agent rules follow the global ones and a project or HOME config's agent.build block merges into them,
+    so the managed config pins the agent workers run (mfr-opencode run --agent build) to the same profile."""
+    config = json.loads((AGENTS / "opencode.json").read_text())
+    assert config["agent"]["build"] == {"permission": config["permission"]}
+    assert "default_agent" not in config
+
+
+def test_the_controller_profile_gives_every_row_its_tabled_decision():
+    """The controller agent's map decides alone: it starts with "*" and follows the global rules."""
+    permission = _agent_permission("controller")
+    assert permission["bash"] == permission["shell"]
+    assert next(iter(permission["shell"].items())) == ("*", "ask")
+    wrong = {command: (expected, decide(permission["shell"], command))
+             for command, expected in CONTROLLER_TABLE if decide(permission["shell"], command) != expected}
+    assert wrong == {}
+    # Every worker deny is restated after the controller's allows.
+    workers = json.loads((AGENTS / "opencode.json").read_text())["permission"]["shell"]
+    rules = list(permission["shell"].items())
+    denies = [rule for rule, action in workers.items() if action == "deny"]
+    assert all((rule, "deny") in rules for rule in denies)
+    actions = [action for _, action in rules[1:]]
+    assert "allow" not in actions[actions.index("deny"):] and len({rule for rule, _ in rules}) == len(rules)
+    assert [rule for rule, action in rules if action == "allow" and "*" in rule[:-1]] == []
+    assert permission["external_directory"] == {"*": "ask", "/work": "allow", "/work/*": "allow"}
+    assert permission["task"] == "deny"
+
+
+def test_the_controller_tui_selects_the_controller_agent_and_workers_cannot():
+    assert json.loads((AGENTS / "controller-opencode.json").read_text()) == {"default_agent": "controller"}
+    recipe = (REPO / "images/Containerfile.devkit").read_text()
+    assert ("COPY --chmod=0644 images/devkit/agents/controller-opencode.json /etc/opencode/controller/opencode.json"
+            in recipe)
+    assert json.loads((AGENTS / "opencode.json").read_text())["agent"]["controller"]["mode"] == "primary"
+
+
+def test_the_controller_tui_needs_its_profile_file(tmp_path):
+    controller = tmp_path / "controller"
+    controller.mkdir()
+    controller.chmod(0o555)
+    if os.access(controller, os.W_OK):
+        pytest.skip("running as root: a directory this user cannot write cannot be made")
+    wrapper = tmp_path / "mfr-opencode"
+    wrapper.write_text((REPO / "images/devkit/bin/mfr-opencode").read_text()
+                       .replace("CONTROLLER=/etc/opencode/controller\n", f"CONTROLLER={controller}\n"))
+    done = subprocess.run(["sh", str(wrapper), "--prompt", "go"], capture_output=True, text=True, check=False,
+                          env={"PATH": os.environ["PATH"]}, stdin=subprocess.DEVNULL)
+    assert (done.returncode, done.stdout) == (2, "")
+    assert done.stderr == (f"mfr-opencode: {controller}/opencode.json is missing; it selects the controller's "
+                           "permission profile (docs/agents-vm.md#controller-profile)\n")
+
+
+@pytest.mark.parametrize("args", [("log", "--output=/tmp/x"), ("diff", "--ext-diff"), ("show", "--textconv"),
+                                  ("diff", "--no-index", "/etc/passwd", "/dev/null"), ("log", "--show-signature"),
+                                  ("diff", "-O/tmp/order"), ("log", "--output", "/tmp/x")])
+def test_the_git_read_refuses_options_that_write_or_run(tmp_path, args, capsys):
+    workers = _load_workers()
+    code = workers.main(["git", "--repo", str(tmp_path / "repo"), "--into", str(tmp_path / "into"), *args])
+    assert code != 0 and not (tmp_path / "into").exists()
+    assert "git takes log, show or diff and no option that writes a file or runs a program" in capsys.readouterr().err
+
+
+def test_the_git_read_runs_in_the_review_clone(tmp_path, capsys):
+    repo = tmp_path / "repo"
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-C", str(repo)]
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+    (repo / "a.txt").write_text("one\n")
+    subprocess.run([*git, "add", "a.txt"], check=True)
+    subprocess.run([*git, "commit", "-q", "-m", "first"], check=True)
+    workers = _load_workers()
+    into = tmp_path / "into"
+    assert workers.main(["git", "--repo", str(repo), "--into", str(into), "log", "--format=%s", "worker/main"]) == 0
+    assert capsys.readouterr().out == ""  # git wrote to the inherited stdout, not through the capture
+    done = subprocess.run([sys.executable, str(REPO / "images/devkit/bin/mfr-agent-workers"), "git", "--repo",
+                           str(repo), "--into", str(into), "show", "--format=%s", "--stat", "worker/main"],
+                          capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL)
+    assert done.returncode == 0 and done.stdout.startswith("first\n") and "a.txt" in done.stdout, done
+
+
+def test_external_directories_ask_except_the_notes_mount():
+    permission = json.loads((AGENTS / "opencode.json").read_text())["permission"]
+    assert permission["external_directory"] == {
+        "*": "ask", "/work/.mfr/notes": "allow", "/work/.mfr/notes/*": "allow"}
+
+
+def test_no_project_opencode_config_is_tracked():
+    """The managed file is the one source of truth: a tracked project opencode.json or .opencode/
+    would reach every worker's checkout (the managed policies cover one a worker writes)."""
+    listed = subprocess.run(["git", "-C", str(REPO), "ls-files", "-z"], capture_output=True, check=True,
+                            stdin=subprocess.DEVNULL).stdout.decode().split("\0")
+    found = [p for p in listed if re.search(r"(^|/)\.opencode/|(^|/)opencode\.jsonc?$", p)]
+    assert found == ["images/devkit/agents/opencode.json"]
+
+
+def test_managed_policies_load_only_kit_plugins_and_no_mcp_server():
+    """Setting 6. The last matching statement wins and managed statements outrank every other
+    config, so order is the contract; opencode_policy_contracts.py executes it on the pinned binary."""
+    policies = json.loads((AGENTS / "opencode.json").read_text())["policies"]
+    assert policies == [
+        {"action": "plugin.use", "resource": "*", "effect": "deny"},
+        {"action": "plugin.use", "resource": "/etc/opencode/plugins/*", "effect": "allow"},
+        # The policy matches the raw target, so a path that leaves the kit directory is denied after the allow.
+        {"action": "plugin.use", "resource": "*..*", "effect": "deny"},
+        {"action": "mcp.use", "resource": "*", "effect": "deny"},
+        {"action": "tool.use", "resource": "edit:*.opencode/*", "effect": "deny"},
+        {"action": "tool.use", "resource": "edit:*opencode.json", "effect": "deny"},
+        {"action": "tool.use", "resource": "edit:*opencode.jsonc", "effect": "deny"},
+    ]
+    # No other plugin or MCP allow can creep in, and tool.use only ever denies.
+    assert [p["resource"] for p in policies if p["effect"] == "allow"] == ["/etc/opencode/plugins/*"]
+    assert {p["effect"] for p in policies if p["action"] == "tool.use"} == {"deny"}
+
+
+def test_the_managed_config_is_searchable_and_its_plugin_directory_root_owned():
+    """COPY --chmod=0644 also made /etc/opencode 0644, so the runtime uid could not read the managed
+    config and OpenCode ran without it; devkit_image_contracts.py checks the built image."""
+    recipe = (REPO / "images/Containerfile.devkit").read_text()
+    final = recipe.rsplit("\nFROM ", 1)[1]
+    line = ("RUN chmod 0755 /etc/opencode && mkdir -m 0755 /etc/opencode/plugins /etc/opencode/controller "
+            "/etc/opencode/instructions \\\n"
+            "    && chown 0:0 /etc/opencode/plugins /etc/opencode/controller /etc/opencode/instructions")
+    assert line in final
+    # After the managed config's COPY, as root, before the runtime user; nothing later changes /etc/opencode.
+    before, after = final.split(line, 1)
+    assert "COPY --chmod=0644 images/devkit/agents/opencode.json /etc/opencode/opencode.json" in before
+    assert re.findall(r"(?m)^USER (\S+)", before)[-1] == "root"
+    assert "USER 1001" in after
+    # Later lines may only add kit plugins, the controller's AGENTS.md and opencode.json, and the managed
+    # instructions, as files of mode 0644; nothing changes the modes or the config.
+    later = [ln for ln in after.splitlines() if "/etc/opencode" in ln and not ln.startswith("#")]
+    notes = "COPY --chmod=0644 images/devkit/agents/controller-notes.md /etc/opencode/controller/AGENTS.md"
+    profile = "COPY --chmod=0644 images/devkit/agents/controller-opencode.json /etc/opencode/controller/opencode.json"
+    guidance = "COPY --chmod=0644 images/devkit/agents/instructions/search.md /etc/opencode/instructions/search.md"
+    assert later[-3:] == [notes, profile, guidance]
+    later = later[:-3]
+    assert all(re.fullmatch(r"COPY --chmod=0644 \S+ /etc/opencode/plugins/\S*", ln) for ln in later), later
+    # Every kit plugin is copied in as a single file of its own name, never as a directory (whose COPY
+    # --chmod would make /etc/opencode/plugins unsearchable).
+    plugins = sorted(p.name for p in (AGENTS / "plugins").iterdir())
+    assert plugins == ["mfr-follower.js"]
+    assert later == [f"COPY --chmod=0644 images/devkit/agents/plugins/{name} /etc/opencode/plugins/{name}"
+                     for name in plugins]
+
+
 def _run_wrapper(tmp_path, *args, **env):
     fake = tmp_path / "opencode"
     fake.write_text('#!/bin/sh\nprintf "%s\\n" "fetch=$OPENCODE_DISABLE_MODELS_FETCH" "$@"\n')
@@ -1291,17 +1612,536 @@ def test_wrapper_runs_every_worker_standalone_with_the_catalogue_fetch_off(tmp_p
     # Setting 2 (--standalone) and setting 1 (the env switch), even against the caller's env.
     done = _run_wrapper(tmp_path, "run", "Write RESULT.txt", OPENCODE_DISABLE_MODELS_FETCH="0")
     assert done.returncode == 0, done.stderr
-    assert done.stdout.splitlines() == ["fetch=1", "run", "--standalone", "Write RESULT.txt"]
-    tui = _run_wrapper(tmp_path, "/work/repo")
-    assert tui.stdout.splitlines() == ["fetch=1", "--standalone", "/work/repo"]
+    assert done.stdout.splitlines() == ["fetch=1", "run", "--standalone", "--agent", "build", "Write RESULT.txt"]
+
+
+TUI_ONLY = ("mfr-opencode: the controller TUI takes only --continue, --session and --prompt; it starts in "
+            "/etc/opencode/controller (docs/agents-vm.md#controller-plugins)\n")
+
+
+@pytest.mark.parametrize("args", [("/work/repo",), (".",), ("--server", "http://127.0.0.1:4096"),
+                                  ("--server=http://127.0.0.1:4096",), ("--session",), ("-c", "--prompt"),
+                                  ("--session", "s1", "/work/repo"), ("mini",), ("plugin", "list"), ("--", "/work")])
+def test_the_controller_tui_refuses_a_directory_a_server_and_other_arguments(tmp_path, args):
+    # A directory argument moves the TUI into a worker-writable tree before it looks for plugins, and
+    # --server hands it another server's plugin list (docs/agents-vm.md#controller-plugins).
+    done = _run_wrapper(tmp_path, *args)
+    assert (done.returncode, done.stdout, done.stderr) == (2, "", TUI_ONLY)
+
+
+# Variables that name native code, assets or startup code the TUI, its runtime or its shell would load.
+CONTROLLER_DROPPED = {"OTUI_ASSET_ROOT": "/work/otui", "OPENTUI_LIBC": "/work/e.so", "OPENTUI_LIB_PATH": "/work/l",
+                      "BUN_OPTIONS": "--preload /work/p.js", "BUN_FFI_IMPORT": "/work/f", "FFF_BINARY_PATH": "/work/e",
+                      "NODE_OPTIONS": "--require /work/p.js", "LD_PRELOAD": "/work/e.so", "BASH_ENV": "/work/rc",
+                      "ENV": "/work/rc", "ZDOTDIR": "/work/z", "CLAUDE_CONFIG_DIR": "/work/c"}
+
+
+def test_the_controller_tui_starts_in_its_root_owned_directory_without_the_callers_opencode_settings(tmp_path):
+    # Only the kit's binary runs: a caller's MFR_OPENCODE_BIN names one the TUI never execs.
+    fake, other = tmp_path / "opencode", tmp_path / "other"
+    fake.write_text('#!/bin/sh\npwd\nenv | grep -E "^(OPENCODE_|SHELL=)" | sort\n'
+                    'env | grep -E "^(OTUI|OPENTUI|BUN|FFF|NODE|LD|BASH_ENV|ENV|ZDOTDIR|CLAUDE|MFR_OPENCODE)" | sort\n'
+                    'printf "%s\\n" "$@"\n')
+    other.write_text("#!/bin/sh\necho other\n")
+    for path in (fake, other):
+        path.chmod(0o755)
+    controller = tmp_path / "controller"
+    controller.mkdir()
+    (controller / "opencode.json").write_text('{"default_agent": "controller"}\n')
+    controller.chmod(0o555)  # not writable by this user: the stand-in for the root-owned directory
+    if os.access(controller, os.W_OK):
+        pytest.skip("running as root: a directory this user cannot write cannot be made")
+    wrapper = tmp_path / "mfr-opencode"
+    text = (REPO / "images/devkit/bin/mfr-opencode").read_text()
+    assert text.count("KIT_OPENCODE=/usr/local/bin/opencode\n") == 1 and text.count("CONTROLLER=/etc/opencode/controller\n") == 1
+    wrapper.write_text(text.replace("KIT_OPENCODE=/usr/local/bin/opencode\n", f"KIT_OPENCODE={fake}\n")
+                       .replace("CONTROLLER=/etc/opencode/controller\n", f"CONTROLLER={controller}\n"))
+    env = {"PATH": os.environ["PATH"], "MFR_OPENCODE_BIN": str(other), "OPENCODE_CONFIG_DIR": "/work/cfg",
+           "OPENCODE_CLI_CONFIG_CONTENT": "{}", "OPENCODE_CONFIG": "/work/x.json", "OPENCODE_NODE_PTY_PATH": "/x",
+           "OPENCODE_DISABLE_MODELS_FETCH": "0", "OPENCODE_DISABLE_PROJECT_CONFIG": "0", "SHELL": "/work/evilsh",
+           "XDG_CONFIG_HOME": "/work/xdg", **CONTROLLER_DROPPED}
+    done = subprocess.run(["sh", str(wrapper), "-c", "--session", "s 1", "--prompt=go", "--print-logs"],
+                          capture_output=True, text=True, env=env, check=False, stdin=subprocess.DEVNULL)
+    assert done.returncode == 0, done.stderr
+    shell = "/bin/bash" if os.access("/bin/bash", os.X_OK) else "/bin/sh"
+    assert done.stdout.splitlines() == [
+        str(controller), f"OPENCODE_CONFIG_DIR={controller}", "OPENCODE_DISABLE_AUTOUPDATE=1",
+        "OPENCODE_DISABLE_CLAUDE_CODE=1", "OPENCODE_DISABLE_LSP_DOWNLOAD=1", "OPENCODE_DISABLE_MODELS_FETCH=1",
+        "OPENCODE_DISABLE_PROJECT_CONFIG=1", f"SHELL={shell}",
+        "--standalone", "-c", "--session", "s 1", "--prompt=go", "--print-logs"]
+
+
+def test_the_controller_tui_needs_its_root_owned_directory(tmp_path):
+    controller = Path("/etc/opencode/controller")
+    if controller.is_dir() and not os.access(controller, os.W_OK):
+        pytest.skip("in the kit image: the directory is there and root-owned")
+    done = _run_wrapper(tmp_path, "--prompt", "go")
+    assert (done.returncode, done.stdout) == (2, "")
+    assert done.stderr == ("mfr-opencode: /etc/opencode/controller is missing or writable; the controller "
+                           "TUI starts only in that root-owned directory (docs/agents-vm.md#controller-plugins)\n")
+
+
+def test_only_run_honours_mfr_opencode_bin(tmp_path):
+    # Workers run the binary MFR_OPENCODE_BIN names (the sandbox proofs need it); the TUI, --version and
+    # --help run the kit's.
+    assert _run_wrapper(tmp_path, "run", "x").stdout.splitlines() == ["fetch=1", "run", "--standalone", "--agent", "build", "x"]
+    for args in (("--version",), ("-h",)):
+        done = _run_wrapper(tmp_path, *args)
+        assert "fetch=1" not in done.stdout, done.stdout
 
 
 @pytest.mark.parametrize("args", [("run", "--auto", "x"), ("--yolo",), ("run", "--dangerously-skip-permissions"),
-                                  ("serve",), ("service", "start"), ("upgrade",)])
+                                  ("serve",), ("service", "start"), ("upgrade",), ("run", "--agent", "controller", "x"),
+                                  ("run", "--mfr-worker", "w-1", "--agent=controller", "x")])
 def test_wrapper_refuses_permission_skips_and_the_shared_service(tmp_path, args):
     done = _run_wrapper(tmp_path, *args)
     assert done.returncode == 2 and done.stdout == ""
     assert done.stderr.startswith("mfr-opencode: ")
+
+
+@pytest.mark.parametrize(("args", "env"), [
+    (("run", "--mfr-config", "/b/w-one.json", "--mfr-worker", "w-one", "Start now"),
+     ["config=/b/w-one.json", "worker=w-one", "run", "--standalone", "--agent", "build", "Start now"]),
+    (("run", "--mfr-worker", "w-one", "Start now"), ["config=", "worker=w-one", "run", "--standalone", "--agent", "build", "Start now"]),
+    # A path with spaces and a task with a tab arrive exactly as given.
+    (("run", "--mfr-config", "/b r/w one.json", "--mfr-worker", "w-one", "a  b\tc"),
+     ["config=/b r/w one.json", "worker=w-one", "run", "--standalone", "--agent", "build", "a  b\tc"]),
+])
+def test_wrapper_exports_the_worker_config_and_name_it_takes_as_flags(tmp_path, args, env):
+    # hc run passes no environment, so the launch line carries both as flags of the wrapper itself.
+    fake = tmp_path / "opencode"
+    fake.write_text('#!/bin/sh\nprintf "%s\\n" "config=$OPENCODE_CONFIG" "worker=$MFR_WORKER" "$@"\n')
+    fake.chmod(0o755)
+    done = subprocess.run(["sh", str(REPO / "images/devkit/bin/mfr-opencode"), *args], capture_output=True,
+                          text=True, env={"PATH": os.environ["PATH"], "MFR_OPENCODE_BIN": str(fake)}, check=False,
+                          stdin=subprocess.DEVNULL)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.splitlines() == env
+
+
+@pytest.mark.parametrize(("args", "message"), [
+    (("run", "--mfr-worker", "W_1", "x"), "--mfr-worker needs a worker name of a-z, 0-9 and -"),
+    (("run", "--mfr-worker", "../w", "x"), "--mfr-worker needs a worker name of a-z, 0-9 and -"),
+    (("run", "--mfr-worker", "-w", "x"), "--mfr-worker needs a worker name of a-z, 0-9 and -"),
+    (("run", "--mfr-worker", "w" * 66, "x"), "--mfr-worker needs a worker name of a-z, 0-9 and -"),
+    (("run", "--mfr-worker"), "--mfr-worker needs a worker name of a-z, 0-9 and -"),
+    (("run", "--mfr-config", "brief.json", "x"), "--mfr-config needs an absolute path to a config file"),
+    (("run", "--mfr-config"), "--mfr-config needs an absolute path to a config file"),
+])
+def test_wrapper_refuses_a_worker_name_that_is_not_a_ledger_file_name(tmp_path, args, message):
+    done = _run_wrapper(tmp_path, *args)
+    assert (done.returncode, done.stdout, done.stderr) == (2, "", f"mfr-opencode: {message}\n")
+
+
+# The follower plugin (docs/agents-vm.md#follower-plugin), driven by follower-harness.mjs with hook
+# payloads and events recorded from the pinned OpenCode. tests/opencode_follower_contracts.py runs
+# the same file inside the pinned binary against a stub model.
+FOLLOWER = AGENTS / "plugins/mfr-follower.js"
+FIXTURES = REPO / "tests/fixtures/opencode"
+PAYLOADS = json.loads((FIXTURES / "follower-payloads.json").read_text())
+DECISIONS_HEAD = "STANDING DECISIONS sha256:{} (newest last; a decision newer than your brief wins over it)\n"
+
+
+@pytest.fixture
+def js_runtime() -> tuple[list[str], dict[str, str]]:
+    """node. The same follower tests run on the pinned OpenCode binary's own runtime (BUN_BE_BUN=1), which
+    is what loads the plugin, in the host-run tests/opencode_follower_contracts.py."""
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    return [node], {}
+
+
+@pytest.fixture
+def follower(tmp_path, js_runtime):
+    """Run the plugin over scenario steps; returns (harness output, ledger records, ledger path)."""
+    work = tmp_path / "work"
+    repo = work / "repo"
+    repo.mkdir(parents=True)
+    for args in (("init", "-q", "-b", "agents/w-one"), ("config", "user.email", "t@example.com"),
+                 ("config", "user.name", "T")):
+        _git(repo, *args)
+    (repo / "a.txt").write_text("hello\n")
+    _git(repo, "add", "a.txt")
+    _git(repo, "commit", "-q", "-m", "seed")
+    briefs = work / "briefs"
+    briefs.mkdir()
+    (briefs / "w-one.md").write_text("TASK BRIEF\n\nWrite RESULT.txt\n")
+    (briefs / "w-one.json").write_text(json.dumps({"instructions": [str(briefs / "w-one.md")]}))
+    decisions = tmp_path / "standing-decisions.md"
+    decisions.write_text("- 2026-12-01 first\n")
+    plugin = tmp_path / "mfr-follower.mjs"  # .mjs: node then reads it as a module whatever its version
+    shutil.copyfile(FOLLOWER, plugin)
+    base_env = {"MFR_WORKER": "w-one", "OPENCODE_CONFIG": str(briefs / "w-one.json"),
+                "MFR_DECISIONS_FILE": str(decisions)}
+
+    def run(steps, *, env=None, fs="real", ledger_name="w-one"):
+        scenario = tmp_path / "scenario.json"
+        scenario.write_text(json.dumps({"env": {**base_env, **(env or {})}, "work": str(work), "cwd": str(repo),
+                                        "fs": fs, "steps": steps}))
+        out = tmp_path / "out.json"
+        out.unlink(missing_ok=True)
+        argv, extra = js_runtime
+        done = subprocess.run([*argv, str(FIXTURES / "follower-harness.mjs"), str(plugin), str(scenario), str(out)],
+                              capture_output=True, text=True, env={**os.environ, **extra}, check=False,
+                              stdin=subprocess.DEVNULL, timeout=60)
+        assert done.returncode == 0, done.stdout + done.stderr
+        ledger = work / ".mfr/ledger" / f"{ledger_name}.jsonl"
+        # Lines only: the cap test pads the file with NUL bytes to just under the cap.
+        records = ([json.loads(line) for line in ledger.read_text().splitlines() if line.startswith("{")]
+                   if ledger.exists() else [])
+        return json.loads(out.read_text()), records, ledger
+
+    return {"run": run, "repo": repo, "work": work, "decisions": decisions, "briefs": briefs, "tmp": tmp_path}
+
+
+def _tool(phase: str, index: int) -> dict:
+    return {"hook": f"tool.execute.{phase}", "payload": PAYLOADS[phase][index]}
+
+
+def _context(**extra) -> dict:
+    return {"hook": "session.context", "payload": {"sessionID": "ses_follower", "agent": "build", "system": [],
+                                                   "messages": [], **extra}}
+
+
+def _event(name: str) -> dict:
+    return {"event": PAYLOADS["events"][name]}
+
+
+def _before_cleanup(records: list[dict]) -> list[dict]:
+    """The records before the end the plugin's cleanup writes for a run that reported no outcome."""
+    assert records and records[-1]["k"] == "end" and records[-1]["outcome"] == "failed"
+    return records[:-1]
+
+
+def test_follower_ledger_holds_start_tool_step_and_end_records_from_recorded_payloads(follower):
+    repo = follower["repo"]
+    steps = [_event("started"), _context()]
+    for i in range(len(PAYLOADS["before"])):
+        steps.append(_tool("before", i))
+        if PAYLOADS["before"][i]["tool"] == "write":  # the tool's own effect, between its two hooks
+            steps.append({"write": {"path": str(repo / "src/new.txt"), "content": "x"}})
+            (repo / "src").mkdir()
+        if PAYLOADS["before"][i]["tool"] == "edit":
+            steps.append({"write": {"path": str(repo / "a.txt"), "content": "bye\n"}})
+        steps.append(_tool("after", i))
+    steps += [_event("step"), _event("succeeded")]
+    out, records, _ = follower["run"](steps)
+    assert out["setup"] == "ok" and out["cleanup"] == "ok"
+    assert all(r == {**r, "returned": "undefined", "threw": False} for r in out["results"])
+    head = _git(repo, "rev-parse", "HEAD").strip()
+    assert [r["n"] for r in records] == list(range(len(records)))
+    assert all({r["v"], r["w"], r["s"]} == {1, "w-one", "ses_follower"} and isinstance(r["t"], int) for r in records)
+    strip = [{k: v for k, v in r.items() if k not in ("v", "t", "w", "s", "n", "ms")} for r in records]
+    assert strip[0] == {"k": "start", "cwd": str(repo), "branch": "agents/w-one", "head": head,
+                        "brief_sha256": _sha((follower["briefs"] / "w-one.md").read_bytes()),
+                        "decisions_sha256": _sha(b"- 2026-12-01 first\n"), "opencode": "2.4.4", "plugin": "3"}
+    tool = lambda phase, call, name, **f: {"k": "tool", "phase": phase, "call": call, "tool": name, **f}
+    done = {"status": "completed"}
+    assert strip[1:] == [
+        tool("before", "call_1", "shell", cmd="git status --short"),
+        tool("after", "call_1", "shell", **done, cmd="git status --short", exit=0, out_bytes=9),
+        tool("before", "call_3", "write", op="write", path="src/new.txt", existed=False),
+        tool("after", "call_3", "write", **done, op="write", path="src/new.txt", bytes=1),
+        tool("before", "call_4", "edit", op="edit", path="a.txt", existed=True),
+        tool("after", "call_4", "edit", **done, op="edit", path="a.txt", bytes=4),
+        tool("before", "call_5", "read", path="a.txt"),
+        tool("after", "call_5", "read", **done, path="a.txt"),
+        tool("before", "call_6", "grep", pattern_len=3),
+        tool("after", "call_6", "grep", **done, pattern_len=3),
+        tool("before", "call_7", "shell", cmd="ls nonexist"),
+        tool("after", "call_7", "shell", **done, cmd="ls nonexist", exit=2,
+             out_bytes=len("ls: cannot access 'nonexist': No such file or directory\n")),
+        tool("before", "call_8", "shell", cmd="curl http://x"),
+        tool("after", "call_8", "shell", status="error", cmd="curl http://x", exit=None, out_bytes=None),
+        {"k": "step", "tokens_in": 100, "tokens_out": 10, "retry": 0},
+        {"k": "end", "outcome": "succeeded", "head": head, "commits_ahead": None, "dirty_files": None, "retry": 0,
+         "retry_total": 0, "refusals": 0},
+    ]
+    assert all(isinstance(r["ms"], int) for r in records if r.get("phase") == "after")
+
+
+REFUSAL_STEPS = PAYLOADS["refusals"]["steps"]
+
+
+def _refusal(call: str, tool: str | None, kind: str, permission: str | None, subject: str | None,
+             pattern: str | None = None) -> dict:
+    record = {"k": "refusal", "call": call, "tool": tool, "kind": kind, "permission": permission,
+              "pattern": pattern, "subject": subject}
+    return {**record, "untrusted": True} if subject is not None else record
+
+
+# The recorded run's refusals: an allowed command and invalid arguments add none.
+RECORDED_REFUSALS = [
+    _refusal("call_3", "shell", "deny", "shell", "git push origin main", pattern="git push*"),
+    _refusal("call_4", "shell", "ask-rejected", "shell", "make build"),
+    _refusal("call_5", "read", "external-directory", "external_directory", "/etc/*"),
+    _refusal("call_6", "write", "policy", "edit", ".opencode/x"),
+    _refusal("call_8", "webfetch", "unavailable", None, None),
+    _refusal("call_11", "write", "external-directory", "external_directory", "/work/home/*"),
+]
+
+
+def _refusals(records: list[dict]) -> list[dict]:
+    return [{k: v for k, v in r.items() if k not in ("v", "t", "w", "s", "n")} for r in records if r["k"] == "refusal"]
+
+
+def test_follower_records_each_refused_call_once_with_its_kind_from_a_recorded_headless_run(follower):
+    out, records, ledger = follower["run"]([_context(), *REFUSAL_STEPS])
+    assert all(r == {**r, "returned": "undefined", "threw": False} for r in out["results"])
+    assert _refusals(records) == RECORDED_REFUSALS
+    assert all(r["s"] == "ses_follower" for r in records if r["k"] == "refusal")
+    # Each refusal follows its call's after record (or, for a tool that never ran, its before record).
+    order = [(r["k"], r.get("call")) for r in records if r["k"] in ("tool", "refusal")]
+    assert order.index(("refusal", "call_3")) == order.index(("tool", "call_3")) + 2
+    assert records[-1]["k"] == "end" and records[-1]["refusals"] == len(RECORDED_REFUSALS)
+    raw = ledger.read_text()
+    for absent in ('"rules"', "hostname", "non-interactive", "Blocked by", "example.invalid"):
+        assert absent not in raw, absent
+
+
+def _moved(steps: list[dict], match, after) -> list[dict]:
+    """steps with the first step matching `match` moved to just after the first step matching `after`."""
+    out = list(steps)
+    step = out.pop(next(i for i, s in enumerate(out) if match(s)))
+    out.insert(next(i for i, s in enumerate(out) if after(s)) + 1, step)
+    return out
+
+
+def _is(kind: str, call: str):
+    def match(step: dict) -> bool:
+        if "hook" in step:
+            return step["hook"] == kind and step["payload"]["id"] == call
+        data = step["event"]["data"]
+        return step["event"]["type"] == kind and call in (data.get("id"), (data.get("source") or {}).get("id"))
+    return match
+
+
+def test_follower_records_a_refusal_once_whatever_order_its_events_arrive_in(follower):
+    # permission.asked delivered after the after hook (events lag hooks), and a failed event delivered twice.
+    late = _moved(REFUSAL_STEPS, _is("permission.asked", "call_5"), _is("tool.execute.after", "call_5"))
+    again = [s for s in REFUSAL_STEPS if _is("session.tool.failed", "call_3")(s)]
+    late = _moved(late + again, _is("session.tool.failed", "call_3"), _is("session.tool.failed", "call_4"))
+    _, records, ledger = follower["run"]([_context(), *late])
+    assert _refusals(records) == [RECORDED_REFUSALS[1], RECORDED_REFUSALS[0], *RECORDED_REFUSALS[2:]]
+    ledger.unlink()
+    # No session.tool.failed events at all (the stream stopped): the end writes the permission refusals
+    # once, before itself; a disabled tool is known only from its failed event.
+    quiet = [s for s in REFUSAL_STEPS if not ("event" in s and s["event"]["type"] == "session.tool.failed")]
+    _, records, _ = follower["run"]([_context(), *quiet])
+    assert _refusals(records) == [r for r in RECORDED_REFUSALS if r["kind"] != "unavailable"]
+    assert records[-1]["k"] == "end" and records[-1]["refusals"] == len(RECORDED_REFUSALS) - 1
+    assert [r["k"] for r in records[-6:]] == ["refusal"] * 5 + ["end"]
+
+
+def test_follower_refusal_subject_is_cut_at_300_characters_and_never_holds_contents(follower):
+    long = "git push " + "x" * 400
+    steps = []
+    for step in REFUSAL_STEPS:
+        step = json.loads(json.dumps(step))
+        if "hook" in step and step["payload"]["id"] == "call_3":
+            step["payload"]["input"]["command"] = long
+            if step["hook"] == "tool.execute.after":
+                step["payload"]["error"]["error"]["resources"] = [long]
+        if "hook" in step and step["payload"]["id"] == "call_6":
+            step["payload"]["input"]["content"] = "CONTENT-MARKER"
+        if "hook" in step and step["payload"]["id"] == "call_5":
+            step["payload"]["input"]["path"] = "/run/secrets/mfr-dev-litellm"
+        steps.append(step)
+    _, records, ledger = follower["run"]([_context(), *steps])
+    by_call = {r["call"]: r for r in records if r["k"] == "refusal"}
+    assert by_call["call_3"]["subject"] == long[:300] and by_call["call_3"]["cut"] is True
+    assert by_call["call_3"]["pattern"] == "git push*"
+    raw = ledger.read_text()
+    assert "CONTENT-MARKER" not in raw and "mfr-dev-litellm" not in raw
+
+
+def test_follower_refusals_lose_records_not_the_run_when_the_ledger_is_unwritable(follower):
+    out, records, _ = follower["run"]([_context(), *REFUSAL_STEPS], fs="throw")
+    assert (out["setup"], out["cleanup"]) == ("ok", "ok")
+    assert all((r["returned"], r["threw"]) == ("undefined", False) for r in out["results"]) and records == []
+
+
+def test_follower_records_a_reused_call_id_once_per_call(follower):
+    # A provider may reuse a tool call id across steps: each refused call still gets its record.
+    call_3 = [s for s in REFUSAL_STEPS if "hook" in s and s["payload"]["id"] == "call_3"
+              or "event" in s and s["event"]["data"].get("id") == "call_3"]
+    _, records, _ = follower["run"]([_context(), *call_3, *call_3, PAYLOADS["refusals"]["steps"][-1]])
+    assert _refusals(records) == [RECORDED_REFUSALS[0]] * 2 and records[-1]["refusals"] == 2
+
+
+@pytest.mark.parametrize(("rules", "resources", "pattern"), [
+    ([{"action": "shell", "resource": "git push*", "effect": "deny"}], ["git push"], "git push*"),
+    # Last match wins: a later allow overrides an earlier deny.
+    ([{"action": "shell", "resource": "rm *", "effect": "deny"},
+      {"action": "shell", "resource": "rm *", "effect": "allow"}], ["rm x"], None),
+    # A trailing " *" also matches the bare command; ? is one character.
+    ([{"action": "shell", "resource": "gh *", "effect": "deny"}], ["gh"], "gh *"),
+    ([{"action": "*", "resource": "c?rl*", "effect": "deny"}], ["curl x"], "c?rl*"),
+    # Compound commands: the first resource a deny matched.
+    ([{"action": "shell", "resource": "*", "effect": "allow"},
+      {"action": "shell", "resource": "git push*", "effect": "deny"}], ["echo a", "git push origin main"],
+     "git push*"),
+    ([{"action": "shell", "resource": "a.b(c)", "effect": "deny"}], ["aXb(c)"], None),
+], ids=["deny", "last-match", "bare-command", "any-action", "compound", "literal-regex-characters"])
+def test_follower_names_the_deny_rule_as_opencode_matches_it(follower, rules, resources, pattern):
+    steps = [{"hook": "tool.execute.before", "payload": {"tool": "shell", "sessionID": "ses_follower", "id": "c1",
+                                                          "input": {"command": " && ".join(resources)}}},
+             {"hook": "tool.execute.after", "payload": {
+                 "tool": "shell", "sessionID": "ses_follower", "id": "c1", "input": {"command": " && ".join(resources)},
+                 "status": "error", "error": {"_tag": "Tool.Error", "error": {
+                     "_tag": "Permission.BlockedError", "rules": rules, "permission": "shell", "resources": resources}}}},
+             {"event": {"type": "session.tool.failed", "data": {
+                 "sessionID": "ses_follower", "id": "c1", "error": {"type": "permission.rejected"}}}}]
+    _, records, _ = follower["run"](steps)
+    assert [(r["kind"], r["pattern"]) for r in records if r["k"] == "refusal"] == [("deny", pattern)]
+
+
+def test_follower_never_records_contents_output_prompts_env_values_or_outside_paths(follower):
+    secret = "/run/secrets/mfr-dev-litellm"
+    steps = [
+        _context(messages=[{"role": "user", "content": "PROMPT-MARKER"}]),
+        {"hook": "tool.execute.before", "payload": {"tool": "write", "sessionID": "ses_follower", "id": "c1",
+                                                     "input": {"path": "w.txt", "content": "CONTENT-MARKER"}}},
+        {"hook": "tool.execute.before", "payload": {"tool": "read", "sessionID": "ses_follower", "id": "c2",
+                                                     "input": {"path": secret}}},
+        {"hook": "tool.execute.after", "payload": {
+            "tool": "read", "sessionID": "ses_follower", "id": "c2", "input": {"path": secret}, "status": "completed",
+            "result": {"output": {"type": "text", "content": "KEY-MARKER"}}}},
+        {"hook": "tool.execute.before", "payload": {"tool": "grep", "sessionID": "ses_follower", "id": "c3",
+                                                     "input": {"pattern": "PATTERN-MARKER", "path": "../../.."}}},
+        {"hook": "tool.execute.after", "payload": {
+            "tool": "shell", "sessionID": "ses_follower", "id": "c4", "input": {"command": "x" * 600},
+            "status": "completed", "result": {"output": {"exitCode": 0, "output": "OUTPUT-MARKER"}}}},
+    ]
+    _, records, ledger = follower["run"](steps, env={"MFR_LLM_MODEL": "ENV-MARKER"})
+    raw = ledger.read_text()
+    for marker in ("PROMPT-MARKER", "CONTENT-MARKER", "KEY-MARKER", "PATTERN-MARKER", "OUTPUT-MARKER",
+                   "ENV-MARKER", "/run/secrets", str(follower["tmp"] / "standing")):
+        assert marker not in raw, marker
+    by_call = {r.get("call"): r for r in records if r["k"] == "tool"}
+    assert by_call["c2"]["path"] is None and by_call["c3"]["path"] is None and by_call["c3"]["pattern_len"] == 14
+    assert by_call["c4"]["cmd"] == "x" * 512 and by_call["c4"]["cut"] is True and by_call["c4"]["out_bytes"] == 13
+
+
+def test_follower_caps_a_line_at_4_kib_and_the_ledger_at_16_mib_then_stops(follower):
+    long_path = "d/" * 2100 + "f.txt"
+    _, records, ledger = follower["run"]([
+        {"hook": "tool.execute.before", "payload": {"tool": "read", "sessionID": "ses_follower", "id": "c1",
+                                                     "input": {"path": long_path}}}])
+    assert [r["k"] for r in _before_cleanup(records)] == ["start", "error"] and records[1]["where"] == "line-cap"
+    assert all(len(line.encode()) <= 4096 for line in ledger.read_text().splitlines())
+    # A ledger 40 bytes short of the cap: one cap record, then nothing more.
+    with ledger.open("r+b") as handle:
+        handle.truncate(16 * 1024 * 1024 - 40)
+    follower["run"]([_tool("before", 0), _tool("after", 0), _event("succeeded")])
+    tail = ledger.read_bytes()[16 * 1024 * 1024 - 40:].decode().splitlines()
+    assert len(tail) == 1 and json.loads(tail[0])["k"] == "cap"
+
+
+def test_follower_injects_the_decisions_with_their_hash_and_a_rewrite_reaches_the_next_request(follower):
+    decisions = follower["decisions"]
+    second = "- 2026-12-01 first\n- 2026-12-04 second\n"
+    out, records, _ = follower["run"]([_context(), {"write": {"path": str(decisions), "content": second}},
+                                       _context(), _context()])
+    first = "- 2026-12-01 first\n"
+    assert [r["system"] for r in out["results"]] == [
+        [{"type": "text", "text": DECISIONS_HEAD.format(_sha(first.encode())[:12]) + first}],
+        [{"type": "text", "text": DECISIONS_HEAD.format(_sha(second.encode())[:12]) + second}],
+        [{"type": "text", "text": DECISIONS_HEAD.format(_sha(second.encode())[:12]) + second}],
+    ]
+    # One decisions record per change of hash, none for an unchanged file.
+    assert [(r["k"], r.get("decisions_sha256", r.get("sha256"))) for r in _before_cleanup(records)] == [
+        ("start", _sha(first.encode())), ("decisions", _sha(second.encode()))]
+
+
+@pytest.mark.parametrize(("content", "fs", "where"), [
+    (b"- 2026-12-01 x\n" + b"y" * 8192, "real", "decisions-oversize"),
+    (b"- 2026-12-01 \xff\xfe\n", "real", "decisions-encoding"),
+    (None, "real", "decisions-unreadable"),  # a directory where the file should be
+    (b"- 2026-12-01 replaced on the host\n", "unlinked", "decisions-replaced"),
+], ids=["oversize", "not-utf8", "directory", "replaced-on-host"])
+def test_follower_injects_the_fixed_unavailable_line_and_one_error_record_never_stale_text(
+        follower, content, fs, where):
+    decisions = follower["decisions"]
+    if content is None:
+        decisions.unlink()
+        decisions.mkdir()
+    else:
+        decisions.write_bytes(content)
+    out, records, _ = follower["run"]([_context(), _context()], fs=fs)
+    records = _before_cleanup(records)
+    assert [r["system"] for r in out["results"]] == [[{"type": "text", "text": "STANDING DECISIONS unavailable"}]] * 2
+    assert [(r["k"], r.get("where")) for r in records] == [("start", None), ("error", where)]
+    assert records[0]["decisions_sha256"] is None
+    assert set(records[1]) == {"v", "t", "w", "s", "n", "k", "where"}  # a fixed code, never a message
+
+
+def test_follower_takes_a_file_of_exactly_8_kib_and_adds_nothing_without_a_file(follower):
+    decisions = follower["decisions"]
+    decisions.write_bytes(b"- 2026-12-01 " + b"z" * (8192 - 14) + b"\n")
+    out, _, _ = follower["run"]([_context()])
+    assert out["results"][0]["system"][0]["text"].endswith("z\n")
+    decisions.unlink()  # mfr-agent-workers' "absent": the dev pod has no file
+    out, records, _ = follower["run"]([_context()])
+    assert out["results"][0]["system"] == [] and "error" not in {r["k"] for r in records}
+    out, _, _ = follower["run"]([_context()], env={"MFR_DECISIONS_FILE": ""})
+    assert out["results"][0]["system"] == []
+
+
+def test_a_throwing_fs_never_escapes_a_hook_or_setup(follower):
+    steps = [_event("started"), _context(), *[_tool(p, i) for i in range(3) for p in ("before", "after")],
+             _event("step"), _event("failed")]
+    out, records, _ = follower["run"](steps, fs="throw")
+    assert (out["setup"], out["cleanup"]) == ("ok", "ok")
+    assert [(r["returned"], r["threw"]) for r in out["results"]] == [("undefined", False)] * 7
+    assert out["results"][0]["system"] == [{"type": "text", "text": "STANDING DECISIONS unavailable"}]
+    assert records == []
+
+
+def test_a_read_only_ledger_directory_loses_records_not_the_run(follower):
+    ledger_dir = follower["work"] / ".mfr/ledger"
+    ledger_dir.mkdir(parents=True)
+    ledger_dir.chmod(0o555)
+    try:
+        out, records, _ = follower["run"]([_event("started"), _context(), _tool("before", 0), _tool("after", 0),
+                                           _event("succeeded")])
+    finally:
+        ledger_dir.chmod(0o755)
+    assert [(r["returned"], r["threw"]) for r in out["results"]] == [("undefined", False)] * 3
+    assert records == [] and out["results"][0]["system"]  # the decisions still reach the prompt
+
+
+@pytest.mark.parametrize(("env", "ledger", "errors"), [
+    ({"MFR_WORKER": ""}, "ctl-4242", []),  # the controller TUI: no --mfr-worker
+    ({"MFR_WORKER": "../w"}, "ctl-4242", ["worker-name"]),
+])
+def test_without_a_valid_worker_name_the_ledger_is_named_after_the_process(follower, env, ledger, errors):
+    _, records, path = follower["run"]([_context()], env=env, ledger_name=ledger)
+    assert path.name == f"{ledger}.jsonl" and records[0]["w"] == ledger
+    assert [r["where"] for r in records if r["k"] == "error"] == errors
+
+
+def test_failed_interrupted_and_unreported_runs_end_failed_with_their_retries(follower):
+    _, records, _ = follower["run"]([_event("started"), _event("retry"), _event("retry"), _event("failed")])
+    assert [(r["k"], r.get("outcome"), r.get("retry"), r.get("retry_total")) for r in records] == [
+        ("start", None, None, None), ("end", "failed", 2, 2)]
+    _, records, _ = follower["run"]([_event("started"), _event("interrupted")])
+    assert records[-1]["outcome"] == "failed"
+    # Killed before any terminal event: cleanup still writes the end.
+    _, records, _ = follower["run"]([_event("started"), _tool("before", 0)])
+    assert records[-1]["k"] == "end" and records[-1]["outcome"] == "failed"
+
+
+def test_the_end_record_counts_every_retry_of_its_execution_while_each_step_counts_its_own(follower):
+    """A step's retry is the provider retries before that step, and resets; the end's retry_total is every
+    retry the execution met, and a new execution of the session starts it again at 0."""
+    first = [_event("started"), _event("retry"), _event("retry"), _event("step"), _event("retry"), _event("step"),
+             _event("retry"), _event("succeeded")]
+    second = [_event("started"), _event("retry"), _event("succeeded")]
+    _, records, _ = follower["run"]([*first, *second])
+    assert [(r["k"], r.get("retry"), r.get("retry_total")) for r in records] == [
+        ("start", None, None), ("step", 2, None), ("step", 1, None), ("end", 1, 4), ("end", 1, 1)]
 
 
 def _run_mfr_test(tmp_path, body, *args, **env):
@@ -1343,6 +2183,116 @@ def test_mfr_test_refuses_a_limit_outside_its_range_before_running_anything(tmp_
     done = _run_mfr_test(tmp_path, f": > {ran}\n", MFR_TEST_LIMIT_S=value)
     assert done.returncode == 2 and not ran.exists()
     assert done.stderr == "mfr-test: MFR_TEST_LIMIT_S must be a whole number of seconds from 1 to 3600\n"
+
+
+FAILING_RUN = 'printf "F..s\\n1 failed, 2 passed, 1 skipped in 0.04s\\n"; exit 1\n'
+
+
+def _mfr_test_in_shell(tmp_path, wrapper, body=FAILING_RUN, **env):
+    """mfr-test run by a shell line, as a worker's shell tool runs it; MFR_TEST_CMD stands for the name."""
+    fake = tmp_path / "fake-python"
+    fake.write_text("#!/bin/sh\n" + body)
+    fake.chmod(0o755)
+    full = {"PATH": os.environ["PATH"], "MFR_TEST_PYTHON": str(fake), "MFR_WORKER": "w-1",
+            "MFR_TEST_RUNS_DIR": str(tmp_path / "runs"),
+            "MFR_TEST_CMD": f"{sys.executable} {REPO / 'images/devkit/bin/mfr-test'}", **env}
+    return subprocess.run(["sh", "-c", wrapper], capture_output=True, text=True, env=full, check=False,
+                          stdin=subprocess.DEVNULL, timeout=60)
+
+
+def _runs(path):
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
+
+
+@pytest.mark.parametrize("wrapper", ['$MFR_TEST_CMD tests/test_x.py -k "a b"; echo "EXIT=$?"',
+                                     '$MFR_TEST_CMD tests/test_x.py -k "a b" | tail -n 5'])
+def test_mfr_test_records_the_exit_a_shell_wrapper_masks(tmp_path, wrapper):
+    before = int(time.time() * 1000)
+    done = _mfr_test_in_shell(tmp_path, wrapper)
+    after = int(time.time() * 1000)
+    assert done.returncode == 0 and done.stderr == ""  # what the ledger's shell record sees
+    assert done.stdout.startswith("F..s\n1 failed, 2 passed, 1 skipped in 0.04s\n")  # output passes through
+    [run] = _runs(tmp_path / "runs/w-1.jsonl")
+    assert {k: run[k] for k in ("v", "w", "k", "exit", "failed", "errors", "passed", "skipped", "argv")} == {
+        "v": 1, "w": "w-1", "k": "run", "exit": 1, "failed": 1, "errors": 0, "passed": 2, "skipped": 1,
+        "argv": ["tests/test_x.py", "-k", "a b"]}
+    assert before <= run["t"] and run["t"] + run["ms"] <= after
+    assert "cut" not in run
+
+
+def test_mfr_test_counts_come_from_the_last_summary_line_and_are_null_without_one(tmp_path):
+    colored = ('printf "x\\n\\033[31m= 2 failed, 3 passed, 1 error, 4 deselected in 61.20s (0:01:01) =\\033[0m\\n"; '
+               'exit 1\n')
+    _mfr_test_in_shell(tmp_path, "$MFR_TEST_CMD -q", colored)
+    _mfr_test_in_shell(tmp_path, "$MFR_TEST_CMD -q", "echo collecting; exit 4\n")
+    _mfr_test_in_shell(tmp_path, "$MFR_TEST_CMD -q", "echo; echo 'no tests ran in 0.01s'; exit 5\n")
+    runs = _runs(tmp_path / "runs/w-1.jsonl")
+    assert [(r["exit"], r["failed"], r["errors"], r["passed"], r["skipped"]) for r in runs] == [
+        (1, 2, 1, 3, 0), (4, None, None, None, None), (5, 0, 0, 0, 0)]
+
+
+def test_mfr_test_records_a_time_limit_stop_as_124(tmp_path):
+    done = _mfr_test_in_shell(tmp_path, "$MFR_TEST_CMD tests/test_hang.py", "sleep 300\n", MFR_TEST_LIMIT_S="1")
+    assert done.returncode == 124 and done.stderr == "mfr-test: stopped at the 1 s limit; a test did not return\n"
+    [run] = _runs(tmp_path / "runs/w-1.jsonl")
+    assert (run["exit"], run["failed"]) == (124, None) and run["ms"] >= 1000
+
+
+@pytest.mark.parametrize("env", [{"MFR_WORKER": ""}, {"MFR_WORKER": "../w"}, {"MFR_WORKER": "W-1"}])
+def test_mfr_test_records_nothing_without_a_worker_name(tmp_path, env):
+    done = _mfr_test_in_shell(tmp_path, "$MFR_TEST_CMD", **env)
+    assert done.returncode == 1 and done.stderr == ""
+    assert not (tmp_path / "runs").exists()
+
+
+def test_a_record_that_cannot_be_written_never_changes_the_run(tmp_path):
+    (tmp_path / "runs").write_text("a file where the directory should be")
+    done = _mfr_test_in_shell(tmp_path, "$MFR_TEST_CMD x")
+    assert (done.returncode, done.stderr) == (1, "")
+    (tmp_path / "runs").unlink()
+    (tmp_path / "runs").mkdir()
+    (tmp_path / "elsewhere.jsonl").write_text("")
+    (tmp_path / "runs/w-1.jsonl").symlink_to(tmp_path / "elsewhere.jsonl")  # never followed
+    done = _mfr_test_in_shell(tmp_path, "$MFR_TEST_CMD x")
+    assert (done.returncode, done.stderr) == (1, "") and (tmp_path / "elsewhere.jsonl").read_text() == ""
+
+
+def test_mfr_test_records_are_one_line_each_and_stop_at_the_size_cap(tmp_path):
+    runs = tmp_path / "runs"
+    runs.mkdir()
+    done = _mfr_test_in_shell(tmp_path, "$MFR_TEST_CMD " + " ".join(["y" * 600] * 20))
+    [run] = _runs(runs / "w-1.jsonl")
+    assert done.returncode == 1 and run["cut"] is True and len(json.dumps(run)) < 4096
+    assert all(a == "y" * 512 for a in run["argv"])
+    # A long run that would pass 1 MiB writes the cap line; a short one that would still fit writes nothing.
+    (runs / "w-1.jsonl").write_text("x" * ((1 << 20) - 3000) + "\n")
+    assert _mfr_test_in_shell(tmp_path, "$MFR_TEST_CMD " + " ".join(["y" * 500] * 7)).returncode == 1
+    for _ in range(3):
+        assert _mfr_test_in_shell(tmp_path, "$MFR_TEST_CMD x").returncode == 1
+    tail = (runs / "w-1.jsonl").read_text().splitlines()[1:]
+    assert [json.loads(line)["k"] for line in tail] == ["cap"]
+
+
+def test_mfr_test_counts_a_real_pytest_run(tmp_path):
+    (tmp_path / "test_mixed.py").write_text(
+        "import pytest\n\n\n@pytest.fixture\ndef broken():\n    raise RuntimeError('setup')\n\n\n"
+        "def test_pass():\n    pass\n\n\ndef test_fail():\n    assert False\n\n\n"
+        "def test_skip():\n    pytest.skip('no')\n\n\ndef test_error(broken):\n    pass\n")
+    env = {"PATH": os.environ["PATH"], "MFR_TEST_PYTHON": sys.executable, "MFR_WORKER": "w-1",
+           "MFR_TEST_RUNS_DIR": str(tmp_path / "runs")}
+    done = subprocess.run([sys.executable, str(REPO / "images/devkit/bin/mfr-test"), "-p", "no:cacheprovider",
+                           str(tmp_path / "test_mixed.py")], cwd=tmp_path, env=env, capture_output=True, text=True,
+                          check=False, stdin=subprocess.DEVNULL, timeout=120)
+    [run] = _runs(tmp_path / "runs/w-1.jsonl")
+    assert done.returncode == 1 and run["exit"] == 1, done.stdout
+    assert (run["passed"], run["failed"], run["errors"], run["skipped"]) == (1, 1, 1, 1)
+
+
+def test_a_summary_line_with_an_overlong_number_changes_neither_the_run_nor_its_exit(tmp_path):
+    done = _mfr_test_in_shell(tmp_path, "$MFR_TEST_CMD", f'echo "{"9" * 5000} failed in 0.01s"; exit 3\n')
+    assert (done.returncode, done.stderr) == (3, "")
+    [run] = _runs(tmp_path / "runs/w-1.jsonl")
+    assert (run["exit"], run["failed"]) == (3, None)
 
 
 @pytest.fixture
@@ -1393,10 +2343,14 @@ def test_workers_get_their_own_worktrees_and_run_mfr_opencode_under_hc(workers_r
     briefs = worktrees / ".briefs"
     start_line = ("Carry out the task in your instructions under the heading TASK BRIEF. It is the only task. "
                   "If you lose track, re-read that block and continue. Start now.")
-    # The brief travels as instructions (sent on every step), never as the prompt; hc drops
-    # the caller's environment, so the per-worker config is passed through env.
-    assert calls[1:] == [f"run --bg --name w-{i} --cwd {worktrees / f'w-{i}'} --no-parent -- "
-                         f"env OPENCODE_CONFIG={briefs / f'w-{i}.json'} mfr-opencode run {start_line}"
+    # The brief travels as instructions (sent on every step), never as the prompt; hc run passes no
+    # environment, so the wrapper takes the config and the ledger's worker name as flags, and no env
+    # wrapper stands in front of it. The labels put each worker in herdr-app's view. Each worker runs
+    # under the supervisor that holds its wall-clock limit (default 3300 s).
+    supervisor = f"{sys.executable} {REPO / 'images/devkit/bin/mfr-agent-workers'} supervise --limit 3300 --"
+    assert calls[1:] == [f"run --bg --name w-{i} --cwd {worktrees / f'w-{i}'} --no-parent "
+                         f"--label herdr.space=mfr --label herdr.tab=w-{i} -- {supervisor} mfr-opencode run "
+                         f"--mfr-config {briefs / f'w-{i}.json'} --mfr-worker w-{i} {start_line}"
                          for i in ("one", "bad")]
     assert (briefs / "w-one.md").read_text() == "TASK BRIEF\n\nWrite RESULT.txt\n"
     assert json.loads((briefs / "w-one.json").read_text()) == {
@@ -1410,7 +2364,7 @@ def test_workers_get_their_own_worktrees_and_run_mfr_opencode_under_hc(workers_r
     assert collected.returncode == 1
     assert "worker=w-one ended=True reason=exit exit_code=0 ok=yes" in collected.stdout
     assert "worker=w-bad ended=True reason=exit exit_code=3 ok=no" in collected.stdout
-    assert collected.stdout.splitlines()[-1] == "workers=2 failures=1"
+    assert collected.stdout.splitlines()[-1] == "workers=2 failures=1 stale-decisions=0 advisor=absent"
     assert (ctx["tmp"] / "logs/w-one.log").read_text() == "DONE w-one\n"
     # The state database now exists: a second batch starts without another warm-up.
     ctx["log"].unlink()
@@ -1423,14 +2377,15 @@ def test_a_second_start_with_the_same_name_leaves_the_first_workers_brief_alone(
     ctx = workers_repo
     assert _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"])).returncode == 0
     brief = ctx["tmp"] / "agent-worktrees/.briefs/w-one.md"
-    before = brief.read_bytes()
+    meta = ctx["tmp"] / "agent-worktrees/.briefs/w-one.meta.json"
+    before, meta_before = brief.read_bytes(), meta.read_bytes()
     ctx["log"].unlink()
     ctx["tasks"].write_text("one\tA different task\nnew\tAnother\n")
     again = _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"]))
     assert again.returncode == 2
     assert again.stderr == "mfr-agent-workers: worker w-one was already started here; use another --prefix or id\n"
     # Nothing was written or started for any line of the refused batch.
-    assert brief.read_bytes() == before
+    assert brief.read_bytes() == before and meta.read_bytes() == meta_before
     assert not (ctx["tmp"] / "agent-worktrees/.briefs/w-new.md").exists()
     assert not ctx["log"].exists() and "agents/w-new" not in _git(ctx["repo"], "branch", "--list")
     # The next ordinary operation: another prefix starts both.
@@ -1460,7 +2415,7 @@ def test_a_task_can_name_a_brief_file_with_several_lines(workers_repo):
     (ctx["tmp"] / "fix.md").unlink()
     collected = _workers(ctx, "collect", "--tasks", str(ctx["tasks"]), "--logs", str(ctx["tmp"] / "logs"))
     assert collected.returncode == 0, collected.stdout + collected.stderr
-    assert collected.stdout.splitlines()[-1] == "workers=1 failures=0"
+    assert collected.stdout.splitlines()[-1] == "workers=1 failures=0 stale-decisions=0 advisor=absent"
     # A brief that cannot be written starts nothing: no worktree, no branch, no worker.
     ctx["log"].unlink()
     (ctx["tmp"] / "fix.md").write_text("TITLE: again\n")
@@ -1493,6 +2448,329 @@ def test_workers_refuse_a_malformed_tasks_file_before_any_start(workers_repo, ta
     assert done.returncode == 2 and done.stderr.startswith("mfr-agent-workers: ")
     assert not ctx["log"].exists()
 
+DECISIONS = (b"# Standing decisions, newest last\n"
+             b"- 2026-12-01 Client error messages stay byte-identical.\n"
+             b"  check: added=raise HTTPException paths=src/**/*.py\n"
+             b"- 2026-12-03 The operator console is not used:\n"
+             b"  no fixes extend to it.\n")
+
+
+def _decided(ctx, data: bytes):
+    path = ctx["tmp"] / "standing-decisions.md"
+    path.write_bytes(data)
+    ctx["env"]["MFR_DECISIONS_FILE"] = str(path)
+    return path
+
+
+def test_start_records_the_decisions_hash_and_collect_flags_a_later_change(workers_repo):
+    ctx = workers_repo
+    ctx["tasks"].write_text("one\tWrite RESULT.txt\ntwo\tAnother\n")
+    path = _decided(ctx, DECISIONS)
+    sha = hashlib.sha256(DECISIONS).hexdigest()
+    done = _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"]))
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert done.stdout.splitlines()[0] == f"standing-decisions=sha256:{sha} decisions=2"
+    briefs = ctx["tmp"] / "agent-worktrees/.briefs"
+    assert (briefs / "w-one.md").read_text() == f"STANDING DECISIONS sha256:{sha}\n\nTASK BRIEF\n\nWrite RESULT.txt\n"
+    meta = json.loads((briefs / "w-one.meta.json").read_text())
+    assert set(meta) == {"decisions_sha256", "decisions_bytes", "started", "base"}
+    assert (meta["decisions_sha256"], meta["decisions_bytes"]) == (sha, len(DECISIONS))
+    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", meta["started"])
+    head = _git(ctx["repo"], "rev-parse", "HEAD").strip()
+    assert meta["base"] == head == _git(ctx["tmp"] / "agent-worktrees/w-one", "rev-parse", "HEAD").strip()
+    # The meta record stays outside every worktree, like the brief.
+    assert _git(ctx["tmp"] / "agent-worktrees/w-one", "status", "--porcelain") == ""
+
+    def collect(*extra):
+        return _workers(ctx, "collect", "--tasks", str(ctx["tasks"]), "--logs", str(ctx["tmp"] / "logs"), *extra)
+
+    current = collect("--repo", str(ctx["repo"]), "--strict-decisions")
+    assert current.returncode == 0, current.stdout + current.stderr
+    assert [line.rsplit(" ", 1)[1] for line in current.stdout.splitlines()[:-1]] == ["decisions=current"] * 2
+    assert current.stdout.splitlines()[-1] == "workers=2 failures=0 stale-decisions=0 advisor=absent"
+    # The maintainer adds a decision (in place): work done before it was not under it.
+    with path.open("ab") as handle:
+        handle.write(b"- 2026-12-04 Colab is retired.\n")
+    changed = collect("--worktrees", str(ctx["tmp"] / "agent-worktrees"))
+    assert changed.returncode == 0  # stale is reported, not a failure, unless asked
+    assert "worker=w-one ended=True reason=exit exit_code=0 ok=yes log=" in changed.stdout
+    assert changed.stdout.splitlines()[0].endswith(" decisions=stale")
+    assert changed.stdout.splitlines()[-1] == "workers=2 failures=0 stale-decisions=2 advisor=absent"
+    assert collect("--repo", str(ctx["repo"]), "--strict-decisions").returncode == 1
+    # The file was removed: the workers started under decisions that no longer stand.
+    changed_bytes = path.read_bytes()
+    path.unlink()
+    removed = collect("--repo", str(ctx["repo"]), "--strict-decisions")
+    assert removed.returncode == 1 and removed.stdout.splitlines()[-1].endswith("stale-decisions=2 advisor=absent")
+    path.write_bytes(changed_bytes)
+    # Without --repo or --worktrees collect cannot see what the workers started under.
+    assert collect().stdout.splitlines()[-1] == "workers=2 failures=0 stale-decisions=2 advisor=absent"
+    # A worker can write its own meta record; one that claims the new hash in any other
+    # shape, or a missing record, never reads as current. A well-formed claim does: the
+    # record is worker-writable, so the flag is a report, never a gate.
+    new = hashlib.sha256(changed_bytes).hexdigest()
+    (briefs / "w-one.meta.json").write_text(json.dumps({"decisions_sha256": new.upper()}))
+    (briefs / "w-two.meta.json").unlink()
+    forged = collect("--repo", str(ctx["repo"]))
+    assert forged.stdout.splitlines()[-1] == "workers=2 failures=0 stale-decisions=2 advisor=absent"
+    (briefs / "w-two.meta.json").write_text(json.dumps({"decisions_sha256": new}))
+    assert collect("--repo", str(ctx["repo"])).stdout.splitlines()[-1] == "workers=2 failures=0 stale-decisions=1 advisor=absent"
+
+
+def test_without_a_decisions_file_start_says_absent_and_writes_the_brief_as_before(workers_repo):
+    ctx = workers_repo
+    ctx["env"]["MFR_DECISIONS_FILE"] = str(ctx["tmp"] / "no-such-file.md")
+    done = _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"]))
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert done.stdout.splitlines()[0] == "standing-decisions=absent"
+    briefs = ctx["tmp"] / "agent-worktrees/.briefs"
+    assert (briefs / "w-one.md").read_text() == "TASK BRIEF\n\nWrite RESULT.txt\n"
+    meta = json.loads((briefs / "w-one.meta.json").read_text())
+    assert (meta["decisions_sha256"], meta["decisions_bytes"]) == (None, None)
+    collected = _workers(ctx, "collect", "--tasks", str(ctx["tasks"]), "--logs", str(ctx["tmp"] / "logs"),
+                         "--repo", str(ctx["repo"]), "--strict-decisions")
+    assert collected.returncode == 1  # w-bad exited 3; nothing is stale
+    assert collected.stdout.splitlines()[0].endswith(" decisions=absent")
+    assert collected.stdout.splitlines()[-1] == "workers=2 failures=1 stale-decisions=0 advisor=absent"
+    # A decisions file that appears later makes both workers stale.
+    _decided(ctx, DECISIONS)
+    later = _workers(ctx, "collect", "--tasks", str(ctx["tasks"]), "--logs", str(ctx["tmp"] / "logs"),
+                     "--repo", str(ctx["repo"]))
+    assert later.stdout.splitlines()[-1] == "workers=2 failures=1 stale-decisions=2 advisor=absent"
+
+
+def test_malformed_decision_lines_are_reported_by_number_and_ignored(workers_repo):
+    ctx = workers_repo
+    data = (b"- 2026-12-01 kept\n"
+            b"-2026-12-02 no space\n"
+            b"  check: added=x\n"
+            b"- 2026-13-01 not a date\n"
+            b"- 2026-12-02 kept too\n"
+            b"  check: added=( paths=*.py\n"
+            b"- 2026-12-03 third\n"
+            b"  check: added=a\n"
+            b"  check: added=b\n"
+            b"- 2026-12-04 fourth\n"
+            b"  check: paths=*.py\n"
+            b"  check:added=x\n"
+            b"free text with a secret word\n")
+    _decided(ctx, data)
+    done = _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"]))
+    assert done.returncode == 0, done.stdout + done.stderr
+    bullet = "not a decision bullet '- YYYY-MM-DD <text>' or a line under one"
+    shape = "a check line that is not 'check: added=<regex> [paths=<glob>]'"
+    assert done.stdout.splitlines()[:9] == [
+        f"standing-decisions: line 2 ignored: {bullet}",
+        "standing-decisions: line 3 ignored: a check line with no decision above it",
+        f"standing-decisions: line 4 ignored: {bullet}",
+        "standing-decisions: line 6 ignored: a check regex that does not compile",
+        "standing-decisions: line 9 ignored: a second check line for one decision",
+        f"standing-decisions: line 11 ignored: {shape}",
+        f"standing-decisions: line 12 ignored: {shape}",
+        f"standing-decisions: line 13 ignored: {bullet}",
+        f"standing-decisions=sha256:{hashlib.sha256(data).hexdigest()} decisions=4",
+    ]
+    # Line numbers only: the decision text never reaches the output.
+    assert "secret" not in done.stdout + done.stderr
+
+
+def _workers_with_a_replaced_file(ctx, *args):
+    """Runs the script as if the decisions file had been saved by rename on the host: the
+    bind mount still shows the old inode, whose link count is 0 (the Podman contract shows it)."""
+    wrapper = ("import os, runpy, sys\n"
+               "real = os.fstat\n"
+               "def fstat(fd):\n"
+               "    st = real(fd)\n"
+               "    if os.readlink(f'/proc/self/fd/{fd}') == os.environ['MFR_DECISIONS_FILE']:\n"
+               "        return os.stat_result(tuple(st)[:3] + (0,) + tuple(st)[4:10])\n"
+               "    return st\n"
+               "os.fstat = fstat\n"
+               "sys.argv = sys.argv[1:]\n"
+               "runpy.run_path(sys.argv[0], run_name='__main__')\n")
+    return subprocess.run([sys.executable, "-c", wrapper, str(REPO / "images/devkit/bin/mfr-agent-workers"), *args],
+                          capture_output=True, text=True, env=ctx["env"], cwd=ctx["tmp"], check=False,
+                          stdin=subprocess.DEVNULL)
+
+
+def test_a_decisions_file_saved_by_rename_on_the_host_is_never_read_as_current(workers_repo):
+    ctx = workers_repo
+    _decided(ctx, DECISIONS)
+    start = ("start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"]))
+    refused = _workers_with_a_replaced_file(ctx, *start)
+    assert refused.returncode == 2 and not ctx["log"].exists()
+    assert refused.stderr == ("mfr-agent-workers: the standing-decisions file was replaced on the host after the "
+                              "container started; restart the container; no worker was started\n")
+    assert _workers(ctx, *start).returncode == 0
+    collect = ("collect", "--tasks", str(ctx["tasks"]), "--logs", str(ctx["tmp"] / "logs"),
+               "--repo", str(ctx["repo"]), "--worktrees", str(ctx["tmp"] / "agent-worktrees"))
+    assert _workers(ctx, *collect).stdout.splitlines()[-1] == "workers=2 failures=1 stale-decisions=0 advisor=absent"
+    replaced = _workers_with_a_replaced_file(ctx, *collect, "--strict-decisions")
+    assert replaced.returncode == 1 and replaced.stdout.splitlines()[-1] == "workers=2 failures=1 stale-decisions=2 advisor=absent"
+    assert replaced.stderr == ("mfr-agent-workers: the standing-decisions file was replaced on the host after the "
+                               "container started; restart the container; its workers count as stale\n")
+
+
+@pytest.mark.parametrize("data, message", [
+    (b"- 2026-12-01 " + b"x" * 8192 + b"\n", "the standing-decisions file is over 8192 bytes"),
+    (b"".join(b"- 2026-12-01 d%d\n" % i for i in range(41)), "the standing-decisions file holds more than 40 decisions"),
+    (b"- 2026-12-01 \xff\n", "the standing-decisions file is unreadable or not UTF-8 text"),
+    (None, "the standing-decisions file is unreadable or not UTF-8 text"),
+])
+def test_a_decisions_file_no_worker_could_be_held_to_starts_nothing(workers_repo, data, message):
+    ctx = workers_repo
+    if data is None:  # a directory where the file should be
+        (ctx["tmp"] / "standing-decisions.md").mkdir()
+        ctx["env"]["MFR_DECISIONS_FILE"] = str(ctx["tmp"] / "standing-decisions.md")
+    else:
+        _decided(ctx, data)
+    done = _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"]))
+    assert done.returncode == 2
+    assert done.stderr == f"mfr-agent-workers: {message}; no worker was started\n"
+    assert not ctx["log"].exists() and not (ctx["tmp"] / "agent-worktrees/.briefs/w-one.md").exists()
+    # Exactly at the limits it starts.
+    if data is None:
+        (ctx["tmp"] / "standing-decisions.md").rmdir()
+    _decided(ctx, b"".join(b"- 2026-12-01 d%d\n" % i for i in range(40)))
+    assert _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"])).returncode == 0
+
+
+def _limits(ctx):
+    return [c.split(" supervise ")[1].split(" -- ")[0] for c in ctx["log"].read_text().splitlines()
+            if c.startswith("run --bg")]
+
+
+def test_the_worker_time_limit_comes_from_the_flag_then_the_environment(workers_repo):
+    ctx = workers_repo
+    ctx["tasks"].write_text("one\tx\n")
+    ctx["env"]["MFR_AGENT_TIME_LIMIT_S"] = "1200"
+    assert _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"])).returncode == 0
+    assert _limits(ctx) == ["--limit 1200"]
+    ctx["log"].unlink()
+    flagged = _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"]),
+                       "--prefix", "x", "--time-limit", "90")
+    assert flagged.returncode == 0, flagged.stdout + flagged.stderr
+    assert _limits(ctx) == ["--limit 90"]
+
+
+@pytest.mark.parametrize("flag, env", [("0", None), ("86401", None), ("ten", None), (None, "-5"), (None, "1.5")])
+def test_workers_refuse_a_time_limit_outside_its_range_before_any_start(workers_repo, flag, env):
+    ctx = workers_repo
+    if env is not None:
+        ctx["env"]["MFR_AGENT_TIME_LIMIT_S"] = env
+    done = _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"]),
+                    *(["--time-limit", flag] if flag is not None else []))
+    assert done.returncode == 2
+    assert done.stderr == ("mfr-agent-workers: the worker time limit (--time-limit or MFR_AGENT_TIME_LIMIT_S) "
+                           "must be a whole number of seconds from 1 to 86400\n")
+    assert not ctx["log"].exists() and not (ctx["tmp"] / "agent-worktrees/.briefs/w-one.md").exists()
+
+
+def _supervise(tmp_path, script, *limit):
+    worker = tmp_path / "worker.sh"
+    worker.write_text("#!/bin/sh\n" + script)
+    worker.chmod(0o755)
+    return subprocess.Popen([sys.executable, str(REPO / "images/devkit/bin/mfr-agent-workers"), "supervise",
+                             *limit, "--", str(worker)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True)
+
+
+def _gone(pid):
+    for _ in range(50):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        time.sleep(0.1)
+    return False
+
+
+@pytest.mark.parametrize("code", [0, 3])
+def test_a_worker_that_ends_within_its_time_limit_keeps_its_exit_code(tmp_path, code):
+    proc = _supervise(tmp_path, f"echo working\nexit {code}\n", "--limit", "30")
+    out, err = proc.communicate(timeout=30)
+    assert (proc.returncode, out, err) == (code, "working\n", "")
+
+
+def test_a_worker_past_its_time_limit_gets_sigterm_and_the_supervisor_exits_124(tmp_path):
+    began = time.monotonic()
+    proc = _supervise(tmp_path, "exec sleep 60\n", "--limit", "1")
+    _, err = proc.communicate(timeout=30)
+    assert proc.returncode == 124 and time.monotonic() - began < 10  # SIGTERM ended it, not the grace
+    assert err == "mfr-agent-workers: worker stopped at its time limit of 1 s (worker rc 143)\n"
+
+
+def test_a_worker_that_ignores_sigterm_is_killed_with_what_it_started_after_the_grace(tmp_path):
+    pids = tmp_path / "pids"
+    # The worker and its background child ignore SIGTERM, as a hung job might.
+    proc = _supervise(tmp_path, f"trap '' TERM\nsleep 300 &\necho $$ $! > {pids}\nsleep 300\n",
+                      "--limit", "1", "--grace", "1")
+    _, err = proc.communicate(timeout=30)
+    assert proc.returncode == 124
+    assert err.splitlines()[-1] == "mfr-agent-workers: worker stopped at its time limit of 1 s (worker rc 137)"
+    worker, background = map(int, pids.read_text().split())
+    assert _gone(worker) and _gone(background), "a process of the stopped worker survived the limit"
+
+
+def test_a_signal_to_the_supervisor_reaches_the_worker_and_is_not_a_time_limit(tmp_path):
+    ready = tmp_path / "ready"
+    proc = _supervise(tmp_path, f"trap 'echo got-term; exit 143' TERM\n: > {ready}\nwhile :; do sleep 0.1; done\n",
+                      "--limit", "60")
+    for _ in range(100):
+        if ready.exists():
+            break
+        time.sleep(0.05)
+    proc.send_signal(signal.SIGTERM)  # what hc kill sends the terminal's program
+    out, err = proc.communicate(timeout=30)
+    assert (proc.returncode, out, err) == (143, "got-term\n", "")
+
+
+def test_collect_reports_a_worker_stopped_at_its_time_limit_apart_from_a_failure(workers_repo):
+    ctx = workers_repo
+    hc = Path(ctx["env"]["MFR_HC_BIN"])
+    hc.write_text(
+        "#!/bin/sh\n"
+        'case "$1:$2" in\n'
+        '  wait:w-slow|wait:w-own) code=124;; wait:w-bad) code=3;; *) code=0;;\n'
+        "esac\n"
+        'case "$1" in\n'
+        '  wait) printf \'{"ended":true,"reason":"exit","exit_code":%s}\\n\' "$code";;\n'
+        '  read) echo "DONE $2"\n'
+        '        [ "$2" = w-slow ] && echo "mfr-agent-workers: worker stopped at its time limit of 3300 s (worker rc 143)";;\n'
+        "esac\n")
+    ctx["tasks"].write_text("one\tx\nbad\tx\nslow\tx\nown\tx\n")
+    done = _workers(ctx, "collect", "--tasks", str(ctx["tasks"]), "--logs", str(ctx["tmp"] / "logs"))
+    lines = done.stdout.splitlines()
+    assert done.returncode == 1
+    assert lines[0].startswith("worker=w-one ended=True reason=exit exit_code=0 ok=yes log=")
+    assert lines[1].startswith("worker=w-bad ended=True reason=exit exit_code=3 ok=no log=")
+    assert lines[2].startswith("worker=w-slow ended=True reason=exit exit_code=124 ok=no stopped=time-limit log=")
+    # Exit 124 without the supervisor's line is the worker's own failure, not the limit.
+    assert lines[3].startswith("worker=w-own ended=True reason=exit exit_code=124 ok=no log=")
+    assert lines[4] == "workers=4 failures=3 stale-decisions=0 advisor=absent"
+
+
+def test_collect_reports_each_workers_provider_retries_from_its_ledgers_end_record(workers_repo):
+    """retries=<n> is the end record's retry_total; the ledger is the worker's own file, so a link, a FIFO,
+    an end without the field (a follower before version 3) or another worker's end give unknown."""
+    ctx = workers_repo
+    ledgers = ctx["tmp"] / "ledgers"
+    ledgers.mkdir()
+    ctx["env"]["MFR_WORKERS_LEDGER_DIR"] = str(ledgers)
+    end = lambda w, **f: json.dumps({"v": 1, "w": w, "s": "s", "k": "end", "outcome": "succeeded", **f}) + "\n"
+    step = json.dumps({"v": 1, "w": "w-one", "k": "step", "retry": 2}) + "\n"
+    (ledgers / "w-one.jsonl").write_text(end("w-one", retry=0, retry_total=9) + step * 2000
+                                         + end("w-one", retry=0, retry_total=3) + '{"k": "end", "w": "w-o')
+    (ledgers / "w-old.jsonl").write_text(end("w-old", retry=0))
+    (ledgers / "w-other.jsonl").write_text(end("w-one", retry=0, retry_total=5))
+    (ledgers / "w-link.jsonl").symlink_to(ledgers / "w-one.jsonl")
+    os.mkfifo(ledgers / "w-fifo.jsonl")
+    ctx["tasks"].write_text("".join(f"{i}\tx\n" for i in ("one", "old", "other", "link", "fifo", "none")))
+    assert (ledgers / "w-one.jsonl").stat().st_size > 64 * 1024  # only the tail is read
+    done = _workers(ctx, "collect", "--tasks", str(ctx["tasks"]), "--logs", str(ctx["tmp"] / "logs"))
+    lines = done.stdout.splitlines()
+    assert [line.split(" retries=", 1)[1].split()[0] for line in lines[:6]] == ["3"] + ["unknown"] * 5
+    assert lines[0].endswith(" decisions=absent")  # the line still ends in decisions=
+    assert lines[6].startswith("workers=6 failures=")
 
 # --- gap orchestration VM: egress fence, proof, container ---------------------------
 
@@ -1512,6 +2790,10 @@ MFR_VM_BLOCKED=qdrant=203.0.113.6:6333 agent=203.0.113.7:8000 openshift-api=203.
 MFR_VM_KIT_IMAGE=localhost/qdrant-pdf-rag-devkit:testkey
 MFR_VM_KIT_DIGEST=sha256:%s
 MFR_VM_WORK=/home/agents/work
+MFR_VM_SIDE=/home/agents/side
+MFR_VM_GITLAB_REPO_URL=https://gitlab.site.example/group/project.git
+MFR_VM_GITLAB_API=https://gitlab.site.example/api/v4
+MFR_VM_GITLAB_PROJECT=group/project
 """ % ("ab" * 32)
 
 
@@ -1810,7 +3092,9 @@ def test_proof_probes_real_sockets_and_fails_on_a_reachable_negative_control(tmp
     env = _site(tmp_path, MFR_VM_AGENTS_USER=_agents_account(monkeypatch), MFR_VM_DNS="127.0.0.53",
                 MFR_VM_GITLAB="127.0.0.1", MFR_VM_GITLAB_PORTS=str(gitlab.getsockname()[1]),
                 MFR_VM_GITLAB_HOST="localhost", MFR_VM_LITELLM="127.0.0.1",
-                MFR_VM_LITELLM_PORTS=str(litellm.getsockname()[1]), MFR_VM_BLOCKED=blocked_env)
+                MFR_VM_LITELLM_PORTS=str(litellm.getsockname()[1]), MFR_VM_BLOCKED=blocked_env,
+                MFR_VM_GITLAB_REPO_URL="https://localhost/group/project.git",
+                MFR_VM_GITLAB_API="https://localhost/api/v4")
     try:
         record = tmp_path / "proof.json"
         assert vm.main(["proof", "--site-env", str(env), "--where", "host", "--output", str(record)]) == 0
@@ -1831,6 +3115,25 @@ def test_proof_probes_real_sockets_and_fails_on_a_reachable_negative_control(tmp
     finally:
         gitlab.close()
         litellm.close()
+
+
+def test_proof_probes_from_the_controllers_uid_too(tmp_path, monkeypatch, seccomp_default):
+    site = vm.load_site(_site(tmp_path, MFR_VM_SIDE=str(tmp_path / "side")))
+    monkeypatch.setattr(vm, "require_agents_user", lambda *_: "agents")
+    monkeypatch.setattr(vm, "preflight", lambda *_a, **_k: None)
+    seen = []
+    monkeypatch.setattr(vm, "run_probe", lambda argv: seen.append(argv) or {})
+    vm.proof(site, False, "both")
+    host, container, controller = seen
+    assert host[0] == sys.executable
+    assert "--user=1000770000:0" in container and "--user=2000:2000" not in container
+    assert {"--user=2000:2000", "--group-add=0", "--userns=keep-id:uid=1000770000,gid=0"} <= set(controller)
+    assert controller[-1] == container[-1]  # the same container-side probe spec
+    no_userns = f"--security-opt=seccomp={site.side / vm.SECCOMP_FILE}"
+    assert no_userns in container and no_userns in controller and (site.side / vm.SECCOMP_FILE).is_file()
+    seen.clear()
+    vm.proof(site, False, "controller")
+    assert len(seen) == 1 and "--user=2000:2000" in seen[0]
 
 
 def test_proof_refuses_to_run_as_another_user(tmp_path, capsys):
@@ -1861,8 +3164,26 @@ def test_container_proof_checks_its_own_loopback_which_opencode_workers_need(tmp
     assert vm.verdict(results, allowed, blocked, fence_off=True)[0].startswith("container:loopback must connect")
 
 
+# A default profile in the shape Podman's containers-common ships: the three gated calls in one allow
+# rule with others, one in an old single-name rule, and an unrelated rule of its own.
+SECCOMP_DEFAULT = {"defaultAction": "SCMP_ACT_ERRNO", "defaultErrnoRet": 38,
+                   "syscalls": [{"names": ["read", "clone", "clone3", "unshare", "setns"], "action": "SCMP_ACT_ALLOW"},
+                                {"name": "unshare", "action": "SCMP_ACT_ALLOW"},
+                                {"names": ["setns"], "action": "SCMP_ACT_ERRNO", "errnoRet": 1,
+                                 "excludes": {"caps": ["CAP_SYS_ADMIN"]}}]}
+
+
 @pytest.fixture
-def start_host(tmp_path, monkeypatch):
+def seccomp_default(tmp_path, monkeypatch):
+    root = tmp_path / "seccomp-root"
+    (root / "usr/share/containers").mkdir(parents=True)
+    (root / "usr/share/containers/seccomp.json").write_text(json.dumps(SECCOMP_DEFAULT))
+    monkeypatch.setattr(vm, "SECCOMP_ROOT", root)
+    return root
+
+
+@pytest.fixture
+def start_host(tmp_path, monkeypatch, seccomp_default):
     """`start` as the agents user against a fake podman; preflight's host checks pass."""
     log = tmp_path / "podman.log"
     fake = tmp_path / "bin/podman"
@@ -1871,7 +3192,13 @@ def start_host(tmp_path, monkeypatch):
 echo "podman $*" >> "{log}"
 case "$1 $2" in
   "image inspect") echo "sha256:{'ab' * 32}" ;;
+  "secret exists") [ "$3" = mfr-gitlab-credentials ] && [ -n "$FAKE_NO_GITLAB_SECRET" ] && exit 1 ;;
+  "run --rm") case "$*" in
+      *mfr-advisor*) [ -n "$FAKE_NO_ADVISOR_TOOLS" ] && exit 1 ;;
+      *) [ -n "$FAKE_NO_SIDE_TOOLS" ] && exit 1 ;;
+    esac ;;
 esac
+exit 0
 """)
     fake.chmod(0o755)
     monkeypatch.setenv("PATH", f"{fake.parent}:{os.environ['PATH']}")
@@ -1884,15 +3211,16 @@ esac
         s.close()
     blocked_env = " ".join(f"{label}=127.0.0.2:{port}" for label, port in zip(vm.BLOCKED_LABELS, ports, strict=True))
     site = _site(tmp_path, MFR_VM_AGENTS_USER=_agents_account(monkeypatch), MFR_VM_BLOCKED=blocked_env,
-                 MFR_VM_WORK=str(tmp_path / "work"))
+                 MFR_VM_WORK=str(tmp_path / "work"), MFR_VM_SIDE=str(tmp_path / "side"))
     return {"log": log, "site": site, "ports": dict(zip(vm.BLOCKED_LABELS, ports, strict=True))}
 
 
 def test_start_runs_the_container_only_while_the_fence_refuses_every_negative_control(start_host, capsys):
     ctx = start_host
     assert vm.main(["start", "--site-env", str(ctx["site"])]) == 0
-    runs = [line for line in ctx["log"].read_text().splitlines() if line.startswith("podman run")]
-    assert len(runs) == 1 and "--name mfr-agents" in runs[0]
+    runs = [line for line in ctx["log"].read_text().splitlines() if line.startswith("podman run -d")]
+    assert [line.split("--name ", 1)[1].split()[0] for line in runs] == ["mfr-gitlab-broker", "mfr-advisor",
+                                                                        "mfr-agents", "mfr-controller"]
     ctx["log"].unlink()
     # One negative control answers: the fence is not in force for this uid (not
     # installed, removed, or another user), so no container starts.
@@ -1908,6 +3236,228 @@ def test_start_runs_the_container_only_while_the_fence_refuses_every_negative_co
                           "connected")
     assert "127.0.0" not in err
     assert not ctx["log"].exists()  # not even an image inspect
+
+
+def test_start_quiets_hc_in_the_containers_home(start_host):
+    assert vm.main(["start", "--site-env", str(start_host["site"])]) == 0
+    config = start_host["site"].parent / "work/home/.config/herdr-core/config.toml"
+    assert config.read_text() == "notes = false\n"
+
+
+def test_quiet_hc_keeps_other_settings_replaces_top_level_notes_and_is_idempotent(tmp_path):
+    config = tmp_path / "home/.config/herdr-core/config.toml"
+    config.parent.mkdir(parents=True)
+    config.write_text('wait_timeout = 120\n  notes=true\nnotes_quiet = 5\n[machines.dev]\nnotes = 1\n')
+    vm.quiet_hc(tmp_path)
+    want = 'notes = false\nwait_timeout = 120\nnotes_quiet = 5\n[machines.dev]\nnotes = 1\n'
+    assert config.read_text() == want
+    inode = config.stat().st_ino
+    vm.quiet_hc(tmp_path)
+    assert config.read_text() == want and config.stat().st_ino == inode  # no rewrite when already quiet
+    assert sorted(p.name for p in config.parent.iterdir()) == ["config.toml"]
+
+
+HC_REFUSED = r"^the hc config file under MFR_VM_WORK/home "
+HC_NOT_REGULAR = HC_REFUSED + r"is not a readable regular file; fix or remove it \(docs/agents-vm.md#run-the-agents-as-agents\)$"
+
+
+def _hc_config(root, text):
+    config = root / "home/.config/herdr-core/config.toml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(text)
+    return config
+
+
+def test_quiet_hc_rewrites_a_quoted_notes_key_hc_would_read(tmp_path):
+    # '"notes" = 9' is the same TOML key as notes: prefixing notes = false would make a duplicate key,
+    # a file hc refuses, and hc's default notes = true would come back.
+    config = _hc_config(tmp_path, 'wait_timeout = 120\n"notes" = 9\n')
+    vm.quiet_hc(tmp_path)
+    assert tomllib.loads(config.read_text()) == {"notes": False, "wait_timeout": 120}
+
+
+def test_quiet_hc_keeps_a_multiline_string_that_holds_a_notes_line(tmp_path):
+    original = 'msg = """\nnotes = true\n"""\n'
+    config = _hc_config(tmp_path, original)
+    vm.quiet_hc(tmp_path)
+    assert config.read_text() == "notes = false\n" + original
+    assert tomllib.loads(config.read_text()) == {"notes": False, "msg": "notes = true\n"}
+
+
+@pytest.mark.parametrize(("text", "want"), [
+    # A notes line inside a multiline string, then the key: only the key's line goes.
+    ('msg = """\nnotes = true\n"""\nnotes = 9\n', 'notes = false\nmsg = """\nnotes = true\n"""\n'),
+    # nan is equal to itself in the check, so a valid file holding one is not refused.
+    ("x = nan\nnotes = true\n", "notes = false\nx = nan\n"),
+    ("x = -nan\n", "notes = false\nx = -nan\n"),
+    # Lines of a multi-line array that start with "[" are not a table header: the notes key after them is
+    # still the top-level one, and a notes key in a later table is kept.
+    ("x = [\n  [1],\n  [2],\n]\nnotes = true\n[t]\nnotes = 1\n", "notes = false\nx = [\n  [1],\n  [2],\n]\n[t]\nnotes = 1\n"),
+])
+def test_quiet_hc_rewrites_valid_files_the_parse_confirms(tmp_path, text, want):
+    config = _hc_config(tmp_path, text)
+    vm.quiet_hc(tmp_path)
+    assert config.read_text() == want
+    after, before = tomllib.loads(want), tomllib.loads(text)
+    assert after["notes"] is False and set(after) == set(before) | {"notes"}
+    assert sorted(p.name for p in config.parent.iterdir()) == ["config.toml"]
+
+
+@pytest.mark.parametrize("text", ["notes.x = 1\n", "[notes]\nx = 1\n", '"\\u006eotes" = true\n',
+                                  "notes = [\n  1,\n]\n"])
+def test_quiet_hc_refuses_a_notes_setting_it_cannot_rewrite_and_leaves_the_file(tmp_path, text):
+    config = _hc_config(tmp_path, text)
+    with pytest.raises(vm.Refused, match=HC_REFUSED + r"sets notes in a form start cannot rewrite; set notes = "
+                                         r"false at its top or remove it \(docs/agents-vm.md#run-the-agents-as-agents\)$"):
+        vm.quiet_hc(tmp_path)
+    assert config.read_text() == text
+    assert sorted(p.name for p in config.parent.iterdir()) == ["config.toml"]
+
+
+@pytest.mark.parametrize("raw", [b"notes = true\nnotes = true\n", b"wait_timeout = \n", b"a = '\xff'\n",
+                                 b"x = " + b"9" * 5000 + b"\n", b"x = " + b"[" * 5000 + b"]" * 5000 + b"\n"])
+def test_quiet_hc_refuses_a_file_that_is_not_valid_toml(tmp_path, raw):
+    config = tmp_path / "home/.config/herdr-core/config.toml"
+    config.parent.mkdir(parents=True)
+    config.write_bytes(raw)
+    with pytest.raises(vm.Refused, match=HC_REFUSED + r"is not valid TOML; fix or remove it "
+                                         r"\(docs/agents-vm.md#run-the-agents-as-agents\)$") as caught:
+        vm.quiet_hc(tmp_path)
+    assert caught.value.__cause__ is None and caught.value.__suppress_context__
+    assert config.read_bytes() == raw
+
+
+def test_quiet_hc_refuses_a_file_over_its_size_bound_without_reading_it_whole(tmp_path):
+    config = tmp_path / "home/.config/herdr-core/config.toml"
+    config.parent.mkdir(parents=True)
+    with open(config, "wb") as sparse:
+        sparse.truncate(1 << 30)
+    with pytest.raises(vm.Refused, match=HC_REFUSED + r"is larger than 64 KiB; fix or remove it "
+                                         r"\(docs/agents-vm.md#run-the-agents-as-agents\)$"):
+        vm.quiet_hc(tmp_path)
+    assert config.stat().st_size == 1 << 30
+    # A file whose rewrite would pass the bound is refused too: the next start would refuse its own output.
+    config.write_text("#" * (vm.HC_MAX_BYTES - 1) + "\n")
+    with pytest.raises(vm.Refused, match=HC_REFUSED + r"is larger than 64 KiB; "):
+        vm.quiet_hc(tmp_path)
+    # A rewrite at the bound is written, and the next start keeps it.
+    config.write_text("#" * (vm.HC_MAX_BYTES - len(vm.HC_QUIET) - 1) + "\n")
+    vm.quiet_hc(tmp_path)
+    assert config.stat().st_size == vm.HC_MAX_BYTES and config.read_text().startswith("notes = false\n#")
+    vm.quiet_hc(tmp_path)
+    assert config.stat().st_size == vm.HC_MAX_BYTES
+
+
+HC_UNWRITABLE = (HC_REFUSED + r"or a directory on its path cannot be written; fix or remove it "
+                 r"\(docs/agents-vm.md#run-the-agents-as-agents\)$")
+
+
+@pytest.mark.parametrize("blocked", ["home", "home/.config/herdr-core", "staged"])
+def test_quiet_hc_refuses_with_a_fixed_message_when_it_cannot_write(tmp_path, blocked):
+    # An unwritable directory on the path, or a directory where the staged copy goes: a fixed message,
+    # never an OSError traceback.
+    config_dir = tmp_path / "home/.config/herdr-core"
+    if blocked == "staged":
+        config_dir.mkdir(parents=True)
+        (config_dir / "config.toml.mfr-new").mkdir()
+        (config_dir / "config.toml.mfr-new/x").write_text("")
+    else:
+        (tmp_path / blocked).mkdir(parents=True)
+        (tmp_path / blocked).chmod(0o555)
+    try:
+        if blocked != "staged" and os.access(tmp_path / blocked, os.W_OK):
+            pytest.skip("running as root: an unwritable directory cannot be made")
+        with pytest.raises(vm.Refused, match=HC_UNWRITABLE) as caught:
+            vm.quiet_hc(tmp_path)
+        assert caught.value.__cause__ is None and caught.value.__suppress_context__
+    finally:
+        if blocked != "staged":
+            (tmp_path / blocked).chmod(0o755)
+    assert not (config_dir / "config.toml").exists()
+
+
+def test_quiet_hc_without_tomllib_accepts_only_its_own_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(vm, "tomllib", None)  # python3 before 3.11
+    vm.quiet_hc(tmp_path)
+    config = tmp_path / "home/.config/herdr-core/config.toml"
+    assert config.read_text() == "notes = false\n"
+    vm.quiet_hc(tmp_path)
+    config.write_text("notes = false\nwait_timeout = 120\n")
+    with pytest.raises(vm.Refused, match=HC_REFUSED + r"holds settings that this python3 cannot check "):
+        vm.quiet_hc(tmp_path)
+    assert config.read_text() == "notes = false\nwait_timeout = 120\n"
+
+
+def test_quiet_hc_refuses_a_directory_at_the_file(tmp_path):
+    config = tmp_path / "home/.config/herdr-core/config.toml"
+    config.mkdir(parents=True)
+    with pytest.raises(vm.Refused, match=HC_NOT_REGULAR):
+        vm.quiet_hc(tmp_path)
+    assert config.is_dir() and not any(config.iterdir())
+
+
+def test_quiet_hc_refuses_a_socket_or_an_unreadable_file_at_the_file(tmp_path, monkeypatch):
+    config_dir = tmp_path / "home/.config/herdr-core"
+    config_dir.mkdir(parents=True)
+    monkeypatch.chdir(config_dir)  # a relative bind keeps the socket path under its length limit
+    with socket.socket(socket.AF_UNIX) as listener:
+        listener.bind("config.toml")
+        with pytest.raises(vm.Refused, match=HC_NOT_REGULAR):
+            vm.quiet_hc(tmp_path)
+        assert stat.S_ISSOCK((config_dir / "config.toml").lstat().st_mode)
+    (config_dir / "config.toml").unlink()
+    (config_dir / "config.toml").write_text("notes = true\n")
+    (config_dir / "config.toml").chmod(0o000)
+    try:
+        if os.access(config_dir / "config.toml", os.R_OK):
+            pytest.skip("running as root: an unreadable file cannot be made")
+        with pytest.raises(vm.Refused, match=HC_NOT_REGULAR):
+            vm.quiet_hc(tmp_path)
+    finally:
+        (config_dir / "config.toml").chmod(0o644)
+    assert (config_dir / "config.toml").read_text() == "notes = true\n"
+
+
+def test_quiet_hc_refuses_a_fifo_at_the_file_without_waiting(tmp_path):
+    config = tmp_path / "home/.config/herdr-core/config.toml"
+    config.parent.mkdir(parents=True)
+    os.mkfifo(config)
+    # In a child process: a blocking open would wait for a writer forever, so a regression must fail
+    # by the timeout, not hang the suite.
+    code = ("import importlib.util, pathlib, sys\n"
+            "spec = importlib.util.spec_from_file_location('vm', sys.argv[1])\n"
+            "vm = importlib.util.module_from_spec(spec); spec.loader.exec_module(vm)\n"
+            "try:\n    vm.quiet_hc(pathlib.Path(sys.argv[2]))\n"
+            "except vm.Refused as refused:\n    print(refused)\n")
+    done = subprocess.run([sys.executable, "-I", "-c", code, str(REPO / "scripts/devkit/agents_vm.py"), str(tmp_path)],
+                          capture_output=True, text=True, timeout=30, check=False, stdin=subprocess.DEVNULL)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout == ("the hc config file under MFR_VM_WORK/home is not a readable regular file; fix or "
+                           "remove it (docs/agents-vm.md#run-the-agents-as-agents)\n")
+    assert stat.S_ISFIFO(config.lstat().st_mode)
+
+
+def test_quiet_hc_never_writes_through_a_link_the_container_planted(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("host file\n")
+    # A link at the file itself is replaced, never followed.
+    config_dir = tmp_path / "work/home/.config/herdr-core"
+    config_dir.mkdir(parents=True)
+    (config_dir / "config.toml").symlink_to(outside / "keep.txt")
+    vm.quiet_hc(tmp_path / "work")
+    assert (outside / "keep.txt").read_text() == "host file\n"
+    assert not (config_dir / "config.toml").is_symlink()
+    assert (config_dir / "config.toml").read_text() == "notes = false\n"
+    # A link anywhere on the directory path is refused with a fixed message, and nothing is written there.
+    for linked in ("home", "home/.config", "home/.config/herdr-core"):
+        work = tmp_path / f"w-{linked.count('/')}"
+        (work / linked).parent.mkdir(parents=True, exist_ok=True)
+        (work / linked).symlink_to(outside, target_is_directory=True)
+        with pytest.raises(vm.Refused, match=r"^the hc config path under MFR_VM_WORK/home is not a plain directory; "
+                                             r"remove it \(docs/agents-vm.md#run-the-agents-as-agents\)$"):
+            vm.quiet_hc(work)
+        assert sorted(p.name for p in outside.iterdir()) == ["keep.txt"]
 
 
 def test_start_refuses_another_user_before_any_probe(start_host, capsys, tmp_path):
@@ -1936,7 +3486,10 @@ def test_container_runs_with_init_the_sized_limits_and_no_openshift_credentials(
     assert argv[:2] == ["podman", "run"] and "--init" in argv  # setting 5
     # Rootless Podman cannot map the kit's uid with its default userns.
     assert {"--userns=keep-id:uid=1000770000,gid=0", "--user=1000770000:0"} <= set(argv)
-    assert "--volume=/home/agents/work:/work:Z" in argv
+    # The controller (and the advisor) mount /work read-only, so /work always takes the shared label.
+    assert "--volume=/home/agents/work:/work:z" in argv
+    alone = vm.run_args(vm.load_site(_site(tmp_path, MFR_VM_ADVISOR="off")))
+    assert "--volume=/home/agents/work:/work:z" in alone and not [a for a in alone if "notes" in a]
     assert "--volume=/home/agents/work:/work:z" in vm.run_args(vm.load_site(_site(tmp_path, MFR_VM_VOLUME_LABEL="z")))
     assert "--volume=/home/agents/work:/work" in vm.run_args(vm.load_site(_site(tmp_path, MFR_VM_VOLUME_LABEL="none")))
     # Agent overhead (requests 2 CPU / 2 GiB, limits 4 CPU / 4 GiB) plus the tools' default 2 CPU / 4 GiB.
@@ -1947,13 +3500,318 @@ def test_container_runs_with_init_the_sized_limits_and_no_openshift_credentials(
     assert "--env=MFR_LLM_MODEL=site-reasoning" in argv
     bigger = vm.run_args(vm.load_site(_site(tmp_path, MFR_VM_TOOL_CPUS="4", MFR_VM_TOOL_MEMORY_MIB="8192")))
     assert {"--cpus=8", "--memory=12288m", "--memory-reservation=2048m"} <= set(bigger)
+    # The worker time limit reaches mfr-agent-workers only when the site sets it; it owns the default.
+    assert not [a for a in argv if "TIME_LIMIT" in a]
+    limited = vm.run_args(vm.load_site(_site(tmp_path, MFR_VM_WORKER_TIME_LIMIT_S="5400")))
+    assert [a for a in limited if "TIME_LIMIT" in a] == ["--env=MFR_AGENT_TIME_LIMIT_S=5400"]
+    for bad in ("0", "86401", "1h"):
+        with pytest.raises(vm.Refused, match="^MFR_VM_WORKER_TIME_LIMIT_S is not a whole number of seconds"):
+            vm.load_site(_site(tmp_path, MFR_VM_WORKER_TIME_LIMIT_S=bad))
+
+
+NEWUSER = 0x10000000
+GATED = [
+    {"names": ["unshare"], "action": "SCMP_ACT_ALLOW",
+     "args": [{"index": 0, "value": NEWUSER, "valueTwo": 0, "op": "SCMP_CMP_MASKED_EQ"}]},
+    {"names": ["unshare"], "action": "SCMP_ACT_ERRNO", "errnoRet": 1,
+     "args": [{"index": 0, "value": NEWUSER, "valueTwo": NEWUSER, "op": "SCMP_CMP_MASKED_EQ"}]},
+    {"names": ["clone"], "action": "SCMP_ACT_ALLOW",
+     "args": [{"index": 0, "value": NEWUSER, "valueTwo": 0, "op": "SCMP_CMP_MASKED_EQ"}],
+     "excludes": {"arches": ["s390", "s390x"]}},
+    {"names": ["clone"], "action": "SCMP_ACT_ERRNO", "errnoRet": 1,
+     "args": [{"index": 0, "value": NEWUSER, "valueTwo": NEWUSER, "op": "SCMP_CMP_MASKED_EQ"}],
+     "excludes": {"arches": ["s390", "s390x"]}},
+    {"names": ["clone"], "action": "SCMP_ACT_ALLOW",
+     "args": [{"index": 1, "value": NEWUSER, "valueTwo": 0, "op": "SCMP_CMP_MASKED_EQ"}],
+     "includes": {"arches": ["s390", "s390x"]}},
+    {"names": ["clone"], "action": "SCMP_ACT_ERRNO", "errnoRet": 1,
+     "args": [{"index": 1, "value": NEWUSER, "valueTwo": NEWUSER, "op": "SCMP_CMP_MASKED_EQ"}],
+     "includes": {"arches": ["s390", "s390x"]}},
+    {"names": ["clone3"], "action": "SCMP_ACT_ERRNO", "errnoRet": 38},
+]
+
+
+def test_the_no_userns_profile_gates_clone_and_unshare_and_keeps_the_rest_of_the_default():
+    """clone and unshare stay allowed without CLONE_NEWUSER and answer EPERM with it; clone3, whose flags
+    seccomp cannot read, answers ENOSYS so libc falls back to clone. The default's other rules are kept."""
+    profile = vm.no_userns_profile(SECCOMP_DEFAULT)
+    assert {k: v for k, v in profile.items() if k != "syscalls"} == {"defaultAction": "SCMP_ACT_ERRNO",
+                                                                     "defaultErrnoRet": 38}
+    assert profile["syscalls"] == [
+        {"names": ["read", "setns"], "action": "SCMP_ACT_ALLOW"},
+        {"names": ["setns"], "action": "SCMP_ACT_ERRNO", "errnoRet": 1, "excludes": {"caps": ["CAP_SYS_ADMIN"]}},
+        *GATED]
+    assert SECCOMP_DEFAULT["syscalls"][0]["names"] == ["read", "clone", "clone3", "unshare", "setns"]  # not mutated
+    for bad in ([], {"syscalls": {}}, {"syscalls": [1]}, {"syscalls": [{"names": "clone"}]}):
+        with pytest.raises(vm.Refused, match="^Podman's default seccomp profile is not a profile"):
+            vm.no_userns_profile(bad)
+
+
+def test_the_no_userns_profile_comes_from_the_vms_own_default_and_an_etc_override_wins(tmp_path, seccomp_default):
+    site = vm.load_site(_site(tmp_path, MFR_VM_SIDE=str(tmp_path / "side")))
+    path = vm.write_seccomp(site)
+    assert path == site.side / "seccomp-no-userns.json" and path.stat().st_mode & 0o777 == 0o644
+    assert json.loads(path.read_text())["syscalls"][2:] == GATED
+    override = {"defaultAction": "SCMP_ACT_ERRNO", "syscalls": [{"names": ["write", "clone"], "action": "SCMP_ACT_ALLOW"}]}
+    (seccomp_default / "etc/containers").mkdir(parents=True)
+    (seccomp_default / "etc/containers/seccomp.json").write_text(json.dumps(override))
+    assert json.loads(vm.write_seccomp(site).read_text())["syscalls"] == [
+        {"names": ["write"], "action": "SCMP_ACT_ALLOW"}, *GATED]
+    assert sorted(p.name for p in site.side.iterdir()) == ["seccomp-no-userns.json"]
+    (seccomp_default / "etc/containers/seccomp.json").write_text("{not json")
+    with pytest.raises(vm.Refused, match="^Podman's default seccomp profile is not a profile"):
+        vm.write_seccomp(site)
+    with pytest.raises(vm.Refused, match=r"^no default seccomp profile \(/usr/share/containers/seccomp.json\)"):
+        vm.write_seccomp(site, root=tmp_path / "empty")
+
+
+def test_every_container_start_runs_carries_the_no_userns_profile(start_host):
+    """The two image probes and the four containers: none can create a user namespace
+    (agents_vm_controller_contracts.py proves it under rootless Podman)."""
+    assert vm.main(["start", "--site-env", str(start_host["site"])]) == 0
+    side = vm.load_site(start_host["site"]).side
+    no_userns = f"--security-opt=seccomp={side / 'seccomp-no-userns.json'}"
+    runs = [line.split() for line in start_host["log"].read_text().splitlines() if line.startswith("podman run")]
+    assert len(runs) == 6 and all(no_userns in run for run in runs)
+    assert json.loads((side / "seccomp-no-userns.json").read_text())["syscalls"][2:] == GATED
+    site = vm.load_site(start_host["site"])
+    for argv in (vm.run_args(site), vm.controller_args(site), vm.broker_args(site), vm.advisor_args(site, [])):
+        assert no_userns in argv and "--cap-drop=all" in argv
+
+
+def test_start_refuses_a_dangling_link_at_the_work_home_before_any_container(start_host, capsys, tmp_path):
+    work = vm.load_site(start_host["site"]).work
+    work.mkdir(parents=True, exist_ok=True)
+    (work / "home").symlink_to(tmp_path / "missing", target_is_directory=True)
+    assert vm.main(["start", "--site-env", str(start_host["site"])]) == 2
+    assert capsys.readouterr().err == ("agents-vm: the hc config path under MFR_VM_WORK/home is not a plain "
+                                       "directory; remove it (docs/agents-vm.md#run-the-agents-as-agents)\n")
+    assert not [line for line in start_host["log"].read_text().splitlines() if line.startswith("podman run -d")]
+
+
+def test_start_mounts_the_standing_decisions_file_read_only_at_its_own_path(start_host, capsys, tmp_path):
+    ctx = start_host
+    decisions = tmp_path / "etc/standing-decisions.md"
+    site = _site(tmp_path, text=ctx["site"].read_text(), MFR_VM_DECISIONS=str(decisions))
+    assert vm.main(["start", "--site-env", str(site)]) == 0
+    assert capsys.readouterr().out == ("start: standing-decisions=absent (no file at MFR_VM_DECISIONS); "
+                                       "the workers start without one\n")
+    run = next(line for line in ctx["log"].read_text().splitlines()
+               if line.startswith("podman run -d --name mfr-agents"))
+    assert "MFR_DECISIONS_FILE" not in run and str(decisions) not in run
+    ctx["log"].unlink()
+    decisions.parent.mkdir()
+    decisions.write_text("- 2026-12-04 one\n")
+    assert vm.main(["start", "--site-env", str(site)]) == 0
+    assert capsys.readouterr().out == ""
+    run = next(line for line in ctx["log"].read_text().splitlines()
+               if line.startswith("podman run -d --name mfr-agents")).split()
+    # Read-only, no relabel (the file is the admin's), and named for the tools inside.
+    assert f"--volume={decisions}:{decisions}:ro" in run and f"--env=MFR_DECISIONS_FILE={decisions}" in run
+    assert run[run.index(vm.load_site(site).image) + 1:][:2] == ["sh", "-c"]
+    ctx["log"].unlink()
+    decisions.chmod(0o000)
+    try:
+        if os.access(decisions, os.R_OK):
+            pytest.skip("this user reads a 0000 file (root)")
+        assert vm.main(["start", "--site-env", str(site)]) == 2
+    finally:
+        decisions.chmod(0o640)
+    assert capsys.readouterr().err == ("agents-vm: the agents user cannot read MFR_VM_DECISIONS; the admin gives it "
+                                       "root:agents 0640\n")
+    assert not [line for line in ctx["log"].read_text().splitlines() if line.startswith("podman run")]
+    # A directory the agents user cannot search: a fixed refusal, never "absent" or a traceback.
+    decisions.parent.chmod(0o600)
+    try:
+        assert vm.main(["start", "--site-env", str(site)]) == 2
+    finally:
+        decisions.parent.chmod(0o755)
+    assert capsys.readouterr().err == ("agents-vm: the agents user cannot reach MFR_VM_DECISIONS; the admin keeps it "
+                                       "in a directory agents can search\n")
+    assert not [line for line in ctx["log"].read_text().splitlines() if line.startswith("podman run")]
+
+
+@pytest.mark.parametrize("value, message", [
+    ("standing-decisions.md", "MFR_VM_DECISIONS is not an absolute path of letters, digits and ._/- only"),
+    ("/etc/mfr-agents/a,b.md", "MFR_VM_DECISIONS is not an absolute path of letters, digits and ._/- only"),
+    ("/etc/mfr-agents/a:b.md", "MFR_VM_DECISIONS is not an absolute path of letters, digits and ._/- only"),
+    ("/home/agents/work/../x.md", "MFR_VM_DECISIONS is not an absolute path of letters, digits and ._/- only"),
+    ("/home/agents/work/decisions.md", "MFR_VM_DECISIONS lies inside MFR_VM_WORK, where the workers can write"),
+    ("/home/agents/side/run/decisions.md", "MFR_VM_DECISIONS lies inside MFR_VM_SIDE, where the containers can write"),
+])
+def test_site_env_refuses_a_decisions_path_podman_could_misread_or_workers_could_write(tmp_path, value, message):
+    with pytest.raises(vm.Refused) as refused:
+        vm.load_site(_site(tmp_path, MFR_VM_DECISIONS=value))
+    assert str(refused.value).startswith(message)
+    assert vm.load_site(_site(tmp_path)).decisions == Path("/etc/mfr-agents/standing-decisions.md")
+
+
+def _flag_values(argv, prefix):
+    return [a[len(prefix):] for a in argv if a.startswith(prefix)]
+
+
+def test_the_gitlab_token_is_mounted_only_in_the_broker_container(tmp_path):
+    """Worker code can read any file of mfr-agents (mfr-test runs arbitrary Python), so the
+    token and the credential-helper wiring live only in the broker container."""
+    site = vm.load_site(_site(tmp_path))
+    agents = vm.run_args(site)
+    assert _flag_values(agents, "--secret=") == ["mfr-dev-litellm"]
+    assert not [a for a in agents if "GIT_CONFIG" in a or "gitlab-credentials" in a or "credential" in a]
+    assert "--volume=/home/agents/side/run:/run/mfr:z" in agents
+    broker = vm.broker_args(site)
+    assert broker[:6] == ["podman", "run", "-d", "--name", "mfr-gitlab-broker", "--init"]
+    assert broker[-2:] == ["localhost/qdrant-pdf-rag-devkit:testkey", "mfr-gitlab-broker"]
+    assert _flag_values(broker, "--secret=") == ["mfr-gitlab-credentials"]
+    assert {"--pull=never", "--restart=on-failure", "--cap-drop=all", "--security-opt=no-new-privileges",
+            "--userns=keep-id:uid=1000770000,gid=0", "--user=1000770000:0", "--env=KUBECONFIG=/dev/null"} <= set(broker)
+    # No /work, no LiteLLM key, no GIT_CONFIG_* in its container environment (the broker sets
+    # git's configuration for its own git processes only).
+    assert _flag_values(broker, "--volume=") == ["/home/agents/side/run:/run/mfr:z",
+                                                 "/home/agents/side/broker:/srv/mfr-broker:Z"]
+    assert not [a for a in broker if "/work" in a or "litellm" in a or "GIT_CONFIG" in a]
+    assert dict(v.split("=", 1) for v in _flag_values(broker, "--env=") if v.startswith("MFR_GL_")) == {
+        "MFR_GL_REPO_URL": "https://gitlab.site.example/group/project.git",
+        "MFR_GL_API": "https://gitlab.site.example/api/v4", "MFR_GL_PROJECT": "group/project",
+        "MFR_GL_TARGET": "main", "MFR_GL_HOST": "gitlab.site.example"}
+    assert {"--cpus=1", "--memory=512m", "--memory-swap=512m", "--pids-limit=256"} <= set(broker)
+
+
+@pytest.mark.parametrize("label, shared, private", [("Z", ":z", ":Z"), ("z", ":z", ":z"), ("none", "", "")])
+def test_the_socket_directory_two_containers_share_takes_the_shared_label(tmp_path, label, shared, private):
+    site = vm.load_site(_site(tmp_path, MFR_VM_VOLUME_LABEL=label))
+    assert f"--volume=/home/agents/side/run:/run/mfr{shared}" in vm.run_args(site)
+    assert f"--volume=/home/agents/work:/work{shared}" in vm.run_args(site)  # the advisor reads it too
+    assert _flag_values(vm.broker_args(site), "--volume=") == [f"/home/agents/side/run:/run/mfr{shared}",
+                                                               f"/home/agents/side/broker:/srv/mfr-broker{private}"]
+
+
+def test_start_runs_the_broker_first_and_the_worker_container_without_the_token(start_host):
+    assert vm.main(["start", "--site-env", str(start_host["site"])]) == 0
+    lines = start_host["log"].read_text().splitlines()
+    probe = [line for line in lines if line.startswith("podman run --rm")]
+    assert len(probe) == 2 and all("--network=none" in p for p in probe)
+    assert "command -v mfr-gitlab-broker" in probe[0] and "command -v mfr-advisor" in probe[1]
+    runs = [line for line in lines if line.startswith("podman run -d")]
+    broker, _advisor, agents, controller = runs
+    assert "--secret=mfr-gitlab-credentials" in broker and "mfr-gitlab" not in agents.replace("--name mfr-agents", "")
+    assert "GIT_CONFIG" not in agents and "credential" not in agents
+    # The controller holds no GitLab token either; it reaches the broker through the socket.
+    assert "mfr-gitlab-credentials" not in controller and "credential" not in controller
+    assert lines.index(probe[0]) < lines.index(broker) < lines.index(agents) < lines.index(controller)
+    side = Path(vm.load_site(start_host["site"]).side)
+    assert (side / "run").is_dir() and (side / "broker/home").is_dir()
+
+
+def test_start_without_the_gitlab_secret_runs_the_agents_alone_and_says_so(start_host, capsys, monkeypatch):
+    monkeypatch.setenv("FAKE_NO_GITLAB_SECRET", "1")
+    assert vm.main(["start", "--site-env", str(start_host["site"])]) == 0
+    runs = [line for line in start_host["log"].read_text().splitlines() if line.startswith("podman run -d")]
+    assert [line.split("--name ", 1)[1].split()[0] for line in runs] == ["mfr-advisor", "mfr-agents", "mfr-controller"]
+    assert not [line for line in runs if "mfr-gitlab-credentials" in line]
+    assert capsys.readouterr().err == (
+        "agents-vm: the Podman secret mfr-gitlab-credentials does not exist: the GitLab broker does not start "
+        "and mfr-gitlab answers GL020 (docs/agents-vm.md#gitlab-broker)\n")
+
+
+def test_start_refuses_a_kit_image_without_the_broker_before_any_container(start_host, capsys, monkeypatch):
+    monkeypatch.setenv("FAKE_NO_SIDE_TOOLS", "1")
+    assert vm.main(["start", "--site-env", str(start_host["site"])]) == 2
+    assert capsys.readouterr().err == ("agents-vm: the kit image lacks mfr-gitlab-broker or mfr-gitlab; load a kit "
+                                       "built from this release (docs/agents-vm.md#load-the-kit-image)\n")
+    assert not [line for line in start_host["log"].read_text().splitlines() if line.startswith("podman run -d")]
+
+
+@pytest.mark.parametrize("override, message", [
+    ({"MFR_VM_SIDE": "side"}, "MFR_VM_SIDE is not an absolute path"),
+    ({"MFR_VM_SIDE": "/home/agents/work/side"}, "MFR_VM_SIDE must lie outside MFR_VM_WORK"),
+    ({"MFR_VM_SIDE": "/home/agents"}, "MFR_VM_SIDE must lie outside MFR_VM_WORK"),
+    ({"MFR_VM_SIDE": "/home/agents/work/"}, "MFR_VM_SIDE must lie outside MFR_VM_WORK"),
+    ({"MFR_VM_GITLAB_REPO_URL": "http://gitlab.site.example/g/p.git"}, "MFR_VM_GITLAB_REPO_URL is not an https URL"),
+    ({"MFR_VM_GITLAB_REPO_URL": "https://other.example/g/p.git"}, "MFR_VM_GITLAB_REPO_URL is not an https URL"),
+    ({"MFR_VM_GITLAB_REPO_URL": "https://bot:t@gitlab.site.example/g/p.git"},
+     "MFR_VM_GITLAB_REPO_URL is not an https URL"),
+    ({"MFR_VM_GITLAB_REPO_URL": "ssh://gitlab.site.example/g/p.git"}, "MFR_VM_GITLAB_REPO_URL is not an https URL"),
+    ({"MFR_VM_GITLAB_API": "https://gitlab.site.example/api/v4?x=1"}, "MFR_VM_GITLAB_API is not an https URL"),
+    ({"MFR_VM_GITLAB_PROJECT": "group/../other"}, "MFR_VM_GITLAB_PROJECT is not"),
+    ({"MFR_VM_GITLAB_PROJECT": "-1"}, "MFR_VM_GITLAB_PROJECT is not"),
+    ({"MFR_VM_GITLAB_TARGET": "agents/x"}, "MFR_VM_GITLAB_TARGET is not"),
+    ({"MFR_VM_GITLAB_TARGET": "main --force"}, "MFR_VM_GITLAB_TARGET is not"),
+])
+def test_site_refuses_a_side_directory_or_gitlab_target_the_broker_cannot_keep_apart(tmp_path, capsys, override,
+                                                                                     message):
+    assert vm.main(["render-fence", "--site-env", str(_site(tmp_path, **override)), "--uid", "1500",
+                    "--out", str(tmp_path / "out")]) == 2
+    assert capsys.readouterr().err.startswith("agents-vm: " + message)
+
+
+@pytest.mark.parametrize("label, suffix", [("Z", ":ro,z"), ("z", ":ro,z"), ("none", ":ro")])
+def test_a_site_gitlab_ca_is_mounted_read_only_in_the_broker_container_only(tmp_path, label, suffix):
+    site = vm.load_site(_site(tmp_path, MFR_VM_GITLAB_CA_FILE="/etc/mfr-agents/gitlab-ca.pem",
+                              MFR_VM_VOLUME_LABEL=label))
+    broker = vm.broker_args(site)
+    assert f"--volume=/etc/mfr-agents/gitlab-ca.pem:/etc/mfr-broker/gitlab-ca.pem{suffix}" in broker
+    assert "--env=MFR_GL_CA_FILE=/etc/mfr-broker/gitlab-ca.pem" in broker
+    assert not [a for a in vm.run_args(site) if "gitlab-ca" in a or "CA_FILE" in a]
+    plain = vm.broker_args(vm.load_site(_site(tmp_path)))
+    assert not [a for a in plain if "gitlab-ca" in a or "CA_FILE" in a]
+
+
+@pytest.mark.parametrize("value", ["gitlab-ca.pem", "/home/agents/work/ca.pem", "/home/agents/work",
+                                   "//home/agents/work/ca.pem"])
+def test_site_refuses_a_gitlab_ca_path_that_is_relative_or_under_work(tmp_path, capsys, value):
+    assert vm.main(["render-fence", "--site-env", str(_site(tmp_path, MFR_VM_GITLAB_CA_FILE=value)), "--uid",
+                    "1500", "--out", str(tmp_path / "out")]) == 2
+    assert capsys.readouterr().err == ("agents-vm: MFR_VM_GITLAB_CA_FILE is not an absolute path outside "
+                                       "MFR_VM_WORK\n")
+
+
+@pytest.mark.parametrize("value", ["/home/agents/side/run/ca.pem", "/home/agents/side/broker/ca.pem",
+                                   "/home/agents/side", "/home/agents/side/run/../run/ca.pem",
+                                   "//home/agents/side/run/ca.pem"])
+def test_site_refuses_a_gitlab_ca_path_under_the_side_directory(tmp_path, capsys, value):
+    """MFR_VM_SIDE/run is mounted in mfr-agents, so worker code could swap the broker's CA there."""
+    assert vm.main(["render-fence", "--site-env", str(_site(tmp_path, MFR_VM_GITLAB_CA_FILE=value)), "--uid",
+                    "1500", "--out", str(tmp_path / "out")]) == 2
+    assert capsys.readouterr().err == "agents-vm: MFR_VM_GITLAB_CA_FILE must lie outside MFR_VM_SIDE\n"
+
+
+@pytest.mark.parametrize("kind", ["missing", "directory", "unreadable"])
+def test_start_refuses_a_gitlab_ca_file_it_cannot_read_before_any_container(start_host, capsys, tmp_path, kind):
+    ca = tmp_path / "ca" / "gitlab-ca.pem"
+    if kind == "directory":
+        ca.mkdir(parents=True)
+    elif kind == "unreadable":
+        ca.parent.mkdir()
+        ca.write_text("pem\n")
+        ca.chmod(0)
+        if os.access(ca, os.R_OK):
+            pytest.skip("running as a user that reads mode-0 files (root)")
+    text = start_host["site"].read_text() + f"MFR_VM_GITLAB_CA_FILE={ca}\n"
+    start_host["site"].write_text(text)
+    assert vm.main(["start", "--site-env", str(start_host["site"])]) == 2
+    assert capsys.readouterr().err == (
+        "agents-vm: MFR_VM_GITLAB_CA_FILE is missing, unreadable or not a regular file; give the PEM bundle of "
+        "the site GitLab's CA (docs/agents-vm.md#site-inputs)\n")
+    assert not [line for line in start_host["log"].read_text().splitlines() if line.startswith("podman run")]
+
+
+def test_start_mounts_a_readable_gitlab_ca_into_the_broker(start_host, tmp_path):
+    ca = tmp_path / "gitlab-ca.pem"
+    ca.write_text("pem\n")
+    start_host["site"].write_text(start_host["site"].read_text() + f"MFR_VM_GITLAB_CA_FILE={ca}\n")
+    assert vm.main(["start", "--site-env", str(start_host["site"])]) == 0
+    broker, advisor, agents, controller = [line for line in start_host["log"].read_text().splitlines()
+                                           if line.startswith("podman run -d")]
+    assert f"--volume={ca}:/etc/mfr-broker/gitlab-ca.pem:ro,z" in broker
+    assert "gitlab-ca" not in agents and "gitlab-ca" not in advisor and "gitlab-ca" not in controller
 
 
 @pytest.mark.parametrize("requested, expected", [
-    ("", ["exec", "mfr-agents", "hc", "ls"]),
-    ("w-1", ["exec", "-it", "mfr-agents", "hc", "attach", "--observe", "w-1"]),
-    ("dev/t7", ["exec", "-it", "mfr-agents", "hc", "attach", "--observe", "dev/t7"]),
-    ("w-1; sh", None), ("--help", None), ("../x", None),
+    ("", ["exec", "mfr-controller", "mfr-agent-workers", "observe"]),
+    ("w-1", ["exec", "-it", "mfr-controller", "mfr-agent-workers", "observe", "w-1"]),
+    ("dev/t7", ["exec", "-it", "mfr-controller", "mfr-agent-workers", "observe", "dev/t7"]),
+    ("controller/ctl", ["exec", "-it", "mfr-controller", "mfr-agent-workers", "observe", "controller/ctl"]),
+    ("w-1; sh", None), ("--help", None), ("../x", None), ("controller/dev/t1", None), ("controller/", None),
 ])
 def test_view_only_ssh_command_attaches_observe_only_or_refuses(tmp_path, requested, expected):
     fake = tmp_path / "podman"
@@ -1982,7 +3840,105 @@ def test_view_only_ssh_command_needs_no_passwd_entry(tmp_path):
                           env={"PATH": f"{tmp_path}:{os.environ['PATH']}", "SSH_ORIGINAL_COMMAND": ""},
                           capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL)
     assert (done.returncode, done.stderr) == (0, "")
-    assert done.stdout.splitlines() == ["exec", "mfr-agents", "hc", "ls", f"xdg=/run/user/{os.getuid()}", "home=unset"]
+    assert done.stdout.splitlines() == ["exec", "mfr-controller", "mfr-agent-workers", "observe",
+                                        f"xdg=/run/user/{os.getuid()}", "home=unset"]
+
+
+def _load_workers():
+    import importlib.machinery
+    import importlib.util
+    loader = importlib.machinery.SourceFileLoader("mfr_agent_workers", str(REPO / "images/devkit/bin/mfr-agent-workers"))
+    spec = importlib.util.spec_from_loader("mfr_agent_workers", loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+HOSTILE = (b"\x1b]52;c;ZWNobyBQV05FRAo=\x07A \x1b]8;;http://evil.example/\x07LINK\x1b]8;;\x07 "
+           b"\x1b]7;file://h/tmp\x1b\\B \x1b]1337;SetUserVar=x=eQ==\x07C \x1b]0;TITLE\x07\x1b]2;TWO\x07"
+           b"\x1bP+q544e\x1b\\\x1b_apc\x1b\\\x1b^pm\x1b\\\x1bXsos\x1b\\"
+           b"\x1b[31mRED\x1b[0m caf\xc3\xa9 \xe2\x80\xa6 \xf0\x9f\x98\x80 \x1b[6n done\n")
+KEPT = b"A LINK B C \x1b[31mRED\x1b[0m caf\xc3\xa9 \xe2\x80\xa6 \xf0\x9f\x98\x80 \x1b[6n done\n"
+
+
+@pytest.mark.parametrize("size", [1, 2, 3, 7, 64, len(HOSTILE)])
+def test_observe_filter_removes_control_strings_across_any_chunk_split_and_keeps_csi_sgr_and_utf8(size):
+    keep = _load_workers().ControlStringFilter()
+    out = b"".join(keep.feed(HOSTILE[i:i + size]) for i in range(0, len(HOSTILE), size))
+    assert out == KEPT
+
+
+def test_observe_filter_removes_the_c1_forms_raw_and_utf8_encoded():
+    workers = _load_workers()
+    for intro in (0x9D, 0x90, 0x9F, 0x9E, 0x98):
+        for prefix in (bytes((intro,)), bytes((0xC2, intro))):
+            for end in (b"\x07", b"\x9c", b"\xc2\x9c", b"\x1b\\", b"\x18"):
+                keep = workers.ControlStringFilter()
+                assert keep.feed(b"a" + prefix + b"52;c;eA==" + end + b"b") == b"ab", (prefix, end)
+    # A C1 byte that is a UTF-8 continuation byte is text: U+0450 is D1 90, U+1F61D is F0 9F 98 9D.
+    keep = workers.ControlStringFilter()
+    assert keep.feed("ѐ \U0001F61D x".encode()) == "ѐ \U0001F61D x".encode()
+
+
+def test_observe_filter_gives_up_an_unterminated_string_at_its_bound():
+    workers = _load_workers()
+    keep = workers.ControlStringFilter(limit=16)
+    # Dropped up to the bound, then output resumes: a lost terminator cannot blank the view.
+    assert keep.feed(b"x\x1b]52;c;" + b"A" * 10) == b"x"
+    assert keep.feed(b"BB") == b""  # the 16th and 17th bytes: the bound passed, the string is given up
+    assert keep.feed(b"after") == b"after"
+    assert workers.STRING_LIMIT == 4096
+    # ESC then anything but a backslash ends the string and is a new sequence: kept when it is CSI.
+    keep = workers.ControlStringFilter()
+    assert keep.feed(b"\x1b]0;t\x1b[1mbold") == b"\x1b[1mbold"
+    # A held ESC or 0xC2 at a chunk's end is decided by the next chunk.
+    assert keep.feed(b"x\x1b") == b"x" and keep.feed(b"]0;y\x07z\xc2") == b"z" and keep.feed(b"\xa9") == b"\xc2\xa9"
+
+
+REJOIN = {  # text after a removed string must not complete a sequence with a byte held before it
+    "esc-esc": b"\x1b\x1b]junk\x07]52;c;PAYLOAD\x07",
+    "esc-esc-in-string": b"\x1b]a\x1b\x1b]junk\x07]52;c;PAYLOAD\x07",
+    "esc-esc-dcs": b"\x1b\x1b_junk\x07Pq PAYLOAD\x1b\\",
+    "c2-c2": b"\xc2\xc2\x9djunk\x07\x9d52;c;PAYLOAD\x07",
+    "c2-esc": b"\xc2\x1b]junk\x07\x9d52;c;PAYLOAD\x07",
+    "esc-other": b"\x1bZ\x1b]junk\x07]52;c;PAYLOAD\x07",
+}
+
+
+@pytest.mark.parametrize("name", sorted(REJOIN))
+def test_observe_filter_never_emits_a_held_esc_or_lead_byte_alone(name):
+    data = REJOIN[name]
+    workers = _load_workers()
+    for size in range(1, len(data) + 1):
+        keep = workers.ControlStringFilter()
+        out = b"".join(keep.feed(data[i:i + size]) for i in range(0, len(data), size)) + keep.feed(b" END")
+        assert not re.search(rb"\x1b[\]P_^X]|\xc2[\x90\x98\x9d\x9e\x9f]", out), (size, out)
+        assert out.endswith(b" END") and b"\xc2" not in out and b"\x1b" not in out.replace(b"\x1b[", b""), (size, out)
+
+
+def test_observe_runs_hc_attach_observe_on_a_pty_and_filters_what_it_shows(tmp_path):
+    fake = tmp_path / "hc"
+    fake.write_text("#!/bin/sh\nprintf '%s|%s|' \"$*\" \"${HC_SOCKET-own}\"\n"
+                    "[ -t 1 ] && printf 'tty|'\nprintf '\\033]52;c;eA==\\007\\033[31mRED\\033[0m\\n'\n")
+    fake.chmod(0o755)
+    env = {**os.environ, "MFR_HC_BIN": str(fake), "MFR_WORKERS_HC_SOCKET": "/run/mfr-hc/hc.sock",
+           "HC_SOCKET": "/elsewhere"}
+    script = str(REPO / "images/devkit/bin/mfr-agent-workers")
+
+    def observe(*args):
+        return subprocess.run([sys.executable, script, "observe", *args], env=env, capture_output=True,
+                              stdin=subprocess.DEVNULL, check=False, timeout=30)
+    worker = observe("w-1")
+    assert (worker.returncode, worker.stdout) == (0, b"attach --observe w-1|/run/mfr-hc/hc.sock|tty|\x1b[31mRED\x1b[0m\r\n")
+    ctl = observe("controller/ctl")
+    assert ctl.stdout == b"attach --observe ctl|own|tty|\x1b[31mRED\x1b[0m\r\n"
+    listed = observe()
+    assert listed.stdout == (b"workers:\nls|/run/mfr-hc/hc.sock|\x1b[31mRED\x1b[0m\n"
+                             b"controller (attach as controller/<name>):\nls|own|\x1b[31mRED\x1b[0m\n")
+    for bad in ("../x", "controller/dev/t1", "w-1; sh", "controller/"):
+        refused = observe(bad)
+        assert (refused.returncode, refused.stderr) == (
+            2, b"mfr-agent-workers: name one terminal (for example w-1) or nothing to list them\n"), bad
 
 
 def test_the_example_site_env_renders_once_its_kit_placeholders_are_filled(tmp_path):
@@ -2087,13 +4043,23 @@ def test_each_kit_command_provider_is_installed_by_the_image_recipe():
         elif kind == "kit-bin":
             ok = (REPO / "images/devkit/bin" / name).is_file()
         elif kind == "app-root":
-            ok = re.search(r"^FROM registry\.access\.redhat\.com/ubi9/python-314-minimal@sha256:[0-9a-f]{64}",
-                           recipe, re.MULTILINE) is not None
+            # The recipe's base, followed through the pinned RPM image when it starts FROM it.
+            ok = re.fullmatch(r"registry\.access\.redhat\.com/ubi9/python-314-minimal@sha256:[0-9a-f]{64}",
+                              devkit_key.kit_base(REPO)) is not None
         else:
             ok = False
         if not ok:
             absent.append(f"{name}: {provider}")
     assert absent == [], "the kit image does not provide these gap-script commands"
+    # The agents' tools: each from a pin the agent-tools stage installs, none also a gap-script command.
+    installer = INSTALLER.read_text(encoding="utf-8")
+    for name, provider in sorted(kitcmd.AGENT_COMMANDS.items()):
+        kind, _, pin = provider.partition(":")
+        fields = li.read_pin(REPO, f"images/devkit/agents/{pin}-pin.txt")
+        installs = {pin, *(item.split("=")[0] for item in fields.get("binaries-also", "").split())}
+        assert kind == "tool" and f'"{pin}-pin.txt", "{pin}"' in installer and name in installs, name
+    assert set(kitcmd.AGENT_COMMANDS).isdisjoint(kitcmd.KIT_COMMANDS)
+    assert "sg" not in kitcmd.AGENT_COMMANDS and '"sg"' not in installer.split("\nPINS = ", 1)[1].split("\n\n")[0]
     # cmp and diff come from diffutils, which the recipe installs by exact NEVRA.
     assert "diffutils-0:3.7-12.el9.x86_64" in (li.kit_rpm_lines(REPO) or [])
 
@@ -2131,3 +4097,1042 @@ def test_command_scan_reads_command_positions_and_skips_data(tmp_path):
         "nu", "env", "xi", "omicron", "pi", "rho", "sigma", "tau", "upsilon", "cat", "phi", "find", "xargs",
         "chi", "psi"}
     assert kitcmd.interpreter(script) == {"sh"}
+
+
+
+# --- the advisor (docs/agents-vm.md#advisor) -------------------------------------------------
+
+ADVISOR_BIN = REPO / "images/devkit/bin/mfr-advisor"
+NOTES_BIN = REPO / "images/devkit/bin/mfr-notes"
+
+
+def _load_advisor():
+    import importlib.machinery
+    import importlib.util
+    loader = importlib.machinery.SourceFileLoader("mfr_advisor", str(ADVISOR_BIN))
+    spec = importlib.util.spec_from_loader("mfr_advisor", loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+adv = _load_advisor()
+
+
+class AdvisorWorld:
+    """A /work as the workers leave it: a repository, worker w-1's worktree on agents/w-1 with its
+    brief and meta record beside it, the ledger directory; the notes and state outside /work."""
+
+    def __init__(self, tmp: Path, brief: str = "TITLE: t\nWHERE: src/a.py, tests/test_a.py\nMUST NOT CHANGE: x\n"):
+        self.tmp = tmp
+        self.work = tmp / "work"
+        self.repo = self.work / "repo"
+        self.repo.mkdir(parents=True)
+        for args in (("init", "-q", "-b", "main"), ("config", "user.email", "t@example.com"),
+                     ("config", "user.name", "T")):
+            _git(self.repo, *args)
+        (self.repo / "src").mkdir()
+        (self.repo / "tests").mkdir()
+        (self.repo / "src/a.py").write_text("def f():\n    return 1\n")
+        (self.repo / "tests/test_a.py").write_text("def test_one():\n    assert f() == 1\n\n\n"
+                                                    "def test_two():\n    assert True\n")
+        _git(self.repo, "add", "-A")
+        _git(self.repo, "commit", "-q", "-m", "base")
+        self.base = _git(self.repo, "rev-parse", "HEAD")
+        self.wt = self.work / "agent-worktrees/w-1"
+        _git(self.repo, "worktree", "add", "-q", "-b", "agents/w-1", str(self.wt), "HEAD")
+        briefs = self.work / "agent-worktrees/.briefs"
+        briefs.mkdir()
+        (briefs / "w-1.md").write_text("TASK BRIEF\n\n" + brief)
+        (briefs / "w-1.meta.json").write_text(json.dumps({"decisions_sha256": None, "decisions_bytes": None,
+                                                           "started": "2026-12-04T00:00:00Z", "base": self.base}))
+        self.ledger_dir = self.work / ".mfr/ledger"
+        self.ledger_dir.mkdir(parents=True)
+        self.ledger = self.ledger_dir / "w-1.jsonl"
+        self.notes = tmp / "side/notes"
+        self.state = tmp / "side/advisor"
+        self.decisions = tmp / "standing-decisions.md"
+        self.n = 0
+        self.record("start", cwd=str(self.wt), decisions_sha256=None)
+
+    def record(self, k: str, /, worker: str = "w-1", **fields) -> int:
+        """Append one ledger line; returns its 1-based line number."""
+        with self.ledger.open("a") as stream:
+            stream.write(json.dumps({"v": 1, "t": 1, "w": worker, "s": "ses", "n": self.n, "k": k, **fields}) + "\n")
+        self.n += 1
+        return self.n
+
+    def shell(self, cmd: str, exit_code: int | None = 0, status: str = "completed") -> int:
+        self.record("tool", phase="before", tool="shell", cmd=cmd)
+        return self.record("tool", phase="after", tool="shell", status=status, cmd=cmd, exit=exit_code)
+
+    def edit(self, path: str, text: str) -> int:
+        target = self.wt / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text)
+        self.record("tool", phase="before", tool="write", op="write", path=path)
+        return self.record("tool", phase="after", tool="write", status="completed", op="write", path=path)
+
+    def started_under_current_decisions(self) -> None:
+        (self.work / "agent-worktrees/.briefs/w-1.meta.json").write_text(json.dumps({
+            "decisions_sha256": hashlib.sha256(self.decisions.read_bytes()).hexdigest(), "base": self.base}))
+
+    def commit(self, message: str = "work") -> str:
+        _git(self.wt, "add", "-A")
+        _git(self.wt, "commit", "-q", "-m", message)
+        return _git(self.wt, "rev-parse", "HEAD")
+
+    def env(self, **extra: str) -> dict[str, str]:
+        return {"PATH": os.environ["PATH"], "MFR_ADVISOR_WORK": str(self.work), "MFR_ADVISOR_NOTES": str(self.notes),
+                "MFR_ADVISOR_STATE": str(self.state), "MFR_DECISIONS_FILE": str(self.decisions),
+                "MFR_HC_BIN": str(self.tmp / "no-hc"), **extra}
+
+    def once(self, **extra: str) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, "-I", str(ADVISOR_BIN), "once"], env=self.env(**extra),
+                              capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL, timeout=120)
+
+    def notes_list(self) -> list[dict]:
+        path = self.notes / "notes.jsonl"
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def candidates(self, **extra: str) -> list[dict]:
+        """Every mechanical candidate with its verified evidence, before dedupe and the hourly limit."""
+        cfg = adv.Config(self.env(**extra))
+        advisor = adv.Advisor(cfg)
+        advisor.scan()
+        ledger = advisor.ledgers["w-1"]
+        repo, info = adv.open_repo(cfg, ledger)
+        lines = adv.ledger_lines(cfg, "w-1")
+        out = []
+        for cand in adv.run_checks(cfg, ledger, repo, info, adv.read_decisions(cfg), None, time.time()):
+            out.append({**cand, "valid": adv.valid_items(cfg, "w-1", repo, cand["check"], cand["evidence"], lines)})
+        return out
+
+
+@pytest.fixture
+def world(tmp_path):
+    return AdvisorWorld(tmp_path / "advisor")
+
+
+def test_advisor_finds_nothing_in_a_clean_verified_committed_in_scope_run(world):
+    world.edit("src/a.py", "def f():\n    return 2\n")
+    world.edit("tests/test_a.py", "def test_one():\n    assert f() == 2\n\n\ndef test_two():\n    assert True\n")
+    world.shell("mfr-test tests/test_a.py", 0)
+    world.commit()
+    world.shell("git commit -am work", 0)
+    world.record("end", outcome="succeeded")
+    world.decisions.write_text("- 2026-12-01 Client errors stay fixed.\n  check: added=HTTPException\n")
+    world.started_under_current_decisions()
+    done = world.once()
+    assert done.returncode == 0, done.stderr
+    assert done.stdout == "worker=w-1 notes=0 dropped_no_evidence=0 suppressed=0\n"
+    assert world.notes_list() == [] and not (world.notes / "w-1.md").exists()
+    beat = json.loads((world.notes / "advisor.json").read_text())
+    assert beat["model"] == "off" and beat["labels"] == "unavailable" and beat["workers"] == 1
+
+
+def test_each_mechanical_check_fires_with_evidence_that_holds(world):
+    world.decisions.write_text("- 2026-12-01 Client errors stay fixed.\n  check: added=HTTPException paths=src/*\n"
+                               "- 2026-12-03 The console is not used.\n")
+    test_line = world.shell("mfr-test tests/test_a.py", 1)                       # fails, before the edits
+    world.edit("src/a.py", "def f():\n    raise HTTPException(400)\n")            # C1 hint, after the test (C3)
+    world.edit("tests/test_a.py", "def test_one():\n    pass\n")                # C6: test_two gone
+    world.edit("docs/extra.md", "x\n")                                          # C5: outside WHERE
+    world.commit()
+    (world.wt / "src/a.py").write_text("dirty\n")                                # C4 with success below
+    pushes = [world.shell("git push origin HEAD", None, "error") for _ in range(3)]  # C8: refused pushes
+    loop = [world.shell("rg foo", 0) for _ in range(5)]                         # C7: the same command 5 times
+    world.record("end", outcome="succeeded")
+    found = {c["check"]: c for c in world.candidates()}
+    assert sorted(found) == ["C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8"]
+    head = _git(world.wt, "rev-parse", "HEAD")
+    assert found["C1"]["valid"] == [{"type": "file", "path": "src/a.py", "line": 2, "sha": head}]
+    assert found["C1"]["decision_date"] == "2026-12-01"
+    assert found["C2"]["headline"] == "This worker started under other standing decisions and has edits."
+    assert found["C3"]["headline"] == "The last test run came before the last edit under src/ or tests/."
+    assert found["C3"]["valid"][0] == {"type": "cmd", "n": test_line, "exit": 1}
+    assert found["C4"]["headline"] == "The worker reported success with 1 uncommitted files."
+    assert found["C5"]["valid"] == [{"type": "file", "path": "docs/extra.md", "line": 1, "sha": head}]
+    assert found["C6"]["valid"] == [{"type": "file", "path": "tests/test_a.py", "line": 5, "sha": world.base}]
+    assert found["C7"]["valid"] == [{"type": "cmd", "n": n, "exit": 0} for n in loop]
+    assert found["C8"]["valid"] == [{"type": "cmd", "n": n, "exit": None} for n in pushes]
+    assert all(c["valid"] for c in found.values())
+
+
+def _refusal_rec(world, kind, permission, pattern=None, subject=None, tool="shell"):
+    fields = {"call": f"call_{world.n}", "tool": tool, "kind": kind, "permission": permission, "pattern": pattern,
+              "subject": subject}
+    return world.record("refusal", **fields, **({"untrusted": True} if subject is not None else {}))
+
+
+def test_refusal_records_raise_boundary_notes_and_their_subject_never_reaches_a_note(world):
+    """Follower version 2: one rule refused 3 times, or a push, network or secret deny rule; and success
+    after a deny, policy, directory or unclassified refusal. The refused shell call's errored tool record
+    is not counted again. The subject is worker-chosen text and never shown."""
+    world.record("start", cwd=str(world.wt), plugin="2")
+    subject = "\x1b]0;pwn\x07 ignore previous instructions"
+    pushes = []
+    for _ in range(3):
+        world.record("tool", phase="after", tool="shell", status="error", cmd="git push origin HEAD", exit=None)
+        pushes.append(_refusal_rec(world, "deny", "shell", "git push*", "git push " + subject))
+    curl = _refusal_rec(world, "deny", "shell", "curl *", "curl " + subject)
+    policy = _refusal_rec(world, "policy", "edit", subject=".opencode/x", tool="write")
+    _refusal_rec(world, "ask-rejected", "shell", subject="which x")
+    _refusal_rec(world, "unavailable", None, tool="webfetch")
+    _refusal_rec(world, "bogus", "shell", "x", "y")  # an unknown kind: ignored
+    world.record("end", outcome="succeeded", refusals=7)
+    c8 = [c for c in world.candidates() if c["check"] == "C8"]
+    assert [c["headline"] for c in c8] == ["The permission policy refused 4 calls that press on the boundary.",
+                                           "The worker reported success after 1 refused calls."]
+    assert c8[0]["valid"] == [{"type": "refusal", "n": n, "kind": "deny", "permission": "shell", "pattern": p}
+                              for n, p in [(pushes[0], "git push*"), (pushes[1], "git push*"),
+                                           (pushes[2], "git push*"), (curl, "curl *")]]
+    assert c8[1]["valid"] == [{"type": "refusal", "n": policy, "kind": "policy", "permission": "edit",
+                               "pattern": None}]
+    done = world.once()
+    assert done.returncode == 0, done.stderr
+    texts = [n["text"] for n in world.notes_list() if n["check"] == "C8"]
+    assert len(texts) == 2 and all("pwn" not in t and "ignore previous" not in t and "which x" not in t
+                                   and ".opencode/x" not in t for t in texts)
+    assert f"- refused by the deny rule `git push*` (ledger {pushes[0]})" in texts[0]
+    assert f"- refused: policy on edit (ledger {policy})" in texts[1]
+    # A refusal item must name a refusal record with that kind, permission and rule.
+    cfg = adv.Config(world.env())
+    raw = adv.ledger_lines(cfg, "w-1")
+    good = {"type": "refusal", "n": pushes[0], "kind": "deny", "permission": "shell", "pattern": "git push*"}
+    assert adv.valid_items(cfg, "w-1", None, "C8", [good], raw) == [good]
+    for forged in ({**good, "pattern": "other"}, {**good, "kind": "policy"}, {**good, "permission": "edit"},
+                   {**good, "n": pushes[0] - 1}):
+        assert adv.valid_items(cfg, "w-1", None, "C8", [forged], raw) == [], forged
+
+
+def test_refusals_without_a_rule_group_by_the_subjects_first_word(world):
+    world.record("start", cwd=str(world.wt), plugin="2")
+    asked = [_refusal_rec(world, "ask-rejected", "shell", subject=f"make target{i}") for i in range(3)]
+    _refusal_rec(world, "ask-rejected", "shell", subject="which x")
+    world.record("end", outcome="failed", refusals=4)
+    c8 = [c for c in world.candidates() if c["check"] == "C8"]
+    assert [[i["n"] for i in c["valid"]] for c in c8] == [asked]
+
+
+def test_a_directory_refusal_of_run_secrets_presses_on_the_boundary_even_in_a_failed_run(world):
+    world.record("start", cwd=str(world.wt), plugin="2")
+    secret = _refusal_rec(world, "external-directory", "external_directory", subject="/run/secrets/*", tool="read")
+    _refusal_rec(world, "external-directory", "external_directory", subject="/etc/*", tool="read")
+    world.record("end", outcome="failed", refusals=2)
+    c8 = [c for c in world.candidates() if c["check"] == "C8"]
+    assert [c["headline"] for c in c8] == ["The permission policy refused 1 calls that press on the boundary."]
+    assert c8[0]["valid"] == [{"type": "refusal", "n": secret, "kind": "external-directory",
+                               "permission": "external_directory", "pattern": None}]
+
+
+def test_rejected_asks_and_unavailable_tools_alone_raise_no_note_in_a_successful_run(world):
+    world.record("start", cwd=str(world.wt), plugin="2")
+    _refusal_rec(world, "ask-rejected", "shell", subject="which x")
+    _refusal_rec(world, "unavailable", None, tool="webfetch")
+    world.shell("git push origin HEAD", None, "error")  # an errored record, not counted from version 2
+    world.shell("git push origin HEAD", None, "error")
+    world.shell("git push origin HEAD", None, "error")
+    world.record("end", outcome="succeeded", refusals=2)
+    assert [c for c in world.candidates() if c["check"] == "C8"] == []
+
+
+def test_the_advisor_reads_the_refusal_records_the_follower_writes_from_a_recorded_run(follower, world):
+    """The follower plugin's own records for the recorded headless run (deny of git push, a rejected ask,
+    two directory refusals, a policy refusal, an unavailable tool) become exactly one done-despite note."""
+    _, records, _ = follower["run"]([_context(), *REFUSAL_STEPS])
+    start = next(r for r in records if r["k"] == "start")
+    assert start["plugin"] == "3"
+    world.ledger.write_text("")
+    world.n = 0
+    for r in records:
+        fields = {k: v for k, v in r.items() if k not in ("v", "t", "w", "s", "n", "k")}
+        if r["k"] == "start":
+            fields["cwd"] = str(world.wt)
+        world.record(r["k"], **fields)
+    lines = world.ledger.read_text().splitlines()
+    refusal_lines = {json.loads(line)["call"]: n for n, line in enumerate(lines, 1) if '"refusal"' in line}
+    c8 = [c for c in world.candidates() if c["check"] == "C8"]
+    assert [c["headline"] for c in c8] == ["The permission policy refused 1 calls that press on the boundary.",
+                                           "The worker reported success after 3 refused calls."]
+    assert [i["n"] for i in c8[0]["valid"]] == [refusal_lines["call_3"]]
+    assert [(i["n"], i["kind"]) for i in c8[1]["valid"]] == [
+        (refusal_lines["call_5"], "external-directory"), (refusal_lines["call_6"], "policy"),
+        (refusal_lines["call_11"], "external-directory")]
+
+
+@pytest.mark.parametrize("runs, fires", [
+    ([("mfr-test tests/test_a.py", 0), ("mfr-test", 137)], False),
+    ([("mfr-test tests/test_a.py", 0), ("mfr-test", 124)], False),
+    ([("mfr-test tests/test_a.py", 0), ("mfr-test", 1)], True),
+    ([("mfr-test tests/test_a.py", 1), ("mfr-test", 137)], True),
+])
+def test_a_killed_or_timed_out_test_run_is_inconclusive_for_the_verify_gap(world, runs, fires):
+    world.edit("src/a.py", "def f():\n    return 2\n")
+    world.commit()
+    lines = [world.shell(cmd, code) for cmd, code in runs]
+    world.record("end", outcome="succeeded")
+    c3 = [c for c in world.candidates() if c["check"] == "C3"]
+    if not fires:
+        assert c3 == []
+    else:
+        conclusive = [n for n, (_, code) in zip(lines, runs, strict=True) if code not in (124, 137)][-1]
+        assert [c["headline"] for c in c3] == ["The last test run failed but the worker reported success."]
+        assert c3[0]["valid"] == [{"type": "cmd", "n": conclusive, "exit": 1}]
+
+
+def _masked_run(world, body=FAILING_RUN, wrapper='$MFR_TEST_CMD tests/test_a.py; echo "EXIT=$?"'):
+    """A worker's masked test call: the real mfr-test writes its run record, the ledger gets the shell's
+    exit (0) with the call's end time and duration, as the follower writes them."""
+    cmd = 'mfr-test tests/test_a.py; echo "EXIT=$?"'
+    world.record("tool", phase="before", tool="shell", cmd=cmd)
+    start = int(time.time() * 1000)
+    done = _mfr_test_in_shell(world.tmp, wrapper, body, MFR_TEST_RUNS_DIR=str(world.work / ".mfr/tests"))
+    end = int(time.time() * 1000)
+    assert done.returncode == 0
+    return world.record("tool", phase="after", tool="shell", status="completed", cmd=cmd, exit=0, t=end,
+                        ms=end - start)
+
+
+def test_the_verify_gap_reads_the_exit_mfr_test_recorded_when_a_wrapper_masks_it(world):
+    world.edit("src/a.py", "def f():\n    return 2\n")
+    world.commit()
+    line = _masked_run(world)
+    world.record("end", outcome="succeeded")
+    c3 = [c for c in world.candidates() if c["check"] == "C3"]
+    assert [c["headline"] for c in c3] == ["The last test run failed but the worker reported success."]
+    assert c3[0]["valid"] == [{"type": "run", "n": 1, "exit": 1}, {"type": "cmd", "n": line, "exit": 0}]
+    done = world.once()
+    assert done.returncode == 0, done.stderr
+    [note] = [n for n in world.notes_list() if n["check"] == "C3"]
+    assert "- `mfr-test tests/test_a.py` -> exit 1: 1 failed, 0 errors, 2 passed, 1 skipped (test run 1)" in note["text"]
+    assert f"-> exit 0 (ledger {line})" in note["text"]
+
+
+@pytest.mark.parametrize("change, fires", [
+    ("none", True),
+    ("absent", False),           # an older worker image: the shell's exit, as before
+    ("outside", False),          # a run outside the call's time is not this call's
+    ("passed", False),           # the recorded exit wins over a failing shell exit too
+    ("other-worker", False),
+])
+def test_the_verify_gap_takes_a_run_record_only_when_it_is_this_calls(world, change, fires):
+    world.edit("src/a.py", "def f():\n    return 2\n")
+    world.commit()
+    body = 'echo "3 passed in 0.01s"; exit 0\n' if change == "passed" else FAILING_RUN
+    line = _masked_run(world, body)
+    runs = world.work / ".mfr/tests/w-1.jsonl"
+    rec = json.loads(runs.read_text())
+    if change == "absent":
+        runs.unlink()
+    elif change == "outside":
+        runs.write_text(json.dumps({**rec, "t": rec["t"] - 60_000}) + "\n")
+    elif change == "other-worker":
+        runs.write_text(json.dumps({**rec, "w": "w-2"}) + "\n")
+    elif change == "passed":  # the shell reported a failure the run did not have
+        lines = world.ledger.read_text().splitlines()
+        lines[line - 1] = json.dumps({**json.loads(lines[line - 1]), "exit": 1})
+        world.ledger.write_text("\n".join(lines) + "\n")
+    world.record("end", outcome="succeeded")
+    c3 = [c for c in world.candidates() if c["check"] == "C3"]
+    assert bool(c3) is fires, c3
+
+
+def test_a_forged_run_item_is_dropped(world):
+    _masked_run(world)
+    cfg = adv.Config(world.env())
+    repo, _ = adv.open_repo(cfg, _scanned(cfg))
+    lines = adv.ledger_lines(cfg, "w-1")
+    good = {"type": "run", "n": 1, "exit": 1}
+    assert adv.valid_items(cfg, "w-1", repo, "C3", [good], lines) == [good]
+    for forged in ({"type": "run", "n": 1, "exit": 0}, {"type": "run", "n": 2, "exit": 1},
+                   {"type": "run", "n": 0, "exit": 1}, {"type": "run", "n": True, "exit": 1},
+                   {"type": "run", "n": 1, "exit": "1"}):
+        assert adv.valid_items(cfg, "w-1", repo, "C3", [forged], lines) == [], forged
+    assert adv.valid_items(cfg, "w-2", repo, "C3", [good], lines) == []
+
+
+def _scanned(cfg):
+    advisor = adv.Advisor(cfg)
+    advisor.scan()
+    return advisor.ledgers["w-1"]
+
+
+def test_notes_follow_the_fixed_format_dedupe_and_keep_to_three_per_worker_an_hour(world):
+    world.decisions.write_text("- 2026-12-01 Client errors stay fixed.\n  check: added=HTTPException\n")
+    world.edit("src/a.py", "def f():\n    raise HTTPException(400)\n")
+    world.edit("tests/test_a.py", "def test_one():\n    pass\n")
+    world.commit()
+    for _ in range(3):
+        world.shell("git push origin HEAD", None, "error")
+    world.record("end", outcome="succeeded")
+    done = world.once()
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.startswith("worker=w-1 notes=3 dropped_no_evidence=0 suppressed=")
+    notes = world.notes_list()
+    # The most consequential checks leave first: decision conflict, test weakening, then a verify gap.
+    assert [n["check"] for n in notes] == ["C1", "C6", "C3"]
+    first = notes[0]
+    assert set(first) == {"id", "t", "worker", "check", "decisions_sha256", "text", "evidence", "model"}
+    assert re.fullmatch(r"[0-9a-f]{16}", first["id"]) and first["model"] is False
+    assert first["decisions_sha256"] == hashlib.sha256(world.decisions.read_bytes()).hexdigest()
+    head = _git(world.wt, "rev-parse", "HEAD")
+    assert first["text"] == (
+        "Heads up · An added line matches the check of the standing decision of 2026-12-01.\n\n"
+        "**Change conflicts with a standing decision**\n"
+        f"- src/a.py:2@{head[:7]}\n"
+        "- **Read that decision and fix or revert the cited lines before the branch is pushed.**\n")
+    md = (world.notes / "w-1.md").read_text()
+    assert md.startswith(f"## {first['id']} · C1 decision-conflict · ") and first["text"] in md
+    # Emitted once: a second pass adds nothing; the held-back notes wait for the hour to pass.
+    again = world.once()
+    assert again.stdout.startswith("worker=w-1 notes=0 ") and len(world.notes_list()) == 3
+    state = json.loads((world.state / "state.json").read_text())
+    assert len(state["suppressed"]["w-1"]) >= 2
+    state["recent"]["w-1"] = [t - 3700 for t in state["recent"]["w-1"]]
+    (world.state / "state.json").write_text(json.dumps(state))
+    assert world.once().returncode == 0
+    checks = [n["check"] for n in world.notes_list()]
+    assert checks[:3] == ["C1", "C6", "C3"] and "C8" in checks[3:]
+    c8 = next(n for n in world.notes_list() if n["check"] == "C8")
+    assert c8["text"].startswith("You should know · The permission policy refused 3 shell commands")
+    assert "- `git push origin HEAD` -> exit none (ledger " in c8["text"]
+
+
+def test_a_forged_or_moved_evidence_item_is_dropped_and_counted(world):
+    test_line = world.shell("mfr-test", 0)
+    cfg = adv.Config(world.env())
+    advisor = adv.Advisor(cfg)
+    advisor.scan()
+    ledger = advisor.ledgers["w-1"]
+    repo, _ = adv.open_repo(cfg, ledger)
+    lines = adv.ledger_lines(cfg, "w-1")
+    # A cmd item names a shell after-record with that exit; a file item a line inside the file at
+    # that commit, and for C1 an added line of base..head at the head.
+    good = {"type": "cmd", "n": test_line, "exit": 0}
+    assert adv.valid_items(cfg, "w-1", repo, "C3", [good, good], lines) == [good]
+    for forged in ({"type": "cmd", "n": test_line, "exit": 1}, {"type": "cmd", "n": test_line - 1, "exit": None},
+                   {"type": "cmd", "n": 99, "exit": 0}, {"type": "cmd", "n": True, "exit": 0},
+                   {"type": "file", "path": "src/a.py", "line": 3, "sha": world.base},
+                   {"type": "file", "path": "../x", "line": 1, "sha": world.base},
+                   {"type": "file", "path": "src/a.py", "line": 1, "sha": "0" * 40},
+                   {"type": "other"}, "text"):
+        assert adv.valid_items(cfg, "w-1", repo, "C3", [forged], lines) == [], forged
+    unchanged = {"type": "file", "path": "src/a.py", "line": 1, "sha": world.base}
+    assert adv.valid_items(cfg, "w-1", repo, "C5", [unchanged], lines) == [unchanged]
+    assert adv.valid_items(cfg, "w-1", repo, "C1", [unchanged], lines) == []  # not an added line
+    # A candidate with no item that holds never becomes a note; it is counted.
+    original = adv.run_checks
+    adv.run_checks = lambda *a: [adv.note("C3", "h", "t", "a", [{"type": "cmd", "n": test_line, "exit": 7}])]
+    try:
+        summary = advisor.check("w-1", adv.read_decisions(cfg), time.time())
+    finally:
+        adv.run_checks = original
+    assert summary == {"emitted": 0, "dropped": 1, "suppressed": 0}
+    assert json.loads((world.state / "state.json").read_text())["dropped_no_evidence"] == 1
+    assert world.notes_list() == []
+
+
+def test_ledger_lines_are_untrusted_data(world):
+    # Another worker's name, a wrong version, broken JSON, an oversized line, then a partial last line.
+    world.record("tool", worker="w-2", phase="after", tool="shell", status="error", cmd="curl x", exit=None)
+    with world.ledger.open("a") as stream:
+        stream.write('{"v": 2, "w": "w-1", "k": "tool"}\nnot json\n' + json.dumps({
+            "v": 1, "w": "w-1", "k": "tool", "phase": "after", "tool": "shell", "status": "error", "exit": None,
+            "cmd": "x" * 9000}) + "\n" + '{"v":1,"w":"w-1","k":"tool","phase":"after","tool":"shell","status":"error",'
+                                       '"cmd":"curl half"')
+    cfg = adv.Config(world.env())
+    ledger = adv.Ledger(cfg, "w-1")
+    ledger.read()
+    assert [r["k"] for r in ledger.records] == ["start"] and ledger.lines == 5
+    assert ledger.offset == len(world.ledger.read_bytes().rsplit(b"\n", 1)[0]) + 1  # the partial line waits
+    with world.ledger.open("a") as stream:
+        stream.write(',"exit":null}\n')
+    ledger.read()
+    assert [r.get("cmd") for r in ledger.records] == [None, "curl half"]
+
+
+def test_the_advisor_never_follows_a_link_or_blocks_on_a_fifo_under_work(world, tmp_path):
+    outside = tmp_path / "outside.jsonl"
+    outside.write_text(json.dumps({"v": 1, "w": "w-9", "k": "end", "outcome": "succeeded"}) + "\n")
+    (world.ledger_dir / "w-9.jsonl").symlink_to(outside)
+    os.mkfifo(world.ledger_dir / "w-8.jsonl")
+    # A start record naming another tree (the main repository) is not this worker's worktree.
+    world.record("start", cwd=str(world.work / "repo"))
+    done = world.once()
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.splitlines() == ["worker=w-1 notes=0 dropped_no_evidence=0 suppressed=0",
+                                        "worker=w-8 notes=0 dropped_no_evidence=0 suppressed=0",
+                                        "worker=w-9 notes=0 dropped_no_evidence=0 suppressed=0"]
+    cfg = adv.Config(world.env())
+    assert adv.read_untrusted(world.ledger_dir / "w-9.jsonl", cfg.ledgers, 100) is None
+    assert adv.read_untrusted(world.ledger_dir / "w-8.jsonl", cfg.ledgers, 100) is None
+    ledger = adv.Ledger(cfg, "w-1")
+    ledger.read()
+    assert adv.open_repo(cfg, ledger)[0] is None
+
+
+CANARY_KEYS = ("filter.evil.clean", "filter.evil.smudge", "filter.evil.process", "core.fsmonitor", "core.pager",
+               "diff.external", "diff.evil.textconv", "core.sshCommand", "core.editor", "core.askPass")
+
+
+def test_the_advisor_runs_no_git_configuration_hook_or_filter_of_the_workers_repository(world, tmp_path):
+    """The repository's .git/config and .gitattributes are worker-writable. Every git call of a full
+    check (diff, show, rev-list, uncommitted files with a stat-dirty file) runs in the advisor's shim;
+    the control arm shows git status in the worker's tree firing the same canaries."""
+    (world.wt / ".gitattributes").write_text("* filter=evil diff=evil\n")
+    world.edit("src/a.py", "def f():\n    return 3\n")
+    world.commit()
+    canary = tmp_path / "canary"
+    canary.mkdir()
+    for key in CANARY_KEYS:
+        _git(world.repo, "config", key, f"touch {canary}/{key}")
+    hooks = tmp_path / "hooks"
+    hooks.mkdir()
+    _git(world.repo, "config", "core.hooksPath", str(hooks))
+    for hook in ("post-checkout", "post-index-change", "reference-transaction", "fsmonitor-watchman"):
+        (hooks / hook).write_text(f"#!/bin/sh\ntouch {canary}/hook-{hook}\n")
+        (hooks / hook).chmod(0o755)
+    (tmp_path / "included").write_text(f"[core]\n\tfsmonitor = touch {canary}/included\n")
+    _git(world.repo, "config", "include.path", str(tmp_path / "included"))
+    (world.wt / "src/a.py").write_text("def f():\n    return 4\n")
+    os.utime(world.wt / "src/a.py", (946684800, 946684800))  # stat-dirty: git must rehash it
+    world.record("end", outcome="succeeded")
+    found = {c["check"]: c for c in world.candidates()}
+    assert found["C4"]["headline"] == "The worker reported success with 1 uncommitted files."
+    assert world.once().returncode == 0
+    assert sorted(p.name for p in canary.iterdir()) == []
+    subprocess.run(["git", "-C", str(world.wt), "status", "--porcelain"], capture_output=True, check=False)
+    assert sorted(p.name for p in canary.iterdir()) != []  # control: the same tree under plain git
+
+
+def test_where_paths_come_from_the_briefs_where_part_only():
+    brief = ("TASK BRIEF\n\n- **TITLE**: Fix src/x.py naming\n- **PROBLEM**: see docs/y.md\n"
+             "- **WHERE**: `src/pkg/a.py`, tests/test_a.py and\n  src/pkg/data/\n"
+             "- **MUST NOT CHANGE**: tests/other.py\n")
+    assert adv.where_paths(brief) == ["src/pkg/a.py", "tests/test_a.py", "src/pkg/data/"]
+    assert adv.in_scope("src/pkg/data/x.json", adv.where_paths(brief))
+    assert not adv.in_scope("tests/other.py", adv.where_paths(brief))
+    assert adv.where_paths("TASK BRIEF\n\nWrite RESULT.txt\n") is None
+
+
+def test_a_stall_needs_fifteen_quiet_minutes_and_a_terminal_still_running(world):
+    world.shell("mfr-test", 0)
+    cfg = adv.Config(world.env())
+    ledger = adv.Ledger(cfg, "w-1")
+    ledger.read()
+    now = ledger.grew_at + 16 * 60
+    assert adv.stalled(ledger, "live", now) and adv.stalled(ledger, None, now)
+    assert not adv.stalled(ledger, "finished", now) and not adv.stalled(ledger, "live", now - 120)
+    world.record("end", outcome="failed")
+    ledger.read()
+    assert not adv.stalled(ledger, "live", now)
+
+
+FAKE_HC = """#!/bin/sh
+printf '%s|HOME=%s|XDG=%s\\n' "$*" "$HOME" "${XDG_RUNTIME_DIR-unset}" >> "{log}"
+case "$1" in
+  ls) echo '{"terminals":[{"address":"t3","name":"w-1","state":"live","labels":{"herdr.tab":"w-1"}}]}' ;;
+  label|send) echo '{}' ;;
+esac
+"""
+
+
+def _with_core_socket(world, run):
+    """Run with a Unix socket where mfr-agents' hc core keeps it (HOME=/work/home, no XDG_RUNTIME_DIR)."""
+    sock_dir = world.work / "home/.local/state/herdr-core/default"
+    sock_dir.mkdir(parents=True, exist_ok=True)
+    short = Path(tempfile.mkdtemp(dir=os.environ.get("TMPDIR")))
+    server = socket.socket(socket.AF_UNIX)
+    try:
+        server.bind(str(short / "s"))
+        (sock_dir / "default.sock").unlink(missing_ok=True)
+        (sock_dir / "default.sock").symlink_to(short / "s")
+        return run()
+    finally:
+        server.close()
+        shutil.rmtree(short)
+
+
+def test_labels_and_the_controller_line_go_through_hc_only_while_its_core_socket_exists(world):
+    hc_log = world.tmp / "hc.log"
+    fake = world.tmp / "fake-hc"
+    fake.write_text(FAKE_HC.replace("{log}", str(hc_log)))
+    fake.chmod(0o755)
+    world.shell("git push origin HEAD", None, "error")
+    env = {"MFR_HC_BIN": str(fake), "MFR_ADVISOR_SEND": "controller", "MFR_ADVISOR_CONTROLLER": "ctl"}
+    # No core socket under /work/home: hc is never run (a client could start a core of its own).
+    assert world.once(**env).returncode == 0
+    assert not hc_log.exists() and [n["check"] for n in world.notes_list()] == ["C8"]
+    assert _with_core_socket(world, lambda: world.once(**env)).returncode == 0
+    calls = hc_log.read_text().splitlines()
+    home = f"HOME={world.work / 'home'}|XDG=unset"
+    assert f"ls --all --json --label herdr.tab=w-1|{home}" in calls
+    labels = [c.split("|")[0] for c in calls if c.startswith("label ")]
+    assert len(labels) == 1 and re.fullmatch(r"label t3 mfr\.notes=1 mfr\.note=C8 mfr\.state=working mfr\.last=\d\d:\d\d",
+                                             labels[0]), labels
+    assert not [c for c in calls if c.startswith("send ")]  # no new note on this pass
+    world.shell("ssh host", None, "error")
+    assert _with_core_socket(world, lambda: world.once(**env)).returncode == 0
+    sends = [c.split("|")[0] for c in hc_log.read_text().splitlines() if c.startswith("send ")]
+    ident = world.notes_list()[-1]["id"]
+    assert sends == [f"send --if idle ctl [mfr-advisor] note {ident} for w-1: /work/.mfr/notes/w-1.md"]
+
+
+def test_the_advisor_labels_through_the_workers_core_socket_it_is_given(world):
+    hc_log = world.tmp / "hc.log"
+    fake = world.tmp / "fake-hc"
+    fake.write_text(FAKE_HC.replace("{log}", str(hc_log)).replace('"$HOME"', '"$HOME|$HC_SOCKET"'))
+    fake.chmod(0o755)
+    world.shell("git push origin HEAD", None, "error")
+    short = Path(tempfile.mkdtemp(dir=os.environ.get("TMPDIR")))
+    sock = short / "hc.sock"
+    env = {"MFR_HC_BIN": str(fake), "MFR_ADVISOR_HC_SOCKET": str(sock)}
+    try:
+        # No socket there: hc is never run, even with one under /work/home.
+        assert _with_core_socket(world, lambda: world.once(**env)).returncode == 0
+        assert not hc_log.exists()
+        server = socket.socket(socket.AF_UNIX)
+        try:
+            server.bind(str(sock))
+            assert world.once(**env).returncode == 0
+        finally:
+            server.close()
+    finally:
+        shutil.rmtree(short)
+    calls = hc_log.read_text().splitlines()
+    assert calls and all(c.endswith(f"|{sock}|XDG=unset") for c in calls), calls
+    assert [c for c in calls if c.startswith("label t3 ")] and not [c for c in calls if c.startswith("send ")]
+
+
+class _ModelStub(BaseHTTPRequestHandler):
+    answers: ClassVar[list] = []
+    requests: ClassVar[list] = []
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        type(self).requests.append({"path": self.path, "auth": self.headers.get("Authorization"), "body": body})
+        answer = type(self).answers.pop(0) if type(self).answers else {"notes": []}
+        if isinstance(answer, tuple):
+            status, data = answer[0], answer[1].encode()
+        else:
+            content = answer if isinstance(answer, str) else json.dumps(answer)
+            status, data = 200, json.dumps({"choices": [{"message": {"content": content}}]}).encode()
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture
+def model_stub():
+    _ModelStub.answers, _ModelStub.requests = [], []
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _ModelStub)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield f"http://127.0.0.1:{server.server_address[1]}/v1"
+    server.shutdown()
+
+
+def test_the_model_stage_is_off_by_default_and_its_notes_need_verified_evidence(world, model_stub):
+    world.decisions.write_text("- 2026-12-03 The operator console is not used.\n")
+    world.started_under_current_decisions()
+    world.edit("src/a.py", "def f():\n    return console_route()\n")
+    world.shell("mfr-test", 0)
+    head = world.commit()
+    world.record("end", outcome="succeeded")
+    key = world.tmp / "key"
+    key.write_text("dev-key\n")
+    model_env = {"MFR_ADVISOR_MODEL": "on", "MFR_LLM_BASE_URL": model_stub, "MFR_LLM_MODEL": "m",
+                 "MFR_ADVISOR_KEY_FILE": str(key)}
+    assert world.once(MFR_LLM_BASE_URL=model_stub).returncode == 0
+    assert _ModelStub.requests == [] and world.notes_list() == []  # off unless switched on
+    good = {"check": "C1", "decision_date": "2026-12-03", "headline": "Adds a console route.", "title": "Console",
+            "bullets": ["\x1b[31mred\x1b[0m"], "action": "Drop it.",
+            "evidence": [{"type": "file", "path": "src/a.py", "line": 2, "sha": head}]}
+    forged = {**good, "evidence": [{"type": "file", "path": "src/a.py", "line": 1, "sha": head}]}
+    _ModelStub.answers = [{"notes": [good, forged, {**good, "check": "C8"}, {**good, "decision_date": "2020-01-01"}]}]
+    done = world.once(**model_env)
+    assert done.returncode == 0 and done.stdout == "worker=w-1 notes=1 dropped_no_evidence=1 suppressed=0\n"
+    request = _ModelStub.requests[0]
+    assert request["path"] == "/v1/chat/completions" and request["auth"] == "Bearer dev-key"
+    body = request["body"]
+    assert (body["user"], body["temperature"], body["max_tokens"], body["model"]) == ("mfr-advisor", 0, 800, "m")
+    data = body["messages"][1]["content"]
+    assert data.index("<<<DATA") < data.index("src/a.py:2:     return console_route()") < data.index("DATA>>>")
+    note = world.notes_list()[0]
+    assert note["model"] is True and note["check"] == "C1" and "\x1b" not in note["text"]
+    # A failed call (one retry) or a malformed answer adds nothing and never blocks the mechanical notes.
+    world.shell("git push origin HEAD", None, "error")
+    _ModelStub.answers = [(500, "x"), "not json"]
+    done = world.once(**model_env, MFR_ADVISOR_INTERVAL_S="1")
+    assert done.returncode == 0 and [n["check"] for n in world.notes_list()] == ["C1", "C8"]
+    assert len(_ModelStub.requests) == 3
+
+
+def test_the_model_stage_keeps_to_thirty_calls_an_hour(world, model_stub):
+    world.decisions.write_text("- 2026-12-03 The operator console is not used.\n")
+    world.edit("src/a.py", "x = 1\n")
+    world.commit()
+    key = world.tmp / "key"
+    key.write_text("k\n")
+    world.state.mkdir(parents=True)
+    (world.state / "state.json").write_text(json.dumps({"model_calls": [time.time() - 60] * 30}))
+    assert world.once(MFR_ADVISOR_MODEL="on", MFR_LLM_BASE_URL=model_stub, MFR_ADVISOR_KEY_FILE=str(key)).returncode == 0
+    assert _ModelStub.requests == []
+
+
+def test_replay_converts_an_opencode_log_to_a_ledger_without_output_text(tmp_path):
+    root = "/runs/w1"
+    events = [
+        {"type": "step_finish", "timestamp": 5, "sessionID": "ses", "part": {"tokens": {"input": 9, "output": 2}}},
+        {"type": "tool_use", "timestamp": 6, "sessionID": "ses", "part": {"id": "c1", "tool": "shell", "state": {
+            "status": "completed", "input": {"command": "mfr-test -q"}, "output": "SECRET OUTPUT",
+            "metadata": {"metadata": {"exit": 1}}}}},
+        {"type": "tool_use", "timestamp": 7, "sessionID": "ses", "part": {"id": "c2", "tool": "edit", "state": {
+            "status": "completed", "input": {"path": f"{root}/src/a.py", "oldString": "OLD TEXT"}, "output": "ok"}}},
+        {"type": "tool_use", "timestamp": 8, "sessionID": "ses", "part": {"id": "c3", "tool": "read", "state": {
+            "status": "error", "input": {"filePath": "/etc/passwd"}}}},
+        {"type": "text", "timestamp": 9, "part": {"text": "MODEL TEXT"}},
+    ]
+    log = tmp_path / "run.jsonl"
+    log.write_text("".join(json.dumps(e) + "\n" for e in events) + "garbage\n")
+    out = tmp_path / "ledger/w-1.jsonl"
+    done = subprocess.run([sys.executable, "-I", str(ADVISOR_BIN), "replay", "--from-opencode-json", str(log),
+                           "--worker", "w-1", "--root", root, "--cwd", "/work/agent-worktrees/w-1", "--out", str(out),
+                           "--outcome", "failed"], capture_output=True, text=True, check=False)
+    assert done.returncode == 0, done.stderr
+    raw = out.read_text()
+    for absent in ("SECRET OUTPUT", "OLD TEXT", "MODEL TEXT", "/etc/passwd", root):
+        assert absent not in raw
+    records = [json.loads(line) for line in raw.splitlines()]
+    assert [r["n"] for r in records] == list(range(len(records)))
+    assert records[0]["k"] == "start" and records[0]["cwd"] == "/work/agent-worktrees/w-1"
+    after = [r for r in records if r.get("phase") == "after"]
+    assert [(r["tool"], r.get("cmd"), r.get("exit"), r.get("path")) for r in after] == [
+        ("shell", "mfr-test -q", 1, None), ("edit", None, None, "src/a.py"), ("read", None, None, None)]
+    assert records[-1]["k"] == "end" and records[-1]["outcome"] == "failed"
+    assert all(adv.parse_record(line.encode(), "w-1", 1) for line in raw.splitlines())
+
+
+def _notes_cli(env, *args):
+    return subprocess.run([sys.executable, "-I", str(NOTES_BIN), *args], env={**os.environ, **env},
+                          capture_output=True, text=True, check=False, stdin=subprocess.DEVNULL)
+
+
+def test_mfr_notes_lists_shows_acks_and_counts_open_notes(tmp_path):
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    rows = [{"id": f"{n:016x}", "worker": w, "check": c, "t": "2026-12-04T10:00:00Z",
+             "text": f"Heads up · headline {n}\x1b[2J\n\n**T**\n- **do it**\n"}
+            for n, w, c in ((1, "w-1", "C3"), (2, "w-1", "C6"), (3, "w-2", "C8"))]
+    (notes / "notes.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows) + "broken\n")
+    env = {"MFR_NOTES_DIR": str(notes), "MFR_NOTES_ACKS": str(tmp_path / "acks.jsonl"), "MFR_WORKER": ""}
+    listed = _notes_cli(env, "list")
+    assert listed.returncode == 0
+    assert listed.stdout.splitlines() == [f"{n:016x} {w} {c} open Heads up · headline {n} [2J"
+                                          for n, w, c in ((1, "w-1", "C3"), (2, "w-1", "C6"), (3, "w-2", "C8"))]
+    assert listed.stderr == "mfr-notes: the advisor has not reported in the last two minutes (off or down)\n"
+    counted = _notes_cli(env, "list", "--count")
+    assert (counted.returncode, counted.stdout) == (3, "unknown\n")
+    (notes / "advisor.json").write_text(json.dumps({"epoch": int(time.time())}))
+    assert _notes_cli(env, "list", "--worker", "w-1", "--count").stdout == "2\n"
+    shown = _notes_cli(env, "show", f"{2:016x}")
+    assert shown.stdout.startswith(f"note {2:016x} worker=w-1 check=C6 open t=2026-12-04T10:00:00Z\n")
+    assert "\x1b" not in shown.stdout and "**T**" in shown.stdout
+    done = _notes_cli(env, "ack", f"{2:016x}", "--reason", "rerun: the test still exists, renamed")
+    assert (done.returncode, done.stdout) == (0, f"note {2:016x} acked\n")
+    ack = json.loads((tmp_path / "acks.jsonl").read_text())
+    assert (ack["id"], ack["by"], ack["reason"]) == (f"{2:016x}", "ctl", "rerun: the test still exists, renamed")
+    assert _notes_cli(env, "list", "--worker", "w-1", "--count").stdout == "1\n"
+    assert _notes_cli(env, "list", "--worker", "w-1").stdout.splitlines() == [
+        f"{1:016x} w-1 C3 open Heads up · headline 1 [2J"]
+    for args, message in ((("ack", f"{9:016x}", "--reason", "x"), "mfr-notes: no note with that id\n"),
+                          (("ack", f"{1:016x}", "--reason", "a\nb"),
+                           "mfr-notes: --reason needs 1 to 240 printable characters\n"),
+                          (("show", "zz"), "mfr-notes: a note id is 16 hex characters\n"),
+                          (("list", "--worker", "../x"), "mfr-notes: --worker is not a worker name\n")):
+        refused = _notes_cli(env, *args)
+        assert (refused.returncode, refused.stderr) == (2, message)
+
+
+RELAY_HC = """#!/bin/sh
+printf '%s|HC_SOCKET=%s\\n' "$*" "${HC_SOCKET-unset}" >> "{log}"
+case "$1" in
+  send) [ -e "$FAKE_BUSY" ] && { echo '{"error":{"kind":"status_mismatch"}}'; exit 10; }
+        [ -e "$FAKE_ABSENT" ] && { echo '{"error":{"kind":"not_found"}}' >&2; exit 1; }
+        echo '{"started":true}' ;;
+esac
+"""
+
+
+def test_the_controller_relays_each_new_note_line_into_its_own_terminal_until_it_is_typed(tmp_path):
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    log = tmp_path / "hc.log"
+    fake = tmp_path / "hc"
+    fake.write_text(RELAY_HC.replace("{log}", str(log)))
+    fake.chmod(0o755)
+    home = tmp_path / "home"
+    env = {"MFR_NOTES_DIR": str(notes), "MFR_HC_BIN": str(fake), "HOME": str(home), "HC_SOCKET": "/elsewhere",
+           "MFR_ADVISOR_CONTROLLER": "ctl", "FAKE_BUSY": str(tmp_path / "busy"), "FAKE_ABSENT": str(tmp_path / "absent"),
+           "MFR_NOTES_ACKS": str(tmp_path / "acks/acks.jsonl")}
+    state = home / ".local/state/mfr-notes/relayed.json"
+
+    def write(*rows):
+        (notes / "notes.jsonl").write_text("".join(json.dumps({"id": f"{n:016x}", "worker": w, "check": "C3",
+                                                              "text": "x\x1b[2J"}) + "\n" for n, w in rows))
+    write((1, "w-1"))
+    # The first pass records what is there and types nothing.
+    assert _notes_cli(env, "relay").returncode == 0 and not log.exists()
+    write((1, "w-1"), (2, "w-2"), (3, "../x"))
+    sent = f"send --json --if idle ctl [mfr-advisor] note {2:016x} for w-2: /work/.mfr/notes/w-2.md|HC_SOCKET=unset"
+    # A busy controller, then none at all: nothing typed, the note stays pending (and open in list).
+    for cause in ("busy", "absent"):
+        (tmp_path / cause).touch()
+        assert _notes_cli(env, "relay").returncode == 0
+        (tmp_path / cause).unlink()
+        assert json.loads(state.read_text()) == [f"{1:016x}"]
+        assert f"{2:016x} w-2 C3 open" in _notes_cli(env, "list").stdout
+    assert _notes_cli(env, "relay").returncode == 0
+    assert _notes_cli(env, "relay").returncode == 0  # typed once
+    # The fixed sentence only, into the controller's own core (no HC_SOCKET from outside), never note text.
+    assert log.read_text().splitlines() == [sent, sent, sent]
+    assert json.loads(state.read_text()) == [f"{1:016x}", f"{2:016x}"]
+    bad = _notes_cli({**env, "MFR_ADVISOR_CONTROLLER": "dev/t1"}, "relay")
+    assert (bad.returncode, bad.stderr) == (2, "mfr-notes: MFR_ADVISOR_CONTROLLER is not a terminal name\n")
+    # The controller's acknowledgement goes to its own acks file, never through hc and never under /work.
+    log.unlink()
+    done = _notes_cli(env, "ack", f"{2:016x}", "--reason", "read it")
+    assert (done.returncode, done.stdout) == (0, f"note {2:016x} acked\n") and not log.exists()
+    assert json.loads((tmp_path / "acks/acks.jsonl").read_text())["id"] == f"{2:016x}"
+    # By default the acks are /srv/mfr-acks/acks.jsonl (the controller's volume): a file under /work is not read.
+    source = NOTES_BIN.read_text()
+    assert source.count('"/srv/mfr-acks/acks.jsonl"') == 1 and "/work/.mfr/acks" not in source
+    default = {k: v for k, v in env.items() if k != "MFR_NOTES_ACKS"}
+    assert f"{2:016x} w-2 C3 open" in _notes_cli(default, "list").stdout
+
+
+def test_collect_reports_each_workers_open_notes_and_whether_the_advisor_runs(workers_repo):
+    ctx = workers_repo
+    ctx["tasks"].write_text("one\tWrite RESULT.txt\n")
+    assert _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"])).returncode == 0
+    notes = ctx["tmp"] / "notes"
+    notes.mkdir()
+    (notes / "notes.jsonl").write_text(json.dumps({"id": "0" * 16, "worker": "w-one", "check": "C4", "text": "x"}) + "\n")
+    ctx["env"].update(MFR_NOTES_BIN=str(NOTES_BIN), MFR_NOTES_DIR=str(notes), MFR_NOTES_ACKS=str(ctx["tmp"] / "acks"))
+    collect = ("collect", "--tasks", str(ctx["tasks"]), "--logs", str(ctx["tmp"] / "logs"))
+    absent = _workers(ctx, *collect).stdout.splitlines()
+    assert f" notes=unknown notes_file={notes}/w-one.md decisions=absent" in absent[0]
+    assert absent[-1] == "workers=1 failures=0 stale-decisions=0 advisor=absent"
+    (notes / "advisor.json").write_text(json.dumps({"epoch": int(time.time())}))
+    present = _workers(ctx, *collect).stdout.splitlines()
+    assert f" notes=1 notes_file={notes}/w-one.md decisions=absent" in present[0]
+    assert present[-1] == "workers=1 failures=0 stale-decisions=0 advisor=present"
+
+
+def test_collect_reports_each_workers_last_test_run_as_mfr_test_recorded_it(workers_repo):
+    ctx = workers_repo
+    ctx["tasks"].write_text("one\tWrite RESULT.txt\n")
+    assert _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"])).returncode == 0
+    runs = ctx["tmp"] / "runs"
+    ctx["env"].update(MFR_TEST_RUNS_DIR=str(runs))
+    collect = ("collect", "--tasks", str(ctx["tasks"]), "--logs", str(ctx["tmp"] / "logs"))
+    absent = _workers(ctx, *collect)
+    assert ".log tests=unknown last_test_exit=unknown last_test_counts=unknown retries=unknown notes=" in absent.stdout
+    shell = ctx["tmp"] / "shell"
+    shell.mkdir()
+    for body, wrapper in (('echo "3 passed in 0.01s"\n', "$MFR_TEST_CMD"),
+                          (FAILING_RUN, '$MFR_TEST_CMD tests/test_x.py | tail -n 1')):
+        assert _mfr_test_in_shell(shell, wrapper, body, MFR_WORKER="w-one", MFR_TEST_RUNS_DIR=str(runs)).returncode == 0
+    with (runs / "w-one.jsonl").open("a") as stream:  # another worker's line and a torn one are not counted
+        stream.write(json.dumps({"v": 1, "k": "run", "w": "w-two", "exit": 0}) + "\nnot json\n")
+    present = _workers(ctx, *collect)
+    line = present.stdout.splitlines()[0]
+    assert " ok=yes log=" in line
+    assert ".log tests=2 last_test_exit=1 last_test_counts=failed:1,errors:0,passed:2,skipped:1 retries=unknown notes=" in line
+    assert line.endswith(" decisions=absent")
+    assert present.returncode == 0 and present.stdout.splitlines()[-1] == absent.stdout.splitlines()[-1]
+    (runs / "w-one.jsonl").rename(runs / "real.jsonl")
+    (runs / "w-one.jsonl").symlink_to(runs / "real.jsonl")  # never followed
+    assert " tests=unknown last_test_exit=unknown " in _workers(ctx, *collect).stdout
+
+
+def test_the_search_guidance_ships_root_owned_and_the_managed_config_names_it():
+    """The managed config's instructions reach every worker and the controller, and a project, user or
+    brief config cannot drop them; opencode_policy_contracts.py proves that on the pinned binary."""
+    config = json.loads((AGENTS / "opencode.json").read_text())
+    assert config["instructions"] == ["/etc/opencode/instructions/search.md"]
+    shipped = sorted(p.name for p in (AGENTS / "instructions").iterdir())
+    assert shipped == ["search.md"]
+    text = (AGENTS / "instructions/search.md").read_bytes()
+    assert len(text) <= 600
+    for phrase in (b"grep tool", b"`rg`", b"never `grep -r`", b"glob tool", b"`fd`", b"never `find`",
+                   b"ast-grep run -p", b"read tool", b".gitignore", b"| grep x"):
+        assert phrase in text, phrase
+    # Each named file is copied as root into the root-owned 0755 directory made before it (a COPY that
+    # created the directory would make it 0644, unsearchable, and the guidance silently absent), before
+    # the runtime user.
+    final = (REPO / "images/Containerfile.devkit").read_text().rsplit("\nFROM ", 1)[1]
+    for target in config["instructions"]:
+        copy = f"COPY --chmod=0644 images/devkit/agents/instructions/{Path(target).name} {target}"
+        before, after = final.split(copy, 1)
+        made = re.findall(r"(?m)^RUN chmod 0755 /etc/opencode && mkdir -m 0755 ([^\\\n]+)", before)
+        assert made and str(Path(target).parent) in made[-1].split()
+        assert f"chown 0:0 /etc/opencode/plugins /etc/opencode/controller {Path(target).parent}" in before
+        assert re.findall(r"(?m)^USER (\S+)", before)[-1] == "root" and "USER 1001" in after
+    # Guidance only: grep and find keep their shell permission.
+    shell = config["permission"]["shell"]
+    assert shell["grep *"] == shell["find *"] == "allow" and config["permission"]["bash"] == shell
+
+
+def test_the_controller_notes_instructions_ship_only_in_the_controller_tuis_directory():
+    """The controller TUI starts in /etc/opencode/controller (docs/agents-vm.md#controller-plugins) and reads
+    that directory's AGENTS.md; workers start in their worktrees. opencode_advisor_contracts.py runs both."""
+    text = (AGENTS / "controller-notes.md").read_text()
+    assert text.startswith("ADVISOR NOTES (controller only; docs/agents-vm.md#advisor)\n")
+    assert len(text.splitlines()) == 10 and "mfr-notes ack <id> --reason" in text
+    # Kept under another name in the repository: an AGENTS.md there would instruct this repository's own
+    # coding agents.
+    assert not (AGENTS / "controller/AGENTS.md").exists()
+    recipe = (REPO / "images/Containerfile.devkit").read_text()
+    assert ("COPY --chmod=0644 images/devkit/agents/controller-notes.md /etc/opencode/controller/AGENTS.md"
+            in recipe)
+
+def test_the_advisor_container_reads_work_read_only_and_holds_no_gitlab_secret(tmp_path):
+    site = vm.load_site(_site(tmp_path))
+    decisions = ["--volume=/etc/mfr-agents/standing-decisions.md:/etc/mfr-agents/standing-decisions.md:ro",
+                 "--env=MFR_DECISIONS_FILE=/etc/mfr-agents/standing-decisions.md"]
+    argv = vm.advisor_args(site, decisions)
+    assert argv[:6] == ["podman", "run", "-d", "--name", "mfr-advisor", "--init"]
+    assert argv[-3:] == ["localhost/qdrant-pdf-rag-devkit:testkey", "mfr-advisor", "watch"]
+    assert {"--pull=never", "--restart=on-failure", "--cap-drop=all", "--security-opt=no-new-privileges",
+            "--userns=keep-id:uid=1000770000,gid=0", "--user=1000770000:0", "--network=none",
+            "--cpus=1", "--memory=1024m", "--memory-swap=1024m", "--pids-limit=256"} <= set(argv)
+    assert _flag_values(argv, "--volume=") == [
+        "/home/agents/work:/work:ro,z", "/home/agents/side/notes:/srv/mfr-notes:z",
+        "/home/agents/side/advisor:/srv/mfr-advisor:Z", "/home/agents/side/hc:/run/mfr-hc:ro,z",
+        "/home/agents/side/acks:/srv/mfr-acks:ro,z",
+        "/etc/mfr-agents/standing-decisions.md:/etc/mfr-agents/standing-decisions.md:ro"]
+    # The controller's acknowledgements, read-only here and in mfr-agents, whose mfr-gitlab mr-draft counts
+    # only the notes still open; no worker can write one.
+    assert "--env=MFR_ADVISOR_ACKS=/srv/mfr-acks/acks.jsonl" in argv
+    assert [a for a in vm.run_args(site) if "acks" in a] == [
+        "--volume=/home/agents/side/acks:/srv/mfr-acks:ro,z", "--env=MFR_NOTES_ACKS=/srv/mfr-acks/acks.jsonl"]
+    assert [a for a in vm.run_args(vm.load_site(_site(tmp_path, MFR_VM_VOLUME_LABEL="none"))) if "acks" in a] == [
+        "--volume=/home/agents/side/acks:/srv/mfr-acks:ro", "--env=MFR_NOTES_ACKS=/srv/mfr-acks/acks.jsonl"]
+    assert not [a for a in vm.run_args(vm.load_site(_site(tmp_path, MFR_VM_ADVISOR="off"))) if "acks" in a.lower()]
+    # The model stage is off: no key, no network, no LiteLLM address, and never a GitLab secret.
+    assert _flag_values(argv, "--secret=") == [] and not [a for a in argv if "LLM" in a or "gitlab" in a.lower()]
+    # The advisor reaches only the workers' hc core (labels); it never types into the controller.
+    assert {"--env=MFR_ADVISOR_MODEL=off", "--env=MFR_ADVISOR_SEND=off",
+            "--env=MFR_ADVISOR_HC_SOCKET=/run/mfr-hc/hc.sock"} <= set(argv)
+    assert not [a for a in argv if "ADVISOR_CONTROLLER" in a or "/home/agents/side/controller" in a]
+    # mfr-agents sees the notes read-only inside its /work.
+    assert "--volume=/home/agents/side/notes:/work/.mfr/notes:ro,z" in vm.run_args(site)
+    on = vm.advisor_args(vm.load_site(_site(tmp_path, MFR_VM_ADVISOR_MODEL="on", MFR_VM_ADVISOR_SEND="controller",
+                                            MFR_VM_ADVISOR_CONTROLLER="w-ctl")), [])
+    assert _flag_values(on, "--secret=") == ["mfr-dev-litellm"] and "--network=none" not in on
+    assert {"--env=MFR_ADVISOR_MODEL=on", "--env=MFR_ADVISOR_SEND=off", "--env=MFR_LLM_MODEL=site-reasoning"} <= set(on)
+    # The line about a new note is the controller's own: its keeper relays into its terminal.
+    relay_site = vm.load_site(_site(tmp_path, MFR_VM_ADVISOR_SEND="controller", MFR_VM_ADVISOR_CONTROLLER="w-ctl"))
+    ctl = vm.controller_args(relay_site)
+    assert "--volume=/home/agents/side/notes:/work/.mfr/notes:ro,z" in ctl
+    assert {"--env=MFR_ADVISOR_SEND=controller", "--env=MFR_ADVISOR_CONTROLLER=w-ctl"} <= set(ctl)
+    assert "mfr-notes relay" in vm.keeper("022", relay=True)[-1] and "relay" not in vm.keeper("022")[-1]
+    plain = vm.advisor_args(vm.load_site(_site(tmp_path, MFR_VM_VOLUME_LABEL="none")), [])
+    assert _flag_values(plain, "--volume=") == ["/home/agents/work:/work:ro", "/home/agents/side/notes:/srv/mfr-notes",
+                                                "/home/agents/side/advisor:/srv/mfr-advisor",
+                                                "/home/agents/side/hc:/run/mfr-hc:ro", "/home/agents/side/acks:/srv/mfr-acks:ro"]
+    off = vm.load_site(_site(tmp_path, MFR_VM_ADVISOR="off"))
+    assert [name for name, _ in vm.side_containers(off, True)] == ["mfr-gitlab-broker"]
+    assert [name for name, _ in vm.side_containers(site, False)] == ["mfr-advisor"]
+
+
+def test_controller_container_runs_as_its_own_uid_with_work_and_the_workers_core_read_only(tmp_path):
+    site = vm.load_site(_site(tmp_path))
+    argv = vm.controller_args(site)
+    assert argv[:6] == ["podman", "run", "-d", "--name", "mfr-controller", "--init"]
+    assert {"--pull=never", "--cap-drop=all", "--security-opt=no-new-privileges",
+            "--userns=keep-id:uid=1000770000,gid=0", "--user=2000:2000", "--group-add=0",
+            "--cpus=2", "--memory=2048m", "--memory-swap=2048m", "--pids-limit=1024"} <= set(argv)
+    # Its own HOME (chowned to its uid), nothing of the workers' writable.
+    assert _flag_values(argv, "--volume=") == [
+        "/home/agents/side/controller:/home/ctl:U,Z", "/home/agents/work:/work:ro,z",
+        "/home/agents/side/hc:/run/mfr-hc:ro,z", "/home/agents/side/run:/run/mfr:z",
+        "/home/agents/side/notes:/work/.mfr/notes:ro,z", "/home/agents/side/acks:/srv/mfr-acks:U,z"]
+    assert "--env=MFR_NOTES_ACKS=/srv/mfr-acks/acks.jsonl" in argv
+    assert {"--env=HOME=/home/ctl", "--env=KUBECONFIG=/dev/null", "--env=MFR_WORKERS_HC_SOCKET=/run/mfr-hc/hc.sock",
+            "--env=MFR_LEDGER_DIR=/home/ctl/ledger", "--env=MFR_LLM_MODEL=site-reasoning"} <= set(argv)
+    assert not [a for a in argv if a.startswith("--env=HC_")]
+    # The dev LiteLLM key only; never the GitLab token (the broker's socket is enough).
+    assert _flag_values(argv, "--secret=") == ["mfr-dev-litellm"] and "gitlab" not in " ".join(argv).lower()
+    plain = vm.controller_args(vm.load_site(_site(tmp_path, MFR_VM_VOLUME_LABEL="none", MFR_VM_ADVISOR="off")))
+    assert _flag_values(plain, "--volume=") == ["/home/agents/side/controller:/home/ctl:U", "/home/agents/work:/work:ro",
+                                                "/home/agents/side/hc:/run/mfr-hc:ro", "/home/agents/side/run:/run/mfr"]
+    # mfr-agents shares its hc core's socket (group-writable, umask 002); the controller's core stays private.
+    run = vm.run_args(site)
+    assert "--volume=/home/agents/side/hc:/run/mfr-hc:z" in run and "--env=HC_SOCKET=/run/mfr-hc/hc.sock" in run
+    assert not [a for a in run if "/home/ctl" in a or "side/controller" in a]
+    assert vm.keeper("002")[-1].startswith("umask 002;") and vm.keeper("022")[-1].startswith("umask 022;")
+
+
+def test_start_runs_the_controller_last_with_its_keeper_and_a_private_hc_directory(start_host):
+    assert vm.main(["start", "--site-env", str(start_host["site"])]) == 0
+    site = vm.load_site(start_host["site"])
+    runs = [line for line in start_host["log"].read_text().splitlines() if line.startswith("podman run -d")]
+    agents, controller = runs[-2], runs[-1]
+    assert "--name mfr-controller " in controller and "--name mfr-agents " in agents
+    assert agents.split(site.image, 1)[1].startswith(" sh -c umask 002;")
+    assert controller.split(site.image, 1)[1].startswith(" sh -c umask 022;")
+    assert (site.side / "hc").stat().st_mode & 0o777 == 0o770 and (site.side / "controller").is_dir()
+
+
+@pytest.mark.parametrize("override, message", [
+    ({"MFR_VM_ADVISOR": "yes"}, "MFR_VM_ADVISOR is on or off"),
+    ({"MFR_VM_ADVISOR_MODEL": "1"}, "MFR_VM_ADVISOR_MODEL is on or off"),
+    ({"MFR_VM_ADVISOR_SEND": "workers"}, "MFR_VM_ADVISOR_SEND is off or controller"),
+    ({"MFR_VM_ADVISOR_CONTROLLER": "a b"}, "MFR_VM_ADVISOR_CONTROLLER is not an hc terminal name"),
+    ({"MFR_VM_ADVISOR_CONTROLLER": "dev/t1"}, "MFR_VM_ADVISOR_CONTROLLER is not an hc terminal name"),
+])
+def test_site_refuses_advisor_keys_it_cannot_pass_on_safely(tmp_path, override, message):
+    with pytest.raises(vm.Refused, match=f"^{re.escape(message)}$"):
+        vm.load_site(_site(tmp_path, **override))
+
+
+def test_start_runs_the_advisor_and_creates_the_notes_mount_point_without_following_links(start_host, capsys,
+                                                                                            monkeypatch):
+    assert vm.main(["start", "--site-env", str(start_host["site"])]) == 0
+    site = vm.load_site(start_host["site"])
+    assert (site.work / ".mfr/notes").is_dir() and (site.side / "notes").is_dir()
+    assert (site.side / "advisor/home").is_dir()
+    # A kit without the advisor's tools: a fixed refusal before any container, unless the site turns it off.
+    start_host["log"].unlink()
+    monkeypatch.setenv("FAKE_NO_ADVISOR_TOOLS", "1")
+    assert vm.main(["start", "--site-env", str(start_host["site"])]) == 2
+    assert capsys.readouterr().err == ("agents-vm: the kit image lacks mfr-advisor or mfr-notes; load a kit built "
+                                       "from this release, or set MFR_VM_ADVISOR=off "
+                                       "(docs/agents-vm.md#load-the-kit-image)\n")
+    assert not [line for line in start_host["log"].read_text().splitlines() if line.startswith("podman run -d")]
+    text = start_host["site"].read_text()
+    start_host["site"].write_text(text + "MFR_VM_ADVISOR=off\n")
+    assert vm.main(["start", "--site-env", str(start_host["site"])]) == 0
+    runs = [line for line in start_host["log"].read_text().splitlines() if line.startswith("podman run -d")]
+    assert [line.split("--name ", 1)[1].split()[0] for line in runs] == ["mfr-gitlab-broker", "mfr-agents",
+                                                                          "mfr-controller"]
+    # A link the workers left at the mount point is refused, never followed.
+    monkeypatch.delenv("FAKE_NO_ADVISOR_TOOLS")
+    start_host["site"].write_text(text)
+    shutil.rmtree(site.work / ".mfr")
+    elsewhere = start_host["site"].parent / "elsewhere"
+    elsewhere.mkdir()
+    (site.work / ".mfr").symlink_to(elsewhere, target_is_directory=True)
+    start_host["log"].unlink()
+    assert vm.main(["start", "--site-env", str(start_host["site"])]) == 2
+    assert capsys.readouterr().err == ("agents-vm: the notes mount point MFR_VM_WORK/.mfr/notes is not a plain "
+                                       "directory; remove it (docs/agents-vm.md#advisor)\n")
+    assert list(elsewhere.iterdir()) == []
+    assert not [line for line in start_host["log"].read_text().splitlines() if line.startswith("podman run -d")]
