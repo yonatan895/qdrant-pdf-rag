@@ -218,8 +218,8 @@ class Site:
             raise Refused("MFR_VM_MAX_PARALLEL is not a whole number from 1 to 64")
         # Optional: raises the free-space floor mfr-agent-workers start keeps on /work (it owns the default).
         self.min_free_gib = values.get("MFR_VM_MIN_FREE_GIB") or ""
-        if self.min_free_gib and not (self.min_free_gib.isdecimal() and 20 <= int(self.min_free_gib) <= 1 << 20):
-            raise Refused("MFR_VM_MIN_FREE_GIB is not a whole number of GiB from 20 to 1048576")
+        if self.min_free_gib and not (self.min_free_gib.isdecimal() and 2 <= int(self.min_free_gib) <= 1 << 20):
+            raise Refused("MFR_VM_MIN_FREE_GIB is not a whole number of GiB from 2 to 1048576")
         label = values.get("MFR_VM_VOLUME_LABEL") or "Z"
         if label not in VOLUME_LABELS:
             raise Refused("MFR_VM_VOLUME_LABEL is Z (SELinux private, the default), z (shared) or none")
@@ -1116,7 +1116,12 @@ def _quiet_hc(work: Path) -> None:
             os.close(fd)
 
 
-MIN_FREE_GIB = 20  # mfr-agent-workers' own floor for /work; MFR_VM_MIN_FREE_GIB only raises it
+MIN_FREE_GIB = 20  # mfr-agent-workers' own default floor for /work; MFR_VM_MIN_FREE_GIB replaces it (2 at least)
+
+
+def free_floor_gib(site: Site) -> int:
+    """The free space start keeps: the site's MFR_VM_MIN_FREE_GIB (checked at load), else 20 GiB."""
+    return int(site.min_free_gib or MIN_FREE_GIB)
 
 
 def free_bytes(path: Path) -> int:
@@ -1130,7 +1135,7 @@ def free_bytes(path: Path) -> int:
 def disk_problems(site: Site, graph_root: str) -> list[str]:
     """The host directories the containers grow under that have less free than the floor: the workers'
     /work, the side containers' state, and Podman's image store (old kit images stay there)."""
-    floor = max(MIN_FREE_GIB, int(site.min_free_gib or 0)) << 30
+    floor = free_floor_gib(site) << 30
     places = [("MFR_VM_WORK", site.work), ("MFR_VM_SIDE", site.side)]
     if graph_root.startswith("/"):
         places.append(("Podman's image store", Path(graph_root)))
@@ -1162,7 +1167,7 @@ def start(site: Site) -> int:
 
     low = disk_problems(site, podman("info", "--format", "{{.Store.GraphRoot}}").stdout.strip())
     if low:
-        floor = max(MIN_FREE_GIB, int(site.min_free_gib or 0))
+        floor = free_floor_gib(site)
         raise Refused(f"under {floor} GiB free for " + ", ".join(low) + "; prune finished workers "
                       "(mfr-agent-workers prune), remove old kit images or free space; no container was started")
     inspected = podman("image", "inspect", "--format", "{{.Digest}}", site.image)

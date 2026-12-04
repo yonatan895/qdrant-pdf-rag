@@ -55,6 +55,7 @@ MFR_VM_KIT_DIGEST=sha256:abababababababababababababababababababababababababababa
 MFR_VM_WORK={work}
 MFR_VM_DECISIONS={decisions}
 MFR_VM_SIDE={side}
+MFR_VM_MIN_FREE_GIB=2
 MFR_VM_GITLAB_REPO_URL=https://gitlab.site.example/group/project.git
 MFR_VM_GITLAB_API=https://gitlab.site.example/api/v4
 MFR_VM_GITLAB_PROJECT=group/project

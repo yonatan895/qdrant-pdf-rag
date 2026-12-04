@@ -138,6 +138,7 @@ def test_workers_record_and_check_the_standing_decisions_on_the_kit_image(tmp_pa
         overlay = ["--volume", f"{REPO / 'images/devkit/bin/mfr-agent-workers'}:/usr/local/bin/mfr-agent-workers:ro"]
     _docker("run", "-d", "--rm", "--name", name, "--network", "none", "--user", SMOKE_USER, "--memory", "256m",
             "--tmpfs", "/work:rw,exec,mode=1777", "--env", "HOME=/work/home", "--env", f"MFR_DECISIONS_FILE={target}",
+            "--env", "MFR_AGENT_MIN_FREE_GIB=2",  # the site's lowest floor: the host's free disk is not the subject
             "--volume", f"{decisions}:{target}:ro", *overlay, image, "sleep", "600")
     try:
         _docker("exec", name, "sh", "-c", WORKERS_SETUP)
