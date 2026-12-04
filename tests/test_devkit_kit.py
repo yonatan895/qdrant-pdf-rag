@@ -3212,7 +3212,8 @@ def test_collect_reports_a_worker_stopped_at_its_time_limit_apart_from_a_failure
     assert lines[3].startswith("worker=w-own ended=True reason=exit exit_code=124 ok=no log=")
     # Exit 125 with the supervisor's disk line: stopped at the disk floor.
     assert lines[4].startswith("worker=w-full ended=True reason=exit exit_code=125 ok=no stopped=disk-floor log=")
-    assert lines[5] == "workers=5 failures=4 stale-decisions=0 advisor=absent"
+    # Without --repo or --worktrees the disk line reports /work where it exists (a worker's container).
+    assert lines[-1] == "workers=5 failures=4 stale-decisions=0 advisor=absent"
 
 
 @pytest.mark.parametrize(("disk", "floor_env", "refused"), [

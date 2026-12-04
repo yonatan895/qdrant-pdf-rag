@@ -339,7 +339,7 @@ QUEUE_SCRIPT = r"""
 mkdir -p /work/home/run && chmod 700 /work/home/run
 hc server start > /dev/null || exit 90
 mkdir -p /work/home/.local/share/opencode && : > /work/home/.local/share/opencode/opencode.db
-python3 /opt/kit/mfr-agent-workers start --repo /work/repo --tasks /work/tasks.txt --max-parallel 2 \
+python3 /work/disk_harness.py /opt/kit/mfr-agent-workers start --repo /work/repo --tasks /work/tasks.txt --max-parallel 2 \
     --stagger 0 > /work/start.out 2>&1 || exit 91
 python3 /opt/kit/mfr-agent-workers collect --repo /work/repo --tasks /work/tasks.txt --timeout 150 \
     --logs /work/logs > /work/collect.out 2>&1
@@ -365,6 +365,7 @@ def test_a_batch_of_six_with_max_parallel_two_never_runs_more_than_two(binary, h
     (sb.work / "bin/mfr-opencode").chmod(0o755)
     names = [f"t{i}" for i in range(6)]
     (sb.work / "tasks.txt").write_text("".join(f"{n}\ttask {n}\n" for n in names), encoding="utf-8")
+    (sb.work / "disk_harness.py").write_text(DISK_HARNESS, encoding="utf-8")  # the sandbox's / is a small tmpfs
     result = sb.run(QUEUE_SCRIPT, timeout=300)
     assert result.rc == 0, result.output
     started = (sb.work / "start.out").read_text(encoding="utf-8")
@@ -423,7 +424,8 @@ def test_prune_after_real_workers_frees_their_names_sessions_and_space(binary, h
     sb.env.update({"PATH": "/opt/kit:/opt/oc:/opt/hc:/usr/bin:/bin", "XDG_RUNTIME_DIR": "/work/home/run"})
     sb.model([], final="DONE")
     (sb.work / "disk_harness.py").write_text(DISK_HARNESS, encoding="utf-8")
-    (sb.work / "tasks.txt").write_text("1\tReply DONE\n2\tReply DONE\n", encoding="utf-8")
+    # Two different briefs: start refuses a batch whose briefs are the same.
+    (sb.work / "tasks.txt").write_text("1\tReply DONE\n2\tReply DONE as well\n", encoding="utf-8")
     result = sb.run(PRUNE_SCRIPT, timeout=400)
     assert result.rc == 0, result.output
     trees = ["/work/agent-worktrees/w-1", "/work/agent-worktrees/w-2"]
