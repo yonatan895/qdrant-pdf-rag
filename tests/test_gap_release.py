@@ -1529,3 +1529,152 @@ def test_verify_refuses_a_class_a_release_whose_app_archive_is_not_the_base_byte
         release.cmd_verify(bundle=out, base_bundle=Path(fx["base_tar"]), upstream_pub=keypairs["up_pub"],
                            gap_pub=keypairs["gap_pub"], repo_root=REPO)
     assert str(exc.value) == "STOP: app-agent archive differs from base bundle although the tagged tree replaces no layer"
+
+
+# --- the ledger proof by content ---------------------------------------------
+
+
+def _ledger_repo(tmp_path: Path) -> tuple[Path, str]:
+    """A fork stand-in: an upstream base commit, then the site layer."""
+    repo = tmp_path / "ledger"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    (repo / "a.txt").write_text("".join(f"a {n}\n" for n in range(1, 21)), encoding="utf-8")
+    (repo / "b.txt").write_text("b\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "Upstream base")
+    base = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    (repo / "gap").mkdir()
+    (repo / "gap/patches.md").write_text("# Gap patches\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", f"Create the gap fork\n\nUpstream-Release: {base}")
+    return repo, base
+
+
+def _edit_line(repo: Path, name: str, number: int, text: str, message: str) -> str:
+    rows = (repo / name).read_text(encoding="utf-8").splitlines(keepends=True)
+    rows[number - 1] = text + "\n"
+    (repo / name).write_text("".join(rows), encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", message)
+    return _git(repo, "rev-parse", "HEAD").stdout.strip()
+
+
+def _ledger(repo: Path, section: bytes) -> str:
+    path = repo / "gap/patches.md"
+    path.write_bytes(path.read_bytes() + section)
+    _git(repo, "commit", "-q", "-am", "Ledger")
+    return _git(repo, "rev-parse", "HEAD").stdout.strip()
+
+
+def test_ledger_proof_refuses_an_unledgered_line_on_a_ledgered_path_until_main_reverts_it(tmp_path: Path):
+    repo, base = _ledger_repo(tmp_path)
+    patch = _edit_line(repo, "a.txt", 3, "gap 3", "Gap patch\n\nGap-Patch: GL#7")
+    _ledger(repo, f"## GL#7 {patch}\n- path: a.txt\n".encode())
+    stray = _edit_line(repo, "a.txt", 15, "unledgered", "Unledgered")
+
+    with pytest.raises(release.ReleaseStop) as refused:
+        release.verify_ledger_proof(repo, base, stray)
+
+    assert str(refused.value) == ("STOP: upstream-owned content differs from gap_base plus the ledgered patches in: a.txt "
+                                  "— ledger every upstream-owned change or revert it on main")
+    _git(repo, "revert", "--no-edit", stray)
+    assert release.verify_ledger_proof(repo, base, _git(repo, "rev-parse", "HEAD").stdout.strip()) == ["a.txt"]
+
+
+def test_ledger_proof_accepts_patches_merged_from_one_base_and_a_site_layer_only_entry(tmp_path: Path):
+    """Two patches branched from the same commit change nearby lines of one
+    file and merge cleanly; replayed in ledger order they still compose."""
+    repo, base = _ledger_repo(tmp_path)
+    fork = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    _git(repo, "switch", "-q", "-c", "one", fork)
+    one = _edit_line(repo, "a.txt", 5, "gap 5", "One\n\nGap-Patch: GL#8")
+    _git(repo, "switch", "-q", "-c", "two", fork)
+    two = _edit_line(repo, "a.txt", 7, "gap 7", "Two\n\nGap-Patch: GL#9")
+    _git(repo, "switch", "-q", "main")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "Merge one", "one")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "Merge two", "two")
+    (repo / "gap/README.md").write_text("site\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "Site layer only")
+    site = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    target = _ledger(repo, f"## GL#8 {one}\n- path: a.txt\n## GL#9 {two}\n- path: a.txt\n"
+                           f"## GL#10 {site}\n".encode())
+
+    assert release.verify_ledger_proof(repo, base, target) == ["a.txt"]
+
+
+def test_ledger_proof_refuses_a_patch_that_needs_an_unledgered_change_until_main_ledgers_it(tmp_path: Path):
+    repo, base = _ledger_repo(tmp_path)
+    first = _edit_line(repo, "a.txt", 5, "unledgered 5", "Unledgered")
+    patch = _edit_line(repo, "a.txt", 5, "gap 5", "Gap patch\n\nGap-Patch: GL#12")
+    target = _ledger(repo, f"## GL#12 {patch}\n- path: a.txt\n".encode())
+
+    with pytest.raises(release.ReleaseStop) as refused:
+        release.verify_ledger_proof(repo, base, target)
+
+    assert str(refused.value) == (f"STOP: gap patch {patch} does not apply to gap_base plus the ledgered patches "
+                                  "before it — an unledgered change on main touches its paths: a.txt")
+    (repo / "gap/patches.md").write_text(f"# Gap patches\n## GL#11 {first}\n- path: a.txt\n"
+                                         f"## GL#12 {patch}\n- path: a.txt\n", encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "Ledger GL#11")
+    assert release.verify_ledger_proof(repo, base, _git(repo, "rev-parse", "HEAD").stdout.strip()) == ["a.txt"]
+
+
+STANZA = "- name: x\n  a: 1\n  b: 2\n  c: 3\n"
+
+
+def _commit_file(repo: Path, name: str, text: str, message: str) -> str:
+    (repo / name).write_text(text, encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", message)
+    return _git(repo, "rev-parse", "HEAD").stdout.strip()
+
+
+def test_ledger_proof_replays_patches_from_one_base_as_git_merged_them(tmp_path: Path):
+    """A file of identical stanzas: one patch adds a stanza at the top, another,
+    branched from the same commit, edits stanza 2. git's merge puts that edit on
+    stanza 2; the replay must put it there too, not at the old line numbers."""
+    repo, _ = _ledger_repo(tmp_path)
+    base = _commit_file(repo, "s.yaml", "title: base\n" + STANZA * 3, "Upstream stanzas")
+    _git(repo, "switch", "-q", "-c", "one", base)
+    top = STANZA.replace("name: x", "name: y")
+    one = _commit_file(repo, "s.yaml", "title: gap\n" + top + STANZA * 3, "One\n\nGap-Patch: GL#61")
+    _git(repo, "switch", "-q", "-c", "two", base)
+    edited = STANZA.replace("b: 2", "b: 20")
+    two = _commit_file(repo, "s.yaml", "title: base\n" + STANZA + edited + STANZA, "Two\n\nGap-Patch: GL#62")
+    _git(repo, "switch", "-q", "main")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "Merge one", "one")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "Merge two", "two")
+    assert (repo / "s.yaml").read_text(encoding="utf-8") == "title: gap\n" + top + STANZA + edited + STANZA
+    target = _ledger(repo, f"## GL#61 {one}\n- path: s.yaml\n## GL#62 {two}\n- path: s.yaml\n".encode())
+
+    assert release.verify_ledger_proof(repo, base, target) == ["s.yaml"]
+
+
+def test_ledger_proof_refuses_a_ledgered_merge_commit(tmp_path: Path):
+    """A gap patch is one non-merge commit (ADR-0009 §3); a merge sha is refused."""
+    repo, base = _ledger_repo(tmp_path)
+    fork = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    _git(repo, "switch", "-q", "-c", "feat", fork)
+    patch = _edit_line(repo, "a.txt", 4, "gap 4", "Gap patch\n\nGap-Patch: GL#13")
+    _git(repo, "switch", "-q", "main")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "Merge feat", "feat")
+    merge = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    target = _ledger(repo, f"## GL#13 {merge}\n- path: a.txt\n".encode())
+
+    with pytest.raises(release.ReleaseStop) as refused:
+        release.verify_ledger_proof(repo, base, target)
+
+    assert str(refused.value) == f"STOP: gap/patches.md names {merge}, which is a merge commit, not a gap patch commit"
+    (repo / "gap/patches.md").write_text(f"# Gap patches\n## GL#13 {patch}\n- path: a.txt\n", encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "Ledger the patch commit")
+    assert release.verify_ledger_proof(repo, base, _git(repo, "rev-parse", "HEAD").stdout.strip()) == ["a.txt"]
+
+
+def test_ledger_proof_reads_the_ledger_as_bytes(tmp_path: Path):
+    """Free text that is not UTF-8 is free text, never a traceback."""
+    repo, base = _ledger_repo(tmp_path)
+    patch = _edit_line(repo, "b.txt", 1, "gap b", "Gap patch\n\nGap-Patch: GL#11")
+    target = _ledger(repo, f"## GL#11 {patch}\n- path: b.txt\nNotes: ".encode() + b"caf\xe9\n")
+
+    assert release.verify_ledger_proof(repo, base, target) == ["b.txt"]

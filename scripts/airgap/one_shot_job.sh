@@ -1,10 +1,30 @@
 # Shared watcher for one-shot Jobs launched from the bastion (sourced by
 # ingest.sh and generations.sh; needs common.sh, KC and NAMESPACE).
 #
-# watch_one_shot_job JOB TIMEOUT TASK MODE: waits for job/JOB, with quota fail-fast and
+# watch_one_shot_job JOB TIMEOUT TASK MODE [UID]: waits for job/JOB, with quota fail-fast and
 #   bounded removal of a refused Job. MODE follow streams pod logs (ingest); collect ends
-#   on Job failure (backoffLimit 0) and prints the log once. Returns 0 on completion,
-#   exits non-zero otherwise. Cleanup never touches the cluster Job, except a refused one.
+#   on Job failure (backoffLimit 0) and prints the log once. UID is the Job the caller
+#   created (from its create call); without it the uid is read by name. Returns 0 on
+#   completion, exits non-zero otherwise. Cleanup never touches the cluster Job, except a
+#   refused one, and that only by a delete conditional on its uid.
+
+# The API path of job/$1 in NAMESPACE, for a delete with DeleteOptions.
+job_api_path() {
+    echo "/apis/batch/v1/namespaces/$NAMESPACE/jobs/$1"
+}
+
+# job_delete_options JOB UID: writes the DeleteOptions for a delete of job/JOB that the
+# server refuses (Conflict) unless the Job of that name has uid UID, with foreground
+# propagation (its pods go first), and prints the file's path. 1 for a uid that is not
+# a Kubernetes uid. A delete by name alone could remove another run's Job of that name.
+job_delete_options() {
+    case "$2" in
+        ""|*[!0123456789abcdef-]*) return 1 ;;
+    esac
+    printf '{"kind":"DeleteOptions","apiVersion":"v1","propagationPolicy":"Foreground","preconditions":{"uid":"%s"}}\n' \
+        "$2" > "dist/$1-delete-options.json"
+    echo "dist/$1-delete-options.json"
+}
 
 # Reads FailedCreate quota messages (never echoed: they carry cluster figures). Prints the
 # INGEST_* keys the refused resources map to, "other" for unsized ones, nothing if none.
@@ -89,7 +109,10 @@ watch_one_shot_job() {
     QUOTA_MARKER=dist/$_osj_job-quota-refused
     FAILED_MARKER=dist/$_osj_job-failed
     rm -f "$QUOTA_MARKER" "$FAILED_MARKER"
-    OSJ_JOB_UID=$($KC -n "$NAMESPACE" get job "$_osj_job" -o jsonpath='{.metadata.uid}' 2>/dev/null) || OSJ_JOB_UID=""
+    OSJ_JOB_UID=${5:-}
+    if [ -z "$OSJ_JOB_UID" ]; then
+        OSJ_JOB_UID=$($KC -n "$NAMESPACE" get job "$_osj_job" -o jsonpath='{.metadata.uid}' 2>/dev/null) || OSJ_JOB_UID=""
+    fi
     stop_job_observers() {
         trap '' TERM INT
         for observer_pid in "$WAIT_PID" "$LOGS_PID" "$QUOTA_PID" "$FAILED_PID"; do
@@ -284,9 +307,11 @@ watch_one_shot_job() {
         report_one_shot_quota_refusal "$QUOTA_MARKER" "$_osj_job" "$_osj_task"
         rm -f "$QUOTA_MARKER"
         # A refused Job left behind could start when quota frees and publish unwatched, so
-        # it is removed (a pod created since goes with it; the run still fails). The delete
-        # runs in the background so a trap can end it (stop_job_observers left TERM/INT ignored, so they
-# are re-armed here); --request-timeout and --timeout bound it.
+        # it is removed (a pod created since goes with it; the run still fails), by a delete
+        # conditional on the uid whose events showed the refusal: another Job of the same
+        # name is never removed. The delete and the wait for it run in the background so a
+        # trap can end them (stop_job_observers left TERM/INT ignored, so they are re-armed
+        # here); --request-timeout and --timeout bound them.
         DELETE_PID=""
         interrupt_refused_job_delete() {
             trap '' TERM INT
@@ -298,11 +323,19 @@ watch_one_shot_job() {
         }
         trap 'interrupt_refused_job_delete 143' TERM
         trap 'interrupt_refused_job_delete 130' INT
-        $KC -n "$NAMESPACE" delete job "$_osj_job" --ignore-not-found --cascade=foreground --wait=true \
-            --timeout=300s --request-timeout=30s >/dev/null 2>&1 &
-        DELETE_PID=$!
-        delete_result=0
-        wait "$DELETE_PID" || delete_result=$?
+        delete_result=1
+        if _osj_opts=$(job_delete_options "$_osj_job" "$OSJ_JOB_UID"); then
+            $KC delete --raw "$(job_api_path "$_osj_job")" -f "$_osj_opts" --request-timeout=30s >/dev/null 2>&1 &
+            DELETE_PID=$!
+            delete_result=0
+            wait "$DELETE_PID" || delete_result=$?
+            DELETE_PID=""
+        fi
+        if [ "$delete_result" -eq 0 ]; then
+            $KC -n "$NAMESPACE" wait --for=delete "job/$_osj_job" --timeout=300s --request-timeout=30s >/dev/null 2>&1 &
+            DELETE_PID=$!
+            wait "$DELETE_PID" || delete_result=$?
+        fi
         trap '' TERM INT
         DELETE_PID=""
         if [ "$delete_result" -eq 0 ]; then

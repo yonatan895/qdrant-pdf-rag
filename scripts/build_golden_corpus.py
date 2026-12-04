@@ -478,6 +478,34 @@ ABSENT_TRAP_DOCS = {"NEG-09": "SA23-9999-99"}
 DROP_SEED_IDS = {"DOC-06"}
 
 # ---------------------------------------------------------------- build
+def must_not_message_errors(entry: dict, msg_docs: dict[str, Counter]) -> list[str]:
+    """Report must_not message ids absent from the corpus or present inside an expected doc (a broken trap).
+
+    `msg_docs` maps a message id to the docs carrying it; lookups use `.get` so a defaultdict never grows.
+    """
+    from mainframe_rag.eval.retrieval import is_sibling_exception
+    from mainframe_rag.regexes import find_message_ids
+
+    errors: list[str] = []
+    query_ids = set(find_message_ids(entry["query"]))
+    for m in entry["must_not_message_ids"]:
+        trap_docs = msg_docs.get(m)
+        if not trap_docs:
+            errors.append(f"{entry['id']}: must_not message id {m} absent from corpus")
+            continue
+        for d in entry["expected_doc_ids"]:
+            if d not in trap_docs:
+                continue
+            # Allowed when the doc also carries the query's own id (same-volume siblings, IOS207I vs IOS208I).
+            doc_query_ids = {q for q in query_ids if d in msg_docs.get(q, ())}
+            if not is_sibling_exception(query_ids, doc_query_ids):
+                errors.append(
+                    f"{entry['id']}: must_not id {m} present inside expected doc {d} "
+                    "which does not carry the query's own message id; trap is broken"
+                )
+    return errors
+
+
 def main() -> int:
     from qdrant_client import QdrantClient
 
@@ -603,18 +631,7 @@ def main() -> int:
                 errors.append(f"{entry['id']}: must_not doc {d} not in corpus")
             if d in entry["expected_doc_ids"]:
                 errors.append(f"{entry['id']}: must_not doc {d} is also expected")
-        for m in entry["must_not_message_ids"]:
-            if m not in msg_docs:
-                errors.append(f"{entry['id']}: must_not message id {m} absent from corpus")
-                continue
-            # Allowed when the doc also carries the query's own id (same-volume siblings, IOS207I vs IOS208I).
-            query_ids = set(find_message_ids(entry["query"]))
-            for d in entry["expected_doc_ids"]:
-                if m in msg_docs[d] and not (query_ids & set(msg_docs[d])):
-                    errors.append(
-                        f"{entry['id']}: must_not id {m} present inside expected doc {d} "
-                        "which does not carry the query's own message id; trap is broken"
-                    )
+        errors.extend(must_not_message_errors(entry, msg_docs))
         if entry["query_class"] == "message_id" and entry["expected_behavior"] == "answer":
             for m in find_message_ids(entry["query"]):
                 if m not in msg_docs:

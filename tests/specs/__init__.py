@@ -3,24 +3,33 @@
 `checker.py` (stdlib, breadth first) checks explicit-state models exhaustively
 within small bounds: invariants, step invariants, deadlock and recoverability
 (a goal stays reachable through ordinary steps), each with a shortest
-counterexample; witnesses guard against a vacuous model. Models:
-`publication.py` (publication lifecycle and disposal) and `doc_completion.py`
-(one walked document's points, marker and ledger record), each checked by its
-`tests/test_specs_*.py`. Trace conformance (`conformance.py`,
-`completion_conformance.py`) records the real code with a test-side recorder,
-projects the stored state after every event onto the model and requires a
-model step for every change; its unit-lane mutants (one real step skipped or
-moved) must fail on a named event. A step that changes nothing stored (a
-read-only recheck, a guard, the lock) can be skipped and still conform.
+counterexample; witnesses guard against a vacuous model. Models, each checked
+by its `tests/test_specs_<model>.py`:
+- `publication.py`: publication lifecycle and disposal;
+- `doc_completion.py`: one walked document's points, marker and ledger record;
+- `dispose_launcher.py`: the site data-disposal launcher (reader proof, stop,
+  Job, exit-trap restore, rerun);
+- `serving_gate.py`: the publication model's steps beside agent pods' caches,
+  probes and requests;
+- `gap_import.py`: the gap release import and its patch ledger across
+  crashes, reruns and operators.
+
+Trace conformance (`conformance.py`, `completion_conformance.py`,
+`gap_import_conformance.py` for the real gap import shell script) records the
+real code with a test-side recorder, projects the stored state after every
+event onto the model and requires a model step for every change; its unit-lane
+mutants (one real step skipped or moved) must fail on a named event. A step
+that changes nothing stored (a read-only recheck, a guard, the lock) can be
+skipped and still conform.
 
 Rules:
 - The model header maps each step to the functions it stands for and lists
   what the model cannot express.
 - A Broken flag re-introduces one real defect, escaped to main or found in
   review, with the defect and its fix in words (`publication.BROKEN`), and
-  must be caught by exactly the property named for it, plus any declared
-  consequence: a recoverability goal broken only through a later guard the
-  entry names.
+  must be caught by exactly the property named for it, plus any consequence
+  it declares: a goal broken through a later guard the entry names, or a step
+  invariant violated on the same edge.
   Never invent one; a guard mutation that is no past defect is a sensitivity
   probe in the test file.
 - A violation the model finds on main is pinned as `Config.expected` with a

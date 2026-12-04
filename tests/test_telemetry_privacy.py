@@ -526,6 +526,167 @@ def test_research_mode_hides_followup_query_from_spans_logs_and_feedback(
     assert followup_canary not in feedback_blob
 
 
+_TOOL_SECRET = "telemetry-pipe-secret_0123456789-abcdefgh"
+_TOOL_HEADERS = {"X-Zos-Pipe-Secret": _TOOL_SECRET, "X-Zos-Audit-Tag": "ab" * 32}
+_TOOL_QUESTION = "What does LFAREA in SYS1.PARMLIB(IEASYS00) mean?"
+
+
+class _ToolBridge:
+    """A bridge double whose every read returns canary text."""
+
+    def __init__(self):
+        self.calls = []
+
+    def call_tool(self, name, arguments, timeout_s=None):
+        self.calls.append((name, arguments))
+        return {"content": [{"type": "text", "text": f"LFAREA={CANARY_DOC}-MEMBER\n"}], "isError": False}
+
+    def close(self):
+        return None
+
+
+def _tool_setup(monkeypatch, exporter_tracer, replies):
+    from mainframe_rag.agent import answer_tools, live_state
+
+    class _PlanningLLM(FakeLLM):
+        def chat(self, messages, reasoning_effort=None, temperature=None):
+            if messages[0].content == answer_tools.PLAN_SYSTEM_PROMPT:
+                return ChatResult(content=replies.pop(0), finish_reason="stop")
+            return super().chat(messages, reasoning_effort, temperature)
+
+    bridge = _ToolBridge()
+    monkeypatch.setattr(app_mod, "llm", _PlanningLLM())
+    monkeypatch.setattr(app_mod, "zowe_mcp", bridge)
+    monkeypatch.setattr(app_mod.settings, "zowe_mcp_enabled", True)
+    monkeypatch.setattr(app_mod.settings, "zowe_mcp_pipe_secret", _TOOL_SECRET)
+    monkeypatch.setattr(answer_tools, "tracer", exporter_tracer)
+    monkeypatch.setattr(live_state, "tracer", exporter_tracer)
+    return bridge
+
+
+def _span_shape(spans):
+    """Names, parents and every attribute but clock readings and the request id."""
+    by_id = {s.context.span_id: s.name for s in spans}
+    return sorted(
+        (s.name, by_id.get(s.parent.span_id) if s.parent else None, tuple(sorted(
+            (k, v) for k, v in s.attributes.items()
+            if not k.endswith("_ms") and k != "http.request_id")), tuple(e.name for e in s.events),
+         s.status.status_code.name)
+        for s in spans
+    )
+
+
+def _tool_mode(monkeypatch, on: bool) -> None:
+    monkeypatch.setattr(app_mod.settings, "tool_research_enabled", on)
+    monkeypatch.setattr(app_mod, "tool_catalogue", ("dataset_read",) if on else ())
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("body", [{}, {"tool_research": None}])
+def test_tool_research_on_leaves_the_spans_and_headers_of_an_unasking_request_unchanged(
+    client, monkeypatch, stream, body,
+):
+    """ADR-0017: with the mode on, a request without the field has the same spans and
+    response headers as with the mode off (the ADR-0012 read included)."""
+    c, exporter = client
+    _tool_setup(monkeypatch, app_mod.tracer, [])
+    payload = {"messages": [{"role": "user", "content": _TOOL_QUESTION}], "stream": stream, **body}
+
+    def run(on: bool):
+        _tool_mode(monkeypatch, on)
+        exporter.clear()
+        resp = c.post("/v1/chat", json=payload, headers=_TOOL_HEADERS)
+        assert resp.status_code == 200
+        volatile = {"x-request-id", "server-timing", "content-length", "traceparent"}
+        headers = {k: v for k, v in resp.headers.items() if k.lower() not in volatile}
+        return _span_shape(exporter.get_finished_spans()), headers, sorted(resp.headers)
+
+    off, on = run(False), run(True)
+    assert off == on
+    names = {name for name, *_ in on[0]}
+    assert "live.fetch" in names and "answer.tool_step" not in names
+    assert "tool_research" not in repr(on[0])
+
+
+@pytest.mark.parametrize("body", [
+    {"tool_research": True, "stream": True}, {"tool_research": True},
+    {"tool_research": False, "stream": True},
+])
+@pytest.mark.parametrize("headers", [{}, {"X-Zos-Pipe-Secret": _TOOL_SECRET},
+                                     {"X-Zos-Audit-Tag": "ab" * 32}])
+def test_tool_research_refusal_spans_do_not_tell_mode_off_from_missing_credentials(
+    client, monkeypatch, body, headers,
+):
+    """ADR-0017 D4, G2: the same status, body, headers and spans either way."""
+    c, exporter = client
+    bridge = _tool_setup(monkeypatch, app_mod.tracer, [])
+    payload = {"messages": [{"role": "user", "content": _TOOL_QUESTION}], **body}
+
+    def run(on: bool, sent: dict):
+        _tool_mode(monkeypatch, on)
+        exporter.clear()
+        resp = c.post("/v1/chat", json=payload, headers=sent)
+        fixed = {k: v for k, v in resp.headers.items() if k.lower() != "x-request-id"}
+        return resp.status_code, resp.json(), fixed, _span_shape(exporter.get_finished_spans())
+
+    off = run(False, _TOOL_HEADERS)
+    assert off[:2] == (422, {"code": "tool_research_disabled",
+                             "message": "tool research is not enabled on this deployment"})
+    assert run(True, headers) == off
+    assert bridge.calls == []
+
+
+@pytest.mark.parametrize(("second_reply", "stop"), [
+    ('{"done": true}', "model_done"),
+    (f'{{"tool": "dataset_read", "args": {{"dataset": "SYS1.{CANARY_EXC}.*"}}}}', "invalid_arguments"),
+    (f"read this next: {CANARY_EXC}", "malformed_reply"),
+])
+def test_tool_research_hides_member_planning_and_argument_text_from_spans_logs_and_feedback(
+    client, caplog, monkeypatch, second_reply, stop,
+):
+    """ADR-0017 D4, G5: closed labels and counts only; observation text, planning replies and
+    refused arguments never enter spans, logs or the feedback store."""
+    c, exporter = client
+    replies = ['{"tool": "dataset_read", "args": {"dataset": "SYS1.PROCLIB(CANARYMB)"}}', second_reply]
+    bridge = _tool_setup(monkeypatch, app_mod.tracer, replies)
+    _tool_mode(monkeypatch, True)
+    recorded: list[object] = []
+
+    class _Capture:
+        def submit(self, record):
+            recorded.append(record)
+
+    monkeypatch.setattr(app_mod, "feedback", _Capture())
+    with caplog.at_level(logging.DEBUG):
+        resp = c.post("/v1/chat", headers=_TOOL_HEADERS, json={
+            "messages": [{"role": "user", "content": _TOOL_QUESTION}],
+            "stream": True, "tool_research": True})
+    assert resp.status_code == 200 and f"{CANARY_DOC}-MEMBER" not in resp.text
+    assert [args["dataset"] for _, args in bridge.calls] == [
+        "SYS1.PARMLIB(IEASYS00)", "SYS1.PROCLIB(CANARYMB)"]
+    spans = exporter.get_finished_spans()
+    root = next(s for s in spans if s.name == "v1.chat")
+    assert {k: v for k, v in root.attributes.items() if k.startswith("rag.tool_research")} == {
+        "rag.tool_research_steps": 2, "rag.tool_research_calls": 2,
+        "rag.tool_research_stop_reason": stop,
+    }
+    assert root.attributes["rag.select_reason"] == "tool_research"
+    steps = [dict(s.attributes) for s in spans if s.name == "answer.tool_step"]
+    assert steps[0] == {"rag.tool_step": 1, "rag.tool_step_action": "tool",
+                        "rag.tool_step_source": "zos", "rag.tool_step_outcome": "complete"}
+    assert steps[1] == {"rag.tool_step": 2, "rag.tool_step_action": {
+        "model_done": "done", "invalid_arguments": "refused", "malformed_reply": "malformed"}[stop]}
+    assert all(s.parent.span_id == root.context.span_id
+               for s in spans if s.name == "answer.tool_step")
+    spans_blob, logs_blob = _span_text(spans), "\n".join(_formatted_logs(caplog))
+    # Validated target names are audit data (logs only); nothing else of a read is recorded.
+    for canary in (CANARY_EXC, f"{CANARY_DOC}-MEMBER", "CANARYMB", "IEASYS00", _TOOL_SECRET):
+        assert canary not in spans_blob, f"{canary} leaked into spans"
+    for canary in (CANARY_EXC, f"{CANARY_DOC}-MEMBER", _TOOL_SECRET):
+        assert canary not in logs_blob, f"{canary} leaked into logs"
+    assert recorded == []
+
+
 def test_failure_hides_canaries_but_keeps_error_type(client, caplog, monkeypatch):
     c, exporter = client
     monkeypatch.setattr(

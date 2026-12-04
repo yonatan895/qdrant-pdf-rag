@@ -30,8 +30,9 @@ EXPECTED = {
     "dispose-publish": (23972, 29),
     "dispose-read": (233, 12),
     "hand-alias-move": (192, 12),
+    "s1-window": (198, 13),
 }
-EXPECTED_TRACES: dict[tuple[str, str], int] = {}
+EXPECTED_TRACES: dict[tuple[str, str], int] = {("s1-window", "ServingNeverWritten"): 4}
 
 
 @cache

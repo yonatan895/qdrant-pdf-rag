@@ -28,6 +28,7 @@ from collections.abc import (
 )
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import replace
+from functools import partial
 
 import anyio
 import httpx2
@@ -81,6 +82,7 @@ from mainframe_rag.agent.answer_core import (
     plan_search,
     retrieve_for_answer,
 )
+from mainframe_rag.agent.answer_tools import read_bound, run_tool_research, start_catalogue
 from mainframe_rag.agent.chat_turn import (
     InvalidChatTurn,
     PreparedChatTurn,
@@ -114,8 +116,12 @@ from mainframe_rag.agent.images import (
 from mainframe_rag.agent.live_state import (
     ZOS_HISTORY_NOTICE,
     ZOS_OBSERVATION_MARKER,
+    ZosObservation,
+    cut_short_read,
+    docs_question_target,
     docs_read_tag,
     observe_docs_question,
+    read_named_dataset,
 )
 from mainframe_rag.agent.metrics import (
     endpoint_for_path,
@@ -128,6 +134,8 @@ from mainframe_rag.agent.request_text import BoundedRequestText
 from mainframe_rag.agent.resources import AgentResources
 from mainframe_rag.agent.serving import ServingGate, ServingGeneration
 from mainframe_rag.agent.sse import (
+    KEEPALIVE_FRAME,
+    KEEPALIVE_INTERVAL_S,
     MODEL_TIMEOUT_CODE,
     MODEL_TIMEOUT_MESSAGE,
     SSE_ERROR_CODE,
@@ -137,6 +145,7 @@ from mainframe_rag.agent.sse import (
     format_openai_chunk,
     format_openai_done,
     format_openai_error,
+    format_openai_progress,
     format_sse_event,
     output_final_payload,
 )
@@ -198,6 +207,9 @@ reranker: Reranker | None = None
 # Last rerank readiness (monotonic ts, up); reset per lifespan so verdicts never leak.
 rerank_health: tuple[float, bool] | None = None
 zowe_mcp: ZoweMCP | None = None
+# The tool-research catalogue (ADR-0017 D3): fixed in lifespan until restart; empty refuses
+# the mode.
+tool_catalogue: tuple[str, ...] = ()
 # Built in lifespan only when FEEDBACK_ENABLED; None means no record on any path.
 feedback: FeedbackClient | None = None
 # Built in lifespan from Settings unless a test injected one first.
@@ -236,6 +248,10 @@ class _RequestSpan:
         self.deadline_s: float | None = None
         self.deadline_terminal = False
         self.terminal_delivery_until: float | None = None
+        # Keepalive window of an opted-in stream: it closes at the first answer token, the
+        # final or error frames, or a producer deadline.
+        self.answer_started = False
+        self.stream_terminal = False
 
     def remaining(self) -> float | None:
         """Seconds left of the total request deadline (None = no deadline;
@@ -282,11 +298,14 @@ class _RequestSpan:
             log.warning(json_log(request_id, self.endpoint, outcome="client_disconnect"))
             _record_endpoint(self.request, self.endpoint, "client_disconnect", self.started)
 
-    def stream(self, source, *, query_class="unknown", hits=None, **kwargs):
+    def stream(self, source, *, query_class="unknown", hits=None, progress=False, **kwargs):
+        """The SSE response. `progress` (an opted-in chat stream) adds the keepalive; without it
+        the response is today's, byte for byte."""
         response = _RequestStreamingResponse(_SpanStream(source, self), **kwargs)
         self.query_class = query_class
         self.hits = hits
         self.streaming = True
+        response.keepalive = progress
         return response
 
 
@@ -330,7 +349,70 @@ class _SpanStream:
                         self.owner.end()
 
 
+class _KeepaliveSend:
+    """An opted-in stream's ASGI send, serialized with an idle ticker: after KEEPALIVE_INTERVAL_S
+    without a body send it sends one KEEPALIVE_FRAME, from the headers until the first answer
+    token, the terminal frames, a producer deadline or the closing body. Comments go through the
+    same bounded send, so they never extend the deadline, and never add an event or content."""
+
+    _BODY = KEEPALIVE_FRAME.encode()
+
+    def __init__(self, send, owner: _RequestSpan) -> None:
+        self._send = send
+        self._owner = owner
+        self._lock = asyncio.Lock()
+        self._last: float | None = None  # loop time of the last completed send
+        self._closed = False
+
+    def _done(self) -> bool:
+        owner = self._owner
+        return (self._closed or owner.answer_started or owner.stream_terminal
+                or owner.deadline_terminal)
+
+    async def send(self, message) -> None:
+        async with self._lock:
+            if message["type"] == "http.response.body" and not message.get("more_body", False):
+                self._closed = True
+            await self._send(message)
+            self._last = asyncio.get_running_loop().time()
+
+    async def tick(self) -> None:
+        loop = asyncio.get_running_loop()
+        while not self._done():
+            last = self._last
+            due = KEEPALIVE_INTERVAL_S if last is None else last + KEEPALIVE_INTERVAL_S - loop.time()
+            if due > 0:
+                await asyncio.sleep(due)
+                continue
+            async with self._lock:
+                last = self._last
+                if self._done() or last is None or loop.time() - last < KEEPALIVE_INTERVAL_S:
+                    continue
+                try:
+                    await self._send(
+                        {"type": "http.response.body", "body": self._BODY, "more_body": True}
+                    )
+                except Exception as exc:  # noqa: BLE001 — a comment carries no data
+                    # The main path meets the same transport fault or deadline on its next send.
+                    log.info(json_log(
+                        getattr(self._owner.request.state, "request_id", "unknown"),
+                        "stream_keepalive_stopped", error=error_type(exc),
+                    ))
+                    return
+                self._last = loop.time()
+
+
+async def _stop_ticker(ticker: asyncio.Task) -> None:
+    """Cancel the keepalive ticker and wait (bounded, shielded) until it has ended."""
+    ticker.cancel()
+    with anyio.move_on_after(1.0, shield=True):
+        await asyncio.wait({ticker})
+
+
 class _RequestStreamingResponse(StreamingResponse):
+    # Set by _RequestSpan.stream for an opted-in stream only.
+    keepalive = False
+
     async def stream_response(self, send):
         owner = self.body_iterator.owner
 
@@ -351,8 +433,16 @@ class _RequestStreamingResponse(StreamingResponse):
                     raise RequestDeadlineExceeded from exc
                 raise
 
+        sender, ticker = bounded_send, None
+        if self.keepalive:
+            channel = _KeepaliveSend(bounded_send, owner)
+            sender, ticker = channel.send, asyncio.create_task(channel.tick())
         try:
-            await super().stream_response(bounded_send)
+            try:
+                await super().stream_response(sender)
+            finally:
+                if ticker is not None:
+                    await _stop_ticker(ticker)
         except RequestDeadlineExceeded as exc:
             if not getattr(owner.request.state, "red_recorded", False):
                 with use_span(owner.span, end_on_exit=False):
@@ -712,6 +802,25 @@ def _output_log_fields(
     return fields
 
 
+def _start_tool_catalogue(bridge: ZoweMCP | None) -> tuple[str, ...]:
+    """The tool-research catalogue for this process (ADR-0017 D3): the operator's list checked
+    against the bridge's own tools/list. A list that cannot be read or does not register a
+    listed tool leaves the mode refused until restart; the agent still starts."""
+    if not settings.tool_research_enabled:
+        return ()
+    registered: list[str] | None = None
+    list_tools = getattr(bridge, "list_tools", None)
+    if callable(list_tools):
+        try:
+            registered = list(list_tools())
+        except Exception as exc:  # noqa: BLE001 — fail closed, never block startup
+            log.warning(json_log("lifespan", "tool_research_catalogue", error=error_type(exc)))
+    catalogue = start_catalogue(settings, registered)
+    log.info(json_log("lifespan", "tool_research_catalogue", tools=len(catalogue),
+                      listed=len(settings.tool_research_tool_names())))
+    return catalogue
+
+
 def _unpublish_feedback() -> None:
     global feedback
     feedback = None
@@ -736,25 +845,119 @@ def _zos_read_tag(request: Request) -> str | None:
 
 
 async def _attach_zos_observation(
-    owner: _RequestSpan, core_input: AnswerCoreInput, question: str
+    owner: _RequestSpan, core_input: AnswerCoreInput, question: str, *,
+    step: int | None = None, timeout_s: float | None = None,
 ) -> None:
     """The Docs routes' z/OS dataset read (ADR-0012; never the console): one read when enabled and
     allowed, excerpts were retrieved and `question` (the user's own text) names an exact dataset.
-    Such a turn, and its follow-ups via the carried marker, stay out of the feedback store."""
+    Such a turn, and its follow-ups via the carried marker, stay out of the feedback store.
+    `timeout_s` (tool-research turns only) ends the wait for the read, which is then recorded
+    as `unavailable`; at zero or less no read is made."""
     request = owner.request
     tag = _zos_read_tag(request)
     if tag is None:
         return
     if getattr(request.state, "feedback_suppressed", False):
         core_input.answer_notice = ZOS_HISTORY_NOTICE
-    if core_input.hits:
+    if core_input.hits and (timeout_s is None or timeout_s > 0):
         with use_span(owner.span, end_on_exit=False):
-            observation = await asyncio.to_thread(
-                observe_docs_question, settings, zowe_mcp, request.state.request_id, question, tag
+            # An ordinary turn makes the call exactly as before tool research existed.
+            observe = observe_docs_question if step is None and timeout_s is None else partial(
+                observe_docs_question, step=step, timeout_s=timeout_s)
+            reading = asyncio.to_thread(
+                observe, settings, zowe_mcp, request.state.request_id, question, tag,
             )
+            if timeout_s is None:
+                observation = await reading
+            else:
+                target = docs_question_target(question)
+                try:
+                    async with asyncio.timeout(timeout_s):
+                        observation = await reading
+                except TimeoutError:
+                    observation = None if target is None else cut_short_read(target)
         if observation is not None:
             request.state.feedback_suppressed = True
             core_input.zos = observation
+
+
+async def _attach_tool_research(
+    owner: _RequestSpan, core_input: AnswerCoreInput, deps: AnswerCoreDeps
+) -> None:
+    """The tool-research stage of an opted-in turn (ADR-0017), after retrieval and step 0:
+    the loop's reads join the turn's ledger, and a turn that made any source call stays out
+    of the feedback store. Every count and check is the stage's own."""
+    request = owner.request
+    tag = _zos_read_tag(request)
+    if tag is None:  # unreachable past require_tool_research; a read is never untagged
+        return
+
+    async def read(tool: str, target: str, step: int, timeout_s: float) -> ZosObservation:
+        if tool != "dataset_read":
+            raise RuntimeError("tool is not offered")
+        with use_span(owner.span, end_on_exit=False):
+            return await asyncio.to_thread(
+                partial(read_named_dataset, step=step, timeout_s=timeout_s),
+                settings, zowe_mcp, request.state.request_id, target, tag,
+            )
+
+    ledger = await run_tool_research(
+        searched=core_input.searched_texts,
+        hits=core_input.hits or [],
+        step0=core_input.zos,
+        catalogue=tool_catalogue,
+        read=read,
+        deps=deps,
+        parent_span=owner.span,
+        deadline_left=owner.remaining,
+    )
+    core_input.tool_ledger = ledger
+    core_input.zos = None
+    if ledger.observations:
+        request.state.feedback_suppressed = True
+
+
+async def _client_gone(request: Request) -> None:
+    """Return once the client has disconnected. Only for a request whose body is fully
+    read and whose response has not started: nothing else may be receiving."""
+    while (await request.receive())["type"] != "http.disconnect":
+        pass
+
+
+async def _tool_research_stage(
+    owner: _RequestSpan, core_input: AnswerCoreInput, deps: AnswerCoreDeps
+) -> None:
+    """Step 0 and the loop of an opted-in turn (ADR-0017), which run before the response
+    starts. No wait in it outlasts the answer reserve: step 0 is skipped when no time is left
+    before it, and bounded by it otherwise. A client disconnect cancels the planning call or
+    read in flight, starts no further step, and ends the request as `client_disconnect`."""
+
+    async def stage() -> None:
+        await _attach_zos_observation(
+            owner, core_input, core_input.query,
+            step=0, timeout_s=read_bound(settings, owner.remaining),
+        )
+        await _attach_tool_research(owner, core_input, deps)
+
+    work = asyncio.ensure_future(stage())
+    gone = asyncio.ensure_future(_client_gone(owner.request))
+    try:
+        await asyncio.wait({work, gone}, return_when=asyncio.FIRST_COMPLETED)
+        disconnected = gone.done() and gone.exception() is None
+        if not disconnected:
+            await asyncio.wait({work})  # a watcher that failed does not end the stage
+    finally:
+        for task in (work, gone):
+            if not task.done():
+                task.cancel()
+        await asyncio.wait({work, gone})
+        for task in (work, gone):
+            if not task.cancelled():
+                task.exception()  # retrieved here, so asyncio never logs its text
+    if disconnected:
+        owner.abort()
+        raise AppError(422, "invalid_request", "request body failed validation")
+    work.result()
 
 
 def _zos_fields(request: Request, output: AnswerCoreOutput) -> dict:
@@ -765,9 +968,20 @@ def _zos_fields(request: Request, output: AnswerCoreOutput) -> dict:
     fields: dict = {}
     if output.zos_observation is not None:
         fields["zos_observation"] = output.zos_observation
+    if output.observations is not None:
+        fields["observations"] = output.observations
+    if output.tool_research is not None:
+        fields["tool_research"] = output.tool_research
     if getattr(request.state, "feedback_suppressed", False):
         fields["feedback_suppressed"] = True
     return fields
+
+
+def _research_fields(request: Request) -> dict:
+    """`research_searches` on a research turn (ADR-0013 D8: a count, never query text);
+    empty on every other turn, so those keep their response keys."""
+    searches = getattr(request.state, "research_searches", None)
+    return {"research_searches": searches} if isinstance(searches, int) else {}
 
 
 def _json_with(response: Response | None, body: BaseModel, extra: dict):
@@ -874,6 +1088,7 @@ async def _close_client(client: object) -> None:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     global settings, http, http_sync, qdrant, embedder, llm, tokenizer, reranker, zowe_mcp
+    global tool_catalogue
     global rerank_health
     global serving_gate, admission, body_budget, feedback
     settings = load_settings()
@@ -930,6 +1145,7 @@ async def lifespan(_app: FastAPI):
             probe_error = await asyncio.to_thread(probe_zowe_mcp, zowe_mcp)
             if probe_error is not None:
                 log.warning(json_log("lifespan", "zowe_mcp_unreachable", error=probe_error[:200]))
+        tool_catalogue = await asyncio.to_thread(_start_tool_catalogue, zowe_mcp)
         # `owned` closes exactly what THIS lifespan created, once each, never a test double that
         # later replaced a published name.
         llm_client = HttpxLLMClient(settings)
@@ -1180,6 +1396,10 @@ class ChatRequest(BoundedRequestText):
     # Research mode opt-in (ADR-0013, /v1/chat* only); null is absent; any boolean while
     # RESEARCH_MODE_ENABLED is off is a 422 before retrieval.
     research_mode: StrictBool | None = None
+    # Tool-directed research opt-in (ADR-0017, streaming /v1/chat* only); null is absent. Any
+    # boolean is the same fixed 422 while the mode is off or the request lacks the docs
+    # Pipe's secret and audit tag.
+    tool_research: StrictBool | None = None
     # Validated images of the latest user message; a content list is a 422 with images off.
     _images: tuple[TurnImage, ...] = PrivateAttr(default=())
 
@@ -1245,6 +1465,9 @@ class HealthzResponse(BaseModel):
     representation: str | None = None
     # None when rerank is disabled, else whether the 1x1 score probe answered; false degrades.
     rerank: bool | None = None
+    # Fixed text while the served build carries a retirement tombstone; never degrades.
+    # Absent otherwise, so the ordinary body keeps its shape.
+    serving_warning: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ErrorEnvelope(BaseModel):
@@ -1640,6 +1863,13 @@ async def probe_rerank_health() -> bool:
     return error is None
 
 
+# Served on purpose (serve and signal); the recovery is the disposal runbook's.
+_SERVING_BUILD_TOMBSTONED = (
+    "serving_build_tombstoned: the serving alias names a build that data disposal "
+    "tombstoned; recovery: docs/ingest.md#tombstoned-serving-build"
+)
+
+
 async def evaluate_healthz() -> tuple[HealthzResponse, int]:
     """Readiness for GET /healthz and the console badge: (body, status). Degraded is non-2xx since
     Kubernetes probes treat 200-399 as success; `empty` stays ready so deploy can precede ingest."""
@@ -1677,12 +1907,15 @@ async def evaluate_healthz() -> tuple[HealthzResponse, int]:
 
     # Uncached: probes must see an alias rollback or a degraded contract immediately.
     representation = "unknown"
+    serving_warning: str | None = None
     try:
         assert serving_gate is not None, "lifespan must initialize the serving gate"
         generation = await serving_gate.generation(
             qdrant, settings, extraction_rules_version(), fresh=True
         )
         representation = generation.outcome
+        if generation.servable and generation.retirement is not None:
+            serving_warning = _SERVING_BUILD_TOMBSTONED
     except Exception as exc:  # noqa: BLE001 — exotic doubles report unknown
         log.warning(json_log("healthz", "health", representation_error=type(exc).__name__))
 
@@ -1705,6 +1938,7 @@ async def evaluate_healthz() -> tuple[HealthzResponse, int]:
             embed=embed_ok,
             representation=representation,
             rerank=rerank_ok,
+            serving_warning=serving_warning,
         ),
         200 if status == "ok" else 503,
     )
@@ -1967,6 +2201,34 @@ def require_research_mode(requested: bool | None) -> None:
         )
 
 
+def require_tool_research(request: Request, req: ChatRequest) -> bool:
+    """Whether this turn runs the tool-research stage (ADR-0017 D1, D4, D6), decided before
+    any retrieval or model call. The first refusal is the same for a deployment with the mode
+    off, an empty catalogue and a request without the Pipe's secret and one audit tag, so a
+    caller that bypasses the Pipe learns nothing from the later ones."""
+    if req.tool_research is None:
+        return False
+    if (
+        not settings.tool_research_enabled
+        or not tool_catalogue
+        or _zos_read_tag(request) is None
+    ):
+        raise AppError(
+            422, "tool_research_disabled", "tool research is not enabled on this deployment"
+        )
+    if not req.tool_research:
+        return False
+    if req.research_mode:
+        raise AppError(
+            422, "research_modes_exclusive", "research_mode and tool_research are exclusive"
+        )
+    if not req.stream:
+        raise AppError(
+            422, "tool_research_stream_only", "tool research needs a streaming request"
+        )
+    return True
+
+
 def _embed_input_refusal(owner: _RequestSpan, endpoint: str, exc: Exception) -> AppError | None:
     """The fixed 422 when the embedder refused an over-bound input pre-model, else None."""
     if not isinstance(exc, EmbedInputTooLarge):
@@ -2165,21 +2427,30 @@ async def _stream_answer_core(
     token_frame: Callable[[str], str],
     final_frames: Callable[[AnswerCoreOutput], Iterator[str]],
     error_frames: Callable[[str, str], Iterable[str]],
+    opening_frames: Iterable[str] = (),
 ) -> AsyncIterator[str]:
-    """The one SSE generator behind /v1/answer and /v1/chat; the route supplies the wire frames.
-    Closed before a final or error frame, the turn is recorded as generation_incomplete."""
+    """The one SSE generator behind /v1/answer and /v1/chat; the route supplies the wire frames
+    (`opening_frames`: an opted-in chat's progress). Closed before a final or error frame, the
+    turn is recorded as generation_incomplete."""
+    for frame in opening_frames:
+        yield frame
     core_events = execute_answer_core_stream(core_input, deps, parent_span=owner.span)
     bounded = _deadline_iter(owner, core_events)
     try:
         async for item in bounded:
             if item["type"] == "token":
                 delta = item["delta"]
+                if item.get("ttft_ms") is not None:
+                    # A model token (the read notice carries none): the keepalive window closes.
+                    owner.answer_started = True
                 if delta:
                     yield token_frame(delta)
             elif item["type"] == "final":
+                owner.stream_terminal = True
                 for frame in final_frames(item["output"]):
                     yield frame
     except Exception as exc:  # noqa: BLE001 — streaming SSE generator traps upstream error
+        owner.stream_terminal = True
         _record_stream_failure(owner, endpoint, action, kind, hit_count, exc)
         for frame in error_frames(*stream_error_fields(exc)):
             yield frame
@@ -2526,7 +2797,8 @@ def _chat_final_frames(
     request_id = owner.request.state.request_id
     if not output.hits:
         yield format_openai_chunk(chat_id, llm_model, delta_content=output.answer)
-        extra_meta = {**_answer_metadata(output, hits=[]), **_zos_fields(owner.request, output)}
+        extra_meta = {**_answer_metadata(output, hits=[]), **_zos_fields(owner.request, output),
+                      **_research_fields(owner.request)}
         if images is not None:
             extra_meta.update(images.final_fields())
         root_span.set_attributes({"rag.query_kind": kind, "rag.hits": 0})
@@ -2542,8 +2814,9 @@ def _chat_final_frames(
         cites_delta = "\n\n**Citations:**\n" + "\n".join(f"- {c}" for c in output.citations)
         yield format_openai_chunk(chat_id, llm_model, delta_content=cites_delta)
 
+    _alert_finish_reason_non_stop(request_id, output.finish_reason)
     extra_meta = {**_answer_metadata(output, hits=[h.model_dump() for h in output.hits]),
-                  **_zos_fields(owner.request, output)}
+                  **_zos_fields(owner.request, output), **_research_fields(owner.request)}
     if images is not None:
         extra_meta.update(images.final_fields())
     _record_answered(owner, "chat", kind, output, llm_model)
@@ -2568,6 +2841,7 @@ async def prepare_chat_core(
     reasoning_effort: ReasoningEffort | None = None,
     images: tuple[TurnImage, ...] = (),
     research_mode: bool = False,
+    tool_research: bool = False,
 ) -> tuple[AnswerCoreInput, AnswerCoreDeps, str]:
     """One chat turn up to the answer core, shared by /v1/chat* and the console so faults map alike.
 
@@ -2599,6 +2873,7 @@ async def prepare_chat_core(
         is_chat=True,
         reasoning_effort=reasoning_effort,
         research_mode=research_mode,
+        tool_research=tool_research,
     )
     # An image turn searches typed text plus image reads, as the active message, so
     # condensation, anchoring and the identifier bypass see it.
@@ -2626,6 +2901,12 @@ async def prepare_chat_core(
     core_input.query_kind = found.kind
     core_input.timings = found.timings
     core_input.search_query = plan.search_text
+    if found.research_searches is not None:
+        owner.request.state.research_searches = found.research_searches
+    if tool_research:
+        core_input.searched_texts = tuple(
+            text for text in (plan.anchor, plan.query) if text is not None
+        )
     return core_input, deps, llm_model
 
 
@@ -2670,6 +2951,7 @@ async def _chat_response(req, response, owner):
               else settings.reasoning_depth_effort(req.reasoning_depth))
     require_offered_effort(effort)
     require_research_mode(req.research_mode)
+    tool_research = require_tool_research(owner.request, req)
     core_input, deps, llm_model = await prepare_chat_core(
         owner,
         req.messages,
@@ -2680,11 +2962,15 @@ async def _chat_response(req, response, owner):
         reasoning_effort=effort,
         images=req.images,
         research_mode=bool(req.research_mode),
+        tool_research=tool_research,
     )
     hits, kind, timings = core_input.hits, core_input.query_kind, core_input.timings
     is_stream = req.stream
     images = core_input.images
-    await _attach_zos_observation(owner, core_input, core_input.query)
+    if tool_research:
+        await _tool_research_stage(owner, core_input, deps)
+    else:
+        await _attach_zos_observation(owner, core_input, core_input.query)
 
     if not is_stream:
         if any(not math.isfinite(h.score) for h in hits):
@@ -2717,7 +3003,7 @@ async def _chat_response(req, response, owner):
                 usage=TokenUsage(),
                 hits=[],
                 **_answer_metadata(output),
-            ), _zos_fields(owner.request, output))
+            ), {**_zos_fields(owner.request, output), **_research_fields(owner.request)})
 
         content = output.answer
         # parse_answer moves script fences into `script`; buffered chat clients read only content,
@@ -2748,14 +3034,23 @@ async def _chat_response(req, response, owner):
             usage=output.usage,
             hits=output.hits,
             **_answer_metadata(output),
-        ), _zos_fields(owner.request, output))
+        ), {**_zos_fields(owner.request, output), **_research_fields(owner.request)})
 
     chat_id = f"chatcmpl-{request_id}"
+    # A research-mode stream is the opted-in operation while the switch is on. Its search and
+    # planning stages ran before the headers; the answer call is next.
+    progress = settings.chat_stream_progress_enabled and req.research_mode is True
+    opening = (
+        format_openai_progress(chat_id, llm_model, 1, "search", "done"),
+        format_openai_progress(chat_id, llm_model, 2, "planning", "done"),
+        format_openai_progress(chat_id, llm_model, 3, "answering", "started"),
+    ) if progress else ()
     return owner.stream(
         _stream_answer_core(
             core_input,
             deps,
             owner,
+            opening_frames=opening,
             endpoint="chat",
             action="chat_stream",
             kind=kind,
@@ -2770,6 +3065,7 @@ async def _chat_response(req, response, owner):
         ),
         query_class=kind,
         hits=len(hits),
+        progress=progress,
         media_type="text/event-stream",
     )
 

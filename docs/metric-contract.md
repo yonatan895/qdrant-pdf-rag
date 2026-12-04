@@ -88,19 +88,22 @@ Operations and Kinds (14, matching the OBS-1B tree plus `chat.condense` and `ans
 
 - SERVER roots: `v1.search`, `v1.answer`, `v1.chat`, `ui.chat`
 - CLIENT legs: `retrieve.embed`, `retrieve.prefetch`, `retrieve.rerank`, `llm.chat`, `chat.condense`
-- INTERNAL stages: `retrieve.search`, `retrieve.rrf`, `retrieve.diversify`, `prompt.build`, `answer.research_round`
+- INTERNAL stages: `retrieve.search`, `retrieve.rrf`, `retrieve.diversify`, `prompt.build`, `answer.research_round`, `answer.tool_step`
 
 Root-span tags by endpoint (all carry `http.request_id` except framework
 rejections, which leave no trace — see below):
 
 - `v1.search`: `rag.query_kind`, `rag.hits`, `rag.limit`
 - `v1.answer`: plus `rag.stream`, `rag.evidence`, `rag.citations`, `rag.has_script`
-- `v1.chat`, `ui.chat`: `rag.stream`, `rag.followup_mode` on follow-up turns (`literal` | `condensed` | `anchored`; a fixed label, never text; `literal` also covers a condensation that bypassed or fell back, `condensed` only a searched rewrite; anchored retrieval timings are the two legs' sums) (empty-hit runs also set `rag.query_kind`/`rag.hits: 0` on the root); on opted-in `/v1/chat*` research-mode turns (ADR-0013, absent when off or unrequested), `rag.research_mode` (`searched` | `planned` | `bypass`), `rag.research_rounds` (`0..2`), `rag.research_searches` (`1..3`), and `rag.research_stop_reason` (closed vocabulary, never text)
+- `v1.chat`, `ui.chat`: `rag.stream`, `rag.followup_mode` on follow-up turns (`literal` | `condensed` | `anchored`; a fixed label, never text; `literal` also covers a condensation that bypassed or fell back, `condensed` only a searched rewrite; anchored retrieval timings are the two legs' sums) (empty-hit runs also set `rag.query_kind`/`rag.hits: 0` on the root); on opted-in `/v1/chat*` research-mode turns (ADR-0013, absent when off or unrequested), `rag.research_mode` (`searched` | `planned` | `bypass`), `rag.research_rounds` (`0..2`), `rag.research_searches` (`1..3`), and `rag.research_stop_reason` (closed vocabulary, never text); on opted-in tool-research turns (ADR-0017, absent when off or unrequested), `rag.tool_research_steps` (`0..6`), `rag.tool_research_calls` (`0..2`) and `rag.tool_research_stop_reason` (closed vocabulary, never text)
 
 Stage tags used by the queries: `retrieve.search` (`rag.query_kind`,
 `rag.split_mode`, `rag.hits`, `rag.rerank_active`), `answer.research_round`
 (`rag.research_round`, `rag.research_hits`, `rag.research_new_hits` — counts
-only, never follow-up query text), `llm.chat`
+only, never follow-up query text), `answer.tool_step` (`rag.tool_step`,
+`rag.tool_step_action`, and after a call `rag.tool_step_source`,
+`rag.tool_step_outcome` — closed labels only, never a target, argument or
+planning text), `llm.chat`
 (`llm.model`, `llm.ttft_ms`, `llm.{prompt,completion,total}_tokens`,
 `llm.finish_reason`).
 

@@ -88,15 +88,16 @@ CHAT_FOLLOWUP_MODES_CONFLICT = (
     "CHAT_CONDENSE_ENABLED and CHAT_FOLLOWUP_ANCHOR_ENABLED are mutually exclusive; enable at most one"
 )
 # Optional booleans; empty keeps the Settings default (coding mode, candidate
-# selection and neighbour expansion on; SPL mode and pasted images off).
+# selection and neighbour expansion on; SPL mode, pasted images and research mode off).
 CODING_MODE_KEY = "ANSWER_CODING_MODE_ENABLED"
 SPL_MODE_KEY = "ANSWER_SPL_MODE_ENABLED"
 CHAT_IMAGES_KEY = "CHAT_IMAGES_ENABLED"
+RESEARCH_MODE_KEY = "RESEARCH_MODE_ENABLED"
 SELECT_KEY = "ANSWER_SELECT_ENABLED"
 EXPAND_KEY = "ANSWER_EXPAND_ENABLED"
 REASONING_ENV_KEYS = (*REASONING_INTEGER_FIELDS, *REASONING_EFFORT_FIELDS, "LLM_REASONING_EFFORTS", "LLM_STREAM",
                       *MODEL_ARGUMENT_ENV_KEYS, TOKEN_COUNT_SOURCE_KEY, FOLLOWUP_ANCHOR_KEY, CODING_MODE_KEY,
-                      SPL_MODE_KEY, CHAT_IMAGES_KEY, SELECT_KEY, EXPAND_KEY)
+                      SPL_MODE_KEY, CHAT_IMAGES_KEY, RESEARCH_MODE_KEY, SELECT_KEY, EXPAND_KEY)
 
 # Request admission and total deadline. Empty keeps the chart default
 # (deadline 270; admission 4/4/30; body cap/budget 24/128 MiB); zero is an
@@ -134,7 +135,7 @@ OPERATOR_BOOL_KEYS = (
     "UI_ENABLED", "CONTEXTUAL_EMBED_ENABLED", "INGEST_ALIAS_PUBLISH",
     "INGEST_REINGEST", "INGEST_AUTHORIZE_FROM_CATALOG", "CHAT_CONDENSE_ENABLED", "LLM_STREAM", "AGENT_NETWORK_POLICY",
     "FEEDBACK_ENABLED", "OPENWEBUI_ENABLED", "CHAT_FOLLOWUP_ANCHOR_ENABLED", "ANSWER_CODING_MODE_ENABLED",
-    "ANSWER_SPL_MODE_ENABLED", "OPENWEBUI_RATINGS_ENABLED", "CHAT_IMAGES_ENABLED",
+    "ANSWER_SPL_MODE_ENABLED", "OPENWEBUI_RATINGS_ENABLED", "CHAT_IMAGES_ENABLED", "RESEARCH_MODE_ENABLED",
     "ANSWER_SELECT_ENABLED", "ANSWER_EXPAND_ENABLED", "SPLUNK_GATEWAY_ENABLED",
     "ZOS_READ_ENABLED", "ZOS_READ_DRY_RUN", "ZOS_FTP_PLAIN_ACCEPTED",
 )
@@ -1019,6 +1020,8 @@ def reasoning_overrides(values: Mapping[str, str]) -> dict[str, object]:
         result["splModeEnabled"] = parse_strict_bool(SPL_MODE_KEY, values[SPL_MODE_KEY], False)
     if values.get(CHAT_IMAGES_KEY, "") != "":
         result["chatImagesEnabled"] = parse_strict_bool(CHAT_IMAGES_KEY, values[CHAT_IMAGES_KEY], False)
+    if values.get(RESEARCH_MODE_KEY, "") != "":
+        result["researchModeEnabled"] = parse_strict_bool(RESEARCH_MODE_KEY, values[RESEARCH_MODE_KEY], False)
     if values.get(SELECT_KEY, "") != "":
         result["answerSelectEnabled"] = parse_strict_bool(SELECT_KEY, values[SELECT_KEY], True)
     if values.get(EXPAND_KEY, "") != "":

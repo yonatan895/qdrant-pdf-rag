@@ -67,7 +67,10 @@ _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 _PLAIN_NAME = re.compile(r"^[A-Za-z0-9._-]+$")
 _TAG_NAME = re.compile(r"^[A-Za-z0-9._/-]+$")
 _GAP_ISSUE = re.compile(r"^GL#[0-9]+$")
-_LEDGER_HEADING = re.compile(r"^## (GL#[0-9]+) ([0-9a-f]{40})$")
+# The ledger line rule on bytes (import_release.sh step 3 applies it under LC_ALL=C).
+_LEDGER_HEADING_BYTES = re.compile(rb"## (GL#[0-9]+) ([0-9a-f]{40})")
+_LEDGER_HEADING_LIKE = re.compile(rb"[^0-9A-Za-z#]*#")
+_LEDGER_TITLE = re.compile(rb"# [^#]*")
 _GIT_ENV_STRIP = (
     "GIT_DIR",
     "GIT_WORK_TREE",
@@ -131,13 +134,17 @@ def _git(
     check: bool = True,
     input_bytes: bytes | None = None,
     stdin: IO[bytes] | None = None,
+    index_file: Path | None = None,
 ) -> subprocess.CompletedProcess[bytes]:
+    env = _clean_git_env()
+    if index_file is not None:
+        env["GIT_INDEX_FILE"] = str(index_file)
     try:
         proc = subprocess.run(
             ["git", "-C", str(repo), *args],
             input=input_bytes,
             stdin=stdin,
-            env=_clean_git_env(),
+            env=env,
             capture_output=True,
             check=False,
             timeout=GIT_TIMEOUT_S,
@@ -645,10 +652,71 @@ def load_verified_base_bundle(
     )
 
 
+def _ledger_line_refusal(lineno: int, line: bytes, headed: bool) -> str | None:
+    """The ledger line rule, byte for byte the same as import_release.sh step 3.
+
+    A line looks like a heading when a `#` comes before its first ASCII letter
+    or digit; it must be an exact heading, or the title on line 1 (`# ` and no
+    other `#`). A `- path: ` line before the first heading belongs to no patch."""
+    if _LEDGER_HEADING_LIKE.match(line):
+        if _LEDGER_HEADING_BYTES.fullmatch(line) or (lineno == 1 and _LEDGER_TITLE.fullmatch(line)):
+            return None
+        return f'gap/patches.md line {lineno} is not a ledger heading "## GL#NNN <full commit sha>"'
+    if line.startswith(b"- path: ") and not headed:
+        return f"gap/patches.md line {lineno} lists a path before the first ledger heading"
+    return None
+
+
+def _shown_paths(paths: Iterable[str]) -> str:
+    return " ".join(p.encode("utf-8", "surrogateescape").decode("utf-8", "backslashreplace") for p in paths)
+
+
+_UPSTREAM_OWNED = (".", ":(exclude)gap", ":(exclude).gitlab")
+
+
+def _changed_upstream_paths(repo: Path, old: str, new: str) -> list[str]:
+    raw = _git(repo, "diff-tree", "-r", "-z", "--name-only", "--no-renames", old, new, "--", *_UPSTREAM_OWNED).stdout
+    return sorted({p.decode("utf-8", "surrogateescape") for p in raw.split(b"\x00") if p})
+
+
+def _replay_ledger(repo: Path, base_sha: str, commits: Sequence[str], target_sha: str) -> None:
+    """Prove by content: base_sha with each ledgered commit's upstream-owned
+    change replayed in ledger order as a three-way merge, as git merged it,
+    equals target_sha outside gap/ and .gitlab/ (same rule as
+    import_release.sh step 7). An exact apply first could land a hunk on an
+    identical block at its old line numbers. Needs git 2.32 or later."""
+    apply = ("-c", "apply.whitespace=nowarn", "-c", "apply.ignoreWhitespace=no", "apply", "--cached")
+    with tempfile.TemporaryDirectory(prefix="ledger-proof-") as scratch:
+        index = Path(scratch) / "proof.index"
+        _git(repo, "read-tree", base_sha, index_file=index)
+        for commit_sha in commits:
+            patch = _git(
+                repo, "diff-tree", "-r", "-p", "--binary", "--full-index", "--no-renames", "--no-ext-diff",
+                "--no-textconv", "--no-color", f"{commit_sha}^", commit_sha, "--", *_UPSTREAM_OWNED,
+            ).stdout
+            if not patch:
+                continue
+            if _git(repo, *apply, "--3way", check=False, input_bytes=patch, index_file=index).returncode == 0:
+                continue
+            raise ReleaseStop(
+                f"gap patch {commit_sha} does not apply to gap_base plus the ledgered patches before it — "
+                f"an unledgered change on main touches its paths: "
+                f"{_shown_paths(_changed_upstream_paths(repo, f'{commit_sha}^', commit_sha))}"
+            )
+        replayed = _git(repo, "write-tree", index_file=index).stdout.decode("ascii").strip()
+    differ = _changed_upstream_paths(repo, replayed, target_sha)
+    if differ:
+        raise ReleaseStop(
+            f"upstream-owned content differs from gap_base plus the ledgered patches in: {_shown_paths(differ)} "
+            "— ledger every upstream-owned change or revert it on main"
+        )
+
+
 def verify_ledger_proof(repo: Path, base_sha: str, target_sha: str) -> list[str]:
     """Prove outside gap/ and .gitlab/ the tree at target_sha equals base_sha except
-    exactly the paths listed in gap/patches.md (same rule as import_release.sh step 7).
-    Returns sorted list of changed upstream-owned paths."""
+    exactly the paths listed in gap/patches.md, and by content equals base_sha plus
+    the ledgered patches in ledger order (same rules as import_release.sh steps 3
+    and 7). Returns sorted list of changed upstream-owned paths."""
     changed_raw = _git(
         repo,
         "diff",
@@ -658,40 +726,41 @@ def verify_ledger_proof(repo: Path, base_sha: str, target_sha: str) -> list[str]
         base_sha,
         target_sha,
         "--",
-        ".",
-        ":(exclude)gap",
-        ":(exclude).gitlab",
+        *_UPSTREAM_OWNED,
     ).stdout
     changed_paths = sorted({p.decode("utf-8", "surrogateescape") for p in changed_raw.split(b"\x00") if p})
 
     has_ledger = _git(repo, "cat-file", "-e", f"{target_sha}:gap/patches.md", check=False).returncode == 0
     ledger_paths: set[str] = set()
+    commits: list[str] = []
     if has_ledger:
-        ledger_text = _git(repo, "show", f"{target_sha}:gap/patches.md").stdout.decode("utf-8")
-        seen_commits: set[str] = set()
-        # split("\n"), not splitlines(): import_release.sh reads the ledger with
-        # sed and awk, which keep a CR or other separator as part of the line.
-        for lineno, line in enumerate(ledger_text.split("\n"), 1):
-            if line.lstrip().startswith("##"):
-                m = _LEDGER_HEADING.fullmatch(line)
-                if not m:
-                    raise ReleaseStop(
-                        f'gap/patches.md line {lineno} is not a ledger heading "## GL#NNN <full commit sha>"'
-                    )
-                commit_sha = m.group(2)
-                if commit_sha in seen_commits:
+        ledger_bytes = _git(repo, "show", f"{target_sha}:gap/patches.md").stdout
+        # Bytes split on "\n" only, not decoded text: import_release.sh reads the
+        # ledger with sed and awk under LC_ALL=C, which keep a CR or any other
+        # byte as part of the line.
+        for lineno, line in enumerate(ledger_bytes.split(b"\n"), 1):
+            refusal = _ledger_line_refusal(lineno, line, bool(commits))
+            if refusal:
+                raise ReleaseStop(refusal)
+            m = _LEDGER_HEADING_BYTES.fullmatch(line)
+            if m:
+                commit_sha = m.group(2).decode("ascii")
+                if commit_sha in commits:
                     raise ReleaseStop(f"gap/patches.md lists gap patch {commit_sha} twice")
-                seen_commits.add(commit_sha)
+                commits.append(commit_sha)
                 is_anc = _git(repo, "merge-base", "--is-ancestor", commit_sha, target_sha, check=False).returncode == 0
                 if not is_anc:
                     raise ReleaseStop(f"gap/patches.md names {commit_sha}, which is not an ancestor of {target_sha}")
-            elif line.startswith("- path: "):
-                ledger_paths.add(line[len("- path: "):])
+                if _git(repo, "rev-parse", "-q", "--verify", f"{commit_sha}^2", check=False).returncode == 0:
+                    raise ReleaseStop(f"gap/patches.md names {commit_sha}, which is a merge commit, not a gap patch commit")
+            elif line.startswith(b"- path: "):
+                ledger_paths.add(line[len(b"- path: "):].decode("utf-8", "surrogateescape"))
 
     if sorted(ledger_paths) != changed_paths:
         raise ReleaseStop(
             "upstream-owned paths differing from gap_base do not match gap/patches.md — ledger every upstream-owned change or revert it on main"
         )
+    _replay_ledger(repo, base_sha, commits, target_sha)
     return changed_paths
 
 
