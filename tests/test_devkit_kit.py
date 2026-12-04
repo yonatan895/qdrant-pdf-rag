@@ -2179,6 +2179,116 @@ def test_mfr_test_refuses_a_limit_outside_its_range_before_running_anything(tmp_
     assert done.stderr == "mfr-test: MFR_TEST_LIMIT_S must be a whole number of seconds from 1 to 3600\n"
 
 
+FAILING_RUN = 'printf "F..s\\n1 failed, 2 passed, 1 skipped in 0.04s\\n"; exit 1\n'
+
+
+def _mfr_test_in_shell(tmp_path, wrapper, body=FAILING_RUN, **env):
+    """mfr-test run by a shell line, as a worker's shell tool runs it; MFR_TEST_CMD stands for the name."""
+    fake = tmp_path / "fake-python"
+    fake.write_text("#!/bin/sh\n" + body)
+    fake.chmod(0o755)
+    full = {"PATH": os.environ["PATH"], "MFR_TEST_PYTHON": str(fake), "MFR_WORKER": "w-1",
+            "MFR_TEST_RUNS_DIR": str(tmp_path / "runs"),
+            "MFR_TEST_CMD": f"{sys.executable} {REPO / 'images/devkit/bin/mfr-test'}", **env}
+    return subprocess.run(["sh", "-c", wrapper], capture_output=True, text=True, env=full, check=False,
+                          stdin=subprocess.DEVNULL, timeout=60)
+
+
+def _runs(path):
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
+
+
+@pytest.mark.parametrize("wrapper", ['$MFR_TEST_CMD tests/test_x.py -k "a b"; echo "EXIT=$?"',
+                                     '$MFR_TEST_CMD tests/test_x.py -k "a b" | tail -n 5'])
+def test_mfr_test_records_the_exit_a_shell_wrapper_masks(tmp_path, wrapper):
+    before = int(time.time() * 1000)
+    done = _mfr_test_in_shell(tmp_path, wrapper)
+    after = int(time.time() * 1000)
+    assert done.returncode == 0 and done.stderr == ""  # what the ledger's shell record sees
+    assert done.stdout.startswith("F..s\n1 failed, 2 passed, 1 skipped in 0.04s\n")  # output passes through
+    [run] = _runs(tmp_path / "runs/w-1.jsonl")
+    assert {k: run[k] for k in ("v", "w", "k", "exit", "failed", "errors", "passed", "skipped", "argv")} == {
+        "v": 1, "w": "w-1", "k": "run", "exit": 1, "failed": 1, "errors": 0, "passed": 2, "skipped": 1,
+        "argv": ["tests/test_x.py", "-k", "a b"]}
+    assert before <= run["t"] and run["t"] + run["ms"] <= after
+    assert "cut" not in run
+
+
+def test_mfr_test_counts_come_from_the_last_summary_line_and_are_null_without_one(tmp_path):
+    colored = ('printf "x\\n\\033[31m= 2 failed, 3 passed, 1 error, 4 deselected in 61.20s (0:01:01) =\\033[0m\\n"; '
+               'exit 1\n')
+    _mfr_test_in_shell(tmp_path, "$MFR_TEST_CMD -q", colored)
+    _mfr_test_in_shell(tmp_path, "$MFR_TEST_CMD -q", "echo collecting; exit 4\n")
+    _mfr_test_in_shell(tmp_path, "$MFR_TEST_CMD -q", "echo; echo 'no tests ran in 0.01s'; exit 5\n")
+    runs = _runs(tmp_path / "runs/w-1.jsonl")
+    assert [(r["exit"], r["failed"], r["errors"], r["passed"], r["skipped"]) for r in runs] == [
+        (1, 2, 1, 3, 0), (4, None, None, None, None), (5, 0, 0, 0, 0)]
+
+
+def test_mfr_test_records_a_time_limit_stop_as_124(tmp_path):
+    done = _mfr_test_in_shell(tmp_path, "$MFR_TEST_CMD tests/test_hang.py", "sleep 300\n", MFR_TEST_LIMIT_S="1")
+    assert done.returncode == 124 and done.stderr == "mfr-test: stopped at the 1 s limit; a test did not return\n"
+    [run] = _runs(tmp_path / "runs/w-1.jsonl")
+    assert (run["exit"], run["failed"]) == (124, None) and run["ms"] >= 1000
+
+
+@pytest.mark.parametrize("env", [{"MFR_WORKER": ""}, {"MFR_WORKER": "../w"}, {"MFR_WORKER": "W-1"}])
+def test_mfr_test_records_nothing_without_a_worker_name(tmp_path, env):
+    done = _mfr_test_in_shell(tmp_path, "$MFR_TEST_CMD", **env)
+    assert done.returncode == 1 and done.stderr == ""
+    assert not (tmp_path / "runs").exists()
+
+
+def test_a_record_that_cannot_be_written_never_changes_the_run(tmp_path):
+    (tmp_path / "runs").write_text("a file where the directory should be")
+    done = _mfr_test_in_shell(tmp_path, "$MFR_TEST_CMD x")
+    assert (done.returncode, done.stderr) == (1, "")
+    (tmp_path / "runs").unlink()
+    (tmp_path / "runs").mkdir()
+    (tmp_path / "elsewhere.jsonl").write_text("")
+    (tmp_path / "runs/w-1.jsonl").symlink_to(tmp_path / "elsewhere.jsonl")  # never followed
+    done = _mfr_test_in_shell(tmp_path, "$MFR_TEST_CMD x")
+    assert (done.returncode, done.stderr) == (1, "") and (tmp_path / "elsewhere.jsonl").read_text() == ""
+
+
+def test_mfr_test_records_are_one_line_each_and_stop_at_the_size_cap(tmp_path):
+    runs = tmp_path / "runs"
+    runs.mkdir()
+    done = _mfr_test_in_shell(tmp_path, "$MFR_TEST_CMD " + " ".join(["y" * 600] * 20))
+    [run] = _runs(runs / "w-1.jsonl")
+    assert done.returncode == 1 and run["cut"] is True and len(json.dumps(run)) < 4096
+    assert all(a == "y" * 512 for a in run["argv"])
+    # A long run that would pass 1 MiB writes the cap line; a short one that would still fit writes nothing.
+    (runs / "w-1.jsonl").write_text("x" * ((1 << 20) - 3000) + "\n")
+    assert _mfr_test_in_shell(tmp_path, "$MFR_TEST_CMD " + " ".join(["y" * 500] * 7)).returncode == 1
+    for _ in range(3):
+        assert _mfr_test_in_shell(tmp_path, "$MFR_TEST_CMD x").returncode == 1
+    tail = (runs / "w-1.jsonl").read_text().splitlines()[1:]
+    assert [json.loads(line)["k"] for line in tail] == ["cap"]
+
+
+def test_mfr_test_counts_a_real_pytest_run(tmp_path):
+    (tmp_path / "test_mixed.py").write_text(
+        "import pytest\n\n\n@pytest.fixture\ndef broken():\n    raise RuntimeError('setup')\n\n\n"
+        "def test_pass():\n    pass\n\n\ndef test_fail():\n    assert False\n\n\n"
+        "def test_skip():\n    pytest.skip('no')\n\n\ndef test_error(broken):\n    pass\n")
+    env = {"PATH": os.environ["PATH"], "MFR_TEST_PYTHON": sys.executable, "MFR_WORKER": "w-1",
+           "MFR_TEST_RUNS_DIR": str(tmp_path / "runs")}
+    done = subprocess.run([sys.executable, str(REPO / "images/devkit/bin/mfr-test"), "-p", "no:cacheprovider",
+                           str(tmp_path / "test_mixed.py")], cwd=tmp_path, env=env, capture_output=True, text=True,
+                          check=False, stdin=subprocess.DEVNULL, timeout=120)
+    [run] = _runs(tmp_path / "runs/w-1.jsonl")
+    assert done.returncode == 1 and run["exit"] == 1, done.stdout
+    assert (run["passed"], run["failed"], run["errors"], run["skipped"]) == (1, 1, 1, 1)
+
+
+def test_a_summary_line_with_an_overlong_number_changes_neither_the_run_nor_its_exit(tmp_path):
+    done = _mfr_test_in_shell(tmp_path, "$MFR_TEST_CMD", f'echo "{"9" * 5000} failed in 0.01s"; exit 3\n')
+    assert (done.returncode, done.stderr) == (3, "")
+    [run] = _runs(tmp_path / "runs/w-1.jsonl")
+    assert (run["exit"], run["failed"]) == (3, None)
+
+
 @pytest.fixture
 def workers_repo(tmp_path):
     repo = tmp_path / "repo"
@@ -4152,6 +4262,83 @@ def test_a_killed_or_timed_out_test_run_is_inconclusive_for_the_verify_gap(world
         assert c3[0]["valid"] == [{"type": "cmd", "n": conclusive, "exit": 1}]
 
 
+def _masked_run(world, body=FAILING_RUN, wrapper='$MFR_TEST_CMD tests/test_a.py; echo "EXIT=$?"'):
+    """A worker's masked test call: the real mfr-test writes its run record, the ledger gets the shell's
+    exit (0) with the call's end time and duration, as the follower writes them."""
+    cmd = 'mfr-test tests/test_a.py; echo "EXIT=$?"'
+    world.record("tool", phase="before", tool="shell", cmd=cmd)
+    start = int(time.time() * 1000)
+    done = _mfr_test_in_shell(world.tmp, wrapper, body, MFR_TEST_RUNS_DIR=str(world.work / ".mfr/tests"))
+    end = int(time.time() * 1000)
+    assert done.returncode == 0
+    return world.record("tool", phase="after", tool="shell", status="completed", cmd=cmd, exit=0, t=end,
+                        ms=end - start)
+
+
+def test_the_verify_gap_reads_the_exit_mfr_test_recorded_when_a_wrapper_masks_it(world):
+    world.edit("src/a.py", "def f():\n    return 2\n")
+    world.commit()
+    line = _masked_run(world)
+    world.record("end", outcome="succeeded")
+    c3 = [c for c in world.candidates() if c["check"] == "C3"]
+    assert [c["headline"] for c in c3] == ["The last test run failed but the worker reported success."]
+    assert c3[0]["valid"] == [{"type": "run", "n": 1, "exit": 1}, {"type": "cmd", "n": line, "exit": 0}]
+    done = world.once()
+    assert done.returncode == 0, done.stderr
+    [note] = [n for n in world.notes_list() if n["check"] == "C3"]
+    assert "- `mfr-test tests/test_a.py` -> exit 1: 1 failed, 0 errors, 2 passed, 1 skipped (test run 1)" in note["text"]
+    assert f"-> exit 0 (ledger {line})" in note["text"]
+
+
+@pytest.mark.parametrize("change, fires", [
+    ("none", True),
+    ("absent", False),           # an older worker image: the shell's exit, as before
+    ("outside", False),          # a run outside the call's time is not this call's
+    ("passed", False),           # the recorded exit wins over a failing shell exit too
+    ("other-worker", False),
+])
+def test_the_verify_gap_takes_a_run_record_only_when_it_is_this_calls(world, change, fires):
+    world.edit("src/a.py", "def f():\n    return 2\n")
+    world.commit()
+    body = 'echo "3 passed in 0.01s"; exit 0\n' if change == "passed" else FAILING_RUN
+    line = _masked_run(world, body)
+    runs = world.work / ".mfr/tests/w-1.jsonl"
+    rec = json.loads(runs.read_text())
+    if change == "absent":
+        runs.unlink()
+    elif change == "outside":
+        runs.write_text(json.dumps({**rec, "t": rec["t"] - 60_000}) + "\n")
+    elif change == "other-worker":
+        runs.write_text(json.dumps({**rec, "w": "w-2"}) + "\n")
+    elif change == "passed":  # the shell reported a failure the run did not have
+        lines = world.ledger.read_text().splitlines()
+        lines[line - 1] = json.dumps({**json.loads(lines[line - 1]), "exit": 1})
+        world.ledger.write_text("\n".join(lines) + "\n")
+    world.record("end", outcome="succeeded")
+    c3 = [c for c in world.candidates() if c["check"] == "C3"]
+    assert bool(c3) is fires, c3
+
+
+def test_a_forged_run_item_is_dropped(world):
+    _masked_run(world)
+    cfg = adv.Config(world.env())
+    repo, _ = adv.open_repo(cfg, _scanned(cfg))
+    lines = adv.ledger_lines(cfg, "w-1")
+    good = {"type": "run", "n": 1, "exit": 1}
+    assert adv.valid_items(cfg, "w-1", repo, "C3", [good], lines) == [good]
+    for forged in ({"type": "run", "n": 1, "exit": 0}, {"type": "run", "n": 2, "exit": 1},
+                   {"type": "run", "n": 0, "exit": 1}, {"type": "run", "n": True, "exit": 1},
+                   {"type": "run", "n": 1, "exit": "1"}):
+        assert adv.valid_items(cfg, "w-1", repo, "C3", [forged], lines) == [], forged
+    assert adv.valid_items(cfg, "w-2", repo, "C3", [good], lines) == []
+
+
+def _scanned(cfg):
+    advisor = adv.Advisor(cfg)
+    advisor.scan()
+    return advisor.ledgers["w-1"]
+
+
 def test_notes_follow_the_fixed_format_dedupe_and_keep_to_three_per_worker_an_hour(world):
     world.decisions.write_text("- 2026-12-01 Client errors stay fixed.\n  check: added=HTTPException\n")
     world.edit("src/a.py", "def f():\n    raise HTTPException(400)\n")
@@ -4626,6 +4813,33 @@ def test_collect_reports_each_workers_open_notes_and_whether_the_advisor_runs(wo
     present = _workers(ctx, *collect).stdout.splitlines()
     assert f" notes=1 notes_file={notes}/w-one.md decisions=absent" in present[0]
     assert present[-1] == "workers=1 failures=0 stale-decisions=0 advisor=present"
+
+
+def test_collect_reports_each_workers_last_test_run_as_mfr_test_recorded_it(workers_repo):
+    ctx = workers_repo
+    ctx["tasks"].write_text("one\tWrite RESULT.txt\n")
+    assert _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"])).returncode == 0
+    runs = ctx["tmp"] / "runs"
+    ctx["env"].update(MFR_TEST_RUNS_DIR=str(runs))
+    collect = ("collect", "--tasks", str(ctx["tasks"]), "--logs", str(ctx["tmp"] / "logs"))
+    absent = _workers(ctx, *collect)
+    assert ".log tests=unknown last_test_exit=unknown last_test_counts=unknown notes=" in absent.stdout
+    shell = ctx["tmp"] / "shell"
+    shell.mkdir()
+    for body, wrapper in (('echo "3 passed in 0.01s"\n', "$MFR_TEST_CMD"),
+                          (FAILING_RUN, '$MFR_TEST_CMD tests/test_x.py | tail -n 1')):
+        assert _mfr_test_in_shell(shell, wrapper, body, MFR_WORKER="w-one", MFR_TEST_RUNS_DIR=str(runs)).returncode == 0
+    with (runs / "w-one.jsonl").open("a") as stream:  # another worker's line and a torn one are not counted
+        stream.write(json.dumps({"v": 1, "k": "run", "w": "w-two", "exit": 0}) + "\nnot json\n")
+    present = _workers(ctx, *collect)
+    line = present.stdout.splitlines()[0]
+    assert " ok=yes log=" in line
+    assert ".log tests=2 last_test_exit=1 last_test_counts=failed:1,errors:0,passed:2,skipped:1 notes=" in line
+    assert line.endswith(" decisions=absent")
+    assert present.returncode == 0 and present.stdout.splitlines()[-1] == absent.stdout.splitlines()[-1]
+    (runs / "w-one.jsonl").rename(runs / "real.jsonl")
+    (runs / "w-one.jsonl").symlink_to(runs / "real.jsonl")  # never followed
+    assert " tests=unknown last_test_exit=unknown " in _workers(ctx, *collect).stdout
 
 
 def test_the_search_guidance_ships_root_owned_and_the_managed_config_names_it():

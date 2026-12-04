@@ -281,3 +281,23 @@ def test_hc_runs_the_launch_line_with_its_labels_and_reports_the_exit(binary, hc
                            "mfr-opencode", "run", "--mfr-config", "/work/briefs/w-1.json", "--mfr-worker", "w-1",
                            "Start now"], got["argv"]
     assert _ledger(sb)[-1]["outcome"] == "succeeded"
+
+
+def test_a_masked_test_run_keeps_its_exit_in_mfr_tests_record_inside_the_calls_time(binary, tmp_path):
+    """MFR_WORKER reaches the shell tool's commands, so mfr-test records the run the wrapper masks; the
+    record lies inside the shell call's time as the follower writes it (the advisor's match)."""
+    sb, _ = _worker(binary, tmp_path, env={"MFR_TEST_PYTHON": "/work/fake-python"})
+    fake = sb.host("/work/fake-python")
+    fake.write_text('#!/bin/sh\nprintf "F.\\n1 failed, 1 passed in 0.02s\\n"\nexit 1\n', encoding="utf-8")
+    fake.chmod(0o755)
+    command = 'mfr-test tests/test_x.py; echo "EXIT=$?"'
+    sb.write_json("/work/stub-mode.json", {"script": [{"tool": "shell", "args": {"command": command}}], "final": "DONE"})
+    result = sb.run(LAUNCH.format(name="w-1"))
+    assert result.rc == 0, result.output
+    shell = next(r for r in _ledger(sb) if r.get("tool") == "shell" and r.get("phase") == "after")
+    assert (shell["cmd"], shell["exit"]) == (command, 0)
+    assert shell["out_bytes"] == len(b"F.\n1 failed, 1 passed in 0.02s\nEXIT=1\n")  # the output passes through
+    runs = (sb.work / ".mfr/tests/w-1.jsonl").read_text(encoding="utf-8").splitlines()
+    [run] = [json.loads(line) for line in runs]
+    assert (run["w"], run["exit"], run["failed"], run["passed"], run["argv"]) == ("w-1", 1, 1, 1, ["tests/test_x.py"])
+    assert shell["t"] - shell["ms"] <= run["t"] and run["t"] + run["ms"] <= shell["t"]
