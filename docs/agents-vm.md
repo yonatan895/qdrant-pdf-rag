@@ -46,7 +46,7 @@ a sixth. Each one has a single owner:
 | # | Setting | Why | Enforced by |
 |---|---|---|---|
 | 1 | `OPENCODE_DISABLE_MODELS_FETCH=1` | the hardened config alone still fetches the model catalogue | the image `ENV`, and `mfr-opencode` sets it again whatever the caller's environment says |
-| 2 | workers run `opencode run --standalone` | a plain run starts a shared service on `127.0.0.1:49374` that outlives it; the next worker fails on the busy port | `mfr-opencode run` adds `--standalone`; the TUI gets `opencode --standalone`; `serve`, `service`, `web`, `upgrade` and `uninstall` are refused |
+| 2 | workers run `opencode run --standalone` | a plain run starts a shared service on `127.0.0.1:49374` that outlives it; the next worker fails on the busy port | `mfr-opencode run` adds `--standalone`; the TUI gets `opencode --standalone` and takes only `--continue`, `--session` and `--prompt` ([controller plugins](#controller-plugins)); `serve`, `service`, `web`, `upgrade` and `uninstall` are refused, and so is every other subcommand |
 | 3 | provider `timeout`, `headerTimeout`, `chunkTimeout` of 30 s | a silently dropped LiteLLM path hung over 300 s without them; with them a run exits after about attempts × 30 s | the managed config |
 | 4 | an explicit `permission.shell` | v2 renamed the `bash` tool to `shell`; the trial ran it with no prompt | the managed config: unlisted commands `ask` (a headless `opencode run` rejects them and the model continues), a short allow list for git reads and commits, reads and the test and lint tools, and a deny list (push, remote and config changes, curl, wget, ssh, scp, oc, kubectl, helm, podman, docker, skopeo, pip) after it; `bash` gets the same rules. `mfr-opencode` refuses `--auto`, `--yolo` and `--dangerously-skip-permissions` |
 | 5 | the container runs with `--init` | under a `sleep` PID 1 the exited service became a zombie (Podman: 3 orphans gave 3 zombies without it, 0 with it) | `agents_vm.py start` and the proof's container probe |
@@ -228,10 +228,15 @@ files are the container user's without `:U`), `--cap-drop=all`, `no-new-privileg
 `MFR_VM_WORK` mounted at `/work` with the SELinux label `MFR_VM_VOLUME_LABEL` (`Z` by
 default, `z` when shared, `none` without SELinux), `HOME=/work/home` (short, so the hc socket path stays under its 107-byte
 limit), the LiteLLM URL and model from the site env file, and the secrets. Before the
-container starts it writes `notes = false` at the top of hc's
+container starts it makes `notes = false` hc's top-level setting in
 `MFR_VM_WORK/home/.config/herdr-core/config.toml` (keeping any other setting), so hc
-never types into an agent's terminal on its own; it refuses when a directory on that
-path is a symbolic link and replaces, never follows, a link at the file.
+never types into an agent's terminal on its own. It parses the file and writes only a
+result whose parse is the old one with `notes = false`; it refuses, leaving the file as it
+is, when a directory on that path is a symbolic link, when the file is not a readable
+regular file (a directory, FIFO or socket) or not valid TOML, or when it sets `notes` in a
+form it cannot rewrite (a table, a dotted or escaped key, or beside a multiline string
+that holds a notes line). A link at the file is replaced, never followed. On python3
+before 3.11 (no `tomllib`) it accepts only an absent file or the one it writes.
 
 **Resources.** For one controller and three workers the trial measured about 4
 OpenCode instances at 210 to 360 MiB each and a 6 MB hc core, with up to 1.5 CPU per
@@ -280,7 +285,7 @@ those, and a plugin planted there ran in the controller. So `mfr-opencode` witho
   TUI into a worker-writable tree before it looks, and `--server` would hand it another
   server's plugin list.
 
-Proven on both pinned binaries by the last proof of `tests/opencode_policy_contracts.py`,
+Proven on the pinned binary by the last proof of `tests/opencode_policy_contracts.py`,
 in a pty: plugins planted in the repository's `.opencode/plugins/`, the shared HOME's
 `~/.config/opencode/plugins/` and `cli.json`, an `XDG_CONFIG_HOME` directory and its legacy
 `tui.json`, an `OPENCODE_CONFIG_DIR` directory and `OPENCODE_CLI_CONFIG_CONTENT` do not
@@ -411,7 +416,8 @@ pin until then.
   than a worker until it runs as its own uid.
 - hc reads `notes = false` from that file (a malformed file there is refused, so it is
   parsed), but its effect, no note typed into a parent agent, was not observed. The file
-  is under `/work`, so a worker can change it; `start` rewrites it each time.
+  is under `/work`, so a worker can change it: `start` rewrites it each time, and a worker
+  that leaves a file `start` refuses stops the next `start` until a person fixes it.
 - The policy proofs ran in bwrap, not rootless Podman, with the managed directory owned
   by the caller's uid; the root-owned directory and the runtime uid's reads are checked
   on the image by `tests/devkit_image_contracts.py`.

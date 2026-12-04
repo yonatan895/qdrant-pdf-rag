@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import datetime
+import errno
 import hashlib
 import ipaddress
 import json
@@ -636,7 +637,7 @@ def _hc_quieted(old: str) -> str:
 def quiet_hc(work: Path) -> None:
     """Make `notes = false` hc's top-level notes setting under work/home; keep every other setting.
 
-    Idempotent. Refused with a fixed message, the file untouched, when the file is not a regular file,
+    Idempotent. Refused with a fixed message, the file untouched, when the file is not a readable regular file,
     not valid TOML, or sets notes in a form that a parse of the rewrite does not confirm (_hc_quieted).
     The directories under MFR_VM_WORK are writable from the container, so this walks them by directory
     descriptor with O_NOFOLLOW: it runs on the host as the agents user and never writes where a
@@ -656,12 +657,18 @@ def quiet_hc(work: Path) -> None:
         try:
             # O_NONBLOCK: a FIFO planted there opens at once instead of waiting for a writer.
             current = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=here)
-        except OSError:
-            old = ""  # absent, or a link: replaced below
+        except FileNotFoundError:
+            old = ""
+        except OSError as error:
+            if error.errno != errno.ELOOP:  # unreadable, or a socket (ENXIO)
+                raise Refused("the hc config file under MFR_VM_WORK/home is not a readable regular file; "
+                              + HC_FIX) from None
+            old = ""  # a link: replaced below, never followed
         else:
             try:
                 if not stat.S_ISREG(os.fstat(current).st_mode):
-                    raise Refused("the hc config file under MFR_VM_WORK/home is not a regular file; " + HC_FIX)
+                    raise Refused("the hc config file under MFR_VM_WORK/home is not a readable regular file; "
+                                  + HC_FIX)
                 with os.fdopen(current, "rb", closefd=False) as stream:
                     raw = stream.read()
             finally:

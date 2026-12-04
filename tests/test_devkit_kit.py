@@ -2005,6 +2005,7 @@ def test_quiet_hc_keeps_other_settings_replaces_top_level_notes_and_is_idempoten
 
 
 HC_REFUSED = r"^the hc config file under MFR_VM_WORK/home "
+HC_NOT_REGULAR = HC_REFUSED + r"is not a readable regular file; fix or remove it \(docs/agents-vm.md#run-the-agents-as-agents\)$"
 
 
 def _hc_config(root, text):
@@ -2068,10 +2069,31 @@ def test_quiet_hc_without_tomllib_accepts_only_its_own_file(tmp_path, monkeypatc
 def test_quiet_hc_refuses_a_directory_at_the_file(tmp_path):
     config = tmp_path / "home/.config/herdr-core/config.toml"
     config.mkdir(parents=True)
-    with pytest.raises(vm.Refused, match=HC_REFUSED + r"is not a regular file; fix or remove it "
-                                         r"\(docs/agents-vm.md#run-the-agents-as-agents\)$"):
+    with pytest.raises(vm.Refused, match=HC_NOT_REGULAR):
         vm.quiet_hc(tmp_path)
     assert config.is_dir() and not any(config.iterdir())
+
+
+def test_quiet_hc_refuses_a_socket_or_an_unreadable_file_at_the_file(tmp_path, monkeypatch):
+    config_dir = tmp_path / "home/.config/herdr-core"
+    config_dir.mkdir(parents=True)
+    monkeypatch.chdir(config_dir)  # a relative bind keeps the socket path under its length limit
+    with socket.socket(socket.AF_UNIX) as listener:
+        listener.bind("config.toml")
+        with pytest.raises(vm.Refused, match=HC_NOT_REGULAR):
+            vm.quiet_hc(tmp_path)
+        assert stat.S_ISSOCK((config_dir / "config.toml").lstat().st_mode)
+    (config_dir / "config.toml").unlink()
+    (config_dir / "config.toml").write_text("notes = true\n")
+    (config_dir / "config.toml").chmod(0o000)
+    try:
+        if os.access(config_dir / "config.toml", os.R_OK):
+            pytest.skip("running as root: an unreadable file cannot be made")
+        with pytest.raises(vm.Refused, match=HC_NOT_REGULAR):
+            vm.quiet_hc(tmp_path)
+    finally:
+        (config_dir / "config.toml").chmod(0o644)
+    assert (config_dir / "config.toml").read_text() == "notes = true\n"
 
 
 def test_quiet_hc_refuses_a_fifo_at_the_file_without_waiting(tmp_path):
@@ -2088,8 +2110,8 @@ def test_quiet_hc_refuses_a_fifo_at_the_file_without_waiting(tmp_path):
     done = subprocess.run([sys.executable, "-I", "-c", code, str(REPO / "scripts/devkit/agents_vm.py"), str(tmp_path)],
                           capture_output=True, text=True, timeout=30, check=False, stdin=subprocess.DEVNULL)
     assert done.returncode == 0, done.stderr
-    assert done.stdout == ("the hc config file under MFR_VM_WORK/home is not a regular file; fix or remove it "
-                           "(docs/agents-vm.md#run-the-agents-as-agents)\n")
+    assert done.stdout == ("the hc config file under MFR_VM_WORK/home is not a readable regular file; fix or "
+                           "remove it (docs/agents-vm.md#run-the-agents-as-agents)\n")
     assert stat.S_ISFIFO(config.lstat().st_mode)
 
 
