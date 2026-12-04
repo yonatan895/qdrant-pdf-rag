@@ -2,12 +2,15 @@
 
 Run as `python3 -I helpers_opencode_stub.py PORT LOG MODE` inside the sandbox's network namespace. Every
 request is one JSON line in LOG. MODE is re-read per request:
-{"script": [step, ...], "final": "DONE", "oob_sleep": 0, "on_primary": {"<n>": {"path": p, "content": c}}}.
+{"script": [step, ...], "final": "DONE", "oob_sleep": 0,
+ "on_primary": {"<n>": {"path": p, "content": c, "replace": false, "sleep": 0}}}; on_primary writes p in
+place before answering primary request n, or with "replace" writes a new file and renames it over p.
 A step is {"tool": name, "args": {...}} or {"text": "..."}; primary step n is the number of role=tool
 messages so far. A request without tools is auxiliary (a title); one carrying OOB-PROBE-MARKER and no
 tools is an out-of-band plugin call.
 """
 import json
+import os
 import sys
 import threading
 import time
@@ -87,8 +90,11 @@ class Handler(BaseHTTPRequestHandler):
         else:
             act = (m.get("on_primary") or {}).get(str(ntool))
             if act:
-                with open(act["path"], "w") as f:
+                target = act["path"] + ".new" if act.get("replace") else act["path"]
+                with open(target, "w") as f:
                     f.write(act["content"])
+                if act.get("replace"):
+                    os.replace(target, act["path"])
                 log({"id": rid, "kind": "stub-action", "wrote": act["path"]})
                 if act.get("sleep"):
                     time.sleep(float(act["sleep"]))

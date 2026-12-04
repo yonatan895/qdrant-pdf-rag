@@ -5,9 +5,13 @@ routes to lo, where helpers_opencode_sinks.py logs DNS, port 80 and port 443, an
 answers as the model on 127.0.0.1:4010. Inner layer: bwrap with a minimal root: /etc/opencode is the
 probe's managed directory, /work the probe's work directory (HOME=/work/home, the repository at
 /work/repo), the kit's images/devkit/bin on PATH, the binary at /opt/oc/opencode and a fake key at
-/run/secrets/mfr-dev-litellm. Workers start through the kit's own mfr-opencode wrapper.
+/run/secrets/mfr-dev-litellm. Workers start through the kit's own mfr-opencode wrapper. As in the
+image, the kit's plugins (images/devkit/agents/plugins/) are in /etc/opencode/plugins unless
+kit_plugins=False; extra read-only binds (a single file, as agents_vm.py mounts the decisions file)
+go in binds.
 
-Used by host-run contract modules (opencode_policy_contracts.py); CI never collects it. The binary comes
+Used by host-run contract modules (opencode_policy_contracts.py, opencode_follower_contracts.py); CI never
+collects it. The binary comes
 from MFR_OPENCODE_BIN and must match the binary-sha256 of images/devkit/agents/opencode-pin.txt. Fidelity
 gaps against the VM: bwrap instead of rootless Podman, /etc/opencode owned by the caller's uid, no fence.
 """
@@ -29,6 +33,7 @@ REPO = TESTS.parent
 PIN = REPO / "images/devkit/agents/opencode-pin.txt"
 KIT_CONFIG = REPO / "images/devkit/agents/opencode.json"
 KIT_BIN = REPO / "images/devkit/bin"
+KIT_PLUGINS = REPO / "images/devkit/agents/plugins"
 PROBE_PLUGIN = TESTS / "fixtures/opencode/probe-plugin.js"
 STUB_PORT = 4010
 WORKER = 'mfr-opencode run "Start now"'
@@ -131,10 +136,15 @@ class Sandbox:
     root: Path
     binary: Path
     env: dict[str, str] = field(default_factory=dict)
+    kit_plugins: bool = True
+    binds: list[tuple[Path, str]] = field(default_factory=list)  # (host path, sandbox path), read-only
 
     def __post_init__(self) -> None:
         for sub in ("etc-opencode/plugins", "work/repo", "work/home", "work/logs"):
             (self.root / sub).mkdir(parents=True, exist_ok=True)
+        if self.kit_plugins:
+            for plugin in sorted(KIT_PLUGINS.glob("*.js")):
+                shutil.copyfile(plugin, self.root / "etc-opencode/plugins" / plugin.name)
         (self.root / "secret").write_text("sandbox-not-a-key\n", encoding="utf-8")
         (self.root / "resolv.conf").write_text("nameserver 127.0.0.1\n", encoding="utf-8")
         self.managed(kit_config())
@@ -207,6 +217,7 @@ class Sandbox:
                  "--ro-bind", str(KIT_BIN), "/opt/kit",
                  "--ro-bind", str(self.binary), "/opt/oc/opencode",
                  "--ro-bind", str(self.root / "secret"), "/run/secrets/mfr-dev-litellm",
+                 *[arg for host, target in self.binds for arg in ("--ro-bind", str(host), target)],
                  "--clearenv", *setenv, "--chdir", "/work/repo",
                  "--", "timeout", "-s", "KILL", str(timeout), "sh", "-c", command]
         outer_env = {**os.environ, "PATH": f"{os.environ.get('PATH', '')}:/usr/sbin:/sbin"}

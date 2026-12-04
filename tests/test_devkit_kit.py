@@ -1311,8 +1311,14 @@ def test_the_managed_config_is_searchable_and_its_plugin_directory_root_owned():
     assert re.findall(r"(?m)^USER (\S+)", before)[-1] == "root"
     assert "USER 1001" in after
     # Later lines may only add kit plugins, as files of mode 0644; nothing changes the modes or the config.
-    later = [ln for ln in after.splitlines() if "/etc/opencode" in ln]
+    later = [ln for ln in after.splitlines() if "/etc/opencode" in ln and not ln.startswith("#")]
     assert all(re.fullmatch(r"COPY --chmod=0644 \S+ /etc/opencode/plugins/\S*", ln) for ln in later), later
+    # Every kit plugin is copied in as a single file of its own name, never as a directory (whose COPY
+    # --chmod would make /etc/opencode/plugins unsearchable).
+    plugins = sorted(p.name for p in (AGENTS / "plugins").iterdir())
+    assert plugins == ["mfr-follower.js"]
+    assert later == [f"COPY --chmod=0644 images/devkit/agents/plugins/{name} /etc/opencode/plugins/{name}"
+                     for name in plugins]
 
 
 def _run_wrapper(tmp_path, *args, **env):
@@ -1339,6 +1345,308 @@ def test_wrapper_refuses_permission_skips_and_the_shared_service(tmp_path, args)
     done = _run_wrapper(tmp_path, *args)
     assert done.returncode == 2 and done.stdout == ""
     assert done.stderr.startswith("mfr-opencode: ")
+
+
+@pytest.mark.parametrize(("args", "env"), [
+    (("run", "--mfr-config", "/b/w-one.json", "--mfr-worker", "w-one", "Start now"),
+     ["config=/b/w-one.json", "worker=w-one", "run", "--standalone", "Start now"]),
+    (("run", "--mfr-worker", "w-one", "Start now"), ["config=", "worker=w-one", "run", "--standalone", "Start now"]),
+    # A path with spaces and a task with a tab arrive exactly as given.
+    (("run", "--mfr-config", "/b r/w one.json", "--mfr-worker", "w-one", "a  b\tc"),
+     ["config=/b r/w one.json", "worker=w-one", "run", "--standalone", "a  b\tc"]),
+])
+def test_wrapper_exports_the_worker_config_and_name_it_takes_as_flags(tmp_path, args, env):
+    # hc run passes no environment, so the launch line carries both as flags of the wrapper itself.
+    fake = tmp_path / "opencode"
+    fake.write_text('#!/bin/sh\nprintf "%s\\n" "config=$OPENCODE_CONFIG" "worker=$MFR_WORKER" "$@"\n')
+    fake.chmod(0o755)
+    done = subprocess.run(["sh", str(REPO / "images/devkit/bin/mfr-opencode"), *args], capture_output=True,
+                          text=True, env={"PATH": os.environ["PATH"], "MFR_OPENCODE_BIN": str(fake)}, check=False,
+                          stdin=subprocess.DEVNULL)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.splitlines() == env
+
+
+@pytest.mark.parametrize(("args", "message"), [
+    (("run", "--mfr-worker", "W_1", "x"), "--mfr-worker needs a worker name of a-z, 0-9 and -"),
+    (("run", "--mfr-worker", "../w", "x"), "--mfr-worker needs a worker name of a-z, 0-9 and -"),
+    (("run", "--mfr-worker", "-w", "x"), "--mfr-worker needs a worker name of a-z, 0-9 and -"),
+    (("run", "--mfr-worker", "w" * 66, "x"), "--mfr-worker needs a worker name of a-z, 0-9 and -"),
+    (("run", "--mfr-worker"), "--mfr-worker needs a worker name of a-z, 0-9 and -"),
+    (("run", "--mfr-config", "brief.json", "x"), "--mfr-config needs an absolute path to a config file"),
+    (("run", "--mfr-config"), "--mfr-config needs an absolute path to a config file"),
+])
+def test_wrapper_refuses_a_worker_name_that_is_not_a_ledger_file_name(tmp_path, args, message):
+    done = _run_wrapper(tmp_path, *args)
+    assert (done.returncode, done.stdout, done.stderr) == (2, "", f"mfr-opencode: {message}\n")
+
+
+# The follower plugin (docs/agents-vm.md#follower-plugin), driven by follower-harness.mjs with hook
+# payloads and events recorded from the pinned OpenCode. tests/opencode_follower_contracts.py runs
+# the same file inside the pinned binary against a stub model.
+FOLLOWER = AGENTS / "plugins/mfr-follower.js"
+FIXTURES = REPO / "tests/fixtures/opencode"
+PAYLOADS = json.loads((FIXTURES / "follower-payloads.json").read_text())
+DECISIONS_HEAD = "STANDING DECISIONS sha256:{} (newest last; a decision newer than your brief wins over it)\n"
+
+
+@pytest.fixture(params=["node", "opencode"])
+def js_runtime(request) -> tuple[list[str], dict[str, str]]:
+    """node, or the OpenCode binary's own runtime (BUN_BE_BUN=1), which is what loads the plugin."""
+    if request.param == "node":
+        node = shutil.which("node")
+        if node is None:
+            pytest.skip("node is not installed")
+        return [node], {}
+    # In the kit image (no node) the installed opencode is the runtime.
+    binary = os.environ.get("MFR_OPENCODE_BIN") or shutil.which("opencode") or ""
+    if not Path(binary).is_file():
+        pytest.skip("neither MFR_OPENCODE_BIN nor PATH names an OpenCode binary")
+    return [binary], {"BUN_BE_BUN": "1"}
+
+
+@pytest.fixture
+def follower(tmp_path, js_runtime):
+    """Run the plugin over scenario steps; returns (harness output, ledger records, ledger path)."""
+    work = tmp_path / "work"
+    repo = work / "repo"
+    repo.mkdir(parents=True)
+    for args in (("init", "-q", "-b", "agents/w-one"), ("config", "user.email", "t@example.com"),
+                 ("config", "user.name", "T")):
+        _git(repo, *args)
+    (repo / "a.txt").write_text("hello\n")
+    _git(repo, "add", "a.txt")
+    _git(repo, "commit", "-q", "-m", "seed")
+    briefs = work / "briefs"
+    briefs.mkdir()
+    (briefs / "w-one.md").write_text("TASK BRIEF\n\nWrite RESULT.txt\n")
+    (briefs / "w-one.json").write_text(json.dumps({"instructions": [str(briefs / "w-one.md")]}))
+    decisions = tmp_path / "standing-decisions.md"
+    decisions.write_text("- 2026-12-01 first\n")
+    plugin = tmp_path / "mfr-follower.mjs"  # .mjs: node then reads it as a module whatever its version
+    shutil.copyfile(FOLLOWER, plugin)
+    base_env = {"MFR_WORKER": "w-one", "OPENCODE_CONFIG": str(briefs / "w-one.json"),
+                "MFR_DECISIONS_FILE": str(decisions)}
+
+    def run(steps, *, env=None, fs="real", ledger_name="w-one"):
+        scenario = tmp_path / "scenario.json"
+        scenario.write_text(json.dumps({"env": {**base_env, **(env or {})}, "work": str(work), "cwd": str(repo),
+                                        "fs": fs, "steps": steps}))
+        out = tmp_path / "out.json"
+        out.unlink(missing_ok=True)
+        argv, extra = js_runtime
+        done = subprocess.run([*argv, str(FIXTURES / "follower-harness.mjs"), str(plugin), str(scenario), str(out)],
+                              capture_output=True, text=True, env={**os.environ, **extra}, check=False,
+                              stdin=subprocess.DEVNULL, timeout=60)
+        assert done.returncode == 0, done.stdout + done.stderr
+        ledger = work / ".mfr/ledger" / f"{ledger_name}.jsonl"
+        # Lines only: the cap test pads the file with NUL bytes to just under the cap.
+        records = ([json.loads(line) for line in ledger.read_text().splitlines() if line.startswith("{")]
+                   if ledger.exists() else [])
+        return json.loads(out.read_text()), records, ledger
+
+    return {"run": run, "repo": repo, "work": work, "decisions": decisions, "briefs": briefs, "tmp": tmp_path}
+
+
+def _tool(phase: str, index: int) -> dict:
+    return {"hook": f"tool.execute.{phase}", "payload": PAYLOADS[phase][index]}
+
+
+def _context(**extra) -> dict:
+    return {"hook": "session.context", "payload": {"sessionID": "ses_follower", "agent": "build", "system": [],
+                                                   "messages": [], **extra}}
+
+
+def _event(name: str) -> dict:
+    return {"event": PAYLOADS["events"][name]}
+
+
+def _before_cleanup(records: list[dict]) -> list[dict]:
+    """The records before the end the plugin's cleanup writes for a run that reported no outcome."""
+    assert records and records[-1]["k"] == "end" and records[-1]["outcome"] == "failed"
+    return records[:-1]
+
+
+def test_follower_ledger_holds_start_tool_step_and_end_records_from_recorded_payloads(follower):
+    repo = follower["repo"]
+    steps = [_event("started"), _context()]
+    for i in range(len(PAYLOADS["before"])):
+        steps.append(_tool("before", i))
+        if PAYLOADS["before"][i]["tool"] == "write":  # the tool's own effect, between its two hooks
+            steps.append({"write": {"path": str(repo / "src/new.txt"), "content": "x"}})
+            (repo / "src").mkdir()
+        if PAYLOADS["before"][i]["tool"] == "edit":
+            steps.append({"write": {"path": str(repo / "a.txt"), "content": "bye\n"}})
+        steps.append(_tool("after", i))
+    steps += [_event("step"), _event("succeeded")]
+    out, records, _ = follower["run"](steps)
+    assert out["setup"] == "ok" and out["cleanup"] == "ok"
+    assert all(r == {**r, "returned": "undefined", "threw": False} for r in out["results"])
+    head = _git(repo, "rev-parse", "HEAD").strip()
+    assert [r["n"] for r in records] == list(range(len(records)))
+    assert all({r["v"], r["w"], r["s"]} == {1, "w-one", "ses_follower"} and isinstance(r["t"], int) for r in records)
+    strip = [{k: v for k, v in r.items() if k not in ("v", "t", "w", "s", "n", "ms")} for r in records]
+    assert strip[0] == {"k": "start", "cwd": str(repo), "branch": "agents/w-one", "head": head,
+                        "brief_sha256": _sha((follower["briefs"] / "w-one.md").read_bytes()),
+                        "decisions_sha256": _sha(b"- 2026-12-01 first\n"), "opencode": "2.4.4", "plugin": "1"}
+    tool = lambda phase, call, name, **f: {"k": "tool", "phase": phase, "call": call, "tool": name, **f}
+    done = {"status": "completed"}
+    assert strip[1:] == [
+        tool("before", "call_1", "shell", cmd="git status --short"),
+        tool("after", "call_1", "shell", **done, cmd="git status --short", exit=0, out_bytes=9),
+        tool("before", "call_3", "write", op="write", path="src/new.txt", existed=False),
+        tool("after", "call_3", "write", **done, op="write", path="src/new.txt", bytes=1),
+        tool("before", "call_4", "edit", op="edit", path="a.txt", existed=True),
+        tool("after", "call_4", "edit", **done, op="edit", path="a.txt", bytes=4),
+        tool("before", "call_5", "read", path="a.txt"),
+        tool("after", "call_5", "read", **done, path="a.txt"),
+        tool("before", "call_6", "grep", pattern_len=3),
+        tool("after", "call_6", "grep", **done, pattern_len=3),
+        tool("before", "call_7", "shell", cmd="ls nonexist"),
+        tool("after", "call_7", "shell", **done, cmd="ls nonexist", exit=2,
+             out_bytes=len("ls: cannot access 'nonexist': No such file or directory\n")),
+        tool("before", "call_8", "shell", cmd="curl http://x"),
+        tool("after", "call_8", "shell", status="error", cmd="curl http://x", exit=None, out_bytes=None),
+        {"k": "step", "tokens_in": 100, "tokens_out": 10, "retry": 0},
+        {"k": "end", "outcome": "succeeded", "head": head, "commits_ahead": None, "dirty_files": None, "retry": 0},
+    ]
+    assert all(isinstance(r["ms"], int) for r in records if r.get("phase") == "after")
+
+
+def test_follower_never_records_contents_output_prompts_env_values_or_outside_paths(follower):
+    secret = "/run/secrets/mfr-dev-litellm"
+    steps = [
+        _context(messages=[{"role": "user", "content": "PROMPT-MARKER"}]),
+        {"hook": "tool.execute.before", "payload": {"tool": "write", "sessionID": "ses_follower", "id": "c1",
+                                                     "input": {"path": "w.txt", "content": "CONTENT-MARKER"}}},
+        {"hook": "tool.execute.before", "payload": {"tool": "read", "sessionID": "ses_follower", "id": "c2",
+                                                     "input": {"path": secret}}},
+        {"hook": "tool.execute.after", "payload": {
+            "tool": "read", "sessionID": "ses_follower", "id": "c2", "input": {"path": secret}, "status": "completed",
+            "result": {"output": {"type": "text", "content": "KEY-MARKER"}}}},
+        {"hook": "tool.execute.before", "payload": {"tool": "grep", "sessionID": "ses_follower", "id": "c3",
+                                                     "input": {"pattern": "PATTERN-MARKER", "path": "../../.."}}},
+        {"hook": "tool.execute.after", "payload": {
+            "tool": "shell", "sessionID": "ses_follower", "id": "c4", "input": {"command": "x" * 600},
+            "status": "completed", "result": {"output": {"exitCode": 0, "output": "OUTPUT-MARKER"}}}},
+    ]
+    _, records, ledger = follower["run"](steps, env={"MFR_LLM_MODEL": "ENV-MARKER"})
+    raw = ledger.read_text()
+    for marker in ("PROMPT-MARKER", "CONTENT-MARKER", "KEY-MARKER", "PATTERN-MARKER", "OUTPUT-MARKER",
+                   "ENV-MARKER", "/run/secrets", str(follower["tmp"] / "standing")):
+        assert marker not in raw, marker
+    by_call = {r.get("call"): r for r in records if r["k"] == "tool"}
+    assert by_call["c2"]["path"] is None and by_call["c3"]["path"] is None and by_call["c3"]["pattern_len"] == 14
+    assert by_call["c4"]["cmd"] == "x" * 512 and by_call["c4"]["cut"] is True and by_call["c4"]["out_bytes"] == 13
+
+
+def test_follower_caps_a_line_at_4_kib_and_the_ledger_at_16_mib_then_stops(follower):
+    long_path = "d/" * 2100 + "f.txt"
+    _, records, ledger = follower["run"]([
+        {"hook": "tool.execute.before", "payload": {"tool": "read", "sessionID": "ses_follower", "id": "c1",
+                                                     "input": {"path": long_path}}}])
+    assert [r["k"] for r in _before_cleanup(records)] == ["start", "error"] and records[1]["where"] == "line-cap"
+    assert all(len(line.encode()) <= 4096 for line in ledger.read_text().splitlines())
+    # A ledger 40 bytes short of the cap: one cap record, then nothing more.
+    with ledger.open("r+b") as handle:
+        handle.truncate(16 * 1024 * 1024 - 40)
+    follower["run"]([_tool("before", 0), _tool("after", 0), _event("succeeded")])
+    tail = ledger.read_bytes()[16 * 1024 * 1024 - 40:].decode().splitlines()
+    assert len(tail) == 1 and json.loads(tail[0])["k"] == "cap"
+
+
+def test_follower_injects_the_decisions_with_their_hash_and_a_rewrite_reaches_the_next_request(follower):
+    decisions = follower["decisions"]
+    second = "- 2026-12-01 first\n- 2026-12-04 second\n"
+    out, records, _ = follower["run"]([_context(), {"write": {"path": str(decisions), "content": second}},
+                                       _context(), _context()])
+    first = "- 2026-12-01 first\n"
+    assert [r["system"] for r in out["results"]] == [
+        [{"type": "text", "text": DECISIONS_HEAD.format(_sha(first.encode())[:12]) + first}],
+        [{"type": "text", "text": DECISIONS_HEAD.format(_sha(second.encode())[:12]) + second}],
+        [{"type": "text", "text": DECISIONS_HEAD.format(_sha(second.encode())[:12]) + second}],
+    ]
+    # One decisions record per change of hash, none for an unchanged file.
+    assert [(r["k"], r.get("decisions_sha256", r.get("sha256"))) for r in _before_cleanup(records)] == [
+        ("start", _sha(first.encode())), ("decisions", _sha(second.encode()))]
+
+
+@pytest.mark.parametrize(("content", "fs", "where"), [
+    (b"- 2026-12-01 x\n" + b"y" * 8192, "real", "decisions-oversize"),
+    (b"- 2026-12-01 \xff\xfe\n", "real", "decisions-encoding"),
+    (None, "real", "decisions-unreadable"),  # a directory where the file should be
+    (b"- 2026-12-01 replaced on the host\n", "unlinked", "decisions-replaced"),
+], ids=["oversize", "not-utf8", "directory", "replaced-on-host"])
+def test_follower_injects_the_fixed_unavailable_line_and_one_error_record_never_stale_text(
+        follower, content, fs, where):
+    decisions = follower["decisions"]
+    if content is None:
+        decisions.unlink()
+        decisions.mkdir()
+    else:
+        decisions.write_bytes(content)
+    out, records, _ = follower["run"]([_context(), _context()], fs=fs)
+    records = _before_cleanup(records)
+    assert [r["system"] for r in out["results"]] == [[{"type": "text", "text": "STANDING DECISIONS unavailable"}]] * 2
+    assert [(r["k"], r.get("where")) for r in records] == [("start", None), ("error", where)]
+    assert records[0]["decisions_sha256"] is None
+    assert set(records[1]) == {"v", "t", "w", "s", "n", "k", "where"}  # a fixed code, never a message
+
+
+def test_follower_takes_a_file_of_exactly_8_kib_and_adds_nothing_without_a_file(follower):
+    decisions = follower["decisions"]
+    decisions.write_bytes(b"- 2026-12-01 " + b"z" * (8192 - 14) + b"\n")
+    out, _, _ = follower["run"]([_context()])
+    assert out["results"][0]["system"][0]["text"].endswith("z\n")
+    decisions.unlink()  # mfr-agent-workers' "absent": the dev pod has no file
+    out, records, _ = follower["run"]([_context()])
+    assert out["results"][0]["system"] == [] and "error" not in {r["k"] for r in records}
+    out, _, _ = follower["run"]([_context()], env={"MFR_DECISIONS_FILE": ""})
+    assert out["results"][0]["system"] == []
+
+
+def test_a_throwing_fs_never_escapes_a_hook_or_setup(follower):
+    steps = [_event("started"), _context(), *[_tool(p, i) for i in range(3) for p in ("before", "after")],
+             _event("step"), _event("failed")]
+    out, records, _ = follower["run"](steps, fs="throw")
+    assert (out["setup"], out["cleanup"]) == ("ok", "ok")
+    assert [(r["returned"], r["threw"]) for r in out["results"]] == [("undefined", False)] * 7
+    assert out["results"][0]["system"] == [{"type": "text", "text": "STANDING DECISIONS unavailable"}]
+    assert records == []
+
+
+def test_a_read_only_ledger_directory_loses_records_not_the_run(follower):
+    ledger_dir = follower["work"] / ".mfr/ledger"
+    ledger_dir.mkdir(parents=True)
+    ledger_dir.chmod(0o555)
+    try:
+        out, records, _ = follower["run"]([_event("started"), _context(), _tool("before", 0), _tool("after", 0),
+                                           _event("succeeded")])
+    finally:
+        ledger_dir.chmod(0o755)
+    assert [(r["returned"], r["threw"]) for r in out["results"]] == [("undefined", False)] * 3
+    assert records == [] and out["results"][0]["system"]  # the decisions still reach the prompt
+
+
+@pytest.mark.parametrize(("env", "ledger", "errors"), [
+    ({"MFR_WORKER": ""}, "ctl-4242", []),  # the controller TUI: no --mfr-worker
+    ({"MFR_WORKER": "../w"}, "ctl-4242", ["worker-name"]),
+])
+def test_without_a_valid_worker_name_the_ledger_is_named_after_the_process(follower, env, ledger, errors):
+    _, records, path = follower["run"]([_context()], env=env, ledger_name=ledger)
+    assert path.name == f"{ledger}.jsonl" and records[0]["w"] == ledger
+    assert [r["where"] for r in records if r["k"] == "error"] == errors
+
+
+def test_failed_interrupted_and_unreported_runs_end_failed_with_their_retries(follower):
+    _, records, _ = follower["run"]([_event("started"), _event("retry"), _event("retry"), _event("failed")])
+    assert [(r["k"], r.get("outcome"), r.get("retry")) for r in records] == [
+        ("start", None, None), ("end", "failed", 2)]
+    _, records, _ = follower["run"]([_event("started"), _event("interrupted")])
+    assert records[-1]["outcome"] == "failed"
+    # Killed before any terminal event: cleanup still writes the end.
+    _, records, _ = follower["run"]([_event("started"), _tool("before", 0)])
+    assert records[-1]["k"] == "end" and records[-1]["outcome"] == "failed"
 
 
 def _run_mfr_test(tmp_path, body, *args, **env):
@@ -1430,10 +1738,12 @@ def test_workers_get_their_own_worktrees_and_run_mfr_opencode_under_hc(workers_r
     briefs = worktrees / ".briefs"
     start_line = ("Carry out the task in your instructions under the heading TASK BRIEF. It is the only task. "
                   "If you lose track, re-read that block and continue. Start now.")
-    # The brief travels as instructions (sent on every step), never as the prompt; hc drops
-    # the caller's environment, so the per-worker config is passed through env.
-    assert calls[1:] == [f"run --bg --name w-{i} --cwd {worktrees / f'w-{i}'} --no-parent -- "
-                         f"env OPENCODE_CONFIG={briefs / f'w-{i}.json'} mfr-opencode run {start_line}"
+    # The brief travels as instructions (sent on every step), never as the prompt; hc run passes no
+    # environment, so the wrapper takes the config and the ledger's worker name as flags, and no env
+    # wrapper stands in front of it. The labels put each worker in herdr-app's view.
+    assert calls[1:] == [f"run --bg --name w-{i} --cwd {worktrees / f'w-{i}'} --no-parent "
+                         f"--label herdr.space=mfr --label herdr.tab=w-{i} -- mfr-opencode run "
+                         f"--mfr-config {briefs / f'w-{i}.json'} --mfr-worker w-{i} {start_line}"
                          for i in ("one", "bad")]
     assert (briefs / "w-one.md").read_text() == "TASK BRIEF\n\nWrite RESULT.txt\n"
     assert json.loads((briefs / "w-one.json").read_text()) == {

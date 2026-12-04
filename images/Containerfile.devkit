@@ -14,7 +14,8 @@
 #     images/devkit/agents/*-pin.txt, downloaded here on the connected side and verified
 #     by install_agent_tools.py before anything is installed; their licence texts under
 #     /usr/share/licenses/; the hardened offline OpenCode config as the managed file
-#     /etc/opencode/opencode.json (docs/agents-vm.md#required-settings);
+#     /etc/opencode/opencode.json (docs/agents-vm.md#required-settings) and the follower
+#     plugin as /etc/opencode/plugins/mfr-follower.js;
 #   - the session and agent helpers from images/devkit/bin/.
 # The project itself is not installed: a checkout's source is used in place
 # (PYTHONPATH=<checkout>/src), or `prepare_python.py --kit --venv DIR` layers a small
@@ -101,6 +102,9 @@ COPY --chmod=0644 images/devkit/agents/opencode.json /etc/opencode/opencode.json
 # /etc/opencode/plugins is the only directory the managed plugin.use policy loads plugins from:
 # root-owned, never writable by the runtime uid or group 0; plugins added here are files of mode 0644.
 RUN chmod 0755 /etc/opencode && mkdir -m 0755 /etc/opencode/plugins && chown 0:0 /etc/opencode/plugins
+# The kit's follower plugin (docs/agents-vm.md#follower-plugin): one file into the existing directory,
+# so the directory keeps its 0755 mode.
+COPY --chmod=0644 images/devkit/agents/plugins/mfr-follower.js /etc/opencode/plugins/mfr-follower.js
 COPY requirements.dev.lock.txt /opt/devkit/locks/requirements.dev.lock.txt
 COPY locks/cp314-linux-x86_64.json /opt/devkit/locks/locks/cp314-linux-x86_64.json
 # The agent image's idiom with the dev profile: verify the wheelhouse, install offline
