@@ -5,6 +5,8 @@ MFR_DEVKIT_IMAGE or the local devkit-pin.txt digest (never pulled), else it skip
 Run after changing the kit's RPMs, tools or base, or when a gap script calls a new command."""
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import re
 import shutil
@@ -75,3 +77,76 @@ def test_each_command_comes_from_its_recorded_provider(resolved):
         if not ok:
             wrong.append(f"{name}: recorded {provider}, image has {path} (rpm {owner})")
     assert wrong == []
+
+
+def _docker(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+    done = subprocess.run(["docker", *args], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                          timeout=300, check=False)
+    if check:
+        assert done.returncode == 0, done.stdout[-1000:] + done.stderr[-2000:]
+    return done
+
+
+# A fake hc and OpenCode: start and collect run for real on the image's Python and git.
+WORKERS_SETUP = r"""set -e
+mkdir -p /work/bin /work/home
+printf '%s\n' '#!/bin/sh' 'case "$1" in wait) echo "{\"ended\":true,\"reason\":\"exit\",\"exit_code\":0}";; esac' \
+  > /work/bin/hc
+printf '%s\n' '#!/bin/sh' 'mkdir -p "$HOME/.local/share/opencode" && : > "$HOME/.local/share/opencode/opencode.db"' \
+  > /work/bin/mfr-opencode
+chmod 0755 /work/bin/hc /work/bin/mfr-opencode
+git init -q -b main /work/repo
+git -C /work/repo -c user.email=t@example.com -c user.name=T commit -q --allow-empty -m seed
+printf 'one\tWrite RESULT.txt\n' > /work/tasks.txt
+"""
+
+
+def test_workers_record_and_check_the_standing_decisions_on_the_kit_image(tmp_path):
+    """Runs the image's own mfr-agent-workers; MFR_DEVKIT_WORKERS_FROM_TREE=1 mounts this tree's
+    copy over it, to prove a change before the kit is rebuilt."""
+    if shutil.which("docker") is None:
+        pytest.skip("docker is not available")
+    image = _image()
+    if _docker("image", "inspect", image, check=False).returncode != 0:
+        pytest.skip(f"{image} is not present locally (never pulled here)")
+    decisions = tmp_path / "standing-decisions.md"
+    decisions.write_bytes(b"- 2026-12-01 first\n")
+    decisions.chmod(0o644)
+    target = "/etc/mfr-agents/standing-decisions.md"
+    name = f"mfr-workers-contract-{os.getpid()}"
+    overlay = []
+    if os.environ.get("MFR_DEVKIT_WORKERS_FROM_TREE") == "1":
+        overlay = ["--volume", f"{REPO / 'images/devkit/bin/mfr-agent-workers'}:/usr/local/bin/mfr-agent-workers:ro"]
+    _docker("run", "-d", "--rm", "--name", name, "--network", "none", "--user", SMOKE_USER, "--memory", "256m",
+            "--tmpfs", "/work:rw,exec,mode=1777", "--env", "HOME=/work/home", "--env", f"MFR_DECISIONS_FILE={target}",
+            "--volume", f"{decisions}:{target}:ro", *overlay, image, "sleep", "600")
+    try:
+        _docker("exec", name, "sh", "-c", WORKERS_SETUP)
+
+        def workers(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+            return _docker("exec", "--env", "MFR_HC_BIN=/work/bin/hc", name, "sh", "-c",
+                           'PATH=/work/bin:$PATH exec mfr-agent-workers "$@"', "sh", *args, check=check)
+
+        sha = hashlib.sha256(decisions.read_bytes()).hexdigest()
+        started = workers("start", "--repo", "/work/repo", "--tasks", "/work/tasks.txt")
+        assert started.stdout.splitlines()[0] == f"standing-decisions=sha256:{sha} decisions=1"
+        brief = _docker("exec", name, "cat", "/work/agent-worktrees/.briefs/w-one.md").stdout
+        assert brief.startswith(f"STANDING DECISIONS sha256:{sha}\n\nTASK BRIEF\n")
+        meta = json.loads(_docker("exec", name, "cat", "/work/agent-worktrees/.briefs/w-one.meta.json").stdout)
+        assert (meta["decisions_sha256"], meta["decisions_bytes"]) == (sha, 19)
+        collect = ("collect", "--tasks", "/work/tasks.txt", "--logs", "/work/logs", "--repo", "/work/repo",
+                   "--strict-decisions")
+        assert workers(*collect).stdout.splitlines()[-1] == "workers=1 failures=0 stale-decisions=0"
+        with decisions.open("ab") as handle:  # in place: the read-only mount shows it
+            handle.write(b"- 2026-12-04 second\n")
+        stale = workers(*collect, check=False)
+        assert stale.returncode == 1 and stale.stdout.splitlines()[0].endswith(" decisions=stale")
+        # Saved by rename on the host: the mount keeps the old inode, and the tool says so.
+        replacement = decisions.with_name("standing-decisions.md.new")
+        replacement.write_bytes(decisions.read_bytes())
+        replacement.chmod(0o644)
+        replacement.replace(decisions)
+        replaced = workers(*collect, check=False)
+        assert replaced.returncode == 1 and "was replaced on the host" in replaced.stderr
+    finally:
+        _docker("rm", "-f", name, check=False)

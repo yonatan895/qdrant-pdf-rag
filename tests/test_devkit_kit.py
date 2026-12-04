@@ -1410,7 +1410,7 @@ def test_workers_get_their_own_worktrees_and_run_mfr_opencode_under_hc(workers_r
     assert collected.returncode == 1
     assert "worker=w-one ended=True reason=exit exit_code=0 ok=yes" in collected.stdout
     assert "worker=w-bad ended=True reason=exit exit_code=3 ok=no" in collected.stdout
-    assert collected.stdout.splitlines()[-1] == "workers=2 failures=1"
+    assert collected.stdout.splitlines()[-1] == "workers=2 failures=1 stale-decisions=0"
     assert (ctx["tmp"] / "logs/w-one.log").read_text() == "DONE w-one\n"
     # The state database now exists: a second batch starts without another warm-up.
     ctx["log"].unlink()
@@ -1423,14 +1423,15 @@ def test_a_second_start_with_the_same_name_leaves_the_first_workers_brief_alone(
     ctx = workers_repo
     assert _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"])).returncode == 0
     brief = ctx["tmp"] / "agent-worktrees/.briefs/w-one.md"
-    before = brief.read_bytes()
+    meta = ctx["tmp"] / "agent-worktrees/.briefs/w-one.meta.json"
+    before, meta_before = brief.read_bytes(), meta.read_bytes()
     ctx["log"].unlink()
     ctx["tasks"].write_text("one\tA different task\nnew\tAnother\n")
     again = _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"]))
     assert again.returncode == 2
     assert again.stderr == "mfr-agent-workers: worker w-one was already started here; use another --prefix or id\n"
     # Nothing was written or started for any line of the refused batch.
-    assert brief.read_bytes() == before
+    assert brief.read_bytes() == before and meta.read_bytes() == meta_before
     assert not (ctx["tmp"] / "agent-worktrees/.briefs/w-new.md").exists()
     assert not ctx["log"].exists() and "agents/w-new" not in _git(ctx["repo"], "branch", "--list")
     # The next ordinary operation: another prefix starts both.
@@ -1460,7 +1461,7 @@ def test_a_task_can_name_a_brief_file_with_several_lines(workers_repo):
     (ctx["tmp"] / "fix.md").unlink()
     collected = _workers(ctx, "collect", "--tasks", str(ctx["tasks"]), "--logs", str(ctx["tmp"] / "logs"))
     assert collected.returncode == 0, collected.stdout + collected.stderr
-    assert collected.stdout.splitlines()[-1] == "workers=1 failures=0"
+    assert collected.stdout.splitlines()[-1] == "workers=1 failures=0 stale-decisions=0"
     # A brief that cannot be written starts nothing: no worktree, no branch, no worker.
     ctx["log"].unlink()
     (ctx["tmp"] / "fix.md").write_text("TITLE: again\n")
@@ -1492,6 +1493,191 @@ def test_workers_refuse_a_malformed_tasks_file_before_any_start(workers_repo, ta
     done = _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"]))
     assert done.returncode == 2 and done.stderr.startswith("mfr-agent-workers: ")
     assert not ctx["log"].exists()
+
+DECISIONS = (b"# Standing decisions, newest last\n"
+             b"- 2026-12-01 Client error messages stay byte-identical.\n"
+             b"  check: added=raise HTTPException paths=src/**/*.py\n"
+             b"- 2026-12-03 The operator console is not used:\n"
+             b"  no fixes extend to it.\n")
+
+
+def _decided(ctx, data: bytes):
+    path = ctx["tmp"] / "standing-decisions.md"
+    path.write_bytes(data)
+    ctx["env"]["MFR_DECISIONS_FILE"] = str(path)
+    return path
+
+
+def test_start_records_the_decisions_hash_and_collect_flags_a_later_change(workers_repo):
+    ctx = workers_repo
+    ctx["tasks"].write_text("one\tWrite RESULT.txt\ntwo\tAnother\n")
+    path = _decided(ctx, DECISIONS)
+    sha = hashlib.sha256(DECISIONS).hexdigest()
+    done = _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"]))
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert done.stdout.splitlines()[0] == f"standing-decisions=sha256:{sha} decisions=2"
+    briefs = ctx["tmp"] / "agent-worktrees/.briefs"
+    assert (briefs / "w-one.md").read_text() == f"STANDING DECISIONS sha256:{sha}\n\nTASK BRIEF\n\nWrite RESULT.txt\n"
+    meta = json.loads((briefs / "w-one.meta.json").read_text())
+    assert set(meta) == {"decisions_sha256", "decisions_bytes", "started", "base"}
+    assert (meta["decisions_sha256"], meta["decisions_bytes"]) == (sha, len(DECISIONS))
+    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", meta["started"])
+    head = _git(ctx["repo"], "rev-parse", "HEAD").strip()
+    assert meta["base"] == head == _git(ctx["tmp"] / "agent-worktrees/w-one", "rev-parse", "HEAD").strip()
+    # The meta record stays outside every worktree, like the brief.
+    assert _git(ctx["tmp"] / "agent-worktrees/w-one", "status", "--porcelain") == ""
+
+    def collect(*extra):
+        return _workers(ctx, "collect", "--tasks", str(ctx["tasks"]), "--logs", str(ctx["tmp"] / "logs"), *extra)
+
+    current = collect("--repo", str(ctx["repo"]), "--strict-decisions")
+    assert current.returncode == 0, current.stdout + current.stderr
+    assert [line.rsplit(" ", 1)[1] for line in current.stdout.splitlines()[:-1]] == ["decisions=current"] * 2
+    assert current.stdout.splitlines()[-1] == "workers=2 failures=0 stale-decisions=0"
+    # The maintainer adds a decision (in place): work done before it was not under it.
+    with path.open("ab") as handle:
+        handle.write(b"- 2026-12-04 Colab is retired.\n")
+    changed = collect("--worktrees", str(ctx["tmp"] / "agent-worktrees"))
+    assert changed.returncode == 0  # stale is reported, not a failure, unless asked
+    assert "worker=w-one ended=True reason=exit exit_code=0 ok=yes log=" in changed.stdout
+    assert changed.stdout.splitlines()[0].endswith(" decisions=stale")
+    assert changed.stdout.splitlines()[-1] == "workers=2 failures=0 stale-decisions=2"
+    assert collect("--repo", str(ctx["repo"]), "--strict-decisions").returncode == 1
+    # The file was removed: the workers started under decisions that no longer stand.
+    changed_bytes = path.read_bytes()
+    path.unlink()
+    removed = collect("--repo", str(ctx["repo"]), "--strict-decisions")
+    assert removed.returncode == 1 and removed.stdout.splitlines()[-1].endswith("stale-decisions=2")
+    path.write_bytes(changed_bytes)
+    # Without --repo or --worktrees collect cannot see what the workers started under.
+    assert collect().stdout.splitlines()[-1] == "workers=2 failures=0 stale-decisions=2"
+    # A worker can write its own meta record; one that claims the new hash in any other
+    # shape, or a missing record, never reads as current. A well-formed claim does: the
+    # record is worker-writable, so the flag is a report, never a gate.
+    new = hashlib.sha256(changed_bytes).hexdigest()
+    (briefs / "w-one.meta.json").write_text(json.dumps({"decisions_sha256": new.upper()}))
+    (briefs / "w-two.meta.json").unlink()
+    forged = collect("--repo", str(ctx["repo"]))
+    assert forged.stdout.splitlines()[-1] == "workers=2 failures=0 stale-decisions=2"
+    (briefs / "w-two.meta.json").write_text(json.dumps({"decisions_sha256": new}))
+    assert collect("--repo", str(ctx["repo"])).stdout.splitlines()[-1] == "workers=2 failures=0 stale-decisions=1"
+
+
+def test_without_a_decisions_file_start_says_absent_and_writes_the_brief_as_before(workers_repo):
+    ctx = workers_repo
+    ctx["env"]["MFR_DECISIONS_FILE"] = str(ctx["tmp"] / "no-such-file.md")
+    done = _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"]))
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert done.stdout.splitlines()[0] == "standing-decisions=absent"
+    briefs = ctx["tmp"] / "agent-worktrees/.briefs"
+    assert (briefs / "w-one.md").read_text() == "TASK BRIEF\n\nWrite RESULT.txt\n"
+    meta = json.loads((briefs / "w-one.meta.json").read_text())
+    assert (meta["decisions_sha256"], meta["decisions_bytes"]) == (None, None)
+    collected = _workers(ctx, "collect", "--tasks", str(ctx["tasks"]), "--logs", str(ctx["tmp"] / "logs"),
+                         "--repo", str(ctx["repo"]), "--strict-decisions")
+    assert collected.returncode == 1  # w-bad exited 3; nothing is stale
+    assert collected.stdout.splitlines()[0].endswith(" decisions=absent")
+    assert collected.stdout.splitlines()[-1] == "workers=2 failures=1 stale-decisions=0"
+    # A decisions file that appears later makes both workers stale.
+    _decided(ctx, DECISIONS)
+    later = _workers(ctx, "collect", "--tasks", str(ctx["tasks"]), "--logs", str(ctx["tmp"] / "logs"),
+                     "--repo", str(ctx["repo"]))
+    assert later.stdout.splitlines()[-1] == "workers=2 failures=1 stale-decisions=2"
+
+
+def test_malformed_decision_lines_are_reported_by_number_and_ignored(workers_repo):
+    ctx = workers_repo
+    data = (b"- 2026-12-01 kept\n"
+            b"-2026-12-02 no space\n"
+            b"  check: added=x\n"
+            b"- 2026-13-01 not a date\n"
+            b"- 2026-12-02 kept too\n"
+            b"  check: added=( paths=*.py\n"
+            b"- 2026-12-03 third\n"
+            b"  check: added=a\n"
+            b"  check: added=b\n"
+            b"- 2026-12-04 fourth\n"
+            b"  check: paths=*.py\n"
+            b"  check:added=x\n"
+            b"free text with a secret word\n")
+    _decided(ctx, data)
+    done = _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"]))
+    assert done.returncode == 0, done.stdout + done.stderr
+    bullet = "not a decision bullet '- YYYY-MM-DD <text>' or a line under one"
+    shape = "a check line that is not 'check: added=<regex> [paths=<glob>]'"
+    assert done.stdout.splitlines()[:9] == [
+        f"standing-decisions: line 2 ignored: {bullet}",
+        "standing-decisions: line 3 ignored: a check line with no decision above it",
+        f"standing-decisions: line 4 ignored: {bullet}",
+        "standing-decisions: line 6 ignored: a check regex that does not compile",
+        "standing-decisions: line 9 ignored: a second check line for one decision",
+        f"standing-decisions: line 11 ignored: {shape}",
+        f"standing-decisions: line 12 ignored: {shape}",
+        f"standing-decisions: line 13 ignored: {bullet}",
+        f"standing-decisions=sha256:{hashlib.sha256(data).hexdigest()} decisions=4",
+    ]
+    # Line numbers only: the decision text never reaches the output.
+    assert "secret" not in done.stdout + done.stderr
+
+
+def _workers_with_a_replaced_file(ctx, *args):
+    """Runs the script as if the decisions file had been saved by rename on the host: the
+    bind mount still shows the old inode, whose link count is 0 (the Podman contract shows it)."""
+    wrapper = ("import os, runpy, sys\n"
+               "real = os.fstat\n"
+               "def fstat(fd):\n"
+               "    st = real(fd)\n"
+               "    if os.readlink(f'/proc/self/fd/{fd}') == os.environ['MFR_DECISIONS_FILE']:\n"
+               "        return os.stat_result(tuple(st)[:3] + (0,) + tuple(st)[4:10])\n"
+               "    return st\n"
+               "os.fstat = fstat\n"
+               "sys.argv = sys.argv[1:]\n"
+               "runpy.run_path(sys.argv[0], run_name='__main__')\n")
+    return subprocess.run([sys.executable, "-c", wrapper, str(REPO / "images/devkit/bin/mfr-agent-workers"), *args],
+                          capture_output=True, text=True, env=ctx["env"], cwd=ctx["tmp"], check=False,
+                          stdin=subprocess.DEVNULL)
+
+
+def test_a_decisions_file_saved_by_rename_on_the_host_is_never_read_as_current(workers_repo):
+    ctx = workers_repo
+    _decided(ctx, DECISIONS)
+    start = ("start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"]))
+    refused = _workers_with_a_replaced_file(ctx, *start)
+    assert refused.returncode == 2 and not ctx["log"].exists()
+    assert refused.stderr == ("mfr-agent-workers: the standing-decisions file was replaced on the host after the "
+                              "container started; restart the container; no worker was started\n")
+    assert _workers(ctx, *start).returncode == 0
+    collect = ("collect", "--tasks", str(ctx["tasks"]), "--logs", str(ctx["tmp"] / "logs"),
+               "--repo", str(ctx["repo"]), "--worktrees", str(ctx["tmp"] / "agent-worktrees"))
+    assert _workers(ctx, *collect).stdout.splitlines()[-1] == "workers=2 failures=1 stale-decisions=0"
+    replaced = _workers_with_a_replaced_file(ctx, *collect, "--strict-decisions")
+    assert replaced.returncode == 1 and replaced.stdout.splitlines()[-1] == "workers=2 failures=1 stale-decisions=2"
+    assert replaced.stderr == ("mfr-agent-workers: the standing-decisions file was replaced on the host after the "
+                               "container started; restart the container; its workers count as stale\n")
+
+
+@pytest.mark.parametrize("data, message", [
+    (b"- 2026-12-01 " + b"x" * 8192 + b"\n", "the standing-decisions file is over 8192 bytes"),
+    (b"".join(b"- 2026-12-01 d%d\n" % i for i in range(41)), "the standing-decisions file holds more than 40 decisions"),
+    (b"- 2026-12-01 \xff\n", "the standing-decisions file is unreadable or not UTF-8 text"),
+    (None, "the standing-decisions file is unreadable or not UTF-8 text"),
+])
+def test_a_decisions_file_no_worker_could_be_held_to_starts_nothing(workers_repo, data, message):
+    ctx = workers_repo
+    if data is None:  # a directory where the file should be
+        (ctx["tmp"] / "standing-decisions.md").mkdir()
+        ctx["env"]["MFR_DECISIONS_FILE"] = str(ctx["tmp"] / "standing-decisions.md")
+    else:
+        _decided(ctx, data)
+    done = _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"]))
+    assert done.returncode == 2
+    assert done.stderr == f"mfr-agent-workers: {message}; no worker was started\n"
+    assert not ctx["log"].exists() and not (ctx["tmp"] / "agent-worktrees/.briefs/w-one.md").exists()
+    # Exactly at the limits it starts.
+    if data is None:
+        (ctx["tmp"] / "standing-decisions.md").rmdir()
+    _decided(ctx, b"".join(b"- 2026-12-01 d%d\n" % i for i in range(40)))
+    assert _workers(ctx, "start", "--repo", str(ctx["repo"]), "--tasks", str(ctx["tasks"])).returncode == 0
 
 
 # --- gap orchestration VM: egress fence, proof, container ---------------------------
@@ -1947,6 +2133,60 @@ def test_container_runs_with_init_the_sized_limits_and_no_openshift_credentials(
     assert "--env=MFR_LLM_MODEL=site-reasoning" in argv
     bigger = vm.run_args(vm.load_site(_site(tmp_path, MFR_VM_TOOL_CPUS="4", MFR_VM_TOOL_MEMORY_MIB="8192")))
     assert {"--cpus=8", "--memory=12288m", "--memory-reservation=2048m"} <= set(bigger)
+
+
+def test_start_mounts_the_standing_decisions_file_read_only_at_its_own_path(start_host, capsys, tmp_path):
+    ctx = start_host
+    decisions = tmp_path / "etc/standing-decisions.md"
+    site = _site(tmp_path, text=ctx["site"].read_text(), MFR_VM_DECISIONS=str(decisions))
+    assert vm.main(["start", "--site-env", str(site)]) == 0
+    assert capsys.readouterr().out == ("start: standing-decisions=absent (no file at MFR_VM_DECISIONS); "
+                                       "the workers start without one\n")
+    run = next(line for line in ctx["log"].read_text().splitlines() if line.startswith("podman run"))
+    assert "MFR_DECISIONS_FILE" not in run and str(decisions) not in run
+    ctx["log"].unlink()
+    decisions.parent.mkdir()
+    decisions.write_text("- 2026-12-04 one\n")
+    assert vm.main(["start", "--site-env", str(site)]) == 0
+    assert capsys.readouterr().out == ""
+    run = next(line for line in ctx["log"].read_text().splitlines() if line.startswith("podman run")).split()
+    # Read-only, no relabel (the file is the admin's), and named for the tools inside.
+    assert f"--volume={decisions}:{decisions}:ro" in run and f"--env=MFR_DECISIONS_FILE={decisions}" in run
+    assert run[-3:] == [vm.load_site(site).image, "sleep", "infinity"]
+    ctx["log"].unlink()
+    decisions.chmod(0o000)
+    try:
+        if os.access(decisions, os.R_OK):
+            pytest.skip("this user reads a 0000 file (root)")
+        assert vm.main(["start", "--site-env", str(site)]) == 2
+    finally:
+        decisions.chmod(0o640)
+    assert capsys.readouterr().err == ("agents-vm: the agents user cannot read MFR_VM_DECISIONS; the admin gives it "
+                                       "root:agents 0640\n")
+    assert not [line for line in ctx["log"].read_text().splitlines() if line.startswith("podman run")]
+    # A directory the agents user cannot search: a fixed refusal, never "absent" or a traceback.
+    decisions.parent.chmod(0o600)
+    try:
+        assert vm.main(["start", "--site-env", str(site)]) == 2
+    finally:
+        decisions.parent.chmod(0o755)
+    assert capsys.readouterr().err == ("agents-vm: the agents user cannot reach MFR_VM_DECISIONS; the admin keeps it "
+                                       "in a directory agents can search\n")
+    assert not [line for line in ctx["log"].read_text().splitlines() if line.startswith("podman run")]
+
+
+@pytest.mark.parametrize("value, message", [
+    ("standing-decisions.md", "MFR_VM_DECISIONS is not an absolute path of letters, digits and ._/- only"),
+    ("/etc/mfr-agents/a,b.md", "MFR_VM_DECISIONS is not an absolute path of letters, digits and ._/- only"),
+    ("/etc/mfr-agents/a:b.md", "MFR_VM_DECISIONS is not an absolute path of letters, digits and ._/- only"),
+    ("/home/agents/work/../x.md", "MFR_VM_DECISIONS is not an absolute path of letters, digits and ._/- only"),
+    ("/home/agents/work/decisions.md", "MFR_VM_DECISIONS lies inside MFR_VM_WORK, where the workers can write"),
+])
+def test_site_env_refuses_a_decisions_path_podman_could_misread_or_workers_could_write(tmp_path, value, message):
+    with pytest.raises(vm.Refused) as refused:
+        vm.load_site(_site(tmp_path, MFR_VM_DECISIONS=value))
+    assert str(refused.value).startswith(message)
+    assert vm.load_site(_site(tmp_path)).decisions == Path("/etc/mfr-agents/standing-decisions.md")
 
 
 @pytest.mark.parametrize("requested, expected", [

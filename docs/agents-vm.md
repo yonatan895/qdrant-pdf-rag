@@ -10,7 +10,9 @@ exercised there. The nftables layer, `install-fence`, the host-side proof and `s
 fence check run against real nftables in a rootless user+net namespace with
 `tests/agents_vm_netns_contracts.py` (not a unit test, since CI runners have no
 such namespaces, so run it after a fence change; a skip is not a pass). The systemd
-layer needs real privilege and was not run.
+layer needs real privilege and was not run. The standing-decisions mount runs under
+real rootless Podman in `tests/agents_vm_decisions_contracts.py` (host-run, like the
+fence check).
 Source of authority: this file and the dev kit of [ADR-0009 §8](adr/0009-gap-fork.md#8-dev-workspace-image-and-dev-kit-d3).
 Decision owners: `images/devkit/agents/` (pins, licences, config, build verifier),
 `images/devkit/bin/mfr-opencode` and `mfr-agent-workers`, `scripts/devkit/agents_vm.py`
@@ -96,7 +98,8 @@ GitLab and LiteLLM, and its egress is set on the VM itself.
   container proof run it first. It runs rootless Podman, herdr-core and OpenCode. `agents_vm.py
   start` refuses an account with `KUBECONFIG` or `~/.kube`, and the container gets
   `KUBECONFIG=/dev/null`. The image's `oc` binary finds no credentials.
-- The admin account (separate) installs the fence and the site env file.
+- The admin account (separate) installs the fence, the site env file and the
+  [standing-decisions file](#standing-decisions).
 - Credentials of `agents`, as Podman secrets: `mfr-dev-litellm` (the dev LiteLLM key)
   and, optionally, `mfr-gitlab-credentials`, a git-credential-store line for the GitLab
   project token (Developer role: `read_repository`, `write_repository`, `read_api`).
@@ -118,6 +121,11 @@ as literal `KEY=value` lines and refuses: a file inside a git work tree, shell s
 host names in an address list, ranges broader than /16 (IPv4) or /48 (IPv6), a missing
 negative control, and a negative control inside an allowed address (its proof could
 never fail). Who owns the firewall rules is noted in the private install record.
+
+`MFR_VM_DECISIONS` (default `/etc/mfr-agents/standing-decisions.md`) names the
+[standing-decisions file](#standing-decisions). It must be an absolute path of letters,
+digits and `._/-` (Podman's `--volume` syntax reads `:` and `,`) outside
+`MFR_VM_WORK`, where the workers can write.
 
 <a id="load-the-kit-image"></a>
 ## Load the kit image (as `agents`)
@@ -222,7 +230,9 @@ namespace cannot map the kit's OpenShift-style uid; this maps `agents` onto it, 
 files are the container user's without `:U`), `--cap-drop=all`, `no-new-privileges`,
 `MFR_VM_WORK` mounted at `/work` with the SELinux label `MFR_VM_VOLUME_LABEL` (`Z` by
 default, `z` when shared, `none` without SELinux), `HOME=/work/home` (short, so the hc socket path stays under its 107-byte
-limit), the LiteLLM URL and model from the site env file, and the secrets.
+limit), the LiteLLM URL and model from the site env file, the secrets, and the
+standing-decisions file read-only at its own path with `MFR_DECISIONS_FILE` naming it
+(when the file is absent, `start` says `standing-decisions=absent` and mounts nothing).
 
 **Resources.** For one controller and three workers the trial measured about 4
 OpenCode instances at 210 to 360 MiB each and a 6 MB hc core, with up to 1.5 CPU per
@@ -240,8 +250,12 @@ non-interactive OpenCode runs, each on its own git worktree and branch:
 
 ```sh
 mfr-agent-workers start --repo /work/<repo> --tasks tasks.txt   # one "<id><TAB><task>" per line
-mfr-agent-workers collect --tasks tasks.txt                      # hc wait --json, hc read, summary
+mfr-agent-workers collect --repo /work/<repo> --tasks tasks.txt  # hc wait --json, hc read, summary
 ```
+
+`collect` takes the same `--repo` and `--worktrees` as `start` to find what each worker
+started under ([standing decisions](#standing-decisions)); without either, every worker
+is `decisions=stale` while a decisions file exists.
 
 `start` writes each brief beside the worktrees and runs `hc run --bg --name w-<id> --cwd
 <worktree> --no-parent -- env OPENCODE_CONFIG=<brief config> mfr-opencode run "<fixed
@@ -270,8 +284,12 @@ file). `mfr-agent-workers start` does not send the brief as the prompt: it write
 instructions and turns off the tools a worker does not need. OpenCode drops old turns
 long before the model's limit, so a brief sent as the first message is gone a few dozen
 steps in, and the worker then makes up a task from what is left. A one-line task cannot
-begin with `@`. `start` refuses a name that already has a worktree or a brief, before it
-writes anything, so a repeated id never changes the brief of a worker that is running.
+begin with `@`. `start` refuses a name that already has a worktree, a brief or a meta
+record, before it writes anything, so a repeated id never changes the brief of a worker
+that is running. With a [standing-decisions file](#standing-decisions), the brief begins
+with `STANDING DECISIONS sha256:<64 hex>`, and `.briefs/<name>.meta.json` records
+`{"decisions_sha256", "decisions_bytes", "started", "base"}` (`base` is the resolved
+commit; the two decision fields are `null` with no file).
 
 Rules from running a hosted flash-class model, not the site model, on real fixes in this
 repository:
@@ -299,6 +317,58 @@ In one measurement on 12 scoped fixes with a hosted flash-class model, not the s
 model, a full brief solved 23 of 24 runs (12 at each of two reasoning settings) and a
 title and path only solved 6 of 12. For scoped fixes use the model's default reasoning setting; the higher
 one did not solve more in that measurement.
+
+<a id="standing-decisions"></a>
+### Standing decisions
+
+The maintainer's standing decisions reach the workers from one file on the VM, never from
+git (workers can edit repository files, and site content does not belong there).
+
+- **File.** `MFR_VM_DECISIONS`, by default `/etc/mfr-agents/standing-decisions.md`,
+  root:agents 0640, edited through the admin account. `agents_vm.py start` mounts it
+  read-only at the same path (no SELinux relabel: the file is the admin's) and sets
+  `MFR_DECISIONS_FILE`; it refuses a file the agents user cannot read. Create it, empty
+  if need be, before `start`: a file created later reaches the container only after a
+  restart (`podman rm -f mfr-agents`, then `start`).
+- **Edit in place.** A single-file bind mount keeps the inode it found. A rewrite in place
+  (open, truncate, write: `cp new file`, `tee file < new`) reaches the container; a save by rename
+  (`sed -i`, most editors' default) never does: the container keeps the old inode, whose
+  link count is then 0. `mfr-agent-workers` checks that count: `start` refuses and
+  `collect` counts every worker stale, both saying the file was replaced on the host;
+  restart the container. Both behaviours and the link count are asserted under rootless
+  Podman by `tests/agents_vm_decisions_contracts.py`.
+- **Format** (the contract the follower plugin and the advisor read). UTF-8, one decision
+  per bullet, newest last:
+
+  ```text
+  - YYYY-MM-DD <text>
+    <continuation, indented two spaces>
+    check: added=<regex> [paths=<glob>]
+  ```
+
+  A decision is `- ` plus a calendar date plus its text. Lines indented by two spaces
+  continue it; at most one of them is `  check: added=<regex> [paths=<glob>]`, the
+  mechanical hint for the advisor's decision-conflict check (a Python regex over added
+  lines; the glob limits it to paths). Blank lines and `#` lines are free text and end the
+  decision above them. Limits: 8192 bytes and 40 decisions.
+- **What `mfr-agent-workers start` does with it.** It hashes the file's bytes (sha256,
+  whatever they parse to), prints `standing-decisions=sha256:<hex> decisions=<n>`, and
+  reports each line it ignores by number only: `standing-decisions: line <n> ignored:
+  <reason>`, the reason one of `not a decision bullet '- YYYY-MM-DD <text>' or a line
+  under one`, `a check line with no decision above it`, `a second check line for one
+  decision`, `a check regex that does not compile`, `a check line that is not 'check:
+  added=<regex> [paths=<glob>]'`. It starts nothing, with a fixed message, for a file that
+  is unreadable or not UTF-8, over 8192 bytes, over 40 decisions, or replaced on the host. With no `MFR_DECISIONS_FILE` or no file there (the dev pod has none) it
+  prints `standing-decisions=absent` and continues. The hash goes into each brief and
+  meta record ([task briefs](#task-briefs)).
+- **What `collect` reports.** Per worker, the line ends in `decisions=current` (the
+  recorded hash equals the file's now), `stale` (it differs: the file changed, appeared
+  or went away since `start`, or the meta record is missing or malformed while a file
+  exists) or `absent` (no file, and none at start). The summary adds
+  `stale-decisions=<n>`. Stale work was not done under the current text; re-read its diff
+  against the new decisions. Stale is reported, not a failure; `--strict-decisions` makes
+  it exit 1. The meta record lies in a worker-writable tree, so the flag is a report,
+  never a merge gate.
 
 <a id="windows-viewer"></a>
 ## Windows: view only
@@ -346,5 +416,10 @@ pin until then.
   was reasoned from `systemd.resource-control(5)`, not executed.
 - Mode (b), the OpenCode plugin that reports OSC 7501 status, was not run on v2.
 - An interactive `hc attach` from a host TTY was not run in the trial.
+- Standing decisions: the file's text does not reach a worker's prompt yet; the brief
+  carries only its hash until the follower plugin injects the text. A file saved by
+  rename keeps its old text in the container until a restart (detected and reported by
+  `mfr-agent-workers`, not by anything that reads the file later). SELinux reading of the
+  root-owned file without a relabel, on the site's policy, was not run.
 - The OpenCode binary bundles JavaScript dependencies whose notices it does not list
   ([licensing](licensing.md#dev-kit)).

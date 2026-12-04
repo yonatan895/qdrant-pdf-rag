@@ -18,6 +18,7 @@ import os
 import pwd
 import re
 import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -55,6 +56,10 @@ IMAGE_REF = re.compile(r"[a-z0-9][a-z0-9._/:-]{0,254}")
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 SECRETS = ("mfr-dev-litellm",)  # the separate dev LiteLLM key
 OPTIONAL_SECRETS = ("mfr-gitlab-credentials",)  # git-credential-store line for the project token
+# The maintainer's standing decisions (docs/agents-vm.md#standing-decisions): outside MFR_VM_WORK,
+# mounted read-only at the same path. A path Podman's --volume syntax cannot misread.
+DEFAULT_DECISIONS = "/etc/mfr-agents/standing-decisions.md"
+MOUNT_PATH = re.compile(r"/[A-Za-z0-9._/-]{1,255}")
 
 
 class Refused(Exception):
@@ -92,6 +97,12 @@ class Site:
         self.work = Path(values["MFR_VM_WORK"])
         if not self.work.is_absolute():
             raise Refused("MFR_VM_WORK is not an absolute path")
+        self.decisions = Path(values.get("MFR_VM_DECISIONS") or DEFAULT_DECISIONS)
+        if not MOUNT_PATH.fullmatch(str(self.decisions)) or ".." in self.decisions.parts:
+            raise Refused("MFR_VM_DECISIONS is not an absolute path of letters, digits and ._/- only")
+        if self.decisions == self.work or self.decisions.is_relative_to(self.work):
+            raise Refused("MFR_VM_DECISIONS lies inside MFR_VM_WORK, where the workers can write; keep it "
+                          f"outside (for example {DEFAULT_DECISIONS})")
         self.tool_cpus = count(values, "MFR_VM_TOOL_CPUS", DEFAULT_TOOL_CPUS, 64)
         self.tool_mib = count(values, "MFR_VM_TOOL_MEMORY_MIB", DEFAULT_TOOL_MIB, 262144)
         self.ssh_clients = networks(values, "MFR_VM_SSH_CLIENTS", optional=True)
@@ -539,6 +550,25 @@ def run_args(site: Site) -> list[str]:
     return argv
 
 
+def decisions_args(site: Site) -> list[str]:
+    """The read-only mount of the standing-decisions file and its path for the tools, or nothing
+    when the file does not exist. No SELinux relabel: the file is the admin's, not the agents'.
+    A single-file bind mount keeps the inode it found, so the file is edited in place."""
+    path = site.decisions
+    try:
+        mode = path.stat().st_mode
+    except FileNotFoundError:
+        return []
+    except OSError:
+        raise Refused("the agents user cannot reach MFR_VM_DECISIONS; the admin keeps it in a directory "
+                      "agents can search") from None
+    if not stat.S_ISREG(mode):
+        raise Refused("MFR_VM_DECISIONS is not a regular file")
+    if not os.access(path, os.R_OK):
+        raise Refused("the agents user cannot read MFR_VM_DECISIONS; the admin gives it root:agents 0640")
+    return [f"--volume={path}:{path}:ro", f"--env=MFR_DECISIONS_FILE={path}"]
+
+
 def preflight_problems(site: Site, root: Path = Path("/"), uid: int | None = None) -> list[str]:
     """What rootless Podman needs on the VM before the agents run."""
     if uid is None:
@@ -612,6 +642,10 @@ def start(site: Site) -> int:
         if podman("secret", "exists", name).returncode != 0:
             raise Refused(f"the Podman secret {name} does not exist; create it from the dev LiteLLM key file")
     argv = run_args(site)
+    mount = decisions_args(site)
+    if not mount:
+        print("start: standing-decisions=absent (no file at MFR_VM_DECISIONS); the workers start without one")
+    argv += mount
     for name in OPTIONAL_SECRETS:
         if podman("secret", "exists", name).returncode == 0:
             argv += [f"--secret={name}", "--env=GIT_CONFIG_COUNT=1", "--env=GIT_CONFIG_KEY_0=credential.helper",
