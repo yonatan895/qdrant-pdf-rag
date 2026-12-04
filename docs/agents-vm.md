@@ -315,11 +315,14 @@ No GitLab secret is mounted in `mfr-agents`: the token lives only in the broker 
 ([GitLab broker](#gitlab-broker)). Before the side containers and `mfr-agents` start, it makes `notes = false` hc's top-level setting in
 `MFR_VM_WORK/home/.config/herdr-core/config.toml` (keeping any other setting), so hc
 never types into an agent's terminal on its own. It parses the file and writes only a
-result whose parse is the old one with `notes = false`; it refuses, leaving the file as it
-is, when a directory on that path is a symbolic link, when the file is not a readable
-regular file (a directory, FIFO or socket) or not valid TOML, or when it sets `notes` in a
-form it cannot rewrite (a table, a dotted or escaped key, or beside a multiline string
-that holds a notes line). A link at the file is replaced, never followed. On python3
+result whose parse is the old one with `notes = false` (`nan` counts as equal to itself):
+it prefixes `notes = false` and drops the one line that looks like a notes key whose removal
+the parse confirms. It refuses with a fixed message, leaving the file as it is, when a
+directory on that path is a symbolic link, when the file is not a readable regular file (a
+directory, FIFO or socket), is larger than 64 KiB (it never reads more) or is not valid
+TOML, when it sets `notes` in a form no such rewrite confirms (a table, a dotted or escaped
+key, a value over several lines), or when a directory on the path or the file cannot be
+written (nothing is left staged). A link at the file is replaced, never followed. On python3
 before 3.11 (no `tomllib`) it accepts only an absent file or the one it writes.
 
 <a id="side-containers"></a>
@@ -429,8 +432,21 @@ those, and a plugin planted there ran in the controller. So `mfr-opencode` witho
   `OPENCODE_CONFIG_DIR` to it (that wins over `XDG_CONFIG_HOME`), and refuses to start when
   the directory is missing or writable;
 - removes every other `OPENCODE_*` variable of the caller (several name a config or code to
-  load);
-- takes only `--continue`, `--session` and `--prompt`: a directory argument would move the
+  load), and every variable that names native code, assets or startup code for the TUI, its
+  runtime or its shell: `OTUI_*` (`OTUI_ASSET_ROOT` loaded a native library from a worker's
+  directory), `OPENTUI_*`, `BUN_*`, `FFF_*`, `NODE_*`, `LD_*`, `BASH_ENV`, `ENV`, `ZDOTDIR`
+  and `CLAUDE_CONFIG_DIR` (names read in the v2.4.4 binary; only `OTUI_ASSET_ROOT` and `SHELL`
+  were run as attacks); sets `SHELL` to `/bin/bash` (`/bin/sh` without bash), which the shell
+  tool runs; and always runs the kit's `/usr/local/bin/opencode` (`MFR_OPENCODE_BIN` applies
+  to `run` only, and the TUI does not inherit it);
+- sets `OPENCODE_DISABLE_PROJECT_CONFIG=1`: `--session` can open a worker's session, whose
+  directory then becomes the private server's project, and that project's `opencode.json`
+  (a provider `file://` module, a `formatter` command), `AGENTS.md` and `instructions` ran
+  or reached the model in the controller. The controller's own `AGENTS.md` still loads, as
+  the config directory's. `OPENCODE_DISABLE_CLAUDE_CODE=1` keeps `~/.claude` instructions
+  and skills out of its prompt;
+- takes only `--continue`, `--session` and `--prompt` (and `--print-logs`, which copies
+  OpenCode's own log lines to the terminal's stderr): a directory argument would move the
   TUI into a worker-writable tree before it looks, and `--server` would hand it another
   server's plugin list.
 
@@ -440,7 +456,11 @@ in a pty: plugins planted in the repository's `.opencode/plugins/`, the shared H
 `tui.json`, an `OPENCODE_CONFIG_DIR` directory and `OPENCODE_CLI_CONFIG_CONTENT` do not
 load, a plugin in `/etc/opencode/controller/plugins/` does, the kit's server plugin loads in
 the TUI's private server, and a prompt reaches the model; through the TUI line the wrapper
-had before, every planted plugin loads. The TUI loads nothing from `/etc/opencode/plugins/`
+had before, every planted plugin loads. The same module's session proof opens a worker's
+session after the worker poisons its project and HOME: no provider module or formatter
+runs, no project or `~/.claude` instruction reaches the model, and the controller's own
+`AGENTS.md` does; without the two switches the provider and formatter run, and the
+project's `AGENTS.md` and `instructions` and a `~/.claude` skill reach the model. The TUI loads nothing from `/etc/opencode/plugins/`
 itself. Costs: the controller's session directory is `/etc/opencode/controller`, so it
 works on repositories through absolute paths and `cd` in shell commands, and TUI settings
 (theme, keybinds) are not saved, as that directory's `cli.json` cannot be written.
@@ -902,14 +922,23 @@ pin until then.
 - A project config's `formatter` command runs after each write (executed on the pin),
   and a project or user config's provider `npm` (v1) or `package` (v2) naming a
   `file://` module imports that module (executed on the pin); no policy action covers
-  either. Both run code as the worker uid, the same class as `mfr-test`: the container,
-  the fence and the absence of credentials are the boundary.
+  either. In a worker they run as the worker uid, the same class as `mfr-test`: the
+  container, the fence and the absence of credentials are the boundary. They also ran in
+  the controller when `--session` opened a worker's session, as that session's project;
+  `OPENCODE_DISABLE_PROJECT_CONFIG` closes that ([controller plugins](#controller-plugins)).
+  A user config's provider module under the shared HOME did not run in the controller (v1
+  form, with a live control); the v2 form had no live control, so it is unproven.
 - The controller shares the workers' uid and HOME, so it is not isolated from them. Its
-  TUI plugin loaders are closed ([controller plugins](#controller-plugins)), but a worker
-  can still change code the controller runs: shell startup files and git configuration
-  under HOME, and executables OpenCode looks for in `~/.cache/opencode/bin` (reasoned from
-  the shared HOME and the v2.4.4 source, not run). Treat the controller as no more trusted
-  than a worker until it runs as its own uid.
+  TUI plugin loaders, a worker's project config and the variables above are closed
+  ([controller plugins](#controller-plugins)); these HOME routes stay open until the
+  controller runs as its own uid with its own HOME, and that isolation closes them:
+  `~/.agents/skills` descriptions reach its prompt (with both switches set); `--continue`
+  picks a session a worker created in `/etc/opencode/controller`, history included; a
+  `core.fsmonitor` in `~/.gitconfig` (or `GIT_CONFIG_GLOBAL`) runs when it runs git in a
+  repository (`git -C <repo> status` ran it; at this release a `git -C` line asks first); `~/.bashrc` sets the operator's shell environment, `PATH`
+  included; and executables OpenCode looks for in `~/.cache/opencode/bin` (searched after
+  `PATH`; reasoned from the v2.4.4 source, not reproduced). Treat the controller as no more
+  trusted than a worker until then.
 - hc reads `notes = false` from that file (a malformed file there is refused, so it is
   parsed), but its effect, no note typed into a parent agent, was not observed. The file
   is under `/work`, so a worker can change it: `start` rewrites it each time, and a worker

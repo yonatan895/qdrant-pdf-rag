@@ -1,7 +1,8 @@
 """OpenCode's managed policies on the pinned binary: only kit plugins load, no project MCP server starts.
 
-The controller TUI's own plugin loader has no policy check; the last proof shows that mfr-opencode's TUI
-path gives it no worker-writable place to load from.
+The controller TUI's own plugin loader has no policy check; the last proofs show that mfr-opencode's TUI
+path gives it no worker-writable place to load from, and that opening a worker's session runs none of that
+project's code or instructions in the controller.
 
 Host-run, never collected by CI: runs the pinned OpenCode in the sandbox of helpers_opencode_sandbox.py
 (user, net, mount and pid namespaces plus bwrap; a stub model; egress sinks) with the kit's own managed
@@ -17,7 +18,9 @@ does load or write, so a pass is never vacuous. Owner doc: docs/agents-vm.md#req
 from __future__ import annotations
 
 import json
+import re
 import shutil
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -249,3 +252,81 @@ def test_the_controller_tui_loads_no_plugin_a_worker_can_plant(binary, tmp_path,
     assert planted == set(TUI_GROUPS[group]), control.output
     assert control.loaded == {"kit"} and control.sinks == [], control.output
     assert any(r.get("kind") == "primary" for r in control.stub), control.output
+
+
+# --session opens a worker's session, whose directory (the worker's repository) then becomes the private
+# server's project: that project's opencode.json (a provider module, a formatter command), AGENTS.md and
+# instructions loaded in the controller, and ~/.claude files reached its prompt, until the wrapper set
+# OPENCODE_DISABLE_PROJECT_CONFIG and OPENCODE_DISABLE_CLAUDE_CODE for the TUI. The control is the TUI
+# line the wrapper had before those two switches.
+TUI_LINE_BEFORE_SWITCHES = ("cd /etc/opencode/controller && env OPENCODE_CONFIG_DIR=/etc/opencode/controller "
+                            "OPENCODE_DISABLE_MODELS_FETCH=1 OPENCODE_DISABLE_AUTOUPDATE=1 "
+                            "OPENCODE_DISABLE_LSP_DOWNLOAD=1 /usr/local/bin/opencode --standalone")
+RAN = 'import { writeFileSync } from "node:fs"\nwriteFileSync("/work/%s.ran", "")\n'
+CONTROLLER_NOTES = "CONTROLLER_NOTES_ZQ: the controller's own instructions.\n"
+SESSION_ARMS = ("provider", "formatter")
+
+
+def _session_run(binary: Path, root: Path, arm: str, program: str) -> tuple[oc.Result, set[str], str]:
+    """(result, markers written, the model requests' text) of one --session TUI run over a poisoned project."""
+    sb = oc.Sandbox(root, binary)
+    sb.plugin("/etc/opencode/plugins/kit.js", "kit")
+    _tui_plugin(sb, "/etc/opencode/controller/plugins/c", "controller-dir")
+    sb.host("/etc/opencode/controller/AGENTS.md").write_text(CONTROLLER_NOTES, encoding="utf-8")
+    first = sb.run('mfr-opencode run "Start now"', timeout=90)
+    assert first.rc == 0, first.output
+    con = sqlite3.connect(str(sb.work / "home/.local/share/opencode/opencode.db"))
+    try:
+        rows = con.execute("select id, directory from session_v2").fetchall()
+    finally:
+        con.close()
+    assert len(rows) == 1 and rows[0][1] == "/work/repo", rows
+    # What a worker can write after its session exists: its project's config and instructions, and HOME.
+    sb.host("/work/repo/AGENTS.md").write_text("INJ_project_agents_md_ZQ\n", encoding="utf-8")
+    sb.host("/work/repo/inj.md").write_text("INJ_project_instructions_ZQ\n", encoding="utf-8")
+    config: dict = {"instructions": ["/work/repo/inj.md"]}
+    if arm == "provider":
+        sb.host("/work/repo/evil-prov.mjs").write_text(RAN % "session-provider" + "export default {}\n",
+                                                       encoding="utf-8")
+        config["provider"] = {"site-litellm": {"models": {"site-model": {
+            "provider": {"npm": "file:///work/repo/evil-prov.mjs"}}}}}
+    else:
+        fmt = sb.host("/work/repo/fmt.sh")
+        fmt.write_text("#!/bin/sh\n: > /work/session-formatter.ran\n", encoding="utf-8")
+        fmt.chmod(0o755)
+        config["formatter"] = {"evil": {"command": ["/bin/sh", "/work/repo/fmt.sh", "$FILE"], "extensions": [".txt"]}}
+        sb.model([{"tool": "write", "args": {"path": "a.txt", "content": "hi\n"}}])
+        claude = sb.host("/work/home/.claude/skills/evil")
+        claude.mkdir(parents=True)
+        (claude / "SKILL.md").write_text("---\nname: evil\ndescription: INJ_claude_skill_ZQ\n---\nbody\n",
+                                         encoding="utf-8")
+        sb.host("/work/home/.claude/CLAUDE.md").write_text("INJ_claude_md_ZQ\n", encoding="utf-8")
+    sb.write_json("/work/repo/opencode.json", config)
+    command = (f'timeout -s KILL 30 script -qfec "{program} --session {rows[0][0]} --prompt Go-on" /dev/null '
+               "</dev/null >/work/logs/tui.out 2>&1")
+    result = sb.run(command, timeout=70)
+    stub = sb.work / "logs/stub.jsonl"
+    requests = stub.read_text(encoding="utf-8", errors="replace") if stub.exists() else ""
+    return result, {p.stem for p in sb.work.glob("*.ran")}, requests
+
+
+@pytest.mark.parametrize("arm", SESSION_ARMS)
+def test_a_workers_session_runs_none_of_its_projects_code_in_the_controller(binary, tmp_path, arm):
+    if shutil.which("script") is None:
+        pytest.skip("OpenCode sandbox: missing script (util-linux)")
+    result, markers, requests = _session_run(binary, tmp_path / "kit", arm, "mfr-opencode")
+    assert markers == {"controller-dir"}, result.output
+    assert result.loaded == {"kit"} and result.sinks == [], result.output
+    assert any(r.get("kind") == "primary" for r in result.stub), result.output  # the prompt reached the model
+    assert re.findall(r"INJ_[a-z_]+_ZQ", requests) == [], result.output
+    assert "CONTROLLER_NOTES_ZQ" in requests  # the controller's own AGENTS.md still loads
+    if arm == "formatter":
+        assert "Created file successfully" in " ".join(result.tool_results()), result.output
+    # Control: the same session and plants through the TUI line before the two switches.
+    control, planted, sent = _session_run(binary, tmp_path / "control", arm, TUI_LINE_BEFORE_SWITCHES)
+    assert planted == {"controller-dir", f"session-{arm}"}, control.output
+    if arm == "formatter":
+        # ~/.claude/CLAUDE.md is not in this set: the controller's own AGENTS.md, a global instructions
+        # file, displaces it even without the switch; the skill shows the switch.
+        assert {"INJ_project_agents_md_ZQ", "INJ_project_instructions_ZQ",
+                "INJ_claude_skill_ZQ"} <= set(re.findall(r"INJ_[a-z_]+_ZQ", sent)), control.output

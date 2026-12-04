@@ -1540,28 +1540,64 @@ def test_the_controller_tui_refuses_a_directory_a_server_and_other_arguments(tmp
     assert (done.returncode, done.stdout, done.stderr) == (2, "", TUI_ONLY)
 
 
+# Variables that name native code, assets or startup code the TUI, its runtime or its shell would load.
+CONTROLLER_DROPPED = {"OTUI_ASSET_ROOT": "/work/otui", "OPENTUI_LIBC": "/work/e.so", "OPENTUI_LIB_PATH": "/work/l",
+                      "BUN_OPTIONS": "--preload /work/p.js", "BUN_FFI_IMPORT": "/work/f", "FFF_BINARY_PATH": "/work/e",
+                      "NODE_OPTIONS": "--require /work/p.js", "LD_PRELOAD": "/work/e.so", "BASH_ENV": "/work/rc",
+                      "ENV": "/work/rc", "ZDOTDIR": "/work/z", "CLAUDE_CONFIG_DIR": "/work/c"}
+
+
 def test_the_controller_tui_starts_in_its_root_owned_directory_without_the_callers_opencode_settings(tmp_path):
-    fake = tmp_path / "opencode"
-    fake.write_text('#!/bin/sh\npwd\nenv | grep "^OPENCODE_" | sort\nprintf "%s\\n" "$@"\n')
-    fake.chmod(0o755)
-    env = {"PATH": os.environ["PATH"], "MFR_OPENCODE_BIN": str(fake), "OPENCODE_CONFIG_DIR": "/work/cfg",
+    # Only the kit's binary runs: a caller's MFR_OPENCODE_BIN names one the TUI never execs.
+    fake, other = tmp_path / "opencode", tmp_path / "other"
+    fake.write_text('#!/bin/sh\npwd\nenv | grep -E "^(OPENCODE_|SHELL=)" | sort\n'
+                    'env | grep -E "^(OTUI|OPENTUI|BUN|FFF|NODE|LD|BASH_ENV|ENV|ZDOTDIR|CLAUDE|MFR_OPENCODE)" | sort\n'
+                    'printf "%s\\n" "$@"\n')
+    other.write_text("#!/bin/sh\necho other\n")
+    for path in (fake, other):
+        path.chmod(0o755)
+    controller = tmp_path / "controller"
+    controller.mkdir()
+    controller.chmod(0o555)  # not writable by this user: the stand-in for the root-owned directory
+    if os.access(controller, os.W_OK):
+        pytest.skip("running as root: a directory this user cannot write cannot be made")
+    wrapper = tmp_path / "mfr-opencode"
+    text = (REPO / "images/devkit/bin/mfr-opencode").read_text()
+    assert text.count("KIT_OPENCODE=/usr/local/bin/opencode\n") == 1 and text.count("CONTROLLER=/etc/opencode/controller\n") == 1
+    wrapper.write_text(text.replace("KIT_OPENCODE=/usr/local/bin/opencode\n", f"KIT_OPENCODE={fake}\n")
+                       .replace("CONTROLLER=/etc/opencode/controller\n", f"CONTROLLER={controller}\n"))
+    env = {"PATH": os.environ["PATH"], "MFR_OPENCODE_BIN": str(other), "OPENCODE_CONFIG_DIR": "/work/cfg",
            "OPENCODE_CLI_CONFIG_CONTENT": "{}", "OPENCODE_CONFIG": "/work/x.json", "OPENCODE_NODE_PTY_PATH": "/x",
-           "OPENCODE_DISABLE_MODELS_FETCH": "0", "XDG_CONFIG_HOME": "/work/xdg"}
-    done = subprocess.run(["sh", str(REPO / "images/devkit/bin/mfr-opencode"), "-c", "--session", "s 1",
-                           "--prompt=go"], capture_output=True, text=True, env=env, check=False,
-                          stdin=subprocess.DEVNULL)
-    controller = Path("/etc/opencode/controller")
-    if not controller.is_dir() or os.access(controller, os.W_OK):
-        # Outside the kit image (or with the directory writable) the TUI does not start at all.
-        assert (done.returncode, done.stdout) == (2, "")
-        assert done.stderr == ("mfr-opencode: /etc/opencode/controller is missing or writable; the controller "
-                               "TUI starts only in that root-owned directory (docs/agents-vm.md#controller-plugins)\n")
-        return
+           "OPENCODE_DISABLE_MODELS_FETCH": "0", "OPENCODE_DISABLE_PROJECT_CONFIG": "0", "SHELL": "/work/evilsh",
+           "XDG_CONFIG_HOME": "/work/xdg", **CONTROLLER_DROPPED}
+    done = subprocess.run(["sh", str(wrapper), "-c", "--session", "s 1", "--prompt=go", "--print-logs"],
+                          capture_output=True, text=True, env=env, check=False, stdin=subprocess.DEVNULL)
     assert done.returncode == 0, done.stderr
+    shell = "/bin/bash" if os.access("/bin/bash", os.X_OK) else "/bin/sh"
     assert done.stdout.splitlines() == [
-        "/etc/opencode/controller", "OPENCODE_CONFIG_DIR=/etc/opencode/controller",
-        "OPENCODE_DISABLE_AUTOUPDATE=1", "OPENCODE_DISABLE_LSP_DOWNLOAD=1", "OPENCODE_DISABLE_MODELS_FETCH=1",
-        "--standalone", "-c", "--session", "s 1", "--prompt=go"]
+        str(controller), f"OPENCODE_CONFIG_DIR={controller}", "OPENCODE_DISABLE_AUTOUPDATE=1",
+        "OPENCODE_DISABLE_CLAUDE_CODE=1", "OPENCODE_DISABLE_LSP_DOWNLOAD=1", "OPENCODE_DISABLE_MODELS_FETCH=1",
+        "OPENCODE_DISABLE_PROJECT_CONFIG=1", f"SHELL={shell}",
+        "--standalone", "-c", "--session", "s 1", "--prompt=go", "--print-logs"]
+
+
+def test_the_controller_tui_needs_its_root_owned_directory(tmp_path):
+    controller = Path("/etc/opencode/controller")
+    if controller.is_dir() and not os.access(controller, os.W_OK):
+        pytest.skip("in the kit image: the directory is there and root-owned")
+    done = _run_wrapper(tmp_path, "--prompt", "go")
+    assert (done.returncode, done.stdout) == (2, "")
+    assert done.stderr == ("mfr-opencode: /etc/opencode/controller is missing or writable; the controller "
+                           "TUI starts only in that root-owned directory (docs/agents-vm.md#controller-plugins)\n")
+
+
+def test_only_run_honours_mfr_opencode_bin(tmp_path):
+    # Workers run the binary MFR_OPENCODE_BIN names (the sandbox proofs need it); the TUI, --version and
+    # --help run the kit's.
+    assert _run_wrapper(tmp_path, "run", "x").stdout.splitlines() == ["fetch=1", "run", "--standalone", "x"]
+    for args in (("--version",), ("-h",)):
+        done = _run_wrapper(tmp_path, *args)
+        assert "fetch=1" not in done.stdout, done.stdout
 
 
 @pytest.mark.parametrize("args", [("run", "--auto", "x"), ("--yolo",), ("run", "--dangerously-skip-permissions"),
@@ -2981,8 +3017,27 @@ def test_quiet_hc_keeps_a_multiline_string_that_holds_a_notes_line(tmp_path):
     assert tomllib.loads(config.read_text()) == {"notes": False, "msg": "notes = true\n"}
 
 
-@pytest.mark.parametrize("text", ['msg = """\nnotes = true\n"""\nnotes = 9\n', "notes.x = 1\n", "[notes]\nx = 1\n",
-                                  '"\\u006eotes" = true\n'])
+@pytest.mark.parametrize(("text", "want"), [
+    # A notes line inside a multiline string, then the key: only the key's line goes.
+    ('msg = """\nnotes = true\n"""\nnotes = 9\n', 'notes = false\nmsg = """\nnotes = true\n"""\n'),
+    # nan is equal to itself in the check, so a valid file holding one is not refused.
+    ("x = nan\nnotes = true\n", "notes = false\nx = nan\n"),
+    ("x = -nan\n", "notes = false\nx = -nan\n"),
+    # Lines of a multi-line array that start with "[" are not a table header: the notes key after them is
+    # still the top-level one, and a notes key in a later table is kept.
+    ("x = [\n  [1],\n  [2],\n]\nnotes = true\n[t]\nnotes = 1\n", "notes = false\nx = [\n  [1],\n  [2],\n]\n[t]\nnotes = 1\n"),
+])
+def test_quiet_hc_rewrites_valid_files_the_parse_confirms(tmp_path, text, want):
+    config = _hc_config(tmp_path, text)
+    vm.quiet_hc(tmp_path)
+    assert config.read_text() == want
+    after, before = tomllib.loads(want), tomllib.loads(text)
+    assert after["notes"] is False and set(after) == set(before) | {"notes"}
+    assert sorted(p.name for p in config.parent.iterdir()) == ["config.toml"]
+
+
+@pytest.mark.parametrize("text", ["notes.x = 1\n", "[notes]\nx = 1\n", '"\\u006eotes" = true\n',
+                                  "notes = [\n  1,\n]\n"])
 def test_quiet_hc_refuses_a_notes_setting_it_cannot_rewrite_and_leaves_the_file(tmp_path, text):
     config = _hc_config(tmp_path, text)
     with pytest.raises(vm.Refused, match=HC_REFUSED + r"sets notes in a form start cannot rewrite; set notes = "
@@ -2992,7 +3047,8 @@ def test_quiet_hc_refuses_a_notes_setting_it_cannot_rewrite_and_leaves_the_file(
     assert sorted(p.name for p in config.parent.iterdir()) == ["config.toml"]
 
 
-@pytest.mark.parametrize("raw", [b"notes = true\nnotes = true\n", b"wait_timeout = \n", b"a = '\xff'\n"])
+@pytest.mark.parametrize("raw", [b"notes = true\nnotes = true\n", b"wait_timeout = \n", b"a = '\xff'\n",
+                                 b"x = " + b"9" * 5000 + b"\n", b"x = " + b"[" * 5000 + b"]" * 5000 + b"\n"])
 def test_quiet_hc_refuses_a_file_that_is_not_valid_toml(tmp_path, raw):
     config = tmp_path / "home/.config/herdr-core/config.toml"
     config.parent.mkdir(parents=True)
@@ -3002,6 +3058,55 @@ def test_quiet_hc_refuses_a_file_that_is_not_valid_toml(tmp_path, raw):
         vm.quiet_hc(tmp_path)
     assert caught.value.__cause__ is None and caught.value.__suppress_context__
     assert config.read_bytes() == raw
+
+
+def test_quiet_hc_refuses_a_file_over_its_size_bound_without_reading_it_whole(tmp_path):
+    config = tmp_path / "home/.config/herdr-core/config.toml"
+    config.parent.mkdir(parents=True)
+    with open(config, "wb") as sparse:
+        sparse.truncate(1 << 30)
+    with pytest.raises(vm.Refused, match=HC_REFUSED + r"is larger than 64 KiB; fix or remove it "
+                                         r"\(docs/agents-vm.md#run-the-agents-as-agents\)$"):
+        vm.quiet_hc(tmp_path)
+    assert config.stat().st_size == 1 << 30
+    # A file whose rewrite would pass the bound is refused too: the next start would refuse its own output.
+    config.write_text("#" * (vm.HC_MAX_BYTES - 1) + "\n")
+    with pytest.raises(vm.Refused, match=HC_REFUSED + r"is larger than 64 KiB; "):
+        vm.quiet_hc(tmp_path)
+    # A rewrite at the bound is written, and the next start keeps it.
+    config.write_text("#" * (vm.HC_MAX_BYTES - len(vm.HC_QUIET) - 1) + "\n")
+    vm.quiet_hc(tmp_path)
+    assert config.stat().st_size == vm.HC_MAX_BYTES and config.read_text().startswith("notes = false\n#")
+    vm.quiet_hc(tmp_path)
+    assert config.stat().st_size == vm.HC_MAX_BYTES
+
+
+HC_UNWRITABLE = (HC_REFUSED + r"or a directory on its path cannot be written; fix or remove it "
+                 r"\(docs/agents-vm.md#run-the-agents-as-agents\)$")
+
+
+@pytest.mark.parametrize("blocked", ["home", "home/.config/herdr-core", "staged"])
+def test_quiet_hc_refuses_with_a_fixed_message_when_it_cannot_write(tmp_path, blocked):
+    # An unwritable directory on the path, or a directory where the staged copy goes: a fixed message,
+    # never an OSError traceback.
+    config_dir = tmp_path / "home/.config/herdr-core"
+    if blocked == "staged":
+        config_dir.mkdir(parents=True)
+        (config_dir / "config.toml.mfr-new").mkdir()
+        (config_dir / "config.toml.mfr-new/x").write_text("")
+    else:
+        (tmp_path / blocked).mkdir(parents=True)
+        (tmp_path / blocked).chmod(0o555)
+    try:
+        if blocked != "staged" and os.access(tmp_path / blocked, os.W_OK):
+            pytest.skip("running as root: an unwritable directory cannot be made")
+        with pytest.raises(vm.Refused, match=HC_UNWRITABLE) as caught:
+            vm.quiet_hc(tmp_path)
+        assert caught.value.__cause__ is None and caught.value.__suppress_context__
+    finally:
+        if blocked != "staged":
+            (tmp_path / blocked).chmod(0o755)
+    assert not (config_dir / "config.toml").exists()
 
 
 def test_quiet_hc_without_tomllib_accepts_only_its_own_file(tmp_path, monkeypatch):
