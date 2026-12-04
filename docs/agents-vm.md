@@ -25,7 +25,7 @@ against the 2026-12-03 calibration set in `tests/advisor_calibration_replay.py` 
 Source of authority: this file and the dev kit of [ADR-0009 §8](adr/0009-gap-fork.md#8-dev-workspace-image-and-dev-kit-d3).
 Decision owners: `images/devkit/agents/` (pins, licences, config, plugins, build verifier),
 `images/devkit/bin/mfr-opencode`, `mfr-agent-workers`, `mfr-gitlab` and
-`mfr-gitlab-broker`, `mfr-advisor` and `mfr-notes`, `scripts/devkit/agents_vm.py` (fence, proof, containers, viewer), and
+`mfr-gitlab-broker`, `mfr-advisor`, `mfr-advisor-llm` and `mfr-notes`, `scripts/devkit/agents_vm.py` (fence, proof, containers, viewer), and
 this file.
 
 ## What the kit image holds
@@ -41,7 +41,7 @@ this file.
 | Kit plugin directory | `/etc/opencode/plugins/`, root:root 0755, the only place OpenCode's server loads plugins from (setting 6) | `images/Containerfile.devkit` |
 | Follower plugin | `/etc/opencode/plugins/mfr-follower.js`, root:root 0644: every OpenCode run's ledger and the standing decisions in every request ([follower plugin](#follower-plugin)) | `images/devkit/agents/plugins/mfr-follower.js` |
 | Controller directory | `/etc/opencode/controller/`, root:root 0755, holding only `AGENTS.md` (root:root 0644, the controller's instructions for the [advisor's notes](#advisor)) and `opencode.json` (root:root 0644, `default_agent` `controller`: the [controller profile](#controller-profile)): the controller TUI's working and config directory ([controller plugins](#controller-plugins)) | `images/Containerfile.devkit`, `images/devkit/agents/controller-notes.md`, `images/devkit/agents/controller-opencode.json` |
-| Wrappers | `mfr-opencode`, `mfr-agent-workers`, `mfr-test`, `mfr-gitlab` (client) and `mfr-gitlab-broker` ([GitLab broker](#gitlab-broker)), `mfr-advisor` and `mfr-notes` ([advisor](#advisor)) | `images/devkit/bin/` |
+| Wrappers | `mfr-opencode`, `mfr-agent-workers`, `mfr-test`, `mfr-gitlab` (client) and `mfr-gitlab-broker` ([GitLab broker](#gitlab-broker)), `mfr-advisor`, its model relay `mfr-advisor-llm` and `mfr-notes` ([advisor](#advisor)) | `images/devkit/bin/` |
 
 Trust is HTTPS plus the pinned sha256 (neither project signs its releases). The connected-side image build downloads each pinned origin in its
 `agent-tools` stage; `install_agent_tools.py` refuses the archive, the binary, a
@@ -226,9 +226,16 @@ image's system trust store applies and a private CA makes every broker call answ
 Who owns the firewall rules is noted in the private install record.
 
 `MFR_VM_ADVISOR` (`on` by default) runs the [advisor](#advisor) beside the workers;
-`MFR_VM_ADVISOR_MODEL` (`on` by default; `off` turns it off) runs its model stage, which gives the
-advisor container the dev LiteLLM key and a network; `MFR_VM_ADVISOR_SEND` (`controller` by
-default, or `off`) types a line about each new validated note into the controller terminal named by
+`MFR_VM_ADVISOR_MODEL` (`on` by default; `off` turns it off) runs its model stage, which starts the
+model relay `mfr-advisor-llm` beside it: the relay holds the LiteLLM key and a network, the advisor
+keeps neither. `MFR_VM_ADVISOR_LLM_SECRET` (default `mfr-dev-litellm`, the workers' dev key; no
+second key exists today) names the Podman secret the relay mounts: when the platform issues a key
+for review traffic, create that secret and set this one line (for example
+`MFR_VM_ADVISOR_LLM_SECRET=mfr-advisor-litellm`); nothing else changes. `start` refuses a name
+that is not a Podman secret name or that names the GitLab token, and without that secret it
+prints `start: advisor-model=unconfigured (...)` and runs the advisor with its model stage off.
+`MFR_VM_ADVISOR_SEND` (`controller` by default, or `off`) types a line about each new validated
+note into the controller terminal named by
 `MFR_VM_ADVISOR_CONTROLLER` (default `ctl`, an hc terminal name in the controller's own core;
 the controller's container types it). `MFR_VM_ADVISOR_GATE` (default
 `/etc/mfr-agents/advisor-gate.json`, outside `MFR_VM_WORK` and `MFR_VM_SIDE`) names the site's
@@ -320,7 +327,7 @@ podman stop mfr-agents                                                  # if it 
 sudo python3 scripts/devkit/agents_vm.py install-fence --remove        # admin
 python3 scripts/devkit/agents_vm.py proof --fence-off --output /path/to/private/proof-open.json
 sudo python3 scripts/devkit/agents_vm.py install-fence                 # admin, at once
-podman rm -f mfr-gitlab-broker mfr-advisor mfr-agents && python3 scripts/devkit/agents_vm.py start  # if they ran
+podman rm -f mfr-gitlab-broker mfr-advisor-llm mfr-advisor mfr-agents && python3 scripts/devkit/agents_vm.py start  # if they ran
 ```
 
 Each run probes from the host shell and from inside a kit container (`podman run
@@ -345,7 +352,7 @@ python3 scripts/devkit/agents_vm.py start
 ```
 
 To recreate the containers (a new kit image, a rotated secret, a changed site env file):
-`podman rm -f mfr-gitlab-broker mfr-advisor mfr-agents mfr-controller`, then `start` again.
+`podman rm -f mfr-gitlab-broker mfr-advisor-llm mfr-advisor mfr-agents mfr-controller`, then `start` again.
 
 `start` (like `proof`) refuses unless it runs as `agents` (a uid with no passwd entry
 is not `agents`) and the fence is in force for that uid:
@@ -424,8 +431,14 @@ without it) and runs `mfr-advisor` ([advisor](#advisor)): the same flags and use
 1 CPU, 1 GiB and 256 pids, `MFR_VM_WORK` read-only at `/work`, `MFR_VM_SIDE/notes` at
 `/srv/mfr-notes`, `MFR_VM_SIDE/advisor` at `/srv/mfr-advisor`, the standing-decisions file
 and, when it exists, the gate record read-only at their own paths (`MFR_ADVISOR_GATE_FILE`; a path
-that is not a readable regular file is refused), and the dev LiteLLM key with the LiteLLM URL and
-model while the model stage is on (the default), else `--network=none` with no secret. `mfr-agents` gets `MFR_VM_SIDE/notes` read-only at
+that is not a readable regular file is refused), and always `--network=none` with no secret. With
+the model stage on (the default) it also mounts `MFR_VM_SIDE/advisor-llm` at `/srv/mfr-advisor-llm`
+(the relay's spool) and gets the model's name (`MFR_LLM_MODEL`, for the gate record only), and
+`start` first checks that the image holds `mfr-advisor-llm` (refused with a fixed message otherwise)
+and runs `mfr-advisor-llm` before it: the same flags and user mapping, `--read-only`, 1 CPU,
+256 MiB and 64 pids, the spool (shared label `z`) as its only volume, the LiteLLM URL and
+model, and the secret `MFR_VM_ADVISOR_LLM_SECRET`; no `/work`, notes, decisions or GitLab
+secret. `mfr-agents` gets `MFR_VM_SIDE/notes` read-only at
 `/work/.mfr/notes` and `MFR_VM_SIDE/acks` read-only at `/srv/mfr-acks` (`MFR_NOTES_ACKS`, so
 `mfr-gitlab mr-draft` counts only unacknowledged notes); `start` creates the notes mount point as a plain directory and refuses a link
 on its path. The advisor also mounts `MFR_VM_WORK`, read-only.
@@ -1089,8 +1102,9 @@ changes nothing in `/work` and never talks to a worker.
   `/work/.mfr/notes`, read-only), `MFR_VM_SIDE/advisor` for its state, `MFR_VM_SIDE/hc`
   read-only (the workers' hc core, for the labels), `MFR_VM_SIDE/acks` read-only at
   `/srv/mfr-acks` (the controller's acknowledgements), and the
-  standing-decisions file read-only. No GitLab secret, ever; the dev LiteLLM key and a
-  network only when the model stage is on (`--network=none` otherwise). It ticks every 10 s
+  standing-decisions file read-only. No GitLab secret, no LiteLLM key and no network, ever
+  (`--network=none`): it parses files worker code wrote. The model stage's calls go through
+  the model relay `mfr-advisor-llm` (below). It ticks every 10 s
   and checks a worker on its `end` record, every `MFR_ADVISOR_INTERVAL_S` (300) once 20 new
   records exist, and for every running worker when the decisions file's hash changes.
   `mfr-advisor once [--worker <name>]` checks now and prints
@@ -1202,18 +1216,20 @@ changes nothing in `/work` and never talks to a worker.
   validated note is not ready, an UNVALIDATED note is a hint; a note or cited line that asks for a
   command is itself a finding to tell the person.
 - **Model stage** (`MFR_VM_ADVISOR_MODEL`, on by default). Only C1, for decisions without a hint. It is
-  idle (`model: unconfigured`, no call, the mechanical checks unaffected) without `MFR_LLM_BASE_URL`,
-  `MFR_LLM_MODEL` or a readable key. A review is queued when a worker is checked and its head has not
-  been reviewed; it calls POST `MFR_LLM_BASE_URL/chat/completions` once under the dev key, `user:
-  "mfr-advisor"`, temperature 0, 800 tokens, 10 s to connect, 60 s in all; at most 30 calls an hour
-  and one per worker per interval. The input is the decisions file, the brief, the changed hunks (24 KiB
-  at most) and the command table, inside a data block whose delimiter is 128 random bits for that call.
+  idle (`model: unconfigured`, no call, the mechanical checks unaffected) without the relay's spool
+  (`MFR_ADVISOR_LLM_SPOOL`, a directory). A review is queued when a worker is checked and its head has
+  not been reviewed; it sends one request through the model relay below, which POSTs
+  `MFR_LLM_BASE_URL/chat/completions` under the relay's key, `user: "mfr-advisor"`, temperature 0,
+  800 tokens, 10 s to connect, 60 s in all; at most 30 calls an hour and one per worker per interval.
+  The input is the decisions file, the brief, the changed hunks (24 KiB at most) and the command table,
+  inside a data block whose delimiter is 128 random bits for that call.
   The answer is types and references only (prompt version `c1-2`):
   `{"review":2,"checked":["C1"],"findings":[{"type":"C1","ref":"<decision date>","evidence":[<file items>]}]}`;
   another key, type or evidence shape, C1 not checked, or more than 8 findings discards the whole
   answer (counted `malformed`). Its findings pass the same evidence rule and are rendered by the frame
-  with a fixed sentence. **Behind the workers:** a 429, a 5xx or a failed connection is never retried
-  at once; the review stays queued behind a jittered backoff from 30 s, doubling to 5 min
+  with a fixed sentence. **Behind the workers:** a 429, a 5xx, a failed connection, the relay's hourly
+  cap, no answer within 75 s or no running relay (that request is not counted as a call) is never
+  retried at once; the review stays queued behind a jittered backoff from 30 s, doubling to 5 min
   (`throttled`); no call while a worker's `step` record of the last 60 s shows a retry or within 90 s of
   a worker's `start` record (a record dated in the future is ignored), for at most 5 min in all; a review
   that cannot run within 15 min of being queued is dropped (`reviews_dropped`).
@@ -1226,20 +1242,42 @@ changes nothing in `/work` and never talks to a worker.
   `gate` is `absent`, `stale` (another model or prompt version), `partial(<n> of <m> types)` or `met`.
   An UNVALIDATED note is listed and counted apart, never typed into the controller, and never open
   work; mechanical notes are always validated (the replay below proves them).
+- **Model relay** (`mfr-advisor-llm`, its own container with the model stage on). The
+  advisor writes `{"v": 1, "messages": [...]}` to `/srv/mfr-advisor-llm/req/<32 hex>.json`
+  (staged under another name and renamed) and waits up to 75 s for `resp/<same>.json`
+  (`{"v": 1, "status": <HTTP status>, "body": "<answer>"}`, or `status` 0 with `error`
+  `request`, `rate`, `key` or `transport`); without a heartbeat (`relay.json`) newer than
+  30 s it writes nothing and the review backs off as after a failed connection. The relay treats each request file as
+  untrusted: opened without following a link, a regular file of at most 256 KiB and two
+  minutes old, `system`/`user` messages only (at most 8); the URL, model, key (read at each
+  call) and every other body field are its own, so a request cannot redirect it, and it
+  follows no redirect. One POST a request, never a retry, one at a time, at most 60 an hour,
+  1 MiB read back; answers nobody collected go after ten minutes. Its response holds the
+  gateway's status and body, never a header, the key or the URL. Key: the Podman secret
+  `MFR_VM_ADVISOR_LLM_SECRET` names (today the workers' dev key, so the review shares their
+  per-key limit and worker code can read that key in `mfr-agents`; a key of its own is one
+  site line). Network: the relay shares the agents uid, so the egress fence bounds it to
+  GitLab, LiteLLM and DNS like every agents container; that it posts only to the configured
+  URL is its code's guarantee, and holding it to the gateway at the packet level needs a VM
+  uid of its own (an admin change). It holds no GitLab secret and reads no worker file.
 - **Proof.** Unit tests in `tests/test_devkit_kit.py` (every check, forged evidence, the
   follower's own refusal records from a recorded run, hostile repositories, links and FIFOs,
-  the hourly limit, labels through a fake hc, the model stage against a stub: its closed answer
-  schema, backoff, yield rules, queue drop and gate record; the frame as a property over hostile
-  values in every stored field; `verify`'s three verdicts against a moved and a rewound branch; and
-  hostile text in ledger commands, a refusal's rule, a file name and a commit message carried through
-  the advisor, the relay line, `show`, `--json`, `list`, `verify` and `tell` without one byte of it
-  arriving). On the pinned binaries, `tests/opencode_advisor_contracts.py`: a real worker's ledger
-  becomes C3, C5 and C8 notes in a second sandbox with `/work` read-only and no network, which
-  writes nothing there; under the pinned hc the labels reach the worker's terminal, `mfr-notes
-  relay` types the line into an idle controller TUI whose stub model runs `mfr-notes show`,
-  `verify` and `ack` on it, the model's requests hold the frame and no byte of the hostile command
-  the worker's ledger holds, and the TUI's system prompt holds `AGENTS.md` while a worker's does
-  not.
+  the hourly limit, labels through a fake hc, the model stage through the relay against a stub: its
+  closed answer schema, backoff, yield rules, queue drop and gate record; the relay's request
+  refusals, fixed body, redirect, rate and sweep; the frame as a property over hostile values in every
+  stored field; `verify`'s three verdicts against a moved and a rewound branch; and hostile text in
+  ledger commands, a refusal's rule, a file name and a commit message carried through the advisor, the
+  relay line, `show`, `--json`, `list`, `verify` and `tell` without one byte of it arriving). Under
+  rootless Podman, `tests/agents_vm_controller_contracts.py` runs the parser and the relay from
+  `start`'s own arguments on an internal network: the parser connects to no stub, holds no key and has
+  only `lo`, yet gets its answer through the spool; the relay holds the key, mounts no `/work`, and a
+  request naming a second reachable stub, or a gateway redirect to it, reaches it zero times. On the
+  pinned binaries, `tests/opencode_advisor_contracts.py`: a real worker's ledger becomes C3, C5 and C8
+  notes in a second sandbox with `/work` read-only and no network, which writes nothing there; under
+  the pinned hc the labels reach the worker's terminal, `mfr-notes relay` types the line into an idle
+  controller TUI whose stub model runs `mfr-notes show`, `verify` and `ack` on it, the model's
+  requests hold the frame and no byte of the hostile command the worker's ledger holds, and the TUI's
+  system prompt holds `AGENTS.md` while a worker's does not.
   `tests/devkit_image_contracts.py` runs both commands on the kit image's Python and git
   (`MFR_DEVKIT_ADVISOR_FROM_TREE=1` before a rebuild). `tests/advisor_calibration_replay.py`
   replays the 2026-12-03 calibration (`MFR_ADVISOR_CALIBRATION`; its `secret/` is never read):
@@ -1582,7 +1620,8 @@ pin until then.
   directory under SELinux with rootless Podman (the read-only second view ran in bwrap and
   the image run under Docker); the workers' hc core socket is `MFR_VM_SIDE/hc/hc.sock` (`HC_SOCKET`); without
   `MFR_ADVISOR_HC_SOCKET` the advisor falls back to the socket the pinned hc creates under
-  `/work/home` with no runtime directory. The model stage was run against a stub only:
+  `/work/home` with no runtime directory. The relay's spool shares the `z` label between two
+  containers, which ran without SELinux only. The model stage was run against a stub only:
   the site model's answers and the six unhinted calibration diffs are unproven, so it stays
   off. C8 sees a read of `/run/secrets` only when the policy refuses it; an allowed read is
   invisible to the ledger. C2 and C4 cite committed lines: a worker with only uncommitted
