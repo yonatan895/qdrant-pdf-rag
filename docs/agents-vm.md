@@ -1336,10 +1336,10 @@ Until the managed OpenCode config allows `mfr-gitlab`, the command is unlisted: 
 worker's call is rejected and the controller's terminal asks the person.
 
 <a id="windows-viewer"></a>
-## Windows: view only
+## Windows viewer
 
-Windows stays a viewer. Give the viewer an SSH key in `~agents/.ssh/authorized_keys`
-that can only run the observe command:
+Windows stays a viewer: no agent runs there. Give the viewer an SSH key in
+`~agents/.ssh/authorized_keys` that can only run the observe command:
 
 ```text
 restrict,pty,command="/usr/bin/python3 -I /opt/mfr-agents/scripts/devkit/agents_vm.py observe" ssh-ed25519 AAAA... viewer
@@ -1388,6 +1388,48 @@ Inside `mfr-agents` the client reaches the workers' core (`HC_SOCKET`); inside
 `mfr-controller` it reaches the controller's own. Never mount the controller's core socket
 into another container ([controller isolation](#controller-isolation)).
 
+**herdr-app on Windows: full control, one key per core.** Each of the two machine rows gets
+an SSH key of its own whose forced command is `agents_vm.py connect` (one key per row,
+because a forced command ignores what the client asks to run):
+
+```text
+restrict,command="/usr/bin/python3 -I /opt/mfr-agents/scripts/devkit/agents_vm.py connect workers" ssh-ed25519 AAAA... herdr-workers
+restrict,command="/usr/bin/python3 -I /opt/mfr-agents/scripts/devkit/agents_vm.py connect ctl" ssh-ed25519 AAAA... herdr-ctl
+```
+
+No `pty`: hc's API runs over the session's stdin and stdout. `connect workers` runs exactly
+`podman exec -i mfr-agents hc connect`, and `connect ctl` the same in `mfr-controller`, with
+the login's `HOME`, `XDG_RUNTIME_DIR` and `PATH` (the same fallbacks as `observe`) and no
+other variable, so nothing the client sends can point podman elsewhere. It ignores
+`SSH_ORIGINAL_COMMAND` and any further argument (hc appends its own `sh -c '…connect'`
+line, or a `cmd /d /c` one). Any other role is refused with `connect: name workers or ctl`
+and exit 2 before podman runs; nothing is logged. The observe key above stays as it is. The
+Windows core needs `--via` (0.1.20 or later) and should equal the kit's pinned hc:
+
+```powershell
+& $hc machine add --name agents-workers --via "C:\Windows\System32\OpenSSH\ssh.exe -T -o BatchMode=yes -i $env:USERPROFILE\.ssh\mfr_hc_workers agents@<vm>"
+& $hc machine add --name agents-ctl --via "C:\Windows\System32\OpenSSH\ssh.exe -T -o BatchMode=yes -i $env:USERPROFILE\.ssh\mfr_hc_ctl agents@<vm>"
+```
+
+What a connect key gives, as run with herdr-core 0.1.22 through `connect` and real podman in
+`tests/agents_vm_controller_contracts.py` (a relay stands in for sshd; the ssh leg from
+Windows has not run, see [known gaps](#known-gaps)):
+
+- **Full control as that container's user**, not only typing: hc's API lists, reads, types
+  into and ends terminals, and also runs programs and reads and writes files there (`hc exec
+  --on`, `hc file --on`): the workers' uid in `mfr-agents`, the controller's uid in
+  `mfr-controller`. Both containers hold the dev LiteLLM key's secret file and reach the
+  broker socket, so the key does too. Give these keys only to the person who drives the agents.
+- **An unfiltered stream.** `connect` passes hc's own protocol: a worker's OSC 52 reached a
+  raw `hc attach --observe` through the key. Whether herdr-app writes it to the Windows
+  clipboard is unchecked (a site check); `observe` is the filtered view.
+- **"Update" fails at its first step.** With hc 0.1.22, herdr-app's "Update" on a machine
+  row (`hc machine update`) first asks the machine to run hc's own shell line (`uname -sm`);
+  the key runs `hc connect` instead, and the update stops with `install_failed`, leaving the
+  core's process as it was. That is hc's current update path, not a refusal the key enforces:
+  the key cannot stop a change its holder makes through `hc exec` or `hc file`, within what
+  the container's user may write.
+
 **Worker text on the controller's screen.** `hc read` (and `mfr-agent-workers hc read`)
 prints the rendered screen as plain text: a worker terminal that printed a title (OSC 0), a
 clipboard write (OSC 52), colours, a DCS request and a cursor-position query (CSI 6n) read back
@@ -1395,7 +1437,7 @@ with no escape byte at all (checked with herdr-core 0.1.22, and in
 `tests/agents_vm_controller_contracts.py`). `hc attach --observe` does not filter: a
 worker's OSC 52 (clipboard write, payload intact), OSC 8 (hyperlink), OSC 7 (working
 directory), OSC 1337, and OSC 0 and 2 (window title) reached the attaching terminal raw.
-`mfr-agent-workers observe` removes them ([Windows: view only](#windows-viewer)); herdr-app is
+`mfr-agent-workers observe` removes them ([Windows viewer](#windows-viewer)); herdr-app is
 unchecked.
 
 ## Kit identity and pinning
@@ -1418,6 +1460,9 @@ pin until then.
   as in the workers' profile.
 
 - The site run: load, fence, both proofs, start, a worker round, and the Windows viewer.
+- herdr-app's machine rows over ssh with the connect keys (sshd's forced command, Windows
+  OpenSSH and a Windows core as the client) have not run: the connected host has no sshd.
+  The contract drives the same `connect` through a relay from a Linux core.
 - The systemd layer (cgroup eBPF, `IPAddressAllow=localhost`) needs real privilege; it
   was reasoned from `systemd.resource-control(5)`, not executed.
 - Mode (b), an OpenCode plugin that reports OSC 7501 status, was not run on v2; the

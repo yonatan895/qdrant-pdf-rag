@@ -4919,6 +4919,94 @@ def test_view_only_ssh_command_needs_no_passwd_entry(tmp_path):
                                         f"xdg=/run/user/{os.getuid()}", "home=unset"]
 
 
+# A podman that records what it was run with: its argv, the environment exactly as exec gave it (read from
+# /proc, which Python's own locale coercion does not change) and what reached its stdin.
+FAKE_PODMAN_RECORDER = """#!{python} -I
+import json, sys
+env = dict(item.split("=", 1) for item in open("/proc/self/environ", "rb").read().decode().split("\\0") if item)
+json.dump({{"argv": sys.argv[1:], "env": env, "stdin": sys.stdin.read()}}, sys.stdout)
+"""
+
+
+def _connect(tmp_path, args, env, stdin="hello frames"):
+    fake = tmp_path / "bin" / "podman"
+    fake.parent.mkdir(exist_ok=True)
+    fake.write_text(FAKE_PODMAN_RECORDER.format(python=sys.executable))
+    fake.chmod(0o755)
+    return subprocess.run([sys.executable, "-I", str(REPO / "scripts/devkit/agents_vm.py"), "connect", *args],
+                          env={"PATH": str(fake.parent), **env}, input=stdin,
+                          capture_output=True, text=True, check=False)
+
+
+HOSTILE_LOGIN = {"SSH_ORIGINAL_COMMAND": "sh -c 'p=$(command -v herdr-core); exec \"$p\" connect'; rm -rf ~; ctl",
+                 "CONTAINER_HOST": "unix:///tmp/elsewhere.sock", "CONTAINERS_CONF": "/tmp/evil.conf",
+                 "PODMAN_USERNS": "host", "SSH_CONNECTION": "192.0.2.1 50000 192.0.2.2 22", "LANG": "C.UTF-8"}
+
+
+@pytest.mark.parametrize("role, container", [("workers", "mfr-agents"), ("ctl", "mfr-controller")])
+@pytest.mark.parametrize("appended", [
+    [],
+    ["sh -c 'p=$(command -v herdr-core) || p=$HOME/.local/bin/herdr-core; exec \"$p\" connect'"],
+    ["cmd", "/d", "/c", "herdr-core connect & calc"],
+    ["--help"], ["ctl", "--session", "other"], ["$(touch /tmp/pwned)", "`id`", "a; b | c"],
+])
+def test_connect_key_runs_exactly_hc_connect_in_its_own_container_whatever_the_client_asks(
+        tmp_path, role, container, appended):
+    done = _connect(tmp_path, [role, *appended], {"HOME": "/home/agents", "XDG_RUNTIME_DIR": "/run/user/4242",
+                                                  **HOSTILE_LOGIN})
+    assert (done.returncode, done.stderr) == (0, "")
+    seen = json.loads(done.stdout)
+    assert seen["argv"] == ["exec", "-i", container, "hc", "connect"]
+    # The login's three variables and nothing the client or its ssh session carried.
+    assert seen["env"] == {"HOME": "/home/agents", "XDG_RUNTIME_DIR": "/run/user/4242", "PATH": str(tmp_path / "bin")}
+    assert seen["stdin"] == "hello frames"  # the protocol stream passes through untouched
+
+
+def test_connect_fills_in_the_login_home_and_runtime_dir_when_sshd_gave_none(tmp_path):
+    done = _connect(tmp_path, ["workers"], {})
+    assert (done.returncode, done.stderr) == (0, "")
+    assert json.loads(done.stdout)["env"] == {"HOME": pwd.getpwuid(os.getuid()).pw_dir,
+                                              "XDG_RUNTIME_DIR": f"/run/user/{os.getuid()}",
+                                              "PATH": str(tmp_path / "bin")}
+
+
+def test_connect_needs_no_passwd_entry_and_then_passes_no_home(tmp_path):
+    fake = tmp_path / "bin" / "podman"
+    fake.parent.mkdir()
+    fake.write_text(FAKE_PODMAN_RECORDER.format(python=sys.executable))
+    fake.chmod(0o755)
+    passwdless = ("import pwd, runpy, sys\n"
+                  "def missing(uid):\n    raise KeyError(uid)\n"
+                  "pwd.getpwuid = missing\n"
+                  "sys.argv = [sys.argv[1], 'connect', 'ctl']\n"
+                  "runpy.run_path(sys.argv[0], run_name='__main__')\n")
+    done = subprocess.run([sys.executable, "-c", passwdless, str(REPO / "scripts/devkit/agents_vm.py")],
+                          env={"PATH": str(fake.parent)}, input="", capture_output=True, text=True, check=False)
+    assert (done.returncode, done.stderr) == (0, "")
+    seen = json.loads(done.stdout)
+    assert seen["argv"] == ["exec", "-i", "mfr-controller", "hc", "connect"]
+    assert seen["env"] == {"XDG_RUNTIME_DIR": f"/run/user/{os.getuid()}", "PATH": str(fake.parent)}
+
+
+@pytest.mark.parametrize("args", [
+    [], [""], ["observe"], ["worker"], ["Workers"], ["workers;sh"], ["ctl "], ["mfr-agents"], ["mfr-controller"],
+    ["--help"], ["-h"], ["../workers"], ["controller/ctl"], ["$(id)", "workers"],
+])
+def test_connect_refuses_any_other_role_with_one_fixed_message(tmp_path, args):
+    done = _connect(tmp_path, args, {"HOME": "/home/agents", **HOSTILE_LOGIN, "SSH_ORIGINAL_COMMAND": "workers"})
+    # Nothing on stdout (the client reads it as protocol), the role never echoed, and podman never ran.
+    assert (done.returncode, done.stdout, done.stderr) == (2, "", "connect: name workers or ctl\n")
+
+
+def test_connect_without_podman_says_so_in_fixed_words(tmp_path):
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    done = subprocess.run([sys.executable, "-I", str(REPO / "scripts/devkit/agents_vm.py"), "connect", "workers"],
+                          env={"PATH": str(empty), "HOME": "/home/agents"}, capture_output=True, text=True,
+                          check=False, stdin=subprocess.DEVNULL)
+    assert (done.returncode, done.stdout, done.stderr) == (127, "", "connect: podman could not be started\n")
+
+
 def _load_workers():
     import importlib.machinery
     import importlib.util
