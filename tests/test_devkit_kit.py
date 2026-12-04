@@ -1742,19 +1742,14 @@ PAYLOADS = json.loads((FIXTURES / "follower-payloads.json").read_text())
 DECISIONS_HEAD = "STANDING DECISIONS sha256:{} (newest last; a decision newer than your brief wins over it)\n"
 
 
-@pytest.fixture(params=["node", pytest.param("opencode", marks=pytest.mark.integration)])
-def js_runtime(request) -> tuple[list[str], dict[str, str]]:
-    """node, or the OpenCode binary's own runtime (BUN_BE_BUN=1), which is what loads the plugin."""
-    if request.param == "node":
-        node = shutil.which("node")
-        if node is None:
-            pytest.skip("node is not installed")
-        return [node], {}
-    # In the kit image (no node) the installed opencode is the runtime.
-    binary = os.environ.get("MFR_OPENCODE_BIN") or shutil.which("opencode") or ""
-    if not Path(binary).is_file():
-        pytest.skip("neither MFR_OPENCODE_BIN nor PATH names an OpenCode binary")
-    return [binary], {"BUN_BE_BUN": "1"}
+@pytest.fixture
+def js_runtime() -> tuple[list[str], dict[str, str]]:
+    """node. The same follower tests run on the pinned OpenCode binary's own runtime (BUN_BE_BUN=1), which
+    is what loads the plugin, in the host-run tests/opencode_follower_contracts.py."""
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    return [node], {}
 
 
 @pytest.fixture
